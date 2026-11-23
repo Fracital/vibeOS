@@ -1,0 +1,22 @@
+# estrogen post-build obfuscation for the vibeOS production builds, run by
+# tooling/protect-build.mjs over dist/ and dist-lite/ (docs/BUILD_VARIANTS.md).
+# The canary list is estrogen.canaries.json, passed with --canary, because the
+# 0.5.4 config only takes inline [[canary]] tables.
+
+[proxy]
+# no proxy name rename: in the build scope estrogen fails on a file whose path
+# carries a proxy name, and vibeOS keeps /scripts/stomp/, /scripts/stomp/epoxy/
+# and /scripts/net/libcurl.* at their historic URLs (AGENTS.md). Every script
+# goes through the bytecode VM instead, which encrypts its strings and names.
+# The token below matches nothing, as in estrogen's consumer examples.
+names = ['__vibeos_no_proxy_substitution_3c9e']
+vendor = []
+
+[options]
+# function_source stays on (the default): libv86.js builds its workers from
+# function source text, which must stay runnable.
+# 0.5.5: inline <script> bodies go through the bytecode VM as well (each
+# carries its own runtime), and the run fails (exit 4) when any chunk ends up
+# protected by anything but the VM.
+inline_vm = true
+require_vm = true

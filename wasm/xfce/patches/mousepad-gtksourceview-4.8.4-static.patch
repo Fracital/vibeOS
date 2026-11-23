@@ -1,0 +1,26 @@
+vibeOS: build GtkSourceView 4.8.4 as the library type Meson's
+default_library option selects, instead of always a shared library.
+
+Upstream: https://download.gnome.org/sources/gtksourceview/4.8/gtksourceview-4.8.4.tar.xz
+(sha256 7ec9d18fb283d1f84a3a3eff3b7a72b09a10c9c006597b3fbabbb5958420a87d).
+
+Why: wasm-ld (Emscripten) cannot link shared libraries, so Meson stops at
+configure time ("ld.wasm does not support shared libraries"). With
+library () and -Ddefault_library=static the same core and completion
+provider archives are linked whole into libgtksourceview-4.a, and the
+generated gtksourceview-4.pc names it as before. A default build
+(default_library=shared) is unchanged.
+
+Applied by wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh with patch -p1.
+
+--- a/gtksourceview/meson.build
++++ b/gtksourceview/meson.build
+@@ -234,7 +234,7 @@
+   gtksource_objs += int_lib.extract_all_objects()
+ endforeach
+ 
+-gtksource_lib = shared_library(package_string,
++gtksource_lib = library(package_string,
+                 version: lib_version,
+         darwin_versions: lib_osx_version,
+     include_directories: gtksourceview_include_dirs,

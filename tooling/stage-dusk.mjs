@@ -1,0 +1,74 @@
+// Dusk ships a worker/chunk graph with URLs relative to its module.
+// Serve it intact as static assets instead of bundling the workers into Astro.
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, dirname, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PATCH_REVISION, WORLD_CHUNK, patchDuskPath } from './patch-dusk-path.mjs';
+import { BACKEND_PATCH_REVISION, patchDuskBackend } from './patch-dusk-backend.mjs';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const lib = join(root, 'node_modules/@nightnetwork/dusk/lib');
+const nova = join(root, 'node_modules/@nightnetwork/nova');
+const ssh = join(root, 'node_modules/@nightnetwork/lunassh');
+const target = join(root, 'public/dusk');
+const pkg = join(root, 'node_modules/@nightnetwork/dusk/package.json');
+if (!existsSync(lib) || !existsSync(pkg)) throw Error('Install @nightnetwork/dusk before staging.');
+const version = JSON.parse(readFileSync(pkg, 'utf8')).version;
+const sshVersion = JSON.parse(readFileSync(join(ssh, 'package.json'), 'utf8')).version;
+// Validate the exact upstream bundle before touching the currently staged assets.
+const upstreamWorld = readFileSync(join(lib, 'chunks', WORLD_CHUNK), 'utf8');
+const worldPatch = patchDuskPath(upstreamWorld, WORLD_CHUNK);
+const upstreamMain = readFileSync(join(lib, 'duskjs.js'), 'utf8');
+const backendPatch = patchDuskBackend(upstreamMain);
+const stamp = join(target, '.version');
+const release = [
+	version,
+	sshVersion,
+	PATCH_REVISION,
+	worldPatch.upstreamSha256,
+	worldPatch.patchedSha256,
+	BACKEND_PATCH_REVISION,
+	backendPatch.upstreamSha256,
+	backendPatch.patchedSha256,
+].join('-');
+if (
+	existsSync(stamp) &&
+	readFileSync(stamp, 'utf8') === release &&
+	existsSync(join(target, 'loader.js')) &&
+	existsSync(join(target, 'nova/nova_wasm_bg.wasm')) &&
+	existsSync(join(target, 'ssh/lunassh.wasm')) &&
+	existsSync(join(target, 'chunks', WORLD_CHUNK)) &&
+	createHash('sha256')
+		.update(readFileSync(join(target, 'chunks', WORLD_CHUNK)))
+		.digest('hex') === worldPatch.patchedSha256 &&
+	createHash('sha256')
+		.update(readFileSync(join(target, 'duskjs.js')))
+		.digest('hex') === backendPatch.patchedSha256
+) {
+	process.exit(0);
+}
+rmSync(target, { recursive: true, force: true });
+mkdirSync(target, { recursive: true });
+cpSync(lib, target, {
+	recursive: true,
+	filter: (file) => !file.endsWith('.map') && relative(lib, file).split('/')[0] !== 'types',
+});
+writeFileSync(join(target, 'chunks', WORLD_CHUNK), worldPatch.patched);
+writeFileSync(join(target, 'duskjs.js'), backendPatch.patched);
+writeFileSync(join(target, 'loader.js'), "import * as dusk from './duskjs.js';\nwindow.vibeDusk = dusk;\n");
+for (const [packageName, from] of [
+	['DUSK-LICENSE', join(root, 'node_modules/@nightnetwork/dusk/LICENSE')],
+	['DUSK-ESBUILD-LICENSE', join(root, 'node_modules/@nightnetwork/dusk/ESBUILD-LICENSE.md')],
+	['NOVA-LICENSE', join(nova, 'LICENSE')],
+]) {
+	if (existsSync(from)) cpSync(from, join(target, packageName));
+}
+if (!existsSync(nova)) throw Error('Install @nightnetwork/nova for Wisp networking.');
+mkdirSync(join(target, 'nova'), { recursive: true });
+for (const name of ['nova_wasm.js', 'nova_wasm_bg.wasm']) cpSync(join(nova, name), join(target, 'nova', name));
+mkdirSync(join(target, 'ssh'), { recursive: true });
+for (const name of ['lunassh.wasm', 'wasm_exec.js']) cpSync(join(ssh, 'dist', name), join(target, 'ssh', name));
+if (existsSync(join(ssh, 'LICENSE.md'))) cpSync(join(ssh, 'LICENSE.md'), join(target, 'ssh', 'LICENSE.md'));
+writeFileSync(stamp, release);
+console.log('Staged Dusk ' + version + ' worker runtime and Nova networking assets.');

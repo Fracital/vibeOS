@@ -1,0 +1,39 @@
+/* GTK Broadway surfaces managed by vibeOS (src/dom/gtkWm.ts) */
+.vo-window-content.vo-gtk-content {
+	overflow: hidden;
+	user-select: none;
+}
+
+.vo-gtk-holder {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	outline: none;
+	/* broadway.js sets each surface's z-index to its GTK stacking index;
+	   inside its own stacking context that index cannot lift the surface
+	   over the frame's resize handles */
+	isolation: isolate;
+}
+
+.vo-gtk-surface {
+	position: absolute;
+	display: block;
+}
+
+/* popups (menus, combo lists, tooltips) at Broadway root coordinates: above
+   every window and the panel, below the vibeOS menus (3000) */
+.vo-gtk-overlay {
+	position: absolute;
+	z-index: 2500;
+	pointer-events: none;
+	overflow: visible;
+}
+
+.vo-gtk-overlay > .vo-gtk-surface {
+	pointer-events: auto;
+}
+
+/* a GTK DESKTOP type window lies under every window */
+.vo-gtk-overlay.vo-gtk-underlay {
+	z-index: 9;
+}

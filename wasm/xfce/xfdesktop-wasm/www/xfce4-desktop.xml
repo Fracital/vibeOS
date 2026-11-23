@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- vibeOS system defaults for xfdesktop (the xfce4-desktop channel), read
+     by xfconfd from /etc/xdg/xfce4/xfconf/xfce-perchannel-xml, the way
+     distributions ship desktop defaults. Broadway-0 is the connector name
+     libxfce4windowing's Broadway backend gives the browser page's monitor;
+     image-style 5 is XFCE_BACKDROP_IMAGE_ZOOMED, desktop-icons/style 2 is
+     XFCE_DESKTOP_ICON_STYLE_FILES. These defaults are already in the
+     current settings format (last-settings-migration-version 1), so
+     xfdesktop_migrate_backdrop_settings () leaves them alone; it would
+     otherwise rename the xfce-verticals.png that upstream used to ship to
+     the .svg that replaced it, which this gdk-pixbuf cannot decode. -->
+<channel name="xfce4-desktop" version="1.0">
+  <property name="last-settings-migration-version" type="uint" value="1"/>
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorBroadway-0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-verticals.png"/>
+        </property>
+      </property>
+    </property>
+  </property>
+  <property name="desktop-icons" type="empty">
+    <property name="style" type="int" value="2"/>
+  </property>
+</channel>

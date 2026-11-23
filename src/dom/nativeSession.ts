@@ -1,0 +1,354 @@
+// The vibeOS native session (docs/VIBEOS_NATIVE_SESSION.md): one hidden
+// frame runs the session runtime (wasm/xfce/vibeos-session-wasm, staged as
+// /native/session/): one broadwayd, one D-Bus session bus, one xfconfd,
+// xfce4-notifyd and one process kernel with a shared file system. vibeOS is
+// its window manager (?wm=1, src/dom/gtkWm.ts): every GTK toplevel of every
+// program is a vibeOS window carrying the identity of the program that owns
+// it. The frame is created by the first native launch, reused by every later
+// one, and torn down only when the session dies.
+import type { DesktopAPI } from './types';
+import { setGtkWmIdentity } from './gtkWm';
+import type { GtkWmIdentity, GtkWmOwner } from './gtkWm';
+import {
+	nativeAppfinderIcon,
+	nativeGtkIcon,
+	nativeMousepadIcon,
+	nativeNotifydIcon,
+	nativeSettingsIcon,
+	nativeTerminalIcon,
+	nativeThunarIcon,
+} from './nativeGtk';
+
+export const nativeSessionBase = '/native/session/';
+const sessionRuntime = 'session';
+const sessionEntry = 'index.html';
+const sessionDocs = 'docs/VIBEOS_SESSION.md';
+const isolationMessage = 'The native session needs a cross-origin isolated page (COOP same-origin, COEP).';
+const pollMs = 500;
+
+// what vibeos-session.mjs puts on the frame's window (docs/VIBEOS_SESSION.md)
+export interface SessionProcess {
+	pid: number;
+	ppid: number;
+	pgid: number;
+	sid: number;
+	name: string;
+	argv: string[];
+	display: boolean;
+}
+
+export interface SessionExit {
+	pid: number;
+	name: string;
+	code: number;
+	signal: number;
+}
+
+export interface VibeosSessionApi {
+	ready: Promise<VibeosSessionApi>;
+	spawn(
+		argv: string[],
+		options?: { cwd?: string; env?: Record<string, string>; onOutput?: (fd: number, line: string) => void }
+	): { pid: number };
+	processes(): SessionProcess[];
+	kill(pid: number, signal?: number | string): number;
+	onExit(cb: (exit: SessionExit) => void): () => void;
+	services: { bus?: unknown; xfconfd?: number; notifyd?: number };
+}
+
+interface SessionKernel {
+	procs?: Map<number, { worker?: Worker | null }>;
+}
+
+interface SessionFrame extends Window {
+	vibeosSession?: VibeosSessionApi & { kernel?: SessionKernel | null };
+	vibeosGtkLog?: string[];
+	vibeosClients?: Map<string, { worker: Worker; retry?: number }>;
+}
+
+// a program of the session as the vibeOS menu starts it, and the identity of
+// its windows
+export interface NativeSessionApp {
+	// the menu label
+	title: string;
+	genericName: string;
+	argv: string[];
+	identity: GtkWmIdentity;
+}
+
+const identity = (appId: string, title: string, icon: string): GtkWmIdentity => ({ appId, title, icon });
+
+// the vibeOS identity of each session program's windows, by program name
+// (the kernel's process name: the program a descriptor in /usr/bin names, so
+// xfrun4 is xfce4-appfinder). GTK replaces the title and icon with its own
+// once the program publishes them.
+const programIdentities: Record<string, GtkWmIdentity> = {
+	thunar: identity('native-thunar', 'Thunar', nativeThunarIcon),
+	mousepad: identity('native-mousepad', 'Mousepad', nativeMousepadIcon),
+	'xfce4-terminal': identity('native-terminal', 'Terminal', nativeTerminalIcon),
+	'xfce4-appfinder': identity('native-appfinder', 'Application Finder', nativeAppfinderIcon),
+	'xfce4-settings-manager': identity('native-xfce-settings', 'Settings', nativeSettingsIcon),
+	'xfce4-appearance-settings': identity(
+		'native-xfce-appearance',
+		'Appearance',
+		'apps/16/preferences-desktop-theme.png'
+	),
+	'xfce4-mime-settings': identity(
+		'native-xfce-mime-settings',
+		'Default Applications',
+		'categories/16/preferences-system.png'
+	),
+	'xfce4-mime-helper': identity(
+		'native-xfce-mime-helper',
+		'Default Applications',
+		'categories/16/preferences-system.png'
+	),
+	'xfce4-settings-editor': identity(
+		'native-xfce-settings-editor',
+		'Settings Editor',
+		'categories/16/preferences-system.png'
+	),
+	'xfce4-notifyd-config': identity('native-notifyd', 'Notifications', nativeNotifydIcon),
+	'xfce4-notifyd': identity('native-notifyd-daemon', 'Notification Daemon', nativeNotifydIcon),
+	'xfce4-about': identity('native-xfce-about', 'About Xfce', 'apps/16/help-browser.png'),
+	'gtk-client': identity('native-gtk-client', 'GTK demo window', nativeGtkIcon),
+};
+
+export const nativeSessionApps = {
+	thunar: {
+		title: 'Thunar (native)',
+		genericName: 'Upstream Thunar file manager in the vibeOS session',
+		argv: ['thunar'],
+		identity: programIdentities.thunar,
+	},
+	mousepad: {
+		title: 'Mousepad (native)',
+		genericName: 'Upstream Mousepad text editor in the vibeOS session',
+		argv: ['mousepad'],
+		identity: programIdentities.mousepad,
+	},
+	terminal: {
+		title: 'Terminal (native)',
+		genericName: 'Upstream xfce4-terminal with BusyBox sh in the vibeOS session',
+		argv: ['xfce4-terminal'],
+		identity: programIdentities['xfce4-terminal'],
+	},
+	appfinder: {
+		title: 'Application Finder (native)',
+		genericName: 'Upstream xfce4-appfinder in the vibeOS session',
+		argv: ['xfce4-appfinder'],
+		identity: programIdentities['xfce4-appfinder'],
+	},
+	settings: {
+		title: 'Xfce Settings (native)',
+		genericName: 'Upstream xfce4-settings-manager in the vibeOS session',
+		argv: ['xfce4-settings-manager'],
+		identity: programIdentities['xfce4-settings-manager'],
+	},
+	notifications: {
+		title: 'Notifications (native)',
+		genericName: 'Upstream xfce4-notifyd-config in the vibeOS session',
+		argv: ['xfce4-notifyd-config'],
+		identity: programIdentities['xfce4-notifyd-config'],
+	},
+	testNotification: {
+		title: 'Test Notification (native)',
+		genericName: 'notify-send through the session bus to xfce4-notifyd',
+		argv: [
+			'notify-send',
+			'--icon=dialog-information',
+			'Hello from vibeOS',
+			'This notification was sent by notify-send over D-Bus and drawn by xfce4-notifyd.',
+		],
+		identity: programIdentities['xfce4-notifyd'],
+	},
+} satisfies Record<string, NativeSessionApp>;
+
+interface RunningSession {
+	iframe: HTMLIFrameElement;
+	ready: Promise<VibeosSessionApi>;
+	timer: number;
+	dead: boolean;
+}
+
+let current: RunningSession | null = null;
+
+const message = (api: DesktopAPI, app: { title: string; identity: GtkWmIdentity }, text: string) =>
+	api.openWindow({
+		title: app.title,
+		appId: app.identity.appId,
+		icon: app.identity.icon,
+		width: 460,
+		height: 140,
+		render(win) {
+			const paragraph = document.createElement('p');
+			paragraph.className = 'vo-native-gtk-message';
+			paragraph.textContent = text;
+			win.content.append(paragraph);
+		},
+	});
+
+const frameWindow = (iframe: HTMLIFrameElement): SessionFrame | null => {
+	try {
+		return iframe.contentWindow as SessionFrame | null;
+	} catch {
+		return null;
+	}
+};
+
+// the identity of a window from the process that owns it. Its GDK client
+// published getpid (), which in the session is the kernel's pid (the
+// process runtime's getpid ()); broadway-split.js names that process's
+// display client NAME[PID], so a pid that is not a display client of this
+// session is not trusted. The program name GDK published is the fallback.
+const identify = (iframe: HTMLIFrameElement, owner: GtkWmOwner): GtkWmIdentity | null => {
+	const page = frameWindow(iframe);
+	let program = '';
+	let pid = 0;
+	try {
+		const proc = page?.vibeosSession?.processes().find((e) => e.pid === owner.pid);
+		if (proc && page?.vibeosClients?.has(`${proc.name}[${proc.pid}]`)) {
+			program = proc.name;
+			pid = proc.pid;
+		}
+	} catch {
+		// the session is still starting
+	}
+	if (!program) program = owner.appName || owner.className.toLowerCase();
+	if (!program) return null;
+	const known = programIdentities[program];
+	const base = known ?? identity(`native-${program.replace(/[^a-z0-9._-]+/gi, '-')}`, program, nativeGtkIcon);
+	return { ...base, program, ...(pid ? { pid } : {}) };
+};
+
+const readManifest = async (signal: AbortSignal): Promise<boolean> => {
+	const response = await fetch(`${nativeSessionBase}manifest.json`, { cache: 'no-cache', signal });
+	// the SPA fallback answers unknown paths with index.html, so check the type
+	if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) return false;
+	const value: unknown = await response.json().catch(() => null);
+	if (typeof value !== 'object' || value == null) return false;
+	const manifest = value as { version?: number; runtime?: string; entry?: string };
+	return manifest.version === 1 && manifest.runtime === sessionRuntime && manifest.entry === sessionEntry;
+};
+
+// ends the session: its windows close (detach), every process worker and
+// broadway-split.js client is terminated, the frame goes away
+const teardown = (session: RunningSession) => {
+	session.dead = true;
+	window.clearInterval(session.timer);
+	const child = frameWindow(session.iframe);
+	try {
+		if (child) window.vibeosGtkWm?.detach(child);
+		child?.vibeosSession?.kernel?.procs?.forEach((e) => e.worker?.terminate());
+		child?.vibeosClients?.forEach((e) => {
+			if (e.retry) child.clearTimeout(e.retry);
+			e.worker.terminate();
+		});
+	} catch {
+		// the frame may already be navigating away
+	}
+	session.iframe.remove();
+	if (current === session) current = null;
+};
+
+// the running session, started on the first call. Rejects with a message
+// for the user when the session cannot start or died while starting.
+const ensureSession = (api: DesktopAPI, app: NativeSessionApp): Promise<VibeosSessionApi> => {
+	if (current != null && !current.dead && current.iframe.isConnected) return current.ready;
+	const iframe = document.createElement('iframe');
+	iframe.className = 'vo-native-gtk-wm-frame vo-native-session-frame';
+	iframe.title = 'vibeOS native session';
+	// same origin on purpose: SharedArrayBuffer needs a cross-origin isolated
+	// frame, and an opaque sandbox origin is never isolated
+	iframe.allow = 'cross-origin-isolated';
+	iframe.tabIndex = -1;
+	iframe.setAttribute('aria-hidden', 'true');
+	iframe.dataset.gtkWmApp = 'native-session';
+	iframe.dataset.gtkWmTitle = 'vibeOS session';
+	iframe.dataset.gtkWmIcon = nativeGtkIcon;
+	setGtkWmIdentity(iframe, (owner) => identify(iframe, owner));
+	const session: RunningSession = { iframe, ready: Promise.resolve(null as never), timer: 0, dead: false };
+	current = session;
+	const controller = new AbortController();
+	session.ready = (async () => {
+		let staged = false;
+		try {
+			staged = await readManifest(controller.signal);
+		} catch (error) {
+			console.warn('vibeOS session: manifest check failed', error);
+		}
+		if (!staged)
+			throw new Error(
+				`Native runtime not built. Build the session as described in ${sessionDocs}, then run npm run dev or npm run build again to stage it.`
+			);
+		if (!globalThis.crossOriginIsolated) throw new Error(isolationMessage);
+		iframe.src = `${nativeSessionBase}${sessionEntry}?wm=1`;
+		document.body.append(iframe);
+		// the page defines window.vibeosSession synchronously in its module
+		const started = Date.now();
+		let page: SessionFrame | null = null;
+		while (page?.vibeosSession?.ready == null) {
+			if (session.dead || !iframe.isConnected) throw new Error('The native session was closed while it started.');
+			if (Date.now() - started > 120000) throw new Error('The native session page did not load.');
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			page = frameWindow(iframe);
+		}
+		const ready = await page.vibeosSession.ready;
+		// the frame's document went away (it cannot be navigated by the user,
+		// but a crashed renderer or a removed frame ends the session)
+		session.timer = window.setInterval(() => {
+			const child = frameWindow(iframe);
+			if (session.dead) return;
+			if (!iframe.isConnected || child?.vibeosSession == null) {
+				teardown(session);
+				message(
+					api,
+					app,
+					'The native session ended. Its programs were closed; the next native launch starts a new session.'
+				);
+			}
+		}, pollMs);
+		return ready;
+	})();
+	session.ready.catch((error: unknown) => {
+		const text = error instanceof Error ? error.message : String(error);
+		const log = frameWindow(iframe)?.vibeosGtkLog ?? [];
+		const failure = log.find((line) => / FAIL /.test(`${line} `));
+		if (failure) console.error(`vibeOS session: ${failure}`);
+		controller.abort();
+		teardown(session);
+		message(api, app, failure ? `The native session failed to start: ${failure}` : text);
+	});
+	return session.ready;
+};
+
+// starts APP's program in the shared session (the session starts first when
+// it is not running). A GtkApplication that already runs handles the launch
+// itself over D-Bus, as on XFCE: Thunar and Mousepad open a new window in the
+// running instance, the settings manager presents its window.
+export async function openNativeSessionApp(api: DesktopAPI, app: NativeSessionApp): Promise<number | null> {
+	let session: VibeosSessionApi;
+	try {
+		session = await ensureSession(api, app);
+	} catch {
+		// ensureSession reported it
+		return null;
+	}
+	try {
+		const { pid } = session.spawn(app.argv);
+		// a program that fails at its start says so in a vibeOS window
+		const remove = session.onExit((exit) => {
+			if (exit.pid !== pid) return;
+			remove();
+			if (exit.code === 0 && exit.signal === 0) return;
+			const how = exit.signal ? `signal ${exit.signal}` : `status ${exit.code}`;
+			console.warn(`vibeOS session: ${app.argv.join(' ')} (pid ${pid}) ended with ${how}`);
+			message(api, app, `${app.argv[0]} ended with ${how}.`);
+		});
+		return pid;
+	} catch (error) {
+		const text = error instanceof Error ? error.message : String(error);
+		message(api, app, `${app.argv[0]} could not start: ${text}`);
+		return null;
+	}
+}

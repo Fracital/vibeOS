@@ -4,6 +4,30 @@ import { launchEmulator } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { cachedSiteInfo, inspectSite, installSite } from './catalog';
 import { bootWelcome, openWelcome } from './welcome';
+import { createDocklikeTaskbar } from './docklike';
+import {createXfceLayoutController} from './xfceLayout';
+import {createDesktopContextMenu} from './desktopContextMenu';
+import {createPanelContextMenu, createPanelPopup} from './panelContextMenu';
+import {createWindowContextMenu} from './windowContextMenu';
+import {mountDesktopIcons} from './desktopIcons';
+import {openFileManager} from './fileManager';
+import {openShellTerminal} from './terminal';
+import {createPanelPlugins, legacyPluginId, panelPluginInfo, panelWindowFor, pluginFor, pluginType} from './panelPlugins';
+import type {PanelManager} from './panelPlugins';
+import {createPanelDialogs} from './panelDialogs';
+import {createWorkspaces} from './workspaces';
+import {createSessionController} from './sessionActions';
+import {readPanelWindow} from './xfceLayout';
+import type {PanelInsets} from './xfceLayout';
+import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
+import {openXfceSettings} from './xfceSettings';
+import {getKernel} from './kernel';
+import {xfconf, normalizeShortcut} from './xfconf';
+import {createXfwmEngine} from './xfwmTheme';
+import type {XfwmEngine} from './xfwmTheme';
+import {installXsettings} from './gtkTheme';
+import {installGtkWm} from './gtkWm';
+import type { DocklikeTaskbar, DockWindowHandle } from './docklike';
 import type { AppEntry, DesktopAPI, DesktopWindow, WindowSpec } from './types';
 import { iconUrl } from './types';
 import './desktop.css';
@@ -11,11 +35,69 @@ import './apps.css';
 import './browser.css';
 import './emulator.css';
 import './mouse.css';
+import './xfceLayout.css';
 
-const taskbarHeight = 26;
-const titlebarHeight = 30;
+// The workarea left by the struts of every panel (panelWorkarea() in xfceLayout.ts).
+let workarea: PanelInsets = {top: 26, right: 0, bottom: 0, left: 0};
+const fillWorkarea = (element: HTMLElement): void => {
+	element.style.left = workarea.left + 'px';
+	element.style.top = workarea.top + 'px';
+	element.style.width = Math.max(0, window.innerWidth - workarea.left - workarea.right) + 'px';
+	element.style.height = Math.max(0, window.innerHeight - workarea.top - workarea.bottom) + 'px';
+};
+// The Default theme title bar is 30px; xfwm4 pixmap themes use their title-3 image height.
+let xfwmEngine: XfwmEngine | null = null;
+const titlebarHeight = (): number => xfwmEngine?.frameTop() ?? 30;
 const defaultWallpaper = 'wallpapers/a.png';
 const wallpaperKey = 'vibeos.wallpaper';
+const webLaunchersKey = 'vibeos.docklike.webapps.v1';
+
+interface SavedWebLauncher {
+	id: string;
+	title: string;
+	url: string;
+	icon: string;
+	width: number;
+	height: number;
+}
+
+const webAppId = (url: string): string => {
+	let hash = 2166136261;
+	for(let i = 0; i < url.length; i++){
+		hash ^= url.charCodeAt(i);
+		hash = Math.imul(hash, 16777619);
+	}
+	return 'webapp:' + (hash >>> 0).toString(16);
+};
+
+const readWebLaunchers = (): SavedWebLauncher[] => {
+	try {
+		const raw = JSON.parse(localStorage.getItem(webLaunchersKey) || '[]') as unknown;
+		if(!Array.isArray(raw))return [];
+		return raw.filter((item): item is SavedWebLauncher => {
+			try {
+				if(!item || typeof item !== 'object')return false;
+				const value = item as Record<string, unknown>;
+				if(typeof value.url !== 'string' || value.url.length > 2048)return false;
+				const url = new URL(value.url, location.origin);
+				return ['http:', 'https:'].includes(url.protocol) &&
+					typeof value.id === 'string' && value.id === webAppId(url.href) &&
+					typeof value.title === 'string' && value.title.length <= 150 &&
+					typeof value.icon === 'string' && value.icon.length <= 2048 &&
+					typeof value.width === 'number' && value.width >= 200 && value.width <= 4096 &&
+					typeof value.height === 'number' && value.height >= 120 && value.height <= 4096;
+			}catch {return false;}
+		}).slice(-40);
+	}catch {return [];}
+};
+
+const persistWebLauncher = (launcher: SavedWebLauncher): void => {
+	try {
+		const saved = readWebLaunchers().filter((item) => item.id !== launcher.id);
+		saved.push(launcher);
+		localStorage.setItem(webLaunchersKey, JSON.stringify(saved.slice(-40)));
+	}catch { /* storage may be blocked */ }
+};
 
 const create = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] => {
 	const element = document.createElement(tag);
@@ -25,14 +107,19 @@ const create = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: strin
 };
 
 const positionInsideDesktop = (element: HTMLElement, width: number, height: number, x: number, y: number, fitInside = false) => {
-	const desktopWidth = window.innerWidth;
+	const leftMargin = workarea.left;
+	const rightBoundary = window.innerWidth - workarea.right;
+	const desktopWidth = Math.max(120, rightBoundary - leftMargin);
+	const panelInset = workarea.top + workarea.bottom;
 	const desktopHeight = window.innerHeight;
 	const safeWidth = Math.min(Math.max(120, width), desktopWidth);
-	const safeHeight = Math.min(Math.max(titlebarHeight, height), Math.max(titlebarHeight, desktopHeight - taskbarHeight));
+	const safeHeight = Math.min(Math.max(titlebarHeight(), height), Math.max(titlebarHeight(), desktopHeight - panelInset));
+	const topMargin = workarea.top;
+	const bottomBoundary = desktopHeight - workarea.bottom;
 	element.style.width = `${safeWidth}px`;
 	element.style.height = `${safeHeight}px`;
-	element.style.left = `${Math.min(Math.max(x, fitInside ? 0 : 60 - safeWidth), Math.max(0, desktopWidth - (fitInside ? safeWidth : 60)))}px`;
-	element.style.top = `${safeHeight >= desktopHeight - taskbarHeight ? taskbarHeight : Math.min(Math.max(y, taskbarHeight), Math.max(taskbarHeight, desktopHeight - (fitInside ? safeHeight : titlebarHeight)))}px`;
+	element.style.left = `${Math.min(Math.max(x, fitInside ? leftMargin : 60 - safeWidth), Math.max(leftMargin, rightBoundary - (fitInside ? safeWidth : 60)))}px`;
+	element.style.top = `${safeHeight >= desktopHeight - panelInset ? topMargin : Math.min(Math.max(y, topMargin), Math.max(topMargin, bottomBoundary - (fitInside ? safeHeight : titlebarHeight())))}px`;
 };
 
 export function bootDesktop(): void {
@@ -47,6 +134,8 @@ export function bootDesktop(): void {
 	const windowsLayer = create('main', 'vo-windows');
 	windowsLayer.id = 'vo-windows';
 	windowsLayer.setAttribute('aria-label', 'Open applications');
+	xfwmEngine = createXfwmEngine(root, windowsLayer);
+	installXsettings();
 	const panel = create('header', 'vo-panel');
 	const launcher = create('button', 'vo-applications', 'Applications');
 	launcher.type = 'button';
@@ -55,7 +144,11 @@ export function bootDesktop(): void {
 	const launcherImage = create('img');
 	launcherImage.src = iconUrl('applications-button.png');
 	launcherImage.alt = '';
+	launcher.textContent = '';
 	launcher.prepend(launcherImage);
+	const launcherCaption = document.createElement('span');
+	launcherCaption.textContent = 'Applications';
+	launcher.append(launcherCaption);
 	const clock = create('time', 'vo-clock');
 	clock.title = 'Local date and time';
 	clock.tabIndex = 0;
@@ -65,10 +158,27 @@ export function bootDesktop(): void {
 	const applicationMenu = create('nav', 'vo-application-menu');
 	applicationMenu.setAttribute('aria-label', 'Applications');
 	applicationMenu.hidden = true;
-	const contextMenu = create('nav', 'vo-context-menu');
-	contextMenu.setAttribute('aria-label', 'Desktop menu');
-	contextMenu.hidden = true;
-	root.append(wallpaper, windowsLayer, panel, applicationMenu, contextMenu);
+	root.append(wallpaper, windowsLayer, panel, applicationMenu);
+	// Xfce intelligently hides a panel when another window overlaps it, not
+	// merely because that window has focus. The panel manager measures every
+	// panel from its untransformed geometry so hiding does not oscillate.
+	const measurePanelOcclusion = () => panelPlugins?.updateOcclusion();
+	let panelOcclusionQueued = false;
+	const schedulePanelOcclusion = () => {
+		if(panelOcclusionQueued)return;
+		panelOcclusionQueued = true;
+		requestAnimationFrame(() => {
+			panelOcclusionQueued = false;
+			measurePanelOcclusion();
+		});
+	};
+	// Observe only window shells, not every child mutation from terminals,
+	// browsers or games running inside their content.
+	const occlusionObserver = new MutationObserver(schedulePanelOcclusion);
+	occlusionObserver.observe(windowsLayer,{childList:true});
+	const panelSizeObserver = new ResizeObserver(schedulePanelOcclusion);
+	panelSizeObserver.observe(panel);
+	window.addEventListener('resize',schedulePanelOcclusion);
 	let mouseSettings = readMouseSettings();
 	applyMouseSettings(root, mouseSettings);
 	window.addEventListener('vibeos:mouse-changed', () => {
@@ -78,9 +188,47 @@ export function bootDesktop(): void {
 
 	let topWindow = 100;
 	let serial = 0;
+	const windowHandles = new Map<HTMLElement, DesktopWindow>();
+	let windowsHiddenForDesktop: DesktopWindow[] = [];
+	// transient windows (dialogs) and their parents, modal ones, and the
+	// transients minimized along with their parent
+	const transientParents = new Map<HTMLElement, HTMLElement>();
+	const modalWindows = new Set<HTMLElement>();
+	const minimizedWithParent = new Set<HTMLElement>();
+	const stackBase = (node: HTMLElement): number => node.classList.contains('vo-always-on-top') ? 1000000 : 0;
+	const transientsOf = (parent: HTMLElement): HTMLElement[] => [...transientParents]
+		.filter(([child, owner]) => owner === parent && child.isConnected)
+		.map(([child]) => child)
+		.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
+	// xfwm4 keeps a transient above its parent: raising the parent raises its
+	// transients with it, in their order
+	const raiseTransients = (parent: HTMLElement): void => {
+		for(const child of transientsOf(parent)){
+			topWindow++;
+			child.style.zIndex = String(stackBase(child) + topWindow);
+			raiseTransients(child);
+		}
+	};
+	// the visible modal transient that takes the activation of PARENT
+	const modalOf = (parent: HTMLElement): HTMLElement | null => {
+		for(const child of transientsOf(parent).reverse()){
+			if(child.hidden || !modalWindows.has(child))continue;
+			return modalOf(child) ?? child;
+		}
+		return null;
+	};
+	// set once the GTK window manager is installed (below)
+	let gtkWmLayoutChanged = (): void => {};
+
+	// xfwm4 only hands focus to, cycles and hides windows of the current workspace;
+	// activating a window elsewhere would make src/dom/workspaces.ts switch to it.
+	const onCurrentWorkspace = (node: HTMLElement): boolean => !node.hidden && !node.classList.contains('vo-workspace-hidden');
+	let docklike: DocklikeTaskbar | null = null;
+	let panelPlugins: PanelManager | null = null;
 	let dismissMenus = () => {};
 	let savedWallpaper = defaultWallpaper;
 	try { savedWallpaper = localStorage.getItem(wallpaperKey) || defaultWallpaper; } catch { /* private browsing */ }
+	let xfceLayoutReady = false;
 	const changeWallpaper = (value: string) => {
 		if(/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)) {
 			wallpaper.style.backgroundImage = 'none';
@@ -91,8 +239,29 @@ export function bootDesktop(): void {
 		} else return;
 		savedWallpaper = value;
 		try { localStorage.setItem(wallpaperKey, value); } catch { /* storage unavailable */ }
+		if(xfceLayoutReady && xfconf.getProperty('xfdesktop','/backdrop/screen0/monitor0/workspace0/last-image') !== value){
+			xfconf.setProperty('xfdesktop','/backdrop/screen0/monitor0/workspace0/last-image',value);
+		}
 	};
 	changeWallpaper(savedWallpaper);
+	try {
+		if(!localStorage.getItem('vibeos.xfconf.v1') && savedWallpaper !== defaultWallpaper)
+			xfconf.setProperty('xfdesktop','/backdrop/screen0/monitor0/workspace0/last-image',savedWallpaper);
+	} catch { /* storage unavailable */ }
+	createXfceLayoutController({
+		root, changeWallpaper,
+		onChange(state){
+			const changed = (['top', 'right', 'bottom', 'left'] as const).some(edge => workarea[edge] !== state.workarea[edge]);
+			workarea = {...state.workarea};
+			if(changed)for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')){
+				if(element.classList.contains('vo-maximized'))fillWorkarea(element);
+				else positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
+			}
+			if(changed)gtkWmLayoutChanged();
+			schedulePanelOcclusion();
+		}
+	});
+	xfceLayoutReady = true;
 
 	const openWindow = (spec: WindowSpec): DesktopWindow => {
 		const outerWidth = Math.max(spec.minWidth ?? 220, spec.width ?? 500);
@@ -102,6 +271,7 @@ export function bootDesktop(): void {
 		if(spec.chrome)element.classList.add('vo-window-chrome');
 		element.setAttribute('role', 'dialog');
 		element.setAttribute('aria-label', spec.title);
+		element.dataset.appId = spec.appId ?? '';
 		element.dataset.windowId = `vo-window-${++serial}`;
 		const titlebar = create('div', 'vo-titlebar');
 		const titleIcon = create('img', 'vo-title-icon');
@@ -121,41 +291,99 @@ export function bootDesktop(): void {
 		closeButton.type = 'button';
 		closeButton.title = `Close ${spec.title}`;
 		closeButton.setAttribute('aria-label', `Close ${spec.title}`);
-		controls.append(minButton, maxButton, closeButton);
+		// xfwm4 shade (S) and stick (T) buttons, shown when /general/button_layout lists them.
+		const shadeButton = create('button', 'vo-window-shade');
+		shadeButton.type = 'button';
+		shadeButton.title = 'Shade window';
+		shadeButton.setAttribute('aria-label', 'Shade window');
+		const stickButton = create('button', 'vo-window-stick');
+		stickButton.type = 'button';
+		stickButton.title = 'Always on visible workspace';
+		stickButton.setAttribute('aria-label', 'Always on visible workspace');
+		stickButton.setAttribute('aria-pressed', 'false');
+		// The browser's integrated tab strip keeps exactly its minimize, maximize and close controls.
+		if(spec.chrome)controls.append(minButton, maxButton, closeButton);
+		else controls.append(stickButton, shadeButton, minButton, maxButton, closeButton);
 		titlebar.append(titleIcon, title, controls);
 		const content = create('div', 'vo-window-content');
 		element.append(titlebar, content);
 		windowsLayer.append(element);
+		const windowGeometryObserver = new MutationObserver(schedulePanelOcclusion);
+		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
 		// The original desktop opens settings, wallpaper and web-apps at (50, 50).
 		// Editors, terminals and the browser request centered placement.
 		const initialX = spec.position === 'center' ? Math.max(0, (window.innerWidth - outerWidth) / 2) : (spec.x ?? 50);
 		const initialY = spec.position === 'center' ? (window.innerHeight - (spec.height ?? 418)) / 2 : (spec.y ?? 50);
-			positionInsideDesktop(element, outerWidth, outerHeight, initialX, initialY, spec.position === 'center');
+
+		// a new window always opens fully inside the workarea (AGENTS.md); the
+		// partial off-screen allowance in positionInsideDesktop is for dragging
+		positionInsideDesktop(element, outerWidth, outerHeight, initialX, initialY, true);
 		let maximized = false;
 		let minimized = false;
+		let alwaysOnTop = false;
+		let cleanupWindowMenu = () => {};
 		let restoreBounds: {left: number; top: number; width: number; height: number} | null = null;
-		let taskButton: HTMLButtonElement | null = null;
+		let dockHandle: DockWindowHandle | null = null;
+		let unregisterDock = () => {};
 		const dragCleanups: Array<() => void> = [];
 		const restoreVisibility = () => {
 			if(!minimized)return;
 			minimized = false;
 			element.hidden = false;
-			taskButton?.remove();
-			taskButton = null;
+			docklike?.refreshAll();
 		};
-		const focus = () => {
+		// set while a window opened without focus (focus_new off) has not been activated yet.
+		let unfocusedSince: Element | null = null;
+		// the control that last had keyboard focus in this window, like a GTK window's focus widget.
+		let lastFocused: HTMLElement | null = null;
+		let pointerActivation = false;
+		const focus = (raise = true) => {
 			if(!element.isConnected)return;
+			unfocusedSince = null;
 			restoreVisibility();
+			// the transients minimized with this window come back with it
+			for(const child of transientsOf(element)){
+				if(!minimizedWithParent.delete(child))continue;
+				child.hidden = false;
+			}
 			dismissMenus();
-			topWindow++;
-			element.style.zIndex = String(topWindow);
+			if(raise){
+				topWindow++;
+				element.style.zIndex = String((alwaysOnTop ? 1000000 : 0) + topWindow);
+				raiseTransients(element);
+			}
+			// a modal transient keeps the activation while it is open
+			const modal = modalOf(element);
+			const modalHandle = modal ? windowHandles.get(modal) : undefined;
+			if(modalHandle){
+				modalHandle.focus();
+				return;
+			}
 			for(const node of windowsLayer.querySelectorAll('.vo-window'))node.classList.toggle('vo-active', node === element);
+			// keyboard activation (Alt+Tab, taskbar, workspace switch) moves keyboard focus with it,
+			// so keys never reach the window that was active before. A click lets the browser focus.
+			const current = document.activeElement;
+			if(!pointerActivation && !(current instanceof Node && element.contains(current))){
+				if(lastFocused?.isConnected && element.contains(lastFocused) && !element.hidden)lastFocused.focus({preventScroll: true});
+				else if(current instanceof HTMLElement && current.closest('.vo-window'))current.blur();
+			}
+			docklike?.refreshAll();
 		};
 		const onHostBlur = () => {
+			// An iframe can retain document.activeElement while its OS window is
+			// minimized. Host focus changes must never resurrect that window.
+			if(minimized || element.hidden)return;
 			if(document.activeElement instanceof HTMLIFrameElement && element.contains(document.activeElement))focus();
 		};
+		// One shared listener per window, so repeated mutations do not stack
+		// handlers. A browser tab iframe can move to another window with
+		// moveBefore, so ignore frames this window no longer contains.
+		const onFrameFocus = (event: Event) => {
+			if(!(event.currentTarget instanceof Node) || !element.contains(event.currentTarget))return;
+			if(!minimized && !element.hidden)focus();
+		};
 		const trackIframes = () => {
-			for(const frame of element.querySelectorAll('iframe'))frame.addEventListener('focus', focus);
+			for(const frame of element.querySelectorAll('iframe'))frame.addEventListener('focus', onFrameFocus);
 		};
 		const frameObserver = new MutationObserver(trackIframes);
 		frameObserver.observe(content, {childList: true, subtree: true});
@@ -166,39 +394,63 @@ export function bootDesktop(): void {
 			if(closed || (spec.beforeClose && spec.beforeClose() === false))return;
 			closed = true;
 			try { onDestroy?.(); } finally {
+				windowGeometryObserver.disconnect();
+				cleanupWindowMenu();
 				for(const cleanup of dragCleanups)cleanup();
-				taskButton?.remove();
+				unregisterDock();
+				windowHandles.delete(element);
+				transientParents.delete(element);
+				modalWindows.delete(element);
+				minimizedWithParent.delete(element);
+				windowsHiddenForDesktop = windowsHiddenForDesktop.filter(window => window.element !== element);
 				frameObserver.disconnect();
 				window.removeEventListener('blur', onHostBlur);
 				element.remove();
 			}
-			const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')].filter((node) => !node.hidden);
+			const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')].filter(onCurrentWorkspace);
 			remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
 			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
+			docklike?.refreshAll();
 		};
 		const minimize = () => {
 			if(closed || minimized)return;
 			minimized = true;
 			element.hidden = true;
 			element.classList.remove('vo-active');
-			const entry = create('button', 'vo-task-entry');
-			entry.type = 'button';
-			entry.title = `Restore ${title.textContent || spec.title}`;
-			entry.setAttribute('aria-label', entry.title);
-			const image = create('img');
-			image.alt = '';
-			image.src = titleIcon.src;
-			entry.append(image, create('span', '', title.textContent || spec.title));
-			entry.addEventListener('click', focus);
-			taskButtons.append(entry);
-			taskButton = entry;
-			const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')].filter((node) => !node.hidden);
+			for(const child of transientsOf(element)){
+				if(child.hidden)continue;
+				child.hidden = true;
+				child.classList.remove('vo-active');
+				minimizedWithParent.add(child);
+			}
+			const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')].filter(onCurrentWorkspace);
 			remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
 			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
+			docklike?.refreshAll();
+		};
+		let shadedHeight = 0;
+		const toggleShade = () => {
+			if(closed)return;
+			focus();
+			if(element.classList.contains('vo-shaded')){
+				element.classList.remove('vo-shaded');
+				element.style.height = `${shadedHeight}px`;
+			}else{
+				shadedHeight = element.offsetHeight;
+				element.classList.add('vo-shaded');
+				element.style.height = `${titlebar.offsetHeight + (maximized ? 0 : xfwmEngine?.frameBottom() ?? 0)}px`;
+			}
+			shadeButton.title = element.classList.contains('vo-shaded') ? 'Unshade window' : 'Shade window';
+			shadeButton.setAttribute('aria-label', shadeButton.title);
+		};
+		const toggleStick = () => {
+			const sticky = element.classList.toggle('vo-sticky');
+			stickButton.setAttribute('aria-pressed', String(sticky));
 		};
 		const toggleMaximize = () => {
 			if(closed)return;
 			focus();
+			if(element.classList.contains('vo-shaded'))toggleShade();
 			if(maximized && restoreBounds){
 				maximized = false;
 				element.classList.remove('vo-maximized');
@@ -213,10 +465,7 @@ export function bootDesktop(): void {
 				};
 				maximized = true;
 				element.classList.add('vo-maximized');
-				element.style.left = '0px';
-				element.style.top = `${taskbarHeight}px`;
-				element.style.width = `${window.innerWidth}px`;
-				element.style.height = `${window.innerHeight - taskbarHeight}px`;
+				fillWorkarea(element);
 			}
 			maxButton.title = maximized ? 'Restore window' : 'Maximize window';
 			maxButton.setAttribute('aria-label', maxButton.title);
@@ -234,12 +483,23 @@ export function bootDesktop(): void {
 				handle.setPointerCapture(event.pointerId);
 				const onMove = (current: PointerEvent) => {
 					if(current.pointerId !== event.pointerId)return;
-					const sensitivity = mouseSettings.sensitivity;
+					const speed = mouseSettings.speed;
 					const dx = current.clientX - startX;
 					const dy = current.clientY - startY;
-					const responseX = 1 + (sensitivity - 1) * Math.min(1, Math.abs(dx) / 55);
-					const responseY = 1 + (sensitivity - 1) * Math.min(1, Math.abs(dy) / 55);
-					positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, startLeft + dx * responseX, startTop + dy * responseY);
+						let nextX = startLeft + dx * speed;
+						let nextY = startTop + dy * speed;
+						if(xfconf.getProperty('xfwm4', '/general/snap_to_border')){
+							const threshold = xfconf.getProperty('xfwm4', '/general/snap_width');
+							const left = workarea.left;
+							const right = window.innerWidth - workarea.right - element.offsetWidth;
+							const top = workarea.top;
+							const bottom = window.innerHeight - workarea.bottom - element.offsetHeight;
+							if(Math.abs(nextX - left) <= threshold)nextX = left;
+							else if(Math.abs(nextX - right) <= threshold)nextX = right;
+							if(Math.abs(nextY - top) <= threshold)nextY = top;
+							else if(Math.abs(nextY - bottom) <= threshold)nextY = bottom;
+						}
+						positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, nextX, nextY);
 				};
 				const stop = () => {
 					handle.removeEventListener('pointermove', onMove);
@@ -267,23 +527,85 @@ export function bootDesktop(): void {
 			close,
 			setTitle(value) {
 				title.textContent = value;
+				if(dockHandle)dockHandle.title = value;
 				element.setAttribute('aria-label', value);
 				closeButton.title = `Close ${value}`;
 				closeButton.setAttribute('aria-label', `Close ${value}`);
+				if(dockHandle)docklike?.refreshWindow(dockHandle);
 			},
 			setIcon(value) {
 				titleIcon.src = iconUrl(value);
+				if(dockHandle){
+					dockHandle.icon = titleIcon.src;
+					docklike?.refreshWindow(dockHandle);
+				}
+			},
+			setAppId(value) {
+				element.dataset.appId = value;
+				if(dockHandle){
+					dockHandle.appId = value;
+					docklike?.refreshWindow(dockHandle);
+				}
 			},
 			setSize(width, height) {
 				if(maximized)return;
 				positionInsideDesktop(element, width, height, element.offsetLeft, element.offsetTop, true);
 			},
+			setBounds(left, top, width, height) {
+				if(maximized || closed)return;
+				positionInsideDesktop(element, width, height, left, top, true);
+			},
+			setTransientFor(parent) {
+				if(parent == null || parent.element === element){
+					transientParents.delete(element);
+					return;
+				}
+				transientParents.set(element, parent.element);
+				if(Number(element.style.zIndex) <= Number(parent.element.style.zIndex)){
+					topWindow++;
+					element.style.zIndex = String(stackBase(element) + topWindow);
+				}
+			},
+			setModal(modal) {
+				if(modal)modalWindows.add(element);
+				else modalWindows.delete(element);
+			},
 		};
 		minButton.addEventListener('click', (event) => { event.stopPropagation(); minimize(); });
 		maxButton.addEventListener('click', (event) => { event.stopPropagation(); toggleMaximize(); });
 		closeButton.addEventListener('click', (event) => { event.stopPropagation(); close(); });
-		element.addEventListener('pointerdown', focus);
-		element.addEventListener('focusin', focus);
+		shadeButton.addEventListener('click', (event) => { event.stopPropagation(); toggleShade(); });
+		stickButton.addEventListener('click', (event) => { event.stopPropagation(); toggleStick(); });
+		cleanupWindowMenu = createWindowContextMenu({
+			window: element,
+			titlebar,
+			focus, minimize, close, toggleMaximize,
+			isMaximized: () => maximized,
+			isAlwaysOnTop: () => alwaysOnTop,
+			toggleAlwaysOnTop: () => {
+				alwaysOnTop = !alwaysOnTop;
+				element.classList.toggle('vo-always-on-top', alwaysOnTop);
+				focus();
+			},
+		});
+		element.addEventListener('pointerdown', () => {
+			pointerActivation = true;
+			try { focus(xfconf.getProperty('xfwm4', '/general/raise_on_click')); } finally { pointerActivation = false; }
+		});
+		// keyboard focus entering an inactive window activates and raises it. A click already
+		// activated the window on pointerdown, honoring raise_on_click, so it is left alone.
+		element.addEventListener('focusin', (event) => {
+			if(event.target instanceof HTMLElement && event.target !== element)lastFocused = event.target;
+			// an app focusing its own input while it opens must not take focus that
+			// focus_new kept on the active window, so keyboard focus goes back there.
+			if(unfocusedSince){
+				const previous = unfocusedSince;
+				if(previous instanceof HTMLElement && previous.isConnected && !element.contains(previous))previous.focus({preventScroll: true});
+				else (document.activeElement as HTMLElement | null)?.blur();
+				return;
+			}
+			if(!minimized && !element.hidden && !element.classList.contains('vo-active'))focus();
+		});
 		bindDrag(titlebar);
 		titlebar.addEventListener('dblclick', toggleMaximize);
 
@@ -313,8 +635,12 @@ export function bootDesktop(): void {
 					const fromBottom = edge.includes('bottom');
 					const desiredWidth = fromLeft ? width - dx : fromRight ? width + dx : width;
 					const desiredHeight = fromBottom ? height + dy : height;
-					const newWidth = Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), window.innerWidth);
-					const newHeight = Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), window.innerHeight - taskbarHeight);
+					// a captured pointer can leave the viewport; the dragged edge stops at the workarea
+					// border so the opposite edge stays put and the window keeps fitting the desktop.
+					const maxWidth = fromLeft ? left + width - workarea.left : fromRight ? window.innerWidth - workarea.right - left : window.innerWidth;
+					const maxHeight = window.innerHeight - workarea.bottom - top;
+					const newWidth = Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), Math.max(width, maxWidth));
+					const newHeight = Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), Math.max(height, maxHeight));
 					positionInsideDesktop(element, newWidth, newHeight, fromLeft ? left + width - newWidth : left, top);
 				};
 				const stop = () => {
@@ -327,24 +653,55 @@ export function bootDesktop(): void {
 				handle.addEventListener('pointercancel', stop);
 			});
 		}
-		focus();
+		if(xfconf.getProperty('xfwm4', '/general/focus_new') ||
+			!windowsLayer.querySelector('.vo-window.vo-active'))focus();
+		else unfocusedSince = document.activeElement ?? document.body;
 		try { onDestroy = spec.render(win); } catch(error) {
 			const message = create('pre', 'vo-window-error', String(error));
 			content.append(message);
 			console.error(error);
 		}
+		if(!closed){
+			windowHandles.set(element, win);
+			dockHandle = {
+				id: element.dataset.windowId!,
+				appId: spec.appId ?? 'window:' + spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+				title: title.textContent || spec.title,
+				icon: titleIcon.src,
+				element,
+				focus,
+				minimize,
+				isMinimized: () => minimized,
+				isActive: () => !minimized && element.classList.contains('vo-active'),
+				close,
+			};
+			unregisterDock = docklike?.registerWindow(dockHandle) ?? (() => {});
+		}
 		return win;
 	};
 
-	const openWebApp = (title: string, url: string, icon?: string, width = 850, height = 600): DesktopWindow =>
-		openWindow({
+	const openWebApp = (title: string, url: string, icon?: string, width = 850, height = 600): DesktopWindow => {
+		const absoluteUrl = new URL(url, location.origin).href;
+		const id = webAppId(absoluteUrl);
+		const launcher: SavedWebLauncher = {
+			id, title, url: absoluteUrl, icon: iconUrl(icon ?? 'mimetypes/16/html.png'),
+			width, height,
+		};
+		persistWebLauncher(launcher);
+		docklike?.registerLauncher({
+			id, title, icon: launcher.icon,
+			launch: () => {openWebApp(title, url, icon, width, height);},
+		});
+		return openWindow({
 			title,
+			appId: id,
 			icon: icon ?? 'mimetypes/16/html.png',
 			width,
 			height,
 			render(win) {
 				win.content.classList.add('vo-web-app');
-				const external = /^https?:\/\//i.test(url);
+				const external = /^https?:\/\//i.test(url) &&
+					new URL(url, location.origin).origin !== location.origin;
 				const iframe = create('iframe', 'vo-web-app-frame');
 				iframe.title = title;
 				iframe.referrerPolicy = 'no-referrer';
@@ -394,6 +751,7 @@ export function bootDesktop(): void {
 				};
 			},
 		});
+	};
 
 	const api: DesktopAPI = {
 		openWindow,
@@ -404,7 +762,66 @@ export function bootDesktop(): void {
 		installWebApp: async (url, kind, doc) => { await installSite(url, kind, doc); },
 		changeWallpaper,
 		getWallpaper: () => savedWallpaper,
+		panel: {
+			listItems: () => docklike?.listItems() ?? [],
+			pin: (id, value) => {docklike?.pin(id, value);},
+			move: (id, direction) => {docklike?.move(id, direction);},
+			plugins: {
+				list: () => panelPlugins?.list() ?? [],
+				add: type => {
+					const first = panelPlugins?.panels()[0];
+					if(first !== undefined)panelPlugins?.addPlugin(first, type);
+				},
+				remove: id => {panelPlugins?.removePlugin(legacyPluginId(id));},
+				move: (id,direction) => {panelPlugins?.movePlugin(legacyPluginId(id), direction === 'left' ? -1 : 1);},
+			},
+		},
 	};
+
+	// vibeOS is the window manager of GTK Broadway toplevels (src/dom/gtkWm.ts)
+	const gtkWm = installGtkWm({
+		api,
+		root,
+		windowsLayer,
+		workarea: () => workarea,
+	});
+	gtkWmLayoutChanged = () => gtkWm.layoutChanged();
+
+	mountDesktopIcons({
+		host: root,
+		openFileManager(path){openFileManager(api,path);},
+	});
+
+	const launchByLabel = (label: string): void => {
+		const visit = (entries: AppEntry[]): (() => void) | undefined => {
+			for(const entry of entries){
+				if(entry.label === label && entry.action)return entry.action;
+				if(entry.children){
+					const action = visit(entry.children);
+					if(action)return action;
+				}
+			}
+			return undefined;
+		};
+		visit(createApplications(api))?.();
+	};
+	docklike = createDocklikeTaskbar(taskButtons, [
+		{id: 'browser', title: 'vibeBrowser', icon: iconUrl('apps/16/internet-web-browser.png'), launch: () => api.openBrowser()},
+		{id: 'editor', title: 'Text Editor', icon: iconUrl('categories/16/applications-office.png'), launch: () => launchByLabel('Text Editor')},
+		{id: 'shell', title: 'Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchByLabel('Terminal')},
+		{id: 'terminal', title: 'JS Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchByLabel('JS Terminal')},
+		{id: 'settings', title: 'vibeOS Settings', icon: iconUrl('categories/16/package_settings.png'), launch: () => launchByLabel('vibeOS settings')},
+		{id: 'emulator', title: 'Emulator', icon: iconUrl('apps/16/bash.png'), launch: () => api.openEmulator()},
+		{id: 'wallpaper', title: 'Wallpaper Picker', icon: iconUrl('apps/24/preferences-desktop-wallpaper.png'), launch: () => launchByLabel('Wallpaper Picker')},
+	]);
+	for(const item of readWebLaunchers()){
+		docklike.registerLauncher({
+			id: item.id,
+			title: item.title,
+			icon: item.icon,
+			launch: () => {openWebApp(item.title, item.url, item.icon, item.width, item.height);},
+		});
+	}
 
 	const readApplications = (): AppEntry[] => {
 		const entries = createApplications(api);
@@ -431,7 +848,8 @@ export function bootDesktop(): void {
 		picture.src = iconUrl(entry.icon);
 		picture.alt = '';
 		picture.onerror = () => { picture.onerror = null; picture.src = iconUrl('mimetypes/16/html.png'); };
-		const label = create('span', '', entry.label);
+		const showGeneric = xfconf.getProperty('xfce4-panel', '/plugins/plugin-1/show-generic-names');
+		const label = create('span', '', showGeneric && entry.genericName ? entry.genericName : entry.label);
 		item.append(picture, label);
 		row.append(item);
 		if(entry.children?.length) {
@@ -490,79 +908,304 @@ export function bootDesktop(): void {
 		applicationMenu.replaceChildren(...applications.map(buildRow));
 	};
 	renderApplicationMenu();
-	window.addEventListener('vibeos:apps-changed', renderApplicationMenu);
+	const applyApplicationsMenuSettings = () => {
+		const channel = 'xfce4-panel';
+		const icon = xfconf.getProperty(channel, '/plugins/plugin-1/button-icon');
+		const title = xfconf.getProperty(channel, '/plugins/plugin-1/button-title');
+		const showTitle = xfconf.getProperty(channel, '/plugins/plugin-1/show-button-title');
+		const showIcons = xfconf.getProperty(channel, '/plugins/plugin-1/show-menu-icons');
+		const showTooltips = xfconf.getProperty(channel, '/plugins/plugin-1/show-tooltips');
+		const genericNames = xfconf.getProperty(channel, '/plugins/plugin-1/show-generic-names');
+		launcherImage.src = iconUrl(icon);
+		launcherCaption.textContent = title;
+		launcherCaption.hidden = !showTitle;
+		launcher.title = title;
+		launcher.classList.toggle('vo-applications-icon-only', !showTitle);
+		launcher.style.width = showTitle ? 'auto' : '32px';
+		launcher.style.minWidth = showTitle ? '102px' : '32px';
+		applicationMenu.classList.toggle('vo-hide-menu-icons', !showIcons);
+		applicationMenu.classList.toggle('vo-hide-menu-tooltips', !showTooltips);
+		applicationMenu.classList.toggle('vo-show-generic-names', genericNames);
+		for(const item of applicationMenu.querySelectorAll<HTMLElement>('.vo-menu-item')){
+			if(!showTooltips)item.removeAttribute('title');
+		}
+	};
+	applyApplicationsMenuSettings();
+	window.addEventListener('vibeos:apps-changed', () => {
+		renderApplicationMenu();
+		applyApplicationsMenuSettings();
+	});
+	xfconf.subscribe(() => {
+		renderApplicationMenu();
+		applyApplicationsMenuSettings();
+	}, {channel: 'xfce4-panel'});
+	// Open the menu beside the Applications Menu button on whichever panel and
+	// edge holds it, measured from the panel's untransformed geometry.
+	const placeApplicationMenu = () => {
+		const owner = launcher.closest<HTMLElement>('.vo-panel');
+		const panelId = owner?.dataset.panelId === undefined ? null : Number(owner.dataset.panelId);
+		const rect = panelId === null || owner?.hidden ? null : panelPlugins?.panelRect(panelId) ?? null;
+		applicationMenu.style.bottom = 'auto';
+		if(!rect || !launcher.isConnected){
+			applicationMenu.style.left = workarea.left + 'px';
+			applicationMenu.style.top = workarea.top + 'px';
+			return;
+		}
+		const x = rect.x + launcher.offsetLeft;
+		const y = rect.y + launcher.offsetTop;
+		const edge = owner?.dataset.edge;
+		const width = applicationMenu.offsetWidth || 160;
+		if(edge === 'left'){
+			applicationMenu.style.left = (x + launcher.offsetWidth) + 'px';
+			applicationMenu.style.top = y + 'px';
+		}else if(edge === 'right'){
+			applicationMenu.style.left = Math.max(0, x - width) + 'px';
+			applicationMenu.style.top = y + 'px';
+		}else if(edge === 'bottom' || y + launcher.offsetHeight / 2 > window.innerHeight / 2){
+			applicationMenu.style.left = Math.min(x, window.innerWidth - width) + 'px';
+			applicationMenu.style.top = 'auto';
+			applicationMenu.style.bottom = (window.innerHeight - y) + 'px';
+		}else{
+			applicationMenu.style.left = Math.min(x, window.innerWidth - width) + 'px';
+			applicationMenu.style.top = (y + launcher.offsetHeight) + 'px';
+		}
+	};
 	const setMenu = (open: boolean) => {
 		applicationMenu.hidden = !open;
+		if(open)placeApplicationMenu();
 		launcher.classList.toggle('vo-open', open);
 		launcher.setAttribute('aria-expanded', String(open));
 		if(!open)for(const row of applicationMenu.querySelectorAll<HTMLElement>('.vo-expanded')){
 			row.classList.remove('vo-expanded');
 			row.querySelector(':scope > button')?.setAttribute('aria-expanded', 'false');
 		}
-		if(open)contextMenu.hidden = true;
 	};
+	const createDesktopFile = async (kind: 'folder' | 'file'): Promise<void> => {
+		const name = window.prompt(kind === 'folder' ? 'New folder name:' : 'New file name:',
+			kind === 'folder' ? 'New Folder' : 'New File.txt');
+		if(name === null)return;
+		if(!name || name === '.' || name === '..' || name !== name.trim() ||
+			name.length > 120 || /[\/\\\u0000-\u001f\u007f]/.test(name)){
+			window.alert('Choose a valid name without slashes or control characters.');
+			return;
+		}
+		try{
+			const {fs} = await getKernel();
+			const desktopDirectory = '/home/user/Desktop';
+			await fs.mkdir(desktopDirectory, {recursive: true});
+			const target = desktopDirectory + '/' + name;
+			if(await fs.exists(target)){
+				window.alert('A file or folder with that name already exists.');
+				return;
+			}
+			if(kind === 'folder')await fs.mkdir(target);
+			else await fs.writeFile(target, '');
+			window.dispatchEvent(new Event('vibeos:files-changed'));
+		}catch(error){
+			window.alert('Could not create the ' + kind + ': ' + (error instanceof Error ? error.message : String(error)));
+		}
+	};
+	const desktopMenus = createDesktopContextMenu({
+		root,
+		launch: launchByLabel,
+		applications: () => readApplications(),
+		openApplications: () => {
+			setMenu(true);
+			applicationMenu.querySelector<HTMLButtonElement>('.vo-menu-item')?.focus({preventScroll: true});
+		},
+		listWindows: () => [...windowHandles.values()],
+		...(globalThis.crossOriginIsolated && typeof navigator.storage?.getDirectory === 'function' ? {
+			createFolder: () => {void createDesktopFile('folder');},
+			createFile: () => {void createDesktopFile('file');},
+			canPaste: () => guestClipboardGet() !== null,
+			paste: () => {
+				void (async()=>{
+					try {
+						await (await getKernel()).fs.mkdir('/home/user/Desktop',{recursive:true});
+						await guestClipboardPaste('/home/user/Desktop');
+					}catch(error){
+						window.alert('Cannot paste onto desktop: ' + (error instanceof Error ? error.message : String(error)));
+					}
+				})();
+			},
+		} : {}),
+		refresh: () => {
+			renderApplicationMenu();
+			applyApplicationsMenuSettings();
+			docklike?.refreshAll();
+			window.dispatchEvent(new Event('vibeos:files-changed'));
+		},
+		panelTop: () => workarea.top,
+		panelBottom: () => workarea.bottom,
+	});
+	const listWindows = (): DesktopWindow[] => [...windowHandles.values()];
+	const popup = createPanelPopup(root);
+	const workspaces = createWorkspaces(windowsLayer, listWindows);
+	const session = createSessionController({root, listWindows, userName: 'user'});
+	panelPlugins = createPanelPlugins({
+		root, panel, applications: launcher, tasks: taskButtons, clock, windowsLayer, popup, workspaces, session,
+		userName: 'user',
+		listWindows,
+		menuEntries: readApplications,
+		openUrl: url => api.openBrowser(url),
+		showDesktop: () => toggleShowDesktop(),
+		openFolder: path => openFileManager(api, path),
+		openFile: path => openFileManager(api, path.slice(0, path.lastIndexOf('/')) || '/', path),
+		openTerminal: path => openShellTerminal(api, path),
+	});
+	const panelDialogs = createPanelDialogs({
+		api,
+		manager: () => panelPlugins,
+		menuEntries: readApplications,
+		openUrl: url => api.openBrowser(url),
+		openSettings: (tab, panelId) => openXfceSettings(api, 'panel', tab, panelId),
+	});
+	const panelMenus = createPanelContextMenu({
+		root, popup,
+		pluginAt: target => {
+			const id = pluginFor(target);
+			const type = id === null ? null : pluginType(id);
+			if(id === null || !type)return null;
+			return {
+				id, name: panelPluginInfo[type].name, configurable: panelPluginInfo[type].configurable,
+				// plugins/pager/pager.c adds its own entry to the plugin menu.
+				extra: type === 'pager' ? [{label: 'Workspace Settings...', icon: 'apps/16/cs-screen.png', activate: () => panelDialogs.workspaceSettings()}] : [],
+			};
+		},
+		panelAt: target => panelWindowFor(target),
+		isLocked: panelId => readPanelWindow(panelId).locked,
+		setLocked: (panelId, locked) => xfconf.setProperty('xfce4-panel', `/panels/panel-${panelId}/position-locked` as const, locked),
+		properties: plugin => panelDialogs.properties(plugin),
+		about: plugin => panelDialogs.about(plugin),
+		move: plugin => panelPlugins?.beginMove(plugin),
+		remove: plugin => panelDialogs.removePlugin(plugin),
+		addItems: panelId => panelDialogs.addItems(panelId),
+		preferences: panelId => openXfceSettings(api, 'panel', 'Display', panelId),
+		logout: () => session.showLogoutDialog(),
+		help: () => api.openBrowser('https://docs.xfce.org/xfce/xfce4-panel/start'),
+		aboutPanel: () => panelDialogs.aboutPanel(),
+	});
 	dismissMenus = () => {
 		setMenu(false);
-		contextMenu.hidden = true;
+		desktopMenus.dismiss();
+		panelMenus.dismiss();
 	};
-	launcher.addEventListener('click', (event) => { event.stopPropagation(); setMenu(applicationMenu.hidden); });
+	launcher.addEventListener('click', (event) => {
+		event.stopPropagation();
+		desktopMenus.dismiss();
+		panelMenus.dismiss();
+		setMenu(applicationMenu.hidden);
+	});
 
-	const addContextItem = (label: string, icon: string, action: () => void) => {
-		const item = create('button', 'vo-menu-item');
-		item.type = 'button';
-		const picture = create('img');
-		picture.src = iconUrl(icon);
-		picture.alt = '';
-		item.append(picture, create('span', '', label));
-		item.addEventListener('click', (event) => {
+	const toggleShowDesktop = (): void => {
+		if(windowsHiddenForDesktop.length){
+			// restore bottom to top so the stacking order and the active window come back.
+			const restore = [...windowsHiddenForDesktop].sort((a,b) => Number(a.element.style.zIndex) - Number(b.element.style.zIndex));
+			windowsHiddenForDesktop = [];
+			for(const win of restore)if(win.element.isConnected)win.focus();
+			return;
+		}
+		windowsHiddenForDesktop = [...windowHandles.values()].filter(win => onCurrentWorkspace(win.element));
+		for(const win of windowsHiddenForDesktop)win.minimize();
+	};
+	const activeWindow = (): DesktopWindow | undefined => {
+		const node = windowsLayer.querySelector<HTMLElement>('.vo-window.vo-active:not([hidden])');
+		return node ? windowHandles.get(node) : undefined;
+	};
+	const cycleWindow = (): void => {
+		const visible = [...windowHandles.values()].filter(win => onCurrentWorkspace(win.element));
+		if(visible.length < 2)return;
+		visible.sort((a,b) => Number(a.element.style.zIndex) - Number(b.element.style.zIndex));
+		visible[0].focus();
+	};
+	const shortcutFromEvent = (event: KeyboardEvent): string | null => {
+		const raw = event.key === ' ' ? 'Space' : event.key.startsWith('Arrow') ? event.key.slice(5) : event.key;
+		const modifiers = [
+			event.ctrlKey ? 'Ctrl' : '',
+			event.altKey ? 'Alt' : '',
+			event.shiftKey ? 'Shift' : '',
+			event.metaKey ? 'Meta' : '',
+		].filter(Boolean);
+		try{return normalizeShortcut([...modifiers, raw].join('+'));}
+		catch{return null;}
+	};
+	// xfsettingsd and xfwm4 grab their keys globally, so the bindings run in the capture
+	// phase before a focused app (xterm, an editor) can consume the chord. While the lock
+	// screen or the greeter makes the desktop inert, like a keyboard grab, none of them run.
+	document.addEventListener('keydown', event => {
+		if(event.defaultPrevented || event.repeat || windowsLayer.closest('[inert]'))return;
+		const target = event.target;
+		if(target instanceof Element && target.closest('.vo-xfce-shortcut-capture'))return;
+		const chord = shortcutFromEvent(event);
+		if(!chord)return;
+		const shortcuts = xfconf.getChannel('xfce4-keyboard-shortcuts');
+		if(!shortcuts['/general/enabled'])return;
+		let handled = true;
+		if(chord === shortcuts['/commands/launch-terminal'])launchByLabel('Terminal');
+		else if(chord === shortcuts['/commands/launch-browser'])api.openBrowser();
+		else if(chord === shortcuts['/commands/show-desktop'])toggleShowDesktop();
+		else if(chord === shortcuts['/commands/close-window'])activeWindow()?.close();
+		else if(chord === shortcuts['/commands/switch-window'])cycleWindow();
+		else if(chord === shortcuts['/commands/maximize-window'])activeWindow()?.toggleMaximize();
+		else if(chord === shortcuts['/commands/next-workspace'] && workspaces.count() > 1)
+			workspaces.activate((workspaces.active() + 1) % workspaces.count());
+		else if(chord === shortcuts['/commands/custom/open-terminal'])launchByLabel('Terminal');
+		else if(chord === shortcuts['/commands/custom/open-browser'])api.openBrowser();
+		else if(chord === shortcuts['/commands/custom/open-settings'])launchByLabel('Settings Manager');
+		else if(chord === shortcuts['/commands/custom/show-applications'])setMenu(applicationMenu.hidden);
+		else if(chord === shortcuts['/commands/custom/window-close'])activeWindow()?.close();
+		else if(chord === shortcuts['/commands/custom/window-minimize'])activeWindow()?.minimize();
+		else if(chord === shortcuts['/commands/custom/window-maximize'])activeWindow()?.toggleMaximize();
+		else if(chord === shortcuts['/commands/custom/window-cycle'])cycleWindow();
+		else handled = false;
+		if(handled){
+			event.preventDefault();
 			event.stopPropagation();
-			contextMenu.hidden = true;
-			action();
-		});
-		contextMenu.append(item);
-	};
-	const findAction = (label: string): (() => void) | undefined => {
-		const search = (entries: AppEntry[]): (() => void) | undefined => {
-			for(const entry of entries) {
-				if(entry.label === label)return entry.action;
-				const inside = entry.children && search(entry.children);
-				if(inside)return inside;
-			}
-			return undefined;
-		};
-		return search(applications);
-	};
-	addContextItem('Change wallpaper', 'apps/16/preferences-desktop-wallpaper.png', findAction('Wallpaper Picker') ?? (() => {}));
-	addContextItem('JS Terminal', 'apps/16/bash.png', findAction('JS Terminal') ?? (() => {}));
+		}
+	}, true);
 
+	const onDesktopBackground = (target: EventTarget | null): boolean => target instanceof Element &&
+		(target === root || target === windowsLayer || target === wallpaper) && !desktopMenus.contains(target);
+	root.tabIndex = 0;
+	root.setAttribute('aria-label', 'vibeOS desktop');
 	root.addEventListener('contextmenu', (event) => {
 		if(!(event.target instanceof Element))return;
-		if(event.target.closest('.vo-window, .vo-panel, .vo-application-menu, .vo-context-menu'))return;
+		if(!onDesktopBackground(event.target))return;
 		event.preventDefault();
 		setMenu(false);
-		contextMenu.style.left = `${Math.max(0, Math.min(window.innerWidth - 162, event.clientX))}px`;
-		contextMenu.style.top = `${Math.max(taskbarHeight, Math.min(window.innerHeight - 53, event.clientY))}px`;
-		contextMenu.hidden = false;
+		desktopMenus.showRoot(event.clientX, event.clientY);
+	});
+	root.addEventListener('auxclick', (event) => {
+		if(event.button !== 1 || !onDesktopBackground(event.target))return;
+		event.preventDefault();
+		setMenu(false);
+		desktopMenus.showWindows(event.clientX, event.clientY);
+	});
+	root.addEventListener('keydown', (event) => {
+		if(event.target !== root)return;
+		if(event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))return;
+		event.preventDefault();
+		event.stopPropagation();
+		setMenu(false);
+		desktopMenus.showRoot(workarea.left + 16, workarea.top + 16);
 	});
 	document.addEventListener('pointerdown', (event) => {
 		const target = event.target;
 		if(!(target instanceof Element))return;
 		if(!target.closest('.vo-application-menu, .vo-applications'))setMenu(false);
-		if(!target.closest('.vo-context-menu'))contextMenu.hidden = true;
+		if(!desktopMenus.contains(target))desktopMenus.dismiss();
+		if(!panelMenus.contains(target))panelMenus.dismiss();
 	});
 	document.addEventListener('keydown', (event) => {
 		if(event.key === 'Escape') {
 			setMenu(false);
-			contextMenu.hidden = true;
+			desktopMenus.dismiss();
 		}
 	});
 	window.addEventListener('resize', () => {
 		for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')) {
 			if(element.classList.contains('vo-maximized')){
-				element.style.left = '0px';
-				element.style.top = `${taskbarHeight}px`;
-				element.style.width = `${window.innerWidth}px`;
-				element.style.height = `${window.innerHeight - taskbarHeight}px`;
+				fillWorkarea(element);
 				continue;
 			}
 				positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, element.offsetLeft, element.offsetTop, true);
@@ -581,5 +1224,5 @@ export function bootDesktop(): void {
 	};
 	refreshClock();
 	window.setInterval(refreshClock, 15000);
-		bootWelcome(api);
+	bootWelcome(api);
 }

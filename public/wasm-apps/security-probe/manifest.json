@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "id": "vibeos_security_probe",
+  "title": "WASM Sandbox Security Probe",
+  "description": "Test fixture for checking the opaque sandbox origin and CSP network restrictions",
+  "runtime": "module",
+  "js": "probe.mjs",
+  "width": 480,
+  "height": 300
+}

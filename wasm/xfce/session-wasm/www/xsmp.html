@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vibeOS XSMP smoke</title>
+<style>
+	body {
+		margin: 0;
+		padding: 12px;
+		background: #1e2a36;
+		color: #e8eef4;
+		font: 13px/1.45 monospace;
+	}
+	.pass {
+		color: #8fdc8f;
+	}
+	.fail {
+		color: #ff8a8a;
+	}
+</style>
+</head>
+<body>
+<h1>XSMP over libICE/libSM, two wasm processes</h1>
+<pre id="log"></pre>
+<script type="module">
+// the session manager test program starts iceauth and the client itself;
+// the page is only the kernel (processes, inbox, ICE routing, home files)
+import { ProcKernel } from './proc-kernel.mjs';
+
+const out = document.getElementById('log');
+const lines = [];
+window.vibeosSessionLog = lines;
+const log = (text)=>{
+	lines.push(text);
+	const row = document.createElement('div');
+	if(/\bPASS\b/.test(text))row.className = 'pass';
+	if(/\bFAIL\b/.test(text))row.className = 'fail';
+	row.textContent = text;
+	out.appendChild(row);
+	console.log(text);
+};
+if(!crossOriginIsolated)log('page: FAIL not cross-origin isolated');
+const kernel = new ProcKernel({
+	log,
+	programs: {
+		'xsmp-manager': { script: 'xsmp-manager.js', factory: 'create_xsmp_manager' },
+		'xsmp-client': { script: 'xsmp-client.js', factory: 'create_xsmp_client' },
+		iceauth: { script: 'iceauth.js', factory: 'createIceauth' }
+	}
+});
+window.vibeosKernel = kernel;
+const pid = kernel.spawn({
+	path: 'xsmp-manager',
+	argv: ['xsmp-manager'],
+	envp: ['HOME=/home/xfce', 'USER=xfce', 'PATH=/usr/bin', 'TMPDIR=/tmp']
+});
+kernel.exited(pid).then((status)=>{
+	log(`page: manager exit status ${status}`);
+	window.vibeosDone = { status };
+});
+</script>
+</body>
+</html>

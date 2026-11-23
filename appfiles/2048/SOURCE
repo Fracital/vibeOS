@@ -1,0 +1,33 @@
+2048 by Gabriele Cirulli
+
+Upstream:   https://github.com/gabrielecirulli/2048
+Revision:   478b6ec346e3787f589e4af751378d06ded4cbbc (repository head,
+            2024-10-24). Every vendored file except index.html is
+            byte-identical to that revision and has not changed upstream
+            since it was last touched (style/fonts/ in c45115f, 2014-03-05).
+License:    MIT, LICENSE (upstream LICENSE.txt, copied unchanged).
+            Copyright (c) 2014 Gabriele Cirulli.
+
+How verified: git blob hashes of js/*.js, meta/*.png, style/main.css,
+style/main.scss, style/helpers.scss and style/fonts/* match the upstream
+files at the revision above.
+
+vibeOS changes (index.html only): the upstream "Note: This site is the
+official version of 2048 ..." paragraph and the rule after it are removed,
+and the credit line adds "Ported to vibeOS by ctaetcsh". favicon.ico,
+Rakefile, README.md and CONTRIBUTING.md from upstream are not vendored.
+
+Clear Sans webfonts (style/fonts/)
+
+Font:       Clear Sans 1.00 by Intel Corporation (https://01.org/clearsans,
+            now https://github.com/intel/clear-sans)
+License:    Apache License 2.0, style/fonts/LICENSE (LICENSE.txt from
+            https://github.com/intel/clear-sans at
+            1993725b24a36af21e7ebaa8977103983b608572, identical to
+            https://www.apache.org/licenses/LICENSE-2.0.txt).
+How verified: the font name table reads "Font software Copyright (c) 2012
+Intel Corporation. Licensed under the Apache License, Version 2.0." The
+.eot, .svg and .woff files are webfont conversions (name ID 200 "Webfont
+1.0", dated 2013-12-17) as shipped in the 2048 repository; they are not
+byte-identical to the WOFF files in intel/clear-sans, and the conversion
+tool is not identified.

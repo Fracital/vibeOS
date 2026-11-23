@@ -1,0 +1,11 @@
+{
+	"version": 1,
+	"id": "emscripten_hello",
+	"title": "Emscripten Console",
+	"description": "A compiled Emscripten C program, with its own .mjs glue and .wasm binary",
+	"runtime": "emscripten",
+	"js": "hello.mjs",
+	"wasm": "hello.wasm",
+	"width": 600,
+	"height": 440
+}

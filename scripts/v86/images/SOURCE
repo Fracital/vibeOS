@@ -1,0 +1,257 @@
+Provenance of the disk images in scripts/v86/images/
+Researched 2026-11-23. This file records what the images and their
+download locations say. It does not decide whether vibeOS may redistribute
+them; images marked FLAG need a decision by the maintainer.
+
+COPYING.GPL-2 is the FSF text of the GNU GPL version 2 as shipped by
+Debian base-files (/usr/share/common-licenses/GPL-2, SHA-256
+edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6);
+www.gnu.org could not be reached when it was added.
+
+Where the files come from
+
+All sixteen images are copies of the images that v86 (https://copy.sh/v86/,
+https://github.com/copy/v86) serves for its demo profiles. The profile list
+is in src/browser/main.js of the v86 repository (host "//i.copy.sh/", which
+replaced https://copy.sh/v86/images/).
+
+Verified byte-identical (SHA-256) to the file downloaded from
+https://i.copy.sh/<name> on 2026-11-23:
+
+  bootchess.img    04cd453801433b51e8684814977b30dfc0367315706ce792438601eaf1da88a1
+  bootdino.img     16181cacc35919c8c7a9e6f71320c06f2ea13a8a0a9319fb67f1a106e97c890a
+  bootrogue.img    fa2fe4eb87c6cbc3e36b969eb2dc8ff1acdaebbbff75bd442e45b2d1a6499c3f
+  doof-1440.img    8eeb13c4401f3b68305ba4f0519a840da56a2866e063fe0f84d3a88225bb52f8
+  floppybird.img   5db1b469e25e9eda7b8c0f666d6b655bab083c85618a9453ee72f1201cca840f
+  invaders.img     417d2efe987427af42dcc5b225293dcdb8229337dcc677d0a094c9f5f8f5f03d
+  linux3.iso       2094c93d095a5c356b17420a9372610ff74d50c46dbdde8265699d8f3940cc20
+  msdos4.img       b5b2664c21ba7f2b4557564376c0cc47a7ae0c9c6bf0703de4660529f4f1e0b2
+  openbsd.img      b6d58d55e7433e33da4bae235de885bb740e1d428ee13808898e6e92373f8084
+                   (served as https://i.copy.sh/openbsd-floppy.img)
+  os8.dsk          783798300b78283f67ea9c6661c0d1998572ff7d522a8397acabc8acf41b7f48
+                   (served as https://i.copy.sh/os8.img)
+  pillman.img      3f944db287ecd8beca93c65cd4986ba0a3c155025c9e15cc05372038c3a8e98c
+  tetros.img       fb9c23e1ffbe25ee35e2dd5a4f60c7e79710d0319ffa83da89fe0dd8a79f293c
+  windows101.img   bcf92b918e6c6fecb7a8cc8faa418746cc675fc349b16ba45f4ff1cc5f993f0d
+
+Older versions, no longer served by i.copy.sh. Verified by comparing the
+file's SHA-1 (base32) with the digest the Internet Archive recorded for its
+captures of https://copy.sh/v86/images/<name>:
+
+  freedos722.img   SHA-1 6NLFCJ4FK2OVINQQKTLUJVWF3BJP3CWN, same as the
+                   captures from 2016-02-27 to 2020-08-27
+  kolibri.img      SHA-1 7DPSDODUZTSWHP5ZJJWALHHNXOOJIVMT, same as the
+                   captures from 2016-08-21 to 2019-09-25
+  linux.iso        SHA-1 XV74FPX46MMBH54BLLSL63N6X26644G4, same as the
+                   captures of 2014-10-30 and 2018-08-23
+
+Per image
+
+bootchess.img
+  BootChess, homepage per v86: http://www.pouet.net/prod.php?which=64962
+  License: not stated in the image or the v86 profile. Not verified.
+
+bootdino.img
+  dino by franeklubi, https://github.com/franeklubi/dino (head
+  9afbfc284e2728ba9cb0f3b267ffa2834322c21b). License: MIT, text below.
+
+bootrogue.img
+  bootRogue by Oscar Toledo G., https://github.com/nanochess/bootRogue.
+  The first 512 bytes equal rogue.img in that repository (head
+  118e1cb7818fdd152b4f008548408ed0ed45e06f). License: BSD-2-Clause,
+  text below.
+
+doof-1440.img  FLAG
+  DOOF ("DOOM On One Floppy"), part of Squashware,
+  https://github.com/fragglet/squashware. The image contains, per its
+  strings: shareware Doom data (doom1.wad) and engine (fdoom.exe); the
+  squashware LICENSE.md begins "Copyright (C) 1993 id Software, Inc." and
+  releases only the author's modifications to the IWAD as public domain or
+  CC0. The boot files carry "Copyright (c) 1983,1996 Caldera, Inc. All
+  Rights Reserved ... distributed and used under license agreement by
+  DRDOS, Inc." (DR-DOS/OpenDOS), HimemX 3.34 and LHA's SFX 2.54. GitHub
+  reports the repository license as NOASSERTION. Redistribution terms for
+  the image as a whole are not established.
+
+floppybird.img
+  Floppy Bird by Mihail Szabolcs, http://mihail.co/floppybird,
+  https://github.com/icebreaker/floppybird (head
+  511ffa5f5f7e6d5dbe9c2942557670ae6fc85a53). License: MIT, text below.
+
+freedos722.img
+  FreeDOS 720 KB boot floppy ("FreeDOS kernel (build 1933 or prior)",
+  FreeCOM). FreeDOS components are mostly GNU GPL version 2 or later; the
+  image itself contains the GPL text. GPL-2.0 text: COPYING.GPL-2.
+  Corresponding source for the exact binaries on this image: not
+  identified. FLAG (GPL source offer).
+
+invaders.img
+  Invaders by Oscar Toledo G., https://github.com/nanochess/Invaders (head
+  d27422afdcac01eeec1dd3a887d70ba2ec81238b). The 512 bytes equal
+  invaders.img in that repository. License: none stated in the repository
+  (no LICENSE file; README names no license). FLAG.
+
+kolibri.img
+  KolibriOS 0.7.7.0+, "auto-build 31 Dec 2015 17:29, r6019",
+  https://kolibrios.org/. The boot message says "KolibriOS comes with
+  ABSOLUTELY NO WARRANTY. See file COPYING for details"; KolibriOS is
+  distributed under the GNU GPL version 2 (not verified from a file
+  inside the image). Corresponding source: KolibriOS SVN revision 6019.
+  FLAG (GPL source offer).
+
+linux.iso
+  Buildroot 2013.08.1 system: Linux 2.6.34.14 ("(fabian@eevee) #55 Fri
+  Jul 11 09:36:45 CEST 2014"), BusyBox v1.21.1 (2014-02-13), uClibc,
+  ISOLINUX 5.10. Built by the v86 author. Linux and BusyBox are GNU GPL
+  version 2 (COPYING.GPL-2); uClibc is LGPL. Corresponding source and the
+  Buildroot configuration are not published with the image. FLAG (GPL
+  source offer).
+
+linux3.iso
+  Buildroot 2016.02 system: Linux 3.18.0 ("(fabian@eevee) #2 Sat May 28
+  22:59:44 CEST 2016"), BusyBox v1.24.1 (2016-05-28), uClibc, ISOLINUX
+  5.10. Same licenses and the same FLAG as linux.iso.
+
+msdos4.img  FLAG
+  MS-DOS 4.00 boot floppy. The image says "MS DOS Version 4.00
+  (C)Copyright 1988 Microsoft Corp Licensed Material - Property of
+  Microsoft", "(C)Copyright Microsoft Corp 1981-1988" and "(C) Copyright
+  IBM Corporation 1987, 1988 All rights reserved". Microsoft published the
+  MS-DOS 4.00 source under the MIT license in 2024
+  (https://github.com/microsoft/MS-DOS, directory v4.0, which contains
+  LICENSE and src only). Whether that release covers this binary disk
+  image, and the IBM-copyrighted parts on it, is not established here.
+
+openbsd.img
+  OpenBSD/i386 install floppy ("OpenBSD/i386 BOOT"); release version not
+  resolved from the image. OpenBSD is distributed under ISC, BSD and
+  similar licenses; the image also contains "inflate 1.1.3 Copyright
+  1995-1998 Mark Adler". Not verified from a file inside the image.
+
+os8.dsk
+  Sol OS (Solar_OS), "Sol boot v2008_01_08b", "Sol Boot Menu ver.
+  2008_04_07", by oby.ro, homepage per v86: http://oby.ro/os/. License:
+  not stated in the image. FLAG.
+
+pillman.img
+  Pillman by Oscar Toledo G. (Jul 08 2019),
+  https://github.com/nanochess/Pillman (head
+  d3945524359134f7db890affe64742515b1d25bd). The 512 bytes equal
+  pillman.img in that repository. License: none stated in the repository.
+  FLAG.
+
+tetros.img
+  TetrOS, https://github.com/daniel-e/tetros (head
+  924f0d7132076df0d41e7fa3589441e829ec22a9). The 512 bytes equal
+  tetros.img in that repository. License: MIT, text below.
+
+windows101.img  FLAG
+  Microsoft Windows 1.01. The image says "(C)Copyright Microsoft Corp
+  1981-1987", "1985, Microsoft Corp." and names the Windows applications
+  (Calculator, Notepad, Calendar, Clock, Terminal, Spooler). No license
+  grant was found. Redistribution rights are not established.
+
+License texts for the images marked MIT or BSD above follow, copied
+unchanged from the upstream repositories at the commits given.
+
+========================================================================
+bootdino.img (franeklubi/dino LICENSE)
+
+MIT License
+
+Copyright (c) 2020 franeklubi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+========================================================================
+bootrogue.img (nanochess/bootRogue LICENSE)
+
+Copyright (c) 2019 Oscar Toledo G. http://nanochess.org/
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+========================================================================
+floppybird.img (icebreaker/floppybird LICENSE)
+
+MIT LICENSE
+
+Copyright (c) 2014, Mihail Szabolcs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the 'Software'), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+========================================================================
+tetros.img (daniel-e/tetros LICENSE.md)
+
+MIT License
+
+Copyright (c) 2016 
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+

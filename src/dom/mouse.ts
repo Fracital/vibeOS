@@ -5,7 +5,8 @@ export type MouseTheme = 'kittydog' | 'tango' | 'system';
 
 export interface MouseSettings {
 	theme: MouseTheme;
-	sensitivity: number;
+	speed: number;
+	size: number;
 }
 
 const storageKey = 'vibeos.mouse.settings';
@@ -16,15 +17,18 @@ const themes: Array<{id: MouseTheme; name: string; note: string; preview: string
 ];
 
 export const readMouseSettings = (): MouseSettings => {
-	const defaults: MouseSettings = {theme: 'kittydog', sensitivity: 1};
+	const defaults: MouseSettings = {theme: 'kittydog', speed: 1, size: 32};
 	try {
 		const value: unknown = JSON.parse(localStorage.getItem(storageKey) || 'null');
 		if(value === null || typeof value !== 'object')return defaults;
 		const record = value as Record<string, unknown>;
 		const theme = themes.some((item) => item.id === record.theme) ? record.theme as MouseTheme : defaults.theme;
-		const sensitivity = typeof record.sensitivity === 'number' && Number.isFinite(record.sensitivity)
-			? Math.min(2, Math.max(0.5, record.sensitivity)) : defaults.sensitivity;
-		return {theme, sensitivity};
+		const storedSpeed = typeof record.speed === 'number' ? record.speed : record.sensitivity;
+		const speed = typeof storedSpeed === 'number' && Number.isFinite(storedSpeed)
+			? Math.min(2, Math.max(0.5, storedSpeed)) : defaults.speed;
+		const size = typeof record.size === 'number' && Number.isFinite(record.size)
+			? Math.min(64, Math.max(16, Math.round(record.size))) : defaults.size;
+		return {theme, speed, size};
 	} catch {
 		return defaults;
 	}
@@ -35,9 +39,59 @@ export const saveMouseSettings = (settings: MouseSettings): void => {
 	window.dispatchEvent(new CustomEvent<MouseSettings>('vibeos:mouse-changed', {detail: settings}));
 };
 
+const cursorFiles: Record<Exclude<MouseTheme, 'system'>, Record<string, string>> = {
+	kittydog: {
+		default: 'left_ptr', pointer: 'hand2', text: 'text', grab: 'grab', grabbing: 'grabbing',
+		help: 'help', ew: 'ew-resize', ns: 'ns-resize', nesw: 'nesw-resize', nwse: 'nwse-resize',
+	},
+	tango: {
+		default: 'pointer', pointer: 'link', text: 'text', grab: 'move', grabbing: 'move',
+		help: 'help', ew: 'horz', ns: 'vert', nesw: 'dgn2', nwse: 'dgn1',
+	},
+};
+const hotSpots: Record<string, [number, number]> = {
+	default: [0, 0], pointer: [5, 2], text: [15, 15], grab: [15, 15],
+	grabbing: [15, 15], help: [0, 0], ew: [15, 15], ns: [15, 15], nesw: [15, 15], nwse: [15, 15],
+};
+const cachedCursors = new Map<string, string>();
+let cursorUpdate = 0;
+const scaleCursor = (theme: Exclude<MouseTheme, 'system'>, file: string, size: number, hotSpot: [number, number]): Promise<string> => {
+	const key = [theme, file, size].join(':');
+	const cached = cachedCursors.get(key);
+	if(cached)return Promise.resolve(cached);
+	return new Promise((resolve, reject) => {
+		const image = new Image();
+		image.onload = () => {
+			const canvas = document.createElement('canvas');
+			canvas.width = size;
+			canvas.height = size;
+			const context = canvas.getContext('2d');
+			if(!context){reject(Error('Unable to draw cursor'));return;}
+			context.drawImage(image, 0, 0, size, size);
+			const [x, y] = hotSpot;
+			const hx = Math.min(size - 1, Math.round(x * size / 32));
+			const hy = Math.min(size - 1, Math.round(y * size / 32));
+			const value = 'url("' + canvas.toDataURL('image/png') + '") ' + hx + ' ' + hy + ', auto';
+			cachedCursors.set(key, value);
+			resolve(value);
+		};
+		image.onerror = () => reject(Error('Cannot load cursor'));
+		image.src = '/cursors/' + theme + '/' + file + '.png';
+	});
+};
+
 export const applyMouseSettings = (root: HTMLElement, settings: MouseSettings): void => {
 	root.dataset.cursorTheme = settings.theme;
-	root.style.setProperty('--vo-drag-response', String(settings.sensitivity));
+	root.style.setProperty('--vo-cursor-speed', String(settings.speed));
+	root.style.setProperty('--vo-cursor-size', String(settings.size));
+	const generation = ++cursorUpdate;
+	if(settings.theme === 'system')return;
+	for(const [kind, file] of Object.entries(cursorFiles[settings.theme])){
+		void scaleCursor(settings.theme, file, settings.size, hotSpots[kind]).then(value => {
+			if(generation === cursorUpdate && root.dataset.cursorTheme === settings.theme)
+				root.style.setProperty('--vo-cursor-' + kind, value);
+		}).catch(() => {});
+	}
 };
 
 const create = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] => {
@@ -92,41 +146,65 @@ export function openMouseSettings(api: DesktopAPI): void {
 			const previewText = create('div', '', 'Move your pointer over this area to preview the selected theme');
 			previewArea.append(previewIcon, previewText);
 			const speedRow = create('div', 'vo-mouse-speed');
-			const speedLabel = create('label', 'vo-mouse-speed-label', 'Pointer acceleration');
+			const speedLabel = create('label', 'vo-mouse-speed-label', 'Cursor speed');
 			const speedRange = create('input');
 			speedRange.type = 'range';
 			speedRange.min = '50';
 			speedRange.max = '200';
 			speedRange.step = '5';
-			speedRange.value = String(Math.round(settings.sensitivity * 100));
+			speedRange.value = String(Math.round(settings.speed * 100));
 			speedRange.id = `vo-mouse-speed-${win.element.dataset.windowId}`;
 			speedLabel.htmlFor = speedRange.id;
 			const speedValue = create('output', 'vo-mouse-speed-value');
 			const updateSpeed = () => {
-				settings.sensitivity = Number(speedRange.value) / 100;
-				speedValue.textContent = `${settings.sensitivity.toFixed(2)}×`;
+				settings.speed = Number(speedRange.value) / 100;
+				speedValue.textContent = `${settings.speed.toFixed(2)}×`;
 				saveMouseSettings(settings);
 			};
 			speedRange.addEventListener('input', updateSpeed);
-			speedValue.textContent = `${settings.sensitivity.toFixed(2)}×`;
+			speedValue.textContent = `${settings.speed.toFixed(2)}×`;
 			speedRow.append(speedLabel, speedRange, speedValue);
-			const note = create('p', 'vo-mouse-limitation', 'Pointer response applies to vibeOS window dragging. Browser security does not allow a website to change your operating system mouse acceleration.');
+			const sizeRow = create('div', 'vo-mouse-speed');
+			const sizeLabel = create('label', 'vo-mouse-speed-label', 'Cursor size');
+			const sizeRange = create('input');
+			sizeRange.type = 'range';
+			sizeRange.min = '16';
+			sizeRange.max = '64';
+			sizeRange.step = '4';
+			sizeRange.value = String(settings.size);
+			sizeRange.id = `vo-mouse-size-${win.element.dataset.windowId}`;
+			sizeLabel.htmlFor = sizeRange.id;
+			const sizeValue = create('output', 'vo-mouse-speed-value', `${settings.size}px`);
+			sizeRange.addEventListener('input', () => {
+				settings.size = Number(sizeRange.value);
+				sizeValue.textContent = `${settings.size}px`;
+				saveMouseSettings(settings);
+				updatePreview();
+			});
+			sizeRow.append(sizeLabel, sizeRange, sizeValue);
+			const note = create('p', 'vo-mouse-limitation', 'Size changes the vibeOS cursor. Speed changes desktop window movement; browser security prevents sites from changing physical mouse speed.');
 			const reset = create('button', 'vo-mouse-reset', 'Restore defaults');
 			reset.type = 'button';
 			reset.addEventListener('click', () => {
 				settings.theme = 'kittydog';
-				settings.sensitivity = 1;
+				settings.speed = 1;
+				settings.size = 32;
 				speedRange.value = '100';
 				speedValue.textContent = '1.00×';
+				sizeRange.value = '32';
+				sizeValue.textContent = '32px';
 				saveMouseSettings(settings);
 				updatePreview();
 			});
 			const updatePreview = () => {
 				for(const input of selected)input.checked = input.value === settings.theme;
 				previewArea.dataset.cursorTheme = settings.theme;
+				previewArea.style.setProperty('--vo-preview-size', `${settings.size}px`);
+				previewIcon.style.width = `${settings.size}px`;
+				previewIcon.style.height = `${settings.size}px`;
 				previewIcon.src = themes.find((item) => item.id === settings.theme)?.preview ?? themes[0].preview;
 			};
-			root.append(heading, cards, create('h2', '', 'Preview'), previewArea, speedRow, note, reset);
+			root.append(heading, cards, create('h2', '', 'Preview'), previewArea, speedRow, sizeRow, note, reset);
 			win.content.append(root);
 			updatePreview();
 		},

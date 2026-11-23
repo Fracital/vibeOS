@@ -1,0 +1,26 @@
+Javascript Breakout by Jake Gordon
+
+Upstream:   https://github.com/jakesgordon/javascript-breakout
+Revision:   eed59e2affa9423b93d2ac8ff93061bb88b33284 (repository head,
+            2025-06-01)
+License:    MIT, LICENSE (byte-identical to upstream).
+            SoundManager 2 V2.97a.20110424 by Scott Schiller, BSD License,
+            sound/license.txt (byte-identical to upstream).
+
+How verified: git blob hashes of LICENSE, game.js, index.html, levels.js,
+images/up.png, images/down.png and everything under sound/ match the
+upstream files at the revision above.
+
+vibeOS changes:
+- breakout.js: the six sound URLs point to /appfiles/breakout/sound/...
+  instead of /sound/..., in a block marked "vibeOS:".
+- breakout.css: the "background: url(images/paving.jpg);" line is removed
+  (images/paving.jpg is not vendored).
+upstream packaged/ (the Chrome Web Store package) is not vendored.
+
+Sound effects (sound/breakout/*.mp3): the upstream author's article
+https://jakesgordon.com/writing/adding-sound-to-breakout/ says the boing
+effects came from freesound.org and that voice-over samples were added for
+go, game over and level up. It names no individual freesound.org items and
+no license for the samples. Not verified: the license of the mp3 files
+beyond the repository's MIT LICENSE.

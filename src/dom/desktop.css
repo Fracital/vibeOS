@@ -185,7 +185,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 	pointer-events: none;
 }
 
-.vo-application-menu, .vo-context-menu {
+.vo-application-menu {
 	position: absolute;
 	z-index: 3000;
 	width: 160px;
@@ -199,7 +199,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 	top: 26px;
 }
 
-.vo-application-menu[hidden], .vo-context-menu[hidden] {
+.vo-application-menu[hidden] {
 	display: none;
 }
 
@@ -268,10 +268,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 .vo-menu-entry.vo-expanded > .vo-submenu {
 	display: block;
-}
-
-.vo-context-menu {
-	filter: drop-shadow(1px 1px 2px rgb(0 0 0 / 30%));
 }
 
 .vo-window {

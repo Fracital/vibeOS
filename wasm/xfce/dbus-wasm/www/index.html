@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wasm D-Bus session</title>
+<style>
+	body {
+		margin: 0;
+		padding: 16px;
+		background: #1e1e1e;
+		color: #ddd;
+		font: 13px/1.4 'Roboto Mono', monospace;
+	}
+	pre {
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+</style>
+</head>
+<body>
+<pre id="out">loading</pre>
+<script type="module">
+// vibeOS: runs dbus-wasm-scenario.mjs in the page. ?phase=first clears the
+// IndexedDB store first; ?phase=second expects the store left by a previous
+// page load. ?keep leaves results only, without driver expectations.
+import { runScenario } from './dbus-wasm-scenario.mjs';
+
+const out = document.getElementById('out');
+const params = new URLSearchParams(location.search);
+const phase = params.get('phase') ?? 'first';
+const mount = '/home/xfce/.config';
+window.dbusResults = [];
+window.dbusLog = [];
+window.dbusDone = false;
+const show = (line) => {
+	window.dbusResults.push(line);
+	out.textContent += `\n${line}`;
+};
+out.textContent = `phase ${phase}, crossOriginIsolated=${crossOriginIsolated}`;
+
+const clearStore = () =>
+	new Promise((resolve) => {
+		const request = indexedDB.deleteDatabase(mount);
+		request.onsuccess = request.onerror = request.onblocked = () => resolve();
+	});
+
+try {
+	if (phase === 'first') await clearStore();
+	await runScenario({
+		base: new URL('./', location.href),
+		persist: { mount, idb: true },
+		phase,
+		report: (status, text) => show(`${status} ${text}`),
+		onLine: (name, stream, text) => window.dbusLog.push(`[${name} ${stream}] ${text}`),
+	});
+} catch (error) {
+	show(`FAIL scenario aborted: ${error?.stack ?? error}`);
+}
+window.dbusDone = true;
+show('DONE');
+</script>
+</body>
+</html>

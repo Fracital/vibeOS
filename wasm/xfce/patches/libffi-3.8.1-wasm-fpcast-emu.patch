@@ -1,0 +1,150 @@
+vibeOS: libffi v3.8.1 (commit de7afe7aa9e8ab7ac36429428a7222caae1e7988),
+src/wasm/ffi.c: ffi_call () for programs linked with function pointer cast
+emulation (-sEMULATE_FUNCTION_POINTER_CASTS, Binaryen --fpcast-emu).
+
+Input file src/wasm/ffi.c sha256
+f7162ea0c5a2ecf4769be6c61bcad9e61cb38894817aba69ebdbe35d0961d3e7. Applied by
+wasm/xfce/build-libffi-wasm.sh, which builds the shared libffi.a every
+vibeOS program links (docs/XFCE_DEPS_WASM.md, "libffi").
+
+Why: GLib's g_cclosure_marshal_generic () calls signal handlers through
+ffi_call (). On wasm, ffi_call_js () calls the table entry from JavaScript
+with the C argument values (Numbers, BigInt for i64). With --fpcast-emu every
+table entry is a thunk taking max-func-params i64 parameters and returning
+an i64, so the first such call (Thunar: opening a folder) threw "Cannot
+convert ... to a BigInt" and killed the program's main thread.
+
+What: ffi_call () passes the table index of a one-parameter function,
+ffi_wasm_fpcast_probe (). If that entry does not have length 1, the program
+uses --fpcast-emu and the length is the thunk parameter count; a target
+entry of that length is then called in the thunk ABI (i32 zero-extended to
+i64, f32/f64 bit patterns as integers, i64 unchanged, zero padding) and
+its i64 result is converted back to the cif's return type, as Binaryen's
+toABI ()/fromABI () do. In a program without the emulation nothing
+changes, and programs with different max-func-params (vibeOS links some
+with 20 and some with 24) share the one archive. ffi closures
+(ffi_prep_closure_loc) are not changed: GLib and GTK do not use them.
+
+--- a/src/wasm/ffi.c
++++ b/src/wasm/ffi.c
+@@ -33,6 +33,24 @@
+ 
+ #include <emscripten/emscripten.h>
+ 
++/* vibeOS: programs linked with function pointer cast emulation
++   (-sEMULATE_FUNCTION_POINTER_CASTS, Binaryen's --fpcast-emu) have a
++   function table in which every entry is a thunk that takes exactly
++   max-func-params i64 parameters (16 unless the link passes another
++   --pass-arg=max-func-params@N) and returns an i64: each i32 is
++   zero-extended and each f32 and f64 is reinterpreted as an integer. A
++   call from JavaScript has to use that ABI. ffi_call () finds out at run
++   time: it passes the table index of ffi_wasm_fpcast_probe (), which takes
++   one parameter. In a program without the emulation its entry has length 1;
++   with it, the length is the thunk's parameter count, the same for every
++   function of the program. So one libffi.a serves programs with and without
++   the emulation, whatever max-func-params they use. */
++static void
++ffi_wasm_fpcast_probe (void *unused)
++{
++  (void) unused;
++}
++
+ #ifdef DEBUG_F
+ #define LOG_DEBUG(args...)  \
+   console.warn(`====LIBFFI(line __LINE__)`, args)
+@@ -265,7 +283,7 @@
+ 
+ EM_JS_MACROS(
+ void,
+-ffi_call_js, (ffi_cif *cif, ffi_fp fn, void *rvalue, void **avalue),
++ffi_call_js, (ffi_cif *cif, ffi_fp fn, void *rvalue, void **avalue, ffi_fp fpcast_probe),
+ {
+   cif = DEC_PTR(cif);
+   fn = DEC_PTR(fn);
+@@ -287,6 +305,9 @@
+   var cur_stack_ptr = orig_stack_ptr;
+ 
+   var args = [];
++  // vibeOS: the wasm value type of each float argument ('f' or 'd'), for
++  // the fpcast-emu ABI below; others are i32 (Number) or i64 (BigInt)
++  var arg_float = [];
+   // Does our onwards call return by argument or normally? We return by argument
+   // no matter what.
+   var ret_by_arg = false;
+@@ -337,9 +358,11 @@
+       break;
+     case FFI_TYPE_FLOAT:
+       args.push(DEREF_F32(arg_ptr, 0));
++      arg_float[args.length - 1] = 'f';
+       break;
+     case FFI_TYPE_DOUBLE:
+       args.push(DEREF_F64(arg_ptr, 0));
++      arg_float[args.length - 1] = 'd';
+       break;
+     case FFI_TYPE_UINT8:
+       args.push(DEREF_U8(arg_ptr, 0));
+@@ -464,7 +487,54 @@
+   stackRestore(cur_stack_ptr);
+   stackAlloc(0); // stackAlloc enforces alignment invariants on the stack pointer
+   LOG_DEBUG("CALL_FUNC_PTR", "fn:", fn, "args:", args);
+-  var result = getWasmTableEntry(fn).apply(null, args);
++  var func = getWasmTableEntry(fn);
++  var result;
++  // vibeOS: the parameter count of --fpcast-emu thunks, 0 without the
++  // emulation (see ffi_wasm_fpcast_probe)
++  var fpcast_params = getWasmTableEntry(DEC_PTR(fpcast_probe)).length;
++  if (fpcast_params === 1)
++    fpcast_params = 0;
++  if (fpcast_params && func.length === fpcast_params) {
++    // vibeOS: the table entry is a --fpcast-emu thunk: pass every argument
++    // as i64, pad to the thunk's parameter count and take the i64 result
++    // apart again, as Binaryen's toABI ()/fromABI () do
++    if (args.length > fpcast_params)
++      throw new Error('ffi_call: ' + args.length + ' arguments, the fpcast-emu ABI has ' + fpcast_params);
++    var conv = new DataView(new ArrayBuffer(8));
++    var wide = [];
++    for (var k = 0; k < fpcast_params; k++) {
++      var v = args[k];
++      if (k >= args.length) {
++        wide.push(0n);
++      } else if (arg_float[k] === 'f') {
++        conv.setFloat32(0, v, true);
++        wide.push(BigInt(conv.getUint32(0, true)));
++      } else if (arg_float[k] === 'd') {
++        conv.setFloat64(0, v, true);
++        wide.push(conv.getBigUint64(0, true));
++      } else if (typeof v === 'bigint') {
++        wide.push(v);
++      } else {
++        wide.push(BigInt(v >>> 0));
++      }
++    }
++    var wide_result = func.apply(null, wide);
++    if (ret_by_arg || rtype_id === FFI_TYPE_VOID) {
++      result = undefined;
++    } else if (rtype_id === FFI_TYPE_FLOAT) {
++      conv.setUint32(0, Number(BigInt.asUintN(32, wide_result)), true);
++      result = conv.getFloat32(0, true);
++    } else if (rtype_id === FFI_TYPE_DOUBLE) {
++      conv.setBigUint64(0, BigInt.asUintN(64, wide_result), true);
++      result = conv.getFloat64(0, true);
++    } else if (rtype_id === FFI_TYPE_UINT64 || rtype_id === FFI_TYPE_SINT64) {
++      result = wide_result;
++    } else {
++      result = Number(BigInt.asIntN(32, wide_result));
++    }
++  } else {
++    result = func.apply(null, args);
++  }
+   // Put the stack pointer back (we moved it if there were any struct args or we
+   // made a varargs call)
+   stackRestore(orig_stack_ptr);
+@@ -546,7 +616,7 @@
+ });
+ 
+ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue) {
+-  ffi_call_js(cif, fn, rvalue, avalue);
++  ffi_call_js(cif, fn, rvalue, avalue, (ffi_fp) ffi_wasm_fpcast_probe);
+ }
+ 
+ #if __SIZEOF_POINTER__ == 4

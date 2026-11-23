@@ -1,0 +1,14 @@
+{
+	"version": 1,
+	"id": "wasm_counter",
+	"title": "WASM Counter",
+	"description": "A native C arithmetic module with a separate JavaScript UI and brokered asset",
+	"runtime": "module",
+	"js": "counter.mjs",
+	"wasm": "counter.wasm",
+	"assets": [
+		{"name": "notes.txt", "path": "notes.txt", "type": "text/plain"}
+	],
+	"width": 570,
+	"height": 520
+}

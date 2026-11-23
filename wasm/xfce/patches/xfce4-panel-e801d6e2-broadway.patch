@@ -1,0 +1,831 @@
+vibeOS: build xfce4-panel e801d6e2 for GTK's Broadway backend (wasm32).
+
+Two Meson options:
+
+- 'broadway' (feature, 'auto' like x11 and wayland, gdk-broadway-3.0):
+  upstream's "at least one backend" check also accepts a Broadway-only GTK
+  (ENABLE_BROADWAY). Nothing else depends on it.
+- 'static-plugins' (boolean, false by default, so upstream builds are
+  unchanged): the 11 internal plugins are built as static
+  libraries and linked whole into xfce4-panel. XFCE_PANEL_STATIC_PLUGIN
+  gives each plugin's xfce_panel_module_init () a per-plugin name
+  (<type_name>_xfce_panel_module_init, xfce-panel-macros.h), and the new
+  panel/panel-module-static.c maps each plugin .desktop module name to that
+  function. panel-module.c then calls it instead of g_module_open () on a
+  .so, and runs such plugins internal, which is what upstream does on any
+  non-X11 backend anyway. wasm32 has no dynamic loader for these modules
+  (see docs/XFCE_PANEL_WASM.md for why not Emscripten dynamic linking).
+
+Apply with patch -p1 in a git archive export of xfce4-panel e801d6e2
+(wasm/xfce/xfce-panel-wasm/build-xfce-panel-wasm.sh does this and checks
+this file's SHA-256).
+
+diff -ruN a/libxfce4panel/xfce-panel-macros.h b/libxfce4panel/xfce-panel-macros.h
+--- a/libxfce4panel/xfce-panel-macros.h
++++ b/libxfce4panel/xfce-panel-macros.h
+@@ -205,14 +205,22 @@
+ 
+ 
+ /* <private> */
++#ifdef XFCE_PANEL_STATIC_PLUGIN
++/* linked into the panel executable: one init function name per plugin */
++#define _XPP_MODULE_INIT(type_name) type_name##_xfce_panel_module_init
++#else
++#define _XPP_MODULE_INIT(type_name) xfce_panel_module_init
++#endif
++
++/* <private> */
+ #define _XPP_DEFINE_PLUGIN(TypeName, type_name, resident, args...) \
+-  GType xfce_panel_module_init (GTypeModule *type_module, gboolean *make_resident); \
++  GType _XPP_MODULE_INIT (type_name) (GTypeModule * type_module, gboolean * make_resident); \
+ \
+   XFCE_PANEL_DEFINE_TYPE (TypeName, type_name, XFCE_TYPE_PANEL_PLUGIN) \
+ \
+   G_MODULE_EXPORT GType \
+-  xfce_panel_module_init (GTypeModule *type_module, \
+-                          gboolean *make_resident) \
++  _XPP_MODULE_INIT (type_name) (GTypeModule * type_module, \
++                                gboolean * make_resident) \
+   { \
+     typedef void (*XppRegFunc) (XfcePanelTypeModule * module); \
+     XppRegFunc reg_funcs[] = { type_name##_register_type, args }; \
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -93,8 +93,35 @@
+   gtk_layer_shell = dependency('', required: false)
+ endif
+ 
+-if not enable_x11 and not enable_wayland
+-  error('At least one of the X11 and Wayland backends must be enabled')
++# Feature: 'broadway'
++broadway_deps = []
++broadway_deps += dependency('gdk-broadway-3.0', version: dependency_versions['gtk'], required: get_option('broadway'))
++
++enable_broadway = not get_option('broadway').disabled()
++foreach dep : broadway_deps
++  enable_broadway = enable_broadway and dep.found()
++endforeach
++if enable_broadway
++  feature_cflags += '-DENABLE_BROADWAY=1'
++endif
++
++if not enable_x11 and not enable_wayland and not enable_broadway
++  error('At least one of the X11, Wayland and Broadway backends must be enabled')
++endif
++
++# Option: 'static-plugins', for platforms without a dynamic loader. Each
++# internal plugin becomes a static library linked whole into xfce4-panel,
++# and panel/panel-module-static.c maps X-XFCE-Module names to their
++# xfce_panel_module_init () functions.
++static_plugins = get_option('static-plugins')
++static_plugin_libs = []
++if static_plugins
++  feature_cflags += '-DPANEL_STATIC_PLUGINS=1'
++  plugin_target_type = 'static_library'
++  plugin_c_args = ['-DXFCE_PANEL_STATIC_PLUGIN=1']
++else
++  plugin_target_type = 'shared_module'
++  plugin_c_args = []
+ endif
+ 
+ dbusmenu = dependency('dbusmenu-gtk3-0.4', version: dependency_versions['dbusmenu'], required: get_option('dbusmenu'))
+@@ -257,7 +284,6 @@
+ subdir('common')
+ subdir('docs' / 'reference')
+ subdir('migrate')
+-subdir('panel')
+ subdir('plugins' / 'actions')
+ subdir('plugins' / 'applicationsmenu')
+ subdir('plugins' / 'clock')
+@@ -269,5 +295,6 @@
+ subdir('plugins' / 'systray')
+ subdir('plugins' / 'tasklist')
+ subdir('plugins' / 'windowmenu')
++subdir('panel')
+ subdir('po')
+ subdir('wrapper')
+diff -ruN a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -41,6 +41,20 @@
+ )
+ 
+ option(
++  'broadway',
++  type: 'feature',
++  value: 'auto',
++  description: 'Support for the GTK Broadway display backend',
++)
++
++option(
++  'static-plugins',
++  type: 'boolean',
++  value: false,
++  description: 'Link the internal plugins into xfce4-panel instead of loading them as modules',
++)
++
++option(
+   'gtk-layer-shell',
+   type: 'feature',
+   value: 'auto',
+diff -ruN a/panel/meson.build b/panel/meson.build
+--- a/panel/meson.build
++++ b/panel/meson.build
+@@ -30,6 +30,13 @@
+   'panel-window.h',
+ ]
+ 
++if static_plugins
++  panel_sources += [
++    'panel-module-static.c',
++    'panel-module-static.h',
++  ]
++endif
++
+ if enable_x11
+   panel_sources += [
+     'panel-plugin-external-wrapper-x11.c',
+@@ -99,6 +106,7 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
++  link_whole: static_plugin_libs,
+   install: true,
+   install_dir: get_option('prefix') / get_option('bindir'),
+ )
+diff -ruN a/panel/panel-module-static.c b/panel/panel-module-static.c
+--- a/panel/panel-module-static.c
++++ b/panel/panel-module-static.c
+@@ -0,0 +1,79 @@
++/*
++ * Copyright (C) 2026 vibeOS contributors
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program; if not, write to the Free Software Foundation, Inc.,
++ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ */
++
++/*
++ * Static plugin registry (meson option static-plugins). The internal
++ * plugins are linked into xfce4-panel and compiled with
++ * XFCE_PANEL_STATIC_PLUGIN, so XFCE_PANEL_DEFINE_PLUGIN names their
++ * module init function <type_name>_xfce_panel_module_init instead of
++ * xfce_panel_module_init. The panel still discovers plugins through their
++ * .desktop files; this table replaces only g_module_open () and
++ * g_module_symbol () for the X-XFCE-Module names below.
++ */
++
++#include "panel-module-static.h"
++
++#include <string.h>
++
++#define PANEL_STATIC_PLUGIN(type_name) \
++  GType type_name##_xfce_panel_module_init (GTypeModule *type_module, \
++                                            gboolean *make_resident);
++
++PANEL_STATIC_PLUGIN (actions_plugin)
++PANEL_STATIC_PLUGIN (applications_menu_plugin)
++PANEL_STATIC_PLUGIN (clock_plugin)
++PANEL_STATIC_PLUGIN (directory_menu_plugin)
++PANEL_STATIC_PLUGIN (launcher_plugin)
++PANEL_STATIC_PLUGIN (pager_plugin)
++PANEL_STATIC_PLUGIN (separator_plugin)
++PANEL_STATIC_PLUGIN (show_desktop_plugin)
++PANEL_STATIC_PLUGIN (sn_plugin)
++PANEL_STATIC_PLUGIN (tasklist_plugin)
++PANEL_STATIC_PLUGIN (window_menu_plugin)
++
++static const struct
++{
++  const gchar *module;
++  PluginInitFunc init_func;
++} static_plugins[] = {
++  { "actions", actions_plugin_xfce_panel_module_init },
++  { "applicationsmenu", applications_menu_plugin_xfce_panel_module_init },
++  { "clock", clock_plugin_xfce_panel_module_init },
++  { "directorymenu", directory_menu_plugin_xfce_panel_module_init },
++  { "launcher", launcher_plugin_xfce_panel_module_init },
++  { "pager", pager_plugin_xfce_panel_module_init },
++  { "separator", separator_plugin_xfce_panel_module_init },
++  { "showdesktop", show_desktop_plugin_xfce_panel_module_init },
++  { "systray", sn_plugin_xfce_panel_module_init },
++  { "tasklist", tasklist_plugin_xfce_panel_module_init },
++  { "windowmenu", window_menu_plugin_xfce_panel_module_init },
++};
++
++
++
++PluginInitFunc
++panel_module_static_lookup (const gchar *module_name)
++{
++  guint i;
++
++  for (i = 0; i < G_N_ELEMENTS (static_plugins); i++)
++    if (strcmp (static_plugins[i].module, module_name) == 0)
++      return static_plugins[i].init_func;
++
++  return NULL;
++}
+diff -ruN a/panel/panel-module-static.h b/panel/panel-module-static.h
+--- a/panel/panel-module-static.h
++++ b/panel/panel-module-static.h
+@@ -0,0 +1,33 @@
++/*
++ * Copyright (C) 2026 vibeOS contributors
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program; if not, write to the Free Software Foundation, Inc.,
++ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ */
++
++#ifndef __PANEL_MODULE_STATIC_H__
++#define __PANEL_MODULE_STATIC_H__
++
++#include "libxfce4panel/xfce-panel-plugin-provider.h"
++
++G_BEGIN_DECLS
++
++/* the init function of an internal plugin linked into xfce4-panel, or
++ * NULL if no plugin with this X-XFCE-Module name was linked in */
++PluginInitFunc
++panel_module_static_lookup (const gchar *module_name);
++
++G_END_DECLS
++
++#endif /* !__PANEL_MODULE_STATIC_H__ */
+diff -ruN a/panel/panel-module.c b/panel/panel-module.c
+--- a/panel/panel-module.c
++++ b/panel/panel-module.c
+@@ -18,6 +18,9 @@
+ 
+ #include "panel-module-factory.h"
+ #include "panel-module.h"
++#ifdef PANEL_STATIC_PLUGINS
++#include "panel-module-static.h"
++#endif
+ #include "panel-plugin-external-wrapper.h"
+ 
+ #include "common/panel-debug.h"
+@@ -86,6 +89,11 @@
+   /* for gobject plugins */
+   GType plugin_type;
+ 
++#ifdef PANEL_STATIC_PLUGINS
++  /* for plugins linked into the panel */
++  PluginInitFunc static_init;
++#endif
++
+   /* for wrapper plugins */
+   gchar *api;
+ };
+@@ -131,6 +139,9 @@
+   module->library = NULL;
+   module->construct_func = NULL;
+   module->plugin_type = G_TYPE_NONE;
++#ifdef PANEL_STATIC_PLUGINS
++  module->static_init = NULL;
++#endif
+   module->api = g_strdup (LIBXFCE4PANEL_VERSION_API);
+ }
+ 
+@@ -176,6 +187,15 @@
+   panel_return_val_if_fail (module->plugin_type == G_TYPE_NONE, FALSE);
+   panel_return_val_if_fail (module->construct_func == NULL, FALSE);
+ 
++#ifdef PANEL_STATIC_PLUGINS
++  /* linked into the panel: no library to open, and always resident */
++  if (module->static_init != NULL)
++    {
++      module->plugin_type = module->static_init (type_module, &make_resident);
++      return TRUE;
++    }
++#endif
++
+   /* open the module */
+   module->library = g_module_open (module->filename, G_MODULE_BIND_LOCAL);
+   if (G_UNLIKELY (module->library == NULL))
+@@ -248,11 +268,16 @@
+   panel_return_if_fail (PANEL_IS_MODULE (module));
+   panel_return_if_fail (G_IS_TYPE_MODULE (module));
+   panel_return_if_fail (module->mode == PANEL_MODULE_RUN_MODE_INTERNAL);
+-  panel_return_if_fail (module->library != NULL);
+   panel_return_if_fail (module->plugin_type != G_TYPE_NONE
+                         || module->construct_func != NULL);
+ 
+-  g_module_close (module->library);
++#ifdef PANEL_STATIC_PLUGINS
++  if (module->static_init == NULL)
++#endif
++    {
++      panel_return_if_fail (module->library != NULL);
++      g_module_close (module->library);
++    }
+ 
+   /* reset plugin state */
+   module->library = NULL;
+@@ -298,6 +323,9 @@
+   gchar *path;
+   const gchar *module_unique;
+   gboolean found;
++#ifdef PANEL_STATIC_PLUGINS
++  PluginInitFunc static_init;
++#endif
+ 
+   panel_return_val_if_fail (!xfce_str_is_empty (filename), NULL);
+   panel_return_val_if_fail (!xfce_str_is_empty (name), NULL);
+@@ -337,7 +365,12 @@
+       /* this function works fine for us, and we need this path afterwards */
+       path = g_module_build_path (libdir, module_name);
+       G_GNUC_END_IGNORE_DEPRECATIONS
++#ifdef PANEL_STATIC_PLUGINS
++      static_init = panel_module_static_lookup (module_name);
++      found = static_init != NULL;
++#else
+       found = g_file_test (path, G_FILE_TEST_EXISTS);
++#endif
+ 
+       if (G_LIKELY (found))
+         {
+@@ -345,6 +378,11 @@
+           module = g_object_new (PANEL_TYPE_MODULE, NULL);
+           module->filename = path;
+ 
++#ifdef PANEL_STATIC_PLUGINS
++          /* linked into the panel, so the wrapper cannot load it */
++          module->static_init = static_init;
++          module->mode = PANEL_MODULE_RUN_MODE_INTERNAL;
++#else
+           /* run mode of the module, by default everything runs in
+            * the wrapper, unless defined otherwise or unsupported */
+           if (forced_mode != PANEL_MODULE_RUN_MODE_INTERNAL
+@@ -358,6 +396,7 @@
+             }
+           else
+             module->mode = PANEL_MODULE_RUN_MODE_INTERNAL;
++#endif
+         }
+       else
+         {
+@@ -576,6 +615,11 @@
+ {
+   panel_return_val_if_fail (PANEL_IS_MODULE (module), FALSE);
+ 
++#ifdef PANEL_STATIC_PLUGINS
++  if (module->static_init != NULL)
++    return TRUE;
++#endif
++
+   return g_file_test (module->filename, G_FILE_TEST_EXISTS);
+ }
+ 
+diff -ruN a/plugins/actions/meson.build b/plugins/actions/meson.build
+--- a/plugins/actions/meson.build
++++ b/plugins/actions/meson.build
+@@ -5,17 +5,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'actions',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libactions'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -30,9 +31,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ i18n.merge_file(
+   input: configure_file(
+diff -ruN a/plugins/applicationsmenu/meson.build b/plugins/applicationsmenu/meson.build
+--- a/plugins/applicationsmenu/meson.build
++++ b/plugins/applicationsmenu/meson.build
+@@ -5,17 +5,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'applicationsmenu',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libapplicationsmenu'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -32,9 +33,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ configure_file(
+   input: 'xfce4-popup-applicationsmenu.sh',
+diff -ruN a/plugins/clock/meson.build b/plugins/clock/meson.build
+--- a/plugins/clock/meson.build
++++ b/plugins/clock/meson.build
+@@ -19,17 +19,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'clock',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libclock'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -46,9 +47,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ i18n.merge_file(
+   input: configure_file(
+diff -ruN a/plugins/directorymenu/meson.build b/plugins/directorymenu/meson.build
+--- a/plugins/directorymenu/meson.build
++++ b/plugins/directorymenu/meson.build
+@@ -5,17 +5,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'directorymenu',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libdirectorymenu'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -31,9 +32,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ configure_file(
+   input: 'xfce4-popup-directorymenu.sh',
+diff -ruN a/plugins/launcher/meson.build b/plugins/launcher/meson.build
+--- a/plugins/launcher/meson.build
++++ b/plugins/launcher/meson.build
+@@ -7,17 +7,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'launcher',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('liblauncher'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -34,9 +35,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ i18n.merge_file(
+   input: configure_file(
+diff -ruN a/plugins/pager/meson.build b/plugins/pager/meson.build
+--- a/plugins/pager/meson.build
++++ b/plugins/pager/meson.build
+@@ -7,18 +7,19 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'pager',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libpager'),
+     '-DWNCK_I_KNOW_THIS_IS_UNSTABLE=1',
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -35,9 +36,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ i18n.merge_file(
+   input: configure_file(
+diff -ruN a/plugins/separator/meson.build b/plugins/separator/meson.build
+--- a/plugins/separator/meson.build
++++ b/plugins/separator/meson.build
+@@ -5,17 +5,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'separator',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libseparator'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -31,9 +32,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ i18n.merge_file(
+   input: configure_file(
+diff -ruN a/plugins/showdesktop/meson.build b/plugins/showdesktop/meson.build
+--- a/plugins/showdesktop/meson.build
++++ b/plugins/showdesktop/meson.build
+@@ -5,17 +5,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'showdesktop',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libshowdesktop'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -30,9 +31,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ i18n.merge_file(
+   input: configure_file(
+diff -ruN a/plugins/systray/meson.build b/plugins/systray/meson.build
+--- a/plugins/systray/meson.build
++++ b/plugins/systray/meson.build
+@@ -49,17 +49,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'systray',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libsystray'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -77,9 +78,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ i18n.merge_file(
+   input: configure_file(
+diff -ruN a/plugins/tasklist/meson.build b/plugins/tasklist/meson.build
+--- a/plugins/tasklist/meson.build
++++ b/plugins/tasklist/meson.build
+@@ -7,17 +7,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'tasklist',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libtasklist'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -35,9 +36,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ i18n.merge_file(
+   input: configure_file(
+diff -ruN a/plugins/windowmenu/meson.build b/plugins/windowmenu/meson.build
+--- a/plugins/windowmenu/meson.build
++++ b/plugins/windowmenu/meson.build
+@@ -5,17 +5,18 @@
+ 
+ plugin_install_subdir = 'xfce4' / 'panel' / 'plugins'
+ 
+-shared_module(
++plugin_target = build_target(
+   'windowmenu',
+   plugin_sources,
++  target_type: plugin_target_type,
+   sources: [
+-    xfce4_panel_resources_c,
++    static_plugins ? [] : xfce4_panel_resources_c,
+     libxfce4panel_h,
+   ],
+   gnu_symbol_visibility: 'hidden',
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('libwindowmenu'),
+-  ],
++  ] + plugin_c_args,
+   include_directories: [
+     include_directories('..' / '..'),
+   ],
+@@ -31,9 +32,12 @@
+     libpanel_common,
+     libxfce4panel,
+   ],
+-  install: true,
++  install: not static_plugins,
+   install_dir: get_option('prefix') / get_option('libdir') / plugin_install_subdir,
+ )
++if static_plugins
++  static_plugin_libs += plugin_target
++endif
+ 
+ configure_file(
+   input: 'xfce4-popup-windowmenu.sh',

@@ -14,3 +14,13 @@ e85b7e29ff08e277b8b0ac4c8f5f581e49a09233f4df1ad6b0b1c1d1b9cd5a8e  icons/google.p
 58e4d896d48bcca4382c39dc3c98dadcbcc41ba24a5edcd798bf98ddb8bd7684  icons/discord.png
 06c6cbccbd47690cb3597e53b71a2026060919c76883a9268485247ec9a8e4f3  icons/chromewebstore.png
 0bcc81d961a24e33303fddcefafb155fbfb3cd153ec1386c303eb8fddec998fd  icons/nsvg.png
+
+Flying Gorilla bookmark icon (not from powerMouse; added in vibeOS commit
+90660bb, 2026-11-21)
+Source: https://pages.eli.gift/fg/TemplateData/icons/icon-192.png, the
+192x192 icon named in that page's <link rel="icon"> and its
+manifest.webmanifest ("Flying Gorilla", id "pinbit-flying-gorilla").
+Verified 2026-11-23: the downloaded file has the SHA-256 below.
+License: not stated on the page or in the manifest. Not verified.
+SHA256:
+3176f2ecc7b0070c88274ffc415a48f8564288f6c2855089a1b6f664237341a0  icons/flyinggorilla.png

@@ -1,0 +1,11 @@
+{
+	"version": 1,
+	"id": "xfce_algorithm_proof",
+	"title": "Xfce Native C Proof",
+	"description": "Upstream-derived panel item packing and session state transitions compiled with Emscripten, not the complete GTK components",
+	"runtime": "module",
+	"js": "index.mjs",
+	"wasm": "xfce-proof.wasm",
+	"width": 780,
+	"height": 640
+}

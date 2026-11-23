@@ -1,0 +1,1 @@
+Compiled WebAssembly runs inside an isolated application frame. The host only supplies package assets and window controls.

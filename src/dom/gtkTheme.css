@@ -1,0 +1,303 @@
+/* xsettings applied to the HTML desktop by src/dom/gtkTheme.ts. Palette rules apply only to
+   GTK themes with a vendored palette (Arc); vibeOS Classic keeps the original colors. */
+
+/* Default font style and DPI. GTK scales point sizes by Xft/DPI / 96. */
+#vibeos-root {
+	font-weight: var(--gtk-font-weight, 400);
+	font-style: var(--gtk-font-style, normal);
+}
+html[data-xft-dpi] #vibeos-root {
+	font-size: calc(var(--vo-ui-font-size, 10px) * 1.3 * var(--xft-dpi-scale, 1));
+}
+
+/* Xft/Antialias: honored where the browser exposes font smoothing (macOS WebKit and Blink). */
+html[data-xft-antialias='off'] body {
+	-webkit-font-smoothing: none;
+	-moz-osx-font-smoothing: unset;
+	font-smooth: never;
+}
+html[data-xft-antialias='on'] body {
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+	font-smooth: always;
+}
+
+/* Gdk/WindowScalingFactor scales client content; xfwm4 decorations are not scaled. */
+html[data-gdk-scale='2'] .vo-window > .vo-window-content {
+	zoom: 2;
+}
+
+/* Gtk/MonospaceFontName replaces the monospace family of text views and editors. */
+html[data-gtk-mono-custom='true'] :is(.vo-app-editor textarea, .vo-app-root textarea, .vo-app-root pre, .vo-files-preview pre, .vo-xfce-path, .vo-terminal-screen) {
+	font-family: var(--gtk-mono-font) !important;
+}
+
+/* Gtk/MenuImages and Gtk/ButtonImages. */
+html[data-gtk-menu-images='false']
+	:is(
+		.vo-application-menu,
+		.vo-window-popup,
+		.vo-desktop-popup,
+		.vo-panel-popup,
+		.vo-directory-menu-popup,
+		.vo-docklike-popup,
+		.vo-desktop-icon-menu,
+		.vo-terminal-menu-popup,
+		.vibe-browser-tab-menu
+	)
+	img {
+	display: none;
+}
+html[data-gtk-button-images='false'] .vo-window-content :is(button, .vo-xfce-button) > img:not(:only-child) {
+	display: none;
+}
+
+/* Panel: Arc styles .xfce4-panel with $panel_bg and $panel_fg (_applications.scss). */
+html[data-gtk-palette][data-gtk-panel-system='true'] #vibeos-root .vo-panel {
+	background: var(--gtk-panel-bg);
+	color: var(--gtk-panel-fg);
+}
+html[data-gtk-palette] #vibeos-root .vo-panel :is(.vo-applications, .vo-clock) {
+	color: var(--gtk-panel-fg);
+}
+html[data-gtk-palette] #vibeos-root .vo-applications:hover,
+html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
+	background: var(--gtk-selected-bg);
+	color: var(--gtk-selected-fg);
+}
+
+/* Menus: $_menu_bg, $borders_color, and selected colors on hover (_common.scss "menu"). */
+html[data-gtk-palette]
+	:is(
+		.vo-application-menu,
+		.vo-submenu,
+		.vo-window-popup,
+		.vo-desktop-popup,
+		.vo-panel-popup,
+		.vo-directory-menu-popup,
+		.vo-docklike-popup,
+		.vo-desktop-icon-menu,
+		.vo-terminal-menu-popup,
+		.vo-app-editor-menu-items,
+		.vibe-browser-tab-menu
+	) {
+	background: var(--gtk-menu-bg);
+	color: var(--gtk-fg);
+	border-color: var(--gtk-borders);
+}
+html[data-gtk-palette] .vo-menu-item {
+	background: var(--gtk-menu-bg);
+	color: var(--gtk-fg);
+}
+html[data-gtk-palette]
+	:is(
+		.vo-menu-item,
+		.vo-window-popup-action,
+		.vo-desktop-popup-item,
+		.vo-panel-popup-item,
+		.vo-directory-menu-entry,
+		.vo-docklike-window-item,
+		.vo-docklike-menu-action,
+		.vo-desktop-icon-menu button,
+		.vo-terminal-menu-item,
+		.vibe-browser-tab-menu button
+	) {
+	color: var(--gtk-fg);
+}
+html[data-gtk-palette]
+	:is(
+		.vo-menu-item,
+		.vo-window-popup-action,
+		.vo-desktop-popup-item,
+		.vo-panel-popup-item,
+		.vo-directory-menu-entry,
+		.vo-docklike-window-item,
+		.vo-docklike-menu-action,
+		.vo-desktop-icon-menu button,
+		.vo-terminal-menu-item,
+		.vibe-browser-tab-menu button
+	):is(:hover, :focus-visible) {
+	background: var(--gtk-selected-bg);
+	color: var(--gtk-selected-fg);
+}
+html[data-gtk-palette]
+	:is(
+		.vo-window-popup-divider,
+		.vo-desktop-popup-separator,
+		.vo-panel-popup-separator,
+		.vo-directory-menu-separator,
+		.vo-terminal-menu-divider,
+		.vibe-browser-tab-menu-separator
+	) {
+	background: var(--gtk-borders);
+}
+
+/* Window content: $bg_color with $fg_color text, views use $base_color. */
+html[data-gtk-palette] #vibeos-root .vo-window:not(.vo-window-chrome),
+html[data-gtk-palette] #vibeos-root .vo-window:not(.vo-window-chrome) > .vo-window-content,
+html[data-gtk-palette]
+	:is(
+		.vo-app-root,
+		.vo-xfce-settings,
+		.vo-files,
+		.vo-mouse-settings,
+		.vo-app-catalog,
+		.vo-wasm-window,
+		.vo-welcome-window,
+		.vo-welcome
+	) {
+	background: var(--gtk-bg);
+	color: var(--gtk-fg);
+}
+html[data-gtk-palette]
+	:is(
+		.vo-files-panel,
+		.vo-app-editor,
+		.vo-app-editor textarea,
+		.vo-welcome-panel,
+		.vo-xfce-section,
+		.vo-xfce-list,
+		.vo-app-catalog-card,
+		.vo-wasm-frame,
+		.vo-mouse-theme-card,
+		.vo-xfce-panel-item,
+		.vo-xfce-editor-properties,
+		.vo-desktop-icon-properties
+	) {
+	background: var(--gtk-base);
+	color: var(--gtk-text);
+	border-color: var(--gtk-borders);
+}
+
+/* Toolbars, menubars, sidebars and notebook tabs use $bg_color with $borders_color. */
+html[data-gtk-palette]
+	:is(
+		.vo-xfce-header,
+		.vo-xfce-footer,
+		.vo-files-menubar,
+		.vo-files-toolbar,
+		.vo-files-sidebar,
+		.vo-terminal-menubar,
+		.vo-terminal-toolbar,
+		.vo-terminal-tabstrip,
+		.vo-welcome-masthead,
+		.vo-welcome-nav,
+		.vo-welcome-footer,
+		.vo-app-catalog-install,
+		.vo-app-catalog-empty,
+		.vo-wasm-runtime-status,
+		.vo-wasm-manager-entry
+	) {
+	background: var(--gtk-bg);
+	color: var(--gtk-fg);
+	border-color: var(--gtk-borders);
+}
+html[data-gtk-palette] .vo-app-editor-toolbar,
+html[data-gtk-palette] .vo-app-settings-sidebar {
+	background: var(--gtk-header-bg);
+	color: var(--gtk-header-fg);
+}
+html[data-gtk-palette] :is(.vo-xfce-notebook-tab, .vo-terminal-tab) {
+	background: var(--gtk-bg);
+	color: var(--gtk-insensitive-fg);
+	border-color: var(--gtk-borders);
+}
+html[data-gtk-palette] :is(.vo-xfce-notebook-tab.vo-selected, .vo-terminal-tab[aria-selected='true']) {
+	background: var(--gtk-base);
+	color: var(--gtk-fg);
+	box-shadow: inset 0 -2px var(--gtk-selected-bg);
+}
+html[data-gtk-palette] :is(.vo-xfce-category h3, .vo-xfce-section h3) {
+	color: var(--gtk-fg);
+	border-color: var(--gtk-borders);
+}
+html[data-gtk-palette] :is(.vo-xfce-muted, .vo-xfce-field-caption span) {
+	color: var(--gtk-insensitive-fg);
+}
+
+/* Buttons: $button_bg, $button_border, 3px radius; hover lightens toward $base_color. */
+html[data-gtk-palette]
+	:is(
+		.vo-xfce-button,
+		.vo-app-button,
+		.vo-app-tab,
+		.vo-files-tool,
+		.vo-terminal-tool,
+		.vo-welcome-button,
+		.vo-app-catalog-remove,
+		.vo-mouse-reset
+	) {
+	background: var(--gtk-button-bg);
+	border: 1px solid var(--gtk-button-border);
+	border-radius: 3px;
+	color: var(--gtk-fg);
+	text-shadow: none;
+}
+html[data-gtk-palette]
+	:is(
+		.vo-xfce-button,
+		.vo-app-button,
+		.vo-app-tab,
+		.vo-files-tool,
+		.vo-terminal-tool,
+		.vo-welcome-button,
+		.vo-app-catalog-remove,
+		.vo-mouse-reset
+	):is(:hover, :focus-visible):not(:disabled) {
+	background: var(--gtk-base);
+	border-color: var(--gtk-button-border);
+}
+html[data-gtk-palette] :is(.vo-app-tab.vo-app-selected, .vo-xfce-button:active) {
+	background: var(--gtk-selected-bg);
+	border-color: var(--gtk-selected-bg);
+	color: var(--gtk-selected-fg);
+}
+
+/* Entries and combo boxes: $entry_bg, $entry_border, focus ring in $selected_bg_color. */
+html[data-gtk-palette]
+	:is(
+		.vo-xfce-search,
+		.vo-xfce-select,
+		.vo-app-input,
+		.vo-files-address,
+		.vo-xfce-appmenu-title-input,
+		.vo-xfce-appmenu-icon-path,
+		.vo-window-content input[type='text'],
+		.vo-window-content input[type='number'],
+		.vo-window-content input[type='search'],
+		.vo-window-content select
+	) {
+	background: var(--gtk-entry-bg);
+	border: 1px solid var(--gtk-entry-border);
+	border-radius: 3px;
+	color: var(--gtk-text);
+}
+html[data-gtk-palette] .vo-window-content :is(input, select, textarea):focus-visible {
+	outline-color: var(--gtk-selected-bg);
+}
+html[data-gtk-palette] .vo-window-content :is(input[type='checkbox'], input[type='radio'], input[type='range']) {
+	accent-color: var(--gtk-selected-bg);
+}
+html[data-gtk-palette] .vo-window-content a {
+	color: var(--gtk-link);
+}
+
+/* Selected rows and places. */
+html[data-gtk-palette]
+	:is(
+		.vo-files-place.vo-selected,
+		.vo-files-crumb.vo-selected,
+		.vo-xfce-tile:hover,
+		.vo-xfce-tile:focus-visible,
+		.vo-welcome-nav-item.vo-welcome-selected,
+		.vo-docklike-window-item.vo-selected
+	) {
+	background: var(--gtk-selected-bg);
+	color: var(--gtk-selected-fg);
+}
+html[data-gtk-palette] :is(.vo-files-place, .vo-files-crumb, .vo-xfce-tile, .vo-welcome-nav-item) {
+	color: inherit;
+}
+html[data-gtk-palette] :is(.vo-files-place:hover:not(.vo-selected), .vo-welcome-nav-item:hover:not(.vo-welcome-selected)) {
+	background: color-mix(in srgb, var(--gtk-selected-bg) 18%, transparent);
+}

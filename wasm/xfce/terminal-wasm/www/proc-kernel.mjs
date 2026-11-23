@@ -1,0 +1,968 @@
+// vibeOS process kernel for wasm programs in Web Workers, terminal edition
+// (the page side of wasm/xfce/terminal-wasm/proc/vibeos-proc.c,
+// vibeos-kfd.c and proc-worker.js). A copy of
+// wasm/xfce/session-wasm/www/proc-kernel.mjs, extended with what a terminal
+// and a shell need:
+//
+//  - kernel files: pty pairs with a line discipline and pipes between
+//    processes (kernel-tty.mjs). A process holds endpoints; its fds refer to
+//    them, and fds without FD_CLOEXEC are inherited by the programs it
+//    starts. Reads and writes are requests answered when they can complete
+//    (blocking), at once (O_NONBLOCK), or with EINTR when a caught signal
+//    cancels them. Readiness changes go to every holder (FRAME_KSTATE).
+//  - sessions, process groups and controlling terminals: setsid (),
+//    setpgid (), TIOCSCTTY, tcsetpgrp (); VINTR and friends signal the
+//    foreground process group; hangup sends SIGHUP to the session.
+//  - signal dispositions: each process reports default, ignore or catch per
+//    signal, and the kernel applies the default actions itself (terminate,
+//    terminate with core, ignore). There are no stopped processes: SIGSTOP,
+//    SIGTSTP, SIGTTIN and SIGTTOU are ignored by default (no job control
+//    stops), see docs/XFCE_TERMINAL_WASM.md.
+//  - vfork () (a reserved pid that holds the parent's endpoints until the
+//    child calls execve () or _exit ()) and execve () of program images.
+//
+// Everything sent to a process goes into its inbox ring (frames below),
+// because a worker that sleeps in main () never runs its own event loop.
+// The page itself can hold endpoints as pid 0 (openpt (), pipe ()).
+import { E, SIG, KIND, Pipe, Pty } from './kernel-tty.mjs';
+
+const FRAME_DATA = 1;
+const FRAME_CLOSE = 2;
+const FRAME_SIGNAL = 3;
+const FRAME_CHILD = 4;
+const FRAME_REPLY = 5;
+const FRAME_KSTATE = 6;
+const FRAME_PGID = 7;
+const ringHeader = 32;
+const maxChunk = 65536;
+const SIGKILL = 9;
+
+// request codes of vibeos-proc.h
+const K = {
+	READ: 1, WRITE: 2, IOCTL: 3, OPENPT: 4, OPENPTS: 5, PIPE: 6, SETSID: 7, SETPGID: 8, GETPGID: 9,
+	GETSID: 10, VFORK: 11, EXEC: 12, CLOSE: 13, VEXIT: 14, KILL: 15, SIGDISP: 16, OPENTTY: 17
+};
+const O_NOCTTY = 0o400;
+const O_NONBLOCK = 0o4000;
+
+// default actions (Emscripten's raise.c table, which follows POSIX)
+const terminate = new Set([1, 2, 9, 13, 14, 15, 10, 12, 26, 27, 29]);
+const core = new Set([3, 4, 5, 6, 7, 8, 11, 24, 25, 31]);
+
+const int32s = (...v)=>new Uint8Array(new Int32Array(v).buffer);
+
+export class ProcKernel {
+	// programs: { name: { script, factory, display } }, log (line) => void;
+	// display: { createWorker (proc, init, onMessage) => Worker, onExit (proc) }
+	constructor({ programs, log, sharedRoots = ['/home/xfce', '/tmp'], dbusRouter = null, display = null, workerUrl = 'proc-worker.js' }) {
+		this.programs = programs;
+		this.log = log;
+		this.sharedRoots = sharedRoots;
+		this.dbusRouter = dbusRouter;
+		this.display = display;
+		this.workerUrl = workerUrl;
+		this.nextPid = 100;
+		this.nextEndpoint = 1;
+		this.procs = new Map();
+		this.endpoints = new Map();
+		this.ptys = new Map();
+		this.sharedFiles = new Map();
+		this.iceListeners = new Map();
+		this.iceConns = new Map();
+		this.exitWaiters = new Map();
+		this.pageEndpoints = new Map();
+		this.events = [];
+		// Pty.transcript of the last ptys opened, newest last
+		this.transcripts = [];
+		// the page: pid 0, holder of the endpoints it opened
+		this.page = { pid: 0, sid: 0, pgid: 0, ctty: null, page: true, exited: false, holds: new Set() };
+	}
+
+	// a pty transcript as text: what was typed into the master (input) and
+	// what the terminal read from it (output)
+	transcriptText(t) {
+		const text = (list)=>{
+			const all = new Uint8Array(list.reduce((n, b)=>n + b.length, 0));
+			let at = 0;
+			list.forEach((b)=>{
+				all.set(b, at);
+				at += b.length;
+			});
+			return new TextDecoder().decode(all);
+		};
+		return { pty: t.pty, input: text(t.input), output: text(t.output) };
+	}
+
+	event(kind, detail) {
+		const entry = { t: performance.now(), kind, ...detail };
+		this.events.push(entry);
+		if(this.events.length > 5000)this.events.splice(0, 1000);
+		return entry;
+	}
+
+	newProc(fields) {
+		return {
+			worker: null,
+			inbox: null,
+			queue: [],
+			retry: 0,
+			exited: false,
+			signaled: 0,
+			dbus: new Map(),
+			broadway: null,
+			holds: new Set(),
+			disp: new Int8Array(65),
+			ctty: null,
+			placeholder: false,
+			...fields
+		};
+	}
+
+	// returns the pid, or -errno. fds: [{ fd, id, flags }] endpoints the
+	// child gets at those numbers (spawn by a process: its inheritable
+	// kernel descriptors; spawn by the page: endpoints the page holds).
+	// session: true makes the page's child a session leader (the default for
+	// a program the page starts, like a login), false keeps it in no session.
+	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null }) {
+		const name = programName || path.slice(path.lastIndexOf('/') + 1);
+		const program = this.programs[name];
+		if(!program) {
+			this.event('spawn-failed', { name, ppid });
+			return -E.ENOENT;
+		}
+		const parent = ppid ? this.procs.get(ppid) : this.page;
+		let proc;
+		if(pid) {
+			// a vfork () child becomes the program
+			proc = this.procs.get(pid);
+			Object.assign(proc, { name, detached, stdoutFd, stderrFd, placeholder: false });
+		} else {
+			pid = this.nextPid++;
+			proc = this.newProc({
+				pid, ppid, name, detached, stdoutFd, stderrFd,
+				pgid: ppid ? parent.pgid : pid,
+				sid: ppid ? parent.sid : pid,
+				ctty: ppid ? parent.ctty : null
+			});
+			this.procs.set(pid, proc);
+		}
+		proc.argv = argv && argv.length ? argv : [name];
+		// exec: caught signals return to the default, ignored ones stay
+		proc.disp = new Int8Array(65);
+		sigign.forEach((sig)=>{
+			if(sig > 0 && sig < 65)proc.disp[sig] = 1;
+		});
+
+		// the descriptors: hold exactly the endpoints the child gets
+		const wanted = new Set();
+		const initFds = [];
+		(fds || []).forEach((d)=>{
+			if(d == null)return;
+			if(d.path != null) {
+				initFds.push({ fd: d.fd, path: d.path, flags: d.flags, pos: d.pos || 0 });
+				return;
+			}
+			const ep = this.endpoints.get(d.id);
+			if(ep == null)return;
+			wanted.add(ep.id);
+			initFds.push({ fd: d.fd, id: ep.id, kind: ep.kind, flags: d.flags & ~0o2000000, index: ep.obj.index ?? 0 });
+		});
+		[...proc.holds].forEach((id)=>{
+			if(!wanted.has(id))this.release(proc, id);
+		});
+		wanted.forEach((id)=>this.hold(proc, id));
+
+		const env = {};
+		(envp || []).forEach((e)=>{
+			const at = e.indexOf('=');
+			if(at > 0)env[e.slice(0, at)] = e.slice(at + 1);
+		});
+		const files = {};
+		this.sharedFiles.forEach((bytes, file)=>{
+			files[file] = bytes;
+		});
+		this.event('spawn', { pid, ppid, name, argv: proc.argv, pgid: proc.pgid, sid: proc.sid });
+		this.log(`kernel: spawn ${name} pid ${pid} (parent ${ppid}) argv ${JSON.stringify(proc.argv)}`);
+		const onMessage = (msg)=>{
+			try {
+				this.onMessage(proc, msg);
+			} catch (err) {
+				this.log(`kernel: FAIL message from ${name}: ${err && err.stack ? err.stack : err}`);
+			}
+		};
+		const init = {
+			script: program.script,
+			factory: program.factory,
+			pid,
+			ppid,
+			pgid: proc.pgid,
+			sid: proc.sid,
+			argv: proc.argv,
+			env,
+			cwd: cwd || env.HOME || '/',
+			roots: this.sharedRoots,
+			files,
+			fds: initFds,
+			sigign: sigign.filter((s)=>s > 0)
+		};
+		// the readiness of each endpoint, ahead of everything else
+		wanted.forEach((id)=>this.sendState(this.endpoints.get(id), proc, true));
+		if(program.display) {
+			if(this.display == null) {
+				this.log(`kernel: FAIL ${name} needs a display and this kernel has none`);
+				this.reap(proc, 127, 0);
+				return -E.ENOENT;
+			}
+			// the display adapter creates the worker, posts init and hands
+			// every message that is not a Broadway one to onMessage
+			proc.worker = this.display.createWorker(proc, init, onMessage);
+			return pid;
+		}
+		proc.worker = new Worker(this.workerUrl);
+		proc.worker.onmessage = (e)=>onMessage(e.data);
+		proc.worker.onerror = (e)=>this.log(`kernel: FAIL worker ${name} ${e.message}`);
+		proc.worker.postMessage(init);
+		return pid;
+	}
+
+	exited(pid) {
+		const proc = this.procs.get(pid);
+		if(proc == null || proc.exited)return Promise.resolve(proc ? proc.status : null);
+		return new Promise((resolve)=>{
+			if(!this.exitWaiters.has(pid))this.exitWaiters.set(pid, []);
+			this.exitWaiters.get(pid).push(resolve);
+		});
+	}
+
+	// inbox ring: [seq, head, tail, closed, cap] then data; the page only
+	// advances head, the process's pump thread only tail
+	frame(proc, type, a, b, payload) {
+		if(proc == null || proc.exited || proc.page)return;
+		const bytes = payload || new Uint8Array(0);
+		if(type === FRAME_DATA && bytes.length > maxChunk) {
+			for(let at = 0; at < bytes.length; at += maxChunk)this.frame(proc, type, a, b, bytes.subarray(at, at + maxChunk));
+			return;
+		}
+		const padded = (bytes.length + 3) & ~3;
+		const out = new Uint8Array(16 + padded);
+		new Uint32Array(out.buffer, 0, 4).set([type, a >>> 0, b >>> 0, bytes.length]);
+		out.set(bytes, 16);
+		proc.queue.push(out);
+		this.flush(proc);
+	}
+
+	flush(proc) {
+		if(proc.inbox == null || proc.exited)return;
+		const { header, data, cap } = proc.inbox;
+		let wrote = false;
+		while(proc.queue.length > 0) {
+			const chunk = proc.queue[0];
+			const head = Atomics.load(header, 1) >>> 0;
+			const tail = Atomics.load(header, 2) >>> 0;
+			const free = cap - ((head - tail) >>> 0);
+			// a frame is published whole, so the pump never sees half of one
+			if(free < chunk.length)break;
+			const at = head % cap;
+			const first = Math.min(chunk.length, cap - at);
+			data.set(chunk.subarray(0, first), at);
+			if(chunk.length > first)data.set(chunk.subarray(first), 0);
+			Atomics.store(header, 1, (head + chunk.length) | 0);
+			proc.queue.shift();
+			wrote = true;
+		}
+		if(wrote) {
+			Atomics.add(header, 0, 1);
+			Atomics.notify(header, 0);
+		}
+		if(proc.queue.length > 0 && !proc.retry)proc.retry = setTimeout(()=>{
+			proc.retry = 0;
+			this.flush(proc);
+		}, 2);
+	}
+
+	reply(proc, token, value, bytes) {
+		if(!token)return;
+		this.frame(proc, FRAME_REPLY, token, value, bytes);
+	}
+
+	// ---- signals ----
+
+	// delivers SIG to PROC by its disposition; returns 0 or -errno
+	deliverTo(proc, sig) {
+		if(proc == null || proc.exited || proc.page)return -E.ESRCH;
+		this.event('signal', { pid: proc.pid, signal: sig });
+		if(sig === 0)return 0;
+		if(proc.placeholder) {
+			// a vfork () child shares its parent's memory and runs the
+			// parent's code until it execs; it keeps the signal for then
+			(proc.pendingSignals = proc.pendingSignals || []).push(sig);
+			return 0;
+		}
+		const disp = sig === SIGKILL ? 0 : proc.disp[sig];
+		if(disp === 2) {
+			proc.signaled = sig;
+			this.frame(proc, FRAME_SIGNAL, sig, 0);
+			return 0;
+		}
+		if(disp === 1)return 0;
+		if(terminate.has(sig) || core.has(sig)) {
+			this.reap(proc, 0, core.has(sig) ? sig | 0x80 : sig);
+			return 0;
+		}
+		// default ignore: SIGCHLD, SIGCONT, SIGURG, SIGWINCH; and the stop
+		// signals, since this kernel has no stopped state
+		return 0;
+	}
+
+	// signal () of the session kernel, kept for the page
+	signal(pid, sig) {
+		return this.deliverTo(this.procs.get(pid), sig);
+	}
+
+	killpg(pgrp, sig) {
+		let found = 0;
+		this.procs.forEach((p)=>{
+			if(!p.exited && p.pgid === pgrp) {
+				found++;
+				this.deliverTo(p, sig);
+			}
+		});
+		return found ? 0 : -E.ESRCH;
+	}
+
+	kill(pid, sig) {
+		if(pid < -1)return this.killpg(-pid, sig);
+		if(pid === -1) {
+			this.procs.forEach((p)=>{
+				if(!p.exited)this.deliverTo(p, sig);
+			});
+			return 0;
+		}
+		return this.deliverTo(this.procs.get(pid), sig);
+	}
+
+	groupInSession(pgrp, sid) {
+		for(const p of this.procs.values())if(!p.exited && p.pgid === pgrp && p.sid === sid)return true;
+		return false;
+	}
+
+	// ---- endpoints ----
+
+	newEndpointId() {
+		return this.nextEndpoint++;
+	}
+
+	register(obj) {
+		obj.endpoints().forEach((ep)=>this.endpoints.set(ep.id, ep));
+	}
+
+	hold(proc, id) {
+		const ep = this.endpoints.get(id);
+		if(ep == null || ep.holders.has(proc.pid))return;
+		ep.holders.add(proc.pid);
+		ep.everHeld = true;
+		proc.holds.add(id);
+		this.changed(ep.obj);
+	}
+
+	release(proc, id) {
+		const ep = this.endpoints.get(id);
+		proc.holds.delete(id);
+		if(ep == null || !ep.holders.delete(proc.pid))return;
+		ep.sent.delete(proc.pid);
+		// requests of this process on it are void
+		ep.readers = ep.readers.filter((r)=>r.proc !== proc);
+		ep.writers = ep.writers.filter((w)=>w.proc !== proc);
+		if(ep.holders.size === 0)ep.obj.released(ep);
+		this.changed(ep.obj);
+		const obj = ep.obj;
+		if(obj.endpoints().every((e)=>e.holders.size === 0)) {
+			obj.endpoints().forEach((e)=>this.endpoints.delete(e.id));
+			if(obj instanceof Pty)this.ptys.delete(obj.index);
+		}
+	}
+
+	// readiness to the holders that have not heard it yet
+	sendState(ep, proc, force = false) {
+		const mask = ep.obj.mask(ep);
+		if(!force && ep.sent.get(proc.pid) === mask)return;
+		ep.sent.set(proc.pid, mask);
+		if(proc.page) {
+			const cb = this.pageEndpoints.get(ep.id);
+			if(cb && cb.onState)cb.onState(mask);
+			return;
+		}
+		this.frame(proc, FRAME_KSTATE, ep.id, mask);
+	}
+
+	// after any change to OBJ: complete waiting requests, tell holders the
+	// new readiness, then send the replies. A process applies its frames in
+	// order, so the readiness reaches its poll () before the reply wakes the
+	// thread that read or wrote; with the reply first, that thread could
+	// poll () again, see the mask from before its own read (POLLIN on a
+	// drained master) and block in read () with nothing more to come.
+	// REPLIES holds [proc, token, value, bytes] of a request the caller
+	// completed itself.
+	changed(obj, replies = []) {
+		obj.endpoints().forEach((ep)=>{
+			while(ep.readers.length > 0) {
+				const r = ep.readers[0];
+				const res = obj.read(ep, r.max, false);
+				if(res == null)break;
+				ep.readers.shift();
+				replies.push([r.proc, r.token, res.value, res.bytes]);
+			}
+			while(ep.writers.length > 0) {
+				const w = ep.writers[0];
+				const res = obj.write(ep, w.bytes.subarray(w.done), false, w.as);
+				if(res == null)break;
+				if(res.value < 0) {
+					ep.writers.shift();
+					replies.push([w.proc, w.token, w.done > 0 ? w.done : res.value]);
+					continue;
+				}
+				w.done += res.value;
+				if(w.done < w.bytes.length)continue;
+				ep.writers.shift();
+				replies.push([w.proc, w.token, w.done]);
+			}
+		});
+		obj.endpoints().forEach((ep)=>{
+			ep.holders.forEach((pid)=>{
+				const p = pid === 0 ? this.page : this.procs.get(pid);
+				if(p)this.sendState(ep, p);
+			});
+		});
+		replies.forEach(([p, token, value, bytes])=>this.reply(p, token, value, bytes));
+		// the page reads its endpoints as soon as there is data
+		obj.endpoints().forEach((ep)=>{
+			const cb = this.pageEndpoints.get(ep.id);
+			if(cb && cb.onData && ep.holders.has(0)) {
+				for(;;) {
+					const res = obj.read(ep, 65536, true);
+					if(res.value > 0)cb.onData(res.bytes);
+					else {
+						if(res.value === -E.EIO || res.value === 0)cb.onEnd && cb.onEnd(res.value);
+						break;
+					}
+				}
+			}
+		});
+	}
+
+	newPty(holder, flags) {
+		let index = 0;
+		while(this.ptys.has(index))index++;
+		const pty = new Pty(this, index, this.newEndpointId(), this.newEndpointId());
+		this.ptys.set(index, pty);
+		this.transcripts.push(pty.transcript);
+		if(this.transcripts.length > 16)this.transcripts.shift();
+		this.register(pty);
+		this.hold(holder, pty.m.id);
+		this.event('openpt', { pid: holder.pid, pty: index });
+		return pty;
+	}
+
+	openSlave(caller, pty, flags) {
+		if(pty.locked)return -E.EIO;
+		if(!pty.masterOpen || pty.hungUp)return -E.EIO;
+		this.hold(caller, pty.s.id);
+		// a session leader without a terminal acquires it (Linux, without O_NOCTTY)
+		if(!(flags & O_NOCTTY) && caller.pid === caller.sid && !caller.ctty && !pty.session)this.acquireCtty(caller, pty);
+		return pty.s.id;
+	}
+
+	acquireCtty(caller, pty) {
+		pty.session = caller.sid;
+		pty.fg = caller.pgid;
+		this.procs.forEach((p)=>{
+			if(!p.exited && p.sid === caller.sid)p.ctty = pty;
+		});
+		this.event('ctty', { pid: caller.pid, sid: caller.sid, pty: pty.index });
+	}
+
+	dropCtty(caller, pty) {
+		if(caller.pid === caller.sid) {
+			if(pty.fg)this.killpg(pty.fg, SIG.HUP);
+			pty.session = 0;
+			pty.fg = 0;
+			this.procs.forEach((p)=>{
+				if(p.ctty === pty && p.sid === caller.sid)p.ctty = null;
+			});
+		} else {
+			caller.ctty = null;
+		}
+	}
+
+	hangup(pty) {
+		this.event('hangup', { pty: pty.index, session: pty.session });
+		const leader = this.procs.get(pty.session);
+		if(leader && !leader.exited)this.deliverTo(leader, SIG.HUP);
+		if(pty.fg && pty.fg !== pty.session)this.killpg(pty.fg, SIG.HUP);
+	}
+
+	// the page as a terminal emulator: a pty whose master the page holds.
+	// onData (bytes), onEnd () when the slave side is gone
+	openpt({ onData, onEnd, onState } = {}) {
+		const pty = this.newPty(this.page, 0);
+		pty.locked = false;
+		this.pageEndpoints.set(pty.m.id, { onData, onEnd, onState });
+		return pty;
+	}
+
+	pageWrite(id, bytes) {
+		const ep = this.endpoints.get(id);
+		if(ep == null || !ep.holders.has(0))return -E.EBADF;
+		const res = ep.obj.write(ep, bytes, true, this.page);
+		this.changed(ep.obj);
+		return res ? res.value : -E.EAGAIN;
+	}
+
+	pageIoctl(id, req, arg = 0, bytes = null) {
+		const ep = this.endpoints.get(id);
+		if(ep == null)return { value: -E.EBADF };
+		const res = ep.obj.ioctl(ep, this.page, req, arg, bytes);
+		this.changed(ep.obj);
+		return res;
+	}
+
+	pageClose(id) {
+		this.pageEndpoints.delete(id);
+		this.release(this.page, id);
+	}
+
+	// ---- requests from processes ----
+
+	// the process a request acts for: the sender, or its vfork () child
+	actor(proc, as) {
+		if(!as || as === proc.pid)return proc;
+		const child = this.procs.get(as);
+		if(child && child.placeholder && child.ppid === proc.pid)return child;
+		return proc;
+	}
+
+	kcall(proc, msg) {
+		if(msg.op === 'cancel') {
+			this.cancel(proc, msg.token);
+			return;
+		}
+		const who = this.actor(proc, msg.as);
+		const reply = (value, bytes)=>this.reply(proc, msg.token, value, bytes);
+		const endpoint = ()=>{
+			const ep = this.endpoints.get(msg.a);
+			return ep && ep.holders.has(who.pid) ? ep : null;
+		};
+		switch(msg.op) {
+		case K.READ: {
+			const ep = endpoint();
+			if(ep == null)return reply(-E.EBADF);
+			const res = ep.obj.read(ep, msg.b, !!msg.c);
+			if(res == null) {
+				ep.readers.push({ proc, token: msg.token, max: msg.b });
+				return;
+			}
+			this.changed(ep.obj, [[proc, msg.token, res.value, res.bytes]]);
+			return;
+		}
+		case K.WRITE: {
+			const ep = endpoint();
+			if(ep == null)return reply(-E.EBADF);
+			const bytes = msg.bytes || new Uint8Array(0);
+			const res = ep.obj.write(ep, bytes, !!msg.c, who);
+			if(res == null) {
+				ep.writers.push({ proc, as: who, token: msg.token, bytes, done: 0 });
+				return;
+			}
+			if(res.value >= 0 && res.value < bytes.length && !msg.c) {
+				ep.writers.push({ proc, as: who, token: msg.token, bytes, done: res.value });
+				this.changed(ep.obj);
+				return;
+			}
+			this.changed(ep.obj, [[proc, msg.token, res.value]]);
+			return;
+		}
+		case K.IOCTL: {
+			const ep = endpoint();
+			if(ep == null)return reply(-E.EBADF);
+			const res = ep.obj.ioctl(ep, who, msg.b, msg.c, msg.bytes);
+			this.changed(ep.obj, [[proc, msg.token, res.value, res.bytes]]);
+			return;
+		}
+		case K.OPENPT: {
+			const pty = this.newPty(who, msg.c);
+			this.sendState(pty.m, proc, true);
+			return reply(pty.m.id, int32s(pty.m.id, pty.index));
+		}
+		case K.OPENPTS: {
+			let pty = null;
+			if(msg.b === 1) {
+				const ep = endpoint();
+				if(ep == null || ep.kind !== KIND.PTM)return reply(-E.EBADF);
+				pty = ep.obj;
+			} else {
+				pty = this.ptys.get(msg.a);
+			}
+			if(pty == null)return reply(-E.ENOENT);
+			const id = this.openSlave(who, pty, msg.c);
+			if(id < 0)return reply(id);
+			this.sendState(pty.s, proc, true);
+			return reply(id, int32s(id, pty.index));
+		}
+		case K.OPENTTY: {
+			if(!who.ctty)return reply(-E.ENXIO);
+			const pty = who.ctty;
+			if(pty.hungUp)return reply(-E.EIO);
+			this.hold(who, pty.s.id);
+			this.sendState(pty.s, proc, true);
+			return reply(pty.s.id, int32s(pty.s.id, pty.index));
+		}
+		case K.PIPE: {
+			const pipe = new Pipe(this, this.newEndpointId(), this.newEndpointId());
+			this.register(pipe);
+			this.hold(who, pipe.r.id);
+			this.hold(who, pipe.w.id);
+			this.sendState(pipe.r, proc, true);
+			this.sendState(pipe.w, proc, true);
+			return reply(0, int32s(pipe.r.id, pipe.w.id));
+		}
+		case K.CLOSE:
+			this.release(who, msg.a);
+			return;
+		case K.SETSID: {
+			if(who.pgid === who.pid)return reply(-E.EPERM);
+			who.sid = who.pid;
+			who.pgid = who.pid;
+			who.ctty = null;
+			this.event('setsid', { pid: who.pid });
+			return reply(who.pid);
+		}
+		case K.SETPGID: {
+			const target = this.procs.get(msg.a);
+			const pgid = msg.b;
+			if(target == null || target.exited)return reply(-E.ESRCH);
+			if(target !== who && target.ppid !== who.pid)return reply(-E.ESRCH);
+			if(target.sid !== who.sid)return reply(-E.EPERM);
+			if(target.pid === target.sid)return reply(-E.EPERM);
+			if(pgid !== target.pid && !this.groupInSession(pgid, who.sid))return reply(-E.EPERM);
+			target.pgid = pgid;
+			this.event('setpgid', { pid: target.pid, pgid });
+			const parent = this.procs.get(target.ppid);
+			if(parent && parent !== proc)this.frame(parent, FRAME_PGID, target.pid, pgid);
+			return reply(0);
+		}
+		case K.GETPGID: {
+			const target = msg.a ? this.procs.get(msg.a) : who;
+			return reply(target && !target.exited ? target.pgid : -E.ESRCH);
+		}
+		case K.GETSID: {
+			const target = msg.a ? this.procs.get(msg.a) : who;
+			return reply(target && !target.exited ? target.sid : -E.ESRCH);
+		}
+		case K.VFORK: {
+			const pid = this.nextPid++;
+			const child = this.newProc({
+				pid, ppid: proc.pid, name: `${proc.name} (vfork)`, detached: false, stdoutFd: -1, stderrFd: -1,
+				pgid: proc.pgid, sid: proc.sid, ctty: proc.ctty, placeholder: true, argv: []
+			});
+			child.disp = Int8Array.from(proc.disp);
+			this.procs.set(pid, child);
+			proc.holds.forEach((id)=>this.hold(child, id));
+			this.event('vfork', { pid, ppid: proc.pid });
+			return reply(pid);
+		}
+		case K.EXEC: {
+			let image;
+			try {
+				image = JSON.parse(new TextDecoder().decode(msg.bytes));
+			} catch (err) {
+				return reply(-E.EINVAL);
+			}
+			const self = !msg.as || msg.as === proc.pid;
+			if(!this.programs[image.program])return reply(-E.ENOEXEC);
+			this.event('exec', { pid: who.pid, program: image.program, argv: image.argv });
+			if(self) {
+				this.execSelf(proc, image);
+				return;
+			}
+			const pending = who.pendingSignals || [];
+			who.pendingSignals = null;
+			const res = this.spawn({
+				pid: who.pid, ppid: who.ppid, program: image.program, path: image.path, argv: image.argv,
+				envp: image.envp, cwd: image.cwd, fds: image.fds, sigign: image.sigign
+			});
+			reply(res < 0 ? res : 0);
+			pending.forEach((sig)=>this.deliverTo(who, sig));
+			return;
+		}
+		case K.VEXIT: {
+			const child = this.procs.get(msg.a);
+			if(child && child.placeholder && child.ppid === proc.pid)this.reap(child, (msg.b >> 8) & 0xff, 0);
+			return;
+		}
+		case K.KILL:
+			return reply(this.kill(msg.a, msg.b));
+		case K.SIGDISP:
+			if(msg.a > 0 && msg.a < 65)who.disp[msg.a] = msg.b;
+			return;
+		default:
+			this.log(`kernel: unknown request ${msg.op} from ${proc.name}[${proc.pid}]`);
+			return reply(-E.ENOSYS);
+		}
+	}
+
+	cancel(proc, token) {
+		for(const ep of this.endpoints.values()) {
+			const r = ep.readers.findIndex((x)=>x.proc === proc && x.token === token);
+			if(r >= 0) {
+				ep.readers.splice(r, 1);
+				this.reply(proc, token, -E.EINTR);
+				return;
+			}
+			const w = ep.writers.findIndex((x)=>x.proc === proc && x.token === token);
+			if(w >= 0) {
+				const done = ep.writers[w].done;
+				ep.writers.splice(w, 1);
+				this.reply(proc, token, done > 0 ? done : -E.EINTR);
+				return;
+			}
+		}
+		// already answered: the reply is on its way
+	}
+
+	// execve () of a running process: the same pid, a new program
+	execSelf(proc, image) {
+		const old = proc.worker;
+		if(proc.retry)clearTimeout(proc.retry);
+		proc.inbox = null;
+		proc.queue = [];
+		proc.worker = null;
+		if(old)old.terminate();
+		if(this.display && proc.displayClient)this.display.onExit(proc);
+		this.spawn({
+			pid: proc.pid, ppid: proc.ppid, program: image.program, path: image.path, argv: image.argv,
+			envp: image.envp, cwd: image.cwd, fds: image.fds, sigign: image.sigign
+		});
+	}
+
+	output(proc, fd, text) {
+		const target = fd === 1 ? proc.stdoutFd : proc.stderrFd;
+		if(target === -2)return;
+		const parent = this.procs.get(proc.ppid);
+		if(target >= 0 && parent && !parent.exited) {
+			this.frame(parent, FRAME_DATA, target, 0, new TextEncoder().encode(`${text}\n`));
+			return;
+		}
+		this.log(`${proc.name}[${proc.pid}]: ${text}`);
+	}
+
+	onMessage(proc, msg) {
+		switch(msg.type) {
+		case 'inbox':
+			proc.inbox = {
+				memory: msg.memory,
+				cap: msg.cap,
+				header: new Int32Array(msg.memory.buffer, msg.ptr, ringHeader / 4),
+				data: new Uint8Array(msg.memory.buffer, msg.ptr + ringHeader, msg.cap)
+			};
+			this.flush(proc);
+			break;
+		case 'output':
+			this.output(proc, msg.fd, msg.text);
+			break;
+		case 'k':
+			this.kcall(proc, msg);
+			break;
+		case 'spawn': {
+			this.syncShared(msg);
+			const pid = this.spawn({
+				path: msg.path, argv: msg.argv, envp: msg.envp, cwd: msg.cwd,
+				ppid: proc.pid, detached: msg.detached, stdoutFd: msg.stdoutFd, stderrFd: msg.stderrFd,
+				fds: msg.fds, sigign: msg.sigign
+			});
+			const child = this.procs.get(pid);
+			this.reply(proc, msg.token, pid, pid > 0 && child ? int32s(child.pgid) : null);
+			break;
+		}
+		case 'kill':
+			this.reply(proc, msg.token, this.kill(msg.target, msg.signal));
+			break;
+		case 'shared':
+			this.syncShared(msg);
+			break;
+		case 'proc-exit':
+			this.syncShared(msg);
+			this.reap(proc, msg.code, 0);
+			break;
+		case 'ice-listen':
+			if(this.iceListeners.has(msg.path))this.log(`kernel: FAIL ICE listener ${msg.path} exists`);
+			this.iceListeners.set(msg.path, { pid: proc.pid, fd: msg.fd });
+			this.event('ice-listen', { pid: proc.pid, path: msg.path });
+			break;
+		case 'ice-unlisten':
+			if(this.iceListeners.get(msg.path)?.pid === proc.pid)this.iceListeners.delete(msg.path);
+			break;
+		case 'ice-connect':
+			this.iceConnect(proc, msg);
+			break;
+		case 'ice-accepted': {
+			const conn = this.iceConns.get(msg.id);
+			if(conn == null)break;
+			conn.b.fd = msg.fd;
+			conn.toB.forEach((bytes)=>this.frame(this.procs.get(conn.b.pid), FRAME_DATA, conn.b.fd, 0, bytes));
+			conn.toB = [];
+			if(conn.a.closed)this.frame(this.procs.get(conn.b.pid), FRAME_CLOSE, conn.b.fd, 0);
+			break;
+		}
+		case 'ice-send':
+			this.iceSend(proc, msg.id, new Uint8Array(msg.bytes));
+			break;
+		case 'ice-close':
+			this.iceClose(proc.pid, msg.id);
+			break;
+		case 'dbus-connect':
+			this.dbusConnect(proc, msg);
+			break;
+		case 'dbus-output': {
+			const port = proc.dbus.get(msg.id);
+			// the bus side takes raw stream bytes as ArrayBuffers
+			if(port)port.postMessage(msg.bytes.buffer, [msg.bytes.buffer]);
+			break;
+		}
+		case 'dbus-eof': {
+			const port = proc.dbus.get(msg.id);
+			if(port)port.postMessage('eof');
+			break;
+		}
+		default:
+			this.log(`kernel: unknown message ${msg.type} from ${proc.name}[${proc.pid}]`);
+			break;
+		}
+	}
+
+	// asks a running process for the files it changed under the shared
+	// roots; answered only by a process whose worker thread is free
+	collect(pid) {
+		const proc = this.procs.get(pid);
+		if(proc && !proc.exited && proc.worker)proc.worker.postMessage({ type: 'collect' });
+	}
+
+	syncShared(msg) {
+		Object.entries(msg.changed || {}).forEach(([file, bytes])=>this.sharedFiles.set(file, bytes));
+		(msg.removed || []).forEach((file)=>this.sharedFiles.delete(file));
+	}
+
+	iceConnect(proc, msg) {
+		const listener = this.iceListeners.get(msg.path);
+		if(listener == null || !this.procs.has(listener.pid) || this.procs.get(listener.pid).exited) {
+			// connection refused: the client reads end of stream
+			this.event('ice-refused', { pid: proc.pid, path: msg.path });
+			this.frame(proc, FRAME_CLOSE, msg.fd, 0);
+			return;
+		}
+		const conn = {
+			id: msg.id,
+			a: { pid: proc.pid, fd: msg.fd, closed: false },
+			b: { pid: listener.pid, fd: null, closed: false },
+			toB: []
+		};
+		this.iceConns.set(msg.id, conn);
+		this.event('ice-connect', { id: msg.id, client: proc.pid, server: listener.pid, path: msg.path });
+		const id = new Uint8Array(new Int32Array([msg.id]).buffer);
+		this.frame(this.procs.get(listener.pid), FRAME_DATA, listener.fd, 0, id);
+	}
+
+	iceSend(proc, id, bytes) {
+		const conn = this.iceConns.get(id);
+		if(conn == null)return;
+		if(proc.pid === conn.a.pid) {
+			if(conn.b.fd == null)conn.toB.push(bytes);
+			else this.frame(this.procs.get(conn.b.pid), FRAME_DATA, conn.b.fd, 0, bytes);
+		} else {
+			this.frame(this.procs.get(conn.a.pid), FRAME_DATA, conn.a.fd, 0, bytes);
+		}
+	}
+
+	iceClose(pid, id) {
+		const conn = this.iceConns.get(id);
+		if(conn == null)return;
+		const [self, other] = pid === conn.a.pid ? [conn.a, conn.b] : [conn.b, conn.a];
+		if(self.closed)return;
+		self.closed = true;
+		if(other.fd != null && !other.closed)this.frame(this.procs.get(other.pid), FRAME_CLOSE, other.fd, 0);
+		if(conn.a.closed && conn.b.closed)this.iceConns.delete(id);
+	}
+
+	dbusConnect(proc, msg) {
+		const port = this.dbusRouter ? this.dbusRouter.connect(msg.bus) : null;
+		if(port == null) {
+			this.log(`kernel: no D-Bus bus ${msg.bus} for ${proc.name}`);
+			this.frame(proc, FRAME_CLOSE, msg.fd, 0);
+			return;
+		}
+		proc.dbus.set(msg.id, port);
+		port.onmessage = (event)=>{
+			if(event.data === 'eof') {
+				this.frame(proc, FRAME_CLOSE, msg.fd, 0);
+				return;
+			}
+			this.frame(proc, FRAME_DATA, msg.fd, 0, new Uint8Array(event.data));
+		};
+	}
+
+	// SIGNAL: the low 7 bits are the signal, 0x80 a core dump
+	reap(proc, code, signal) {
+		if(proc.exited)return;
+		// Emscripten ends a process killed by a signal's default action with
+		// exit code 128 + signal; report that as the signal, as a kernel would
+		if(signal === 0 && proc.signaled && code === 128 + proc.signaled)signal = proc.signaled;
+		proc.exited = true;
+		proc.status = signal ? signal & 0xff : (code & 0xff) << 8;
+		this.event('exit', { pid: proc.pid, name: proc.name, code, signal });
+		this.log(`kernel: ${proc.name}[${proc.pid}] ${signal ? `killed by signal ${signal & 0x7f}` : `exited with status ${code}`}`);
+		if(proc.retry)clearTimeout(proc.retry);
+		if(proc.worker)proc.worker.terminate();
+
+		// its endpoints and its pending requests
+		[...proc.holds].forEach((id)=>this.release(proc, id));
+		this.endpoints.forEach((ep)=>{
+			ep.readers = ep.readers.filter((r)=>r.proc !== proc);
+			ep.writers = ep.writers.filter((w)=>w.proc !== proc);
+		});
+		// the controlling process of a terminal is gone: hangup
+		if(proc.pid === proc.sid)this.ptys.forEach((pty)=>{
+			if(pty.session === proc.sid) {
+				if(pty.fg && pty.fg !== proc.pid)this.killpg(pty.fg, SIG.HUP);
+				pty.session = 0;
+				pty.fg = 0;
+			}
+		});
+		// children of an exited process belong to the page
+		this.procs.forEach((p)=>{
+			if(p.ppid === proc.pid && !p.exited)p.ppid = 0;
+		});
+
+		const parent = this.procs.get(proc.ppid);
+		[proc.stdoutFd, proc.stderrFd].forEach((fd)=>{
+			if(fd >= 0 && parent)this.frame(parent, FRAME_CLOSE, fd, 0);
+		});
+		if(parent && !proc.detached && !parent.exited) {
+			this.frame(parent, FRAME_CHILD, proc.pid, proc.status);
+			this.deliverTo(parent, SIG.CHLD);
+		}
+
+		this.iceListeners.forEach((l, path)=>{
+			if(l.pid === proc.pid)this.iceListeners.delete(path);
+		});
+		[...this.iceConns.values()].forEach((conn)=>{
+			if(conn.a.pid === proc.pid || conn.b.pid === proc.pid)this.iceClose(proc.pid, conn.id);
+		});
+		proc.dbus.forEach((port)=>{
+			port.postMessage('eof');
+			port.close();
+		});
+		proc.dbus.clear();
+		if(this.display && proc.displayClient)this.display.onExit(proc);
+		(this.exitWaiters.get(proc.pid) || []).forEach((resolve)=>resolve(proc.status));
+		this.exitWaiters.delete(proc.pid);
+	}
+}

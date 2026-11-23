@@ -6,6 +6,7 @@ interface TabDrag {
 	tab: HTMLElement;
 	pointerId: number;
 	startX: number;
+	startY: number;
 	lastX: number;
 	grabOffset: number;
 	containerLeft: number;
@@ -20,6 +21,8 @@ interface TabDrag {
 }
 
 const dragThreshold = 5;
+const tearOffThreshold = 64;
+const tearSideThreshold = 90;
 const reorderHysteresis = 7;
 const settleDuration = 175;
 const edgeScrollZone = 30;
@@ -53,6 +56,7 @@ export class VibeChromeTabs extends ChromeTabs {
 			tab,
 			pointerId: event.pointerId,
 			startX: event.clientX,
+			startY: event.clientY,
 			lastX: event.clientX,
 			grabOffset: event.clientX - bounds.left,
 			containerLeft: container.left,
@@ -73,6 +77,19 @@ export class VibeChromeTabs extends ChromeTabs {
 		const drag = this.drag;
 		if(!drag || drag.pointerId !== event.pointerId)return;
 		drag.lastX = event.clientX;
+		const outsideSide = event.clientX < drag.viewportLeft - tearSideThreshold ||
+			event.clientX > drag.viewportRight + tearSideThreshold;
+		if(Math.abs(event.clientY - drag.startY) >= tearOffThreshold || outsideSide){
+			const tabEl = drag.tab;
+			const {pointerId, grabOffset} = drag;
+			this.finishDrag(true);
+			this.el.dispatchEvent(new CustomEvent('tabTearOff', {
+				bubbles: true,
+				detail: {tabEl, pointerId, clientX: event.clientX, clientY: event.clientY, grabOffset},
+			}));
+			event.preventDefault();
+			return;
+		}
 		if(!drag.started){
 			if(Math.abs(drag.lastX - drag.startX) < dragThreshold)return;
 			drag.started = true;

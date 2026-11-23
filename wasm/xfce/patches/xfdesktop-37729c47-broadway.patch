@@ -1,0 +1,161 @@
+vibeOS: build xfdesktop 4.21.1 (commit 37729c47) for GTK's Broadway
+backend (wasm32), through libxfce4windowing's Broadway backend
+(XFW_WINDOWING_BROADWAY, wasm/xfce/patches/libxfce4windowing-4.20.7-broadway.patch).
+
+Upstream has no "at least one backend" check, but its code knows only X11
+and Wayland:
+
+- meson_options.txt, meson.build: a 'broadway' feature option ('auto',
+  like x11 and wayland) that looks up gdk-broadway-3.0 and defines
+  ENABLE_BROADWAY. No Broadway GDK API is used; the code below only
+  compares xfw_windowing_get () with XFW_WINDOWING_BROADWAY.
+- src/xfce-desktop.c: xfce_desktop_place_on_monitor () moves the desktop
+  window to its monitor's origin with gtk_window_move () on Broadway, as on
+  X11. Broadway has no layer-shell, and broadwayd places a toplevel that
+  never moves itself at (100,100).
+- src/xfdesktop-icon-view-holder.c: upstream calls g_error ("Unknown or
+  unsupported windowing system") for any backend but X11 and Wayland. On
+  Broadway the icon view uses the X11 code path, which is plain GTK and
+  libxfce4windowing API (a GtkFixed in the desktop window, sized to the
+  XfwMonitor workarea, following notify::workarea). No Xlib is involved.
+- src/windowlist.c: includes <gdk/gdkx.h> unconditionally but uses no
+  GDK X11 API, so any build without X11 fails there; the include is
+  guarded with ENABLE_X11 like in the other sources.
+
+The X11-only parts (xfdesktop-x11.c: _XROOTPMAP_ID, ESETROOT_PMAP_ID and
+_XFCE_DESKTOP_WINDOW root properties, the XDND/NET desktop manager
+selection, scroll forwarding to the window manager) are not built, exactly
+as in upstream's Wayland-only build.
+
+Apply with patch -p1 in a git archive export of xfdesktop 37729c47
+(wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh does this and checks this
+file's SHA-256).
+
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -63,6 +63,9 @@
+ gdk_wayland = dependency('gdk-wayland-3.0', version: dependency_versions['gtk'], required: get_option('wayland'))
+ gtk_layer_shell = dependency('gtk-layer-shell-0', version: dependency_versions['gtk-layer-shell'], required: get_option('wayland'))
+ 
++# Feature broadway
++gdk_broadway = dependency('gdk-broadway-3.0', version: dependency_versions['gtk'], required: get_option('broadway'))
++
+ # Feature file-icons
+ libyaml = dependency('yaml-0.1', version: dependency_versions['libyaml'], required: get_option('desktop-icons') and get_option('file-icons'))
+ 
+@@ -113,6 +116,11 @@
+   wayland_deps += [gdk_wayland, gtk_layer_shell]
+ endif
+ 
++enable_broadway = gdk_broadway.found()
++if enable_broadway
++  feature_cflags += '-DENABLE_BROADWAY=1'
++endif
++
+ enable_video_backdrop = get_option('video-backdrop')
+ video_backdrop_deps = []
+ if enable_video_backdrop
+diff -ruN a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -48,6 +48,13 @@
+ )
+ 
+ option(
++  'broadway',
++  type: 'feature',
++  value: 'auto',
++  description: 'Support for the GDK Broadway backend (libxfce4windowing with a Broadway backend)',
++)
++
++option(
+   'file-manager-fallback',
+   type: 'string',
+   value: 'Thunar',
+diff -ruN a/src/windowlist.c b/src/windowlist.c
+--- a/src/windowlist.c
++++ b/src/windowlist.c
+@@ -30,7 +30,10 @@
+ #include <string.h>
+ #endif
+ 
++// nothing in this file uses GDK X11 API; a build without X11 has no gdkx.h
++#ifdef ENABLE_X11
+ #include <gdk/gdkx.h>
++#endif
+ #include <gtk/gtk.h>
+ #include <libxfce4util/libxfce4util.h>
+ #include <libxfce4ui/libxfce4ui.h>
+diff -ruN a/src/xfce-desktop.c b/src/xfce-desktop.c
+--- a/src/xfce-desktop.c
++++ b/src/xfce-desktop.c
+@@ -251,6 +251,13 @@
+         gtk_window_move(GTK_WINDOW(desktop), geom.x, geom.y);
+     }
+ #endif
++#ifdef ENABLE_BROADWAY
++    // Broadway has no window manager and no layer-shell: the desktop is an
++    // ordinary toplevel that GDK positions itself, as on X11.
++    if (xfw_windowing_get() == XFW_WINDOWING_BROADWAY) {
++        gtk_window_move(GTK_WINDOW(desktop), geom.x, geom.y);
++    }
++#endif
+ 
+     // On wayland, layer-shell should already have anchored us to the top-left
+     // corner of the monitor, so no need to change the position.
+diff -ruN a/src/xfdesktop-icon-view-holder.c b/src/xfdesktop-icon-view-holder.c
+--- a/src/xfdesktop-icon-view-holder.c
++++ b/src/xfdesktop-icon-view-holder.c
+@@ -68,7 +68,7 @@
+     G_OBJECT_CLASS(xfdesktop_icon_view_holder_parent_class)->finalize(object);
+ }
+ 
+-#ifdef ENABLE_X11
++#if defined(ENABLE_X11) || defined(ENABLE_BROADWAY)
+ static void
+ update_x11_icon_view_geometry(XfdesktopIconViewHolder *holder) {
+     GdkRectangle new_workarea, geom;
+@@ -99,8 +99,8 @@
+         g_signal_handlers_disconnect_by_data(holder->monitor, holder);
+         holder->monitor = new_monitor;
+ 
+-#ifdef ENABLE_X11
+-        if (xfw_windowing_get() == XFW_WINDOWING_X11) {
++#if defined(ENABLE_X11) || defined(ENABLE_BROADWAY)
++        if (xfw_windowing_get() == XFW_WINDOWING_X11 || xfw_windowing_get() == XFW_WINDOWING_BROADWAY) {
+             g_signal_connect_object(holder->monitor, "notify::workarea",
+                                     G_CALLBACK(update_x11_icon_view_geometry), holder,
+                                     G_CONNECT_AFTER | G_CONNECT_SWAPPED);
+@@ -115,7 +115,10 @@
+     }
+ }
+ 
+-#ifdef ENABLE_X11
++#if defined(ENABLE_X11) || defined(ENABLE_BROADWAY)
++// Also the Broadway path: the icon view lives in a GtkFixed inside the
++// desktop window, sized to the monitor workarea. Only GTK and
++// libxfce4windowing API, no Xlib.
+ static void
+ init_for_x11(XfdesktopIconViewHolder *holder) {
+     holder->container = gtk_fixed_new();
+@@ -135,7 +138,7 @@
+                             G_CALLBACK(update_x11_icon_view_geometry), holder,
+                             G_CONNECT_AFTER | G_CONNECT_SWAPPED);
+ }
+-#endif  /* ENABLE_X11 */
++#endif  /* ENABLE_X11 || ENABLE_BROADWAY */
+ 
+ #ifdef ENABLE_WAYLAND
+ static gboolean
+@@ -235,6 +238,10 @@
+ #else
+         g_error("Wayland unsupported");
+ #endif
++#ifdef ENABLE_BROADWAY
++    } else if (xfw_windowing_get() == XFW_WINDOWING_BROADWAY) {
++        init_for_x11(holder);
++#endif
+     } else {
+         g_error("Unknown or unsupported windowing system");
+     }

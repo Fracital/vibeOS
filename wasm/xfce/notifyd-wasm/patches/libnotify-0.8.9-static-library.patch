@@ -1,0 +1,13 @@
+--- a/libnotify/meson.build	2026-10-17 20:10:15.000000000 +0000
++++ b/libnotify/meson.build	2026-11-23 01:10:57.097244000 +0000
+@@ -55,7 +55,9 @@
+   sources: headers + [enum_types[1]],
+ )
+ 
+-libnotify_lib = shared_library(LIBNAME,
++# vibeOS: library () so -Ddefault_library=static builds an archive for
++# wasm32, where wasm-ld has no shared libraries; the default stays shared
++libnotify_lib = library(LIBNAME,
+   dependencies: notify_dep,
+   sources: [
+     sources,

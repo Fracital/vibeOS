@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!--
+  vibeOS layer of the xfce4-session channel for the XfceSMClient proof
+  (wasm/xfce/smclient-wasm), over upstream's settings/xfce4-session.xml the
+  same way as session-wasm/www/vibeos-session.xml: xfconfd reads this file
+  from the first XDG_CONFIG_DIRS entry (/etc/xdg/vibeos) and upstream's from
+  /etc/xdg, and the first one wins per property.
+
+  The minimal failsafe session starts one program: xfce-smclient-test, a
+  GTK window that registers with xfce4-session through libxfce4ui's
+  XfceSMClient. With checkpoint it asks xfce4-session for a checkpoint over
+  D-Bus once the session is up (what Save Session in xfce4-session-settings
+  does), so that the session sends it a SaveYourself that saves state.
+-->
+<channel name="xfce4-session" version="1.0">
+  <property name="general" type="empty">
+    <property name="FailsafeSessionName" type="string" value="vibeOS"/>
+  </property>
+  <property name="sessions" type="empty">
+    <property name="vibeOS" type="empty">
+      <property name="IsFailsafe" type="bool" value="true"/>
+      <property name="Count" type="int" value="1"/>
+      <property name="Client0_Command" type="array">
+        <value type="string" value="xfce-smclient-test"/>
+        <value type="string" value="--checkpoint"/>
+      </property>
+      <property name="Client0_Priority" type="int" value="15"/>
+      <property name="Client0_PerScreen" type="bool" value="false"/>
+    </property>
+  </property>
+</channel>

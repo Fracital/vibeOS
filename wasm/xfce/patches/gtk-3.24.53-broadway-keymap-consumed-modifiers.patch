@@ -1,0 +1,36 @@
+vibeOS: GDK Broadway keymap, report that no modifier was consumed.
+
+Upstream: GTK 3.24.53 (xfce-demo/upstream/gtk3, commit
+f90db0289333c52b86b08060d6c5ee49742adb28), gdk/broadway/gdkkeys-broadway.c,
+sha256 711ae21dd3af398de0e039829591d99000998a0b5af75936bfb730daf7858607.
+
+Bug: gdk_broadway_keymap_translate_keyboard_state () sets keyval,
+effective_group and level but never writes *consumed_modifiers. Its main
+caller, _gtk_key_hash_lookup () (gtk/gtkkeyhash.c:395), passes an
+uninitialized local and then masks the event state and every binding's
+modifiers with ~consumed_modifiers. Whatever happened to be on the stack
+decides which modifiers are ignored. On Broadway a plain letter can then
+match a window's <Alt> mnemonic (typing "f" opens the File menu), Ctrl+Home
+can act as Home, Ctrl+S as the Alt+S mnemonic and plain Shift+S as
+<Control><Shift>S (Mousepad's Save As). The Wayland and X11 backends always
+set it.
+
+Fix: the Broadway keymap translates every key at level 0 in group 0 (the
+browser has already applied Shift to the keysym it sends), so no modifier
+is consumed: set *consumed_modifiers to 0.
+
+Applied by wasm/xfce/build-gtk3-broadway.sh (patch -p1, pinned by sha256)
+to the exported GTK source the shared Broadway GTK is built from, so every
+GTK program of vibeOS links the fixed libgdk-3.a.
+
+--- a/gdk/broadway/gdkkeys-broadway.c
++++ b/gdk/broadway/gdkkeys-broadway.c
+@@ -184,6 +184,8 @@
+     *effective_group = 0;
+   if (level)
+     *level = 0;
++  if (consumed_modifiers)
++    *consumed_modifiers = 0;
+   return TRUE;
+ }
+

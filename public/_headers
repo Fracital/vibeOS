@@ -1,0 +1,8 @@
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+
+# native runtimes keep fixed file names: revalidate so a loader and its
+# .wasm module always come from the same staged build
+/native/*
+  Cache-Control: no-cache

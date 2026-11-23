@@ -1,0 +1,267 @@
+vibeOS: build libxfce4ui 4.21.9 for GTK's Broadway backend (wasm32).
+
+Adds a 'broadway' feature option (gdk-broadway-3.0) so that upstream's
+"at least one backend" check accepts a Broadway-only GTK, builds
+xfce4-about only when the host has gettext msgfmt (it installs a merged
+.desktop file), and compiles out the daemon () call in xfce-spawn.c's
+child setup callback, which Emscripten cannot reach (no fork, no daemon).
+
+Session management: XfceSMClient is an XSMP client (libSM, libICE), and
+XSMP needs no X server. The 'sm' and 'ice' lookup moves out of the X11
+block so that a Broadway build with libSM defines ENABLE_LIBSM, builds
+xfce-sm-client.c and installs xfce-sm-client.h (new @BEGIN_SM_HEADERS@ and
+@BEGIN_SM_SYMBOLS@ blocks; every X11 build still gets both, as upstream).
+Without X11 and without libSM the client is not built at all. The two
+gdk_x11_set_sm_client_id () calls and <gdk/gdkx.h> stay under ENABLE_X11:
+they set SM_CLIENT_ID on the X11 client leader window for the window
+manager, GDK itself skips every non-X11 display there, and Broadway has no
+leader window or window properties.
+
+The other X11-only services (clipboard manager, XGrabKey shortcuts
+grabber) stay excluded exactly as in upstream's Wayland-only build. Apply
+with patch -p1 in the extracted libxfce4ui-4.21.9 tree
+(wasm/xfce/build-xfce-deps.sh does this and checks this file's SHA-256).
+
+--- a/libxfce4ui/libxfce4ui.h.in
++++ b/libxfce4ui/libxfce4ui.h.in
+@@ -46,8 +46,10 @@
+ #include <libxfce4ui/xfce-tree-view.h>
+ @BEGIN_X11_HEADERS@
+ #include <libxfce4ui/xfce-clipboard-manager.h>
+-#include <libxfce4ui/xfce-sm-client.h>
+ @END_X11_HEADERS@
++@BEGIN_SM_HEADERS@
++#include <libxfce4ui/xfce-sm-client.h>
++@END_SM_HEADERS@
+ @BEGIN_WAYLAND_HEADERS@
+ @END_WAYLAND_HEADERS@
+ 
+--- a/libxfce4ui/libxfce4ui.symbols.in
++++ b/libxfce4ui/libxfce4ui.symbols.in
+@@ -91,7 +91,9 @@
+ # file:xfce-clipboard-manager
+ xfce_clipboard_manager_get_type
+ xfce_clipboard_manager_new
++@END_X11_SYMBOLS@
+ 
++@BEGIN_SM_SYMBOLS@
+ # file:xfce-sm-client
+ xfce_sm_client_get_type
+ xfce_sm_client_get_option_group
+@@ -115,7 +117,7 @@
+ xfce_sm_client_get_restart_command
+ xfce_sm_client_set_current_directory
+ xfce_sm_client_get_current_directory
+-@END_X11_SYMBOLS@
++@END_SM_SYMBOLS@
+ 
+ # file:xfce-screensaver
+ xfce_screensaver_get_type
+--- a/libxfce4ui/meson.build
++++ b/libxfce4ui/meson.build
+@@ -45,6 +45,10 @@
+ if enable_x11
+ libxfce4ui_headers += [
+   'xfce-clipboard-manager.h',
++]
++endif
++if build_sm_client
++libxfce4ui_headers += [
+   'xfce-sm-client.h',
+ ]
+ endif
+@@ -73,6 +77,10 @@
+ if enable_x11
+ libxfce4ui_sources_gir += [
+   'xfce-clipboard-manager.c',
++]
++endif
++if build_sm_client
++libxfce4ui_sources_gir += [
+   'xfce-sm-client.c',
+ ]
+ endif
+@@ -125,6 +133,13 @@
+   libxfce4ui_sed_script = '/@BEGIN_X11_HEADERS@/,/@END_X11_HEADERS@/d;'
+   symbols_sed_script = '/@BEGIN_X11_SYMBOLS@/,/@END_X11_SYMBOLS@/d;'
+ endif
++if build_sm_client
++  libxfce4ui_sed_script += '/@BEGIN_SM_HEADERS@/d; /@END_SM_HEADERS@/d;'
++  symbols_sed_script += '/@BEGIN_SM_SYMBOLS@/d; /@END_SM_SYMBOLS@/d;'
++else
++  libxfce4ui_sed_script += '/@BEGIN_SM_HEADERS@/,/@END_SM_HEADERS@/d;'
++  symbols_sed_script += '/@BEGIN_SM_SYMBOLS@/,/@END_SM_SYMBOLS@/d;'
++endif
+ if enable_wayland
+   libxfce4ui_sed_script += '/@BEGIN_WAYLAND_HEADERS@/d; /@END_WAYLAND_HEADERS@/d'
+   symbols_sed_script += '/@BEGIN_WAYLAND_SYMBOLS@/d; /@END_WAYLAND_SYMBOLS@/d'
+@@ -184,6 +199,7 @@
+   libxfce4util,
+   xfconf,
+   x11_deps,
++  sm_deps,
+   libm,
+ ]
+ 
+--- a/libxfce4ui/xfce-sm-client.c
++++ b/libxfce4ui/xfce-sm-client.c
+@@ -53,7 +53,9 @@
+ #endif
+ 
+ #include <gdk/gdk.h>
++#ifdef ENABLE_X11
+ #include <gdk/gdkx.h>
++#endif
+ #include <gtk/gtk.h>
+ #include <libxfce4util/libxfce4util.h>
+ 
+@@ -650,7 +652,12 @@
+   g_free (sm_client->client_id);
+   sm_client->client_id = g_strdup (client_id);
+ 
++#ifdef ENABLE_X11
++  /* SM_CLIENT_ID on the X11 client leader window, read by the window
++   * manager (ICCCM). GDK sets it only on X11 displays; Broadway has no
++   * leader window or window properties, so there is nothing to set. */
+   gdk_x11_set_sm_client_id (sm_client->client_id);
++#endif
+ 
+   g_object_notify (G_OBJECT (sm_client), "client-id");
+ }
+@@ -1819,7 +1826,9 @@
+ 
+   SmcCloseConnection (sm_client->session_connection, 0, NULL);
+   sm_client->session_connection = NULL;
++#ifdef ENABLE_X11
+   gdk_x11_set_sm_client_id (NULL);
++#endif
+ 
+   xfce_sm_client_set_state (sm_client, XFCE_SM_CLIENT_STATE_DISCONNECTED);
+ #endif
+--- a/libxfce4ui/xfce-spawn.c
++++ b/libxfce4ui/xfce-spawn.c
+@@ -248,12 +248,19 @@
+ static void
+ background_process_call (gpointer _unused)
+ {
++#ifdef __EMSCRIPTEN__
++  /* vibeOS wasm32: Emscripten has no fork(), so g_spawn_async() fails with
++   * a GError before any child setup function could run, and its libc does
++   * not provide daemon(). This callback is unreachable there. */
++  g_assert_not_reached ();
++#else
+   /* 1 = leave current working directory unchanged (we already set this)
+    * 0 = redirect /dev/{stdin, stdout, stderr} to /dev/null */
+   if (G_UNLIKELY (daemon (1, 0) == -1))
+     {
+       perror ("xfce_spawn: daemon() failed");
+     }
++#endif
+ }
+ 
+ 
+--- a/meson.build
++++ b/meson.build
+@@ -57,6 +57,13 @@
+ wayland_deps = []
+ wayland_deps += dependency('gdk-wayland-3.0', version: dependency_versions['gtk'], required: get_option('wayland'))
+ 
++# Feature: 'broadway' (vibeOS wasm32 port: GTK's browser backend, the only
++# GDK backend in the WebAssembly build). It needs no library code of its own:
++# every backend-specific path in libxfce4ui is guarded by ENABLE_X11 or
++# ENABLE_WAYLAND and has a generic fallback.
++broadway_deps = []
++broadway_deps += dependency('gdk-broadway-3.0', version: dependency_versions['gtk'], required: get_option('broadway'))
++
+ feature_cflags = []
+ 
+ enable_x11 = not get_option('x11').disabled()
+@@ -66,15 +73,6 @@
+ if enable_x11
+   feature_cflags += '-DENABLE_X11=1'
+ 
+-  libsm = dependency('sm', version: dependency_versions['libsm'], required: get_option('session-management'))
+-  if libsm.found()
+-    libice = dependency('ice', version: dependency_versions['libice'], required: get_option('session-management'))
+-    if libice.found()
+-      feature_cflags += '-DENABLE_LIBSM=1'
+-      x11_deps += [libsm, libice]
+-    endif
+-  endif
+-
+   libstartup_notif = dependency('libstartup-notification-1.0', version: dependency_versions['libstartup-notif'], required: get_option('startup-notification'))
+   if libstartup_notif.found()
+     feature_cflags += '-DHAVE_LIBSTARTUP_NOTIFICATION=1'
+@@ -90,10 +88,38 @@
+   feature_cflags += '-DENABLE_WAYLAND=1'
+ endif
+ 
+-if not enable_x11 and not enable_wayland
+-  error('At least one of the X11 and Wayland backends must be enabled')
++enable_broadway = not get_option('broadway').disabled()
++foreach dep : broadway_deps
++  enable_broadway = enable_broadway and dep.found()
++endforeach
++if enable_broadway
++  feature_cflags += '-DENABLE_BROADWAY=1'
++endif
++
++if not enable_x11 and not enable_wayland and not enable_broadway
++  error('At least one of the X11, Wayland and Broadway backends must be enabled')
+ endif
+ 
++# Session management: XfceSMClient speaks XSMP through libSM and libICE,
++# which need no X server. Upstream looks them up inside the X11 block; the
++# vibeOS port also looks them up for Broadway, where the wasm32 libICE has
++# a transport between browser processes (docs/XFCE_SESSION_WASM.md). The
++# X11 build is unchanged: same lookup, same ENABLE_LIBSM, same sources.
++sm_deps = []
++if enable_x11 or enable_broadway
++  libsm = dependency('sm', version: dependency_versions['libsm'], required: get_option('session-management'))
++  if libsm.found()
++    libice = dependency('ice', version: dependency_versions['libice'], required: get_option('session-management'))
++    if libice.found()
++      feature_cflags += '-DENABLE_LIBSM=1'
++      sm_deps += [libsm, libice]
++    endif
++  endif
++endif
++# upstream builds XfceSMClient with every X11 build, with or without libSM;
++# without X11 it is built only with libSM, never as an API that cannot connect
++build_sm_client = enable_x11 or sm_deps.length() > 0
++
+ libgtop = dependency('libgtop-2.0', version: dependency_versions['libgtop'], required: get_option('libgtop'))
+ headers = []
+ if libgtop.found()
+@@ -304,6 +330,9 @@
+ subdir('libxfce4kbd-private')
+ subdir('po')
+ subdir('tests')
+-subdir('xfce4-about')
++# vibeOS wasm32: xfce4-about installs a msgfmt-merged .desktop file.
++if find_program('msgfmt', required: false).found()
++  subdir('xfce4-about')
++endif
+ subdir('xfce-desktop-item-edit')
+ subdir('xfce-open')
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -48,10 +48,17 @@
+ )
+ 
+ option(
++  'broadway',
++  type: 'feature',
++  value: 'auto',
++  description: 'Support for the GTK Broadway windowing system (vibeOS wasm32 port)',
++)
++
++option(
+   'session-management',
+   type: 'feature',
+   value: 'auto',
+-  description: 'Session management support (X11 only)',
++  description: 'Session management support (X11, and Broadway in the vibeOS wasm32 port)',
+ )
+ 
+ option(

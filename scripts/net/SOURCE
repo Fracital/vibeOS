@@ -1,0 +1,35 @@
+libcurl.js 0.7.5
+
+Source repository: https://github.com/ading2210/libcurl.js
+Source commit:     2b6cff872414dd248437a9a9fe5cf84d62ecd64c ("update github
+                   actions", 2026-10-21), the gitHead recorded by npm for
+                   this version
+npm package:       https://www.npmjs.com/package/libcurl.js/v/0.7.5
+Package tarball:   https://registry.npmjs.org/libcurl.js/-/libcurl.js-0.7.5.tgz
+                   published 2026-10-21T18:12:20Z
+                   dist.shasum d88f35e040ad6fde446bf492a544e3a01b44633c
+                   dist.integrity sha512-O7OizjbbSYvAGFkbat3gwih2PXpI4jKTk25SD2tPJnMsmKTU5UIK7x8exbD9DCBFPkL3FEcqYJAvqlELESBmYA==
+
+How verified (2026-11-23): the tarball above was downloaded, and these
+files are byte-identical to the files in it:
+
+scripts/net/libcurl.js     package/libcurl.js
+  SHA256 549dda2030eeaca0740247b2e3f2ad4ff8e5d3d08fe42a783b0468d355f56e93
+scripts/net/libcurl.wasm   package/libcurl.wasm
+  SHA256 6a7d769e903e65d93d0f6103fd4632a11368d3ab1868aa3d0abcef47a117030a
+scripts/net/LICENSE        package/LICENSE (GNU LGPL version 3)
+  SHA256 a5681bf9b05db14d86776930017c647ad9e6e56ff6bbcfdf21e5848288dfaf1b
+
+License: GNU Lesser General Public License version 3 (LICENSE), per the
+libcurl.js header ("Licensed under the GNU LGPL v3") and package.json.
+The LGPL version 3 supplements the GNU GPL version 3, and its section 4(b)
+asks that a copy of the GPL accompany the work; COPYING.GPL-3 is that text.
+It is the FSF text, byte-identical to https://www.gnu.org/licenses/gpl-3.0.txt
+(SHA-256 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986).
+
+libcurl.wasm also contains libcurl (curl License), Mbed TLS (Apache-2.0),
+cJSON (MIT), zlib (Zlib), Brotli (MIT) and nghttp2 (MIT). libcurl.js names
+them with links to their license files in its copyright_notice string; the
+full texts of those licenses are not vendored here (open item in
+docs/LICENSE_AUDIT.md). Corresponding source: the repository and commit
+above, whose build scripts fetch those libraries.

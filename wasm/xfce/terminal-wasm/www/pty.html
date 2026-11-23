@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vibeOS pty test</title>
+<style>
+	body {
+		margin: 0;
+		background: #1e1e1e;
+		color: #d4d4d4;
+		font: 13px monospace;
+	}
+	pre {
+		margin: 8px;
+		white-space: pre-wrap;
+	}
+</style>
+</head>
+<body>
+<!-- the process kernel runs here; pty-test and pty-child (or the shell
+     with ?test=shell) run in their own workers -->
+<pre id="log"></pre>
+<script type="module" src="pty-page.mjs"></script>
+</body>
+</html>

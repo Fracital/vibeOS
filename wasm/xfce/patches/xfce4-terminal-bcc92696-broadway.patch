@@ -1,0 +1,75 @@
+vibeOS: build xfce4-terminal 1.2.0 (bcc92696) for GTK's Broadway backend
+(wasm32, wasm/xfce/terminal-wasm/build-vte-terminal.sh).
+
+- 'broadway' (feature, 'auto' like x11 and wayland, gdk-broadway-3.0):
+  upstream's "at least one of the X11 and Wayland backends" check
+  (meson.build:77) also accepts a Broadway-only GTK and defines
+  ENABLE_BROADWAY, which nothing else uses. Every X11 and Wayland code path
+  in terminal/ stays behind ENABLE_X11, ENABLE_WAYLAND, HAVE_GTK_LAYER_SHELL
+  and GDK_IS_*_DISPLAY (), which is how upstream already runs on Wayland.
+  Upstream builds are unchanged by default.
+- terminal/terminal-window-dropdown.c: upstream commit b07d9546 ("build:
+  Properly guard wayland code", Closes #383, after the 1.2.0 tag),
+  backported verbatim: terminal_window_dropdown_finalize () used two
+  fields that exist only with HAVE_GTK_LAYER_SHELL, so 1.2.0 does not
+  compile without gtk-layer-shell.
+
+Apply with patch -p1 in a git archive export of xfce4-terminal bcc92696.
+
+--- a/meson.build
++++ b/meson.build
+@@ -74,8 +74,20 @@
+   gtk_layer_shell = dependency('', required: false)
+ endif
+ 
+-if not enable_x11 and not enable_wayland
+-  error('At least one of the X11 and Wayland backends must be enabled')
++# Feature: 'broadway' (vibeOS): a GTK built with only the Broadway backend
++broadway_deps = []
++broadway_deps += dependency('gdk-broadway-3.0', version: dependency_versions['gtk'], required: get_option('broadway'))
++
++enable_broadway = not get_option('broadway').disabled()
++foreach dep : broadway_deps
++  enable_broadway = enable_broadway and dep.found()
++endforeach
++if enable_broadway
++  feature_cflags += '-DENABLE_BROADWAY=1'
++endif
++
++if not enable_x11 and not enable_wayland and not enable_broadway
++  error('At least one of the X11, Wayland and Broadway backends must be enabled')
+ endif
+ 
+ xsltproc = find_program('xsltproc', required: get_option('doc'))
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -13,6 +13,13 @@
+ )
+ 
+ option(
++  'broadway',
++  type: 'feature',
++  value: 'auto',
++  description: 'Support for the GTK Broadway backend',
++)
++
++option(
+   'gtk-layer-shell',
+   type: 'feature',
+   value: 'auto',
+--- a/terminal/terminal-window-dropdown.c
++++ b/terminal/terminal-window-dropdown.c
+@@ -567,11 +567,13 @@ terminal_window_dropdown_finalize (GObject *object)
+   if (dropdown->animation_timeout_id != 0)
+     g_source_remove (dropdown->animation_timeout_id);
+ 
++#ifdef HAVE_GTK_LAYER_SHELL
+   if (dropdown->set_monitor_idle_id != 0)
+     g_source_remove (dropdown->set_monitor_idle_id);
+ 
+   if (dropdown->monitor_removed_idle_id != 0)
+     g_source_remove (dropdown->monitor_removed_idle_id);
++#endif
+ 
+   if (dropdown->status_icon != NULL)
+     g_object_unref (G_OBJECT (dropdown->status_icon));

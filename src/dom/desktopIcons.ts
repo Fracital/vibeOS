@@ -1,0 +1,871 @@
+// Desktop file-icon model follows xfdesktop's file icon manager.
+// It reads the same persistent guest filesystem as the vibeOS File Manager.
+import { getKernel } from './kernel';
+import * as fs from './fsPromises';
+import {
+	guestClipboardGet,
+	guestClipboardSet,
+	guestClipboardPaste,
+	guestClipboardRemapPath,
+	guestTransferPaths,
+} from './guestClipboard';
+import { isGuestDrag, guestDragEffect, dropGuestFiles } from './guestDrag';
+import { isInsideTrash, moveToTrash } from './trash';
+import './desktopIcons.css';
+
+const desktopDirectory = '/home/user/Desktop';
+const placementsKey = 'vibeos.desktop.icon-positions.v1';
+
+interface DesktopIconEntry {
+	name: string;
+	path: string;
+	directory: boolean;
+	size: number;
+	modified: number;
+}
+
+interface Placement {
+	column: number;
+	row: number;
+}
+
+export interface DesktopIconOptions {
+	host: HTMLElement;
+	openFileManager(path: string): void;
+	openFile?(path: string): void;
+}
+
+export interface DesktopIconController {
+	refresh(): Promise<void>;
+	destroy(): void;
+}
+
+const validName = (value: string): boolean =>
+	value.length > 0 &&
+	value.length <= 255 &&
+	value !== '.' &&
+	value !== '..' &&
+	value === value.trim() &&
+	!/[/\\\u0000-\u001f\u007f]/.test(value);
+
+const loadPlacements = (): Record<string, Placement> => {
+	try {
+		const raw = JSON.parse(localStorage.getItem(placementsKey) || '{}') as unknown;
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+		const result: Record<string, Placement> = {};
+		for (const [name, location] of Object.entries(raw)) {
+			if (!validName(name) || !location || typeof location !== 'object') continue;
+			const value = location as Record<string, unknown>;
+			if (
+				Number.isInteger(value.column) &&
+				Number.isInteger(value.row) &&
+				Number(value.column) >= 0 &&
+				Number(value.column) < 100 &&
+				Number(value.row) >= 0 &&
+				Number(value.row) < 100
+			)
+				result[name] = { column: Number(value.column), row: Number(value.row) };
+		}
+		return result;
+	} catch {
+		return {};
+	}
+};
+
+const iconFor = (entry: DesktopIconEntry): string =>
+	entry.directory
+		? '/tango/places/32/folder.png'
+		: /\.(txt|md|json|js|mjs|ts|css|html|xml|yml|yaml|sh|log)$/i.test(entry.name)
+			? '/tango/mimetypes/32/text-x-generic.png'
+			: '/tango/mimetypes/32/package-x-generic.png';
+
+const readableSize = (size: number): string =>
+	size < 1024
+		? size + ' B'
+		: size < 1048576
+			? (size / 1024).toFixed(1) + ' KiB'
+			: (size / 1048576).toFixed(1) + ' MiB';
+
+// Desktop and File Manager share guest paths through guestClipboard. Browser
+// clipboard contents and real host files are never modified by these actions.
+export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconController => {
+	const layer = document.createElement('div');
+	layer.className = 'vo-desktop-icons';
+	layer.setAttribute('aria-label', 'Desktop files');
+	layer.setAttribute('role', 'group');
+	options.host.append(layer);
+	let disposed = false;
+	let generation = 0;
+	let pendingRefresh: Promise<void> = Promise.resolve();
+	let entries: DesktopIconEntry[] = [];
+	let selected: string | null = null;
+	let selectedPaths = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let mutations = 0;
+	let activePointerDrags = 0;
+	let deferredDraw = false;
+	let menu: HTMLElement | null = null;
+	let dialog: HTMLElement | null = null;
+	let placements = loadPlacements();
+	let unsubscribe = () => {};
+
+	const dismissMenu = (): void => {
+		menu?.remove();
+		menu = null;
+	};
+	const dismissDialog = (): void => {
+		dialog?.remove();
+		dialog = null;
+	};
+	const notify = (): void => {
+		window.dispatchEvent(new Event('vibeos:files-changed'));
+	};
+	const reportError = (error: unknown): void => {
+		const message = error instanceof Error ? error.message : String(error);
+		window.alert('Desktop file operation failed: ' + message);
+	};
+	const operation = async (action: () => Promise<void>): Promise<void> => {
+		mutations++;
+		try {
+			await action();
+			notify();
+		} catch (error) {
+			reportError(error);
+		} finally {
+			mutations--;
+			await refresh();
+		}
+	};
+	const pasteInto = async (directory: string): Promise<void> => {
+		const copied = guestClipboardGet();
+		if (!copied) throw Error('Guest clipboard is empty');
+		await guestClipboardPaste(directory);
+	};
+	const guestDropOver = (event: DragEvent, target: HTMLElement): void => {
+		if (!isGuestDrag(event)) return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = guestDragEffect(event);
+		target.classList.add('vo-desktop-icon-drop-target');
+	};
+	const guestDrop = (event: DragEvent, target: HTMLElement, directory: string): void => {
+		target.classList.remove('vo-desktop-icon-drop-target');
+		if (!isGuestDrag(event)) return;
+		event.preventDefault();
+		event.stopPropagation();
+		void operation(async () => {
+			await dropGuestFiles(event, directory);
+		});
+	};
+	// The desktop grid uses captured pointer events. Crossing into a File
+	// Manager window transfers files instead of changing saved grid positions.
+	const fileManagerDropTarget = (x: number, y: number): { target: HTMLElement; directory: string } | null => {
+		const element = document.elementFromPoint(x, y);
+		const manager = element?.closest<HTMLElement>('.vo-files');
+		if (!manager || !element) return null;
+		const row = element.closest<HTMLElement>('.vo-files-row');
+		let target: HTMLElement;
+		let directory: string | undefined;
+		if (row) {
+			if (row.dataset.directory !== 'true') return null;
+			target = row;
+			directory = row.dataset.path;
+		} else {
+			const place = element.closest<HTMLElement>('.vo-files-place');
+			const listing = element.closest<HTMLElement>('.vo-files-list');
+			if (place) {
+				target = place;
+				directory = place.dataset.path;
+			} else if (listing) {
+				target = listing;
+				directory = manager.querySelector<HTMLInputElement>('.vo-files-address')?.value;
+			} else return null;
+		}
+		if (!directory || !directory.startsWith('/') || isInsideTrash(directory)) return null;
+		return { target, directory };
+	};
+	const pickName = (message: string, name: string): string | null => {
+		const value = window.prompt(message, name);
+		if (value === null) return null;
+		if (!validName(value)) throw Error('Choose a valid file name without slashes or control characters');
+		return value;
+	};
+	const updateSelection = (paths: Iterable<string>, lead: string | null, anchor = lead): void => {
+		selectedPaths = new Set(paths);
+		selected = lead && selectedPaths.has(lead) ? lead : ([...selectedPaths][0] ?? null);
+		selectionAnchor = anchor;
+		for (const button of layer.querySelectorAll<HTMLButtonElement>('.vo-desktop-icon')) {
+			const active = selectedPaths.has(button.dataset.path ?? '');
+			button.classList.toggle('vo-selected', active);
+			button.setAttribute('aria-selected', String(active));
+		}
+	};
+	const select = (path: string, additive = false, range = false): void => {
+		if (range) {
+			const paths = entries.map((entry) => entry.path);
+			const start = paths.indexOf(selectionAnchor ?? selected ?? path);
+			const end = paths.indexOf(path);
+			if (start >= 0 && end >= 0) {
+				const next = additive ? new Set(selectedPaths) : new Set<string>();
+				for (const value of paths.slice(Math.min(start, end), Math.max(start, end) + 1)) next.add(value);
+				updateSelection(next, path, selectionAnchor ?? paths[start]);
+				return;
+			}
+		}
+		if (additive) {
+			const next = new Set(selectedPaths);
+			if (next.has(path)) next.delete(path);
+			else next.add(path);
+			updateSelection(next, next.has(path) ? path : ([...next][0] ?? null), path);
+			return;
+		}
+		updateSelection([path], path);
+	};
+	const selectedEntries = (): DesktopIconEntry[] => entries.filter((entry) => selectedPaths.has(entry.path));
+	const copySelection = (cut: boolean): void => {
+		const paths = selectedEntries().map((entry) => entry.path);
+		if (paths.length) guestClipboardSet({ path: paths[0], paths, cut });
+	};
+	const showProperties = async (entry: DesktopIconEntry): Promise<void> => {
+		const info = await fs.stat(entry.path);
+		if (disposed) return;
+		dismissDialog();
+		const overlay = document.createElement('div');
+		overlay.className = 'vo-desktop-icon-dialog';
+		const panel = document.createElement('section');
+		panel.className = 'vo-desktop-icon-properties';
+		panel.setAttribute('role', 'dialog');
+		panel.setAttribute('aria-label', 'Properties of ' + entry.name);
+		const title = document.createElement('h3');
+		title.textContent = 'Properties';
+		panel.append(title);
+		for (const [label, value] of [
+			['Name', entry.name],
+			['Location', entry.path],
+			['Type', info.isDirectory() ? 'Folder' : 'File'],
+			['Size', readableSize(info.size)],
+			['Modified', Number.isFinite(info.mtimeMs) ? new Date(info.mtimeMs).toLocaleString() : 'Unknown'],
+		]) {
+			const line = document.createElement('p');
+			const caption = document.createElement('strong');
+			caption.textContent = label + ': ';
+			line.append(caption, document.createTextNode(value));
+			panel.append(line);
+		}
+		const close = document.createElement('button');
+		close.type = 'button';
+		close.textContent = 'Close';
+		close.addEventListener('click', dismissDialog);
+		panel.append(close);
+		overlay.append(panel);
+		options.host.append(overlay);
+		dialog = overlay;
+		close.focus();
+	};
+	const showSelectionProperties = async (entry: DesktopIconEntry): Promise<void> => {
+		const files = selectedEntries();
+		if (files.length <= 1) return showProperties(entry);
+		if (disposed) return;
+		dismissDialog();
+		const overlay = document.createElement('div');
+		overlay.className = 'vo-desktop-icon-dialog';
+		const panel = document.createElement('section');
+		panel.className = 'vo-desktop-icon-properties';
+		panel.setAttribute('role', 'dialog');
+		panel.setAttribute('aria-label', 'Properties of selected desktop files');
+		const title = document.createElement('h3');
+		title.textContent = 'Properties';
+		panel.append(title);
+		for (const [label, value] of [
+			['Selected items', String(files.length)],
+			['Files', String(files.filter((file) => !file.directory).length)],
+			['Folders', String(files.filter((file) => file.directory).length)],
+			['Size of selected files', readableSize(files.reduce((sum, file) => sum + file.size, 0))],
+			['Location', desktopDirectory],
+		]) {
+			const line = document.createElement('p');
+			const caption = document.createElement('strong');
+			caption.textContent = label + ': ';
+			line.append(caption, document.createTextNode(value));
+			panel.append(line);
+		}
+		const close = document.createElement('button');
+		close.type = 'button';
+		close.textContent = 'Close';
+		close.addEventListener('click', dismissDialog);
+		panel.append(close);
+		overlay.append(panel);
+		options.host.append(overlay);
+		dialog = overlay;
+		close.focus();
+	};
+	const openFile = async (entry: DesktopIconEntry): Promise<void> => {
+		if (entry.directory) {
+			options.openFileManager(entry.path);
+			return;
+		}
+		if (options.openFile) {
+			options.openFile(entry.path);
+			return;
+		}
+		const info = await fs.stat(entry.path);
+		if (info.size > 1048576) {
+			await showProperties(entry);
+			return;
+		}
+		const bytes = await fs.readFile(entry.path);
+		if (bytes.some((byte) => byte === 0)) {
+			await showProperties(entry);
+			return;
+		}
+		if (disposed) return;
+		dismissDialog();
+		const overlay = document.createElement('div');
+		overlay.className = 'vo-desktop-icon-dialog';
+		const panel = document.createElement('section');
+		panel.className = 'vo-desktop-icon-preview';
+		panel.setAttribute('role', 'dialog');
+		panel.setAttribute('aria-label', entry.name);
+		const title = document.createElement('h3');
+		title.textContent = entry.name;
+		const content = document.createElement('pre');
+		content.textContent = new TextDecoder().decode(bytes);
+		const close = document.createElement('button');
+		close.type = 'button';
+		close.textContent = 'Close';
+		close.addEventListener('click', dismissDialog);
+		panel.append(title, content, close);
+		overlay.append(panel);
+		options.host.append(overlay);
+		dialog = overlay;
+		close.focus();
+	};
+	const renameEntry = async (entry: DesktopIconEntry): Promise<void> => {
+		const name = pickName('Rename file or folder', entry.name);
+		if (!name || name === entry.name) return;
+		const destination = desktopDirectory + '/' + name;
+		if (await (await getKernel()).fs.exists(destination)) throw Error('Already exists: ' + name);
+		await fs.rename(entry.path, destination);
+		guestClipboardRemapPath(entry.path, destination);
+		if (placements[entry.name]) {
+			placements[name] = placements[entry.name];
+			delete placements[entry.name];
+			persistPlacements();
+		}
+	};
+	const trashSelection = async (): Promise<void> => {
+		const paths = selectedEntries().map((entry) => entry.path);
+		let count = 0;
+		try {
+			for (const path of paths) {
+				await moveToTrash(path);
+				guestClipboardRemapPath(path, null);
+				count++;
+			}
+		} finally {
+			if (count) {
+				for (const path of paths.slice(0, count)) selectedPaths.delete(path);
+				selected = [...selectedPaths][0] ?? null;
+				selectionAnchor = selected;
+			}
+		}
+	};
+	const permanentlyDeleteSelection = async (): Promise<void> => {
+		const paths = selectedEntries().map((entry) => entry.path);
+		if (!paths.length) return;
+		const title =
+			paths.length === 1 ? paths[0].slice(paths[0].lastIndexOf('/') + 1) : paths.length + ' selected items';
+		if (!window.confirm('Permanently delete ' + title + '? This cannot be undone.')) return;
+		let count = 0;
+		try {
+			for (const path of paths) {
+				await fs.rm(path, { recursive: true });
+				guestClipboardRemapPath(path, null);
+				count++;
+			}
+		} finally {
+			if (count) {
+				for (const path of paths.slice(0, count)) selectedPaths.delete(path);
+				selected = [...selectedPaths][0] ?? null;
+				selectionAnchor = selected;
+			}
+		}
+	};
+	const showMenu = (entry: DesktopIconEntry, x: number, y: number): void => {
+		dismissMenu();
+		const popup = document.createElement('nav');
+		popup.className = 'vo-desktop-icon-menu';
+		popup.setAttribute('role', 'menu');
+		const multiple = selectedPaths.size > 1;
+		popup.setAttribute('aria-label', multiple ? 'Selected desktop files actions' : entry.name + ' actions');
+		const add = (label: string, callback: () => void | Promise<void>, destructive = false): void => {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.textContent = label;
+			button.setAttribute('role', 'menuitem');
+			if (destructive) button.classList.add('vo-desktop-icon-danger');
+			button.addEventListener('click', (event) => {
+				event.stopPropagation();
+				dismissMenu();
+				try {
+					void Promise.resolve(callback()).catch(reportError);
+				} catch (error) {
+					reportError(error);
+				}
+			});
+			popup.append(button);
+		};
+		if (!multiple) add('Open', () => openFile(entry));
+		if (!multiple && entry.directory) add('Open in New Window', () => options.openFileManager(entry.path));
+		add('Cut', () => copySelection(true));
+		add('Copy', () => copySelection(false));
+		if (!multiple && guestClipboardGet() && entry.directory)
+			add('Paste Into Folder', () =>
+				operation(async () => {
+					await pasteInto(entry.path);
+				})
+			);
+		if (guestClipboardGet())
+			add('Paste on Desktop', () =>
+				operation(async () => {
+					await pasteInto(desktopDirectory);
+				})
+			);
+		if (!multiple) add('Rename...', () => operation(() => renameEntry(entry)));
+		add('Move to Trash', () => operation(trashSelection));
+		add('Delete Permanently', () => operation(permanentlyDeleteSelection), true);
+		add('Properties...', () => showSelectionProperties(entry));
+		options.host.append(popup);
+		menu = popup;
+		popup.style.left = Math.max(0, Math.min(x, window.innerWidth - popup.offsetWidth - 3)) + 'px';
+		popup.style.top = Math.max(0, Math.min(y, window.innerHeight - popup.offsetHeight - 3)) + 'px';
+		popup.querySelector('button')?.focus();
+	};
+	const persistPlacements = (): void => {
+		try {
+			localStorage.setItem(placementsKey, JSON.stringify(placements));
+		} catch {}
+	};
+	const draw = (): void => {
+		if (disposed) return;
+		// Replacing pointer-captured buttons during a live drag releases their
+		// capture and drops the user's file before it reaches another window.
+		if (activePointerDrags > 0) {
+			deferredDraw = true;
+			return;
+		}
+		deferredDraw = false;
+		dismissMenu();
+		const icons: HTMLElement[] = [];
+		const columns = Math.max(1, Math.floor(Math.max(80, layer.clientWidth) / 94));
+		const rows = Math.max(1, Math.floor(Math.max(90, layer.clientHeight) / 102));
+		const occupied = new Set<string>();
+		const slot = (column: number, row: number): string => column + ':' + row;
+		let next = 0;
+		for (const entry of entries) {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = 'vo-desktop-icon';
+			button.dataset.path = entry.path;
+			button.title = entry.name;
+			button.setAttribute('aria-selected', String(selectedPaths.has(entry.path)));
+			if (selectedPaths.has(entry.path)) button.classList.add('vo-selected');
+			const img = document.createElement('img');
+			img.src = iconFor(entry);
+			img.alt = '';
+			const title = document.createElement('span');
+			title.textContent = entry.name;
+			button.append(img, title);
+			const saved = placements[entry.name];
+			let column = saved?.column ?? -1;
+			let row = saved?.row ?? -1;
+			if (column < 0 || column >= columns || row < 0 || row >= rows || occupied.has(slot(column, row))) {
+				while (occupied.has(slot(next % columns, Math.floor(next / columns)))) next++;
+				column = next % columns;
+				row = Math.floor(next / columns);
+				next++;
+			}
+			occupied.add(slot(column, row));
+			button.style.left = column * 94 + 'px';
+			button.style.top = row * 102 + 'px';
+			let ignoreDragClick = false;
+			button.addEventListener('click', (event) => {
+				event.stopPropagation();
+				if (ignoreDragClick) {
+					ignoreDragClick = false;
+					return;
+				}
+				select(entry.path, event.ctrlKey || event.metaKey, event.shiftKey);
+			});
+			button.addEventListener('dblclick', (event) => {
+				event.stopPropagation();
+				void openFile(entry).catch(reportError);
+			});
+			button.addEventListener('contextmenu', (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				if (!selectedPaths.has(entry.path)) select(entry.path);
+				showMenu(entry, event.clientX, event.clientY);
+			});
+			if (entry.directory) {
+				button.addEventListener('dragover', (event) => guestDropOver(event, button));
+				button.addEventListener('dragleave', (event) => {
+					if (!(event.relatedTarget instanceof Node) || !button.contains(event.relatedTarget))
+						button.classList.remove('vo-desktop-icon-drop-target');
+				});
+				button.addEventListener('drop', (event) => guestDrop(event, button, entry.path));
+			}
+			button.addEventListener('pointerdown', (event) => {
+				if (event.button !== 0) return;
+				activePointerDrags++;
+				const startX = event.clientX;
+				const startY = event.clientY;
+				const originalX = column * 94;
+				const originalY = row * 102;
+				const group =
+					selectedPaths.size > 1 && selectedPaths.has(entry.path)
+						? [...layer.querySelectorAll<HTMLButtonElement>('.vo-desktop-icon')]
+								.filter((icon) => selectedPaths.has(icon.dataset.path ?? ''))
+								.map((icon) => ({
+									icon,
+									name: icon.title,
+									column: Math.round(icon.offsetLeft / 94),
+									row: Math.round(icon.offsetTop / 102),
+								}))
+						: [];
+				let dragging = false;
+				let hoveredDropTarget: HTMLElement | null = null;
+				const showDropTarget = (current: PointerEvent): void => {
+					const next = fileManagerDropTarget(current.clientX, current.clientY)?.target ?? null;
+					if (hoveredDropTarget === next) return;
+					hoveredDropTarget?.classList.remove('vo-desktop-transfer-hover');
+					hoveredDropTarget = next;
+					next?.classList.add('vo-desktop-transfer-hover');
+				};
+				const move = (current: PointerEvent): void => {
+					if (current.pointerId !== event.pointerId) return;
+					const dx = current.clientX - startX;
+					const dy = current.clientY - startY;
+					if (!dragging && Math.hypot(dx, dy) < 6) return;
+					dragging = true;
+					showDropTarget(current);
+					if (group.length) {
+						for (const member of group) {
+							member.icon.classList.add('vo-desktop-icon-dragging');
+							member.icon.style.left =
+								Math.max(0, Math.min(member.column * 94 + dx, layer.clientWidth - 90)) + 'px';
+							member.icon.style.top =
+								Math.max(0, Math.min(member.row * 102 + dy, layer.clientHeight - 96)) + 'px';
+						}
+					} else {
+						button.classList.add('vo-desktop-icon-dragging');
+						button.style.left = Math.max(0, Math.min(originalX + dx, layer.clientWidth - 90)) + 'px';
+						button.style.top = Math.max(0, Math.min(originalY + dy, layer.clientHeight - 96)) + 'px';
+					}
+				};
+				const end = (current: PointerEvent): void => {
+					if (current.pointerId !== event.pointerId) return;
+					activePointerDrags = Math.max(0, activePointerDrags - 1);
+					button.removeEventListener('pointermove', move);
+					button.removeEventListener('pointerup', end);
+					button.removeEventListener('pointercancel', end);
+					button.removeEventListener('lostpointercapture', end);
+					if (button.hasPointerCapture(event.pointerId)) button.releasePointerCapture(event.pointerId);
+					const transfer =
+						dragging && current.type !== 'pointercancel'
+							? fileManagerDropTarget(current.clientX, current.clientY)
+							: null;
+					const overWindow =
+						document.elementFromPoint(current.clientX, current.clientY)?.closest('.vo-window') !== null;
+					hoveredDropTarget?.classList.remove('vo-desktop-transfer-hover');
+					if (transfer) {
+						const paths = group.length
+							? group.map((member) => member.icon.dataset.path).filter((path): path is string => !!path)
+							: [entry.path];
+						void operation(async () => {
+							await guestTransferPaths(paths, transfer.directory, !(current.ctrlKey || current.metaKey));
+						});
+					} else if (dragging && current.type !== 'pointercancel' && !overWindow) {
+						if (group.length) {
+							const dx = Math.round(button.offsetLeft / 94) - column;
+							const dy = Math.round(button.offsetTop / 102) - row;
+							const otherSlots = new Set(
+								[...layer.querySelectorAll<HTMLButtonElement>('.vo-desktop-icon')]
+									.filter((icon) => !selectedPaths.has(icon.dataset.path ?? ''))
+									.map((icon) =>
+										slot(Math.round(icon.offsetLeft / 94), Math.round(icon.offsetTop / 102))
+									)
+							);
+							const destinations = group.map((member) => ({
+								name: member.name,
+								column: member.column + dx,
+								row: member.row + dy,
+							}));
+							if (
+								destinations.every(
+									(target) =>
+										target.column >= 0 &&
+										target.column < columns &&
+										target.row >= 0 &&
+										target.row < rows &&
+										!otherSlots.has(slot(target.column, target.row))
+								)
+							) {
+								for (const target of destinations)
+									placements[target.name] = { column: target.column, row: target.row };
+								persistPlacements();
+							}
+						} else {
+							placements[entry.name] = {
+								column: Math.max(0, Math.min(columns - 1, Math.round(button.offsetLeft / 94))),
+								row: Math.max(0, Math.min(rows - 1, Math.round(button.offsetTop / 102))),
+							};
+							persistPlacements();
+							select(entry.path);
+						}
+					}
+					if (dragging || deferredDraw) {
+						ignoreDragClick = true;
+						draw();
+					}
+				};
+				button.setPointerCapture(event.pointerId);
+				button.addEventListener('pointermove', move);
+				button.addEventListener('pointerup', end);
+				button.addEventListener('pointercancel', end);
+				button.addEventListener('lostpointercapture', end);
+			});
+			button.addEventListener('keydown', (event) => {
+				if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+					const key = event.key.toLowerCase();
+					if (['a', 'i', 'c', 'x', 'v'].includes(key)) {
+						event.preventDefault();
+						if (key === 'a') {
+							if (event.shiftKey) updateSelection([], null);
+							else
+								updateSelection(
+									entries.map((item) => item.path),
+									entry.path
+								);
+						} else if (key === 'i') {
+							const inverse = entries.map((item) => item.path).filter((path) => !selectedPaths.has(path));
+							updateSelection(inverse, inverse[0] ?? null);
+						} else if (key === 'c' || key === 'x') copySelection(key === 'x');
+						else if (key === 'v') void operation(() => pasteInto(desktopDirectory));
+						return;
+					}
+				}
+				if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+					event.preventDefault();
+					const index = entries.findIndex((item) => item.path === entry.path);
+					const columns = Math.max(1, Math.floor(Math.max(80, layer.clientWidth) / 94));
+					const direction =
+						event.key === 'ArrowUp'
+							? -columns
+							: event.key === 'ArrowDown'
+								? columns
+								: event.key === 'ArrowLeft'
+									? -1
+									: 1;
+					const next =
+						event.key === 'Home'
+							? 0
+							: event.key === 'End'
+								? entries.length - 1
+								: Math.max(0, Math.min(entries.length - 1, index + direction));
+					const destination = entries[next]?.path;
+					if (destination) {
+						if (!event.ctrlKey && !event.metaKey) select(destination, false, event.shiftKey);
+						layer.querySelectorAll<HTMLButtonElement>('.vo-desktop-icon').forEach((icon) => {
+							if (icon.dataset.path === destination) icon.focus({ preventScroll: false });
+						});
+					}
+					return;
+				}
+				if (event.key === 'Delete') {
+					event.preventDefault();
+					if (!selectedPaths.has(entry.path)) select(entry.path);
+					void operation(event.shiftKey ? permanentlyDeleteSelection : trashSelection);
+					return;
+				}
+				if (event.key === 'F2') {
+					event.preventDefault();
+					if (selectedPaths.size <= 1) void operation(() => renameEntry(entry));
+					return;
+				}
+				if (event.key === 'Enter') {
+					event.preventDefault();
+					void openFile(entry).catch(reportError);
+				}
+				if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+					event.preventDefault();
+					event.stopPropagation();
+					if (!selectedPaths.has(entry.path)) select(entry.path);
+					const rect = button.getBoundingClientRect();
+					showMenu(entry, rect.left, rect.bottom);
+				}
+			});
+			icons.push(button);
+		}
+		layer.replaceChildren(...icons);
+	};
+	const refresh = (): Promise<void> => {
+		const requested = ++generation;
+		const job = async (): Promise<void> => {
+			try {
+				const kernel = await getKernel();
+				if (disposed || requested !== generation) return;
+				if (!(await kernel.fs.exists(desktopDirectory))) {
+					entries = [];
+					draw();
+					return;
+				}
+				const names = new Set((await kernel.fs.readdir(desktopDirectory)).filter(validName));
+				const prior = new Map(entries.map((entry) => [entry.name, entry]));
+				for (const previous of entries) {
+					if (names.has(previous.name)) continue;
+					try {
+						if (await kernel.fs.exists(previous.path)) names.add(previous.name);
+					} catch {}
+				}
+				const next = (
+					await Promise.all(
+						[...names].map(async (name) => {
+							try {
+								const path = desktopDirectory + '/' + name;
+								const stat = await kernel.fs.stat(path);
+								return {
+									name,
+									path,
+									directory: stat.isDirectory,
+									size: stat.size,
+									modified: stat.mtimeMs,
+								};
+							} catch {
+								return prior.get(name) ?? null;
+							}
+						})
+					)
+				).filter((item): item is DesktopIconEntry => item !== null);
+				if (disposed || requested !== generation) return;
+				entries = next.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+				selectedPaths = new Set(
+					entries.filter((entry) => selectedPaths.has(entry.path)).map((entry) => entry.path)
+				);
+				if (!selected || !selectedPaths.has(selected)) selected = [...selectedPaths][0] ?? null;
+				if (selectionAnchor && !entries.some((entry) => entry.path === selectionAnchor))
+					selectionAnchor = selected;
+				draw();
+			} catch (error) {
+				if (!disposed && requested === generation) console.warn('Desktop icons could not refresh', error);
+			}
+		};
+		pendingRefresh = pendingRefresh.then(job, job);
+		return pendingRefresh;
+	};
+	const onExternalChange = (): void => {
+		if (mutations) return;
+		void refresh();
+	};
+	const onFocus = (): void => {
+		void refresh();
+	};
+	const onVisibility = (): void => {
+		if (!document.hidden) void refresh();
+	};
+	const onPointer = (event: PointerEvent): void => {
+		if (menu && !(event.target instanceof Node && menu.contains(event.target))) dismissMenu();
+		if (
+			(event.button === 0 || event.button === 2) &&
+			event.target instanceof Element &&
+			(event.target === options.host ||
+				event.target.classList.contains('vo-wallpaper') ||
+				event.target.classList.contains('vo-windows'))
+		) {
+			if (selectedPaths.size) updateSelection([], null);
+		}
+	};
+	const isBareDesktop = (target: EventTarget | null): boolean =>
+		target === layer ||
+		target === options.host ||
+		(target instanceof Element &&
+			(target.classList.contains('vo-wallpaper') || target.classList.contains('vo-windows')));
+	const onDesktopDragOver = (event: DragEvent): void => {
+		if (isBareDesktop(event.target)) guestDropOver(event, layer);
+	};
+	const onDesktopDragLeave = (event: DragEvent): void => {
+		if (!isBareDesktop(event.target)) return;
+		if (!(event.relatedTarget instanceof Node) || !options.host.contains(event.relatedTarget))
+			layer.classList.remove('vo-desktop-icon-drop-target');
+	};
+	const onDesktopDrop = (event: DragEvent): void => {
+		if (isBareDesktop(event.target)) guestDrop(event, layer, desktopDirectory);
+	};
+	const onKey = (event: KeyboardEvent): void => {
+		if (event.key !== 'Escape') return;
+		if (menu) {
+			dismissMenu();
+			event.stopPropagation();
+			event.preventDefault();
+		}
+		if (dialog) {
+			dismissDialog();
+			event.stopPropagation();
+			event.preventDefault();
+		}
+		if (selectedPaths.size && event.target instanceof Node && layer.contains(event.target)) {
+			updateSelection([], null);
+			event.preventDefault();
+		}
+	};
+	window.addEventListener('vibeos:files-changed', onExternalChange);
+	window.addEventListener('focus', onFocus);
+	window.addEventListener('resize', onExternalChange);
+	document.addEventListener('visibilitychange', onVisibility);
+	document.addEventListener('pointerdown', onPointer);
+	document.addEventListener('keydown', onKey, true);
+	options.host.addEventListener('dragover', onDesktopDragOver);
+	options.host.addEventListener('dragleave', onDesktopDragLeave);
+	options.host.addEventListener('drop', onDesktopDrop);
+	void getKernel()
+		.then((kernel) => {
+			if (disposed) return;
+			unsubscribe = kernel.fs.subscribe((event) => {
+				if (mutations) return;
+				if (
+					event.path === desktopDirectory ||
+					event.path.startsWith(desktopDirectory + '/') ||
+					event.previousPath === desktopDirectory ||
+					event.previousPath?.startsWith(desktopDirectory + '/')
+				)
+					void refresh();
+			});
+			void refresh();
+		})
+		.catch(() => {});
+	return {
+		refresh,
+		destroy() {
+			if (disposed) return;
+			disposed = true;
+			generation++;
+			unsubscribe();
+			dismissMenu();
+			dismissDialog();
+			window.removeEventListener('vibeos:files-changed', onExternalChange);
+			window.removeEventListener('focus', onFocus);
+			window.removeEventListener('resize', onExternalChange);
+			document.removeEventListener('visibilitychange', onVisibility);
+			document.removeEventListener('pointerdown', onPointer);
+			document.removeEventListener('keydown', onKey, true);
+			options.host.removeEventListener('dragover', onDesktopDragOver);
+			options.host.removeEventListener('dragleave', onDesktopDragLeave);
+			options.host.removeEventListener('drop', onDesktopDrop);
+			layer.remove();
+		},
+	};
+};
+
+export const refreshDesktopIcons = (): void => {
+	window.dispatchEvent(new Event('vibeos:files-changed'));
+};

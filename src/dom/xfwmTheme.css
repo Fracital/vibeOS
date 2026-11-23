@@ -1,0 +1,222 @@
+/* xfwm4 window decorations drawn by src/dom/xfwmTheme.ts. */
+
+/* Title font for every theme: the vibeOS Default maps the 10 pt default to its original 14px. */
+#vibeos-root .vo-window-title {
+	font-family: var(--xfwm-title-family, inherit);
+	font-size: var(--xfwm-title-size, 14px);
+	font-weight: var(--xfwm-title-weight, 400);
+	font-style: var(--xfwm-title-style, normal);
+}
+
+/* Buttons hidden by /general/button_layout. */
+#vibeos-root .vo-titlebar [data-xfwm-hidden='true'],
+#vibeos-root .vo-titlebar [data-xfwm-clipped='true'] {
+	display: none;
+}
+#vibeos-root .vo-window-shade,
+#vibeos-root .vo-window-stick {
+	display: none;
+}
+#vibeos-root .vo-title-icon[data-xfwm-menu] {
+	pointer-events: auto;
+	cursor: default;
+}
+
+/* Custom layouts place every button individually inside the title bar. */
+#vibeos-root .vo-window[data-xfwm-layout='custom'] > .vo-titlebar > .vo-window-controls {
+	display: contents;
+}
+#vibeos-root .vo-window[data-xfwm-layout='custom'] > .vo-titlebar .vo-window-controls > button {
+	position: absolute;
+}
+#vibeos-root .vo-window[data-xfwm-layout='custom'] > .vo-titlebar .vo-window-controls > :is(.vo-window-shade, .vo-window-stick):not([data-xfwm-hidden]) {
+	display: block;
+}
+
+/* Builtin themes draw shade and stick with Tango action icons. */
+#vibeos-root[data-xfwm-engine='css'] :is(.vo-window-shade, .vo-window-stick) {
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	background: rgb(255 255 255 / 85%) url('/tango/actions/16/go-up.png') center / 12px 12px no-repeat;
+}
+#vibeos-root[data-xfwm-engine='css'] .vo-window-stick {
+	background-image: url('/tango/emblems/16/emblem-favorite.png');
+}
+#vibeos-root[data-xfwm-engine='css'] .vo-window.vo-shaded .vo-window-shade {
+	background-image: url('/tango/actions/16/go-down.png');
+}
+#vibeos-root[data-xfwm-engine='css'] :is(.vo-window-shade, .vo-window-stick):hover,
+#vibeos-root[data-xfwm-engine='css'] .vo-window.vo-sticky .vo-window-stick {
+	background-color: #cfe3f8;
+}
+
+/* Shaded windows keep only their title bar (xfwm4 CLIENT_FLAG_SHADED). */
+#vibeos-root .vo-window.vo-shaded > :is(.vo-window-content, .vo-resize, .vo-xfwm-left, .vo-xfwm-right) {
+	display: none;
+}
+
+/* Pixmap themes: the frame is drawn from the theme's part images. */
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-windows > .vo-window:not(.vo-window-chrome) {
+	border-radius: 3px 3px 0 0;
+	background: transparent;
+	outline: 0;
+	box-shadow: 0 2px 10px rgb(0 0 0 / calc(var(--xfwm-frame-shadow-opacity, 0.4) * 100%));
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) {
+	border-radius: 0;
+	box-shadow: none;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-windows > .vo-window:not(.vo-window-chrome) > .vo-titlebar {
+	height: var(--xfwm-frame-top);
+	min-height: var(--xfwm-frame-top);
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+	color: var(--xfwm-frame-color-inactive);
+	overflow: hidden;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) > .vo-titlebar {
+	color: var(--xfwm-frame-color-active);
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) > .vo-titlebar {
+	height: calc(var(--xfwm-frame-top) - var(--xfwm-frame-border-top));
+	min-height: calc(var(--xfwm-frame-top) - var(--xfwm-frame-border-top));
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-windows > .vo-window:not(.vo-window-chrome) > .vo-window-content {
+	width: auto;
+	margin: 0 var(--xfwm-frame-right) var(--xfwm-frame-bottom) var(--xfwm-frame-left);
+	border-radius: 0;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) > .vo-window-content {
+	margin: 0;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window-title {
+	top: var(--xfwm-frame-voffset-inactive);
+	height: var(--xfwm-frame-top);
+	line-height: var(--xfwm-frame-top);
+	text-overflow: clip;
+	text-shadow: var(--xfwm-frame-shadow-inactive);
+	z-index: 1;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active .vo-window-title {
+	top: var(--xfwm-frame-voffset-active);
+	text-shadow: var(--xfwm-frame-shadow-active);
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-maximized .vo-window-title {
+	margin-top: calc(-1 * var(--xfwm-frame-border-top));
+}
+.vo-xfwm-title {
+	position: absolute;
+	inset: 0 0 auto;
+	height: var(--xfwm-frame-top);
+	pointer-events: none;
+}
+.vo-window.vo-maximized .vo-xfwm-title {
+	top: calc(-1 * var(--xfwm-frame-border-top));
+}
+.vo-xfwm-part,
+.vo-xfwm-side {
+	position: absolute;
+	background-image: var(--xfwm-i);
+	pointer-events: none;
+}
+.vo-window.vo-active .vo-xfwm-part,
+.vo-window.vo-active > .vo-xfwm-side {
+	background-image: var(--xfwm-a);
+}
+.vo-xfwm-part {
+	top: 0;
+	height: var(--xfwm-frame-top);
+	background-repeat: repeat-x;
+}
+.vo-xfwm-side {
+	z-index: 2;
+}
+.vo-xfwm-left,
+.vo-xfwm-right {
+	top: var(--xfwm-frame-top);
+	bottom: var(--xfwm-frame-bottom-left-height);
+	background-repeat: repeat-y;
+}
+.vo-xfwm-left {
+	left: 0;
+	width: var(--xfwm-frame-left);
+}
+.vo-xfwm-right {
+	right: 0;
+	bottom: var(--xfwm-frame-bottom-right-height);
+	width: var(--xfwm-frame-right);
+}
+.vo-xfwm-bottom {
+	left: var(--xfwm-frame-bottom-left-width);
+	right: var(--xfwm-frame-bottom-right-width);
+	bottom: 0;
+	height: var(--xfwm-frame-bottom);
+	background-repeat: repeat-x;
+}
+.vo-xfwm-bottom-left {
+	left: 0;
+	bottom: 0;
+	width: var(--xfwm-frame-bottom-left-width);
+	height: var(--xfwm-frame-bottom-left-height);
+}
+.vo-xfwm-bottom-right {
+	right: 0;
+	bottom: 0;
+	width: var(--xfwm-frame-bottom-right-width);
+	height: var(--xfwm-frame-bottom-right-height);
+}
+.vo-window.vo-maximized > .vo-xfwm-side {
+	display: none;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window:not(.vo-window-chrome) > .vo-resize-left,
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window:not(.vo-window-chrome) > .vo-resize-right {
+	top: var(--xfwm-frame-top);
+}
+
+/* Pixmap buttons: inactive, active, prelight (hover) and pressed images. */
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-titlebar .vo-window-controls > button,
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-titlebar .vo-title-icon {
+	border: 0;
+	border-radius: 0;
+	padding: 0;
+	background: var(--xfwm-i) 0 0 / 100% 100% no-repeat;
+	z-index: 2;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active > .vo-titlebar .vo-window-controls > button,
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active > .vo-titlebar .vo-title-icon {
+	background-image: var(--xfwm-a);
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active > .vo-titlebar .vo-window-controls > button:hover,
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active > .vo-titlebar .vo-title-icon:hover {
+	background-image: var(--xfwm-p);
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active > .vo-titlebar .vo-window-controls > button:active,
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active > .vo-titlebar .vo-title-icon:active {
+	background-image: var(--xfwm-d);
+}
+/* The menu button shows the application icon centered on the menu image when show_app_icon is set. */
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-titlebar .vo-title-icon {
+	object-fit: contain;
+	object-position: center;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-titlebar .vo-title-icon[data-xfwm-icon='false'] {
+	object-position: -9999px 0;
+}
+
+/* The browser keeps its integrated controls and layout, drawn with the theme's button images. */
+#vibeos-root[data-xfwm-engine='pixmap'] .vibe-browser-tabstrip > .vo-window-controls > button {
+	border-radius: 0;
+	background: var(--xfwm-i) center / contain no-repeat;
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active .vibe-browser-tabstrip > .vo-window-controls > button {
+	background-image: var(--xfwm-a);
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active .vibe-browser-tabstrip > .vo-window-controls > button:hover {
+	background-image: var(--xfwm-p);
+}
+#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active .vibe-browser-tabstrip > .vo-window-controls > button:active {
+	background-image: var(--xfwm-d);
+}

@@ -1,0 +1,841 @@
+/* vibeOS process runtime: kernel file descriptors and the shared file
+ * system in Emscripten's FS. Linked with --js-library into every program of
+ * the process runtime (see vibeos-kfd.c, docs/VIBEOS_SESSION.md and
+ * docs/XFCE_TERMINAL_WASM.md).
+ *
+ * A kernel file descriptor is an FS stream whose stream_ops send read and
+ * write to the page kernel through the C side (vibeos_kfd_read (),
+ * vibeos_kfd_write ()), and whose poll answers from the readiness the
+ * kernel last reported (vibeos_kfd_mask ()). Each kernel endpoint has one
+ * node here, the wait queue of poll () and epoll. The device nodes
+ * /dev/ptmx, /dev/pts/N and /dev/tty open kernel endpoints.
+ *
+ * The shared file system ($VKFILES) is an FS mount type for the home
+ * directory and /tmp. The files live in the page kernel (www/kernel-fs.mjs);
+ * every operation is a request (vibeos_kfs_call ()). The process keeps no
+ * file data; it keeps the nodes it looked up and their attributes, stamped
+ * with the kernel's change counter, a word in shared memory that the kernel
+ * increments on every change by any process. A cached lookup or attribute
+ * is used only while that counter is unchanged, so every process sees
+ * every completed change. An open file is a kernel file handle with the
+ * offset in the kernel, so descriptors passed to other programs share it.
+ *
+ * All of it runs on the module's main runtime thread, where Emscripten's
+ * FS lives; the C entry points are proxied there. */
+
+addToLibrary({
+	$VKFS__deps: ['$FS', 'vibeos_kfd_read', 'vibeos_kfd_write', 'vibeos_kfd_mask', 'vibeos_kfd_winsize',
+		'vibeos_kfd_open_device', 'malloc', 'free'],
+	$VKFS: {
+		root: null,
+		nodes: new Map(),
+		refs: new Map(),
+		// endpoint kinds (vibeos-kfd-internal.h)
+		PTM: 1,
+		PTS: 2,
+		PIPE_R: 3,
+		PIPE_W: 4,
+
+		mount() {
+			return FS.createNode(null, '/', 0o40777, 0);
+		},
+
+		node(id, kind) {
+			let node = VKFS.nodes.get(id);
+			if (!node) {
+				const mode = kind === VKFS.PIPE_R || kind === VKFS.PIPE_W ? 0o10600 : 0o20620;
+				node = FS.createNode(VKFS.root, `k${id}`, mode, kind <= VKFS.PTS ? FS.makedev(kind === VKFS.PTM ? 5 : 136, 2) : 0);
+				node.vkid = id;
+				VKFS.nodes.set(id, node);
+			}
+			return node;
+		},
+
+		// Emscripten's own ioctl syscall (isatty () calls it directly)
+		// consults stream.tty for TIOCGWINSZ
+		tty(id) {
+			return {
+				ops: {
+					ioctl_tiocgwinsz() {
+						const ws = _malloc(8);
+						try {
+							const res = _vibeos_kfd_winsize(id, ws);
+							if (res < 0) return [24, 80];
+							return [HEAP16[ws >> 1], HEAP16[(ws >> 1) + 1]];
+						} finally {
+							_free(ws);
+						}
+					}
+				}
+			};
+		},
+
+		path(kind, id, index) {
+			if (kind === VKFS.PTM) return '/dev/ptmx';
+			if (kind === VKFS.PTS) return `/dev/pts/${index}`;
+			return `pipe:[${id}]`;
+		},
+
+		// turns STREAM (a new FS stream, or one being opened) into the
+		// endpoint's stream
+		adopt(stream, id, kind, flags, index) {
+			stream.node = VKFS.node(id, kind);
+			stream.path = VKFS.path(kind, id, index);
+			stream.flags = flags & ~0o2000000;
+			stream.seekable = false;
+			stream.stream_ops = VKFS.ops;
+			stream.vk = { id, kind, index };
+			stream.cloexec = (flags & 0o2000000) !== 0;
+			if (kind === VKFS.PTM || kind === VKFS.PTS) stream.tty = VKFS.tty(id);
+			VKFS.refs.set(id, (VKFS.refs.get(id) || 0) + 1);
+			return stream;
+		},
+
+		create(fd, id, kind, flags, index) {
+			if (fd >= 0 && FS.streams[fd]) FS.close(FS.streams[fd]);
+			const stream = FS.createStream({ position: 0 }, fd);
+			return VKFS.adopt(stream, id, kind, flags, index);
+		},
+
+		unref(id) {
+			const n = (VKFS.refs.get(id) || 0) - 1;
+			if (n > 0) {
+				VKFS.refs.set(id, n);
+				return;
+			}
+			VKFS.refs.delete(id);
+			VKFS.nodes.delete(id);
+			// the kernel: this process holds the endpoint no more
+			Module.vibeosProc.k({ op: 13, token: 0, as: 0, a: id, b: 0, c: 0, bytes: null });
+		},
+
+		changed(id) {
+			const node = VKFS.nodes.get(id);
+			if (node && node.notifyListeners) node.notifyListeners(1 | 4 | 16);
+		},
+
+		// opening /dev/ptmx (0), /dev/pts/N (1) or /dev/tty (2)
+		openDevice(stream, which, index) {
+			const out = _malloc(4);
+			try {
+				const id = _vibeos_kfd_open_device(which, index, stream.flags, out);
+				if (id < 0) throw new FS.ErrnoError(-id);
+				const kind = which === 0 ? VKFS.PTM : VKFS.PTS;
+				VKFS.adopt(stream, id, kind, stream.flags, HEAP32[out >> 2]);
+				if (which === 0) VKFS.ptsNode(HEAP32[out >> 2]);
+			} finally {
+				_free(out);
+			}
+		},
+
+		// /dev/pts/N exists for every pty the kernel has; lookups make the
+		// node, opening it asks the kernel
+		ptsNode(index) {
+			try {
+				return FS.lookupNode(VKFS.ptsRoot, `${index}`);
+			} catch (e) {
+				return null;
+			}
+		},
+
+		ptsFs: {
+			mount() {
+				const root = FS.createNode(null, '/', 0o40755, 0);
+				root.node_ops = VKFS.ptsFs.dirOps;
+				root.stream_ops = {};
+				return root;
+			},
+			dirOps: {
+				getattr(node) {
+					return VKFS.stat(node, 4096);
+				},
+				setattr() {},
+				lookup(parent, name) {
+					if (!/^[0-9]+$/.test(name)) throw new FS.ErrnoError(44);
+					const index = Number(name);
+					const node = FS.createNode(parent, name, 0o20620, FS.makedev(136, index & 0xff));
+					node.node_ops = { getattr: (n)=>VKFS.stat(n, 0), setattr() {} };
+					node.stream_ops = { open: (stream)=>VKFS.openDevice(stream, 1, index) };
+					return node;
+				},
+				readdir() {
+					return ['.', '..'];
+				}
+			}
+		},
+
+		stat(node, size) {
+			const now = new Date();
+			return {
+				dev: 22, ino: node.id, mode: node.mode, nlink: 1, uid: 0, gid: 5, rdev: node.rdev,
+				size, atime: now, mtime: now, ctime: now, blksize: 4096, blocks: 0
+			};
+		},
+
+		ops: {
+			read(stream, buffer, offset, length) {
+				const nonblock = (stream.flags & 0o4000) ? 1 : 0;
+				if (buffer.buffer === HEAP8.buffer) {
+					const n = _vibeos_kfd_read(stream.vk.id, buffer.byteOffset + offset, length, nonblock);
+					if (n < 0) throw new FS.ErrnoError(-n);
+					return n;
+				}
+				const tmp = _malloc(length || 1);
+				try {
+					const n = _vibeos_kfd_read(stream.vk.id, tmp, length, nonblock);
+					if (n < 0) throw new FS.ErrnoError(-n);
+					buffer.set(HEAPU8.subarray(tmp, tmp + n), offset);
+					return n;
+				} finally {
+					_free(tmp);
+				}
+			},
+			write(stream, buffer, offset, length) {
+				const nonblock = (stream.flags & 0o4000) ? 1 : 0;
+				if (length === 0) return 0;
+				if (buffer.buffer === HEAP8.buffer) {
+					const n = _vibeos_kfd_write(stream.vk.id, buffer.byteOffset + offset, length, nonblock);
+					if (n < 0) throw new FS.ErrnoError(-n);
+					return n;
+				}
+				const tmp = _malloc(length);
+				try {
+					HEAPU8.set(buffer.subarray(offset, offset + length), tmp);
+					const n = _vibeos_kfd_write(stream.vk.id, tmp, length, nonblock);
+					if (n < 0) throw new FS.ErrnoError(-n);
+					return n;
+				} finally {
+					_free(tmp);
+				}
+			},
+			poll(stream) {
+				return _vibeos_kfd_mask(stream.vk.id);
+			},
+			dup(stream) {
+				VKFS.refs.set(stream.vk.id, (VKFS.refs.get(stream.vk.id) || 0) + 1);
+				stream.cloexec = false;
+			},
+			close(stream) {
+				VKFS.unref(stream.vk.id);
+			},
+			llseek() {
+				throw new FS.ErrnoError(70);	// ESPIPE
+			},
+			getattr(stream) {
+				return VKFS.stat(stream.node, 0);
+			},
+			ioctl(stream, request, argp) {
+				// FIONREAD through Emscripten's own syscall; libc's ioctl ()
+				// goes to vibeos-kfd.c
+				return -59;
+			}
+		}
+	},
+
+
+	// the shared file system: an FS mount type whose files live in the
+	// kernel (www/kernel-fs.mjs). Operation numbers are those of
+	// kernel-fs.mjs (OP), errno values WASI's (the processes' libc).
+	$VKFILES__deps: ['$FS', '$mmapAlloc', 'vibeos_kfs_call', 'malloc', 'free'],
+	$VKFILES: {
+		OP: {
+			LOOKUP: 1, GETATTR: 2, SETATTR: 3, MKNOD: 4, SYMLINK: 5, READLINK: 6, UNLINK: 7, RMDIR: 8,
+			RENAME: 9, READDIR: 10, OPEN: 11, CLOSE: 12, READ: 13, WRITE: 14, SEEK: 15, HSTAT: 16,
+			HSETATTR: 17, ADOPT: 18
+		},
+		// the largest read or write one request carries (the reply must
+		// fit the inbox ring of vibeos-proc.c, 1 MiB)
+		CHUNK: 262144,
+		gen: null,
+		scratch: 0,
+		scratchCap: 0,
+		depth: 0,
+		refs: new Map(),
+		implicit: false,
+		encoder: null,
+		decoder: null,
+
+		generation() {
+			return Atomics.load(VKFILES.gen, 0);
+		},
+
+		// one request: OP with A, B, the JSON arguments ARGS and the bytes
+		// DATA, with room for a reply of WANT bytes. Returns { value, bytes }
+		// (bytes: a copy of the reply payload). A request may run while an
+		// outer one waits (the wait serves calls proxied from other
+		// threads), so a nested request gets its own buffer.
+		call(op, a, b, args, data, want = 65536) {
+			const json = args ? (VKFILES.encoder ||= new TextEncoder()).encode(JSON.stringify(args)) : new Uint8Array(0);
+			const dlen = data ? data.length : 0;
+			const inLen = 4 + json.length + dlen;
+			const cap = Math.max(inLen, want, 4096);
+			let buf = 0;
+			let own = false;
+			if (VKFILES.depth === 0 && cap <= VKFILES.scratchCap) {
+				buf = VKFILES.scratch;
+			} else if (VKFILES.depth === 0 && cap <= 1 << 20) {
+				if (VKFILES.scratch) _free(VKFILES.scratch);
+				VKFILES.scratchCap = Math.max(cap, 65536);
+				VKFILES.scratch = _malloc(VKFILES.scratchCap + 8);
+				buf = VKFILES.scratch;
+			} else {
+				buf = _malloc(cap + 8);
+				own = true;
+			}
+			if (!buf) throw new FS.ErrnoError(48);	// ENOMEM
+			VKFILES.depth++;
+			try {
+				new DataView(HEAPU8.buffer, buf, 4).setUint32(0, json.length, true);
+				HEAPU8.set(json, buf + 4);
+				if (dlen) HEAPU8.set(data, buf + 4 + json.length);
+				const outLen = buf + ((cap + 3) & ~3);
+				const value = _vibeos_kfs_call(op, a, b, buf, inLen, buf, cap, outLen);
+				const n = HEAP32[outLen >> 2];
+				return { value, bytes: n > 0 ? HEAPU8.slice(buf, buf + n) : new Uint8Array(0) };
+			} finally {
+				VKFILES.depth--;
+				if (own) _free(buf);
+			}
+		},
+
+		// a request whose reply is JSON; throws the errno
+		ask(op, args, a = 0, b = 0, data = null) {
+			const r = VKFILES.call(op, a, b, args, data);
+			if (r.value < 0) throw new FS.ErrnoError(-r.value);
+			return r.bytes.length ? JSON.parse((VKFILES.decoder ||= new TextDecoder()).decode(r.bytes)) : {};
+		},
+
+		// a request without a reply, in order with every other request
+		post(op, a, b) {
+			Module.vibeosProc.k({ op: 18, token: 0, as: 0, a: op, b: a, c: b, bytes: null });
+		},
+
+		mount(mount) {
+			const attr = VKFILES.ask(VKFILES.OP.GETATTR, { ino: mount.opts.ino });
+			const root = FS.createNode(null, '/', attr.mode, 0);
+			VKFILES.adoptAttr(root, attr);
+			return root;
+		},
+
+		setOps(node) {
+			if (FS.isDir(node.mode)) {
+				node.node_ops = VKFILES.dirOps;
+				node.stream_ops = VKFILES.dirStreamOps;
+			} else if (FS.isLink(node.mode)) {
+				node.node_ops = VKFILES.linkOps;
+				node.stream_ops = {};
+			} else {
+				node.node_ops = VKFILES.fileOps;
+				node.stream_ops = VKFILES.fileStreamOps;
+			}
+		},
+
+		adoptAttr(node, attr) {
+			node.kino = attr.ino;
+			node.mode = attr.mode;
+			node.kattr = attr;
+			node.kgen = attr.g;
+			node.link = attr.target;
+			VKFILES.setOps(node);
+		},
+
+		// the cached child NAME of PARENT, without asking anyone
+		cached(parent, name) {
+			const hash = FS.hashName(parent.id, name);
+			for (let node = FS.nameTable[hash]; node; node = node.name_next) {
+				if (node.parent.id === parent.id && node.name === name) return node;
+			}
+			return null;
+		},
+
+		// the node for child NAME of PARENT with ATTR (null: there is
+		// none): the cached node when it is the same file, else a new one
+		bind(parent, name, attr) {
+			const old = VKFILES.cached(parent, name);
+			if (old && attr && old.kino === attr.ino && ((old.mode ^ attr.mode) & 0o170000) === 0 && !old.mounted) {
+				VKFILES.adoptAttr(old, attr);
+				return old;
+			}
+			if (old && !old.mounted) FS.hashRemoveNode(old);
+			if (!attr) return null;
+			const node = FS.createNode(parent, name, attr.mode, 0);
+			VKFILES.adoptAttr(node, attr);
+			return node;
+		},
+
+		// FS.lookupNode for directories of this file system: a cached node
+		// while the change counter is the one it was looked up at
+		lookupNode(parent, name) {
+			const errCode = FS.mayLookup(parent);
+			if (errCode) throw new FS.ErrnoError(errCode);
+			const old = VKFILES.cached(parent, name);
+			if (old && (old.mounted || old.kgen === VKFILES.generation())) return old;
+			let attr = null;
+			try {
+				attr = VKFILES.ask(VKFILES.OP.LOOKUP, { dir: parent.kino, name });
+			} catch (e) {
+				if (e.errno !== 44) throw e;
+			}
+			if (old && old.mounted) return old;
+			const node = VKFILES.bind(parent, name, attr);
+			if (!node) throw new FS.ErrnoError(44);
+			return node;
+		},
+
+		attr(node) {
+			let attr = node.kattr;
+			if (!attr || node.kgen !== VKFILES.generation()) {
+				attr = VKFILES.ask(VKFILES.OP.GETATTR, { ino: node.kino });
+				VKFILES.adoptAttr(node, attr);
+			}
+			return VKFILES.stat(attr);
+		},
+
+		stat(attr) {
+			return {
+				dev: 0x5653, ino: attr.ino, mode: attr.mode, nlink: attr.nlink, uid: attr.uid, gid: attr.gid,
+				rdev: 0, size: attr.size, atime: new Date(attr.atime), mtime: new Date(attr.mtime),
+				ctime: new Date(attr.ctime), blksize: 4096, blocks: Math.ceil(attr.size / 512)
+			};
+		},
+
+		// the attributes setattr () passes: mode, size, atime, mtime,
+		// ctime, timestamp (chown: only the change time)
+		setArgs(attr) {
+			const args = {};
+			['mode', 'size', 'atime', 'mtime', 'ctime'].forEach((k)=>{
+				if (attr[k] != null) args[k] = attr[k];
+			});
+			if (attr.timestamp != null && args.ctime == null) args.ctime = attr.timestamp;
+			return args;
+		},
+
+		ref(h) {
+			VKFILES.refs.set(h, (VKFILES.refs.get(h) || 0) + 1);
+		},
+
+		unref(h) {
+			const n = (VKFILES.refs.get(h) || 0) - 1;
+			if (n > 0) {
+				VKFILES.refs.set(h, n);
+				return;
+			}
+			VKFILES.refs.delete(h);
+			VKFILES.post(VKFILES.OP.CLOSE, h, 0);
+		},
+
+		// a descriptor inherited across spawn or execve (): the parent's
+		// open file description, handle H, at descriptor FD
+		adoptFd(fd, h, flags) {
+			const info = VKFILES.ask(VKFILES.OP.ADOPT, null, h);
+			let node = null;
+			if (info.path) {
+				try {
+					node = FS.lookupPath(info.path, { follow: false }).node;
+					if (node.kino !== info.attr.ino) node = null;
+				} catch (e) {
+					node = null;
+				}
+			}
+			if (!node) {
+				// unlinked (or renamed out of reach): a node of its own
+				// that no lookup finds
+				const root = VKFILES.mountRoot(info.root);
+				node = FS.createNode(root, `.vibeos-handle-${h}`, info.attr.mode, 0);
+				FS.hashRemoveNode(node);
+				VKFILES.adoptAttr(node, info.attr);
+			}
+			if (FS.streams[fd]) FS.close(FS.streams[fd]);
+			const stream = FS.createStream({
+				node, path: info.path || FS.getPath(node), flags: info.flags, seekable: true, position: info.pos,
+				stream_ops: node.stream_ops, ungotten: [], error: false
+			}, fd);
+			stream.kh = h;
+			VKFILES.ref(h);
+			return stream;
+		},
+
+		mounts: [],
+
+		mountRoot(ino) {
+			const m = VKFILES.mounts.find((x)=>x.ino === ino) || VKFILES.mounts[0];
+			return FS.lookupPath(m.path).node;
+		},
+
+		dirOps: {
+			getattr: (node)=>VKFILES.attr(node),
+			setattr(node, attr) {
+				VKFILES.adoptAttr(node, VKFILES.ask(VKFILES.OP.SETATTR, { ino: node.kino, ...VKFILES.setArgs(attr) }));
+			},
+			lookup: (parent, name)=>VKFILES.lookupNode(parent, name),
+			mknod(parent, name, mode, dev) {
+				if (!FS.isDir(mode) && !FS.isFile(mode)) throw new FS.ErrnoError(63);	// EPERM
+				const attr = VKFILES.ask(VKFILES.OP.MKNOD, { dir: parent.kino, name, mode });
+				return VKFILES.bind(parent, name, attr);
+			},
+			symlink(parent, name, target) {
+				const attr = VKFILES.ask(VKFILES.OP.SYMLINK, { dir: parent.kino, name, target });
+				return VKFILES.bind(parent, name, attr);
+			},
+			rename(node, dir, name) {
+				VKFILES.ask(VKFILES.OP.RENAME, { odir: node.parent.kino, oname: node.name, ndir: dir.kino, nname: name });
+				node.name = name;
+				node.kgen = -1;
+			},
+			unlink(parent, name) {
+				VKFILES.ask(VKFILES.OP.UNLINK, { dir: parent.kino, name });
+			},
+			rmdir(parent, name) {
+				VKFILES.ask(VKFILES.OP.RMDIR, { dir: parent.kino, name });
+			},
+			readdir(node) {
+				const res = VKFILES.ask(VKFILES.OP.READDIR, { ino: node.kino });
+				// the entries' attributes come along, so getdents () and the
+				// stat () calls that usually follow need no more requests
+				res.entries.forEach(([name, attr])=>{
+					attr.g = res.g;
+					VKFILES.bind(node, name, attr);
+				});
+				return ['.', '..', ...res.entries.map((e)=>e[0])];
+			}
+		},
+
+		fileOps: {
+			getattr: (node)=>VKFILES.attr(node),
+			setattr(node, attr) {
+				VKFILES.adoptAttr(node, VKFILES.ask(VKFILES.OP.SETATTR, { ino: node.kino, ...VKFILES.setArgs(attr) }));
+			}
+		},
+
+		linkOps: {
+			getattr: (node)=>VKFILES.attr(node),
+			setattr() {},
+			readlink(node) {
+				if (node.link == null || node.kgen !== VKFILES.generation()) {
+					node.link = VKFILES.ask(VKFILES.OP.READLINK, { ino: node.kino }).target;
+				}
+				return node.link;
+			}
+		},
+
+		dirStreamOps: {
+			llseek(stream, offset, whence) {
+				const position = whence === 1 ? stream.position + offset : whence === 2 ? offset : offset;
+				if (position < 0) throw new FS.ErrnoError(28);
+				return position;
+			}
+		},
+
+		fileStreamOps: {
+			open(stream) {
+				if (stream.kh) return;
+				const r = VKFILES.call(VKFILES.OP.OPEN, 0, stream.flags & ~0o2000000, { ino: stream.node.kino });
+				if (r.value < 0) throw new FS.ErrnoError(-r.value);
+				stream.kh = r.value;
+				VKFILES.ref(stream.kh);
+			},
+			dup(stream) {
+				if (stream.kh) VKFILES.ref(stream.kh);
+			},
+			close(stream) {
+				if (stream.kh) VKFILES.unref(stream.kh);
+			},
+			getattr(stream) {
+				const attr = VKFILES.ask(VKFILES.OP.HSTAT, null, stream.kh);
+				return VKFILES.stat(attr);
+			},
+			setattr(stream, attr) {
+				VKFILES.ask(VKFILES.OP.HSETATTR, VKFILES.setArgs(attr), stream.kh);
+			},
+			// POSITION is the stream's own unless the caller gave one
+			// (pread ()); then the kernel's offset of the handle is used and
+			// advanced, and the stream's follows it (FS.read adds the count)
+			read(stream, buffer, offset, length, position) {
+				const implicit = VKFILES.implicit;
+				VKFILES.implicit = false;
+				let done = 0;
+				while (done < length) {
+					const want = Math.min(length - done, VKFILES.CHUNK);
+					const r = VKFILES.call(VKFILES.OP.READ, stream.kh, want, { pos: implicit ? -1 : position + done }, null, want + 8);
+					if (r.value < 0) {
+						if (done) break;
+						throw new FS.ErrnoError(-r.value);
+					}
+					if (implicit && done === 0) stream.position = new DataView(r.bytes.buffer).getFloat64(0, true);
+					buffer.set(r.bytes.subarray(8, 8 + r.value), offset + done);
+					done += r.value;
+					if (r.value < want) break;
+				}
+				return done;
+			},
+			write(stream, buffer, offset, length, position) {
+				const implicit = VKFILES.implicit;
+				VKFILES.implicit = false;
+				if (length === 0) return 0;
+				let done = 0;
+				while (done < length) {
+					const n = Math.min(length - done, VKFILES.CHUNK);
+					const data = buffer.subarray(offset + done, offset + done + n);
+					const r = VKFILES.call(VKFILES.OP.WRITE, stream.kh, 0, { pos: implicit ? -1 : position + done }, data, 16);
+					if (r.value < 0) {
+						if (done) break;
+						throw new FS.ErrnoError(-r.value);
+					}
+					if (implicit && done === 0) stream.position = new DataView(r.bytes.buffer).getFloat64(0, true);
+					done += r.value;
+					if (r.value < n) break;
+				}
+				return done;
+			},
+			llseek(stream, offset, whence) {
+				return VKFILES.ask(VKFILES.OP.SEEK, { offset, whence }, stream.kh).pos;
+			},
+			// a private copy of the range; MAP_SHARED writes reach the file
+			// through msync () and munmap ()
+			mmap(stream, length, position, prot, flags) {
+				const ptr = mmapAlloc(length);
+				if (!ptr) throw new FS.ErrnoError(48);
+				let done = 0;
+				while (done < length) {
+					const want = Math.min(length - done, VKFILES.CHUNK);
+					const r = VKFILES.call(VKFILES.OP.READ, stream.kh, want, { pos: position + done }, null, want + 8);
+					if (r.value <= 0) break;
+					HEAPU8.set(r.bytes.subarray(8, 8 + r.value), ptr + done);
+					done += r.value;
+				}
+				return { ptr, allocated: true };
+			},
+			msync(stream, buffer, offset, length, mmapFlags) {
+				let done = 0;
+				while (done < length) {
+					const n = Math.min(length - done, VKFILES.CHUNK);
+					const r = VKFILES.call(VKFILES.OP.WRITE, stream.kh, 0, { pos: offset + done }, buffer.subarray(done, done + n), 16);
+					if (r.value <= 0) break;
+					done += r.value;
+				}
+				return 0;
+			}
+		},
+
+		// [{ path, mode, link, data }] below DIR in MEMFS, parents first
+		collectOwn(dir) {
+			const out = [];
+			const walk = (path)=>{
+				let names;
+				try {
+					names = FS.readdir(path);
+				} catch (e) {
+					return;
+				}
+				names.forEach((name)=>{
+					if (name === '.' || name === '..') return;
+					const child = `${path}/${name}`;
+					const st = FS.lstat(child);
+					if (FS.isLink(st.mode)) {
+						out.push({ path: child, mode: st.mode, link: FS.readlink(child) });
+					} else if (FS.isDir(st.mode)) {
+						out.push({ path: child, mode: st.mode });
+						walk(child);
+					} else if (FS.isFile(st.mode)) {
+						out.push({ path: child, mode: st.mode, data: FS.readFile(child) });
+					}
+				});
+			};
+			walk(dir);
+			return out;
+		},
+
+		seed(e) {
+			try {
+				FS.lstat(e.path);
+				return;
+			} catch (absent) {}
+			try {
+				if (e.link != null) FS.symlink(e.link, e.path);
+				else if (e.data == null) FS.mkdir(e.path, e.mode & 0o7777);
+				else FS.writeFile(e.path, e.data, { mode: e.mode & 0o7777 });
+			} catch (x) {
+				err(`vibeos-kfd: cannot copy ${e.path} into the shared file system: ${x}`);
+			}
+		},
+
+		// mounts the shared file system at each [path, kernel inode] of
+		// MOUNTS; GEN is the kernel's change counter
+		setup(mounts, gen) {
+			VKFILES.gen = new Int32Array(gen);
+			VKFILES.mounts = mounts.map(([path, ino])=>({ path, ino }));
+			VKFILES.mounts.forEach((m)=>{
+				FS.mkdirTree(m.path);
+				// what the program's own data package put under the mount
+				// point (a runtime without a root file system); it is copied
+				// into the shared file system where that has no such name
+				const own = VKFILES.collectOwn(m.path);
+				FS.mount(VKFILES, { ino: m.ino }, m.path);
+				own.forEach(VKFILES.seed);
+			});
+			const lookupNode = FS.lookupNode;
+			FS.lookupNode = (parent, name)=>(parent.kino != null ? VKFILES.lookupNode(parent, name) : lookupNode(parent, name));
+			// whether a read or write uses the stream's offset (see read ())
+			const read = FS.read;
+			FS.read = function (stream, buffer, offset, length, position) {
+				VKFILES.implicit = stream.kh != null && position === undefined;
+				try {
+					return read.apply(this, arguments);
+				} finally {
+					VKFILES.implicit = false;
+				}
+			};
+			const write = FS.write;
+			FS.write = function (stream, buffer, offset, length, position, canOwn) {
+				VKFILES.implicit = stream.kh != null && position === undefined;
+				try {
+					return write.apply(this, arguments);
+				} finally {
+					VKFILES.implicit = false;
+				}
+			};
+		}
+	},
+
+	vibeos_kfd_js_setup__deps: ['$VKFS', '$VKFILES'],
+	vibeos_kfd_js_setup__proxy: 'sync',
+	vibeos_kfd_js_setup: () => {
+		const proc = Module.vibeosProc;
+		Module.vibeosK = VKFS;
+		VKFS.root = FS.mount(VKFS, {}, null).mount.root || null;
+		if (!VKFS.root) VKFS.root = FS.lookupPath('/').node;
+		try {
+			FS.mkdir('/dev/pts');
+		} catch (e) {}
+		VKFS.ptsRoot = FS.mount(VKFS.ptsFs, {}, '/dev/pts');
+		VKFS.ptsRoot = FS.lookupPath('/dev/pts').node;
+		FS.registerDevice(FS.makedev(5, 2), { open: (stream)=>VKFS.openDevice(stream, 0, 0) });
+		try {
+			FS.mkdev('/dev/ptmx', 0o666, FS.makedev(5, 2));
+		} catch (e) {}
+		// /dev/tty is the controlling terminal (ENXIO without one)
+		FS.registerDevice(FS.makedev(5, 0), { open: (stream)=>VKFS.openDevice(stream, 2, 0) });
+
+		// the shared file system, then the working directory in it
+		if (proc && proc.kfs) {
+			Module.vibeosFiles = VKFILES;
+			VKFILES.setup(proc.kfs.mounts, proc.kfs.gen);
+			if (proc.cwd) {
+				try {
+					FS.chdir(proc.cwd);
+				} catch (e) {
+					err(`vibeos-kfd: no working directory ${proc.cwd}: ${e}`);
+				}
+			}
+		}
+
+		// descriptors from the parent: [{ fd, id, kind, flags, index }],
+		// [{ fd, kh, flags }] for a file of the shared file system and
+		// [{ fd, path, flags, pos }] for one of this program's own
+		(proc && proc.fds || []).forEach((d)=>{
+			if (d.kh != null && proc.kfs) {
+				try {
+					VKFILES.adoptFd(d.fd, d.kh, d.flags);
+				} catch (e) {
+					err(`vibeos-kfd: cannot adopt file handle ${d.kh} as fd ${d.fd}: ${e}`);
+				}
+				return;
+			}
+			if (d.path != null) {
+				// a file of the parent's file system, reopened by path
+				try {
+					if (FS.streams[d.fd]) FS.close(FS.streams[d.fd]);
+					const s = FS.open(d.path, d.flags);
+					if (s.fd !== d.fd) {
+						FS.dupStream(s, d.fd);
+						FS.close(s);
+					}
+					if (d.pos) FS.streams[d.fd].position = d.pos;
+				} catch (e) {
+					err(`vibeos-kfd: cannot reopen ${d.path} as fd ${d.fd}: ${e}`);
+				}
+				return;
+			}
+			VKFS.create(d.fd, d.id, d.kind, d.flags, d.index);
+		});
+		// what execve () and spawn pass on
+		VKFS.inheritable = ()=>{
+			const list = [];
+			FS.streams.forEach((s, fd)=>{
+				if (!s || (s.cloexec ?? ((s.flags & 0o2000000) !== 0))) return;
+				if (s.vk) list.push({ fd, id: s.vk.id, flags: s.flags });
+				else if (s.kh) list.push({ fd, kh: s.kh, flags: s.flags });
+			});
+			return list;
+		};
+		VKFS.ignored = ()=>[];
+	},
+
+	vibeos_kfd_js_id__deps: ['$VKFS'],
+	vibeos_kfd_js_id__proxy: 'sync',
+	vibeos_kfd_js_id: (fd, info) => {
+		const s = FS.streams[fd];
+		if (!s || !s.vk) return 0;
+		HEAP32[info >> 2] = s.vk.kind;
+		HEAP32[(info >> 2) + 1] = s.flags;
+		return s.vk.id;
+	},
+
+	vibeos_kfd_js_create__deps: ['$VKFS'],
+	vibeos_kfd_js_create__proxy: 'sync',
+	vibeos_kfd_js_create: (id, kind, flags, index) => {
+		try {
+			return VKFS.create(-1, id, kind, flags, index).fd;
+		} catch (e) {
+			return -(e.errno || 33);
+		}
+	},
+
+	vibeos_kfd_js_cloexec__deps: ['$VKFS'],
+	vibeos_kfd_js_cloexec__proxy: 'sync',
+	vibeos_kfd_js_cloexec: (fd, set) => {
+		const s = FS.streams[fd];
+		if (!s) return -8;
+		if (set < 0) return (s.cloexec ?? ((s.flags & 0o2000000) !== 0)) ? 1 : 0;
+		s.cloexec = !!set;
+		return 0;
+	},
+
+	// [fd, kind (1 kernel, 2 file by path, 3 local), id, flags | cloexec << 30]
+	vibeos_kfd_js_snapshot__deps: ['$VKFS'],
+	vibeos_kfd_js_snapshot__proxy: 'sync',
+	vibeos_kfd_js_snapshot: (out, max) => {
+		let n = 0;
+		FS.streams.forEach((s, fd)=>{
+			if (!s || n >= max) return;
+			const cloexec = (s.cloexec ?? ((s.flags & 0o2000000) !== 0)) ? 1 : 0;
+			let kind = 3;
+			let id = 0;
+			if (s.vk) {
+				kind = 1;
+				id = s.vk.id;
+			} else if (s.node && s.path && (FS.isFile(s.node.mode) || FS.isChrdev(s.node.mode))) {
+				kind = 2;
+			}
+			const at = (out >> 2) + n * 4;
+			HEAP32[at] = fd;
+			HEAP32[at + 1] = kind;
+			HEAP32[at + 2] = id;
+			HEAP32[at + 3] = (s.flags & ~0o2000000 & 0x3fffffff) | (cloexec << 30);
+			n++;
+		});
+		return n;
+	},
+
+	vibeos_kfd_js_path__deps: ['$VKFS'],
+	vibeos_kfd_js_path__proxy: 'sync',
+	vibeos_kfd_js_path: (fd, buf, cap, pos, flags, kh) => {
+		const s = FS.streams[fd];
+		if (!s || !s.path) return 0;
+		stringToUTF8(s.path, buf, cap);
+		HEAPF64[pos >> 3] = s.position || 0;
+		HEAP32[flags >> 2] = s.flags;
+		HEAP32[kh >> 2] = s.kh || 0;
+		return 1;
+	}
+});

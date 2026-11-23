@@ -1,0 +1,270 @@
+// vibeOS wasm D-Bus host: starts Emscripten modules as processes and joins
+// their D-Bus connections to the module that runs the bus.
+//
+// Each module links gdbus-wasm-transport.c. When GLib connects to a
+// `wasm:bus=NAME` address and the bus is not in the same module, the C side
+// calls Module.dbusWasm.connect(); the router creates a MessageChannel, hands
+// one port to the bus module (gdbus_wasm_bus_accept) and the other to the
+// client. Port messages are ArrayBuffers holding raw D-Bus stream bytes (SASL
+// lines, then messages) or the string 'eof' when that direction has ended.
+// Nothing here parses D-Bus: authentication and routing stay in GDBus and
+// GDBusDaemon. A module in another Worker can join by speaking the same port
+// protocol (see docs/XFCE_DBUS_WASM.md).
+//
+// Works in Node 24 and in browsers (COOP/COEP isolated, for pthreads).
+
+export class DBusWasmRouter {
+	constructor() {
+		this.buses = new Map();
+		this.waiters = new Map();
+	}
+
+	registerBus(name, accept) {
+		this.buses.set(name, accept);
+		for (const resolve of this.waiters.get(name) ?? []) resolve();
+		this.waiters.delete(name);
+	}
+
+	unregisterBus(name, accept) {
+		if (this.buses.get(name) === accept) this.buses.delete(name);
+	}
+
+	whenBus(name) {
+		if (this.buses.has(name)) return Promise.resolve();
+		return new Promise((resolve) => {
+			if (!this.waiters.has(name)) this.waiters.set(name, []);
+			this.waiters.get(name).push(resolve);
+		});
+	}
+
+	// returns the client end of a fresh connection, or null without a bus
+	connect(name) {
+		const accept = this.buses.get(name);
+		if (!accept) return null;
+		const channel = new MessageChannel();
+		accept(channel.port2);
+		return channel.port1;
+	}
+}
+
+const compiled = new Map();
+
+async function compileOnce(wasmUrl) {
+	if (!compiled.has(wasmUrl)) {
+		compiled.set(wasmUrl, (async () => {
+			if (typeof process !== 'undefined' && process.versions?.node && wasmUrl.startsWith('file:')) {
+				const { readFile } = await import('node:fs/promises');
+				return WebAssembly.compile(await readFile(new URL(wasmUrl)));
+			}
+			return WebAssembly.compileStreaming(fetch(wasmUrl));
+		})());
+	}
+	return compiled.get(wasmUrl);
+}
+
+// persist: { mount: '/home/xfce/.config', nodeDir: '/abs/host/dir' } in Node
+// (NODEFS) or { mount, idb: true } in a browser (IDBFS, synced to IndexedDB).
+export function startProcess(factory, options) {
+	const { router, name, wasmUrl, args = [], env = {}, persist = null, onLine = null } = options;
+	const bridges = new Map();
+	const lines = [];
+	const listeners = new Set();
+	let nextAcceptId = 1 << 24;
+	let busName = null;
+	let busAccept = null;
+	let exitResolve;
+	let syncTimer = null;
+	const exited = new Promise((resolve) => (exitResolve = resolve));
+	let mod = null;
+
+	const emit = (stream, text) => {
+		const entry = { stream, text };
+		lines.push(entry);
+		onLine?.(name, stream, text);
+		for (const listener of listeners) listener(entry);
+	};
+
+	const finishBridge = (id, bridge) => {
+		if (!bridge.outDone || !bridge.inDone) return;
+		bridge.port.close();
+		bridges.delete(id);
+	};
+
+	const closeInput = (id, bridge) => {
+		if (bridge.inDone) return;
+		bridge.inDone = true;
+		if (!mod.exited) mod._gdbus_wasm_fd_close(bridge.inFd);
+		finishBridge(id, bridge);
+	};
+
+	const attach = (id, port, inFd) => {
+		const bridge = { port, inFd, inDone: false, outDone: false };
+		bridges.set(id, bridge);
+		port.onmessage = (event) => {
+			if (bridge.inDone || mod.exited) return;
+			if (event.data === 'eof') {
+				closeInput(id, bridge);
+				return;
+			}
+			const bytes = new Uint8Array(event.data);
+			const ptr = mod._malloc(bytes.length);
+			mod.HEAPU8.set(bytes, ptr);
+			const rc = mod._gdbus_wasm_fd_write(bridge.inFd, ptr, bytes.length);
+			mod._free(ptr);
+			if (rc < 0) closeInput(id, bridge);
+		};
+	};
+
+	const dbusWasm = {
+		connect(bus, id, inFd) {
+			const port = router.connect(bus);
+			if (!port) return -1;
+			attach(id, port, inFd);
+			return 0;
+		},
+		output(id, bytes) {
+			const bridge = bridges.get(id);
+			if (bridge && !bridge.outDone) bridge.port.postMessage(bytes.buffer, [bytes.buffer]);
+		},
+		eof(id) {
+			const bridge = bridges.get(id);
+			if (!bridge || bridge.outDone) return;
+			bridge.outDone = true;
+			bridge.port.postMessage('eof');
+			finishBridge(id, bridge);
+		},
+		busReady(bus) {
+			busName = bus;
+			busAccept = (port) => {
+				const id = nextAcceptId++;
+				const fd = mod.exited ? -1 : mod._gdbus_wasm_bus_accept(id);
+				if (fd < 0) {
+					port.postMessage('eof');
+					port.close();
+					return;
+				}
+				attach(id, port, fd);
+			};
+			router.registerBus(bus, busAccept);
+		},
+	};
+
+	const syncPersist = () =>
+		new Promise((resolve) => {
+			if (!persist?.idb) return resolve(null);
+			mod.FS.syncfs(false, (error) => resolve(error ?? null));
+		});
+
+	mod = {
+		arguments: args,
+		thisProgram: name,
+		dbusWasm,
+		exited: false,
+		print: (text) => emit('stdout', text),
+		printErr: (text) => emit('stderr', text),
+		instantiateWasm: (imports, receive) => {
+			compileOnce(wasmUrl)
+				.then((module) => WebAssembly.instantiate(module, imports).then((instance) => receive(instance, module)))
+				.catch((error) => emit('stderr', `instantiate failed: ${error}`));
+			return {};
+		},
+		preRun: [
+			() => {
+				Object.assign(mod.ENV, env);
+				if (!persist) return;
+				mod.FS.mkdirTree(persist.mount);
+				if (persist.nodeDir) {
+					mod.FS.mount(mod.NODEFS, { root: persist.nodeDir }, persist.mount);
+				} else if (persist.idb) {
+					mod.FS.mount(mod.IDBFS, {}, persist.mount);
+					mod.addRunDependency('vibeos-idbfs');
+					mod.FS.syncfs(true, (error) => {
+						if (error) emit('stderr', `IDBFS load failed: ${error}`);
+						mod.removeRunDependency('vibeos-idbfs');
+					});
+					syncTimer = setInterval(() => syncPersist(), 1000);
+				}
+			},
+		],
+		onExit: (code) => {
+			mod.exited = true;
+			if (syncTimer) clearInterval(syncTimer);
+			if (busName) router.unregisterBus(busName, busAccept);
+			for (const [id, bridge] of bridges) {
+				if (!bridge.outDone) bridge.port.postMessage('eof');
+				bridge.port.close();
+				bridges.delete(id);
+			}
+			syncPersist().then((error) => {
+				if (error) emit('stderr', `IDBFS save failed: ${error}`);
+				exitResolve(code);
+			});
+		},
+	};
+
+	factory(mod).catch((error) => {
+		if (!mod.exited) {
+			emit('stderr', `module aborted: ${error}`);
+			mod.onExit(-1);
+		}
+	});
+
+	return {
+		name,
+		lines,
+		exited,
+		output: () => lines.filter((l) => l.stream === 'stdout').map((l) => l.text),
+		// a signal whose default action terminates unwinds with ExitStatus
+		raise: (signal) => {
+			try {
+				return mod._gdbus_wasm_raise(signal);
+			} catch (error) {
+				if (error?.name !== 'ExitStatus') throw error;
+				return 0;
+			}
+		},
+		readFile: (path) => {
+			try {
+				return mod.FS.readFile(path, { encoding: 'utf8' });
+			} catch {
+				return null;
+			}
+		},
+		sync: syncPersist,
+		// resolves with the first line matching re, or rejects after ms
+		waitFor(re, ms = 20000) {
+			const found = lines.find((l) => re.test(l.text));
+			if (found) return Promise.resolve(found.text);
+			return new Promise((resolve, reject) => {
+				const timer = setTimeout(() => {
+					listeners.delete(listener);
+					reject(new Error(`${name}: timed out waiting for ${re}`));
+				}, ms);
+				const listener = (entry) => {
+					if (!re.test(entry.text)) return;
+					clearTimeout(timer);
+					listeners.delete(listener);
+					resolve(entry.text);
+				};
+				listeners.add(listener);
+				exited.then(() => {
+					if (!listeners.has(listener)) return;
+					clearTimeout(timer);
+					listeners.delete(listener);
+					reject(new Error(`${name}: exited before ${re}`));
+				});
+			});
+		},
+	};
+}
+
+// run a module to completion; resolves { code, stdout, stderr }
+export async function runProcess(factory, options) {
+	const proc = startProcess(factory, options);
+	const code = await proc.exited;
+	return {
+		code,
+		stdout: proc.lines.filter((l) => l.stream === 'stdout').map((l) => l.text),
+		stderr: proc.lines.filter((l) => l.stream === 'stderr').map((l) => l.text),
+	};
+}

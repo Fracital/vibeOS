@@ -1,0 +1,62 @@
+Provenance of the BIOS images in scripts/v86/bios/
+Researched 2026-11-23. All six files are byte-identical to files in the
+v86 repository, https://github.com/copy/v86, directory bios/ (verified by
+git blob hash against the repository history).
+
+seabios.bin, vgabios.bin
+  Program:  SeaBIOS and SeaVGABIOS 1.16.2, version string
+            "rel-1.16.2-0-gea1b7a0"
+  Source:   https://git.seabios.org/seabios.git (mirror
+            https://github.com/coreboot/seabios), tag rel-1.16.2, commit
+            ea1b7a0733906b8425d948ae94fba63c32b1d425
+  Build:    v86 bios/fetch-and-build-seabios.sh with bios/seabios.config
+  v86:      added in b8a39b11dd2076870699e6cac053556271b9bfab ("Update
+            SeaBIOS to 1.16.2", 2023-08-06); identical to the files at v86
+            master 9457e7a2f6890f3133bb6ac0f749e588f63c4c36 (2026-11-21)
+  License:  GNU LGPL version 3 (COPYING.LESSER), which supplements the GNU
+            GPL version 3 (COPYING). Both texts are the COPYING.LESSER and
+            COPYING files of SeaBIOS at rel-1.16.2, copied unchanged; v86
+            ships the same COPYING.LESSER in bios/.
+
+seabios-debug.bin, vgabios-debug.bin
+  Program:  SeaBIOS and SeaVGABIOS debug builds, version string
+            "rel-1.10.0-39-g3fdabae-dirty-20170530_143849-nyu"
+            ("-dirty": built from a modified tree; the modification is not
+            recorded)
+  Source:   SeaBIOS commit 3fdabae (39 commits after tag rel-1.10.0)
+  v86:      added in def5f9d1f75afef63ae74b848bb1adeee33b819a ("Update
+            seabios to 1.10", 2017-06-01), still present in
+            2e4aa02fca23d545dfa02ac874ad675686fbeb7c (2017-12-13); v86 has
+            since replaced them with 1.16.2 debug builds
+  License:  as above (LGPL-3.0, COPYING.LESSER and COPYING)
+
+bochs-bios.bin
+  Program:  Bochs legacy BIOS (rombios), "(c) 2001-2017 The Bochs Project"
+  Source:   https://github.com/bochs-emu/Bochs, file
+            bochs/bios/BIOS-bochs-legacy, byte-identical at commit
+            b146dbb06c97c063d251843095a1b35cc3f88db7 ("Created release tag
+            for 2.6.9", 2017-04-09); source bochs/bios/rombios.c there
+  v86:      bios/bochs-bios.bin since 2e4aa02fca (2017-12-13), unchanged
+            at master
+  License:  GNU LGPL version 2 or later (rombios.c header: "GNU Lesser
+            General Public License ... either version 2 of the License, or
+            (at your option) any later version"). COPYING.LGPL-2.1 is
+            bochs/COPYING at the Bochs 2.6.9 commit above, copied unchanged.
+
+bochs-vgabios.bin
+  Program:  Plex86/Bochs VGABios (PCI) debug build, "(C) 2008 the LGPL
+            VGABios developers Team", "vgabios.c,v 1.76 2013/02/10"
+  Source:   https://github.com/bochs-emu/Bochs, file
+            bochs/bios/VGABIOS-lgpl-latest-debug, byte-identical at the
+            Bochs 2.6.9 commit above (first added in that form 2014-07-09).
+            The VGABios source is the LGPL VGABios project,
+            https://savannah.nongnu.org/projects/vgabios/ (bochs/bios/
+            VGABIOS-lgpl-README at that commit lists "vgabios-CVS : Jul 08
+            2014" as the newest entry). The exact CVS snapshot is not
+            published as a release tarball; the latest release is
+            vgabios-0.7a.tgz (2011).
+  License:  GNU LGPL version 2 or later (vgabios.c in vgabios-0.7a:
+            "either version 2 of the License, or (at your option) any later
+            version"; the README says "protected by the GNU Lesser Public
+            License"). COPYING.LGPL-2.1 applies; it differs from the
+            vgabios-0.7a COPYING only in the FSF postal address.

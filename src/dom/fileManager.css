@@ -1,0 +1,329 @@
+.vo-files-window {
+	padding: 0;
+	overflow: hidden;
+}
+.vo-files {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	background: #f3f3f3;
+	color: #272727;
+	font:
+		12px 'Open Sans',
+		Arial,
+		sans-serif;
+}
+.vo-files button {
+	cursor: default;
+}
+.vo-files-menubar {
+	display: flex;
+	flex: 0 0 24px;
+	padding: 1px 4px;
+	border-bottom: 1px solid #b8b8b8;
+	background: linear-gradient(#f9f9f9, #e9e9e9);
+}
+.vo-files-menubar-button {
+	min-width: 42px;
+	padding: 2px 8px;
+	border: 0;
+	border-radius: 2px;
+	background: none;
+	text-align: left;
+}
+.vo-files-menubar-button:hover,
+.vo-files-menubar-button:focus-visible {
+	background: #cbdff2;
+}
+.vo-files-toolbar {
+	display: flex;
+	align-items: center;
+	flex: 0 0 36px;
+	gap: 4px;
+	padding: 3px 6px;
+	border-bottom: 1px solid #bbb;
+	background: #eee;
+}
+.vo-files-tool {
+	flex: 0 0 auto;
+	min-width: 28px;
+	height: 27px;
+	padding: 2px 6px;
+	border: 1px solid transparent;
+	border-radius: 2px;
+	background: transparent;
+	font-size: 13px;
+}
+.vo-files-tool:hover:not(:disabled) {
+	border-color: #8cb2dd;
+	background: #d2e4f7;
+}
+.vo-files-tool:disabled {
+	opacity: 0.4;
+}
+.vo-files-address {
+	flex: 1;
+	min-width: 60px;
+	height: 26px;
+	padding: 2px 7px;
+	border: 1px solid #989898;
+	border-radius: 2px;
+	background: white;
+	color: #202020;
+	font:
+		12px 'Inconsolata',
+		monospace;
+	user-select: text;
+}
+.vo-files-main {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+}
+.vo-files-sidebar {
+	display: flex;
+	flex: 0 0 145px;
+	flex-direction: column;
+	gap: 2px;
+	padding: 9px 5px;
+	border-right: 1px solid #c2c2c2;
+	background: #ececec;
+	overflow-y: auto;
+}
+.vo-files-place {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 6px 7px;
+	border: 0;
+	border-radius: 3px;
+	background: none;
+	text-align: left;
+	white-space: nowrap;
+}
+.vo-files-place img {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+}
+.vo-files-place:hover,
+.vo-files-place.vo-selected {
+	background: #d5e5f7;
+}
+.vo-files-panel {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	background: #fff;
+}
+.vo-files-crumbs {
+	display: flex;
+	flex: 0 0 auto;
+	gap: 3px;
+	overflow-x: auto;
+	padding: 4px 6px;
+	border-bottom: 1px solid #d2d2d2;
+}
+.vo-files-crumb {
+	flex: 0 0 auto;
+	padding: 2px 5px;
+	border: 1px solid transparent;
+	background: transparent;
+}
+.vo-files-crumb:hover,
+.vo-files-crumb.vo-selected {
+	border-color: #abc7e6;
+	background: #e1effc;
+}
+.vo-files-list-header,
+.vo-files-row {
+	display: grid;
+	grid-template-columns: minmax(120px, 1fr) 100px 170px;
+	width: 100%;
+	min-width: 0;
+}
+.vo-files-list-header {
+	flex: 0 0 27px;
+	border-bottom: 1px solid #c1c1c1;
+	background: #eee;
+}
+.vo-files-list-header button {
+	padding: 5px 10px;
+	border: 0;
+	border-right: 1px solid #c7c7c7;
+	background: transparent;
+	font-size: 11px;
+	text-align: left;
+}
+.vo-files-list-header button:hover {
+	background: #d0e0f4;
+}
+.vo-files-list {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 2px 0 15px;
+}
+.vo-files-row {
+	height: 30px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: #222;
+	font: inherit;
+	text-align: left;
+}
+.vo-files-row:nth-child(even) {
+	background: #fafafa;
+}
+.vo-files-row:hover {
+	background: #e0edfb;
+}
+.vo-files-row.vo-selected {
+	background: #b5d5f3;
+}
+.vo-files-drop-target {
+	background: #c4e5c7 !important;
+	box-shadow: inset 0 0 0 2px #39894c;
+}
+.vo-files-row > span {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+	padding: 3px 10px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vo-files-row-name {
+	gap: 9px;
+}
+.vo-files-row-name img {
+	flex: 0 0 22px;
+	width: 22px;
+	height: 22px;
+	object-fit: contain;
+}
+.vo-files-row-name span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vo-files-status {
+	flex: 0 0 26px;
+	display: flex;
+	align-items: center;
+	padding: 3px 8px;
+	border-top: 1px solid #bbb;
+	background: #ececec;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.vo-files-popup {
+	position: absolute;
+	z-index: 650;
+	display: flex;
+	flex-direction: column;
+	min-width: 190px;
+	max-width: min(320px, calc(100% - 8px));
+	padding: 3px;
+	border: 1px solid #8d949b;
+	border-radius: 3px;
+	background: #f3f3f3;
+	box-shadow: 2px 4px 12px rgb(0 0 0 / 25%);
+}
+.vo-files-menu-item {
+	width: 100%;
+	padding: 6px 12px;
+	border: 0;
+	border-radius: 2px;
+	background: transparent;
+	color: #222;
+	text-align: left;
+}
+.vo-files-menu-item:hover:not(:disabled),
+.vo-files-menu-item:focus-visible:not(:disabled) {
+	background: #2872b7;
+	color: white;
+}
+.vo-files-menu-item:disabled {
+	color: #999;
+}
+.vo-files-separator {
+	height: 1px;
+	margin: 4px 5px;
+	background: #ccc;
+}
+.vo-files-properties {
+	position: absolute;
+	z-index: 700;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 12px;
+	background: rgb(0 0 0 / 35%);
+}
+.vo-files-properties-dialog,
+.vo-files-file-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: min(530px, 100%);
+	max-height: 95%;
+	overflow: auto;
+	padding: 15px;
+	border: 1px solid #777;
+	border-radius: 4px;
+	background: #fafafa;
+	box-shadow: 0 5px 15px rgb(0 0 0 / 20%);
+}
+.vo-files-properties h3 {
+	margin: 0;
+}
+.vo-files-properties p {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.vo-files-file-preview pre {
+	flex: 1;
+	max-height: 400px;
+	overflow: auto;
+	margin: 0;
+	padding: 9px;
+	background: white;
+	border: 1px solid #ccc;
+	font:
+		12px/1.5 'Inconsolata',
+		monospace;
+	user-select: text;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.vo-files-dialog-close {
+	align-self: flex-end;
+	min-width: 65px;
+	padding: 5px 12px;
+	border: 1px solid #999;
+	background: linear-gradient(#fff, #e8e8e8);
+}
+@media (max-width: 540px) {
+	.vo-files-sidebar {
+		flex-basis: 110px;
+	}
+	.vo-files-row,
+	.vo-files-list-header {
+		grid-template-columns: minmax(100px, 1fr) 72px;
+	}
+	.vo-files-row > span:last-child,
+	.vo-files-list-header button:last-child {
+		display: none;
+	}
+}

@@ -431,12 +431,13 @@ try {
 			const entry = [...row.querySelectorAll(':scope > .vo-submenu > .vo-menu-entry > button')]
 				.find(item => item.textContent.trim() === 'JS Terminal');
 			entry.click();
-			const terminal = document.querySelector('.vo-window:has(.vo-app-terminal)');
-			terminal.querySelector('input').focus();
+			const terminal = document.querySelector('.vo-window:has(.vo-terminal)');
+			terminal?.querySelector('.vo-terminal')?.setAttribute('tabindex','-1');
+			terminal?.querySelector('.vo-terminal')?.focus();
 		})()`);
 		await shortcut(inspector, 'ctrl+t');
 		assert.equal((await inspector.eval(browserState)).order.length, count, 'Background browser received Ctrl+T');
-		await inspector.eval(`document.querySelector('.vo-window:has(.vo-app-terminal) .vo-window-close')?.click()`);
+		await inspector.eval(`document.querySelector('.vo-window:has(.vo-terminal) .vo-window-close')?.click()`);
 		await focus(inspector);
 	});
 
@@ -466,12 +467,24 @@ try {
 
 		await check(destination + ': Shift-click opens a new browser window', async () => {
 			await prepareNewTab(inspector, selector);
-			const before = await inspector.eval(`document.querySelectorAll('.vo-window-chrome').length`);
+			const originalIds = await inspector.eval(
+				`[...document.querySelectorAll('.vo-window-chrome')].map(win => win.dataset.windowId)`
+			);
 			await clickGesture(inspector, selector, 'shift');
-			await inspector.eventually(`document.querySelectorAll('.vo-window-chrome').length`,
-				count => count === before + 1, destination + ' Shift-click did not open browser window');
-			await inspector.eval(`[...document.querySelectorAll('.vo-window-chrome')].at(-1)
-				.querySelector('.vo-window-close').click()`);
+			await inspector.eventually(
+				`[...document.querySelectorAll('.vo-window-chrome')].map(win => win.dataset.windowId)`,
+				ids => ids.length === originalIds.length + 1,
+				destination + ' Shift-click did not open browser window'
+			);
+			await inspector.eval(`(() => {
+				const original = new Set(${JSON.stringify(originalIds)});
+				const created = [...document.querySelectorAll('.vo-window-chrome')]
+					.find(win => !original.has(win.dataset.windowId));
+				if(!created)throw Error('New browser window not found by identity');
+				created.querySelector('.vo-window-close')?.click();
+			})()`);
+			assert.ok((await inspector.eval(browserState))?.order?.length > 0,
+				'Closing the new browser window also closed the original window');
 		});
 	}
 
@@ -562,7 +575,7 @@ try {
 		return {initialOrder:outcome.before,finalOrder:outcome.after,transform:outcome.moving.transform};
 	});
 
-	await check('Tab drag stays horizontal and inside the tab list', async () => {
+		await check('Tab drag stays horizontal while inside the tear-off boundary', async () => {
 		await ensureTabs(inspector, 4);
 		// Chrome Tabs settles the previous drag with a short transform animation.
 		await sleep(240);
@@ -578,23 +591,23 @@ try {
 		await point(inspector, 'mouseMoved', start.x, start.y);
 		await point(inspector, 'mousePressed', start.x, start.y, true);
 		try {
-			await point(inspector, 'mouseMoved', start.x, strip.bottom + 85, true);
+				await point(inspector, 'mouseMoved', start.x, strip.bottom + 27, true);
 			await sleep(40);
 			const vertical = await position();
 			// The cursor's vertical displacement must never change the tab's Y.
 			assert.ok(Math.abs(vertical.top - (start.y - 15)) < 1, 'Vertical pointer motion moved the tab off its row');
-			await point(inspector, 'mouseMoved', Math.max(0, strip.left - 40), strip.bottom + 85, true);
+				await point(inspector, 'mouseMoved', Math.max(0, strip.left - 40), strip.bottom + 27, true);
 			await sleep(40);
 			const left = await position();
 			assert.ok(left.left >= strip.left - 1, 'Dragged tab escaped the left edge of the tab list');
 			assert.ok(Math.abs(left.top - vertical.top) < 1, 'Dragged tab moved vertically toward the pointer');
-			await point(inspector, 'mouseMoved', strip.right + 60, strip.top - 70, true);
+				await point(inspector, 'mouseMoved', strip.right + 60, strip.top - 22, true);
 			await sleep(40);
 			const right = await position();
 			assert.ok(right.right <= strip.right + 1, 'Dragged tab escaped the right edge of the tab list');
 			assert.ok(Math.abs(right.top - vertical.top) < 1, 'Dragged tab moved vertically above the list');
 		} finally {
-			await point(inspector, 'mouseReleased', strip.right + 60, strip.top - 70);
+				await point(inspector, 'mouseReleased', strip.right + 60, strip.top - 22);
 		}
 	});
 
@@ -822,6 +835,136 @@ try {
 			await inspector.eval(`${browserRoot}.style.width = ${JSON.stringify(originalWidth)}`);
 			await sleep(85);
 		}
+	});
+
+	await check('Tear-off and merge move the live tab iframe without reloading it', async () => {
+		const supported = await inspector.eval(`typeof Element.prototype.moveBefore === 'function'`);
+		if(!supported)return {skipped:'Element.prototype.moveBefore is unavailable, tabs reload by URL'};
+		await ensureTabs(inspector, 3);
+		await sleep(240);
+		const original = await inspector.eval(`${browserRoot}.dataset.windowId`);
+		const browserWindowCount = `document.querySelectorAll('.vo-window:has(.vibe-browser)').length`;
+		assert.equal(await inspector.eval(browserWindowCount), 1, 'Expected a single browser window before tear-off');
+		const tabCount = (await inspector.eval(browserState)).order.length;
+		const tabId = await inspector.eval(`(() => {
+			const tab = ${browser}.querySelectorAll('.vibe-browser-tab')[1];
+			tab.click();
+			return tab.id;
+		})()`);
+		// A same-origin fixture with form, scroll and window state. A load listener
+		// on the element itself counts reloads, since it travels with the iframe.
+		await inspector.eval(`(() => {
+			const panel = document.getElementById(document.getElementById(${JSON.stringify(tabId)}).getAttribute('aria-controls'));
+			const frame = panel.querySelector('iframe');
+			frame.dataset.smokeFrame = 'live';
+			window.__smokeFrameLoads = 0;
+			frame.addEventListener('load', () => { window.__smokeFrameLoads++; });
+			frame.hidden = false;
+			frame.srcdoc = '<!doctype html><title>Tab state fixture</title><body style="margin:0">' +
+				'<input id="tab-state" autocomplete="off"><div style="height:4000px"></div>';
+		})()`);
+		const ready = await inspector.eventually(`(() => {
+			const frame = document.querySelector('iframe[data-smoke-frame="live"]');
+			try {return window.__smokeFrameLoads >= 1 && !!frame.contentDocument?.getElementById('tab-state');}
+			catch {return false;}
+		})()`, Boolean, 'Tab state fixture did not load', 5000).catch(() => false);
+		if(!ready)return {skipped:'No accessible same-origin iframe document in this browser'};
+		const before = await inspector.eval(`(() => {
+			const frame = document.querySelector('iframe[data-smoke-frame="live"]');
+			const view = frame.contentWindow;
+			view.document.getElementById('tab-state').value = 'typed before the move';
+			view.scrollTo(0, 420);
+			view.__smokeMarker = 'same document';
+			return {loads:window.__smokeFrameLoads, history:view.history.length, scroll:Math.round(view.scrollY)};
+		})()`);
+		assert.ok(before.scroll > 0, 'Fixture did not scroll: ' + JSON.stringify(before));
+		const frameState = `(() => {
+			const frames = [...document.querySelectorAll('iframe[data-smoke-frame="live"]')];
+			const frame = frames[0];
+			const view = frame?.contentWindow;
+			let page = null;
+			try {
+				page = {
+					marker:view.__smokeMarker ?? null,
+					value:view.document.getElementById('tab-state')?.value ?? null,
+					history:view.history.length,
+					scroll:Math.round(view.scrollY),
+				};
+			}catch {}
+			return {
+				count:frames.length,
+				windowId:frame?.closest('.vo-window')?.dataset.windowId ?? null,
+				visible:!!frame && !frame.hidden && !frame.closest('.vibe-browser-panel')?.hidden,
+				loads:window.__smokeFrameLoads,
+				page,
+			};
+		})()`;
+		const expectPreserved = (state, where) => {
+			assert.equal(state.count, 1, where + ': the live iframe was duplicated or replaced');
+			assert.equal(state.loads, before.loads, where + ': the iframe reloaded: ' + JSON.stringify(state));
+			assert.equal(state.page?.marker, 'same document', where + ': the iframe document was replaced');
+			assert.equal(state.page?.value, 'typed before the move', where + ': form state was lost');
+			assert.equal(state.page?.history, before.history, where + ': session history changed');
+			assert.equal(state.visible, true, where + ': the moved iframe is not shown');
+			assert.ok(Math.abs(state.page.scroll - before.scroll) <= 1, where + ': scroll position was lost: ' + JSON.stringify(state));
+		};
+
+		const start = await geometry(inspector, 1);
+		assert.equal(start.id, tabId);
+		const desktop = {x:start.x + 40, y:start.y + 300};
+		await point(inspector, 'mouseMoved', start.x, start.y);
+		await point(inspector, 'mousePressed', start.x, start.y, true);
+		try {
+			await point(inspector, 'mouseMoved', start.x + 18, start.y + 100, true);
+			await inspector.eventually(browserWindowCount, count => count === 2, 'Tab did not tear off');
+			await sleep(60);
+			await point(inspector, 'mouseMoved', desktop.x, desktop.y, true);
+			await sleep(60);
+		} finally {
+			await point(inspector, 'mouseReleased', desktop.x, desktop.y);
+		}
+		await sleep(150);
+		const detachedState = await inspector.eval(frameState);
+		assert.notEqual(detachedState.windowId, original, 'The torn-off tab iframe stayed in the source window');
+		expectPreserved(detachedState, 'After tear-off');
+		const detached = detachedState.windowId;
+
+		const blank = await inspector.eval(`(() => {
+			const root = document.querySelector('[data-window-id="${detached}"]');
+			const list = root.querySelector('.vibe-browser-tablist').getBoundingClientRect();
+			const last = [...root.querySelectorAll('.vibe-browser-tab')].at(-1).getBoundingClientRect();
+			return {x:Math.min(list.right - 10, last.right + 45), y:list.top + list.height / 2};
+		})()`);
+		const strip = await inspector.eval(`(() => {
+			const rect = document.querySelector('[data-window-id="${original}"] .vibe-browser-tabstrip').getBoundingClientRect();
+			return {x:rect.left + rect.width / 2, y:rect.top + rect.height / 2};
+		})()`);
+		await point(inspector, 'mouseMoved', blank.x, blank.y);
+		await point(inspector, 'mousePressed', blank.x, blank.y, true);
+		try {
+			await point(inspector, 'mouseMoved', (blank.x + strip.x) / 2, (blank.y + strip.y) / 2, true);
+			await sleep(60);
+			await point(inspector, 'mouseMoved', strip.x, strip.y, true);
+			await sleep(80);
+		} finally {
+			await point(inspector, 'mouseReleased', strip.x, strip.y);
+		}
+		await inspector.eventually(browserWindowCount, count => count === 1,
+			'Dragging the torn-off window back did not merge it');
+		await sleep(150);
+		const mergedState = await inspector.eval(frameState);
+		assert.equal(mergedState.windowId, original, 'The merged iframe is not in the original window');
+		expectPreserved(mergedState, 'After merge');
+		const merged = await inspector.eval(`(() => {
+			const root = document.querySelector('[data-window-id="${original}"]');
+			const frame = root.querySelector('iframe[data-smoke-frame="live"]');
+			const tab = root.querySelector('.vibe-browser-tab[aria-selected="true"]');
+			return {tabs:root.querySelectorAll('.vibe-browser-tab').length,
+				activePanel:tab && document.getElementById(tab.getAttribute('aria-controls'))?.contains(frame)};
+		})()`);
+		assert.equal(merged.tabs, tabCount, 'Tab count changed after tear-off and merge');
+		assert.equal(merged.activePanel, true, 'The merged tab is not the active tab holding the live iframe');
+		return {loads:mergedState.loads, history:mergedState.page.history, scroll:mergedState.page.scroll};
 	});
 
 	const failures = tests.filter(test => test.status === 'failed');

@@ -1,0 +1,529 @@
+// Real Chromium verification of vibeOS as the window manager of GTK
+// Broadway toplevels (src/dom/gtkWm.ts, docs/GTK_WINDOW_MANAGER.md).
+// Upstream Thunar and Mousepad run in the shared vibeOS session
+// (src/dom/nativeSession.ts: /native/session/ with ?wm=1 in one hidden
+// frame); every GTK toplevel must be a vibeOS window (titlebar, taskbar
+// entry, move, resize, focus, close) and every menu an overlay at the right
+// place. All input is trusted CDP input on the vibeOS page.
+//
+// The script starts its own headless Chromium with a fresh profile under
+// /tmp/vbwm-*, and kills it and deletes the profile when it ends:
+//
+//   node tooling/smoke-gtk-wm.mjs
+//
+// VIBEOS_TEST_URL (default http://127.0.0.1:4321/) is a running dev or
+// preview server with the staged runtimes (tooling/stage-native.mjs);
+// VIBEOS_WM_CDP_PORT (default 9441) is the port of the Chromium it starts;
+// VIBEOS_CHROMIUM is that Chromium's binary. Screenshots go to
+// .parity/gtk-wm/.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4321/';
+const port = process.env.VIBEOS_WM_CDP_PORT ?? '9441';
+const chromium = process.env.VIBEOS_CHROMIUM ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
+const cdpUrl = `http://127.0.0.1:${port}`;
+const shots = join(dirname(dirname(fileURLToPath(import.meta.url))), '.parity/gtk-wm');
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const width = 1280;
+const height = 800;
+const titlebar = 30;
+const taskbar = 26;
+
+class Session {
+	constructor(socket) {
+		this.socket = socket;
+		this.id = 0;
+		this.pending = new Map();
+		this.listeners = [];
+		socket.addEventListener('message', ({data}) => {
+			const message = JSON.parse(data);
+			if(message.method)for(const listener of this.listeners)listener(message);
+			if(!message.id || !this.pending.has(message.id))return;
+			const {resolve, reject, timer} = this.pending.get(message.id);
+			clearTimeout(timer);
+			this.pending.delete(message.id);
+			if(message.error)reject(Error(JSON.stringify(message.error)));
+			else resolve(message.result);
+		});
+	}
+	static async connect(url) {
+		const socket = new WebSocket(url);
+		await new Promise((resolve, reject) => {
+			socket.addEventListener('open', resolve, {once: true});
+			socket.addEventListener('error', reject, {once: true});
+		});
+		return new Session(socket);
+	}
+	on(listener) {
+		this.listeners.push(listener);
+	}
+	send(method, params = {}) {
+		const id = ++this.id;
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.pending.delete(id);
+				reject(Error('CDP timeout: ' + method));
+			}, 60000);
+			this.pending.set(id, {resolve, reject, timer});
+			this.socket.send(JSON.stringify({id, method, params}));
+		});
+	}
+	async eval(expression) {
+		const reply = await this.send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+		if(reply.exceptionDetails)throw Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+		return reply.result.value;
+	}
+	async until(expression, label, timeout = 30000) {
+		const deadline = Date.now() + timeout;
+		let last;
+		while(Date.now() < deadline){
+			last = await this.eval(expression).catch((error) => 'error: ' + error.message);
+			if(last && !String(last).startsWith('error: '))return last;
+			await pause(150);
+		}
+		throw Error(`Timeout waiting for ${label}: ${JSON.stringify(last)}`);
+	}
+	async move(x, y, buttons = 0) {
+		await this.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, ...(buttons ? {button: 'left', buttons} : {})});
+	}
+	async press(x, y, clickCount = 1) {
+		await this.send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount});
+	}
+	async release(x, y, clickCount = 1) {
+		await this.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount});
+	}
+	async click(x, y) {
+		await this.move(x, y);
+		await pause(80);
+		await this.press(x, y);
+		await pause(80);
+		await this.release(x, y);
+	}
+	async double(x, y) {
+		await this.move(x, y);
+		await pause(80);
+		for(const clickCount of [1, 2]){
+			await this.press(x, y, clickCount);
+			await pause(50);
+			await this.release(x, y, clickCount);
+			await pause(50);
+		}
+	}
+	async drag(from, to, steps = 10) {
+		await this.move(from.x, from.y);
+		await pause(80);
+		await this.press(from.x, from.y);
+		for(let i = 1; i <= steps; i++){
+			await this.move(from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps, 1);
+			await pause(30);
+		}
+		await this.release(to.x, to.y);
+	}
+	// one keystroke as Chromium delivers it; MODS is a CDP modifier mask
+	// (1 Alt, 2 Ctrl, 8 Shift)
+	async key(key, mods = 0) {
+		const named = {Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
+		const [code, keyCode, text] = named ?? [/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : /[0-9]/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : '', key.toUpperCase().charCodeAt(0), key];
+		const base = {key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, modifiers: mods};
+		const typed = text != null && !(mods & 3);
+		await this.send('Input.dispatchKeyEvent', {type: typed ? 'keyDown' : 'rawKeyDown', ...base, ...(typed ? {text, unmodifiedText: text} : {})});
+		await pause(30);
+		await this.send('Input.dispatchKeyEvent', {type: 'keyUp', ...base});
+		await pause(30);
+	}
+	async type(text) {
+		for(const ch of text)await this.key(ch === '\n' ? 'Enter' : ch);
+	}
+	async shot(name) {
+		const {data} = await this.send('Page.captureScreenshot', {format: 'png'});
+		await writeFile(join(shots, name), Buffer.from(data, 'base64'));
+		return '.parity/gtk-wm/' + name;
+	}
+}
+
+const pass = (line) => console.log('PASS ' + line);
+const errors = [];
+let browser = null;
+let profile = null;
+let tab = null;
+
+const startChromium = async () => {
+	assert.notEqual(port, '9357', 'port 9357 is not this smoke\'s Chromium');
+	try {
+		await fetch(cdpUrl + '/json/version');
+		throw Error(`something already listens on CDP port ${port}; this smoke starts its own Chromium`);
+	} catch (error) {
+		if(!String(error.message).includes('fetch failed'))throw error;
+	}
+	profile = mkdtempSync('/tmp/vbwm-');
+	browser = spawn(chromium, [
+		'--headless=new',
+		`--remote-debugging-port=${port}`,
+		'--remote-debugging-address=127.0.0.1',
+		`--user-data-dir=${profile}`,
+		'--no-first-run',
+		'--no-default-browser-check',
+		'--disable-background-timer-throttling',
+		'--disable-renderer-backgrounding',
+		`--window-size=${width},${height}`,
+		'about:blank',
+	], {stdio: 'ignore'});
+	const deadline = Date.now() + 30000;
+	while(Date.now() < deadline){
+		try {
+			const version = await (await fetch(cdpUrl + '/json/version')).json();
+			if(version.webSocketDebuggerUrl)return;
+		} catch {}
+		await pause(200);
+	}
+	throw Error('Chromium did not open its CDP port');
+};
+
+const stopChromium = async () => {
+	if(browser && browser.exitCode == null && browser.signalCode == null){
+		const exited = new Promise((resolve) => browser.once('exit', resolve));
+		browser.kill('SIGTERM');
+		const timer = setTimeout(() => browser.kill('SIGKILL'), 5000);
+		await exited;
+		clearTimeout(timer);
+	}
+	if(profile)rmSync(profile, {recursive: true, force: true});
+};
+
+// a run that is stopped still ends its Chromium and deletes its profile
+for(const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']){
+	process.once(signal, () => {
+		console.error(`FAIL stopped by ${signal}`);
+		void stopChromium().finally(() => process.exit(1));
+	});
+}
+
+// the GTK window manager's view of the session, the windows of one program
+// (its identity, src/dom/nativeSession.ts) and the DOM of one GTK toplevel
+const sessions = () => tab.eval('window.vibeosGtkWm.sessions()');
+const app = async (appId) => {
+	const session = (await sessions()).find((s) => s.appId === 'native-session');
+	return session ? {...session, windows: session.windows.filter((w) => w.appId === appId)} : null;
+};
+const sessionFrame = 'document.querySelector("iframe.vo-native-session-frame")';
+const sessionEval = (body) => tab.eval(`(() => { const f = ${sessionFrame}; const s = f && f.contentWindow.vibeosSession; if(!s)return null; ${body} })()`);
+const running = async (name) => ((await sessionEval('return s.processes();')) ?? []).filter((p) => p.name === name).length;
+const windowOf = (id) => `document.querySelector('.vo-window[data-gtk-surface="${id}"]')`;
+const domWindow = (id) => tab.eval(`(() => {
+	const w = ${windowOf(id)};
+	if(!w)return null;
+	const holder = w.querySelector('.vo-gtk-holder');
+	const canvas = holder?.querySelector('canvas');
+	const r = w.getBoundingClientRect();
+	const h = holder.getBoundingClientRect();
+	const c = canvas?.getBoundingClientRect();
+	let corners = null;
+	if(canvas){
+		const ctx = canvas.getContext('2d');
+		corners = [[0, 0], [canvas.width - 1, 0], [0, canvas.height - 1], [canvas.width - 1, canvas.height - 1]].map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3]);
+	}
+	return {
+		windowId: w.dataset.windowId,
+		title: w.querySelector('.vo-window-title')?.textContent ?? '',
+		icon: w.querySelector('.vo-title-icon')?.src ?? '',
+		active: w.classList.contains('vo-active'),
+		maximized: w.classList.contains('vo-maximized'),
+		hidden: w.hidden,
+		z: Number(w.style.zIndex),
+		outer: {x: r.x, y: r.y, w: r.width, h: r.height},
+		content: {x: h.x, y: h.y, w: h.width, h: h.height},
+		canvas: c ? {x: c.x, y: c.y, w: canvas.width, h: canvas.height} : null,
+		corners,
+		focused: holder === document.activeElement,
+	};
+})()`);
+// the center of a vibeOS titlebar button (minimize, maximize, close)
+const button = (id, name) => tab.eval(`(() => { const b = ${windowOf(id)}?.querySelector('.vo-window-${name}'); if(!b)return null; const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+const clickButton = async (id, name) => {
+	const at = await button(id, name);
+	assert.ok(at, `the ${name} button of window ${id}`);
+	await tab.click(at.x, at.y);
+};
+const until = (label, read, test, timeout = 30000) => (async () => {
+	const deadline = Date.now() + timeout;
+	let last;
+	while(Date.now() < deadline){
+		last = await read().catch((error) => ({error: error.message}));
+		if(last && !last.error && test(last))return last;
+		await pause(150);
+	}
+	throw Error(`Timeout waiting for ${label}: ${JSON.stringify(last)}`);
+})();
+// as JSON: CDP returns at most 100 elements of an array from the frame's realm by value
+const frameLog = async () => JSON.parse((await sessionEval('return JSON.stringify(f.contentWindow.vibeosGtkLog || []);')) ?? '[]');
+const hostFailures = async () => (await frameLog()).filter((e) => /^(vibeos-host|vibeos-session|kernel|kernel-fs): FAIL\b/.test(e) || /Aborted\(|RuntimeError/.test(e));
+const origin0 = () => tab.eval('(() => { const r = document.querySelector(".vo-panel")?.getBoundingClientRect(); return {x: 0, y: r ? r.bottom : 26}; })()');
+
+const openFromMenu = (label) => tab.eval(`(() => {
+	const menu = document.querySelector('.vo-application-menu');
+	if(!menu || menu.hidden)document.querySelector('.vo-applications').click();
+	for(const label of ['Demos', ${JSON.stringify(label)}]){
+		const entry = [...document.querySelectorAll('.vo-application-menu .vo-menu-entry')]
+			.find(node => node.querySelector(':scope > .vo-menu-item > span')?.textContent === label);
+		if(!entry)throw Error('menu entry missing: ' + label);
+		entry.querySelector(':scope > .vo-menu-item').click();
+	}
+	return true;
+})()`);
+
+// a GTK toplevel of APPID that PREDICATE accepts, painted (opaque corners)
+const waitWindow = (appId, predicate, label, timeout = 120000) => until(label, async () => {
+	const session = await app(appId);
+	const found = session?.windows.find(predicate);
+	if(!found)return null;
+	const dom = await domWindow(found.id);
+	return dom ? {...found, dom} : null;
+}, (w) => w != null, timeout);
+
+// GTK drew the whole surface: a resized canvas is transparent until then
+const painted = (d) => d.corners?.every((alpha) => alpha === 255);
+const inside = (r, area) => r.x >= area.x - 0.5 && r.y >= area.y - 0.5 && r.x + r.w <= area.x + area.w + 0.5 && r.y + r.h <= area.y + area.h + 0.5;
+
+try {
+	await mkdir(shots, {recursive: true});
+	await startChromium();
+	const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
+	assert.ok(created.ok, 'Chromium CDP unavailable');
+	tab = await Session.connect((await created.json()).webSocketDebuggerUrl);
+	tab.on((message) => {
+		if(message.method === 'Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
+	});
+	await tab.send('Page.enable');
+	await tab.send('Runtime.enable');
+	await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+	await tab.send('Page.navigate', {url: origin});
+	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
+	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	assert.equal(await tab.eval('crossOriginIsolated'), true, 'vibeOS page must be cross-origin isolated');
+	assert.equal(await tab.eval('window.vibeosGtkWm?.version'), 1, 'window.vibeosGtkWm');
+	// fresh stores, so the run does not depend on an earlier one
+	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
+
+	// 1. Thunar: one vibeOS window with Thunar's title, a taskbar entry, no
+	// GTK titlebar, and no vibeOS window for the session frame
+	const started = Date.now();
+	await openFromMenu('Thunar (native)');
+	let thunar = await waitWindow('native-thunar', (w) => w.title === 'xfce - Thunar', 'Thunar\'s "xfce - Thunar" window');
+	const frameState = await tab.eval(`(() => { const f = document.querySelector('iframe.vo-native-session-frame'); const r = f.getBoundingClientRect(); return {visibility: getComputedStyle(f).visibility, w: r.width, h: r.height, inWindow: !!f.closest('.vo-window'), isolated: f.contentWindow.crossOriginIsolated}; })()`);
+	assert.deepEqual(frameState, {visibility: 'hidden', w: 1, h: 1, inWindow: false, isolated: true}, 'the hidden session frame');
+	assert.equal(await tab.eval('document.querySelectorAll(".vo-native-gtk").length'), 0, 'no vibeOS window hosts the runtime page');
+	const area = await origin0();
+	const root = (await app('native-thunar')).root;
+	assert.deepEqual(root, {width, height: height - area.y}, 'the Broadway root is the desktop area');
+	// Thunar logs nothing when its icon view is filled
+	await pause(2500);
+	thunar = await waitWindow('native-thunar', (w) => w.id === thunar.id, 'Thunar');
+	let dom = thunar.dom;
+	assert.equal(dom.title, 'xfce - Thunar', 'the vibeOS title is the GTK title');
+	assert.ok(dom.active && dom.focused, `the new window is active and has the keyboard focus: ${JSON.stringify(dom)}`);
+	assert.deepEqual([thunar.x, thunar.y], [Math.round(dom.content.x - area.x), Math.round(dom.content.y - area.y)], 'GTK knows where its content is');
+	assert.deepEqual([dom.canvas.x, dom.canvas.y, dom.canvas.w, dom.canvas.h], [dom.content.x, dom.content.y, dom.content.w, dom.content.h], 'the surface fills the vibeOS content exactly');
+	// a GTK titlebar would be client-side: a frame with a transparent shadow
+	assert.deepEqual(dom.corners, [255, 255, 255, 255], 'no client-side shadow or rounded GTK frame');
+	assert.equal(Math.round(dom.content.y - dom.outer.y), titlebar, 'the content starts right below the vibeOS titlebar');
+	const dock = await tab.eval(`(() => { const b = document.querySelector('.vo-docklike-item[data-app-id="native-thunar"]'); return b ? {count: Number(b.dataset.count), active: b.classList.contains('vo-active'), title: b.title, icon: b.querySelector('img')?.src ?? ''} : null; })()`);
+	assert.ok(dock && dock.count === 1 && dock.active, `Thunar's taskbar entry: ${JSON.stringify(dock)}`);
+	assert.ok(/^data:image\/png|system-file-manager/.test(dom.icon), `the window icon: ${dom.icon.slice(0, 60)}`);
+	pass(`menu Demos > Thunar (native) (${Date.now() - started} ms): no vibeOS window for the session (its frame is hidden, 1x1); "${dom.title}" is a vibeOS window ${dom.outer.w}x${dom.outer.h} whose content is the ${thunar.width}x${thunar.height} GTK surface at root (${thunar.x},${thunar.y}), right below the 30px vibeOS titlebar, with opaque corners (no GTK titlebar or shadow); taskbar entry "${dock.title}" active; icon ${dom.icon.startsWith('data:') ? 'from GTK' : dom.icon}; Broadway root ${root.width}x${root.height}; screenshot ${await tab.shot('01-thunar.png')}`);
+
+	// 2. drag the vibeOS titlebar, then double click Documents in the icon view
+	const grab = {x: dom.outer.x + 200, y: dom.outer.y + 15};
+	await tab.drag(grab, {x: grab.x + 90, y: grab.y + 50});
+	const moved = await until('GTK to learn the new position', async () => {
+		const s = await app('native-thunar');
+		const w = s.windows.find((e) => e.id === thunar.id);
+		return {w, dom: await domWindow(thunar.id)};
+	}, ({w, dom: d}) => Math.round(d.content.x - area.x) === w.x && Math.round(d.content.y - area.y) === w.y && w.x === thunar.x + 90 && w.y === thunar.y + 50, 15000);
+	dom = moved.dom;
+	// the Documents icon of Thunar's default icon view, from the content origin
+	await tab.double(dom.content.x + 374, dom.content.y + 105);
+	const docs = await waitWindow('native-thunar', (w) => w.id === thunar.id && w.title === 'Documents - Thunar', 'the Documents folder', 30000);
+	await pause(800);
+	assert.equal(docs.dom.title, 'Documents - Thunar', 'the vibeOS title follows the GTK title');
+	pass(`a drag on the vibeOS titlebar moved Thunar by (90,50) to root (${moved.w.x},${moved.w.y}) and GTK got that position; a double click on Documents at its moved place opened the folder: title "${docs.dom.title}"; screenshot ${await tab.shot('02-thunar-documents.png')}`);
+
+	// 3. resize the vibeOS window from its bottom right corner: GTK follows
+	const before = docs.dom;
+	const corner = {x: before.outer.x + before.outer.w - 3, y: before.outer.y + before.outer.h - 3};
+	await tab.drag(corner, {x: corner.x - 120, y: corner.y - 80});
+	const resized = await until('the GTK surface to follow the resize', async () => {
+		const w = (await app('native-thunar')).windows.find((e) => e.id === thunar.id);
+		return {...w, dom: await domWindow(thunar.id)};
+	}, (w) => w.width === Math.round(before.content.w - 120) && w.height === Math.round(before.content.h - 80) && painted(w.dom), 15000);
+	await pause(600);
+	const resizedDom = await domWindow(thunar.id);
+	assert.deepEqual([resizedDom.canvas.w, resizedDom.canvas.h], [resizedDom.content.w, resizedDom.content.h], 'the resized surface fills the content');
+	pass(`a drag on the vibeOS frame's corner resized the content from ${before.content.w}x${before.content.h} to ${resizedDom.content.w}x${resizedDom.content.h}; Thunar resized its GTK window to ${resized.width}x${resized.height}; screenshot ${await tab.shot('03-thunar-resized.png')}`);
+
+	// 4. the File menu: an overlay at the menu bar's File item
+	const contentNow = resizedDom.content;
+	await tab.click(contentNow.x + 18, contentNow.y + 12);
+	const menu = await until('the File menu overlay', async () => (await app('native-thunar')).overlays.find((o) => o.visible), (o) => o != null, 15000);
+	await pause(600);
+	const menuDom = await tab.eval(`(() => { const c = [...document.querySelectorAll('.vo-gtk-overlay > canvas')].find(e => e.style.visibility === 'visible'); const r = c.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, z: getComputedStyle(c.parentElement).zIndex}; })()`);
+	const gtkWin = (await app('native-thunar')).windows.find((w) => w.id === thunar.id);
+	assert.deepEqual([menuDom.x, menuDom.y], [area.x + menu.x, area.y + menu.y], 'the overlay is at its root position');
+	assert.ok(menu.x >= gtkWin.x - 8 && menu.x <= gtkWin.x + 40 && menu.y >= gtkWin.y + 12 && menu.y <= gtkWin.y + 40, `the File menu ${JSON.stringify(menu)} below File of ${JSON.stringify(gtkWin)}`);
+	const menuShot = await tab.shot('04-thunar-file-menu.png');
+	pass(`a click on File opened Thunar's File menu as an overlay ${menu.width}x${menu.height} at root (${menu.x},${menu.y}), ${menu.y - gtkWin.y}px below the window's top and ${menu.x - gtkWin.x}px from its left, on the page at (${menuDom.x},${menuDom.y}) above the windows (z ${menuDom.z}); screenshot ${menuShot}`);
+	// Escape closes the menu (the key goes to broadwayd)
+	await tab.key('Escape');
+	await until('the File menu to close', async () => (await app('native-thunar')).overlays.filter((o) => o.visible), (l) => l.length === 0, 10000);
+
+	// 5. F2 on the first icon of Documents: Thunar's Rename dialog is its own
+	// vibeOS window above Thunar, movable and closable
+	await tab.click(contentNow.x + 238, contentNow.y + 105);
+	await pause(400);
+	await tab.key('F2');
+	const rename = await waitWindow('native-thunar', (w) => w.id !== thunar.id, 'the Rename dialog', 30000);
+	await pause(800);
+	const renameDom = await domWindow(rename.id);
+	const parentDom = await domWindow(thunar.id);
+	assert.ok(renameDom.z > parentDom.z && renameDom.active, `the dialog is above Thunar and active: ${renameDom.z} > ${parentDom.z}`);
+	assert.equal(rename.transientFor, thunar.id, 'the dialog is transient for Thunar');
+	assert.deepEqual(renameDom.corners, [255, 255, 255, 255], 'the dialog has no GTK frame');
+	const dockCount = await tab.eval('Number(document.querySelector(\'.vo-docklike-item[data-app-id="native-thunar"]\')?.dataset.count)');
+	assert.equal(dockCount, 2, 'the dialog has its own taskbar instance');
+	const renameShot = await tab.shot('05-thunar-rename.png');
+	const dialogGrab = {x: renameDom.outer.x + 60, y: renameDom.outer.y + 15};
+	await tab.drag(dialogGrab, {x: dialogGrab.x - 70, y: dialogGrab.y + 40});
+	const renameMoved = await until('the dialog to move', async () => (await app('native-thunar')).windows.find((w) => w.id === rename.id), (w) => w.x === rename.x - 70 && w.y === rename.y + 40, 15000);
+	// a click on Thunar while the modal dialog is open keeps the dialog active
+	let modalText = 'not modal';
+	if(rename.modal){
+		await tab.click(parentDom.content.x + 400, parentDom.content.y + parentDom.content.h - 40);
+		await pause(400);
+		const after = await domWindow(rename.id);
+		assert.ok(after.active, 'the modal dialog keeps the activation');
+		modalText = 'modal: a click on Thunar left the dialog active';
+	}
+	await clickButton(rename.id, 'close');
+	await until('the dialog to close', async () => ({gone: !(await domWindow(rename.id)), gtk: (await app('native-thunar')).windows.some((w) => w.id === rename.id)}), (r) => r.gone && !r.gtk, 15000);
+	const back = await domWindow(thunar.id);
+	assert.ok(back.active, 'Thunar is active again after the dialog closed');
+	pass(`F2 opened Thunar's "${rename.title}" dialog as its own vibeOS window ${renameDom.outer.w}x${renameDom.outer.h} above Thunar (z ${renameDom.z} > ${parentDom.z}), transient for it, ${modalText}, with a second taskbar instance (screenshot ${renameShot}); a drag on its titlebar moved it to root (${renameMoved.x},${renameMoved.y}); its vibeOS close button closed it in GTK and Thunar became active`);
+
+	// minimize hides the vibeOS window; the taskbar restores and activates it
+	await clickButton(thunar.id, 'minimize');
+	await until('Thunar to minimize', () => domWindow(thunar.id), (d) => d.hidden && !d.active, 10000);
+	const taskbarItem = await tab.eval(`(() => { const r = document.querySelector('.vo-docklike-item[data-app-id="native-thunar"]').getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+	await tab.click(taskbarItem.x, taskbarItem.y);
+	const restored = await until('the taskbar to restore Thunar', () => domWindow(thunar.id), (d) => !d.hidden && d.active && d.focused, 10000);
+	const focusedInGtk = await tab.eval(`(() => { const f = document.querySelector('iframe.vo-native-session-frame').contentWindow; return JSON.parse(f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json())).find(t => t.id === ${thunar.id}).focused; })()`);
+	assert.equal(focusedInGtk, true, 'broadwayd focuses the restored window');
+	pass(`the vibeOS minimize button hid Thunar's window; its taskbar entry restored it at (${restored.outer.x},${restored.outer.y}), active, with the keyboard focus in vibeOS and in broadwayd`);
+
+	assert.deepEqual(await hostFailures(), [], 'session host failures');
+
+	// 6. File > Close closes the vibeOS window, and Thunar exits
+	await tab.click(contentNow.x + 18, contentNow.y + 12);
+	const fileMenu = await until('the File menu overlay', async () => (await app('native-thunar')).overlays.find((o) => o.visible), (o) => o != null, 15000);
+	await pause(600);
+	await tab.shot('06-thunar-file-menu-close.png');
+	// Close Window is the last item
+	await tab.click(area.x + fileMenu.x + 40, area.y + fileMenu.y + fileMenu.height - 16);
+	await until('Thunar to close', async () => ({windows: await tab.eval('document.querySelectorAll(".vo-window[data-gtk-app=\\"native-thunar\\"]").length'), procs: await running('thunar'), frame: await tab.eval(`!!${sessionFrame}`)}), (r) => r.windows === 0 && r.procs === 0 && r.frame, 30000);
+	pass('File > Close Window closed the vibeOS window; Thunar exited and the session frame stays for the next program');
+
+	// 7. Mousepad: typing reaches GTK, vibeOS shortcuts keep working, and a
+	// close with unsaved text asks to save in a vibeOS window
+	await openFromMenu('Mousepad (native)');
+	const editor = await waitWindow('native-mousepad', (w) => w.title === 'Untitled 1 - Mousepad', 'Mousepad\'s editor window');
+	await pause(1500);
+	let editorDom = await domWindow(editor.id);
+	assert.ok(editorDom.active && editorDom.focused, 'Mousepad is active with the keyboard focus');
+	await tab.click(editorDom.content.x + Math.round(editorDom.content.w / 2), editorDom.content.y + Math.round(editorDom.content.h / 2));
+	await pause(300);
+	const line = `typed through vibeOS ${Date.now() % 100000}`;
+	await tab.type(line);
+	await waitWindow('native-mousepad', (w) => w.id === editor.id && w.title === '*Untitled 1 - Mousepad', 'the modified mark in the title', 15000);
+	await until('the vibeOS title to follow', () => domWindow(editor.id), (d) => d.title === '*Untitled 1 - Mousepad', 5000);
+	// Alt+F10 (xfwm4's maximize-window) is a vibeOS shortcut
+	await tab.key('F10', 1);
+	const maxed = await until('Alt+F10 to maximize Mousepad', async () => ({dom: await domWindow(editor.id), gtk: (await app('native-mousepad')).windows.find((w) => w.id === editor.id)}),
+		({dom: d, gtk}) => d.maximized && gtk.width === d.content.w && gtk.height === d.content.h && painted(d), 15000);
+	assert.deepEqual([maxed.dom.content.w, maxed.dom.content.h], [width, height - area.y - titlebar], 'maximized is the desktop minus the titlebar');
+	const maxShot = await tab.shot('07-mousepad-maximized.png');
+	await tab.key('F10', 1);
+	await until('Alt+F10 to restore Mousepad', () => domWindow(editor.id), (d) => !d.maximized, 15000);
+	pass(`${line.length} keys typed into Mousepad's text view through its vibeOS window (title "*Untitled 1 - Mousepad" in GTK and on the vibeOS titlebar); the vibeOS shortcut Alt+F10 maximized the window to ${maxed.gtk.width}x${maxed.gtk.height} (the ${width}x${height - area.y} desktop minus the titlebar), GTK followed (screenshot ${maxShot}), and Alt+F10 restored it`);
+
+	await clickButton(editor.id, 'close');
+	const save = await waitWindow('native-mousepad', (w) => w.id !== editor.id, 'the save changes dialog', 30000);
+	await pause(800);
+	const saveDom = await domWindow(save.id);
+	const stillEditor = await domWindow(editor.id);
+	assert.ok(stillEditor && saveDom.z > stillEditor.z && saveDom.active, 'the editor stays open below the active dialog');
+	assert.equal(save.transientFor, editor.id, 'the save dialog is transient for the editor');
+	const saveShot = await tab.shot('08-mousepad-save-dialog.png');
+	pass(`the vibeOS close button on the modified editor made Mousepad ask: "${saveDom.title}" is a vibeOS window ${saveDom.outer.w}x${saveDom.outer.h} above the editor, transient for it${save.modal ? ', modal' : ''}; screenshot ${saveShot}`);
+	// Don't Save, the middle one of the dialog's three buttons: both close
+	// and Mousepad exits
+	assert.deepEqual(await hostFailures(), [], 'session host failures');
+	await tab.click(saveDom.content.x + Math.round(saveDom.content.w / 2), saveDom.content.y + saveDom.content.h - 16);
+	await until('Mousepad to close both windows and exit', async () => ({windows: await tab.eval('document.querySelectorAll(".vo-window[data-gtk-app=\\"native-mousepad\\"]").length'), procs: await running('mousepad')}), (r) => r.windows === 0 && r.procs === 0, 30000);
+	pass('a click on Don\'t Save closed the dialog and the editor in GTK, both vibeOS windows closed and Mousepad exited');
+
+	// 8. at 640x480 the windows fit the desktop, and the Broadway root
+	// follows the viewport
+	await tab.send('Emulation.setDeviceMetricsOverride', {width: 640, height: 480, deviceScaleFactor: 1, mobile: false});
+	await pause(500);
+	// Thunar's saved window size reset in the session's xfconfd: Thunar opens
+	// at its default 640x480, larger than this desktop, instead of the size it
+	// saved above
+	for(const property of ['/last-window-width', '/last-window-height']){
+		const reset = await sessionEval(`return s.xfconfQuery(['-c', 'thunar', '-p', '${property}', '-r']);`);
+		assert.equal(reset?.code, 0, `xfconf-query -c thunar -p ${property} -r: ${JSON.stringify(reset)}`);
+	}
+	await openFromMenu('Thunar (native)');
+	const small = await waitWindow('native-thunar', (w) => w.title === 'xfce - Thunar', 'Thunar at 640x480');
+	const desk = {x: 0, y: taskbar, w: 640, h: 480 - taskbar};
+	const fitted = await until('Thunar to fit the 640x480 desktop', async () => ({dom: await domWindow(small.id), gtk: (await app('native-thunar')).windows.find((w) => w.id === small.id), root: (await app('native-thunar')).root}),
+		({dom: d, gtk}) => inside(d.outer, desk) && gtk.width === d.content.w && gtk.height === d.content.h && painted(d), 20000);
+	assert.deepEqual(fitted.root, {width: 640, height: 480 - taskbar}, 'the root is the 640x454 desktop');
+	// Thunar's default window is 640x480 (the defaults of its
+	// last-window-width and last-window-height preferences), taller than
+	// the desktop: GTK took the smaller size the window manager gave it
+	assert.ok(fitted.gtk.height < 480, `GTK kept a window taller than the desktop: ${JSON.stringify(fitted.gtk)}`);
+	await pause(1500);
+	const smallShot = await tab.shot('09-thunar-640x480.png');
+	// a dialog fits as well
+	await tab.click(fitted.dom.content.x + 18, fitted.dom.content.y + 12);
+	const smallMenu = await until('the File menu at 640x480', async () => (await app('native-thunar')).overlays.find((o) => o.visible), (o) => o != null, 15000);
+	// GTK draws a menu with a transparent shadow margin around it (6 px in
+	// Adwaita), which may hang over the screen edge; the menu itself may not
+	const shadow = 8;
+	assert.ok(smallMenu.x >= -shadow && smallMenu.y >= -shadow && smallMenu.x + smallMenu.width <= 640 + shadow && smallMenu.y + smallMenu.height <= 480 - taskbar + shadow, `the File menu inside the root: ${JSON.stringify(smallMenu)}`);
+	await tab.key('Escape');
+	await until('the File menu to close', async () => (await app('native-thunar')).overlays.filter((o) => o.visible), (l) => l.length === 0, 10000);
+	pass(`at 640x480 Thunar's default 640x480 window does not fit: its vibeOS window is ${fitted.dom.outer.w}x${fitted.dom.outer.h} at (${fitted.dom.outer.x},${fitted.dom.outer.y}) inside the 640x454 desktop and GTK sized its window to the ${fitted.gtk.width}x${fitted.gtk.height} content; the Broadway root is ${fitted.root.width}x${fitted.root.height}; the File menu (${smallMenu.width}x${smallMenu.height} at (${smallMenu.x},${smallMenu.y})) stays inside it; screenshot ${smallShot}`);
+	await tab.send('Emulation.setDeviceMetricsOverride', {width: 800, height: 600, deviceScaleFactor: 1, mobile: false});
+	const grown = await until('the root to follow the viewport', async () => (await app('native-thunar')).root, (r) => r.width === 800 && r.height === 600 - taskbar, 10000);
+	pass(`resizing the viewport to 800x600 resized the Broadway root to ${grown.width}x${grown.height}`);
+	// the vibeOS close button of the main window: GTK closes it, Thunar exits
+	assert.deepEqual(await hostFailures(), [], 'session host failures');
+	await clickButton(small.id, 'close');
+	await until('Thunar to close from the vibeOS close button', async () => ({windows: await tab.eval('document.querySelectorAll(".vo-window[data-gtk-app=\\"native-thunar\\"]").length'), procs: await running('thunar')}), (r) => r.windows === 0 && r.procs === 0, 30000);
+	pass('the vibeOS close button closed Thunar\'s main window in GTK and Thunar exited');
+	assert.deepEqual(await hostFailures(), [], 'session host failures');
+	assert.deepEqual(errors, [], 'uncaught errors on the page');
+	pass('no uncaught errors on the vibeOS page and no FAIL line in the session log');
+} catch (error) {
+	console.error('FAIL', error && error.stack ? error.stack : error);
+	try { if(tab)await tab.shot('failure.png'); } catch {}
+	process.exitCode = 1;
+} finally {
+	await stopChromium();
+	if(errors.length)console.error('uncaught errors:', errors);
+}

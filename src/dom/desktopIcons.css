@@ -1,0 +1,177 @@
+.vo-desktop-icons {
+	position: absolute;
+	inset: var(--vo-panel-height, 26px) 0 0;
+	z-index: 1;
+	pointer-events: none;
+	overflow-x: hidden;
+	overflow-y: auto;
+	color: white;
+	font-family: 'Open Sans', Arial, sans-serif;
+}
+
+#vibeos-root[data-xfce-panel-position='bottom'] .vo-desktop-icons {
+	inset: 0 0 var(--vo-panel-height, 26px);
+}
+
+#vibeos-root[data-xfce-icon-style='none'] .vo-desktop-icons {
+	display: none;
+}
+
+.vo-desktop-icon {
+	position: absolute;
+	width: 90px;
+	height: 96px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	padding: 5px 3px;
+	background: transparent;
+	color: white;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 5px;
+	pointer-events: auto;
+	text-align: center;
+	font-size: 12px;
+	line-height: 15px;
+	text-shadow:
+		1px 1px 2px #111,
+		0 1px 2px #111;
+	user-select: none;
+}
+
+.vo-desktop-icon img {
+	width: 42px;
+	height: 42px;
+	object-fit: contain;
+	flex: none;
+	pointer-events: none;
+}
+
+.vo-desktop-icon span {
+	width: 100%;
+	max-height: 44px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	overflow-wrap: anywhere;
+	pointer-events: none;
+}
+
+.vo-desktop-icon:hover,
+.vo-desktop-icon.vo-selected,
+.vo-desktop-icon:focus-visible {
+	border-color: rgb(227 238 255 / 65%);
+	background: rgb(48 117 188 / 56%);
+	outline: none;
+}
+
+.vo-desktop-icon.vo-desktop-icon-dragging {
+	opacity: 0.78;
+	z-index: 5;
+	cursor: grabbing;
+	pointer-events: none;
+}
+
+.vo-desktop-icon.vo-desktop-icon-drop-target {
+	border-color: #82d29a;
+	background: rgb(29 119 65 / 65%);
+}
+
+.vo-desktop-icons.vo-desktop-icon-drop-target {
+	box-shadow: inset 0 0 0 2px rgb(130 210 154 / 70%);
+}
+
+.vo-files .vo-desktop-transfer-hover {
+	background: #c4e5c7 !important;
+	box-shadow: inset 0 0 0 2px #39894c;
+}
+
+.vo-desktop-icon-menu {
+	position: fixed;
+	z-index: 3200;
+	width: 190px;
+	max-width: calc(100vw - 6px);
+	max-height: calc(100vh - 12px);
+	border: 1px solid #666;
+	border-radius: 2px;
+	padding: 3px;
+	background: #f6f6f6;
+	box-shadow: 2px 3px 10px rgb(0 0 0 / 35%);
+	pointer-events: auto;
+	overflow: auto;
+}
+
+.vo-desktop-icon-menu button {
+	width: 100%;
+	padding: 5px 8px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: #222;
+	font-size: 12px;
+	text-align: left;
+}
+
+.vo-desktop-icon-menu button:hover,
+.vo-desktop-icon-menu button:focus-visible {
+	background: #3679c2;
+	color: white;
+	outline: none;
+}
+
+.vo-desktop-icon-menu .vo-desktop-icon-danger:hover {
+	background: #b03a38;
+}
+
+.vo-desktop-icon-dialog {
+	position: fixed;
+	inset: 0;
+	z-index: 3250;
+	background: rgb(0 0 0 / 40%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	pointer-events: auto;
+}
+
+.vo-desktop-icon-properties,
+.vo-desktop-icon-preview {
+	width: min(500px, calc(100vw - 24px));
+	max-height: calc(100vh - 50px);
+	padding: 16px;
+	border: 1px solid #555;
+	border-radius: 5px;
+	background: #eee;
+	box-shadow: 0 5px 18px rgb(0 0 0 / 30%);
+	color: #222;
+	text-shadow: none;
+	overflow: auto;
+}
+
+.vo-desktop-icon-properties h3,
+.vo-desktop-icon-preview h3 {
+	margin: 0 0 12px;
+	font-size: 16px;
+}
+
+.vo-desktop-icon-properties p {
+	margin: 6px 0;
+	overflow-wrap: anywhere;
+}
+
+.vo-desktop-icon-preview pre {
+	max-height: 55vh;
+	padding: 9px;
+	background: white;
+	border: 1px solid #bbb;
+	white-space: pre-wrap;
+	word-break: break-word;
+	overflow: auto;
+	user-select: text;
+}
+
+.vo-desktop-icon-properties button,
+.vo-desktop-icon-preview button {
+	margin-top: 12px;
+	padding: 4px 14px;
+}

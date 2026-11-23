@@ -1,0 +1,27 @@
+Javascript Tetris by Jake Gordon
+
+Upstream:   https://github.com/jakesgordon/javascript-tetris
+Revision:   e5c0c42f7dac0f3514a55eff656c6e22e95d68ed (repository head,
+            2025-06-01). index.html was last changed upstream in a844e74
+            (2014-08-16); stats.js in d89024f (2011-10-10).
+License:    MIT, LICENSE (upstream LICENSE, copied unchanged).
+            Copyright (c) 2011, 2012, 2013, 2014, 2015, 2016 Jake Gordon
+            and contributors.
+
+How verified: stats.js is byte-identical to the upstream file. index.html
+differs from upstream only in the vibeOS changes below.
+
+vibeOS changes (index.html): the canvas background is plain black instead
+of url(texture.jpg) (texture.jpg is not vendored), score and rows are
+black instead of red and blue, the labels read "Score:" and "Rows:", the
+start prompt drops its final period, and whitespace at two places.
+
+stats.js
+
+Upstream:   stats.js r6 by Mr.doob, https://github.com/mrdoob/stats.js
+Revision:   tag r6, commit ced16d5c3b51b6e1c99ebae5b9c7b0df8a576c83
+            (2011-05-28), file build/Stats.js
+License:    MIT, LICENSE.stats-js (the LICENSE file at tag r6, copied
+            unchanged). Copyright (c) 2011 Mr.doob.
+How verified: stats.js has the same git blob hash
+(5d89bffc7fff31c551ad996faf0fe463e199dd98) as build/Stats.js at tag r6.

@@ -1,0 +1,4 @@
+# /etc/profile of the vibeOS BusyBox file system (read by a login shell)
+export PATH=/bin:/usr/bin:/sbin:/usr/sbin
+export HOME=${HOME:-/home/xfce}
+PS1='\u@vibeos:\w\$ '

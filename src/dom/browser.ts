@@ -2,7 +2,9 @@
 import 'chrome-tabs/css/chrome-tabs.css';
 import './browser.css';
 import { VibeChromeTabs } from './chromeTabStrip';
-import type { DesktopAPI } from './types';
+import {floatBrowserWindow, registerBrowserGroup} from './browserDock';
+import type {BrowserDockGroup, DockTab} from './browserDock';
+import type { DesktopAPI, DesktopWindow } from './types';
 import { iconUrl } from './types';
 import { inspectSite, installSite, installedSites } from './catalog';
 import { defaultStompBookmarks, loadBrowserBookmarks, saveBrowserBookmarks } from './bookmarks';
@@ -33,16 +35,36 @@ interface StompConstructor {
 		codec: string;
 		onOpen(url: string, source?: StompFrame): void;
 	}): StompControllerInstance;
-	register(directory: string): Promise<ServiceWorkerRegistration>;
+	register(directory: string, options?: { assets?: { serviceWorker?: string } }): Promise<ServiceWorkerRegistration>;
 }
 
 const stompDirectory = '/scripts/stomp/';
+// vibeOS's wrapper around Stomp's unmodified serviceWorker.js: it adds COEP to
+// the proxied pages and workers so they can load inside the isolated desktop
+const stompServiceWorker = 'vibeos-isolation-sw.js';
 const stompRelay = 'wss://holywisp.fracit.al/';
 let controllerPromise: Promise<StompControllerInstance> | null = null;
 let controllerScriptPromise: Promise<void> | null = null;
 let openFromProxy: (url: string, source?: StompFrame) => void = () => {};
 const frameOpeners = new WeakMap<StompFrame, (url: string) => void>();
 const browserWindows = new Set<{ element: HTMLElement; openTab(url: string): void }>();
+const browserDockGroups = new WeakMap<HTMLElement, BrowserDockGroup>();
+
+// Re-parenting an iframe with appendChild or insertBefore unloads its document.
+// Chromium's atomic Element.moveBefore (Chrome 133+) keeps the browsing context,
+// so a tab moved between windows keeps its form, scroll and history state.
+type MovableParent = Element & {moveBefore?: (node: Node, child: Node | null) => void};
+const canMoveFrames = (): boolean => typeof (Element.prototype as MovableParent).moveBefore === 'function';
+
+interface LiveTabTransfer {
+	iframe: HTMLIFrameElement;
+	available(): boolean;
+	// detaches the tab from its source window without unloading the iframe
+	release(): {frame: StompFrame | null; owner: StompControllerInstance | null};
+}
+
+// Snapshots handed to another window carry the live tab so it can be adopted.
+const liveTabs = new WeakMap<DockTab, LiveTabTransfer>();
 
 function getStomp(): StompConstructor | undefined {
 	return (window as Window & { StompController?: StompConstructor }).StompController;
@@ -73,7 +95,7 @@ function getController(): Promise<StompControllerInstance> {
 		await ensureStompScript();
 		const Constructor = getStomp();
 		if (!Constructor) throw new Error('Stomp controller is unavailable');
-		const registration = await Constructor.register(stompDirectory);
+		const registration = await Constructor.register(stompDirectory, { assets: { serviceWorker: stompServiceWorker } });
 		const controller = new Constructor({
 			serviceworker: registration,
 			transport: { module: `${stompDirectory}epoxy/index.mjs`, options: [{ wisp: stompRelay }] },
@@ -213,7 +235,7 @@ function browserButton(label: string, icon: string): HTMLButtonElement {
 	return button;
 }
 
-export function launchBrowser(api: DesktopAPI, url?: string): void {
+export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTab): DesktopWindow {
 	openFromProxy = (target, source) => {
 		const opener = source ? frameOpeners.get(source) : undefined;
 		if (opener) {
@@ -228,8 +250,9 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 		}
 		api.openBrowser(target);
 	};
-	api.openWindow({
+	return api.openWindow({
 		title: 'vibeBrowser',
+		appId: 'browser',
 		icon: 'apps/24/internet-web-browser.png',
 		chrome: true,
 		width: 900,
@@ -242,6 +265,7 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 			root.className = 'vibe-browser';
 			const tabStrip = document.createElement('div');
 			tabStrip.className = 'vibe-browser-tabstrip';
+			tabStrip.title = 'Drag a tab out to detach it, or drag empty space to move or combine browser windows';
 			const tabList = document.createElement('div');
 			tabList.className = 'vibe-browser-tablist chrome-tabs';
 			const tabContent = document.createElement('div');
@@ -257,7 +281,7 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 			add.setAttribute('aria-label', 'New tab');
 			// Reuse the exact window-manager controls, rather than create browser buttons.
 			tabStrip.append(tabList, add, win.controls);
-			const stopDrag = win.bindDrag(tabList);
+			const stopDrag = win.bindDrag(tabStrip);
 			tabList.addEventListener('dblclick', (event) => {
 				if(!(event.target instanceof Element) || !event.target.closest('.chrome-tab'))win.toggleMaximize();
 			});
@@ -317,9 +341,40 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 			const bookmarksBar = document.createElement('div');
 			bookmarksBar.className = 'vibe-browser-bookmarks';
 			bookmarksBar.setAttribute('aria-label', 'Bookmarks');
+			// Chromium's bookmark bar never scrolls: entries that do not fit
+			// whole are hidden and listed by a chevron menu at the right end.
+			const bookmarkItems = document.createElement('div');
+			bookmarkItems.className = 'vibe-browser-bookmark-items';
+			const bookmarkOverflow = document.createElement('button');
+			bookmarkOverflow.type = 'button';
+			bookmarkOverflow.className = 'vibe-browser-bookmarks-overflow';
+			bookmarkOverflow.title = 'Show more bookmarks';
+			bookmarkOverflow.setAttribute('aria-label', 'Menu containing hidden bookmarks');
+			bookmarkOverflow.setAttribute('aria-haspopup', 'menu');
+			bookmarkOverflow.setAttribute('aria-expanded', 'false');
+			bookmarkOverflow.hidden = true;
+			const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+			chevron.setAttribute('viewBox', '0 0 16 16');
+			chevron.setAttribute('aria-hidden', 'true');
+			const chevronPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+			chevronPath.setAttribute('d', 'M3.5 4l4 4-4 4M8.5 4l4 4-4 4');
+			chevron.append(chevronPath);
+			bookmarkOverflow.append(chevron);
+			bookmarksBar.append(bookmarkItems, bookmarkOverflow);
+			const bookmarkMenu = document.createElement('div');
+			bookmarkMenu.className = 'vibe-browser-tab-menu vibe-browser-bookmark-menu';
+			bookmarkMenu.setAttribute('role', 'menu');
+			bookmarkMenu.setAttribute('aria-label', 'Hidden bookmarks');
+			bookmarkMenu.hidden = true;
 			const display = document.createElement('div');
 			display.className = 'vibe-browser-display';
 			root.append(tabStrip, toolbar, bookmarksBar, display);
+			const tabMenu = document.createElement('div');
+			tabMenu.className = 'vibe-browser-tab-menu';
+			tabMenu.setAttribute('role', 'menu');
+			tabMenu.setAttribute('aria-label', 'Tab options');
+			tabMenu.hidden = true;
+			root.append(tabMenu, bookmarkMenu);
 			win.content.appendChild(root);
 
 			const chromeTabs = new VibeChromeTabs();
@@ -333,7 +388,18 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 			let active: BrowserTab | null = null;
 			let closed = false;
 			let bookmarks = loadBrowserBookmarks();
-			const recentlyClosed: Array<{url: string; title: string; icon: string}> = [];
+			const recentlyClosed: Array<{url: string | null; title: string; icon: string}> = [];
+			const dismissBookmarkMenu = () => {
+				if(bookmarkMenu.hidden)return;
+				bookmarkMenu.hidden = true;
+				bookmarkMenu.replaceChildren();
+				bookmarkOverflow.setAttribute('aria-expanded', 'false');
+				bookmarkOverflow.classList.remove('vibe-browser-bookmarks-overflow-open');
+			};
+			const dismissTabMenu = () => {
+				tabMenu.hidden = true;
+				dismissBookmarkMenu();
+			};
 			let draggedBookmark: string | null = null;
 			const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 			const syncTabOrder = () => {
@@ -398,8 +464,105 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 				}
 			};
 			const activeUrl = (): string | null => active?.frame?.url || active?.url || null;
+			const bookmarkEntries = (): HTMLButtonElement[] => [...bookmarkItems.querySelectorAll<HTMLButtonElement>(':scope > .vibe-browser-bookmark')];
+			// Show every entry that fits whole; once one does not, the chevron
+			// takes its room and that entry and every later one move to its menu.
+			const layoutBookmarks = () => {
+				dismissBookmarkMenu();
+				const entries = bookmarkEntries();
+				for(const entry of entries)entry.hidden = false;
+				bookmarkOverflow.hidden = true;
+				if(bookmarksBar.hidden || !entries.length)return;
+				const fits = (limit: number) => (entry: HTMLElement) => entry.getBoundingClientRect().right <= limit + 0.5;
+				if(entries.every(fits(bookmarkItems.getBoundingClientRect().right)))return;
+				bookmarkOverflow.hidden = false;
+				const limit = bookmarkItems.getBoundingClientRect().right;
+				const first = entries.findIndex(entry => !fits(limit)(entry));
+				for(const entry of entries.slice(first < 0 ? entries.length : first))entry.hidden = true;
+			};
+			const openBookmarkMenu = (fromKeyboard: boolean) => {
+				const overflowed = entriesHidden();
+				if(!overflowed.length)return;
+				dismissTabMenu();
+				updateMenu(false);
+				for(const bookmark of overflowed){
+					const item = makeEntry(bookmark.title, bookmarkIcon(bookmark), () => {
+						if(active)void navigate(active, bookmark.url);
+						else createTab(bookmark.url);
+					}, bookmark.url);
+					item.setAttribute('role', 'menuitem');
+					item.dataset.bookmarkUrl = bookmark.url;
+					item.title = bookmark.description ? `${bookmark.title}\n${bookmark.description}\n${bookmark.url}` : bookmark.url;
+					item.addEventListener('click', dismissBookmarkMenu);
+					item.addEventListener('auxclick', (event) => { if(event.button === 1)dismissBookmarkMenu(); });
+					bookmarkMenu.append(item);
+				}
+				bookmarkMenu.hidden = false;
+				bookmarkOverflow.setAttribute('aria-expanded', 'true');
+				bookmarkOverflow.classList.add('vibe-browser-bookmarks-overflow-open');
+				const bounds = root.getBoundingClientRect();
+				const anchor = bookmarkOverflow.getBoundingClientRect();
+				const top = anchor.bottom - bounds.top;
+				bookmarkMenu.style.maxHeight = `${Math.max(60, bounds.height - top - 4)}px`;
+				const width = bookmarkMenu.getBoundingClientRect().width;
+				bookmarkMenu.style.left = `${Math.max(0, Math.min(anchor.right - bounds.left - width, bounds.width - width))}px`;
+				bookmarkMenu.style.top = `${top}px`;
+				if(fromKeyboard)bookmarkMenu.querySelector<HTMLButtonElement>('button')?.focus();
+			};
+			const entriesHidden = (): BrowserBookmark[] => bookmarkEntries()
+				.filter(entry => entry.hidden)
+				.map(entry => bookmarks.find(bookmark => bookmark.url === entry.dataset.bookmarkUrl))
+				.filter((bookmark): bookmark is BrowserBookmark => !!bookmark);
+			bookmarkOverflow.addEventListener('click', (event) => {
+				if(bookmarkMenu.hidden)openBookmarkMenu(event.detail === 0);
+				else dismissBookmarkMenu();
+			});
+			bookmarkMenu.addEventListener('keydown', (event) => {
+				if(event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End')return;
+				event.preventDefault();
+				const items = [...bookmarkMenu.querySelectorAll<HTMLButtonElement>('button')];
+				const index = items.indexOf(document.activeElement as HTMLButtonElement);
+				const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+					: (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+				items[index < 0 && event.key === 'ArrowUp' ? items.length - 1 : next]?.focus();
+			});
+			const bookmarkLayoutObserver = new ResizeObserver(() => layoutBookmarks());
+			bookmarkLayoutObserver.observe(bookmarksBar);
+			void document.fonts?.ready.then(() => { if(!closed)layoutBookmarks(); });
+			// Chromium draws the drop line on whichever side of the hovered
+			// bookmark the pointer is nearer, and drops on that side.
+			const dropsAfter = (button: HTMLElement, event: DragEvent): boolean => {
+				const bounds = button.getBoundingClientRect();
+				return event.clientX > bounds.left + bounds.width / 2;
+			};
+			const clearBookmarkDrop = () => {
+				for(const marked of bookmarkItems.querySelectorAll('.vibe-browser-bookmark-over')){
+					marked.classList.remove('vibe-browser-bookmark-over', 'vibe-browser-bookmark-over-before', 'vibe-browser-bookmark-over-after');
+				}
+			};
+			const markBookmarkDrop = (button: HTMLElement, after: boolean) => {
+				if(button.classList.contains(after ? 'vibe-browser-bookmark-over-after' : 'vibe-browser-bookmark-over-before'))return;
+				clearBookmarkDrop();
+				button.classList.add('vibe-browser-bookmark-over', after ? 'vibe-browser-bookmark-over-after' : 'vibe-browser-bookmark-over-before');
+			};
+			const dropBookmark = (targetUrl: string, after: boolean) => {
+				clearBookmarkDrop();
+				const from = bookmarks.findIndex((item) => item.url === draggedBookmark);
+				draggedBookmark = null;
+				if(from < 0)return;
+				const [moving] = bookmarks.splice(from, 1);
+				const to = bookmarks.findIndex((item) => item.url === targetUrl);
+				if(to < 0){
+					bookmarks.splice(from, 0, moving);
+					return;
+				}
+				bookmarks.splice(to + (after ? 1 : 0), 0, moving);
+				saveBrowserBookmarks(bookmarks);
+				renderBookmarks();
+			};
 			const renderBookmarks = () => {
-				bookmarksBar.replaceChildren();
+				dismissBookmarkMenu();
+				bookmarkItems.replaceChildren();
 				for (const bookmark of bookmarks) {
 					const button = makeEntry(bookmark.title, bookmarkIcon(bookmark), () => {
 						if(active)void navigate(active, bookmark.url);
@@ -421,54 +584,64 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 					button.addEventListener('dragover', (event) => {
 						if(!draggedBookmark || draggedBookmark === bookmark.url)return;
 						event.preventDefault();
+						event.stopPropagation();
 						if(event.dataTransfer)event.dataTransfer.dropEffect = 'move';
-						button.classList.add('vibe-browser-bookmark-over');
+						markBookmarkDrop(button, dropsAfter(button, event));
 					});
-					button.addEventListener('dragleave', () => button.classList.remove('vibe-browser-bookmark-over'));
+					button.addEventListener('dragleave', (event) => {
+						if(!(event.relatedTarget instanceof Node) || !button.contains(event.relatedTarget))clearBookmarkDrop();
+					});
 					button.addEventListener('drop', (event) => {
 						if(!draggedBookmark || draggedBookmark === bookmark.url)return;
 						event.preventDefault();
 						event.stopPropagation();
-						const from = bookmarks.findIndex((item) => item.url === draggedBookmark);
-						if(from === -1)return;
-						const [moving] = bookmarks.splice(from, 1);
-						const to = bookmarks.findIndex((item) => item.url === bookmark.url);
-						const after = event.clientX > button.getBoundingClientRect().left + button.offsetWidth / 2;
-						bookmarks.splice(to + (after ? 1 : 0), 0, moving);
-						draggedBookmark = null;
-						saveBrowserBookmarks(bookmarks);
-						renderBookmarks();
+						dropBookmark(bookmark.url, dropsAfter(button, event));
 					});
 					button.addEventListener('dragend', () => {
 						draggedBookmark = null;
-						button.classList.remove('vibe-browser-dragging-bookmark', 'vibe-browser-bookmark-over');
+						button.classList.remove('vibe-browser-dragging-bookmark');
+						clearBookmarkDrop();
 					});
-					bookmarksBar.append(button);
+					bookmarkItems.append(button);
 				}
+				layoutBookmarks();
 			};
+			// Empty bar space past the entries drops after the last shown one,
+			// which is where the indicator is drawn.
+			const lastShownBookmark = (): HTMLButtonElement | undefined => bookmarkEntries().filter(entry => !entry.hidden).at(-1);
 			bookmarksBar.addEventListener('dragover', (event) => {
 				if(!draggedBookmark)return;
 				event.preventDefault();
 				if(event.dataTransfer)event.dataTransfer.dropEffect = 'move';
+				const last = lastShownBookmark();
+				if(last && last.dataset.bookmarkUrl !== draggedBookmark)markBookmarkDrop(last, true);
+				else clearBookmarkDrop();
+			});
+			bookmarksBar.addEventListener('dragleave', (event) => {
+				if(!(event.relatedTarget instanceof Node) || !bookmarksBar.contains(event.relatedTarget))clearBookmarkDrop();
 			});
 			bookmarksBar.addEventListener('drop', (event) => {
 				if(!draggedBookmark)return;
 				if(event.target instanceof Element && event.target.closest('.vibe-browser-bookmark'))return;
 				event.preventDefault();
-				const from = bookmarks.findIndex((item) => item.url === draggedBookmark);
-				if(from < 0)return;
-				const [moving] = bookmarks.splice(from, 1);
-				bookmarks.push(moving);
-				draggedBookmark = null;
-				saveBrowserBookmarks(bookmarks);
-				renderBookmarks();
+				const last = lastShownBookmark()?.dataset.bookmarkUrl;
+				if(last && last !== draggedBookmark)dropBookmark(last, true);
+				else clearBookmarkDrop();
 			});
 			const updateActive = (force = false) => {
 				if (closed || !active) return;
 				const current = activeUrl();
 				if (force || document.activeElement !== address) address.value = current ?? '';
-				back.disabled = active.frame?.canGoBack !== true;
-				forward.disabled = active.frame?.canGoForward !== true;
+				// Navigation metadata can throw while a proxied iframe is crossing
+				// origins or committing a navigation. Treat that state as unavailable.
+				let canBack = false;
+				let canForward = false;
+				try {
+					canBack = active.frame?.canGoBack === true;
+					canForward = active.frame?.canGoForward === true;
+				} catch { /* transient frame navigation / cross-origin document */ }
+				back.disabled = !canBack;
+				forward.disabled = !canForward;
 				reload.disabled = !current || !active.frame;
 				star.disabled = !current;
 				const saved = !!current && bookmarks.some(item => item.url === current);
@@ -565,6 +738,23 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 				doc.addEventListener('auxclick', onFrameLinkGesture, true);
 				doc.addEventListener('mousedown', onFrameMiddleDown, true);
 			};
+			const bindFrame = (tab: BrowserTab, frame: StompFrame, controller: StompControllerInstance) => {
+				tab.frame = frame;
+				tab.owner = controller;
+				frameOpeners.set(frame, target => createTab(target));
+				tab.frameNavigate = () => {
+					syncFrame(tab, true);
+					setNotice(tab, '');
+				};
+				frame.addEventListener('navigate', tab.frameNavigate);
+				tab.frameLoad = () => {
+					attachDocument(tab);
+					syncFrame(tab, true);
+					setNotice(tab, '');
+				};
+				tab.iframe.addEventListener('load', tab.frameLoad);
+				if (tab === active) updateActive();
+			};
 			const connect = (tab: BrowserTab): Promise<StompFrame | null> => {
 				if (tab.frame) return Promise.resolve(tab.frame);
 				if (tab.connection) return tab.connection;
@@ -573,21 +763,7 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 					if (closed || tab.closed) return null;
 					if (tab.frame) return tab.frame;
 					const frame = controller.createFrame(tab.iframe);
-					tab.frame = frame;
-					tab.owner = controller;
-					frameOpeners.set(frame, target => createTab(target));
-					tab.frameNavigate = () => {
-						syncFrame(tab, true);
-						setNotice(tab, '');
-					};
-					frame.addEventListener('navigate', tab.frameNavigate);
-					tab.frameLoad = () => {
-						attachDocument(tab);
-						syncFrame(tab, true);
-						setNotice(tab, '');
-					};
-					tab.iframe.addEventListener('load', tab.frameLoad);
-					if (tab === active) updateActive();
+					bindFrame(tab, frame, controller);
 					return frame;
 				})().catch((error: unknown) => {
 					tab.connection = null;
@@ -597,6 +773,7 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 			};
 			const navigate = async (tab: BrowserTab, target: string) => {
 				if (closed || tab.closed) return;
+				dismissTabMenu();
 				const request = ++tab.request;
 				tab.button.classList.add('is-loading');
 				tab.metadataRequest++;
@@ -624,8 +801,9 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 					if(request === tab.request)tab.button.classList.remove('is-loading');
 				}
 			};
-			const switchTab = (tab: BrowserTab) => {
+			const switchTab = (tab: BrowserTab, focusWindow = true) => {
 				if (closed || tab.closed) return;
+				dismissTabMenu();
 				active = tab;
 				if(chromeTabs.activeTabEl !== tab.button)chromeTabs.setCurrentTab(tab.button);
 				for (const entry of tabs) {
@@ -636,17 +814,62 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 				}
 				updateMenu(false);
 				updateActive(true);
-				win.focus();
+				if(focusWindow)win.focus();
 			};
-			const closeTab = (tab: BrowserTab, alreadyRemoved = false) => {
+			// Hands a tab whose iframe another window has adopted over without
+			// unloading it: drop this window's listeners and model entry only.
+			const releaseTab = (tab: BrowserTab) => {
+				const handover = {frame: tab.frame, owner: tab.owner};
+				dismissTabMenu();
+				const index = tabs.indexOf(tab);
+				tab.closed = true;
+				tab.request++;
+				tab.metadataRequest++;
+				if (tab.innerDocument) {
+					try {
+						tab.innerDocument.removeEventListener('keydown', onShortcut, true);
+						tab.innerDocument.removeEventListener('pointerdown', onFramePointer, true);
+						tab.innerDocument.removeEventListener('click', onFrameLinkGesture, true);
+						tab.innerDocument.removeEventListener('auxclick', onFrameLinkGesture, true);
+						tab.innerDocument.removeEventListener('mousedown', onFrameMiddleDown, true);
+					} catch {
+						// The frame may have already navigated.
+					}
+					tab.innerDocument = null;
+				}
+				if (tab.frame) {
+					frameOpeners.delete(tab.frame);
+					if (tab.frameNavigate) tab.frame.removeEventListener('navigate', tab.frameNavigate);
+				}
+				if (tab.frameLoad) tab.iframe.removeEventListener('load', tab.frameLoad);
+				if (tab.bridgeLoad) tab.iframe.removeEventListener('load', tab.bridgeLoad);
+				tab.frame = null;
+				tab.owner = null;
+				tab.frameNavigate = null;
+				tab.frameLoad = null;
+				tab.bridgeLoad = null;
+				chromeTabs.removeTab(tab.button);
+				tab.panel.remove();
+				const currentIndex = tabs.indexOf(tab);
+				if(currentIndex >= 0)tabs.splice(currentIndex, 1);
+				syncTabOrder();
+				if(!tabs.length){
+					win.close();
+					return handover;
+				}
+				if(active === tab || active?.closed) switchTab(tabs[Math.min(index, tabs.length - 1)], false);
+				return handover;
+			};
+			const closeTab = (tab: BrowserTab, alreadyRemoved = false, transferring = false) => {
 				if (tab.closed) return;
+				dismissTabMenu();
 				if (tabs.length === 1) {
 					win.close();
 					return;
 				}
 				const lastUrl = tab.frame?.url || tab.url;
-				if(lastUrl && /^https?:\/\//i.test(lastUrl)){
-					recentlyClosed.unshift({url: lastUrl, title: tab.title, icon: tab.favicon});
+				if(!transferring){
+					recentlyClosed.unshift({url: lastUrl && /^https?:\/\//i.test(lastUrl) ? lastUrl : null, title: tab.title, icon: tab.favicon});
 					recentlyClosed.splice(8);
 				}
 				const index = tabs.indexOf(tab);
@@ -682,6 +905,61 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 				syncTabOrder();
 				if(active === tab || active?.closed) switchTab(tabs[Math.min(index, tabs.length - 1)]);
 				for(const other of tabs)if(!other.url && !other.closed)void renderHome(other);
+			};
+			const openTabMenu = (tab: BrowserTab, event: MouseEvent) => {
+				if(closed || tab.closed)return;
+				event.preventDefault();
+				event.stopPropagation();
+				chromeTabs.cancelDrag();
+				dismissTabMenu();
+				updateMenu(false);
+				syncTabOrder();
+				const entry = (label: string, action: () => void, disabled = false) => {
+					const button = document.createElement('button');
+					button.type = 'button';
+					button.setAttribute('role', 'menuitem');
+					button.textContent = label;
+					button.disabled = disabled;
+					button.addEventListener('click', () => {
+						if(tab.closed && label !== 'Reopen Closed Tab')return;
+						dismissTabMenu();
+						action();
+					});
+					return button;
+				};
+				const separator = document.createElement('div');
+				separator.className = 'vibe-browser-tab-menu-separator';
+				separator.setAttribute('role', 'separator');
+				tabMenu.replaceChildren(
+					entry('New Tab', () => createTab()),
+					entry('Reload', () => {
+						if(tab.frame)void tab.frame.reload();
+						else if(tab.url)void navigate(tab, tab.url);
+						else void renderHome(tab);
+					}),
+					entry('Duplicate', () => {
+						const duplicate = createTab(tab.frame?.url || tab.url || undefined, true);
+						if(!duplicate)return;
+						const from = chromeTabs.tabEls.indexOf(duplicate.button);
+						const after = tabs.indexOf(tab) + 1;
+						if(from !== after)chromeTabs.animateTabMove(duplicate.button, from, after);
+					}),
+					separator,
+					entry('Close', () => closeTab(tab)),
+					entry('Close Other Tabs', () => {
+						for(const other of [...tabs])if(other !== tab && !other.closed)closeTab(other);
+						switchTab(tab);
+					}, tabs.length <= 1),
+					entry('Reopen Closed Tab', () => {
+						const last = recentlyClosed.shift();
+						if(last)createTab(last.url || undefined);
+					}, recentlyClosed.length === 0),
+				);
+				tabMenu.hidden = false;
+				const bounds = root.getBoundingClientRect();
+				const menuBounds = tabMenu.getBoundingClientRect();
+				tabMenu.style.left = `${Math.max(0, Math.min(event.clientX - bounds.left, bounds.width - menuBounds.width))}px`;
+				tabMenu.style.top = `${Math.max(0, Math.min(event.clientY - bounds.top, bounds.height - menuBounds.height))}px`;
 			};
 			tabList.addEventListener('activeTabChange', (event: Event) => {
 				const element = (event as CustomEvent<{tabEl: HTMLElement}>).detail.tabEl;
@@ -747,7 +1025,36 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 					grid.append(message);
 				}
 			};
-			const createTab = (target?: string, foreground = true) => {
+			// Moves another window's live iframe into this tab's panel in place of
+			// its fresh one. Returns false, leaving the source untouched, when the
+			// atomic move is unavailable so the caller can reload by URL instead.
+			const adoptTab = (tab: BrowserTab, live: LiveTabTransfer, restored: DockTab): boolean => {
+				if(!live.available())return false;
+				const panel: MovableParent = tab.panel;
+				if(typeof panel.moveBefore !== 'function')return false;
+				try {
+					panel.moveBefore(live.iframe, tab.iframe);
+				}catch {
+					return false;
+				}
+				if(live.iframe.parentNode !== tab.panel)return false;
+				const {frame, owner} = live.release();
+				if (tab.bridgeLoad) tab.iframe.removeEventListener('load', tab.bridgeLoad);
+				tab.iframe.remove();
+				tab.iframe = live.iframe;
+				if (tab.bridgeLoad) tab.iframe.addEventListener('load', tab.bridgeLoad);
+				tab.url = restored.url;
+				tab.title = restored.title;
+				tab.favicon = restored.favicon;
+				if(tab.url)tab.iframe.hidden = false;
+				tab.home.hidden = !tab.iframe.hidden;
+				if (frame && owner) bindFrame(tab, frame, owner);
+				else void connect(tab).catch(() => { /* the page stays usable without proxy metadata */ });
+				attachDocument(tab);
+				applyPageZoom();
+				return true;
+			};
+			const createTab = (target?: string, foreground = true, restored?: DockTab) => {
 				if (closed) return;
 				const id = ++nextBrowserTabId;
 				chromeTabs.addTab({id: String(id), title: 'New Tab', favicon: browserFallbackIcon}, {
@@ -800,6 +1107,7 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 					if(event.target instanceof Element && event.target.closest('.chrome-tab-close'))return;
 					switchTab(tab);
 				});
+					button.addEventListener('contextmenu', (event) => openTabMenu(tab, event));
 				button.addEventListener('auxclick', (event) => {
 					if(event.button !== 1)return;
 					event.preventDefault();
@@ -837,17 +1145,30 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 					event.stopPropagation();
 					closeTab(tab);
 				});
+				const live = restored ? liveTabs.get(restored) : undefined;
+				if(restored)liveTabs.delete(restored);
+				const adopted = !!restored && !!live && adoptTab(tab, live, restored);
 				if(foreground || !active)switchTab(tab);
-				void connect(tab).catch((error: unknown) => {
-					if (!tab.closed && !target) setNotice(tab, 'Web proxy unavailable: ' + String(error instanceof Error ? error.message : error));
-				});
-				if (target) {
-					const destination = resolveAddress(target);
-					if (destination) void navigate(tab, destination);
-					else void renderHome(tab);
+				if (adopted) {
+					// The adopted iframe already shows its page, so never navigate it again.
+					if(!tab.url)void renderHome(tab);
 				} else {
-					void renderHome(tab);
-					if(foreground)address.focus();
+					void connect(tab).catch((error: unknown) => {
+						if (!tab.closed && !target) setNotice(tab, 'Web proxy unavailable: ' + String(error instanceof Error ? error.message : error));
+					});
+					if (target) {
+						const destination = resolveAddress(target);
+						if (destination) void navigate(tab, destination);
+						else void renderHome(tab);
+					} else {
+						void renderHome(tab);
+						if(foreground)address.focus();
+					}
+				}
+				if(restored) {
+					tab.title = restored.title;
+					tab.favicon = restored.favicon;
+					updateTab(tab);
 				}
 				return tab;
 			};
@@ -886,7 +1207,9 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 					event.stopPropagation();
 				};
 				if(key === 'escape' && !ctrl && !event.altKey){
-					if(!menu.hidden){handled();updateMenu(false);}
+						if(!bookmarkMenu.hidden){handled();dismissBookmarkMenu();bookmarkOverflow.focus();}
+						else if(!tabMenu.hidden){handled();dismissTabMenu();}
+						else if(!menu.hidden){handled();updateMenu(false);}
 					return;
 				}
 				if(key === 'f5' && !ctrl){handled();void command('reload');return;}
@@ -900,7 +1223,7 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 				if(key === 't' && event.shiftKey){
 					handled();
 					const last = recentlyClosed.shift();
-					if(last)createTab(last.url);
+						if(last)createTab(last.url || undefined);
 				}else if(key === 't'){
 					handled();
 					createTab();
@@ -949,6 +1272,7 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 				if (active && destination) void navigate(active, destination);
 			};
 			const command = async (name: 'back' | 'forward' | 'reload') => {
+				dismissTabMenu();
 				const tab = active;
 				if (!tab?.frame) return;
 				try {
@@ -1010,6 +1334,8 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 				updateMenu(false);
 			});
 			const outside = (event: PointerEvent) => {
+				if(!bookmarkMenu.hidden && !bookmarkMenu.contains(event.target as Node) && !bookmarkOverflow.contains(event.target as Node))dismissBookmarkMenu();
+				if(!tabMenu.hidden && !tabMenu.contains(event.target as Node))dismissTabMenu();
 				if (!menuWrap.contains(event.target as Node)) updateMenu(false);
 			};
 			const syncBookmarks = () => {
@@ -1030,12 +1356,80 @@ export function launchBrowser(api: DesktopAPI, url?: string): void {
 			window.addEventListener('vibeos:apps-changed', refreshInstalled);
 			const registration = { element: win.element, openTab: (target: string) => { createTab(target); } };
 			browserWindows.add(registration);
+			const snapshot = (tab: BrowserTab): DockTab => {
+				const item: DockTab = {
+					url: tab.frame?.url || tab.url,
+					title: tab.title,
+					favicon: tab.favicon,
+				};
+				if(canMoveFrames() && !tab.closed){
+					const iframe = tab.iframe;
+					liveTabs.set(item, {
+						iframe,
+						available: () => !closed && !tab.closed && tab.iframe === iframe && iframe.isConnected,
+						release: () => releaseTab(tab),
+					});
+				}
+				return item;
+			};
+			const group: BrowserDockGroup = {
+				window: win,
+				strip: tabStrip,
+				listTabs: () => {
+					syncTabOrder();
+					return tabs.filter(tab => !tab.closed).map(snapshot);
+				},
+				addTabs: (items, clientX) => {
+					if(closed || !items.length)return;
+					syncTabOrder();
+					const insertion = chromeTabs.tabEls.findIndex(tab => {
+						const bounds = tab.getBoundingClientRect();
+						return clientX < bounds.left + bounds.width / 2;
+					});
+					const at = insertion === -1 ? tabs.length : insertion;
+					for(let i = 0; i < items.length; i++){
+						const item = items[i];
+						const tab = createTab(item.url ?? undefined, true, item);
+						if(!tab)continue;
+						const from = chromeTabs.tabEls.indexOf(tab.button);
+						if(from !== at + i)chromeTabs.animateTabMove(tab.button, from, at + i);
+					}
+					syncTabOrder();
+				},
+			};
+			browserDockGroups.set(win.element, group);
+			const stopDock = registerBrowserGroup(group);
+			const tearOffTab = (event: Event) => {
+				if(closed)return;
+				const detail = (event as CustomEvent<{
+					tabEl: HTMLElement;
+					pointerId: number;
+					clientX: number;
+					clientY: number;
+					grabOffset: number;
+				}>).detail;
+				const tab = tabs.find(item => item.button === detail.tabEl && !item.closed);
+				if(!tab)return;
+				const transferred = snapshot(tab);
+				const detached = launchBrowser(api, transferred.url ?? undefined, transferred);
+				const detachedGroup = browserDockGroups.get(detached.element);
+				if(!detachedGroup){
+					detached.close();
+					return;
+				}
+				closeTab(tab, false, true);
+				floatBrowserWindow(detachedGroup, detail.pointerId, detail.clientX, detail.clientY, detail.grabOffset);
+			};
+			tabList.addEventListener('tabTearOff', tearOffTab);
 			renderBookmarks();
-			createTab(url);
+			createTab(url, true, initialTab);
 			return () => {
 				closed = true;
 				stopDrag();
+				stopDock();
+				tabList.removeEventListener('tabTearOff', tearOffTab);
 				layoutObserver.disconnect();
+				bookmarkLayoutObserver.disconnect();
 				chromeTabs.dispose();
 				browserWindows.delete(registration);
 				document.removeEventListener('keydown', onShortcut, true);

@@ -1,0 +1,182 @@
+/* xfce4-panel dialogs (Add New Items, plugin properties, About, confirmations). */
+.vo-panel-dialog {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	background: #ededed;
+	color: #292929;
+	font:
+		12px 'Open Sans',
+		sans-serif;
+}
+.vo-panel-dialog [hidden] {
+	display: none !important;
+}
+.vo-panel-dialog-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 10px;
+	min-height: 0;
+	padding: 12px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+.vo-panel-dialog-footer {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border-top: 1px solid #c4c4c4;
+	background: #e3e3e3;
+}
+.vo-panel-dialog-spacer {
+	flex: 1;
+}
+.vo-panel-dialog-accept {
+	border-color: #5e88b5;
+	background: linear-gradient(#e8f2fd, #c7dcf2);
+}
+.vo-panel-dialog-header {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.vo-panel-dialog-header div {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.vo-panel-dialog-header strong {
+	font-size: 14px;
+}
+.vo-panel-dialog-header span {
+	color: #666;
+}
+.vo-panel-dialog-page {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.vo-panel-dialog .vo-xfce-input,
+.vo-panel-dialog-spin {
+	min-height: 27px;
+	padding: 2px 6px;
+	border: 1px solid #a8a8a8;
+	border-radius: 2px;
+	background: #fff;
+	color: #222;
+	font: inherit;
+}
+.vo-panel-dialog-spin {
+	width: 80px;
+}
+.vo-panel-confirm {
+	flex-direction: row;
+	align-items: flex-start;
+	gap: 14px;
+}
+.vo-panel-confirm-text {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.vo-panel-confirm-text strong {
+	font-size: 13px;
+}
+.vo-panel-confirm-text p {
+	margin: 0;
+	color: #555;
+}
+.vo-panel-about {
+	align-items: center;
+	text-align: center;
+}
+.vo-panel-about h2 {
+	margin: 0;
+	font-size: 16px;
+}
+.vo-panel-about p {
+	margin: 0;
+}
+/* XfceItemListView stand-in used by Add New Items and the Items tab. */
+.vo-panel-item-search {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.vo-panel-item-search input {
+	flex: 1;
+}
+.vo-panel-item-target {
+	margin: 0;
+}
+.vo-panel-item-list {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-height: 120px;
+	overflow-y: auto;
+	border: 1px solid #a9a9a9;
+	background: #fff;
+}
+.vo-panel-item-list:focus-visible {
+	outline: 2px solid #4a88c7;
+}
+.vo-panel-item-row {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	min-height: 30px;
+	padding: 4px 8px;
+	border-bottom: 1px solid #ececec;
+	cursor: default;
+}
+.vo-panel-item-row[aria-selected='true'] {
+	background: #3874b8;
+	color: #fff;
+}
+.vo-panel-item-row[aria-selected='true'] small {
+	color: #e4eefa;
+}
+.vo-panel-item-row[aria-disabled='true'] {
+	opacity: 0.5;
+}
+.vo-panel-item-heading {
+	font-weight: 700;
+	background: #f1f1f1;
+}
+.vo-panel-item-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.vo-panel-item-text strong {
+	font-weight: 600;
+}
+.vo-panel-item-text small {
+	overflow: hidden;
+	color: #666;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vo-panel-action-separator {
+	color: #888;
+	font-style: italic;
+}
+.vo-panel-item-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+.vo-panel-item-tool {
+	min-width: 32px;
+}
+.vo-panel-item-tool:disabled,
+.vo-panel-dialog .vo-xfce-button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}

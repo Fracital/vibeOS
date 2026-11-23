@@ -41,3 +41,21 @@ rustls 0.23.29
 ./rustls/0051-crypto-HPKE-on-ring-for-Encrypted-Client-Hello-the-s.patch
 ./rustls/0052-client-real-ECH-in-a-Chrome-shaped-hello-as-BoringSS.patch
 stomp-h3 f7e6d279d1b0
+
+Where the patches above are published (added by vibeOS, 2026-11-23; the
+lines above are the build's own UPSTREAM output, unchanged):
+  Repository: https://github.com/Fracital/powerMouse
+  Commit:     3334f682e76c682d742a44b44f6d3fbb37c26735 (the Stomp build commit,
+              see ../SOURCE)
+  Patches:    deploy/epoxy/patches/<repository>/<name>.patch at that commit;
+              the 36 paths listed above match that directory exactly.
+  Pins:       deploy/epoxy/upstream.env (hyper-util-wasm, epoxy-tls,
+              epoxy-transport, hyper, h2-wasm, rustls 0.23.29 with crate
+              SHA-256 2491382039b29b9b11ff08b76ff6c97cf287671dbb74f0be44bda389fffe9bd1)
+  Build:      deploy/epoxy/build.sh and deploy/epoxy/Dockerfile
+  stomp-h3:   deploy/epoxy/h3/ (own crate plus h3 and quinn-proto patches);
+              not part of index.mjs.
+  Checked: every patch applies cleanly with git apply to the pinned
+  revisions (upstream repositories: r58Playz/hyper-util-wasm,
+  MercuryWorkshop/epoxy-tls, MercuryWorkshop/EpoxyTransport, hyperium/hyper,
+  r58Playz/h2-wasm, crates.io rustls).

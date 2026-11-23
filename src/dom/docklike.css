@@ -1,0 +1,225 @@
+/* Transitional Docklike panel. Native XFCE can replace it without changing app code. */
+.vo-docklike {
+	display: flex;
+	align-items: center;
+	flex: 1;
+	gap: 3px;
+	min-width: 0;
+	padding: 1px 6px;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+	white-space: nowrap;
+}
+
+.vo-docklike::-webkit-scrollbar {
+	display: none;
+}
+
+.vo-docklike-item {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex: 0 0 37px;
+	width: 37px;
+	height: 25px;
+	min-height: 25px;
+	padding: 2px 5px 4px;
+	border: 1px solid transparent;
+	border-radius: 3px 3px 0 0;
+	background: transparent;
+	color: #fff;
+	font: 12px 'Open Sans', sans-serif;
+	touch-action: pan-x;
+}
+
+.vo-docklike-item:hover,
+.vo-docklike-item:focus-visible {
+	background: #343f49;
+	border-color: #4f6579;
+}
+
+.vo-docklike-item.vo-active {
+	background: linear-gradient(#315a84, #264a73);
+	border-color: #3a78af;
+	box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%);
+}
+
+.vo-docklike-item.vo-minimized {
+	opacity: .66;
+}
+
+.vo-docklike-item img {
+	width: 19px;
+	height: 19px;
+	object-fit: contain;
+	user-select: none;
+	pointer-events: none;
+	-webkit-user-drag: none;
+}
+
+.vo-docklike-item.vo-running::after {
+	position: absolute;
+	left: 50%;
+	bottom: 0;
+	width: 13px;
+	height: 2px;
+	transform: translateX(-50%);
+	border-radius: 2px 2px 0 0;
+	background: #78bdf5;
+	content: '';
+}
+
+.vo-docklike-item.vo-running[data-count='2']::after {
+	width: 17px;
+	background: linear-gradient(90deg, #78bdf5 0 42%, transparent 42% 58%, #78bdf5 58% 100%);
+}
+
+.vo-docklike-item.vo-running[data-count='3']::after {
+	width: 21px;
+	background: linear-gradient(90deg, #78bdf5 0 26%, transparent 26% 36%, #78bdf5 36% 64%, transparent 64% 74%, #78bdf5 74% 100%);
+}
+
+.vo-docklike-item.vo-active::after {
+	background-color: #f8cf5c;
+}
+
+.vo-docklike-count {
+	position: absolute;
+	top: -1px;
+	right: 1px;
+	min-width: 12px;
+	max-width: 20px;
+	height: 12px;
+	padding: 0 2px;
+	border-radius: 6px;
+	background: #4b6589;
+	font-size: 9px;
+	line-height: 12px;
+	text-align: center;
+	pointer-events: none;
+}
+
+.vo-docklike-dragging {
+	opacity: .45;
+}
+
+.vo-docklike-drop-target {
+	box-shadow: inset -3px 0 0 #8dc4fc;
+}
+
+.vo-docklike-popup {
+	position: fixed;
+	z-index: 2600;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: max-content;
+	min-width: 190px;
+	max-width: min(310px, calc(100vw - 8px));
+	max-height: min(420px, calc(100vh - 40px));
+	padding: 5px;
+	overflow-y: auto;
+	border: 1px solid #5c6f87;
+	border-radius: 3px;
+	background: #e9edf3;
+	box-shadow: 0 4px 16px rgb(0 0 0 / 32%);
+	color: #1b2634;
+	font: 12px 'Open Sans', sans-serif;
+	user-select: none;
+}
+
+.vo-docklike-popup[hidden] {
+	display: none;
+}
+
+.vo-docklike-popup-heading {
+	padding: 3px 6px 5px;
+	border-bottom: 1px solid #a1b0c1;
+	font-weight: 700;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+
+.vo-docklike-window-row {
+	display: flex;
+	align-items: stretch;
+	gap: 2px;
+	min-height: 29px;
+	min-width: 0;
+}
+
+.vo-docklike-window-item,
+.vo-docklike-window-close,
+.vo-docklike-menu-action {
+	border: 1px solid transparent;
+	border-radius: 2px;
+	background: transparent;
+	color: inherit;
+	font-size: 12px;
+	text-align: left;
+}
+
+.vo-docklike-window-item {
+	display: flex;
+	align-items: center;
+	flex: 1;
+	gap: 7px;
+	min-width: 0;
+	padding: 4px 7px;
+}
+
+.vo-docklike-window-item img {
+	flex: 0 0 18px;
+	width: 18px;
+	height: 18px;
+	object-fit: contain;
+}
+
+.vo-docklike-window-item span {
+	min-width: 0;
+	max-width: 220px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vo-docklike-window-item.vo-minimized {
+	color: #667382;
+}
+
+.vo-docklike-window-item.vo-selected {
+	background: #d5e2f0;
+}
+
+.vo-docklike-window-close {
+	flex: 0 0 25px;
+	font-size: 18px;
+	text-align: center;
+}
+
+.vo-docklike-window-item:hover,
+.vo-docklike-window-close:hover,
+.vo-docklike-menu-action:hover {
+	background: #2872b7;
+	color: white;
+}
+
+.vo-docklike-menu-action {
+	display: block;
+	width: 100%;
+	min-height: 28px;
+	padding: 5px 10px;
+}
+
+.vo-docklike-menu-action:disabled {
+	color: #89919d;
+	cursor: default;
+}
+
+.vo-docklike-menu-action:disabled:hover {
+	background: transparent;
+	color: #89919d;
+}

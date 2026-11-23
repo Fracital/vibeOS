@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
+// screenshots go to VIBEOS_SCREENSHOT_DIR, by default a vibeos-smoke-shots folder in the OS temp dir.
+const shotDir = process.env.VIBEOS_SCREENSHOT_DIR ?? join(tmpdir(), 'vibeos-smoke-shots');
+await mkdir(shotDir, { recursive: true });
 const server = process.env.VIBEOS_TEST_URL || 'http://127.0.0.1:4321/';
 const port = Number(process.env.VIBEOS_CDP_PORT || 9357);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,7 +116,7 @@ try {
 
 	await open('Settings', 'Mouse and Touchpad');
 	const screenshot = await tab.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
-	await writeFile('.parity/native-mouse-settings-800x600.png', Buffer.from(screenshot.data, 'base64'));
+	await writeFile(join(shotDir, 'native-mouse-settings-800x600.png'), Buffer.from(screenshot.data, 'base64'));
 	const mouse = await tab.eval(`(() => {
 		const tango = document.querySelector('.vo-mouse-theme-card input[value="tango"]');
 		tango.checked = true;
@@ -119,9 +124,16 @@ try {
 		const speed = document.querySelector('.vo-mouse-speed input');
 		speed.value = '175';
 		speed.dispatchEvent(new Event('input', {bubbles:true}));
+		const sizeRange = document.querySelectorAll('.vo-mouse-speed input')[1];
+		sizeRange.value = '48';
+		sizeRange.dispatchEvent(new Event('input', {bubbles:true}));
 		const selected = {
 			theme:document.querySelector('#vibeos-root').dataset.cursorTheme,
-			response:getComputedStyle(document.querySelector('#vibeos-root')).getPropertyValue('--vo-drag-response').trim(),
+			response:getComputedStyle(document.querySelector('#vibeos-root')).getPropertyValue('--vo-cursor-speed').trim(),
+			size:sizeRange.value,
+			computedSize:getComputedStyle(document.querySelector('#vibeos-root')).getPropertyValue('--vo-cursor-size').trim(),
+			previewWidth:document.querySelector('.vo-mouse-preview-icon').style.width,
+			persisted:JSON.parse(localStorage.getItem('vibeos.mouse.settings')),
 			preview:document.querySelector('.vo-mouse-preview-icon').getAttribute('src')
 		};
 		document.querySelector('.vo-mouse-reset').click();
@@ -129,6 +141,11 @@ try {
 	})()`);
 	assert.equal(mouse.theme, 'tango');
 	assert.equal(mouse.response, '1.75');
+	assert.equal(mouse.size, '48');
+	assert.equal(mouse.computedSize, '48');
+	assert.equal(mouse.previewWidth, '48px');
+	assert.equal(mouse.persisted.speed, 1.75);
+	assert.equal(mouse.persisted.size, 48);
 	assert.equal(mouse.preview, '/cursors/tango/pointer.png');
 	assert.equal(await tab.eval('document.querySelector("#vibeos-root").dataset.cursorTheme'), 'kittydog');
 
@@ -141,8 +158,9 @@ try {
 	await open('System', 'JS Terminal');
 	const stacking = await tab.eval(`(() => {
 		const all = [...document.querySelectorAll('.vo-window')];
-		const game = all.find(win => win.getAttribute('aria-label') === '2048');
-		const terminal = all.find(win => win.getAttribute('aria-label') === 'JS Terminal');
+			const game = all.find(win => win.querySelector('iframe[src$="/appfiles/2048/index.html"]'));
+			const terminal = all.find(win => win.querySelector('.vo-terminal'));
+			if(!game || !terminal)throw Error('Missing game or terminal window: '+all.map(win=>win.getAttribute('aria-label')).join(', '));
 		const before = Number(game.style.zIndex) < Number(terminal.style.zIndex);
 		game.querySelector('iframe').focus();
 		const after = Number(game.style.zIndex) > Number(terminal.style.zIndex);
@@ -166,7 +184,7 @@ try {
 	await tab.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 450, y: 250});
 		if(process.argv.includes('--capture')) {
 			const chromeScreenshot = await tab.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
-			await writeFile('.parity/native-chrome-tabs-800x600.png', Buffer.from(chromeScreenshot.data, 'base64'));
+			await writeFile(join(shotDir, 'native-chrome-tabs-800x600.png'), Buffer.from(chromeScreenshot.data, 'base64'));
 		}
 		const appsPage = await tab.eval(`(() => {
 			const browser = [...document.querySelectorAll('.vibe-browser')].at(-1);
@@ -199,7 +217,9 @@ try {
 		const names = bookmarks.map(button => button.textContent.trim());
 		const colors = bookmarks.map(button => button.querySelector('img')?.src);
 		const source = bookmarks[0];
-		const target = bookmarks[bookmarks.length - 1];
+		// the last bookmark the bar shows whole; later ones sit behind the overflow chevron
+		const target = bookmarks.filter(button => !button.hidden).at(-1);
+		const targetName = target.textContent.trim();
 		const transfer = new DataTransfer();
 		source.dispatchEvent(new DragEvent('dragstart', {bubbles:true, cancelable:true, dataTransfer:transfer}));
 		const box = target.getBoundingClientRect();
@@ -220,21 +240,23 @@ try {
 		const reusedControls = nativeControls?.parentElement?.classList.contains('vibe-browser-tabstrip') &&
 			!browser.querySelector('.vibe-browser-window-controls') && !!browser.querySelector('.chrome-tabs .chrome-tabs-content');
 		browser.querySelector('.vo-window-minimize').click();
-		const minimized = window.hidden && document.querySelectorAll('.vo-task-entry').length > 0;
-		document.querySelector('.vo-task-entry').click();
+			const minimized = window.hidden && !!document.querySelector('.vo-docklike-item[data-app-id="browser"].vo-minimized');
+			document.querySelector('.vo-docklike-item[data-app-id="browser"]').click();
 		const restored = !window.hidden && window.classList.contains('vo-active');
 		browser.querySelector('.vo-window-maximize').click();
 		const maximized = window.classList.contains('vo-maximized') && window.offsetLeft === 0;
 		browser.querySelector('.vo-window-maximize').click();
 		const unmaximized = !window.classList.contains('vo-maximized');
-			return {names,colors,afterBookmarks,storedBookmarks,beforeTabs,noTitlebar,topButtons,reusedControls,minimized,restored,maximized,unmaximized};
+			return {names,colors,targetName,afterBookmarks,storedBookmarks,beforeTabs,noTitlebar,topButtons,reusedControls,minimized,restored,maximized,unmaximized};
 	})()`);
-	assert.deepEqual(chrome.names, ['Fracital','vibeOS','estrogen','Krunk','Reddit','Google','YouTube','Discord','Chrome Web Store','N SVG'], 'STomp bookmark defaults differ');
-		assert.ok(chrome.colors.every((icon, index) => index === 6 ?
+		assert.deepEqual(chrome.names, ['Fracital','vibeOS','estrogen','Krunk','Flying Gorilla','Reddit','Google','YouTube','Discord','Chrome Web Store','N SVG'], 'STomp bookmark defaults differ');
+			assert.ok(chrome.colors.every((icon, index) => index === 7 ?
 			icon.endsWith('/icons/youtube.svg') : icon.includes('/stomp-bookmarks/icons/')),
 			'STomp curated icons differ (YouTube intentionally uses the repaired /icons/youtube.svg)');
-	assert.equal(chrome.afterBookmarks.at(-1), 'Fracital', 'Bookmark drag did not change order');
-	assert.equal(chrome.storedBookmarks.at(-1), 'Fracital', 'Bookmark reordering was not persisted');
+	const expectedOrder = chrome.names.slice(1);
+	expectedOrder.splice(expectedOrder.indexOf(chrome.targetName) + 1, 0, 'Fracital');
+	assert.deepEqual(chrome.afterBookmarks, expectedOrder, `Dropping on the right half of ${chrome.targetName} must place Fracital after it`);
+	assert.deepEqual(chrome.storedBookmarks, expectedOrder, 'Bookmark reordering was not persisted');
 		const dragPoints = await tab.eval(`(() => {
 			const tabs = [...document.querySelectorAll('.vibe-browser-tab')];
 			const first = tabs[0].getBoundingClientRect();
@@ -353,7 +375,7 @@ try {
 		assert.ok(vmGame.titleStatus?.includes('player_pause.png'), 'Running VM icon does not show pause');
 		if(process.argv.includes('--capture')) {
 			const image = await tab.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
-			await writeFile('.parity/native-floppy-bird.png', Buffer.from(image.data, 'base64'));
+			await writeFile(join(shotDir, 'native-floppy-bird.png'), Buffer.from(image.data, 'base64'));
 		}
 		await tab.eval(`(() => {
 			const vm = [...document.querySelectorAll('.vibe-emulator-menu')].find(menu => menu.querySelector('summary')?.textContent === 'VM');

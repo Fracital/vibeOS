@@ -6,9 +6,12 @@ import { fileURLToPath } from 'node:url';
 
 // Check original asset path parity and the native HTML5 desktop produced by Astro.
 // --source inspects TypeScript sources without first building Astro.
+// --lite checks the lite variant in dist-lite/ (docs/BUILD_VARIANTS.md): no
+// /native/ runtimes, no native menu entries, the same isolation headers.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceOnly = process.argv.includes('--source');
-const unknown = process.argv.slice(2).filter((arg) => arg !== '--source');
+const lite = process.argv.includes('--lite');
+const unknown = process.argv.slice(2).filter((arg) => arg !== '--source' && arg !== '--lite');
 const maxFileBytes = 25 * 1024 * 1024;
 const maxFiles = 20000;
 const vendorScripts = [
@@ -26,7 +29,7 @@ const stompBookmarkIcons = [
 	'fracital.svg', 'vibeos.png', 'estrogen.png', 'krunker.png', 'reddit.png',
 	'google.png', 'youtube.svg', 'discord.png', 'chromewebstore.png', 'nsvg.png',
 ];
-const staticDirectories = ['tango', 'appfiles', 'scripts/net', 'scripts/stomp', 'scripts/v86'];
+const staticDirectories = ['tango', 'themes', 'appfiles', 'scripts/net', 'scripts/stomp', 'scripts/v86'];
 const rootAssets = ['favicon.png', 'README.md', 'LICENSE.md'];
 const keyAssets = [
 	'scripts/net/libcurl.js',
@@ -47,13 +50,18 @@ const keyAssets = [
 	'tango/wallpapers/a.png',
 	'tango/cursor/pointer.cur',
 	'tango/window/close_idle.png',
+	'themes/arc/COPYING',
+	'themes/arc/SOURCE',
+	'themes/arc/xfwm4/light/themerc',
+	'themes/arc/xfwm4/dark/themerc',
+	'themes/arc/gtk-3.0/_colors.scss',
 ];
 const failures = [];
 const report = (message) => failures.push(message);
 const publicRoot = join(root, 'public');
 // An alternate Astro output path permits parity checks when the source disk
 // is busy, without changing the default Cloudflare Pages dist directory.
-const distRoot = process.env.VIBEOS_DIST_ROOT ? resolve(process.env.VIBEOS_DIST_ROOT) : join(root, 'dist');
+const distRoot = process.env.VIBEOS_DIST_ROOT ? resolve(process.env.VIBEOS_DIST_ROOT) : join(root, lite ? 'dist-lite' : 'dist');
 const pathAt = (base, urlPath) => join(base, ...urlPath.split('/'));
 
 const readText = async (path) => {
@@ -186,6 +194,11 @@ const checkRuntime = async () => {
 	for(const marker of ['vo-applications', 'vo-window', 'vo-wallpaper', 'vibeos.wallpaper', 'vibe-browser-tabstrip', 'vibeos.mouse.settings', 'vibeos.installed-apps.v1']){
 		if(!js.includes(marker))report(`Bundled native desktop runtime missing ${marker}`);
 	}
+	// the native menu entries and their loader exist only in the full variant
+	for(const marker of ['GTK (native)', '/native/broadway/', '/native/session/', 'Native runtime not built']){
+		if(lite && js.includes(marker))report(`Lite build bundles the native runtime entry ${JSON.stringify(marker)}`);
+		if(!lite && !js.includes(marker))report(`Full build is missing the native runtime entry ${JSON.stringify(marker)}`);
+	}
 	try {
 		await stat(join(distRoot, 'vibeos.js'));
 		report('Old canvas-based dist/vibeos.js is still deployed');
@@ -267,6 +280,140 @@ const checkBookmarkIcons = async () => {
 	}
 };
 
+// Vendored Arc theme files must match the SHA-256 list pinned in themes/arc/SOURCE.
+const checkArcTheme = async () => {
+	const source = await readText(join(root, 'themes/arc/SOURCE'));
+	if(source == null)return;
+	if(!source.includes('264570cc90a13b88d181334fb325f99a6ddc2a45392aa9ed7dba312aea042bb0')){
+		report('Arc theme SOURCE must pin the 20221218 release tarball SHA-256');
+	}
+	const listed = [...source.matchAll(/^([a-f0-9]{64})\s+(\S+)$/gm)].map((match) => ({hash: match[1], path: match[2]}));
+	if(listed.length < 90)report(`Arc theme SOURCE lists only ${listed.length} files`);
+	for(const item of listed){
+		const path = pathAt(root, `themes/arc/${item.path}`);
+		const info = await fileInfo(path, `Vendored Arc theme file ${item.path}`);
+		if(info && await digest(path) !== item.hash)report(`Arc theme file ${item.path} differs from the pinned release`);
+	}
+};
+
+// The native runtimes (GTK Broadway, xfce4-panel, xfce4-session, ...) are
+// staged from ignored .parity outputs by tooling/stage-native.mjs into
+// public/native/<id>/, so any of them may be absent. Every directory present
+// must carry a manifest; every file must be listed in it with a matching
+// SHA-256 in public/ and dist/, the (L)GPL notices must ship with it, and
+// nothing unlisted may be deployed.
+const nativeRoot = 'native';
+const nativeRuntimes = {broadway: 'broadway-split', 'xfce-panel': 'xfce-panel', 'xfce-session': 'xfce-session', 'xfce-desktop': 'xfce-desktop', xfdesktop: 'xfdesktop', session: 'session'};
+// the per-app runtimes the shared session replaced (docs/VIBEOS_NATIVE_SESSION.md):
+// their programs ship in /native/session/ only
+const retiredNativeRuntimes = ['xfce-settings', 'thunar', 'mousepad', 'appfinder', 'notifyd', 'terminal'];
+const listTree = async (root) => {
+	const present = [];
+	const visit = async (dir) => {
+		for(const entry of await readdir(dir, {withFileTypes: true})){
+			const path = join(dir, entry.name);
+			if(entry.isDirectory())await visit(path);
+			else present.push(relative(root, path).split(sep).join('/'));
+		}
+	};
+	await visit(root);
+	return present;
+};
+const checkNativeRuntime = async (id) => {
+	const nativeDir = `${nativeRoot}/${id}`;
+	const base = pathAt(publicRoot, nativeDir);
+	let manifest;
+	try {
+		manifest = JSON.parse(await readFile(join(base, 'manifest.json'), 'utf8'));
+	} catch (err) {
+		report(`Native runtime /${nativeDir} has no readable manifest: ${err.code ?? err.message}`);
+		return null;
+	}
+	if(manifest?.version !== 1 || typeof manifest.runtime !== 'string' || typeof manifest.entry !== 'string' || !Array.isArray(manifest.files) || !Array.isArray(manifest.modules)){
+		report(`Native runtime /${nativeDir} manifest has an unexpected format`);
+		return null;
+	}
+	if(manifest.id !== id)report(`Native runtime /${nativeDir} manifest names id ${manifest.id}`);
+	if(nativeRuntimes[id] != null && manifest.runtime !== nativeRuntimes[id])report(`Native runtime /${nativeDir} must be the ${nativeRuntimes[id]} runtime, found ${manifest.runtime}`);
+	const listed = new Set(manifest.files.map((item) => item.path));
+	for(const required of [manifest.entry, 'NOTICE.txt', 'SOURCE-OFFER.txt', ...manifest.modules]){
+		if(!listed.has(required))report(`Native runtime /${nativeDir} manifest does not list ${required}`);
+	}
+	for(const component of manifest.components ?? []){
+		if(/GPL/.test(component.license) && ![...listed].some((path) => path.startsWith(`licenses/${component.id}/`))){
+			report(`Native runtime /${nativeDir} ships ${component.name} (${component.license}) without its license text`);
+		}
+	}
+	let bytes = 0;
+	const verify = async (root, label) => {
+		for(const item of manifest.files){
+			if(typeof item.path !== 'string' || item.path.includes('..') || !/^[a-f0-9]{64}$/.test(item.sha256 ?? '') || !item.source){
+				report(`Native runtime /${nativeDir} manifest entry is invalid: ${JSON.stringify(item)}`);
+				continue;
+			}
+			const path = join(root, ...item.path.split('/'));
+			const info = await fileInfo(path, `${label}: native runtime file /${nativeDir}/${item.path}`);
+			if(info == null)continue;
+			if(info.size !== item.bytes || await digest(path) !== item.sha256)report(`${label}: /${nativeDir}/${item.path} differs from its manifest SHA-256`);
+			if(label === 'public')bytes += info.size;
+		}
+		let present = [];
+		try { present = await listTree(root); } catch(err) { report(`${label}: cannot list /${nativeDir}: ${err.code ?? err.message}`); }
+		for(const path of present)if(path !== 'manifest.json' && !listed.has(path))report(`${label}: /${nativeDir}/${path} is not listed in the native manifest`);
+	};
+	await verify(base, 'public');
+	if(!sourceOnly)await verify(pathAt(distRoot, nativeDir), 'dist');
+	return {id, files: manifest.files.length + 1, bytes, app: manifest.app ?? id};
+};
+const checkNative = async () => {
+	// the lite variant ships no native runtime, whatever public/native/ holds
+	if(lite){
+		if(!sourceOnly){
+			try {
+				await stat(pathAt(distRoot, nativeRoot));
+				report(`Lite build contains /${nativeRoot}/`);
+			} catch(err) { if(err.code !== 'ENOENT')report(`Checking lite /${nativeRoot}: ${err.message}`); }
+		}
+		return [];
+	}
+	const names = async (root) => {
+		try {
+			return (await readdir(pathAt(root, nativeRoot), {withFileTypes: true})).map((entry) => (entry.isDirectory() ? entry.name : `file:${entry.name}`));
+		} catch (err) {
+			if(err.code !== 'ENOENT')report(`Cannot list /${nativeRoot}: ${err.code ?? err.message}`);
+			return [];
+		}
+	};
+	const staged = await names(publicRoot);
+	for(const name of staged)if(name.startsWith('file:'))report(`public/${nativeRoot}/${name.slice(5)} is not part of a native runtime`);
+	for(const name of staged)if(retiredNativeRuntimes.includes(name))report(`public/${nativeRoot}/${name} is a retired runtime: its programs run in /${nativeRoot}/session/ (run node tooling/stage-native.mjs)`);
+	if(!sourceOnly){
+		for(const name of await names(distRoot)){
+			if(!staged.includes(name))report(`dist contains /${nativeRoot}/${name.replace(/^file:/, '')} without a staged runtime in public/`);
+		}
+	}
+	const results = [];
+	for(const id of staged.filter((name) => !name.startsWith('file:')).sort()){
+		const result = await checkNativeRuntime(id);
+		if(result)results.push(result);
+	}
+	return results;
+};
+
+// Both variants are cross-origin isolated: the browser kernel (Terminal, file
+// manager, desktop icons) and the native runtimes need SharedArrayBuffer.
+// _headers rules for /native/ only belong to the full variant.
+const checkHeaders = async () => {
+	const text = await readText(join(distRoot, '_headers'));
+	if(text == null)return;
+	if(!/^\/\*\s*$/m.test(text) || !/^\s+Cross-Origin-Opener-Policy:\s*same-origin\s*$/m.test(text) || !/^\s+Cross-Origin-Embedder-Policy:\s*credentialless\s*$/m.test(text)){
+		report('dist _headers must send COOP same-origin and COEP credentialless on /*');
+	}
+	const nativeRule = /^\/native\//m.test(text);
+	if(lite && nativeRule)report('Lite _headers still has /native/ rules');
+	if(!lite && !nativeRule)report('Full _headers lost its /native/* rule');
+};
+
 const checkDistLimits = async () => {
 	let files = 0;
 	let largest = {path: '', bytes: 0};
@@ -303,9 +450,11 @@ await checkRuntime();
 await checkFallback(publicRoot, 'public');
 await checkMouseTheme();
 await checkBookmarkIcons();
+await checkArcTheme();
 const assets = await expectedAssetPaths();
 for(const key of keyAssets)if(!assets.includes(key))report(`Key original asset missing: ${key}`);
 const publicMatched = await checkAssetParity(assets, publicRoot, 'public');
+const native = await checkNative();
 
 let distMatched = 0;
 let limits = null;
@@ -313,10 +462,14 @@ if(!sourceOnly){
 	await checkHtml(join(distRoot, 'index.html'), 'Astro dist');
 	await checkFallback(distRoot, 'dist');
 	distMatched = await checkAssetParity(assets, distRoot, 'dist');
+	await checkHeaders();
 	limits = await checkDistLimits();
 }
 
 console.log(`Asset parity: public ${publicMatched}/${assets.length} SHA256 matches${sourceOnly ? '' : `, dist ${distMatched}/${assets.length} SHA256 matches`}`);
+if(lite)console.log(`Native runtimes: none (lite variant${sourceOnly ? '' : `, ${relative(root, distRoot)}/ has no /${nativeRoot}/`})`);
+else if(!native.length)console.log('Native runtimes: not staged (no .parity native builds); the native apps report "Native runtime not built"');
+for(const e of native)console.log(`Native runtime: /${nativeRoot}/${e.id} (${e.app}), ${e.files} files, ${(e.bytes / 1024 / 1024).toFixed(2)} MiB, manifest SHA-256 verified in public${sourceOnly ? '' : ' and dist'}`);
 if(limits != null)console.log(`Cloudflare Pages: ${limits.files} files (limit < ${maxFiles}), largest /${limits.largest.path} (${(limits.largest.bytes / 1024 / 1024).toFixed(2)} MiB; limit 25 MiB)`);
 if(failures.length){
 	for(const message of failures.slice(0, 40))console.error(`FAIL: ${message}`);
@@ -324,5 +477,5 @@ if(failures.length){
 	console.error(`Build checks failed: ${failures.length} problem(s).`);
 	process.exitCode = 1;
 }else{
-	console.log(`Build checks passed (${sourceOnly ? 'source' : 'dist'}).`);
+	console.log(`Build checks passed (${sourceOnly ? 'source' : relative(root, distRoot) || 'dist'}${lite ? ', lite' : ''}).`);
 }

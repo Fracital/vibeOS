@@ -1,0 +1,385 @@
+/* Classic XFCE Terminal arrangement, with GTK-like menus and notebook tabs. */
+.vo-terminal-window-content {
+	background: #151515;
+	padding: 0;
+	overflow: hidden;
+}
+.vo-terminal {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	background: #151515;
+	color: #e7e7e7;
+	font: 12px 'Open Sans', 'Liberation Sans', Arial, sans-serif;
+}
+.vo-terminal [hidden] {
+	display: none !important;
+}
+.vo-terminal button {
+	cursor: default;
+}
+.vo-terminal-menubar {
+	display: flex;
+	align-items: center;
+	flex: 0 0 26px;
+	gap: 1px;
+	min-width: 0;
+	padding: 1px 3px;
+	border-bottom: 1px solid #a3a3a3;
+	background: linear-gradient(#f3f3f3, #dfdfdf);
+	color: #242424;
+}
+.vo-terminal-menu-trigger {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 22px;
+	padding: 2px 11px;
+	border: 1px solid transparent;
+	border-radius: 2px;
+	background: transparent;
+	color: #242424;
+	font: 12px 'Open Sans', 'Liberation Sans', sans-serif;
+}
+.vo-terminal-menu-trigger:hover,
+.vo-terminal-menu-trigger[aria-expanded='true'],
+.vo-terminal-menu-trigger:focus-visible {
+	border-color: #9db5d1;
+	background: #d6e4f7;
+	color: #152e52;
+}
+.vo-terminal-menu-popup {
+	position: absolute;
+	z-index: 500;
+	display: flex;
+	flex-direction: column;
+	min-width: 225px;
+	max-width: min(340px, calc(100vw - 20px));
+	max-height: min(510px, calc(100vh - 90px));
+	padding: 4px;
+	overflow: auto;
+	border: 1px solid #8d959d;
+	border-radius: 2px;
+	background: #f1f1f1;
+	box-shadow: 3px 5px 13px rgb(0 0 0 / 24%);
+	color: #212121;
+}
+.vo-terminal-menu-item {
+	display: flex;
+	gap: 5px;
+	align-items: center;
+	min-height: 27px;
+	width: 100%;
+	padding: 4px 7px;
+	border: 0;
+	border-radius: 2px;
+	background: transparent;
+	color: inherit;
+	font-size: 12px;
+	text-align: left;
+	white-space: nowrap;
+}
+.vo-terminal-menu-item:hover:not(:disabled),
+.vo-terminal-menu-item:focus-visible:not(:disabled) {
+	background: #3874b8;
+	color: #fff;
+}
+.vo-terminal-menu-item:disabled {
+	opacity: .45;
+}
+.vo-terminal-menu-check {
+	flex: 0 0 14px;
+	width: 14px;
+	font-weight: bold;
+	text-align: center;
+}
+.vo-terminal-menu-label {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vo-terminal-menu-shortcut {
+	margin-left: 19px;
+	color: #777;
+	font-size: 11px;
+}
+.vo-terminal-menu-item:hover .vo-terminal-menu-shortcut {
+	color: #e7edf7;
+}
+.vo-terminal-menu-divider {
+	height: 1px;
+	margin: 4px 4px;
+	background: #c3c3c3;
+}
+.vo-terminal-toolbar {
+	display: flex;
+	gap: 4px;
+	align-items: center;
+	flex: 0 0 33px;
+	overflow-x: auto;
+	padding: 2px 5px;
+	border-bottom: 1px solid #a7a7a7;
+	background: linear-gradient(#f5f5f5, #e4e4e4);
+	scrollbar-width: none;
+}
+.vo-terminal-tool {
+	min-height: 26px;
+	padding: 3px 8px;
+	border: 1px solid #b6b6b6;
+	border-radius: 2px;
+	background: linear-gradient(#fff, #e8e8e8);
+	color: #252525;
+	font-size: 11px;
+	white-space: nowrap;
+}
+.vo-terminal-tool:hover {
+	background: #dceaf7;
+	border-color: #8eadd0;
+}
+.vo-terminal-tabstrip {
+	display: flex;
+	align-items: stretch;
+	flex: 0 0 29px;
+	min-width: 0;
+	border-bottom: 1px solid #878787;
+	background: linear-gradient(#eeeeee, #d7d7d7);
+	color: #202020;
+}
+.vo-terminal-tabs {
+	display: flex;
+	flex: 1;
+	align-items: stretch;
+	gap: 1px;
+	min-width: 0;
+	padding: 2px 4px 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.vo-terminal-tabs::-webkit-scrollbar {
+	display: none;
+}
+.vo-terminal-tab {
+	display: flex;
+	align-items: center;
+	flex: 0 0 auto;
+	gap: 0;
+	width: clamp(93px, 22vw, 175px);
+	min-width: 82px;
+	max-width: 180px;
+	padding: 0 3px;
+	border: 1px solid #b0b0b0;
+	border-bottom: 0;
+	border-radius: 3px 3px 0 0;
+	background: linear-gradient(#e9e9e9, #d2d2d2);
+	color: #393939;
+}
+.vo-terminal-tab.vo-current {
+	background: #f7f7f7;
+	border-color: #989898;
+	color: #111;
+}
+.vo-terminal-tab.vo-exited {
+	opacity: .58;
+}
+.vo-terminal-tab.vo-drag-over {
+	box-shadow: inset 3px 0 0 #367cbe;
+}
+.vo-terminal-tab-label {
+	display: block;
+	flex: 1;
+	min-width: 0;
+	padding: 3px 6px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font-size: 12px;
+	text-align: left;
+	text-overflow: ellipsis;
+	overflow: hidden;
+	white-space: nowrap;
+}
+.vo-terminal-tab-close {
+	flex: 0 0 19px;
+	width: 19px;
+	height: 19px;
+	margin-right: 1px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 2px;
+	background: transparent;
+	color: #595959;
+	font: bold 16px/17px Arial, sans-serif;
+}
+.vo-terminal-tab-close:hover {
+	border-color: #bc7b78;
+	background: #db908b;
+	color: #fff;
+}
+.vo-terminal-tab-add {
+	flex: 0 0 27px;
+	min-width: 27px;
+	margin: 3px 4px 3px 1px;
+	border: 1px solid #b8b8b8;
+	border-radius: 2px;
+	background: linear-gradient(#fdfdfd, #dedede);
+	color: #444;
+	font: 18px/19px Arial, sans-serif;
+}
+.vo-terminal-tab-add:hover {
+	border-color: #84a8d2;
+	background: #daebf8;
+}
+.vo-terminal-search {
+	display: flex;
+	align-items: center;
+	flex: 0 0 32px;
+	gap: 5px;
+	padding: 3px 8px;
+	border-bottom: 1px solid #b2b2b2;
+	background: #e7e7e7;
+	color: #333;
+}
+.vo-terminal-search-input {
+	flex: 1;
+	min-width: 45px;
+	height: 24px;
+	padding: 2px 7px;
+	border: 1px solid #acacac;
+	background: #fff;
+	color: #222;
+	font: 12px sans-serif;
+}
+.vo-terminal-search-button,
+.vo-terminal-search-close {
+	height: 24px;
+	padding: 2px 7px;
+	border: 1px solid #b3b3b3;
+	border-radius: 2px;
+	background: #f6f6f6;
+	color: #333;
+	font-size: 11px;
+}
+.vo-terminal-search-close {
+	font-size: 17px;
+	line-height: 18px;
+}
+.vo-terminal-screen {
+	position: relative;
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+	padding: 3px 6px;
+	overflow: hidden;
+	background: #151515;
+}
+.vo-terminal[data-theme='light'] .vo-terminal-screen {
+	background: #fff;
+}
+.vo-terminal-pane {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+	overflow: hidden;
+}
+.vo-terminal-pane .xterm {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	height: 100%;
+}
+.vo-terminal-pane .xterm-viewport {
+	overflow-y: auto;
+}
+.vo-terminal-error {
+	position: absolute;
+	z-index: 15;
+	bottom: 9px;
+	left: 12px;
+	right: 12px;
+	max-height: 40%;
+	padding: 9px 13px;
+	overflow: auto;
+	border: 1px solid #b66565;
+	border-radius: 3px;
+	background: #542a2a;
+	color: #fff;
+	font: 12px/1.45 monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	box-shadow: 0 3px 9px rgb(0 0 0 / 30%);
+}
+.vo-terminal-preferences {
+	position: absolute;
+	z-index: 400;
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	display: flex;
+	flex-direction: column;
+	width: min(390px, calc(100% - 24px));
+	max-height: calc(100% - 24px);
+	overflow: auto;
+	padding: 0;
+	border: 1px solid #878787;
+	border-radius: 3px;
+	background: #efefef;
+	color: #242424;
+	box-shadow: 0 8px 24px rgb(0 0 0 / 38%);
+}
+.vo-terminal-preferences header {
+	padding: 11px 14px;
+	border-bottom: 1px solid #aaa;
+	background: #dfe7f0;
+	font-size: 14px;
+	font-weight: bold;
+}
+.vo-terminal-prefs-body {
+	display: flex;
+	flex-direction: column;
+	gap: 11px;
+	padding: 15px;
+}
+.vo-terminal-pref-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	justify-content: space-between;
+}
+.vo-terminal-pref-row input {
+	min-width: 0;
+}
+.vo-terminal-pref-row input[type='number'] {
+	width: 110px;
+}
+.vo-terminal-pref-check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.vo-terminal-pref-close {
+	align-self: flex-end;
+	min-height: 27px;
+	margin: 0 15px 12px;
+	padding: 3px 14px;
+	border: 1px solid #888;
+	background: linear-gradient(#fff, #ddd);
+	color: #222;
+}
+@media (max-width: 510px) {
+	.vo-terminal-menu-trigger {
+		padding: 2px 6px;
+		font-size: 11px;
+	}
+	.vo-terminal-tab {
+		width: 116px;
+	}
+	.vo-terminal-search-button {
+		padding: 2px 4px;
+	}
+}

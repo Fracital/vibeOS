@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+// screenshots go to VIBEOS_SCREENSHOT_DIR, by default a vibeos-smoke-shots folder in the OS temp dir.
+const shotDir = process.env.VIBEOS_SCREENSHOT_DIR ?? join(tmpdir(), 'vibeos-smoke-shots');
 
 const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4341/';
 const port = Number(process.env.VIBEOS_CDP_PORT ?? 9357);
@@ -78,9 +83,9 @@ try {
 	assert.equal(await evaluate('document.querySelector(".vo-welcome-nav")?.children.length'), 4);
 	const windowGeometry = await evaluate('(() => {const r=document.querySelector(".vo-welcome").closest(".vo-window").getBoundingClientRect();return {width:r.width,height:r.height,left:r.left,top:r.top}})()');
 	assert.ok(windowGeometry.width <= 600 && windowGeometry.height <= 420, 'Welcome is too large');
-	await mkdir('.parity', {recursive: true});
+	await mkdir(shotDir, {recursive: true});
 	const screenshot = await send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
-	await writeFile('.parity/welcome-startup.png', Buffer.from(screenshot.data, 'base64'));
+	await writeFile(join(shotDir, 'welcome-startup.png'), Buffer.from(screenshot.data, 'base64'));
 	await send('Emulation.setDeviceMetricsOverride', {width: 360, height: 540, deviceScaleFactor: 1, mobile: false});
 	await pause(100);
 	const small = await evaluate('(() => {const window=document.querySelector(".vo-welcome").closest(".vo-window").getBoundingClientRect();const footer=document.querySelector(".vo-welcome-footer").getBoundingClientRect();return {left:window.left,right:window.right,top:window.top,bottom:window.bottom,footerBottom:footer.bottom,viewportWidth:innerWidth,viewportHeight:innerHeight};})()');
@@ -88,7 +93,7 @@ try {
 	assert.ok(small.top >= 26 && small.bottom <= small.viewportHeight, 'Welcome extends outside a narrow viewport vertically: ' + JSON.stringify(small));
 	assert.ok(small.footerBottom <= small.viewportHeight, 'Welcome footer is clipped on a narrow viewport');
 	const mobileScreenshot = await send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
-	await writeFile('.parity/welcome-narrow.png', Buffer.from(mobileScreenshot.data, 'base64'));
+	await writeFile(join(shotDir, 'welcome-narrow.png'), Buffer.from(mobileScreenshot.data, 'base64'));
 	await send('Emulation.setDeviceMetricsOverride', {width: 1024, height: 768, deviceScaleFactor: 1, mobile: false});
 	await evaluate('document.querySelectorAll(".vo-welcome-nav-item")[1].click()');
 	assert.equal(await evaluate('document.querySelector(".vo-welcome-panel h2")?.textContent'), 'Browse the Web');

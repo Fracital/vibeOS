@@ -1,0 +1,108 @@
+vibeOS: build xfce4-settings 4.21.3 (aacc6077) for GTK's Broadway backend
+(wasm32).
+
+Meson only, no C source changes. Upstream builds are unchanged by default.
+
+- 'broadway' (feature, 'auto' like x11 and wayland, gdk-broadway-3.0):
+  upstream's "at least one backend" check also accepts a Broadway-only GTK
+  (ENABLE_BROADWAY). Nothing else depends on it; every X11 and Wayland code
+  path stays behind its own ENABLE_X11/ENABLE_WAYLAND and GDK_IS_*_DISPLAY
+  checks, which is how upstream already runs these dialogs off X11.
+- 'keyboard-settings' (boolean, true by default): xkbregistry
+  (libxkbcommon) is only used by the keyboard dialog. With false, the
+  dependency is not looked up and that dialog is not built. There is no
+  wasm32 libxkbcommon/xkeyboard-config in the vibeOS prefixes.
+- mouse-settings is only built with X11 or Wayland: its device managers
+  exist for those two backends only (xfce-device-manager.c), so a
+  Broadway-only build would produce a dialog without a device source.
+
+Apply with patch -p1 in a git archive export of xfce4-settings aacc6077
+(wasm/xfce/xfce-settings-wasm/build-xfce-settings-wasm.sh does this and
+checks this file's SHA-256).
+
+diff -ruN a/dialogs/meson.build b/dialogs/meson.build
+--- a/dialogs/meson.build
++++ b/dialogs/meson.build
+@@ -1,8 +1,13 @@
+ dirs = [
+   'appearance-settings',
+-  'keyboard-settings',
+ ]
+ 
++if get_option('keyboard-settings')
++  dirs += [
++    'keyboard-settings',
++  ]
++endif
++
+ if enable_x11
+   dirs += [
+     'accessibility-settings',
+@@ -94,4 +99,7 @@
+   endif
+ endforeach
+ 
+-subdir('mouse-settings')
++# the device managers exist for X11 and Wayland only
++if enable_x11 or enable_wayland
++  subdir('mouse-settings')
++endif
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -54,7 +54,7 @@
+ libxfce4ui = dependency('libxfce4ui-2', version: dependency_versions['libxfce4ui'])
+ libxfce4util = dependency('libxfce4util-1.0', version: dependency_versions['xfce4'])
+ xfconf = dependency('libxfconf-0', version: dependency_versions['xfce4'])
+-xkbregistry = dependency('xkbregistry', version: dependency_versions['xkbcommon'])
++xkbregistry = dependency('xkbregistry', version: dependency_versions['xkbcommon'], required: get_option('keyboard-settings'))
+ 
+ xmllint = find_program('xmllint', required: true)
+ sed = find_program('sed', required: true)
+@@ -137,8 +137,20 @@
+   gtk_layer_shell = dependency('', required: false)
+ endif
+ 
+-if not enable_x11 and not enable_wayland
+-  error('At least one of the X11 and Wayland backends must be enabled')
++# Feature: 'broadway'
++broadway_deps = []
++broadway_deps += dependency('gdk-broadway-3.0', version: dependency_versions['gtk'], required: get_option('broadway'))
++
++enable_broadway = not get_option('broadway').disabled()
++foreach dep : broadway_deps
++  enable_broadway = enable_broadway and dep.found()
++endforeach
++if enable_broadway
++  feature_cflags += '-DENABLE_BROADWAY=1'
++endif
++
++if not enable_x11 and not enable_wayland and not enable_broadway
++  error('At least one of the X11, Wayland and Broadway backends must be enabled')
+ endif
+ 
+ if enable_wayland or xrandr.found()
+diff -ruN a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -13,6 +13,20 @@
+ )
+ 
+ option(
++  'broadway',
++  type: 'feature',
++  value: 'auto',
++  description: 'Support for the GTK Broadway backend (settings dialogs only)',
++)
++
++option(
++  'keyboard-settings',
++  type: 'boolean',
++  value: true,
++  description: 'Build the keyboard settings dialog (requires xkbregistry)',
++)
++
++option(
+   'libnotify',
+   type: 'feature',
+   value: 'auto',

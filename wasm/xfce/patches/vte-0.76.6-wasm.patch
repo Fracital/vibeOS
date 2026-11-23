@@ -1,0 +1,139 @@
+vibeOS: build upstream VTE 0.76.6 (vte-2.91, GTK 3) as a static wasm32
+library with Emscripten 7.0.1 (wasm/xfce/terminal-wasm/build-vte-terminal.sh).
+Five narrow changes, none of them in VTE's terminal logic:
+
+1. src/meson.build:306 builds libvte_gtk3 with library () instead of
+   shared_library (), so Meson's -Ddefault_library=static applies; wasm-ld
+   has no shared libraries ("ld.wasm does not support shared libraries"
+   at configure time). Upstream builds of the default shared library are
+   unchanged.
+2. src/widget.cc:928 (Widget::dispose ()) uses W_EXITCODE (), a glibc and
+   BSD macro that musl's <sys/wait.h> does not define. The fallback is
+   glibc's own definition, the status layout musl's WIFSIGNALED () and
+   WTERMSIG () decode.
+3. src/vtestream-file.h:192 (_file_try_punch_hole ()): Emscripten's
+   <fcntl.h> declares fallocate () and FALLOC_FL_PUNCH_HOLE, but its libc
+   leaves out musl's src/linux (tools/system_libs.py), so fallocate () is
+   an undefined symbol, and the fallocate syscall (libsyscall.js) answers
+   ENOTSUP for any mode but 0. On Emscripten the function takes VTE's own
+   branch for systems without hole punching (return FALSE).
+4. src/spawn.cc:577 (SpawnOperation::prepare ()): a wasm32 process cannot
+   fork (). When the vibeOS process runtime's <vibeos-vfork.h> is on the
+   include path (build-vte-terminal.sh adds wasm/xfce/terminal-wasm/proc),
+   the child is started with its vfork (): the child runs VTE's own
+   SpawnContext::exec () (signals, setsid (), the pty peer as controlling
+   terminal, the FD map, execve ()) on the parent's stack, and the parent
+   continues once the child called execve () or _exit (). The child closes
+   the error pipe's read end by number instead of resetting the parent's
+   FD object. Without the header (any other Emscripten build) the code is
+   unchanged and fork () fails as before.
+5. src/missing.cc:110 (getrlimit_NOFILE_max ()): fdwalk () off Linux
+   bounds its loop by getrlimit (RLIMIT_NOFILE), which VTE calls only
+   with glibc. musl's getrlimit () is one prlimit64 syscall (async-signal
+   safe) and Emscripten answers it with its FS.MAX_OPEN_FDS (4096), so
+   Emscripten takes that branch too; before, fdwalk () had no bound and
+   SpawnContext::exec () failed with ENFILE ("Failed to fdwalk").
+
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -303,7 +303,7 @@
+     libvte_gtk3_sources += a11y_sources
+   endif
+ 
+-  libvte_gtk3 = shared_library(
++  libvte_gtk3 = library(
+     vte_gtk3_api_name,
+     sources: libvte_gtk3_sources,
+     version: libvte_gtk3_soversion,
+--- a/src/widget.cc
++++ b/src/widget.cc
+@@ -22,6 +22,13 @@
+ 
+ #include <sys/wait.h> // for W_EXITCODE
+ 
++/* vibeOS: musl's <sys/wait.h> has no W_EXITCODE (a glibc and BSD macro);
++ * this is glibc's definition, the wait status musl's WIFSIGNALED () and
++ * WTERMSIG () decode */
++#ifndef W_EXITCODE
++#define W_EXITCODE(ret, sig) ((ret) << 8 | (sig))
++#endif
++
+ #include <exception>
+ #include <new>
+ #include <stdexcept>
+--- a/src/vtestream-file.h
++++ b/src/vtestream-file.h
+@@ -189,7 +189,11 @@
+ _file_try_punch_hole (int fd, gsize offset, gsize len)
+ {
+ #ifndef VTESTREAM_MAIN
+-# ifdef FALLOC_FL_PUNCH_HOLE
++/* vibeOS: Emscripten's <fcntl.h> declares fallocate () and FALLOC_FL_*, but
++ * its libc leaves musl's src/linux out, so fallocate () is undefined, and the
++ * fallocate syscall accepts only mode 0 (ENOTSUP for a hole). Take VTE's own
++ * path for systems without hole punching. */
++# if defined(FALLOC_FL_PUNCH_HOLE) && !defined(__EMSCRIPTEN__)
+         static int n = 0;
+ 
+         if (G_UNLIKELY (fd == -1))
+--- a/src/spawn.cc
++++ b/src/spawn.cc
+@@ -47,6 +47,14 @@
+ 
+ #include "missing.hh"
+ 
++/* vibeOS: a wasm32 process has no fork (); the vibeOS process runtime
++ * provides vfork () (vibeos-vfork.h, wasm/xfce/terminal-wasm/proc), whose
++ * child runs SpawnContext::exec () and execve ()s a separate process. */
++#if defined(__EMSCRIPTEN__) && __has_include(<vibeos-vfork.h>)
++#include <vibeos-vfork.h>
++#define VTE_SPAWN_VFORK 1
++#endif
++
+ namespace vte::base {
+ 
+ static int
+@@ -574,7 +582,16 @@
+          */
+         context().add_map_fd(child_report_error_pipe_write.get(), -1);
+ 
++#ifdef VTE_SPAWN_VFORK
++        /* The child runs on this stack until execve () or _exit (), and the
++         * parent continues only after that, as with vfork (2). The child
++         * code below only reads the parent's objects (it closes the pipe's
++         * read end by number) or changes ones the parent does not use
++         * again (the FD map in the context). */
++        auto const pid = vfork();
++#else
+         auto const pid = fork();
++#endif
+         if (pid < 0) {
+                 auto errsv = vte::libc::ErrnoSaver{};
+                 error.set(G_IO_ERROR,
+@@ -587,7 +604,12 @@
+         if (pid == 0) {
+                 /* Child */
+ 
++#ifdef VTE_SPAWN_VFORK
++                /* reset () would clear the parent's FD object too */
++                (void)close(child_report_error_pipe_read.get());
++#else
+                 child_report_error_pipe_read.reset();
++#endif
+ 
+                 auto const err = context().exec(child_report_error_pipe_write,
+                                                 workbuf.get(), workbufsize);
+--- a/src/missing.cc
++++ b/src/missing.cc
+@@ -107,7 +107,10 @@
+ }
+ #endif /* __linux__ */
+ 
+-#ifdef __GLIBC__
++/* vibeOS: on Emscripten too. musl's getrlimit () is the one prlimit64
++ * syscall, which Emscripten answers with FS.MAX_OPEN_FDS (4096) for
++ * RLIMIT_NOFILE; without it fdwalk () has no bound and fails (ENFILE). */
++#if defined(__GLIBC__) || defined(__EMSCRIPTEN__)
+ {
+         struct rlimit rlim;
+ 

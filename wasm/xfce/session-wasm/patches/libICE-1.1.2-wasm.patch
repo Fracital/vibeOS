@@ -1,0 +1,27 @@
+vibeOS: lock the ICE authority file without hard links on Emscripten (libICE 1.1.2).
+
+--- a/src/authutil.c
++++ b/src/authutil.c
+@@ -189,8 +189,22 @@
+ 
+ 	if (creat_fd != -1)
+ 	{
++#ifdef __EMSCRIPTEN__
++	    /* vibeOS: Emscripten's in-memory file system has no hard links
++	     * (link () fails with EMLINK). Creating the lock with O_EXCL is
++	     * the same atomic test-and-create there; link () is used upstream
++	     * because O_EXCL was unreliable on old NFS. */
++	    int lock_fd = open (link_name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
++
++	    if (lock_fd != -1)
++	    {
++		close (lock_fd);
++		return (IceAuthLockSuccess);
++	    }
++#else
+ 	    if (link (creat_name, link_name) != -1)
+ 		return (IceAuthLockSuccess);
++#endif
+ 
+ 	    if (errno == ENOENT)
+ 	    {

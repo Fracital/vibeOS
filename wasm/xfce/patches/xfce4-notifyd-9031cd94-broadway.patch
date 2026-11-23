@@ -1,0 +1,227 @@
+vibeOS: xfce4-notifyd 0.9.7 (commit 9031cd94) on GTK's Broadway backend.
+
+Applied with patch -p1 to `git archive 9031cd94`. Defaults keep upstream
+builds unchanged.
+
+- meson_options.txt, meson.build: a 'broadway' feature option (auto, like
+  x11 and wayland) that looks up gdk-broadway-3.0 and defines
+  ENABLE_BROADWAY; a 'panel-plugin' boolean (default true) so that
+  libxfce4panel-2.0 is required only when the panel plugin is built (it
+  was looked up twice, unconditionally, although only panel-plugin/ uses
+  it).
+- xfce4-notifyd/main.c: check_windowing_system_support () accepts a
+  Broadway display. Upstream refuses every backend but X11 and Wayland
+  (with layer-shell).
+- xfce4-notifyd/xfce-notify-daemon.c: on Broadway the workarea is read
+  again when the screen emits "size-changed". Broadway's only monitor
+  gets its size from the browser after the display opens (and again on
+  every resize) and GDK reports that as "size-changed", not
+  "monitors-changed"; X11 watches the root window's _NET_WORKAREA instead.
+- xfce4-notifyd/xfce-notify-window.c: on Broadway a notification is placed
+  exactly as on X11: xfce_notify_window_set_geometry () computes absolute
+  coordinates in the monitor's workarea (gdk_monitor_get_workarea ()) and
+  xfce_notify_window_move () calls gtk_window_move (). Broadway has no
+  layer-shell and broadwayd places a toplevel where it asks to be.
+- xfce4-notifyd-config/main.c: <gtk/gtkx.h> and the GtkPlug path of
+  --socket-id are used only with GDK_WINDOWING_X11; GtkPlug exists only in
+  GTK's X11 backend, so a GTK without it (Broadway, or Wayland only) fails
+  to link gtk_plug_new (). Without X11 the option is ignored and the
+  dialog runs on its own, as without the option.
+
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2025-02-16 23:43:10.000000000 +0000
++++ b/meson.build	2026-11-23 01:06:24.170746920 +0000
+@@ -33,9 +33,8 @@
+ gtk = dependency('gtk+-3.0', version: dependency_versions['gtk'])
+ libxfce4util = dependency('libxfce4util-1.0', version: dependency_versions['xfce4'])
+ libxfce4ui = dependency('libxfce4ui-2', version: dependency_versions['xfce4'])
+-libxfce4panel = dependency('libxfce4panel-2.0', version: dependency_versions['xfce4'])
+ xfconf = dependency('libxfconf-0', version: dependency_versions['xfce4'])
+-libxfce4panel = dependency('libxfce4panel-2.0', version: dependency_versions['xfce4'])
++libxfce4panel = dependency('libxfce4panel-2.0', version: dependency_versions['xfce4'], required: get_option('panel-plugin'))
+ libnotify = dependency('libnotify', version: dependency_versions['libnotify'])
+ sqlite = dependency('sqlite3', version: dependency_versions['sqlite'])
+ 
+@@ -45,6 +44,8 @@
+ gdk_wayland = dependency('gdk-wayland-3.0', version: dependency_versions['gtk'], required: get_option('wayland'))
+ gtk_layer_shell = dependency('gtk-layer-shell-0', version: dependency_versions['gtk-layer-shell'], required: get_option('wayland'))
+ 
++gdk_broadway = dependency('gdk-broadway-3.0', version: dependency_versions['gtk'], required: get_option('broadway'))
++
+ canberra_gtk3 = dependency('libcanberra-gtk3', version: dependency_versions['canberra'], required: get_option('sound'))
+ 
+ systemd = dependency('systemd', version: dependency_versions['systemd'], required: get_option('systemd'))
+@@ -65,6 +66,11 @@
+   feature_cflags += '-DENABLE_WAYLAND=1'
+ endif
+ 
++enable_broadway = gdk_broadway.found()
++if enable_broadway
++  feature_cflags += '-DENABLE_BROADWAY=1'
++endif
++
+ enable_sound = canberra_gtk3.found()
+ sound_deps = []
+ if enable_sound
+@@ -179,7 +185,9 @@
+ subdir('common')
+ subdir('xfce4-notifyd')
+ subdir('xfce4-notifyd-config')
+-subdir('panel-plugin')
++if get_option('panel-plugin')
++  subdir('panel-plugin')
++endif
+ subdir('icons')
+ subdir('themes')
+ subdir('po')
+diff -ruN a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt	2025-02-16 23:43:10.000000000 +0000
++++ b/meson_options.txt	2026-11-23 01:06:24.170556085 +0000
+@@ -20,6 +20,20 @@
+ )
+ 
+ option(
++  'broadway',
++  type: 'feature',
++  value: 'auto',
++  description: 'Support for the GTK Broadway backend (vibeOS)',
++)
++
++option(
++  'panel-plugin',
++  type: 'boolean',
++  value: true,
++  description: 'Build the notification panel plugin (needs libxfce4panel-2.0)',
++)
++
++option(
+   'sound',
+   type: 'feature',
+   value: 'auto',
+diff -ruN a/xfce4-notifyd/main.c b/xfce4-notifyd/main.c
+--- a/xfce4-notifyd/main.c	2025-02-16 23:43:10.000000000 +0000
++++ b/xfce4-notifyd/main.c	2026-11-23 01:06:24.170824505 +0000
+@@ -40,6 +40,10 @@
+ #include <gtk-layer-shell.h>
+ #endif
+ 
++#ifdef ENABLE_BROADWAY
++#include <gdk/gdkbroadway.h>
++#endif
++
+ #include <xfconf/xfconf.h>
+ #include <libxfce4util/libxfce4util.h>
+ #include <libxfce4ui/libxfce4ui.h>
+@@ -60,6 +64,12 @@
+         return NULL;
+     } else
+ #endif
++#ifdef ENABLE_BROADWAY
++    if (GDK_IS_BROADWAY_DISPLAY(display)) {
++        /* vibeOS: positioned like on X11, with gtk_window_move () */
++        return NULL;
++    } else
++#endif
+ #ifdef ENABLE_WAYLAND
+     if (GDK_IS_WAYLAND_DISPLAY(display)) {
+         if (!gtk_layer_is_supported()) {
+diff -ruN a/xfce4-notifyd/xfce-notify-daemon.c b/xfce4-notifyd/xfce-notify-daemon.c
+--- a/xfce4-notifyd/xfce-notify-daemon.c	2025-02-16 23:43:10.000000000 +0000
++++ b/xfce4-notifyd/xfce-notify-daemon.c	2026-11-23 01:18:35.000084188 +0000
+@@ -484,6 +484,13 @@
+ 
+     g_signal_connect(G_OBJECT(screen), "monitors-changed",
+                      G_CALLBACK(xfce_notify_daemon_screen_changed), xndaemon);
++#ifdef ENABLE_BROADWAY
++    /* Broadway learns the browser's size after the display opens and on
++     * every resize, and reports it as "size-changed" (it has one monitor
++     * and no workarea property to watch, unlike X11 below) */
++    g_signal_connect(G_OBJECT(screen), "size-changed",
++                     G_CALLBACK(xfce_notify_daemon_screen_changed), xndaemon);
++#endif
+ 
+     xndaemon->reserved_rectangles = g_new0(GList *, nmonitor);
+     xndaemon->monitors_workarea = g_new0(GdkRectangle, nmonitor);
+diff -ruN a/xfce4-notifyd/xfce-notify-window.c b/xfce4-notifyd/xfce-notify-window.c
+--- a/xfce4-notifyd/xfce-notify-window.c	2025-02-16 23:43:10.000000000 +0000
++++ b/xfce4-notifyd/xfce-notify-window.c	2026-11-23 01:06:24.171548395 +0000
+@@ -36,6 +36,10 @@
+ #include <gdk/gdkx.h>
+ #endif
+ 
++#ifdef ENABLE_BROADWAY
++#include <gdk/gdkbroadway.h>
++#endif
++
+ #ifdef ENABLE_WAYLAND
+ #include <gdk/gdkwayland.h>
+ #include <gtk-layer-shell.h>
+@@ -1632,6 +1636,14 @@
+     }
+ #endif
+ 
++#ifdef ENABLE_BROADWAY
++    /* vibeOS: Broadway has no layer-shell; a toplevel is placed where it
++     * asks to be, as on X11 */
++    if (GDK_IS_BROADWAY_DISPLAY(gdk_display_get_default())) {
++        gtk_window_move(GTK_WINDOW(window), x, y);
++    }
++#endif
++
+ #ifdef ENABLE_WAYLAND
+     if (GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())) {
+         // Only two anchors are actually set, one for x and one for y, but it
+@@ -1776,8 +1788,18 @@
+ 
+     gint pos_x, pos_y;
+ 
++#if defined(ENABLE_X11) || defined(ENABLE_BROADWAY)
++    /* vibeOS: on Broadway the X11 placement applies unchanged: absolute
++     * coordinates inside the monitor's workarea */
++    if (
+ #ifdef ENABLE_X11
+-    if (GDK_IS_X11_DISPLAY(gdk_display_get_default())) {
++        GDK_IS_X11_DISPLAY(gdk_display_get_default()) ||
++#endif
++#ifdef ENABLE_BROADWAY
++        GDK_IS_BROADWAY_DISPLAY(gdk_display_get_default()) ||
++#endif
++        FALSE)
++    {
+         switch (window->notify_location) {
+             case XFCE_NOTIFY_POS_TOP_LEFT:
+                 pos_x = monitor_workarea->x + rectangle->x;
+diff -ruN a/xfce4-notifyd-config/main.c b/xfce4-notifyd-config/main.c
+--- a/xfce4-notifyd-config/main.c	2025-02-16 23:43:10.000000000 +0000
++++ b/xfce4-notifyd-config/main.c	2026-11-23 01:06:24.171913164 +0000
+@@ -39,7 +39,9 @@
+ #include <gio/gio.h>
+ #include <gio/gdesktopappinfo.h>
+ #include <gtk/gtk.h>
++#ifdef GDK_WINDOWING_X11
+ #include <gtk/gtkx.h>
++#endif
+ 
+ #include <xfconf/xfconf.h>
+ #include <libxfce4ui/libxfce4ui.h>
+@@ -1270,6 +1272,7 @@
+                                         notifyd_running,
+                                         NULL);
+ 
++#ifdef GDK_WINDOWING_X11
+     if(opt_socket_id) {
+         GtkWidget *plug, *plug_child;
+ 
+@@ -1289,7 +1292,11 @@
+         gtk_widget_destroy(settings_dialog);
+ 
+         gtk_main();
+-    } else {
++    } else
++#endif
++    {
++        /* vibeOS: without GTK's X11 backend there is no GtkPlug, so
++         * --socket-id (embedding into the settings manager) is ignored */
+         g_object_unref(G_OBJECT(builder));
+ 
+         gtk_dialog_run(GTK_DIALOG(settings_dialog));

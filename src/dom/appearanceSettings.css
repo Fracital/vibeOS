@@ -1,0 +1,361 @@
+/* Appearance and Window Manager Style pages (src/dom/appearanceSettings.ts). */
+
+/* The selected tab overlaps the tab strip border by 1px; do not let that open a vertical scrollbar. */
+.vo-xfce-mnemonics .vo-xfce-notebook-tabs {
+	overflow-y: hidden;
+}
+
+/* GTK draws mnemonic underlines while Alt is held (gtk-auto-mnemonics). */
+.vo-xfce-mnemonics u {
+	text-decoration: none;
+}
+.vo-xfce-mnemonics-visible u {
+	text-decoration: underline;
+}
+.vo-xfce-tab-page {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-width: 0;
+}
+.vo-xfce-frame {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.vo-xfce-frame-label {
+	margin: 0;
+	font-size: 12px;
+	font-weight: 700;
+}
+.vo-xfce-frame-body {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 7px;
+	min-width: 0;
+	padding-left: 12px;
+}
+.vo-xfce-frame.vo-insensitive .vo-xfce-frame-body {
+	opacity: 0.55;
+}
+.vo-xfce-row,
+.vo-xfce-button-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.vo-xfce-gtk-check {
+	align-items: center;
+}
+.vo-xfce-gtk-check input {
+	margin: 0;
+}
+.vo-xfce-grid {
+	display: grid;
+	grid-template-columns: auto minmax(120px, 200px) auto;
+	align-items: center;
+	gap: 6px 10px;
+}
+.vo-xfce-grid-label {
+	justify-self: end;
+}
+.vo-xfce-spin {
+	width: 78px;
+	min-height: 27px;
+	padding: 2px 6px;
+	border: 1px solid var(--gtk-entry-border, #a8a8a8);
+	border-radius: 2px;
+	background: var(--gtk-entry-bg, #fff);
+	color: var(--gtk-text, #222);
+	font: inherit;
+}
+.vo-xfce-spin:disabled {
+	opacity: 0.6;
+}
+.vo-xfce-unsupported {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 7px;
+	border: 1px solid #c9a24a;
+	border-radius: 9px;
+	background: #fff4d6;
+	color: #6b4f0f;
+	font-size: 10px;
+	line-height: 16px;
+	white-space: nowrap;
+	cursor: help;
+}
+.vo-xfce-visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* Theme lists (GtkTreeView in a GtkScrolledWindow). */
+.vo-xfce-theme-list {
+	flex: 1 1 auto;
+	min-height: 150px;
+	max-height: 300px;
+	overflow-y: auto;
+	border: 1px solid var(--gtk-borders, #a8a8a8);
+	background: var(--gtk-base, #fff);
+	color: var(--gtk-text, #222);
+	outline-offset: -2px;
+}
+.vo-xfce-theme-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 30px;
+	padding: 4px 6px;
+	cursor: default;
+}
+.vo-xfce-theme-row.vo-selected {
+	background: var(--gtk-selected-bg, #c5d9ef);
+	color: var(--gtk-selected-fg, inherit);
+}
+.vo-xfce-theme-list:focus-visible .vo-xfce-theme-row.vo-selected,
+.vo-xfce-theme-list:focus .vo-xfce-theme-row.vo-selected {
+	background: var(--gtk-selected-bg, #3d77b2);
+	color: var(--gtk-selected-fg, #fff);
+}
+.vo-xfce-theme-markup {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	line-height: 1.35;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vo-xfce-theme-markup small {
+	font-size: 11px;
+	opacity: 0.85;
+}
+.vo-xfce-theme-preview-cell {
+	display: grid;
+	flex: 0 0 auto;
+	place-items: center;
+	width: 72px;
+	height: 26px;
+}
+.vo-xfce-theme-preview-cell img {
+	max-width: 100%;
+	max-height: 100%;
+}
+.vo-xfce-theme-swatch {
+	grid-template-columns: repeat(3, 1fr);
+	gap: 0;
+	border: 1px solid rgb(0 0 0 / 25%);
+}
+.vo-xfce-theme-swatch span {
+	width: 100%;
+	height: 100%;
+}
+.vo-xfce-icon-preview {
+	grid-template-columns: 16px 16px;
+	width: 44px;
+	height: 44px;
+	gap: 4px;
+	place-content: center;
+}
+.vo-xfce-sync-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.vo-xfce-switch {
+	appearance: none;
+	position: relative;
+	flex: 0 0 auto;
+	width: 44px;
+	height: 22px;
+	margin: 0;
+	border: 1px solid #9a9a9a;
+	border-radius: 11px;
+	background: #d6d6d6;
+	cursor: pointer;
+}
+.vo-xfce-switch::after {
+	content: '';
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: #fff;
+	box-shadow: 0 1px 2px rgb(0 0 0 / 35%);
+	transition: left 120ms ease;
+}
+.vo-xfce-switch:checked {
+	border-color: #2f6aa6;
+	background: #3d77b2;
+}
+.vo-xfce-switch:checked::after {
+	left: 24px;
+}
+
+/* Font buttons and the font chooser dialog. */
+.vo-xfce-font-button {
+	min-width: 220px;
+	text-align: left;
+}
+.vo-xfce-font-overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	display: grid;
+	place-items: center;
+	background: rgb(0 0 0 / 30%);
+}
+.vo-xfce-font-dialog {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: min(420px, calc(100% - 24px));
+	max-height: calc(100% - 24px);
+	padding: 12px;
+	border: 1px solid var(--gtk-borders, #8f8f8f);
+	border-radius: 4px;
+	background: var(--gtk-bg, #f2f2f2);
+	color: var(--gtk-fg, #222);
+	box-shadow: 0 6px 20px rgb(0 0 0 / 35%);
+	font: 12px 'Open Sans', sans-serif;
+}
+.vo-xfce-font-title {
+	margin: 0;
+	font-size: 13px;
+}
+.vo-xfce-font-search {
+	width: 100%;
+	margin: 0;
+}
+.vo-xfce-font-list {
+	flex: 1 1 auto;
+	min-height: 120px;
+	max-height: 210px;
+	overflow-y: auto;
+	border: 1px solid var(--gtk-borders, #a8a8a8);
+	background: var(--gtk-base, #fff);
+	color: var(--gtk-text, #222);
+}
+.vo-xfce-font-face {
+	padding: 4px 8px;
+	font-size: 14px;
+	cursor: default;
+}
+.vo-xfce-font-face.vo-selected {
+	background: var(--gtk-selected-bg, #3d77b2);
+	color: var(--gtk-selected-fg, #fff);
+}
+.vo-xfce-font-preview {
+	padding: 6px 8px;
+	border: 1px solid var(--gtk-entry-border, #a8a8a8);
+	background: var(--gtk-entry-bg, #fff);
+	color: var(--gtk-text, #222);
+}
+.vo-xfce-font-size {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.vo-xfce-font-size input[type='range'] {
+	flex: 1;
+}
+.vo-xfce-dialog-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.vo-xfce-suggested {
+	border-color: #2f6aa6;
+}
+
+/* xfwm4-settings Style tab: theme list left, font, alignment and button layout right. */
+.vo-xfwm-style-page {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+	align-items: start;
+	gap: 14px;
+}
+.vo-xfwm-style-page .vo-xfce-frame-body {
+	align-items: stretch;
+}
+.vo-xfce-theme-column-header {
+	padding: 3px 6px;
+	border: 1px solid var(--gtk-borders, #a8a8a8);
+	border-bottom: 0;
+	background: var(--gtk-base, linear-gradient(#fbfbfb, #e6e6e6));
+	color: var(--gtk-fg, inherit);
+	font-weight: 600;
+}
+.vo-xfwm-style-page .vo-xfce-theme-list {
+	min-height: 260px;
+	max-height: none;
+}
+.vo-xfwm-style-side {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-width: 0;
+}
+.vo-xfwm-align-field .vo-xfce-field-control {
+	flex: 1 1 auto;
+	justify-content: flex-start;
+}
+.vo-xfwm-layout-frame {
+	min-width: 0;
+	margin: 0;
+	padding: 6px;
+	border: 1px solid #b3b3b3;
+	border-radius: 3px;
+}
+.vo-xfwm-layout-frame legend {
+	padding: 0 4px;
+}
+.vo-xfwm-layout-frame:disabled {
+	opacity: 0.55;
+}
+.vo-xfwm-layout-box {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	min-height: 34px;
+}
+.vo-xfwm-layout-button {
+	display: grid;
+	place-items: center;
+	width: 34px;
+	min-height: 30px;
+	padding: 2px;
+	touch-action: none;
+}
+.vo-xfwm-layout-button img {
+	max-width: 26px;
+	max-height: 26px;
+	pointer-events: none;
+}
+.vo-xfwm-layout-title {
+	flex: 1 1 auto;
+	min-height: 30px;
+	touch-action: none;
+}
+.vo-xfwm-layout-box .vo-dragging {
+	position: relative;
+	z-index: 5;
+	opacity: 0.8;
+	cursor: grabbing;
+}
+.vo-xfwm-layout-indicator {
+	flex: 0 0 2px;
+	align-self: stretch;
+	background: #3d77b2;
+}

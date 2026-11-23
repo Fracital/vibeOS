@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vibeOS GTK Broadway, several modules</title>
+<style>
+	body {
+		margin: 0;
+		overflow: hidden;
+		background: #3c6e9f;
+	}
+</style>
+</head>
+<body>
+<!-- upstream GTK broadway.js draws surfaces into this document; broadwayd runs
+     in this page, every GTK application in its own worker -->
+<script src="broadway-socket.js"></script>
+<script src="broadway-split.js"></script>
+</body>
+</html>

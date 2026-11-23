@@ -1,0 +1,54 @@
+vibeOS: start WebAssembly processes through the host instead of fork ()/exec ().
+Applied to a copy of GLib 2.86.0 glib/gspawn-posix.c (input SHA-256 f89484aaa09ac36378617f122f49a4f7fb541bfc0ab407f3b31eebc1a5bd10c4).
+
+--- a/glib/gspawn-posix.c
++++ b/glib/gspawn-posix.c
+@@ -1329,6 +1329,48 @@
+ 
+   child_close_fds[n_child_close_fds++] = -1;
+ 
++#ifdef __EMSCRIPTEN__
++  /* vibeOS: WebAssembly has no fork () or exec (). A process is a new
++   * module instance that the host starts through vibeos_proc_spawn () (see
++   * wasm/xfce/session-wasm/proc/vibeos-proc.h in vibeOS). The child
++   * inherits no file descriptors besides its standard streams, so
++   * close_descriptors holds by construction; it starts in
++   * working_directory; the host resolves the program name the way
++   * search_path would. A child setup function (code that would run in the
++   * child), remapped file descriptors and a standard input pipe cannot be
++   * provided and are reported as errors instead of being ignored. */
++  {
++    extern pid_t vibeos_proc_spawn (const char *path, char *const argv[], char *const envp[],
++                                    const char *cwd, int detached, int stdout_fd, int stderr_fd);
++    const gchar * const *child_argv = file_and_argv_zero ? argv + 1 : argv;
++    gint out = stdout_to_null ? -2 : (stdout_fd >= 0 ? stdout_fd : -1);
++    gint err = stderr_to_null ? -2 : (stderr_fd >= 0 ? stderr_fd : -1);
++    pid_t spawned;
++
++    if (child_setup != NULL || n_fds > 0 || stdin_pipe_out != NULL || stdin_fd >= 0)
++      {
++        g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_FAILED,
++                     _("Failed to spawn child process “%s” (%s)"), argv[0],
++                     "a WebAssembly process cannot run a child setup function, "
++                     "remap file descriptors or read a standard input pipe");
++        goto cleanup_and_fail;
++      }
++
++    spawned = vibeos_proc_spawn (argv[0], (char * const *) child_argv, (char * const *) envp,
++                                 working_directory, intermediate_child, out, err);
++    if (spawned < 0)
++      {
++        g_set_error (error, G_SPAWN_ERROR, _g_spawn_exec_err_to_g_error (-spawned),
++                     _("Failed to execute child process “%s” (%s)"),
++                     argv[0], g_strerror (-spawned));
++        goto cleanup_and_fail;
++      }
++    if (child_pid)
++      *child_pid = spawned;
++    goto success;
++  }
++#endif /* __EMSCRIPTEN__ */
++
+ #ifdef POSIX_SPAWN_AVAILABLE
+   if (!intermediate_child && working_directory == NULL && !close_descriptors &&
+       !search_path_from_envp && child_setup == NULL)

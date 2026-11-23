@@ -1,0 +1,113 @@
+.vo-desktop-popup {
+	position: absolute;
+	z-index: 3100;
+	width: 215px;
+	max-width: calc(100vw - 6px);
+	max-height: calc(100vh - 32px);
+	padding: 3px 0;
+	border: 1px solid #777;
+	border-radius: 3px;
+	background: #f7f7f7;
+	box-shadow: 2px 3px 8px rgb(0 0 0 / 32%);
+	overflow: auto;
+}
+
+.vo-desktop-popup[hidden] {
+	display: none;
+}
+
+.vo-desktop-app-submenu {
+	z-index: 3150;
+	width: 225px;
+}
+
+.vo-desktop-app-submenu .vo-desktop-popup-item[aria-haspopup='menu'] > .vo-desktop-popup-suffix {
+	font-size: 13px;
+}
+
+.vo-desktop-popup-item {
+	width: 100%;
+	min-height: 27px;
+	padding: 4px 9px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: #222;
+	font-size: 12px;
+	text-align: left;
+	white-space: nowrap;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+}
+
+.vo-desktop-popup-icon {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 16px;
+	object-fit: contain;
+}
+
+.vo-desktop-popup-caption {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vo-desktop-popup-item:hover,
+.vo-desktop-popup-item:focus-visible {
+	background: #3879bd;
+	color: white;
+	outline: none;
+}
+
+.vo-desktop-popup-item:disabled {
+	color: #888;
+	cursor: default;
+}
+
+.vo-desktop-popup-separator {
+	height: 1px;
+	margin: 3px 4px;
+	background: #c0c0c0;
+}
+
+.vo-desktop-popup-suffix {
+	margin-left: auto;
+	font-size: 11px;
+	opacity: 0.7;
+}
+
+.vo-desktop-window-row {
+	display: flex;
+	align-items: stretch;
+}
+
+.vo-desktop-window-row + .vo-desktop-window-row {
+	border-top: 1px solid #ddd;
+}
+
+.vo-desktop-window-focus {
+	min-width: 0;
+	flex: 1;
+	word-break: break-word;
+	white-space: normal;
+}
+
+.vo-desktop-window-action {
+	width: 27px;
+	flex: 0 0 27px;
+	justify-content: center;
+	font-size: 17px;
+}
+
+.vo-applications.vo-applications-icon-only {
+	justify-content: center;
+	padding: 0;
+}
+
+.vo-application-menu.vo-hide-menu-icons .vo-menu-item img {
+	display: none;
+}

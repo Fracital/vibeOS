@@ -1,0 +1,450 @@
+#!/usr/bin/env bash
+# The vibeOS session runtime: one page with one GTK Broadway display, one
+# D-Bus session bus, one xfconfd and one process kernel, and every native
+# program as a process of that kernel (docs/VIBEOS_SESSION.md).
+#
+# Stage 1  the kernel's C side (wasm/xfce/session-wasm/proc: processes,
+#          kernel file descriptors, ptys, pipes, vfork () and execve (), the
+#          shared file system), musl's passwd lookup, the GTK frame
+#          (session-wasm/proc/vibeos-gtk-frame.c) and the self dlsym helper.
+# Stage 2  the one root file system: the union of the root file systems
+#          the programs' own builds staged, with the GSettings schema cache
+#          and the icon theme caches compiled again for the union, one
+#          "#!vibeos-wasm NAME" descriptor per program, and /etc/skel (the
+#          seed of a new home directory); packed as rootfs.data (each
+#          distinct content once) and rootfs.json.
+# Stage 3  every program relinked as a process of this kernel from the
+#          objects and the saved link script its own build left (relink.py):
+#          no GTK, GLib or program code is compiled here. Each program is
+#          one .js and one .wasm, with no data package of its own.
+# Stage 4  the page (www/): broadwayd and broadway.js, the bus, the kernel,
+#          the session page, the program table and the licenses.
+#
+# Inputs: the outputs of build-thunar-wasm.sh, build-mousepad-wasm.sh,
+# build-appfinder-wasm.sh, build-notifyd-wasm.sh, build-xfce-settings-wasm.sh,
+# build-terminal-wasm.sh with build-vte-terminal.sh, build-xfce-panel-wasm.sh
+# (xfce4-about), build-dbus-wasm.sh (the bus, xfconfd, xfconf-query) and
+# build-broadway-wasm.sh. Links run one at a time (BINARYEN_CORES=4).
+#
+# broadway.js: the page loads exactly one file of that name, copied from
+# $VIBEOS_BROADWAY_JS (default: the pinned upstream GTK 3 broadway.js), so
+# another build of it can be swapped in without touching this script.
+#
+# Usage: build-vibeos-session-wasm.sh [--stage=N] [--only=PROGRAM]
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$here/../../.." && pwd)"
+demo="${XFCE_DEMO:-/home/dev/src/xfce-demo}"
+kernel="$repo/wasm/xfce/session-wasm"
+out="$repo/.parity/vibeos-session-wasm"
+obj="$out/obj"
+work="$out/work"
+logs="$out/logs"
+www="$out/www"
+parity="$repo/.parity"
+deps="$parity/xfce-deps"
+prefix="$deps/prefix"
+gtk3="$parity/xfce-gtk3-build"
+merged="$gtk3/merged-prefix/lib"
+broadway="$parity/broadway-wasm"
+broadway_src="$repo/wasm/xfce/broadway-wasm"
+dbus="$parity/dbus-wasm"
+gtk_src="$demo/upstream/gtk3"
+self_dlsym="$repo/wasm/xfce/self-dlsym"
+broadway_js="${VIBEOS_BROADWAY_JS:-$gtk_src/gdk/broadway/broadway.js}"
+# upstream GTK gdk/broadway/broadway.js and rawinflate.min.js (the pins of
+# build-vte-terminal.sh); a broadway.js swapped in is reported, not refused
+broadway_js_pin='736e9237b8f2a1b3cdc1d2b0d9ff11433f6d452a78ddd6e452acda17477f1064'
+rawinflate_pin='eecc22badfd43885c141c4b906ef9cd60bfe56044ffd657e816f1e891fc1bc82'
+only_stage=''
+only_program=''
+for arg in "$@"; do
+	case "$arg" in
+	--stage=*) only_stage="${arg#--stage=}" ;;
+	--only=*) only_program="${arg#--only=}" ;;
+	*)
+		echo 'Usage: build-vibeos-session-wasm.sh [--stage=N] [--only=PROGRAM]' >&2
+		exit 2
+		;;
+	esac
+done
+
+note() { printf '%s\n' "$*"; }
+fail() {
+	printf 'FAIL %s\n' "$*" >&2
+	exit 1
+}
+stage_wanted() {
+	[[ -z "$only_stage" || "$only_stage" == "$1" ]]
+}
+check_disk() {
+	local avail_kb
+	avail_kb="$(df -Pk "$repo" | awk 'NR == 2 { print $4 }')"
+	((avail_kb >= 6 * 1024 * 1024)) || fail "less than 6 GB free on $(df -P "$repo" | awk 'NR == 2 { print $6 }')"
+}
+
+[[ -f "$demo/toolchains/emsdk/emsdk_env.sh" ]] || fail "missing emsdk at $demo/toolchains/emsdk"
+# shellcheck disable=SC1091
+EMSDK_QUIET=1 source "$demo/toolchains/emsdk/emsdk_env.sh" > /dev/null 2>&1
+export BINARYEN_CORES=4
+export PKG_CONFIG_PATH='' PKG_CONFIG_SYSTEM_INCLUDE_PATH='' PKG_CONFIG_SYSTEM_LIBRARY_PATH=''
+export PKG_CONFIG_LIBDIR="$deps/pkgconfig-tools:$broadway/prefix/lib/pkgconfig:$prefix/lib/pkgconfig:$deps/gtk-stage/lib/pkgconfig:$gtk3/pkgconfig-tools:$merged/pkgconfig:$parity/xfce-session-wasm/prefix/lib/pkgconfig:$parity/xfce-session-wasm/prefix/share/pkgconfig"
+mkdir -p "$obj" "$work" "$logs" "$www"
+check_disk
+
+# the libc entry points the kernel's C side wraps (vibeos-kfd.c,
+# vibeos-proc.c); exit is added by relink.py and proc_link
+wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r)
+kfd_js="$kernel/proc/vibeos-kfd.js"
+passwd_sources=(getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent getgrent_a getgrouplist)
+passwd_objs=()
+for f in "${passwd_sources[@]}"; do passwd_objs+=("$obj/musl-passwd-$f.o"); done
+passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
+# every program: the kernel's C side, GLib's spawn through the kernel
+# (session-wasm's patched gspawn-posix.c), the uid/gid 1000 and musl's
+# user and group database
+runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "${passwd_objs[@]}")
+frame_obj="$obj/vibeos-gtk-frame.o"
+# the programs relinked from their saved links (all GTK and GIO programs):
+# a D-Bus call with an fd list goes without it on the session bus, which
+# cannot pass fds (gdbus-no-fd-passing.c: GApplication's remote command line)
+nofd_obj="$obj/gdbus-no-fd-passing.o"
+nofd_wraps=(g_dbus_connection_call_with_unix_fd_list g_dbus_connection_call_with_unix_fd_list_sync)
+# xfce4-terminal only: a property set on a disposed VteTerminal does nothing
+# instead of reaching VTE's throwing setters (vte-after-dispose.c)
+vte_obj="$obj/vte-after-dispose.o"
+vte_wraps=(gtk_widget_destroy g_object_set)
+
+# wasm-ld can emit invalid code for a --wrap whose __real_ symbol nothing
+# else pulls in (build-terminal-wasm.sh validate_wasm): every module is
+# validated, and the GTK programs optimized, with wasm-opt
+wasm_opt="$demo/toolchains/emsdk/upstream/bin/wasm-opt"
+
+# --------------------------------------------------------------------
+# Stage 1: the kernel's C side
+# --------------------------------------------------------------------
+stage1() {
+	local cflags=(-O2 -g -pthread -Wall -Wno-unused-function -I"$kernel/proc") f
+	local musl="$demo/toolchains/emsdk/upstream/emscripten/system/lib/libc/musl"
+	local musl_cflags=(-O2 -g -pthread -std=c99 -D_XOPEN_SOURCE=700 -Wno-unused-result
+		-I"$musl/arch/emscripten" -I"$musl/arch/generic" -I"$musl/src/internal" -I"$musl/src/include"
+		-I"$musl/include" -I"$musl/../.." -I"$musl/../../../pthread")
+	: > "$logs/runtime-compile.log"
+	for f in vibeos-proc vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user; do
+		emcc "${cflags[@]}" -c "$kernel/proc/$f.c" -o "$obj/$f.o" >> "$logs/runtime-compile.log" 2>&1 ||
+			fail "$f.c (see $logs/runtime-compile.log)"
+	done
+	if grep -q 'warning:' "$logs/runtime-compile.log"; then
+		grep 'warning:' "$logs/runtime-compile.log" >&2
+		fail 'the kernel C side compiles with warnings'
+	fi
+	# musl's passwd and group lookup (build-session-wasm.sh passwd_objects;
+	# getgrouplist () for BusyBox id, build-terminal-wasm.sh)
+	for f in "${passwd_sources[@]}"; do
+		local rename=()
+		[[ "$f" == getpwent ]] && rename=(-Dgetpwuid=__wrap_getpwuid -Dgetpwnam=__wrap_getpwnam -Dgetpwent=__wrap_getpwent)
+		emcc "${musl_cflags[@]}" "${rename[@]}" -c "$musl/src/passwd/$f.c" -o "$obj/musl-passwd-$f.o" >> "$logs/runtime-compile.log" 2>&1 ||
+			fail "musl $f.c (see $logs/runtime-compile.log)"
+	done
+	# GLib's posix spawn patched to start processes through the kernel:
+	# the object build-session-wasm.sh compiles (stage 2, glib_objects)
+	[[ -s "$parity/xfce-session-wasm/obj/gspawn-posix.o" ]] || fail 'missing gspawn-posix.o (run build-session-wasm.sh --stage=2)'
+	cp "$parity/xfce-session-wasm/obj/gspawn-posix.o" "$obj/gspawn-posix.o"
+	# the frame of a GTK program's main window (session-wasm/proc/vibeos-gtk-frame.c)
+	# shellcheck disable=SC2046
+	emcc -pthread -O2 $(pkg-config --cflags gtk+-3.0) -c "$kernel/proc/vibeos-gtk-frame.c" -o "$frame_obj" \
+		>> "$logs/runtime-compile.log" 2>&1 || fail "vibeos-gtk-frame.c (see $logs/runtime-compile.log)"
+	emcc -pthread -O2 -c "$self_dlsym/self-dlfcn.c" -o "$obj/self-dlfcn.o" >> "$logs/runtime-compile.log" 2>&1 ||
+		fail "self-dlfcn.c (see $logs/runtime-compile.log)"
+	# shellcheck disable=SC2046
+	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gio-unix-2.0) -c "$here/gdbus-no-fd-passing.c" -o "$nofd_obj" \
+		>> "$logs/runtime-compile.log" 2>&1 || fail "gdbus-no-fd-passing.c (see $logs/runtime-compile.log)"
+	# shellcheck disable=SC2046
+	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gtk+-3.0) -c "$here/vte-after-dispose.c" -o "$vte_obj" \
+		>> "$logs/runtime-compile.log" 2>&1 || fail "vte-after-dispose.c (see $logs/runtime-compile.log)"
+	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
+	note "PASS kernel C side: vibeos-proc.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o"
+}
+
+# --------------------------------------------------------------------
+# The program table: NAME FACTORY DISPLAY LINK. LINK is the saved link
+# script relinked by relink.py (relative to .parity) with the directory it
+# runs in, or "own" for a link this script writes (xfce4-about, xfconfd,
+# xfconf-query, busybox). Aliases: ALIAS=NAME (a descriptor that starts NAME).
+# --------------------------------------------------------------------
+programs=(
+	"thunar createThunar 1 thunar-wasm/browser-link.sh thunar-wasm/build"
+	"mousepad createMousepad 1 mousepad-wasm/browser-link.sh mousepad-wasm/build"
+	"xfce4-terminal createXfce4Terminal 1 terminal-wasm/xfce4-terminal-browser-link.sh terminal-wasm/build-terminal"
+	"xfce4-appfinder createXfceAppfinder 1 appfinder-wasm/browser-link.sh appfinder-wasm/build"
+	"gtk-client createGtkClientProcess 1 appfinder-wasm/gtk-client-link.sh appfinder-wasm/build"
+	"xfce4-settings-manager createXfceSettingsManager 1 xfce-settings-wasm/xfce4-settings-manager-browser-link.sh xfce-settings-wasm/build"
+	"xfce4-appearance-settings createXfceAppearanceSettings 1 xfce-settings-wasm/xfce4-appearance-settings-browser-link.sh xfce-settings-wasm/build"
+	"xfce4-mime-settings createXfceMimeSettings 1 xfce-settings-wasm/xfce4-mime-settings-browser-link.sh xfce-settings-wasm/build"
+	"xfce4-settings-editor createXfceSettingsEditor 1 xfce-settings-wasm/xfce4-settings-editor-browser-link.sh xfce-settings-wasm/build"
+	"xfce4-mime-helper createXfceMimeHelper 1 xfce-settings-wasm/xfce4-mime-helper-browser-link.sh xfce-settings-wasm/build"
+	"xfce4-notifyd createXfce4Notifyd 1 notifyd-wasm/xfce4-notifyd-browser-link.sh notifyd-wasm/build"
+	"xfce4-notifyd-config createXfce4NotifydConfig 1 notifyd-wasm/xfce4-notifyd-config-browser-link.sh notifyd-wasm/build"
+	"notify-send createNotifySend 0 notifyd-wasm/notify-send-browser-link.sh notifyd-wasm/libnotify-build"
+	"xfce4-about createXfce4About 1 own -"
+	"xfconfd createXfconfd 0 own -"
+	"xfconf-query createXfconfQuery 0 own -"
+	"busybox create_busybox 0 own -"
+)
+aliases=(xfrun4=xfce4-appfinder)
+
+# --------------------------------------------------------------------
+# Stage 2: the root file system
+# --------------------------------------------------------------------
+trees=(
+	"$parity/thunar-wasm/rootfs"
+	"$parity/mousepad-wasm/rootfs"
+	"$parity/appfinder-wasm/rootfs"
+	"$parity/notifyd-wasm/rootfs"
+	"$parity/xfce-settings-wasm/rootfs"
+	"$parity/terminal-wasm/rootfs"
+)
+stage2() {
+	local root="$work/rootfs" t entry name f
+	for t in "${trees[@]}"; do
+		[[ -d "$t" ]] || fail "missing root file system $t"
+	done
+	rm -rf -- "$root"
+	python3 -I "$here/rootfs.py" union "$root" "${trees[@]}" > "$logs/rootfs.log" || fail "rootfs union (see $logs/rootfs.log)"
+	# one descriptor per program, and the aliases (xfrun4 is
+	# xfce4-appfinder started under that name, as upstream's symlink)
+	for entry in "${programs[@]}"; do
+		read -r name _ <<< "$entry"
+		[[ "$name" == busybox ]] && continue
+		printf '#!vibeos-wasm %s\n' "$name" > "$root/usr/bin/$name"
+	done
+	for entry in "${aliases[@]}"; do
+		rm -f -- "$root/usr/bin/${entry%%=*}"
+		printf '#!vibeos-wasm %s\n' "${entry#*=}" > "$root/usr/bin/${entry%%=*}"
+	done
+	# a descriptor of a program this session does not have (notify-watch,
+	# the notifyd page's test client) goes
+	for f in $(grep -lr '^#!/usr/lib/vibeos/wasm-program' "$root/usr/bin" "$root/bin" || true); do
+		note "INFO no program for ${f#"$root"}: descriptor left out"
+		rm -f -- "$f"
+	done
+	chmod 755 "$root"/usr/bin/* "$root"/bin/*
+	# the system xsettings channel (xfce4-settings' own xfsettingsd/xsettings.xml,
+	# staged by build-xfce-settings-wasm.sh), where distributions install it
+	mkdir -p "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
+	cp "$parity/xfce-settings-wasm/www/xsettings-default.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+	# the caches the union invalidates, compiled again from its sources
+	glib-compile-schemas --strict "$root/usr/share/glib-2.0/schemas" || fail 'glib-compile-schemas'
+	for t in "$root"/usr/share/icons/*/; do
+		[[ -f "$t/index.theme" ]] || continue
+		gtk-update-icon-cache --force --quiet "$t" || fail "gtk-update-icon-cache $t"
+	done
+	python3 -I "$here/rootfs.py" pack "$root" "$www/rootfs.data" "$www/rootfs.json" >> "$logs/rootfs.log" || fail "rootfs pack (see $logs/rootfs.log)"
+	note "PASS root file system: $(tail -1 "$logs/rootfs.log"); rootfs.data $(stat -c %s "$www/rootfs.data") bytes; $(find "$root/etc/skel" -type f | wc -l) files in /etc/skel"
+}
+
+# --------------------------------------------------------------------
+# Stage 3: the programs
+# --------------------------------------------------------------------
+validate() {
+	"$wasm_opt" --all-features "$1" -o /dev/null > "$logs/validate-$(basename "$1").log" 2>&1 ||
+		fail "$1 is not a valid wasm module: $(head -1 "$logs/validate-$(basename "$1").log")"
+}
+optimize() {
+	# emcc's own -O2 runs --post-emscripten after --fpcast-emu, which breaks
+	# validation (docs/XFCE_BROADWAY_BROWSER.md, "Optimized link")
+	"$wasm_opt" "$1" -O2 -g -o "$1" >> "$logs/$(basename "$1" .wasm)-link.log" 2>&1 || fail "wasm-opt of $1"
+}
+no_signature_mismatch() {
+	if grep -q 'function signature mismatch' "$1"; then
+		grep -A2 'function signature mismatch' "$1" >&2
+		fail "wasm-ld reported a function signature mismatch ($1)"
+	fi
+}
+# the link flags of a process without GTK (build-terminal-wasm.sh proc_link)
+proc_link=(
+	-pthread -O1 -sASSERTIONS=0 -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sENVIRONMENT=web,worker
+	-Wl,--wrap=exit "${wraps[@]/#/-Wl,--wrap=}" "${passwd_ldflags[@]}"
+	-sALLOW_MEMORY_GROWTH=1 -sERROR_ON_UNDEFINED_SYMBOLS=1 --js-library "$kfd_js"
+	-sEXPORTED_RUNTIME_METHODS=FS,ENV,HEAPU8,UTF8ToString -sEXPORTED_FUNCTIONS=_main,_malloc,_free
+	"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,print,printErr,preRun,onExit,onAbort]"
+)
+
+link_saved() {
+	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" begin=$SECONDS
+	[[ -s "$script" ]] || fail "missing saved link $script (run that program's build)"
+	[[ -s "$nofd_obj" ]] || fail "missing $nofd_obj (run --stage=1)"
+	local extra_objs="$nofd_obj" extra_wraps="${nofd_wraps[*]}"
+	if [[ "$name" == xfce4-terminal ]]; then
+		[[ -s "$vte_obj" ]] || fail "missing $vte_obj (run --stage=1)"
+		extra_objs+=" $vte_obj"
+		extra_wraps+=" ${vte_wraps[*]}"
+	fi
+	python3 -I "$here/relink.py" "$script" "$dir" "$www/$name.js" "$kfd_js" "${runtime_objs[*]} $extra_objs" "${wraps[*]} $extra_wraps" "$frame_obj" \
+		> "$work/$name-link.sh" 2> "$logs/$name-relink.log" || fail "relink.py $name: $(cat "$logs/$name-relink.log")"
+	grep -q -- "-sEXPORT_NAME=$factory\b" "$work/$name-link.sh" || fail "$name: the saved link does not export $factory"
+	bash "$work/$name-link.sh" > "$logs/$name-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol|duplicate symbol' "$logs/$name-link.log" | head -30 >&2
+		fail "link of $name (see $logs/$name-link.log)"
+	}
+	no_signature_mismatch "$logs/$name-link.log"
+	# proc-worker.js passes the script to its pthread workers this way
+	grep -q 'Module\["mainScriptUrlOrBlob"\]' "$www/$name.js" || fail "$name.js does not take mainScriptUrlOrBlob"
+	validate "$www/$name.wasm"
+	optimize "$www/$name.wasm"
+	rm -f -- "$www/$name.data"
+	note "PASS linked $name in $((SECONDS - begin)) s: $(stat -c %s "$www/$name.wasm") bytes ($(cat "$logs/$name-relink.log"))"
+}
+
+link_about() {
+	local about="$parity/xfce-panel-wasm/xfce4-about" begin=$SECONDS broadway_libs
+	[[ -s "$about/main.o" && -s "$about/self-symbols.o" ]] || fail 'missing xfce4-about objects (run build-xfce-panel-wasm.sh)'
+	broadway_libs="$(pkg-config --libs --maximum-traverse-depth=2 vibeos-broadway-wasm-client)"
+	# build-xfce-panel-wasm.sh step 4: libxfce4ui whole (GtkBuilder finds
+	# XfceTitledDialog by its *_get_type (), self dlsym)
+	# shellcheck disable=SC2046,SC2086
+	emcc "$about/main.o" "${runtime_objs[@]}" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
+		"$obj/self-dlfcn.o" "$about/self-symbols.o" \
+		$broadway_libs -L"$prefix/lib" -Wl,--whole-archive -lxfce4ui-2 -Wl,--no-whole-archive \
+		$(pkg-config --libs --static libxfce4ui-2 libxfce4util-1.0 gtk+-3.0) \
+		-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 \
+		-sERROR_ON_UNDEFINED_SYMBOLS=1 -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=8 \
+		-Wl,--wrap=exit "${wraps[@]/#/-Wl,--wrap=}" "${passwd_ldflags[@]}" --js-library "$kfd_js" \
+		-sSTACK_SIZE=4194304 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 -sINITIAL_MEMORY=134217728 -sALLOW_MEMORY_GROWTH=1 \
+		-sMODULARIZE=1 -sEXPORT_NAME=createXfce4About -sENVIRONMENT=web,worker -sASSERTIONS=0 -O0 --profiling-funcs \
+		-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_broadway_wasm_client_deliver \
+		-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,ENV,FS,wasmMemory \
+		"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,print,printErr,preRun,onExit,onAbort]" \
+		-o "$www/xfce4-about.js" > "$logs/xfce4-about-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol|duplicate symbol' "$logs/xfce4-about-link.log" | head -30 >&2
+		fail "link of xfce4-about (see $logs/xfce4-about-link.log)"
+	}
+	no_signature_mismatch "$logs/xfce4-about-link.log"
+	validate "$www/xfce4-about.wasm"
+	optimize "$www/xfce4-about.wasm"
+	note "PASS linked xfce4-about in $((SECONDS - begin)) s: $(stat -c %s "$www/xfce4-about.wasm") bytes"
+}
+
+# xfconfd and xfconf-query: build-dbus-wasm.sh links them as ES modules
+# for a page; here they are processes, so xfconfd keeps the user's
+# channels in the shared home (~/.config/xfce4/xfconf) and xfconf-query
+# runs from a shell like any program
+link_xfconf() {
+	local name="$1" factory="$2" begin=$SECONDS xb="$dbus/build-xfconf-4.21.2" objs glib_libs
+	shift 2
+	# shellcheck disable=SC2207
+	glib_libs=($(pkg-config --libs --static gio-unix-2.0 gthread-2.0))
+	emcc -o "$www/$name.js" "$@" "${runtime_objs[@]}" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
+		-L"$merged" -Wl,--start-group "${glib_libs[@]}" -Wl,--end-group \
+		-sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=8 -sSTACK_SIZE=1048576 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 \
+		-sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@20 \
+		-sINITIAL_MEMORY=67108864 -sEXPORT_NAME="$factory" "${proc_link[@]}" -g2 \
+		> "$logs/$name-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol|duplicate symbol' "$logs/$name-link.log" | head -30 >&2
+		fail "link of $name (see $logs/$name-link.log)"
+	}
+	no_signature_mismatch "$logs/$name-link.log"
+	validate "$www/$name.wasm"
+	note "PASS linked $name in $((SECONDS - begin)) s: $(stat -c %s "$www/$name.wasm") bytes"
+}
+
+link_busybox() {
+	local bb="$parity/terminal-wasm/src/busybox-1.37.0" dir libs=() begin=$SECONDS
+	[[ -f "$bb/applets/built-in.o" ]] || fail 'missing BusyBox objects (run build-terminal-wasm.sh --stage=3)'
+	for dir in archival archival/libarchive console-tools coreutils coreutils/libcoreutils debianutils klibc-utils e2fsprogs \
+		editors findutils init libbb libpwdgrp loginutils mailutils miscutils modutils networking networking/libiproute \
+		networking/udhcp printutils procps runit selinux shell sysklogd util-linux util-linux/volume_id; do
+		[[ -f "$bb/$dir/lib.a" ]] && libs+=("$bb/$dir/lib.a")
+		[[ -f "$bb/$dir/built-in.o" ]] && libs+=("$bb/$dir/built-in.o")
+	done
+	emcc -o "$www/busybox.js" "$bb/applets/built-in.o" -Wl,--start-group "${libs[@]}" -Wl,--end-group \
+		"${runtime_objs[@]}" "$obj/vibeos-kpipe.o" "$obj/vibeos-proc-poll.o" -Wl,--wrap=pipe -Wl,--wrap=pipe2 \
+		"${proc_link[@]}" -sSTACK_SIZE=1048576 -sPTHREAD_POOL_SIZE=2 -sEXPORT_NAME=create_busybox \
+		> "$logs/busybox-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol' "$logs/busybox-link.log" | head -30 >&2
+		fail "link of busybox (see $logs/busybox-link.log)"
+	}
+	validate "$www/busybox.wasm"
+	note "PASS linked busybox in $((SECONDS - begin)) s: BusyBox 1.37.0, $(stat -c %s "$www/busybox.wasm") bytes"
+}
+
+stage3() {
+	local entry name factory display link dir xb="$dbus/build-xfconf-4.21.2"
+	shopt -s dotglob
+	for entry in "${programs[@]}"; do
+		read -r name factory display link dir <<< "$entry"
+		[[ -n "$only_program" && "$only_program" != "$name" ]] && continue
+		check_disk
+		case "$name" in
+		xfce4-about) link_about ;;
+		xfconfd)
+			link_xfconf xfconfd createXfconfd "$xb"/xfconfd/xfconfd.js.p/*.o \
+				"$xb/common/libxfconf-common.a" "$xb/common/libxfconf-dbus.a" \
+				"$xb/common/libxfconf-gvaluefuncs.a" "$prefix/lib/libxfce4util.a"
+			;;
+		xfconf-query)
+			link_xfconf xfconf-query createXfconfQuery "$xb/xfconf-query/xfconf-query.js.p/main.c.o" \
+				"$xb/common/libxfconf-gvaluefuncs.a" "$xb/xfconf/libxfconf-0.a" "$prefix/lib/libxfce4util.a"
+			;;
+		busybox) link_busybox ;;
+		*) link_saved "$name" "$factory" "$link" "$dir" ;;
+		esac
+	done
+	shopt -u dotglob
+}
+
+# --------------------------------------------------------------------
+# Stage 4: the page
+# --------------------------------------------------------------------
+stage4() {
+	local entry name factory display link dir f first=1
+	for entry in "${programs[@]}"; do
+		read -r name _ <<< "$entry"
+		[[ -s "$www/$name.js" && -s "$www/$name.wasm" ]] || fail "missing program $name (stage 3)"
+	done
+	[[ -s "$www/rootfs.data" && -s "$www/rootfs.json" ]] || fail 'missing root file system (stage 2)'
+	printf '%s  %s\n' "$rawinflate_pin" "$gtk_src/gdk/broadway/rawinflate.min.js" | sha256sum --check --status ||
+		fail 'pin mismatch: rawinflate.min.js'
+	if printf '%s  %s\n' "$broadway_js_pin" "$broadway_js" | sha256sum --check --status; then
+		note "INFO broadway.js: pinned upstream $broadway_js"
+	else
+		[[ "$broadway_js" != "$gtk_src/gdk/broadway/broadway.js" ]] || fail 'pin mismatch: upstream broadway.js'
+		note "INFO broadway.js: $broadway_js (VIBEOS_BROADWAY_JS, sha256 $(sha256sum "$broadway_js" | cut -d' ' -f1))"
+	fi
+	# the program table the page reads: name -> { script, factory, display }
+	{
+		printf '{\n'
+		for entry in "${programs[@]}"; do
+			read -r name factory display link dir <<< "$entry"
+			[[ $first == 1 ]] || printf ',\n'
+			first=0
+			printf '\t"%s": { "script": "%s.js", "factory": "%s", "display": %s }' "$name" "$name" "$factory" "$([[ $display == 1 ]] && echo true || echo false)"
+		done
+		for entry in "${aliases[@]}"; do
+			printf ',\n\t"%s": { "alias": "%s" }' "${entry%%=*}" "${entry#*=}"
+		done
+		printf '\n}\n'
+	} > "$www/programs.json"
+	python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$www/programs.json" || fail 'programs.json is not JSON'
+
+	cp "$broadway_js" "$www/broadway.js"
+	cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+	cp "$broadway"/www/broadwayd.{js,wasm} "$www/"
+	cp "$broadway_src"/www/broadway-socket.js "$broadway_src"/www/broadway-split.js "$www/"
+	cp "$kernel"/www/{proc-kernel.mjs,kernel-tty.mjs,kernel-fs.mjs,proc-worker.js} "$www/"
+	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm,dbus-wasm-host.mjs} "$www/"
+	cp "$here"/www/{index.html,vibeos-session.mjs} "$www/"
+	rm -f -- "$www"/*.data.part
+	for f in "$www"/*.js "$www"/*.mjs; do
+		node --check "$f" > /dev/null 2>&1 || [[ "$f" == *.mjs ]] || fail "$f does not parse"
+	done
+	(cd "$www" && ls -l) > "$out/www-files.txt"
+	note "PASS staged $www: $(find "$www" -type f | wc -l) files, $(du -sb "$www" | cut -f1) bytes"
+}
+
+stage_wanted 1 && stage1
+stage_wanted 2 && stage2
+stage_wanted 3 && stage3
+stage_wanted 4 && stage4
+note 'PASS build-vibeos-session-wasm.sh finished'

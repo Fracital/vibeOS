@@ -1,0 +1,378 @@
+/* Internal xfce4-panel plugins. Sizes follow the panel row size
+   (--vo-panel-row-size) and icon size (--vo-panel-icon-size). */
+.vo-panel {
+	--vo-panel-icon-size: 16px;
+	--vo-panel-row-size: 26px;
+}
+.vo-panel .vo-panel-plugin img {
+	pointer-events: none;
+}
+.vo-panel-show-desktop {
+	display: flex;
+	flex: 0 0 var(--vo-panel-row-size);
+	align-items: center;
+	justify-content: center;
+	width: var(--vo-panel-row-size);
+	min-height: var(--vo-panel-row-size);
+	border: 0;
+	background: transparent;
+	color: inherit;
+}
+.vo-panel-show-desktop:hover,
+.vo-panel-show-desktop:focus-visible,
+.vo-panel-show-desktop[aria-pressed='true'] {
+	background: rgb(255 255 255 / 14%);
+	outline: none;
+}
+.vo-panel-show-desktop img {
+	width: var(--vo-panel-icon-size);
+	height: var(--vo-panel-icon-size);
+	object-fit: contain;
+}
+/* plugins/separator: transparent, separator line, handle and dots styles. */
+.vo-panel-separator {
+	flex: 0 0 8px;
+	align-self: stretch;
+	position: relative;
+	min-width: 8px;
+	min-height: 8px;
+}
+.vo-panel-separator.vo-panel-expand {
+	flex: 1 1 8px;
+}
+.vo-panel-separator[data-style='separator']::before {
+	content: '';
+	position: absolute;
+	inset: 15% auto 15% 50%;
+	width: 0;
+	border-left: 1px solid rgb(0 0 0 / 55%);
+	border-right: 1px solid rgb(255 255 255 / 16%);
+}
+.vo-panel:not([data-mode='horizontal']) .vo-panel-separator[data-style='separator']::before {
+	inset: 50% 15% auto;
+	width: auto;
+	height: 0;
+	border: 0;
+	border-top: 1px solid rgb(0 0 0 / 55%);
+	border-bottom: 1px solid rgb(255 255 255 / 16%);
+}
+.vo-panel-separator[data-style='handle']::before {
+	content: '';
+	position: absolute;
+	inset: 25% 2px;
+	background: repeating-linear-gradient(0deg, rgb(255 255 255 / 35%) 0 1px, transparent 1px 3px);
+}
+.vo-panel-separator[data-style='dots']::before {
+	content: '';
+	position: absolute;
+	inset: 20% 2px;
+	background: radial-gradient(circle, rgb(255 255 255 / 45%) 1px, transparent 1.5px) center / 4px 4px repeat-y;
+}
+.vo-panel:not([data-mode='horizontal']) .vo-panel-separator {
+	flex-basis: 8px;
+	min-height: 8px !important;
+}
+/* Handles at both panel ends move an unlocked panel. */
+.vo-panel-move-handle {
+	flex: 0 0 8px;
+	align-self: stretch;
+	margin: 3px 1px;
+	padding: 0;
+	border: 0;
+	border-radius: 2px;
+	background: radial-gradient(circle, rgb(255 255 255 / 45%) 1px, transparent 1.5px) center / 4px 4px repeat-y;
+	cursor: move;
+	touch-action: none;
+}
+.vo-panel:not([data-mode='horizontal']) > .vo-panel-move-handle {
+	flex: 0 0 8px;
+	margin: 1px 3px;
+	background-repeat: repeat-x;
+}
+.vo-panel-move-handle:hover,
+.vo-panel-move-handle:focus-visible {
+	background-color: rgb(141 182 224 / 35%);
+	outline: none;
+}
+.vo-panel.vo-panel-dragging {
+	box-shadow: 0 0 0 2px #8db6e0;
+	transition: none;
+}
+/* xfce_panel_plugin_menu_move(): the plugin follows the drop marker. */
+.vo-panel-moving,
+.vo-panel-moving * {
+	cursor: move !important;
+}
+.vo-panel-plugin-moving {
+	opacity: 0.45;
+}
+.vo-panel-drop-marker {
+	position: fixed;
+	z-index: 12500;
+	background: #8db6e0;
+	pointer-events: none;
+}
+/* plugins/launcher */
+.vo-launcher {
+	display: flex;
+	align-items: stretch;
+}
+.vo-panel[data-mode='vertical'] .vo-launcher,
+.vo-launcher:is([data-arrow='1'], [data-arrow='4']) {
+	flex-direction: column;
+}
+.vo-launcher-button,
+.vo-launcher-arrow {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+}
+.vo-launcher-button {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: var(--vo-panel-row-size);
+}
+.vo-panel[data-mode='horizontal'] .vo-launcher-button {
+	min-width: var(--vo-panel-row-size);
+}
+.vo-launcher-button img {
+	width: var(--vo-panel-icon-size);
+	height: var(--vo-panel-icon-size);
+	object-fit: contain;
+}
+.vo-launcher-label {
+	padding: 0 6px;
+	font-size: 12px;
+	white-space: nowrap;
+}
+.vo-launcher-arrow {
+	flex: 0 0 12px;
+	min-width: 12px;
+	min-height: 12px;
+	font-size: 10px;
+}
+.vo-launcher-button:hover,
+.vo-launcher-arrow:hover,
+.vo-launcher-button:focus-visible,
+.vo-launcher-arrow:focus-visible {
+	background: rgb(255 255 255 / 14%);
+	outline: none;
+}
+/* plugins/tasklist */
+.vo-tasklist {
+	display: flex;
+	flex: 1 1 auto;
+	align-items: stretch;
+	gap: 2px;
+	min-width: 0;
+	min-height: 0;
+	padding: 1px;
+	overflow: hidden;
+}
+.vo-panel:not([data-mode='horizontal']) .vo-tasklist {
+	flex-direction: column;
+}
+.vo-tasklist-handle {
+	flex: 0 0 6px;
+	background: radial-gradient(circle, rgb(255 255 255 / 40%) 1px, transparent 1.5px) center / 4px 4px repeat-y;
+}
+.vo-tasklist-button {
+	display: flex;
+	flex: 0 1 180px;
+	align-items: center;
+	gap: 5px;
+	min-width: calc(var(--vo-panel-icon-size) + 10px);
+	padding: 0 6px;
+	border: 1px solid rgb(255 255 255 / 18%);
+	border-radius: 2px;
+	background: rgb(255 255 255 / 8%);
+	color: inherit;
+	font:
+		12px 'Open Sans',
+		sans-serif;
+	text-align: left;
+}
+.vo-panel:not([data-mode='horizontal']) .vo-tasklist-button {
+	flex: 0 0 calc(var(--vo-panel-icon-size) + 10px);
+	min-height: calc(var(--vo-panel-icon-size) + 10px);
+}
+.vo-tasklist:not(.vo-tasklist-labels) .vo-tasklist-button {
+	flex: 0 0 auto;
+	justify-content: center;
+}
+.vo-tasklist-flat .vo-tasklist-button {
+	border-color: transparent;
+	background: transparent;
+}
+.vo-tasklist-button:hover,
+.vo-tasklist-button:focus-visible {
+	background: rgb(255 255 255 / 18%);
+	outline: none;
+}
+.vo-tasklist-button.vo-active {
+	border-color: rgb(141 182 224 / 70%);
+	background: rgb(56 116 184 / 55%);
+}
+.vo-tasklist-button.vo-minimized {
+	opacity: 0.65;
+}
+.vo-tasklist-button img {
+	flex: 0 0 var(--vo-panel-icon-size);
+	width: var(--vo-panel-icon-size);
+	height: var(--vo-panel-icon-size);
+	object-fit: contain;
+}
+.vo-tasklist-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vo-tasklist-count {
+	margin-left: auto;
+	padding: 0 4px;
+	border-radius: 7px;
+	background: rgb(255 255 255 / 22%);
+	font-size: 10px;
+}
+.vo-tasklist-wireframe {
+	position: fixed;
+	z-index: 11000;
+	border: 3px solid #8db6e0;
+	pointer-events: none;
+}
+/* plugins/pager */
+.vo-pager {
+	display: grid;
+	grid-auto-flow: row;
+	gap: 1px;
+	align-content: stretch;
+	padding: 2px;
+}
+.vo-pager-workspace {
+	position: relative;
+	min-width: 18px;
+	min-height: 8px;
+	padding: 0 4px;
+	overflow: hidden;
+	border: 1px solid rgb(255 255 255 / 25%);
+	background: rgb(255 255 255 / 8%);
+	color: inherit;
+	font:
+		11px 'Open Sans',
+		sans-serif;
+}
+.vo-pager-miniature .vo-pager-workspace {
+	padding: 0;
+	background: rgb(0 0 0 / 35%);
+}
+.vo-pager-workspace.vo-active {
+	border-color: #8db6e0;
+	background: rgb(56 116 184 / 55%);
+}
+.vo-pager-workspace:hover,
+.vo-pager-workspace:focus-visible {
+	border-color: #c4dcf3;
+	outline: none;
+}
+.vo-pager-window {
+	position: absolute;
+	border: 1px solid rgb(255 255 255 / 55%);
+	background: rgb(200 200 200 / 35%);
+	pointer-events: none;
+}
+.vo-pager-window.vo-active {
+	background: rgb(141 182 224 / 70%);
+}
+/* plugins/actions */
+.vo-actions {
+	display: flex;
+	align-items: stretch;
+}
+.vo-panel:not([data-mode='horizontal']) .vo-actions {
+	flex-direction: column;
+}
+.vo-actions-button,
+.vo-actions-menu {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	min-width: var(--vo-panel-row-size);
+	padding: 0 4px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font:
+		12px 'Open Sans',
+		sans-serif;
+	white-space: nowrap;
+}
+.vo-actions-button:hover,
+.vo-actions-menu:hover,
+.vo-actions-button:focus-visible,
+.vo-actions-menu:focus-visible {
+	background: rgb(255 255 255 / 14%);
+	outline: none;
+}
+.vo-actions-menu span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vo-actions-button img,
+.vo-actions-menu img {
+	width: var(--vo-panel-icon-size);
+	height: var(--vo-panel-icon-size);
+	object-fit: contain;
+}
+.vo-actions-separator {
+	flex: 0 0 5px;
+}
+.vo-xfce-plugin-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding: 8px 0;
+}
+.vo-xfce-plugin-toolbar select {
+	flex: 1 1 175px;
+	min-width: 0;
+}
+.vo-xfce-panel-plugin-list {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+.vo-xfce-panel-plugin-item {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 5px 7px;
+	border: 1px solid #b3b3b3;
+	background: #f1f1f1;
+}
+.vo-xfce-panel-plugin-item[aria-selected='true'] {
+	border-color: #2d5f96;
+	background: #3874b8;
+	color: #fff;
+}
+.vo-xfce-panel-plugin-item img {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+}
+.vo-xfce-panel-plugin-name {
+	flex: 1;
+	min-width: 80px;
+}
+.vo-xfce-panel-plugin-item button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}

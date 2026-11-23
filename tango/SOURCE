@@ -1,0 +1,56 @@
+Provenance of the files in tango/
+Researched 2026-11-23 by comparing SHA-256 hashes with upstream downloads.
+
+1. Icon theme PNGs (actions/, apps/, categories/, devices/, emblems/,
+   emotes/, mimetypes/, places/, status/; 3,685 files)
+
+Upstream:   Tango2 icon theme ("Tango2-2017.1") by Dindin Hernawan
+Repository: https://github.com/dindinG41TR3/tango2iconthemes
+Directory:  Tango2/<context>/<size>/ (sizes 16, 22, 24 and 32 are vendored)
+Commit:     b188f7c9ee3969b3278e3ec20cc9a24e503ff28f (2018-11-26), which added
+            the icons; they are unchanged through the repository head
+            271d3a83e5b6d68c1f50c9e85dbc4d43045baf94 (2023-01-12).
+License:    GNU GPL 3.0, as stated by Tango2/CREDITS ("Licenced : GNU GPL 3.0")
+            and Tango2/COPYING. Both files are copied here unchanged as
+            COPYING and CREDITS.
+Based on:   tango-icon-theme 0.8.90 (Tango Desktop Project) and
+            tangoish-kde 0.4, per Tango2/CREDITS.
+
+How verified: every one of the 3,685 PNGs in those directories is
+byte-identical (SHA-256) to the file at the same relative path under
+Tango2/ at the repository head. 2,697 of them are symbolic links in the
+upstream repository; the vibeOS copy stores the link target's bytes.
+Earlier candidates were ruled out: tango-icon-theme-0.8.90.tar.gz from
+tango.freedesktop.org, Debian tango-icon-theme 0.8.90-11 and 0.9.0-1 have no
+byte-identical match (2 coincidental matches out of 3,702), and pixel
+comparisons with them differ.
+
+Note: most PNGs (3,483) carry a PNG text chunk "Copyright: CC0 Public Domain
+Dedication" and author names of the original Tango artists (Jakub Steiner,
+Andreas Nilsson, Lapo Calamandrei and others). That metadata comes from the
+Tango source SVGs; the Tango2 distribution as a whole is offered under
+GPL-3.0. The preferred form for modification (the SVGs under
+Tango2/*/scalable/) is in the upstream repository at the commits above and
+is not vendored here.
+
+2. Files with no identified upstream (17 PNGs, 15 cursors, 1 GIF)
+
+Not verified: no upstream source was found for these files, and none of
+them carries author, copyright or license metadata.
+
+  applications-button.png          14x15, no text chunks
+  window/{close,max,min}_{idle,hover,press}.png   9 title bar buttons
+  wallpapers/a.png, b.png, c.png, GardenTilesCT.png, SysYA.png,
+    SysYABranded.png, SysYADark.png (1920x1080). a.png has XMP metadata
+    naming "Adobe Photoshop CS5.1 Windows" and no creator or rights fields.
+  cursor/*.cur, cursor/busy.ani, cursor/work.ani (Windows cursor names
+    alternate, busy, cross, dgn1, dgn2, help, horz, link, move, pen,
+    pointer, text, unavailable, vert, work). The .ani files have no INFO
+    (author or title) chunk. Searches for a published Tango cursor set
+    with these names found nothing.
+  vibeos.gif
+
+These files were added to the vibeOS repository between 2020-07-14 and
+2020-10-08 (commits 3e2ee7c, 29a36aa, da6b94b, cc5ae7c, 26627d5, 6edc105).
+Whether they are first-party vibeOS artwork or third-party files is for the
+maintainer to confirm.

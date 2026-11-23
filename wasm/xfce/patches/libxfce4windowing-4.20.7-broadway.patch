@@ -1,0 +1,172 @@
+vibeOS: add a Broadway backend to libxfce4windowing 4.20.7.
+
+XFW_WINDOWING_BROADWAY is detected with GDK_IS_BROADWAY_DISPLAY and
+xfw_screen_get_default () then creates an XfwScreenBroadway. The backend
+sources (xfw-*-broadway.[ch], xfw-broadway-connection.[ch],
+xfw-broadway-transport.h) and the protocol headers
+(broadway-toplevel-protocol.h, upstream GTK broadway-protocol.h) are
+copied into libxfce4windowing/ by wasm/xfce/build-xfce-deps.sh from
+wasm/xfce/xfw-broadway/; this patch only wires them into the build.
+Apply with patch -p1 in the extracted libxfce4windowing-4.20.7 tree.
+
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -13,6 +13,13 @@
+ )
+ 
+ option(
++  'broadway',
++  type: 'feature',
++  value: 'auto',
++  description: 'Support for the GDK Broadway backend (vibeOS toplevel protocol)',
++)
++
++option(
+   'gtk-doc',
+   type: 'boolean',
+   value: false,
+--- a/meson.build
++++ b/meson.build
+@@ -60,6 +60,12 @@
+ wayland_build_deps += dependency('wayland-protocols', version: dependency_versions['wayland-protocols'], required: get_option('wayland'))
+ wayland_protocols = wayland_build_deps[-1]
+ 
++# Feature: 'broadway' (vibeOS). The backend speaks the toplevel extension of
++# the Broadway protocol (broadway-toplevel-protocol.h, next to the backend
++# sources) to broadwayd.
++broadway_deps = []
++broadway_deps += dependency('gdk-broadway-3.0', version: dependency_versions['gtk'], required: get_option('broadway'))
++
+ wlr_protocols = dependency('wlr-protocols', version: dependency_versions['wlr-protocols'], required: false)
+ 
+ feature_cflags = []
+@@ -102,8 +108,16 @@
+   endif
+ endif
+ 
+-if not enable_x11 and not enable_wayland
+-  error('At least one of the X11 and Wayland backends must be enabled')
++enable_broadway = not get_option('broadway').disabled()
++foreach dep : broadway_deps
++  enable_broadway = enable_broadway and dep.found()
++endforeach
++if enable_broadway
++  feature_cflags += '-DENABLE_BROADWAY=1'
++endif
++
++if not enable_x11 and not enable_wayland and not enable_broadway
++  error('At least one of the X11, Wayland and Broadway backends must be enabled')
+ endif
+ 
+ vapigen = find_program('vapigen', required: get_option('vala'))
+--- a/libxfce4windowing/meson.build
++++ b/libxfce4windowing/meson.build
+@@ -90,6 +90,17 @@
+   windowing_config_data.set('LIBXFCE4WINDOWING_HAS_WAYLAND', '/* #undef LIBXFCE4WINDOWING_HAS_WAYLAND */')
+ endif
+ 
++if enable_broadway
++  windowing_sources += [
++    'xfw-application-broadway.c',
++    'xfw-broadway-connection.c',
++    'xfw-monitor-broadway.c',
++    'xfw-screen-broadway.c',
++    'xfw-seat-broadway.c',
++    'xfw-window-broadway.c',
++  ]
++endif
++
+ windowing_config_h = configure_file(
+   configuration: windowing_config_data,
+   input: 'libxfce4windowing-config.h.in',
+@@ -117,6 +128,7 @@
+   libintl,
+   x11_deps,
+   wayland_deps,
++  broadway_deps,
+ ]
+ 
+ libxfce4windowing = library(
+@@ -148,6 +160,10 @@
+   filebase: libxfce4windowing_pkgname,
+   description: 'X11/Wayland windowing utility library for Xfce',
+   subdirs: ['xfce4' / libxfce4windowing_pkgname],
++  # vibeOS: on wasm32 the Broadway transport (broadway_wasm_client_stream,
++  # broadway_wasm_pump_daemon) comes from the vibeOS Broadway host that
++  # every GDK Broadway executable links (wasm/xfce/broadway-wasm)
++  variables: enable_broadway and host_machine.system() == 'emscripten' ? ['broadway_transport=vibeos-broadway-wasm-host'] : [],
+   install_dir: get_option('prefix') / get_option('libdir') / 'pkgconfig',
+ )
+ 
+--- a/libxfce4windowing/xfw-util.h
++++ b/libxfce4windowing/xfw-util.h
+@@ -57,6 +57,8 @@
+  * @XFW_WINDOWING_X11: the application is running under an X11 server.
+  * @XFW_WINDOWING_WAYLAND: the application is running under a Wayland
+  *                         comopositor.
++ * @XFW_WINDOWING_BROADWAY: the application is running on a GDK Broadway
++ *                          display (broadwayd). Since: vibeOS 4.20.7
+  *
+  * Represents the windowing environment that is currently running.  Note that
+  * for an application running on XWayland, this will return #XFW_WINDOWING_X11.
+@@ -65,6 +67,7 @@
+     XFW_WINDOWING_UNKNOWN = 0,
+     XFW_WINDOWING_X11,
+     XFW_WINDOWING_WAYLAND,
++    XFW_WINDOWING_BROADWAY,
+ } XfwWindowing;
+ 
+ /**
+--- a/libxfce4windowing/xfw-util.c
++++ b/libxfce4windowing/xfw-util.c
+@@ -37,6 +37,9 @@
+ #include <gdk/gdkx.h>
+ #include <libwnck/libwnck.h>
+ #endif
++#ifdef ENABLE_BROADWAY
++#include <gdk/gdkbroadway.h>
++#endif
+ 
+ #include "libxfce4windowing-private.h"
+ #include "xfw-util.h"
+@@ -75,6 +78,12 @@
+             windowing = XFW_WINDOWING_WAYLAND;
+         } else
+ #endif /* ENABLE_WAYLAND */
++#ifdef ENABLE_BROADWAY
++            if (GDK_IS_BROADWAY_DISPLAY(gdpy))
++        {
++            windowing = XFW_WINDOWING_BROADWAY;
++        } else
++#endif /* ENABLE_BROADWAY */
+         {
+             g_critical("Unknown/unsupported GDK windowing type");
+         }
+--- a/libxfce4windowing/xfw-screen.c
++++ b/libxfce4windowing/xfw-screen.c
+@@ -59,6 +59,10 @@
+ #include "xfw-screen-wayland.h"
+ #endif
+ 
++#ifdef ENABLE_BROADWAY
++#include "xfw-screen-broadway.h"
++#endif
++
+ #include "libxfce4windowing-visibility.h"
+ 
+ #define XFW_SCREEN_GET_PRIVATE(screen) ((XfwScreenPrivate *)xfw_screen_get_instance_private((XfwScreen *)screen))
+@@ -614,6 +618,14 @@
+                                   "gdk-screen", gdk_screen,
+                                   NULL);
+         } else
++#endif
++#ifdef ENABLE_BROADWAY
++            if (xfw_windowing_get() == XFW_WINDOWING_BROADWAY)
++        {
++            screen = g_object_new(XFW_TYPE_SCREEN_BROADWAY,
++                                  "gdk-screen", gdk_screen,
++                                  NULL);
++        } else
+ #endif
+         {
+             g_critical("Unknown/unsupported windowing environment");

@@ -1,0 +1,105 @@
+/* xfce4-session style overlays for the Action Buttons plugin and Log Out. */
+.vo-session-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 20000;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 14px;
+	color: #fff;
+	font:
+		13px 'Open Sans',
+		sans-serif;
+}
+.vo-session-confirm {
+	background: rgb(0 0 0 / 45%);
+}
+.vo-session-lock,
+.vo-session-greeter {
+	background: linear-gradient(#1d2b3a, #0c1118);
+}
+.vo-session-off {
+	background: #000;
+	color: #ccc;
+}
+.vo-session-overlay h2 {
+	margin: 0;
+	font-size: 28px;
+	font-weight: 300;
+}
+.vo-session-overlay p {
+	margin: 0;
+}
+.vo-session-clock {
+	font-size: 54px;
+	font-weight: 300;
+}
+.vo-session-box {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-width: 320px;
+	max-width: calc(100vw - 32px);
+	padding: 16px 18px;
+	border: 1px solid #8b8b8b;
+	border-radius: 4px;
+	background: #f2f2f2;
+	color: #222;
+	box-shadow: 0 8px 28px rgb(0 0 0 / 45%);
+}
+.vo-session-heading {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.vo-session-status {
+	color: #555;
+}
+.vo-session-title {
+	font-size: 15px;
+	text-align: center;
+}
+.vo-session-buttons {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.vo-session-choices {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(80px, 1fr));
+	gap: 8px;
+}
+.vo-session-choices .vo-session-button {
+	flex-direction: column;
+	min-height: 72px;
+}
+.vo-session-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-height: 29px;
+	padding: 4px 12px;
+	border: 1px solid #a5a5a5;
+	border-radius: 3px;
+	background: linear-gradient(#fff, #e5e5e5);
+	color: #292929;
+	font: inherit;
+	cursor: pointer;
+}
+.vo-session-button:hover,
+.vo-session-button:focus-visible {
+	border-color: #7c9fc5;
+	background: linear-gradient(#eef7ff, #d2e4f6);
+	outline: none;
+}
+.vo-session-primary {
+	border-color: #5e88b5;
+}
+@media (max-width: 480px) {
+	.vo-session-choices {
+		grid-template-columns: repeat(2, 1fr);
+	}
+}

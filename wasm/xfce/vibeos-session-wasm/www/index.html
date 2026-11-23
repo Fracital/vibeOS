@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vibeOS Session</title>
+<style>
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		background: #3c6e9f;
+	}
+</style>
+</head>
+<body>
+<!-- One XFCE session: broadwayd, the D-Bus session bus and the process
+     kernel run in this page, every program in its own worker
+     (docs/VIBEOS_SESSION.md). broadway.js is the one file of that name
+     next to this page, loaded by broadway-socket.js; the Broadway screen is
+     the size of this page. -->
+<script>
+window.vibeosSplitNoApps = true;
+window.vibeosSplitStarted = new Promise((resolve)=>{
+	window.vibeosSplitReady = resolve;
+});
+</script>
+<script src="broadway-socket.js"></script>
+<script src="broadway-split.js"></script>
+<script type="module" src="vibeos-session.mjs"></script>
+</body>
+</html>

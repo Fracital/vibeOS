@@ -1,0 +1,1321 @@
+// vibeOS as the window manager of GTK Broadway toplevels
+// (docs/GTK_WINDOW_MANAGER.md).
+//
+// A native runtime page (broadwayd.wasm, upstream broadway.js and the
+// program workers) runs in a hidden same-origin frame. After broadway.js has
+// loaded and before it spawns a program, the page calls
+// window.parent.vibeosGtkWm.attach(window). From then on every GTK surface is
+// a canvas in this document:
+//
+//  - a toplevel (dialogs included) is the content of a vibeOS window, so the
+//    vibeOS frame, titlebar, taskbar entry, stacking and focus are the ones
+//    of every other vibeOS window;
+//  - a popup (menus, combo lists, tooltips: GDK_WINDOW_TEMP surfaces) and an
+//    unframed type hint (dock, splash, notification, drag icon) is an overlay
+//    at its root coordinates.
+//
+// The Broadway root is the vibeOS desktop area: root (0, 0) is the top left
+// corner of the workarea and the screen size broadwayd reports to GDK is the
+// workarea size, following viewport and panel changes.
+//
+// broadway.js stays the unmodified upstream file. It is a classic script, so
+// its functions and variables are properties of the frame's window: attach ()
+// replaces the surface commands (create, show, hide, delete, move and
+// resize, transient parent) and the event position helpers, and feeds the
+// canvases' DOM events to the upstream input handlers. Window manager
+// requests that broadway.js has no message for go over a broadwayd manager
+// stream of the vibeOS toplevel registry
+// (wasm/xfce/xfw-broadway/broadway-toplevel-protocol.h): the registry tells
+// the title, icon, state, type hint and modality of every toplevel, and its
+// TOPLEVEL_ACTION request activates, closes and resizes them.
+//
+// Window identity: one page can run many programs (the vibeOS session,
+// docs/VIBEOS_NATIVE_SESSION.md). Every registry entry names the broadwayd
+// client connection that owns the toplevel and the pid and program name its
+// GDK client published, so each managed window carries the identity of the
+// program that owns its surface (taskbar group, fallback title and icon),
+// resolved by the frame's identity callback (setGtkWmIdentity) when there is
+// one.
+import type { DesktopAPI, DesktopWindow } from './types';
+import type { PanelInsets } from './xfceLayout';
+import './gtkWm.css';
+
+// the generic GTK icon (nativeGtkIcon in nativeGtk.ts)
+const genericGtkIcon = 'apps/16/cs-windows.png';
+
+// broadway-toplevel-protocol.h
+const requestWatchToplevels = 0x7604;
+const requestToplevelAction = 0x7605;
+const replyToplevel = 0x7600;
+const replyIcon = 0x7601;
+const replyRemoved = 0x7602;
+const replyStacking = 0x7603;
+const actionActivate = 1;
+const actionClose = 2;
+const actionUnmaximize = 6;
+const actionMoveResize = 9;
+const stateMinimized = 1 << 1;
+const stateMaximized = 1 << 2;
+const stateModal = 1 << 18;
+
+// GdkWindowTypeHint values that get no vibeOS frame
+const hintDesktop = 7;
+const unframedHints = new Set([
+	2, // MENU
+	4, // SPLASHSCREEN
+	6, // DOCK
+	hintDesktop,
+	8, // DROPDOWN_MENU
+	9, // POPUP_MENU
+	10, // TOOLTIP
+	11, // NOTIFICATION
+	12, // COMBO
+	13, // DND
+]);
+
+interface Positions {
+	rootX: number;
+	rootY: number;
+	winX: number;
+	winY: number;
+}
+
+interface SurfaceCanvas extends HTMLCanvasElement {
+	surface?: BroadwaySurface;
+}
+
+// the surface record of upstream broadway.js (cmdCreateSurface)
+interface BroadwaySurface {
+	id: number;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	isTemp: boolean;
+	positioned: boolean;
+	transientParent: number;
+	visible: boolean;
+	imageData: ImageData | null;
+	canvas: SurfaceCanvas;
+	toplevelElement: HTMLElement;
+}
+
+interface BroadwayDaemon {
+	_broadway_wasm_daemon_client_open(): number;
+	_broadway_wasm_daemon_client_write(id: number, ptr: number, length: number): number;
+	_broadway_wasm_daemon_client_read(id: number, ptr: number, max: number): number;
+	_broadway_wasm_daemon_client_close(id: number): void;
+	_broadway_wasm_browser_send(ptr: number, length: number): number;
+}
+
+// broadway-socket.js helpers
+interface BroadwayHelpers {
+	scratch(module: BroadwayDaemon): (bytes: Uint8Array) => number;
+	readAll(module: BroadwayDaemon, read: (ptr: number, max: number) => number): { bytes: Uint8Array; closed: boolean };
+}
+
+// the globals of upstream broadway.js and broadway-split.js in the frame
+interface BroadwayPage extends Window {
+	surfaces: Record<number, BroadwaySurface | undefined>;
+	stackingOrder: BroadwaySurface[];
+	grab: { window: number | null; ownerEvents: boolean; implicit: boolean };
+	lastX: number;
+	lastY: number;
+	lastState: number;
+	realWindowWithMouse: number;
+	windowWithMouse: number;
+	active: boolean;
+	inputSocket: unknown;
+	sendInput(cmd: string, args: number[]): void;
+	sendConfigureNotify(surface: BroadwaySurface): void;
+	resizeCanvas(canvas: HTMLCanvasElement, width: number, height: number): void;
+	restackWindows(): void;
+	doUngrab(): void;
+	updateForEvent(event: UIEvent): void;
+	getEffectiveEventTarget(id: number): number;
+	getPositionsFromAbsCoord(x: number, y: number, relativeId: number): Positions;
+	getPositionsFromEvent(event: MouseEvent, relativeId: number): Positions;
+	cmdCreateSurface(id: number, x: number, y: number, width: number, height: number, isTemp: boolean): void;
+	cmdShowSurface(id: number): void;
+	cmdHideSurface(id: number): void;
+	cmdDeleteSurface(id: number): void;
+	cmdMoveResizeSurface(
+		id: number,
+		hasPos: number,
+		x: number,
+		y: number,
+		hasSize: number,
+		width: number,
+		height: number
+	): void;
+	cmdSetTransientFor(id: number, parentId: number): void;
+	onMouseMove(event: MouseEvent): boolean | void;
+	onMouseOver(event: MouseEvent): boolean | void;
+	onMouseOut(event: MouseEvent): boolean | void;
+	onMouseDown(event: MouseEvent): boolean | void;
+	onMouseUp(event: MouseEvent): boolean | void;
+	onKeyDown(event: KeyboardEvent): boolean;
+	onKeyPress(event: KeyboardEvent): boolean;
+	onKeyUp(event: KeyboardEvent): boolean;
+	start(): void;
+	// broadway-split.js: moves broadwayd's output to the clients and broadway.js
+	vibeosSplitFlush?: () => void;
+	vibeosDaemon?: BroadwayDaemon;
+	vibeosBroadway?: BroadwayHelpers;
+}
+
+export interface GtkWmAttachOptions {
+	// the application's vibeOS id (taskbar grouping), its fallback title and icon
+	appId?: string;
+	title?: string;
+	icon?: string;
+	// the identity of the program that owns a toplevel, when the page runs
+	// several programs; null keeps the page's appId, title and icon
+	identify?: GtkWmIdentify;
+}
+
+// who owns a toplevel, from broadwayd's toplevel registry
+export interface GtkWmOwner {
+	// broadwayd's id of the client connection that owns the toplevel (its
+	// own counter, not the page's stream ids)
+	clientId: number;
+	// what the owning GDK client published: getpid () (in a vibeOS process
+	// kernel, the kernel's pid), g_get_prgname () and the program class
+	pid: number;
+	appName: string;
+	className: string;
+}
+
+export interface GtkWmIdentity {
+	appId: string;
+	title: string;
+	icon: string;
+	// the program and process that own the window, when known
+	program?: string;
+	pid?: number;
+}
+
+export type GtkWmIdentify = (owner: GtkWmOwner) => GtkWmIdentity | null;
+
+// identity callbacks of runtime frames, set by the module that creates the
+// frame before the page attaches
+const frameIdentities = new WeakMap<Element, GtkWmIdentify>();
+export function setGtkWmIdentity(frame: Element, identify: GtkWmIdentify): void {
+	frameIdentities.set(frame, identify);
+}
+
+export interface GtkWmWindowInfo {
+	id: number;
+	windowId: string;
+	// the identity the window carries (GtkWmIdentity)
+	appId: string;
+	program: string;
+	pid: number;
+	title: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	modal: boolean;
+	transientFor: number;
+	minimized: boolean;
+}
+
+export interface GtkWmOverlayInfo {
+	id: number;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	visible: boolean;
+}
+
+export interface GtkWmSession {
+	appId: string;
+	windows: GtkWmWindowInfo[];
+	overlays: GtkWmOverlayInfo[];
+	// the root (screen) size last sent to broadwayd
+	root: { width: number; height: number };
+}
+
+// window.vibeosGtkWm, what a runtime page in a frame calls
+export interface GtkWindowManager {
+	version: 1;
+	attach(page: Window, options?: GtkWmAttachOptions): void;
+	detach(page: Window): void;
+	// activates the topmost window with this vibeOS application id, in any
+	// attached page; false when there is none
+	activate(appId: string): boolean;
+	sessions(): GtkWmSession[];
+}
+
+declare global {
+	interface Window {
+		vibeosGtkWm?: GtkWindowManager;
+	}
+}
+
+interface GtkWmHost {
+	api: DesktopAPI;
+	root: HTMLElement;
+	windowsLayer: HTMLElement;
+	workarea: () => PanelInsets;
+}
+
+interface RegistryEntry {
+	title: string;
+	state: number;
+	typeHint: number;
+	transientFor: number;
+	icon: string;
+	clientId: number;
+	pid: number;
+	appName: string;
+	className: string;
+}
+
+interface Geometry {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+interface FramedSurface {
+	surface: BroadwaySurface;
+	win: DesktopWindow;
+	holder: HTMLDivElement;
+	// set when GTK destroyed or hid the window: the vibeOS close goes through
+	allowClose: boolean;
+	identity: GtkWmIdentity;
+	// whether the identity came from the owner (not the page's default)
+	identified: boolean;
+	// MOVE_RESIZE requests GTK has not answered yet, oldest first
+	pending: Geometry[];
+	syncFrame: number;
+	cleanup: () => void;
+}
+
+// broadwayd puts a toplevel created at (0, 0), GTK's "no position", at
+// (100, 100) (broadway-server.c, broadway_server_new_window). vibeOS cascades
+// such windows by this step, as a window manager places windows that asked
+// for no position, so they do not open exactly over each other
+const broadwaydDefault = 100;
+const cascadeStep = 32;
+
+const sameGeometry = (a: Geometry, b: Geometry): boolean =>
+	a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+class GtkWmRuntime {
+	private readonly page: BroadwayPage;
+	private readonly host: GtkWmHost;
+	private readonly appId: string;
+	private readonly title: string;
+	private readonly icon: string;
+	private readonly identify: GtkWmIdentify | null;
+	private readonly daemon: BroadwayDaemon;
+	private readonly helpers: BroadwayHelpers;
+	private readonly toHeap: (bytes: Uint8Array) => number;
+	private readonly stream: number;
+	private readonly framed = new Map<number, FramedSurface>();
+	private readonly overlays = new Set<number>();
+	private readonly registry = new Map<number, RegistryEntry>();
+	private readonly overlay: HTMLDivElement;
+	private readonly underlay: HTMLDivElement;
+	private readonly restores: Array<() => void> = [];
+	private readonly blockedButtons = new Set<number>();
+	private replyBuffer = new Uint8Array(0);
+	private serial = 0;
+	private focusedId = -1;
+	private drainQueued = false;
+	private flushQueued = false;
+	private rootSize = { width: 0, height: 0 };
+	private detached = false;
+	private readonly timer: number;
+
+	constructor(page: BroadwayPage, host: GtkWmHost, options: GtkWmAttachOptions) {
+		const daemon = page.vibeosDaemon;
+		const helpers = page.vibeosBroadway;
+		if (daemon == null || helpers == null)
+			throw new Error('vibeosGtkWm.attach: the page has no broadwayd (load broadway-split.js first)');
+		if (typeof page.cmdCreateSurface !== 'function')
+			throw new Error('vibeosGtkWm.attach: broadway.js is not loaded');
+		if (typeof page.vibeosSplitFlush !== 'function')
+			throw new Error('vibeosGtkWm.attach: broadway-split.js has no vibeosSplitFlush (an older runtime copy)');
+		this.page = page;
+		this.host = host;
+		this.daemon = daemon;
+		this.helpers = helpers;
+		this.appId = options.appId ?? 'gtk';
+		this.title = options.title ?? 'GTK';
+		this.icon = options.icon ?? genericGtkIcon;
+		this.identify = options.identify ?? null;
+		this.toHeap = helpers.scratch(daemon);
+		this.stream = daemon._broadway_wasm_daemon_client_open();
+		if (this.stream < 0) throw new Error(`vibeosGtkWm.attach: broadwayd refused a manager stream (${this.stream})`);
+
+		this.overlay = document.createElement('div');
+		this.overlay.className = 'vo-gtk-overlay';
+		this.underlay = document.createElement('div');
+		this.underlay.className = 'vo-gtk-overlay vo-gtk-underlay';
+		host.root.append(this.overlay);
+		host.windowsLayer.before(this.underlay);
+
+		this.wrapDaemon();
+		this.wrapBroadway();
+		this.listenDocument();
+		this.request(requestWatchToplevels, [1]);
+		this.layoutChanged();
+		// broadwayd answers synchronously inside the writes wrapped above; the
+		// timer only covers bytes that arrive some other way
+		this.timer = window.setInterval(() => this.drain(), 250);
+		page.addEventListener('pagehide', () => this.detach());
+	}
+
+	// the vibeOS root origin in viewport coordinates and the root size
+	private origin(): { x: number; y: number } {
+		const area = this.host.workarea();
+		return { x: area.left, y: area.top };
+	}
+
+	private screen(): { width: number; height: number } {
+		const area = this.host.workarea();
+		return {
+			width: Math.max(1, window.innerWidth - area.left - area.right),
+			height: Math.max(1, window.innerHeight - area.top - area.bottom),
+		};
+	}
+
+	layoutChanged(): void {
+		if (this.detached) return;
+		const origin = this.origin();
+		const size = this.screen();
+		for (const layer of [this.overlay, this.underlay]) {
+			layer.style.left = `${origin.x}px`;
+			layer.style.top = `${origin.y}px`;
+			layer.style.width = `${size.width}px`;
+			layer.style.height = `${size.height}px`;
+		}
+		if (size.width !== this.rootSize.width || size.height !== this.rootSize.height) {
+			this.rootSize = size;
+			this.page.sendInput('d', [size.width, size.height]);
+		}
+		for (const entry of this.framed.values()) this.scheduleSync(entry);
+	}
+
+	// ---- the registry stream ----
+
+	private request(type: number, payload: number[]): void {
+		const bytes = new Uint8Array(12 + payload.length * 4);
+		const view = new DataView(bytes.buffer);
+		view.setUint32(0, bytes.length, true);
+		view.setUint32(4, ++this.serial, true);
+		view.setUint32(8, type, true);
+		payload.forEach((value, i) => view.setInt32(12 + i * 4, value | 0, true));
+		if (this.writeStream(this.stream, this.toHeap(bytes), bytes.length) < 0)
+			throw new Error('vibeosGtkWm: write to broadwayd failed');
+		// what broadwayd sent the owning client (a WM_REQUEST, a
+		// DELETE_NOTIFY) and broadway.js (a raise) leaves the page in the
+		// split's drain, after the current command
+		this.flushQueued = true;
+		this.drainSoon();
+	}
+
+	private writeStream: (id: number, ptr: number, length: number) => number = () => -1;
+
+	private action(id: number, action: number, x = 0, y = 0, width = 0, height = 0): void {
+		if (this.detached) return;
+		this.request(requestToplevelAction, [id, action, x, y, width, height]);
+	}
+
+	private drainSoon(): void {
+		if (this.drainQueued) return;
+		this.drainQueued = true;
+		queueMicrotask(() => {
+			this.drainQueued = false;
+			if (this.flushQueued && !this.detached) {
+				this.flushQueued = false;
+				this.page.vibeosSplitFlush?.();
+			}
+			this.drain();
+		});
+	}
+
+	private drain(): void {
+		if (this.detached) return;
+		const got = this.helpers.readAll(this.daemon, (ptr, max) =>
+			this.daemon._broadway_wasm_daemon_client_read(this.stream, ptr, max)
+		);
+		if (got.bytes.length > 0) {
+			const all = new Uint8Array(this.replyBuffer.length + got.bytes.length);
+			all.set(this.replyBuffer);
+			all.set(got.bytes, this.replyBuffer.length);
+			let at = 0;
+			const view = new DataView(all.buffer);
+			while (all.length - at >= 12) {
+				const size = view.getUint32(at, true);
+				if (size < 12) {
+					console.error(`vibeosGtkWm: bad reply size ${size}`);
+					at = all.length;
+					break;
+				}
+				if (all.length - at < size) break;
+				this.reply(new DataView(all.buffer, at, size), all.subarray(at, at + size));
+				at += size;
+			}
+			this.replyBuffer = all.slice(at);
+		}
+		if (got.closed) this.detach();
+	}
+
+	private reply(view: DataView, bytes: Uint8Array): void {
+		const type = view.getUint32(8, true);
+		const u32 = (offset: number) => view.getUint32(offset, true);
+		const i32 = (offset: number) => view.getInt32(offset, true);
+		switch (type) {
+			case replyToplevel: {
+				const id = u32(12);
+				// title NUL app id NUL class NUL
+				const titleLength = u32(56);
+				const appLength = u32(60);
+				const classLength = u32(64);
+				const text = (at: number, length: number) =>
+					new TextDecoder().decode(
+						bytes.subarray(Math.min(at, bytes.length), Math.min(at + length, bytes.length))
+					);
+				const previous = this.registry.get(id);
+				const entry: RegistryEntry = {
+					title: text(68, titleLength),
+					state: u32(24),
+					typeHint: u32(28),
+					transientFor: i32(32),
+					icon: previous?.icon ?? '',
+					clientId: u32(16),
+					pid: u32(20),
+					appName: text(68 + titleLength + 1, appLength),
+					className: text(68 + titleLength + 1 + appLength + 1, classLength),
+				};
+				this.registry.set(id, entry);
+				this.applyRegistry(id, entry, previous);
+				break;
+			}
+			case replyIcon: {
+				const id = u32(12);
+				const width = u32(16);
+				const height = u32(20);
+				const entry = this.registry.get(id);
+				if (entry == null || width === 0 || height === 0 || bytes.length < 24 + width * height * 4) break;
+				const canvas = document.createElement('canvas');
+				canvas.width = width;
+				canvas.height = height;
+				const context = canvas.getContext('2d');
+				if (context == null) break;
+				const pixels = new ImageData(width, height);
+				pixels.data.set(bytes.subarray(24, 24 + width * height * 4));
+				context.putImageData(pixels, 0, 0);
+				entry.icon = canvas.toDataURL('image/png');
+				this.framed.get(id)?.win.setIcon(entry.icon);
+				break;
+			}
+			case replyRemoved:
+				// a hidden toplevel is removed as well; the surface commands own
+				// the windows, so the entry stays for the next show
+				break;
+			case replyStacking: {
+				const active = i32(12);
+				const changed = active !== this.focusedId;
+				this.focusedId = active;
+				if (changed) this.followFocus(active);
+				break;
+			}
+			default:
+				// events (type 0) and the end of the snapshot
+				break;
+		}
+	}
+
+	private applyRegistry(id: number, entry: RegistryEntry, previous: RegistryEntry | undefined): void {
+		const framed = this.framed.get(id);
+		if (framed == null) return;
+		// the owner was not known when the window opened
+		if (!framed.identified) {
+			const identity = this.identityOf(id);
+			if (identity) this.applyIdentity(framed, identity);
+		}
+		if (entry.title && entry.title !== previous?.title) framed.win.setTitle(entry.title);
+		framed.win.setModal((entry.state & stateModal) !== 0);
+		// the application maximized or unmaximized its window
+		const maximized = (entry.state & stateMaximized) !== 0;
+		const wasMaximized = previous != null && (previous.state & stateMaximized) !== 0;
+		if (maximized !== wasMaximized && maximized !== framed.win.isMaximized()) framed.win.toggleMaximize();
+		const parent = this.framed.get(entry.transientFor);
+		if (parent) framed.win.setTransientFor(parent.win);
+	}
+
+	// the identity of the program that owns toplevel ID; null until the
+	// registry has the toplevel or when the page has no identity callback
+	private identityOf(id: number): GtkWmIdentity | null {
+		const entry = this.registry.get(id);
+		if (this.identify == null || entry == null) return null;
+		try {
+			return this.identify({
+				clientId: entry.clientId,
+				pid: entry.pid,
+				appName: entry.appName,
+				className: entry.className,
+			});
+		} catch (error) {
+			console.error('vibeosGtkWm: identity callback failed', error);
+			return null;
+		}
+	}
+
+	private applyIdentity(framed: FramedSurface, identity: GtkWmIdentity): void {
+		const element = framed.win.element;
+		framed.identified = true;
+		const previous = framed.identity;
+		framed.identity = identity;
+		element.dataset.gtkApp = identity.appId;
+		if (identity.program) element.dataset.gtkProgram = identity.program;
+		if (identity.pid) element.dataset.gtkPid = String(identity.pid);
+		if (identity.appId !== previous.appId) framed.win.setAppId(identity.appId);
+		const entry = this.registry.get(framed.surface.id);
+		if (!entry?.title && identity.title !== previous.title) framed.win.setTitle(identity.title);
+		if (!entry?.icon && identity.icon !== previous.icon) framed.win.setIcon(identity.icon);
+	}
+
+	// broadwayd moved the keyboard focus (a click, a new window, an
+	// application's gtk_window_present): the vibeOS window follows when the
+	// active vibeOS window is one of this runtime's or there is none
+	private followFocus(id: number): void {
+		const target = this.framed.get(id);
+		if (target == null || target.win.element.classList.contains('vo-active')) return;
+		const active = this.host.windowsLayer.querySelector<HTMLElement>('.vo-window.vo-active:not([hidden])');
+		const ours = active == null || [...this.framed.values()].some((entry) => entry.win.element === active);
+		if (ours) target.win.focus();
+	}
+
+	// ---- broadway.js ----
+
+	private wrapDaemon(): void {
+		const daemon = this.daemon;
+		const write = daemon._broadway_wasm_daemon_client_write;
+		const send = daemon._broadway_wasm_browser_send;
+		this.writeStream = write.bind(daemon);
+		daemon._broadway_wasm_daemon_client_write = (id, ptr, length) => {
+			const result = write.call(daemon, id, ptr, length);
+			this.drainSoon();
+			return result;
+		};
+		daemon._broadway_wasm_browser_send = (ptr, length) => {
+			const result = send.call(daemon, ptr, length);
+			this.drainSoon();
+			return result;
+		};
+		this.restores.push(() => {
+			daemon._broadway_wasm_daemon_client_write = write;
+			daemon._broadway_wasm_browser_send = send;
+		});
+	}
+
+	private replace<K extends keyof BroadwayPage>(name: K, value: BroadwayPage[K]): BroadwayPage[K] {
+		const page = this.page;
+		const original = page[name];
+		page[name] = value;
+		this.restores.push(() => {
+			page[name] = original;
+		});
+		return original;
+	}
+
+	private wrapBroadway(): void {
+		const page = this.page;
+		const originalSetTransient = page.cmdSetTransientFor;
+		this.replace('cmdCreateSurface', (id, x, y, width, height, isTemp) =>
+			this.createSurface(id, x, y, width, height, isTemp)
+		);
+		this.replace('cmdShowSurface', (id) => this.showSurface(id));
+		this.replace('cmdHideSurface', (id) => this.hideSurface(id));
+		this.replace('cmdDeleteSurface', (id) => this.deleteSurface(id));
+		this.replace('cmdMoveResizeSurface', (id, hasPos, x, y, hasSize, width, height) =>
+			this.moveResizeSurface(id, hasPos !== 0, x, y, hasSize !== 0, width, height)
+		);
+		this.replace('cmdSetTransientFor', (id, parentId) => {
+			originalSetTransient(id, parentId);
+			const child = this.framed.get(id);
+			const parent = this.framed.get(parentId);
+			if (child) child.win.setTransientFor(parent?.win ?? null);
+		});
+		// positions relative to the vibeOS root, not to the frame's page
+		this.replace('getPositionsFromEvent', (event, relativeId) => {
+			const origin = this.origin();
+			const positions = page.getPositionsFromAbsCoord(
+				Math.round(event.clientX - origin.x),
+				Math.round(event.clientY - origin.y),
+				relativeId
+			);
+			page.lastX = positions.rootX;
+			page.lastY = positions.rootY;
+			return positions;
+		});
+		// broadway-socket.js runs start () once the socket opens: report the
+		// vibeOS root size, not the hidden frame's
+		this.replace('start', () => {
+			this.rootSize = { width: 0, height: 0 };
+			this.layoutChanged();
+		});
+		page.onresize = null;
+		// the socket may already be open (start () ran with the frame's size)
+		if (page.active) this.rootSize = { width: 0, height: 0 };
+	}
+
+	private createSurface(id: number, x: number, y: number, width: number, height: number, isTemp: boolean): void {
+		const page = this.page;
+		const canvas: SurfaceCanvas = document.createElement('canvas');
+		canvas.width = width;
+		canvas.height = height;
+		canvas.className = 'vo-gtk-surface';
+		const surface: BroadwaySurface = {
+			id,
+			x,
+			y,
+			width,
+			height,
+			isTemp,
+			positioned: isTemp,
+			transientParent: 0,
+			visible: false,
+			imageData: null,
+			canvas,
+			toplevelElement: canvas,
+		};
+		canvas.surface = surface;
+		canvas.style.visibility = 'hidden';
+		this.listenCanvas(canvas);
+		page.surfaces[id] = surface;
+		page.stackingOrder.push(surface);
+		page.sendConfigureNotify(surface);
+	}
+
+	private unframed(surface: BroadwaySurface): boolean {
+		if (surface.isTemp) return true;
+		const entry = this.registry.get(surface.id);
+		return entry != null && unframedHints.has(entry.typeHint);
+	}
+
+	private showSurface(id: number): void {
+		const page = this.page;
+		const surface = page.surfaces[id];
+		if (surface == null || surface.visible) return;
+		surface.visible = true;
+		// what GDK published before mapping (type hint, title, modality)
+		this.drain();
+		const existing = this.framed.get(id);
+		if (existing) {
+			// deiconified
+			existing.surface.canvas.style.visibility = 'visible';
+			if (existing.win.element.hidden) existing.win.focus();
+			return;
+		}
+		if (this.unframed(surface)) {
+			const layer = this.registry.get(id)?.typeHint === hintDesktop ? this.underlay : this.overlay;
+			this.overlays.add(id);
+			surface.canvas.style.left = `${surface.x}px`;
+			surface.canvas.style.top = `${surface.y}px`;
+			surface.canvas.style.visibility = 'visible';
+			layer.append(surface.canvas);
+			page.restackWindows();
+			return;
+		}
+		this.openFrame(surface);
+		page.restackWindows();
+	}
+
+	private openFrame(surface: BroadwaySurface): void {
+		const id = surface.id;
+		const entry = this.registry.get(id);
+		const holder = document.createElement('div');
+		holder.className = 'vo-gtk-holder';
+		holder.tabIndex = -1;
+		let framed: FramedSurface | null = null;
+		const owned = this.identityOf(id);
+		const identity: GtkWmIdentity = owned ?? { appId: this.appId, title: this.title, icon: this.icon };
+		const win = this.host.api.openWindow({
+			title: entry?.title || identity.title,
+			appId: identity.appId,
+			icon: entry?.icon || identity.icon,
+			width: surface.width,
+			height: Math.max(0, surface.height - 20),
+			minWidth: 120,
+			minHeight: 10,
+			beforeClose: () => {
+				if (framed == null || framed.allowClose || this.detached) return true;
+				// like the close button of xfwm4: WM_DELETE_WINDOW, the
+				// application decides (Mousepad asks to save first)
+				this.action(id, actionClose);
+				return false;
+			},
+			render: (target) => {
+				target.content.classList.add('vo-gtk-content');
+				target.content.append(holder);
+				return () => framed?.cleanup();
+			},
+		});
+		const element = win.element;
+		element.dataset.gtkSurface = String(id);
+		element.dataset.gtkApp = identity.appId;
+		if (identity.program) element.dataset.gtkProgram = identity.program;
+		if (identity.pid) element.dataset.gtkPid = String(identity.pid);
+		surface.canvas.style.left = '0';
+		surface.canvas.style.top = '0';
+		surface.canvas.style.visibility = 'visible';
+		holder.append(surface.canvas);
+
+		const listeners: Array<() => void> = [];
+		const on = <K extends keyof HTMLElementEventMap>(
+			node: HTMLElement,
+			type: K,
+			listener: (event: HTMLElementEventMap[K]) => void
+		) => {
+			node.addEventListener(type, listener);
+			listeners.push(() => node.removeEventListener(type, listener));
+		};
+		const current: FramedSurface = {
+			surface,
+			win,
+			holder,
+			allowClose: false,
+			identity,
+			identified: owned != null,
+			pending: [],
+			syncFrame: 0,
+			cleanup: () => {
+				for (const remove of listeners) remove();
+				resizeObserver.disconnect();
+				styleObserver.disconnect();
+				cancelAnimationFrame(current.syncFrame);
+				if (this.framed.get(id) === current) this.framed.delete(id);
+			},
+		};
+		framed = current;
+		this.framed.set(id, current);
+
+		// keyboard: the focused vibeOS window's holder has the DOM focus and
+		// its keys go to broadwayd, which sends them to its focused window.
+		// vibeOS shortcuts run before, in the capture phase, and cancel the
+		// chords they use.
+		on(holder, 'keydown', (event) => {
+			if (!event.defaultPrevented) this.page.onKeyDown(event);
+		});
+		on(holder, 'keypress', (event) => {
+			if (!event.defaultPrevented) this.page.onKeyPress(event);
+		});
+		on(holder, 'keyup', (event) => {
+			if (!event.defaultPrevented) this.page.onKeyUp(event);
+		});
+
+		const resizeObserver = new ResizeObserver(() => this.scheduleSync(current));
+		resizeObserver.observe(holder);
+		// a press on the frame (titlebar, border) keeps the keyboard on the GTK
+		// surface, as xfwm4's frame never takes the focus from the client;
+		// without this the browser moves it to the focusable desktop root
+		element.addEventListener('mousedown', (event) => {
+			const target = event.target instanceof Element ? event.target : null;
+			if (target == null || holder.contains(target)) return;
+			const control = target.closest('button, input, select, textarea, a, [tabindex]');
+			if (control != null && element.contains(control)) return;
+			event.preventDefault();
+			if (element.classList.contains('vo-active') && document.activeElement !== holder)
+				holder.focus({ preventScroll: true });
+		});
+		let wasActive = element.classList.contains('vo-active');
+		let wasHidden = element.hidden;
+		let wasMaximized = element.classList.contains('vo-maximized');
+		const styleObserver = new MutationObserver(() => {
+			this.scheduleSync(current);
+			const active = element.classList.contains('vo-active');
+			const hidden = element.hidden;
+			const maximized = element.classList.contains('vo-maximized');
+			if (active && !hidden && (!wasActive || wasHidden)) this.activated(current);
+			// vibeOS restored a window the application had maximized
+			if (wasMaximized && !maximized && (this.registry.get(id)?.state ?? 0) & stateMaximized)
+				this.action(id, actionUnmaximize);
+			wasActive = active;
+			wasHidden = hidden;
+			wasMaximized = maximized;
+		});
+		styleObserver.observe(element, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+
+		if (entry) {
+			win.setModal((entry.state & stateModal) !== 0);
+			if (entry.state & stateMaximized && !win.isMaximized()) win.toggleMaximize();
+		}
+		const parentId = surface.transientParent || entry?.transientFor || 0;
+		const parent = this.framed.get(parentId);
+		if (parent) win.setTransientFor(parent.win);
+		// the window manager places the frame around where GTK put the window,
+		// or cascades a window GTK gave no position; syncNow then tells GTK
+		const unplaced =
+			parent == null && !surface.positioned && surface.x === broadwaydDefault && surface.y === broadwaydDefault;
+		this.placeFrame(current, unplaced ? this.cascade(current) : undefined);
+		this.syncNow(current);
+		if (element.classList.contains('vo-active')) this.activated(current);
+		// transients GTK mapped before this window
+		for (const other of this.framed.values()) {
+			if (other.surface.transientParent === id) other.win.setTransientFor(win);
+		}
+	}
+
+	// the vibeOS window became the active one: keyboard focus to its holder
+	// (not to a titlebar button the window remembered) and broadwayd's focus
+	// to its surface
+	private activated(entry: FramedSurface): void {
+		if (document.activeElement !== entry.holder) entry.holder.focus({ preventScroll: true });
+		const minimized = ((this.registry.get(entry.surface.id)?.state ?? 0) & stateMinimized) !== 0;
+		if (this.focusedId !== entry.surface.id || minimized) this.action(entry.surface.id, actionActivate);
+	}
+
+	// the frame offsets: holder position inside the window, and the frame's
+	// extra width and height
+	private frameMetrics(entry: FramedSurface): { left: number; top: number; extraWidth: number; extraHeight: number } {
+		const outer = entry.win.element.getBoundingClientRect();
+		const inner = entry.holder.getBoundingClientRect();
+		return {
+			left: Math.round(inner.left - outer.left),
+			top: Math.round(inner.top - outer.top),
+			extraWidth: Math.round(outer.width - inner.width),
+			extraHeight: Math.round(outer.height - inner.height),
+		};
+	}
+
+	// the first cascade place from broadwayd's default position where no other
+	// shown window has the top left corner of its content
+	private cascade(entry: FramedSurface): { x: number; y: number } {
+		const size = this.screen();
+		const corners: { x: number; y: number }[] = [];
+		for (const other of this.framed.values()) {
+			if (other === entry || other.win.element.hidden) continue;
+			const geometry = this.contentGeometry(other);
+			if (geometry) corners.push(geometry);
+		}
+		const width = Math.min(entry.surface.width, size.width / 2);
+		const height = Math.min(entry.surface.height, size.height / 2);
+		let x = broadwaydDefault;
+		let y = broadwaydDefault;
+		for (let i = 1; i <= 64; i++) {
+			const near = (corner: { x: number; y: number }) =>
+				Math.abs(corner.x - x) < cascadeStep / 2 && Math.abs(corner.y - y) < cascadeStep / 2;
+			if (!corners.some(near)) break;
+			x += cascadeStep;
+			y += cascadeStep;
+			// a new diagonal further right once the window would leave the desktop
+			if (x + width > size.width || y + height > size.height) {
+				x = broadwaydDefault + (i % 8) * cascadeStep * 2;
+				y = cascadeStep;
+			}
+		}
+		return { x, y };
+	}
+
+	// moves the vibeOS window so its content has GTK's root geometry (or the
+	// given position), as far as the workarea allows
+	private placeFrame(entry: FramedSurface, at?: { x: number; y: number }): void {
+		const { surface, win } = entry;
+		if (win.isMaximized() || entry.win.element.hidden) return;
+		const metrics = this.frameMetrics(entry);
+		const origin = this.origin();
+		win.setBounds(
+			origin.x + (at?.x ?? surface.x) - metrics.left,
+			origin.y + (at?.y ?? surface.y) - metrics.top,
+			surface.width + metrics.extraWidth,
+			surface.height + metrics.extraHeight
+		);
+	}
+
+	private contentGeometry(entry: FramedSurface): Geometry | null {
+		if (entry.win.element.hidden || !entry.win.element.isConnected) return null;
+		const rect = entry.holder.getBoundingClientRect();
+		if (rect.width < 1 || rect.height < 1) return null;
+		const origin = this.origin();
+		return {
+			x: Math.round(rect.left - origin.x),
+			y: Math.round(rect.top - origin.y),
+			width: Math.round(rect.width),
+			height: Math.round(rect.height),
+		};
+	}
+
+	private scheduleSync(entry: FramedSurface): void {
+		if (entry.syncFrame) return;
+		entry.syncFrame = requestAnimationFrame(() => {
+			entry.syncFrame = 0;
+			this.syncNow(entry);
+		});
+	}
+
+	// tells GTK where the vibeOS window put its content: a move is a
+	// configure notify (broadway.js's 'w'), a new size a MOVE_RESIZE action,
+	// which the owning GDK client performs with gdk_window_move_resize
+	private syncNow(entry: FramedSurface): void {
+		if (this.detached || entry.allowClose) return;
+		const geometry = this.contentGeometry(entry);
+		if (geometry == null) return;
+		const { surface } = entry;
+		if (geometry.x !== surface.x || geometry.y !== surface.y) {
+			surface.x = geometry.x;
+			surface.y = geometry.y;
+			this.page.sendConfigureNotify(surface);
+		}
+		if (geometry.width === surface.width && geometry.height === surface.height) return;
+		const last = entry.pending[entry.pending.length - 1];
+		if (last && sameGeometry(last, geometry)) return;
+		entry.pending.push(geometry);
+		if (entry.pending.length > 16) entry.pending.shift();
+		this.action(surface.id, actionMoveResize, geometry.x, geometry.y, geometry.width, geometry.height);
+	}
+
+	private moveResizeSurface(
+		id: number,
+		hasPos: boolean,
+		x: number,
+		y: number,
+		hasSize: boolean,
+		width: number,
+		height: number
+	): void {
+		const page = this.page;
+		const surface = page.surfaces[id];
+		if (surface == null) return;
+		if (hasPos) {
+			surface.positioned = true;
+			surface.x = x;
+			surface.y = y;
+		}
+		if (hasSize) {
+			surface.width = width;
+			surface.height = height;
+			page.resizeCanvas(surface.canvas, width, height);
+		}
+		const entry = this.framed.get(id);
+		if (entry) {
+			const answered = entry.pending.findIndex(
+				(e) => (!hasSize || (e.width === width && e.height === height)) && (!hasPos || (e.x === x && e.y === y))
+			);
+			if (answered >= 0) entry.pending.splice(0, answered + 1);
+			// GTK moved or resized the window itself (gtk_window_move,
+			// gtk_window_resize, a size below its minimum): the frame follows
+			else {
+				this.drain();
+				this.placeFrame(entry);
+			}
+			// GDK finishes a resize at the configure notify; it reports where
+			// the content really is
+			const geometry = this.contentGeometry(entry);
+			if (geometry) {
+				surface.x = geometry.x;
+				surface.y = geometry.y;
+			}
+			page.sendConfigureNotify(surface);
+			this.scheduleSync(entry);
+			return;
+		}
+		if (surface.visible && hasPos) {
+			surface.canvas.style.left = `${surface.x}px`;
+			surface.canvas.style.top = `${surface.y}px`;
+		}
+		page.sendConfigureNotify(surface);
+	}
+
+	private hideSurface(id: number): void {
+		const page = this.page;
+		if (page.grab.window === id) page.doUngrab();
+		const surface = page.surfaces[id];
+		if (surface == null || !surface.visible) return;
+		surface.visible = false;
+		this.drain();
+		const entry = this.framed.get(id);
+		if (entry) {
+			// gtk_window_iconify: GDK keeps the window, vibeOS minimizes it
+			if (((this.registry.get(id)?.state ?? 0) & stateMinimized) !== 0) {
+				entry.win.minimize();
+				return;
+			}
+			this.closeFrame(entry);
+		}
+		this.overlays.delete(id);
+		surface.canvas.style.visibility = 'hidden';
+		surface.canvas.remove();
+	}
+
+	private closeFrame(entry: FramedSurface): void {
+		entry.allowClose = true;
+		entry.win.close();
+		entry.cleanup();
+		entry.surface.canvas.remove();
+	}
+
+	private deleteSurface(id: number): void {
+		const page = this.page;
+		if (page.grab.window === id) page.doUngrab();
+		const surface = page.surfaces[id];
+		if (surface == null) return;
+		const index = page.stackingOrder.indexOf(surface);
+		if (index >= 0) page.stackingOrder.splice(index, 1);
+		const entry = this.framed.get(id);
+		if (entry) this.closeFrame(entry);
+		this.overlays.delete(id);
+		surface.canvas.remove();
+		if (page.windowWithMouse === id) page.windowWithMouse = 0;
+		if (page.realWindowWithMouse === id) page.realWindowWithMouse = 0;
+		delete page.surfaces[id];
+		this.registry.delete(id);
+	}
+
+	// ---- input ----
+
+	private ownCanvas(target: EventTarget | null): target is SurfaceCanvas {
+		return (
+			target instanceof HTMLCanvasElement &&
+			(target as SurfaceCanvas).surface != null &&
+			this.page.surfaces[(target as SurfaceCanvas).surface!.id] === (target as SurfaceCanvas).surface
+		);
+	}
+
+	// the visible modal transient blocking input to SURFACE, if any
+	private modalChild(id: number): FramedSurface | null {
+		for (const entry of this.framed.values()) {
+			if (entry.surface.transientParent !== id && this.registry.get(entry.surface.id)?.transientFor !== id)
+				continue;
+			if (entry.win.element.hidden) continue;
+			if (((this.registry.get(entry.surface.id)?.state ?? 0) & stateModal) === 0) continue;
+			return this.modalChild(entry.surface.id) ?? entry;
+		}
+		return null;
+	}
+
+	private listenCanvas(canvas: SurfaceCanvas): void {
+		const page = this.page;
+		canvas.addEventListener('pointerdown', (event) => {
+			const id = canvas.surface?.id ?? 0;
+			if (this.modalChild(id)) return;
+			if (event.pointerType === 'mouse' || event.pointerType === 'pen') canvas.setPointerCapture(event.pointerId);
+		});
+		canvas.addEventListener('mousedown', (event) => {
+			event.preventDefault();
+			const id = canvas.surface?.id ?? 0;
+			const modal = this.modalChild(id);
+			if (modal) {
+				// xfwm4 gives the activation to the modal dialog instead
+				this.blockedButtons.add(event.button);
+				modal.win.focus();
+				return;
+			}
+			page.onMouseDown(event);
+			const entry = this.framed.get(id);
+			if (entry && document.activeElement !== entry.holder) entry.holder.focus({ preventScroll: true });
+		});
+		canvas.addEventListener('mouseup', (event) => {
+			event.preventDefault();
+			if (this.blockedButtons.delete(event.button)) return;
+			page.onMouseUp(event);
+		});
+		canvas.addEventListener('mousemove', (event) => {
+			page.onMouseMove(event);
+		});
+		canvas.addEventListener('mouseover', (event) => {
+			page.onMouseOver(event);
+		});
+		canvas.addEventListener('mouseout', (event) => {
+			page.onMouseOut(event);
+		});
+		canvas.addEventListener(
+			'wheel',
+			(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				if (event.deltaY === 0) return;
+				page.updateForEvent(event);
+				const id = canvas.surface?.id ?? 0;
+				const positions = page.getPositionsFromEvent(event, id);
+				// broadway.js's onMouseWheel: 0 scrolls up, 1 down
+				page.sendInput('s', [
+					page.realWindowWithMouse,
+					id,
+					positions.rootX,
+					positions.rootY,
+					positions.winX,
+					positions.winY,
+					page.lastState,
+					event.deltaY > 0 ? 1 : 0,
+				]);
+			},
+			{ passive: false }
+		);
+		canvas.addEventListener('contextmenu', (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+		});
+	}
+
+	// While GTK holds an explicit pointer grab (an open menu, a combo list),
+	// pointer events outside this runtime's surfaces go to the grab window, as
+	// an X server sends them, and vibeOS does not act on that press.
+	private listenDocument(): void {
+		const page = this.page;
+		const grabbed = (event: Event): boolean =>
+			!this.detached && page.grab.window != null && !page.grab.implicit && !this.ownCanvas(event.target);
+		const pointerDown = (event: PointerEvent) => {
+			if (grabbed(event)) event.stopPropagation();
+		};
+		const mouseDown = (event: MouseEvent) => {
+			if (!grabbed(event)) return;
+			event.stopPropagation();
+			event.preventDefault();
+			page.onMouseDown(event);
+		};
+		const mouseUp = (event: MouseEvent) => {
+			if (!grabbed(event)) return;
+			event.stopPropagation();
+			event.preventDefault();
+			page.onMouseUp(event);
+		};
+		const mouseMove = (event: MouseEvent) => {
+			if (grabbed(event)) page.onMouseMove(event);
+		};
+		const onResize = () => this.layoutChanged();
+		document.addEventListener('pointerdown', pointerDown, true);
+		document.addEventListener('mousedown', mouseDown, true);
+		document.addEventListener('mouseup', mouseUp, true);
+		document.addEventListener('mousemove', mouseMove, true);
+		window.addEventListener('resize', onResize);
+		this.restores.push(() => {
+			document.removeEventListener('pointerdown', pointerDown, true);
+			document.removeEventListener('mousedown', mouseDown, true);
+			document.removeEventListener('mouseup', mouseUp, true);
+			document.removeEventListener('mousemove', mouseMove, true);
+			window.removeEventListener('resize', onResize);
+		});
+	}
+
+	// ---- lifetime ----
+
+	// the windows that carry vibeOS application id APPID
+	windowsOf(appId: string): DesktopWindow[] {
+		return [...this.framed.values()].filter((entry) => entry.identity.appId === appId).map((entry) => entry.win);
+	}
+
+	matches(page: Window): boolean {
+		return page === this.page;
+	}
+
+	isDetached(): boolean {
+		return this.detached;
+	}
+
+	// the runtime ended or its page went away: its windows close with it
+	detach(): void {
+		if (this.detached) return;
+		this.detached = true;
+		window.clearInterval(this.timer);
+		for (const entry of [...this.framed.values()]) this.closeFrame(entry);
+		for (const restore of this.restores.splice(0).reverse()) {
+			try {
+				restore();
+			} catch {
+				/* the frame's page may be gone */
+			}
+		}
+		try {
+			this.daemon._broadway_wasm_daemon_client_close(this.stream);
+		} catch {
+			/* the module may be gone */
+		}
+		this.overlay.remove();
+		this.underlay.remove();
+	}
+
+	session(): GtkWmSession {
+		const page = this.page;
+		return {
+			appId: this.appId,
+			windows: [...this.framed.values()].map((entry) => {
+				const registry = this.registry.get(entry.surface.id);
+				return {
+					id: entry.surface.id,
+					windowId: entry.win.element.dataset.windowId ?? '',
+					appId: entry.identity.appId,
+					program: entry.identity.program ?? '',
+					pid: entry.identity.pid ?? 0,
+					title: registry?.title ?? '',
+					x: entry.surface.x,
+					y: entry.surface.y,
+					width: entry.surface.width,
+					height: entry.surface.height,
+					modal: ((registry?.state ?? 0) & stateModal) !== 0,
+					transientFor: entry.surface.transientParent || registry?.transientFor || 0,
+					minimized: entry.win.element.hidden,
+				};
+			}),
+			overlays: [...this.overlays].flatMap((id) => {
+				const surface = page.surfaces[id];
+				return surface
+					? [
+							{
+								id,
+								x: surface.x,
+								y: surface.y,
+								width: surface.width,
+								height: surface.height,
+								visible: surface.visible,
+							},
+						]
+					: [];
+			}),
+			root: { ...this.rootSize },
+		};
+	}
+}
+
+// Installs window.vibeosGtkWm. layoutChanged () follows the workarea (panel
+// struts) into the Broadway root of every attached runtime.
+export function installGtkWm(host: GtkWmHost): { layoutChanged(): void } {
+	const runtimes: GtkWmRuntime[] = [];
+	const live = (): GtkWmRuntime[] => {
+		for (let i = runtimes.length - 1; i >= 0; i--) if (runtimes[i].isDetached()) runtimes.splice(i, 1);
+		return runtimes;
+	};
+	window.vibeosGtkWm = {
+		version: 1,
+		attach(page, options) {
+			if (live().some((runtime) => runtime.matches(page)))
+				throw new Error('vibeosGtkWm.attach: this page is already attached');
+			const element = page.frameElement instanceof HTMLElement ? page.frameElement : null;
+			const frame = element?.dataset;
+			runtimes.push(
+				new GtkWmRuntime(page as BroadwayPage, host, {
+					appId: options?.appId ?? frame?.gtkWmApp,
+					title: options?.title ?? frame?.gtkWmTitle,
+					icon: options?.icon ?? frame?.gtkWmIcon,
+					identify: options?.identify ?? (element ? frameIdentities.get(element) : undefined),
+				})
+			);
+		},
+		detach(page) {
+			for (const runtime of live()) if (runtime.matches(page)) runtime.detach();
+		},
+		activate: (appId) => {
+			const top = live()
+				.flatMap((runtime) => runtime.windowsOf(appId))
+				.sort((a, b) => Number(a.element.style.zIndex) - Number(b.element.style.zIndex))
+				.pop();
+			top?.focus();
+			return top != null;
+		},
+		sessions: () => live().map((runtime) => runtime.session()),
+	};
+	return {
+		layoutChanged: () => {
+			for (const runtime of live()) runtime.layoutChanged();
+		},
+	};
+}

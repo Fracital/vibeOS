@@ -1,0 +1,223 @@
+/* Xfconf settings applied by the HTML desktop adapter. */
+#vibeos-root {
+	--vo-panel-height: 26px;
+	--vo-panel-length: 100%;
+	--vo-workarea-top: 26px;
+	--vo-workarea-right: 0px;
+	--vo-workarea-bottom: 0px;
+	--vo-workarea-left: 0px;
+	--vo-ui-font: 'Open Sans', sans-serif;
+	--vo-ui-font-size: 10px;
+	--vo-window-opacity: 1;
+}
+/* Every panel window is placed by panelPlugins.ts from its /panels/panel-N
+   position, size, length and mode (panel-window.c geometry). */
+#vibeos-root .vo-panel {
+	right: auto;
+	justify-content: flex-start;
+	overflow: hidden;
+	opacity: var(--vo-panel-leave-opacity, 1);
+	transition:
+		transform 150ms ease,
+		opacity 130ms ease,
+		background-color 130ms ease;
+}
+#vibeos-root .vo-panel[hidden] {
+	display: none;
+}
+#vibeos-root .vo-panel:is(:hover, :focus-within) {
+	opacity: var(--vo-panel-enter-opacity, 1);
+}
+#vibeos-root .vo-panel[data-keep-below='true'] {
+	z-index: 5;
+}
+#vibeos-root .vo-panel:not([data-mode='horizontal']) {
+	flex-direction: column;
+	align-items: stretch;
+}
+#vibeos-root .vo-panel > .vo-panel-plugin {
+	flex-shrink: 0;
+}
+#vibeos-root .vo-panel:not([data-mode='horizontal']) > .vo-panel-plugin {
+	width: auto;
+	min-width: 0;
+	max-width: 100%;
+	min-height: var(--vo-panel-row-size, 26px);
+}
+#vibeos-root .vo-panel:not([data-mode='horizontal']) > .vo-applications {
+	width: auto !important;
+	min-width: 0 !important;
+	overflow: hidden;
+}
+#vibeos-root .vo-panel[data-mode='vertical'] > .vo-applications {
+	justify-content: center;
+	padding: 0;
+}
+#vibeos-root .vo-panel[data-mode='vertical'] > .vo-applications span {
+	display: none;
+}
+#vibeos-root .vo-panel:not([data-mode='horizontal']) > .vo-clock {
+	justify-content: center;
+	padding: 4px 2px;
+	white-space: normal;
+	text-align: center;
+	font-size: 11px;
+	line-height: 1.25;
+}
+#vibeos-root .vo-panel > .vo-docklike {
+	flex: 1 1 auto;
+}
+#vibeos-root .vo-panel:not([data-mode='horizontal']) > .vo-docklike {
+	flex-direction: column;
+	height: auto;
+	overflow-x: hidden;
+	overflow-y: auto;
+	padding: 4px 1px;
+}
+#vibeos-root .vo-applications,
+#vibeos-root .vo-clock {
+	background: transparent;
+}
+#vibeos-root .vo-panel .vo-docklike-item {
+	max-height: calc(var(--vo-panel-row-size, var(--vo-panel-height)) - 2px);
+}
+#vibeos-root .vo-panel[data-mode='horizontal'] .vo-docklike {
+	height: 100%;
+}
+#vibeos-root .vo-clock:hover::after,
+#vibeos-root .vo-clock:focus-visible::after {
+	top: 100%;
+}
+#vibeos-root .vo-panel[data-edge='bottom'] .vo-clock:is(:hover, :focus-visible)::after {
+	top: auto;
+	bottom: 100%;
+}
+#vibeos-root .vo-panel:not([data-mode='horizontal']) .vo-clock:is(:hover, :focus-visible)::after {
+	display: none;
+}
+/* The application menu opens next to the Applications Menu button; see setMenu(). */
+#vibeos-root .vo-application-menu {
+	top: var(--vo-workarea-top);
+	left: var(--vo-workarea-left);
+}
+/* Desktop icons stay inside the workarea once struts are not one top or bottom panel. */
+#vibeos-root:not([data-xfce-panel-count='1']) .vo-desktop-icons,
+#vibeos-root:is(
+		[data-xfce-panel-position='left'],
+		[data-xfce-panel-position='right'],
+		[data-xfce-panel-position='none']
+	)
+	.vo-desktop-icons {
+	inset: var(--vo-workarea-top) var(--vo-workarea-right) var(--vo-workarea-bottom) var(--vo-workarea-left);
+}
+/* Autohide: AUTOHIDE_BEHAVIOR_ALWAYS hides whenever the pointer leaves, and
+   INTELLIGENTLY only while a window overlaps the panel. A 3px strip stays on
+   screen at the edge the panel retracts to. */
+#vibeos-root
+	.vo-panel:is([data-autohide='always'], [data-autohide='intelligently'][data-occluded='true']):not(:hover):not(
+		:focus-within
+	):not(.vo-panel-dragging)[data-hide-edge='top'] {
+	transform: translateY(calc(-100% + 3px));
+}
+#vibeos-root
+	.vo-panel:is([data-autohide='always'], [data-autohide='intelligently'][data-occluded='true']):not(:hover):not(
+		:focus-within
+	):not(.vo-panel-dragging)[data-hide-edge='bottom'] {
+	transform: translateY(calc(100% - 3px));
+}
+#vibeos-root
+	.vo-panel:is([data-autohide='always'], [data-autohide='intelligently'][data-occluded='true']):not(:hover):not(
+		:focus-within
+	):not(.vo-panel-dragging)[data-hide-edge='left'] {
+	transform: translateX(calc(-100% + 3px));
+}
+#vibeos-root
+	.vo-panel:is([data-autohide='always'], [data-autohide='intelligently'][data-occluded='true']):not(:hover):not(
+		:focus-within
+	):not(.vo-panel-dragging)[data-hide-edge='right'] {
+	transform: translateX(calc(100% - 3px));
+}
+/* A panel stays revealed while one of its menus is open. */
+#vibeos-root:has(.vo-application-menu:not([hidden]), .vo-panel-popup, .vo-directory-menu-popup:not([hidden]))
+	.vo-panel {
+	transform: none !important;
+}
+#vibeos-root .vo-window.vo-workspace-hidden {
+	display: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+	#vibeos-root .vo-panel {
+		transition: none;
+	}
+}
+#vibeos-root .vo-application-menu:not([hidden]) {
+	z-index: 3500;
+}
+#vibeos-root .vo-window:not(.vo-window-chrome) {
+	opacity: var(--vo-window-opacity);
+}
+#vibeos-root[data-xfce-title-alignment='center'] .vo-window-title {
+	left: 78px;
+	right: 78px;
+	text-align: center;
+}
+#vibeos-root[data-xfce-title-alignment='right'] .vo-window-title {
+	left: 78px;
+	right: 84px;
+	text-align: right;
+}
+#vibeos-root[data-xfce-window-theme='Light'] .vo-titlebar {
+	background: #d9dce1;
+	color: #222;
+	box-shadow: inset 0 1px 0 #fff;
+}
+#vibeos-root[data-xfce-window-theme='Light'] .vo-window:not(.vo-window-chrome) {
+	background: #f1f1f1;
+}
+#vibeos-root[data-xfce-window-theme='Dark'] .vo-titlebar {
+	background: #272c33;
+	color: #eef1f5;
+}
+#vibeos-root[data-xfce-window-theme='Dark'] .vo-window:not(.vo-window-chrome) {
+	background: #343a40;
+}
+#vibeos-root[data-xfce-theme='Greybird'] .vo-titlebar {
+	background: linear-gradient(#d7dae0, #9eabb9);
+	border: 1px solid #8e9caa;
+	color: #252c34;
+}
+#vibeos-root[data-xfce-theme='Greybird'] .vo-window:not(.vo-window-chrome) {
+	outline: 1px solid #9aaab9;
+	background: #e6e8ec;
+}
+#vibeos-root[data-xfce-theme='Adwaita'] .vo-titlebar {
+	background: linear-gradient(#f5f5f5, #ddd);
+	border-bottom: 1px solid #c9c9c9;
+	color: #292929;
+}
+#vibeos-root[data-xfce-theme='Adwaita-dark'] .vo-titlebar {
+	background: linear-gradient(#3d4248, #30343a);
+	border-bottom: 1px solid #222;
+	color: #f2f2f2;
+}
+#vibeos-root[data-xfce-theme='Adwaita-dark'] .vo-app-root,
+#vibeos-root[data-xfce-theme='Adwaita-dark'] .vo-window:not(.vo-window-chrome) > .vo-window-content {
+	background: #343a40;
+	color: #e8ecef;
+}
+#vibeos-root[data-xfce-theme='HighContrast'] .vo-titlebar {
+	background: #000;
+	border-bottom: 2px solid #fff;
+	color: #fff;
+}
+#vibeos-root[data-xfce-theme='HighContrast'] .vo-window:not(.vo-window-chrome) {
+	outline: 2px solid #fff;
+	background: #111;
+}
+#vibeos-root[data-xfce-theme='HighContrast'] button:focus-visible {
+	outline: 3px solid #ffec00;
+}
+#vibeos-root {
+	font-family: var(--vo-ui-font);
+	font-size: calc(var(--vo-ui-font-size) * 1.3);
+}

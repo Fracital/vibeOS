@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; connect-src blob:; img-src data: blob:; media-src blob:; font-src data: blob:; style-src 'unsafe-inline' blob:; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+	<title>vibeOS WebAssembly application sandbox</title>
+	<style>
+		:root { color-scheme: light; font: 13px 'Open Sans', Arial, sans-serif; }
+		html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+		body { background: #ececec; color: #252525; }
+		#application { width: 100%; height: 100%; overflow: auto; }
+		#output { display: none; padding: 12px; margin: 0; font: 12px/1.5 monospace; white-space: pre-wrap; user-select: text; }
+		#output:not(:empty) { display: block; }
+	</style>
+</head>
+<body>
+	<main id="application" aria-label="WebAssembly application">
+		<div id="mount"></div>
+		<pre id="output" aria-live="polite"></pre>
+	</main>
+	<script>
+	'use strict';
+	(() => {
+		const mount = document.getElementById('mount');
+		const output = document.getElementById('output');
+		const objectUrls = [];
+		let initialized = false;
+		let port = null;
+		let cleanup = null;
+		let stopped = false;
+		const send = (type, values = {}) => {
+			if(stopped || !port)return;
+			port.postMessage({type, ...values});
+		};
+		const log = value => {
+			const message = String(value);
+			output.textContent += message.slice(0, 3000) + '\n';
+			if(output.textContent.length > 45000)
+				output.textContent = output.textContent.slice(-35000);
+			send('vibeos:wasm:log', {message: message.slice(0, 1000)});
+		};
+		const blobUrl = (bytes, type) => {
+			const url = URL.createObjectURL(new Blob([bytes], {type}));
+			objectUrls.push(url);
+			return url;
+		};
+		const stop = async () => {
+			if(stopped)return;
+			stopped = true;
+			try {await cleanup?.();}catch(error){console.error(error);}
+			for(const url of objectUrls)URL.revokeObjectURL(url);
+			port?.close();
+			mount.replaceChildren();
+		};
+		const boot = async message => {
+			const manifest = message.manifest;
+			const files = new Map();
+			for(const asset of message.assets ?? [])
+				files.set(asset.name, blobUrl(asset.bytes, asset.type));
+			const wasmUrl = message.wasm ? blobUrl(message.wasm, 'application/wasm') : '';
+				const moduleSources = new Map((message.modules ?? []).map(module => [module.name, new TextDecoder('utf-8', {fatal: true}).decode(module.bytes)]));
+				const moduleUrls = new Map();
+				const manifestUrl = new URL(message.manifestUrl);
+				const entryUrl = manifest.js ? new URL(manifest.js, manifestUrl).href : '';
+				const buildModule = (url, visiting = new Set()) => {
+					if(moduleUrls.has(url))return moduleUrls.get(url);
+					if(visiting.has(url))throw new Error('Circular package imports are unsupported');
+					const source = moduleSources.get(url);
+					if(source === undefined)throw new Error('Unpackaged JavaScript import: ' + url);
+					const chain = new Set(visiting);
+					chain.add(url);
+					const rewritten = source.replace(/(\b(?:import|export)\s+(?:[^'";]*?\s+from\s*)?|\bimport\s*\(\s*)['"](\.{1,2}\/[^'"\s]+)['"]/g, (match, prefix, relative) => {
+						const destination = new URL(relative, url).href;
+						return match.replace(relative, buildModule(destination, chain));
+					});
+					const result = blobUrl(new TextEncoder().encode(rewritten), 'text/javascript');
+					moduleUrls.set(url, result);
+					return result;
+				};
+				const jsUrl = message.js ? buildModule(entryUrl) : '';
+			const api = Object.freeze({
+				root: mount,
+				manifest,
+				wasmBytes: message.wasm ? new Uint8Array(message.wasm) : null,
+				assetUrl(name) { return files.get(name) ?? null; },
+				log,
+				sendMessage(type, data) {
+					if(type === 'title')send('vibeos:wasm:title', {title: String(data).slice(0, 100)});
+					if(type === 'status')send('vibeos:wasm:status', {message: String(data).slice(0, 300)});
+				},
+			});
+			Object.defineProperty(window, 'vibeWasm', {value: api, writable: false});
+			if(manifest.runtime === 'emscripten'){
+				const entry = await import(jsUrl);
+				if(typeof entry.default !== 'function')
+					throw new TypeError('Emscripten module must export a factory');
+				const instance = await entry.default({
+					wasmBinary: new Uint8Array(message.wasm),
+					noInitialRun: false,
+					print: log,
+					printErr: value => log('stderr: ' + value),
+					locateFile(path) {
+						if(path.endsWith('.wasm'))return wasmUrl;
+						const name = path.slice(path.lastIndexOf('/') + 1);
+						return files.get(path) ?? files.get(name) ?? '';
+					},
+				});
+				if(instance && typeof instance._main === 'function' && instance.calledRun !== true)
+					instance.callMain?.([]);
+				log('Emscripten runtime ready');
+			}else{
+				const entry = jsUrl ? await import(jsUrl) : {};
+				const wasm = message.wasm ? await WebAssembly.instantiate(
+					message.wasm,
+					typeof entry.imports === 'function' ? entry.imports(api) : entry.imports ?? {},
+				) : null;
+				const args = Object.freeze({
+					...api,
+					instance: wasm?.instance ?? null,
+					module: wasm?.module ?? null,
+					exports: wasm?.instance?.exports ?? null,
+				});
+				if(manifest.runtime === 'wasm'){
+					const exports = wasm?.instance?.exports ?? {};
+					log('WebAssembly exports: ' + Object.keys(exports).join(', '));
+					if(typeof exports._start === 'function')exports._start();
+					else if(typeof exports.main === 'function')exports.main();
+				}else{
+					if(typeof entry.mount !== 'function')throw new TypeError('WASM module must export mount(api)');
+					const destructor = await entry.mount(args);
+					if(typeof destructor === 'function')cleanup = destructor;
+				}
+			}
+			send('vibeos:wasm:loaded');
+		};
+		window.addEventListener('message', async event => {
+			if(event.source !== window.parent || initialized ||
+				event.data?.type !== 'vibeos:wasm:boot' || !event.ports?.[0])return;
+			initialized = true;
+			port = event.ports[0];
+			port.onmessage = event => {
+				if(event.data?.type === 'vibeos:wasm:stop')void stop();
+			};
+			port.start();
+			try {
+				await boot(event.data);
+			}catch(error){
+				const message = error instanceof Error ? error.stack || error.message : String(error);
+				log('error: ' + message);
+				send('vibeos:wasm:error', {message});
+			}
+		});
+		window.addEventListener('error', event => {
+			send('vibeos:wasm:error', {message: event.message || 'Application script error'});
+		});
+		window.addEventListener('unhandledrejection', event => {
+			send('vibeos:wasm:error', {message: String(event.reason)});
+		});
+	})();
+	</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vibeOS xfce4-notifyd</title>
+<style>
+	body {
+		margin: 0;
+		overflow: hidden;
+		background: #3c6e9f;
+	}
+</style>
+</head>
+<body>
+<!-- upstream GTK broadway.js draws every surface into this document.
+     broadwayd, the D-Bus session bus and xfconfd run in this page;
+     xfce4-notifyd, xfce4-notifyd-config, notify-send and notify-watch run in
+     their own worker, one process each (proc-kernel.mjs) -->
+<script>
+window.vibeosSplitNoApps = true;
+window.vibeosSplitStarted = new Promise((resolve)=>{
+	window.vibeosSplitReady = resolve;
+});
+</script>
+<script src="broadway-socket.js"></script>
+<script src="broadway-split.js"></script>
+<script type="module" src="notifyd-page.mjs"></script>
+</body>
+</html>

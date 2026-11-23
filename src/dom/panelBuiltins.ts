@@ -1,0 +1,563 @@
+// Browser implementations of the internal xfce4-panel plugins that have no
+// earlier vibeOS counterpart: Launcher (plugins/launcher), Window Buttons
+// (plugins/tasklist), Workspace Switcher (plugins/pager), Action Buttons
+// (plugins/actions), plus Show Desktop and Separator instances. Every
+// instance reads its own /plugins/plugin-N properties through Xfconf.
+import { iconUrl } from './types';
+import type { AppEntry, DesktopWindow } from './types';
+import { pluginProperty, setPluginProperty } from './xfceLayout';
+import type { PanelWindowConfig } from './xfceLayout';
+import type { PanelPopup, PanelMenuEntry } from './panelContextMenu';
+import type { WorkspaceManager } from './workspaces';
+import { sessionAction } from './sessionActions';
+import type { SessionController } from './sessionActions';
+
+export interface PanelPluginContext {
+	id: number;
+	root: HTMLElement;
+	popup: PanelPopup;
+	panel(): PanelWindowConfig | null;
+	listWindows(): DesktopWindow[];
+	workspaces: WorkspaceManager;
+	menuEntries(): AppEntry[];
+	openUrl(url: string): void;
+	session: SessionController;
+	showDesktop(): void;
+	userName: string;
+}
+export interface PanelPluginInstance {
+	element: HTMLElement;
+	update(): void;
+	destroy(): void;
+}
+
+const create = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = ''): HTMLElementTagNameMap[K] => {
+	const node = document.createElement(tag);
+	if (className) node.className = className;
+	if (text) node.textContent = text;
+	return node;
+};
+const image = (src: string, className = ''): HTMLImageElement => {
+	const picture = create('img', className);
+	picture.src = iconUrl(src);
+	picture.alt = '';
+	picture.draggable = false;
+	return picture;
+};
+// libxfce4panel's orientation: only horizontal panels use horizontal plugins,
+// except deskbar mode, whose plugins stay horizontal on a vertical panel.
+const horizontalPlugins = (context: PanelPluginContext): boolean => (context.panel()?.mode ?? 0) !== 1;
+
+// Application menu leaves become launcher items, the browser counterpart of
+// the .desktop files a native launcher stores.
+export const flattenApplications = (entries: AppEntry[]): AppEntry[] => {
+	const result: AppEntry[] = [];
+	const visit = (list: AppEntry[]): void => {
+		for (const entry of list) {
+			if (entry.children?.length) visit(entry.children);
+			else if (entry.action && !result.some((known) => known.label === entry.label)) result.push(entry);
+		}
+	};
+	visit(entries);
+	return result;
+};
+export interface LauncherEntry {
+	item: string;
+	name: string;
+	comment: string;
+	icon: string;
+	launch(): void;
+	missing: boolean;
+}
+export const resolveLauncherItem = (
+	item: string,
+	context: Pick<PanelPluginContext, 'menuEntries' | 'openUrl'>
+): LauncherEntry => {
+	if (/^https?:\/\//i.test(item)) {
+		let host = item;
+		try {
+			host = new URL(item).hostname;
+		} catch {
+			/* validated on write */
+		}
+		return {
+			item,
+			name: host,
+			comment: item,
+			icon: 'apps/16/internet-web-browser.png',
+			launch: () => context.openUrl(item),
+			missing: false,
+		};
+	}
+	const entry = flattenApplications(context.menuEntries()).find((candidate) => candidate.label === item);
+	return {
+		item,
+		name: entry?.label ?? item,
+		comment: entry?.description ?? entry?.genericName ?? '',
+		icon: entry?.icon ?? 'status/16/image-missing.png',
+		launch: () => entry?.action?.(),
+		missing: !entry,
+	};
+};
+
+// plugins/launcher/launcher.c: the first item is the panel button, the arrow
+// button opens a menu with the remaining items, and "move-first" promotes the
+// last used menu item to the panel button.
+export const createLauncherPlugin = (context: PanelPluginContext): PanelPluginInstance => {
+	const element = create('div', 'vo-launcher');
+	const button = create('button', 'vo-launcher-button');
+	button.type = 'button';
+	const arrow = create('button', 'vo-launcher-arrow');
+	arrow.type = 'button';
+	arrow.setAttribute('aria-label', 'Open launcher menu');
+	arrow.setAttribute('aria-haspopup', 'menu');
+	const items = (): string[] => [...pluginProperty<readonly string[]>(context.id, 'items')];
+	const promote = (item: string): void => {
+		if (!pluginProperty<boolean>(context.id, 'move-first')) return;
+		const list = items();
+		const index = list.indexOf(item);
+		if (index <= 0) return;
+		list.splice(index, 1);
+		list.unshift(item);
+		setPluginProperty(context.id, 'items', list);
+	};
+	const menu = (anchor: HTMLElement, skipFirst: boolean): void => {
+		const entries: PanelMenuEntry[] = items()
+			.slice(skipFirst ? 1 : 0)
+			.map((item) => {
+				const resolved = resolveLauncherItem(item, context);
+				return {
+					label: resolved.name,
+					icon: resolved.icon,
+					title: pluginProperty<boolean>(context.id, 'disable-tooltips') ? undefined : resolved.comment,
+					disabled: resolved.missing,
+					activate: () => {
+						resolved.launch();
+						promote(item);
+					},
+				};
+			});
+		if (entries.length) context.popup.show(entries, anchor);
+	};
+	const position = (): number => {
+		const configured = pluginProperty<number>(context.id, 'arrow-position');
+		if (configured !== 0) return configured;
+		return horizontalPlugins(context) ? 3 : 4;
+	};
+	button.addEventListener('click', (event) => {
+		event.stopPropagation();
+		const list = items();
+		if (position() === 5 && list.length > 1) {
+			menu(button, false);
+			return;
+		}
+		if (!list.length) return;
+		const first = resolveLauncherItem(list[0], context);
+		if (!first.missing) first.launch();
+	});
+	arrow.addEventListener('click', (event) => {
+		event.stopPropagation();
+		if (context.popup.isOpen()) context.popup.dismiss();
+		else menu(arrow, true);
+	});
+	const update = (): void => {
+		const list = items();
+		const first = list.length ? resolveLauncherItem(list[0], context) : null;
+		const tooltips = !pluginProperty<boolean>(context.id, 'disable-tooltips');
+		const label = pluginProperty<boolean>(context.id, 'show-label');
+		button.replaceChildren();
+		if (label) button.append(create('span', 'vo-launcher-label', first?.name ?? 'No items'));
+		else button.append(image(first?.icon ?? 'mimetypes/16/application-x-executable.png'));
+		button.title = tooltips ? (first ? first.name + (first.comment ? '\n' + first.comment : '') : 'No items') : '';
+		button.setAttribute('aria-label', first?.name ?? 'Empty launcher');
+		const where = position();
+		arrow.hidden = where === 5 || list.length < 2;
+		arrow.textContent = { 1: '▴', 2: '◂', 3: '▸', 4: '▾' }[where] ?? '▾';
+		element.dataset.arrow = String(where);
+		element.replaceChildren(...(where === 1 || where === 2 ? [arrow, button] : [button, arrow]));
+	};
+	update();
+	return { element, update, destroy: () => element.remove() };
+};
+
+const windowTitle = (win: DesktopWindow): string => win.element.getAttribute('aria-label') ?? 'Window';
+const windowIcon = (win: DesktopWindow): string =>
+	win.element.querySelector<HTMLImageElement>('.vo-title-icon')?.src ?? iconUrl('status/16/image-missing.png');
+const windowSerial = (win: DesktopWindow): number => Number(win.element.dataset.windowId?.replace(/\D+/g, '')) || 0;
+const windowGroup = (win: DesktopWindow): string => win.element.dataset.appId || windowTitle(win);
+const isMinimized = (win: DesktopWindow): boolean => win.element.hidden;
+const isActive = (win: DesktopWindow): boolean =>
+	!win.element.hidden &&
+	win.element.classList.contains('vo-active') &&
+	!win.element.classList.contains('vo-workspace-hidden');
+
+// plugins/tasklist/tasklist-widget.c: one button per window, with grouping,
+// sorting, filtering, wheel switching, middle click and wireframes.
+export const createTasklistPlugin = (context: PanelPluginContext): PanelPluginInstance => {
+	const element = create('div', 'vo-tasklist');
+	element.setAttribute('role', 'toolbar');
+	element.setAttribute('aria-label', 'Window Buttons');
+	let wireframe: HTMLElement | null = null;
+	const flag = (name: string): boolean => pluginProperty<boolean>(context.id, name);
+	const hideWireframe = (): void => {
+		wireframe?.remove();
+		wireframe = null;
+	};
+	const showWireframe = (win: DesktopWindow): void => {
+		hideWireframe();
+		if (!flag('show-wireframes') || win.element.hidden) return;
+		const rect = win.element.getBoundingClientRect();
+		if (!rect.width) return;
+		wireframe = create('div', 'vo-tasklist-wireframe');
+		Object.assign(wireframe.style, {
+			left: rect.left + 'px',
+			top: rect.top + 'px',
+			width: rect.width + 'px',
+			height: rect.height + 'px',
+		});
+		context.root.append(wireframe);
+	};
+	const visibleWindows = (): DesktopWindow[] => {
+		const workspaces = context.workspaces;
+		let list = context.listWindows().filter((win) => win.element.isConnected);
+		if (!flag('include-all-workspaces'))
+			list = list.filter((win) => workspaces.workspaceOf(win.element) === workspaces.active());
+		if (flag('show-only-minimized')) list = list.filter(isMinimized);
+		const order = pluginProperty<number>(context.id, 'sort-order');
+		const groups = new Map<string, number>();
+		for (const win of [...list].sort((a, b) => windowSerial(a) - windowSerial(b)))
+			if (!groups.has(windowGroup(win))) groups.set(windowGroup(win), groups.size);
+		const compare: Record<number, (a: DesktopWindow, b: DesktopWindow) => number> = {
+			0: (a, b) => windowSerial(a) - windowSerial(b),
+			1: (a, b) => groups.get(windowGroup(a))! - groups.get(windowGroup(b))! || windowSerial(a) - windowSerial(b),
+			2: (a, b) => windowTitle(a).localeCompare(windowTitle(b)),
+			3: (a, b) =>
+				groups.get(windowGroup(a))! - groups.get(windowGroup(b))! ||
+				windowTitle(a).localeCompare(windowTitle(b)),
+		};
+		return compare[order] ? list.sort(compare[order]) : list;
+	};
+	const activate = (win: DesktopWindow): void => {
+		if (isActive(win)) {
+			win.minimize();
+			return;
+		}
+		// "Restore minimized windows to current workspace" is the inverse of
+		// upstream's switch-workspace-on-unminimize property.
+		if (isMinimized(win) && !flag('switch-workspace-on-unminimize'))
+			context.workspaces.moveTo(win.element, context.workspaces.active());
+		win.focus();
+	};
+	const windowMenu = (win: DesktopWindow, anchor: HTMLElement): void => {
+		const workspaces = context.workspaces;
+		const entries: PanelMenuEntry[] = [
+			{
+				label: isMinimized(win) ? 'Unminimize' : 'Minimize',
+				activate: () => (isMinimized(win) ? win.focus() : win.minimize()),
+			},
+			{
+				label: win.isMaximized() ? 'Unmaximize' : 'Maximize',
+				activate: () => {
+					win.toggleMaximize();
+				},
+			},
+		];
+		if (workspaces.count() > 1)
+			entries.push({
+				label: 'Move to Another Workspace',
+				submenu: Array.from({ length: workspaces.count() }, (_, index) => ({
+					label: workspaces.name(index),
+					disabled: workspaces.workspaceOf(win.element) === index,
+					activate: () => workspaces.moveTo(win.element, index),
+				})),
+			});
+		entries.push(
+			{ separator: true },
+			{ label: 'Close', icon: 'actions/16/gtk-cancel.png', activate: () => win.close() }
+		);
+		context.popup.show(entries, anchor);
+	};
+	const update = (): void => {
+		const labels = flag('show-labels') && horizontalPlugins(context);
+		const tooltips = flag('show-tooltips');
+		element.classList.toggle('vo-tasklist-flat', flag('flat-buttons'));
+		element.classList.toggle('vo-tasklist-labels', labels);
+		const children: HTMLElement[] = [];
+		if (flag('show-handle')) {
+			const handle = create('span', 'vo-tasklist-handle');
+			handle.setAttribute('aria-hidden', 'true');
+			children.push(handle);
+		}
+		const windows = visibleWindows();
+		const grouped = new Map<string, DesktopWindow[]>();
+		for (const win of windows) {
+			const key = flag('grouping') ? windowGroup(win) : (win.element.dataset.windowId ?? windowTitle(win));
+			grouped.set(key, [...(grouped.get(key) ?? []), win]);
+		}
+		for (const members of grouped.values()) {
+			const win = members[0];
+			const button = create('button', 'vo-tasklist-button');
+			button.type = 'button';
+			button.dataset.windowId = win.element.dataset.windowId ?? '';
+			button.classList.toggle('vo-active', members.some(isActive));
+			button.classList.toggle('vo-minimized', members.every(isMinimized));
+			const title = members.length > 1 ? windowGroup(win) : windowTitle(win);
+			button.append(image(windowIcon(win)));
+			if (labels)
+				button.append(
+					create('span', 'vo-tasklist-label', members.every(isMinimized) ? '[' + title + ']' : title)
+				);
+			if (members.length > 1) button.append(create('span', 'vo-tasklist-count', String(members.length)));
+			if (tooltips) button.title = members.map(windowTitle).join('\n');
+			button.setAttribute('aria-label', title);
+			button.setAttribute('aria-pressed', String(members.some(isActive)));
+			button.addEventListener('click', (event) => {
+				event.stopPropagation();
+				if (members.length === 1) activate(win);
+				else
+					context.popup.show(
+						members.map((member) => ({
+							label: windowTitle(member),
+							icon: windowIcon(member),
+							activate: () => activate(member),
+						})),
+						button
+					);
+			});
+			button.addEventListener('auxclick', (event) => {
+				if (event.button !== 1) return;
+				event.preventDefault();
+				const action = pluginProperty<number>(context.id, 'middle-click');
+				for (const member of members) {
+					if (action === 1) member.close();
+					else if (action === 2 && !isMinimized(member)) member.minimize();
+				}
+			});
+			button.addEventListener('contextmenu', (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				windowMenu(win, button);
+			});
+			button.addEventListener('pointerenter', () => showWireframe(win));
+			button.addEventListener('pointerleave', hideWireframe);
+			children.push(button);
+		}
+		element.replaceChildren(...children);
+	};
+	element.addEventListener('wheel', (event) => {
+		if (!flag('window-scrolling')) return;
+		const windows = visibleWindows().filter((win) => !isMinimized(win));
+		if (!windows.length) return;
+		event.preventDefault();
+		const current = windows.findIndex(isActive);
+		let next = current + (event.deltaY > 0 ? 1 : -1);
+		if (next < 0 || next >= windows.length) {
+			if (!flag('wrap-windows')) return;
+			next = (next + windows.length) % windows.length;
+		}
+		windows[next].focus();
+	});
+	const unsubscribe = context.workspaces.subscribe(update);
+	update();
+	return {
+		element,
+		update,
+		destroy() {
+			unsubscribe();
+			hideWireframe();
+			element.remove();
+		},
+	};
+};
+
+// plugins/pager: miniature view or workspace buttons, mouse wheel switching.
+export const createPagerPlugin = (context: PanelPluginContext): PanelPluginInstance => {
+	const element = create('div', 'vo-pager');
+	element.setAttribute('role', 'radiogroup');
+	element.setAttribute('aria-label', 'Workspace Switcher');
+	const flag = (name: string): boolean => pluginProperty<boolean>(context.id, name);
+	const pixels = (value: string): number => Number.parseFloat(value) || 0;
+	const update = (): void => {
+		const workspaces = context.workspaces;
+		const count = workspaces.count();
+		const rows = Math.max(1, Math.min(pluginProperty<number>(context.id, 'rows'), count));
+		const columns = Math.ceil(count / rows);
+		const horizontal = horizontalPlugins(context);
+		const miniature = flag('miniature-view');
+		element.classList.toggle('vo-pager-miniature', miniature);
+		// Rows stack along the panel thickness, as in pager.c.
+		element.style.gridTemplateColumns = horizontal ? 'repeat(' + columns + ', auto)' : 'repeat(' + rows + ', auto)';
+		const children: HTMLElement[] = [];
+		for (let index = 0; index < count; index++) {
+			const button = create('button', 'vo-pager-workspace');
+			button.type = 'button';
+			button.setAttribute('role', 'radio');
+			button.setAttribute('aria-checked', String(index === workspaces.active()));
+			button.dataset.workspace = String(index);
+			button.title = workspaces.name(index);
+			button.classList.toggle('vo-active', index === workspaces.active());
+			if (miniature) {
+				const ratio = innerWidth / Math.max(1, innerHeight);
+				button.style.aspectRatio = String(ratio);
+				for (const win of workspaces.windows()) {
+					if (win.hidden || workspaces.workspaceOf(win) !== index) continue;
+					const mini = create('span', 'vo-pager-window');
+					mini.classList.toggle('vo-active', win.classList.contains('vo-active'));
+					Object.assign(mini.style, {
+						left: (pixels(win.style.left) / innerWidth) * 100 + '%',
+						top: (pixels(win.style.top) / innerHeight) * 100 + '%',
+						width: (pixels(win.style.width) / innerWidth) * 100 + '%',
+						height: (pixels(win.style.height) / innerHeight) * 100 + '%',
+					});
+					button.append(mini);
+				}
+			} else {
+				const name = workspaces.name(index);
+				button.textContent = flag('numbering') ? index + 1 + ' - ' + name : name;
+			}
+			button.addEventListener('click', (event) => {
+				event.stopPropagation();
+				workspaces.activate(index);
+			});
+			children.push(button);
+		}
+		element.replaceChildren(...children);
+	};
+	element.addEventListener('wheel', (event) => {
+		if (!flag('workspace-scrolling')) return;
+		event.preventDefault();
+		const workspaces = context.workspaces;
+		let next = workspaces.active() + (event.deltaY > 0 ? 1 : -1);
+		if (next < 0 || next >= workspaces.count()) {
+			if (!flag('wrap-workspaces')) return;
+			next = (next + workspaces.count()) % workspaces.count();
+		}
+		workspaces.activate(next);
+	});
+	const unsubscribe = context.workspaces.subscribe(update);
+	update();
+	return {
+		element,
+		update,
+		destroy() {
+			unsubscribe();
+			element.remove();
+		},
+	};
+};
+
+// plugins/actions/actions.c: individual action buttons or a session menu.
+export const createActionsPlugin = (context: PanelPluginContext): PanelPluginInstance => {
+	const element = create('div', 'vo-actions');
+	const visible = (): string[] =>
+		pluginProperty<readonly string[]>(context.id, 'items')
+			.filter((item) => item.startsWith('+'))
+			.map((item) => item.slice(1))
+			.filter((name) => sessionAction(name)?.available);
+	const confirm = (): boolean => pluginProperty<boolean>(context.id, 'ask-confirmation');
+	const title = (): string => {
+		switch (pluginProperty<number>(context.id, 'button-title')) {
+			case 1:
+				return context.userName;
+			case 2:
+				return '1000';
+			case 3:
+				return pluginProperty<string>(context.id, 'custom-title') || 'Session Menu';
+		}
+		return 'vibeOS User';
+	};
+	const update = (): void => {
+		const names = visible();
+		const children: HTMLElement[] = [];
+		if (pluginProperty<number>(context.id, 'appearance') === 1) {
+			const button = create('button', 'vo-actions-menu');
+			button.type = 'button';
+			button.setAttribute('aria-haspopup', 'menu');
+			button.append(create('span', '', title()));
+			button.addEventListener('click', (event) => {
+				event.stopPropagation();
+				context.popup.show(
+					names.map((name) => {
+						if (name === 'separator') return { separator: true };
+						const entry = sessionAction(name)!;
+						return {
+							label: entry.displayName,
+							icon: entry.icon,
+							activate: () => context.session.run(name, confirm()),
+						};
+					}),
+					button
+				);
+			});
+			children.push(button);
+		} else {
+			for (const name of names) {
+				if (name === 'separator') {
+					children.push(create('span', 'vo-actions-separator'));
+					continue;
+				}
+				const entry = sessionAction(name)!;
+				const button = create('button', 'vo-actions-button');
+				button.type = 'button';
+				button.dataset.action = name;
+				button.title = entry.displayName;
+				button.setAttribute('aria-label', entry.displayName);
+				button.append(image(entry.icon));
+				button.addEventListener('click', (event) => {
+					event.stopPropagation();
+					context.session.run(name, confirm());
+				});
+				children.push(button);
+			}
+		}
+		element.replaceChildren(...children);
+	};
+	update();
+	return { element, update, destroy: () => element.remove() };
+};
+
+// plugins/showdesktop/showdesktop.c with show-on-hover and show-tooltip.
+export const createShowDesktopPlugin = (context: PanelPluginContext): PanelPluginInstance => {
+	const element = create('button', 'vo-panel-show-desktop');
+	element.type = 'button';
+	element.setAttribute('aria-label', 'Show Desktop');
+	element.append(image('apps/16/cs-windows.png'));
+	let hovered = false;
+	element.addEventListener('click', (event) => {
+		event.stopPropagation();
+		if (hovered) {
+			hovered = false;
+			return;
+		}
+		context.showDesktop();
+	});
+	element.addEventListener('pointerenter', () => {
+		if (!pluginProperty<boolean>(context.id, 'show-on-hover')) return;
+		hovered = true;
+		context.showDesktop();
+	});
+	element.addEventListener('pointerleave', () => {
+		if (!hovered) return;
+		hovered = false;
+		context.showDesktop();
+	});
+	const update = (): void => {
+		element.title = pluginProperty<boolean>(context.id, 'show-tooltip') ? 'Show Desktop' : '';
+	};
+	update();
+	return { element, update, destroy: () => element.remove() };
+};
+
+// plugins/separator/separator.c: transparent, line, handle or dots, expand.
+export const createSeparatorPlugin = (context: PanelPluginContext): PanelPluginInstance => {
+	const element = create('div', 'vo-panel-separator');
+	element.setAttribute('role', 'separator');
+	element.setAttribute('aria-label', 'Panel separator');
+	const update = (): void => {
+		element.dataset.style =
+			['transparent', 'separator', 'handle', 'dots'][pluginProperty<number>(context.id, 'style')] ?? 'separator';
+		element.classList.toggle('vo-panel-expand', pluginProperty<boolean>(context.id, 'expand'));
+	};
+	update();
+	return { element, update, destroy: () => element.remove() };
+};

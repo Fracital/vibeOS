@@ -1,0 +1,12 @@
+Tango Classic cursor previews
+
+Converted from the Windows cursors in tango/cursor/ of this repository:
+cross, dgn1, dgn2, help, horz, link, move, pen, pointer, text, unavailable
+and vert (.cur, 32x32).
+
+How verified: each PNG here is pixel-identical (ImageMagick compare,
+AE = 0) to the image decoded from the .cur file of the same name.
+
+Origin and license of tango/cursor/: not established. See tango/SOURCE,
+section 2. The files carry no author or license metadata and no published
+upstream with these names was found.

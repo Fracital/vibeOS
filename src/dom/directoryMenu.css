@@ -1,0 +1,93 @@
+.vo-directory-menu-button {
+	flex: 0 0 27px;
+	width: 27px;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 0;
+	border-left: 1px solid #484848;
+	border-right: 1px solid #484848;
+	background: #292929;
+	color: #fff;
+	cursor: pointer;
+}
+.vo-directory-menu-button:hover,
+.vo-directory-menu-button:focus-visible,
+.vo-directory-menu-button[aria-expanded='true'] {
+	background: #355f85;
+}
+.vo-directory-menu-button img {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+	pointer-events: none;
+}
+.vo-directory-menu-popup {
+	position: fixed;
+	z-index: 3150;
+	box-sizing: border-box;
+	width: 241px;
+	max-width: calc(100vw - 4px);
+	max-height: min(620px, calc(100vh - 6px));
+	overflow-y: auto;
+	padding: 3px 2px;
+	border: 1px solid #727272;
+	border-radius: 2px;
+	background: #ececec;
+	box-shadow: 2px 4px 10px rgb(0 0 0 / 35%);
+	color: #161616;
+	font:
+		12px 'Open Sans',
+		Arial,
+		sans-serif;
+}
+.vo-directory-menu-entry {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 25px;
+	border: 0;
+	border-radius: 2px;
+	padding: 3px 6px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.vo-directory-menu-entry:hover,
+.vo-directory-menu-entry:focus-visible {
+	background: #3c78b5;
+	color: white;
+	outline: 0;
+}
+.vo-directory-menu-entry > img {
+	flex: 0 0 16px;
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+}
+.vo-directory-menu-entry > span:not(.vo-directory-menu-arrow) {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.vo-directory-menu-arrow {
+	margin-left: auto;
+	font-size: 15px;
+}
+.vo-directory-menu-separator {
+	height: 1px;
+	margin: 4px 4px;
+	background: #c4c4c4;
+}
+.vo-directory-menu-empty {
+	padding: 6px 9px;
+	font-size: 12px;
+	color: #777;
+}

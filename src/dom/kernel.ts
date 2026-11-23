@@ -1,0 +1,709 @@
+// Browser process and filesystem runtime backed by the independently maintained
+// Dusk engine. Each guest JS process runs in its own Web Worker.
+import type { BootReplResult } from '@nightnetwork/dusk';
+import type { FSBackend } from '@nightnetwork/dusk';
+import { registerSSHCommand } from '@nightnetwork/lunassh/dusk';
+import { registerGitCommand } from './git';
+import { registerProcessTools, setProcessStateSource } from './processTools';
+import { guardProcEnvironments } from './procSecurity';
+import { createGuestFsBackend } from './guestFs';
+import { installGuestVfs, type GuestVfs } from './guestVfs';
+import { installJobControl, type JobControl } from './jobControl';
+type DuskProcessHandle = Awaited<ReturnType<BootReplResult['processManager']['spawn']>>;
+type SpawnOptions = NonNullable<Parameters<BootReplResult['processManager']['spawn']>[2]>;
+
+export const KERNEL_HOME = '/home/user';
+export const KERNEL_WORKSPACE = '/home/user/workspace';
+export const KERNEL_SHELL = '/bin/dsh';
+export const KERNEL_ENV: Record<string, string> = {
+	HOME: KERNEL_HOME,
+	PWD: KERNEL_WORKSPACE,
+	USER: 'user',
+	HOSTNAME: 'vibeos',
+	PATH: '/bin',
+	TERM: 'xterm-256color',
+	SHELL: KERNEL_SHELL,
+	HISTFILE: KERNEL_HOME + '/.dsh_history',
+	HISTSIZE: '1000',
+	DSH_PROMPT: 'vibeOS:',
+};
+
+export type KernelPhase = 'idle' | 'loading' | 'booting' | 'ready' | 'error';
+export interface KernelStatus {
+	phase: KernelPhase;
+	message: string;
+}
+export interface KernelProcess {
+	pid: number;
+	stdin: DuskProcessHandle['stdin'];
+	stdout: ReadableStream<Uint8Array>;
+	stderr: ReadableStream<Uint8Array>;
+	master?: DuskProcessHandle['master'];
+	exit: Promise<number>;
+	kill(): void;
+}
+export interface ProcessOptions {
+	cwd?: string;
+	env?: Record<string, string>;
+	stdin?: string | Uint8Array;
+	pty?: SpawnOptions['pty'];
+	signal?: AbortSignal;
+}
+export interface ExecResult {
+	stdout: string;
+	stderr: string;
+	exitCode: number;
+}
+export interface GuestProcessInfo {
+	pid: number;
+	ppid: number;
+	pgid: number;
+	argv: string[];
+	execPath: string;
+	cwd: string;
+	startTime: number;
+}
+
+let phase: KernelStatus = { phase: 'idle', message: '' };
+const listeners = new Set<(status: KernelStatus) => void>();
+const setPhase = (next: KernelPhase, message = ''): void => {
+	phase = { phase: next, message };
+	for (const listener of listeners) listener(phase);
+};
+export const getKernelStatus = (): KernelStatus => ({ ...phase });
+export const onKernelStatus = (listener: (status: KernelStatus) => void): (() => void) => {
+	listeners.add(listener);
+	listener(getKernelStatus());
+	return () => {
+		listeners.delete(listener);
+	};
+};
+
+type Dusk = typeof import('@nightnetwork/dusk');
+type DuskWindow = Window & { vibeDusk?: Dusk };
+let loading: Promise<Dusk> | undefined;
+const loadDusk = (): Promise<Dusk> => {
+	if ((window as DuskWindow).vibeDusk) return Promise.resolve((window as DuskWindow).vibeDusk!);
+	loading ??= new Promise<Dusk>((resolve, reject) => {
+		const script = document.createElement('script');
+		script.type = 'module';
+		script.src = '/dusk/loader.js';
+		script.onload = () => {
+			const dusk = (window as DuskWindow).vibeDusk;
+			if (dusk) resolve(dusk);
+			else reject(Error('Dusk loaded without its module entry'));
+		};
+		script.onerror = () => reject(Error('The Dusk worker runtime could not be fetched'));
+		document.head.append(script);
+	}).catch((error) => {
+		loading = undefined;
+		throw error;
+	});
+	return loading;
+};
+
+const relayUrl = 'wss://holywisp.fracit.al/';
+// LunaSSH's CLI accepts "-l user host" but does not split the familiar
+// "user@host" syntax. Normalize both direct process calls and shell commands.
+const normalizeSshArgs = (args: string[]): string[] => {
+	const normalized = [...args];
+	let explicitUser = false;
+	let hostIndex = -1;
+	for (let index = 0; index < normalized.length; index++) {
+		const token = normalized[index];
+		if (token === '-l') explicitUser = true;
+		if (['-l', '-p', '-i', '-o'].includes(token)) {
+			index++;
+			continue;
+		}
+		if (!token.startsWith('-') && hostIndex < 0) hostIndex = index;
+	}
+	if (hostIndex < 0) return normalized;
+	const input = normalized[hostIndex];
+	const split = input.lastIndexOf('@');
+	if (split < 1 || split === input.length - 1) return normalized;
+	const user = input.slice(0, split);
+	const hostname = input.slice(split + 1);
+	if (!/^[\w.-]+$/.test(user) || /[\s@]/.test(hostname)) return normalized;
+	normalized[hostIndex] = hostname;
+	if (!explicitUser) normalized.unshift('-l', user);
+	return normalized;
+};
+const makeNetworking = () => ({
+	loadLibcurl: async () => {
+		const url = new URL('/dusk/nova/nova_wasm.js', location.origin).href;
+		const nova = (await import(/* @vite-ignore */ url)) as {
+			default: () => Promise<unknown>;
+			LibCurl: new () => unknown;
+		};
+		await nova.default();
+		return new nova.LibCurl();
+	},
+	proxyUrl: relayUrl,
+});
+
+const drain = async (stream: ReadableStream<Uint8Array>, limit: number): Promise<string> => {
+	const decoder = new TextDecoder();
+	const reader = stream.getReader();
+	let total = '';
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		if (!value) continue;
+		if (total.length < limit) total += decoder.decode(value, { stream: true }).slice(0, limit - total.length);
+	}
+	if (total.length < limit) total += decoder.decode();
+	return total;
+};
+
+export interface VibeKernel {
+	manager: BootReplResult['processManager'];
+	fs: FSBackend;
+	vfs: GuestVfs;
+	jobs: JobControl;
+	spawn(command: string, args?: string[], options?: ProcessOptions): Promise<KernelProcess>;
+	execFile(command: string, args?: string[], options?: ProcessOptions & { maxBuffer?: number }): Promise<ExecResult>;
+	exec(command: string, options?: ProcessOptions & { maxBuffer?: number }): Promise<ExecResult>;
+	kill(pid: number): boolean;
+	pids(): number[];
+	processes(): GuestProcessInfo[];
+}
+
+// The dsh shell (just-bash in a worker) ships a filesystem adapter that
+// hardcodes modes and refuses symlinks, prints fixed ls -l owners and runs
+// scripts without an abort signal. Route those through the guest VFS and
+// job-control IPC. Every marker must match exactly once or boot fails closed.
+// IPC from inside a running script is made in just-bash's trusted scope:
+// Dusk delivers queued timer callbacks during a sync IPC call, and the
+// defense-in-depth box would otherwise reject that eval and drop the timer.
+const shellPrelude = String.raw`
+var vibeTrusted=fn=>typeof DefenseInDepthBox!="undefined"&&DefenseInDepthBox?DefenseInDepthBox.runTrusted(fn):fn(),
+vibeIpc=(f,args={})=>{let ipc=globalThis.ipc;if(!ipc)throw new Error("EIO: kernel IPC unavailable");let r=vibeTrusted(()=>ipc.send({f,...args}));if(r.error)throw new Error(String(r.error).split("\n")[0]);return r.value},
+vibeLatin=a=>{let s="";for(let i=0;i<(a?a.length:0);i++)s+=String.fromCharCode(a[i]);return s},
+vibeJobCommand=name=>({name,trusted:!0,async execute(argv,ctx){try{if(name==="umask"){if(argv.length===0)return{stdout:vibeIpc("vibe.umask",{mask:null}).toString(8).padStart(4,"0")+"\n",stderr:"",exitCode:0};if(!/^[0-7]{1,4}$/.test(argv[0]))return{stdout:"",stderr:"dsh: umask: "+argv[0]+": octal number out of range\n",exitCode:1};vibeIpc("vibe.umask",{mask:parseInt(argv[0],8)});return{stdout:"",stderr:"",exitCode:0}}if(name==="kill"){let args=argv.map(a=>/^%/.test(a)?String(vibeIpc("vibe.jobs.pid",{spec:a})):a),env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let r=vibeIpc("process.spawnSync",{command:"/bin/kill",args,options:{cwd:ctx.cwd,env}});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}if(name==="jobs"){let r=vibeIpc("vibe.jobs.list");return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:0,stdoutKind:"bytes"}}if(name==="bg")return{stdout:vibeIpc("vibe.jobs.bg",{spec:argv[0]}),stderr:"",exitCode:0};let r=vibeIpc("vibe.jobs.fg",{spec:argv[0]});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status,stdoutKind:"bytes"}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}}});
+(()=>{let st=s=>({isFile:!!s.isFile,isDirectory:!!s.isDirectory,isSymbolicLink:!!s.isSymlink,mode:s.mode&4095,rawMode:s.mode,size:s.size,mtime:new Date(s.mtimeMs),atime:new Date(s.atimeMs),ctime:new Date(s.ctimeMs),uid:s.uid,gid:s.gid,nlink:s.nlink,ino:s.ino}),P=TfsFs.prototype;
+P.stat=async function(p){return st(vibeIpc("fs.stat",{path:p}))};
+P.lstat=async function(p){return st(vibeIpc("fs.lstat",{path:p}))};
+P.chmod=async function(p,m){vibeIpc("vibe.fs.chmod",{path:p,mode:m})};
+P.utimes=async function(p,a,m){vibeIpc("vibe.fs.utimes",{path:p,atime:+a,mtime:+m})};
+P.symlink=async function(t,p){vibeIpc("fs.symlink",{target:t,path:p})};
+P.readlink=async function(p){return vibeIpc("fs.readlink",{path:p})};
+P.realpath=async function(p){return vibeIpc("vibe.fs.realpath",{path:resolvePath("/",p)})};
+P.readdirWithFileTypes=async function(p){return vibeIpc("vibe.fs.readdirTypes",{path:p})};P.ensureParent=function(){}})();
+globalThis.__vibeLs={line(s){let m=s.rawMode??s.mode??(s.isDirectory?16877:33188),t=s.isSymbolicLink?"l":(m&61440)===16384?"d":(m&61440)===8192?"c":"-",r="",b="rwxrwxrwx";for(let i=0;i<9;i++)r+=m&256>>i?b[i]:"-";m&512&&(r=r.slice(0,8)+(m&1?"t":"T"));let o=u=>u===0?"root":u===1000||u===void 0?"user":String(u);return t+r+" "+(s.nlink??1)+" "+o(s.uid)+" "+o(s.gid)},async arrow(ctx,s,p){if(!s.isSymbolicLink)return"";try{return" -> "+await ctx.fs.readlink(p)}catch{return""}}};
+globalThis.__vibeSignal=()=>{let ctl=new AbortController,signal=ctl.signal,last=0,fresh=!0,timer=null,listeners=0,check=()=>{let now=Date.now();if(signal.aborted||now-last<20)return;last=now;let q=[];try{q=vibeIpc("vibe.signal.poll")||[]}catch{}for(let s of q){if(fresh&&(s==="SIGINT"||s==="SIGQUIT"))continue;globalThis.__vibeInterrupted=s;ctl.abort();break}},loop=()=>vibeTrusted(()=>{timer=null;check();!signal.aborted&&listeners>0&&(timer=_setTimeout(loop,50))});check();fresh=!1;return{get aborted(){return check(),signal.aborted},get reason(){return signal.reason},addEventListener(t,f,o){signal.addEventListener(t,f,o);listeners++;timer===null&&typeof _setTimeout=="function"&&vibeTrusted(()=>{timer=_setTimeout(loop,50)})},removeEventListener(t,f,o){signal.removeEventListener(t,f,o);listeners=Math.max(0,listeners-1);listeners===0&&timer!==null&&(vibeTrusted(()=>_clearTimeout(timer)),timer=null)},throwIfAborted(){check(),signal.throwIfAborted()},dispose(){timer!==null&&vibeTrusted(()=>_clearTimeout(timer));timer=null}}};
+globalThis.__vibeAfterExec=(r,sig,bash)=>{sig&&sig.dispose&&sig.dispose();let s=globalThis.__vibeInterrupted;if(!s)return bash&&bash.state&&(bash.state.lastExitCode=r.exitCode),r;globalThis.__vibeInterrupted=void 0;let n={SIGHUP:1,SIGINT:2,SIGQUIT:3,SIGUSR1:10,SIGUSR2:12,SIGPIPE:13,SIGALRM:14,SIGTERM:15}[s]||15;if(s!=="SIGINT"&&s!=="SIGQUIT"){let p=globalThis.process;r.stdout&&p?.stdout.write(r.stdout);r.stderr&&p?.stderr.write(r.stderr);p?.exit?.(128+n)}bash&&bash.state&&(bash.state.lastExitCode=128+n);return{...r,exitCode:128+n}};
+{let why=e=>{let m=String(e&&e.message||e),c=/^(E[A-Z]+)/.exec(m)?.[1],p=/'([^']*)'/.exec(m)?.[1]||"",t={ENOENT:"No such file or directory",EACCES:"Permission denied",EPERM:"Operation not permitted",ENOTDIR:"Not a directory",EISDIR:"Is a directory",ENOSPC:"No space left on device",EROFS:"Read-only file system",ELOOP:"Too many levels of symbolic links"}[c];return"bash: "+(p?p+": ":"")+(t||m)+"\n"},pre=preOpenOutputRedirects,apply=applyRedirections;preOpenOutputRedirects=async function(ctx,r){try{return await pre(ctx,r)}catch(e){return{stdout:"",stderr:why(e),exitCode:1}}};applyRedirections=async function(ctx,res,...rest){try{return await apply(ctx,res,...rest)}catch(e){return{...res,stdout:"",stderr:(res&&res.stderr||"")+why(e),exitCode:1}}}}
+`;
+const shellPatches: Array<[string, string]> = [
+	[
+		'return this._pathsCache=out,this._pathsCacheAt=now,out}};',
+		'return this._pathsCache=out,this._pathsCacheAt=now,out}};' + shellPrelude,
+	],
+	[
+		'opts={cwd:dshCwdState,stdin,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=await bash.exec(script,opts),',
+		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
+	],
+	[
+		'return{stdout:`-rw-r--r-- 1 user user ${sizeStr} ${dateStr} ${path2}${fileSuffix}\n`,stderr:"",exitCode:0}',
+		'{let own=await ctx.fs.lstat(fullPath).catch(()=>stat);return{stdout:`${globalThis.__vibeLs.line(own)} ${sizeStr} ${dateStr} ${path2}${fileSuffix}${await globalThis.__vibeLs.arrow(ctx,own,fullPath)}\n`,stderr:"",exitCode:0}}',
+	],
+	[
+		'let entryStat=await ctx.fs.stat(entryPath),mode=entryStat.isDirectory?"drwxr-xr-x":"-rw-r--r--"',
+		'let entryStat=await ctx.fs.lstat(entryPath),mode=globalThis.__vibeLs.line(entryStat)',
+	],
+	[
+		'line:`${mode} 1 user user ${sizeStr} ${dateStr} ${entry}${suffix}\n`',
+		'line:`${mode} ${sizeStr} ${dateStr} ${entry}${suffix}${await globalThis.__vibeLs.arrow(ctx,entryStat,entryPath)}\n`',
+	],
+	[
+		// The in-process node command reads process.cwd(); keep it on the shell cwd.
+		'async execute(args,ctx){let cmd=cache.get(def.name);',
+		'async execute(args,ctx){def.name==="node"&&globalThis.process&&ctx.cwd&&(globalThis.process._cwd=ctx.cwd);let cmd=cache.get(def.name);',
+	],
+	[
+		// just-bash defaults $$ and $PPID to 1 and 0; use the guest process ids.
+		'jbFs=new TfsFs,bash=new Bash({fs:jbFs,',
+		'jbFs=new TfsFs,bash=new Bash({processInfo:{pid:Number(globalThis.process?.pid)||1,ppid:Number(globalThis.process?.ppid)||0,uid:1000,gid:1000},fs:jbFs,',
+	],
+];
+const patchShellSource = (source: string, command: string): string => {
+	let patched = source;
+	for (const [marker, replacement] of shellPatches) {
+		const index = patched.indexOf(marker);
+		if (index < 0 || patched.indexOf(marker, index + marker.length) >= 0)
+			throw Error('Dusk shell source changed; refusing to patch ' + command);
+		patched = patched.slice(0, index) + replacement + patched.slice(index + marker.length);
+	}
+	return patched;
+};
+
+let booting: Promise<VibeKernel> | undefined;
+const bootstrap = async (): Promise<VibeKernel> => {
+	if (!globalThis.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') {
+		throw Error(
+			'The browser kernel needs COOP/COEP cross-origin isolation and SharedArrayBuffer. Reload over HTTPS or localhost.'
+		);
+	}
+	if (typeof navigator.storage?.getDirectory !== 'function') {
+		throw Error('The Origin Private File System (OPFS) is unavailable in this browser.');
+	}
+	setPhase('loading', 'Loading the worker runtime');
+	const dusk = await loadDusk();
+	setPhase('booting', 'Mounting the persistent filesystem and starting process manager');
+	await navigator.storage.persist?.().catch(() => false);
+	// The persistent mount is vibeOS's own OPFS backend (src/dom/guestFs.ts),
+	// injected through a pinned staging patch, instead of Dusk's TFS.
+	const persistent = await createGuestFsBackend();
+	const runtime = await dusk.bootRepl(() => {}, {
+		skipPidZero: true,
+		user: 'user',
+		hostname: 'vibeos',
+		fs: persistent as never,
+		net: makeNetworking() as never,
+	});
+	const manager = runtime.processManager;
+	const fs = (manager as unknown as { fs?: FSBackend }).fs;
+	if (!fs) throw Error('Dusk booted without a filesystem backend');
+	const vfs = installGuestVfs(manager, fs, persistent);
+	const jobs = installJobControl(manager);
+	vfs.processState = jobs.state;
+	setProcessStateSource(jobs.state);
+	guardProcEnvironments(fs);
+	// Dusk seeds a malformed home and shell field for the guest user.
+	await fs.writeFile(
+		'/etc/passwd',
+		'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:' + KERNEL_HOME + ':' + KERNEL_SHELL + '\n'
+	);
+	await fs.mkdir(KERNEL_WORKSPACE, { recursive: true });
+	await fs.mkdir(KERNEL_HOME + '/Desktop', { recursive: true });
+	const knownHostsFile = KERNEL_HOME + '/.ssh/known_hosts';
+	let knownHosts: string[] = [];
+	const refreshKnownHosts = async (): Promise<void> => {
+		try {
+			const content = await fs.readFile(knownHostsFile);
+			knownHosts = content
+				.split(/\r?\n/g)
+				.map((line) => line.trim())
+				.filter((line) => line.length > 0 && !line.startsWith('#') && line.split(/\s+/).length >= 3);
+		} catch {
+			knownHosts = [];
+		}
+	};
+	await refreshKnownHosts();
+	fs.subscribe((event) => {
+		if (event.path === knownHostsFile) void refreshKnownHosts();
+	});
+	registerSSHCommand(manager, {
+		wispUrl: relayUrl,
+		initializationOptions: {
+			wasmPath: '/dusk/ssh/lunassh.wasm',
+			wasmExecPath: '/dusk/ssh/wasm_exec.js',
+		},
+		readFile: async (path, cwd) => {
+			const parts: string[] = [];
+			const value = path.startsWith('/') ? path : cwd + '/' + path;
+			for (const part of value.split('/')) {
+				if (!part || part === '.') continue;
+				if (part === '..') parts.pop();
+				else parts.push(part);
+			}
+			return fs.readFile('/' + parts.join('/'));
+		},
+		getHostKeyPolicy: () => (knownHosts.length ? { knownHosts: [...knownHosts] } : { trustOnFirstUse: true }),
+	});
+	registerGitCommand(manager);
+	registerProcessTools(manager);
+	// The POSIX shell searches /bin. Host commands are registered with bare
+	// names by their adapters, so expose explicit /bin aliases as well.
+	manager.registerAlias('/bin/git', 'git');
+	manager.registerAlias('/bin/ssh', 'ssh');
+	// Match the executable path users expect inside a shell script. Dusk
+	// provides /bin/sh but does not resolve bare sh as a nested command.
+	manager.registerAlias('sh', '/bin/sh');
+	// Dusk's just-bash shell sees synthetic /bin entries as plain scripts.
+	// Give it real command adapters that dispatch into the ProcessManager.
+	// Git works as a normal POSIX command including pipelines/redirection.
+	// SSH one-shot commands work here; interactive SSH uses its own session.
+	for (const name of ['git', 'ssh'] as const) {
+		manager.registerHostBinary(name, async ({ args, cwd, env, stdin }) => {
+			const child = await manager.spawn(name, name === 'ssh' ? normalizeSshArgs(args) : args, {
+				cwd,
+				env,
+				stdin,
+			});
+			const [stdout, stderr, status] = await Promise.all([
+				drain(child.stdout, 4 * 1024 * 1024),
+				drain(child.stderr, 4 * 1024 * 1024),
+				child.exit,
+			]);
+			return { stdout, stderr, status };
+		});
+	}
+	const dshMarker = 'customCommands:[curlCommand2,python3Command2,pythonCommand,';
+	for (const command of ['/bin/dsh', '/bin/sh', '/bin/jsh']) {
+		const original = manager.getBinarySource(command);
+		if (!original?.includes(dshMarker)) throw Error('Dusk shell command ABI changed: ' + command);
+		const source = patchShellSource(original, command);
+		manager.registerBinary(
+			command,
+			source.replace(
+				dshMarker,
+				dshMarker +
+					'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),'
+			)
+		);
+	}
+	// Dusk's stock Node entry treats a temporarily empty PTY read as EOF.
+	// Keep the Node REPL input pump alive until the user exits the REPL.
+	// This binary runs in the same isolated SpiderMonkey Worker as /bin/node.
+	manager.registerBinary(
+		'/bin/vibe-repl',
+		String.raw`
+		"use strict";
+		const main = async () => {
+			const proc = globalThis.process;
+			const req = globalThis.require;
+			if(!proc || !req){
+				proc?.stderr.write("vibe-repl: process or require unavailable\n");
+				proc?.exit(1);
+				return;
+			}
+			globalThis.util = req('node:util');
+			const nodeUtil = globalThis.util;
+			const events = {data: [], end: []};
+			const input = {
+				on(event, fn){
+					(events[event] ??= []).push(fn);
+					return this;
+				},
+				resume(){return this;},
+				setEncoding(){return this;},
+			};
+			const emit = (name, data) => {
+				for(const fn of [...(events[name] ?? [])]){
+					try{fn(data);}catch(error){proc.stderr.write(String(error) + "\n");}
+				}
+			};
+			let stopped = false;
+			proc.stdout.write("Welcome to Node.js " + (proc.version ?? "v20.0.0") + ".\n");
+			proc.stdout.write('Type ".help" for more information.\n');
+			let repl;
+			// Dusk's bundled node:repl currently prints error.stack verbatim,
+			// including generated internal worker-loader URLs. Keep the real
+			// error type and message, but format user input errors like Node.
+			const evaluate = (source, _context, _filename, callback) => {
+				const finish = (error, result) => {
+					if(!error){callback(null, result);return;}
+					const name = typeof error.name === 'string' && error.name
+						? error.name : 'Error';
+					const message = typeof error.message === 'string'
+						? error.message : String(error);
+					const clean = new Error(message);
+					clean.name = name;
+					clean.stack = name + ': ' + message;
+					callback(clean);
+				};
+						// Dusk's REPL classifies import(...) as a declaration and
+						// discards its result. Its loader exposes __import__ for guests.
+						// Rewrite code tokens only, never user strings or comments.
+						const rewriteImports = source => {
+							let output = '';
+							let index = 0;
+							let previous = '';
+							const wordCharacter = character => /[\w$]/.test(character ?? '');
+							while(index < source.length){
+								const start = index;
+								const character = source[index];
+								if(character === '"' || character === "'" || character === '\`'){
+									index++;
+									while(index < source.length){
+										if(source[index] === '\\'){index += 2;continue;}
+										if(source[index++] === character)break;
+									}
+									output += source.slice(start, index);
+									previous = 'literal';
+									continue;
+								}
+								if(character === '/' && source[index + 1] === '/'){
+									index = source.indexOf('\n', index + 2);
+									if(index < 0)index = source.length;
+									output += source.slice(start, index);
+									continue;
+								}
+								if(character === '/' && source[index + 1] === '*'){
+									const end = source.indexOf('*/', index + 2);
+									index = end < 0 ? source.length : end + 2;
+									output += source.slice(start, index);
+									continue;
+								}
+								const regexpStart = ['', '(', '[', '{', '=', ':', ',', '!', '+', '-', '*', '?', '&', '|', '^', '~', '<', '>', ';', 'return', 'throw', 'case', 'yield', 'await'].includes(previous);
+								if(character === '/' && regexpStart){
+									let next = index + 1;
+									let inClass = false;
+									let closed = false;
+									while(next < source.length && source[next] !== '\n'){
+										if(source[next] === '\\'){next += 2;continue;}
+										if(source[next] === '[')inClass = true;
+										if(source[next] === ']')inClass = false;
+										if(source[next++] === '/' && !inClass){closed = true;break;}
+									}
+									if(closed){
+										while(/[a-z]/i.test(source[next] ?? ''))next++;
+										index = next;
+										output += source.slice(start, index);
+										previous = 'literal';
+										continue;
+									}
+								}
+								if(/[a-z_$]/i.test(character)){
+									index++;
+									while(wordCharacter(source[index]))index++;
+									const word = source.slice(start, index);
+									if(word === 'import' && previous !== '.' && /^\s*\(/.test(source.slice(index))){
+										output += '__import__';
+									}else output += word;
+									previous = word;
+									continue;
+								}
+								output += character;
+								index++;
+								if(!/\s/.test(character))previous = character;
+							}
+							return output;
+						};
+						const executable = rewriteImports(source);
+					try{repl._defaultEval(executable, finish);}
+				catch(error){finish(error);}
+			};
+			repl = req('node:repl').start({
+				prompt: '> ',
+				input,
+				output: proc.stdout,
+				useColors: true,
+				ignoreUndefined: true,
+				eval: evaluate,
+				writer: value => nodeUtil.inspect(value, {
+					depth: 2,
+					colors: true,
+					breakLength: 80,
+					maxArrayLength: 40,
+					maxStringLength: 5000,
+				}).slice(0, 12000),
+			});
+			// Dusk's REPL completeness scanner treats a parenthesis inside a
+			// regexp literal as an unmatched expression delimiter. Bypass that
+			// scanner only when the JS parser accepts the entire input already.
+			// This preserves multiline input, dot commands and REPL eval output.
+			const stockHandleLine = repl._handleLine;
+			if(typeof stockHandleLine === 'function' && typeof repl._eval === 'function'){
+				repl._handleLine = function(line){
+					const combined = this._multilineBuffer
+						? this._multilineBuffer + '\n' + line : line;
+					let complete = false;
+					if(combined.includes('/') && !combined.trimStart().startsWith('.')){
+						try{new Function('return (' + combined + '\n)');complete = true;}
+						catch{
+							try{new Function(combined);complete = true;}catch{}
+						}
+					}
+					if(complete){
+						this._multilineBuffer = '';
+						this._eval(combined + '\n', this.context, 'repl',
+							(error, result) => this._finishEval(error, result));
+						return;
+					}
+					return stockHandleLine.call(this, line);
+				};
+			}
+			// The real Node REPL exposes built-in modules as lazy globals.
+			// Dusk lacks that convenience, so populate its per-session scope
+			// with modules that can actually be resolved in this guest.
+			const builtins = [
+				'fs', 'path', 'util', 'url', 'http', 'https',
+				'stream', 'events', 'buffer', 'timers', 'assert', 'repl',
+			];
+			for(const name of builtins){
+				try{
+					// Dusk copies REPL context onto WorkerGlobalScope before
+					// every evaluation. Do not seed read-only browser globals
+					// such as crypto or navigator, which would crash eval.
+					// The Dusk worker IPC uses globalThis.os.file.readFile,
+					// so replacing os with node:os would break all guest IPC.
+					let prototype = globalThis;
+					let readonly = false;
+					while(prototype){
+						const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+						if(descriptor){
+							readonly = !descriptor.writable && typeof descriptor.set !== 'function';
+							break;
+						}
+						prototype = Object.getPrototypeOf(prototype);
+					}
+					if(!readonly)repl.context[name] = req('node:' + name);
+				}
+				catch{ /* unavailable modules must still fail upon require */ }
+			}
+			repl.context.require = req;
+			repl.context.process = proc;
+			repl.context.Buffer = globalThis.Buffer;
+			repl.on('exit', () => {stopped = true;});
+				// The stock Dusk REPL only splits lines and does not interpret
+				// terminal escape sequences. Decode history keys before it sees them.
+				const history = [];
+				let historyIndex = 0;
+				let pendingLine = '';
+				let escape = '';
+				const inputDecoder = new TextDecoder();
+				const acceptInput = chunk => {
+					const text = inputDecoder.decode(chunk, {stream: true});
+					for(const character of text){
+						if(escape){
+							escape += character;
+							if(escape === '\x1b[A' || escape === '\x1b[B'){
+								if(history.length){
+									historyIndex = Math.max(0, Math.min(history.length, historyIndex + (character === 'A' ? -1 : 1)));
+									pendingLine = history[historyIndex] ?? '';
+								}
+								escape = '';
+							}else if(escape.length >= 3 || !'\x1b['.startsWith(escape)){
+								escape = '';
+							}
+							continue;
+						}
+						if(character === '\x1b'){escape = character;continue;}
+						if(character === '\x7f' || character === '\b'){
+							pendingLine = pendingLine.slice(0, -1);
+							continue;
+						}
+						if(character === '\r' || character === '\n'){
+							const line = pendingLine;
+							pendingLine = '';
+							if(line && history.at(-1) !== line){
+								history.push(line);
+								if(history.length > 1000)history.shift();
+							}
+							historyIndex = history.length;
+							emit('data', new TextEncoder().encode(line + '\n'));
+							continue;
+						}
+						if(character === '\x03'){
+							pendingLine = '';
+							emit('data', new TextEncoder().encode('.break\n'));
+							continue;
+						}
+						pendingLine += character;
+					}
+				};
+			while(!stopped){
+				let chunk = null;
+				try{chunk = proc.stdin.read();}catch(error){
+					proc.stderr.write(String(error) + "\n");
+					break;
+				}
+				if(chunk?.length){
+						acceptInput(chunk);
+				}else{
+					await new Promise(resolve => setTimeout(resolve, 8));
+				}
+			}
+			emit('end');
+			proc.exit(0);
+		};
+		const record = globalThis.__process ??= {};
+		record._exitReserved = true;
+		record.__mainPromise = main();
+		record.__mainPromise.catch(error => {
+			globalThis.process?.stderr.write(String(error) + "\n");
+			globalThis.process?.exit(1);
+		});
+	`
+	);
+	const spawn: VibeKernel['spawn'] = async (command, args = [], options = {}) => {
+		// Dusk's synthetic /bin/curl script is a shell trampoline. Launching the
+		// actual dsh builtin avoids the trampoline's broken direct-stdout path,
+		// while quoting every argument before crossing the shell boundary.
+		const curl = command === '/bin/curl' || command === 'curl';
+		const safeArgs = curl
+			? ['-c', 'curl ' + args.map((arg) => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ')]
+			: args;
+		const merged: SpawnOptions = {
+			cwd: options.cwd ?? KERNEL_WORKSPACE,
+			env: { ...KERNEL_ENV, ...options.env, PWD: options.cwd ?? KERNEL_WORKSPACE },
+			pty: options.pty,
+			stdin: options.stdin,
+		};
+		if (options.signal?.aborted) throw new DOMException('The operation was aborted', 'AbortError');
+		const isSsh = command === 'ssh' || command === '/bin/ssh';
+		const target = curl ? KERNEL_SHELL : isSsh ? 'ssh' : command;
+		const raw = await manager.spawn(target, isSsh ? normalizeSshArgs(safeArgs) : safeArgs, merged);
+		// Job control owns ^C/^Z routing for terminal shells, and a process
+		// ended by a signal reports 128+n like a POSIX wait status.
+		if (options.pty && ['/bin/dsh', '/bin/sh', 'dsh', 'sh'].includes(target)) jobs.markInteractive(raw.pid);
+		const kill = (): void => {
+			try {
+				jobs.deliver(raw.pid, 'SIGKILL');
+			} catch {
+				raw.kill();
+			}
+		};
+		const handle: KernelProcess = { ...raw, exit: raw.exit.then((code) => jobs.exitCode(raw.pid, code)), kill };
+		if (options.signal) {
+			const signal = options.signal;
+			signal.addEventListener('abort', kill, { once: true });
+			void handle.exit.finally(() => signal.removeEventListener('abort', kill));
+			if (signal.aborted) kill();
+		}
+		return handle;
+	};
+	const execFile: VibeKernel['execFile'] = async (command, args = [], options = {}) => {
+		const process = await spawn(command, args, options);
+		const limit = Math.max(1024, options.maxBuffer ?? 1024 * 1024);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			drain(process.stdout, limit),
+			drain(process.stderr, limit),
+			process.exit,
+		]);
+		return { stdout, stderr, exitCode };
+	};
+	const kernel: VibeKernel = {
+		manager,
+		fs,
+		vfs,
+		jobs,
+		spawn,
+		execFile,
+		exec: (command, options) => execFile(KERNEL_SHELL, ['-c', command], options),
+		kill: (pid) => {
+			if (!manager.getProcess(pid)) return false;
+			jobs.deliver(pid, 'SIGKILL');
+			return true;
+		},
+		pids: () => manager.activePids(),
+		processes: () =>
+			manager
+				.activePids()
+				.map((pid) => manager.getProcessRecord(pid))
+				.filter((record): record is NonNullable<typeof record> => record !== undefined)
+				.map((record) => ({
+					pid: record.pid,
+					ppid: record.ppid,
+					pgid: record.pgid,
+					argv: [...record.argv],
+					execPath: record.execPath,
+					cwd: record.cwd,
+					startTime: record.startTime,
+				})),
+	};
+	setPhase('ready', 'Kernel running');
+	return kernel;
+};
+
+export const getKernel = (): Promise<VibeKernel> => {
+	booting ??= bootstrap().catch((error) => {
+		booting = undefined;
+		setPhase('error', error instanceof Error ? error.message : String(error));
+		throw error;
+	});
+	return booting;
+};

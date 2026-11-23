@@ -4,18 +4,34 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
+		"predev": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs",
+		"prebuild": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs",
 		"dev": "astro dev --host",
 		"build:desktop": "tsc --project tsconfig.dom.json --noEmit",
 		"build:legacy": "tsc --project tsconfig.desktop.json",
-		"build": "npm run build:desktop && astro build && node tooling/check-build.mjs",
+		"build": "npm run build:desktop && astro build && node tooling/check-build.mjs && node tooling/protect-build.mjs dist",
+		"build:lite": "node tooling/stage-dusk.mjs && npm run build:desktop && VIBEOS_VARIANT=lite astro build && node tooling/check-build.mjs --lite && node tooling/protect-build.mjs dist-lite",
+		"build:all": "npm run build && npm run build:lite",
+		"check:leaks": "node tooling/leak-gate.mjs dist && node tooling/leak-gate.mjs dist-lite",
 		"preview": "astro preview",
-		"check": "npm run build:desktop && node tooling/check-build.mjs --source"
+		"preview:lite": "VIBEOS_VARIANT=lite astro preview",
+		"check": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/smoke-dusk-fs-patch.mjs && npm run build:desktop && node tooling/check-build.mjs --source"
 	},
 	"devDependencies": {
+		"@sysce/estrogen": "^0.5.5",
 		"astro": "^7.4.13",
 		"typescript": "^5.9.3"
 	},
 	"dependencies": {
-		"chrome-tabs": "5.4.0"
+		"@nightnetwork/dusk": "^1.0.1",
+		"@nightnetwork/lunassh": "^1.0.0",
+		"@nightnetwork/nova": "^1.1.1",
+		"@xterm/addon-fit": "^0.11.0",
+		"@xterm/addon-search": "^0.16.0",
+		"@xterm/addon-web-links": "^0.12.0",
+		"@xterm/xterm": "^6.0.0",
+		"buffer": "^6.0.3",
+		"chrome-tabs": "5.4.0",
+		"isomorphic-git": "^1.44.18"
 	}
 }

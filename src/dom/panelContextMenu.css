@@ -1,0 +1,89 @@
+.vo-panel-popup {
+	position: fixed;
+	z-index: 12000;
+	min-width: 220px;
+	max-width: calc(100vw - 8px);
+	padding: 4px;
+	border: 1px solid #7d858d;
+	border-radius: 3px;
+	background: #f4f4f4;
+	color: #242424;
+	box-shadow: 3px 5px 13px rgb(0 0 0 / 28%);
+}
+.vo-panel-popup[hidden] {
+	display: none;
+}
+.vo-panel-popup-item {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	width: 100%;
+	min-height: 29px;
+	padding: 5px 9px;
+	border: 0;
+	border-radius: 2px;
+	background: none;
+	color: inherit;
+	font:
+		12px 'Open Sans',
+		sans-serif;
+	text-align: left;
+}
+.vo-panel-popup-item:hover,
+.vo-panel-popup-item:focus-visible {
+	outline: none;
+	background: #3874b8;
+	color: white;
+}
+.vo-panel-popup-item img {
+	flex: 0 0 16px;
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+}
+.vo-panel-popup-separator {
+	height: 1px;
+	margin: 4px;
+	background: #c7c7c7;
+}
+.vo-panel-popup-item:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.vo-panel-popup-item:disabled:hover {
+	background: none;
+	color: inherit;
+}
+/* The insensitive title item that heads plugin and panel menus. */
+.vo-panel-popup-item.vo-panel-popup-header,
+.vo-panel-popup-item.vo-panel-popup-header:hover {
+	opacity: 1;
+	font-weight: 700;
+	background: none;
+	color: inherit;
+}
+.vo-panel-popup-mark {
+	display: inline-flex;
+	flex: 0 0 16px;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+}
+.vo-panel-popup-header .vo-panel-popup-mark:empty {
+	display: none;
+}
+.vo-panel-popup-label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vo-panel-popup-arrow {
+	margin-left: 12px;
+	font-size: 10px;
+}
+.vo-panel-popup-item[aria-expanded='true'] {
+	background: #dbe6f2;
+}

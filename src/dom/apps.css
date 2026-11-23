@@ -256,6 +256,7 @@
 }
 
 .vo-app-editor {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
@@ -398,6 +399,50 @@
 
 .vo-app-editor-text:focus-visible {
 	outline: none;
+}
+
+.vo-app-editor-context {
+	position: absolute;
+	z-index: 20;
+	display: flex;
+	flex-direction: column;
+	min-width: 175px;
+	max-width: calc(100% - 8px);
+	padding: 4px;
+	overflow: auto;
+	border: 1px solid #8d959d;
+	border-radius: 2px;
+	background: #f1f1f1;
+	box-shadow: 3px 5px 13px rgb(0 0 0 / 24%);
+	color: #202020;
+}
+
+.vo-app-editor-context-item {
+	min-height: 26px;
+	padding: 4px 16px;
+	border: 0;
+	border-radius: 2px;
+	background: transparent;
+	color: inherit;
+	font: 12px 'Open Sans', sans-serif;
+	text-align: left;
+	white-space: nowrap;
+}
+
+.vo-app-editor-context-item:hover:not(:disabled),
+.vo-app-editor-context-item:focus-visible:not(:disabled) {
+	background: #3874b8;
+	color: #fff;
+}
+
+.vo-app-editor-context-item:disabled {
+	opacity: .45;
+}
+
+.vo-app-editor-context-divider {
+	height: 1px;
+	margin: 3px 4px;
+	background: #c3c3c3;
 }
 
 .vo-app-editor-preview {

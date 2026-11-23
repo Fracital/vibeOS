@@ -1,0 +1,1077 @@
+// Stage the native runtimes (upstream GTK 3, broadwayd and XFCE programs
+// compiled to wasm32, see docs/NATIVE_INTEGRATION.md) from the ignored .parity
+// builds into public/native/<id>/, where Astro serves and copies them like any
+// static asset. Each runtime is one entry of the runtimes table below: the
+// build output directory, the files it deploys with their roles, and the
+// components linked into its modules. Every staged file is listed with its
+// SHA-256 and the script that produced it in that runtime's manifest.json,
+// next to the upstream license texts, NOTICE.txt and SOURCE-OFFER.txt.
+//
+// A fresh clone has no .parity outputs. Staging then removes any stale copy of
+// that runtime, prints why and goes on; the matching vibeOS app reports that
+// the native runtime is not built. The script always exits 0 in that case.
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const demo = resolve(process.env.XFCE_DEMO ?? join(root, '..', 'xfce-demo'));
+const docDir = process.env.VIBEOS_HOST_DOC ?? '/usr/share/doc';
+const gtkBuild = join(root, '.parity/xfce-gtk3-build');
+const fontChain = join(gtkBuild, 'fontconfig-chain');
+const xfceSrc = join(root, '.parity/xfce-deps/src');
+const sessionSrc = join(root, '.parity/xfce-session-wasm/src');
+const xfdesktopSrc = join(root, '.parity/xfdesktop-wasm/src');
+const settingsSrc = join(root, '.parity/xfce-settings-wasm/src');
+const thunarSrc = join(root, '.parity/thunar-wasm/src');
+const mousepadSrc = join(root, '.parity/mousepad-wasm/src');
+const appfinderSrc = join(root, '.parity/appfinder-wasm/src');
+const notifydSrc = join(root, '.parity/notifyd-wasm/src');
+const terminalSrc = join(root, '.parity/terminal-wasm/src');
+const nativeRoot = join(root, 'public/native');
+const emscripten = resolve(process.env.VIBEOS_EMSCRIPTEN ?? join(demo, 'toolchains/emsdk/upstream/emscripten'));
+const manifestName = 'manifest.json';
+const self = 'tooling/stage-native.mjs';
+const buildGtk = 'wasm/xfce/build-gtk3-broadway.sh';
+const buildBroadway = 'wasm/xfce/broadway-wasm/build-broadway-wasm.sh';
+const buildDeps = 'wasm/xfce/build-xfce-deps.sh';
+const buildDbus = 'wasm/xfce/dbus-wasm/build-dbus-wasm.sh';
+const buildPanel = 'wasm/xfce/xfce-panel-wasm/build-xfce-panel-wasm.sh';
+const buildSession = 'wasm/xfce/session-wasm/build-session-wasm.sh';
+const buildDesktop = 'wasm/xfce/xfce-desktop-wasm/build-xfce-desktop-wasm.sh';
+const buildXfdesktop = 'wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh';
+const buildSettings = 'wasm/xfce/xfce-settings-wasm/build-xfce-settings-wasm.sh';
+const buildLibffi = 'wasm/xfce/build-libffi-wasm.sh';
+const buildThunar = 'wasm/xfce/thunar-wasm/build-thunar-wasm.sh';
+const buildMousepad = 'wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh';
+const buildAppfinder = 'wasm/xfce/appfinder-wasm/build-appfinder-wasm.sh';
+const buildNotifyd = 'wasm/xfce/notifyd-wasm/build-notifyd-wasm.sh';
+const buildTerminalRuntime = 'wasm/xfce/terminal-wasm/build-terminal-wasm.sh';
+const buildTerminal = 'wasm/xfce/terminal-wasm/build-vte-terminal.sh';
+
+// every component linked into a staged module or packed into a data package
+const componentTable = {
+	gtk: { name: 'GTK', version: '3.24.53', license: 'LGPL-2.0-or-later', modified: ['wasm/xfce/broadway-wasm/patch-broadway-wasm.py (Broadway on wasm32)', 'wasm/xfce/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch (applied by wasm/xfce/build-gtk3-broadway.sh)'], url: 'https://gitlab.gnome.org/GNOME/gtk (branch gtk-3-24)', git: join(demo, 'upstream/gtk3'), texts: [[join(demo, 'upstream/gtk3/COPYING'), 'COPYING']] },
+	glib: { name: 'GLib (GLib, GObject, GIO, GModule)', version: '2.86.0', license: 'LGPL-2.1-or-later', modified: ['$XFCE_DEMO/patches/glib-wasm-*.patch (six patches, applied by $XFCE_DEMO/tooling/build-native-deps.sh)'], url: 'https://gitlab.gnome.org/GNOME/glib', git: join(demo, 'upstream/glib'), texts: [[join(demo, 'upstream/glib/COPYING'), 'COPYING']] },
+	pango: { name: 'Pango', version: '1.56.4', license: 'LGPL-2.0-or-later', url: 'https://download.gnome.org/sources/pango/1.56/pango-1.56.4.tar.xz', texts: [[join(fontChain, 'text-chain/fribidi-deps/pango-1.56.4/COPYING'), 'COPYING']] },
+	atk: { name: 'ATK', version: '2.38.0', license: 'LGPL-2.0-or-later', url: 'https://download.gnome.org/sources/atk/2.38/atk-2.38.0.tar.xz', texts: [[join(gtkBuild, 'atk/atk-2.38.0/COPYING'), 'COPYING']] },
+	'gdk-pixbuf': { name: 'gdk-pixbuf', version: '2.44.8', license: 'LGPL-2.1-or-later', url: 'https://gitlab.gnome.org/GNOME/gdk-pixbuf', git: join(demo, 'upstream/gdk-pixbuf'), texts: [[join(demo, 'upstream/gdk-pixbuf/COPYING'), 'COPYING']] },
+	cairo: { name: 'cairo', version: '1.18.7', license: 'LGPL-2.1-only OR MPL-1.1', url: 'https://gitlab.freedesktop.org/cairo/cairo', git: join(demo, 'upstream/cairo'), texts: [[join(demo, 'upstream/cairo/COPYING'), 'COPYING'], [join(demo, 'upstream/cairo/COPYING-LGPL-2.1'), 'COPYING-LGPL-2.1'], [join(demo, 'upstream/cairo/COPYING-MPL-1.1'), 'COPYING-MPL-1.1']] },
+	pixman: { name: 'Pixman', version: '0.44.2', license: 'MIT', url: 'https://cairographics.org/releases/pixman-0.44.2.tar.gz', texts: [[join(demo, 'upstream/cairo/subprojects/pixman-0.44.2/COPYING'), 'COPYING']] },
+	harfbuzz: { name: 'HarfBuzz', version: '10.4.0', license: 'MIT', url: 'https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz', texts: [[join(fontChain, 'text-chain/harfbuzz-10.4.0/COPYING'), 'COPYING'], [join(fontChain, 'text-chain/harfbuzz-10.4.0/src/ms-use/COPYING'), 'COPYING-ms-use']] },
+	fribidi: { name: 'GNU FriBidi', version: '1.0.16', license: 'LGPL-2.1-or-later', url: 'https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz', texts: [[join(fontChain, 'text-chain/fribidi-deps/fribidi-1.0.16/COPYING'), 'COPYING']] },
+	freetype: { name: 'FreeType', version: '2.13.3', license: 'FTL (chosen from FTL OR GPL-2.0-or-later)', url: 'https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz', texts: [[join(fontChain, 'freetype/freetype-2.13.3/LICENSE.TXT'), 'LICENSE.TXT'], [join(fontChain, 'freetype/freetype-2.13.3/docs/FTL.TXT'), 'FTL.TXT']] },
+	fontconfig: { name: 'Fontconfig', version: '2.17.1', license: 'MIT-style (see COPYING)', url: 'https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/2.17.1/fontconfig-2.17.1.tar.xz', texts: [[join(fontChain, 'fontconfig/fontconfig-2.17.1/COPYING'), 'COPYING']] },
+	expat: { name: 'Expat', version: '2.7.3', license: 'MIT', url: 'https://github.com/libexpat/libexpat/releases/download/R_2_7_3/expat-2.7.3.tar.xz', texts: [[join(fontChain, 'expat/expat-2.7.3/COPYING'), 'COPYING']] },
+	libepoxy: { name: 'libepoxy', version: '1.5.10', license: 'MIT', url: 'https://download.gnome.org/sources/libepoxy/1.5/libepoxy-1.5.10.tar.xz', texts: [[join(gtkBuild, 'epoxy/libepoxy-1.5.10/COPYING'), 'COPYING']] },
+	libpng: { name: 'libpng', version: '1.6.60', license: 'libpng-2.0', url: 'https://github.com/pnggroup/libpng', git: join(demo, 'upstream/libpng'), texts: [[join(demo, 'upstream/libpng/LICENSE'), 'LICENSE']] },
+	libffi: { name: 'libffi', version: '3.8.1', license: 'MIT', modified: ['wasm/xfce/patches/libffi-3.8.1-wasm-fpcast-emu.patch (applied by wasm/xfce/build-libffi-wasm.sh)'], url: 'https://github.com/libffi/libffi', git: join(demo, 'upstream/libffi'), texts: [[join(demo, 'upstream/libffi/LICENSE'), 'LICENSE']] },
+	pcre2: { name: 'PCRE2', version: '10.44', license: 'BSD-3-Clause WITH PCRE2-exception', url: 'https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.44', texts: [[join(demo, 'upstream/glib/subprojects/pcre2-10.44/LICENCE'), 'LICENCE']] },
+	zlib: { name: 'zlib', version: '1.3.1', license: 'Zlib', url: 'https://zlib.net/fossils/zlib-1.3.1.tar.gz', texts: [[join(demo, 'upstream/glib/subprojects/zlib-1.3.1/LICENSE'), 'LICENSE']] },
+	'zlib-js': { name: 'zlib.js (rawinflate.min.js, shipped by GTK Broadway)', version: 'as in GTK 3.24.53', license: 'MIT', url: 'https://github.com/imaya/zlib.js', texts: [] },
+	dejavu: { name: 'DejaVu Sans fonts (in the .data packages)', version: 'Debian fonts-dejavu-core', license: 'Bitstream-Vera AND public domain', url: 'https://dejavu-fonts.github.io/', texts: [[process.env.VIBEOS_DEJAVU_COPYRIGHT ?? join(docDir, 'fonts-dejavu-core/copyright'), 'copyright']] },
+	emscripten: { name: 'Emscripten runtime (the .js loaders and JS library code)', version: 'emsdk 7.0.1', license: 'MIT OR NCSA', url: 'https://github.com/emscripten-core/emscripten (tag 7.0.1)', texts: [[join(emscripten, 'LICENSE'), 'LICENSE']] },
+	musl: { name: 'musl libc (Emscripten system library, statically linked)', version: 'as in emsdk 7.0.1', license: 'MIT', url: 'https://musl.libc.org/', texts: [[join(emscripten, 'system/lib/libc/musl/COPYRIGHT'), 'COPYRIGHT']] },
+	llvm: { name: 'libc++, libc++abi and compiler-rt (Emscripten system libraries)', version: 'as in emsdk 7.0.1', license: 'Apache-2.0 WITH LLVM-exception', url: 'https://github.com/llvm/llvm-project', texts: [[join(emscripten, 'system/lib/libcxx/LICENSE.TXT'), 'LICENSE.TXT']] },
+	libxfce4util: { name: 'libxfce4util', version: '4.21.0', license: 'LGPL-2.0-or-later', url: 'https://archive.xfce.org/src/xfce/libxfce4util/4.21/libxfce4util-4.21.0.tar.xz', texts: [[join(xfceSrc, 'libxfce4util-4.21.0/COPYING'), 'COPYING']] },
+	// the tarball's COPYING is the GPL 2 text only; the client library's headers
+	// say LGPL version 2 only, so the Library GPL 2 text ships next to it
+	xfconf: { name: 'Xfconf (xfconfd, libxfconf, xfconf-query)', version: '4.21.2', license: 'GPL-2.0-only (xfconfd, xfconf-query), LGPL-2.0-only (libxfconf)', url: 'https://archive.xfce.org/src/xfce/xfconf/4.21/xfconf-4.21.2.tar.xz', texts: [[join(xfceSrc, 'xfconf-4.21.2/COPYING'), 'COPYING'], [join(xfceSrc, 'libxfce4util-4.21.0/COPYING'), 'COPYING.LGPL-2.0']] },
+	libxfce4ui: { name: 'libxfce4ui', version: '4.21.9', license: 'LGPL-2.0-or-later', modified: ['wasm/xfce/patches/libxfce4ui-4.21.9-broadway.patch'], url: 'https://archive.xfce.org/src/xfce/libxfce4ui/4.21/libxfce4ui-4.21.9.tar.xz', texts: [[join(xfceSrc, 'libxfce4ui-4.21.9/COPYING'), 'COPYING']] },
+	garcon: { name: 'garcon and garcon-gtk3', version: '4.21.0', license: 'LGPL-2.0-or-later (code; the GFDL-1.1 documentation is not shipped)', url: 'https://archive.xfce.org/src/xfce/garcon/4.21/garcon-4.21.0.tar.xz', texts: [[join(xfceSrc, 'garcon-4.21.0/COPYING'), 'COPYING']] },
+	libxfce4windowing: { name: 'libxfce4windowing', version: '4.20.7', license: 'LGPL-2.1-or-later', modified: ['wasm/xfce/patches/libxfce4windowing-4.20.7-broadway.patch'], url: 'https://archive.xfce.org/src/xfce/libxfce4windowing/4.20/libxfce4windowing-4.20.7.tar.bz2', texts: [[join(xfceSrc, 'libxfce4windowing-4.20.7/COPYING'), 'COPYING']] },
+	'xfce4-panel': { name: 'xfce4-panel and libxfce4panel', version: 'git e801d6e2', license: 'GPL-2.0-or-later (panel, plugins), LGPL-2.1-or-later (libxfce4panel)', modified: ['wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch'], url: 'https://gitlab.xfce.org/xfce/xfce4-panel', git: join(demo, 'upstream/xfce4-panel'), texts: [[join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'COPYING'], [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING.LIB'), 'COPYING.LIB']] },
+	'xfce4-session': { name: 'xfce4-session (xfce4-session, xfce4-session-logout, libxfsm, libxfce4session-client)', version: 'git f6e8535b', license: 'GPL-2.0-or-later, with GPL-2.0-only files (xfce4-session/xfsm-error.c and .h, settings/)', modified: ['wasm/xfce/patches/xfce4-session-f6e8535b-broadway.patch'], url: 'https://gitlab.xfce.org/xfce/xfce4-session', git: join(demo, 'upstream/xfce4-session'), texts: [[join(sessionSrc, 'xfce4-session-f6e8535b/COPYING'), 'COPYING']] },
+	libice: { name: 'libICE', version: '1.1.2', license: 'X11 (see COPYING)', modified: ['wasm/xfce/session-wasm/patches/libICE-1.1.2-wasm.patch'], url: 'https://xorg.freedesktop.org/releases/individual/lib/libICE-1.1.2.tar.xz', texts: [[join(sessionSrc, 'libICE-1.1.2/COPYING'), 'COPYING']] },
+	libsm: { name: 'libSM', version: '1.2.6', license: 'MIT AND X11 (see COPYING)', url: 'https://xorg.freedesktop.org/releases/individual/lib/libSM-1.2.6.tar.xz', texts: [[join(sessionSrc, 'libSM-1.2.6/COPYING'), 'COPYING']] },
+	xtrans: { name: 'xtrans', version: '1.6.0', license: 'MIT AND X11 (see COPYING)', modified: ['wasm/xfce/session-wasm/patches/xtrans-1.6.0-wasm.patch', 'wasm/xfce/session-wasm/xtrans/Xtranswasm.c (new transport)'], url: 'https://xorg.freedesktop.org/releases/individual/lib/xtrans-1.6.0.tar.xz', texts: [[join(sessionSrc, 'xtrans-1.6.0/COPYING'), 'COPYING']] },
+	iceauth: { name: 'iceauth', version: '1.0.11', license: 'X11 (see COPYING)', url: 'https://xorg.freedesktop.org/releases/individual/app/iceauth-1.0.11.tar.xz', texts: [[join(sessionSrc, 'iceauth-1.0.11/COPYING'), 'COPYING']] },
+	tango: { name: 'Tango icon theme (PNG icons in the .data packages)', version: 'Debian tango-icon-theme 0.9.0-1', license: 'CC0-1.0 (application-pdf icons LGPL-2.1)', url: 'https://git.golem.linux.it/matteobin/tango-icon-theme', texts: [[join(docDir, 'tango-icon-theme/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
+	xfdesktop: { name: 'xfdesktop', version: 'git 37729c47 (xfdesktop-4.21.1)', license: 'GPL-2.0-or-later', modified: ['wasm/xfce/patches/xfdesktop-37729c47-broadway.patch'], url: 'https://gitlab.xfce.org/xfce/xfdesktop', git: join(demo, 'upstream/xfdesktop'), texts: [[join(xfdesktopSrc, 'xfdesktop-37729c47/COPYING'), 'COPYING']] },
+	// the two raster backdrops of the last upstream commit that had them
+	'xfdesktop-backdrops': {
+		name: 'xfdesktop backdrops xfce-verticals.png and xfce-stripes.png (in xfdesktop.data)',
+		version: 'xfdesktop commit 8f5e2cb34f1258344cd3fe13d6b9301867a602d0',
+		license: 'GPL-2.0 (xfdesktop COPYING; the images carry no license of their own)',
+		url: 'https://gitlab.xfce.org/xfce/xfdesktop (backgrounds/, added in 5c62fd6b and c6e08db4 by Simon Steinbeiss)',
+		note: 'The images have no license statement of their own in the xfdesktop tree; they are distributed as part of xfdesktop under its COPYING. Upstream replaced them in 79328611 with SVG backdrops by Pasi Lallinaho under CC-BY-SA-4.0, which are not shipped here.',
+		texts: [[join(xfdesktopSrc, 'xfdesktop-37729c47/COPYING'), 'COPYING']],
+	},
+	libyaml: { name: 'libyaml', version: '0.2.5', license: 'MIT', url: 'https://pyyaml.org/download/libyaml/yaml-0.2.5.tar.gz', texts: [[join(xfdesktopSrc, 'yaml-0.2.5/License'), 'License']] },
+	'xfce4-settings': {
+		name: 'xfce4-settings (xfce4-settings-manager, xfce4-appearance-settings, xfce4-settings-editor, xfce4-mime-settings, the xfsettingsd GTK settings module)',
+		version: 'git aacc6077 (xfce4-settings-4.21.3)',
+		license: 'GPL-2.0 (COPYING); file headers GPL-2.0-only (xfce4-settings-manager, parts of xfce4-settings-editor), GPL-2.0-or-later or LGPL-2.0-or-later elsewhere',
+		modified: ['wasm/xfce/patches/xfce4-settings-aacc6077-broadway.patch', 'wasm/xfce/xfce-settings-wasm/gtk-module-dlfcn.c (new file: GTK module lookup in the program)'],
+		url: 'https://gitlab.xfce.org/xfce/xfce4-settings',
+		git: join(demo, 'upstream/xfce4-settings'),
+		texts: [[join(settingsSrc, 'xfce4-settings-aacc6077/COPYING'), 'COPYING']],
+	},
+	'gnome-themes-extra': { name: 'Adwaita, Adwaita-dark and HighContrast GTK themes (in the .data packages)', version: 'Debian gnome-themes-extra-data 3.28-4', license: 'LGPL-2.1-or-later', url: 'https://gitlab.gnome.org/GNOME/gnome-themes-extra', texts: [[join(docDir, 'gnome-themes-extra-data/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
+	'gnome-accessibility-themes': { name: 'HighContrast icon theme (PNG icons in the .data packages)', version: 'Debian gnome-accessibility-themes 3.28-4', license: 'LGPL-2.1-or-later', url: 'https://gitlab.gnome.org/GNOME/gnome-themes-extra', texts: [[join(docDir, 'gnome-accessibility-themes/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
+	'shared-mime-info': { name: 'shared-mime-info database (in xfdesktop.data)', version: 'Debian shared-mime-info 2.4-5+b2', license: 'GPL-2.0-or-later', url: 'https://gitlab.freedesktop.org/xdg/shared-mime-info', texts: [[join(docDir, 'shared-mime-info/copyright'), 'copyright'], [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'GPL-2']] },
+	hicolor: { name: 'hicolor icon theme (index.theme only)', version: 'Debian hicolor-icon-theme', license: 'GPL-2.0-or-later', url: 'https://icon-theme.freedesktop.org/releases/', texts: [[join(docDir, 'hicolor-icon-theme/copyright'), 'copyright'], [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'GPL-2']] },
+	// Thunar needs no source patch; its three thunarx plugins are linked into
+	// the program and found by vibeOS's dlopen () for linked modules
+	thunar: {
+		name: 'Thunar (thunar, libthunarx-3, thunar-uca and the thunar-apr, thunar-sbr and thunar-wallpaper plugins)',
+		version: 'git c5787ce8 (thunar-4.21.7)',
+		license: 'GPL-2.0-or-later (Thunar), LGPL-2.0-or-later (libthunarx and the plugins, COPYING.LIB)',
+		modified: ['no source patch; wasm/xfce/thunar-wasm/thunarx-module-dlfcn.c (new file: dlopen () of the plugins linked into the program)'],
+		url: 'https://gitlab.xfce.org/xfce/thunar (tag thunar-4.21.7)',
+		// the commit the build exports with git archive (the checkout may be ahead)
+		commit: 'c5787ce863e51cd9baa17c9c4978619c3a7d6e81',
+		texts: [[join(thunarSrc, 'thunar-c5787ce8/COPYING'), 'COPYING'], [join(thunarSrc, 'thunar-c5787ce8/COPYING.LIB'), 'COPYING.LIB']],
+	},
+	mousepad: {
+		name: 'Mousepad (with the shortcuts plugin linked in)',
+		version: 'git e9b6bebf (mousepad-0.7.0)',
+		license: 'GPL-2.0-or-later',
+		modified: ['no source patch; wasm/xfce/mousepad-wasm/mousepad-dlfcn.c (new file: dlopen () of the plugin linked into the program)'],
+		url: 'https://gitlab.xfce.org/apps/mousepad (tag mousepad-0.7.0)',
+		// the commit the build exports with git archive (the checkout may be ahead)
+		commit: 'e9b6bebf91bfcf20a5c3a4d23a476471c98ee456',
+		texts: [[join(mousepadSrc, 'mousepad-e9b6bebf/COPYING'), 'COPYING']],
+	},
+	gtksourceview: { name: 'GtkSourceView (library, language files and style schemes in mousepad.data)', version: '4.8.4', license: 'LGPL-2.1-or-later', modified: ['wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch (static library, applied by wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh)'], url: 'https://download.gnome.org/sources/gtksourceview/4.8/gtksourceview-4.8.4.tar.xz (sha256 7ec9d18fb283d1f84a3a3eff3b7a72b09a10c9c006597b3fbabbb5958420a87d)', texts: [[join(mousepadSrc, 'gtksourceview-4.8.4/COPYING'), 'COPYING']] },
+	libxml2: { name: 'libxml2', version: '2.13.9', license: 'MIT', url: 'https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.9.tar.xz (sha256 a2c9ae7b770da34860050c309f903221c67830c86e4a7e760692b803df95143a)', texts: [[join(mousepadSrc, 'libxml2-2.13.9/Copyright'), 'Copyright']] },
+	'xfce4-appfinder': {
+		name: 'xfce4-appfinder (xfce4-appfinder and xfrun4)',
+		version: 'git 1ce6be94 (xfce4-appfinder-4.21.1)',
+		license: 'GPL-2.0-or-later',
+		modified: ['no source patch'],
+		url: 'https://gitlab.xfce.org/xfce/xfce4-appfinder (tag xfce4-appfinder-4.21.1)',
+		// the commit the build exports with git archive (the checkout may be ahead)
+		commit: '1ce6be94d8bc0abdd8fd565a55133a1be90496b8',
+		texts: [[join(appfinderSrc, 'xfce4-appfinder-1ce6be94/COPYING'), 'COPYING']],
+	},
+	'xfce4-notifyd': {
+		name: 'xfce4-notifyd (xfce4-notifyd, xfce4-notifyd-config and the notification themes)',
+		version: 'git 9031cd94 (xfce4-notifyd-0.9.7)',
+		license: 'GPL-2.0-or-later',
+		modified: ['wasm/xfce/patches/xfce4-notifyd-9031cd94-broadway.patch (Broadway display path, sha256 769c9cc7dba196f4341e046256c128bb9a175370e1cee3625031cead9cd8820c)'],
+		url: 'https://gitlab.xfce.org/apps/xfce4-notifyd (tag xfce4-notifyd-0.9.7)',
+		// the commit the build exports with git archive (the checkout may be ahead)
+		commit: '9031cd94e173424841b31201d158a766c20059a8',
+		texts: [[join(notifydSrc, 'xfce4-notifyd-9031cd94/COPYING'), 'COPYING']],
+	},
+	libnotify: { name: 'libnotify (library and notify-send)', version: '0.8.9', license: 'LGPL-2.1-or-later', modified: ['wasm/xfce/notifyd-wasm/patches/libnotify-0.8.9-static-library.patch (static library, sha256 674ef4f6a0644168a429c4bb3b9c453c673e2105e933f5f416a10a5589cc9166)'], url: 'https://download.gnome.org/sources/libnotify/0.8/libnotify-0.8.9.tar.xz (sha256 c906bb084027ea512f94a60fbfc0cc8d4f17e4b4d525bed370d07a6d8714c923)', texts: [[join(notifydSrc, 'libnotify-0.8.9/COPYING'), 'COPYING']] },
+	sqlite: { name: 'SQLite (the notification log)', version: '3.54.1', license: 'blessing (public domain)', url: 'https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz (sha256 926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e)', texts: [], textNote: 'Public domain: the dedication is in the header of sqlite3.c, which the amalgamation tarball ships instead of a license file.' },
+	'xfce4-terminal': {
+		name: 'xfce4-terminal (with its color schemes)',
+		version: 'git bcc92696 (xfce4-terminal-1.2.0)',
+		license: 'GPL-2.0-or-later',
+		modified: ['wasm/xfce/patches/xfce4-terminal-bcc92696-broadway.patch (Broadway build option, upstream commit b07d9546 backported)'],
+		url: 'https://gitlab.xfce.org/apps/xfce4-terminal (tag xfce4-terminal-1.2.0)',
+		// the commit the build exports with git archive (the checkout may be ahead)
+		commit: 'bcc92696a1526b85875f03c21b265bd376bce00d',
+		texts: [[join(terminalSrc, 'xfce4-terminal-bcc92696/COPYING'), 'COPYING']],
+	},
+	vte: {
+		name: 'VTE (vte-2.91 for GTK 3)',
+		version: '0.76.6',
+		license: 'LGPL-3.0-or-later (some files GPL-3.0-or-later, CC-BY-4.0 or XTERM)',
+		modified: ['wasm/xfce/patches/vte-0.76.6-wasm.patch (static library, W_EXITCODE, no hole punching, vfork () spawn, fdwalk () bound; applied by wasm/xfce/terminal-wasm/build-vte-terminal.sh)'],
+		url: 'https://download.gnome.org/sources/vte/0.76/vte-0.76.6.tar.xz (sha256 9ac739ad73b63e109269088a6d27029b6d45700b0993977c1e00ed1bcb1a3d39)',
+		note: 'xfce4-terminal.wasm links xfce4-terminal (GPL-2.0-or-later) and VTE statically; the module as a whole is therefore distributed under the GNU GPL version 3 or later, whose text is licenses/vte/COPYING.GPL3.',
+		texts: [[join(terminalSrc, 'vte-0.76.6/COPYING.LGPL3'), 'COPYING.LGPL3'], [join(terminalSrc, 'vte-0.76.6/COPYING.GPL3'), 'COPYING.GPL3'], [join(terminalSrc, 'vte-0.76.6/COPYING.CC-BY-4-0'), 'COPYING.CC-BY-4-0'], [join(terminalSrc, 'vte-0.76.6/COPYING.XTERM'), 'COPYING.XTERM']],
+	},
+	lz4: { name: 'LZ4 library (used by VTE\'s scrollback)', version: '1.10.0', license: 'BSD-2-Clause', url: 'https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz (sha256 537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b)', texts: [[join(terminalSrc, 'lz4-1.10.0/lib/LICENSE'), 'LICENSE']] },
+	busybox: {
+		name: 'BusyBox (sh, the shell of xfce4-terminal, and its applets)',
+		version: '1.37.0',
+		license: 'GPL-2.0-only',
+		modified: ['no source patch; wasm/xfce/terminal-wasm/busybox/busybox-1.37.0.config (configuration over allnoconfig) and the force-included wasm/xfce/session-wasm/proc/vibeos-vfork.h (vfork ())'],
+		url: 'https://busybox.net/downloads/busybox-1.37.0.tar.bz2 (sha256 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4)',
+		texts: [[join(terminalSrc, 'busybox-1.37.0/LICENSE'), 'LICENSE']],
+	},
+};
+const gtkStack = ['gtk', 'glib', 'pango', 'atk', 'gdk-pixbuf', 'cairo', 'pixman', 'harfbuzz', 'fribidi', 'freetype', 'fontconfig', 'expat', 'libepoxy', 'libpng', 'libffi', 'pcre2', 'zlib', 'zlib-js', 'dejavu', 'emscripten', 'musl', 'llvm'];
+// GPL-2.0 modules (xfce4-panel, xfce4-session, xfconfd) link FreeType through
+// Pango and cairo; the FTL is not GPL-2 compatible, so those runtimes take
+// FreeType's GPL-2.0-or-later option and ship its GPLv2.TXT
+const freetypeGpl = {
+	freetype: {
+		license: 'GPL-2.0-or-later (chosen from FTL OR GPL-2.0-or-later, because GPL-2.0 modules link it)',
+		texts: [...componentTable.freetype.texts, [join(fontChain, 'freetype/freetype-2.13.3/docs/GPLv2.TXT'), 'GPLv2.TXT']],
+	},
+};
+const broadwayFiles = [
+	['broadway-socket.js', 'vibeOS WebSocket replacement for broadway.js'],
+	['broadway-split.js', 'vibeOS page host for broadwayd.wasm and the client workers'],
+	['broadway.js', 'upstream GTK 3.24.53 Broadway renderer, unmodified'],
+	['rawinflate.min.js', 'upstream zlib.js inflate shipped with GTK Broadway, unmodified'],
+	['broadwayd.js', 'Emscripten loader for broadwayd.wasm'],
+	['broadwayd.wasm', 'upstream broadwayd (DAEMON role)'],
+];
+const busFiles = [
+	['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus modules (bus router, processes, IDBFS)'],
+	['gdbus-wasm-bus.mjs', 'Emscripten loader for gdbus-wasm-bus.wasm'],
+	['gdbus-wasm-bus.wasm', 'GLib GDBusDaemon as the session bus (wasm:bus=session)'],
+	['xfconfd.mjs', 'Emscripten loader for xfconfd.wasm'],
+	['xfconfd.wasm', 'upstream xfconfd'],
+	['xfconf-query.mjs', 'Emscripten loader for xfconf-query.wasm'],
+	['xfconf-query.wasm', 'upstream xfconf-query, one instance per command'],
+];
+const demoClientFiles = [
+	['gtk-client-worker.js', 'vibeOS worker host, one GTK application per worker'],
+	['gtk-client.js', 'Emscripten loader for gtk-client.wasm'],
+	['gtk-client.wasm', 'upstream GTK 3 application module (CLIENT role, demo program)'],
+	['gtk-client.data', 'fontconfig configuration and DejaVu Sans fonts'],
+];
+// the whole build chain of each runtime, in order: the xfce-demo toolchain and
+// GLib stack ($XFCE_DEMO), then the vibeOS scripts, patches and glue sources
+const demoChain = [
+	'tooling/install-emscripten.sh',
+	'tooling/fetch-upstream.sh',
+	'tooling/build-native-deps.sh',
+	'tooling/emscripten.cross',
+	'patches/glib-wasm-gcompletion.patch',
+	'patches/glib-wasm-no-res-query.patch',
+	'patches/glib-wasm-pthread-getaffinity-link.patch',
+	'patches/glib-wasm-pthread-getname-link.patch',
+	'patches/glib-wasm-resolver-records.patch',
+	'patches/glib-wasm-size-type.patch',
+].map((path) => join(demo, path));
+const broadwayScripts = [
+	...demoChain,
+	'wasm/xfce/build-fontconfig-wasm.sh',
+	'wasm/xfce/build-harfbuzz-wasm.sh',
+	'wasm/xfce/build-fribidi-pango.sh',
+	'wasm/xfce/probe-atk-deps.sh',
+	'wasm/xfce/probe-epoxy-deps.sh',
+	buildGtk,
+	buildBroadway,
+	'wasm/xfce/broadway-wasm/patch-broadway-wasm.py',
+	'wasm/xfce/broadway-wasm/broadway-wasm-host.c',
+	'wasm/xfce/broadway-wasm/gtk-broadway-demo.c',
+];
+const sessionScripts = [buildSession, 'wasm/xfce/patches/xfce4-session-f6e8535b-broadway.patch', 'wasm/xfce/session-wasm/patches/glib-2.86.0-gspawn-wasm.patch', 'wasm/xfce/session-wasm/patches/libICE-1.1.2-wasm.patch', 'wasm/xfce/session-wasm/patches/xtrans-1.6.0-wasm.patch', 'wasm/xfce/session-wasm/xtrans/Xtranswasm.c', 'wasm/xfce/session-wasm/proc/vibeos-proc.c', 'wasm/xfce/session-wasm/proc/vibeos-proc-poll.c', 'wasm/xfce/session-wasm/tests/xsmp-client.c'];
+const xfceScripts = [...broadwayScripts, buildDeps, 'wasm/xfce/patches/libxfce4ui-4.21.9-broadway.patch', 'wasm/xfce/patches/libxfce4windowing-4.20.7-broadway.patch', buildDbus, 'wasm/xfce/dbus-wasm/patch-glib-dbus-wasm.py', 'wasm/xfce/dbus-wasm/gdbus-wasm-transport.c', 'wasm/xfce/dbus-wasm/gdbus-wasm-bus.c'];
+// GLib as patched for the D-Bus transport (all XFCE runtimes) and for spawn
+const glibDbus = { glib: { modified: [...componentTable.glib.modified, 'wasm/xfce/dbus-wasm/patch-glib-dbus-wasm.py (D-Bus wasm transport)'] } };
+const glibSession = { glib: { modified: [...glibDbus.glib.modified, 'wasm/xfce/session-wasm/patches/glib-2.86.0-gspawn-wasm.patch (process spawn)'] } };
+// the XFCE applications built after the shared GTK keymap and libffi fixes:
+// their chain also names those patches, the libffi build and the vibeOS user
+// database (vibeos-user.c) every one of them links
+const appScripts = [...xfceScripts, ...sessionScripts, buildLibffi, 'wasm/xfce/patches/libffi-3.8.1-wasm-fpcast-emu.patch', 'wasm/xfce/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch', 'wasm/xfce/session-wasm/proc/vibeos-user.c'];
+const appBuild = [buildGtk, buildLibffi, buildBroadway, buildDeps, buildDbus, buildSession];
+const selfDlsym = ['wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'];
+// the main window of a single-application runtime fills the frame (?fill=1)
+const gtkFrame = 'wasm/xfce/session-wasm/proc/vibeos-gtk-frame.c';
+const programFiles = (name, role, data) => [
+	[`${name}.js`, `Emscripten loader for ${name}.wasm`],
+	[`${name}.wasm`, role],
+	[`${name}.data`, data],
+];
+
+// one entry per deployed runtime. Adding a runtime is one more entry here (and
+// an app spec in src/dom/nativeGtk.ts); tooling/check-build.mjs verifies every
+// directory under public/native/ from its manifest.
+//
+// retired: true marks the per-application runtimes of Thunar, Mousepad,
+// xfce4-terminal, xfce4-appfinder, xfce4-notifyd and xfce4-settings. They are
+// not staged any more: their programs run as processes of the one shared
+// session runtime (the last entry), which vibeOS starts once
+// (src/dom/nativeSession.ts, docs/VIBEOS_NATIVE_SESSION.md). Their entries
+// stay because the session's notices, components and build chain are made
+// from them, and their builds stay because the session build relinks their
+// objects and unions their root file systems. A staged copy left in
+// public/native/ is removed as stale.
+const runtimes = [
+	{
+		id: 'broadway',
+		runtime: 'broadway-split',
+		entry: 'split.html',
+		label: 'native GTK runtime',
+		app: 'GTK (native)',
+		www: '.parity/broadway-wasm/www',
+		docs: 'docs/XFCE_BROADWAY_BROWSER.md',
+		build: [buildGtk, buildBroadway],
+		scripts: broadwayScripts,
+		components: gtkStack,
+		modules: ['broadwayd.wasm', 'gtk-client.wasm'],
+		files: [['split.html', 'page: broadwayd on the page, GTK clients in workers'], ...broadwayFiles, ...demoClientFiles],
+		ignore: ['index.html', 'broadway-host.js', 'gtk-broadway.js', 'gtk-broadway.wasm', 'gtk-broadway.data', 'xfce-client-worker.js', 'COPYING.gtk'],
+		about: [
+			'The files in this directory run upstream GTK 3.24.53 and its broadwayd display',
+			'server compiled to WebAssembly (wasm32, Emscripten). broadwayd.wasm and',
+			'gtk-client.wasm statically link the libraries below; gtk-client.data holds the',
+			'fontconfig configuration and the DejaVu Sans fonts.',
+		],
+		vibeos: 'broadway-socket.js, broadway-split.js, gtk-client-worker.js, the broadway-wasm-host.c transport and the gtk-broadway-demo.c program linked into the wasm modules',
+	},
+	{
+		id: 'xfce-panel',
+		runtime: 'xfce-panel',
+		entry: 'index.html',
+		label: 'native xfce4-panel runtime',
+		app: 'Xfce Panel (native)',
+		www: '.parity/xfce-panel-wasm/www',
+		docs: 'docs/XFCE_PANEL_WASM.md',
+		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildPanel],
+		// the panel links libxfce4session-client from the session build
+		scripts: [...xfceScripts, ...sessionScripts, buildPanel, 'wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
+		overrides: {
+			...freetypeGpl,
+			...glibSession,
+			libxfce4ui: {
+				name: 'libxfce4ui and xfce4-about',
+				license: 'LGPL-2.0-or-later (library), GPL-2.0-or-later (xfce4-about)',
+				texts: [...componentTable.libxfce4ui.texts, [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'GPL-2']],
+			},
+		},
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-panel', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'tango', 'hicolor'],
+		modules: ['broadwayd.wasm', 'xfce4-panel.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm', 'xfce4-about.wasm', 'xfce4-session-logout.wasm', 'gtk-client.wasm'],
+		files: [
+			['index.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
+			['xfce-panel-page.js', 'vibeOS page script: starts the bus, xfconfd, the process kernel with xfce4-panel, and the demo window'],
+			['xfce4-panel-default.xml', 'upstream xfce4-panel migrate/default.xml, the system xfce4-panel channel'],
+			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, D-Bus routing)'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			...broadwayFiles,
+			...busFiles,
+			['xfce4-panel.js', 'Emscripten loader for xfce4-panel.wasm'],
+			['xfce4-panel.wasm', 'upstream xfce4-panel with its 11 internal plugins linked in'],
+			['xfce4-panel.data', 'fonts, plugin and application .desktop files, garcon menu, Tango and hicolor icons, GSettings schemas'],
+			['xfce4-about.js', 'Emscripten loader for xfce4-about.wasm'],
+			['xfce4-about.wasm', 'upstream xfce4-about (libxfce4ui), launched from the panel'],
+			['xfce4-about.data', 'root file system of xfce4-about'],
+			['xfce4-session-logout.js', 'Emscripten loader for xfce4-session-logout.wasm'],
+			['xfce4-session-logout.wasm', 'upstream xfce4-session-logout, launched from the panel'],
+			['xfce4-session-logout.data', 'root file system of xfce4-session-logout'],
+			...demoClientFiles,
+		],
+		ignore: ['COPYING.gtk'],
+		about: [
+			'The files in this directory run upstream xfce4-panel, the programs it',
+			'launches (xfce4-about, xfce4-session-logout), xfconfd and GLib\'s GDBusDaemon',
+			'on the upstream GTK 3.24.53 Broadway backend compiled to WebAssembly (wasm32,',
+			'Emscripten). The .wasm modules statically link the libraries below; the',
+			'.data packages hold fonts, .desktop files, the garcon menu, Tango and',
+			'hicolor icons and GTK\'s GSettings schemas.',
+		],
+		vibeos: 'index.html, xfce-panel-page.js, proc-kernel.mjs, proc-worker.js, broadway-socket.js, broadway-split.js, gtk-client-worker.js, dbus-wasm-host.mjs, and the Broadway, D-Bus transport, process runtime (vibeos-proc.c) and self-dlsym host code linked into the modules',
+	},
+	{
+		id: 'xfce-session',
+		runtime: 'xfce-session',
+		entry: 'session.html',
+		label: 'native xfce4-session runtime',
+		app: 'Xfce Session (native)',
+		www: '.parity/xfce-session-wasm/www',
+		docs: 'docs/XFCE_SESSION_WASM.md',
+		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession],
+		scripts: [...xfceScripts, ...sessionScripts],
+		overrides: { ...freetypeGpl, ...glibSession },
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'libxfce4windowing', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'iceauth', 'tango', 'hicolor'],
+		modules: ['broadwayd.wasm', 'xfce4-session.wasm', 'xfce4-session-logout.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm', 'iceauth.wasm', 'xsmp-client.wasm'],
+		files: [
+			['session.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
+			['session-page.mjs', 'vibeOS page script: starts the bus, xfconfd and xfce4-session'],
+			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, ICE and D-Bus routing)'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			['xfce4-session.xml', 'upstream xfce4-session settings/xfce4-session.xml, the system channel'],
+			['vibeos-session.xml', 'vibeOS layer of the xfce4-session channel (FailsafeSessionName)'],
+			...broadwayFiles,
+			...busFiles,
+			['xfce4-session.js', 'Emscripten loader for xfce4-session.wasm'],
+			['xfce4-session.wasm', 'upstream xfce4-session (session manager)'],
+			['xfce4-session.data', 'root file system: fontconfig, DejaVu Sans, Tango and hicolor icons, GTK settings'],
+			['xfce4-session-logout.js', 'Emscripten loader for xfce4-session-logout.wasm'],
+			['xfce4-session-logout.wasm', 'upstream xfce4-session-logout'],
+			['xfce4-session-logout.data', 'root file system of xfce4-session-logout (same content as xfce4-session.data)'],
+			['iceauth.js', 'Emscripten loader for iceauth.wasm'],
+			['iceauth.wasm', 'X.Org iceauth, run by xfce4-session as a child process'],
+			['xsmp-client.js', 'Emscripten loader for xsmp-client.wasm'],
+			['xsmp-client.wasm', 'the minimal session\'s XSMP client (plain libSM program)'],
+		],
+		ignore: ['COPYING.gtk', 'xsmp.html', 'xsmp-manager.js', 'xsmp-manager.wasm'],
+		about: [
+			'The files in this directory run upstream xfce4-session, xfce4-session-logout,',
+			'xfconfd and GLib\'s GDBusDaemon on the upstream GTK 3.24.53 Broadway backend',
+			'compiled to WebAssembly (wasm32, Emscripten), with the X.Org ICE and SM',
+			'libraries for XSMP. The .wasm modules statically link the libraries below;',
+			'the .data packages hold fonts, Tango icons and GTK settings.',
+		],
+		vibeos: 'session.html, session-page.mjs, proc-kernel.mjs, proc-worker.js, vibeos-session.xml, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, the Xtranswasm.c transport, the process runtime (vibeos-proc.c) and the Broadway and D-Bus host code linked into the modules',
+	},
+	// upstream xfdesktop (backdrop and file icons) with the bus and xfconfd on
+	// the page and xfdesktop as a process of the process kernel; the worker
+	// hosts of the earlier layout are staged when a build still has them
+	{
+		id: 'xfdesktop',
+		runtime: 'xfdesktop',
+		entry: 'index.html',
+		label: 'native xfdesktop runtime',
+		app: 'xfdesktop (native)',
+		www: '.parity/xfdesktop-wasm/www',
+		docs: 'docs/XFDESKTOP_WASM.md',
+		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildXfdesktop],
+		scripts: [...xfceScripts, ...sessionScripts, buildXfdesktop, 'wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
+		overrides: { ...freetypeGpl, ...glibSession },
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'libyaml', 'xfdesktop', 'xfdesktop-backdrops', 'tango', 'hicolor', 'shared-mime-info'],
+		modules: ['broadwayd.wasm', 'xfdesktop.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm'],
+		files: [
+			['index.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, xfdesktop as a kernel process'],
+			['xfdesktop-page.js', 'vibeOS page script: starts the bus, xfconfd (IndexedDB store), xfdesktop and a demo window'],
+			['xfce4-desktop.xml', 'vibeOS system xfce4-desktop channel (backdrop image and icon style)'],
+			...broadwayFiles,
+			...busFiles,
+			['xfdesktop.js', 'Emscripten loader for xfdesktop.wasm'],
+			['xfdesktop.wasm', 'upstream xfdesktop (CLIENT role)'],
+			['xfdesktop.data', 'fonts, xfdesktop data, the two backdrops, garcon menu, Tango and hicolor icons, shared-mime-info, GSettings schemas'],
+		],
+		optional: [
+			['xfce-client-worker.js', 'vibeOS worker host for XFCE programs (Broadway streams and D-Bus connections)'],
+			...demoClientFiles,
+			['proc-kernel.mjs', 'vibeOS process runtime, page side'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+		],
+		ignore: ['COPYING.gtk', 'COPYING.xfdesktop'],
+		about: [
+			'The files in this directory run upstream xfdesktop 4.21.1 (backdrop and file',
+			'icon view), xfconfd and GLib\'s GDBusDaemon on the upstream GTK 3.24.53',
+			'Broadway backend compiled to WebAssembly (wasm32, Emscripten). The .wasm',
+			'modules statically link the libraries below; xfdesktop.data holds fonts,',
+			'the two upstream raster backdrops, icons and the MIME database.',
+		],
+		vibeos: 'index.html, xfdesktop-page.js, xfce4-desktop.xml, proc-kernel.mjs, proc-worker.js, the process runtime (vibeos-proc.c), broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	},
+	// upstream xfce4-settings: the settings manager as a kernel process, which
+	// starts the dialogs as its child processes, with xfconfd's xsettings channel
+	{
+		id: 'xfce-settings',
+		retired: true,
+		runtime: 'xfce-settings',
+		entry: 'index.html',
+		label: 'native xfce4-settings runtime',
+		app: 'Xfce Settings (native)',
+		www: '.parity/xfce-settings-wasm/www',
+		docs: 'docs/XFCE_SETTINGS_WASM.md',
+		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildSettings],
+		scripts: [...xfceScripts, ...sessionScripts, buildSettings, 'wasm/xfce/patches/xfce4-settings-aacc6077-broadway.patch', 'wasm/xfce/xfce-settings-wasm/gtk-module-dlfcn.c', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py', gtkFrame],
+		overrides: { ...freetypeGpl, ...glibSession },
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libice', 'libsm', 'xtrans', 'xfce4-settings', 'gnome-themes-extra', 'gnome-accessibility-themes', 'tango', 'hicolor'],
+		modules: ['broadwayd.wasm', 'xfce4-settings-manager.wasm', 'xfce4-appearance-settings.wasm', 'xfce4-settings-editor.wasm', 'xfce4-mime-settings.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm'],
+		files: [
+			['index.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, each settings program a kernel process'],
+			['xfce-settings-page.js', 'vibeOS page script: starts the bus, xfconfd (IndexedDB store) and the settings manager (or the programs chosen by ?apps=)'],
+			['xsettings-default.xml', 'upstream xfce4-settings xfsettingsd/xsettings.xml, the system xsettings channel'],
+			...broadwayFiles,
+			...busFiles,
+			...['xfce4-settings-manager', 'xfce4-appearance-settings', 'xfce4-settings-editor', 'xfce4-mime-settings'].flatMap((name) => [
+				[`${name}.js`, `Emscripten loader for ${name}.wasm`],
+				[`${name}.wasm`, `upstream ${name} (CLIENT role), with the xfsettingsd GTK settings module linked in`],
+				[`${name}.data`, 'fonts, GTK and icon themes (Adwaita, HighContrast, Tango), settings .desktop files, GSettings schemas'],
+			]),
+		],
+		optional: [
+			['xfce-client-worker.js', 'vibeOS worker host for XFCE programs (Broadway streams and D-Bus connections)'],
+			['proc-kernel.mjs', 'vibeOS process runtime, page side'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			['xfce4-mime-helper.js', 'Emscripten loader for xfce4-mime-helper.wasm'],
+			['xfce4-mime-helper.wasm', 'upstream xfce4-mime-helper, started by xfce4-mime-settings'],
+			['xfce4-mime-helper.data', 'root file system of xfce4-mime-helper'],
+		],
+		ignore: ['COPYING.gtk', 'COPYING.xfce4-settings'],
+		about: [
+			'The files in this directory run upstream xfce4-settings 4.21.3',
+			'(xfce4-settings-manager, xfce4-appearance-settings, xfce4-settings-editor,',
+			'xfce4-mime-settings and the xfsettingsd GTK settings module), xfconfd and',
+			'GLib\'s GDBusDaemon on the upstream GTK 3.24.53 Broadway backend compiled to',
+			'WebAssembly (wasm32, Emscripten). The .wasm modules statically link the',
+			'libraries below; the .data packages hold fonts, GTK and icon themes.',
+		],
+		vibeos: 'index.html, xfce-settings-page.js, proc-kernel.mjs, proc-worker.js, the process runtime (vibeos-proc.c), broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, gtk-module-dlfcn.c, vibeos-gtk-frame.c and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	},
+	// the combined native desktop: xfce4-session as the root process starts
+	// xfce4-panel as its session client; what the panel launches becomes a
+	// process too. Nothing is compiled by its build: it assembles the panel
+	// and session outputs with its own page.
+	{
+		id: 'xfce-desktop',
+		runtime: 'xfce-desktop',
+		entry: 'desktop.html',
+		label: 'native XFCE desktop runtime',
+		app: 'Xfce Desktop (native)',
+		www: '.parity/xfce-native-desktop/www',
+		finished: 'docs/XFCE_NATIVE_DESKTOP.md',
+		docs: 'docs/XFCE_NATIVE_DESKTOP.md',
+		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildPanel, buildDesktop],
+		scripts: [...xfceScripts, ...sessionScripts, buildPanel, 'wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py', buildDesktop],
+		overrides: {
+			...freetypeGpl,
+			...glibSession,
+			libxfce4ui: {
+				name: 'libxfce4ui and xfce4-about',
+				license: 'LGPL-2.0-or-later (library), GPL-2.0-or-later (xfce4-about)',
+				texts: [...componentTable.libxfce4ui.texts, [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'GPL-2']],
+			},
+		},
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-panel', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'iceauth', 'tango', 'hicolor'],
+		modules: ['broadwayd.wasm', 'xfce4-session.wasm', 'xfce4-panel.wasm', 'xfce4-about.wasm', 'xfce4-session-logout.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm', 'iceauth.wasm', 'xsmp-client.wasm'],
+		files: [
+			['desktop.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
+			['desktop-page.mjs', 'vibeOS page script: starts the bus, xfconfd and xfce4-session, the root process'],
+			['vibeos-desktop-session.xml', 'vibeOS layer of the xfce4-session channel (the vibeOS failsafe session: xfce4-panel and an XSMP client)'],
+			['xfce4-session.xml', 'upstream xfce4-session settings/xfce4-session.xml, the system channel'],
+			['xfce4-panel-default.xml', 'upstream xfce4-panel migrate/default.xml, the system xfce4-panel channel'],
+			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, ICE and D-Bus routing)'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			...broadwayFiles,
+			...busFiles,
+			['xfce4-session.js', 'Emscripten loader for xfce4-session.wasm'],
+			['xfce4-session.wasm', 'upstream xfce4-session (session manager, the root process)'],
+			['xfce4-session.data', 'root file system: fontconfig, DejaVu Sans, Tango and hicolor icons, GTK settings'],
+			['xfce4-panel.js', 'Emscripten loader for xfce4-panel.wasm'],
+			['xfce4-panel.wasm', 'upstream xfce4-panel with its 11 internal plugins linked in'],
+			['xfce4-panel.data', 'fonts, plugin and application .desktop files, garcon menu, Tango and hicolor icons, GSettings schemas'],
+			['xfce4-about.js', 'Emscripten loader for xfce4-about.wasm'],
+			['xfce4-about.wasm', 'upstream xfce4-about (libxfce4ui), launched from the panel'],
+			['xfce4-about.data', 'root file system of xfce4-about'],
+			['xfce4-session-logout.js', 'Emscripten loader for xfce4-session-logout.wasm'],
+			['xfce4-session-logout.wasm', 'upstream xfce4-session-logout'],
+			['xfce4-session-logout.data', 'root file system of xfce4-session-logout'],
+			['iceauth.js', 'Emscripten loader for iceauth.wasm'],
+			['iceauth.wasm', 'X.Org iceauth, run by xfce4-session as a child process'],
+			['xsmp-client.js', 'Emscripten loader for xsmp-client.wasm'],
+			['xsmp-client.wasm', 'the vibeOS session\'s XSMP client (plain libSM program)'],
+		],
+		ignore: ['COPYING.gtk'],
+		about: [
+			'The files in this directory run upstream xfce4-session with upstream',
+			'xfce4-panel as its session client, the programs the panel launches',
+			'(xfce4-about, xfce4-session-logout), xfconfd and GLib\'s GDBusDaemon on the',
+			'upstream GTK 3.24.53 Broadway backend compiled to WebAssembly (wasm32,',
+			'Emscripten), with the X.Org ICE and SM libraries for XSMP. The .wasm modules',
+			'statically link the libraries below; the .data packages hold fonts,',
+			'.desktop files, the garcon menu, Tango and hicolor icons and GTK settings.',
+		],
+		vibeos: 'desktop.html, desktop-page.mjs, vibeos-desktop-session.xml, proc-kernel.mjs, proc-worker.js, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, the Xtranswasm.c transport, the process runtime (vibeos-proc.c) and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	},
+	// upstream Thunar in its own worker (no process kernel), the bus and
+	// xfconfd on the page; the file system is the module's own
+	{
+		id: 'thunar',
+		retired: true,
+		runtime: 'thunar',
+		entry: 'index.html',
+		label: 'native Thunar runtime',
+		app: 'Thunar (native)',
+		www: '.parity/thunar-wasm/www',
+		docs: 'docs/THUNAR_WASM.md',
+		build: [...appBuild, buildThunar],
+		scripts: [...appScripts, buildThunar, 'wasm/xfce/thunar-wasm/thunarx-module-dlfcn.c', ...selfDlsym, gtkFrame],
+		overrides: { ...freetypeGpl, ...glibDbus, 'shared-mime-info': { name: 'shared-mime-info database (in thunar.data)' } },
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'libice', 'libsm', 'xtrans', 'thunar', 'tango', 'hicolor', 'shared-mime-info'],
+		modules: ['broadwayd.wasm', 'thunar.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm'],
+		files: [
+			['index.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, Thunar in its own worker'],
+			['thunar-page.js', 'vibeOS page script: starts the bus, xfconfd (IndexedDB store) and Thunar on /home/xfce (or ?path=)'],
+			['thunar-client-worker.js', 'vibeOS worker host for Thunar (Broadway streams, D-Bus connections, the XDG user directories, file system requests)'],
+			...broadwayFiles,
+			...busFiles,
+			...programFiles('thunar', 'upstream Thunar 4.21.7 (CLIENT role) with thunar-apr, thunar-sbr and thunar-wallpaper linked in', 'fonts, Tango and hicolor icons, shared-mime-info, GSettings schemas, Thunar .desktop files, uca.xml, the plugin descriptors and the home directory'),
+		],
+		ignore: ['COPYING.gtk', 'COPYING.thunar', 'COPYING.LIB.thunarx', 'LICENSE.libffi'],
+		about: [
+			'The files in this directory run upstream Thunar 4.21.7 with its thunar-apr,',
+			'thunar-sbr and thunar-wallpaper plugins, xfconfd and GLib\'s GDBusDaemon on',
+			'the upstream GTK 3.24.53 Broadway backend compiled to WebAssembly (wasm32,',
+			'Emscripten). The .wasm modules statically link the libraries below;',
+			'thunar.data holds fonts, Tango and hicolor icons, the MIME database and the',
+			'home directory Thunar shows.',
+		],
+		vibeos: 'index.html, thunar-page.js, thunar-client-worker.js, thunarx-module-dlfcn.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, vibeos-user.c, vibeos-gtk-frame.c and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	},
+	// upstream Mousepad in its own worker with /home/xfce on IDBFS; settings
+	// are GSettings through the keyfile backend, so there is no xfconfd
+	{
+		id: 'mousepad',
+		retired: true,
+		runtime: 'mousepad',
+		entry: 'index.html',
+		label: 'native Mousepad runtime',
+		app: 'Mousepad (native)',
+		www: '.parity/mousepad-wasm/www',
+		docs: 'docs/MOUSEPAD_WASM.md',
+		build: [...appBuild, buildMousepad],
+		scripts: [...appScripts, buildMousepad, 'wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c', 'wasm/xfce/mousepad-wasm/samples/hello.c', 'wasm/xfce/mousepad-wasm/samples/hello.py', ...selfDlsym, gtkFrame],
+		overrides: { ...freetypeGpl, ...glibDbus, 'shared-mime-info': { name: 'shared-mime-info database (in mousepad.data)' } },
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'libice', 'libsm', 'xtrans', 'libxml2', 'gtksourceview', 'mousepad', 'tango', 'hicolor', 'shared-mime-info'],
+		modules: ['broadwayd.wasm', 'mousepad.wasm', 'gdbus-wasm-bus.wasm'],
+		files: [
+			['index.html', 'page: broadwayd and the D-Bus bus on the page, Mousepad in its own worker'],
+			['mousepad-page.js', 'vibeOS page script: starts the bus and Mousepad on ?files= (default ~/Documents/hello.c)'],
+			['mousepad-worker.js', 'vibeOS worker host for Mousepad (Broadway streams, D-Bus, /home/xfce on IDBFS from /etc/skel)'],
+			...broadwayFiles,
+			...busFiles.filter(([name]) => /^(dbus-wasm-host|gdbus-wasm-bus)\./.test(name)),
+			...programFiles('mousepad', 'upstream Mousepad 0.7.0 (CLIENT role) with GtkSourceView 4 and the shortcuts plugin linked in', 'fonts, GtkSourceView language files and style schemes, GSettings schemas, Tango and hicolor icons, shared-mime-info, the /etc/skel documents'),
+		],
+		ignore: ['COPYING.gtk', 'COPYING.gtksourceview', 'COPYING.libxml2', 'COPYING.mousepad'],
+		about: [
+			'The files in this directory run upstream Mousepad 0.7.0 with GtkSourceView',
+			'4.8.4 and GLib\'s GDBusDaemon on the upstream GTK 3.24.53 Broadway backend',
+			'compiled to WebAssembly (wasm32, Emscripten). The .wasm modules statically',
+			'link the libraries below; mousepad.data holds fonts, GtkSourceView\'s',
+			'language files and style schemes, icons and the MIME database.',
+		],
+		vibeos: 'index.html, mousepad-page.js, mousepad-worker.js, mousepad-dlfcn.c, the sample documents, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, vibeos-user.c, vibeos-gtk-frame.c and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	},
+	// upstream xfce4-appfinder as a kernel process; what it launches is
+	// another process (the GTK demo program has an entry)
+	{
+		id: 'appfinder',
+		retired: true,
+		runtime: 'appfinder',
+		entry: 'index.html',
+		label: 'native xfce4-appfinder runtime',
+		app: 'Application Finder (native)',
+		www: '.parity/appfinder-wasm/www',
+		docs: 'docs/XFCE_APPFINDER_WASM.md',
+		build: [...appBuild, buildAppfinder],
+		scripts: [...appScripts, buildAppfinder, 'wasm/xfce/broadway-wasm/gtk-broadway-demo.c', ...selfDlsym, gtkFrame],
+		overrides: { ...freetypeGpl, ...glibSession },
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libice', 'libsm', 'xtrans', 'xfce4-appfinder', 'tango', 'hicolor'],
+		modules: ['broadwayd.wasm', 'xfce4-appfinder.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm', 'gtk-client.wasm'],
+		files: [
+			['index.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
+			['appfinder-page.mjs', 'vibeOS page script: starts the bus, xfconfd (IndexedDB store), the process kernel and xfce4-appfinder'],
+			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, D-Bus routing, shared home files)'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			...broadwayFiles,
+			...busFiles,
+			...programFiles('xfce4-appfinder', 'upstream xfce4-appfinder 4.21.1 (CLIENT role), also run as xfrun4', 'fonts, Tango and appfinder icons, garcon menu and directory files, the .desktop entries, GSettings schemas, /etc/passwd'),
+			...programFiles('gtk-client', 'the GTK demo program (gtk-broadway-demo.c) as a process, the "GTK demo window" entry', 'root file system of the GTK demo program'),
+		],
+		ignore: ['COPYING.gtk', 'COPYING.xfce4-appfinder'],
+		about: [
+			'The files in this directory run upstream xfce4-appfinder 4.21.1, xfconfd and',
+			'GLib\'s GDBusDaemon on the upstream GTK 3.24.53 Broadway backend compiled to',
+			'WebAssembly (wasm32, Emscripten), each program a process of the vibeOS',
+			'process kernel. The .wasm modules statically link the libraries below; the',
+			'.data packages hold fonts, icons, the garcon menu and .desktop files.',
+		],
+		vibeos: 'index.html, appfinder-page.mjs, proc-kernel.mjs, proc-worker.js, gtk-broadway-demo.c, the process runtime (vibeos-proc.c, vibeos-user.c), vibeos-gtk-frame.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	},
+	// upstream xfce4-notifyd as org.freedesktop.Notifications on the page's
+	// bus, its settings dialog and libnotify's notify-send as processes;
+	// notify-watch is the page's GDBus watcher of the daemon's signals
+	{
+		id: 'notifyd',
+		retired: true,
+		runtime: 'notifyd',
+		entry: 'index.html',
+		label: 'native xfce4-notifyd runtime',
+		app: 'Notifications (native)',
+		www: '.parity/notifyd-wasm/www',
+		docs: 'docs/XFCE_NOTIFYD_WASM.md',
+		build: [...appBuild, buildNotifyd],
+		scripts: [...appScripts, buildNotifyd, 'wasm/xfce/patches/xfce4-notifyd-9031cd94-broadway.patch', 'wasm/xfce/notifyd-wasm/patches/libnotify-0.8.9-static-library.patch', 'wasm/xfce/notifyd-wasm/notify-watch.c', ...selfDlsym],
+		overrides: { ...freetypeGpl, ...glibSession },
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'libice', 'libsm', 'xtrans', 'libnotify', 'sqlite', 'xfce4-notifyd', 'tango', 'hicolor'],
+		modules: ['broadwayd.wasm', 'xfce4-notifyd.wasm', 'xfce4-notifyd-config.wasm', 'notify-send.wasm', 'notify-watch.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm'],
+		files: [
+			['index.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
+			['notifyd-page.mjs', 'vibeOS page script: starts the bus, xfconfd (IndexedDB store), the process kernel, notify-watch and xfce4-notifyd'],
+			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, D-Bus routing)'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			...broadwayFiles,
+			...busFiles,
+			...programFiles('xfce4-notifyd', 'upstream xfce4-notifyd 0.9.7, the org.freedesktop.Notifications daemon (CLIENT role)', 'fonts, Tango icons, the notification themes, GSettings schemas, /etc/passwd'),
+			...programFiles('xfce4-notifyd-config', 'upstream xfce4-notifyd-config, the notification settings dialog (CLIENT role)', 'root file system of xfce4-notifyd-config (same content as xfce4-notifyd.data)'),
+			...programFiles('notify-send', 'libnotify 0.8.9 tools/notify-send, one process per notification', 'empty root file system of notify-send'),
+			...programFiles('notify-watch', 'vibeOS GDBus watcher (notify-watch.c) of the daemon\'s name and signals', 'empty root file system of notify-watch'),
+		],
+		ignore: ['COPYING.gtk', 'COPYING.libnotify', 'COPYING.xfce4-notifyd'],
+		about: [
+			'The files in this directory run upstream xfce4-notifyd 0.9.7 and',
+			'xfce4-notifyd-config, libnotify 0.8.9\'s notify-send, xfconfd and GLib\'s',
+			'GDBusDaemon on the upstream GTK 3.24.53 Broadway backend compiled to',
+			'WebAssembly (wasm32, Emscripten), each program a process of the vibeOS',
+			'process kernel. The .wasm modules statically link the libraries below; the',
+			'.data packages hold fonts, icons and the notification themes.',
+		],
+		vibeos: 'index.html, notifyd-page.mjs, proc-kernel.mjs, proc-worker.js, notify-watch.c, the process runtime (vibeos-proc.c, vibeos-user.c), broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	},
+	// upstream xfce4-terminal with VTE; VTE starts BusyBox sh on a pty of the
+	// vibeOS process kernel (wasm/xfce/session-wasm: ptys, pipes, sessions,
+	// vfork (), execve () and the shared file system)
+	{
+		id: 'terminal',
+		retired: true,
+		runtime: 'terminal',
+		entry: 'terminal.html',
+		label: 'native xfce4-terminal runtime',
+		app: 'Terminal (native)',
+		www: '.parity/terminal-wasm/www',
+		docs: 'docs/XFCE_TERMINAL_WASM.md',
+		build: [...appBuild, buildTerminalRuntime, buildTerminal],
+		scripts: [
+			...appScripts,
+			buildTerminalRuntime,
+			'wasm/xfce/terminal-wasm/busybox/busybox-1.37.0.config',
+			'wasm/xfce/terminal-wasm/busybox/profile',
+			...['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h'].map((name) => `wasm/xfce/session-wasm/proc/${name}`),
+			...['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'proc-worker.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`),
+			buildTerminal,
+			'wasm/xfce/patches/vte-0.76.6-wasm.patch',
+			'wasm/xfce/patches/xfce4-terminal-bcc92696-broadway.patch',
+			...selfDlsym,
+			gtkFrame,
+		],
+		overrides: { ...freetypeGpl, ...glibSession },
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'libice', 'libsm', 'xtrans', 'vte', 'lz4', 'xfce4-terminal', 'busybox', 'tango', 'hicolor'],
+		modules: ['broadwayd.wasm', 'xfce4-terminal.wasm', 'busybox.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm'],
+		files: [
+			['terminal.html', 'page: broadwayd, the D-Bus bus, xfconfd and the process kernel on the page, every process in its own worker'],
+			['terminal-page.mjs', 'vibeOS page script: starts the bus, xfconfd (IndexedDB store), the process kernel and xfce4-terminal'],
+			['proc-kernel.mjs', 'vibeOS terminal process runtime, page side (processes, sessions, process groups, signals, kernel file descriptors, vfork () and execve ())'],
+			['kernel-tty.mjs', 'vibeOS ptys (N_TTY line discipline) and pipes of the process kernel'],
+			['kernel-fs.mjs', 'vibeOS shared file system of the kernel (/home/xfce and /tmp of every process, in memory on this page)'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			...broadwayFiles,
+			...busFiles,
+			...programFiles('xfce4-terminal', 'upstream xfce4-terminal 1.2.0 with VTE 0.76.6 linked in (CLIENT role)', 'fonts, Tango and hicolor icons, the color schemes, GSettings schemas, /etc/passwd'),
+			...programFiles('busybox', 'BusyBox 1.37.0 (sh and its applets), started by VTE on the pty slave', 'root file system of BusyBox (/etc/profile, /etc/passwd, the program descriptors)'),
+		],
+		// the pty test page and its two programs, and the VTE render demo, are
+		// test programs of the build
+		ignore: ['COPYING.gtk', 'COPYING.xfce4-terminal', 'COPYING.busybox', 'COPYING.lz4', 'COPYING.LGPL3.vte', 'COPYING.GPL3.vte', 'COPYING.CC-BY-4-0.vte', 'COPYING.XTERM.vte', 'pty.html', 'pty-page.mjs', 'pty-test.js', 'pty-test.wasm', 'pty-test.data', 'pty-child.js', 'pty-child.wasm', 'pty-child.data', 'vte-demo.js', 'vte-demo.wasm', 'vte-demo.data'],
+		about: [
+			'The files in this directory run upstream xfce4-terminal 1.2.0 with GNOME VTE',
+			'0.76.6, xfconfd and GLib\'s GDBusDaemon on the upstream GTK 3.24.53 Broadway',
+			'backend compiled to WebAssembly (wasm32, Emscripten), and BusyBox 1.37.0 sh',
+			'as the shell on a pty of the vibeOS process kernel. The .wasm modules',
+			'statically link the libraries below; the .data packages hold fonts, icons,',
+			'the color schemes and BusyBox\'s root file system.',
+		],
+		vibeos: 'terminal.html, terminal-page.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, proc-worker.js, the process kernel (wasm/xfce/session-wasm/proc), vibeos-gtk-frame.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	},
+];
+
+// the vibeOS session runtime: one page with one Broadway display, one bus,
+// one xfconfd and one process kernel, every native program a process of it
+// (docs/VIBEOS_SESSION.md). Its programs are the ones of the runtimes it
+// combines, relinked from their builds' objects, so its notices, sources and
+// build chain are theirs together with the session's own files.
+{
+	const buildVibeosSession = 'wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh';
+	const combines = ['thunar', 'mousepad', 'appfinder', 'notifyd', 'terminal', 'xfce-settings'];
+	const parts = combines.map((id) => {
+		const spec = runtimes.find((e) => e.id === id);
+		if(spec == null)throw new Error(`stage-native: the session runtime combines ${id}, which the table does not have`);
+		return spec;
+	});
+	const union = (lists) => [...new Set(lists.flat())];
+	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
+	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'proc-worker.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
+	const programs = [
+		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
+		['mousepad', 'upstream Mousepad with the shortcuts plugin (CLIENT role)'],
+		['xfce4-terminal', 'upstream xfce4-terminal 1.2.0 with VTE 0.76.6 linked in (CLIENT role)'],
+		['busybox', 'BusyBox 1.37.0: sh and its applets'],
+		['xfce4-appfinder', 'upstream xfce4-appfinder 4.21.1 (CLIENT role), also run as xfrun4'],
+		['gtk-client', 'the GTK demo program (gtk-broadway-demo.c) as a process'],
+		['xfce4-settings-manager', 'upstream xfce4-settings-manager (CLIENT role)'],
+		['xfce4-appearance-settings', 'upstream xfce4-appearance-settings (CLIENT role)'],
+		['xfce4-mime-settings', 'upstream xfce4-mime-settings (CLIENT role)'],
+		['xfce4-settings-editor', 'upstream xfce4-settings-editor (CLIENT role)'],
+		['xfce4-mime-helper', 'upstream xfce4-mime-helper (CLIENT role)'],
+		['xfce4-notifyd', 'upstream xfce4-notifyd 0.9.7, org.freedesktop.Notifications (CLIENT role)'],
+		['xfce4-notifyd-config', 'upstream xfce4-notifyd-config (CLIENT role)'],
+		['notify-send', 'libnotify 0.8.9 tools/notify-send'],
+		['xfce4-about', 'upstream xfce4-about of libxfce4ui 4.21.9 (CLIENT role)'],
+		['xfconfd', 'upstream xfconfd 4.21.2 as a process (the user\'s channels in the shared home)'],
+		['xfconf-query', 'upstream xfconf-query 4.21.2, one process per command'],
+	];
+	runtimes.push({
+		id: 'session',
+		runtime: 'session',
+		entry: 'index.html',
+		label: 'native vibeOS session runtime',
+		app: 'vibeOS session (native)',
+		www: '.parity/vibeos-session-wasm/www',
+		docs: 'docs/VIBEOS_SESSION.md',
+		build: [...union(parts.map((e) => e.build)), buildPanel, buildVibeosSession],
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', ...kernelProc, ...kernelWww]]),
+		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
+		components: union(parts.map((e) => e.components)),
+		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...programs.map(([name]) => `${name}.wasm`)],
+		files: [
+			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
+			['vibeos-session.mjs', 'vibeOS session page: the root file system, the kernel\'s file system (IndexedDB home), the bus, the kernel, xfconfd, xfce4-notifyd and window.vibeosSession'],
+			['programs.json', 'the program table of the kernel'],
+			['rootfs.data', 'the read-only root file system of every process: fonts, icons, themes, GSettings schemas, the programs\' data files, /etc and /etc/skel'],
+			['rootfs.json', 'the index of rootfs.data'],
+			['proc-kernel.mjs', 'vibeOS process kernel, page side (processes, sessions, process groups, signals, kernel file descriptors, vfork () and execve (), D-Bus routing)'],
+			['kernel-tty.mjs', 'vibeOS ptys (N_TTY line discipline) and pipes of the process kernel'],
+			['kernel-fs.mjs', 'vibeOS shared file system of the kernel (/home/xfce in IndexedDB, /tmp)'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			...broadwayFiles,
+			['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus bus module (bus router)'],
+			['gdbus-wasm-bus.mjs', 'Emscripten loader for gdbus-wasm-bus.wasm'],
+			['gdbus-wasm-bus.wasm', 'GLib GDBusDaemon as the session bus (wasm:bus=session)'],
+			...programs.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
+		],
+		ignore: [],
+		about: [
+			'The files in this directory run one XFCE session on the upstream GTK 3.24.53',
+			'Broadway backend compiled to WebAssembly (wasm32, Emscripten): Thunar,',
+			'Mousepad, xfce4-terminal with BusyBox sh, xfce4-appfinder, xfce4-settings,',
+			'xfce4-notifyd, libnotify\'s notify-send, xfce4-about, xfconfd and',
+			'xfconf-query, each program a process of one vibeOS process kernel with one',
+			'shared file system. The .wasm modules statically link the libraries below;',
+			'rootfs.data holds fonts, icons, themes and the programs\' data files.',
+		],
+		vibeos: 'index.html, vibeos-session.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, proc-worker.js, the process kernel\'s C side (wasm/xfce/session-wasm/proc), vibeos-gtk-frame.c, gdbus-no-fd-passing.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	});
+}
+
+const display = (path) => {
+	if(path.startsWith(root + '/'))return relative(root, path);
+	if(path.startsWith(demo + '/'))return '$XFCE_DEMO/' + relative(demo, path);
+	return path;
+};
+// where a license text comes from, without build machine paths: the path in
+// the component's unpacked source (from its versioned directory), in
+// $XFCE_DEMO, or in the Debian documentation directory
+const licenseSource = (path) => {
+	if(path.startsWith(docDir + '/'))return `Debian /usr/share/doc/${relative(docDir, path)}`;
+	const shown = display(path);
+	if(!shown.startsWith('.parity/'))return shown;
+	const parts = shown.split('/');
+	const tree = parts.findIndex((e) => /-(\d+\.\d+[\w.]*|[0-9a-f]{8})$/.test(e));
+	return tree === -1 ? parts.slice(2).join('/') : parts.slice(tree).join('/');
+};
+const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+const gitCommit = (dir) => {
+	if(dir == null || !existsSync(join(dir, '.git')))return null;
+	try {
+		return execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+	} catch {
+		return null;
+	}
+};
+const removeStale = (target) => {
+	if(existsSync(target))rmSync(target, { recursive: true, force: true });
+};
+
+const wrap = (words, width = 78, indent = '') => {
+	const lines = [];
+	for(const word of words){
+		const last = lines.length - 1;
+		if(last >= 0 && lines[last].length + word.length + 1 <= width)lines[last] += ` ${word}`;
+		else lines.push(indent + word);
+	}
+	return lines;
+};
+
+const noticeText = (spec, components, scripts) => [
+	`${spec.app} for vibeOS: third-party notices`,
+	'',
+	...spec.about,
+	'The modules were compiled and linked with Emscripten (emsdk 7.0.1), whose',
+	'runtime and system libraries (musl, libc++, compiler-rt) they contain. Each',
+	'license text is in licenses/<component>/. See SOURCE-OFFER.txt for the',
+	'corresponding source.',
+	'',
+	...components.flatMap((e) => [
+		`- ${e.name} ${e.version}: ${e.license}. Source: ${e.url}${e.commit ? ` (commit ${e.commit})` : ''}.` +
+			(e.texts.length ? ` License: ${e.texts.map(([, as]) => `licenses/${e.id}/${as}`).join(', ')}.` : ` ${e.textNote ?? 'License header kept in rawinflate.min.js.'}`),
+		...(e.modified ? [`  Modified by vibeOS for wasm32 (changes not dated in the files): ${e.modified.join('; ')}.`] : []),
+		...(e.note ? wrap(e.note.split(' '), 78, '  ') : []),
+	]),
+	'',
+	'Portions of this software are copyright (C) 2024 The FreeType Project',
+	'(www.freetype.org). All rights reserved.',
+	'',
+	...wrap(`vibeOS parts (${spec.vibeos}) are part of vibeOS and covered by /LICENSE.md.`.split(' ')),
+	'',
+	`manifest.json lists the ${scripts.length} build scripts, patches and glue sources of this runtime`,
+	'with their SHA-256.',
+	'',
+].join('\n');
+
+const sourceOfferText = (spec, components, scripts) => {
+	// license expressions that start with (L)GPL; the FreeType entry names its choice
+	const gpl = components.filter((e) => /^L?GPL/.test(e.license)).map((e) => `${e.name.replace(/ \(.*\)$/, '')},`);
+	if(gpl.length)gpl[gpl.length - 1] = gpl[gpl.length - 1].replace(/,$/, '.');
+	const hasGpl = components.some((e) => /^GPL/.test(e.license));
+	// VTE: LGPL-3.0-or-later with GPL-3.0-or-later files
+	const hasV3 = components.some((e) => /GPL-3\.0/.test(e.license));
+	return [
+		`Corresponding source for the ${spec.label}`,
+		'',
+		'The .wasm modules in this directory contain object code of components licensed',
+		`under the GNU ${hasGpl ? 'General Public License or the GNU ' : ''}Lesser General Public License:`,
+		...wrap(gpl.join(' ').split(' ')),
+		'You may obtain, modify, rebuild and relink them:',
+		'',
+		'1. Upstream sources: the release tarballs and repositories with the versions',
+		'   and commits listed in NOTICE.txt and manifest.json.',
+		'2. vibeOS changes and build: the build scripts, patches and glue sources below,',
+		'   from the vibeOS repository (wasm/xfce/, tooling/) and its xfce-demo inputs',
+		'   ($XFCE_DEMO: the Emscripten toolchain install, the upstream fetch, the GLib',
+		'   stack build, the Meson cross file and the GLib wasm patches). In order, the',
+		'   builds are:',
+		...spec.build.map((e) => `     bash ${e}`),
+		'   and the complete chain, as staged (SHA-256 in manifest.json), is:',
+		...scripts.map((e) => `     ${e.path}`),
+		'   The scripts pin every input, apply the narrow __EMSCRIPTEN__ patches and',
+		'   link the modules with the vibeOS host code. Rebuilding with a modified',
+		'   library and the same scripts produces a replacement module, which is the',
+		'   relinking the LGPL requires for static linking.',
+		'3. Written offer: for at least three years after this copy was distributed,',
+		...(hasGpl
+			? [
+				'   the vibeOS maintainers will give any third party, for a charge no more',
+				'   than the cost of physically performing source distribution, a complete',
+				'   machine-readable copy of the corresponding source code (all of the above:',
+				'   upstream sources at the pinned versions and commits, the patches and the',
+				'   scripts used to control compilation), on a medium customarily used for',
+				'   software interchange. Ask through the vibeOS repository issue tracker.',
+				'   This offer is made under section 3(b) of the GNU General Public License',
+				'   version 2 and section 6(c) of the GNU Lesser General Public License 2.1.',
+				...(hasV3
+					? [
+						'   For the components under version 3 of these licenses it is also made',
+						'   under section 6(b) of the GNU General Public License version 3.',
+					]
+					: []),
+			]
+			: [
+				'   the vibeOS maintainers will give any third party the complete',
+				'   corresponding source above on request through the vibeOS repository',
+				'   issue tracker, for no more than the cost of physically performing the',
+				'   distribution (section 6(c) of the GNU Lesser General Public License 2.1).',
+			]),
+		'',
+	].join('\n');
+};
+
+// stages one runtime; returns a line for the summary
+const stage = (spec) => {
+	const www = join(root, spec.www);
+	const target = join(nativeRoot, spec.id);
+	const buildHint = spec.build.map((e) => `bash ${e}`).join(' && ');
+	const skip = (reason) => {
+		removeStale(target);
+		return `stage-native: ${spec.label} not built (${reason}); skipped. ${spec.app} will report "Native runtime not built". Build it with: ${buildHint}`;
+	};
+	// the build directory exists but is incomplete or changing (a native build
+	// is rewriting it): keep the previous staged copy, which check-build has
+	// verified as a whole, instead of removing a working runtime
+	const busy = (reason) => {
+		if(!existsSync(join(target, manifestName)))return skip(reason);
+		return `stage-native: ${spec.label} build is being rewritten (${reason}); kept the previous staged copy in ${display(target)}. Run again once the build has finished.`;
+	};
+	if(!existsSync(www))return skip(`${spec.www} does not exist`);
+	// a build still in development publishes a document when it is done
+	if(spec.finished && !existsSync(join(root, spec.finished)))return skip(`in development, staged once ${spec.finished} exists`);
+	const missingRuntime = spec.files.map(([name]) => join(www, name)).filter((path) => !existsSync(path) || statSync(path).size === 0);
+	if(missingRuntime.length)return busy(`missing ${missingRuntime.map(display).join(', ')}`);
+	const components = spec.components.map((id) => ({ id, ...componentTable[id], ...spec.overrides?.[id] }));
+	const missingLicense = components.flatMap((e) => e.texts.map(([from]) => from)).filter((path) => !existsSync(path));
+	if(missingLicense.length)return skip(`license text not found: ${missingLicense.map(display).join(', ')}`);
+	// optional files are staged when the build has them (layouts in transition)
+	const present = (spec.optional ?? []).filter(([name]) => existsSync(join(www, name)) && statSync(join(www, name)).size > 0);
+	const files = [...spec.files, ...present];
+	const known = new Set([...files.map(([name]) => name), ...(spec.optional ?? []).map(([name]) => name), ...spec.ignore]);
+	const unlisted = readdirSync(www).filter((name) => !known.has(name));
+	if(unlisted.length)console.log(`stage-native: ${spec.www} has files the ${spec.id} runtime does not list, not staged: ${unlisted.join(', ')}`);
+
+	const chain = [...spec.scripts, self].map((path) => resolve(root, path));
+	const missingScripts = chain.filter((path) => !existsSync(path));
+	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
+	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
+	const outputs = files.map(([name, role]) => ({ path: name, from: join(www, name), role, builtBy: spec.build[spec.build.length - 1], source: name }));
+	for(const component of components){
+		component.commit ??= gitCommit(component.git);
+		for(const [from, as] of component.texts){
+			outputs.push({ path: `licenses/${component.id}/${as}`, from, role: `${component.name} ${component.version} license text`, builtBy: null, source: licenseSource(from) });
+		}
+	}
+	const generated = [
+		{ path: 'NOTICE.txt', content: noticeText(spec, components, scripts), role: 'third-party notices', builtBy: self },
+		{ path: 'SOURCE-OFFER.txt', content: sourceOfferText(spec, components, scripts), role: '(L)GPL corresponding source offer', builtBy: self },
+	];
+	let built;
+	try {
+		built = outputs.map((e) => ({ path: e.path, bytes: statSync(e.from).size, sha256: sha256(e.from), source: e.source, builtBy: e.builtBy, role: e.role }));
+	} catch (error) {
+		return busy(`${error.code ?? 'error'} reading ${error.path ? display(error.path) : 'a build file'}`);
+	}
+	const fileEntries = [
+		...built,
+		...generated.map((e) => ({ path: e.path, bytes: Buffer.byteLength(e.content), sha256: createHash('sha256').update(e.content).digest('hex'), source: 'generated', builtBy: e.builtBy, role: e.role })),
+	];
+	const manifest = {
+		version: 1,
+		id: spec.id,
+		runtime: spec.runtime,
+		entry: spec.entry,
+		app: spec.app,
+		stagedBy: self,
+		docs: spec.docs,
+		requires: ['crossOriginIsolated', 'SharedArrayBuffer', 'WebAssembly threads'],
+		modules: spec.modules,
+		components: components.map((e) => ({ id: e.id, name: e.name, version: e.version, license: e.license, url: e.url, commit: e.commit ?? null, modified: e.modified ?? [] })),
+		scripts,
+		files: fileEntries,
+	};
+	const manifestText = JSON.stringify(manifest, null, '\t') + '\n';
+	const manifestPath = join(target, manifestName);
+	const total = fileEntries.reduce((sum, e) => sum + e.bytes, 0) + manifestText.length;
+	const summary = `${fileEntries.length + 1} files, ${(total / 1024 / 1024).toFixed(2)} MiB in ${display(target)}`;
+	const upToDate = existsSync(manifestPath) && readFileSync(manifestPath, 'utf8') === manifestText && readdirSync(target).length === new Set(fileEntries.map((e) => e.path.split('/')[0])).size + 1 &&
+		fileEntries.every((e) => {
+			const path = join(target, e.path);
+			return existsSync(path) && statSync(path).size === e.bytes && sha256(path) === e.sha256;
+		});
+	if(upToDate)return `stage-native: ${spec.label} up to date, ${summary}.`;
+
+	// write a sibling directory and swap it in, so a running server never serves a half copy
+	const temp = `${target}.staging-${process.pid}`;
+	rmSync(temp, { recursive: true, force: true });
+	mkdirSync(temp, { recursive: true });
+	try {
+		for(const e of outputs){
+			mkdirSync(dirname(join(temp, e.path)), { recursive: true });
+			copyFileSync(e.from, join(temp, e.path));
+		}
+	} catch (error) {
+		rmSync(temp, { recursive: true, force: true });
+		return busy(`${error.code ?? 'error'} copying ${error.path ? display(error.path) : 'a build file'}`);
+	}
+	for(const e of generated)writeFileSync(join(temp, e.path), e.content);
+	// the build may have changed a source while it was copied: compare to what was hashed
+	const changed = fileEntries.find((e) => sha256(join(temp, e.path)) !== e.sha256);
+	if(changed){
+		rmSync(temp, { recursive: true, force: true });
+		return busy(`${changed.path} changed while staging`);
+	}
+	writeFileSync(join(temp, manifestName), manifestText);
+	rmSync(target, { recursive: true, force: true });
+	mkdirSync(dirname(target), { recursive: true });
+	renameSync(temp, target);
+	return `stage-native: staged ${spec.label}, ${summary}.`;
+};
+
+const deployed = runtimes.filter((e) => !e.retired);
+for(const spec of deployed)console.log(stage(spec));
+
+// directories of runtimes no longer in the table or retired, and
+// interrupted staging copies
+if(existsSync(nativeRoot)){
+	const ids = new Set(deployed.map((e) => e.id));
+	for(const name of readdirSync(nativeRoot)){
+		if(ids.has(name))continue;
+		rmSync(join(nativeRoot, name), { recursive: true, force: true });
+		console.log(`stage-native: removed stale public/native/${name}`);
+	}
+	if(readdirSync(nativeRoot).length === 0)rmSync(nativeRoot, { recursive: true });
+}

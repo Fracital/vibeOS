@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""Copy three upstream GTK 3.24.53 Broadway sources and apply the vibeOS
+wasm32 transport patch.
+
+Every change is guarded by __EMSCRIPTEN__, so the patched files still build
+the original socket and POSIX shared memory code on other targets. The
+originals in xfce-demo/upstream are never modified; their SHA-256 must match
+the pins below or nothing is written.
+
+Usage: patch-broadway-wasm.py <gtk3-source-root> <output-dir>
+"""
+import hashlib
+import pathlib
+import sys
+
+PINS = {
+    'gdk/broadway/gdkbroadway-server.c': 'dedccd213fdc4d570d7eb9466ff6c0c07825a835d4ae38c89520774aebe8e13c',
+    'gdk/broadway/broadwayd.c': '64f6d777ea9e03b4d4fb70d9c8ca05a481bcb7a596f7fd14740d6e0cb849be1c',
+    'gdk/broadway/broadway-server.c': 'fe9801055b16d80ab06e7351761bf55e8cd33951ac874ede79c562a3e2c6da76',
+}
+
+CLIENT = [
+    # host declarations
+    ('#include "gdkintl.h"\n',
+     '#include "gdkintl.h"\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '#include "broadway-wasm-host.h"\n'
+     '#endif\n'),
+    # :wasm display selects the in-process stream instead of a socket
+    ('  if (display == NULL)\n    {\n#ifdef G_OS_UNIX\n      if (g_unix_socket_address_abstract_names_supported ())\n        display = ":0";',
+     '#ifdef __EMSCRIPTEN__\n'
+     '  if (display == NULL)\n'
+     '    display = ":wasm";\n'
+     '  if (g_str_equal (display, ":wasm"))\n'
+     '    {\n'
+     '      /* only ever used through G_IO_STREAM () */\n'
+     '      connection = (GSocketConnection *) broadway_wasm_client_stream (error);\n'
+     '      if (connection == NULL)\n'
+     '        return NULL;\n'
+     '      goto connected;\n'
+     '    }\n'
+     '#endif\n'
+     '  if (display == NULL)\n    {\n#ifdef G_OS_UNIX\n      if (g_unix_socket_address_abstract_names_supported ())\n        display = ":0";'),
+    ('  if (connection == NULL)\n    return NULL;\n\n  server = g_object_new (GDK_TYPE_BROADWAY_SERVER, NULL);',
+     '  if (connection == NULL)\n    return NULL;\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     ' connected:\n'
+     '#endif\n'
+     '  server = g_object_new (GDK_TYPE_BROADWAY_SERVER, NULL);'),
+    # a reply wait runs the daemon instead of blocking the browser thread
+    ('static void\nread_some_input_blocking (GdkBroadwayServer *server)\n{\n',
+     '#ifdef __EMSCRIPTEN__\n'
+     'static void read_some_input_nonblocking (GdkBroadwayServer *server);\n\n'
+     'static void\n'
+     'read_some_input_blocking (GdkBroadwayServer *server)\n'
+     '{\n'
+     '  gsize before = server->recv_buffer_size;\n'
+     '  int idle_pumps = 0;\n\n'
+     '  while (TRUE)\n'
+     '    {\n'
+     '      read_some_input_nonblocking (server);\n'
+     '      if (server->recv_buffer_size > before)\n'
+     '        return;\n'
+     '      if (broadway_wasm_pump_daemon ())\n'
+     '        idle_pumps = 0;\n'
+     '      else if (++idle_pumps > 64)\n'
+     '        {\n'
+     '          g_printerr ("Broadway daemon produced no reply\\n");\n'
+     '          exit (1);\n'
+     '        }\n'
+     '    }\n'
+     '}\n'
+     '#else\n'
+     'static void\nread_some_input_blocking (GdkBroadwayServer *server)\n{\n'),
+    ('  server->recv_buffer_size += res;\n}\n\nstatic void\nread_some_input_nonblocking',
+     '  server->recv_buffer_size += res;\n}\n#endif\n\nstatic void\nread_some_input_nonblocking'),
+    # shared memory lives in the one linear memory
+    ('map_named_shm (char *name, gsize size, gboolean *is_shm)\n{\n#ifdef G_OS_UNIX\n',
+     'map_named_shm (char *name, gsize size, gboolean *is_shm)\n{\n'
+     '#if defined(__EMSCRIPTEN__)\n'
+     '  *is_shm = TRUE;\n'
+     '  return broadway_wasm_shm_create (name, size);\n'
+     '#elif defined(G_OS_UNIX)\n'),
+    ('  BroadwayShmSurfaceData *data = _data;\n\n#ifdef G_OS_UNIX\n',
+     '  BroadwayShmSurfaceData *data = _data;\n\n'
+     '#if defined(__EMSCRIPTEN__)\n'
+     '  broadway_wasm_shm_unmap (data->data);\n'
+     '  broadway_wasm_shm_unlink (data->name);\n'
+     '#elif defined(G_OS_UNIX)\n'),
+]
+
+DAEMON_HEADER = ('#ifdef __EMSCRIPTEN__\n'
+                 '#include "broadway-wasm-host.h"\n'
+                 '/* daemon sources belong to the daemon GMainContext */\n'
+                 '#define g_idle_add_full broadway_wasm_daemon_idle_add_full\n'
+                 '#endif\n')
+
+SERVER = [
+    ('#include "broadway-output.h"\n',
+     '#include "broadway-output.h"\n' + DAEMON_HEADER),
+    ('  g_object_unref (request->socket_connection);\n',
+     '#ifdef __EMSCRIPTEN__\n'
+     '  g_clear_object (&request->socket_connection);\n'
+     '#else\n'
+     '  g_object_unref (request->socket_connection);\n'
+     '#endif\n'),
+    ('  socket = g_socket_connection_get_socket (request->socket_connection);\n'
+     '  setsockopt (g_socket_get_fd (socket), IPPROTO_TCP,\n'
+     '\t      TCP_NODELAY, (char *) &flag, sizeof(int));\n',
+     '#ifdef __EMSCRIPTEN__\n'
+     '  if (request->socket_connection != NULL)\n'
+     '#endif\n'
+     '    {\n'
+     '  socket = g_socket_connection_get_socket (request->socket_connection);\n'
+     '  setsockopt (g_socket_get_fd (socket), IPPROTO_TCP,\n'
+     '\t      TCP_NODELAY, (char *) &flag, sizeof(int));\n'
+     '    }\n'),
+    ('  g_source_attach (input->source, NULL);\n',
+     '#ifdef __EMSCRIPTEN__\n'
+     '  g_source_attach (input->source, g_main_context_get_thread_default ());\n'
+     '#else\n'
+     '  g_source_attach (input->source, NULL);\n'
+     '#endif\n'),
+    ('map_named_shm (char *name, gsize size)\n{\n#ifdef G_OS_UNIX\n',
+     'map_named_shm (char *name, gsize size)\n{\n'
+     '#if defined(__EMSCRIPTEN__)\n'
+     '  return broadway_wasm_shm_open (name, size);\n'
+     '#elif defined(G_OS_UNIX)\n'),
+    ('  ShmSurfaceData *data = _data;\n#ifdef G_OS_UNIX\n',
+     '  ShmSurfaceData *data = _data;\n'
+     '#if defined(__EMSCRIPTEN__)\n'
+     '  broadway_wasm_shm_unmap (data->data);\n'
+     '#elif defined(G_OS_UNIX)\n'),
+]
+
+SERVER_APPEND = '''
+#ifdef __EMSCRIPTEN__
+/* vibeOS wasm: the same server object broadway_server_new () creates, with
+ * no listening socket, and the non-TLS body of handle_incoming_connection ()
+ * for a browser byte stream that has no GSocket underneath. */
+BroadwayServer *
+broadway_server_new_wasm (void)
+{
+  return g_object_new (BROADWAY_TYPE_SERVER, NULL);
+}
+
+void
+broadway_server_wasm_accept_browser (BroadwayServer *server,
+                                     GIOStream      *stream)
+{
+  HttpRequest *request;
+  GInputStream *in;
+
+  request = g_new0 (HttpRequest, 1);
+  request->socket_connection = NULL;
+  request->server = server;
+  request->request = g_string_new ("");
+  request->connection = g_object_ref (stream);
+
+  in = g_io_stream_get_input_stream (request->connection);
+
+  request->data = g_data_input_stream_new (in);
+  g_filter_input_stream_set_close_base_stream (G_FILTER_INPUT_STREAM (request->data), FALSE);
+  g_data_input_stream_set_newline_type (request->data, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+
+  g_data_input_stream_read_line_async (request->data, 0, NULL,
+				       (GAsyncReadyCallback)got_http_request_line, request);
+}
+#endif
+'''
+
+DAEMON = [
+    ('#include "broadway-server.h"\n',
+     '#include "broadway-server.h"\n' + DAEMON_HEADER),
+    # a partial request left in the buffer spun forever; wait for more bytes
+    ('\t      remaining -= size;\n\t      buffer += size;\n\t    }\n\t}\n',
+     '\t      remaining -= size;\n\t      buffer += size;\n\t    }\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '\t  else\n'
+     '\t    break;\n'
+     '#endif\n'
+     '\t}\n'),
+    ('int\nmain (int argc, char *argv[])\n',
+     '#ifdef __EMSCRIPTEN__\n'
+     '#define main broadwayd_upstream_main\n'
+     '#endif\n'
+     'int\nmain (int argc, char *argv[])\n'),
+]
+
+DAEMON_APPEND = '''
+#ifdef __EMSCRIPTEN__
+/* vibeOS wasm: what main () does after parsing options, minus the
+ * listening socket, plus the "incoming" handlers for in-process streams. */
+void
+broadway_wasm_daemon_start (void)
+{
+  if (server == NULL)
+    server = broadway_server_new_wasm ();
+}
+
+void
+broadway_wasm_daemon_accept_client (GIOStream *stream)
+{
+  /* incoming_client () only uses the connection through G_IO_STREAM () */
+  incoming_client (NULL, (GSocketConnection *) stream, NULL);
+}
+
+void
+broadway_wasm_daemon_accept_browser (GIOStream *stream)
+{
+  broadway_server_wasm_accept_browser (server, stream);
+}
+#endif
+'''
+
+
+# ---------------------------------------------------------------------------
+# vibeOS toplevel registry (appended section; the edits and pins above are
+# unchanged). Owned by wasm/xfce/build-xfce-deps.sh and wasm/xfce/xfw-broadway/.
+#
+# Extends the Broadway protocol so one client (libxfce4windowing's Broadway
+# backend) can list and control every client's toplevels: GDK clients
+# publish title, application id, icon and state; broadwayd keeps a registry,
+# answers BROADWAY_REQUEST_WATCH_TOPLEVELS with a snapshot plus change
+# notifications, and executes BROADWAY_REQUEST_TOPLEVEL_ACTION. The wire
+# format is in wasm/xfce/xfw-broadway/broadway-toplevel-protocol.h, which is
+# copied next to the patched files. Every addition is backward compatible
+# (see that header) and needs no __EMSCRIPTEN__ guard. Large fragments live
+# in wasm/xfce/xfw-broadway/*.inc.c and are appended verbatim.
+#
+# The daemon edits (broadwayd.c, broadway-server.c) and the client senders
+# (gdkbroadway-server.c) only reference code inside the same three files,
+# so a link that compiles just those three still resolves. The two extra
+# GDK files (gdkwindow-broadway.c, gdkeventsource.c) are written for links
+# that replace libgdk-3.a's members with them (xfw-broadway/build-xfw-broadway.sh).
+# ---------------------------------------------------------------------------
+
+TOPLEVEL_PINS = {
+    'gdk/broadway/gdkwindow-broadway.c': '3f41cd538d06bb921bbf510dc0937c3ac139d77608ab6053ef0d913cf686ffe1',
+    'gdk/broadway/gdkeventsource.c': '0c24f5ef5618dece70a5e0ef6ad89cb8b19e5fa2c6382384e4463a7bc8328b76',
+}
+
+TOPLEVEL_DIR = pathlib.Path(__file__).resolve().parent.parent / 'xfw-broadway'
+TOPLEVEL_HEADER = 'broadway-toplevel-protocol.h'
+
+TOPLEVEL_CLIENT = [
+    ('#include "gdkprivate-broadway.h"\n',
+     '#include "gdkprivate-broadway.h"\n'
+     '#include "broadway-toplevel-protocol.h"\n'),
+]
+
+TOPLEVEL_SERVER = [
+    ('static void broadway_server_resync_windows (BroadwayServer *server);\n',
+     '#define BROADWAY_TOPLEVELS_DAEMON 1\n'
+     '#include "broadway-toplevel-protocol.h"\n\n'
+     'static void broadway_server_resync_windows (BroadwayServer *server);\n'),
+    # x/y reported by the browser after a move
+    ('\twindow->x = message->configure_notify.x;\n'
+     '\twindow->y = message->configure_notify.y;\n',
+     '\twindow->x = message->configure_notify.x;\n'
+     '\twindow->y = message->configure_notify.y;\n'
+     '\tbroadway_toplevels_server_notify (window->id, BROADWAY_TOPLEVELS_CHANGED_GEOMETRY);\n'),
+    ('    server->root->height = message->screen_resize_notify.height;\n',
+     '    server->root->height = message->screen_resize_notify.height;\n'
+     '    broadway_toplevels_server_notify (0, BROADWAY_TOPLEVELS_CHANGED_SCREEN);\n'),
+    ('  server->toplevels = g_list_remove (server->toplevels, window);\n'
+     '  server->toplevels = g_list_append (server->toplevels, window);\n',
+     '  server->toplevels = g_list_remove (server->toplevels, window);\n'
+     '  server->toplevels = g_list_append (server->toplevels, window);\n'
+     '  broadway_toplevels_server_notify (id, BROADWAY_TOPLEVELS_CHANGED_STACKING);\n'),
+    ('  server->toplevels = g_list_remove (server->toplevels, window);\n'
+     '  server->toplevels = g_list_prepend (server->toplevels, window);\n',
+     '  server->toplevels = g_list_remove (server->toplevels, window);\n'
+     '  server->toplevels = g_list_prepend (server->toplevels, window);\n'
+     '  broadway_toplevels_server_notify (id, BROADWAY_TOPLEVELS_CHANGED_STACKING);\n'),
+    ('  /* Keep track of the new focused window */\n'
+     '  server->focused_window_id = new_focused_window;\n',
+     '  /* Keep track of the new focused window */\n'
+     '  server->focused_window_id = new_focused_window;\n'
+     '  broadway_toplevels_server_notify (focus_msg.focus.old_id, BROADWAY_TOPLEVELS_CHANGED_FOCUS);\n'
+     '  broadway_toplevels_server_notify (new_focused_window, BROADWAY_TOPLEVELS_CHANGED_FOCUS);\n'),
+    # a click on a dock or desktop window neither raises nor focuses it, as
+    # under an EWMH window manager: the panel's tasklist must still see the
+    # window it was asked to minimize as the active one
+    ('    if (message->base.type == BROADWAY_EVENT_BUTTON_PRESS &&\n'
+     '        server->focused_window_id != message->pointer.mouse_window_id &&\n'
+     '        server->pointer_grab_window_id == -1)\n',
+     '    if (message->base.type == BROADWAY_EVENT_BUTTON_PRESS &&\n'
+     '        server->focused_window_id != message->pointer.mouse_window_id &&\n'
+     '        server->pointer_grab_window_id == -1 &&\n'
+     '        broadway_toplevels_server_takes_click_focus (message->pointer.mouse_window_id))\n'),
+    ('    if (message->touch.touch_type == 0 && message->touch.is_emulated &&\n'
+     '        server->focused_window_id != message->touch.event_window_id)\n',
+     '    if (message->touch.touch_type == 0 && message->touch.is_emulated &&\n'
+     '        server->focused_window_id != message->touch.event_window_id &&\n'
+     '        broadway_toplevels_server_takes_click_focus (message->touch.event_window_id))\n'),
+]
+
+TOPLEVEL_DAEMON = [
+    ('} BroadwayClient;\n',
+     '} BroadwayClient;\n\n'
+     '#define BROADWAY_TOPLEVELS_DAEMON 1\n'
+     '#include "broadway-toplevel-protocol.h"\n'
+     'static void toplevels_window_created (BroadwayClient *client, guint32 id, gboolean is_temp);\n'
+     'static void toplevels_window_destroyed (guint32 id);\n'
+     'static void toplevels_window_changed (guint32 id);\n'
+     'static void toplevels_client_gone (BroadwayClient *client);\n'
+     'static void toplevels_handle_request (BroadwayClient *client, BroadwayRequest *request);\n'),
+    ('  for (l = client->windows; l != NULL; l = l->next)\n'
+     '    broadway_server_destroy_window (server,\n'
+     '\t\t\t\t    GPOINTER_TO_UINT (l->data));\n',
+     '  for (l = client->windows; l != NULL; l = l->next)\n'
+     '    {\n'
+     '    broadway_server_destroy_window (server,\n'
+     '\t\t\t\t    GPOINTER_TO_UINT (l->data));\n'
+     '      toplevels_window_destroyed (GPOINTER_TO_UINT (l->data));\n'
+     '    }\n'),
+    ('  broadway_server_flush (server);\n\n  client_free (client);\n',
+     '  broadway_server_flush (server);\n\n'
+     '  toplevels_client_gone (client);\n'
+     '  client_free (client);\n'),
+    ('\tg_list_prepend (client->windows,\n'
+     '\t\t\tGUINT_TO_POINTER (reply_new_window.id));\n',
+     '\tg_list_prepend (client->windows,\n'
+     '\t\t\tGUINT_TO_POINTER (reply_new_window.id));\n'
+     '      toplevels_window_created (client, reply_new_window.id, request->new_window.is_temp);\n'),
+    ('      broadway_server_destroy_window (server, request->destroy_window.id);\n',
+     '      broadway_server_destroy_window (server, request->destroy_window.id);\n'
+     '      toplevels_window_destroyed (request->destroy_window.id);\n'),
+    ('      broadway_server_window_show (server, request->show_window.id);\n',
+     '      broadway_server_window_show (server, request->show_window.id);\n'
+     '      toplevels_window_changed (request->show_window.id);\n'),
+    ('      broadway_server_window_hide (server, request->hide_window.id);\n',
+     '      broadway_server_window_hide (server, request->hide_window.id);\n'
+     '      toplevels_window_changed (request->hide_window.id);\n'),
+    ('\t\t\t\t\t\trequest->set_transient_for.parent);\n',
+     '\t\t\t\t\t\trequest->set_transient_for.parent);\n'
+     '      toplevels_window_changed (request->set_transient_for.id);\n'),
+    ('\t\t\t\t\t  request->move_resize.height);\n',
+     '\t\t\t\t\t  request->move_resize.height);\n'
+     '      toplevels_window_changed (request->move_resize.id);\n'),
+    ('\t\t\t\t\t     request->set_modal_hint.modal_hint);\n',
+     '\t\t\t\t\t     request->set_modal_hint.modal_hint);\n'
+     '      toplevels_window_changed (request->set_modal_hint.id);\n'),
+    ('    default:\n      g_warning ("Unknown request of type %d", request->base.type);\n',
+     '    case BROADWAY_REQUEST_SET_TITLE:\n'
+     '    case BROADWAY_REQUEST_SET_APP_ID:\n'
+     '    case BROADWAY_REQUEST_SET_ICON:\n'
+     '    case BROADWAY_REQUEST_SET_TOPLEVEL_STATE:\n'
+     '    case BROADWAY_REQUEST_WATCH_TOPLEVELS:\n'
+     '    case BROADWAY_REQUEST_TOPLEVEL_ACTION:\n'
+     '      toplevels_handle_request (client, request);\n'
+     '      break;\n'
+     '    default:\n      g_warning ("Unknown request of type %d", request->base.type);\n'),
+    # icons and long titles exceed the 4 KiB default buffer; a request that
+    # cannot fit would make the fill return 0 and drop the client
+    ('  client->in = (GBufferedInputStream *)g_buffered_input_stream_new (input);\n',
+     '  client->in = (GBufferedInputStream *)g_buffered_input_stream_new (input);\n'
+     '  g_buffered_input_stream_set_buffer_size (client->in, 64 * 1024);\n'),
+    ('    case BROADWAY_EVENT_FOCUS:\n      return sizeof (BroadwayInputFocusMsg);\n',
+     '    case BROADWAY_EVENT_FOCUS:\n      return sizeof (BroadwayInputFocusMsg);\n'
+     '    case BROADWAY_EVENT_WM_REQUEST:\n      return sizeof (BroadwayInputWmRequest);\n'),
+]
+
+TOPLEVEL_WINDOW = [
+    ('static const cairo_user_data_key_t gdk_broadway_cairo_key;\n',
+     'static const cairo_user_data_key_t gdk_broadway_cairo_key;\n\n'
+     '#include "broadway-toplevel-protocol.h"\n'
+     'static void broadway_toplevel_publish_state (GdkWindow *window);\n'
+     'static void broadway_toplevel_set_flag (GdkWindow *window, guint32 flag, gboolean setting);\n'
+     'static void broadway_toplevel_publish_identity (GdkWindow *window);\n'
+     'static void broadway_toplevel_publish_title (GdkWindow *window, const gchar *title);\n'
+     'static void broadway_toplevel_publish_icon (GdkWindow *window, GList *pixbufs);\n'
+     'static void broadway_toplevel_iconify (GdkWindow *window);\n'
+     'static void broadway_toplevel_deiconify (GdkWindow *window);\n'
+     'static void broadway_toplevel_fullscreen (GdkWindow *window);\n'
+     'static void broadway_toplevel_unfullscreen (GdkWindow *window);\n'
+     'static void queue_flush (GdkWindow *window);\n'),
+    # gdk_window_new () passes the title and type hint of a GtkWindow as
+    # attributes, which upstream Broadway ignores (X11 applies them here)
+    ('  broadway_display->toplevels = g_list_prepend (broadway_display->toplevels, impl);\n',
+     '  broadway_display->toplevels = g_list_prepend (broadway_display->toplevels, impl);\n'
+     '  broadway_toplevel_publish_identity (window);\n'
+     '  if (attributes_mask & GDK_WA_TYPE_HINT)\n'
+     '    g_object_set_data (G_OBJECT (window), "vibeos-broadway-type-hint",\n'
+     '                       GUINT_TO_POINTER (attributes->type_hint));\n'
+     '  broadway_toplevel_publish_title (window, (attributes_mask & GDK_WA_TITLE) && attributes->title != NULL\n'
+     '                                           ? attributes->title : g_get_application_name ());\n'),
+    # show: mapping a mapped, minimized window restores it (X11 semantics);
+    # a window minimized before its first map stays minimized and hidden
+    ('  broadway_display = GDK_BROADWAY_DISPLAY (gdk_window_get_display (window));\n'
+     '  if (_gdk_broadway_server_window_show (broadway_display->server, impl->id))\n'
+     '    queue_flush (window);\n',
+     '  broadway_display = GDK_BROADWAY_DISPLAY (gdk_window_get_display (window));\n'
+     '  if (already_mapped && (window->state & GDK_WINDOW_STATE_ICONIFIED))\n'
+     '    gdk_synthesize_window_state (window, GDK_WINDOW_STATE_ICONIFIED, 0);\n'
+     '  broadway_toplevel_publish_state (window);\n'
+     '  if (window->state & GDK_WINDOW_STATE_ICONIFIED)\n'
+     '    return;\n'
+     '  if (_gdk_broadway_server_window_show (broadway_display->server, impl->id))\n'
+     '    queue_flush (window);\n'),
+    ('  impl = GDK_WINDOW_IMPL_BROADWAY (window->impl);\n'
+     '  impl->visible = FALSE;\n',
+     '  impl = GDK_WINDOW_IMPL_BROADWAY (window->impl);\n'
+     '  impl->visible = FALSE;\n'
+     '  broadway_toplevel_publish_state (window);\n'),
+    ('gdk_broadway_window_set_type_hint (GdkWindow        *window,\n'
+     '\t\t\t\t   GdkWindowTypeHint hint)\n{\n}\n',
+     'gdk_broadway_window_set_type_hint (GdkWindow        *window,\n'
+     '\t\t\t\t   GdkWindowTypeHint hint)\n{\n'
+     '  g_object_set_data (G_OBJECT (window), "vibeos-broadway-type-hint", GUINT_TO_POINTER (hint));\n'
+     '  broadway_toplevel_publish_state (window);\n'
+     '}\n'),
+    ('gdk_broadway_window_get_type_hint (GdkWindow *window)\n{\n'
+     '  return GDK_WINDOW_TYPE_HINT_NORMAL;\n}\n',
+     'gdk_broadway_window_get_type_hint (GdkWindow *window)\n{\n'
+     '  return GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (window), "vibeos-broadway-type-hint"));\n}\n'),
+    ('\t\t\t\t\t   gboolean   skips_taskbar)\n{\n}\n',
+     '\t\t\t\t\t   gboolean   skips_taskbar)\n{\n'
+     '  broadway_toplevel_set_flag (window, BROADWAY_TOPLEVEL_STATE_SKIP_TASKBAR, skips_taskbar);\n}\n'),
+    ('\t\t\t\t\t gboolean   skips_pager)\n{\n}\n',
+     '\t\t\t\t\t gboolean   skips_pager)\n{\n'
+     '  broadway_toplevel_set_flag (window, BROADWAY_TOPLEVEL_STATE_SKIP_PAGER, skips_pager);\n}\n'),
+    ('\t\t\t\t      gboolean   urgent)\n{\n}\n',
+     '\t\t\t\t      gboolean   urgent)\n{\n'
+     '  broadway_toplevel_set_flag (window, BROADWAY_TOPLEVEL_STATE_URGENT, urgent);\n}\n'),
+    ('gdk_broadway_window_set_title (GdkWindow   *window,\n'
+     '\t\t\t       const gchar *title)\n{\n}\n',
+     'gdk_broadway_window_set_title (GdkWindow   *window,\n'
+     '\t\t\t       const gchar *title)\n{\n'
+     '  broadway_toplevel_publish_title (window, title);\n}\n'),
+    ('gdk_broadway_window_set_icon_list (GdkWindow *window,\n'
+     '\t\t\t\t   GList     *pixbufs)\n{\n}\n',
+     'gdk_broadway_window_set_icon_list (GdkWindow *window,\n'
+     '\t\t\t\t   GList     *pixbufs)\n{\n'
+     '  broadway_toplevel_publish_icon (window, pixbufs);\n}\n'),
+    ('gdk_broadway_window_iconify (GdkWindow *window)\n{\n'
+     '  if (GDK_WINDOW_DESTROYED (window) ||\n'
+     '      !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))\n'
+     '    return;\n}\n',
+     'gdk_broadway_window_iconify (GdkWindow *window)\n{\n'
+     '  if (GDK_WINDOW_DESTROYED (window) ||\n'
+     '      !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))\n'
+     '    return;\n'
+     '  broadway_toplevel_iconify (window);\n}\n'),
+    ('gdk_broadway_window_deiconify (GdkWindow *window)\n{\n'
+     '  if (GDK_WINDOW_DESTROYED (window) ||\n'
+     '      !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))\n'
+     '    return;\n}\n',
+     'gdk_broadway_window_deiconify (GdkWindow *window)\n{\n'
+     '  if (GDK_WINDOW_DESTROYED (window) ||\n'
+     '      !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))\n'
+     '    return;\n'
+     '  broadway_toplevel_deiconify (window);\n}\n'),
+    ('  gdk_synthesize_window_state (window, 0, GDK_WINDOW_STATE_MAXIMIZED);\n',
+     '  gdk_synthesize_window_state (window, 0, GDK_WINDOW_STATE_MAXIMIZED);\n'
+     '  broadway_toplevel_publish_state (window);\n'),
+    ('  gdk_synthesize_window_state (window, GDK_WINDOW_STATE_MAXIMIZED, 0);\n',
+     '  gdk_synthesize_window_state (window, GDK_WINDOW_STATE_MAXIMIZED, 0);\n'
+     '  broadway_toplevel_publish_state (window);\n'),
+    ('gdk_broadway_window_fullscreen (GdkWindow *window)\n{\n'
+     '  if (GDK_WINDOW_DESTROYED (window) ||\n'
+     '      !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))\n'
+     '    return;\n\n}\n',
+     'gdk_broadway_window_fullscreen (GdkWindow *window)\n{\n'
+     '  if (GDK_WINDOW_DESTROYED (window) ||\n'
+     '      !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))\n'
+     '    return;\n'
+     '  broadway_toplevel_fullscreen (window);\n}\n'),
+    ('gdk_broadway_window_unfullscreen (GdkWindow *window)\n{\n'
+     '  if (GDK_WINDOW_DESTROYED (window) ||\n'
+     '      !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))\n'
+     '    return;\n\n}\n',
+     'gdk_broadway_window_unfullscreen (GdkWindow *window)\n{\n'
+     '  if (GDK_WINDOW_DESTROYED (window) ||\n'
+     '      !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))\n'
+     '    return;\n'
+     '  broadway_toplevel_unfullscreen (window);\n}\n'),
+]
+
+TOPLEVEL_EVENTS = [
+    ('#include "gdkinternals.h"\n',
+     '#include "gdkinternals.h"\n'
+     '#include "broadway-toplevel-protocol.h"\n\n'
+     'void _gdk_broadway_window_handle_wm_request (GdkWindow                    *window,\n'
+     '                                             const BroadwayInputWmRequest *request);\n'),
+    ('  case BROADWAY_EVENT_FOCUS:\n'
+     '    window = g_hash_table_lookup (display_broadway->id_ht, GINT_TO_POINTER (message->focus.old_id));\n',
+     '  case BROADWAY_EVENT_WM_REQUEST:\n'
+     '    window = g_hash_table_lookup (display_broadway->id_ht,\n'
+     '                                  GINT_TO_POINTER (((BroadwayInputWmRequest *) message)->id));\n'
+     '    if (window)\n'
+     '      _gdk_broadway_window_handle_wm_request (window, (BroadwayInputWmRequest *) message);\n'
+     '    break;\n\n'
+     '  case BROADWAY_EVENT_FOCUS:\n'
+     '    window = g_hash_table_lookup (display_broadway->id_ht, GINT_TO_POINTER (message->focus.old_id));\n'),
+]
+
+
+def toplevel_fragment(name):
+    return (TOPLEVEL_DIR / name).read_text()
+
+
+def apply_toplevels(root, out, client, server, daemon):
+    """Applies the toplevel registry edits and writes the extra outputs."""
+    extra = {}
+    for rel, pin in TOPLEVEL_PINS.items():
+        data = (root / rel).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != pin:
+            sys.exit(f'{rel}: SHA-256 {digest} does not match pin {pin}')
+        extra[rel] = data.decode('utf-8')
+
+    client = apply(client, TOPLEVEL_CLIENT, 'gdkbroadway-server.c (toplevels)') \
+        + toplevel_fragment('gdkbroadway-server-toplevels.inc.c')
+    server = apply(server, TOPLEVEL_SERVER, 'broadway-server.c (toplevels)') \
+        + toplevel_fragment('broadway-server-toplevels.inc.c')
+    daemon = apply(daemon, TOPLEVEL_DAEMON, 'broadwayd.c (toplevels)') \
+        + toplevel_fragment('broadwayd-toplevels.inc.c')
+    window = apply(extra['gdk/broadway/gdkwindow-broadway.c'], TOPLEVEL_WINDOW, 'gdkwindow-broadway.c') \
+        + toplevel_fragment('gdkwindow-broadway-toplevels.inc.c')
+    events = apply(extra['gdk/broadway/gdkeventsource.c'], TOPLEVEL_EVENTS, 'gdkeventsource.c')
+
+    out.mkdir(parents=True, exist_ok=True)
+    (out / TOPLEVEL_HEADER).write_text(toplevel_fragment(TOPLEVEL_HEADER))
+    (out / 'gdkwindow-broadway.c').write_text(window)
+    (out / 'gdkeventsource.c').write_text(events)
+    return client, server, daemon
+
+
+def apply(text, edits, label):
+    for old, new in edits:
+        count = text.count(old)
+        if count != 1:
+            sys.exit(f'{label}: anchor found {count} times, expected 1:\n{old[:120]!r}')
+        text = text.replace(old, new)
+    return text
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    root = pathlib.Path(sys.argv[1])
+    out = pathlib.Path(sys.argv[2])
+    sources = {}
+    for rel, pin in PINS.items():
+        data = (root / rel).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != pin:
+            sys.exit(f'{rel}: SHA-256 {digest} does not match pin {pin}')
+        sources[rel] = data.decode('utf-8')
+
+    client = apply(sources['gdk/broadway/gdkbroadway-server.c'], CLIENT, 'gdkbroadway-server.c')
+    server = apply(sources['gdk/broadway/broadway-server.c'], SERVER, 'broadway-server.c') + SERVER_APPEND
+    daemon = apply(sources['gdk/broadway/broadwayd.c'], DAEMON, 'broadwayd.c') + DAEMON_APPEND
+    client, server, daemon = apply_toplevels(root, out, client, server, daemon)
+
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'gdkbroadway-server.c').write_text(client)
+    (out / 'broadway-server.c').write_text(server)
+    (out / 'broadwayd.c').write_text(daemon)
+    print(f'PASS patched upstream Broadway client, server and daemon into {out}')
+
+
+if __name__ == '__main__':
+    main()

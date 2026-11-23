@@ -1,7 +1,10 @@
 node_modules/
 dist/
+dist-lite/
 .astro/
 public/vibeos.js
 public/vibeos.js.map
+public/dusk/
+public/native/
 .worktrees/
 .parity/

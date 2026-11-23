@@ -1,2 +1,5 @@
 npm @sysce/stomp@4.2.0-nightly.202611102247.g3334f68
 built from commit 3334f682e76c682d742a44b44f6d3fbb37c26735 of https://github.com/Fracital/powerMouse
+
+vibeos-isolation-sw.js is vibeOS's own service worker wrapper, not part of
+this upstream build; it loads the unmodified serviceWorker.js.

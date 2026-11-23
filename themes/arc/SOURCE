@@ -1,0 +1,131 @@
+Arc theme (maintained fork) vendored into vibeOS
+
+Project:  https://github.com/jnsh/arc-theme (fork of https://github.com/horst3180/arc-theme)
+Release:  20221218
+Artifact: https://github.com/jnsh/arc-theme/releases/download/20221218/arc-theme-20221218.tar.xz
+Tarball SHA-256: 264570cc90a13b88d181334fb325f99a6ddc2a45392aa9ed7dba312aea042bb0
+License:  GPL-3.0, see COPYING (copied unchanged from the release tarball); authors in AUTHORS
+
+Files are copied byte for byte from the release tarball. No file was edited or re-rendered:
+the xfwm4 PNG frame and button images ship pre-rendered in the release.
+
+  release path                              vibeOS path (themes/arc/)
+  COPYING, AUTHORS, README.md               COPYING, AUTHORS, README.md
+  common/index.theme.in                     index.theme.in
+  common/xfwm4/assets.txt                   xfwm4/assets.txt
+  common/xfwm4/light/*                      xfwm4/light/   (installed as Arc and Arc-Lighter)
+  common/xfwm4/dark/*                       xfwm4/dark/    (installed as Arc-Dark and Arc-Darker)
+  common/gtk-3.0/sass/_colors.scss          gtk-3.0/_colors.scss (GTK palette source)
+  common/gtk-3.0/thumbnail/*.png            gtk-3.0/thumbnail/ (light.png for Arc, Arc-Darker,
+                                            Arc-Lighter; dark.png for Arc-Dark, as in
+                                            common/gtk-3.0/meson.build)
+
+The variant to xfwm4 directory mapping follows common/xfwm4/meson.build: the light and lighter
+variants install light/, the dark and darker variants install dark/. assets.svg is the upstream
+source the PNGs were rendered from and is kept for GPL source availability; vibeOS loads only
+themerc and the PNG files listed in assets.txt. src/dom/gtkTheme.ts evaluates the subset of
+_colors.scss that vibeOS uses (see the comments there).
+
+SHA-256 of every vendored file:
+8ef97bdeeed5978683f4b00a1b8ca5b54bda87099dcc4bbd2eb259c783fdb84e  AUTHORS
+3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  COPYING
+1571dc70af5f63b49744ce4ab028dbd780ce36c316d7434ab467c83e4c94b7a1  README.md
+87314c2f97f86ddcdaf8421d060c5f9f6761cf73547c6baf557c6fc57423532d  gtk-3.0/_colors.scss
+d560f85d1b22017cc05023bca063e37de85820adeabb876aed32745962dfc376  gtk-3.0/thumbnail/dark.png
+be335e3d89ef2cf0ccbd7808e0bb3f3417de76c420c3d781a1c5ddcbdb18e04b  gtk-3.0/thumbnail/light.png
+35d7ccce8abbbcf9dc555bb258499e2c014425c2390fe7fff2b97a384541644b  index.theme.in
+a6bd94c1093ba1fa7e92befb3a5035780ed71ae2b6dc9b021ab5e2d38c6ae40f  xfwm4/assets.txt
+550e01f0368ac3a6f050b74b154934c914be1a47d60862018ec8ea1bed6a7491  xfwm4/dark/assets.svg
+777d11e8d1d4c28b10fbff496cc9db949723becc4fb159d21837dbbcac596c41  xfwm4/dark/bottom-active.png
+777d11e8d1d4c28b10fbff496cc9db949723becc4fb159d21837dbbcac596c41  xfwm4/dark/bottom-inactive.png
+afa7fd3606bb595a190f28b423b207af6746e71cfc71f3516fd6160f1f78324a  xfwm4/dark/bottom-left-active.png
+afa7fd3606bb595a190f28b423b207af6746e71cfc71f3516fd6160f1f78324a  xfwm4/dark/bottom-left-inactive.png
+2f80b4cbaf3db4f6e9b54c54067ed650c79eb5fff6786c638fc7f4ec2692fe33  xfwm4/dark/bottom-right-active.png
+2f80b4cbaf3db4f6e9b54c54067ed650c79eb5fff6786c638fc7f4ec2692fe33  xfwm4/dark/bottom-right-inactive.png
+58e55c3ee12d22a416ac87c3f61ee89fe5a49adfbd7186e780e4890a760bf26b  xfwm4/dark/close-active.png
+8febd7075847d444c79d63485b6c27bd6f89c985572a5359cd710796ed382eb5  xfwm4/dark/close-inactive.png
+5d59b362c6a329f5a78f8a6b361a876e3a5d41a83ab2d912251401b4221ca9db  xfwm4/dark/close-prelight.png
+0b19d0a4fc666786310015922ac8f433c880595eb4c01ef78e7ee8e77ca27596  xfwm4/dark/close-pressed.png
+19fbda50e38e8961b127f254d613ea7b01ccf0682c5131a3b2bb2808c45911b6  xfwm4/dark/hide-active.png
+bc978448dcf0f3e8fbdb670d7ddbc9ef0c7e73a2ceaebe13c61121feab0cc8f6  xfwm4/dark/hide-inactive.png
+0fb8e4041f8b33b01d61142c991374ce6e53205325d2802b6d0c1ef0e930c44f  xfwm4/dark/hide-prelight.png
+b910b3cacd6e6080d9cdcd5b267bd657643a42683c1f3f6ad4610e00a74a6595  xfwm4/dark/hide-pressed.png
+b8a4964142d0ff6e780ea134823ee0c40f21c47d7c46767c5a1de0c271ca22de  xfwm4/dark/left-active.png
+b8a4964142d0ff6e780ea134823ee0c40f21c47d7c46767c5a1de0c271ca22de  xfwm4/dark/left-inactive.png
+3e20a08a8139f7d5a5b06f6dcdd50cfcd6bb71243c9bb3698bedac2b6ab1342a  xfwm4/dark/maximize-active.png
+87bee64d358e45e59d9f6bd8b04910a6d5ceaf77aa9c5b7b7610bbd336c5a78f  xfwm4/dark/maximize-inactive.png
+1dfb2173b7caf186dfd14dce72e0fbddbeaf2a2f056af7448bfcf8af446ccb68  xfwm4/dark/maximize-prelight.png
+e484213f9e7f012c6cffcb77abc1f99d1e358d58f0102bfd665c7a80b0b6be70  xfwm4/dark/maximize-pressed.png
+fbd2d5014a3366316066a69f4457b5807344d550f200e75015f17985befa78a2  xfwm4/dark/menu-active.png
+fbd2d5014a3366316066a69f4457b5807344d550f200e75015f17985befa78a2  xfwm4/dark/menu-inactive.png
+fbd2d5014a3366316066a69f4457b5807344d550f200e75015f17985befa78a2  xfwm4/dark/menu-pressed.png
+45adbe8802ba37b6d0f26c3180804d7db4f1ffbf6ac385d6a359ae2cda108cce  xfwm4/dark/right-active.png
+45adbe8802ba37b6d0f26c3180804d7db4f1ffbf6ac385d6a359ae2cda108cce  xfwm4/dark/right-inactive.png
+8febbbc4214494bb3453a217bff7d89709e9f5059278449e56b3614f30a6a199  xfwm4/dark/shade-active.png
+d45ece4f4a42157f77738d080a28b463cbcc89dfde5f65428a7b8e53d9db02f1  xfwm4/dark/shade-inactive.png
+18584274de4b866d4bb45794dc2bd1bf22e79279e14532498a8ff88ab44fa35a  xfwm4/dark/shade-pressed.png
+a606de0a16404a030217860935128aa4dd4db69f333b6ff2cabd787abcf3bde6  xfwm4/dark/stick-active.png
+527b53ffd47fd91c3637ed3e24f5fae0dbccf85d9c6c6311a95a942b0eec5e29  xfwm4/dark/stick-inactive.png
+048d7766cb13cc79a5fd92773f915d00aecd055d2a50eb10c339c7e65e0a09b6  xfwm4/dark/stick-pressed.png
+f00688b393a7f7655dd3b8c1791861e39a5fd3284ae3136cecd72ee21b2deac7  xfwm4/dark/themerc
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-1-active.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-1-inactive.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-2-active.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-2-inactive.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-3-active.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-3-inactive.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-4-active.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-4-inactive.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-5-active.png
+e1cdbc02fd30e2e530829543d278809a58664cfed6513d015854efef5babdaf3  xfwm4/dark/title-5-inactive.png
+7bb697f1d52bd588ec5a3f058ca6649b6d8866f5ad4b9c3a3dea26925db6152d  xfwm4/dark/top-left-active.png
+7bb697f1d52bd588ec5a3f058ca6649b6d8866f5ad4b9c3a3dea26925db6152d  xfwm4/dark/top-left-inactive.png
+9ab129e2727a1979b9c64f27c12c968591ca3d00348d3422ff77867fcddc601a  xfwm4/dark/top-right-active.png
+9ab129e2727a1979b9c64f27c12c968591ca3d00348d3422ff77867fcddc601a  xfwm4/dark/top-right-inactive.png
+e5133b457aa00e5246d022776084529c881d50fb78214180157378744c01f1fd  xfwm4/light/assets.svg
+e13f284c2bbd7b0dbe0777ed26cada63e9fe41593ed522ee76fa14313818f363  xfwm4/light/bottom-active.png
+e13f284c2bbd7b0dbe0777ed26cada63e9fe41593ed522ee76fa14313818f363  xfwm4/light/bottom-inactive.png
+8555ad68a0f93a820553db8db0ba98055f220438f3596edb408495389cbdc34e  xfwm4/light/bottom-left-active.png
+8555ad68a0f93a820553db8db0ba98055f220438f3596edb408495389cbdc34e  xfwm4/light/bottom-left-inactive.png
+8555ad68a0f93a820553db8db0ba98055f220438f3596edb408495389cbdc34e  xfwm4/light/bottom-right-active.png
+8555ad68a0f93a820553db8db0ba98055f220438f3596edb408495389cbdc34e  xfwm4/light/bottom-right-inactive.png
+62443f71231c091ea833d0be13f06ad5752ee39fba805ef97270ee3c8850dd64  xfwm4/light/close-active.png
+8a01facfbe9fcbe8f340d959966c6717f236ecc0101d8549dc3f0696e4dd8bea  xfwm4/light/close-inactive.png
+eed7f10e8be18e68b7f24dd5b6a850ced9d2d6c6264b7df8173fdb7c27cd18a0  xfwm4/light/close-prelight.png
+f3915fd437d5a45eb82f61a179fcf4edc1c831bdfd7b749d7077fa1ccbe783f7  xfwm4/light/close-pressed.png
+715852047915e97948c465464fa877b46766e0c8a6d7e8d31cf7b7e77cec3fa9  xfwm4/light/hide-active.png
+f37e0cfba286ff21c7f475158162a44b60474e7709d7e3adcb9b4514ccee64d5  xfwm4/light/hide-inactive.png
+fa3d0a6e34df7270487627383376fb3055a7ad37e444e47c1fad90f71680e8e9  xfwm4/light/hide-prelight.png
+5adbd2216d8ae001d98cadaae8bde08e6074f56bf81e645c1c2c4fa29572ff97  xfwm4/light/hide-pressed.png
+e1c13a4a9e90a431de4ad99e8166a4579f2106ce0549f91378f3c728cf2aa096  xfwm4/light/left-active.png
+e1c13a4a9e90a431de4ad99e8166a4579f2106ce0549f91378f3c728cf2aa096  xfwm4/light/left-inactive.png
+f4f869862f3b69cbb415def393961a605eb1b903808bf3bf9c849b4a30cb3f86  xfwm4/light/maximize-active.png
+ee3beb9c7b68c5b61a519f8a1675a2f96f0b0c117093b9a1c90544ac36ebbd8d  xfwm4/light/maximize-inactive.png
+38eab64f860a858b93df50109c7c62604f23a4dd952d7f04346ac8fac360a3c8  xfwm4/light/maximize-prelight.png
+1d321869422c73922cd03d01b90a3d76053224821ed8d938aa2e407c1135428c  xfwm4/light/maximize-pressed.png
+dc1cdf11945a8b598fab4d2d3a1b79b43369af8913eece53a8ebfdffb2e827ac  xfwm4/light/menu-active.png
+dc1cdf11945a8b598fab4d2d3a1b79b43369af8913eece53a8ebfdffb2e827ac  xfwm4/light/menu-inactive.png
+dc1cdf11945a8b598fab4d2d3a1b79b43369af8913eece53a8ebfdffb2e827ac  xfwm4/light/menu-pressed.png
+e1c13a4a9e90a431de4ad99e8166a4579f2106ce0549f91378f3c728cf2aa096  xfwm4/light/right-active.png
+e1c13a4a9e90a431de4ad99e8166a4579f2106ce0549f91378f3c728cf2aa096  xfwm4/light/right-inactive.png
+c9d54cb2827ba4d273afe20bc68b75df902a68ff21d7ad377bad8786f83306d5  xfwm4/light/shade-active.png
+45c46c77f0b9511ff72c7eeda2ff23fe5d166157d83a6f70cf8844110e90ea94  xfwm4/light/shade-inactive.png
+3afdcf4ed08f382a68b8e918c195483344708290375c50cdb393e25a7e5f7669  xfwm4/light/shade-pressed.png
+dde30e94cfe32dc46586239482290f52d5e0a24b7c48f7ce815a3bd83a821a1e  xfwm4/light/stick-active.png
+d3b76fb1fca0620ccab88292d401ca02e51b040e73e8011e2b30da76d8439f82  xfwm4/light/stick-inactive.png
+3da10ba7ca4566827104f2746ca6206df1707629a30f02a3f8609c0e68a4005f  xfwm4/light/stick-pressed.png
+5d8f215e75882501580c4d10265880b6151842ba32dedaeacd952e75bd51ed93  xfwm4/light/themerc
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-1-active.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-1-inactive.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-2-active.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-2-inactive.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-3-active.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-3-inactive.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-4-active.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-4-inactive.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-5-active.png
+0bc2890aab8c5ae3936b642e64b4ed1df4d37cef729dd15846bf6484482783d4  xfwm4/light/title-5-inactive.png
+2dd67b63a04ea1a6d1d55554333f00b196f79dc2eecc7035d913a69646edbc8a  xfwm4/light/top-left-active.png
+2dd67b63a04ea1a6d1d55554333f00b196f79dc2eecc7035d913a69646edbc8a  xfwm4/light/top-left-inactive.png
+9d5cd33a5dfae27d81e4d7af8ad738cbe986d106c2e73b6da1af23601c73dc14  xfwm4/light/top-right-active.png
+9d5cd33a5dfae27d81e4d7af8ad738cbe986d106c2e73b6da1af23601c73dc14  xfwm4/light/top-right-inactive.png

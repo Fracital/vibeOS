@@ -1,0 +1,285 @@
+# vibeOS as the window manager of GTK Broadway windows
+
+With the window manager mode, every GTK toplevel of a native runtime is a
+real vibeOS window. That includes dialogs. Each one has the vibeOS titlebar,
+move, resize, focus, stacking, minimize, maximize and close, plus an entry in
+the vibeOS taskbar. Menus, combo lists and tooltips are overlays on the
+desktop at the right place. Closing the vibeOS window asks GTK to close the
+window, as xfwm4's close button does. A window that GTK hides or destroys
+closes its vibeOS window.
+
+The window manager serves the shared native session
+(`docs/VIBEOS_NATIVE_SESSION.md`): Applications > Demos > Thunar (native),
+Mousepad (native), Terminal (native), Application Finder (native), Xfce
+Settings (native) and Notifications (native) spawn their programs into one
+hidden session frame (`/native/session/index.html?wm=1`), and every GTK
+toplevel of every program is a vibeOS window with that program's identity.
+The "(native WM)" demo entries and the per-app runtimes they used are gone.
+GTK (native), Xfce Panel, Xfce Session, Xfce Desktop and xfdesktop (native)
+still run their own runtimes in frame mode, one vibeOS window holding the
+runtime page.
+
+Code:
+
+- `src/dom/gtkWm.ts`: the window manager. It is installed by `bootDesktop ()`
+  in `src/dom/desktop.ts` as `window.vibeosGtkWm`.
+- `src/dom/nativeSession.ts`: `openNativeSessionApp ()`, which starts the
+  session in a hidden frame once and spawns programs into it, and the
+  identity of each program's windows.
+- `src/dom/desktop.ts` and `src/dom/types.ts`: the window model gained
+  `setBounds`, `setTransientFor`, `setModal` and `setAppId`.
+- `wasm/xfce/session-wasm/proc/vibeos-gtk-frame.c`: `VIBEOS_GTK_WM=1` drops
+  GTK's own decorations.
+- `wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs`: the `?wm=1`
+  query of the session page. (`thunar-page.js` and `mousepad-page.js` of the
+  retired per-app runtimes have it too; they are no longer staged.)
+- `wasm/xfce/broadway-wasm/www/broadway-split.js`: `window.vibeosSplitFlush`.
+- `tooling/smoke-gtk-wm.mjs`: the Chromium check.
+
+## Design
+
+```
+vibeOS document                                  hidden session frame (?wm=1)
++-------------------------------------------+    +--------------------------------+
+| .vo-window  (vibeOS titlebar, frame)       |    | broadwayd.wasm                 |
+|   .vo-gtk-holder  <canvas> GTK toplevel <--+----+ upstream broadway.js           |
+| .vo-gtk-overlay   <canvas> menu, tooltip   |    |   surface commands replaced    |
+|                                            |    |   by window.parent.vibeosGtkWm |
+| window.vibeosGtkWm  --- registry stream ---+--->| toplevel registry (broadwayd)  |
++-------------------------------------------+    | process kernel: thunar, ...    |
+                                                  +--------------------------------+
+```
+
+1. **Surfaces live in the vibeOS document.** The runtime page runs in a 1x1
+   `visibility: hidden` same-origin frame, which needs no vibeOS window of its
+   own. After broadway.js has loaded and before the page spawns its program,
+   the page calls `window.parent.vibeosGtkWm.attach (window)`. From then on
+   broadway.js creates every surface canvas in the parent document.
+
+2. **A wrapper module, not a broadway.js patch.** broadway.js stays the
+   unmodified upstream file. Its sha256 is
+   `736e9237b8f2a1b3cdc1d2b0d9ff11433f6d452a78ddd6e452acda17477f1064`, as
+   pinned by the build scripts and staged by `tooling/stage-native.mjs` as
+   "unmodified". It is a classic script, so its functions and `var`s are
+   properties of the frame's window. `attach ()` replaces these on that
+   window:
+   - `cmdCreateSurface`, `cmdShowSurface`, `cmdHideSurface`,
+     `cmdDeleteSurface`, `cmdMoveResizeSurface` and `cmdSetTransientFor`
+   - `getPositionsFromEvent`
+   - `start`
+
+   It calls the upstream functions for everything else. Those include the
+   buffer decoder, `sendInput`, `sendConfigureNotify`, grabs, the mouse and
+   key handlers and the keysym tables. `detach ()` puts the originals back.
+
+3. **The Broadway root is the vibeOS desktop area.**
+   - Root (0, 0) is the top left corner of the workarea, below the 26px
+     panel.
+   - The screen size sent to broadwayd (broadway.js's `d` message) is the
+     workarea size. It is sent again when the viewport or the panel struts
+     change.
+   - Pointer positions are `clientX` and `clientY` minus that origin.
+   - Overlays are positioned at the root coordinates GTK gives them.
+
+4. **vibeOS draws the frame.** See "Decorations and header bars" below.
+
+## The WM API
+
+`window.vibeosGtkWm` (type `GtkWindowManager` in `src/dom/gtkWm.ts`):
+
+```ts
+interface GtkWindowManager {
+	version: 1;
+	// takes over broadway.js in PAGE (a same-origin frame of the vibeOS page)
+	attach(page: Window, options?: {appId?: string; title?: string; icon?: string; identify?: GtkWmIdentify}): void;
+	// closes the page's windows and restores broadway.js
+	detach(page: Window): void;
+	// activates the topmost window with that application id, in any runtime
+	activate(appId: string): boolean;
+	// what is managed: each runtime's windows, overlays and root size
+	sessions(): GtkWmSession[];
+}
+```
+
+The options default to the frame element's `data-gtk-wm-app`,
+`data-gtk-wm-title` and `data-gtk-wm-icon` attributes and to the identify
+callback registered for the frame with `setGtkWmIdentity (frame, identify)`
+(both set by `nativeSession.ts`):
+
+- `appId` is the vibeOS application id of the runtime. Without an identify
+  callback it groups the taskbar entries and is set on every window as
+  `data-gtk-app`.
+- `identify ({ clientId, pid, appName, className })` gives a window its own
+  identity `{ appId, title, icon, program, pid }` from the registry fields of
+  its owner (the pid GDK published, its application id and WM class). It is
+  asked again until it answers. The session answers with the program of the
+  kernel process with that pid (`docs/VIBEOS_NATIVE_SESSION.md`, "Window
+  identity"), so a window's `data-gtk-app` is its program's id
+  (`native-thunar`, `native-mousepad`, ...), `win.setAppId ()` moves it to
+  that taskbar group, and it carries `data-gtk-program` and `data-gtk-pid`.
+- `title` and `icon` (the identity's, else the options') are used until GTK
+  publishes its own. The icon falls back to the generic GTK icon.
+
+Each managed window carries `data-gtk-surface` (the Broadway surface id).
+
+A runtime page that wants vibeOS as its window manager must:
+
+1. load `broadway-socket.js` and `broadway-split.js`. The page needs
+   `window.vibeosDaemon`, `window.vibeosBroadway` and
+   `window.vibeosSplitFlush`. The last one is new: broadwayd's answers to a
+   request vibeOS writes itself leave the page only in the split's drain.
+2. after `await window.vibeosSplitStarted`, call
+   `window.parent.vibeosGtkWm.attach (window)` before spawning a program.
+   Fail with a clear error when there is no parent window manager.
+3. give the program `VIBEOS_GTK_WM=1` in its environment.
+4. link the program against `libvibeos-broadway-wasm-client.a`, the patched
+   GDK Broadway client. It publishes the toplevel registry (title, icon,
+   state, type hint) and performs the registry's window manager requests.
+   Thunar and Mousepad already link it.
+
+`?wm=1` does steps 2 and 3 in the session page (`vibeos-session.mjs`).
+Every session program links the patched client.
+
+**`VIBEOS_GTK_WM=1`** (read by `vibeos-gtk-frame.c` after `gtk_init`)
+installs the decorations policy below. It stays in the environment, so the
+programs this one starts are managed too. It wins over `VIBEOS_FILL_FRAME`.
+
+## WM to GTK
+
+| vibeOS                                  | GTK                                                                                                                                                               |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| window moved (drag, snap, clamp)        | configure notify (`w`) with the content's root position: GDK updates the window position and emits `GDK_CONFIGURE`                                                |
+| window resized (frame edge, maximize)   | registry `TOPLEVEL_ACTION MOVE_RESIZE` with the content geometry: the owning client calls `gdk_window_move_resize`, and GtkWindow allocates the new size           |
+| close button, Alt+F4                    | registry `CLOSE`: broadwayd sends `DELETE_NOTIFY`, as for xfwm4's WM_DELETE_WINDOW. The vibeOS window stays until GTK hides or destroys the window                 |
+| activation (click, taskbar, Alt+Tab)    | registry `ACTIVATE`: broadwayd raises and focuses the surface, and the window's holder gets the DOM focus                                                         |
+| maximize                                | the vibeOS window fills the workarea, so GTK gets MOVE_RESIZE to the desktop minus the titlebar. Unmaximizing a window the application maximized also sends `UNMAXIMIZE` |
+| minimize                                | the vibeOS window and its transients are hidden. GTK is not told; restoring activates                                                                              |
+| desktop size                            | `d` with the workarea size                                                                                                                                         |
+
+A configure notify carries only a position for GDK, so a size goes through
+the registry. A size GTK answers with is matched against the pending
+requests, so echoes of a drag resize do not move the frame back.
+
+## GTK to WM
+
+| GTK                                                                      | vibeOS                                                                                                                                                         |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a toplevel is shown (`S`)                                                | a new vibeOS window around the surface, placed where GTK put it, then clamped into the workarea; GTK learns the final position. A toplevel without a transient parent or a requested position, at broadwayd's default (100, 100), is cascaded by 32 px to the first place no shown window's content starts at |
+| `gtk_window_move`, `gtk_window_resize`, a size below the window's minimum | the frame follows the surface (`m` that is not an echo)                                                                                                         |
+| `gtk_window_maximize`, `gtk_window_unmaximize`                           | registry state MAXIMIZED toggles the vibeOS maximize                                                                                                           |
+| `gtk_window_iconify`                                                     | registry state MINIMIZED plus a hide: vibeOS minimizes. ACTIVATE deiconifies                                                                                   |
+| title, icon                                                              | registry TOPLEVEL and ICON: the vibeOS title, taskbar title and icon (RGBA up to 64px as a PNG data URL)                                                       |
+| transient parent (`p`, registry `transient_for`)                         | `setTransientFor`: the window stays above its parent and is raised and minimized with it                                                                       |
+| modal hint (registry MODAL)                                              | `setModal`: activating the parent activates the dialog instead, and pointer presses on the parent's surface are not sent to GTK                                |
+| keyboard focus moved by broadwayd (STACKING)                             | the vibeOS window is activated when the active vibeOS window is one of the same runtime's, or none                                                             |
+| hide (`H`) or destroy (`d`)                                              | the vibeOS window closes                                                                                                                                       |
+| the program exits                                                        | broadwayd destroys its windows and their vibeOS windows close; the session frame stays for the next program                                                     |
+
+## Decorations and header bars
+
+GTK always uses client-side decorations on Broadway. With
+`VIBEOS_GTK_WM=1`, `vibeos-gtk-frame.c` overrides GtkWindow's `show` class
+handler, which runs before realize:
+
+- A toplevel without a custom titlebar is undecorated. That covers normal
+  windows and dialogs, and is the common case (Thunar, Mousepad and their
+  dialogs). GTK then draws no titlebar, shadow or rounded corner. The surface
+  is exactly the window content, which fills the vibeOS window's content
+  area. Nothing is maximized: vibeOS places and sizes the windows.
+- A toplevel with a custom titlebar (`gtk_window_set_titlebar ()`, usually a
+  GtkHeaderBar) stays decorated. GTK hides the titlebar widget of an
+  undecorated window (`update_csd_visibility ()`), and a header bar often
+  holds the window's own controls (a file chooser's path bar, a search
+  button), so dropping it would lose them. Two changes make it sit inside the
+  vibeOS frame, below the vibeOS titlebar, as part of the content:
+  - The header bar gets the decoration layout `""`, so it shows no window
+    buttons.
+  - The window gets the style class `vibeos-gtk-wm`, and a screen CSS
+    provider removes its shadow, margin, border and rounded corners.
+
+  Thunar and Mousepad do not use header bars, so the smoke does not cover
+  this branch.
+- Popups (`GTK_WINDOW_POPUP`: menus, combo lists, tooltips) are not touched.
+
+## Input
+
+- **Pointer.** Each surface canvas forwards its mouse events to the upstream
+  handlers (`onMouseDown`, `onMouseMove`, ...). Pointer capture on a press
+  keeps a drag (a text selection, a scrollbar) going to GTK outside the
+  canvas, like broadway.js's implicit grab. Wheel events become broadway.js's
+  `s` scroll (up or down).
+- **Grabs.** While GTK holds an explicit pointer grab (an open menu), presses
+  and motion outside the runtime's surfaces go to the grab window, as an X
+  server sends them. vibeOS does not act on that press, so a click on the
+  desktop closes the menu and does nothing else.
+- **Keyboard.** The active GTK window's holder element has the DOM focus.
+  Its keydown, keypress and keyup go to broadway.js's key handlers, and
+  broadwayd sends them to its focused window, which ACTIVATE keeps in step
+  with vibeOS. The vibeOS shortcuts (xfce4-keyboard-shortcuts: Alt+F4,
+  Alt+F10, Alt+Tab, ...) run earlier in the capture phase. A chord they
+  handle is cancelled and never reaches GTK. A press on the frame
+  (titlebar, border) keeps the DOM focus on the holder, as xfwm4's frame
+  never takes the focus from the client.
+- **Stacking.** broadway.js gives each surface canvas a `z-index` (its GTK
+  stacking index); the holder is its own stacking context
+  (`isolation: isolate`), so a canvas never covers its frame's resize
+  handles.
+
+## What works and what does not
+
+Checked by `tooling/smoke-gtk-wm.mjs` (real CDP input, its own headless
+Chromium; `VIBEOS_WM_CDP_PORT`), now with Thunar and Mousepad in the shared
+session: 14 PASS, exit 0 on 2026-11-23. `tooling/smoke-vibeos-native.mjs`
+checks the session as a whole (identities, several programs, single
+instance, programs started by programs; `docs/VIBEOS_NATIVE_SESSION.md`).
+
+- Thunar opens as one vibeOS window with Thunar's title and icon, a taskbar
+  entry and no GTK titlebar.
+- A titlebar drag is followed by a correct double click on an icon.
+- A frame resize reaches GTK.
+- The File menu opens as an overlay below File.
+- F2's Rename dialog opens as its own vibeOS window above Thunar:
+  - It is transient and modal, so a click on Thunar leaves the dialog active.
+  - It has its own taskbar instance.
+  - It can be moved, and its close button closes it.
+- Minimize and taskbar restore work, with broadwayd's focus following.
+- File > Close Window closes the vibeOS window, and Thunar exits; the
+  session frame stays.
+- Typing reaches Mousepad (an Untitled document), and Alt+F10 still
+  maximizes the window (GTK follows, to the desktop minus the titlebar).
+- The close button on a modified document shows Mousepad's "Save Changes"
+  dialog as a modal transient vibeOS window. Don't Save closes both, and
+  Mousepad exits.
+- At 640x480 Thunar's default 640x480 window (its saved size reset with
+  `xfconf-query -c thunar -p /last-window-width -r` and `-height` in the
+  session) is fitted into the 640x454 desktop, and GTK takes that size. The
+  Broadway root follows a viewport resize.
+- There are no uncaught errors and no FAIL line in the session log.
+
+Implemented but not exercised by Thunar or Mousepad in the smoke:
+
+- application-initiated maximize, iconify and `gtk_window_move`
+- header-bar windows
+- DOCK, DESKTOP, NOTIFICATION and other unframed type hints (overlays; a
+  DESKTOP window lies under the windows)
+
+Limits:
+
+- Only the session page uses `?wm=1`. GTK (native), Xfce Panel, Xfce
+  Session, Xfce Desktop and xfdesktop (native) still run in frame mode.
+- A vibeOS minimize is not reported to GTK as iconified, and a vibeOS
+  maximize is not reported as GTK's MAXIMIZED state. GTK only sees the
+  geometry.
+- vibeOS does not know GTK's size hints. When GTK refuses a smaller size
+  (its minimum), the frame follows GTK's size again. A GTK window larger than
+  the desktop is clipped by the frame.
+- Each runtime has its own broadwayd. The session's programs share one, but
+  a window of the session cannot be transient for a window of a frame mode
+  runtime, and grabs and keyboard focus are per runtime.
+- Placement is a cascade from broadwayd's default position, not xfwm4's
+  smart placement.
+- Touch events are not forwarded (mouse and pen are). Broadway has no
+  horizontal scroll. There is no drag and drop between GTK and vibeOS. Text
+  input is broadway.js's keysym mapping, without IME composition.
+- GTK menus keep their transparent shadow margin (6px in Adwaita), which can
+  hang over the edge of the desktop.

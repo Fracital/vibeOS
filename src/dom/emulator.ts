@@ -32,7 +32,8 @@ interface V86Instance {
 	stop(): void | Promise<void>;
 	run(): void;
 	restart(): void;
-	destroy(): void;
+	destroy(): void | Promise<void>;
+	speaker_adapter?: { audio_context?: AudioContext | null };
 	is_running(): boolean;
 	keyboard_set_status(enabled: boolean): void;
 	keyboard_send_text(text: string): Promise<void>;
@@ -82,6 +83,8 @@ let v86ScriptPromise: Promise<void> | null = null;
 let curlScriptPromise: Promise<void> | null = null;
 let curlPromise: Promise<CurlTransport> | null = null;
 let relayInstalled = false;
+
+const quietAudio = new WeakSet<AudioContext>();
 
 function getV86(): V86Constructor | undefined {
 	return (window as Window & { V86?: V86Constructor }).V86;
@@ -258,6 +261,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 	const initial = profiles[profile] ? profile : 'freedos';
 	api.openWindow({
 		title: 'Emulator',
+		appId: 'emulator',
 		icon: 'apps/24/bash.png',
 			width: 640,
 			height: 435,
@@ -412,7 +416,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				instance = null;
 				if (!old) return;
 				try { await old.stop(); } catch (error) { console.error('v86 stop:', error); }
-				try { old.destroy(); } catch (error) { console.error('v86 destroy:', error); }
+				try { await old.destroy(); } catch (error) { console.error('v86 destroy:', error); }
 			};
 			const loadProfile = (selected: string) => {
 				const item = profiles[selected];
@@ -447,6 +451,21 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							...options,
 						});
 						instance = vm;
+						// v86's speaker calls audio_context.resume() on every start and
+						// suspend() on every stop without handling the promises; a resume
+						// still waiting for a user gesture is rejected when destroy()
+						// closes the context, as an uncaught "AudioContext is closed".
+						// This listener is registered before the speaker's own (created
+						// later in continue_init), so it runs first and handles them.
+						vm.add_listener('emulator-started', () => {
+							const audio = vm.speaker_adapter?.audio_context;
+							if (!audio || quietAudio.has(audio)) return;
+							quietAudio.add(audio);
+							const resume = audio.resume.bind(audio);
+							const suspend = audio.suspend.bind(audio);
+							audio.resume = () => resume().catch(() => {});
+							audio.suspend = () => suspend().catch(() => {});
+						});
 						vm.add_listener('download-progress', (event) => {
 							if (generation === sequence && event.total) tell(`Downloading ${event.file_name ?? 'disk'} ${Math.round((event.loaded ?? 0) / event.total * 100)}%`);
 						});

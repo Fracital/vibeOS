@@ -1,0 +1,300 @@
+# vibeOS session runtime
+
+One page runs one XFCE session: one GTK Broadway display, one D-Bus session
+bus, one xfconfd and one process kernel. Every native program is a process
+of that kernel, in its own Web Worker, and every process sees the same
+`/home/xfce` and `/tmp`.
+
+- Build: `bash wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh`
+  (output `.parity/vibeos-session-wasm/www`)
+- Smoke: `node wasm/xfce/vibeos-session-wasm/smoke-vibeos-session.mjs`
+- Staged by `node tooling/stage-native.mjs` as `public/native/session`
+  (manifest, `NOTICE.txt`, `SOURCE-OFFER.txt`, `licenses/`)
+- In vibeOS: the menu's Thunar, Mousepad, Terminal, Application Finder, Xfce
+  Settings and Notifications (native) entries spawn into one shared session
+  frame with `?wm=1`, every GTK window a vibeOS window
+  (`docs/VIBEOS_NATIVE_SESSION.md`). The six per-app runtimes these
+  programs came from are no longer staged.
+
+## Layout
+
+```
+page (index.html, vibeos-session.mjs)
+  broadwayd.wasm + broadway.js      the one display (broadway-split.js)
+  gdbus-wasm-bus.wasm               GLib's GDBusDaemon at wasm:bus=session
+  proc-kernel.mjs                   the process kernel
+    kernel-tty.mjs                  ptys (N_TTY), pipes
+    kernel-fs.mjs                   /home/xfce (IndexedDB) and /tmp
+  rootfs.data + rootfs.json         the read-only root file system
+workers (proc-worker.js), one per process
+  xfconfd, xfce4-notifyd            started with the session
+  thunar, mousepad, xfce4-terminal, sh (BusyBox), ...
+```
+
+At load the page fetches the root file system, opens the home directory
+(IndexedDB database `vibeos-session-home`, or `/etc/skel` for a new one),
+starts the bus, the kernel, then `xfconfd` (it waits until `xfconf-query`
+answers) and `xfce4-notifyd`, then the programs of `?apps=`.
+
+## The kernel: what was merged
+
+Before this runtime there were two kernels:
+
+- the session kernel (`wasm/xfce/session-wasm`): process table, spawn, exit,
+  wait, signals, D-Bus routing, ICE, and a content sync of the home
+  directory (each process had its own copy; the page copied changed files
+  between them when a process exited or on a timer);
+- the terminal kernel (`wasm/xfce/terminal-wasm`, itself a copy of the
+  first): the same plus kernel file descriptors (`vibeos-kfd.c`,
+  `vibeos-kfd.js`), ptys and the N_TTY line discipline, pipes between
+  processes (`vibeos-kpipe.c`), sessions, process groups, the controlling
+  tty, `vfork ()` and `execve ()`.
+
+They are now one implementation in `wasm/xfce/session-wasm`:
+
+| Side | Files |
+| --- | --- |
+| C (linked into every process) | `proc/vibeos-proc.c`, `vibeos-proc.h`, `vibeos-kfd.c`, `vibeos-kfd.js`, `vibeos-kfd-internal.h`, `vibeos-kpipe.c` and `vibeos-proc-poll.c` (processes without a display), `vibeos-vfork.h`, `vibeos-user.c` |
+| Page | `www/proc-kernel.mjs`, `www/kernel-tty.mjs`, `www/kernel-fs.mjs` (new), `www/proc-worker.js` |
+
+The terminal kernel was the superset, so it became the base, with these
+changes:
+
+- the content sync is gone (`sharedFiles`, `collect`, the `shared` message,
+  `collectShared` in the worker). It cannot be made correct: two running
+  processes each held a copy, so a write was invisible to the other until
+  one exited, and the last writer won. The shared file system below
+  replaces it;
+- a new kernel request `VIBEOS_K_FS` (18) carries every file system
+  operation on the shared mounts;
+- open files of the shared file system are kernel handles (`kh`) that pass
+  through `spawn` and `execve ()` like the other kernel descriptors;
+- the worker builds each process's root file system from the page's one
+  read-only package (`rootfs`), so programs are linked without a data
+  package;
+- `ProcKernel` takes `fs` (a started `KernelFs`), `rootfs` and `resolve`
+  (path to program name through the `#!vibeos-wasm NAME` descriptor), and
+  `subscribe (cb)` for kernel events;
+- the inbox pump of each process no longer waits for its own writes into
+  local pipes (D-Bus streams, a child's stdout): it hands them to the main
+  runtime thread in order and goes on. Waiting deadlocked a process whose
+  main runtime thread was itself waiting for a kernel reply inside a call
+  proxied from another thread (Emscripten does not run a second queued call
+  while it runs one, so the reply the pump carried never arrived).
+
+`wasm/xfce/terminal-wasm/proc` and `terminal-wasm/www/{proc-kernel.mjs,
+kernel-tty.mjs,proc-worker.js}` are superseded: `build-terminal-wasm.sh` and
+`build-vte-terminal.sh` compile and stage the session-wasm files. They are
+left on disk because `wasm/` is not under version control here.
+
+Every process of this runtime links the same kernel objects, compiled once
+in stage 1 of the build: `vibeos-proc.o`, `vibeos-kfd.o`, GLib's patched
+`gspawn-posix.o`, `vibeos-user.o` and musl's passwd and group lookup, with
+`--wrap` for `exit _exit _Exit ioctl fcntl dup dup2 dup3 close open chdir
+__sigaction sigaction __ptsname_r ptsname_r` and `--js-library
+vibeos-kfd.js`. BusyBox also links `vibeos-kpipe.o` (`--wrap=pipe,pipe2`) and
+`vibeos-proc-poll.o`.
+
+## The shared file system and its consistency model
+
+`kernel-fs.mjs` keeps one inode tree on the page. Processes mount it at
+`/home/xfce` and `/tmp` with the Emscripten file system type `VKFILES`
+(`vibeos-kfd.js`); everything else is the process's own MEMFS.
+
+- **One copy.** File data live only in the kernel. Every `read`, `write`,
+  `truncate`, `rename`, `unlink`, `mkdir`, `symlink`, `readdir` and
+  `stat` is a synchronous kernel request from the process. A write is
+  visible to every other process as soon as the call returns
+  (`cat > /tmp/f` in one shell, `cat /tmp/f` in another, a Mousepad save
+  read by Thunar and `ls`).
+- **Caches.** A process caches lookups and attributes, never data. A
+  shared generation counter (a `SharedArrayBuffer` word) counts every
+  change anywhere; a cached entry is used only while the counter has not
+  moved, so a stale name or size is never seen after a change completed.
+- **Open files.** An open file description is a kernel handle with a
+  kernel offset, shared by every descriptor that came from it (`dup`, a
+  child's inherited stdout, `>>` appends: `O_APPEND` writes land at the
+  end in the kernel). A file unlinked while open stays readable and
+  writable until its last close.
+- **mmap.** A mapping is a private copy; `msync` writes it back.
+- **Persistence.** `/home/xfce` is written to IndexedDB 150 ms after a
+  change (write behind) and when the page is hidden (`pagehide`); closing
+  the tab within that window can lose the last change. `/tmp` lives in
+  memory and starts empty at every load. Only one page owns the store (a
+  Web Lock): a second tab gets a home directory in memory and says so in
+  its log.
+- **What it is not.** There are no file change notifications (GLib has no
+  file monitor on wasm32; Thunar shows a change after View > Reload).
+  There are no hard links, devices or FIFOs in the shared mounts. Mode bits
+  are kept and reported but not enforced; every process is uid 1000. The
+  limits are 512 MiB per file and 1 GiB in total.
+- **A program's own data package.** A program linked with its own
+  package (the runtimes that have no `rootfs.data`) may put files under
+  `/home/xfce` or `/tmp`; when the shared mounts are set up, those that the
+  shared file system does not have yet are copied into it, and the shared
+  copy wins from then on.
+- **The root file system** (`rootfs.data`) is read only and shared: every
+  process maps the same bytes. A process that writes such a file (for
+  example under `/etc`) gets a private copy first; other processes never
+  see that change and it ends with the process.
+
+## Programs
+
+| Program | Display | Notes |
+| --- | --- | --- |
+| `thunar` | yes | its plugins linked in; Open Terminal Here needs `xfce-open`, not built |
+| `mousepad` | yes | shortcuts plugin; keyfile GSettings in `~/.config` |
+| `xfce4-terminal` | yes | VTE; starts `/bin/sh` on a kernel pty |
+| `busybox` | no | `sh` and its applets (`/bin`, `/usr/bin` descriptors) |
+| `xfce4-appfinder` | yes | also `xfrun4` (collapsed mode) |
+| `gtk-client` | yes | the GTK demo program as a process |
+| `xfce4-settings-manager` | yes | starts its dialogs with `g_spawn` |
+| `xfce4-appearance-settings`, `xfce4-mime-settings`, `xfce4-settings-editor`, `xfce4-mime-helper` | yes | get `GTK_MODULES=xfsettingsd-gtk-settings-sync` |
+| `xfce4-notifyd` | yes | started with the session |
+| `xfce4-notifyd-config` | yes | |
+| `notify-send` | no | |
+| `xfce4-about` | yes | |
+| `xfconfd` | no | started with the session; channels in `~/.config/xfce4/xfconf` |
+| `xfconf-query` | no | |
+
+Each program is one `.js` and one `.wasm`, relinked (stage 3) from the
+objects and the saved link script of its own build
+(`wasm/xfce/vibeos-session-wasm/relink.py`); xfce4-about, xfconfd,
+xfconf-query and BusyBox are linked from their builds' objects by the
+script itself. Nothing is compiled except the kernel objects and two
+link-time shims (stage 1, `docs/VIBEOS_NATIVE_SESSION.md`):
+`gdbus-no-fd-passing.c`, linked into every relinked program with
+`--wrap=g_dbus_connection_call_with_unix_fd_list[_sync]`, sends a D-Bus
+call's fd list only on a connection that can pass fds, so a second
+`thunar` or `mousepad` hands its command line to the running instance
+instead of losing its bus connection; `vte-after-dispose.c`, linked into
+xfce4-terminal only with `--wrap=gtk_widget_destroy,g_object_set`, keeps
+GtkScrolledWindow from setting properties on a disposed VteTerminal, whose
+setters throw and, without C++ exception catching, aborted xfce4-terminal
+whenever its window closed.
+`xfsettingsd` is not built for wasm32, so it is not part of the session.
+
+## Page API: `window.vibeosSession`
+
+| Member | Meaning |
+| --- | --- |
+| `ready` | a promise, resolved with the API once xfconfd answers and xfce4-notifyd started |
+| `spawn (argv, { cwd, env, onOutput })` | starts `argv[0]` (a name in `PATH` or a path to a descriptor) as a new session leader; `env` is added to the session environment; `onOutput (fd, line)` gets its stdout and stderr lines. Returns `{ pid }` |
+| `run (argv, options)` | `spawn`, then a promise of `{ pid, code, signal, stdout, stderr }` at its end |
+| `processes ()` | the live processes: `{ pid, ppid, pgid, sid, name, argv, display }` |
+| `kill (pid, signal)` | `signal` a number or a name (`'TERM'`, `'SIGINT'`); `pid < -1` a process group |
+| `onExit (cb)` | `cb ({ pid, name, code, signal })` for every process that ends; returns the remover. The same detail is the window event `vibeos-session-exit` |
+| `fs (op, path, data)` | the kernel file system: `read` (bytes), `text`, `write`, `append` (string or bytes, creates parent directories), `list`, `stat`, `exists`, `mkdir`, `unlink`, `rmdir`, `rename` (`data` is the new path) |
+| `xfconfQuery (args)` | runs `xfconf-query args` as a process; `{ code, stdout, stderr }` |
+| `kernel`, `services`, `lines` | the `ProcKernel`, the session's service pids, the log |
+
+Query parameters:
+
+- `?apps=a,b:arg` starts programs once the session is up (arguments after
+  `:`).
+- `?fresh=1` deletes the stored home directory first.
+- `?wm=1` makes vibeOS the window manager (docs/GTK_WINDOW_MANAGER.md): the
+  page calls `window.parent.vibeosGtkWm.attach (window)` before any program
+  starts, and every process gets `VIBEOS_GTK_WM=1`. `src/dom/nativeSession.ts`
+  opens the page this way.
+
+## Display
+
+The page loads exactly one `broadway.js`, next to `index.html`, through
+`broadway-socket.js`. The build copies it from `$VIBEOS_BROADWAY_JS`
+(default: the pinned upstream GTK file), so another build of it is one file
+to swap. The page has no margins and hides overflow, so the Broadway screen
+is the size of the page.
+
+## Sizes
+
+Measured on the build of 2026-11-23:
+
+- `.parity/vibeos-session-wasm/www`: 52 files, 222,343,194 bytes. Staged
+  as `public/native/session`: 115 files (with `licenses/`), 212.92 MiB. The
+  largest file is `mousepad.wasm`, 18,252,712 bytes (under the 25 MiB
+  limit of Cloudflare Pages).
+- `rootfs.data`: 7,065 files and 188 directories, 13,200,157 bytes of
+  content stored as 10,448,722 bytes (each distinct content once). The data
+  packages of the separate runtimes hold about 48.6 MB for the same
+  programs.
+- The six runtimes whose programs the session runs (Thunar 40.76 MiB,
+  Mousepad 36.29 MiB, xfce4-appfinder 50.06 MiB, xfce4-notifyd 54.72 MiB,
+  xfce4-terminal 32.79 MiB, xfce4-settings 116.91 MiB) take 331.53 MiB
+  together: the session runtime is 118.6 MiB (36 %) smaller, because
+  broadwayd, the bus, xfconfd, xfconf-query, BusyBox and the root file
+  system exist once. The separate runtimes are no longer staged, so
+  `public/native` went from 901,447,446 to 553,808,109 bytes
+  (`docs/VIBEOS_NATIVE_SESSION.md`).
+
+## Smoke
+
+`smoke-vibeos-session.mjs` (CDP port 9440, profile `/tmp/vbsess-PID`, real
+mouse and keyboard input; `VIBEOS_SESSION_SLOW=2` doubles its timeouts on a
+loaded machine) checks, in one session started with
+`?fresh=1&apps=xfce4-terminal`:
+
+1. one broadwayd, one bus, one xfconfd, xfce4-notifyd, the terminal window;
+2. in the terminal: `echo`, `echo abc def | tr a-z A-Z` (two processes over
+   a kernel pipe), Ctrl+C ends `cat` with SIGINT, `id` prints uid 1000;
+3. `cat > /tmp/f`, Ctrl+D, then `cat /tmp/f`; `echo hi > $HOME/x.txt` read
+   by the page and by `cat`;
+4. `notify-send` from the shell: an xfce4-notifyd popup;
+5. `mousepad $HOME/notes.txt &`: typing and Ctrl+S, the file seen by the
+   page, `cat` and `ls`; its title bar close button ends the process and
+   its worker;
+6. `thunar $HOME &`: View > Reload, the Mousepad file found (Select by
+   Pattern, F2 opens its Rename dialog), File > Create Folder, the folder
+   seen by `ls -d`, Ctrl+Q ends Thunar;
+7. `xfrun4 &` runs xfce4-about as a new process of the same kernel; its
+   window closes, the process and its worker end; the settings manager
+   (started with `window.vibeosSession.spawn ()`) starts Appearance as its
+   child; both close and end;
+8. after a reload, `x.txt`, `notes.txt` and the folder come back from
+   IndexedDB and `/tmp` is empty;
+9. no exception in the page or any worker and no FAIL line in the log.
+
+Run on 2026-11-23 after the shims (`VIBEOS_SESSION_CDP_PORT=9454`): 12 PASS,
+exit 0. The same programs inside the vibeOS page are checked by
+`tooling/smoke-vibeos-native.mjs`.
+
+## What does not work
+
+- `xfsettingsd` does not exist here; only the settings programs apply the
+  xsettings channel to themselves.
+- Thunar's Open Terminal Here runs `xfce-open`, which is not part of the
+  session (libxfce4ui's xfce-open is not linked as a process), and there is
+  no `.desktop` file for Mousepad, so Thunar cannot open a text file in
+  Mousepad by double click. Mousepad, Thunar and the terminal still share
+  the files, and the shell starts any program.
+- No file change notifications (see above).
+- The wasm bus passes no file descriptors: a second instance's stdin does
+  not reach the primary instance.
+- VTE has no C++ exception catching in this build. `vte-after-dispose.c`
+  covers the close path; any other VTE path that throws (natively caught
+  and logged) still aborts xfce4-terminal.
+- Mousepad's File > Quit (Ctrl+Q) crashes the Mousepad process (memory
+  access out of bounds): its quit action (`mousepad_application_action_quit
+  ()`, Mousepad 0.6) reads the window's close action after closing the
+  window freed it. Closing the window (title bar, File > Close Window)
+  works and ends the process.
+- BusyBox's shell is hush, which has no tilde expansion: `echo hi >
+  ~/x.txt` fails with "can't open '~/x.txt'"; `$HOME/x.txt` works.
+- Programs started from the terminal write their GLib warnings to it (their
+  stderr is the pty), as on a desktop.
+- The settings programs get `GTK_MODULES=xfsettingsd-gtk-settings-sync`
+  only when the page starts them (or a program they start); one started
+  from the shell does not follow theme changes live.
+- The other runtimes in `public/native` (GTK, xfce4-panel, xfce4-session,
+  the combined desktop, xfdesktop) keep their own pages and the kernel
+  copies they were built with until they are rebuilt. Their build scripts
+  already compile `wasm/xfce/session-wasm`, so a rebuild picks up the one
+  kernel; xfce4-terminal is rebuilt with it. Before the others are rebuilt,
+  their links need `vibeos-kfd.o`, the `--wrap` list above and
+  `--js-library vibeos-kfd.js` (done, but not yet run, in
+  `build-session-wasm.sh`), and the places that use the retired content
+  sync (`kernel.sharedFiles`, `kernel.collect ()`) need to read the kernel
+  file system instead: `appfinder-wasm/www/appfinder-page.mjs`,
+  `session-wasm/smoke-session-scenario.mjs`,
+  `xfce-desktop-wasm/smoke-xfce-desktop.mjs` and
+  `smclient-wasm/smoke-smclient-browser.mjs`.

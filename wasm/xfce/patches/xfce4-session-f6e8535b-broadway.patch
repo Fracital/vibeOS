@@ -1,0 +1,512 @@
+vibeOS: xfce4-session f6e8535b with the GDK Broadway backend and XSMP.
+
+- meson_options.txt, meson.build: a 'broadway' feature next to x11 and
+  wayland (gdk-broadway-3.0). With Broadway and without X11, libICE and
+  libSM are looked up on their own; when both are found ENABLE_XSMP is
+  defined (it is also defined with X11, so the X11 build is unchanged), and
+  the iceauth program and the _IceTransNoListen check move from the X11
+  block to the XSMP block. The backend check accepts Broadway.
+- xfce4-session/meson.build: ice-layer.c and sm-layer.c (and ICEAUTH_CMD)
+  are built with ENABLE_XSMP; xfsm-fadeout.c and xfsm-legacy.c stay X11.
+- settings/meson.build: xfce4-session-settings gets the libICE/libSM
+  dependency, so session-editor.c finds <X11/SM/SMlib.h> in the libSM build
+  instead of on the build host.
+- xfsm-manager.[ch], xfsm-client.[ch], xfsm-properties.[ch]: the guards
+  around Sms* calls, SmProp handling and SmsGenerateClientID () are
+  ENABLE_XSMP instead of ENABLE_X11 (no X11 code inside them).
+- main.c: ice-layer/sm-layer and init_display () under ENABLE_XSMP; the
+  session listens for XSMP clients on X11 (unchanged) or on a Broadway
+  display; gdkx.h and gdk_x11_set_sm_client_id () stay X11.
+- libxfsm/xfsm-util.h: WINDOWING_IS_BROADWAY (), like WINDOWING_IS_X11 ().
+- sm-layer.c: _IceTransNoListen () declared as xtrans defines it (int, const
+  char *). The old void declaration is harmless on native ABIs, but wasm-ld
+  replaces a call through a mismatched signature with a trap.
+- ice-layer.c: under __EMSCRIPTEN__ only, "iceauth source FILE" runs through
+  g_spawn_command_line_sync () instead of system (), which needs /bin/sh.
+
+Applies with patch -p1 to git archive f6e8535b698fa8ade9ba8c304920131bbf4b1b4e.
+See docs/XFCE_SESSION_WASM.md.
+
+diff -ruN a/libxfsm/xfsm-util.h b/libxfsm/xfsm-util.h
+--- a/libxfsm/xfsm-util.h
++++ b/libxfsm/xfsm-util.h
+@@ -28,6 +28,12 @@
+ #else
+ #define WINDOWING_IS_X11() FALSE
+ #endif
++#ifdef ENABLE_BROADWAY
++#include <gdk/gdkbroadway.h>
++#define WINDOWING_IS_BROADWAY() GDK_IS_BROADWAY_DISPLAY (gdk_display_get_default ())
++#else
++#define WINDOWING_IS_BROADWAY() FALSE
++#endif
+ #ifdef ENABLE_WAYLAND
+ #include <gdk/gdkwayland.h>
+ #define WINDOWING_IS_WAYLAND() GDK_IS_WAYLAND_DISPLAY (gdk_display_get_default ())
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -79,12 +79,6 @@
+ if enable_x11
+   feature_cflags += '-DENABLE_X11=1'
+ 
+-  if cc.has_function('_IceTransNoListen', dependencies: libice)
+-    feature_cflags += '-DHAVE__ICETRANSNOLISTEN=1'
+-  endif
+-
+-  iceauth = find_program('iceauth', required: true)
+-
+   xsession_prefix = get_option('xsession-prefix')
+   if xsession_prefix == ''
+     xsession_prefix = '/usr'
+@@ -130,8 +124,36 @@
+   gtk_layer_shell = dependency('', required: false)
+ endif
+ 
+-if not enable_x11 and not enable_wayland
+-  error('At least one of the X11 and Wayland backends must be enabled')
++# Feature: 'broadway'. GDK's Broadway backend has no X server, but the
++# session protocol does not need one: XSMP runs over libICE, and libICE
++# over whatever Xtrans transports the libICE build provides.
++gdk_broadway = dependency('gdk-broadway-3.0', version: dependency_versions['gtk'], required: get_option('broadway'))
++enable_broadway = gdk_broadway.found()
++if enable_broadway
++  feature_cflags += '-DENABLE_BROADWAY=1'
++endif
++
++# XSMP (ice-layer.c, sm-layer.c and the Sms* calls) is built with X11, and
++# with Broadway when libICE and libSM are found
++enable_xsmp = enable_x11
++if enable_broadway and not enable_x11
++  libice = dependency('ice', version: dependency_versions['libice'], required: get_option('broadway'))
++  libsm = dependency('sm', version: dependency_versions['libsm'], required: get_option('broadway'))
++  enable_xsmp = libice.found() and libsm.found()
++endif
++xsmp_deps = enable_xsmp ? [libice, libsm] : []
++if enable_xsmp
++  feature_cflags += '-DENABLE_XSMP=1'
++
++  if cc.has_function('_IceTransNoListen', dependencies: libice)
++    feature_cflags += '-DHAVE__ICETRANSNOLISTEN=1'
++  endif
++
++  iceauth = find_program('iceauth', required: true)
++endif
++
++if not enable_x11 and not enable_wayland and not enable_broadway
++  error('At least one of the X11, Wayland and Broadway backends must be enabled')
+ endif
+ 
+ polkit = dependency('polkit-gobject-1', version: dependency_versions['polkit'], required: get_option('polkit'))
+diff -ruN a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -34,6 +34,13 @@
+ )
+ 
+ option(
++  'broadway',
++  type: 'feature',
++  value: 'auto',
++  description: 'Support for the GDK Broadway backend (vibeOS: session management over libICE/libSM with a non-socket ICE transport)',
++)
++
++option(
+   'gtk-layer-shell',
+   type: 'feature',
+   value: 'auto',
+diff -ruN a/settings/meson.build b/settings/meson.build
+--- a/settings/meson.build
++++ b/settings/meson.build
+@@ -55,6 +55,7 @@
+     libxfce4ui,
+     libxfce4util,
+     xfconf,
++    xsmp_deps,
+   ],
+   link_with: [
+     libxfsm,
+diff -ruN a/xfce4-session/ice-layer.c b/xfce4-session/ice-layer.c
+--- a/xfce4-session/ice-layer.c
++++ b/xfce4-session/ice-layer.c
+@@ -46,6 +46,27 @@
+ #include "ice-layer.h"
+ #include "xfsm-global.h"
+ 
++#ifdef __EMSCRIPTEN__
++/* vibeOS: a wasm process has no /bin/sh for system () (Emscripten's
++ * returns -1 in a browser). GLib parses the same command line, as the shell
++ * would for "iceauth source FILE", and runs iceauth as a child process. */
++static int
++ice_system (const char *command)
++{
++  GError *error = NULL;
++  gint status;
++
++  if (!g_spawn_command_line_sync (command, NULL, NULL, &status, &error))
++    {
++      g_warning ("Failed to run \"%s\": %s", command, error->message);
++      g_error_free (error);
++      return -1;
++    }
++  return g_spawn_check_wait_status (status, NULL) ? 0 : status;
++}
++#define system(command) ice_system (command)
++#endif
++
+ typedef struct
+ {
+   XfsmManager *manager;
+diff -ruN a/xfce4-session/main.c b/xfce4-session/main.c
+--- a/xfce4-session/main.c
++++ b/xfce4-session/main.c
+@@ -54,7 +54,9 @@
+ 
+ #ifdef ENABLE_X11
+ #include <gdk/gdkx.h>
++#endif
+ 
++#ifdef ENABLE_XSMP
+ #include "ice-layer.h"
+ #include "sm-layer.h"
+ #endif
+@@ -118,7 +120,7 @@
+   close (fd);
+ }
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ static void
+ init_display (XfsmManager *manager,
+               gboolean disable_tcp)
+@@ -169,8 +171,8 @@
+ 
+   channel = xfconf_channel_get (SETTINGS_CHANNEL);
+ 
+-#ifdef ENABLE_X11
+-  if (GDK_IS_X11_DISPLAY (gdk_display_get_default ()) || g_getenv ("DISPLAY") != NULL)
++#ifdef ENABLE_XSMP
++  if (WINDOWING_IS_X11 () || g_getenv ("DISPLAY") != NULL || WINDOWING_IS_BROADWAY ())
+     {
+       init_display (*manager, opt_disable_tcp);
+     }
+@@ -230,8 +232,8 @@
+   /* take over the ref before we release the manager */
+   shutdown_helper = xfsm_shutdown_get ();
+ 
+-#ifdef ENABLE_X11
+-  if (GDK_IS_X11_DISPLAY (gdk_display_get_default ()))
++#ifdef ENABLE_XSMP
++  if (WINDOWING_IS_X11 () || WINDOWING_IS_BROADWAY ())
+     {
+       ice_cleanup ();
+     }
+diff -ruN a/xfce4-session/meson.build b/xfce4-session/meson.build
+--- a/xfce4-session/meson.build
++++ b/xfce4-session/meson.build
+@@ -40,7 +40,7 @@
+   '-DXFSM_SHUTDOWN_HELPER_CMD="@0@"'.format(helper_path_prefix / 'xfce4' / 'session' / 'xfsm-shutdown-helper'),
+ ]
+ 
+-if enable_x11
++if enable_xsmp
+   c_args += [
+     '-DICEAUTH_CMD="@0@"'.format(iceauth.full_path()),
+   ]
+@@ -50,6 +50,11 @@
+     'ice-layer.h',
+     'sm-layer.c',
+     'sm-layer.h',
++  ]
++endif
++
++if enable_x11
++  session_sources += [
+     'xfsm-fadeout.c',
+     'xfsm-fadeout.h',
+   ]
+@@ -111,6 +116,7 @@
+     libxfce4windowing,
+     xfconf,
+     x11_deps,
++    xsmp_deps,
+     gtk_layer_shell,
+     polkit,
+     libm,
+diff -ruN a/xfce4-session/sm-layer.c b/xfce4-session/sm-layer.c
+--- a/xfce4-session/sm-layer.c
++++ b/xfce4-session/sm-layer.c
+@@ -42,8 +42,10 @@
+ #define XFSM_CLIENT_MANAGER(c) (XFSM_MANAGER (g_object_get_data (G_OBJECT (c), "--xfsm-manager")))
+ 
+ #ifdef HAVE__ICETRANSNOLISTEN
+-extern void
+-_IceTransNoListen (char *protocol);
++/* the prototype xtrans has (Xtrans.h, TRANS(NoListen)): wasm-ld turns a
++ * call through a mismatched declaration into a trap */
++extern int
++_IceTransNoListen (const char *protocol);
+ #endif
+ 
+ /* local prototypes */
+diff -ruN a/xfce4-session/xfsm-client.c b/xfce4-session/xfsm-client.c
+--- a/xfce4-session/xfsm-client.c
++++ b/xfce4-session/xfsm-client.c
+@@ -130,7 +130,7 @@
+   return client_state[state];
+ }
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ static void
+ xfsm_properties_discard_command_changed (XfsmProperties *properties,
+                                          gchar **old_discard)
+@@ -202,7 +202,7 @@
+   static int sequence = 0;
+   char *id = NULL;
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+   if (sms_conn != NULL)
+     id = SmsGenerateClientID (sms_conn);
+ #endif
+@@ -403,7 +403,7 @@
+ }
+ 
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ void
+ xfsm_client_merge_properties (XfsmClient *client,
+                               SmProp **props,
+diff -ruN a/xfce4-session/xfsm-client.h b/xfce4-session/xfsm-client.h
+--- a/xfce4-session/xfsm-client.h
++++ b/xfce4-session/xfsm-client.h
+@@ -90,7 +90,7 @@
+ XfsmProperties *
+ xfsm_client_steal_properties (XfsmClient *client);
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ void
+ xfsm_client_merge_properties (XfsmClient *client,
+                               SmProp **props,
+diff -ruN a/xfce4-session/xfsm-manager.c b/xfce4-session/xfsm-manager.c
+--- a/xfce4-session/xfsm-manager.c
++++ b/xfce4-session/xfsm-manager.c
+@@ -1036,7 +1036,7 @@
+ 
+       if (sms_conn != NULL)
+         {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+           /* new sms client */
+           gchar *client_id = xfsm_client_generate_id (sms_conn);
+ 
+@@ -1098,7 +1098,7 @@
+ 
+   if (sms_conn != NULL)
+     {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+       SmsRegisterClientReply (sms_conn, (char *) xfsm_client_get_id (client));
+ #endif
+     }
+@@ -1109,7 +1109,7 @@
+     {
+       if (sms_conn != NULL)
+         {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+           SmsSaveYourself (sms_conn, SmSaveLocal, False, SmInteractStyleNone, False);
+           xfsm_client_set_state (client, XFSM_CLIENT_SAVINGLOCAL);
+           xfsm_manager_start_client_save_timeout (manager, client);
+@@ -1148,7 +1148,7 @@
+   /* notify client of interact */
+   if (sms != NULL)
+     {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+       SmsInteract (sms);
+ #endif
+     }
+@@ -1262,7 +1262,7 @@
+           xfsm_client_set_state (client, XFSM_CLIENT_SAVING);
+           if (sms != NULL)
+             {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+               SmsShutdownCancelled (sms);
+ #endif
+             }
+@@ -1413,7 +1413,7 @@
+           SmsConn sms = xfsm_client_get_sms_connection (client);
+           if (sms != NULL)
+             {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+               SmsSaveYourself (sms, save_type, shutdown, interact_style, fast);
+ #endif
+             }
+@@ -1467,7 +1467,7 @@
+        */
+       if (sms != NULL)
+         {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+           SmsSaveYourself (sms, save_type, FALSE, interact_style, fast);
+ #endif
+         }
+@@ -1490,7 +1490,7 @@
+       SmsConn sms = xfsm_client_get_sms_connection (client);
+       if (sms != NULL)
+         {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+           SmsSaveYourselfPhase2 (sms);
+ #endif
+         }
+@@ -1538,7 +1538,7 @@
+       xfsm_manager_cancel_client_save_timeout (manager, client);
+       if (sms != NULL)
+         {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+           SmsSaveComplete (sms);
+ #endif
+         }
+@@ -1596,7 +1596,7 @@
+       SmsConn sms_conn = xfsm_client_get_sms_connection (client);
+       if (sms_conn != NULL)
+         {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+           IceConn ice_conn = SmsGetIceConnection (sms_conn);
+           SmsCleanUp (sms_conn);
+           IceSetShutdownNegotiation (ice_conn, False);
+@@ -1654,7 +1654,7 @@
+ }
+ 
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ void
+ xfsm_manager_close_connection_by_ice_conn (XfsmManager *manager,
+                                            IceConn ice_conn)
+@@ -1704,7 +1704,7 @@
+ 
+   if (sms != NULL)
+     {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+       SmsDie (sms);
+ #endif
+     }
+@@ -1746,7 +1746,7 @@
+       SmsConn sms = xfsm_client_get_sms_connection (client);
+       if (sms != NULL)
+         {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+           SmsDie (sms);
+ #endif
+         }
+@@ -1845,7 +1845,7 @@
+ 
+           if (sms != NULL)
+             {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+               SmsSaveYourselfPhase2 (sms);
+ #endif
+             }
+@@ -1893,7 +1893,7 @@
+           xfsm_client_set_state (client, XFSM_CLIENT_IDLE);
+           if (sms != NULL)
+             {
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+               SmsSaveComplete (sms);
+ #endif
+             }
+diff -ruN a/xfce4-session/xfsm-manager.h b/xfce4-session/xfsm-manager.h
+--- a/xfce4-session/xfsm-manager.h
++++ b/xfce4-session/xfsm-manager.h
+@@ -154,7 +154,7 @@
+                                XfsmClient *client,
+                                XfsmCloseFlags flags);
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ void
+ xfsm_manager_close_connection_by_ice_conn (XfsmManager *manager,
+                                            IceConn ice_conn);
+diff -ruN a/xfce4-session/xfsm-properties.c b/xfce4-session/xfsm-properties.c
+--- a/xfce4-session/xfsm-properties.c
++++ b/xfce4-session/xfsm-properties.c
+@@ -32,7 +32,7 @@
+ #include "xfsm-global.h"
+ #include "xfsm-properties.h"
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ /* local prototypes */
+ static SmProp *
+ strv_to_property (const gchar *name,
+@@ -97,7 +97,7 @@
+ }
+ 
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ static SmProp *
+ strv_to_property (const gchar *name,
+                   gchar **argv)
+@@ -186,7 +186,7 @@
+ }
+ 
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ static gboolean
+ xfsm_properties_extract_foreach (gpointer key,
+                                  gpointer value,
+@@ -621,7 +621,7 @@
+   return TRUE;
+ }
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ gboolean
+ xfsm_properties_set_from_smprop (XfsmProperties *properties,
+                                  const SmProp *sm_prop)
+diff -ruN a/xfce4-session/xfsm-properties.h b/xfce4-session/xfsm-properties.h
+--- a/xfce4-session/xfsm-properties.h
++++ b/xfce4-session/xfsm-properties.h
+@@ -22,7 +22,7 @@
+ #ifndef __XFSM_PROPERTIES_H__
+ #define __XFSM_PROPERTIES_H__
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ #include <X11/SM/SMlib.h>
+ #else
+ #define SmInteractStyleNone 0
+@@ -91,7 +91,7 @@
+ void
+ xfsm_properties_free (XfsmProperties *properties);
+ 
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ void
+ xfsm_properties_extract (XfsmProperties *properties,
+                          gint *num_props,
+@@ -143,7 +143,7 @@
+ xfsm_properties_set (XfsmProperties *properties,
+                      const gchar *property_name,
+                      const GValue *property_value);
+-#ifdef ENABLE_X11
++#ifdef ENABLE_XSMP
+ gboolean
+ xfsm_properties_set_from_smprop (XfsmProperties *properties,
+                                  const SmProp *sm_prop);
