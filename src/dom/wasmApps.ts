@@ -1,7 +1,7 @@
 // Isolated WASM application loader. Executable app JavaScript only runs in a
 // sandboxed, opaque-origin frame, never in the vibeOS window manager context.
 import type { AppEntry, DesktopAPI, DesktopWindow } from './types';
-import { iconUrl } from './types';
+import { assetUrl, iconUrl } from './types';
 import './wasmApps.css';
 
 export type WasmRuntime = 'module' | 'emscripten' | 'wasm';
@@ -52,8 +52,9 @@ const maxPackageSize = 48 * 1024 * 1024;
 const maxAssets = 12;
 const maxModules = 24;
 const maxModuleSourceSize = 1024 * 1024;
-const runtimeUrl = '/wasm-apps/runtime.html';
-const fallbackIcon = '/tango/mimetypes/24/gnome-package.png';
+// (functions: an embedding host names its files only once it boots the desktop, assetUrl)
+const runtimeUrl = (): string => assetUrl('/wasm-apps/runtime.html');
+const fallbackIcon = (): string => assetUrl('/tango/mimetypes/24/gnome-package.png');
 
 export const builtinWasmApps = [
 	{ title: 'WASM Counter', manifestUrl: '/wasm-apps/counter/manifest.json' },
@@ -64,7 +65,7 @@ const safeText = (input: unknown, limit = 160): string =>
 	typeof input === 'string' && input.length <= limit && !/[\u0000-\u001f\u007f]/.test(input) ? input.trim() : '';
 
 const resolveManifestUrl = (input: string): URL => {
-	const url = new URL(input, location.href);
+	const url = new URL(input.startsWith('/') && !input.startsWith('//') ? assetUrl(input) : input, location.href);
 	if (
 		!['http:', 'https:'].includes(url.protocol) ||
 		url.username ||
@@ -197,7 +198,7 @@ const validatedManifest = (input: unknown, manifestUrl: URL): WasmAppManifest =>
 			: 510;
 	let icon: string | undefined;
 	if (typeof entry.icon === 'string') {
-		if (entry.icon.startsWith('/tango/') && /^\/tango\/[\w./-]+\.png$/.test(entry.icon)) icon = entry.icon;
+		if (entry.icon.startsWith('/tango/') && /^\/tango\/[\w./-]+\.png$/.test(entry.icon)) icon = assetUrl(entry.icon);
 		else icon = resolvePackageFile(entry.icon, manifestUrl).href;
 	}
 	return {
@@ -227,7 +228,7 @@ export const loadWasmManifest = async (
 	const bytes = await fetchLimited(url, maxManifestSize, signal);
 	const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 	const manifest = validatedManifest(JSON.parse(decoded) as unknown, url);
-	return { manifest, url: url.href, icon: manifest.icon ?? fallbackIcon };
+	return { manifest, url: url.href, icon: manifest.icon ?? fallbackIcon() };
 };
 
 const loadWasmPackage = async (input: string, signal?: AbortSignal): Promise<LoadedWasmPackage> => {
@@ -316,7 +317,7 @@ export const installedWasmApps = (): InstalledWasmApp[] => {
 							typeof item.icon === 'string' &&
 							(/^\/tango\/[\w./-]+\.png$/.test(item.icon) || item.icon.startsWith(url.origin + '/'))
 								? item.icon
-								: fallbackIcon,
+								: fallbackIcon(),
 						installedAt,
 					},
 				];
@@ -376,7 +377,7 @@ const runPackage = async (win: DesktopWindow, input: string, signal: AbortSignal
 	frame.title = packageData.manifest.title + ' WASM sandbox';
 	frame.referrerPolicy = 'no-referrer';
 	frame.setAttribute('sandbox', 'allow-scripts');
-	frame.src = runtimeUrl;
+	frame.src = runtimeUrl();
 	const indicator = node('div', 'vo-wasm-runtime-status', 'Loading isolated WebAssembly runtime...');
 	win.content.replaceChildren(frame, indicator);
 	const channel = new MessageChannel();
@@ -446,7 +447,7 @@ export const openWasmApp = (api: DesktopAPI, manifestUrl: string): DesktopWindow
 	return api.openWindow({
 		title: 'Loading WASM application',
 		appId: 'wasm:' + manifestUrl.replace(/[^a-z\d]+/gi, '-').slice(-50),
-		icon: fallbackIcon,
+		icon: fallbackIcon(),
 		width: 700,
 		height: 535,
 		minWidth: 370,
@@ -478,7 +479,7 @@ export const openWasmAppManager = (api: DesktopAPI): DesktopWindow =>
 	api.openWindow({
 		title: 'WebAssembly Applications',
 		appId: 'wasm-manager',
-		icon: fallbackIcon,
+		icon: fallbackIcon(),
 		width: 720,
 		height: 535,
 		minWidth: 400,
@@ -519,18 +520,18 @@ export const openWasmAppManager = (api: DesktopAPI): DesktopWindow =>
 					id: item.manifestUrl,
 					title: item.title,
 					description: 'Bundled WebAssembly example',
-					icon: fallbackIcon,
+					icon: fallbackIcon(),
 					manifestUrl: item.manifestUrl,
 					builtin: true,
 					registrationId: registrations.find(
-						(installed) => installed.manifestUrl === new URL(item.manifestUrl, location.href).href
+						(installed) => installed.manifestUrl === resolveManifestUrl(item.manifestUrl).href
 					)?.id,
 				}));
 				const installed = registrations
 					.filter(
 						(item) =>
 							!builtins.some(
-								(other) => new URL(other.manifestUrl, location.href).href === item.manifestUrl
+								(other) => resolveManifestUrl(other.manifestUrl).href === item.manifestUrl
 							)
 					)
 					.map((item) => ({
@@ -595,7 +596,7 @@ export const openWasmAppManager = (api: DesktopAPI): DesktopWindow =>
 export const wasmAppMenuEntries = (api: DesktopAPI): AppEntry[] => [
 	...builtinWasmApps.map((item) => ({
 		label: item.title,
-		icon: fallbackIcon,
+		icon: fallbackIcon(),
 		action: () => openWasmApp(api, item.manifestUrl),
 	})),
 	...installedWasmApps().map((item) => ({

@@ -38,6 +38,7 @@ if (
 	existsSync(join(target, 'loader.js')) &&
 	existsSync(join(target, 'nova/nova_wasm_bg.wasm')) &&
 	existsSync(join(target, 'ssh/lunassh.wasm')) &&
+	existsSync(join(target, 'ssh/dusk.mjs')) &&
 	existsSync(join(target, 'chunks', WORLD_CHUNK)) &&
 	createHash('sha256')
 		.update(readFileSync(join(target, 'chunks', WORLD_CHUNK)))
@@ -68,7 +69,8 @@ if (!existsSync(nova)) throw Error('Install @nightnetwork/nova for Wisp networki
 mkdirSync(join(target, 'nova'), { recursive: true });
 for (const name of ['nova_wasm.js', 'nova_wasm_bg.wasm']) cpSync(join(nova, name), join(target, 'nova', name));
 mkdirSync(join(target, 'ssh'), { recursive: true });
-for (const name of ['lunassh.wasm', 'wasm_exec.js']) cpSync(join(ssh, 'dist', name), join(target, 'ssh', name));
+// dusk.mjs (the ssh command, src/dom/kernel.ts imports it from here) and the client it imports
+for (const name of ['lunassh.wasm', 'wasm_exec.js', 'dusk.mjs', 'index.mjs']) cpSync(join(ssh, 'dist', name), join(target, 'ssh', name));
 if (existsSync(join(ssh, 'LICENSE.md'))) cpSync(join(ssh, 'LICENSE.md'), join(target, 'ssh', 'LICENSE.md'));
 writeFileSync(stamp, release);
 console.log('Staged Dusk ' + version + ' worker runtime and Nova networking assets.');

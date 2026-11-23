@@ -2,13 +2,14 @@
 // Dusk engine. Each guest JS process runs in its own Web Worker.
 import type { BootReplResult } from '@nightnetwork/dusk';
 import type { FSBackend } from '@nightnetwork/dusk';
-import { registerSSHCommand } from '@nightnetwork/lunassh/dusk';
+import type * as LunaSshDusk from '@nightnetwork/lunassh/dusk';
 import { registerGitCommand } from './git';
 import { registerProcessTools, setProcessStateSource } from './processTools';
 import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend } from './guestFs';
 import { installGuestVfs, type GuestVfs } from './guestVfs';
 import { installJobControl, type JobControl } from './jobControl';
+import { assetUrl } from './types';
 type DuskProcessHandle = Awaited<ReturnType<BootReplResult['processManager']['spawn']>>;
 type SpawnOptions = NonNullable<Parameters<BootReplResult['processManager']['spawn']>[2]>;
 
@@ -87,7 +88,7 @@ const loadDusk = (): Promise<Dusk> => {
 	loading ??= new Promise<Dusk>((resolve, reject) => {
 		const script = document.createElement('script');
 		script.type = 'module';
-		script.src = '/dusk/loader.js';
+		script.src = assetUrl('/dusk/loader.js');
 		script.onload = () => {
 			const dusk = (window as DuskWindow).vibeDusk;
 			if (dusk) resolve(dusk);
@@ -103,6 +104,17 @@ const loadDusk = (): Promise<Dusk> => {
 };
 
 const relayUrl = 'wss://holywisp.fracit.al/';
+// LunaSSH's Dusk command is served with the Dusk runtime (tooling/stage-dusk.mjs), as Nova is,
+// and imported from there: its module also carries a Node-only socket transport (node:net)
+// that a host page's bundler of src/dom/embed.ts cannot resolve (docs/EMBED.md)
+let sshLoading: Promise<typeof LunaSshDusk> | undefined;
+const loadSsh = (): Promise<typeof LunaSshDusk> => {
+	sshLoading ??= (import(/* @vite-ignore */ new URL(assetUrl('/dusk/ssh/dusk.mjs'), location.origin).href) as Promise<typeof LunaSshDusk>).catch((error: unknown) => {
+		sshLoading = undefined;
+		throw error;
+	});
+	return sshLoading;
+};
 // LunaSSH's CLI accepts "-l user host" but does not split the familiar
 // "user@host" syntax. Normalize both direct process calls and shell commands.
 const normalizeSshArgs = (args: string[]): string[] => {
@@ -131,7 +143,7 @@ const normalizeSshArgs = (args: string[]): string[] => {
 };
 const makeNetworking = () => ({
 	loadLibcurl: async () => {
-		const url = new URL('/dusk/nova/nova_wasm.js', location.origin).href;
+		const url = new URL(assetUrl('/dusk/nova/nova_wasm.js'), location.origin).href;
 		const nova = (await import(/* @vite-ignore */ url)) as {
 			default: () => Promise<unknown>;
 			LibCurl: new () => unknown;
@@ -294,11 +306,12 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	fs.subscribe((event) => {
 		if (event.path === knownHostsFile) void refreshKnownHosts();
 	});
+	const { registerSSHCommand } = await loadSsh();
 	registerSSHCommand(manager, {
 		wispUrl: relayUrl,
 		initializationOptions: {
-			wasmPath: '/dusk/ssh/lunassh.wasm',
-			wasmExecPath: '/dusk/ssh/wasm_exec.js',
+			wasmPath: assetUrl('/dusk/ssh/lunassh.wasm'),
+			wasmExecPath: assetUrl('/dusk/ssh/wasm_exec.js'),
 		},
 		readFile: async (path, cwd) => {
 			const parts: string[] = [];

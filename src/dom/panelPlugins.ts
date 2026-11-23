@@ -151,6 +151,9 @@ interface PanelPluginsOptions {
 	applications: HTMLElement;
 	tasks: HTMLElement;
 	clock: HTMLElement;
+	// the embedding host's button back to its own view (src/dom/embed.ts): right after the
+	// applications menu, on whichever panel shows it, else first on the first panel
+	leave?: HTMLElement;
 	windowsLayer: HTMLElement;
 	popup: PanelPopup;
 	workspaces: WorkspaceManager;
@@ -298,6 +301,7 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 		const ids = panelIds();
 		const placed = new Set<number>();
 		const usedSingletons = new Set<PanelPluginTypeName>();
+		let leavePlaced = false;
 		for (const [id, element] of panels) {
 			if (ids.includes(id)) continue;
 			if (id === 0) {
@@ -336,9 +340,18 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 				node.dataset.pluginType = type;
 				node.classList.add('vo-panel-plugin');
 				children.push(node);
+				if (type === 'applicationsmenu' && options.leave) {
+					children.push(options.leave);
+					leavePlaced = true;
+				}
 			}
 			const [start, end] = handlesFor(id);
 			element.replaceChildren(...(config.locked ? children : [start, ...children, end]));
+		}
+		if (options.leave && !leavePlaced) {
+			const first = ids.length ? panels.get(ids[0]) : undefined;
+			if (first) first.insertBefore(options.leave, first.querySelector('.vo-panel-plugin'));
+			else options.leave.remove();
 		}
 		for (const [plugin, entry] of instances) {
 			if (placed.has(plugin)) continue;

@@ -3,6 +3,7 @@
 import * as fs from './fsPromises';
 import { getKernel } from './kernel';
 import { validApplicationsMenuIcon } from './xfconf';
+import { assetUrl } from './types';
 import './directoryMenu.css';
 
 export interface DirectoryMenuPreferences {
@@ -154,7 +155,7 @@ const safeName = (value: string | null): string | null => {
 
 const basename = (path: string): string => path.split('/').pop() || '/';
 const iconSource = (value: string): string =>
-	value.startsWith('https://') ? value : '/tango/' + value.replace(/^\/tango\//, '');
+	value.startsWith('https://') ? value : assetUrl('/tango/' + value.replace(/^\/tango\//, ''));
 
 export const createDirectoryMenu = (options: DirectoryMenuOptions): DirectoryMenuController => {
 	const button = document.createElement('button');
@@ -234,7 +235,7 @@ export const createDirectoryMenu = (options: DirectoryMenuOptions): DirectoryMen
 			entry.setAttribute('role', 'menuitem');
 			if (submenu) entry.setAttribute('aria-haspopup', 'menu');
 			const img = document.createElement('img');
-			img.src = '/tango/' + image;
+			img.src = assetUrl('/tango/' + image);
 			img.alt = '';
 			const name = document.createElement('span');
 			name.textContent = label;

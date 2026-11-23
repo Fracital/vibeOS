@@ -1,4 +1,5 @@
 import type { AppEntry, DesktopWindow } from './types';
+import { assetUrl } from './types';
 import { xfconf } from './xfconf';
 import './desktopContextMenu.css';
 
@@ -53,7 +54,7 @@ export const createDesktopContextMenu = (options: DesktopContextMenuOptions) => 
 		if (icon) {
 			const picture = document.createElement('img');
 			picture.className = 'vo-desktop-popup-icon';
-			picture.src = '/tango/' + icon;
+			picture.src = assetUrl('/tango/' + icon);
 			picture.alt = '';
 			button.append(picture);
 		}
@@ -143,7 +144,7 @@ export const createDesktopContextMenu = (options: DesktopContextMenuOptions) => 
 			if (entry.icon && !/^(?:https?:\/\/|\/)/i.test(entry.icon)) {
 				const image = document.createElement('img');
 				image.className = 'vo-desktop-popup-icon';
-				image.src = '/tango/' + entry.icon;
+				image.src = assetUrl('/tango/' + entry.icon);
 				image.alt = '';
 				button.prepend(image);
 			}

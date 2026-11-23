@@ -23,7 +23,7 @@ import {
 	uninstallWasmApp,
 } from './wasmApps';
 import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
-import { iconUrl } from './types';
+import { assetUrl, iconUrl } from './types';
 import { cachedSiteInfo, inspectSite, installSite, installedSites, uninstallSite } from './catalog';
 import './catalog.css';
 import type { InstalledSite } from './catalog';
@@ -394,7 +394,7 @@ function openWallpaperPicker(api: DesktopAPI): void {
 				const tile = button('', () => choose(entry.path), 'vo-app-wallpaper-tile');
 				tile.dataset.wallpaper = entry.path;
 				const preview = element('img');
-				preview.src = entry.path;
+				preview.src = assetUrl(entry.path);
 				preview.alt = '';
 				preview.loading = 'lazy';
 				append(tile, preview, element('span', '', entry.label));
@@ -851,7 +851,8 @@ function markdownInline(parent: HTMLElement, content: string, api: DesktopAPI, b
 				const label = remaining.slice(marker.length, close);
 				const href = remaining.slice(close + 2, end);
 				try {
-					const url = new URL(href, base);
+					// vibeOS's own files ('/tango/...') are where its static files are (assetUrl)
+					const url = new URL(href.startsWith('/') && !href.startsWith('//') ? assetUrl(href) : href, base);
 					if (['https:', 'http:'].includes(url.protocol)) {
 						if (marker === '![') {
 							const picture = element('img');
@@ -1009,11 +1010,11 @@ function openMarkdown(api: DesktopAPI, title: string, file?: string, source = ''
 			const controller = new AbortController();
 			void (async () => {
 				try {
-					const response = await fetch(file, { signal: controller.signal });
+					const response = await fetch(assetUrl(file), { signal: controller.signal });
 					if (!response.ok) throw new Error('HTTP ' + response.status);
 					const content = await response.text();
 					if (!controller.signal.aborted)
-						root.replaceChildren(renderMarkdown(content, api, new URL(file, location.href).href));
+						root.replaceChildren(renderMarkdown(content, api, new URL(assetUrl(file), location.href).href));
 				} catch (error) {
 					if (!controller.signal.aborted)
 						status.textContent = 'Could not load ' + file + ': ' + String(error);
@@ -1166,7 +1167,7 @@ function openVmProfiles(api: DesktopAPI): void {
 // the desktop accepts absolute HTTP(S) icons after validating their origin and protocol.
 function siteIconForMenu(icon: string | undefined, fallback: string): string {
 	if (!icon) return fallback;
-	if (icon.startsWith('/tango/')) return icon;
+	if (icon.startsWith('/tango/')) return assetUrl(icon);
 	try {
 		const value = new URL(icon);
 		if (value.username || value.password) return fallback;
@@ -1184,15 +1185,17 @@ const refreshedBuiltins = new Set<string>();
 // no CORS headers (canvas.apps.chrome, duckduckgo.com, bing.com) are left out:
 // a direct fetch can only fail and logs a console error on every boot. Their
 // metadata is read from the page when it is opened in vibeBrowser instead.
-const builtinSites = [
+// The list is read when the metadata is refreshed, after an embedding host has
+// named the pages (setAssetPages).
+const builtinSites = (): string[] => [
 	'https://cojmar.github.io/nsvg/',
-	'/appfiles/2048/index.html',
-	'/appfiles/tetris/index.html',
-	'/appfiles/breakout/index.html',
+	assetUrl('/appfiles/2048/index.html'),
+	assetUrl('/appfiles/tetris/index.html'),
+	assetUrl('/appfiles/breakout/index.html'),
 ];
 
 function refreshBuiltinMetadata(): void {
-	for (const value of builtinSites) {
+	for (const value of builtinSites()) {
 		const url = new URL(value, location.origin).href;
 		if (refreshedBuiltins.has(url)) continue;
 		refreshedBuiltins.add(url);
@@ -1301,12 +1304,12 @@ export function openAppManager(api: DesktopAPI): void {
 					const card = element('article', 'vo-app-catalog-card');
 					const picture = element('img', 'vo-app-catalog-icon');
 					picture.alt = '';
-					picture.src = siteIconForMenu(site.icon, '/tango/mimetypes/16/html.png');
+					picture.src = siteIconForMenu(site.icon, assetUrl('/tango/mimetypes/16/html.png'));
 					picture.loading = 'lazy';
 					picture.addEventListener(
 						'error',
 						() => {
-							picture.src = '/tango/mimetypes/16/html.png';
+							picture.src = assetUrl('/tango/mimetypes/16/html.png');
 						},
 						{ once: true }
 					);
@@ -1427,7 +1430,7 @@ export function createApplications(api: DesktopAPI): AppEntry[] {
 		}));
 	};
 	const game = (name: string, url: string, width: number, height: number): AppEntry => {
-		const info = cachedSiteInfo(new URL(url, location.origin).href);
+		const info = cachedSiteInfo(new URL(assetUrl(url), location.origin).href);
 		const icon = siteIconForMenu(info?.icon, gamesIcon);
 		return {
 			label: name,

@@ -1,6 +1,6 @@
 import { createApplications, openAppManager } from './apps';
-import { launchBrowser, mountProxiedWebview } from './browser';
-import { launchEmulator } from './emulator';
+import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
+import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { cachedSiteInfo, inspectSite, installSite } from './catalog';
 import { bootWelcome, openWelcome } from './welcome';
@@ -28,8 +28,8 @@ import type {XfwmEngine} from './xfwmTheme';
 import {installXsettings} from './gtkTheme';
 import {installGtkWm} from './gtkWm';
 import type { DocklikeTaskbar, DockWindowHandle } from './docklike';
-import type { AppEntry, DesktopAPI, DesktopWindow, WindowSpec } from './types';
-import { iconUrl } from './types';
+import type { AppEntry, BrowserHost, DesktopAPI, DesktopWindow, WindowSpec } from './types';
+import { assetUrl, iconUrl, setAssetPages, setAssetResolver } from './types';
 import './desktop.css';
 import './apps.css';
 import './browser.css';
@@ -122,11 +122,18 @@ const positionInsideDesktop = (element: HTMLElement, width: number, height: numb
 	element.style.top = `${safeHeight >= desktopHeight - panelInset ? topMargin : Math.min(Math.max(y, topMargin), Math.max(topMargin, bottomBoundary - (fitInside ? safeHeight : titlebarHeight())))}px`;
 };
 
-export function bootDesktop(): void {
+// host: the page that embeds the desktop (src/dom/embed.ts), whose tabs the browser shows
+export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const root = document.getElementById('vibeos-root');
 	if(!root)throw new Error('Missing desktop root');
-	if(root.dataset.booted === 'true')return;
+	if(root.dataset.booted === 'true')return null;
 	root.dataset.booted = 'true';
+	if(host){
+		setBrowserHost(host);
+		setAssetPages(host.pages);
+		setAssetResolver(host.assets);
+		setEmulatorHost(host);
+	}
 
 	const wallpaper = create('div', 'vo-wallpaper');
 	wallpaper.id = 'vo-wallpaper';
@@ -155,6 +162,18 @@ export function bootDesktop(): void {
 	clock.setAttribute('aria-label', 'Local date and time');
 	const taskButtons = create('div', 'vo-panel-tasks');
 	panel.append(launcher, taskButtons, clock);
+	// an embedding host's way back to its own view, placed by the panel's layout (panelPlugins.ts)
+	let leave: HTMLButtonElement | undefined;
+	if(host){
+		leave = create('button', 'vo-applications vo-leave', host.leaveLabel);
+		leave.type = 'button';
+		leave.title = `Back to ${host.leaveLabel}`;
+		leave.addEventListener('click', (event) => {
+			event.stopPropagation();
+			host.leave();
+		});
+		launcher.after(leave);
+	}
 	const applicationMenu = create('nav', 'vo-application-menu');
 	applicationMenu.setAttribute('aria-label', 'Applications');
 	applicationMenu.hidden = true;
@@ -330,6 +349,7 @@ export function bootDesktop(): void {
 			if(!minimized)return;
 			minimized = false;
 			element.hidden = false;
+			element.inert = false;
 			docklike?.refreshAll();
 		};
 		// set while a window opened without focus (focus_new off) has not been activated yet.
@@ -345,6 +365,7 @@ export function bootDesktop(): void {
 			for(const child of transientsOf(element)){
 				if(!minimizedWithParent.delete(child))continue;
 				child.hidden = false;
+				child.inert = false;
 			}
 			dismissMenus();
 			if(raise){
@@ -415,11 +436,15 @@ export function bootDesktop(): void {
 		const minimize = () => {
 			if(closed || minimized)return;
 			minimized = true;
+			// out of sight and reach but still laid out (desktop.css): a frame in it keeps its
+			// document's scroll, focus and selection, which display: none would lose
 			element.hidden = true;
+			element.inert = true;
 			element.classList.remove('vo-active');
 			for(const child of transientsOf(element)){
 				if(child.hidden)continue;
 				child.hidden = true;
+				child.inert = true;
 				child.classList.remove('vo-active');
 				minimizedWithParent.add(child);
 			}
@@ -681,7 +706,8 @@ export function bootDesktop(): void {
 	};
 
 	const openWebApp = (title: string, url: string, icon?: string, width = 850, height = 600): DesktopWindow => {
-		const absoluteUrl = new URL(url, location.origin).href;
+		// (vibeOS's own pages, '/appfiles/...', by the URL their frame loads: assetUrl)
+		const absoluteUrl = new URL(assetUrl(url), location.origin).href;
 		const id = webAppId(absoluteUrl);
 		const launcher: SavedWebLauncher = {
 			id, title, url: absoluteUrl, icon: iconUrl(icon ?? 'mimetypes/16/html.png'),
@@ -741,7 +767,7 @@ export function bootDesktop(): void {
 						if(!closed)status.textContent = 'Could not load the page: ' + String(error instanceof Error ? error.message : error);
 					});
 				}else{
-					iframe.src = new URL(url, document.baseURI).href;
+					iframe.src = new URL(assetUrl(url), document.baseURI).href;
 				}
 				return () => {
 					closed = true;
@@ -1043,7 +1069,7 @@ export function bootDesktop(): void {
 	const workspaces = createWorkspaces(windowsLayer, listWindows);
 	const session = createSessionController({root, listWindows, userName: 'user'});
 	panelPlugins = createPanelPlugins({
-		root, panel, applications: launcher, tasks: taskButtons, clock, windowsLayer, popup, workspaces, session,
+		root, panel, applications: launcher, tasks: taskButtons, clock, leave, windowsLayer, popup, workspaces, session,
 		userName: 'user',
 		listWindows,
 		menuEntries: readApplications,
@@ -1224,5 +1250,7 @@ export function bootDesktop(): void {
 	};
 	refreshClock();
 	window.setInterval(refreshClock, 15000);
-	bootWelcome(api);
+	// an embedding host opens the desktop on its own tabs, not on the welcome screen
+	if(!host)bootWelcome(api);
+	return api;
 }

@@ -53,6 +53,8 @@ export default defineConfig({
 	vite: {
 		define: {
 			__VIBEOS_NATIVE__: JSON.stringify(nativeEnabled),
+			// the site is never the embedded desktop (src/dom/embed.ts, docs/EMBED.md)
+			__VIBEOS_EMBED__: 'false',
 		},
 		plugins: [{
 			name: 'vibeos-cross-origin-isolation',

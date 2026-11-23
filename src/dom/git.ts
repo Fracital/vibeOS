@@ -3,6 +3,7 @@
 import type {BootReplResult} from '@nightnetwork/dusk';
 import * as vfs from './fsPromises';
 import {Buffer} from 'buffer';
+import {assetUrl} from './types';
 
 type Git = typeof import('isomorphic-git');
 type GitFS = Parameters<Git['init']>[0]['fs'];
@@ -15,7 +16,7 @@ type Writer = (chunk: Uint8Array) => Promise<void>;
 let httpLoading: Promise<GitHTTP> | undefined;
 const httpClient = (): Promise<GitHTTP> => {
 	httpLoading ??= (async () => {
-		const url = new URL('/dusk/nova/nova_wasm.js', location.origin).href;
+		const url = new URL(assetUrl('/dusk/nova/nova_wasm.js'), location.origin).href;
 		const nova = await import(/* @vite-ignore */ url) as {
 			default(): Promise<unknown>;
 			LibCurl: new () => {

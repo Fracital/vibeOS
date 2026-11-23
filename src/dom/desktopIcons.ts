@@ -11,6 +11,7 @@ import {
 } from './guestClipboard';
 import { isGuestDrag, guestDragEffect, dropGuestFiles } from './guestDrag';
 import { isInsideTrash, moveToTrash } from './trash';
+import { assetUrl } from './types';
 import './desktopIcons.css';
 
 const desktopDirectory = '/home/user/Desktop';
@@ -73,11 +74,13 @@ const loadPlacements = (): Record<string, Placement> => {
 };
 
 const iconFor = (entry: DesktopIconEntry): string =>
-	entry.directory
-		? '/tango/places/32/folder.png'
-		: /\.(txt|md|json|js|mjs|ts|css|html|xml|yml|yaml|sh|log)$/i.test(entry.name)
-			? '/tango/mimetypes/32/text-x-generic.png'
-			: '/tango/mimetypes/32/package-x-generic.png';
+	assetUrl(
+		entry.directory
+			? '/tango/places/32/folder.png'
+			: /\.(txt|md|json|js|mjs|ts|css|html|xml|yml|yaml|sh|log)$/i.test(entry.name)
+				? '/tango/mimetypes/32/text-x-generic.png'
+				: '/tango/mimetypes/32/package-x-generic.png'
+	);
 
 const readableSize = (size: number): string =>
 	size < 1024

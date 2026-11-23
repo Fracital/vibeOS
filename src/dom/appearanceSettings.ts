@@ -5,7 +5,7 @@
 // remaining deviations are listed in docs/XFCE_APPEARANCE_SOURCE.md.
 import { xfconf, xfwmThemeNames, validButtonLayout } from './xfconf';
 import type { XfwmThemeName } from './xfconf';
-import { iconUrl } from './types';
+import { assetUrl, iconUrl } from './types';
 import {
 	fontFamilies,
 	fontStyleName,
@@ -415,7 +415,7 @@ export const appearancePage = (addCleanup: Cleanup, openWindowManager?: () => vo
 			const preview = create('span', 'vo-xfce-theme-preview-cell');
 			if (theme.preview) {
 				const image = create('img');
-				image.src = theme.preview;
+				image.src = assetUrl(theme.preview);
 				image.alt = '';
 				preview.append(image);
 			} else {

@@ -1,6 +1,7 @@
 // Transitional Docklike-style panel for the HTML desktop.
 // The native XFCE panel can replace this component when a Linux guest owns the desktop.
 import './docklike.css';
+import { assetUrl } from './types';
 
 export interface DockLauncher {
 	id: string;
@@ -288,7 +289,7 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 			const launcher = launchers.get(id);
 			const representative = instances[0];
 			const name = launcher?.title ?? representative?.title ?? id;
-			const icon = representative?.icon ?? launcher?.icon ?? '/tango/status/24/image-missing.png';
+			const icon = representative?.icon ?? launcher?.icon ?? assetUrl('/tango/status/24/image-missing.png');
 			const button = create('button', 'vo-docklike-item');
 			button.type = 'button';
 			button.draggable = true;

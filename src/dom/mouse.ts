@@ -1,4 +1,5 @@
 import type { DesktopAPI } from './types';
+import { assetUrl } from './types';
 import './mouse.css';
 
 export type MouseTheme = 'kittydog' | 'tango' | 'system';
@@ -76,7 +77,7 @@ const scaleCursor = (theme: Exclude<MouseTheme, 'system'>, file: string, size: n
 			resolve(value);
 		};
 		image.onerror = () => reject(Error('Cannot load cursor'));
-		image.src = '/cursors/' + theme + '/' + file + '.png';
+		image.src = assetUrl('/cursors/' + theme + '/' + file + '.png');
 	});
 };
 
@@ -124,7 +125,7 @@ export function openMouseSettings(api: DesktopAPI): void {
 				input.value = item.id;
 				input.checked = settings.theme === item.id;
 				const preview = create('img', 'vo-mouse-theme-icon');
-				preview.src = item.preview;
+				preview.src = assetUrl(item.preview);
 				preview.alt = `${item.name} mouse pointer`;
 				const name = create('span', 'vo-mouse-theme-label', item.name);
 				name.append(create('small', '', item.note));
@@ -202,7 +203,7 @@ export function openMouseSettings(api: DesktopAPI): void {
 				previewArea.style.setProperty('--vo-preview-size', `${settings.size}px`);
 				previewIcon.style.width = `${settings.size}px`;
 				previewIcon.style.height = `${settings.size}px`;
-				previewIcon.src = themes.find((item) => item.id === settings.theme)?.preview ?? themes[0].preview;
+				previewIcon.src = assetUrl(themes.find((item) => item.id === settings.theme)?.preview ?? themes[0].preview);
 			};
 			root.append(heading, cards, create('h2', '', 'Preview'), previewArea, speedRow, sizeRow, note, reset);
 			win.content.append(root);

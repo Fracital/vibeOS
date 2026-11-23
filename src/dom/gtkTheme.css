@@ -10,13 +10,14 @@ html[data-xft-dpi] #vibeos-root {
 	font-size: calc(var(--vo-ui-font-size, 10px) * 1.3 * var(--xft-dpi-scale, 1));
 }
 
-/* Xft/Antialias: honored where the browser exposes font smoothing (macOS WebKit and Blink). */
-html[data-xft-antialias='off'] body {
+/* Xft/Antialias: honored where the browser exposes font smoothing (macOS WebKit and Blink).
+   Only the desktop's own elements: a host page that embeds it keeps its own (docs/EMBED.md). */
+html[data-xft-antialias='off'] :is(#vibeos-root, .vo-docklike-popup, .vo-window-popup) {
 	-webkit-font-smoothing: none;
 	-moz-osx-font-smoothing: unset;
 	font-smooth: never;
 }
-html[data-xft-antialias='on'] body {
+html[data-xft-antialias='on'] :is(#vibeos-root, .vo-docklike-popup, .vo-window-popup) {
 	-webkit-font-smoothing: antialiased;
 	-moz-osx-font-smoothing: grayscale;
 	font-smooth: always;

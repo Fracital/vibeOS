@@ -6,6 +6,7 @@
 import { xfconf, xfwmThemeNames, validButtonLayout } from './xfconf';
 import type { XfwmThemeName } from './xfconf';
 import { parseFontName } from './gtkTheme';
+import { assetUrl } from './types';
 import './xfwmTheme.css';
 
 export interface XfwmThemeInfo {
@@ -89,13 +90,13 @@ export const loadXfwmTheme = (name: XfwmThemeName): Promise<LoadedXfwmTheme | nu
 		pending = (async () => {
 			try {
 				const [rcResponse, listResponse] = await Promise.all([
-					fetch(directory + '/themerc'),
-					fetch(assets),
+					fetch(assetUrl(directory + '/themerc')),
+					fetch(assetUrl(assets)),
 				]);
 				if (!rcResponse.ok || !listResponse.ok) throw new Error('xfwm4 theme files are missing');
 				const rc = parseThemerc(await rcResponse.text());
 				const names = (await listResponse.text()).split(/\s+/).filter((item) => /^[a-z0-9-]+$/.test(item));
-				const loaded = await Promise.all(names.map((item) => loadImage(`${directory}/${item}.png`)));
+				const loaded = await Promise.all(names.map((item) => loadImage(assetUrl(`${directory}/${item}.png`))));
 				const images = new Map<string, Pixmap>();
 				names.forEach((item, i) => {
 					const image = loaded[i];

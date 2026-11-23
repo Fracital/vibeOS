@@ -4,28 +4,11 @@ import './browser.css';
 import { VibeChromeTabs } from './chromeTabStrip';
 import {floatBrowserWindow, registerBrowserGroup} from './browserDock';
 import type {BrowserDockGroup, DockTab} from './browserDock';
-import type { DesktopAPI, DesktopWindow } from './types';
-import { iconUrl } from './types';
-import { inspectSite, installSite, installedSites } from './catalog';
+import type { BrowserHost, DesktopAPI, DesktopWindow, HostTab, StompControllerInstance, StompFrame } from './types';
+import { assetUrl, iconUrl } from './types';
+import { inspectSite, installSite, installedSites, setDirectFetch } from './catalog';
 import { defaultStompBookmarks, loadBrowserBookmarks, saveBrowserBookmarks } from './bookmarks';
 import type { BrowserBookmark } from './bookmarks';
-
-interface StompFrame extends EventTarget {
-	url: string | null;
-	title: string | null;
-	canGoBack: boolean | null;
-	canGoForward: boolean | null;
-	go(url: string): Promise<void>;
-	back(): Promise<boolean>;
-	forward(): Promise<boolean>;
-	reload(): Promise<boolean>;
-}
-
-interface StompControllerInstance {
-	frames: StompFrame[];
-	wait(): Promise<void>;
-	createFrame(element: HTMLIFrameElement): StompFrame;
-}
 
 interface StompConstructor {
 	new (options: {
@@ -47,8 +30,45 @@ let controllerPromise: Promise<StompControllerInstance> | null = null;
 let controllerScriptPromise: Promise<void> | null = null;
 let openFromProxy: (url: string, source?: StompFrame) => void = () => {};
 const frameOpeners = new WeakMap<StompFrame, (url: string) => void>();
-const browserWindows = new Set<{ element: HTMLElement; openTab(url: string): void }>();
+interface BrowserRegistration {
+	element: HTMLElement;
+	openTab(url: string): void;
+	adoptTab(tab: HostTab, foreground: boolean): void;
+	release(): HostWindowState;
+	runKey(command: HostKey): void;
+	activeHostTab(): HostTab | null;
+	z(): number;
+}
+const browserWindows = new Set<BrowserRegistration>();
 const browserDockGroups = new WeakMap<HTMLElement, BrowserDockGroup>();
+
+// a page that embeds the desktop (src/dom/embed.ts) lends the browser its tabs: each browser
+// tab is then one of the host's, its frame element moved into the window and back, live
+let browserHost: BrowserHost | null = null;
+export function setBrowserHost(host: BrowserHost): void {
+	browserHost = host;
+	setDirectFetch(false);
+}
+
+export type HostKey = 'newTab' | 'closeTab' | 'restoreTab' | 'reload' | 'hardReload';
+
+// where a browser window was and which host tabs it held, so the host's tabs come back in
+// their windows the next time the desktop shows
+export interface HostWindowState {
+	tabs: HostTab[];
+	active: HostTab | null;
+	bounds: { x: number; y: number; width: number; height: number };
+	maximized: boolean;
+}
+
+export interface LaunchOptions {
+	tabs?: HostTab[];
+	active?: HostTab | null;
+	bounds?: HostWindowState['bounds'];
+	maximized?: boolean;
+	// a tab another window hands over (a tab dragged out of its strip, browserDock.ts)
+	initialTab?: DockTab;
+}
 
 // Re-parenting an iframe with appendChild or insertBefore unloads its document.
 // Chromium's atomic Element.moveBefore (Chrome 133+) keeps the browsing context,
@@ -58,6 +78,9 @@ const canMoveFrames = (): boolean => typeof (Element.prototype as MovableParent)
 
 interface LiveTabTransfer {
 	iframe: HTMLIFrameElement;
+	// the host's tab the window shows (an embedded desktop): its element moves to the new
+	// window, or is laid over it, and the host keeps the tab
+	host: HostTab | null;
 	available(): boolean;
 	// detaches the tab from its source window without unloading the iframe
 	release(): {frame: StompFrame | null; owner: StompControllerInstance | null};
@@ -65,6 +88,79 @@ interface LiveTabTransfer {
 
 // Snapshots handed to another window carry the live tab so it can be adopted.
 const liveTabs = new WeakMap<DockTab, LiveTabTransfer>();
+
+// Moving a frame element to another parent unloads its document. An atomic move (Chrome's
+// moveBefore) keeps the document, its scripts, scroll and focus alive. Without one, the frame
+// stays where the host keeps it and is laid over the panel instead (overlayFrame).
+function placeFrame(panel: HTMLElement, frame: HTMLIFrameElement): boolean {
+	if(frame.parentNode === panel)return true;
+	if(!canMoveFrames() || !frame.isConnected || !panel.isConnected)return false;
+	try {
+		(panel as MovableParent).moveBefore?.(frame, panel.firstChild);
+		return frame.parentNode === panel;
+	}catch {
+		return false;
+	}
+}
+
+// what may cover a window's panel: other windows, and the desktop's and the window's own menus
+const windowMenus = '.vibe-browser-menu, .vibe-browser-tab-menu';
+const overlayCovers = [
+	...[
+		'.vo-window', '.vo-application-menu', '.vo-context-menu', '.vo-desktop-popup', '.vo-panel-popup',
+		'.vo-desktop-icon-menu', '.vo-desktop-icon-dialog', '.vo-directory-menu-popup', '.vo-session-overlay',
+		'.vibe-browser-menu', '.vibe-browser-tab-menu',
+	].map((selector) => `#vibeos-root ${selector}`),
+	// (the taskbar's popup and the window menu are the page body's)
+	'body > .vo-docklike-popup', 'body > .vo-window-popup',
+].join(', ');
+
+const overlayProperties = ['position', 'left', 'top', 'width', 'height', 'inset', 'transform', 'visibility', 'z-index', 'clip-path'];
+
+// the frame of a host tab that could not be moved: fixed over its panel, shown only where no
+// window or menu above it covers the panel (the frame is drawn over the whole desktop)
+function overlayFrame(panel: HTMLElement, frame: () => HTMLIFrameElement, win: HTMLElement): () => void {
+	let raf = 0;
+	const covers = (box: DOMRect, rect: DOMRect): boolean =>
+		rect.right > box.left && rect.left < box.right && rect.bottom > box.top && rect.top < box.bottom;
+	const update = () => {
+		raf = requestAnimationFrame(update);
+		const element = frame();
+		if(element.parentNode === panel)return;
+		const box = panel.getBoundingClientRect();
+		const style = element.style;
+		style.setProperty('position', 'fixed');
+		style.setProperty('inset', 'auto');
+		style.setProperty('left', `${box.left}px`);
+		style.setProperty('top', `${box.top}px`);
+		style.setProperty('width', `${box.width}px`);
+		style.setProperty('height', `${box.height}px`);
+		style.setProperty('transform', 'none');
+		style.setProperty('clip-path', 'none');
+		const z = Number(win.style.zIndex) || 0;
+		let shown = !panel.hidden && panel.getClientRects().length > 0 && !win.hidden;
+		if(shown){
+			for(const other of document.querySelectorAll<HTMLElement>(overlayCovers)){
+				if(other === win || win.contains(other) && !other.matches(windowMenus))continue;
+				if(other.hidden || !other.getClientRects().length)continue;
+				const above = other.classList.contains('vo-window') ? (Number(other.style.zIndex) || 0) > z : true;
+				if(above && covers(box, other.getBoundingClientRect())){
+					shown = false;
+					break;
+				}
+			}
+		}
+		style.setProperty('visibility', shown ? 'visible' : 'hidden');
+		// a minimized window's frame is out of reach too, as the window is
+		if(element.inert !== win.hidden)element.inert = win.hidden;
+	};
+	update();
+	return () => {
+		cancelAnimationFrame(raf);
+		const style = frame().style;
+		for(const name of overlayProperties)style.removeProperty(name);
+	};
+}
 
 function getStomp(): StompConstructor | undefined {
 	return (window as Window & { StompController?: StompConstructor }).StompController;
@@ -87,6 +183,7 @@ function ensureStompScript(): Promise<void> {
 }
 
 function getController(): Promise<StompControllerInstance> {
+	if (browserHost) return browserHost.controller();
 	if (controllerPromise) return controllerPromise;
 	controllerPromise = (async () => {
 		if (!window.isSecureContext || !('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) {
@@ -119,6 +216,11 @@ export async function mountProxiedWebview(
 	url: string,
 	isActive: () => boolean,
 ): Promise<() => void> {
+	if(browserHost?.mountWebview){
+		const detach = await browserHost.mountWebview(iframe, url);
+		if(!isActive())detach();
+		return detach;
+	}
 	const controller = await getController();
 	if(!isActive())return () => {};
 	const frame = controller.createFrame(iframe);
@@ -194,14 +296,18 @@ interface BrowserTab {
 	request: number;
 	metadataRequest: number;
 	closed: boolean;
+	// the host's tab this one shows (an embedded desktop), and what stops following it
+	host: HostTab | null;
+	unbindHost: (() => void) | null;
 }
 
-const browserFallbackIcon = iconUrl('apps/16/internet-web-browser.png');
+// (a function: the host names its files only once it boots the desktop, after this module loaded)
+const browserFallbackIcon = (): string => iconUrl('apps/16/internet-web-browser.png');
 let nextBrowserTabId = 0;
 
 const bookmarkIcon = (bookmark: BrowserBookmark): string => {
 	try {
-		if(/(^|\.)youtube\.com$/i.test(new URL(bookmark.url).hostname))return '/icons/youtube.svg';
+		if(/(^|\.)youtube\.com$/i.test(new URL(bookmark.url).hostname))return assetUrl('/icons/youtube.svg');
 	}catch {
 		// Keep the bookmarked favicon if its URL is no longer parsable.
 	}
@@ -217,15 +323,16 @@ function tabDocument(tab: BrowserTab): Document | null {
 }
 
 function siteIcon(value: unknown, pageUrl: string): string {
-	if (typeof value !== 'string' || !value.trim()) return browserFallbackIcon;
+	if (typeof value !== 'string' || !value.trim()) return browserFallbackIcon();
 	try {
-		if (value.startsWith('/tango/') || value.startsWith('/stomp-bookmarks/icons/')) return value;
+		if (value.startsWith(assetUrl('/tango/')) || value.startsWith(assetUrl('/stomp-bookmarks/icons/'))) return value;
+		if (value.startsWith('/tango/') || value.startsWith('/stomp-bookmarks/icons/')) return assetUrl(value);
 		if (/^(?:apps|actions|status|mimetypes)\//.test(value)) return iconUrl(value);
 		if (/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(value)) return value;
 		const parsed = new URL(value, pageUrl);
-		return /^https?:$/.test(parsed.protocol) ? parsed.href : browserFallbackIcon;
+		return /^https?:$/.test(parsed.protocol) ? parsed.href : browserFallbackIcon();
 	} catch {
-		return browserFallbackIcon;
+		return browserFallbackIcon();
 	}
 }
 
@@ -235,7 +342,7 @@ function browserButton(label: string, icon: string): HTMLButtonElement {
 	return button;
 }
 
-export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTab): DesktopWindow {
+export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOptions = {}): DesktopWindow {
 	openFromProxy = (target, source) => {
 		const opener = source ? frameOpeners.get(source) : undefined;
 		if (opener) {
@@ -250,14 +357,16 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 		}
 		api.openBrowser(target);
 	};
-	return api.openWindow({
+	const bounds = options.bounds;
+	const opened = api.openWindow({
 		title: 'vibeBrowser',
 		appId: 'browser',
 		icon: 'apps/24/internet-web-browser.png',
 		chrome: true,
-		width: 900,
-		height: 600,
-		position: 'center',
+		width: bounds?.width ?? 900,
+		// the window adds its 20px of frame to the height asked for
+		height: bounds ? bounds.height - 20 : 600,
+		...(bounds ? {x: bounds.x, y: bounds.y} : {position: 'center' as const}),
 		minWidth: 360,
 		minHeight: 220,
 		render: (win) => {
@@ -335,6 +444,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 			menuStatus.setAttribute('role', 'status');
 			menuStatus.hidden = true;
 			menu.append(installStomp, installPwa, external, menuStatus);
+			// an embedded desktop's browser has the host's menu, the same one its own view shows;
+			// Open in browser is the window's, on the tab strip's context menu
+			if(browserHost){
+				installStomp.hidden = true;
+				installPwa.hidden = true;
+			}
 			menuWrap.append(menuToggle, menu);
 			toolbar.append(back, forward, reload, address, star, menuWrap);
 
@@ -387,6 +502,9 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 			const tabs: BrowserTab[] = [];
 			let active: BrowserTab | null = null;
 			let closed = false;
+			// the window lets its host tabs go back to the host (release), or the host closed them
+			let releasing = false;
+			const hostTabGone = new Set<BrowserTab>();
 			let bookmarks = loadBrowserBookmarks();
 			const recentlyClosed: Array<{url: string | null; title: string; icon: string}> = [];
 			const dismissBookmarkMenu = () => {
@@ -447,7 +565,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				image.alt = '';
 				image.src = icon;
 				image.draggable = false;
-				image.onerror = () => { image.onerror = null; image.src = browserFallbackIcon; };
+				image.onerror = () => { image.onerror = null; image.src = browserFallbackIcon(); };
 				const caption = document.createElement('span');
 				caption.textContent = title;
 				button.append(image, caption);
@@ -463,7 +581,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 					menuStatus.textContent = '';
 				}
 			};
-			const activeUrl = (): string | null => active?.frame?.url || active?.url || null;
+			const tabUrl = (tab: BrowserTab): string | null => tab.host ? tab.host.url() || null : tab.frame?.url || tab.url;
+			const activeUrl = (): string | null => active ? tabUrl(active) : null;
 			const bookmarkEntries = (): HTMLButtonElement[] => [...bookmarkItems.querySelectorAll<HTMLButtonElement>(':scope > .vibe-browser-bookmark')];
 			// Show every entry that fits whole; once one does not, the chevron
 			// takes its room and that entry and every later one move to its menu.
@@ -634,15 +753,16 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				if (force || document.activeElement !== address) address.value = current ?? '';
 				// Navigation metadata can throw while a proxied iframe is crossing
 				// origins or committing a navigation. Treat that state as unavailable.
+				const host = active.host;
 				let canBack = false;
 				let canForward = false;
 				try {
-					canBack = active.frame?.canGoBack === true;
-					canForward = active.frame?.canGoForward === true;
+					canBack = host ? host.canGoBack() : active.frame?.canGoBack === true;
+					canForward = host ? host.canGoForward() : active.frame?.canGoForward === true;
 				} catch { /* transient frame navigation / cross-origin document */ }
 				back.disabled = !canBack;
 				forward.disabled = !canForward;
-				reload.disabled = !current || !active.frame;
+				reload.disabled = !current || !(active.frame || host);
 				star.disabled = !current;
 				const saved = !!current && bookmarks.some(item => item.url === current);
 				star.textContent = saved ? '★' : '☆';
@@ -659,6 +779,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				if (tab === active) updateActive();
 			};
 			const refreshMetadata = async (tab: BrowserTab) => {
+				// a host's tab has its title and icon from the host
+				if (tab.host || browserHost) return;
 				const current = tab.frame?.url || tab.url;
 				if (!current || tab.closed) return;
 				const request = ++tab.metadataRequest;
@@ -679,7 +801,22 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				tab.notice.hidden = !message;
 			};
 			const syncFrame = (tab: BrowserTab, inspect = false) => {
-				if (closed || tab.closed || !tab.frame) return;
+				if (closed || tab.closed) return;
+				if (tab.host) {
+					const current = tab.host.url();
+					if (current) {
+						tab.url = current;
+						tab.home.hidden = true;
+						tab.iframe.hidden = false;
+					}
+					tab.title = (tab.host.title() || current || 'New Tab').slice(0, 160);
+					const icon = tab.host.icon();
+					tab.favicon = icon && /^(?:data|blob):/i.test(icon) ? icon : browserFallbackIcon();
+					tab.button.classList.toggle('is-loading', tab.host.loading());
+					updateTab(tab);
+					return;
+				}
+				if (!tab.frame) return;
 				const current = tab.frame.url;
 				if (current) {
 					if (current !== tab.url) tab.metadataRequest++;
@@ -756,6 +893,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				if (tab === active) updateActive();
 			};
 			const connect = (tab: BrowserTab): Promise<StompFrame | null> => {
+				if (browserHost) return Promise.resolve(null);
 				if (tab.frame) return Promise.resolve(tab.frame);
 				if (tab.connection) return tab.connection;
 				tab.connection = (async () => {
@@ -771,15 +909,71 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				});
 				return tab.connection;
 			};
+			// the host's tab shows in this tab's panel: its live element moves in, or lies over it
+			const bindHost = (tab: BrowserTab, host: HostTab) => {
+				const placeholder = tab.iframe;
+				tab.host = host;
+				let element = host.element;
+				let unlay: (() => void) | null = null;
+				const show = () => {
+					element = host.element;
+					if(element !== tab.iframe){
+						if(tab.iframe === placeholder)placeholder.remove();
+						tab.iframe = element;
+					}
+					element.classList.add('vibe-browser-frame');
+					element.hidden = false;
+					if(!placeFrame(tab.panel, element) && !unlay)unlay = overlayFrame(tab.panel, () => tab.iframe, win.element);
+				};
+				const onFocus = () => {
+					win.focus();
+					if(active !== tab)switchTab(tab);
+				};
+				show();
+				element.addEventListener('focus', onFocus);
+				const unwatch = host.watch(() => {
+					if(tab.closed)return;
+					if(host.closed()){
+						closeTab(tab, false, false, true);
+						return;
+					}
+					if(host.element !== element){
+						element.removeEventListener('focus', onFocus);
+						show();
+						element.addEventListener('focus', onFocus);
+					}
+					syncFrame(tab);
+				});
+				tab.unbindHost = () => {
+					unwatch();
+					element.removeEventListener('focus', onFocus);
+					unlay?.();
+					element.classList.remove('vibe-browser-frame');
+					element.hidden = false;
+					tab.unbindHost = null;
+				};
+				syncFrame(tab);
+			};
 			const navigate = async (tab: BrowserTab, target: string) => {
 				if (closed || tab.closed) return;
 				dismissTabMenu();
+				if (browserHost) {
+					tab.home.hidden = true;
+					tab.iframe.hidden = false;
+					if (tab.host) tab.host.navigate(target);
+					else bindHost(tab, browserHost.createTab(target));
+					if (tab === active) {
+						browserHost.activate(tab.host as HostTab);
+						updateActive(true);
+					}
+					return;
+				}
 				const request = ++tab.request;
 				tab.button.classList.add('is-loading');
 				tab.metadataRequest++;
 				tab.url = target;
 				tab.title = new URL(target).hostname || target;
-				tab.favicon = browserFallbackIcon;
+				tab.favicon = browserFallbackIcon();
 				tab.home.hidden = true;
 				tab.iframe.hidden = false;
 				setNotice(tab, 'Connecting to the web proxy...');
@@ -814,13 +1008,25 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				}
 				updateMenu(false);
 				updateActive(true);
-				if(focusWindow)win.focus();
+				// a window handing a tab over to another keeps its focus, and the host its active tab
+				if(!focusWindow)return;
+				win.focus();
+				if (tab.host) browserHost?.activate(tab.host);
 			};
 			// Hands a tab whose iframe another window has adopted over without
 			// unloading it: drop this window's listeners and model entry only.
 			const releaseTab = (tab: BrowserTab) => {
 				const handover = {frame: tab.frame, owner: tab.owner};
 				dismissTabMenu();
+				if (tab.host) {
+					// the host keeps its tab: only this window stops following it. Its element is
+					// in the adopting window's panel by now (or laid over it); one still in this
+					// panel goes back to the host before the panel goes
+					const host = tab.host;
+					tab.unbindHost?.();
+					tab.host = null;
+					if (tab.iframe.parentNode === tab.panel) browserHost?.returnTab(host);
+				}
 				const index = tabs.indexOf(tab);
 				tab.closed = true;
 				tab.request++;
@@ -860,10 +1066,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				if(active === tab || active?.closed) switchTab(tabs[Math.min(index, tabs.length - 1)], false);
 				return handover;
 			};
-			const closeTab = (tab: BrowserTab, alreadyRemoved = false, transferring = false) => {
+			// transferring: the tab lives on in another window; hostGone: the host closed its tab itself
+			const closeTab = (tab: BrowserTab, alreadyRemoved = false, transferring = false, hostGone = false) => {
 				if (tab.closed) return;
 				dismissTabMenu();
 				if (tabs.length === 1) {
+					if (hostGone) hostTabGone.add(tab);
 					win.close();
 					return;
 				}
@@ -895,7 +1103,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				}
 				if (tab.frameLoad) tab.iframe.removeEventListener('load', tab.frameLoad);
 				if (tab.bridgeLoad) tab.iframe.removeEventListener('load', tab.bridgeLoad);
-				tab.iframe.src = 'about:blank';
+				if (tab.host) {
+					// the host closes its own tab, and its element with it
+					const host = tab.host;
+					tab.unbindHost?.();
+					if (!hostGone) host.close();
+				} else tab.iframe.src = 'about:blank';
 				if(!alreadyRemoved)chromeTabs.removeTab(tab.button);
 				tab.panel.remove();
 				// Cancelling a drag can emit tabReorder and sort the model during
@@ -933,7 +1146,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				tabMenu.replaceChildren(
 					entry('New Tab', () => createTab()),
 					entry('Reload', () => {
-						if(tab.frame)void tab.frame.reload();
+						if(tab.host)tab.host.reload();
+						else if(tab.frame)void tab.frame.reload();
 						else if(tab.url)void navigate(tab, tab.url);
 						else void renderHome(tab);
 					}),
@@ -1030,6 +1244,16 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 			// atomic move is unavailable so the caller can reload by URL instead.
 			const adoptTab = (tab: BrowserTab, live: LiveTabTransfer, restored: DockTab): boolean => {
 				if(!live.available())return false;
+				if(live.host){
+					// a host's tab (an embedded desktop) needs no reload either way: its element
+					// moves into this panel first, so the source can drop its own panel, or the
+					// host keeps it and this window lays it over the panel (bindHost)
+					const host = live.host;
+					placeFrame(tab.panel, host.element);
+					live.release();
+					bindHost(tab, host);
+					return true;
+				}
 				const panel: MovableParent = tab.panel;
 				if(typeof panel.moveBefore !== 'function')return false;
 				try {
@@ -1054,11 +1278,13 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				applyPageZoom();
 				return true;
 			};
-			const createTab = (target?: string, foreground = true, restored?: DockTab) => {
+			// restored: a tab another window hands over; adopted: a host's tab, already open
+			const createTab = (target?: string, foreground = true, restored?: DockTab, adopted?: HostTab) => {
 				if (closed) return;
 				const id = ++nextBrowserTabId;
-				chromeTabs.addTab({id: String(id), title: 'New Tab', favicon: browserFallbackIcon}, {
-					animate: !reducedMotion.matches, background: true,
+				// a host's tab arrives as it is, at once: it is already open
+				chromeTabs.addTab({id: String(id), title: 'New Tab', favicon: browserFallbackIcon()}, {
+					animate: !adopted && !reducedMotion.matches, background: true,
 				});
 				const button = chromeTabs.tabEls.at(-1);
 				if(!button)throw new Error('Chrome Tabs did not create its tab');
@@ -1097,10 +1323,14 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 					id, button, label, icon, close, panel, iframe, home, notice,
 					frame: null, owner: null, connection: null, frameNavigate: null, frameLoad: null, bridgeLoad: null,
 					innerDocument: null, url: null, title: 'New Tab',
-					favicon: browserFallbackIcon, request: 0, metadataRequest: 0, closed: false,
+					favicon: browserFallbackIcon(), request: 0, metadataRequest: 0, closed: false,
+					host: null, unbindHost: null,
 				};
 				tab.bridgeLoad = () => attachDocument(tab);
 				iframe.addEventListener('load', tab.bridgeLoad);
+				// a host tab's panel is out of sight when hidden, never out of layout: a frame
+				// that loses its box loses its scroll position
+				if(browserHost)panel.classList.add('vibe-browser-hosted');
 				tabs.push(tab);
 				display.append(panel);
 				button.addEventListener('click', (event) => {
@@ -1147,11 +1377,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				});
 				const live = restored ? liveTabs.get(restored) : undefined;
 				if(restored)liveTabs.delete(restored);
-				const adopted = !!restored && !!live && adoptTab(tab, live, restored);
+				const transferred = !!restored && !!live && adoptTab(tab, live, restored);
 				if(foreground || !active)switchTab(tab);
-				if (adopted) {
+				if(adopted)bindHost(tab, adopted);
+				if (transferred || adopted) {
 					// The adopted iframe already shows its page, so never navigate it again.
-					if(!tab.url)void renderHome(tab);
+					if(!tab.url && !tab.host)void renderHome(tab);
 				} else {
 					void connect(tab).catch((error: unknown) => {
 						if (!tab.closed && !target) setNotice(tab, 'Web proxy unavailable: ' + String(error instanceof Error ? error.message : error));
@@ -1165,7 +1396,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 						if(foreground)address.focus();
 					}
 				}
-				if(restored) {
+				if(restored && !tab.host) {
 					tab.title = restored.title;
 					tab.favicon = restored.favicon;
 					updateTab(tab);
@@ -1271,9 +1502,14 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				const destination = resolveAddress(address.value);
 				if (active && destination) void navigate(active, destination);
 			};
-			const command = async (name: 'back' | 'forward' | 'reload') => {
+			const command = async (name: 'back' | 'forward' | 'reload', hard = false) => {
 				dismissTabMenu();
 				const tab = active;
+				if (tab?.host) {
+					if (name === 'reload') tab.host.reload(hard);
+					else tab.host[name]();
+					return;
+				}
 				if (!tab?.frame) return;
 				try {
 					await tab.frame[name]();
@@ -1325,7 +1561,20 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				renderBookmarks();
 				updateActive();
 			});
-			menuToggle.addEventListener('click', () => updateMenu(menu.hidden));
+			menuToggle.addEventListener('click', () => {
+				if (!browserHost) return updateMenu(menu.hidden);
+				updateMenu(false);
+				browserHost.openMenu(menuToggle);
+			});
+			if (browserHost) {
+				tabStrip.addEventListener('contextmenu', (event) => {
+					event.preventDefault();
+					updateMenu(true);
+				});
+				win.element.addEventListener('pointerdown', () => {
+					if (active?.host) browserHost?.activate(active.host);
+				});
+			}
 			installStomp.addEventListener('click', () => void install('stomp'));
 			installPwa.addEventListener('click', () => void install('pwa'));
 			external.addEventListener('click', () => {
@@ -1354,7 +1603,39 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 			window.addEventListener('storage', syncBookmarks);
 			window.addEventListener('vibeos:bookmarks-changed', syncBookmarks);
 			window.addEventListener('vibeos:apps-changed', refreshInstalled);
-			const registration = { element: win.element, openTab: (target: string) => { createTab(target); } };
+			const registration: BrowserRegistration = {
+				element: win.element,
+				openTab: (target: string) => { createTab(target); },
+				adoptTab: (host, foreground) => { createTab(undefined, foreground, undefined, host); },
+				activeHostTab: () => active?.host ?? null,
+				z: () => Number(win.element.style.zIndex) || 0,
+				runKey: (key) => {
+					if (key === 'newTab') createTab();
+					else if (key === 'closeTab' && active) closeTab(active);
+					else if (key === 'restoreTab') {
+						const last = recentlyClosed.shift();
+						if (last) createTab(last.url || undefined);
+					} else void command('reload', key === 'hardReload');
+				},
+				release: () => {
+					syncTabOrder();
+					const element = win.element;
+					const state: HostWindowState = {
+						tabs: tabs.flatMap((tab) => tab.host ? [tab.host] : []),
+						active: active?.host ?? null,
+						bounds: {x: element.offsetLeft, y: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight},
+						maximized: win.isMaximized(),
+					};
+					releasing = true;
+					for (const tab of tabs) {
+						if (!tab.host) continue;
+						tab.unbindHost?.();
+						browserHost?.returnTab(tab.host);
+					}
+					win.close();
+					return state;
+				},
+			};
 			browserWindows.add(registration);
 			const snapshot = (tab: BrowserTab): DockTab => {
 				const item: DockTab = {
@@ -1362,10 +1643,20 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 					title: tab.title,
 					favicon: tab.favicon,
 				};
-				if(canMoveFrames() && !tab.closed){
+				const host = tab.host;
+				if(host && !tab.closed){
+					// a host's tab moves with or without an atomic move (adoptTab)
+					liveTabs.set(item, {
+						iframe: tab.iframe,
+						host,
+						available: () => !closed && !tab.closed && tab.host === host && !host.closed(),
+						release: () => releaseTab(tab),
+					});
+				}else if(canMoveFrames() && !tab.closed){
 					const iframe = tab.iframe;
 					liveTabs.set(item, {
 						iframe,
+						host: null,
 						available: () => !closed && !tab.closed && tab.iframe === iframe && iframe.isConnected,
 						release: () => releaseTab(tab),
 					});
@@ -1411,7 +1702,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 				const tab = tabs.find(item => item.button === detail.tabEl && !item.closed);
 				if(!tab)return;
 				const transferred = snapshot(tab);
-				const detached = launchBrowser(api, transferred.url ?? undefined, transferred);
+				const detached = launchBrowser(api, transferred.url ?? undefined, {initialTab: transferred});
 				const detachedGroup = browserDockGroups.get(detached.element);
 				if(!detachedGroup){
 					detached.close();
@@ -1422,7 +1713,9 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 			};
 			tabList.addEventListener('tabTearOff', tearOffTab);
 			renderBookmarks();
-			createTab(url, true, initialTab);
+			if (options.tabs?.length) {
+				for (const host of options.tabs) createTab(undefined, host === (options.active ?? options.tabs[0]), undefined, host);
+			} else createTab(url, true, options.initialTab);
 			return () => {
 				closed = true;
 				stopDrag();
@@ -1458,6 +1751,13 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 					}
 					if (tab.frameLoad) tab.iframe.removeEventListener('load', tab.frameLoad);
 					if (tab.bridgeLoad) tab.iframe.removeEventListener('load', tab.bridgeLoad);
+					if (tab.host) {
+						// closing the window closes its tabs; releasing it hands them back
+						const host = tab.host;
+						tab.unbindHost?.();
+						if (!releasing && !hostTabGone.has(tab)) host.close();
+						continue;
+					}
 					tab.iframe.src = 'about:blank';
 					tab.iframe.remove();
 				}
@@ -1465,4 +1765,35 @@ export function launchBrowser(api: DesktopAPI, url?: string, initialTab?: DockTa
 			};
 		},
 	});
+	if(options.maximized && !opened.isMaximized())opened.toggleMaximize();
+	return opened;
+}
+
+// the host's tabs, each in its window again (the state releaseHostTabs gave), and the window
+// of `focus` on top
+export function adoptHostWindows(api: DesktopAPI, windows: LaunchOptions[], focus: HostTab | null): void {
+	for(const options of windows)launchBrowser(api, undefined, options);
+	const owner = [...browserWindows].find((entry) => entry.activeHostTab() === focus);
+	if(owner)owner.element.dispatchEvent(new PointerEvent('pointerdown'));
+}
+
+// a tab the host opened while the desktop shows: in the browser window on top, as a page's
+// new tab opens in its own window
+export function adoptHostTab(api: DesktopAPI, tab: HostTab): void {
+	const top = [...browserWindows].sort((a, b) => b.z() - a.z())[0];
+	if(top)top.adoptTab(tab, true);
+	else launchBrowser(api, undefined, {tabs: [tab], active: tab});
+}
+
+// every browser window gives its host tabs back to the host and closes, top window last
+export function releaseHostTabs(): { windows: HostWindowState[]; focus: HostTab | null } {
+	const windows = [...browserWindows].sort((a, b) => a.z() - b.z());
+	const focus = windows.at(-1)?.activeHostTab() ?? null;
+	return {windows: windows.map((entry) => entry.release()).filter((state) => state.tabs.length), focus};
+}
+
+// a browser key the host heard (a key pressed in a page): the window on top runs it
+export function runHostKey(key: HostKey): void {
+	const top = [...browserWindows].sort((a, b) => b.z() - a.z())[0];
+	top?.runKey(key);
 }
