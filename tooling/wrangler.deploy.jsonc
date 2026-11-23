@@ -1,0 +1,25 @@
+// The vibeos Worker that serves https://vibeos.fracit.al (static assets only,
+// no script). tooling/deploy.mjs fills in assets.directory with a checked copy
+// of dist/ and deploys it; docs/DEPLOY.md. Kept out of the repository root so
+// Cloudflare's Git build does not pick it up.
+{
+	"name": "vibeos",
+	"account_id": "acb12ded70250e0c0ddd379d9583ed72",
+	"compatibility_date": "2026-11-19",
+	"assets": {
+		"directory": "",
+		// Workers rejects the catch-all `/* /index.html 200` rule of
+		// public/_redirects (written for Pages) as an infinite loop, so the
+		// deploy copy leaves that file out and deep links fall back here
+		"not_found_handling": "single-page-application"
+	},
+	"workers_dev": true,
+	"preview_urls": true,
+	"observability": {
+		"enabled": true,
+		"logs": {
+			"enabled": true,
+			"invocation_logs": true
+		}
+	}
+}

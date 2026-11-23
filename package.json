@@ -13,6 +13,8 @@
 		"build:lite": "node tooling/stage-dusk.mjs && npm run build:desktop && VIBEOS_VARIANT=lite astro build && node tooling/check-build.mjs --lite && node tooling/protect-build.mjs dist-lite",
 		"build:all": "npm run build && npm run build:lite",
 		"check:leaks": "node tooling/leak-gate.mjs dist && node tooling/leak-gate.mjs dist-lite",
+		"deploy": "node tooling/deploy.mjs",
+		"deploy:dry": "node tooling/deploy.mjs --dry-run",
 		"preview": "astro preview",
 		"preview:lite": "VIBEOS_VARIANT=lite astro preview",
 		"check": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/smoke-dusk-fs-patch.mjs && npm run build:desktop && node tooling/check-build.mjs --source"
