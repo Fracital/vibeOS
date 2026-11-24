@@ -50,7 +50,9 @@
 	pointer-events: none;
 }
 
-#vibeos-root[data-native-shell='native']
+/* booting and starting: the HTML shell exists for a failed native start, but it
+   is not the product. native: the real panel and desktop have painted. */
+#vibeos-root:is([data-native-shell='booting'], [data-native-shell='starting'], [data-native-shell='native'])
 	:is(
 		.vo-panel,
 		.vo-wallpaper,
@@ -61,6 +63,24 @@
 		.vo-desktop-popup
 	) {
 	display: none !important;
+}
+
+.vo-boot {
+	display: none;
+}
+
+#vibeos-root:is([data-native-shell='booting'], [data-native-shell='starting']) .vo-boot {
+	display: block;
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 42%;
+	z-index: 1;
+	margin: 0;
+	text-align: center;
+	color: #fff;
+	font-size: 14px;
+	pointer-events: none;
 }
 
 .vo-windows {

@@ -1692,11 +1692,12 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		apps.push(
 			{
 				id: 'native-gtk',
-				name: 'GTK (native)',
+				name: 'GTK',
 				genericName: 'Upstream GTK 3 on Broadway',
 				comment: 'Upstream GTK 3 on Broadway',
 				icon: nativeGtkIcon,
 				categories: ['Development', 'GTK', 'X-vibeOS-Native'],
+				noDisplay: true,
 				launch: () => openNativeGtk(api),
 			},
 			...[
@@ -1712,10 +1713,15 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 					comment: genericName as string,
 					icon: (spec as NativeAppSpec).icon,
 					categories: ['Development', 'GTK', 'X-vibeOS-Native'],
+					noDisplay: true,
 					launch: () => openNativeApp(api, spec as NativeAppSpec),
 				})
 			)
 		);
+		// the full build's menu is the native panel's. HTML launchers stay
+		// registered (the failure shell shows them again) but are not menu items,
+		// except vibeBrowser, which has no native program yet.
+		if (nativeEnabled) for (const app of apps) if (app.id !== 'browser') app.noDisplay = true;
 	return apps;
 }
 

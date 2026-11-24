@@ -131,6 +131,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	if(!root)throw new Error('Missing desktop root');
 	if(root.dataset.booted === 'true')return null;
 	root.dataset.booted = 'true';
+	// the full build does not present the HTML panels. They stay in the page
+	// for a failed native start, hidden until that failure.
+	root.dataset.nativeShell = nativeEnabled ? 'booting' : 'legacy';
+	if(nativeEnabled)workarea = {top: 0, right: 0, bottom: 0, left: 0};
 	if(host){
 		setBrowserHost(host);
 		setAssetPages(host.pages);
@@ -180,7 +184,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const applicationMenu = create('nav', 'vo-application-menu');
 	applicationMenu.setAttribute('aria-label', 'Applications');
 	applicationMenu.hidden = true;
-	root.append(wallpaper, windowsLayer, panel, applicationMenu);
+	const bootStatus = create('p', 'vo-boot', 'Starting the desktop');
+	bootStatus.setAttribute('role', 'status');
+	root.append(wallpaper, windowsLayer, panel, applicationMenu, bootStatus);
 	// Xfce intelligently hides a panel when another window overlaps it, not
 	// merely because that window has focus. The panel manager measures every
 	// panel from its untransformed geometry so hiding does not oscillate.
@@ -242,6 +248,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// set once the GTK window manager is installed (below)
 	let gtkWmLayoutChanged = (): void => {};
 	let nativeShellChanged = (): void => {};
+	let refreshApplicationMenu = (): void => {};
 	let legacyWorkarea: PanelInsets = {...workarea};
 	let nativeShellPreparing = false;
 	let nativeShellActive = false;
@@ -275,6 +282,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			xfconf.setProperty('xfdesktop','/backdrop/screen0/monitor0/workspace0/last-image',savedWallpaper);
 	} catch { /* storage unavailable */ }
 	const applyWorkarea = (next: PanelInsets): void => {
+		for(const edge of ['top', 'right', 'bottom', 'left'] as const)
+			root.style.setProperty('--vo-workarea-' + edge, next[edge] + 'px');
 		const changed = (['top', 'right', 'bottom', 'left'] as const).some(edge => workarea[edge] !== next[edge]);
 		workarea = {...next};
 		if(changed)for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')){
@@ -288,7 +297,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		root, changeWallpaper,
 		onChange(state){
 			legacyWorkarea = {...state.workarea};
-			if(!nativeShellActive)applyWorkarea(legacyWorkarea);
+			if(nativeShellActive){
+				applyWorkarea(nativePanelWorkarea());
+				return;
+			}
+			// no panel strut until a real panel exists. Zero is not a drawn panel.
+			if(root.dataset.nativeShell === 'booting' || root.dataset.nativeShell === 'starting'){
+				applyWorkarea({top: 0, right: 0, bottom: 0, left: 0});
+				return;
+			}
+			applyWorkarea(legacyWorkarea);
 		}
 	});
 	xfceLayoutReady = true;
@@ -823,7 +841,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		},
 	};
 
-	root.dataset.nativeShell = 'legacy';
+	if(!nativeEnabled)root.dataset.nativeShell = 'legacy';
 	const nativeShellListeners = new Set<() => void>();
 	let nativeShellNotifyQueued = false;
 	const notifyNativeShell = (): void => {
@@ -925,6 +943,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		applyWorkarea(legacyWorkarea);
 		gtkWmLayoutChanged();
 		nativeShellChanged();
+		refreshApplicationMenu();
 	};
 	window.addEventListener('vibeos:native-shell-state', event => {
 		const state = (event as CustomEvent<unknown>).detail;
@@ -960,7 +979,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	});
 	window.vibeosNativeShell = {
 		version: 1,
-		state: () => root.dataset.nativeShell === 'native' ? 'native' : root.dataset.nativeShell === 'starting' ? 'starting' : 'legacy',
+		state: () => {
+			const value = root.dataset.nativeShell;
+			if(value === 'native')return 'native';
+			if(value === 'starting' || value === 'booting')return 'starting';
+			return 'legacy';
+		},
 		windows: htmlWindows,
 		subscribe(listener){
 			nativeShellListeners.add(listener);
@@ -1021,7 +1045,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		{id: 'browser', title: 'vibeBrowser', icon: iconUrl('apps/16/internet-web-browser.png'), launch: () => api.openBrowser()},
 		{id: 'editor', title: 'Text Editor', icon: iconUrl('categories/16/applications-office.png'), launch: () => launchApp('text-editor')},
 		{id: 'shell', title: 'Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchApp('terminal')},
-		{id: 'terminal', title: 'JS Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchApp('js-terminal')},
+		// the JS terminal is a demo. The full build's panel does not launch it.
+		...(nativeEnabled ? [] : [{id: 'terminal', title: 'JS Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchApp('js-terminal')}]),
 		{id: 'settings', title: 'vibeOS Settings', icon: iconUrl('categories/16/package_settings.png'), launch: () => launchApp('settings')},
 		{id: 'emulator', title: 'Emulator', icon: iconUrl('apps/16/bash.png'), launch: () => api.openEmulator()},
 		{id: 'wallpaper', title: 'Wallpaper Picker', icon: iconUrl('apps/24/preferences-desktop-wallpaper.png'), launch: () => launchApp('wallpaper-picker')},
@@ -1111,6 +1136,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		applications = readApplications();
 		applicationMenu.replaceChildren(...applications.map(buildRow));
 	};
+	refreshApplicationMenu = renderApplicationMenu;
 	renderApplicationMenu();
 	const applyApplicationsMenuSettings = () => {
 		const channel = 'xfce4-panel';

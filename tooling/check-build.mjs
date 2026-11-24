@@ -195,7 +195,7 @@ const checkRuntime = async () => {
 		if(!js.includes(marker))report(`Bundled native desktop runtime missing ${marker}`);
 	}
 	// the native menu entries and their loader exist only in the full variant
-	for(const marker of ['GTK (native)', '/native/broadway/', '/native/session/', 'Native runtime not built']){
+	for(const marker of ['Starting the native GTK runtime...', '/native/broadway/', '/native/session/', 'Native runtime not built']){
 		if(lite && js.includes(marker))report(`Lite build bundles the native runtime entry ${JSON.stringify(marker)}`);
 		if(!lite && !js.includes(marker))report(`Full build is missing the native runtime entry ${JSON.stringify(marker)}`);
 	}

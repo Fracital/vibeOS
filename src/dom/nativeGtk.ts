@@ -140,7 +140,7 @@ const stopFrameWorkers = (child: NativeFrame | null) => {
 };
 
 export const nativeGtkApp: NativeAppSpec = {
-	title: 'GTK (native)',
+	title: 'GTK',
 	appId: 'native-gtk',
 	icon: nativeGtkIcon,
 	base: nativeGtkBase,
@@ -164,7 +164,7 @@ export const nativeGtkApp: NativeAppSpec = {
 // xfconfd keeping changes in IndexedDB, and a GTK window from another worker
 // for the tasklist
 export const nativePanelApp: NativeAppSpec = {
-	title: 'Xfce Panel (native)',
+	title: 'Xfce Panel',
 	appId: 'native-xfce-panel',
 	icon: nativePanelIcon,
 	base: '/native/xfce-panel/',
@@ -195,7 +195,7 @@ const sessionRunning = (frame: NativeFrame) => {
 // Log Out runs upstream xfce4-session-logout, which asks the session manager
 // over D-Bus, and xfce4-session shows its own logout dialog
 export const nativeSessionApp: NativeAppSpec = {
-	title: 'Xfce Session (native)',
+	title: 'Xfce Session',
 	appId: 'native-xfce-session',
 	icon: nativeSessionIcon,
 	base: '/native/xfce-session/',
@@ -235,7 +235,7 @@ export const nativeSessionApp: NativeAppSpec = {
 // and starts upstream xfce4-panel as its session client; the panel's Log Out
 // action runs xfce4-session-logout, and the session ends with its dialog
 export const nativeDesktopApp: NativeAppSpec = {
-	title: 'Xfce Desktop (native)',
+	title: 'Xfce Desktop',
 	appId: 'native-xfce-desktop',
 	icon: nativeDesktopIcon,
 	base: '/native/xfce-desktop/',
@@ -267,7 +267,7 @@ export const nativeDesktopApp: NativeAppSpec = {
 // DESKTOP type window covering the Broadway screen; settings persist in
 // IndexedDB like the panel's
 export const nativeXfdesktopApp: NativeAppSpec = {
-	title: 'xfdesktop (native)',
+	title: 'xfdesktop',
 	appId: 'native-xfdesktop',
 	icon: nativeXfdesktopIcon,
 	base: '/native/xfdesktop/',

@@ -43,20 +43,6 @@ Name=Mousepad Preferences
 Exec=mousepad --preferences
 `;
 
-// the notification test of the session (notify-send to xfce4-notifyd), a
-// vibeOS file for a native program
-const testNotificationDesktop = `[Desktop Entry]
-Version=1.5
-Type=Application
-Name=Test Notification
-Comment=notify-send through the session bus to xfce4-notifyd
-Icon=dialog-information
-Exec=notify-send --icon=dialog-information "Hello from vibeOS" "This notification was sent by notify-send over D-Bus and drawn by xfce4-notifyd."
-Terminal=false
-StartupNotify=false
-Categories=Development;X-vibeOS-Native;
-`;
-
 const readRange = async (url: string, start: number, end: number): Promise<Uint8Array> => {
 	const response = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
 	if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
@@ -123,7 +109,14 @@ const install = async (api: DesktopAPI): Promise<void> => {
 	}
 	if (!files.some((file) => file.path.endsWith('/org.xfce.mousepad.desktop')))
 		files.push({ path: systemApplicationsDir + '/org.xfce.mousepad.desktop', text: mousepadDesktop });
-	files.push({ path: systemApplicationsDir + '/vibeos-test-notification.desktop', text: testNotificationDesktop });
+	// gtk-client is the demo window. It is not a menu program.
+	for (const file of files) {
+		const leaf = file.path.slice(file.path.lastIndexOf('/') + 1);
+		if (leaf !== 'vibeos-gtk-client.desktop' && leaf !== 'gtk3-demo.desktop') continue;
+		if (/^NoDisplay=true\s*$/m.test(file.text)) continue;
+		if (/^NoDisplay=/m.test(file.text)) file.text = file.text.replace(/^NoDisplay=.*$/m, 'NoDisplay=true');
+		else file.text = file.text.replace(/\[Desktop Entry\][^\n]*\n/, (header) => header + 'NoDisplay=true\n');
+	}
 	setNativeApplications(files, programs, async (argv, entry) => {
 		const pid = await openNativeSessionApp(api, {
 			title: entry?.name ?? argv[0],

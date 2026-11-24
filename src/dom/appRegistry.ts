@@ -413,10 +413,33 @@ export const applicationOrigin = (entry: DesktopEntry): ApplicationFile['origin'
 	(state.disk?.system ?? state.system).get(entry.path)?.origin ??
 	null;
 
+// demos and the retired per-app runtimes. They stay launchable by id, but they
+// are not menu items on the full build, including after the HTML shell returns.
+const hiddenFromMenu = (appId: string): boolean =>
+	appId === 'windowtest' ||
+	appId === 'js-terminal' ||
+	appId === 'transcript' ||
+	appId === 'native-gtk' ||
+	appId === 'native-panel' ||
+	appId === 'native-xfce-session' ||
+	appId === 'native-xfce-desktop' ||
+	appId === 'native-xfdesktop';
+
+const htmlShell = (): boolean => {
+	const shell = document.getElementById('vibeos-root')?.dataset.nativeShell;
+	return shell == null || shell === 'legacy';
+};
+
 // garcon's visibility: NoDisplay, Hidden, OnlyShowIn/NotShowIn for XFCE,
 // and a TryExec or Exec program that exists
 export const entryVisible = (entry: DesktopEntry): boolean => {
-	if (entry.noDisplay || entry.hidden) return false;
+	const opened = entry.argv?.[0] === 'vibeos-open' ? (entry.argv[1] ?? '') : '';
+	if (entry.noDisplay || entry.hidden) {
+		// full-build HTML launchers are NoDisplay so the native menu stays native.
+		// the HTML shell, including a failed native start, shows them again.
+		const restore = htmlShell() && opened !== '' && !hiddenFromMenu(opened) && !nativeTwinAvailable(opened);
+		if (!restore) return false;
+	}
 	if (entry.argv?.[0] === 'vibeos-open' && nativeTwinAvailable(entry.argv[1] ?? '')) return false;
 	if (entry.onlyShowIn.length && !entry.onlyShowIn.includes(currentDesktop)) return false;
 	if (entry.notShowIn.includes(currentDesktop)) return false;

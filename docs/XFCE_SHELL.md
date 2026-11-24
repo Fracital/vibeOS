@@ -7,12 +7,19 @@ windows. The lite build and an embedded desktop always keep the legacy shell.
 
 ## Startup and ownership
 
-`bootDesktop()` builds the legacy shell first. This gives the page a usable,
-visible first paint and lets an HTML application open before any wasm runtime
-is ready. Native startup is asynchronous and runs only after the applications
-folder has been synchronized to the shared file system. Garcon has no file
-monitor in this runtime, so starting the panel earlier would give it an
-incomplete Applications Menu.
+On the full build, `bootDesktop()` does not present the legacy panels. The
+first paint is a plain boot status ("Starting the desktop") on the desktop
+background. The legacy panels, wallpaper and icons are in the page but hidden.
+They are not a second panel, and they are not what a working full build shows.
+
+Native startup is asynchronous and runs only after the applications folder has
+been synchronized to the shared file system. Garcon has no file monitor in this
+runtime, so starting the panel earlier would give it an incomplete Applications
+Menu. When xfce4-panel and xfdesktop have both painted, the boot status goes
+away and those real surfaces are the desktop. If the native session fails to
+start, the legacy shell becomes visible. That is the failure path. The lite
+build and an embedded desktop have no native runtime, so they show the legacy
+shell immediately.
 
 `startNativeShell()` in `src/dom/nativeSession.ts` starts one xfdesktop and one
 xfce4-panel with `nativeOnly` in the existing `/native/session/` runtime. They
@@ -137,7 +144,8 @@ VIBEOS_SHELL_SCRATCH=/tmp/claude-1000/-home-dev-src-vibeos/9671494b-64d1-4171-a8
 `--baseline` runs only the first-paint, pre-takeover window and lite checks.
 This is useful while native takeover is being implemented. The full run checks:
 
-1. legacy panel, Applications button and wallpaper at the first desktop paint;
+1. a plain boot status at the first desktop paint, with no legacy panel,
+   Applications button or wallpaper, and no fake panel strut;
 2. the HTML windowtest demo (`spicy!`) opened before takeover, with its title,
    icon and workarea;
 3. native panel and xfdesktop takeover, legacy shell hiding, native panel
@@ -145,19 +153,25 @@ This is useful while native takeover is being implemented. The full run checks:
 4. the pre-takeover window appearing once in the native tasklist with its real
    title and icon;
 5. Super opening the native menu, not the hidden legacy menu;
-6. the native Applications Menu launching the HTML Markdown after takeover;
-7. both HTML windows appearing once with matching titles and icons;
-8. native tasklist activate, minimize, restore, Maximize, Unmaximize and Close
-   actions, including DOM state, exact maximized workarea and restored geometry;
-9. the same native menu launching Mousepad as one real native process and GTK
+6. no menu label containing "(native)", and no demo or retired per-app runtime
+   (windowtest, JS Terminal, Test Notification, GTK demo, the old panel,
+   session and desktop launchers) in the menu, while Mousepad and vibeBrowser
+   are listed. vibeBrowser is the one HTML application in the full build's
+   menu, because it has no native program yet;
+7. the native menu launching vibeBrowser, both HTML windows appearing once in
+   the native tasklist, and the tasklist buttons minimizing, restoring,
+   maximizing to the native workarea, unmaximizing and closing them. Upstream
+   sorts the buttons by class group, so the smoke finds which button is which
+   from what a click on the first one does;
+8. the same native menu launching Mousepad as one real native process and GTK
    window with the correct identity;
-10. no duplicate session, panel, desktop, application entry, launcher or HTML
-    stand-in, and no native session FAIL line;
-11. native session death restoring the legacy shell without moving the
-    surviving HTML window;
-12. Super opening the restored legacy menu;
-13. lite remaining legacy with no native frame or native applications;
-14. no uncaught page, worker or service-worker error.
+9. no duplicate session, panel, desktop, application entry, launcher or HTML
+   stand-in, and no native session FAIL line;
+10. native session death restoring the legacy shell without moving the
+   surviving HTML window;
+11. Super opening the restored legacy menu;
+12. lite remaining legacy with no native frame or native applications;
+13. no uncaught page, worker or service-worker error.
 
 Screenshots and `session-log.txt` go to `.parity/xfce-shell/`.
 
