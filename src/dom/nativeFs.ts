@@ -302,16 +302,19 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			// a stat failure leaves the attributes of the last load
 		}
 	};
-	const writeOut = async (path: string, bytes: Uint8Array): Promise<void> => {
+	// a change this server makes at path, whose change events it skips
+	const own = async (path: string, change: () => Promise<unknown>): Promise<void> => {
 		writing.set(path, (writing.get(path) ?? 0) + 1);
 		try {
-			await raw.writeFileBytes(path, bytes, DESKTOP_USER);
+			await change();
 		} finally {
 			const left = (writing.get(path) ?? 1) - 1;
 			if (left > 0) writing.set(path, left);
 			else writing.delete(path);
 		}
 	};
+	const writeOut = (path: string, bytes: Uint8Array): Promise<void> =>
+		own(path, () => raw.writeFileBytes(path, bytes, DESKTOP_USER));
 	const flushFile = async (file: OpenFile): Promise<void> => {
 		if (file.timer) {
 			clearTimeout(file.timer);
@@ -594,9 +597,14 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 					await load(replaced).catch(() => undefined);
 					unlinkFile(replaced);
 				}
-				// the memory store replaces nothing on rename
-				if (target && mountOf(to) === NATIVE_TMP) await raw.rm(to, { recursive: true }, DESKTOP_USER);
-				await raw.rename(from, to, DESKTOP_USER);
+				// the memory store replaces nothing on rename. Both changes are
+				// this server's own: the moves below are the only ones, so the
+				// layout's events for them must not move the numbers and the open
+				// file first (moving them twice drops both)
+				await own(to, async () => {
+					if (target && mountOf(to) === NATIVE_TMP) await raw.rm(to, { recursive: true }, DESKTOP_USER);
+					await raw.rename(from, to, DESKTOP_USER);
+				});
 				moveInos(from, to);
 				moveFiles(from, to);
 				bump();
