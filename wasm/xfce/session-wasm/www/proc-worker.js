@@ -212,10 +212,34 @@ self.onmessage = (e)=>{
 		mod._free(ptr);
 		if(res < 0)post({ type: 'output', fd: 2, text: `vibeos-proc: FAIL deliver to display stream ${msg.stream}: ${res}` });
 	};
+	// the compiled module comes from the page (proc-kernel.mjs compiles each
+	// wasm file once for every process of it); a program linked without
+	// instantiateWasm in INCOMING_MODULE_JS_API never asks and compiles its
+	// own, as before
+	const wasmUrl = new URL(script.replace(/\.js$/, '.wasm'), self.location.href).href;
+	let wasmWaiter = null;
+	const instantiateWasm = (imports, receive)=>{
+		const own = ()=>WebAssembly.instantiateStreaming(fetch(wasmUrl), imports).then((r)=>receive(r.instance, r.module));
+		wasmWaiter = (msg)=>{
+			wasmWaiter = null;
+			if(msg.module == null) {
+				post({ type: 'output', fd: 2, text: `vibeos-proc: the page has no compiled ${wasmUrl} (${msg.error}), compiling it here` });
+				own();
+				return;
+			}
+			WebAssembly.instantiate(msg.module, imports).then((instance)=>receive(instance, msg.module), (err)=>{
+				post({ type: 'output', fd: 2, text: `vibeos-proc: FAIL instantiate ${wasmUrl}: ${err && err.message ? err.message : err}` });
+				finish(1);
+			});
+		};
+		post({ type: 'wasm-module', url: wasmUrl });
+		return {};
+	};
 	self.onmessage = (event)=>{
 		const msg = event.data;
 		if(msg && msg.type === 'deliver')deliver(msg);
 		if(msg && msg.type === 'native-shell-state')nativeShell.update(msg.windows || []);
+		if(msg && msg.type === 'wasm-module' && msg.url === wasmUrl && wasmWaiter)wasmWaiter(msg);
 	};
 
 	// the root file system: directories, files as views into the shared
@@ -278,6 +302,7 @@ self.onmessage = (e)=>{
 		arguments: argv.slice(1),
 		thisProgram: argv[0],
 		mainScriptUrlOrBlob: script,
+		instantiateWasm,
 		vibeosProc,
 		iceWasm,
 		dbusWasm,

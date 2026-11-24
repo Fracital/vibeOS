@@ -793,6 +793,14 @@ const runtimes = [
 		['xfconfd', 'upstream xfconfd 4.21.2 as a process (the user\'s channels in the shared home)'],
 		['xfconf-query', 'upstream xfconf-query 4.21.2, one process per command'],
 	];
+	// one module for several programs (build-vibeos-session-wasm.sh shared,
+	// multicall.py): GTK and its stack once; their own .js/.wasm are not built
+	const shared = [
+		['gtk-shell', 'upstream xfce4-panel, xfdesktop and xfce4-notifyd in one module (CLIENT role), each process started as one of them', ['xfce4-panel', 'xfdesktop', 'xfce4-notifyd']],
+		['gtk-apps', 'upstream xfce4-settings-manager, xfce4-appearance-settings, xfce4-mime-settings, xfce4-settings-editor, xfce4-mime-helper, xfce4-notifyd-config, xfce4-appfinder and xfce4-session-logout in one module (CLIENT role), each process started as one of them', ['xfce4-settings-manager', 'xfce4-appearance-settings', 'xfce4-mime-settings', 'xfce4-settings-editor', 'xfce4-mime-helper', 'xfce4-notifyd-config', 'xfce4-appfinder', 'xfce4-session-logout']],
+	];
+	const inShared = new Set(shared.flatMap(([, , members]) => members));
+	const own = programs.filter(([name]) => !inShared.has(name));
 	runtimes.push({
 		id: 'session',
 		runtime: 'session',
@@ -802,10 +810,10 @@ const runtimes = [
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
 		build: [...union(parts.map((e) => e.build)), buildPanel, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
 		components: union(parts.map((e) => e.components)),
-		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...programs.map(([name]) => `${name}.wasm`)],
+		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
 		files: [
 			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
 			['vibeos-session.mjs', 'vibeOS session page: the root file system, the kernel\'s file system (IndexedDB home), the bus, the kernel, xfconfd, xfce4-notifyd and window.vibeosSession'],
@@ -820,7 +828,8 @@ const runtimes = [
 			['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus bus module (bus router)'],
 			['gdbus-wasm-bus.mjs', 'Emscripten loader for gdbus-wasm-bus.wasm'],
 			['gdbus-wasm-bus.wasm', 'GLib GDBusDaemon as the session bus (wasm:bus=session)'],
-			...programs.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
+			...shared.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
+			...own.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
 		],
 		ignore: [],
 		about: [
@@ -830,6 +839,10 @@ const runtimes = [
 			'xfce4-notifyd, libnotify\'s notify-send, xfce4-about, xfconfd and',
 			'xfconf-query, each program a process of one vibeOS process kernel with one',
 			'shared file system. The .wasm modules statically link the libraries below;',
+			'gtk-shell.wasm holds xfce4-panel, xfdesktop and xfce4-notifyd, and',
+			'gtk-apps.wasm the settings dialogs, xfce4-appfinder, xfce4-notifyd-config',
+			'and xfce4-session-logout; the programs of one module share',
+			'one copy of those libraries;',
 			'rootfs.data holds fonts, icons, themes and the programs\' data files.',
 		],
 		vibeos: 'index.html, vibeos-session.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, proc-worker.js, the process kernel\'s C side (wasm/xfce/session-wasm/proc), vibeos-gtk-frame.c, gdbus-no-fd-passing.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',

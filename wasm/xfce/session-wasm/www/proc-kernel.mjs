@@ -76,7 +76,10 @@ const core = new Set([3, 4, 5, 6, 7, 8, 11, 24, 25, 31]);
 const int32s = (...v)=>new Uint8Array(new Int32Array(v).buffer);
 
 export class ProcKernel {
-	// programs: { name: { script, factory, display } }, log (line) => void;
+	// programs: { name: { script, factory, display, entry } }, log (line) => void;
+	// entry: the program's name in a module that holds several programs
+	// (build-vibeos-session-wasm.sh, multicall.py); the process gets it as
+	// VIBEOS_PROGRAM, which the module's main () reads and removes;
 	// display: { createWorker (proc, init, onMessage) => Worker, onExit (proc) };
 	// fs: a started KernelFs (default: one in memory, home /home/xfce);
 	// rootfs: { buffer: SharedArrayBuffer, index } the read-only root file
@@ -108,6 +111,10 @@ export class ProcKernel {
 		this.dbusRouter = dbusRouter;
 		this.display = display;
 		this.workerUrl = workerUrl;
+		// url => Promise<WebAssembly.Module>: each wasm file is fetched and
+		// compiled once on the page, and every process of it instantiates that
+		// one compiled module (proc-worker.js, 'wasm-module')
+		this.modules = new Map();
 		this.nextPid = 100;
 		this.nextEndpoint = 1;
 		this.procs = new Map();
@@ -290,6 +297,7 @@ export class ProcKernel {
 			const at = e.indexOf('=');
 			if(at > 0)env[e.slice(0, at)] = e.slice(at + 1);
 		});
+		if(program.entry)env.VIBEOS_PROGRAM = program.entry;
 		this.event('spawn', { pid, ppid, name, argv: proc.argv, pgid: proc.pgid, sid: proc.sid });
 		this.log(`kernel: spawn ${name} pid ${pid} (parent ${ppid}) argv ${JSON.stringify(proc.argv)}`);
 		const onMessage = (msg)=>{
@@ -953,6 +961,22 @@ export class ProcKernel {
 		this.log(`${proc.name}[${proc.pid}]: ${text}`);
 	}
 
+	// the compiled module of URL, fetched and compiled once per page; a
+	// failed compile is forgotten so a later process tries again
+	compiled(url) {
+		let module = this.modules.get(url);
+		if(module == null) {
+			const started = performance.now();
+			module = WebAssembly.compileStreaming(fetch(url)).then((m)=>{
+				this.log(`kernel: compiled ${url.slice(url.lastIndexOf('/') + 1)} in ${Math.round(performance.now() - started)} ms`);
+				return m;
+			});
+			module.catch(()=>this.modules.delete(url));
+			this.modules.set(url, module);
+		}
+		return module;
+	}
+
 	onMessage(proc, msg) {
 		switch(msg.type) {
 		case 'inbox':
@@ -986,6 +1010,20 @@ export class ProcKernel {
 		case 'proc-exit':
 			this.reap(proc, msg.code, 0);
 			break;
+		case 'wasm-module': {
+			// a process asks for its compiled module (proc-worker.js)
+			const worker = proc.worker;
+			this.compiled(msg.url).then(
+				(module)=>{
+					if(worker && proc.worker === worker && !proc.exited)worker.postMessage({ type: 'wasm-module', url: msg.url, module });
+				},
+				(err)=>{
+					this.log(`kernel: FAIL compile ${msg.url}: ${err && err.message ? err.message : err}`);
+					if(worker && proc.worker === worker && !proc.exited)worker.postMessage({ type: 'wasm-module', url: msg.url, error: String(err && err.message ? err.message : err) });
+				}
+			);
+			break;
+		}
 		case 'ice-listen':
 			if(this.iceListeners.has(msg.path))this.log(`kernel: FAIL ICE listener ${msg.path} exists`);
 			this.iceListeners.set(msg.path, { pid: proc.pid, fd: msg.fd });

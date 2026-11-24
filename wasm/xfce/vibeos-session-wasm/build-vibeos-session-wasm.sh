@@ -117,6 +117,9 @@ nofd_wraps=(g_dbus_connection_call_with_unix_fd_list g_dbus_connection_call_with
 # instead of reaching VTE's throwing setters (vte-after-dispose.c)
 vte_obj="$obj/vte-after-dispose.o"
 vte_wraps=(gtk_widget_destroy g_object_set)
+# xfconfd only: a line on stdout once it owns org.xfce.Xfconf, which the page
+# waits for instead of polling with xfconf-query (xfconfd-ready.c)
+xfconfd_ready_obj="$obj/xfconfd-ready.o"
 
 # wasm-ld can emit invalid code for a --wrap whose __real_ symbol nothing
 # else pulls in (build-terminal-wasm.sh validate_wasm): every module is
@@ -165,8 +168,11 @@ stage1() {
 	# shellcheck disable=SC2046
 	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gtk+-3.0) -c "$here/vte-after-dispose.c" -o "$vte_obj" \
 		>> "$logs/runtime-compile.log" 2>&1 || fail "vte-after-dispose.c (see $logs/runtime-compile.log)"
+	# shellcheck disable=SC2046
+	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gio-2.0) -c "$here/xfconfd-ready.c" -o "$xfconfd_ready_obj" \
+		>> "$logs/runtime-compile.log" 2>&1 || fail "xfconfd-ready.c (see $logs/runtime-compile.log)"
 	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
-	note "PASS kernel C side: vibeos-proc.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o"
+	note "PASS kernel C side: vibeos-proc.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o"
 }
 
 # --------------------------------------------------------------------
@@ -200,6 +206,32 @@ programs=(
 	"busybox create_busybox 0 own -"
 )
 aliases=(xfrun4=xfce4-appfinder Thunar=thunar)
+
+# Shared modules: NAME FACTORY PROGRAM... One module holds these programs,
+# with GTK and the rest of the stack once (multicall.py): every process of
+# them is an instance of that module, which the page compiles once, and the
+# program table names it as their script with the program as "entry". The
+# programs keep their rows above; their own .js/.wasm are not linked. The
+# panel, the desktop and the notification daemon are what the session starts
+# at login, so they share one module. The settings dialogs, the application
+# finder, the notification settings and the logout dialog share another,
+# which loads when the first of them starts. Every other program still loads
+# only when it is started. A module is one program for licensing: VTE has
+# GPL-3.0-or-later files and xfce4-settings and xfconf GPL-2.0-only ones, so
+# xfce4-terminal never shares a module with those.
+shared=(
+	"gtk-shell createVibeosGtkShell xfce4-panel xfdesktop xfce4-notifyd"
+	"gtk-apps createVibeosGtkApps xfce4-settings-manager xfce4-appearance-settings xfce4-mime-settings xfce4-settings-editor xfce4-mime-helper xfce4-notifyd-config xfce4-appfinder xfce4-session-logout"
+)
+# the shared module of program $1, or nothing
+shared_module() {
+	local entry module
+	for entry in "${shared[@]}"; do
+		read -r module _ members <<< "$entry"
+		[[ " $members " == *" $1 "* ]] && { printf '%s\n' "$module"; return; }
+	done
+	return 0
+}
 
 # --------------------------------------------------------------------
 # Stage 2: the root file system
@@ -301,11 +333,13 @@ proc_link=(
 	-Wl,--wrap=exit "${wraps[@]/#/-Wl,--wrap=}" "${passwd_ldflags[@]}"
 	-sALLOW_MEMORY_GROWTH=1 -sERROR_ON_UNDEFINED_SYMBOLS=1 --js-library "$kfd_js"
 	-sEXPORTED_RUNTIME_METHODS=FS,ENV,HEAPU8,UTF8ToString -sEXPORTED_FUNCTIONS=_main,_malloc,_free
-	"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,print,printErr,preRun,onExit,onAbort]"
+	"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,instantiateWasm,print,printErr,preRun,onExit,onAbort]"
 )
 
-link_saved() {
-	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" begin=$SECONDS add_frame=0 extra_exports=''
+# writes $work/NAME-link.sh, the session link of a program from its saved
+# link (relink.py)
+relink_saved() {
+	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" add_frame=0 extra_exports=''
 	[[ -s "$script" ]] || fail "missing saved link $script (run that program's build)"
 	[[ -s "$nofd_obj" ]] || fail "missing $nofd_obj (run --stage=1)"
 	case "$name" in
@@ -324,6 +358,11 @@ link_saved() {
 	python3 -I "$here/relink.py" "$script" "$dir" "$www/$name.js" "$kfd_js" "${runtime_objs[*]} $extra_objs" "${wraps[*]} $extra_wraps" "$frame_obj" "$add_frame" "$extra_exports" \
 		> "$work/$name-link.sh" 2> "$logs/$name-relink.log" || fail "relink.py $name: $(cat "$logs/$name-relink.log")"
 	grep -q -- "-sEXPORT_NAME=$factory\b" "$work/$name-link.sh" || fail "$name: the saved link does not export $factory"
+}
+
+link_saved() {
+	local name="$1" begin=$SECONDS
+	relink_saved "$@"
 	bash "$work/$name-link.sh" > "$logs/$name-link.log" 2>&1 || {
 		grep -E 'error|undefined symbol|duplicate symbol' "$logs/$name-link.log" | head -30 >&2
 		fail "link of $name (see $logs/$name-link.log)"
@@ -335,6 +374,37 @@ link_saved() {
 	optimize "$www/$name.wasm"
 	rm -f -- "$www/$name.data"
 	note "PASS linked $name in $((SECONDS - begin)) s: $(stat -c %s "$www/$name.wasm") bytes ($(cat "$logs/$name-relink.log"))"
+}
+
+# one module for several programs: their session links merged (multicall.py)
+link_shared() {
+	local module="$1" factory="$2" begin=$SECONDS entry name f link dir args=()
+	shift 2
+	for name in "$@"; do
+		for entry in "${programs[@]}"; do
+			read -r f _ _ link dir <<< "$entry"
+			[[ "$f" == "$name" ]] || continue
+			read -r _ f _ <<< "$entry"
+			relink_saved "$name" "$f" "$link" "$dir"
+			args+=("$name=$work/$name-link.sh")
+			rm -f -- "$www/$name.js" "$www/$name.wasm" "$www/$name.data"
+		done
+	done
+	(($# == ${#args[@]})) || fail "$module: a program of the module is not in the program table"
+	rm -rf -- "${work:?}/${module:?}"
+	python3 -I "$here/multicall.py" "$www/$module.js" "$factory" "$work/$module" "$demo/toolchains/emsdk/upstream/bin" "$obj/self-dlfcn.o" "${args[@]}" \
+		> "$work/$module-link.sh" 2> "$logs/$module-relink.log" || fail "multicall.py $module: $(cat "$logs/$module-relink.log")"
+	bash "$work/$module-link.sh" > "$logs/$module-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol|duplicate symbol' "$logs/$module-link.log" | head -30 >&2
+		fail "link of $module (see $logs/$module-link.log)"
+	}
+	no_signature_mismatch "$logs/$module-link.log"
+	grep -q 'Module\["mainScriptUrlOrBlob"\]' "$www/$module.js" || fail "$module.js does not take mainScriptUrlOrBlob"
+	grep -q 'Module\["instantiateWasm"\]' "$www/$module.js" || fail "$module.js does not take instantiateWasm"
+	validate "$www/$module.wasm"
+	optimize "$www/$module.wasm"
+	rm -f -- "$www/$module.data"
+	note "PASS linked $module ($*) in $((SECONDS - begin)) s: $(stat -c %s "$www/$module.wasm") bytes ($(cat "$logs/$module-relink.log"))"
 }
 
 link_about() {
@@ -355,7 +425,7 @@ link_about() {
 		-sMODULARIZE=1 -sEXPORT_NAME=createXfce4About -sENVIRONMENT=web,worker -sASSERTIONS=0 -O0 --profiling-funcs \
 		-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_broadway_wasm_client_deliver \
 		-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,ENV,FS,wasmMemory \
-		"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,print,printErr,preRun,onExit,onAbort]" \
+		"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,instantiateWasm,print,printErr,preRun,onExit,onAbort]" \
 		-o "$www/xfce4-about.js" > "$logs/xfce4-about-link.log" 2>&1 || {
 		grep -E 'error|undefined symbol|duplicate symbol' "$logs/xfce4-about-link.log" | head -30 >&2
 		fail "link of xfce4-about (see $logs/xfce4-about-link.log)"
@@ -430,17 +500,27 @@ link_busybox() {
 }
 
 stage3() {
-	local entry name factory display link dir xb="$dbus/build-xfconf-4.21.2"
+	local entry name factory display link dir module members xb="$dbus/build-xfconf-4.21.2"
 	shopt -s dotglob
+	for entry in "${shared[@]}"; do
+		read -r module factory members <<< "$entry"
+		# shellcheck disable=SC2086
+		[[ -n "$only_program" && "$only_program" != "$module" && " $members " != *" $only_program "* ]] && continue
+		check_disk
+		# shellcheck disable=SC2086
+		link_shared "$module" "$factory" $members
+	done
 	for entry in "${programs[@]}"; do
 		read -r name factory display link dir <<< "$entry"
 		[[ -n "$only_program" && "$only_program" != "$name" ]] && continue
+		[[ -n "$(shared_module "$name")" ]] && continue
 		check_disk
 		case "$name" in
 		xfce4-about) link_about ;;
 		iceauth) link_iceauth ;;
 		xfconfd)
-			link_xfconf xfconfd createXfconfd "$xb"/xfconfd/xfconfd.js.p/*.o \
+			[[ -s "$xfconfd_ready_obj" ]] || fail "missing $xfconfd_ready_obj (run --stage=1)"
+			link_xfconf xfconfd createXfconfd "$xb"/xfconfd/xfconfd.js.p/*.o "$xfconfd_ready_obj" -Wl,--wrap=g_bus_own_name \
 				"$xb/common/libxfconf-common.a" "$xb/common/libxfconf-dbus.a" \
 				"$xb/common/libxfconf-gvaluefuncs.a" "$prefix/lib/libxfce4util.a"
 			;;
@@ -459,10 +539,12 @@ stage3() {
 # Stage 4: the page
 # --------------------------------------------------------------------
 stage4() {
-	local entry name factory display link dir f first=1
+	local entry name factory display link dir f module script first=1
 	for entry in "${programs[@]}"; do
 		read -r name _ <<< "$entry"
-		[[ -s "$www/$name.js" && -s "$www/$name.wasm" ]] || fail "missing program $name (stage 3)"
+		module="$(shared_module "$name")"
+		[[ -s "$www/${module:-$name}.js" && -s "$www/${module:-$name}.wasm" ]] || fail "missing program $name (stage 3)"
+		[[ -z "$module" || ! -e "$www/$name.wasm" ]] || fail "$www/$name.wasm is left from before $name was in $module (run --stage=3)"
 	done
 	[[ -s "$www/rootfs.data" && -s "$www/rootfs.json" ]] || fail 'missing root file system (stage 2)'
 	printf '%s  %s\n' "$rawinflate_pin" "$gtk_src/gdk/broadway/rawinflate.min.js" | sha256sum --check --status ||
@@ -473,14 +555,24 @@ stage4() {
 		[[ "$broadway_js" != "$gtk_src/gdk/broadway/broadway.js" ]] || fail 'pin mismatch: upstream broadway.js'
 		note "INFO broadway.js: $broadway_js (VIBEOS_BROADWAY_JS, sha256 $(sha256sum "$broadway_js" | cut -d' ' -f1))"
 	fi
-	# the program table the page reads: name -> { script, factory, display }
+	# the program table the page reads: name -> { script, factory, display },
+	# and the program's name in the module as entry for a shared module
 	{
 		printf '{\n'
 		for entry in "${programs[@]}"; do
 			read -r name factory display link dir <<< "$entry"
 			[[ $first == 1 ]] || printf ',\n'
 			first=0
-			printf '\t"%s": { "script": "%s.js", "factory": "%s", "display": %s }' "$name" "$name" "$factory" "$([[ $display == 1 ]] && echo true || echo false)"
+			module="$(shared_module "$name")"
+			if [[ -n "$module" ]]; then
+				for f in "${shared[@]}"; do
+					read -r script factory _ <<< "$f"
+					[[ "$script" == "$module" ]] && break
+				done
+				printf '\t"%s": { "script": "%s.js", "factory": "%s", "display": %s, "entry": "%s" }' "$name" "$module" "$factory" "$([[ $display == 1 ]] && echo true || echo false)" "$name"
+			else
+				printf '\t"%s": { "script": "%s.js", "factory": "%s", "display": %s }' "$name" "$name" "$factory" "$([[ $display == 1 ]] && echo true || echo false)"
+			fi
 		done
 		for entry in "${aliases[@]}"; do
 			printf ',\n\t"%s": { "alias": "%s" }' "${entry%%=*}" "${entry#*=}"

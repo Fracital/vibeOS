@@ -41,8 +41,9 @@ workers (proc-worker.js), one per process
 At load the page fetches the root file system, opens the home directory
 (inside vibeOS: attaches to the vibeOS kernel's file system; standalone:
 IndexedDB database `vibeos-session-home`, or `/etc/skel` for a new one),
-starts the bus, the kernel, then `xfconfd` (it waits until `xfconf-query`
-answers) and `xfce4-notifyd`, then the programs of `?apps=`.
+starts the bus, the kernel, then `xfconfd` and, once xfconfd owns
+`org.xfce.Xfconf`, `xfce4-notifyd`, then the programs of `?apps=`
+(see "Startup").
 
 ## The kernel: what was merged
 
@@ -184,11 +185,94 @@ setters throw and, without C++ exception catching, aborted xfce4-terminal
 whenever its window closed.
 `xfsettingsd` is not built for wasm32, so it is not part of the session.
 
+### Shared GTK modules
+
+Every GTK program above links GTK, GDK, GLib, GIO, cairo, pango,
+harfbuzz, fontconfig, freetype, pixman and the Xfce libraries statically,
+so each `.wasm` is about 13 MB of the same code plus the program. Two
+groups of programs share one module each instead (table `shared` in
+`build-vibeos-session-wasm.sh`):
+
+- `gtk-shell.wasm`: `xfce4-panel`, `xfdesktop` and `xfce4-notifyd`, the
+  programs the session starts at login;
+- `gtk-apps.wasm`: `xfce4-settings-manager`, `xfce4-appearance-settings`,
+  `xfce4-mime-settings`, `xfce4-settings-editor`, `xfce4-mime-helper`,
+  `xfce4-notifyd-config`, `xfce4-appfinder` and `xfce4-session-logout`,
+  fetched when the first of them starts.
+
+Every other program keeps its own module and is fetched only when it
+starts. A module is one program for licensing, so a group only holds
+programs whose licenses combine: `xfce4-terminal` links VTE, which has
+GPL-3.0-or-later files, and xfce4-settings has GPL-2.0-only ones, so the
+terminal stays alone. Mousepad and Thunar have their own `dlopen ()` for
+their linked plugins (`mousepad-dlfcn.c`, `thunarx-module-dlfcn.c`), which
+the merge does not combine. The rows of a grouped program in
+`programs.json` name the module's `.js` as the script and the program as
+`entry`; the kernel passes the entry to the process as `VIBEOS_PROGRAM`,
+and the module's `main ()` removes it from the environment and calls that
+program's own `main ()`. Each process is still its own instance with its
+own memory, pid and windows; only the code is shared.
+
+Nothing in GTK or the programs is rebuilt. `multicall.py` merges the
+programs' session links (the `relink.py` scripts): objects with the same
+bytes and archives with the same path are linked once, and each program's
+`main ()` is renamed in a copy of its object (the symbol table of the
+object's `linking` section; relocations name symbols by index). It
+generates the dispatching `main ()` and one self-dlsym table, the union of
+the programs' `gen-self-symbols.py` tables. A program whose own link had no
+GTK frame (`xfce4-notifyd`) loses `VIBEOS_GTK_WM` and `VIBEOS_FILL_FRAME`
+before its `main ()`, the only variables `vibeos-gtk-frame.c` acts on, so
+it behaves as without the frame. The merge refuses two different objects
+that define one symbol, a symbol defined for two programs by objects or
+archives that no program's own link put together, a `dlopen ()` other than
+`self-dlfcn.o` or one `gtk-module-dlfcn.o` shared by every program that
+has it, and `-s` settings that differ, except the memory and stack sizes
+(the largest wins, so xfce4-notifyd now starts with 256 MiB like the
+panel) and the export and module API lists (the union).
+`gtk-module-dlfcn.c` is `self-dlfcn.c` plus the GTK settings sync module
+linked into the settings dialogs; GTK opens that module only when
+`GTK_MODULES` names it, which `vibeos-session.mjs` sets for the settings
+dialogs alone, so the application finder and the others in `gtk-apps` see
+the same `dlopen ()` as before.
+
+Why not Emscripten dynamic linking (one GTK side module for every
+program): `docs/XFCE_PANEL_WASM.md`, "Why static plugins". The archives
+are not all position independent (`libexpat.a`, `libffi.a` and `libpng16.a`
+have absolute memory and table relocations in 3 of 3, 5 of 7 and 14 of 15
+members; GTK, GLib, cairo and the rest are), so a side module means
+rebuilding those, and dynamic linking
+with pthreads and function pointer cast emulation is not proven in this
+toolchain. A shared module needs neither.
+
+Every program, shared or not, is compiled once per page:
+`proc-worker.js` gives the Emscripten loader an `instantiateWasm` hook
+that asks the kernel for the program's module, and `proc-kernel.mjs`
+fetches and compiles each `.wasm` once (`compiled ()`) and posts the
+`WebAssembly.Module` to every process of it. A program linked before
+`instantiateWasm` was in its `INCOMING_MODULE_JS_API` (relink.py,
+`proc_link`) compiles its own copy as before.
+
+The session links also drop `-Wl,--export-dynamic` (Meson links
+xfce4-panel with it for its plugins' shared objects): a session process
+loads no other module and finds its own functions through the self-dlsym
+table, and the flag made the panel export every function, with a
+JavaScript wrapper for each in its 3 MB loader.
+
+### Startup
+
+xfconfd is linked with `xfconfd-ready.c` (`--wrap=g_bus_own_name`): when
+it owns `org.xfce.Xfconf` it writes `vibeos-xfconfd: owns org.xfce.Xfconf`
+to stdout, and the page waits for that line (`waitForXfconfd ()`, at most
+30 s, and it fails at once if xfconfd exits). The page used to run
+`xfconf-query` every 100 ms, up to 200 times, until one answered, and each
+try was a new process with its own worker, pthread pool and compile of
+`xfconf-query.wasm`.
+
 ## Page API: `window.vibeosSession`
 
 | Member | Meaning |
 | --- | --- |
-| `ready` | a promise, resolved with the API once xfconfd answers and xfce4-notifyd started |
+| `ready` | a promise, resolved with the API once xfconfd owns `org.xfce.Xfconf` and xfce4-notifyd started |
 | `spawn (argv, { cwd, env, onOutput })` | starts `argv[0]` (a name in `PATH` or a path to a descriptor) as a new session leader; `env` is added to the session environment; `onOutput (fd, line)` gets its stdout and stderr lines. Returns `{ pid }` |
 | `run (argv, options)` | `spawn`, then a promise of `{ pid, code, signal, stdout, stderr }` at its end |
 | `processes ()` | the live processes: `{ pid, ppid, pgid, sid, name, argv, display }` |
@@ -218,12 +302,22 @@ is the size of the page.
 
 ## Sizes
 
-Measured on the build of 2026-11-23:
+Measured on the build of 2026-11-24:
 
-- `.parity/vibeos-session-wasm/www`: 52 files, 222,343,194 bytes. Staged
-  as `public/native/session`: 115 files (with `licenses/`), 212.92 MiB. The
-  largest file is `mousepad.wasm`, 18,252,712 bytes (under the 25 MiB
-  limit of Cloudflare Pages).
+- `.parity/vibeos-session-wasm/www`: 44 files, 144,804,697 bytes. Staged
+  as `public/native/session`: 115 files (with `licenses/`), 139.09 MiB, of
+  which 15 `.wasm` files are 128,226,857 bytes (before the shared modules:
+  24 files, 261,405,811 bytes). The largest file is `gtk-shell.wasm`,
+  16,413,304 bytes (under the 25 MiB limit of Cloudflare Pages).
+- Shared modules: `gtk-shell.wasm` (3 programs) is 16,413,304 bytes where
+  their own links were 46,367,744; `gtk-apps.wasm` (8 programs) is
+  14,204,863 bytes where their own links were 108,207,567. Dropping
+  `--export-dynamic` (relink.py) took about 3 MB of wasm and 2.8 MB of
+  loader off each of Mousepad, Thunar and xfce4-session.
+- At boot (`?apps=xfdesktop,xfce4-panel`) the page fetches 4 `.wasm` files
+  (broadwayd, the bus, xfconfd, `gtk-shell`), 25.1 MB, where it fetched 7
+  (with `xfconf-query`, `xfce4-notifyd`, `xfdesktop` and `xfce4-panel`),
+  57.2 MB.
 - `rootfs.data`: 7,065 files and 188 directories, 13,200,157 bytes of
   content stored as 10,448,722 bytes (each distinct content once). The data
   packages of the separate runtimes hold about 48.6 MB for the same

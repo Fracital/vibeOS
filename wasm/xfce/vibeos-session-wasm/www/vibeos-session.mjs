@@ -290,16 +290,38 @@ function xfconfQuery(args) {
 	return run(['xfconf-query', ...args.map(String)]);
 }
 
-async function waitForXfconfd() {
-	for(let i = 0; i < 200; i++) {
-		const r = await xfconfQuery(['-c', 'xsettings', '-p', '/Net/ThemeName']);
-		if(r.code === 0 && r.stdout.trim() !== '') {
-			log(`vibeos-session: xfconfd ready, xsettings /Net/ThemeName=${r.stdout.trim()} (after ${i + 1} queries)`);
-			return;
+// xfconfd, and a promise that resolves once it owns org.xfce.Xfconf:
+// xfconfd-ready.c writes "vibeos-xfconfd: owns NAME" then, so no process is
+// started to find out. Its other output goes to the log as before.
+function startXfconfd() {
+	let pid = 0;
+	let owned;
+	const ready = new Promise((resolve)=>{
+		owned = resolve;
+	});
+	({ pid } = spawn(['xfconfd'], {
+		onOutput: (fd, text)=>{
+			if(fd === 1 && /^vibeos-xfconfd: owns org\.xfce\.Xfconf$/.test(text)) {
+				owned(true);
+				return;
+			}
+			log(`xfconfd[${pid}]: ${text}`);
 		}
-		await new Promise((resolve)=>setTimeout(resolve, 100));
-	}
-	throw new Error('xfconfd did not answer');
+	}));
+	return { pid, ready };
+}
+
+async function waitForXfconfd({ pid, ready }) {
+	const started = performance.now();
+	let timer = null;
+	const timeout = new Promise((resolve)=>{
+		timer = setTimeout(()=>resolve(false), 30000);
+	});
+	const gone = kernel.exited(pid).then(()=>false);
+	const owned = await Promise.race([ready, gone, timeout]);
+	clearTimeout(timer);
+	if(!owned)throw new Error(`xfconfd (pid ${pid}) did not take org.xfce.Xfconf on the session bus`);
+	log(`vibeos-session: xfconfd ready, owns org.xfce.Xfconf (${Math.round(performance.now() - started)} ms after it started)`);
 }
 
 async function busFactory() {
@@ -399,8 +421,9 @@ async function main() {
 	// (the configuration store, the user's channels in ~/.config/xfce4/xfconf),
 	// then xfce4-notifyd (org.freedesktop.Notifications). xfsettingsd is not
 	// part of this runtime (docs/VIBEOS_SESSION.md).
-	services.xfconfd = spawn(['xfconfd']).pid;
-	await waitForXfconfd();
+	const xfconfd = startXfconfd();
+	services.xfconfd = xfconfd.pid;
+	await waitForXfconfd(xfconfd);
 	services.notifyd = spawn(['/usr/bin/xfce4-notifyd']).pid;
 	log(`vibeos-session: ready (xfconfd pid ${services.xfconfd}, xfce4-notifyd pid ${services.notifyd})`);
 }

@@ -9,7 +9,8 @@
 #  - the data package (--preload-file) goes: every process gets the one
 #    root file system of the session page (proc-worker.js);
 #  - IDBFS and NODEFS go: /home/xfce is the kernel's shared file system;
-#  - the kernel file descriptor wraps and vibeos-kfd.js come in.
+#  - the kernel file descriptor wraps and vibeos-kfd.js come in;
+#  - -Wl,--export-dynamic goes (see drop_flags).
 # Everything else (the program's own objects, archives, -s settings,
 # --wrap of GTK's init and of the passwd lookup) stays as the saved link has
 # it. Prints the new link as a bash script on stdout.
@@ -44,6 +45,12 @@ if tokens is None:
 runtime_names = {'vibeos-proc.o', 'vibeos-proc-poll.o', 'vibeos-kfd.o', 'vibeos-kpipe.o', 'vibeos-user.o', 'gspawn-posix.o'}
 drop_wraps = set(wraps) | {'exit'}
 drop_libs = {'-lidbfs.js', '-lnodefs.js'}
+# Meson links xfce4-panel with export_dynamic for its plugins' shared
+# objects. A session process loads no other module and finds its own
+# functions through the self-dlsym table, so the flag only made Emscripten
+# export every function and write a JavaScript wrapper for each (the panel's
+# loader was 3 MB, ten times the others) and kept all of them in the module.
+drop_flags = {'-Wl,--export-dynamic', '-rdynamic'}
 drop_methods = {'IDBFS', 'NODEFS'}
 
 out = [tokens[0]]
@@ -77,7 +84,7 @@ while i < len(tokens):
 		had_frame = True
 		i += 1
 		continue
-	if t in drop_libs:
+	if t in drop_libs or t in drop_flags:
 		i += 1
 		continue
 	m = re.fullmatch(r'-Wl,--wrap=([A-Za-z0-9_]+)', t)
@@ -124,8 +131,9 @@ for need in ('-sEXIT_RUNTIME=1', '-sMODULARIZE=1'):
 	if need not in out:
 		out.append(need)
 # what proc-worker.js passes to the factory: without mainScriptUrlOrBlob a
-# program's pthread workers would load proc-worker.js instead of its script
-for need in ('arguments', 'thisProgram', 'locateFile', 'mainScriptUrlOrBlob', 'print', 'printErr', 'preRun', 'onExit', 'onAbort'):
+# program's pthread workers would load proc-worker.js instead of its script,
+# and instantiateWasm takes the module the page compiled once (proc-kernel.mjs)
+for need in ('arguments', 'thisProgram', 'locateFile', 'mainScriptUrlOrBlob', 'instantiateWasm', 'print', 'printErr', 'preRun', 'onExit', 'onAbort'):
 	if need not in incoming:
 		incoming.append(need)
 out.append('-sINCOMING_MODULE_JS_API=[' + ','.join(incoming) + ']')
