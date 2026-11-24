@@ -880,12 +880,19 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 		return next;
 	};
+	// the HTML shell shown because the native one has not taken over in time
+	// (bootFallbackMs below). The native shell still takes over once it paints.
+	let bootFallback = false;
+	let bootFallbackTimer = 0;
 	const maybeTakeOver = (): void => {
 		if(nativeShellActive || !nativeShellPreparing)return;
 		const surfaces = [...shellSurfaces.values()];
 		if(!surfaces.some(record => record.painted && record.surface.kind === 'desktop'))return;
 		if(!surfaces.some(record => record.painted && record.surface.kind === 'panel'))return;
 		if(surfaces.some(record => !record.painted))return;
+		window.clearTimeout(bootFallbackTimer);
+		if(bootFallback)dismissMenus();
+		bootFallback = false;
 		nativeShellActive = true;
 		root.dataset.nativeShell = 'native';
 		applyWorkarea(nativePanelWorkarea());
@@ -895,6 +902,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const checkShellPaint = async (key: string, record: ShellSurfaceRecord): Promise<void> => {
 		// a mapped canvas can still be transparent until its first Broadway frame.
 		// Keep the legacy shell until both kinds have actual painted pixels.
+		const unreadable = (): void => {
+			// pixels that cannot be read (no 2d context, or getImageData throws)
+			// cannot prove a paint, and must not hold the boot status either
+			record.painted = true;
+			maybeTakeOver();
+		};
 		for(let frame = 0; frame < 600; frame++){
 			await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 			if(shellSurfaces.get(key) !== record || !record.surface.canvas.isConnected)return;
@@ -902,7 +915,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(canvas.width < 1 || canvas.height < 1)continue;
 			try {
 				const context = canvas.getContext('2d');
-				if(!context)continue;
+				if(!context){
+					unreadable();
+					return;
+				}
 				for(const [px, py] of [[0, 0], [0.5, 0.5], [0.9, 0.1], [0.1, 0.9]]){
 					const x = Math.min(canvas.width - 1, Math.floor(canvas.width * px));
 					const y = Math.min(canvas.height - 1, Math.floor(canvas.height * py));
@@ -912,6 +928,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					return;
 				}
 			} catch {
+				unreadable();
 				return;
 			}
 		}
@@ -936,6 +953,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		maybeTakeOver();
 	};
 	const legacyShell = (): void => {
+		window.clearTimeout(bootFallbackTimer);
+		bootFallback = false;
 		nativeShellPreparing = false;
 		nativeShellActive = false;
 		shellSurfaces.clear();
@@ -949,11 +968,28 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const state = (event as CustomEvent<unknown>).detail;
 		if(state === 'starting'){
 			nativeShellPreparing = true;
-			root.dataset.nativeShell = 'starting';
+			// the HTML shell shown after the boot deadline stays until the takeover
+			if(!bootFallback)root.dataset.nativeShell = 'starting';
 			gtkWmLayoutChanged();
 			nativeShellChanged();
 		}else if(state === 'failed' || state === 'ended')legacyShell();
 	});
+	// the boot status is not the desktop. A native start that has not painted a
+	// panel and the desktop by then (a slow network, a stalled step) shows the
+	// HTML shell, and the native shell still replaces it once it paints.
+	const bootFallbackMs = 15000;
+	const showHtmlShellWhileNativeStarts = (): void => {
+		if(nativeShellActive || bootFallback)return;
+		if(root.dataset.nativeShell !== 'booting' && root.dataset.nativeShell !== 'starting')return;
+		bootFallback = true;
+		root.dataset.nativeShell = 'legacy';
+		applyWorkarea(legacyWorkarea);
+		gtkWmLayoutChanged();
+		nativeShellChanged();
+		refreshApplicationMenu();
+		console.warn(`vibeOS: the native shell has not painted after ${bootFallbackMs / 1000}s; showing the HTML shell until it does`);
+	};
+	if(nativeEnabled)bootFallbackTimer = window.setTimeout(showHtmlShellWhileNativeStarts, bootFallbackMs);
 	const htmlWindow = (id: string): DesktopWindow | null => {
 		const win = [...windowHandles.values()].find(item => item.element.dataset.windowId === id);
 		return win && !win.element.hasAttribute('data-gtk-surface') ? win : null;

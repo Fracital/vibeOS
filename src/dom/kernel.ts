@@ -287,7 +287,10 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	setPhase('loading', 'Loading the worker runtime');
 	const dusk = await loadDusk();
 	setPhase('booting', 'Mounting the persistent filesystem and starting process manager');
-	await navigator.storage.persist?.().catch(() => false);
+	// only asked for, not awaited: Firefox settles persist() when the user answers
+	// its permission prompt, so awaiting it held the kernel, and every step after
+	// it, until that click. The mount does not depend on the answer.
+	void navigator.storage.persist?.().catch(() => false);
 	// The persistent mount is vibeOS's own OPFS backend (src/dom/guestFs.ts),
 	// injected through a pinned staging patch, instead of Dusk's TFS.
 	const persistent = await createGuestFsBackend();

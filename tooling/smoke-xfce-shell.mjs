@@ -162,6 +162,11 @@ const startChromium = async () => {
 		'--no-default-browser-check',
 		'--disable-background-timer-throttling',
 		'--disable-renderer-backgrounding',
+		// A headless profile has no keyring. Chromium then waits about 25s
+		// for the cookie encryption key before it sends the first request,
+		// and the boot line's clock includes that wait. The basic store
+		// keeps the cookies in the profile and does not ask the keyring.
+		'--password-store=basic',
 		`--window-size=${width},${height}`,
 		'about:blank',
 	], {stdio: 'ignore'});

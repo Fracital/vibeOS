@@ -43,12 +43,19 @@ Name=Mousepad Preferences
 Exec=mousepad --preferences
 `;
 
+// a server without ranges sends the whole file. One install reads many ranges
+// of the same file, so the first whole copy serves the rest of that install.
+const wholeFiles = new Map<string, Uint8Array>();
 const readRange = async (url: string, start: number, end: number): Promise<Uint8Array> => {
+	const whole = wholeFiles.get(url);
+	if (whole) return whole.slice(start, end);
 	const response = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
 	if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
 	const bytes = new Uint8Array(await response.arrayBuffer());
-	// a server without ranges sends the whole file
-	if (response.status === 200) return bytes.slice(start, end);
+	if (response.status === 200) {
+		wholeFiles.set(url, bytes);
+		return bytes.slice(start, end);
+	}
 	if (bytes.length !== end - start) throw Error(`${url}: ${bytes.length} bytes for a range of ${end - start}`);
 	return bytes;
 };
@@ -144,6 +151,7 @@ const install = async (api: DesktopAPI): Promise<void> => {
 			}
 		})
 	);
+	wholeFiles.clear();
 	// the panel has no file monitor, so Garcon only sees files already written
 	await syncSystemFolder();
 	window.dispatchEvent(new Event('vibeos:apps-changed'));
