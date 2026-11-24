@@ -16,10 +16,11 @@
 }
 
 :where(#vibeos-root, .vo-docklike-popup, .vo-window-popup) button {
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
-:where(#vibeos-root, .vo-docklike-popup, .vo-window-popup) :is(button, button *, [role='button'], [role='tab'], [role='tab'] *) {
+:where(#vibeos-root, .vo-docklike-popup, .vo-window-popup)
+	:is(button, button *, [role='button'], [role='tab'], [role='tab'] *) {
 	user-select: none;
 	-webkit-user-select: none;
 }
@@ -47,6 +48,19 @@
 	background-repeat: no-repeat;
 	background-size: 100% 100%;
 	pointer-events: none;
+}
+
+#vibeos-root[data-native-shell='native']
+	:is(
+		.vo-panel,
+		.vo-wallpaper,
+		.vo-desktop-icons,
+		.vo-application-menu,
+		.vo-panel-popup,
+		.vo-directory-menu-popup,
+		.vo-desktop-popup
+	) {
+	display: none !important;
 }
 
 .vo-windows {
@@ -112,7 +126,8 @@
 	white-space: nowrap;
 }
 
-.vo-applications, .vo-clock {
+.vo-applications,
+.vo-clock {
 	border: 0;
 	border-radius: 0;
 	background: #1c1c1c;
@@ -145,7 +160,9 @@
 
 .vo-applications:hover {
 	background: #287cd5;
-	box-shadow: inset 0 0 0 1px #2d557f, inset 0 0 0 2px #4890da;
+	box-shadow:
+		inset 0 0 0 1px #2d557f,
+		inset 0 0 0 2px #4890da;
 }
 
 .vo-applications.vo-open {
@@ -160,14 +177,16 @@
 	justify-content: flex-start;
 	padding-left: 10px;
 	position: relative;
-	cursor: help;
+	cursor: var(--vo-cursor-help, help);
 }
 
-.vo-clock:hover, .vo-clock:focus-visible {
+.vo-clock:hover,
+.vo-clock:focus-visible {
 	background: #353535;
 }
 
-.vo-clock:hover::after, .vo-clock:focus-visible::after {
+.vo-clock:hover::after,
+.vo-clock:focus-visible::after {
 	content: attr(data-tooltip);
 	position: absolute;
 	right: 4px;
@@ -242,7 +261,8 @@
 	text-overflow: ellipsis;
 }
 
-.vo-menu-item:hover, .vo-menu-item:focus-visible {
+.vo-menu-item:hover,
+.vo-menu-item:focus-visible {
 	background: linear-gradient(90deg, #5da9f9, #3b90e8);
 	border-color: #2b71bc;
 	color: #fff;
@@ -325,12 +345,12 @@
 	align-items: center;
 	position: relative;
 	color: white;
-	cursor: grab;
+	cursor: var(--vo-cursor-grab, grab);
 	touch-action: none;
 }
 
 .vo-titlebar:active {
-	cursor: grabbing;
+	cursor: var(--vo-cursor-grabbing, grabbing);
 }
 
 .vo-title-icon {
@@ -379,7 +399,7 @@
 	border: 0;
 	border-radius: 50%;
 	flex: none;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vo-window-minimize {
@@ -415,7 +435,7 @@
 	border-radius: 50%;
 	background: transparent url('/tango/window/close_idle.png') center / 18px 18px no-repeat;
 	flex: none;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vo-window-close:hover {
@@ -455,7 +475,7 @@
 	bottom: 12px;
 	left: -5px;
 	width: 9px;
-	cursor: ew-resize;
+	cursor: var(--vo-cursor-ew, ew-resize);
 }
 
 .vo-resize-right {
@@ -463,7 +483,7 @@
 	bottom: 12px;
 	right: -5px;
 	width: 9px;
-	cursor: ew-resize;
+	cursor: var(--vo-cursor-ew, ew-resize);
 }
 
 .vo-resize-bottom {
@@ -471,7 +491,7 @@
 	right: 12px;
 	bottom: -5px;
 	height: 9px;
-	cursor: ns-resize;
+	cursor: var(--vo-cursor-ns, ns-resize);
 }
 
 .vo-resize-bottom-left {
@@ -479,7 +499,7 @@
 	left: -5px;
 	width: 18px;
 	height: 18px;
-	cursor: nesw-resize;
+	cursor: var(--vo-cursor-nesw, nesw-resize);
 }
 
 .vo-resize-bottom-right {
@@ -487,7 +507,7 @@
 	right: -5px;
 	width: 18px;
 	height: 18px;
-	cursor: nwse-resize;
+	cursor: var(--vo-cursor-nwse, nwse-resize);
 }
 
 .vo-resize-bottom-right::after {
@@ -498,7 +518,7 @@
 	right: 5px;
 	bottom: 5px;
 	background: repeating-linear-gradient(135deg, transparent 0, transparent 3px, #8a8a8a 3px, #8a8a8a 4px);
-	opacity: .75;
+	opacity: 0.75;
 	pointer-events: none;
 }
 

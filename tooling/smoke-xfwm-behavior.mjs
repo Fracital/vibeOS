@@ -10,7 +10,9 @@ import assert from 'node:assert/strict';
 const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4342/';
 const endpoint = 'http://127.0.0.1:' + (process.env.VIBEOS_CDP_PORT ?? '9357');
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
-const panelHeight = 26;
+// panel 1 of the upstream default layout: 26 px and its 1 px bottom border
+// (xfce4-panel draws a border on the sides away from the screen edge)
+const panelHeight = 27;
 const titlebarHeight = 30;
 const keys = {
 	F10: ['F10', 'F10', 121],
@@ -91,8 +93,10 @@ const closeShortcut = async () => {
 	await evaluate('document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"F4",code:"F4",altKey:true,bubbles:true,cancelable:true}))');
 	await pause(80);
 };
+// the registry ids (window.vibeosApps, src/dom/appRegistry.ts) of the windows' app ids
+const registryIds = {shell: 'terminal', terminal: 'js-terminal', editor: 'text-editor'};
 const launch = async app => {
-	await evaluate(`document.querySelector('.vo-docklike-item[data-app-id="${app}"]')?.click()`);
+	assert.equal(await evaluate(`window.vibeosApps.open(${JSON.stringify(registryIds[app] ?? app)})`), true, app + ' launch');
 	await eventually(`!!document.querySelector(${JSON.stringify(selector(app))})`, Boolean, app + ' window');
 	await pause(120);
 };
@@ -134,7 +138,10 @@ try{
 	await send('Page.navigate', {url: origin});
 	await eventually('document.querySelector("#vibeos-root")?.dataset.booted', value => value === 'true', 'boot');
 	await evaluate('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
-	await evaluate('(async()=>{const {xfconf}=await import("/src/dom/xfconf.ts");const {getWorkspaces}=await import("/src/dom/workspaces.ts");' +
+	// the page's own module instances: vite gives a module changed since the server
+	// started a ?t= URL, and a bare import would load a second copy
+	await evaluate('(async()=>{const own=name=>performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/"+name))??"/src/dom/"+name;' +
+		'const {xfconf}=await import(own("xfconf.ts"));const {getWorkspaces}=await import(own("workspaces.ts"));' +
 		'window.__xfwmSmoke={xfconf,workspaces:getWorkspaces()};})()');
 	restore = await evaluate(`Object.fromEntries(${JSON.stringify(touched)}.map(k=>[k,window.__xfwmSmoke.xfconf.getProperty("xfwm4","/general/"+k)]))`);
 	for(const [name, value] of Object.entries({focus_new: true, raise_on_click: true, snap_to_border: true}))
@@ -271,7 +278,7 @@ try{
 	await pause(120);
 	assert.equal(await workspace(), 1, 'minimizing the last window keeps the current workspace');
 	assert.equal(await activeApp(), null, 'focus is not handed to a window on another workspace');
-	await evaluate(`document.querySelector('.vo-docklike-item[data-app-id="terminal"]')?.click()`);
+	await evaluate(`document.querySelector('.vo-tasklist-button[data-app-id="terminal"]')?.click()`);
 	await eventually(`document.querySelector(${JSON.stringify(selector('terminal'))}).hidden`, hidden => hidden === false, 'terminal restore');
 	await chord('d', 'Meta');
 	assert.deepEqual([(await state('terminal')).hidden, (await state('editor')).hidden], [true, false], 'show desktop only hides windows of the current workspace');

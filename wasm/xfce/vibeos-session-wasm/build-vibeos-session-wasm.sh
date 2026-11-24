@@ -23,8 +23,10 @@
 # Inputs: the outputs of build-thunar-wasm.sh, build-mousepad-wasm.sh,
 # build-appfinder-wasm.sh, build-notifyd-wasm.sh, build-xfce-settings-wasm.sh,
 # build-terminal-wasm.sh with build-vte-terminal.sh, build-xfce-panel-wasm.sh
-# (xfce4-about), build-dbus-wasm.sh (the bus, xfconfd, xfconf-query) and
-# build-broadway-wasm.sh. Links run one at a time (BINARYEN_CORES=4).
+# (xfce4-about and xfce4-panel), build-xfdesktop-wasm.sh, build-session-wasm.sh
+# (xfce4-session, xfce4-session-logout and iceauth), build-dbus-wasm.sh (the
+# bus, xfconfd, xfconf-query) and build-broadway-wasm.sh. Links run one at a
+# time (BINARYEN_CORES=4).
 #
 # broadway.js: the page loads exactly one file of that name, copied from
 # $VIBEOS_BROADWAY_JS (default: the pinned upstream GTK 3 broadway.js), so
@@ -81,7 +83,7 @@ stage_wanted() {
 check_disk() {
 	local avail_kb
 	avail_kb="$(df -Pk "$repo" | awk 'NR == 2 { print $4 }')"
-	((avail_kb >= 6 * 1024 * 1024)) || fail "less than 6 GB free on $(df -P "$repo" | awk 'NR == 2 { print $6 }')"
+	((avail_kb >= 8 * 1024 * 1024)) || fail "less than 8 GB free on $(df -P "$repo" | awk 'NR == 2 { print $6 }')"
 }
 
 [[ -f "$demo/toolchains/emsdk/emsdk_env.sh" ]] || fail "missing emsdk at $demo/toolchains/emsdk"
@@ -188,11 +190,16 @@ programs=(
 	"xfce4-notifyd-config createXfce4NotifydConfig 1 notifyd-wasm/xfce4-notifyd-config-browser-link.sh notifyd-wasm/build"
 	"notify-send createNotifySend 0 notifyd-wasm/notify-send-browser-link.sh notifyd-wasm/libnotify-build"
 	"xfce4-about createXfce4About 1 own -"
+	"xfce4-panel createXfcePanel 1 xfce-panel-wasm/browser-link.sh xfce-panel-wasm/build"
+	"xfdesktop createXfdesktop 1 xfdesktop-wasm/browser-link.sh xfdesktop-wasm/build"
+	"xfce4-session createXfce4Session 1 xfce-session-wasm/browser-link-xfce4-session.sh xfce-session-wasm/build"
+	"xfce4-session-logout createXfce4SessionLogout 1 xfce-session-wasm/browser-link-xfce4-session-logout.sh xfce-session-wasm/build"
+	"iceauth createIceauth 0 own -"
 	"xfconfd createXfconfd 0 own -"
 	"xfconf-query createXfconfQuery 0 own -"
 	"busybox create_busybox 0 own -"
 )
-aliases=(xfrun4=xfce4-appfinder)
+aliases=(xfrun4=xfce4-appfinder Thunar=thunar)
 
 # --------------------------------------------------------------------
 # Stage 2: the root file system
@@ -204,16 +211,24 @@ trees=(
 	"$parity/notifyd-wasm/rootfs"
 	"$parity/xfce-settings-wasm/rootfs"
 	"$parity/terminal-wasm/rootfs"
+	"$parity/xfce-panel-wasm/rootfs"
+	"$parity/xfdesktop-wasm/rootfs"
+	"$parity/xfce-session-wasm/rootfs"
 )
+# what the shell programs' trees have that the session does not take: their
+# demo home seeds (xfdesktop's sample Desktop files) and the session port's
+# user database (stage 2 writes the session's own)
+union_skip=(/home/xfce/Desktop /etc/passwd /etc/group)
 stage2() {
 	local root="$work/rootfs" t entry name f
 	for t in "${trees[@]}"; do
 		[[ -d "$t" ]] || fail "missing root file system $t"
 	done
 	rm -rf -- "$root"
-	python3 -I "$here/rootfs.py" union "$root" "${trees[@]}" > "$logs/rootfs.log" || fail "rootfs union (see $logs/rootfs.log)"
+	python3 -I "$here/rootfs.py" union "$root" "${trees[@]}" --skip "${union_skip[@]}" > "$logs/rootfs.log" || fail "rootfs union (see $logs/rootfs.log)"
 	# one descriptor per program, and the aliases (xfrun4 is
-	# xfce4-appfinder started under that name, as upstream's symlink)
+	# xfce4-appfinder started under that name, as upstream's symlink;
+	# Thunar is the session manager's spelling of thunar)
 	for entry in "${programs[@]}"; do
 		read -r name _ <<< "$entry"
 		[[ "$name" == busybox ]] && continue
@@ -229,11 +244,29 @@ stage2() {
 		note "INFO no program for ${f#"$root"}: descriptor left out"
 		rm -f -- "$f"
 	done
-	chmod 755 "$root"/usr/bin/* "$root"/bin/*
+	# the user (docs/UNIFIED_KERNEL.md): user, uid 1000, home /home/user and
+	# the shell dsh, as in the vibeOS kernel; the programs' own trees carry
+	# the session port's xfce user, which this overlay replaces
+	cp "$here"/rootfs/etc/{passwd,group,profile} "$root/etc/"
+	# the descriptor of a host program: a program of the vibeOS kernel
+	# (dsh, its commands, node), started by the page's host bridge
+	# (src/dom/nativeHost.ts). The page points the names of the vibeOS
+	# kernel's commands at this one file (vibeos-session.mjs); /bin/dsh is
+	# the user's shell
+	mkdir -p "$root/usr/lib/vibeos"
+	printf '#!vibeos-wasm vibeos-host\n' > "$root/usr/lib/vibeos/host-command"
+	cp "$root/usr/lib/vibeos/host-command" "$root/bin/dsh"
+	chmod 755 "$root"/usr/bin/* "$root"/bin/* "$root/usr/lib/vibeos/host-command"
 	# the system xsettings channel (xfce4-settings' own xfsettingsd/xsettings.xml,
 	# staged by build-xfce-settings-wasm.sh), where distributions install it
 	mkdir -p "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
 	cp "$parity/xfce-settings-wasm/www/xsettings-default.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+	# the native shell's system channels. An explicit xfce4-session starts only
+	# programs present in this runtime. The session page does not start it or
+	# the shell at boot: window.vibeosSession leaves that policy to the frontend
+	cp "$parity/xfce-panel-wasm/www/xfce4-panel-default.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+	cp "$parity/xfdesktop-wasm/www/xfce4-desktop.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+	cp "$here/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml"
 	# the caches the union invalidates, compiled again from its sources
 	glib-compile-schemas --strict "$root/usr/share/glib-2.0/schemas" || fail 'glib-compile-schemas'
 	for t in "$root"/usr/share/icons/*/; do
@@ -272,16 +305,23 @@ proc_link=(
 )
 
 link_saved() {
-	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" begin=$SECONDS
+	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" begin=$SECONDS add_frame=0 extra_exports=''
 	[[ -s "$script" ]] || fail "missing saved link $script (run that program's build)"
 	[[ -s "$nofd_obj" ]] || fail "missing $nofd_obj (run --stage=1)"
+	case "$name" in
+	xfce4-panel)
+		add_frame=1
+		extra_exports='_vibeos_native_shell_begin,_vibeos_native_shell_window,_vibeos_native_shell_end,_vibeos_native_shell_icon'
+		;;
+	xfdesktop|xfce4-session|xfce4-session-logout) add_frame=1 ;;
+	esac
 	local extra_objs="$nofd_obj" extra_wraps="${nofd_wraps[*]}"
 	if [[ "$name" == xfce4-terminal ]]; then
 		[[ -s "$vte_obj" ]] || fail "missing $vte_obj (run --stage=1)"
 		extra_objs+=" $vte_obj"
 		extra_wraps+=" ${vte_wraps[*]}"
 	fi
-	python3 -I "$here/relink.py" "$script" "$dir" "$www/$name.js" "$kfd_js" "${runtime_objs[*]} $extra_objs" "${wraps[*]} $extra_wraps" "$frame_obj" \
+	python3 -I "$here/relink.py" "$script" "$dir" "$www/$name.js" "$kfd_js" "${runtime_objs[*]} $extra_objs" "${wraps[*]} $extra_wraps" "$frame_obj" "$add_frame" "$extra_exports" \
 		> "$work/$name-link.sh" 2> "$logs/$name-relink.log" || fail "relink.py $name: $(cat "$logs/$name-relink.log")"
 	grep -q -- "-sEXPORT_NAME=$factory\b" "$work/$name-link.sh" || fail "$name: the saved link does not export $factory"
 	bash "$work/$name-link.sh" > "$logs/$name-link.log" 2>&1 || {
@@ -349,6 +389,26 @@ link_xfconf() {
 	note "PASS linked $name in $((SECONDS - begin)) s: $(stat -c %s "$www/$name.wasm") bytes"
 }
 
+# iceauth has no GLib code: relink the real upstream objects with libICE and
+# the process runtime exactly as build-session-wasm.sh stage 2 does. xfce4-session
+# runs it as a child to publish and remove the XSMP authority entries.
+link_iceauth() {
+	local ice="$parity/xfce-session-wasm/src/iceauth-1.0.11" begin=$SECONDS
+	[[ -s "$ice/iceauth.o" && -s "$ice/process.o" ]] || fail 'missing iceauth objects (run build-session-wasm.sh --stage=1)'
+	emcc "$ice/iceauth.o" "$ice/process.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" \
+		-L"$parity/xfce-session-wasm/prefix/lib" -lICE "${proc_link[@]}" \
+		-sSTACK_SIZE=1048576 -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@20 \
+		-sPTHREAD_POOL_SIZE=2 -sEXPORT_NAME=createIceauth -o "$www/iceauth.js" \
+		> "$logs/iceauth-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol|duplicate symbol' "$logs/iceauth-link.log" | head -30 >&2
+		fail "link of iceauth (see $logs/iceauth-link.log)"
+	}
+	no_signature_mismatch "$logs/iceauth-link.log"
+	validate "$www/iceauth.wasm"
+	note "PASS linked iceauth in $((SECONDS - begin)) s: upstream iceauth 1.0.11, $(stat -c %s "$www/iceauth.wasm") bytes"
+}
+
 link_busybox() {
 	local bb="$parity/terminal-wasm/src/busybox-1.37.0" dir libs=() begin=$SECONDS
 	[[ -f "$bb/applets/built-in.o" ]] || fail 'missing BusyBox objects (run build-terminal-wasm.sh --stage=3)'
@@ -378,6 +438,7 @@ stage3() {
 		check_disk
 		case "$name" in
 		xfce4-about) link_about ;;
+		iceauth) link_iceauth ;;
 		xfconfd)
 			link_xfconf xfconfd createXfconfd "$xb"/xfconfd/xfconfd.js.p/*.o \
 				"$xb/common/libxfconf-common.a" "$xb/common/libxfconf-dbus.a" \

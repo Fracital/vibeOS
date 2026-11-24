@@ -145,7 +145,7 @@ try {
 		await tab.eval(`(() => {
 			const menu = document.querySelector('.vo-application-menu');
 			if(!menu || menu.hidden)document.querySelector('.vo-applications').click();
-			for(const label of ['Demos', 'GTK (native)']){
+			for(const label of ['Development', 'GTK (native)']){
 				const entry = [...document.querySelectorAll('.vo-application-menu .vo-menu-entry')]
 					.find(node => node.querySelector(':scope > .vo-menu-item > span')?.textContent === label);
 				if(!entry)throw Error('menu entry missing: ' + label);
@@ -173,7 +173,7 @@ try {
 	assert.deepEqual(isolation, {isolated: true, sab: true, clients: 1, ready: true}, 'Broadway frame isolation');
 	const liveWorkers = [...workers.values()].filter((e) => e.alive);
 	assert.ok(liveWorkers.some((e) => e.url.endsWith('gtk-client-worker.js')), 'GTK client worker target missing: ' + JSON.stringify([...workers.values()]));
-	console.log(`PASS menu Demos > GTK (native) opened a vibeOS window; frame crossOriginIsolated with SharedArrayBuffer, broadwayd on the frame page, GTK client ready in a worker (${Date.now() - started} ms, ${liveWorkers.length} worker targets)`);
+	console.log(`PASS menu Development > GTK (native) opened a vibeOS window; frame crossOriginIsolated with SharedArrayBuffer, broadwayd on the frame page, GTK client ready in a worker (${Date.now() - started} ms, ${liveWorkers.length} worker targets)`);
 
 	// broadway.js draws each toplevel into an absolutely positioned canvas;
 	// offsets below are relative to that canvas (CSD shadow included)
@@ -232,32 +232,32 @@ try {
 	await tab.shot('04-resized.png');
 	console.log(`PASS resizing the vibeOS window resized the Broadway screen: frame ${view.frame.w}x${view.frame.h} -> ${shrunkFrame.w}x${shrunkFrame.h}, maximized GtkWindow ${maxed.w}x${maxed.h} -> ${shrunk.w}x${shrunk.h}`);
 
-	// the GTK CSD close button ends the application (gtk_main_quit ()), the app
-	// shows it, and Restart starts a new client in a new worker
-	// broadwayd's own pthread workers belong to the frame page and stay
-	const firstWorkers = [...workers.keys()].filter((id) => !workers.get(id).url.endsWith('/broadwayd.js'));
-	const frameNow = await tab.eval(`(() => { const r = ${win}.querySelector('.vo-native-gtk-frame').getBoundingClientRect(); return {x: r.x, y: r.y}; })()`);
-	await tab.click(frameNow.x + shrunk.w - 19, frameNow.y + 17);
-	await tab.until(`${win}.querySelector('.vo-native-gtk').dataset.nativeState === 'exited'`, 'exited state after the GTK close button', 15000);
-	assert.equal(await tab.eval(`${win}.querySelector('.vo-native-gtk-status button').hidden`), false, 'Restart button hidden');
-	const exitedBy = Date.now() + 10000;
-	while(Date.now() < exitedBy && firstWorkers.some((id) => workers.get(id).alive))await pause(100);
-	const exitedAlive = firstWorkers.filter((id) => workers.get(id).alive).map((id) => workers.get(id).url);
-	assert.deepEqual(exitedAlive, [], 'GTK client workers alive after the application exited');
-	await tab.eval(`${win}.querySelector('.vo-native-gtk-status button').click()`);
-	await tab.until(`${win}.querySelector('.vo-native-gtk').dataset.nativeState === 'running'`, 'running again after Restart', 60000);
-	await inFrame(`(window.vibeosGtkLog || []).some(e => e.startsWith('vibeos-gtk[gtk]: ready Broadway')) && window.vibeosClients.size === 1`, 'restarted client ready');
-	view = await surface();
-	console.log(`PASS GTK close button: the client exited and its ${firstWorkers.length} worker targets ended (broadwayd stays), the window showed Restart, and Restart brought up a new GTK client`);
-
 	const failures = await inFrame(`(window.vibeosGtkLog || []).filter(e => e.includes('FAIL') || /Gtk-CRITICAL|Gdk-CRITICAL|GLib-CRITICAL|GLib-GObject-CRITICAL/.test(e))`, 'host log', 5000);
 	assert.deepEqual(failures, [], 'GTK host failures or criticals');
+
+	// the GTK CSD close button ends the application (gtk_main_quit ()), and the
+	// vibeOS window closes with it, as on a real desktop: no "exited" page
+	const exitWorkers = [...workers.entries()].filter(([, e]) => e.alive).map(([id]) => id);
+	const frameNow = await tab.eval(`(() => { const r = ${win}.querySelector('.vo-native-gtk-frame').getBoundingClientRect(); return {x: r.x, y: r.y}; })()`);
+	await tab.click(frameNow.x + shrunk.w - 19, frameNow.y + 17);
+	await tab.until(`!${win} && !document.querySelector('iframe[src*="${runtimeUrl}"]')`, 'window and frame removed after the GTK close button', 15000);
+	const exitedBy = Date.now() + 10000;
+	while(Date.now() < exitedBy && exitWorkers.some((id) => workers.get(id).alive))await pause(100);
+	const exitedAlive = exitWorkers.filter((id) => workers.get(id).alive).map((id) => workers.get(id).url);
+	assert.deepEqual(exitedAlive, [], 'runtime workers alive after the application exited');
+	console.log(`PASS GTK close button: the client exited, its vibeOS window closed with it and all ${exitWorkers.length} runtime worker targets ended`);
+
+	// open it again for the vibeOS close button
+	const againId = await openFromMenu();
+	const again = windowSelector(againId);
+	const againState = await tab.until(`(() => { const s = ${again}?.querySelector('.vo-native-gtk')?.dataset.nativeState; return s === 'running' || s === 'missing' || s === 'error' ? s : null; })()`, 'native runtime restart', 120000);
+	assert.equal(againState, 'running', 'GTK (native) did not start again');
 
 	// close the vibeOS window: the frame and every runtime worker must go away
 	const before = [...workers.entries()].filter(([, e]) => e.alive).map(([id]) => id);
 	assert.ok(before.length >= 1, 'no live runtime worker before close');
-	await tab.eval(`${win}.querySelector('.vo-window-close').click()`);
-	await tab.until(`!${win} && !document.querySelector('iframe[src*="${runtimeUrl}"]')`, 'window and frame removed', 10000);
+	await tab.eval(`${again}.querySelector('.vo-window-close').click()`);
+	await tab.until(`!${again} && !document.querySelector('iframe[src*="${runtimeUrl}"]')`, 'window and frame removed', 10000);
 	const deadline = Date.now() + 10000;
 	while(Date.now() < deadline && before.some((id) => workers.get(id).alive))await pause(100);
 	const leftover = before.filter((id) => workers.get(id).alive).map((id) => workers.get(id).url);

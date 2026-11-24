@@ -64,6 +64,10 @@ interface Internals {
 	_deliverSignal(pid: number, signal: string): void;
 	buildSpawnFuncs(holder: unknown, callerPid?: number): IpcTable;
 }
+interface ShellPty {
+	rawMode: boolean;
+	slaveWrite(bytes: Uint8Array): void;
+}
 interface Job {
 	id: number;
 	shell: number;
@@ -71,6 +75,8 @@ interface Job {
 	command: string;
 	state: 'Running' | 'Stopped' | 'Done';
 	status?: number;
+	// started with & (vibe.jobs.spawn)
+	background?: boolean;
 	stdout: Uint8Array[];
 	stderr: Uint8Array[];
 	// Pending reply to the shell that waits for this job, if any.
@@ -82,6 +88,9 @@ export interface JobControl {
 	exitCode(pid: number, code: number): number;
 	markInteractive(pid: number): void;
 	state(pid: number): ProcessState;
+	// a process of another kernel behind this pid (a native program started
+	// from dsh, src/dom/nativeHost.ts): signals go to it, not to Dusk
+	setForeign(pid: number, deliver: ((signal: string) => void) | null): void;
 }
 
 const encoder = new TextEncoder();
@@ -109,6 +118,9 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 	const jobs = new Map<number, Job[]>();
 	// Signals a guest registered process.on() handlers for (world patch).
 	const listening = new Map<number, Set<string>>();
+	const foreign = new Map<number, (signal: string) => void>();
+	// shells blocked in the wait builtin, released by ^C
+	const waiting = new Map<number, (status: number) => void>();
 
 	const isShell = (record: Record_): boolean => shellPaths.has(record.argv0) || shellPaths.has(record.execPath);
 	const alive = (record: Record_): boolean => internals.processes.get(record.pid) === record;
@@ -200,9 +212,16 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			const child = internals.processes.get(job.pid);
 			for (const record of child ? [child, ...descendants(child.pid)] : []) deliverOne(record, signal);
 		}
+		const waiter = waiting.get(shell.pid);
+		if (waiter && signal === 'SIGINT') waiter(128 + SIGNALS.SIGINT);
 		queueShell(shell, signal);
 	};
 	const deliverOne = (record: Record_, signal: string): void => {
+		const other = foreign.get(record.pid);
+		if (other) {
+			other(signal);
+			return;
+		}
 		if (signal === 'SIGKILL') return terminate(record, signal);
 		if (interactive.has(record.pid) && (signal === 'SIGINT' || signal === 'SIGQUIT' || signal === 'SIGTSTP'))
 			return routeTerminal(record, signal);
@@ -221,6 +240,8 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		if (isShell(record)) {
 			// Interactive shells ignore SIGTERM, like bash.
 			if (interactive.has(record.pid) && signal === 'SIGTERM') return;
+			// bash passes a hangup on to its jobs, woken first if stopped
+			if (interactive.has(record.pid) && signal === 'SIGHUP') hangupJobs(record.pid);
 			if (ignoredByDefault.has(signal)) return;
 			queueShell(record, signal);
 			setTimeout(() => {
@@ -229,6 +250,19 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			return;
 		}
 		dispatch(record, signal);
+	};
+	const hangupJobs = (shell: number): void => {
+		const list = [...(jobs.get(shell) ?? [])];
+		const current = foreground.get(shell);
+		if (current && !list.includes(current)) list.push(current);
+		for (const job of list) {
+			if (job.state === 'Done') continue;
+			const child = internals.processes.get(job.pid);
+			if (!child) continue;
+			const group = [...descendants(child.pid).reverse(), child];
+			for (const record of group) deliverOne(record, 'SIGHUP');
+			if (job.state === 'Stopped') for (const record of group) deliverOne(record, 'SIGCONT');
+		}
 	};
 	const deliver = (pid: number, signal: string): void => {
 		const name = signal.startsWith('SIG') ? signal : 'SIG' + signal;
@@ -265,6 +299,25 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		job.stdout = [];
 		job.stderr = [];
 		return result;
+	};
+
+	// a background job's output on its interactive shell's terminal, as it
+	// comes; a raw terminal (the line editor reading) gets CR LF line ends
+	const ptys = (manager as unknown as { ptyManager: { get(pid: number): ShellPty | undefined } }).ptyManager;
+	const toTerminal = (shell: number, bytes: Uint8Array): boolean => {
+		const pty = ptys.get(shell);
+		if (!pty) return false;
+		if (!pty.rawMode) {
+			pty.slaveWrite(bytes);
+			return true;
+		}
+		const out: number[] = [];
+		bytes.forEach((byte, index) => {
+			if (byte === 10 && bytes[index - 1] !== 13) out.push(13);
+			out.push(byte);
+		});
+		pty.slaveWrite(Uint8Array.from(out));
+		return true;
 	};
 
 	// Runs a child for a guest's spawnSync and keeps its output until the
@@ -414,6 +467,117 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			if (job && job.state !== 'Done') send({ value: job.pid });
 			else send({ error: 'kill: ' + String(m['spec']) + ': no such job' });
 		},
+		// cmd & : the statement runs as `dsh -c` in a job of its own; an
+		// interactive shell's terminal gets its output as it comes
+		'vibe.jobs.spawn': (m, send) => {
+			const script = String(m['script'] ?? '');
+			const env = (m['env'] as Record<string, string> | undefined) ?? {};
+			const cwd = typeof m['cwd'] === 'string' ? m['cwd'] : '/';
+			manager.spawn('/bin/dsh', ['-c', script], { cwd, env, _parentPid: shell } as never).then(
+				(child) => {
+					void child.stdin.close().catch(() => {});
+					const job: Job = {
+						id: 0,
+						shell,
+						pid: child.pid,
+						command: script,
+						state: 'Running',
+						stdout: [],
+						stderr: [],
+						background: true,
+					};
+					addJob(job);
+					const live = interactive.has(shell);
+					send({ value: { id: job.id, pid: child.pid, interactive: live } });
+					const pump = async (stream: ReadableStream<Uint8Array>, into: 'stdout' | 'stderr'): Promise<void> => {
+						const reader = stream.getReader();
+						for (;;) {
+							const { done, value } = await reader.read();
+							if (done) return;
+							if (value?.length && !(live && toTerminal(shell, value))) job[into].push(value);
+						}
+					};
+					void Promise.all([child.exit, pump(child.stdout, 'stdout'), pump(child.stderr, 'stderr')]).then(
+						([code]) => {
+							job.status = exitCode(child.pid, code);
+							job.state = 'Done';
+							job.settle?.('', '', job.status);
+						}
+					);
+				},
+				(error: unknown) => send({ error: errorText(error) })
+			);
+		},
+		// the wait builtin: the jobs named (%N or a pid), or every running job
+		'vibe.jobs.wait': (m, send) => {
+			const specs = ((m['specs'] as unknown[] | undefined) ?? []).map(String);
+			const list = jobs.get(shell) ?? [];
+			const targets: Array<Job | null> = specs.length
+				? specs.map((spec) =>
+						/^\d+$/.test(spec)
+							? (list.find((job) => job.pid === Number(spec)) ?? null)
+							: (pick(shell, spec) ?? null)
+					)
+				: list.filter((job) => job.state !== 'Done');
+			const outputs: Uint8Array[] = [];
+			const errors: Uint8Array[] = [];
+			let status = 0;
+			let answered = false;
+			const answer = (code: number): void => {
+				if (answered) return;
+				answered = true;
+				waiting.delete(shell);
+				for (const job of targets) if (job?.settle && job.state !== 'Done') job.settle = undefined;
+				send({ value: { stdout: Array.from(concat(outputs)), stderr: Array.from(concat(errors)), status: code } });
+			};
+			const next = (index: number): void => {
+				if (answered) return;
+				if (index >= targets.length) return answer(status);
+				const job = targets[index];
+				if (!job) {
+					status = 127;
+					errors.push(encoder.encode('dsh: wait: ' + specs[index] + ': no such job\n'));
+					return next(index + 1);
+				}
+				const collect = (): void => {
+					job.settle = undefined;
+					const output = drainOutput(job);
+					outputs.push(output.stdout);
+					errors.push(output.stderr);
+					status = job.status ?? 0;
+					jobs.set(
+						shell,
+						(jobs.get(shell) ?? []).filter((item) => item !== job)
+					);
+					next(index + 1);
+				};
+				if (job.state === 'Done') return collect();
+				job.settle = collect;
+			};
+			waiting.set(shell, answer);
+			next(0);
+		},
+		// kill %N: the job's process and every process it started
+		'vibe.jobs.signal': (m, send) => {
+			const job = pick(shell, m['spec']);
+			if (!job || job.state === 'Done') {
+				send({ error: 'kill: ' + String(m['spec']) + ': no such job' });
+				return;
+			}
+			const raw = String(m['signal'] ?? 'SIGTERM').toUpperCase();
+			const name = /^\d+$/.test(raw)
+				? (Object.keys(SIGNALS).find((key) => SIGNALS[key] === Number(raw)) ?? raw)
+				: raw.startsWith('SIG')
+					? raw
+					: 'SIG' + raw;
+			if (!(name in SIGNALS)) {
+				send({ error: 'kill: ' + raw + ': invalid signal specification' });
+				return;
+			}
+			const child = internals.processes.get(job.pid);
+			for (const record of child ? [...descendants(child.pid).reverse(), child] : []) deliverOne(record, name);
+			send({ value: true });
+		},
 		'vibe.jobs.bg': (m, send) => {
 			const job = pick(shell, m['spec']);
 			if (!job || job.state === 'Done') {
@@ -464,5 +628,9 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			interactive.add(pid);
 		},
 		state: (pid) => (stopped.has(pid) ? 'T' : 'S'),
+		setForeign: (pid, target) => {
+			if (target) foreign.set(pid, target);
+			else foreign.delete(pid);
+		},
 	};
 };

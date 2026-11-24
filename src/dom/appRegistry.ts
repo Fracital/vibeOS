@@ -1,0 +1,923 @@
+// vibeOS's applications folder: every application is a .desktop file in
+// /usr/share/applications (the system's, written at boot) or
+// ~/.local/share/applications (the user's, written by installs), read back
+// and turned into the XFCE applications menu by xdgMenu.ts, exactly the
+// files garcon reads for the native panel once the file systems are one.
+//
+// Application ids: a vibeOS application is 'vibeos-<app-id>.desktop' with
+// 'Exec=vibeos-open <app-id> [%U|%F]'. An app id is lowercase ASCII letters,
+// digits, '.' and '-' ('browser', 'game-2048', 'vm-floppybird',
+// 'site-<uuid>', 'wasm-<manifest id>'). `vibeos-open <app-id> [args]` starts
+// it, from the menus, the page API (window.vibeosApps) and the dsh shell.
+import type { AppEntry, DesktopAPI } from './types';
+import { iconUrl } from './types';
+import { tangoIcons16 } from './tangoIndex';
+import type { DesktopEntry, DesktopValue } from './desktopEntry';
+import {
+	desktopEntryFromText,
+	expandExec,
+	execTakesMany,
+	execTakesTargets,
+	parseExec,
+	quoteExecArgument,
+	serializeDesktopFile,
+} from './desktopEntry';
+import type { MenuNode, MenuNodeMenu } from './xdgMenu';
+import {
+	buildMenu,
+	desktopDirectoriesPath,
+	parseDirectoryFiles,
+	parseMenuFile,
+	xfceApplicationsMenu,
+	xfceApplicationsMenuPath,
+	xfceDirectoryFiles,
+} from './xdgMenu';
+import { getKernel, KERNEL_HOME } from './kernel';
+
+export const systemApplicationsDir = '/usr/share/applications';
+export const userApplicationsDir = KERNEL_HOME + '/.local/share/applications';
+// native Garcon cannot see the host's read-only /usr/share. This dedicated
+// shared directory carries vibeOS's launchers without taking over user files.
+export const nativeApplicationsDir = KERNEL_HOME + '/.local/share/vibeos/applications';
+export const nativeDataDirs = KERNEL_HOME + '/.local/share/vibeos:/usr/local/share:/usr/share';
+// the desktop environment vibeOS is (OnlyShowIn and NotShowIn, XDG_CURRENT_DESKTOP)
+export const currentDesktop = 'XFCE';
+const appIdPattern = /^[a-z0-9][a-z0-9._-]{0,79}$/;
+export const vibeosDesktopId = (appId: string): string => `vibeos-${appId}.desktop`;
+
+// a vibeOS application as its module defines it
+export interface VibeosApp {
+	id: string;
+	name: string;
+	genericName?: string;
+	comment?: string;
+	// a vibeOS icon (Tango path 'apps/16/bash.png', /tango/..., or an http(s) URL)
+	icon: string;
+	categories: readonly string[];
+	keywords?: readonly string[];
+	// the field code its Exec ends with: files (%F), URLs (%U) or none
+	accepts?: 'files' | 'urls';
+	noDisplay?: boolean;
+	onlyShowIn?: readonly string[];
+	launch(args: readonly string[]): void;
+}
+
+// a Tango icon path ('apps/16/bash.png') is written as its icon name ('bash'),
+// which the session's Tango theme resolves; the registry remembers the path
+const tangoPath =
+	/^(?:\/tango\/)?((?:actions|apps|categories|devices|emblems|emotes|mimetypes|places|status)\/(?:16|22|24|32)\/([A-Za-z0-9_.+-]+)\.png)$/;
+const iconPaths = new Map<string, string>();
+// the XFCE icon names the upstream files use, by their Tango counterparts
+const xfceIcons: Readonly<Record<string, string>> = {
+	'org.xfce.thunar': 'apps/16/system-file-manager.png',
+	'org.xfce.filemanager': 'apps/16/system-file-manager.png',
+	'org.xfce.mousepad': 'apps/16/accessories-text-editor.png',
+	'org.xfce.terminal': 'apps/16/utilities-terminal.png',
+	'org.xfce.terminalemulator': 'apps/16/utilities-terminal.png',
+	'org.xfce.appfinder': 'actions/16/system-search.png',
+	'org.xfce.webbrowser': 'apps/16/internet-web-browser.png',
+	'org.xfce.mailreader': 'apps/16/internet-mail.png',
+	'org.xfce.settings.manager': 'categories/16/preferences-desktop.png',
+	'org.xfce.settings.appearance': 'apps/16/preferences-desktop-theme.png',
+	'org.xfce.settings.editor': 'categories/16/preferences-system.png',
+	'org.xfce.settings.default-applications': 'categories/16/preferences-system.png',
+	'org.xfce.notification': 'apps/16/cs-notifications.png',
+	'org.xfce.about': 'apps/16/help-browser.png',
+	'applications-science': 'categories/16/applications-accessories.png',
+	'preferences-desktop-screensaver': 'apps/16/preferences-desktop-screensaver.png',
+};
+for (const [name, path] of Object.entries(xfceIcons)) iconPaths.set(name, path);
+// icons a module resolved itself (the native session's own theme files)
+const providedIcons = new Map<string, string>();
+export const provideIcon = (name: string, url: string): void => {
+	providedIcons.set(name, url);
+};
+export const fallbackIcon = 'mimetypes/16/application-x-executable.png';
+// the 16px Tango files by icon name (the first context that has one wins)
+let tangoNames: Map<string, string> | null = null;
+const tangoIcon = (name: string): string | null => {
+	if (!tangoNames) {
+		tangoNames = new Map();
+		for (const [context, names] of Object.entries(tangoIcons16))
+			for (const icon of names.split(' '))
+				if (icon && !tangoNames.has(icon)) tangoNames.set(icon, `${context}/16/${icon}.png`);
+	}
+	// GTK_ICON_LOOKUP_GENERIC_FALLBACK: "preferences-desktop-screensaver",
+	// then "preferences-desktop", then "preferences"
+	for (
+		let candidate = name;
+		candidate;
+		candidate = candidate.includes('-') ? candidate.slice(0, candidate.lastIndexOf('-')) : ''
+	) {
+		const path = tangoNames.get(candidate);
+		if (path) return path;
+	}
+	return null;
+};
+
+export const desktopIconName = (icon: string): string => {
+	const match = tangoPath.exec(icon);
+	if (!match) return icon;
+	iconPaths.set(match[2], match[1]);
+	return match[2];
+};
+
+// the icon of a desktop entry as vibeOS shows it: candidates in lookup order
+// (an icon name resolves through the Tango theme's index, like GtkIconTheme)
+export const iconCandidates = (icon: string): string[] => {
+	if (!icon) return [fallbackIcon];
+	if (/^(?:https?:|data:|blob:)/i.test(icon)) return [icon, fallbackIcon];
+	const tango = tangoPath.exec(icon);
+	if (tango) return [tango[1], fallbackIcon];
+	if (icon.startsWith('/')) return [providedIcons.get(icon) ?? fallbackIcon];
+	const known = providedIcons.get(icon) ?? iconPaths.get(icon);
+	if (known) return [known, fallbackIcon];
+	const name = icon.replace(/\.(?:png|svg|xpm)$/, '');
+	if (!/^[A-Za-z0-9_.+-]+$/.test(name)) return [fallbackIcon];
+	const path = tangoIcon(name);
+	return path ? [path, fallbackIcon] : [fallbackIcon];
+};
+export const entryIcon = (icon: string): string => iconCandidates(icon)[0];
+// sets an image to an icon, falling back to the generic icon on a load error
+export const setIconImage = (image: HTMLImageElement, icon: string): void => {
+	const candidates = iconCandidates(icon);
+	let index = 0;
+	image.onerror = () => {
+		index++;
+		if (index >= candidates.length) {
+			image.onerror = null;
+			return;
+		}
+		image.src = iconUrl(candidates[index]);
+	};
+	image.src = iconUrl(candidates[0]);
+};
+
+// the .desktop text of a vibeOS application
+export const vibeosDesktopText = (app: Omit<VibeosApp, 'launch'>): string => {
+	const exec = ['vibeos-open', app.id, ...(app.accepts === 'files' ? ['%F'] : app.accepts === 'urls' ? ['%U'] : [])];
+	const values: Array<readonly [string, DesktopValue | undefined]> = [
+		['Version', '1.5'],
+		['Type', 'Application'],
+		['Name', app.name],
+		['GenericName', app.genericName],
+		['Comment', app.comment],
+		['Icon', desktopIconName(app.icon)],
+		['Exec', exec.map(quoteExecArgument).join(' ')],
+		['TryExec', 'vibeos-open'],
+		['Terminal', false],
+		['StartupNotify', false],
+		['Categories', app.categories],
+		['Keywords', app.keywords],
+		['OnlyShowIn', app.onlyShowIn],
+		['NoDisplay', app.noDisplay ? true : undefined],
+		['X-vibeOS-AppId', app.id],
+	];
+	return serializeDesktopFile(values);
+};
+
+// upstream helper files of xfce4-settings (dialogs/mime-settings, commit
+// aacc6077) and xfce4-session (xfce4-session-logout, commit f6e8535b), the
+// top level items of the XFCE menu; xfce-open launches the preferred
+// application, which vibeOS answers with its own (preferredApplications)
+const helperFile = (lines: string[]): string =>
+	['[Desktop Entry]', 'Version=1.0', 'Type=Application', ...lines].join('\n') + '\n';
+export const xfceHelperFiles: Readonly<Record<string, string>> = {
+	'xfce4-web-browser.desktop': helperFile([
+		'Exec=xfce-open --launch WebBrowser %u',
+		'Icon=org.xfce.webbrowser',
+		'StartupNotify=true',
+		'Terminal=false',
+		'Categories=Network;X-XFCE;X-Xfce-Toplevel;',
+		'Keywords=internet;web;browser;surf;explore;xfce;',
+		'OnlyShowIn=XFCE;',
+		'X-XFCE-MimeType=x-scheme-handler/http;x-scheme-handler/https;',
+		'X-AppStream-Ignore=True',
+		'Name=Web Browser',
+		'Comment=Browse the web',
+	]),
+	'xfce4-file-manager.desktop': helperFile([
+		'Exec=xfce-open --launch FileManager %u',
+		'Icon=org.xfce.filemanager',
+		'StartupNotify=true',
+		'Terminal=false',
+		'Categories=Utility;X-XFCE;X-Xfce-Toplevel;',
+		'Keywords=file;manager;explorer;browse;filesystem;directory;folder;xfce;',
+		'OnlyShowIn=XFCE;',
+		'X-XFCE-MimeType=inode/directory;x-scheme-handler/trash;',
+		'X-AppStream-Ignore=True',
+		'Name=File Manager',
+		'Comment=Browse the file system',
+	]),
+	'xfce4-terminal-emulator.desktop': helperFile([
+		'Exec=xfce-open --launch TerminalEmulator',
+		'Icon=org.xfce.terminalemulator',
+		'StartupNotify=true',
+		'Terminal=false',
+		'Categories=Utility;X-XFCE;X-Xfce-Toplevel;',
+		'Keywords=terminal;command line;shell;console;xfce;',
+		'OnlyShowIn=XFCE;',
+		'X-AppStream-Ignore=True',
+		'Name=Terminal Emulator',
+		'Comment=Use the command line',
+	]),
+	'xfce4-session-logout.desktop': helperFile([
+		'Exec=xfce4-session-logout',
+		'Icon=xfsm-logout',
+		'StartupNotify=false',
+		'Terminal=false',
+		'Categories=System;X-XFCE;X-Xfce-Toplevel;',
+		'Keywords=logout;exit;quit;shutdown;',
+		'OnlyShowIn=XFCE;',
+		'Name=Log Out',
+		'Comment=Log out of the Xfce Desktop',
+	]),
+};
+
+export interface ApplicationFile {
+	path: string;
+	text: string;
+	// who provides it: vibeOS's own, an upstream XFCE file, a user install
+	origin: 'vibeos' | 'xfce' | 'native' | 'user';
+}
+
+// a program the shell provides in JS (vibeos-open, xfce-open, ...), or the
+// native session's programs (full build)
+export type ProgramRunner = (argv: string[], entry: DesktopEntry | null) => boolean | Promise<boolean>;
+
+interface RegistryState {
+	api: DesktopAPI | null;
+	locale: string;
+	apps: Map<string, VibeosApp>;
+	resolvers: Array<(appId: string) => VibeosApp | null>;
+	// the files vibeOS writes into the system folder (and shows without a disk)
+	system: Map<string, ApplicationFile>;
+	// the files of the user folder vibeOS knows of without a disk (installs)
+	user: Map<string, ApplicationFile>;
+	// what the folders hold on disk, once read
+	disk: { system: Map<string, ApplicationFile>; user: Map<string, ApplicationFile> } | null;
+	programs: Map<string, ProgramRunner>;
+	// the native PATH (programs in /usr/bin and /bin of the session's root)
+	nativePath: Set<string>;
+	nativeRunner: ProgramRunner | null;
+	preferred: Record<string, string>;
+	listeners: Set<() => void>;
+	entries: Map<string, DesktopEntry> | null;
+}
+
+const state: RegistryState = {
+	api: null,
+	locale: (typeof navigator !== 'undefined' ? navigator.language : 'C') || 'C',
+	apps: new Map(),
+	resolvers: [],
+	system: new Map(),
+	user: new Map(),
+	disk: null,
+	programs: new Map(),
+	nativePath: new Set(),
+	nativeRunner: null,
+	// the preferred applications xfce-open --launch starts (helpers.rc)
+	preferred: { WebBrowser: 'browser', FileManager: 'file-manager', TerminalEmulator: 'terminal' },
+	listeners: new Set(),
+	entries: null,
+};
+
+const changed = (): void => {
+	state.entries = null;
+	for (const listener of [...state.listeners]) {
+		try {
+			listener();
+		} catch (error) {
+			console.error('vibeOS applications listener failed', error);
+		}
+	}
+};
+export const onApplicationsChanged = (listener: () => void): (() => void) => {
+	state.listeners.add(listener);
+	return () => state.listeners.delete(listener);
+};
+
+let changeQueued = false;
+const queueChanged = (): void => {
+	if (changeQueued) return;
+	changeQueued = true;
+	queueMicrotask(() => {
+		changeQueued = false;
+		changed();
+	});
+};
+
+const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
+// the vibeOS applications (and the resolvers of dynamic ids: installed sites,
+// WASM apps), replacing the earlier set
+export const setVibeosApplications = (apps: readonly VibeosApp[]): void => {
+	state.apps.clear();
+	for (const [path, file] of [...state.system]) if (file.origin === 'vibeos') state.system.delete(path);
+	for (const app of apps) {
+		if (!appIdPattern.test(app.id)) throw Error('Invalid application id: ' + app.id);
+		const name = app.id.startsWith('native-') ? app.name.replace(/ \(native\)$/i, '') : app.name;
+		const registered = name === app.name ? app : { ...app, name };
+		state.apps.set(app.id, registered);
+		const path = systemApplicationsDir + '/' + vibeosDesktopId(app.id);
+		state.system.set(path, { path, text: vibeosDesktopText(registered), origin: 'vibeos' });
+	}
+	for (const [name, text] of Object.entries(xfceHelperFiles)) {
+		const path = systemApplicationsDir + '/' + name;
+		state.system.set(path, { path, text, origin: 'xfce' });
+	}
+	queueChanged();
+	void syncSystemFolder();
+};
+export const addApplicationResolver = (resolve: (appId: string) => VibeosApp | null): void => {
+	state.resolvers.push(resolve);
+};
+
+export const setDesktopApi = (api: DesktopAPI): void => {
+	state.api = api;
+};
+
+// the upstream files of the native session (full build, nativeApplications.ts)
+export const setNativeApplications = (
+	files: ReadonlyArray<{ path: string; text: string }>,
+	path: Iterable<string>,
+	runner: ProgramRunner
+): void => {
+	for (const [key, file] of [...state.system]) if (file.origin === 'native') state.system.delete(key);
+	for (const file of files) state.system.set(file.path, { ...file, origin: 'native' });
+	state.nativePath = new Set(path);
+	state.nativeRunner = runner;
+	queueChanged();
+	void syncSystemFolder();
+};
+
+// The full variant uses the upstream program for these application ids. The
+// HTML implementation stays registered for internal callers and the lite build,
+// but its launcher is not a second menu entry.
+const nativeTwins: Readonly<Record<string, string>> = {
+	'file-manager': 'thunar.desktop',
+	'text-editor': 'org.xfce.mousepad.desktop',
+	terminal: 'xfce4-terminal.desktop',
+	'app-finder': 'xfce4-appfinder.desktop',
+	'settings-manager': 'xfce4-settings-manager.desktop',
+	'settings-appearance': 'xfce4-appearance-settings.desktop',
+	'settings-editor': 'xfce4-settings-editor.desktop',
+};
+const nativeDesktopAvailable = (id: string): boolean =>
+	state.nativeRunner != null && state.system.get(systemApplicationsDir + '/' + id)?.origin === 'native';
+const nativeTwinAvailable = (appId: string): boolean => {
+	const id = nativeTwins[appId];
+	return id !== undefined && nativeDesktopAvailable(id);
+};
+const suppressedSystemFile = (path: string): boolean => {
+	const name = fileName(path);
+	return Object.keys(nativeTwins).some((appId) => vibeosDesktopId(appId) === name && nativeTwinAvailable(appId));
+};
+
+export const registerProgram = (name: string, runner: ProgramRunner): void => {
+	state.programs.set(name, runner);
+};
+
+const programAvailable = (program: string): boolean => {
+	const name = program.includes('/') ? program.slice(program.lastIndexOf('/') + 1) : program;
+	if (program.includes('/') && !/^\/(?:usr\/)?bin\//.test(program)) return false;
+	return state.programs.has(name) || state.nativePath.has(name);
+};
+
+// the files the menus are made of: the disk's once read, else the known ones;
+// a user file shadows the system file of the same desktop file id
+const currentFiles = (): ApplicationFile[] => {
+	const byId = new Map<string, ApplicationFile>();
+	const system = state.disk?.system ?? state.system;
+	const user = state.disk?.user ?? state.user;
+	for (const file of system.values()) byId.set(fileName(file.path), file);
+	for (const file of user.values()) byId.set(fileName(file.path), file);
+	return [...byId.values()];
+};
+
+export const applicationEntries = (): Map<string, DesktopEntry> => {
+	if (state.entries) return state.entries;
+	const entries = new Map<string, DesktopEntry>();
+	for (const file of currentFiles()) {
+		if (!file.path.endsWith('.desktop')) continue;
+		const id = fileName(file.path);
+		const entry = desktopEntryFromText(id, file.path, file.text, state.locale);
+		if (entry) entries.set(id, entry);
+	}
+	state.entries = entries;
+	return entries;
+};
+export const applicationEntry = (id: string): DesktopEntry | null => applicationEntries().get(id) ?? null;
+export const applicationOrigin = (entry: DesktopEntry): ApplicationFile['origin'] | null =>
+	(state.disk?.user ?? state.user).get(entry.path)?.origin ??
+	(state.disk?.system ?? state.system).get(entry.path)?.origin ??
+	null;
+
+// garcon's visibility: NoDisplay, Hidden, OnlyShowIn/NotShowIn for XFCE,
+// and a TryExec or Exec program that exists
+export const entryVisible = (entry: DesktopEntry): boolean => {
+	if (entry.noDisplay || entry.hidden) return false;
+	if (entry.argv?.[0] === 'vibeos-open' && nativeTwinAvailable(entry.argv[1] ?? '')) return false;
+	if (entry.onlyShowIn.length && !entry.onlyShowIn.includes(currentDesktop)) return false;
+	if (entry.notShowIn.includes(currentDesktop)) return false;
+	if (entry.type !== 'Application') return entry.type === 'Link';
+	if (entry.tryExec && !programAvailable(entry.tryExec)) return false;
+	return !!entry.argv && programAvailable(entry.argv[0]);
+};
+
+export const applicationsMenu = (): MenuNodeMenu =>
+	buildMenu(parseMenuFile(xfceApplicationsMenu), {
+		entries: applicationEntries(),
+		directories: parseDirectoryFiles(xfceDirectoryFiles, state.locale),
+		visible: entryVisible,
+		locale: state.locale,
+	});
+
+const appFor = (appId: string): VibeosApp | null => {
+	const known = state.apps.get(appId);
+	if (known) return known;
+	for (const resolve of state.resolvers) {
+		const app = resolve(appId);
+		if (app) return app;
+	}
+	return null;
+};
+
+const failure = (message: string): void => {
+	console.warn('vibeOS: ' + message);
+	const api = state.api;
+	if (!api) return;
+	api.openWindow({
+		title: 'Launch Error',
+		icon: iconUrl('status/16/dialog-error.png'),
+		width: 420,
+		height: 150,
+		resizable: false,
+		position: 'center',
+		render: (win) => {
+			const body = document.createElement('div');
+			body.className = 'vo-app-root vo-launch-error';
+			const text = document.createElement('p');
+			text.textContent = message;
+			const close = document.createElement('button');
+			close.type = 'button';
+			close.className = 'vo-app-button';
+			close.textContent = 'Close';
+			close.addEventListener('click', () => win.close());
+			body.append(text, close);
+			win.content.replaceChildren(body);
+		},
+	});
+};
+
+// vibeos-open <app-id> [args]
+export const openVibeosApp = (appId: string, args: readonly string[] = []): boolean => {
+	const twinId = nativeTwins[appId];
+	if (twinId && nativeDesktopAvailable(twinId)) {
+		const twin = applicationEntry(twinId);
+		if (twin) {
+			void launchEntry(twin, args);
+			return true;
+		}
+	}
+	const app = appFor(appId);
+	if (!app) return false;
+	app.launch(args);
+	return true;
+};
+
+// runs an expanded command line the way xfce_spawn () does: the programs the
+// shell provides, else the native session's, else ENOENT
+export const runCommand = async (argv: readonly string[], entry: DesktopEntry | null = null): Promise<boolean> => {
+	const program = argv[0] ?? '';
+	const name = program.slice(program.lastIndexOf('/') + 1);
+	const builtin = state.programs.get(name);
+	if (builtin) return builtin([...argv], entry);
+	if (state.nativeRunner && state.nativePath.has(name)) return state.nativeRunner([...argv], entry);
+	failure(`Failed to execute child process “${program}” (No such file or directory)`);
+	return false;
+};
+
+// starts an application with the files or URLs to open (none: just start it)
+export const launchEntry = async (entry: DesktopEntry, targets: readonly string[] = []): Promise<boolean> => {
+	if (entry.type === 'Link') {
+		if (entry.url && state.api) state.api.openBrowser(entry.url);
+		return !!entry.url;
+	}
+	if (!entry.argv) {
+		failure(`“${entry.name}” has no valid command line`);
+		return false;
+	}
+	const context = { name: entry.name, icon: entry.icon, location: entry.path };
+	// %f and %u take one target: the program starts once per target (garcon)
+	if (targets.length > 1 && execTakesTargets(entry.argv) && !execTakesMany(entry.argv)) {
+		let ok = true;
+		for (const target of targets) ok = (await runCommand(expandExec(entry.argv, [target], context), entry)) && ok;
+		return ok;
+	}
+	return runCommand(expandExec(entry.argv, targets, context), entry);
+};
+
+export const launchAction = async (entry: DesktopEntry, actionId: string): Promise<boolean> => {
+	const action = entry.actions.find((item) => item.id === actionId);
+	const argv = action ? parseExec(action.exec) : null;
+	if (!argv) return false;
+	return runCommand(
+		expandExec(argv, [], { name: action?.name ?? entry.name, icon: entry.icon, location: entry.path }),
+		entry
+	);
+};
+
+// a desktop file id, a vibeOS app id or a program name
+export const launchApplication = async (name: string, targets: readonly string[] = []): Promise<boolean> => {
+	const entry = applicationEntry(name) ?? applicationEntry(vibeosDesktopId(name));
+	if (entry) return launchEntry(entry, targets);
+	if (openVibeosApp(name, targets)) return true;
+	return runCommand([name, ...targets]);
+};
+
+const builtinPrograms = (): void => {
+	registerProgram('vibeos-open', (argv) => {
+		const appId = argv[1] ?? '';
+		if (openVibeosApp(appId, argv.slice(2))) return true;
+		failure(`vibeos-open: no application “${appId}”`);
+		return false;
+	});
+	// xfce-open --launch TYPE [PARAMETER]: the preferred application of TYPE
+	registerProgram('xfce-open', (argv) => {
+		const args = argv.slice(1);
+		if (args[0] === '--launch') {
+			const type = args[1] ?? '';
+			const appId = state.preferred[type];
+			if (appId && openVibeosApp(appId, args.slice(2))) return true;
+			failure(`No preferred application for “${type}”`);
+			return false;
+		}
+		// xfce-open URL...: web addresses in the browser, files in the file manager
+		for (const target of args) {
+			if (/^https?:/i.test(target)) openVibeosApp(state.preferred.WebBrowser, [target]);
+			else openVibeosApp(state.preferred.FileManager, [target]);
+		}
+		return true;
+	});
+};
+builtinPrograms();
+
+// the menu as the legacy shell renders it: submenus with their .directory
+// label and icon, separators, and items that launch their entry
+export const menuAppEntries = (node: MenuNodeMenu = applicationsMenu()): AppEntry[] => {
+	return node.items.map((item: MenuNode): AppEntry => {
+		if (item.kind === 'separator') return { label: '', icon: '', separator: true };
+		if (item.kind === 'menu')
+			return {
+				label: item.label,
+				icon: entryIcon(item.icon),
+				description: item.comment,
+				children: menuAppEntries(item),
+			};
+		const entry = item.entry;
+		return {
+			label: entry.name,
+			genericName: entry.genericName || undefined,
+			icon: entryIcon(entry.icon),
+			iconName: entry.icon,
+			description: entry.comment || undefined,
+			desktopId: entry.id,
+			action: () => void launchEntry(entry),
+		};
+	});
+};
+
+// every visible application, by name (the app finder's list)
+export const visibleApplications = (): DesktopEntry[] => {
+	const collator = new Intl.Collator(state.locale.replace('_', '-'), { sensitivity: 'base' });
+	return [...applicationEntries().values()]
+		.filter((entry) => entry.type === 'Application' && entryVisible(entry))
+		.sort((a, b) => collator.compare(a.name, b.name));
+};
+
+// --- the folder on the kernel's file system -----------------------------
+
+type KernelFs = Awaited<ReturnType<typeof getKernel>>['fs'];
+let fsPromise: Promise<KernelFs | null> | null = null;
+const kernelFs = (): Promise<KernelFs | null> => {
+	fsPromise ??= getKernel()
+		.then((kernel) => kernel.fs)
+		.catch(() => null);
+	return fsPromise;
+};
+let unsubscribeFs: (() => void) | null = null;
+let syncing: Promise<void> | null = null;
+let syncAgain = false;
+
+const writeIfChanged = async (fs: KernelFs, path: string, text: string): Promise<void> => {
+	try {
+		if ((await fs.exists(path)) && (await fs.readFile(path)) === text) return;
+	} catch {
+		// unreadable: write it again
+	}
+	await fs.writeFile(path, text);
+};
+
+const readFolder = async (
+	fs: KernelFs,
+	dir: string,
+	origin: (name: string) => ApplicationFile['origin']
+): Promise<Map<string, ApplicationFile>> => {
+	const result = new Map<string, ApplicationFile>();
+	let names: string[] = [];
+	try {
+		names = await fs.readdir(dir);
+	} catch {
+		return result;
+	}
+	for (const name of names.sort()) {
+		if (!name.endsWith('.desktop')) continue;
+		const path = dir + '/' + name;
+		try {
+			result.set(path, { path, text: await fs.readFile(path), origin: origin(name) });
+		} catch {
+			// a directory or an unreadable file is not an application
+		}
+	}
+	return result;
+};
+
+const rescan = async (fs: KernelFs): Promise<void> => {
+	const known = (path: string): ApplicationFile['origin'] => state.system.get(path)?.origin ?? 'user';
+	const system = await readFolder(fs, systemApplicationsDir, (name) => known(systemApplicationsDir + '/' + name));
+	const user = await readFolder(fs, userApplicationsDir, () => 'user');
+	state.disk = { system, user };
+	changed();
+};
+
+const nativeMirrorText = (file: ApplicationFile): string => {
+	const entry = desktopEntryFromText('icon', file.path, file.text, 'C');
+	const path = entry?.icon ? xfceIcons[entry.icon] : undefined;
+	if (!path) return file.text;
+	const name = fileName(path).replace(/\.png$/, '');
+	return file.text.replace(/^Icon=.*$/m, 'Icon=' + name);
+};
+
+const syncNativeFolder = async (fs: KernelFs): Promise<void> => {
+	if (!state.nativeRunner) return;
+	await fs.mkdir(nativeApplicationsDir, { recursive: true });
+	const wanted = new Map<string, string>();
+	for (const file of state.system.values()) {
+		// native files include entries that are not in the root image (Mousepad).
+		// Garcon reads this directory. The /usr/share/applications listing can stay the image.
+		if (file.origin !== 'vibeos' && file.origin !== 'xfce' && file.origin !== 'native') continue;
+		if (suppressedSystemFile(file.path)) continue;
+		wanted.set(fileName(file.path), nativeMirrorText(file));
+	}
+	// panel launchers keep the old desktop ids. Hidden aliases resolve those
+	// files to their native programs without putting twins back in the menus.
+	for (const [appId, nativeId] of Object.entries(nativeTwins)) {
+		if (!nativeTwinAvailable(appId)) continue;
+		const native = state.system.get(systemApplicationsDir + '/' + nativeId);
+		if (!native) continue;
+		const text = nativeMirrorText(native)
+			.replace(/^NoDisplay=.*$/gim, '')
+			.replace('[Desktop Entry]\n', '[Desktop Entry]\nNoDisplay=true\n');
+		wanted.set(vibeosDesktopId(appId), text);
+	}
+	for (const [name, text] of wanted) await writeIfChanged(fs, nativeApplicationsDir + '/' + name, text);
+	for (const name of await fs.readdir(nativeApplicationsDir)) {
+		if (name.endsWith('.desktop') && !wanted.has(name)) await fs.rm(nativeApplicationsDir + '/' + name);
+	}
+};
+
+// writes the system folder (vibeOS's files, the XFCE helpers, the native
+// session's files, garcon's menu and .directory files) and reads both
+// folders back; later changes on disk (a file a user writes or deletes)
+// update the menus
+export const syncSystemFolder = (): Promise<void> => {
+	if (syncing) {
+		syncAgain = true;
+		return syncing;
+	}
+	syncing = (async () => {
+		const fs = await kernelFs();
+		if (!fs) return;
+		do {
+			syncAgain = false;
+			try {
+				await fs.mkdir(systemApplicationsDir, { recursive: true });
+				await fs.mkdir(userApplicationsDir, { recursive: true });
+				await fs.mkdir(desktopDirectoriesPath, { recursive: true });
+				await fs.mkdir(xfceApplicationsMenuPath.slice(0, xfceApplicationsMenuPath.lastIndexOf('/')), {
+					recursive: true,
+				});
+				await writeIfChanged(fs, xfceApplicationsMenuPath, xfceApplicationsMenu);
+				for (const [name, text] of Object.entries(xfceDirectoryFiles))
+					await writeIfChanged(fs, desktopDirectoriesPath + '/' + name, text);
+				for (const file of state.system.values())
+					if (!suppressedSystemFile(file.path)) await writeIfChanged(fs, file.path, file.text);
+				// a vibeos-*.desktop file vibeOS wrote earlier and no longer provides,
+				// or whose native twin now takes its place
+				for (const name of await fs.readdir(systemApplicationsDir)) {
+					const path = systemApplicationsDir + '/' + name;
+					if (
+						name.startsWith('vibeos-') &&
+						name.endsWith('.desktop') &&
+						(!state.system.has(path) || suppressedSystemFile(path))
+					)
+						await fs.rm(path);
+				}
+				await syncNativeFolder(fs);
+				await migrateUserFiles(fs);
+				await rescan(fs);
+			} catch (error) {
+				console.warn('vibeOS: could not write the applications folder', error);
+			}
+		} while (syncAgain);
+		if (!unsubscribeFs) {
+			let timer = 0;
+			unsubscribeFs = fs.subscribe((event) => {
+				const paths = [event.path, event.previousPath ?? ''];
+				if (
+					!paths.some(
+						(path) =>
+							path.startsWith(systemApplicationsDir + '/') ||
+							path.startsWith(userApplicationsDir + '/') ||
+							path === userApplicationsDir
+					)
+				)
+					return;
+				clearTimeout(timer);
+				timer = window.setTimeout(() => void rescan(fs), 120);
+			});
+		}
+	})().finally(() => {
+		syncing = null;
+	});
+	return syncing;
+};
+
+// the user's files: installs write them when they happen; without a disk the
+// registry keeps them in memory
+const migrationKey = 'vibeos.applications.user-files.v1';
+let userSeed: () => ReadonlyArray<{ name: string; text: string }> = () => [];
+export const setUserApplicationSeed = (seed: () => ReadonlyArray<{ name: string; text: string }>): void => {
+	userSeed = seed;
+	refreshUserApplications();
+};
+export const refreshUserApplications = (): void => {
+	state.user.clear();
+	for (const file of userSeed()) {
+		const path = userApplicationsDir + '/' + file.name;
+		state.user.set(path, { path, text: file.text, origin: 'user' });
+	}
+	queueChanged();
+};
+// installs from before the applications folder get their files once
+const migrateUserFiles = async (fs: KernelFs): Promise<void> => {
+	try {
+		if (localStorage.getItem(migrationKey)) return;
+	} catch {
+		return;
+	}
+	for (const file of userSeed()) {
+		const path = userApplicationsDir + '/' + file.name;
+		if (!(await fs.exists(path))) await fs.writeFile(path, file.text);
+	}
+	try {
+		localStorage.setItem(migrationKey, '1');
+	} catch {
+		// storage unavailable: the files are written again next time if missing
+	}
+};
+
+export const installUserApplication = async (name: string, text: string): Promise<void> => {
+	if (!/^[A-Za-z0-9_.-]+\.desktop$/.test(name)) throw Error('Invalid desktop file name');
+	const path = userApplicationsDir + '/' + name;
+	state.user.set(path, { path, text, origin: 'user' });
+	queueChanged();
+	const fs = await kernelFs();
+	if (!fs) return;
+	await fs.mkdir(userApplicationsDir, { recursive: true });
+	await fs.writeFile(path, text);
+	await rescan(fs);
+};
+
+export const removeUserApplication = async (name: string): Promise<void> => {
+	const path = userApplicationsDir + '/' + name;
+	state.user.delete(path);
+	queueChanged();
+	const fs = await kernelFs();
+	if (!fs) return;
+	if (await fs.exists(path)) await fs.rm(path);
+	await rescan(fs);
+};
+
+// --- the page API and the shell command ---------------------------------
+
+export interface VibeosAppsApi {
+	list(): Array<{
+		id: string;
+		appId: string | null;
+		name: string;
+		genericName: string;
+		comment: string;
+		icon: string;
+		exec: string;
+		categories: string[];
+		path: string;
+		visible: boolean;
+	}>;
+	launch(name: string, args?: string[]): Promise<boolean>;
+	open(appId: string, args?: string[]): boolean;
+	menu(): unknown;
+	desktopFile(id: string): string | null;
+	folder(): Record<string, string>;
+	synced(): Promise<void>;
+}
+
+const menuJson = (node: MenuNodeMenu): unknown => ({
+	name: node.label,
+	items: node.items.map((item) =>
+		item.kind === 'separator' ? '---' : item.kind === 'menu' ? menuJson(item) : item.entry.id
+	),
+});
+
+export const vibeosAppsApi: VibeosAppsApi = {
+	list: () =>
+		[...applicationEntries().values()].map((entry) => ({
+			id: entry.id,
+			appId: entry.argv?.[0] === 'vibeos-open' ? (entry.argv[1] ?? null) : null,
+			name: entry.name,
+			genericName: entry.genericName,
+			comment: entry.comment,
+			icon: entry.icon,
+			exec: entry.exec,
+			categories: entry.categories,
+			path: entry.path,
+			visible: entryVisible(entry),
+		})),
+	launch: (name, args = []) => launchApplication(name, args),
+	open: (appId, args = []) => openVibeosApp(appId, args),
+	menu: () => menuJson(applicationsMenu()),
+	desktopFile: (id) => {
+		const entry = applicationEntry(id);
+		return entry ? entry.text : null;
+	},
+	// the folder as vibeOS knows it, path to text, with garcon's menu and the
+	// .directory files it writes beside it (the export of an in-memory registry
+	// when there is no kernel file system)
+	folder: () =>
+		Object.fromEntries([
+			...currentFiles().map((file) => [file.path, file.text]),
+			[xfceApplicationsMenuPath, xfceApplicationsMenu],
+			...Object.entries(xfceDirectoryFiles).map(([name, text]) => [desktopDirectoriesPath + '/' + name, text]),
+		]),
+	synced: () => syncing ?? Promise.resolve(),
+};
+
+// vibeos-open and xfce-open in the dsh shell (host binaries of the kernel's
+// process manager, like git and ps)
+const registerShellCommands = async (): Promise<void> => {
+	let manager: Awaited<ReturnType<typeof getKernel>>['manager'];
+	try {
+		manager = (await getKernel()).manager;
+	} catch {
+		return;
+	}
+	const usage = 'usage: vibeos-open APP-ID [ARGUMENT...]\n       vibeos-open --list\n';
+	const run = (args: readonly string[]): { stdout: string; stderr: string; status: number } => {
+		if (!args.length || args[0] === '--help' || args[0] === '-h')
+			return { stdout: usage, stderr: '', status: args.length ? 0 : 2 };
+		if (args[0] === '--list') {
+			const lines = [...applicationEntries().values()]
+				.filter((entry) => entry.argv?.[0] === 'vibeos-open')
+				.map((entry) => `${entry.argv?.[1] ?? ''}\t${entry.name}`)
+				.sort();
+			return { stdout: lines.join('\n') + '\n', stderr: '', status: 0 };
+		}
+		if (!appFor(args[0])) return { stdout: '', stderr: `vibeos-open: no application “${args[0]}”\n`, status: 1 };
+		openVibeosApp(args[0], args.slice(1));
+		return { stdout: '', stderr: '', status: 0 };
+	};
+	// the shell runs a host binary in place; kernel.spawn () needs the streaming kind
+	manager.registerHostBinary('vibeos-open', ({ args }) => run(args));
+	manager.registerStreamingHostBinary('vibeos-open', ({ args, stdout, stderr }) => ({
+		exit: (async () => {
+			const result = run(args);
+			const encoder = new TextEncoder();
+			if (result.stdout) await stdout(encoder.encode(result.stdout));
+			if (result.stderr) await stderr(encoder.encode(result.stderr));
+			return result.status;
+		})(),
+		kill: () => {},
+	}));
+	manager.registerAlias('/bin/vibeos-open', 'vibeos-open');
+};
+
+let installed = false;
+export const installApplicationRegistry = (api: DesktopAPI): void => {
+	setDesktopApi(api);
+	if (installed) return;
+	installed = true;
+	(window as unknown as { vibeosApps?: VibeosAppsApi }).vibeosApps = vibeosAppsApi;
+	void registerShellCommands();
+	void syncSystemFolder();
+};

@@ -1,0 +1,163 @@
+// The native session's applications in vibeOS's applications folder (full
+// build only, src/dom/variant.ts): the upstream .desktop files of the
+// session's read-only root file system (/usr/share/applications in
+// public/native/session/rootfs.data, indexed by rootfs.json), its PATH
+// (/usr/bin and /bin), and the icons those files name from its icon themes.
+// Launching one spawns its Exec into the one shared session
+// (src/dom/nativeSession.ts).
+import type { DesktopAPI } from './types';
+import { assetUrl } from './types';
+import type { DesktopEntry } from './desktopEntry';
+import { desktopEntryFromText } from './desktopEntry';
+import { entryIcon, provideIcon, setNativeApplications, syncSystemFolder, systemApplicationsDir } from './appRegistry';
+import { nativeSessionApps, nativeSessionBase, openNativeSessionApp } from './nativeSession';
+import type { NativeSessionApp } from './nativeSession';
+
+type RootfsFile = [path: string, mode: number, start: number, end: number];
+interface RootfsIndex {
+	size: number;
+	files: RootfsFile[];
+}
+
+// Mousepad's own desktop file is not in the session's root file system (the
+// Mousepad build installs none); this is upstream org.xfce.mousepad.desktop.in
+// of Mousepad e9b6bebf (the pinned build), without translations. A root file
+// system that has it wins.
+const mousepadDesktop = `[Desktop Entry]
+Version=1.0
+Name=Mousepad
+Comment=Simple Text Editor
+GenericName=Text Editor
+Exec=mousepad %U
+Icon=org.xfce.mousepad
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=Utility;TextEditor;GTK;
+MimeType=text/plain;application/x-zerosize;
+Actions=preferences;
+Keywords=Edit;Text;Simple;XFCE;Lightweight;Fast;
+
+[Desktop Action preferences]
+Name=Mousepad Preferences
+Exec=mousepad --preferences
+`;
+
+// the notification test of the session (notify-send to xfce4-notifyd), a
+// vibeOS file for a native program
+const testNotificationDesktop = `[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Test Notification
+Comment=notify-send through the session bus to xfce4-notifyd
+Icon=dialog-information
+Exec=notify-send --icon=dialog-information "Hello from vibeOS" "This notification was sent by notify-send over D-Bus and drawn by xfce4-notifyd."
+Terminal=false
+StartupNotify=false
+Categories=Development;X-vibeOS-Native;
+`;
+
+const readRange = async (url: string, start: number, end: number): Promise<Uint8Array> => {
+	const response = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+	if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
+	const bytes = new Uint8Array(await response.arrayBuffer());
+	// a server without ranges sends the whole file
+	if (response.status === 200) return bytes.slice(start, end);
+	if (bytes.length !== end - start) throw Error(`${url}: ${bytes.length} bytes for a range of ${end - start}`);
+	return bytes;
+};
+
+// where an icon theme name is in the session's themes at 16 px, as GTK looks
+// it up (the hicolor fallback, then Tango)
+const iconFile = (paths: ReadonlyMap<string, RootfsFile>, name: string): RootfsFile | null => {
+	const candidates = [
+		`/usr/share/icons/hicolor/16x16/apps/${name}.png`,
+		`/usr/share/icons/hicolor/16x16/${name}.png`,
+		...['apps', 'actions', 'categories', 'status', 'places', 'devices', 'mimetypes'].map(
+			(context) => `/usr/share/icons/Tango/16x16/${context}/${name}.png`
+		),
+	];
+	for (const candidate of candidates) {
+		const file = paths.get(candidate);
+		if (file) return file;
+	}
+	return null;
+};
+
+const identityFor = (argv0: string, entry: DesktopEntry | null): NativeSessionApp['identity'] => {
+	const known = Object.values(nativeSessionApps).find((app) => app.argv[0] === argv0);
+	return (
+		known?.identity ?? { appId: 'native-' + argv0, title: entry?.name ?? argv0, icon: entryIcon(entry?.icon ?? '') }
+	);
+};
+
+let started: Promise<void> | null = null;
+const install = async (api: DesktopAPI): Promise<void> => {
+	const base = assetUrl(nativeSessionBase);
+	let index: RootfsIndex;
+	try {
+		const response = await fetch(base + 'rootfs.json');
+		if (!response.ok) throw Error(`HTTP ${response.status}`);
+		index = (await response.json()) as RootfsIndex;
+	} catch (error) {
+		// the runtime is not staged: no native applications
+		console.warn('vibeOS: the native session is not available, its applications are not listed', error);
+		return;
+	}
+	const paths = new Map(index.files.map((file) => [file[0], file]));
+	const programs = index.files
+		.filter(([path]) => /^\/(?:usr\/)?bin\/[^/]+$/.test(path))
+		.map(([path]) => path.slice(path.lastIndexOf('/') + 1));
+	const desktopFiles = index.files.filter(([path]) => /^\/usr\/share\/applications\/[^/]+\.desktop$/.test(path));
+	const files: Array<{ path: string; text: string }> = [];
+	if (desktopFiles.length) {
+		const start = Math.min(...desktopFiles.map((file) => file[2]));
+		const end = Math.max(...desktopFiles.map((file) => file[3]));
+		const bytes = await readRange(base + 'rootfs.data', start, end);
+		const decoder = new TextDecoder();
+		for (const [path, , from, to] of desktopFiles)
+			files.push({
+				path: systemApplicationsDir + path.slice('/usr/share/applications'.length),
+				text: decoder.decode(bytes.subarray(from - start, to - start)),
+			});
+	}
+	if (!files.some((file) => file.path.endsWith('/org.xfce.mousepad.desktop')))
+		files.push({ path: systemApplicationsDir + '/org.xfce.mousepad.desktop', text: mousepadDesktop });
+	files.push({ path: systemApplicationsDir + '/vibeos-test-notification.desktop', text: testNotificationDesktop });
+	setNativeApplications(files, programs, async (argv, entry) => {
+		const pid = await openNativeSessionApp(api, {
+			title: entry?.name ?? argv[0],
+			genericName: entry?.genericName ?? '',
+			argv,
+			identity: identityFor(argv[0], entry),
+		});
+		return pid !== null;
+	});
+	// the icons the files name, from the session's own themes
+	const names = new Set<string>();
+	for (const file of files) {
+		const entry = desktopEntryFromText('icon', file.path, file.text, 'C');
+		if (entry?.icon && !entry.icon.includes('/')) names.add(entry.icon);
+	}
+	await Promise.all(
+		[...names].map(async (name) => {
+			const file = iconFile(paths, name);
+			if (!file) return;
+			try {
+				const bytes = await readRange(base + 'rootfs.data', file[2], file[3]);
+				provideIcon(name, URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' })));
+			} catch {
+				// the Tango counterpart stays
+			}
+		})
+	);
+	// the panel has no file monitor, so Garcon only sees files already written
+	await syncSystemFolder();
+	window.dispatchEvent(new Event('vibeos:apps-changed'));
+};
+
+// callers can await the one install, including the one registerApplications started
+export const installNativeApplications = (api: DesktopAPI): Promise<void> => {
+	started ??= install(api);
+	return started;
+};

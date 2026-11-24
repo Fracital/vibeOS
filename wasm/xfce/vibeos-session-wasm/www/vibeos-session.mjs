@@ -4,20 +4,31 @@
 //  page     broadwayd.wasm and broadway.js (broadway-split.js: the one
 //           Broadway display, the size of the page), gdbus-wasm-bus (GLib's
 //           GDBusDaemon at wasm:bus=session) and the process kernel
-//           (proc-kernel.mjs with kernel-tty.mjs and kernel-fs.mjs:
-//           processes, sessions, process groups, ptys, pipes, signals, and
-//           the shared file system with /home/xfce in IndexedDB)
+//           (proc-kernel.mjs with kernel-tty.mjs: processes, sessions,
+//           process groups, ptys, pipes, signals, and the shared file
+//           system of /home/user and /tmp)
 //  workers  one Web Worker and one module instance per process
 //           (proc-worker.js), every one with the same read-only root file
 //           system (rootfs.data, shared, copied on write) and the kernel's
-//           /home/xfce and /tmp. xfconfd and xfce4-notifyd are the first
+//           /home/user and /tmp. xfconfd and xfce4-notifyd are the first
 //           processes; everything else starts from window.vibeosSession, from
 //           ?apps=, or from another process (g_spawn (), vfork () and
 //           execve ()).
 //
+// Inside vibeOS (a parent page with window.vibeosNativeHost,
+// src/dom/nativeHost.ts, docs/UNIFIED_KERNEL.md) the page runs on the
+// vibeOS kernel: the shared file system is the vibeOS kernel's own (its
+// /home/user in the Origin Private File System and its /tmp), the user's
+// shell is dsh, and every command of the vibeOS kernel is a host program
+// here (its name in /bin points at the host descriptor), so a native
+// program that starts sh, ls, node or xfce-open starts it in the vibeOS
+// kernel; pids come from the vibeOS kernel's pid counter. Without that
+// parent (the session's own smoke) the file system is kernel-fs.mjs with
+// the home directory in IndexedDB and the shell is BusyBox sh.
+//
 // ?apps=a,b,c starts those programs once the session is up (a program name
 // or a path, with arguments after ':' separated by ':', e.g.
-// ?apps=thunar,mousepad:/home/xfce/notes.txt).
+// ?apps=thunar,mousepad:/home/user/notes.txt).
 // ?wm=1: vibeOS is the window manager (docs/GTK_WINDOW_MANAGER.md): the
 // page attaches to window.parent.vibeosGtkWm before any program starts,
 // and every program gets VIBEOS_GTK_WM=1.
@@ -28,17 +39,27 @@ import { KernelFs } from './kernel-fs.mjs';
 
 const { record } = window.vibeosBroadway;
 const query = new URLSearchParams(location.search);
-const home = '/home/xfce';
+const home = '/home/user';
 const dbName = 'vibeos-session-home';
 const wm = query.get('wm') === '1';
+// the vibeOS kernel, when this page runs inside vibeOS
+const nativeHost = (()=>{
+	try {
+		return window.parent !== window ? window.parent.vibeosNativeHost ?? null : null;
+	} catch (err) {
+		return null;
+	}
+})();
+// the program of a host descriptor (session-wasm/vibeos-session-wasm stage 2)
+const hostProgram = 'vibeos-host';
 
 // the environment of every process the page starts; a process passes its
 // own on to the programs it starts
 const sessionEnv = {
 	HOME: home,
-	USER: 'xfce',
-	LOGNAME: 'xfce',
-	SHELL: '/bin/sh',
+	USER: 'user',
+	LOGNAME: 'user',
+	SHELL: nativeHost ? '/bin/dsh' : '/bin/sh',
 	PATH: '/usr/bin:/bin',
 	LANG: 'C.UTF-8',
 	TMPDIR: '/tmp',
@@ -133,6 +154,40 @@ function findProgram(argv0, env) {
 	return null;
 }
 
+// inside vibeOS: the commands of the vibeOS kernel (NAMES) become host
+// programs of this kernel. A name the root file system has as a program of
+// its own (thunar, mousepad, xfconf-query, ...) stays that program; a
+// BusyBox applet of the same name (sh, ls, cat, ...) gives way to the vibeOS
+// kernel's command, so both kernels have one command of each name. The
+// descriptors all point at the one host descriptor in rootfs.data.
+function publishHostCommands(names) {
+	const blob = rootfs.byPath.get('/usr/lib/vibeos/host-command');
+	if(blob == null)throw new Error('the root file system has no /usr/lib/vibeos/host-command (rebuild stage 2)');
+	let added = 0;
+	let replaced = 0;
+	names.forEach((name)=>{
+		if(!/^[A-Za-z0-9._+-]+$/.test(name))return;
+		const paths = [`/usr/bin/${name}`, `/bin/${name}`];
+		const own = paths.map((p)=>resolveProgram(p)).find((p)=>p != null && p !== 'busybox' && p !== hostProgram);
+		if(own)return;
+		paths.forEach((path)=>{
+			const entry = rootfs.byPath.get(path);
+			if(entry && resolveProgram(path) === hostProgram)return;
+			if(entry == null && path.startsWith('/usr/bin/'))return;
+			const next = [path, 0o100755, blob[2], blob[3]];
+			if(entry) {
+				rootfs.index.files[rootfs.index.files.indexOf(entry)] = next;
+				replaced++;
+			} else {
+				rootfs.index.files.push(next);
+				added++;
+			}
+			rootfs.byPath.set(path, next);
+		});
+	});
+	log(`vibeos-session: ${names.length} commands of the vibeOS kernel are host programs (${added} new in /bin, ${replaced} BusyBox applets replaced)`);
+}
+
 function envList(env) {
 	return Object.entries(env).filter(([, v])=>v != null).map(([k, v])=>`${k}=${v}`);
 }
@@ -161,16 +216,29 @@ const display = {
 
 // window.vibeosSession.spawn (): ARGV with { cwd, env (added to the
 // session's), onOutput (fd, line) }. Returns { pid }.
-function spawn(argv, { cwd = home, env = {}, onOutput = null } = {}) {
+// pid: the pid the process gets (a pid of the vibeOS kernel's own process
+// for this program, so both kernels name it alike); ppid: the parent it
+// reports (a process of the vibeOS kernel). Neither changes who gets its
+// exit: the page does.
+function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false } = {}) {
 	if(kernel == null)throw new Error('the session is not running yet');
 	if(!Array.isArray(argv) || argv.length === 0)throw new Error('spawn: argv must be a non-empty array');
 	const all = { ...sessionEnv, ...env };
 	const found = findProgram(String(argv[0]), all);
-	if(found == null)throw new Error(`spawn: no program ${argv[0]}`);
+	if(found == null || (nativeOnly && found.name === hostProgram))throw new Error(`spawn: no program ${argv[0]}`);
 	if(settingsPrograms.has(found.name) && all.GTK_MODULES == null)all.GTK_MODULES = 'xfsettingsd-gtk-settings-sync';
-	const pid = kernel.spawn({ path: found.path, program: found.name, argv: argv.map(String), envp: envList(all), cwd, onOutput });
+	const pid = kernel.spawn({ path: found.path, program: found.name, argv: argv.map(String), envp: envList(all), cwd, onOutput, fixedPid, hostPpid });
 	if(pid < 0)throw new Error(`spawn ${argv[0]}: errno ${-pid}`);
 	return { pid };
+}
+
+// the program PATH or NAME (looked up in PATH) starts in this session:
+// 'native' for a wasm program, 'host' for a command of the vibeOS kernel,
+// null for none
+function programKind(argv0) {
+	const found = programs ? findProgram(String(argv0), sessionEnv) : null;
+	if(found == null)return null;
+	return found.name === hostProgram ? 'host' : 'native';
 }
 
 // runs ARGV to its end: { code, signal, stdout, stderr }
@@ -187,15 +255,19 @@ async function run(argv, options = {}) {
 	};
 }
 
+// host: a process of the vibeOS kernel (its pid there may differ; see
+// docs/UNIFIED_KERNEL.md); ppid: a process of this kernel, or of the vibeOS
+// kernel for a program started from there
 function processes() {
 	return [...kernel.procs.values()].filter((p)=>!p.exited && !p.placeholder).map((p)=>({
 		pid: p.pid,
-		ppid: p.ppid,
+		ppid: p.ppid || p.hostPpid || 0,
 		pgid: p.pgid,
 		sid: p.sid,
 		name: p.name,
 		argv: [...(p.argv || [])],
-		display: !!p.displayClient
+		display: !!p.displayClient,
+		host: !!p.host
 	}));
 }
 
@@ -270,8 +342,17 @@ async function main() {
 	rootfs = root;
 	log(`vibeos-session: root file system ${rootfs.index.files.length} files, ${rootfs.buffer.byteLength} bytes; ${Object.keys(programs).length} programs`);
 
-	files = new KernelFs({ log, db: dbName, home });
-	await files.start({ skel: skel() });
+	if(nativeHost) {
+		// the vibeOS kernel's file system; a home directory that has no
+		// XDG directories yet gets those of /etc/skel
+		programs[hostProgram] = { host: true };
+		files = await nativeHost.attachSession({ log, skel: skel(), home });
+		publishHostCommands(nativeHost.commands());
+		log(`vibeos-session: on the vibeOS kernel: ${home} and /tmp are its files, the shell is dsh`);
+	} else {
+		files = new KernelFs({ log, db: dbName, home });
+		await files.start({ skel: skel() });
+	}
 	// the home directory is written to IndexedDB 150 ms after a change;
 	// leaving the page writes what is still pending
 	window.addEventListener('pagehide', ()=>{
@@ -296,8 +377,11 @@ async function main() {
 		programs,
 		fs: files,
 		rootfs: { buffer: rootfs.buffer, index: rootfs.index },
-		resolve: resolveProgram
+		resolve: resolveProgram,
+		host: nativeHost ? nativeHost.kernelHost : null,
+		allocPid: nativeHost ? nativeHost.allocPid : null
 	});
+	if(nativeHost)nativeHost.kernelStarted(kernel);
 	kernel.subscribe((e)=>{
 		if(e.kind !== 'exit')return;
 		const detail = { pid: e.pid, name: e.name, code: e.code, signal: e.signal };
@@ -334,6 +418,8 @@ const api = {
 	processes,
 	kill,
 	onExit,
+	programKind,
+	// inside vibeOS the page's file access is asynchronous (a promise)
 	fs: (op, path, data)=>files.page(op, path, data),
 	xfconfQuery,
 	get kernel() {

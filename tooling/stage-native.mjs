@@ -760,7 +760,7 @@ const runtimes = [
 // build chain are theirs together with the session's own files.
 {
 	const buildVibeosSession = 'wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh';
-	const combines = ['thunar', 'mousepad', 'appfinder', 'notifyd', 'terminal', 'xfce-settings'];
+	const combines = ['thunar', 'mousepad', 'appfinder', 'notifyd', 'terminal', 'xfce-settings', 'xfce-panel', 'xfce-session', 'xfdesktop'];
 	const parts = combines.map((id) => {
 		const spec = runtimes.find((e) => e.id === id);
 		if(spec == null)throw new Error(`stage-native: the session runtime combines ${id}, which the table does not have`);
@@ -785,6 +785,11 @@ const runtimes = [
 		['xfce4-notifyd-config', 'upstream xfce4-notifyd-config (CLIENT role)'],
 		['notify-send', 'libnotify 0.8.9 tools/notify-send'],
 		['xfce4-about', 'upstream xfce4-about of libxfce4ui 4.21.9 (CLIENT role)'],
+		['xfce4-panel', 'upstream xfce4-panel (CLIENT role), the native shell panels'],
+		['xfdesktop', 'upstream xfdesktop (CLIENT role), the native desktop'],
+		['xfce4-session', 'upstream xfce4-session, the native session manager'],
+		['xfce4-session-logout', 'upstream xfce4-session-logout'],
+		['iceauth', 'X.Org iceauth, run by xfce4-session as a child process'],
 		['xfconfd', 'upstream xfconfd 4.21.2 as a process (the user\'s channels in the shared home)'],
 		['xfconf-query', 'upstream xfconf-query 4.21.2, one process per command'],
 	];
@@ -797,7 +802,7 @@ const runtimes = [
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
 		build: [...union(parts.map((e) => e.build)), buildPanel, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', ...kernelProc, ...kernelWww]]),
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
 		components: union(parts.map((e) => e.components)),
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...programs.map(([name]) => `${name}.wasm`)],

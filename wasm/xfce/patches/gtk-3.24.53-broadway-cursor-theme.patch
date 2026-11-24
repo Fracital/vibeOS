@@ -1,0 +1,42 @@
+vibeOS: GTK 3.24.53 (commit f90db028), gtk/gtksettings.c
+settings_update_cursor_theme (): no "GtkSettings Cursor Theme: Unsupported
+GDK backend" warning on Broadway. Prepared for build-gtk3-broadway.sh's
+gtk_patches list; see docs/NATIVE_INTEGRATION.md, "Warnings".
+
+Whenever gtk-cursor-theme-name is set (the vibeOS settings programs get it,
+as "", from the xsettings channel through xfsettingsd-gtk-settings-sync),
+GTK hands the theme to the backend: X11, Wayland and Win32 load cursor
+images from it; every other backend falls through to the g_warning ().
+Broadway has no cursor theme to apply: its cursors are never images
+(gdk/broadway/gdkcursor-broadway.c, gdk_broadway_cursor_get_surface ()
+returns NULL), gdk_window_broadway_set_device_cursor () only records the
+cursor, and the Broadway protocol (broadway-protocol.h) has no cursor
+message, so the browser keeps its own pointer. The warning reports nothing
+that can be fixed; for a Broadway display the theme is now ignored
+silently, as the Broadway backend ignores cursors. Other backends are
+unchanged.
+
+--- a/gtk/gtksettings.c
++++ b/gtk/gtksettings.c
+@@ -3049,7 +3049,7 @@
+ {
+   gchar *theme = NULL;
+   gint size = 0;
+-#if defined(GDK_WINDOWING_X11) || defined(GDK_WINDOWING_WAYLAND) || defined(GDK_WINDOWING_WIN32)
++#if defined(GDK_WINDOWING_X11) || defined(GDK_WINDOWING_WAYLAND) || defined(GDK_WINDOWING_WIN32) || defined(GDK_WINDOWING_BROADWAY)
+   GdkDisplay *display = gdk_screen_get_display (settings->priv->screen);
+ #endif
+ 
+@@ -3074,6 +3074,12 @@
+     gdk_win32_display_set_cursor_theme (display, theme, size);
+   else
+ #endif
++#ifdef GDK_WINDOWING_BROADWAY
++  /* Broadway has no cursor themes: there is nothing to apply */
++  if (GDK_IS_BROADWAY_DISPLAY (display))
++    ;
++  else
++#endif
+     g_warning ("GtkSettings Cursor Theme: Unsupported GDK backend");
+   g_free (theme);
+ }

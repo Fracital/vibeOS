@@ -1,0 +1,57 @@
+vibeOS: two start-up notices of upstream VTE 0.76.6 that are not true of
+the wasm32 build (wasm/xfce/terminal-wasm/build-vte-terminal.sh applies
+this after vte-0.76.6-wasm.patch). Both are dropped on Emscripten only;
+every other build prints them as before. The reasoning is in
+docs/NATIVE_INTEGRATION.md, "Warnings".
+
+1. src/vte.cc:8260 (Terminal::Terminal ()): a VTE built without GnuTLS
+   (meson -Dgnutls=false) feeds "WARNING: GnuTLS not enabled; data will be
+   written to disk unencrypted!" into every new terminal, as the first line
+   the user sees. GnuTLS is used for one thing only, in
+   src/vtestream-file.h: the scrollback that leaves the in-memory ring is
+   compressed (lz4) and written to temporary files made by _vte_mkstemp ()
+   (src/vteutils.cc: O_TMPFILE in g_get_tmp_dir (), else
+   g_file_open_tmp ("vteXXXXXX") and unlink () at once), and with GnuTLS
+   each block is encrypted with AES-256-GCM under a random key that lives
+   only in the process's memory (_vte_boa_init (): gnutls_rnd ()), so the
+   blocks on a real disk (or in swap, or after a crash) cannot be read.
+   In the vibeOS session, g_get_tmp_dir () is TMPDIR=/tmp, which is
+   memory: the process kernel's file system (wasm/xfce/session-wasm/www/
+   kernel-fs.mjs: /tmp nodes are never persisted, and an unlinked node is
+   never written to IndexedDB), or inside vibeOS the vibeOS kernel's /tmp
+   (src/dom/guestVfs.ts: / is memfs; only the home and project
+   directories are OPFS); in the standalone runtimes /tmp is the module's
+   MEMFS. The "disk" is page memory, the same memory that holds VTE's own
+   ring and would hold the key, so the sentence is false here and the
+   encryption would protect nothing. If /tmp ever becomes persistent,
+   this patch must go (or TMPDIR must point the terminal at memory).
+2. src/regex.cc:78 (Regex::check_pcre_config_jit ()): "PCRE2 library was
+   built without JIT support" on stderr, once per process. PCRE2's JIT
+   (sljit) has no WebAssembly back end and wasm code cannot generate and
+   run machine code, so no wasm32 PCRE2 has a JIT. VTE already falls back
+   to the interpreter (Regex::jit () returns TRUE without JIT); only the
+   message goes. The check itself and its return value are unchanged.
+
+--- a/src/regex.cc
++++ b/src/regex.cc
+@@ -75,7 +75,9 @@
+         char s[256];
+         int r = pcre2_config_8(PCRE2_CONFIG_JITTARGET, &s);
+         if (r == PCRE2_ERROR_BADOPTION && !warned) {
++#ifndef __EMSCRIPTEN__
+                 g_printerr("PCRE2 library was built without JIT support\n");
++#endif
+                 warned = true;
+         }
+ 
+--- a/src/vte.cc
++++ b/src/vte.cc
+@@ -8257,7 +8257,7 @@
+         }
+ #endif
+ 
+-#if !WITH_GNUTLS
++#if !WITH_GNUTLS && !defined(__EMSCRIPTEN__)
+         std::string str{"\e[1m\e[31m"};
+         str.append(_("WARNING"));
+         str.append(":\e[39m ");

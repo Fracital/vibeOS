@@ -171,29 +171,77 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/general/opacity': 1,
 	},
 	'xfce4-panel': {
-		'/panels': Object.freeze([0]),
-		'/panels/panel-0/position': 'p=6;x=0;y=0',
-		'/panels/panel-0/mode': 0,
-		'/panels/panel-0/size': 26,
-		'/panels/panel-0/icon-size': 16,
-		'/panels/panel-0/length': 100,
-		'/panels/panel-0/length-adjust': true,
-		'/panels/panel-0/nrows': 1,
-		'/panels/panel-0/position-locked': true,
-		'/panels/panel-0/autohide-behavior': 0,
-		'/panels/panel-0/enable-struts': true,
-		'/panels/panel-0/keep-below': false,
-		'/panels/panel-0/enter-opacity': 100,
-		'/panels/panel-0/leave-opacity': 100,
-		'/panels/panel-0/background-style': 0,
-		'/panels/panel-0/background-rgba': '#1c1c1c',
-		'/panels/panel-0/background-image': '',
-		'/panels/panel-0/span-monitors': false,
-		'/panels/panel-0/output-name': '',
-		'/panels/panel-0/plugin-ids': Object.freeze([1, 2, 3]),
+		// upstream xfce4-panel migrate/default.xml (configver 2), the layout the
+		// native panel starts with: panel-1 across the top, panel-2 a dock at the
+		// bottom that hides intelligently
+		'/panels': Object.freeze([1, 2]),
+		'/panels/panel-1/position': 'p=6;x=0;y=0',
+		'/panels/panel-1/mode': 0,
+		'/panels/panel-1/size': 26,
+		'/panels/panel-1/icon-size': 16,
+		'/panels/panel-1/length': 100,
+		'/panels/panel-1/length-adjust': true,
+		'/panels/panel-1/nrows': 1,
+		'/panels/panel-1/position-locked': true,
+		'/panels/panel-1/autohide-behavior': 0,
+		'/panels/panel-1/enable-struts': true,
+		'/panels/panel-1/keep-below': false,
+		'/panels/panel-1/enter-opacity': 100,
+		'/panels/panel-1/leave-opacity': 100,
+		'/panels/panel-1/background-style': 0,
+		'/panels/panel-1/background-rgba': '#1c1c1c',
+		'/panels/panel-1/background-image': '',
+		'/panels/panel-1/span-monitors': false,
+		'/panels/panel-1/output-name': '',
+		'/panels/panel-1/plugin-ids': Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+		'/panels/panel-2/position': 'p=10;x=0;y=0',
+		'/panels/panel-2/mode': 0,
+		'/panels/panel-2/size': 48,
+		'/panels/panel-2/icon-size': 0,
+		'/panels/panel-2/length': 1,
+		'/panels/panel-2/length-adjust': true,
+		'/panels/panel-2/nrows': 1,
+		'/panels/panel-2/position-locked': true,
+		'/panels/panel-2/autohide-behavior': 1,
+		'/panels/panel-2/enable-struts': true,
+		'/panels/panel-2/keep-below': false,
+		'/panels/panel-2/enter-opacity': 100,
+		'/panels/panel-2/leave-opacity': 100,
+		'/panels/panel-2/background-style': 0,
+		'/panels/panel-2/background-rgba': '#1c1c1c',
+		'/panels/panel-2/background-image': '',
+		'/panels/panel-2/span-monitors': false,
+		'/panels/panel-2/output-name': '',
+		'/panels/panel-2/plugin-ids': Object.freeze([11, 12, 13, 14, 15, 16, 17, 18]),
 		'/plugins/plugin-1': 'applicationsmenu',
-		'/plugins/plugin-2': 'docklike',
-		'/plugins/plugin-3': 'clock',
+		'/plugins/plugin-2': 'tasklist',
+		'/plugins/plugin-2/grouping': true,
+		'/plugins/plugin-3': 'separator',
+		'/plugins/plugin-3/expand': true,
+		'/plugins/plugin-3/style': 0,
+		'/plugins/plugin-4': 'pager',
+		'/plugins/plugin-5': 'separator',
+		'/plugins/plugin-5/style': 0,
+		'/plugins/plugin-6': 'systray',
+		'/plugins/plugin-6/square-icons': true,
+		'/plugins/plugin-7': 'separator',
+		'/plugins/plugin-7/style': 0,
+		'/plugins/plugin-8': 'clock',
+		'/plugins/plugin-9': 'separator',
+		'/plugins/plugin-9/style': 0,
+		'/plugins/plugin-10': 'actions',
+		'/plugins/plugin-11': 'showdesktop',
+		'/plugins/plugin-12': 'separator',
+		'/plugins/plugin-13': 'launcher',
+		'/plugins/plugin-13/items': Object.freeze(['xfce4-terminal-emulator.desktop']),
+		'/plugins/plugin-14': 'launcher',
+		'/plugins/plugin-14/items': Object.freeze(['xfce4-file-manager.desktop']),
+		'/plugins/plugin-15': 'launcher',
+		'/plugins/plugin-15/items': Object.freeze(['xfce4-web-browser.desktop']),
+		'/plugins/plugin-16': 'launcher',
+		'/plugins/plugin-16/items': Object.freeze(['xfce4-appfinder.desktop']),
+		'/plugins/plugin-17': 'separator',
+		'/plugins/plugin-18': 'directorymenu',
 		'/plugins/plugin-1/button-icon': 'applications-button.png',
 		'/plugins/plugin-1/button-title': 'Applications',
 		'/plugins/plugin-1/show-button-title': true,
@@ -268,7 +316,7 @@ export const validApplicationsMenuIcon = (value: unknown): value is string => {
 // one start from the PanelWindow GObject defaults (panel-window.c and
 // panel-base-window.c), like panel_application_new_window().
 export const panelPluginTypes = ['applicationsmenu', 'docklike', 'clock', 'showdesktop', 'directorymenu',
-	'separator', 'launcher', 'tasklist', 'pager', 'actions'] as const;
+	'separator', 'launcher', 'tasklist', 'pager', 'actions', 'systray'] as const;
 export type PanelPluginTypeName = typeof panelPluginTypes[number];
 export const panelActionNames = ['separator', 'logout-dialog', 'logout', 'switch-user', 'lock-screen',
 	'hibernate', 'hybrid-sleep', 'suspend', 'restart', 'shutdown'] as const;
@@ -357,7 +405,8 @@ const panelPluginProperties: Readonly<Partial<Record<PanelPluginTypeName, Readon
 	pager: {
 		'workspace-scrolling': flag(true),
 		'wrap-workspaces': flag(false),
-		'miniature-view': flag(true),
+		// pager.c: miniature_view = WINDOWING_IS_X11 (), so off as in the browser's native panel
+		'miniature-view': flag(false),
 		rows: spec(1,unsignedRange(1,50)),
 		numbering: flag(false),
 	},
@@ -376,6 +425,14 @@ const panelPluginProperties: Readonly<Partial<Record<PanelPluginTypeName, Readon
 	showdesktop: {
 		'show-on-hover': flag(false),
 		'show-tooltip': flag(true),
+	},
+	// plugins/systray/systray.c
+	systray: {
+		'square-icons': flag(false),
+		'single-row': flag(false),
+		'hide-new': flag(false),
+		'icon-size': spec(22,unsignedRange(0,64)),
+		'menu-is-primary': flag(false),
 	},
 };
 const panelWindowPath = /^\/panels\/panel-(?:0|[1-9]\d{0,3})\/([a-z-]{1,40})$/;
@@ -590,7 +647,36 @@ const applyDynamicPanelValues = (result: XfconfSchema, source: Record<string, un
 		if(validate('xfce4-panel',path,source[path],lookup))target[path] = freezeAtom(source[path]);
 	}
 };
+// Layouts saved by vibeOS before it followed upstream's default.xml (one
+// panel-0 with the Docklike taskbar, whose pinned launchers duplicated the
+// window buttons) start over from the upstream default; the Applications Menu
+// plugin's own settings are kept.
+let panelLayoutReset = false;
+// set once the stored layout has been checked, so a Docklike plugin the user
+// adds afterwards stays
+export const panelLayoutMigrationKey = 'vibeos.xfconf.panel-layout.v2';
+const panelLayoutMigrated = (): boolean => {
+	try{
+		return typeof localStorage !== 'undefined' && localStorage.getItem(panelLayoutMigrationKey) === '1';
+	}catch{return false;}
+};
+const resetOldPanelLayout = (result: XfconfSchema, source: Record<string, unknown>): void => {
+	if(panelLayoutMigrated())return;
+	const panelValues = result['xfce4-panel'] as unknown as Record<string, XfconfAtom>;
+	const value = (path: string): XfconfAtom | undefined => own(panelValues,path) ? panelValues[path] : undefined;
+	const panels = (value('/panels') ?? []) as readonly number[];
+	const docklike = panels.some(panel => ((value(`/panels/panel-${panel}/plugin-ids`) ?? []) as readonly number[])
+		.some(plugin => value(`/plugins/plugin-${plugin}`) === 'docklike'));
+	const impliedPanel0 = panels.includes(0) && !own(source,'/panels/panel-0/plugin-ids');
+	if(!docklike && !impliedPanel0)return;
+	const kept: Record<string, XfconfAtom> = {};
+	for(const path of Object.keys(panelValues))
+		if(path.startsWith('/plugins/plugin-1/') && own(xfconfDefaults['xfce4-panel'],path))kept[path] = panelValues[path];
+	result['xfce4-panel'] = {...xfconfDefaults['xfce4-panel'],...kept} as XfconfSchema['xfce4-panel'];
+	panelLayoutReset = true;
+};
 const applyStored = (raw: unknown): XfconfSchema => {
+	panelLayoutReset = false;
 	const result = defaultCopy();
 	if(!isObject(raw))return result;
 	const legacy = raw.version === 0 || raw.version === undefined;
@@ -607,7 +693,10 @@ const applyStored = (raw: unknown): XfconfSchema => {
 			// Cross-channel typings are checked in validate; indexing here is runtime schema traversal.
 			(result[channel] as unknown as Record<string, unknown>)[path] = freezeAtom(candidate);
 		}
-		if(channel === 'xfce4-panel')applyDynamicPanelValues(result,migrated);
+		if(channel === 'xfce4-panel'){
+			applyDynamicPanelValues(result,migrated);
+			resetOldPanelLayout(result,migrated);
+		}
 	}
 	const bindings = result['xfce4-keyboard-shortcuts'] as Record<string,string | boolean>;
 	const seen = new Set<string>();
@@ -634,10 +723,13 @@ export class XfconfStore {
 		try{loaded = JSON.parse(this.readStorage() ?? 'null');}catch { /* ignore corrupted storage */ }
 		this.state = applyStored(loaded);
 		const storedPanel = isObject(loaded) && isObject(loaded.values) ? loaded.values['xfce4-panel'] : undefined;
-		if(isObject(loaded) && (loaded.version === 0 || loaded.version === undefined || isLegacyPanelDocument(storedPanel))){
+		if(isObject(loaded) && (panelLayoutReset || loaded.version === 0 || loaded.version === undefined || isLegacyPanelDocument(storedPanel))){
 			// Legacy values are copied into the versioned key on the first successful load.
 			this.persist();
 		}
+		try{
+			if(typeof localStorage !== 'undefined')localStorage.setItem(panelLayoutMigrationKey,'1');
+		}catch { /* without storage every load starts from the defaults anyway */ }
 		if(typeof window !== 'undefined')window.addEventListener('storage',this.onStorage);
 	}
 	private readStorage(): string | null {

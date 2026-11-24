@@ -12,8 +12,9 @@ renamer and three upstream thunarx plugins work through Thunar's own dialogs
 and jobs, and the view type persists through xfconf across a reload. 16
 Chromium checks, all PASS.
 
-Everything is upstream code: Thunar needs **no source patch** and **no
-exo**. It links the shared libffi, whose pinned patch to the wasm
+Everything is upstream code: Thunar needs **no exo** and one source patch,
+`wasm/xfce/patches/thunar-c5787ce8-fs-type-null.patch`, a NULL check that
+stops a GLib-CRITICAL (`docs/NATIVE_INTEGRATION.md`, "Warnings"). It links the shared libffi, whose pinned patch to the wasm
 `ffi_call ()` (`docs/XFCE_DEPS_WASM.md`) every vibeOS program now shares,
 one vibeOS loader file for
 the thunarx plugins (`thunarx-module-dlfcn.c`), and the vibeOS Broadway and
@@ -58,7 +59,7 @@ libraries, the same fpcast-emu link flags as the other XFCE pages.
 | gudev (volumes, thunar-volman) | off | no udev |
 | libnotify | off | not built for wasm32, no notification daemon |
 | polkit | off | no system bus |
-| tumbler / thumbnails | not on the bus | no thumbnailer service exists; Thunar logs that it cannot reach `org.freedesktop.thumbnails.Thumbnailer1` and shows themed icons |
+| tumbler / thumbnails | not on the bus | no thumbnailer service exists; the root file system sets Thunar's own preference to no thumbnails (`/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml`, read by the session's xfconfd), so Thunar shows themed icons and asks tumbler only once, at start |
 | gvfs (trash:///, network, recent) | not present | GIO answers only `file://`; Thunar hides Trash, Network and Recent in the side pane (`thunar_g_vfs_is_uri_scheme_supported ()`). Move to Trash works without it (below) |
 | session management | off | Thunar uses libxfce4session-client only for restart hints; no session manager on this page |
 | VTE terminal, libcanberra, gexiv2, pcre2 | off | not built for wasm32; thunar-apr then shows only gdk-pixbuf's image type and size, thunar-sbr's Search and Replace has no regular expressions |
@@ -291,12 +292,16 @@ From `.parity/thunar-wasm/browser-log-first-load.txt`:
 - `ThunarThumbnailer: Failed to retrieve supported types ... Thumbnailer1
   is unknown`, `Thumbnailer Proxy Failed ... starting attempt to
   re-initialize`, `ThunarThumbnailCache: failed to call Copy()`: no tumbler
-  on the bus (above).
+  on the bus (above). In the session runtime, whose xfconfd reads the
+  `thunar.xml` default of the root file system, only the first line is
+  left, once per start; this page's xfconfd is its own module with its own
+  files and does not see that default.
 - `GLib-CRITICAL g_strstr_len: assertion 'haystack != NULL' failed`, once
   per create and rename dialog: `thunar_g_file_get_fs_max_name_length ()`
   passes the `filesystem::type` attribute to `g_strstr_len ()` without a
   NULL check, and GIO cannot name the file system type of the module's MEMFS
-  (no mount table). Upstream then uses its default of 255.
+  (no mount table). Upstream then uses its default of 255. Fixed by
+  `thunar-c5787ce8-fs-type-null.patch` from the next build on.
 - `GLib-GIO-WARNING Failed to create file monitor for
   /home/xfce/.config/glib-2.0/settings/keyfile`: GSettings' keyfile
   backend, the same missing local file monitor.

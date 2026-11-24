@@ -146,7 +146,7 @@ try{
 	await send('Page.navigate', {url:origin});
 	await waitFor('document.querySelector("#vibeos-root")?.dataset.booted', value => value === 'true', 'desktop boot');
 	await evaluate('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
-	assert.equal(await inspect('const launcher=document.querySelector(".vo-docklike-item[data-app-id=shell]");if(!launcher)return false;launcher.click();return true;'),true,'Shell dock launcher unavailable');
+	assert.equal(await inspect('return window.vibeosApps.open("terminal");'),true,'Terminal (vibeos-terminal.desktop) unavailable');
 	await waitFor('document.querySelectorAll(".vo-terminal-tab").length', count => count >= 1, 'PTY session', 45000);
 	await waitFor('!!document.querySelector(".vo-terminal-pane:not([hidden]) .xterm-helper-textarea")', Boolean, 'terminal viewport');
 	console.log('PASS XFCE terminal opens a kernel PTY:', await processTitles());
@@ -353,7 +353,7 @@ try{
 
 	assert.equal(await inspect('const button=document.querySelector(".vo-window:has(.vo-terminal) .vo-window-close");button?.click();return !!button;'),true,'Could not close Shell window');
 	await waitFor('document.querySelectorAll(".vo-terminal").length', count=>count===0,'shell window cleanup');
-	assert.equal(await inspect('const launcher=document.querySelector(".vo-docklike-item[data-app-id=terminal]");launcher?.click();return !!launcher;'),true,'Node launcher unavailable');
+	assert.equal(await inspect('return window.vibeosApps.open("js-terminal");'),true,'JS Terminal (vibeos-js-terminal.desktop) unavailable');
 	await waitFor('document.querySelector(".vo-terminal-tab[aria-selected=true] .vo-terminal-tab-label")?.textContent', value=>/Node/.test(value??''),'Node REPL session',45000);
 	await waitFor('!!document.querySelector(".vo-terminal-pane:not([hidden]) .xterm-helper-textarea")',Boolean,'Node REPL viewport');
 	await pause(250);
@@ -394,7 +394,7 @@ try{
 	}
 	console.log('PASS Terminal > Connect over SSH prompts and validates destinations without network access');
 
-	assert.equal(await inspect('const launcher=document.querySelector(".vo-docklike-item[data-app-id=shell]");launcher?.click();return !!launcher;'),true,'Shell dock launcher unavailable for independent windows');
+	assert.equal(await inspect('return window.vibeosApps.open("terminal");'),true,'Terminal (vibeos-terminal.desktop) unavailable for independent windows');
 	await waitFor('document.querySelectorAll(".vo-terminal").length',count=>count===2,'second independent terminal window');
 	await waitFor('document.querySelectorAll(".vo-terminal")[1]?.querySelectorAll(".vo-terminal-tab").length',count=>count===1,'second window shell boot');
 	const independentBefore = await windowTabs();

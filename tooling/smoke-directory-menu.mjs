@@ -116,15 +116,34 @@ try {
 			'await fs.writeFile(base+"/nested/inside.txt","Nested test contents");' +
 			'return base;})()'
 	);
+	// upstream's default layout ends panel 2 with a Directory Menu; it is
+	// unique, so remove it with its own plugin menu before Add New Items
 	assert.equal(
-		await evaluate('!!document.querySelector(".vo-directory-menu-button")'),
-		false,
-		'Default panel must stay unchanged'
+		await evaluate(
+			'document.querySelector(".vo-panel[data-panel-id=\'2\'] > .vo-directory-menu-button")?.dataset.pluginType'
+		),
+		'directorymenu',
+		'The default layout has the Directory Menu on panel 2'
 	);
+	await evaluate(
+		'document.querySelector(".vo-directory-menu-button").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:780,clientY:780}))'
+	);
+	assert.equal(
+		await evaluate(
+			'(()=>{const item=[...document.querySelectorAll(".vo-panel-popup-item")].find(el=>el.querySelector(".vo-panel-popup-label")?.textContent==="Remove");item?.click();return !!item;})()'
+		),
+		true,
+		'Directory Menu plugin menu has Remove'
+	);
+	await waitFor('!!document.querySelector(".vo-panel-dialog[data-dialog=confirm]")', Boolean, 'remove confirmation');
+	await evaluate(
+		'[...document.querySelectorAll(".vo-panel-dialog[data-dialog=confirm] button")].find(b=>b.textContent==="Remove").click()'
+	);
+	await waitFor('!document.querySelector(".vo-directory-menu-button")', Boolean, 'Directory Menu removed');
 
 	const panelMenu = async (path) => {
 		await evaluate(
-			'document.querySelector(".vo-panel-tasks")?.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:200,clientY:12}))'
+			'document.querySelector(".vo-panel[data-panel-id=\'1\'] > [data-plugin-type=tasklist]")?.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:200,clientY:12}))'
 		);
 		for (const label of path)
 			assert.equal(

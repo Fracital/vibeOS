@@ -129,6 +129,72 @@ self.onmessage = (e)=>{
 			post({ type: 'shmforget', name });
 		}
 	};
+	// xfce4-panel's libxfce4windowing Broadway backend subscribes to the
+	// HTML windows of the parent desktop. The page owns the real bridge;
+	// this worker only serializes its updates and actions.
+	const nativeShellIcons = new Map();
+	const cString = (text)=>{
+		const bytes = new TextEncoder().encode(String(text ?? '') + '\0');
+		const ptr = mod._malloc(bytes.length);
+		mod.HEAPU8.set(bytes, ptr);
+		return ptr;
+	};
+	const nativeShell = {
+		subscribe() {
+			post({ type: 'native-shell-subscribe' });
+		},
+		unsubscribe() {
+			nativeShellIcons.clear();
+			post({ type: 'native-shell-unsubscribe' });
+		},
+		action(id, action, x, y, width, height) {
+			post({ type: 'native-shell-action', id, action, x, y, width, height });
+		},
+		update(windows) {
+			if(mod == null || typeof mod._vibeos_native_shell_begin !== 'function')return;
+			mod._vibeos_native_shell_begin();
+			for(const win of windows) {
+				const id = cString(win.id);
+				const appId = cString(win.appId);
+				const title = cString(win.title);
+				mod._vibeos_native_shell_window(id, appId, title, win.x, win.y, win.width, win.height,
+					!!win.minimized, !!win.maximized, !!win.active, !!win.workspaceHidden);
+				mod._free(id);
+				mod._free(appId);
+				mod._free(title);
+				if(win.icon && nativeShellIcons.get(win.id) !== win.icon) {
+					nativeShellIcons.set(win.id, win.icon);
+					nativeShell.icon(win.id, win.icon);
+				}
+			}
+			mod._vibeos_native_shell_end();
+		},
+		async icon(id, url) {
+			try {
+				const response = await fetch(url);
+				if(!response.ok)throw new Error(`HTTP ${response.status}`);
+				const bitmap = await createImageBitmap(await response.blob());
+				const scale = Math.min(1, 64 / bitmap.width, 64 / bitmap.height);
+				const width = Math.max(1, Math.round(bitmap.width * scale));
+				const height = Math.max(1, Math.round(bitmap.height * scale));
+				const canvas = new OffscreenCanvas(width, height);
+				const context = canvas.getContext('2d');
+				context.drawImage(bitmap, 0, 0, width, height);
+				bitmap.close();
+				const rgba = context.getImageData(0, 0, width, height).data;
+				if(mod == null || nativeShellIcons.get(id) !== url)return;
+				const name = cString(id);
+				const ptr = mod._malloc(rgba.length);
+				mod.HEAPU8.set(rgba, ptr);
+				mod._vibeos_native_shell_icon(name, width, height, ptr);
+				mod._free(name);
+				mod._free(ptr);
+			} catch {
+				// an unavailable icon leaves the normal Xfw fallback in place
+				if(nativeShellIcons.get(id) === url)nativeShellIcons.delete(id);
+			}
+		}
+	};
 	const pendingDeliver = [];
 	const deliver = (msg)=>{
 		if(exited || mod == null || mod._broadway_wasm_client_deliver == null) {
@@ -149,6 +215,7 @@ self.onmessage = (e)=>{
 	self.onmessage = (event)=>{
 		const msg = event.data;
 		if(msg && msg.type === 'deliver')deliver(msg);
+		if(msg && msg.type === 'native-shell-state')nativeShell.update(msg.windows || []);
 	};
 
 	// the root file system: directories, files as views into the shared
@@ -215,6 +282,7 @@ self.onmessage = (e)=>{
 		iceWasm,
 		dbusWasm,
 		broadwayHost,
+		nativeShell,
 		print: line(1),
 		printErr: line(2),
 		preRun: [(m)=>{

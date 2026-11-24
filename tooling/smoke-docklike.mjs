@@ -8,7 +8,7 @@ const shotDir = process.env.VIBEOS_SCREENSHOT_DIR ?? join(tmpdir(), 'vibeos-smok
 
 const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4341/';
 const port = Number(process.env.VIBEOS_CDP_PORT ?? 9357);
-const keys = ['vibeos.docklike.pinned.v1', 'vibeos.docklike.order.v1', 'vibeos.docklike.webapps.v1', 'vibeos.welcome.showOnBoot.v1', 'vibeos.xfconf.v1'];
+const keys = ['vibeos.docklike.pinned.v1', 'vibeos.docklike.order.v1', 'vibeos.docklike.webapps.v1', 'vibeos.welcome.showOnBoot.v1', 'vibeos.xfconf.v1', 'vibeos.xfconf.panel-layout.v2'];
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 class CDP {
@@ -99,13 +99,20 @@ try {
 	await browser.send('Emulation.setDeviceMetricsOverride',{width:1366,height:768,deviceScaleFactor:1,mobile:false});
 	await browser.send('Page.navigate',{url:origin});
 	await browser.eventually('document.querySelector("#vibeos-root")?.dataset.booted',x=>x==='true','desktop boot');
-	await browser.eventually('document.querySelectorAll(".vo-docklike-item").length',x=>x>=5,'dock startup');
 	saved = await browser.eval(`Object.fromEntries(${JSON.stringify(keys)}.map(key => [key,localStorage.getItem(key)]))`);
+	// the default layout follows upstream (a plain tasklist); the Docklike
+	// Taskbar is a plugin the user adds, here on a single top panel between
+	// the Applications Menu and the Clock
 	await browser.eval(`(() => {
 		localStorage.removeItem('vibeos.docklike.pinned.v1');
 		localStorage.removeItem('vibeos.docklike.order.v1');
 		localStorage.setItem('vibeos.welcome.showOnBoot.v1','false');
+		localStorage.setItem('vibeos.xfconf.panel-layout.v2','1');
+		localStorage.setItem('vibeos.xfconf.v1',JSON.stringify({version:1,values:{'xfce4-panel':{
+			'/panels':[1],'/panels/panel-1/plugin-ids':[1,20,8],'/plugins/plugin-20':'docklike'}}}));
 	})()`);
+	await browser.send('Page.reload',{ignoreCache:true});
+	await browser.eventually('document.querySelectorAll(".vo-docklike-item").length',x=>x>=5,'dock startup');
 	const reload = async () => {
 		await browser.send('Page.reload',{ignoreCache:true});
 		await pause(400);
@@ -114,7 +121,7 @@ try {
 	};
 	await reload();
 	await browser.eval(`(async()=>{
-		const {xfconf}=await import('/src/dom/xfconf.ts');
+		const {xfconf}=await import(performance.getEntriesByType('resource').map(e=>e.name).find(u=>u.includes('/src/dom/xfconf.ts'))??'/src/dom/xfconf.ts');
 		xfconf.setProperty('xfwm4','/general/focus_new',true);
 	})()`);
 	let state = await browser.eval(dockState);

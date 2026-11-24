@@ -201,6 +201,16 @@ for size in 16 24 32 48 128; do
 	mkdir -p "$root/usr/share/icons/hicolor/${size}x${size}/apps"
 	cp "$src/data/icons/${size}x${size}/org.xfce.appfinder.png" "$root/usr/share/icons/hicolor/${size}x${size}/apps/"
 done
+# the icon of libxfce4ui's xfce4-about, whose .desktop file is staged below
+# (Icon=org.xfce.about), in the PNG sizes libxfce4ui ships, where its
+# icons/meson.build installs them (as build-xfce-panel-wasm.sh does). Without
+# it the session's Settings Manager shows About Xfce with GTK's missing-image
+# icon and logs "Could not load a pixbuf from icon theme"
+# (docs/NATIVE_INTEGRATION.md, "Warnings")
+for size in 16 48 128; do
+	tar -xOf "$deps/sources/libxfce4ui-4.21.9.tar.xz" "libxfce4ui-4.21.9/icons/${size}x${size}/org.xfce.about.png" \
+		> "$root/usr/share/icons/hicolor/${size}x${size}/apps/org.xfce.about.png"
+done
 for t in Tango hicolor; do
 	gtk-update-icon-cache --force --quiet "$root/usr/share/icons/$t" || fail "gtk-update-icon-cache $t"
 done

@@ -767,14 +767,274 @@ file and an IndexedDB sync before reloading vibeOS.
 - Thunar's file system is its module's MEMFS copy of `thunar.data`: files
   created, renamed or deleted in Thunar are gone when the window closes.
   Mousepad's `/home/xfce` is IDBFS and persists.
-- xfce4-terminal logs `GnuTLS not enabled; data will be written to disk
-  unencrypted!` once: VTE is built without GnuTLS and its scrollback goes to
-  the module's in-memory file system, so nothing reaches a real disk.
+- xfce4-terminal no longer shows `GnuTLS not enabled; data will be written
+  to disk unencrypted!`: VTE's scrollback files live in memory, so the
+  notice was false here (see "Warnings" below).
 - The Application Finder's About Xfce entry fails through appfinder's own
   error dialog, because the appfinder page has no xfce4-about module.
 - A worker the process kernel terminates when its process exits can keep an
   idle OS thread for minutes in Chromium (see the test above). It uses no CPU
   and ends with the renderer's cleanup; closing the window does not affect it.
+
+## Warnings
+
+What the native programs of the session printed (the session log of
+2026-11-23 in `.parity/vibeos-native/session-log.txt`), the cause of each
+line in the upstream source, and what was done. Every fix was checked in a
+copy of the session runtime (`.parity/vibeos-session-wasm/www` of 10:53,
+copied to a scratch directory, served with cross-origin isolation, driven
+over CDP in the Playwright Chromium), with the changed root file system
+built by a copy of stage 2 (`rootfs.py union` plus the fix's files; without
+them the copy is file for file the staged `rootfs.json`) and the changed
+programs relinked from the session's own saved links. The session build
+itself was not rerun; "Folding the fixes into the session" lists the
+commands.
+
+| Line | Cause | Done | After |
+| --- | --- | --- | --- |
+| `WARNING: GnuTLS not enabled; data will be written to disk unencrypted!` (first line of every terminal) | VTE built without GnuTLS | `vte-0.76.6-wasm-notices.patch` | gone |
+| `PCRE2 library was built without JIT support` | no PCRE2 JIT exists for wasm | same patch | gone |
+| `Could not load a pixbuf from /org/gtk/libgtk/theme/Adwaita/assets/check-symbolic.svg` (and `bullet-symbolic.svg`) | no SVG pixbuf loader; the marks were already drawn from GTK's PNG twin | `gtk-3.24.53-theme-png-check-assets.patch`, prepared, needs a GTK rebuild | gone with the patch, marks pixel identical |
+| `Could not load a pixbuf from icon theme` (Settings Manager, About Xfce with a red X) | no `org.xfce.about` icon in the session's root file system | `build-appfinder-wasm.sh` installs libxfce4ui's PNGs | gone, icon shown |
+| `Thumbnailer Proxy Failed ... re-initialize` and `Failed to retrieve supported types` for every folder | no tumbler on the bus | Thunar's own preference: no thumbnails, as the system default of its channel | loop gone; one line per Thunar start |
+| `GLib-CRITICAL: g_strstr_len: assertion 'haystack != NULL' failed` | Thunar passes a NULL file system type | `thunar-c5787ce8-fs-type-null.patch` | gone |
+| `GtkSettings Cursor Theme: Unsupported GDK backend` | Broadway has no cursor themes | harmless; `gtk-3.24.53-broadway-cursor-theme.patch`, prepared, needs a GTK rebuild | gone with the patch |
+| `Failed to create file monitor ... Unable to find default local file monitor type` | GLib has no file monitor backend on wasm32 | not done (kernel work, below) | unchanged |
+| `libxfce4ui-Message: startup notification not supported for wayland sessions` | `xfce_spawn ()` on any display that is not X11 (`libxfce4ui/xfce-spawn.c:308`), once per process | left as is: a message, and true (no startup notification on Broadway) | unchanged |
+
+### GnuTLS in VTE: decision
+
+VTE uses GnuTLS for one thing. `src/vtestream-file.h` keeps the scrollback
+that leaves the in-memory ring in three layers: VteSnake writes 64 KiB
+blocks to a temporary file, VteBoa compresses each block with lz4 and, with
+GnuTLS, encrypts it with AES-256-GCM (`gnutls_cipher_encrypt ()`,
+`gnutls_cipher_tag ()`) under a key that `_vte_boa_init ()` draws with
+`gnutls_rnd ()` and keeps only in the process's memory. The temporary file
+comes from `_vte_mkstemp ()` (`src/vteutils.cc`): `open (g_get_tmp_dir (),
+O_TMPFILE ...)`, else `g_file_open_tmp ("vteXXXXXX")` followed by `unlink ()`
+at once. The point of the encryption is that blocks on a real disk (or in a
+crash dump, or after the machine is off) cannot be read. Without GnuTLS,
+`Terminal::Terminal ()` (`src/vte.cc:8260`) feeds the red warning into
+every new terminal.
+
+Here `g_get_tmp_dir ()` is `TMPDIR=/tmp`, and `/tmp` is memory:
+`kernel-fs.mjs` never persists a `/tmp` node and never writes an unlinked
+node to IndexedDB; inside vibeOS the vibeOS kernel's `/` is memfs and only
+the home and project directories are OPFS (`src/dom/guestVfs.ts`). Checked
+at run time: after `while` printed 6000 lines into xfce4-terminal, the
+kernel file system held two new regular files, both with `nlink` 0,
+`persist` false and one open handle, of 0 and 65536 bytes (VTE's streams,
+one snake block written); when the terminal ended both were gone. The
+"disk" is page memory, the memory that already holds VTE's ring in clear
+and would hold the key, so the warning is false here and encryption would
+protect nothing. The options:
+
+- (a) **chosen**: `wasm/xfce/patches/vte-0.76.6-wasm-notices.patch` (SHA-256
+  in `build-vte-terminal.sh`) drops the notice on Emscripten only
+  (`#if !WITH_GNUTLS && !defined(__EMSCRIPTEN__)`); every other build of
+  the same source still prints it. If `/tmp` ever becomes persistent (OPFS
+  or IndexedDB), the patch must go, or the terminal's `TMPDIR` must point
+  at memory.
+- (b) Web Crypto: `_vte_boa_write ()` and `_vte_boa_read ()` run
+  synchronously inside the ring's freeze and thaw path, while
+  `SubtleCrypto.encrypt ()` only returns a promise. The process is a worker
+  and could block on a request to the page with `Atomics.wait ()`, but that
+  is a round trip per 64 KiB block of scrolling, for a key in the same page
+  as the plaintext. Only `crypto.getRandomValues ()` is synchronous, which
+  covers the key, not the cipher.
+- (c) GnuTLS for wasm32: GnuTLS 3.x needs nettle, hogweed, GMP, libtasn1
+  and libunistring cross-compiled (p11-kit optional), megabytes more in
+  xfce4-terminal.wasm, for the same nothing.
+
+The same patch drops `PCRE2 library was built without JIT support`
+(`src/regex.cc:78`, `Regex::check_pcre_config_jit ()`): PCRE2's JIT (sljit)
+has no WebAssembly back end and wasm code cannot generate machine code, so
+no wasm32 PCRE2 has one. VTE already uses the interpreter; the check and its
+result are unchanged, only the message goes.
+
+**Other TLS users: none.** No program of the session calls TLS: the
+sources of Thunar, Mousepad and GtkSourceView, xfce4-terminal,
+xfce4-appfinder, xfce4-notifyd, xfce4-settings, xfce4-panel, xfce4-session,
+xfdesktop, libxfce4ui, libxfce4util, libxfce4windowing, garcon and xfconf
+contain no `g_tls_`, `GTlsConnection`, `g_socket_client_set_tls`, libsoup or
+gnutls call. GIO's TLS backend is its built-in dummy (`gdummytlsbackend.c`,
+"TLS support is not available"); glib-networking is a GIO module, and these
+static programs load no modules. The bus is the in-page `wasm:bus=`
+transport, not a socket. The browser's own network (Stomp, wisp) is
+separate. Nothing is lost without GnuTLS.
+
+### Check and radio marks
+
+The marks were not missing. Adwaita and HighContrast draw them as
+`image(-gtk-recolor(url("assets/check-symbolic.svg")),
+-gtk-recolor(url("assets/check-symbolic.symbolic.png")))`;
+`GtkCssImageFallback` uses the first image that loads. The wasm gdk-pixbuf
+(built by xfce-demo with built-in loaders `png,gif`) has no SVG loader, so
+the SVG fails, `gtk_icon_info_load_symbolic ()` logs the warning once per
+process (`gtk/gtkicontheme.c:3992`), and the PNG twin, which is in GTK's
+resource, is drawn. Thunar's View menu showed its ticks and the Icon View
+bullet before any change.
+
+`wasm/xfce/patches/gtk-3.24.53-theme-png-check-assets.patch` names only the
+PNG (in `_common.scss` and in the checked-in `gtk-contained*.css`, which
+this build uses because Meson finds no sassc). It is prepared, not in
+`build-gtk3-broadway.sh`'s `gtk_patches` yet, since applying it is a GTK
+rebuild. Checked without one: GTK's resource regenerated from the patched
+theme files (the same `glib-compile-resources` command regenerates the
+unpatched resource byte for byte), the two changed members
+(`meson-generated_.._gtkresources.c.o`, `gtksettings.c.o`) compiled with
+the GTK build's own commands into a scratch copy of `libgtk-3.a`, and
+Thunar, xfce4-settings-manager, xfce4-appearance-settings and
+xfce4-notifyd-config relinked against it in the scratch session: no pixbuf
+warning, and Thunar's View menu (103,488 pixels) and the Notifications
+dialog (386,558 pixels) are identical to the unpatched screenshots, pixel
+for pixel.
+
+An SVG loader was not built: there is no run-time module loading in these
+static programs (`self-dlfcn.c` fails `dlopen ()` of a file), so it would
+have to be compiled into gdk-pixbuf in every program; librsvg is Rust and
+brings cairo, pango and its own crates; and the only SVGs GTK asks for are
+these three, which ship PNG twins (the icon themes are installed as PNG by
+the builds).
+
+### The About Xfce icon in the Settings Manager
+
+`xfce_settings_manager_dialog_menu_reload ()`
+(`xfce4-settings-manager/xfce-settings-manager-dialog.c:1273`) asks
+`gtk_icon_theme_has_icon ()` for each item's `Icon=`; for a name the theme
+does not have it makes `g_file_icon_new (g_file_new_for_path (name))`, a
+relative path that cannot load, GTK logs "Could not load a pixbuf from icon
+theme" (its text for a GFileIcon) and draws Tango's `image-missing`. The
+session has `xfce4-about.desktop` (`Icon=org.xfce.about`, from the
+appfinder build's tree), but the icon only in the panel's tree, which is not
+part of the session. `build-appfinder-wasm.sh` now installs libxfce4ui's
+`org.xfce.about` PNGs (16, 48, 128) where libxfce4ui's `icons/meson.build`
+installs them, as the panel build does. The Settings Manager shows the icon
+and the line is gone.
+
+### Thunar's thumbnailer
+
+`ThunarThumbnailer` (`thunar/thunar-thumbnailer.c`) is created with every
+ThunarFile and makes a D-Bus proxy for
+`org.freedesktop.thumbnails.Thumbnailer1` (tumbler). There is none on the
+bus, so `get_supported` fails (`ServiceUnknown`) and the proxy is marked
+failed. Each later thumbnail request (`thunar_thumbnailer_begin_job ()`)
+logs "Thumbnailer Proxy Failed ... re-initialize", tries again a second
+later and fails again: a pair of warnings for every folder opened.
+
+Thunar's own preference stops the requests: `misc-thumbnail-mode`
+`THUNAR_THUMBNAIL_MODE_NEVER` (Preferences, Display, Show thumbnails:
+Never), and `thunar_icon_factory` then asks for no thumbnails.
+`build-thunar-wasm.sh` installs it as the system default of the channel,
+`/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml`, where distributions
+put defaults; the session's xfconfd reads it through `XDG_CONFIG_DIRS`
+(`xfconf-query -c thunar -p /misc-thumbnail-mode` answers
+`THUNAR_THUMBNAIL_MODE_NEVER` in a fresh session), and a user's own setting
+still wins. With it, Thunar logs one `Failed to retrieve supported types`
+at start (the proxy is made whatever the mode, as on any system without
+tumbler) and no loop when folders change. A user who turns thumbnails back
+on gets the loop back.
+
+Providing the service instead means porting tumbler: its own daemon on the
+session bus, started by the session page, with GModule plugins linked in as
+the thunarx plugins are; and with gdk-pixbuf's PNG and GIF loaders only, it
+could thumbnail PNG and GIF files and nothing else. That is a separate
+port.
+
+### Thunar's g_strstr_len CRITICAL
+
+`thunar_g_file_get_fs_max_name_length ()`
+(`thunar/thunar-gio-extensions.c:739`) passes
+`thunar_g_file_get_fs_type ()`, documented nullable, to `g_strstr_len ()`.
+GIO sets `filesystem::type` only for an `f_type` its table knows
+(`gio/glocalfile.c`, `get_fs_type ()`), and the kernel's file system has
+none, so every Rename (F2), Create Folder and Create Document dialog logged
+the CRITICAL. `wasm/xfce/patches/thunar-c5787ce8-fs-type-null.patch` checks
+for NULL first (still unfixed on Thunar master); the length stays 255, as
+before. `build-thunar-wasm.sh` applies it after the export. Checked by
+relinking the session's Thunar with the patched object: F2 opens the Rename
+dialog without the line.
+
+### GtkSettings cursor theme
+
+`settings_update_cursor_theme ()` (`gtk/gtksettings.c:3048`) hands
+`gtk-cursor-theme-name` to the X11, Wayland or Win32 backend and warns for
+any other. The settings programs set it (to "" from the xsettings channel,
+`xsettings-default.xml`). Broadway has no cursor theme to apply: its
+cursors have no images (`gdk_broadway_cursor_get_surface ()` returns NULL),
+`gdk_window_broadway_set_device_cursor ()` only records the cursor and the
+protocol has no cursor message, so the browser keeps its own pointer. The
+warning is harmless. `wasm/xfce/patches/gtk-3.24.53-broadway-cursor-theme.patch`
+(prepared with the theme patch, checked in the same scratch libgtk:
+xfce4-settings-manager no longer logs it) ignores the theme on a Broadway
+display.
+
+### File monitors (not done here)
+
+GIO picks a local file monitor from the `gio-local-file-monitor` extension
+point (`gio/glocalfilemonitor.c`), filled by inotify, kqueue, FEN or Win32
+backends. GLib's Meson chooses inotify only when `sys/inotify.h` and
+`inotify_init1 ()` exist; Emscripten has neither, so GLib has no backend,
+every `g_file_monitor ()` of a local file fails with "Unable to find
+default local file monitor type", and programs miss changes made by others
+(Thunar's view, Mousepad's `GKeyfileSettingsBackend` on its
+`settings.conf`). What an implementation needs from the kernel:
+
+- watches on the kernel file system: register a watch on an inode
+  (directory or file) and learn of every change by any process: create,
+  delete, modify, attribute change, close after write, rename with both
+  names (a cookie to pair moved-from and moved-to), delete and move of the
+  watched object itself, and an overflow event when a queue is full;
+- delivery as a kernel file descriptor whose readiness reaches the
+  process's `poll ()` and GLib's main loop (the same `FRAME_KSTATE` path as
+  ptys and pipes), so a watch wakes the program instead of being polled;
+- then either the inotify ABI (`inotify_init1`, `inotify_add_watch`,
+  `inotify_rm_watch` and `struct inotify_event` records read from that
+  descriptor) with a `sys/inotify.h` for Emscripten and GLib rebuilt with
+  `-Dfile_monitor_backend=inotify` (GLib's own `gio/inotify` code then
+  works unchanged), or a `GLocalFileMonitor` subclass registered on the
+  extension point and linked into every program, which maps the kernel's
+  events to `g_file_monitor_source_handle_event ()`.
+
+The kernel file system is being reworked at the moment; this belongs with
+that work.
+
+### Folding the fixes into the session
+
+`.parity/terminal-wasm` is already rebuilt with the VTE patch
+(`build-vte-terminal.sh --stage=2`, `--stage=3`, `--stage=5`; libvte, the
+standalone page and the saved link the session relinks from). The rest,
+once the kernel work is done (each build at `-j4`, one at a time,
+`df -BG /` above 8 GB):
+
+```sh
+bash wasm/xfce/thunar-wasm/build-thunar-wasm.sh          # the patch, thunar.xml
+THUNAR_CDP_PORT=<port> node wasm/xfce/thunar-wasm/smoke-thunar.mjs
+bash wasm/xfce/appfinder-wasm/build-appfinder-wasm.sh    # org.xfce.about icons
+APPFINDER_CDP_PORT=<port> node wasm/xfce/appfinder-wasm/smoke-appfinder.mjs
+bash wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh   # stage 2 takes
+#   the new trees, stage 3 relinks thunar, xfce4-terminal, xfce4-appfinder
+#   and gtk-client from the new saved links (or --stage=2, then --stage=3
+#   --only=NAME for those four, then --stage=4)
+VIBEOS_SESSION_CDP_PORT=<port> node wasm/xfce/vibeos-session-wasm/smoke-vibeos-session.mjs
+node tooling/stage-native.mjs                            # public/native/session
+VIBEOS_CDP_PORT=<port> node tooling/smoke-vibeos-native.mjs
+```
+
+The two GTK patches need a GTK rebuild, with nothing else building: add
+them to `gtk_patches` in `wasm/xfce/build-gtk3-broadway.sh`
+
+```sh
+	"$root/patches/gtk-3.24.53-broadway-cursor-theme.patch 6e9290235cce594cbb6073684a7ec03f402d68a564880f713288331da2a7dd0c"
+	"$root/patches/gtk-3.24.53-theme-png-check-assets.patch 2aa7662c311ea5d94fd0675719abf2de2ec6284b9d9a2756e1e458e88710ce5c"
+```
+
+then run `bash wasm/xfce/build-gtk3-broadway.sh` and
+`bash wasm/xfce/build-xfce-deps.sh --gtk-stage` (see
+`docs/XFCE_DEPS_WASM.md`, "Shared GTK and libffi patches"), and relink
+every GTK program: each app's build, then the session build and staging
+above. The two patches apply in that order after the keymap patch to an
+export of GTK `f90db028`.
 
 ## Xfconf bridge: design (not implemented)
 

@@ -361,7 +361,7 @@ try {
 	}
 	console.log('PASS interactive shell Git/SSH command dispatch');
 
-	await evaluate('document.querySelector(".vo-docklike-item[data-app-id=shell]")?.click()');
+	assert.equal(await evaluate('window.vibeosApps.open("terminal")'), true, 'Terminal launch');
 	const window = await eventually(
 		'({sessions:document.querySelectorAll(".vo-terminal-tab").length,screen:!!document.querySelector(".vo-terminal-pane .xterm"),files:!!document.querySelector(".vo-terminal-files"),status:!!document.querySelector(".vo-terminal-status")})',
 		(value) => value.sessions > 0 && value.screen,

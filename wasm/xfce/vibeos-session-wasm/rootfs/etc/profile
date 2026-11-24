@@ -1,0 +1,7 @@
+# /etc/profile of the vibeOS session's root file system (read by a login
+# shell). The user's shell is dsh, the vibeOS kernel's shell
+# (docs/UNIFIED_KERNEL.md); BusyBox sh reads this only in a session page
+# without the vibeOS kernel.
+export PATH=/usr/bin:/bin
+export HOME=${HOME:-/home/user}
+PS1='\u@vibeos:\w\$ '

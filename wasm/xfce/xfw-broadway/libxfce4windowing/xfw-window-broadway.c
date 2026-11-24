@@ -27,6 +27,9 @@
 #include <string.h>
 
 #include <gdk/gdk.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include "libxfce4windowing-private.h"
 #include "xfw-application-broadway.h"
@@ -47,6 +50,8 @@ struct _XfwWindowBroadway {
     guint32 type_hint;
     gboolean opened;
     gboolean closed;
+    gboolean host;
+    gchar *host_id;
 
     const gchar *class_ids[3];
     gchar *app_id;
@@ -184,6 +189,7 @@ xfw_window_broadway_finalize(GObject *obj) {
     g_free(window->app_id);
     g_free(window->class_name);
     g_free(window->name);
+    g_free(window->host_id);
     g_list_free(window->monitors);
     if (window->app != NULL) {
         g_object_unref(window->app);
@@ -209,13 +215,49 @@ window_connection(XfwWindow *window, GError **error) {
 
 static gboolean
 window_action(XfwWindow *window, BroadwayToplevelAction action, gint32 x, gint32 y, gint32 width, gint32 height, GError **error) {
-    XfwBroadwayConnection *connection = window_connection(window, error);
+    XfwWindowBroadway *bwindow = XFW_WINDOW_BROADWAY(window);
+    XfwBroadwayConnection *connection;
     GError *local_error = NULL;
 
+    if (bwindow->host) {
+#ifdef __EMSCRIPTEN__
+        gint handled;
+        switch (action) {
+            case BROADWAY_TOPLEVEL_ACTION_ACTIVATE:
+            case BROADWAY_TOPLEVEL_ACTION_CLOSE:
+            case BROADWAY_TOPLEVEL_ACTION_MINIMIZE:
+            case BROADWAY_TOPLEVEL_ACTION_UNMINIMIZE:
+            case BROADWAY_TOPLEVEL_ACTION_MAXIMIZE:
+            case BROADWAY_TOPLEVEL_ACTION_UNMAXIMIZE:
+                break;
+            default:
+                g_set_error_literal(error, XFW_ERROR, XFW_ERROR_UNSUPPORTED, "This action is not available for a native shell HTML window");
+                return FALSE;
+        }
+        if (bwindow->closed) {
+            g_set_error_literal(error, XFW_ERROR, XFW_ERROR_INTERNAL, "This window has been closed");
+            return FALSE;
+        }
+        handled = MAIN_THREAD_EM_ASM_INT({
+            if (!Module.nativeShell) return 0;
+            Module.nativeShell.action(UTF8ToString($0), $1, $2, $3, $4, $5);
+            return 1;
+        }, bwindow->host_id, action, x, y, width, height);
+        if (!handled) {
+            g_set_error_literal(error, XFW_ERROR, XFW_ERROR_INTERNAL, "The native shell bridge is unavailable");
+        }
+        return handled != 0;
+#else
+        g_set_error_literal(error, XFW_ERROR, XFW_ERROR_UNSUPPORTED, "Native shell windows require the wasm host bridge");
+        return FALSE;
+#endif
+    }
+
+    connection = window_connection(window, error);
     if (connection == NULL) {
         return FALSE;
     }
-    if (!_xfw_broadway_connection_action(connection, XFW_WINDOW_BROADWAY(window)->id, action, x, y, width, height, &local_error)) {
+    if (!_xfw_broadway_connection_action(connection, bwindow->id, action, x, y, width, height, &local_error)) {
         g_set_error(error, XFW_ERROR, XFW_ERROR_INTERNAL, "Unable to send the request to broadwayd: %s", local_error->message);
         g_error_free(local_error);
         return FALSE;
@@ -696,6 +738,15 @@ _xfw_window_broadway_new(XfwScreen *screen, const XfwBroadwayToplevelInfo *info)
     return window;
 }
 
+XfwWindowBroadway *
+_xfw_window_broadway_new_host(XfwScreen *screen, const gchar *host_id, const XfwBroadwayToplevelInfo *info) {
+    XfwWindowBroadway *window = _xfw_window_broadway_new(screen, info);
+
+    window->host = TRUE;
+    window->host_id = g_strdup(host_id);
+    return window;
+}
+
 void
 _xfw_window_broadway_update(XfwWindowBroadway *window, const XfwBroadwayToplevelInfo *info) {
     g_return_if_fail(XFW_IS_WINDOW_BROADWAY(window));
@@ -760,6 +811,11 @@ _xfw_window_broadway_closed(XfwWindowBroadway *window) {
 guint32
 _xfw_window_broadway_get_id(XfwWindowBroadway *window) {
     return window->id;
+}
+
+const gchar *
+_xfw_window_broadway_get_host_id(XfwWindowBroadway *window) {
+    return window->host_id;
 }
 
 guint32

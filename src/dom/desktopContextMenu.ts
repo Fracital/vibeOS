@@ -1,11 +1,13 @@
 import type { AppEntry, DesktopWindow } from './types';
 import { assetUrl } from './types';
 import { xfconf } from './xfconf';
+import { setIconImage } from './appRegistry';
 import './desktopContextMenu.css';
 
 export interface DesktopContextMenuOptions {
 	root: HTMLElement;
-	launch(label: string): void;
+	// starts a vibeOS application by its app id (vibeos-open)
+	launch(appId: string): void;
 	openApplications(): void;
 	applications?: () => AppEntry[];
 	listWindows(): DesktopWindow[];
@@ -123,6 +125,11 @@ export const createDesktopContextMenu = (options: DesktopContextMenuOptions) => 
 		options.root.append(submenu);
 		submenus.push(submenu);
 		for (const [index, entry] of entries.entries()) {
+			if (entry.separator) {
+				if (submenu.lastElementChild && !submenu.lastElementChild.classList.contains('vo-desktop-popup-separator'))
+					separator(submenu);
+				continue;
+			}
 			if (!entry.action && !entry.children?.length) continue;
 			const useGenericName = xfconf.getProperty('xfce4-panel', '/plugins/plugin-1/show-generic-names');
 			const genericName = entry.genericName;
@@ -141,19 +148,21 @@ export const createDesktopContextMenu = (options: DesktopContextMenuOptions) => 
 				!!entry.children?.length
 			);
 			button.dataset.menuId = 'application-' + ++menuSerial + '-' + index;
-			if (entry.icon && !/^(?:https?:\/\/|\/)/i.test(entry.icon)) {
+			if (entry.icon) {
 				const image = document.createElement('img');
 				image.className = 'vo-desktop-popup-icon';
-				image.src = assetUrl('/tango/' + entry.icon);
 				image.alt = '';
+				setIconImage(image, entry.iconName ?? entry.icon);
 				button.prepend(image);
 			}
+			if (entry.desktopId) button.dataset.desktopId = entry.desktopId;
 			if (entry.children?.length) {
 				button.setAttribute('aria-haspopup', 'menu');
 				button.setAttribute('aria-expanded', 'false');
 				button.addEventListener('pointerenter', () => openSubmenu(button, entry.children!, depth + 1));
 			} else button.addEventListener('pointerenter', () => collapseFrom(depth + 1));
 		}
+		if (submenu.lastElementChild?.classList.contains('vo-desktop-popup-separator')) submenu.lastElementChild.remove();
 		const rect = anchor.getBoundingClientRect();
 		const width = submenu.offsetWidth;
 		const desiredX = rect.right + width > window.innerWidth ? rect.left - width : rect.right;
@@ -197,18 +206,18 @@ export const createDesktopContextMenu = (options: DesktopContextMenuOptions) => 
 			paste.disabled = !options.canPaste?.();
 		}
 		if (options.createFolder || options.createFile) separator(rootMenu);
-		row(rootMenu, 'Open Terminal', () => options.launch('Terminal'), '', 'apps/16/xfce-terminal.png');
-		row(rootMenu, 'Open File Manager', () => options.launch('File Manager'), '', 'places/16/folder-home.png');
+		row(rootMenu, 'Open Terminal', () => options.launch('terminal'), '', 'apps/16/xfce-terminal.png');
+		row(rootMenu, 'Open File Manager', () => options.launch('file-manager'), '', 'places/16/folder-home.png');
 		separator(rootMenu);
 		row(
 			rootMenu,
 			'Desktop Settings',
-			() => options.launch('Desktop'),
+			() => options.launch('settings-desktop'),
 			'',
 			'apps/16/preferences-desktop-wallpaper.png'
 		);
-		row(rootMenu, 'Appearance', () => options.launch('Appearance'), '', 'apps/16/preferences-desktop-theme.png');
-		row(rootMenu, 'Panel Settings', () => options.launch('Panel'), '', 'categories/16/xfce-system-settings.png');
+		row(rootMenu, 'Appearance', () => options.launch('settings-appearance'), '', 'apps/16/preferences-desktop-theme.png');
+		row(rootMenu, 'Panel Settings', () => options.launch('settings-panel'), '', 'categories/16/xfce-system-settings.png');
 		row(rootMenu, 'Refresh', options.refresh, '', 'actions/16/view-refresh.png');
 		for (const button of rootMenu.querySelectorAll<HTMLButtonElement>('button')) {
 			if (button === applications) continue;

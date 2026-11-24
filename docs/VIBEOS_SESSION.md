@@ -3,7 +3,14 @@
 One page runs one XFCE session: one GTK Broadway display, one D-Bus session
 bus, one xfconfd and one process kernel. Every native program is a process
 of that kernel, in its own Web Worker, and every process sees the same
-`/home/xfce` and `/tmp`.
+`/home/user` and `/tmp`.
+
+Inside vibeOS (the full build) the session runs on the vibeOS kernel:
+`/home/user` and `/tmp` are the vibeOS kernel's own files, the user's shell
+is dsh, and every vibeOS command is a program in the session's `/bin`
+(`docs/UNIFIED_KERNEL.md`). This document describes the session itself;
+standalone (its own smoke, no `window.parent.vibeosNativeHost`) it keeps its
+own home in IndexedDB and runs BusyBox `sh`.
 
 - Build: `bash wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh`
   (output `.parity/vibeos-session-wasm/www`)
@@ -24,15 +31,16 @@ page (index.html, vibeos-session.mjs)
   gdbus-wasm-bus.wasm               GLib's GDBusDaemon at wasm:bus=session
   proc-kernel.mjs                   the process kernel
     kernel-tty.mjs                  ptys (N_TTY), pipes
-    kernel-fs.mjs                   /home/xfce (IndexedDB) and /tmp
+    kernel-fs.mjs                   /home/user (IndexedDB) and /tmp, standalone
   rootfs.data + rootfs.json         the read-only root file system
 workers (proc-worker.js), one per process
   xfconfd, xfce4-notifyd            started with the session
-  thunar, mousepad, xfce4-terminal, sh (BusyBox), ...
+  thunar, mousepad, xfce4-terminal, sh (BusyBox, standalone), ...
 ```
 
 At load the page fetches the root file system, opens the home directory
-(IndexedDB database `vibeos-session-home`, or `/etc/skel` for a new one),
+(inside vibeOS: attaches to the vibeOS kernel's file system; standalone:
+IndexedDB database `vibeos-session-home`, or `/etc/skel` for a new one),
 starts the bus, the kernel, then `xfconfd` (it waits until `xfconf-query`
 answers) and `xfce4-notifyd`, then the programs of `?apps=`.
 
@@ -97,8 +105,10 @@ vibeos-kfd.js`. BusyBox also links `vibeos-kpipe.o` (`--wrap=pipe,pipe2`) and
 
 ## The shared file system and its consistency model
 
-`kernel-fs.mjs` keeps one inode tree on the page. Processes mount it at
-`/home/xfce` and `/tmp` with the Emscripten file system type `VKFILES`
+`kernel-fs.mjs` keeps one inode tree on the page (standalone; inside
+vibeOS `src/dom/nativeFs.ts` answers the same requests from the vibeOS
+kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
+`/home/user` and `/tmp` with the Emscripten file system type `VKFILES`
 (`vibeos-kfd.js`); everything else is the process's own MEMFS.
 
 - **One copy.** File data live only in the kernel. Every `read`, `write`,
@@ -117,7 +127,7 @@ vibeos-kfd.js`. BusyBox also links `vibeos-kpipe.o` (`--wrap=pipe,pipe2`) and
   end in the kernel). A file unlinked while open stays readable and
   writable until its last close.
 - **mmap.** A mapping is a private copy; `msync` writes it back.
-- **Persistence.** `/home/xfce` is written to IndexedDB 150 ms after a
+- **Persistence.** Standalone, `/home/user` is written to IndexedDB 150 ms after a
   change (write behind) and when the page is hidden (`pagehide`); closing
   the tab within that window can lose the last change. `/tmp` lives in
   memory and starts empty at every load. Only one page owns the store (a
@@ -130,7 +140,7 @@ vibeos-kfd.js`. BusyBox also links `vibeos-kpipe.o` (`--wrap=pipe,pipe2`) and
   limits are 512 MiB per file and 1 GiB in total.
 - **A program's own data package.** A program linked with its own
   package (the runtimes that have no `rootfs.data`) may put files under
-  `/home/xfce` or `/tmp`; when the shared mounts are set up, those that the
+  `/home/user` or `/tmp`; when the shared mounts are set up, those that the
   shared file system does not have yet are copied into it, and the shared
   copy wins from then on.
 - **The root file system** (`rootfs.data`) is read only and shared: every
@@ -262,8 +272,10 @@ exit 0. The same programs inside the vibeOS page are checked by
 
 - `xfsettingsd` does not exist here; only the settings programs apply the
   xsettings channel to themselves.
-- Thunar's Open Terminal Here runs `xfce-open`, which is not part of the
-  session (libxfce4ui's xfce-open is not linked as a process), and there is
+- Standalone, Thunar's Open Terminal Here runs `xfce-open`, which is not part of the
+  session (libxfce4ui's xfce-open is not linked as a process; inside vibeOS
+  `xfce-open` is a vibeOS command in the session's `/bin`,
+  `docs/UNIFIED_KERNEL.md`), and there is
   no `.desktop` file for Mousepad, so Thunar cannot open a text file in
   Mousepad by double click. Mousepad, Thunar and the terminal still share
   the files, and the shell starts any program.
@@ -278,7 +290,7 @@ exit 0. The same programs inside the vibeOS page are checked by
   ()`, Mousepad 0.6) reads the window's close action after closing the
   window freed it. Closing the window (title bar, File > Close Window)
   works and ends the process.
-- BusyBox's shell is hush, which has no tilde expansion: `echo hi >
+- Standalone, the shell is BusyBox's hush, which has no tilde expansion: `echo hi >
   ~/x.txt` fails with "can't open '~/x.txt'"; `$HOME/x.txt` works.
 - Programs started from the terminal write their GLib warnings to it (their
   stderr is the pty), as on a desktop.

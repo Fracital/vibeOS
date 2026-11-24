@@ -86,7 +86,7 @@
 	font-size: 10px;
 	line-height: 16px;
 	white-space: nowrap;
-	cursor: help;
+	cursor: var(--vo-cursor-help, help);
 }
 .vo-xfce-visually-hidden {
 	position: absolute;
@@ -114,7 +114,7 @@
 	gap: 8px;
 	min-height: 30px;
 	padding: 4px 6px;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-theme-row.vo-selected {
 	background: var(--gtk-selected-bg, #c5d9ef);
@@ -181,7 +181,7 @@
 	border: 1px solid #9a9a9a;
 	border-radius: 11px;
 	background: #d6d6d6;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 .vo-xfce-switch::after {
 	content: '';
@@ -250,7 +250,7 @@
 .vo-xfce-font-face {
 	padding: 4px 8px;
 	font-size: 14px;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-font-face.vo-selected {
 	background: var(--gtk-selected-bg, #3d77b2);
@@ -352,7 +352,7 @@
 	position: relative;
 	z-index: 5;
 	opacity: 0.8;
-	cursor: grabbing;
+	cursor: var(--vo-cursor-grabbing, grabbing);
 }
 .vo-xfwm-layout-indicator {
 	flex: 0 0 2px;

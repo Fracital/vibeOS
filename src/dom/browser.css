@@ -50,7 +50,7 @@
 	color: #293b4c;
 	font: 12px 'Open Sans', Arial, sans-serif;
 	text-align: left;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibe-browser-tab-menu button:hover:not(:disabled),
@@ -101,7 +101,7 @@
 	inset: 0;
 	z-index: 5000;
 	background: transparent;
-	cursor: grabbing;
+	cursor: var(--vo-cursor-grabbing, grabbing);
 	touch-action: none;
 }
 
@@ -168,12 +168,12 @@
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab {
 	height: 30px;
-	cursor: grab;
+	cursor: var(--vo-cursor-grab, grab);
 	touch-action: none;
 }
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab.chrome-tab-is-dragging {
-	cursor: grabbing;
+	cursor: var(--vo-cursor-grabbing, grabbing);
 	z-index: 30;
 	filter: drop-shadow(0 4px 6px rgb(35 64 97 / 25%));
 	transition: none !important;
@@ -227,7 +227,7 @@
 }
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab .chrome-tab-close {
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab .chrome-tab-close:hover {
@@ -240,11 +240,11 @@
 }
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab .chrome-tab-drag-handle {
-	cursor: grab;
+	cursor: var(--vo-cursor-grab, grab);
 }
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab.chrome-tab-is-dragging .chrome-tab-drag-handle {
-	cursor: grabbing;
+	cursor: var(--vo-cursor-grabbing, grabbing);
 }
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab.is-loading .chrome-tab-favicon {
@@ -273,7 +273,7 @@
 	box-shadow: inset 0 1px rgb(255 255 255 / 55%), 0 1px 1px rgb(50 80 110 / 15%);
 	color: #355b7b;
 	font: bold 19px/20px Arial, sans-serif;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 	transition: background-color 120ms ease, filter 120ms ease;
 }
 
@@ -318,7 +318,7 @@
 
 .vibe-browser-toolbar button {
 	flex: 0 0 auto;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vibe-browser-nav {
@@ -346,7 +346,7 @@
 
 .vibe-browser-toolbar button:disabled {
 	opacity: .38;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibe-browser-nav img {
@@ -506,7 +506,7 @@
 	color: #34485c;
 	font: 11px 'Open Sans', Arial, sans-serif;
 	white-space: nowrap;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 	transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
 
@@ -516,12 +516,12 @@
 }
 
 .vibe-browser-bookmarks .vibe-browser-bookmark {
-	cursor: grab;
+	cursor: var(--vo-cursor-grab, grab);
 }
 
 .vibe-browser-bookmarks .vibe-browser-dragging-bookmark {
 	opacity: .55;
-	cursor: grabbing;
+	cursor: var(--vo-cursor-grabbing, grabbing);
 }
 
 .vibe-browser-bookmarks .vibe-browser-bookmark-over {
@@ -742,7 +742,7 @@
 	background: transparent;
 	color: #454e58;
 	font: 12px Arial, sans-serif;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 	transition: background-color 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
 }
 

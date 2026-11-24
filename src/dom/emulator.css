@@ -48,7 +48,7 @@
 	padding: 0 9px;
 	list-style: none;
 	color: white;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vibe-emulator-menu > summary::-webkit-details-marker {
@@ -117,7 +117,7 @@
 	padding: 2px 8px;
 	background: #eee;
 	color: #111;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vibe-emulator button:hover {
@@ -150,7 +150,7 @@
 	background: black;
 	line-height: 0;
 	outline: none;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 	overflow: hidden;
 }
 

@@ -573,7 +573,9 @@ export const createPanelDialogs = (options: PanelDialogOptions): PanelDialogs =>
 						const filter = search.value.trim().toLowerCase();
 						choices.replaceChildren();
 						for (const entry of flattenApplications(options.menuEntries())) {
-							if (!validLauncherItem(entry.label)) continue;
+							// a launcher item is the application's desktop file id, as upstream stores it
+							const item = entry.desktopId ?? entry.label;
+							if (!validLauncherItem(item)) continue;
 							if (
 								filter &&
 								!(entry.label + ' ' + (entry.description ?? '')).toLowerCase().includes(filter)
@@ -581,8 +583,8 @@ export const createPanelDialogs = (options: PanelDialogOptions): PanelDialogs =>
 								continue;
 							const row = create('div', 'vo-panel-item-row');
 							row.setAttribute('role', 'option');
-							row.dataset.item = entry.label;
-							row.setAttribute('aria-selected', String(picked.has(entry.label)));
+							row.dataset.item = item;
+							row.setAttribute('aria-selected', String(picked.has(item)));
 							const text = create('span', 'vo-panel-item-text');
 							text.append(
 								create('strong', '', entry.label),
@@ -590,8 +592,8 @@ export const createPanelDialogs = (options: PanelDialogOptions): PanelDialogs =>
 							);
 							row.append(picture(entry.icon, 24), text);
 							row.addEventListener('click', () => {
-								if (picked.has(entry.label)) picked.delete(entry.label);
-								else picked.add(entry.label);
+								if (picked.has(item)) picked.delete(item);
+								else picked.add(item);
 								drawChoices();
 							});
 							choices.append(row);

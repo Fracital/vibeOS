@@ -149,13 +149,14 @@ try {
 	assert.equal(mouse.preview, '/cursors/tango/pointer.png');
 	assert.equal(await tab.eval('document.querySelector("#vibeos-root").dataset.cursorTheme'), 'kittydog');
 
-	await tab.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 740, y: 13});
+	const clockCenter = await tab.eval('(() => { const r = document.querySelector(".vo-clock").getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()');
+	await tab.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: clockCenter.x, y: clockCenter.y});
 	const tooltip = await tab.eval('getComputedStyle(document.querySelector(".vo-clock"), "::after").content');
 	assert.ok(tooltip !== 'none' && tooltip.includes('2026'), 'Clock hover tooltip missing');
 
 	await open('Games', '2048');
 	await sleep(350);
-	await open('System', 'JS Terminal');
+	await open('Development', 'JS Terminal');
 	const stacking = await tab.eval(`(() => {
 		const all = [...document.querySelectorAll('.vo-window')];
 			const game = all.find(win => win.querySelector('iframe[src$="/appfiles/2048/index.html"]'));
@@ -209,7 +210,7 @@ try {
 		return {initial,added,remaining:count()};
 	})()`);
 	assert.deepEqual(tabs, {initial:1, added:2, remaining:1});
-	const chrome = await tab.eval(`(() => {
+	const chrome = await tab.eval(`(async () => {
 		const browser = [...document.querySelectorAll('.vibe-browser')].at(-1);
 		const window = browser.closest('.vo-window');
 		const originalStorage = localStorage.getItem('vibeos.browser.bookmarks.v2');
@@ -240,8 +241,10 @@ try {
 		const reusedControls = nativeControls?.parentElement?.classList.contains('vibe-browser-tabstrip') &&
 			!browser.querySelector('.vibe-browser-window-controls') && !!browser.querySelector('.chrome-tabs .chrome-tabs-content');
 		browser.querySelector('.vo-window-minimize').click();
-			const minimized = window.hidden && !!document.querySelector('.vo-docklike-item[data-app-id="browser"].vo-minimized');
-			document.querySelector('.vo-docklike-item[data-app-id="browser"]').click();
+			// the tasklist redraws from a MutationObserver of the window
+			await new Promise(resolve => setTimeout(resolve, 50));
+			const minimized = window.hidden && !!document.querySelector('.vo-tasklist-button[data-app-id="browser"].vo-minimized');
+			document.querySelector('.vo-tasklist-button[data-app-id="browser"]').click();
 		const restored = !window.hidden && window.classList.contains('vo-active');
 		browser.querySelector('.vo-window-maximize').click();
 		const maximized = window.classList.contains('vo-maximized') && window.offsetLeft === 0;
@@ -308,7 +311,7 @@ try {
 	assert.ok(chrome.noTitlebar && chrome.topButtons === 3 && chrome.reusedControls, 'Native vibeOS controls were not reused in the Chrome Tabs strip');
 	assert.ok(chrome.minimized && chrome.restored && chrome.maximized && chrome.unmaximized, 'Window minimize/maximize/restore failed');
 
-	await open('Installed Apps', 'App Manager');
+	await open('System', 'App Manager');
 	const appManagerInitial = await tab.eval(`(() => {
 		const root = document.querySelector('.vo-app-catalog');
 		return {exists:!!root, input:!!root?.querySelector('.vo-app-catalog-install input'), status:!!root?.querySelector('[role="status"]')};
@@ -324,10 +327,11 @@ try {
 	const installed = await tab.eval(`(() => ({
 		status:document.querySelector('.vo-app-catalog-status')?.textContent,
 		items:[...document.querySelectorAll('.vo-app-catalog-card')].map(card => card.textContent),
-		menu:[...document.querySelectorAll('.vo-application-menu > .vo-menu-entry > button')].map(item => item.textContent.trim()),
+		// an install writes ~/.local/share/applications/vibeos-site-*.desktop (Categories=Network)
+		menu:[...document.querySelectorAll('.vo-application-menu .vo-menu-item[data-desktop-id^="vibeos-site-"]')].map(item => item.textContent.trim()),
 	}))()`);
 	assert.ok(installed.status?.includes('Installed') && installed.items.length >= 1, 'Installing an STomp app from App Manager failed');
-	assert.ok(installed.menu.some((label) => label.startsWith('Installed Apps')), 'App menu did not refresh after installation');
+	assert.ok(installed.menu.length >= 1, 'App menu did not refresh after installation');
 	await tab.eval(`(() => {
 		const card = [...document.querySelectorAll('.vo-app-catalog-card')].find(card => card.textContent.includes('2048'));
 		if(!card)throw Error('2048 app not found in manager');
@@ -337,7 +341,7 @@ try {
 	const uninstalled = await tab.eval('document.querySelector(".vo-app-catalog-status")?.textContent');
 	assert.ok(uninstalled.includes('Uninstalled'), 'Uninstall did not complete');
 
-	await open('Accessories', 'Emulator');
+	await open('System', 'Emulator');
 	await sleep(3500);
 	const vm = await tab.eval(`(() => {
 		const viewport = document.querySelector('.vibe-emulator-viewport');

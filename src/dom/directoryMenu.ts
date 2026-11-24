@@ -23,7 +23,8 @@ export const directoryMenuStorageKey = 'vibeos.panel.directorymenu.v1';
 export const directoryMenuChangedEvent = 'vibeos:directory-menu-changed';
 export const directoryMenuDefaults: Readonly<DirectoryMenuPreferences> = Object.freeze({
 	baseDirectory: '/home/user',
-	iconName: 'places/16/folder-home.png',
+	// directorymenu.c DEFAULT_ICON_NAME "folder"
+	iconName: 'places/16/folder.png',
 	hiddenFiles: false,
 	filePattern: '',
 	sortMode: 'name',

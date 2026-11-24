@@ -133,7 +133,7 @@
 	min-height: 30px;
 	padding: 4px 8px;
 	border-bottom: 1px solid #ececec;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-panel-item-row[aria-selected='true'] {
 	background: #3874b8;
@@ -178,5 +178,5 @@
 .vo-panel-item-tool:disabled,
 .vo-panel-dialog .vo-xfce-button:disabled {
 	opacity: 0.45;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }

@@ -87,7 +87,7 @@
 	background: linear-gradient(#fff, #e5e5e5);
 	color: #292929;
 	font: inherit;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 .vo-session-button:hover,
 .vo-session-button:focus-visible {

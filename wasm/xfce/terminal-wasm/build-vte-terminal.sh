@@ -6,8 +6,9 @@
 #
 # Stage 1  lz4 1.10.0 (VTE's scrollback compression), static liblz4.a and
 #          liblz4.pc from the pinned release tarball.
-# Stage 2  VTE 0.76.6 with wasm/xfce/patches/vte-0.76.6-wasm.patch, Meson,
-#          static libvte-2.91.a and vte-2.91.pc.
+# Stage 2  VTE 0.76.6 with wasm/xfce/patches/vte-0.76.6-wasm.patch and
+#          vte-0.76.6-wasm-notices.patch, Meson, static libvte-2.91.a and
+#          vte-2.91.pc.
 # Stage 3  vte-demo (wasm/xfce/terminal-wasm/vte-demo): a VteTerminal fed
 #          with escape sequences, no process.
 # Stage 4  xfce4-terminal bcc92696 (tag xfce4-terminal-1.2.0) with
@@ -62,6 +63,9 @@ vte_url='https://download.gnome.org/sources/vte/0.76/vte-0.76.6.tar.xz'
 vte_sha='9ac739ad73b63e109269088a6d27029b6d45700b0993977c1e00ed1bcb1a3d39'
 vte_patch="$repo/wasm/xfce/patches/vte-0.76.6-wasm.patch"
 vte_patch_sha='0fb6ea79c5c197378e3acc3191b24680a1945a34d8097461251cf473d76e1177'
+# drops VTE's GnuTLS and PCRE2 JIT start-up notices on Emscripten (see its header)
+vte_notices_patch="$repo/wasm/xfce/patches/vte-0.76.6-wasm-notices.patch"
+vte_notices_patch_sha='cf71b190ed46358f31194ddef449847ea5d586c5f45a1efa3d69949b2e996244'
 terminal_checkout="$demo/upstream/xfce4-terminal"
 terminal_tag='xfce4-terminal-1.2.0'
 terminal_commit='bcc92696a1526b85875f03c21b265bd376bce00d'
@@ -117,11 +121,12 @@ disk_check() {
 fetch "$lz4_url" "$lz4_sha"
 fetch "$vte_url" "$vte_sha"
 check_sha "$vte_patch" "$vte_patch_sha"
+check_sha "$vte_notices_patch" "$vte_notices_patch_sha"
 check_sha "$terminal_patch" "$terminal_patch_sha"
 git -C "$terminal_checkout" cat-file -e "$terminal_commit^{commit}" || fail "xfce4-terminal commit $terminal_commit missing"
 [[ "$(git -C "$terminal_checkout" rev-parse "$terminal_tag^{commit}")" == "$terminal_commit" ]] ||
 	fail "tag $terminal_tag does not name $terminal_commit"
-note "PASS pinned inputs: lz4 1.10.0 ($lz4_sha), VTE 0.76.6 ($vte_sha), xfce4-terminal $terminal_commit ($terminal_tag), patches $vte_patch_sha $terminal_patch_sha"
+note "PASS pinned inputs: lz4 1.10.0 ($lz4_sha), VTE 0.76.6 ($vte_sha), xfce4-terminal $terminal_commit ($terminal_tag), patches $vte_patch_sha $vte_notices_patch_sha $terminal_patch_sha"
 
 # shellcheck disable=SC1091
 EMSDK_QUIET=1 source "$demo/toolchains/emsdk/emsdk_env.sh" > /dev/null 2>&1
@@ -176,6 +181,7 @@ stage2() {
 	rm -rf -- "$vte_src" "$vte_build"
 	tar -C "$src" -xf "$sources/vte-0.76.6.tar.xz"
 	(cd "$vte_src" && patch -p1 --forward --quiet) < "$vte_patch" || fail 'apply the VTE patch'
+	(cd "$vte_src" && patch -p1 --forward --quiet) < "$vte_notices_patch" || fail 'apply the VTE notices patch'
 	# gtk3 only; gnutls (stream encryption), ICU (legacy charsets) and
 	# systemd (scopes) off; fribidi on (BiDi); a11y on (ATK is in the
 	# merged prefix and GTK 3 links it); -Bsymbolic-functions is a shared
@@ -199,7 +205,7 @@ stage2() {
 	meson install -C "$vte_build" --no-rebuild --tags devel > "$logs/vte-install.log" 2>&1 ||
 		fail "VTE install (see $logs/vte-install.log)"
 	[[ "$(pkg-config --modversion vte-2.91)" == 0.76.6 ]] || fail 'vte-2.91.pc not found'
-	note "PASS VTE 0.76.6 libvte-2.91.a in $((SECONDS - begin)) s ($(emar t "$prefix/lib/libvte-2.91.a" | wc -l) objects), vte-2.91.pc, patch $(basename "$vte_patch")"
+	note "PASS VTE 0.76.6 libvte-2.91.a in $((SECONDS - begin)) s ($(emar t "$prefix/lib/libvte-2.91.a" | wc -l) objects), vte-2.91.pc, patches $(basename "$vte_patch") $(basename "$vte_notices_patch")"
 }
 
 # --------------------------------------------------------------------

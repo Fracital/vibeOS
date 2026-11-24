@@ -86,7 +86,7 @@ for(const [width, height] of sizes) {
 		await browser.snap(`.parity/native-settings${suffix}.png`);
 		const open = async (category, app) => browser.eval(`(() => {for(const w of [...document.querySelectorAll('.vo-window-close')])w.click();const launcher=document.querySelector('.vo-applications');if(document.querySelector('.vo-application-menu').hidden)launcher.click();const row=[...document.querySelectorAll('.vo-application-menu > .vo-menu-entry')].find(e=>e.querySelector(':scope > button')?.textContent.trim().startsWith(${JSON.stringify(category)}));if(!row)throw Error('Category not found: ${category}');row.querySelector(':scope > button').click();const item=[...row.querySelectorAll(':scope > .vo-submenu > .vo-menu-entry > button')].find(e=>e.textContent.trim()===${JSON.stringify(app)});if(!item)throw Error('App not found: ${app}');item.click();return true;})()`);
 		const scenarios = [];
-		for(const [category, app, wait] of [['Office','Text Editor',300],['System','JS Terminal',500],['Settings','Wallpaper Picker',300],['Games','2048',800],['Games','Tetris',800],['Games','Breakout',800],['Internet','vibeBrowser',1500],['Graphics','Chrome Canvas',500],['Accessories','Emulator',5000]]) {
+		for(const [category, app, wait] of [['Accessories','Text Editor',300],['Development','JS Terminal',500],['Settings','Wallpaper Picker',300],['Games','2048',800],['Games','Tetris',800],['Games','Breakout',800],['Internet','vibeBrowser',1500],['Graphics','Chrome Canvas',500],['System','Emulator',5000]]) {
 			try {
 				await open(category, app);
 				await sleep(wait);

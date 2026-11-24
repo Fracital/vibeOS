@@ -39,7 +39,7 @@
 		12px 'Open Sans',
 		sans-serif;
 	white-space: nowrap;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 .vo-xfce-button:hover,
 .vo-xfce-button:focus-visible {
@@ -302,7 +302,7 @@
 	align-items: flex-start;
 	gap: 8px;
 	line-height: 1.4;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 .vo-xfce-check input {
 	margin: 2px 0 0;
@@ -441,7 +441,7 @@
 }
 .vo-xfce-panel-reorder:disabled {
 	opacity: 0.4;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-session-buttons {
 	display: flex;
@@ -450,7 +450,7 @@
 }
 .vo-xfce-session-buttons button:disabled {
 	opacity: 0.5;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-shortcut-table {
 	width: 100%;
@@ -477,7 +477,7 @@
 .vo-xfce-shortcut-table tbody tr:hover,
 .vo-xfce-shortcut-table tr:focus-visible {
 	background: #dbe9f6;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 .vo-xfce-shortcut-actions {
 	display: flex;

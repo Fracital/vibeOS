@@ -454,6 +454,29 @@ try {
 		return { windows: windows.map((win) => ({ tabs: win.tabs, bounds: win.bounds })) };
 	});
 
+	await check('The embedded desktop keeps the legacy shell and never starts a native session', async () => {
+		const state = await evaluate(`(() => {
+			const visible = (node) => {
+				if (!node || node.hidden) return false;
+				const style = getComputedStyle(node);
+				return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+			};
+			return {
+				panels: [...document.querySelectorAll('#vibeos-root .vo-panel')].filter(visible).length,
+				applications: visible(document.querySelector('#vibeos-root .vo-applications')),
+				sessions: [...document.querySelectorAll('iframe')].filter((frame) => {
+					try { return !!frame.contentWindow.vibeosSession; } catch { return false; }
+				}).length,
+				nativeApps: window.vibeosApps.list().filter((app) => app.id.startsWith('native-')).map((app) => app.id),
+				nativeRequests: performance.getEntriesByType('resource').filter((entry) => new URL(entry.name).pathname.startsWith('/native/')).map((entry) => entry.name),
+			};
+		})()`);
+		assert.ok(state.panels > 0 && state.applications, JSON.stringify(state));
+		assert.equal(state.sessions, 0, 'an embedded desktop starts no native session');
+		assert.deepEqual(state.nativeApps, [], 'an embedded desktop has no native applications');
+		assert.deepEqual(state.nativeRequests, [], 'an embedded desktop requests no native runtime');
+	});
+
 	await check('adopt(tab) puts a tab the host opened in the window on top, live', async () => {
 		await evaluate(`window.smoke.makeTab('/tab.html?n=4')`);
 		await eventually(`window.smoke.tabs[3].element.contentWindow?.loads === 1`, Boolean, 'tab 4 load');
@@ -558,9 +581,15 @@ try {
 		assert.equal(minimized.scroll, 500);
 		assert.equal(minimized.marker, 'tab 1');
 		await pause(300);
-		await evaluate(`document.querySelector('.vo-docklike-item[data-app-id="browser"]').dispatchEvent(new PointerEvent('pointerenter'))`);
-		await eventually(`!!document.querySelector('.vo-docklike-popup:not([hidden]) .vo-docklike-window-item.vo-minimized')`, Boolean, 'dock preview');
-		await evaluate(`document.querySelector('.vo-docklike-popup .vo-docklike-window-item.vo-minimized').click()`);
+		// the tasklist restores it: one browser window is its button, more are a
+		// group whose popup lists them by title
+		const count = await eventually(`document.querySelector('.vo-tasklist-button[data-app-id="browser"]')?.dataset.count`, Boolean, 'tasklist button');
+		await evaluate(`document.querySelector('.vo-tasklist-button[data-app-id="browser"]').click()`);
+		if (count !== '1') {
+			const title = await evaluate(`document.querySelector('[data-window-id="${id}"] .vo-window-title').textContent.trim()`);
+			await eventually(`[...document.querySelectorAll('.vo-panel-popup-item')].some((node) => node.textContent.trim() === ${JSON.stringify(title)})`, Boolean, 'tasklist group popup');
+			await evaluate(`[...document.querySelectorAll('.vo-panel-popup-item')].find((node) => node.textContent.trim() === ${JSON.stringify(title)}).click()`);
+		}
 		const restored = await eventually(`(() => {
 			const win = document.querySelector('[data-window-id="${id}"]');
 			const frame = window.smoke.tabs[0].element;

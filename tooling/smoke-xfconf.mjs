@@ -70,7 +70,7 @@ try{
 	await first.evaluate(`localStorage.removeItem(${JSON.stringify(storageKey)});localStorage.removeItem(${JSON.stringify(legacyKey)});`);
 
 	await first.evaluate('(async()=>{window.__xfconfTest = await import("/src/dom/xfconf.ts?smoke=xfconf1");return true;})()');
-	const defaults = await run(first,'const m=window.__xfconfTest;return {channels:Object.keys(m.xfconfDefaults),panel:m.xfconf.getProperty("xfce4-panel","/panels/panel-0/size"),title:m.xfconf.getProperty("xfwm4","/general/title_alignment"),keys:m.xfconf.getChannel("xfce4-keyboard-shortcuts")};');
+	const defaults = await run(first,'const m=window.__xfconfTest;return {channels:Object.keys(m.xfconfDefaults),panel:m.xfconf.getProperty("xfce4-panel","/panels/panel-1/size"),title:m.xfconf.getProperty("xfwm4","/general/title_alignment"),keys:m.xfconf.getChannel("xfce4-keyboard-shortcuts")};');
 	assert.deepEqual(defaults.channels,['xsettings','xfwm4','xfce4-panel','xfdesktop','xfce4-keyboard-shortcuts']);
 	assert.equal(defaults.panel,26);
 	assert.equal(defaults.title,'left');
@@ -80,13 +80,13 @@ try{
 	const changes = await run(first,[
 		'const store=window.__xfconfTest.xfconf;',
 		'const events=[];',
-		'const unsubscribe=store.subscribe(change=>events.push(change),{channel:"xfce4-panel",path:"/panels/panel-0/size"});',
-		'store.setProperty("xfce4-panel","/panels/panel-0/size",32);',
-		'store.setProperty("xfce4-panel","/panels/panel-0/size",32);',
+		'const unsubscribe=store.subscribe(change=>events.push(change),{channel:"xfce4-panel",path:"/panels/panel-1/size"});',
+		'store.setProperty("xfce4-panel","/panels/panel-1/size",32);',
+		'store.setProperty("xfce4-panel","/panels/panel-1/size",32);',
 		'store.setProperty("xfwm4","/general/theme","Dark");',
-		'const isolated=store.getChannel("xfce4-panel");isolated["/panels/panel-0/size"]=90;',
-		'unsubscribe();store.setProperty("xfce4-panel","/panels/panel-0/size",34);',
-		'return {events,actual:store.getProperty("xfce4-panel","/panels/panel-0/size"),saved:JSON.parse(localStorage.getItem("vibeos.xfconf.v1"))};',
+		'const isolated=store.getChannel("xfce4-panel");isolated["/panels/panel-1/size"]=90;',
+		'unsubscribe();store.setProperty("xfce4-panel","/panels/panel-1/size",34);',
+		'return {events,actual:store.getProperty("xfce4-panel","/panels/panel-1/size"),saved:JSON.parse(localStorage.getItem("vibeos.xfconf.v1"))};',
 	].join('\n'));
 	assert.equal(changes.events.length,1);
 	assert.equal(changes.events[0].source,'local');
@@ -94,7 +94,7 @@ try{
 	assert.equal(changes.events[0].value,32);
 	assert.equal(changes.actual,34);
 	assert.equal(changes.saved.version,1);
-	assert.equal(changes.saved.values['xfce4-panel']['/panels/panel-0/size'],34);
+	assert.equal(changes.saved.values['xfce4-panel']['/panels/panel-1/size'],34);
 	assert.equal(changes.saved.values.xfwm4['/general/theme'],'Dark');
 	assert.ok(!('xsettings' in changes.saved.values),'Default-only channels should not bloat storage');
 	console.log('PASS writes, duplicate-event suppression, detached snapshots and compact v1 persistence');
@@ -102,8 +102,8 @@ try{
 	const invalid = await run(first,[
 		'const s=window.__xfconfTest.xfconf;',
 		'const attempts=[',
-		'()=>s.setProperty("xfce4-panel","/panels/panel-0/size",NaN),',
-		'()=>s.setProperty("xfce4-panel","/panels/panel-0/size",200),',
+		'()=>s.setProperty("xfce4-panel","/panels/panel-1/size",NaN),',
+		'()=>s.setProperty("xfce4-panel","/panels/panel-1/size",200),',
 		'()=>s.setProperty("xfwm4","/general/theme","<img>"),',
 		'()=>s.setProperty("xfdesktop","/backdrop/screen0/monitor0/workspace0/last-image","javascript:alert(1)"),',
 		'()=>s.setProperty("xsettings","/Net/ThemeName","A\\nB"),',
@@ -156,19 +156,19 @@ try{
 	const second = await connect();
 	await waitFor(second,'document.querySelector("#vibeos-root")?.dataset.booted',v=>v==='true','second desktop boot');
 	await second.evaluate('(async()=>{window.__xfconfTest = await import("/src/dom/xfconf.ts?smoke=xfconf2");return true;})()');
-	const beforeSync = await run(second,'window.__xfconfEvents=[];window.__xfconfTest.xfconf.subscribe(change=>window.__xfconfEvents.push(change));return window.__xfconfTest.xfconf.getProperty("xfce4-panel","/panels/panel-0/size");');
-	if(beforeSync !== 34)console.log('DEBUG sync storage',await first.evaluate('localStorage.getItem("vibeos.xfconf.v1")'),await second.evaluate('localStorage.getItem("vibeos.xfconf.v1")'),await run(second,'const store=new window.__xfconfTest.XfconfStore();const value=store.getProperty("xfce4-panel","/panels/panel-0/size");store.dispose();return value;'));
+	const beforeSync = await run(second,'window.__xfconfEvents=[];window.__xfconfTest.xfconf.subscribe(change=>window.__xfconfEvents.push(change));return window.__xfconfTest.xfconf.getProperty("xfce4-panel","/panels/panel-1/size");');
+	if(beforeSync !== 34)console.log('DEBUG sync storage',await first.evaluate('localStorage.getItem("vibeos.xfconf.v1")'),await second.evaluate('localStorage.getItem("vibeos.xfconf.v1")'),await run(second,'const store=new window.__xfconfTest.XfconfStore();const value=store.getProperty("xfce4-panel","/panels/panel-1/size");store.dispose();return value;'));
 	assert.equal(beforeSync,34);
-	await run(first,'window.__xfconfTest.xfconf.setProperty("xfce4-panel","/panels/panel-0/size",42);return true;');
-	await waitFor(second,'window.__xfconfTest.xfconf.getProperty("xfce4-panel","/panels/panel-0/size")',v=>v===42,'cross-tab storage propagation');
-	const remoteEvent = await run(second,'return window.__xfconfEvents.find(event=>event.channel==="xfce4-panel" && event.path==="/panels/panel-0/size")');
+	await run(first,'window.__xfconfTest.xfconf.setProperty("xfce4-panel","/panels/panel-1/size",42);return true;');
+	await waitFor(second,'window.__xfconfTest.xfconf.getProperty("xfce4-panel","/panels/panel-1/size")',v=>v===42,'cross-tab storage propagation');
+	const remoteEvent = await run(second,'return window.__xfconfEvents.find(event=>event.channel==="xfce4-panel" && event.path==="/panels/panel-1/size")');
 	assert.equal(remoteEvent.source,'storage');
 	assert.equal(remoteEvent.previous,34);
 	assert.equal(remoteEvent.value,42);
 	console.log('PASS cross-tab storage events synchronize settings and previous/new values');
 
 	await run(first,'window.__xfconfTest.xfconf.resetChannel("xfce4-panel");return true;');
-	await waitFor(second,'window.__xfconfTest.xfconf.getProperty("xfce4-panel","/panels/panel-0/size")',v=>v===26,'reset channel propagation');
+	await waitFor(second,'window.__xfconfTest.xfconf.getProperty("xfce4-panel","/panels/panel-1/size")',v=>v===26,'reset channel propagation');
 	assert.equal(await run(first,'return window.__xfconfTest.xfconf.getProperty("xfwm4","/general/theme");'),'Dark');
 	await run(first,'window.__xfconfTest.xfconf.resetAll();return true;');
 	await waitFor(second,'window.__xfconfTest.xfconf.getProperty("xfwm4","/general/theme")',v=>v==='Default','reset all propagation');
@@ -182,9 +182,9 @@ try{
 	assert.equal(new Set(Object.values(sanitized.shortcuts).filter(Boolean)).size,Object.values(sanitized.shortcuts).filter(Boolean).length);
 	console.log('PASS malformed persisted values ignored and duplicated shortcuts resolved deterministically');
 
-	await first.evaluate(`localStorage.removeItem(${JSON.stringify(storageKey)});localStorage.setItem(${JSON.stringify(legacyKey)},JSON.stringify({version:0,channels:{"xfce4-panel":{"/panels/panel-0/size":38},xfwm4:{"/general/theme":"Light"}}}));`);
+	await first.evaluate(`localStorage.removeItem(${JSON.stringify(storageKey)});localStorage.setItem(${JSON.stringify(legacyKey)},JSON.stringify({version:0,channels:{"xfce4-panel":{"/panels/panel-1/size":38},xfwm4:{"/general/theme":"Light"}}}));`);
 	await first.evaluate('(async()=>{window.__xfconfTest.xfconf.dispose();window.__xfconfLegacy=await import("/src/dom/xfconf.ts?smoke=legacy");return true;})()');
-	const migrated = await run(first,'const s=window.__xfconfLegacy.xfconf;return {panel:s.getProperty("xfce4-panel","/panels/panel-0/size"),theme:s.getProperty("xfwm4","/general/theme")};');
+	const migrated = await run(first,'const s=window.__xfconfLegacy.xfconf;return {panel:s.getProperty("xfce4-panel","/panels/panel-1/size"),theme:s.getProperty("xfwm4","/general/theme")};');
 	assert.deepEqual(migrated,{panel:38,theme:'Light'});
 	assert.equal(await first.evaluate('JSON.parse(localStorage.getItem("vibeos.xfconf.v1")).version'),1);
 	assert.equal(await first.evaluate('localStorage.getItem("vibeos.xfconf.v0")'),null);

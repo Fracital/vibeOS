@@ -13,6 +13,7 @@ import {
 	panelAutohideNames,
 	panelModeNames,
 	panelRect,
+	panelBorders,
 	panelSnapEdge,
 	readPanelWindow,
 	setPanelEdge,
@@ -25,6 +26,7 @@ import {
 	createPagerPlugin,
 	createSeparatorPlugin,
 	createShowDesktopPlugin,
+	createSystrayPlugin,
 	createTasklistPlugin,
 } from './panelBuiltins';
 import type { PanelPluginContext, PanelPluginInstance } from './panelBuiltins';
@@ -108,6 +110,13 @@ export const panelPluginInfo: Readonly<Record<PanelPluginTypeName, PanelPluginIn
 		unique: false,
 		configurable: true,
 	},
+	systray: {
+		name: 'Status Tray Plugin',
+		comment: 'Provides status notifier items (application indicators) and legacy systray items',
+		icon: 'status/16/xfce4-notifyd.png',
+		unique: true,
+		configurable: true,
+	},
 	pager: {
 		name: 'Workspace Switcher',
 		comment: 'Switch between virtual desktops',
@@ -182,41 +191,14 @@ export const pluginType = (id: number): PanelPluginTypeName | null => {
 const panelPath = (id: number, key: string): `/panels/panel-${number}/position` =>
 	`/panels/panel-${id}/${key}` as `/panels/panel-${number}/position`;
 
-// Older vibeOS builds kept one ordered list in vibeos.panel.plugins.v1. Move
-// it into panel-0's plugin-ids once, keeping existing users' layout.
+// Older vibeOS builds kept one ordered list in vibeos.panel.plugins.v1, a
+// layout around the Docklike taskbar. Like the Xfconf layouts of that time
+// (xfconf.ts resetOldPanelLayout) it gives way to upstream's default layout.
 const migrateLegacyItems = (): void => {
-	let raw: unknown = null;
 	try {
-		raw = JSON.parse(localStorage.getItem(legacyStorageKey) ?? 'null');
-	} catch {
-		raw = null;
-	}
-	if (!raw || typeof raw !== 'object') return;
-	try {
-		const defaults = xfconf.getProperty(channel, '/panels/panel-0/plugin-ids');
-		const untouched = defaults.length === 3 && defaults.every((id, index) => id === index + 1);
-		const items = (raw as { items?: unknown }).items;
-		if (untouched && Array.isArray(items) && items.length <= 18) {
-			const fixed: Record<string, number> = { applicationsmenu: 1, docklike: 2, clock: 3 };
-			const values: Record<string, XfconfAtom> = {};
-			const ids: number[] = [];
-			let next = 4;
-			for (const entry of items) {
-				const type = entry && typeof entry === 'object' ? (entry as { type?: unknown }).type : null;
-				if (!isPluginType(type)) continue;
-				const id = fixed[type] ?? next++;
-				if (ids.includes(id)) continue;
-				ids.push(id);
-				values[`/plugins/plugin-${id}`] = type;
-			}
-			if (ids.length) {
-				values['/panels/panel-0/plugin-ids'] = ids;
-				xfconf.updatePanelTree(values);
-			}
-		}
 		localStorage.removeItem(legacyStorageKey);
 	} catch {
-		/* keep the default layout when the old list cannot be migrated */
+		/* storage unavailable */
 	}
 };
 
@@ -225,7 +207,9 @@ export const getPanelManager = (): PanelManager | null => current;
 
 export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager => {
 	migrateLegacyItems();
-	const panels = new Map<number, HTMLElement>([[0, options.panel]]);
+	// the desktop's own panel element is the first listed panel (panel-1 in
+	// upstream's default layout); the others are created as they are listed
+	const panels = new Map<number, HTMLElement>([[panelIds()[0] ?? 0, options.panel]]);
 	const rects = new Map<number, PanelRect>();
 	const instances = new Map<number, { type: PanelPluginTypeName; instance: PanelPluginInstance }>();
 	const directoryMenu = createDirectoryMenu({
@@ -282,6 +266,8 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 				return createActionsPlugin(context);
 			case 'showdesktop':
 				return createShowDesktopPlugin(context);
+			case 'systray':
+				return createSystrayPlugin(context);
 			default:
 				return createSeparatorPlugin(context);
 		}
@@ -304,7 +290,7 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 		let leavePlaced = false;
 		for (const [id, element] of panels) {
 			if (ids.includes(id)) continue;
-			if (id === 0) {
+			if (element === options.panel) {
 				element.hidden = true;
 				element.replaceChildren();
 			} else {
@@ -405,6 +391,8 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 		element.style.top = rect.y + 'px';
 		element.style.width = rect.width + 'px';
 		element.style.height = rect.height + 'px';
+		const borders = panelBorders(config);
+		element.dataset.borders = (['top', 'right', 'bottom', 'left'] as const).filter((side) => borders[side]).join(' ');
 		element.dataset.edge = panelSnapEdge(config);
 		element.dataset.hideEdge = panelHideEdge(config, rect, view());
 	};
@@ -431,7 +419,7 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 						bounds.top < rect.y + rect.height - 1
 				);
 			element.dataset.occluded = String(covered);
-			if (element === options.panel) options.root.dataset.xfcePanelOccluded = String(covered);
+			if (id === panelIds()[0]) options.root.dataset.xfcePanelOccluded = String(covered);
 		}
 	};
 	// panel_window_snap_edge_gravity() and panel_window_snap_position()

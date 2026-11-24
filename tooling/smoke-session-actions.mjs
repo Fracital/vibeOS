@@ -63,7 +63,8 @@ const seconds = async () => Number((await status())?.match(/(\d+) seconds/)?.[1]
 const pluginProperty = (name, value) => evaluate(`window.__sessionSmoke.setProperty('xfce4-panel',` +
 	`'/plugins/'+document.querySelector('.vo-panel [data-plugin-type="actions"]').dataset.pluginId+'/${name}',${JSON.stringify(value)})`);
 const launch = async app => {
-	await evaluate(`document.querySelector('.vo-docklike-item[data-app-id="${app}"]')?.click()`);
+	// by the app id of its applications folder entry; the window keeps its group id
+	await evaluate(`window.vibeosApps.open(${JSON.stringify({ editor: 'text-editor', settings: 'settings' }[app])})`);
 	await eventually(`!!document.querySelector('.vo-window[data-app-id="${app}"]')`, Boolean, app + ' window');
 };
 const choose = action => evaluate(`document.querySelector('.vo-session-overlay [data-action="${action}"]').click()`);
@@ -97,7 +98,7 @@ try{
 	await eventually('document.querySelector("#vibeos-root")?.dataset.booted', value => value === 'true', 'boot');
 	await evaluate('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
 	savedXfconf = {raw: await evaluate(`localStorage.getItem(${JSON.stringify(storageKey)})`)};
-	await evaluate('(async()=>{window.__sessionSmoke=(await import("/src/dom/xfconf.ts")).xfconf;})()');
+	await evaluate('(async()=>{window.__sessionSmoke=(await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/xfconf.ts"))??"/src/dom/xfconf.ts")).xfconf;})()');
 	for(const app of ['editor', 'settings'])await launch(app);
 	await evaluate('document.querySelector(".vo-window[data-app-id=\\"editor\\"] textarea").focus()');
 	await send('Input.insertText', {text: 'unsaved session text'});

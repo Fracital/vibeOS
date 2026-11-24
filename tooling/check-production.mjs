@@ -12,8 +12,8 @@
 // --headers <file> (evaluate a candidate _headers file instead of dist/_headers;
 // dist is never modified), --lite (check the lite variant, default dist-lite/:
 // no /native/ runtimes and no native menu entries, see docs/BUILD_VARIANTS.md),
-// --native-app <label> (the Demos entry opened after GTK (native) in the full
-// variant, default "Mousepad (native)").
+// --native-app <path> (the applications menu path, separated by /, opened
+// after GTK (native) in the full variant, default "Accessories/Mousepad").
 //
 // Static checks: file sizes and counts against the Pages limits, source map and
 // .parity leaks, _headers and _redirects parsed with Cloudflare's documented
@@ -24,8 +24,8 @@
 // Content-Type every file gets. The browser run serves dist with a small
 // node:http server that follows the Pages asset server (redirects, HTML
 // handling, single-page fallback, default headers, _headers), launches its own
-// headless Chromium with a profile under /tmp, boots the desktop, opens the
-// native GTK demo, the emulator and a proxied vibeBrowser tab, and stops both.
+// headless Chromium with a profile under /tmp, boots the desktop and its
+// native XFCE shell, opens a native application, the emulator and a proxied vibeBrowser tab, and stops both.
 // docs/PRODUCTION_CHECKS.md describes every check and the latest results.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -45,7 +45,8 @@ const option = (name, fallback) => {
 };
 const lite = flag('--lite');
 const distRoot = resolve(option('--dist', process.env.VIBEOS_DIST_ROOT ?? join(root, lite ? 'dist-lite' : 'dist')));
-const nativeAppLabel = option('--native-app', 'Mousepad (native)');
+const nativeAppPath = option('--native-app', 'Accessories/Mousepad').split('/');
+const nativeAppLabel = nativeAppPath[nativeAppPath.length - 1];
 const cdpPort = Number(option('--cdp-port', process.env.VIBEOS_CDP_PORT ?? '9421'));
 const chromePath = option('--chrome', process.env.VIBEOS_CHROME ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'));
 const jsonOut = option('--json', null);
@@ -791,49 +792,54 @@ const runChromium = async (origin) => {
 			return true;
 		})()`).then(() => tab.until(windowTest, labels.join(' > ') + ' window', 20000));
 
-		// native GTK demo --------------------------------------------------
+		// native XFCE shell --------------------------------------------------
 		phase.name = 'native-gtk';
 		if(lite){
 			// the lite variant must not offer native entries at all
 			const entries = await tab.eval(`(() => {
 				const menu = document.querySelector('.vo-application-menu');
 				if(!menu || menu.hidden)document.querySelector('.vo-applications').click();
-				const labels = [...document.querySelectorAll('.vo-application-menu .vo-menu-entry > .vo-menu-item > span:not(.vo-menu-arrow)')].map(node => node.textContent.trim());
+				// the native session's upstream files and the vibeOS entries that run it
+				const nativeIds = /^(vibeos-native-.*|vibeos-test-notification|thunar|thunar-settings|org\.xfce\.mousepad|xfce4-terminal|xfce4-appfinder|xfce4-settings-manager|xfce4-notifyd-config)\.desktop$/;
+				const items = [...document.querySelectorAll('.vo-application-menu .vo-menu-item')];
+				const labels = items.map(node => node.querySelector(':scope > span:not(.vo-menu-arrow)')?.textContent.trim() ?? '');
+				const ids = items.map(node => node.dataset.desktopId ?? '').filter(Boolean);
 				document.querySelector('.vo-applications').click();
-				return {demos: labels.includes('Demos'), native: labels.filter(label => /\(native\)|Native runtime/.test(label))};
+				return {entries: ids.length, native: [...labels.filter(label => /\(native\)|Native runtime/.test(label)), ...ids.filter(id => nativeIds.test(id))]};
 			})()`);
-			if(entries.demos && !entries.native.length)pass('chromium.native-gtk', 'lite build: the applications menu has no native entries');
-			else fail('chromium.native-gtk', 'lite build: the applications menu still lists native entries (or no Demos menu)', entries);
+			if(entries.entries && !entries.native.length)pass('chromium.native-gtk', `lite build: the applications menu has ${entries.entries} entries and no native ones`);
+			else fail('chromium.native-gtk', 'lite build: the applications menu lists native entries (or none at all)', entries);
 		}
 		else try {
 			const started = Date.now();
-			const windowId = await openApp(['Demos', 'GTK (native)'], `(() => {
-				const win = [...document.querySelectorAll('.vo-window')].find(node => node.querySelector('.vo-native-gtk'));
-				return win ? win.dataset.windowId : null;
-			})()`);
-			const win = `document.querySelector('.vo-window[data-window-id="${windowId}"]')`;
-			const state = await tab.until(`(() => { const s = ${win}?.querySelector('.vo-native-gtk')?.dataset.nativeState; return s === 'running' || s === 'missing' || s === 'error' ? s : null; })()`, 'native runtime start', 120000);
-			if(state !== 'running')throw Error(`state ${state}: ${await tab.eval(`${win}?.querySelector('.vo-native-gtk-status')?.textContent`)}`);
-			const tree = await tab.send('Page.getFrameTree');
-			const frame = (tree.frameTree.childFrames ?? []).find((entry) => entry.frame.url.includes('/native/broadway/split'));
-			if(!frame)throw Error('Broadway frame not in the frame tree');
-			const frameContext = () => [...contexts.values()].find((entry) => entry.auxData?.frameId === frame.frame.id && entry.auxData?.isDefault)?.id;
-			const inFrame = (expression, label, timeout = 30000) => tab.until(expression, label, timeout, frameContext);
-			const state2 = await inFrame(`({url: location.pathname + location.search, isolated: crossOriginIsolated, sab: typeof SharedArrayBuffer === 'function', ready: (window.vibeosGtkLog || []).some(e => /^vibeos-gtk\\[[^\\]]+\\]: ready /.test(e)) || null})`, 'GTK client ready');
-			const surface = await inFrame(`(() => {
-				const all = [...document.querySelectorAll('canvas')].filter(e => getComputedStyle(e).display !== 'none').map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }).filter(([w, h]) => w >= 200 && h >= 100);
-				return all.length ? all : null;
-			})()`, 'GTK surface');
-			const criticals = await inFrame(`(window.vibeosGtkLog || []).filter(e => e.includes('FAIL') || /-CRITICAL/.test(e))`, 'host log', 5000).catch(() => []);
-			const live = [...workerUrls.values()].filter((entry) => entry.alive && entry.url.includes('/native/'));
-			if(state2.isolated && state2.sab && (!Array.isArray(criticals) || !criticals.length)){
-				pass('chromium.native-gtk', `GTK (native) running in ${Date.now() - started} ms: frame ${state2.url} crossOriginIsolated with SharedArrayBuffer, GTK client ready, surface ${surface.map((e) => e.join('x')).join(', ')}, ${live.length} live native worker targets`);
+			const shell = await tab.until(`(() => {
+				const api = window.vibeosNativeShell;
+				if(api?.state() !== 'native')return null;
+				for(const frame of document.querySelectorAll('iframe')){
+					try {
+						const session = frame.contentWindow.vibeosSession;
+						const daemon = frame.contentWindow.vibeosDaemon;
+						if(!session || !daemon)return null;
+						return {
+							processes: session.processes().map(proc => proc.name),
+							tops: JSON.parse(daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json())),
+						};
+					}catch{}
+				}
+				return null;
+			})()`, 'native XFCE shell takeover', 120000);
+			const panels = shell.tops.filter(top => top.type_hint === 6 && top.visible);
+			const desktop = shell.tops.find(top => top.type_hint === 7 && top.visible);
+			const panelCount = shell.processes.filter(name => name === 'xfce4-panel').length;
+			const desktopCount = shell.processes.filter(name => name === 'xfdesktop').length;
+			const live = [...workerUrls.values()].filter(entry => entry.alive && entry.url.includes('/native/session/'));
+			if(panelCount === 1 && desktopCount === 1 && panels.length === 2 && desktop && desktop.width >= 1200 && desktop.height >= 700){
+				pass('chromium.native-gtk', `native XFCE shell running in ${Date.now() - started} ms: one xfce4-panel and xfdesktop in /native/session/, two panels and desktop ${desktop.width}x${desktop.height}, ${live.length} live native worker targets`);
+			}else{
+				fail('chromium.native-gtk', 'native shell did not provide its real panel and desktop surfaces', {processes: shell.processes, panels, desktop});
 			}
-			else fail('chromium.native-gtk', 'GTK (native) frame not isolated or logged criticals', {state: state2, criticals});
-			await tab.eval(`${win}.querySelector('.vo-window-close').click()`);
-			await tab.until(`!${win} && !document.querySelector('iframe[src*="/native/"]')`, 'GTK window closed', 10000);
 		} catch (error) {
-			fail('chromium.native-gtk', 'GTK (native) did not run: ' + error.message);
+			fail('chromium.native-gtk', 'native XFCE shell did not run: ' + error.message);
 		}
 
 		// a native XFCE app (Mousepad by default): an application of the shared
@@ -844,7 +850,7 @@ const runChromium = async (origin) => {
 		else try {
 			const started = Date.now();
 			const before = await tab.eval('[...document.querySelectorAll(".vo-window")].map(node => node.dataset.windowId)');
-			await openApp(['Demos', nativeAppLabel], 'true');
+			await openApp(nativeAppPath, 'true');
 			const opened = await tab.until(`(() => {
 				const fresh = [...document.querySelectorAll('.vo-window')].filter(node => !${JSON.stringify(before)}.includes(node.dataset.windowId));
 				const message = fresh.find(node => node.querySelector('.vo-native-gtk-message'));
@@ -893,7 +899,7 @@ const runChromium = async (origin) => {
 		phase.name = 'emulator';
 		try {
 			const started = Date.now();
-			await openApp(['Accessories', 'Emulator'], 'document.querySelector(".vibe-emulator-status") ? true : null');
+			await openApp(['System', 'Emulator'], 'document.querySelector(".vibe-emulator-status") ? true : null');
 			const status = await tab.until('(() => { const s = document.querySelector(".vibe-emulator-status")?.textContent ?? ""; return /FreeDOS/.test(s) ? s : null; })()', 'FreeDOS boot', 60000);
 			const canvas = await tab.eval('(() => { const c = document.querySelector(".vibe-emulator-screen canvas"); return c ? [c.width, c.height] : null; })()');
 			pass('chromium.emulator', `v86 booted FreeDOS in ${Date.now() - started} ms ("${status.trim()}", canvas ${canvas?.join('x')})`);

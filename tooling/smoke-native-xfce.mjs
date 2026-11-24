@@ -246,11 +246,22 @@ try {
 		pass(`staged ${manifest.app} runtime served: ${manifest.files.length + 1} files (${(bytes / 1024 / 1024).toFixed(2)} MiB) listed with SHA-256 in ${base}manifest.json; ${manifest.entry} has COOP same-origin and COEP credentialless, ${manifest.modules[1]} is application/wasm`);
 	}
 
+	// the freedesktop menu (src/dom/appRegistry.ts) files native programs under
+	// their upstream categories, and the runtimes under Development
+	const menuPaths = {
+		'Thunar (native)': ['Accessories', 'Thunar File Manager'],
+		'Terminal (native)': ['System', 'Xfce Terminal'],
+		'Mousepad (native)': ['Accessories', 'Mousepad'],
+		'Xfce Settings (native)': ['Settings', 'Settings Manager (native)'],
+		'Application Finder (native)': ['Accessories', 'Application Finder'],
+		'Notifications (native)': ['Settings', 'Notifications'],
+	};
+	const menuPath = (label) => menuPaths[label] ?? ['Development', label];
 	const openFromMenu = async (label, appId) => {
 		await tab.eval(`(() => {
 			const menu = document.querySelector('.vo-application-menu');
 			if(!menu || menu.hidden)document.querySelector('.vo-applications').click();
-			for(const label of ['Demos', ${JSON.stringify(label)}]){
+			for(const label of ${JSON.stringify(menuPath(label))}){
 				const entry = [...document.querySelectorAll('.vo-application-menu .vo-menu-entry')]
 					.find(node => node.querySelector(':scope > .vo-menu-item > span')?.textContent === label);
 				if(!entry)throw Error('menu entry missing: ' + label);
@@ -312,7 +323,9 @@ try {
 	// its process in spawn order; a target of a process that had exited (and
 	// been terminated by the kernel) before the close may stay listed by
 	// DevTools without a thread, which is reported, not failed.
-	const closeAndCheck = async (win, base, frame, kernel, since, baseline) => {
+	// close: how the window goes away (its close button by default; a program
+	// that exits takes its window with it)
+	const closeAndCheck = async (win, base, frame, kernel, since, baseline, close = () => tab.eval(`${win}.querySelector('.vo-window-close').click()`)) => {
 		// workers of this window only: an earlier window's stale targets are not
 		// part of it
 		const before = runtimeWorkers(base).filter((id) => workers.get(id).at >= since);
@@ -329,8 +342,8 @@ try {
 		procTargets.forEach((id, i) => {
 			if(procs[i]?.exited)exitedBefore.set(id, `${procs[i].name}[${procs[i].pid}]`);
 		});
-		await tab.eval(`${win}.querySelector('.vo-window-close').click()`);
-		await tab.until(`!${win} && !document.querySelector('iframe[src*="${base}"]')`, 'window and frame removed', 10000);
+		await close();
+		await tab.until(`!${win} && !document.querySelector('iframe[src*="${base}"]')`, 'window and frame removed', 60000);
 		const closedAt = Date.now();
 		const leftover = async () => {
 			const {targetInfos} = await tab.send('Target.getTargets');
@@ -394,7 +407,7 @@ try {
 	assert.match((await panel.frame.evalIn('(window.vibeosGtkLog || []).join("\\n")')), /vibeos-panel: xfconfd ready, xfce4-panel \/configver=2/);
 	const winRect = await tab.eval(`(() => { const r = ${panel.win}.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height}; })()`);
 	await pause(500);
-	pass(`menu Demos > Xfce Panel (native) opened a ${winRect.w}x${winRect.h} vibeOS window (${panel.ms} ms): panel-1 ${top.width}x${top.height} at (0,0) spans the ${panel.rect.w}x${panel.rect.h} frame, panel-2 ${bottom.width}x${bottom.height} at (${bottom.x},${bottom.y}), both DOCK toplevels of Broadway client ${top.client}; "GTK demo window" is client ${demo.client}; xfconfd served configver 2; screenshot ${await tab.shot('01-panel.png')}`);
+	pass(`menu Development > Xfce Panel (native) opened a ${winRect.w}x${winRect.h} vibeOS window (${panel.ms} ms): panel-1 ${top.width}x${top.height} at (0,0) spans the ${panel.rect.w}x${panel.rect.h} frame, panel-2 ${bottom.width}x${bottom.height} at (${bottom.x},${bottom.y}), both DOCK toplevels of Broadway client ${top.client}; "GTK demo window" is client ${demo.client}; xfconfd served configver 2; screenshot ${await tab.shot('01-panel.png')}`);
 
 	// 2. tasklist: through the vibeOS window, minimize and restore the demo window
 	const at = (x, y) => [panel.rect.x + x, panel.rect.y + y];
@@ -516,7 +529,7 @@ try {
 	const pid = await session.evalIn('window.vibeosSession.pid');
 	const toolbarText = await tab.until(`(() => { const t = ${sessionWin}.querySelector('.vo-native-gtk-toolbar span')?.textContent; return t && t.includes('running') ? t : null; })()`, 'toolbar status');
 	await pause(500);
-	pass(`menu Demos > Xfce Session (native) started xfce4-session as pid ${pid} in its own worker (${Date.now() - sessionStarted} ms): xfconfd serves the xfce4-session channel, the session's XSMP client registered and answered SaveYourself; toolbar "${toolbarText}"; screenshot ${await tab.shot('07-session-running.png')}`);
+	pass(`menu Development > Xfce Session (native) started xfce4-session as pid ${pid} in its own worker (${Date.now() - sessionStarted} ms): xfconfd serves the xfce4-session channel, the session's XSMP client registered and answered SaveYourself; toolbar "${toolbarText}"; screenshot ${await tab.shot('07-session-running.png')}`);
 
 	// 9. Log Out... runs upstream xfce4-session-logout; xfce4-session shows its dialog
 	const logoutButton = await tab.eval(`(() => { const b = [...${sessionWin}.querySelectorAll('.vo-native-gtk-toolbar button')].find(e => e.textContent === 'Log Out...'); const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2, disabled: b.disabled}; })()`);
@@ -536,22 +549,19 @@ try {
 	const dialogShot = await tab.shot('08-session-logout-dialog.png');
 	pass(`Log Out... ran upstream xfce4-session-logout, and xfce4-session showed its modal logout dialog ${dialog.width}x${dialog.height} at (${dialog.x},${dialog.y}) inside the vibeOS window; screenshot ${dialogShot}`);
 
-	// 10. Log Out in the dialog: SaveYourself (shutdown), Die, exit status 0
+	// 10. Log Out in the dialog: SaveYourself (shutdown), Die, exit status 0,
+	// and the session's window closes with it; 11. every session worker ends
 	const sessionRect = await frameRect(sessionWin);
-	await tab.click(sessionRect.x + dialog.x + 65, sessionRect.y + dialog.y + 92);
-	await session.until(sessionLog('/^xsmp-client\\[\\d+\\]: client: SaveYourself 2 .*shutdown 1/'), 'SaveYourself (shutdown)', 60000);
-	await session.until(sessionLog('/^xsmp-client\\[\\d+\\]: client: Die after 2 saves/'), 'Die', 60000);
-	await waitState(sessionWin, 'exited', 'session exit', 60000);
-	const done = await session.evalIn('window.vibeosSession.done');
-	assert.deepEqual(done, {status: 0}, 'xfce4-session exit');
-	const endText = await tab.eval(`${sessionWin}.querySelector('.vo-native-gtk-status p').textContent`);
-	await pause(500);
-	pass(`clicking Log Out in the dialog through the vibeOS window: the client got SaveYourself (shutdown) and Die, xfce4-session exited with status 0, and the app shows "${endText}"; screenshot ${await tab.shot('09-session-logged-out.png')}`);
 	assert.deepEqual(await hostFailures(session), [], 'session host failures');
-
-	// 11. close: every session worker ends
-	const sessionWorkers = await closeAndCheck(sessionWin, sessionUrl, session, 'window.vibeosSession.kernel', sessionSince, sessionBaseline);
-	pass(`closing the Xfce Session (native) window after the logout removed the frame and ended all ${sessionWorkers}`);
+	await tab.eval(`window.__vibeosExits = []; window.addEventListener('vibeos:native-exit', (e) => window.__vibeosExits.push(e.detail))`);
+	const sessionWorkers = await closeAndCheck(sessionWin, sessionUrl, session, 'window.vibeosSession.kernel', sessionSince, sessionBaseline,
+		() => tab.click(sessionRect.x + dialog.x + 65, sessionRect.y + dialog.y + 92));
+	const exit = await tab.eval(`window.__vibeosExits.find((e) => e.appId === 'native-xfce-session')`);
+	assert.ok(exit, 'no vibeos:native-exit event for the session');
+	assert.ok(exit.log.some((line) => /^xsmp-client\[\d+\]: client: SaveYourself 2 .*shutdown 1/.test(line)), 'SaveYourself (shutdown) in the session log');
+	assert.ok(exit.log.some((line) => /^xsmp-client\[\d+\]: client: Die after 2 saves/.test(line)), 'Die in the session log');
+	assert.match(exit.text, /exited with status 0/, 'xfce4-session exit status');
+	pass(`clicking Log Out in the dialog through the vibeOS window: the client got SaveYourself (shutdown) and Die, xfce4-session exited with status 0 ("${exit.text}"), its window closed with it and all ${sessionWorkers} ended; screenshot ${await tab.shot('09-session-logged-out.png')}`);
 
 	// 12. a session closed while it runs also ends every process worker
 	const runningSince = Date.now();
@@ -588,7 +598,7 @@ try {
 		const [dtop, dbottom] = panels(desktopList);
 		const toolbar = await tab.eval(`${desktopWin}.querySelector('.vo-native-gtk-toolbar span')?.textContent ?? ''`);
 		await pause(500);
-		pass(`menu Demos > Xfce Desktop (native) started xfce4-session as pid ${state.pid}, which started xfce4-panel as pid ${panelProc.pid} (${Date.now() - started} ms; processes ${state.procs.map((p) => `${p.name}[${p.pid}]${p.exited ? ' exited' : ''}`).join(', ')}); panel-1 ${dtop.width}x${dtop.height} spans the ${desktopRect.w}x${desktopRect.h} frame, panel-2 ${dbottom.width}x${dbottom.height}; toolbar "${toolbar}"; screenshot ${await tab.shot('11-desktop.png')}`);
+		pass(`menu Development > Xfce Desktop (native) started xfce4-session as pid ${state.pid}, which started xfce4-panel as pid ${panelProc.pid} (${Date.now() - started} ms; processes ${state.procs.map((p) => `${p.name}[${p.pid}]${p.exited ? ' exited' : ''}`).join(', ')}); panel-1 ${dtop.width}x${dtop.height} spans the ${desktopRect.w}x${desktopRect.h} frame, panel-2 ${dbottom.width}x${dbottom.height}; toolbar "${toolbar}"; screenshot ${await tab.shot('11-desktop.png')}`);
 		assert.deepEqual(await hostFailures(desktop), [], 'desktop host failures');
 		const desktopWorkers = await closeAndCheck(desktopWin, desktopUrl, desktop, 'window.vibeosDesktop.kernel', desktopSince, desktopBaseline);
 		pass(`closing the Xfce Desktop (native) window ended all ${desktopWorkers}`);
@@ -606,7 +616,7 @@ try {
 		const desk = await frame.waitTop((l) => l.find((t) => t.type_hint === 7 && t.visible && Math.abs(t.width - rect.w) <= 1 && Math.abs(t.height - rect.h) <= 1), 'the xfdesktop DESKTOP window across the frame', 120000);
 		const image = await frame.until(`(async () => { const r = await window.vibeosDesktop.xfconfQuery(['-c', 'xfce4-desktop', '-p', '/backdrop/screen0/monitorBroadway-0/workspace0/last-image']); return r.code === 0 && r.stdout.join('').trim(); })()`, 'xfconf backdrop image', 60000);
 		await pause(1500);
-		pass(`menu Demos > xfdesktop (native): xfdesktop's "${desk.title}" window is a DESKTOP type toplevel ${desk.width}x${desk.height} covering the ${rect.w}x${rect.h} frame; xfconfd serves last-image ${image}; screenshot ${await tab.shot('12-xfdesktop.png')}`);
+		pass(`menu Development > xfdesktop (native): xfdesktop's "${desk.title}" window is a DESKTOP type toplevel ${desk.width}x${desk.height} covering the ${rect.w}x${rect.h} frame; xfconfd serves last-image ${image}; screenshot ${await tab.shot('12-xfdesktop.png')}`);
 		assert.deepEqual(await hostFailures(frame), [], 'xfdesktop host failures');
 		pass(`closing the xfdesktop (native) window ended all ${await closeAndCheck(win, xfdesktopUrl, frame, 'window.vibeosDesktop.kernel', since, baseline)}`);
 	}

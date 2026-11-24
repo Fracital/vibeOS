@@ -194,7 +194,7 @@ const section = async (target, id) => {
 	await openSettings(target);
 	// Raise the Settings Manager above the test windows with its panel button before using it.
 	if (!(await target.evaluate(`document.querySelector(${JSON.stringify(settingsWindow)})?.classList.contains('vo-active')`))) {
-		await click(target, '.vo-docklike-item[data-app-id="xfce-settings"]');
+		await click(target, '.vo-tasklist-button[data-app-id="xfce-settings"]');
 		await waitFor(
 			target,
 			`document.querySelector(${JSON.stringify(settingsWindow)})?.classList.contains('vo-active')`,
@@ -227,7 +227,8 @@ const chooseXfwm = async (target, name) => {
 };
 const launch = async (target, app, selector) => {
 	if (await target.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`)) return;
-	await click(target, `.vo-docklike-item[data-app-id="${app}"]`);
+	// by the app id of its applications folder entry (vibeos-open APP-ID)
+	assert.equal(await target.evaluate(`window.vibeosApps.open(${JSON.stringify({ browser: 'browser', editor: 'text-editor' }[app])})`), true);
 	await waitFor(target, `!!document.querySelector(${JSON.stringify(selector)})`, Boolean, app + ' window');
 };
 const waitImages = (target, selector, pattern, label) =>

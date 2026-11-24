@@ -1,4 +1,7 @@
-// Real Chromium checks for Xfconf-backed panel length, thickness and auto-hide.
+// Real Chromium checks for Xfconf-backed panel length, thickness and auto-hide,
+// on panel-1, the top panel of upstream's default layout. Its window is the
+// row size plus the 1px border panel_window_screen_update_borders () draws on
+// the side away from the screen edge.
 import assert from 'node:assert/strict';
 
 const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4342/';
@@ -47,7 +50,7 @@ const until = async (expression, predicate, label) => {
 };
 const panelState = () =>
 	evaluate(
-		'(()=>{const root=document.querySelector("#vibeos-root"),panel=root.querySelector(".vo-panel");' +
+		'(()=>{const root=document.querySelector("#vibeos-root"),panel=root.querySelector(".vo-panel[data-panel-id=\\"1\\"]");' +
 			'const box=panel.getBoundingClientRect(),style=getComputedStyle(panel);' +
 			'return {mode:root.dataset.xfcePanelAutohide,position:root.dataset.xfcePanelPosition,' +
 			'width:box.width,height:box.height,translationY:new DOMMatrixReadOnly(style.transform).m42,' +
@@ -63,7 +66,7 @@ const setPanel = async (name, value) => {
 	value = upstreamValues[name]?.[value] ?? value;
 	await evaluate(
 		'(()=>{window.__panelBehaviorConf.setProperty("xfce4-panel",' +
-			JSON.stringify('/panels/panel-0/' + name) +
+			JSON.stringify('/panels/panel-1/' + name) +
 			',' +
 			JSON.stringify(value) +
 			');document.activeElement instanceof HTMLElement&&document.activeElement.blur();})()'
@@ -112,12 +115,12 @@ try {
 		'desktop initialized'
 	);
 	await evaluate(
-		'(async()=>{const module=await import("/src/dom/xfconf.ts");' +
+		'(async()=>{const module=await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/xfconf.ts"))??"/src/dom/xfconf.ts");' +
 			'window.__panelBehaviorConf=module.xfconf;' +
 			'window.__panelBehaviorOriginalStorage=localStorage.getItem(module.xfconfStorageKey);' +
 			'const keys=["position","size","length","autohide-behavior"];' +
 			'window.__panelBehaviorOriginals=Object.fromEntries(keys.map(key=>' +
-			'[key,module.xfconf.getProperty("xfce4-panel","/panels/panel-0/"+key)]));' +
+			'[key,module.xfconf.getProperty("xfce4-panel","/panels/panel-1/"+key)]));' +
 			'return true;})()'
 	);
 	prepared = true;
@@ -128,7 +131,7 @@ try {
 	await setPanel('autohide-behavior', 'never');
 	let observed = await panelState();
 	approximately(observed.width, 1300, 'Default panel width');
-	approximately(observed.height, 26, 'Default panel height');
+	approximately(observed.height, 27, 'Default panel height (26 and the border)', 0);
 	approximately(observed.translationY, 0, 'Never auto-hide should show full panel');
 	console.log('PASS Never mode shows the original full-width top panel');
 
@@ -137,7 +140,7 @@ try {
 	await setPanel('size', 38);
 	observed = await panelState();
 	approximately(observed.width, 910, 'Length 70% should resize the real panel');
-	approximately(observed.height, 38, 'Row size 38px should change live thickness');
+	approximately(observed.height, 39, 'Row size 38px (and the border) should change live thickness', 0);
 	console.log('PASS live Xfconf panel length 70% and row size 38px');
 	await setPanel('length', 100);
 	await setPanel('size', 26);
@@ -246,8 +249,8 @@ try {
 		'(()=>{const rect=document.querySelector(".vo-window[data-app-id=file-manager]").getBoundingClientRect();' +
 			'return {top:rect.top,height:rect.height};})()'
 	);
-	approximately(workarea.top, 26, 'Never mode reserves panel thickness for maximized windows');
-	approximately(workarea.height, 804, 'Never mode constrains maximized height beneath the panel');
+	approximately(workarea.top, 27, 'Never mode reserves panel thickness for maximized windows', 0);
+	approximately(workarea.height, 803, 'Never mode constrains maximized height beneath the panel', 0);
 	await setPanel('autohide-behavior', 'intelligently');
 	console.log('PASS maximized window workarea follows auto-hide settings without wasting screen space');
 
@@ -282,7 +285,8 @@ try {
 	observed = await panelState();
 	assert.equal(observed.position, 'bottom');
 	assert.ok(observed.translationY >= 18, 'Bottom panel should hide downward: ' + JSON.stringify(observed));
-	await movePointer(650, 829);
+	// beside panel-2, the dock centered on the same edge
+	await movePointer(100, 829);
 	observed = await panelState();
 	approximately(observed.translationY, 0, 'Bottom reveal strip should expand upward');
 	console.log('PASS bottom panel auto-hide and edge reveal follow the selected screen edge');
@@ -293,7 +297,7 @@ try {
 		try {
 			await evaluate(
 				'(()=>{for(const [key,value] of Object.entries(window.__panelBehaviorOriginals))' +
-					'window.__panelBehaviorConf.setProperty("xfce4-panel","/panels/panel-0/"+key,value);' +
+					'window.__panelBehaviorConf.setProperty("xfce4-panel","/panels/panel-1/"+key,value);' +
 					'const storageKey="vibeos.xfconf.v1";' +
 					'if(window.__panelBehaviorOriginalStorage===null)localStorage.removeItem(storageKey);' +
 					'else localStorage.setItem(storageKey,window.__panelBehaviorOriginalStorage);' +

@@ -5,6 +5,7 @@
 // instance reads its own /plugins/plugin-N properties through Xfconf.
 import { iconUrl } from './types';
 import type { AppEntry, DesktopWindow } from './types';
+import { applicationEntry, entryIcon, launchEntry, onApplicationsChanged } from './appRegistry';
 import { pluginProperty, setPluginProperty } from './xfceLayout';
 import type { PanelWindowConfig } from './xfceLayout';
 import type { PanelPopup, PanelMenuEntry } from './panelContextMenu';
@@ -54,12 +55,20 @@ export const flattenApplications = (entries: AppEntry[]): AppEntry[] => {
 	const result: AppEntry[] = [];
 	const visit = (list: AppEntry[]): void => {
 		for (const entry of list) {
+			if (entry.separator) continue;
 			if (entry.children?.length) visit(entry.children);
-			else if (entry.action && !result.some((known) => known.label === entry.label)) result.push(entry);
+			else if (entry.action && !result.some((known) => (known.desktopId ?? known.label) === (entry.desktopId ?? entry.label)))
+				result.push(entry);
 		}
 	};
 	visit(entries);
 	return result;
+};
+// launcher items of upstream's default layout that vibeOS provides under its
+// own desktop file id when the XFCE program is not there (the lite build has
+// no native xfce4-appfinder)
+const launcherAliases: Readonly<Record<string, string>> = {
+	'xfce4-appfinder.desktop': 'vibeos-app-finder.desktop',
 };
 export interface LauncherEntry {
 	item: string;
@@ -87,6 +96,20 @@ export const resolveLauncherItem = (
 			icon: 'apps/16/internet-web-browser.png',
 			launch: () => context.openUrl(item),
 			missing: false,
+		};
+	}
+	// a desktop file id (upstream's launcher items) from the applications folder
+	if (item.endsWith('.desktop')) {
+		const desktop = applicationEntry(item) ?? (launcherAliases[item] ? applicationEntry(launcherAliases[item]) : null);
+		return {
+			item,
+			name: desktop?.name ?? item,
+			comment: desktop?.comment || desktop?.genericName || '',
+			icon: desktop ? entryIcon(desktop.icon) : 'status/16/image-missing.png',
+			launch: () => {
+				if (desktop) void launchEntry(desktop);
+			},
+			missing: !desktop,
 		};
 	}
 	const entry = flattenApplications(context.menuEntries()).find((candidate) => candidate.label === item);
@@ -177,7 +200,17 @@ export const createLauncherPlugin = (context: PanelPluginContext): PanelPluginIn
 		element.replaceChildren(...(where === 1 || where === 2 ? [arrow, button] : [button, arrow]));
 	};
 	update();
-	return { element, update, destroy: () => element.remove() };
+	// launcher.c watches its desktop files: an item installed, removed or
+	// provided later (the native session's files) shows up on the button
+	const unsubscribe = onApplicationsChanged(update);
+	return {
+		element,
+		update,
+		destroy() {
+			unsubscribe();
+			element.remove();
+		},
+	};
 };
 
 const windowTitle = (win: DesktopWindow): string => win.element.getAttribute('aria-label') ?? 'Window';
@@ -299,6 +332,9 @@ export const createTasklistPlugin = (context: PanelPluginContext): PanelPluginIn
 			const button = create('button', 'vo-tasklist-button');
 			button.type = 'button';
 			button.dataset.windowId = win.element.dataset.windowId ?? '';
+			// the group (the application) and its window count, for tests and styling
+			button.dataset.appId = windowGroup(win);
+			button.dataset.count = String(members.length);
 			button.classList.toggle('vo-active', members.some(isActive));
 			button.classList.toggle('vo-minimized', members.every(isMinimized));
 			const title = members.length > 1 ? windowGroup(win) : windowTitle(win);
@@ -557,6 +593,20 @@ export const createSeparatorPlugin = (context: PanelPluginContext): PanelPluginI
 		element.dataset.style =
 			['transparent', 'separator', 'handle', 'dots'][pluginProperty<number>(context.id, 'style')] ?? 'separator';
 		element.classList.toggle('vo-panel-expand', pluginProperty<boolean>(context.id, 'expand'));
+	};
+	update();
+	return { element, update, destroy: () => element.remove() };
+};
+
+// plugins/systray: the notification area. It holds the status notifier and
+// XEmbed tray items of running programs; vibeOS's HTML applications publish
+// none, so the area is empty, as upstream's is without tray items.
+export const createSystrayPlugin = (context: PanelPluginContext): PanelPluginInstance => {
+	const element = create('div', 'vo-systray');
+	element.setAttribute('role', 'group');
+	element.setAttribute('aria-label', 'Notification Area');
+	const update = (): void => {
+		element.classList.toggle('vo-systray-square', pluginProperty<boolean>(context.id, 'square-icons'));
 	};
 	update();
 	return { element, update, destroy: () => element.remove() };

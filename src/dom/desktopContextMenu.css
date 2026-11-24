@@ -65,7 +65,7 @@
 
 .vo-desktop-popup-item:disabled {
 	color: #888;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-desktop-popup-separator {

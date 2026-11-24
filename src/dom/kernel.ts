@@ -7,9 +7,12 @@ import { registerGitCommand } from './git';
 import { registerProcessTools, setProcessStateSource } from './processTools';
 import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend } from './guestFs';
-import { installGuestVfs, type GuestVfs } from './guestVfs';
+import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
 import { installJobControl, type JobControl } from './jobControl';
 import { assetUrl } from './types';
+// build variant constants (astro.config.mjs, src/dom/variant.ts)
+declare const __VIBEOS_NATIVE__: boolean | undefined;
+declare const __VIBEOS_EMBED__: boolean | undefined;
 type DuskProcessHandle = Awaited<ReturnType<BootReplResult['processManager']['spawn']>>;
 type SpawnOptions = NonNullable<Parameters<BootReplResult['processManager']['spawn']>[2]>;
 
@@ -192,7 +195,7 @@ const shellPrelude = String.raw`
 var vibeTrusted=fn=>typeof DefenseInDepthBox!="undefined"&&DefenseInDepthBox?DefenseInDepthBox.runTrusted(fn):fn(),
 vibeIpc=(f,args={})=>{let ipc=globalThis.ipc;if(!ipc)throw new Error("EIO: kernel IPC unavailable");let r=vibeTrusted(()=>ipc.send({f,...args}));if(r.error)throw new Error(String(r.error).split("\n")[0]);return r.value},
 vibeLatin=a=>{let s="";for(let i=0;i<(a?a.length:0);i++)s+=String.fromCharCode(a[i]);return s},
-vibeJobCommand=name=>({name,trusted:!0,async execute(argv,ctx){try{if(name==="umask"){if(argv.length===0)return{stdout:vibeIpc("vibe.umask",{mask:null}).toString(8).padStart(4,"0")+"\n",stderr:"",exitCode:0};if(!/^[0-7]{1,4}$/.test(argv[0]))return{stdout:"",stderr:"dsh: umask: "+argv[0]+": octal number out of range\n",exitCode:1};vibeIpc("vibe.umask",{mask:parseInt(argv[0],8)});return{stdout:"",stderr:"",exitCode:0}}if(name==="kill"){let args=argv.map(a=>/^%/.test(a)?String(vibeIpc("vibe.jobs.pid",{spec:a})):a),env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let r=vibeIpc("process.spawnSync",{command:"/bin/kill",args,options:{cwd:ctx.cwd,env}});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}if(name==="jobs"){let r=vibeIpc("vibe.jobs.list");return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:0,stdoutKind:"bytes"}}if(name==="bg")return{stdout:vibeIpc("vibe.jobs.bg",{spec:argv[0]}),stderr:"",exitCode:0};let r=vibeIpc("vibe.jobs.fg",{spec:argv[0]});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status,stdoutKind:"bytes"}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}}});
+vibeJobCommand=name=>({name,trusted:!0,async execute(argv,ctx){try{if(name==="umask"){if(argv.length===0)return{stdout:vibeIpc("vibe.umask",{mask:null}).toString(8).padStart(4,"0")+"\n",stderr:"",exitCode:0};if(!/^[0-7]{1,4}$/.test(argv[0]))return{stdout:"",stderr:"dsh: umask: "+argv[0]+": octal number out of range\n",exitCode:1};vibeIpc("vibe.umask",{mask:parseInt(argv[0],8)});return{stdout:"",stderr:"",exitCode:0}}if(name==="kill"){let specs=argv.filter(a=>/^%/.test(a)),args=argv.filter(a=>!/^%/.test(a)),sig="TERM",skip=0;if(args[0]==="-s"&&args[1])sig=args[1],skip=2;else if(/^-[^-]/.test(args[0]||"")&&!/^-[lL]$/.test(args[0]))sig=args[0].slice(1),skip=1;args[skip]==="--"&&skip++;for(let spec of specs)vibeIpc("vibe.jobs.signal",{spec,signal:sig});if(specs.length&&args.length<=skip)return{stdout:"",stderr:"",exitCode:0};let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let r=vibeIpc("process.spawnSync",{command:"/bin/kill",args,options:{cwd:ctx.cwd,env}});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}if(name==="jobs"){let r=vibeIpc("vibe.jobs.list");return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:0,stdoutKind:"bytes"}}if(name==="bg")return{stdout:vibeIpc("vibe.jobs.bg",{spec:argv[0]}),stderr:"",exitCode:0};let r=vibeIpc("vibe.jobs.fg",{spec:argv[0]});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status,stdoutKind:"bytes"}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}}});
 (()=>{let st=s=>({isFile:!!s.isFile,isDirectory:!!s.isDirectory,isSymbolicLink:!!s.isSymlink,mode:s.mode&4095,rawMode:s.mode,size:s.size,mtime:new Date(s.mtimeMs),atime:new Date(s.atimeMs),ctime:new Date(s.ctimeMs),uid:s.uid,gid:s.gid,nlink:s.nlink,ino:s.ino}),P=TfsFs.prototype;
 P.stat=async function(p){return st(vibeIpc("fs.stat",{path:p}))};
 P.lstat=async function(p){return st(vibeIpc("fs.lstat",{path:p}))};
@@ -204,6 +207,9 @@ P.realpath=async function(p){return vibeIpc("vibe.fs.realpath",{path:resolvePath
 P.readdirWithFileTypes=async function(p){return vibeIpc("vibe.fs.readdirTypes",{path:p})};P.ensureParent=function(){}})();
 globalThis.__vibeLs={line(s){let m=s.rawMode??s.mode??(s.isDirectory?16877:33188),t=s.isSymbolicLink?"l":(m&61440)===16384?"d":(m&61440)===8192?"c":"-",r="",b="rwxrwxrwx";for(let i=0;i<9;i++)r+=m&256>>i?b[i]:"-";m&512&&(r=r.slice(0,8)+(m&1?"t":"T"));let o=u=>u===0?"root":u===1000||u===void 0?"user":String(u);return t+r+" "+(s.nlink??1)+" "+o(s.uid)+" "+o(s.gid)},async arrow(ctx,s,p){if(!s.isSymbolicLink)return"";try{return" -> "+await ctx.fs.readlink(p)}catch{return""}}};
 globalThis.__vibeSignal=()=>{let ctl=new AbortController,signal=ctl.signal,last=0,fresh=!0,timer=null,listeners=0,check=()=>{let now=Date.now();if(signal.aborted||now-last<20)return;last=now;let q=[];try{q=vibeIpc("vibe.signal.poll")||[]}catch{}for(let s of q){if(fresh&&(s==="SIGINT"||s==="SIGQUIT"))continue;globalThis.__vibeInterrupted=s;ctl.abort();break}},loop=()=>vibeTrusted(()=>{timer=null;check();!signal.aborted&&listeners>0&&(timer=_setTimeout(loop,50))});check();fresh=!1;return{get aborted(){return check(),signal.aborted},get reason(){return signal.reason},addEventListener(t,f,o){signal.addEventListener(t,f,o);listeners++;timer===null&&typeof _setTimeout=="function"&&vibeTrusted(()=>{timer=_setTimeout(loop,50)})},removeEventListener(t,f,o){signal.removeEventListener(t,f,o);listeners=Math.max(0,listeners-1);listeners===0&&timer!==null&&(vibeTrusted(()=>_clearTimeout(timer)),timer=null)},throwIfAborted(){check(),signal.throwIfAborted()},dispose(){timer!==null&&vibeTrusted(()=>_clearTimeout(timer));timer=null}}};
+globalThis.__vibeHostCommand=name=>{try{if(!vibeIpc("vibe.commands.host",{name}))return null}catch{return null}return{name,trusted:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));let r=vibeIpc("process.spawnSync",{command:"/bin/"+name,args:argv,options});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
+globalThis.__vibeBackground=(ctx,node)=>{let text=typeof node.sourceText=="string"?node.sourceText.replace(/\s*&\s*$/,""):typeof serializeStatement=="function"?serializeStatement({...node,background:!1}):"",env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);try{let r=vibeIpc("vibe.jobs.spawn",{script:text,cwd:ctx.state.cwd,env});ctx.state.lastBackgroundPid=r.pid;ctx.state.lastExitCode=0;ctx.state.env.set("?","0");return{stdout:"",stderr:r.interactive?"["+r.id+"] "+r.pid+"\n":"",exitCode:0}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}};
+globalThis.__vibeWait=args=>{try{let r=vibeIpc("vibe.jobs.wait",{specs:args.filter(a=>!/^-/.test(a))});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:"dsh: wait: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeAfterExec=(r,sig,bash)=>{sig&&sig.dispose&&sig.dispose();let s=globalThis.__vibeInterrupted;if(!s)return bash&&bash.state&&(bash.state.lastExitCode=r.exitCode),r;globalThis.__vibeInterrupted=void 0;let n={SIGHUP:1,SIGINT:2,SIGQUIT:3,SIGUSR1:10,SIGUSR2:12,SIGPIPE:13,SIGALRM:14,SIGTERM:15}[s]||15;if(s!=="SIGINT"&&s!=="SIGQUIT"){let p=globalThis.process;r.stdout&&p?.stdout.write(r.stdout);r.stderr&&p?.stderr.write(r.stderr);p?.exit?.(128+n)}bash&&bash.state&&(bash.state.lastExitCode=128+n);return{...r,exitCode:128+n}};
 {let why=e=>{let m=String(e&&e.message||e),c=/^(E[A-Z]+)/.exec(m)?.[1],p=/'([^']*)'/.exec(m)?.[1]||"",t={ENOENT:"No such file or directory",EACCES:"Permission denied",EPERM:"Operation not permitted",ENOTDIR:"Not a directory",EISDIR:"Is a directory",ENOSPC:"No space left on device",EROFS:"Read-only file system",ELOOP:"Too many levels of symbolic links"}[c];return"bash: "+(p?p+": ":"")+(t||m)+"\n"},pre=preOpenOutputRedirects,apply=applyRedirections;preOpenOutputRedirects=async function(ctx,r){try{return await pre(ctx,r)}catch(e){return{stdout:"",stderr:why(e),exitCode:1}}};applyRedirections=async function(ctx,res,...rest){try{return await apply(ctx,res,...rest)}catch(e){return{...res,stdout:"",stderr:(res&&res.stderr||"")+why(e),exitCode:1}}}}
 `;
@@ -227,6 +233,24 @@ const shellPatches: Array<[string, string]> = [
 	[
 		'line:`${mode} 1 user user ${sizeStr} ${dateStr} ${entry}${suffix}\n`',
 		'line:`${mode} ${sizeStr} ${dateStr} ${entry}${suffix}${await globalThis.__vibeLs.arrow(ctx,entryStat,entryPath)}\n`',
+	],
+	[
+		// cmd & runs the statement as a background job (just-bash parses & but
+		// runs the statement in the foreground).
+		'async executeStatement(node){',
+		'async executeStatement(node){if(node.background&&globalThis.__vibeBackground)return globalThis.__vibeBackground(this.ctx,node);',
+	],
+	[
+		// just-bash's wait returns at once; wait for the shell's jobs.
+		'if(commandName==="wait")return OK;',
+		'if(commandName==="wait")return globalThis.__vibeWait?globalThis.__vibeWait(args):OK;',
+	],
+	[
+		// A command the kernel has as a host binary but dsh has no adapter
+		// for (vibeos-open, xfce-open, the native session's programs) runs
+		// through the process manager like git and ps.
+		'async function resolveCommand(ctx,commandName,pathOverride){',
+		'async function resolveCommand(ctx,commandName,pathOverride){if(!commandName.includes("/")&&!ctx.commands.has(commandName)&&globalThis.__vibeHostCommand){let c=globalThis.__vibeHostCommand(commandName);c&&ctx.commands.set(commandName,c)}',
 	],
 	[
 		// The in-process node command reads process.cwd(); keep it on the shell cwd.
@@ -327,6 +351,19 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	});
 	registerGitCommand(manager);
 	registerProcessTools(manager);
+	// dsh asks whether a command it has no adapter for is a streaming host
+	// binary of the process manager (registered now or later)
+	const binaries = manager as unknown as {
+		streamingHostBinaries: Map<string, unknown>;
+		aliases: Map<string, { target: string }>;
+	};
+	extendGuestIpc(manager, (_pid, table) => {
+		table['vibe.commands.host'] = (message, send) => {
+			const name = String(message['name']);
+			const target = binaries.aliases.get('/bin/' + name)?.target ?? name;
+			send({ value: /^[A-Za-z0-9._+-]+$/.test(name) && binaries.streamingHostBinaries.has(target) });
+		};
+	});
 	// The POSIX shell searches /bin. Host commands are registered with bare
 	// names by their adapters, so expose explicit /bin aliases as well.
 	manager.registerAlias('/bin/git', 'git');
@@ -363,7 +400,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			source.replace(
 				dshMarker,
 				dshMarker +
-					'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),'
+					'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),dpmCommand("vibeos-open"),'
 			)
 		);
 	}
@@ -708,6 +745,18 @@ const bootstrap = async (): Promise<VibeKernel> => {
 					startTime: record.startTime,
 				})),
 	};
+	// the full build: the native session's programs are commands here
+	// (src/dom/nativeHost.ts); the lite build has no native session. The
+	// guard is inline (as in src/dom/variant.ts) so the bundler drops the
+	// nativeHost chunk from builds without it; an imported constant does not.
+	if (
+		typeof __VIBEOS_NATIVE__ !== 'undefined' &&
+		__VIBEOS_NATIVE__ &&
+		!(typeof __VIBEOS_EMBED__ !== 'undefined' && __VIBEOS_EMBED__)
+	)
+		void import('./nativeHost')
+			.then((module) => module.installNativeCommands(kernel))
+			.catch((error: unknown) => console.warn('vibeOS: native commands are unavailable', error));
 	setPhase('ready', 'Kernel running');
 	return kernel;
 };

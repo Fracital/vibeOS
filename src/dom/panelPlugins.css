@@ -150,6 +150,9 @@
 	font-size: 12px;
 	white-space: nowrap;
 }
+.vo-launcher-arrow[hidden] {
+	display: none;
+}
 .vo-launcher-arrow {
 	flex: 0 0 12px;
 	min-width: 12px;
@@ -179,7 +182,8 @@
 }
 .vo-tasklist-handle {
 	flex: 0 0 6px;
-	background: radial-gradient(circle, rgb(255 255 255 / 40%) 1px, transparent 1.5px) center / 4px 4px repeat-y;
+	/* the theme's handle: three 4px lines, 4px apart, centered on the row */
+	background: repeating-linear-gradient(to bottom, #919190 0 1px, transparent 1px 4px) center / 4px 9px no-repeat;
 }
 .vo-tasklist-button {
 	display: flex;
@@ -266,6 +270,29 @@
 	font:
 		11px 'Open Sans',
 		sans-serif;
+}
+/* without the miniature view pager.c packs a toggle button per workspace,
+   filling the panel row (the Adwaita dark checked button for the active one) */
+.vo-pager:not(.vo-pager-miniature) {
+	gap: 0;
+	padding: 0;
+}
+.vo-pager:not(.vo-pager-miniature) .vo-pager-workspace {
+	padding: 0 3px;
+	border: 0;
+	border-radius: 3px;
+	background: transparent;
+	font:
+		13px 'Open Sans',
+		sans-serif;
+	white-space: nowrap;
+}
+.vo-pager:not(.vo-pager-miniature) .vo-pager-workspace.vo-active {
+	background: #1e1e1e;
+}
+.vo-pager:not(.vo-pager-miniature) .vo-pager-workspace:hover,
+.vo-pager:not(.vo-pager-miniature) .vo-pager-workspace:focus-visible {
+	background: rgb(255 255 255 / 10%);
 }
 .vo-pager-miniature .vo-pager-workspace {
 	padding: 0;
@@ -374,5 +401,24 @@
 }
 .vo-xfce-panel-plugin-item button:disabled {
 	opacity: 0.4;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
+}
+/* plugins/directorymenu: a square panel button with the plugin's icon size */
+.vo-panel .vo-directory-menu-button {
+	flex: 0 0 var(--vo-panel-row-size);
+	width: var(--vo-panel-row-size);
+	min-height: var(--vo-panel-row-size);
+	border: 0;
+	background: transparent;
+	color: inherit;
+}
+.vo-panel .vo-directory-menu-button:hover,
+.vo-panel .vo-directory-menu-button:focus-visible,
+.vo-panel .vo-directory-menu-button[aria-expanded='true'] {
+	background: rgb(255 255 255 / 14%);
+	outline: none;
+}
+.vo-panel .vo-directory-menu-button img {
+	width: var(--vo-panel-icon-size);
+	height: var(--vo-panel-icon-size);
 }

@@ -21,7 +21,7 @@
 }
 
 .vo-app-root button {
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vo-app-button {
@@ -283,7 +283,7 @@
 
 .vo-app-editor-menu summary {
 	padding: 4px 9px;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 	list-style: none;
 }
 
@@ -329,7 +329,7 @@
 	align-items: center;
 	gap: 7px;
 	margin-left: auto;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vo-app-editor-rich input {
@@ -341,7 +341,7 @@
 	border-radius: 9px;
 	background: #d9d9d9;
 	position: relative;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vo-app-editor-rich input::before {
@@ -597,7 +597,7 @@
 .vo-app-markdown a {
 	color: #1859a5;
 	text-decoration: underline;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 
 .vo-app-md-list-item {

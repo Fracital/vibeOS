@@ -22,6 +22,28 @@
 		opacity 130ms ease,
 		background-color 130ms ease;
 }
+/* panel-base-window.c with the default dark-mode: the Adwaita dark window
+   background and a 1px border of shade (background, 0.7) on the sides
+   panel_window_screen_update_borders () picks. Black at 30% over the
+   background is that shade, so a configured background keeps a matching border. */
+#vibeos-root .vo-panel {
+	box-sizing: border-box;
+	border: 0 solid rgb(0 0 0 / 30%);
+	background: #353535;
+	color: #eeeeec;
+}
+#vibeos-root .vo-panel[data-borders~='top'] {
+	border-top-width: 1px;
+}
+#vibeos-root .vo-panel[data-borders~='right'] {
+	border-right-width: 1px;
+}
+#vibeos-root .vo-panel[data-borders~='bottom'] {
+	border-bottom-width: 1px;
+}
+#vibeos-root .vo-panel[data-borders~='left'] {
+	border-left-width: 1px;
+}
 #vibeos-root .vo-panel[hidden] {
 	display: none;
 }
@@ -77,6 +99,27 @@
 #vibeos-root .vo-applications,
 #vibeos-root .vo-clock {
 	background: transparent;
+}
+/* applicationsmenu.c: the button sized to its 16px icon and "Applications" label */
+#vibeos-root .vo-panel[data-mode='horizontal'] > .vo-applications {
+	width: auto;
+	gap: 3px;
+	padding: 0 3px;
+}
+#vibeos-root .vo-panel > .vo-applications img {
+	width: var(--vo-panel-icon-size, 16px);
+	height: var(--vo-panel-icon-size, 16px);
+	flex-basis: var(--vo-panel-icon-size, 16px);
+}
+/* clock-digital.c: the date line over the time line in "Sans Regular 8" */
+#vibeos-root .vo-panel .vo-clock {
+	width: auto;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	padding: 0 3px;
+	font-size: 11px;
+	line-height: 1;
 }
 #vibeos-root .vo-panel .vo-docklike-item {
 	max-height: calc(var(--vo-panel-row-size, var(--vo-panel-height)) - 2px);

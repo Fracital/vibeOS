@@ -9,8 +9,9 @@
 # Thunar 4.21.x needs no exo (it was dropped upstream; 4.21.7 asks for
 # libxfce4ui >= 4.21.8, which the shared prefix has as 4.21.9) and has no
 # windowing backend check: every X11 path is behind ENABLE_X11 and
-# GDK_IS_X11_DISPLAY (), so it is configured with -Dx11=disabled and no
-# source patch. Custom actions (thunar-uca) are part of Thunar itself since
+# GDK_IS_X11_DISPLAY (), so it is configured with -Dx11=disabled. One source
+# patch fixes a GLib-CRITICAL (patches/thunar-c5787ce8-fs-type-null.patch,
+# see its header). Custom actions (thunar-uca) are part of Thunar itself since
 # 4.21. The loadable thunarx plugins thunar-apr, thunar-sbr and
 # thunar-wallpaper are compiled from Meson's own commands for their
 # shared_module ()s minus -fPIC, with their three entry points renamed, and
@@ -96,6 +97,9 @@ frame_ldflags=(-Wl,--wrap=gtk_init,--wrap=gtk_init_check,--wrap=gtk_init_with_ar
 # vibeos-gtk-frame.c drops GTK's decorations instead (docs/GTK_WINDOW_MANAGER.md)
 # the shared libffi.a this link expects (build-libffi-wasm.sh)
 ffi_archive_sha='b3e206f7ba9e449938801ee2587d224d74af50244f5392db47e3b3c27560ff34'
+# the one Thunar source patch: a NULL check before g_strstr_len () (see its header)
+thunar_patch="$repo/wasm/xfce/patches/thunar-c5787ce8-fs-type-null.patch"
+thunar_patch_sha='952c1de6e505058dd511bdd31b8eb60b905a75dfe4772c663acc89c742d79009'
 
 fail() { echo "FAIL $*" >&2; exit 1; }
 
@@ -125,7 +129,8 @@ for pin in "$broadway_js_pin  $gtk_src/gdk/broadway/broadway.js" "$rawinflate_pi
 done
 printf '%s  %s\n' "$ffi_archive_sha" "$merged/libffi.a" | sha256sum --check --status \
 	|| fail "$merged/libffi.a is not the fpcast-emu libffi $ffi_archive_sha (run wasm/xfce/build-libffi-wasm.sh)"
-echo "PASS pinned inputs: Thunar $thunar_commit ($thunar_tag), no Thunar source patch; shared libffi.a $ffi_archive_sha (build-libffi-wasm.sh)"
+printf '%s  %s\n' "$thunar_patch_sha" "$thunar_patch" | sha256sum --check --status || fail "pin mismatch: $thunar_patch"
+echo "PASS pinned inputs: Thunar $thunar_commit ($thunar_tag), patch $(basename "$thunar_patch") $thunar_patch_sha; shared libffi.a $ffi_archive_sha (build-libffi-wasm.sh)"
 
 mkdir -p "$work/logs" "$work/host-tools/bin" "$work/src"
 log="$work/logs"
@@ -156,7 +161,8 @@ src="$work/src/thunar-${thunar_commit:0:8}"
 rm -rf -- "$src" "$work/build" "$work/destdir"
 mkdir -p "$src"
 git -C "$thunar_checkout" archive "$thunar_commit" | tar -x -C "$src"
-echo "PASS exported Thunar ${thunar_commit:0:8}"
+(cd "$src" && patch -p1 --forward --quiet) < "$thunar_patch" || fail "apply $thunar_patch"
+echo "PASS exported Thunar ${thunar_commit:0:8} and applied $(basename "$thunar_patch")"
 
 # 2. configure and build with Meson. No X11 (this GTK has only Broadway);
 # every optional service that needs a system daemon or a library that is
@@ -250,6 +256,23 @@ for f in thunar.desktop.in thunar-bulk-rename.desktop.in; do
 	[[ -e "$src/$f" ]] && cp "$src/$f" "$root/usr/share/applications/${f%.in}"
 done
 [[ -e "$src/thunar-uca/uca.xml.in" ]] && cp "$src/thunar-uca/uca.xml.in" "$root/etc/xdg/Thunar/uca.xml"
+# the system default of Thunar's xfconf channel, where distributions put
+# one: no thumbnails (Thunar's own preference, Preferences > Display >
+# Show thumbnails: Never). Thumbnails come from a tumbler service
+# (org.freedesktop.thumbnails.Thumbnailer1) on the session bus, which this
+# platform does not have; with the default "Local files only" every folder
+# Thunar opens asks for it again and logs "Thumbnailer Proxy Failed" and
+# "Failed to retrieve supported types" (docs/NATIVE_INTEGRATION.md,
+# "Warnings"). xfconfd reads it from XDG_CONFIG_DIRS (the session's
+# xfconfd shares this root file system; a user's own setting wins).
+mkdir -p "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
+cat > "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+
+<channel name="thunar" version="1.0">
+  <property name="misc-thumbnail-mode" type="string" value="THUNAR_THUMBNAIL_MODE_NEVER"/>
+</channel>
+XML
 (cd "$src/icons" && find . -name '*.png' -exec cp --parents {} "$root/usr/share/icons/hicolor/" \;)
 # the thunarx plugin descriptors (thunarx-module-dlfcn.c)
 for p in "${plugins[@]}"; do

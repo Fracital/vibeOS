@@ -121,15 +121,21 @@ The xfce4-panel channel now follows the upstream property tree:
 | /plugins/plugin-N | string | plugin type |
 | /plugins/plugin-N/* | typed | per-type plugin properties validated against the plugin's type |
 
-Defaults keep the original layout: `/panels` is `[0]` and panel-0 is
-`p=6;x=0;y=0`, size 26, length 100, locked, with plugin-1
-`applicationsmenu`, plugin-2 `docklike` and plugin-3 `clock`. Older
+Defaults are upstream's `migrate/default.xml`: `/panels` is `[1, 2]`;
+panel-1 is `p=6;x=0;y=0`, size 26, length 100, locked, with the
+Applications Menu, Window Buttons, Workspace Switcher, Notification Area,
+Clock and Action Buttons between separators; panel-2 is a bottom dock
+(`p=10`, size 48, intelligent autohide) with Show Desktop, launchers for
+the terminal, file manager, web browser and application finder, and the
+Directory Menu. A layout saved with the Docklike Taskbar is reset to the
+default once (`vibeos.xfconf.panel-layout.v2`); one made later is kept. Older
 stored values migrate once on load: `position` top/bottom/left/right
 becomes a `p=` string (left and right also switch to vertical mode),
 autohide names become the enum, `locked` becomes `position-locked`,
 `rows` becomes `nrows`, and a transparent or string background style
 becomes the numeric style. The earlier `vibeos.panel.plugins.v1` item
-list moves into `/panels/panel-0/plugin-ids` and is then deleted.
+list, a layout around the Docklike Taskbar, is deleted and gives way to
+the default layout.
 
 Matched upstream behavior:
 
@@ -221,8 +227,9 @@ Remaining deviations from upstream:
   properties dialog. Applications Menu, Directory Menu and Docklike open
   their tabs in Panel Preferences, which keeps its extra Applications Menu
   and Directory Menu tabs and a "Panel position" edge selector.
-- Launcher items are application menu labels or hyperlinks, not .desktop
-  files; "Add a new empty item" and the desktop item editor are absent.
+- Launcher items are .desktop files of the applications folder
+  (`src/dom/appRegistry.ts`) or hyperlinks; "Add a new empty item" and
+  the desktop item editor are absent.
 - Window Buttons has no "New Instance" middle-click action and no
   drag-and-drop ordering; Notification Area, Status Tray and other
   external plugins are not provided.

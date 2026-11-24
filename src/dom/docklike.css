@@ -216,7 +216,7 @@
 
 .vo-docklike-menu-action:disabled {
 	color: #89919d;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-docklike-menu-action:disabled:hover {

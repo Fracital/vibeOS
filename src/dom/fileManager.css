@@ -17,7 +17,7 @@
 		sans-serif;
 }
 .vo-files button {
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-files-menubar {
 	display: flex;

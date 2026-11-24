@@ -40,7 +40,8 @@ const height = 900;
 const probe = process.argv.includes('--probe');
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const types = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json'};
-const home = '/home/xfce';
+// the session's home directory (the vibeOS kernel's; standalone, its own copy)
+const home = '/home/user';
 const results = [];
 // the machine may be loaded: every wait is long, none is a sleep that a
 // check depends on
@@ -351,7 +352,7 @@ async function scenario(cdp, url) {
 	await cdp.key('c', 2);
 	const killed = await poll('cat to end by SIGINT', () => cdp.eval(`window.vibeosSession.kernel.events.filter(e => e.kind === "exit").slice(${exitsBefore})`), l => l.some(e => e.name === 'busybox' && e.signal === 2));
 	await shell(cdp, 'echo after-interrupt', /\r?\nafter-interrupt\r?\n/);
-	const id = await shell(cdp, 'id', /uid=1000\(xfce\) gid=1000\(xfce\)/);
+	const id = await shell(cdp, 'id', /uid=1000\(user\) gid=1000\(user\)/);
 	pass(`xfce4-terminal: echo printed hello-vibeos; "echo abc def | tr a-z A-Z" printed ABC DEF (two processes over a kernel pipe); Ctrl+C ended cat with SIGINT (${JSON.stringify(killed.filter(e => e.signal === 2).map(e => e.pid))}) and the shell went on; id: ${id.match(/uid=[^\r\n]*/)[0]}; screenshot ${await cdp.shot('02-terminal.png')}`);
 
 	step('3. one file system: cat > /tmp/f, echo > $HOME/x.txt (BusyBox hush has no tilde expansion)');
@@ -504,7 +505,7 @@ async function scenario(cdp, url) {
 	assert.ok(persisted.notes.includes('saved-by-mousepad'));
 	assert.equal(persisted.folder.type, 'dir');
 	assert.equal(persisted.tmp, false, '/tmp is not persistent');
-	const cat = await cdp.eval('window.vibeosSession.run(["cat", "/home/xfce/notes.txt"]).then(r => r.stdout)');
+	const cat = await cdp.eval('window.vibeosSession.run(["cat", "/home/user/notes.txt"]).then(r => r.stdout)');
 	assert.match(cat, /saved-by-mousepad/);
 	pass(`after a reload the home directory comes back from IndexedDB: x.txt ${JSON.stringify(persisted.x)}, notes.txt with the Mousepad line (a new cat process prints it), ~/FromThunar a directory; /tmp starts empty`);
 

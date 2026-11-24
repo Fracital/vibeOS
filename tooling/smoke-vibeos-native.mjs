@@ -37,7 +37,8 @@ const shots = join(dirname(dirname(fileURLToPath(import.meta.url))), '.parity/vi
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const width = 1280;
 const height = 800;
-const home = '/home/xfce';
+// the vibeOS kernel's home directory, which the session shares (docs/UNIFIED_KERNEL.md)
+const home = '/home/user';
 // broadway-toplevel-protocol.h
 const MODAL = 1 << 18;
 
@@ -260,7 +261,9 @@ const domWindow = (id) => tab.eval(`(() => {
 		focused: holder === document.activeElement,
 	};
 })()`);
-const dock = (appId) => tab.eval(`(() => { const b = document.querySelector('.vo-docklike-item[data-app-id=${JSON.stringify(appId)}]'); return b ? {count: Number(b.dataset.count), title: b.title, icon: b.querySelector('img')?.src ?? ''} : null; })()`);
+// the taskbar entry of a group: the docklike plugin's item, or the tasklist's
+// buttons (one per group, or one per window without grouping)
+const dock = (appId) => tab.eval(`(() => { const all = [...document.querySelectorAll('.vo-docklike-item[data-app-id=${JSON.stringify(appId)}], .vo-tasklist-button[data-app-id=${JSON.stringify(appId)}]')]; const b = all[0]; return b ? {count: all.reduce((n, e) => n + Number(e.dataset.count), 0), title: b.title, icon: b.querySelector('img')?.src ?? ''} : null; })()`);
 const button = (id, name) => tab.eval(`(() => { const b = ${windowOf(id)}?.querySelector('.vo-window-${name}'); if(!b)return null; const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
 // clicks a titlebar button of window ID, raising the window first when
 // another one covers the button, as a user would
@@ -275,7 +278,9 @@ const clickButton = async (id, name) => {
 	}
 	await tab.click(at.x, at.y);
 };
-const area = () => tab.eval('(() => { const r = document.querySelector(".vo-panel")?.getBoundingClientRect(); return {x: 0, y: r ? r.bottom : 26}; })()');
+// the desktop area starts below the top panel (the layout may have other,
+// hidden or floating, panels)
+const area = () => tab.eval('(() => { const tops = [...document.querySelectorAll(".vo-panel")].map((p) => p.getBoundingClientRect()).filter((r) => r.height > 0 && r.y === 0 && r.width > 200); return {x: 0, y: tops.length ? Math.max(...tops.map((r) => r.bottom)) : 26}; })()');
 const poll = async (label, read, test, timeout = T(30000)) => {
 	const deadline = Date.now() + timeout;
 	let last;
@@ -295,17 +300,29 @@ const waitWindow = (predicate, label, timeout = T(120000)) => poll(label, async 
 }, (w) => w != null, timeout);
 const painted = (d) => d.corners?.every((alpha) => alpha === 255);
 
-const openFromMenu = (label) => tab.eval(`(() => {
+// where each native program is in the XDG applications menu (src/dom/xdgMenu.ts:
+// the session's upstream .desktop files under their categories)
+const menuPaths = {
+	'Thunar (native)': ['Accessories', 'Thunar File Manager'],
+	'Terminal (native)': ['System', 'Xfce Terminal'],
+	'Mousepad (native)': ['Accessories', 'Mousepad'],
+	'Test Notification (native)': ['Development', 'Test Notification (native)'],
+	'Xfce Settings (native)': ['Settings', 'Settings Manager (native)'],
+	'Application Finder (native)': ['Accessories', 'Application Finder'],
+	'Notifications (native)': ['Settings', 'Notifications'],
+};
+// the native entries appear once the session's .desktop files are read
+// (src/dom/nativeApplications.ts), shortly after the desktop boots
+const openFromMenu = (label) => poll(`the menu entry ${label}`, () => tab.eval(`(() => {
+	const path = ${JSON.stringify(menuPaths[label] ?? ['Demos', label])};
+	const find = (text) => [...document.querySelectorAll('.vo-application-menu .vo-menu-entry')]
+		.find(node => node.querySelector(':scope > .vo-menu-item > span')?.textContent === text);
+	if(!path.every(find))return false;
 	const menu = document.querySelector('.vo-application-menu');
 	if(!menu || menu.hidden)document.querySelector('.vo-applications').click();
-	for(const label of ['Demos', ${JSON.stringify(label)}]){
-		const entry = [...document.querySelectorAll('.vo-application-menu .vo-menu-entry')]
-			.find(node => node.querySelector(':scope > .vo-menu-item > span')?.textContent === label);
-		if(!entry)throw Error('menu entry missing: ' + label);
-		entry.querySelector(':scope > .vo-menu-item').click();
-	}
+	for(const label of path)find(label).querySelector(':scope > .vo-menu-item').click();
 	return true;
-})()`);
+})()`), (done) => done === true, T(30000));
 
 // a point of window ID that no other window covers: on its titlebar (not a
 // button) if any is visible, as a user raises a window, else on its surface
@@ -333,7 +350,7 @@ const focus = async (id) => {
 		let at = await visiblePoint(id);
 		if(at == null){
 			// covered completely: its taskbar button, when it is the group's only window
-			at = await tab.eval(`(() => { const b = document.querySelector('.vo-docklike-item[data-app-id=${JSON.stringify(d.appId)}]'); if(!b || b.dataset.count !== '1')return null; const r = b.getBoundingClientRect(); return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)}; })()`);
+			at = await tab.eval(`(() => { const b = document.querySelector('.vo-docklike-item[data-app-id=${JSON.stringify(d.appId)}], .vo-tasklist-button[data-app-id=${JSON.stringify(d.appId)}]'); if(!b || b.dataset.count !== '1')return null; const r = b.getBoundingClientRect(); return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)}; })()`);
 		}
 		assert.ok(at, `window ${id} is covered by other windows`);
 		await tab.click(at.x, at.y);
@@ -351,7 +368,7 @@ const shell = async (line, want, timeout = T(60000)) => {
 };
 
 // the session's failure lines and crashes
-const failures = async () => ((await sessionLog()) ?? []).filter((e) => /^(vibeos-host|vibeos-session|kernel|kernel-fs): FAIL\b/.test(e) || /Aborted\(|RuntimeError|memory access out of bounds/.test(e));
+const failures = async () => ((await sessionLog()) ?? []).filter((e) => /^(vibeos-host|vibeos-session|kernel|kernel-fs|native-fs|native-host): FAIL\b/.test(e) || /Aborted\(|RuntimeError|memory access out of bounds/.test(e));
 
 try {
 	await mkdir(shots, {recursive: true});
@@ -384,15 +401,15 @@ try {
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
 	assert.equal(await tab.eval('crossOriginIsolated'), true, 'vibeOS page must be cross-origin isolated');
 	assert.equal(await tab.eval('window.vibeosGtkWm?.version'), 1, 'window.vibeosGtkWm');
-	// a fresh home directory (/etc/skel), so the run does not depend on an earlier one
-	await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase('vibeos-session-home'); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
+	// the home directory is the vibeOS kernel's (OPFS); the fresh Chromium
+	// profile of this run starts it empty
 	const desk = await area();
 
 	// 1. Thunar and Terminal from the menu: one session frame, one
 	// broadwayd, each window with the identity of its program
 	const started = Date.now();
 	await openFromMenu('Thunar (native)');
-	const thunar = await waitWindow((w) => w.program === 'thunar' && w.title === 'xfce - Thunar', 'Thunar\'s "xfce - Thunar" window');
+	const thunar = await waitWindow((w) => w.program === 'thunar' && w.title === 'user - Thunar', 'Thunar\'s "user - Thunar" window');
 	await openFromMenu('Terminal (native)');
 	const term = await waitWindow((w) => w.program === 'xfce4-terminal', 'the xfce4-terminal window');
 	await poll('the shell prompt', async () => (await transcript())?.output ?? '', (s) => /[$#] $/.test(s), T(60000));
@@ -415,7 +432,11 @@ try {
 	// taskbar entry with Mousepad's identity
 	await focus(term.id);
 	await shell('echo seed-line > $HOME/x.txt', /[$#] $/);
-	const shellPid = named(await processes(), 'busybox').find((p) => p.argv[0] === 'sh' || /sh$/.test(p.argv[0]))?.pid ?? named(await processes(), 'busybox')[0]?.pid;
+	// the terminal's shell is dsh, a process of the vibeOS kernel (a host
+	// process of the session with the same pid)
+	const shellProc = named(await processes(), 'dsh').find((p) => p.host);
+	assert.ok(shellProc, `the terminal's shell is dsh of the vibeOS kernel: ${JSON.stringify(await processes())}`);
+	const shellPid = shellProc.pid;
 	await tab.type('mousepad $HOME/x.txt &');
 	await tab.key('Enter');
 	const editor = await waitWindow((w) => w.program === 'mousepad' && /x\.txt - Mousepad$/.test(w.title), 'Mousepad\'s x.txt window');
@@ -423,12 +444,19 @@ try {
 	procs = await processes();
 	const mousepad = named(procs, 'mousepad');
 	assert.equal(mousepad.length, 1, `one mousepad: ${JSON.stringify(procs)}`);
-	assert.equal(mousepad[0].ppid, shellPid, `mousepad is a child of the shell ${shellPid}: ${JSON.stringify(mousepad)}`);
 	let editorDom = await domWindow(editor.id);
 	assert.deepEqual([editorDom.appId, editorDom.program, editorDom.pid], ['native-mousepad', 'mousepad', mousepad[0].pid], 'the window of the shell\'s mousepad has Mousepad\'s identity');
 	assert.equal((await dock('native-mousepad'))?.count, 1, 'Mousepad\'s taskbar entry');
 	assert.ok(editorDom.active && editorDom.focused, 'the new Mousepad window is active');
-	pass(`"mousepad $HOME/x.txt &" in the terminal started mousepad[${mousepad[0].pid}] as a child of the shell (pid ${shellPid}); its "${editorDom.title}" window is a vibeOS window of its own with Mousepad's identity (taskbar group native-mousepad, count 1, icon ${editorDom.icon.startsWith('data:') ? 'from GTK' : editorDom.icon}); screenshot ${await tab.shot('02-mousepad-from-shell.png')}`);
+	await focus(term.id);
+	// dsh runs "cmd &" as a job (dsh -c cmd, a child of the shell) whose
+	// child is mousepad; ps in the shell shows both kernels' processes
+	await shell('ps -o pid,ppid,args', new RegExp(`\\n\\s*${mousepad[0].pid}\\s+\\d+\\s+mousepad`));
+	const table = (await transcript()).output.split(/\r?\n/);
+	const row = (pid) => table.map((l) => l.trim().split(/\s+/)).reverse().find((c) => Number(c[0]) === pid);
+	const job = row(mousepad[0].ppid);
+	assert.ok(job && Number(job[1]) === shellPid && /dsh -c mousepad/.test(job.slice(2).join(' ')), `mousepad[${mousepad[0].pid}] is the child of the job ${mousepad[0].ppid}, a child of the shell ${shellPid}: ${JSON.stringify(job)}`);
+	pass(`"mousepad $HOME/x.txt &" in the terminal started mousepad[${mousepad[0].pid}] in the session as the child of the shell's job ${mousepad[0].ppid} (dsh pid ${shellPid}, ps in the shell lists both); its "${editorDom.title}" window is a vibeOS window of its own with Mousepad's identity (taskbar group native-mousepad, count 1, icon ${editorDom.icon.startsWith('data:') ? 'from GTK' : editorDom.icon}); screenshot ${await tab.shot('02-mousepad-from-shell.png')}`);
 
 	// 3. save in Mousepad: the shell sees the file (Thunar below, after View > Reload)
 	await focus(editor.id);
@@ -450,8 +478,11 @@ try {
 	// new document in a tab of its window (its default opening mode), Thunar
 	// a new window.
 	const mousepadTabs = (await windows()).filter((w) => w.program === 'mousepad').length;
+	// the page starts both the menu's mousepad and the shell's (for the vibeOS kernel)
+	const mousepadSpawns = async () => ((await sessionLog()) ?? []).filter((l) => /^kernel: spawn mousepad pid \d+ \(parent 0\)/.test(l)).length;
+	const spawnsBefore = await mousepadSpawns();
 	await openFromMenu('Mousepad (native)');
-	await poll('the menu\'s mousepad process to start and hand over', async () => ((await sessionLog()) ?? []).filter((l) => /^kernel: spawn mousepad pid \d+ \(parent 0\)/.test(l)).length, (n) => n === 1, T(30000));
+	await poll('the menu\'s mousepad process to start and hand over', mousepadSpawns, (n) => n === spawnsBefore + 1, T(30000));
 	const handed = await poll('the menu\'s mousepad process to exit', async () => ((await sessionLog()) ?? []).find((l) => /^kernel: mousepad\[\d+\] exited with status \d+$/.test(l)), (l) => l != null, T(30000));
 	assert.match(handed, /status 0$/, 'the second mousepad exits with status 0');
 	const tabbed = await waitWindow((w) => w.id === editor.id && /^Untitled/.test(w.title), 'the new Untitled document in Mousepad\'s window', T(30000));
@@ -636,7 +667,9 @@ try {
 	await poll('Thunar to close and exit', async () => ({windows: (await windows()).filter((w) => w.program === 'thunar').length, procs: named(await processes(), 'thunar').length}), (r) => r.windows === 0 && r.procs === 0, T(30000));
 	await clickButton(term.id, 'close');
 	await poll('the terminal to close and exit', async () => ({windows: (await windows()).filter((w) => w.program === 'xfce4-terminal').length, procs: named(await processes(), 'xfce4-terminal').length}), (r) => r.windows === 0 && r.procs === 0, T(30000));
-	procs = await processes();
+	// the terminal's hangup ends its shell, dsh in the vibeOS kernel, which
+	// gets a moment to act on SIGHUP before it is ended
+	procs = await poll('the shell to end after the hangup', processes, (list) => !list.some((p) => p.host), T(10000));
 	const left = await tab.eval('document.querySelectorAll(".vo-window[data-gtk-surface]").length');
 	assert.equal(left, 0, 'no GTK window is left');
 	assert.deepEqual(procs.map((p) => p.name).sort(), ['xfce4-notifyd', 'xfconfd'], `only the session services run: ${JSON.stringify(procs)}`);
@@ -680,7 +713,7 @@ try {
 	try { if(tab)await tab.shot('failure.png'); } catch {}
 	try {
 		console.error('managed windows:', JSON.stringify(await windows()));
-		console.error('taskbar:', JSON.stringify(await tab.eval('[...document.querySelectorAll(".vo-docklike-item")].map(b => b.dataset.appId + ":" + b.dataset.count)')));
+		console.error('taskbar:', JSON.stringify(await tab.eval('[...document.querySelectorAll(".vo-docklike-item, .vo-tasklist-button")].map(b => b.dataset.appId + ":" + b.dataset.count)')));
 		console.error('processes:', JSON.stringify(await processes()));
 	} catch {}
 	try {

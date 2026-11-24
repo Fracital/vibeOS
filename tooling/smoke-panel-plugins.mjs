@@ -30,7 +30,7 @@ const waitFor=async(expression,predicate,label)=>{
 	}
 	throw Error('Timeout waiting for '+label);
 };
-const pluginTypes=()=>evaluate('[...document.querySelectorAll(".vo-panel[data-panel-id=\'0\'] > [data-plugin-type]")]'+
+const pluginTypes=(panel)=>evaluate('[...document.querySelectorAll(".vo-panel[data-panel-id=\''+panel+'\'] > [data-plugin-type]")]'+
 	'.map(el=>el.dataset.pluginType)');
 const menu=async(selector,path)=>{
 	await evaluate('(()=>{const node=document.querySelector('+JSON.stringify(selector)+');'+
@@ -80,41 +80,45 @@ try {
 	await send('Page.reload',{ignoreCache:true});
 	await pause(350);
 	await waitFor('document.querySelector("#vibeos-root")?.dataset.booted',v=>v==='true','reloaded desktop');
-	await waitFor('document.querySelectorAll(".vo-panel > [data-plugin-type]").length',v=>v===3,'default plugin render');
-	assert.deepEqual(await pluginTypes(),['applicationsmenu','docklike','clock']);
+	// upstream's default.xml: panel-1 at the top, panel-2 the launcher dock
+	const panel1=['applicationsmenu','tasklist','separator','pager','separator','systray','separator','clock','separator','actions'];
+	const panel2=['showdesktop','separator','launcher','launcher','launcher','launcher','separator','directorymenu'];
+	await waitFor('document.querySelectorAll(".vo-panel > [data-plugin-type]").length',v=>v===18,'default plugin render');
+	assert.deepEqual(await pluginTypes(1),panel1);
+	assert.deepEqual(await pluginTypes(2),panel2);
 	assert.deepEqual(await evaluate('[...document.querySelectorAll(".vo-panel > [data-plugin-id]")].map(e=>e.dataset.pluginId)'),
-		['plugin-1','plugin-2','plugin-3']);
-	console.log('PASS original slim panel layout preserved as plugin-1..3 on panel-0');
+		Array.from({length:18},(_,index)=>'plugin-'+(index+1)));
+	console.log('PASS default layout follows upstream default.xml: plugin-1..10 on panel-1, plugin-11..18 on panel-2');
 
-	// A user of the earlier single-list registry keeps the layout.
-	await evaluate('localStorage.removeItem('+JSON.stringify(xfconfKey)+');localStorage.setItem('+JSON.stringify(key)+','+
+	// The earlier single-list registry held the Docklike layout; it gives way
+	// to the default layout and is removed.
+	await evaluate('localStorage.removeItem('+JSON.stringify(xfconfKey)+');localStorage.removeItem("vibeos.xfconf.panel-layout.v2");localStorage.setItem('+JSON.stringify(key)+','+
 		JSON.stringify(JSON.stringify({version:1,items:[{id:'applicationsmenu',type:'applicationsmenu'},{id:'docklike',type:'docklike'},
 			{id:'showdesktop',type:'showdesktop'},{id:'clock',type:'clock'}]}))+')');
 	await send('Page.reload',{ignoreCache:true});
 	await pause(350);
 	await waitFor('document.querySelector("#vibeos-root")?.dataset.booted',v=>v==='true','migrated desktop');
-	await waitFor('document.querySelectorAll(".vo-panel > [data-plugin-type]").length',v=>v===4,'migrated plugin render');
-	assert.deepEqual(await pluginTypes(),['applicationsmenu','docklike','showdesktop','clock']);
-	const migrated=await evaluate('({legacy:localStorage.getItem('+JSON.stringify(key)+'),'+
-		'stored:JSON.parse(localStorage.getItem('+JSON.stringify(xfconfKey)+')).values["xfce4-panel"]})');
-	assert.equal(migrated.legacy,null);
-	assert.deepEqual(migrated.stored['/panels/panel-0/plugin-ids'],[1,2,4,3]);
-	assert.equal(migrated.stored['/plugins/plugin-4'],'showdesktop');
-	console.log('PASS vibeos.panel.plugins.v1 migrates into /panels/panel-0/plugin-ids and is removed');
+	await waitFor('document.querySelectorAll(".vo-panel > [data-plugin-type]").length',v=>v===18,'migrated plugin render');
+	assert.deepEqual(await pluginTypes(1),panel1);
+	assert.deepEqual(await pluginTypes(2),panel2);
+	assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(key)+')'),null);
+	console.log('PASS vibeos.panel.plugins.v1 (the old Docklike list) gives way to the default layout and is removed');
 
-	await menu('.vo-panel-tasks',['Panel','Add New Items...']);
+	const tasklist='.vo-panel[data-panel-id="1"] > [data-plugin-type=tasklist]';
+	await menu(tasklist,['Panel','Add New Items...']);
 	await waitFor('!!document.querySelector(".vo-panel-dialog[data-dialog=add-items]")',Boolean,'Add New Items dialog');
 	const catalog=await evaluate('[...document.querySelectorAll(".vo-panel-dialog[data-dialog=add-items] .vo-panel-item-row")]'+
 		'.map(e=>[e.dataset.pluginType,e.getAttribute("aria-disabled")])');
-	assert.deepEqual(Object.fromEntries(catalog),{actions:'false',applicationsmenu:'true',clock:'true',directorymenu:'false',
-		docklike:'true',launcher:'false',separator:'false',showdesktop:'false',tasklist:'false',pager:'false'});
+	// a unique plugin that is already on a panel cannot be added again
+	assert.deepEqual(Object.fromEntries(catalog),{actions:'false',applicationsmenu:'true',clock:'true',directorymenu:'true',
+		docklike:'false',launcher:'false',separator:'false',showdesktop:'false',tasklist:'false',pager:'false',systray:'true'});
 	await addItem('separator');
-	await waitFor('document.querySelectorAll(".vo-panel .vo-panel-separator").length',v=>v===1,'Separator added');
-	assert.deepEqual(await pluginTypes(),['applicationsmenu','docklike','showdesktop','clock','separator']);
+	await waitFor('document.querySelectorAll(".vo-panel .vo-panel-separator").length',v=>v===7,'Separator added');
+	assert.deepEqual(await pluginTypes(1),[...panel1,'separator']);
 	await closeDialog('add-items');
-	console.log('PASS panel menu Add New Items lists every plugin and adds a Separator');
+	console.log('PASS panel menu Add New Items lists every plugin and adds a Separator to the panel it was opened on');
 
-	await evaluate('document.querySelector(".vo-docklike-item[data-app-id=\\"editor\\"]")?.click()');
+	await evaluate('window.vibeosApps.open("text-editor")');
 	await waitFor('!!document.querySelector(".vo-window[data-app-id=\\"editor\\"]")',Boolean,'Text Editor open');
 	await evaluate('document.querySelector(".vo-panel-show-desktop")?.click()');
 	await waitFor('document.querySelector(".vo-window[data-app-id=\\"editor\\"]")?.hidden',v=>v===true,'Show Desktop hides window');
@@ -125,38 +129,41 @@ try {
 	// Items tab of Panel Preferences: select, move down, persist.
 	await menu('.vo-panel-show-desktop',['Panel','Panel Preferences...']);
 	await waitFor('!!document.querySelector(".vo-xfce-settings[data-page=panel]")',Boolean,'Panel Preferences');
+	assert.equal(await evaluate('document.querySelector(".vo-xfce-panel-selector select")?.value'),'2');
 	await evaluate('[...document.querySelectorAll(".vo-xfce-notebook-tab")].find(e=>e.textContent==="Items").click()');
 	await evaluate('document.querySelector(".vo-xfce-panel-plugin-item[data-plugin-type=showdesktop]").click()');
 	await evaluate('document.querySelector(".vo-xfce-panel-plugin-tool[title^=\\"Move the currently selected item down\\"]").click()');
-	await waitFor('JSON.stringify([...document.querySelectorAll(".vo-panel[data-panel-id=\'0\'] > [data-plugin-type]")].map(e=>e.dataset.pluginType))',
-		v=>v===JSON.stringify(['applicationsmenu','docklike','clock','showdesktop','separator']),'Items tab move down');
+	const moved=['separator','showdesktop',...panel2.slice(2)];
+	await waitFor('JSON.stringify([...document.querySelectorAll(".vo-panel[data-panel-id=\'2\'] > [data-plugin-type]")].map(e=>e.dataset.pluginType))',
+		v=>v===JSON.stringify(moved),'Items tab move down');
 	assert.equal(await evaluate('document.querySelector(".vo-xfce-panel-plugin-item[aria-selected=true]")?.dataset.pluginType'),'showdesktop');
 	await send('Page.reload',{ignoreCache:true});
 	await pause(350);
 	await waitFor('document.querySelector("#vibeos-root")?.dataset.booted',v=>v==='true','persisted panel boot');
 	await waitFor('document.querySelector(".vo-panel-show-desktop")',Boolean,'plugin persistence');
-	assert.deepEqual(await pluginTypes(),['applicationsmenu','docklike','clock','showdesktop','separator']);
+	assert.deepEqual(await pluginTypes(2),moved);
+	assert.deepEqual(await pluginTypes(1),[...panel1,'separator']);
 	console.log('PASS Items tab ordering and Separator persist across reload');
 
-	// Plugin menu Remove asks for confirmation, then drops the configuration.
+	// Plugin menu Remove asks for confirmation, then drops the plugin from its panel.
 	await menu('.vo-panel-show-desktop',['Remove']);
 	await waitFor('document.querySelector(".vo-panel-dialog[data-dialog=confirm] strong")?.textContent',
 		v=>v==='Are you sure that you want to remove "Show Desktop"?','remove confirmation');
 	await evaluate('[...document.querySelectorAll(".vo-panel-dialog[data-dialog=confirm] button")].find(b=>b.textContent==="Remove").click()');
 	await waitFor('!document.querySelector(".vo-panel-show-desktop")',Boolean,'Show Desktop removed');
-	assert.deepEqual(await pluginTypes(),['applicationsmenu','docklike','clock','separator']);
-	assert.equal(await evaluate('(async()=>{const m=await import("/src/dom/xfconf.ts");'+
-		'return Object.keys(JSON.parse(localStorage.getItem(m.xfconfStorageKey)).values["xfce4-panel"]).some(k=>k.startsWith("/plugins/plugin-4"));})()'),false);
-	console.log('PASS remove plugin from its menu after confirmation, configuration deleted');
+	assert.deepEqual(await pluginTypes(2),['separator',...panel2.slice(2)]);
+	assert.deepEqual(await evaluate('(async()=>{const m=await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/xfconf.ts"))??"/src/dom/xfconf.ts");'+
+		'return JSON.parse(localStorage.getItem(m.xfconfStorageKey)).values["xfce4-panel"]["/panels/panel-2/plugin-ids"];})()'),[12,13,14,15,16,17,18]);
+	console.log('PASS remove plugin from its menu after confirmation, the panel drops it');
 
 	await menu('.vo-clock',['Remove']);
 	await waitFor('!!document.querySelector(".vo-panel-dialog[data-dialog=confirm]")',Boolean,'clock confirmation');
 	await evaluate('[...document.querySelectorAll(".vo-panel-dialog[data-dialog=confirm] button")].find(b=>b.textContent==="Remove").click()');
 	await waitFor('!document.querySelector(".vo-panel .vo-clock")',Boolean,'Clock removed');
-	await menu('.vo-panel-tasks',['Panel','Add New Items...']);
+	await menu(tasklist,['Panel','Add New Items...']);
 	await addItem('clock');
 	await waitFor('!!document.querySelector(".vo-panel .vo-clock")',Boolean,'Clock re-added');
-	assert.equal((await pluginTypes()).at(-1),'clock');
+	assert.equal((await pluginTypes(1)).at(-1),'clock');
 	assert.equal(await evaluate('document.querySelector(".vo-panel-dialog[data-dialog=add-items] [data-plugin-type=clock]").getAttribute("aria-disabled")'),'true');
 	await closeDialog('add-items');
 	console.log('PASS remove and re-add unique Clock plugin without losing clock behavior');

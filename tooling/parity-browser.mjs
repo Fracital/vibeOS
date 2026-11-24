@@ -92,8 +92,8 @@ async function testDom(cdp, name) {
 	await closeWindows();
 	const scenarios = [];
 	for(const [category, entry, key] of [
-		['Office', 'Text Editor', 'text-editor'],
-		['System', 'JS Terminal', 'js-terminal'],
+		['Accessories', 'Text Editor', 'text-editor'],
+		['Development', 'JS Terminal', 'js-terminal'],
 		['Settings', 'Wallpaper Picker', 'wallpaper-picker'],
 		['Games', '2048', '2048'],
 		['Games', 'Tetris', 'tetris'],
@@ -105,7 +105,7 @@ async function testDom(cdp, name) {
 		await shot(key);
 		await closeWindows();
 	}
-	await launch('Webviews', 'DuckDuckGo');
+	await launch('Internet', 'DuckDuckGo');
 	await delay(900);
 	scenarios.push({
 		entry: 'Proxied DuckDuckGo webview',

@@ -109,6 +109,13 @@ makes five narrow changes. None of them touches VTE's terminal logic.
    Emscripten as well as glibc. Emscripten answers 4096 (`FS.MAX_OPEN_FDS`). Without the
    bound, `fdwalk ()` failed with ENFILE.
 
+`wasm/xfce/patches/vte-0.76.6-wasm-notices.patch` (applied after it, SHA-256 also in
+`build-vte-terminal.sh`) drops two start-up notices on Emscripten only: the red
+`WARNING: GnuTLS not enabled; data will be written to disk unencrypted!` that VTE feeds
+into every terminal (its scrollback files are in `/tmp`, which is memory here) and
+`PCRE2 library was built without JIT support` (no PCRE2 JIT exists for wasm). The
+evidence and the options weighed are in `docs/NATIVE_INTEGRATION.md`, "Warnings".
+
 `wasm/xfce/patches/xfce4-terminal-bcc92696-broadway.patch` is the build patch for Broadway
 (see its header).
 

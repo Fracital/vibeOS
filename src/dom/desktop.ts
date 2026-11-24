@@ -1,4 +1,5 @@
-import { createApplications, openAppManager } from './apps';
+import { openAppManager, registerApplications } from './apps';
+import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, setIconImage, vibeosAppsApi } from './appRegistry';
 import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
@@ -27,8 +28,10 @@ import {createXfwmEngine} from './xfwmTheme';
 import type {XfwmEngine} from './xfwmTheme';
 import {installXsettings} from './gtkTheme';
 import {installGtkWm} from './gtkWm';
+import type {GtkWmShellSurfaceInfo} from './gtkWm';
+import {nativeEnabled} from './variant';
 import type { DocklikeTaskbar, DockWindowHandle } from './docklike';
-import type { AppEntry, BrowserHost, DesktopAPI, DesktopWindow, WindowSpec } from './types';
+import type { AppEntry, BrowserHost, DesktopAPI, DesktopWindow, NativeShellWindow, WindowSpec } from './types';
 import { assetUrl, iconUrl, setAssetPages, setAssetResolver } from './types';
 import './desktop.css';
 import './apps.css';
@@ -238,6 +241,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	// set once the GTK window manager is installed (below)
 	let gtkWmLayoutChanged = (): void => {};
+	let nativeShellChanged = (): void => {};
+	let legacyWorkarea: PanelInsets = {...workarea};
+	let nativeShellPreparing = false;
+	let nativeShellActive = false;
 
 	// xfwm4 only hands focus to, cycles and hides windows of the current workspace;
 	// activating a window elsewhere would make src/dom/workspaces.ts switch to it.
@@ -267,17 +274,21 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(!localStorage.getItem('vibeos.xfconf.v1') && savedWallpaper !== defaultWallpaper)
 			xfconf.setProperty('xfdesktop','/backdrop/screen0/monitor0/workspace0/last-image',savedWallpaper);
 	} catch { /* storage unavailable */ }
+	const applyWorkarea = (next: PanelInsets): void => {
+		const changed = (['top', 'right', 'bottom', 'left'] as const).some(edge => workarea[edge] !== next[edge]);
+		workarea = {...next};
+		if(changed)for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')){
+			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
+			else positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
+		}
+		if(changed)gtkWmLayoutChanged();
+		schedulePanelOcclusion();
+	};
 	createXfceLayoutController({
 		root, changeWallpaper,
 		onChange(state){
-			const changed = (['top', 'right', 'bottom', 'left'] as const).some(edge => workarea[edge] !== state.workarea[edge]);
-			workarea = {...state.workarea};
-			if(changed)for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')){
-				if(element.classList.contains('vo-maximized'))fillWorkarea(element);
-				else positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
-			}
-			if(changed)gtkWmLayoutChanged();
-			schedulePanelOcclusion();
+			legacyWorkarea = {...state.workarea};
+			if(!nativeShellActive)applyWorkarea(legacyWorkarea);
 		}
 	});
 	xfceLayoutReady = true;
@@ -327,7 +338,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const content = create('div', 'vo-window-content');
 		element.append(titlebar, content);
 		windowsLayer.append(element);
-		const windowGeometryObserver = new MutationObserver(schedulePanelOcclusion);
+		const windowGeometryObserver = new MutationObserver(() => {
+			schedulePanelOcclusion();
+			nativeShellChanged();
+		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
 		// The original desktop opens settings, wallpaper and web-apps at (50, 50).
 		// Editors, terminals and the browser request centered placement.
@@ -427,6 +441,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				frameObserver.disconnect();
 				window.removeEventListener('blur', onHostBlur);
 				element.remove();
+				nativeShellChanged();
 			}
 			const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')].filter(onCurrentWorkspace);
 			remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
@@ -552,6 +567,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			close,
 			setTitle(value) {
 				title.textContent = value;
+				nativeShellChanged();
 				if(dockHandle)dockHandle.title = value;
 				element.setAttribute('aria-label', value);
 				closeButton.title = `Close ${value}`;
@@ -560,6 +576,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			},
 			setIcon(value) {
 				titleIcon.src = iconUrl(value);
+				nativeShellChanged();
 				if(dockHandle){
 					dockHandle.icon = titleIcon.src;
 					docklike?.refreshWindow(dockHandle);
@@ -567,6 +584,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			},
 			setAppId(value) {
 				element.dataset.appId = value;
+				nativeShellChanged();
 				if(dockHandle){
 					dockHandle.appId = value;
 					docklike?.refreshWindow(dockHandle);
@@ -701,6 +719,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				close,
 			};
 			unregisterDock = docklike?.registerWindow(dockHandle) ?? (() => {});
+			nativeShellChanged();
 		}
 		return win;
 	};
@@ -804,12 +823,185 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		},
 	};
 
+	root.dataset.nativeShell = 'legacy';
+	const nativeShellListeners = new Set<() => void>();
+	let nativeShellNotifyQueued = false;
+	const notifyNativeShell = (): void => {
+		for(const listener of [...nativeShellListeners]){
+			try { listener(); } catch(error) { console.error('vibeOS native shell listener failed', error); }
+		}
+	};
+	nativeShellChanged = () => {
+		if(nativeShellNotifyQueued)return;
+		nativeShellNotifyQueued = true;
+		queueMicrotask(() => {
+			nativeShellNotifyQueued = false;
+			notifyNativeShell();
+		});
+	};
+	interface ShellSurfaceRecord {
+		surface: GtkWmShellSurfaceInfo;
+		painted: boolean;
+		checking: boolean;
+	}
+	const shellSurfaces = new Map<string, ShellSurfaceRecord>();
+	const shellKey = (surface: GtkWmShellSurfaceInfo): string => surface.kind + ':' + surface.id;
+	const nativePanelWorkarea = (): PanelInsets => {
+		const next: PanelInsets = {top: 0, right: 0, bottom: 0, left: 0};
+		for(const {surface} of shellSurfaces.values()){
+			if(surface.kind !== 'panel' || !surface.mapped)continue;
+			const right = surface.x + surface.width;
+			const bottom = surface.y + surface.height;
+			if(surface.width >= surface.height){
+				if(surface.y <= 0)next.top = Math.max(next.top, Math.min(window.innerHeight, bottom));
+				if(bottom >= window.innerHeight)next.bottom = Math.max(next.bottom, Math.min(window.innerHeight, window.innerHeight - surface.y));
+			}else{
+				if(surface.x <= 0)next.left = Math.max(next.left, Math.min(window.innerWidth, right));
+				if(right >= window.innerWidth)next.right = Math.max(next.right, Math.min(window.innerWidth, window.innerWidth - surface.x));
+			}
+		}
+		return next;
+	};
+	const maybeTakeOver = (): void => {
+		if(nativeShellActive || !nativeShellPreparing)return;
+		const surfaces = [...shellSurfaces.values()];
+		if(!surfaces.some(record => record.painted && record.surface.kind === 'desktop'))return;
+		if(!surfaces.some(record => record.painted && record.surface.kind === 'panel'))return;
+		if(surfaces.some(record => !record.painted))return;
+		nativeShellActive = true;
+		root.dataset.nativeShell = 'native';
+		applyWorkarea(nativePanelWorkarea());
+		gtkWmLayoutChanged();
+		nativeShellChanged();
+	};
+	const checkShellPaint = async (key: string, record: ShellSurfaceRecord): Promise<void> => {
+		// a mapped canvas can still be transparent until its first Broadway frame.
+		// Keep the legacy shell until both kinds have actual painted pixels.
+		for(let frame = 0; frame < 600; frame++){
+			await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+			if(shellSurfaces.get(key) !== record || !record.surface.canvas.isConnected)return;
+			const canvas = record.surface.canvas;
+			if(canvas.width < 1 || canvas.height < 1)continue;
+			try {
+				const context = canvas.getContext('2d');
+				if(!context)continue;
+				for(const [px, py] of [[0, 0], [0.5, 0.5], [0.9, 0.1], [0.1, 0.9]]){
+					const x = Math.min(canvas.width - 1, Math.floor(canvas.width * px));
+					const y = Math.min(canvas.height - 1, Math.floor(canvas.height * py));
+					if(context.getImageData(x, y, 1, 1).data[3] === 0)continue;
+					record.painted = true;
+					maybeTakeOver();
+					return;
+				}
+			} catch {
+				return;
+			}
+		}
+	};
+	const onGtkShellSurface = (surface: GtkWmShellSurfaceInfo): void => {
+		if(!nativeShellPreparing && !nativeShellActive)return;
+		const key = shellKey(surface);
+		if(!surface.mapped){
+			shellSurfaces.delete(key);
+			return;
+		}
+		let record = shellSurfaces.get(key);
+		if(!record){
+			record = {surface, painted: false, checking: false};
+			shellSurfaces.set(key, record);
+		}else record.surface = surface;
+		if(!record.painted && !record.checking){
+			record.checking = true;
+			void checkShellPaint(key, record);
+		}
+		if(nativeShellActive)applyWorkarea(nativePanelWorkarea());
+		maybeTakeOver();
+	};
+	const legacyShell = (): void => {
+		nativeShellPreparing = false;
+		nativeShellActive = false;
+		shellSurfaces.clear();
+		root.dataset.nativeShell = 'legacy';
+		applyWorkarea(legacyWorkarea);
+		gtkWmLayoutChanged();
+		nativeShellChanged();
+	};
+	window.addEventListener('vibeos:native-shell-state', event => {
+		const state = (event as CustomEvent<unknown>).detail;
+		if(state === 'starting'){
+			nativeShellPreparing = true;
+			root.dataset.nativeShell = 'starting';
+			gtkWmLayoutChanged();
+			nativeShellChanged();
+		}else if(state === 'failed' || state === 'ended')legacyShell();
+	});
+	const htmlWindow = (id: string): DesktopWindow | null => {
+		const win = [...windowHandles.values()].find(item => item.element.dataset.windowId === id);
+		return win && !win.element.hasAttribute('data-gtk-surface') ? win : null;
+	};
+	const htmlWindows = (): NativeShellWindow[] => [...windowHandles.values()].flatMap(win => {
+		const element = win.element;
+		if(element.hasAttribute('data-gtk-surface'))return [];
+		const rect = element.getBoundingClientRect();
+		return [{
+			id: element.dataset.windowId ?? '',
+			appId: element.dataset.appId ?? '',
+			title: element.querySelector('.vo-window-title')?.textContent ?? '',
+			icon: element.querySelector<HTMLImageElement>('.vo-title-icon')?.src ?? '',
+			x: Math.round(rect.x),
+			y: Math.round(rect.y),
+			width: Math.round(rect.width),
+			height: Math.round(rect.height),
+			minimized: element.hidden,
+			maximized: element.classList.contains('vo-maximized'),
+			active: !element.hidden && element.classList.contains('vo-active'),
+			workspaceHidden: element.classList.contains('vo-workspace-hidden'),
+		}];
+	});
+	window.vibeosNativeShell = {
+		version: 1,
+		state: () => root.dataset.nativeShell === 'native' ? 'native' : root.dataset.nativeShell === 'starting' ? 'starting' : 'legacy',
+		windows: htmlWindows,
+		subscribe(listener){
+			nativeShellListeners.add(listener);
+			try { listener(); } catch(error) { console.error('vibeOS native shell listener failed', error); }
+			return () => nativeShellListeners.delete(listener);
+		},
+		activate(id){
+			const win = htmlWindow(id);
+			if(!win)return false;
+			win.focus();
+			return true;
+		},
+		setMinimized(id, minimized){
+			const win = htmlWindow(id);
+			if(!win)return false;
+			if(minimized)win.minimize();
+			else win.focus();
+			return true;
+		},
+		setMaximized(id, maximized){
+			const win = htmlWindow(id);
+			if(!win)return false;
+			if(win.isMaximized() !== maximized)win.toggleMaximize();
+			return true;
+		},
+		close(id){
+			const win = htmlWindow(id);
+			if(!win)return false;
+			win.close();
+			return true;
+		},
+	};
+
 	// vibeOS is the window manager of GTK Broadway toplevels (src/dom/gtkWm.ts)
 	const gtkWm = installGtkWm({
 		api,
 		root,
 		windowsLayer,
 		workarea: () => workarea,
+		displayArea: () => nativeShellPreparing || nativeShellActive ? {top: 0, right: 0, bottom: 0, left: 0} : workarea,
+		shellSurface: onGtkShellSurface,
 	});
 	gtkWmLayoutChanged = () => gtkWm.layoutChanged();
 
@@ -818,27 +1010,21 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		openFileManager(path){openFileManager(api,path);},
 	});
 
-	const launchByLabel = (label: string): void => {
-		const visit = (entries: AppEntry[]): (() => void) | undefined => {
-			for(const entry of entries){
-				if(entry.label === label && entry.action)return entry.action;
-				if(entry.children){
-					const action = visit(entry.children);
-					if(action)return action;
-				}
-			}
-			return undefined;
-		};
-		visit(createApplications(api))?.();
+	// the applications folder (src/dom/appRegistry.ts): vibeOS's applications
+	// are .desktop files that every menu, launcher and shortcut starts by id
+	installApplicationRegistry(api);
+	registerApplications(api);
+	const launchApp = (appId: string): void => {
+		openVibeosApp(appId);
 	};
 	docklike = createDocklikeTaskbar(taskButtons, [
 		{id: 'browser', title: 'vibeBrowser', icon: iconUrl('apps/16/internet-web-browser.png'), launch: () => api.openBrowser()},
-		{id: 'editor', title: 'Text Editor', icon: iconUrl('categories/16/applications-office.png'), launch: () => launchByLabel('Text Editor')},
-		{id: 'shell', title: 'Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchByLabel('Terminal')},
-		{id: 'terminal', title: 'JS Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchByLabel('JS Terminal')},
-		{id: 'settings', title: 'vibeOS Settings', icon: iconUrl('categories/16/package_settings.png'), launch: () => launchByLabel('vibeOS settings')},
+		{id: 'editor', title: 'Text Editor', icon: iconUrl('categories/16/applications-office.png'), launch: () => launchApp('text-editor')},
+		{id: 'shell', title: 'Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchApp('terminal')},
+		{id: 'terminal', title: 'JS Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchApp('js-terminal')},
+		{id: 'settings', title: 'vibeOS Settings', icon: iconUrl('categories/16/package_settings.png'), launch: () => launchApp('settings')},
 		{id: 'emulator', title: 'Emulator', icon: iconUrl('apps/16/bash.png'), launch: () => api.openEmulator()},
-		{id: 'wallpaper', title: 'Wallpaper Picker', icon: iconUrl('apps/24/preferences-desktop-wallpaper.png'), launch: () => launchByLabel('Wallpaper Picker')},
+		{id: 'wallpaper', title: 'Wallpaper Picker', icon: iconUrl('apps/24/preferences-desktop-wallpaper.png'), launch: () => launchApp('wallpaper-picker')},
 	]);
 	for(const item of readWebLaunchers()){
 		docklike.registerLauncher({
@@ -849,31 +1035,23 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		});
 	}
 
-	const readApplications = (): AppEntry[] => {
-		const entries = createApplications(api);
-		const settings = entries.find((entry) => entry.label === 'Settings');
-		settings?.children?.push({
-			label: 'Mouse and Touchpad',
-			icon: 'devices/16/input-mouse.png',
-			action: () => openMouseSettings(api),
-		});
-		settings?.children?.push({
-			label: 'Getting Started',
-			icon: 'categories/16/applications-system.png',
-			action: () => openWelcome(api),
-		});
-		return entries;
-	};
+	// the XFCE applications menu of the applications folder
+	const readApplications = (): AppEntry[] => menuAppEntries();
 	let applications = readApplications();
 	const buildRow = (entry: AppEntry): HTMLElement => {
+		if(entry.separator){
+			const separator = create('div', 'vo-menu-separator');
+			separator.setAttribute('role', 'separator');
+			return separator;
+		}
 		const row = create('div', 'vo-menu-entry');
 		const item = create('button', 'vo-menu-item');
 		item.type = 'button';
+		if(entry.desktopId)item.dataset.desktopId = entry.desktopId;
 		if(entry.description)item.title = entry.description;
 		const picture = create('img');
-		picture.src = iconUrl(entry.icon);
 		picture.alt = '';
-		picture.onerror = () => { picture.onerror = null; picture.src = iconUrl('mimetypes/16/html.png'); };
+		setIconImage(picture, entry.iconName ?? entry.icon);
 		const showGeneric = xfconf.getProperty('xfce4-panel', '/plugins/plugin-1/show-generic-names');
 		const label = create('span', '', showGeneric && entry.genericName ? entry.genericName : entry.label);
 		item.append(picture, label);
@@ -947,8 +1125,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		launcherCaption.hidden = !showTitle;
 		launcher.title = title;
 		launcher.classList.toggle('vo-applications-icon-only', !showTitle);
-		launcher.style.width = showTitle ? 'auto' : '32px';
-		launcher.style.minWidth = showTitle ? '102px' : '32px';
+		// applicationsmenu.c sizes the button to its content: the icon and the
+		// title, or a square of the panel row without the title
+		launcher.style.width = showTitle ? 'auto' : 'var(--vo-panel-row-size, 26px)';
+		launcher.style.minWidth = '';
 		applicationMenu.classList.toggle('vo-hide-menu-icons', !showIcons);
 		applicationMenu.classList.toggle('vo-hide-menu-tooltips', !showTooltips);
 		applicationMenu.classList.toggle('vo-show-generic-names', genericNames);
@@ -957,7 +1137,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 	};
 	applyApplicationsMenuSettings();
-	window.addEventListener('vibeos:apps-changed', () => {
+	onApplicationsChanged(() => {
 		renderApplicationMenu();
 		applyApplicationsMenuSettings();
 	});
@@ -1033,7 +1213,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	const desktopMenus = createDesktopContextMenu({
 		root,
-		launch: launchByLabel,
+		launch: launchApp,
 		applications: () => readApplications(),
 		openApplications: () => {
 			setMenu(true);
@@ -1068,6 +1248,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const popup = createPanelPopup(root);
 	const workspaces = createWorkspaces(windowsLayer, listWindows);
 	const session = createSessionController({root, listWindows, userName: 'user'});
+	// xfce4-session-logout (the menu's Log Out) is the legacy session's dialog
+	registerProgram('xfce4-session-logout', () => {
+		session.showLogoutDialog();
+		return true;
+	});
 	panelPlugins = createPanelPlugins({
 		root, panel, applications: launcher, tasks: taskButtons, clock, leave, windowsLayer, popup, workspaces, session,
 		userName: 'user',
@@ -1160,6 +1345,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// screen or the greeter makes the desktop inert, like a keyboard grab, none of them run.
 	document.addEventListener('keydown', event => {
 		if(event.defaultPrevented || event.repeat || windowsLayer.closest('[inert]'))return;
+		// Super opens whichever shell is on screen. The native panel takes the key
+		// itself; the legacy menu handles it only after that panel is gone.
+		if(event.key === 'Meta' && !event.ctrlKey && !event.altKey && !event.shiftKey && root.dataset.nativeShell !== 'native'){
+			setMenu(applicationMenu.hidden);
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
 		const target = event.target;
 		if(target instanceof Element && target.closest('.vo-xfce-shortcut-capture'))return;
 		const chord = shortcutFromEvent(event);
@@ -1167,7 +1360,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const shortcuts = xfconf.getChannel('xfce4-keyboard-shortcuts');
 		if(!shortcuts['/general/enabled'])return;
 		let handled = true;
-		if(chord === shortcuts['/commands/launch-terminal'])launchByLabel('Terminal');
+		if(chord === shortcuts['/commands/launch-terminal'])launchApp('terminal');
 		else if(chord === shortcuts['/commands/launch-browser'])api.openBrowser();
 		else if(chord === shortcuts['/commands/show-desktop'])toggleShowDesktop();
 		else if(chord === shortcuts['/commands/close-window'])activeWindow()?.close();
@@ -1175,9 +1368,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		else if(chord === shortcuts['/commands/maximize-window'])activeWindow()?.toggleMaximize();
 		else if(chord === shortcuts['/commands/next-workspace'] && workspaces.count() > 1)
 			workspaces.activate((workspaces.active() + 1) % workspaces.count());
-		else if(chord === shortcuts['/commands/custom/open-terminal'])launchByLabel('Terminal');
+		else if(chord === shortcuts['/commands/custom/open-terminal'])launchApp('terminal');
 		else if(chord === shortcuts['/commands/custom/open-browser'])api.openBrowser();
-		else if(chord === shortcuts['/commands/custom/open-settings'])launchByLabel('Settings Manager');
+		else if(chord === shortcuts['/commands/custom/open-settings'])launchApp('settings-manager');
 		else if(chord === shortcuts['/commands/custom/show-applications'])setMenu(applicationMenu.hidden);
 		else if(chord === shortcuts['/commands/custom/window-close'])activeWindow()?.close();
 		else if(chord === shortcuts['/commands/custom/window-minimize'])activeWindow()?.minimize();
@@ -1239,17 +1432,38 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	});
 	const refreshClock = () => {
 		const now = new Date();
-		const date = new Intl.DateTimeFormat('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' }).format(now);
-		const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(now);
-		clock.textContent = `${date}, ${time}`;
+		// clock-digital.h: the date "%Y-%m-%d" over the time "%R", and the
+		// tooltip "%A %d %B %Y"
+		const two = (value: number) => String(value).padStart(2, '0');
+		const date = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+		const time = `${two(now.getHours())}:${two(now.getMinutes())}`;
+		const dateLine = document.createElement('span');
+		dateLine.className = 'vo-clock-date';
+		dateLine.textContent = date;
+		const timeLine = document.createElement('span');
+		timeLine.className = 'vo-clock-time';
+		timeLine.textContent = time;
+		clock.replaceChildren(dateLine, timeLine);
 		clock.dateTime = now.toISOString();
-		clock.dataset.tooltip = new Intl.DateTimeFormat('en-US', {
-			weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
-		}).format(now);
+		const part = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', options).format(now);
+		clock.dataset.tooltip = `${part({ weekday: 'long' })} ${two(now.getDate())} ${part({ month: 'long' })} ${now.getFullYear()}`;
 		clock.title = clock.dataset.tooltip;
 	};
 	refreshClock();
 	window.setInterval(refreshClock, 15000);
+	const bootNativeShell = async (): Promise<void> => {
+		try {
+			const nativeApplications = await import('./nativeApplications');
+			await nativeApplications.installNativeApplications(api);
+			await vibeosAppsApi.synced();
+			const nativeSession = await import('./nativeSession');
+			await nativeSession.startNativeShell(api);
+		} catch(error) {
+			legacyShell();
+			console.warn('vibeOS: native shell startup failed; keeping the legacy shell', error);
+		}
+	};
+	if(nativeEnabled)void bootNativeShell();
 	// an embedding host opens the desktop on its own tabs, not on the welcome screen
 	if(!host)bootWelcome(api);
 	return api;

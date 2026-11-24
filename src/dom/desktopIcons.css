@@ -68,7 +68,7 @@
 .vo-desktop-icon.vo-desktop-icon-dragging {
 	opacity: 0.78;
 	z-index: 5;
-	cursor: grabbing;
+	cursor: var(--vo-cursor-grabbing, grabbing);
 	pointer-events: none;
 }
 

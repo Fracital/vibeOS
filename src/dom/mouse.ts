@@ -50,9 +50,19 @@ const cursorFiles: Record<Exclude<MouseTheme, 'system'>, Record<string, string>>
 		help: 'help', ew: 'horz', ns: 'vert', nesw: 'dgn2', nwse: 'dgn1',
 	},
 };
-const hotSpots: Record<string, [number, number]> = {
-	default: [0, 0], pointer: [5, 2], text: [15, 15], grab: [15, 15],
-	grabbing: [15, 15], help: [0, 0], ew: [15, 15], ns: [15, 15], nesw: [15, 15], nwse: [15, 15],
+// Each cursor's hotspot in its 32x32 image, as the theme defines it: Kittydog's
+// from public/cursors/kittydog/hotspots.json (read from its Xcursor files),
+// Tango's from the ICONDIRENTRY hotspot of tango/cursor/<name>.cur. A hotspot
+// that is off by a few pixels makes every click land beside the tip.
+const hotSpots: Record<Exclude<MouseTheme, 'system'>, Record<string, [number, number]>> = {
+	kittydog: {
+		default: [0, 0], pointer: [0, 0], text: [15, 15], grab: [0, 0], grabbing: [15, 15],
+		help: [0, 0], ew: [14, 15], ns: [15, 17], nesw: [16, 14], nwse: [16, 14],
+	},
+	tango: {
+		default: [3, 4], pointer: [6, 2], text: [11, 12], grab: [11, 11], grabbing: [11, 11],
+		help: [3, 4], ew: [11, 11], ns: [11, 11], nesw: [11, 11], nwse: [11, 11],
+	},
 };
 const cachedCursors = new Map<string, string>();
 let cursorUpdate = 0;
@@ -81,16 +91,27 @@ const scaleCursor = (theme: Exclude<MouseTheme, 'system'>, file: string, size: n
 	});
 };
 
+// the desktop root, and the page's root element for the popups and overlays
+// attached to the body (window menus, the docklike preview): they are outside
+// the desktop root but use the same themed cursors
+const cursorTargets = (root: HTMLElement): HTMLElement[] =>
+	root === document.documentElement ? [root] : [root, document.documentElement];
+
 export const applyMouseSettings = (root: HTMLElement, settings: MouseSettings): void => {
 	root.dataset.cursorTheme = settings.theme;
 	root.style.setProperty('--vo-cursor-speed', String(settings.speed));
 	root.style.setProperty('--vo-cursor-size', String(settings.size));
 	const generation = ++cursorUpdate;
-	if(settings.theme === 'system')return;
+	if(settings.theme === 'system'){
+		// every themed rule falls back to the browser's own cursor
+		for(const kind of Object.keys(hotSpots.kittydog))
+			for(const target of cursorTargets(root))target.style.removeProperty('--vo-cursor-' + kind);
+		return;
+	}
 	for(const [kind, file] of Object.entries(cursorFiles[settings.theme])){
-		void scaleCursor(settings.theme, file, settings.size, hotSpots[kind]).then(value => {
+		void scaleCursor(settings.theme, file, settings.size, hotSpots[settings.theme][kind]).then(value => {
 			if(generation === cursorUpdate && root.dataset.cursorTheme === settings.theme)
-				root.style.setProperty('--vo-cursor-' + kind, value);
+				for(const target of cursorTargets(root))target.style.setProperty('--vo-cursor-' + kind, value);
 		}).catch(() => {});
 	}
 };

@@ -19,7 +19,7 @@
 }
 #vibeos-root .vo-title-icon[data-xfwm-menu] {
 	pointer-events: auto;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 
 /* Custom layouts place every button individually inside the title bar. */

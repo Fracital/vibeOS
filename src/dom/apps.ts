@@ -1,4 +1,4 @@
-import type { AppEntry, DesktopAPI, DesktopWindow } from './types';
+import type { DesktopAPI, DesktopWindow } from './types';
 import { openNodeTerminal, openShellTerminal } from './terminal';
 import { openXfceSettings } from './xfceSettings';
 import { openFileManager } from './fileManager';
@@ -11,22 +11,38 @@ import {
 	openNativeApp,
 	openNativeGtk,
 } from './nativeGtk';
-import { nativeSessionApps, openNativeSessionApp } from './nativeSession';
-import type { NativeSessionApp } from './nativeSession';
+import type { NativeAppSpec } from './nativeGtk';
 import { nativeEnabled } from './variant';
 import {
+	builtinWasmApps,
 	openWasmAppManager,
 	openWasmApp,
-	wasmAppMenuEntries,
 	installedWasmApps,
 	installWasmApp,
 	uninstallWasmApp,
+	wasmAppId,
+	wasmDesktopFile,
 } from './wasmApps';
 import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
+import { openMouseSettings } from './mouse';
 import { assetUrl, iconUrl } from './types';
-import { cachedSiteInfo, inspectSite, installSite, installedSites, uninstallSite } from './catalog';
+import {
+	cachedSiteInfo,
+	inspectSite,
+	installSite,
+	installedSites,
+	siteAppId,
+	siteDesktopFile,
+	uninstallSite,
+} from './catalog';
 import './catalog.css';
 import type { InstalledSite } from './catalog';
+import type { VibeosApp } from './appRegistry';
+import { addApplicationResolver, refreshUserApplications, setUserApplicationSeed, setVibeosApplications } from './appRegistry';
+import { openAppFinder } from './appFinder';
+// a static import that the lite build tree-shakes with the call below (a
+// dynamic import would still emit the native chunk into dist-lite)
+import { installNativeApplications } from './nativeApplications';
 
 const wallpaperImages = [
 	{ label: 'Default', path: '/tango/wallpapers/a.png' },
@@ -1205,25 +1221,6 @@ function refreshBuiltinMetadata(): void {
 	}
 }
 
-function webLauncher(
-	api: DesktopAPI,
-	label: string,
-	url: string,
-	fallback: string,
-	width: number,
-	height: number,
-	defaultTitle = label
-): AppEntry {
-	const info = cachedSiteInfo(url);
-	const icon = siteIconForMenu(info?.icon, fallback);
-	return {
-		label,
-		icon,
-		description: info?.description || url,
-		action: () => api.openWebApp(info?.title || defaultTitle, info?.startUrl || url, icon, width, height),
-	};
-}
-
 function launchInstalledApp(api: DesktopAPI, site: InstalledSite): void {
 	api.openWebApp(
 		site.title,
@@ -1405,321 +1402,345 @@ export function openAppManager(api: DesktopAPI): void {
 	});
 }
 
-export function createApplications(api: DesktopAPI): AppEntry[] {
+// vibeOS's applications, each a .desktop file of the applications folder
+// (src/dom/appRegistry.ts) with Exec=vibeos-open <id>; the XFCE menu places
+// them by their freedesktop.org categories
+export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	refreshBuiltinMetadata();
 	const emulatorIcon = 'apps/16/bash.png';
 	const gamesIcon = 'categories/16/applications-games.png';
 	const docIcon = 'mimetypes/16/text-x-generic.png';
 	const webIcon = 'mimetypes/16/html.png';
-	const installedIcon = 'mimetypes/16/html.png';
-	const installed = installedSites();
-	const installedEntries = (kind: 'stomp' | 'pwa'): AppEntry[] => {
-		const matching = installed.filter((site) => site.kind === kind);
-		if (!matching.length)
-			return [
-				{
-					label: 'Install an app...',
-					icon: 'categories/16/package_settings.png',
-					action: () => openAppManager(api),
-				},
-			];
-		return matching.map((site) => ({
-			label: site.title,
-			icon: siteIconForMenu(site.icon, installedIcon),
-			action: () => launchInstalledApp(api, site),
-		}));
+	const settings = (
+		id: string,
+		name: string,
+		icon: string,
+		page: Parameters<typeof openXfceSettings>[1],
+		comment: string
+	): VibeosApp => ({
+		id,
+		name,
+		comment,
+		icon,
+		categories: ['Settings', 'DesktopSettings', 'X-vibeOS-Settings'],
+		launch: () => openXfceSettings(api, page),
+	});
+	const web = (id: string, label: string, url: string, fallback: string, width: number, height: number, categories: string[], defaultTitle = label): VibeosApp => {
+		const info = cachedSiteInfo(url);
+		const icon = siteIconForMenu(info?.icon, fallback);
+		return {
+			id,
+			name: label,
+			comment: info?.description || url,
+			icon,
+			categories,
+			launch: () => api.openWebApp(info?.title || defaultTitle, info?.startUrl || url, icon, width, height),
+		};
 	};
-	const game = (name: string, url: string, width: number, height: number): AppEntry => {
+	const game = (id: string, name: string, url: string, width: number, height: number, categories: string[]): VibeosApp => {
 		const info = cachedSiteInfo(new URL(assetUrl(url), location.origin).href);
 		const icon = siteIconForMenu(info?.icon, gamesIcon);
 		return {
-			label: name,
+			id,
+			name,
+			comment: info?.description || `Play ${name}`,
 			icon,
-			description: info?.description || `Play ${name}`,
-			action: () => api.openWebApp(info?.title || name, url, icon, width, height),
+			categories: ['Game', ...categories],
+			launch: () => api.openWebApp(info?.title || name, url, icon, width, height),
 		};
 	};
-	const vmGame = (name: string, profile: string): AppEntry => ({
-		label: name,
+	const vmGame = (name: string, profile: string): VibeosApp => ({
+		id: 'vm-' + profile,
+		name,
+		comment: `${name} in the PC emulator`,
 		icon: gamesIcon,
-		action: () => api.openEmulator(profile),
+		categories: ['Game', 'ArcadeGame', 'X-vibeOS-Emulator'],
+		launch: () => api.openEmulator(profile),
 	});
-	return [
+	const firstPath = (args: readonly string[]): string | undefined => {
+		const value = args[0];
+		if (!value) return undefined;
+		if (!/^file:\/\//i.test(value)) return value;
+		try {
+			return decodeURIComponent(new URL(value).pathname);
+		} catch {
+			return undefined;
+		}
+	};
+	const apps: VibeosApp[] = [
+		settings('settings-manager', 'Settings Manager', 'categories/24/xfce4-settings.png', 'manager', 'Graphical Settings Manager for vibeOS'),
+		settings('settings-appearance', 'Appearance', 'apps/24/preferences-desktop-theme.png', 'appearance', 'Customize the look of your desktop'),
+		settings('settings-desktop', 'Desktop', 'apps/24/preferences-desktop-wallpaper.png', 'desktop', 'Set desktop background and menu and icon behavior'),
+		settings('settings-panel', 'Panel', 'categories/24/xfce-system-settings.png', 'panel', 'Customize the panel'),
+		settings('settings-window-manager', 'Window Manager', 'apps/24/preferences-system-windows.png', 'window-manager', 'Configure window behavior and shortcuts'),
+		settings('settings-keyboard', 'Keyboard', 'devices/24/input-keyboard.png', 'keyboard', 'Edit keyboard settings and application shortcuts'),
+		settings('settings-editor', 'Settings Editor', 'categories/24/xfce4-settings.png', 'editor', 'Graphical settings editor for Xfconf'),
+		settings('settings-about', 'About vibeOS', 'categories/24/xfce4-settings.png', 'about', 'Information about vibeOS'),
 		{
-			label: 'Settings',
-			icon: 'categories/16/configuration_section.png',
-			children: [
-				{
-					label: 'Settings Manager',
-					icon: 'categories/24/xfce4-settings.png',
-					action: () => openXfceSettings(api),
-				},
-				{
-					label: 'Appearance',
-					icon: 'apps/24/preferences-desktop-theme.png',
-					action: () => openXfceSettings(api, 'appearance'),
-				},
-				{
-					label: 'Desktop',
-					icon: 'apps/24/preferences-desktop-wallpaper.png',
-					action: () => openXfceSettings(api, 'desktop'),
-				},
-				{
-					label: 'Panel',
-					icon: 'categories/24/xfce-system-settings.png',
-					action: () => openXfceSettings(api, 'panel'),
-				},
-				{
-					label: 'Window Manager',
-					icon: 'apps/24/preferences-system-windows.png',
-					action: () => openXfceSettings(api, 'window-manager'),
-				},
-				{
-					label: 'Keyboard',
-					icon: 'devices/24/input-keyboard.png',
-					action: () => openXfceSettings(api, 'keyboard'),
-				},
-				{
-					label: 'Settings Editor',
-					icon: 'categories/24/xfce4-settings.png',
-					action: () => openXfceSettings(api, 'editor'),
-				},
-				{
-					label: 'About vibeOS',
-					icon: 'categories/24/xfce4-settings.png',
-					action: () => openXfceSettings(api, 'about'),
-				},
-				{
-					label: 'vibeOS settings',
-					genericName: 'System Settings',
-					icon: 'categories/16/package_settings.png',
-					action: () => openSettings(api),
-				},
-				{
-					label: 'Wallpaper Picker',
-					icon: 'apps/24/preferences-desktop-wallpaper.png',
-					action: () => openWallpaperPicker(api),
-				},
-			],
-		},
-		{
-			label: 'Accessories',
-			icon: 'categories/16/applications-accessories.png',
-			children: [
-				{ label: 'Emulator', genericName: 'PC Emulator', icon: emulatorIcon, action: () => api.openEmulator() },
-				{ label: 'Windows 95', icon: emulatorIcon, action: () => api.openEmulator('windows95') },
-			],
-		},
-		{
-			label: 'Graphics',
-			icon: 'categories/16/applications-graphics.png',
-			children: [
-				webLauncher(api, 'Nsvg', 'https://cojmar.github.io/nsvg/', 'mimetypes/16/svg.png', 1000, 800),
-				{
-					label: 'Chrome Canvas',
-					icon: siteIconForMenu(
-						cachedSiteInfo('https://canvas.apps.chrome/')?.icon,
-						'categories/16/applications-graphics.png'
-					),
-					action: () =>
-						api.openWebApp(
-							'Chrome Canvas',
-							'https://canvas.apps.chrome/',
-							'categories/16/applications-graphics.png',
-							960,
-							680
-						),
-				},
-			],
-		},
-		{
-			label: 'Internet',
-			icon: 'categories/16/applications-internet.png',
-			children: [
-				{
-					label: 'vibeBrowser',
-					genericName: 'Web Browser',
-					icon: 'apps/16/internet-web-browser.png',
-					action: () => api.openBrowser(),
-				},
-				{ label: 'CPAITC', icon: 'apps/16/pix.png', action: () => openCatPicture(api) },
-			],
-		},
-		{ label: 'Multimedia', icon: 'categories/16/applications-multimedia.png', children: [] },
-		{
-			label: 'Office',
-			icon: 'categories/16/applications-office.png',
-			children: [
-				{
-					label: 'Text Editor',
-					icon: 'categories/16/applications-office.png',
-					action: () => openTextEditor(api),
-				},
-			],
-		},
-		{
-			label: 'System',
-			icon: 'categories/16/applications-system.png',
-			children: [
-				{ label: 'File Manager', icon: 'places/16/folder-home.png', action: () => openFileManager(api) },
-				{
-					label: 'Terminal',
-					genericName: 'Terminal Emulator',
-					icon: emulatorIcon,
-					action: () => openShellTerminal(api),
-				},
-				{
-					label: 'JS Terminal',
-					genericName: 'JavaScript Console',
-					icon: emulatorIcon,
-					action: () => openTerminal(api),
-				},
-				{
-					label: 'WebAssembly Apps',
-					icon: 'mimetypes/16/gnome-package.png',
-					children: [
-						{
-							label: 'WASM App Manager',
-							icon: 'categories/16/package_settings.png',
-							action: () => openWasmAppManager(api),
-						},
-						...wasmAppMenuEntries(api),
-					],
-				},
-			],
-		},
-		{
-			label: 'Webviews',
-			icon: webIcon,
-			children: [
-				webLauncher(
-					api,
-					'DuckDuckGo',
-					'https://duckduckgo.com/',
-					webIcon,
-					800,
-					600,
-					'[Proxied Webapp] DuckDuckGo'
-				),
-				webLauncher(api, 'Bing', 'https://bing.com/', webIcon, 800, 600, '[Proxied Webapp] Bing'),
-			],
-		},
-		{
-			label: 'Demos',
-			icon: 'mimetypes/16/gnome-package.png',
-			children: [
-				{ label: 'windowtest1', icon: 'categories/16/package_settings.png', action: () => openWindowDemo(api) },
-				// the lite build ships without /native/ (src/dom/variant.ts)
-				...(nativeEnabled
-					? [
-						{
-							label: 'GTK (native)',
-							genericName: 'Upstream GTK 3 on Broadway',
-							icon: nativeGtkIcon,
-							action: () => openNativeGtk(api),
-						},
-						{
-							label: nativePanelApp.title,
-							genericName: 'Upstream xfce4-panel on Broadway',
-							icon: nativePanelApp.icon,
-							action: () => openNativeApp(api, nativePanelApp),
-						},
-						{
-							label: nativeSessionApp.title,
-							genericName: 'Upstream xfce4-session on Broadway',
-							icon: nativeSessionApp.icon,
-							action: () => openNativeApp(api, nativeSessionApp),
-						},
-						{
-							label: nativeDesktopApp.title,
-							genericName: 'Upstream xfce4-session and xfce4-panel on Broadway',
-							icon: nativeDesktopApp.icon,
-							action: () => openNativeApp(api, nativeDesktopApp),
-						},
-						{
-							label: nativeXfdesktopApp.title,
-							genericName: 'Upstream xfdesktop on Broadway',
-							icon: nativeXfdesktopApp.icon,
-							action: () => openNativeApp(api, nativeXfdesktopApp),
-						},
-						// the XFCE applications run in the one shared vibeOS session
-						// (src/dom/nativeSession.ts), every GTK window a vibeOS window
-						...[
-							nativeSessionApps.thunar,
-							nativeSessionApps.mousepad,
-							nativeSessionApps.terminal,
-							nativeSessionApps.appfinder,
-							nativeSessionApps.settings,
-							nativeSessionApps.notifications,
-							nativeSessionApps.testNotification,
-						].map((app: NativeSessionApp) => ({
-							label: app.title,
-							genericName: app.genericName,
-							icon: app.identity.icon,
-							action: () => void openNativeSessionApp(api, app),
-						})),
-					]
-					: []),
-				{ label: 'Transcript', icon: docIcon, action: () => openTranscript(api) },
-				{
-					label: 'Markdown',
-					icon: docIcon,
-					action: () => openMarkdown(api, 'Markdown demo', undefined, markdownExample),
-				},
-			],
-		},
-		{
-			label: 'Games',
-			icon: gamesIcon,
-			children: [
-				game('2048', '/appfiles/2048/index.html', 550, 800),
-				game('Tetris', '/appfiles/tetris/index.html', 760, 740),
-				game('Breakout', '/appfiles/breakout/index.html', 700, 570),
-				vmGame('Floppy Bird', 'floppybird'),
-				vmGame('TetrOS', 'tetros'),
-				vmGame('Invaders', 'invaders'),
-				vmGame('Pillman', 'pillman'),
-				vmGame('bootRogue', 'bootrogue'),
-				vmGame('dino', 'dino'),
-				vmGame('BootChess', 'bootchess'),
-				vmGame('DOOF', 'doof'),
-			],
-		},
-		{
-			label: 'System Docs',
-			icon: docIcon,
-			children: [
-				{
-					label: 'vibeOS Licence',
-					icon: docIcon,
-					action: () => openMarkdown(api, 'vibeOS Licence', '/LICENSE.md'),
-				},
-				{
-					label: 'vibeOS Readme',
-					icon: docIcon,
-					action: () => openMarkdown(api, 'vibeOS Readme', '/README.md'),
-				},
-			],
-		},
-		{
-			label: 'Installed Apps',
+			id: 'settings',
+			name: 'vibeOS settings',
+			genericName: 'System Settings',
+			comment: 'Screen, profile, proxy and welcome screen settings',
 			icon: 'categories/16/package_settings.png',
-			children: [
-				{
-					label: 'App Manager',
-					genericName: 'Application Manager',
-					icon: 'categories/16/package_settings.png',
-					action: () => openAppManager(api),
-				},
-				{
-					label: 'WASM App Manager',
-					icon: 'mimetypes/16/gnome-package.png',
-					action: () => openWasmAppManager(api),
-				},
-				{ label: 'STomp Apps', icon: installedIcon, children: installedEntries('stomp') },
-				{ label: 'PWAs', icon: installedIcon, children: installedEntries('pwa') },
-				{ label: 'WebAssembly', icon: 'mimetypes/16/gnome-package.png', children: wasmAppMenuEntries(api) },
-			],
+			categories: ['Settings', 'X-vibeOS-Settings'],
+			launch: () => openSettings(api),
+		},
+		{
+			id: 'wallpaper-picker',
+			name: 'Wallpaper Picker',
+			comment: 'Choose the desktop wallpaper',
+			icon: 'apps/24/preferences-desktop-wallpaper.png',
+			categories: ['Settings', 'DesktopSettings'],
+			launch: () => openWallpaperPicker(api),
+		},
+		{
+			id: 'mouse',
+			name: 'Mouse and Touchpad',
+			comment: 'Configure pointer device behavior and appearance',
+			icon: 'devices/16/input-mouse.png',
+			categories: ['Settings', 'HardwareSettings'],
+			launch: () => openMouseSettings(api),
+		},
+		{
+			id: 'welcome',
+			name: 'Getting Started',
+			comment: 'The vibeOS welcome screen',
+			icon: 'categories/16/applications-system.png',
+			categories: ['Settings', 'X-vibeOS-Settings'],
+			launch: () => openWelcome(api),
+		},
+		{
+			id: 'emulator',
+			name: 'Emulator',
+			genericName: 'PC Emulator',
+			comment: 'Run operating systems in the v86 PC emulator',
+			icon: emulatorIcon,
+			categories: ['System', 'Emulator'],
+			launch: (args) => api.openEmulator(args[0]),
+		},
+		{
+			id: 'emulator-windows95',
+			name: 'Windows 95',
+			comment: 'Windows 95 in the PC emulator',
+			icon: emulatorIcon,
+			categories: ['System', 'Emulator'],
+			launch: () => api.openEmulator('windows95'),
+		},
+		web('nsvg', 'Nsvg', 'https://cojmar.github.io/nsvg/', 'mimetypes/16/svg.png', 1000, 800, ['Graphics', 'VectorGraphics']),
+		{
+			id: 'chrome-canvas',
+			name: 'Chrome Canvas',
+			comment: 'https://canvas.apps.chrome/',
+			icon: siteIconForMenu(cachedSiteInfo('https://canvas.apps.chrome/')?.icon, 'categories/16/applications-graphics.png'),
+			categories: ['Graphics', 'RasterGraphics'],
+			launch: () =>
+				api.openWebApp('Chrome Canvas', 'https://canvas.apps.chrome/', 'categories/16/applications-graphics.png', 960, 680),
+		},
+		{
+			id: 'browser',
+			name: 'vibeBrowser',
+			genericName: 'Web Browser',
+			comment: 'Browse the web through the vibeOS proxy',
+			icon: 'apps/16/internet-web-browser.png',
+			categories: ['Network', 'WebBrowser'],
+			accepts: 'urls',
+			launch: (args) => api.openBrowser(args[0]),
+		},
+		{
+			id: 'cpaitc',
+			name: 'CPAITC',
+			comment: 'Internet Cat Picture System',
+			icon: 'apps/16/pix.png',
+			categories: ['Network'],
+			launch: () => openCatPicture(api),
+		},
+		web('duckduckgo', 'DuckDuckGo', 'https://duckduckgo.com/', webIcon, 800, 600, ['Network', 'WebBrowser'], '[Proxied Webapp] DuckDuckGo'),
+		web('bing', 'Bing', 'https://bing.com/', webIcon, 800, 600, ['Network', 'WebBrowser'], '[Proxied Webapp] Bing'),
+		{
+			id: 'text-editor',
+			name: 'Text Editor',
+			comment: 'Edit text files',
+			icon: 'categories/16/applications-office.png',
+			categories: ['Utility', 'TextEditor'],
+			launch: () => openTextEditor(api),
+		},
+		{
+			id: 'file-manager',
+			name: 'File Manager',
+			comment: 'Browse the guest file system',
+			icon: 'places/16/folder-home.png',
+			categories: ['System', 'FileTools', 'FileManager'],
+			accepts: 'files',
+			launch: (args) => {
+				const path = firstPath(args);
+				if (path === undefined) openFileManager(api);
+				else openFileManager(api, path);
+			},
+		},
+		{
+			id: 'terminal',
+			name: 'Terminal',
+			genericName: 'Terminal Emulator',
+			comment: 'Use the dsh command line of the vibeOS kernel',
+			icon: emulatorIcon,
+			categories: ['System', 'TerminalEmulator'],
+			launch: (args) => {
+				const path = firstPath(args);
+				if (path === undefined) openShellTerminal(api);
+				else openShellTerminal(api, path);
+			},
+		},
+		{
+			id: 'js-terminal',
+			name: 'JS Terminal',
+			genericName: 'JavaScript Console',
+			comment: 'Node.js REPL in the vibeOS kernel',
+			icon: emulatorIcon,
+			categories: ['Development'],
+			launch: () => openTerminal(api),
+		},
+		{
+			id: 'app-finder',
+			name: 'App Finder',
+			genericName: 'Application Finder',
+			comment: 'Find and launch applications installed on your system',
+			icon: 'actions/16/system-search.png',
+			categories: ['Utility', 'Core'],
+			launch: () => openAppFinder(api),
+		},
+		{
+			id: 'app-manager',
+			name: 'App Manager',
+			genericName: 'Application Manager',
+			comment: 'Install STomp apps, PWA launchers and WebAssembly packages',
+			icon: 'categories/16/package_settings.png',
+			categories: ['System', 'PackageManager'],
+			launch: () => openAppManager(api),
+		},
+		{
+			id: 'wasm-app-manager',
+			name: 'WASM App Manager',
+			comment: 'Install and run sandboxed WebAssembly packages',
+			icon: 'mimetypes/16/gnome-package.png',
+			categories: ['System', 'PackageManager'],
+			launch: () => openWasmAppManager(api),
+		},
+		...builtinWasmApps.map(
+			(item): VibeosApp => ({
+				id: wasmAppId(item.manifestUrl.split('/').at(-2) ?? 'app'),
+				name: item.title,
+				comment: 'A sandboxed WebAssembly application',
+				icon: 'mimetypes/24/gnome-package.png',
+				categories: ['X-vibeOS-WebAssembly'],
+				launch: () => openWasmApp(api, item.manifestUrl),
+			})
+		),
+		{
+			id: 'windowtest',
+			name: 'windowtest1',
+			comment: 'A window with native HTML controls',
+			icon: 'categories/16/package_settings.png',
+			categories: ['Development', 'X-vibeOS-Demo'],
+			launch: () => openWindowDemo(api),
+		},
+		{
+			id: 'transcript',
+			name: 'Transcript',
+			comment: 'The vibeOS transcript',
+			icon: docIcon,
+			categories: ['X-vibeOS-Demo'],
+			launch: () => openTranscript(api),
+		},
+		{
+			id: 'markdown',
+			name: 'Markdown',
+			comment: 'The Markdown viewer demo',
+			icon: docIcon,
+			categories: ['Office', 'Viewer'],
+			launch: () => openMarkdown(api, 'Markdown demo', undefined, markdownExample),
+		},
+		game('game-2048', '2048', '/appfiles/2048/index.html', 550, 800, ['LogicGame']),
+		game('game-tetris', 'Tetris', '/appfiles/tetris/index.html', 760, 740, ['BlocksGame']),
+		game('game-breakout', 'Breakout', '/appfiles/breakout/index.html', 700, 570, ['ArcadeGame']),
+		vmGame('Floppy Bird', 'floppybird'),
+		vmGame('TetrOS', 'tetros'),
+		vmGame('Invaders', 'invaders'),
+		vmGame('Pillman', 'pillman'),
+		vmGame('bootRogue', 'bootrogue'),
+		vmGame('dino', 'dino'),
+		vmGame('BootChess', 'bootchess'),
+		vmGame('DOOF', 'doof'),
+		{
+			id: 'doc-licence',
+			name: 'vibeOS Licence',
+			comment: 'The vibeOS licence',
+			icon: docIcon,
+			categories: ['Documentation'],
+			launch: () => openMarkdown(api, 'vibeOS Licence', '/LICENSE.md'),
+		},
+		{
+			id: 'doc-readme',
+			name: 'vibeOS Readme',
+			comment: 'The vibeOS readme',
+			icon: docIcon,
+			categories: ['Documentation'],
+			launch: () => openMarkdown(api, 'vibeOS Readme', '/README.md'),
 		},
 	];
+	// the lite build ships without /native/ (src/dom/variant.ts)
+	if (nativeEnabled)
+		apps.push(
+			{
+				id: 'native-gtk',
+				name: 'GTK (native)',
+				genericName: 'Upstream GTK 3 on Broadway',
+				comment: 'Upstream GTK 3 on Broadway',
+				icon: nativeGtkIcon,
+				categories: ['Development', 'GTK', 'X-vibeOS-Native'],
+				launch: () => openNativeGtk(api),
+			},
+			...[
+				['native-panel', nativePanelApp, 'Upstream xfce4-panel on Broadway'],
+				['native-xfce-session', nativeSessionApp, 'Upstream xfce4-session on Broadway'],
+				['native-xfce-desktop', nativeDesktopApp, 'Upstream xfce4-session and xfce4-panel on Broadway'],
+				['native-xfdesktop', nativeXfdesktopApp, 'Upstream xfdesktop on Broadway'],
+			].map(
+				([id, spec, genericName]): VibeosApp => ({
+					id: id as string,
+					name: (spec as NativeAppSpec).title,
+					genericName: genericName as string,
+					comment: genericName as string,
+					icon: (spec as NativeAppSpec).icon,
+					categories: ['Development', 'GTK', 'X-vibeOS-Native'],
+					launch: () => openNativeApp(api, spec as NativeAppSpec),
+				})
+			)
+		);
+	return apps;
+}
+
+// registers vibeOS's applications, installed sites and WASM apps with the
+// applications folder, and keeps them current
+export function registerApplications(api: DesktopAPI): void {
+	const refresh = (): void => {
+		setVibeosApplications(vibeosApplications(api));
+		refreshUserApplications();
+	};
+	addApplicationResolver((appId) => {
+		if (appId.startsWith('site-')) {
+			const site = installedSites().find((item) => siteAppId(item) === appId);
+			if (!site) return null;
+			return { id: appId, name: site.title, icon: site.icon, categories: [], launch: () => launchInstalledApp(api, site) };
+		}
+		if (appId.startsWith('wasm-')) {
+			const app = installedWasmApps().find((item) => wasmAppId(item.id) === appId);
+			if (!app) return null;
+			return { id: appId, name: app.title, icon: app.icon, categories: [], launch: () => openWasmApp(api, app.manifestUrl) };
+		}
+		return null;
+	});
+	setUserApplicationSeed(() => [...installedSites().map(siteDesktopFile), ...installedWasmApps().map(wasmDesktopFile)]);
+	setVibeosApplications(vibeosApplications(api));
+	window.addEventListener('vibeos:apps-changed', refresh);
+	if (nativeEnabled) void installNativeApplications(api);
 }

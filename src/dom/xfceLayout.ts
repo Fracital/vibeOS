@@ -150,6 +150,43 @@ export const readPanelWindow = (id: number): PanelWindowConfig => {
 	};
 };
 export const panelThickness = (config: PanelWindowConfig): number => config.size * config.nrows;
+export type PanelBorders = Readonly<Record<'top' | 'right' | 'bottom' | 'left', boolean>>;
+// panel_window_screen_update_borders(): a 1px border on the sides that do not
+// touch the screen edge, without the side borders at 100% length
+export const panelBorders = (config: PanelWindowConfig): PanelBorders => {
+	const all = { top: true, right: true, bottom: true, left: true };
+	const sides: Record<number, Partial<Record<keyof PanelBorders, boolean>>> = {
+		[snap.none]: all,
+		[snap.e]: { top: true, bottom: true, left: true },
+		[snap.ec]: { top: true, bottom: true, left: true },
+		[snap.w]: { top: true, bottom: true, right: true },
+		[snap.wc]: { top: true, bottom: true, right: true },
+		[snap.n]: { bottom: true, left: true, right: true },
+		[snap.nc]: { bottom: true, left: true, right: true },
+		[snap.s]: { top: true, left: true, right: true },
+		[snap.sc]: { top: true, left: true, right: true },
+		[snap.ne]: { bottom: true, left: true },
+		[snap.se]: { left: true, top: true },
+		[snap.nw]: { right: true, bottom: true },
+		[snap.sw]: { right: true, top: true },
+	};
+	const set = sides[config.snap] ?? all;
+	const borders = { top: !!set.top, right: !!set.right, bottom: !!set.bottom, left: !!set.left };
+	if (config.length === 100) {
+		if (config.horizontal) borders.left = borders.right = false;
+		else borders.top = borders.bottom = false;
+	}
+	return borders;
+};
+// the window's thickness: the rows plus the borders across the panel
+// (panel_window_get_preferred_width/height add one pixel per border)
+export const panelExtent = (config: PanelWindowConfig): number => {
+	const borders = panelBorders(config);
+	return (
+		panelThickness(config) +
+		(config.horizontal ? Number(borders.top) + Number(borders.bottom) : Number(borders.left) + Number(borders.right))
+	);
+};
 // panel_window_screen_struts_edge(): the edge the panel is visually snapped to.
 export const panelSnapEdge = (config: PanelWindowConfig): PanelEdge => {
 	const horizontal = config.horizontal;
@@ -185,7 +222,7 @@ export const panelRect = (
 	view: { width: number; height: number },
 	natural = 0
 ): PanelRect => {
-	const thickness = panelThickness(config);
+	const thickness = panelExtent(config);
 	const screenLength = config.horizontal ? view.width : view.height;
 	let length = Math.round((screenLength * config.length) / 100);
 	if (config.lengthAdjust && natural > length) length = natural;
@@ -228,7 +265,7 @@ export const panelWorkarea = (): PanelInsets => {
 	for (const id of panelIds()) {
 		const config = readPanelWindow(id);
 		const edge = panelStrutEdge(config);
-		if (edge !== 'none') insets[edge] = Math.max(insets[edge], panelThickness(config));
+		if (edge !== 'none') insets[edge] = Math.max(insets[edge], panelExtent(config));
 	}
 	return insets;
 };
@@ -399,8 +436,15 @@ export const createXfceLayoutController = (adapter: XfceLayoutAdapter): XfceLayo
 	apply();
 	return {
 		getSnapshot: getXfceLayout,
-		setPanelPosition: (position) => setPanelEdge(0, position),
-		setPanelSize: (pixels) => xfconf.setProperty(panel, '/panels/panel-0/size', pixels),
+		// the first listed panel, which is panel-1 in upstream's default layout
+		setPanelPosition: (position) => {
+			const first = firstPanel();
+			if (first) setPanelEdge(first.id, position);
+		},
+		setPanelSize: (pixels) => {
+			const first = firstPanel();
+			if (first) xfconf.setProperty(panel, `/panels/panel-${first.id}/size`, pixels);
+		},
 		setWallpaper: (wallpaper) =>
 			xfconf.setProperty(xfdesktop, '/backdrop/screen0/monitor0/workspace0/last-image', wallpaper),
 		setTheme: (theme) => xfconf.setProperty(visual, '/Net/ThemeName', theme),

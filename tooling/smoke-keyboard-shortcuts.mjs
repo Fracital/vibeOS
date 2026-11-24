@@ -99,7 +99,7 @@ try{
 	await send('Page.navigate', {url: origin});
 	await eventually('document.querySelector("#vibeos-root")?.dataset.booted', value => value === 'true', 'boot');
 	await evaluate('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
-	await evaluate('(async()=>{window.__keysSmoke=(await import("/src/dom/xfconf.ts")).xfconf;})()');
+	await evaluate('(async()=>{window.__keysSmoke=(await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/xfconf.ts"))??"/src/dom/xfconf.ts")).xfconf;})()');
 	saved = await evaluate(`({raw:localStorage.getItem(${JSON.stringify(storageKey)}),channel:window.__keysSmoke.getChannel('xfce4-keyboard-shortcuts')})`);
 	await evaluate('window.__keysSmoke.resetChannel("xfce4-keyboard-shortcuts")');
 	await closeAll();
@@ -110,11 +110,12 @@ try{
 	assert.equal(await active(), 'browser', 'the launched browser has focus');
 	console.log('PASS default Ctrl+Alt+B launches the web browser');
 
-	await evaluate(`document.querySelector('.vo-docklike-item[data-app-id="terminal"]').click()`);
+	// the JS Terminal (window group "terminal") and the Text Editor, by their app ids
+	await evaluate(`window.vibeosApps.open('js-terminal')`);
 	await eventually('document.activeElement?.classList.contains("xterm-helper-textarea")', Boolean, 'terminal keyboard focus');
 	await press('Ctrl+Alt+T');
 	await eventually(`document.querySelectorAll('.vo-window[data-app-id="shell"]').length`, value => value === 1, 'Ctrl+Alt+T inside the terminal');
-	await evaluate(`document.querySelector('.vo-docklike-item[data-app-id="editor"]').click()`);
+	await evaluate(`window.vibeosApps.open('text-editor')`);
 	await eventually('!!document.querySelector(".vo-window[data-app-id=\\"editor\\"] textarea")', Boolean, 'editor');
 	await evaluate('document.querySelector(".vo-window[data-app-id=\\"editor\\"] textarea").focus()');
 	await press('Ctrl+Alt+T');

@@ -3,6 +3,7 @@
 // installed into the vibeOS application launcher, not the host operating system.
 
 import { assetUrl } from './types';
+import { installUserApplication, removeUserApplication, vibeosDesktopId, vibeosDesktopText } from './appRegistry';
 
 // a host that embeds the desktop shows sites through its proxy only: a request of the host's
 // own page to another site would bypass it, so metadata then comes from the documents alone
@@ -275,6 +276,36 @@ export const installedSites = (): InstalledSite[] => {
 	}).slice(0, maxApps);
 };
 
+// the application id and desktop file of an installed site in the user's
+// applications folder (src/dom/appRegistry.ts): vibeos-site-<id>.desktop,
+// Exec=vibeos-open site-<id>
+export const siteAppId = (site: InstalledSite): string => {
+	if(/^[a-z0-9-]{8,60}$/.test(site.id))return 'site-' + site.id;
+	let hash = 2166136261;
+	for(let i = 0; i < site.id.length; i++){
+		hash ^= site.id.charCodeAt(i);
+		hash = Math.imul(hash, 16777619);
+	}
+	return 'site-' + (hash >>> 0).toString(16);
+};
+export const siteDesktopFile = (site: InstalledSite): {name: string; text: string} => {
+	const id = siteAppId(site);
+	return {
+		name: vibeosDesktopId(id),
+		text: vibeosDesktopText({
+			id,
+			name: site.title,
+			comment: site.description || site.url,
+			icon: site.icon || 'mimetypes/16/html.png',
+			categories: ['Network', site.kind === 'pwa' ? 'X-vibeOS-PWA' : 'X-vibeOS-STomp'],
+		}),
+	};
+};
+const writeSiteDesktopFile = (site: InstalledSite): void => {
+	const file = siteDesktopFile(site);
+	void installUserApplication(file.name, file.text).catch((error: unknown) => console.warn('vibeOS: could not write ' + file.name, error));
+};
+
 export async function installSite(value: string, kind: 'stomp' | 'pwa', doc?: Document | null): Promise<InstalledSite> {
 	if(kind !== 'stomp' && kind !== 'pwa')throw new Error('Unknown web application type');
 	const url = normalizedSiteUrl(value);
@@ -286,6 +317,7 @@ export async function installSite(value: string, kind: 'stomp' | 'pwa', doc?: Do
 		crypto.randomUUID() : 'app-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
 	const app: InstalledSite = {...site, id, kind, installedAt: current?.installedAt ?? Date.now()};
 	store(installsKey, [...previous.filter((entry) => entry.id !== id), app].slice(-maxApps));
+	writeSiteDesktopFile(app);
 	dispatchAppsChanged();
 	return app;
 }
@@ -295,5 +327,9 @@ export const uninstallSite = (id: string): void => {
 	const next = current.filter(entry => entry.id !== id);
 	if(next.length === current.length)return;
 	store(installsKey, next);
+	for(const site of current)if(site.id === id){
+		const name = siteDesktopFile(site).name;
+		void removeUserApplication(name).catch((error: unknown) => console.warn('vibeOS: could not remove ' + name, error));
+	}
 	dispatchAppsChanged();
 };

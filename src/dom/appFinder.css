@@ -1,0 +1,96 @@
+.vo-appfinder {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	height: 100%;
+	box-sizing: border-box;
+	padding: 6px;
+	font: 13px 'Open Sans', sans-serif;
+}
+
+.vo-appfinder-search {
+	box-sizing: border-box;
+	width: 100%;
+	height: 28px;
+	padding: 0 6px;
+	border: 1px solid #b6b6b3;
+	border-radius: 3px;
+	font: inherit;
+}
+
+.vo-appfinder-body {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	border: 1px solid #b6b6b3;
+	background: #fff;
+}
+
+.vo-appfinder-categories {
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 160px;
+	overflow-y: auto;
+	border-right: 1px solid #d8d8d5;
+}
+
+.vo-appfinder-category,
+.vo-appfinder-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 6px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: var(--vo-cursor-pointer, default);
+}
+
+.vo-appfinder-category[aria-selected='true'],
+.vo-appfinder-row[aria-selected='true'] {
+	background: #4a90d9;
+	color: #fff;
+}
+
+.vo-appfinder-category img,
+.vo-appfinder-row img {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 16px;
+}
+
+.vo-appfinder-row img {
+	width: 24px;
+	height: 24px;
+	flex-basis: 24px;
+}
+
+.vo-appfinder-list {
+	flex: 1;
+	overflow-y: auto;
+}
+
+.vo-appfinder-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.vo-appfinder-text strong,
+.vo-appfinder-text small {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vo-appfinder-text strong {
+	font-weight: 600;
+}
+
+.vo-appfinder-footer {
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
+}

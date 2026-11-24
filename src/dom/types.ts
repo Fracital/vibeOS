@@ -39,6 +39,41 @@ export interface WindowSpec {
 	beforeClose?: () => boolean;
 }
 
+// HTML windows offered to the native tasklist through Broadway stand-ins.
+// GTK toplevels are absent: libxfce4windowing already lists those itself.
+export interface NativeShellWindow {
+	id: string;
+	appId: string;
+	title: string;
+	icon: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	minimized: boolean;
+	maximized: boolean;
+	active: boolean;
+	workspaceHidden: boolean;
+}
+
+export interface NativeShellApi {
+	version: 1;
+	state(): 'legacy' | 'starting' | 'native';
+	windows(): NativeShellWindow[];
+	// the listener runs once at subscription, then after any list or state change
+	subscribe(listener: () => void): () => void;
+	activate(id: string): boolean;
+	setMinimized(id: string, minimized: boolean): boolean;
+	setMaximized(id: string, maximized: boolean): boolean;
+	close(id: string): boolean;
+}
+
+declare global {
+	interface Window {
+		vibeosNativeShell?: NativeShellApi;
+	}
+}
+
 export interface DesktopAPI {
 	openWindow(spec: WindowSpec): DesktopWindow;
 	openWebApp(title: string, url: string, icon?: string, width?: number, height?: number): DesktopWindow;
@@ -61,18 +96,25 @@ export interface DesktopAPI {
 		move(id: string, direction: 'up' | 'down'): void;
 		plugins?: {
 			list(): Array<{ id: string; type: string; title: string; removable: boolean }>;
-				add(type: 'showdesktop' | 'clock' | 'directorymenu' | 'separator'): void;
+			add(type: 'showdesktop' | 'clock' | 'directorymenu' | 'separator'): void;
 			remove(id: string): void;
 			move(id: string, direction: 'left' | 'right'): void;
 		};
 	};
 }
 
+// a row of an applications menu, made from the applications folder
+// (src/dom/appRegistry.ts menuAppEntries)
 export interface AppEntry {
 	label: string;
 	genericName?: string;
+	// what vibeOS loads (iconUrl), and the desktop file's Icon value it came from
 	icon: string;
+	iconName?: string;
 	description?: string;
+	// the desktop file id of an application ('vibeos-browser.desktop')
+	desktopId?: string;
+	separator?: boolean;
 	action?: () => void;
 	children?: AppEntry[];
 }
@@ -98,7 +140,7 @@ export const assetBase: string = typeof __VIBEOS_EMBED__ !== 'undefined' && __VI
 // names neither vibeOS nor the page (BrowserHost.pages)
 let assetPages: Readonly<Record<string, string>> = {};
 export const setAssetPages = (pages: Readonly<Record<string, string>> | undefined): void => {
-	assetPages = {...pages};
+	assetPages = { ...pages };
 };
 
 // A host that serves no directory of vibeOS's (a page in one file, with vibeOS's files inside it)
@@ -111,11 +153,20 @@ export const setAssetResolver = (resolve: ((path: string) => string) | undefined
 
 // a root-relative path of vibeOS's own static files ('/tango/...') as the page must request it
 export const assetUrl = (path: string): string =>
-	assetResolver && path.startsWith('/') ? assetResolver(path) :
-		Object.hasOwn(assetPages, path) ? assetBase + assetPages[path] :
-			path.startsWith('/') && !path.startsWith(assetBase) ? assetBase + path.slice(1) : path;
+	assetResolver && path.startsWith('/')
+		? assetResolver(path)
+		: Object.hasOwn(assetPages, path)
+			? assetBase + assetPages[path]
+			: path.startsWith('/') && !path.startsWith(assetBase)
+				? assetBase + path.slice(1)
+				: path;
 
-export const iconUrl = (name: string): string => /^(https?:\/\/|data:|blob:)/i.test(name) ? name : name.startsWith('/') ? assetUrl(name) : assetUrl(`/tango/${name}`);
+export const iconUrl = (name: string): string =>
+	/^(https?:\/\/|data:|blob:)/i.test(name)
+		? name
+		: name.startsWith('/')
+			? assetUrl(name)
+			: assetUrl(`/tango/${name}`);
 
 // a proxied frame as Stomp's controller makes it (createFrame)
 export interface StompFrame extends EventTarget {

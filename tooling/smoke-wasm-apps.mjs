@@ -116,7 +116,7 @@ try {
 	console.log('PASS built module, Emscripten glue, WASM binaries and opaque-origin runtime served');
 
 	await evaluate('document.querySelector(".vo-applications")?.click()');
-	await openMenu(['System', 'WebAssembly Apps', 'WASM Counter']);
+	await openMenu(['Other', 'WASM Counter']);
 	await waitFor('document.querySelector(".vo-wasm-frame")?.getAttribute("sandbox")',
 		value => value === 'allow-scripts', 'sandbox flags');
 	await waitFor('document.querySelector(".vo-wasm-frame")?.dataset.wasmLoaded',
@@ -152,15 +152,24 @@ try {
 			return {directory,manifest:metadata.manifest.id};
 		})()`);
 		assert.equal(nested.manifest, 'nested_fixture');
-		await evaluate(`(()=>{
+		// an install is its registration and its desktop file in
+		// ~/.local/share/applications (src/dom/appRegistry.ts), written through
+		// the page's own module instances (vite gives a module changed since the
+		// server started a ?t= URL, and a bare import would be a second copy)
+		await evaluate(`(async()=>{
 			const registration={id:'nested_fixture',title:'Nested JS WASM',description:'Nested modules',manifestUrl:${JSON.stringify(nested.directory + 'manifest.json')},icon:'/tango/mimetypes/24/gnome-package.png',installedAt:Date.now()};
 			localStorage.setItem('vibeos.wasm.apps.v1',JSON.stringify([registration]));
+			const own=(name)=>performance.getEntriesByType('resource').map(e=>e.name).find(u=>u.includes('/src/dom/'+name))??'/src/dom/'+name;
+			const wasm=await import(own('wasmApps.ts'));
+			const registry=await import(own('appRegistry.ts'));
+			const file=wasm.wasmDesktopFile(wasm.installedWasmApps()[0]);
+			await registry.installUserApplication(file.name,file.text);
 			window.dispatchEvent(new Event('vibeos:apps-changed'));
 		})()`);
 		await evaluate('document.querySelector(".vo-window:has(.vo-wasm-frame) .vo-window-close")?.click()');
 		await waitFor('document.querySelector(".vo-wasm-frame")===null', Boolean, 'close counter before nested app');
 		await evaluate('document.querySelector(".vo-applications")?.click()');
-		await openMenu(['System', 'WebAssembly Apps', 'Nested JS WASM']);
+		await openMenu(['Other', 'Nested JS WASM']);
 		const nestedLogs = await waitFor('document.querySelector(".vo-wasm-frame")?.dataset.wasmLog ?? ""',
 			value => value.includes('NESTED_STATIC 42') && value.includes('NESTED_DYNAMIC 99') && value.includes('NESTED_WASM 42'),
 			'nested JavaScript module graph with compiled WASM');
@@ -168,6 +177,12 @@ try {
 		assert.equal(await evaluate('document.querySelector(".vo-wasm-frame")?.dataset.wasmLoaded'), 'true');
 		await evaluate('document.querySelector(".vo-window:has(.vo-wasm-frame) .vo-window-close")?.click()');
 		await waitFor('document.querySelector(".vo-wasm-frame")===null', Boolean, 'nested app teardown');
+		// uninstalling removes the registration and the desktop file
+		await evaluate(`(async()=>{
+			const own=(name)=>performance.getEntriesByType('resource').map(e=>e.name).find(u=>u.includes('/src/dom/'+name))??'/src/dom/'+name;
+			(await import(own('wasmApps.ts'))).uninstallWasmApp('nested_fixture');
+		})()`);
+		await waitFor('window.vibeosApps.list().some(entry=>entry.id==="vibeos-wasm-nested_fixture.desktop")', value => value === false, 'nested fixture uninstalled');
 		await evaluate('window.__restoreWasmFixture()');
 		await evaluate('localStorage.removeItem("vibeos.wasm.apps.v1");window.dispatchEvent(new Event("vibeos:apps-changed"));');
 		console.log('PASS nested static/dynamic JS imports, compiled WebAssembly and sandbox teardown');
@@ -217,7 +232,7 @@ try {
 		console.log('PASS missing, escaping and oversized nested JavaScript modules fail safely');
 
 	await evaluate('document.querySelector(".vo-applications")?.click()');
-	await openMenu(['Installed Apps', 'WASM App Manager']);
+	await openMenu(['System', 'WASM App Manager']);
 	assert.ok(await evaluate('!!document.querySelector(".vo-wasm-manager")'), 'WASM App Manager window missing');
 	await evaluate('(() => {const form=document.querySelector(".vo-wasm-install-form");form.querySelector("input").value=location.origin+"/wasm-apps/counter/manifest.json";form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));})()');
 	await waitFor('document.querySelector(".vo-wasm-manager-status")?.textContent',

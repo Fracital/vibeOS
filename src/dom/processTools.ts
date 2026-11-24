@@ -1,15 +1,59 @@
 // User-space process inspection for Dusk workers. These are Dusk PIDs, not
-// host OS PIDs, and no Linux /proc kernel is implied.
+// host OS PIDs, and no Linux /proc kernel is implied. In the full build the
+// native session's processes are listed too (src/dom/nativeHost.ts): they
+// share the pid space, and a native program started from dsh has one row,
+// the pid of both kernels.
 import type { ProcessManager } from '@nightnetwork/dusk';
 
-type ProcessRecord = NonNullable<ReturnType<ProcessManager['getProcessRecord']>>;
+type DuskRecord = NonNullable<ReturnType<ProcessManager['getProcessRecord']>>;
+type ProcessRecord = Pick<DuskRecord, 'pid' | 'ppid' | 'pgid' | 'argv' | 'argv0' | 'execPath' | 'title' | 'cwd' | 'startTime'>;
+
+// processes of another kernel in the same pid space
+export interface ForeignProcess {
+	pid: number;
+	ppid: number;
+	pgid: number;
+	name: string;
+	argv: string[];
+}
+export interface ForeignProcessSource {
+	list(): ForeignProcess[];
+	signal(pid: number, signal: string): boolean;
+}
+let foreign: ForeignProcessSource | null = null;
+export const setForeignProcessSource = (source: ForeignProcessSource | null): void => {
+	foreign = source;
+};
+const foreignRecords = (manager: ProcessManager): ProcessRecord[] => {
+	let list: ForeignProcess[] = [];
+	try {
+		list = foreign?.list() ?? [];
+	} catch {
+		// the other kernel is starting or gone
+	}
+	return list
+		.filter((entry) => !manager.getProcessRecord(entry.pid))
+		.map((entry) => ({
+			pid: entry.pid,
+			ppid: entry.ppid,
+			pgid: entry.pgid,
+			argv: entry.argv.length ? [...entry.argv] : [entry.name],
+			argv0: entry.argv[0] || entry.name,
+			execPath: entry.name,
+			title: entry.name,
+			cwd: '?',
+			startTime: Date.now(),
+		}));
+};
 
 const activeRecords = (manager: ProcessManager): ProcessRecord[] =>
-	manager
-		.activePids()
-		.map((pid) => manager.getProcessRecord(pid))
-		.filter((record): record is ProcessRecord => record !== undefined)
-		.sort((a, b) => a.pid - b.pid);
+	[
+		...manager
+			.activePids()
+			.map((pid) => manager.getProcessRecord(pid))
+			.filter((record): record is DuskRecord => record !== undefined),
+		...foreignRecords(manager),
+	].sort((a, b) => a.pid - b.pid);
 
 const commandLine = (record: ProcessRecord): string =>
 	[record.argv0 || record.execPath || record.title || 'process', ...record.argv.slice(1)].filter(Boolean).join(' ');
@@ -240,6 +284,8 @@ const kill = (manager: ProcessManager, args: string[]): { stdout?: string; stder
 			errors.push('kill: invalid guest PID: ' + raw);
 			continue;
 		}
+		const others = foreignRecords(manager).filter((record) => (pid > 0 ? record.pid === pid : record.pgid === -pid));
+		if (signame !== '0') for (const record of others) foreign?.signal(record.pid, 'SIG' + signame);
 		const targets = (
 			pid > 0
 				? [pid]
@@ -250,6 +296,10 @@ const kill = (manager: ProcessManager, args: string[]): { stdout?: string; stder
 				(candidate): candidate is { pid: number; process: NonNullable<typeof candidate.process> } =>
 					candidate.process !== undefined
 			);
+		if (!targets.length && others.length) {
+			sent++;
+			continue;
+		}
 		if (!targets.length) {
 			errors.push('kill: (' + raw + '): No such guest process' + (pid < 0 ? ' group' : ''));
 			continue;

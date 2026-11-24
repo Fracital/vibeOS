@@ -106,7 +106,8 @@ Upstream: xfce4-panel `panel/panel-window.c`, `panel/panel-application.c`,
 
 | Upstream behavior | Smoke |
 | --- | --- |
-| Default panel-0 with Applications Menu, Docklike and Clock as plugin-1..3, xfconf property tree and migration | `panel-plugins`, `xfconf` |
+| Upstream `migrate/default.xml`: panel-1 (Applications Menu, Window Buttons, Workspace Switcher, Notification Area, Clock, Action Buttons) and the panel-2 dock (Show Desktop, four launchers, Directory Menu), xfconf property tree and a one-time migration of saved Docklike layouts | `panel-plugins`, `xfconf`, `panel-parity` |
+| The legacy panels match the native xfce4-panel's geometry, borders and background, and each launcher appears once | `panel-parity` |
 | Panel window menu (Panel, Add New Items, Panel Preferences, Lock Panel, Log Out, Help, About) and plugin menu with Panel submenu | `panel-context` |
 | Lock Panel hides the handles; unlocked panels move between edges by pointer drag and arrow keys | `panel-context`, `multipanel` |
 | Several panels with "+" and "-" in Panel Preferences, Deskbar mode, snap positions and combined struts | `multipanel` |
@@ -117,15 +118,37 @@ Upstream: xfce4-panel `panel/panel-window.c`, `panel/panel-application.c`,
 | Directory Menu: nested real folders, filters, sorting, Open Folder, Open in Terminal, Create Folder and Document | `directory-menu` |
 | Docklike: pinned launchers, grouping, hover previews, wheel cycling, Super+N, reorder, web app groups, narrow overflow | `docklike` |
 
+Legacy panel against the native panel (`tooling/smoke-panel-parity.mjs`, 1280x800,
+dark Adwaita, both from upstream `default.xml`). Rectangles are x,y width x height in
+CSS pixels; content runs are the columns where a plugin's pixels differ from the
+panel background:
+
+| Measure | Native xfce4-panel | Legacy HTML panel |
+| --- | --- | --- |
+| panel-1 rectangle | 0,0 1280x27 | 0,0 1280x27 |
+| panel-2 rectangle | 487,751 306x49 | 487,751 306x49 |
+| Background, border | rgb(53,53,53), 1 px rgb(37,37,37) on the sides away from the edge | same |
+| panel-1: menu icon, label, tasklist handle | 3-16, 20-92, 97-100 | 4-18, 22-95, 101-104 |
+| panel-1: pager, clock, action buttons | 1031-1111, 1131-1193, 1206-1278 | 1033-1115, 1135-1192, 1208-1275 |
+| panel-2: show desktop, separator | 493-531, 539-540 | 490-531, 540-541 |
+| panel-2: four launchers | 549-586, 597-634, 645-682, 693-730 | 546-589, 602-630, 645-683, 692-731 |
+| panel-2: separator, directory menu | 739-740, 754-781 | 740-741, 748-787 |
+
+The smoke allows 1 px on the rectangles and 6 px on each run's center. The remaining
+differences come from the fonts (Open Sans against DejaVu Sans in the label, pager and
+clock), the workspace name (native Broadway reports "Workspace 0", vibeOS
+"Workspace 1"), and icon artwork (the native panel draws its own folder and gear
+fallbacks where vibeOS has Tango icons).
+
 Known deviations:
 
 | Deviation | Reason |
 | --- | --- |
 | Plugins are DOM code in one page, not GModule plugins or external processes; no plugin ABI, D-Bus or kiosk mode | A browser page cannot load native panel modules |
 | Applications Menu, Docklike, Clock and Directory Menu exist once each; Clock has no properties dialog | Each is a single DOM instance bound to fixed xfconf keys |
-| Applications Menu reads first-party `AppEntry` records; `custom-menu` is rejected | There is no Garcon or freedesktop menu parser |
-| Launcher items are menu entries or URLs, not `.desktop` files; no desktop item editor | Same reason |
-| No Notification Area, Status Tray, PulseAudio, Power Manager or other external plugins | They depend on host services that a browser cannot reach |
+| Applications Menu reads the freedesktop applications folder through garcon's `xfce-applications.menu` layout (`src/dom/appRegistry.ts`, `xdgMenu.ts`); `custom-menu` is rejected | Only the default menu file is supported |
+| Launcher items are `.desktop` files from the applications folder (or URLs); no desktop item editor | Not implemented |
+| The Notification Area is always empty; no Status Tray, PulseAudio, Power Manager or other external plugins | vibeOS's HTML applications publish no tray items, and the rest depend on host services that a browser cannot reach |
 | Intelligent auto-hide reacts to visible window overlap, not the active window state and monitor geometry | Simplified overlap model; see `XFCE_PANEL_SOURCE.md` |
 | Struts reserve the whole edge, `background-rgba` is stored as a hex string, one output only | Browser viewport model |
 

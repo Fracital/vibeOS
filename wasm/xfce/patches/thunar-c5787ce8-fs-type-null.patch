@@ -1,0 +1,29 @@
+vibeOS: fix a GLib-CRITICAL in upstream Thunar 4.21.7 (commit c5787ce8,
+still the same on Thunar master in November 2026), applied by
+wasm/xfce/thunar-wasm/build-thunar-wasm.sh after the export.
+
+thunar_g_file_get_fs_max_name_length () (thunar/thunar-gio-extensions.c)
+passes the result of thunar_g_file_get_fs_type () to g_strstr_len (), but
+that function is documented "(nullable)" and returns NULL whenever GIO
+reports no filesystem::type. GLib's local file backend
+(gio/glocalfile.c, g_local_file_query_filesystem_info ()) sets that
+attribute only for an f_type its get_fs_type () table knows; any other
+file system (on wasm32 the vibeOS kernel's, on Linux one newer than the
+table) has none. Every Create Folder, Create Document and Rename dialog
+(thunar/thunar-dialogs.c:147 and :309) then logs
+"GLib-CRITICAL **: g_strstr_len: assertion 'haystack != NULL' failed".
+The fix checks for NULL first; the result (255, the default) is what the
+code returned before, since g_strstr_len () returns NULL on the failed
+assertion.
+
+--- a/thunar/thunar-gio-extensions.c
++++ b/thunar/thunar-gio-extensions.c
+@@ -736,7 +736,7 @@
+     return 255;
+ 
+   fs_type = thunar_g_file_get_fs_type (file);
+-  if (g_strstr_len (fs_type, -1, "bcachefs") != NULL)
++  if (fs_type != NULL && g_strstr_len (fs_type, -1, "bcachefs") != NULL)
+     return 512;
+ 
+   return 255;

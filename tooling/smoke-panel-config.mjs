@@ -62,8 +62,8 @@ try {
 	// avoids disturbing the user's desktop while exercising the same UI code.
 	const state = await evaluate([
 		'(async()=>{',
-		'const {xfconf,xfconfStorageKey}=await import("/src/dom/xfconf.ts");',
-		'const {openXfceSettings}=await import("/src/dom/xfceSettings.ts");',
+		'const {xfconf,xfconfStorageKey}=await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/xfconf.ts"))??"/src/dom/xfconf.ts");',
+		'const {openXfceSettings}=await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/xfceSettings.ts"))??"/src/dom/xfceSettings.ts");',
 		'const saved=localStorage.getItem(xfconfStorageKey);',
 		'const paths=["/plugins/plugin-1/button-icon","/plugins/plugin-1/button-title","/plugins/plugin-1/show-button-title","/plugins/plugin-1/show-generic-names","/plugins/plugin-1/show-menu-icons","/plugins/plugin-1/show-tooltips"];',
 		'const originals=Object.fromEntries(paths.map(p=>[p,xfconf.getProperty("xfce4-panel",p)]));',

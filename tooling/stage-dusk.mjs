@@ -6,6 +6,7 @@ import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PATCH_REVISION, WORLD_CHUNK, patchDuskPath } from './patch-dusk-path.mjs';
 import { BACKEND_PATCH_REVISION, patchDuskBackend } from './patch-dusk-backend.mjs';
+import { LOADER_PATCH_REVISION, NATIVE_LOADER, patchDuskLoader } from './patch-dusk-loader.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const lib = join(root, 'node_modules/@nightnetwork/dusk/lib');
@@ -21,6 +22,7 @@ const upstreamWorld = readFileSync(join(lib, 'chunks', WORLD_CHUNK), 'utf8');
 const worldPatch = patchDuskPath(upstreamWorld, WORLD_CHUNK);
 const upstreamMain = readFileSync(join(lib, 'duskjs.js'), 'utf8');
 const backendPatch = patchDuskBackend(upstreamMain);
+const loaderPatch = patchDuskLoader(readFileSync(join(lib, 'assets', NATIVE_LOADER), 'utf8'));
 const stamp = join(target, '.version');
 const release = [
 	version,
@@ -31,6 +33,8 @@ const release = [
 	BACKEND_PATCH_REVISION,
 	backendPatch.upstreamSha256,
 	backendPatch.patchedSha256,
+	LOADER_PATCH_REVISION,
+	loaderPatch.patchedSha256,
 ].join('-');
 if (
 	existsSync(stamp) &&
@@ -45,7 +49,10 @@ if (
 		.digest('hex') === worldPatch.patchedSha256 &&
 	createHash('sha256')
 		.update(readFileSync(join(target, 'duskjs.js')))
-		.digest('hex') === backendPatch.patchedSha256
+		.digest('hex') === backendPatch.patchedSha256 &&
+	createHash('sha256')
+		.update(readFileSync(join(target, 'assets', NATIVE_LOADER)))
+		.digest('hex') === loaderPatch.patchedSha256
 ) {
 	process.exit(0);
 }
@@ -57,6 +64,7 @@ cpSync(lib, target, {
 });
 writeFileSync(join(target, 'chunks', WORLD_CHUNK), worldPatch.patched);
 writeFileSync(join(target, 'duskjs.js'), backendPatch.patched);
+writeFileSync(join(target, 'assets', NATIVE_LOADER), loaderPatch.patched);
 writeFileSync(join(target, 'loader.js'), "import * as dusk from './duskjs.js';\nwindow.vibeDusk = dusk;\n");
 for (const [packageName, from] of [
 	['DUSK-LICENSE', join(root, 'node_modules/@nightnetwork/dusk/LICENSE')],

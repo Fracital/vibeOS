@@ -10,8 +10,8 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const cases = [
 	['desktop', null, null, null, 150],
 	['settings', 'initSettings()', 'Settings', 'vibeOS settings', 250],
-	['editor', 'initTextEditor()', 'Office', 'Text Editor', 250],
-	['terminal', 'initJsTerm()', 'System', 'JS Terminal', 400],
+	['editor', 'initTextEditor()', 'Accessories', 'Text Editor', 250],
+	['terminal', 'initJsTerm()', 'Development', 'JS Terminal', 400],
 	['wallpaper', 'initWallpaperPicker()', 'Settings', 'Wallpaper Picker', 250],
 	['floppybird', 'initLinuxVM("floppybird")', 'Games', 'Floppy Bird', 2400],
 ];

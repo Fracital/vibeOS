@@ -80,8 +80,10 @@ const openMenu = async (path) => {
 	}
 };
 const openBuiltin = async (label) => {
+	// an install writes its desktop file asynchronously (src/dom/appRegistry.ts)
+	await waitFor('window.vibeosApps.list().some((entry) => entry.name === ' + JSON.stringify(label) + ')', Boolean, label + ' in the applications folder');
 	await evaluate('document.querySelector(".vo-applications")?.click()');
-	await openMenu(['System', 'WebAssembly Apps', label]);
+	await openMenu(['Other', label]);
 	await waitFor(
 		'document.querySelector(".vo-wasm-frame")?.dataset.wasmLoaded',
 		(value) => value === 'true',
@@ -228,9 +230,12 @@ try {
 		// It reports observations through the existing log bridge, without
 		// giving the parent access to the cross-origin iframe DOM.
 		const fixture = '/wasm-apps/security-probe/manifest.json';
+		const probeId = 'vibeos_security_probe';
 		try {
 			await evaluate(
-				'(async()=>{const apps=await import("/src/dom/wasmApps.ts");' +
+				// the page's own module instance (vite gives a module changed since the
+				// server started a ?t= URL, and a bare import would be a second copy)
+					'(async()=>{const apps=await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/wasmApps.ts"))??"/src/dom/wasmApps.ts");' +
 					'await apps.installWasmApp(' +
 					JSON.stringify(new URL(fixture, origin).href) +
 					');return true;})()'
@@ -255,6 +260,11 @@ try {
 				if (await evaluate('!!document.querySelector(".vo-wasm-frame")').catch(() => false))
 					await closeBuiltin();
 			} finally {
+				// the install's desktop file goes with it (src/dom/appRegistry.ts)
+				await evaluate(
+					'(async()=>{const apps=await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/wasmApps.ts"))??"/src/dom/wasmApps.ts");' +
+						'if(!(' + JSON.stringify(initialStorage) + '??"").includes(' + JSON.stringify('"' + probeId + '"') + '))apps.uninstallWasmApp(' + JSON.stringify(probeId) + ');return true;})()'
+				);
 				await evaluate(
 					'(()=>{const old=' +
 						JSON.stringify(initialStorage) +
@@ -280,7 +290,7 @@ try {
 	});
 	await check('404, malformed manifest, and path escape rejected without installation', async () => {
 		await evaluate('document.querySelector(".vo-applications")?.click()');
-		await openMenu(['Installed Apps', 'WASM App Manager']);
+		await openMenu(['System', 'WASM App Manager']);
 		await waitFor('!!document.querySelector(".vo-wasm-install-form")', Boolean, 'WASM App Manager form');
 		// The App Manager is present in both development and production builds.
 		// Scoped fetch fixtures are restored before returning.

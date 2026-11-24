@@ -342,11 +342,26 @@ export function openNativeApp(api: DesktopAPI, spec: NativeAppSpec): DesktopWind
 			let state: NativeState = 'loading';
 
 			const setState = (next: NativeState, text = '') => {
+				// a program that ends takes its window with it, as on a real
+				// desktop: no "exited" page and no Restart button
+				if (next === 'exited') {
+					state = next;
+					content.dataset.nativeState = next;
+					// why it ended, and the runtime's log, for whoever listens
+					// (the window that would have shown it is gone)
+					window.dispatchEvent(
+						new CustomEvent('vibeos:native-exit', {
+							detail: { appId: spec.appId, title: spec.title, text, log: [...(frame()?.vibeosGtkLog ?? [])] },
+						})
+					);
+					queueMicrotask(() => win.close());
+					return;
+				}
 				state = next;
 				content.dataset.nativeState = next;
 				message.textContent = text;
 				status.hidden = next === 'running';
-				restart.hidden = next !== 'exited' && next !== 'error';
+				restart.hidden = next !== 'error';
 			};
 			const frame = (): NativeFrame | null => {
 				try {

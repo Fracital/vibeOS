@@ -108,19 +108,20 @@ try{
 		'const row=[...dialog.querySelectorAll(".vo-xfce-check")].find(e=>e.textContent?.includes("Show generic names"));'+
 		'const input=row.querySelector("input");input.checked=true;'+
 		'input.dispatchEvent(new Event("change",{bubbles:true}));})()');
-	await eventually('[...document.querySelectorAll(".vo-application-menu .vo-menu-item > span")]'+
-		'.map(item=>item.textContent).includes("Web Browser")',Boolean,'generic desktop application label');
+	// vibeos-browser.desktop: Name=vibeBrowser, GenericName=Web Browser
+	const browserLabel='document.querySelector(".vo-application-menu .vo-menu-item[data-desktop-id=\\"vibeos-browser.desktop\\"] > span")?.textContent';
+	await eventually(browserLabel,value=>value==='Web Browser','generic desktop application label');
 	await evaluate('(()=>{const dialog=document.querySelector(".vo-xfce-settings[data-page=panel]");'+
 		'const row=[...dialog.querySelectorAll(".vo-xfce-check")].find(e=>e.textContent?.includes("Show generic names"));'+
 		'const input=row.querySelector("input");input.checked=false;'+
 		'input.dispatchEvent(new Event("change",{bubbles:true}));})()');
-	await eventually('[...document.querySelectorAll(".vo-application-menu .vo-menu-item > span")]'+
-		'.map(item=>item.textContent).includes("vibeBrowser")',Boolean,'named desktop application label');
+	await eventually(browserLabel,value=>value==='vibeBrowser','named desktop application label');
 	console.log('PASS generic name preference changes actual first-party Applications entries');
 
-	await open('.vo-panel-tasks');
+	const tasklist='.vo-panel[data-panel-id="1"] > [data-plugin-type=tasklist]';
+	await open(tasklist);
 	const dock=await labels();
-	assert.equal(dock[0],'Docklike Taskbar');
+	assert.equal(dock[0],'Window Buttons');
 	assert.ok(!dock.includes('Applications Menu'));
 	await action('Panel');
 	await action('Panel Preferences...');
@@ -132,7 +133,7 @@ try{
 	await evaluate('(()=>{const dialog=[...document.querySelectorAll(".vo-xfce-settings[data-page=panel]")].at(-1);'+
 		'const row=[...dialog.querySelectorAll(".vo-xfce-check")].find(e=>e.textContent?.includes("Lock panel"));'+
 		'const input=row.querySelector("input");if(input.checked)input.click();return input.checked;})()');
-	await eventually('document.querySelectorAll(".vo-panel[data-panel-id=\'0\'] > .vo-panel-move-handle").length',
+	await eventually('document.querySelectorAll(".vo-panel[data-panel-id=\'1\'] > .vo-panel-move-handle").length',
 		count=>count===2,'Unlocked panel shows both move handles');
 	await open('.vo-panel-move-handle');
 	assert.deepEqual(await labels(),['Panel','Add New Items...','Panel Preferences...','Lock Panel','Log Out','Help','About']);
@@ -167,14 +168,20 @@ try{
 	assert.equal(await evaluate('document.querySelector("#vibeos-root")?.dataset.xfcePanelLocked'),'true');
 	console.log('PASS Lock Panel hides movement handles and Escape dismissal');
 
-	await evaluate('document.querySelector(".vo-docklike-item")?.dispatchEvent('+
+	// a window button's context menu is the window's menu, not the plugin menu
+	await evaluate('window.vibeosApps.open("text-editor")');
+	await eventually('!!document.querySelector(".vo-tasklist-button")',Boolean,'window button');
+	await evaluate('document.querySelector(".vo-tasklist-button")?.dispatchEvent('+
 		'new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:140,clientY:12}))');
-	assert.equal(await evaluate('!document.querySelector(".vo-docklike-popup")?.hidden'),true);
-	assert.equal(await evaluate('!!document.querySelector(".vo-panel-popup")'),false);
-	console.log('PASS Docklike item context menu is not intercepted by panel menu');
+	await eventually('!!document.querySelector(".vo-panel-popup")',Boolean,'window menu');
+	const windowMenu=await labels();
+	assert.equal(windowMenu[0],'Minimize');
+	assert.ok(windowMenu.includes('Close') && !windowMenu.includes('Panel'),'window menu '+JSON.stringify(windowMenu));
+	await evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
+	console.log('PASS Window Buttons item context menu is the window menu, not the panel menu');
 
 	await send('Emulation.setDeviceMetricsOverride',{width:420,height:600,deviceScaleFactor:1,mobile:false});
-	await evaluate('document.querySelector(".vo-panel-tasks")?.dispatchEvent('+
+	await evaluate('document.querySelector('+JSON.stringify(tasklist)+')?.dispatchEvent('+
 		'new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:414,clientY:14}))');
 	const rect=await evaluate('(()=>{const menu=document.querySelector(".vo-panel-popup");'+
 		'const r=menu?.getBoundingClientRect();return {open:!!menu,right:r?.right,bottom:r?.bottom};})()');

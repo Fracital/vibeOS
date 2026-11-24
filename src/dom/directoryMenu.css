@@ -10,7 +10,7 @@
 	border-right: 1px solid #484848;
 	background: #292929;
 	color: #fff;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 .vo-directory-menu-button:hover,
 .vo-directory-menu-button:focus-visible,
@@ -56,7 +56,7 @@
 	color: inherit;
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
+	cursor: var(--vo-cursor-pointer, pointer);
 }
 .vo-directory-menu-entry:hover,
 .vo-directory-menu-entry:focus-visible {

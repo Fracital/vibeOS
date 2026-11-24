@@ -48,7 +48,7 @@
 }
 .vo-panel-popup-item:disabled {
 	opacity: 0.55;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-panel-popup-item:disabled:hover {
 	background: none;

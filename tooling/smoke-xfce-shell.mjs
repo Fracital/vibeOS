@@ -1,0 +1,652 @@
+// Real Chromium verification of the native XFCE shell takeover. The full
+// build paints the legacy shell first, opens an HTML window before the native
+// session is ready, then checks the native panel, xfdesktop, native tasklist,
+// Applications Menu, keyboard behavior and restoration after session death.
+// The lite build and the embedded desktop keep the legacy shell.
+//
+// The script starts its own headless Chromium with a fresh profile and stops
+// it on exit. It uses only real page UI, the public application registry and
+// the native session's existing page API. No application test hooks are needed.
+//
+//   VIBEOS_TEST_URL=http://127.0.0.1:4484/ \
+//   VIBEOS_LITE_URL=http://127.0.0.1:4485/ \
+//   VIBEOS_CDP_PORT=9484 node tooling/smoke-xfce-shell.mjs
+//
+// --baseline checks only the legacy first paint and lite behavior. This mode
+// is useful while the takeover implementation is still being built.
+// VIBEOS_CHROMIUM selects the browser binary, VIBEOS_SHELL_SLOW scales the
+// timeouts and VIBEOS_SHELL_SCRATCH selects the scratch profile parent.
+// Screenshots and the session log go to .parity/xfce-shell/.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4484/';
+const liteOrigin = process.env.VIBEOS_LITE_URL ?? 'http://127.0.0.1:4485/';
+const port = process.env.VIBEOS_CDP_PORT ?? '9484';
+const chromium = process.env.VIBEOS_CHROMIUM ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
+const slow = Number(process.env.VIBEOS_SHELL_SLOW ?? '1') || 1;
+const scratch = process.env.VIBEOS_SHELL_SCRATCH ?? tmpdir();
+const baseline = process.argv.includes('--baseline');
+const cdpUrl = `http://127.0.0.1:${port}`;
+const shots = join(repo, '.parity/xfce-shell');
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const T = (ms) => Math.round(ms * slow);
+const width = 1280;
+const height = 800;
+const DOCK = 6;
+const DESKTOP = 7;
+
+class Cdp {
+	constructor(socket) {
+		this.socket = socket;
+		this.id = 0;
+		this.pending = new Map();
+		this.listeners = [];
+		socket.addEventListener('message', ({data}) => {
+			const message = JSON.parse(data);
+			if(message.method)for(const listener of this.listeners)listener(message);
+			if(!message.id || !this.pending.has(message.id))return;
+			const {resolve, reject, timer} = this.pending.get(message.id);
+			clearTimeout(timer);
+			this.pending.delete(message.id);
+			if(message.error)reject(Error(JSON.stringify(message.error)));
+			else resolve(message.result);
+		});
+	}
+	static async connect(url) {
+		const socket = new WebSocket(url);
+		await new Promise((resolve, reject) => {
+			socket.addEventListener('open', resolve, {once: true});
+			socket.addEventListener('error', reject, {once: true});
+		});
+		return new Cdp(socket);
+	}
+	on(listener) {
+		this.listeners.push(listener);
+	}
+	send(method, params = {}, sessionId) {
+		const id = ++this.id;
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.pending.delete(id);
+				reject(Error('CDP timeout: ' + method));
+			}, T(60000));
+			this.pending.set(id, {resolve, reject, timer});
+			this.socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}));
+		});
+	}
+	async eval(expression, sessionId) {
+		const reply = await this.send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, sessionId);
+		if(reply.exceptionDetails)throw Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+		return reply.result.value;
+	}
+	async until(expression, label, timeout = T(30000)) {
+		return poll(label, () => this.eval(expression), (value) => value != null && value !== false && !String(value).startsWith('error: '), timeout);
+	}
+	async move(x, y, buttons = 0) {
+		await this.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, ...(buttons ? {button: 'left', buttons} : {})});
+	}
+	async click(x, y, button = 'left') {
+		const buttons = {left: 1, right: 2}[button];
+		await this.move(x, y);
+		await pause(60);
+		await this.send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button, buttons, clickCount: 1});
+		await pause(70);
+		await this.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button, buttons: 0, clickCount: 1});
+	}
+	async key(key, mods = 0) {
+		const named = {
+			Enter: {code: 'Enter', keyCode: 13},
+			Escape: {code: 'Escape', keyCode: 27, text: '\u001b'},
+			End: {code: 'End', keyCode: 35},
+			Home: {code: 'Home', keyCode: 36},
+			ArrowDown: {code: 'ArrowDown', keyCode: 40},
+			ArrowRight: {code: 'ArrowRight', keyCode: 39},
+			Meta: {code: 'MetaLeft', keyCode: 91},
+		}[key];
+		const upper = key.toUpperCase();
+		const info = named ?? {code: /[a-z]/i.test(key) ? `Key${upper}` : '', keyCode: upper.charCodeAt(0), text: key};
+		const base = {key, code: info.code, windowsVirtualKeyCode: info.keyCode, nativeVirtualKeyCode: info.keyCode, modifiers: mods};
+		await this.send('Input.dispatchKeyEvent', {type: info.text ? 'keyDown' : 'rawKeyDown', ...base, ...(info.text ? {text: info.text, unmodifiedText: info.text} : {})});
+		await pause(40);
+		await this.send('Input.dispatchKeyEvent', {type: 'keyUp', ...base, modifiers: key === 'Meta' ? 0 : mods});
+		await pause(40);
+	}
+	async shot(name) {
+		const {data} = await this.send('Page.captureScreenshot', {format: 'png'});
+		await writeFile(join(shots, name), Buffer.from(data, 'base64'));
+		return '.parity/xfce-shell/' + name;
+	}
+}
+
+const pass = (line) => console.log('PASS ' + line);
+const errors = [];
+const targets = new Map();
+let browser = null;
+let profile = null;
+let tab = null;
+
+async function poll(label, read, test, timeout = T(30000)) {
+	const deadline = Date.now() + timeout;
+	let last;
+	while(Date.now() < deadline){
+		last = await read().catch((error) => ({error: error.message}));
+		if(last != null && !last.error && test(last))return last;
+		await pause(150);
+	}
+	throw Error(`Timeout waiting for ${label}: ${JSON.stringify(last)?.slice(0, 4000)}`);
+}
+
+const startChromium = async () => {
+	assert.ok(/^\d+$/.test(port), 'VIBEOS_CDP_PORT must be a numeric port');
+	assert.notEqual(port, '9357', 'port 9357 is not this smoke\'s Chromium');
+	try {
+		await fetch(cdpUrl + '/json/version');
+		throw Error(`something already listens on CDP port ${port}; this smoke starts its own Chromium`);
+	} catch(error) {
+		if(!String(error.message).includes('fetch failed'))throw error;
+	}
+	mkdirSync(scratch, {recursive: true});
+	profile = mkdtempSync(join(scratch, 'vbxshell-profile-'));
+	browser = spawn(chromium, [
+		'--headless=new',
+		`--remote-debugging-port=${port}`,
+		'--remote-debugging-address=127.0.0.1',
+		`--user-data-dir=${profile}`,
+		'--no-first-run',
+		'--no-default-browser-check',
+		'--disable-background-timer-throttling',
+		'--disable-renderer-backgrounding',
+		`--window-size=${width},${height}`,
+		'about:blank',
+	], {stdio: 'ignore'});
+	const deadline = Date.now() + T(30000);
+	while(Date.now() < deadline){
+		try {
+			const version = await (await fetch(cdpUrl + '/json/version')).json();
+			if(version.webSocketDebuggerUrl)return;
+		} catch {}
+		await pause(150);
+	}
+	throw Error('Chromium did not open its CDP port');
+};
+
+const stopChromium = async () => {
+	if(browser && browser.exitCode == null && browser.signalCode == null){
+		const exited = new Promise((resolve) => browser.once('exit', resolve));
+		browser.kill('SIGTERM');
+		const timer = setTimeout(() => browser.kill('SIGKILL'), 5000);
+		await exited;
+		clearTimeout(timer);
+	}
+	if(profile)rmSync(profile, {recursive: true, force: true});
+};
+
+for(const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']){
+	process.once(signal, () => {
+		console.error(`FAIL stopped by ${signal}`);
+		void stopChromium().finally(() => process.exit(1));
+	});
+}
+
+// The injected observer only records the real DOM. In particular, the first
+// painted desktop is captured before the native session can take it over.
+const observerSource = `(() => {
+	const states = [];
+	const visible = (node) => {
+		if(!node || node.hidden)return false;
+		const style = getComputedStyle(node);
+		return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+	};
+	const snapshot = (label) => {
+		const panels = [...document.querySelectorAll('.vo-panel')];
+		const frames = [...document.querySelectorAll('iframe')].filter((frame) => {
+			try{return !!frame.contentWindow.vibeosSession;}catch{return false;}
+		});
+		const state = {
+			label,
+			at: performance.now(),
+			booted: document.querySelector('#vibeos-root')?.dataset.booted === 'true',
+			legacyPanels: panels.filter(visible).length,
+			applications: visible(document.querySelector('.vo-applications')),
+			wallpaper: visible(document.querySelector('.vo-wallpaper')),
+			nativeFrames: frames.length,
+			visibleNativeFrames: frames.filter(visible).length,
+		};
+		states.push(state);
+		return state;
+	};
+	window.__xfceShellSmoke = {states, snapshot};
+	const watch = () => {
+		const root = document.querySelector('#vibeos-root');
+		if(root?.dataset.booted === 'true' && document.querySelector('.vo-panel')){
+			snapshot('desktop-boot');
+			requestAnimationFrame(() => snapshot('desktop-first-paint'));
+			return;
+		}
+		requestAnimationFrame(watch);
+	};
+	requestAnimationFrame(watch);
+})();`;
+
+const navigate = async (url, onBoot = null) => {
+	await tab.eval('window.__xfceShellOldDocument = true').catch(() => {});
+	await tab.send('Page.navigate', {url});
+	await tab.until('!window.__xfceShellOldDocument && document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot', T(60000));
+	if(onBoot)await onBoot();
+	await tab.until('window.__xfceShellSmoke?.states.find(s => s.label === "desktop-first-paint")', 'the first painted desktop');
+	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	assert.equal(await tab.eval('crossOriginIsolated'), true, 'the desktop must be cross-origin isolated');
+};
+
+const firstPaint = () => tab.eval('window.__xfceShellSmoke.states.find(s => s.label === "desktop-first-paint")');
+const legacyState = () => tab.eval(`(() => {
+	const visible = (node) => {
+		if(!node || node.hidden)return false;
+		const style = getComputedStyle(node);
+		return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+	};
+	return {
+		panels: [...document.querySelectorAll('.vo-panel')].filter(visible).length,
+		applications: visible(document.querySelector('.vo-applications')),
+		wallpaper: visible(document.querySelector('.vo-wallpaper')),
+		desktopIcons: visible(document.querySelector('.vo-desktop-icons')),
+		menu: visible(document.querySelector('.vo-application-menu')),
+		nativeFrames: [...document.querySelectorAll('iframe')].filter((frame) => {
+			try{return !!frame.contentWindow.vibeosSession;}catch{return false;}
+		}).length,
+	};
+})()`);
+const workarea = () => tab.eval(`(() => {
+	const style = getComputedStyle(document.querySelector('#vibeos-root'));
+	return Object.fromEntries(['top', 'right', 'bottom', 'left'].map(edge => [edge, parseFloat(style.getPropertyValue('--vo-workarea-' + edge)) || 0]));
+})()`);
+const windowState = (id) => tab.eval(`(() => {
+	const node = document.querySelector('.vo-window[data-window-id=' + JSON.stringify(${JSON.stringify(id)}) + ']');
+	if(!node)return null;
+	const rect = node.getBoundingClientRect();
+	return {
+		id: node.dataset.windowId,
+		appId: node.dataset.appId,
+		title: node.querySelector('.vo-window-title')?.textContent ?? '',
+		icon: node.querySelector('.vo-title-icon')?.src ?? '',
+		active: node.classList.contains('vo-active'),
+		maximized: node.classList.contains('vo-maximized'),
+		hidden: node.hidden,
+		inert: node.inert,
+		bounds: {x: rect.x, y: rect.y, width: rect.width, height: rect.height},
+	};
+})()`);
+const openHtmlApp = async (appId, css) => {
+	assert.equal(await tab.eval(`window.vibeosApps.open(${JSON.stringify(appId)})`), true, `open ${appId}`);
+	return tab.until(`document.querySelector('.vo-window${css}')?.dataset.windowId ?? null`, `${appId} window`);
+};
+const nativeProcesses = () => tab.eval(`(() => {
+	for(const frame of document.querySelectorAll('iframe')){
+		try {
+			const session = frame.contentWindow.vibeosSession;
+			if(session)return session.processes();
+		}catch{}
+	}
+	return null;
+})()`);
+const shellState = () => tab.eval(`({
+	version: window.vibeosNativeShell?.version ?? 0,
+	state: window.vibeosNativeShell?.state() ?? 'missing',
+	windows: window.vibeosNativeShell?.windows() ?? [],
+})`);
+const nativeToplevels = () => tab.eval(`(() => {
+	for(const frame of document.querySelectorAll('iframe')){
+		try {
+			const daemon = frame.contentWindow.vibeosDaemon;
+			if(frame.contentWindow.vibeosSession && daemon)
+				return daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json());
+		}catch{}
+	}
+	return '[]';
+})()`).then((text) => JSON.parse(text));
+const nativeLog = () => tab.eval(`(() => {
+	for(const frame of document.querySelectorAll('iframe')){
+		try {if(frame.contentWindow.vibeosSession)return frame.contentWindow.vibeosGtkLog ?? [];}catch{}
+	}
+	return [];
+})()`);
+const visibleMenu = (list) => list.find((top) => top.temp && top.visible && top.x < 60 && top.height > 40);
+const openNativeMenu = async () => {
+	await tab.click(50, 13);
+	return poll('the native Applications Menu', nativeToplevels, (list) => visibleMenu(list) != null, T(15000));
+};
+const closeNativeMenu = async () => {
+	// Escape dismisses the panel's menu; a second click on the Applications
+	// button lands inside the menu popup (it opens under the button) and
+	// activates an entry instead of closing it
+	await tab.key('Escape');
+	await poll('the native Applications Menu to close', nativeToplevels, (list) => visibleMenu(list) == null, T(10000));
+};
+const nativeMenuPath = (appId, desktopId = null) => tab.eval(`(() => {
+	const apps = window.vibeosApps.list();
+	const wanted = ${JSON.stringify(desktopId)} ?? apps.find(app => app.appId === ${JSON.stringify(appId)})?.id;
+	const menu = window.vibeosApps.menu();
+	const visit = (node, trail) => {
+		const items = node.items.filter(item => item !== '---');
+		for(let index = 0; index < items.length; index++){
+			const item = items[index];
+			const step = {index, name: typeof item === 'string' ? apps.find(app => app.id === item)?.name ?? item : item.name};
+			if(item === wanted)return [...trail, step];
+			if(typeof item === 'object'){
+				const found = visit(item, [...trail, step]);
+				if(found)return found;
+			}
+		}
+		return null;
+	};
+	return visit(menu, []);
+})()`);
+const launchFromNativeMenu = async (appId, desktopId = null, shotName) => {
+	const path = await nativeMenuPath(appId, desktopId);
+	assert.ok(path?.length, `native menu has ${desktopId ?? appId}`);
+	await openNativeMenu();
+	for(let depth = 0; depth < path.length; depth++){
+		const step = path[depth];
+		if(depth === 0){
+			for(let i = 0; i <= step.index; i++)await tab.key('ArrowDown');
+		}else{
+			await tab.key('ArrowRight');
+			await poll(`the ${step.name} submenu`, nativeToplevels, (list) => list.filter((top) => top.temp && top.visible).length >= depth + 1, T(10000));
+			for(let i = 0; i < step.index; i++)await tab.key('ArrowDown');
+		}
+	}
+	if(shotName)await tab.shot(shotName);
+	await tab.key('Enter');
+	await poll(`${path.at(-1).name} to close the native menu`, nativeToplevels, (list) => visibleMenu(list) == null, T(15000));
+	return path.map((step) => step.name).join(' > ');
+};
+const nativePanel = (list) => list.filter((top) => top.type_hint === DOCK && top.visible).sort((a, b) => a.y - b.y)[0];
+const nativePanelWorkarea = (list) => {
+	const area = {top: 0, right: 0, bottom: 0, left: 0};
+	for(const panel of list.filter((top) => top.type_hint === DOCK && top.visible)){
+		const right = panel.x + panel.width;
+		const bottom = panel.y + panel.height;
+		const horizontal = panel.width >= panel.height;
+		if(horizontal && panel.y <= 0)area.top = Math.max(area.top, Math.min(height, bottom));
+		if(horizontal && bottom >= height)area.bottom = Math.max(area.bottom, Math.min(height, height - panel.y));
+		if(!horizontal && panel.x <= 0)area.left = Math.max(area.left, Math.min(width, right));
+		if(!horizontal && right >= width)area.right = Math.max(area.right, Math.min(width, width - panel.x));
+	}
+	return area;
+};
+const tasklistPoint = async (index) => {
+	const panel = nativePanel(await nativeToplevels());
+	assert.ok(panel, 'the native top panel');
+	return {x: panel.x + 200 + index * 200, y: panel.y + Math.round(panel.height / 2)};
+};
+const shellWindow = async (id) => (await shellState()).windows.find((win) => win.id === id);
+const checkLite = async () => {
+	await navigate(liteOrigin);
+	await pause(1000);
+	const state = await legacyState();
+	assert.ok(state.panels > 0 && state.applications && state.wallpaper, `lite keeps the visible legacy shell: ${JSON.stringify(state)}`);
+	assert.equal(state.nativeFrames, 0, 'lite starts no native session frame');
+	const nativeApps = await tab.eval('window.vibeosApps.list().filter(app => /native/i.test(app.id + " " + app.name)).map(app => app.id)');
+	assert.deepEqual(nativeApps, [], 'lite has no native application entries');
+	pass(`lite keeps the legacy panel, Applications button and wallpaper, starts no native session and lists no native applications; screenshot ${await tab.shot('90-lite.png')}`);
+};
+
+const checkFirstPaint = async () => {
+	const first = await firstPaint();
+	assert.ok(first?.booted && first.legacyPanels > 0 && first.applications && first.wallpaper, `legacy shell at the first desktop paint: ${JSON.stringify(first)}`);
+	assert.equal(first.visibleNativeFrames, 0, 'no native shell covers the first desktop paint');
+	pass(`legacy panel, Applications button and wallpaper are visible at the first desktop paint (${first.at.toFixed(1)} ms), with no visible native frame; screenshot ${await tab.shot('01-legacy-first-paint.png')}`);
+};
+
+const runBaseline = async () => {
+	await navigate(origin);
+	await checkFirstPaint();
+	const before = await workarea();
+	const demoWindow = await openHtmlApp('windowtest', ':has(.vo-app-demo)');
+	const state = await windowState(demoWindow);
+	assert.equal(state.title, 'spicy!', 'the pre-takeover HTML window has its real title');
+	assert.ok(state.icon, 'the pre-takeover HTML window has its icon');
+	assert.deepEqual(await workarea(), before, 'opening an HTML window does not change the workarea');
+	pass(`public window.vibeosApps.open('windowtest') opened "${state.title}" with its icon inside the unchanged workarea ${JSON.stringify(before)}`);
+	await checkLite();
+};
+
+const runNativeSuite = async () => {
+	let beforeArea;
+	let beforeId;
+	let before;
+	await navigate(origin, async () => {
+		assert.notEqual((await shellState()).state, 'native', 'the HTML window opens before native takeover');
+		beforeArea = await workarea();
+		beforeId = await openHtmlApp('windowtest', ':has(.vo-app-demo)');
+		before = await windowState(beforeId);
+		assert.notEqual((await shellState()).state, 'native', 'the HTML window exists before native takeover');
+	});
+	await checkFirstPaint();
+	assert.equal(before.title, 'spicy!', 'the pre-takeover HTML window title');
+	assert.ok(before.icon, 'the pre-takeover HTML window icon');
+	const initialApps = await tab.eval('window.vibeosApps.list().map(app => app.id)');
+	assert.equal(new Set(initialApps).size, initialApps.length, 'the applications folder has no duplicate desktop ids');
+	pass(`"${before.title}" is open before takeover with its icon at ${JSON.stringify(before.bounds)}; workarea ${JSON.stringify(beforeArea)}`);
+
+	const started = Date.now();
+	const processes = await poll('the native XFCE shell takeover', async () => {
+		const shell = await shellState();
+		const list = await nativeProcesses();
+		if(shell.state !== 'native' || !list)return null;
+		const names = new Set(list.map((proc) => proc.name));
+		const tops = await nativeToplevels();
+		const panels = tops.filter((top) => top.type_hint === DOCK && top.visible);
+		const settled = panels.length === 2 && panels.every((panel) => panel.x >= 0 && panel.y >= 0 && panel.x + panel.width <= width && panel.y + panel.height <= height);
+		const desktop = tops.find((top) => top.type_hint === DESKTOP && top.visible);
+		return names.has('xfce4-panel') && names.has('xfdesktop') && settled && desktop ? {shell, list, tops, desktop} : null;
+	}, (value) => value != null, T(180000));
+	assert.equal(processes.shell.version, 1, 'window.vibeosNativeShell version');
+	const nativeArea = nativePanelWorkarea(processes.tops);
+	assert.deepEqual((await windowState(beforeId))?.bounds, before.bounds, 'native takeover does not move the existing HTML window');
+	const legacy = await legacyState();
+	assert.equal(legacy.panels, 0, 'native takeover hides every legacy panel');
+	assert.equal(legacy.applications, false, 'native takeover hides the legacy Applications button');
+	assert.equal(legacy.wallpaper, false, 'native takeover hides the legacy wallpaper');
+	assert.equal(legacy.desktopIcons, false, 'native takeover hides legacy desktop icons');
+	assert.equal(legacy.menu, false, 'native takeover leaves no legacy Applications Menu open');
+	const panels = processes.tops.filter((top) => top.type_hint === DOCK && top.visible);
+	assert.equal(panels.length, 2, 'exactly the two upstream default panels');
+	assert.ok(nativePanel(processes.tops).width >= width - 1, 'the native top panel spans the viewport');
+	assert.ok(processes.desktop.width >= width - 1 && processes.desktop.height >= height - 1, 'xfdesktop covers the viewport');
+	const offered = await poll('the pre-takeover window in the native tasklist bridge', async () => (await shellState()).windows, (list) => list.filter((win) => win.id === beforeId).length === 1, T(15000));
+	assert.equal(offered.length, 1, 'only the existing HTML window is offered, with no duplicate');
+	assert.equal(offered[0].title, (await windowState(beforeId)).title, 'native tasklist title matches the HTML titlebar');
+	assert.equal(offered[0].icon, (await windowState(beforeId)).icon, 'native tasklist icon matches the HTML titlebar icon');
+	const nativeApps = await tab.eval('window.vibeosApps.list().map(app => app.id)');
+	assert.equal(new Set(nativeApps).size, nativeApps.length, 'the native applications folder has no duplicate desktop ids');
+	const manager = processes.list.some((proc) => proc.name === 'xfce4-session') ? 'xfce4-session, ' : '';
+	pass(`native takeover in ${Date.now() - started} ms: ${manager}one xfce4-panel and one xfdesktop; two native panels and a ${processes.desktop.width}x${processes.desktop.height} desktop; legacy panel, wallpaper and icons hidden; "${offered[0].title}" appears once with its title and icon, native panel workarea ${JSON.stringify(nativeArea)} and HTML demo bounds unchanged; screenshot ${await tab.shot('02-native-takeover.png')}`);
+
+	// Super is global even with an HTML window active, and opens the native menu.
+	await tab.key('Meta', 4);
+	await poll('Super to open the native Applications Menu', nativeToplevels, (list) => visibleMenu(list) != null, T(10000));
+	assert.equal((await legacyState()).menu, false, 'Super does not open the hidden legacy menu');
+	const superShot = await tab.shot('03-super-native-menu.png');
+	await closeNativeMenu();
+	pass(`Super with the HTML demo active opens the native Applications Menu, not the legacy menu; screenshot ${superShot}`);
+
+	// Launch a vibeOS application through the real native Garcon menu. It is
+	// also the HTML window opened after takeover.
+	const markdownPath = await launchFromNativeMenu('markdown', null, '04-native-menu-markdown.png');
+	const afterId = await tab.until('document.querySelector(\'.vo-window:has(.vo-app-doc-viewer)\')?.dataset.windowId ?? null', 'Markdown from the native menu');
+	const after = await windowState(afterId);
+	const offeredTwo = await poll('both HTML windows in the native tasklist bridge', async () => (await shellState()).windows, (list) => list.filter((win) => win.id === beforeId || win.id === afterId).length === 2 && list.length === 2, T(15000));
+	for(const id of [beforeId, afterId]){
+		const dom = await windowState(id);
+		const entries = offeredTwo.filter((win) => win.id === id);
+		assert.equal(entries.length, 1, `one native tasklist stand-in for ${id}`);
+		assert.deepEqual([entries[0].title, entries[0].icon], [dom.title, dom.icon], `native title and icon for ${id}`);
+	}
+	assert.deepEqual(await tab.eval('window.vibeosApps.list().map(app => app.id)'), nativeApps, 'launching from the native menu adds no registry entries or launchers');
+	pass(`native Applications Menu ${markdownPath} launched vibeOS "${after.title}" with its icon; pre- and post-takeover HTML windows each appear exactly once with matching title and icon, and the applications folder is unchanged; screenshot ${await tab.shot('05-two-html-windows.png')}`);
+
+	// Two HTML windows occupy the first two 200 px tasklist buttons. Drive all
+	// actions through xfce4-panel, then read both the bridge and the real DOM.
+	const postPoint = await tasklistPoint(1);
+	await tab.click(postPoint.x, postPoint.y);
+	await poll('the native tasklist to minimize Markdown', async () => ({shell: await shellWindow(afterId), dom: await windowState(afterId)}), (value) => value.shell?.minimized && value.dom?.hidden, T(10000));
+	const minimizedShot = await tab.shot('06-tasklist-minimized.png');
+	await tab.click(postPoint.x, postPoint.y);
+	await poll('the native tasklist to restore Markdown', async () => ({shell: await shellWindow(afterId), dom: await windowState(afterId)}), (value) => value.shell && !value.shell.minimized && value.shell.active && value.dom && !value.dom.hidden && value.dom.active, T(10000));
+
+	// The second action-menu item is Maximize. A maximized HTML window proves
+	// the actual workarea left by the native panels, not stale legacy CSS.
+	await tab.click(postPoint.x, postPoint.y, 'right');
+	await poll('Markdown native action menu for Maximize', nativeToplevels, (list) => list.some((top) => top.temp && top.visible && top.height > 100), T(10000));
+	await tab.key('Home');
+	await tab.key('ArrowDown');
+	await tab.key('Enter');
+	const maximized = await poll('native tasklist Maximize to fill the native workarea', () => windowState(afterId), (value) => value?.maximized, T(10000));
+	assert.deepEqual(maximized.bounds, {
+		x: nativeArea.left,
+		y: nativeArea.top,
+		width: width - nativeArea.left - nativeArea.right,
+		height: height - nativeArea.top - nativeArea.bottom,
+	}, 'maximized HTML window fills the native panel workarea');
+	const workareaShot = await tab.shot('06b-native-workarea.png');
+	await tab.click(postPoint.x, postPoint.y, 'right');
+	await poll('Markdown native action menu for Unmaximize', nativeToplevels, (list) => list.some((top) => top.temp && top.visible && top.height > 100), T(10000));
+	await tab.key('Home');
+	await tab.key('ArrowDown');
+	await tab.key('Enter');
+	await poll('native tasklist Unmaximize to restore Markdown', () => windowState(afterId), (value) => value && !value.maximized, T(10000));
+	assert.deepEqual((await windowState(afterId)).bounds, after.bounds, 'Unmaximize restores Markdown geometry');
+	pass(`native tasklist Maximize made Markdown ${maximized.bounds.width}x${maximized.bounds.height} at (${maximized.bounds.x},${maximized.bounds.y}), exactly the native workarea ${JSON.stringify(nativeArea)}, and Unmaximize restored its original bounds; screenshot ${workareaShot}`);
+
+	const prePoint = await tasklistPoint(0);
+	await tab.click(prePoint.x, prePoint.y);
+	await poll('the native tasklist to activate the HTML demo', async () => ({shell: await shellWindow(beforeId), dom: await windowState(beforeId)}), (value) => value.shell?.active && value.dom?.active && !value.dom.hidden, T(10000));
+	await tab.click(prePoint.x, prePoint.y);
+	await poll('the native tasklist to minimize the HTML demo', async () => ({shell: await shellWindow(beforeId), dom: await windowState(beforeId)}), (value) => value.shell?.minimized && value.dom?.hidden, T(10000));
+	await tab.click(prePoint.x, prePoint.y);
+	await poll('the native tasklist to restore the HTML demo', async () => ({shell: await shellWindow(beforeId), dom: await windowState(beforeId)}), (value) => value.shell?.active && !value.shell.minimized && value.dom?.active && !value.dom.hidden, T(10000));
+	assert.deepEqual((await windowState(beforeId)).bounds, before.bounds, 'activate, minimize and restore never change HTML demo geometry');
+	pass(`native tasklist buttons minimized and restored "${after.title}", then activated, minimized and restored "${before.title}"; both DOM and bridge state agree, and HTML demo geometry is unchanged; screenshot ${minimizedShot}`);
+
+	await tab.click(prePoint.x, prePoint.y, 'right');
+	const actionMenu = await poll('the native tasklist window action menu', nativeToplevels, (list) => list.some((top) => top.temp && top.visible && top.height > 100), T(10000));
+	await tab.shot('07-tasklist-window-menu.png');
+	await tab.key('End');
+	await tab.key('Enter');
+	await poll('Close in the native tasklist action menu', async () => ({dom: await windowState(beforeId), shell: await shellWindow(beforeId)}), (value) => value.dom == null && value.shell == null, T(15000));
+	assert.equal((await shellState()).windows.filter((win) => win.id === afterId).length, 1, 'closing the HTML demo leaves Markdown listed once');
+	pass(`right-click on the HTML demo's native tasklist button opened its upstream action menu; End and Enter chose Close, removing the real HTML window and its only stand-in while Markdown stayed listed once`);
+
+	// A native application from the same native menu is a real process and GTK
+	// window, not an extra HTML stand-in or application registry entry.
+	const mousePath = await launchFromNativeMenu(null, 'org.xfce.mousepad.desktop', '08-native-menu-mousepad.png');
+	const mousepad = await poll('Mousepad from the native Applications Menu', async () => {
+		const procs = await nativeProcesses();
+		const proc = procs?.find((p) => p.name === 'mousepad');
+		const dom = await tab.eval(`(() => {
+			const node = document.querySelector('.vo-window[data-gtk-program="mousepad"]');
+			if(!node)return null;
+			return {id: node.dataset.windowId, appId: node.dataset.appId, title: node.querySelector('.vo-window-title')?.textContent ?? '', icon: node.querySelector('.vo-title-icon')?.src ?? ''};
+		})()`);
+		return proc && dom ? {proc, dom} : null;
+	}, (value) => value != null, T(120000));
+	assert.equal(mousepad.dom.appId, 'native-mousepad', 'Mousepad window identity');
+	assert.match(mousepad.dom.title, /Mousepad$/, 'Mousepad native window title');
+	assert.ok(mousepad.dom.icon, 'Mousepad native window icon');
+	assert.equal((await shellState()).windows.filter((win) => win.id === afterId).length, 1, 'Mousepad adds no duplicate HTML stand-in');
+	assert.deepEqual(await tab.eval('window.vibeosApps.list().map(app => app.id)'), nativeApps, 'native launch adds no menu entries or launchers');
+	const running = await nativeProcesses();
+	for(const name of ['xfce4-panel', 'xfdesktop', 'mousepad'])assert.equal(running.filter((proc) => proc.name === name).length, 1, `one ${name} process`);
+	if(running.some((proc) => proc.name === 'xfce4-session'))assert.equal(running.filter((proc) => proc.name === 'xfce4-session').length, 1, 'one xfce4-session process');
+	pass(`native Applications Menu ${mousePath} started mousepad[${mousepad.proc.pid}] as "${mousepad.dom.title}" with its native icon and identity; one session, panel, desktop and Mousepad, no duplicate entries, launchers or HTML stand-ins; screenshot ${await tab.shot('09-native-mousepad.png')}`);
+
+	const log = await nativeLog();
+	await writeFile(join(shots, 'session-log.txt'), log.join('\n') + '\n');
+	assert.deepEqual(log.filter((line) => /^(vibeos-host|vibeos-session|kernel|kernel-fs|native-fs|native-host): FAIL\b/.test(line) || /Aborted\(|RuntimeError|memory access out of bounds/.test(line)), [], 'native session failure lines');
+
+	// Losing the real session page is the death path. The native GTK window
+	// closes, the surviving HTML window keeps its geometry, and legacy returns.
+	const surviving = await windowState(afterId);
+	await tab.eval(`(() => {
+		for(const frame of document.querySelectorAll('iframe')){
+			try {if(frame.contentWindow.vibeosSession){frame.dataset.smokeOld = '1';frame.contentWindow.location.replace('about:blank');return true;}}catch{}
+		}
+		return false;
+	})()`);
+	const restored = await poll('native session death to restore the legacy shell', async () => {
+		const shell = await shellState();
+		const legacyNow = await legacyState();
+		return shell.state === 'legacy' && legacyNow.nativeFrames === 0 && legacyNow.panels > 0 && legacyNow.applications && legacyNow.wallpaper && !(await windowState(mousepad.dom.id)) && await windowState(afterId) ? {shell, legacy: legacyNow} : null;
+	}, (value) => value != null, T(30000));
+	assert.deepEqual(await workarea(), beforeArea, 'legacy restoration preserves the workarea');
+	assert.deepEqual((await windowState(afterId)).bounds, surviving.bounds, 'session death does not move the surviving HTML window');
+	assert.equal(restored.legacy.desktopIcons, true, 'legacy desktop icons return');
+	assert.equal(restored.legacy.nativeFrames, 0, 'the dead native session frame is removed');
+	await tab.eval('[...document.querySelectorAll(".vo-window")].filter(win => win.querySelector(".vo-native-gtk-message")).forEach(win => win.querySelector(".vo-window-close")?.click())');
+	pass(`the native session page went away while Mousepad and Markdown ran: Mousepad closed, the native frame was removed, legacy panels, wallpaper and icons returned, and "${surviving.title}" survived at unchanged bounds and workarea; screenshot ${await tab.shot('10-session-death-legacy.png')}`);
+
+	await tab.eval('document.querySelector("#vibeos-root").focus()');
+	await tab.key('Meta', 4);
+	await tab.until('document.querySelector(".vo-application-menu")?.hidden === false', 'Super opens the restored legacy Applications Menu', T(10000));
+	assert.equal((await legacyState()).nativeFrames, 0, 'no native menu or session after death');
+	const legacySuperShot = await tab.shot('11-super-legacy-menu.png');
+	await tab.key('Escape');
+	pass(`Super after native session death opens the restored legacy Applications Menu, with no native session or menu; screenshot ${legacySuperShot}`);
+
+	await checkLite();
+};
+
+try {
+	await mkdir(shots, {recursive: true});
+	await startChromium();
+	const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
+	assert.ok(created.ok, 'Chromium CDP unavailable');
+	tab = await Cdp.connect((await created.json()).webSocketDebuggerUrl);
+	tab.on((message) => {
+		if(message.method === 'Runtime.exceptionThrown'){
+			const where = message.sessionId ? `worker ${targets.get(message.sessionId)?.url ?? message.sessionId}` : 'page';
+			const details = message.params.exceptionDetails;
+			const description = details.exception?.description ?? details.text;
+			const location = details.url ? ` at ${details.url}:${(details.lineNumber ?? 0) + 1}:${(details.columnNumber ?? 0) + 1}` : '';
+			errors.push(`${where}: ${description}${location}`);
+		}
+		if(message.method === 'Target.attachedToTarget'){
+			const {sessionId, targetInfo} = message.params;
+			targets.set(sessionId, {url: targetInfo.url, type: targetInfo.type});
+			if(['worker', 'service_worker', 'shared_worker'].includes(targetInfo.type)){
+				void tab.send('Runtime.enable', {}, sessionId).catch(() => {});
+				void tab.send('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true}, sessionId).catch(() => {});
+			}
+		}
+	});
+	await tab.send('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
+	await tab.send('Page.enable');
+	await tab.send('Runtime.enable');
+	await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+	await tab.send('Page.addScriptToEvaluateOnNewDocument', {source: observerSource});
+	if(baseline)await runBaseline();
+	else await runNativeSuite();
+	await pause(500);
+	assert.deepEqual(errors, [], 'uncaught errors on the page or in workers');
+	pass(`no uncaught page or worker errors across ${targets.size} attached targets`);
+} catch(error) {
+	console.error('FAIL', error && error.stack ? error.stack : error);
+	try {if(tab)await tab.shot(baseline ? 'baseline-failure.png' : 'failure.png');}catch {}
+	try {console.error('legacy state:', JSON.stringify(await legacyState()));}catch {}
+	try {console.error('native shell:', JSON.stringify(await shellState()));}catch {}
+	try {console.error('native processes:', JSON.stringify(await nativeProcesses()));}catch {}
+	try {console.error('native toplevels:', JSON.stringify(await nativeToplevels()));}catch {}
+	try {console.error('native log tail:', (await nativeLog()).slice(-40).join('\n'));}catch {}
+	process.exitCode = 1;
+} finally {
+	await stopChromium();
+	if(errors.length)console.error('uncaught errors:', errors);
+}

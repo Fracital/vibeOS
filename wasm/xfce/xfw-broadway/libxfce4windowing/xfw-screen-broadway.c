@@ -24,7 +24,12 @@
 #include "config.h"
 #endif
 
+#include <string.h>
+
 #include <gdk/gdk.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include "libxfce4windowing-private.h"
 #include "xfw-monitor-broadway.h"
@@ -45,6 +50,10 @@ struct _XfwScreenBroadway {
     XfwBroadwayConnection *connection;
 
     GHashTable *windows_by_id;  /* toplevel id -> XfwWindowBroadway (owned) */
+    GHashTable *host_windows;  /* HTML window id -> XfwWindowBroadway (borrowed) */
+    GHashTable *host_sync;  /* ids in the current native shell update (owned) */
+    guint32 next_host_id;
+    gboolean host_subscribed;
     GList *windows;  /* opening order */
     GList *windows_stacked;  /* bottom-most first */
     guint32 active_id;
@@ -66,6 +75,7 @@ static void show_desktop_disconnect(gpointer object, gpointer data);
 static void toplevel_info(gpointer data, const XfwBroadwayToplevelInfo *info);
 static void toplevel_icon(gpointer data, guint32 id, guint32 width, guint32 height, const guint8 *rgba);
 static void toplevel_removed(gpointer data, guint32 id);
+static void remove_window(XfwScreenBroadway *bscreen, XfwWindowBroadway *window);
 static void toplevel_stacking(gpointer data, guint32 active_id, guint32 screen_width, guint32 screen_height, guint32 n_ids, const guint32 *ids);
 static void connection_lost(gpointer data, const GError *error);
 
@@ -78,6 +88,8 @@ static const XfwBroadwayConnectionHandlers connection_handlers = {
 };
 
 G_DEFINE_FINAL_TYPE(XfwScreenBroadway, xfw_screen_broadway, XFW_TYPE_SCREEN)
+
+static XfwScreenBroadway *native_shell_screen = NULL;
 
 static void
 xfw_screen_broadway_class_init(XfwScreenBroadwayClass *klass) {
@@ -94,6 +106,8 @@ xfw_screen_broadway_class_init(XfwScreenBroadwayClass *klass) {
 static void
 xfw_screen_broadway_init(XfwScreenBroadway *screen) {
     screen->windows_by_id = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_object_unref);
+    screen->host_windows = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    screen->next_host_id = 0x80000000u;
 }
 
 static void
@@ -109,6 +123,37 @@ gdk_monitor_added_or_removed(GdkDisplay *display, GdkMonitor *monitor, XfwScreen
 static void
 gdk_screen_changed(GdkScreen *gdk_screen, XfwScreenBroadway *bscreen) {
     gdk_monitors_changed(bscreen);
+}
+
+static void
+native_shell_start(XfwScreenBroadway *screen) {
+#ifdef __EMSCRIPTEN__
+    if (g_strcmp0(g_get_prgname(), "xfce4-panel") != 0) {
+        return;
+    }
+    screen->host_subscribed = MAIN_THREAD_EM_ASM_INT({
+        if (!Module.nativeShell) return 0;
+        Module.nativeShell.subscribe();
+        return 1;
+    });
+    if (screen->host_subscribed) {
+        native_shell_screen = screen;
+    }
+#endif
+}
+
+static void
+native_shell_stop(XfwScreenBroadway *screen) {
+#ifdef __EMSCRIPTEN__
+    if (screen->host_subscribed) {
+        MAIN_THREAD_EM_ASM({
+            if (Module.nativeShell) Module.nativeShell.unsubscribe();
+        });
+    }
+#endif
+    if (native_shell_screen == screen) {
+        native_shell_screen = NULL;
+    }
 }
 
 static void
@@ -142,12 +187,15 @@ xfw_screen_broadway_constructed(GObject *obj) {
         g_clear_error(&error);
         g_clear_pointer(&bscreen->connection, _xfw_broadway_connection_free);
     }
+
+    native_shell_start(bscreen);
 }
 
 static void
 xfw_screen_broadway_finalize(GObject *obj) {
     XfwScreenBroadway *bscreen = XFW_SCREEN_BROADWAY(obj);
 
+    native_shell_stop(bscreen);
     g_signal_handlers_disconnect_by_data(bscreen->display, bscreen);
     g_signal_handlers_disconnect_by_data(bscreen->gdk_screen, bscreen);
     g_clear_pointer(&bscreen->connection, _xfw_broadway_connection_free);
@@ -159,6 +207,10 @@ xfw_screen_broadway_finalize(GObject *obj) {
     }
     g_list_free(bscreen->windows);
     g_list_free(bscreen->windows_stacked);
+    if (bscreen->host_sync != NULL) {
+        g_hash_table_destroy(bscreen->host_sync);
+    }
+    g_hash_table_destroy(bscreen->host_windows);
     g_hash_table_destroy(bscreen->windows_by_id);
 
     G_OBJECT_CLASS(xfw_screen_broadway_parent_class)->finalize(obj);
@@ -310,6 +362,305 @@ toplevel_info(gpointer data, const XfwBroadwayToplevelInfo *info) {
 }
 
 static void
+shell_apply_begin(void) {
+    if (native_shell_screen == NULL) {
+        return;
+    }
+    if (native_shell_screen->host_sync != NULL) {
+        g_hash_table_destroy(native_shell_screen->host_sync);
+    }
+    native_shell_screen->host_sync = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+}
+
+static void
+shell_apply_window(const gchar *host_id,
+                    const gchar *app_id,
+                    const gchar *title,
+                    gint x,
+                    gint y,
+                    gint width,
+                    gint height,
+                    gboolean minimized,
+                    gboolean maximized,
+                    gboolean active,
+                    gboolean workspace_hidden) {
+    XfwScreenBroadway *bscreen = native_shell_screen;
+    XfwScreen *screen;
+    XfwWindowBroadway *window;
+    XfwBroadwayToplevelInfo info;
+
+    if (bscreen == NULL || bscreen->host_sync == NULL || host_id == NULL || *host_id == '\0') {
+        return;
+    }
+    // the tasklist minimizes whichever button is active, and activates a
+    // minimized one. A minimized window that stays ACTIVE is minimized again.
+    if (minimized) {
+        active = FALSE;
+    }
+    g_hash_table_add(bscreen->host_sync, g_strdup(host_id));
+    screen = XFW_SCREEN(bscreen);
+    window = g_hash_table_lookup(bscreen->host_windows, host_id);
+    memset(&info, 0, sizeof(info));
+    info.client_id = 0;
+    info.pid = 0;
+    info.type_hint = GDK_WINDOW_TYPE_HINT_NORMAL;
+    info.geometry.x = x;
+    info.geometry.y = y;
+    info.geometry.width = width;
+    info.geometry.height = height;
+    info.title = title != NULL ? title : "";
+    info.app_id = app_id != NULL && *app_id != '\0' ? app_id : host_id;
+    info.class_name = "vibeOS";
+    if (minimized) info.state |= BROADWAY_TOPLEVEL_STATE_MINIMIZED;
+    if (maximized) info.state |= BROADWAY_TOPLEVEL_STATE_MAXIMIZED;
+    if (active) info.state |= BROADWAY_TOPLEVEL_STATE_ACTIVE;
+    if (workspace_hidden) info.state |= BROADWAY_TOPLEVEL_STATE_SKIP_TASKBAR | BROADWAY_TOPLEVEL_STATE_SKIP_PAGER;
+
+    if (window != NULL) {
+        info.id = _xfw_window_broadway_get_id(window);
+        _xfw_window_broadway_update(window, &info);
+    } else {
+        info.id = bscreen->next_host_id++;
+        window = _xfw_window_broadway_new_host(screen, host_id, &info);
+        g_hash_table_insert(bscreen->host_windows, g_strdup(host_id), window);
+        g_hash_table_insert(bscreen->windows_by_id, GUINT_TO_POINTER(info.id), window);
+        bscreen->windows = g_list_append(bscreen->windows, window);
+        bscreen->windows_stacked = g_list_append(bscreen->windows_stacked, window);
+        g_signal_connect(window, "closed", G_CALLBACK(window_closed), bscreen);
+        _xfw_window_broadway_mark_opened(window);
+        g_signal_emit_by_name(screen, "window-opened", window);
+    }
+
+    if (active) {
+        bscreen->active_id = info.id;
+        _xfw_screen_set_active_window(screen, XFW_WINDOW(window));
+        if (g_list_last(bscreen->windows_stacked)->data != window) {
+            bscreen->windows_stacked = g_list_remove(bscreen->windows_stacked, window);
+            bscreen->windows_stacked = g_list_append(bscreen->windows_stacked, window);
+            g_signal_emit_by_name(screen, "window-stacking-changed");
+        }
+    } else {
+        if (bscreen->active_id == info.id) {
+            bscreen->active_id = 0;
+        }
+        // the state bit can already be clear while the screen still points here
+        if (xfw_screen_get_active_window(screen) == XFW_WINDOW(window)) {
+            _xfw_screen_set_active_window(screen, NULL);
+        }
+    }
+}
+
+static void
+shell_apply_end(void) {
+    XfwScreenBroadway *bscreen = native_shell_screen;
+    GList *left;
+
+    if (bscreen == NULL || bscreen->host_sync == NULL) {
+        return;
+    }
+    left = g_hash_table_get_values(bscreen->host_windows);
+    for (GList *l = left; l != NULL; l = l->next) {
+        XfwWindowBroadway *window = l->data;
+        const gchar *host_id = _xfw_window_broadway_get_host_id(window);
+        if (!g_hash_table_contains(bscreen->host_sync, host_id)) {
+            remove_window(bscreen, window);
+        }
+    }
+    g_list_free(left);
+    g_hash_table_destroy(bscreen->host_sync);
+    bscreen->host_sync = NULL;
+}
+
+static void
+shell_apply_icon(const gchar *host_id, guint32 width, guint32 height, const guint8 *rgba) {
+    XfwWindowBroadway *window;
+
+    if (native_shell_screen == NULL || host_id == NULL) {
+        return;
+    }
+    window = g_hash_table_lookup(native_shell_screen->host_windows, host_id);
+    if (window != NULL) {
+        _xfw_window_broadway_set_icon(window, width, height, rgba);
+    }
+}
+
+/* The page posts shell snapshots to xfce4-panel's worker, which is not the
+ * thread inside gtk_main (PROXY_TO_PTHREAD). Applying XfwWindow changes there
+ * runs the tasklist's signal handlers off the GTK thread and the panel stops
+ * painting, so a minimized window stays the active button and the next click
+ * minimizes it again. Copy the snapshot and apply it on the GTK thread. */
+
+typedef enum {
+    SHELL_OP_BEGIN,
+    SHELL_OP_WINDOW,
+    SHELL_OP_END,
+    SHELL_OP_ICON
+} ShellOpKind;
+
+typedef struct {
+    ShellOpKind kind;
+    gchar *host_id;
+    gchar *app_id;
+    gchar *title;
+    gint x;
+    gint y;
+    gint width;
+    gint height;
+    gboolean minimized;
+    gboolean maximized;
+    gboolean active;
+    gboolean workspace_hidden;
+    guint32 icon_width;
+    guint32 icon_height;
+    guint8 *rgba;
+} ShellOp;
+
+static GMutex shell_mu;
+static GQueue shell_ops = G_QUEUE_INIT;
+static gboolean shell_scheduled = FALSE;
+static gint shell_drain_depth = 0;
+
+static void
+shell_op_free(gpointer data) {
+    ShellOp *op = data;
+
+    g_free(op->host_id);
+    g_free(op->app_id);
+    g_free(op->title);
+    g_free(op->rgba);
+    g_free(op);
+}
+
+static gboolean
+shell_drain(gpointer data) {
+    for (;;) {
+        GList *batch;
+
+        g_mutex_lock(&shell_mu);
+        shell_drain_depth++;
+        batch = shell_ops.head;
+        shell_ops.head = NULL;
+        shell_ops.tail = NULL;
+        shell_ops.length = 0;
+        shell_scheduled = FALSE;
+        if (batch == NULL) {
+            shell_drain_depth--;
+            g_mutex_unlock(&shell_mu);
+            break;
+        }
+        g_mutex_unlock(&shell_mu);
+        for (GList *l = batch; l != NULL; l = l->next) {
+            ShellOp *op = l->data;
+
+            switch (op->kind) {
+            case SHELL_OP_BEGIN:
+                shell_apply_begin();
+                break;
+            case SHELL_OP_WINDOW:
+                shell_apply_window(op->host_id, op->app_id, op->title, op->x, op->y, op->width, op->height,
+                                   op->minimized, op->maximized, op->active, op->workspace_hidden);
+                break;
+            case SHELL_OP_END:
+                shell_apply_end();
+                break;
+            case SHELL_OP_ICON:
+                shell_apply_icon(op->host_id, op->icon_width, op->icon_height, op->rgba);
+                break;
+            }
+            shell_op_free(op);
+        }
+        g_list_free(batch);
+        g_mutex_lock(&shell_mu);
+        shell_drain_depth--;
+        g_mutex_unlock(&shell_mu);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void
+shell_push(ShellOp *op) {
+    GMainContext *context = g_main_context_default();
+    gboolean schedule = FALSE;
+
+    g_mutex_lock(&shell_mu);
+    g_queue_push_tail(&shell_ops, op);
+    if (shell_drain_depth == 0 && g_main_context_is_owner(context)) {
+        g_mutex_unlock(&shell_mu);
+        shell_drain(NULL);
+        return;
+    }
+    if (shell_drain_depth == 0 && !shell_scheduled) {
+        shell_scheduled = TRUE;
+        schedule = TRUE;
+    }
+    g_mutex_unlock(&shell_mu);
+    if (schedule) {
+        g_main_context_invoke(context, shell_drain, NULL);
+    }
+}
+
+void
+vibeos_native_shell_begin(void) {
+    ShellOp *op = g_new0(ShellOp, 1);
+
+    op->kind = SHELL_OP_BEGIN;
+    shell_push(op);
+}
+
+void
+vibeos_native_shell_window(const gchar *host_id,
+                            const gchar *app_id,
+                            const gchar *title,
+                            gint x,
+                            gint y,
+                            gint width,
+                            gint height,
+                            gboolean minimized,
+                            gboolean maximized,
+                            gboolean active,
+                            gboolean workspace_hidden) {
+    ShellOp *op = g_new0(ShellOp, 1);
+
+    op->kind = SHELL_OP_WINDOW;
+    op->host_id = g_strdup(host_id != NULL ? host_id : "");
+    op->app_id = g_strdup(app_id != NULL ? app_id : "");
+    op->title = g_strdup(title != NULL ? title : "");
+    op->x = x;
+    op->y = y;
+    op->width = width;
+    op->height = height;
+    op->minimized = minimized;
+    op->maximized = maximized;
+    op->active = active;
+    op->workspace_hidden = workspace_hidden;
+    shell_push(op);
+}
+
+void
+vibeos_native_shell_end(void) {
+    ShellOp *op = g_new0(ShellOp, 1);
+
+    op->kind = SHELL_OP_END;
+    shell_push(op);
+}
+
+void
+vibeos_native_shell_icon(const gchar *host_id, guint32 width, guint32 height, const guint8 *rgba) {
+    ShellOp *op = g_new0(ShellOp, 1);
+    gsize bytes = (gsize)width * (gsize)height * 4;
+
+    op->kind = SHELL_OP_ICON;
+    op->host_id = g_strdup(host_id != NULL ? host_id : "");
+    op->icon_width = width;
+    op->icon_height = height;
+    if (width > 0 && height > 0 && rgba != NULL && bytes / 4 == (gsize)width * height) {
+        op->rgba = g_malloc(bytes);
+        memcpy(op->rgba, rgba, bytes);
+    }
+    shell_push(op);
+}
+
+static void
 toplevel_icon(gpointer data, guint32 id, guint32 width, guint32 height, const guint8 *rgba) {
     XfwScreenBroadway *bscreen = XFW_SCREEN_BROADWAY(data);
     XfwWindowBroadway *window = g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(id));
@@ -322,8 +673,12 @@ toplevel_icon(gpointer data, guint32 id, guint32 width, guint32 height, const gu
 static void
 remove_window(XfwScreenBroadway *bscreen, XfwWindowBroadway *window) {
     guint32 id = _xfw_window_broadway_get_id(window);
+    const gchar *host_id = _xfw_window_broadway_get_host_id(window);
 
     g_object_ref(window);
+    if (host_id != NULL) {
+        g_hash_table_remove(bscreen->host_windows, host_id);
+    }
     g_hash_table_steal(bscreen->windows_by_id, GUINT_TO_POINTER(id));
     if (bscreen->active_id == id) {
         bscreen->active_id = 0;

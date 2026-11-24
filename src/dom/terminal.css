@@ -20,7 +20,7 @@
 	display: none !important;
 }
 .vo-terminal button {
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-terminal-menubar {
 	display: flex;

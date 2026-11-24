@@ -296,7 +296,7 @@ try {
 			'bottom panel'
 		);
 		await updateField(first, 'Row size', '42', 'input');
-		assert.equal(await conf(first, 'xfce4-panel', '/panels/panel-0/size'), 42);
+		assert.equal(await conf(first, 'xfce4-panel', '/panels/panel-1/size'), 42);
 		assert.equal(
 			await first.evaluate('document.querySelector("#vibeos-root")?.style.getPropertyValue("--vo-panel-height")'),
 			'42px'
@@ -493,7 +493,7 @@ try {
 		);
 		assert.equal(await second.evaluate('document.querySelector("#vibeos-root")?.dataset.xfceTheme'), 'Greybird');
 		assert.equal(await second.evaluate('document.querySelector("#vibeos-root")?.dataset.xfcePanelPosition'), 'top');
-		assert.equal(await conf(second, 'xfce4-panel', '/panels/panel-0/size'), 42);
+		assert.equal(await conf(second, 'xfce4-panel', '/panels/panel-1/size'), 42);
 		assert.equal(
 			await conf(second, 'xfdesktop', '/backdrop/screen0/monitor0/workspace0/last-image'),
 			'wallpapers/b.png'
@@ -540,6 +540,17 @@ try {
 		await section(first, 'about');
 		await notebook(first, ['System', 'About', 'Components', 'Credits', 'License'], 'About');
 		await first.send('Emulation.clearDeviceMetricsOverride');
+	});
+	// the dock item controls belong to the Docklike Taskbar, which upstream's
+	// default layout does not have; add it to panel 1 as a user would
+	await check('Docklike Taskbar added to panel 1 for the dock item controls', async () => {
+		assert.equal(
+			await first.evaluate(
+				`(async()=>{const m=await import(performance.getEntriesByType('resource').map(e=>e.name).find(u=>u.includes('/src/dom/panelPlugins.ts'))??'/src/dom/panelPlugins.ts');return m.getPanelManager().addPlugin(1,'docklike',2)!==null;})()`
+			),
+			true
+		);
+		await waitFor(first, 'document.querySelectorAll(".vo-docklike-item").length', (value) => value >= 3, 'Docklike items');
 	});
 	await check('Panel Items controls pin, unpin, reorder and act on running dock groups', async () => {
 		await section(first, 'panel');

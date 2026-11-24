@@ -2,7 +2,8 @@
 // panel menus and dialogs with trusted CDP mouse and keyboard input: add a
 // deskbar panel on the left edge, add Launcher and Workspace Switcher items,
 // drag the panel between edges, check the workarea of a maximized window,
-// reload, then remove the panel and confirm panel-0 is unchanged.
+// reload, then remove the panel and confirm panel-1 (the top panel of
+// upstream's default layout) is unchanged.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -126,7 +127,7 @@ const screenshot = async (name) => {
 };
 const panelState = (id) =>
 	evaluate(
-		'(async()=>{const m=await import("/src/dom/xfconf.ts");const panel=document.querySelector(".vo-panel[data-panel-id=\\"' +
+		'(async()=>{const m=await import(performance.getEntriesByType("resource").map(e=>e.name).find(u=>u.includes("/src/dom/xfconf.ts"))??"/src/dom/xfconf.ts");const panel=document.querySelector(".vo-panel[data-panel-id=\\"' +
 			id +
 			'\\"]");const r=panel?.getBoundingClientRect();' +
 			'const values=Object.fromEntries(Object.keys(m.panelWindowDefaults).map(k=>[k,m.xfconf.getProperty("xfce4-panel","/panels/panel-' +
@@ -200,16 +201,32 @@ try {
 	await send('Page.reload', { ignoreCache: true });
 	await pause(400);
 	await waitFor('document.querySelector("#vibeos-root")?.dataset.booted', (v) => v === 'true', 'fresh desktop');
-	await waitFor('document.querySelectorAll(".vo-panel > [data-plugin-type]").length', (v) => v === 3, 'panel-0');
+	await waitFor(
+		'document.querySelectorAll(".vo-panel[data-panel-id=\\"1\\"] > [data-plugin-type]").length',
+		(v) => v === 10,
+		'panel-1'
+	);
 	await evaluate('for(const b of document.querySelectorAll(".vo-window .vo-window-close"))b.click()');
 	await pause(300);
-	const initial = await panelState(0);
-	assert.deepEqual(initial.ids, [0]);
-	assert.deepEqual(initial.plugins, ['applicationsmenu', 'docklike', 'clock']);
+	const initial = await panelState(1);
+	assert.deepEqual(initial.ids, [1, 2]);
+	assert.deepEqual(initial.plugins, [
+		'applicationsmenu',
+		'tasklist',
+		'separator',
+		'pager',
+		'separator',
+		'systray',
+		'separator',
+		'clock',
+		'separator',
+		'actions',
+	]);
 
-	// Panel Preferences from the Docklike plugin menu, then "+" adds panel 1.
+	// Panel Preferences from the Window Buttons plugin menu, then "+" adds
+	// panel 3 (the first unused id after upstream's panels 1 and 2).
 	const dock = await evaluate(
-		'(()=>{const r=document.querySelector(".vo-panel-tasks").getBoundingClientRect();return {x:r.right-6,y:r.top+r.height/2};})()'
+		'(()=>{const r=document.querySelector(".vo-panel[data-panel-id=\\"1\\"] > [data-plugin-type=tasklist]").getBoundingClientRect();return {x:r.right-6,y:r.top+r.height/2};})()'
 	);
 	await clickAt(dock, 'right');
 	await menuItem('Panel');
@@ -218,15 +235,16 @@ try {
 	await click('.vo-xfce-panel-selector button', '+');
 	await waitFor(
 		'document.querySelector(".vo-xfce-panel-selector select")?.value',
-		(v) => v === '1',
-		'Panel 1 selected'
+		(v) => v === '3',
+		'Panel 3 selected'
 	);
-	let panel1 = await panelState(1);
-	assert.deepEqual(panel1.ids, [0, 1]);
-	assert.equal(panel1.values.position, 'p=0;x=100;y=88');
+	let panel1 = await panelState(3);
+	assert.deepEqual(panel1.ids, [1, 2, 3]);
+	// staggered below the two default panels: 30 + 2 * (48 + 10)
+	assert.equal(panel1.values.position, 'p=0;x=100;y=146');
 	assert.equal(panel1.values.size, 48);
 	assert.deepEqual(panel1.plugins, []);
-	console.log('PASS "+" in Panel Preferences creates panel 1 with upstream defaults (floating, size 48)');
+	console.log('PASS "+" in Panel Preferences creates panel 3 with upstream defaults (floating, size 48)');
 
 	// Display tab: Mode Deskbar, then attach it to the left edge.
 	await selectField('Mode', [
@@ -234,31 +252,32 @@ try {
 		['ArrowDown', 'ArrowDown'],
 	]);
 	await waitFor(
-		'document.querySelector(".vo-panel[data-panel-id=\\"1\\"]")?.dataset.mode',
+		'document.querySelector(".vo-panel[data-panel-id=\\"3\\"]")?.dataset.mode',
 		(v) => v === 'deskbar',
 		'deskbar mode'
 	);
 	assert.equal(await fieldValue('Mode'), '2');
 	await selectField('Panel position', [['l', 'KeyL', 'l']]);
 	await waitFor(
-		'document.querySelector(".vo-panel[data-panel-id=\\"1\\"]")?.dataset.edge',
+		'document.querySelector(".vo-panel[data-panel-id=\\"3\\"]")?.dataset.edge',
 		(v) => v === 'left',
 		'left edge'
 	);
-	panel1 = await panelState(1);
+	panel1 = await panelState(3);
 	assert.equal(panel1.values.mode, 2);
 	assert.match(panel1.values.position, /^p=7;/);
 	assert.equal(panel1.rect.x, 0);
-	assert.equal(panel1.rect.width, 48);
-	assert.deepEqual(await workarea(), [26, 0, 0, 48]);
-	console.log('PASS Display tab sets Deskbar mode and the left edge; struts reserve 48px on the left');
+	// size 48 and the 1px border on the right (panel_window_screen_update_borders)
+	assert.equal(panel1.rect.width, 49);
+	assert.deepEqual(await workarea(), [27, 0, 0, 49]);
+	console.log('PASS Display tab sets Deskbar mode and the left edge; struts reserve 49px (size 48 and the border) on the left');
 	await screenshot('preferences-display.png');
 
 	// Items tab "+" opens Add New Items for panel 1: add Launcher and Workspace Switcher.
 	await click('.vo-xfce-notebook-tab', 'Items');
 	await click('.vo-xfce-panel-plugin-tool[title="Add a new item"]');
 	await waitFor('!!document.querySelector(".vo-panel-dialog[data-dialog=add-items]")', Boolean, 'Add New Items');
-	assert.equal(await evaluate('document.querySelector(".vo-panel-item-target")?.textContent'), 'Panel 1');
+	assert.equal(await evaluate('document.querySelector(".vo-panel-item-target")?.textContent'), 'Panel 3');
 	await click('.vo-panel-dialog[data-dialog=add-items] input[type=search]');
 	await send('Input.insertText', { text: 'launch' });
 	await waitFor(
@@ -269,7 +288,7 @@ try {
 	await click('.vo-panel-dialog[data-dialog=add-items] .vo-panel-item-row[data-plugin-type=launcher]');
 	await click('.vo-panel-dialog[data-dialog=add-items] button', 'Add');
 	await waitFor(
-		'document.querySelectorAll(".vo-panel[data-panel-id=\\"1\\"] .vo-launcher").length',
+		'document.querySelectorAll(".vo-panel[data-panel-id=\\"3\\"] .vo-launcher").length',
 		(v) => v === 1,
 		'launcher'
 	);
@@ -285,22 +304,22 @@ try {
 	await screenshot('add-new-items.png');
 	await click('.vo-panel-dialog[data-dialog=add-items] button', 'Add');
 	await waitFor(
-		'document.querySelectorAll(".vo-panel[data-panel-id=\\"1\\"] .vo-pager").length',
+		'document.querySelectorAll(".vo-panel[data-panel-id=\\"3\\"] .vo-pager").length',
 		(v) => v === 1,
 		'pager'
 	);
 	await click('.vo-panel-dialog[data-dialog=add-items] button', 'Close');
-	panel1 = await panelState(1);
+	panel1 = await panelState(3);
 	assert.deepEqual(panel1.plugins, ['launcher', 'pager']);
 	assert.deepEqual(
 		await evaluate('[...document.querySelectorAll(".vo-xfce-panel-plugin-item")].map(e=>e.dataset.pluginType)'),
 		['launcher', 'pager']
 	);
-	console.log('PASS Add New Items dialog adds Launcher and Workspace Switcher to panel 1');
+	console.log('PASS Add New Items dialog adds Launcher and Workspace Switcher to panel 3');
 	await click('.vo-xfce-settings[data-page=panel] .vo-xfce-footer button', 'Close');
 
 	// Launcher Properties: add the Text Editor menu item, then launch it from the panel.
-	const launcher = await center('.vo-panel[data-panel-id="1"] .vo-launcher-button');
+	const launcher = await center('.vo-panel[data-panel-id="3"] .vo-launcher-button');
 	await clickAt(launcher, 'right');
 	await menuItem('Properties');
 	await waitFor(
@@ -317,15 +336,16 @@ try {
 	await click('.vo-panel-dialog[data-dialog=launcher-add] input[type=search]');
 	await send('Input.insertText', { text: 'Text Editor' });
 	await pause(200);
-	await click('.vo-panel-dialog[data-dialog=launcher-add] .vo-panel-item-row[data-item="Text Editor"]');
+	// launcher items are desktop file ids from the applications folder
+	await click('.vo-panel-dialog[data-dialog=launcher-add] .vo-panel-item-row[data-item="vibeos-text-editor.desktop"]');
 	await click('.vo-panel-dialog[data-dialog=launcher-add] button', 'Add');
 	await waitFor(
 		'document.querySelector(".vo-panel-dialog[data-dialog=properties] .vo-launcher-items [data-item]")?.dataset.item',
-		(v) => v === 'Text Editor',
+		(v) => v === 'vibeos-text-editor.desktop',
 		'launcher item'
 	);
 	await click('.vo-panel-dialog[data-dialog=properties] button', 'Close');
-	await clickAt(await center('.vo-panel[data-panel-id="1"] .vo-launcher-button'));
+	await clickAt(await center('.vo-panel[data-panel-id="3"] .vo-launcher-button'));
 	await waitFor(
 		'document.querySelectorAll(".vo-window[data-app-id=editor]:not([hidden])").length',
 		(v) => v === 1,
@@ -334,7 +354,7 @@ try {
 	console.log('PASS Launcher Properties adds an application item and the panel button launches it');
 
 	// Workspace Switcher: its menu item opens Workspace Settings; use two workspaces.
-	await clickAt(await center('.vo-panel[data-panel-id="1"] .vo-pager'), 'right');
+	await clickAt(await center('.vo-panel[data-panel-id="3"] .vo-pager'), 'right');
 	await menuItem('Workspace Settings...');
 	await waitFor(
 		'!!document.querySelector(".vo-panel-dialog[data-dialog=workspaces] input")',
@@ -347,18 +367,18 @@ try {
 	await send('Input.insertText', { text: '2' });
 	await key('Tab', 'Tab');
 	await waitFor(
-		'document.querySelectorAll(".vo-panel[data-panel-id=\\"1\\"] .vo-pager-workspace").length',
+		'document.querySelectorAll(".vo-panel[data-panel-id=\\"3\\"] .vo-pager-workspace").length',
 		(v) => v === 2,
 		'two workspaces'
 	);
 	await click('.vo-panel-dialog[data-dialog=workspaces] button', 'Close');
-	await clickAt(await center('.vo-panel[data-panel-id="1"] .vo-pager-workspace[data-workspace="1"]'));
+	await clickAt(await center('.vo-panel[data-panel-id="3"] .vo-pager-workspace[data-workspace="1"]'));
 	await waitFor(
 		'document.querySelector(".vo-window[data-app-id=editor]")?.classList.contains("vo-workspace-hidden")',
 		Boolean,
 		'editor hidden on workspace 2'
 	);
-	await clickAt(await center('.vo-panel[data-panel-id="1"] .vo-pager-workspace[data-workspace="0"]'));
+	await clickAt(await center('.vo-panel[data-panel-id="3"] .vo-pager-workspace[data-workspace="0"]'));
 	await waitFor(
 		'document.querySelector(".vo-window[data-app-id=editor]")?.classList.contains("vo-workspace-hidden")',
 		(v) => v === false,
@@ -367,23 +387,23 @@ try {
 	console.log('PASS Workspace Switcher follows xfwm4 workspace_count and switches workspaces');
 
 	// Drag the unlocked panel to the right edge and back with its handle.
-	await dragHandle(1, { x: width - 20, y: height / 2 });
+	await dragHandle(3, { x: width - 20, y: height / 2 });
 	await waitFor(
-		'document.querySelector(".vo-panel[data-panel-id=\\"1\\"]")?.dataset.edge',
+		'document.querySelector(".vo-panel[data-panel-id=\\"3\\"]")?.dataset.edge',
 		(v) => v === 'right',
 		'dragged right'
 	);
-	assert.deepEqual(await workarea(), [26, 48, 0, 0]);
-	await dragHandle(1, { x: 20, y: height / 2 });
+	assert.deepEqual(await workarea(), [27, 49, 0, 0]);
+	await dragHandle(3, { x: 20, y: height / 2 });
 	await waitFor(
-		'document.querySelector(".vo-panel[data-panel-id=\\"1\\"]")?.dataset.edge',
+		'document.querySelector(".vo-panel[data-panel-id=\\"3\\"]")?.dataset.edge',
 		(v) => v === 'left',
 		'dragged left'
 	);
-	panel1 = await panelState(1);
+	panel1 = await panelState(3);
 	// SNAP_POSITION_W (5) or WC (7) when dropped near the vertical center.
 	assert.match(panel1.values.position, /^p=[57];/);
-	assert.deepEqual(await workarea(), [26, 0, 0, 48]);
+	assert.deepEqual(await workarea(), [27, 0, 0, 49]);
 	console.log('PASS dragging the panel handle snaps the panel to the right and left edges');
 
 	// A maximized window fills the workarea left by both panels.
@@ -399,8 +419,8 @@ try {
 		'maximized editor'
 	);
 	assert.ok(maximized);
-	assert.deepEqual(await maximizedRect(), { x: 48, y: 26, width: width - 48, height: height - 26 });
-	console.log('PASS maximized window avoids both panel struts: x=48 y=26 ' + (width - 48) + 'x' + (height - 26));
+	assert.deepEqual(await maximizedRect(), { x: 49, y: 27, width: width - 49, height: height - 27 });
+	console.log('PASS maximized window avoids both panel struts: x=49 y=27 ' + (width - 49) + 'x' + (height - 27));
 	await screenshot('deskbar-left-maximized.png');
 
 	// Reload: the panel, its plugins and their properties come back from Xfconf.
@@ -408,28 +428,28 @@ try {
 	await pause(400);
 	await waitFor('document.querySelector("#vibeos-root")?.dataset.booted', (v) => v === 'true', 'reloaded desktop');
 	await waitFor(
-		'document.querySelectorAll(".vo-panel[data-panel-id=\\"1\\"] > [data-plugin-type]").length',
+		'document.querySelectorAll(".vo-panel[data-panel-id=\\"3\\"] > [data-plugin-type]").length',
 		(v) => v === 2,
-		'restored panel 1'
+		'restored panel 3'
 	);
 	await evaluate('for(const b of document.querySelectorAll(".vo-window .vo-window-close"))b.click()');
-	panel1 = await panelState(1);
-	assert.deepEqual(panel1.ids, [0, 1]);
+	panel1 = await panelState(3);
+	assert.deepEqual(panel1.ids, [1, 2, 3]);
 	assert.equal(panel1.mode, 'deskbar');
 	assert.equal(panel1.edge, 'left');
 	assert.deepEqual(panel1.plugins, ['launcher', 'pager']);
 	assert.equal(
-		await evaluate('document.querySelectorAll(".vo-panel[data-panel-id=\\"1\\"] .vo-pager-workspace").length'),
+		await evaluate('document.querySelectorAll(".vo-panel[data-panel-id=\\"3\\"] .vo-pager-workspace").length'),
 		2
 	);
 	assert.equal(
 		await evaluate(
-			'document.querySelector(".vo-panel[data-panel-id=\\"1\\"] .vo-launcher-button")?.getAttribute("aria-label")'
+			'document.querySelector(".vo-panel[data-panel-id=\\"3\\"] .vo-launcher-button")?.getAttribute("aria-label")'
 		),
 		'Text Editor'
 	);
-	assert.deepEqual(await workarea(), [26, 0, 0, 48]);
-	await clickAt(await center('.vo-panel[data-panel-id="1"] .vo-launcher-button'));
+	assert.deepEqual(await workarea(), [27, 0, 0, 49]);
+	await clickAt(await center('.vo-panel[data-panel-id="3"] .vo-launcher-button'));
 	await waitFor(
 		'document.querySelectorAll(".vo-window[data-app-id=editor]:not([hidden])").length',
 		(v) => v === 1,
@@ -439,12 +459,12 @@ try {
 		'document.querySelector(".vo-window[data-app-id=editor]")?.querySelector(".vo-titlebar")?.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))'
 	);
 	await waitFor('!!document.querySelector(".vo-window.vo-maximized")', Boolean, 'maximized after reload');
-	assert.deepEqual(await maximizedRect(), { x: 48, y: 26, width: width - 48, height: height - 26 });
+	assert.deepEqual(await maximizedRect(), { x: 49, y: 27, width: width - 49, height: height - 27 });
 	await evaluate('document.querySelector(".vo-window[data-app-id=editor] .vo-window-close")?.click()');
-	console.log('PASS reload restores panel 1 (deskbar, left, Launcher item, two workspaces) and its strut');
+	console.log('PASS reload restores panel 3 (deskbar, left, Launcher item, two workspaces) and its strut');
 
-	// Remove panel 1 from its own window menu > Panel Preferences > "-".
-	const handle = await center('.vo-panel[data-panel-id="1"] > .vo-panel-move-handle');
+	// Remove panel 3 from its own window menu > Panel Preferences > "-".
+	const handle = await center('.vo-panel[data-panel-id="3"] > .vo-panel-move-handle');
 	await clickAt(handle, 'right');
 	assert.equal(
 		await evaluate('document.querySelector(".vo-panel-popup .vo-panel-popup-header")?.textContent.trim()'),
@@ -453,13 +473,13 @@ try {
 	await menuItem('Panel Preferences...');
 	await waitFor(
 		'document.querySelector(".vo-xfce-panel-selector select")?.value',
-		(v) => v === '1',
-		'preferences for panel 1'
+		(v) => v === '3',
+		'preferences for panel 3'
 	);
 	await click('.vo-xfce-panel-selector button[title="Remove the currently selected panel"]');
 	await waitFor(
 		'document.querySelector(".vo-panel-dialog[data-dialog=confirm] strong")?.textContent',
-		(v) => v === 'Are you sure you want to remove panel 1?',
+		(v) => v === 'Are you sure you want to remove panel 3?',
 		'remove panel confirmation'
 	);
 	assert.equal(
@@ -467,24 +487,24 @@ try {
 		'The panel and plugin configurations will be permanently removed'
 	);
 	await click('.vo-panel-dialog[data-dialog=confirm] button', 'Remove');
-	await waitFor('document.querySelectorAll(".vo-panel:not([hidden])").length', (v) => v === 1, 'panel 1 removed');
-	assert.equal(await evaluate('document.querySelector(".vo-xfce-panel-selector select")?.value'), '0');
-	const final = await panelState(0);
-	assert.deepEqual(final.ids, [0]);
+	await waitFor('document.querySelectorAll(".vo-panel:not([hidden])").length', (v) => v === 2, 'panel 3 removed');
+	assert.equal(await evaluate('document.querySelector(".vo-xfce-panel-selector select")?.value'), '1');
+	const final = await panelState(1);
+	assert.deepEqual(final.ids, [1, 2]);
 	assert.deepEqual(final.values, initial.values);
 	assert.deepEqual(final.plugins, initial.plugins);
 	assert.deepEqual(final.rect, initial.rect);
-	assert.deepEqual(await workarea(), [26, 0, 0, 0]);
+	assert.deepEqual(await workarea(), [27, 0, 0, 0]);
 	const leftovers = await evaluate(
 		'Object.keys(JSON.parse(localStorage.getItem(' +
 			JSON.stringify(storageKey) +
-			') ?? "{}").values?.["xfce4-panel"] ?? {}).filter(k=>k.startsWith("/panels/panel-1")||/^\\/plugins\\/plugin-([4-9]|\\d\\d)/.test(k))'
+			') ?? "{}").values?.["xfce4-panel"] ?? {}).filter(k=>k.startsWith("/panels/panel-3")||/^\\/plugins\\/plugin-(19|[2-9]\\d|\\d{3,})\\b/.test(k))'
 	);
 	assert.deepEqual(leftovers, []);
 	console.log(
-		'PASS removing panel 1 deletes its panel and plugin keys; panel-0 values, plugins and geometry unchanged'
+		'PASS removing panel 3 deletes its panel and plugin keys; panel-1 values, plugins and geometry unchanged'
 	);
-	await screenshot('panel0-restored.png');
+	await screenshot('panel1-restored.png');
 	assert.deepEqual(errors, [], 'Browser exceptions during the multi-panel smoke');
 	console.log('Multi-panel smoke passed');
 } finally {

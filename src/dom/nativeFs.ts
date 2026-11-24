@@ -1,0 +1,902 @@
+// The vibeOS kernel's file system, served to the native session's processes
+// (docs/UNIFIED_KERNEL.md). The native session (wasm/xfce/vibeos-session-wasm)
+// mounts /home/user and /tmp in every wasm process through the $VKFILES
+// protocol of wasm/xfce/session-wasm/proc/vibeos-kfd.js: a process blocks on
+// each request while the page answers it. Standalone, the page answers from
+// kernel-fs.mjs, a tree of its own; inside vibeOS it answers from here, so
+// there is one store: the vibeOS kernel's layout (src/dom/guestVfs.ts over
+// the Origin Private File System for /home/user and Dusk's memory for /tmp).
+// Nothing is copied between two stores.
+//
+// Requests run one at a time, in arrival order, so every native operation is
+// atomic against the other native ones and a CLOSE (sent without a reply) is
+// ordered before what its process sends next. The protocol names files by
+// inode number; this server numbers paths and renumbers on rename and
+// removal. Every change, native or from the vibeOS side (layout.subscribe),
+// increments the shared change counter the processes stamp their lookup
+// caches with.
+//
+// An open file is one object per path, shared by every native handle on it:
+// reads and writes go to its bytes in memory and reach the store shortly
+// after (write-behind, flushDelay), on fsync, on the last close, and before
+// the vibeOS side touches that path (the layout methods are wrapped to flush
+// first), so dsh, the HTML terminal and the file manager read what Mousepad
+// wrote the moment it wrote it. A write from the vibeOS side to a path a
+// native process holds open makes the next native read load it again.
+import type { FSBackend } from '@nightnetwork/dusk';
+import type { VibeKernel } from './kernel';
+import { DESKTOP_USER } from './guestVfs';
+import { S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, type GuestStat } from './guestFs';
+
+export const NATIVE_HOME = '/home/user';
+export const NATIVE_TMP = '/tmp';
+
+// operation numbers of vibeos-kfd.js (VKFILES.OP) and kernel-fs.mjs
+const OP = {
+	LOOKUP: 1,
+	GETATTR: 2,
+	SETATTR: 3,
+	MKNOD: 4,
+	SYMLINK: 5,
+	READLINK: 6,
+	UNLINK: 7,
+	RMDIR: 8,
+	RENAME: 9,
+	READDIR: 10,
+	OPEN: 11,
+	CLOSE: 12,
+	READ: 13,
+	WRITE: 14,
+	SEEK: 15,
+	HSTAT: 16,
+	HSETATTR: 17,
+	ADOPT: 18,
+} as const;
+
+// WASI errno values, as the processes' libc (Emscripten's musl) numbers them
+const errnos: Readonly<Record<string, number>> = {
+	EACCES: 2,
+	EAGAIN: 6,
+	EBADF: 8,
+	EBUSY: 10,
+	EDQUOT: 19,
+	EEXIST: 20,
+	EFBIG: 22,
+	EINTR: 27,
+	EINVAL: 28,
+	EIO: 29,
+	EISDIR: 31,
+	ELOOP: 32,
+	ENAMETOOLONG: 37,
+	ENOENT: 44,
+	ENOSPC: 51,
+	ENOSYS: 52,
+	ENOTDIR: 54,
+	ENOTEMPTY: 55,
+	EPERM: 63,
+	EROFS: 69,
+	EXDEV: 75,
+};
+const O_ACCMODE = 3;
+const O_RDONLY = 0;
+const O_WRONLY = 1;
+const O_APPEND = 0o2000;
+const UMASK = 0o022;
+const fileMax = 512 * 1024 * 1024;
+const flushDelay = 40;
+const skelStamp = NATIVE_HOME + '/.config/vibeos/native-skel';
+
+export interface NativeFsReply {
+	value: number;
+	bytes?: Uint8Array;
+}
+export interface NativeFsAttr {
+	ino: number;
+	mode: number;
+	nlink: number;
+	uid: number;
+	gid: number;
+	size: number;
+	atime: number;
+	mtime: number;
+	ctime: number;
+	target?: string;
+	g?: number;
+}
+export interface NativeSkel {
+	dirs: string[];
+	files: Record<string, Uint8Array>;
+}
+
+// the object proc-kernel.mjs and vibeos-session.mjs use as their `fs`
+export interface NativeFsServer {
+	genBuffer: SharedArrayBuffer;
+	mounts(): Array<[string, number]>;
+	request(pid: number, op: number, a: number, b: number, payload: Uint8Array | null): Promise<NativeFsReply>;
+	hold(h: number, pid: number): boolean;
+	releaseAll(pid: number): void;
+	// the session page's own access (window.vibeosSession.fs)
+	page(op: string, path: string, data?: unknown): Promise<unknown>;
+	flush(): Promise<void>;
+	applySkel(skel: NativeSkel): Promise<void>;
+	stats: { requests: number; flushes: number; reloads: number };
+}
+
+interface OpenFile {
+	path: string;
+	ino: number;
+	data: Uint8Array;
+	size: number;
+	loaded: boolean;
+	stale: boolean;
+	dirty: boolean;
+	unlinked: boolean;
+	refs: number;
+	timer: number;
+	flushing: Promise<void> | null;
+	mtime: number;
+	stat: GuestStat | null;
+}
+interface Handle {
+	h: number;
+	file: OpenFile | null;
+	dir: string | null;
+	flags: number;
+	pos: number;
+	holders: Set<number>;
+}
+
+class Errno extends Error {
+	constructor(public code: string) {
+		super(code);
+	}
+}
+const fail = (code: string): never => {
+	throw new Errno(code);
+};
+
+const under = (path: string, prefix: string): boolean => path === prefix || path.startsWith(prefix + '/');
+const parentOf = (path: string): string => path.slice(0, path.lastIndexOf('/')) || '/';
+const join = (dir: string, name: string): string => (dir === '/' ? '/' + name : dir + '/' + name);
+const encoder = /* @__PURE__ */ new TextEncoder();
+const decoder = /* @__PURE__ */ new TextDecoder();
+
+// the errno of an error of the layout: fsError codes, and the plain errors
+// of Dusk's memory store, which carry the code only in their message
+const codeOf = (error: unknown): string | null => {
+	if (error instanceof Errno) return error.code;
+	const code = (error as { code?: unknown } | null)?.code;
+	if (typeof code === 'string' && /^E[A-Z]+$/.test(code)) return code;
+	const match = /^(E[A-Z]+)\b/.exec(error instanceof Error ? error.message : String(error));
+	return match ? match[1] : null;
+};
+
+export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void): NativeFsServer => {
+	const layout = kernel.fs as Required<FSBackend> & Record<string, unknown>;
+	const vfs = kernel.vfs;
+	// the layout as guestVfs left it; the wrappers below sit in front of it
+	const raw = { ...layout } as Required<FSBackend>;
+	const genBuffer = new SharedArrayBuffer(4);
+	const gen = new Int32Array(genBuffer);
+	const bump = (): void => {
+		Atomics.add(gen, 0, 1);
+	};
+	const stats = { requests: 0, flushes: 0, reloads: 0 };
+
+	// inode numbers: one per path while the path exists
+	const inos = new Map<string, number>();
+	const paths = new Map<number, string>();
+	let nextIno = 16;
+	const inoOf = (path: string): number => {
+		let ino = inos.get(path);
+		if (ino === undefined) {
+			ino = nextIno++;
+			inos.set(path, ino);
+			paths.set(ino, path);
+		}
+		return ino;
+	};
+	const dropInos = (path: string): void => {
+		for (const [key, ino] of [...inos]) {
+			if (!under(key, path)) continue;
+			inos.delete(key);
+			paths.delete(ino);
+		}
+	};
+	const moveInos = (from: string, to: string): void => {
+		if (from === to) return;
+		dropInos(to);
+		for (const [key, ino] of [...inos]) {
+			if (!under(key, from)) continue;
+			const next = to + key.slice(from.length);
+			inos.delete(key);
+			inos.set(next, ino);
+			paths.set(ino, next);
+		}
+	};
+	const homeIno = inoOf(NATIVE_HOME);
+	const tmpIno = inoOf(NATIVE_TMP);
+	const mountOf = (path: string): string | null =>
+		under(path, NATIVE_HOME) ? NATIVE_HOME : under(path, NATIVE_TMP) ? NATIVE_TMP : null;
+
+	// open files, by path while they have one; unlinked ones by inode
+	const files = new Map<string, OpenFile>();
+	const orphans = new Map<number, OpenFile>();
+	const handles = new Map<number, Handle>();
+	let nextHandle = 1;
+	// paths this server is writing: their change events are its own
+	const writing = new Map<string, number>();
+
+	const pathOf = (ino: number): string => {
+		const path = paths.get(ino);
+		if (path === undefined) fail('ENOENT');
+		return path!;
+	};
+	const lstat = (path: string): Promise<GuestStat> => raw.lstat(path, DESKTOP_USER) as Promise<GuestStat>;
+
+	const attrOf = async (path: string, st: GuestStat, file?: OpenFile): Promise<NativeFsAttr> => {
+		const open = file ?? files.get(path);
+		const attr: NativeFsAttr = {
+			ino: open?.ino ?? inoOf(path),
+			mode: st.mode,
+			nlink: st.nlink,
+			uid: st.uid,
+			gid: st.gid,
+			size: (st.mode & S_IFMT) === S_IFDIR ? 4096 : st.size,
+			atime: st.atimeMs,
+			mtime: st.mtimeMs,
+			ctime: st.ctimeMs,
+			g: Atomics.load(gen, 0),
+		};
+		if (open && open.loaded && (st.mode & S_IFMT) === S_IFREG) {
+			attr.size = open.size;
+			if (open.dirty) attr.mtime = attr.ctime = Math.max(attr.mtime, open.mtime);
+		}
+		if ((st.mode & S_IFMT) === S_IFLNK) {
+			try {
+				attr.target = await raw.readlink(path, DESKTOP_USER);
+				attr.size = encoder.encode(attr.target).length;
+			} catch {
+				attr.target = '';
+			}
+		}
+		return attr;
+	};
+	const attrAt = async (path: string): Promise<NativeFsAttr> => attrOf(path, await lstat(path));
+	const orphanAttr = (file: OpenFile): NativeFsAttr => {
+		const st = file.stat;
+		return {
+			ino: file.ino,
+			mode: st ? st.mode : S_IFREG | 0o644,
+			nlink: 0,
+			uid: st ? st.uid : 1000,
+			gid: st ? st.gid : 1000,
+			size: file.size,
+			atime: st ? st.atimeMs : file.mtime,
+			mtime: file.mtime,
+			ctime: file.mtime,
+			g: Atomics.load(gen, 0),
+		};
+	};
+
+	// ---- open files ----
+
+	const ensureCapacity = (file: OpenFile, size: number): void => {
+		if (size > fileMax) fail('EFBIG');
+		if (size <= file.data.length) return;
+		const next = new Uint8Array(Math.max(size, Math.min(fileMax, file.data.length * 2), 4096));
+		next.set(file.data.subarray(0, file.size));
+		file.data = next;
+	};
+	const load = async (file: OpenFile): Promise<void> => {
+		if (file.unlinked || (file.loaded && !file.stale) || file.dirty) return;
+		const bytes = await raw.readFileBytes(file.path, DESKTOP_USER);
+		if (file.loaded) stats.reloads++;
+		file.data = bytes.slice();
+		file.size = bytes.length;
+		file.loaded = true;
+		file.stale = false;
+		try {
+			file.stat = await lstat(file.path);
+		} catch {
+			// a stat failure leaves the attributes of the last load
+		}
+	};
+	const writeOut = async (path: string, bytes: Uint8Array): Promise<void> => {
+		writing.set(path, (writing.get(path) ?? 0) + 1);
+		try {
+			await raw.writeFileBytes(path, bytes, DESKTOP_USER);
+		} finally {
+			const left = (writing.get(path) ?? 1) - 1;
+			if (left > 0) writing.set(path, left);
+			else writing.delete(path);
+		}
+	};
+	const flushFile = async (file: OpenFile): Promise<void> => {
+		if (file.timer) {
+			clearTimeout(file.timer);
+			file.timer = 0;
+		}
+		while (file.flushing) await file.flushing;
+		if (!file.dirty || file.unlinked) return;
+		file.dirty = false;
+		const bytes = file.data.slice(0, file.size);
+		stats.flushes++;
+		file.flushing = writeOut(file.path, bytes)
+			.catch((error: unknown) => {
+				// the bytes stay in memory and are written again later
+				file.dirty = true;
+				log('native-fs: FAIL write-behind of ' + file.path + ': ' + String(error));
+				throw error;
+			})
+			.finally(() => {
+				file.flushing = null;
+			});
+		await file.flushing;
+	};
+	const scheduleFlush = (file: OpenFile): void => {
+		if (file.timer || file.unlinked) return;
+		file.timer = window.setTimeout(() => {
+			file.timer = 0;
+			flushFile(file).catch(() => scheduleFlush(file));
+		}, flushDelay);
+	};
+	const dirtyUnder = (path: string): OpenFile[] =>
+		[...files.values()].filter((file) => (file.dirty || file.flushing) && under(file.path, path));
+	const flushPath = async (path: string): Promise<void> => {
+		for (const file of dirtyUnder(path)) await flushFile(file).catch(() => undefined);
+	};
+	const fileAt = (path: string, st: GuestStat): OpenFile => {
+		let file = files.get(path);
+		if (file) return file;
+		file = {
+			path,
+			ino: inoOf(path),
+			data: new Uint8Array(0),
+			size: 0,
+			loaded: false,
+			stale: false,
+			dirty: false,
+			unlinked: false,
+			refs: 0,
+			timer: 0,
+			flushing: null,
+			mtime: st.mtimeMs,
+			stat: st,
+		};
+		files.set(path, file);
+		return file;
+	};
+	const unlinkFile = (file: OpenFile): void => {
+		if (file.unlinked) return;
+		file.unlinked = true;
+		file.dirty = false;
+		if (file.timer) clearTimeout(file.timer);
+		file.timer = 0;
+		files.delete(file.path);
+		if (file.refs > 0) orphans.set(file.ino, file);
+	};
+	const moveFiles = (from: string, to: string): void => {
+		if (from === to) return;
+		const replaced = files.get(to);
+		if (replaced && !under(to, from)) unlinkFile(replaced);
+		for (const file of [...files.values()]) {
+			if (!under(file.path, from)) continue;
+			files.delete(file.path);
+			file.path = to + file.path.slice(from.length);
+			files.set(file.path, file);
+		}
+	};
+	const release = (file: OpenFile): void => {
+		file.refs--;
+		if (file.refs > 0) return;
+		if (file.unlinked) {
+			orphans.delete(file.ino);
+			return;
+		}
+		void flushFile(file)
+			.catch(() => undefined)
+			.finally(() => {
+				if (file.refs === 0 && files.get(file.path) === file && !file.dirty) files.delete(file.path);
+			});
+	};
+
+	// ---- handles ----
+
+	const closeHandle = (h: number, pid: number): void => {
+		const handle = handles.get(h);
+		if (!handle || !handle.holders.delete(pid) || handle.holders.size > 0) return;
+		handles.delete(h);
+		if (handle.file) release(handle.file);
+	};
+	const handleOf = (h: number, pid: number): Handle => {
+		const handle = handles.get(h);
+		if (!handle || !handle.holders.has(pid)) fail('EBADF');
+		return handle!;
+	};
+	const readyFile = async (handle: Handle): Promise<OpenFile> => {
+		if (!handle.file) fail('EISDIR');
+		const file = handle.file!;
+		await load(file);
+		return file;
+	};
+	const truncate = (file: OpenFile, size: number): void => {
+		if (size < 0) fail('EINVAL');
+		ensureCapacity(file, size);
+		if (size < file.size) file.data.fill(0, size, file.size);
+		file.size = size;
+		file.mtime = Date.now();
+		file.dirty = true;
+		scheduleFlush(file);
+		bump();
+	};
+	const setTimes = async (path: string, args: Record<string, number | null | undefined>): Promise<void> => {
+		if (args['atime'] == null && args['mtime'] == null) return;
+		const st = await lstat(path);
+		await vfs.utimes(path, args['atime'] ?? st.atimeMs, args['mtime'] ?? st.mtimeMs, DESKTOP_USER);
+	};
+	const setAttrs = async (path: string | null, file: OpenFile | null, args: Record<string, number | null>): Promise<void> => {
+		if (args['size'] != null) {
+			if (file) {
+				await load(file);
+				truncate(file, args['size']);
+			} else if (path) {
+				const st = await lstat(path);
+				if ((st.mode & S_IFMT) === S_IFDIR) fail('EISDIR');
+				if ((st.mode & S_IFMT) !== S_IFREG) fail('EINVAL');
+				const open = files.get(path);
+				if (open) {
+					await load(open);
+					truncate(open, args['size']);
+				} else {
+					const bytes = await raw.readFileBytes(path, DESKTOP_USER);
+					const next = new Uint8Array(args['size']);
+					next.set(bytes.subarray(0, Math.min(bytes.length, next.length)));
+					await writeOut(path, next);
+				}
+			}
+		}
+		if (!path) return;
+		if (args['mode'] != null) await vfs.chmod(path, args['mode'] & 0o7777, DESKTOP_USER);
+		await setTimes(path, args);
+		bump();
+	};
+
+	// ---- operations ----
+
+	const json = (value: unknown): NativeFsReply => ({ value: 0, bytes: encoder.encode(JSON.stringify(value)) });
+	const pos64 = (value: number, pos: number, more?: Uint8Array): NativeFsReply => {
+		const out = new Uint8Array(8 + (more ? more.length : 0));
+		new DataView(out.buffer).setFloat64(0, pos, true);
+		if (more) out.set(more, 8);
+		return { value, bytes: out };
+	};
+	const entryPath = (dir: number, name: unknown): string => {
+		const text = String(name);
+		if (!text || text === '.' || text === '..' || text.includes('/') || text.includes('\0')) fail('EINVAL');
+		if (encoder.encode(text).length > 255) fail('ENAMETOOLONG');
+		return join(pathOf(dir), text);
+	};
+	const exists = async (path: string): Promise<GuestStat | null> => {
+		try {
+			return await lstat(path);
+		} catch (error) {
+			if (codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') return null;
+			throw error;
+		}
+	};
+	const isEmptyDir = async (path: string): Promise<boolean> => (await raw.readdir(path, DESKTOP_USER)).length === 0;
+
+	const run = async (
+		pid: number,
+		op: number,
+		a: number,
+		b: number,
+		args: Record<string, unknown>,
+		data: Uint8Array | null
+	): Promise<NativeFsReply> => {
+		const num = (key: string): number => Number(args[key]);
+		switch (op) {
+			case OP.LOOKUP: {
+				const dir = pathOf(num('dir'));
+				if (args['name'] === '.') return json(await attrAt(dir));
+				if (args['name'] === '..') return json(await attrAt(parentOf(dir)));
+				return json(await attrAt(entryPath(num('dir'), args['name'])));
+			}
+			case OP.GETATTR: {
+				const orphan = orphans.get(num('ino'));
+				if (orphan) return json(orphanAttr(orphan));
+				return json(await attrAt(pathOf(num('ino'))));
+			}
+			case OP.SETATTR: {
+				const orphan = orphans.get(num('ino'));
+				if (orphan) {
+					await setAttrs(null, orphan, args as Record<string, number | null>);
+					return json(orphanAttr(orphan));
+				}
+				const path = pathOf(num('ino'));
+				await setAttrs(path, files.get(path) ?? null, args as Record<string, number | null>);
+				return json(await attrAt(path));
+			}
+			case OP.MKNOD:
+			case OP.SYMLINK: {
+				const path = entryPath(num('dir'), args['name']);
+				const parent = await lstat(parentOf(path));
+				if ((parent.mode & S_IFMT) !== S_IFDIR) fail('ENOTDIR');
+				if (await exists(path)) fail('EEXIST');
+				if (op === OP.SYMLINK) {
+					await vfs.symlink(String(args['target']), path, DESKTOP_USER);
+				} else {
+					const mode = num('mode');
+					const perms = mode & 0o7777 & ~UMASK;
+					if ((mode & S_IFMT) === S_IFDIR) {
+						await raw.mkdir(path, { mode: mode & 0o7777 } as never, DESKTOP_USER);
+					} else if ((mode & S_IFMT) === S_IFREG || (mode & S_IFMT) === 0) {
+						await writeOut(path, new Uint8Array(0));
+						if (perms !== 0o644) await vfs.chmod(path, perms, DESKTOP_USER);
+					} else {
+						fail('EPERM');
+					}
+				}
+				bump();
+				return json(await attrAt(path));
+			}
+			case OP.READLINK: {
+				const path = pathOf(num('ino'));
+				const st = await lstat(path);
+				if ((st.mode & S_IFMT) !== S_IFLNK) fail('EINVAL');
+				return json({ target: await raw.readlink(path, DESKTOP_USER) });
+			}
+			case OP.UNLINK: {
+				const path = entryPath(num('dir'), args['name']);
+				const st = await lstat(path);
+				if ((st.mode & S_IFMT) === S_IFDIR) fail('EISDIR');
+				const open = files.get(path);
+				if (open) {
+					await load(open).catch(() => undefined);
+					unlinkFile(open);
+				}
+				await raw.rm(path, undefined, DESKTOP_USER);
+				dropInos(path);
+				bump();
+				return json({});
+			}
+			case OP.RMDIR: {
+				const path = entryPath(num('dir'), args['name']);
+				if (path === NATIVE_HOME || path === NATIVE_TMP) fail('EBUSY');
+				const st = await lstat(path);
+				if ((st.mode & S_IFMT) !== S_IFDIR) fail('ENOTDIR');
+				if (!(await isEmptyDir(path))) fail('ENOTEMPTY');
+				await raw.rm(path, undefined, DESKTOP_USER);
+				dropInos(path);
+				bump();
+				return json({});
+			}
+			case OP.RENAME: {
+				const from = entryPath(num('odir'), args['oname']);
+				const to = entryPath(num('ndir'), args['nname']);
+				if (mountOf(from) !== mountOf(to)) fail('EXDEV');
+				if (from === NATIVE_HOME || from === NATIVE_TMP) fail('EBUSY');
+				const source = await lstat(from);
+				if (from === to) return json({});
+				const sourceDir = (source.mode & S_IFMT) === S_IFDIR;
+				if (sourceDir && under(to, from)) fail('EINVAL');
+				const target = await exists(to);
+				if (target) {
+					const targetDir = (target.mode & S_IFMT) === S_IFDIR;
+					if (sourceDir && !targetDir) fail('ENOTDIR');
+					if (!sourceDir && targetDir) fail('EISDIR');
+					if (targetDir && !(await isEmptyDir(to))) fail('ENOTEMPTY');
+				}
+				await flushPath(from);
+				const replaced = files.get(to);
+				if (replaced) {
+					await load(replaced).catch(() => undefined);
+					unlinkFile(replaced);
+				}
+				// the memory store replaces nothing on rename
+				if (target && mountOf(to) === NATIVE_TMP) await raw.rm(to, { recursive: true }, DESKTOP_USER);
+				await raw.rename(from, to, DESKTOP_USER);
+				moveInos(from, to);
+				moveFiles(from, to);
+				bump();
+				return json({});
+			}
+			case OP.READDIR: {
+				const path = pathOf(num('ino'));
+				const names = await raw.readdir(path, DESKTOP_USER);
+				const entries = (
+					await Promise.all(
+						names.map(async (name) => {
+							try {
+								return [name, await attrAt(join(path, name))] as [string, NativeFsAttr];
+							} catch {
+								// removed while listing
+								return null;
+							}
+						})
+					)
+				).filter((entry): entry is [string, NativeFsAttr] => entry !== null);
+				return json({ entries, g: Atomics.load(gen, 0) });
+			}
+			case OP.OPEN: {
+				const flags = b;
+				const orphan = orphans.get(num('ino'));
+				const h = nextHandle++;
+				if (orphan) {
+					orphan.refs++;
+					handles.set(h, { h, file: orphan, dir: null, flags, pos: 0, holders: new Set([pid]) });
+					return { value: h };
+				}
+				const path = pathOf(num('ino'));
+				const st = await lstat(path);
+				if ((st.mode & S_IFMT) === S_IFDIR) {
+					if ((flags & O_ACCMODE) !== O_RDONLY) fail('EISDIR');
+					handles.set(h, { h, file: null, dir: path, flags, pos: 0, holders: new Set([pid]) });
+					return { value: h };
+				}
+				if ((st.mode & S_IFMT) !== S_IFREG) fail('EINVAL');
+				const file = fileAt(path, st);
+				file.refs++;
+				handles.set(h, { h, file, dir: null, flags, pos: 0, holders: new Set([pid]) });
+				return { value: h };
+			}
+			case OP.CLOSE:
+				closeHandle(a, pid);
+				return { value: 0 };
+			case OP.READ: {
+				const handle = handleOf(a, pid);
+				if ((handle.flags & O_ACCMODE) === O_WRONLY) fail('EBADF');
+				const file = await readyFile(handle);
+				const implicit = args['pos'] == null || num('pos') < 0;
+				const start = implicit ? handle.pos : num('pos');
+				const end = Math.min(file.size, start + Math.max(0, b));
+				const bytes = start >= file.size ? new Uint8Array(0) : file.data.slice(start, end);
+				if (implicit) handle.pos = start + bytes.length;
+				return pos64(bytes.length, start, bytes);
+			}
+			case OP.WRITE: {
+				const handle = handleOf(a, pid);
+				if ((handle.flags & O_ACCMODE) === O_RDONLY) fail('EBADF');
+				const file = await readyFile(handle);
+				const bytes = data ?? new Uint8Array(0);
+				const implicit = args['pos'] == null || num('pos') < 0;
+				const start = handle.flags & O_APPEND ? file.size : implicit ? handle.pos : num('pos');
+				ensureCapacity(file, start + bytes.length);
+				if (start > file.size) file.data.fill(0, file.size, start);
+				file.data.set(bytes, start);
+				file.size = Math.max(file.size, start + bytes.length);
+				file.mtime = Date.now();
+				file.dirty = true;
+				scheduleFlush(file);
+				bump();
+				if (implicit || handle.flags & O_APPEND) handle.pos = start + bytes.length;
+				return pos64(bytes.length, start);
+			}
+			case OP.SEEK: {
+				const handle = handleOf(a, pid);
+				const whence = num('whence');
+				let base = 0;
+				if (whence === 1) base = handle.pos;
+				else if (whence === 2) base = handle.file ? (await readyFile(handle)).size : 0;
+				else if (whence !== 0) fail('EINVAL');
+				const pos = base + num('offset');
+				if (!(pos >= 0)) fail('EINVAL');
+				handle.pos = pos;
+				return json({ pos });
+			}
+			case OP.HSTAT: {
+				const handle = handleOf(a, pid);
+				if (handle.dir) return json(await attrAt(handle.dir));
+				const file = await readyFile(handle);
+				if (file.unlinked) return json(orphanAttr(file));
+				return json(await attrOf(file.path, await lstat(file.path), file));
+			}
+			case OP.HSETATTR: {
+				const handle = handleOf(a, pid);
+				if (args['size'] != null && (handle.flags & O_ACCMODE) === O_RDONLY) fail('EINVAL');
+				if (handle.dir) {
+					await setAttrs(handle.dir, null, args as Record<string, number | null>);
+					return json(await attrAt(handle.dir));
+				}
+				const file = handle.file!;
+				await setAttrs(file.unlinked ? null : file.path, file, args as Record<string, number | null>);
+				if (file.unlinked) return json(orphanAttr(file));
+				return json(await attrOf(file.path, await lstat(file.path), file));
+			}
+			case OP.ADOPT: {
+				const handle = handleOf(a, pid);
+				const path = handle.dir ?? handle.file!.path;
+				const attr = handle.file?.unlinked ? orphanAttr(handle.file) : handle.file ? await attrOf(path, await lstat(path), handle.file) : await attrAt(path);
+				return json({ attr, path, flags: handle.flags, pos: handle.pos, root: mountOf(path) ?? NATIVE_HOME });
+			}
+			default:
+				return fail('EINVAL');
+		}
+	};
+
+	// one request at a time, in arrival order
+	let queue: Promise<unknown> = Promise.resolve();
+	const request: NativeFsServer['request'] = (pid, op, a, b, payload) => {
+		stats.requests++;
+		let args: Record<string, unknown> = {};
+		let data: Uint8Array | null = null;
+		if (payload && payload.length >= 4) {
+			const n = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, true);
+			if (n > 0) args = JSON.parse(decoder.decode(payload.subarray(4, 4 + n))) as Record<string, unknown>;
+			data = payload.subarray(4 + n);
+		}
+		const task = queue.then(async (): Promise<NativeFsReply> => {
+			try {
+				return await run(pid, op, a, b, args, data);
+			} catch (error) {
+				const code = codeOf(error);
+				if (code && errnos[code]) return { value: -errnos[code] };
+				log('native-fs: FAIL operation ' + op + ' of pid ' + pid + ': ' + (error instanceof Error ? error.stack : String(error)));
+				return { value: -errnos.EIO };
+			}
+		});
+		queue = task;
+		return task;
+	};
+
+	// ---- the vibeOS side ----
+
+	// the layout flushes native writes before anyone else reads or changes
+	// a path a native process has written
+	const flushing = <T extends unknown[], R>(method: (...args: T) => Promise<R>, ...indexes: number[]) =>
+		(...args: T): Promise<R> => {
+			if (!files.size) return method(...args);
+			const targets = indexes.map((index) => args[index]).filter((value): value is string => typeof value === 'string');
+			const pending = targets.flatMap((path) => dirtyUnder(path.startsWith('/') ? path : '/' + path));
+			if (!pending.length) return method(...args);
+			return (async () => {
+				for (const file of pending) await flushFile(file).catch(() => undefined);
+				return method(...args);
+			})();
+		};
+	const wrap = (name: string, ...indexes: number[]): void => {
+		const method = layout[name];
+		if (typeof method !== 'function') return;
+		layout[name] = flushing((method as (...values: unknown[]) => Promise<unknown>).bind(layout), ...indexes);
+	};
+	wrap('readFile', 0);
+	wrap('readFileBytes', 0);
+	wrap('writeFile', 0);
+	wrap('writeFileBytes', 0);
+	wrap('openHandle', 0);
+	wrap('stat', 0);
+	wrap('lstat', 0);
+	wrap('rm', 0);
+	wrap('rename', 0, 1);
+
+	// changes from the vibeOS side: new numbers for moved paths, a reload
+	// for open files someone else wrote
+	layout.subscribe((event) => {
+		const path = event.path;
+		if (!mountOf(path) && !(event.previousPath && mountOf(event.previousPath))) return;
+		bump();
+		if (writing.has(path)) return;
+		if (event.type === 'rename' && event.previousPath) {
+			moveInos(event.previousPath, path);
+			moveFiles(event.previousPath, path);
+			return;
+		}
+		if (event.type === 'rm') {
+			for (const file of [...files.values()]) if (under(file.path, path)) unlinkFile(file);
+			dropInos(path);
+			return;
+		}
+		const file = files.get(path);
+		if (file && file.loaded && !file.dirty) file.stale = true;
+	});
+
+	const flush = async (): Promise<void> => {
+		await queue.catch(() => undefined);
+		for (const file of [...files.values()]) await flushFile(file).catch(() => undefined);
+	};
+	window.addEventListener('pagehide', () => {
+		void flush();
+	});
+
+	// the session page's own file access: the operations of kernel-fs.mjs's
+	// page (), on the vibeOS layout
+	const page: NativeFsServer['page'] = async (op, path, data) => {
+		switch (op) {
+			case 'read':
+				return layout.readFileBytes(path, DESKTOP_USER);
+			case 'text':
+				return layout.readFile(path, DESKTOP_USER);
+			case 'write':
+			case 'append': {
+				const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array((data as ArrayLike<number>) ?? []);
+				await layout.mkdir(parentOf(path), { recursive: true }, DESKTOP_USER);
+				let previous: Uint8Array = new Uint8Array(0);
+				if (op === 'append') previous = await layout.readFileBytes(path, DESKTOP_USER).catch(() => new Uint8Array(0));
+				const joined = new Uint8Array(previous.length + bytes.length);
+				joined.set(previous);
+				joined.set(bytes, previous.length);
+				await layout.writeFileBytes(path, joined, DESKTOP_USER);
+				return bytes.length;
+			}
+			case 'list':
+				return (await layout.readdir(path, DESKTOP_USER)).sort();
+			case 'stat': {
+				const st = (await layout.lstat(path, DESKTOP_USER)) as GuestStat;
+				const type = st.mode & S_IFMT;
+				return { ...(await attrOf(path, st)), g: undefined, type: type === S_IFDIR ? 'dir' : type === S_IFLNK ? 'link' : 'file' };
+			}
+			case 'exists':
+				return layout.exists(path, DESKTOP_USER);
+			case 'mkdir':
+				await layout.mkdir(path, { recursive: true }, DESKTOP_USER);
+				return inoOf(path);
+			case 'unlink':
+			case 'rmdir':
+				await layout.rm(path, undefined, DESKTOP_USER);
+				return 0;
+			case 'rename':
+				await layout.rename(path, String(data), DESKTOP_USER);
+				return 0;
+			default:
+				throw new Error('unknown fs operation ' + op);
+		}
+	};
+
+	// a home directory that has never had them gets the XDG user
+	// directories of /etc/skel (with their files) and their user-dirs.dirs, once (a stamp
+	// remembers it, so a directory the user removed stays removed)
+	const applySkel = async (skel: NativeSkel): Promise<void> => {
+		if (await layout.exists(skelStamp, DESKTOP_USER)) return;
+		const created: string[] = [];
+		for (const dir of skel.dirs) {
+			if (!dir || dir.includes('/')) continue;
+			const path = NATIVE_HOME + '/' + dir;
+			if (await layout.exists(path, DESKTOP_USER)) continue;
+			await layout.mkdir(path, { recursive: true }, DESKTOP_USER);
+			created.push(dir);
+			// a new XDG directory gets what /etc/skel has in it, as a new home
+			// would; vibeOS's own files around them are left alone
+			for (const [name, bytes] of Object.entries(skel.files)) {
+				if (!name.startsWith(dir + '/') || name.slice(dir.length + 1).includes('/')) continue;
+				await layout.writeFileBytes(NATIVE_HOME + '/' + name, bytes, DESKTOP_USER);
+				created.push(name);
+			}
+		}
+		const userDirs = skel.files['.config/user-dirs.dirs'];
+		const userDirsPath = NATIVE_HOME + '/.config/user-dirs.dirs';
+		if (userDirs && !(await layout.exists(userDirsPath, DESKTOP_USER))) {
+			await layout.mkdir(parentOf(userDirsPath), { recursive: true }, DESKTOP_USER);
+			await layout.writeFileBytes(userDirsPath, userDirs, DESKTOP_USER);
+			created.push('.config/user-dirs.dirs');
+		}
+		await layout.mkdir(parentOf(skelStamp), { recursive: true }, DESKTOP_USER);
+		await layout.writeFile(skelStamp, 'applied ' + new Date().toISOString() + '\n', DESKTOP_USER);
+		log('native-fs: home directory skeleton applied (' + (created.length ? created.join(', ') : 'nothing missing') + ')');
+	};
+
+	return {
+		genBuffer,
+		mounts: () => [
+			[NATIVE_HOME, homeIno],
+			[NATIVE_TMP, tmpIno],
+		],
+		request,
+		hold: (h, pid) => {
+			const handle = handles.get(h);
+			if (!handle) return false;
+			handle.holders.add(pid);
+			return true;
+		},
+		// in order behind the requests the process sent before it ended
+		releaseAll: (pid) => {
+			queue = queue.then(() => {
+				for (const handle of [...handles.values()]) if (handle.holders.has(pid)) closeHandle(handle.h, pid);
+			});
+		},
+		page,
+		flush,
+		applySkel,
+		stats,
+	};
+};

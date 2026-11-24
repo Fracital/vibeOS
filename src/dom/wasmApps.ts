@@ -2,6 +2,7 @@
 // sandboxed, opaque-origin frame, never in the vibeOS window manager context.
 import type { AppEntry, DesktopAPI, DesktopWindow } from './types';
 import { assetUrl, iconUrl } from './types';
+import { installUserApplication, removeUserApplication, vibeosDesktopId, vibeosDesktopText } from './appRegistry';
 import './wasmApps.css';
 
 export type WasmRuntime = 'module' | 'emscripten' | 'wasm';
@@ -330,6 +331,20 @@ export const installedWasmApps = (): InstalledWasmApp[] => {
 	}
 };
 
+// the application id and desktop file of a WASM application in the user's
+// applications folder (src/dom/appRegistry.ts)
+export const wasmAppId = (id: string): string => 'wasm-' + id;
+export const wasmDesktopFile = (app: InstalledWasmApp): { name: string; text: string } => ({
+	name: vibeosDesktopId(wasmAppId(app.id)),
+	text: vibeosDesktopText({
+		id: wasmAppId(app.id),
+		name: app.title,
+		comment: app.description || undefined,
+		icon: app.icon,
+		categories: ['X-vibeOS-WebAssembly'],
+	}),
+});
+
 export const installWasmApp = async (input: string): Promise<InstalledWasmApp> => {
 	const metadata = await loadWasmManifest(input, AbortSignal.timeout(15000));
 	const installed: InstalledWasmApp = {
@@ -348,11 +363,15 @@ export const installWasmApp = async (input: string): Promise<InstalledWasmApp> =
 	} catch {
 		throw new Error('Cannot persist WASM application registration');
 	}
+	const file = wasmDesktopFile(installed);
+	void installUserApplication(file.name, file.text).catch((error: unknown) => console.warn('vibeOS: could not write ' + file.name, error));
 	dispatchChange();
 	return installed;
 };
 
 export const uninstallWasmApp = (id: string): void => {
+	const name = vibeosDesktopId(wasmAppId(id));
+	void removeUserApplication(name).catch((error: unknown) => console.warn('vibeOS: could not remove ' + name, error));
 	try {
 		localStorage.setItem(storageKey, JSON.stringify(installedWasmApps().filter((item) => item.id !== id)));
 		dispatchChange();

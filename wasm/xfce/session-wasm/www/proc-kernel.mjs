@@ -36,6 +36,13 @@
 //    stops), see docs/XFCE_TERMINAL_WASM.md.
 //  - vfork () (a reserved pid that holds the parent's endpoints until the
 //    child calls execve () or _exit ()) and execve () of program images.
+//  - host processes: a program marked { host: true } is not a wasm module
+//    but a process of the page's host kernel (in vibeOS, the vibeOS
+//    kernel: dsh, its commands, node; src/dom/nativeHost.ts). It has a pid,
+//    a session, a process group and descriptors here like any process, and
+//    no worker: the host carries its descriptors' data with hostCall () and
+//    reports its end with hostExit (); every signal but SIGKILL goes to the
+//    host (docs/UNIFIED_KERNEL.md).
 //
 // Everything sent to a process goes into its inbox ring (frames below),
 // because a worker that sleeps in main () never runs its own event loop.
@@ -77,8 +84,14 @@ export class ProcKernel {
 	// program brings its own data package;
 	// resolve (path) => NAME: the program a spawn of PATH starts (the NAME of
 	// its "#!vibeos-wasm NAME" descriptor), or null for the last component
-	// of PATH
-	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null }) {
+	// of PATH;
+	// host: the host kernel of the programs marked { host: true }:
+	// { spawn (proc, init), signal (proc, sig), reaped (proc) } (see
+	// hostCall () and hostExit ()), or null;
+	// allocPid () => a new pid, when the host kernel shares its pid space
+	// (default: this kernel counts from 100). fs.request () may answer with
+	// a promise (a file system served by the host kernel).
+	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null }) {
 		this.programs = programs;
 		this.log = log;
 		this.rootfs = rootfs;
@@ -89,6 +102,8 @@ export class ProcKernel {
 			fs.start();
 		}
 		this.fs = fs;
+		this.host = host;
+		this.allocPid = allocPid;
 		this.listeners = new Set();
 		this.dbusRouter = dbusRouter;
 		this.display = display;
@@ -145,6 +160,10 @@ export class ProcKernel {
 		return ()=>this.listeners.delete(cb);
 	}
 
+	newPid() {
+		return this.allocPid ? this.allocPid() : this.nextPid++;
+	}
+
 	newProc(fields) {
 		return {
 			worker: null,
@@ -163,6 +182,39 @@ export class ProcKernel {
 		};
 	}
 
+	// the program PATH names. A slash is a root file system path. A bare name
+	// is what g_spawn_async () passes: glib's wasm spawn leaves the PATH
+	// search to the host, so a file on PATH whose descriptor names a
+	// program wins (the host command /bin/vibeos-open), and otherwise a
+	// program registered under that name (mousepad).
+	programFor(programName, path, envp) {
+		if(programName && this.programs[programName])return { program: programName, path };
+		const fromFile = (file) => {
+			const name = this.resolve ? this.resolve(file) : null;
+			return name && this.programs[name] ? { program: name, path: file } : null;
+		};
+		if(path.includes('/')) {
+			const file = fromFile(path);
+			if(file)return file;
+			// a path whose descriptor does not name a program still runs the
+			// program registered under the file's name, as before the PATH search
+			const base = path.slice(path.lastIndexOf('/') + 1);
+			if(this.programs[base])return { program: base, path };
+			return null;
+		}
+		let pathEnv = '';
+		for(const entry of envp || []) {
+			if(entry.startsWith('PATH='))pathEnv = entry.slice(5);
+		}
+		for(const dir of (pathEnv || '/usr/bin:/bin').split(':')) {
+			if(!dir)continue;
+			const found = fromFile(`${dir}/${path}`);
+			if(found)return found;
+		}
+		if(this.programs[path])return { program: path, path };
+		return null;
+	}
+
 	// returns the pid, or -errno. fds: [{ fd, id, flags }] endpoints the
 	// child gets at those numbers (spawn by a process: its inheritable
 	// kernel descriptors; spawn by the page: endpoints the page holds).
@@ -170,13 +222,20 @@ export class ProcKernel {
 	// a program the page starts, like a login), false keeps it in no session.
 	// onOutput (fd, line): the lines a process the page starts writes to its
 	// inherited stdout (1) and stderr (2), instead of the log.
-	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null, onOutput = null }) {
-		const name = programName || (this.resolve && this.resolve(path)) || path.slice(path.lastIndexOf('/') + 1);
-		const program = this.programs[name];
-		if(!program) {
-			this.event('spawn-failed', { name, ppid });
+	// fixedPid: the pid a new process gets (a pid the host kernel gave a
+	// process of its own that this one becomes, so both kernels name it
+	// alike); hostPpid: the parent it reports, a process of the host kernel.
+	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null, onOutput = null, fixedPid = 0, hostPpid = 0 }) {
+		const found = this.programFor(programName, path, envp);
+		if(!found) {
+			this.event('spawn-failed', { name: programName || path, ppid });
 			return -E.ENOENT;
 		}
+		const programKey = found.program;
+		const commandPath = found.path;
+		const program = this.programs[programKey];
+		// a host program is named by its command, not by the descriptor
+		const name = program.host ? commandPath.slice(commandPath.lastIndexOf('/') + 1) || programKey : programKey;
 		const parent = ppid ? this.procs.get(ppid) : this.page;
 		let proc;
 		if(pid) {
@@ -184,13 +243,14 @@ export class ProcKernel {
 			proc = this.procs.get(pid);
 			Object.assign(proc, { name, detached, stdoutFd, stderrFd, placeholder: false });
 		} else {
-			pid = this.nextPid++;
+			pid = fixedPid && !this.procs.has(fixedPid) ? fixedPid : this.newPid();
 			proc = this.newProc({
 				pid, ppid, name, detached, stdoutFd, stderrFd,
 				pgid: ppid ? parent.pgid : pid,
 				sid: ppid ? parent.sid : pid,
 				ctty: ppid ? parent.ctty : null,
-				onOutput
+				onOutput,
+				hostPpid
 			});
 			this.procs.set(pid, proc);
 		}
@@ -254,6 +314,7 @@ export class ProcKernel {
 			fds: initFds,
 			sigign: sigign.filter((s)=>s > 0)
 		};
+		if(program.host)return this.spawnHost(proc, init, commandPath);
 		// the readiness of each endpoint, ahead of everything else
 		wanted.forEach((id)=>this.sendState(this.endpoints.get(id), proc, true));
 		if(program.display) {
@@ -275,6 +336,69 @@ export class ProcKernel {
 		return pid;
 	}
 
+	// ---- host processes ----
+
+	// PROC runs PATH in the host kernel; INIT is what a worker would get
+	spawnHost(proc, init, path) {
+		proc.host = true;
+		proc.hostToken = 0;
+		proc.hostReplies = new Map();
+		proc.hostPath = path;
+		// the host applies every disposition itself; ignored ones stay ignored
+		for(let sig = 1; sig < 65; sig++)if(sig !== SIGKILL && proc.disp[sig] !== 1)proc.disp[sig] = 2;
+		if(this.host == null) {
+			this.log(`kernel: FAIL ${path} is a host program and this kernel has no host`);
+			this.reap(proc, 127, 0);
+			return -E.ENOENT;
+		}
+		try {
+			this.host.spawn(proc, init);
+		} catch (err) {
+			this.log(`kernel: FAIL host spawn of ${path}: ${err && err.stack ? err.stack : err}`);
+			queueMicrotask(()=>this.reap(proc, 127, 0));
+		}
+		return proc.pid;
+	}
+
+	// a request of host process PROC, as its worker would send it:
+	// { op, a, b, c, bytes }; resolves with { value, bytes } (a request
+	// without a reply, K.CLOSE, resolves at once)
+	hostCall(proc, msg) {
+		if(proc.exited)return Promise.resolve({ value: -E.EBADF, bytes: null });
+		if(msg.op === K.CLOSE) {
+			this.kcall(proc, { ...msg, token: 0, as: 0 });
+			return Promise.resolve({ value: 0, bytes: null });
+		}
+		return new Promise((resolve)=>{
+			const token = ++proc.hostToken;
+			proc.hostReplies.set(token, (value, bytes)=>resolve({ value, bytes }));
+			this.kcall(proc, { ...msg, token, as: 0 });
+		});
+	}
+
+	// the host process PROC ended with exit CODE or by SIGNAL
+	hostExit(proc, code, signal = 0) {
+		if(proc && !proc.exited)this.reap(proc, code, signal);
+	}
+
+	// what the kernel sends a host process: replies and signals
+	hostFrame(proc, type, a, b, payload) {
+		if(type === FRAME_REPLY) {
+			const cb = proc.hostReplies.get(a);
+			if(cb == null)return;
+			proc.hostReplies.delete(a);
+			cb(b, payload || null);
+			return;
+		}
+		if(type === FRAME_SIGNAL && this.host) {
+			try {
+				this.host.signal(proc, a);
+			} catch (err) {
+				this.log(`kernel: FAIL host signal ${a} to ${proc.name}[${proc.pid}]: ${err && err.stack ? err.stack : err}`);
+			}
+		}
+	}
+
 	exited(pid) {
 		const proc = this.procs.get(pid);
 		if(proc == null || proc.exited)return Promise.resolve(proc ? proc.status : null);
@@ -288,6 +412,10 @@ export class ProcKernel {
 	// advances head, the process's pump thread only tail
 	frame(proc, type, a, b, payload) {
 		if(proc == null || proc.exited || proc.page)return;
+		if(proc.host) {
+			this.hostFrame(proc, type, a, b, payload);
+			return;
+		}
 		const bytes = payload || new Uint8Array(0);
 		if(type === FRAME_DATA && bytes.length > maxChunk) {
 			for(let at = 0; at < bytes.length; at += maxChunk)this.frame(proc, type, a, b, bytes.subarray(at, at + maxChunk));
@@ -709,7 +837,7 @@ export class ProcKernel {
 			return reply(target && !target.exited ? target.sid : -E.ESRCH);
 		}
 		case K.VFORK: {
-			const pid = this.nextPid++;
+			const pid = this.newPid();
 			const child = this.newProc({
 				pid, ppid: proc.pid, name: `${proc.name} (vfork)`, detached: false, stdoutFd: -1, stderrFd: -1,
 				pgid: proc.pgid, sid: proc.sid, ctty: proc.ctty, placeholder: true, argv: []
@@ -755,8 +883,16 @@ export class ProcKernel {
 			if(msg.a > 0 && msg.a < 65)who.disp[msg.a] = msg.b;
 			return;
 		case K.FS: {
-			// file handles belong to the process that sends the request
+			// file handles belong to the process that sends the request; a
+			// file system served by the host kernel answers with a promise
 			const res = this.fs.request(proc.pid, msg.a, msg.b, msg.c, msg.bytes);
+			if(res && typeof res.then === 'function') {
+				res.then((r)=>reply(r.value, r.bytes), (err)=>{
+					this.log(`kernel: FAIL file system request ${msg.a} of ${proc.name}[${proc.pid}]: ${err && err.stack ? err.stack : err}`);
+					reply(-E.EIO);
+				});
+				return;
+			}
 			return reply(res.value, res.bytes);
 		}
 		default:
@@ -890,6 +1026,32 @@ export class ProcKernel {
 			if(port)port.postMessage('eof');
 			break;
 		}
+		case 'native-shell-subscribe': {
+			const api = window.parent.vibeosNativeShell;
+			if(proc.nativeShellUnsubscribe)proc.nativeShellUnsubscribe();
+			const notify = ()=>{
+				if(!proc.exited && proc.worker)proc.worker.postMessage({
+					type: 'native-shell-state',
+					windows: api ? api.windows() : []
+				});
+			};
+			proc.nativeShellUnsubscribe = api ? api.subscribe(notify) : null;
+			if(!api)notify();
+			break;
+		}
+		case 'native-shell-unsubscribe':
+			if(proc.nativeShellUnsubscribe)proc.nativeShellUnsubscribe();
+			proc.nativeShellUnsubscribe = null;
+			break;
+		case 'native-shell-action': {
+			const api = window.parent.vibeosNativeShell;
+			if(!api)break;
+			if(msg.action === 1)api.activate(msg.id);
+			else if(msg.action === 2)api.close(msg.id);
+			else if(msg.action === 3 || msg.action === 4)api.setMinimized(msg.id, msg.action === 3);
+			else if(msg.action === 5 || msg.action === 6)api.setMaximized(msg.id, msg.action === 5);
+			break;
+		}
 		default:
 			this.log(`kernel: unknown message ${msg.type} from ${proc.name}[${proc.pid}]`);
 			break;
@@ -965,7 +1127,24 @@ export class ProcKernel {
 		this.event('exit', { pid: proc.pid, name: proc.name, code, signal });
 		this.log(`kernel: ${proc.name}[${proc.pid}] ${signal ? `killed by signal ${signal & 0x7f}` : `exited with status ${code}`}`);
 		if(proc.retry)clearTimeout(proc.retry);
+		if(proc.nativeShellUnsubscribe) {
+			proc.nativeShellUnsubscribe();
+			proc.nativeShellUnsubscribe = null;
+		}
 		if(proc.worker)proc.worker.terminate();
+		if(proc.host) {
+			// requests still waiting end; the host ends its process
+			const waiting = [...proc.hostReplies.values()];
+			proc.hostReplies.clear();
+			waiting.forEach((cb)=>cb(-E.EIO, null));
+			if(this.host) {
+				try {
+					this.host.reaped(proc);
+				} catch (err) {
+					this.log(`kernel: FAIL host reap of ${proc.name}[${proc.pid}]: ${err && err.stack ? err.stack : err}`);
+				}
+			}
+		}
 
 		// its endpoints, open files and pending requests
 		[...proc.holds].forEach((id)=>this.release(proc, id));

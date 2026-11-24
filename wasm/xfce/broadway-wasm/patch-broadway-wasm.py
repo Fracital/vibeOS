@@ -131,6 +131,23 @@ SERVER = [
      '#if defined(__EMSCRIPTEN__)\n'
      '  broadway_wasm_shm_unmap (data->data);\n'
      '#elif defined(G_OS_UNIX)\n'),
+    # a menu is transient for the window it opened from, and the click that
+    # opened it focused that window. Keys are stamped with the focused window,
+    # so Return closed the panel button instead of activating the menu item.
+    ('  window->visible = TRUE;\n\n  if (server->output)\n',
+     '  window->visible = TRUE;\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '  if (window->is_temp && window->transient_for > 0)\n'
+     '    broadway_server_focus_window (server, id);\n'
+     '#endif\n\n'
+     '  if (server->output)\n'),
+    ('  window->visible = FALSE;\n\n  if (server->mouse_in_toplevel_id == id)\n',
+     '  window->visible = FALSE;\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '  if (server->focused_window_id == id && window->transient_for > 0)\n'
+     '    broadway_server_focus_window (server, window->transient_for);\n'
+     '#endif\n\n'
+     '  if (server->mouse_in_toplevel_id == id)\n'),
 ]
 
 SERVER_APPEND = '''

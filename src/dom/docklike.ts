@@ -406,8 +406,9 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		const digit = Number(event.key);
 		if (!event.metaKey || event.ctrlKey || event.altKey || !Number.isInteger(digit) || digit < 1 || digit > 9)
 			return;
-		// the lock screen and greeter make the panel inert; Super+N must not launch behind them.
-		if (host.closest('[inert]')) return;
+		// the lock screen and greeter make the panel inert; Super+N must not launch behind them,
+		// nor from a Docklike Taskbar that is on no panel (upstream's default layout has none)
+		if (!host.isConnected || host.closest('[inert]')) return;
 		const id = activeGroups()[digit - 1];
 		if (!id) return;
 		event.preventDefault();

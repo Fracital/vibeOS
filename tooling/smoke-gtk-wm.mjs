@@ -33,7 +33,6 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const width = 1280;
 const height = 800;
 const titlebar = 30;
-const taskbar = 26;
 
 class Session {
 	constructor(socket) {
@@ -265,17 +264,29 @@ const frameLog = async () => JSON.parse((await sessionEval('return JSON.stringif
 const hostFailures = async () => (await frameLog()).filter((e) => /^(vibeos-host|vibeos-session|kernel|kernel-fs): FAIL\b/.test(e) || /Aborted\(|RuntimeError/.test(e));
 const origin0 = () => tab.eval('(() => { const r = document.querySelector(".vo-panel")?.getBoundingClientRect(); return {x: 0, y: r ? r.bottom : 26}; })()');
 
-const openFromMenu = (label) => tab.eval(`(() => {
+// the freedesktop menu (src/dom/appRegistry.ts) files native programs under
+// their upstream categories, and the runtimes under Development
+const menuPaths = {
+	'Thunar (native)': ['Accessories', 'Thunar File Manager'],
+	'Terminal (native)': ['System', 'Xfce Terminal'],
+	'Mousepad (native)': ['Accessories', 'Mousepad'],
+	'Xfce Settings (native)': ['Settings', 'Settings Manager (native)'],
+	'Application Finder (native)': ['Accessories', 'Application Finder'],
+	'Notifications (native)': ['Settings', 'Notifications'],
+};
+const menuPath = (label) => menuPaths[label] ?? ['Development', label];
+// the native session's entries join the menu once its upstream files are
+// read (src/dom/nativeApplications.ts), so a fresh profile waits for them
+const openFromMenu = (label) => until(`menu ${menuPath(label).join(' > ')}`, () => tab.eval(`(() => {
+	const path = ${JSON.stringify(menuPath(label))};
+	const find = (text) => [...document.querySelectorAll('.vo-application-menu .vo-menu-entry')]
+		.find(node => node.querySelector(':scope > .vo-menu-item > span')?.textContent === text);
+	if(!path.every(find))return false;
 	const menu = document.querySelector('.vo-application-menu');
 	if(!menu || menu.hidden)document.querySelector('.vo-applications').click();
-	for(const label of ['Demos', ${JSON.stringify(label)}]){
-		const entry = [...document.querySelectorAll('.vo-application-menu .vo-menu-entry')]
-			.find(node => node.querySelector(':scope > .vo-menu-item > span')?.textContent === label);
-		if(!entry)throw Error('menu entry missing: ' + label);
-		entry.querySelector(':scope > .vo-menu-item').click();
-	}
+	for(const text of path)find(text).querySelector(':scope > .vo-menu-item').click();
 	return true;
-})()`);
+})()`), (done) => done === true, 60000);
 
 // a GTK toplevel of APPID that PREDICATE accepts, painted (opaque corners)
 const waitWindow = (appId, predicate, label, timeout = 120000) => until(label, async () => {
@@ -314,7 +325,7 @@ try {
 	// GTK titlebar, and no vibeOS window for the session frame
 	const started = Date.now();
 	await openFromMenu('Thunar (native)');
-	let thunar = await waitWindow('native-thunar', (w) => w.title === 'xfce - Thunar', 'Thunar\'s "xfce - Thunar" window');
+	let thunar = await waitWindow('native-thunar', (w) => w.title === 'user - Thunar', 'Thunar\'s "user - Thunar" window');
 	const frameState = await tab.eval(`(() => { const f = document.querySelector('iframe.vo-native-session-frame'); const r = f.getBoundingClientRect(); return {visibility: getComputedStyle(f).visibility, w: r.width, h: r.height, inWindow: !!f.closest('.vo-window'), isolated: f.contentWindow.crossOriginIsolated}; })()`);
 	assert.deepEqual(frameState, {visibility: 'hidden', w: 1, h: 1, inWindow: false, isolated: true}, 'the hidden session frame');
 	assert.equal(await tab.eval('document.querySelectorAll(".vo-native-gtk").length'), 0, 'no vibeOS window hosts the runtime page');
@@ -325,17 +336,17 @@ try {
 	await pause(2500);
 	thunar = await waitWindow('native-thunar', (w) => w.id === thunar.id, 'Thunar');
 	let dom = thunar.dom;
-	assert.equal(dom.title, 'xfce - Thunar', 'the vibeOS title is the GTK title');
+	assert.equal(dom.title, 'user - Thunar', 'the vibeOS title is the GTK title');
 	assert.ok(dom.active && dom.focused, `the new window is active and has the keyboard focus: ${JSON.stringify(dom)}`);
 	assert.deepEqual([thunar.x, thunar.y], [Math.round(dom.content.x - area.x), Math.round(dom.content.y - area.y)], 'GTK knows where its content is');
 	assert.deepEqual([dom.canvas.x, dom.canvas.y, dom.canvas.w, dom.canvas.h], [dom.content.x, dom.content.y, dom.content.w, dom.content.h], 'the surface fills the vibeOS content exactly');
 	// a GTK titlebar would be client-side: a frame with a transparent shadow
 	assert.deepEqual(dom.corners, [255, 255, 255, 255], 'no client-side shadow or rounded GTK frame');
 	assert.equal(Math.round(dom.content.y - dom.outer.y), titlebar, 'the content starts right below the vibeOS titlebar');
-	const dock = await tab.eval(`(() => { const b = document.querySelector('.vo-docklike-item[data-app-id="native-thunar"]'); return b ? {count: Number(b.dataset.count), active: b.classList.contains('vo-active'), title: b.title, icon: b.querySelector('img')?.src ?? ''} : null; })()`);
+	const dock = await tab.eval(`(() => { const b = document.querySelector('.vo-tasklist-button[data-app-id="native-thunar"]'); return b ? {count: Number(b.dataset.count), active: b.classList.contains('vo-active'), title: b.title, icon: b.querySelector('img')?.src ?? ''} : null; })()`);
 	assert.ok(dock && dock.count === 1 && dock.active, `Thunar's taskbar entry: ${JSON.stringify(dock)}`);
 	assert.ok(/^data:image\/png|system-file-manager/.test(dom.icon), `the window icon: ${dom.icon.slice(0, 60)}`);
-	pass(`menu Demos > Thunar (native) (${Date.now() - started} ms): no vibeOS window for the session (its frame is hidden, 1x1); "${dom.title}" is a vibeOS window ${dom.outer.w}x${dom.outer.h} whose content is the ${thunar.width}x${thunar.height} GTK surface at root (${thunar.x},${thunar.y}), right below the 30px vibeOS titlebar, with opaque corners (no GTK titlebar or shadow); taskbar entry "${dock.title}" active; icon ${dom.icon.startsWith('data:') ? 'from GTK' : dom.icon}; Broadway root ${root.width}x${root.height}; screenshot ${await tab.shot('01-thunar.png')}`);
+	pass(`menu Accessories > Thunar File Manager (${Date.now() - started} ms): no vibeOS window for the session (its frame is hidden, 1x1); "${dom.title}" is a vibeOS window ${dom.outer.w}x${dom.outer.h} whose content is the ${thunar.width}x${thunar.height} GTK surface at root (${thunar.x},${thunar.y}), right below the 30px vibeOS titlebar, with opaque corners (no GTK titlebar or shadow); taskbar entry "${dock.title}" active; icon ${dom.icon.startsWith('data:') ? 'from GTK' : dom.icon}; Broadway root ${root.width}x${root.height}; screenshot ${await tab.shot('01-thunar.png')}`);
 
 	// 2. drag the vibeOS titlebar, then double click Documents in the icon view
 	const grab = {x: dom.outer.x + 200, y: dom.outer.y + 15};
@@ -393,7 +404,7 @@ try {
 	assert.ok(renameDom.z > parentDom.z && renameDom.active, `the dialog is above Thunar and active: ${renameDom.z} > ${parentDom.z}`);
 	assert.equal(rename.transientFor, thunar.id, 'the dialog is transient for Thunar');
 	assert.deepEqual(renameDom.corners, [255, 255, 255, 255], 'the dialog has no GTK frame');
-	const dockCount = await tab.eval('Number(document.querySelector(\'.vo-docklike-item[data-app-id="native-thunar"]\')?.dataset.count)');
+	const dockCount = await tab.eval('Number(document.querySelector(\'.vo-tasklist-button[data-app-id="native-thunar"]\')?.dataset.count)');
 	assert.equal(dockCount, 2, 'the dialog has its own taskbar instance');
 	const renameShot = await tab.shot('05-thunar-rename.png');
 	const dialogGrab = {x: renameDom.outer.x + 60, y: renameDom.outer.y + 15};
@@ -417,7 +428,7 @@ try {
 	// minimize hides the vibeOS window; the taskbar restores and activates it
 	await clickButton(thunar.id, 'minimize');
 	await until('Thunar to minimize', () => domWindow(thunar.id), (d) => d.hidden && !d.active, 10000);
-	const taskbarItem = await tab.eval(`(() => { const r = document.querySelector('.vo-docklike-item[data-app-id="native-thunar"]').getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+	const taskbarItem = await tab.eval(`(() => { const r = document.querySelector('.vo-tasklist-button[data-app-id="native-thunar"]').getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
 	await tab.click(taskbarItem.x, taskbarItem.y);
 	const restored = await until('the taskbar to restore Thunar', () => domWindow(thunar.id), (d) => !d.hidden && d.active && d.focused, 10000);
 	const focusedInGtk = await tab.eval(`(() => { const f = document.querySelector('iframe.vo-native-session-frame').contentWindow; return JSON.parse(f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json())).find(t => t.id === ${thunar.id}).focused; })()`);
@@ -487,11 +498,14 @@ try {
 		assert.equal(reset?.code, 0, `xfconf-query -c thunar -p ${property} -r: ${JSON.stringify(reset)}`);
 	}
 	await openFromMenu('Thunar (native)');
-	const small = await waitWindow('native-thunar', (w) => w.title === 'xfce - Thunar', 'Thunar at 640x480');
-	const desk = {x: 0, y: taskbar, w: 640, h: 480 - taskbar};
+	const small = await waitWindow('native-thunar', (w) => w.title === 'user - Thunar', 'Thunar at 640x480');
+	// the work area is below panel 1 (27 px with its border); the dock hides
+	// intelligently, so it reserves no strut
+	const top = Math.round((await origin0()).y);
+	const desk = {x: 0, y: top, w: 640, h: 480 - top};
 	const fitted = await until('Thunar to fit the 640x480 desktop', async () => ({dom: await domWindow(small.id), gtk: (await app('native-thunar')).windows.find((w) => w.id === small.id), root: (await app('native-thunar')).root}),
 		({dom: d, gtk}) => inside(d.outer, desk) && gtk.width === d.content.w && gtk.height === d.content.h && painted(d), 20000);
-	assert.deepEqual(fitted.root, {width: 640, height: 480 - taskbar}, 'the root is the 640x454 desktop');
+	assert.deepEqual(fitted.root, {width: 640, height: 480 - top}, `the root is the 640x${480 - top} desktop`);
 	// Thunar's default window is 640x480 (the defaults of its
 	// last-window-width and last-window-height preferences), taller than
 	// the desktop: GTK took the smaller size the window manager gave it
@@ -504,12 +518,12 @@ try {
 	// GTK draws a menu with a transparent shadow margin around it (6 px in
 	// Adwaita), which may hang over the screen edge; the menu itself may not
 	const shadow = 8;
-	assert.ok(smallMenu.x >= -shadow && smallMenu.y >= -shadow && smallMenu.x + smallMenu.width <= 640 + shadow && smallMenu.y + smallMenu.height <= 480 - taskbar + shadow, `the File menu inside the root: ${JSON.stringify(smallMenu)}`);
+	assert.ok(smallMenu.x >= -shadow && smallMenu.y >= -shadow && smallMenu.x + smallMenu.width <= 640 + shadow && smallMenu.y + smallMenu.height <= 480 - top + shadow, `the File menu inside the root: ${JSON.stringify(smallMenu)}`);
 	await tab.key('Escape');
 	await until('the File menu to close', async () => (await app('native-thunar')).overlays.filter((o) => o.visible), (l) => l.length === 0, 10000);
-	pass(`at 640x480 Thunar's default 640x480 window does not fit: its vibeOS window is ${fitted.dom.outer.w}x${fitted.dom.outer.h} at (${fitted.dom.outer.x},${fitted.dom.outer.y}) inside the 640x454 desktop and GTK sized its window to the ${fitted.gtk.width}x${fitted.gtk.height} content; the Broadway root is ${fitted.root.width}x${fitted.root.height}; the File menu (${smallMenu.width}x${smallMenu.height} at (${smallMenu.x},${smallMenu.y})) stays inside it; screenshot ${smallShot}`);
+	pass(`at 640x480 Thunar's default 640x480 window does not fit: its vibeOS window is ${fitted.dom.outer.w}x${fitted.dom.outer.h} at (${fitted.dom.outer.x},${fitted.dom.outer.y}) inside the 640x${480 - top} desktop and GTK sized its window to the ${fitted.gtk.width}x${fitted.gtk.height} content; the Broadway root is ${fitted.root.width}x${fitted.root.height}; the File menu (${smallMenu.width}x${smallMenu.height} at (${smallMenu.x},${smallMenu.y})) stays inside it; screenshot ${smallShot}`);
 	await tab.send('Emulation.setDeviceMetricsOverride', {width: 800, height: 600, deviceScaleFactor: 1, mobile: false});
-	const grown = await until('the root to follow the viewport', async () => (await app('native-thunar')).root, (r) => r.width === 800 && r.height === 600 - taskbar, 10000);
+	const grown = await until('the root to follow the viewport', async () => (await app('native-thunar')).root, (r) => r.width === 800 && r.height === 600 - top, 10000);
 	pass(`resizing the viewport to 800x600 resized the Broadway root to ${grown.width}x${grown.height}`);
 	// the vibeOS close button of the main window: GTK closes it, Thunar exits
 	assert.deepEqual(await hostFailures(), [], 'session host failures');

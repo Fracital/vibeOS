@@ -7,9 +7,13 @@
 #     for what OUT regenerates (the GSettings schema cache, the icon theme
 #     caches) and the program descriptors in /usr/bin and /bin, which the
 #     build writes again for every program of the session. What a tree
-#     has under /home/xfce (the seed of a home directory) goes to
-#     /etc/skel, which the kernel copies into a new home; /home/xfce and
+#     has under /home/xfce (the seed of a home directory the programs'
+#     own builds made) goes to /etc/skel, which the kernel copies into a
+#     new home; /home/user (the user's home, docs/UNIFIED_KERNEL.md) and
 #     /tmp themselves stay empty (the kernel's shared file system).
+#     --skip PATH... leaves out those paths of every tree (and what is
+#     under them), as the trees have them (before /home/xfce becomes
+#     /etc/skel).
 #   rootfs.py pack DIR DATA INDEX  writes DIR as one data file (each distinct
 #     content once) and its index: { dirs: [[path, mode]], files: [[path,
 #     mode, start, end]], links: [[path, target]] }, what proc-worker.js
@@ -41,7 +45,11 @@ def digest(path):
 		return hashlib.sha256(f.read()).hexdigest()
 
 
-def union(out, trees):
+def skipped(rel, skip):
+	return any(rel == p or rel.startswith(p + '/') for p in skip)
+
+
+def union(out, trees, skip=()):
 	seen = {}
 	conflicts = []
 	for tree in trees:
@@ -50,7 +58,7 @@ def union(out, trees):
 			for n in sorted(files) + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
 				src = os.path.join(d, n)
 				rel = '/' + os.path.relpath(src, tree)
-				if rel == '/tmp' or rel.startswith('/tmp/'):
+				if rel == '/tmp' or rel.startswith('/tmp/') or skipped(rel, skip):
 					continue
 				if rel.startswith('/home/xfce/'):
 					rel = '/etc/skel/' + rel[len('/home/xfce/'):]
@@ -73,14 +81,16 @@ def union(out, trees):
 				if os.path.islink(src):
 					continue
 				rel = '/' + os.path.relpath(src, tree)
-				if rel.startswith('/tmp/'):
+				if rel.startswith('/tmp/') or skipped(rel, skip):
 					continue
 				if rel == '/home/xfce' or rel.startswith('/home/xfce/'):
 					rel = '/etc/skel' + rel[len('/home/xfce'):]
 				os.makedirs(out + rel, exist_ok=True)
 	if conflicts:
 		sys.exit('rootfs union conflicts:\n  ' + '\n  '.join(conflicts))
-	for keep in ('/tmp', '/home/xfce'):
+	# the mount points of the shared file system: the user's home (the
+	# vibeOS kernel's /home/user, docs/UNIFIED_KERNEL.md) and /tmp
+	for keep in ('/tmp', '/home/user'):
 		os.makedirs(out + keep, exist_ok=True)
 	print(f'union of {len(trees)} trees: {len(seen)} paths')
 
@@ -124,7 +134,11 @@ def pack(root, data_path, index_path):
 if __name__ == '__main__':
 	cmd, *args = sys.argv[1:]
 	if cmd == 'union':
-		union(args[0], args[1:])
+		trees, skip = args[1:], []
+		if '--skip' in trees:
+			at = trees.index('--skip')
+			trees, skip = trees[:at], trees[at + 1:]
+		union(args[0], trees, skip)
 	elif cmd == 'pack':
 		pack(*args)
 	else:

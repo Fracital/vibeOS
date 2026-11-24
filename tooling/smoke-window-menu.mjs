@@ -65,7 +65,7 @@ try{
 	await send('Page.navigate',{url:origin});
 	await eventually('document.querySelector("#vibeos-root")?.dataset.booted',v=>v==='true','boot');
 	await evalBrowser('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
-	await evalBrowser('document.querySelector(".vo-docklike-item[data-app-id=\\"editor\\"]")?.click()');
+	await evalBrowser('window.vibeosApps.open("text-editor")');
 	await eventually('document.querySelector(".vo-window[data-app-id=\\"editor\\"]")?.dataset.windowId',Boolean,'editor');
 	await open();
 	const actions=await evalBrowser('[...document.querySelectorAll(".vo-window-popup:not([hidden]) button")].map(e=>e.textContent.trim())');
@@ -81,7 +81,7 @@ try{
 	await click('Always on Top');
 	assert.equal(await evalBrowser('document.querySelector(".vo-window[data-app-id=\\"editor\\"]")?.classList.contains("vo-always-on-top")'),true);
 	const top=await evalBrowser('Number(document.querySelector(".vo-window[data-app-id=\\"editor\\"]")?.style.zIndex)');
-	await evalBrowser('document.querySelector(".vo-docklike-item[data-app-id=\\"browser\\"]")?.click()');
+	await evalBrowser('window.vibeosApps.open("browser")');
 	await eventually('!!document.querySelector(".vo-window[aria-label*=\\"vibeBrowser\\"]")',Boolean,'other app window');
 	const other=await evalBrowser('Number(document.querySelector(".vo-window[aria-label*=\\"vibeBrowser\\"]")?.style.zIndex)');
 	assert.ok(top>other,'Always on top window must stay above focused windows');
@@ -97,7 +97,9 @@ try{
 	await open();
 	await click('Minimize');
 	assert.equal(await evalBrowser('document.querySelector(".vo-window[data-app-id=\\"editor\\"]")?.hidden'),true);
-	await evalBrowser('document.querySelector(".vo-docklike-item[data-app-id=\\"editor\\"]")?.click()');
+	// the editor's Window Buttons entry restores it
+	await eventually('!!document.querySelector(".vo-tasklist-button[data-app-id=\\"editor\\"].vo-minimized")',Boolean,'minimized window button');
+	await evalBrowser('document.querySelector(".vo-tasklist-button[data-app-id=\\"editor\\"]")?.click()');
 	await eventually('document.querySelector(".vo-window[data-app-id=\\"editor\\"]")?.hidden',hidden=>hidden===false,'window restore');
 	await open();
 	await click('Close');

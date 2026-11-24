@@ -60,10 +60,11 @@ const stateModal = 1 << 18;
 
 // GdkWindowTypeHint values that get no vibeOS frame
 const hintDesktop = 7;
+const hintDock = 6;
 const unframedHints = new Set([
 	2, // MENU
 	4, // SPLASHSCREEN
-	6, // DOCK
+	hintDock,
 	hintDesktop,
 	8, // DROPDOWN_MENU
 	9, // POPUP_MENU
@@ -228,6 +229,21 @@ export interface GtkWmOverlayInfo {
 	width: number;
 	height: number;
 	visible: boolean;
+	// the native shell surface, when this is xfce4-panel or xfdesktop
+	shell?: 'panel' | 'desktop';
+	program?: string;
+}
+
+export interface GtkWmShellSurfaceInfo {
+	id: number;
+	kind: 'panel' | 'desktop';
+	program: 'xfce4-panel' | 'xfdesktop';
+	canvas: HTMLCanvasElement;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	mapped: boolean;
 }
 
 export interface GtkWmSession {
@@ -260,6 +276,9 @@ interface GtkWmHost {
 	root: HTMLElement;
 	windowsLayer: HTMLElement;
 	workarea: () => PanelInsets;
+	// a native shell owns the whole viewport, not the legacy panel workarea
+	displayArea?: () => PanelInsets;
+	shellSurface?: (surface: GtkWmShellSurfaceInfo) => void;
 }
 
 interface RegistryEntry {
@@ -368,18 +387,24 @@ class GtkWmRuntime {
 		this.layoutChanged();
 		// broadwayd answers synchronously inside the writes wrapped above; the
 		// timer only covers bytes that arrive some other way
-		this.timer = window.setInterval(() => this.drain(), 250);
+		this.timer = window.setInterval(() => {
+			this.drain();
+			// the registry only reports on change, and a panel menu is an
+			// unlisted temp surface that never changes it, so re-request while
+			// one is up to keep the keyboard on the panel
+			if (this.panelPopupOpen()) this.request(requestWatchToplevels, [1]);
+		}, 250);
 		page.addEventListener('pagehide', () => this.detach());
 	}
 
 	// the vibeOS root origin in viewport coordinates and the root size
 	private origin(): { x: number; y: number } {
-		const area = this.host.workarea();
+		const area = this.host.displayArea?.() ?? this.host.workarea();
 		return { x: area.left, y: area.top };
 	}
 
 	private screen(): { width: number; height: number } {
-		const area = this.host.workarea();
+		const area = this.host.displayArea?.() ?? this.host.workarea();
 		return {
 			width: Math.max(1, window.innerWidth - area.left - area.right),
 			height: Math.max(1, window.innerHeight - area.top - area.bottom),
@@ -526,6 +551,10 @@ class GtkWmRuntime {
 				const changed = active !== this.focusedId;
 				this.focusedId = active;
 				if (changed) this.followFocus(active);
+				// the daemon reports 0 while a menu or popup is focused, because
+				// those windows are unlisted. The key still has to be typed into
+				// the panel canvas; broadwayd then delivers it to the menu.
+				if (active === 0) this.focusShell('panel', false);
 				break;
 			}
 			default:
@@ -582,6 +611,30 @@ class GtkWmRuntime {
 		const entry = this.registry.get(framed.surface.id);
 		if (!entry?.title && identity.title !== previous.title) framed.win.setTitle(identity.title);
 		if (!entry?.icon && identity.icon !== previous.icon) framed.win.setIcon(identity.icon);
+	}
+
+	// the panel or desktop canvas, which carries the keyboard for that program
+	// a panel menu or popup is a temp surface, and the registry never lists
+	// those, so a visible temp surface while the panel is up is the only
+	// signal the page gets that the panel owns the keyboard
+	private panelPopupOpen(): boolean {
+		const panelUp = [...this.overlays].some((id) => this.page.surfaces[id]?.canvas.dataset.gtkShell === 'panel');
+		if (!panelUp) return false;
+		const temps = Object.values(this.page.surfaces).filter((surface): surface is BroadwaySurface => surface != null && surface.isTemp);
+		const open = temps.some((surface) => surface.visible);
+		return open;
+	}
+
+	private focusShell(kind: 'panel' | 'desktop', claim: boolean): void {
+		for (const id of this.overlays) {
+			const surface = this.page.surfaces[id];
+			if (surface?.canvas.dataset.gtkShell !== kind || surface.canvas.tabIndex !== -1) continue;
+			if (document.activeElement !== surface.canvas) surface.canvas.focus({ preventScroll: true });
+			// a dock does not take focus from a click. Claim it only when no
+			// menu is up; a menu is the focused window and must stay that way.
+			if (claim && this.focusedId !== id) this.action(id, actionActivate);
+			return;
+		}
 	}
 
 	// broadwayd moved the keyboard focus (a click, a new window, an
@@ -703,6 +756,31 @@ class GtkWmRuntime {
 		return entry != null && unframedHints.has(entry.typeHint);
 	}
 
+	private shellSurface(surface: BroadwaySurface, mapped: boolean): GtkWmShellSurfaceInfo | null {
+		const registry = this.registry.get(surface.id);
+		const program = this.identityOf(surface.id)?.program ?? registry?.appName;
+		let kind: 'panel' | 'desktop';
+		if (program === 'xfce4-panel' && registry?.typeHint === hintDock) kind = 'panel';
+		else if (program === 'xfdesktop' && registry?.typeHint === hintDesktop) kind = 'desktop';
+		else return null;
+		return {
+			id: surface.id,
+			kind,
+			program,
+			canvas: surface.canvas,
+			x: surface.x,
+			y: surface.y,
+			width: surface.width,
+			height: surface.height,
+			mapped,
+		};
+	}
+
+	private publishShell(surface: BroadwaySurface, mapped: boolean): void {
+		const info = this.shellSurface(surface, mapped);
+		if (info) this.host.shellSurface?.(info);
+	}
+
 	private showSurface(id: number): void {
 		const page = this.page;
 		const surface = page.surfaces[id];
@@ -720,6 +798,26 @@ class GtkWmRuntime {
 		if (this.unframed(surface)) {
 			const layer = this.registry.get(id)?.typeHint === hintDesktop ? this.underlay : this.overlay;
 			this.overlays.add(id);
+			const shell = this.shellSurface(surface, true);
+			if (shell) {
+				surface.canvas.dataset.gtkShell = shell.kind;
+				surface.canvas.dataset.gtkProgram = shell.program;
+				this.host.shellSurface?.(shell);
+				// the panel and desktop take the keyboard like a framed window's
+				// holder does: broadwayd only forwards keys to its focused window
+				// from the element that has the DOM focus. The canvas is not
+				// focusable on its own, so Super and the menu keys never reached
+				// xfce4-panel.
+				surface.canvas.tabIndex = -1;
+				const forward = (type: 'keydown' | 'keypress' | 'keyup', handler: (event: KeyboardEvent) => void) => {
+					surface.canvas.addEventListener(type, (event) => {
+						if (!event.defaultPrevented) handler(event);
+					});
+				};
+				forward('keydown', (event) => page.onKeyDown(event));
+				forward('keypress', (event) => page.onKeyPress(event));
+				forward('keyup', (event) => page.onKeyUp(event));
+			}
 			surface.canvas.style.left = `${surface.x}px`;
 			surface.canvas.style.top = `${surface.y}px`;
 			surface.canvas.style.visibility = 'visible';
@@ -1023,6 +1121,7 @@ class GtkWmRuntime {
 			surface.canvas.style.left = `${surface.x}px`;
 			surface.canvas.style.top = `${surface.y}px`;
 		}
+		if (surface.visible && this.overlays.has(id)) this.publishShell(surface, true);
 		page.sendConfigureNotify(surface);
 	}
 
@@ -1042,6 +1141,7 @@ class GtkWmRuntime {
 			}
 			this.closeFrame(entry);
 		}
+		if (this.overlays.has(id)) this.publishShell(surface, false);
 		this.overlays.delete(id);
 		surface.canvas.style.visibility = 'hidden';
 		surface.canvas.remove();
@@ -1063,6 +1163,7 @@ class GtkWmRuntime {
 		if (index >= 0) page.stackingOrder.splice(index, 1);
 		const entry = this.framed.get(id);
 		if (entry) this.closeFrame(entry);
+		if (this.overlays.has(id)) this.publishShell(surface, false);
 		this.overlays.delete(id);
 		surface.canvas.remove();
 		if (page.windowWithMouse === id) page.windowWithMouse = 0;
@@ -1230,6 +1331,10 @@ class GtkWmRuntime {
 		} catch {
 			/* the module may be gone */
 		}
+		for (const id of this.overlays) {
+			const surface = this.page.surfaces[id];
+			if (surface) this.publishShell(surface, false);
+		}
 		this.overlay.remove();
 		this.underlay.remove();
 	}
@@ -1258,6 +1363,7 @@ class GtkWmRuntime {
 			}),
 			overlays: [...this.overlays].flatMap((id) => {
 				const surface = page.surfaces[id];
+				const shell = surface ? this.shellSurface(surface, true) : null;
 				return surface
 					? [
 							{
@@ -1267,6 +1373,7 @@ class GtkWmRuntime {
 								width: surface.width,
 								height: surface.height,
 								visible: surface.visible,
+								...(shell ? { shell: shell.kind, program: shell.program } : {}),
 							},
 						]
 					: [];

@@ -20,6 +20,15 @@
 	display: block;
 }
 
+/* the native shell replaces the legacy one only after its surfaces paint */
+#vibeos-root .vo-gtk-surface[data-gtk-shell] {
+	visibility: hidden !important;
+}
+
+#vibeos-root[data-native-shell='native'] .vo-gtk-surface[data-gtk-shell] {
+	visibility: visible !important;
+}
+
 /* popups (menus, combo lists, tooltips) at Broadway root coordinates: above
    every window and the panel, below the vibeOS menus (3000) */
 .vo-gtk-overlay {
