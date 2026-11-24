@@ -1,0 +1,197 @@
+Build the vibeOS C kernel
+
+This does not replace src/dom/kernel.ts. The page loads it only when asked
+(see "The flag" below). It does not build GTK, and nothing here writes
+under wasm/xfce or public/. Run every command from the repository root.
+Products go in wasm/vibeos-kernel/build, which is gitignored.
+
+What it is
+
+The C kernel owns a filesystem with the semantics of the JS kernel's:
+src/dom/nativeFs.ts over src/dom/guestVfs.ts, src/dom/guestFs.ts and Dusk's
+layout, as the desktop user (uid 1000).
+
+  /home/user  persistent, in guestFs.ts's OPFS layout and inode journal
+              (.vibeos-inodes.json and .vibeos-inodes.gen), under the same
+              Web Lock, so the two kernels can share one store
+  /tmp        memory, with the semantics of Dusk's memory store
+  /bin        read only, the names given to vibe_fs_bin_add
+
+Two ways in, one server:
+  - the inode protocol of vibeos-kfd.js ($VKFILES): vibe_kfs_request
+  - the path API (open, read, write, pread, pwrite, lseek, truncate,
+    ftruncate, stat, lstat, fstat, readdir, mkdir, rmdir, unlink, rename,
+    symlink, readlink, chmod), a client of that protocol (src/path.c)
+Errors are negative WASI errnos, the numbers nativeFs.ts sends. Before
+vibe_fs_mount, /tmp works and /home/user answers ENOSYS.
+
+Files
+
+  include/vibeos_kernel.h  the API
+  include/vibeos_dom.h     the DOM shape (DOM.txt)
+  src/vk.h                 the layers inside, one per JS file
+  src/util.c src/json.c    strings, paths, JSON
+  src/driver_posix.c       the store as a host directory (host check)
+  src/driver_web.c         the store as OPFS, through js/kfs-worker.mjs
+  src/gfs.c                guestFs.ts
+  src/mem.c                Dusk's memory store and guestVfs.ts's /tmp metadata
+  src/vfs.c                guestVfs.ts and nativeFs.ts
+  src/kfs.c                the protocol's wire form
+  src/path.c               the path API
+  src/kernel.c             identity
+  src/boot.c src/dom_*.c   the main thread DOM boot (DOM.txt)
+  js/native-fs.mjs         the server native programs use (nativeFs.ts's
+                           NativeFsServer), on the C kernel; js/native-fs.d.mts
+                           gives its types to src/dom/nativeFs.ts
+  js/kfs.mjs               page side: starts the two workers
+  js/kfs-worker.mjs        runs the C module, blocks on Atomics.wait
+  js/opfs-worker.mjs       does the OPFS calls (FileSystemSyncAccessHandle
+                           for writes, getFile for reads), holds the Web Lock
+  js/store-layout.mjs      the shared reply area of those two workers
+  conformance/             the JS and C filesystems run side by side
+
+Host check (no browser, no Emscripten): identity, the DOM gate, and the
+filesystem on a host directory, including a second mount of the same store.
+
+mkdir -p wasm/vibeos-kernel/build
+gcc -std=c11 -Wall -Wextra -Werror -I wasm/vibeos-kernel/include \
+  wasm/vibeos-kernel/src/kernel.c wasm/vibeos-kernel/src/boot.c \
+  wasm/vibeos-kernel/src/util.c wasm/vibeos-kernel/src/json.c \
+  wasm/vibeos-kernel/src/driver_posix.c wasm/vibeos-kernel/src/gfs.c \
+  wasm/vibeos-kernel/src/mem.c wasm/vibeos-kernel/src/vfs.c \
+  wasm/vibeos-kernel/src/kfs.c wasm/vibeos-kernel/src/path.c \
+  wasm/vibeos-kernel/src/dom_host.c wasm/vibeos-kernel/src/host_main.c \
+  -lm -o wasm/vibeos-kernel/build/vibeos-kernel-host
+rm -rf wasm/vibeos-kernel/build/host-store
+wasm/vibeos-kernel/build/vibeos-kernel-host wasm/vibeos-kernel/build/host-store
+
+A good run prints: vibeos-kernel: ok
+Adding -g -fsanitize=address,undefined to the gcc line runs it under ASan
+and UBSan; it passes that way too.
+
+Web modules. If emcc is not on PATH, source /home/dev/emsdk/emsdk_env.sh
+first.
+
+The filesystem, for a worker (js/kfs-worker.mjs loads it):
+
+emcc -std=c11 -Wall -Wextra -Werror -I wasm/vibeos-kernel/include \
+  wasm/vibeos-kernel/src/kernel.c wasm/vibeos-kernel/src/util.c \
+  wasm/vibeos-kernel/src/json.c wasm/vibeos-kernel/src/driver_web.c \
+  wasm/vibeos-kernel/src/gfs.c wasm/vibeos-kernel/src/mem.c \
+  wasm/vibeos-kernel/src/vfs.c wasm/vibeos-kernel/src/kfs.c \
+  wasm/vibeos-kernel/src/path.c \
+  -O2 -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=worker \
+  -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=0 \
+  -sEXPORTED_FUNCTIONS=_malloc,_free \
+  -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAP32,HEAPU32,HEAPF64,UTF8ToString,stringToUTF8 \
+  -o wasm/vibeos-kernel/build/vibeos-kfs.mjs
+
+The DOM boot, for the page's main thread:
+
+emcc -std=c11 -Wall -Wextra -Werror -I wasm/vibeos-kernel/include \
+  wasm/vibeos-kernel/src/kernel.c wasm/vibeos-kernel/src/boot.c \
+  wasm/vibeos-kernel/src/dom_web.c \
+  -O2 -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web \
+  -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=0 \
+  -o wasm/vibeos-kernel/build/vibeos-kernel.mjs
+
+Conformance (needs the filesystem module above, node, and Chromium):
+
+node wasm/vibeos-kernel/conformance/run.mjs
+
+It transpiles src/dom/guestFs.ts, guestVfs.ts and nativeFs.ts as they are
+into build/conformance/dom, serves them with Dusk and this directory under
+COOP and COEP on 127.0.0.1, starts headless Chromium
+(~/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome unless
+--chrome is given) with a DevTools port in 9522 to 9530 that is free at the
+start and a throwaway profile under build/conformance, and runs
+conformance/harness.mjs:
+
+  A  conformance/client.mjs (src/path.c in JS) over the JS server
+  B  the same client over the C server; the request traces are compared
+  C  the C path API itself
+  X  the JS stack writes a tree, the C kernel reads the same OPFS
+     directory, changes it, and the same JS stack reads it again
+  Y  the C kernel writes a tree, a new JS stack reads it
+  P  persistence not granted: navigator.storage.persist () is replaced in
+     the page and both workers by one that never answers (as Firefox's
+     does until the user answers its prompt) and counts calls; every mount
+     has a 20 s limit; the C kernel mounts, writes, mounts again, reads
+     back. Any call of persist () is a failure. Before the page runs, the
+     runner also fails if js/ or src/ calls .persist (.
+
+The C kernel never calls navigator.storage.persist () and never waits on a
+storage permission. OPFS works without persistence.
+
+  D  the same client over js/native-fs.mjs, the server ?kernel=c gives
+     native programs, beside a vibeOS layout on its own store; its trace is
+     compared with A's. Then page () against the JS server's, the change
+     counter, a vibeOS read of an unflushed native write, and a vibeOS
+     write, rename and removal of a file a native process has open, and
+     hold () answering at once
+
+Times and the change counter are not compared, except times a step sets.
+Inode numbers are compared as a one-to-one mapping. The full result is
+build/conformance/result.json. The exit status is 0 when nothing differs
+but inode numbers.
+
+node wasm/vibeos-kernel/conformance/run.mjs --native-fs PATH
+
+runs the JS side with another nativeFs.ts, for example the one before its
+rename fix (git show a85d5e0:src/dom/nativeFs.ts > /some/old.ts): that one
+shows 40 differences (24 in inode numbers only), all from the bug below.
+
+The rename fix and its regression test
+
+nativeFs.ts's RENAME called raw.rename (), whose layout change event the
+server took for someone else's rename: its subscribe handler moved the
+inode numbers and the open file, and then RENAME's own moveInos () and
+moveFiles () ran again, dropped the number just moved and unlinked the
+moved open file. A renamed path got a new number, and a file open across
+the rename became an orphan whose later writes were lost. The fix marks
+the rename (and /tmp's removal before it) as the server's own, as its
+writes already were.
+
+node wasm/vibeos-kernel/conformance/rename-regression.mjs [--native-fs PATH]
+
+runs in Node, no browser: it transpiles guestFs.ts, guestVfs.ts and
+nativeFs.ts, builds the desktop's stack over an in-memory stand-in for
+OPFS, and checks on /home/user and /tmp that a renamed file, a file renamed
+over another and a renamed directory keep their numbers, and that a file
+open across a rename keeps its link and its writes. 22 of 22 checks pass on
+src/dom/nativeFs.ts; 12 of 22 on a85d5e0's.
+
+The flag
+
+?kernel=c in the desktop's address, or localStorage vibeos.kernel = c,
+makes src/dom/nativeHost.ts serve native programs from js/native-fs.mjs
+(src/dom/nativeFs.ts: kernelFsWanted (), createKernelFs ()). Without it
+nothing changes: the C module is a separate chunk that is never loaded. If
+the C kernel does not start, the JS server serves and the session log says
+why. With it:
+
+  /home/user  the C kernel, on the OPFS store guestFs.ts keeps for the
+              vibeOS side (same directory, journal and Web Lock)
+  /tmp        the C kernel's memory; the vibeOS side's /tmp is another tree
+  page ()     the session page's own file access goes to the C kernel for
+              paths under those two, to the vibeOS layout for others
+  vibeOS      before the layout reads or changes a path under /home/user,
+              native writes still in memory are flushed; the layout's change
+              events there go to the C kernel (vibe_kfs_outside)
+
+npm run build bundles js/native-fs.mjs, both workers, build/vibeos-kfs.mjs
+and build/vibeos-kfs.wasm (build the module first; without it the build
+still passes and the flag falls back to the JS server).
+
+The page check (needs npm run build and a server for dist):
+
+node tooling/check-production.mjs --serve --port 4490 &
+node wasm/vibeos-kernel/conformance/page-check.mjs --url http://127.0.0.1:4490/
+
+starts its own headless Chromium (DevTools port in 9531 to 9539) and, with
+?kernel=c, boots the desktop to native XFCE, checks the C kernel serves,
+opens Mousepad from the native Applications Menu, types, saves
+/home/user/kernelcnote through the Save dialog, reads the bytes from OPFS,
+reloads and reads the file again; then loads the page without the flag and
+checks no C worker starts and the JS server reads the same file.
+Screenshots go to build/page-check/.

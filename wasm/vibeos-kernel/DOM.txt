@@ -1,0 +1,43 @@
+DOM calls this kernel actually makes
+
+HTML still does windowing. GTK already draws widgets. This kernel does not
+create windows, panels, or widgets, and it is not a window manager.
+
+Element handles are uint32_t. 0 means no element. Every call runs on the
+main thread only. The page calls vibe_dom_enter_main on that thread before
+boot. A call made before that returns 0 or does nothing.
+
+src/dom_web.c is the web backend: EM_JS over the page, with a map from id
+to node kept on the page. src/dom_host.c is an in-process table so the
+skeleton compiles without a browser. Neither file is the KrunkNative
+engine, and neither one is copied from it.
+
+vibe_kernel_boot (src/boot.c, in the main thread module
+build/vibeos-kernel.mjs) makes these calls, and only these:
+
+1. vibe_dom_body
+   The page body. The host table creates one. The web backend uses
+   document.body.
+
+2. vibe_dom_by_id("vibeos-kernel-status")
+   The status node, when the page already has that id in the document.
+   A detached node is not found, same as getElementById.
+
+3. vibe_dom_create("div", "vibeos-kernel-status")
+   Only when that id is missing. The node is detached until append.
+
+4. vibe_dom_append(body, status)
+   Only when the node was just created.
+
+5. vibe_dom_set_text(status, "ready")
+   Publishes the boot phase as text, not as HTML. This is kernel status,
+   not a window.
+
+vibe_dom_get_text is implemented so the host check can read that status
+back. The kernel itself does not call it.
+
+No other DOM calls. No querySelector, no innerHTML, no style, no events,
+no timers, no canvas, no window geometry.
+
+The filesystem module (build/vibeos-kfs.mjs) runs in a worker and makes no
+DOM calls at all. It does not link dom_web.c or boot.c.

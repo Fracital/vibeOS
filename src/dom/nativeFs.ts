@@ -908,3 +908,34 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		stats,
 	};
 };
+
+// ---- the C kernel's filesystem (wasm/vibeos-kernel), opt in
+
+// ?kernel=c in the page's address, or localStorage vibeos.kernel = c, serves
+// native programs from the C kernel instead of the server above. Off unless
+// asked for; anything else, or no storage, leaves the server above
+export const kernelFsWanted = (): boolean => {
+	try {
+		if (new URLSearchParams(location.search).get('kernel') === 'c') return true;
+	} catch {
+		// no address to read
+	}
+	try {
+		return localStorage.getItem('vibeos.kernel') === 'c';
+	} catch {
+		return false;
+	}
+};
+
+// the C kernel's server (wasm/vibeos-kernel/js/native-fs.mjs), or the server
+// above when it does not start, so the session still has its files
+export const createKernelFs = async (kernel: VibeKernel, log: (line: string) => void): Promise<NativeFsServer> => {
+	try {
+		const { createKernelNativeFs } = await import('../../wasm/vibeos-kernel/js/native-fs.mjs');
+		return await createKernelNativeFs({ layout: kernel.fs, user: DESKTOP_USER, log });
+	} catch (error) {
+		const why = error instanceof Error ? error.message : String(error);
+		log('native-fs: FAIL the C kernel filesystem did not start, the JS one serves: ' + why);
+		return createNativeFs(kernel, log);
+	}
+};

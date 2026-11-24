@@ -24,7 +24,7 @@
 //  - ps, pgrep and kill see the session's processes (src/dom/processTools.ts).
 import type { ProcessManager } from '@nightnetwork/dusk';
 import { getKernel, KERNEL_ENV, KERNEL_HOME, KERNEL_SHELL, type VibeKernel } from './kernel';
-import { createNativeFs, NATIVE_HOME, NATIVE_TMP, type NativeFsServer, type NativeSkel } from './nativeFs';
+import { createKernelFs, createNativeFs, kernelFsWanted, NATIVE_HOME, NATIVE_TMP, type NativeFsServer, type NativeSkel } from './nativeFs';
 import { SIGNALS } from './jobControl';
 import { setForeignProcessSource, type ForeignProcess } from './processTools';
 import { nativeSessionBase, runningNativeSession, startNativeSession, type VibeosSessionApi } from './nativeSession';
@@ -650,7 +650,7 @@ export const installNativeHost = (): void => {
 			await installNativeCommands(kernel);
 			log = options.log;
 			if (options.home !== NATIVE_HOME) throw Error('the session home ' + options.home + ' is not ' + NATIVE_HOME);
-			files ??= createNativeFs(kernel, options.log);
+			files ??= kernelFsWanted() ? await createKernelFs(kernel, options.log) : createNativeFs(kernel, options.log);
 			await files.applySkel(options.skel);
 			return files;
 		},

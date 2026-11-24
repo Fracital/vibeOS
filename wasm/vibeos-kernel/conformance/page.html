@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>vibeOS kernel fs conformance</title>
+</head>
+<body>
+<p id="status">running</p>
+<script type="module">
+import './harness.mjs';
+const poll = setInterval(() => {
+	if (!window.__done) return;
+	clearInterval(poll);
+	document.getElementById('status').textContent = window.__result.error ? 'error' : 'done';
+}, 100);
+</script>
+</body>
+</html>
