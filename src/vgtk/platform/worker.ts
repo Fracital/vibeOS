@@ -13,6 +13,7 @@ import { createWmClient, type WmSnapshot } from './wmClient';
 import { desktopExec } from './desktopExec';
 import { XfconfClient, BusXfconfTransport } from './xfconfChannel';
 import { ThemeEngine } from '../theme/engine';
+import { GuestThemeSource, guestThemeRoots } from '../theme/guestTheme';
 import type { PlatformServices } from './index';
 import type { NotificationEvent, StatusIcons, SessionActions, ThumbnailService } from './types';
 
@@ -53,10 +54,8 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	const icons=new GuestIconLookup(fs,[env.HOME+'/.icons',...dataDirs.map(p=>p+'/icons'),'/usr/share/pixmaps']);
 	cleanups.push(()=>icons.dispose());
 	const fonts=new GuestFontService(fs,[env.HOME+'/.fonts',...dataDirs.map(p=>p+'/fonts')]);
-	const theme=new ThemeEngine({
-		readText:async path=>new TextDecoder().decode(await fs.readFile(path)),
-		resolveUrl:async path=>{try{return (await fs.openUrl(path)).url;}catch{return undefined;}},
-	});
+	const themeSource=new GuestThemeSource(fs);cleanups.push(()=>themeSource.dispose());
+	const theme=new ThemeEngine(themeSource,guestThemeRoots(env));
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
 		// A PID-returning guest launch requires the kernel registration seam.

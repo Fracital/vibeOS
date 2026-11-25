@@ -3,6 +3,8 @@
 export interface ThemeSource {
 	readText(path: string): Promise<string>;
 	resolveUrl(path: string): Promise<string | undefined>;
+	exists?(path:string):Promise<boolean>;
+	forEntry?(path:string):Promise<ThemeSource>;
 }
 export interface ThemeResult { css: string; unsupported: string[]; sources: string[] }
 interface Rule { selector: string; body?: string }
@@ -130,23 +132,34 @@ function expressions(text:string, unsupported:Set<string>):string {
 }
 function themeName(name:string):boolean { return !!name && name!=='.' && name!=='..' && !/[\\/\0]/.test(name); }
 export class ThemeEngine {
-	constructor(private readonly source:ThemeSource,private readonly themesRoot='/usr/share/themes') {}
+	constructor(private readonly source:ThemeSource,private readonly themesRoot:string|string[]='/usr/share/themes') {}
+	private async find(theme:string,relativePath:string):Promise<string>{
+		const roots=typeof this.themesRoot==='string'?[this.themesRoot]:this.themesRoot;
+		if(!this.source.exists)return roots[0]+'/'+theme+'/'+relativePath;
+		const paths=relativePath==='gtk-3.0/gtk.css'?[24,22,20,18,16,14,0].map(minor=>'gtk-3.'+minor+'/gtk.css'):[relativePath];
+		for(const root of roots)for(const path of paths){
+			const entry=root+'/'+theme+'/'+path;
+			if(await this.source.exists(entry))return entry;
+		}
+		throw Error('GTK theme file not found: '+theme+'/'+relativePath);
+	}
 	async load(theme:string,scope='vgtk-theme'):Promise<ThemeResult>{
 		if(!themeName(theme))throw Error('Invalid theme name');
-		return this.compile(this.themesRoot+'/'+theme+'/gtk-3.0/gtk.css',scope);
+		return this.compile(await this.find(theme,'gtk-3.0/gtk.css'),scope);
 	}
 	async loadComponent(theme:string,relativePath:string,scope:string):Promise<string>{
 		if(!themeName(theme)||relativePath.split('/').includes('..')||relativePath.startsWith('/')||/[\\\0]/.test(relativePath))throw Error('Invalid component theme path');
-		return (await this.compile(this.themesRoot+'/'+theme+'/'+relativePath,scope)).css;
+		return (await this.compile(await this.find(theme,relativePath),scope)).css;
 	}
 	async compile(entry:string,scope='vgtk-theme'):Promise<ThemeResult>{
 		if(!/^[\w-]+$/.test(scope))throw Error('Invalid theme scope');
+		const source=await this.source.forEntry?.(entry)??this.source;
 		const unsupported=new Set<string>(),sources:string[]=[],colors=new Map<string,string>();
 		const collect=async(path:string,stack:string[]):Promise<{rule:Rule;path:string}[]>=>{
 			if(stack.includes(path))throw Error('GTK CSS import cycle: '+path);
 			sources.push(path);
 			const result:{rule:Rule;path:string}[]=[];
-			for(const rule of parseRules(stripComments(await this.source.readText(path)))){
+			for(const rule of parseRules(stripComments(await source.readText(path)))){
 				const imported=/^@import\s+(?:url\(\s*)?["']?([^"'\s)]+)["']?\s*\)?$/i.exec(rule.selector);
 				const color=/^@define-color\s+([\w-]+)\s+([\s\S]+)$/.exec(rule.selector);
 				if(imported)result.push(...await collect(resolvePath(path,imported[1]),[...stack,path]));
@@ -181,7 +194,7 @@ export class ThemeEngine {
 					const url=match[1]??match[2]??match[3];
 					if(url.startsWith('data:'))continue;
 					const resource=resolvePath(path,url);
-					const target=await this.source.resolveUrl(resource);
+					const target=await source.resolveUrl(resource);
 					if(target===undefined){unsupported.add('missing resource: '+resource);value='';break;}
 					value=value.replace(match[0],'url('+JSON.stringify(target)+')');
 				}
