@@ -17,7 +17,7 @@ const rootText=path=>{
 const [userName,,uid,,fullUserName,home,userShell]=rootText('/etc/passwd').split('\n').find(l=>l.startsWith('user:')).split(':');
 let count=0, total=0, clockOnly=0;
 for(const browser of ['Chromium','Firefox']){
-	const path=base+browser+(process.env.FASTFETCH_TRACE_SUFFIX??'-expanded')+'.json';
+	const path=base+browser+(process.env.FASTFETCH_TRACE_SUFFIX??'-positive')+'.json';
 	const trace=JSON.parse(readFileSync(path,'utf8'));
 	for(const c of trace.results){
 		total++;
@@ -31,8 +31,8 @@ for(const browser of ['Chromium','Firefox']){
 			readLink:async path=>input.links[path],
 			statvfs:async path=>input.stats[path],
 			xfconf:async(channel,key)=>trace.settings[channel+':'+key],
-			run:async argv=>argv.join(' ')==='xfce4-session --version'?trace.version:{code:127,stdout:'',stderr:''},
-			now:()=>input.now,timezoneOffset:()=>trace.offset,
+			run:async argv=>argv.join(' ')==='xfce4-session --version'?trace.version:argv[0].endsWith('xfce4-terminal')&&argv[1]==='--version'?trace.terminalVersion:{code:127,stdout:'',stderr:''},
+			now:()=>{if(input.files['/proc/uptime']&&input.clock?.length!==1)throw Error('missing or ambiguous WASM clock sample');return input.clock?.[0]?.ms??input.now;},timezoneOffset:()=>trace.offset,
 		};
 		const r=await ffRun(c.args,guest);
 		const expected=Buffer.from(c.stdout).toString();

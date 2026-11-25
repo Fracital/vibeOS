@@ -18,7 +18,7 @@ export async function ffDetectShell(guest: Guest) {
 		const p = await process(guest,pid);
 		if (!p) break;
 		const skip = /^(sh|sudo|su|strace|gdb|lldb|lldb-mi|login|ltrace|perf|guake-wrapped|time|clifm|valgrind|fastfetch|flashfetch|mise|mise-shim|atuin|proot|script|run-parts)$/.test(p.processName)||/debug|command-not-|\.sh$/.test(p.processName);
-		if (p.processName===basename(guest.identity.userShell)||!skip) return {exe:p.exe,exeName:p.exeName,exePath:p.exePath,pid:p.pid,ppid:p.ppid,processName:p.processName,prettyName:p.exeName,version:'',tty:p.tty};
+		if (p.processName===basename(guest.identity.userShell)||!skip) return {exe:p.exe,exeName:p.exeName,exePath:p.exePath,pid:p.pid,ppid:p.ppid,processName:p.processName,prettyName:({busybox:'ash',pwsh:'PowerShell',nu:'nushell','oil.ovm':'Oils'} as Record<string,string>)[p.processName]??p.exeName,version:'',tty:p.tty};
 		pid = p.ppid;
 	}
 	const exe = guest.identity.userShell;

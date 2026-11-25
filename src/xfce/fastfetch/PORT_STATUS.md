@@ -101,3 +101,18 @@ TypeScript compilation and all 18 formatting regressions pass.
   live output/exit comparison, and terminal pixel smokes at 1x/2x in
   Chromium and headed Firefox pass. No descriptor claiming a replacement
   is registered at this stage.
+
+## Follow-up, 2026-11-25
+
+The immutable ref-aefc3ef fastfetch.wasm has the same SHA256 as the private
+reference. BroadcastChannel records the actual Emscripten realtime import
+value, including pthread calls; replay requires one sample per uptime read.
+44/44 exact comparisons, 22 each in Chromium and headed Firefox, no output
+normalization. Positive GPU fixture supplies a renderer at the guest kernel
+DRM modalias generator; terminal-font uses an actual Xfce terminal and its
+BusyBox shell parent. Both GPU text/JSON and terminal-font JSON match.
+Translated non-Lua format grammar, help and module listing, JSON alias,
+raw version, structure-disabled, right padding and module-option rejection.
+9/9 isolated tests; 18/18 original formatting regression tests pass.
+Full option set and additional logo sources remain incomplete. Kernel CLI
+dispatch and extra guest system services are not present at bc8a7ee.

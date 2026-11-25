@@ -38,6 +38,15 @@ const server = createServer(async (req, res) => {
 			return;
 		}
 		const file = resolve(www, '.' + path);
+		if (path.endsWith('/fastfetch.js')) {
+			const source = await readFile(file, 'utf8');
+			const marker = 'var _emscripten_date_now = () => Date.now();';
+			if (!source.includes(marker)) throw Error('clock import marker missing');
+			const replacement = 'var _emscripten_date_now = () => { const ms=Date.now(); globalThis.ffClock ??= new BroadcastChannel("fastfetch-clock-oracle"); globalThis.ffClock.postMessage({ms,pid:Module.vibeosProc?.pid,stack:new Error().stack}); return ms; };';
+			res.setHeader('Content-Type', 'text/javascript');
+			res.end(source.replace(marker,replacement));
+			return;
+		}
 		if (!file.startsWith(www + '/') || !(await stat(file)).isFile()) throw Error('not found');
 		res.setHeader('Content-Type', types[extname(file)] ?? 'application/octet-stream');
 		createReadStream(file).pipe(res);
@@ -62,7 +71,7 @@ try {
 		timer = setTimeout(() => reject(Error('oracle timed out')), 180000);
 	});
 	const data = await Promise.race([result, failure]);
-	await writeFile(join(privateDir, browser + '-expanded.json'), JSON.stringify(data, null, 2));
+	await writeFile(join(privateDir, browser + '-positive.json'), JSON.stringify(data, null, 2));
 	if (data.error) throw Error(data.error);
 	for (const c of data.results) console.log(c.id, c.status, c.stdout.length, c.stderr.length);
 } finally {
