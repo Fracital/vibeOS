@@ -23,6 +23,8 @@ export function createView(context: ViewContext): ViewProgram {
 				else if (dialog === 'xfwm4-settings') view = new XfwmSettingsView(context);
 				else throw Error('Unknown settings dialog');
 			} else if (message.type === 'settings') view?.apply(message.payload as SettingMap);
+			else if (message.type === 'help-confirm') view?.showHelp((message.payload as {icon:string}).icon);
+			else if (message.type === 'help-error') view?.showHelpError(String(message.payload));
 			else if (view instanceof XfwmSettingsView) {
 				if (message.type === 'fonts') view.setFonts(message.payload as unknown as FontFamily[]);
 				if (message.type === 'themes') view.setThemes(message.payload as unknown as Theme[]);

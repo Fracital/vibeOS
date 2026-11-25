@@ -6,6 +6,7 @@ import { XfwmSettings } from './xfwm4-settings.ts';
 import { TweaksSettings } from './tweaks-settings.ts';
 import { WorkspaceSettings } from './workspace-settings.ts';
 import { GuestFontService } from '../../vgtk/platform/choosers.ts';
+import { Help } from './help.ts';
 
 export const dialogs = {
 	'xfwm4-settings': {title: 'Window Manager', help: 'preferences'},
@@ -23,6 +24,7 @@ export function dialogName(argv: readonly string[]): DialogName {
 export async function createWorker(context: WorkerContext, dialog: DialogName): Promise<WorkerProgram> {
 	const {services} = context;
 	const channel = services.xfconf.channel('xfwm4');
+	const help = new Help(services.fs, services.launcher, services.env, dialogs[dialog].help);
 	const publish = (values: SettingMap) => context.send('settings', values);
 	let model: XfwmSettings | TweaksSettings | WorkspaceSettings;
 	if (dialog === 'xfwm4-settings') {
@@ -80,8 +82,18 @@ export async function createWorker(context: WorkerContext, dialog: DialogName): 
 					break;
 				}
 				case 'help':
-					// xfce_dialog_show_help confirmation is pending the shared libxfce4ui dialog.
-					await services.launcher.openUri('https://docs.xfce.org/xfce/xfwm4/' + dialogs[dialog].help);
+					if(await help.autoOnline()){
+						try{await help.open();}catch(error){context.send('help-error',String(error));}
+					}else{
+						const icon=await services.icons.lookup('dialog-question',48,1);
+						context.send('help-confirm',{icon:icon?.url??''});
+					}
+					break;
+				case 'help-auto':
+					await help.autoToggled(message.payload===true);
+					break;
+				case 'help-response':
+					try{await help.response(message.payload===true);}catch(error){context.send('help-error',String(error));}
 					break;
 				default: throw Error('Unknown settings message: ' + message.type);
 			}

@@ -16,7 +16,7 @@ const reference='/home/dev/src/vibeos/.parity/ref-aefc3ef';
 const site=resolve(mode==='candidate'?(process.env.XFWM_CANDIDATE_DIR??'missing-candidate'):reference);
 const out=resolve('.parity/xfwm4-settings-pixels'), results=out;
 await mkdir(out,{recursive:true});
-const provenance={reference:'ref-aefc3ef',site,mode};
+const provenance={reference:'ref-aefc3ef',site,mode,nativeBase:mode==='compare'?null:JSON.parse(await readFile(join(site,'native/session.json'),'utf8')).base};
 const matrix=['chromium','firefox'].flatMap(engine=>[1,2].map(dpr=>({engine,dpr})))
 	.filter(({engine,dpr})=>(!process.env.XFWM_BROWSER||engine===process.env.XFWM_BROWSER.toLowerCase())&&(!process.env.XFWM_DPR||dpr===Number(process.env.XFWM_DPR)));
 
@@ -143,6 +143,10 @@ async function capture(page,engine,dpr,spec,tab,index,coordinates){
 		assert.equal(state.program,spec.program,'wasm executable');
 		assert.deepEqual(state.backing,[Math.round(state.content.width*dpr),Math.round(state.content.height*dpr)],'actual Broadway backing scale');
 	}
+	if(mode==='candidate') {
+		const selected=await page.eval(`(()=>{const w=${windowQuery(spec)};return w.querySelector('[role=tab][aria-selected=true]')?.textContent.trim();})()`);
+		assert.equal(selected,tab,'selected native tab');
+	}
 	const base=join(out,mode+'-'+key(engine,dpr,spec,tab));
 	const screenshot=await page.screenshot();
 	await writeFile(base+'-viewport.png',screenshot);
@@ -150,13 +154,48 @@ async function capture(page,engine,dpr,spec,tab,index,coordinates){
 	await writeFile(base+'.png',encodePng(frame));
 	const content=cropPng(screenshot,state.content,dpr);
 	await writeFile(base+'-content.png',encodePng(content));
-	const metadata={mode,engine,dpr,program:spec.program,tab,state,reference:provenance.reference};
+	const metadata={mode,engine,dpr,program:spec.program,tab,state,reference:provenance.reference,nativeBase:provenance.nativeBase};
 	await writeFile(base+'.json',JSON.stringify(metadata,null,2)+'\n');
 	console.log(mode,engine,dpr,spec.program,tab,JSON.stringify(state));
 	return metadata;
 }
+// Separate fresh guest session behavior checks. Reference coordinates were
+// measured from real ref-aefc3ef client screenshots, not replayed pixels.
+const behaviorCases={
+	'xfwm4-settings': [{tab:'Focus',key:'focus_new',point:[51,216],selector:'#focus_new',initial:'true',expected:'false'},
+		{tab:'Focus',key:'raise_on_focus',point:[51,278],selector:'#raise_on_focus',initial:'false',expected:'true'}],
+	'xfwm4-tweaks-settings': [{tab:'Cycling',key:'cycle_minimum',point:[33,77],selector:'#cycle_minimum',initial:'true',expected:'false'},
+		{tab:'Cycling',key:'cycle_raise',point:[33,220],selector:'#cycle_raise',initial:'false',expected:'true'}],
+	'xfwm4-workspace-settings': [{tab:'General',key:'workspace_count',point:[297,92],selector:'#workspace_count [aria-label=increase]',initial:'1',expected:'2'}],
+};
+async function behavior(page,spec,coordinates){
+	const results=[];
+	for(const c of behaviorCases[spec.program]){
+		if(c.tab!==spec.tabs[0]){
+			const state=await windowState(page,spec);
+			if(mode==='reference'){
+				const point=coordinates[spec.program][c.tab];await page.click(state.content.x+point[0],state.content.y+point[1]);
+			}else{
+				const point=await page.eval(`(()=>{const w=${windowQuery(spec)};const tab=[...w.querySelectorAll('[role=tab]')].find(t=>t.textContent.trim()===${JSON.stringify(c.tab)});const r=tab.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()`);
+				await page.click(...point);
+			}
+			await pause(250);
+		}
+		const query=()=>call(page,`async s=>s.xfconfQuery(['-c','xfwm4','-p',${JSON.stringify('/general/'+c.key)}])`);
+		const before=await query();
+		assert.equal(before.code,0);assert.equal(before.stdout.trim(),c.initial,c.key+' initial');
+		const state=await windowState(page,spec);
+		const point=mode==='reference'?[state.content.x+c.point[0],state.content.y+c.point[1]]:await page.eval(`(()=>{const w=${windowQuery(spec)};const n=w.querySelector(${JSON.stringify(c.selector)});if(!n)return null;const r=n.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return n.contains(document.elementFromPoint(x,y))?[x,y]:null;})()`);
+		assert.ok(point,c.key+' control must be visible and clickable');
+		await page.click(...point);
+		const after=await poll(c.key+' real xfconf update',query,r=>r?.code===0&&r.stdout.trim()===c.expected,5000);
+		results.push({program:spec.program,key:c.key,before:before.stdout.trim(),after:after.stdout.trim()});
+		console.log('behavior',mode,spec.program,c.key,before.stdout.trim(),'->',after.stdout.trim());
+	}
+	return results;
+}
 async function collect(browser,engine,dpr){
-	const page=browser.page,metadata=[];
+	const page=browser.page,metadata=[],behaviorResults=[];
 	const coordinates=JSON.parse(await readFile(new URL('./reference-tab-coordinates.json', import.meta.url),'utf8'));
 	const settings=await boot(page,dpr);
 	for(const spec of specs){
@@ -166,16 +205,30 @@ async function collect(browser,engine,dpr){
 		await poll('window '+spec.title,()=>windowState(page,spec));
 		await pause(450);
 		const tabs=process.env.XFWM_DISCOVER==='1'?[spec.tabs[0]]:spec.tabs;
-		for(const [i,tab] of tabs.entries())metadata.push(await capture(page,engine,dpr,spec,tab,i,coordinates[engine+'-'+dpr+'x']??coordinates.default));
+		if(process.env.XFWM_BEHAVIOR==='1')behaviorResults.push(...await behavior(page,spec,coordinates[engine+'-'+dpr+'x']??coordinates.default));
+		else for(const [i,tab] of tabs.entries())metadata.push(await capture(page,engine,dpr,spec,tab,i,coordinates[engine+'-'+dpr+'x']??coordinates.default));
 		const closed=await page.eval(`(()=>{const w=${windowQuery(spec)};const b=w?.querySelector('.vo-window-close');if(!b)return false;b.click();return true;})()`);
 		assert.ok(closed,'Close '+spec.title);
 		await poll('window closed '+spec.title,()=>windowState(page,spec),v=>v===null);
+	}
+	if(process.env.XFWM_BEHAVIOR==='1'){
+		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-behavior.json'),JSON.stringify({provenance,engine,dpr,version:browser.version,behaviorResults},null,2)+'\n');
+		return behaviorResults;
 	}
 	await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-run.json'),JSON.stringify({provenance,engine,dpr,version:browser.version,settings,metadata},null,2)+'\n');
 	return metadata;
 }
 async function compare(){
 	const outcomes=[];
+	const builds=new Set();
+	for(const {engine,dpr} of matrix){
+		const [a,b]=await Promise.all(['reference','candidate'].map(mode=>readFile(join(out,mode+'-'+engine+'-'+dpr+'x-run.json'),'utf8').then(JSON.parse)));
+		assert.equal(a.metadata.length,12,'complete reference run');
+		assert.equal(b.metadata.length,12,'complete candidate run');
+		for(const k of ['theme','font','xfwm']) assert.equal(b.settings[k].stdout,a.settings[k].stdout,'guest settings differ: '+k+' '+engine+' '+dpr);
+		builds.add(b.provenance.nativeBase);
+	}
+	assert.equal(builds.size,1,'candidate captures span different builds');
 	for(const {engine,dpr} of matrix)for(const spec of specs)for(const tab of spec.tabs){
 		const name=key(engine,dpr,spec,tab);
 		try{
@@ -211,5 +264,5 @@ else{
 			}finally{await browser.close();}
 		}
 	}finally{server.close();await writeFile(join(out,mode+'-summary.json'),JSON.stringify(outcomes,null,2)+'\n');}
-	assert.equal(outcomes.filter(r=>!r.error).length,matrix.length*(process.env.XFWM_DISCOVER==='1'?3:12),'Incomplete real-session capture');
+	assert.equal(outcomes.filter(r=>!r.error).length,matrix.length*(process.env.XFWM_BEHAVIOR==='1'?5:process.env.XFWM_DISCOVER==='1'?3:12),'Incomplete real-session capture');
 }

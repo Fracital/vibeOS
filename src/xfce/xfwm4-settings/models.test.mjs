@@ -145,3 +145,28 @@ test('window manager themes, coupled wrap option and shortcut defaults', async (
 	assert.deepEqual(XfwmSettings.buttonLayoutPropertyChanged('T|', {active:['O','|','H','M','C'],hidden:['S','T']}),{active:['T','|'],hidden:['S','O','H','M','C']});
 	model.dispose(); assert.equal(shortcuts.handlers.size,0);
 });
+
+test('help preferences use the guest config file and upstream redirect', async () => {
+	const {Help} = await import('./help.ts');
+	const files = new Map();
+	const urls = [];
+	const fs = {
+		async readFile(path) {
+			if (!files.has(path)) throw Error('ENOENT');
+			return new TextEncoder().encode(files.get(path));
+		},
+		async mkdir() {},
+		async writeFileAtomic(path, bytes) {files.set(path, new TextDecoder().decode(bytes));},
+	};
+	const help = new Help(fs,{openUri: async url=>urls.push(url)},{HOME:'/home/user',LANG:'en_US.UTF-8'},'preferences');
+	const path='/home/user/.config/xfce4/help.rc';
+	assert.equal(await help.autoOnline(),false);
+	files.set(path,'other=untouched\n');
+	await help.autoToggled(true);
+	assert.equal(await help.autoOnline(),true);
+	assert.match(files.get(path),/other=untouched/);
+	await help.response(false);
+	assert.equal(await help.autoOnline(),false);
+	await help.response(true);
+	assert.deepEqual(urls,['https://docs.xfce.org/help.php?version=4.21&locale=en_US&component=xfwm4&page=preferences']);
+});

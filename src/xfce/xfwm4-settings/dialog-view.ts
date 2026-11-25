@@ -1,8 +1,9 @@
 // View-only helpers for the upstream Glade layouts. vgtk owns all widgets.
 import { GtkBox, GtkButton, GtkCheckButton, GtkComboBoxText, GtkFrame, GtkLabel, GtkNotebook,
-	GtkRadioButton, GtkScale, type GtkWidget, type ViewContext } from '../../vgtk/index.ts';
+	GtkRadioButton, GtkScale, GtkDialog, GtkImage, type GtkWidget, type ViewContext } from '../../vgtk/index.ts';
 import { RangeDebouncer } from './range-debouncer.ts';
 import type { SettingMap, SettingValue } from './bindings.ts';
+import { DialogPresenter } from './shortcut-dialog.ts';
 
 export const mnemonic = (label: string): string => label.replace(/_(.)/g, '$1');
 export const box = (vertical = true, spacing = 6, margin = 0): GtkBox =>
@@ -24,9 +25,11 @@ export class DialogView {
 	private readonly updates: ((values: SettingMap) => void)[] = [];
 	private readonly ranges: RangeDebouncer[] = [];
 	protected readonly context: ViewContext;
+	private readonly helpPresenter: DialogPresenter;
 
 	constructor(context: ViewContext) {
 		this.context = context;
+		this.helpPresenter = new DialogPresenter(context);
 		this.root.packStart(this.notebook, true, true);
 		const actions = box(false);
 		const help = new GtkButton({label: 'Help'});
@@ -93,6 +96,27 @@ export class DialogView {
 		return widget;
 	}
 
+	showHelp(icon: string): void {
+		const dialog = new GtkDialog({title:'Read the manual',modal:true});
+		const row = box(false,12,12);
+		row.packStart(new GtkImage({src:icon,'pixel-size':48}));
+		const text = box(true,12);
+		text.packStart(new GtkLabel({label:'<big><b>Do you want to read the manual online?</b></big>','use-markup':true,wrap:true,xalign:0}));
+		text.packStart(new GtkLabel({label:'You will be redirected to the documentation website where the help pages are maintained and translated.',wrap:true,xalign:0}));
+		row.packStart(text,true,true);
+		dialog.getContentArea().packStart(row,true,true);
+		const automatic = new GtkCheckButton({label:'Always go directly to the online documentation','halign':'end','margin-start':6,'margin-end':6,hexpand:true});
+		automatic.connect('toggled',()=>this.context.send('help-auto',automatic.getActive()));
+		dialog.getContentArea().packEnd(automatic,false,true);
+		dialog.addButton('Cancel',-9);
+		dialog.addButton('Read Online',-8);
+		dialog.setDefaultResponse(-8);
+		this.helpPresenter.show(dialog,response=>this.context.send('help-response',response===-8));
+	}
+	showHelpError(error:string):void {
+		void this.helpPresenter.confirm('Error','Failed to open web browser for online documentation\n'+error,'Close');
+	}
+
 	apply(values: SettingMap): void {
 		this.values = values;
 		this.applying = true;
@@ -101,6 +125,7 @@ export class DialogView {
 	}
 	mount(): void { this.context.root.replaceChildren(this.root.element); this.root.showAll(); }
 	dispose(): void {
+		this.helpPresenter.cancel();
 		this.applying = true;
 		for (const range of this.ranges) range.finalize();
 		this.root.destroy();
