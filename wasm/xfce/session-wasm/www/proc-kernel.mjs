@@ -359,11 +359,54 @@ export class ProcKernel {
 			proc.worker = this.display.createWorker(proc, init, onMessage);
 			return pid;
 		}
+		if(this.launchDbusHelper(proc, init, programKey, onMessage))return pid;
 		proc.worker = new Worker(this.workerUrl);
 		proc.worker.onmessage = (e)=>onMessage(e.data);
 		proc.worker.onerror = (e)=>this.log(`kernel: FAIL worker ${name} ${e.message}`);
 		proc.worker.postMessage(init);
 		return pid;
+	}
+
+	// These small D-Bus programs do not need their own wasm instance.
+	// Keep the original worker for unported argv or inherited descriptors.
+	launchDbusHelper(proc, init, name, onMessage) {
+		if(!this.dbusRouter?.jsHelpers || init.fds.length ||
+			!['xfce4-popup-applicationsmenu', 'xfce4-popup-whiskermenu', 'notify-send'].includes(name))return false;
+		const wasm = ()=>{
+			if(proc.exited)return;
+			proc.worker = new Worker(this.workerUrl);
+			proc.worker.onmessage = (e)=>onMessage(e.data);
+			proc.worker.onerror = (e)=>this.log(`kernel: FAIL worker ${name} ${e.message}`);
+			proc.worker.postMessage(init);
+		};
+		import('./dbus-helpers.mjs').then(async({ planHelper, runHelper })=>{
+			if(proc.exited)return;
+			const plan = planHelper(name, init.argv);
+			if(!plan) { wasm(); return; }
+			const controller = new AbortController();
+			this.exited(proc.pid).then(()=>controller.abort());
+			const write = (fd, text)=>{ if(!proc.exited)this.output(proc, fd, text); };
+			const run = async(argv)=>{
+				if(proc.exited)return 1;
+				const child = this.spawn({
+					path: argv[0], argv, ppid: proc.pid, cwd: init.cwd,
+					envp: Object.entries(init.env).map(([k,v])=>k+'='+v),
+					onOutput: write
+				});
+				if(child < 0) { write(2, argv[0]+': spawn failed (errno '+(-child)+')'); return 127; }
+				return (await this.exited(child)) === 0 ? 0 : 1;
+			};
+			const code = await runHelper(plan, {
+				router: this.dbusRouter, pid: proc.pid, signal: controller.signal, write, run
+			});
+			this.reap(proc, code, 0);
+		}, wasm).catch(err=>{
+			if(!proc.exited) {
+				this.output(proc, 2, String(err));
+				this.reap(proc, 1, 0);
+			}
+		});
+		return true;
 	}
 
 	// ---- host processes ----

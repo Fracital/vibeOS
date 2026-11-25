@@ -458,6 +458,8 @@ async function startBus() {
 			]);
 			services.bus = bus;
 			router = bus.router;
+			// Opt in until the full shell and notification regression passes.
+			router.jsHelpers = implementation === 'js' && query.get('helpers') === 'js';
 			log('vibeos-session: the session bus runs in its own Worker');
 			return;
 		} catch (err) {

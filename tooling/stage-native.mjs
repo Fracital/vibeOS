@@ -802,4 +802,315 @@ const runtimes = [
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
 		build: [...union(parts.map((e) => e.build)), buildPanel, buildXfwm4Settings, buildTaskmanager, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildTaskmanager, 'wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/vibeos-session-wasm/gtk-settings-sync-loader.c', 'wasm/xfce/vibeos-session-wasm/xfwm4.c', 'wasm/xfce/vibeos-session-wasm/icon-data.mjs', 'wasm/xfce/vibeos-session-wasm/tango-sizes.mjs', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', 'wasm/xfce/dbus-wasm/dbus-wire.mjs', 'wasm/xfce/dbus-wasm/gdbus-daemon.mjs', 'wasm/xfce/dbus-wasm/dbus-js-client.mjs', 'wasm/xfce/dbus-wasm/dbus-activation.mjs', 'wasm/xfce/dbus-wasm/services/org.freedesktop.FileManager1.service', 'wasm/xfce/dbus-wasm/services/org.freedesktop.Notifications.service', 'wasm/xfce/dbus-wasm/services/org.xfce.FileManager.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Notifyd.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Thunar.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Xfconf.service', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildTaskmanager, 'wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/vibeos-session-wasm/gtk-settings-sync-loader.c', 'wasm/xfce/vibeos-session-wasm/xfwm4.c', 'wasm/xfce/vibeos-session-wasm/icon-data.mjs', 'wasm/xfce/vibeos-session-wasm/tango-sizes.mjs', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', 'wasm/xfce/dbus-wasm/dbus-wire.mjs', 'wasm/xfce/dbus-wasm/gdbus-daemon.mjs', 'wasm/xfce/dbus-wasm/dbus-js-client.mjs', 'wasm/xfce/dbus-wasm/dbus-activation.mjs', 'wasm/xfce/dbus-wasm/dbus-helpers.mjs', 'wasm/xfce/dbus-wasm/services/org.freedesktop.FileManager1.service', 'wasm/xfce/dbus-wasm/services/org.freedesktop.Notifications.service', 'wasm/xfce/dbus-wasm/services/org.xfce.FileManager.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Notifyd.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Thunar.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Xfconf.service', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
+		components: union([...parts.map((e) => e.components), ['fastfetch', 'xfwm4', 'xfce4-taskmanager', 'xfce4-settings', 'garcon', 'arc-theme', 'adwaita-icon-theme', 'thunar-volman-icons', 'tumbler-icons']]),
+		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
+		files: [
+			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
+			['vibeos-session.mjs', 'vibeOS session page: the root file system, the kernel\'s file system (IndexedDB home), the bus, the kernel, xfconfd, xfce4-notifyd and window.vibeosSession'],
+			['programs.json', 'the program table of the kernel'],
+			['rootfs.data', 'the read-only root file system of every process: fonts, icons, themes, GSettings schemas, the programs\' data files, /etc and /etc/skel'],
+			['rootfs.json', 'the index of rootfs.data'],
+			['proc-kernel.mjs', 'vibeOS process kernel, page side (processes, sessions, process groups, signals, kernel file descriptors, vfork () and execve (), D-Bus routing)'],
+			['kernel-tty.mjs', 'vibeOS ptys (N_TTY line discipline) and pipes of the process kernel'],
+			['kernel-fs.mjs', 'vibeOS shared file system of the kernel (/home/xfce in IndexedDB, /tmp)'],
+			['kernel-proc.mjs', 'vibeOS /proc and /sys of the process kernel (processes, uptime, memory, processors, the display)'],
+			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
+			['pthread-port.js', 'vibeOS pthread Workers of the processes and the bus, made by the page'],
+			...broadwayFiles,
+			['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus bus module (bus router, the bus Worker)'],
+			['dbus-wasm-bus-worker.mjs', 'vibeOS Worker that runs the session bus off the page'],
+			['dbus-wire.mjs', 'D-Bus wire codec for the JavaScript session bus'],
+			['gdbus-daemon.mjs', 'JavaScript port of GLib GDBusDaemon (LGPL-2.1-or-later)'],
+			['dbus-js-client.mjs', 'JavaScript D-Bus peer'],
+			['dbus-activation.mjs', 'Guest D-Bus service file parser'],
+			['dbus-helpers.mjs', 'JavaScript D-Bus-only helper programs with wasm fallback'],
+			['gdbus-wasm-bus.mjs', 'Emscripten loader for gdbus-wasm-bus.wasm'],
+			['gdbus-wasm-bus.wasm', 'GLib GDBusDaemon as the session bus (wasm:bus=session)'],
+			...shared.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
+			...own.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
+		],
+		// rootfs.data.gz: Cloudflare compresses only listed Content-Types and
+		// sends rootfs.data (no type) as it is, 13.0 MB against 6.1 MB gzip -9.
+		// vibeos-session.mjs and src/dom/nativeApplications.ts read the .gz
+		// with DecompressionStream and fall back to rootfs.data.
+		compressed: [['rootfs.data', 'rootfs.data, gzip compressed (read with DecompressionStream)']],
+		ignore: [],
+		about: [
+			'The files in this directory run one XFCE session on the upstream GTK 3.24.53',
+			'Broadway backend compiled to WebAssembly (wasm32, Emscripten): Thunar,',
+			'Mousepad, xfce4-terminal with BusyBox sh, xfce4-appfinder, xfce4-settings,',
+			'the xfwm4 settings dialogs, xfdesktop-settings, xfce4-taskmanager,',
+			'xfce4-notifyd, libnotify\'s notify-send, xfce4-about, xfconfd,',
+			'xfconf-query and fastfetch, each program a process of one vibeOS process kernel with one',
+			'shared file system. The .wasm modules statically link the libraries below;',
+			'gtk-shell.wasm holds xfce4-panel, xfdesktop and xfce4-notifyd, and',
+			'gtk-apps.wasm the settings dialogs, xfce4-appfinder, xfce4-notifyd-config',
+			'and xfce4-session-logout; the programs of one module share',
+			'one copy of those libraries;',
+			'rootfs.data holds fonts, icons, themes and the programs\' data files.',
+		],
+		vibeos: 'index.html, vibeos-session.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, kernel-proc.mjs, proc-worker.js, the process kernel\'s C side (wasm/xfce/session-wasm/proc), vibeos-gtk-frame.c, gdbus-no-fd-passing.c, gio-dir-monitor.c, gtk-settings-sync-loader.c, xfwm4.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+	});
+}
+
+const display = (path) => {
+	if(path.startsWith(root + '/'))return relative(root, path);
+	if(path.startsWith(demo + '/'))return '$XFCE_DEMO/' + relative(demo, path);
+	return path;
+};
+// where a license text comes from, without build machine paths: the path in
+// the component's unpacked source (from its versioned directory), in
+// $XFCE_DEMO, or in the Debian documentation directory
+const licenseSource = (path) => {
+	if(path.startsWith(docDir + '/'))return `Debian /usr/share/doc/${relative(docDir, path)}`;
+	const shown = display(path);
+	if(!shown.startsWith('.parity/'))return shown;
+	const parts = shown.split('/');
+	const tree = parts.findIndex((e) => /-(\d+\.\d+[\w.]*|[0-9a-f]{8})$/.test(e));
+	return tree === -1 ? parts.slice(2).join('/') : parts.slice(tree).join('/');
+};
+const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+const gitCommit = (dir) => {
+	if(dir == null || !existsSync(join(dir, '.git')))return null;
+	try {
+		return execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+	} catch {
+		return null;
+	}
+};
+const removeStale = (target) => {
+	if(existsSync(target))rmSync(target, { recursive: true, force: true });
+};
+
+const wrap = (words, width = 78, indent = '') => {
+	const lines = [];
+	for(const word of words){
+		const last = lines.length - 1;
+		if(last >= 0 && lines[last].length + word.length + 1 <= width)lines[last] += ` ${word}`;
+		else lines.push(indent + word);
+	}
+	return lines;
+};
+
+const noticeText = (spec, components, scripts) => [
+	`${spec.app} for vibeOS: third-party notices`,
+	'',
+	...spec.about,
+	'The modules were compiled and linked with Emscripten (emsdk 7.0.1), whose',
+	'runtime and system libraries (musl, libc++, compiler-rt) they contain. Each',
+	'license text is in licenses/<component>/. See SOURCE-OFFER.txt for the',
+	'corresponding source.',
+	'',
+	...components.flatMap((e) => [
+		`- ${e.name} ${e.version}: ${e.license}. Source: ${e.url}${e.commit ? ` (commit ${e.commit})` : ''}.` +
+			(e.texts.length ? ` License: ${e.texts.map(([, as]) => `licenses/${e.id}/${as}`).join(', ')}.` : ` ${e.textNote ?? 'License header kept in rawinflate.min.js.'}`),
+		...(e.modified ? [`  Modified by vibeOS for wasm32 (changes not dated in the files): ${e.modified.join('; ')}.`] : []),
+		...(e.note ? wrap(e.note.split(' '), 78, '  ') : []),
+	]),
+	'',
+	'Portions of this software are copyright (C) 2024 The FreeType Project',
+	'(www.freetype.org). All rights reserved.',
+	'',
+	...wrap(`vibeOS parts (${spec.vibeos}) are part of vibeOS and covered by /LICENSE.md.`.split(' ')),
+	'',
+	`manifest.json lists the ${scripts.length} build scripts, patches and glue sources of this runtime`,
+	'with their SHA-256.',
+	'',
+].join('\n');
+
+const sourceOfferText = (spec, components, scripts) => {
+	// license expressions that start with (L)GPL; the FreeType entry names its choice
+	const gpl = components.filter((e) => /^L?GPL/.test(e.license)).map((e) => `${e.name.replace(/ \(.*\)$/, '')},`);
+	if(gpl.length)gpl[gpl.length - 1] = gpl[gpl.length - 1].replace(/,$/, '.');
+	const hasGpl = components.some((e) => /^GPL/.test(e.license));
+	// VTE: LGPL-3.0-or-later with GPL-3.0-or-later files
+	const hasV3 = components.some((e) => /GPL-3\.0/.test(e.license));
+	return [
+		`Corresponding source for the ${spec.label}`,
+		'',
+		'The .wasm modules in this directory contain object code of components licensed',
+		`under the GNU ${hasGpl ? 'General Public License or the GNU ' : ''}Lesser General Public License:`,
+		...wrap(gpl.join(' ').split(' ')),
+		'You may obtain, modify, rebuild and relink them:',
+		'',
+		'1. Upstream sources: the release tarballs and repositories with the versions',
+		'   and commits listed in NOTICE.txt and manifest.json.',
+		'2. vibeOS changes and build: the build scripts, patches and glue sources below,',
+		'   from the vibeOS repository (wasm/xfce/, tooling/) and its xfce-demo inputs',
+		'   ($XFCE_DEMO: the Emscripten toolchain install, the upstream fetch, the GLib',
+		'   stack build, the Meson cross file and the GLib wasm patches). In order, the',
+		'   builds are:',
+		...spec.build.map((e) => `     bash ${e}`),
+		'   and the complete chain, as staged (SHA-256 in manifest.json), is:',
+		...scripts.map((e) => `     ${e.path}`),
+		'   The scripts pin every input, apply the narrow __EMSCRIPTEN__ patches and',
+		'   link the modules with the vibeOS host code. Rebuilding with a modified',
+		'   library and the same scripts produces a replacement module, which is the',
+		'   relinking the LGPL requires for static linking.',
+		'3. Written offer: for at least three years after this copy was distributed,',
+		...(hasGpl
+			? [
+				'   the vibeOS maintainers will give any third party, for a charge no more',
+				'   than the cost of physically performing source distribution, a complete',
+				'   machine-readable copy of the corresponding source code (all of the above:',
+				'   upstream sources at the pinned versions and commits, the patches and the',
+				'   scripts used to control compilation), on a medium customarily used for',
+				'   software interchange. Ask through the vibeOS repository issue tracker.',
+				'   This offer is made under section 3(b) of the GNU General Public License',
+				'   version 2 and section 6(c) of the GNU Lesser General Public License 2.1.',
+				...(hasV3
+					? [
+						'   For the components under version 3 of these licenses it is also made',
+						'   under section 6(b) of the GNU General Public License version 3.',
+					]
+					: []),
+			]
+			: [
+				'   the vibeOS maintainers will give any third party the complete',
+				'   corresponding source above on request through the vibeOS repository',
+				'   issue tracker, for no more than the cost of physically performing the',
+				'   distribution (section 6(c) of the GNU Lesser General Public License 2.1).',
+			]),
+		'',
+	].join('\n');
+};
+
+// stages one runtime; returns a line for the summary
+const stage = (spec) => {
+	const www = join(root, spec.www);
+	const target = join(nativeRoot, spec.id);
+	const buildHint = spec.build.map((e) => `bash ${e}`).join(' && ');
+	const skip = (reason) => {
+		removeStale(target);
+		return `stage-native: ${spec.label} not built (${reason}); skipped. ${spec.app} will report "Native runtime not built". Build it with: ${buildHint}`;
+	};
+	// the build directory exists but is incomplete or changing (a native build
+	// is rewriting it): keep the previous staged copy, which check-build has
+	// verified as a whole, instead of removing a working runtime
+	const busy = (reason) => {
+		if(!existsSync(join(target, manifestName)))return skip(reason);
+		return `stage-native: ${spec.label} build is being rewritten (${reason}); kept the previous staged copy in ${display(target)}. Run again once the build has finished.`;
+	};
+	if(!existsSync(www))return skip(`${spec.www} does not exist`);
+	// a build still in development publishes a document when it is done
+	if(spec.finished && !existsSync(join(root, spec.finished)))return skip(`in development, staged once ${spec.finished} exists`);
+	const missingRuntime = spec.files.map(([name]) => join(www, name)).filter((path) => !existsSync(path) || statSync(path).size === 0);
+	if(missingRuntime.length)return busy(`missing ${missingRuntime.map(display).join(', ')}`);
+	const components = spec.components.map((id) => ({ id, ...componentTable[id], ...spec.overrides?.[id] }));
+	const missingLicense = components.flatMap((e) => e.texts.map(([from]) => from)).filter((path) => !existsSync(path));
+	if(missingLicense.length)return skip(`license text not found: ${missingLicense.map(display).join(', ')}`);
+	// optional files are staged when the build has them (layouts in transition)
+	const present = (spec.optional ?? []).filter(([name]) => existsSync(join(www, name)) && statSync(join(www, name)).size > 0);
+	const files = [...spec.files, ...present];
+	const known = new Set([...files.map(([name]) => name), ...(spec.optional ?? []).map(([name]) => name), ...spec.ignore]);
+	// a staged module that imports a sibling the runtime does not stage loads
+	// nothing on the site (check-production assets.references): stop the build here
+	const staged = new Set(files.map(([name]) => name));
+	const unresolved = files.filter(([name]) => /\.m?js$/.test(name)).flatMap(([name]) =>
+		[...readFileSync(join(www, name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/([^'"?#]+)['"]/g)].map((m) => m[1]).filter((dep) => !staged.has(dep)).map((dep) => `${name} imports ./${dep}`));
+	if(unresolved.length){
+		process.exitCode = 1;
+		return `stage-native: ERROR ${spec.label}: ${[...new Set(unresolved)].join(', ')}, which the runtime does not stage. List it in the runtime's files in ${self}.`;
+	}
+	const unlisted = readdirSync(www).filter((name) => !known.has(name));
+	if(unlisted.length)console.log(`stage-native: ${spec.www} has files the ${spec.id} runtime does not list, not staged: ${unlisted.join(', ')}`);
+
+	const chain = [...spec.scripts, self].map((path) => resolve(root, path));
+	const missingScripts = chain.filter((path) => !existsSync(path));
+	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
+	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
+	const outputs = files.map(([name, role]) => ({ path: name, from: join(www, name), role, builtBy: spec.build[spec.build.length - 1], source: name }));
+	for(const component of components){
+		component.commit ??= gitCommit(component.git);
+		for(const [from, as] of component.texts){
+			outputs.push({ path: `licenses/${component.id}/${as}`, from, role: `${component.name} ${component.version} license text`, builtBy: null, source: licenseSource(from) });
+		}
+	}
+	const generated = [
+		{ path: 'NOTICE.txt', content: noticeText(spec, components, scripts), role: 'third-party notices', builtBy: self },
+		{ path: 'SOURCE-OFFER.txt', content: sourceOfferText(spec, components, scripts), role: '(L)GPL corresponding source offer', builtBy: self },
+	];
+	try {
+		// level 9 and Node's fixed gzip header (no name, mtime 0) give the same bytes every run
+		for(const [name, role] of spec.compressed ?? [])generated.push({ path: name + '.gz', content: gzipSync(readFileSync(join(www, name)), { level: 9 }), role, builtBy: self });
+	} catch (error) {
+		return busy(`${error.code ?? 'error'} compressing ${error.path ? display(error.path) : 'a build file'}`);
+	}
+	let built;
+	try {
+		built = outputs.map((e) => ({ path: e.path, bytes: statSync(e.from).size, sha256: sha256(e.from), source: e.source, builtBy: e.builtBy, role: e.role }));
+	} catch (error) {
+		return busy(`${error.code ?? 'error'} reading ${error.path ? display(error.path) : 'a build file'}`);
+	}
+	const fileEntries = [
+		...built,
+		...generated.map((e) => ({ path: e.path, bytes: Buffer.byteLength(e.content), sha256: createHash('sha256').update(e.content).digest('hex'), source: 'generated', builtBy: e.builtBy, role: e.role })),
+	];
+	const manifest = {
+		version: 1,
+		id: spec.id,
+		runtime: spec.runtime,
+		entry: spec.entry,
+		app: spec.app,
+		stagedBy: self,
+		docs: spec.docs,
+		requires: ['crossOriginIsolated', 'SharedArrayBuffer', 'WebAssembly threads'],
+		modules: spec.modules,
+		components: components.map((e) => ({ id: e.id, name: e.name, version: e.version, license: e.license, url: e.url, commit: e.commit ?? null, modified: e.modified ?? [] })),
+		scripts,
+		files: fileEntries,
+	};
+	const manifestText = JSON.stringify(manifest, null, '\t') + '\n';
+	const manifestPath = join(target, manifestName);
+	const total = fileEntries.reduce((sum, e) => sum + e.bytes, 0) + manifestText.length;
+	const summary = `${fileEntries.length + 1} files, ${(total / 1024 / 1024).toFixed(2)} MiB in ${display(target)}`;
+	const upToDate = existsSync(manifestPath) && readFileSync(manifestPath, 'utf8') === manifestText && readdirSync(target).length === new Set(fileEntries.map((e) => e.path.split('/')[0])).size + 1 &&
+		fileEntries.every((e) => {
+			const path = join(target, e.path);
+			return existsSync(path) && statSync(path).size === e.bytes && sha256(path) === e.sha256;
+		});
+	if(upToDate)return `stage-native: ${spec.label} up to date, ${summary}.`;
+
+	// write a sibling directory and swap it in, so a running server never serves a half copy
+	const temp = `${target}.staging-${process.pid}`;
+	rmSync(temp, { recursive: true, force: true });
+	mkdirSync(temp, { recursive: true });
+	try {
+		for(const e of outputs){
+			mkdirSync(dirname(join(temp, e.path)), { recursive: true });
+			copyFileSync(e.from, join(temp, e.path));
+		}
+	} catch (error) {
+		rmSync(temp, { recursive: true, force: true });
+		return busy(`${error.code ?? 'error'} copying ${error.path ? display(error.path) : 'a build file'}`);
+	}
+	for(const e of generated)writeFileSync(join(temp, e.path), e.content);
+	// the build may have changed a source while it was copied: compare to what was hashed
+	const changed = fileEntries.find((e) => sha256(join(temp, e.path)) !== e.sha256);
+	if(changed){
+		rmSync(temp, { recursive: true, force: true });
+		return busy(`${changed.path} changed while staging`);
+	}
+	writeFileSync(join(temp, manifestName), manifestText);
+	rmSync(target, { recursive: true, force: true });
+	mkdirSync(dirname(target), { recursive: true });
+	renameSync(temp, target);
+	return `stage-native: staged ${spec.label}, ${summary}.`;
+};
+
+const deployed = runtimes.filter((e) => !e.retired);
+for(const spec of deployed)console.log(stage(spec));
+
+// directories of runtimes no longer in the table or retired, and
+// interrupted staging copies
+if(existsSync(nativeRoot)){
+	const ids = new Set(deployed.map((e) => e.id));
+	for(const name of readdirSync(nativeRoot)){
+		if(ids.has(name))continue;
+		rmSync(join(nativeRoot, name), { recursive: true, force: true });
+		console.log(`stage-native: removed stale public/native/${name}`);
+	}
+	if(readdirSync(nativeRoot).length === 0)rmSync(nativeRoot, { recursive: true });
+}
