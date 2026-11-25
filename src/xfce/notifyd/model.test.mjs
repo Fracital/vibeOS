@@ -394,3 +394,57 @@ test('image hints validate padded rows and encode the original RGB pixels', asyn
 	assert.equal(iconFilePath('file:///tmp/my%20icon.png'), '/tmp/my icon.png');
 	assert.equal(iconFilePath('file://remote/tmp/icon.png'), null);
 });
+
+import { createWorker, selectMonitors } from './notifyd.worker.ts';
+
+test('worker uses active/primary/all monitor modes, measures and closes through the bus', async () => {
+	const primary = { id: 'primary', x: 0, y: 0, width: 800, height: 600, workarea: { x: 0, y: 40, width: 800, height: 560 }, scale: 1, primary: true };
+	const secondary = { ...primary, id: 'second', primary: false, x: 800, workarea: { ...primary.workarea, x: 800 } };
+	const monitors = [primary, secondary];
+	assert.deepEqual(selectMonitors(monitors, 'second', 0), [secondary]);
+	assert.deepEqual(selectMonitors(monitors, 'second', 1), [primary]);
+	assert.deepEqual(selectMonitors(monitors, 'second', 2), monitors);
+	const settings = new Map([['/show-notifications-on', 'all-monitors']]);
+	const channel = {
+		hasProperty: async key => settings.has(key),
+		getProperty: async (key, fallback) => settings.get(key) ?? fallback,
+		setProperty: async (key, value) => { settings.set(key, value); },
+		resetProperty: async key => { settings.delete(key); },
+		prefetch: async () => {},
+		connect: () => 1, disconnect: () => {},
+	};
+	const bus = busFixture();
+	const messages = [];
+	const released = [];
+	let resolveIcon;
+	const worker = await createWorker({
+		id: 'notifyd',
+		send: (type, payload) => messages.push({ type, payload }),
+		services: {
+			xfconf: { channel: () => channel }, bus,
+			display: { monitors: () => monitors, activeMonitor: () => 'second', subscribe: () => () => {} },
+			garcon: { listApplications: async () => [] },
+			fs: { openUrl: () => new Promise(resolve => { resolveIcon = resolve; }), releaseUrl: id => released.push(id) },
+			icons: { lookup: async () => undefined },
+		},
+	});
+	const { handlers } = bus.objects.get('/org/freedesktop/Notifications:org.freedesktop.Notifications');
+	assert.deepEqual(await handlers.Notify(['Test', 0, '/tmp/image.png', 'Summary', 'Body', ['default', 'Open'], [], 0]), [1]);
+	assert.equal(messages.filter(m => m.type === 'bubble').length, 2);
+	worker.receive({ type: 'measure', payload: { id: 1, monitorId: 'second', version: 1, width: 200, height: 100 } });
+	assert.deepEqual(messages.at(-1), { type: 'position', payload: { id: 1, monitorId: 'second', x: 1384, y: 56, width: 200, height: 100 } });
+	assert.deepEqual(await handlers.Notify(['Test', 1, '', 'Replacement', '', ['default', 'Open'], [], 0]), [1]);
+	worker.receive({ type: 'dismiss', payload: { id: 1, version: 1 } });
+	assert.deepEqual(bus.signals, []);
+	resolveIcon({ url: 'blob:stale', releaseId: 'stale' });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(released, ['stale']);
+	worker.receive({ type: 'action', payload: { id: 1, version: 2, action: 'default' } });
+	assert.deepEqual(bus.signals.map(signal => signal.slice(2)), [
+		['ActionInvoked', 'us', [1, 'default']], ['NotificationClosed', 'uu', [1, 2]],
+	]);
+	worker.dispose();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(bus.names.size, 0);
+	assert.equal(bus.objects.size, 0);
+});

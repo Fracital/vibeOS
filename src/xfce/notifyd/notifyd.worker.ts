@@ -1,0 +1,244 @@
+// Shell worker integration for the xfce4-notifyd 9031cd94 daemon port.
+// Widget measurement arrives from the view; placement and lifetime remain here.
+
+import type { WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell.ts';
+import type { MonitorInfo } from '../../vgtk/display.ts';
+import { XfceNotifyDaemon, placeNotificationWindow, type DaemonSettings, type Rectangle } from './xfce-notify-daemon.ts';
+import { translateGeometry } from './xfce-notify-window.ts';
+import type { XfceNotification } from './xfce-notification.ts';
+import { getDesktopIcon, iconFilePath, pixbufDataUrl } from './xfce-notify-log-util.ts';
+import { actionInvoked, notificationClosed, registerNotifyd } from './notifyd-bus.ts';
+import { XfceNotifyLog, type LogStorage } from './xfce-notify-log.ts';
+import { emitLogSignal } from './xfce-notify-daemon-log.ts';
+
+interface Popup {
+	monitor: MonitorInfo;
+	geometry?: Rectangle;
+	size?: { width: number; height: number };
+	ltr: boolean;
+}
+interface Active {
+	notification: XfceNotification;
+	config: Readonly<DaemonSettings>;
+	popups: Map<string, Popup>;
+	version: number;
+	releaseId?: string;
+	opacity: number;
+	slide: number;
+	iconUrl?: string;
+	actionIcons: (string | undefined)[];
+}
+
+export function selectMonitors(monitors: MonitorInfo[], active: string | undefined, showOn: number): MonitorInfo[] {
+	if (showOn === 2) return monitors;
+	const primary = monitors.find(monitor => monitor.primary) ?? monitors[0];
+	const selected = showOn === 0 ? monitors.find(monitor => monitor.id === active) ?? primary : primary;
+	return selected ? [selected] : [];
+}
+
+export async function createWorker(context: WorkerContext): Promise<WorkerProgram> {
+	return createNotifydWorker(context);
+}
+
+// Persistent storage is injected by the platform once the SQLite adapter is
+// available. No substitute store or filesystem path is guessed here.
+export async function createNotifydWorker(context: WorkerContext, storage?: LogStorage): Promise<WorkerProgram> {
+	const { services, send } = context;
+	const active = new Map<number, Active>();
+	let stopped = false;
+	let releaseBus: (() => Promise<void>) | undefined;
+	let unsubscribe = () => {};
+	const reportError = (error: unknown) => console.error('notifyd:', error);
+	const log = storage ? new XfceNotifyLog(storage, signal => emitLogSignal(services.bus, signal), reportError) : undefined;
+
+	function sendPopup(entry: Active, popup: Popup): void {
+		const p = entry.notification.properties;
+		send('bubble', {
+			id: entry.notification.id, monitorId: popup.monitor.id, version: entry.version,
+			summary: p.summary, body: p.body, iconOnly: p.iconOnly, iconUrl: entry.iconUrl ?? null,
+			actions: p.actions.actions.map((a, index) => ({
+				id: a.id, label: a.label, iconUrl: entry.actionIcons[index] ?? null,
+			})),
+			gaugeValue: p.gaugeValue, gaugeValueSet: p.gaugeValueSet,
+			urgency: p.urgency, showTextWithGauge: entry.config.showTextWithGauge,
+			minWidth: entry.config.minWidthEnabled ? entry.config.minWidth : 0,
+			opacity: entry.opacity, slide: entry.slide, location: entry.config.notifyLocation,
+		});
+	}
+
+	function position(entry: Active, popup: Popup): void {
+		if (!popup.size) return;
+		const workarea = popup.monitor.workarea;
+		const reserved = [...active.values()].filter(other => other !== entry)
+			.map(other => other.popups.get(popup.monitor.id)?.geometry)
+			.filter((geometry): geometry is Rectangle => !!geometry);
+		popup.geometry = placeNotificationWindow(popup.size, workarea, entry.config.notifyLocation, reserved);
+		const g = translateGeometry(popup.geometry, workarea, entry.config.notifyLocation, popup.ltr);
+		send('position', { id: entry.notification.id, monitorId: popup.monitor.id, x: g.x, y: g.y, width: g.width, height: g.height });
+	}
+
+	function releaseIcon(entry: Active): void {
+		if (entry.releaseId !== undefined) services.fs.releaseUrl(entry.releaseId);
+		entry.releaseId = undefined;
+	}
+
+	async function resolveIcons(entry: Active): Promise<void> {
+		const version = entry.version;
+		const properties = entry.notification.properties;
+		const valid = () => !stopped && active.get(entry.notification.id) === entry && entry.version === version;
+		let url: string | undefined;
+		let releaseId: string | undefined;
+		try {
+			if (properties.iconPixmap) url = await pixbufDataUrl(properties.iconPixmap);
+			else if (properties.iconName) {
+				const file = iconFilePath(properties.iconName);
+				if (file) {
+					const opened = await services.fs.openUrl(file);
+					url = opened.url;
+					releaseId = opened.releaseId;
+				} else url = (await services.icons.lookup(properties.iconName, 48))?.url;
+			}
+		} catch (error) { reportError(error); }
+		const actionIcons = await Promise.all(properties.actions.actions.map(async action => {
+			const name = properties.actions.idsAreIconNames ? action.id : action.label === '' ? 'emblem-default-symbolic' : '';
+			if (!name) return undefined;
+			try { return (await services.icons.lookup(name, 16))?.url; }
+			catch (error) { reportError(error); return undefined; }
+		}));
+		if (!valid()) {
+			if (releaseId !== undefined) services.fs.releaseUrl(releaseId);
+			return;
+		}
+		releaseIcon(entry);
+		entry.releaseId = releaseId;
+		entry.iconUrl = url;
+		entry.actionIcons = actionIcons;
+		for (const popup of entry.popups.values()) sendPopup(entry, popup);
+	}
+
+	function updateMonitors(monitors: MonitorInfo[]): void {
+		for (const entry of active.values()) {
+			const id = entry.notification.id;
+			const existing = [...entry.popups.values()];
+			const available = existing.filter(popup => monitors.some(monitor => monitor.id === popup.monitor.id));
+			const targets = entry.config.showNotificationsOn === 2 || !available.length
+				? selectMonitors(monitors, services.display.activeMonitor(), entry.config.showNotificationsOn)
+				: available.map(popup => monitors.find(monitor => monitor.id === popup.monitor.id)!);
+			for (const [monitorId] of entry.popups) {
+				if (!targets.some(target => target.id === monitorId)) {
+					entry.popups.delete(monitorId);
+					send('remove', { id, monitorId });
+				}
+			}
+			for (const monitor of targets) {
+				const popup = entry.popups.get(monitor.id);
+				if (popup) {
+					popup.monitor = monitor;
+					popup.geometry = undefined;
+				} else {
+					const created = { monitor, ltr: true };
+					entry.popups.set(monitor.id, created);
+					sendPopup(entry, created);
+				}
+			}
+		}
+		for (const entry of active.values()) {
+			for (const popup of entry.popups.values()) position(entry, popup);
+		}
+	}
+
+	const daemon = new XfceNotifyDaemon({
+		settings: services.xfconf.channel('xfce4-notifyd'),
+		log,
+		desktopIcon: async desktopId => getDesktopIcon(desktopId, await services.garcon.listApplications()),
+		reportError,
+		events: {
+			show(notification, config) {
+				const entry: Active = { notification, config, popups: new Map(), version: 1, opacity: config.initialOpacity, slide: 0, actionIcons: [] };
+				active.set(notification.id, entry);
+				for (const monitor of selectMonitors(services.display.monitors(), services.display.activeMonitor(), config.showNotificationsOn)) {
+					const popup = { monitor, ltr: true };
+					entry.popups.set(monitor.id, popup);
+					sendPopup(entry, popup);
+				}
+				void resolveIcons(entry);
+			},
+			update(notification) {
+				const entry = active.get(notification.id);
+				if (!entry) return;
+				entry.version++;
+				entry.iconUrl = undefined;
+				entry.actionIcons = [];
+				for (const popup of entry.popups.values()) sendPopup(entry, popup);
+				void resolveIcons(entry);
+			},
+			remove(id) {
+				const entry = active.get(id);
+				if (!entry) return;
+				active.delete(id);
+				send('remove', { id });
+				releaseIcon(entry);
+			},
+			opacity(id, value) {
+				const entry = active.get(id);
+				if (entry) entry.opacity = value;
+				send('opacity', { id, value });
+			},
+			slide(id, pixels) {
+				const entry = active.get(id);
+				if (entry) entry.slide = pixels;
+				send('slide', { id, pixels });
+			},
+			closed: (id, reason) => notificationClosed(services.bus, id, reason),
+			actionInvoked: (id, action) => actionInvoked(services.bus, id, action),
+			theme: theme => send('theme', { theme }),
+		},
+	});
+
+	function dispose(): void {
+		if (stopped) return;
+		stopped = true;
+		unsubscribe();
+		daemon.dispose();
+		if (releaseBus) void releaseBus().catch(reportError);
+		if (log) void log.dispose().catch(reportError);
+	}
+
+	try {
+		await daemon.loadConfig();
+		unsubscribe = services.display.subscribe(updateMonitors);
+		releaseBus = await registerNotifyd(services.bus, daemon, dispose, log);
+	} catch (error) {
+		dispose();
+		throw error;
+	}
+
+	return {
+		receive(message: ProgramMessage) {
+			if (stopped || !message.payload || typeof message.payload !== 'object' || Array.isArray(message.payload)) return;
+			const payload = message.payload as Record<string, unknown>;
+			const { id, monitorId, version, width, height, ltr, action } = payload;
+			if (typeof id !== 'number') return;
+			const entry = active.get(id);
+			if (!entry || version !== entry.version) return;
+			if (message.type === 'measure' && typeof monitorId === 'string' &&
+				typeof width === 'number' && width > 0 && Number.isFinite(width) &&
+				typeof height === 'number' && height > 0 && Number.isFinite(height)) {
+				const popup = entry.popups.get(monitorId);
+				if (!popup) return;
+				if (popup.size?.width === width && popup.size.height === height && popup.ltr === (ltr !== false)) return;
+				popup.size = { width, height };
+				popup.ltr = ltr !== false;
+				daemon.measure(id, width);
+				position(entry, popup);
+			} else if (message.type === 'motion') daemon.pointerMotion(id);
+			else if (message.type === 'leave') daemon.pointerLeave(id);
+			else if (message.type === 'dismiss') daemon.dismiss(id);
+			else if (message.type === 'action' && typeof action === 'string') daemon.clickAction(id, action);
+			else if (message.type === 'link' && typeof payload.uri === 'string' && /^(https?:|mailto:)/i.test(payload.uri)) {
+				return services.launcher.openUri(payload.uri);
+			}
+		},
+		dispose,
+	};
+}
