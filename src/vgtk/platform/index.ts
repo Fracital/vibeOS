@@ -10,7 +10,7 @@ export * from './xfconfChannel';
 export * from './nativePorts';
 
 export interface PlatformServices {
-	xfconf: Pick<XfconfClient, 'channel'>;
+	xfconf: Pick<XfconfClient, 'channel'> & Partial<Pick<XfconfClient,'listChannels'>>;
 	garcon: Garcon;
 	icons: IconLookup;
 	launcher: Launcher;
