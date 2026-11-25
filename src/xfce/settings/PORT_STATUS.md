@@ -41,3 +41,22 @@ handoff API-request log.
 Next in order: appearance, keyboard, mouse and display; no claim of a
 complete dialog port until each has its own source translation and
 verified settings round trip.
+
+## Appearance worker slice
+
+The non-UI portions of appearance-settings/main.c are now in
+appearance/main.ts, in upstream function order. The guest build disables
+X11, Wayland and sound-settings. No hidden rendering/DPI/scaling or sound
+widgets are exposed by this slice.
+
+Strict TypeScript and 10 isolated tests (6 manager, 4 appearance) pass.
+Appearance tests cover actual guest-path theme discovery through injected
+filesystem, localized metadata, duplicate precedence, icon-theme validity
+and four preview coordinates, conditional Xfwm4 theme sync, exact xfconf
+property paths/signatures, and remote property changes.
+
+Remaining: GTKBuilder-equivalent vgtk view and launcher lifecycle, font
+chooser, composite icon preview cells, theme install helper with actual
+guest file/drop and process exit status, GSettings synchronization when
+schemas exist, exact resource search/collation/locale parity and live
+Chromium/Firefox comparisons. No descriptor registration for Appearance.
