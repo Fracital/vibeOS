@@ -21,6 +21,8 @@
 // VIBEOS_LIVE_TERMINAL=1 runs the desktop focus and interactive Ctrl+C
 // regression probe alone. VIBEOS_LIVE_BASELINE=1 records baseline results
 // without requiring the fixes (only for comparisons, not release checks).
+// VIBEOS_PANEL_DRAG=1 unlocks and drags the real panel across the desktop.
+// VIBEOS_PANEL_BASELINE=1 records the result without asserting the fix.
 import assert from 'node:assert/strict';
 import { startFirefox } from './xfwm-firefox-bidi.mjs';
 import { spawn } from 'node:child_process';
@@ -468,6 +470,87 @@ const testLiveTerminal = async () => {
 	await sessionEval(`return s.kill(${pid},9);`);
 };
 
+// Real panel handle drag, with the native panel's own xfconf property
+// unlocked. Collect the wire and the process stderr even when the panel
+// disappears before button release.
+const testPanelDrag = async () => {
+	const baseline = process.env.VIBEOS_PANEL_BASELINE === '1';
+	const config = (args) => sessionEval(`return s.xfconfQuery(${JSON.stringify(['-c','xfce4-panel',...args])});`);
+	const key = '/panels/panel-1/position-locked';
+	const panel = async () => {
+		const info = (await nativeToplevels()).find(t=>t.type_hint===6 && t.visible && t.width>=width/2);
+		if(!info)return null;
+		const dom = await tab.eval(`(() => {
+			const c = [...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(c=>c.surface?.id===${info.id});
+			if(!c)return null;
+			const r=c.getBoundingClientRect(), ctx=c.getContext('2d');
+			const pixels=ctx.getImageData(0,0,c.width,c.height).data;
+			let opaque=0, hash=2166136261;
+			for(let i=0;i<pixels.length;i+=4){if(pixels[i+3]>0)opaque++;hash=Math.imul(hash^pixels[i]^pixels[i+1]<<8^pixels[i+2]<<16^pixels[i+3]<<24,16777619);}
+			return {x:r.x,y:r.y,w:r.width,h:r.height,opaque,hash,hit:document.elementFromPoint(r.x+7,r.y+r.height/2)===c};
+		})()`);
+		return {...info,dom};
+	};
+	const original = await until('native top panel',panel,p=>p.dom?.opaque>0 && p.y===0,30000);
+	const pid = (await sessionEval('return s.processes();')).find(p=>p.name==='xfce4-panel')?.pid;
+	assert.ok(pid,'native panel process exists');
+	const unlock = await config(['-p',key,'-n','-t','bool','-s','false']);
+	assert.equal(unlock?.code,0,'unlock native panel');
+	await pause(500);
+	const unlocked = await panel();
+	console.log('PANEL BEFORE',JSON.stringify({pid,original,unlocked,locked:await config(['-p',key])}));
+	assert.ok(unlocked.dom.hit,'unlocked panel handle is visible');
+	await tab.eval(`(() => {
+		const f=${sessionFrame}.contentWindow;
+		window.__panelDrag={wire:[],dom:[]};
+		const send=f.sendInput;
+		f.sendInput=function(cmd,args){
+			if(['m','b','B','e','l','w'].includes(cmd))window.__panelDrag.wire.push({cmd,args,grab:{...f.grab}});
+			return send.call(this,cmd,args);
+		};
+		for(const type of ['pointerdown','pointerup','pointermove','gotpointercapture','lostpointercapture'])document.addEventListener(type,e=>window.__panelDrag.dom.push({type,x:e.clientX,y:e.clientY,id:e.target?.surface?.id,buttons:e.buttons}),true);
+	})()`);
+	await tab.shot('panel-drag-before.png');
+	const from = {x:unlocked.dom.x+7,y:unlocked.dom.y+unlocked.dom.h/2};
+	const to = {x:from.x,y:height-1};
+	try {
+		await tab.move(from.x,from.y);
+		await tab.press(from.x,from.y);
+		await pause(500);
+		console.log('PANEL GRAB',JSON.stringify(await tab.eval(`({...(${sessionFrame}.contentWindow.grab)})`)));
+		for(let i=1;i<=20;i++){
+			await tab.move(from.x+(to.x-from.x)*i/20,from.y+(to.y-from.y)*i/20,1);
+			await pause(70);
+		}
+		await tab.release(to.x,to.y);
+		await pause(1200);
+	} finally {
+		const result = await panel().catch(()=>null);
+		const alive = (await sessionEval('return s.processes();')).some(p=>p.pid===pid);
+		const position = alive ? await config(['-p','/panels/panel-1/position']) : null;
+		const stderr = (await sessionEval('return s.lines;')).filter(l=>l.includes('xfce4-panel['+pid+']') || l.includes('kernel: xfce4-panel'));
+		const wire = await tab.eval('window.__panelDrag');
+		const workarea = await tab.eval(`Object.fromEntries(['top','right','bottom','left'].map(e=>[e,document.querySelector('#vibeos-root').style.getPropertyValue('--vo-workarea-'+e)]))`);
+		console.log('PANEL AFTER',JSON.stringify({result,alive,position,stderr,wire,workarea,errors}));
+		await tab.shot('panel-drag-after.png').catch(()=>{});
+		if(!baseline){
+			assert.ok(alive,'same panel process survives the drag');
+			assert.ok(result?.dom?.opaque>0 && result.y+result.height>=height-2,'panel painted at bottom edge');
+			assert.ok(result.id===original.id,'same panel surface moved');
+			assert.equal(position?.code,0,'panel stored its position');
+			assert.match(position.stdout,/^p=8;/,'panel snapped to south center');
+			assert.equal(workarea.top,'0px','old top strut released');
+			assert.equal(workarea.bottom,result.height+'px','new bottom strut reserved');
+			assert.ok(wire.wire.some(e=>e.cmd==='m' && e.args[1]===original.id && e.args[3]>height/2 && e.grab.window===original.id && !e.grab.implicit),'motion reaches the explicit panel grab');
+			assert.ok(wire.wire.some(e=>e.cmd==='B' && e.args[1]===original.id),'button release reaches panel');
+			assert.ok(!stderr.some(line=>/Bail out!|Gdk:ERROR|vibeos-proc: abort|exited with status/.test(line)),'no panel abort');
+			assert.equal(await tab.eval(`(${sessionFrame}.contentWindow.grab.window == null)`),true,'pointer grab released');
+			assert.deepEqual(errors,[],'no uncaught page errors');
+			pass('unlocked native panel survived handle drag, snapped to bottom and painted');
+		}
+	}
+};
+
 try {
 	await mkdir(shots, {recursive: true});
 	if(process.env.VIBEOS_WM_BROWSER === 'firefox'){
@@ -515,7 +598,9 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
-	if(process.env.VIBEOS_LIVE_TERMINAL === '1'){
+	if(process.env.VIBEOS_PANEL_DRAG === '1'){
+		await testPanelDrag();
+	}else if(process.env.VIBEOS_LIVE_TERMINAL === '1'){
 		await testLiveTerminal();
 	}else{
 	await testCursorFocus();

@@ -829,3 +829,35 @@ diff -ruN a/plugins/windowmenu/meson.build b/plugins/windowmenu/meson.build
  
  configure_file(
    input: 'xfce4-popup-windowmenu.sh',
+
+diff -ruN a/panel/panel-window.c b/panel/panel-window.c
+--- a/panel/panel-window.c
++++ b/panel/panel-window.c
+@@ -34,6 +34,10 @@
+ #include <X11/Xatom.h>
+ #include <X11/Xlib.h>
+ #include <libxfce4windowing/xfw-x11.h>
++#endif
++
++#ifdef ENABLE_BROADWAY
++#include <gdk/gdkbroadway.h>
+ #endif
+
+ #ifdef HAVE_GTK_LAYER_SHELL
+@@ -1387,8 +1391,14 @@
+       /* create a cursor */
+       cursor = gdk_cursor_new_from_name (window->display, "move");
+
+-      /* grab the pointer for dragging the window */
+-      if (WINDOWING_IS_X11 ())
++      /* Broadway has a GDK seat grab too. Keep the panel's own drag and
++       * snap logic instead of starting GTK's generic window move drag,
++       * which can reenter create_moveresize_window and abort. */
++      if (WINDOWING_IS_X11 ()
++#ifdef ENABLE_BROADWAY
++          || GDK_IS_BROADWAY_DISPLAY (window->display)
++#endif
++      )
+         {
+           seat = gdk_device_get_seat (event->device);
+           status = gdk_seat_grab (seat, event->window,
