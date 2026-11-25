@@ -61,3 +61,42 @@ test('vibeOS filesystem type null patch and bcachefs name lengths',async () => {
 	assert.equal(await gio.getFsMaxNameLength(null,{queryFilesystemInfo:async()=>{throw Error('must not call')}}),255);
 	assert.equal(await gio.getFsMaxNameLength('file:///',{queryFilesystemInfo:async()=>{throw Error('no statfs')}}),255);
 });
+test('current-directory property dispatches navigator setter and serializes forward lookup',async()=>{
+	const f=fixture();
+	f.history.setProperty('current-directory',f.files.get('a'));
+	assert.equal(f.current(),'a');
+	await f.history.settlePropertyWrites();
+	f.history.setProperty('current-directory',f.files.get('b'));
+	f.history.setProperty('current-directory',f.files.get('c'));
+	await f.history.settlePropertyWrites();
+	assert.equal(f.current(),'c');assert.deepEqual(names(f.history,'back'),['b','a']);
+	await f.history.actionBack();
+	f.history.setProperty('current-directory',f.files.get('c'));
+	f.history.setProperty('current-directory',f.files.get('d'));
+	await f.history.settlePropertyWrites();
+	assert.equal(f.current(),'d');assert.deepEqual(names(f.history,'back'),['c','b','a']);
+	assert.throws(()=>f.history.setProperty('current-directory',42),/Invalid/);
+});
+test('history menu preserves display names, fallback icons and stable entry IDs',async()=>{
+	const files=[
+		{uri:'file:///',displayName:'File System',directory:true,mounted:true},
+		{uri:'file:///home/u',displayName:'u',directory:true,mounted:true},
+		{uri:'sftp://host/path',displayName:'remote',directory:true,mounted:true},
+		{uri:'file:///docs',displayName:'docs',directory:true,mounted:true},
+		{uri:'file:///next',displayName:'next',directory:true,mounted:true},
+	];
+	const h=new ThunarHistory({lookup:async f=>files.find(x=>x.uri===f.uri)??null,errorNotFound:()=>{}});
+	for(const file of files)await h.add(file);
+	const lookups=[];
+	const services={homeUri:files[1].uri,parseName:uri=>uri.startsWith('file://')?uri.slice(7):uri,
+		cachedFileIcon:async uri=>uri===files[3].uri?'blob:cached':undefined,
+		lookupIcon:async(name,size,scale)=>{lookups.push([name,size,scale]);return 'blob:'+name}};
+	const menu=await h.prepareMenu('back',2,services);
+	assert.deepEqual(menu.map(e=>e.displayName),['docs','remote','u','File System']);
+	assert.deepEqual(menu.map(e=>e.iconUrl),['blob:cached','blob:folder-remote','blob:user-home','blob:drive-harddisk']);
+	assert.deepEqual(lookups,[['folder-remote',16,2],['user-home',16,2],['drive-harddisk',16,2]]);
+	assert.equal(menu[0].parseName,'/docs');
+	const same=await h.prepareMenu('back',2,services);assert.deepEqual(same.map(x=>x.id),menu.map(x=>x.id));
+	await h.activateMenu('back',menu[2].id);assert.equal(h.getCurrentDirectory(),files[1]);
+	await h.activateMenu('back',menu[0].id);assert.equal(h.getCurrentDirectory(),files[1]);
+});

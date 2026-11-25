@@ -3,13 +3,20 @@
 // GPL-2.0-or-later; see THUNAR.LICENSE.
 // class_init/navigator_init/init: TS constructor and interface; finalize: GC/dispose.
 // action_back_nth/action_forward_nth: receive stable menu entry, not GtkWidget qdata.
-// show_menu: worker supplies ordered entries; actual GTK menu/icon rendering is pending.
+// show_menu: worker supplies ordered entries; thunar-history.view.ts builds GtkMenu.
 // GFile reference identity is preserved in the lists; URI equality replaces g_file_equal.
 // Upstream sync file lookup becomes async guest lookup. Caller must serialize navigation.
 import { GObject } from '../../vgtk/object';
 import { changeDirectory, type NavigatorFile, type ThunarNavigator } from './thunar-navigator';
 
 export interface HistoryFile { readonly uri: string; readonly displayName: string }
+export interface HistoryMenuEntry { id: number; uri: string; displayName: string; parseName: string; iconName: string; iconUrl?: string }
+export interface HistoryMenuServices {
+	homeUri: string;
+	parseName(uri: string): string;
+	cachedFileIcon(uri: string, size: number, scale: number): Promise<string | undefined>;
+	lookupIcon(name: string, size: number, scale: number): Promise<string | undefined>;
+}
 export interface HistoryServices {
 	lookup(file: HistoryFile): Promise<NavigatorFile | null>;
 	errorNotFound(file: HistoryFile): void;
@@ -19,11 +26,16 @@ export class ThunarHistory extends GObject implements ThunarNavigator {
 	private currentDirectory: NavigatorFile | null = null;
 	private backList: HistoryFile[] = [];
 	private forwardList: HistoryFile[] = [];
+	private readonly menuIds = new WeakMap<HistoryFile, number>();
+	private nextMenuId = 1;
+	private propertyWrite?: Promise<void>;
+	private historyDisposed = false;
 
 	private readonly services: HistoryServices;
 	constructor(services: HistoryServices) { super(); this.services = services; }
 
 	override dispose(): void {
+		this.historyDisposed = true;
 		this.forwardList = [];
 		this.backList = [];
 		this.currentDirectory = null;
@@ -35,10 +47,23 @@ export class ThunarHistory extends GObject implements ThunarNavigator {
 		return super.getProperty<T>(name);
 	}
 
-	// Async setter is explicit instead of silently dropping a Promise from GObject.setProperty.
+	// GObject property binding uses the navigator setter. A guest lookup can
+	// complete asynchronously (forward history); serialize those property writes.
 	override setProperty(name: string, value: unknown): void {
-		if (name === 'current-directory') throw Error('Use setCurrentDirectory for guest lookup');
-		super.setProperty(name, value);
+		if (name !== 'current-directory') { super.setProperty(name, value); return; }
+		if (this.historyDisposed) return;
+		if (value !== null && (typeof value !== 'object' || typeof (value as NavigatorFile).uri !== 'string')) throw TypeError('Invalid current-directory');
+		const set = () => this.historyDisposed ? Promise.resolve() : this.setCurrentDirectory(value as NavigatorFile | null, true);
+		const pending = (this.propertyWrite ? this.propertyWrite.then(set, set) : set());
+		this.propertyWrite = pending;
+		void pending.then(() => { if (this.propertyWrite === pending) this.propertyWrite = undefined; }, error => {
+			if (this.propertyWrite === pending) this.propertyWrite = undefined;
+			this.emit('property-error', name, error);
+		});
+	}
+
+	async settlePropertyWrites(): Promise<void> {
+		while (this.propertyWrite) await this.propertyWrite;
 	}
 
 	getCurrentDirectory(): NavigatorFile | null { return this.currentDirectory; }
@@ -48,7 +73,7 @@ export class ThunarHistory extends GObject implements ThunarNavigator {
 	}
 
 	async setCurrentDirectory(directory: NavigatorFile | null, _grabFocus = true): Promise<void> {
-		if (directory === this.currentDirectory) return;
+		if (this.historyDisposed || directory === this.currentDirectory) return;
 		if (directory !== null && this.forwardList.length && directory.uri === this.forwardList[0].uri) {
 			await this.goForward(this.forwardList[0]);
 		} else {
@@ -68,6 +93,7 @@ export class ThunarHistory extends GObject implements ThunarNavigator {
 
 	private async goBack(gotoFile: HistoryFile): Promise<void> {
 		const directory = await this.services.lookup(gotoFile);
+		if (this.historyDisposed) return;
 		if (directory === null || !directory.mounted) {
 			this.errorNotFound(gotoFile);
 			const index = this.backList.indexOf(gotoFile);
@@ -91,6 +117,7 @@ export class ThunarHistory extends GObject implements ThunarNavigator {
 
 	private async goForward(gotoFile: HistoryFile): Promise<void> {
 		const directory = await this.services.lookup(gotoFile);
+		if (this.historyDisposed) return;
 		if (directory === null || !directory.mounted) {
 			this.errorNotFound(gotoFile);
 			const index = this.forwardList.indexOf(gotoFile);
@@ -131,6 +158,32 @@ export class ThunarHistory extends GObject implements ThunarNavigator {
 	// Worker half of thunar_history_show_menu (view renders menu and cached icons).
 	showMenu(type: 'back' | 'forward'): readonly HistoryFile[] {
 		return [...(type === 'back' ? this.backList : this.forwardList)];
+	}
+
+	private menuId(file: HistoryFile): number {
+		let id = this.menuIds.get(file);
+		if (id === undefined) { id = this.nextMenuId++; this.menuIds.set(file, id); }
+		return id;
+	}
+
+	async prepareMenu(type: 'back' | 'forward', scale: number, services: HistoryMenuServices): Promise<HistoryMenuEntry[]> {
+		const files = this.showMenu(type);
+		return Promise.all(files.map(async file => {
+			const id = this.menuId(file);
+			const parseName = services.parseName(file.uri);
+			const iconName = file.uri === services.homeUri ? 'user-home'
+				: !file.uri.startsWith('file:') ? 'folder-remote'
+				: file.uri === 'file:///' ? 'drive-harddisk' : 'folder';
+			const iconUrl = await services.cachedFileIcon(file.uri, 16, scale) ?? await services.lookupIcon(iconName, 16, scale);
+			return {id,uri:file.uri,displayName:file.displayName,parseName,iconName,iconUrl};
+		}));
+	}
+
+	async activateMenu(type: 'back' | 'forward', id: number): Promise<void> {
+		const file = this.showMenu(type).find(file => this.menuIds.get(file) === id);
+		if (!file) return;
+		if (type === 'back') await this.actionBackNth(file);
+		else await this.actionForwardNth(file);
 	}
 
 	copy(): ThunarHistory {
