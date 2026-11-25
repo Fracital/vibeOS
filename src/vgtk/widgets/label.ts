@@ -12,7 +12,7 @@ const attributes: Record<string, string> = {
 	foreground: 'color', color: 'color', background: 'backgroundColor', weight: 'fontWeight',
 	style: 'fontStyle', family: 'fontFamily', font_family: 'fontFamily', stretch: 'fontStretch',
 };
-export function pangoMarkup(markup: string, document: Document): DocumentFragment {
+export function pangoMarkup(markup: string, document: Document, activateLink?: (href: string) => void): DocumentFragment {
 	const fragment = document.createDocumentFragment();
 	const parsed = new DOMParser().parseFromString('<markup>' + markup + '</markup>', 'application/xml');
 	if (parsed.querySelector('parsererror')) {
@@ -26,7 +26,19 @@ export function pangoMarkup(markup: string, document: Document): DocumentFragmen
 		}
 		if (source.nodeType !== Node.ELEMENT_NODE) return;
 		const node = source as Element;
-		const span = document.createElement('span');
+		const href = node.localName === 'a' ? node.getAttribute('href') : null;
+		let link = false;
+		if (href && activateLink) {
+			try { link = ['http:', 'https:', 'mailto:', 'ftp:'].includes(new URL(href).protocol); } catch {}
+		}
+		const span = document.createElement(link ? 'a' : 'span');
+		if (link && href) {
+			span.setAttribute('href', href);
+			span.addEventListener('click', event => { event.preventDefault(); activateLink?.(href); });
+			span.addEventListener('auxclick', event => event.preventDefault());
+			const title = node.getAttribute('title');
+			if (title) span.title = title;
+		}
 		if (styles[node.localName]) Object.assign(span.style, styles[node.localName]);
 		if (node.localName === 'span') {
 			for (const [name, property] of Object.entries(attributes)) {
@@ -58,7 +70,7 @@ export class GtkLabel extends GtkWidget {
 	}
 	private render(): void {
 		const text = this.getProperty<string>('label') ?? '';
-		if (this.getProperty<boolean>('use-markup')) this.content.replaceChildren(pangoMarkup(text, this.element.ownerDocument));
+		if (this.getProperty<boolean>('use-markup')) this.content.replaceChildren(pangoMarkup(text, this.element.ownerDocument, href => { this.emit('activate-link', href); }));
 		else this.content.textContent = text;
 		const wrap = this.getProperty<boolean>('wrap');
 		const ellipsize = this.getProperty<string>('ellipsize');

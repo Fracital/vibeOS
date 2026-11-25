@@ -51,6 +51,7 @@ const browsers = [
 ];
 try {
 	for (const [name, command, args] of browsers) {
+		if (process.env.VGTK_BROWSER && process.env.VGTK_BROWSER !== name) continue;
 		const profile = await mkdtemp(join(privateDir, name + '-'));
 		let timer;
 		let child;
@@ -74,7 +75,7 @@ try {
 				await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 2000))]);
 				if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
 			}
-			await rm(profile, { recursive: true, force: true });
+			await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		}
 	}
 } finally {

@@ -4,7 +4,7 @@ import type { XfconfTransport } from './xfconfCache';
 import { XfconfClient } from './xfconfChannel';
 import type { Variant, Unsubscribe } from './types';
 
-export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session'] as const;
+export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query'] as const;
 export type NativePortId = typeof nativePortIds[number];
 
 export function enabledNativePorts(search: string): NativePortId[] {
@@ -42,8 +42,13 @@ export interface NativeViewOptions {
 	width?: number;
 	height?: number;
 	modal?: boolean;
+	maximized?: boolean;
+	fullscreen?: boolean;
+	resizable?: boolean;
+	transientFor?: string;
 	kind?: 'window' | 'dock' | 'desktop' | 'popup';
 }
+export interface NativeCloseGeometry { width: number; height: number; maximized: boolean; fullscreen: boolean }
 export interface NativeIceConnection { id: number; pid: number; hostname: string; port: MessagePort }
 export interface NativeSessionEnvironment { SESSION_MANAGER: string; ICEAUTHORITY: string }
 export interface NativePortHost {
@@ -56,11 +61,14 @@ export interface NativePortHost {
 }
 export interface NativePortContext extends WorkerContext {
 	search: string;
+	portId: NativePortId;
+	instanceId: string;
 	argv: readonly string[];
 }
 export interface NativePortHandle {
 	receive?(message: ProgramMessage): void | Promise<void>;
 	launch?(argv: readonly string[]): void | Promise<void>;
+	beforeClose?(geometry: NativeCloseGeometry): void | Promise<void>;
 	dispose(): void | Promise<void>;
 	transport?: XfconfTransport;
 }
@@ -69,6 +77,8 @@ export interface NativePortDescriptor {
 	replaces: readonly string[];
 	busNames: readonly string[];
 	startup?: 'boot' | 'on-demand';
+	instancePolicy?: 'singleton' | 'per-launch';
+	closePolicy?: 'dispose' | 'keep-running';
 	view?: ViewFactory;
 	start(host: NativePortHost, context: NativePortContext): NativePortHandle | Promise<NativePortHandle>;
 }
@@ -87,6 +97,7 @@ export class NativePortRegistry {
 		const names = new Set<string>();
 		for (const port of descriptors) {
 			if (!nativePortIds.includes(port.id) || this.ports.has(port.id)) throw Error('Invalid or duplicate native port: ' + port.id);
+			if (port.instancePolicy === 'per-launch' && (port.startup !== 'on-demand' || port.busNames.length)) throw Error('Per-launch ports must be on-demand and own no bus names: ' + port.id);
 			this.ports.set(port.id, port);
 			for (const name of port.replaces) {
 				const key = basename(name);
@@ -120,11 +131,12 @@ export interface NativePortAdapter {
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment?(env: NativeSessionEnvironment): Promise<Unsubscribe>;
-	openView(id: NativePortId, options?: NativeViewOptions): Promise<void>;
-	closeView(id: NativePortId): Promise<void>;
-	send(id: NativePortId, message: ProgramMessage): void;
+	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<void>;
+	closeView(instanceId: string): Promise<void>;
+	send(instanceId: string, message: ProgramMessage): void;
 }
 interface ActivePort {
+	port: NativePortDescriptor;
 	handle: NativePortHandle;
 	invalidate(): void;
 }
@@ -133,8 +145,9 @@ interface ActivePort {
 // kernel, D-Bus router and page view host. No substitute desktop or bus.
 export class NativePortRuntime {
 	private readonly selected = new Map<NativePortId, NativePortDescriptor>();
-	private readonly handles = new Map<NativePortId, ActivePort>();
-	private readonly queues = new Map<NativePortId, Promise<unknown>>();
+	private readonly handles = new Map<string, ActivePort>();
+	private readonly queues = new Map<string, Promise<unknown>>();
+	private nextInstance = 1;
 	private readonly services: PlatformServices;
 	private directXfconf?: XfconfClient;
 	private disposed = false;
@@ -142,16 +155,16 @@ export class NativePortRuntime {
 		for (const port of registry.select(search)) this.selected.set(port.id, port);
 		this.services = { ...adapter.services };
 	}
-	private serial<T>(id: NativePortId, operation: () => Promise<T>): Promise<T> {
+	private serial<T>(id: string, operation: () => Promise<T>): Promise<T> {
 		const previous = this.queues.get(id) ?? Promise.resolve();
 		const next = previous.catch(() => {}).then(operation);
 		this.queues.set(id, next);
 		void next.finally(() => { if (this.queues.get(id) === next) this.queues.delete(id); }).catch(() => {});
 		return next;
 	}
-	private async start(port: NativePortDescriptor, argv: readonly string[]): Promise<void> {
+	private async start(port: NativePortDescriptor, argv: readonly string[], instanceId = String(port.id)): Promise<void> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
-		const existing = this.handles.get(port.id);
+		const existing = this.handles.get(instanceId);
 		if (existing) {
 			if (!existing.handle.launch) throw Error('Native port does not accept another launch: ' + port.id);
 			await existing.handle.launch(argv);
@@ -171,16 +184,16 @@ export class NativePortRuntime {
 			},
 			openView: options => {
 				if (!live || this.disposed) return Promise.reject(Error('Native port is stopped: ' + port.id));
-				return this.adapter.openView(port.id, options);
+				return this.adapter.openView(instanceId, options, port.id);
 			},
-			closeView: () => this.adapter.closeView(port.id),
+			closeView: () => this.adapter.closeView(instanceId),
 		};
 		let handle: NativePortHandle | undefined;
 		try {
 			handle = await port.start(host, {
-				id: port.id, services: this.services, search: this.search, argv: [...argv],
+				id: instanceId, instanceId, portId: port.id, services: this.services, search: this.search, argv: [...argv],
 				send: (type: string, payload?: CloneValue) => {
-					if (live && !this.disposed) this.adapter.send(port.id, structuredClone({type, payload}));
+					if (live && !this.disposed) this.adapter.send(instanceId, structuredClone({type, payload}));
 				},
 			});
 			if (this.disposed) throw Error('Native port runtime is disposed');
@@ -189,17 +202,17 @@ export class NativePortRuntime {
 				this.directXfconf = new XfconfClient(handle.transport);
 				this.services.xfconf = this.directXfconf;
 			}
-			this.handles.set(port.id, { handle, invalidate: () => { live = false; } });
+			this.handles.set(instanceId, { port, handle, invalidate: () => { live = false; } });
 		} catch (error) {
 			live = false;
-			try { await handle?.dispose(); } finally { await this.adapter.closeView(port.id); }
+			try { await handle?.dispose(); } finally { await this.adapter.closeView(instanceId); }
 			throw error;
 		}
 	}
 	async startBoot(): Promise<void> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		// Xfconf must own its name before any other component reads settings.
-		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder'];
+		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query'];
 		try {
 			for (const id of order) {
 				const port = this.selected.get(id);
@@ -214,26 +227,38 @@ export class NativePortRuntime {
 		const id = this.registry.program(argv0);
 		return id !== undefined && this.selected.has(id);
 	}
-	ready(id: NativePortId): boolean { return this.handles.has(id); }
+	ready(id: NativePortId): boolean { return [...this.handles.values()].some(entry => entry.port.id === id); }
+	instances(id: NativePortId): string[] { return [...this.handles].filter(([,entry]) => entry.port.id === id).map(([key]) => key); }
 	async launch(argv: readonly string[]): Promise<boolean> {
 		const id = this.registry.program(argv[0] ?? '');
 		const port = id && this.selected.get(id);
 		if (!port) return false;
-		await this.serial(port.id, () => this.start(port, argv));
+		const instanceId = port.instancePolicy === 'per-launch' ? port.id + ':' + this.nextInstance++ : port.id;
+		await this.serial(instanceId, () => this.start(port, argv, instanceId));
 		return true;
 	}
-	receive(id: NativePortId, message: ProgramMessage): Promise<void> {
+	receive(id: string, message: ProgramMessage): Promise<void> {
 		return this.serial(id, async () => { await this.handles.get(id)?.handle.receive?.(message); });
 	}
-	private async stop(id: NativePortId): Promise<void> {
+	private async stop(id: string): Promise<void> {
 		const entry = this.handles.get(id);
 		if (!entry) return;
 		this.handles.delete(id);
 		entry.invalidate();
 		try { await entry.handle.dispose(); } finally { await this.adapter.closeView(id); }
 	}
-	async viewClosed(id: NativePortId): Promise<void> {
-		if (this.selected.get(id)?.startup === 'on-demand') await this.serial(id, () => this.stop(id));
+	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<void> {
+		await this.serial(id, async () => {
+			const entry = this.handles.get(id);
+			if (!entry) return;
+			if (entry.handle.beforeClose) {
+				if (!geometry || !Number.isFinite(geometry.width) || !Number.isFinite(geometry.height) ||
+					geometry.width <= 0 || geometry.height <= 0 || typeof geometry.maximized !== 'boolean' ||
+					typeof geometry.fullscreen !== 'boolean') throw Error('Native WM close geometry required: ' + id);
+				await entry.handle.beforeClose({...geometry});
+			}
+			if (entry.port.startup === 'on-demand' && entry.port.closePolicy !== 'keep-running') await this.stop(id);
+		});
 	}
 	async dispose(): Promise<void> {
 		if (this.disposed) return;
