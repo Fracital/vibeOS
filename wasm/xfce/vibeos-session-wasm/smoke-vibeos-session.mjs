@@ -327,6 +327,49 @@ async function shell(cdp, line, want, timeout = T(60000)) {
 	return t;
 }
 
+// whether the heap of process PID holds TEXT as a C string. GTK keeps an
+// entry's text NUL-terminated in its GtkEntryBuffer (and the PangoLayout
+// that draws it), and the kernel holds every process's shared memory
+// (proc.inbox.memory), so this reads what the program has, not what was
+// sent to it
+async function heapHas(cdp, pid, text) {
+	return cdp.eval(`(() => {
+		const proc = window.vibeosSession.kernel.procs.get(${pid});
+		const memory = proc && proc.inbox && proc.inbox.memory;
+		if(!memory)return null;
+		const heap = new Uint8Array(memory.buffer);
+		const want = new TextEncoder().encode(${JSON.stringify(text)} + '\\0');
+		for(let i = heap.indexOf(want[1], 1); i !== -1; i = heap.indexOf(want[1], i + 1)){
+			let j = 0;
+			while(j < want.length && heap[i - 1 + j] === want[j])j++;
+			if(j === want.length)return true;
+		}
+		return false;
+	})()`);
+}
+
+// types TEXT into the run box of xfce4-appfinder PID (its toplevel focused)
+// until the program's entry holds it; clears and retypes when it does not.
+// Returns how many typings it took.
+async function runBoxType(cdp, pid, text, tries = 3) {
+	assert.equal(await heapHas(cdp, pid, text), false, `xfce4-appfinder ${pid} holds ${JSON.stringify(text)} before it was typed, so the entry cannot be read back`);
+	for(let n = 1; n <= tries; n++){
+		await cdp.until(list => list.find(t => t.app_id === 'xfrun4' && t.visible && t.focused), 'keyboard focus on the run box');
+		if(n > 1){
+			await cdp.key('a', 2);
+			await cdp.key('Backspace');
+		}
+		await cdp.type(text);
+		try {
+			await poll(`the run box to read back ${JSON.stringify(text)}`, () => heapHas(cdp, pid, text), v => v === true, T(5000));
+			return n;
+		} catch (err) {
+			console.log(`run box typing ${n} of ${tries}: ${err.message}`);
+		}
+	}
+	throw Error(`the run box of xfce4-appfinder ${pid} did not read back ${JSON.stringify(text)} after ${tries} typings; screenshot ${await cdp.shot('07-run-box.png')}\nlog:\n${await cdp.logTail(40)}`);
+}
+
 async function scenario(cdp, url) {
 	step('1. the session comes up with ?apps=xfce4-terminal');
 	const t0 = Date.now();
@@ -449,20 +492,26 @@ async function scenario(cdp, url) {
 	await cdp.type('xfrun4 &');
 	await cdp.key('Enter');
 	const af = await focusWindow(cdp, /Application Finder|Run/, 'the application finder');
-	await pause(1500);
 	const aboutBefore = await cdp.processes();
+	const finder = procNamed(aboutBefore, 'xfce4-appfinder');
+	assert.equal(finder.length, 1, 'one xfce4-appfinder process');
 	// a leading space: the run entry completes inline from the commands it
 	// knows, so after "x" it may insert "xfce4-" and the rest of the typed
 	// name lands after it ("xfce4-fce4-about"); no command starts with a
-	// space, and the command line is parsed without it
-	await cdp.type(' xfce4-about');
-	await pause(500);
+	// space, and the command line is parsed without it. Two spaces: the
+	// heap already holds " xfce4-about" from the "#!vibeos-wasm xfce4-about"
+	// stub in /usr/bin, and the read back below needs text found nowhere else
+	const command = '  xfce4-about';
+	// Enter only once the entry holds COMMAND: in three session smokes on
+	// 2026-11-25 the typed name did not reach the focused run box, Enter
+	// started nothing and the wait for the xfce4-about window timed out
+	const typed = await runBoxType(cdp, finder[0].pid, command);
 	await cdp.key('Enter');
 	const about = await cdp.until(list => titled(list, /About the Xfce Desktop Environment|About Xfce/), 'the xfce4-about window');
 	const aboutProcs = procNamed(await cdp.processes(), 'xfce4-about');
 	assert.equal(aboutProcs.length, 1, 'one xfce4-about process');
 	assert.ok(!aboutBefore.some(p => p.pid === aboutProcs[0].pid), 'xfce4-about is a new process');
-	pass(`xfrun4 ("${af.title}", xfce4-appfinder in collapsed mode) ran xfce4-about: window "${about.title}" ${about.width}x${about.height} on the same display, process ${aboutProcs[0].pid} (parent ${aboutProcs[0].ppid}) in the same kernel; screenshot ${await cdp.shot('07-about.png')}`);
+	pass(`xfrun4 ("${af.title}", xfce4-appfinder in collapsed mode, the entry read back "${command}" after ${typed} typing${typed === 1 ? '' : 's'}) ran xfce4-about: window "${about.title}" ${about.width}x${about.height} on the same display, process ${aboutProcs[0].pid} (parent ${aboutProcs[0].ppid}) in the same kernel; screenshot ${await cdp.shot('07-about.png')}`);
 	await focusWindow(cdp, /About/, 'the about window');
 	await cdp.key('Escape');
 	await poll('xfce4-about to end after its window closed', async () => procNamed(await cdp.processes(), 'xfce4-about').length, n => n === 0);
