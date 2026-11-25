@@ -86,3 +86,36 @@ shadow-type none and spin natural sizes. No fake controls are accepted.
 WASM wallpaper bug: not reproduced in the earlier 8cf6876 baseline, which
 verified actual xfconf change signals, desktop paint and persistence in
 Chromium and headed Firefox. This is not a live bug fix claim.
+
+## Allocation follow-up
+
+Private build b422510, native base `7d2e7cac1856e491`, Chromium 1x:
+all five frame dimensions match. Strict TypeScript and 12/12 model tests pass.
+The exact mismatches fell on every page; the acceptance threshold remains zero.
+
+| Tab | Initial differing pixels | Follow-up differing pixels |
+|---|---:|---:|
+| Background | 155132 | 124003 |
+| Menus | 119384 | 72486 |
+| Desktop Icons | 153079 | 113571 |
+| File/Launcher Icons | 114394 | 71845 |
+| Keyboard Shortcuts | 161860 | 128275 |
+
+Follow-up artifacts: `.parity/xfdesktop-settings-pixels-v2/`.
+Real native picker behavior passed via actual pointer clicks on both thumbnails:
+`xfce-verticals.png -> xfce-stripes.png -> xfce-verticals.png`,
+at `/backdrop/screen0/monitorBroadway-0/workspace0/last-image`.
+Live guest desktop canvas 32000-pixel sample hashes:
+`-1144037155 -> 450271553 -> -1144037155`.
+The original wallpaper paint was restored. This establishes behavior on the
+private Chromium candidate only, not persistence or live production repair.
+
+The follow-up fixes clipping of the Background controls, confines shortcut
+scrolling to its viewport, narrows spin entry allocation, removes incorrect
+flat-frame borders and shows real guest clear/reset shortcut icons. Remaining
+visual differences include GTK theme-state glyphs, folder button appearance,
+swatches and color dialogs, native combo presentation, icon toggle cells,
+selection rendering, text metrics and allocation. The original complete
+matrix is not overwritten. Follow-up captures were authorized for Chromium
+1x only; a new complete matrix is required after the missing shared widget
+primitives and theme corrections land.
