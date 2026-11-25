@@ -7,51 +7,13 @@ import * as vgtk from '../../vgtk/index.ts';
 import { childVisibility, type BubbleData } from './xfce-notify-window.ts';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell.ts';
 
-// These are the documented widget APIs while their shared implementations
-// land. The factory fails explicitly if a required vgtk class is absent.
-type Props = Record<string, unknown>;
-interface Widget {
-	element: HTMLElement;
-	setProperty(name: string, value: unknown): void;
-	setVisible(visible: boolean): void;
-	setSizeRequest(width: number, height: number): void;
-	addCssClass(name: string): void;
-	connect(name: string, callback: (...args: unknown[]) => unknown): number;
-	destroy(): void;
-}
-interface Container extends Widget {
-	add(child: Widget): void;
-	getChildren(): Widget[];
-}
-interface Box extends Container {
-	packStart(child: Widget, expand?: boolean, fill?: boolean, padding?: number): void;
-	packEnd(child: Widget, expand?: boolean, fill?: boolean, padding?: number): void;
-}
-interface Label extends Widget {
-	setText(value: string): void;
-	setMarkup(value: string): void;
-}
-interface Image extends Widget {
-	setFromFile(url: string): void;
-}
-interface Gauge extends Widget {
-	setFraction(value: number): void;
-}
-type Constructor<T> = new (props?: Props) => T;
-export interface NotifyWidgets {
-	GtkBox: Constructor<Box>;
-	GtkLabel: Constructor<Label>;
-	GtkImage: Constructor<Image>;
-	GtkButton: Constructor<Container>;
-	GtkProgressBar: Constructor<Gauge>;
-}
-
-const requiredWidgets = ['GtkBox', 'GtkLabel', 'GtkImage', 'GtkButton', 'GtkProgressBar'] as const;
-function sharedWidgets(): NotifyWidgets {
-	const toolkit = vgtk as unknown as Partial<NotifyWidgets>;
-	for (const name of requiredWidgets) if (typeof toolkit[name] !== 'function') throw new Error('notifyd requires vgtk ' + name);
-	return toolkit as NotifyWidgets;
-}
+// Use the landed vgtk widget classes directly. Injection is for component
+// fixtures only, not a replacement toolkit.
+export type NotifyWidgets = Pick<typeof vgtk, 'GtkBox' | 'GtkLabel' | 'GtkImage' | 'GtkButton' | 'GtkProgressBar'>;
+type Box = vgtk.GtkBox;
+type Label = vgtk.GtkLabel;
+type Image = vgtk.GtkImage;
+type Gauge = vgtk.GtkProgressBar;
 
 const escapeMarkup = (text: string) => text.replace(/[&<>"']/g, c => ({
 	'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
@@ -90,9 +52,9 @@ const componentCss = `
 .xfce-notifyd-bubble { position: absolute; pointer-events: auto; width: max-content; box-sizing: border-box; }
 :where(.xfce-notifyd-bubble) { border-radius: 6px; border-width: 1px; border-color: #ffffff; border-style: solid; }
 .xfce-notifyd-bubble .notifyd-summary { font-weight: bold; }
-.xfce-notifyd-bubble .notifyd-label:not([hidden]) { overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; }
-.xfce-notifyd-bubble .notifyd-summary { -webkit-line-clamp: 1; }
-.xfce-notifyd-bubble .notifyd-body { -webkit-line-clamp: 6; }
+.xfce-notifyd-bubble .notifyd-label > span { overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; }
+.xfce-notifyd-bubble .notifyd-summary > span { -webkit-line-clamp: 1; }
+.xfce-notifyd-bubble .notifyd-body > span { -webkit-line-clamp: 6; }
 `;
 
 class Bubble {
@@ -121,20 +83,20 @@ class Bubble {
 		if (!display) throw new Error('notifyd requires the vgtk popup display host');
 		// xfce_notify_window_ensure_widgets
 		const padding = 14;
-		this.root = new widgets.GtkBox({ orientation: 'vertical', homogeneous: false, spacing: 0, name: 'XfceNotifyWindow' });
+		this.root = new widgets.GtkBox({ visible: true, orientation: 'vertical', homogeneous: false, spacing: 0, name: 'XfceNotifyWindow' });
 		this.root.addCssClass('xfce-notifyd-bubble');
 		this.root.addCssClass('g-window');
 		this.root.element.style.visibility = 'hidden';
 		this.root.element.style.padding = padding + 'px';
-		const topHBox = new widgets.GtkBox({ orientation: 'horizontal', homogeneous: false, spacing: 0 });
+		const topHBox = new widgets.GtkBox({ visible: true, orientation: 'horizontal', homogeneous: false, spacing: 0 });
 		this.root.add(topHBox);
-		this.iconBox = new widgets.GtkBox({ orientation: 'vertical', 'margin-end': padding });
+		this.iconBox = new widgets.GtkBox({ visible: true, orientation: 'vertical', 'margin-end': padding });
 		topHBox.packStart(this.iconBox, false, true, 0);
-		this.icon = new widgets.GtkImage({ 'pixel-size': 48 });
+		this.icon = new widgets.GtkImage({ visible: true, 'pixel-size': 48 });
 		this.iconBox.add(this.icon);
-		this.content = new widgets.GtkBox({ orientation: 'vertical', homogeneous: false });
+		this.content = new widgets.GtkBox({ visible: true, orientation: 'vertical', homogeneous: false });
 		topHBox.packStart(this.content, true, true, 0);
-		const labelProps = { wrap: true, ellipsize: 'end', halign: 'fill', xalign: 0, valign: 'baseline' };
+		const labelProps = { visible: true, wrap: true, ellipsize: 'end', halign: 'fill', xalign: 0, valign: 'baseline' };
 		this.summary = new widgets.GtkLabel({ ...labelProps, name: 'summary' });
 		this.summary.addCssClass('notifyd-label');
 		this.summary.addCssClass('notifyd-summary');
@@ -143,11 +105,11 @@ class Bubble {
 		this.body.addCssClass('notifyd-label');
 		this.body.addCssClass('notifyd-body');
 		this.content.packStart(this.body, true, true, 0);
-		this.gaugeBox = new widgets.GtkBox({ orientation: 'vertical', valign: 'center' });
-		this.gauge = new widgets.GtkProgressBar({ fraction: 0 });
+		this.gaugeBox = new widgets.GtkBox({ visible: true, orientation: 'vertical', valign: 'center' });
+		this.gauge = new widgets.GtkProgressBar({ visible: true, fraction: 0 });
 		this.gaugeBox.add(this.gauge);
 		this.content.packStart(this.gaugeBox, true, true, 0);
-		this.buttons = new widgets.GtkBox({ orientation: 'horizontal', spacing: padding / 2, halign: 'end' });
+		this.buttons = new widgets.GtkBox({ visible: true, orientation: 'horizontal', spacing: padding / 2, halign: 'end' });
 		this.root.packEnd(this.buttons, false, false, 0);
 
 		this.root.element.addEventListener('pointermove', () => {
@@ -195,14 +157,14 @@ class Bubble {
 		for (const child of this.buttons.getChildren()) child.destroy();
 		for (const action of this.data.actions) {
 			if (!action.id) break;
-			const button = new this.widgets.GtkButton({ 'margin-top': 7, 'tooltip-text': action.label || 'Default Action' });
+			const button = new this.widgets.GtkButton({ visible: true, 'margin-top': 7, 'tooltip-text': action.label || 'Default Action' });
 			if (action.iconUrl) {
-				const image = new this.widgets.GtkImage({ 'pixel-size': 16 });
+				const image = new this.widgets.GtkImage({ visible: true, 'pixel-size': 16 });
 				image.setFromFile(action.iconUrl);
 				button.add(image);
 			} else {
-				const label = new this.widgets.GtkLabel();
-				label.setMarkup('<span size="small">' + escapeMarkup(action.label) + '</span>');
+				const label = new this.widgets.GtkLabel({ visible: true });
+				label.setMarkup('<small>' + escapeMarkup(action.label) + '</small>');
 				button.add(label);
 			}
 			button.element.setAttribute('aria-label', action.label || 'Default Action');
@@ -222,7 +184,7 @@ class Bubble {
 		for (const label of [this.summary, this.body]) label.element.style.maxWidth = maxChars ? maxChars + 'ch' : '';
 		this.summary.setText(data.summary);
 		this.body.setMarkup(sanitizeMarkup(data.body ?? ''));
-		if (data.iconUrl) this.icon.setFromFile(data.iconUrl);
+		this.icon.setFromFile(data.iconUrl ?? '');
 		this.iconBox.setSizeRequest(data.iconOnly && data.iconUrl ? 48 * 4 : -1, -1);
 		this.iconBox.setProperty('halign', data.iconOnly ? 'center' : 'start');
 		this.gauge.setSizeRequest(data.iconUrl ? 48 * 4 : 120, -1);
@@ -266,7 +228,7 @@ class Bubble {
 }
 
 export function createView(context: ViewContext): ViewProgram {
-	return createViewWithWidgets(context, sharedWidgets());
+	return createViewWithWidgets(context, vgtk);
 }
 
 export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidgets): ViewProgram {
