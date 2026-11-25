@@ -996,20 +996,30 @@ const stage = (spec) => {
 	if(!existsSync(www))return skip(`${spec.www} does not exist`);
 	// a build still in development publishes a document when it is done
 	if(spec.finished && !existsSync(join(root, spec.finished)))return skip(`in development, staged once ${spec.finished} exists`);
-	const missingRuntime = spec.files.map(([name]) => join(www, name)).filter((path) => !existsSync(path) || statSync(path).size === 0);
+	// Native port peers use these modules with either bus implementation.
+	// Stage from the tracked sources, at the same paths as the JS bus, so
+	// the shared client is available without rebuilding the session wasm.
+	const peerFiles = spec.id === 'session' ? new Map([
+		['dbus-js-client.mjs', 'JavaScript D-Bus peer'],
+		['dbus-wire.mjs', 'D-Bus wire codec'],
+	]) : new Map();
+	const peerPath = name => join(root, 'wasm/xfce/dbus-wasm', name);
+	const runtimePath = name => peerFiles.has(name) ? peerPath(name) : join(www, name);
+	const missingRuntime = [...spec.files.map(([name]) => runtimePath(name)), ...[...peerFiles.keys()].map(peerPath)].filter((path) => !existsSync(path) || statSync(path).size === 0);
 	if(missingRuntime.length)return busy(`missing ${missingRuntime.map(display).join(', ')}`);
 	const components = spec.components.map((id) => ({ id, ...componentTable[id], ...spec.overrides?.[id] }));
 	const missingLicense = components.flatMap((e) => e.texts.map(([from]) => from)).filter((path) => !existsSync(path));
 	if(missingLicense.length)return skip(`license text not found: ${missingLicense.map(display).join(', ')}`);
 	// optional files are staged when the build has them (layouts in transition)
 	const present = (spec.optional ?? []).filter(([name]) => existsSync(join(www, name)) && statSync(join(www, name)).size > 0);
-	const files = [...spec.files, ...present];
-	const known = new Set([...files.map(([name]) => name), ...(spec.optional ?? []).map(([name]) => name), ...spec.ignore]);
+	const files = [...spec.files, ...present].filter(([name]) => !peerFiles.has(name));
+	const checkedFiles = [...files, ...peerFiles];
+	const known = new Set([...checkedFiles.map(([name]) => name), ...(spec.optional ?? []).map(([name]) => name), ...spec.ignore]);
 	// a staged module that imports a sibling the runtime does not stage loads
 	// nothing on the site (check-production assets.references): stop the build here
-	const staged = new Set(files.map(([name]) => name));
-	const unresolved = files.filter(([name]) => /\.m?js$/.test(name)).flatMap(([name]) =>
-		[...readFileSync(join(www, name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/([^'"?#]+)['"]/g)].map((m) => m[1]).filter((dep) => !staged.has(dep)).map((dep) => `${name} imports ./${dep}`));
+	const staged = new Set(checkedFiles.map(([name]) => name));
+	const unresolved = checkedFiles.filter(([name]) => /\.m?js$/.test(name)).flatMap(([name]) =>
+		[...readFileSync(runtimePath(name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/([^'"?#]+)['"]/g)].map((m) => m[1]).filter((dep) => !staged.has(dep)).map((dep) => `${name} imports ./${dep}`));
 	if(unresolved.length){
 		process.exitCode = 1;
 		return `stage-native: ERROR ${spec.label}: ${[...new Set(unresolved)].join(', ')}, which the runtime does not stage. List it in the runtime's files in ${self}.`;
@@ -1020,7 +1030,9 @@ const stage = (spec) => {
 	// Native JS ports share one shell Worker. Bundle only the descriptors in
 	// this checkout, without pulling in another port's private worktree.
 	// Vite is already part of the Astro build; no added dependency.
-	const portFiles = [], portSources = [];
+	const portFiles = [...peerFiles].map(([name, role]) => ({
+		path: name, from: peerPath(name), role, builtBy: self, source: display(peerPath(name)),
+	})), portSources = [];
 	if(spec.id === 'session' && existsSync(join(root, 'src/vgtk/platform/worker.ts'))) {
 		const workerOutput = join(root, '.parity/vgtk-stage/worker');
 		const bundle = `
@@ -1078,7 +1090,7 @@ const stage = (spec) => {
 			return `stage-native: ERROR native port worker: ${error.message}`;
 		}
 	}
-	const chain = [...spec.scripts, ...portSources, self].map((path) => resolve(root, path));
+	const chain = [...new Set([...spec.scripts, ...[...peerFiles.keys()].map(peerPath), ...portSources, self].map((path) => resolve(root, path)))];
 	const missingScripts = chain.filter((path) => !existsSync(path));
 	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
 	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
