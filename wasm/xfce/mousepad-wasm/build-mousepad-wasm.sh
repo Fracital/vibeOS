@@ -247,6 +247,12 @@ for size in 16x16 24x24 32x32 48x48; do
 	mkdir -p "$root/usr/share/icons/hicolor/$size/apps"
 	cp "$src/icons/$size/org.xfce.mousepad.png" "$root/usr/share/icons/hicolor/$size/apps/"
 done
+# the desktop entry, as thunar.desktop in build-thunar-wasm.sh: without it
+# GIO knows no application for text/plain, so Thunar's Open does nothing
+# for a text file and Open With does not list Mousepad. The .in file is
+# already valid English (meson's i18n.merge_file only adds translations)
+mkdir -p "$root/usr/share/applications"
+cp "$src/org.xfce.mousepad.desktop.in" "$root/usr/share/applications/org.xfce.mousepad.desktop"
 cp /usr/share/icons/hicolor/index.theme "$root/usr/share/icons/hicolor/"
 cp /usr/share/icons/Tango/index.theme "$root/usr/share/icons/Tango/"
 for size in "${icon_sizes[@]}"; do

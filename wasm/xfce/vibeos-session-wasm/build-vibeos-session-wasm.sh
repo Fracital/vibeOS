@@ -344,6 +344,13 @@ stage2() {
 	cp "$here/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml"
 	# the caches the union invalidates, compiled again from its sources
 	glib-compile-schemas --strict "$root/usr/share/glib-2.0/schemas" || fail 'glib-compile-schemas'
+	# GIO takes a type's applications (Thunar's Open and Open With, the
+	# recommended list) from mimeinfo.cache only, never from the MimeType
+	# lines themselves (gdesktopappinfo.c desktop_file_dir_unindexed_read_mimeapps_lists),
+	# so without it no file type has an application
+	update-desktop-database --quiet "$root/usr/share/applications" || fail 'update-desktop-database'
+	grep -q '^text/plain=.*org[.]xfce[.]mousepad[.]desktop' "$root/usr/share/applications/mimeinfo.cache" ||
+		fail 'mimeinfo.cache names no application for text/plain'
 	for t in "$root"/usr/share/icons/*/; do
 		[[ -f "$t/index.theme" ]] || continue
 		gtk-update-icon-cache --force --quiet "$t" || fail "gtk-update-icon-cache $t"
