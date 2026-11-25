@@ -380,6 +380,12 @@ static int g_write(const char *path, const unsigned char *data, size_t n) {
 			free(b);
 		} else {
 			r = vk_mem_write(target, data, n);
+			// times set by utimes describe the old contents; the persistent
+			// store drops them through its stamp, the memory store here
+			if (r == 0) {
+				VkMeta *m = vk_meta_get(target);
+				if (m) m->has_times = 0;
+			}
 		}
 	}
 	if (r == 0 && fresh) r = created(target, 0, 0, 0);
@@ -826,12 +832,21 @@ static int load(VkFile *f) {
 }
 
 static int flush_file(VkFile *f) {
+	VkStat st;
 	int r;
 	if (!f->dirty || f->unlinked) return 0;
 	f->dirty = 0;
 	r = g_write(f->path, f->data, f->size);
-	if (r < 0) f->dirty = 1;
-	return r;
+	if (r < 0) {
+		f->dirty = 1;
+		return r;
+	}
+	// The program read the time of its last write from fstat while the bytes
+	// were still here; GLib keeps it as the etag and takes any other time at
+	// the next save for an outside change (Mousepad's "Externally Modified"),
+	// so the store keeps that time, not the flush time
+	if (g_lstat(f->path, &st) == 0) g_utimes(f->path, st.atime, f->mtime);
+	return 0;
 }
 
 static void flush_path(const char *path) {
@@ -1030,6 +1045,12 @@ static int set_attrs(const char *path, VkFile *file, const VkSet *set) {
 	}
 	if (set->has_atime || set->has_mtime) {
 		VkStat st;
+		// a later flush would put the time of the last write back
+		VkFile *open = file_get(path);
+		if (open) {
+			r = flush_file(open);
+			if (r < 0) return r;
+		}
 		r = g_lstat(path, &st);
 		if (r == 0) r = g_utimes(path, set->has_atime ? set->atime : st.atime, set->has_mtime ? set->mtime : st.mtime);
 		if (r < 0) return r;

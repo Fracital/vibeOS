@@ -681,14 +681,20 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 						throw fsError('ENOTEMPTY', 'rename', destination);
 				}
 				const { directory: targetParent } = await ensureParents(destination, 'rename');
+				// the copy below has a new lastModified; a rename keeps the file's
+				// times (GLib saves through a temporary file renamed over the old one)
+				let kept: GuestStat | null = null;
+				let placed = 0;
 				const sourceParent = await directoryAt(parentOf(source), 'rename');
 				if (entry.kind === 'file') {
 					// Replacing an existing file overwrites its contents atomically
 					// before the source name disappears.
 					const data = await (await entry.handle.getFile()).arrayBuffer();
+					kept = await statOf(source, entry);
 					if (existing?.kind === 'file' && quota !== null)
 						usedBytes -= (await existing.handle.getFile()).size;
 					await writeAtomic(targetParent, baseOf(destination), data, destination);
+					placed = (await (await targetParent.getFileHandle(baseOf(destination))).getFile()).lastModified;
 					await sourceParent.removeEntry(baseOf(source)).catch((error: unknown) => {
 						throw translate(error, 'rename', source);
 					});
@@ -708,6 +714,14 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					inodes.delete(key);
 					inodes.set(destination + key.slice(source.length), { ...inode, ctimeMs: Date.now() });
 				}
+				if (kept)
+					inodes.set(destination, {
+						...inodes.get(destination),
+						atimeMs: kept.atimeMs,
+						mtimeMs: kept.mtimeMs,
+						ctimeMs: Date.now(),
+						stamp: placed,
+					});
 				touchDirectory(parentOf(source));
 				touchDirectory(parentOf(destination));
 				await publish();

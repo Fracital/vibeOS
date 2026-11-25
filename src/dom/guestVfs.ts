@@ -789,6 +789,17 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		}
 		const fresh = await prepareWrite(target, caller, 'open');
 		await write(target);
+		// times set by utimes describe the old contents; the persistent store
+		// drops them through its stamp, the memory store here
+		if (areaOf(target) === 'memory') {
+			const entry = meta.get(target);
+			if (entry && (entry.atimeMs !== undefined || entry.mtimeMs !== undefined)) {
+				const rest = { ...entry };
+				delete rest.atimeMs;
+				delete rest.mtimeMs;
+				meta.set(target, rest);
+			}
+		}
 		if (fresh) await created(target, caller, false);
 	};
 	layout.writeFile = (path, data, caller) =>

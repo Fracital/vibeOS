@@ -205,6 +205,10 @@ function report(result) {
 	console.log('\nL late notifies: mount ' + result.runs.mountL + ', ' + result.runs.lateSeconds + ' s for the steps');
 	const checks = Object.entries(result.adapter ?? {});
 	console.log('\nD native-fs.mjs checks: ' + checks.filter(([, v]) => v === 'ok').length + '/' + checks.length + ' ok' + checks.filter(([, v]) => v !== 'ok').map(([k, v]) => '\n  FAIL ' + k + ': ' + JSON.stringify(v)).join(''));
+	for (const [side, list] of Object.entries(result.mtime ?? {})) {
+		const rows = Object.entries(list);
+		console.log('M times on the ' + side + ' server: ' + rows.filter(([, v]) => v === 'ok').length + '/' + rows.length + ' ok' + rows.filter(([, v]) => v !== 'ok').map(([k, v]) => '\n  FAIL ' + k + ': ' + JSON.stringify(v)).join(''));
+	}
 	const persist = result.diffs.filter((d) => d.op === 'persist');
 	console.log('\npersistence diffs: ' + persist.length);
 	console.log('persistence not granted: persisted () said ' + result.persisted + '; mounts ' + JSON.stringify(result.runs.noPersist) + '; persist () calls ' + JSON.stringify(result.persistCalls));

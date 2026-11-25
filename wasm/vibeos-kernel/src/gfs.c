@@ -570,7 +570,8 @@ int vk_gfs_rm(const char *path, int recursive) {
 }
 
 int vk_gfs_rename(const char *from, const char *to) {
-	Entry source, existing;
+	Entry source, existing, placed;
+	VkStat kept;
 	int changed, r = begin(1);
 	size_t i;
 	char *parent;
@@ -595,8 +596,13 @@ int vk_gfs_rename(const char *from, const char *to) {
 			if (!empty) return end(-VIBE_ENOTEMPTY);
 		}
 	}
+	// the web driver's move is a copy with a new lastModified; a rename keeps
+	// the file's times (GLib saves through a temporary file renamed over the
+	// old one)
+	if (source.kind == VK_FILE) stat_of(from, &source, &kept);
 	r = ensure_parents(to, &changed);
 	if (r == 0) r = vk_drv_move(from, to, source.kind == VK_DIR, existing.kind != VK_NONE);
+	if (r == 0 && source.kind == VK_FILE) r = lookup(to, &placed);
 	if (r < 0) return end(r);
 	drop_inodes(to);
 	for (i = 0; i < ninodes; i++) {
@@ -607,6 +613,14 @@ int vk_gfs_rename(const char *from, const char *to) {
 		inodes[i].path = next;
 		inodes[i].has |= H_CTIME;
 		inodes[i].ctime = vk_now_ms();
+	}
+	if (source.kind == VK_FILE) {
+		Inode *in = inode_put(to);
+		in->has |= H_ATIME | H_MTIME | H_CTIME | H_STAMP;
+		in->atime = kept.atime;
+		in->mtime = kept.mtime;
+		in->ctime = vk_now_ms();
+		in->stamp = placed.mtime;
 	}
 	parent = vk_parent(from);
 	touch_dir(parent);

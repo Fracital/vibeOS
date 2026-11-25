@@ -324,8 +324,17 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		if (!file.dirty || file.unlinked) return;
 		file.dirty = false;
 		const bytes = file.data.slice(0, file.size);
+		const { path, mtime } = file;
 		stats.flushes++;
-		file.flushing = writeOut(file.path, bytes)
+		file.flushing = own(path, async () => {
+			await raw.writeFileBytes(path, bytes, DESKTOP_USER);
+			// The program read the time of its last write from fstat while the
+			// bytes were still here; GLib keeps it as the etag and takes any other
+			// time at the next save for an outside change (Mousepad's "Externally
+			// Modified"), so the store keeps that time, not the flush time
+			const st = await lstat(path);
+			await vfs.utimes(path, st.atimeMs, mtime, DESKTOP_USER).catch(() => undefined);
+		})
 			.catch((error: unknown) => {
 				// the bytes stay in memory and are written again later
 				file.dirty = true;
@@ -435,6 +444,9 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 	};
 	const setTimes = async (path: string, args: Record<string, number | null | undefined>): Promise<void> => {
 		if (args['atime'] == null && args['mtime'] == null) return;
+		// a later flush would put the time of the last write back
+		const open = files.get(path);
+		if (open) await flushFile(open);
 		const st = await lstat(path);
 		await vfs.utimes(path, args['atime'] ?? st.atimeMs, args['mtime'] ?? st.mtimeMs, DESKTOP_USER);
 	};

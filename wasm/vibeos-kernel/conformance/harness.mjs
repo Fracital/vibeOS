@@ -29,7 +29,7 @@ import { createNativeFs } from '../build/conformance/dom/nativeFs.js';
 import { createLayoutBackend, createMemoryBackend } from '/dusk/duskjs.js';
 import { startKernelFs } from '../js/kfs.mjs';
 import { createKernelNativeFs } from '../js/native-fs.mjs';
-import { createClient, decodeReply } from './client.mjs';
+import { O, createClient, decodeReply } from './client.mjs';
 import { populate, sequence } from './sequence.mjs';
 
 const encoder = new TextEncoder();
@@ -119,6 +119,7 @@ const jsStack = async (root, lockName) => {
 	const mounts = Object.fromEntries(server.mounts());
 	return {
 		server,
+		layout,
 		logs,
 		request: (pid, op, a, b, payload) => server.request(pid, op, a, b, payload),
 		hold: async (h, pid) => server.hold(h, pid),
@@ -464,6 +465,62 @@ const adapterRun = async (steps) => {
 	return { run, diffs, checks, logs };
 };
 
+// ---- run M: a stat keeps the time the program saw at its last write
+// through the flush and through a rename over the old name (how GLib saves:
+// Mousepad takes any other time at the next save for an outside change), and
+// a later write, by another program or by vibeOS, gives a new time
+
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// longer than the write-behind delay (40 ms), so a flush time differs
+const LATER = 80;
+const mtimeRun = async (name, api, flush, outside) => {
+	const checks = {};
+	const diffs = [];
+	const expect = (step, got, want) => {
+		checks[step] = JSON.stringify(got) === JSON.stringify(want) ? 'ok' : { got, want };
+		if (checks[step] !== 'ok') diffs.push({ run: 'M', op: 'mtime', step: name + ': ' + step, only: 'value', js: want, c: got, found: [] });
+	};
+	const mtimeAt = async (path) => (await api.stat(path)).attr?.mtime;
+	await api.mkdir('/home/user/m', 0o755);
+	for (const dir of ['/home/user/m', '/tmp']) {
+		const path = dir + '/saved.txt';
+		const fd = (await api.open(path, O.CREAT | O.WRONLY, 0o644)).value;
+		await api.write(fd, encoder.encode('one'));
+		const seen = (await api.fstat(fd)).attr.mtime;
+		await sleep(LATER);
+		await flush();
+		expect(dir + ': fstat after the flush', (await api.fstat(fd)).attr.mtime, seen);
+		await api.close(fd);
+		expect(dir + ': stat after the close', await mtimeAt(path), seen);
+
+		const tmp = dir + '/.goutputstream-M';
+		const tfd = (await api.open(tmp, O.CREAT | O.EXCL | O.RDWR, 0o644)).value;
+		await api.write(tfd, encoder.encode('two'));
+		const saved = (await api.fstat(tfd)).attr.mtime;
+		await sleep(LATER);
+		await api.rename(tmp, path);
+		await api.close(tfd);
+		expect(dir + ': stat after a rename over the old name', await mtimeAt(path), saved);
+		await flush();
+		expect(dir + ': stat after the rename and a flush', await mtimeAt(path), saved);
+
+		await sleep(LATER);
+		const ofd = (await api.open(path, O.WRONLY | O.TRUNC)).value;
+		await api.write(ofd, encoder.encode('three'));
+		await api.close(ofd);
+		await flush();
+		const other = await mtimeAt(path);
+		expect(dir + ': another program\'s later write gives a new time', other > saved, true);
+	}
+	const before = await mtimeAt('/home/user/m/saved.txt');
+	await sleep(LATER);
+	await outside('/home/user/m/saved.txt', 'from vibeOS');
+	await flush();
+	const after = await mtimeAt('/home/user/m/saved.txt');
+	expect('a vibeOS write after the flush gives a new time', after > before, true);
+	return { checks, diffs };
+};
+
 // ---- the page
 
 const main = async () => {
@@ -532,7 +589,20 @@ const main = async () => {
 	late.terminate();
 	const al = compareRuns('A-L', steps, a, l, true);
 
-	result.diffs.push(...ab, ...ac, ...ad, ...al, ...d.diffs);
+	log('run M: times through a flush, a rename and an outside write');
+	const jsM = await jsStackOn(await freshDir('conf-m-js'), 'conf-lock-m-js');
+	const mJs = await mtimeRun('JS', clientTarget(jsM).api, () => jsM.server.flush(), (path, text) =>
+		jsM.layout.writeFile(path, text, { pid: 0 })
+	);
+	await freshDir('conf-m-c');
+	result.runs.mountM = await mount('conf-m-c', 'conf-lock-m-c');
+	const mOutside = await jsStackOn(await dirOf('conf-m-c'), 'conf-lock-m-c');
+	const mC = await mtimeRun('C', clientTarget(await cServer(kfs)).api, () => kfs.call('flush'), (path, text) =>
+		mOutside.layout.writeFile(path, text, { pid: 0 })
+	);
+	result.mtime = { JS: mJs.checks, C: mC.checks };
+
+	result.diffs.push(...ab, ...ac, ...ad, ...al, ...d.diffs, ...mJs.diffs, ...mC.diffs);
 	result.ops = { 'A-B': tally(steps, ab), 'A-C': tally(steps, ac), 'A-D': tally(steps, ad), 'A-L': tally(steps, al) };
 	result.adapter = d.checks;
 	result.steps = steps.length;

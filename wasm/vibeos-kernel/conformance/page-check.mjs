@@ -1,7 +1,8 @@
 // The C kernel's filesystem in a built vibeOS page: with ?kernel=c the
 // native session boots to XFCE on it, Mousepad saves a file under
-// /home/user, and the file is still there after a reload. Without the flag
-// the C kernel's workers never start.
+// /home/user and saves it again without an "Externally Modified" dialog,
+// and the file is still there after a reload. Without the flag the C
+// kernel's workers never start.
 //
 //   npm run build
 //   node tooling/check-production.mjs --serve --port 4490 &
@@ -353,6 +354,32 @@ try {
 		}, 60000);
 	}
 	check('Mousepad saved under the typed name', savedAs === want, savedAs);
+	// Saves the edited file again with Ctrl+S and gives what the save wrote.
+	// Mousepad compares the file's mtime with the one it saw at its last save
+	// and takes any other time for an outside change: the "Externally
+	// Modified" dialog is a failed check, and Save in it lets the rest run.
+	let resaves = 0;
+	const saveAgain = async (before) => {
+		const beforeSave = new Set(((await toplevels()) ?? []).map((t) => t.id));
+		await key('s', 2);
+		const outside = await poll('the second save or Mousepad\'s "Externally Modified" dialog', async () => {
+			const fresh = ((await toplevels()) ?? []).find((t) => !beforeSave.has(t.id) && t.visible && /Externally Modified/.test(t.title ?? ''));
+			if (fresh) return fresh;
+			const text = await sessionFs('text', NOTE);
+			return typeof text === 'string' && text !== before ? { saved: true } : null;
+		}, 60000);
+		resaves++;
+		check('save ' + (resaves + 1) + ' of the same file is not taken for an outside change', !!outside.saved, outside.saved ? '' : 'Mousepad: "' + outside.title + '"');
+		if (!outside.saved) {
+			console.log('     screenshot ' + (await shot('03-externally-modified.png')));
+			// Save is the last of the dialog's three buttons, bottom right
+			await click(Math.round(outside.x + outside.width - 90), Math.round(outside.y + outside.height - 18));
+		}
+		return poll('the save to reach the C kernel', async () => {
+			const text = await sessionFs('text', NOTE);
+			return typeof text === 'string' && text !== before ? text : null;
+		}, 60000);
+	};
 	let saved = null;
 	for (let attempt = 1; attempt <= 3; attempt++) {
 		saved = await poll('the save to reach the C kernel', async () => {
@@ -368,35 +395,22 @@ try {
 		if (saved.includes(TYPED)) break;
 		if (attempt === 3) break;
 		console.log('     typing lost letters: the file holds ' + JSON.stringify(saved) + '; typing the text again');
-		const before = saved;
 		await click(...center);
 		await pause(300);
 		await key('a', 2);
 		await typeSlowly(TYPED);
 		await key('Enter');
-		const beforeSave = new Set(((await toplevels()) ?? []).map((t) => t.id));
-		await key('s', 2);
-		// Mousepad compares the file's mtime with the one it saw at the last
-		// save. A dirty file's mtime is its write time and, once flushed, the
-		// OPFS lastModified (nativeFs.ts and the C kernel alike), so a second
-		// save can be taken for an outside change. That is a real fault: it
-		// is a failed check, and Save in the dialog lets the rest run.
-		const outside = await poll('the second save or Mousepad\'s "Externally Modified" dialog', async () => {
-			const fresh = ((await toplevels()) ?? []).find((t) => !beforeSave.has(t.id) && t.visible && /Externally Modified/.test(t.title ?? ''));
-			if (fresh) return fresh;
-			const text = await sessionFs('text', NOTE);
-			return typeof text === 'string' && text !== before ? { saved: true } : null;
-		}, 60000);
-		check('a second save of the same file is not taken for an outside change', !!outside.saved, outside.saved ? '' : 'Mousepad: "' + outside.title + '"');
-		if (!outside.saved) {
-			console.log('     screenshot ' + (await shot('03-externally-modified.png')));
-			// Save is the last of the dialog's three buttons, bottom right
-			await click(Math.round(outside.x + outside.width - 90), Math.round(outside.y + outside.height - 18));
-		}
-		await poll('the second save to reach the C kernel', async () => {
-			const text = await sessionFs('text', NOTE);
-			return typeof text === 'string' && text !== before ? text : null;
-		}, 60000);
+		saved = await saveAgain(saved);
+	}
+	// one more save of the same file, whatever happened above: the second
+	// save is the one that used to meet "Externally Modified"
+	if (saved.includes(TYPED)) {
+		await click(...center);
+		await pause(300);
+		await key('End', 2);
+		await key('z');
+		await pause(300);
+		saved = await saveAgain(saved);
 	}
 	check('Mousepad saved ' + NOTE, typeof saved === 'string' && saved.includes(TYPED), JSON.stringify(saved));
 	const stored = await poll('the save to reach OPFS', async () => {
