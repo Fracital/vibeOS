@@ -448,3 +448,23 @@ test('worker uses active/primary/all monitor modes, measures and closes through 
 	assert.equal(bus.names.size, 0);
 	assert.equal(bus.objects.size, 0);
 });
+
+import { childVisibility } from './xfce-notify-window.ts';
+
+test('notification child visibility follows icon-only and gauge settings', () => {
+	const base = { summary: 'Summary', body: 'Body', iconOnly: false, iconUrl: 'blob:icon', actions: [{ id: 'a' }], gaugeValueSet: false, showTextWithGauge: false };
+	assert.deepEqual(childVisibility(base), { summary: true, body: true, icon: true, content: true, gauge: false, actions: true });
+	assert.deepEqual(childVisibility({ ...base, gaugeValueSet: true }), { summary: false, body: false, icon: true, content: true, gauge: true, actions: false });
+	assert.deepEqual(childVisibility({ ...base, gaugeValueSet: true, showTextWithGauge: true }), { summary: true, body: true, icon: true, content: true, gauge: true, actions: false });
+	assert.deepEqual(childVisibility({ ...base, iconOnly: true }), { summary: false, body: false, icon: true, content: false, gauge: false, actions: true });
+});
+
+test('turning off both effects during fade still expires the notification', () => {
+	const f = fixture(true, false);
+	f.window.setExpireTimeout(2000);
+	f.window.realize();
+	f.clock.tick(1250);
+	f.window.doFadeout = false;
+	f.clock.tick(50);
+	assert.deepEqual(f.closed, [CloseReason.Expired]);
+});

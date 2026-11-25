@@ -127,7 +127,7 @@ export class XfceNotifyWindow {
 
 	private fadeTimeout(): void {
 		this.fadeId = null;
-		let done = false;
+		let done = !this.doFadeout && !this.doSlideout;
 		if (this.doSlideout) {
 			this.slidePixels += 10;
 			this.events.slide(this.slidePixels);
@@ -228,4 +228,35 @@ export function translateGeometry(rectangle: Rectangle, workarea: Rectangle, loc
 		default: throw new RangeError('unknown notification location');
 	}
 	return geom;
+}
+
+export interface BubbleData {
+	id: number;
+	monitorId: string;
+	version: number;
+	summary: string;
+	body: string | null;
+	iconOnly: boolean;
+	iconUrl: string | null;
+	actions: { id: string; label: string; iconUrl: string | null }[];
+	gaugeValue: number;
+	gaugeValueSet: boolean;
+	urgency: number;
+	showTextWithGauge: boolean;
+	minWidth: number;
+	opacity: number;
+	slide: number;
+	location: number;
+}
+
+export function childVisibility(data: BubbleData) {
+	const showText = (!data.gaugeValueSet || data.showTextWithGauge) && !data.iconOnly;
+	return {
+		summary: !!data.summary && showText,
+		body: !!data.body && showText,
+		icon: !!data.iconUrl,
+		content: !data.iconOnly,
+		gauge: data.gaugeValueSet,
+		actions: data.actions.length > 0 && !data.gaugeValueSet,
+	};
 }
