@@ -197,7 +197,10 @@ gdk_screen_changed(GdkScreen *gdk_screen, XfwScreenBroadway *bscreen) {
 static void
 native_shell_start(XfwScreenBroadway *screen) {
 #ifdef __EMSCRIPTEN__
-    if (g_strcmp0(g_get_prgname(), "xfce4-panel") != 0) {
+    /* the panel's tasklist, and external panel plugins in the panel's
+     * wrapper (Docklike), list the page's HTML windows; other programs
+     * that link libxfce4windowing need only their own display's windows */
+    if (g_strcmp0(g_get_prgname(), "xfce4-panel") != 0 && g_strcmp0(g_get_prgname(), "wrapper-2.0") != 0) {
         return;
     }
     screen->host_subscribed = MAIN_THREAD_EM_ASM_INT({

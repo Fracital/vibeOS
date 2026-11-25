@@ -30,6 +30,7 @@ const mousepadSrc = join(root, '.parity/mousepad-wasm/src');
 const appfinderSrc = join(root, '.parity/appfinder-wasm/src');
 const notifydSrc = join(root, '.parity/notifyd-wasm/src');
 const terminalSrc = join(root, '.parity/terminal-wasm/src');
+const panelPlugins = join(root, '.parity/xfce-panel-wasm/plugins');
 const nativeRoot = join(root, 'public/native');
 const emscripten = resolve(process.env.VIBEOS_EMSCRIPTEN ?? join(demo, 'toolchains/emsdk/upstream/emscripten'));
 const manifestName = 'manifest.json';
@@ -82,7 +83,7 @@ const componentTable = {
 	libxfce4ui: { name: 'libxfce4ui', version: '4.21.9', license: 'LGPL-2.0-or-later', modified: ['wasm/xfce/patches/libxfce4ui-4.21.9-broadway.patch'], url: 'https://archive.xfce.org/src/xfce/libxfce4ui/4.21/libxfce4ui-4.21.9.tar.xz', texts: [[join(xfceSrc, 'libxfce4ui-4.21.9/COPYING'), 'COPYING']] },
 	garcon: { name: 'garcon and garcon-gtk3', version: '4.21.0', license: 'LGPL-2.0-or-later (code; the GFDL-1.1 documentation is not shipped)', url: 'https://archive.xfce.org/src/xfce/garcon/4.21/garcon-4.21.0.tar.xz', texts: [[join(xfceSrc, 'garcon-4.21.0/COPYING'), 'COPYING']] },
 	libxfce4windowing: { name: 'libxfce4windowing', version: '4.20.7', license: 'LGPL-2.1-or-later', modified: ['wasm/xfce/patches/libxfce4windowing-4.20.7-broadway.patch'], url: 'https://archive.xfce.org/src/xfce/libxfce4windowing/4.20/libxfce4windowing-4.20.7.tar.bz2', texts: [[join(xfceSrc, 'libxfce4windowing-4.20.7/COPYING'), 'COPYING']] },
-	'xfce4-panel': { name: 'xfce4-panel and libxfce4panel', version: 'git e801d6e2', license: 'GPL-2.0-or-later (panel, plugins), LGPL-2.1-or-later (libxfce4panel)', modified: ['wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch'], url: 'https://gitlab.xfce.org/xfce/xfce4-panel', git: join(demo, 'upstream/xfce4-panel'), texts: [[join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'COPYING'], [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING.LIB'), 'COPYING.LIB']] },
+	'xfce4-panel': { name: 'xfce4-panel and libxfce4panel', version: 'git e801d6e2', license: 'GPL-2.0-or-later (panel, plugins), LGPL-2.1-or-later (libxfce4panel)', modified: ['wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch (Whisker Menu linked in, external plugins in wrapper-2.0 with a Broadway plug)'], url: 'https://gitlab.xfce.org/xfce/xfce4-panel', git: join(demo, 'upstream/xfce4-panel'), texts: [[join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'COPYING'], [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING.LIB'), 'COPYING.LIB']] },
 	'xfce4-session': { name: 'xfce4-session (xfce4-session, xfce4-session-logout, libxfsm, libxfce4session-client)', version: 'git f6e8535b', license: 'GPL-2.0-or-later, with GPL-2.0-only files (xfce4-session/xfsm-error.c and .h, settings/)', modified: ['wasm/xfce/patches/xfce4-session-f6e8535b-broadway.patch'], url: 'https://gitlab.xfce.org/xfce/xfce4-session', git: join(demo, 'upstream/xfce4-session'), texts: [[join(sessionSrc, 'xfce4-session-f6e8535b/COPYING'), 'COPYING']] },
 	libice: { name: 'libICE', version: '1.1.2', license: 'X11 (see COPYING)', modified: ['wasm/xfce/session-wasm/patches/libICE-1.1.2-wasm.patch'], url: 'https://xorg.freedesktop.org/releases/individual/lib/libICE-1.1.2.tar.xz', texts: [[join(sessionSrc, 'libICE-1.1.2/COPYING'), 'COPYING']] },
 	libsm: { name: 'libSM', version: '1.2.6', license: 'MIT AND X11 (see COPYING)', url: 'https://xorg.freedesktop.org/releases/individual/lib/libSM-1.2.6.tar.xz', texts: [[join(sessionSrc, 'libSM-1.2.6/COPYING'), 'COPYING']] },
@@ -177,6 +178,23 @@ const componentTable = {
 		url: 'https://download.gnome.org/sources/vte/0.76/vte-0.76.6.tar.xz (sha256 9ac739ad73b63e109269088a6d27029b6d45700b0993977c1e00ed1bcb1a3d39)',
 		note: 'xfce4-terminal.wasm links xfce4-terminal (GPL-2.0-or-later) and VTE statically; the module as a whole is therefore distributed under the GNU GPL version 3 or later, whose text is licenses/vte/COPYING.GPL3.',
 		texts: [[join(terminalSrc, 'vte-0.76.6/COPYING.LGPL3'), 'COPYING.LGPL3'], [join(terminalSrc, 'vte-0.76.6/COPYING.GPL3'), 'COPYING.GPL3'], [join(terminalSrc, 'vte-0.76.6/COPYING.CC-BY-4-0'), 'COPYING.CC-BY-4-0'], [join(terminalSrc, 'vte-0.76.6/COPYING.XTERM'), 'COPYING.XTERM']],
+	},
+	'xfce4-whiskermenu-plugin': {
+		name: 'Whisker Menu (xfce4-whiskermenu-plugin), linked into xfce4-panel',
+		version: '2.10.1',
+		license: 'GPL-2.0-or-later',
+		modified: ['no source change; compiled by wasm/xfce/xfce-panel-wasm/build-xfce-panel-wasm.sh with -Dxfce_panel_module_construct=whiskermenu_xfce_panel_module_construct'],
+		url: 'https://archive.xfce.org/src/panel-plugins/xfce4-whiskermenu-plugin/2.10/xfce4-whiskermenu-plugin-2.10.1.tar.xz (sha256 8b5a777a5d9df1f1c39b109ba8b2d045cb2cc02c41a9a297aa00dcb2a4520530)',
+		texts: [[join(panelPlugins, 'xfce4-whiskermenu-plugin-2.10.1/COPYING'), 'COPYING']],
+	},
+	'xfce4-docklike-plugin': {
+		name: 'Docklike Taskbar (xfce4-docklike-plugin), linked into wrapper-2.0',
+		version: '0.5.1',
+		license: 'GPL-3.0-or-later',
+		modified: ['no source change; compiled by wasm/xfce/xfce-panel-wasm/build-xfce-panel-wasm.sh with -Dxfce_panel_module_construct=docklike_xfce_panel_module_construct, and wasm/xfce/xfce-panel-wasm/ftw.c (ftw (), which Emscripten\'s libc lacks)'],
+		url: 'https://archive.xfce.org/src/panel-plugins/xfce4-docklike-plugin/0.5/xfce4-docklike-plugin-0.5.1.tar.xz (sha256 9d7b355c2be37fb0a73b77b4ed75f092d23c012a67b102c9f847c55ddc3095df)',
+		note: 'wrapper-2.0.wasm links the xfce4-panel wrapper (GPL-2.0-or-later), libxfce4panel and Docklike (GPL-3.0-or-later) statically; the module as a whole is therefore distributed under the GNU GPL version 3 or later, whose text is licenses/xfce4-docklike-plugin/COPYING. No GPL-2.0-only code is linked into it.',
+		texts: [[join(panelPlugins, 'xfce4-docklike-plugin-0.5.1/COPYING'), 'COPYING']],
 	},
 	lz4: { name: 'LZ4 library (used by VTE\'s scrollback)', version: '1.10.0', license: 'BSD-2-Clause', url: 'https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz (sha256 537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b)', texts: [[join(terminalSrc, 'lz4-1.10.0/lib/LICENSE'), 'LICENSE']] },
 	busybox: {
@@ -319,7 +337,7 @@ const runtimes = [
 		docs: 'docs/XFCE_PANEL_WASM.md',
 		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildPanel],
 		// the panel links libxfce4session-client from the session build
-		scripts: [...xfceScripts, ...sessionScripts, buildPanel, 'wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
+		scripts: [...xfceScripts, ...sessionScripts, buildPanel, 'wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch', 'wasm/xfce/xfce-panel-wasm/ftw.c', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
 		overrides: {
 			...freetypeGpl,
 			...glibSession,
@@ -329,7 +347,7 @@ const runtimes = [
 				texts: [...componentTable.libxfce4ui.texts, [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'GPL-2']],
 			},
 		},
-		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-panel', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'tango', 'hicolor'],
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-panel', 'xfce4-whiskermenu-plugin', 'xfce4-docklike-plugin', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'tango', 'hicolor'],
 		modules: ['broadwayd.wasm', 'xfce4-panel.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm', 'xfce4-about.wasm', 'xfce4-session-logout.wasm', 'gtk-client.wasm'],
 		files: [
 			['index.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
@@ -341,7 +359,7 @@ const runtimes = [
 			...broadwayFiles,
 			...busFiles,
 			['xfce4-panel.js', 'Emscripten loader for xfce4-panel.wasm'],
-			['xfce4-panel.wasm', 'upstream xfce4-panel with its 11 internal plugins linked in'],
+			['xfce4-panel.wasm', 'upstream xfce4-panel with its 11 internal plugins and Whisker Menu linked in'],
 			['xfce4-panel.data', 'fonts, plugin and application .desktop files, garcon menu, Tango and hicolor icons, GSettings schemas'],
 			['xfce4-about.js', 'Emscripten loader for xfce4-about.wasm'],
 			['xfce4-about.wasm', 'upstream xfce4-about (libxfce4ui), launched from the panel'],
@@ -520,7 +538,7 @@ const runtimes = [
 				texts: [...componentTable.libxfce4ui.texts, [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'GPL-2']],
 			},
 		},
-		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-panel', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'iceauth', 'tango', 'hicolor'],
+		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-panel', 'xfce4-whiskermenu-plugin', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'iceauth', 'tango', 'hicolor'],
 		modules: ['broadwayd.wasm', 'xfce4-session.wasm', 'xfce4-panel.wasm', 'xfce4-about.wasm', 'xfce4-session-logout.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm', 'iceauth.wasm', 'xsmp-client.wasm'],
 		files: [
 			['desktop.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
@@ -536,7 +554,7 @@ const runtimes = [
 			['xfce4-session.wasm', 'upstream xfce4-session (session manager, the root process)'],
 			['xfce4-session.data', 'root file system: fontconfig, DejaVu Sans, Tango and hicolor icons, GTK settings'],
 			['xfce4-panel.js', 'Emscripten loader for xfce4-panel.wasm'],
-			['xfce4-panel.wasm', 'upstream xfce4-panel with its 11 internal plugins linked in'],
+			['xfce4-panel.wasm', 'upstream xfce4-panel with its 11 internal plugins and Whisker Menu linked in'],
 			['xfce4-panel.data', 'fonts, plugin and application .desktop files, garcon menu, Tango and hicolor icons, GSettings schemas'],
 			['xfce4-about.js', 'Emscripten loader for xfce4-about.wasm'],
 			['xfce4-about.wasm', 'upstream xfce4-about (libxfce4ui), launched from the panel'],
@@ -795,6 +813,7 @@ const runtimes = [
 		['notify-send', 'libnotify 0.8.9 tools/notify-send'],
 		['xfce4-about', 'upstream xfce4-about of libxfce4ui 4.21.9 (CLIENT role)'],
 		['xfce4-panel', 'upstream xfce4-panel (CLIENT role), the native shell panels'],
+		['wrapper-2.0', 'upstream xfce4-panel wrapper-2.0 with Docklike 0.5.1 linked in (CLIENT role), started by the panel for the Docklike plugin'],
 		['xfdesktop', 'upstream xfdesktop (CLIENT role), the native desktop'],
 		['xfce4-session', 'upstream xfce4-session, the native session manager'],
 		['xfce4-session-logout', 'upstream xfce4-session-logout'],
@@ -805,7 +824,7 @@ const runtimes = [
 	// one module for several programs (build-vibeos-session-wasm.sh shared,
 	// multicall.py): GTK and its stack once; their own .js/.wasm are not built
 	const shared = [
-		['gtk-shell', 'upstream xfce4-panel, xfdesktop and xfce4-notifyd in one module (CLIENT role), each process started as one of them', ['xfce4-panel', 'xfdesktop', 'xfce4-notifyd']],
+		['gtk-shell', 'upstream xfce4-panel (with Whisker Menu), xfdesktop and xfce4-notifyd in one module (CLIENT role), each process started as one of them', ['xfce4-panel', 'xfdesktop', 'xfce4-notifyd']],
 		['gtk-apps', 'upstream xfce4-settings-manager, xfce4-appearance-settings, xfce4-mime-settings, xfce4-settings-editor, xfce4-mime-helper, xfce4-notifyd-config, xfce4-appfinder and xfce4-session-logout in one module (CLIENT role), each process started as one of them', ['xfce4-settings-manager', 'xfce4-appearance-settings', 'xfce4-mime-settings', 'xfce4-settings-editor', 'xfce4-mime-helper', 'xfce4-notifyd-config', 'xfce4-appfinder', 'xfce4-session-logout']],
 	];
 	const inShared = new Set(shared.flatMap(([, , members]) => members));

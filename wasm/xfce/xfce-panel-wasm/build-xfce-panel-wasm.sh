@@ -48,6 +48,23 @@ panel_checkout="$demo/upstream/xfce4-panel"
 panel_commit='e801d6e2c99fb599a882041fe1f10dc2a52097c8'
 panel_patch="$repo/wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch"
 panel_patch_sha='7db01166bed871af29e35fdb439314021b013b2a6de206fc1cc891c3937eebe4'
+# on top of it: plugins built outside the panel (Whisker Menu linked into
+# xfce4-panel, external plugins in wrapper-2.0 with a Broadway plug)
+plugins_patch="$repo/wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch"
+plugins_patch_sha='6cece7b8a1aaa69f351077de9c4f03a5d749324176ed2a49bf0447c1b39b0a82'
+# The optional panel plugins, release tarballs from archive.xfce.org.
+# Neither is on the default panel; both are listed in Add New Items.
+# Whisker Menu is GPL-2.0-or-later and is linked into xfce4-panel like the
+# internal plugins. Docklike is GPL-3.0-or-later: xfce4-panel shares its
+# module with xfce4-notifyd (GPL-2.0-only) in the session
+# (build-vibeos-session-wasm.sh), so Docklike runs as an external plugin,
+# linked into wrapper-2.0, a module of its own.
+whisker_version='2.10.1'
+whisker_url="https://archive.xfce.org/src/panel-plugins/xfce4-whiskermenu-plugin/2.10/xfce4-whiskermenu-plugin-$whisker_version.tar.xz"
+whisker_sha='8b5a777a5d9df1f1c39b109ba8b2d045cb2cc02c41a9a297aa00dcb2a4520530'
+docklike_version='0.5.1'
+docklike_url="https://archive.xfce.org/src/panel-plugins/xfce4-docklike-plugin/0.5/xfce4-docklike-plugin-$docklike_version.tar.xz"
+docklike_sha='9d7b355c2be37fb0a73b77b4ed75f092d23c012a67b102c9f847c55ddc3095df'
 deps="$repo/.parity/xfce-deps"
 prefix="$deps/prefix"
 gtk_stage="$deps/gtk-stage"
@@ -88,7 +105,7 @@ icon_sizes=(16x16 22x22 24x24 32x32)
 
 fail() { echo "FAIL $*" >&2; exit 1; }
 
-for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$panel_patch" \
+for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$panel_patch" "$plugins_patch" \
 	"$prefix/lib/pkgconfig/libxfce4windowing-0.pc" "$prefix/lib/pkgconfig/garcon-gtk3-1.pc" \
 	"$prefix/lib/pkgconfig/libxfce4ui-2.pc" "$prefix/lib/pkgconfig/libxfconf-0.pc" \
 	"$gtk_stage/lib/pkgconfig/gtk+-3.0.pc" "$merged/pkgconfig/glib-2.0.pc" \
@@ -106,6 +123,8 @@ for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$panel_patch" \
 done
 printf '%s  %s\n' "$panel_patch_sha" "$panel_patch" | sha256sum --check --status \
 	|| fail "patch pin: $panel_patch does not match $panel_patch_sha"
+printf '%s  %s\n' "$plugins_patch_sha" "$plugins_patch" | sha256sum --check --status \
+	|| fail "patch pin: $plugins_patch does not match $plugins_patch_sha"
 printf '%s  %s\n' "$ui_tarball_sha" "$ui_tarball" | sha256sum --check --status \
 	|| fail "pin: $ui_tarball does not match $ui_tarball_sha"
 git -C "$panel_checkout" cat-file -e "$panel_commit^{commit}" || fail "xfce4-panel commit $panel_commit missing"
@@ -151,7 +170,8 @@ rm -rf -- "$src" "$work/build"
 mkdir -p "$src"
 git -C "$panel_checkout" archive "$panel_commit" | tar -x -C "$src"
 (cd "$src" && patch -p1 --forward --quiet) < "$panel_patch"
-echo "PASS exported xfce4-panel ${panel_commit:0:8} and applied $(basename "$panel_patch")"
+(cd "$src" && patch -p1 --forward --quiet) < "$plugins_patch"
+echo "PASS exported xfce4-panel ${panel_commit:0:8} and applied $(basename "$panel_patch") and $(basename "$plugins_patch")"
 
 # 2. configure and build with Meson. Every program links the static
 # archives and GTK (fpcast emulation, wider limit) and the vibeOS Broadway
@@ -177,6 +197,106 @@ plugins="$(find "$work/build/plugins" -name '*.a' | wc -l)"
 [[ "$plugins" == 11 ]] || fail "expected 11 static plugin archives, found $plugins"
 echo "PASS built xfce4-panel, migrate and wrapper-2.0 with Meson in $((SECONDS - begin)) s: 11 static plugin archives linked whole into panel/xfce4-panel.js"
 
+# 2b. the optional plugins (whisker_url and docklike_url above), compiled
+# with the project and target arguments of their own meson.build files
+# (buildtype debugoptimized, hidden visibility) against this build's
+# libxfce4panel. Not with their Meson: both build a shared_module (), which
+# wasm32 has no loader for, and Docklike's refuses to configure without X11
+# or Wayland. Each plugin's sources are the plugin_sources list of its
+# meson.build, without the X11-only files (Docklike's Hotkeys.cpp).
+plugins="$work/plugins"
+rm -rf -- "$plugins"
+mkdir -p "$work/sources" "$plugins"
+fetch_plugin() {
+	local name="$1" url="$2" sha="$3" archive="$work/sources/${2##*/}"
+	if ! printf '%s  %s\n' "$sha" "$archive" | sha256sum --check --status 2>/dev/null; then
+		curl -fLsS --retry 2 --max-time 300 "$url" -o "$archive.part" || fail "download $url"
+		mv -- "$archive.part" "$archive"
+	fi
+	printf '%s  %s\n' "$sha" "$archive" | sha256sum --check --status || fail "pin: $archive does not match $sha"
+	tar -xf "$archive" -C "$plugins"
+	[[ -d "$plugins/$name" ]] || fail "$archive has no $name/"
+	echo "PIN $name sha256=$sha OK"
+}
+fetch_plugin "xfce4-whiskermenu-plugin-$whisker_version" "$whisker_url" "$whisker_sha"
+fetch_plugin "xfce4-docklike-plugin-$docklike_version" "$docklike_url" "$docklike_sha"
+# the sources of the plugin_sources list in DIR/meson.build
+plugin_sources() {
+	awk '/^plugin_sources = \[/{f=1;next} f&&/^\]/{exit} f' "$1/meson.build" | grep -o "'[A-Za-z_.-]*\.\(cpp\|c\)'" | tr -d "'"
+}
+# the arguments both meson.build files add for every target: their
+# dependency_versions glib minimum, the directory and package macros, and
+# HAVE_XFCE_REVISION_H (vcs_tag () falls back to UNKNOWN outside git)
+plugin_flags() {
+	local name="$1" version="$2" glib="$3"
+	printf '%s\n' -pthread -O2 -g -fvisibility=hidden -Wno-unused-parameter -Wno-missing-field-initializers \
+		"-DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_$glib" "-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_$glib" \
+		"-DG_LOG_DOMAIN=\"$name\"" -DG_LOG_USE_STRUCTURED=1 \
+		"-DPACKAGE=\"$name\"" "-DPACKAGE_NAME=\"$name\"" "-DPACKAGE_VERSION=\"$version\"" "-DVERSION=\"$version\"" \
+		"-DVERSION_SHORT=\"${version%.*}\"" "-DPACKAGE_STRING=\"$name $version\"" "-DPACKAGE_DATADIR=\"/usr/share/$name\"" \
+		'-DCOPYRIGHT_YEAR="2026"' '-DPACKAGE_LOCALE_DIR="/usr/share/locale"' \
+		"-DPACKAGE_BUGREPORT=\"https://gitlab.xfce.org/panel-plugins/$name/-/issues\"" "-DGETTEXT_PACKAGE=\"$name\"" \
+		'-DPREFIX="/usr"' '-DBINDIR="/usr/bin"' '-DDATADIR="/usr/share"' '-DINCLUDEDIR="/usr/include"' '-DLIBDIR="/usr/lib"' \
+		'-DLIBEXECDIR="/usr/libexec"' '-DLOCALEDIR="/usr/share/locale"' '-DLOCALSTATEDIR="/var"' '-DSBINDIR="/usr/sbin"' \
+		'-DSYSCONFDIR="/etc"' -DHAVE_XFCE_REVISION_H=1
+}
+# compile_plugin OUT TREE C_FLAGS_FILE CXX_FLAGS_FILE SOURCE...
+compile_plugin() {
+	local out="$1" tree="$2" cflags="$3" cxxflags="$4" f
+	shift 4
+	mkdir -p "$out"
+	sed 's/@REVISION@/UNKNOWN/' "$tree/xfce-revision.h.in" > "$tree/xfce-revision.h"
+	for f in "$@"; do
+		case "$f" in
+		*.cpp) xargs -a "$cxxflags" -d '\n' em++ -std=gnu++11 -c "$f" -o "$out/$(basename "$f").o" ;;
+		*.c) xargs -a "$cflags" -d '\n' emcc -std=gnu11 -c "$f" -o "$out/$(basename "$f").o" ;;
+		esac >> "$log/plugins.log" 2>&1 || fail "compile $f (see $log/plugins.log)"
+	done
+}
+: > "$log/plugins.log"
+uninstalled_pc="$work/build/meson-uninstalled:$PKG_CONFIG_LIBDIR"
+begin=$SECONDS
+# Whisker Menu: its register-plugin.c exports the construct function under
+# the name panel/panel-module-static.c looks up (xfce4-panel-e801d6e2-external-plugins.patch)
+wm="$plugins/xfce4-whiskermenu-plugin-$whisker_version"
+{
+	plugin_flags xfce4-whiskermenu-plugin "$whisker_version" 2_50
+	# shellcheck disable=SC2046
+	printf '%s\n' "-I$wm" $(PKG_CONFIG_LIBDIR="$uninstalled_pc" pkg-config --cflags gio-2.0 glib-2.0 gtk+-3.0 garcon-1 libxfce4panel-2.0 libxfce4ui-2 libxfce4util-1.0 libxfconf-0)
+	printf '%s\n' -Dxfce_panel_module_construct=whiskermenu_xfce_panel_module_construct
+} > "$plugins/whiskermenu.cflags"
+{
+	cat "$plugins/whiskermenu.cflags"
+	printf '%s\n' -fvisibility-inlines-hidden '-DSETTINGS_MENUFILE="/etc/xdg/menus/xfce-settings-manager.menu"'
+} > "$plugins/whiskermenu.cxxflags"
+mapfile -t wm_sources < <(plugin_sources "$wm/panel-plugin" | sed "s|^|$wm/panel-plugin/|")
+compile_plugin "$plugins/whiskermenu" "$wm" "$plugins/whiskermenu.cflags" "$plugins/whiskermenu.cxxflags" "${wm_sources[@]}"
+whisker_objects=("$plugins"/whiskermenu/*.o)
+msgfmt --desktop --template="$wm/panel-plugin/whiskermenu.desktop.in" -d "$wm/po" -o "$plugins/whiskermenu.desktop" \
+	|| fail 'msgfmt whiskermenu.desktop'
+# Docklike: its dialog (_dialogs.ui) as a GResource, as gnome.compile_resources ()
+dl="$plugins/xfce4-docklike-plugin-$docklike_version"
+{
+	plugin_flags xfce4-docklike-plugin "$docklike_version" 2_58
+	# shellcheck disable=SC2046
+	printf '%s\n' "-I$dl" "-I$dl/src" $(PKG_CONFIG_LIBDIR="$uninstalled_pc" pkg-config --cflags gio-unix-2.0 glib-2.0 gtk+-3.0 cairo libxfce4panel-2.0 libxfce4ui-2 libxfce4util-1.0 libxfce4windowing-0 libxfce4windowingui-0)
+	printf '%s\n' -Dxfce_panel_module_construct=docklike_xfce_panel_module_construct
+} > "$plugins/docklike.cflags"
+{
+	cat "$plugins/docklike.cflags"
+	printf '%s\n' -fvisibility-inlines-hidden
+} > "$plugins/docklike.cxxflags"
+glib-compile-resources --sourcedir="$dl/src" --generate-source \
+	--target="$plugins/docklike-plugin-resources.c" "$dl/src/_gresources.xml" || fail 'glib-compile-resources _gresources.xml'
+mapfile -t dl_sources < <(plugin_sources "$dl/src" | sed "s|^|$dl/src/|")
+compile_plugin "$plugins/docklike" "$dl" "$plugins/docklike.cflags" "$plugins/docklike.cxxflags" "${dl_sources[@]}" "$plugins/docklike-plugin-resources.c"
+# ftw (), which Emscripten's libc lacks (ftw.c)
+emcc -pthread -O2 -g -c "$here/ftw.c" -o "$plugins/docklike/vibeos-ftw.o" >> "$log/plugins.log" 2>&1 || fail 'compile ftw.c'
+docklike_objects=("$plugins"/docklike/*.o)
+msgfmt --desktop --template="$dl/src/docklike.desktop.in" -d "$dl/po" -o "$plugins/docklike.desktop" \
+	|| fail 'msgfmt docklike.desktop'
+echo "PASS compiled Whisker Menu $whisker_version (${#whisker_objects[@]} objects) and Docklike $docklike_version (${#docklike_objects[@]} objects) in $((SECONDS - begin)) s"
+
 # 3. relink xfce4-panel for the browser from Meson's own link command: the
 # vibeOS D-Bus transport (wasm: bus addresses, with the patched GLib
 # gdbusaddress.c ahead of libgio-2.0.a), PROXY_TO_PTHREAD so the worker's
@@ -196,6 +316,21 @@ mkdir -p "$root/etc/fonts" "$root/usr/share/fonts/truetype/dejavu" \
 cp -rL "$fc_prefix/etc/fonts/." "$root/etc/fonts/"
 cp "$font_dir/DejaVuSans.ttf" "$font_dir/DejaVuSans-Bold.ttf" "$root/usr/share/fonts/truetype/dejavu/"
 cp "$work"/build/plugins/*/*.desktop "$root/usr/share/xfce4/panel/plugins/"
+# the optional plugins: their .desktop files, Whisker Menu's icons (its
+# icons/meson.build) and Docklike's library file, which the panel finds and
+# runs in wrapper-2.0 (xfce4-panel-e801d6e2-external-plugins.patch); its
+# code is linked into wrapper-2.0
+cp "$plugins/whiskermenu.desktop" "$plugins/docklike.desktop" "$root/usr/share/xfce4/panel/plugins/"
+for size in 16 22 24 32 48 64 128 256; do
+	mkdir -p "$root/usr/share/icons/hicolor/${size}x${size}/apps"
+	cp "$wm/icons/hi$size-app-whiskermenu.png" "$root/usr/share/icons/hicolor/${size}x${size}/apps/org.xfce.panel.whiskermenu.png"
+done
+mkdir -p "$root/usr/lib/xfce4/panel/plugins"
+cat > "$root/usr/lib/xfce4/panel/plugins/libdocklike.so" <<DESC
+xfce4-docklike-plugin $docklike_version (build-xfce-panel-wasm.sh): the plugin is
+linked into the program wrapper-2.0, which the panel starts for it; this file
+says that the plugin is installed.
+DESC
 garcon_src="$deps/src/garcon-4.21.0"
 cp "$garcon_src/data/xfce/xfce-applications.menu" "$root/etc/xdg/menus/"
 for f in "$garcon_src"/data/xfce/*.desktop.in; do
@@ -290,10 +425,14 @@ emcc -pthread -O2 -c "$work/self-symbols.c" -o "$work/self-symbols.o"
 emcc -pthread -O2 -c "$self_dlsym/self-dlfcn.c" -o "$work/self-dlfcn.o"
 echo "INFO self dlsym table: $(cat "$log/self-symbols.log")"
 
-link_cmd="$(ninja -C "$work/build" -t commands panel/xfce4-panel.js | tail -n 1)"
-python3 -I - "$work/build" "$link_cmd" "$www/xfce4-panel.js" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
-	"$work/self-dlfcn.o" "$work/self-symbols.o" "${proc_objects[@]}" \
-	> "$work/browser-link.sh" <<'PY'
+# saved_link TARGET OUT OBJECT...: Meson's link command of TARGET with the
+# output OUT and the objects added after it. A link with C++ objects (the
+# optional plugins) runs em++, which links libc++ as the plugins' own
+# shared_module () links would
+saved_link() {
+	local target="$1"
+	shift
+	python3 -I - "$work/build" "$(ninja -C "$work/build" -t commands "$target" | tail -n 1)" "$@" <<'PY'
 import os, shlex, sys
 build, cmd, out, *objects = sys.argv[1:]
 args = []
@@ -306,8 +445,13 @@ for a in shlex.split(cmd):
 i = args.index('-o')
 args[i + 1] = out
 args[i + 2:i + 2] = objects
+if any(o.endswith('.cpp.o') for o in objects):
+	args[0] = 'em++'
 print(shlex.join(args), end='')
 PY
+}
+saved_link panel/xfce4-panel.js "$www/xfce4-panel.js" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
+	"$work/self-dlfcn.o" "$work/self-symbols.o" "${proc_objects[@]}" "${whisker_objects[@]}" > "$work/browser-link.sh"
 browser_flags=(
 	-sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=8 -Wl,--wrap=exit "${passwd_ldflags[@]}"
 	-sSTACK_SIZE=4194304 -sDEFAULT_PTHREAD_STACK_SIZE=1048576
@@ -341,6 +485,78 @@ export BINARYEN_CORES="${BINARYEN_CORES:-4}"
 "$demo/toolchains/emsdk/upstream/bin/wasm-opt" "$www/xfce4-panel.wasm" -O2 -g -o "$www/xfce4-panel.wasm" \
 	>> "$log/browser-link.log" 2>&1 || fail 'wasm-opt of xfce4-panel.wasm'
 echo "PASS linked xfce4-panel.wasm for a Web Worker in $((SECONDS - begin)) s: $linked bytes, -O2 $(stat -c %s "$www/xfce4-panel.wasm") bytes, data package $(stat -c %s "$www/xfce4-panel.data") bytes"
+
+# 3b. wrapper-2.0, the program the panel starts for an external plugin, with
+# Docklike linked in (xfce4-panel-e801d6e2-external-plugins.patch: its
+# wrapper-module.c table). Linked like xfce4-about below: a first link
+# without section garbage collection for the self-dlsym table (Docklike's
+# _dialogs.ui names GTK classes GtkBuilder looks up by *_get_type ()), then
+# the browser link, whose script the session build relinks
+# (build-vibeos-session-wasm.sh, program wrapper-2.0).
+# Docklike's window action menus come from libxfce4windowingui, which
+# Meson's wrapper link (libxfce4windowing only) does not have.
+# The Broadway screen of the libxfce4windowing archive in the deps build may
+# predate wrapper-2.0 in its list of programs that subscribe to the page's
+# window list (native_shell_start), and Docklike then sees no HTML window.
+# The wrapper therefore links this checkout's xfw-screen-broadway.c, compiled
+# with the deps build's own command; the archive's member is then never
+# pulled in. gtk-shell keeps the archive, which it shares with xfdesktop.
+xfw_build="$deps/build-libxfce4windowing-4.20.7"
+xfw_screen_obj="$work/xfw-screen-broadway-wrapper.o"
+python3 -I - "$xfw_build/compile_commands.json" "$repo/wasm/xfce/xfw-broadway/libxfce4windowing/xfw-screen-broadway.c" \
+	"$xfw_screen_obj" > "$work/xfw-screen-compile.sh" <<'PY' || fail 'no compile command for xfw-screen-broadway.c in the deps build'
+import json, shlex, sys
+entries, source, out = sys.argv[1:]
+for entry in json.load(open(entries)):
+	if entry['file'].endswith('/xfw-screen-broadway.c'):
+		args = shlex.split(entry['command'])
+		keep, skip = [], 0
+		for arg in args:
+			if skip:
+				skip -= 1
+			elif arg in ('-MQ', '-MF', '-o', '-c'):
+				skip = 1
+			elif arg != '-MD':
+				keep.append(arg)
+		print('cd ' + shlex.quote(entry['directory']) + ' && ' + shlex.join(keep + ['-o', out, '-c', source]))
+		break
+else:
+	sys.exit(1)
+PY
+bash "$work/xfw-screen-compile.sh" > "$log/xfw-screen-wrapper.log" 2>&1 || fail "compile of xfw-screen-broadway.c for wrapper-2.0 (see $log/xfw-screen-wrapper.log)"
+wrapper_objects=("$xfw_screen_obj" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" "${proc_objects[@]}"
+	"${docklike_objects[@]}" "$prefix/lib/libxfce4windowingui-0.a")
+begin=$SECONDS
+saved_link wrapper/wrapper-2.0.js "$work/wrapper-first.js" "${wrapper_objects[@]}" > "$work/wrapper-first-link.sh"
+printf ' %q' -Wl,--no-gc-sections -Wl,--wrap=exit "${passwd_ldflags[@]}" -O0 --profiling-funcs >> "$work/wrapper-first-link.sh"
+echo >> "$work/wrapper-first-link.sh"
+(cd "$work/build" && bash "$work/wrapper-first-link.sh") > "$log/wrapper-link.log" 2>&1 || {
+	grep -E 'error|undefined symbol|duplicate symbol' "$log/wrapper-link.log" | head -30 >&2
+	fail "first link of wrapper-2.0 (see $log/wrapper-link.log)"
+}
+python3 -I "$self_dlsym/gen-self-symbols.py" "$work/wrapper-first.wasm" '[a-z0-9_]+_get_type' "$work/wrapper-self-symbols.c" \
+	> "$log/wrapper-self-symbols.log" || fail 'gen-self-symbols.py for wrapper-2.0'
+emcc -pthread -O2 -c "$work/wrapper-self-symbols.c" -o "$work/wrapper-self-symbols.o"
+rm -f -- "$work"/wrapper-first.{js,wasm}
+saved_link wrapper/wrapper-2.0.js "$www/wrapper-2.0.js" "$work/self-dlfcn.o" "$work/wrapper-self-symbols.o" "${wrapper_objects[@]}" \
+	> "$work/wrapper-browser-link.sh"
+wrapper_flags=("${browser_flags[@]}")
+wrapper_flags=("${wrapper_flags[@]/-sEXPORT_NAME=createXfcePanel/-sEXPORT_NAME=createXfcePanelWrapper}")
+wrapper_flags=("${wrapper_flags[@]/-sINITIAL_MEMORY=268435456/-sINITIAL_MEMORY=134217728}")
+printf ' %q' "${wrapper_flags[@]}" >> "$work/wrapper-browser-link.sh"
+echo >> "$work/wrapper-browser-link.sh"
+(cd "$work/build" && bash "$work/wrapper-browser-link.sh") >> "$log/wrapper-link.log" 2>&1 || {
+	grep -E 'error|undefined symbol|duplicate symbol' "$log/wrapper-link.log" | head -30 >&2
+	fail "browser link of wrapper-2.0 (see $log/wrapper-link.log)"
+}
+if grep -q 'function signature mismatch' "$log/wrapper-link.log"; then
+	grep -A2 'function signature mismatch' "$log/wrapper-link.log" >&2
+	fail 'wasm-ld reported a function signature mismatch in wrapper-2.0'
+fi
+linked=$(stat -c %s "$www/wrapper-2.0.wasm")
+"$demo/toolchains/emsdk/upstream/bin/wasm-opt" "$www/wrapper-2.0.wasm" -O2 -g -o "$www/wrapper-2.0.wasm" \
+	>> "$log/wrapper-link.log" 2>&1 || fail 'wasm-opt of wrapper-2.0.wasm'
+echo "PASS linked wrapper-2.0 with Docklike $docklike_version for a Web Worker in $((SECONDS - begin)) s: $linked bytes, -O2 $(stat -c %s "$www/wrapper-2.0.wasm") bytes; self dlsym table: $(cat "$log/wrapper-self-symbols.log")"
 
 # 4. upstream xfce4-about (libxfce4ui 4.21.9, the "About Xfce" menu item),
 # compiled as its xfce4-about/meson.build does, without libgtop (the deps

@@ -719,6 +719,11 @@ class GtkWmRuntime {
 	private wrapBroadway(): void {
 		const page = this.page;
 		const originalSetTransient = page.cmdSetTransientFor;
+		const originalRestack = page.restackWindows;
+		this.replace('restackWindows', () => {
+			this.keepPlugsAbovePanels();
+			originalRestack();
+		});
 		this.replace('cmdCreateSurface', (id, x, y, width, height, isTemp) =>
 			this.createSurface(id, x, y, width, height, isTemp)
 		);
@@ -804,6 +809,33 @@ class GtkWmRuntime {
 		if (surface.isTemp) return true;
 		const entry = this.registry.get(surface.id);
 		return entry != null && (unframedHints.has(entry.typeHint) || (entry.state & stateUndecorated) !== 0);
+	}
+
+	// a dock window of this program: xfce4-panel's panels, or wrapper-2.0's
+	// plug of an external panel plugin (Docklike)
+	private isDockOf(surface: BroadwaySurface, program: string): boolean {
+		const registry = this.registry.get(surface.id);
+		if (registry?.typeHint !== hintDock) return false;
+		return (this.identityOf(surface.id)?.program ?? registry.appName) === program;
+	}
+
+	// The plug of an external plugin covers the plugin's slot in the panel
+	// (the Broadway port of upstream's Wayland wrapper, which puts it in the
+	// layer above the panel). GTK raises the panel when it shows or presents
+	// it, which would hide the plug, so every plug below the top panel moves
+	// to just above it; menus and popups above the panel stay above.
+	private keepPlugsAbovePanels(): void {
+		const order = this.page.stackingOrder;
+		const topPanel = () => {
+			for (let i = order.length - 1; i >= 0; i--) if (this.isDockOf(order[i], 'xfce4-panel')) return i;
+			return -1;
+		};
+		const top = topPanel();
+		if (top < 0) return;
+		const plugs = order.filter((surface, index) => index < top && this.isDockOf(surface, 'wrapper-2.0'));
+		if (plugs.length === 0) return;
+		for (const plug of plugs) order.splice(order.indexOf(plug), 1);
+		order.splice(topPanel() + 1, 0, ...plugs);
 	}
 
 	private shellSurface(surface: BroadwaySurface, mapped: boolean): GtkWmShellSurfaceInfo | null {

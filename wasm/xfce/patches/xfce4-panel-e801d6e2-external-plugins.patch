@@ -1,0 +1,1511 @@
+vibeOS: plugins built outside xfce4-panel e801d6e2, on GTK's Broadway backend.
+
+Applies on top of xfce4-panel-e801d6e2-broadway.patch, with patch -p1 in the
+same git archive export (wasm/xfce/xfce-panel-wasm/build-xfce-panel-wasm.sh
+does this and checks this file's SHA-256).
+
+- Static plugins that register with XFCE_PANEL_PLUGIN_REGISTER (a construct
+  function, not a GObject type): panel/panel-module-static.c gets a second
+  table of weak references to <module>_xfce_panel_module_construct, the name
+  a plugin compiled with -Dxfce_panel_module_construct=<that name> exports.
+  Whisker Menu (module "whiskermenu") is linked into xfce4-panel this way by
+  the build script, after Meson's own link; Meson's link without it leaves
+  the weak reference NULL and the plugin unlisted.
+- External plugins on Broadway: with static-plugins, a plugin that is not
+  linked into the panel but whose library file is installed in a plugin
+  directory runs in the wrapper program, whatever its X-XFCE-Internal says
+  (the panel cannot open the library). panel-module.c chooses that mode.
+- panel/panel-plugin-external-wrapper-broadway.c and
+  wrapper/wrapper-plug-broadway.c: ports of the Wayland wrapper pair
+  (panel-plugin-external-wrapper-wayland.c, wrapper-plug-wayland.c), the
+  same D-Bus protocol. Broadway has neither window embedding nor a layer
+  shell, so the plug is an undecorated dock window kept above the others,
+  moved to the root geometry of the plugin's slot; the panel side adds the
+  panel window's root origin where the Wayland one adds its layer margins,
+  and follows the panel window's configure events.
+- The wrapper with static-plugins (-DWRAPPER_STATIC_PLUGINS): the plugin is
+  linked into wrapper-2.0, found by its module name in a table of weak
+  references (wrapper-module.c); the installed library file only says that
+  the plugin is installed (main.c opens the program itself, dlopen (NULL)).
+  Docklike (module "docklike") is linked into wrapper-2.0 this way.
+
+diff -ruN a/panel/meson.build b/panel/meson.build
+--- a/panel/meson.build	2026-11-25 03:03:24.785712209 -0500
++++ b/panel/meson.build	2026-11-25 03:07:35.621222602 -0500
+@@ -51,6 +51,13 @@
+   ]
+ endif
+ 
++if enable_broadway
++  panel_sources += [
++    'panel-plugin-external-wrapper-broadway.c',
++    'panel-plugin-external-wrapper-broadway.h',
++  ]
++endif
++
+ panel_sources += gnome.genmarshal(
+   'panel-marshal',
+   sources: 'panel-marshal.list',
+@@ -99,6 +106,7 @@
+     xfconf,
+     x11_deps,
+     wayland_deps,
++    broadway_deps,
+     gtk_layer_shell,
+     libm,
+   ],
+diff -ruN a/panel/panel-module-static.c b/panel/panel-module-static.c
+--- a/panel/panel-module-static.c	2026-11-25 03:03:24.785742536 -0500
++++ b/panel/panel-module-static.c	2026-11-25 03:05:12.834066902 -0500
+@@ -24,6 +24,14 @@
+  * xfce_panel_module_init. The panel still discovers plugins through their
+  * .desktop files; this table replaces only g_module_open () and
+  * g_module_symbol () for the X-XFCE-Module names below.
++ *
++ * Plugins built outside xfce4-panel that register with
++ * XFCE_PANEL_PLUGIN_REGISTER are compiled with
++ * -Dxfce_panel_module_construct=<module>_xfce_panel_module_construct.
++ * Their construct functions are weak references: a plugin that the
++ * program was linked without is not in the table. They are declared with
++ * the PluginConstructFunc type (a GtkWidget * result), the type
++ * panel-module.c casts g_module_symbol ()'s result to as well.
+  */
+ 
+ #include "panel-module-static.h"
+@@ -46,6 +54,16 @@
+ PANEL_STATIC_PLUGIN (tasklist_plugin)
+ PANEL_STATIC_PLUGIN (window_menu_plugin)
+ 
++#define PANEL_STATIC_CONSTRUCT(module) \
++  GtkWidget *module##_xfce_panel_module_construct (const gchar *xpp_name, \
++                                                   gint xpp_unique_id, \
++                                                   const gchar *xpp_display_name, \
++                                                   const gchar *xpp_comment, \
++                                                   gchar **xpp_arguments, \
++                                                   GdkScreen *xpp_screen) __attribute__ ((weak));
++
++PANEL_STATIC_CONSTRUCT (whiskermenu)
++
+ static const struct
+ {
+   const gchar *module;
+@@ -64,16 +82,40 @@
+   { "windowmenu", window_menu_plugin_xfce_panel_module_init },
+ };
+ 
++static const struct
++{
++  const gchar *module;
++  PluginConstructFunc construct_func;
++} static_construct_plugins[] = {
++  { "whiskermenu", whiskermenu_xfce_panel_module_construct },
++};
++
+ 
+ 
+-PluginInitFunc
+-panel_module_static_lookup (const gchar *module_name)
++gboolean
++panel_module_static_lookup (const gchar *module_name,
++                            PluginInitFunc *init_func,
++                            PluginConstructFunc *construct_func)
+ {
+   guint i;
+ 
++  *init_func = NULL;
++  *construct_func = NULL;
++
+   for (i = 0; i < G_N_ELEMENTS (static_plugins); i++)
+     if (strcmp (static_plugins[i].module, module_name) == 0)
+-      return static_plugins[i].init_func;
++      {
++        *init_func = static_plugins[i].init_func;
++        return TRUE;
++      }
++
++  for (i = 0; i < G_N_ELEMENTS (static_construct_plugins); i++)
++    if (strcmp (static_construct_plugins[i].module, module_name) == 0
++        && static_construct_plugins[i].construct_func != NULL)
++      {
++        *construct_func = static_construct_plugins[i].construct_func;
++        return TRUE;
++      }
+ 
+-  return NULL;
++  return FALSE;
+ }
+diff -ruN a/panel/panel-module-static.h b/panel/panel-module-static.h
+--- a/panel/panel-module-static.h	2026-11-25 03:03:24.785789774 -0500
++++ b/panel/panel-module-static.h	2026-11-25 03:05:02.626197256 -0500
+@@ -23,10 +23,14 @@
+ 
+ G_BEGIN_DECLS
+ 
+-/* the init function of an internal plugin linked into xfce4-panel, or
+- * NULL if no plugin with this X-XFCE-Module name was linked in */
+-PluginInitFunc
+-panel_module_static_lookup (const gchar *module_name);
++/* TRUE if a plugin with this X-XFCE-Module name is linked into
++ * xfce4-panel. Sets the plugin's init function (XFCE_PANEL_DEFINE_PLUGIN)
++ * or its construct function (XFCE_PANEL_PLUGIN_REGISTER), and the other
++ * one to NULL */
++gboolean
++panel_module_static_lookup (const gchar *module_name,
++                            PluginInitFunc *init_func,
++                            PluginConstructFunc *construct_func);
+ 
+ G_END_DECLS
+ 
+diff -ruN a/panel/panel-module.c b/panel/panel-module.c
+--- a/panel/panel-module.c	2026-11-25 03:03:24.785840529 -0500
++++ b/panel/panel-module.c	2026-11-25 03:05:02.626146942 -0500
+@@ -92,6 +92,7 @@
+ #ifdef PANEL_STATIC_PLUGINS
+   /* for plugins linked into the panel */
+   PluginInitFunc static_init;
++  PluginConstructFunc static_construct;
+ #endif
+ 
+   /* for wrapper plugins */
+@@ -141,6 +142,7 @@
+   module->plugin_type = G_TYPE_NONE;
+ #ifdef PANEL_STATIC_PLUGINS
+   module->static_init = NULL;
++  module->static_construct = NULL;
+ #endif
+   module->api = g_strdup (LIBXFCE4PANEL_VERSION_API);
+ }
+@@ -194,6 +196,11 @@
+       module->plugin_type = module->static_init (type_module, &make_resident);
+       return TRUE;
+     }
++  if (module->static_construct != NULL)
++    {
++      module->construct_func = module->static_construct;
++      return TRUE;
++    }
+ #endif
+ 
+   /* open the module */
+@@ -272,7 +279,7 @@
+                         || module->construct_func != NULL);
+ 
+ #ifdef PANEL_STATIC_PLUGINS
+-  if (module->static_init == NULL)
++  if (module->static_init == NULL && module->static_construct == NULL)
+ #endif
+     {
+       panel_return_if_fail (module->library != NULL);
+@@ -325,6 +332,7 @@
+   gboolean found;
+ #ifdef PANEL_STATIC_PLUGINS
+   PluginInitFunc static_init;
++  PluginConstructFunc static_construct;
+ #endif
+ 
+   panel_return_val_if_fail (!xfce_str_is_empty (filename), NULL);
+@@ -366,8 +374,10 @@
+       path = g_module_build_path (libdir, module_name);
+       G_GNUC_END_IGNORE_DEPRECATIONS
+ #ifdef PANEL_STATIC_PLUGINS
+-      static_init = panel_module_static_lookup (module_name);
+-      found = static_init != NULL;
++      /* a plugin linked into the panel, or a plugin library installed
++       * next to it, which only the wrapper can run (see below) */
++      found = panel_module_static_lookup (module_name, &static_init, &static_construct)
++              || g_file_test (path, G_FILE_TEST_EXISTS);
+ #else
+       found = g_file_test (path, G_FILE_TEST_EXISTS);
+ #endif
+@@ -379,9 +389,19 @@
+           module->filename = path;
+ 
+ #ifdef PANEL_STATIC_PLUGINS
+-          /* linked into the panel, so the wrapper cannot load it */
++          /* linked into the panel, so the wrapper cannot load it. Any
++           * other plugin is a library file this panel cannot open: on a
++           * Broadway display it runs in the wrapper program, whatever its
++           * X-XFCE-Internal says */
+           module->static_init = static_init;
+-          module->mode = PANEL_MODULE_RUN_MODE_INTERNAL;
++          module->static_construct = static_construct;
++          if (static_init != NULL || static_construct != NULL)
++            module->mode = PANEL_MODULE_RUN_MODE_INTERNAL;
++          else
++            {
++              module->mode = PANEL_MODULE_RUN_MODE_EXTERNAL;
++              g_set_str (&module->api, xfce_rc_read_entry (rc, "X-XFCE-API", LIBXFCE4PANEL_VERSION_API));
++            }
+ #else
+           /* run mode of the module, by default everything runs in
+            * the wrapper, unless defined otherwise or unsupported */
+@@ -616,7 +636,7 @@
+   panel_return_val_if_fail (PANEL_IS_MODULE (module), FALSE);
+ 
+ #ifdef PANEL_STATIC_PLUGINS
+-  if (module->static_init != NULL)
++  if (module->static_init != NULL || module->static_construct != NULL)
+     return TRUE;
+ #endif
+ 
+diff -ruN a/panel/panel-plugin-external-wrapper-broadway.c b/panel/panel-plugin-external-wrapper-broadway.c
+--- a/panel/panel-plugin-external-wrapper-broadway.c	1969-12-31 19:00:00.000000000 -0500
++++ b/panel/panel-plugin-external-wrapper-broadway.c	2026-11-25 03:06:30.607504510 -0500
+@@ -0,0 +1,458 @@
++/*
++ * Copyright (C) 2022 Gaël Bonithon <gael@xfce.org>
++ * Copyright (C) 2026 vibeOS contributors (Broadway port of
++ * panel-plugin-external-wrapper-wayland.c)
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program; if not, write to the Free Software Foundation, Inc.,
++ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ */
++
++#include "panel-plugin-external-wrapper-exported.h"
++#include "panel-plugin-external-wrapper-broadway.h"
++
++#include "common/panel-dbus.h"
++#include "common/panel-debug.h"
++#include "common/panel-private.h"
++
++/*
++ * External plugins on GTK's Broadway backend (vibeOS). The protocol is the
++ * Wayland wrapper's: Broadway has no window embedding, so the wrapper
++ * program shows the plugin in a dock window of its own, which this side
++ * keeps at the root position of the plugin's slot in the panel. Where the
++ * Wayland wrapper adds the panel's layer shell margins to the allocation,
++ * this one adds the root origin of the panel window. It follows the panel
++ * window's configure events too: the panel moves without allocating its
++ * plugins again when the workarea changes.
++ */
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_constructed (GObject *object);
++static void
++panel_plugin_external_wrapper_broadway_finalize (GObject *object);
++static void
++panel_plugin_external_wrapper_broadway_size_allocate (GtkWidget *widget,
++                                                      GtkAllocation *allocation);
++static gchar **
++panel_plugin_external_wrapper_broadway_get_argv (PanelPluginExternal *external,
++                                                 gchar **arguments);
++static gboolean
++panel_plugin_external_wrapper_broadway_spawn (PanelPluginExternal *external,
++                                              gchar **argv,
++                                              GPid *pid,
++                                              GError **error);
++static void
++panel_plugin_external_wrapper_broadway_set_background_color (PanelPluginExternal *external,
++                                                             const GdkRGBA *color);
++static void
++panel_plugin_external_wrapper_broadway_set_background_image (PanelPluginExternal *external,
++                                                             const gchar *image);
++static void
++panel_plugin_external_wrapper_broadway_set_geometry (PanelPluginExternal *external,
++                                                     PanelWindow *window);
++static void
++panel_plugin_external_wrapper_broadway_proxy_set_requisition (GDBusProxy *proxy,
++                                                              gchar *sender_name,
++                                                              gchar *signal_name,
++                                                              GVariant *parameters,
++                                                              PanelPluginExternalWrapperBroadway *wrapper);
++static void
++panel_plugin_external_wrapper_broadway_proxy_embedded (GDBusProxy *proxy,
++                                                       gchar *sender_name,
++                                                       gchar *signal_name,
++                                                       GVariant *parameters,
++                                                       PanelPluginExternalWrapperBroadway *wrapper);
++static void
++panel_plugin_external_wrapper_broadway_proxy_pointer_enter (GDBusProxy *proxy,
++                                                            gchar *sender_name,
++                                                            gchar *signal_name,
++                                                            GVariant *parameters,
++                                                            PanelPluginExternalWrapperBroadway *wrapper);
++static void
++panel_plugin_external_wrapper_broadway_proxy_pointer_leave (GDBusProxy *proxy,
++                                                            gchar *sender_name,
++                                                            gchar *signal_name,
++                                                            GVariant *parameters,
++                                                            PanelPluginExternalWrapperBroadway *wrapper);
++static gboolean
++panel_plugin_external_wrapper_broadway_pointer_is_outside (PanelPluginExternal *external);
++
++
++
++struct _PanelPluginExternalWrapperBroadway
++{
++  PanelPluginExternalWrapper __parent__;
++
++  GDBusProxy *proxy;
++  GdkMonitor *monitor;
++  GdkRectangle geometry;
++  GtkWidget *panel_window;
++};
++
++
++
++G_DEFINE_FINAL_TYPE (PanelPluginExternalWrapperBroadway, panel_plugin_external_wrapper_broadway, PANEL_TYPE_PLUGIN_EXTERNAL_WRAPPER)
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_class_init (PanelPluginExternalWrapperBroadwayClass *klass)
++{
++  GObjectClass *gobject_class;
++  GtkWidgetClass *gtkwidget_class;
++  PanelPluginExternalClass *external_class;
++
++  gobject_class = G_OBJECT_CLASS (klass);
++  gobject_class->constructed = panel_plugin_external_wrapper_broadway_constructed;
++  gobject_class->finalize = panel_plugin_external_wrapper_broadway_finalize;
++
++  gtkwidget_class = GTK_WIDGET_CLASS (klass);
++  gtkwidget_class->size_allocate = panel_plugin_external_wrapper_broadway_size_allocate;
++
++  external_class = PANEL_PLUGIN_EXTERNAL_CLASS (klass);
++  external_class->get_argv = panel_plugin_external_wrapper_broadway_get_argv;
++  external_class->spawn = panel_plugin_external_wrapper_broadway_spawn;
++  external_class->set_background_color = panel_plugin_external_wrapper_broadway_set_background_color;
++  external_class->set_background_image = panel_plugin_external_wrapper_broadway_set_background_image;
++  external_class->set_geometry = panel_plugin_external_wrapper_broadway_set_geometry;
++  external_class->pointer_is_outside = panel_plugin_external_wrapper_broadway_pointer_is_outside;
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_init (PanelPluginExternalWrapperBroadway *wrapper)
++{
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_constructed (GObject *object)
++{
++  PanelPluginExternalWrapperBroadway *wrapper = PANEL_PLUGIN_EXTERNAL_WRAPPER_BROADWAY (object);
++  XfcePanelPluginWrapperExported *skeleton;
++  GDBusConnection *connection;
++  GError *error = NULL;
++  gchar *path, *name;
++  gint unique_id;
++
++  /* first let ExternalWrapper do its part of the D-Bus job */
++  G_OBJECT_CLASS (panel_plugin_external_wrapper_broadway_parent_class)->constructed (object);
++  g_object_get (object, "skeleton", &skeleton, NULL);
++  if (skeleton == NULL)
++    return;
++
++  connection = g_dbus_interface_skeleton_get_connection (G_DBUS_INTERFACE_SKELETON (skeleton));
++  g_object_unref (skeleton);
++  if (connection == NULL)
++    return;
++
++  g_object_get (object, "unique-id", &unique_id, NULL);
++  name = g_strdup_printf (PANEL_DBUS_PLUGIN_NAME, unique_id);
++  path = g_strdup_printf (PANEL_DBUS_PLUGIN_PATH, unique_id);
++  wrapper->proxy = g_dbus_proxy_new_sync (connection, G_DBUS_PROXY_FLAGS_NONE, NULL, name, path,
++                                          PANEL_DBUS_EXTERNAL_INTERFACE, NULL, &error);
++  if (wrapper->proxy != NULL)
++    {
++      /* PluginExternal gives WrapperPlug its geometry (position and size), which in turn
++       * gives it its requisition (size only) */
++      g_signal_connect (wrapper->proxy, "g-signal::SetRequisition",
++                        G_CALLBACK (panel_plugin_external_wrapper_broadway_proxy_set_requisition), object);
++
++      /* when the plug is ready to receive its geometry, in particular */
++      g_signal_connect (wrapper->proxy, "g-signal::Embedded",
++                        G_CALLBACK (panel_plugin_external_wrapper_broadway_proxy_embedded), object);
++
++      /* forward pointer events from the plug to the panel */
++      g_signal_connect (wrapper->proxy, "g-signal::PointerEnter",
++                        G_CALLBACK (panel_plugin_external_wrapper_broadway_proxy_pointer_enter), object);
++      g_signal_connect (wrapper->proxy, "g-signal::PointerLeave",
++                        G_CALLBACK (panel_plugin_external_wrapper_broadway_proxy_pointer_leave), object);
++
++      panel_debug (PANEL_DEBUG_EXTERNAL, "Created D-BUS proxy at path %s", path);
++    }
++  else
++    {
++      g_critical ("Failed to create D-BUS proxy at path %s: %s", path, error->message);
++      g_error_free (error);
++    }
++
++  g_free (name);
++  g_free (path);
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_finalize (GObject *object)
++{
++  PanelPluginExternalWrapperBroadway *wrapper = PANEL_PLUGIN_EXTERNAL_WRAPPER_BROADWAY (object);
++
++  if (wrapper->proxy != NULL)
++    g_object_unref (wrapper->proxy);
++
++  G_OBJECT_CLASS (panel_plugin_external_wrapper_broadway_parent_class)->finalize (object);
++}
++
++
++
++static gboolean
++panel_plugin_external_wrapper_broadway_window_configured (GtkWidget *window,
++                                                          GdkEventConfigure *event,
++                                                          PanelPluginExternalWrapperBroadway *wrapper)
++{
++  panel_plugin_external_wrapper_broadway_set_geometry (PANEL_PLUGIN_EXTERNAL (wrapper), PANEL_WINDOW (window));
++
++  return FALSE;
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_size_allocate (GtkWidget *widget,
++                                                      GtkAllocation *allocation)
++{
++  PanelPluginExternalWrapperBroadway *wrapper = PANEL_PLUGIN_EXTERNAL_WRAPPER_BROADWAY (widget);
++  GtkWidget *window = gtk_widget_get_ancestor (widget, PANEL_TYPE_WINDOW);
++
++  GTK_WIDGET_CLASS (panel_plugin_external_wrapper_broadway_parent_class)->size_allocate (widget, allocation);
++
++  if (window != wrapper->panel_window)
++    {
++      if (wrapper->panel_window != NULL)
++        g_signal_handlers_disconnect_by_func (wrapper->panel_window,
++                                              panel_plugin_external_wrapper_broadway_window_configured, wrapper);
++      wrapper->panel_window = window;
++      if (window != NULL)
++        g_signal_connect_object (window, "configure-event",
++                                 G_CALLBACK (panel_plugin_external_wrapper_broadway_window_configured),
++                                 wrapper, G_CONNECT_AFTER);
++    }
++
++  if (window != NULL)
++    panel_plugin_external_wrapper_broadway_set_geometry (PANEL_PLUGIN_EXTERNAL (widget), PANEL_WINDOW (window));
++}
++
++
++
++static gboolean
++panel_plugin_external_wrapper_broadway_spawn (PanelPluginExternal *external,
++                                              gchar **argv,
++                                              GPid *pid,
++                                              GError **error)
++{
++  return g_spawn_async (NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, pid, error);
++}
++
++
++
++static gchar **
++panel_plugin_external_wrapper_broadway_get_argv (PanelPluginExternal *external,
++                                                 gchar **arguments)
++{
++  gchar **argv;
++
++  argv = PANEL_PLUGIN_EXTERNAL_CLASS (panel_plugin_external_wrapper_broadway_parent_class)->get_argv (external, arguments);
++  if (argv != NULL)
++    argv[PLUGIN_ARGV_SOCKET_ID] = g_strdup_printf ("%lu", 0LU);
++
++  return argv;
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_set_background_color (PanelPluginExternal *external,
++                                                             const GdkRGBA *color)
++{
++  /* X11 only */
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_set_background_image (PanelPluginExternal *external,
++                                                             const gchar *image)
++{
++  /* X11 only */
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_set_geometry (PanelPluginExternal *external,
++                                                     PanelWindow *window)
++{
++  PanelPluginExternalWrapperBroadway *wrapper = PANEL_PLUGIN_EXTERNAL_WRAPPER_BROADWAY (external);
++  GtkAllocation alloc;
++  GdkRectangle *geom = &wrapper->geometry;
++  GdkDisplay *display;
++  GdkWindow *gdkwindow;
++  GdkMonitor *monitor = NULL;
++  gint x, y;
++
++  display = gdk_display_get_default ();
++  gdkwindow = gtk_widget_get_window (GTK_WIDGET (external));
++  if (gdkwindow != NULL)
++    monitor = gdk_display_get_monitor_at_window (display, gdkwindow);
++
++  if (monitor != wrapper->monitor)
++    {
++      GValue value = G_VALUE_INIT;
++      gint n, n_monitors;
++
++      wrapper->monitor = monitor;
++      n_monitors = gdk_display_get_n_monitors (display);
++      for (n = 0; n < n_monitors; n++)
++        if (gdk_display_get_monitor (display, n) == monitor)
++          break;
++
++      g_value_init (&value, G_TYPE_INT);
++      g_value_set_int (&value, n);
++      panel_plugin_external_queue_add (external, PROVIDER_PROP_TYPE_SET_MONITOR, &value);
++      g_value_unset (&value);
++    }
++
++  gtk_widget_get_allocation (GTK_WIDGET (external), &alloc);
++  if (gtk_widget_get_visible (GTK_WIDGET (window))
++      && gtk_widget_get_window (GTK_WIDGET (window)) != NULL)
++    {
++      gint root_x, root_y;
++
++      gdk_window_get_origin (gtk_widget_get_window (GTK_WIDGET (window)), &root_x, &root_y);
++      x = alloc.x + root_x;
++      y = alloc.y + root_y;
++    }
++  else
++    {
++      x = y = OFFSCREEN;
++    }
++  if (x != geom->x || y != geom->y || alloc.width != geom->width || alloc.height != geom->height)
++    {
++      GValue value = G_VALUE_INIT;
++
++      geom->x = x;
++      geom->y = y;
++      geom->width = alloc.width;
++      geom->height = alloc.height;
++      g_value_init (&value, G_TYPE_VARIANT);
++      g_value_set_variant (&value, g_variant_new ("(iiii)", x, y, alloc.width, alloc.height));
++      panel_plugin_external_queue_add (external, PROVIDER_PROP_TYPE_SET_GEOMETRY, &value);
++      g_value_unset (&value);
++    }
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_proxy_set_requisition (GDBusProxy *proxy,
++                                                              gchar *sender_name,
++                                                              gchar *signal_name,
++                                                              GVariant *parameters,
++                                                              PanelPluginExternalWrapperBroadway *wrapper)
++{
++  gint width, height;
++
++  g_variant_get (parameters, "((ii))", &width, &height);
++  gtk_widget_set_size_request (GTK_WIDGET (wrapper), width, height);
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_proxy_embedded (GDBusProxy *proxy,
++                                                       gchar *sender_name,
++                                                       gchar *signal_name,
++                                                       GVariant *parameters,
++                                                       PanelPluginExternalWrapperBroadway *wrapper)
++{
++  /* reset geometry when child is respawned */
++  wrapper->monitor = NULL;
++  wrapper->geometry.x = 0;
++  wrapper->geometry.y = 0;
++  wrapper->geometry.width = 0;
++  wrapper->geometry.height = 0;
++
++  panel_plugin_external_set_embedded (PANEL_PLUGIN_EXTERNAL (wrapper), TRUE);
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_proxy_pointer_enter (GDBusProxy *proxy,
++                                                            gchar *sender_name,
++                                                            gchar *signal_name,
++                                                            GVariant *parameters,
++                                                            PanelPluginExternalWrapperBroadway *wrapper)
++{
++  GtkWidget *toplevel;
++  GdkEventCrossing event = { 0 };
++
++  toplevel = gtk_widget_get_toplevel (GTK_WIDGET (wrapper));
++  event.type = GDK_ENTER_NOTIFY;
++  event.window = gtk_widget_get_window (toplevel);
++  event.time = GDK_CURRENT_TIME;
++  event.mode = GDK_CROSSING_NORMAL;
++  event.detail = GDK_NOTIFY_NONLINEAR;
++  GTK_WIDGET_GET_CLASS (toplevel)->enter_notify_event (toplevel, &event);
++}
++
++
++
++static void
++panel_plugin_external_wrapper_broadway_proxy_pointer_leave (GDBusProxy *proxy,
++                                                            gchar *sender_name,
++                                                            gchar *signal_name,
++                                                            GVariant *parameters,
++                                                            PanelPluginExternalWrapperBroadway *wrapper)
++{
++  GtkWidget *toplevel;
++  GdkEventCrossing event = { 0 };
++
++  toplevel = gtk_widget_get_toplevel (GTK_WIDGET (wrapper));
++  event.type = GDK_ENTER_NOTIFY;
++  event.window = gtk_widget_get_window (toplevel);
++  event.time = GDK_CURRENT_TIME;
++  event.mode = GDK_CROSSING_NORMAL;
++  event.detail = GDK_NOTIFY_NONLINEAR;
++  GTK_WIDGET_GET_CLASS (toplevel)->leave_notify_event (toplevel, &event);
++}
++
++
++
++static gboolean
++panel_plugin_external_wrapper_broadway_pointer_is_outside (PanelPluginExternal *external)
++{
++  PanelPluginExternalWrapperBroadway *wrapper = PANEL_PLUGIN_EXTERNAL_WRAPPER_BROADWAY (external);
++  GVariant *retv;
++  GError *error = NULL;
++  gboolean ret = FALSE;
++
++  retv = g_dbus_proxy_call_sync (wrapper->proxy, "PointerIsOutside", NULL,
++                                 G_DBUS_CALL_FLAGS_NONE, -1, NULL, &error);
++  if (retv != NULL)
++    {
++      g_variant_get (retv, "(b)", &ret);
++      g_variant_unref (retv);
++    }
++  else
++    {
++      g_warning ("PointerIsOutside call failed: %s", error->message);
++      g_error_free (error);
++    }
++
++  return ret;
++}
+diff -ruN a/panel/panel-plugin-external-wrapper-broadway.h b/panel/panel-plugin-external-wrapper-broadway.h
+--- a/panel/panel-plugin-external-wrapper-broadway.h	1969-12-31 19:00:00.000000000 -0500
++++ b/panel/panel-plugin-external-wrapper-broadway.h	2026-11-25 03:05:43.494739018 -0500
+@@ -0,0 +1,31 @@
++/*
++ * Copyright (C) 2022 Gaël Bonithon <gael@xfce.org>
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program; if not, write to the Free Software Foundation, Inc.,
++ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ */
++
++#ifndef __PANEL_PLUGIN_EXTERNAL_WRAPPER_BROADWAY_H__
++#define __PANEL_PLUGIN_EXTERNAL_WRAPPER_BROADWAY_H__
++
++#include "panel-plugin-external-wrapper.h"
++
++G_BEGIN_DECLS
++
++#define PANEL_TYPE_PLUGIN_EXTERNAL_WRAPPER_BROADWAY (panel_plugin_external_wrapper_broadway_get_type ())
++G_DECLARE_FINAL_TYPE (PanelPluginExternalWrapperBroadway, panel_plugin_external_wrapper_broadway, PANEL, PLUGIN_EXTERNAL_WRAPPER_BROADWAY, PanelPluginExternalWrapper)
++
++G_END_DECLS
++
++#endif /* ! __PANEL_PLUGIN_EXTERNAL_WRAPPER_BROADWAY_H__ */
+diff -ruN a/panel/panel-plugin-external-wrapper.c b/panel/panel-plugin-external-wrapper.c
+--- a/panel/panel-plugin-external-wrapper.c	2026-11-21 06:55:22.000000000 -0500
++++ b/panel/panel-plugin-external-wrapper.c	2026-11-25 03:06:30.607567157 -0500
+@@ -27,6 +27,11 @@
+ #include "panel-plugin-external-wrapper-x11.h"
+ #endif
+ 
++#ifdef ENABLE_BROADWAY
++#include "panel-plugin-external-wrapper-broadway.h"
++
++#include <gdk/gdkbroadway.h>
++#endif
+ #ifdef HAVE_GTK_LAYER_SHELL
+ #include "panel-plugin-external-wrapper-wayland.h"
+ 
+@@ -510,6 +515,13 @@
+                          "module", module,
+                          "unique-id", unique_id,
+                          "arguments", arguments, NULL);
++#endif
++#ifdef ENABLE_BROADWAY
++  if (GDK_IS_BROADWAY_DISPLAY (gdk_display_get_default ()))
++    return g_object_new (PANEL_TYPE_PLUGIN_EXTERNAL_WRAPPER_BROADWAY,
++                         "module", module,
++                         "unique-id", unique_id,
++                         "arguments", arguments, NULL);
+ #endif
+ #ifdef HAVE_GTK_LAYER_SHELL
+   if (gtk_layer_is_supported ())
+diff -ruN a/wrapper/main.c b/wrapper/main.c
+--- a/wrapper/main.c	2026-11-21 06:55:22.000000000 -0500
++++ b/wrapper/main.c	2026-11-25 03:07:35.621129669 -0500
+@@ -281,7 +281,17 @@
+ #endif
+ 
+   /* open the plugin module */
++#ifdef WRAPPER_STATIC_PLUGINS
++  /* the plugins are linked into this program (wrapper-module.c), as
++   * wasm32 has no loader for plugin libraries: the library file in the
++   * plugin directory only says that the plugin is installed */
++  if (g_file_test (filename, G_FILE_TEST_EXISTS))
++    library = g_module_open (NULL, G_MODULE_BIND_LOCAL);
++  else
++    library = NULL;
++#else
+   library = g_module_open (filename, G_MODULE_BIND_LOCAL);
++#endif
+   if (G_UNLIKELY (library == NULL))
+     {
+       g_set_error (&error, 0, 0, "Failed to open plugin module \"%s\": %s",
+diff -ruN a/wrapper/meson.build b/wrapper/meson.build
+--- a/wrapper/meson.build	2026-11-21 06:55:22.000000000 -0500
++++ b/wrapper/meson.build	2026-11-25 03:07:35.621195352 -0500
+@@ -13,6 +13,13 @@
+   ]
+ endif
+ 
++if enable_broadway
++  wrapper_sources += [
++    'wrapper-plug-broadway.c',
++    'wrapper-plug-broadway.h',
++  ]
++endif
++
+ if gtk_layer_shell.found()
+   wrapper_sources += [
+     'wrapper-plug-wayland.c',
+@@ -36,7 +43,7 @@
+   ],
+   c_args: [
+     '-DG_LOG_DOMAIN="@0@"'.format('xfce4-panel-wrapper'),
+-  ],
++  ] + (static_plugins ? ['-DWRAPPER_STATIC_PLUGINS=1'] : []),
+   include_directories: [
+     include_directories('..'),
+   ],
+@@ -46,6 +53,7 @@
+     libxfce4util,
+     libxfce4windowing,
+     gtk_layer_shell,
++    broadway_deps,
+   ],
+   link_with: [
+     libpanel_common,
+diff -ruN a/wrapper/wrapper-module.c b/wrapper/wrapper-module.c
+--- a/wrapper/wrapper-module.c	2026-11-21 06:55:22.000000000 -0500
++++ b/wrapper/wrapper-module.c	2026-11-25 03:07:35.621165366 -0500
+@@ -45,6 +45,48 @@
+ 
+ 
+ 
++#ifdef WRAPPER_STATIC_PLUGINS
++/* Plugins linked into this program (meson option static-plugins): no
++ * dynamic loader on wasm32. Each one registers with
++ * XFCE_PANEL_PLUGIN_REGISTER and is compiled with
++ * -Dxfce_panel_module_construct=<module>_xfce_panel_module_construct, the
++ * convention of panel/panel-module-static.c. Weak references: a plugin
++ * this program was linked without is not in the table. */
++#define WRAPPER_STATIC_CONSTRUCT(module) \
++  GtkWidget *module##_xfce_panel_module_construct (const gchar *xpp_name, \
++                                                   gint xpp_unique_id, \
++                                                   const gchar *xpp_display_name, \
++                                                   const gchar *xpp_comment, \
++                                                   gchar **xpp_arguments, \
++                                                   GdkScreen *xpp_screen) __attribute__ ((weak));
++
++WRAPPER_STATIC_CONSTRUCT (docklike)
++
++static const struct
++{
++  const gchar *module;
++  PluginConstructFunc construct_func;
++} wrapper_static_plugins[] = {
++  { "docklike", docklike_xfce_panel_module_construct },
++};
++
++
++
++static PluginConstructFunc
++wrapper_module_static_lookup (const gchar *name)
++{
++  guint i;
++
++  for (i = 0; i < G_N_ELEMENTS (wrapper_static_plugins); i++)
++    if (g_strcmp0 (wrapper_static_plugins[i].module, name) == 0)
++      return wrapper_static_plugins[i].construct_func;
++
++  return NULL;
++}
++#endif
++
++
++
+ static void
+ wrapper_module_class_init (WrapperModuleClass *klass)
+ {
+@@ -133,8 +175,18 @@
+ 
+   g_type_module_use (G_TYPE_MODULE (module));
+ 
+-  /* try to link the contruct or init function */
+-  if (g_module_symbol (module->library, "xfce_panel_module_init", (gpointer) &init_func)
++#ifdef WRAPPER_STATIC_PLUGINS
++  construct_func = wrapper_module_static_lookup (name);
++  if (construct_func != NULL)
++    {
++      plugin = (*construct_func) (name, unique_id,
++                                  display_name, comment,
++                                  arguments, screen);
++    }
++  else
++#endif
++    /* try to link the contruct or init function */
++    if (g_module_symbol (module->library, "xfce_panel_module_init", (gpointer) &init_func)
+       && init_func != NULL)
+     {
+       /* initialize the plugin */
+diff -ruN a/wrapper/wrapper-plug-broadway.c b/wrapper/wrapper-plug-broadway.c
+--- a/wrapper/wrapper-plug-broadway.c	1969-12-31 19:00:00.000000000 -0500
++++ b/wrapper/wrapper-plug-broadway.c	2026-11-25 03:07:35.621042977 -0500
+@@ -0,0 +1,536 @@
++/*
++ * Copyright (C) 2022 Gaël Bonithon <gael@xfce.org>
++ * Copyright (C) 2026 vibeOS contributors (Broadway port of
++ * wrapper-plug-wayland.c)
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program; if not, write to the Free Software Foundation, Inc.,
++ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ */
++
++#include "wrapper-external-exported.h"
++#include "wrapper-plug-broadway.h"
++#include "wrapper-plug.h"
++
++#include "common/panel-dbus.h"
++#include "common/panel-private.h"
++#include "common/panel-utils.h"
++
++#include <libxfce4windowing/libxfce4windowing.h>
++
++/*
++ * The plug of an external plugin on GTK's Broadway backend (vibeOS).
++ * Broadway has no window embedding and no layer shell, so the plug is what
++ * it is on Wayland, a window of its own over the plugin's slot in the
++ * panel, which the panel keeps informed of the slot's root geometry
++ * (panel-plugin-external-wrapper-broadway.c). Where the Wayland plug is an
++ * overlay layer surface placed by margins, this one is an undecorated dock
++ * window kept above the others and moved to the slot: the vibeOS window
++ * manager shows a dock window unframed at its root position
++ * (src/dom/gtkWm.ts).
++ */
++
++
++
++static void
++wrapper_plug_broadway_iface_init (WrapperPlugInterface *iface);
++static void
++wrapper_plug_broadway_finalize (GObject *object);
++static gboolean
++wrapper_plug_broadway_enter_notify_event (GtkWidget *widget,
++                                          GdkEventCrossing *event);
++static gboolean
++wrapper_plug_broadway_leave_notify_event (GtkWidget *widget,
++                                          GdkEventCrossing *event);
++static gboolean
++wrapper_plug_broadway_motion_notify_event (GtkWidget *widget,
++                                           GdkEventMotion *event);
++static void
++wrapper_plug_broadway_realize (GtkWidget *widget);
++static void
++wrapper_plug_broadway_size_allocate (GtkWidget *widget,
++                                     GtkAllocation *allocation);
++static void
++wrapper_plug_broadway_child_size_allocate (GtkWidget *widget,
++                                           GtkAllocation *allocation);
++static void
++wrapper_plug_broadway_proxy_provider_signal (WrapperPlug *plug,
++                                             XfcePanelPluginProviderSignal provider_signal,
++                                             XfcePanelPluginProvider *provider);
++static void
++wrapper_plug_broadway_proxy_remote_event_result (WrapperPlug *plug,
++                                                 guint handle,
++                                                 gboolean result);
++static void
++wrapper_plug_broadway_set_monitor (WrapperPlug *plug,
++                                   gint monitor);
++static void
++wrapper_plug_broadway_set_geometry (WrapperPlug *plug,
++                                    const GdkRectangle *geometry);
++
++
++
++struct _WrapperPlugBroadway
++{
++  GtkWindow __parent__;
++
++  GdkRectangle geometry;
++  GtkRequisition child_size;
++  GDBusProxy *proxy;
++  GDBusConnection *connection;
++  WrapperExternalExported *skeleton;
++  guint watcher_id;
++  gboolean pointer_is_outside;
++  XfwScreen *xfw_screen;
++};
++
++
++
++G_DEFINE_FINAL_TYPE_WITH_CODE (WrapperPlugBroadway, wrapper_plug_broadway, GTK_TYPE_WINDOW,
++                               G_IMPLEMENT_INTERFACE (WRAPPER_TYPE_PLUG,
++                                                      wrapper_plug_broadway_iface_init))
++
++
++
++static void
++wrapper_plug_broadway_class_init (WrapperPlugBroadwayClass *klass)
++{
++  GObjectClass *gobject_class;
++  GtkWidgetClass *gtkwidget_class;
++
++  gobject_class = G_OBJECT_CLASS (klass);
++  gobject_class->finalize = wrapper_plug_broadway_finalize;
++
++  gtkwidget_class = GTK_WIDGET_CLASS (klass);
++  gtkwidget_class->enter_notify_event = wrapper_plug_broadway_enter_notify_event;
++  gtkwidget_class->leave_notify_event = wrapper_plug_broadway_leave_notify_event;
++  gtkwidget_class->motion_notify_event = wrapper_plug_broadway_motion_notify_event;
++  gtkwidget_class->realize = wrapper_plug_broadway_realize;
++  gtkwidget_class->size_allocate = wrapper_plug_broadway_size_allocate;
++
++  /* GtkWidget::size-allocate is flagged G_SIGNAL_RUN_FIRST so we need to overwrite it */
++  g_signal_override_class_handler ("size-allocate", XFCE_TYPE_PANEL_PLUGIN,
++                                   G_CALLBACK (wrapper_plug_broadway_child_size_allocate));
++}
++
++
++
++static void
++wrapper_plug_broadway_window_state_changed (XfwWindow *window,
++                                            XfwWindowState changed_mask,
++                                            XfwWindowState new_state,
++                                            WrapperPlugBroadway *plug)
++{
++  panel_return_if_fail (XFW_IS_WINDOW (window));
++  panel_return_if_fail (WRAPPER_IS_PLUG_BROADWAY (plug));
++
++  if (!(changed_mask & XFW_WINDOW_STATE_FULLSCREEN))
++    return;
++
++  /* below a fullscreen window, as the Wayland plug moves to the top layer */
++  gtk_window_set_keep_above (GTK_WINDOW (plug), !xfw_window_is_fullscreen (window));
++}
++
++static void
++wrapper_plug_broadway_active_window_changed (XfwScreen *screen,
++                                             XfwWindow *previous_window,
++                                             WrapperPlugBroadway *plug)
++{
++  XfwWindow *window;
++
++  panel_return_if_fail (XFW_IS_SCREEN (screen));
++  panel_return_if_fail (previous_window == NULL || XFW_IS_WINDOW (previous_window));
++  panel_return_if_fail (WRAPPER_IS_PLUG_BROADWAY (plug));
++
++  if (previous_window != NULL)
++    g_signal_handlers_disconnect_by_func (previous_window, wrapper_plug_broadway_window_state_changed, plug);
++
++  window = xfw_screen_get_active_window (screen);
++  if (window != NULL)
++    g_signal_connect_object (window, "state-changed",
++                             G_CALLBACK (wrapper_plug_broadway_window_state_changed), plug, G_CONNECT_DEFAULT);
++}
++
++static void
++wrapper_plug_broadway_init (WrapperPlugBroadway *plug)
++{
++  GtkStyleContext *context;
++  GtkCssProvider *provider;
++
++  plug->geometry.width = 1;
++  plug->geometry.height = 1;
++
++  /* set a minimum size to start with so as not to block plugin allocation (e.g. for systray,
++   * see #849); this will then correct itself through geometry exchanges between socket and plug */
++  gtk_widget_set_size_request (GTK_WIDGET (plug), 16, 16);
++
++  /* add panel css classes so they apply to external plugins as they do to internal ones */
++  context = gtk_widget_get_style_context (GTK_WIDGET (plug));
++  gtk_style_context_add_class (context, "panel");
++  gtk_style_context_add_class (context, "xfce4-panel");
++  gtk_widget_set_name (GTK_WIDGET (plug), "XfcePanelWindowWrapper");
++
++  /* make plug background transparent so it appears as the panel background */
++  provider = gtk_css_provider_new ();
++  gtk_css_provider_load_from_data (provider, "* { background: rgba(0,0,0,0); }", -1, NULL);
++  gtk_style_context_add_provider (context, GTK_STYLE_PROVIDER (provider),
++                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++
++  /* avoid allocation issues with GtkProgressBar style properties: see #911 */
++  gtk_css_provider_load_from_data (provider,
++                                   "progressbar {"
++                                   "-GtkProgressBar-min-vertical-bar-height: 1;"
++                                   "-GtkProgressBar-min-horizontal-bar-width: 1;"
++                                   "}",
++                                   -1, NULL);
++  gtk_style_context_add_provider_for_screen (gdk_screen_get_default (),
++                                             GTK_STYLE_PROVIDER (provider),
++                                             GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++  g_object_unref (provider);
++
++  /* what the layer shell properties of the Wayland plug say, as window
++   * hints: a panel surface above the others, outside the task list */
++  gtk_window_set_type_hint (GTK_WINDOW (plug), GDK_WINDOW_TYPE_HINT_DOCK);
++  gtk_window_set_decorated (GTK_WINDOW (plug), FALSE);
++  gtk_window_set_resizable (GTK_WINDOW (plug), FALSE);
++  gtk_window_set_skip_taskbar_hint (GTK_WINDOW (plug), TRUE);
++  gtk_window_set_skip_pager_hint (GTK_WINDOW (plug), TRUE);
++  gtk_window_set_keep_above (GTK_WINDOW (plug), TRUE);
++  gtk_window_stick (GTK_WINDOW (plug));
++  gtk_window_set_title (GTK_WINDOW (plug), "xfce4-panel");
++
++  /* to catch some pointer enter events that are sometimes not received */
++  gtk_widget_add_events (GTK_WIDGET (plug), GDK_POINTER_MOTION_MASK);
++
++  plug->xfw_screen = xfw_screen_get_default ();
++  wrapper_plug_broadway_active_window_changed (plug->xfw_screen, NULL, plug);
++  g_signal_connect_object (plug->xfw_screen, "active-window-changed",
++                           G_CALLBACK (wrapper_plug_broadway_active_window_changed), plug, G_CONNECT_DEFAULT);
++}
++
++
++
++static void
++wrapper_plug_broadway_finalize (GObject *object)
++{
++  WrapperPlugBroadway *plug = WRAPPER_PLUG_BROADWAY (object);
++
++  if (plug->skeleton != NULL)
++    g_object_unref (plug->skeleton);
++  if (plug->watcher_id != 0)
++    g_bus_unwatch_name (plug->watcher_id);
++  g_object_unref (plug->xfw_screen);
++
++  G_OBJECT_CLASS (wrapper_plug_broadway_parent_class)->finalize (object);
++}
++
++
++
++static gboolean
++wrapper_plug_broadway_enter_notify_event (GtkWidget *widget,
++                                          GdkEventCrossing *event)
++{
++  WrapperPlugBroadway *plug = WRAPPER_PLUG_BROADWAY (widget);
++  const gchar *path = g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (plug->skeleton));
++
++  plug->pointer_is_outside = FALSE;
++  g_dbus_connection_emit_signal (plug->connection, NULL, path, PANEL_DBUS_EXTERNAL_INTERFACE,
++                                 "PointerEnter", NULL, NULL);
++
++  return FALSE;
++}
++
++
++
++static gboolean
++wrapper_plug_broadway_leave_notify_event (GtkWidget *widget,
++                                          GdkEventCrossing *event)
++{
++  WrapperPlugBroadway *plug = WRAPPER_PLUG_BROADWAY (widget);
++  const gchar *path = g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (plug->skeleton));
++
++  plug->pointer_is_outside = TRUE;
++  g_dbus_connection_emit_signal (plug->connection, NULL, path, PANEL_DBUS_EXTERNAL_INTERFACE,
++                                 "PointerLeave", NULL, NULL);
++
++  return FALSE;
++}
++
++
++
++static gboolean
++wrapper_plug_broadway_motion_notify_event (GtkWidget *widget,
++                                           GdkEventMotion *event)
++{
++  WrapperPlugBroadway *plug = WRAPPER_PLUG_BROADWAY (widget);
++
++  if (plug->pointer_is_outside)
++    wrapper_plug_broadway_enter_notify_event (widget, (GdkEventCrossing *) event);
++
++  return FALSE;
++}
++
++
++
++static void
++wrapper_plug_broadway_realize (GtkWidget *widget)
++{
++  WrapperPlugBroadway *plug = WRAPPER_PLUG_BROADWAY (widget);
++  const gchar *path = g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (plug->skeleton));
++
++  g_dbus_connection_emit_signal (plug->connection, NULL, path, PANEL_DBUS_EXTERNAL_INTERFACE,
++                                 "Embedded", NULL, NULL);
++
++  GTK_WIDGET_CLASS (wrapper_plug_broadway_parent_class)->realize (widget);
++}
++
++
++
++static void
++wrapper_plug_broadway_size_allocate (GtkWidget *widget,
++                                     GtkAllocation *allocation)
++{
++  WrapperPlugBroadway *plug = WRAPPER_PLUG_BROADWAY (widget);
++
++  /* acts as an upper bound for allocation (see set_geometry() below) */
++  allocation->width = plug->geometry.width;
++  allocation->height = plug->geometry.height;
++
++  GTK_WIDGET_CLASS (wrapper_plug_broadway_parent_class)->size_allocate (widget, allocation);
++}
++
++
++
++static void
++wrapper_plug_broadway_child_size_allocate (GtkWidget *widget,
++                                           GtkAllocation *allocation)
++{
++  WrapperPlugBroadway *plug;
++  GtkRequisition size;
++
++  /* set socket requisition */
++  gtk_widget_get_preferred_size (widget, NULL, &size);
++  plug = WRAPPER_PLUG_BROADWAY (gtk_widget_get_parent (widget));
++  if (size.width != plug->child_size.width || size.height != plug->child_size.height)
++    {
++      const gchar *path = g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (plug->skeleton));
++      plug->child_size = size;
++      g_dbus_connection_emit_signal (plug->connection, NULL, path, PANEL_DBUS_EXTERNAL_INTERFACE,
++                                     "SetRequisition", g_variant_new ("((ii))", size.width, size.height), NULL);
++    }
++
++  /* avoid allocation warnings */
++  if (allocation->width <= 1 && size.width > 1)
++    allocation->width = size.width;
++  if (allocation->height <= 1 && size.height > 1)
++    allocation->height = size.height;
++
++  g_signal_chain_from_overridden_handler (widget, allocation);
++}
++
++
++
++static void
++wrapper_plug_broadway_iface_init (WrapperPlugInterface *iface)
++{
++  iface->proxy_provider_signal = wrapper_plug_broadway_proxy_provider_signal;
++  iface->proxy_remote_event_result = wrapper_plug_broadway_proxy_remote_event_result;
++  iface->set_monitor = wrapper_plug_broadway_set_monitor;
++  iface->set_geometry = wrapper_plug_broadway_set_geometry;
++}
++
++
++
++static void
++wrapper_plug_broadway_proxy_provider_signal (WrapperPlug *plug,
++                                             XfcePanelPluginProviderSignal provider_signal,
++                                             XfcePanelPluginProvider *provider)
++{
++  wrapper_plug_proxy_method_call (WRAPPER_PLUG_BROADWAY (plug)->proxy, "ProviderSignal",
++                                  g_variant_new ("(u)", provider_signal));
++}
++
++
++
++static void
++wrapper_plug_broadway_proxy_remote_event_result (WrapperPlug *plug,
++                                                 guint handle,
++                                                 gboolean result)
++{
++  wrapper_plug_proxy_method_call (WRAPPER_PLUG_BROADWAY (plug)->proxy, "RemoteEventResult",
++                                  g_variant_new ("(ub)", handle, result));
++}
++
++
++
++static void
++wrapper_plug_broadway_set_monitor (WrapperPlug *plug,
++                                   gint monitor)
++{
++  /* the geometry is in root coordinates, which cover every monitor */
++}
++
++
++
++static void
++wrapper_plug_broadway_set_geometry (WrapperPlug *plug,
++                                    const GdkRectangle *geometry)
++{
++  WRAPPER_PLUG_BROADWAY (plug)->geometry = *geometry;
++
++  /* acts as a lower bound for allocation (see size_allocate() above) */
++  gtk_widget_set_size_request (GTK_WIDGET (plug), geometry->width, geometry->height);
++
++  if (geometry->x == OFFSCREEN && geometry->y == OFFSCREEN)
++    {
++      gtk_widget_hide (GTK_WIDGET (plug));
++    }
++  else
++    {
++      gtk_window_move (GTK_WINDOW (plug), geometry->x, geometry->y);
++      gtk_window_resize (GTK_WINDOW (plug), geometry->width, geometry->height);
++      gtk_widget_show (GTK_WIDGET (plug));
++    }
++}
++
++
++
++static gboolean
++wrapper_plug_broadway_handle_pointer_is_outside (WrapperExternalExported *skeleton,
++                                                 GDBusMethodInvocation *invocation,
++                                                 WrapperPlugBroadway *plug)
++{
++  GdkDevice *device;
++  GdkWindow *window;
++
++  plug->pointer_is_outside = FALSE;
++  device = gdk_seat_get_pointer (gdk_display_get_default_seat (gdk_display_get_default ()));
++  if (device != NULL)
++    {
++      /* see panel_window_pointer_is_outside() about the reliability of this check on Broadway */
++      window = gdk_device_get_window_at_position (device, NULL, NULL);
++      plug->pointer_is_outside = window == NULL
++                                 || gdk_window_get_effective_toplevel (window)
++                                      != gtk_widget_get_window (GTK_WIDGET (plug));
++    }
++
++  wrapper_external_exported_complete_pointer_is_outside (skeleton, invocation, plug->pointer_is_outside);
++
++  return G_DBUS_METHOD_INVOCATION_HANDLED;
++}
++
++
++
++static void
++wrapper_plug_broadway_name_vanished (GDBusConnection *connection,
++                                     const gchar *name,
++                                     gpointer plug)
++{
++  g_critical ("Name %s lost on D-Bus", name);
++  g_object_set_data (plug, "exit-code", GINT_TO_POINTER (PLUGIN_EXIT_NAME_LOST));
++  gtk_main_quit ();
++}
++
++
++
++static void
++wrapper_plug_broadway_name_lost (GDBusConnection *connection,
++                                 const gchar *name,
++                                 gpointer loop)
++{
++  g_main_loop_quit (loop);
++}
++
++
++
++static void
++wrapper_plug_broadway_name_acquired (GDBusConnection *connection,
++                                     const gchar *name,
++                                     gpointer loop)
++{
++  g_object_set_data (G_OBJECT (connection), "name-acquired", GINT_TO_POINTER (TRUE));
++  g_main_loop_quit (loop);
++}
++
++
++
++static void
++wrapper_plug_broadway_own_name (GTask *task,
++                                gpointer connection,
++                                gpointer name,
++                                GCancellable *cancellable)
++{
++  GMainContext *context;
++  GMainLoop *loop;
++
++  context = g_main_context_new ();
++  g_main_context_push_thread_default (context);
++  loop = g_main_loop_new (context, FALSE);
++  g_bus_own_name_on_connection (connection, name,
++                                G_BUS_NAME_OWNER_FLAGS_NONE,
++                                wrapper_plug_broadway_name_acquired,
++                                wrapper_plug_broadway_name_lost,
++                                loop, NULL);
++  g_main_loop_run (loop);
++  g_main_loop_unref (loop);
++  g_main_context_unref (context);
++}
++
++
++
++GtkWidget *
++wrapper_plug_broadway_new (gint unique_id,
++                           GDBusProxy *proxy,
++                           GError **error)
++{
++  WrapperPlugBroadway *plug;
++  WrapperExternalExported *skeleton;
++  GDBusConnection *connection;
++  GTask *task;
++  gchar *path, *name;
++
++  skeleton = wrapper_external_exported_skeleton_new ();
++  connection = g_dbus_proxy_get_connection (proxy);
++  path = g_strdup_printf (PANEL_DBUS_PLUGIN_PATH, unique_id);
++  g_dbus_interface_skeleton_export (G_DBUS_INTERFACE_SKELETON (skeleton), connection, path, error);
++  g_free (path);
++  if (*error != NULL)
++    return NULL;
++
++  task = g_task_new (connection, NULL, NULL, NULL);
++  name = g_strdup_printf (PANEL_DBUS_PLUGIN_NAME, unique_id);
++  g_task_set_task_data (task, name, NULL);
++  g_task_run_in_thread_sync (task, wrapper_plug_broadway_own_name);
++  g_object_unref (task);
++  if (!g_object_get_data (G_OBJECT (connection), "name-acquired"))
++    {
++      g_set_error (error, 0, 0, "Failed to acquire name %s on D-Bus", name);
++      g_free (name);
++      return NULL;
++    }
++
++  plug = g_object_new (WRAPPER_TYPE_PLUG_BROADWAY, NULL);
++  g_signal_connect (skeleton, "handle-pointer-is-outside",
++                    G_CALLBACK (wrapper_plug_broadway_handle_pointer_is_outside), plug);
++  plug->watcher_id = g_bus_watch_name_on_connection (connection, name,
++                                                     G_BUS_NAME_WATCHER_FLAGS_NONE,
++                                                     NULL, wrapper_plug_broadway_name_vanished,
++                                                     plug, NULL);
++  plug->proxy = proxy;
++  plug->connection = connection;
++  plug->skeleton = skeleton;
++
++  g_free (name);
++
++  return GTK_WIDGET (plug);
++}
+diff -ruN a/wrapper/wrapper-plug-broadway.h b/wrapper/wrapper-plug-broadway.h
+--- a/wrapper/wrapper-plug-broadway.h	1969-12-31 19:00:00.000000000 -0500
++++ b/wrapper/wrapper-plug-broadway.h	2026-11-25 03:07:35.598876485 -0500
+@@ -0,0 +1,36 @@
++/*
++ * Copyright (C) 2022 Gaël Bonithon <gael@xfce.org>
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program; if not, write to the Free Software Foundation, Inc.,
++ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ */
++
++#ifndef __WRAPPER_PLUG_BROADWAY_H__
++#define __WRAPPER_PLUG_BROADWAY_H__
++
++#include <gtk/gtk.h>
++
++G_BEGIN_DECLS
++
++#define WRAPPER_TYPE_PLUG_BROADWAY (wrapper_plug_broadway_get_type ())
++G_DECLARE_FINAL_TYPE (WrapperPlugBroadway, wrapper_plug_broadway, WRAPPER, PLUG_BROADWAY, GtkWindow)
++
++GtkWidget *
++wrapper_plug_broadway_new (gint unique_id,
++                          GDBusProxy *proxy,
++                          GError **error);
++
++G_END_DECLS
++
++#endif /* ! __WRAPPER_PLUG_BROADWAY_H__ */
+diff -ruN a/wrapper/wrapper-plug.c b/wrapper/wrapper-plug.c
+--- a/wrapper/wrapper-plug.c	2026-11-21 06:55:22.000000000 -0500
++++ b/wrapper/wrapper-plug.c	2026-11-25 03:07:35.621094393 -0500
+@@ -22,6 +22,12 @@
+ #include "wrapper-plug-x11.h"
+ #endif
+ 
++#ifdef ENABLE_BROADWAY
++#include "wrapper-plug-broadway.h"
++
++#include <gdk/gdkbroadway.h>
++#endif
++
+ #ifdef HAVE_GTK_LAYER_SHELL
+ #include "wrapper-plug-wayland.h"
+ 
+@@ -56,6 +62,10 @@
+   if (WINDOWING_IS_X11 ())
+     return wrapper_plug_x11_new (socket_id, proxy);
+ #endif
++#ifdef ENABLE_BROADWAY
++  if (GDK_IS_BROADWAY_DISPLAY (gdk_display_get_default ()))
++    return wrapper_plug_broadway_new (unique_id, proxy, error);
++#endif
+ #ifdef HAVE_GTK_LAYER_SHELL
+   if (gtk_layer_is_supported ())
+     return wrapper_plug_wayland_new (unique_id, proxy, error);

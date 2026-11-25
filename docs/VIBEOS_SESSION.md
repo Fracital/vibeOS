@@ -347,6 +347,59 @@ rebuilding those, and dynamic linking
 with pthreads and function pointer cast emulation is not proven in this
 toolchain. A shared module needs neither.
 
+### Optional panel plugins: Whisker Menu and Docklike
+
+Two upstream panel plugins ship with the session but are not on the
+default panel: Whisker Menu 2.10.1 (`whiskermenu`) and Docklike Taskbar
+0.5.1 (`docklike`). Both are listed in the panel's Panel > Add New Items
+dialog, and App Manager's "Panel plugins" section (`src/dom/apps.ts`)
+runs the stock `xfce4-panel --add=NAME` for them. A plugin is removed from
+its own right-click menu (Remove) or from Panel Preferences > Items.
+`build-xfce-panel-wasm.sh` fetches the release tarballs (SHA-256 pinned),
+compiles their sources from the file lists of their `meson.build` files
+without Meson, and builds their `.desktop` files with `msgfmt`. Neither
+plugin's source is changed.
+
+- Whisker Menu (GPL-2.0-or-later) is linked into xfce4-panel, so it is
+  in `gtk-shell.wasm`, and runs internal. It registers with
+  `XFCE_PANEL_PLUGIN_REGISTER`, whose `xfce_panel_module_construct` is
+  renamed at compile time to `whiskermenu_xfce_panel_module_construct`
+  and found through a second table of the static plugin registry
+  (`panel-module-static.c`).
+- Docklike (GPL-3.0-or-later) cannot join `gtk-shell.wasm`, which has
+  GPL-2.0-only code (xfce4-notifyd). It runs as upstream runs any
+  external plugin: the panel spawns `/usr/lib/xfce4/panel/wrapper-2.0`
+  (its own module, `wrapper-2.0.wasm`, about 14 MB) with
+  `/usr/lib/xfce4/panel/plugins/libdocklike.so` as the module path. That
+  path is a text file in the rootfs, there for the panel's existence
+  check; the wrapper finds Docklike's construct function in its own
+  static table. The wrapper exports the `_vibeos_native_shell_*`
+  functions, and the Broadway screen of libxfce4windowing
+  (`xfw-screen-broadway.c`, `native_shell_start`) subscribes to the
+  page's window list in `xfce4-panel` and `wrapper-2.0`, so Docklike sees
+  the same windows as the panel's tasklist, HTML windows included. The
+  wrapper links this checkout's `xfw-screen-broadway.c`, compiled with the
+  deps build's command, because the archive in `.parity/xfce-deps` may
+  predate `wrapper-2.0` in that list.
+- Broadway has no XEmbed and no layer shell. The patch
+  `xfce4-panel-e801d6e2-external-plugins.patch` adds a Broadway variant
+  of the Wayland external wrapper: the plugin's window is an undecorated
+  DOCK window kept above, and the panel sends it the root position of
+  the plugin's slot (the slot's allocation plus the panel window's
+  origin) whenever either changes. `src/dom/gtkWm.ts` keeps the
+  wrapper's DOCK windows stacked above the panel's.
+
+What does not work: the standalone `xfce-panel` page has no
+`wrapper-2.0` program, so Docklike is listed there but does not start;
+`xfce4-popup-whiskermenu` is not built; and the Tango theme has no
+`user-bookmarks`, `document-open-recent` or `avatar-default` icon, so
+Whisker shows the missing-image icon for Favorites, Recently Used and
+the user picture. Docklike takes a group's icon from the `.desktop` file
+whose id matches the window's class id, as upstream does; an HTML
+window's class id is its vibeOS app id or window id (`settings`,
+`vo-window-2`), not `vibeos-<app-id>`, so HTML windows get the generic
+`application-x-executable` icon.
+
 Every program, shared or not, is compiled once per page:
 `proc-worker.js` gives the Emscripten loader an `instantiateWasm` hook
 that asks the kernel for the program's module, and `proc-kernel.mjs`

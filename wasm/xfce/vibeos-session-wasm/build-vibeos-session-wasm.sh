@@ -241,6 +241,7 @@ programs=(
 	"notify-send createNotifySend 0 notifyd-wasm/notify-send-browser-link.sh notifyd-wasm/libnotify-build"
 	"xfce4-about createXfce4About 1 own -"
 	"xfce4-panel createXfcePanel 1 xfce-panel-wasm/browser-link.sh xfce-panel-wasm/build"
+	"wrapper-2.0 createXfcePanelWrapper 1 xfce-panel-wasm/wrapper-browser-link.sh xfce-panel-wasm/build"
 	"xfdesktop createXfdesktop 1 xfdesktop-wasm/browser-link.sh xfdesktop-wasm/build"
 	"xfce4-session createXfce4Session 1 xfce-session-wasm/browser-link-xfce4-session.sh xfce-session-wasm/build"
 	"xfce4-session-logout createXfce4SessionLogout 1 xfce-session-wasm/browser-link-xfce4-session-logout.sh xfce-session-wasm/build"
@@ -250,6 +251,9 @@ programs=(
 	"busybox create_busybox 0 own -"
 )
 aliases=(xfrun4=xfce4-appfinder Thunar=thunar)
+# programs whose descriptor is not in /usr/bin: NAME=PATH, where upstream
+# installs them (the panel starts wrapper-2.0 from HELPERDIR, /usr/lib/xfce4/panel)
+helpers=(wrapper-2.0=/usr/lib/xfce4/panel/wrapper-2.0)
 
 # Shared modules: NAME FACTORY PROGRAM... One module holds these programs,
 # with GTK and the rest of the stack once (multicall.py): every process of
@@ -307,8 +311,13 @@ stage2() {
 	# Thunar is the session manager's spelling of thunar)
 	for entry in "${programs[@]}"; do
 		read -r name _ <<< "$entry"
-		[[ "$name" == busybox ]] && continue
+		[[ "$name" == busybox || " ${helpers[*]} " == *" $name="* ]] && continue
 		printf '#!vibeos-wasm %s\n' "$name" > "$root/usr/bin/$name"
+	done
+	for entry in "${helpers[@]}"; do
+		mkdir -p "$root/$(dirname "${entry#*=}")"
+		printf '#!vibeos-wasm %s\n' "${entry%%=*}" > "$root/${entry#*=}"
+		chmod 755 "$root/${entry#*=}"
 	done
 	for entry in "${aliases[@]}"; do
 		rm -f -- "$root/usr/bin/${entry%%=*}"
@@ -402,7 +411,9 @@ relink_saved() {
 	[[ -s "$script" ]] || fail "missing saved link $script (run that program's build)"
 	[[ -s "$nofd_obj" ]] || fail "missing $nofd_obj (run --stage=1)"
 	case "$name" in
-	xfce4-panel)
+	# the window list of the panel's libxfce4windowing (the tasklist,
+	# Docklike in wrapper-2.0), fed by the page (proc-worker.js nativeShell)
+	xfce4-panel | wrapper-2.0)
 		extra_exports='_vibeos_native_shell_begin,_vibeos_native_shell_window,_vibeos_native_shell_end,_vibeos_native_shell_icon'
 		;;
 	esac
