@@ -96,3 +96,36 @@ test('failed boot rolls back previously started components and never reports rea
 	assert.equal(runtime.ready('notifyd'), false);
 	assert.equal(stopped, 1);
 });
+
+test('independent settings launches receive exact WM geometry before disposal', async () => {
+	const order = [];
+	const { runtime, events } = fixture([descriptor('settings', async (host, ctx) => {
+		order.push(['start',ctx.id,ctx.portId,ctx.argv]);
+		await host.openView({title: ctx.argv[0]});
+		return {
+			beforeClose(geometry) { order.push(['geometry',ctx.id,geometry]); },
+			dispose() { order.push(['dispose',ctx.id]); },
+		};
+	}, {startup:'on-demand',instancePolicy:'per-launch',replaces:['manager','appearance']})], '?native-settings=1');
+	await runtime.launch(['manager']);
+	await runtime.launch(['appearance']);
+	assert.deepEqual(runtime.instances('settings'), ['settings:1','settings:2']);
+	assert.deepEqual(events.filter(e=>e[0]==='open').map(e=>e[1]), ['settings:1','settings:2']);
+	await assert.rejects(runtime.viewClosed('settings:1'), /geometry required/);
+	assert.equal(runtime.instances('settings').length,2);
+	const geometry={width:640,height:480,maximized:false,fullscreen:false};
+	await runtime.viewClosed('settings:1',geometry);
+	assert.deepEqual(order.slice(-2), [['geometry','settings:1',geometry],['dispose','settings:1']]);
+	assert.deepEqual(runtime.instances('settings'), ['settings:2']);
+	await runtime.dispose();
+});
+test('persistent service remains alive after view closes', async () => {
+	let closed=0, stopped=0;
+	const { runtime } = fixture([descriptor('appfinder', () => ({
+		beforeClose() { closed++; }, dispose() { stopped++; }
+	}), {startup:'on-demand',closePolicy:'keep-running',busNames:['org.xfce.Appfinder']})], '?native-appfinder=1');
+	await runtime.launch(['appfinder']);
+	await runtime.viewClosed('appfinder',{width:400,height:300,maximized:true,fullscreen:false});
+	assert.equal(closed,1); assert.equal(stopped,0); assert.equal(runtime.ready('appfinder'),true);
+	await runtime.dispose(); assert.equal(stopped,1);
+});
