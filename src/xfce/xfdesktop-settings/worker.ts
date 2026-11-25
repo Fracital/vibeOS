@@ -30,12 +30,12 @@ export async function start(host:NativePortHost,ctx:NativePortContext):Promise<N
 	});
 	const size=await xfdesktop_settings_default_size(channel);
 	await host.openView({title:'Desktop',width:size.width>0?size.width:653,height:size.height>0?size.height:563,resizable:true});
-	let dead=false;
+	let dead=false,shortcutsReady=false;
 	let tree:SpecialIconRow[]=[];
 	const iconTimer:IconSizeTimer={value:48};
 	const iconUrls:Record<string,string>={};
 	const accelerators=new DesktopAccelerators(ctx.services.fs,ctx.services.env,()=>publishShortcuts());
-	function publishShortcuts(){if(!dead)send('shortcuts',{sections:xfdesktop_keyboard_shortcut_settings_init(accelerators),icons:iconUrls});}
+	function publishShortcuts(){if(!dead&&shortcutsReady)send('shortcuts',{sections:xfdesktop_keyboard_shortcut_settings_init(accelerators),icons:iconUrls});}
 	try{
 		await accelerators.xfdesktop_keyboard_shortcuts_init();
 		background=new BackgroundSettings(bindings,ctx.services,ctx.id,snapshot=>send('background',snapshot),error);
@@ -48,7 +48,7 @@ export async function start(host:NativePortHost,ctx:NativePortContext):Promise<N
 			const icon=await ctx.services.icons.lookup(name,16);
 			if(icon)iconUrls[name]=icon.url;
 		}
-		publishShortcuts();
+		shortcutsReady=true;publishShortcuts();
 	}catch(e){error(String(e));}
 	const dispose=async()=>{
 		if(dead)return;dead=true;

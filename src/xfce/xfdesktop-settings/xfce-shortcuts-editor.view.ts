@@ -14,6 +14,8 @@ export class ShortcutsEditorView{
 	private buttons=new Map<string,GtkButton>();
 	private capture?:{dialog:GtkDialog;release:()=>void;unmount:()=>void;path:string;label:string};
 	constructor(private context:ViewContext){
+		Object.assign(this.root.element.style,{minHeight:'0',minWidth:'0'});
+		Object.assign(this.grid.element.style,{gridTemplateColumns:'minmax(0,1fr) max-content',minWidth:'0'});
 		const scroll=new GtkScrolledWindow({visible:true,hexpand:true,vexpand:true});scroll.add(this.grid);this.root.packStart(scroll,true,true);
 	}
 	xfce_shortcuts_editor_create_contents(sections:EditorSection[],icons:Record<string,string>):void{

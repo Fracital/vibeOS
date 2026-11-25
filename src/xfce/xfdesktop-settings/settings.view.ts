@@ -16,14 +16,18 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const widgets=new Map<string,GtkWidget>();let applying=false;
 	const register=<T extends GtkWidget>(id:string,w:T):T=>{widgets.set(id,w);w.setProperty('name',id);return w;};
 	const root=new GtkBox({orientation:'vertical',spacing:2,...visible});
-	root.element.style.height='100%';ctx.root.append(root.element);
+	Object.assign(root.element.style,{height:'100%',minWidth:'0',minHeight:'0',boxSizing:'border-box',overflow:'hidden'});ctx.root.append(root.element);
 	const notebook=new GtkNotebook({...visible,...margins(6),hexpand:true,vexpand:true});
 	root.packStart(notebook,true,true);
 	// The notebook's content is constrained to the dialog rather than taking
 	// the entire shortcut grid's natural height.
-	notebook.element.style.minHeight='0';
+	Object.assign(notebook.element.style,{display:'flex',flexDirection:'column',minHeight:'0',minWidth:'0'});
+	// The GTK notebook allocates its page stack below the tab strip. Its
+	// scrolled children must not dictate the dialog's minimum content size.
+	const stack=notebook.element.querySelector<HTMLElement>(':scope > .g-stack')!;
+	Object.assign(stack.style,{flex:'1 1 0',minHeight:'0',minWidth:'0',gridTemplateRows:'minmax(0,1fr)',gridTemplateColumns:'minmax(0,1fr)'});
 	const box=(orientation:'horizontal'|'vertical',spacing=0,props:WidgetProperties={})=>new GtkBox({orientation,spacing,...visible,...props});
-	const page=(spacing:number)=>box('vertical',spacing,margins(12));
+	const page=(spacing:number)=>{const p=box('vertical',spacing,margins(12));Object.assign(p.element.style,{minHeight:'0',minWidth:'0'});return p;};
 	const check=(id:string,label:string,active=false,props:WidgetProperties={})=>{
 		const w=register(id,new GtkCheckButton({label:strip(label),active,...visible,...props}));
 		w.connect('toggled',()=>{if(!applying)ctx.send('setting',{widget:id,property:'active',value:w.getActive()});});return w;
@@ -35,11 +39,15 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const spin=(id:string,lower:number,upper:number,step:number,value:number,pageIncrement:number)=>{
 		const adjustment=new GtkAdjustment({lower,upper,value,'step-increment':step,'page-increment':pageIncrement});
 		const w=register(id,new GtkSpinButton({adjustment,...visible,halign:'start',numeric:true}));
+		// GtkSpinButton requests space for the largest adjustment value, not
+		// the browser input's default 20 characters.
+		w.input.size=Math.max(3,String(upper).length);w.input.style.flex='0 1 auto';w.input.style.width=Math.max(3,String(upper).length)+'ch';
 		w.connect('value-changed',()=>{if(!applying)ctx.send('setting',{widget:id,property:'value',value:w.getValue()});});return w;
 	};
 	const label=(text:string,props:WidgetProperties={})=>new GtkLabel({label:strip(text),xalign:0,...visible,...props});
 	const frame=(title:string,content:GtkWidget,id?:string)=>{
-		const f=new GtkFrame({label:title,'shadow-type':'none',...visible});f.add(content);if(id)register(id,f);return f;
+		const f=new GtkFrame({label:title,'shadow-type':'none',...visible});f.add(content);Object.assign(f.element.style,{border:'0',padding:'0',margin:'0',minWidth:'0',minHeight:'0'});
+		const legend=f.element.querySelector<HTMLElement>('legend');if(legend)legend.style.fontWeight='bold';if(id)register(id,f);return f;
 	};
 	const addChecks=(parent:GtkBox,list:[string,string,boolean?,number?][])=>{
 		for(const [id,text,value,indent] of list)parent.packStart(check(id,text,value,indent?{'margin-start':indent}:{}),false,true);
@@ -123,7 +131,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const files=page(12);
 	const disabled=register('infobar_file_launcher_icons_disabled',new GtkInfoBar({visible:false}));
 	disabled.getContentArea().add(label('File/Launcher icons are not enabled. You can enable them from the "Desktop Icons" tab.',{wrap:true}));files.packStart(disabled);
-	const fileContent=register('tab_file_launcher_icons_content',box('vertical',18));
+	const fileContent=register('tab_file_launcher_icons_content',box('vertical',18));fileContent.element.style.minHeight='0';
 	const general=box('vertical',6,{'margin-start':12,'margin-top':6});
 	addChecks(general,[['chk_show_hidden_files','Show hidden files on the desktop'],['chk_show_thumbnails','Show thumbnails',true],['chk_show_delete_option','Show "Delete" option in file context menu',true],['chk_sort_folders_before_files','Arrange folders before files',true]]);
 	fileContent.packStart(frame('General',general));
@@ -133,7 +141,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const tree=new GtkTreeStore(),treeView=register('treeview_default_icons',new GtkTreeView({model:tree,...visible,'headers-visible':false}));
 	treeView.appendColumn(new GtkTreeViewColumn({textColumn:1,iconColumn:0,iconSize:16,spacing:6,expand:true}));
 	const treeScroll=new GtkScrolledWindow({...visible,'margin-start':12,'margin-top':6,'shadow-type':'etched-in',vexpand:true});treeScroll.add(treeView);
-	fileContent.packStart(frame('Default Icons',treeScroll),true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,'File/Launcher Icons');
+	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});treeScroll.element.style.flex='1 1 0';fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,'File/Launcher Icons');
 	const shortcuts=new ShortcutsEditorView(ctx);
 	const keyboard=page(12);keyboard.packStart(shortcuts.root,true,true);keyboard.element.style.minHeight='0';notebook.appendPage(keyboard,'Keyboard Shortcuts');
 	const actions=box('horizontal',6,margins(2));const help=new GtkButton({label:'Help',...visible});help.connect('clicked',()=>ctx.send('help'));
