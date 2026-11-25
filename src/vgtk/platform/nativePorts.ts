@@ -5,7 +5,7 @@ import { XfconfClient } from './xfconfChannel';
 import type { Variant, Unsubscribe } from './types';
 import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult} from './cli';
 
-export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox'] as const;
+export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'] as const;
 export type NativePortId = typeof nativePortIds[number];
 
 export function enabledNativePorts(search: string): NativePortId[] {
@@ -140,6 +140,15 @@ export class NativePortRegistry {
 		}));
 	}
 	program(argv0: string): NativePortId | undefined { return this.programs.get(basename(argv0)); }
+	route(search:string,argv:readonly string[]):'cli'|'gui'|'wasm'{
+		const name=basename(argv[0]??''),id=this.program(name),port=id&&this.ports.get(id);
+		if(!port||!enabledNativePorts(search).includes(port.id))return 'wasm';
+		if(port.cli?.names.includes(name)){
+			if(!port.cli.matches||port.cli.matches(argv))return 'cli';
+			if(!port.view)return 'wasm';
+		}
+		return 'gui';
+	}
 }
 
 export interface NativePortAdapter {
@@ -251,7 +260,7 @@ export class NativePortRuntime {
 	async startBoot(): Promise<void> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		// Xfconf must own its name before any other component reads settings.
-		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox'];
+		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
 		try {
 			for (const id of order) {
 				const port = this.selected.get(id);
@@ -271,7 +280,7 @@ export class NativePortRuntime {
 	async runCli(io:NativeCliInvocation):Promise<NativeCliResult>{
 		if(this.disposed)throw Error('Native port runtime is disposed');
 		const name=basename(io.argv[0]??''),id=this.registry.program(name),port=id&&this.selected.get(id);
-		if(!port||!port.cli?.names.includes(name))throw Error('No enabled native CLI descriptor: '+name);
+		if(!port||!port.cli||this.registry.route(this.search,io.argv)!=='cli')throw Error('No enabled native CLI descriptor: '+name);
 		if(!Number.isSafeInteger(io.pid)||io.pid<=0)throw Error('Native CLI requires an allocated kernel PID');
 		return validateCliResult(await port.cli.run(io,this.services));
 	}
@@ -279,7 +288,9 @@ export class NativePortRuntime {
 		const id = this.registry.program(argv[0] ?? '');
 		const port = id && this.selected.get(id);
 		if (!port) return false;
-		if(port.cli?.names.includes(basename(argv[0])))throw Error('Native CLI requires kernel invocation: '+argv[0]);
+		const route=this.registry.route(this.search,argv);
+		if(route==='cli')throw Error('Native CLI requires kernel invocation: '+argv[0]);
+		if(route==='wasm')return false;
 		const instanceId = port.instancePolicy === 'per-launch' ? port.id + ':' + this.nextInstance++ : port.id;
 		await this.serial(instanceId, () => this.start(port, argv, instanceId));
 		return true;
@@ -290,7 +301,7 @@ export class NativePortRuntime {
 	}
 	private async launchSessionClient(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):Promise<SessionClientLaunch>{
 		const id=this.registry.program(argv[0]??''),port=id&&this.selected.get(id);
-		if(!port){
+		if(!port||this.registry.route(this.search,argv)!=='gui'){
 			if(!this.adapter.spawnGuest)throw Error('Guest session client launcher unavailable');
 			const pid=await this.adapter.spawnGuest(argv,options);
 			if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Guest session client has no allocated PID');

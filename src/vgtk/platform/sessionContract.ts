@@ -20,6 +20,7 @@ export interface SessionPortHost {
 	startBoot():Promise<void>;
 	launch(argv:string[]):Promise<boolean>;
 	replaces(argv0:string):boolean;
+	route(argv:readonly string[]):'cli'|'gui'|'wasm';
 	dispose():Promise<void>;
 }
 export type SessionPortFactory = (search:string,base:string)=>Promise<SessionPortHost>;

@@ -16,10 +16,12 @@ export interface NativeCliInvocation {
 export type NativeCliResult={code:number}|{signal:number};
 export interface NativeCliDescriptor {
 	readonly names:readonly string[];
+	// Synchronous, pure predicate evaluated before kernel allocation.
+	matches?(argv:readonly string[]):boolean;
 	run(io:NativeCliInvocation,services:PlatformServices):Promise<NativeCliResult>;
 }
 export function validateCliResult(result:NativeCliResult):NativeCliResult{
-	if('code' in result&&Number.isInteger(result.code)&&result.code>=0&&result.code<=255)return {code:result.code};
-	if('signal' in result&&Number.isInteger(result.signal)&&result.signal>0&&result.signal<=64)return {signal:result.signal};
+	if('code' in result&&!('signal' in result)&&Number.isInteger(result.code)&&result.code>=0&&result.code<=255)return {code:result.code};
+	if('signal' in result&&!('code' in result)&&Number.isInteger(result.signal)&&result.signal>0&&result.signal<=64)return {signal:result.signal};
 	throw Error('Invalid native CLI wait status');
 }

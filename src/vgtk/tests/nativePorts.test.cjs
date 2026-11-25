@@ -21,7 +21,7 @@ function fixture(ports, search) {
 test('default off, all switch, per-port override, missing build and collisions', () => {
 	assert.deepEqual(enabledNativePorts(''), []);
 	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel']);
-	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 17);
+	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 18);
 	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['settings','xfwm4-settings']);
 	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
 	assert.equal(registry.program('xfce4-panel'), 'panel');
@@ -236,4 +236,24 @@ test('disposing startup cancels the pending modal before waiting on queues',asyn
 	await mounting;await runtime.dispose();
 	await assert.rejects(start,/disposed/);
 	assert.equal(cancelled,1);
+});
+
+test('CLI predicates preserve ordinary GUI launch and disabled or nonmatching wasm routes',async()=>{
+	let launched=0;
+	const {registry,runtime}=fixture([
+		descriptor('xfwm4-settings',()=>{launched++;return {dispose(){}};},{
+			startup:'on-demand',view:()=>{},cli:{names:['xfwm4-settings'],matches:argv=>argv.includes('--version'),async run(){return {code:0};}},
+		}),
+		descriptor('fastfetch',()=>{throw Error('not a GUI');},{
+			startup:'on-demand',cli:{names:['fastfetch'],matches:argv=>argv.includes('--json'),async run(){return {code:0};}},
+		}),
+	],'?native-xfwm4-settings=1&native-fastfetch=1');
+	assert.equal(registry.route('?native-xfwm4-settings=1',['/usr/bin/xfwm4-settings','--version']),'cli');
+	assert.equal(registry.route('?native-xfwm4-settings=1',['xfwm4-settings']),'gui');
+	assert.equal(registry.route('', ['xfwm4-settings','--version']),'wasm');
+	assert.equal(registry.route('?native-fastfetch=1',['fastfetch']),'wasm');
+	assert.equal(await runtime.launch(['fastfetch']),false);
+	await runtime.launch(['xfwm4-settings']);assert.equal(launched,1);
+	await assert.rejects(runtime.launch(['xfwm4-settings','--version']),/kernel invocation/);
+	await runtime.dispose();
 });

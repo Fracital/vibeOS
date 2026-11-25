@@ -565,7 +565,7 @@ async function main() {
 	}
 	// A standalone session cannot silently ignore a requested port. Keep
 	// these ids in sync with src/vgtk/platform/nativePorts.ts.
-	const portIds = ['panel','xfdesktop','notifyd','taskmanager','appfinder','xfconfd','session','settings','xfwm4-settings','xfdesktop-settings','about','xfconf-query','notifyd-config','thunar','terminal','mousepad','fastfetch','busybox'];
+	const portIds = ['panel','xfdesktop','notifyd','taskmanager','appfinder','xfconfd','session','settings','xfwm4-settings','xfdesktop-settings','about','xfconf-query','notifyd-config','thunar','terminal','mousepad','fastfetch','busybox','screenshooter'];
 	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
 		throw new Error('Native port host unavailable in this session');
 	await startBus();

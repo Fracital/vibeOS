@@ -325,6 +325,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		startService:id=>rpc.call('startService',[id],[],id==='session'?null:60000),
 		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;},
 		launch:argv=>rpc.call('launch',[argv]),
+		route:argv=>registry.route(search,argv),
 		replaces:argv0=>metadata.some(m=>m.replaces.some(p=>basename(p)===basename(argv0))),
 		dispose,
 	};
