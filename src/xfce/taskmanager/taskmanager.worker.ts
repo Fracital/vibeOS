@@ -15,7 +15,7 @@ const priorityValues = [15, 5, 0, -5, -15];
 const decoder = new TextDecoder();
 
 export async function createWorker(context: WorkerContext): Promise<WorkerProgram> {
-	const { fs, xfconf, processes } = context.services;
+	const { fs, xfconf, processes, icons } = context.services;
 	const backend = new TaskManagerLinux(fs);
 	let passwd = '';
 	try {
@@ -42,6 +42,16 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 	let sampleSequence = 0;
 	let ready = false;
 	let currentRows: TaskRow[] = [];
+	let settingsIconUrl: string | undefined;
+	let iconUnsubscribe: (() => void) | undefined;
+	const loadIcon = async () => {
+		try {
+			const icon = await icons?.lookup('preferences-system-symbolic', 16, 1, { symbolic: true });
+			if (!disposed) { settingsIconUrl = icon?.url; if (ready) publish(); }
+		} catch (error) {
+			reportError(error);
+		}
+	};
 
 	const reportError = (error: unknown): void => {
 		if (!disposed) context.send('error', String(error));
@@ -56,7 +66,7 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 			settings: { ...snapshot },
 			ownerUid,
 			info: systemInfo ? { ...systemInfo } : null,
-			sampleSequence,
+			sampleSequence, settingsIconUrl,
 			rows: currentRows.map(row => ({ ...row })),
 			// Stable IDs describe hierarchy without duplicating entire process rows.
 			tree: snapshot['process-tree'] ? createProcessTree(currentRows).map(serializeNode) : null,
@@ -99,6 +109,8 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 		await settings.setProperty('columns-positions', null);
 	}
 	ready = true;
+	await loadIcon();
+	iconUnsubscribe = icons?.subscribe(() => { void loadIcon(); });
 	manager.settingChanged(settings.getProperty('more-precision'), settings.getProperty('full-command-line'));
 	await collectData();
 
@@ -144,6 +156,7 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 			disposed = true;
 			if (timer !== undefined) clearTimeout(timer);
 			settings.dispose();
+			iconUnsubscribe?.();
 		},
 	};
 }

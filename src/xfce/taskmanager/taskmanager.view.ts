@@ -7,7 +7,9 @@
 // Native toplevel lifecycle and geometry are pending the shared host split.
 
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell';
-import { requireWidgets, type Iter, type TreeViewColumn, type Menu, type Dialog } from './vgtk-contract.ts';
+import { GtkBox, GtkToolbar, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
+	GtkLabel, GtkScrolledWindow, GtkTreeView, GtkTreeStore, GtkTreeViewColumn, GtkMenu,
+	GtkMenuItem, GtkDialog, GtkImage, type TreeIter } from '../../vgtk/index';
 import { XtmSettingsDialog } from './settings-dialog.ts';
 import { defaults, type Settings, type SettingKey } from './settings.ts';
 import { type SystemInfo, type TaskRow, type TaskSignal, legendColorStarting, legendColorChanging, legendColorTerminating } from './task-manager.ts';
@@ -21,6 +23,7 @@ interface Snapshot {
 	ownerUid: number;
 	info: SystemInfo | null;
 	sampleSequence: number;
+	settingsIconUrl?: string;
 	rows: TaskRow[];
 	tree: WireNode[] | null;
 }
@@ -44,19 +47,15 @@ function rowValues(row: TaskRow): unknown[] {
 }
 
 export function createView(context: ViewContext): ViewProgram {
-	const widgets = requireWidgets();
-	const { GtkBox, GtkToolbar, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
-		GtkLabel, GtkScrolledWindow, GtkTreeView, GtkTreeStore, GtkTreeViewColumn, GtkMenu,
-		GtkMenuItem, GtkDialog } = widgets;
 	let settings: Settings = { ...defaults };
 	let rows = new Map<number, TaskRow>();
 	let lastSequence = -1;
 	let updating = false;
 	let settingsDialog: XtmSettingsDialog | undefined;
-	let popup: Menu | undefined;
-	const dialogs = new Set<Dialog>();
+	let popup: GtkMenu | undefined;
+	const dialogs = new Set<GtkDialog>();
 	const paths = new Map<string, number>();
-	const iters = new Map<number, { iter: Iter; values: unknown[]; path: number[] }>();
+	const iters = new Map<number, { iter: TreeIter; values: unknown[]; path: number[] }>();
 	let lastStructure = '';
 	let disposed = false;
 
@@ -66,7 +65,9 @@ export function createView(context: ViewContext): ViewProgram {
 	const content = new GtkBox({ orientation: 'vertical', vexpand: true, hexpand: true });
 	content.addCssClass('xtm-process-window');
 	const toolbar = new GtkToolbar({ orientation: 'horizontal', 'toolbar-style': 'icons' });
-	const settingsButton = new GtkButton({ label: 'Settings', 'tooltip-text': 'Settings', relief: 'none' });
+	const settingsButton = new GtkButton({ 'tooltip-text': 'Settings', relief: 'none' });
+	const settingsIcon = new GtkImage({ 'icon-name': 'preferences-system-symbolic', 'pixel-size': 16 });
+	settingsButton.add(settingsIcon);
 	toolbar.insert(settingsButton, 0);
 	const filter = new GtkSearchEntry({ 'tooltip-text': 'Filter on process name', halign: 'end', hexpand: true });
 	toolbar.insert(filter, 1);
@@ -117,7 +118,7 @@ export function createView(context: ViewContext): ViewProgram {
 	const scroll = new GtkScrolledWindow({ vexpand: true, hexpand: true });
 	const store = new GtkTreeStore(Array(columns.length + 2).fill('string'));
 	const tree = new GtkTreeView({ model: store, 'selection-mode': 'single', 'headers-visible': true, vexpand: true, hexpand: true });
-	const viewColumns: TreeViewColumn[] = columns.map((column, i) => {
+	const viewColumns: GtkTreeViewColumn[] = columns.map((column, i) => {
 		const widget = new GtkTreeViewColumn({
 			id: String(i), title: column.title, textColumn: i, sortable: true, sortColumn: i,
 			expand: i === 0, reorderable: true, visible: !column.property || settings[column.property],
@@ -154,6 +155,9 @@ export function createView(context: ViewContext): ViewProgram {
 	main.packStart(legend, false, true, 0);
 	paned.pack2(main, true, true);
 	content.packStart(paned, true, true, 0);
+	content.showAll();
+	rootWarning.hide();
+	swapLabel.hide();
 	context.root.append(content.element);
 
 	paned.connect('notify::position', () => {
@@ -162,13 +166,16 @@ export function createView(context: ViewContext): ViewProgram {
 	filter.connect('changed', () => context.send('filter', filter.getText()));
 	settingsButton.connect('clicked', () => {
 		if (settingsDialog) { settingsDialog.dialog.present(); return; }
-		settingsDialog = new XtmSettingsDialog(widgets, context.root, settings, sendSetting,
+		settingsDialog = new XtmSettingsDialog(context.root, settings, sendSetting,
 			() => context.send('help'), () => {
 				const dialog = settingsDialog;
 				settingsDialog = undefined;
 				dialog?.dispose();
 			});
 	});
+	filter.setIconFromIconName('primary', 'edit-find-symbolic');
+	filter.setIconFromIconName('secondary', 'edit-clear');
+	filter.connect('icon-press', (_entry, position) => { if (position === 'secondary') filter.setText(''); });
 	filter.grabFocus();
 
 	const selectedId = (): number | undefined => {
@@ -210,8 +217,8 @@ export function createView(context: ViewContext): ViewProgram {
 		popup?.destroy();
 		const menu = new GtkMenu();
 		popup = menu;
-		const appendItem = (target: Menu, label: string, cb: () => void) => {
-			const item = new GtkMenuItem({ label });
+		const appendItem = (target: GtkMenu, label: string, cb: () => void) => {
+			const item = new GtkMenuItem({ label, visible: true });
 			item.connect('activate', cb);
 			target.append(item);
 			return item;
@@ -224,7 +231,7 @@ export function createView(context: ViewContext): ViewProgram {
 		['Very low', 'Low', 'Normal', 'High', 'Very high'].forEach((label, i) => {
 			appendItem(priority, label, () => context.send('priority', { id: row.id, priority: i }));
 		});
-		const item = new GtkMenuItem({ label: 'Priority' });
+		const item = new GtkMenuItem({ label: 'Priority', visible: true });
 		item.setSubmenu(priority);
 		menu.append(item);
 		appendItem(menu, 'Copy command line', () => copyCommandLine(row.id));
@@ -254,8 +261,7 @@ export function createView(context: ViewContext): ViewProgram {
 		} else if (event.key === 'Escape' && filter.element.contains(document.activeElement) && filter.getText()) {
 			filter.setText('');
 		} else if (event.key === 'Escape' || (event.ctrlKey && key === 'q')) {
-			const requestClose = (context as ViewContext & { requestClose?: () => void }).requestClose;
-			if (requestClose) { event.preventDefault(); requestClose.call(context); }
+			event.preventDefault(); context.requestClose();
 		}
 	};
 	content.element.addEventListener('keydown', onKey);
@@ -269,7 +275,7 @@ export function createView(context: ViewContext): ViewProgram {
 		for (let i = 0; i < columns.length; i++) {
 			const property = columns[i].property;
 			viewColumns[i].setProperty('visible', !property || settings[property] === true);
-			viewColumns[i].setProperty('sort-order', i === settings['sort-column-id'] ?
+			viewColumns[i].setProperty('sortOrder', i === settings['sort-column-id'] ?
 				(settings['sort-type'] === 0 ? 'ascending' : 'descending') : undefined);
 		}
 	}
@@ -284,7 +290,7 @@ export function createView(context: ViewContext): ViewProgram {
 			store.clear();
 			paths.clear();
 			iters.clear();
-			const append = (node: WireNode, path: number[], parent?: Iter): void => {
+			const append = (node: WireNode, path: number[], parent?: TreeIter): void => {
 				const row = rows.get(node.id);
 				if (!row) return;
 				const values = rowValues(row);
@@ -321,6 +327,7 @@ export function createView(context: ViewContext): ViewProgram {
 			updating = true;
 			try {
 				settings = snapshot.settings;
+				if (snapshot.settingsIconUrl) settingsIcon.setFromFile(snapshot.settingsIconUrl);
 				updateColumns();
 				updateRows(snapshot);
 				legend.setVisible(settings['show-legend']);

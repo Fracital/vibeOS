@@ -4,7 +4,7 @@
 // GtkBuilder bindings are explicit vgtk widgets. X11-only toggles are omitted.
 
 import type { Settings, SettingKey } from './settings.ts';
-import type { Widgets, Box, Dialog, CheckButton, ComboBoxText } from './vgtk-contract.ts';
+import { GtkDialog, GtkBox, GtkNotebook, GtkLabel, GtkFrame, GtkCheckButton, GtkComboBoxText } from '../../vgtk/index';
 
 export const refreshRates = [500, 750, 1000, 2000, 5000, 10000];
 const interfaceOptions = [
@@ -23,20 +23,18 @@ const columnOptions = [
 ] as const;
 
 export class XtmSettingsDialog {
-	dialog: Dialog;
-	private toggles = new Map<SettingKey, CheckButton>();
-	private refreshRate: ComboBoxText;
+	dialog: GtkDialog;
+	private toggles = new Map<SettingKey, GtkCheckButton>();
+	private refreshRate: GtkComboBoxText;
 	private updating = false;
 
 	constructor(
-		widgets: Widgets,
 		root: HTMLElement,
 		settings: Settings,
 		setting: (key: SettingKey, value: boolean | number) => void,
 		help: () => void,
 		onClose: () => void,
 	) {
-		const { GtkDialog, GtkBox, GtkNotebook, GtkLabel, GtkFrame, GtkCheckButton, GtkComboBoxText } = widgets;
 		this.dialog = new GtkDialog({ title: 'Task Manager Settings', modal: true });
 		const content = this.dialog.getContentArea();
 		const notebook = new GtkNotebook();
@@ -47,7 +45,7 @@ export class XtmSettingsDialog {
 		interfaceFrame.add(interfaceBox);
 		general.packStart(interfaceFrame, false, true, 0);
 
-		const bindToggle = (box: Box, key: SettingKey, label: string): void => {
+		const bindToggle = (box: GtkBox, key: SettingKey, label: string): void => {
 			const button = new GtkCheckButton({ label, active: settings[key] === true });
 			button.connect('toggled', () => {
 				if (!this.updating) setting(key, button.getActive());
@@ -83,7 +81,7 @@ export class XtmSettingsDialog {
 		this.dialog.addButton('Close', 0);
 		this.dialog.connect('response', (_dialog, response) => {
 			if (response === 1) help();
-			else if (response === 2) this.showAboutDialog(widgets, root);
+			else if (response === 2) this.showAboutDialog(root);
 			else onClose();
 		});
 		this.dialog.connect('delete-event', () => { onClose(); return true; });
@@ -91,9 +89,9 @@ export class XtmSettingsDialog {
 		this.dialog.present();
 	}
 
-	private showAboutDialog(widgets: Widgets, root: HTMLElement): void {
-		const dialog = new widgets.GtkDialog({ title: 'About Task Manager', modal: true });
-		dialog.getContentArea().packStart(new widgets.GtkLabel({
+	private showAboutDialog(root: HTMLElement): void {
+		const dialog = new GtkDialog({ title: 'About Task Manager', modal: true });
+		dialog.getContentArea().packStart(new GtkLabel({
 			label: 'Task Manager 1.6.0\nEasy to use task manager\nCopyright 2005-2026 The Xfce development team\nGPL-2.0-or-later',
 			wrap: true,
 		}), true, true, 0);
