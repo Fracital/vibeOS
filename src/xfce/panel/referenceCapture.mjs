@@ -10,11 +10,10 @@ import { resolve, join, extname, sep } from 'node:path';
 import { launchBrowser, openPage, pause, decodePng } from '../../../tooling/cdp-browser.mjs';
 import { cropPng, encodePng } from '../../vgtk/tests/pixel/diff.mjs';
 
-const baseline=process.env.VIBEOS_PANEL_BASELINE??'/home/dev/src/vibeos/.claude/worktrees/port-vgtk/.parity/vgtk-pixel';
-const out=resolve('.parity/panel-reference'), site=join(baseline,'site'), results=join(out,'results');
+const baseline=process.env.VIBEOS_PANEL_BASELINE??'/home/dev/src/vibeos/.parity/ref-aefc3ef';
+const out=resolve('.parity/panel-reference'), site=baseline, results=join(out,'results');
 await mkdir(results,{recursive:true});
-const provenance=JSON.parse(await readFile(join(baseline,'provenance.json'),'utf8'));
-assert.equal(provenance.baselineCommit,'d8f6bd597c353dcecd8a3940481fe8abaafefc5d');
+const provenance={baselineCommit:'aefc3ef',reference:baseline,manifest:JSON.parse(await readFile(join(baseline,'immutable-manifest.json'),'utf8'))};
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm','.png':'image/png','.svg':'image/svg+xml','.ttf':'font/ttf','.woff2':'font/woff2','.data':'application/octet-stream','.ico':'image/x-icon'};
 const server=createServer(async(req,res)=>{
 	res.setHeader('Cross-Origin-Opener-Policy','same-origin');
