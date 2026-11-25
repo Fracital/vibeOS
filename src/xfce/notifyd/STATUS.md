@@ -13,7 +13,7 @@ native-notifyd=1 and native-all=1; native-notifyd=0 overrides native-all.
 The default is off. The registry and runtime have been exercised using
 the real JS bus and injected platform/view adapters.
 
-The page popup root, kernel-backed platform services, real ThemeEngine,
+The page popup root, kernel-backed platform services, real ThemeEngine service,
 staged native worker/page entry and guarded session startup remain owned by port-vgtk
 and the respective shared-file owners. The bus activation suppression
 for enabled names remains owned by js-dbus-bus. Do not suppress the wasm
@@ -56,15 +56,17 @@ For the isolated DOM checks, use lil xan
 approval before the browser run and keep the slot:
 
 ```sh
+"$TSC" --strict --skipLibCheck --target ES2022 --module CommonJS --moduleResolution Node --rootDir src --outDir .parity/notifyd-registry src/vgtk/theme/engine.ts
 "$TSC" --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution Bundler --rewriteRelativeImportExtensions --rootDir src --outDir .parity/notifyd-browser/compiled src/xfce/notifyd/notifyd.view.ts
 /home/dev/.cache/vibeos-coord/slot browser node src/xfce/notifyd/tests/browserSmoke.mjs
 ```
 
-27/27 isolated component checks passed in Chromium headless shell and
-27/27 in Firefox, with vgtk 04ca81c and b9bda43 merged. These checks
-inject a popup host and already-converted CSS; they verify actual link
-activation and live CSS updates but not the real GTK theme conversion
-or desktop WM.
+31/31 isolated component checks passed in Chromium headless shell and
+31/31 in Firefox, with vgtk 06dc4bc merged. The fixture compiles actual
+upstream Default, Smoke, Bright, Retro and XP-Balloon stylesheets using
+the shared ThemeEngine, including the XP-Balloon PNG border asset. It
+still injects a popup host, not the real desktop WM. ZOMG-PONIES! is
+rejected by the compiler theme-name validation (reported to port-vgtk).
 
 ## Implemented parity work
 
@@ -77,7 +79,8 @@ or desktop WM.
 - Theme changes use the shared ThemeEngine loadComponent contract with
   the upstream relative CSS path. The latest successful scoped CSS is
   applied to existing GtkWindow popups. Startup explicitly requires the
-  service. The actual shared theme engine is not yet landed.
+  service. The shared compiler is merged; the runtime theme service is not yet
+  wired. The compiler must also support the sixth upstream theme.
 - Safe GtkLabel activation routes links through the platform launcher.
   Per-monitor timer/hover lifetime and edge-clipped slide animations
   have tests. Sound hints resolve guest sound theme files and use the
@@ -87,7 +90,7 @@ or desktop WM.
 
 ## Remaining gates
 
-- Actual theme conversion and shared boot/host wiring, SQLite staging,
+- Runtime theme service and shared boot/host wiring, SQLite staging,
   and activation suppression are assigned to port-vgtk and js-dbus-bus.
   Native switch stays off by default.
 - Verify real xfconf signals, guest processes, native/wasm name

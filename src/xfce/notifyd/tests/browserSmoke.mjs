@@ -4,6 +4,21 @@ import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { ThemeEngine } = require(resolve('.parity/notifyd-registry/vgtk/theme/engine.js'));
+const upstreamThemes = resolve('.parity/xfce4-notifyd-9031cd94/themes/gtk-3.20');
+const fixtureThemes = new Set(['Default', 'Smoke', 'Bright', 'Retro', 'XP-Balloon']);
+function upstreamPath(path) {
+	const match = /^\/usr\/share\/themes\/([^/]+)\/xfce-notify-4\.0\/([^/]+)$/.exec(path);
+	if (!match || !fixtureThemes.has(match[1]) || match[2] === '.' || match[2] === '..') throw Error('Unknown fixture theme path');
+	return join(upstreamThemes, match[1], match[2]);
+}
+const themeEngine = new ThemeEngine({
+	readText: path => readFile(upstreamPath(path), 'utf8'),
+	resolveUrl: async path => 'data:image/png;base64,' + (await readFile(upstreamPath(path))).toString('base64'),
+});
 
 const compiled = resolve('.parity/notifyd-browser/compiled');
 const privateDir = resolve('.parity/notifyd-browser');
@@ -13,6 +28,14 @@ let resolveResult;
 const server = createServer(async (request, response) => {
 	try {
 		const path = new URL(request.url, 'http://localhost').pathname;
+		if (path.startsWith('/theme/')) {
+			const name = decodeURIComponent(path.slice('/theme/'.length));
+			if (!fixtureThemes.has(name)) throw Error('Unknown fixture theme');
+			const css = await themeEngine.loadComponent(name, 'xfce-notify-4.0/gtk.css', 'xfce-notifyd-bubble');
+			response.setHeader('content-type', 'text/css');
+			response.end(css);
+			return;
+		}
 		if (process.env.NOTIFYD_DEBUG) console.log(request.method, path);
 		if (path === '/result' && request.method === 'POST') {
 			let body = '';
