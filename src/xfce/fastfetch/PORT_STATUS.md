@@ -116,3 +116,15 @@ raw version, structure-disabled, right padding and module-option rejection.
 9/9 isolated tests; 18/18 original formatting regression tests pass.
 Full option set and additional logo sources remain incomplete. Kernel CLI
 dispatch and extra guest system services are not present at bc8a7ee.
+
+## Private CLI integration
+
+Merged bc8a7ee into claude/port-fastfetch-integration only. The descriptor
+uses the existing v1 NativeCliInvocation, stdout/stderr writeAll and exit
+result, and the scoped PlatformServices fs/xfconf. It resolves passwd and
+procfs identity from the actual PID. Missing guestSystem provider is a
+hard failure, not synthetic facts or a second process. Required API
+requested in .handoff/vgtk-api-requests.md. Four wire tests pass: switch
+routing, partial writes and separate fds, concurrent invocations with
+child capture and xfconf, and missing-provider failure. This uses a test
+kernel peer; actual kernel dispatch and terminal pixels remain blocked.
