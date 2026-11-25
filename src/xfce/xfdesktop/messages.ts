@@ -3,6 +3,7 @@
 import type { MonitorInfo } from '../../vgtk/display.ts';
 import type { BackdropFrame } from './backdrop/runtime.ts';
 import type { GridParams } from './icon-view.ts';
+import type { LabelColors, IconCellStyle } from './icon-label-geometry.ts';
 
 export interface DesktopIcon {
 	id: string;
@@ -34,6 +35,8 @@ export interface DesktopFrame {
 	iconSize: number;
 	iconStyle: number;
 	fontSize: number | null;
+	labelColors?: LabelColors;
+	cellStyle?: IconCellStyle;
 	singleClick: boolean;
 	underlineHover: boolean;
 	showTooltips: boolean;

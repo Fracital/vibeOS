@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 38
-- Not done (in scope): 950
+- Done: 39
+- Not done (in scope): 949
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -27,7 +27,7 @@ a C arithmetic oracle is evidence of full session parity.
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Blocked on production port-vgtk hooks |
 | GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Blocked on production port-vgtk hooks |
 | Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Not done; actual native host unavailable |
-| Actual wasm reference capture | In progress, first Chromium readiness timed out |
+| Actual wasm reference capture | Failed on pre-reference dist (Chromium 1x, desktop surface 1x1, upstream width > 0 assertion); frozen ref-aefc3ef capture pending |
 
 The next unblocked items are the remaining icon-view and icon-label functions,
 then backdrop manager/cycler, file utils and other definitions in the source
@@ -315,7 +315,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 554 | `xfdesktop_cell_renderer_icon_label_get_preferred_height_for_width` | not done |  |
 | 586 | `xfdesktop_cell_renderer_icon_label_get_preferred_width_for_height` | not done |  |
 | 618 | `xfdesktop_cell_renderer_icon_label_get_aligned_area` | not done |  |
-| 638 | `get_size` | not done |  |
+| 638 | `get_size` | done | icon-label-geometry.ts: getSize (Pango extents input) |
 | 677 | `create_layout` | not done |  |
 | 786 | `xfdesktop_cell_renderer_icon_label_new` | not done |  |
 

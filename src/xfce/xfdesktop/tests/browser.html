@@ -26,15 +26,16 @@ try {
 	check('workarea offset',gridNode.style.top==='20px');
 	check('frame acknowledged',sent.some(m=>m.type==='desktop-ack'&&m.payload===1));
 	const a = cells()[0], b = cells()[1];
-	a.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0}));
-	a.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));
+	const point = cell => { const r=cell.querySelector('img').getBoundingClientRect(); return {clientX:r.x+r.width/2,clientY:r.y+r.height/2}; };
+	a.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,...point(a)}));
+	a.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,...point(a)}));
 	check('pointer selection',a.getAttribute('aria-selected')==='true');
-	b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,ctrlKey:true}));
-	b.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,ctrlKey:true}));
+	b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,ctrlKey:true,...point(b)}));
+	b.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,ctrlKey:true,...point(b)}));
 	check('control selection',cells().every(e=>e.getAttribute('aria-selected')==='true'));
 	gridNode.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
 	check('keyboard activation',sent.at(-1).type==='desktop-action'&&sent.at(-1).payload.ids.length===2);
-	a.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,button:0}));
+	a.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,button:0,...point(a)}));
 	check('double click activation',sent.at(-1).payload.ids[0]==='a.txt');
 	check('activation clears selection',cells().every(e=>e.getAttribute('aria-selected')==='false'));
 	gridNode.dispatchEvent(new KeyboardEvent('keydown',{key:'a',bubbles:true,ctrlKey:true}));
@@ -72,6 +73,12 @@ try {
 	check('explicit native switch',registry.metadata('?native-xfdesktop=1')[0].replaces[0]==='xfdesktop');
 	const settings = new Map(), subs = new Map(), names = new Set(), objects = new Set(), watches = new Map(), guestFiles = new Map();
 	let signal = 0, runtime, nativeView;
+	const hiddenController = document.createElement('div');
+	hiddenController.hidden = true;
+	document.body.append(hiddenController);
+	const mounted = new Map();
+	const mount = (id, element, monitorId) => { check('mount on actual monitor', monitorId === monitor.id); root.append(element); mounted.set(id, element); return () => { element.remove(); mounted.delete(id); }; };
+	const display = {monitors:()=>[monitor],activeMonitor:()=>monitor.id,subscribe:()=>()=>{},mountDesktop:mount,mountPopup:mount,mountDock:mount,setStrut(){},clearStrut(){}};
 	const channel = {
 		prefetch:async()=>{}, getCached:(key,fallback)=>settings.get(key)??fallback,
 		connect:(_name,cb)=>{subs.set(++signal,cb);return signal;},disconnect:id=>subs.delete(id),
@@ -99,7 +106,7 @@ try {
 	const adapter = {
 		services,
 		connectDBus:async()=>{throw Error('unexpected raw peer');},readDBusBody:()=>[],
-		openView:async(id,options)=>{check('native desktop host kind',options.kind==='desktop');nativeView=port.view({id,root,send:(type,payload)=>void runtime.receive(id,{type,payload}),requestClose(){}});},
+		openView:async(id,options)=>{check('native desktop host kind',options.kind==='desktop');nativeView=port.view({id,root:hiddenController,display,send:(type,payload)=>void runtime.receive(id,{type,payload}),requestClose(){}});},
 		closeView:async()=>nativeView?.dispose(),
 		send:(_id,message)=>nativeView.receive(message)
 	};
@@ -107,11 +114,12 @@ try {
 	await runtime.startBoot();
 	check('native descriptor ready',runtime.ready('xfdesktop')&&runtime.replaces('/usr/bin/xfdesktop'));
 	check('guest bus name acquired',names.has('org.xfce.xfdesktop')&&objects.size===3);
-	check('worker populates real native view',cells().length===3);
+	check('worker populates real native view',cells().length===3 && mounted.size===1 && hiddenController.querySelectorAll('[data-icon-id]').length===0);
 	await runtime.launch(['xfdesktop','--menu']);
 	check('remote menu activation',document.body.textContent.includes('Desktop Settings...'));
 	await runtime.dispose();
-	check('native descriptor teardown',names.size===0&&objects.size===0&&watches.size===0&&root.children.length===0);
+	check('native descriptor teardown',names.size===0&&objects.size===0&&watches.size===0&&root.children.length===0&&mounted.size===0);
+	hiddenController.remove();
 	await fetch('/result',{method:'POST',body:JSON.stringify({checks,scale:devicePixelRatio})});
 } catch (error) {
 	await fetch('/result',{method:'POST',body:JSON.stringify({checks,error:String(error.stack??error),scale:devicePixelRatio})});

@@ -19,6 +19,7 @@ import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } f
 import { IconPositionStore } from './icon-position-store.ts';
 import { buildTransferFileLists, fileIsExecutable, fileUri, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache } from './menu.ts';
+import type { Rgba } from './backdrop/types.ts';
 import type { ActionIntent, DesktopIcon, DesktopFrame, DropIntent, DesktopBackdrop, MenuCache } from './messages.ts';
 
 function message<T>(value: T): CloneValue {
@@ -310,9 +311,16 @@ export class XfdesktopWorker implements WorkerProgram {
 					}
 				}
 			}
+			const getColor = (name: string, fallback: Rgba): Rgba | null => {
+				if (!this.setting('/desktop-icons/use-custom-label-' + name + '-color', false)) return null;
+				const value = this.setting<unknown>('/desktop-icons/label-' + name + '-color', fallback);
+				return Array.isArray(value) && value.length === 4 && value.every(channel => typeof channel === 'number' && Number.isFinite(channel))
+					? value as Rgba : fallback;
+			};
 			const frame: DesktopFrame = {
 				monitor, grid, icons: entries, iconSize, iconStyle: style,
 				fontSize: this.setting('/desktop-icons/use-custom-font-size', false) ? this.setting('/desktop-icons/font-size', 12) : null,
+				labelColors: { foreground: getColor('text', [1,1,1,1]), background: getColor('background', [0,0,0,0.5]) },
 				singleClick: this.setting('/desktop-icons/single-click', false),
 				underlineHover: this.setting('/desktop-icons/single-click-underline-hover', false),
 				showTooltips: this.setting('/desktop-icons/show-tooltips', true),

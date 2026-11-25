@@ -507,3 +507,21 @@ test('keyboard navigation matches directional traversal, range selection and typ
 	assert.deepEqual([...selection.selected], ['c']);
 	selection.cancelKeyboardNavigation();
 });
+
+import { getSize, iconCellMetrics, itemExtents, defaultIconCellStyle, rectangleContains, rectangleIntersects } from './icon-label-geometry.ts';
+
+test('icon label rectangle and item extents follow upstream integer geometry', () => {
+	const style = defaultIconCellStyle;
+	const metrics = iconCellMetrics(48, style);
+	assert.equal(metrics.labelY, 60);
+	assert.equal(metrics.labelWidth, 99);
+	assert.equal(metrics.unselectedHeight, 45);
+	assert.deepEqual(getSize({x:5,y:7,width:80,height:30}, {x:0,y:0,width:100,height:40}, 4,4,0.25,0.5,false), {x:3,y:1,width:88,height:38});
+	assert.deepEqual(getSize({x:5,y:7,width:80,height:30}, {x:0,y:0,width:100,height:40}, 4,4,0.25,0.5,true), {x:9,y:1,width:88,height:38});
+	const extents = itemExtents(48,style,{width:48,height:48},{width:80,height:22});
+	assert.deepEqual(extents.icon,{x:27,y:6,width:48,height:48});
+	assert.deepEqual(extents.text,{x:11,y:60,width:80,height:22});
+	assert.ok(rectangleContains(extents.icon,27,6));
+	assert.ok(!rectangleContains(extents.icon,75,6));
+	assert.ok(rectangleIntersects(extents.text,{x:0,y:60,width:12,height:1}));
+});

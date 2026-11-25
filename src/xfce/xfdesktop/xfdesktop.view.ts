@@ -10,6 +10,8 @@ import {
 import type { ActionIntent, DesktopBackdrop, DesktopFrame, DesktopIcon, DropIntent, MenuCache, MenuItem } from './messages.ts';
 import { renderBackdrop } from './backdrop/view.ts';
 import { IconSelection } from './icon-selection.ts';
+import { XfdesktopIconLabel } from './icon-label.ts';
+import { defaultIconCellStyle, rectangleContains, rectangleIntersects } from './icon-label-geometry.ts';
 import { desktopRootMenu, fileContextMenu } from './menu.ts';
 import { fileListToUriArray } from './file-utils.ts';
 
@@ -46,7 +48,7 @@ function installStyles(root: HTMLElement): HTMLStyleElement {
 interface Cell {
 	widget: GtkWidget;
 	image: GtkImage;
-	label: GtkLabel;
+	label: XfdesktopIconLabel;
 	icon: DesktopIcon;
 }
 
@@ -88,7 +90,7 @@ class XfdesktopMonitorView {
 		on('contextmenu', event => {
 			event.preventDefault();
 			event.stopPropagation();
-			const cell = this.cellFromTarget(event.target);
+			const cell = this.cellFromTarget(event.target, event);
 			if (cell && !this.selection.selected.has(cell.icon.id)) this.selection.click(cell.icon.id, false, false, true);
 			else if (!cell) this.selection.clear();
 			this.updateSelection();
@@ -145,7 +147,7 @@ class XfdesktopMonitorView {
 				widget.element.dataset.iconId = icon.id;
 				widget.element.draggable = true;
 				const image = new GtkImage({ visible: true, 'pixel-size': iconSize, src: icon.url });
-				const label = new GtkLabel({ visible: true, label: icon.label, wrap: true, ellipsize: 'end' });
+				const label = new XfdesktopIconLabel(icon.label);
 				widget.element.append(image.element, label.element);
 				this.iconView.element.append(widget.element);
 				cell = { widget, image, label, icon };
@@ -156,10 +158,7 @@ class XfdesktopMonitorView {
 			if (cell.image.getProperty('src') !== icon.url) cell.image.setFromFile(icon.url);
 			cell.image.element.style.opacity = String(icon.opacity);
 			cell.label.setText(icon.label);
-			cell.label.element.style.fontSize = frame.fontSize === null ? '' : frame.fontSize + 'pt';
-			cell.label.element.style.maxWidth = iconSize * 1.9 + 'px';
-			cell.label.element.style.marginTop = '6px';
-			cell.label.element.style.padding = '2px 4px';
+			cell.label.configure(iconSize, frame.cellStyle ?? defaultIconCellStyle, frame.fontSize, frame.labelColors ?? { foreground: null, background: null });
 			const node = cell.widget.element;
 			node.title = frame.showTooltips ? icon.tooltip : '';
 			node.setAttribute('aria-label', icon.label);
@@ -167,7 +166,7 @@ class XfdesktopMonitorView {
 			node.classList.toggle('underline-hover', frame.singleClick && frame.underlineHover);
 			Object.assign(node.style, {
 				left: icon.x + 'px', top: icon.y + 'px', width: (grid?.slotSize ?? iconSize * 1.9 + 12) + 'px',
-				minHeight: (grid?.slotSize ?? iconSize * 1.9 + 12) + 'px', padding: '6px',
+				minHeight: (grid?.slotSize ?? iconSize * 1.9 + 12) + 'px', padding: (frame.cellStyle ?? defaultIconCellStyle).slotPadding + 'px',
 			});
 		}
 		this.updateSelection();
@@ -189,17 +188,23 @@ class XfdesktopMonitorView {
 		this.owner.send('backdrop-ack', { monitorId: this.backdrop.monitorId, token: this.backdrop.token, revision: this.backdrop.frame.revision });
 	}
 
-	private cellFromTarget(target: EventTarget | null): Cell | undefined {
+	private cellFromTarget(target: EventTarget | null, point?: { clientX: number; clientY: number }): Cell | undefined {
 		if (!(target instanceof Element)) return undefined;
 		const id = target.closest<HTMLElement>('[data-icon-id]')?.dataset.iconId;
-		return id ? this.cells.get(id) : undefined;
+		const cell = id ? this.cells.get(id) : undefined;
+		if (!cell || !point) return cell;
+		const icon = cell.image.element.getBoundingClientRect();
+		const label = cell.label.element.getBoundingClientRect();
+		const padding = (this.frame?.cellStyle ?? defaultIconCellStyle).slotPadding;
+		return rectangleContains({ x:icon.x, y:icon.y, width:icon.width, height:icon.height + padding }, point.clientX, point.clientY)
+			|| rectangleContains(label, point.clientX, point.clientY) ? cell : undefined;
 	}
 
 	private updateSelection(): void {
 		for (const [id, cell] of this.cells) {
 			const selected = this.selection.selected.has(id);
 			cell.widget.element.classList.toggle('selected', selected);
-			cell.label.element.classList.toggle('selected', selected);
+			cell.label.setSelected(selected);
 			cell.widget.element.classList.toggle('cursor', this.selection.cursor === id);
 			cell.widget.element.classList.toggle('keyboard-focus', this.keyboardFocus);
 			cell.widget.element.setAttribute('aria-selected', String(selected));
@@ -228,7 +233,7 @@ class XfdesktopMonitorView {
 		this.iconView.grabFocus();
 		this.keyboardFocus = false;
 		this.drag = false;
-		const cell = this.cellFromTarget(event.target);
+		const cell = this.cellFromTarget(event.target, event);
 		if (cell) {
 			this.pressed = { id: cell.icon.id, wasSelected: this.selection.selected.has(cell.icon.id), control: event.ctrlKey, shift: event.shiftKey };
 			this.selection.press(cell.icon.id, event.ctrlKey, event.shiftKey, event.button === 2);
@@ -264,9 +269,12 @@ class XfdesktopMonitorView {
 		const ids: string[] = [];
 		for (const [id, cell] of this.cells) {
 			// Upstream tests both icon and label rectangles, not the whole grid.
-			const boxes = [cell.image.element.getBoundingClientRect(), cell.label.element.getBoundingClientRect()];
-			if (boxes.some(box => box.left - rect.left < right && box.right - rect.left > left
-				&& box.top - rect.top < bottom && box.bottom - rect.top > top)) ids.push(id);
+			const icon = cell.image.element.getBoundingClientRect();
+			const label = cell.label.element.getBoundingClientRect();
+			const padding = (this.frame?.cellStyle ?? defaultIconCellStyle).slotPadding;
+			const bandRect = { x:left, y:top, width:right-left+1, height:bottom-top+1 };
+			const boxes = [{ x:icon.x-rect.x, y:icon.y-rect.y, width:icon.width, height:icon.height+padding }, { x:label.x-rect.x, y:label.y-rect.y, width:label.width, height:label.height }];
+			if (boxes.some(box => rectangleIntersects(box, bandRect))) ids.push(id);
 		}
 		this.selection.rubberBand(ids, band.original, band.control);
 		this.updateSelection();
@@ -279,7 +287,7 @@ class XfdesktopMonitorView {
 		}
 		const pressed = this.pressed;
 		if (pressed && event.button === 0 && !this.drag && pressed.wasSelected) {
-			this.selection.release(pressed.id, pressed.control && event.ctrlKey, this.cellFromTarget(event.target)?.icon.id === pressed.id);
+			this.selection.release(pressed.id, pressed.control && event.ctrlKey, this.cellFromTarget(event.target, event)?.icon.id === pressed.id);
 			this.updateSelection();
 		}
 		this.pressed = undefined;
@@ -292,7 +300,7 @@ class XfdesktopMonitorView {
 
 	private click(event: MouseEvent): void {
 		if (this.drag || event.ctrlKey || event.button !== 0) return;
-		const cell = this.cellFromTarget(event.target);
+		const cell = this.cellFromTarget(event.target, event);
 		if (!cell && event.shiftKey) { this.popup('root', event.clientX, event.clientY); return; }
 		if (event.shiftKey) return;
 		if (cell && this.frame?.singleClick && event.detail === 1) {
@@ -303,7 +311,7 @@ class XfdesktopMonitorView {
 	}
 
 	private doubleClick(event: MouseEvent): void {
-		const cell = this.cellFromTarget(event.target);
+		const cell = this.cellFromTarget(event.target, event);
 		if (cell && !this.frame?.singleClick) this.sendAction('open', [cell.icon.id], event);
 		if (cell) {
 			this.selection.unselectAll();
@@ -389,7 +397,7 @@ class XfdesktopMonitorView {
 		}
 		const uris = event.dataTransfer.getData('text/uri-list').split(/\r?\n/).filter(line => line.startsWith('file://'));
 		if (!ids.length && !uris.length) return;
-		const target = this.cellFromTarget(event.target);
+		const target = this.cellFromTarget(event.target, event);
 		const slot = this.slot(event.clientX, event.clientY);
 		const intent: DropIntent = {
 			ids, uris, targetId: target?.icon.id, monitorId: this.monitorId, ...slot,
@@ -444,6 +452,8 @@ export class XfdesktopView implements ViewProgram {
 	private readonly root = document.createElement('div');
 	private readonly style: HTMLStyleElement;
 	private readonly monitors = new Map<string, XfdesktopMonitorView>();
+	private readonly mounts = new Map<string, () => void>();
+	private dialogUnmount?: () => void;
 	private menu?: GtkMenu;
 	private dialog?: GtkDialog;
 	menus?: MenuCache;
@@ -464,7 +474,14 @@ export class XfdesktopView implements ViewProgram {
 		if (!monitor) {
 			monitor = new XfdesktopMonitorView(this, id);
 			this.monitors.set(id, monitor);
-			this.root.append(monitor.element);
+			if (this.context.display) {
+				const surface = document.createElement('div');
+				surface.className = 'vgtk-xfdesktop vgtk-theme';
+				surface.style.pointerEvents = 'none';
+				monitor.element.style.pointerEvents = 'auto';
+				surface.append(monitor.element);
+				this.mounts.set(id, this.context.display.mountDesktop(this.context.id + ':' + id, surface, id));
+			} else this.root.append(monitor.element);
 		}
 		return monitor;
 	}
@@ -486,6 +503,8 @@ export class XfdesktopView implements ViewProgram {
 			case 'desktop-remove': {
 				const id = String(message.payload);
 				this.monitors.get(id)?.dispose();
+				this.mounts.get(id)?.();
+				this.mounts.delete(id);
 				this.monitors.delete(id);
 				break;
 			}
@@ -522,6 +541,7 @@ export class XfdesktopView implements ViewProgram {
 			return menu;
 		};
 		const menu = create(items);
+		menu.element.classList.add('vgtk-theme');
 		this.menu = menu;
 		menu.connect('deactivate', () => queueMicrotask(() => {
 			if (this.menu === menu) this.menu = undefined;
@@ -532,10 +552,16 @@ export class XfdesktopView implements ViewProgram {
 
 	private mountDialog(dialog: GtkDialog): void {
 		this.dialog?.destroy();
+		this.dialogUnmount?.();
+		this.dialogUnmount = undefined;
 		this.dialog = dialog;
 		const element = dialog.element;
 		Object.assign(element.style, { position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', zIndex: '10002' });
-		this.root.append(element);
+		const monitor = this.context.display?.activeMonitor() ?? [...this.monitors.keys()][0];
+		if (this.context.display && monitor) {
+			element.classList.add('vgtk-theme');
+			this.dialogUnmount = this.context.display.mountPopup(this.context.id + ':dialog', element, monitor);
+		} else this.root.append(element);
 		dialog.present();
 	}
 
@@ -552,7 +578,11 @@ export class XfdesktopView implements ViewProgram {
 		dialog.setDefaultResponse(-3);
 		dialog.connect('response', (_dialog, response) => {
 			if (response === -3 && accept.getProperty('sensitive')) onAccept(entry.getText());
-			if (this.dialog === dialog) this.dialog = undefined;
+			if (this.dialog === dialog) {
+				this.dialog = undefined;
+				this.dialogUnmount?.();
+				this.dialogUnmount = undefined;
+			}
 			dialog.destroy();
 		});
 		this.mountDialog(dialog);
@@ -566,7 +596,11 @@ export class XfdesktopView implements ViewProgram {
 		dialog.addButton('Close', -7);
 		dialog.setDefaultResponse(-7);
 		dialog.connect('response', () => {
-			if (this.dialog === dialog) this.dialog = undefined;
+			if (this.dialog === dialog) {
+				this.dialog = undefined;
+				this.dialogUnmount?.();
+				this.dialogUnmount = undefined;
+			}
 			dialog.destroy();
 		});
 		this.mountDialog(dialog);
@@ -577,6 +611,10 @@ export class XfdesktopView implements ViewProgram {
 		this.dialog?.destroy();
 		for (const monitor of this.monitors.values()) monitor.dispose();
 		this.monitors.clear();
+		for (const unmount of this.mounts.values()) unmount();
+		this.mounts.clear();
+		this.dialogUnmount?.();
+		this.dialogUnmount = undefined;
 		this.style.remove();
 		this.root.remove();
 	}
