@@ -50,7 +50,7 @@ export const bindings = {
 	'/Gtk/FontName': { signature: 's', fallback: 'Sans 12' },
 	'/Gtk/MonospaceFontName': { signature: 's', fallback: 'Sans 12' },
 } as const;
-type BindingPath = keyof typeof bindings;
+export type BindingPath = keyof typeof bindings;
 
 // XfceRc subset for index.theme. Group names and key spelling are
 // case-sensitive; locale lookup follows the guest's locale, not browser UI.
@@ -95,6 +95,11 @@ export class AppearanceSettings {
 	private iconThemes: ThemeRow[] = [];
 	private selectedUiTheme?: string;
 	private selectedIconTheme?: string;
+	private syncThemes = false;
+	private syncVisible = false;
+	private syncWriting = false;
+	private syncQueue: Promise<void> = Promise.resolve();
+	private readonly boundValues = new Map<BindingPath, boolean | string>();
 
 	constructor(private readonly services: Services, private readonly send: Send, private readonly scale = 1) {
 		this.xsettingsChannel = services.xfconf.channel('xsettings');
@@ -225,7 +230,7 @@ export class AppearanceSettings {
 	// The upstream /Net/ThemeName branch reads and frees names without
 	// changing the selected row; GSettings synchronization is pending.
 	async appearanceSettingsDialogChannelPropertyChanged(path: string): Promise<void> {
-		if (this.disposed) return;
+		if (this.disposed || path === '/Xfce/SyncThemes' && this.syncWriting) return;
 		if (path === '/Net/IconThemeName') {
 			const active = await this.xsettingsChannel.getProperty<string>(path);
 			if (active !== this.selectedIconTheme || this.selectedIconTheme === undefined) {
@@ -236,24 +241,71 @@ export class AppearanceSettings {
 			const binding = bindings[path as BindingPath];
 			const value = await this.xsettingsChannel.getProperty<boolean | string>(path, binding.fallback);
 			if (!this.disposed) this.send('property', {path, value});
-			if (path === '/Xfce/SyncThemes') await this.cbXfwm4SyncSwitchToggled(value === true);
+			if (value !== undefined) this.boundValues.set(path as BindingPath, value);
+			if (path === '/Xfce/SyncThemes' && !this.syncWriting) {
+				await this.queueSync(async () => {
+					const active = await this.xsettingsChannel.getProperty<boolean>(path, false) === true;
+					await this.applySyncState(active);
+				});
+			}
 		}
 	}
 
 	// C 1558-1824: worker side of xfconf_g_property_bind.
 	async appearanceSettingsDialogConfigureWidgets(): Promise<void> {
+		// g_find_program_in_path("xfwm4"): use guest PATH and executable metadata.
+		for (const dir of (this.services.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':')) {
+			if (!dir.startsWith('/')) continue;
+			try {
+				const stat = await this.services.fs.stat(dir + '/xfwm4');
+				if (!stat.directory && stat.executable === true) { this.syncVisible = true; break; }
+			} catch { /* try the next directory */ }
+		}
+		this.send('sync-visible', this.syncVisible);
 		await this.appearanceSettingsLoadIconThemes();
 		await this.appearanceSettingsLoadUiThemes();
 		for (const path of Object.keys(bindings) as BindingPath[]) {
 			const binding = bindings[path];
-			this.send('property', {path, value: await this.xsettingsChannel.getProperty<boolean | string>(path, binding.fallback)});
+			const value = await this.xsettingsChannel.getProperty<boolean | string>(path, binding.fallback) ?? binding.fallback;
+			this.boundValues.set(path, value);
+			if (path === '/Xfce/SyncThemes') this.syncThemes = value === true;
+			this.send('property', {path, value});
 		}
 	}
 	async setBoundProperty(path: BindingPath, value: boolean | string): Promise<void> {
 		if (!Object.hasOwn(bindings, path)) throw Error('Unknown appearance property: ' + path);
 		const signature = bindings[path].signature;
 		if ((signature === 'b' && typeof value !== 'boolean') || (signature === 's' && typeof value !== 'string')) throw TypeError(path);
-		await this.xsettingsChannel.setProperty(path, value, signature);
+		if (path === '/Xfce/SyncThemes') {
+			await this.queueSync(async () => {
+				this.syncWriting = true;
+				try {
+					await this.xsettingsChannel.setProperty(path, value, signature);
+					await this.applySyncState(value === true);
+				} finally { this.syncWriting = false; }
+			});
+		} else await this.xsettingsChannel.setProperty(path, value, signature);
+	}
+
+	private queueSync(operation: () => Promise<void>): Promise<void> {
+		const pending = this.syncQueue.catch(() => {}).then(operation);
+		this.syncQueue = pending;
+		return pending;
+	}
+
+	private async applySyncState(active: boolean): Promise<void> {
+		if (this.disposed || active === this.syncThemes) return;
+		this.syncThemes = active;
+		this.boundValues.set('/Xfce/SyncThemes', active);
+		this.send('property', {path: '/Xfce/SyncThemes', value: active});
+		if (this.syncVisible) await this.cbXfwm4SyncSwitchToggled(active);
+	}
+
+	publish(): void {
+		this.send('sync-visible', this.syncVisible);
+		this.send('ui-themes', {rows: this.uiThemes, selected: this.selectedUiTheme});
+		this.send('icon-themes', {rows: this.iconThemes, selected: this.selectedIconTheme});
+		for (const [path, value] of this.boundValues) this.send('property', {path, value});
 	}
 
 	async init(): Promise<void> {
@@ -292,4 +344,34 @@ export class AppearanceSettings {
 	private async isRegular(path: string): Promise<boolean> {
 		try { return !(await this.services.fs.stat(path)).directory; } catch { return false; }
 	}
+}
+
+// C 1826-1992: native on-demand window entry; the view factory is separate.
+export async function main(
+	host: import('../../../vgtk/platform').NativePortHost,
+	context: import('../../../vgtk/platform').NativePortContext,
+): Promise<import('../../../vgtk/platform').NativePortHandle> {
+	const appearance = new AppearanceSettings(context.services, context.send);
+	try {
+		await appearance.init();
+		await host.openView({title:'Appearance',width:400,height:540});
+		appearance.publish();
+	} catch (error) {
+		appearance.dispose();
+		throw error;
+	}
+	return {
+		async receive({type,payload}) {
+			if (type === 'ready') appearance.publish();
+			else if (type === 'select-ui-theme' && typeof payload === 'string') await appearance.cbUiThemeSelectionChanged(payload);
+			else if (type === 'select-icon-theme' && typeof payload === 'string') await appearance.cbIconThemeSelectionChanged(payload);
+			else if (type === 'xfwm4-link') await appearance.cbXfwm4SyncLabelLinkActivated();
+			else if (type === 'set-property' && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+				const {path,value} = payload as {path:BindingPath;value:boolean|string};
+				await appearance.setBoundProperty(path,value);
+			} else if (type === 'help') await context.services.launcher.openUri('https://docs.xfce.org/xfce/xfce4-settings/appearance');
+			else if (type === 'choose-font' || type === 'install-theme') context.send('error','Guest chooser integration is not implemented.');
+		},
+		dispose() {appearance.dispose();},
+	};
 }

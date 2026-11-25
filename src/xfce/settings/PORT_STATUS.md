@@ -81,3 +81,23 @@ accelerator labels and capture/grab with browser shortcut interception,
 XKB registry/layout/model/group/compose controls, and real keyboard
 effects (browser hardware limits must be explicit). No registration.
 Current isolated tests are 14/14; no browser or actual guest validation.
+
+## Third widening (vida, 2026-11-25)
+
+Additional owners within this component: xfce4-mime-settings,
+xfce4-mime-helper (Default Applications), and xfce4-settings-editor.
+These are still guest programs. Translate their source in distinct
+subfolders after the existing dialogs; no second MIME/settings registry.
+
+Appearance matching-Xfwm4 acceptance: implemented the actual Style-tab
+GtkSwitch with /Xfce/SyncThemes boolean binding (false default), guest
+PATH executable check, local link action to xfwm4-settings, conditional
+theme selection and Adwaita/Adwaita-dark Default fallback. Turning the
+switch off explicitly restores Default; initializing an off switch must
+not reset a manually selected WM theme. Worker awaits confirmed property
+writes before applying local toggle side effects. 18/18 isolated tests.
+New vgtk view includes four tabs, but the theme cells, internal URI link
+rendering (currently a local underlined GtkButton action), guest file/font
+chooser, theme installer, and actual WM/guest adapter remain incomplete.
+No Appearance replacement registered. Need live wasm and native pixel
+and behavior comparison in Chromium and headed Firefox.

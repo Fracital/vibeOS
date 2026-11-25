@@ -56,6 +56,7 @@ function fixture() {
 		async readDir(path) { if (!dirs.has(path)) throw Error('ENOENT'); return dirs.get(path); },
 		async readFile(path) { if (!files.has(path)) throw Error('ENOENT'); return new TextEncoder().encode(files.get(path)); },
 		async stat(path) {
+			if (path === '/usr/bin/xfwm4') return {directory:false,executable:true};
 			if (files.has(path)) return {directory:false};
 			if (dirs.has(path)) return {directory:true};
 			throw Error('ENOENT');
@@ -148,4 +149,77 @@ test('bound property read/write and external changes retain the precise xsetting
 	await f.appearance.appearanceSettingsDialogChannelPropertyChanged('/Net/IconThemeName');
 	assert.equal(f.events.at(-1)[1].selected,'Adwaita');
 	f.appearance.dispose();
+});
+
+test('matching-theme switch defaults off; toggling on applies selected matching theme; off resets Default', async () => {
+	const f = fixture();
+	f.values.delete('xsettings:/Xfce/SyncThemes');
+	f.values.set('xfwm4:/general/theme','Existing');
+	await f.appearance.init();
+	assert.ok(f.events.some(([type,value])=>type==='sync-visible' && value===true));
+	assert.ok(f.events.some(([type,value])=>type==='property' && value.path==='/Xfce/SyncThemes' && value.value===false));
+	assert.deepEqual(f.writes,[],'initial false must not reset existing WM theme');
+	await f.appearance.cbUiThemeSelectionChanged('Arc');
+	assert.deepEqual(f.writes.splice(0),[['xsettings','/Net/ThemeName','Arc','s']]);
+	assert.equal(f.values.get('xfwm4:/general/theme'),'Existing');
+	await f.appearance.setBoundProperty('/Xfce/SyncThemes',true);
+	assert.deepEqual(f.writes.splice(0),[
+		['xsettings','/Xfce/SyncThemes',true,'b'],
+		['xsettings','/Net/ThemeName','Arc','s'],
+		['xfwm4','/general/theme','Arc','s'],
+	]);
+	await f.appearance.cbUiThemeSelectionChanged('Adwaita');
+	assert.equal(f.values.get('xfwm4:/general/theme'),'Default');
+	await f.appearance.cbUiThemeSelectionChanged('Arc');
+	assert.equal(f.values.get('xfwm4:/general/theme'),'Arc');
+	await f.appearance.cbUiThemeSelectionChanged('NoWM');
+	assert.equal(f.values.get('xfwm4:/general/theme'),'Arc');
+	await f.appearance.cbIconThemeSelectionChanged('Adwaita');
+	assert.equal(f.values.get('xfwm4:/general/theme'),'Arc');
+	await f.appearance.setBoundProperty('/Xfce/SyncThemes',false);
+	assert.equal(f.values.get('xfwm4:/general/theme'),'Default');
+	f.values.set('xfwm4:/general/theme','Manual');
+	await f.appearance.cbUiThemeSelectionChanged('Arc');
+	assert.equal(f.values.get('xfwm4:/general/theme'),'Manual');
+	await f.appearance.cbXfwm4SyncLabelLinkActivated();
+	assert.deepEqual(f.launches,[['xfwm4-settings']]);
+	f.appearance.dispose();
+});
+
+test('remote matching-theme changes and repeated notifications do not duplicate WM writes', async () => {
+	const f = fixture();
+	f.values.set('xsettings:/Xfce/SyncThemes',false);
+	await f.appearance.init();
+	f.values.set('xsettings:/Xfce/SyncThemes',true);
+	await f.appearance.appearanceSettingsDialogChannelPropertyChanged('/Xfce/SyncThemes');
+	await f.appearance.appearanceSettingsDialogChannelPropertyChanged('/Xfce/SyncThemes');
+	assert.deepEqual(f.writes.splice(0),[
+		['xsettings','/Net/ThemeName','Arc','s'],['xfwm4','/general/theme','Arc','s']
+	]);
+	f.values.set('xsettings:/Xfce/SyncThemes',false);
+	await f.appearance.appearanceSettingsDialogChannelPropertyChanged('/Xfce/SyncThemes');
+	assert.deepEqual(f.writes,[['xfwm4','/general/theme','Default','s']]);
+	f.appearance.dispose();
+});
+
+test('failed sync binding does not perform matching-theme side effects', async () => {
+	const f = fixture();
+	f.values.set('xsettings:/Xfce/SyncThemes',false);
+	const channel = f.services.xfconf.channel;
+	f.services.xfconf.channel = name => {
+		const result = channel(name);
+		if (name==='xsettings') {
+			const set = result.setProperty;
+			result.setProperty = async (path,...args) => {
+				if (path==='/Xfce/SyncThemes') throw Error('locked');
+				return set(path,...args);
+			};
+		}
+		return result;
+	};
+	const appearance = new AppearanceSettings(f.services,(...args)=>f.events.push(args));
+	await appearance.init();
+	await assert.rejects(appearance.setBoundProperty('/Xfce/SyncThemes',true),/locked/);
+	assert.deepEqual(f.writes,[]);
+	appearance.dispose();
 });

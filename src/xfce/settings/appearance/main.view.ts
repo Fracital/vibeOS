@@ -1,0 +1,148 @@
+// xfce4-settings/common/resources/appearance-dialog.glade and
+// dialogs/appearance-settings/main.c, aacc6077e924fc0947b906b5a45e1d86526bb6a1.
+// Copyright (c) 2008 Stephan Arts, Jannis Pohlmann. GPL-2.0-or-later.
+// Style/Icons/Fonts/Settings widget slice. Guest file/font choosers and
+// composite Cairo icon cells remain pending. No production registration.
+import {
+	GtkBox, GtkButton, GtkCheckButton, GtkDialog, GtkFontButton, GtkLabel,
+	GtkListStore, GtkNotebook, GtkScrolledWindow, GtkSwitch, GtkTreeView,
+	GtkTreeViewColumn, type ViewContext, type ViewProgram,
+} from '../../../vgtk';
+import { bindings, type BindingPath, type ThemeRow } from './main';
+
+type ThemeSnapshot = {rows: ThemeRow[]; selected?: string};
+export function createAppearanceView(context: ViewContext): ViewProgram {
+	const dialog = new GtkDialog({title:'Appearance', visible:true, decorated:false});
+	dialog.element.style.width = '100%';
+	dialog.element.style.height = '100%';
+	const content = dialog.getContentArea();
+	const notebook = new GtkNotebook({visible:true, 'margin-start':6, 'margin-end':6, 'margin-top':6, 'margin-bottom':6});
+	content.packStart(notebook,true,true);
+	dialog.addButton('Help',-11);
+	dialog.addButton('Close',-7);
+	dialog.connect('response',(_,response) => response === -11 ? context.send('help') : context.requestClose());
+
+	const bound = new Map<BindingPath, (value:boolean|string)=>void>();
+	let applying = false;
+	function sendBinding(path:BindingPath, value:boolean|string):void {
+		if (!applying) context.send('set-property',{path,value});
+	}
+	function page(label:string):GtkBox {
+		const box = new GtkBox({orientation:'vertical',spacing:6,visible:true,
+			'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});
+		notebook.appendPage(box,label);
+		return box;
+	}
+	function themeList(container:GtkBox, kind:'ui'|'icon') {
+		const model = new GtkListStore(['string','string','string']);
+		const tree = new GtkTreeView({model,visible:true,'headers-visible':false});
+		const column = new GtkTreeViewColumn({textColumn:1,expand:true});
+		tree.appendColumn(column);
+		const scroll = new GtkScrolledWindow({visible:true,'hscrollbar-policy':'never','vscrollbar-policy':'automatic'});
+		scroll.add(tree);
+		container.packStart(scroll,true,true);
+		function activate(path:number[]):void {
+			const iter = model.getIter(path);
+			if (iter) context.send(kind === 'ui' ? 'select-ui-theme' : 'select-icon-theme', model.get<string>(iter,0));
+		}
+		// GtkTreeView's current row-activated only handles Enter/double-click.
+		// Forward a single mouse click through its path lookup until the
+		// upstream activate-on-single-click property is implemented in vgtk.
+		tree.element.addEventListener('click',event => {
+			const r = tree.element.getBoundingClientRect();
+			const path = tree.getPathAtPos(event.clientX-r.left,event.clientY-r.top);
+			if (path && event.detail === 1) activate(path);
+		});
+		tree.connect('row-activated',(_,path) => activate(path as number[]));
+		const buttons = new GtkBox({orientation:'horizontal',visible:true,halign:'end'});
+		const add = new GtkButton({label:'Add',visible:true});
+		add.connect('clicked',()=>context.send('install-theme',kind));
+		buttons.packStart(add);
+		container.packStart(buttons,false,true);
+		return {
+			model,
+			update(snapshot:ThemeSnapshot) {
+				model.clear();
+				for (const row of snapshot.rows) {
+					const iter = model.append([row.name,row.displayName + '\n' + row.description,row.comment]);
+					if (row.name === snapshot.selected) tree.selectPath(model.getPath(iter));
+				}
+			},
+		};
+	}
+	// Style: exact label and boolean binding, default off. The custom URI
+	// xfwm4-settings: is not yet supported by GtkLabel's safe markup links.
+	// Use a local GtkButton action (never browser navigation) until that API lands.
+	const stylePage = page('Style');
+	const style = themeList(stylePage,'ui');
+	const syncRow = new GtkBox({orientation:'horizontal',visible:false,'margin-top':12});
+	const labelBox = new GtkBox({orientation:'horizontal',visible:true});
+	labelBox.packStart(new GtkLabel({label:'Set matching ',visible:true}));
+	const link = new GtkButton({label:'Xfwm4 theme',relief:'none',visible:true});
+	link.element.style.textDecoration = 'underline';
+	link.connect('clicked',()=>context.send('xfwm4-link'));
+	labelBox.packStart(link);
+	labelBox.packStart(new GtkLabel({label:' if there is one',visible:true}));
+	syncRow.packStart(labelBox,true,true);
+	const sync = new GtkSwitch({active:false,visible:true});
+	sync.element.setAttribute('aria-label','Set matching Xfwm4 theme if there is one');
+	syncRow.packStart(sync,false,true);
+	stylePage.packStart(syncRow,false,true);
+	sync.connect('notify::active',()=>sendBinding('/Xfce/SyncThemes',sync.getActive()));
+	bound.set('/Xfce/SyncThemes',value=>sync.setActive(value === true));
+
+	const icons = themeList(page('Icons'),'icon');
+	const fonts = page('Fonts');
+	for (const [path,label,title] of [
+		['/Gtk/FontName','Default Font','Select a default font'],
+		['/Gtk/MonospaceFontName','Default Monospace Font','Select a default monospace font'],
+	] as const) {
+		fonts.packStart(new GtkLabel({label,visible:true,xalign:0}),false,true);
+		const button = new GtkFontButton({title,visible:true,'margin-start':12});
+		button.connect('choose-font',()=>context.send('choose-font',{path,current:button.getFontName()}));
+		button.connect('font-set',()=>sendBinding(path,button.getFontName()));
+		fonts.packStart(button,false,true);
+		bound.set(path,value=>button.setFontName(String(value)));
+	}
+
+	const settings = page('Settings');
+	settings.packStart(new GtkLabel({label:'Menus and Buttons',visible:true,xalign:0}),false,true);
+	for (const [path,label] of [
+		['/Gtk/ButtonImages','Show images on buttons'],
+		['/Gtk/MenuImages','Show images in menus'],
+		['/Gtk/CanChangeAccels','Enable editable accelerators'],
+		['/Gtk/DialogsUseHeader','Enable header bars in dialogs'],
+	] as const) {
+		const check = new GtkCheckButton({label,visible:true,'margin-start':12});
+		check.connect('toggled',()=>sendBinding(path,check.getActive()));
+		settings.packStart(check,false,true);
+		bound.set(path,value=>check.setActive(value === true));
+	}
+	let error:GtkDialog|undefined;
+	function showError(message:string):void {
+		error?.destroy();
+		error = new GtkDialog({title:'Appearance',modal:true,visible:true});
+		error.getContentArea().add(new GtkLabel({label:message,visible:true,wrap:true}));
+		error.addButton('Close',-7);
+		error.connect('response',()=>{error?.destroy();error=undefined;});
+		context.root.append(error.element);
+		error.present();
+	}
+	context.root.append(dialog.element);
+	dialog.show();
+	context.send('ready');
+	return {
+		receive({type,payload}) {
+			if (type === 'ui-themes') style.update(payload as ThemeSnapshot);
+			else if (type === 'icon-themes') icons.update(payload as ThemeSnapshot);
+			else if (type === 'sync-visible') syncRow.setVisible(payload === true);
+			else if (type === 'property') {
+				const {path,value} = payload as {path:BindingPath;value:boolean|string};
+				if (!Object.hasOwn(bindings,path)) return;
+				applying = true;
+				try { bound.get(path)?.(value); } finally { applying = false; }
+			} else if (type === 'error' && typeof payload === 'string') showError(payload);
+		},
+		dispose() {error?.destroy();dialog.destroy();style.model.dispose();icons.model.dispose();},
+	};
+}
