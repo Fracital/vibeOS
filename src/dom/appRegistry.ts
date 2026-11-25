@@ -18,6 +18,7 @@ import {
 	expandExec,
 	execTakesMany,
 	execTakesTargets,
+	localeVariants,
 	parseExec,
 	quoteExecArgument,
 	serializeDesktopFile,
@@ -708,12 +709,31 @@ const rescan = async (fs: KernelFs, written?: ReadonlyMap<string, string>): Prom
 	changed();
 };
 
+// The native session runs with LANG=C.UTF-8 (vibeos-session.mjs), so Garcon
+// reads only the untranslated keys. Upstream XFCE files carry up to 26 KB of
+// translations each, and xfce4-panel reads all 81 files of this folder twice
+// in 1 KB and 4 KB pieces before its first paint, one file system round trip
+// per piece. The mirror keeps the untranslated keys and those of the page's
+// locale (in case the session follows it later).
+const untranslated = (text: string): string => {
+	const keep = new Set(localeVariants(state.locale));
+	return text
+		.split('\n')
+		.filter((line) => {
+			const match = /^[A-Za-z0-9-]+\[([^\]]+)\]\s*=/.exec(line);
+			if (!match) return true;
+			return keep.has(match[1].replace(/\.[^@]*/, ''));
+		})
+		.join('\n');
+};
+
 const nativeMirrorText = (file: ApplicationFile): string => {
-	const entry = desktopEntryFromText('icon', file.path, file.text, 'C');
+	const text = untranslated(file.text);
+	const entry = desktopEntryFromText('icon', file.path, text, 'C');
 	const path = entry?.icon ? xfceIcons[entry.icon] : undefined;
-	if (!path) return file.text;
+	if (!path) return text;
 	const name = fileName(path).replace(/\.png$/, '');
-	return file.text.replace(/^Icon=.*$/m, 'Icon=' + name);
+	return text.replace(/^Icon=.*$/m, 'Icon=' + name);
 };
 
 const syncNativeFolder = async (fs: KernelFs): Promise<void> => {
