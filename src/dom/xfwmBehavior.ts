@@ -6,6 +6,8 @@
 // key. docs/XFWM4_SETTINGS.md lists every option and how far it is honored.
 import { xfconf, type XfwmChannel } from './xfconf';
 import { iconUrl } from './types';
+import { installCompositorShadows } from './xfwmCompositor';
+import { loadXfwmTheme, type LoadedXfwmTheme } from './xfwmTheme';
 import { matchesXfwmAccelerator, xfwmAcceleratorsOf, xfwmModalActionFor, type XfwmAction } from './xfwmShortcuts';
 
 type Option = keyof XfwmChannel & string;
@@ -197,32 +199,60 @@ export const easyClickHeld = (event: MouseEvent | KeyboardEvent): boolean => {
 // desktop.css reads. Without use_compositing xfwm4 draws no shadow and no
 // opacity, so neither does this.
 export const installXfwmEffects = (root: HTMLElement): (() => void) => {
+	let theme: LoadedXfwmTheme | null = null;
+	let themeGeneration = 0;
+	const shadowOption = (key: 'shadow_opacity' | 'shadow_delta_x' | 'shadow_delta_y' | 'shadow_delta_width' | 'shadow_delta_height'): number => {
+		const value = Number.parseInt(theme?.rc.get(key) ?? '', 10);
+		return Number.isFinite(value) ? value : xfwmOption(`/general/${key}`);
+	};
+	const percent = (path: Option): number => Math.max(0, Math.min(100, xfwmOption(path) as number)) / 100;
+	const shadows = installCompositorShadows(root, () => ({
+		enabled: xfwmOption('/general/use_compositing'),
+		frame: xfwmOption('/general/show_frame_shadow'),
+		popup: xfwmOption('/general/show_popup_shadow'),
+		dock: xfwmOption('/general/show_dock_shadow'),
+		frameOpacity: percent('/general/frame_opacity'),
+		shadowOpacity: Math.max(0, Math.min(100, shadowOption('shadow_opacity'))) / 100,
+		delta: {
+			x: -shadowOption('shadow_delta_x'),
+			y: -shadowOption('shadow_delta_y'),
+			width: -shadowOption('shadow_delta_width'),
+			height: -shadowOption('shadow_delta_height'),
+		},
+	}));
 	const apply = (): void => {
 		const compositing = xfwmOption('/general/use_compositing');
-		const percent = (path: Option): string =>
-			String(compositing ? Math.max(0, Math.min(100, xfwmOption(path) as number)) / 100 : 1);
 		root.dataset.xfwmCompositing = String(compositing);
 		root.dataset.xfwmFrameShadow = String(compositing && xfwmOption('/general/show_frame_shadow'));
 		root.dataset.xfwmPopupShadow = String(compositing && xfwmOption('/general/show_popup_shadow'));
 		root.dataset.xfwmDockShadow = String(compositing && xfwmOption('/general/show_dock_shadow'));
-		root.style.setProperty('--xfwm-frame-opacity', percent('/general/frame_opacity'));
-		root.style.setProperty('--xfwm-inactive-opacity', percent('/general/inactive_opacity'));
-		root.style.setProperty('--xfwm-move-opacity', percent('/general/move_opacity'));
-		root.style.setProperty('--xfwm-resize-opacity', percent('/general/resize_opacity'));
-		root.style.setProperty('--xfwm-popup-opacity', percent('/general/popup_opacity'));
-		// compositor.c: a 12 px radius shadow, moved by shadow_delta_x and
-		// shadow_delta_y and grown by shadow_delta_width and _height (CSS
-		// has one spread for both)
-		root.style.setProperty('--xfwm-shadow-x', xfwmOption('/general/shadow_delta_x') + 'px');
-		root.style.setProperty('--xfwm-shadow-y', xfwmOption('/general/shadow_delta_y') + 'px');
-		root.style.setProperty(
-			'--xfwm-shadow-spread',
-			Math.round((xfwmOption('/general/shadow_delta_width') + xfwmOption('/general/shadow_delta_height')) / 4) + 'px'
-		);
-		root.style.setProperty('--xfwm-shadow-alpha', String(Math.max(0, Math.min(100, xfwmOption('/general/shadow_opacity'))) / 100));
+		root.dataset.xfwmUnredirect = String(compositing && xfwmOption('/general/unredirect_overlays'));
+		root.style.setProperty('--xfwm-frame-opacity', String(compositing ? percent('/general/frame_opacity') : 1));
+		root.style.setProperty('--xfwm-inactive-opacity', String(compositing ? percent('/general/inactive_opacity') : 1));
+		root.style.setProperty('--xfwm-move-opacity', String(compositing && !xfwmOption('/general/box_move') ? percent('/general/move_opacity') : 1));
+		root.style.setProperty('--xfwm-resize-opacity', String(compositing && !xfwmOption('/general/box_resize') ? percent('/general/resize_opacity') : 1));
+		root.style.setProperty('--xfwm-popup-opacity', String(compositing ? percent('/general/popup_opacity') : 1));
+		shadows.refresh();
+	};
+	// settings.c:424-431 negates all four deltas after reading the theme.
+	const selectTheme = async (): Promise<void> => {
+		const generation = ++themeGeneration;
+		const next = await loadXfwmTheme(xfwmOption('/general/theme'));
+		if (generation !== themeGeneration) return;
+		theme = next;
+		shadows.refresh();
 	};
 	apply();
-	return xfconf.subscribe(apply, { channel: 'xfwm4' });
+	void selectTheme();
+	const off = xfconf.subscribe(change => {
+		apply();
+		if (change.path === '/general/theme') void selectTheme();
+	}, { channel: 'xfwm4' });
+	return () => {
+		themeGeneration++;
+		off();
+		shadows.dispose();
+	};
 };
 
 // zoom_desktop: the easy click modifier and the mouse wheel zoom the whole
