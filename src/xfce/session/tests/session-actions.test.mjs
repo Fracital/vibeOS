@@ -23,6 +23,8 @@ test('advertises only supplied virtual actions and propagates failures', async (
 
 test('native session port defaults off', () => {
 	assert.equal(nativeSessionEnabled(''), false);
-	assert.equal(nativeSessionEnabled('?native-session-port=0'), false);
-	assert.equal(nativeSessionEnabled('?native-session-port=1'), true);
+	assert.equal(nativeSessionEnabled('?native-session=0'), false);
+	assert.equal(nativeSessionEnabled('?native-session=1'), true);
+	assert.equal(nativeSessionEnabled('?native-all=1'), true);
+	assert.equal(nativeSessionEnabled('?native-all=1&native-session=0'), false);
 });

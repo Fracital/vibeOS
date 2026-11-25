@@ -30,5 +30,7 @@ export function createSessionActions(handlers: SessionActionHandlers): SessionAc
 
 // Opt in only. The bootstrap owner must select the wasm fallback when false.
 export function nativeSessionEnabled(search: string): boolean {
-	return new URLSearchParams(search).get('native-session-port') === '1';
+	const params = new URLSearchParams(search);
+	const enabled = params.get('native-session');
+	return enabled === '1' || (enabled !== '0' && params.get('native-all') === '1');
 }
