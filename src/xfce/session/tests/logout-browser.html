@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Native logout dialog isolated smoke</title>
+<div id="root"></div>
+<script>
+window.addEventListener('error', event => fetch('/result', {method: 'POST', body: JSON.stringify({checks: [], error: event.message || 'module load failure', dpr: devicePixelRatio})}), true);
+window.addEventListener('unhandledrejection', event => fetch('/result', {method: 'POST', body: JSON.stringify({checks: [], error: String(event.reason), dpr: devicePixelRatio})}));
+</script>
+<script type="module">
+import { createView } from '/compiled/xfce/session/xfsm-logout-dialog.view.js';
+const checks = [];
+const assert = (ok, label) => { if (!ok) throw Error(label); checks.push(label); };
+const events = [];
+const root = document.getElementById('root');
+const model = { title: 'Log out user', focus: 'restart', rows: [[
+	{ action: 'logout', label: '_Log Out', enabled: true },
+	{ action: 'restart', label: '_Restart', enabled: true },
+	{ action: 'shutdown', label: 'Shut _Down', enabled: false },
+]] };
+const report = error => fetch('/result', { method: 'POST', body: JSON.stringify({ checks, error, dpr: devicePixelRatio }) });
+try {
+	const view = createView({ id: 'session', root, send: (type, payload) => events.push({type, payload}), requestClose() {} });
+	assert(events.at(-1).type === 'ready', 'view ready');
+	view.receive({type: 'model', payload: model});
+	let dialog = root.querySelector('.g-dialog');
+	const buttons = () => [...dialog.querySelectorAll('button')];
+	const choice = text => buttons().find(button => button.textContent === text);
+	assert(dialog.getAttribute('aria-modal') === 'true', 'modal GtkDialog');
+	assert(dialog.textContent.includes('Log out user'), 'upstream title');
+	assert(choice('Shut Down').disabled, 'unavailable action disabled');
+	assert(document.activeElement === choice('Restart'), 'configured initial focus');
+	assert(buttons().length === 4, 'three actions and Cancel');
+	const first = buttons()[0], last = buttons().at(-1);
+	last.focus();
+	last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+	assert(document.activeElement === first, 'modal Tab wrap');
+	first.focus();
+	first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+	assert(document.activeElement === last, 'modal Shift-Tab wrap');
+	last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+	assert(events.at(-1).type === 'cancel', 'Escape is cancel');
+	choice('Restart').click();
+	assert(events.at(-1).type === 'choose' && events.at(-1).payload === 'restart', 'restart response');
+	view.receive({type: 'busy'});
+	const count = events.length;
+	choice('Log Out').click();
+	assert(events.length === count, 'busy actions disabled');
+	view.receive({type: 'error', payload: 'Test error'});
+	assert(dialog.textContent.includes('An error occurred') && dialog.textContent.includes('Test error'), 'error view');
+	choice('Cancel').click();
+	assert(events.at(-1).type === 'cancel', 'error dismissible');
+	view.receive({type: 'close'});
+	assert(dialog.hidden, 'close hides dialog');
+	view.receive({type: 'model', payload: model});
+	dialog = root.querySelector('.g-dialog');
+	assert(!dialog.hidden && document.activeElement === choice('Restart'), 'persistent session view reopens');
+	view.dispose();
+	assert(!root.querySelector('.g-dialog'), 'disposal removes dialog');
+	await report();
+} catch (error) { await report(String(error.stack ?? error)); }
+</script>

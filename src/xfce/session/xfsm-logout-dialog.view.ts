@@ -2,7 +2,7 @@
 // Copyright (c) 2003-2004 Benedikt Meurer, 2011 Nick Schermer.
 // The host owns override-redirect positioning and modal input outside the
 // dialog. GtkDialog handles its content, default response and focus cycle.
-import { GtkBox, GtkButton, GtkDialog, GtkLabel, GtkImage, GtkSeparator } from '../../vgtk';
+import { GtkBox, GtkButton, GtkDialog, GtkLabel, GtkImage, GtkSeparator } from '../../vgtk/index';
 import type { ViewContext, ViewProgram } from '../../vgtk/shell';
 import type { LogoutAction, LogoutModel } from './xfsm-logout-dialog.worker';
 
