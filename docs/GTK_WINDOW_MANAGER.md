@@ -318,6 +318,20 @@ patch adds one display-wide screen scale, 1 or 2:
   handle is cancelled and never reaches GTK. A press on the frame
   (titlebar, border) keeps the DOM focus on the holder, as xfwm4's frame
   never takes the focus from the client.
+- **Popup focus.** A transient temp window (a menu, a combo list) gets
+  broadwayd's focus when it takes a pointer grab, or when it maps while the
+  window it is transient for holds the grab (a menu bar's menu: GTK grabs
+  on the menu bar's window first), so Escape, Return and the arrow keys
+  reach the menu; when it hides, the focus goes back to the window it is
+  transient for (patch-broadway-wasm.py, broadway_server_grab_pointer,
+  broadway_server_window_show and broadway_server_window_hide). A tooltip
+  is a transient temp window too, but it maps with no grab held and never
+  grabs, so it never takes the focus. Until 2026-11-25 the
+  focus moved on map: the Applications button's tooltip took it while the
+  pointer rested on that button, and when the tooltip hid the focus fell to
+  the panel, so typing in xfce4-terminal stopped mid-line
+  (smoke-vibeos-native step 2) and a window started from the menu was
+  active without the keyboard (smoke-gtk-wm step 1).
 - **Stacking.** broadway.js gives each surface canvas a `z-index` (its GTK
   stacking index); the holder is its own stacking context
   (`isolation: isolate`), so a canvas never covers its frame's resize

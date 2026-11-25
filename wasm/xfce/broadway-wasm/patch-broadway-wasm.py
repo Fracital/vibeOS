@@ -134,13 +134,31 @@ SERVER = [
     # a menu is transient for the window it opened from, and the click that
     # opened it focused that window. Keys are stamped with the focused window,
     # so Return closed the panel button instead of activating the menu item.
+    # The menu takes the focus with a pointer grab, not merely by mapping: a
+    # tooltip is also a transient temp window but never grabs, and focusing
+    # it on map moved the keyboard to the panel while the pointer rested on a
+    # panel button (typing in xfce4-terminal stopped mid-line,
+    # smoke-vibeos-native step 2). A popup menu grabs on its own window after
+    # it maps (gtk_menu_popup_internal ()); a menu bar's menu maps while the
+    # menu bar's window, the one it is transient for, holds the grab.
     ('  window->visible = TRUE;\n\n  if (server->output)\n',
      '  window->visible = TRUE;\n\n'
      '#ifdef __EMSCRIPTEN__\n'
-     '  if (window->is_temp && window->transient_for > 0)\n'
+     '  if (window->is_temp && window->transient_for > 0\n'
+     '      && server->pointer_grab_window_id == window->transient_for)\n'
      '    broadway_server_focus_window (server, id);\n'
      '#endif\n\n'
      '  if (server->output)\n'),
+    ('  server->pointer_grab_time = time_;\n',
+     '  server->pointer_grab_time = time_;\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '  {\n'
+     '    BroadwayWindow *grab_window = g_hash_table_lookup (server->id_ht, GINT_TO_POINTER (id));\n\n'
+     '    if (grab_window != NULL && grab_window->visible\n'
+     '        && grab_window->is_temp && grab_window->transient_for > 0)\n'
+     '      broadway_server_focus_window (server, id);\n'
+     '  }\n'
+     '#endif\n'),
     ('  window->visible = FALSE;\n\n  if (server->mouse_in_toplevel_id == id)\n',
      '  window->visible = FALSE;\n\n'
      '#ifdef __EMSCRIPTEN__\n'
