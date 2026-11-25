@@ -315,3 +315,63 @@ test('history queue, retry, unread and paging preserve write order', async () =>
 	assert.equal(rows.size, 0);
 	assert.deepEqual(signals.slice(-4).map((s) => s.member), ['Truncated', 'RowChanged', 'RowDeleted', 'Cleared']);
 });
+
+import { registerNotifyd } from './notifyd-bus.ts';
+
+function busFixture(failName) {
+	const objects = new Map();
+	const names = new Set();
+	const signals = [];
+	return {
+		objects, names, signals,
+		exportObject: (path, iface, handlers, options) => {
+			const key = path + ':' + iface;
+			objects.set(key, { handlers, options });
+			return () => objects.delete(key);
+		},
+		requestName: async (name) => {
+			if (failName === name) throw Error('already owned');
+			names.add(name);
+		},
+		releaseName: async (name) => { names.delete(name); },
+		emitSignal: (...args) => signals.push(args),
+	};
+}
+
+test('bus export registers both names and types, emits suppression only after reply', async () => {
+	const f = await daemonFixture([['/do-not-disturb', true]]);
+	const bus = busFixture();
+	let quit = false;
+	const dispose = await registerNotifyd(bus, f.daemon, () => { quit = true; });
+	assert.deepEqual([...bus.names], ['org.freedesktop.Notifications', 'org.xfce.Notifyd']);
+	const { handlers, options } = bus.objects.get('/org/freedesktop/Notifications:org.freedesktop.Notifications');
+	assert.equal(options.methods.Notify.inSignature, 'susssasa{sv}i');
+	assert.equal(options.methods.Notify.outSignature, 'u');
+	assert.deepEqual(handlers.GetServerInformation([]), ['Xfce Notify Daemon', 'Xfce', '0.9.7', '1.2']);
+	assert.deepEqual(await handlers.Notify(['Test', 0, '', 'Summary', 'Body', [], [], -1]), [1]);
+	assert.deepEqual(bus.signals, []);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.deepEqual(bus.signals[0], [
+		'/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'NotificationClosed', 'uu', [1, 4],
+	]);
+	const log = bus.objects.get('/org/xfce/Notifyd:org.xfce.Notifyd.Log');
+	assert.equal(log.options.methods.List.outSignature, 'a(sxssssssa(ss)ib)');
+	await assert.rejects(log.handlers.List(['', 20, false]), /Log is unavailable/);
+	bus.objects.get('/org/xfce/Notifyd:org.xfce.Notifyd').handlers.Quit([]);
+	assert.equal(quit, false);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(quit, true);
+	await dispose();
+	assert.equal(bus.names.size, 0);
+	assert.equal(bus.objects.size, 0);
+	f.daemon.dispose();
+});
+
+test('failed second bus name acquisition rolls back exports and first name', async () => {
+	const f = await daemonFixture();
+	const bus = busFixture('org.xfce.Notifyd');
+	await assert.rejects(registerNotifyd(bus, f.daemon, () => {}), /already owned/);
+	assert.equal(bus.names.size, 0);
+	assert.equal(bus.objects.size, 0);
+	f.daemon.dispose();
+});
