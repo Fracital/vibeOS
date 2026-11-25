@@ -78,6 +78,8 @@ export class XfsmKeyFile implements KeyFile {
 	}
 	private getRaw(group: string, key: string): string | undefined { return this.groups.get(group)?.get(key); }
 
+	getGroups(): string[] { return [...this.groups.keys()]; }
+
 	removeGroup(group: string): void { this.groups.delete(group); }
 
 	replaceGroupFrom(source: XfsmKeyFile, group: string): void {

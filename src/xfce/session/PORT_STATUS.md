@@ -90,7 +90,7 @@ sm-layer.ts and ice-layer.ts; manager-specific completion remains in xfsm-manage
 
 ### xfce4-session/xfsm-chooser.c
 
-Not implemented; needs session chooser UI, session thumbnails and persisted session list.
+Guest key-file session list, thumbnail resolution and chooser response model in xfsm-chooser.ts. Real GTK chooser view and startup modal transport remain; no chooser function marked complete until integrated.
 
 - [ ] `xfsm_chooser_set_sessions` (NOT DONE)
 - [ ] `xfsm_chooser_new_session` (NOT DONE)

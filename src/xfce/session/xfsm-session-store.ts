@@ -18,6 +18,8 @@ export function sessionFileName(env: Readonly<Record<string, string>>, displayNa
 	return cache.replace(/\/$/, '') + '/sessions/xfce4-session-' + displayName;
 }
 
+export interface SavedSession { name: string; atime: number; previewPath: string }
+
 export class XfsmSessionStore {
 	readonly fileName: string;
 	private readonly fs: SessionFs;
@@ -38,6 +40,19 @@ export class XfsmSessionStore {
 		const entries = await this.fs.readDir(parent);
 		if (!entries.includes(base)) return readonly ? undefined : new XfsmKeyFile();
 		return XfsmKeyFile.parse(decoder.decode(await this.fs.readFile(this.fileName)));
+	}
+
+	// libxfsm/xfsm-util.c settings_list_sessions: include every Session
+	// group even if Count is zero, and preserve the order of equal times.
+	async listSessions(): Promise<SavedSession[]> {
+		const file = await this.openKeyFile(true);
+		if (!file) return [];
+		const thumbs = this.fileName.replace(/\/xfce4-session-([^/]+)$/, '/thumbs-$1');
+		return file.getGroups().filter(group => group.startsWith('Session: ')).map(group => ({
+			name: group.slice(9),
+			atime: file.getInteger(group, 'LastAccess') ?? 0,
+			previewPath: thumbs + '/' + group.slice(9) + '.png',
+		})).sort((a,b) => b.atime - a.atime);
 	}
 
 	async loadSession(sessionName: string): Promise<XfsmProperties[]> {
