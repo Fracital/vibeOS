@@ -1,0 +1,78 @@
+# Thunar port status
+
+Baseline: vibeOS d8f6bd5; Thunar 4.21.7 c5787ce8. Upstream is read-only.
+Source costs below count physical C lines (including comments), not estimated TS lines.
+All stages are pending until their upstream functions, UI and behavior checks are complete.
+The first implementation slice may establish prerequisites before a stage is complete.
+
+## 1. Window, navigation, location bar and core file model
+
+Cost: 22 C modules, 33,146 C lines.
+Requires: GtkWindow, GtkNotebook, GtkPaned, GtkToolbar, GtkEntryCompletion, menus, xfconf; guest URI, stat, monitoring, MIME, multi-window persistent bus owner.
+
+thunar/thunar-window.c, thunar/thunar-application.c, thunar/main.c, thunar/thunar-location-bar.c, thunar/thunar-location-entry.c, thunar/thunar-location-button.c, thunar/thunar-location-buttons.c, thunar/thunar-path-entry.c, thunar/thunar-history.c, thunar/thunar-navigator.c, thunar/thunar-component.c, thunar/thunar-browser.c, thunar/thunar-file.c, thunar/thunar-folder.c, thunar/thunar-gio-extensions.c, thunar/thunar-gobject-extensions.c, thunar/thunar-gtk-extensions.c, thunar/thunar-gdk-extensions.c, thunar/thunar-enum-types.c, thunar/thunar-util.c, thunar/thunar-session-client.c, thunar/thunar-preferences.c.
+
+## 2. Icon, compact and details views
+
+Cost: 17 C modules, 18,452 C lines.
+Requires: GtkIconView, GtkTreeView, editable cells, column order, selection, activation, tooltip, thumbnails, keyboard and URI DnD.
+
+thunar/thunar-view.c, thunar/thunar-standard-view.c, thunar/thunar-abstract-icon-view.c, thunar/thunar-icon-view.c, thunar/thunar-compact-view.c, thunar/thunar-details-view.c, thunar/thunar-tree-view-model.c, thunar/thunar-column-model.c, thunar/thunar-column-order-editor.c, thunar/thunar-icon-renderer.c, thunar/thunar-text-renderer.c, thunar/thunar-icon-factory.c, thunar/thunar-image.c, thunar/thunar-thumbnail-cache.c, thunar/thunar-thumbnailer.c, thunar/thunar-statusbar.c, thunar/thunar-pango-extensions.c.
+
+## 3. Side pane
+
+Cost: 11 C modules, 12,046 C lines.
+Requires: GtkTreeView, GtkTreeStore, mount/device events, editable cells, guest bookmarks and URI DnD.
+
+thunar/thunar-side-pane.c, thunar/thunar-shortcuts-pane.c, thunar/thunar-shortcuts-view.c, thunar/thunar-shortcuts-model.c, thunar/thunar-shortcuts-icon-renderer.c, thunar/thunar-shortcuts-name-renderer.c, thunar/thunar-tree-pane.c, thunar/thunar-tree-view.c, thunar/thunar-tree-model.c, thunar/thunar-device.c, thunar/thunar-device-monitor.c.
+
+## 4. File operations
+
+Cost: 14 C modules, 10,854 C lines.
+Requires: Guest link/symlink, lstat, chmod/chown, recursive remove, stream copy, free space, trash, clipboard, cancellation, progress dialogs and conflict responses.
+
+thunar/thunar-io-jobs.c, thunar/thunar-io-jobs-util.c, thunar/thunar-io-scan-directory.c, thunar/thunar-transfer-job.c, thunar/thunar-job.c, thunar/thunar-simple-job.c, thunar/thunar-deep-count-job.c, thunar/thunar-job-operation.c, thunar/thunar-job-operation-history.c, thunar/thunar-progress-dialog.c, thunar/thunar-progress-view.c, thunar/thunar-notify.c, thunar/thunar-clipboard-manager.c, thunar/thunar-dnd.c.
+
+## 5. Preferences and properties
+
+Cost: 15 C modules, 13,864 C lines.
+Requires: GtkDialog, GtkNotebook, GtkSpinButton, GtkComboBoxText, guest application associations, permissions and users.
+
+thunar/thunar-preferences-dialog.c, thunar/thunar-properties-dialog.c, thunar/thunar-permissions-chooser.c, thunar/thunar-size-label.c, thunar/thunar-emblem-chooser.c, thunar/thunar-chooser-dialog.c, thunar/thunar-chooser-button.c, thunar/thunar-chooser-model.c, thunar/thunar-abstract-dialog.c, thunar/thunar-dialogs.c, thunar/thunar-user.c, thunar/thunar-toolbar-order-editor.c, thunar/thunar-context-menu-order-editor.c, thunar/thunar-order-editor.c, thunar/thunar-context-menu-order-model.c.
+
+## 6. Context menus and custom actions
+
+Cost: 9 C modules, 7,748 C lines.
+Requires: GtkMenu, image/check/radio items, accelerators, guest launcher and argv, terminal integration.
+
+thunar/thunar-action-manager.c, thunar/thunar-menu.c, thunar/thunar-sendto-model.c, thunar/thunar-uca-provider.c, thunar/thunar-uca-plugin.c, thunar/thunar-uca-chooser.c, thunar/thunar-uca-editor.c, thunar/thunar-terminal-widget.c, plugins/thunar-uca/thunar-uca-plugin.c.
+
+## 7. Bulk renamer
+
+Cost: 13 C modules, 8,357 C lines.
+Requires: GtkTreeView, GtkDialog, renamer widgets, guest rename and conflict/undo.
+
+thunar/thunar-renamer-pair.c, thunar/thunar-renamer-progress.c, thunar/thunar-renamer-model.c, thunar/thunar-renamer-dialog.c, plugins/thunar-sbr/thunar-sbr-case-renamer.c, plugins/thunar-sbr/thunar-sbr-date-renamer.c, plugins/thunar-sbr/thunar-sbr-enum-types.c, plugins/thunar-sbr/thunar-sbr-insert-renamer.c, plugins/thunar-sbr/thunar-sbr-number-renamer.c, plugins/thunar-sbr/thunar-sbr-plugin.c, plugins/thunar-sbr/thunar-sbr-provider.c, plugins/thunar-sbr/thunar-sbr-remove-renamer.c, plugins/thunar-sbr/thunar-sbr-replace-renamer.c.
+
+## 8. D-Bus and native host
+
+Cost: 1 C modules, 1,721 C lines.
+Requires: Real DBus peer, persistent owner with child windows, startup and activation coordination.
+
+thunar/thunar-dbus-service.c.
+
+## 9. Remaining extension surfaces and acceptance
+
+Extension cost: 24 C modules, 7,816 C lines.
+
+plugins/thunar-apr/thunar-apr-abstract-page.c, plugins/thunar-apr/thunar-apr-desktop-page.c, plugins/thunar-apr/thunar-apr-image-page.c, plugins/thunar-apr/thunar-apr-plugin.c, plugins/thunar-apr/thunar-apr-private.c, plugins/thunar-apr/thunar-apr-provider.c, plugins/thunar-sendto-email/main.c, plugins/thunar-tpa/thunar-tpa.c, plugins/thunar-wallpaper/thunar-wallpaper-plugin.c, plugins/thunar-wallpaper/twp-provider.c, thunarx/thunarx-config.c, thunarx/thunarx-file-info.c, thunarx/thunarx-menu-item.c, thunarx/thunarx-menu-provider.c, thunarx/thunarx-menu.c, thunarx/thunarx-preferences-provider.c, thunarx/thunarx-private.c, thunarx/thunarx-property-page-provider.c, thunarx/thunarx-property-page.c, thunarx/thunarx-provider-factory.c, thunarx/thunarx-provider-module.c, thunarx/thunarx-provider-plugin.c, thunarx/thunarx-renamer-provider.c, thunarx/thunarx-renamer.c.
+
+Requires: plugin interface and guest integrations; panel trash plugin ownership coordinated with panel port.
+Acceptance: all windows, tabs, menus, dialogs, popups and preferences compared at 1x and 2x in Chromium and headed Firefox; identical RGBA and matching behavior. Shell 18/18, session 12/12 and WM smoke with native-thunar=1.
+Resource budget per small TS/Node slice: under 0.1 GB disk, 1 GB RAM, 1 minute; ask before any build. Browser budget to request per isolated fixture: 0.5 GB disk, 2 GB RAM, 5 minutes; full session build budget must be measured and requested separately.
+
+No switch or activation suppression until the descriptor and real service are ready. Default remains wasm. No new storage layer.
+
+## Verified steps
+
+None yet.
