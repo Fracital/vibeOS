@@ -382,6 +382,7 @@ test('native desktop worker starts, updates files, routes actions and persists m
 	const monitor = { id: 'viewport', x: 0, y: 0, width: 1000, height: 700, scale: 1, primary: true, workarea: { x: 0, y: 28, width: 1000, height: 672 } };
 	const missing = path => Object.assign(Error('ENOENT: ' + path), { code: 'ENOENT' });
 	files.set(desktop + '/note.txt', new Uint8Array([1]));
+	files.set('/home/dev/Templates/letter.txt', new Uint8Array([9, 8, 7]));
 	let signal = 0;
 	const channel = {
 		prefetch: async () => {},
@@ -397,6 +398,7 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		mkdir: async () => {},
 		writeFile: async (path, bytes) => { files.set(path, bytes); watches.get(desktop)?.(); },
 		writeFileAtomic: async (path, bytes) => files.set(path, bytes),
+		copy: async (from, to) => { files.set(to, files.get(from).slice()); watches.get(desktop)?.(); },
 		watch: (path, callback) => { watches.set(path, callback); return () => watches.delete(path); },
 		openUrl: async path => ({ url: 'blob:' + path, releaseId: path }),
 		releaseUrl: () => {},
@@ -421,7 +423,15 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		assert.ok(frame().icons.some(icon => icon.label === 'note.txt'));
 		assert.equal(desktopRootMenu(menu, 0, false)[0].label, 'Terminal');
 		assert.equal(desktopRootMenu(menu, 1, false)[0].action, 'run');
+		const template = menu.root.find(item => item.label === 'Create Document').children.find(item => item.label === 'letter');
+		assert.ok(template);
 		const action = (action, ids = [], extra = {}) => worker.receive({ type: 'desktop-action', payload: { action, ids, monitorId: monitor.id, time: 42, ...extra } });
+		await action(template.action);
+		assert.equal(messages.at(-1).payload.name, 'letter.txt');
+		await action(template.action, [], { value: 'letter.txt' });
+		assert.deepEqual(files.get(desktop + '/letter.txt'), new Uint8Array([9, 8, 7]));
+		await action(template.action);
+		assert.equal(messages.at(-1).payload.name, 'letter 1.txt');
 		await action('open', [desktop + '/note.txt']);
 		assert.ok(calls.some(call => call[3] === 'LaunchFiles'));
 		await action('open', ['trash:///']);

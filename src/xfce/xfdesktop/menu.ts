@@ -2,7 +2,7 @@
 // Copyright (c) 2004-2008 Brian J. Tarricone.
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Root menus are prepared in the worker and displayed synchronously by the view.
-// Deferred: custom ThunarX providers, MIME app lists, template subdirectories.
+// Deferred: custom ThunarX providers, MIME app lists.
 import type { DesktopEntry, MenuNode, PlatformServices } from '../../vgtk/platform/index.ts';
 import type { DesktopIcon, MenuCache, MenuItem } from './messages.ts';
 
@@ -23,8 +23,8 @@ const iconNames = {
 } as const;
 
 export async function buildMenuCache(
-	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean },
-): Promise<{ cache: MenuCache; applications: Map<string, DesktopEntry> }> {
+	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string },
+): Promise<{ cache: MenuCache; applications: Map<string, DesktopEntry>; templates: Map<string, string> }> {
 	const icons: Record<string, string> = {};
 	await Promise.all(Object.entries(iconNames).map(async ([key, name]) => {
 		const icon = await services.icons.lookup(name, 16);
@@ -55,12 +55,46 @@ export async function buildMenuCache(
 		return result;
 	};
 	const appItems = options.showApps ? await convert((await services.garcon.load()).children) : [];
+	const templates = new Map<string, string>();
+	const scanTemplates = async (directory: string, depth: number): Promise<MenuItem[]> => {
+		// Bound recursion for directory symlinks and pathological trees.
+		if (depth > 16 || templates.size >= 1024) return [];
+		let names: string[];
+		try { names = await services.fs.readDir(directory); } catch { return []; }
+		const files = [];
+		for (const name of names) {
+			if (!name || name.startsWith('.') || name.endsWith('~') || name.includes('/')) continue;
+			const path = directory.replace(/\/$/, '') + '/' + name;
+			try {
+				const info = await services.fs.stat(path);
+				if (!info.hidden) files.push({ name, path, info });
+			} catch { /* file removed since enumeration */ }
+		}
+		files.sort((a, b) => Number(b.info.directory) - Number(a.info.directory) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+		const result: MenuItem[] = [];
+		for (const file of files) {
+			if (templates.size >= 1024) break;
+			const dot = file.name.lastIndexOf('.');
+			const label = dot > 0 ? file.name.slice(0, dot) : file.name;
+			const url = (await services.icons.lookup(file.info.directory ? 'folder' : file.info.mimeType?.replace('/', '-') ?? 'text-x-generic', 16))?.url;
+			if (file.info.directory) {
+				const children = await scanTemplates(file.path, depth + 1);
+				if (children.length) result.push(submenu(label, children, url));
+			} else {
+				const action = 'template:' + file.path;
+				templates.set(action, file.path);
+				result.push(item(label, action, url));
+			}
+		}
+		return result;
+	};
+	const templateItems = options.templates ? await scanTemplates(options.templates, 0) : [];
 	const root = [
 		item('Create Launcher...', 'create-launcher', icons['create-launcher']),
 		item('Create URL Link...', 'create-link', icons['create-link']),
 		item('Create Folder...', 'create-folder', icons['create-folder']),
 		submenu('Create Document', [
-			item('No templates installed', '', undefined, false), separator(),
+			...(templateItems.length ? templateItems : [item('No templates installed', '', undefined, false)]), separator(),
 			item('Empty File', 'create-empty', icons['create-empty']),
 		], icons['create-document']),
 		separator(),
@@ -78,7 +112,7 @@ export async function buildMenuCache(
 			.map(window => item(window.title, 'window:' + window.id));
 		windows.push(submenu(workspace.name, entries.length ? entries : [item('No windows', '', undefined, false)]));
 	}
-	return { cache: { root, applications: appItems, windows, icons }, applications };
+	return { cache: { root, applications: appItems, windows, icons }, applications, templates };
 }
 
 export function fileContextMenu(

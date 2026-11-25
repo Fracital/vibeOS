@@ -17,7 +17,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore } from './icon-position-store.ts';
-import { buildTransferFileLists, fileIsExecutable, fileUri, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, fileIsExecutable, fileUri, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache } from './menu.ts';
 import type { ActionIntent, DesktopIcon, DesktopFrame, DropIntent, DesktopBackdrop, MenuCache } from './messages.ts';
 
@@ -44,11 +44,12 @@ function isNotFound(error: unknown): boolean {
 	return error instanceof Error && ((error as Error & { code?: string }).code === 'ENOENT' || error.name === 'NotFoundError' || /ENOENT|no such file|not found/i.test(error.message));
 }
 
-async function userDesktopDirectory(services: PlatformServices, home: string, configHome: string): Promise<string> {
-	if (services.env.XDG_DESKTOP_DIR?.startsWith('/')) return services.env.XDG_DESKTOP_DIR;
+async function userDirectory(services: PlatformServices, home: string, configHome: string, kind: 'DESKTOP' | 'TEMPLATES'): Promise<string> {
+	const key = 'XDG_' + kind + '_DIR';
+	if (services.env[key]?.startsWith('/')) return services.env[key];
 	try {
 		const source = new TextDecoder().decode(await services.fs.readFile(configHome + '/user-dirs.dirs'));
-		const match = source.match(/^XDG_DESKTOP_DIR="((?:[^"\\]|\\.)*)"\s*$/m);
+		const match = source.split('\n').find(line => line.startsWith(key + '='))?.slice(key.length + 1).match(/^"((?:[^"\\]|\\.)*)"\s*$/m);
 		if (match) {
 			const value = match[1].replace(/^\$HOME(?=\/|$)/, home).replace(/\\(["\\$])/g, '$1');
 			if (value.startsWith('/')) return value.replace(/\/$/, '') || '/';
@@ -56,7 +57,7 @@ async function userDesktopDirectory(services: PlatformServices, home: string, co
 	} catch (error) {
 		if (!isNotFound(error)) throw error;
 	}
-	return home + '/Desktop';
+	return home + (kind === 'DESKTOP' ? '/Desktop' : '/Templates');
 }
 
 interface DesktopMonitorState {
@@ -82,6 +83,9 @@ export class XfdesktopWorker implements WorkerProgram {
 	private windowManager: XfdesktopWindowIconManager;
 	private positions?: IconPositionStore;
 	private applications = new Map<string, DesktopEntry>();
+	private templates = new Map<string, string>();
+	private templatesDir = '';
+	private templateWatches: (() => void)[] = [];
 	private menuCache?: MenuCache;
 	private folder = '';
 	private home = '';
@@ -123,7 +127,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (!this.home?.startsWith('/')) throw Error('xfdesktop requires guest HOME');
 		const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
 		await this.channel.prefetch('/');
-		this.folder = await userDesktopDirectory(this.services, this.home, configHome);
+		this.folder = await userDirectory(this.services, this.home, configHome, 'DESKTOP');
+		this.templatesDir = await userDirectory(this.services, this.home, configHome, 'TEMPLATES');
 		this.positions = new IconPositionStore(this.services.fs, configHome + '/xfce4/desktop/icons.screen0.yaml', this.reportError);
 		await this.positions.load();
 		if (!this.services.display.monitors().length) throw Error('xfdesktop requires a display monitor');
@@ -327,10 +332,18 @@ export class XfdesktopWorker implements WorkerProgram {
 		const canCycle = [...this.states.values()].some(state => this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false));
 		const result = await buildMenuCache(this.services, {
 			showApps: this.setting('/desktop-menu/show', true), showAppIcons: this.setting('/desktop-menu/show-icons', true),
-			canCycle, canPaste: false,
+			canCycle, canPaste: false, templates: this.templatesDir !== this.home ? this.templatesDir : undefined,
 		});
 		if (this.disposed) return;
 		this.applications = result.applications;
+		this.templates = result.templates;
+		for (const cleanup of this.templateWatches.splice(0)) cleanup();
+		if (this.templatesDir !== this.home) {
+			const directories = new Set([this.templatesDir, ...[...this.templates.values()].map(path => path.slice(0, path.lastIndexOf('/')))]);
+			for (const directory of directories) {
+				try { this.templateWatches.push(this.services.fs.watch(directory, () => this.queueMenu())); } catch { /* optional directory */ }
+			}
+		}
 		this.menuCache = result.cache;
 		this.context.send('desktop-menus', message(result.cache));
 	}
@@ -364,7 +377,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		for (const id of ids) if (this.windowModel.getWindow(id)) await this.windowManager.activate(id);
 	}
 
-	private async createFile(intent: ActionIntent, directory: boolean): Promise<void> {
+	private async createFile(intent: ActionIntent, directory: boolean, template?: string): Promise<void> {
 		const name = intent.value?.trim();
 		if (!name || name === '.' || name === '..' || /[\/\0]/.test(name)) throw Error('Invalid file name');
 		const path = this.folder.replace(/\/$/, '') + '/' + name;
@@ -375,6 +388,7 @@ export class XfdesktopWorker implements WorkerProgram {
 			if (!isNotFound(error)) throw error;
 		}
 		if (directory) await this.services.fs.mkdir(path);
+		else if (template) await this.services.fs.copy(template, path);
 		else await this.services.fs.writeFile(path, new Uint8Array());
 		const state = this.states.get(intent.monitorId);
 		if (state && intent.row !== undefined && intent.col !== undefined && intent.row >= 0 && intent.col >= 0) {
@@ -388,6 +402,18 @@ export class XfdesktopWorker implements WorkerProgram {
 		const files = this.selectedFiles(intent.ids);
 		const paths = files.map(icon => icon.path);
 		const time = intent.time;
+		if (intent.action.startsWith('template:')) {
+			const template = this.templates.get(intent.action);
+			if (!template) throw Error('Template is no longer available');
+			if (intent.value === undefined) {
+				const suggested = await nextNewFileName(this.folder + '/' + template.slice(template.lastIndexOf('/') + 1), async path => {
+					try { await this.services.fs.stat(path); return true; }
+					catch (error) { if (isNotFound(error)) return false; throw error; }
+				});
+				this.context.send('desktop-prompt-template', message({ intent, name: suggested.slice(suggested.lastIndexOf('/') + 1) }));
+			} else await this.createFile(intent, false, template);
+			return;
+		}
 		if (intent.action.startsWith('application:')) {
 			const entry = this.applications.get(intent.action.slice('application:'.length));
 			if (entry) await this.services.launcher.launch(entry);
@@ -542,6 +568,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (this.disposed) return;
 		this.disposed = true;
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
+		for (const cleanup of this.templateWatches.splice(0)) cleanup();
 		this.windowModel.finalize();
 		this.fileModel?.dispose();
 		for (const icons of this.retired.values()) for (const icon of icons) icon.release?.();

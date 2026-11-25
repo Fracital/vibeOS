@@ -463,6 +463,11 @@ export class XfdesktopView implements ViewProgram {
 				this.monitors.get(id)?.popup(message.payload === 'windows' ? 'windows' : 'root');
 				break;
 			}
+			case 'desktop-prompt-template': {
+				const { intent, name } = message.payload as unknown as { intent: ActionIntent; name: string };
+				this.promptName('Create Document', name, value => this.send('desktop-action', { ...intent, value }));
+				break;
+			}
 			case 'desktop-error': this.showError(String(message.payload)); break;
 		}
 	}
