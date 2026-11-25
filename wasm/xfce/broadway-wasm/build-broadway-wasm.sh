@@ -14,6 +14,13 @@
 # files. Requires the core archives from wasm/xfce/build-gtk3-broadway.sh.
 # Output: .parity/broadway-wasm/www and .parity/broadway-wasm/prefix
 set -euo pipefail
+daemon_only=0
+if [[ "${1:-}" == --daemon-only && "$#" == 1 ]]; then
+	daemon_only=1
+elif [[ "$#" != 0 ]]; then
+	echo 'Usage: build-broadway-wasm.sh [--daemon-only]' >&2
+	exit 2
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -246,6 +253,7 @@ link() {
 	echo "PASS linked $label in $((SECONDS - begin)) s, $linked bytes, ${post_opt[*]:-unoptimized} $(stat -c %s "$wasm") bytes"
 }
 
+if [[ "$daemon_only" == 0 ]]; then
 # 1. single module: GDK client, broadwayd and the demo, on the browser main
 # thread. gtk_main () sleeps through Asyncify, instrumenting only the call
 # chain from main () down to the GLib poll function (JSPI is not usable:
@@ -284,6 +292,8 @@ link 'client module gtk-client.wasm (GDK client, one per worker)' link-client.lo
 	-sEXPORTED_FUNCTIONS="_main,_broadway_wasm_poll_calls,_broadway_wasm_poll_sleeps,_broadway_wasm_client_deliver" \
 	"${fonts[@]}"
 
+fi
+
 # 3. broadwayd alone, on the page next to broadway.js
 # shellcheck disable=SC2086
 link 'daemon module broadwayd.wasm (upstream broadwayd, no GTK)' link-daemon.log "$www/broadwayd.wasm" \
@@ -296,8 +306,13 @@ link 'daemon module broadwayd.wasm (upstream broadwayd, no GTK)' link-daemon.log
 	-sEXPORTED_FUNCTIONS="_malloc,_free,_broadway_wasm_init,_broadway_wasm_pump_daemon$browser_exports,_broadway_wasm_daemon_client_open,_broadway_wasm_daemon_client_write,_broadway_wasm_daemon_client_read,_broadway_wasm_daemon_client_close,_broadway_wasm_toplevels_json,_broadway_wasm_toplevels_take_activation"
 
 cp "$gtk_src/gdk/broadway/broadway.js" "$www/broadway.js"
+patch --batch --forward "$www/broadway.js" "$here/../patches/gtk-3.24.53-broadway-damage.patch"
 cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/rawinflate.min.js"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$here"/www/*.html "$here"/www/*.js "$www/"
 ls -l "$www" > "$out/www-files.txt"
-echo "PASS linked upstream GTK 3.24.53 client and broadwayd into $www (single, client and daemon modules)"
+if [[ "$daemon_only" == 1 ]]; then
+	echo "PASS linked upstream GTK 3.24.53 broadwayd into $www (daemon only)"
+else
+	echo "PASS linked upstream GTK 3.24.53 client and broadwayd into $www (single, client and daemon modules)"
+fi

@@ -117,6 +117,7 @@ interface BroadwaySurface {
 	transientParent: number;
 	visible: boolean;
 	imageData: ImageData | null;
+	bufferNeedsFullPaint?: boolean;
 	canvas: SurfaceCanvas;
 	toplevelElement: HTMLElement;
 }
@@ -780,10 +781,12 @@ class GtkWmRuntime {
 		// window's logical size.
 		const originalPutBuffer = page.cmdPutBuffer;
 		this.replace('cmdPutBuffer', (id, width, height, compressed) => {
-			const canvas = page.surfaces[id]?.canvas;
-			if (canvas != null && (canvas.width !== width || canvas.height !== height)) {
+			const surface = page.surfaces[id];
+			const canvas = surface?.canvas;
+			if (surface != null && canvas != null && (canvas.width !== width || canvas.height !== height)) {
 				canvas.width = width;
 				canvas.height = height;
+				surface.bufferNeedsFullPaint = true;
 			}
 			originalPutBuffer(id, width, height, compressed);
 		});

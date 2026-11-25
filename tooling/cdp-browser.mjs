@@ -65,7 +65,7 @@ export const launchBrowser = async (port, name) => {
 };
 
 // a new page target with its CDP session
-export const openPage = async (endpoint, { width = 1280, height = 800 } = {}) => {
+export const openPage = async (endpoint, { width = 1280, height = 800, onEvent = () => {} } = {}) => {
 	const target = await (await fetch(`${endpoint}/json/new?about:blank`, { method: 'PUT' })).json();
 	const socket = new WebSocket(target.webSocketDebuggerUrl);
 	await new Promise((resolve, reject) => {
@@ -78,6 +78,7 @@ export const openPage = async (endpoint, { width = 1280, height = 800 } = {}) =>
 	const console = [];
 	socket.addEventListener('message', (event) => {
 		const message = JSON.parse(event.data);
+		if (message.method) onEvent(message);
 		if (message.method === 'Runtime.exceptionThrown')
 			errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
 		if (message.method === 'Runtime.consoleAPICalled')

@@ -253,7 +253,7 @@ const freetypeGpl = {
 const broadwayFiles = [
 	['broadway-socket.js', 'vibeOS WebSocket replacement for broadway.js'],
 	['broadway-split.js', 'vibeOS page host for broadwayd.wasm and the client workers'],
-	['broadway.js', 'upstream GTK 3.24.53 Broadway renderer, unmodified'],
+	['broadway.js', 'GTK 3.24.53 Broadway renderer (session uses the damage rectangle patch)'],
 	['rawinflate.min.js', 'upstream zlib.js inflate shipped with GTK Broadway, unmodified'],
 	['broadwayd.js', 'Emscripten loader for broadwayd.wasm'],
 	['broadwayd.wasm', 'upstream broadwayd (DAEMON role)'],
@@ -304,6 +304,7 @@ const broadwayScripts = [
 	buildBroadway,
 	'wasm/xfce/broadway-wasm/patch-broadway-wasm.py',
 	'wasm/xfce/broadway-wasm/gdkdnd-local.inc.c',
+	'wasm/xfce/patches/gtk-3.24.53-broadway-damage.patch',
 	'wasm/xfce/broadway-wasm/broadway-wasm-host.c',
 	'wasm/xfce/broadway-wasm/gtk-broadway-demo.c',
 ];

@@ -1,0 +1,210 @@
+// GTK CSS provider subset. Read actual guest theme sources and resources.
+// Unsupported GTK-only declarations are reported, never counted as parity.
+export interface ThemeSource {
+	readText(path: string): Promise<string>;
+	resolveUrl(path: string): Promise<string | undefined>;
+}
+export interface ThemeResult { css: string; unsupported: string[]; sources: string[] }
+interface Rule { selector: string; body?: string }
+
+function splitTop(text: string, delimiter: string): string[] {
+	const parts: string[] = [];
+	let start = 0, quote = '', depth = 0;
+	for (let i = 0; i < text.length; i++) {
+		const char = text[i];
+		if (quote) { if (char === '\\') i++; else if (char === quote) quote = ''; continue; }
+		if (char === '"' || char === "'") { quote = char; continue; }
+		if ('([{'.includes(char)) depth++;
+		else if (')]}'.includes(char)) depth--;
+		else if (char === delimiter && depth === 0) { parts.push(text.slice(start,i)); start=i+1; }
+	}
+	parts.push(text.slice(start));
+	return parts;
+}
+
+function parseRules(text: string): Rule[] {
+	const rules: Rule[] = [];
+	let start=0, quote='', depth=0, block=-1, parens=0;
+	for(let i=0;i<text.length;i++) {
+		const c=text[i];
+		if (quote) { if(c==='\\') i++; else if(c===quote) quote=''; continue; }
+		if(c==='"'||c==="'"){quote=c;continue;}
+		if(c==='('||c==='[')parens++;
+		else if(c===')'||c===']')parens--;
+		if(parens)continue;
+		if(c==='{'){if(depth++===0)block=i;}
+		else if(c==='}'){
+			if(--depth<0)throw Error('Unbalanced theme braces');
+			if(depth===0){rules.push({selector:text.slice(start,block).trim(),body:text.slice(block+1,i)});start=i+1;block=-1;}
+		} else if(c===';'&&depth===0){const selector=text.slice(start,i).trim();if(selector)rules.push({selector});start=i+1;}
+	}
+	if(depth||quote||text.slice(start).trim())throw Error('Incomplete GTK CSS rule');
+	return rules;
+}
+function stripComments(text:string):string {
+	return text.replace(/\/\*[\s\S]*?\*\//g,'');
+}
+function resolvePath(base:string,path:string):string {
+	if(path.startsWith('resource:///')||path.startsWith('/'))return path;
+	if(/^[a-z][a-z0-9+.-]*:/i.test(path))throw Error('Unsupported theme URI: '+path);
+	const prefix=base.startsWith('resource:///')?'resource://':'';
+	const parts=(base.replace(/^resource:\/\//,'').slice(0,base.replace(/^resource:\/\//,'').lastIndexOf('/')+1)+path).split('/');
+	const result:string[]=[];
+	for(const part of parts){if(!part||part==='.')continue;if(part==='..')result.pop();else result.push(part);}
+	return prefix+'/'+result.join('/');
+}
+const selectorTokens = /(^|[\s>+~,(])([a-zA-Z][\w-]*)(?=[.#:\s>+~,)\[]|$)/g;
+export function translateSelector(selector:string):string {
+	// GTK node names are CSS classes in vgtk. Keep class/id and attribute selectors.
+	return selector.replace(selectorTokens,(_m,lead,name)=>lead+'.g-'+name)
+		.replace(/:selected\b/g,'.selected')
+		.replace(/:checked\b/g,'.checked')
+		.replace(/:indeterminate\b/g,'.inconsistent')
+		.replace(/:insensitive\b/g,':disabled')
+		.replace(/:backdrop\b/g,'.backdrop')
+		.replace(/:drop\(active\)/g,'.drop-active');
+}
+
+type Color = [number,number,number,number];
+const clamp=(v:number,min=0,max=1)=>Math.max(min,Math.min(max,v));
+function parseColor(text:string):Color|undefined {
+	text=text.trim();
+	const hex=/^#([0-9a-f]{3,8})$/i.exec(text)?.[1];
+	if(hex && [3,4,6,8].includes(hex.length)){
+		const values=hex.length<=4?[...hex].map(c=>parseInt(c+c,16)):(hex.match(/../g)??[]).map(c=>parseInt(c,16));
+		return [values[0]/255,values[1]/255,values[2]/255,(values[3]??255)/255];
+	}
+	const rgba=/^rgba?\(([^)]+)\)$/.exec(text);
+	if(rgba){
+		const parts=rgba[1].split(',').map(v=>v.trim());
+		if(parts.length===3||parts.length===4){
+			const color=parts.slice(0,3).map(v=>v.endsWith('%')?parseFloat(v)/100:Number(v)/255);
+			const alpha=parts[3]===undefined?1:parts[3].endsWith('%')?parseFloat(parts[3])/100:Number(parts[3]);
+			if([...color,alpha].every(Number.isFinite))return [clamp(color[0]),clamp(color[1]),clamp(color[2]),clamp(alpha)];
+		}
+	}
+	if(text==='transparent')return [0,0,0,0];
+	if(text==='white')return [1,1,1,1];
+	if(text==='black')return [0,0,0,1];
+}
+function cssColor(color:Color):string {return 'rgba('+color.slice(0,3).map(v=>Math.round(clamp(v)*255)).join(',')+','+clamp(color[3])+')';}
+function shade(color:Color,factor:number):Color {
+	const [r,g,b,a]=color, max=Math.max(r,g,b),min=Math.min(r,g,b);
+	let h=0,s=0,l=(max+min)/2;
+	if(max!==min){
+		const d=max-min;s=l>0.5?d/(2-max-min):d/(max+min);
+		h=(max===r?(g-b)/d+(g<b?6:0):max===g?(b-r)/d+2:(r-g)/d+4)/6;
+	}
+	l=clamp(l*factor);s=clamp(s*factor);
+	if(!s)return [l,l,l,a];
+	const q=l<0.5?l*(1+s):l+s-l*s,p=2*l-q;
+	const channel=(t:number)=>{if(t<0)t++;if(t>1)t--;return t<1/6?p+(q-p)*6*t:t<1/2?q:t<2/3?p+(q-p)*(2/3-t)*6:p;};
+	return [channel(h+1/3),channel(h),channel(h-1/3),a];
+}
+function expressions(text:string, unsupported:Set<string>):string {
+	// Process innermost GTK functions first; CSS functions remain unchanged.
+	const re=/\b(alpha|shade|mix|lighter|darker)\(/g;
+	let match:RegExpExecArray|null;
+	while((match=re.exec(text))){
+		const start=match.index, open=re.lastIndex-1;
+		let end=open+1, depth=1;
+		for(;end<text.length&&depth;end++){if(text[end]==='(')depth++;else if(text[end]===')')depth--;}
+		if(depth){unsupported.add('unbalanced color expression');break;}
+		const args=splitTop(expressions(text.slice(open+1,end-1),unsupported),',').map(s=>s.trim());
+		const c=parseColor(args[0]??''), factor=Number(args[1]);
+		let value:string|undefined;
+		if(match[1]==='alpha'&&Number.isFinite(factor)){
+			if(c)value=cssColor([c[0],c[1],c[2],c[3]*factor]);
+			else if(factor>=0&&factor<=1)value='color-mix(in srgb, '+args[0]+' '+factor*100+'%, transparent)';
+		}else if((match[1]==='shade'||match[1]==='lighter'||match[1]==='darker')&&c){
+			value=cssColor(shade(c,match[1]==='lighter'?1.3:match[1]==='darker'?0.7:factor));
+		}else if(match[1]==='mix'){
+			const b=parseColor(args[1]??''), f=Number(args[2]);
+			if(c&&b&&Number.isFinite(f))value=cssColor(c.map((v,i)=>v+(b[i]-v)*f) as Color);
+			else if(Number.isFinite(f))value='color-mix(in srgb, '+args[0]+' '+(1-f)*100+'%, '+args[1]+' '+f*100+'%)';
+		}
+		if(value){text=text.slice(0,start)+value+text.slice(end);re.lastIndex=start+value.length;}
+		else{unsupported.add(text.slice(start,end));re.lastIndex=end;}
+	}
+	return text;
+}
+export class ThemeEngine {
+	constructor(private readonly source:ThemeSource,private readonly themesRoot='/usr/share/themes') {}
+	async load(theme:string,scope='vgtk-theme'):Promise<ThemeResult>{
+		if(!/^[\w.-]+$/.test(theme))throw Error('Invalid theme name');
+		return this.compile(this.themesRoot+'/'+theme+'/gtk-3.0/gtk.css',scope);
+	}
+	async loadComponent(theme:string,relativePath:string,scope:string):Promise<string>{
+		if(!/^[\w.-]+$/.test(theme)||relativePath.split('/').includes('..')||relativePath.startsWith('/'))throw Error('Invalid component theme path');
+		return (await this.compile(this.themesRoot+'/'+theme+'/'+relativePath,scope)).css;
+	}
+	async compile(entry:string,scope='vgtk-theme'):Promise<ThemeResult>{
+		if(!/^[\w-]+$/.test(scope))throw Error('Invalid theme scope');
+		const unsupported=new Set<string>(),sources:string[]=[],colors=new Map<string,string>();
+		const collect=async(path:string,stack:string[]):Promise<{rule:Rule;path:string}[]>=>{
+			if(stack.includes(path))throw Error('GTK CSS import cycle: '+path);
+			sources.push(path);
+			const result:{rule:Rule;path:string}[]=[];
+			for(const rule of parseRules(stripComments(await this.source.readText(path)))){
+				const imported=/^@import\s+(?:url\(\s*)?["']?([^"'\s)]+)["']?\s*\)?$/i.exec(rule.selector);
+				const color=/^@define-color\s+([\w-]+)\s+([\s\S]+)$/.exec(rule.selector);
+				if(imported)result.push(...await collect(resolvePath(path,imported[1]),[...stack,path]));
+				else if(color)colors.set(color[1],color[2]);
+				else result.push({rule,path});
+			}
+			return result;
+		};
+		const rules=await collect(entry,[]);
+		const substitute=(value:string,seen:string[]=[]):string=>value.replace(/url\([^)]*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@([a-zA-Z_][\w-]*)/g,(token,name)=>{
+			if(!name)return token;
+			if(seen.includes(name))throw Error('GTK color cycle: '+name);
+			const color=colors.get(name);
+			if(color===undefined){unsupported.add(token);return token;}
+			return substitute(color,[...seen,name]);
+		});
+		const declarations=async(body:string,path:string):Promise<string>=>{
+			const result:string[]=[];
+			for(const declaration of splitTop(body,';')){
+				const i=declaration.indexOf(':');if(i<0)continue;
+				let key=declaration.slice(0,i).trim(),value=declaration.slice(i+1).trim();
+				if(!key||!value)continue;
+				if(key.startsWith('-Gtk')||key.startsWith('-gtk-')){
+					if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
+					else if(key==='-gtk-outline-radius')key='outline-radius';
+					else{unsupported.add(key);continue;}
+				}
+				value=expressions(substitute(value),unsupported);
+				value=value.replace(/-gtk-scaled\(\s*(url\([^)]*\))\s*,\s*(url\([^)]*\))\s*\)/g,'image-set($1 1x, $2 2x)');
+				const urls=[...value.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)/g)];
+				for(const match of urls){
+					const url=match[1]??match[2]??match[3];
+					if(url.startsWith('data:'))continue;
+					const resource=resolvePath(path,url);
+					const target=await this.source.resolveUrl(resource);
+					if(target===undefined){unsupported.add('missing resource: '+resource);value='';break;}
+					value=value.replace(match[0],'url('+JSON.stringify(target)+')');
+				}
+				if(!value)continue;
+				if(/-gtk-|\b(?:alpha|shade|mix|lighter|darker)\(/.test(value)){unsupported.add(key+': '+value);continue;}
+				result.push(key+':'+value);
+			}
+			return result.join(';');
+		};
+		const output:string[]=[];
+		for(const {rule,path} of rules){
+			if(rule.body===undefined){unsupported.add(rule.selector);continue;}
+			if(rule.selector.startsWith('@keyframes')){
+				const frames=[];
+				for(const frame of parseRules(rule.body))if(frame.body!==undefined)frames.push(frame.selector+'{'+await declarations(frame.body,path)+'}');
+				output.push(rule.selector+'{'+frames.join('')+'}');continue;
+			}
+			if(rule.selector.startsWith('@')){unsupported.add(rule.selector);continue;}
+			const selectors=splitTop(rule.selector,',').map(s=>s.trim()).filter(Boolean).flatMap(s=>{
+				const translated=translateSelector(s);
+				return [':where(.'+scope+') '+translated,':where(.'+scope+')'+translated];
+			});
+			output.push(selectors.join(',')+'{'+await declarations(rule.body,path)+'}');
+		}
+		return {css:output.join('\n'),unsupported:[...unsupported].sort(),sources};
+	}
+}

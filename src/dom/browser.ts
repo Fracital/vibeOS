@@ -244,6 +244,7 @@ export async function mountProxiedWebview(
 function resolveAddress(text: string): string | null {
 	const input = text.trim();
 	if (!input) return null;
+	if (/^about:(?:blank|srcdoc)$/i.test(input)) return input.toLowerCase();
 	if (/^https?:\/\//i.test(input)) {
 		try {
 			const url = new URL(input);
