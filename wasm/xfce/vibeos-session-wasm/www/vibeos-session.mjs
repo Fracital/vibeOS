@@ -102,6 +102,42 @@ let router = null;
 const exitCallbacks = new Set();
 const services = {};
 
+// rootfs.data's bytes. Inside vibeOS the page has them already: it read the
+// .desktop files and icons from them (src/dom/nativeApplications.ts) and
+// leaves them as window.vibeosNativeRootfs, so Firefox no longer downloads the
+// file a second time. Otherwise rootfs.data.gz (stage-native.mjs), since the
+// CDN sends rootfs.data uncompressed (13.0 MB against 6.1 MB), and rootfs.data
+// where the .gz or DecompressionStream is missing.
+async function fetchRootfsData() {
+	const url = new URL('rootfs.data', location.href).href;
+	try {
+		const share = window.parent !== window ? window.parent.vibeosNativeRootfs : null;
+		if(share && share.url === url){
+			window.parent.vibeosNativeRootfs = null;
+			const bytes = await share.bytes;
+			return bytes.buffer.byteLength === bytes.byteLength ? bytes.buffer : bytes.slice().buffer;
+		}
+	} catch (err) {
+		console.warn('vibeOS session: the page\'s rootfs.data did not load, fetching it', err);
+	}
+	if(typeof DecompressionStream === 'function'){
+		try {
+			const r = await fetch('rootfs.data.gz');
+			if(!r.ok)throw new Error(`HTTP ${r.status}`);
+			const buffer = await r.arrayBuffer();
+			const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+			// a server that decoded the .gz itself (Content-Encoding) sent the plain bytes
+			if(head[0] !== 0x1f || head[1] !== 0x8b)return buffer;
+			return await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+		} catch (err) {
+			console.warn('vibeOS session: rootfs.data.gz did not load, fetching rootfs.data', err);
+		}
+	}
+	const r = await fetch('rootfs.data');
+	if(!r.ok)throw new Error(`rootfs.data: HTTP ${r.status}`);
+	return r.arrayBuffer();
+}
+
 // the root file system: rootfs.json indexes rootfs.data, which every
 // process maps read-only (proc-worker.js)
 async function loadRootfs() {
@@ -110,10 +146,7 @@ async function loadRootfs() {
 			if(!r.ok)throw new Error(`rootfs.json: HTTP ${r.status}`);
 			return r.json();
 		}),
-		fetch('rootfs.data').then((r)=>{
-			if(!r.ok)throw new Error(`rootfs.data: HTTP ${r.status}`);
-			return r.arrayBuffer();
-		})
+		fetchRootfsData()
 	]);
 	if(data.byteLength !== index.size)throw new Error(`rootfs.data has ${data.byteLength} bytes, the index ${index.size}`);
 	const buffer = new SharedArrayBuffer(data.byteLength);

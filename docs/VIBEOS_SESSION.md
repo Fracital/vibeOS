@@ -235,6 +235,15 @@ kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
   process maps the same bytes. A process that writes such a file (for
   example under `/etc`) gets a private copy first; other processes never
   see that change and it ends with the process.
+- **How the root file system loads.** tooling/stage-native.mjs stages
+  `rootfs.data.gz` (gzip -9, 6.12 MB for 13.03 MB) next to `rootfs.data`,
+  because Cloudflare compresses only listed Content-Types and sends
+  `rootfs.data` as it is. Inside vibeOS, src/dom/nativeApplications.ts
+  fetches the `.gz`, decodes it with `DecompressionStream`, reads the
+  .desktop files and icons from it and leaves the bytes as
+  `window.vibeosNativeRootfs`; vibeos-session.mjs takes them from its parent
+  page instead of fetching the file again. Standalone, the session page
+  fetches the `.gz` itself. Both fall back to `rootfs.data`.
 
 ## /proc, /sys and uname
 

@@ -355,13 +355,14 @@ export const setNativeApplications = (
 	files: ReadonlyArray<{ path: string; text: string }>,
 	path: Iterable<string>,
 	runner: ProgramRunner
-): void => {
+): Promise<void> => {
 	for (const [key, file] of [...state.system]) if (file.origin === 'native') state.system.delete(key);
 	for (const file of files) state.system.set(file.path, { ...file, origin: 'native' });
 	state.nativePath = new Set(path);
 	state.nativeRunner = runner;
 	queueChanged();
-	void syncSystemFolder();
+	// the folder sync that writes these files (a running sync passes once more)
+	return syncSystemFolder();
 };
 
 // The full variant uses the upstream program for these application ids. The

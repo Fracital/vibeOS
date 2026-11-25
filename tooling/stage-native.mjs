@@ -11,6 +11,7 @@
 // that runtime, prints why and goes on; the matching vibeOS app reports that
 // the native runtime is not built. The script always exits 0 in that case.
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -872,6 +873,11 @@ const runtimes = [
 			...shared.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
 			...own.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
 		],
+		// rootfs.data.gz: Cloudflare compresses only listed Content-Types and
+		// sends rootfs.data (no type) as it is, 13.0 MB against 6.1 MB gzip -9.
+		// vibeos-session.mjs and src/dom/nativeApplications.ts read the .gz
+		// with DecompressionStream and fall back to rootfs.data.
+		compressed: [['rootfs.data', 'rootfs.data, gzip compressed (read with DecompressionStream)']],
 		ignore: [],
 		about: [
 			'The files in this directory run one XFCE session on the upstream GTK 3.24.53',
@@ -1067,6 +1073,12 @@ const stage = (spec) => {
 		{ path: 'NOTICE.txt', content: noticeText(spec, components, scripts), role: 'third-party notices', builtBy: self },
 		{ path: 'SOURCE-OFFER.txt', content: sourceOfferText(spec, components, scripts), role: '(L)GPL corresponding source offer', builtBy: self },
 	];
+	try {
+		// level 9 and Node's fixed gzip header (no name, mtime 0) give the same bytes every run
+		for(const [name, role] of spec.compressed ?? [])generated.push({ path: name + '.gz', content: gzipSync(readFileSync(join(www, name)), { level: 9 }), role, builtBy: self });
+	} catch (error) {
+		return busy(`${error.code ?? 'error'} compressing ${error.path ? display(error.path) : 'a build file'}`);
+	}
 	let built;
 	try {
 		built = outputs.map((e) => ({ path: e.path, bytes: statSync(e.from).size, sha256: sha256(e.from), source: e.source, builtBy: e.builtBy, role: e.role }));

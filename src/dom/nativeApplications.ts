@@ -9,7 +9,7 @@ import type { DesktopAPI } from './types';
 import { assetUrl } from './types';
 import type { DesktopEntry } from './desktopEntry';
 import { desktopEntryFromText } from './desktopEntry';
-import { entryIcon, provideIcon, setNativeApplications, syncSystemFolder, systemApplicationsDir } from './appRegistry';
+import { entryIcon, provideIcon, setNativeApplications, systemApplicationsDir } from './appRegistry';
 import { nativeSessionApps, nativeSessionBase, openNativeSessionApp } from './nativeSession';
 import type { NativeSessionApp } from './nativeSession';
 
@@ -43,22 +43,52 @@ Name=Mousepad Preferences
 Exec=mousepad --preferences
 `;
 
-// The session page fetches rootfs.data whole a moment later (vibeos-session.mjs),
-// so this install reads it with the same plain request: the session then
-// revalidates the cached copy instead of downloading it again. A copy fetched
-// with a Range header is not reused that way (Firefox downloaded the 11 MB file
-// twice per boot), and the live server ignores ranges anyway. One copy serves
-// every read of this install.
+// rootfs.data is staged a second time as rootfs.data.gz (tooling/stage-native.mjs):
+// the CDN sends a file without a compressible Content-Type as it is, 13.0 MB
+// against 6.1 MB gzip -9. This install reads the .gz with DecompressionStream and
+// leaves the bytes for the session frame (window.vibeosNativeRootfs, taken by
+// vibeos-session.mjs), which fetched the file again before: Firefox did not
+// reuse this page's copy and downloaded it twice per cold boot. One copy
+// serves every read of this install.
+export interface NativeRootfsShare {
+	// the absolute URL of the rootfs.data the bytes are
+	url: string;
+	bytes: Promise<Uint8Array>;
+}
+declare global {
+	interface Window {
+		vibeosNativeRootfs?: NativeRootfsShare | null;
+	}
+}
+// a CDN that decoded a .gz on its own (Content-Encoding) hands over the plain bytes
+const gunzip = async (buffer: ArrayBuffer): Promise<Uint8Array> => {
+	const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+	if (head[0] !== 0x1f || head[1] !== 0x8b) return new Uint8Array(buffer);
+	const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+	return new Uint8Array(await new Response(stream).arrayBuffer());
+};
+const fetchWhole = async (url: string): Promise<Uint8Array> => {
+	if (url.endsWith('/rootfs.data') && typeof DecompressionStream === 'function') {
+		try {
+			const response = await fetch(url + '.gz');
+			if (!response.ok) throw Error(`HTTP ${response.status}`);
+			return await gunzip(await response.arrayBuffer());
+		} catch (error) {
+			console.warn(`vibeOS: ${url}.gz did not load, fetching ${url}`, error);
+		}
+	}
+	const response = await fetch(url);
+	if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
+	return new Uint8Array(await response.arrayBuffer());
+};
 const wholeFiles = new Map<string, Promise<Uint8Array>>();
 const readRange = async (url: string, start: number, end: number): Promise<Uint8Array> => {
 	let whole = wholeFiles.get(url);
 	if (!whole) {
-		whole = fetch(url).then(async (response) => {
-			if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
-			return new Uint8Array(await response.arrayBuffer());
-		});
+		whole = fetchWhole(url);
 		wholeFiles.set(url, whole);
 		whole.catch(() => wholeFiles.delete(url));
+		if (url.endsWith('/rootfs.data')) window.vibeosNativeRootfs = { url: new URL(url, location.href).href, bytes: whole };
 	}
 	const bytes = await whole;
 	if (bytes.length < end) throw Error(`${url}: ${bytes.length} bytes, a read up to ${end}`);
@@ -131,7 +161,7 @@ const install = async (api: DesktopAPI): Promise<void> => {
 		if (/^NoDisplay=/m.test(file.text)) file.text = file.text.replace(/^NoDisplay=.*$/m, 'NoDisplay=true');
 		else file.text = file.text.replace(/\[Desktop Entry\][^\n]*\n/, (header) => header + 'NoDisplay=true\n');
 	}
-	setNativeApplications(files, programs, async (argv, entry) => {
+	const written = setNativeApplications(files, programs, async (argv, entry) => {
 		const pid = await openNativeSessionApp(api, {
 			title: entry?.name ?? argv[0],
 			genericName: entry?.genericName ?? '',
@@ -160,8 +190,12 @@ const install = async (api: DesktopAPI): Promise<void> => {
 	);
 	wholeFiles.clear();
 	performance.mark('vibeos:apps-icons');
-	// the panel has no file monitor, so Garcon only sees files already written
-	await syncSystemFolder();
+	// the panel has no file monitor, so Garcon only sees files already written.
+	// The icons do not change the folder (its Icon= names come from xfceIcons),
+	// so the sync setNativeApplications started covers it: a new full pass here
+	// rewrote nothing and, once rootfs.data.gz made the icons come after that
+	// sync, cost 0.9 s in Firefox while the session booted
+	await written;
 	performance.mark('vibeos:apps-synced');
 	window.dispatchEvent(new Event('vibeos:apps-changed'));
 };
