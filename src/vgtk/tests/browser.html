@@ -14,7 +14,7 @@ window.addEventListener('unhandledrejection', event => {
 </script>
 <script type="module">
 import {
-	GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
+	GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
 	GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
@@ -233,6 +233,52 @@ try {
 	tree.element.querySelector('tbody input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
 	await Promise.resolve();
 	assert(edited?.[1]==='renamed' && !tree.element.querySelector('tbody input'),'tree cancel');
+	const chooserButton=new GtkFileChooserButton({visible:true,action:'select-folder'});
+	box.add(chooserButton);
+	let selectedFile;
+	chooserButton.connect('file-set',()=>selectedFile=chooserButton.getFilename());
+	chooserButton.chooseFile('/home/user/../user/Pictures');
+	assert(selectedFile==='/home/user/Pictures'&&chooserButton.getUri()==='file:///home/user/Pictures','guest chooser button');
+	const chooser=new GtkFileChooserDialog({visible:true,action:'select-folder'});
+	box.add(chooser);
+	let folderRequest;
+	chooser.connect('folder-requested',(_,path,generation)=>folderRequest=[path,generation]);
+	const old=chooser.requestFolder('/home/user');
+	const latest=chooser.requestFolder('/home/user/Pictures');
+	chooser.setDirectory('/home/user',[{name:'stale',path:'/home/user/stale',directory:true,size:0,mtime:0}],old);
+	assert(!chooser.element.textContent.includes('stale')&&folderRequest[1]===latest,'stale guest directory result rejected');
+	chooser.setDirectory('/home/user/Pictures',[{name:'wallpaper.png',path:'/home/user/Pictures/wallpaper.png',directory:false,size:42,mtime:0},{name:'Nature',path:'/home/user/Pictures/Nature',directory:true,size:0,mtime:0}],latest);
+	assert(!chooser.element.textContent.includes('wallpaper.png')&&chooser.element.textContent.includes('Nature'),'guest folder filter');
+	[...chooser.element.querySelectorAll('button')].find(b=>b.textContent==='Nature').click();
+	assert(chooser.getFilename()==='/home/user/Pictures/Nature','guest chooser selection');
+	const fontChooser=new GtkFontChooserDialog({visible:true});
+	box.add(fontChooser);
+	fontChooser.setFonts([{name:'Guest Family',faces:[{name:'Guest Family Bold',style:'Bold',weight:700,path:'/guest/fonts/bold.ttf'}]}]);
+	[...fontChooser.element.querySelectorAll('button')].find(b=>b.textContent==='Guest Family Bold').click();
+	assert(fontChooser.getFont()==='Guest Family Bold 12','guest font chooser selection');
+	let grabs=0,released=0,accelerator;
+	const grabHost={grabKeyboard(){grabs++;return()=>released++;}};
+	captureShortcut(label,grabHost,{accept:value=>accelerator=value,cancel:()=>{}});
+	window.dispatchEvent(new KeyboardEvent('keydown',{key:'Shift',shiftKey:true,cancelable:true}));
+	assert(grabs===1&&released===0&&!accelerator,'shortcut ignores modifier');
+	const event=new KeyboardEvent('keydown',{key:'F4',altKey:true,cancelable:true});
+	window.dispatchEvent(event);
+	assert(accelerator==='<Alt>F4'&&released===1&&event.defaultPrevented,'shortcut accepted and grab released');
+	let cancelled=false;
+	captureShortcut(label,grabHost,{accept:()=>{},cancel:()=>cancelled=true});
+	window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}));
+	assert(cancelled&&released===2,'shortcut escape releases grab');
+	let dragValue,accepted;
+	const transfer=new DataTransfer();
+	const source=dragSourceSet(label,()=>({type:'titlebar-button',value:'close'}));
+	const target=dragDestSet(end,['titlebar-button'],drop=>{dragValue=drop.data.value;return true;});
+	label.connect('drag-end',(_,value)=>accepted=value);
+	label.element.dispatchEvent(new DragEvent('dragstart',{dataTransfer:transfer,bubbles:true,cancelable:true}));
+	end.element.dispatchEvent(new DragEvent('dragover',{dataTransfer:transfer,bubbles:true,cancelable:true}));
+	end.element.dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true}));
+	label.element.dispatchEvent(new DragEvent('dragend',{dataTransfer:transfer,bubbles:true}));
+	assert(dragValue==='close'&&accepted===true,'typed local titlebar drag');
+	source();target();
 	const size = label.getPreferredWidth();
 	assert(size.natural >= size.minimum && size.natural > 0, 'intrinsic size');
 	box.destroy();
