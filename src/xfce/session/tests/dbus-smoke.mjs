@@ -47,6 +47,7 @@ try {
 	const [id, client, resumed] = await call('RegisterClient2', 's', ['saved-client']);
 	assert.equal(id, 'saved-client');
 	assert.equal(resumed, false);
+	assert.equal(manager.runningClients[0].properties.getString('ProcessID'), '0');
 	assert.deepEqual(await call('ListClients'), [[client]]);
 	await call('SetSmProperties', 'a{sv}', [[['Unsupported', {signature:'b',value:true}], ['RestartCommand', {signature:'as',value:['app']}]]], client, 'org.xfce.Session.Client');
 	assert.deepEqual(manager.runningClients[0].properties.getStrv('RestartCommand'), ['app']);

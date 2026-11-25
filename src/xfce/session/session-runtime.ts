@@ -164,6 +164,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		unsetEnv = await host.installSessionEnvironment(sessionEnv);
 		dbus = new XfsmDbus(await host.connectDBus(), manager, message => host.readDBusBody(message), {
 			actions: lowLevel,
+			callerServices: services,
 			env: () => ({ ...services.env, ...sessionEnv }),
 			logout: async (prompt, allowSave) => {
 				if (prompt && await channel.getProperty('/general/PromptOnLogout', true)) { dialogAllowSave = allowSave; await showDialog(); }

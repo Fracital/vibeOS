@@ -8,6 +8,7 @@ import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts'
 import type { PropertyValue } from './xfsm-properties.ts';
 import { XfsmInhibition } from './xfsm-inhibition.ts';
 import { XfsmInhibitor } from './xfsm-inhibitor.ts';
+import { dbusGetCallerInfo, saveCallerProgram, saveCallerDesktop, type CallerServices } from './xfsm-caller.ts';
 import { XfsmError, XfsmErrorCode, throwError, xfsmErrorNames } from './xfsm-error.ts';
 
 export const service = 'org.xfce.SessionManager';
@@ -19,6 +20,7 @@ type Method = [input: string, output: string, fn: (args: unknown[], sender: stri
 type Methods = Record<string, Method>;
 export interface SessionBusOptions {
 	actions: SessionActions;
+	callerServices?: CallerServices;
 	env(): Record<string, string>;
 	logout(prompt: boolean, allowSave: boolean): Promise<void>;
 	shutdown(type: ShutdownType, allowSave: boolean): Promise<void>;
@@ -116,11 +118,8 @@ export class XfsmDbus {
 		}
 		const props = client.properties!;
 		props.serviceName = sender;
-		if (appId) props.setString('Program', appId);
-		try {
-			const [pid] = await this.peer.busCall('GetConnectionUnixProcessID', 's', [sender]);
-			if (typeof pid === 'number') props.pid = pid;
-		} catch { /* the virtual bus may not expose UNIX credentials */ }
+		if (appId) await saveCallerDesktop(client, appId, this.options.callerServices);
+		await saveCallerProgram(client, await dbusGetCallerInfo(this.peer, sender), this.options.callerServices);
 		return second ? [id, client.objectPath, resumed] : [client.objectPath];
 	}
 	private managerMethods(): Methods {

@@ -36,7 +36,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 165 translated browser paths, 240 not done.
+Inventory: 405 functions, 166 translated browser paths, 239 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -203,7 +203,7 @@ X11-only code; verify compiled Broadway behavior rather than emulate X11 fadeout
 
 ### xfce4-session/xfsm-global.c
 
-Logging, environment, desktop autostart/run hooks and caller metadata remain to translate.
+Caller PID lookup translated; logging, environment, desktop autostart/run hooks remain. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
 
 - [ ] `xfsm_enable_verbose` (NOT DONE)
 - [ ] `xfsm_is_verbose_enabled` (NOT DONE)
@@ -214,7 +214,7 @@ Logging, environment, desktop autostart/run hooks and caller metadata remain to 
 - [ ] `xfsm_launch_desktop_files_on_shutdown` (NOT DONE)
 - [ ] `xfsm_launch_desktop_files_on_login` (NOT DONE)
 - [ ] `xfsm_launch_desktop_files_on_run_hook` (NOT DONE)
-- [ ] `xfsm_dbus_get_caller_info` (NOT DONE)
+- [x] `xfsm_dbus_get_caller_info` (DONE)
 - [ ] `xfsm_delegate_is_authorized` (NOT DONE)
 
 ### xfce4-session/xfsm-inhibition.c
