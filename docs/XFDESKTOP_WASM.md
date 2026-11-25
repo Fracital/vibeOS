@@ -37,6 +37,7 @@ process runtime (objects from the xfce4-session port). No empty
 | `wasm/xfce/patches/xfdesktop-37729c47-broadway.patch` | sha256 `740dcbcc376c42336d439e24afd7fcb021586c8a61319c6701adfd430c084250` |
 | `wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch` | sha256 `9d29f0127af92cc9ae3be9d80b609593cee543bb0d67aca7086ede3793f1fd54` |
 | `wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch` | sha256 `7d9fd429e61a2686992955337aff55a5e357b6f6521ca4ebd3052dbe6cffe8d2` |
+| `wasm/xfce/patches/xfdesktop-37729c47-settings-broadway-window.patch` | sha256 `5f449eb038a394200b44b5b50341e92e771bfe3989f0eac5100ed86641ef6269` |
 | libyaml 0.2.5 | https://pyyaml.org/download/libyaml/yaml-0.2.5.tar.gz, sha256 `c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4` (cached in `.parity/xfdesktop-wasm/sources/`) |
 | backdrop images | `backgrounds/xfce-verticals.png` (sha256 `297ff1bc5ccc5fd028bdb5933e2e30e0250e606ba6e1ad66c6a62e00cfa1f4cd`, 3840x2160) and `backgrounds/xfce-stripes.png` (sha256 `9bf1d883de95565749a9950737f4c7dd6356c6d7e9419748cc84b963e4c2018f`, 3840x2160) from xfdesktop commit `8f5e2cb34f1258344cd3fe13d6b9301867a602d0`, read with `git show` |
 | upstream `gdk/broadway/broadway.js`, `rawinflate.min.js` | sha256 `736e9237...` and `eecc22ba...`, as in the panel page |
@@ -95,7 +96,7 @@ model's `error` signal with it, so the "Desktop Folder Error" dialog showed
 freed memory as its detail text. The patch frees it after the emission.
 Still the same on xfdesktop master in November 2026.
 
-`wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch`, applied last,
+`wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch`, applied third,
 changes when `accels.scm` is written. Upstream `accel_map_changed ()`
 (`common/xfdesktop-keyboard-shortcuts.c`) saves the whole accel map on every
 GtkAccelMap `changed` signal, and the managers connect their action entries
@@ -105,6 +106,28 @@ WRITE requests to the page's file system per boot. The patch saves 1 s
 after the last change of a burst (and at shutdown if a save is still
 waiting), building the file in memory with the same header and lines as
 GTK 3.24.53's `gtk_accel_map_save_fd ()` and writing it with one `write ()`.
+
+`wasm/xfce/patches/xfdesktop-37729c47-settings-broadway-window.patch`,
+applied last, is for xfdesktop-settings. Its Background tab tracks the
+dialog's own XfwWindow, and `is_our_window ()`
+(`settings/xfdesktop-background-settings.c`) matches it by XID on X11 and
+by title on Wayland; any other windowing reaches `g_assert_not_reached ()`,
+so on Broadway xfdesktop-settings aborted (exit status 134) on the first
+window libxfce4windowing reported. The patch adds a Broadway branch: the
+window whose XfwApplicationInstance pid is `getpid ()` and whose title is the
+dialog's. Broadway has no XEmbed, so the dialog is never a GtkPlug there.
+Broadway announces a window with its first toplevel message, which can come
+before the client has published its title and its application id with the
+pid, so a Broadway window that does not match yet is looked at again on its
+`name-changed` and `class-changed` signals. broadwayd's list of windows can
+also come in while the dialog is built, so the dialog can be in the
+XfwScreen's list before `window-opened` is connected; on Broadway the patch
+also looks at the windows the screen lists already, from an idle callback once
+the tab's widgets exist.
+With the window found the Background tab loads the backdrop folder twice in
+a row, and the second load cancels the first; `xfdesktop_image_list_add_dir ()`
+showed that cancellation as an "Unable to load images from folder" dialog, and
+now skips `G_IO_ERROR_CANCELLED` as `cb_enumerator_file_ready ()` does.
 
 ## What needed X11, and the Broadway answer
 

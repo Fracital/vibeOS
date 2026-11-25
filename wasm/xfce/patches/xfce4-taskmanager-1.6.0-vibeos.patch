@@ -1,0 +1,25 @@
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -28,7 +28,9 @@
+ glib = dependency('glib-2.0', version: dependency_versions['glib'])
+ gtk = dependency('gtk+-3.0', version: dependency_versions['gtk'])
+ cairo = dependency('cairo', version: dependency_versions['cairo'])
+-libxmu = dependency('xmu', version: dependency_versions['libxmu'])
++# vibeOS: libXmu only serves the X11 window picker (process-window.c,
++# under HAVE_LIBX11); a build without X11 has neither
++libxmu = dependency('xmu', version: dependency_versions['libxmu'], required: get_option('x11'))
+ libxfce4ui = dependency('libxfce4ui-2', version: dependency_versions['xfce4'])
+ libxfce4util = dependency('libxfce4util-1.0', version: dependency_versions['xfce4'])
+ xfconf = dependency('libxfconf-0', version: dependency_versions['xfce4'])
+@@ -96,7 +98,9 @@
+       'stdlib.h',
+       'string.h',
+     ]
+-  elif target_os == 'linux'
++  # vibeOS: Emscripten builds run on the vibeOS session kernel, whose /proc
++  # has the Linux layout (wasm/xfce/session-wasm/www/kernel-proc.mjs)
++  elif target_os == 'linux' or target_os == 'emscripten'
+     os_implementation = 'linux'
+     headers += [
+       'sys/resource.h',

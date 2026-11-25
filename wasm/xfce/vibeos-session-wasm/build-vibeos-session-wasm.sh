@@ -25,7 +25,7 @@
 #
 # Inputs: the outputs of build-thunar-wasm.sh, build-mousepad-wasm.sh,
 # build-appfinder-wasm.sh, build-notifyd-wasm.sh, build-xfce-settings-wasm.sh,
-# build-xfwm4-settings-wasm.sh,
+# build-xfwm4-settings-wasm.sh, build-taskmanager-wasm.sh,
 # build-terminal-wasm.sh with build-vte-terminal.sh, build-xfce-panel-wasm.sh
 # (xfce4-about and xfce4-panel), build-xfdesktop-wasm.sh, build-session-wasm.sh
 # (xfce4-session, xfce4-session-logout and iceauth), build-dbus-wasm.sh (the
@@ -281,6 +281,8 @@ programs=(
 	"xfce4-popup-whiskermenu createXfcePopupWhiskermenu 0 xfce-panel-wasm/popup-whiskermenu-browser-link.sh xfce-panel-wasm/build"
 	"xfce4-popup-applicationsmenu createXfcePopupApplicationsmenu 0 xfce-panel-wasm/popup-applicationsmenu-browser-link.sh xfce-panel-wasm/build"
 	"xfdesktop createXfdesktop 1 xfdesktop-wasm/browser-link.sh xfdesktop-wasm/build"
+	"xfdesktop-settings createXfdesktopSettings 1 xfdesktop-wasm/settings-browser-link.sh xfdesktop-wasm/build"
+	"xfce4-taskmanager createXfce4Taskmanager 1 taskmanager-wasm/browser-link.sh taskmanager-wasm/build"
 	"xfce4-session createXfce4Session 1 xfce-session-wasm/browser-link-xfce4-session.sh xfce-session-wasm/build"
 	"xfce4-session-logout createXfce4SessionLogout 1 xfce-session-wasm/browser-link-xfce4-session-logout.sh xfce-session-wasm/build"
 	"iceauth createIceauth 0 own -"
@@ -337,6 +339,7 @@ trees=(
 	"$parity/xfdesktop-wasm/rootfs"
 	"$parity/xfce-session-wasm/rootfs"
 	"$parity/fastfetch-wasm/rootfs"
+	"$parity/taskmanager-wasm/rootfs"
 )
 # what the shell programs' trees have that the session does not take: their
 # demo home seeds (xfdesktop's sample Desktop files) and the session port's

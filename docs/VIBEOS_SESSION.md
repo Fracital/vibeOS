@@ -353,6 +353,8 @@ the theme and cursor vibeOS shows.
 | `xfconf-query` | no | |
 | `fastfetch` | no | fastfetch 2.71.0, a command of dsh (`wasm/xfce/fastfetch-wasm`); presets in `/usr/share/fastfetch/presets` |
 | `xfwm4` | no | `xfwm4.c`: xfwm4 4.20.0's options and `--version`; a start or `--replace` exits 0, because the HTML window manager manages the display. xfce4-appearance-settings shows "Set matching Xfwm4 theme" only when an xfwm4 is in `PATH` (docs/XFWM4_SETTINGS.md) |
+| `xfdesktop-settings` | yes | Desktop (Background, Menus, Icons) of xfdesktop 4.21.1, from the same Meson build as `xfdesktop` (`build-xfdesktop-wasm.sh` saves its link); it writes the `xfce4-desktop` channel of the session's xfconfd, and the running `xfdesktop` applies each change as it is made |
+| `xfce4-taskmanager` | yes | xfce4-taskmanager 1.6.0 (`wasm/xfce/taskmanager-wasm`), its Linux backend on this kernel's `/proc`: every process of the session and of the vibeOS kernel, the CPU time and memory of the session's own; End, Kill, Stop and Continue are `kill ()`. No X11 or libwnck, so no window picker and no window names in the tree |
 
 Each program is one `.js` and one `.wasm`, relinked (stage 3) from the
 objects and the saved link script of its own build
