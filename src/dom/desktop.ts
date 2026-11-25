@@ -1954,8 +1954,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// xfsettingsd and xfwm4 grab their keys globally, so the bindings run in the capture
 	// phase before a focused app (xterm, an editor) can consume the chord. While the lock
 	// screen or the greeter makes the desktop inert, like a keyboard grab, none of them run.
-	// a command of the running native session, as xfsettingsd runs a bound command
+	// a command of the running native session, as xfsettingsd runs a bound command.
+	// The nativeEnabled test keeps nativeSession out of the lite bundle
+	// (check-build fails when lite bundles /native/session/).
 	const runNative = (argv: string[]): void => {
+		if(!nativeEnabled)return;
 		void import('./nativeSession').then(nativeSession =>
 			nativeSession.runningNativeSession()?.spawn(argv, {nativeOnly: true}));
 	};
