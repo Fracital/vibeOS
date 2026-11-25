@@ -36,7 +36,6 @@ async function run(busMode) {
 		if (process.argv.includes('--verbose')) console.log(busMode, peer.uniqueName, member, values ?? []);
 		try {
 			let result = await peer.busCall(member, signature, values);
-			if (member === 'ListNames') result = [result[0].sort()]; // hash-table ordering is unspecified
 			if (member === 'GetId') { assert.match(result[0], /^[0-9a-f]{32}$/); result = ['GUID']; }
 			trace.push([peer.uniqueName, member, result]);
 			return result;
@@ -147,5 +146,5 @@ for (let i = 0; i < Math.max(wasm.length, js.length); i++) {
 	try { assert.deepEqual(js[i], wasm[i]); }
 	catch (error) { console.error('DIFF', i, JSON.stringify(wasm[i]), JSON.stringify(js[i])); failed = true; }
 }
-if (!failed) console.log('PASS differential: ' + js.length + ' identical ordered replies and per-peer signal batches (GUID and unordered ListNames normalized)');
+if (!failed) console.log('PASS differential: ' + js.length + ' identical ordered replies and per-peer signal batches (GUID normalized)');
 process.exit(failed ? 1 : 0);

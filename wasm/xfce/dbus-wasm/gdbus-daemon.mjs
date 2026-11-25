@@ -12,6 +12,83 @@ const validName = name => name.length <= 255 && (name.startsWith(':')
 	? /^:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(name)
 	: /^[A-Za-z_-][A-Za-z0-9_-]*(?:\.[A-Za-z_-][A-Za-z0-9_-]*)+$/.test(name));
 
+// GLib 2.86 GHashTable iteration for the daemon's g_str_hash tables.
+// Map supplies lookup; bucket placement tracks the order visible in
+// ListNames and in g_hash_table_get_values (reverse bucket order).
+const hashPrimes = [7, 13, 31, 61, 127, 251, 509, 1021, 2039, 4093, 8191, 16381, 32749, 65521];
+const tombstone = Symbol('tombstone');
+function stringHash(key) {
+	let h = 5381;
+	for (const c of key) h = (Math.imul(h, 33) + c.charCodeAt(0)) >>> 0;
+	return Math.max(2, h);
+}
+class NameTable {
+	constructor() {
+		this.map = new Map();
+		this.buckets = Array(8).fill(null);
+		this.shift = 0;
+		this.occupied = 0;
+	}
+	get size() { return this.map.size; }
+	get(key) { return this.map.get(key); }
+	has(key) { return this.map.has(key); }
+	index(key) { return (Math.imul(stringHash(key), 11) >>> 0) % hashPrimes[this.shift]; }
+	find(key) {
+		let i = this.index(key), step = 0, first = -1;
+		while (this.buckets[i] !== null) {
+			if (this.buckets[i] === key) return i;
+			if (this.buckets[i] === tombstone && first < 0) first = i;
+			i = (i + ++step) & (this.buckets.length - 1);
+		}
+		return first < 0 ? i : first;
+	}
+	set(key, value) {
+		if (!this.map.has(key)) {
+			const i = this.find(key);
+			if (this.buckets[i] === null) this.occupied++;
+			this.buckets[i] = key;
+			this.map.set(key, value);
+			this.maybeResize();
+		} else this.map.set(key, value);
+		return this;
+	}
+	delete(key) {
+		if (!this.map.delete(key)) return false;
+		this.buckets[this.find(key)] = tombstone;
+		this.maybeResize();
+		return true;
+	}
+	maybeResize() {
+		const oldSize = this.buckets.length;
+		if (!(oldSize > this.size * 4 && oldSize > 8) &&
+			oldSize > this.occupied + Math.floor(this.occupied / 16)) return;
+		this.shift = Math.max(0, Math.floor(Math.log2(Math.max(1, Math.floor(this.size * 1.333)))) - 2);
+		const size = 8 << this.shift;
+		if (size > oldSize) {
+			this.buckets.length = size;
+			this.buckets.fill(null, oldSize);
+		}
+		const moved = new Uint8Array(Math.max(size, oldSize));
+		for (let i = 0; i < oldSize; i++) {
+			const entry = this.buckets[i];
+			if (entry === null || entry === tombstone) { this.buckets[i] = null; continue; }
+			if (moved[i]) continue;
+			let key = entry;
+			this.buckets[i] = null;
+			while (key !== null && key !== tombstone) {
+				let k = this.index(key), step = 0;
+				while (moved[k]) k = (k + ++step) & (size - 1);
+				moved[k] = 1;
+				[key, this.buckets[k]] = [this.buckets[k], key];
+			}
+		}
+		this.buckets.length = size;
+		this.occupied = this.size;
+	}
+	keys() { return this.buckets.filter(key => key !== null && key !== tombstone); }
+	values() { return this.keys().map(key => this.map.get(key)); }
+}
+
 // name_owner_new, name_new, name_ref, name_unref, name_ensure, name_lookup:
 // JS references replace the C reference count. Remove empty names explicitly.
 function nameOwnerNew(client, flags) { return { client, flags }; }
@@ -227,12 +304,15 @@ const introspection = `<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object I
 
 export class GDBusDaemon {
 	// g_dbus_daemon_init: one GUID per daemon; JS worker serializes state.
-	constructor({ guid, onError = console.warn, services = [], onActivate = null, activationTimeout = 25000, dropOnNativeOwner = [] } = {}) {
+	constructor({ guid, onError = console.warn, services = [], onActivate = null, activationTimeout = 25000, dropOnNativeOwner = [], onIdleTimeout = null } = {}) {
 		// g_dbus_generate_guid: three random uint32 values and epoch seconds.
 		this.guid = guid ?? Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(16).padStart(8, '0')).join('') + (Math.floor(Date.now() / 1000) >>> 0).toString(16).padStart(8, '0');
 		this.onError = onError;
-		this.clients = new Map();
-		this.names = new Map();
+		this.onIdleTimeout = onIdleTimeout;
+		this.idleTimer = null;
+		this.closed = false;
+		this.clients = new NameTable();
+		this.names = new NameTable();
 		this.peers = new Set();
 		this.services = new Map(services);
 		this.dropOnNativeOwner = new Set(dropOnNativeOwner);
@@ -246,7 +326,7 @@ export class GDBusDaemon {
 	}
 	// broadcast_message: compute all matches before transferring any buffer.
 	broadcastMessage(message, hasDestination, preserveSerial, notTo) {
-		const recipients = [...this.clients.values()].filter(client => client !== notTo &&
+		const recipients = this.clients.values().reverse().filter(client => client !== notTo &&
 			client.matches.some(match => matchMatches(this, match, message, hasDestination)));
 		for (const client of recipients) {
 			const copy = parseMessage(message.buffer.slice(0));
@@ -307,6 +387,8 @@ export class GDBusDaemon {
 	}
 	// client_new
 	clientNew(client) {
+		clearTimeout(this.idleTimer);
+		this.idleTimer = null;
 		client.id = ':' + this.major + '.' + this.minor;
 		if (this.minor === 0xffffffff) { this.minor = 0; this.major++; }
 		else this.minor++;
@@ -318,11 +400,20 @@ export class GDBusDaemon {
 		this.peers.delete(client);
 		if (!client.id) return;
 		this.clients.delete(client.id);
-		for (const name of this.names.values()) {
+		for (const name of this.names.values().reverse()) {
 			if (name.owner?.client === client) this.nameReleaseOwner(name);
 			this.nameUnqueueOwner(name, client);
 		}
 		this.sendNameOwnerChanged(client.id, client.id, null);
+		// connection_closed / idle_timeout_cb: the desktop wrapper does not
+		// exit when the 3000 ms idle-timeout signal is emitted.
+		if (!this.closed && this.clients.size === 0) {
+			this.idleTimer = setTimeout(() => {
+				this.idleTimer = null;
+				this.onIdleTimeout?.();
+			}, 3000);
+			this.idleTimer.unref?.();
+		}
 	}
 	// handle_add_match
 	handleAddMatch(client, message, rule) {
@@ -584,6 +675,9 @@ export class GDBusDaemon {
 		client.onClose?.();
 	}
 	close() {
+		this.closed = true;
+		clearTimeout(this.idleTimer);
+		this.idleTimer = null;
 		for (const pending of this.activations.values()) clearTimeout(pending.timer);
 		this.activations.clear();
 		for (const client of this.peers) this.disconnect(client);

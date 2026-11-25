@@ -41,6 +41,14 @@ async function run(busMode) {
 		await b.busCall('RemoveMatch', 's', ["type='signal',member='NameOwnerChanged'"]);
 		await b.call({ destination: BUS, path: BUS_PATH, interface: BUS + '.Peer', member: 'Ping' });
 		await a.busCall('ListActivatableNames');
+		// Force hash-table resize, deletion/tombstone reuse and shrinking.
+		const names = Array.from({ length: 20 }, (_, i) => name + '.N' + i);
+		for (const n of names) await a.busCall('RequestName', 'su', [n, 0]);
+		await a.busCall('ListNames');
+		for (const n of names.filter((_, i) => i % 2 === 0)) await a.busCall('ReleaseName', 's', [n]);
+		await a.busCall('ListNames');
+		for (const n of names.filter((_, i) => i % 2 !== 0)) await a.busCall('ReleaseName', 's', [n]);
+		await a.busCall('ListNames');
 		return frames;
 	} finally {
 		for (const peer of peers) peer.close();
