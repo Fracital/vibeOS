@@ -546,3 +546,34 @@ test('sound theme resolves guest inherited files and respects disabled marker', 
 	files.set('/usr/share/sounds/Custom/stereo/message-new.disabled', '');
 	assert.equal(await resolveNotificationSound(fs, env, { name: 'message-new' }, 'Custom'), undefined);
 });
+
+import { NotifydTheme } from './notifyd-theme.ts';
+test('theme reload publishes only latest completed provider and preserves it on failure', async () => {
+	const pending = new Map();
+	const published = [];
+	const errors = [];
+	const theme = new NotifydTheme({
+		loadComponent(name, path, scope) {
+			assert.equal(path, 'xfce-notify-4.0/gtk.css');
+			assert.equal(scope, 'xfce-notifyd-bubble');
+			return new Promise((resolve, reject) => pending.set(name, { resolve, reject }));
+		},
+	}, (...args) => published.push(args), error => errors.push(error));
+	const old = theme.change('Default');
+	const latest = theme.change('Smoke');
+	pending.get('Smoke').resolve('smoke CSS');
+	await theme.ready();
+	pending.get('Default').resolve('old CSS');
+	await Promise.all([old, latest]);
+	assert.deepEqual(published, [['Smoke', 'smoke CSS']]);
+	const missing = theme.change('Missing');
+	pending.get('Missing').reject(Error('missing'));
+	await missing;
+	assert.equal(errors.length, 1);
+	assert.equal(published.length, 1);
+	const disposed = theme.change('Bright');
+	theme.dispose();
+	pending.get('Bright').resolve('bright CSS');
+	await disposed;
+	assert.equal(published.length, 1);
+});

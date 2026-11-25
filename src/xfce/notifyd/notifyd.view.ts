@@ -4,13 +4,13 @@
 // GTK construction uses the shared toolkit, not a second widget implementation.
 
 import * as vgtk from '../../vgtk/index.ts';
-import { isNotificationLink } from './xfce-notify-common.ts';
+import { isNotificationLink, positions } from './xfce-notify-common.ts';
 import { childVisibility, slideDirection, type BubbleData } from './xfce-notify-window.ts';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell.ts';
 
 // Use the landed vgtk widget classes directly. Injection is for component
 // fixtures only, not a replacement toolkit.
-export type NotifyWidgets = Pick<typeof vgtk, 'GtkBox' | 'GtkLabel' | 'GtkImage' | 'GtkButton' | 'GtkProgressBar'>;
+export type NotifyWidgets = Pick<typeof vgtk, 'GtkWindow' | 'GtkBox' | 'GtkLabel' | 'GtkImage' | 'GtkButton' | 'GtkProgressBar'>;
 type Box = vgtk.GtkBox;
 type Label = vgtk.GtkLabel;
 type Image = vgtk.GtkImage;
@@ -51,8 +51,9 @@ export function sanitizeMarkup(markup: string): string {
 // colors and fonts come from the shared GTK theme, not a private palette.
 const componentCss = `
 .xfce-notifyd-bubble { position: absolute; pointer-events: auto; width: max-content; box-sizing: border-box; }
-:where(.xfce-notifyd-bubble) { border-radius: 6px; border-width: 1px; border-color: #ffffff; border-style: solid; }
-.xfce-notifyd-bubble .notifyd-summary { font-weight: bold; }
+:where(.xfce-notifyd-bubble.keycap) { border-radius: 6px; border-width: 1px; border-color: #ffffff; }
+:where(.xfce-notifyd-bubble.keycap .notifyd-summary) { font-weight: bold; }
+.xfce-notifyd-bubble.xfce4-notifyd { font-size: initial; }
 .xfce-notifyd-bubble .notifyd-label > span { overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; }
 .xfce-notifyd-bubble .notifyd-summary > span { -webkit-line-clamp: 1; }
 .xfce-notifyd-bubble .notifyd-body > span { -webkit-line-clamp: 6; }
@@ -60,7 +61,7 @@ const componentCss = `
 
 class Bubble {
 	private data: BubbleData;
-	private readonly root: Box;
+	private readonly root: vgtk.GtkWindow;
 	private readonly iconBox: Box;
 	private readonly icon: Image;
 	private readonly content: Box;
@@ -78,7 +79,7 @@ class Bubble {
 	private positionedWidth = 0;
 	private hovered = false;
 
-	constructor(context: ViewContext, widgets: NotifyWidgets, data: BubbleData) {
+	constructor(context: ViewContext, widgets: NotifyWidgets, data: BubbleData, theme: string) {
 		this.context = context;
 		this.widgets = widgets;
 		this.data = data;
@@ -86,13 +87,18 @@ class Bubble {
 		if (!display) throw new Error('notifyd requires the vgtk popup display host');
 		// xfce_notify_window_ensure_widgets
 		const padding = 14;
-		this.root = new widgets.GtkBox({ visible: true, orientation: 'vertical', homogeneous: false, spacing: 0, name: 'XfceNotifyWindow' });
+		this.root = new widgets.GtkWindow({ visible: true, decorated: false, resizable: false, 'keep-above': true, name: 'XfceNotifyWindow' });
 		this.root.addCssClass('xfce-notifyd-bubble');
-		this.root.addCssClass('g-window');
+		this.root.addCssClass('xfce4-notifyd');
+		this.root.addCssClass(positions[data.location] ?? 'top-right');
+		this.root.element.setAttribute('role', 'status');
 		this.root.element.style.visibility = 'hidden';
-		this.root.element.style.padding = padding + 'px';
+		this.setTheme(theme);
+		const topVBox = new widgets.GtkBox({ visible: true, orientation: 'vertical', homogeneous: false, spacing: 0 });
+		topVBox.element.style.padding = padding + 'px';
+		this.root.add(topVBox);
 		const topHBox = new widgets.GtkBox({ visible: true, orientation: 'horizontal', homogeneous: false, spacing: 0 });
-		this.root.add(topHBox);
+		topVBox.add(topHBox);
 		this.iconBox = new widgets.GtkBox({ visible: true, orientation: 'vertical', 'margin-end': padding });
 		topHBox.packStart(this.iconBox, false, true, 0);
 		this.icon = new widgets.GtkImage({ visible: true, 'pixel-size': 48 });
@@ -113,7 +119,7 @@ class Bubble {
 		this.gaugeBox.add(this.gauge);
 		this.content.packStart(this.gaugeBox, true, true, 0);
 		this.buttons = new widgets.GtkBox({ visible: true, orientation: 'horizontal', spacing: padding / 2, halign: 'end' });
-		this.root.packEnd(this.buttons, false, false, 0);
+		topVBox.packEnd(this.buttons, false, false, 0);
 
 		this.root.element.addEventListener('pointermove', () => {
 			if (this.hovered) return;
@@ -171,6 +177,10 @@ class Bubble {
 			button.connect('clicked', () => this.intent('action', { action: action.id }));
 			this.buttons.add(button);
 		}
+	}
+
+	setTheme(theme: string): void {
+		this.root.element.classList.toggle('keycap', theme === 'Default');
 	}
 
 	update(data: BubbleData): void {
@@ -255,6 +265,9 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 	const style = context.root.ownerDocument.createElement('style');
 	style.textContent = componentCss;
 	context.root.append(style);
+	const themeStyle = context.root.ownerDocument.createElement('style');
+	context.root.append(themeStyle);
+	let theme = 'Default';
 	const bubbles = new Map<string, { id: number; monitorId: string; bubble: Bubble }>();
 	const audio = new Map<number, HTMLAudioElement>();
 	function stopSound(token: number, report?: string): void {
@@ -285,8 +298,10 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 				return;
 			}
 			if (message.type === 'theme' && typeof data.theme === 'string') {
-				// ThemeEngine component sheet integration is pending; no I/O in view.
-				context.root.dataset.notifydTheme = data.theme;
+				theme = data.theme;
+				context.root.dataset.notifydTheme = theme;
+				themeStyle.textContent = typeof data.css === 'string' ? data.css : '';
+				for (const { bubble } of bubbles.values()) bubble.setTheme(theme);
 				return;
 			}
 			if (typeof data.id !== 'number') return;
@@ -295,7 +310,7 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 				const snapshot = data as unknown as BubbleData;
 				const previous = bubbles.get(key);
 				if (previous) previous.bubble.update(snapshot);
-				else bubbles.set(key, { id: data.id, monitorId: data.monitorId, bubble: new Bubble(context, widgets, snapshot) });
+				else bubbles.set(key, { id: data.id, monitorId: data.monitorId, bubble: new Bubble(context, widgets, snapshot, theme) });
 			} else if (message.type === 'position' && typeof data.x === 'number' && typeof data.y === 'number') {
 				bubbles.get(key)?.bubble.position(data.x, data.y, typeof data.width === 'number' ? data.width : undefined);
 			} else {
@@ -314,6 +329,7 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 			for (const { bubble } of bubbles.values()) bubble.dispose();
 			bubbles.clear();
 			style.remove();
+			themeStyle.remove();
 			delete context.root.dataset.notifydTheme;
 		},
 	};

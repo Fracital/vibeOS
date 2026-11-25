@@ -4,6 +4,7 @@ import type { NativePortDescriptor, NativePortHost, NativePortContext, NativePor
 import { createNotifydBus } from './notifyd-bus.ts';
 import { createNotifydWorker, type NotifydWorkerHandle } from './notifyd.worker.ts';
 import { createView } from './notifyd.view.ts';
+import { getNotifydThemeEngine } from './notifyd-theme.ts';
 import { loadSqlite, SqliteLogStorage, type SqliteFactory } from './sqlite-log.ts';
 
 export function createPort(loadEngine: SqliteFactory = loadSqlite): NativePortDescriptor {
@@ -14,6 +15,7 @@ export function createPort(loadEngine: SqliteFactory = loadSqlite): NativePortDe
 		startup: 'boot' as const,
 		view: createView,
 		async start(host: NativePortHost, ctx: NativePortContext): Promise<NativePortHandle> {
+			if (!getNotifydThemeEngine(ctx.services)) throw Error('Native notifyd requires the vgtk ThemeEngine');
 			const peer = await host.connectDBus();
 			let worker: NotifydWorkerHandle | undefined;
 			let viewOpened = false;

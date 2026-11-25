@@ -10,6 +10,7 @@ import type { XfceNotification } from './xfce-notification.ts';
 import { getDesktopIcon, iconFilePath, pixbufDataUrl, cacheLogIcon } from './xfce-notify-log-util.ts';
 import { actionInvoked, notificationClosed, registerNotifyd, type NotifydBus } from './notifyd-bus.ts';
 import { XfceNotifyLog, type LogStorage } from './xfce-notify-log.ts';
+import { NotifydTheme, getNotifydThemeEngine } from './notifyd-theme.ts';
 import { resolveNotificationSound, type NotificationSound } from './notifyd-sound.ts';
 import { emitLogSignal } from './xfce-notify-daemon-log.ts';
 
@@ -61,6 +62,8 @@ export async function createNotifydWorker(
 	let releaseBus: (() => Promise<void>) | undefined;
 	let unsubscribe = () => {};
 	const reportError = (error: unknown) => console.error('notifyd:', error);
+	const themeProvider = new NotifydTheme(getNotifydThemeEngine(services),
+		(theme, css) => send('theme', { theme, css: css ?? null }), reportError);
 	const log = storage ? new XfceNotifyLog(storage, signal => emitLogSignal(bus, signal), reportError) : undefined;
 
 	async function playSound(sound: NotificationSound): Promise<void> {
@@ -235,7 +238,7 @@ export async function createNotifydWorker(
 			},
 			closed: (id, reason) => notificationClosed(bus, id, reason),
 			actionInvoked: (id, action) => actionInvoked(bus, id, action),
-			theme: theme => send('theme', { theme }),
+			theme: theme => { void themeProvider.change(theme); },
 			sound: (_, sound) => { void playSound(sound); },
 		},
 	});
@@ -245,6 +248,7 @@ export async function createNotifydWorker(
 		if (disposal) return disposal;
 		stopped = true;
 		unsubscribe();
+		themeProvider.dispose();
 		for (const token of audio.keys()) { send('sound-stop', { token }); releaseSound(token); }
 		daemon.dispose();
 		disposal = (async () => {
@@ -256,6 +260,7 @@ export async function createNotifydWorker(
 
 	try {
 		await daemon.loadConfig();
+		await themeProvider.ready();
 		if (daemon.config.notificationLog && !storage) {
 			throw new Error('Native notifyd requires persistent history storage when notification logging is enabled');
 		}

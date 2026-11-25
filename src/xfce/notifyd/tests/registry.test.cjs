@@ -49,6 +49,7 @@ test('native port runtime owns names on startup, releases names on stop and reta
 			icons: { lookup: async () => undefined },
 			garcon: { listApplications: async () => [] },
 			env: { HOME: '/home/user' },
+			theme: { loadComponent: async () => '' },
 			fs: {
 				releaseUrl: () => {},
 				mkdir: async () => {},

@@ -65,6 +65,13 @@ try {
 	link.dispatchEvent(event);
 	assert(event.defaultPrevented && intents.filter(e => e.type === 'link' && e.payload.uri === 'https://example.test/').length === 1, 'hyperlink intent exactly once, no browser navigation');
 	assert(bubble.querySelector('img').getAttribute('src') === png, 'resolved icon URL');
+	assert(bubble.classList.contains('keycap'), 'Default GTK theme class');
+	send('theme', { theme: 'Smoke', css: '.xfce-notifyd-bubble { background-color: rgb(77, 77, 77); }' });
+	await frame();
+	assert(!bubble.classList.contains('keycap') && getComputedStyle(bubble).backgroundColor === 'rgb(77, 77, 77)', 'live component theme CSS applied to existing popup');
+	send('theme', { theme: 'Default', css: null });
+	await frame();
+	assert(bubble.classList.contains('keycap'), 'Default GTK theme restored');
 	assert(!bubble.querySelector('button').hidden, 'action button visible');
 	bubble.querySelector('button').click();
 	assert(intents.some(e => e.type === 'action' && e.payload.action === 'open'), 'action intent');
