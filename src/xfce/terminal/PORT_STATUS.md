@@ -185,3 +185,11 @@ context-menu requests, and wheel/alternate-screen scrolling. Strict TS and
 4/4 mouse behavior tests pass. The visual pointer cursor remains untouched.
 RTL block selection and actual GTK clipboard/PTY pause integration require
 further work; these tests are not browser or RGBA parity.
+
+### Application options
+
+`options.ts` ports terminal-options.c argument scanning, grouped options,
+window and tab attributes, shell command tokenization, color parsing and
+error paths. Strict TypeScript passes. The differential test exercises
+both window reuse states against the original WASM object, with all cases
+matching. GLib shell and GDK color helpers are not yet exhaustive ports.
