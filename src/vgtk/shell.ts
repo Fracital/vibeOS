@@ -14,10 +14,10 @@ interface Context {
 	send(type: string, payload?: CloneValue): void;
 }
 export interface WorkerContext extends Context { services: PlatformServices }
-export interface ViewContext extends Context { root: HTMLElement; display?: DisplayHost }
+export interface ViewContext extends Context { root: HTMLElement; display?: DisplayHost; requestClose(): void }
 export interface WorkerProgram {
 	receive(message: ProgramMessage): void | Promise<void>;
-	dispose?(): void;
+	dispose?(): void | Promise<void>;
 }
 export interface ViewProgram {
 	receive(message: ProgramMessage): void | Promise<void>;
@@ -105,7 +105,7 @@ export class ShellWorker {
 			try {
 				const program = await instance.ready;
 				await instance.queue;
-				program.dispose?.();
+				await program.dispose?.();
 			} catch (error) {
 				this.error(id, error);
 			}
@@ -185,6 +185,7 @@ export class ShellHost {
 		let ready = false;
 		const program = factory({
 			id, root, display: this.display,
+			requestClose: () => queueMicrotask(() => { if (this.programs.get(id) === instance) this.stop(id); }),
 			send: (type, payload) => {
 				if (this.disposed || (ready && this.programs.get(id) !== instance)) return;
 				const envelope = { program: id, generation, message: { type, payload } };
