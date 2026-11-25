@@ -17,6 +17,7 @@
 // VIBEOS_CHROMIUM is that Chromium's binary. Screenshots go to
 // .parity/gtk-wm/.
 import assert from 'node:assert/strict';
+import { startFirefox } from './xfwm-firefox-bidi.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -151,6 +152,7 @@ const errors = [];
 let browser = null;
 let profile = null;
 let tab = null;
+let firefox = null;
 
 const startChromium = async () => {
 	assert.notEqual(port, '9357', 'port 9357 is not this smoke\'s Chromium');
@@ -185,6 +187,7 @@ const startChromium = async () => {
 };
 
 const stopChromium = async () => {
+	if(firefox){await firefox.stop(); firefox = null;}
 	if(browser && browser.exitCode == null && browser.signalCode == null){
 		const exited = new Promise((resolve) => browser.once('exit', resolve));
 		browser.kill('SIGTERM');
@@ -357,7 +360,10 @@ const testCursorFocus = async () => {
 	assert.ok(spawned?.pid > 0, 'started the terminal focus probe');
 	const terminal = await waitWindow('native-terminal', (w) => w.title === 'WM focus probe', 'terminal cursor probe');
 	await clickVisible(terminal.id, '.vo-gtk-holder');
-	const solid = await until('VTE focused block cursor', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000);
+	const solid = await until('VTE focused block cursor', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000).catch(async error => {
+		console.error('Focus diagnostic', JSON.stringify({documentFocus: await tab.eval('document.hasFocus()'), activeElement: await tab.eval('document.activeElement?.outerHTML.slice(0,300)'), dom: {...await domWindow(terminal.id), icon: undefined}, gtk: await nativeToplevels()}));
+		throw error;
+	});
 	await openFromMenu('Thunar (native)');
 	const other = await waitWindow('native-thunar', (w) => w.title === 'user - Thunar', 'second GTK window for focus probe');
 	await clickVisible(other.id, '.vo-titlebar');
@@ -382,20 +388,44 @@ const testCursorFocus = async () => {
 
 try {
 	await mkdir(shots, {recursive: true});
-	await startChromium();
-	const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
-	assert.ok(created.ok, 'Chromium CDP unavailable');
-	tab = await Session.connect((await created.json()).webSocketDebuggerUrl);
-	tab.on((message) => {
-		if(message.method === 'Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
-	});
-	await tab.send('Page.enable');
-	await tab.send('Runtime.enable');
-	await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
-	await tab.send('Page.navigate', {url: origin});
+	if(process.env.VIBEOS_WM_BROWSER === 'firefox'){
+		firefox = await startFirefox({port,width,height,onError: error => errors.push(error)});
+		tab = Object.assign(Object.create(Session.prototype), {
+			eval: firefox.evaluate,
+			move: firefox.move,
+			press: firefox.press,
+			release: firefox.release,
+			key: firefox.key,
+			shot: async name => {
+				const {data} = await firefox.send('browsingContext.captureScreenshot', {context:firefox.context});
+				await writeFile(join(shots, name), Buffer.from(data, 'base64'));
+				return '.parity/gtk-wm/' + name;
+			},
+			send: async (method,params) => {
+				if(method !== 'Emulation.setDeviceMetricsOverride')throw Error(`unsupported BiDi adapter command ${method}`);
+				return firefox.send('browsingContext.setViewport', {context:firefox.context,viewport:{width:params.width,height:params.height},devicePixelRatio:1});
+			},
+		});
+		await firefox.send('browsingContext.activate', {context:firefox.context});
+		await firefox.send('browsingContext.navigate', {context:firefox.context,url:origin,wait:'complete'});
+	}else{
+		await startChromium();
+		const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
+		assert.ok(created.ok, 'Chromium CDP unavailable');
+		tab = await Session.connect((await created.json()).webSocketDebuggerUrl);
+		tab.on((message) => {
+			if(message.method === 'Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
+		});
+		await tab.send('Page.enable');
+		await tab.send('Runtime.enable');
+		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+		await tab.send('Page.navigate', {url: origin});
+	}
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")', 'native shell takeover and boot screen removal', 180000);
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	await firefox?.focusContent();
+	assert.equal(await tab.eval('document.hasFocus()'), true, 'browser content has real keyboard focus');
 	assert.equal(await tab.eval('crossOriginIsolated'), true, 'vibeOS page must be cross-origin isolated');
 	assert.equal(await tab.eval('window.vibeosGtkWm?.version'), 1, 'window.vibeosGtkWm');
 	// fresh stores, so the run does not depend on an earlier one
