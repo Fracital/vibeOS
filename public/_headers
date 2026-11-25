@@ -14,7 +14,7 @@
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
-# Vite names every bundle and stylesheet here after its content hash, so a URL
-# never changes its bytes: no revalidation on a repeat visit
+# tooling/protect-build.mjs names every asset after its final protected bytes,
+# so a URL never changes its bytes: no revalidation on a repeat visit
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable

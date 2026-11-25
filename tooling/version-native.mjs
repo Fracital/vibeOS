@@ -14,9 +14,9 @@
 //
 // Then it runs the leak gate again: the copies must be byte-identical to the
 // listed session scripts (tooling/leak-gate.mjs).
-import { createHash } from 'node:crypto';
+import { sha256, treeHash, listFiles, writeManifest } from './immutable-assets.mjs';
 import { existsSync } from 'node:fs';
-import { link, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 
 const dirArg = process.argv[2];
@@ -29,31 +29,28 @@ const session = join(dist, 'native/session');
 const versions = join(dist, 'native/v');
 const pointer = join(dist, 'native/session.json');
 
-const listFiles = async (dir) => {
-	const out = [];
-	const visit = async (folder) => {
-		for(const entry of await readdir(folder, {withFileTypes: true})){
-			const full = join(folder, entry.name);
-			if(entry.isDirectory())await visit(full);
-			else if(entry.isFile())out.push(relative(dir, full).split('\\').join('/'));
-		}
-	};
-	await visit(dir);
-	return out.sort();
-};
-
 try {
 	await rm(versions, {recursive: true, force: true});
 	await rm(pointer, {force: true});
 	// the lite build has no native session
 	if(!existsSync(session)){
 		console.log(`version-native: ${relative(process.cwd(), dist) || dist} has no native/session/; nothing to version`);
-		process.exit(0);
+		writeManifest(dist);
+		const {runGate} = await import('./leak-gate.mjs');
+		process.exit((await runGate(dist)).failures.length ? 1 : 0);
 	}
-	const files = await listFiles(session);
-	const hash = createHash('sha256');
-	for(const path of files)hash.update(`${path}\0${createHash('sha256').update(await readFile(join(session, path))).digest('hex')}\n`);
-	const version = hash.digest('hex').slice(0, 16);
+	// The staging manifest describes raw files. The deployed manifest must
+	// describe the protected files, before it too is included in the hash.
+	const manifestPath = join(session, 'manifest.json');
+	const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+	for(const item of manifest.files){
+		const bytes = await readFile(join(session, item.path));
+		item.bytes = bytes.length;
+		item.sha256 = sha256(bytes);
+	}
+	await writeFile(manifestPath, JSON.stringify(manifest, null, '\t') + '\n');
+	const files = listFiles(session);
+	const version = treeHash(session).slice(0, 16);
 	const target = join(versions, version);
 	// hard links: the same bytes, no second copy on disk (wrangler uploads by
 	// content hash, so the deploy does not upload them twice either)
@@ -63,6 +60,7 @@ try {
 	}
 	await writeFile(pointer, JSON.stringify({base: `/native/v/${version}/`}) + '\n');
 	console.log(`version-native: ${files.length} files of native/session/ also at /native/v/${version}/`);
+	writeManifest(dist);
 	const {runGate} = await import('./leak-gate.mjs');
 	const result = await runGate(dist);
 	if(result.failures.length)process.exit(1);

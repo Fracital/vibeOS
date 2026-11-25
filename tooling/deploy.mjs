@@ -21,6 +21,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, sta
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { comparePrevious, manifestName, verifyManifest } from './immutable-assets.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const wrangler = 'wrangler@4.167.0';
@@ -72,6 +73,24 @@ console.log(`deploy: ${branch} at ${commit}${dirty ? ' with uncommitted changes'
 if(!flag('--skip-build'))run('npm', ['run', 'build']);
 const dist = join(root, 'dist');
 if(!existsSync(join(dist, 'index.html')))fail('dist/index.html is missing; run npm run build');
+// The first release of this pipeline has no previous manifest (the SPA
+// fallback serves HTML). Later releases must never reuse an immutable URL
+// for different bytes. This also checks --skip-build output before upload.
+try {
+	const current = verifyManifest(dist);
+	if(!Object.keys(current.files).some(path => path.startsWith('native/v/')))throw Error('Full deploy has no versioned native session');
+	if(!dryRun){
+		const response = await fetch(`${site}/${manifestName}`, {cache: 'no-store', signal: AbortSignal.timeout(30000)});
+		const type = response.headers.get('content-type') ?? '';
+		if(response.ok && type.includes('json')){
+			comparePrevious(current, await response.json());
+			console.log('deploy: immutable URLs checked against the previous release');
+		}else if(response.status === 404 || (response.ok && type.includes('text/html'))){
+			console.log('deploy: no previous immutable manifest (first versioned release)');
+		}else throw Error(`previous immutable manifest: HTTP ${response.status}, ${type}`);
+	}
+} catch(error){fail(error.message);}
+
 
 // 3. the checked copy
 const work = mkdtempSync(join(tmpdir(), 'vibeos-deploy-'));

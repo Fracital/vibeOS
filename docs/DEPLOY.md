@@ -45,10 +45,11 @@ Wrangler uses the login on the machine (`npx wrangler@4.167.0 login`) or
 
 `public/_headers` sets how long a browser keeps each file:
 
-- `/_astro/*`: `public, max-age=31536000, immutable`. Vite names every file
-  there after its content hash.
-- `/native/v/<16 hex>/*`: the same. `npm run build` ends with
-  `tooling/version-native.mjs`, which hashes the protected bytes of
+- `/_astro/*`: `public, max-age=31536000, immutable`. The protection step names
+  every file there after the SHA-256 of its final served bytes, not Vite's pre-protection hash.
+- `/native/v/<16 hex>/*`: the same. `npm run build` runs
+  `tooling/version-native.mjs` before the final protected-output check, which refreshes the native manifest and
+  hashes the protected bytes of
   `dist/native/session/`, links every file into `dist/native/v/<hash>/` and
   writes `/native/session.json` (`{"base": "/native/v/<hash>/"}`).
   `src/dom/nativeSession.ts` reads that file (`no-cache`) and loads the
@@ -56,6 +57,9 @@ Wrangler uses the login on the machine (`npx wrangler@4.167.0 login`) or
   relative to the frame, so a loader and its `.wasm` always come from the
   same build. The leak gate accepts a script there only when it is
   byte-identical to its listed `native/session/` original.
+- `/immutable-manifest.json`: revalidated. Before uploading, deploy compares
+  its new immutable URL digests with the previous release manifest; a reused
+  URL with different bytes fails the deploy.
 - Everything else under `/native/`: `no-cache`, revalidated on every load.
   `/native/session/` stays for the tooling that checks it
   (`tooling/deploy.mjs`, the smoke tests) and for tabs of an earlier deploy:

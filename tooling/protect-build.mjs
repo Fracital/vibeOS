@@ -1,6 +1,6 @@
 // Protect a fresh production build in place with estrogen, then run the leak
-// gate (tooling/leak-gate.mjs). The last step of `npm run build` (dist/) and
-// `npm run build:lite` (dist-lite/); docs/BUILD_VARIANTS.md describes both.
+// gate (tooling/leak-gate.mjs). Runs before native versioning and the final
+// build check in full and lite; docs/BUILD_VARIANTS.md describes both.
 //
 //   node tooling/protect-build.mjs <dir>
 //
@@ -22,10 +22,11 @@
 //
 //   node tooling/protect-build.mjs --self-test   (the self-test alone)
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dependencyOrder, finalName, listFiles, rewriteReferences, treeHash } from './immutable-assets.mjs';
 import { estrogenBinary, estrogenVersion, runGate, verbatimFiles, vmExemptions, vmInventory } from './leak-gate.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,7 +41,7 @@ const protect = (dir, args) => {
 	const reportDir = mkdtempSync(join(tmpdir(), 'vibeos-protect-'));
 	const reportPath = join(reportDir, 'report.json');
 	try {
-		const run = spawnSync(estrogenBinary(), [...args, '--report', reportPath, dir], {stdio: ['ignore', 'inherit', 'inherit']});
+		const run = spawnSync(estrogenBinary(), [...args, '--seed', treeHash(dir), '--report', reportPath, dir], {stdio: ['ignore', 'inherit', 'inherit']});
 		let report = null;
 		try {
 			report = JSON.parse(readFileSync(reportPath, 'utf8'));
@@ -134,10 +135,60 @@ const dir = resolve(dirArg);
 const config = join(root, 'estrogen.toml');
 const exempt = await vmExemptions(config);
 const started = Date.now();
-const run = protect(dir, ['-c', config, '--canary', join(root, 'estrogen.canaries.json')]);
-if(run.status !== 0 || !run.report){
-	console.error(`protect-build: estrogen ${version.text} exited ${run.status} on ${relative(root, dir)}; the build is not protected`);
-	process.exit(1);
+const args = ['-c', config, '--canary', join(root, 'estrogen.canaries.json')];
+// Protect independent groups separately. An unrelated desktop code change
+// must not alter the native session's seed. For an Astro asset, the seed is
+// derived from its own input with its already-final dependency URLs.
+const scratch = mkdtempSync(join(dirname(dir), '.protect-'));
+const reports = [];
+const runGroup = (group) => {
+	const run = protect(group, args);
+	if(run.status !== 0 || !run.report)throw Error(`estrogen exited ${run.status} on ${group}`);
+	const failures = reportFailures(group, run.report, exempt);
+	if(failures.length)throw Error(failures.join('\n'));
+	reports.push(run.report);
+};
+try {
+	const astro = join(dir, '_astro');
+	const assets = new Map(listFiles(astro).map(name => [name, readFileSync(join(astro, name))]));
+	if([...assets.keys()].some(name => name.includes('/')))throw Error('Expected flat Vite asset directory');
+	const renamed = new Map();
+	const finished = join(scratch, 'finished');
+	const single = join(scratch, 'single');
+	mkdirSync(finished);
+	for(const name of dependencyOrder(assets)){
+		const input = join(single, '_astro', name);
+		mkdirSync(dirname(input), {recursive: true});
+		writeFileSync(input, rewriteReferences(name, assets.get(name), renamed));
+		runGroup(single);
+		const bytes = readFileSync(input);
+		const output = finalName(name, bytes);
+		if(existsSync(join(finished, output)))throw Error('Duplicate final Astro name: ' + output);
+		writeFileSync(join(finished, output), bytes);
+		renamed.set(name, output);
+		rmSync(single, {recursive: true});
+	}
+	rmSync(astro, {recursive: true});
+	// Rewrite all remaining references while they are still plain text,
+	// including HTML, CSS, import maps and manifest JSON.
+	for(const path of listFiles(dir)){
+		const full = join(dir, path);
+		const bytes = readFileSync(full);
+		const updated = rewriteReferences(path, bytes, renamed);
+		if(updated !== bytes)writeFileSync(full, updated);
+	}
+	const native = join(dir, 'native');
+	const nativeGroup = join(scratch, 'native-group');
+	if(existsSync(native)){
+		mkdirSync(nativeGroup);
+		renameSync(native, join(nativeGroup, 'native'));
+		runGroup(nativeGroup);
+	}
+	runGroup(dir);
+	if(existsSync(nativeGroup))renameSync(join(nativeGroup, 'native'), native);
+	renameSync(finished, astro);
+} finally {
+	rmSync(scratch, {recursive: true, force: true});
 }
 // estrogen protected the verbatim files like any other; their loaders need the
 // original text (leak-gate.mjs verbatimFiles), so the source goes back
@@ -146,13 +197,13 @@ for(const item of verbatim){
 	const target = join(dir, item.file);
 	if(existsSync(target))copyFileSync(item.sourcePath, target);
 }
-const failures = await check(dir, run.report, exempt, verbatim);
+const failures = (await vmInventory(dir, exempt, verbatim)).failures;
 if(failures.length){
 	console.error(`protect-build: ${relative(root, dir)} breaks the VM rule:`);
 	for(const line of [...new Set(failures)])console.error(`  ${line}`);
 	process.exit(4);
 }
-const literal = run.report.files.filter((file) => file.kind === 'js' && file.fallback === 'no_vm_globs').length;
+const literal = reports.flatMap(report => report.files).filter(file => file.kind === 'js' && file.fallback === 'no_vm_globs').length;
 console.log(`protect-build: estrogen ${version.text} protected ${relative(root, dir)} in ${((Date.now() - started) / 1000).toFixed(1)} s; ${literal ? `${literal} script(s) in the literal pool by no_vm_globs, every other script in the VM` : 'every script in the VM'}`);
 const result = await runGate(dir);
 process.exit(result.failures.length ? 1 : 0);

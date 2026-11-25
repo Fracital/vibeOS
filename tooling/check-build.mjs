@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { readFile, readdir, stat, lstat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { manifestName, verifyManifest } from './immutable-assets.mjs';
 
 // Check original asset path parity and the native HTML5 desktop produced by Astro.
 // --source inspects TypeScript sources without first building Astro.
@@ -11,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceOnly = process.argv.includes('--source');
 const lite = process.argv.includes('--lite');
-const unknown = process.argv.slice(2).filter((arg) => arg !== '--source' && arg !== '--lite');
+const unknown = process.argv.slice(2).filter((arg) => arg !== '--source' && arg !== '--lite' && arg !== '--protected');
 const maxFileBytes = 25 * 1024 * 1024;
 const maxFiles = 20000;
 const vendorScripts = [
@@ -62,6 +63,7 @@ const publicRoot = join(root, 'public');
 // An alternate Astro output path permits parity checks when the source disk
 // is busy, without changing the default Cloudflare Pages dist directory.
 const distRoot = process.env.VIBEOS_DIST_ROOT ? resolve(process.env.VIBEOS_DIST_ROOT) : join(root, lite ? 'dist-lite' : 'dist');
+const protectedOutput = process.argv.includes('--protected') || (!sourceOnly && existsSync(join(distRoot, manifestName)));
 const pathAt = (base, urlPath) => join(base, ...urlPath.split('/'));
 
 const readText = async (path) => {
@@ -461,6 +463,24 @@ const checkDistLimits = async () => {
 	if(files >= maxFiles)report(`Cloudflare Pages file count exceeded: ${files} (limit below ${maxFiles})`);
 	return {files, largest};
 };
+
+if(protectedOutput){
+	try {
+		if(unknown.length || sourceOnly)throw Error('Invalid arguments for --protected');
+		const previous = process.env.VIBEOS_PREVIOUS_IMMUTABLE_MANIFEST;
+		const manifest = verifyManifest(distRoot, previous ? JSON.parse(await readFile(previous, 'utf8')) : null);
+		await checkHeaders();
+		await checkDistLimits();
+		if(!lite)await checkKernelFs();
+		if(lite && await stat(join(distRoot, 'native')).then(() => true, error => {if(error.code === 'ENOENT')return false; throw error;}))throw Error('Lite build contains /native/');
+		if(failures.length)throw Error(failures.join('\n'));
+		console.log(`Protected build checks passed: ${Object.keys(manifest.files).length} immutable addresses`);
+	} catch(error){
+		console.error('Protected build check failed: ' + error.message);
+		process.exitCode = 1;
+	}
+	process.exit(process.exitCode ?? 0);
+}
 
 if(unknown.length)report(`Unexpected arguments: ${unknown.join(' ')}`);
 const sourceHtml = join(root, 'src/pages/index.astro');
