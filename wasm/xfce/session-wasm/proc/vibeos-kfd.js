@@ -873,6 +873,15 @@ addToLibrary({
 			if (s.vk) {
 				kind = 1;
 				id = s.vk.id;
+			} else if (s.node && s.node.rdev === FS.makedev(5, 0)) {
+				// Emscripten's own standard output (its console, opened at
+				// start-up as /dev/tty before this file made /dev/tty the
+				// controlling terminal). Reopened by that path in the next
+				// program it would be the controlling terminal, ENXIO for a
+				// program without one, and fd 1 would be lost; left here,
+				// the next program keeps its own console standard output,
+				// which writes to the same session log.
+				kind = 3;
 			} else if (s.node && s.path && (FS.isFile(s.node.mode) || FS.isChrdev(s.node.mode))) {
 				kind = 2;
 			}
