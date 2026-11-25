@@ -82,7 +82,7 @@ are the ones that show the protected build still works.
 `@sysce/estrogen` (devDependency) rewrites the built directory in place, as the
 last build step: `node tooling/protect-build.mjs <dir>` runs
 `estrogen -c estrogen.toml --canary estrogen.canaries.json <dir>` and then the
-leak gate. Every served script except the native session's 25 (see
+leak gate. Every served script except the native session's 26 (see
 [The native session's scripts](#the-native-sessions-scripts)) is compiled to
 estrogen's bytecode VM (its strings and names go into an encrypted per-file
 pool), HTML, CSS and SVG are minified, and estrogen fails closed on a canary.
@@ -189,14 +189,16 @@ does not serve, a VM chunk on the list and a glob on the list must each fail.
 
 ### The native session's scripts
 
-The 25 scripts of the native session (`public/native/session`, served as
+The 26 scripts of the native session (`public/native/session`, served as
 `/native/session/`) take estrogen's literal pool and name passes instead of the
 VM: every string still goes through the per-file ChaCha20 pool and local names
 are still shortened. They are the Emscripten loaders of the session's wasm
 programs (`broadwayd.js`, `xfconfd.js`, `gdbus-wasm-bus.mjs` and the other
 program loaders), its kernel and process workers (`proc-kernel.mjs`,
-`proc-worker.js`, `kernel-fs.mjs`, `kernel-tty.mjs`), the D-Bus host, the
-Broadway client and `vibeos-session.mjs`. `estrogen.toml` lists each by its
+`proc-worker.js`, `kernel-fs.mjs`, `kernel-tty.mjs`), the D-Bus host and the
+bus Worker (`dbus-wasm-bus-worker.mjs`, added after the measurements below,
+since every D-Bus message crosses it), the Broadway client and
+`vibeos-session.mjs`. `estrogen.toml` lists each by its
 exact path, so a new session script stays in the VM until it is added. None of
 them holds a canary or watched name, and the canary scan covers them as
 before.

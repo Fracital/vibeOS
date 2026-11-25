@@ -19,7 +19,7 @@ vendor = []
 # 0.5.5: inline <script> bodies go through the bytecode VM as well (each
 # carries its own runtime).
 inline_vm = true
-# The native session's 25 scripts (public/native/session: the Emscripten
+# The native session's 26 scripts (public/native/session: the Emscripten
 # loaders of its wasm programs, its kernel, process workers, D-Bus host and
 # Broadway client) leave the VM and take estrogen's literal pool and name
 # passes instead: their strings still go through the ChaCha20 pool and their
@@ -29,9 +29,10 @@ inline_vm = true
 # Chromium; xfconfd's start alone took 2.0 s in Firefox against 0.3 s
 # (docs/BUILD_VARIANTS.md, measured 2026-11-25). The loaders alone fixed
 # xfconfd but left the takeover 1.2 to 2.4 s slower, so the kernel and Broadway
-# scripts are listed too. Every other script stays in the VM. None of these
-# files holds a canary or watched name, and the canary scan and leak gate cover
-# them as before.
+# scripts are listed too, and so is the bus Worker (dbus-wasm-bus-worker.mjs),
+# which every D-Bus message crosses since the bus left the page. Every other
+# script stays in the VM. None of these files holds a canary or watched name,
+# and the canary scan and leak gate cover them as before.
 #
 # Entries are exact paths under the build root: tooling/protect-build.mjs and
 # tooling/leak-gate.mjs reject globs and fail on an entry missing from a
@@ -43,6 +44,7 @@ no_vm_globs = [
 	'native/session/broadway.js',
 	'native/session/broadwayd.js',
 	'native/session/busybox.js',
+	'native/session/dbus-wasm-bus-worker.mjs',
 	'native/session/dbus-wasm-host.mjs',
 	'native/session/gdbus-wasm-bus.mjs',
 	'native/session/gtk-apps.js',
