@@ -177,3 +177,11 @@ writes selection to the clipboard fixture and no bytes to PTY. All four
 input tests pass. Combined stage 2-4 suite 27/27, strict TS.
 The shared service itself, real clipboard, actual GUI key/focus events,
 IME and end-to-end shell spawn remain unverified.
+
+### Mouse input
+
+`mouse.ts` ports mouse reporting, selection gestures, PRIMARY paste/copy,
+context-menu requests, and wheel/alternate-screen scrolling. Strict TS and
+4/4 mouse behavior tests pass. The visual pointer cursor remains untouched.
+RTL block selection and actual GTK clipboard/PTY pause integration require
+further work; these tests are not browser or RGBA parity.
