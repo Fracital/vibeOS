@@ -2,8 +2,7 @@
 
 This is a capture plan, not a passing result. Run only after the shared
 port-vgtk host, real component ThemeEngine, staged SQLite module, and
-js-dbus-bus activation guard have landed. The settings dialog remains
-wasm and is included as a consumer of the daemon's persisted history.
+js-dbus-bus activation guard have landed. The settings dialog also has a separate opt-in native descriptor. Keep the WASM settings dialog for daemon differential captures; use a separate dialog matrix with the WASM daemon on both arms.
 
 ## Paired capture conditions
 
@@ -64,6 +63,20 @@ static bubble variants for every shipped theme. If a guest supports only
 one monitor or a theme is absent, report that case as blocked rather
 than silently dropping it. Test input behavior alongside the pixels,
 including link dispatch and D-Bus action/closed signal ordering.
+
+## Independent settings dialog differential
+
+Use the immutable ref-aefc3ef site for the WASM settings dialog, and
+the integrated candidate with native-notifyd-config=1 only. Launch
+xfce4-notifyd-config and compare actual client rectangle and RGBA, not
+a standalone widget fixture. Required pages: General, Appearance,
+Applications (empty, populated, expanded, muted), Log (empty, populated,
+unread, selected, context menu, clear confirmation). Use identical
+settings, history, clock, locale, icon assets and guest homes. Start
+with the default settings and test state transitions on each page.
+The session-pixel.mjs --all-pages runner captures all four initial pages.
+Populated and interactive states remain required; an initial-state run
+cannot pass the overall settings gate.
 
 ## Exact comparator
 
