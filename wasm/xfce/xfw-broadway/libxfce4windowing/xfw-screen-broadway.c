@@ -57,6 +57,12 @@ struct _XfwScreenBroadway {
     GList *windows;  /* opening order */
     GList *windows_stacked;  /* bottom-most first */
     guint32 active_id;
+    /* the inputs of active_id (update_active ()): the normal window that has
+     * broadwayd's focus, and the HTML window the page's last native shell
+     * update marked active (0: none) */
+    guint32 focus_id;
+    guint32 host_active_id;
+    guint32 host_active_pending;
     /* toplevel id -> GdkRectangle (owned) of each mapped panel that reserves
      * its screen edge (BROADWAY_TOPLEVEL_STATE_STRUTS) */
     GHashTable *struts;
@@ -408,30 +414,100 @@ window_closed(XfwWindowBroadway *window, XfwScreenBroadway *bscreen) {
     g_object_unref(window);
 }
 
+/* The active window as xfwm4 keeps _NET_ACTIVE_WINDOW. broadwayd knows only
+ * its own toplevels and keeps its focus on a GTK window while the page has
+ * an HTML window active (a click in an HTML window does not reach it), and
+ * repeats that focus in every later stacking and toplevel message. The page
+ * owns the activation of HTML windows, so an active HTML window wins;
+ * otherwise the window with broadwayd's focus is active, unless it is
+ * minimized. With broadwayd's word alone the tasklist kept Mousepad's
+ * button active while vibeBrowser was active, and a click on it minimized
+ * Mousepad. */
+static guint32
+effective_active_id(XfwScreenBroadway *bscreen) {
+    guint32 id = bscreen->host_active_id != 0 ? bscreen->host_active_id : bscreen->focus_id;
+    XfwWindowBroadway *window = id != 0 ? g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(id)) : NULL;
+
+    if (window == NULL || xfw_window_is_minimized(XFW_WINDOW(window))) {
+        return 0;
+    }
+    return id;
+}
+
+/* broadwayd's focus is on ID (FOCUSED, NULL when unknown or 0). A panel
+ * with the focus is no activation: xfwm4 never makes a dock the active
+ * window, and a click on the tasklist leaves the active window active, so
+ * that the click minimizes it. On xfdesktop's DESKTOP or on no listed window
+ * no GTK window is active, as in xfwm4 after a click on the desktop. */
+static void
+take_focus(XfwScreenBroadway *bscreen, guint32 id, XfwWindowBroadway *focused) {
+    if (focused == NULL || xfw_window_get_window_type(XFW_WINDOW(focused)) == XFW_WINDOW_TYPE_DESKTOP) {
+        bscreen->focus_id = 0;
+    } else if (xfw_window_get_window_type(XFW_WINDOW(focused)) != XFW_WINDOW_TYPE_DOCK) {
+        bscreen->focus_id = id;
+    }
+}
+
+static void
+update_active(XfwScreenBroadway *bscreen) {
+    XfwScreen *screen = XFW_SCREEN(bscreen);
+    guint32 id = effective_active_id(bscreen);
+    XfwWindowBroadway *active = id != 0 ? g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(id)) : NULL;
+
+    bscreen->active_id = id;
+    /* the new window first, so XfwScreen::active-window-changed is emitted
+     * once, with the previous window */
+    if (active != NULL) {
+        _xfw_window_broadway_set_active(active, TRUE);
+        if (xfw_screen_get_active_window(screen) != XFW_WINDOW(active)) {
+            _xfw_screen_set_active_window(screen, XFW_WINDOW(active));
+        }
+    }
+    for (GList *l = bscreen->windows; l != NULL; l = l->next) {
+        if (l->data != active && (xfw_window_get_state(XFW_WINDOW(l->data)) & XFW_WINDOW_STATE_ACTIVE) != 0) {
+            _xfw_window_broadway_set_active(l->data, FALSE);
+        }
+    }
+    if (active == NULL && xfw_screen_get_active_window(screen) != NULL) {
+        _xfw_screen_set_active_window(screen, NULL);
+    }
+}
+
 static void
 toplevel_info(gpointer data, const XfwBroadwayToplevelInfo *info) {
     XfwScreenBroadway *bscreen = XFW_SCREEN_BROADWAY(data);
     XfwScreen *screen = XFW_SCREEN(bscreen);
     XfwWindowBroadway *window = g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(info->id));
+    XfwBroadwayToplevelInfo own = *info;
+    /* broadwayd sets ACTIVE on the window with its focus: a focus signal
+     * like the stacking message's. A new window can take the focus before
+     * its first toplevel message, and the stacking message that named it
+     * found no window. The ACTIVE bit itself is update_active ()'s. */
+    gboolean focused = (info->state & BROADWAY_TOPLEVEL_STATE_ACTIVE) != 0;
+
+    own.state &= ~BROADWAY_TOPLEVEL_STATE_ACTIVE;
+    if (window != NULL && info->id == bscreen->active_id) {
+        own.state |= BROADWAY_TOPLEVEL_STATE_ACTIVE;
+    }
+    info = &own;
 
     update_strut(bscreen, info->id, info);
     if (window != NULL) {
         _xfw_window_broadway_update(window, info);
-        return;
+    } else {
+        window = _xfw_window_broadway_new(screen, info);
+        g_hash_table_insert(bscreen->windows_by_id, GUINT_TO_POINTER(info->id), window);
+        bscreen->windows = g_list_append(bscreen->windows, window);
+        /* the stacking message that follows puts it in its place */
+        bscreen->windows_stacked = g_list_append(bscreen->windows_stacked, window);
+        g_signal_connect(window, "closed", G_CALLBACK(window_closed), bscreen);
+
+        _xfw_window_broadway_mark_opened(window);
+        g_signal_emit_by_name(screen, "window-opened", window);
     }
-
-    window = _xfw_window_broadway_new(screen, info);
-    g_hash_table_insert(bscreen->windows_by_id, GUINT_TO_POINTER(info->id), window);
-    bscreen->windows = g_list_append(bscreen->windows, window);
-    /* the stacking message that follows puts it in its place */
-    bscreen->windows_stacked = g_list_append(bscreen->windows_stacked, window);
-    g_signal_connect(window, "closed", G_CALLBACK(window_closed), bscreen);
-
-    _xfw_window_broadway_mark_opened(window);
-    g_signal_emit_by_name(screen, "window-opened", window);
-    if (xfw_window_get_state(XFW_WINDOW(window)) & XFW_WINDOW_STATE_ACTIVE) {
-        bscreen->active_id = info->id;
-        _xfw_screen_set_active_window(screen, XFW_WINDOW(window));
+    if (focused) {
+        take_focus(bscreen, info->id, window);
+        update_active(bscreen);
     }
 }
 
@@ -444,6 +520,7 @@ shell_apply_begin(void) {
         g_hash_table_destroy(native_shell_screen->host_sync);
     }
     native_shell_screen->host_sync = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    native_shell_screen->host_active_pending = 0;
 }
 
 static void
@@ -505,21 +582,13 @@ shell_apply_window(const gchar *host_id,
         g_signal_emit_by_name(screen, "window-opened", window);
     }
 
+    // the active window follows at the end of the update (update_active ())
     if (active) {
-        bscreen->active_id = info.id;
-        _xfw_screen_set_active_window(screen, XFW_WINDOW(window));
+        bscreen->host_active_pending = info.id;
         if (g_list_last(bscreen->windows_stacked)->data != window) {
             bscreen->windows_stacked = g_list_remove(bscreen->windows_stacked, window);
             bscreen->windows_stacked = g_list_append(bscreen->windows_stacked, window);
             g_signal_emit_by_name(screen, "window-stacking-changed");
-        }
-    } else {
-        if (bscreen->active_id == info.id) {
-            bscreen->active_id = 0;
-        }
-        // the state bit can already be clear while the screen still points here
-        if (xfw_screen_get_active_window(screen) == XFW_WINDOW(window)) {
-            _xfw_screen_set_active_window(screen, NULL);
         }
     }
 }
@@ -543,6 +612,8 @@ shell_apply_end(void) {
     g_list_free(left);
     g_hash_table_destroy(bscreen->host_sync);
     bscreen->host_sync = NULL;
+    bscreen->host_active_id = bscreen->host_active_pending;
+    update_active(bscreen);
 }
 
 static void
@@ -807,38 +878,9 @@ toplevel_stacking(gpointer data, guint32 active_id, guint32 screen_width, guint3
         g_signal_emit_by_name(bscreen, "window-stacking-changed");
     }
 
-    if (active_id != bscreen->active_id) {
-        XfwWindowBroadway *previous = g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(bscreen->active_id));
-        XfwWindowBroadway *active = g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(active_id));
-
-        /* broadwayd only knows its own toplevels. While an HTML window is
-         * active its focus is on none of them (0) or rests on xfdesktop's
-         * DESKTOP or a panel, which an X11 window manager never makes the
-         * active window. The page's native-shell state owns the HTML
-         * window's activation: taking either here cleared it whenever this
-         * message arrived after the page's, and the tasklist then activated
-         * the active HTML window on a click instead of minimizing it. Only a
-         * normal GTK window that takes the focus takes the activation. */
-        if (previous != NULL && _xfw_window_broadway_get_host_id(previous) != NULL
-            && (active == NULL
-                || xfw_window_get_window_type(XFW_WINDOW(active)) == XFW_WINDOW_TYPE_DESKTOP
-                || xfw_window_get_window_type(XFW_WINDOW(active)) == XFW_WINDOW_TYPE_DOCK)) {
-            return;
-        }
-
-        bscreen->active_id = active_id;
-        /* the new window first, so XfwScreen::active-window-changed is
-         * emitted once, with the previous window */
-        if (active != NULL) {
-            _xfw_window_broadway_set_active(active, TRUE);
-        }
-        if (previous != NULL) {
-            _xfw_window_broadway_set_active(previous, FALSE);
-        }
-        if (active == NULL && xfw_screen_get_active_window(XFW_SCREEN(bscreen)) != NULL) {
-            _xfw_screen_set_active_window(XFW_SCREEN(bscreen), NULL);
-        }
-    }
+    take_focus(bscreen, active_id,
+               active_id != 0 ? g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(active_id)) : NULL);
+    update_active(bscreen);
 }
 
 static void

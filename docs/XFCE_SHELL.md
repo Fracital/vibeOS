@@ -103,15 +103,30 @@ surface.
 The tasklist decides on a click from its own copy of the state: it minimizes
 a window that `xfw_window_is_active ()` reports active and activates any
 other. Two sources move that state, the page's `windows()` rows and
-broadwayd's stacking messages, which name broadwayd's focused toplevel. While
-an HTML window is active, broadwayd's focus is on no toplevel or rests on
-xfdesktop's DESKTOP window or a panel, so `toplevel_stacking ()` keeps the
-HTML window active unless a normal GTK window takes the focus. The page's rows
-are applied at `G_PRIORITY_HIGH`, before GDK input that arrived after them.
-Before 2026-11-25 a stacking message that arrived after the page's row cleared
-the activation, and a tasklist click then activated the active HTML window
-instead of minimizing it (the shell smoke's "native tasklist to minimize
-vibeBrowser" timeout).
+broadwayd's focus, which its stacking messages name and its toplevel messages
+carry as the ACTIVE bit. `update_active ()` in `xfw-screen-broadway.c` makes
+one active window of the two: the HTML window the page's last rows mark
+active, otherwise the normal GTK window with broadwayd's focus, unless it is
+minimized. broadwayd's focus on a panel changes nothing (xfwm4 never
+activates a dock, and a tasklist click must find the active window still
+active); on xfdesktop's DESKTOP window or on no listed toplevel no GTK window
+is active. The page's rows are applied at `G_PRIORITY_HIGH`, before GDK input
+that arrived after them. Before 2026-11-25 a stacking message that arrived
+after the page's row cleared the activation, and a tasklist click then
+activated the active HTML window instead of minimizing it (the shell smoke's
+"native tasklist to minimize vibeBrowser" timeout). Until the later fix the
+same day, broadwayd kept its focus on a GTK window while an HTML window was
+active and repeated it in every later message, so Mousepad's button stayed
+active behind vibeBrowser and a click on it minimized Mousepad.
+
+A tasklist or Docklike click on a GTK window sends broadwayd a
+TOPLEVEL_ACTION ACTIVATE. broadwayd records the toplevel
+(`broadway_wasm_toplevels_take_activation ()`) and sends a stacking message
+even when the window already had its focus. The page (`gtkWm.ts`,
+`followFocus ()`) follows that focus change over an active HTML window, as
+xfwm4 honors a pager's `_NET_ACTIVE_WINDOW`; a focus change GTK makes on its
+own (a dialog closing gives its parent the focus) still leaves an active HTML
+window active.
 
 ## Applications Menu
 
