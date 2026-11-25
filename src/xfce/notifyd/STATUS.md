@@ -150,6 +150,26 @@ The runner accepts --engine=chromium|firefox and --dpr=1|2 for
 individual pairs. The capture is initial state only; additional
 application/history state transitions remain mandatory.
 
+## Integrated native daemon delivery probe
+
+The candidate 769413f, with both native-notifyd=1 and
+native-notifyd-config=1, passed the 1x delivery probe in Chromium and
+headed Firefox. Exactly one xfce4-notifyd process (PID 3, runtime js)
+exists, /proc/3/status reports VibeosRuntime: js, the WASM notifyd
+service is absent, and the session bus is the default WASM bus.
+Real guest xfconf enables history and guest notify-send exits 0.
+The native popup contains the submitted title/body, and the separately
+launched settings view retrieves the corresponding history entry.
+This is a functional probe, not a popup geometry or RGBA pass.
+The sampled popup rectangle has origin (0,0) in both browsers; it
+does not establish settled placement parity.
+
+Private integration evidence: .parity/notifyd-daemon-probe/summary.json
+and chromium-bubble.png, firefox-bubble.png. Approved invocation:
+```sh
+/home/dev/.cache/vibeos-coord/slot browser xvfb-run -a -s '-screen 0 1600x1000x24' node src/xfce/notifyd/tests/session-pixel.mjs --daemon-probe
+```
+
 ## Remaining gates
 
 - Shared GTK widget and WM API gaps remain in
@@ -161,9 +181,9 @@ application/history state transitions remain mandatory.
   Glade default size, not a hardcoded reference measurement.
 - Guest allocated disk blocks, complete GLib time/locale formatting,
   symbolic color recoloring and exact GTK/GDK sizing remain missing.
-- Verify actual daemon native-only startup, guest D-Bus delivery and
-  log calls; independent SQLite tests are not a wasm/native history
-  differential. Real popup/theme/animation/history capture matrix and
+- Native-only startup, guest D-Bus delivery and history retrieval
+  now pass the functional probe in both browsers. Independent SQLite
+  tests are not a wasm/native history differential. Real popup/theme/animation/history capture matrix and
   settings populated, expanded, muted, selected and modal states remain outstanding. Full shell 18/18,
   session 12/12 and GTK WM smoke in both browsers remain unrun.
 - WASM remains default pending exact RGBA parity. The candidate build
