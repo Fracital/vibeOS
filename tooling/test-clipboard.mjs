@@ -120,3 +120,55 @@ test('deferred browser write starts in the gesture and resolves on a GTK claim',
 		else globalThis.ClipboardItem = original;
 	}
 });
+
+const { ClipboardTransport } = await import('../src/dom/clipboardTransport.ts');
+
+test('transport routes conversion across clients and isolates request IDs', async () => {
+	const store = new ClipboardStore();
+	const transport = new ClipboardTransport(store);
+	const sourceMessages = [];
+	const destinationMessages = [];
+	const source = transport.connect((message) => sourceMessages.push(message));
+	const destination = transport.connect((message) => destinationMessages.push(message));
+	source.receive({ type: 'selection-claim', selection: 'CLIPBOARD', owner: 7, timestamp: 1, targets: ['UTF8_STRING'] });
+	destination.receive({ type: 'selection-convert', selection: 'CLIPBOARD', target: 'UTF8_STRING', request: 42 });
+	const request = sourceMessages.shift();
+	assert.equal(request.type, 'selection-request');
+	assert.equal(request.owner, 7);
+	destination.receive({ type: 'selection-reply', request: request.request, data: selectionText('spoofed') });
+	source.receive({ type: 'selection-reply', request: request.request, data: selectionText('from GTK') });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(destinationMessages[0].type, 'selection-result');
+	assert.equal(destinationMessages[0].request, 42);
+	assert.equal(new TextDecoder().decode(destinationMessages[0].data.bytes), 'from GTK');
+	source.close();
+	destination.close();
+	assert.equal(store.current('CLIPBOARD'), null);
+});
+
+test('transport cancels old conversions and notifies replaced owners', async () => {
+	const store = new ClipboardStore();
+	const transport = new ClipboardTransport(store);
+	const messages = [];
+	const source = transport.connect((message) => messages.push(message));
+	const other = transport.connect(() => {});
+	source.receive({ type: 'selection-claim', selection: 'PRIMARY', owner: 1, timestamp: 1, targets: ['UTF8_STRING'] });
+	const pending = store.convert('PRIMARY', 'UTF8_STRING');
+	other.receive({ type: 'selection-claim', selection: 'PRIMARY', owner: 1, timestamp: 2, targets: ['UTF8_STRING'] });
+	assert.equal(await pending, null);
+	assert.deepEqual(messages.map((message) => message.type), ['selection-request', 'selection-clear']);
+	assert.equal(messages[1].owner, 1);
+	source.receive({ type: 'selection-release', selection: 'PRIMARY', owner: 1 });
+	assert.ok(store.current('PRIMARY'));
+	other.close();
+	assert.equal(store.current('PRIMARY'), null);
+});
+
+test('transport times out missing owner replies', async () => {
+	const store = new ClipboardStore();
+	const transport = new ClipboardTransport(store, 10);
+	const source = transport.connect(() => {});
+	source.receive({ type: 'selection-claim', selection: 'CLIPBOARD', owner: 1, timestamp: 1, targets: ['UTF8_STRING'] });
+	assert.equal(await store.convert('CLIPBOARD', 'UTF8_STRING'), null);
+	source.close();
+});
