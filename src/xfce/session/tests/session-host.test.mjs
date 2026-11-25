@@ -30,3 +30,34 @@ test('page adapter installs the real spawn environment and forwards native ICE',
 	assert.equal(kernel.iceListeners.size, 0);
 	assert.equal(kernel.iceConns.size, 0);
 });
+
+test('async kernel ICE RPC contract transfers streams and unregisters late listeners', async () => {
+	let resolveListen;
+	let accepted;
+	let offCount = 0;
+	const kernel = {
+		listenNativeIce(path, accept) {
+			assert.equal(path, '/tmp/.ICE-wasm/rpc');
+			accepted = accept;
+			return new Promise(resolve => { resolveListen = resolve; });
+		},
+	};
+	const adapter = createSessionHostAdapter(kernel, {});
+	let got;
+	const listen = adapter.listenNativeIce('/tmp/.ICE-wasm/rpc', info => { got = info; });
+	const { port1, port2 } = new MessageChannel();
+	try {
+		accepted({ id: 1, pid: 2, hostname: 'guest', port: port2 });
+		assert.equal(got.port, port2);
+		resolveListen(() => offCount++);
+		const off = await listen;
+		off();
+		off();
+		assert.equal(offCount, 1);
+		const late = adapter.listenNativeIce('/tmp/.ICE-wasm/rpc', () => {});
+		adapter.dispose();
+		resolveListen(() => offCount++);
+		await assert.rejects(late, /disposed/);
+		assert.equal(offCount, 2);
+	} finally { adapter.dispose(); port1.close(); port2.close(); }
+});
