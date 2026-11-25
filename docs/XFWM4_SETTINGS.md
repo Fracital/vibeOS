@@ -190,8 +190,8 @@ and the note says why.
 
 | Option | Status | Notes |
 | --- | --- | --- |
-| `placement_ratio` | Honored for GTK windows | a GTK window that asked for no position and is smaller than the ratio goes where it overlaps other windows least (`smartPlacement ()`). HTML windows always bring their own position, the original vibeOS position (AGENTS.md), like an X11 client with PPosition |
-| `placement_mode` | Honored for GTK windows | center or under the pointer, for larger windows |
+| `placement_ratio` | Honored | Unpositioned GTK and HTML windows smaller than the workarea ratio (or any window at ratio 100) use center/mouse placement. Larger windows use minimum-overlap smart placement, as in xfwm4 4.20 `placement.c:849-935`. Explicit app coordinates or center requests retain their placement. |
+| `placement_mode` | Honored | Center or under the pointer for the small-window branch; the larger-window smart branch is independent of this mode. Both branches respect panel struts. |
 
 ### xfwm4-tweaks-settings: Compositor
 

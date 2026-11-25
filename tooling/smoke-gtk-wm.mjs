@@ -513,6 +513,59 @@ const testCycleFullscreen = async () => {
 	pass('Alt+Tab from accessible iframe document');
 };
 
+// Real native and HTML launches, with the upstream threshold and both modes.
+const testPlacement = async () => {
+	const configure = (ratio,mode='center') => tab.eval(`(async()=>{const {xfconf}=await import('/src/dom/xfconf.ts');xfconf.setProperty('xfwm4','/general/placement_ratio',${ratio});xfconf.setProperty('xfwm4','/general/placement_mode',${JSON.stringify(mode)});})()`);
+	const area = await tab.eval(`(()=>{const s=getComputedStyle(document.querySelector('#vibeos-root'));const n=e=>parseFloat(s.getPropertyValue('--vo-workarea-'+e))||0;return {x:n('left'),y:n('top'),width:innerWidth-n('left')-n('right'),height:innerHeight-n('top')-n('bottom')}})()`);
+	const html = () => tab.eval(`[...document.querySelectorAll('.vo-window:has(.vo-app-demo)')].map(w=>{const r=w.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})`);
+	const near = (a,b) => Math.abs(a-b)<=1;
+	const centered = r => near(r.x,area.x+Math.max(0,(area.width-r.w)/2)) && near(r.y,area.y+Math.max(0,(area.height-r.h)/2));
+	const inside = r => r.x>=area.x-1 && r.y>=area.y-1 && r.x+r.w<=area.x+area.width+1 && r.y+r.h<=area.y+area.height+1;
+	const distinct = rects => new Set(rects.map(r=>r.x+','+r.y)).size;
+	const intersections = (a,b) => Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x))*Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));
+	await configure(100);
+	assert.equal(await tab.eval("window.vibeosApps.open('windowtest')"),true);
+	await tab.until("!!document.querySelector('.vo-app-demo')",'centered HTML window');
+	const htmlCenter = (await html())[0];
+	await tab.eval("document.querySelector('.vo-window:has(.vo-app-demo) .vo-window-close').click()");
+	await configure(0);
+	for(let i=0;i<3;i++){
+		assert.equal(await tab.eval("window.vibeosApps.open('windowtest')"),true);
+		await tab.until(`document.querySelectorAll('.vo-app-demo').length===${i+1}`,'smart HTML window '+i);
+	}
+	const htmlSmart = await html();
+	await tab.shot('placement-html.png');
+	await tab.eval("document.querySelectorAll('.vo-window:has(.vo-app-demo) .vo-window-close').forEach(b=>b.click())");
+	await configure(100);
+	const native = [];
+	for(let i=0;i<3;i++){
+		if(i===1)await configure(0);
+		const title = 'Placement probe '+i;
+		const spawned = await sessionEval(`return s.spawn(${JSON.stringify(['xfce4-terminal','--disable-server','--title='+title,'--geometry=40x10'])});`);
+		assert.ok(spawned?.pid>0);
+		const w = await waitWindow('native-terminal',w=>w.title===title,title);
+		await pause(500);
+		native.push({id:w.id,...(await domWindow(w.id)).outer});
+	}
+	const gtkRects = await Promise.all(native.map(async w=>({...((await domWindow(w.id)).outer),id:w.id})));
+	console.log('Placement geometry',JSON.stringify({area,htmlCenter,htmlSmart,gtkRects}));
+	await tab.shot('placement-gtk.png');
+	assert.ok(centered(htmlCenter),'HTML ratio 100 centers the frame');
+	assert.ok(htmlSmart.every(inside) && distinct(htmlSmart)===3,'three smart HTML frames occupy distinct positions in the workarea');
+	assert.ok(htmlSmart.every((a,i)=>htmlSmart.slice(0,i).every(b=>intersections(a,b)===0)),'smart HTML frames avoid overlap when room permits');
+	assert.ok(centered(gtkRects[0]),'GTK ratio 100 centers the frame');
+	assert.ok(gtkRects.every(inside) && distinct(gtkRects)===3,'three GTK frames occupy distinct positions in the workarea');
+	pass('placement: centered and smart HTML/GTK windows, workarea and non-overlap');
+	for(const w of native)await clickButton(w.id,'close');
+	await configure(20,'mouse');
+	await tab.move(area.x+area.width*0.75,area.y+area.height*0.6);
+	const modes = await tab.eval(`(async()=>{const {xfwmPlace}=await import('/src/dom/xfwmBehavior.ts');const area=${JSON.stringify(area)};return {small:xfwmPlace(100,100,area,[]),large:xfwmPlace(area.width-100,area.height-100,area,[])}})()`);
+	assert.ok(near(modes.small.x,area.x+area.width*0.75-50) && near(modes.small.y,area.y+area.height*0.6-50),'small window follows mouse');
+	assert.deepEqual(modes.large,{x:area.x,y:area.y},'large window still uses smart placement in mouse mode');
+	await configure(20);
+	pass('placement: ratio selects mouse for small windows and smart placement for large windows');
+};
+
 const testWmHost = async () => {
 	await tab.eval(`(async()=>{window.wmProbe=(await import('/src/dom/wmHost.ts')).getWmHost();window.wmEvents=[];window.wmDisplays=[];wmProbe.windows.subscribe(e=>wmEvents.push(e));wmProbe.display.subscribe(e=>wmDisplays.push(e));})()`);
 	const snapshot = () => tab.eval('wmProbe.snapshot()');
@@ -643,7 +696,11 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
-	if(process.env.VIBEOS_WM_HOST_ONLY === '1'){
+	if(process.env.VIBEOS_PLACEMENT_ONLY === '1'){
+		await testPlacement();
+		assert.deepEqual(await hostFailures(), [], 'session host failures');
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else if(process.env.VIBEOS_WM_HOST_ONLY === '1'){
 		await testWmHost();
 		assert.deepEqual(errors, [], 'uncaught errors on the page');
 	}else if(process.env.VIBEOS_COMMAND_ONLY === '1'){

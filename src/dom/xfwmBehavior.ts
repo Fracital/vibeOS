@@ -47,38 +47,55 @@ const overlap = (a: Rect, b: Rect): number =>
 	Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
 	Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 
-// clientInitPosition () (placement.c): a window smaller than placement_ratio
-// percent of the work area goes where it overlaps the other windows least,
-// scanning from the top left in 8 px steps (smartPlacement ()); a larger one
-// is centered, or centered under the pointer with placement_mode "mouse"
-export const xfwmPlace = (width: number, height: number, area: Rect, others: readonly Rect[]): { x: number; y: number } => {
+// xfwm4 4.20 placement.c: clientInitPosition (849-935) selects
+// center/mouse for small windows, smartPlacement (638-818) for larger ones.
+// coordinates here are outer frames; the insets translate the upstream
+// client-coordinate boundary steps to frame coordinates.
+export const xfwmPlace = (
+	width: number, height: number, area: Rect, others: readonly Rect[],
+	insets = { left: 0, top: 0 },
+): { x: number; y: number } => {
 	const ratio = xfwmOption('/general/placement_ratio');
+	const xmax = Math.max(area.x, area.x + area.width - width);
+	const ymax = Math.max(area.y, area.y + area.height - height);
 	const clamp = (x: number, y: number) => ({
-		x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
-		y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))),
+		x: Math.floor(Math.max(area.x, Math.min(x, xmax))),
+		y: Math.floor(Math.max(area.y, Math.min(y, ymax))),
 	});
+	const center = () => clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
 	if (ratio >= 100 || 100 * width * height < ratio * area.width * area.height) {
-		let best = { x: area.x, y: area.y };
-		let bestOverlap = Infinity;
-		const xmax = area.x + area.width - width;
-		const ymax = area.y + area.height - height;
-		scan: for (let y = area.y; y <= Math.max(area.y, ymax); y += 8) {
-			for (let x = area.x; x <= Math.max(area.x, xmax); x += 8) {
-				const candidate = { x, y, width, height };
-				let total = 0;
-				for (const other of others) total += overlap(candidate, other);
-				if (total < bestOverlap) {
-					bestOverlap = total;
-					best = { x, y };
-					if (total === 0) break scan;
-				}
+		if (xfwmOption('/general/placement_mode') === 'mouse')
+			return clamp(pointer.x - width / 2, pointer.y - height / 2);
+		return center();
+	}
+	if (width >= area.width && height >= area.height) return center();
+
+	// only visible frames intersecting this monitor take part in smart placement
+	const visible = others.filter(other => overlap(area, other) > 0);
+	const advance = (at: number, max: number, axis: 'x' | 'y', span: 'width' | 'height', inset: number): number => {
+		let next = Infinity;
+		for (const other of visible) {
+			const edge = at + inset > other[axis] ? other[axis] + other[span] : other[axis];
+			const target = Math.min(edge, max + inset);
+			if (target > at + inset) next = Math.min(next, target);
+		}
+		return next === Infinity || at >= max ? at + 1 : Math.min(max, next);
+	};
+	let best = { x: area.x, y: area.y };
+	let bestOverlap = Infinity;
+	for (let y = area.y; y <= ymax; y = advance(y, ymax, 'y', 'height', insets.top)) {
+		for (let x = area.x; x <= xmax; x = advance(x, xmax, 'x', 'width', insets.left)) {
+			const candidate = { x, y, width, height };
+			let total = 0;
+			for (const other of visible) total += overlap(candidate, other);
+			if (total < bestOverlap) {
+				bestOverlap = total;
+				best = { x, y };
+				if (total === 0) return clamp(x, y);
 			}
 		}
-		return clamp(best.x, best.y);
 	}
-	if (xfwmOption('/general/placement_mode') === 'mouse')
-		return clamp(pointer.x - width / 2, pointer.y - height / 2);
-	return clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
+	return clamp(best.x, best.y);
 };
 
 // clientSnapPosition () (moveresize.c) with snap_to_border and

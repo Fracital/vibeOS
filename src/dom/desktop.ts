@@ -28,7 +28,7 @@ import {openXfceSettings} from './xfceSettings';
 import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
 import {createXfwmEngine} from './xfwmTheme';
-import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
+import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
 import type {Rect, TileMode} from './xfwmBehavior';
 import {xfwmActionFor} from './xfwmShortcuts';
 import {commandShortcutFor, isDefaultCommandChord} from './xfceCommandShortcuts';
@@ -463,13 +463,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			nativeShellChanged();
 		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
-		// The original desktop opens settings, wallpaper and web-apps at (50, 50).
-		// Editors, terminals and the browser request centered placement.
-		// An HTML window always has a position of its own, like a client with
-		// PPosition on X11, so xfwm4's placement rules (placement_ratio,
-		// placement_mode) are for GTK windows only (gtkWm.ts).
-		const initialX = spec.position === 'center' ? Math.max(0, (window.innerWidth - outerWidth) / 2) : (spec.x ?? 50);
-		const initialY = spec.position === 'center' ? (window.innerHeight - (spec.height ?? 418)) / 2 : (spec.y ?? 50);
+		// explicit app positions (including centered dialogs) are client hints;
+		// ordinary HTML windows without them use the same WM rules as GTK.
+		const area = workareaRect();
+		const placed = spec.position === 'center'
+			? { x: area.x + Math.max(0, (area.width - outerWidth) / 2), y: area.y + Math.max(0, (area.height - outerHeight) / 2) }
+			: spec.x != null || spec.y != null
+				? { x: spec.x ?? 50, y: spec.y ?? 50 }
+				: xfwmPlace(outerWidth, outerHeight, area, otherWindowRects(element), { left: 0, top: spec.chrome ? 0 : titlebarHeight() });
+		const initialX = spec.x ?? placed.x;
+		const initialY = spec.y ?? placed.y;
 
 		// a new window always opens fully inside the workarea (AGENTS.md); the
 		// partial off-screen allowance in positionInsideDesktop is for dragging
