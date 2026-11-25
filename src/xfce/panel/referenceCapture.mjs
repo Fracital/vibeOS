@@ -7,9 +7,10 @@ import { createServer as netServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { resolve, join, extname, sep } from 'node:path';
-import { launchBrowser, openPage, pause, decodePng } from '../../../tooling/cdp-browser.mjs';
+import { openPage, pause, chromePath } from '../../../tooling/cdp-browser.mjs';
 import { cropPng, encodePng } from '../../vgtk/tests/pixel/diff.mjs';
 
+assert.ok(process.env.DISPLAY && process.env.DISPLAY !== ':10', 'Use a private xvfb-run display');
 const baseline=process.env.VIBEOS_PANEL_BASELINE??'/home/dev/src/vibeos/.parity/ref-aefc3ef';
 const out=resolve('.parity/panel-reference'), site=baseline, results=join(out,'results');
 await mkdir(results,{recursive:true});
@@ -44,7 +45,7 @@ async function port() {
 }
 async function firefox(debugPort) {
 	const profile=await mkdtemp(join(out,'firefox-'));
-	const child=spawn(process.env.VIBEOS_FIREFOX??'firefox',['--headless','--no-remote','--profile',profile,'--remote-debugging-port',String(debugPort),'about:blank'],{stdio:'ignore'});
+	const child=spawn(process.env.VIBEOS_FIREFOX??'firefox',['--no-remote','--profile',profile,'--remote-debugging-port',String(debugPort),'about:blank'],{stdio:'ignore'});
 	let socket;
 	const cleanup=async()=>{
 		socket?.close();
@@ -69,16 +70,22 @@ async function firefox(debugPort) {
 			async eval(expression){const r=await send('script.evaluate',{expression:'(async()=>JSON.stringify(await ('+expression+')))()',target:{context},awaitPromise:true});if(r.type==='exception')throw Error(JSON.stringify(r.exceptionDetails));return r.result.type==='undefined'?undefined:JSON.parse(r.result.value);},
 			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});},
 			async move(x,y){await send('input.performActions',{context,actions:[{type:'pointer',id:'mouse',parameters:{pointerType:'mouse'},actions:[{type:'pointerMove',x,y,duration:0}]}]});},
-			async scale(dpr){await send('browsingContext.setViewport',{context,viewport:{width:1024,height:768},devicePixelRatio:dpr});},
+			async scale(dpr){await send('browsingContext.setViewport',{context,viewport:{width:1280,height:800},devicePixelRatio:dpr});},
 			async screenshot(){const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});return Buffer.from(data,'base64');},
 		},close:async()=>{try{await send('session.end');}finally{await cleanup();}}};
 	}catch(error){await cleanup();throw error;}
 }
 async function chromium(debugPort){
-	const browser=await launchBrowser(debugPort,'panel-reference');
-	const page=await openPage(browser.endpoint,{width:1024,height:768});
+	const profile=await mkdtemp(join(out,'chrome-'));
+	const child=spawn(chromePath,['--remote-debugging-port='+debugPort,'--user-data-dir='+profile,'--no-first-run','--no-default-browser-check','--enable-unsafe-swiftshader','--window-size=1280,800','about:blank'],{stdio:'ignore'});
+	const endpoint='http://127.0.0.1:'+debugPort;
+	const close=async()=>{if(child.exitCode===null&&child.signalCode===null){const done=new Promise(resolve=>child.once('exit',resolve));child.kill('SIGTERM');await Promise.race([done,pause(2000)]);if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await done;}}await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200});};
+	let version;
+	try{for(let i=0;i<100&&!version;i++){try{version=await(await fetch(endpoint+'/json/version')).json();}catch{await pause(100);}}assert.ok(version,'Chromium CDP connection');}catch(error){await close();throw error;}
+	const browser={endpoint,version:version.Browser,close};
+	const page=await openPage(browser.endpoint,{width:1280,height:800});
 	page.move=(x,y)=>page.mouse('mouseMoved',x,y,'none',0);
-	page.scale=dpr=>page.send('Emulation.setDeviceMetricsOverride',{width:1024,height:768,deviceScaleFactor:dpr,mobile:false});
+	page.scale=dpr=>page.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:dpr,mobile:false});
 	return {version:browser.version,page,close:async()=>{try{await page.close();}finally{await browser.close();}}};
 }
 async function poll(label,fn,accept=Boolean,timeout=120000){
@@ -91,18 +98,19 @@ const session='document.querySelector("iframe.vo-native-session-frame")?.content
 async function capture(page,engine,dpr,version){
 	await page.scale(dpr);await page.goto(origin);
 	await poll('desktop boot',()=>page.eval('document.querySelector("#vibeos-root")?.dataset.booted'),v=>v==='true',45000);
-	await page.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	await page.eval('(()=>{window.dispatchEvent(new Event("resize"));document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click();return true})()');
 	await poll('native session and WM',()=>page.eval('(async()=>{const s='+session+';if(!s?.kernel)return false;await s.ready;return !!window.vibeosGtkWm?.sessions().length;})()'),Boolean,45000);
+	await page.eval('(()=>{window.dispatchEvent(new Event("resize"));return true})()');
 	const setting=await page.eval("(async()=>{const s="+session+";const p='/'+'Vibeos/RenderAtScreenResolution';const current=await s.xfconfQuery(['-c','xsettings','-p',p]);return await s.xfconfQuery(['-c','xsettings','-p',p,...(current.code===0?[]:['-n','-t','bool']),'-s','true']);})()");
 	assert.equal(setting.code,0);assert.equal(await page.eval('devicePixelRatio'),dpr);
 	await poll('native shell takeover',()=>page.eval('document.querySelector("#vibeos-root")?.dataset.nativeShell'),v=>v==='native',45000);
 	const list=String.raw`(()=>[...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].map(c=>{const r=c.getBoundingClientRect();return {id:c.surface?.id,x:r.x,y:r.y,width:r.width,height:r.height,backingWidth:c.width,backingHeight:c.height,visible:!!c.getClientRects().length}}))()`;
-	const top=await poll('painted top panel',()=>page.eval(list),a=>a?.some(r=>r.visible&&r.y===0&&r.width>512&&r.backingWidth===Math.round(r.width*dpr)),45000);
+	const top=await poll('painted top panel',()=>page.eval(list),a=>a?.some(r=>r.visible&&r.y===0&&r.width>640&&r.backingWidth===Math.round(r.width*dpr)),45000);
 	console.log(engine,dpr,'top',JSON.stringify(top));
-	await page.move(512,767);
+	await page.move(640,799);
 	await pause(1300);
-	const bounds=await poll('both default panels',()=>page.eval(list),a=>a?.some(r=>r.visible&&r.y===0&&r.width>512)&&a?.some(r=>r.visible&&r.y>384&&r.y+r.height<=768&&r.height>=20&&r.backingWidth===Math.round(r.width*dpr)),15000);
-	const panels=[bounds.find(r=>r.visible&&r.y===0&&r.width>512),bounds.find(r=>r.visible&&r.y>384&&r.y+r.height<=768&&r.height>=20&&r.backingWidth===Math.round(r.width*dpr))];
+	const bounds=await poll('both default panels',()=>page.eval(list),a=>a?.some(r=>r.visible&&r.y===0&&r.width>640)&&a?.some(r=>r.visible&&r.y>400&&r.y+r.height<=800&&r.height>=20&&r.backingWidth===Math.round(r.width*dpr)),15000);
+	const panels=[bounds.find(r=>r.visible&&r.y===0&&r.width>640),bounds.find(r=>r.visible&&r.y>400&&r.y+r.height<=800&&r.height>=20&&r.backingWidth===Math.round(r.width*dpr))];
 	const prefix=join(results,engine+'-'+dpr+'x');
 	const screenshot=await page.screenshot();
 	await writeFile(prefix+'-desktop.png',screenshot);

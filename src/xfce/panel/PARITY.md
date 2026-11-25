@@ -55,3 +55,19 @@ toplevel and canvas were listed. See private
 .parity/panel-reference/results/chromium-1x-failure.json and .png.
 No successful paired pixel capture, so no differing-pixel count can
 be reported. This is a failed gate, not a zero mismatch result.
+
+The headed 1280x800 reference retry succeeded in Chromium and Firefox
+at DPR 1 and 2 (four configurations, eight panel crops). Both panels
+were visible at x=0 y=0 1280x27 and x=487 y=751 306x49 in CSS pixels.
+Backing dimensions doubled at DPR 2. The immutable aefc3ef manifest,
+browser versions, surface geometry and captures are in private
+.parity/panel-reference/results/summary.json and adjacent PNG/JSON files.
+Earlier failed reference runs are superseded by these captures.
+
+Candidate 7689ab2 + vgtk merge 18cd5f9 built and passed 46 model tests.
+All four headed native-panel=1 runs stopped before context-menu input:
+Chromium explicitly threw "StatusNotifier host has not been implemented";
+Firefox fell back to the legacy shell (no matching exception captured).
+Private .parity/panel-context/results contains failure diagnostics. There
+are zero successful pairs, not zero pixel differences. Panel-side watcher
+is implemented; the vgtk StatusNotifier bus adapter remains required.
