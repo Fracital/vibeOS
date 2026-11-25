@@ -1,0 +1,70 @@
+# xfce4-terminal / VTE native port
+
+Baseline d8f6bd5. Upstream xfce4-terminal c99590fe, VTE 0.76.6.
+The switch native-terminal=1 must remain off by default; no replacement
+is registered until it is real. Costs below are estimates, not allocations.
+Upstream sources and the shared wasm build are read-only.
+
+## Stages and costs (recorded before implementation)
+
+| Stage | Source scope and estimated TS size | Verification | Estimated private disk / peak RAM / run minutes |
+| --- | --- | --- | --- |
+| 1. Parser | parser.cc/hh, parser-arg/string/charset headers, parser-seq.py generated tables, utf8.cc/hh (4,285 source lines plus generated tables); 2,000-3,500 TS lines | upstream parser-test.cc (1,525 lines), wasm trace oracle comparing every input byte, command, packed args, charset, string, terminator, and UTF8 reject/rewind; chunking, malformed and seeded random inputs | 0.5 GB / 2 GB / 5 min |
+| 2. Ring/screen | ring.cc/hh, ringview, cell, vterowdata, vteseq.cc (9,148), vte.cc (11,357), stream, widths and bidi; 12,000-20,000 TS lines | row mutation, scrollback/reflow, modes, alternate screen, replies and transcript state against wasm | 1 GB / 3 GB / 10 min |
+| 3. Drawing | drawing-cairo/context, ringview, vte.cc drawing, font metrics and bidi; 3,000-6,000 TS lines (overlap stage 2) | exact RGBA at 1x/2x, focused block and unfocused hollow cursor, wide/combining glyphs and selection, both browsers | 2 GB / 4 GB / 15 min |
+| 4. Input and PTY | keymap.cc (1,038), pty.cc (586), widget.cc (2,611), spawn, selection/clipboard portions of vte.cc; 3,000-5,000 TS lines | kernel tty integration, Ctrl+C writes byte 0x03 and interrupts foreground process, IME, mouse, paste, resize, signals and clipboard | 1 GB / 3 GB / 10 min |
+| 5. Terminal app | 14 upstream terminal C files (18,304 lines), UI resources, patches; 10,000-15,000 TS lines | window/tabs/dropdown/options/preferences/menu/search, settings, bus ownership and launch behavior | 2 GB / 4 GB / 15 min |
+| 6. Integration / gate | port.ts, worker/view wiring and test harness, 500-1,500 TS lines | vttest, colored ls, htop, vim recordings; Chromium and headed Firefox 1x/2x exact pixels, shell 18/18, session 12/12, GTK WM smoke; both live regressions | 5 GB / 6 GB / 30 min |
+
+Ask lil xan before builds, servers and browser runs; use coordinator slots.
+No shared kernel tty or vgtk edits without a split. VTE uses GTK3 manual
+drawing; agree the view surface with vgtk before stage 3. Preserve actual
+upstream licenses and the vibeOS wasm patches (widget, spawn, stream,
+missing, build configuration and dropdown finalize). Stage 1 parser is
+not changed by those patches. Do not treat a Node-only pass as wasm parity.
+
+## Status
+
+Stage 1 core parser verified on 2026-11-25. Stages 2-6 pending. No browser
+or deployment claim. All 106 active command mappings were generated from
+the existing wasm build's parser-seq.py output (PARSER_INCLUDE_NOP off);
+the charset table generator reproduced all three generated files exactly.
+LGPL-3.0-or-later source notices and the license are retained.
+
+Strict TypeScript compilation passed. The independently linked wasm oracle
+uses the actual parser.cc.o and utf8.cc.o from the existing wasm build,
+with the upstream inline parser and the same parser configuration. Binary
+input is read via NODERAWFS, not Emscripten's text-oriented stdin. Tests
+compare every input unit, including parser state, dispatch result, command,
+terminator, intermediates, charset, all 32 packed arguments, counts,
+introducer, ST, string length/content, and UTF8 decoder state/codepoint.
+Six differential groups passed; a seventh test verifies the production
+stream input API across all split boundaries and Sequence accessors.
+Upstream parser-test.cc is not yet fully ported and exhaustive equivalence
+is not claimed; UTF8 EOS screen insertion is delegated to the caller.
+The parser.cc.o and utf8.cc.o SHA256 values for this run:
+bc63c514d00e31b215507d47daaeb2c4d98e9e680a7b956097ce17259bd4e00e
+786f38b4a55658853687d2361c0a9bf421de348a07858dcb426531122c39d331
+
+Reproduce after coordinator approval, from this worktree:
+
+    /home/dev/.cache/vibeos-coord/slot build bash src/xfce/terminal/vte/build-oracle.sh
+    node --test src/xfce/terminal/vte/parser.test.mjs
+
+## Required live regression smoke
+
+Both must run in Chromium and Firefox once the actual view and PTY are
+wired. Do not count a parser event or a fake transport as a pass.
+
+- Focus a terminal with a block cursor; defocus by clicking the desktop,
+  wait through the blink interval, check the outline-only cursor remains
+  visible; refocus, verify the filled cursor returns. VTE paint_cursor
+  draws the unfocused outline around the cell and does not hide it when
+  blink is off. Compare exact pixels at 1x and 2x.
+- Launch a shell in a real guest PTY, run sleep 100, press Ctrl+C with no
+  Shift modifier. Assert a single byte 0x03 reaches the PTY input path
+  and the prompt returns within 2 seconds; distinguish Ctrl+Shift+C
+  (copy) from Ctrl+C. No browser shortcut may steal the interrupt.
+
+These regressions are not yet fixed or verified by the parser-only port.
+No port.ts registration or shared files were changed.
