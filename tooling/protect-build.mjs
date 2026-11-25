@@ -22,11 +22,11 @@
 //
 //   node tooling/protect-build.mjs --self-test   (the self-test alone)
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { estrogenBinary, estrogenVersion, runGate, vmExemptions, vmInventory } from './leak-gate.mjs';
+import { estrogenBinary, estrogenVersion, runGate, verbatimFiles, vmExemptions, vmInventory } from './leak-gate.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dirArg = process.argv[2];
@@ -70,7 +70,7 @@ const reportFailures = (dir, report, exempt) => {
 	return failures;
 };
 
-const check = async (dir, report, exempt) => [...reportFailures(dir, report, exempt), ...(await vmInventory(dir, exempt)).failures];
+const check = async (dir, report, exempt, verbatim = []) => [...reportFailures(dir, report, exempt), ...(await vmInventory(dir, exempt, verbatim)).failures];
 
 // The check against a scratch build: clean, it passes; each planted problem
 // must fail it. Returns the problems with the check itself.
@@ -131,7 +131,14 @@ if(run.status !== 0 || !run.report){
 	console.error(`protect-build: estrogen ${version.text} exited ${run.status} on ${relative(root, dir)}; the build is not protected`);
 	process.exit(1);
 }
-const failures = await check(dir, run.report, exempt);
+// estrogen protected the verbatim files like any other; their loaders need the
+// original text (leak-gate.mjs verbatimFiles), so the source goes back
+const verbatim = await verbatimFiles(join(root, 'estrogen.canaries.json'));
+for(const item of verbatim){
+	const target = join(dir, item.file);
+	if(existsSync(target))copyFileSync(item.sourcePath, target);
+}
+const failures = await check(dir, run.report, exempt, verbatim);
 if(failures.length){
 	console.error(`protect-build: ${relative(root, dir)} breaks the VM rule:`);
 	for(const line of [...new Set(failures)])console.error(`  ${line}`);

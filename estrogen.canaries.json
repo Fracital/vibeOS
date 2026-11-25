@@ -1,7 +1,12 @@
 {
-	"about": "Leak canaries for the vibeOS production builds (docs/BUILD_VARIANTS.md). estrogen reads only `canaries` (estrogen.toml); tooling/leak-gate.mjs reads all three lists. `canaries` must appear in no served file, plain, percent-encoded or base64. `watch` names the proxy too, but a few served files carry them for reasons obfuscation cannot remove (historic URLs, license notices, third-party binaries): each such hit must match an entry in `exposures`, or the gate fails.",
+	"about": "Leak canaries for the vibeOS production builds (docs/BUILD_VARIANTS.md). estrogen reads only `canaries` (estrogen.toml); tooling/leak-gate.mjs reads all three lists. `canaries` must appear in no served file, plain, percent-encoded or base64, except the `word: true` entries: estrogen only redraws random pool ciphertext, keys and generated names that would spell them (case-insensitively), and the leak gate skips them because the same names are in `watch`. `watch` names the proxy too, but a few served files carry them for reasons obfuscation cannot remove (historic URLs, license notices, third-party binaries): each such hit must match an entry in `exposures`, or the gate fails.",
 	"canaries": [
 		{ "value": "StompController", "reason": "Stomp page global, read by src/dom/browser.ts" },
+		{ "value": "stomp", "word": true, "reason": "watch name stomp, Stomp, STomp: keeps it out of estrogen's random pool and key base64 (a word canary is never substring-scanned; tooling/leak-gate.mjs skips it, the watch entry covers it)" },
+		{ "value": "epoxy", "word": true, "reason": "watch name epoxy, Epoxy: keeps it out of estrogen's random pool and key base64 (a word canary is never substring-scanned; tooling/leak-gate.mjs skips it, the watch entry covers it)" },
+		{ "value": "wisp", "word": true, "reason": "watch name wisp, Wisp: keeps it out of estrogen's random pool and key base64 (a word canary is never substring-scanned; tooling/leak-gate.mjs skips it, the watch entry covers it)" },
+		{ "value": "libcurl", "word": true, "reason": "watch name libcurl: keeps it out of estrogen's random pool and key base64 (a word canary is never substring-scanned; tooling/leak-gate.mjs skips it, the watch entry covers it)" },
+		{ "value": "powerMouse", "word": true, "reason": "watch name powerMouse: keeps it out of estrogen's random pool and key base64 (a word canary is never substring-scanned; tooling/leak-gate.mjs skips it, the watch entry covers it)" },
 		{ "value": "StompRemoteController", "reason": "Stomp controller class" },
 		{ "value": "ProxyTransport", "reason": "Stomp transport interface name" },
 		{ "value": "stompBodyPort", "reason": "Stomp worker message field" },
@@ -64,6 +69,9 @@
 		{ "value": "injectWorker.js", "reason": "Stomp worker file name, loaded by the controller, in served file names and notices" },
 		{ "value": "epoxy/index.mjs", "reason": "Stomp transport module path (src/dom/browser.ts), in served file names and notices" },
 		{ "value": "libcurl.wasm", "reason": "libcurl.js transport module path (src/dom/kernel.ts, git.ts, emulator.ts), in served file names and notices" }
+	],
+	"verbatim": [
+		{ "file": "scripts/stomp/rewriterLib.js", "source": "scripts/stomp/rewriterLib.js", "reason": "read back as text and evaluated in pieces by Stomp, so served unmodified (owner decision 2026-11-25, docs/BUILD_VARIANTS.md)" }
 	],
 	"exposures": [
 		{ "files": ["index.html"], "values": ["stomp", "libcurl"], "context": "<script src=/scripts/(?:stomp/Controller|net/libcurl)\\.js>", "reason": "historic vendor script URLs that src/pages/index.astro loads (AGENTS.md: keep them at their static URLs)" },

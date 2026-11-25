@@ -35,7 +35,8 @@ inline_vm = true
 # and the canary scan and leak gate cover them as before.
 #
 # The Stomp scripts under scripts/stomp/ (all but rewriterLib.js, which Stomp
-# reads back as text and must stay as built) take the literal pool as well:
+# reads back as text and is served unmodified: `verbatim` in
+# estrogen.canaries.json) take the literal pool as well:
 # under the VM Firefox threw "too much recursion" in injectDocument.js on
 # every YouTube load (docs/BUILD_VARIANTS.md, 2026-11-25).
 #

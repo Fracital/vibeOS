@@ -199,16 +199,25 @@ in `injectDocument.js` on every YouTube load through vibeBrowser
 deepen each call past Firefox's stack limit. The same page loads with the
 literal pool and with the unprotected files.
 
-`rewriterLib.js` stays in the VM. The inject scripts read it back as text,
-cut it at markers and evaluate the pieces with `Function`, and under the
+`rewriterLib.js` is served unmodified. The inject scripts read it back as
+text, cut it at markers and evaluate the pieces with `Function`: under the
 literal pool its functions call the file's pool helper, which the pieces
-cannot reach. Under the VM those reads fail too, so the cosmetic ad-block
-rules are not applied (a `Stomp: the cosmetic rules could not be applied`
-warning). The file can only work verbatim, and verbatim it carries the
-canaries `stompBodyPort` and `stompError`. The synchronous bridge
-(localStorage, document.cookie, a synchronous XMLHttpRequest) does not
-depend on it: in Firefox each answered in 8 to 13 ms through the proxy on
-this build.
+cannot reach, and under the VM the markers are gone, so either way the
+cosmetic ad-block rules failed (`Stomp: the cosmetic rules could not be
+applied`). The unmodified file carries the Stomp names and the canaries
+`stompBodyPort` and `stompError`; the owner accepted that on 2026-11-25. It
+is listed under `verbatim` in `estrogen.canaries.json`:
+`tooling/protect-build.mjs` copies the source back after estrogen, the VM
+inventory requires the served bytes to equal the source, and the leak gate
+reports every name in that one file as a documented exposure while still
+failing the same names in any other file.
+
+Watch names spelled by chance: estrogen redraws a literal pool entry, a key
+or a generated name whose base64 would contain a canary, case-insensitively.
+`stomp`, `epoxy`, `wisp`, `libcurl` and `powerMouse` are in `canaries` with
+`"word": true` for that alone: estrogen never substring-scans a word canary,
+and the leak gate skips them (they stay `watch` names there). Before, a pool
+string such as `NCYO1KqgkMFepoxyxXBqhVNO` failed the gate at random.
 
 ### The native session's scripts
 

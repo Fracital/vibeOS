@@ -71,14 +71,22 @@ export const vmExemptions = async (configPath = join(root, 'estrogen.toml')) => 
 
 // The VM inventory of a protected build (check 2): what each served script
 // and inline HTML script carries, and every way that breaks the VM rule.
-export const vmInventory = async (dir, exempt) => {
+export const vmInventory = async (dir, exempt, verbatim = []) => {
 	const files = (await listFiles(dir)).filter((path) => !configFiles.has(path));
-	const inventory = {vm: [], exempt: [], literals: [], unprotected: [], inlineScripts: 0, inlineVm: 0};
+	const inventory = {vm: [], exempt: [], verbatim: [], literals: [], unprotected: [], inlineScripts: 0, inlineVm: 0};
+	const verbatimByPath = new Map(verbatim.map((item) => [item.file, item]));
 	const failures = [];
 	const exemptSet = new Set(exempt);
 	const scripts = new Set(files.filter((path) => jsExtension.test(path)));
 	for(const path of files){
 		if(jsExtension.test(path)){
+			const kept = verbatimByPath.get(path);
+			if(kept){
+				const same = Buffer.compare(await readFile(join(dir, path)), await readFile(kept.sourcePath)) === 0;
+				if(same)inventory.verbatim.push(path);
+				else failures.push(`${path}: listed as verbatim, but not byte-identical to ${kept.source}`);
+				continue;
+			}
 			const code = await readFile(join(dir, path), 'utf8');
 			const vm = code.startsWith(header) && code.includes(vmSignature);
 			const pool = code.startsWith(header) && !vm && code.includes(poolSignature);
@@ -163,7 +171,10 @@ const decodeEscapes = (text) => text
 const loadCanaries = async (path) => {
 	const data = JSON.parse(await readFile(path, 'utf8'));
 	const entry = (kind) => (item) => (typeof item === 'string' ? {value: item, reason: '', kind} : {...item, kind});
-	const canaries = (data.canaries ?? []).map(entry('canary')).filter((item) => item.value);
+	// A `word` canary is for estrogen only: it redraws random pool and key base64
+	// that would spell a watch name. The name itself stays a watch entry here, so
+	// its documented exposures keep passing.
+	const canaries = (data.canaries ?? []).map(entry('canary')).filter((item) => item.value && !item.word);
 	const watch = (data.watch ?? []).map(entry('watch')).filter((item) => item.value);
 	const exposures = (data.exposures ?? []).map((item) => ({
 		...item,
@@ -171,7 +182,21 @@ const loadCanaries = async (path) => {
 		contextTest: item.context ? new RegExp(item.context) : null,
 		used: 0,
 	}));
-	return {canaries, watch, exposures};
+	return {canaries, watch, exposures, verbatim: await verbatimFiles(path)};
+};
+
+// Files served exactly as their source in the repository, because the code
+// that loads them reads their text back (Stomp cuts rewriterLib.js at markers
+// and evaluates the pieces, which any rewrite breaks). protect-build.mjs puts
+// the source back after estrogen; the VM inventory requires the served bytes
+// to equal it; every canary or watched name in it counts as a documented
+// exposure with the entry's reason, and nowhere else.
+export const verbatimFiles = async (canaryPath = join(root, 'estrogen.canaries.json')) => {
+	const data = JSON.parse(await readFile(canaryPath, 'utf8'));
+	return (data.verbatim ?? []).map((item) => {
+		if(!item.file || !item.source || !item.reason)throw Error(`${canaryPath}: a verbatim entry needs file, source and reason`);
+		return {...item, sourcePath: resolve(root, item.source)};
+	});
 };
 
 // one alternation of every form of every value, longest first, so a canary
@@ -211,7 +236,9 @@ const scanText = (text, matcher) => {
 	return hits;
 };
 
-const runCheck = (dir, canaryPath, configPath, version) => {
+const runCheck = (dir, canaryPath, configPath, version, verbatim = []) => {
+	const keptAsIs = new Set(verbatim.map((item) => item.file));
+	let keptUnchanged = false;
 	const run = spawnSync(estrogenBinary(), ['--check', '-v', '-c', configPath, '--canary', canaryPath, dir], {encoding: 'utf8', maxBuffer: 256 * 1024 * 1024});
 	const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
 	const problems = [];
@@ -221,17 +248,28 @@ const runCheck = (dir, canaryPath, configPath, version) => {
 		if(!match)continue;
 		const [, status, path] = match;
 		const name = relative(dir, resolve(path)).split(sep).join('/');
+		if(status !== 'skipped' && keptAsIs.has(name)){
+			keptUnchanged = true;
+			continue;
+		}
 		if(status === 'skipped')continue;
 		named.push({status, name});
 		if(jsExtension.test(name))problems.push(`--check: ${name} is ${status === 'unchanged' ? 'unprotected' : 'not yet protected'}`);
 	}
 	const fixed = atLeast(version.parts, [0, 5, 5]);
-	if(run.status === 3)problems.push('--check: a canary survived (see the estrogen output above)');
-	else if(run.status === 2 && !fixed){
+	// exit 3 names each surviving canary's file; one only in verbatim files is a
+	// documented exposure, and the scan below still checks every other file
+	const canaryFiles = [...output.matchAll(/canary still present in (.+?): "/g)].map((match) => relative(dir, resolve(match[1])).split(sep).join('/'));
+	const onlyVerbatim = canaryFiles.length > 0 && canaryFiles.every((name) => keptAsIs.has(name));
+	if(run.status === 3){
+		if(!onlyVerbatim)problems.push('--check: a canary survived (see the estrogen output above)');
+	}else if(run.status === 2 && !fixed){
 		const other = named.filter((entry) => !/\.(?:html?|svg)$/.test(entry.name) && !jsExtension.test(entry.name));
 		for(const entry of other)problems.push(`--check: ${entry.name} is ${entry.status}`);
 	}
-	else if(run.status !== 0)problems.push(`--check exited ${run.status}`);
+	// estrogen 0.5.5 and later exit 2 for an unprotected file; when the only
+	// ones are verbatim files, that is the expected state
+	else if(run.status !== 0 && !(run.status === 2 && fixed && keptUnchanged && named.length === 0))problems.push(`--check exited ${run.status}`);
 	return {status: run.status, output, problems, markupOnly: !fixed && run.status === 2 ? named.filter((entry) => /\.(?:html?|svg)$/.test(entry.name)).map((entry) => entry.name) : []};
 };
 
@@ -246,7 +284,8 @@ export const runGate = async (dirArg, options = {}) => {
 	const result = {dir, estrogen: version.text, check: null, inventory: null, scan: null};
 
 	// 1. estrogen --check
-	const check = runCheck(dir, canaryPath, configPath, version);
+	const verbatim = await verbatimFiles(canaryPath);
+	const check = runCheck(dir, canaryPath, configPath, version, verbatim);
 	result.check = {status: check.status, problems: check.problems, markupOnly: check.markupOnly};
 	if(check.problems.length)process.stderr.write(check.output.split('\n').filter((line) => line && !/^\s+skipped\s/.test(line)).slice(-40).join('\n') + '\n');
 	failures.push(...check.problems);
@@ -254,10 +293,10 @@ export const runGate = async (dirArg, options = {}) => {
 
 	// 2. VM inventory of every served script
 	const exempt = await vmExemptions(configPath);
-	const {files, inventory, failures: vmFailures} = await vmInventory(dir, exempt);
-	result.inventory = {js: inventory.vm.length + inventory.exempt.length + inventory.literals.length + inventory.unprotected.length, vm: inventory.vm.length, exempt: inventory.exempt, literals: inventory.literals, unprotected: inventory.unprotected, inlineScripts: inventory.inlineScripts, inlineVm: inventory.inlineVm};
+	const {files, inventory, failures: vmFailures} = await vmInventory(dir, exempt, verbatim);
+	result.inventory = {js: inventory.vm.length + inventory.exempt.length + inventory.verbatim.length + inventory.literals.length + inventory.unprotected.length, vm: inventory.vm.length, exempt: inventory.exempt, verbatim: inventory.verbatim, literals: inventory.literals, unprotected: inventory.unprotected, inlineScripts: inventory.inlineScripts, inlineVm: inventory.inlineVm};
 	failures.push(...vmFailures);
-	log(`leak-gate: ${result.inventory.js} served scripts: ${inventory.vm.length} VM, ${inventory.exempt.length} literal pool by no_vm_globs, ${inventory.literals.length} literal-pool fallback, ${inventory.unprotected.length} unprotected; ${inventory.inlineScripts} inline HTML scripts, ${inventory.inlineVm} VM`);
+	log(`leak-gate: ${result.inventory.js} served scripts: ${inventory.vm.length} VM, ${inventory.exempt.length} literal pool by no_vm_globs, ${inventory.verbatim.length} verbatim, ${inventory.literals.length} literal-pool fallback, ${inventory.unprotected.length} unprotected; ${inventory.inlineScripts} inline HTML scripts, ${inventory.inlineVm} VM`);
 
 	// 3. canary scan of every served file
 	const {canaries, watch, exposures} = await loadCanaries(canaryPath);
@@ -284,8 +323,13 @@ export const runGate = async (dirArg, options = {}) => {
 				}
 			}
 		}
+		const kept = verbatim.find((item) => item.file === path);
 		for(const hit of hits){
 			const where = `${path}: ${JSON.stringify(hit.item.value)} (${hit.form})`;
+			if(kept){
+				covered.push({path, value: hit.item.value, form: hit.form, reason: `verbatim: ${kept.reason}`});
+				continue;
+			}
 			if(hit.item.kind === 'canary'){
 				leaks.push(`${where}, canary: ${hit.item.reason}`);
 				continue;
