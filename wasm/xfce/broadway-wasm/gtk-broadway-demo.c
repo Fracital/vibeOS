@@ -136,11 +136,49 @@ option (int argc, char **argv, const char *name, const char *fallback)
   return fallback;
 }
 
+/* Opt-in smoke fixture; normal demo geometry and behavior are unchanged. */
+static void
+cursor_probe_realize (GtkWidget *widget, gpointer data)
+{
+  gint scale = GPOINTER_TO_INT (data);
+  cairo_surface_t *surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32,
+                                                         16 * scale, 16 * scale);
+  cairo_surface_set_device_scale (surface, scale, scale);
+  cairo_t *cr = cairo_create (surface);
+  cairo_set_source_rgb (cr, 1, 0, 0);
+  cairo_paint (cr);
+  cairo_destroy (cr);
+  GdkCursor *cursor = gdk_cursor_new_from_surface (gtk_widget_get_display (widget),
+                                                  surface, 3, 4);
+  gdk_window_set_cursor (gtk_widget_get_window (widget), cursor);
+  g_object_unref (cursor);
+  cairo_surface_destroy (surface);
+}
+
+static void
+add_cursor_probe (GtkWidget *box, gint scale)
+{
+  GtkWidget *link = gtk_link_button_new_with_label ("https://www.gtk.org/", "GTK cursor link");
+  gtk_box_pack_start (GTK_BOX (box), link, FALSE, FALSE, 0);
+  GtkWidget *paned = gtk_paned_new (GTK_ORIENTATION_HORIZONTAL);
+  gtk_widget_set_size_request (paned, -1, 64);
+  gtk_paned_pack1 (GTK_PANED (paned), gtk_label_new ("Left"), TRUE, FALSE);
+  gtk_paned_pack2 (GTK_PANED (paned), gtk_label_new ("Right"), TRUE, FALSE);
+  gtk_paned_set_position (GTK_PANED (paned), 164);
+  gtk_box_pack_start (GTK_BOX (box), paned, FALSE, FALSE, 0);
+  GtkWidget *area = gtk_event_box_new ();
+  gtk_widget_set_size_request (area, -1, 40);
+  gtk_container_add (GTK_CONTAINER (area), gtk_label_new ("Custom cursor"));
+  g_signal_connect (area, "realize", G_CALLBACK (cursor_probe_realize), GINT_TO_POINTER (scale));
+  gtk_box_pack_start (GTK_BOX (box), area, FALSE, FALSE, 0);
+}
+
 int
 main (int argc, char **argv)
 {
   GtkWidget *box, *button, *heading;
   const char *name;
+  gboolean cursor_probe = !strcmp (option (argc, argv, "--cursor-probe", "no"), "yes");
 
   started = g_get_monotonic_time ();
   name = option (argc, argv, "--name", NULL);
@@ -159,7 +197,7 @@ main (int argc, char **argv)
 
   window = gtk_window_new (GTK_WINDOW_TOPLEVEL);
   gtk_window_set_title (GTK_WINDOW (window), option (argc, argv, "--title", "vibeOS GTK Broadway"));
-  gtk_window_set_default_size (GTK_WINDOW (window), 360, 200);
+  gtk_window_set_default_size (GTK_WINDOW (window), 360, cursor_probe ? 370 : 200);
   gtk_window_move (GTK_WINDOW (window), atoi (option (argc, argv, "--x", "40")),
                    atoi (option (argc, argv, "--y", "40")));
 
@@ -183,6 +221,9 @@ main (int argc, char **argv)
 
   clock_label = gtk_label_new ("Uptime 0 s");
   gtk_box_pack_start (GTK_BOX (box), clock_label, FALSE, FALSE, 0);
+
+  if (cursor_probe)
+    add_cursor_probe (box, CLAMP (atoi (option (argc, argv, "--cursor-scale", "1")), 1, 2));
 
   g_signal_connect (button, "clicked", G_CALLBACK (on_clicked), NULL);
   g_signal_connect (entry, "changed", G_CALLBACK (on_changed), NULL);
