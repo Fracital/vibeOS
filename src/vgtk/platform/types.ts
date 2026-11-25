@@ -69,6 +69,45 @@ export interface WindowInfo {
 	minimized: boolean; maximized: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
 	sticky: boolean; x: number; y: number; width: number; height: number;
 }
+// The WM provider owns every field; absence is not a fabricated state.
+export interface WindowState {
+	readonly id: string;
+	readonly group: string | null;
+	readonly capabilities: readonly string[];
+	readonly stackingIndex: number;
+	readonly skipPager: boolean;
+	readonly skipTaskbar: boolean;
+	readonly shaded: boolean;
+	readonly minimized: boolean;
+	readonly maximized: boolean;
+	readonly fullscreen: boolean;
+	readonly workspace: number;
+}
+export type WindowStateEvent = {type:'changed';state:WindowState}|{type:'removed';id:string};
+export interface WindowStateProvider {
+	get(id:string):WindowState|undefined;
+	list():readonly WindowState[];
+	subscribe(callback:(event:WindowStateEvent)=>void):Unsubscribe;
+}
+export interface GuestPtyOptions {
+	cwd?:string; env?:Record<string,string>;
+	rows:number; columns:number; pixelWidth:number; pixelHeight:number;
+}
+export interface GuestPtyHandlers {
+	onData(bytes:Uint8Array):void;
+	onExit(status:number):void;
+	onEnd():void;
+	onWritable():void;
+}
+export interface GuestPty {
+	readonly pid:number;
+	write(bytes:Uint8Array):Promise<number>;
+	resize(rows:number,columns:number,pixelWidth:number,pixelHeight:number):Promise<void>;
+	close():Promise<void>;
+}
+export interface GuestPtyService {
+	spawn(argv:readonly string[],options:GuestPtyOptions,handlers:GuestPtyHandlers):Promise<GuestPty>;
+}
 export interface WorkspaceInfo { id: number; name: string }
 export type WindowEvent = { type: 'added' | 'changed'; window: WindowInfo } | { type: 'removed'; id: string } |
 	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] } |
@@ -115,7 +154,7 @@ export interface StatusIcons {
 }
 export interface ProcessInfo {
 	pid: number; ppid: number; name: string; argv: string[]; state: string; threads: number;
-	cpuTime: number; rss: number;
+	cpuTime: number; rss: number; runtime?: 'js'|'wasm';
 }
 export interface ProcessSample {
 	processes: ProcessInfo[]; cpuTotal: number; cpuIdle: number; memoryTotal: number; memoryFree: number; timestamp: number;

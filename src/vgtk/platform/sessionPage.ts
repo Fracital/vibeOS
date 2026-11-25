@@ -9,6 +9,7 @@ import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
 import { NativeRpc, RpcTransfer } from './rpc';
 import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
+import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
 import { measureNaturalClient } from '../widgets/requisition';
@@ -202,6 +203,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
+				const pid=processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
@@ -272,6 +274,37 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		return id;
 	});
 	cleanups.push(()=>{for(const close of iceListeners.values())close();});
+	const processIds=new Map<string,number>();
+	type ProcessKernel={
+		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string},handlers:{onExit:(code:number,signal:number)=>void}):Promise<number>;
+		unregisterPageProcess?(pid:number,code:number,signal:number):Promise<boolean>;
+		killAcknowledged?(pid:number,signal:number):Promise<number>;
+	};
+	rpc.handle('process.register',async(id:string,argv:string[])=>{
+		if(processIds.has(id))throw Error('Duplicate native process instance: '+id);
+		const kernel=requireBridge().kernel as ProcessKernel;
+		if(!kernel.registerPageProcess||!kernel.unregisterPageProcess)throw Error('Native process registration requires the 0e kernel');
+		let earlyExit:{code:number;signal:number}|undefined,registeredPid:number|undefined;
+		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0])},{
+			onExit:(code,signal)=>{
+				if(registeredPid===undefined){earlyExit={code,signal};return;}
+				if(processIds.get(id)===registeredPid){processIds.delete(id);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
+			},
+		});
+		registeredPid=pid;
+		if(earlyExit)throw Error('Native process exited before registration completed');
+		if(dead){await kernel.unregisterPageProcess(pid,1,0);throw Error('Native shell is closed');}
+		processIds.set(id,pid);
+		return pid;
+	});
+	rpc.handle('process.unregister',async(id:string,pid:number,code:number,signal:number)=>{
+		if(processIds.get(id)!==pid)return;
+		processIds.delete(id);
+		const kernel=requireBridge().kernel as ProcessKernel;
+		if(!kernel.unregisterPageProcess)throw Error('Native process unregister unavailable');
+		await kernel.unregisterPageProcess(pid,code,signal);
+	});
+	cleanups.push(()=>{const kernel=bridge?.kernel as ProcessKernel|undefined;for(const pid of processIds.values())void kernel?.unregisterPageProcess?.(pid,1,0).catch(console.error);processIds.clear();});
 	const authority=new Map<number,GuestAuthorityFs>();
 	const authorityFor=(pid:number)=>{
 		const bridge=requireBridge(),kernel=bridge.kernel as {procs:Map<number,{exited?:boolean;placeholder?:boolean}>};
@@ -289,7 +322,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	rpc.handle('guest.authority.request',(pid:number,op:number,a:number,b:number,payload:Uint8Array)=>authorityFor(pid).request(pid,op,a,b,payload));
 	cleanups.push(()=>authority.clear());
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
-	rpc.handle('guest.kill',(pid:number,signal:number)=>requireBridge().kill(pid,signal));
+	rpc.handle('guest.kill',(pid:number,signal:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;return k.killAcknowledged?k.killAcknowledged(pid,signal):b.kill(pid,signal);});
 	rpc.handle('session.capabilities',()=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.capabilities();});
 	rpc.handle('session.action',(action:SessionAction)=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.invoke(action);});
 	cleanups.push(()=>detachActions?.());
@@ -331,6 +364,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				cleanups.push(wm.windows.subscribe(event=>rpc.emit('wm.event',[event])));
 				cleanups.push(wm.display.subscribe(monitors=>rpc.emit('wm.monitors',[monitors,wm.display.activeMonitor()])));
 			}
+			const provider=getWindowStateProvider();
+			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
 			await rpc.call('initialize',[{...value.env},snapshot]);
 		},
 		async startService(id){

@@ -88,7 +88,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	};
 	const notificationName='org.freedesktop.Notifications',notificationPath='/org/freedesktop/Notifications';
 	const services:PlatformServices={
-		fs,env,xfconf,garcon,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,
+		fs,env,xfconf,garcon,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,windowState:wm.windowState,
 		guestAuthorityFs(pid){
 			return {
 				page:(op,path,data)=>rpc.call('guest.authority.page',[pid,op,path,data]),
@@ -126,6 +126,8 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	};
 	runtime=new NativePortRuntime(registry,search,{
 		services,connectDBus,readDBusBody:readBody,
+		registerProcess:(id,argv)=>rpc.call<number>('process.register',[id,argv]),
+		unregisterProcess:(id,pid,code,signal)=>rpc.call<void>('process.unregister',[id,pid,code,signal]),
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),
 		async listenNativeIce(path,accept){
 			const {port1,port2}=new MessageChannel();
@@ -146,6 +148,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});
 });
+rpc.on('process.exited',(id,pid,code,signal)=>requireRuntime().processExited(id,pid,code,signal));
 rpc.handle('startService',(id:NativePortId)=>requireRuntime().startService(id));
 rpc.handle('startBoot',()=>requireRuntime().startBoot());
 rpc.handle('launch',(argv:string[])=>requireRuntime().launch(argv));

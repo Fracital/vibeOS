@@ -10,7 +10,9 @@ export function createSessionFiles(rootfs,files,kernel,home){
 	const dirs=new Map(rootfs.index.dirs),links=new Map(rootfs.index.links.map(([p,m,t])=>[p,{mode:m,target:t}]));
 	const mutable=path=>under(path,home)||under(path,'/tmp');
 	const proc=(op,path)=>{
+		if(typeof kernel.readProc==='function')return kernel.readProc(op,path,0);
 		const service=kernel.procfs;
+		if(typeof service?.readPage==='function')return service.readPage(op,path,0);
 		if(!service?.mounts)throw Error('Guest procfs page access unavailable');
 		const mount=service.mounts().find(([p])=>under(path,p));
 		if(!mount)throw Error('ENOENT: '+path);

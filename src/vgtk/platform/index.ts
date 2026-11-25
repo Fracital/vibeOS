@@ -3,7 +3,7 @@ import type { ThemeEngine } from '../theme/engine';
 import type { FontService } from './choosers';
 import type { DisplayInfo } from '../display';
 import type { XfconfClient } from './xfconfChannel';
-import type { Bus, FileSystem, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList } from './types';
+import type { Bus, FileSystem, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList, WindowStateProvider, GuestPtyService } from './types';
 
 export * from './types';
 export * from './xfconfCache';
@@ -16,6 +16,9 @@ export interface PlatformServices {
 	icons: IconLookup;
 	launcher: Launcher;
 	windows: WindowList;
+	// Absent until the real WM/kernel provider is installed.
+	windowState?: WindowStateProvider;
+	pty?: GuestPtyService;
 	notifications: Notifications;
 	statusIcons: StatusIcons;
 	fs: FileSystem;

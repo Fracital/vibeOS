@@ -75,6 +75,7 @@ export interface NativePortContext extends WorkerContext {
 	portId: NativePortId;
 	instanceId: string;
 	argv: readonly string[];
+	pid?:number;
 }
 export interface NativePortHandle {
 	receive?(message: ProgramMessage): void | Promise<void>;
@@ -88,6 +89,7 @@ export interface NativePortDescriptor {
 	replaces: readonly string[];
 	busNames: readonly string[];
 	startup?: 'boot' | 'on-demand';
+	bootArgv?: readonly string[];
 	instancePolicy?: 'singleton' | 'per-launch';
 	closePolicy?: 'dispose' | 'keep-running';
 	view?: ViewFactory;
@@ -160,11 +162,14 @@ export interface NativePortAdapter {
 	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<string | undefined>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
+	registerProcess?(instanceId:string,argv:readonly string[]):Promise<number>;
+	unregisterProcess?(instanceId:string,pid:number,code:number,signal:number):Promise<void>;
 	spawnGuest?(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):Promise<number>;
 }
 interface ActivePort {
 	port: NativePortDescriptor;
 	handle: NativePortHandle;
+	pid?:number;
 	invalidate(): void;
 }
 
@@ -227,9 +232,14 @@ export class NativePortRuntime {
 			closeView: () => this.adapter.closeView(instanceId),
 		};
 		let handle: NativePortHandle | undefined;
+		let pid:number|undefined;
 		try {
+			if(this.adapter.registerProcess){
+				pid=await this.adapter.registerProcess(instanceId,argv);
+				if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid native process identity');
+			}
 			handle = await port.start(host, {
-				id: instanceId, instanceId, portId: port.id, services: this.services, search: this.search, argv: [...argv],
+				id: instanceId, instanceId, portId: port.id, services: this.services, search: this.search, argv: [...argv],pid,
 				send: (type: string, payload?: CloneValue) => {
 					if (live && !this.disposed) this.adapter.send(instanceId, structuredClone({type, payload}));
 				},
@@ -240,10 +250,10 @@ export class NativePortRuntime {
 				this.directXfconf = new XfconfClient(handle.transport);
 				this.services.xfconf = this.directXfconf;
 			}
-			this.handles.set(instanceId, { port, handle, invalidate: () => { live = false; } });
+			this.handles.set(instanceId, { port, handle,pid, invalidate: () => { live = false; } });
 		} catch (error) {
 			live = false;
-			try { await this.bootModals.get(instanceId)?.cancel(); await handle?.dispose(); } finally { await this.adapter.closeView(instanceId); this.emitExit(instanceId); }
+			try { await this.bootModals.get(instanceId)?.cancel(); await handle?.dispose(); } finally { try{await this.adapter.closeView(instanceId);}finally{try{if(pid!==undefined)await this.adapter.unregisterProcess?.(instanceId,pid,1,0);}finally{this.emitExit(instanceId);}} }
 			throw error;
 		}
 	}
@@ -253,7 +263,7 @@ export class NativePortRuntime {
 		if (!port) return false;
 		if (port.startup === 'on-demand') throw Error('Not a boot service: ' + id);
 		await this.serial(id, async () => {
-			if (!this.handles.has(id)) await this.start(port, [port.replaces[0] ?? id]);
+			if (!this.handles.has(id)) await this.start(port, port.bootArgv??[port.replaces[0] ?? id]);
 		});
 		return true;
 	}
@@ -346,12 +356,18 @@ export class NativePortRuntime {
 		if(modal)return Promise.resolve().then(()=>modal.receiver.receive(message));
 		return this.serial(id, async () => { await this.handles.get(id)?.handle.receive?.(message); });
 	}
-	private async stop(id: string): Promise<void> {
+	async processExited(id:string,pid:number,code:number,signal:number):Promise<void>{
+		await this.serial(id,async()=>{
+			const entry=this.handles.get(id);
+			if(entry?.pid===pid)await this.stop(id,code,signal,true);
+		});
+	}
+	private async stop(id: string,code=0,signal=0,alreadyExited=false): Promise<void> {
 		const entry = this.handles.get(id);
 		if (!entry) return;
 		this.handles.delete(id);
 		entry.invalidate();
-		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { this.emitExit(id); } }
+		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{this.emitExit(id);} } }
 	}
 	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<void> {
 		const modal=this.bootModals.get(id);if(modal){await modal.cancel();return;}

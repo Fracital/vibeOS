@@ -257,3 +257,30 @@ test('CLI predicates preserve ordinary GUI launch and disabled or nonmatching wa
 	await assert.rejects(runtime.launch(['xfwm4-settings','--version']),/kernel invocation/);
 	await runtime.dispose();
 });
+
+test('kernel registers each native controller once, not each view or relaunch',async()=>{
+	const seen=[];
+	const {runtime,adapter}=fixture([descriptor('taskmanager',async(host,ctx)=>{
+		seen.push(['start',ctx.pid,ctx.argv]);await host.openView();
+		return {launch(){seen.push(['launch']);},dispose(){seen.push(['dispose']);}};
+	},{startup:'on-demand',closePolicy:'keep-running',replaces:['xfce4-taskmanager']})],'?native-taskmanager=1');
+	adapter.registerProcess=async(id,argv)=>{seen.push(['register',id,argv]);return 101;};
+	adapter.unregisterProcess=async(...args)=>seen.push(['unregister',...args]);
+	await runtime.launch(['xfce4-taskmanager']);await runtime.viewClosed('taskmanager');await runtime.launch(['xfce4-taskmanager']);
+	assert.deepEqual(seen,[['register','taskmanager',['xfce4-taskmanager']],['start',101,['xfce4-taskmanager']],['launch']]);
+	await runtime.processExited('taskmanager',101,0,15);
+	assert.deepEqual(seen.at(-1),['dispose']);assert.equal(runtime.ready('taskmanager'),false);
+	await runtime.dispose();
+});
+test('kernel process registration unwinds on startup failure and normal exit',async()=>{
+	const released=[];
+	const {runtime,adapter}=fixture([
+		descriptor('panel',()=>{throw Error('failed');},{startup:'on-demand'}),
+		descriptor('taskmanager',()=>({dispose(){}}),{startup:'on-demand'})
+	],'?native-panel=1&native-taskmanager=1');
+	adapter.registerProcess=async id=>id==='panel'?102:103;
+	adapter.unregisterProcess=async(...args)=>released.push(args);
+	await assert.rejects(runtime.launch(['panel']),/failed/);
+	await runtime.launch(['taskmanager']);await runtime.viewClosed('taskmanager');await runtime.dispose();
+	assert.deepEqual(released,[['panel',102,1,0],['taskmanager',103,0,0]]);
+});
