@@ -1803,8 +1803,10 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		);
 		// the full build's menu is the native panel's. HTML launchers stay
 		// registered (the failure shell shows them again) but are not menu items,
-		// except vibeBrowser, which has no native program yet.
-		if (nativeEnabled) for (const app of apps) if (app.id !== 'browser') app.noDisplay = true;
+		// except the ones no native program replaces: vibeBrowser, and the
+		// Emulator (garcon files its System;Emulator categories under System).
+		const menuApps = new Set(['browser', 'emulator']);
+		if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;
 	return apps;
 }
 

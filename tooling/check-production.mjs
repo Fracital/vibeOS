@@ -901,13 +901,24 @@ const runChromium = async (origin) => {
 		phase.name = 'emulator';
 		try {
 			const started = Date.now();
-			await openApp(['System', 'Emulator'], 'document.querySelector(".vibe-emulator-status") ? true : null');
-			const status = await tab.until('(() => { const s = document.querySelector(".vibe-emulator-status")?.textContent ?? ""; return /FreeDOS/.test(s) ? s : null; })()', 'FreeDOS boot', 60000);
+			const emulatorWindow = 'document.querySelector(".vibe-emulator-status") ? true : null';
+			// both builds list it under System: the full build's menu holds native
+			// programs plus the HTML apps none replaces (src/dom/apps.ts)
+			await openApp(['System', 'Emulator'], emulatorWindow);
+			// "Loading FreeDOS..." comes first; v86's emulator-started event sets
+			// "Running FreeDOS", and a window closed before that logs a v86 error
+			const status = await tab.until('(() => { const s = document.querySelector(".vibe-emulator-status")?.textContent ?? ""; return /^Running FreeDOS/.test(s.trim()) ? s : null; })()', 'FreeDOS boot', 60000);
 			const canvas = await tab.eval('(() => { const c = document.querySelector(".vibe-emulator-screen canvas"); return c ? [c.width, c.height] : null; })()');
 			pass('chromium.emulator', `v86 booted FreeDOS in ${Date.now() - started} ms ("${status.trim()}", canvas ${canvas?.join('x')})`);
-			await tab.eval('[...document.querySelectorAll(".vo-window")].find(w => w.querySelector(".vibe-emulator-status"))?.querySelector(".vo-window-close")?.click()');
+			const closeEmulator = '[...document.querySelectorAll(".vo-window")].find(w => w.querySelector(".vibe-emulator-status"))?.querySelector(".vo-window-close")?.click()';
+			await tab.eval(closeEmulator);
+			await tab.until('document.querySelector(".vibe-emulator-status") ? null : true', 'Emulator window close', 10000);
+			// a window closed while its machine loads cancels the load; v86's
+			// destroy () threw a TypeError there before the machine existed
+			await openApp(['System', 'Emulator'], emulatorWindow);
+			await tab.eval(closeEmulator);
 			// errors raised while the emulator shuts down belong to this phase
-			await pause(2000);
+			await pause(3000);
 		} catch (error) {
 			fail('chromium.emulator', 'emulator did not boot: ' + error.message);
 		}

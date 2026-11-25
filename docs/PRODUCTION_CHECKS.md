@@ -121,15 +121,21 @@ Browser checks (Chromium over the DevTools protocol, one tab, 1280x800):
   CSS `:has()` and service workers are probed.
 - `chromium.deep-link`: `/vibeos/production/check?deep=1` boots through the
   single-page fallback, isolated, with its path kept.
-- `chromium.native-gtk`: Applications > Demos > GTK (native) reaches the running
-  state; the Broadway frame (served as `/native/broadway/split?...` after the Pages
-  `.html` redirect) is isolated with `SharedArrayBuffer`, the GTK client logs ready,
-  a GTK surface is drawn, no GTK criticals; the window closes cleanly.
-- `chromium.native-app`: Applications > Demos > Mousepad (native) (or
-  `--native-app`) reaches the running state, its frame under `/native/<runtime>/`
-  is isolated and draws a surface, and the window closes. Lite builds skip it.
-- `chromium.emulator`: Applications > Accessories > Emulator boots FreeDOS from the
-  local floppy image.
+- `chromium.native-gtk`: the native XFCE shell takes over within 120 s
+  (`vibeosNativeShell.state ()` is `native`), with one xfce4-panel and one
+  xfdesktop process in `/native/session/`, two visible panels and a desktop
+  surface of at least 1200x700. The lite build passes when its applications menu
+  has entries and no native ones.
+- `chromium.native-app`: Applications > Accessories > Mousepad (or
+  `--native-app`) opens a window of the shared session whose frame under
+  `/native/session/` is isolated and draws a surface; the window closes and the
+  program exits. Lite builds skip it.
+- `chromium.emulator`: Applications > System > Emulator boots FreeDOS from the
+  local floppy image (status "Running FreeDOS"), on both builds: the full build's
+  menu is the native panel's, which lists the native programs plus the HTML apps
+  no native program replaces (vibeBrowser and the Emulator, src/dom/apps.ts). The
+  window closes, then a second Emulator window closes while its machine loads;
+  an error logged during either close fails the check.
 - `chromium.stomp`: vibeBrowser opens `https://example.com/` through Stomp. The
   proxied frame must be a same-origin document that COEP did not block. Network or
   relay failures are warnings; a COEP block is a failure.

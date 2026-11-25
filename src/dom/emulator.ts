@@ -564,10 +564,19 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				screenObserver.observe(screen, {attributes: true, attributeFilter: ['width', 'height'], childList: true, subtree: true});
 				const onViewportResize = () => resizeToScreen();
 				window.addEventListener('resize', onViewportResize);
+			// v86 builds a machine asynchronously: its wasm core first (until then
+			// destroy () throws a TypeError on the missing core), then the devices
+			// and disks, then emulator-loaded, and with autostart it runs. A machine
+			// stopped before that would go on to start after its window closed, so
+			// destroy waits for the load to end (loaded, or a disk that did not
+			// download) and stops what it built
+			const loads = new WeakMap<V86Instance, Promise<void>>();
 			const destroy = async () => {
 				const old = instance;
 				instance = null;
 				if (!old) return;
+				await loads.get(old);
+				if (!(old as V86Instance & { v86?: unknown }).v86) return;
 				try { await old.stop(); } catch (error) { console.error('v86 stop:', error); }
 				try { await old.destroy(); } catch (error) { console.error('v86 destroy:', error); }
 			};
@@ -613,6 +622,12 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							...options,
 						});
 						instance = vm;
+						loads.set(vm, new Promise<void>((resolve) => {
+							vm.add_listener('emulator-loaded', () => resolve());
+							vm.add_listener('download-error', () => resolve());
+							// a core that never instantiated sends neither event
+							setTimeout(resolve, 60000);
+						}));
 						if (state) {
 							let data: ArrayBuffer | null = state.data;
 							vm.add_listener('emulator-loaded', () => {
