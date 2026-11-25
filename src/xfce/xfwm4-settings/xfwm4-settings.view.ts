@@ -1,0 +1,154 @@
+// xfwm4 4.20, settings-dialogs/xfwm4-settings.c and xfwm4-dialog.glade, 7cadce332.
+// GPL-2.0-or-later. Shared vgtk owns rendering; the missing GTK/libxfce4ui
+// widgets are explicit dependencies, not substituted HTML controls.
+import { GtkButton, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
+	type ViewContext } from '../../vgtk/index.ts';
+import { DialogView, box, frame, label } from './dialog-view.ts';
+import { XfwmSettings, doubleClickValues, titleAlignValues, type Theme, type ShortcutRow } from './xfwm4-settings.ts';
+import type { SettingsWidgetExtensions } from './widget-extensions.ts';
+
+export class XfwmSettingsView extends DialogView {
+	private themes: Theme[] = [];
+	private readonly themeStore = new GtkListStore(['s']);
+	private readonly themeTree = new GtkTreeView({model: this.themeStore, 'headers-visible': false});
+	private readonly shortcutStore = new GtkListStore(['s', 's', 's']);
+	private readonly shortcutTree = new GtkTreeView({model: this.shortcutStore, 'selection-mode': 'multiple'});
+	private readonly extensions: SettingsWidgetExtensions;
+
+	constructor(context: ViewContext, extensions: SettingsWidgetExtensions) {
+		super(context);
+		this.extensions = extensions;
+
+		// Style tab
+		const style = this.page('_Style', false);
+		this.themeTree.appendColumn(new GtkTreeViewColumn({textColumn: 0}));
+		const themeScroll = new GtkScrolledWindow();
+		themeScroll.add(this.themeTree);
+		style.packStart(frame('The_me', themeScroll), true, true);
+		this.themeTree.connect('selection-changed', () => {
+			const selected = this.themeTree.getSelectedPaths()[0];
+			const theme = selected && this.themes[selected[0]];
+			if (theme) this.set('theme', theme.name);
+		});
+		const styleOptions = box();
+		const font = extensions.fontButton();
+		font.connect('font-set', () => this.set('title_font', font.getFontName()));
+		this.updateWith(values => font.setFontName(String(values.title_font)));
+		styleOptions.packStart(frame('Title fon_t', font));
+		const alignment = box();
+		this.combo(alignment, 'title_alignment', titleAlignValues);
+		styleOptions.packStart(frame('Title _alignment', alignment));
+		const layout = box();
+		layout.packStart(label('Click and drag the buttons to change the layout'));
+		const titlebar = extensions.titlebarLayout(value => this.set('button_layout', value));
+		layout.packStart(titlebar);
+		styleOptions.packStart(frame('Button layout', layout));
+		style.packStart(styleOptions, true, true);
+		this.updateWith(values => {
+			const index = this.themes.findIndex(theme => theme.name === values.theme);
+			if (index >= 0) this.themeTree.selectPath([index]);
+			const theme = this.themes[index];
+			alignment.setSensitive(theme?.titleAlignment ?? false);
+			layout.setSensitive(theme?.buttonLayout ?? false);
+			const {active, hidden} = XfwmSettings.buttonLayoutPropertyChanged(String(values.button_layout));
+			titlebar.setLayout(active, hidden);
+		});
+
+		// Keyboard tab
+		const keyboard = this.page('_Keyboard');
+		keyboard.packStart(label('Define shortcuts to perform _window manager actions:'));
+		this.shortcutTree.appendColumn(new GtkTreeViewColumn({title: 'Action', textColumn: 0, expand: true}));
+		this.shortcutTree.appendColumn(new GtkTreeViewColumn({title: 'Shortcut', textColumn: 1}));
+		const shortcuts = new GtkScrolledWindow();
+		shortcuts.add(this.shortcutTree);
+		keyboard.packStart(shortcuts, true, true);
+		const actions = box(false);
+		const edit = new GtkButton({label: 'Edit'});
+		const clear = new GtkButton({label: 'Clear'});
+		const reset = new GtkButton({label: 'Reset to Defaults'});
+		actions.packStart(edit); actions.packStart(clear); actions.packStart(reset);
+		keyboard.packStart(actions);
+		edit.setSensitive(false); clear.setSensitive(false);
+		this.shortcutTree.connect('selection-changed', () => {
+			const count = this.shortcutTree.getSelectedPaths().length;
+			edit.setSensitive(count === 1);
+			clear.setSensitive(count > 0);
+		});
+		this.shortcutTree.connect('row-activated', (_widget, path) => { void this.editShortcut(path as number[]); });
+		edit.connect('clicked', () => { void this.editShortcut(this.shortcutTree.getSelectedPaths()[0]); });
+		clear.connect('clicked', () => {
+			const features = this.shortcutTree.getSelectedPaths().flatMap(path => {
+				const iter = this.shortcutStore.getIter(path);
+				return iter ? [this.shortcutStore.get<string>(iter, 2)] : [];
+			});
+			this.context.send('shortcut-clear', features);
+		});
+		reset.connect('clicked', () => { void extensions.confirmShortcutReset().then(confirmed => {
+			if (confirmed) this.context.send('shortcut-reset', true);
+		}); });
+
+		// Focus tab
+		const focus = this.page('_Focus');
+		const focusModel = box();
+		const click = this.radio(focusModel, 'click_to_focus', 'Click to foc_us', true);
+		this.radio(focusModel, 'click_to_focus', 'Focus follows _mouse', false, click);
+		const delay = box();
+		this.scale(delay, 'focus_delay', '_Delay before window receives focus:', 5, 2000, 'Short', 'Long');
+		focusModel.packStart(delay);
+		this.updateWith(values => delay.setSensitive(!XfwmSettings.clickToFocusPropertyChanged(values.click_to_focus)));
+		focus.packStart(frame('Focus model', focusModel));
+		const newFocus = box();
+		this.check(newFocus, 'focus_new', 'Automatically give focus to _newly created windows');
+		focus.packStart(frame('New window focus', newFocus));
+		const raise = box();
+		this.check(raise, 'raise_on_focus', 'Automatically _raise windows when they receive focus');
+		this.scale(raise, 'raise_delay', 'Delay _before raising focused window:', 5, 2000, 'Short', 'Long');
+		focus.packStart(frame('Raise on focus', raise));
+		const raiseClick = box();
+		this.check(raiseClick, 'raise_on_click', 'Raise window when clicking _inside application window');
+		focus.packStart(frame('Raise on click', raiseClick));
+
+		// Advanced tab
+		const advanced = this.page('Ad_vanced');
+		const snap = box();
+		this.check(snap, 'snap_to_border', 'To screen _borders');
+		this.check(snap, 'snap_to_windows', 'To other _windows');
+		this.scale(snap, 'snap_width', 'Dis_tance:', 5, 100, 'Small', 'Wide');
+		advanced.packStart(frame('Windows snapping', snap));
+		const wrap = box();
+		this.check(wrap, 'wrap_workspaces', 'With the mouse _pointer');
+		this.check(wrap, 'wrap_windows', 'With a _dragged window');
+		this.scale(wrap, 'wrap_resistance', '_Edge resistance:', 5, 100, 'Small', 'Wide');
+		advanced.packStart(frame('Wrap workspaces when reaching the screen edge', wrap));
+		const hide = box(false);
+		this.check(hide, 'box_move', 'When _moving');
+		this.check(hide, 'box_resize', 'When _resizing');
+		advanced.packStart(frame('Hide content of windows', hide));
+		const doubleClick = box();
+		this.combo(doubleClick, 'double_click_action', doubleClickValues);
+		advanced.packStart(frame('Double click _action', doubleClick));
+		this.mount();
+	}
+
+	setThemes(themes: Theme[]): void {
+		this.themes = themes;
+		this.themeStore.clear();
+		for (const theme of themes) this.themeStore.append([theme.name]);
+		this.apply(this.values);
+	}
+	setShortcuts(rows: ShortcutRow[]): void {
+		this.shortcutStore.clear();
+		for (const row of rows) this.shortcutStore.append([row.name, row.shortcut, row.feature]);
+	}
+	private async editShortcut(path: number[] | undefined): Promise<void> {
+		const iter = path && this.shortcutStore.getIter(path);
+		if (!iter) return;
+		const feature = this.shortcutStore.get<string>(iter, 2);
+		const shortcut = await this.extensions.captureShortcut(this.shortcutStore.get<string>(iter, 0));
+		if (shortcut) this.context.send('shortcut-validate', {feature, shortcut});
+	}
+	async shortcutValidated(feature: string, shortcut: string, conflict: {command: string} | null): Promise<void> {
+		if (conflict && !await this.extensions.confirmShortcutConflict(shortcut, conflict.command)) return;
+		this.context.send('shortcut-edit', {feature, shortcut, replace: !!conflict});
+	}
+}

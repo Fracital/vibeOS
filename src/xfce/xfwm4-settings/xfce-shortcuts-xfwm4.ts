@@ -1,4 +1,5 @@
 // libxfce4ui 4.21.9, libxfce4kbd-private/xfce-shortcuts-xfwm4.c.
+// Copyright (c) 2012 Jerome Guelfucci <jeromeg@xfce.org>. GPL-2.0-or-later.
 // Feature table in upstream order.
 export const features = [
 	{ name: "Window operations menu", feature: 'popup_menu_key' },

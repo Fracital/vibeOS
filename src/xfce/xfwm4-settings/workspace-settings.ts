@@ -20,6 +20,7 @@ export class WorkspaceSettings {
 	private values: SettingMap = {};
 	private namesSignal = 0;
 	private alive = true;
+	private configured = false;
 	private revision = 0;
 	private readonly channel: SettingsChannel;
 	private readonly publish: (values: SettingMap) => void;
@@ -77,6 +78,8 @@ export class WorkspaceSettings {
 		try {
 			await this.workspaceDialogSetupNamesTreeview();
 			await this.binding.start();
+			this.configured = true;
+			this.emit();
 		} catch (error) {
 			this.dispose();
 			throw error;
@@ -84,7 +87,7 @@ export class WorkspaceSettings {
 	}
 	private emit(): void {
 		const count = Number(this.values.workspace_count ?? 1);
-		if (this.alive) this.publish({...this.values,
+		if (this.alive && this.configured) this.publish({...this.values,
 			workspace_names: Array.from({length: count}, (_, i) => this.names[i] ?? 'Workspace ' + (i + 1))});
 	}
 	async set(key: string, value: SettingValue): Promise<void> { await this.binding.set(key, value); }

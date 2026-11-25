@@ -1,0 +1,108 @@
+// View-only helpers for the upstream Glade layouts. vgtk owns all widgets.
+import { GtkBox, GtkButton, GtkCheckButton, GtkComboBoxText, GtkFrame, GtkLabel, GtkNotebook,
+	GtkRadioButton, GtkScale, type GtkWidget, type ViewContext } from '../../vgtk/index.ts';
+import { RangeDebouncer } from './range-debouncer.ts';
+import type { SettingMap, SettingValue } from './bindings.ts';
+
+export const mnemonic = (label: string): string => label.replace(/_(.)/g, '$1');
+export const box = (vertical = true, spacing = 6, margin = 0): GtkBox =>
+	new GtkBox({orientation: vertical ? 'vertical' : 'horizontal', spacing,
+		'margin-top': margin, 'margin-bottom': margin, 'margin-start': margin, 'margin-end': margin});
+export const label = (text: string, markup = false): GtkLabel =>
+	new GtkLabel({label: mnemonic(text), xalign: 0, 'use-markup': markup});
+export const frame = (title: string, child: GtkWidget): GtkFrame => {
+	const widget = new GtkFrame({label: mnemonic(title), 'shadow-type': 'none'});
+	widget.add(child);
+	return widget;
+};
+
+export class DialogView {
+	readonly root = box(true, 6, 6);
+	readonly notebook = new GtkNotebook({vexpand: true, hexpand: true});
+	protected applying = true;
+	protected values: SettingMap = {};
+	private readonly updates: ((values: SettingMap) => void)[] = [];
+	private readonly ranges: RangeDebouncer[] = [];
+	protected readonly context: ViewContext;
+
+	constructor(context: ViewContext) {
+		this.context = context;
+		this.root.packStart(this.notebook, true, true);
+		const actions = box(false);
+		const help = new GtkButton({label: 'Help'});
+		const close = new GtkButton({label: 'Close'});
+		help.connect('clicked', () => this.context.send('help'));
+		close.connect('clicked', () => this.context.requestClose());
+		actions.packEnd(close);
+		actions.packEnd(help);
+		this.root.packEnd(actions);
+	}
+
+	page(name: string, vertical = true, margin = 12): GtkBox {
+		const page = box(vertical, 6, margin);
+		this.notebook.appendPage(page, mnemonic(name));
+		return page;
+	}
+
+	protected set(key: string, value: SettingValue): void {
+		if (!this.applying) this.context.send('set', {key, value});
+	}
+	protected updateWith(update: (values: SettingMap) => void): void { this.updates.push(update); }
+
+	check(parent: GtkBox, key: string, text: string, integer = false): GtkCheckButton {
+		const widget = new GtkCheckButton({label: mnemonic(text), name: key});
+		widget.connect('toggled', () => this.set(key, integer ? Number(widget.getActive()) : widget.getActive()));
+		this.updateWith(values => widget.setActive(Boolean(values[key])));
+		parent.packStart(widget);
+		return widget;
+	}
+
+	radio(parent: GtkBox, key: string, text: string, value: SettingValue, group?: GtkRadioButton): GtkRadioButton {
+		const widget = new GtkRadioButton({label: mnemonic(text), group, name: key + '-' + value});
+		widget.connect('toggled', () => { if (widget.getActive()) this.set(key, value); });
+		this.updateWith(values => { if (Object.is(values[key], value)) widget.setActive(true); });
+		parent.packStart(widget);
+		return widget;
+	}
+
+	combo(parent: GtkBox, key: string, choices: readonly (readonly [string,string])[]): GtkComboBoxText {
+		const widget = new GtkComboBoxText({name: key});
+		for (const [text, value] of choices) widget.append(value, text);
+		widget.connect('changed', () => {
+			const value = widget.getProperty<string>('active-id');
+			if (value !== undefined) this.set(key, value);
+		});
+		this.updateWith(values => widget.setProperty('active-id', String(values[key])));
+		parent.packStart(widget);
+		return widget;
+	}
+
+	scale(parent: GtkBox, key: string, text: string, min: number, max: number,
+		low: string, high: string, debounce = true): GtkScale {
+		parent.packStart(label(text));
+		const row = box(false, 12);
+		row.setProperty('margin-start', 12);
+		row.packStart(label('<i>' + low + '</i>', true));
+		const widget = new GtkScale({min, max, step: 1, 'draw-value': false, name: key, hexpand: true});
+		if (debounce) this.ranges.push(RangeDebouncer.bind(widget, value => this.set(key, value)));
+		else widget.connect('value-changed', () => this.set(key, widget.getValue()));
+		this.updateWith(values => widget.setValue(Number(values[key])));
+		row.packStart(widget, true, true);
+		row.packStart(label('<i>' + high + '</i>', true));
+		parent.packStart(row);
+		return widget;
+	}
+
+	apply(values: SettingMap): void {
+		this.values = values;
+		this.applying = true;
+		try { for (const update of this.updates) update(values); }
+		finally { this.applying = false; }
+	}
+	mount(): void { this.context.root.replaceChildren(this.root.element); this.root.showAll(); }
+	dispose(): void {
+		this.applying = true;
+		for (const range of this.ranges) range.finalize();
+		this.root.destroy();
+	}
+}
