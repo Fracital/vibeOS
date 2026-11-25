@@ -198,7 +198,8 @@ export interface VibeKernel {
 // job-control IPC. Every marker must match exactly once or boot fails closed.
 // IPC from inside a running script is made in just-bash's trusted scope:
 // Dusk delivers queued timer callbacks during a sync IPC call, and the
-// defense-in-depth box would otherwise reject that eval and drop the timer.
+// defense-in-depth box would otherwise reject that eval and drop the timer
+// (dsh now runs with the box off, see the Bash construction below).
 const shellPrelude = String.raw`
 var vibeTrusted=fn=>typeof DefenseInDepthBox!="undefined"&&DefenseInDepthBox?DefenseInDepthBox.runTrusted(fn):fn(),
 vibeIpc=(f,args={})=>{let ipc=globalThis.ipc;if(!ipc)throw new Error("EIO: kernel IPC unavailable");let r=vibeTrusted(()=>ipc.send({f,...args}));if(r.error)throw new Error(String(r.error).split("\n")[0]);return r.value},
@@ -358,9 +359,9 @@ const shellPatches: Array<[string, string]> = [
 		'let stdin=readStdinInline();code=await runOnce(bash,content,stdin,scriptArgs,scriptFile)',
 		'let stdin=globalThis.__vibeTty.child()?"":readStdinInline();code=await globalThis.__vibeTty.runChild(()=>runOnce(bash,content,stdin,scriptArgs,scriptFile))',
 	],
-	// bash, env and time run their command in-process: it gets the terminal
-	// when they have it (vibeTty 2: sleep stays the builtin there, as the
-	// child sleep's wait never returned under env or bash -c).
+	// bash, env, time and timeout run their command in-process: it gets the
+	// terminal when they have it. vibeTty 2 keeps sleep the builtin there: a
+	// child sleep stopped by ^Z would let the rest of bash -c run on.
 	[
 		'return await ctx.exec(scriptToRun,{env:positionalEnv,cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal})',
 		'return await ctx.exec(scriptToRun,{env:positionalEnv,cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,vibeTty:ctx.vibeTerminal&&2})',
@@ -372,6 +373,15 @@ const shellPatches: Array<[string, string]> = [
 	[
 		'{env:mapToRecord(ctx.env),cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,args:commandArgs.slice(1)}',
 		'{env:mapToRecord(ctx.env),cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,vibeTty:ctx.vibeTerminal&&2,args:commandArgs.slice(1)}',
+	],
+	[
+		// ^C reaches the command timeout runs (it had only timeout's own signal).
+		'let controller=new AbortController,timerId;try{let timeoutPromise',
+		'let controller=new AbortController,timerId;ctx.signal?.addEventListener?.("abort",()=>controller.abort(),{once:!0});try{let timeoutPromise',
+	],
+	[
+		'{cwd:ctx.cwd,signal:controller.signal,stdin:ctx.stdin,stdinKind:"bytes",args:commandArgs.slice(1)}',
+		'{cwd:ctx.cwd,signal:controller.signal,stdin:ctx.stdin,stdinKind:"bytes",vibeTty:ctx.vibeTerminal&&2,args:commandArgs.slice(1)}',
 	],
 	[
 		// Pyodide takes stdin as one string when the code starts, so python3
@@ -413,8 +423,13 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		// just-bash defaults $$ and $PPID to 1 and 0; use the guest process ids.
+		// Its defense-in-depth box is off: in a Dusk worker node:async_hooks
+		// gives an AsyncLocalStorage under which a .then on the promise of a
+		// nested exec never ran, so timeout, env and bash -c with any command
+		// (timeout 5 true) never returned. The box keeps a shell script from
+		// reaching JavaScript; dsh's user runs JavaScript anyway (node -e).
 		'jbFs=new TfsFs,bash=new Bash({fs:jbFs,',
-		'jbFs=new TfsFs,bash=new Bash({processInfo:{pid:Number(globalThis.process?.pid)||1,ppid:Number(globalThis.process?.ppid)||0,uid:1000,gid:1000},fs:jbFs,',
+		'jbFs=new TfsFs,bash=new Bash({defenseInDepth:!1,processInfo:{pid:Number(globalThis.process?.pid)||1,ppid:Number(globalThis.process?.ppid)||0,uid:1000,gid:1000},fs:jbFs,',
 	],
 ];
 const patchShellSource = (source: string, command: string): string => {
