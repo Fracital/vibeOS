@@ -293,6 +293,7 @@ const broadwayScripts = [
 	buildGtk,
 	buildBroadway,
 	'wasm/xfce/broadway-wasm/patch-broadway-wasm.py',
+	'wasm/xfce/broadway-wasm/gdkdnd-local.inc.c',
 	'wasm/xfce/broadway-wasm/broadway-wasm-host.c',
 	'wasm/xfce/broadway-wasm/gtk-broadway-demo.c',
 ];
