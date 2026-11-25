@@ -54,7 +54,11 @@ export class TaskManagerLinux {
 	private hashCpuUser = new Map<number, number>();
 	private hashCpuSystem = new Map<number, number>();
 
-	constructor(private readonly fs: ProcFs) {}
+	private readonly fs: ProcFs;
+
+	constructor(fs: ProcFs) {
+		this.fs = fs;
+	}
 
 	async getMemoryUsage(): Promise<MemoryUsage | undefined> {
 		let text: string;
