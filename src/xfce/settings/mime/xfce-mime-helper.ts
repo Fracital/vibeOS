@@ -87,3 +87,41 @@ export class HelperDatabase {
 		}
 	}
 }
+
+// C 740-1020: transform the real helpers.rc and mimeapps.list contents.
+// Shared GAppInfo lookup/persistence and serialized guest writes are
+// required before these transformations can be connected to a live dialog.
+export function updateHelperPreference(text:string,category:Category,helperId?:string):string{
+	if(helperId!==undefined&&!safeId(helperId))throw Error('Invalid helper id');
+	const lines=text.split(/\r?\n/).filter(line=>{
+		const key=line.split('=',1)[0].trim();
+		return key!==category&&key!==category+'Dismissed';
+	});
+	while(lines.at(-1)==='')lines.pop();
+	if(helperId!==undefined)lines.push(category+'='+helperId);
+	return lines.length?lines.join('\n')+'\n':'';
+}
+export const helperDesktop:Partial<Record<Category,string>>={
+	WebBrowser:'xfce4-web-browser.desktop',MailReader:'xfce4-mail-reader.desktop',FileManager:'xfce4-file-manager.desktop'
+};
+export function updateHelperAssociations(text:string,category:Category,desktopText:string,clear:boolean):string{
+	const filename=helperDesktop[category];if(!filename)return text;
+	const groups=ini(text),desktop=ini(desktopText).get('Desktop Entry');
+	const types=split(desktop?.get('X-XFCE-MimeType')??'');
+	for(const group of ['Default Applications','Added Associations']){
+		const entries=groups.get(group)??new Map<string,string>();
+		for(const type of types){
+			if(clear)entries.delete(type);
+			else entries.set(type,filename+(group==='Added Associations'?';':''));
+		}
+		if(entries.size||groups.has(group))groups.set(group,entries);
+	}
+	// Xfce #7257: remove only the file manager's invalid scheme association.
+	const added=groups.get('Added Associations');
+	const key='x-scheme-handler/file';
+	if(added?.has(key)){
+		const values=split(added.get(key)!).filter(id=>id!=='xfce4-file-manager.desktop');
+		if(values.length)added.set(key,values.join(';')+';');else added.delete(key);
+	}
+	return [...groups].map(([group,entries])=>'['+group+']\n'+[...entries].map(([k,v])=>k+'='+v).join('\n')+'\n').join('\n');
+}

@@ -26,3 +26,15 @@ test('mime rows are sorted, mark both user association groups and ignore removed
  assert.deepEqual(rows.map(r=>[r.type,r.userSet]),[['image/png',true],['text/html',false],['text/plain',true]]);
  assert.equal(filterMime(rows,'TEXT').length,2);
 });
+test('helper preference writes clear dismissed flags and match upstream MIME groups',()=>{
+ const {updateHelperPreference,updateHelperAssociations}=require('../../../../.parity/settings-tests/xfce/settings/mime/xfce-mime-helper.js');
+ assert.equal(updateHelperPreference('FileManager=old\nFileManagerDismissed=true\nMailReader=mail\n','FileManager','thunar'),'MailReader=mail\nFileManager=thunar\n');
+ const desktop='[Desktop Entry]\nX-XFCE-MimeType=inode/directory;x-scheme-handler/file;\n';
+ const changed=updateHelperAssociations('[Added Associations]\ntext/plain=foo.desktop;\nx-scheme-handler/file=old.desktop;\n','FileManager',desktop,false);
+ assert.ok(changed.includes('inode/directory=xfce4-file-manager.desktop;'));
+ assert.ok(changed.includes('text/plain=foo.desktop;'));
+ assert.ok(!changed.includes('x-scheme-handler/file=xfce4-file-manager.desktop;'));
+ const reset=updateHelperAssociations(changed,'FileManager',desktop,true);
+ assert.ok(!reset.includes('inode/directory='));assert.ok(reset.includes('text/plain=foo.desktop;'));
+ assert.equal(updateHelperAssociations(changed,'TerminalEmulator',desktop,false),changed);
+});
