@@ -63,6 +63,9 @@ const actionClearFocus = 12;
 const stateMinimized = 1 << 1;
 const stateMaximized = 1 << 2;
 const stateModal = 1 << 18;
+const stateSkipTaskbar = 1 << 4;
+const stateSkipPager = 1 << 5;
+const stateUrgent = 1 << 6;
 // the program made the window undecorated (vibeos-gtk-frame.c publishes it):
 // the clock plugin's calendar and the other panel plugin popups
 // (xfce_panel_plugin_popup_window, a UTILITY window), the drop-down terminal
@@ -614,6 +617,7 @@ class GtkWmRuntime {
 			const identity = this.identityOf(id);
 			if (identity) this.applyIdentity(framed, identity);
 		}
+		this.applyWindowMetadata(framed.win.element, entry);
 		if (entry.title && entry.title !== previous?.title) framed.win.setTitle(entry.title);
 		framed.win.setModal((entry.state & stateModal) !== 0);
 		// the application maximized or unmaximized its window
@@ -622,6 +626,15 @@ class GtkWmRuntime {
 		if (maximized !== wasMaximized && maximized !== framed.win.isMaximized()) framed.win.toggleMaximize();
 		const parent = this.framed.get(entry.transientFor);
 		if (parent) framed.win.setTransientFor(parent.win);
+	}
+
+	private applyWindowMetadata(element: HTMLElement, entry: RegistryEntry): void {
+		element.dataset.gtkMinimized = String((entry.state & stateMinimized) !== 0);
+		element.dataset.gtkSkipTaskbar = String((entry.state & stateSkipTaskbar) !== 0);
+		element.dataset.gtkSkipPager = String((entry.state & stateSkipPager) !== 0);
+		element.dataset.gtkUrgent = String((entry.state & stateUrgent) !== 0);
+		if (entry.pid > 0) element.dataset.gtkPid = String(entry.pid);
+		else delete element.dataset.gtkPid;
 	}
 
 	// the identity of the program that owns toplevel ID; null until the
@@ -1067,6 +1080,7 @@ class GtkWmRuntime {
 		styleObserver.observe(element, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
 
 		if (entry) {
+			this.applyWindowMetadata(element, entry);
 			win.setModal((entry.state & stateModal) !== 0);
 			if (entry.state & stateMaximized && !win.isMaximized()) win.toggleMaximize();
 		}

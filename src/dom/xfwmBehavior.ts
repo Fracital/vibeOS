@@ -262,6 +262,9 @@ export interface CycleWindow {
 	appId: string;
 	minimized: boolean;
 	workspace: number;
+	sticky: boolean;
+	skipTaskbar: boolean;
+	skipPager: boolean;
 }
 export interface CycleHost {
 	// every window, topmost first
@@ -306,7 +309,8 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		const workspace = host.activeWorkspace();
 		const active = host.activeElement();
 		let list = all.filter((win) => {
-			if (!xfwmOption('/general/cycle_workspaces') && win.workspace !== workspace) return false;
+			if (!xfwmOption('/general/cycle_workspaces') && !win.sticky && win.workspace !== workspace) return false;
+			if (xfwmOption('/general/cycle_minimum') && (win.skipTaskbar || win.skipPager)) return false;
 			if (win.minimized && !xfwmOption('/general/cycle_hidden')) return false;
 			return true;
 		});

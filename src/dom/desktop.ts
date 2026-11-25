@@ -20,6 +20,7 @@ import type {PanelManager} from './panelPlugins';
 import {createPanelDialogs} from './panelDialogs';
 import {createWorkspaces, deleteWorkspace, getWorkspaces, insertWorkspace, moveInLayout, switchWorkspace} from './workspaces';
 import {createSessionController} from './sessionActions';
+import {installWmHost} from './wmHost';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
 import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
@@ -293,6 +294,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	const windowHandles = new Map<HTMLElement, DesktopWindow>();
 	let windowsHiddenForDesktop: DesktopWindow[] = [];
+	let showingDesktop = false;
+	let wmHostChanged = (): void => {};
+	let exitShowingDesktop = (): void => {};
+	const restoreWindows = new WeakMap<HTMLElement, () => void>();
 	// transient windows (dialogs) and their parents, modal ones, and the
 	// transients minimized along with their parent
 	const transientParents = new Map<HTMLElement, HTMLElement>();
@@ -359,13 +364,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// xfwm4 keeps margin_top, _right, _bottom and _left free like a panel
 	// strut: the work area edge is the larger of the two (workspaceUpdateArea ())
 	let rawWorkarea: PanelInsets = {...workarea};
+	let dockInsets: PanelInsets = {top: 0, right: 0, bottom: 0, left: 0};
 	const applyWorkarea = (raw: PanelInsets): void => {
 		rawWorkarea = {...raw};
 		const next: PanelInsets = {
-			top: Math.max(raw.top, xfwmOption('/general/margin_top')),
-			right: Math.max(raw.right, xfwmOption('/general/margin_right')),
-			bottom: Math.max(raw.bottom, xfwmOption('/general/margin_bottom')),
-			left: Math.max(raw.left, xfwmOption('/general/margin_left')),
+			top: Math.max(raw.top, dockInsets.top, xfwmOption('/general/margin_top')),
+			right: Math.max(raw.right, dockInsets.right, xfwmOption('/general/margin_right')),
+			bottom: Math.max(raw.bottom, dockInsets.bottom, xfwmOption('/general/margin_bottom')),
+			left: Math.max(raw.left, dockInsets.left, xfwmOption('/general/margin_left')),
 		};
 		for(const edge of ['top', 'right', 'bottom', 'left'] as const)
 			root.style.setProperty('--vo-workarea-' + edge, next[edge] + 'px');
@@ -375,7 +381,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
 			else positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
 		}
-		if(changed)gtkWmLayoutChanged();
+		if(changed){gtkWmLayoutChanged();wmHostChanged();}
 		schedulePanelOcclusion();
 	};
 	xfconf.subscribe((change) => {
@@ -490,6 +496,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		let pointerActivation = false;
 		const focus = (raise = true) => {
 			if(!element.isConnected)return;
+			if(showingDesktop)exitShowingDesktop();
 			unfocusedSince = null;
 			restoreVisibility();
 			// the transients minimized with this window come back with it
@@ -1116,6 +1123,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 		if(!closed){
 			windowHandles.set(element, win);
+			restoreWindows.set(element, restoreVisibility);
 			dockHandle = {
 				id: element.dataset.windowId!,
 				appId: spec.appId ?? 'window:' + spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
@@ -1806,8 +1814,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		setMenu(applicationMenu.hidden);
 	});
 
-	const toggleShowDesktop = (): void => {
-		if(windowsHiddenForDesktop.length){
+	const setShowingDesktop = (show: boolean): void => {
+		if(show === showingDesktop)return;
+		showingDesktop = show;
+		wmHostChanged();
+		if(!show){
 			// restore bottom to top so the stacking order and the active window come back.
 			const restore = [...windowsHiddenForDesktop].sort((a,b) => Number(a.element.style.zIndex) - Number(b.element.style.zIndex));
 			windowsHiddenForDesktop = [];
@@ -1817,6 +1828,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		windowsHiddenForDesktop = [...windowHandles.values()].filter(win => onCurrentWorkspace(win.element));
 		for(const win of windowsHiddenForDesktop)win.minimize();
 	};
+	exitShowingDesktop = () => setShowingDesktop(false);
+	const toggleShowDesktop = (): void => setShowingDesktop(!showingDesktop);
+	const wmHost = installWmHost({root,windowsLayer,listWindows,workspaces,
+		workarea: () => workarea, setDockInsets(insets){
+			if(Object.keys(insets).every(edge => insets[edge as keyof PanelInsets] === dockInsets[edge as keyof PanelInsets]))return;
+			dockInsets = insets;applyWorkarea(rawWorkarea);
+		}, getShowingDesktop: () => showingDesktop, setShowingDesktop,
+		unminimize: win => {if(win.element.hidden)restoreWindows.get(win.element)?.();},
+	});
+	wmHostChanged = wmHost.changed;
 	const activeWindow = (): DesktopWindow | undefined => {
 		const node = windowsLayer.querySelector<HTMLElement>('.vo-window.vo-active:not([hidden])');
 		return node ? windowHandles.get(node) : undefined;
@@ -1837,6 +1858,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				appId: win.element.dataset.appId ?? '',
 				minimized: win.element.hidden,
 				workspace: workspaces.workspaceOf(win.element),
+				sticky: win.element.classList.contains('vo-sticky'),
+				skipTaskbar: win.element.dataset.gtkSkipTaskbar === 'true',
+				skipPager: win.element.dataset.gtkSkipPager === 'true',
 			})),
 		activeWorkspace: () => workspaces.active(),
 		activeElement: () => activeWindow()?.element ?? null,

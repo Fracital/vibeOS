@@ -135,3 +135,36 @@ A native custom override with Ctrl+Alt+B bound to xfce-open --launch WebBrowser 
 | Print / hardware XF86 keys | Host may intercept or omit event | Host may intercept or omit event | No guarantee; physical hardware not measured |
 
 Ctrl+Alt+Backtick is verified with trusted browser automation on Linux. Physical keyboard delivery on GNOME, KDE, Xfce, Windows and macOS remains to be tested.
+
+## Remaining WM features (stage 3 source audit)
+
+| Feature | Status before stage 3 | Gap / action |
+| --- | --- | --- |
+| Stable window identity and tasklist events | Separate HTML and Broadway interfaces | Unified WM host, no second tasklist authority |
+| Workspace membership and activation | Implemented in workspaces.ts | Expose through host; verify events |
+| Show desktop | Existing hide/restore list | Explicit idempotent state, including empty desktop |
+| Docks, struts and workarea | Existing native and legacy panel reservations | Add dock mount lifetime and strut aggregation |
+| Desktop and popup placement | Existing shell overlays | Expose separate non-toplevel mounts |
+| GTK urgency and skip-taskbar | Broadway protocol supports both | Publish real registry flags to host |
+| Modal/transient stacking, focus policies | Existing implementation | More conformance tests needed |
+| Maximize, tile, shade, sticky, above, fill | Existing implementation | Exhaustive action tests needed |
+| Resize hints, constraints and placement | Partial GTK/HTML implementation | Full ICCCM size increments and aspect constraints unverified |
+| Compositor, shadows, opacity, zoom | Existing CSS implementation | No XComposite or XDamage equivalents |
+| Multi-monitor navigation | Single viewport | Cannot assume access to additional physical displays |
+| X11 properties and X client kill | Broadway, not X11 | No arbitrary X server or global client grab |
+| Screenshooter and hardware display mode | Missing or browser-limited | Requires separate capture/permission or host APIs |
+| Physical global keyboard grabs | Browser-limited | OS-specific testing remains outstanding |
+
+The detailed settings inventory is in XFWM4_SETTINGS.md. Source-level implementation does not imply browser conformance.
+
+### Stage 3 verified WM host
+
+The page WM adapter in src/dom/wmHost.ts is the shared WindowList and DisplayHost
+authority for native vgtk ports. Chromium and Firefox both passed all five
+WM host smoke checks: stable GTK/HTML identities and actions, workspace actions
+and events, show-desktop idempotence, dock strut/workarea and mount lifetime,
+and removal/unknown-ID rejection. GTK minimize/restore waits for registry
+acknowledgement. The adapter publishes actual GTK PID, urgency and skip-taskbar
+metadata. The cycle filter now honors sticky membership and GTK skip-taskbar
+and skip-pager hints in source, but a real hinted client's cycling behavior
+still needs a dedicated smoke. Urgency frame blinking remains unimplemented.

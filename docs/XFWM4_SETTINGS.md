@@ -147,7 +147,7 @@ and the note says why.
 
 | Option | Status | Notes |
 | --- | --- | --- |
-| `cycle_minimum` | Not honored | skips windows with the skip pager or skip taskbar hint; neither HTML windows nor the Broadway toplevel registry have those hints, so no window would be skipped |
+| `cycle_minimum` | Honored in source | skips GTK windows with the published skip pager or skip taskbar hint; HTML windows have no such hints; browser test of a real hinted client pending |
 | `cycle_minimized` | Honored | off: minimized windows come after the others |
 | `cycle_hidden` | Honored | |
 | `cycle_workspaces` | Honored | |
@@ -173,7 +173,7 @@ and the note says why.
 | `titleless_maximize` | Honored | |
 | `tile_on_move` | Partly | the pointer at the top edge maximizes, at the sides tiles a half, in a corner a quarter; vibeOS tiles when the button comes up, xfwm4 already while it moves. Upstream tweaks-settings.c connects the toggle handler before it binds the property, so opening the Tweaks dialog with `tile_on_move` on writes `wrap_windows` false, as on a real Xfce desktop; `wrap_windows` on writes `tile_on_move` false |
 | `snap_resist` | Honored | edges resist instead of attracting |
-| `urgent_blink` | Not honored | no window has an urgency hint: Broadway's GDK has no urgency request, and HTML windows have none |
+| `urgent_blink` | Not honored visually | Broadway now publishes GTK urgency and the WM host exposes it; frame blinking is not implemented |
 | `repeat_urgent_blink` | Not honored | the same |
 | `mousewheel_rollup` | Honored | up on the title bar shades, down unshades |
 

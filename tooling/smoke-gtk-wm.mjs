@@ -513,6 +513,81 @@ const testCycleFullscreen = async () => {
 	pass('Alt+Tab from accessible iframe document');
 };
 
+const testWmHost = async () => {
+	await tab.eval(`(async()=>{window.wmProbe=(await import('/src/dom/wmHost.ts')).getWmHost();window.wmEvents=[];window.wmDisplays=[];wmProbe.windows.subscribe(e=>wmEvents.push(e));wmProbe.display.subscribe(e=>wmDisplays.push(e));})()`);
+	const snapshot = () => tab.eval('wmProbe.snapshot()');
+	await openFromMenu('Thunar (native)');
+	const native = await waitWindow('native-thunar', w => w.title === 'user - Thunar','WM host Thunar');
+	assert.equal(await tab.eval("window.vibeosApps.open('browser')"), true);
+	await tab.until('!!document.querySelector(".vo-window[data-app-id=browser]")','HTML window');
+	const ids = await tab.eval(`({gtk:document.querySelector('.vo-window[data-gtk-surface="${native.id}"]').dataset.windowId,html:document.querySelector('.vo-window[data-app-id=browser]').dataset.windowId})`);
+	await tab.until(`wmEvents.some(e=>e.type==='added'&&e.window.id===${JSON.stringify(ids.gtk)})&&wmEvents.some(e=>e.type==='added'&&e.window.id===${JSON.stringify(ids.html)})`,'both added events');
+	const info = id => snapshot().then(s=>s.windows.find(w=>w.id===id));
+	const gtk = await info(ids.gtk), html = await info(ids.html);
+	assert.ok(gtk.pid > 0 && gtk.width > 0 && html.width > 0);
+	assert.notEqual(gtk.id,html.id);
+	const action = (name,...args) => tab.eval(`wmProbe.windows[${JSON.stringify(name)}](...${JSON.stringify(args)}).then(()=>true)`);
+	await action('activate',ids.gtk);
+	await tab.until(`wmProbe.windows.list().some(w=>w.id===${JSON.stringify(ids.gtk)}&&w.active)`,'GTK activate');
+	await action('minimize',ids.gtk);
+	assert.equal((await info(ids.gtk)).minimized,true);
+	await action('unminimize',ids.gtk);
+	assert.equal((await info(ids.gtk)).minimized,false);
+	await action('maximize',ids.html);
+	assert.equal((await info(ids.html)).maximized,true);
+	await action('maximize',ids.html);
+	assert.equal((await info(ids.html)).maximized,true);
+	await action('unmaximize',ids.html);
+	assert.equal((await info(ids.html)).maximized,false);
+	pass('WM host: stable GTK/HTML IDs, PID, activation, minimize/unminimize and maximize/unmaximize');
+	if((await snapshot()).workspaces.length < 2){
+		await tab.eval("(async()=>{const {xfconf}=await import('/src/dom/xfconf.ts');xfconf.setProperty('xfwm4','/general/workspace_count',2)})()");
+		await tab.until('wmProbe.windows.listWorkspaces().length >= 2','second workspace');
+	}
+	const start = await snapshot();
+	const destination = (start.workspace+1)%start.workspaces.length;
+	await action('moveToWorkspace',ids.gtk,destination);
+	await tab.until(`wmProbe.windows.list().some(w=>w.id===${JSON.stringify(ids.gtk)}&&w.workspace===${destination})`,'workspace move');
+	await action('activateWorkspace',destination);
+	await tab.until(`wmEvents.some(e=>e.type==='workspace-changed'&&e.workspace===${destination})`,'workspace event');
+	await action('activateWorkspace',start.workspace);
+	await action('moveToWorkspace',ids.gtk,start.workspace);
+	pass('WM host: workspace actions and ordered workspace events');
+	await action('minimize',ids.gtk);
+	await action('showDesktop',true);
+	assert.equal((await snapshot()).showingDesktop,true);
+	assert.equal((await info(ids.html)).minimized,true);
+	await tab.until("wmEvents.some(e=>e.type==='showing-desktop-changed'&&e.showing)",'show desktop event');
+	await action('showDesktop',true);
+	await action('showDesktop',false);
+	assert.equal((await info(ids.gtk)).minimized,true);
+	assert.equal((await info(ids.html)).minimized,false);
+	await tab.until("wmEvents.some(e=>e.type==='showing-desktop-changed'&&!e.showing)",'restore desktop event');
+	pass('WM host: idempotent show desktop preserves previously minimized windows');
+	const before = await tab.eval('wmProbe.display.monitors()[0]');
+	const reserved = Math.max(before.workarea.y+70,100);
+	await tab.eval(`(()=>{const d=wmProbe.display;const id=d.activeMonitor();window.removeDock=d.mountDock('probe-dock',document.createElement('div'),id);window.removeDesktop=d.mountDesktop('probe-desktop',document.createElement('div'),id);window.removePopup=d.mountPopup('probe-popup',document.createElement('div'),id);d.setStrut('probe-dock',{monitorId:id,edge:'top',size:${reserved},start:0,end:${before.width}})})()`);
+	await tab.until(`wmDisplays.some(m=>m[0].workarea.y===${reserved})`,'display workarea event');
+	await action('maximize',ids.html);
+	const maximized = await info(ids.html);
+	assert.equal(maximized.y,reserved);
+	assert.equal(maximized.width,before.workarea.width);
+	assert.equal((await tab.eval('wmProbe.display.monitors()[0]')).height,before.height);
+	assert.equal(await tab.eval('document.querySelectorAll("[data-wm-mount]").length'),3);
+	await tab.eval('(()=>{removeDock();removeDesktop();removePopup()})()');
+	await tab.until(`wmProbe.display.monitors()[0].workarea.y===${before.workarea.y}`,'strut removed');
+	assert.equal((await info(ids.html)).y,before.workarea.y);
+	assert.equal(await tab.eval('document.querySelectorAll("[data-wm-mount]").length'),0);
+	pass('WM host: dock struts change workarea and maximized bounds, unmount restores; desktop/popup mounts');
+	await action('close',ids.html);
+	await tab.until(`wmEvents.some(e=>e.type==='removed'&&e.id===${JSON.stringify(ids.html)})`,'HTML removed event');
+	assert.equal(await tab.eval(`wmProbe.windows.activate(${JSON.stringify(ids.html)}).then(()=>false,()=>true)`),true);
+	await action('unminimize',ids.gtk);
+	await action('close',ids.gtk);
+	await tab.until(`wmEvents.some(e=>e.type==='removed'&&e.id===${JSON.stringify(ids.gtk)})`,'GTK removed event');
+	pass('WM host: removed events and unknown window rejection');
+};
+
 try {
 	await mkdir(shots, {recursive: true});
 	if(process.env.VIBEOS_WM_BROWSER === 'firefox'){
@@ -568,7 +643,10 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
-	if(process.env.VIBEOS_COMMAND_ONLY === '1'){
+	if(process.env.VIBEOS_WM_HOST_ONLY === '1'){
+		await testWmHost();
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else if(process.env.VIBEOS_COMMAND_ONLY === '1'){
 		await testCommandShortcuts();
 		assert.deepEqual(errors, [], 'uncaught errors on the page');
 	}else if(process.env.VIBEOS_CYCLE_ONLY === '1'){
