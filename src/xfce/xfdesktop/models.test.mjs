@@ -164,3 +164,46 @@ test('position configs match monitor ID, then unique size, then exact geometry',
 	const ambiguous = { id: 'new', displayName: 'New', geometry: { x: 200, y: 0, width: 100, height: 100 } };
 	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
 });
+
+import { XfdesktopFileUtils, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
+
+test('file names, MIME checks and transfer lists preserve upstream behavior', async () => {
+	assert.equal(isDesktopFile({ name: 'a.desktop', mimeType: 'application/x-desktop' }), true);
+	assert.equal(isDesktopFile({ name: 'a.directory', mimeType: 'application/x-desktop' }), false);
+	assert.equal(fileIsExecutable({ name: 'a.sh', executable: true, mimeType: 'application/x-shellscript' }, (type, parent) => type === parent), true);
+	assert.equal(fileIsExecutable({ name: 'a.txt', executable: true, mimeType: 'text/plain' }, (type, parent) => type === parent), false);
+	assert.equal(await nextNewFileName('/d/a.tar.gz', async (file) => ['/d/a.tar.gz', '/d/a.tar 1.gz'].includes(file)), '/d/a.tar 2.gz');
+	assert.equal(await nextNewFileName('/d/.hidden', async (file) => file === '/d/.hidden'), '/d/.hidden 1');
+	assert.deepEqual(fileListToUriArray(['/Desktop/a b#?.txt', 'trash:///']), ['file:///Desktop/a%20b%23%3F.txt', 'trash:///']);
+	assert.deepEqual(fileListFromString('# comment\r\nfile:///a\r\n\r\nfile:///b'), ['file:///a', 'file:///b']);
+	assert.deepEqual(buildTransferFileLists('copy', ['/d/a', null, '/d/b'], '/target'), { sourceFiles: ['/d/a', '/d/b'], destFiles: ['/target/a', '/target/b'] });
+	assert.deepEqual(buildTransferFileLists('move', ['/d/a', '/d/b'], '/target'), { sourceFiles: ['/d/a', '/d/b'], destFiles: ['/target'] });
+});
+
+test('file manager calls match upstream XML and fall back only for open folders', async () => {
+	const calls = [];
+	const opens = [];
+	const bus = { call: async (...args) => { calls.push(args); if (args[3] === 'ShowFolders') throw new Error('service unavailable'); return []; } };
+	const utils = new XfdesktopFileUtils(bus, { openUri: async (uri) => opens.push(uri) }, '');
+	await utils.openFolders(['/Desktop'], 42);
+	assert.deepEqual(calls[0], ['org.freedesktop.FileManager1', '/org/freedesktop/FileManager1', 'org.freedesktop.FileManager1', 'ShowFolders', 'ass', [['file:///Desktop'], '_TIME42']]);
+	assert.deepEqual(opens, ['file:///Desktop']);
+	await utils.renameFile('/Desktop/a', 42);
+	await utils.unlinkFiles(['/Desktop/a'], 42);
+	await utils.trashFiles(['/Desktop/a'], 42);
+	await utils.emptyTrash(42);
+	await utils.launch('/Desktop/a', 42);
+	await utils.transferFiles('move', ['/Desktop/a'], ['/target'], 42);
+	await utils.transferFiles('copy', ['/Desktop/a'], ['/target/a'], 42);
+	await utils.transferFiles('link', ['/Desktop/a'], ['/target'], 42);
+	assert.deepEqual(calls.slice(1).map(([dest, path, iface, method, sig, args]) => [iface, method, sig, args]), [
+		['org.xfce.FileManager', 'RenameFile', 'sss', ['file:///Desktop/a', '', '_TIME42']],
+		['org.xfce.FileManager', 'UnlinkFiles', 'sasss', ['', ['file:///Desktop/a'], '', '_TIME42']],
+		['org.xfce.Trash', 'MoveToTrash', 'asss', [['file:///Desktop/a'], '', '_TIME42']],
+		['org.xfce.Trash', 'EmptyTrash', 'ss', ['', '_TIME42']],
+		['org.xfce.FileManager', 'LaunchFiles', 'sasss', ['/Desktop', ['file:///Desktop/a'], '', '_TIME42']],
+		['org.xfce.FileManager', 'MoveInto', 'sassss', ['', ['file:///Desktop/a'], 'file:///target', '', '_TIME42']],
+		['org.xfce.FileManager', 'CopyTo', 'sasasss', ['', ['file:///Desktop/a'], ['file:///target/a'], '', '_TIME42']],
+		['org.xfce.FileManager', 'LinkInto', 'sassss', ['', ['file:///Desktop/a'], 'file:///target', '', '_TIME42']],
+	]);
+});
