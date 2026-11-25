@@ -37,8 +37,9 @@ XFCE. In the full build `src/dom/appRegistry.ts` maps the HTML
 - The script also writes the system channel
   `/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml` from xfwm4's
   `defaults/defaults` file, with the vibeOS defaults (below) over it. On X11
-  xfwm4 writes its defaults into the channel when it starts; no xfwm4 runs
-  here, so the dialogs read them from this file.
+  xfwm4 writes its defaults into the channel when it starts; the session's
+  `xfwm4` (see "Set matching Xfwm4 theme" below) starts no window manager,
+  so the dialogs read them from this file.
 - `xfce4-keyboard-shortcuts.xml` of libxfce4ui 4.21.9 goes to the same
   directory: the Keyboard tab resets to its `/xfwm4/default` tree.
 - The three programs are members of the session's `gtk-apps` shared module
@@ -230,6 +231,22 @@ and the note says why.
 | `double_click_time`, `double_click_distance` | Honored | the title bar double click |
 | `cycle_apps_only` | Honored | one entry per application in the cycle popup |
 | `sync_to_vblank`, `vblank_mode` | Not honored | the browser paints at its own refresh |
+
+### xfce4-appearance-settings: Set matching Xfwm4 theme
+
+The Style tab of Appearance has the row "Set matching Xfwm4 theme if there is
+one" (`xfwm4_sync`), a switch bound to `/Xfce/SyncThemes` in the xsettings
+channel. xfce4-settings shows the row only when `g_find_program_in_path
+("xfwm4")` finds a program (`dialogs/appearance-settings/main.c`), so the
+session has a `/usr/bin/xfwm4` (`wasm/xfce/vibeos-session-wasm/xfwm4.c`). It
+takes xfwm4 4.20.0's options, prints its version for `--version`, and exits 0
+for a plain start and for `--replace`: the HTML window manager manages the
+display and stays the one window manager. xfce4-session's failsafe session
+in vibeOS does not list it.
+
+| Option | Status | Notes |
+| --- | --- | --- |
+| `/Xfce/SyncThemes` (xsettings channel) | Honored | off by default: xfce4-settings' `xsettings.xml` has no value and the dialog reads a missing one as false. On, picking a GTK theme also writes `/general/theme`: the name of the GTK theme when the theme has `xfwm4/themerc` (Arc, Arc-Dark, Arc-Darker, Arc-Lighter), `Default` for Adwaita and Adwaita-dark, nothing for the others (HighContrast). Turning the switch on applies the selected theme at once, turning it off writes `Default`. The bridge carries `/general/theme` to the HTML store and the title bars change. The "Xfwm4 theme" link in the label opens `xfwm4-settings` |
 
 ## Keyboard actions
 
