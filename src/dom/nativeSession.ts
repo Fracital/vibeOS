@@ -20,6 +20,7 @@ import { setGtkWmIdentity } from './gtkWm';
 import type { GtkWmIdentity, GtkWmOwner } from './gtkWm';
 import { nativeDataDirs } from './appRegistry';
 import { xfconf } from './xfconf';
+import { watchNativeXsettings } from './nativeXsettings';
 import {
 	nativeAppfinderIcon,
 	nativeGtkIcon,
@@ -216,6 +217,8 @@ interface RunningSession {
 	timer: number;
 	dead: boolean;
 	unmirror?: () => void;
+	// ends the native xsettings monitor (nativeXsettings.ts)
+	stopXsettings: () => void;
 }
 
 let current: RunningSession | null = null;
@@ -361,6 +364,7 @@ const teardown = (session: RunningSession) => {
 	session.unmirror?.();
 	session.unmirror = undefined;
 	window.clearInterval(session.timer);
+	session.stopXsettings();
 	const child = frameWindow(session.iframe);
 	try {
 		if (child) window.vibeosGtkWm?.detach(child);
@@ -398,7 +402,13 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 	iframe.dataset.gtkWmTitle = 'vibeOS session';
 	iframe.dataset.gtkWmIcon = nativeGtkIcon;
 	setGtkWmIdentity(iframe, (owner) => identify(iframe, owner));
-	const session: RunningSession = { iframe, ready: Promise.resolve(null as never), timer: 0, dead: false };
+	const session: RunningSession = {
+		iframe,
+		ready: Promise.resolve(null as never),
+		timer: 0,
+		dead: false,
+		stopXsettings: () => {},
+	};
 	current = session;
 	const controller = new AbortController();
 	session.ready = (async () => {
@@ -444,6 +454,8 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 				console.warn('vibeOS session: a ready listener failed', error);
 			}
 		}
+		// the HTML windows follow the native Appearance settings
+		if (!session.dead) session.stopXsettings = watchNativeXsettings(ready);
 		// the frame's document went away (it cannot be navigated by the user,
 		// but a crashed renderer or a removed frame ends the session)
 		session.timer = window.setInterval(() => {

@@ -322,7 +322,7 @@ the theme and cursor vibeOS shows.
 | `xfce4-appfinder` | yes | also `xfrun4` (collapsed mode) |
 | `gtk-client` | yes | the GTK demo program as a process |
 | `xfce4-settings-manager` | yes | starts its dialogs with `g_spawn` |
-| `xfce4-appearance-settings`, `xfce4-mime-settings`, `xfce4-settings-editor`, `xfce4-mime-helper` | yes | get `GTK_MODULES=xfsettingsd-gtk-settings-sync` |
+| `xfce4-appearance-settings`, `xfce4-mime-settings`, `xfce4-settings-editor`, `xfce4-mime-helper` | yes | |
 | `xfce4-notifyd` | yes | started with the session |
 | `xfce4-notifyd-config` | yes | |
 | `notify-send` | no | |
@@ -386,7 +386,8 @@ did. Thunar sent 33 `GetProperty` calls at start and now sends none
 (counted with `G_DBUS_DEBUG=message`); in a CPU profile of a Thunar start
 they were about 1.2 s of 2 s, each one a round trip through the page to
 xfconfd's worker.
-`xfsettingsd` is not built for wasm32, so it is not part of the session.
+`xfsettingsd` is not built for wasm32, so it is not part of the session;
+its GTK module takes its place ("Live settings" below).
 
 ### Shared GTK modules
 
@@ -433,10 +434,9 @@ has it, and `-s` settings that differ, except the memory and stack sizes
 (the largest wins, so xfce4-notifyd now starts with 256 MiB like the
 panel) and the export and module API lists (the union).
 `gtk-module-dlfcn.c` is `self-dlfcn.c` plus the GTK settings sync module
-linked into the settings dialogs; GTK opens that module only when
-`GTK_MODULES` names it, which `vibeos-session.mjs` sets for the settings
-dialogs alone, so the application finder and the others in `gtk-apps` see
-the same `dlopen ()` as before.
+linked into the settings dialogs. The other programs get the same module
+through `gtk-settings-sync-loader.o` and `--wrap=dlopen,__dlsym,dlclose`
+("Live settings"), which leaves each program's own `dlopen ()` as it was.
 
 Why not Emscripten dynamic linking (one GTK side module for every
 program): `docs/XFCE_PANEL_WASM.md`, "Why static plugins". The archives
@@ -528,6 +528,89 @@ loads no other module and finds its own functions through the self-dlsym
 table, and the flag made the panel export every function, with a
 JavaScript wrapper for each in its 3 MB loader.
 
+### Live settings
+
+On X11, xfsettingsd owns the XSETTINGS selection, and every GTK program
+reads the `xsettings` channel (theme, icon theme, fonts, DPI) from it.
+GDK's Broadway backend has no XSETTINGS. xfce4-settings has a GTK module
+for displays without it, `xfsettingsd-gtk-settings-sync`
+(`xfsettingsd/gtk-settings-module.c`): loaded through `GTK_MODULES`, it
+reads the channel from xfconfd into `GtkSettings` and follows
+`PropertyChanged`. The session gives it to every GTK program:
+
+- Stage 3 links `gtk-settings-module.o`, `libsettings-common.a` and
+  `gtk-settings-sync-loader.o` into every program whose link has libxfconf-0
+  and the Broadway client (`relink_saved`, `link_about`): Thunar, Mousepad,
+  xfce4-terminal, the panel, xfdesktop, xfce4-notifyd, the settings
+  dialogs, the application finder, xfce4-session and xfce4-about.
+  `gtk-client` has no xfconf and no module.
+- wasm32 has no dynamic loader. GTK opens
+  `/usr/lib/gtk-3.0/modules/libxfsettingsd-gtk-settings-sync.so`, a text
+  descriptor whose first line is `#!vibeos-linked-gtk-module`. The link
+  wraps `dlopen ()`, `__dlsym ()` and `dlclose ()` with the loader, which
+  answers for that descriptor with the module's renamed entry points
+  (`gtk_module_init`, `g_module_check_init`) and passes every other call to
+  the program's own `dlopen ()` (`self-dlfcn.o`, `thunarx-module-dlfcn.o`,
+  `mousepad-dlfcn.o` or `gtk-module-dlfcn.o`).
+- `vibeos-session.mjs` sets `GTK_MODULES=xfsettingsd-gtk-settings-sync`
+  for every display program it starts, except `gtk-client`, unless the
+  caller set `GTK_MODULES`. Programs started by the panel, xfdesktop, the
+  settings manager or a shell in the terminal inherit it.
+
+Appearance (`xfce4-appearance-settings`) writes `/Net/ThemeName`,
+`/Net/IconThemeName`, `/Gtk/FontName` and the rest to xfconfd, and the
+running panel, xfdesktop, Thunar, the terminal, Mousepad and the dialogs
+restyle within a second, without a restart.
+
+Inside vibeOS (`src/dom/nativeXsettings.ts`), the page runs one
+`xfconf-query -c xsettings -m -v` in the session and copies each change of
+a property both sides mean the same way (theme, icon theme, fonts,
+antialiasing, hinting, DPI, button and menu images, header bars, event
+sounds, scaling factor; not the cursor properties or `/Mouse/Speed`) into
+the HTML `xsettings` channel (`src/dom/xfconf.ts`), which
+`src/dom/gtkTheme.ts` applies to the HTML windows and
+`data-gtk-theme` on `<html>`. A reset property reads its system default
+with `xfconf-query -p`. The monitor is started again up to 3 times, 1 s
+apart, when it exits. Only changes travel: at the first start the HTML
+windows keep their stored theme until Appearance changes the native one.
+
+### Themes and icons
+
+The root file system has these GTK 3 themes: Adwaita, Adwaita-dark and
+HighContrast (GTK's builtin ones) and Arc, Arc-Dark, Arc-Darker and
+Arc-Lighter (stage 2 copies `gtk-3.0/` of Debian's arc-theme from the
+build host). The HTML theme palettes (`src/dom/gtkTheme.ts`) cover the
+same names. The icon themes are Tango (the default), HighContrast and
+hicolor; Adwaita is installed hidden, as upstream, for the fallback chain.
+
+The wasm gdk-pixbuf has no SVG loader, so GTK skips every `.svg` in an
+icon theme. `icon-data.mjs` (stage 2) installs:
+
+- hicolor application icons where each component's meson.build puts them
+  (`hicolor/NxN/apps`), PNGs from the upstream checkouts and SVGs rendered
+  with sharp at 16, 24, 32, 48, 64, 96 and 128 px: Thunar, xfwm4
+  (`org.xfce.xfwm4`, `org.xfce.workspaces`, `org.xfce.xfwm4-tweaks`; the
+  16, 48 and 128 px PNGs that `build-xfwm4-settings-wasm.sh` installs stay,
+  and the other sizes are rendered from the same xfwm4 4.20.0 tarball),
+  xfce4-notifyd, garcon and every xfce4-settings icon. A size a program's
+  own tree installed is never replaced. thunar-volman and
+  tumbler are not built, so `org.xfce.volman` and `org.xfce.tumbler` come
+  from the build host's Debian packages. xfce4-about's component list names
+  all of these.
+- xfce4-notifyd's symbolic status icons, encoded with
+  `gtk-encode-symbolic-svg` into `.symbolic.png` at 16, 24, 32 and 48 px.
+- Adwaita: GTK 3 looks up a name in the selected theme, then Adwaita,
+  gnome and hicolor, and on a stock system the symbolic icons of Thunar's
+  toolbar, the panel and the dialogs come from Adwaita. Debian's
+  adwaita-icon-theme (48.1) ships SVGs only; they are rendered at 16, 24,
+  32, 48 and 64 px (full color) and encoded at 16, 24, 32 and 48 px
+  (symbolic), with an index.theme listing those fixed size directories.
+
+Thunar's own build used to copy its icons to `hicolor/NxN/NAME.png`, a
+directory no index.theme lists, so its window and About icons were
+missing; `build-thunar-wasm.sh` now installs them in `apps` and
+`stock/navigation`.
+
 ### Startup
 
 xfconfd is linked with `xfconfd-ready.c` (`--wrap=g_bus_own_name`): when
@@ -592,6 +675,10 @@ Measured on the build of 2026-11-24:
   content stored as 10,448,722 bytes (each distinct content once). The data
   packages of the separate runtimes hold about 48.6 MB for the same
   programs.
+  On 2026-11-25 the Arc themes, the Adwaita fallback icons and the Xfce
+  component icons ("Themes and icons") took it from 13,131,506 to
+  16,922,823 bytes (gzip -9: 6,125,570 to 8,061,127 bytes): 11,861 files
+  and 309 directories, 23,999,912 bytes of content.
 - The six runtimes whose programs the session runs (Thunar 40.76 MiB,
   Mousepad 36.29 MiB, xfce4-appfinder 50.06 MiB, xfce4-notifyd 54.72 MiB,
   xfce4-terminal 32.79 MiB, xfce4-settings 116.91 MiB) take 331.53 MiB
@@ -634,8 +721,10 @@ exit 0. The same programs inside the vibeOS page are checked by
 
 ## What does not work
 
-- `xfsettingsd` does not exist here; only the settings programs apply the
-  xsettings channel to themselves.
+- `xfsettingsd` does not exist here; its GTK module applies the xsettings
+  channel in each program ("Live settings"). Its other parts (keyboard
+  shortcuts, displays, pointers, the xfwm4 theme sync of `/Xfce/SyncThemes`)
+  are not there.
 - Standalone, Thunar's Open Terminal Here runs `xfce-open`, which is not part of the
   session (libxfce4ui's xfce-open is not linked as a process; inside vibeOS
   `xfce-open` is a vibeOS command in the session's `/bin`,
@@ -658,9 +747,15 @@ exit 0. The same programs inside the vibeOS page are checked by
   ~/x.txt` fails with "can't open '~/x.txt'"; `$HOME/x.txt` works.
 - Programs started from the terminal write their GLib warnings to it (their
   stderr is the pty), as on a desktop.
-- The settings programs get `GTK_MODULES=xfsettingsd-gtk-settings-sync`
-  only when the page starts them (or a program they start); one started
-  from the shell does not follow theme changes live.
+- A GTK program gets `GTK_MODULES=xfsettingsd-gtk-settings-sync` from the
+  page or from its parent's environment; one started with `env -i` or a
+  cleared `GTK_MODULES` does not follow theme changes live.
+- Icons of programs the session does not have (gvim, the display settings
+  dialog's `xfce-display-*`) are not installed. An audit of the icon names
+  in the Thunar, xfdesktop, xfce4-panel, xfce4-settings, Mousepad and
+  libxfce4ui sources against the root file system (Tango, Adwaita, gnome,
+  hicolor, PNG only) found no other full color name that Debian's Tango,
+  Adwaita or hicolor has and the session lacks.
 - The other runtimes in `public/native` (GTK, xfce4-panel, xfce4-session,
   the combined desktop, xfdesktop) keep their own pages and the kernel
   copies they were built with until they are rebuilt. Their build scripts

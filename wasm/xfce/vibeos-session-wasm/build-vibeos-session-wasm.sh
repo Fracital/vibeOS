@@ -131,6 +131,15 @@ xfconfd_ready_obj="$obj/xfconfd-ready.o"
 # (patches/xfconf-4.21.2-cache-prefetched-misses.patch). The object goes in
 # ahead of libxfconf-0.a, so the archive's own xfconf-cache.c.o is not used.
 xfconf_cache_obj="$obj/xfconf-cache.o"
+# every GTK program that links libxfconf-0: xfce4-settings' GTK module
+# xfsettingsd-gtk-settings-sync (upstream xfsettingsd/gtk-settings-module.c,
+# compiled by build-xfce-settings-wasm.sh) and the loader that lets GTK_MODULES
+# open it (gtk-settings-sync-loader.c), so the xsettings channel applies to
+# every running program, as xfsettingsd does on X11
+sync_loader_obj="$obj/gtk-settings-sync-loader.o"
+sync_loader_wraps=(dlopen __dlsym dlclose)
+sync_module_obj="$parity/xfce-settings-wasm/gtk-settings-module.o"
+sync_common_lib="$parity/xfce-settings-wasm/build/common/libsettings-common.a"
 
 # wasm-ld can emit invalid code for a --wrap whose __real_ symbol nothing
 # else pulls in (build-terminal-wasm.sh validate_wasm): every module is
@@ -218,9 +227,11 @@ stage1() {
 	# shellcheck disable=SC2046
 	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gio-2.0) -c "$here/xfconfd-ready.c" -o "$xfconfd_ready_obj" \
 		>> "$logs/runtime-compile.log" 2>&1 || fail "xfconfd-ready.c (see $logs/runtime-compile.log)"
+	emcc -pthread -O2 -g -Wall -c "$here/gtk-settings-sync-loader.c" -o "$sync_loader_obj" \
+		>> "$logs/runtime-compile.log" 2>&1 || fail "gtk-settings-sync-loader.c (see $logs/runtime-compile.log)"
 	xfconf_cache_object
 	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
-	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o"
+	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o, gtk-settings-sync-loader.o"
 }
 
 # --------------------------------------------------------------------
@@ -430,6 +441,12 @@ proc_link=(
 	"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,instantiateWasm,print,printErr,preRun,onExit,onAbort]"
 )
 
+sync_objects() {
+	[[ -s "$sync_loader_obj" ]] || fail "missing $sync_loader_obj (run --stage=1)"
+	[[ -s "$sync_module_obj" && -s "$sync_common_lib" ]] ||
+		fail "missing $sync_module_obj or $sync_common_lib (run build-xfce-settings-wasm.sh)"
+}
+
 # writes $work/NAME-link.sh, the session link of a program from its saved
 # link (relink.py)
 relink_saved() {
@@ -451,6 +468,13 @@ relink_saved() {
 	if grep -Eq -- '(libxfconf-0\.a|-lxfconf-0)\b' "$script"; then
 		[[ -s "$xfconf_cache_obj" ]] || fail "missing $xfconf_cache_obj (run --stage=1)"
 		extra_objs+=" $xfconf_cache_obj"
+		if grep -q -- '-lvibeos-broadway-wasm-client' "$script"; then
+			sync_objects
+			extra_objs+=" $sync_loader_obj $sync_common_lib"
+			# the settings dialogs' own links have the module already
+			grep -q 'gtk-settings-module\.o' "$script" || extra_objs+=" $sync_module_obj"
+			extra_wraps+=" ${sync_loader_wraps[*]}"
+		fi
 	fi
 	if [[ "$name" == xfce4-terminal ]]; then
 		[[ -s "$vte_obj" ]] || fail "missing $vte_obj (run --stage=1)"
@@ -523,7 +547,9 @@ link_about() {
 	# XfceTitledDialog by its *_get_type (), self dlsym)
 	# shellcheck disable=SC2046,SC2086
 	[[ -s "$xfconf_cache_obj" ]] || fail "missing $xfconf_cache_obj (run --stage=1)"
+	sync_objects
 	emcc "$about/main.o" "${runtime_objs[@]}" "$xfconf_cache_obj" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
+		"$sync_loader_obj" "$sync_module_obj" "$sync_common_lib" "${sync_loader_wraps[@]/#/-Wl,--wrap=}" \
 		"$obj/self-dlfcn.o" "$about/self-symbols.o" "$frame_obj" \
 		$broadway_libs -L"$prefix/lib" -Wl,--whole-archive -lxfce4ui-2 -Wl,--no-whole-archive \
 		$(pkg-config --libs --static libxfce4ui-2 libxfce4util-1.0 gtk+-3.0) \

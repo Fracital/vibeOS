@@ -80,10 +80,16 @@ const sessionEnv = {
 	// window to vibeOS (docs/GTK_WINDOW_MANAGER.md)
 	...(wm ? { VIBEOS_GTK_WM: '1' } : {})
 };
-// xfce4-settings' GTK module (xfsettingsd-gtk-settings-sync: applies the
-// xsettings channel to GtkSettings) is linked into the settings programs
-// only, so only they, and the dialogs they start, get it
-const settingsPrograms = new Set(['xfce4-settings-manager', 'xfce4-appearance-settings', 'xfce4-mime-settings', 'xfce4-settings-editor', 'xfce4-mime-helper', 'xfwm4-settings', 'xfwm4-tweaks-settings', 'xfwm4-workspace-settings']);
+// xfce4-settings' GTK module (xfsettingsd-gtk-settings-sync) applies the
+// xsettings channel to GtkSettings and follows its changes, the part of
+// xfsettingsd a Broadway display needs: every GTK program that links
+// libxfconf-0 has it linked in (build-vibeos-session-wasm.sh,
+// gtk-settings-sync-loader.c), so a theme, icon theme or font chosen in
+// Appearance applies to the running panel, desktop and applications. The
+// programs it starts inherit it with the environment. gtk-client (the GTK
+// demo) has no xfconf and so no module.
+const settingsSyncModule = 'xfsettingsd-gtk-settings-sync';
+const noSettingsSync = new Set(['gtk-client']);
 
 const lines = [];
 const log = (text)=>{
@@ -269,7 +275,7 @@ function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0,
 	const all = { ...sessionEnv, ...env };
 	const found = findProgram(String(argv[0]), all);
 	if(found == null || (nativeOnly && found.name === hostProgram))throw new Error(`spawn: no program ${argv[0]}`);
-	if(settingsPrograms.has(found.name) && all.GTK_MODULES == null)all.GTK_MODULES = 'xfsettingsd-gtk-settings-sync';
+	if(programs[found.name]?.display && !noSettingsSync.has(found.name) && all.GTK_MODULES == null)all.GTK_MODULES = settingsSyncModule;
 	const terminal = tty ? openTerminal(tty) : null;
 	const pipes = !terminal && pipe ? [1, 2].map((fd)=>openOutput(fd, pipe)) : [];
 	const fds = terminal ? [0, 1, 2].map((fd)=>({ fd, id: terminal.slave, flags: O_RDWR })) : pipes.map((p, i)=>({ fd: i + 1, id: p.w, flags: O_WRONLY }));
