@@ -13,3 +13,12 @@ test('live session FS shares mutable files and reads the packed root without wri
 	assert.equal(await fs('write','/home/user/a','yes'),'live');
 	assert.deepEqual(calls,[['write','/home/user/a','yes']]);
 });
+
+test('worker procfs facade receives the registered caller PID',async()=>{
+	const calls=[];
+	const fs=createSessionFiles({index:{dirs:[],links:[]},byPath:new Map()}, {}, {
+		readProc:async(...args)=>{calls.push(args);return new Uint8Array([1]);},
+	},'/home/guest');
+	assert.deepEqual(await fs('read','/proc/self/status',undefined,321),new Uint8Array([1]));
+	assert.deepEqual(calls,[['read','/proc/self/status',321]]);
+});

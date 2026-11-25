@@ -284,3 +284,16 @@ test('kernel process registration unwinds on startup failure and normal exit',as
 	await runtime.launch(['taskmanager']);await runtime.viewClosed('taskmanager');await runtime.dispose();
 	assert.deepEqual(released,[['panel',102,1,0],['taskmanager',103,0,0]]);
 });
+
+test('native launch returns actual PID and scopes guest services until controller exit',async()=>{
+	const seen=[];
+	const {runtime,adapter}=fixture([descriptor('taskmanager',(_host,ctx)=>{
+		seen.push(['start',ctx.services.marker,ctx.pid]);return {dispose(){seen.push(['dispose']);}};
+	},{startup:'on-demand'})],'?native-taskmanager=1');
+	adapter.registerProcess=async()=>321;
+	adapter.scopeProcessServices=(pid,shared)=>({services:{...shared,marker:pid},dispose(){seen.push(['scope dispose']);}});
+	adapter.unregisterProcess=async()=>seen.push(['unregister']);
+	assert.deepEqual(await runtime.launchInstance(['taskmanager']),{instanceId:'taskmanager',pid:321});
+	await runtime.viewClosed('taskmanager');
+	assert.deepEqual(seen,[['start',321,321],['dispose'],['unregister'],['scope dispose']]);
+});

@@ -356,7 +356,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(load){actionsModule=await load();actions=actionsModule.virtualSessionActions();}
 			else if(descriptors.has('session'))throw Error('Native session page action adapter is missing');
 			const fs=createSessionFiles(value.rootfs,value.files,value.kernel,value.home);
-			rpc.handle('guest.fs',(op,path,data)=>fs(op,path,data));
+			rpc.handle('guest.fs',(op,path,data,pid=0)=>{
+				if(pid!==0&&![...processIds.values()].includes(pid))throw Error('Unknown native controller PID');
+				return fs(op,path,data,pid);
+			});
 			const wm=getWmHost();
 			// The snapshot and subscriptions are captured synchronously.
 			const snapshot:WmSnapshot=wm?{...wm.snapshot(),monitors:wm.display.monitors(),activeMonitor:wm.display.activeMonitor()}:{windows:[],workspaces:[],workspace:0,showingDesktop:false,monitors:[]};

@@ -67,7 +67,11 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
 		// A PID-returning guest launch requires the kernel registration seam.
 		// Do not return an invented PID for a worker-owned view.
-		if(runtime?.replaces(argv[0]))throw Error('Native PID registration is not available for '+argv[0]);
+		if(registry?.route(search,argv)==='gui'){
+			const result=await requireRuntime().launchInstance(argv);
+			if(result?.pid===undefined)throw Error('Native controller did not register a PID');
+			return result.pid;
+		}
 		return rpc.call<number>('guest.spawn',[argv,options]);
 	};
 	const statusIcons:StatusIcons={
@@ -103,7 +107,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 			async launch(entry,options){
 				let argv=desktopExec(entry,options);
 				if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
-				if(!await runtime?.launch(argv))await spawn(argv,{cwd:entry.pathDirectory});
+				await spawn(argv,{cwd:entry.pathDirectory});
 			},
 			async openUri(uri){await spawn(['xfce-open',uri]);},
 		},
@@ -127,6 +131,10 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	runtime=new NativePortRuntime(registry,search,{
 		services,connectDBus,readDBusBody:readBody,
 		registerProcess:(id,argv)=>rpc.call<number>('process.register',[id,argv]),
+		scopeProcessServices(pid,shared){
+			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
+			return {services:{...shared,fs},dispose:()=>fs.dispose()};
+		},
 		unregisterProcess:(id,pid,code,signal)=>rpc.call<void>('process.unregister',[id,pid,code,signal]),
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),
 		async listenNativeIce(path,accept){

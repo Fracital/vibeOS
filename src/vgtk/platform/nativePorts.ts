@@ -163,6 +163,7 @@ export interface NativePortAdapter {
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
 	registerProcess?(instanceId:string,argv:readonly string[]):Promise<number>;
+	scopeProcessServices?(pid:number,services:PlatformServices):{services:PlatformServices;dispose():void};
 	unregisterProcess?(instanceId:string,pid:number,code:number,signal:number):Promise<void>;
 	spawnGuest?(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):Promise<number>;
 }
@@ -170,6 +171,7 @@ interface ActivePort {
 	port: NativePortDescriptor;
 	handle: NativePortHandle;
 	pid?:number;
+	releaseServices?():void;
 	invalidate(): void;
 }
 
@@ -233,13 +235,15 @@ export class NativePortRuntime {
 		};
 		let handle: NativePortHandle | undefined;
 		let pid:number|undefined;
+		let scope:ReturnType<NonNullable<NativePortAdapter["scopeProcessServices"]>>|undefined;
 		try {
 			if(this.adapter.registerProcess){
 				pid=await this.adapter.registerProcess(instanceId,argv);
 				if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid native process identity');
 			}
+			if(pid!==undefined)scope=this.adapter.scopeProcessServices?.(pid,this.services);
 			handle = await port.start(host, {
-				id: instanceId, instanceId, portId: port.id, services: this.services, search: this.search, argv: [...argv],pid,
+				id: instanceId, instanceId, portId: port.id, services: scope?.services??this.services, search: this.search, argv: [...argv],pid,
 				send: (type: string, payload?: CloneValue) => {
 					if (live && !this.disposed) this.adapter.send(instanceId, structuredClone({type, payload}));
 				},
@@ -250,10 +254,10 @@ export class NativePortRuntime {
 				this.directXfconf = new XfconfClient(handle.transport);
 				this.services.xfconf = this.directXfconf;
 			}
-			this.handles.set(instanceId, { port, handle,pid, invalidate: () => { live = false; } });
+			this.handles.set(instanceId, { port, handle,pid,releaseServices:scope&&(()=>scope?.dispose()), invalidate: () => { live = false; } });
 		} catch (error) {
 			live = false;
-			try { await this.bootModals.get(instanceId)?.cancel(); await handle?.dispose(); } finally { try{await this.adapter.closeView(instanceId);}finally{try{if(pid!==undefined)await this.adapter.unregisterProcess?.(instanceId,pid,1,0);}finally{this.emitExit(instanceId);}} }
+			try { await this.bootModals.get(instanceId)?.cancel(); await handle?.dispose(); } finally { try{await this.adapter.closeView(instanceId);}finally{try{if(pid!==undefined)await this.adapter.unregisterProcess?.(instanceId,pid,1,0);}finally{scope?.dispose();this.emitExit(instanceId);}} }
 			throw error;
 		}
 	}
@@ -294,17 +298,17 @@ export class NativePortRuntime {
 		if(!Number.isSafeInteger(io.pid)||io.pid<=0)throw Error('Native CLI requires an allocated kernel PID');
 		return validateCliResult(await port.cli.run(io,this.services));
 	}
-	async launch(argv: readonly string[]): Promise<boolean> {
-		const id = this.registry.program(argv[0] ?? '');
-		const port = id && this.selected.get(id);
-		if (!port) return false;
-		const route=this.registry.route(this.search,argv);
-		if(route==='cli')throw Error('Native CLI requires kernel invocation: '+argv[0]);
-		if(route==='wasm')return false;
-		const instanceId = port.instancePolicy === 'per-launch' ? port.id + ':' + this.nextInstance++ : port.id;
-		await this.serial(instanceId, () => this.start(port, argv, instanceId));
-		return true;
+	async launchInstance(argv:readonly string[]):Promise<{instanceId:string;pid?:number}|undefined>{
+		const id=this.registry.program(argv[0]??''),port=id&&this.selected.get(id);
+		if(!port||this.registry.route(this.search,argv)==='wasm')return undefined;
+		if(this.registry.route(this.search,argv)==='cli')throw Error('Native CLI requires kernel invocation: '+argv[0]);
+		const instanceId=port.instancePolicy==='per-launch'?port.id+':'+this.nextInstance++:port.id;
+		return this.serial(instanceId,async()=>{
+			await this.start(port,argv,instanceId);
+			return {instanceId,pid:this.handles.get(instanceId)?.pid};
+		});
 	}
+	async launch(argv:readonly string[]):Promise<boolean>{return (await this.launchInstance(argv))!==undefined;}
 	private emitExit(id:string):void{
 		const listeners=this.exits.get(id);this.exits.delete(id);
 		for(const callback of listeners??[])try{callback();}catch(error){console.error('Native client exit callback',error);}
@@ -367,7 +371,7 @@ export class NativePortRuntime {
 		if (!entry) return;
 		this.handles.delete(id);
 		entry.invalidate();
-		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{this.emitExit(id);} } }
+		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{entry.releaseServices?.();this.emitExit(id);} } }
 	}
 	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<void> {
 		const modal=this.bootModals.get(id);if(modal){await modal.cancel();return;}
