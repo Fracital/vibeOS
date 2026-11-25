@@ -2,6 +2,7 @@
 // Native overflow and adjustments replace GtkScrollbar allocation.
 import { GtkBin } from './container';
 import { GtkAdjustment } from './adjustment';
+import {OverlayScrollbar} from './overlayScrollbar';
 import type { GtkWidget, WidgetProperties } from './widget';
 import type { RequestedSize } from '../sizeRequest';
 // gtk_scrolled_window_measure: collect child requisition for each axis,
@@ -26,9 +27,14 @@ export class GtkScrolledWindow extends GtkBin {
 	private readonly vertical = new GtkAdjustment();
 	private readonly observer: ResizeObserver;
 	private syncing = false;
+	private readonly indicators:readonly OverlayScrollbar[];
 	constructor(properties: WidgetProperties = {}) {
-		super({ 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'propagate-natural-width':false,'propagate-natural-height':false,'min-content-width':-1,'min-content-height':-1,'max-content-width':-1,'max-content-height':-1,...properties }, 'scrolledwindow');
+		super({ 'overlay-scrolling':true, 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'propagate-natural-width':false,'propagate-natural-height':false,'min-content-width':-1,'min-content-height':-1,'max-content-width':-1,'max-content-height':-1,...properties }, 'scrolledwindow');
 		this.element.style.contain = 'size';
+		this.element.style.position='relative';
+		this.indicators=[new OverlayScrollbar(this.element,false),new OverlayScrollbar(this.element,true)];
+		this.listen('pointermove',event=>{if(this.getProperty('overlay-scrolling'))for(const i of this.indicators)i.pointer(event as PointerEvent);});
+		this.listen('pointerleave',()=>{for(const i of this.indicators)i.leave();});
 		this.element.style.minHeight = Math.max(0,this.getProperty<number>('height-request'))+'px';
 		this.element.style.minWidth = Math.max(0,this.getProperty<number>('width-request'))+'px';
 		this.observer = new ResizeObserver(() => { this.requisition(); this.sync(); });
@@ -40,6 +46,7 @@ export class GtkScrolledWindow extends GtkBin {
 		this.requisition();
 	}
 	private policy(): void {
+		this.element.style.scrollbarWidth=this.getProperty('overlay-scrolling')?'none':'';
 		this.element.style.overflowX = overflow[this.getProperty<string>('hscrollbar-policy')] ?? 'auto';
 		this.element.style.overflowY = overflow[this.getProperty<string>('vscrollbar-policy')] ?? 'auto';
 	}
@@ -70,11 +77,15 @@ export class GtkScrolledWindow extends GtkBin {
 				adjustment.setValue(value);
 			}
 		} finally { this.syncing = false; }
+		for(const [index,indicator] of this.indicators.entries()){
+			const policy=this.getProperty<string>(index===0?'hscrollbar-policy':'vscrollbar-policy');
+			indicator.sync(Boolean(this.getProperty('overlay-scrolling'))&&['automatic','always'].includes(policy));
+		}
 	}
-	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name, value); if (name.endsWith('scrollbar-policy')) this.policy(); if(this.observer && (/scrollbar-policy$|^(propagate-natural-|min-content-|max-content-)|-request$/.test(name)))this.requisition(); }
+	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name, value); if (name.endsWith('scrollbar-policy')||name==='overlay-scrolling'){this.policy();if(this.indicators)this.sync();} if(this.observer && (/scrollbar-policy$|^(propagate-natural-|min-content-|max-content-)|-request$/.test(name)))this.requisition(); }
 	override add(child: GtkWidget): void { super.add(child); this.observer.observe(child.element); this.requisition(); this.sync(); }
 	override remove(child: GtkWidget): void { this.observer.unobserve(child.element); super.remove(child); this.requisition(); this.sync(); }
 	getHadjustment(): GtkAdjustment { return this.horizontal; }
 	getVadjustment(): GtkAdjustment { return this.vertical; }
-	override dispose(): void { this.observer.disconnect(); this.horizontal.dispose(); this.vertical.dispose(); super.dispose(); }
+	override dispose(): void { this.observer.disconnect(); for(const indicator of this.indicators)indicator.dispose(); this.horizontal.dispose(); this.vertical.dispose(); super.dispose(); }
 }
