@@ -56,3 +56,9 @@ and replacement behavior is verified. No edits outside this component
 without ownership split. No parity claims on unit fixtures alone.
 
 Stage 1a in progress.
+
+Stage 1a input and quote readers: 8 Node tests pass. Parser, expansion,
+job control and execution remain unported. Stage 2 echo_main and its shared
+escape/write helpers: 12 Chromium wasm reference cases match stdout, stderr
+and encoded wait status byte for byte; failure handling is unit-tested only.
+Reference artifact SHA-256 is in tests/wasm-echo-reference.json.
