@@ -153,7 +153,7 @@ programs this one starts are managed too. It wins over `VIBEOS_FILL_FRAME`.
 | close button, Alt+F4                    | registry `CLOSE`: broadwayd sends `DELETE_NOTIFY`, as for xfwm4's WM_DELETE_WINDOW. The vibeOS window stays until GTK hides or destroys the window                 |
 | activation (click, taskbar, Alt+Tab)    | registry `ACTIVATE`: broadwayd raises and focuses the surface, and the window's holder gets the DOM focus                                                         |
 | maximize                                | the vibeOS window fills the workarea, so GTK gets MOVE_RESIZE to the desktop minus the titlebar. Unmaximizing a window the application maximized also sends `UNMAXIMIZE` |
-| minimize                                | the vibeOS window and its transients are hidden. GTK is not told; restoring activates                                                                              |
+| minimize                                | the vibeOS window and its transients are hidden and GTK gets `MINIMIZE` (the client iconifies, as on xfwm4); a transient shown again with its parent gets `UNMINIMIZE`, an activated window `ACTIVATE`|
 | desktop size                            | `d` with the workarea size                                                                                                                                         |
 
 A configure notify carries only a position for GDK, so a size goes through
@@ -332,6 +332,11 @@ patch adds one display-wide screen scale, 1 or 2:
   the panel, so typing in xfce4-terminal stopped mid-line
   (smoke-vibeos-native step 2) and a window started from the menu was
   active without the keyboard (smoke-gtk-wm step 1).
+  When the focus comes back from a popup to a window that is still
+  active, the window's holder takes the DOM focus back from the panel
+  canvas (gtkWm.ts followFocus): right after xfce4-appfinder's window maps,
+  broadwayd reports no focused toplevel for a moment, and xfrun4 was then
+  active with the keyboard on the panel.
 - **Pointer outside GTK.** While the pointer is on no GTK surface (on an
   HTML window, or before the page has seen it at all), broadwayd answers
   GDK's pointer query with root (-100000,-100000)
@@ -368,18 +373,20 @@ instance, programs started by programs; `docs/VIBEOS_NATIVE_SESSION.md`).
   - It is transient and modal, so a click on Thunar leaves the dialog active.
   - It has its own taskbar instance.
   - It can be moved, and its close button closes it.
-- Minimize and taskbar restore work, with broadwayd's focus following.
+- The vibeOS minimize button iconifies Thunar in GTK, and its button in
+  the native tasklist restores it, with broadwayd's focus following.
 - File > Close Window closes the vibeOS window, and Thunar exits; the
   session frame stays.
 - Typing reaches Mousepad (an Untitled document), and Alt+F10 still
-  maximizes the window (GTK follows, to the desktop minus the titlebar).
+  maximizes the window (GTK follows, to the work area below the native top
+  panel minus the titlebar).
 - The close button on a modified document shows Mousepad's "Save Changes"
   dialog as a modal transient vibeOS window. Don't Save closes both, and
   Mousepad exits.
 - At 640x480 Thunar's default 640x480 window (its saved size reset with
   `xfconf-query -c thunar -p /last-window-width -r` and `-height` in the
-  session) is fitted into the 640x454 desktop, and GTK takes that size. The
-  Broadway root follows a viewport resize.
+  session) is fitted into the work area below the native top panel, and
+  GTK takes that size. The Broadway root follows a viewport resize.
 - There are no uncaught errors and no FAIL line in the session log.
 
 Implemented but not exercised by Thunar or Mousepad in the smoke:
@@ -390,9 +397,12 @@ Implemented but not exercised by Thunar or Mousepad in the smoke:
 
 Limits:
 
-- A vibeOS minimize is not reported to GTK as iconified, and a vibeOS
-  maximize is not reported as GTK's MAXIMIZED state. GTK only sees the
-  geometry.
+- A vibeOS maximize is not reported as GTK's MAXIMIZED state. GTK only
+  sees the geometry. Until 2026-11-25 a vibeOS minimize was not reported
+  either: GTK and the native tasklist saw the window mapped and active, the
+  tasklist's first click on it minimized it in GTK, and its canvas stayed
+  painted with no frame (broadway.js sets `visibility: visible` on the
+  canvas, over the hidden frame's `visibility: hidden`).
 - vibeOS does not know GTK's size hints. When GTK refuses a smaller size
   (its minimum), the frame follows GTK's size again. A GTK window larger than
   the desktop is clipped by the frame.

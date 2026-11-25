@@ -20,6 +20,13 @@
 	display: block;
 }
 
+/* A minimized window is visibility: hidden (desktop.css), but broadway.js
+   sets visibility: visible on the canvas itself, which a child's own value
+   overrides: the minimized window's content stayed painted with no frame */
+.vo-window[hidden] .vo-gtk-surface {
+	visibility: hidden !important;
+}
+
 /* the native shell replaces the legacy one only after its surfaces paint */
 #vibeos-root .vo-gtk-surface[data-gtk-shell] {
 	visibility: hidden !important;

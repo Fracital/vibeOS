@@ -55,6 +55,8 @@ const replyRemoved = 0x7602;
 const replyStacking = 0x7603;
 const actionActivate = 1;
 const actionClose = 2;
+const actionMinimize = 3;
+const actionUnminimize = 4;
 const actionUnmaximize = 6;
 const actionMoveResize = 9;
 const stateMinimized = 1 << 1;
@@ -684,7 +686,19 @@ class GtkWmRuntime {
 	// vibeBrowser was active, and the next click minimized Mousepad.
 	private followFocus(id: number, requested = false): void {
 		const target = this.framed.get(id);
-		if (target == null || target.win.element.classList.contains('vo-active')) return;
+		if (target == null) return;
+		if (target.win.element.classList.contains('vo-active')) {
+			// broadwayd reported no focused toplevel (a menu or popup had the
+			// focus, and focusShell gave the panel canvas the keyboard for it)
+			// and the focus is back on the window. Without this the panel
+			// canvas kept the DOM focus: right after xfce4-appfinder's window
+			// maps broadwayd reports 0 for a moment, so xfrun4 was active
+			// with the keyboard on the panel.
+			const focused = document.activeElement;
+			if (focused instanceof HTMLCanvasElement && focused.dataset.gtkShell != null)
+				target.holder.focus({ preventScroll: true });
+			return;
+		}
 		const active = this.host.windowsLayer.querySelector<HTMLElement>('.vo-window.vo-active:not([hidden])');
 		const ours = active == null || [...this.framed.values()].some((entry) => entry.win.element === active);
 		if (ours || requested) target.win.focus();
@@ -1034,6 +1048,7 @@ class GtkWmRuntime {
 			const hidden = element.hidden;
 			const maximized = element.classList.contains('vo-maximized');
 			if (active && !hidden && (!wasActive || wasHidden)) this.activated(current);
+			else if (hidden !== wasHidden) this.syncMinimized(current, hidden);
 			// vibeOS restored a window the application had maximized
 			if (wasMaximized && !maximized && (this.registry.get(id)?.state ?? 0) & stateMaximized)
 				this.action(id, actionUnmaximize);
@@ -1071,6 +1086,21 @@ class GtkWmRuntime {
 		if (document.activeElement !== entry.holder) entry.holder.focus({ preventScroll: true });
 		const minimized = ((this.registry.get(entry.surface.id)?.state ?? 0) & stateMinimized) !== 0;
 		if (this.focusedId !== entry.surface.id || minimized) this.action(entry.surface.id, actionActivate);
+	}
+
+	// The page minimized or restored the frame (its minimize button, Show
+	// Desktop, a transient hidden or shown with its parent). xfwm4 iconifies
+	// the client then, so GTK and the native tasklist see it minimized. Only
+	// hiding the frame left GTK's window mapped, unminimized and focused: the
+	// tasklist's first click on it minimized it in GTK instead of restoring
+	// it. A restored frame that is not active (a transient coming back with
+	// its parent) is deiconified without taking the focus; an active one is
+	// handled by activated ().
+	private syncMinimized(entry: FramedSurface, hidden: boolean): void {
+		const id = entry.surface.id;
+		const minimized = ((this.registry.get(id)?.state ?? 0) & stateMinimized) !== 0;
+		if (hidden && !minimized && entry.surface.visible) this.action(id, actionMinimize);
+		else if (!hidden && minimized) this.action(id, actionUnminimize);
 	}
 
 	// the frame offsets: holder position inside the window, and the frame's
