@@ -129,6 +129,27 @@ storage permission. OPFS works without persistence.
      counter, a vibeOS read of an unflushed native write, and a vibeOS
      write, rename and removal of a file a native process has open, and
      hold () answering at once
+  L  the client over the C server again, in a second pair of workers
+     started with lateNotify: opfs-worker.mjs waits 3 ms between storing
+     an answer and its Atomics.notify, kfs-worker.mjs 1 ms between posting
+     a call and waiting. The old notify then reaches the next call's wait.
+     Its trace is compared with A's. With a handshake that takes any
+     wakeup for an answer (fd03ddb's kfs-worker.mjs) the page fails at the
+     first mount with vs_take's "Cannot read properties of null (reading
+     'length')"; with the numbered handshake L has 0 differences and
+     takes about 20 s.
+
+The store handshake
+
+Each message kfs-worker.mjs posts to opfs-worker.mjs has a number. The
+answer stores that number in the SEQ slot before STATE = 1, and
+kfs-worker.mjs waits until STATE is 1 (a wakeup with STATE 0 is a late
+notify of the previous call, not an answer) and throws if the number is
+another message's. On a host with load average 60 to 110, fd03ddb's single
+Atomics.wait took the previous call's answer now and then on the full
+desktop: a read got a lock's empty reply, xfdesktop's LOOKUP of ~/Desktop
+failed with EIO ("Could not create the desktop folder"), and from then on
+every lock answered EINVAL (a saved file read EINVAL after a reload).
 
 Times and the change counter are not compared, except times a step sets.
 Inode numbers are compared as a one-to-one mapping. The full result is

@@ -8,7 +8,7 @@
 //
 // Started with one message, { port }, the port kfs-worker.mjs talks on.
 
-import { CAP, HEADER, STATE, STATUS, TOTAL, CHUNK, HAS_BYTES, NUMS } from './store-layout.mjs';
+import { CAP, HEADER, STATE, STATUS, TOTAL, CHUNK, HAS_BYTES, NUMS, SEQ } from './store-layout.mjs';
 
 const errnos = { ENOENT: 44, ENOTDIR: 54, ENOSPC: 51, ENOTEMPTY: 55, EBUSY: 10, EACCES: 2, EIO: 29, EINVAL: 28 };
 // guestFs.ts's translate ()
@@ -202,23 +202,26 @@ const ops = {
 	},
 };
 
-const answer = (status, reply) => {
+const answer = (seq, status, reply) => {
 	const out = reply && reply.bytes ? reply.bytes : null;
 	i32[STATUS] = status;
 	i32[HAS_BYTES] = out ? 1 : 0;
 	if (reply && reply.nums) f64.set(reply.nums, NUMS);
 	pending = out;
-	sendChunk(0);
+	sendChunk(seq, 0);
 };
 
-const sendChunk = (offset) => {
+// seq is the number of the message answered; kfs-worker.mjs checks it
+const sendChunk = (seq, offset) => {
 	const out = pending;
 	const n = out ? Math.min(CAP, out.length - offset) : 0;
 	i32[TOTAL] = out ? out.length : 0;
 	i32[CHUNK] = n;
 	if (n > 0) bytes.set(out.subarray(offset, offset + n));
 	if (out && offset + n >= out.length) pending = null;
+	Atomics.store(i32, SEQ, seq);
 	Atomics.store(i32, STATE, 1);
+	if (lateNotify) Atomics.wait(pause, 0, 0, 3);
 	Atomics.notify(i32, STATE);
 };
 
@@ -231,24 +234,30 @@ const onMessage = async ({ data }) => {
 		return;
 	}
 	if (data.op === 'persistCalls') {
-		answer(persistCalls, null);
+		answer(data.seq, persistCalls, null);
 		return;
 	}
 	if (data.op === 'fetch') {
-		sendChunk(data.offset);
+		sendChunk(data.seq, data.offset);
 		return;
 	}
 	try {
 		const result = await ops[data.op](...data.args);
-		if (typeof result === 'number') answer(result, null);
-		else answer(0, result);
+		if (typeof result === 'number') answer(data.seq, result, null);
+		else answer(data.seq, 0, result);
 	} catch (error) {
-		answer(errnoOf(error), null);
+		answer(data.seq, errnoOf(error), null);
 	}
 };
 
+// conformance run L only: the answer is in before its notify goes out, by
+// more than kfs-worker.mjs's pause, so the notify reaches the next call's wait
+let lateNotify = false;
+const pause = new Int32Array(new SharedArrayBuffer(4));
+
 self.onmessage = ({ data }) => {
 	if (data.persistTrap) setPersistTrap();
+	lateNotify = !!data.lateNotify;
 	data.port.onmessage = (event) => {
 		void onMessage(event);
 	};

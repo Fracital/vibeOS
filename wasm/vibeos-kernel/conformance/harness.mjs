@@ -15,6 +15,9 @@
 //      until the user answers its prompt) and counts calls. Every mount has
 //      a time limit; the C kernel mounts, writes, mounts again and reads
 //      back, and no call of persist () may happen anywhere in the run.
+//   L  client.mjs over the C server, with every store answer's notify held
+//      back past the next call's start (startKernelFs's lateNotify), the
+//      timing a loaded host gives; it must answer as A does
 //
 // Times and the change counter (g) are left out of the comparison except
 // where a step sets them. Inode numbers are compared as a one-to-one
@@ -513,8 +516,24 @@ const main = async () => {
 	const ab = compareRuns('A-B', steps, a, b, true);
 	const ac = compareRuns('A-C', steps, a, c, false);
 	const ad = compareRuns('A-D', steps, a, d.run, true);
-	result.diffs.push(...ab, ...ac, ...ad, ...d.diffs);
-	result.ops = { 'A-B': tally(steps, ab), 'A-C': tally(steps, ac), 'A-D': tally(steps, ad) };
+
+	log('run L: client over the C server, each notify late');
+	const late = await limited(
+		'starting the C workers with late notifies',
+		startKernelFs({ module: new URL('../build/vibeos-kfs.mjs', import.meta.url).href, persistTrap: true, lateNotify: true })
+	);
+	for (const name of BINS) await late.call('binAdd', name);
+	await freshDir('conf-l');
+	result.runs.mountL = await limited('mounting conf-l', late.call('mount', 'conf-l', 'conf-lock-l'));
+	const lateStart = performance.now();
+	const l = await runSteps(clientTarget(await cServer(late)), steps);
+	result.runs.lateSeconds = Math.round(performance.now() - lateStart) / 1000;
+	await late.call('unmount');
+	late.terminate();
+	const al = compareRuns('A-L', steps, a, l, true);
+
+	result.diffs.push(...ab, ...ac, ...ad, ...al, ...d.diffs);
+	result.ops = { 'A-B': tally(steps, ab), 'A-C': tally(steps, ac), 'A-D': tally(steps, ad), 'A-L': tally(steps, al) };
 	result.adapter = d.checks;
 	result.steps = steps.length;
 	result.requests = { js: a.traces.reduce((n, t) => n + t.length, 0), c: b.traces.reduce((n, t) => n + t.length, 0) };

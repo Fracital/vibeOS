@@ -9,5 +9,6 @@ export const STATUS = 1; // 0 or a negative WASI errno
 export const TOTAL = 2; // the reply's bytes in all
 export const CHUNK = 3; // the bytes in this piece
 export const HAS_BYTES = 4;
+export const SEQ = 5; // the number of the call this answer is for
 // float64 slots (bytes 32 to 55)
 export const NUMS = 4;

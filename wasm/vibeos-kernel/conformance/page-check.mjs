@@ -171,20 +171,26 @@ const boot = async (url, label) => {
 	);
 	await evaluate('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
 	const started = Date.now();
+	// what was still missing, for the message when the wait runs out
+	let seen = null;
 	const tops = await poll(
 		'the native XFCE shell (' + label + ')',
 		async () => {
 			const state = await evaluate('window.vibeosNativeShell?.state() ?? "missing"');
 			const procs = await evaluate(inSession('return session.processes();'));
+			seen = { state, seconds: Math.round((Date.now() - started) / 1000) };
 			if (state !== 'native' || !procs) return null;
 			const names = new Set(procs.map((p) => p.name));
 			const list = await toplevels();
 			const panels = (list ?? []).filter((t) => t.type_hint === DOCK && t.visible);
 			const desktop = (list ?? []).find((t) => t.type_hint === DESKTOP && t.visible);
+			seen = { ...seen, processes: [...names], panels: panels.length, desktop: !!desktop };
 			return names.has('xfce4-panel') && names.has('xfdesktop') && panels.length === 2 && desktop ? list : null;
 		},
 		240000
-	);
+	).catch((error) => {
+		throw new Error(error.message + '; last seen ' + JSON.stringify(seen));
+	});
 	return { seconds: ((Date.now() - started) / 1000).toFixed(1), tops };
 };
 
@@ -329,6 +335,21 @@ try {
 	check('after a reload the session boots to XFCE again', true, second.seconds + ' s');
 	const again = await sessionFs('text', NOTE);
 	check('after the reload the C kernel reads the saved file', again === saved, JSON.stringify(again));
+	if (again !== saved) {
+		// what the C kernel and OPFS hold for the file, to see why
+		const journal = await evaluate(`(async () => {
+			const dir = await navigator.storage.getDirectory();
+			const text = async (name) => { try { return await (await (await dir.getFileHandle(name)).getFile()).text(); } catch (e) { return String(e.name); } };
+			const meta = await text('.vibeos-inodes.json');
+			let entry = null;
+			try { entry = JSON.parse(meta).entries[${JSON.stringify(NOTE_OPFS)}] ?? JSON.parse(meta).entries['/' + ${JSON.stringify(NOTE_OPFS)}] ?? 'none'; } catch (e) { entry = 'unparsed: ' + meta.slice(0, 200); }
+			const names = [];
+			for await (const name of dir.keys()) names.push(name);
+			return { entry, names };
+		})()`);
+		console.log('     C stat: ' + JSON.stringify(await sessionFs('stat', NOTE)));
+		console.log('     OPFS: ' + JSON.stringify(journal));
+	}
 	const lines2 = (await sessionLines()) ?? [];
 	check('after the reload the C kernel serves again', lines2.some((l) => l.includes('served by the C kernel')));
 	console.log('     screenshot ' + (await shot('04-after-reload.png')));
@@ -348,9 +369,10 @@ try {
 	console.log('FAIL ' + (error?.stack ?? error));
 	results.push({ what: 'run', ok: false });
 	await shot('failure.png').then((p) => console.log('     screenshot ' + p), () => undefined);
-	const lines = await sessionLines().catch(() => null);
-	if (lines) writeFileSync(join(out, 'session-log.txt'), lines.join('\n'));
 }
+// the session log of the last page, pass or fail
+const finalLines = await sessionLines().catch(() => null);
+if (finalLines) writeFileSync(join(out, 'session-log.txt'), finalLines.join('\n'));
 const failed = results.filter((r) => !r.ok).length;
 console.log('page-check: ' + (results.length - failed) + '/' + results.length + ' pass');
 await stop(failed ? 1 : 0);

@@ -15,7 +15,7 @@
 // nativeFs.ts's genBuffer holds, so it can be that buffer), whether writes
 // wait for a flush, and how many open files were loaded again.
 
-import { CAP, HEADER, STATE, STATUS, TOTAL, CHUNK, HAS_BYTES, NUMS } from './store-layout.mjs';
+import { CAP, HEADER, STATE, STATUS, TOTAL, CHUNK, HAS_BYTES, NUMS, SEQ } from './store-layout.mjs';
 
 const FLUSH_DELAY = 40;
 const decoder = new TextDecoder();
@@ -43,6 +43,11 @@ let f64 = null;
 let area = null;
 let M = null;
 let flushTimer = 0;
+let seq = 0;
+// conformance run L only: a pause between posting a store call and waiting
+// for its answer, as a preempted thread on a loaded host has
+let lateNotify = false;
+const pause = new Int32Array(new SharedArrayBuffer(4));
 let state = null;
 const publish = () => {
 	if (!state || !M) return;
@@ -83,11 +88,27 @@ const must = (value, what) => {
 	return value;
 };
 
+// Sends one message to opfs-worker.mjs and blocks until its answer is in.
+// Being woken is not an answer: opfs-worker.mjs stores STATE 1 and only
+// then notifies, so this worker can see an answer, return, start the next
+// call and be woken by that late notify while STATE is still 0. A single
+// Atomics.wait then took the previous call's answer (a read got a lock's
+// empty reply, LOOKUP of ~/Desktop failed with EIO and every later lock had
+// EINVAL), which happened under load on the full desktop. So it waits until
+// STATE is 1, and the answer must carry this message's number.
+const ask = (message) => {
+	const mine = ++seq;
+	Atomics.store(i32, STATE, 0);
+	port.postMessage({ ...message, seq: mine });
+	if (lateNotify) Atomics.wait(pause, 0, 0, 1);
+	while (Atomics.load(i32, STATE) === 0) Atomics.wait(i32, STATE, 0);
+	const got = Atomics.load(i32, SEQ);
+	if (got !== mine) throw new Error('kfs: the store answered message ' + got + ' while message ' + mine + ' waited');
+};
+
 // one store call, answered before it returns
 const call = (op, args) => {
-	Atomics.store(i32, STATE, 0);
-	port.postMessage({ op, args });
-	Atomics.wait(i32, STATE, 0);
+	ask({ op, args });
 	const status = i32[STATUS];
 	let out = null;
 	if (i32[HAS_BYTES]) {
@@ -99,9 +120,7 @@ const call = (op, args) => {
 			out.set(area.subarray(0, n), got);
 			got += n;
 			if (got >= total) break;
-			Atomics.store(i32, STATE, 0);
-			port.postMessage({ op: 'fetch', offset: got });
-			Atomics.wait(i32, STATE, 0);
+			ask({ op: 'fetch', offset: got });
 		}
 	}
 	return { status, out, nums: [f64[NUMS], f64[NUMS + 1], f64[NUMS + 2]] };
@@ -409,6 +428,7 @@ self.onmessage = async ({ data }) => {
 	if (data.init) {
 		try {
 			if (data.init.persistTrap) setPersistTrap();
+			lateNotify = !!data.init.lateNotify;
 			port = data.init.port;
 			if (data.init.state) state = new Int32Array(data.init.state);
 			const sab = new SharedArrayBuffer(HEADER + CAP);

@@ -19,14 +19,16 @@
 // a prompt. OPFS works without persistence; the browser may only evict it
 // under storage pressure. persistTrap (for the conformance test) replaces
 // persist () in both workers with one that never answers and counts calls.
+// lateNotify (conformance run L) holds back each answer's notify, the timing
+// a loaded host gives that once made a call take the previous call's answer.
 
-export const startKernelFs = async ({ module, wasm = null, state = null, persistTrap = false }) => {
+export const startKernelFs = async ({ module, wasm = null, state = null, persistTrap = false, lateNotify = false }) => {
 	if (typeof SharedArrayBuffer === 'undefined' || !self.crossOriginIsolated)
 		throw new Error('the C kernel filesystem needs a cross-origin isolated page');
 	const kfs = new Worker(new URL('./kfs-worker.mjs', import.meta.url), { type: 'module', name: 'vibeos-kfs' });
 	const opfs = new Worker(new URL('./opfs-worker.mjs', import.meta.url), { type: 'module', name: 'vibeos-kfs-opfs' });
 	const channel = new MessageChannel();
-	opfs.postMessage({ port: channel.port2, persistTrap }, [channel.port2]);
+	opfs.postMessage({ port: channel.port2, persistTrap, lateNotify }, [channel.port2]);
 	const waiting = new Map();
 	let next = 1;
 	const ready = new Promise((resolve, reject) => {
@@ -43,7 +45,7 @@ export const startKernelFs = async ({ module, wasm = null, state = null, persist
 			else task.resolve(data.result);
 		};
 	});
-	kfs.postMessage({ init: { port: channel.port1, module, wasm, state, persistTrap } }, [channel.port1]);
+	kfs.postMessage({ init: { port: channel.port1, module, wasm, state, persistTrap, lateNotify } }, [channel.port1]);
 	await ready;
 	return {
 		call: (name, ...args) =>

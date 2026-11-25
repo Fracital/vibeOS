@@ -195,13 +195,14 @@ try {
 
 function report(result) {
 	console.log('conformance: ' + result.steps + ' steps; requests ' + result.requests.js + ' (JS) and ' + result.requests.c + ' (C)');
-	for (const run of ['A-B', 'A-C', 'A-D']) {
+	for (const run of ['A-B', 'A-C', 'A-D', 'A-L']) {
 		const rows = Object.entries(result.ops[run]);
 		const pass = rows.filter(([, v]) => v.differ === 0).map(([k, v]) => k + (v.inoOnly ? '(' + v.inoOnly + ' ino only)' : ''));
 		const fail = rows.filter(([, v]) => v.differ > 0).map(([k, v]) => k + ' ' + v.differ + '/' + v.steps);
 		console.log('\n' + run + ' same: ' + pass.join(', '));
 		console.log(run + ' differ: ' + (fail.length ? fail.join(', ') : 'none'));
 	}
+	console.log('\nL late notifies: mount ' + result.runs.mountL + ', ' + result.runs.lateSeconds + ' s for the steps');
 	const checks = Object.entries(result.adapter ?? {});
 	console.log('\nD native-fs.mjs checks: ' + checks.filter(([, v]) => v === 'ok').length + '/' + checks.length + ' ok' + checks.filter(([, v]) => v !== 'ok').map(([k, v]) => '\n  FAIL ' + k + ': ' + JSON.stringify(v)).join(''));
 	const persist = result.diffs.filter((d) => d.op === 'persist');
