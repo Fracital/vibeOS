@@ -306,6 +306,7 @@ link 'daemon module broadwayd.wasm (upstream broadwayd, no GTK)' link-daemon.log
 	-sEXPORTED_FUNCTIONS="_malloc,_free,_broadway_wasm_init,_broadway_wasm_pump_daemon$browser_exports,_broadway_wasm_daemon_client_open,_broadway_wasm_daemon_client_write,_broadway_wasm_daemon_client_read,_broadway_wasm_daemon_client_close,_broadway_wasm_toplevels_json,_broadway_wasm_toplevels_take_activation"
 
 cp "$gtk_src/gdk/broadway/broadway.js" "$www/broadway.js"
+patch --batch --forward "$www/broadway.js" "$here/../patches/gtk-3.24.53-broadway-damage.patch"
 cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/rawinflate.min.js"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$here"/www/*.html "$here"/www/*.js "$www/"
