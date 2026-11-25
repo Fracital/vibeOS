@@ -315,6 +315,71 @@ const topStrut = async () => (await nativeToplevels())
 	.reduce((bottom, t) => Math.max(bottom, t.y + t.height), 0);
 const inside = (r, area) => r.x >= area.x - 0.5 && r.y >= area.y - 0.5 && r.x + r.w <= area.x + area.w + 0.5 && r.y + r.h <= area.y + area.h + 0.5;
 
+
+// VTE draws a filled block when the widget has focus and a hollow block
+// otherwise. A fixed cursor shape and distinctive color isolate that paint
+// from the terminal theme, font, titlebar and daemon's focus registry.
+const cursorPaint = (id) => tab.eval(`(() => {
+	const c = ${windowOf(id)}?.querySelector('.vo-gtk-holder canvas');
+	if(!c)return null;
+	const {width: w, height: h} = c;
+	const pixels = c.getContext('2d').getImageData(0, 0, w, h).data;
+	let count = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
+	for(let y = 0; y < h; y++)for(let x = 0; x < w; x++){
+		const i = (y * w + x) * 4;
+		if(pixels[i] < 200 || pixels[i + 1] > 70 || pixels[i + 2] < 200 || pixels[i + 3] < 240)continue;
+		count++;
+		x0 = Math.min(x0, x); y0 = Math.min(y0, y);
+		x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+	}
+	return count ? {count, width: x1 - x0 + 1, height: y1 - y0 + 1, fill: count / ((x1 - x0 + 1) * (y1 - y0 + 1))} : null;
+})()`);
+
+const clickVisible = async (id, selector) => {
+	const point = await tab.eval(`(() => {
+		const node = ${windowOf(id)}?.querySelector(${JSON.stringify(selector)});
+		if(!node)return null;
+		const r = node.getBoundingClientRect();
+		for(const y of [0.5, 0.25, 0.75, 0.1, 0.9])for(const x of [0.5, 0.25, 0.75, 0.1, 0.9]){
+			const p = {x: r.left + x * r.width, y: r.top + y * r.height};
+			if(node.contains(document.elementFromPoint(p.x, p.y)))return p;
+		}
+		return null;
+	})()`);
+	assert.ok(point, `visible ${selector} in GTK window ${id}`);
+	await tab.click(point.x, point.y);
+};
+
+const testCursorFocus = async () => {
+	const argv = ['xfce4-terminal', '--disable-server', '--title=WM focus probe', '--geometry=40x10+20+100',
+		'--execute', '/bin/sh', '-c', "printf '\\033[2 q\\033]12;#ff00ff\\007\\033[2J\\033[H'; sleep 180"];
+	const spawned = await sessionEval(`return s.spawn(${JSON.stringify(argv)});`);
+	assert.ok(spawned?.pid > 0, 'started the terminal focus probe');
+	const terminal = await waitWindow('native-terminal', (w) => w.title === 'WM focus probe', 'terminal cursor probe');
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const solid = await until('VTE focused block cursor', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000);
+	await openFromMenu('Thunar (native)');
+	const other = await waitWindow('native-thunar', (w) => w.title === 'user - Thunar', 'second GTK window for focus probe');
+	await clickVisible(other.id, '.vo-titlebar');
+	const hollow = await until('VTE unfocused hollow cursor', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill < 0.65, 15000);
+	await clickButton(other.id, 'close');
+	await until('Thunar to close', () => tab.eval(`!${windowOf(other.id)}`), (r) => r === true);
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const solidAgain = await until('VTE block cursor after refocus', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000);
+	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
+	const html = `document.querySelector('.vo-window[data-app-id="settings"]')`;
+	await tab.until(`${html}?.classList.contains('vo-active')`, 'HTML settings active');
+	const htmlHollow = await until('VTE hollow cursor while HTML app is active', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill < 0.65, 15000);
+	const close = await tab.eval(`(() => {const r = ${html}.querySelector('.vo-window-close').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+	await tab.click(close.x, close.y);
+	await tab.until(`!${html}`, 'HTML settings closed');
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const htmlRefocus = await until('VTE block cursor after HTML app closes', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000);
+	pass(`VTE cursor fill on click, GTK focus loss and refocus, HTML focus loss and refocus: ${[solid,hollow,solidAgain,htmlHollow,htmlRefocus].map(p => p.fill.toFixed(2)).join(', ')}; measured actual client paint, not the WM registry`);
+	await tab.key('c', 2);
+	await until('terminal command to exit after Ctrl+C', () => tab.eval(`!${windowOf(terminal.id)}`), (r) => r === true, 30000);
+};
+
 try {
 	await mkdir(shots, {recursive: true});
 	await startChromium();
@@ -336,6 +401,11 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
+	await testCursorFocus();
+	if(process.env.VIBEOS_FOCUS_ONLY === '1'){
+		assert.deepEqual(await hostFailures(), [], 'session host failures');
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	} else {
 	// 1. Thunar: one vibeOS window with Thunar's title, a taskbar entry, no
 	// GTK titlebar, and no vibeOS window for the session frame
 	const started = Date.now();
@@ -567,6 +637,7 @@ try {
 	assert.deepEqual(await hostFailures(), [], 'session host failures');
 	assert.deepEqual(errors, [], 'uncaught errors on the page');
 	pass('no uncaught errors on the vibeOS page and no FAIL line in the session log');
+	}
 } catch (error) {
 	console.error('FAIL', error && error.stack ? error.stack : error);
 	try { if(tab)await tab.shot('failure.png'); } catch {}

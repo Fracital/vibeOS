@@ -409,6 +409,16 @@ toplevels_handle_action (BroadwayRequestToplevelAction *request)
 
   switch (request->action)
     {
+    case BROADWAY_TOPLEVEL_ACTION_CLEAR_FOCUS:
+      /* A page can lose keyboard focus without another Broadway toplevel
+       * receiving it. Do not clear a newer focus or a popup's key grab. */
+      if (broadway_server_toplevel_focused (server) == (gint32) toplevel->id)
+        {
+          toplevel_activation = 0;
+          broadway_server_focus_window (server, -1);
+          broadway_server_flush (server);
+        }
+      break;
     case BROADWAY_TOPLEVEL_ACTION_ACTIVATE:
       if (toplevel->client_state & BROADWAY_TOPLEVEL_STATE_MINIMIZED)
         toplevel_send_wm_request (toplevel, BROADWAY_TOPLEVEL_ACTION_UNMINIMIZE, 0, 0, 0, 0);

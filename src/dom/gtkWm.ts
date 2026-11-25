@@ -59,6 +59,7 @@ const actionMinimize = 3;
 const actionUnminimize = 4;
 const actionUnmaximize = 6;
 const actionMoveResize = 9;
+const actionClearFocus = 12;
 const stateMinimized = 1 << 1;
 const stateMaximized = 1 << 2;
 const stateModal = 1 << 18;
@@ -367,6 +368,7 @@ class GtkWmRuntime {
 	private replyBuffer = new Uint8Array(0);
 	private serial = 0;
 	private focusedId = -1;
+	private focusSyncQueued = false;
 	private drainQueued = false;
 	private flushQueued = false;
 	private rootSize = { width: 0, height: 0 };
@@ -591,7 +593,7 @@ class GtkWmRuntime {
 				// (broadway_server_toplevel_focused). The key still has to be
 				// typed into a GTK canvas, and the DOM focus may be on an HTML
 				// window; broadwayd then delivers it to the menu.
-				if (active === 0) this.focusShell('panel', false);
+				if (active === 0 && this.panelPopupOpen()) this.focusShell('panel', false);
 				break;
 			}
 			default:
@@ -686,6 +688,10 @@ class GtkWmRuntime {
 	// window too: without that, Mousepad's tasklist button did nothing while
 	// vibeBrowser was active, and the next click minimized Mousepad.
 	private followFocus(id: number, requested = false): void {
+		if (!document.hasFocus()) {
+			this.scheduleFocusSync();
+			return;
+		}
 		const target = this.framed.get(id);
 		if (target == null) return;
 		if (target.win.element.classList.contains('vo-active')) {
@@ -1050,6 +1056,7 @@ class GtkWmRuntime {
 			const maximized = element.classList.contains('vo-maximized');
 			if (active && !hidden && (!wasActive || wasHidden)) this.activated(current);
 			else if (hidden !== wasHidden) this.syncMinimized(current, hidden);
+			if (wasActive && !active) this.scheduleFocusSync();
 			// vibeOS restored a window the application had maximized
 			if (wasMaximized && !maximized && (this.registry.get(id)?.state ?? 0) & stateMaximized)
 				this.action(id, actionUnmaximize);
@@ -1084,9 +1091,33 @@ class GtkWmRuntime {
 	// (not to a titlebar button the window remembered) and broadwayd's focus
 	// to its surface
 	private activated(entry: FramedSurface): void {
+		if (!document.hasFocus()) {
+			this.scheduleFocusSync();
+			return;
+		}
 		if (document.activeElement !== entry.holder) entry.holder.focus({ preventScroll: true });
 		const minimized = ((this.registry.get(entry.surface.id)?.state ?? 0) & stateMinimized) !== 0;
 		if (this.focusedId !== entry.surface.id || minimized) this.action(entry.surface.id, actionActivate);
+	}
+
+	// Reconcile after the WM has changed all frame classes, not between
+	// the focus-out of one frame and focus-in of the next.
+	private scheduleFocusSync(): void {
+		if (this.focusSyncQueued || this.detached) return;
+		this.focusSyncQueued = true;
+		queueMicrotask(() => {
+			this.focusSyncQueued = false;
+			if (this.detached) return;
+			const active = [...this.framed.values()].find(({ win }) =>
+				win.element.classList.contains('vo-active') && !win.element.hidden
+			);
+			if (document.hasFocus() && active) {
+				// Preserve the temporary keyboard target while a GTK menu is open.
+				if (this.focusedId !== 0 || !this.panelPopupOpen()) this.activated(active);
+			} else if (this.focusedId > 0 && this.framed.has(this.focusedId)) {
+				this.action(this.focusedId, actionClearFocus);
+			}
+		});
 	}
 
 	// The page minimized or restored the frame (its minimize button, Show
@@ -1428,12 +1459,17 @@ class GtkWmRuntime {
 		document.addEventListener('mouseup', mouseUp, true);
 		document.addEventListener('mousemove', mouseMove, true);
 		window.addEventListener('resize', onResize);
+		const onFocusChange = () => this.scheduleFocusSync();
+		window.addEventListener('focus', onFocusChange);
+		window.addEventListener('blur', onFocusChange);
 		this.restores.push(() => {
 			document.removeEventListener('pointerdown', pointerDown, true);
 			document.removeEventListener('mousedown', mouseDown, true);
 			document.removeEventListener('mouseup', mouseUp, true);
 			document.removeEventListener('mousemove', mouseMove, true);
 			window.removeEventListener('resize', onResize);
+			window.removeEventListener('focus', onFocusChange);
+			window.removeEventListener('blur', onFocusChange);
 			resolution?.removeEventListener('change', onResolution);
 			stopSettings();
 		});
