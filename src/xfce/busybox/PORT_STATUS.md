@@ -62,3 +62,25 @@ job control and execution remain unported. Stage 2 echo_main and its shared
 escape/write helpers: 12 Chromium wasm reference cases match stdout, stderr
 and encoded wait status byte for byte; failure handling is unit-tested only.
 Reference artifact SHA-256 is in tests/wasm-echo-reference.json.
+
+2026-11-25 Stage 1b line-edit slice (before implementation): translate the
+non-Unicode cursor, history and decoded-key dispatch portions of
+libbb/lineedit.c; ~200 TS lines and 70 test lines, Node <0.1 GB disk,
+<1 GB RAM, <2 min. Reference uses captured standalone wasm terminal bytes
+from ref-aefc3ef. Not yet a tty reader: read_key.c, termios integration,
+completion, prompt expansion, signals and other dispatch remain separate.
+
+Stage 1b follow-on read_key.c (before implementation): ~100 TS lines,
+~40 test lines, Node <0.1 GB disk, <1 GB RAM, <2 min. Translate the
+non-cursor-report escape table and one-byte reads with 50 ms continuation
+timeout; no process/PTY activation. Test against captured raw input.
+
+Stage 1b partial: lineedit.ts cursor/history/redraw and read_key.ts
+escape-sequence reader now pass 7 tests (20 total). The captured
+ref-aefc3ef standalone BusyBox input/output is identical in Chromium
+and headed Firefox at 2x; the port's editor bytes (with ONLCR applied
+and known echo command output inserted) reconstruct that transcript.
+A second test decodes the actual raw input and checks the resulting
+command lines. Ctrl+R is ignored as in the shipped config, which has
+CONFIG_FEATURE_REVERSE_SEARCH disabled. No live JS shell, kernel
+termios/poll adapter, completion or job-control parity claimed yet.

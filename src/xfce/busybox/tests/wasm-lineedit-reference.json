@@ -1,0 +1,13 @@
+{
+  "reference": "ref-aefc3ef",
+  "program": "busybox sh (hush)",
+  "browsers": [
+    "Chromium 2x",
+    "headed Firefox 2x"
+  ],
+  "pty": {
+    "lflag": 35376,
+    "input": "echo one\recho two\r\u001b[A\u001b[A\recho ac\u001b[Db\u001b[C\u001b[H\u001b[F\r\u0012echo two\r",
+    "output": "~ $ echo one\r\none\r\n~ $ echo two\r\ntwo\r\n~ $ \r~ $ echo two\u001b[J\r~ $ echo one\u001b[J\r\none\r\n~ $ echo ac\bbc\bc\u001b[8Decho abc\r\nabc\r\n~ $ echo two\r\ntwo\r\n~ $ "
+  }
+}
