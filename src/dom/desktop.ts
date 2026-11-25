@@ -483,7 +483,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// ordinary HTML windows without them use the same WM rules as GTK.
 		const area = workareaRect();
 		const placed = spec.position === 'center'
-			? { x: area.x + Math.max(0, (area.width - outerWidth) / 2), y: area.y + Math.max(0, (area.height - outerHeight) / 2) }
+			? { x: area.x + Math.max(0, Math.trunc((area.width - outerWidth) / 2)), y: area.y + Math.max(0, Math.trunc((area.height - outerHeight) / 2)) }
 			: spec.x != null || spec.y != null
 				? { x: spec.x ?? 50, y: spec.y ?? 50 }
 				: xfwmPlace(outerWidth, outerHeight, area, otherWindowRects(element), { left: 0, top: spec.chrome ? 0 : titlebarHeight() });
