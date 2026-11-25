@@ -64,6 +64,9 @@ export class GtkNotebook extends GtkContainer {
 		super({page: -1, 'show-tabs': true, ...properties}, 'notebook');
 		this.tabs = document.createElement('div'); this.tabs.className = 'g-header'; this.tabs.setAttribute('role','tablist');
 		this.pages = document.createElement('div'); this.pages.className = 'g-stack';
+		// gtk_notebook_measure_stack includes every visible page, even unmapped.
+		this.pages.style.display = 'grid';
+		this.pages.style.gridTemplateAreas = '"page"';
 		this.element.append(this.tabs,this.pages);
 	}
 	protected override childHost(): HTMLElement { return this.pages; }
@@ -87,7 +90,10 @@ export class GtkNotebook extends GtkContainer {
 		const index = this.getProperty<number>('page');
 		this.tabs.hidden = !this.getProperty('show-tabs');
 		for (const [i, child] of this.children.entries()) {
-			child.element.toggleAttribute('data-vgtk-inactive', i !== index);
+			child.element.style.gridArea = 'page';
+			child.element.style.visibility = i === index ? '' : 'hidden';
+			child.element.toggleAttribute('inert', i !== index);
+			child.element.setAttribute('aria-hidden', String(i !== index));
 			this.tabs.children[i]?.classList.toggle('checked', i === index);
 			this.tabs.children[i]?.setAttribute('aria-selected', String(i === index));
 		}
@@ -100,6 +106,8 @@ export class GtkNotebook extends GtkContainer {
 	override remove(child: GtkWidget): void {
 		const index = this.children.indexOf(child);
 		if (index < 0) return;
+		child.element.style.gridArea = ''; child.element.style.visibility = '';
+		child.element.removeAttribute('inert'); child.element.removeAttribute('aria-hidden');
 		this.labels[index]?.destroy(); this.labels.splice(index,1); this.tabs.children[index]?.remove();
 		super.remove(child);
 		if (this.getProperty<number>('page') >= this.children.length) this.setProperty('page', this.children.length-1);

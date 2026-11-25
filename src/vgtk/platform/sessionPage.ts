@@ -78,6 +78,31 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		for(const close of [...(view.children??[])])close();
 		try{view.program?.dispose?.();}finally{view.unmount?.();view.window?.close();view.root.remove();}
 	}
+	// GtkWindow requests client dimensions. The desktop API sizes the frame.
+	function resizeClient(win:DesktopWindow,width?:number,height?:number):void{
+		if(win.isMaximized()||win.element.classList.contains('vo-xfwm-fullscreen'))return;
+		const outer=win.element.getBoundingClientRect(),client=win.content.getBoundingClientRect();
+		const valid=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;
+		win.setSize(valid(width)?width+outer.width-client.width:outer.width,
+			valid(height)?height+outer.height-client.height:outer.height);
+	}
+	function bindClientRequests(win:DesktopWindow,root:HTMLElement):void{
+		root.addEventListener('vgtk:resize-request',event=>{
+			const request=(event as CustomEvent<{width:number;height:number}>).detail;
+			if(!request)return;
+			resizeClient(win,request.width,request.height);
+			const element=event.target;
+			if(element instanceof HTMLElement&&element.parentElement===root){
+				element.style.width='100%';element.style.height='100%';
+			}
+		});
+		root.addEventListener('vgtk:move-request',event=>{
+			const request=(event as CustomEvent<{x:number;y:number}>).detail;
+			if(!request||!Number.isFinite(request.x)||!Number.isFinite(request.y))return;
+			const rect=win.element.getBoundingClientRect();
+			win.setBounds(request.x,request.y,rect.width,rect.height);
+		});
+	}
 	function normalGeometry(view:View):void{
 		const win=view.window;
 		if(!win||win.isMaximized()||win.element.classList.contains('vo-xfwm-fullscreen'))return;
@@ -107,6 +132,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				beforeClose(){if(!live)return true;dialog.close();return false;},
 				render(window){window.content.append(frame);},
 			});
+			resizeClient(win,width,height);bindClientRequests(win,frame);
 			if(view.window)win.setTransientFor(view.window);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
@@ -159,6 +185,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				});
 				view.window=win;
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
+				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
 				normalGeometry(view);
 				view.observer=new ResizeObserver(()=>normalGeometry(view));view.observer.observe(win.content);
 				if(options.transientFor){const parent=views.get(options.transientFor)?.window;if(!parent)throw Error('Unknown native transient parent');win.setTransientFor(parent);}

@@ -161,7 +161,9 @@ try {
 	notebook.appendPage(page1,'One'); notebook.appendPage(page2,'Two');
 	box.add(notebook);
 	notebook.setCurrentPage(1);
-	assert(page1.element.hasAttribute('data-vgtk-inactive') && !page2.element.hasAttribute('data-vgtk-inactive'), 'notebook switching');
+	assert(page1.element.hasAttribute('inert') && !page2.element.hasAttribute('inert'), 'notebook switching');
+	page1.setSizeRequest(400,180);
+	assert(notebook.element.getBoundingClientRect().height>=180,'notebook measures inactive visible page');
 	const combo = new GtkComboBoxText({visible:true});
 	combo.append('a','One'); combo.append('b','Two'); combo.setProperty('active-id','b');
 	box.add(combo);

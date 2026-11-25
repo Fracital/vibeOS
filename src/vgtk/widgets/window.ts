@@ -36,10 +36,11 @@ export class GtkWindow extends GtkBin {
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
 	close(): void { if (this.emit('delete-event') !== true) { this.hide(); this.emit('closed'); } }
-	move(x: number, y: number): void { this.emit('move-request', x, y); }
+	move(x: number, y: number): void { this.emit('move-request', x, y); this.element.dispatchEvent(new CustomEvent('vgtk:move-request',{bubbles:true,detail:{x,y}})); }
 	resize(width: number, height: number): void {
 		this.freezeNotify(); this.setProperty('default-width', width); this.setProperty('default-height', height); this.thawNotify();
 		this.emit('resize-request', width, height);
+		this.element.dispatchEvent(new CustomEvent('vgtk:resize-request',{bubbles:true,detail:{width,height}}));
 	}
 	setKeepAbove(value: boolean): void { this.setProperty('keep-above', value); }
 	setCloseOnFocusOut(value: boolean): void { this.setProperty('close-on-focus-out', value); }
