@@ -104,7 +104,9 @@ try{
      assert.equal(result.launch,true);
      const probe=()=>{const root=document.querySelector('.vo-window .thunar');if(!root)return null;const r=root.getBoundingClientRect();const rows=[...root.querySelectorAll('tr')].map(x=>x.textContent);return {x:r.x,y:r.y,width:r.width,height:r.height,rows,text:root.textContent,location:root.querySelector('input')?.value,dpr:devicePixelRatio,images:[...root.querySelectorAll('img')].map(e=>({complete:e.complete,loaded:e.naturalWidth>0,src:!!e.getAttribute('src')}))}};
      await poll('Thunar detail rows',()=>page.eval('('+probe.toString()+')()'),v=>v?.location?.includes('/home/')&&v.rows.some(row=>row.includes('Documents')),45000);
-     await pause(1500);
+     await poll('startup loader removed',()=>page.eval('!document.getElementById("vo-loader")'),Boolean,50000);
+     await poll('unoccluded Thunar window',()=>page.eval('(()=>{const r=document.querySelector(".vo-window .thunar");if(!r)return false;const b=r.getBoundingClientRect();return r.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));})()'),Boolean,5000);
+     await pause(200);
      const geometry=await page.eval('('+probe.toString()+')()');result.geometry=geometry;
      const screenshot=await page.screenshot();
      await writeFile(join(results,engine+'-'+dpr+'x-screen.png'),screenshot);
