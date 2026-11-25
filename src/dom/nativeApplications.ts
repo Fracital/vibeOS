@@ -86,6 +86,7 @@ const identityFor = (argv0: string, entry: DesktopEntry | null): NativeSessionAp
 
 let started: Promise<void> | null = null;
 const install = async (api: DesktopAPI): Promise<void> => {
+	performance.mark('vibeos:apps-install');
 	const base = assetUrl(nativeSessionBase);
 	let index: RootfsIndex;
 	try {
@@ -97,6 +98,7 @@ const install = async (api: DesktopAPI): Promise<void> => {
 		console.warn('vibeOS: the native session is not available, its applications are not listed', error);
 		return;
 	}
+	performance.mark('vibeos:apps-index');
 	const paths = new Map(index.files.map((file) => [file[0], file]));
 	const programs = index.files
 		.filter(([path]) => /^\/(?:usr\/)?bin\/[^/]+$/.test(path))
@@ -152,8 +154,10 @@ const install = async (api: DesktopAPI): Promise<void> => {
 		})
 	);
 	wholeFiles.clear();
+	performance.mark('vibeos:apps-icons');
 	// the panel has no file monitor, so Garcon only sees files already written
 	await syncSystemFolder();
+	performance.mark('vibeos:apps-synced');
 	window.dispatchEvent(new Event('vibeos:apps-changed'));
 };
 

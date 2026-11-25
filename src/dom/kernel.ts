@@ -72,6 +72,8 @@ let phase: KernelStatus = { phase: 'idle', message: '' };
 const listeners = new Set<(status: KernelStatus) => void>();
 const setPhase = (next: KernelPhase, message = ''): void => {
 	phase = { phase: next, message };
+	// boot timing, readable with performance.getEntriesByType('mark')
+	performance.mark('vibeos:kernel-' + next);
 	for (const listener of listeners) listener(phase);
 };
 export const getKernelStatus = (): KernelStatus => ({ ...phase });
@@ -89,6 +91,12 @@ let loading: Promise<Dusk> | undefined;
 const loadDusk = (): Promise<Dusk> => {
 	if ((window as DuskWindow).vibeDusk) return Promise.resolve((window as DuskWindow).vibeDusk!);
 	loading ??= new Promise<Dusk>((resolve, reject) => {
+		// loader.js only imports duskjs.js (tooling/stage-dusk.mjs): fetch both at
+		// once instead of one after the other
+		const preload = document.createElement('link');
+		preload.rel = 'modulepreload';
+		preload.href = assetUrl('/dusk/duskjs.js');
+		document.head.append(preload);
 		const script = document.createElement('script');
 		script.type = 'module';
 		script.src = assetUrl('/dusk/loader.js');
@@ -285,6 +293,10 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		throw Error('The Origin Private File System (OPFS) is unavailable in this browser.');
 	}
 	setPhase('loading', 'Loading the worker runtime');
+	// the ssh command's module is fetched while Dusk loads and boots; boot still
+	// fails if it cannot be loaded, as before
+	const sshModule = loadSsh();
+	sshModule.catch(() => {});
 	const dusk = await loadDusk();
 	setPhase('booting', 'Mounting the persistent filesystem and starting process manager');
 	// only asked for, not awaited: Firefox settles persist() when the user answers
@@ -294,6 +306,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	// The persistent mount is vibeOS's own OPFS backend (src/dom/guestFs.ts),
 	// injected through a pinned staging patch, instead of Dusk's TFS.
 	const persistent = await createGuestFsBackend();
+	performance.mark('vibeos:kernel-fs');
 	const runtime = await dusk.bootRepl(() => {}, {
 		skipPidZero: true,
 		user: 'user',
@@ -333,7 +346,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	fs.subscribe((event) => {
 		if (event.path === knownHostsFile) void refreshKnownHosts();
 	});
-	const { registerSSHCommand } = await loadSsh();
+	const { registerSSHCommand } = await sshModule;
 	registerSSHCommand(manager, {
 		wispUrl: relayUrl,
 		initializationOptions: {

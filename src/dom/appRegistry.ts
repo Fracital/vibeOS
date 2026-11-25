@@ -312,21 +312,33 @@ const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
 // the vibeOS applications (and the resolvers of dynamic ids: installed sites,
 // WASM apps), replacing the earlier set
 export const setVibeosApplications = (apps: readonly VibeosApp[]): void => {
+	const files = new Map<string, ApplicationFile>();
 	state.apps.clear();
-	for (const [path, file] of [...state.system]) if (file.origin === 'vibeos') state.system.delete(path);
 	for (const app of apps) {
 		if (!appIdPattern.test(app.id)) throw Error('Invalid application id: ' + app.id);
 		const name = app.id.startsWith('native-') ? app.name.replace(/ \(native\)$/i, '') : app.name;
 		const registered = name === app.name ? app : { ...app, name };
 		state.apps.set(app.id, registered);
 		const path = systemApplicationsDir + '/' + vibeosDesktopId(app.id);
-		state.system.set(path, { path, text: vibeosDesktopText(registered), origin: 'vibeos' });
+		files.set(path, { path, text: vibeosDesktopText(registered), origin: 'vibeos' });
 	}
 	for (const [name, text] of Object.entries(xfceHelperFiles)) {
 		const path = systemApplicationsDir + '/' + name;
-		state.system.set(path, { path, text, origin: 'xfce' });
+		files.set(path, { path, text, origin: 'xfce' });
 	}
+	// a refresh that changes no file (the apps-changed event after the native
+	// install) updates the launchers without writing the folder again
+	const previous = [...state.system.values()].filter((file) => file.origin === 'vibeos');
+	const unchanged =
+		previous.length === [...files.values()].filter((file) => file.origin === 'vibeos').length &&
+		[...files.values()].every((file) => {
+			const old = state.system.get(file.path);
+			return old?.origin === file.origin && old.text === file.text;
+		});
 	queueChanged();
+	if (unchanged) return;
+	for (const file of previous) state.system.delete(file.path);
+	for (const file of files.values()) state.system.set(file.path, file);
 	void syncSystemFolder();
 };
 export const addApplicationResolver = (resolve: (appId: string) => VibeosApp | null): void => {
@@ -633,19 +645,29 @@ let unsubscribeFs: (() => void) | null = null;
 let syncing: Promise<void> | null = null;
 let syncAgain = false;
 
-const writeIfChanged = async (fs: KernelFs, path: string, text: string): Promise<void> => {
+// written: the texts a sync pass wrote or found current, so its rescan does
+// not read them back (every call is a locked round trip to the file system)
+const writeIfChanged = async (
+	fs: KernelFs,
+	path: string,
+	text: string,
+	written?: Map<string, string>
+): Promise<void> => {
+	let current = false;
 	try {
-		if ((await fs.exists(path)) && (await fs.readFile(path)) === text) return;
+		current = (await fs.readFile(path)) === text;
 	} catch {
-		// unreadable: write it again
+		// missing or unreadable: write it
 	}
-	await fs.writeFile(path, text);
+	if (!current) await fs.writeFile(path, text);
+	written?.set(path, text);
 };
 
 const readFolder = async (
 	fs: KernelFs,
 	dir: string,
-	origin: (name: string) => ApplicationFile['origin']
+	origin: (name: string) => ApplicationFile['origin'],
+	written?: ReadonlyMap<string, string>
 ): Promise<Map<string, ApplicationFile>> => {
 	const result = new Map<string, ApplicationFile>();
 	let names: string[] = [];
@@ -654,22 +676,34 @@ const readFolder = async (
 	} catch {
 		return result;
 	}
-	for (const name of names.sort()) {
-		if (!name.endsWith('.desktop')) continue;
+	const files = names.filter((name) => name.endsWith('.desktop')).sort();
+	const texts = await Promise.all(
+		files.map(async (name) => {
+			const path = dir + '/' + name;
+			const known = written?.get(path);
+			if (known !== undefined) return known;
+			try {
+				return await fs.readFile(path);
+			} catch {
+				// a directory or an unreadable file is not an application
+				return null;
+			}
+		})
+	);
+	files.forEach((name, index) => {
+		const text = texts[index];
 		const path = dir + '/' + name;
-		try {
-			result.set(path, { path, text: await fs.readFile(path), origin: origin(name) });
-		} catch {
-			// a directory or an unreadable file is not an application
-		}
-	}
+		if (text !== null) result.set(path, { path, text, origin: origin(name) });
+	});
 	return result;
 };
 
-const rescan = async (fs: KernelFs): Promise<void> => {
+const rescan = async (fs: KernelFs, written?: ReadonlyMap<string, string>): Promise<void> => {
 	const known = (path: string): ApplicationFile['origin'] => state.system.get(path)?.origin ?? 'user';
-	const system = await readFolder(fs, systemApplicationsDir, (name) => known(systemApplicationsDir + '/' + name));
-	const user = await readFolder(fs, userApplicationsDir, () => 'user');
+	const [system, user] = await Promise.all([
+		readFolder(fs, systemApplicationsDir, (name) => known(systemApplicationsDir + '/' + name), written),
+		readFolder(fs, userApplicationsDir, () => 'user'),
+	]);
 	state.disk = { system, user };
 	changed();
 };
@@ -704,10 +738,11 @@ const syncNativeFolder = async (fs: KernelFs): Promise<void> => {
 			.replace('[Desktop Entry]\n', '[Desktop Entry]\nNoDisplay=true\n');
 		wanted.set(vibeosDesktopId(appId), text);
 	}
-	for (const [name, text] of wanted) await writeIfChanged(fs, nativeApplicationsDir + '/' + name, text);
-	for (const name of await fs.readdir(nativeApplicationsDir)) {
-		if (name.endsWith('.desktop') && !wanted.has(name)) await fs.rm(nativeApplicationsDir + '/' + name);
-	}
+	await Promise.all([...wanted].map(([name, text]) => writeIfChanged(fs, nativeApplicationsDir + '/' + name, text)));
+	const stale = (await fs.readdir(nativeApplicationsDir)).filter(
+		(name) => name.endsWith('.desktop') && !wanted.has(name)
+	);
+	await Promise.all(stale.map((name) => fs.rm(nativeApplicationsDir + '/' + name)));
 };
 
 // writes the system folder (vibeOS's files, the XFCE helpers, the native
@@ -722,38 +757,48 @@ export const syncSystemFolder = (): Promise<void> => {
 	syncing = (async () => {
 		const fs = await kernelFs();
 		if (!fs) return;
+		performance.mark('vibeos:folder-sync');
 		do {
 			syncAgain = false;
 			try {
-				await fs.mkdir(systemApplicationsDir, { recursive: true });
-				await fs.mkdir(userApplicationsDir, { recursive: true });
-				await fs.mkdir(desktopDirectoriesPath, { recursive: true });
-				await fs.mkdir(xfceApplicationsMenuPath.slice(0, xfceApplicationsMenuPath.lastIndexOf('/')), {
-					recursive: true,
-				});
-				await writeIfChanged(fs, xfceApplicationsMenuPath, xfceApplicationsMenu);
-				for (const [name, text] of Object.entries(xfceDirectoryFiles))
-					await writeIfChanged(fs, desktopDirectoriesPath + '/' + name, text);
-				for (const file of state.system.values())
-					if (!suppressedSystemFile(file.path)) await writeIfChanged(fs, file.path, file.text);
+				await Promise.all(
+					[
+						systemApplicationsDir,
+						userApplicationsDir,
+						desktopDirectoriesPath,
+						xfceApplicationsMenuPath.slice(0, xfceApplicationsMenuPath.lastIndexOf('/')),
+					].map((dir) => fs.mkdir(dir, { recursive: true }))
+				);
+				// the files are independent: check and write them together, so the
+				// file system's round trips overlap
+				const written = new Map<string, string>();
+				await Promise.all([
+					writeIfChanged(fs, xfceApplicationsMenuPath, xfceApplicationsMenu),
+					...Object.entries(xfceDirectoryFiles).map(([name, text]) =>
+						writeIfChanged(fs, desktopDirectoriesPath + '/' + name, text)
+					),
+					...[...state.system.values()]
+						.filter((file) => !suppressedSystemFile(file.path))
+						.map((file) => writeIfChanged(fs, file.path, file.text, written)),
+				]);
 				// a vibeos-*.desktop file vibeOS wrote earlier and no longer provides,
 				// or whose native twin now takes its place
-				for (const name of await fs.readdir(systemApplicationsDir)) {
-					const path = systemApplicationsDir + '/' + name;
-					if (
-						name.startsWith('vibeos-') &&
-						name.endsWith('.desktop') &&
-						(!state.system.has(path) || suppressedSystemFile(path))
-					)
-						await fs.rm(path);
-				}
-				await syncNativeFolder(fs);
-				await migrateUserFiles(fs);
-				await rescan(fs);
+				const stale = (await fs.readdir(systemApplicationsDir))
+					.map((name) => systemApplicationsDir + '/' + name)
+					.filter(
+						(path) =>
+							fileName(path).startsWith('vibeos-') &&
+							path.endsWith('.desktop') &&
+							(!state.system.has(path) || suppressedSystemFile(path))
+					);
+				await Promise.all(stale.map((path) => fs.rm(path)));
+				await Promise.all([syncNativeFolder(fs), migrateUserFiles(fs)]);
+				await rescan(fs, written);
 			} catch (error) {
 				console.warn('vibeOS: could not write the applications folder', error);
 			}
 		} while (syncAgain);
+		performance.mark('vibeos:folder-synced');
 		if (!unsubscribeFs) {
 			let timer = 0;
 			unsubscribeFs = fs.subscribe((event) => {
