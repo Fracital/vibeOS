@@ -179,3 +179,34 @@ test('normal close saves exact int geometry, maximized/fullscreen does not overw
 	assert.deepEqual(writes,[['/last/window-width',{signature:'i',value:648}],['/last/window-height',{signature:'i',value:563}]]);
 	assert.deepEqual(await main.xfdesktop_settings_default_size(channel),{width:648,height:563});
 });
+
+test('RGBA uses four typed double variants including integral endpoints',async()=>{
+	const {bindings,writes}=fixture();
+	await bindings.bind({widget:'color',property:'rgba',path:'/test/rgba',signature:'av',fallback:[0,0,0,1]});
+	await bindings.change('color','rgba',[0,0.25,0.5,1]);
+	assert.deepEqual(writes.at(-1),['/test/rgba',{signature:'av',value:[0,0.25,0.5,1].map(value=>({signature:'d',value}))}]);
+});
+
+test('real folder enumeration filters by bytes and changes the actual workspace property',async()=>{
+	const {bindings,channel,writes}=fixture({[pathFor(0,'last-image')]:'/walls/b.png'});
+	const snapshots=[], errors=[];
+	const fs={
+		async readDir(p){if(p==='/walls')return ['b.png','a.png','fake.png','folder'];throw Error('not found');},
+		async stat(p){return {directory:p.endsWith('/folder'),size:100};},
+		async readFile(p){return p.endsWith('fake.png')?new TextEncoder().encode('not an image'):Uint8Array.of(137,80,78,71,13,10,26,10);},
+		async openUrl(){throw Error('no browser decoder in Node');},
+	};
+	const services={fs,env:{HOME:'/home/user'},thumbnails:{async lookup(){return undefined;}},
+		display:{monitors:()=>[{id:'viewport',scale:1}],activeMonitor:()=>'viewport',subscribe:()=>()=>{}},
+		windows:{getWorkspace:()=>0,list:()=>[],listWorkspaces:()=>[{id:0,name:'Workspace 1'}],subscribe:()=>()=>{}}
+	};
+	const state=new bg.BackgroundSettings(bindings,services,'instance',s=>snapshots.push(structuredClone(s)),e=>errors.push(e));
+	await state.xfdesktop_background_settings_init();
+	assert.deepEqual(snapshots.at(-1).rows.map(r=>r.filename),['/walls/a.png','/walls/b.png']);
+	assert.equal(snapshots.at(-1).selected,'/walls/b.png');
+	await state.select('/walls/a.png');
+	assert.deepEqual(writes.at(-1),[pathFor(0,'last-image'),{signature:'s',value:'/walls/a.png'}]);
+	assert.equal(await channel.getProperty(pathFor(0,'last-image')),'/walls/a.png');
+	await state.xfdesktop_background_settings_destroy();
+	assert.deepEqual(errors,[]);
+});

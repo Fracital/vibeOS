@@ -84,10 +84,7 @@ export class SettingsBindings {
 		const entry = this.bindings.get(key(widget, property));
 		if (!entry || this.disposed || !valid(entry.binding.signature, value)) return false;
 		const {binding} = entry;
-		// RGBA values require explicitly typed double variants, even for 0/1.
-		// Do not silently encode them as int variants with today's client.
-		if (binding.signature === 'av') throw Error('Typed RGBA xfconf arrays require vgtk array element signatures');
-		await this.channel.setProperty(binding.path, value, binding.signature);
+		await this.channel.setProperty(binding.path, value, binding.signature, binding.signature === 'av' ? 'd' : undefined);
 		return true;
 	}
 

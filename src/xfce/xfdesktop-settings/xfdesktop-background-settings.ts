@@ -1,22 +1,12 @@
 // xfdesktop 4.21.1, settings/xfdesktop-background-settings.c, 37729c47.
 // Copyright (c) 2008 Stephan Arts, Brian Tarricone, Jerome Guelfucci;
 // 2011 Jannis Pohlmann. SPDX-License-Identifier: GPL-2.0-or-later.
-// Worker model translation, in C function order. Pending: GtkFileChooserButton
-// creation (create_file_chooser_button), GdkPixbuf/Cairo preview rendering
-// (xfdesktop_settings_free_pdata, xfdesktop_settings_do_single_preview,
-// xfdesktop_settings_create_previews, xfdesktop_settings_add_file_to_queue,
-// cb_thumbnail_ready, xfdesktop_settings_queue_preview, image_list_compare,
-// xfdesktop_settings_image_iconview_add, dir_data_free, cb_enumerator_file_ready,
-// xfdesktop_image_list_add_dir, stop_image_loading, update_icon_view_model,
-// cb_folder_selection_changed, cb_folder_apply_clicked,
-// xfdesktop_settings_update_iconview_folder, last_image_changed,
-// xfdesktop_settings_setup_image_iconview), GDK/XFW window tracking and full
-// init/destroy (cb_update_background_tab, cb_workspace_changed, is_our_window,
-// cb_window_opened, cb_active_window_changed, cb_monitor_changed,
-// cb_workspace_group_created, cb_workspace_count_changed, workspace_tracking_init,
-// xfdesktop_background_settings_init, xfdesktop_background_settings_destroy).
-// Video callbacks are excluded by the actual WASM -Dvideo-backdrop=false.
-import type { FileSystem, XfconfChannel, WorkspaceInfo } from '../../vgtk/platform';
+// Worker translation and vgtk view contract. Deferred exact GdkPixbuf
+// resampling, GLib collation/MIME parity, XFW per-window mapping (host must
+// expose the real instance window ID), and GTK file chooser/cell fidelity.
+// Video callbacks and X11-only active-window fallback are excluded by WASM
+// build options. The upstream function inventory is in PORT_STATUS.md.
+import type { FileSystem, XfconfChannel, WorkspaceInfo, PlatformServices, FileUrl, Unsubscribe } from '../../vgtk/platform';
 import type { MonitorInfo } from '../../vgtk/display';
 import type { SettingsBindings } from './bindings';
 
@@ -42,13 +32,30 @@ export interface XfdesktopBackgroundSettings extends BackgroundTarget {
 const childPath = (dir: string, name: string) => dir.replace(/\/$/, '') + '/' + name;
 const dirname = (file: string) => file.slice(0, file.lastIndexOf('/')) || '/';
 
+// Guest stat does not yet provide GIO content type. Inspect bytes rather
+// than treating arbitrary filename extensions as valid wallpaper images.
+export async function image_mime_type(fs: FileSystem, path: string, mime?: string): Promise<string | undefined> {
+	if (mime?.startsWith('image/')) return mime;
+	if (mime) return undefined;
+	const data = await fs.readFile(path);
+	const start = new TextDecoder().decode(data.subarray(0, 512));
+	if (data[0] === 137 && start.slice(1,4) === 'PNG') return 'image/png';
+	if (data[0] === 255 && data[1] === 216 && data[2] === 255) return 'image/jpeg';
+	if (/^GIF8[79]a/.test(start)) return 'image/gif';
+	if (start.startsWith('RIFF') && start.slice(8,12) === 'WEBP') return 'image/webp';
+	if (start.startsWith('BM')) return 'image/bmp';
+	if (/^(II\*\0|MM\0\*)/.test(start)) return 'image/tiff';
+	if (/<svg(?:\s|>)/.test(start)) return 'image/svg+xml';
+	return undefined;
+}
+
 export async function path_has_image_files(fs: FileSystem, dir: string): Promise<boolean> {
 	let entries: string[];
 	try { entries = await fs.readDir(dir); } catch { return false; }
 	for (const entry of entries) {
 		try {
 			const file_info = await fs.stat(childPath(dir, entry));
-			if (file_info.mimeType?.startsWith('image/')) return true;
+			if (!file_info.directory && (await image_mime_type(fs, childPath(dir, entry), file_info.mimeType)) !== undefined) return true;
 		} catch { /* entry removed while enumerating */ }
 	}
 	return false;
@@ -274,4 +281,218 @@ export async function cb_xfdesktop_chk_apply_to_all(background_settings: Xfdeskt
 		await updateBackgroundTab();
 	}
 	updateFrameName();
+}
+
+// Worker translation of asynchronous GIO enumeration and preview callbacks.
+// Each directory load owns its generation and leases. A canceled result
+// cannot replace the selected folder or write a different workspace.
+export interface WallpaperRow {
+	filename: string;
+	name: string;
+	mime: string;
+	size: number;
+	tooltip: string;
+	url?: string;
+}
+export interface BackgroundSnapshot {
+	folder: string;
+	folders: string[];
+	rows: WallpaperRow[];
+	selected: string | null;
+	label: string;
+	infobar: string | null;
+	styles: boolean[];
+}
+const markupEscape = (s: string) => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function formatSize(size: number): string {
+	if (size < 1000) return size + (size === 1 ? ' byte' : ' bytes');
+	const n = Math.min(4, Math.floor(Math.log(size)/Math.log(1000)));
+	return (size / 1000**n).toFixed(1) + ' ' + ['','kB','MB','GB','TB'][n];
+}
+const collator = new Intl.Collator(undefined,{numeric:true,sensitivity:'variant'});
+export class BackgroundSettings implements XfdesktopBackgroundSettings {
+	screen=0;
+	monitor=0;
+	workspace=-1;
+	monitor_name: string | null=null;
+	image_list_loaded=false;
+	selected_items: string[]=[];
+	last_image_signal_id?: number;
+	private selected_folder='';
+	private folders: string[]=[];
+	private preview_model: WallpaperRow[]=[];
+	private preview_queue: WallpaperRow[]=[];
+	private leases: {release:()=>void}[]=[];
+	private generation=0;
+	private stopped=false;
+	private subscriptions: Unsubscribe[]=[];
+	private queue: Promise<void>=Promise.resolve();
+	private label='Wallpaper for my desktop';
+	private infobar: string|null=null;
+	private styles: boolean[]=[];
+	constructor(readonly settings: SettingsBindings, private readonly services: PlatformServices, private readonly id: string,
+		private readonly publish:(snapshot:BackgroundSnapshot)=>void, private readonly error:(message:string)=>void) {}
+
+	private send():void {
+		if(!this.stopped)this.publish({folder:this.selected_folder,folders:this.folders,rows:this.preview_model,
+			selected:this.selected_items[0]??null,label:this.label,infobar:this.infobar,styles:this.styles});
+	}
+	private schedule(fn:()=>Promise<void>):Promise<void>{
+		const work=this.queue.then(()=>this.stopped?undefined:fn());
+		this.queue=work.catch(error=>this.error(String(error)));
+		return work;
+	}
+	cb_folder_selection_changed(folder:string):Promise<void>{return this.schedule(()=>this.update_icon_view_model(folder));}
+	// create_file_chooser_button is implemented in the view with vgtk.
+	xfdesktop_settings_free_pdata(release:()=>void):void{release();}
+	async xfdesktop_settings_do_single_preview(row:WallpaperRow,generation:number):Promise<void>{
+		let file:FileUrl|undefined;
+		let release:()=>void=()=>{};
+		const scale=this.services.display.monitors()[this.monitor]?.scale??1;
+		try{
+			try {file=await this.services.thumbnails.lookup(row.filename,144,scale);}catch{/* no thumbnailer */}
+			if(file){const id=file.releaseId;release=()=>this.services.thumbnails.release(id);}
+			else{file=await this.services.fs.openUrl(row.filename);const id=file.releaseId;release=()=>this.services.fs.releaseUrl(id);}
+			if(generation!==this.generation||this.stopped){release();return;}
+			// GdkPixbuf new_from_file_at_scale preserves aspect ratio. Browser
+			// decoder is the platform equivalent, not yet pixel-proven.
+			const blob=await (await fetch(file.url)).blob();
+			const bitmap=await createImageBitmap(blob);
+			let url:string;
+			try{
+				const factor=Math.min(144*scale/bitmap.width,96*scale/bitmap.height);
+				const canvas=new OffscreenCanvas(Math.max(1,Math.round(bitmap.width*factor)),Math.max(1,Math.round(bitmap.height*factor)));
+				const ctx=canvas.getContext('2d');if(!ctx)throw Error('Preview context unavailable');
+				ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+				url=URL.createObjectURL(await canvas.convertToBlob({type:'image/png'}));
+			}finally{bitmap.close();release();release=()=>{};}
+			if(generation!==this.generation||this.stopped){URL.revokeObjectURL(url);return;}
+			row.url=url;this.leases.push({release:()=>URL.revokeObjectURL(url)});this.send();
+		}catch{release();}
+	}
+	async xfdesktop_settings_create_previews(generation:number):Promise<void>{
+		while(generation===this.generation&&!this.stopped&&this.preview_queue.length){
+			const row=this.preview_queue.shift()!;
+			await this.xfdesktop_settings_do_single_preview(row,generation);
+		}
+	}
+	xfdesktop_settings_add_file_to_queue(row:WallpaperRow):void{this.preview_queue.push(row);}
+	async cb_thumbnail_ready(row:WallpaperRow,generation:number):Promise<void>{await this.xfdesktop_settings_do_single_preview(row,generation);}
+	xfdesktop_settings_queue_preview(row:WallpaperRow):void{this.xfdesktop_settings_add_file_to_queue(row);}
+	image_list_compare(a:string,b:WallpaperRow):number{return collator.compare(a,b.name);}
+	async xfdesktop_settings_image_iconview_add(folder:string,name:string):Promise<WallpaperRow|undefined>{
+		const filename=childPath(folder,name),info=await this.services.fs.stat(filename);
+		if(info.directory)return;
+		const mime=await image_mime_type(this.services.fs,filename,info.mimeType);
+		if(!mime)return;
+		const row={filename,name,mime,size:info.size,tooltip:'<b>'+markupEscape(name)+'</b>\nType: '+mime+'\nSize: '+formatSize(info.size)};
+		const position=this.preview_model.findIndex(other=>this.image_list_compare(name,other)<=0);
+		this.preview_model.splice(position<0?this.preview_model.length:position,0,row);
+		this.xfdesktop_settings_queue_preview(row);return row;
+	}
+	dir_data_free():void{/* GC owns enumeration data; generation owns cancellation. */}
+	async cb_enumerator_file_ready(entries:string[],folder:string,last_image:string,generation:number):Promise<void>{
+		for(let i=0;i<entries.length;i+=5){
+			for(const name of entries.slice(i,i+5)){
+				if(generation!==this.generation||this.stopped)return;
+				try{await this.xfdesktop_settings_image_iconview_add(folder,name);}catch{/* file removed */}
+			}
+		}
+		if(generation!==this.generation||this.stopped)return;
+		this.selected_items=this.preview_model.some(row=>row.filename===last_image)?[last_image]:[];
+		this.settings.setView('btn_folder_apply','visible',!this.selected_items.length&&this.settings.get('chk_cycle_backdrop')===true);
+		this.send();this.dir_data_free();
+		await this.xfdesktop_settings_create_previews(generation);
+	}
+	async xfdesktop_image_list_add_dir(folder:string,generation:number):Promise<void>{
+		let entries:string[];
+		try{entries=await this.services.fs.readDir(folder);}
+		catch(error){this.error('Unable to load images from folder "'+folder+'"\n'+String(error));this.send();return;}
+		if(generation!==this.generation||this.stopped)return;
+		this.selected_folder=folder;this.preview_model=[];this.selected_items=[];
+		const last_image=await xfdesktop_settings_get_backdrop_image(this,this.settings.channel);
+		await this.cb_enumerator_file_ready(entries,folder,last_image,generation);
+	}
+	stop_image_loading():void{
+		this.generation++;this.preview_queue=[];
+		for(const lease of this.leases)this.xfdesktop_settings_free_pdata(lease.release);
+		this.leases=[];
+	}
+	async update_icon_view_model(folder:string):Promise<void>{
+		if(folder===this.selected_folder){
+			const current=dirname(await xfdesktop_settings_get_backdrop_image(this,this.settings.channel));
+			if(current===folder)return;
+			folder=current;
+		}
+		this.stop_image_loading();
+		await this.xfdesktop_image_list_add_dir(folder,this.generation);
+	}
+	async cb_folder_apply_clicked():Promise<void>{
+		if(!this.selected_items.length&&this.preview_model[0])await this.select(this.preview_model[0].filename);
+		this.settings.setView('btn_folder_apply','visible',false);
+	}
+	async select(filename:string):Promise<void>{
+		if(!this.preview_model.some(row=>row.filename===filename)||this.settings.get('combo_style')===ImageStyle.None)return;
+		this.selected_items=[filename];await cb_image_selection_changed(this);this.send();
+	}
+	async xfdesktop_settings_update_iconview_folder():Promise<void>{
+		await this.update_icon_view_model(dirname(await xfdesktop_settings_get_backdrop_image(this,this.settings.channel)));
+	}
+	async last_image_changed():Promise<void>{
+		const filename=await xfdesktop_settings_get_backdrop_image(this,this.settings.channel);
+		if(dirname(filename)!==this.selected_folder)await this.update_icon_view_model(dirname(filename));
+		else{this.selected_items=this.preview_model.some(row=>row.filename===filename)?[filename]:[];this.send();}
+	}
+	private is_our_window():ReturnType<PlatformServices['windows']['list']>[number]|undefined{
+		return this.services.windows.list().find(window=>window.id===this.id);
+	}
+	async cb_update_background_tab():Promise<void>{
+		const monitors=this.services.display.monitors();if(!monitors.length)return;
+		const window=this.is_our_window();
+		const active=this.services.windows.getWorkspace(),workspaces=this.services.windows.listWorkspaces();
+		const monitor=window?monitors.find(m=>window.x+window.width/2>=m.x&&window.x+window.width/2<m.x+m.width&&window.y+window.height/2>=m.y&&window.y+window.height/2<m.y+m.height):undefined;
+		const chosen=monitor??monitors.find(m=>m.id===this.services.display.activeMonitor())??monitors[0];
+		const nextMonitor=monitors.indexOf(chosen),name=get_monitor_name_from_gtk_widget(chosen);
+		const workspace=await xfdesktop_settings_get_active_workspace(this.settings.channel,window?.sticky?null:window?.workspace??null,active,workspaces.length,async()=>{
+			await this.settings.channel.setProperty(SINGLE_WORKSPACE_MODE,false,'b');
+			this.settings.setView('chk_apply_to_all','active',false);
+		});
+		const changed=this.workspace!==workspace||this.monitor_name!==name||this.monitor!==nextMonitor;
+		if(changed){
+			await xfdesktop_settings_background_tab_change_bindings(this,true);
+			this.workspace=workspace;this.monitor=nextMonitor;this.monitor_name=name;
+			this.styles=show_only_supported_settings(this,monitors.length);
+			await xfdesktop_settings_background_tab_change_bindings(this,false,()=>void this.schedule(()=>this.last_image_changed()).catch(()=>{}));
+			await this.xfdesktop_settings_update_iconview_folder();
+		}
+		const current=workspaces.find(w=>w.id===(window?.workspace??active));
+		if(current){const frame=xfdesktop_settings_update_iconview_frame_name(this,current,monitors.length,workspaces.length,this.settings.get('chk_apply_to_all')===true);this.label=frame.label;this.infobar=frame.infobar;}
+		this.send();
+	}
+	cb_workspace_changed():Promise<void>{return this.schedule(()=>this.cb_update_background_tab());}
+	cb_window_opened():Promise<void>{return this.cb_workspace_changed();}
+	cb_monitor_changed():Promise<void>{return this.cb_workspace_changed();}
+	async apply_to_all(active:boolean):Promise<void>{
+		this.settings.setView('chk_apply_to_all','active',active);
+		await cb_xfdesktop_chk_apply_to_all(this,active,async()=>this.services.windows.getWorkspace(),()=>this.cb_update_background_tab(),()=>{});
+		await this.cb_update_background_tab();
+	}
+	xfdesktop_settings_setup_image_iconview():void{/* model properties set by vgtk view */}
+	cb_workspace_group_created():Promise<void>{return this.cb_workspace_changed();}
+	cb_workspace_count_changed():Promise<void>{return this.cb_workspace_changed();}
+	workspace_tracking_init():void{
+		this.subscriptions.push(this.services.windows.subscribe(event=>{
+			if(event.type==='workspace-changed'||event.type==='workspaces-changed'||(('window' in event)&&event.window.id===this.id))void this.cb_workspace_changed().catch(()=>{});
+		}),this.services.display.subscribe(()=>void this.cb_monitor_changed().catch(()=>{})));
+	}
+	async xfdesktop_background_settings_init():Promise<void>{
+		this.workspace_tracking_init();
+		this.folders=await find_background_directories(this.services.fs,this.services.env);
+		this.settings.setView('chk_apply_to_all','active',await this.settings.channel.getProperty(SINGLE_WORKSPACE_MODE,true)??true);
+		await this.cb_update_background_tab();
+	}
+	async xfdesktop_background_settings_destroy():Promise<void>{
+		this.stopped=true;for(const unsubscribe of this.subscriptions)unsubscribe();this.subscriptions=[];
+		this.stop_image_loading();await this.queue;await xfdesktop_settings_background_tab_change_bindings(this,true);
+	}
 }
