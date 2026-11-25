@@ -1,9 +1,8 @@
 // Thunar 4.21.7 c5787ce8, thunar/thunar-details-view.c.
 // GPL-2.0-or-later; see THUNAR.LICENSE.
 // Details widget, column order/visibility/zoom and selection/activation.
-// GtkCellRenderers are vgtk tree columns. The current toolkit lacks
-// GtkTreeModel rows-reordered, unselect_all, exact column sizing and
-// expandable folder behavior; model swaps preserve selection by URI.
+// GtkCellRenderers are vgtk tree columns. Exact column sizing, middle
+// ellipsis and expandable folder behavior remain pending.
 import { GtkTreeView, GtkTreeViewColumn } from '../../vgtk/widgets/treeView';
 import { GtkListStore, type TreePath } from '../../vgtk/widgets/treeStore';
 import { GtkScrolledWindow } from '../../vgtk/widgets/scrolledWindow';
@@ -11,6 +10,7 @@ import type { CloneValue, ProgramMessage, ViewContext, ViewProgram } from '../..
 import { columns, columnNames, type ThunarColumn } from './thunar-enum-types';
 import type { StandardViewState } from './thunar-standard-view';
 import type { FileRow } from './thunar-tree-view-model';
+import { syncFileRows } from './thunar-list-store';
 const iconColumn=columns.length, uriColumn=columns.length+1;
 type Send=(type:string,payload?:CloneValue)=>void;
 
@@ -19,8 +19,7 @@ export class ThunarDetailsView {
 	readonly treeView:GtkTreeView;
 	private readonly columnWidgets=new Map<ThunarColumn,GtkTreeViewColumn>();
 	private readonly send:Send;
-	private store=new GtkListStore();
-	private rows:FileRow[]=[];
+	private readonly store=new GtkListStore();
 	private applying=false;
 	private directory:string|null=null;
 	private disposed=false;
@@ -33,7 +32,7 @@ export class ThunarDetailsView {
 			const isName=column==='THUNAR_COLUMN_NAME';
 			const right=column==='THUNAR_COLUMN_SIZE'||column==='THUNAR_COLUMN_SIZE_IN_BYTES';
 			const widget=new GtkTreeViewColumn({
-				title:columnNames[column],textColumn:index,xalign:right?1:0,sortable:true,reorderable:true,
+				title:columnNames[column],textColumn:index,xalign:right?1:0,sortable:true,reorderable:true,minWidth:50,
 				visible:isName,expand:isName,
 				...(isName?{iconColumn,iconSize:24,spacing:2}:{}),
 			});
@@ -61,29 +60,8 @@ export class ThunarDetailsView {
 		return this.treeView.getSelectedPaths().map(path=>this.uriAtPath(path)).filter((uri):uri is string=>uri!==undefined);
 	}
 	private rowValues(row:FileRow):unknown[]{return [...row.values,row.iconUrl,row.uri]}
-	private replaceModel(rows:FileRow[],selection:ReadonlySet<string>):void{
-		const old=this.store;
-		const next=new GtkListStore();
-		for(const row of rows)next.append(this.rowValues(row));
-		this.store=next;this.treeView.setModel(next);old.dispose();
-		for(const [index,row] of rows.entries())if(selection.has(row.uri))this.treeView.selectPath([index]);
-	}
 	private syncRows(rows:FileRow[],selected:string[]):void{
-		const selection=new Set(selected),current=new Set(this.getSelectedFiles());
-		const sameOrder=rows.length===this.rows.length&&rows.every((row,index)=>row.uri===this.rows[index].uri);
-		// GtkTreeView does not yet expose unselectAll/unselectPath/reorder.
-		// Swap on removal or reorder, but update unchanged rows in place.
-		if(!sameOrder||[...current].some(uri=>!selection.has(uri))){
-			this.replaceModel(rows,selection);
-		}else{
-			for(const [index,row] of rows.entries()){
-				const iter=this.store.getIter([index]);if(!iter)continue;
-				const values=this.rowValues(row);
-				for(const [column,value] of values.entries())if(this.store.get(iter,column)!==value)this.store.set(iter,column,value);
-				if(selection.has(row.uri)&&!current.has(row.uri))this.treeView.selectPath([index]);
-			}
-		}
-		this.rows=rows;
+		syncFileRows(this.store,this.treeView,rows,selected,uriColumn,row=>this.rowValues(row));
 	}
 	private columnsChanged(state:StandardViewState):void{
 		let previous:GtkTreeViewColumn|undefined;

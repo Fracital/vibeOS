@@ -10,6 +10,7 @@ import type { CloneValue } from '../../vgtk/shell';
 import { columns } from './thunar-enum-types';
 import type { StandardViewState } from './thunar-standard-view';
 import type { FileRow } from './thunar-tree-view-model';
+import { syncFileRows } from './thunar-list-store';
 
 export interface IconViewLayout {
 	orientation:'horizontal'|'vertical'; width:number; margin:number; layout:'rows'|'columns';
@@ -18,8 +19,7 @@ export interface IconViewLayout {
 export abstract class ThunarAbstractIconView {
 	readonly scrolledWindow=new GtkScrolledWindow({'hscrollbar-policy':'automatic','vscrollbar-policy':'automatic',hexpand:true,vexpand:true});
 	readonly iconView:GtkIconView;
-	private store=new GtkListStore();
-	private rows:FileRow[]=[];
+	private readonly store=new GtkListStore();
 	private applying=false;
 	private directory:string|null=null;
 	private disposed=false;
@@ -35,19 +35,7 @@ export abstract class ThunarAbstractIconView {
 	getSelectedItems():string[]{return this.iconView.getSelectedPaths().map(path=>this.uriAtPath(path)).filter((uri):uri is string=>uri!==undefined)}
 	private rowValues(row:FileRow):string[]{return [row.values[columns.indexOf('THUNAR_COLUMN_NAME')],row.iconUrl,row.uri]}
 	private syncRows(rows:FileRow[],selected:string[]):void{
-		const selection=new Set(selected),current=new Set(this.getSelectedItems());
-		const sameOrder=rows.length===this.rows.length&&rows.every((row,index)=>row.uri===this.rows[index].uri);
-		if(!sameOrder||[...current].some(uri=>!selection.has(uri))){
-			const old=this.store,next=new GtkListStore();
-			for(const row of rows)next.append(this.rowValues(row));
-			this.store=next;this.iconView.setModel(next);old.dispose();
-			for(const [index,row] of rows.entries())if(selection.has(row.uri))this.iconView.selectPath([index]);
-		}else for(const [index,row] of rows.entries()){
-			const iter=this.store.getIter([index]);if(!iter)continue;
-			for(const [column,value] of this.rowValues(row).entries())if(this.store.get(iter,column)!==value)this.store.set(iter,column,value);
-			if(selection.has(row.uri)&&!current.has(row.uri))this.iconView.selectPath([index]);
-		}
-		this.rows=rows;
+		syncFileRows(this.store,this.iconView,rows,selected,2,row=>this.rowValues(row));
 	}
 	applyState(state:StandardViewState):void{
 		if(this.disposed)return;this.applying=true;
