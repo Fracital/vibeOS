@@ -202,6 +202,26 @@ DAEMON = [
      '#define main broadwayd_upstream_main\n'
      '#endif\n'
      'int\nmain (int argc, char *argv[])\n'),
+    # GDK ends a pointer grab at the first event whose serial reaches the
+    # serial in this reply (gdk_broadway_device_ungrab ()), and broadwayd
+    # gives every event the client's own request serial
+    # (get_client_serial ()). Upstream replies with the daemon's output
+    # serial, a count of every client's drawing, so the grab outlived the
+    # ungrab until the client had sent that many requests. With a drag's
+    # grab (owner_events FALSE) every click on the program went to the drag
+    # window: Thunar ignored all input after a file drag. The ungrab request
+    # is mapped to the ungrab message's daemon serial, so its own client
+    # serial is the one the browser's next events map to.
+    ('      reply_ungrab_pointer.status =\n'
+     '\tbroadway_server_ungrab_pointer (server,\n'
+     '\t\t\t\t\trequest->ungrab_pointer.time_);\n',
+     '      reply_ungrab_pointer.status =\n'
+     '\tbroadway_server_ungrab_pointer (server,\n'
+     '\t\t\t\t\trequest->ungrab_pointer.time_);\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '      if (reply_ungrab_pointer.status != 0)\n'
+     '\treply_ungrab_pointer.status = request->base.serial;\n'
+     '#endif\n'),
 ]
 
 DAEMON_APPEND = '''
