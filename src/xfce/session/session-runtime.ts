@@ -6,6 +6,7 @@ import { IceConnection, iceAuthority, type IceStream } from './ice-layer.ts';
 import { SmLayer } from './sm-layer.ts';
 import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts';
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
+import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
@@ -60,6 +61,9 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	let authorityWritten = false;
 	let showing = false;
 	let disposed = false;
+	let dbus: XfsmDbus | undefined;
+	let checkpointName: string | undefined;
+	let dialogAllowSave = true;
 	let settleShutdown: ((error?: unknown) => void) | undefined;
 	const closeDialog = async () => {
 		showing = false;
@@ -73,41 +77,52 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	};
 	const manager = new XfsmManager({
 		pid: 0,
-		clientRegistered: client => { if (client.properties) startup.registered(client.properties); },
+		clientRegistered: client => { if (client.properties) startup.registered(client.properties); dbus?.clientRegistered(client); },
+		stateChangedManager: (state, old) => dbus?.managerStateChanged(state, old),
+		stateChanged: (client, old, state) => dbus?.clientStateChanged(client, old, state),
+		propertyChanged: (client, name, deleted) => dbus?.propertyChanged(client, name, deleted),
 		failedProperties: properties => { void startup.failedProperties(properties); },
-		storeSession: props => store.storeSession(sessionName, props, [services.windows.getWorkspace()]),
+		storeSession: props => {
+			const name = checkpointName || sessionName;
+			checkpointName = undefined;
+			return store.storeSession(name, props, [services.windows.getWorkspace()]);
+		},
 		storeFailed: error => { settleShutdown?.(error); },
-		shutdownCancelled: () => { settleShutdown?.(new Error('Session shutdown cancelled')); },
+		shutdownCancelled: () => { dbus?.shutdownCancelled(); settleShutdown?.(new Error('Session shutdown cancelled')); },
 		requestShutdown: () => { void showDialog().catch(error => ctx.send('error', String(error))); },
 		quit: type => { void lowLevel.invoke(type).then(() => settleShutdown?.(), error => settleShutdown?.(error)); },
 	});
 	const startup = new XfsmStartup(manager, services);
 	const sm = new SmLayer(manager);
+	const shutdown = async (action: ShutdownType, allowSave: boolean) => {
+		if (!(await lowLevel.capabilities())[action]) throw Error('Session action unavailable: ' + action);
+		if (manager.state !== ManagerState.Idle || settleShutdown) throw Error('Session manager is busy');
+		const save = allowSave && (await channel.getProperty('/general/SaveOnExit', false) ?? false);
+		await channel.setProperty('/general/SessionName', sessionName);
+		if (manager.state !== ManagerState.Idle || settleShutdown) throw Error('Session manager is busy');
+		await new Promise<void>((resolve, reject) => {
+			settleShutdown = error => {
+				settleShutdown = undefined;
+				if (error) reject(error); else resolve();
+			};
+			try { manager.saveYourselfGlobal({ saveType: 2, shutdown: true, interactStyle: 2, fast: false }, action, save); }
+			catch (error) { settleShutdown(error); }
+		});
+	};
 	const direct: SessionActions = {
 		capabilities: () => lowLevel.capabilities(),
 		async invoke(action) {
-			if (!(await lowLevel.capabilities())[action]) throw new Error('Session action unavailable: ' + action);
-			if (action !== 'logout' && action !== 'restart' && action !== 'shutdown') {
-				await lowLevel.invoke(action);
-				return;
-			}
-			if (manager.state !== ManagerState.Idle || settleShutdown) throw new Error('Session manager is busy');
-			const save = await channel.getProperty('/general/SaveOnExit', false) ?? false;
-			await channel.setProperty('/general/SessionName', sessionName);
-			await new Promise<void>((resolve, reject) => {
-				settleShutdown = error => {
-					settleShutdown = undefined;
-					if (error) reject(error); else resolve();
-				};
-				try { manager.saveYourselfGlobal({ saveType: 2, shutdown: true, interactStyle: 2, fast: false }, action as ShutdownType, save); }
-				catch (error) { settleShutdown(error); }
-			});
+			if (!(await lowLevel.capabilities())[action]) throw Error('Session action unavailable: ' + action);
+			if (action !== 'logout' && action !== 'restart' && action !== 'shutdown') await lowLevel.invoke(action);
+			else await shutdown(action, dialogAllowSave);
 		},
 	};
+
 	const actions: SessionActions = {
 		capabilities: direct.capabilities,
 		async invoke(action) {
-			if (action === 'logout' && await channel.getProperty('/general/PromptOnLogout', true)) await showDialog();
+			if (action === 'logout' && await channel.getProperty('/general/PromptOnLogout', true)) { dialogAllowSave = true; await showDialog(); }
+			else if (action === 'logout' || action === 'restart' || action === 'shutdown') await shutdown(action, true);
 			else await direct.invoke(action);
 		},
 	};
@@ -124,6 +139,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		dialog.dispose?.();
 		startup.dispose();
 		manager.dispose();
+		await dbus?.dispose();
 		settleShutdown?.(new Error('Session manager stopped'));
 		if (services.session === actions) services.session = previousActions;
 		unsetEnv?.();
@@ -140,12 +156,30 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			const conn = new IceConnection(portStream(info.port), sm, info.hostname, cookie, () => connections.delete(conn));
 			connections.add(conn);
 		});
-		unsetEnv = await host.installSessionEnvironment({ SESSION_MANAGER: networkId, ICEAUTHORITY: authority });
+		const sessionEnv = { SESSION_MANAGER: networkId, ICEAUTHORITY: authority };
+		unsetEnv = await host.installSessionEnvironment(sessionEnv);
+		dbus = new XfsmDbus(await host.connectDBus(), manager, message => host.readDBusBody(message), {
+			actions: lowLevel,
+			env: () => ({ ...services.env, ...sessionEnv }),
+			logout: async (prompt, allowSave) => {
+				if (prompt) { dialogAllowSave = allowSave; await showDialog(); }
+				else await shutdown('logout', allowSave);
+			},
+			shutdown,
+			checkpoint: name => {
+				checkpointName = name || undefined;
+				manager.saveYourselfGlobal({ saveType: 2, shutdown: false, interactStyle: 0, fast: false }, 'logout', true);
+			},
+			report: error => ctx.send('error', String(error)),
+		});
+		await dbus.start();
 		await startup.restore();
 		services.session = actions;
 		return {
 			receive: message => dialog.receive(message),
+			beforeClose: async () => { showing = false; },
 			async launch(argv) {
+				dialogAllowSave = !argv.includes('--fast');
 				if (argv.includes('--halt')) await direct.invoke('shutdown');
 				else if (argv.includes('--reboot')) await direct.invoke('restart');
 				else if (argv.includes('--logout')) await direct.invoke('logout');

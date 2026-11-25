@@ -5,7 +5,8 @@ import { startSession } from './session-runtime';
 export const port: NativePortDescriptor = {
 	id: 'session',
 	replaces: ['xfce4-session-logout'],
-	busNames: [],
+	busNames: ['org.xfce.SessionManager'],
+	closePolicy: 'keep-running',
 	startup: 'boot',
 	view: createView,
 	start: startSession,

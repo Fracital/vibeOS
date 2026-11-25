@@ -30,6 +30,8 @@ function setup() {
 		icons: { async lookup() {} },
 	};
 	const host = {
+		async connectDBus() { return { onMessage: () => () => {}, onSignal: () => () => {}, busCall: async () => [1], signal() {}, close() {} }; },
+		readDBusBody() { return []; },
 		async listenNativeIce(path, fn) { accept = fn; calls.push('listen:' + path); return () => { accept = undefined; }; },
 		async installSessionEnvironment(value) { env = value; return () => { env = undefined; }; },
 		async openView() { calls.push('open'); },

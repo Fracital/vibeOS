@@ -16,7 +16,7 @@ const DIE_TIMEOUT = 7000;
 export interface ManagerHooks extends ClientHooks {
 	pid: number;
 	clientRegistered?(client: XfsmClient): void;
-	stateChangedManager?(state: ManagerState): void;
+	stateChangedManager?(state: ManagerState, oldState: ManagerState): void;
 	shutdownCancelled?(): void;
 	storeSession?(properties: XfsmProperties[]): void | Promise<void>;
 	requestShutdown?(request: SaveRequest): void;
@@ -44,8 +44,9 @@ export class XfsmManager {
 
 	setState(state: ManagerState): void {
 		if (state === this.state) return;
+		const oldState = this.state;
 		this.state = state;
-		this.hooks.stateChangedManager?.(state);
+		this.hooks.stateChangedManager?.(state, oldState);
 	}
 
 	loadSession(file: KeyFile, sessionName: string): boolean {
@@ -98,6 +99,19 @@ export class XfsmManager {
 			this.startClientSaveTimeout(client);
 		}
 		return true;
+	}
+
+	replaceClient(old: XfsmClient, client: XfsmClient): void {
+		const index = this.runningClients.indexOf(old);
+		if (index < 0 || !old.properties) throw Error('Client not registered');
+		this.cancelClientSaveTimeout(old);
+		const properties = old.stealProperties()!;
+		this.runningClients.splice(index, 1);
+		old.setState(ClientState.Disconnected);
+		old.transport.close();
+		client.setInitialProperties(properties);
+		this.runningClients.push(client);
+		this.hooks.clientRegistered?.(client);
 	}
 
 	startInteract(client: XfsmClient): void {
