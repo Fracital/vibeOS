@@ -577,11 +577,8 @@ mkdir -p "$popup"
 } > "$popup/cxxflags"
 xargs -a "$popup/cxxflags" -d '\n' em++ -std=gnu++11 -c "$wm/panel-plugin/xfce4-popup-whiskermenu.cpp" \
 	-o "$popup/xfce4-popup-whiskermenu.cpp.o" >> "$log/plugins.log" 2>&1 || fail "compile xfce4-popup-whiskermenu.cpp (see $log/plugins.log)"
-# shellcheck disable=SC2046
-popup_link=(em++ -o "$www/xfce4-popup-whiskermenu.js" "$popup/xfce4-popup-whiskermenu.cpp.o" "${proc_objects[@]}"
-	"$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o"
-	$(pkg-config --libs --static libxfconf-0 gio-2.0 glib-2.0)
-	-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24
+# the link flags of both popup programs
+popup_flags=(-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24
 	-sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=4 -Wl,--wrap=exit "${passwd_ldflags[@]}"
 	-sSTACK_SIZE=4194304 -sDEFAULT_PTHREAD_STACK_SIZE=1048576
 	-sINITIAL_MEMORY=33554432 -sALLOW_MEMORY_GROWTH=1
@@ -590,6 +587,11 @@ popup_link=(em++ -o "$www/xfce4-popup-whiskermenu.js" "$popup/xfce4-popup-whiske
 	-sEXPORTED_FUNCTIONS=_main,_malloc,_free
 	-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,ENV,FS,wasmMemory
 	"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,print,printErr,preRun,onExit,onAbort]")
+# shellcheck disable=SC2046
+popup_link=(em++ -o "$www/xfce4-popup-whiskermenu.js" "$popup/xfce4-popup-whiskermenu.cpp.o" "${proc_objects[@]}"
+	"$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o"
+	$(pkg-config --libs --static libxfconf-0 gio-2.0 glib-2.0)
+	"${popup_flags[@]}")
 printf '%q ' "${popup_link[@]}" > "$work/popup-whiskermenu-browser-link.sh"
 echo >> "$work/popup-whiskermenu-browser-link.sh"
 begin=$SECONDS
@@ -602,6 +604,65 @@ if grep -q 'function signature mismatch' "$log/popup-whiskermenu-link.log"; then
 	fail 'wasm-ld reported a function signature mismatch in xfce4-popup-whiskermenu'
 fi
 echo "PASS linked xfce4-popup-whiskermenu (Whisker Menu $whisker_version) for a Web Worker in $((SECONDS - begin)) s: $(stat -c %s "$www/xfce4-popup-whiskermenu.wasm") bytes"
+
+# 3d. xfce4-popup-applicationsmenu, which upstream installs as a /bin/sh
+# script (plugins/applicationsmenu/xfce4-popup-applicationsmenu.sh) that
+# runs "xfce4-panel --plugin-event=applicationsmenu:popup:bool:...". A
+# session process cannot run a script, so the script is a program here
+# (xfce4-popup-applicationsmenu.c) that sends the event with the panel's own
+# D-Bus client, panel/panel-dbus-client.c and its generated proxy, compiled
+# with Meson's own commands for them. Linked like xfce4-popup-whiskermenu
+popup_am="$work/popup-applicationsmenu"
+rm -rf -- "$popup_am"
+mkdir -p "$popup_am"
+python3 -I - "$work/build/compile_commands.json" "$popup_am" > "$popup_am/compile.sh" <<'PY' || fail 'no Meson compile command for panel-dbus-client.c or panel-gdbus-exported-service.c'
+import json, os, shlex, sys
+entries, out = sys.argv[1:]
+wanted = {'/panel/panel-dbus-client.c', '/panel/panel-gdbus-exported-service.c'}
+found = set()
+for entry in json.load(open(entries)):
+	path = entry['file']
+	# the generated proxy is listed relative to the build directory
+	match = next((w for w in wanted if ('/' + path).endswith(w)), None)
+	if match is None or match in found:
+		continue
+	found.add(match)
+	keep, skip = [], 0
+	for arg in shlex.split(entry['command']):
+		if skip:
+			skip -= 1
+		elif arg in ('-MQ', '-MF', '-o', '-c'):
+			skip = 1
+		elif arg != '-MD':
+			keep.append(arg)
+	obj = os.path.join(out, os.path.basename(path)[:-2] + '.o')
+	print('cd ' + shlex.quote(entry['directory']) + ' && ' + shlex.join(keep + ['-o', obj, '-c', path]))
+sys.exit(0 if found == wanted else 1)
+PY
+bash "$popup_am/compile.sh" >> "$log/popup-applicationsmenu.log" 2>&1 || fail "compile of the panel's D-Bus client (see $log/popup-applicationsmenu.log)"
+# shellcheck disable=SC2046
+emcc -pthread -O2 -g -Wall -I"$src" -I"$work/build" $(pkg-config --cflags gio-2.0 glib-2.0) \
+	-c "$here/xfce4-popup-applicationsmenu.c" -o "$popup_am/xfce4-popup-applicationsmenu.o" \
+	>> "$log/popup-applicationsmenu.log" 2>&1 || fail "compile xfce4-popup-applicationsmenu.c (see $log/popup-applicationsmenu.log)"
+# shellcheck disable=SC2046
+popup_am_link=(emcc -o "$www/xfce4-popup-applicationsmenu.js" "$popup_am/xfce4-popup-applicationsmenu.o"
+	"$popup_am/panel-dbus-client.o" "$popup_am/panel-gdbus-exported-service.o" "${proc_objects[@]}"
+	"$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o"
+	$(pkg-config --libs --static libxfce4util-1.0 gio-2.0 glib-2.0)
+	"${popup_flags[@]}")
+popup_am_link=("${popup_am_link[@]/-sEXPORT_NAME=createXfcePopupWhiskermenu/-sEXPORT_NAME=createXfcePopupApplicationsmenu}")
+printf '%q ' "${popup_am_link[@]}" > "$work/popup-applicationsmenu-browser-link.sh"
+echo >> "$work/popup-applicationsmenu-browser-link.sh"
+begin=$SECONDS
+(cd "$work/build" && bash "$work/popup-applicationsmenu-browser-link.sh") >> "$log/popup-applicationsmenu.log" 2>&1 || {
+	grep -E 'error|undefined symbol|duplicate symbol' "$log/popup-applicationsmenu.log" | head -30 >&2
+	fail "browser link of xfce4-popup-applicationsmenu (see $log/popup-applicationsmenu.log)"
+}
+if grep -q 'function signature mismatch' "$log/popup-applicationsmenu.log"; then
+	grep -A2 'function signature mismatch' "$log/popup-applicationsmenu.log" >&2
+	fail 'wasm-ld reported a function signature mismatch in xfce4-popup-applicationsmenu'
+fi
+echo "PASS linked xfce4-popup-applicationsmenu (xfce4-panel ${panel_commit:0:8}) for a Web Worker in $((SECONDS - begin)) s: $(stat -c %s "$www/xfce4-popup-applicationsmenu.wasm") bytes"
 
 # 4. upstream xfce4-about (libxfce4ui 4.21.9, the "About Xfce" menu item),
 # compiled as its xfce4-about/meson.build does, without libgtop (the deps

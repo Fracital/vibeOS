@@ -241,6 +241,8 @@ export interface XfconfSchema {
 		'/commands/custom/open-settings': string;
 		'/commands/custom/show-applications': string;
 		'/commands/custom/show-whisker-menu': string;
+		'/commands/custom/popup-applications-menu': string;
+		'/commands/custom/desktop-menu': string;
 		'/commands/custom/window-close': string;
 		'/commands/custom/window-minimize': string;
 		'/commands/custom/window-maximize': string;
@@ -407,6 +409,10 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/commands/custom/show-applications': '',
 		// unbound, as on XFCE, where Whisker Menu is not on the default panel
 		'/commands/custom/show-whisker-menu': '',
+		// the commands libxfce4ui 4.20's xfce4-keyboard-shortcuts.xml binds:
+		// <Alt>F1 xfce4-popup-applicationsmenu, <Primary>Escape xfdesktop --menu
+		'/commands/custom/popup-applications-menu': 'Alt+F1',
+		'/commands/custom/desktop-menu': 'Ctrl+Escape',
 		'/commands/custom/window-close': '',
 		'/commands/custom/window-minimize': '',
 		'/commands/custom/window-maximize': '',

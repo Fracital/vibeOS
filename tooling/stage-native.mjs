@@ -85,7 +85,7 @@ const componentTable = {
 	libxfce4ui: { name: 'libxfce4ui', version: '4.21.9', license: 'LGPL-2.0-or-later', modified: ['wasm/xfce/patches/libxfce4ui-4.21.9-broadway.patch'], url: 'https://archive.xfce.org/src/xfce/libxfce4ui/4.21/libxfce4ui-4.21.9.tar.xz', texts: [[join(xfceSrc, 'libxfce4ui-4.21.9/COPYING'), 'COPYING']] },
 	garcon: { name: 'garcon and garcon-gtk3', version: '4.21.0', license: 'LGPL-2.0-or-later (code; the GFDL-1.1 documentation is not shipped)', url: 'https://archive.xfce.org/src/xfce/garcon/4.21/garcon-4.21.0.tar.xz', texts: [[join(xfceSrc, 'garcon-4.21.0/COPYING'), 'COPYING']] },
 	libxfce4windowing: { name: 'libxfce4windowing', version: '4.20.7', license: 'LGPL-2.1-or-later', modified: ['wasm/xfce/patches/libxfce4windowing-4.20.7-broadway.patch'], url: 'https://archive.xfce.org/src/xfce/libxfce4windowing/4.20/libxfce4windowing-4.20.7.tar.bz2', texts: [[join(xfceSrc, 'libxfce4windowing-4.20.7/COPYING'), 'COPYING']] },
-	'xfce4-panel': { name: 'xfce4-panel and libxfce4panel', version: 'git e801d6e2', license: 'GPL-2.0-or-later (panel, plugins), LGPL-2.1-or-later (libxfce4panel)', modified: ['wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch (Whisker Menu linked in, external plugins in wrapper-2.0 with a Broadway plug)'], url: 'https://gitlab.xfce.org/xfce/xfce4-panel', git: join(demo, 'upstream/xfce4-panel'), texts: [[join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'COPYING'], [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING.LIB'), 'COPYING.LIB']] },
+	'xfce4-panel': { name: 'xfce4-panel and libxfce4panel', version: 'git e801d6e2', license: 'GPL-2.0-or-later (panel, plugins), LGPL-2.1-or-later (libxfce4panel)', modified: ['wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch (Whisker Menu linked in, external plugins in wrapper-2.0 with a Broadway plug)', 'wasm/xfce/xfce-panel-wasm/xfce4-popup-applicationsmenu.c (plugins/applicationsmenu/xfce4-popup-applicationsmenu.sh as a program)'], url: 'https://gitlab.xfce.org/xfce/xfce4-panel', git: join(demo, 'upstream/xfce4-panel'), texts: [[join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'COPYING'], [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING.LIB'), 'COPYING.LIB']] },
 	'xfce4-session': { name: 'xfce4-session (xfce4-session, xfce4-session-logout, libxfsm, libxfce4session-client)', version: 'git f6e8535b', license: 'GPL-2.0-or-later, with GPL-2.0-only files (xfce4-session/xfsm-error.c and .h, settings/)', modified: ['wasm/xfce/patches/xfce4-session-f6e8535b-broadway.patch'], url: 'https://gitlab.xfce.org/xfce/xfce4-session', git: join(demo, 'upstream/xfce4-session'), texts: [[join(sessionSrc, 'xfce4-session-f6e8535b/COPYING'), 'COPYING']] },
 	libice: { name: 'libICE', version: '1.1.2', license: 'X11 (see COPYING)', modified: ['wasm/xfce/session-wasm/patches/libICE-1.1.2-wasm.patch'], url: 'https://xorg.freedesktop.org/releases/individual/lib/libICE-1.1.2.tar.xz', texts: [[join(sessionSrc, 'libICE-1.1.2/COPYING'), 'COPYING']] },
 	libsm: { name: 'libSM', version: '1.2.6', license: 'MIT AND X11 (see COPYING)', url: 'https://xorg.freedesktop.org/releases/individual/lib/libSM-1.2.6.tar.xz', texts: [[join(sessionSrc, 'libSM-1.2.6/COPYING'), 'COPYING']] },
@@ -342,7 +342,7 @@ const runtimes = [
 		docs: 'docs/XFCE_PANEL_WASM.md',
 		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildPanel],
 		// the panel links libxfce4session-client from the session build
-		scripts: [...xfceScripts, ...sessionScripts, buildPanel, 'wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch', 'wasm/xfce/xfce-panel-wasm/ftw.c', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
+		scripts: [...xfceScripts, ...sessionScripts, buildPanel, 'wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch', 'wasm/xfce/xfce-panel-wasm/ftw.c', 'wasm/xfce/xfce-panel-wasm/xfce4-popup-applicationsmenu.c', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
 		overrides: {
 			...freetypeGpl,
 			...glibSession,
@@ -761,6 +761,7 @@ const runtimes = [
 		['xfce4-panel', 'upstream xfce4-panel (CLIENT role), the native shell panels'],
 		['wrapper-2.0', 'upstream xfce4-panel wrapper-2.0 with Docklike 0.5.1 linked in (CLIENT role), started by the panel for the Docklike plugin'],
 		['xfce4-popup-whiskermenu', 'Whisker Menu 2.10.1 xfce4-popup-whiskermenu, which opens the panel\'s Whisker Menu (Show Whisker Menu in the keyboard shortcuts)'],
+		['xfce4-popup-applicationsmenu', 'xfce4-panel\'s xfce4-popup-applicationsmenu (its script as a program, wasm/xfce/xfce-panel-wasm/xfce4-popup-applicationsmenu.c), which opens the panel\'s Applications Menu (Super, Alt+F1)'],
 		['xfdesktop', 'upstream xfdesktop (CLIENT role), the native desktop'],
 		['xfce4-session', 'upstream xfce4-session, the native session manager'],
 		['xfce4-session-logout', 'upstream xfce4-session-logout'],

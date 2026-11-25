@@ -512,6 +512,28 @@ plugin's source is changed.
   keyboard shortcut "Show Whisker Menu" (Settings > Keyboard,
   `/commands/custom/show-whisker-menu`) runs it; it is unbound by
   default, as on XFCE, where Whisker Menu is not on the default panel.
+  As its README says, the command opens the menu and, pressed again,
+  closes it.
+- `xfce4-popup-applicationsmenu` opens the panel's Applications Menu.
+  Upstream installs it as a `/bin/sh` script
+  (`plugins/applicationsmenu/xfce4-popup-applicationsmenu.sh`) that runs
+  `xfce4-panel --plugin-event=applicationsmenu:popup:bool:false` and falls
+  back to `xfdesktop --menu`. A session process cannot run a script, and
+  a second `xfce4-panel` process would start GTK for one D-Bus call, so
+  `wasm/xfce/xfce-panel-wasm/xfce4-popup-applicationsmenu.c` is that
+  script as a program: the same options (`-p`, `-h`, `-V`), the event
+  sent by the panel's own `panel/panel-dbus-client.c`, and the same
+  fallback. Where `xfce4-panel` shows an error dialog, it prints the
+  error. As upstream, a second event while the menu is open does nothing.
+- Keys (`src/dom/desktop.ts`, channel `xfce4-keyboard-shortcuts` in
+  `src/dom/xfconf.ts`). libxfce4ui 4.20's `xfce4-keyboard-shortcuts.xml`
+  binds `<Alt>F1` to `xfce4-popup-applicationsmenu` and
+  `<Primary>Escape` to `xfdesktop --menu`, and nothing to `Super_L`.
+  vibeOS has the two upstream bindings as defaults
+  (`/commands/custom/popup-applications-menu` Alt+F1,
+  `/commands/custom/desktop-menu` Ctrl+Escape), and Super, released with
+  no other key pressed, runs `xfce4-popup-applicationsmenu` too: a vibeOS
+  binding, as Super opens the legacy menu in the HTML shell.
 
 What does not work: the standalone `xfce-panel` page has no
 `wrapper-2.0` program, so Docklike is listed there but does not start

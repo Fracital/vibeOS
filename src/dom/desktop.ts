@@ -1954,10 +1954,20 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// xfsettingsd and xfwm4 grab their keys globally, so the bindings run in the capture
 	// phase before a focused app (xterm, an editor) can consume the chord. While the lock
 	// screen or the greeter makes the desktop inert, like a keyboard grab, none of them run.
+	// a command of the running native session, as xfsettingsd runs a bound command
+	const runNative = (argv: string[]): void => {
+		void import('./nativeSession').then(nativeSession =>
+			nativeSession.runningNativeSession()?.spawn(argv, {nativeOnly: true}));
+	};
+	// Super pressed and released with no other key between: Super+D, Super+Tab
+	// and the other Super chords must not also open the menu
+	let superAlone = false;
 	document.addEventListener('keydown', event => {
+		if(!event.repeat)superAlone = event.key === 'Meta' && !event.ctrlKey && !event.altKey && !event.shiftKey;
 		if(event.defaultPrevented || event.repeat || windowsLayer.closest('[inert]'))return;
-		// Super opens whichever shell is on screen. The native panel takes the key
-		// itself; the legacy menu handles it only after that panel is gone.
+		// Super opens whichever shell is on screen. Under the native shell it
+		// runs xfce4-popup-applicationsmenu when Super is released (the keyup
+		// listener below); the legacy menu opens on the press, as before.
 		if(event.key === 'Meta' && !event.ctrlKey && !event.altKey && !event.shiftKey && root.dataset.nativeShell !== 'native'){
 			setMenu(applicationMenu.hidden);
 			event.preventDefault();
@@ -2003,8 +2013,13 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// the command an XFCE user binds for this: it asks the panel over D-Bus
 		// to pop up its Whisker Menu, and fails with a message when none is added
 		else if(chord === shortcuts['/commands/custom/show-whisker-menu'] && nativeEnabled)
-			void import('./nativeSession').then(nativeSession =>
-				nativeSession.runningNativeSession()?.spawn(['xfce4-popup-whiskermenu'], {nativeOnly: true}));
+			runNative(['xfce4-popup-whiskermenu']);
+		else if(chord === shortcuts['/commands/custom/popup-applications-menu']){
+			if(root.dataset.nativeShell === 'native')runNative(['xfce4-popup-applicationsmenu']);
+			else setMenu(applicationMenu.hidden);
+		}
+		else if(chord === shortcuts['/commands/custom/desktop-menu'] && root.dataset.nativeShell === 'native')
+			runNative(['xfdesktop', '--menu']);
 		else if(chord === shortcuts['/commands/custom/window-close'])activeWindow()?.close();
 		else if(chord === shortcuts['/commands/custom/window-minimize'])activeWindow()?.minimize();
 		else if(chord === shortcuts['/commands/custom/window-maximize'])activeWindow()?.toggleMaximize();
@@ -2014,6 +2029,19 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			event.preventDefault();
 			event.stopPropagation();
 		}
+	}, true);
+	// Super under the native shell. Upstream XFCE 4.20 binds no Super_L
+	// (libxfce4ui's xfce4-keyboard-shortcuts.xml binds this command to
+	// <Alt>F1); Super is vibeOS's binding, as it is for the legacy menu.
+	document.addEventListener('keyup', event => {
+		if(event.key !== 'Meta' || !superAlone)return;
+		superAlone = false;
+		if(root.dataset.nativeShell !== 'native' || windowsLayer.closest('[inert]'))return;
+		// the Keyboard settings capture takes Super as a key, not a command
+		if(event.target instanceof Element && event.target.closest('.vo-xfce-shortcut-capture'))return;
+		runNative(['xfce4-popup-applicationsmenu']);
+		event.preventDefault();
+		event.stopPropagation();
 	}, true);
 
 	const onDesktopBackground = (target: EventTarget | null): boolean => target instanceof Element &&

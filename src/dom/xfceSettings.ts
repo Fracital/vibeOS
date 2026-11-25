@@ -975,6 +975,8 @@ const shortcuts: Array<{ id: ShortcutAction; label: string }> = [
 	{ id: '/commands/custom/open-settings', label: 'Open Settings Manager' },
 	{ id: '/commands/custom/show-applications', label: 'Show Applications Menu' },
 	{ id: '/commands/custom/show-whisker-menu', label: 'Show Whisker Menu (xfce4-popup-whiskermenu)' },
+	{ id: '/commands/custom/popup-applications-menu', label: 'Show Applications Menu (xfce4-popup-applicationsmenu)' },
+	{ id: '/commands/custom/desktop-menu', label: 'Show Desktop Menu (xfdesktop --menu)' },
 	{ id: '/commands/custom/window-minimize', label: 'Minimize Active Window' },
 	{ id: '/commands/custom/open-terminal', label: 'Custom Terminal Shortcut' },
 	{ id: '/commands/custom/open-browser', label: 'Custom Browser Shortcut' },
