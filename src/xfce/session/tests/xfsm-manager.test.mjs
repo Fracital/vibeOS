@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { XfsmManager, ManagerState } from '../xfsm-manager.ts';
+import { ClientState } from '../xfsm-client.ts';
+
+const connect = manager => {
+	const messages = [];
+	const client = manager.newClient({ send: message => messages.push(message), close() {} });
+	assert.equal(manager.registerClient(client, 'localhost'), true);
+	assert.equal(client.state, ClientState.SavingLocal);
+	manager.saveYourselfDone(client, true);
+	assert.equal(client.state, ClientState.Idle);
+	return { client, messages };
+};
+
+test('global save waits for phase two, persists restartable clients and completes', () => {
+	const stored = [];
+	const manager = new XfsmManager({ pid: 1, storeSession: props => stored.push(props) });
+	try {
+		manager.signalStartupDone();
+		const a = connect(manager);
+		const b = connect(manager);
+		a.client.properties.setStrv('RestartCommand', ['app']);
+		manager.saveYourselfGlobal({ saveType: 2, shutdown: false, interactStyle: 2, fast: false }, 'logout', true);
+		manager.saveYourselfPhase2(a.client);
+		assert.equal(a.client.state, ClientState.WaitForPhase2);
+		manager.saveYourselfDone(b.client, true);
+		assert.equal(a.messages.at(-1).type, 'save-yourself-phase2');
+		manager.saveYourselfDone(a.client, true);
+		assert.equal(manager.state, ManagerState.Idle);
+		assert.equal(stored[0][0].clientId, a.client.id);
+		assert.equal(b.messages.at(-1).type, 'save-complete');
+	} finally { manager.dispose(); }
+});
+
+test('interaction cancellation converts shutdown to checkpoint', () => {
+	let quit = 0;
+	const manager = new XfsmManager({ pid: 1, quit: () => quit++ });
+	try {
+		manager.signalStartupDone();
+		const a = connect(manager);
+		const b = connect(manager);
+		manager.saveYourselfGlobal({ saveType: 2, shutdown: true, interactStyle: 2, fast: false }, 'logout', false);
+		manager.interact(a.client, 1);
+		manager.interact(b.client, 1);
+		assert.equal(b.client.state, ClientState.WaitForInteract);
+		manager.interactDone(a.client, true);
+		assert.equal(b.messages.at(-1).type, 'shutdown-cancelled');
+		manager.saveYourselfDone(b.client, false);
+		manager.saveYourselfDone(a.client, true);
+		assert.equal(manager.state, ManagerState.Idle);
+		assert.equal(quit, 0);
+	} finally { manager.dispose(); }
+});
+
+test('shutdown waits for client disconnect and rejects new clients', () => {
+	const quits = [];
+	const manager = new XfsmManager({ pid: 1, quit: type => quits.push(type) });
+	try {
+		manager.signalStartupDone();
+		const a = connect(manager);
+		manager.saveYourselfGlobal({ saveType: 2, shutdown: true, interactStyle: 2, fast: false }, 'restart', false);
+		assert.throws(() => manager.newClient({ send() {}, close() {} }), /don't accept/);
+		manager.saveYourselfDone(a.client, true);
+		assert.equal(manager.state, ManagerState.ShutdownPhase2);
+		assert.equal(a.messages.at(-1).type, 'die');
+		manager.closeConnection(a.client);
+		assert.deepEqual(quits, ['restart']);
+	} finally { manager.dispose(); }
+});

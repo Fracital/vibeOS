@@ -1,12 +1,8 @@
 // xfce4-session f6e8535b, xfsm-shutdown.c and xfsm-manager.c.
 // vibeOS adapter: logind, UPower, ConsoleKit and display manager calls
 // are replaced by injected virtual session actions, never host power calls.
-export type SessionAction = 'lock' | 'logout' | 'shutdown' | 'restart' | 'suspend' | 'hibernate' | 'switch-user';
-
-export interface SessionActions {
-	capabilities(): Promise<Record<SessionAction, boolean>>;
-	invoke(action: SessionAction): Promise<void>;
-}
+import type { SessionAction, SessionActions } from '../../vgtk/platform/types';
+export type { SessionAction, SessionActions } from '../../vgtk/platform/types';
 
 export type SessionActionHandlers = Partial<Record<SessionAction, () => void | Promise<void>>>;
 

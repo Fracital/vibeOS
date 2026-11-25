@@ -1,0 +1,299 @@
+// xfce4-session/xfsm-manager.c, f6e8535b, GPL-2.0-or-later.
+// Copyright (c) 2003-2004 Benedikt Meurer <benny@xfce.org>.
+// First pass: registration, save, interact and shutdown paths.
+// Omitted: X11/Wayland legacy session, GDBus skeleton and startup/failsafe
+// process orchestration (bootstrap owner). Persistence and restart hooks
+// are injected; runtime integration must supply them.
+import { ClientState, XfsmClient, generateId, type ClientTransport, type ClientHooks, type SaveRequest } from './xfsm-client.ts';
+import { XfsmProperties, type KeyFile } from './xfsm-properties.ts';
+
+export const ManagerState = { Startup: 0, Idle: 1, Checkpoint: 2, Shutdown: 3, ShutdownPhase2: 4 } as const;
+export type ManagerState = typeof ManagerState[keyof typeof ManagerState];
+export type ShutdownType = 'logout' | 'restart' | 'shutdown';
+const SAVE_TIMEOUT = 60000;
+const DIE_TIMEOUT = 7000;
+
+export interface ManagerHooks extends ClientHooks {
+	pid: number;
+	clientRegistered?(client: XfsmClient): void;
+	stateChangedManager?(state: ManagerState): void;
+	shutdownCancelled?(): void;
+	storeSession?(properties: XfsmProperties[]): void;
+	quit?(type: ShutdownType): void;
+	failedProperties?(properties: XfsmProperties): void;
+}
+
+export class XfsmManager {
+	state: ManagerState = ManagerState.Startup;
+	readonly pendingProperties: XfsmProperties[] = [];
+	readonly startingProperties: XfsmProperties[] = [];
+	readonly restartProperties: XfsmProperties[] = [];
+	readonly runningClients: XfsmClient[] = [];
+	readonly hooks: ManagerHooks;
+	private saveSession = false;
+	private shutdownType: ShutdownType = 'logout';
+	private readonly saveTimers = new Map<XfsmClient, ReturnType<typeof setTimeout>>();
+	private dieTimer?: ReturnType<typeof setTimeout>;
+
+	constructor(hooks: ManagerHooks) { this.hooks = hooks; }
+
+	setState(state: ManagerState): void {
+		if (state === this.state) return;
+		this.state = state;
+		this.hooks.stateChangedManager?.(state);
+	}
+
+	loadSession(file: KeyFile, sessionName: string): boolean {
+		const group = 'Session: ' + sessionName;
+		let count = file.getInteger(group, 'Count') ?? 0;
+		while (count-- > 0) {
+			const properties = XfsmProperties.load(file, 'Client' + count + '_', group);
+			if (properties) this.pendingProperties.push(properties);
+		}
+		return this.pendingProperties.length > 0;
+	}
+
+	signalStartupDone(): void { this.setState(ManagerState.Idle); }
+
+	newClient(transport: ClientTransport, sms = true, client2 = false): XfsmClient {
+		if (this.state !== ManagerState.Idle && this.state !== ManagerState.Startup)
+			throw new Error("We don't accept clients while in CheckPoint/Shutdown state!");
+		return new XfsmClient(transport, sms, client2, this.hooks);
+	}
+
+	getPendingProperties(previousId: string): XfsmProperties | undefined {
+		for (const queue of [this.startingProperties, this.pendingProperties]) {
+			const index = queue.findIndex(p => p.compareId(previousId) === 0);
+			if (index !== -1) return queue.splice(index, 1)[0];
+		}
+	}
+
+	registerClient(client: XfsmClient, hostname: string, previousId?: string, dbusClientId?: string): boolean {
+		if (client.id || (this.state !== ManagerState.Startup && this.state !== ManagerState.Idle)) return false;
+		let properties: XfsmProperties | undefined;
+		if (previousId != null) {
+			properties = this.getPendingProperties(previousId);
+			if (!properties) return false;
+		} else if (client.sms) {
+			properties = new XfsmProperties(generateId(this.hooks.pid), hostname);
+		}
+		if (dbusClientId != null) {
+			const resumed = this.getPendingProperties(dbusClientId);
+			if (resumed) previousId = dbusClientId;
+			properties = resumed ?? new XfsmProperties(dbusClientId, hostname);
+		}
+		if (!properties) return false;
+		client.setInitialProperties(properties);
+		this.runningClients.push(client);
+		if (client.sms) client.transport.send({ type: 'register-client-reply', id: client.id });
+		this.hooks.clientRegistered?.(client);
+		if (previousId == null && client.sms) {
+			client.transport.send({ type: 'save-yourself', saveType: 1, shutdown: false, interactStyle: 0, fast: false });
+			client.setState(ClientState.SavingLocal);
+			this.startClientSaveTimeout(client);
+		}
+		return true;
+	}
+
+	startInteract(client: XfsmClient): void {
+		if (client.sms) client.transport.send({ type: 'interact' });
+		client.setState(ClientState.Interacting);
+		this.cancelClientSaveTimeout(client);
+	}
+
+	interact(client: XfsmClient, _dialogType: number): void {
+		if (client.state !== ClientState.Saving ||
+			(this.state !== ManagerState.Checkpoint && this.state !== ManagerState.Shutdown)) {
+			this.closeConnection(client, true);
+			return;
+		}
+		for (const cl of this.runningClients) {
+			if (cl.state === ClientState.Interacting) {
+				client.setState(ClientState.WaitForInteract);
+				this.cancelClientSaveTimeout(client);
+				return;
+			}
+		}
+		this.startInteract(client);
+	}
+
+	interactDone(client: XfsmClient, cancelShutdown: boolean): void {
+		if (client.state !== ClientState.Interacting ||
+			(this.state !== ManagerState.Checkpoint && this.state !== ManagerState.Shutdown)) {
+			this.closeConnection(client, true);
+			return;
+		}
+		client.setState(ClientState.Saving);
+		if (cancelShutdown && this.state === ManagerState.Shutdown) {
+			this.setState(ManagerState.Checkpoint);
+			for (const cl of this.runningClients) {
+				if (cl.sms && cl.state !== ClientState.WaitForInteract) continue;
+				// upstream sets client, not cl; retain that transition.
+				client.setState(ClientState.Saving);
+				cl.transport.send({ type: 'shutdown-cancelled' });
+			}
+			this.hooks.shutdownCancelled?.();
+		} else {
+			const next = this.runningClients.find(cl => cl.state === ClientState.WaitForInteract);
+			if (next) this.startInteract(next);
+		}
+		this.startClientSaveTimeout(client);
+	}
+
+	saveYourselfGlobal(request: SaveRequest, shutdownType: ShutdownType, allowShutdownSave: boolean): void {
+		if (this.state !== ManagerState.Idle) throw new Error('Session manager is busy');
+		const { shutdown, interactStyle, fast } = request;
+		let { saveType } = request;
+		this.shutdownType = shutdownType;
+		this.saveSession = !shutdown || allowShutdownSave;
+		if (saveType === 2 && !this.saveSession) saveType = 0;
+		this.setState(shutdown ? ManagerState.Shutdown : ManagerState.Checkpoint);
+		for (const client of this.runningClients) {
+			if (!client.canSaveState()) continue;
+			if (client.properties?.getString('Program')?.toLowerCase() === 'xterm') continue;
+			if (client.state !== ClientState.SavingLocal && client.sms)
+				client.transport.send({ type: 'save-yourself', saveType, shutdown, interactStyle, fast });
+			client.setState(ClientState.Saving);
+			this.startClientSaveTimeout(client);
+		}
+		this.completeSaveYourself();
+	}
+
+	saveYourself(client: XfsmClient, request: SaveRequest, global: boolean): void {
+		if (client.state !== ClientState.Idle || this.state !== ManagerState.Idle) {
+			this.closeConnection(client, true);
+			return;
+		}
+		if (!global) {
+			if (client.sms) client.transport.send({ type: 'save-yourself', ...request, shutdown: false });
+			client.setState(ClientState.SavingLocal);
+			this.startClientSaveTimeout(client);
+		} else {
+			// the upstream ASK dialog is handled by the worker's UI adapter.
+			this.saveYourselfGlobal(request, 'logout', false);
+		}
+	}
+
+	saveYourselfPhase2(client: XfsmClient): void {
+		if (this.state !== ManagerState.Checkpoint && this.state !== ManagerState.Shutdown) {
+			if (client.sms) client.transport.send({ type: 'save-yourself-phase2' });
+			client.setState(ClientState.SavingLocal);
+			this.startClientSaveTimeout(client);
+		} else {
+			client.setState(ClientState.WaitForPhase2);
+			this.cancelClientSaveTimeout(client);
+			if (!this.checkClientsSaving()) this.maybeEnterPhase2();
+		}
+	}
+
+	saveYourselfDone(client: XfsmClient, _success: boolean): void {
+		if (client.state !== ClientState.Saving && client.state !== ClientState.SavingLocal &&
+			client.state !== ClientState.WaitForInteract) {
+			this.closeConnection(client, true);
+			return;
+		}
+		if (client.state === ClientState.SavingLocal) {
+			client.setState(ClientState.Idle);
+			this.cancelClientSaveTimeout(client);
+			if (client.sms) client.transport.send({ type: 'save-complete' });
+		} else if (this.state !== ManagerState.Checkpoint && this.state !== ManagerState.Shutdown) {
+			this.closeConnection(client, true);
+		} else if (this.state === ManagerState.Shutdown && this.saveSession && client.canSaveState() &&
+			!client.sms && !client.dbusSaveRequested) {
+			client.dbusSaveRequested = true;
+			client.transport.send({ type: 'save-state' });
+		} else {
+			client.dbusSaveRequested = false;
+			client.setState(ClientState.SaveDone);
+			this.cancelClientSaveTimeout(client);
+			this.completeSaveYourself();
+		}
+	}
+
+	closeConnection(client: XfsmClient, force = false): void {
+		if (client.state === ClientState.Disconnected) return;
+		client.setState(ClientState.Disconnected);
+		this.cancelClientSaveTimeout(client);
+		if (force) client.transport.close();
+		if (this.state === ManagerState.ShutdownPhase2) {
+			if (this.runningClients.every(cl => cl.state === ClientState.Disconnected)) this.quit();
+		} else {
+			const index = this.runningClients.indexOf(client);
+			if (index !== -1) this.runningClients.splice(index, 1);
+			if (this.state === ManagerState.Shutdown || this.state === ManagerState.Checkpoint) {
+				this.completeSaveYourself();
+			} else {
+				const properties = client.stealProperties();
+				if (properties) this.hooks.failedProperties?.(properties);
+			}
+		}
+	}
+
+	performShutdown(): void {
+		this.setState(ManagerState.ShutdownPhase2);
+		if (this.runningClients.length === 0) {
+			this.quit();
+			return;
+		}
+		this.dieTimer = setTimeout(() => this.quit(), DIE_TIMEOUT);
+		for (const client of this.runningClients) client.transport.send({ type: 'die' });
+	}
+
+	checkClientsSaving(): boolean {
+		return this.runningClients.some(client => client.state === ClientState.Saving ||
+			client.state === ClientState.WaitForInteract || client.state === ClientState.Interacting);
+	}
+
+	maybeEnterPhase2(): boolean {
+		let entered = false;
+		for (const client of this.runningClients) {
+			if (client.state !== ClientState.WaitForPhase2) continue;
+			entered = true;
+			if (client.sms) client.transport.send({ type: 'save-yourself-phase2' });
+			client.setState(ClientState.Saving);
+			this.startClientSaveTimeout(client);
+		}
+		return entered;
+	}
+
+	completeSaveYourself(): void {
+		if (this.checkClientsSaving() || this.maybeEnterPhase2()) return;
+		if (this.saveSession) this.hooks.storeSession?.(this.sessionProperties());
+		if (this.state === ManagerState.Checkpoint) {
+			this.setState(ManagerState.Idle);
+			for (const client of this.runningClients) {
+				client.setState(ClientState.Idle);
+				if (client.sms) client.transport.send({ type: 'save-complete' });
+			}
+		} else this.performShutdown();
+	}
+
+	private startClientSaveTimeout(client: XfsmClient): void {
+		this.cancelClientSaveTimeout(client);
+		this.saveTimers.set(client, setTimeout(() => this.closeConnection(client, true), SAVE_TIMEOUT));
+	}
+
+	private cancelClientSaveTimeout(client: XfsmClient): void {
+		clearTimeout(this.saveTimers.get(client));
+		this.saveTimers.delete(client);
+	}
+
+	sessionProperties(): XfsmProperties[] {
+		return [...this.restartProperties, ...this.runningClients.flatMap(client => {
+			const properties = client.properties;
+			return properties?.areUseful() && properties.getUchar('RestartStyleHint', 0) !== 3 ? [properties] : [];
+		})];
+	}
+
+	private quit(): void {
+		clearTimeout(this.dieTimer);
+		this.dieTimer = undefined;
+		this.hooks.quit?.(this.shutdownType);
+	}
+
+	dispose(): void {
+		clearTimeout(this.dieTimer);
+		for (const timer of this.saveTimers.values()) clearTimeout(timer);
+		this.saveTimers.clear();
+	}
+}

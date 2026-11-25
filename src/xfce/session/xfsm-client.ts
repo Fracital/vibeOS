@@ -1,0 +1,97 @@
+// xfce4-session/xfsm-client.c, f6e8535b, GPL-2.0-or-later.
+// Copyright (c) 2003-2004 Benedikt Meurer <benny@xfce.org>.
+// Omitted: GDBus skeleton allocation, GObject lifetime and libSM calls
+// (transport callbacks); discard execution and property signals are injected.
+import { XfsmProperties, type SmProp } from './xfsm-properties.ts';
+
+export const ClientState = {
+	Idle: 0, Interacting: 1, SaveDone: 2, Saving: 3, SavingLocal: 4,
+	WaitForInteract: 5, WaitForPhase2: 6, Disconnected: 7,
+} as const;
+export type ClientState = typeof ClientState[keyof typeof ClientState];
+export interface SaveRequest { saveType: number; shutdown: boolean; interactStyle: number; fast: boolean }
+export type ClientMessage =
+	| { type: 'register-client-reply'; id: string }
+	| ({ type: 'save-yourself' } & SaveRequest)
+	| { type: 'interact' | 'save-yourself-phase2' | 'save-complete' | 'shutdown-cancelled' | 'die' | 'save-state' }
+	| { type: 'properties-reply'; props: SmProp[] };
+
+export interface ClientTransport {
+	send(message: ClientMessage): void;
+	close(): void;
+}
+export interface ClientHooks {
+	stateChanged?(client: XfsmClient, oldState: ClientState, state: ClientState): void;
+	propertyChanged?(client: XfsmClient, name: string, deleted: boolean): void;
+	discardChanged?(properties: XfsmProperties, oldCommand: string[]): void;
+}
+
+let addr: string | undefined;
+let sequence = 0;
+let objectPathNextSerial = 0;
+
+export function generateId(pid: number, now = Date.now()): string {
+	addr ??= '0' + crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, '0');
+	const id = '1' + addr + Math.floor(now / 1000).toString().padStart(13, '0') +
+		pid.toString().padStart(10, '0') + sequence.toString().padStart(4, '0');
+	sequence = (sequence + 1) % 10000;
+	return id;
+}
+
+export class XfsmClient {
+	state: ClientState = ClientState.Idle;
+	id = '';
+	objectPath = '';
+	properties?: XfsmProperties;
+	dbusSaveRequested = false;
+	readonly transport: ClientTransport;
+	readonly sms: boolean;
+	readonly client2: boolean;
+	readonly hooks: ClientHooks;
+
+	constructor(transport: ClientTransport, sms = true, client2 = false, hooks: ClientHooks = {}) {
+		this.transport = transport;
+		this.sms = sms;
+		this.client2 = client2;
+		this.hooks = hooks;
+	}
+
+	setInitialProperties(properties: XfsmProperties): void {
+		this.properties = properties;
+		this.id = properties.clientId;
+		this.objectPath = '/org/xfce/SessionClients/' +
+			(this.id + '_' + objectPathNextSerial++).replace(/[^A-Za-z0-9_]/g, '_');
+	}
+
+	setState(state: ClientState): void {
+		if (this.state === state) return;
+		const oldState = this.state;
+		this.state = state;
+		this.hooks.stateChanged?.(this, oldState, state);
+	}
+
+	canSaveState(): boolean { return this.sms || this.client2; }
+
+	stealProperties(): XfsmProperties | undefined {
+		const properties = this.properties;
+		this.properties = undefined;
+		return properties;
+	}
+
+	mergeProperties(props: SmProp[]): void {
+		const properties = this.properties;
+		if (!properties) return;
+		for (const prop of props) {
+			const oldDiscard = prop.name === 'DiscardCommand' ? properties.getStrv(prop.name) : undefined;
+			if (properties.setFromSmprop(prop)) {
+				if (oldDiscard) this.hooks.discardChanged?.(properties, oldDiscard);
+				this.hooks.propertyChanged?.(this, prop.name, false);
+			}
+		}
+	}
+
+	deleteProperties(names: string[]): void {
+		for (const name of names)
+			if (this.properties?.remove(name)) this.hooks.propertyChanged?.(this, name, true);
+	}
+}
