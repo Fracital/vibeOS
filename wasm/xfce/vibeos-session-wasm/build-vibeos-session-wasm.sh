@@ -665,7 +665,7 @@ link_xfwm4() {
 	emcc -pthread -O2 -Wall -c "$here/xfwm4.c" -o "$obj/xfwm4.o" > "$logs/xfwm4-link.log" 2>&1 ||
 		fail "xfwm4.c (see $logs/xfwm4-link.log)"
 	emcc "$obj/xfwm4.o" \
-		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" "$obj/vibeos-cpu.o" \
 		"${proc_link[@]}" -sSTACK_SIZE=1048576 -sPTHREAD_POOL_SIZE=1 -sEXPORT_NAME=createXfwm4 -o "$www/xfwm4.js" \
 		>> "$logs/xfwm4-link.log" 2>&1 || {
 		grep -E 'error|undefined symbol|duplicate symbol' "$logs/xfwm4-link.log" | head -30 >&2
