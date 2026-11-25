@@ -1,8 +1,6 @@
 // upstream xfce4-notifyd/xfce-notify-log.c, xfce4-notifyd 9031cd94
 // Copyright (c) 2023 Brian Tarricone; GPL-2.0-only, see COPYING.
-// This step ports the ordered read and write-queue behavior behind a storage
-// interface. SQLite schema migration and icon-file caching are not implemented.
-// No native store is installed at runtime until persistent SQLite is available.
+// The ordered read and write queue uses the injected SQLite storage adapter.
 
 import type { LogEntry, NotificationLog } from './xfce-notify-daemon.ts';
 import type { StoredLogEntry } from './xfce-notify-log-types.ts';

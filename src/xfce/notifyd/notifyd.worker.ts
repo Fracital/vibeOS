@@ -40,8 +40,7 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 	return createNotifydWorker(context);
 }
 
-// Persistent storage is injected by the platform once the SQLite adapter is
-// available. No substitute store or filesystem path is guessed here.
+// Persistent SQLite storage is injected by the native port descriptor.
 export interface NotifydWorkerHandle extends WorkerProgram {
 	dispose(): Promise<void>;
 }

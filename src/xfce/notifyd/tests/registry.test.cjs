@@ -5,7 +5,7 @@ const test = require('node:test');
 const { resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const parity = resolve(__dirname, '../../../../.parity');
-const { port } = require(resolve(parity, 'notifyd-registry/xfce/notifyd/port.js'));
+const { port, createPort } = require(resolve(parity, 'notifyd-registry/xfce/notifyd/port.js'));
 const { NativePortRegistry, NativePortRuntime, enabledNativePorts } = require(resolve(parity, 'notifyd-registry/vgtk/platform/nativePorts.js'));
 
 test('native port registry selects notifyd only when requested', () => {
@@ -19,7 +19,7 @@ test('native port registry selects notifyd only when requested', () => {
 	assert.ok(!enabledNativePorts('?native-all=1&native-notifyd=0').includes('notifyd'));
 });
 
-test('native port runtime owns names on startup, releases names on stop, rejects missing history storage', async () => {
+test('native port runtime owns names on startup, releases names on stop and retains SQLite history across restarts', async () => {
 	const source = name => import(pathToFileURL(resolve(parity, 'notifyd-dbus/wasm/xfce/dbus-wasm', name)).href);
 	const { GDBusDaemon } = await source('gdbus-daemon.mjs');
 	const { DBusWasmRouter } = await source('dbus-wasm-host.mjs');
@@ -33,7 +33,9 @@ test('native port runtime owns names on startup, releases names on stop, rejects
 	const messages = [];
 	const views = new Set();
 	const name = 'org.freedesktop.Notifications';
-	const registry = new NativePortRegistry([port]);
+	const { default: loadEngine } = await import(pathToFileURL(resolve(parity, 'notifyd-sqlite/notifyd-sqlite.mjs')).href);
+	const registry = new NativePortRegistry([createPort(loadEngine)]);
+	const files = new Map();
 	const adapter = {
 		services: {
 			xfconf: { channel: () => ({
@@ -46,7 +48,15 @@ test('native port runtime owns names on startup, releases names on stop, rejects
 			display: { monitors: () => [{ id: 'primary', x: 0, y: 0, width: 800, height: 600, workarea: { x: 0, y: 40, width: 800, height: 560 }, scale: 1, primary: true }], activeMonitor: () => 'primary', subscribe: () => () => {} },
 			icons: { lookup: async () => undefined },
 			garcon: { listApplications: async () => [] },
-			fs: { releaseUrl: () => {} },
+			env: { HOME: '/home/user' },
+			fs: {
+				releaseUrl: () => {},
+				mkdir: async () => {},
+				readDir: async path => [...files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1)),
+				readFile: async path => files.get(path).slice(),
+				writeFileAtomic: async (path, bytes) => { files.set(path, bytes.slice()); },
+				stat: async path => ({ size: files.get(path).length }),
+			},
 		},
 		connectDBus: () => DBusClient.connect(router),
 		readDBusBody: readBody,
@@ -77,8 +87,24 @@ test('native port runtime owns names on startup, releases names on stop, rejects
 		assert.equal(views.size, 0);
 
 		settings.set('/notification-log', true);
-		const blocked = new NativePortRuntime(registry, '?native-notifyd=1', adapter);
-		await assert.rejects(blocked.startBoot(), /persistent history storage/);
+		settings.set('/log-level', 'always');
+		const logging = new NativePortRuntime(registry, '?native-notifyd=1', adapter);
+		await logging.startBoot();
+		await client.call({
+			destination: name, path: '/org/freedesktop/Notifications', interface: name, member: 'Notify',
+			signature: 'susssasa{sv}i', values: ['App', 0, '', 'Saved', 'Body', [], [], 0],
+		});
+		await logging.dispose();
+		assert.ok(files.has('/home/user/.cache/xfce4/notifyd/log.sqlite'));
+		const reopened = new NativePortRuntime(registry, '?native-notifyd=1', adapter);
+		await reopened.startBoot();
+		const [entries] = await client.call({
+			destination: 'org.xfce.Notifyd', path: '/org/xfce/Notifyd', interface: 'org.xfce.Notifyd.Log',
+			member: 'List', signature: 'sub', values: ['', 20, false],
+		});
+		assert.equal(entries.length, 1);
+		assert.equal(entries[0][6], 'Saved');
+		await reopened.dispose();
 		assert.deepEqual(await client.busCall('NameHasOwner', 's', [name]), [false]);
 		assert.equal(views.size, 0);
 	} finally {
