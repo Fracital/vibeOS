@@ -753,10 +753,19 @@ const untranslated = (text: string): string => {
 		.join('\n');
 };
 
+// The session's own themes have every org.xfce.* icon the upstream files name
+// (each program's tree and wasm/xfce/vibeos-session-wasm/icon-data.mjs), so
+// the native menu keeps those names, as on a stock XFCE. Their Tango
+// counterparts in xfceIcons are for the HTML menus only: written into this
+// folder, which comes first in XDG_DATA_DIRS, they replaced Appearance's,
+// the Settings Manager's and the other settings icons with generic ones, and
+// Notifications with cs-notifications, a name no session theme has (GTK drew
+// image-missing). Only a name the session lacks takes its Tango counterpart.
 const nativeMirrorText = (file: ApplicationFile): string => {
 	const text = untranslated(file.text);
 	const entry = desktopEntryFromText('icon', file.path, text, 'C');
-	const path = entry?.icon ? xfceIcons[entry.icon] : undefined;
+	if (!entry?.icon || entry.icon.startsWith('org.xfce.')) return text;
+	const path = xfceIcons[entry.icon];
 	if (!path) return text;
 	const name = fileName(path).replace(/\.png$/, '');
 	return text.replace(/^Icon=.*$/m, 'Icon=' + name);

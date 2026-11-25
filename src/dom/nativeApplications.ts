@@ -191,7 +191,7 @@ const install = async (api: DesktopAPI): Promise<void> => {
 	wholeFiles.clear();
 	performance.mark('vibeos:apps-icons');
 	// the panel has no file monitor, so Garcon only sees files already written.
-	// The icons do not change the folder (its Icon= names come from xfceIcons),
+	// The icons do not change the folder (its Icon= names do not depend on them),
 	// so the sync setNativeApplications started covers it: a new full pass here
 	// rewrote nothing and, once rootfs.data.gz made the icons come after that
 	// sync, cost 0.9 s in Firefox while the session booted
