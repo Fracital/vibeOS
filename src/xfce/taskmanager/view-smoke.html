@@ -18,8 +18,8 @@ const root = document.getElementById('root');
 const messages = [];
 let closes = 0;
 const settings = { ...defaults };
-const row = (id, pid, name, ppid, cpu) => ({
-	id, pid, ppid, uid: 1000, name, command: name, cmdline: name, state: 'S',
+const row = (id, pid, name, ppid, cpu, runtime) => ({
+	id, pid, ppid, uid: 1000, name, command: name, cmdline: name, runtime, state: 'S',
 	uidName: 'user', cpuUser: cpu, cpuSystem: 0, cpu, cpuStr: cpu + '%', groupCpu: cpu,
 	groupCpuStr: cpu + '%', vsz: 1000000, rss: 65536, prio: 0,
 	vszStr: '1 MiB', rssStr: '64 KiB', groupVszStr: '1 MiB', groupRssStr: '64 KiB',
@@ -29,7 +29,7 @@ const row = (id, pid, name, ppid, cpu) => ({
 const snapshot = {
 	settings, ownerUid: 1000, sampleSequence: 1, info: {
 		numProcesses: 2, cpu: 24, memoryUsed: 1048576, memoryTotal: 2097152, swapUsed: 0, swapTotal: 0,
-	}, rows: [row(1, 101, 'alpha', 1, 24), row(2, 102, 'beta', 101, 0)], tree: null,
+	}, rows: [row(1, 101, 'alpha', 1, 24, 'wasm'), row(2, 102, 'xfce4-taskmanager', 101, 0, 'js')], tree: null,
 };
 let view;
 try {
@@ -41,6 +41,12 @@ try {
 	const window = root.querySelector('.xtm-process-window');
 	check(window && !window.hidden && window.getBoundingClientRect().height > 0, 'real widgets shown');
 	check(root.querySelectorAll('tbody tr').length === 2, 'process rows present');
+	check(root.querySelector('tbody tr:first-child td').textContent === 'alpha (WASM)', 'WASM suffix rendered in the task column');
+	check(root.querySelector('tbody tr:nth-child(2) td').textContent === 'xfce4-taskmanager (JS)', 'native task manager self suffix rendered from fixture');
+	snapshot.rows[0].runtime = 'js';
+	view.receive({ type: 'snapshot', payload: snapshot });
+	await nextFrame();
+	check(root.querySelector('tbody tr:first-child td').textContent === 'alpha (JS)', 'runtime change refreshes existing row');
 	check([...root.querySelectorAll('th')].map(n => n.textContent).join('|') === 'Task ^|PID|RSS|Group RSS|CPU|Group CPU', 'upstream visible columns and sort indicator');
 	check(root.textContent.includes('CPU: 24%') && root.textContent.includes('Processes: 2'), 'system labels');
 	const canvases = [...root.querySelectorAll('canvas')];
