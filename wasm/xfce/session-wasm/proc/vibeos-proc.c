@@ -86,6 +86,50 @@ static pid_t self_sid = -1;
 
 extern struct sigaction __sig_actions[_NSIG];
 
+/* Without vibeos-kfd.c. The standalone browser links of xfce4-panel,
+ * xfce4-about and xfdesktop (build-xfce-panel-wasm.sh,
+ * build-xfdesktop-wasm.sh) take this object without the kernel file
+ * descriptors, so wasm-ld found these undefined and both links failed.
+ * There a process has no vfork () child and no kernel descriptors; where
+ * vibeos-kfd.o is linked (the session), its definitions win. */
+__attribute__ ((weak)) int
+vibeos_vfork_active (void)
+{
+	return 0;
+}
+
+__attribute__ ((weak)) pid_t
+vibeos_vfork_pid (void)
+{
+	return 0;
+}
+
+__attribute__ ((weak)) pid_t
+vibeos_proc_as (void)
+{
+	return 0;
+}
+
+__attribute__ ((weak, noreturn)) void
+vibeos_vfork_exit (int status)
+{
+	(void) status;
+	/* only called while vibeos_vfork_active (), which is never true here */
+	abort ();
+}
+
+__attribute__ ((weak)) void
+vibeos_kfd_setup (void)
+{
+}
+
+__attribute__ ((weak)) void
+vibeos_kfd_state (int id, int mask)
+{
+	(void) id;
+	(void) mask;
+}
+
 static void
 notify_change (void)
 {
