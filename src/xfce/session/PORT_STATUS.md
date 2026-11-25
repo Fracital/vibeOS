@@ -25,6 +25,9 @@ be documented and verified, not counted as implemented by assumption.
   are disabled; independent virtual desktop actions remain available.
 - [ ] Compare native real-session logout exact RGBA against frozen reference;
   record exact windows and differing pixels. No native comparison yet.
+- [x] Read guest xfconf failsafe commands and launch in priority order with new-ID
+  registration barriers for guest clients. Native replacement startup requires the
+  shared launcher lifecycle seam; not an integration acceptance.
 - [ ] Translate remaining functions listed below, including errors, caller
   metadata, failsafe/chooser/autostart/run hooks, saved-workspace restore,
   capability parity and screenshot lifecycle.
@@ -36,7 +39,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 175 translated browser paths, 230 not done.
+Inventory: 405 functions, 178 translated browser paths, 227 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -305,7 +308,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_handle_failed_properties` (DONE)
 - [ ] `xfsm_manager_choose_session` (NOT DONE)
 - [ ] `xfsm_manager_load_session` (NOT DONE)
-- [ ] `xfsm_manager_load_failsafe` (NOT DONE)
+- [x] `xfsm_manager_load_failsafe` (DONE)
 - [ ] `xfsm_splash_screen_choose` (NOT DONE)
 - [ ] `xfsm_manager_load_settings` (NOT DONE)
 - [ ] `xfsm_manager_load` (NOT DONE)
@@ -339,8 +342,8 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [ ] `xfsm_manager_get_shutdown_type` (NOT DONE)
 - [x] `xfsm_manager_get_state` (DONE)
 - [ ] `xfsm_manager_get_queue` (NOT DONE)
-- [ ] `xfsm_manager_get_use_failsafe_mode` (NOT DONE)
-- [ ] `xfsm_manager_increase_failsafe_pending_clients` (NOT DONE)
+- [x] `xfsm_manager_get_use_failsafe_mode` (DONE)
+- [x] `xfsm_manager_increase_failsafe_pending_clients` (DONE)
 - [ ] `xfsm_manager_get_compat_startup` (NOT DONE)
 - [ ] `xfsm_manager_get_start_at` (NOT DONE)
 - [ ] `remove_clients_for_connection` (NOT DONE)

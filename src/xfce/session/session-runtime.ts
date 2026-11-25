@@ -8,6 +8,7 @@ import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts'
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
 import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
+import { loadFailsafe } from './xfsm-failsafe.ts';
 import { XfsmInhibitor, inhibitedSessionActions } from './xfsm-inhibitor.ts';
 import { wasmGuestSessionActions } from './session-actions.ts';
 import { launchDesktopFilesOnLogin, launchDesktopFilesOnShutdown } from './xfsm-run-hooks.ts';
@@ -156,7 +157,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	};
 	try {
 		const saved = await store.loadSession(sessionName);
-		manager.pendingProperties.push(...saved);
+		const failsafe = saved.length === 0;
+		manager.pendingProperties.push(...(failsafe ? await loadFailsafe(channel, services.env.HOSTNAME || 'vibeos', manager.hooks.pid) : saved));
 		await services.fs.writeFileAtomic(authority, iceAuthority(networkId, cookie));
 		authorityWritten = true;
 		unlisten = await host.listenNativeIce(path, info => {
@@ -181,7 +183,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			report: error => ctx.send('error', String(error)),
 		}, inhibitors);
 		await dbus.start();
-		await startup.restore(() => launchDesktopFilesOnLogin(services));
+		await startup.restore(() => launchDesktopFilesOnLogin(services), failsafe);
 		if (saved.length) await store.restoreActiveWorkspace(sessionName, services.windows);
 		services.session = actions;
 		return {

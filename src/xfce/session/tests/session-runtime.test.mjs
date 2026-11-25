@@ -6,7 +6,12 @@ function setup() {
 	const files = new Map();
 	const calls = [];
 	const messages = [];
-	const settings = new Map();
+	const settings = new Map([
+		['/general/FailsafeSessionName', 'vibeOS'],
+		['/sessions/vibeOS/IsFailsafe', true],
+		['/sessions/vibeOS/Count', 1],
+		['/sessions/vibeOS/Client0_Command', ['xfce4-panel']],
+	]);
 	let accept;
 	let env;
 	const actions = {
@@ -16,6 +21,8 @@ function setup() {
 	const services = {
 		session: actions, env: { HOME: '/home/guest', USER: 'guest' },
 		windows: { getWorkspace: () => 0 },
+		processes: { list: async () => [] },
+		launcher: { spawn: async argv => { calls.push('spawn:' + argv.join(' ')); return 100; } },
 		xfconf: { channel: () => ({
 			async getProperty(path, fallback) { return settings.get(path) ?? fallback; },
 			async setProperty(path, value) { settings.set(path, value); },
@@ -54,6 +61,7 @@ test('runtime installs private authority, exposes panel actions, and cleans up o
 		assert.match(f.env.SESSION_MANAGER, /^wasm\/emscripten:\/tmp\/\.ICE-wasm\//);
 		assert.ok(f.files.get(f.env.ICEAUTHORITY).length > 16);
 		assert.notEqual(f.ctx.services.session, f.actions);
+		assert.ok(f.calls.includes('spawn:xfce4-panel'));
 		await f.ctx.services.session.invoke('logout');
 		assert.equal(f.calls.at(-1), 'open');
 		await handle.receive({ type: 'ready' });

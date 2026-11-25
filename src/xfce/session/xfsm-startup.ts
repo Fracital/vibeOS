@@ -1,6 +1,6 @@
 // xfce4-session f6e8535b, xfsm-startup.c:524-765 and xfsm-manager.c:371-451.
-// The boot owner starts the shell services. Only saved session clients are
-// started here; the launcher and process table are the virtual kernel's.
+// The session owns the configured failsafe and saved client groups when
+// selected. The launcher and process table are the virtual kernel's.
 import type { Launcher, Processes } from '../../vgtk/platform/types';
 import type { XfsmProperties } from './xfsm-properties.ts';
 import { XfsmManager, ManagerState } from './xfsm-manager.ts';
@@ -12,6 +12,7 @@ const RESTART_RESET_TIMEOUT = 5 * 60 * 1000;
 export class XfsmStartup {
 	private readonly pending = new Map<XfsmProperties, (ok: boolean) => void>();
 	private stopped = false;
+	private failsafe = false;
 	private readonly resetTimers = new Map<XfsmProperties, ReturnType<typeof setTimeout>>();
 	private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 	readonly manager: XfsmManager;
@@ -27,7 +28,13 @@ export class XfsmStartup {
 		return this.services.launcher.spawn(command.map(arg => this.expand(arg)), { cwd: properties.getString('CurrentDirectory') });
 	}
 	registered(properties: XfsmProperties): void {
-		this.pending.get(properties)?.(true);
+		const registered = this.pending.get(properties);
+		if (registered) registered(true);
+		else if (this.failsafe && this.manager.state === ManagerState.Startup) {
+			// New clients have new IDs in failsafe mode. As upstream,
+			// count registrations within the currently starting group.
+			this.pending.values().next().value?.(true);
+		}
 		if (properties.restartAttempts > 0 && !this.resetTimers.has(properties)) {
 			const timer = setTimeout(() => {
 				properties.restartAttempts = 0;
@@ -120,7 +127,8 @@ export class XfsmStartup {
 			if (discard?.length) await this.runCommand(properties, discard).catch(() => {});
 		}
 	}
-	async restore(autostart?: () => Promise<unknown>): Promise<void> {
+	async restore(autostart?: () => Promise<unknown>, failsafe = false): Promise<void> {
+		this.failsafe = failsafe;
 		const queue = this.manager.pendingProperties;
 		queue.sort((a, b) => a.compare(b));
 		while (!this.stopped && queue.length) {
@@ -133,6 +141,7 @@ export class XfsmStartup {
 			}));
 		}
 		if (!this.stopped && this.manager.state === ManagerState.Startup) {
+			this.failsafe = false;
 			await autostart?.();
 			if (!this.stopped && this.manager.state === ManagerState.Startup) this.manager.signalStartupDone();
 		}
