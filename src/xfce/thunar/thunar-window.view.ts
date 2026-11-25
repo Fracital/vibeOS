@@ -3,7 +3,6 @@
 // Single details window diagnostic. GtkMenuBar, GtkToolItem, GtkStatusbar and
 // GtkEntry icon-source APIs are pending in vgtk; use available widgets without
 // asserting geometry parity. Unsupported actions remain disabled.
-import { GtkStack } from '../../vgtk/widgets/stack';
 import { ThunarIconView } from './thunar-icon-view.view';
 import { ThunarCompactView } from './thunar-compact-view.view';
 import { GtkBox } from '../../vgtk/widgets/box';
@@ -56,10 +55,13 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const details=new ThunarDetailsView((type,payload)=>context.send(type,payload));
 	const icons=new ThunarIconView((type,payload)=>context.send(type,payload));
 	const compact=new ThunarCompactView((type,payload)=>context.send(type,payload));
-	const viewStack=new GtkStack({hexpand:true,vexpand:true,visible:true});
-	viewStack.addNamed(details.scrolledWindow,'ThunarDetailsView');viewStack.addNamed(icons.scrolledWindow,'ThunarIconView');viewStack.addNamed(compact.scrolledWindow,'ThunarCompactView');
+	// One active view in the current single-tab notebook page. The upstream
+	// notebook replaces the view widget on view-type changes.
+	const viewPage=new GtkBox({orientation:'vertical',hexpand:true,vexpand:true,visible:true});
+	let activeView=details.scrolledWindow;
+	viewPage.packStart(activeView,true,true);
 	const status=new GtkLabel({visible:true,xalign:0,label:'  '});status.element.classList.add('g-statusbar');
-	content.packStart(viewStack,true,true);content.packEnd(status,false,true);pane.pack2(content,true,false);
+	content.packStart(viewPage,true,true);content.packEnd(status,false,true);pane.pack2(content,true,false);
 	root.packStart(menubar);root.packStart(toolbar);root.packStart(pane,true,true);
 	context.root.append(root.element);
 	const location=new GtkEntry({visible:true,hexpand:true});
@@ -143,7 +145,11 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		if(next.viewType==='ThunarIconView')icons.applyState(next);
 		else if(next.viewType==='ThunarCompactView')compact.applyState(next);
 		else details.applyState(next);
-		viewStack.setVisibleChildName(next.viewType);status.setText(next.statusbarText);
+		const nextView=next.viewType==='ThunarIconView'?icons.scrolledWindow:next.viewType==='ThunarCompactView'?compact.scrolledWindow:details.scrolledWindow;
+		if(nextView!==activeView){
+			viewPage.remove(activeView);activeView=nextView;viewPage.packStart(activeView,true,true);activeView.showAll();
+		}
+		status.setText(next.statusbarText);
 		if(directoryChanged){
 			path=next.fullParsedPath;
 			if(next.directory?.startsWith('file:')&&path&&!path.endsWith('/'))path+='/';
