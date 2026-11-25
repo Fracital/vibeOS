@@ -1350,6 +1350,26 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				const canvas = record.surface.canvas;
 				if(canvas.width < 1 || canvas.height < 1)continue;
 				try {
+					const snapshot = (canvas as HTMLCanvasElement & { vibeosSnapshot?: (w: number, h: number, sample: boolean) => Promise<ImageBitmap | null> }).vibeosSnapshot;
+					if(snapshot){
+						const bitmap = await snapshot(4, 1, true);
+						if(!bitmap)continue;
+						try {
+							if(shellSurfaces.get(key) !== record || !canvas.isConnected)return;
+							const sample = document.createElement('canvas');
+							sample.width = 4;
+							sample.height = 1;
+							const ctx = sample.getContext('2d');
+							if(!ctx)continue;
+							ctx.drawImage(bitmap, 0, 0);
+							const pixels = ctx.getImageData(0, 0, 4, 1).data;
+							if(!pixels[3] && !pixels[7] && !pixels[11] && !pixels[15])continue;
+							performance.mark('vibeos:shell-painted-' + record.surface.kind);
+							record.painted = true;
+							maybeTakeOver();
+							return;
+						} finally { bitmap.close(); }
+					}
 					const context = canvas.getContext('2d');
 					if(!context){
 						unreadable();

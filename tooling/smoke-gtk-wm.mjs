@@ -253,7 +253,7 @@ const sessionFrame = 'document.querySelector("iframe.vo-native-session-frame")';
 const sessionEval = (body) => tab.eval(`(() => { const f = ${sessionFrame}; const s = f && f.contentWindow.vibeosSession; if(!s)return null; ${body} })()`);
 const running = async (name) => ((await sessionEval('return s.processes();')) ?? []).filter((p) => p.name === name).length;
 const windowOf = (id) => `document.querySelector('.vo-window[data-gtk-surface="${id}"]')`;
-const domWindow = (id) => tab.eval(`(() => {
+const domWindow = (id) => tab.eval(`(async () => {
 	const w = ${windowOf(id)};
 	if(!w)return null;
 	const holder = w.querySelector('.vo-gtk-holder');
@@ -263,8 +263,21 @@ const domWindow = (id) => tab.eval(`(() => {
 	const c = canvas?.getBoundingClientRect();
 	let corners = null;
 	if(canvas){
-		const ctx = canvas.getContext('2d');
-		corners = [[0, 0], [canvas.width - 1, 0], [0, canvas.height - 1], [canvas.width - 1, canvas.height - 1]].map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3]);
+		let source = canvas;
+		if(canvas.vibeosSnapshot){
+			const bitmap = await canvas.vibeosSnapshot(canvas.width, canvas.height);
+			if(bitmap){
+				source = document.createElement('canvas');
+				source.width = bitmap.width;
+				source.height = bitmap.height;
+				source.getContext('2d').drawImage(bitmap, 0, 0);
+				bitmap.close();
+			}else source = null;
+		}
+		if(source){
+			const ctx = source.getContext('2d');
+			corners = [[0, 0], [source.width - 1, 0], [0, source.height - 1], [source.width - 1, source.height - 1]].map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3]);
+		}
 	}
 	return {
 		windowId: w.dataset.windowId,
@@ -346,7 +359,7 @@ const painted = (d) => d.corners?.every((alpha) => alpha === 255);
 const isMenu = (o) => o.visible && !o.shell && o.height > 100;
 // broadwayd's toplevel registry: the native panels (type hint 6, dock)
 // and xfdesktop (7) next to the programs' windows
-const nativeToplevels = async () => JSON.parse(await tab.eval(`(() => { const f = ${sessionFrame}.contentWindow; return f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json()); })()`));
+const nativeToplevels = async () => JSON.parse(await tab.eval(`(() => { const f = ${sessionFrame}.contentWindow; return f.vibeosDisplay ? f.vibeosDisplay.toplevels() : f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json()); })()`));
 // the height the native top panel reserves when its "Reserve space on
 // borders" is on (STATE_STRUTS, 1 << 9): maximized windows start below it
 const topStrut = async () => (await nativeToplevels())
@@ -358,9 +371,19 @@ const inside = (r, area) => r.x >= area.x - 0.5 && r.y >= area.y - 0.5 && r.x + 
 // VTE draws a filled block when the widget has focus and a hollow block
 // otherwise. A fixed cursor shape and distinctive color isolate that paint
 // from the terminal theme, font, titlebar and daemon's focus registry.
-const cursorPaint = (id) => tab.eval(`(() => {
-	const c = ${windowOf(id)}?.querySelector('.vo-gtk-holder canvas');
+const cursorPaint = (id) => tab.eval(`(async () => {
+	let c = ${windowOf(id)}?.querySelector('.vo-gtk-holder canvas');
 	if(!c)return null;
+	if(c.vibeosSnapshot){
+		const bitmap = await c.vibeosSnapshot(c.width, c.height);
+		if(!bitmap)return null;
+		try {
+			c = document.createElement('canvas');
+			c.width = bitmap.width;
+			c.height = bitmap.height;
+			c.getContext('2d').drawImage(bitmap, 0, 0);
+		} finally { bitmap.close(); }
+	}
 	const {width: w, height: h} = c;
 	const pixels = c.getContext('2d').getImageData(0, 0, w, h).data;
 	let count = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
@@ -989,6 +1012,11 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
+	if(process.env.VIBEOS_REQUIRE_DISPLAY_WORKER === '1') {
+		assert.equal(await sessionEval('return !!f.contentWindow.vibeosDisplay && !f.contentWindow.vibeosDaemon;'), true, 'the Worker renderer, not the page fallback');
+		assert.ok((await frameLog()).includes('vibeos-host: raw Broadway buffers enabled'), 'raw Broadway diff mode');
+	}
+
 	if(process.env.VIBEOS_PANEL_LINE === '1'){
 		await testPanelLine();
 	}else if(process.env.VIBEOS_PANEL_DRAG === '1'){
@@ -1145,7 +1173,7 @@ try {
 	const taskbarItem = {x: panel.x + 200, y: panel.y + Math.round(panel.height / 2)};
 	await tab.click(taskbarItem.x, taskbarItem.y);
 	const restored = await until('the native tasklist to restore Thunar', () => domWindow(thunar.id), (d) => !d.hidden && d.active && d.focused, 10000);
-	const focusedInGtk = await tab.eval(`(() => { const f = document.querySelector('iframe.vo-native-session-frame').contentWindow; return JSON.parse(f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json())).find(t => t.id === ${thunar.id}).focused; })()`);
+	const focusedInGtk = (await nativeToplevels()).find(t => t.id === thunar.id).focused;
 	assert.equal(focusedInGtk, true, 'broadwayd focuses the restored window');
 	pass(`the vibeOS minimize button hid Thunar's window; its button in the native tasklist (page ${taskbarItem.x},${taskbarItem.y}) restored it at (${restored.outer.x},${restored.outer.y}), active, with the keyboard focus in vibeOS and in broadwayd`);
 

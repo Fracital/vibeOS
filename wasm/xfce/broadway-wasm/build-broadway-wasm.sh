@@ -116,7 +116,7 @@ compile "$out/src/gtkdnd.c" gtkdnd.o -DGTK_COMPILATION '-DG_LOG_DOMAIN="Gtk"' \
 	-DG_ENABLE_DEBUG -I"$gtk_build/gtk/libgtk-3.a.p"
 compile "$out/src/broadway-server.c" broadway-server.o "${gdk[@]}"
 compile "$out/src/broadwayd.c" broadwayd.o "${gdk[@]}"
-compile "$gtk_src/gdk/broadway/broadway-output.c" broadway-output.o "${gdk[@]}"
+compile "$out/src/broadway-output.c" broadway-output.o "${gdk[@]}"
 compile "$gtk_src/gdk/broadway/broadway-buffer.c" broadway-buffer.o "${gdk[@]}"
 compile "$here/broadway-wasm-host.c" host-all.o -DBROADWAY_WASM_ROLE=0
 compile "$here/broadway-wasm-host.c" host-client.o -DBROADWAY_WASM_ROLE=1

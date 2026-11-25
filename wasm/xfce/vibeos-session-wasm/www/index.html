@@ -16,7 +16,7 @@
 </head>
 <body>
 <!-- One XFCE session: broadwayd, the D-Bus session bus and the process
-     kernel run in this page, every program in its own worker
+     kernel and bus are managed by this page, every program in its own worker
      (docs/VIBEOS_SESSION.md). broadway.js is the one file of that name
      next to this page, loaded by broadway-socket.js; the Broadway screen is
      the size of this page. -->
@@ -27,7 +27,26 @@ window.vibeosSplitStarted = new Promise((resolve)=>{
 });
 </script>
 <script src="broadway-socket.js"></script>
-<script src="broadway-split.js"></script>
+<script src="broadway-display-page.js"></script>
+<script>
+// Keep the proven page renderer as the default until the asynchronous WM
+// activation and focus smoke passes. The parent query permits integration tests
+// without changing the session URL constructed by nativeSession.ts.
+let displayMode = new URLSearchParams(location.search).get('display');
+if (!displayMode && parent !== window) {
+    try { displayMode = new URLSearchParams(parent.location.search).get('display'); } catch {}
+}
+if (displayMode === 'worker' &&
+    typeof Worker === 'function' && typeof OffscreenCanvas === 'function' &&
+    typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function') {
+    window.vibeosStartDisplayWorker().catch((error)=>{
+        console.error('vibeos: display Worker startup failed', error);
+        return window.vibeosBroadway.loadScript('broadway-split.js');
+    });
+} else {
+    window.vibeosBroadway.loadScript('broadway-split.js');
+}
+</script>
 <script type="module" src="vibeos-session.mjs"></script>
 </body>
 </html>

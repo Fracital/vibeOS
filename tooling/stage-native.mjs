@@ -809,6 +809,8 @@ const runtimes = [
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
 		files: [
 			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
+			['broadway-display-page.js', 'DOM and input host for the Broadway display worker'],
+			['broadway-display-worker.js', 'Broadway daemon and OffscreenCanvas renderer in a dedicated worker'],
 			['vibeos-session.mjs', 'vibeOS session page: the root file system, the kernel\'s file system (IndexedDB home), the bus, the kernel, xfconfd, xfce4-notifyd and window.vibeosSession'],
 			['programs.json', 'the program table of the kernel'],
 			['rootfs.data', 'the read-only root file system of every process: fonts, icons, themes, GSettings schemas, the programs\' data files, /etc and /etc/skel'],

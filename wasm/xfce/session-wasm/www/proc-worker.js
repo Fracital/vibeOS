@@ -30,7 +30,7 @@
 'use strict';
 
 self.onmessage = (e)=>{
-	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl } = e.data;
+	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort } = e.data;
 	self.onmessage = null;
 	// the page makes this program's pthread Workers (pthread-port.js): a
 	// Worker made here can block forever in Firefox under load
@@ -45,6 +45,7 @@ self.onmessage = (e)=>{
 	let mod = null;
 	let exited = false;
 	const post = (msg, transfer)=>postMessage(msg, transfer || []);
+	const displayPost = (msg, transfer)=>displayPort ? displayPort.postMessage(msg, transfer || []) : post(msg, transfer);
 
 	const vibeosProc = {
 		pid,
@@ -177,16 +178,16 @@ self.onmessage = (e)=>{
 	// broadway-wasm-host.c in the CLIENT role (GTK programs only)
 	const broadwayHost = {
 		open(stream, ring, cap, bell, memory) {
-			post({ type: 'open', stream, ring, cap, bell, memory });
+			displayPost({ type: 'open', stream, ring, cap, bell, memory });
 		},
 		send(stream, bytes) {
-			post({ type: 'data', stream, bytes }, [bytes.buffer]);
+			displayPost({ type: 'data', stream, bytes }, [bytes.buffer]);
 		},
 		shmPublish(name, ptr, size) {
-			post({ type: 'shm', name, ptr, size });
+			displayPost({ type: 'shm', name, ptr, size });
 		},
 		shmForget(name) {
-			post({ type: 'shmforget', name });
+			displayPost({ type: 'shmforget', name });
 		},
 		selection(message) {
 			// The selection service is on the page, not in the display worker.
@@ -300,6 +301,9 @@ self.onmessage = (e)=>{
 		mod._free(ptr);
 		if(res < 0)post({ type: 'output', fd: 2, text: `vibeos-proc: FAIL deliver to display stream ${msg.stream}: ${res}` });
 	};
+	if(displayPort)displayPort.onmessage = ({ data })=>{
+		if(data?.type === 'deliver')deliver(data);
+	};
 	// the compiled module comes from the page (proc-kernel.mjs compiles each
 	// wasm file once for every process of it); a program linked without
 	// instantiateWasm in INCOMING_MODULE_JS_API never asks and compiles its
@@ -384,6 +388,10 @@ self.onmessage = (e)=>{
 	const finish = (code)=>{
 		if(exited)return;
 		exited = true;
+		if(displayPort) {
+			displayPost({ type: 'exit' });
+			displayPort.close();
+		}
 		post({ type: 'proc-exit', code });
 	};
 

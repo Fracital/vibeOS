@@ -145,7 +145,7 @@ class CDP {
 		return (await this.log()).split('\n').slice(-n).join('\n');
 	}
 	async toplevels() {
-		return JSON.parse(await this.eval('window.vibeosDaemon ? window.vibeosDaemon.UTF8ToString(window.vibeosDaemon._broadway_wasm_toplevels_json()) : "[]"'));
+		return JSON.parse(await this.eval('window.vibeosDisplay ? window.vibeosDisplay.toplevels() : window.vibeosDaemon ? window.vibeosDaemon.UTF8ToString(window.vibeosDaemon._broadway_wasm_toplevels_json()) : "[]"'));
 	}
 	async until(predicate, label, timeout = T(60000)) {
 		const end = Date.now() + timeout;

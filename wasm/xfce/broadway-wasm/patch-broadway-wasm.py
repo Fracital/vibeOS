@@ -14,6 +14,7 @@ import pathlib
 import sys
 
 PINS = {
+    'gdk/broadway/broadway-output.c': 'c939cf97e01e0180734abc86b4104f564e5c5dc864935036a3031dc4c1defdfb',
     'gdk/broadway/gdkbroadway-server.c': 'dedccd213fdc4d570d7eb9466ff6c0c07825a835d4ae38c89520774aebe8e13c',
     'gdk/broadway/broadwayd.c': '64f6d777ea9e03b4d4fb70d9c8ca05a481bcb7a596f7fd14740d6e0cb849be1c',
     'gdk/broadway/broadway-server.c': 'fe9801055b16d80ab06e7351761bf55e8cd33951ac874ede79c562a3e2c6da76',
@@ -887,7 +888,35 @@ def main():
     ], 'gtkdnd.c (drag event lifetime)')
     (out / 'gtkdnd.c').write_text(gtk_dnd)
     apply_selection(root, out)
-    print(f'PASS patched upstream Broadway client, server, daemon and local drag into {out}')
+    output = apply(sources['gdk/broadway/broadway-output.c'], [
+        ('void\nbroadway_output_put_buffer (',
+         '#ifdef __EMSCRIPTEN__\n'
+         '#include <emscripten/emscripten.h>\n'
+         'static gboolean vibeos_raw_buffers = FALSE;\n'
+         'EMSCRIPTEN_KEEPALIVE void broadway_wasm_raw_buffers (int enabled)\n'
+         '{ vibeos_raw_buffers = enabled != 0; }\n'
+         '#endif\n\n'
+         'void\nbroadway_output_put_buffer ('),
+        ('  write_header (output, BROADWAY_OP_PUT_BUFFER);',
+         '#ifdef __EMSCRIPTEN__\n'
+         '  write_header (output, vibeos_raw_buffers ? \'B\' : BROADWAY_OP_PUT_BUFFER);\n'
+         '#else\n'
+         '  write_header (output, BROADWAY_OP_PUT_BUFFER);\n'
+         '#endif'),
+        ('  compressor = g_zlib_compressor_new (G_ZLIB_COMPRESSOR_FORMAT_RAW, -1);',
+         '#ifdef __EMSCRIPTEN__\n'
+         '  if (vibeos_raw_buffers)\n'
+         '    {\n'
+         '      append_uint32 (output, encoded->len);\n'
+         '      g_string_append_len (output->buf, encoded->str, encoded->len);\n'
+         '      g_string_free (encoded, TRUE);\n'
+         '      return;\n'
+         '    }\n'
+         '#endif\n'
+         '  compressor = g_zlib_compressor_new (G_ZLIB_COMPRESSOR_FORMAT_RAW, -1);'),
+    ], 'broadway-output.c')
+    (out / 'broadway-output.c').write_text(output)
+    print(f'PASS patched upstream Broadway client, server, daemon, drag and selection into {out}')
 
 
 if __name__ == '__main__':

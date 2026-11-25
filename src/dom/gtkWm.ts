@@ -103,6 +103,7 @@ interface Positions {
 }
 
 interface SurfaceCanvas extends HTMLCanvasElement {
+	vibeosSnapshot?: (width: number, height: number, sample?: boolean) => Promise<ImageBitmap | null>;
 	surface?: BroadwaySurface;
 }
 
@@ -140,7 +141,18 @@ interface BroadwayHelpers {
 	readAll(module: BroadwayDaemon, read: (ptr: number, max: number) => number): { bytes: Uint8Array; closed: boolean };
 }
 
-// the globals of upstream broadway.js and broadway-split.js in the frame
+interface DisplayManager {
+	write(bytes: Uint8Array): void;
+	close(): void;
+}
+
+interface DisplayReply {
+	bytes: Uint8Array;
+	closed: boolean;
+	activated: number[];
+}
+
+// the globals of upstream broadway.js and the display host in the frame
 interface BroadwayPage extends Window {
 	surfaces: Record<number, BroadwaySurface | undefined>;
 	stackingOrder: BroadwaySurface[];
@@ -188,6 +200,7 @@ interface BroadwayPage extends Window {
 	// broadway-split.js: moves broadwayd's output to the clients and broadway.js
 	vibeosSplitFlush?: () => void;
 	vibeosDaemon?: BroadwayDaemon;
+	vibeosDisplay?: { openManager(onData: (reply: DisplayReply) => void): DisplayManager };
 	vibeosBroadway?: BroadwayHelpers;
 }
 
@@ -359,10 +372,11 @@ class GtkWmRuntime {
 	private readonly title: string;
 	private readonly icon: string;
 	private readonly identify: GtkWmIdentify | null;
-	private readonly daemon: BroadwayDaemon;
-	private readonly helpers: BroadwayHelpers;
-	private readonly toHeap: (bytes: Uint8Array) => number;
+	private readonly daemon: BroadwayDaemon | null;
+	private readonly helpers: BroadwayHelpers | null;
+	private readonly toHeap: ((bytes: Uint8Array) => number) | null;
 	private readonly stream: number;
+	private readonly displayManager: DisplayManager | null;
 	private readonly framed = new Map<number, FramedSurface>();
 	private readonly overlays = new Set<number>();
 	private readonly registry = new Map<number, RegistryEntry>();
@@ -386,23 +400,23 @@ class GtkWmRuntime {
 	constructor(page: BroadwayPage, host: GtkWmHost, options: GtkWmAttachOptions) {
 		const daemon = page.vibeosDaemon;
 		const helpers = page.vibeosBroadway;
-		if (daemon == null || helpers == null)
+		if (page.vibeosDisplay == null && (daemon == null || helpers == null))
 			throw new Error('vibeosGtkWm.attach: the page has no broadwayd (load broadway-split.js first)');
 		if (typeof page.cmdCreateSurface !== 'function')
 			throw new Error('vibeosGtkWm.attach: broadway.js is not loaded');
-		if (typeof page.vibeosSplitFlush !== 'function')
+		if (page.vibeosDisplay == null && typeof page.vibeosSplitFlush !== 'function')
 			throw new Error('vibeosGtkWm.attach: broadway-split.js has no vibeosSplitFlush (an older runtime copy)');
 		this.page = page;
 		this.host = host;
-		this.daemon = daemon;
-		this.helpers = helpers;
+		this.daemon = daemon ?? null;
+		this.helpers = helpers ?? null;
 		this.appId = options.appId ?? 'gtk';
 		this.title = options.title ?? 'GTK';
 		this.icon = options.icon ?? genericGtkIcon;
 		this.identify = options.identify ?? null;
-		this.toHeap = helpers.scratch(daemon);
-		this.stream = daemon._broadway_wasm_daemon_client_open();
-		if (this.stream < 0) throw new Error(`vibeosGtkWm.attach: broadwayd refused a manager stream (${this.stream})`);
+		this.toHeap = helpers && daemon ? helpers.scratch(daemon) : null;
+		this.stream = daemon ? daemon._broadway_wasm_daemon_client_open() : -1;
+		if (page.vibeosDisplay == null && this.stream < 0) throw new Error(`vibeosGtkWm.attach: broadwayd refused a manager stream (${this.stream})`);
 
 		this.overlay = document.createElement('div');
 		this.overlay.className = 'vo-gtk-overlay';
@@ -414,6 +428,7 @@ class GtkWmRuntime {
 		this.wrapDaemon();
 		this.wrapBroadway();
 		this.listenDocument();
+		this.displayManager = page.vibeosDisplay?.openManager((reply) => this.receiveRegistry(reply, new Set(reply.activated))) ?? null;
 		this.request(requestWatchToplevels, [1]);
 		this.layoutChanged();
 		// broadwayd answers synchronously inside the writes wrapped above; the
@@ -479,7 +494,11 @@ class GtkWmRuntime {
 		view.setUint32(4, ++this.serial, true);
 		view.setUint32(8, type, true);
 		payload.forEach((value, i) => view.setInt32(12 + i * 4, value | 0, true));
-		if (this.writeStream(this.stream, this.toHeap(bytes), bytes.length) < 0)
+		if (this.displayManager) {
+			this.displayManager.write(bytes);
+			return;
+		}
+		if (this.toHeap == null || this.writeStream(this.stream, this.toHeap(bytes), bytes.length) < 0)
 			throw new Error('vibeosGtkWm: write to broadwayd failed');
 		// what broadwayd sent the owning client (a WM_REQUEST, a
 		// DELETE_NOTIFY) and broadway.js (a raise) leaves the page in the
@@ -509,10 +528,15 @@ class GtkWmRuntime {
 	}
 
 	private drain(): void {
+		const daemon = this.daemon;
+		if (this.detached || daemon == null || this.helpers == null) return;
+		this.receiveRegistry(this.helpers.readAll(daemon, (ptr, max) =>
+			daemon._broadway_wasm_daemon_client_read(this.stream, ptr, max)
+		));
+	}
+
+	private receiveRegistry(got: { bytes: Uint8Array; closed: boolean }, activated = new Set<number>()): void {
 		if (this.detached) return;
-		const got = this.helpers.readAll(this.daemon, (ptr, max) =>
-			this.daemon._broadway_wasm_daemon_client_read(this.stream, ptr, max)
-		);
 		if (got.bytes.length > 0) {
 			const all = new Uint8Array(this.replyBuffer.length + got.bytes.length);
 			all.set(this.replyBuffer);
@@ -527,7 +551,7 @@ class GtkWmRuntime {
 					break;
 				}
 				if (all.length - at < size) break;
-				this.reply(new DataView(all.buffer, at, size), all.subarray(at, at + size));
+				this.reply(new DataView(all.buffer, at, size), all.subarray(at, at + size), activated);
 				at += size;
 			}
 			this.replyBuffer = all.slice(at);
@@ -535,7 +559,7 @@ class GtkWmRuntime {
 		if (got.closed) this.detach();
 	}
 
-	private reply(view: DataView, bytes: Uint8Array): void {
+	private reply(view: DataView, bytes: Uint8Array, activated: Set<number>): void {
 		const type = view.getUint32(8, true);
 		const u32 = (offset: number) => view.getUint32(offset, true);
 		const i32 = (offset: number) => view.getInt32(offset, true);
@@ -592,7 +616,7 @@ class GtkWmRuntime {
 				const active = i32(12);
 				const changed = active !== this.focusedId;
 				this.focusedId = active;
-				const requested = active > 0 && this.daemon._broadway_wasm_toplevels_take_activation?.(active) === 1;
+				const requested = active > 0 && (activated.delete(active) || this.daemon?._broadway_wasm_toplevels_take_activation?.(active) === 1);
 				if (changed || requested) this.followFocus(active, requested);
 				// the daemon reports 0 while a menu or popup holds the keys
 				// (broadway_server_toplevel_focused). The key still has to be
@@ -730,6 +754,7 @@ class GtkWmRuntime {
 
 	private wrapDaemon(): void {
 		const daemon = this.daemon;
+		if (daemon == null) return;
 		const write = daemon._broadway_wasm_daemon_client_write;
 		const send = daemon._broadway_wasm_browser_send;
 		this.writeStream = write.bind(daemon);
@@ -1536,7 +1561,8 @@ class GtkWmRuntime {
 			}
 		}
 		try {
-			this.daemon._broadway_wasm_daemon_client_close(this.stream);
+			this.displayManager?.close();
+			this.daemon?._broadway_wasm_daemon_client_close(this.stream);
 		} catch {
 			/* the module may be gone */
 		}
