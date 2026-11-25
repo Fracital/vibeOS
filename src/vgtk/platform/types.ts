@@ -26,6 +26,7 @@ export interface FileSystem {
 	stat(path: string): Promise<FileInfo>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
 	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
+	sync?(path: string): Promise<void>;
 	mkdir(path: string, recursive?: boolean): Promise<void>;
 	rename(from: string, to: string): Promise<void>;
 	unlink(path: string): Promise<void>;
