@@ -142,17 +142,26 @@ try {
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
 	await tab.eval(`(() => {
 		const host = window.vibeosClipboardHost;
+		window.clipboardSmokeWrites = [];
+		window.clipboardSmokeKeys = [];
+		document.addEventListener('keydown',e=>{if(e.ctrlKey)window.clipboardSmokeKeys.push({key:e.key,code:e.code,which:e.which,keyCode:e.keyCode,trusted:e.isTrusted,app:e.target.closest?.('.vo-window')?.dataset.gtkApp});},true);
+		const write = navigator.clipboard.write.bind(navigator.clipboard);
+		navigator.clipboard.write = async items => {
+			const entry = {types:items.map(item=>item.types),active:navigator.userActivation?.isActive,focus:document.hasFocus()};
+			window.clipboardSmokeWrites.push(entry);
+			try { await write(items); entry.ok=true; } catch(e) { entry.error=String(e); throw e; }
+		};
 		window.clipboardSmokeEvents = [];
 		const connect = host.connect;
 		let peer = 0;
 		host.connect = (send) => {
 			const id = ++peer;
 			const connection = connect((msg) => {
-				window.clipboardSmokeEvents.push({id, direction: 'host', type: msg.type, target: msg.target});
+				window.clipboardSmokeEvents.push({id, direction: 'host', type: msg.type, target: msg.target, selection: msg.selection, atoms: msg.data?.atoms, length: msg.data?.bytes?.length});
 				send(msg);
 			});
 			return {close: connection.close, receive(msg) {
-				window.clipboardSmokeEvents.push({id, direction: 'client', type: msg.type, target: msg.target});
+				window.clipboardSmokeEvents.push({id, direction: 'client', type: msg.type, target: msg.target, selection: msg.selection, atoms: msg.data?.atoms, length: msg.data?.bytes?.length});
 				connection.receive(msg);
 			}};
 		};
@@ -210,13 +219,16 @@ try {
 	assert.ok(events.some((e) => e.type === 'selection-reply' && e.direction === 'client'), 'GTK answered the remote request');
 	assert.ok(events.some((e) => e.type === 'selection-convert' && e.direction === 'client'), 'GTK requested selection conversion');
 	pass('actual process selection protocol observed');
-	await clipboardReleaseCases({tab, frame, focus, appWindow, systemWrite, pass, pause});
+	await clipboardReleaseCases({tab, frame, focus, appWindow, systemWrite, pass, pause, directFileClick: true});
 
 } catch (error) {
 	console.error('FAIL', error.stack || error);
 	if (context) {
-		try { console.error('clipboard events', await tab.eval('window.clipboardSmokeEvents')); } catch {}
+		try { console.error('clipboard events', JSON.stringify(await tab.eval('window.clipboardSmokeEvents?.slice(-50)'))); } catch {}
 		try { console.error('system clipboard', await systemRead()); } catch {}
+		try { console.error('clipboard writes', JSON.stringify(await tab.eval('window.clipboardSmokeWrites'))); } catch {}
+		try { console.error('key input', JSON.stringify(await tab.eval('window.clipboardSmokeKeys?.slice(-15)'))); } catch {}
+		try { console.error('native log', JSON.stringify(await tab.eval(frame+'.vibeosGtkLog?.slice(-35)'))); } catch {}
 		try { await tab.shot('firefox-failure.png'); } catch {}
 	}
 	process.exitCode = 1;
