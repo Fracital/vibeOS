@@ -363,6 +363,7 @@ const runtimes = [
 			['xfce4-panel-default.xml', 'upstream xfce4-panel migrate/default.xml, the system xfce4-panel channel'],
 			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, D-Bus routing)'],
 			...kernelModules,
+			['kernel-proc.mjs', 'vibeOS /proc and /sys of the process kernel (processes, uptime, memory, processors, the display)'],
 			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
 			...broadwayFiles,
 			...busFiles,
@@ -386,7 +387,7 @@ const runtimes = [
 			'.data packages hold fonts, .desktop files, the garcon menu, Tango and',
 			'hicolor icons and GTK\'s GSettings schemas.',
 		],
-		vibeos: 'index.html, xfce-panel-page.js, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, proc-worker.js, broadway-socket.js, broadway-split.js, gtk-client-worker.js, dbus-wasm-host.mjs, and the Broadway, D-Bus transport, process runtime (vibeos-proc.c) and self-dlsym host code linked into the modules',
+		vibeos: 'index.html, xfce-panel-page.js, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, kernel-proc.mjs, proc-worker.js, broadway-socket.js, broadway-split.js, gtk-client-worker.js, dbus-wasm-host.mjs, and the Broadway, D-Bus transport, process runtime (vibeos-proc.c) and self-dlsym host code linked into the modules',
 	},
 	{
 		id: 'xfce-session',
