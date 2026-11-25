@@ -6,15 +6,32 @@ export type BusHandler = (args: unknown[], sender?: string) => unknown[] | Promi
 export interface Bus {
 	call(destination: string, path: string, interfaceName: string, method: string, signature: string, args: unknown[]): Promise<unknown[]>;
 	subscribe(match: BusMatch, callback: (signal: BusSignal) => void): Unsubscribe;
-	exportObject(path: string, interfaceName: string, handlers: Record<string, BusHandler>): Unsubscribe;
+	exportObject(path: string, interfaceName: string, handlers: Record<string, BusHandler>, options?: { methods: Record<string, { inSignature: string; outSignature: string }>; introspectionXml?: string }): Unsubscribe;
 	emitSignal(path: string, interfaceName: string, member: string, signature: string, args: unknown[]): void;
 	requestName(name: string): Promise<void>;
+	releaseName(name: string): Promise<void>;
+}
+export interface FileInfo {
+	size: number; mtime: number; directory: boolean;
+	mimeType?: string; executable?: boolean; hidden?: boolean; readonly?: boolean; uid?: number; gid?: number;
+}
+export interface FileUrl { url: string; releaseId: string }
+export interface ThumbnailService {
+	lookup(path: string, size: number, scale?: number): Promise<FileUrl | undefined>;
+	release(releaseId: string): void;
 }
 export interface FileSystem {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;
-	stat(path: string): Promise<{ size: number; mtime: number; directory: boolean }>;
+	stat(path: string): Promise<FileInfo>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
+	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
+	mkdir(path: string, recursive?: boolean): Promise<void>;
+	rename(from: string, to: string): Promise<void>;
+	unlink(path: string): Promise<void>;
+	copy(from: string, to: string): Promise<void>;
+	openUrl(path: string): Promise<FileUrl>;
+	releaseUrl(releaseId: string): void;
 	watch(path: string, callback: () => void): Unsubscribe;
 }
 export interface DesktopAction { id: string; name: string; exec: string; icon?: string }
@@ -49,7 +66,8 @@ export interface WindowInfo {
 }
 export interface WorkspaceInfo { id: number; name: string }
 export type WindowEvent = { type: 'added' | 'changed'; window: WindowInfo } | { type: 'removed'; id: string } |
-	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] };
+	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] } |
+	{ type: 'showing-desktop-changed'; showing: boolean };
 export interface WindowList {
 	list(): readonly WindowInfo[];
 	subscribe(callback: (event: WindowEvent) => void): Unsubscribe;
@@ -63,6 +81,8 @@ export interface WindowList {
 	activateWorkspace(workspace: number): Promise<void>;
 	getWorkspace(): number;
 	listWorkspaces(): WorkspaceInfo[];
+	getShowingDesktop(): boolean;
+	showDesktop(show: boolean): Promise<void>;
 }
 export interface NotificationRequest {
 	appName: string; replacesId: number; appIcon: string; summary: string; body: string;
@@ -99,4 +119,11 @@ export interface Processes {
 	list(): Promise<ProcessInfo[]>;
 	sample(): Promise<ProcessSample>;
 	signal(pid: number, signal: number): Promise<void>;
+	setPriority(pid: number, nice: number): Promise<void>;
+}
+
+export type SessionAction = 'lock' | 'logout' | 'shutdown' | 'restart' | 'suspend' | 'hibernate' | 'switch-user';
+export interface SessionActions {
+	capabilities(): Promise<Record<SessionAction, boolean>>;
+	invoke(action: SessionAction): Promise<void>;
 }
