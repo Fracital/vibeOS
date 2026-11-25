@@ -9,6 +9,7 @@ import { ShowDesktopPlugin } from './plugins/showdesktop/showdesktop.ts';
 import { ApplicationsMenuPlugin, type ApplicationsMenuNode } from './plugins/applicationsmenu/applicationsmenu.ts';
 import { ClockPlugin, type ClockState } from './plugins/clock/clock.ts';
 import { TasklistWidget, type TaskButton } from './plugins/tasklist/tasklist-widget.ts';
+import { PagerPlugin, type PagerState } from './plugins/pager/pager.ts';
 import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 
 export type PanelPluginData =
@@ -16,7 +17,8 @@ export type PanelPluginData =
 	| { name: 'showdesktop'; icon: string; active: boolean; tooltip?: string }
 	| { name: 'applicationsmenu'; icon: string; nodes: ApplicationsMenuNode[] }
 	| { name: 'clock'; state: ClockState }
-	| { name: 'tasklist'; buttons: TaskButton[] };
+	| { name: 'tasklist'; buttons: TaskButton[] }
+	| { name: 'pager'; state: PagerState };
 
 export interface PanelSnapshot {
 	config: PanelConfiguration;
@@ -28,6 +30,7 @@ export class PanelWorker implements WorkerProgram {
 	private readonly showDesktop = new Map<number, ShowDesktopPlugin>();
 	private readonly applicationsMenu = new Map<number, ApplicationsMenuPlugin>();
 	private readonly tasklists = new Map<number, TasklistWidget>();
+	private readonly pagers = new Map<number, PagerPlugin>();
 	private readonly clocks = new Map<number, ClockPlugin>();
 	private data: Record<number, PanelPluginData> = {};
 	private config: PanelConfiguration = { panels: [], darkMode: false };
@@ -65,6 +68,8 @@ export class PanelWorker implements WorkerProgram {
 			if (event.type === 'showing-desktop-changed')
 				for (const plugin of this.showDesktop.values()) plugin.showDesktopChanged();
 			for (const [id, plugin] of this.tasklists) this.sendPlugin(id, { name: 'tasklist', buttons: plugin.snapshot() });
+			if (event.type === 'workspace-changed' || event.type === 'workspaces-changed')
+				for (const [id, plugin] of this.pagers) this.sendPlugin(id, { name: 'pager', state: plugin.snapshot() });
 		}));
 	}
 
@@ -81,6 +86,7 @@ export class PanelWorker implements WorkerProgram {
 		const showDesktop = new Map<number, ShowDesktopPlugin>();
 		const applicationsMenu = new Map<number, ApplicationsMenuPlugin>();
 		const tasklists = new Map<number, TasklistWidget>();
+		const pagers = new Map<number, PagerPlugin>();
 		const clocks = new Map<number, ClockPlugin>();
 		const data: Record<number, PanelPluginData> = {};
 		const scale = this.ctx.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
@@ -110,6 +116,10 @@ export class PanelWorker implements WorkerProgram {
 					const tasklist = new TasklistWidget(this.ctx.services.windows, plugin.properties);
 					tasklists.set(plugin.id, tasklist);
 					data[plugin.id] = { name: 'tasklist', buttons: tasklist.snapshot() };
+				} else if (plugin.name === 'pager') {
+					const pager = new PagerPlugin(this.ctx.services.windows, plugin.properties);
+					pagers.set(plugin.id, pager);
+					data[plugin.id] = {name:'pager',state:pager.snapshot()};
 				} else if (plugin.name === 'clock') {
 					const env = this.ctx.services.env;
 					const rawLocale = env?.LC_ALL || env?.LC_TIME || env?.LANG || 'C';
@@ -138,6 +148,8 @@ export class PanelWorker implements WorkerProgram {
 		for (const [id, clock] of clocks) this.clocks.set(id, clock);
 		this.tasklists.clear();
 		for (const [id, plugin] of tasklists) this.tasklists.set(id, plugin);
+		this.pagers.clear();
+		for (const [id, plugin] of pagers) this.pagers.set(id, plugin);
 		this.data = data;
 		this.config = config;
 		this.sendSnapshot();
@@ -157,6 +169,11 @@ export class PanelWorker implements WorkerProgram {
 			return;
 		}
 		if (message.type !== 'plugin-event') return;
+		const pager = this.pagers.get(payload.id);
+		if (pager && typeof payload.value === 'number') {
+			if (payload.event === 'workspace') await pager.workspaceButtonToggled(payload.value);
+			if (payload.event === 'scroll') await pager.scrollEvent(0,payload.value);
+		}
 		const show = this.showDesktop.get(payload.id);
 		if (show) {
 			switch (payload.event) {
@@ -180,6 +197,7 @@ export class PanelWorker implements WorkerProgram {
 		this.showDesktop.clear();
 		this.applicationsMenu.clear();
 		this.tasklists.clear();
+		this.pagers.clear();
 		for (const clock of this.clocks.values()) clock.dispose();
 		this.clocks.clear();
 	}

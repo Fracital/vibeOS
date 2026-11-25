@@ -13,5 +13,5 @@ export function isDefaultPlugin(name: string | null): name is DefaultPluginName 
 	return name !== null && (defaultPluginNames as readonly string[]).includes(name);
 }
 
-export const implementedPluginNames = ['separator', 'showdesktop', 'applicationsmenu', 'clock', 'tasklist'] as const;
+export const implementedPluginNames = ['separator', 'showdesktop', 'applicationsmenu', 'clock', 'tasklist', 'pager'] as const;
 export type ImplementedPluginName = typeof implementedPluginNames[number];

@@ -12,6 +12,7 @@ import { SeparatorPlugin } from './plugins/separator/separator.ts';
 import { SeparatorView } from './plugins/separator/separator.view.ts';
 import { ShowDesktopView } from './plugins/showdesktop/showdesktop.view.ts';
 import { TasklistView } from './plugins/tasklist/tasklist.view.ts';
+import { PagerView } from './plugins/pager/pager.view.ts';
 import { ClockView } from './plugins/clock/clock.view.ts';
 import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
 
@@ -35,6 +36,7 @@ export function createView(context: ViewContext): ViewProgram {
 	const panels = new Map<number, PanelWindowView>();
 	const showingDesktop = new Map<number, ShowDesktopView>();
 	const tasklists = new Map<number, { widget: TasklistView; panel: PanelWindowView }>();
+	const pagers = new Map<number, {widget:PagerView; panel:PanelWindowView}>();
 	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
 
@@ -43,6 +45,7 @@ export function createView(context: ViewContext): ViewProgram {
 		panels.clear();
 		showingDesktop.clear();
 		clocks.clear();
+		pagers.clear();
 		tasklists.clear();
 	}
 
@@ -72,7 +75,7 @@ export function createView(context: ViewContext): ViewProgram {
 			for (const plugin of panel.plugins) {
 				const data = snapshot.data[plugin.id];
 				if (!data) throw Error('Missing data for native plugin ' + plugin.id);
-				const send = (event: string, value?: boolean | string) => context.send('plugin-event', { id: plugin.id, event, value });
+				const send = (event: string, value?: boolean | string | number) => context.send('plugin-event', { id: plugin.id, event, value });
 				if (data.name === 'separator') {
 					const separator = new SeparatorPlugin();
 					separator.expand = plugin.properties.expand === true;
@@ -102,6 +105,11 @@ export function createView(context: ViewContext): ViewProgram {
 					widget.update(data.buttons);
 					view.itembar.insert(plugin.id, widget, ChildOption.Expand);
 					tasklists.set(plugin.id, { widget, panel: view });
+				} else if (data.name === 'pager') {
+					const widget = new PagerView(model.mode,metrics.getSize(),send);
+					widget.update(data.state);
+					view.itembar.insert(plugin.id,widget,ChildOption.None);
+					pagers.set(plugin.id,{widget,panel:view});
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
@@ -130,6 +138,11 @@ export function createView(context: ViewContext): ViewProgram {
 			if (message.type === 'plugin-state') {
 				const payload = message.payload as unknown as { id: number; data: PanelPluginData };
 				if (payload.data.name === 'showdesktop') showingDesktop.get(payload.id)?.update(payload.data.active, payload.data.tooltip);
+				if (payload.data.name === 'pager') {
+					const pager = pagers.get(payload.id);
+					pager?.widget.update(payload.data.state);
+					pager?.panel.relayout();
+				}
 				if (payload.data.name === 'clock') clocks.get(payload.id)?.update(payload.data.state);
 				if (payload.data.name === 'tasklist') {
 					const tasklist = tasklists.get(payload.id);
