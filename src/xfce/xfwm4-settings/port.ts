@@ -42,7 +42,9 @@ export function createView(context: ViewContext): ViewProgram {
 
 async function start(host: NativePortHost, context: NativePortContext): Promise<NativePortHandle> {
 	const dialog = dialogName(context.argv);
-	await host.openView({title: dialogs[dialog].title});
+	// Only Tweaks declares a default height in the upstream Glade.
+	await host.openView({title: dialogs[dialog].title,
+		...(dialog === 'xfwm4-tweaks-settings' ? {height:480} : {})});
 	try {
 		context.send('dialog', dialog);
 		const worker = await createWorker(context, dialog);

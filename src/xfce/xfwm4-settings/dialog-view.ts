@@ -123,7 +123,16 @@ export class DialogView {
 		try { for (const update of this.updates) update(values); }
 		finally { this.applying = false; }
 	}
-	mount(): void { this.context.root.replaceChildren(this.root.element); this.root.showAll(); }
+	mount(): void {
+		// GtkWindow allocates its client area to the dialog's vbox, rather than
+		// allowing the vbox's natural height to grow a toplevel scrollbar.
+		this.root.element.style.width = '100%';
+		this.root.element.style.height = '100%';
+		this.root.element.style.minHeight = '0';
+		this.root.element.style.boxSizing = 'border-box';
+		this.context.root.replaceChildren(this.root.element);
+		this.root.showAll();
+	}
 	dispose(): void {
 		this.helpPresenter.cancel();
 		this.applying = true;
