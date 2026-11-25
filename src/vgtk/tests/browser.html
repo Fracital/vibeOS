@@ -290,11 +290,18 @@ try {
 	assert(grabs===1&&released===0&&!accelerator,'shortcut ignores modifier');
 	const event=new KeyboardEvent('keydown',{key:'F4',altKey:true,cancelable:true});
 	window.dispatchEvent(event);
+	assert(!accelerator&&released===0,'shortcut waits for matching key release');
+	window.dispatchEvent(new KeyboardEvent('keyup',{key:'F4',cancelable:true}));
 	assert(accelerator==='<Alt>F4'&&released===1&&event.defaultPrevented,'shortcut accepted and grab released');
 	let cancelled=false;
 	captureShortcut(label,grabHost,{accept:()=>{},cancel:()=>cancelled=true});
 	window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}));
 	assert(cancelled&&released===2,'shortcut escape releases grab');
+	let valid=false,preview,validated;
+	captureShortcut(label,grabHost,{accept:value=>validated=value,cancel:()=>{},preview:value=>preview=value,validate:async()=>valid});
+	const attempt=async()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',ctrlKey:true,cancelable:true}));assert(preview==='<Control>a','shortcut previews key chord');window.dispatchEvent(new KeyboardEvent('keyup',{key:'a',code:'KeyA',cancelable:true}));await new Promise(resolve=>setTimeout(resolve,0));};
+	await attempt();assert(!validated&&!preview&&released===2,'rejected shortcut rearms without releasing grab');
+	valid=true;await attempt();assert(validated==='<Control>a'&&released===3,'validated shortcut accepts on release');
 	let dragValue,accepted;
 	const transfer=new DataTransfer();
 	const source=dragSourceSet(label,()=>({type:'titlebar-button',value:'close'}));
