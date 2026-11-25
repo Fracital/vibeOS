@@ -36,6 +36,7 @@ test('shell worker collects virtual processes and validates signal intents', asy
 				async readDir() { return ['11']; },
 			},
 			xfconf: { channel: () => channel },
+			icons: { async lookup() {}, subscribe() { return () => {}; } },
 			processes: {
 				async signal(...args) { signals.push(args); },
 				async setPriority() { throw Error('unsupported'); },
@@ -62,4 +63,12 @@ test('shell worker collects virtual processes and validates signal intents', asy
 		worker.dispose();
 	}
 	assert.equal(disconnected, true);
+});
+
+test('worker rejects disk-only filesystem adapters without virtual proc', async () => {
+	const fs = {
+		async readFile() { throw Error('ENOENT'); },
+		async readDir() { throw Error('ENOENT'); },
+	};
+	await assert.rejects(createWorker({ id: 'taskmanager', services: { fs }, send() {} }), /ENOENT/);
 });

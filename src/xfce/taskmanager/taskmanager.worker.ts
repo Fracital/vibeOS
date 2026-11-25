@@ -17,6 +17,13 @@ const decoder = new TextDecoder();
 export async function createWorker(context: WorkerContext): Promise<WorkerProgram> {
 	const { fs, xfconf, processes, icons } = context.services;
 	const backend = new TaskManagerLinux(fs);
+	// Do not claim a functioning native task manager against an adapter that
+	// exposes only the disk-backed guest filesystem. /proc is a kernel mount.
+	const procStat = decoder.decode(await fs.readFile('/proc/stat'));
+	if (!/^cpu\s+\d+\s+\d+\s+\d+\s+\d+/m.test(procStat)) {
+		throw new Error('Task Manager requires the session kernel /proc/stat');
+	}
+	await fs.readDir('/proc');
 	let passwd = '';
 	try {
 		passwd = decoder.decode(await fs.readFile('/etc/passwd'));
@@ -46,7 +53,7 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 	let iconUnsubscribe: (() => void) | undefined;
 	const loadIcon = async () => {
 		try {
-			const icon = await icons?.lookup('preferences-system-symbolic', 16, 1, { symbolic: true });
+			const icon = await icons.lookup('preferences-system-symbolic', 16, 1, { symbolic: true });
 			if (!disposed) { settingsIconUrl = icon?.url; if (ready) publish(); }
 		} catch (error) {
 			reportError(error);
@@ -110,7 +117,7 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 	}
 	ready = true;
 	await loadIcon();
-	iconUnsubscribe = icons?.subscribe(() => { void loadIcon(); });
+	iconUnsubscribe = icons.subscribe(() => { void loadIcon(); });
 	manager.settingChanged(settings.getProperty('more-precision'), settings.getProperty('full-command-line'));
 	await collectData();
 
