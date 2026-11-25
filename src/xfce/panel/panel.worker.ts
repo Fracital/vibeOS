@@ -4,6 +4,7 @@
 import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '../../vgtk/index.ts';
 import type { XfconfChannel } from '../../vgtk/platform/index.ts';
 import { loadReal, type PanelConfiguration, type PanelProperties } from './panel-application.ts';
+import { listGuestDirectory } from '../../vgtk/platform/choosers.ts';
 import { validatePluginProperty } from './plugin-properties.ts';
 import { implementedPluginNames } from './panel-module.ts';
 import { ShowDesktopPlugin } from './plugins/showdesktop/showdesktop.ts';
@@ -208,6 +209,19 @@ export class PanelWorker implements WorkerProgram {
 		if (message.type === 'position' && typeof payload.value === 'string') {
 			if (!this.config.panels.some(panel => panel.id === payload.id)) return;
 			await this.channel.setProperty('/panels/panel-' + payload.id + '/position', payload.value, 's');
+			return;
+		}
+		if (message.type === 'plugin-file-list') {
+			const req=message.payload as {id:number;path:string;generation:number;folder:boolean};
+			const plugin=this.config.panels.flatMap(panel=>panel.plugins).find(plugin=>plugin.id===req.id);
+			if (!plugin || (plugin.name!=='directorymenu'&&plugin.name!=='applicationsmenu') || typeof req.path!=='string') return;
+			const entries=await listGuestDirectory(this.ctx.services.fs,req.path,{foldersOnly:req.folder===true});
+			this.ctx.send('plugin-file-list',{id:req.id,path:req.path,generation:req.generation,entries} as unknown as CloneValue);
+			return;
+		}
+		if(message.type==='plugin-help') {
+			const plugin=this.config.panels.flatMap(panel=>panel.plugins).find(plugin=>plugin.id===payload.id);
+			if(plugin?.name) await this.ctx.services.launcher.openUri('https://docs.xfce.org/xfce/xfce4-panel/'+(plugin.name==='systray'?'systray':plugin.name));
 			return;
 		}
 		if (message.type === 'plugin-property') {

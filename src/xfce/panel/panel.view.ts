@@ -2,7 +2,7 @@
 // View-side mounting and widget creation. Only implemented internal plugins
 // are accepted. No default switch or wasm suppression until all ten exist.
 import type { ProgramMessage, ViewContext, ViewProgram, MonitorInfo, MenuAnchor } from '../../vgtk/index.ts';
-import { GtkDialog, GtkMenu, GtkMenuItem } from '../../vgtk/index.ts';
+import { GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog } from '../../vgtk/index.ts';
 import { PluginPropertiesView, pluginTitles } from './plugin-properties.view.ts';
 import type { ConfiguredPanel, ConfiguredPlugin } from './panel-application.ts';
 import type { PanelSnapshot, PanelPluginData } from './panel.worker.ts';
@@ -53,13 +53,33 @@ export function createView(context: ViewContext): ViewProgram {
 	let current: PanelSnapshot | undefined;
 	const propertyDialogs = new Map<number, {widget:PluginPropertiesView; unmount:()=>void}>();
 	const popupMenus = new Set<GtkMenu>();
+	const fileDialogs=new Map<number,{widget:GtkFileChooserDialog;key:string;unmount:()=>void}>();
+	function openFileChooser(plugin:ConfiguredPlugin,key:string,initial:string,folder:boolean) {
+		if(!mountTransient)return;
+		fileDialogs.get(plugin.id)?.widget.destroy();
+		const widget=new GtkFileChooserDialog({title:folder?'Select a Directory':'Select a Menu File',action:folder?'select-folder':'open',visible:true});
+		const unmount=mountTransient(widget);
+		fileDialogs.set(plugin.id,{widget,key,unmount});
+		widget.connect('destroy',()=>{fileDialogs.delete(plugin.id);unmount();});
+		widget.connect('folder-requested',(_,path,generation)=>context.send('plugin-file-list',{id:plugin.id,path,generation,folder}));
+		widget.connect('response',(_,response)=>{
+			if(response===-3){
+				const value=widget.getFilename();
+				if(value)context.send('plugin-property',{id:plugin.id,key,value});
+			}
+			widget.destroy();
+		});
+		widget.requestFolder(folder?initial:initial.slice(0,initial.lastIndexOf('/'))||'/');
+		widget.present();
+	}
+	
 	const mountTransient = (context as ViewContext & {mountTransient?:(dialog:GtkDialog)=>()=>void}).mountTransient;
 	function openProperties(plugin: ConfiguredPlugin) {
 		const existing=propertyDialogs.get(plugin.id);
 		if(existing){existing.widget.present();return;}
 		if(!mountTransient) {console.error('Native panel requires mountTransient for plugin properties');return;}
 		const widget=new PluginPropertiesView(plugin,(key,value)=>context.send('plugin-property',{id:plugin.id,key,value}),
-			()=>context.send('plugin-help',{id:plugin.id}));
+			()=>context.send('plugin-help',{id:plugin.id}),(key,initial,folder)=>openFileChooser(plugin,key,initial,folder));
 		const unmount=mountTransient(widget);
 		propertyDialogs.set(plugin.id,{widget,unmount});
 		widget.connect('destroy',()=>{propertyDialogs.delete(plugin.id);unmount();});
@@ -178,8 +198,9 @@ export function createView(context: ViewContext): ViewProgram {
 					mounted = true;
 					clocks.set(plugin.id, widget);
 				}
-				if (plugin.name === 'separator' || plugin.name === 'showdesktop') {
+				if (plugin.name) {
 					view.itembar.getWidget(plugin.id)?.element.addEventListener('contextmenu',event=>{
+						if ((plugin.name==='tasklist'||plugin.name==='systray')&&!event.ctrlKey) return;
 						event.preventDefault();event.stopPropagation();pluginMenu(plugin,event);
 					});
 				}
@@ -215,6 +236,10 @@ export function createView(context: ViewContext): ViewProgram {
 					tasklist?.panel.relayout();
 				}
 			}
+			if(message.type==='plugin-file-list'){
+				const {id,path,generation,entries}=message.payload as unknown as {id:number;path:string;generation:number;entries:import('../../vgtk/platform/choosers.ts').GuestFileEntry[]};
+				fileDialogs.get(id)?.widget.setDirectory(path,entries,generation);
+			}
 			if(message.type==='directory-menu'){
 				const {id,path,items}=message.payload as unknown as {id:number;path:string;items:DirectoryItem[]};
 				directories.get(id)?.updateMenu(path,items);
@@ -245,6 +270,6 @@ export function createView(context: ViewContext): ViewProgram {
 			}
 			if (message.type === 'error') console.error('Native panel:', message.payload);
 		},
-		dispose() { unsubscribe(); clear(); for(const dialog of propertyDialogs.values())dialog.widget.destroy();propertyDialogs.clear(); },
+		dispose() { unsubscribe(); clear(); for(const dialog of fileDialogs.values())dialog.widget.destroy();fileDialogs.clear();for(const dialog of propertyDialogs.values())dialog.widget.destroy();propertyDialogs.clear(); },
 	};
 }
