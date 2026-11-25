@@ -1,28 +1,183 @@
-// python3 in dsh writes its output as it comes. Dusk's python.exec runs the
-// code on its Pyodide with a batched stdout and answers the whole output once
-// the code ends, so a loop that prints and sleeps showed nothing until then,
-// and ^C (the shell gave up waiting) dropped it. vibe.py.start runs the same
-// code on the same Pyodide instance with per-write handlers; the shell drains
-// the writes with vibe.py.read while it waits with vibe.py.wait, and
-// vibe.py.kill raises KeyboardInterrupt through Pyodide's interrupt buffer.
+// python3 in dsh runs on a Pyodide of its own in a worker. Dusk's python.*
+// calls load Pyodide on the page's main thread, where code that never awaits
+// (`while True: pass`) froze the whole page and ^C could not reach it. The
+// worker's Pyodide watches an interrupt buffer the page shares with it, so
+// vibe.py.kill raises KeyboardInterrupt in a busy loop too. Every python.*
+// call Dusk gives a process is replaced here, so Dusk's own Pyodide never
+// loads.
+//
+// vibe.py.start streams the run's writes as they come: the shell drains them
+// with vibe.py.read while it waits with vibe.py.wait. python.exec answers the
+// whole output when the code ends, as Dusk's did.
 import type { ProcessManager } from '@nightnetwork/dusk';
 import type { IpcFunc, IpcReply, IpcTable } from './guestVfs';
+import { assetUrl } from './types';
 
-interface Pyodide {
-	setStdout(options: { write(buffer: Uint8Array): number }): void;
-	setStderr(options: { write(buffer: Uint8Array): number }): void;
-	setInterruptBuffer(buffer: Int32Array): void;
-	runPython(code: string): unknown;
-	runPythonAsync(code: string): Promise<unknown>;
+interface Result {
+	stdout: number[];
+	stderr: number[];
+	exitCode: number;
 }
 interface Run {
 	pid: number;
 	stdout: Uint8Array[];
 	stderr: Uint8Array[];
-	interrupt?: Int32Array;
 	killed: boolean;
-	result?: { stdout: number[]; stderr: number[]; exitCode: number };
+	result?: Result;
+	finish?: () => void;
 }
+type ToWorker =
+	| { type: 'init'; loader: string; interrupt?: Int32Array }
+	| { type: 'run'; id: number; code: string; argv: string[]; stdin: string; scriptPath?: string }
+	| { type: 'call'; id: number; op: 'version' | 'writeFile' | 'readFile'; path?: string; data?: unknown };
+type FromWorker =
+	| { type: 'ready' }
+	| { type: 'failed'; error: string }
+	| { type: 'out'; id: number; fd: 1 | 2; bytes: Uint8Array }
+	| { type: 'done'; id: number; exitCode: number; stderr: string }
+	| { type: 'reply'; id: number; value?: unknown; error?: string };
+
+// The worker's whole program. It is turned into source text (workerSource), so
+// it names nothing outside itself.
+const workerMain = (): void => {
+	interface PyProxy {
+		destroy?(): void;
+	}
+	interface Py {
+		version: string;
+		FS: {
+			analyzePath(path: string): { exists: boolean };
+			mkdirTree(path: string): void;
+			writeFile(path: string, data: unknown): void;
+			readFile(path: string, options: { encoding: 'utf8' }): string | Uint8Array;
+		};
+		setStdout(options: { write(buffer: Uint8Array): number }): void;
+		setStderr(options: { write(buffer: Uint8Array): number }): void;
+		setInterruptBuffer(buffer: Int32Array): void;
+		pyimport(name: string): { last_exc?: { code: unknown } & PyProxy; stdout: { flush(): void }; stderr: { flush(): void } };
+		runPython(code: string): unknown;
+		runPythonAsync(code: string): Promise<unknown>;
+	}
+	const scope = globalThis as unknown as {
+		postMessage(message: unknown, transfer?: Transferable[]): void;
+		vibeImport(url: string): Promise<unknown>;
+		addEventListener(type: string, listener: (event: Event & { error?: unknown; reason?: unknown }) => void): void;
+	};
+	// Pyodide's event loop raises SystemExit and KeyboardInterrupt (BaseExceptions
+	// asyncio does not keep) once more from its own callback, after the run has
+	// already ended with them; that copy is not a failure of anything
+	const isExit = (error: unknown): boolean => /^(SystemExit|KeyboardInterrupt)$/.test(String((error as { type?: unknown } | null)?.type));
+	scope.addEventListener('error', (event) => isExit(event.error) && event.preventDefault());
+	scope.addEventListener('unhandledrejection', (event) => isExit(event.reason) && event.preventDefault());
+	let py: Py | undefined;
+	let interrupt: Int32Array | undefined;
+	let current = 0;
+	let queue: Promise<unknown> = Promise.resolve();
+	const out = (fd: 1 | 2) => ({
+		write(buffer: Uint8Array): number {
+			// Pyodide reuses the buffer for the next write
+			const bytes = buffer.slice();
+			scope.postMessage({ type: 'out', id: current, fd, bytes }, [bytes.buffer]);
+			return buffer.length;
+		},
+	});
+	const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+	// SystemExit ends the process with its code, as CPython does: None is 0, an
+	// int is its low byte, anything else is printed to stderr with status 1
+	const exitStatus = (python: Py): [number, string] => {
+		const exc = python.pyimport('sys').last_exc;
+		const code = exc?.code;
+		exc?.destroy?.();
+		if (code === undefined || code === null) return [0, ''];
+		if (typeof code === 'boolean') return [Number(code), ''];
+		if (typeof code === 'number') return [code & 255, ''];
+		if (typeof code === 'bigint') return [Number(code & 255n), ''];
+		const text = String(code);
+		(code as PyProxy).destroy?.();
+		return [1, text + '\n'];
+	};
+	const run = async (python: Py, m: Extract<ToWorker, { type: 'run' }>): Promise<void> => {
+		current = m.id;
+		if (interrupt) Atomics.store(interrupt, 0, 0);
+		let exitCode = 0;
+		let stderr = '';
+		try {
+			// the same setup as Dusk's python.exec
+			python.runPython(
+				`\nimport sys, io\nsys.argv = ${JSON.stringify(m.argv)}\nsys.stdin = io.StringIO(${JSON.stringify(m.stdin)})\n${m.scriptPath ? `__file__ = ${JSON.stringify(m.scriptPath)}` : ''}\n`
+			);
+			await python.runPythonAsync(m.code);
+		} catch (error) {
+			if ((error as { type?: unknown }).type === 'SystemExit') [exitCode, stderr] = exitStatus(python);
+			else (exitCode = 1), (stderr = message(error) + '\n');
+		}
+		try {
+			const sys = python.pyimport('sys');
+			sys.stdout.flush();
+			sys.stderr.flush();
+		} catch {
+			// a closed or replaced sys.stdout has nothing more to give
+		}
+		// a ^C that came after the code ended must not reach the next run
+		if (interrupt) Atomics.store(interrupt, 0, 0);
+		scope.postMessage({ type: 'done', id: m.id, exitCode, stderr });
+	};
+	const call = (python: Py, m: Extract<ToWorker, { type: 'call' }>): void => {
+		try {
+			let value: unknown;
+			if (m.op === 'version') value = { version: python.version };
+			else if (m.op === 'writeFile') {
+				const path = String(m.path);
+				const parent = path.substring(0, path.lastIndexOf('/'));
+				if (parent && !python.FS.analyzePath(parent).exists) python.FS.mkdirTree(parent);
+				python.FS.writeFile(path, m.data);
+				value = { ok: true };
+			} else {
+				const raw = python.FS.readFile(String(m.path), { encoding: 'utf8' });
+				value = { data: typeof raw === 'string' ? raw : new TextDecoder().decode(raw) };
+			}
+			scope.postMessage({ type: 'reply', id: m.id, value });
+		} catch (error) {
+			scope.postMessage({ type: 'reply', id: m.id, error: message(error) });
+		}
+	};
+	scope.addEventListener('message', (event) => {
+		const m = (event as MessageEvent<ToWorker>).data;
+		if (m.type === 'init') {
+			interrupt = m.interrupt;
+			void (async () => {
+				try {
+					const loader = (await scope.vibeImport(m.loader)) as { loadPyodide(options: { indexURL: string }): Promise<Py>; version: string };
+					// where Dusk's python.* calls load it from
+					const python = await loader.loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v' + loader.version + '/full/' });
+					python.setStdout(out(1));
+					python.setStderr(out(2));
+					if (interrupt) python.setInterruptBuffer(interrupt);
+					py = python;
+					scope.postMessage({ type: 'ready' });
+				} catch (error) {
+					scope.postMessage({ type: 'failed', error: message(error) });
+				}
+			})();
+			return;
+		}
+		const python = py;
+		if (!python) return;
+		// one run at a time: its writes go to the run that is current
+		queue = queue
+			.then(() => (m.type === 'run' ? run(python, m) : call(python, m)))
+			// the page waits for every run to end, and later messages wait in this queue
+			.catch((error: unknown) => m.type === 'run' && scope.postMessage({ type: 'done', id: m.id, exitCode: 1, stderr: 'python3: ' + message(error) + '\n' }));
+	});
+};
+// (the import is in a string: Vite's dev server rewrites a dynamic import in
+// a module it serves to call a helper of its own, which the worker lacks)
+const workerSource = `globalThis.vibeImport = (url) => import(url);\n(${workerMain.toString()})();\n`;
+
+// How long a ^C waits for the code to stop before the worker is ended. Code
+// sees the interrupt only between bytecodes, so a call that never returns to
+// Python (a long time.sleep, a blocked read) would otherwise never stop.
+const KILL_GRACE_MS = 2000;
 
 const concat = (parts: Uint8Array[]): Uint8Array => {
 	const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -31,74 +186,132 @@ const concat = (parts: Uint8Array[]): Uint8Array => {
 	return out;
 };
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 export const installPythonStreaming = (manager: ProcessManager): void => {
 	const runs = new Map<number, Run>();
-	let nextToken = 0;
-	// One Pyodide serves every process and its stdout handler is global, so
-	// runs (these and Dusk's own python.exec) take turns.
+	const calls = new Map<number, (reply: IpcReply) => void>();
+	let nextId = 0;
+	let active: { id: number; run: Run } | undefined;
+	// The worker runs one thing at a time and its stdout goes to the run that is
+	// current, so runs and calls take turns.
 	let turn: Promise<unknown> = Promise.resolve();
 	const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
 		const next = turn.then(work, work);
 		turn = next.catch(() => {});
 		return next;
 	};
-	let pyodide: Promise<Pyodide> | undefined;
-	// Dusk keeps its Pyodide private; Python code hands out the API object
-	// (pyodide_js), so this is the instance Dusk loaded, not a second one.
-	const instance = (exec: IpcFunc): Promise<Pyodide> =>
-		(pyodide ??= new Promise<Pyodide>((resolve, reject) => {
-			// binds no names in the globals every run shares
-			exec({ code: '__import__("js").__vibePyodide = __import__("pyodide_js")' }, (reply) => {
-				const g = globalThis as { __vibePyodide?: Pyodide };
-				const py = g.__vibePyodide;
-				delete g.__vibePyodide;
-				const result = reply.value as { exitCode?: number; stderr?: string } | undefined;
-				if (py && !reply.error && !result?.exitCode) resolve(py);
-				else reject(Error(reply.error ?? result?.stderr ?? 'Pyodide is unavailable'));
-			});
+	// Without cross-origin isolation the page cannot share memory with the
+	// worker; ^C then ends the worker after KILL_GRACE_MS instead.
+	const interrupt =
+		typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+
+	let worker: Promise<Worker> | undefined;
+	const failCalls = (error: string): void => {
+		for (const send of calls.values()) send({ error });
+		calls.clear();
+	};
+	const start = (): Promise<Worker> =>
+		(worker ??= new Promise<Worker>((resolve, reject) => {
+			const url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+			const w = new Worker(url, { type: 'module', name: 'python3' });
+			let ready = false;
+			w.onmessage = (event: MessageEvent<FromWorker>) => {
+				const m = event.data;
+				if (m.type === 'ready') return URL.revokeObjectURL(url), (ready = true), resolve(w);
+				if (m.type === 'failed') return URL.revokeObjectURL(url), w.terminate(), reject(Error(m.error));
+				if (m.type === 'reply') {
+					const send = calls.get(m.id);
+					calls.delete(m.id);
+					return send?.(m.error === undefined ? { value: m.value } : { error: m.error });
+				}
+				if (!active || active.id !== m.id) return;
+				const run = active.run;
+				if (m.type === 'out') (m.fd === 1 ? run.stdout : run.stderr).push(m.bytes);
+				else {
+					if (m.stderr) run.stderr.push(encoder.encode(m.stderr));
+					settle(run, m.exitCode);
+				}
+			};
+			w.onerror = (event) => {
+				if (ready) return;
+				event.preventDefault();
+				URL.revokeObjectURL(url);
+				w.terminate();
+				reject(Error(event.message || 'the Python worker did not start'));
+			};
+			w.postMessage({ type: 'init', loader: new URL(assetUrl('/dusk/pyodide.js'), location.href).href, interrupt } satisfies ToWorker);
 		}).catch((error: unknown) => {
-			pyodide = undefined;
+			worker = undefined;
 			throw error;
 		}));
-
-	const execute = async (exec: IpcFunc, run: Run, message: Record<string, unknown>): Promise<void> => {
-		let exitCode = 0;
-		try {
-			const py = await instance(exec);
-			const take = (into: Uint8Array[]) => (buffer: Uint8Array): number => {
-				// Pyodide reuses the buffer for the next write
-				into.push(buffer.slice());
-				return buffer.length;
-			};
-			py.setStdout({ write: take(run.stdout) });
-			py.setStderr({ write: take(run.stderr) });
-			run.interrupt = new Int32Array(new SharedArrayBuffer(4));
-			py.setInterruptBuffer(run.interrupt);
-			if (run.killed) run.interrupt[0] = 2;
-			const argv = (message['argv'] as string[] | undefined) ?? ['python3'];
-			const scriptPath = message['scriptPath'] as string | undefined;
-			// the same setup as Dusk's python.exec
-			py.runPython(
-				`\nimport sys, io\nsys.argv = ${JSON.stringify(argv)}\nsys.stdin = io.StringIO(${JSON.stringify(String(message['stdin'] ?? ''))})\n${scriptPath ? `__file__ = ${JSON.stringify(scriptPath)}` : ''}\n`
-			);
-			try {
-				await py.runPythonAsync(String(message['code'] ?? ''));
-			} catch (error) {
-				run.stderr.push(encoder.encode((error instanceof Error ? error.message : String(error)) + '\n'));
-				exitCode = 1;
-			}
-			// a ^C that came after the code ended must not reach the next run
-			run.interrupt[0] = 0;
-		} catch (error) {
-			run.stderr.push(encoder.encode('python3: ' + (error instanceof Error ? error.message : String(error)) + '\n'));
-			exitCode = 1;
-		}
+	const settle = (run: Run, exitCode: number): void => {
+		if (run.result) return;
 		run.result = {
 			stdout: Array.from(concat(run.stdout.splice(0))),
 			stderr: Array.from(concat(run.stderr.splice(0))),
 			exitCode: run.killed ? 130 : exitCode,
 		};
+		if (active?.run === run) active = undefined;
+		run.finish?.();
+	};
+
+	const execute = (run: Run, message: Record<string, unknown>): Promise<void> =>
+		new Promise<void>((done) => {
+			run.finish = done;
+			start().then(
+				(w) => {
+					if (run.killed) return settle(run, 130);
+					const id = ++nextId;
+					active = { id, run };
+					const scriptPath = message['scriptPath'];
+					w.postMessage({
+						type: 'run',
+						id,
+						code: String(message['code'] ?? ''),
+						argv: (message['argv'] as string[] | undefined) ?? ['python3'],
+						stdin: String(message['stdin'] ?? ''),
+						...(typeof scriptPath === 'string' ? { scriptPath } : {}),
+					} satisfies ToWorker);
+				},
+				(error: unknown) => {
+					run.stderr.push(encoder.encode('python3: ' + (error instanceof Error ? error.message : String(error)) + '\n'));
+					settle(run, 1);
+				}
+			);
+		});
+	const kill = (run: Run): void => {
+		if (run.killed || run.result) return;
+		run.killed = true;
+		if (active?.run !== run) return;
+		if (interrupt) Atomics.store(interrupt, 0, 2);
+		setTimeout(() => {
+			if (run.result || active?.run !== run) return;
+			// The code did not stop: end the worker (its Python state goes with
+			// it) and start a new one for the next run.
+			const stopping = worker;
+			worker = undefined;
+			active = undefined;
+			void stopping?.then((w) => w.terminate(), () => {});
+			failCalls('python3: the interpreter was restarted');
+			run.stderr.push(encoder.encode('KeyboardInterrupt\n'));
+			settle(run, 130);
+		}, KILL_GRACE_MS);
+	};
+	const callWorker = (op: 'version' | 'writeFile' | 'readFile', message: Record<string, unknown>, send: (reply: IpcReply) => void): void => {
+		void inTurn(async () => {
+			let w: Worker;
+			try {
+				w = await start();
+			} catch (error) {
+				return send({ error: error instanceof Error ? error.message : String(error) });
+			}
+			await new Promise<void>((done) => {
+				const id = ++nextId;
+				calls.set(id, (reply) => (send(reply), done()));
+				w.postMessage({ type: 'call', id, op, path: message['path'] as string | undefined, data: message['data'] } satisfies ToWorker);
+			});
+		});
 	};
 
 	// Dusk adds the python.* calls (its netFuncs) after buildFuncs, so they
@@ -106,19 +319,23 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 	const internals = manager as unknown as { engineFactory(pid: number, funcs: IpcTable): Promise<unknown> };
 	const originalEngineFactory = internals.engineFactory.bind(manager);
 	internals.engineFactory = (pid, table) => {
-		const exec = table['python.exec'];
-		if (exec) addPythonCalls(pid, table, exec);
+		if (table['python.exec']) addPythonCalls(pid, table);
 		return originalEngineFactory(pid, table);
 	};
-	const addPythonCalls = (pid: number, table: IpcTable, exec: IpcFunc): void => {
+	const addPythonCalls = (pid: number, table: IpcTable): void => {
 		table['python.exec'] = (message, send) => {
-			void inTurn(() => new Promise<void>((done) => exec(message, (reply) => (send(reply), done()))));
+			const run: Run = { pid, stdout: [], stderr: [], killed: false };
+			void inTurn(() => execute(run, message)).then(() => {
+				const result = run.result!;
+				send({ value: { stdout: decoder.decode(new Uint8Array(result.stdout)), stderr: decoder.decode(new Uint8Array(result.stderr)), exitCode: result.exitCode } });
+			});
 		};
+		for (const op of ['version', 'writeFile', 'readFile'] as const) table['python.' + op] = ((message, send) => callWorker(op, message, send)) satisfies IpcFunc;
 		table['vibe.py.start'] = (message, send) => {
-			const token = ++nextToken;
+			const token = ++nextId;
 			const run: Run = { pid, stdout: [], stderr: [], killed: false };
 			runs.set(token, run);
-			void inTurn(() => execute(exec, run, message));
+			void inTurn(() => execute(run, message));
 			send({ value: token });
 		};
 		const own = (message: Record<string, unknown>): Run | undefined => {
@@ -146,10 +363,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 		};
 		table['vibe.py.kill'] = (message, send) => {
 			const run = own(message);
-			if (run) {
-				run.killed = true;
-				if (run.interrupt) run.interrupt[0] = 2;
-			}
+			if (run) kill(run);
 			send({ value: !!run });
 		};
 	};

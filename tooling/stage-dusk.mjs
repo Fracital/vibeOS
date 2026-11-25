@@ -23,6 +23,15 @@ const worldPatch = patchDuskPath(upstreamWorld, WORLD_CHUNK);
 const upstreamMain = readFileSync(join(lib, 'duskjs.js'), 'utf8');
 const backendPatch = patchDuskBackend(upstreamMain);
 const loaderPatch = patchDuskLoader(readFileSync(join(lib, 'assets', NATIVE_LOADER), 'utf8'));
+// python3 runs Pyodide in a worker of vibeOS's own (src/dom/pythonStream.ts),
+// loaded the way Dusk loads it, from the chunks Dusk's bundle imports; their
+// names carry a content hash, so pyodide.js names them for the worker.
+const chunkOf = (name) => {
+	const found = new RegExp('import\\("\\./chunks/(' + name + '-[\\w-]+\\.js)"\\)').exec(upstreamMain);
+	if (!found) throw Error('stage-dusk: Dusk ' + version + ' no longer imports a ' + name + ' chunk; update the Pyodide loader for src/dom/pythonStream.ts.');
+	return found[1];
+};
+const pyodideLoader = `export { loadPyodide } from './chunks/${chunkOf('pyodide')}';\nexport { version } from './chunks/${chunkOf('package')}';\n`;
 const stamp = join(target, '.version');
 const release = [
 	version,
@@ -35,11 +44,13 @@ const release = [
 	backendPatch.patchedSha256,
 	LOADER_PATCH_REVISION,
 	loaderPatch.patchedSha256,
+	createHash('sha256').update(pyodideLoader).digest('hex').slice(0, 16),
 ].join('-');
 if (
 	existsSync(stamp) &&
 	readFileSync(stamp, 'utf8') === release &&
 	existsSync(join(target, 'loader.js')) &&
+	existsSync(join(target, 'pyodide.js')) &&
 	existsSync(join(target, 'nova/nova_wasm_bg.wasm')) &&
 	existsSync(join(target, 'ssh/lunassh.wasm')) &&
 	existsSync(join(target, 'ssh/dusk.mjs')) &&
@@ -66,6 +77,7 @@ writeFileSync(join(target, 'chunks', WORLD_CHUNK), worldPatch.patched);
 writeFileSync(join(target, 'duskjs.js'), backendPatch.patched);
 writeFileSync(join(target, 'assets', NATIVE_LOADER), loaderPatch.patched);
 writeFileSync(join(target, 'loader.js'), "import * as dusk from './duskjs.js';\nwindow.vibeDusk = dusk;\n");
+writeFileSync(join(target, 'pyodide.js'), pyodideLoader);
 for (const [packageName, from] of [
 	['DUSK-LICENSE', join(root, 'node_modules/@nightnetwork/dusk/LICENSE')],
 	['DUSK-ESBUILD-LICENSE', join(root, 'node_modules/@nightnetwork/dusk/ESBUILD-LICENSE.md')],
