@@ -223,13 +223,22 @@ interface RunningSession {
 
 let current: RunningSession | null = null;
 
-// The window manager and the pointer are vibeOS's own (xfwmTheme.ts, the
-// page's cursors), set in the page's xfconf store. The session's xfconfd
-// gets the same values, so a program that reads xfconf (fastfetch's WM
-// Theme and Cursor lines, xfce4-settings-editor) sees what vibeOS shows.
-// One xfconf-query at a time, so the last change is the one that stays.
+// The pointer is vibeOS's own (the page's cursors), set in the page's xfconf
+// store. The session's xfconfd gets the same values, so a program that reads
+// xfconf (fastfetch's Cursor line, xfce4-settings-editor) sees what vibeOS
+// shows. One xfconf-query at a time, so the last change is the one that
+// stays. Nothing in the session writes these two, so nothing comes back.
+//
+// The xfwm4 channel, /general/theme included (fastfetch's WM Theme line),
+// is xfwmBridge.ts's: it copies native changes into the page's store and
+// skips the echoes of its own writes. A second, echo-blind copy of
+// /general/theme here made a loop. With /Xfce/SyncThemes on, Appearance
+// writes the xfwm4 theme with each GTK theme; the bridge put it in the
+// page's store, this mirror wrote it back a process spawn later, after the
+// next click had already set a newer one, and the bridge took that stale
+// value in again. Three quick clicks cycled /general/theme through the three
+// themes every 0.3 s until the page was reloaded.
 const mirrored = [
-	['xfwm4', '/general/theme', 'string'],
 	['xsettings', '/Gtk/CursorThemeName', 'string'],
 	['xsettings', '/Gtk/CursorThemeSize', 'int'],
 ] as const;
