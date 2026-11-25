@@ -1,18 +1,9 @@
 // Native notifyd descriptor for the shared vgtk native port host.
 // The host evaluates native-notifyd / native-all and owns boot suppression.
-import type { WorkerContext, ProgramMessage } from '../../vgtk/shell.ts';
-import { createNotifydBus, type NotifydPeer, type NotifydMessage } from './notifyd-bus.ts';
+import type { NativePortDescriptor, NativePortHost, NativePortContext, NativePortHandle } from '../../vgtk/platform/nativePorts.ts';
+import { createNotifydBus } from './notifyd-bus.ts';
 import { createNotifydWorker, type NotifydWorkerHandle } from './notifyd.worker.ts';
 import { createView } from './notifyd.view.ts';
-
-// Structural subset of NativePortHost until nativePorts.ts lands. No boot
-// integration is implemented in the component.
-export interface NotifydHost {
-	connectDBus(): Promise<NotifydPeer>;
-	readDBusBody(message: NotifydMessage): unknown[];
-	openView(options?: { kind?: 'window' | 'dock' | 'desktop' | 'popup' }): Promise<void>;
-	closeView(): Promise<void>;
-}
 
 export const port = {
 	id: 'notifyd' as const,
@@ -20,10 +11,7 @@ export const port = {
 	busNames: ['org.freedesktop.Notifications', 'org.xfce.Notifyd'],
 	startup: 'boot' as const,
 	view: createView,
-	async start(host: NotifydHost, ctx: WorkerContext): Promise<{
-		receive(message: ProgramMessage): void | Promise<void>;
-		dispose(): Promise<void>;
-	}> {
+	async start(host: NativePortHost, ctx: NativePortContext): Promise<NativePortHandle> {
 		const peer = await host.connectDBus();
 		let worker: NotifydWorkerHandle | undefined;
 		let viewOpened = false;
@@ -62,5 +50,5 @@ export const port = {
 			throw error;
 		}
 	},
-};
+} satisfies NativePortDescriptor;
 export default port;
