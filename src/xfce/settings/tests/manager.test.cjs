@@ -151,3 +151,31 @@ test('main parses upstream CLI options, opens view, sends ready snapshot and res
 	await handle.dispose();
 	assert.ok(f.subscriptions.every(s => !s.alive));
 });
+
+test('native registry isolates manager launches and delivers authoritative close geometry before dispose', async () => {
+	const { NativePortRegistry, NativePortRuntime } = require('../../../../.parity/settings-tests/vgtk/platform/nativePorts.js');
+	const { port } = require('../../../../.parity/settings-tests/xfce/settings/port.js');
+	const f = fixture();
+	const opened = [], closed = [];
+	const registry = new NativePortRegistry([port]);
+	assert.deepEqual(registry.select(''), []);
+	const runtime = new NativePortRuntime(registry,'?native-settings=1',{
+		services:f.services, async openView(id,options,portId){opened.push([id,options,portId]);},
+		async closeView(id){closed.push(id);},
+		send(){},
+	});
+	assert.equal(await runtime.launch(['xfce4-settings-manager']),true);
+	assert.equal(await runtime.launch(['xfce4-settings-manager']),true);
+	const ids = runtime.instances('settings');
+	assert.equal(ids.length,2);
+	assert.notEqual(ids[0],ids[1]);
+	assert.equal(opened[0][2],'settings');
+	await assert.rejects(runtime.viewClosed(ids[0]),/geometry required/);
+	await runtime.viewClosed(ids[0],{width:720,height:510,maximized:false,fullscreen:false});
+	assert.deepEqual(f.writes,[['/last/window-width',720,'i'],['/last/window-height',510,'i']]);
+	assert.deepEqual(closed,[ids[0]]);
+	assert.deepEqual(runtime.instances('settings'),[ids[1]]);
+	await runtime.viewClosed(ids[1],{width:900,height:700,maximized:true,fullscreen:false});
+	assert.equal(f.writes.length,2);
+	await runtime.dispose();
+});

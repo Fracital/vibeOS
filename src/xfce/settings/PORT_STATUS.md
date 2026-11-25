@@ -1,11 +1,11 @@
 # xfce4-settings native port status
 
 Upstream xfce4-settings aacc6077e924fc0947b906b5a45e1d86526bb6a1.
-Local base d8f6bd5, vgtk dependency 1252cc4.
+Local base d8f6bd5, vgtk dependency b9bda43.
 
 The Settings Manager worker and vgtk view are the first translation slice.
-The descriptor is deliberately not registered yet: the vgtk registry does
-not include settings. Do not suppress the guest manager or enable
+The descriptor is accepted by vgtk's registry but is deliberately not wired
+into the production adapter yet. Do not suppress the guest manager or enable
 native-settings=1 until the live adapter and gates are ready.
 
 Implemented and isolated Node-tested:
@@ -20,8 +20,8 @@ Remaining manager work:
 - GtkIconView single-click activation, cursor navigation across categories,
   scroll-to-item, focus/selection semantics, tooltip and icon size API.
   The current toolkit only supports double-click and Enter activation.
-- WM close geometry/state (including the frame's close button) and
-  exact upstream libxfce4ui help confirmation/version behavior.
+- Real WM adapter must deliver close geometry/state (including the frame's
+  close button); exact upstream libxfce4ui help confirmation/version behavior.
 - Exact Unicode casefold/collation and the upstream equal-filter edge
   case. The current code preserves the applied search for equal input.
 - Actual guest garcon, icon, launcher, xfconf and WM adapter integration;

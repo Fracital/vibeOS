@@ -1,6 +1,6 @@
 // The manager is the first settings port. Other dialogs remain guest programs.
-// Pending port-vgtk's NativePortId 'settings' registry update. Do not register
-// this descriptor until its toolkit and browser gates pass.
+// Do not wire this descriptor into the real host until its toolkit and
+// browser gates pass. Each invocation owns an independent view.
 import type { NativePortDescriptor } from '../../vgtk/platform/nativePorts';
 import { main } from './manager/main';
 import { createView } from './manager/xfce-settings-manager-dialog.view';
@@ -10,8 +10,9 @@ export const port = {
 	replaces: ['xfce4-settings-manager'],
 	busNames: [],
 	startup: 'on-demand',
+	instancePolicy: 'per-launch',
 	view: createView,
 	start: main,
-} satisfies Omit<NativePortDescriptor, 'id'> & { id: 'settings' };
+} satisfies NativePortDescriptor;
 
 export default port;
