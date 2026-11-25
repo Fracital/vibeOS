@@ -64,6 +64,9 @@ const actionClearFocus = 12;
 const stateMinimized = 1 << 1;
 const stateMaximized = 1 << 2;
 const stateModal = 1 << 18;
+const stateSkipTaskbar = 1 << 4;
+const stateSkipPager = 1 << 5;
+const stateUrgent = 1 << 6;
 // the program made the window undecorated (vibeos-gtk-frame.c publishes it):
 // the clock plugin's calendar and the other panel plugin popups
 // (xfce_panel_plugin_popup_window, a UTILITY window), the drop-down terminal
@@ -616,6 +619,7 @@ class GtkWmRuntime {
 			const identity = this.identityOf(id);
 			if (identity) this.applyIdentity(framed, identity);
 		}
+		this.applyWindowMetadata(framed.win.element, entry);
 		if (entry.title && entry.title !== previous?.title) framed.win.setTitle(entry.title);
 		framed.win.setModal((entry.state & stateModal) !== 0);
 		// the application maximized or unmaximized its window
@@ -624,6 +628,15 @@ class GtkWmRuntime {
 		if (maximized !== wasMaximized && maximized !== framed.win.isMaximized()) framed.win.toggleMaximize();
 		const parent = this.framed.get(entry.transientFor);
 		if (parent) framed.win.setTransientFor(parent.win);
+	}
+
+	private applyWindowMetadata(element: HTMLElement, entry: RegistryEntry): void {
+		element.dataset.gtkMinimized = String((entry.state & stateMinimized) !== 0);
+		element.dataset.gtkSkipTaskbar = String((entry.state & stateSkipTaskbar) !== 0);
+		element.dataset.gtkSkipPager = String((entry.state & stateSkipPager) !== 0);
+		element.dataset.gtkUrgent = String((entry.state & stateUrgent) !== 0);
+		if (entry.pid > 0) element.dataset.gtkPid = String(entry.pid);
+		else delete element.dataset.gtkPid;
 	}
 
 	// the identity of the program that owns toplevel ID; null until the
@@ -962,6 +975,9 @@ class GtkWmRuntime {
 			title: entry?.title || identity.title,
 			appId: identity.appId,
 			icon: entry?.icon || identity.icon,
+			// provisional bounds until the holder gives us the actual frame extents
+			x: this.origin().x + surface.x,
+			y: this.origin().y + surface.y,
 			width: surface.width,
 			height: Math.max(0, surface.height - 20),
 			minWidth: 120,
@@ -1065,6 +1081,7 @@ class GtkWmRuntime {
 		styleObserver.observe(element, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
 
 		if (entry) {
+			this.applyWindowMetadata(element, entry);
 			win.setModal((entry.state & stateModal) !== 0);
 			if (entry.state & stateMaximized && !win.isMaximized()) win.toggleMaximize();
 		}
@@ -1075,7 +1092,10 @@ class GtkWmRuntime {
 		// or places a window GTK gave no position by xfwm4's rules
 		// (xfwmBehavior.ts xfwmPlace ()); syncNow then tells GTK
 		const unplaced =
-			parent == null && !surface.positioned && surface.x === broadwaydDefault && surface.y === broadwaydDefault;
+			parentId === 0 && !surface.positioned && (
+				(surface.x === 0 && surface.y === 0) ||
+				(surface.x === broadwaydDefault && surface.y === broadwaydDefault)
+			);
 		this.placeFrame(current, unplaced ? this.xfwmPosition(current) : undefined);
 		this.syncNow(current);
 		if (element.classList.contains('vo-active')) this.activated(current);
@@ -1151,16 +1171,22 @@ class GtkWmRuntime {
 	private xfwmPosition(entry: FramedSurface): { x: number; y: number } {
 		const metrics = this.frameMetrics(entry);
 		const origin = this.origin();
-		const size = this.screen();
+		// the Broadway root includes native panels; placement must instead use
+		// the actual WM workarea after struts, in viewport coordinates.
+		const area = this.host.workarea();
 		const width = entry.surface.width + metrics.extraWidth;
 		const height = entry.surface.height + metrics.extraHeight;
-		const others = [...document.querySelectorAll<HTMLElement>('.vo-windows > .vo-window')]
+		const others = [...this.host.windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window')]
 			.filter((node) => node !== entry.win.element && !node.hidden && !node.classList.contains('vo-workspace-hidden'))
 			.map((node) => {
 				const rect = node.getBoundingClientRect();
 				return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
 			});
-		const placed = xfwmPlace(width, height, { x: origin.x, y: origin.y, width: size.width, height: size.height }, others);
+		const placed = xfwmPlace(width, height, {
+			x: area.left, y: area.top,
+			width: Math.max(1, window.innerWidth - area.left - area.right),
+			height: Math.max(1, window.innerHeight - area.top - area.bottom),
+		}, others, metrics);
 		return { x: placed.x - origin.x + metrics.left, y: placed.y - origin.y + metrics.top };
 	}
 

@@ -147,7 +147,7 @@ and the note says why.
 
 | Option | Status | Notes |
 | --- | --- | --- |
-| `cycle_minimum` | Not honored | skips windows with the skip pager or skip taskbar hint; neither HTML windows nor the Broadway toplevel registry have those hints, so no window would be skipped |
+| `cycle_minimum` | Honored in source | skips GTK windows with the published skip pager or skip taskbar hint; HTML windows have no such hints; browser test of a real hinted client pending |
 | `cycle_minimized` | Honored | off: minimized windows come after the others |
 | `cycle_hidden` | Honored | |
 | `cycle_workspaces` | Honored | |
@@ -167,13 +167,13 @@ and the note says why.
 
 | Option | Status | Notes |
 | --- | --- | --- |
-| `easy_click` | Partly | Alt, Control, Shift, Super, Meta, Mod1 and Mod4 with button 1 move and with button 3 resize from any point of a window; Hyper, Mod2, Mod3 and Mod5 cannot be seen by a page; None turns it off |
+| `easy_click` | Partly | Alt, Control, Shift, Super, Meta, Mod1 and Mod4 with button 1 move and with button 3 resize from any point of a window. Resize picks a corner or side as xfwm4 does. The host window manager may grab Alt+drag before the browser sees it; choose a free modifier in Tweaks. Accessible iframe documents participate; an opaque cross-origin iframe needs the modifier pressed while the desktop or window chrome has focus. Hyper, Mod2, Mod3 and Mod5 cannot be seen by a page; None turns it off |
 | `raise_with_any_button` | Honored | |
 | `borderless_maximize` | Honored | off keeps the frame of a maximized window (pixmap themes) |
 | `titleless_maximize` | Honored | |
 | `tile_on_move` | Partly | the pointer at the top edge maximizes, at the sides tiles a half, in a corner a quarter; vibeOS tiles when the button comes up, xfwm4 already while it moves. Upstream tweaks-settings.c connects the toggle handler before it binds the property, so opening the Tweaks dialog with `tile_on_move` on writes `wrap_windows` false, as on a real Xfce desktop; `wrap_windows` on writes `tile_on_move` false |
 | `snap_resist` | Honored | edges resist instead of attracting |
-| `urgent_blink` | Not honored | no window has an urgency hint: Broadway's GDK has no urgency request, and HTML windows have none |
+| `urgent_blink` | Not honored visually | Broadway now publishes GTK urgency and the WM host exposes it; frame blinking is not implemented |
 | `repeat_urgent_blink` | Not honored | the same |
 | `mousewheel_rollup` | Honored | up on the title bar shades, down unshades |
 
@@ -190,8 +190,8 @@ and the note says why.
 
 | Option | Status | Notes |
 | --- | --- | --- |
-| `placement_ratio` | Honored for GTK windows | a GTK window that asked for no position and is smaller than the ratio goes where it overlaps other windows least (`smartPlacement ()`). HTML windows always bring their own position, the original vibeOS position (AGENTS.md), like an X11 client with PPosition |
-| `placement_mode` | Honored for GTK windows | center or under the pointer, for larger windows |
+| `placement_ratio` | Honored | Unpositioned GTK and HTML windows smaller than the workarea ratio (or any window at ratio 100) use center/mouse placement. Larger windows use minimum-overlap smart placement, as in xfwm4 4.20 `placement.c:849-935`. Explicit app coordinates or center requests retain their placement. |
+| `placement_mode` | Honored | Center or under the pointer for the small-window branch; the larger-window smart branch is independent of this mode. Both branches respect panel struts. |
 
 ### xfwm4-tweaks-settings: Compositor
 
@@ -269,5 +269,4 @@ libxfce4ui's default tree also binds `move_window_left_key`,
 `move_window_right_key` and `move_window_up_key`, which name no action xfwm4
 4.20 reads; they do nothing here either.
 
-vibeOS's own `/commands/*` shortcuts (`xfce4-keyboard-shortcuts` in the HTML
-store) still run for a chord no xfwm4 action takes.
+The native xfce4-keyboard-shortcuts /commands provider is read from xfconfd, with custom override taking precedence over the upstream defaults. Window manager actions run first. Legacy HTML-only shortcuts remain as fallbacks for chords not reserved by the upstream provider. See [XFWM4_PARITY_AUDIT.md](XFWM4_PARITY_AUDIT.md) for individual browser test coverage and unsupported commands.

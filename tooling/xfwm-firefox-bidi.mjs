@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createConnection} from 'node:net';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const specialKeys = {Enter: '\uE007', Escape: '\uE00C', Tab: '\uE004', F2: '\uE032', F4: '\uE034', F10: '\uE03A', Home: '\uE011', End: '\uE010', ArrowLeft: '\uE012', ArrowUp: '\uE013', ArrowRight: '\uE014', ArrowDown: '\uE015'};
+const specialKeys = {Enter: '\uE007', Escape: '\uE00C', Tab: '\uE004', F2: '\uE032', F3: '\uE033', F4: '\uE034', F10: '\uE03A', Home: '\uE011', End: '\uE010', ArrowLeft: '\uE012', ArrowUp: '\uE013', ArrowRight: '\uE014', ArrowDown: '\uE015'};
 const modifierKeys = [[1, '\uE00A'], [2, '\uE009'], [4, '\uE03D'], [8, '\uE008']];
 
 export const startFirefox = async ({port, width, height, onError}) => {
@@ -84,6 +84,17 @@ export const startFirefox = async ({port, width, height, onError}) => {
 			move:(x,y)=>pointer([{type:'pointerMove',x:Math.round(x),y:Math.round(y),origin:'viewport',duration:0}]),
 			press:()=>pointer([{type:'pointerDown',button:0}]),
 			release:()=>pointer([{type:'pointerUp',button:0}]),
+			easyDrag:async (from,to,button=0,mods=1)=>{
+				const value=modifierKeys.find(([bit])=>bit===mods)?.[1];
+				await keys([{type:'keyDown',value}]);
+				try{
+					await pointer([{type:'pointerMove',x:Math.round(from.x),y:Math.round(from.y),origin:'viewport',duration:0},{type:'pointerDown',button}]);
+					for(let i=1;i<=10;i++)await pointer([{type:'pointerMove',x:Math.round(from.x+(to.x-from.x)*i/10),y:Math.round(from.y+(to.y-from.y)*i/10),origin:'viewport',duration:35}]);
+					await pointer([{type:'pointerUp',button}]);
+				}finally{await keys([{type:'keyUp',value}]);}
+			},
+			hold:async (key,down)=>{const value=modifierKeys.find(([bit])=>bit==={Alt:1,Control:2,Meta:4,Shift:8}[key])?.[1];await keys([{type:down?'keyDown':'keyUp',value}]);},
+			cycleKey:async key=>{const value=specialKeys[key]??key;await keys([{type:'keyDown',value},{type:'keyUp',value}]);},
 			key:async (key,mods=0)=>{
 				const value = specialKeys[key] ?? key;
 				const modifiers = modifierKeys.filter(([bit])=>mods&bit).map(([,k])=>k);
