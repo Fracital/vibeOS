@@ -332,6 +332,7 @@ the theme and cursor vibeOS shows.
 | `xfconfd` | no | started with the session; channels in `~/.config/xfce4/xfconf` |
 | `xfconf-query` | no | |
 | `fastfetch` | no | fastfetch 2.71.0, a command of dsh (`wasm/xfce/fastfetch-wasm`); presets in `/usr/share/fastfetch/presets` |
+| `xfwm4` | no | `xfwm4.c`: xfwm4 4.20.0's options and `--version`; a start or `--replace` exits 0, because the HTML window manager manages the display. xfce4-appearance-settings shows "Set matching Xfwm4 theme" only when an xfwm4 is in `PATH` (docs/XFWM4_SETTINGS.md) |
 
 Each program is one `.js` and one `.wasm`, relinked (stage 3) from the
 objects and the saved link script of its own build
@@ -340,7 +341,7 @@ input from this checkout's `.parity`, and the xfce4-session diagnostic's
 client library from the published `xfce-deps/diagnostic` link instead of
 the timestamped run the link was made against); xfce4-about, xfconfd,
 xfconf-query, BusyBox and fastfetch are linked from their builds' objects
-by the script itself. fastfetch also links `vibeos-spawn.c`
+by the script itself, and xfwm4 is compiled and linked from `xfwm4.c` there. fastfetch also links `vibeos-spawn.c`
 (`posix_spawn ()` on the runtime's `vfork ()` and `execve ()`; Emscripten's
 libc has only a stub that fails with ENOSYS).
 fastfetch prints no Packages line: vibeOS and Dusk have no package

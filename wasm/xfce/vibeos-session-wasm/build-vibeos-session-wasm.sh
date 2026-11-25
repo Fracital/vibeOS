@@ -30,7 +30,8 @@
 # (xfce4-about and xfce4-panel), build-xfdesktop-wasm.sh, build-session-wasm.sh
 # (xfce4-session, xfce4-session-logout and iceauth), build-dbus-wasm.sh (the
 # bus, xfconfd, xfconf-query), build-fastfetch-wasm.sh and
-# build-broadway-wasm.sh. Links run one at a time (BINARYEN_CORES=4).
+# build-broadway-wasm.sh; xfwm4 is compiled here from xfwm4.c. Links run one
+# at a time (BINARYEN_CORES=4).
 #
 # broadway.js: the page loads exactly one file of that name, copied from
 # $VIBEOS_BROADWAY_JS (default: the pinned upstream GTK 3 broadway.js), so
@@ -285,6 +286,7 @@ programs=(
 	"xfconf-query createXfconfQuery 0 own -"
 	"busybox create_busybox 0 own -"
 	"fastfetch createFastfetch 0 own -"
+	"xfwm4 createXfwm4 0 own -"
 )
 aliases=(xfrun4=xfce4-appfinder Thunar=thunar)
 # programs whose descriptor is not in /usr/bin: NAME=PATH, where upstream
@@ -648,6 +650,25 @@ link_iceauth() {
 	note "PASS linked iceauth in $((SECONDS - begin)) s: upstream iceauth 1.0.11, $(stat -c %s "$www/iceauth.wasm") bytes"
 }
 
+# xfwm4 (xfwm4.c): the session's xfwm4, which stands for the HTML window
+# manager. xfce4-appearance-settings offers "Set matching Xfwm4 theme" only
+# when an xfwm4 is in PATH. No GLib: musl and the process runtime.
+link_xfwm4() {
+	local begin=$SECONDS
+	emcc -pthread -O2 -Wall -c "$here/xfwm4.c" -o "$obj/xfwm4.o" > "$logs/xfwm4-link.log" 2>&1 ||
+		fail "xfwm4.c (see $logs/xfwm4-link.log)"
+	emcc "$obj/xfwm4.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" \
+		"${proc_link[@]}" -sSTACK_SIZE=1048576 -sPTHREAD_POOL_SIZE=1 -sEXPORT_NAME=createXfwm4 -o "$www/xfwm4.js" \
+		>> "$logs/xfwm4-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol|duplicate symbol' "$logs/xfwm4-link.log" | head -30 >&2
+		fail "link of xfwm4 (see $logs/xfwm4-link.log)"
+	}
+	no_signature_mismatch "$logs/xfwm4-link.log"
+	validate "$www/xfwm4.wasm"
+	note "PASS linked xfwm4 in $((SECONDS - begin)) s: the session's xfwm4 (xfwm4.c), $(stat -c %s "$www/xfwm4.wasm") bytes"
+}
+
 link_busybox() {
 	local bb="$parity/terminal-wasm/src/busybox-1.37.0" dir libs=() begin=$SECONDS
 	[[ -f "$bb/applets/built-in.o" ]] || fail 'missing BusyBox objects (run build-terminal-wasm.sh --stage=3)'
@@ -726,6 +747,7 @@ stage3() {
 			;;
 		busybox) link_busybox ;;
 		fastfetch) link_fastfetch ;;
+		xfwm4) link_xfwm4 ;;
 		*) link_saved "$name" "$factory" "$link" "$dir" ;;
 		esac
 	done
