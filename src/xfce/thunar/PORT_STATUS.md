@@ -79,3 +79,5 @@ No switch or activation suppression until the descriptor and real service are re
 - Navigation slice: navigator/history worker logic and initial GIO URI helpers including the vibeOS null filesystem type patch. Node 7/7; history menu rendering, actual file cache/lookup, property binding and remaining GIO functions pending.
 
 - D-Bus export slice: all 25 upstream method signatures and both object paths, four requested well-known names, no-queue ownership and rollback, and argumentless TrashChanged from the XML (not its stale comment). Node 13/13 overall against an injected peer; application handlers, actual bus activation, GApplication CLI interfaces and live error parity are pending.
+
+- Coordinator correction (2026-11-25): own only upstream bus names org.xfce.FileManager, org.xfce.Thunar, org.freedesktop.FileManager1. org.xfce.Trash is exported at /org/xfce/FileManager. vgtk registers thunar as boot persistent with multiple child views after pixel reference matrix; js-dbus-bus owns activation suppression.

@@ -140,9 +140,8 @@ export const interfaces = [
 ] as const;
 
 // Upstream application.c owns FileManager and FileManager1 in addition to
-// org.xfce.Thunar. org.xfce.Trash is normally an interface on FileManager;
-// the native port additionally owns that well-known name by request.
-export const busNames = ['org.xfce.FileManager', 'org.xfce.Thunar', 'org.xfce.Trash', 'org.freedesktop.FileManager1'] as const;
+// org.xfce.Thunar. org.xfce.Trash is an interface on FileManager, not a bus name.
+export const busNames = ['org.xfce.FileManager', 'org.xfce.Thunar', 'org.freedesktop.FileManager1'] as const;
 export type InterfaceName = typeof interfaces[number]['name'];
 type InterfaceMethods<I extends InterfaceName> = Extract<typeof interfaces[number], { name: I }>['methods'];
 type Handler = (args: unknown[]) => Promise<unknown[]> | unknown[];

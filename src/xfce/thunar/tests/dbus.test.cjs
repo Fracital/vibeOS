@@ -22,16 +22,16 @@ function fixture(failAt) {
 	return {peer,handlers,calls,replies,signals,invocations,send,closed:()=>closed,connected:()=>!!listener};
 }
 const start=f=>exportOnConnection(f.peer,m=>m.body,f.handlers,async()=> 'guest-machine-id');
-test('all four names acquired without queueing and released in reverse order',async()=>{
+test('all three names acquired without queueing and released in reverse order',async()=>{
 	const f=fixture(), service=await start(f);
 	assert.deepEqual(f.calls,busNames.map(n=>['RequestName','su',[n,4]]));
 	await service.dispose();await service.dispose();
-	assert.deepEqual(f.calls.slice(4),[...busNames].reverse().map(n=>['ReleaseName','s',[n]]));
+	assert.deepEqual(f.calls.slice(3),[...busNames].reverse().map(n=>['ReleaseName','s',[n]]));
 	assert.equal(f.closed(),true);assert.equal(f.connected(),false);
 });
 test('acquisition rollback on conflict does not leave names or listeners',async()=>{
-	const f=fixture('org.xfce.Trash');
-	await assert.rejects(start(f),/Cannot own org.xfce.Trash/);
+	const f=fixture('org.freedesktop.FileManager1');
+	await assert.rejects(start(f),/Cannot own org.freedesktop.FileManager1/);
 	assert.deepEqual(f.calls.slice(3),['org.xfce.Thunar','org.xfce.FileManager'].map(n=>['ReleaseName','s',[n]]));
 	assert.equal(f.closed(),true);assert.equal(f.connected(),false);
 });
