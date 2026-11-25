@@ -434,6 +434,8 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		const action = (action, ids = [], extra = {}) => worker.receive({ type: 'desktop-action', payload: { action, ids, monitorId: monitor.id, time: 42, ...extra } });
 		await action(template.action);
 		assert.equal(messages.at(-1).payload.name, 'letter.txt');
+		assert.equal(messages.at(-1).payload.title, 'Create Document from template "letter.txt"');
+		assert.equal(messages.at(-1).payload.icon, 'icon:text-plain');
 		await action(template.action, [], { value: 'letter.txt' });
 		assert.deepEqual(files.get(desktop + '/letter.txt'), new Uint8Array([9, 8, 7]));
 		await action(template.action);
@@ -444,6 +446,15 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		assert.ok(calls.some(call => call[3] === 'DisplayTrash'));
 		await action('application:terminal');
 		assert.ok(calls.some(call => call[0] === 'launch' && call[1] === 'terminal'));
+		await action('create-folder');
+		assert.equal(messages.at(-1).payload.name, 'New Folder');
+		assert.equal(messages.at(-1).payload.title, 'Create New Folder');
+		files.set(desktop + '/New Folder', new Uint8Array());
+		await action('create-folder');
+		assert.equal(messages.at(-1).payload.name, 'New Folder 1');
+		await action('create-empty');
+		assert.equal(messages.at(-1).payload.name, 'New Empty File');
+		assert.equal(messages.at(-1).payload.title, 'Create Document from template "New Empty File"');
 		await action('create-empty', [], { value: 'created.txt', row: 2, col: 3 });
 		await new Promise(resolve => setTimeout(resolve, 100));
 		assert.ok(files.has(desktop + '/created.txt'));

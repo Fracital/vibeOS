@@ -5,7 +5,7 @@
 // label, menu and dialog widgets. All file I/O remains in the shell worker.
 import {
 	GtkWidget, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkSeparator,
-	GtkDialog, GtkEntry, type ViewContext, type ViewProgram, type ProgramMessage, type CloneValue,
+	GtkDialog, GtkEntry, GtkBox, type ViewContext, type ViewProgram, type ProgramMessage, type CloneValue,
 } from '../../vgtk/index.ts';
 import type { ActionIntent, DesktopBackdrop, DesktopFrame, DesktopIcon, DropIntent, MenuCache, MenuItem } from './messages.ts';
 import { renderBackdrop } from './backdrop/view.ts';
@@ -427,10 +427,7 @@ class XfdesktopMonitorView {
 		this.owner.popup(items, { clientX: x, clientY: y }, (action) => {
 			const ids = selected.map(icon => icon.id);
 			const slot = this.slot(x, y);
-			if (action === 'create-folder' || action === 'create-empty') {
-				this.owner.promptName(action === 'create-folder' ? 'Create Folder' : 'Create Empty File', action === 'create-folder' ? 'New Folder' : 'New File',
-					name => this.sendAction(action, ids, undefined, name, slot));
-			} else this.sendAction(action, ids, undefined, undefined, slot);
+			this.sendAction(action, ids, undefined, undefined, slot);
 		});
 	}
 
@@ -549,8 +546,8 @@ export class XfdesktopView implements ViewProgram {
 				break;
 			}
 			case 'desktop-prompt-template': {
-				const { intent, name } = message.payload as unknown as { intent: ActionIntent; name: string };
-				this.promptName('Create Document', name, value => this.send('desktop-action', { ...intent, value }));
+				const { intent, name, title, icon } = message.payload as unknown as { intent: ActionIntent; name: string; title: string; icon?: string };
+				this.promptName(title, name, value => this.send('desktop-action', { ...intent, value }), icon);
 				break;
 			}
 			case 'desktop-error': this.showError(String(message.payload)); break;
@@ -561,6 +558,7 @@ export class XfdesktopView implements ViewProgram {
 		this.menu?.destroy();
 		const create = (entries: MenuItem[]): GtkMenu => {
 			const menu = new GtkMenu();
+			menu.element.classList.add('vgtk-theme');
 			for (const entry of entries) {
 				if (entry.kind === 'separator') {
 					menu.append(new GtkSeparator({ visible: true }));
@@ -605,11 +603,18 @@ export class XfdesktopView implements ViewProgram {
 		dialog.present();
 	}
 
-	promptName(title: string, prefill: string, onAccept: (value: string) => void): void {
+	// show_editable_file_create_dialog: GTK box packing and response semantics.
+	promptName(title: string, prefill: string, onAccept: (value: string) => void, icon?: string): void {
 		const dialog = new GtkDialog({ title, modal: true, 'default-width': 300 });
 		const entry = new GtkEntry({ text: prefill, visible: true });
-		dialog.add(new GtkLabel({ label: title + ':', visible: true, xalign: 0 }));
-		dialog.add(entry);
+		const hbox = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true, 'margin-start': 6, 'margin-end': 6, 'margin-top': 6, 'margin-bottom': 6 });
+		const image = new GtkImage({ visible: true, src: icon, 'pixel-size': 48, 'margin-start': 6, 'margin-end': 6, 'margin-top': 6, 'margin-bottom': 6 });
+		const vbox = new GtkBox({ orientation: 'vertical', spacing: 3, visible: true });
+		hbox.packStart(image, false, true, 0);
+		hbox.packStart(vbox, true, true, 0);
+		vbox.packStart(new GtkLabel({ label: 'Enter the name:', visible: true, xalign: 0 }), false, false, 0);
+		vbox.packStart(entry, false, false, 0);
+		dialog.add(hbox);
 		dialog.addButton('Cancel', -6);
 		const accept = dialog.addButton('Create', -3);
 		const update = () => accept.setSensitive(!!entry.getText().trim() && !/[\/\0]/.test(entry.getText()) && !['.', '..'].includes(entry.getText().trim()));
@@ -627,7 +632,8 @@ export class XfdesktopView implements ViewProgram {
 		});
 		this.mountDialog(dialog);
 		entry.grabFocus();
-		entry.input.select();
+		const dot = prefill.lastIndexOf('.');
+		entry.input.setSelectionRange(0, dot > 0 ? dot : prefill.length);
 	}
 
 	private showError(message: string): void {

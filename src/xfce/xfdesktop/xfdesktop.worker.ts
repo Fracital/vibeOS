@@ -406,6 +406,25 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.fileModel?.scheduleReload();
 	}
 
+	// xfdesktop_file_utils_prompt_for_new_folder_name and
+	// xfdesktop_file_utils_prompt_for_template_file_name.
+	private async promptCreate(intent: ActionIntent, directory: boolean, template?: string): Promise<void> {
+		const originalName = directory ? 'New Folder' : template ? template.slice(template.lastIndexOf('/') + 1) : 'New Empty File';
+		const suggested = await nextNewFileName(this.folder + '/' + originalName, async path => {
+			try { await this.services.fs.stat(path); return true; }
+			catch (error) { if (isNotFound(error)) return false; throw error; }
+		});
+		const name = suggested.slice(suggested.lastIndexOf('/') + 1);
+		const title = directory ? 'Create New Folder' : 'Create Document from template "' + name + '"';
+		let iconName = directory ? 'folder' : 'text-x-generic';
+		if (template) {
+			const info = await this.services.fs.stat(template);
+			iconName = info.mimeType?.replace('/', '-') ?? iconName;
+		}
+		const icon = await this.services.icons.lookup(iconName, 48);
+		this.context.send('desktop-prompt-template', message({ intent, name, title, icon: icon?.url }));
+	}
+
 	async action(intent: ActionIntent): Promise<void> {
 		if (this.disposed) return;
 		const files = this.selectedFiles(intent.ids);
@@ -414,13 +433,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (intent.action.startsWith('template:')) {
 			const template = this.templates.get(intent.action);
 			if (!template) throw Error('Template is no longer available');
-			if (intent.value === undefined) {
-				const suggested = await nextNewFileName(this.folder + '/' + template.slice(template.lastIndexOf('/') + 1), async path => {
-					try { await this.services.fs.stat(path); return true; }
-					catch (error) { if (isNotFound(error)) return false; throw error; }
-				});
-				this.context.send('desktop-prompt-template', message({ intent, name: suggested.slice(suggested.lastIndexOf('/') + 1) }));
-			} else await this.createFile(intent, false, template);
+			if (intent.value === undefined) await this.promptCreate(intent, false, template);
+			else await this.createFile(intent, false, template);
 			return;
 		}
 		if (intent.action.startsWith('application:')) {
@@ -446,8 +460,13 @@ export class XfdesktopWorker implements WorkerProgram {
 			case 'edit-launcher':
 				if (paths[0]) await this.services.launcher.spawn(['xfce-desktop-item-edit', fileUri(paths[0])]);
 				break;
-			case 'create-folder': await this.createFile(intent, true); break;
-			case 'create-empty': await this.createFile(intent, false); break;
+			case 'create-folder':
+			case 'create-empty': {
+				const directory = intent.action === 'create-folder';
+				if (intent.value === undefined) await this.promptCreate(intent, directory);
+				else await this.createFile(intent, directory);
+				break;
+			}
 			case 'run': await this.services.launcher.spawn(['xfce4-appfinder', '--collapsed']); break;
 			case 'settings': await this.services.launcher.spawn(['xfdesktop-settings']); break;
 			case 'arrange':
