@@ -61,3 +61,11 @@ broadway_server_toplevel_focused (BroadwayServer *server)
 {
   return server->focused_window_id > 0 ? server->focused_window_id : 0;
 }
+
+/* broadway_screen_scale is set by parse_input_message () from the browser's
+ * SCREEN_SIZE_CHANGED input. */
+guint32
+broadway_server_get_screen_scale (BroadwayServer *server)
+{
+  return broadway_screen_scale;
+}

@@ -708,6 +708,57 @@ const runNativeSuite = async () => {
 	assert.equal((await sessionCall(`(session) => session.xfconfQuery(['-c', 'thunar', '-p', '/misc-use-csd', '-s', 'false'])`))?.code, 0, 'xfconf-query resets thunar misc-use-csd');
 	pass(`Thunar with client-side decorations got one title bar (its own), moved ${JSON.stringify(thunar.rect.slice(0, 2))} to ${JSON.stringify(moved.rect.slice(0, 2))} by a header bar drag and closed from its own button; screenshot ${csdShot}`);
 
+	// At devicePixelRatio 2, GDK draws each surface at twice its logical size
+	// (the screen scale in broadway-toplevel-protocol.h) and the canvas keeps
+	// its logical CSS size. vibeOS Settings > General > "Render at screen
+	// resolution" turned off draws at 1 again.
+	const surfaceSizes = () => tab.eval(`(() => {
+		const read = (canvas) => canvas && {css: [parseFloat(canvas.style.width), parseFloat(canvas.style.height)], backing: [canvas.width, canvas.height]};
+		return {
+			mousepad: read(document.querySelector('.vo-window[data-gtk-program="mousepad"] canvas.vo-gtk-surface')),
+			panel: read(document.querySelector('canvas.vo-gtk-surface[data-gtk-shell="panel"]')),
+		};
+	})()`);
+	const atScale = (scale) => (sizes) => Object.values(sizes).every((size) => size && size.css[0] > 0
+		&& size.backing[0] === size.css[0] * scale && size.backing[1] === size.css[1] * scale);
+	// Emulation.setDeviceMetricsOverride changes devicePixelRatio but fires
+	// neither the resolution media query's change event nor resize, which a
+	// display or zoom change does (Playwright's chromium-1255, 2026-11-25),
+	// so the page is sent the resize it would get
+	const setRatio = async (deviceScaleFactor) => {
+		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor, mobile: false});
+		await tab.eval(`window.dispatchEvent(new Event('resize'))`);
+	};
+	assert.ok(atScale(1)(await surfaceSizes()), `surfaces at scale 1 before the ratio changes: ${JSON.stringify(await surfaceSizes())}`);
+	await setRatio(2);
+	const doubled = await poll('Mousepad and the panel to draw at scale 2', surfaceSizes, atScale(2), T(20000));
+	await pause(T(1500));
+	const dpr2Shot = await tab.shot('09e-dpr2-scale2.png');
+	assert.equal(await tab.eval(`window.vibeosApps.open('settings')`), true, 'open vibeOS Settings');
+	const clickElement = async (label, expression) => {
+		const rect = await poll(label, () => tab.eval(`(() => {
+			const node = ${expression};
+			if(!node)return null;
+			const r = node.getBoundingClientRect();
+			return r.width > 0 ? {x: r.x + r.width / 2, y: r.y + r.height / 2} : null;
+		})()`), (value) => value != null, T(15000));
+		await tab.click(Math.round(rect.x), Math.round(rect.y));
+	};
+	const settingsWindow = `document.querySelector('.vo-window[data-app-id="settings"]')`;
+	const renderCheck = `[...(${settingsWindow}?.querySelectorAll('label') ?? [])].find((node) => node.textContent.includes('Render at screen resolution'))?.querySelector('input')`;
+	await clickElement('the Render at screen resolution checkbox', renderCheck);
+	assert.equal(await tab.eval(`${renderCheck}.checked`), false, 'Render at screen resolution is off');
+	await poll('Mousepad and the panel to draw at scale 1 with the setting off', surfaceSizes, atScale(1), T(20000));
+	await pause(T(1500));
+	const offShot = await tab.shot('09f-dpr2-setting-off.png');
+	await clickElement('the Render at screen resolution checkbox', renderCheck);
+	assert.equal(await tab.eval(`${renderCheck}.checked`), true, 'Render at screen resolution is on again');
+	await poll('Mousepad and the panel to draw at scale 2 again', surfaceSizes, atScale(2), T(20000));
+	await tab.eval(`${settingsWindow}?.querySelector('.vo-window-close')?.click()`);
+	await setRatio(1);
+	await poll('Mousepad and the panel to draw at scale 1 at ratio 1', surfaceSizes, atScale(1), T(20000));
+	pass(`at devicePixelRatio 2 Mousepad's ${doubled.mousepad.css.join('x')} and the panel's ${doubled.panel.css.join('x')} surfaces drew ${doubled.mousepad.backing.join('x')} and ${doubled.panel.backing.join('x')} pixels; Render at screen resolution off drew them at scale 1, on again at 2, and ratio 1 at 1; screenshots ${dpr2Shot}, ${offShot}`);
+
 	const log = await nativeLog();
 	await writeFile(join(shots, 'session-log.txt'), log.join('\n') + '\n');
 	assert.deepEqual(log.filter((line) => /^(vibeos-host|vibeos-session|kernel|kernel-fs|native-fs|native-host): FAIL\b/.test(line) || /Aborted\(|RuntimeError|memory access out of bounds/.test(line)), [], 'native session failure lines');

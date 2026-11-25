@@ -763,7 +763,11 @@ adds that on the same byte stream and framing:
   move-resize and the skip hints are forwarded to the owning GDK client as
   a new `WM_REQUEST` event, because GDK owns window geometry and state on
   Broadway. GDK then performs them with its own `gdk_window_*` code.
-- All type values start at 0x7600, so an unpatched broadwayd ignores the
+- A screen scale (1 or 2): the browser appends it to the `d` input, and
+  broadwayd sends it to every GDK client as a new `SCREEN_SCALE` event
+  (`'c'`). GDK then draws its surfaces at that many device pixels per
+  logical pixel ("Screen scale" in `docs/GTK_WINDOW_MANAGER.md`).
+- All request and reply type values start at 0x7600, so an unpatched broadwayd ignores the
   requests ("Unknown request") and an unpatched GDK client drops the event;
   no upstream struct changes size.
 

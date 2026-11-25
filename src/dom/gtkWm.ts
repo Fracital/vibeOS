@@ -39,6 +39,7 @@
 // one.
 import type { DesktopAPI, DesktopWindow } from './types';
 import type { PanelInsets } from './xfceLayout';
+import { xfconf } from './xfconf';
 import './gtkWm.css';
 
 // the generic GTK icon (nativeGtkIcon in nativeGtk.ts)
@@ -162,6 +163,7 @@ interface BroadwayPage extends Window {
 		height: number
 	): void;
 	cmdSetTransientFor(id: number, parentId: number): void;
+	cmdPutBuffer(id: number, width: number, height: number, compressed: Uint8Array): void;
 	onMouseMove(event: MouseEvent): boolean | void;
 	onMouseOver(event: MouseEvent): boolean | void;
 	onMouseOut(event: MouseEvent): boolean | void;
@@ -364,6 +366,9 @@ class GtkWmRuntime {
 	private drainQueued = false;
 	private flushQueued = false;
 	private rootSize = { width: 0, height: 0 };
+	// device pixels per logical pixel that GDK draws surfaces at (the screen
+	// scale in broadway-toplevel-protocol.h)
+	private scale = 1;
 	private detached = false;
 	private readonly timer: number;
 
@@ -426,19 +431,30 @@ class GtkWmRuntime {
 		};
 	}
 
+	// 1 or 2, never more: a 3x surface costs 9 times the memory and encoding
+	// time of a 1x one in a browser tab. A fractional ratio rounds (1.25 to 1,
+	// 1.5 to 2), so a slightly zoomed page does not quadruple every surface.
+	private screenScale(): number {
+		if (!xfconf.getProperty('xsettings', '/Vibeos/RenderAtScreenResolution')) return 1;
+		return Math.min(2, Math.max(1, Math.round(window.devicePixelRatio || 1)));
+	}
+
 	layoutChanged(): void {
 		if (this.detached) return;
 		const origin = this.origin();
 		const size = this.screen();
+		const scale = this.screenScale();
 		for (const layer of [this.overlay, this.underlay]) {
 			layer.style.left = `${origin.x}px`;
 			layer.style.top = `${origin.y}px`;
 			layer.style.width = `${size.width}px`;
 			layer.style.height = `${size.height}px`;
 		}
-		if (size.width !== this.rootSize.width || size.height !== this.rootSize.height) {
+		if (size.width !== this.rootSize.width || size.height !== this.rootSize.height || scale !== this.scale) {
 			this.rootSize = size;
-			this.page.sendInput('d', [size.width, size.height]);
+			this.scale = scale;
+			// the patched broadwayd reads the third value as the screen scale
+			this.page.sendInput('d', [size.width, size.height, scale]);
 		}
 		for (const entry of this.framed.values()) this.scheduleSync(entry);
 	}
@@ -712,6 +728,19 @@ class GtkWmRuntime {
 		this.replace('cmdMoveResizeSurface', (id, hasPos, x, y, hasSize, width, height) =>
 			this.moveResizeSurface(id, hasPos !== 0, x, y, hasSize !== 0, width, height)
 		);
+		// a buffer has GDK's surface size in device pixels, which differs from
+		// the backing store after a resize or a scale change (upstream
+		// broadway.js assumes they are equal). The canvas's CSS size stays the
+		// window's logical size.
+		const originalPutBuffer = page.cmdPutBuffer;
+		this.replace('cmdPutBuffer', (id, width, height, compressed) => {
+			const canvas = page.surfaces[id]?.canvas;
+			if (canvas != null && (canvas.width !== width || canvas.height !== height)) {
+				canvas.width = width;
+				canvas.height = height;
+			}
+			originalPutBuffer(id, width, height, compressed);
+		});
 		this.replace('cmdSetTransientFor', (id, parentId) => {
 			originalSetTransient(id, parentId);
 			const child = this.framed.get(id);
@@ -744,8 +773,10 @@ class GtkWmRuntime {
 	private createSurface(id: number, x: number, y: number, width: number, height: number, isTemp: boolean): void {
 		const page = this.page;
 		const canvas: SurfaceCanvas = document.createElement('canvas');
-		canvas.width = width;
-		canvas.height = height;
+		canvas.width = width * this.scale;
+		canvas.height = height * this.scale;
+		canvas.style.width = `${width}px`;
+		canvas.style.height = `${height}px`;
 		canvas.className = 'vo-gtk-surface';
 		const surface: BroadwaySurface = {
 			id,
@@ -1119,7 +1150,9 @@ class GtkWmRuntime {
 		if (hasSize) {
 			surface.width = width;
 			surface.height = height;
-			page.resizeCanvas(surface.canvas, width, height);
+			page.resizeCanvas(surface.canvas, width * this.scale, height * this.scale);
+			surface.canvas.style.width = `${width}px`;
+			surface.canvas.style.height = `${height}px`;
 		}
 		const entry = this.framed.get(id);
 		if (entry) {
@@ -1311,6 +1344,23 @@ class GtkWmRuntime {
 			if (grabbed(event)) page.onMouseMove(event);
 		};
 		const onResize = () => this.layoutChanged();
+		// a devicePixelRatio change (another display, page zoom) fires no
+		// resize event when the CSS viewport keeps its size
+		let resolution: MediaQueryList | null = null;
+		const watchResolution = () => {
+			resolution?.removeEventListener('change', onResolution);
+			resolution = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`) ?? null;
+			resolution?.addEventListener('change', onResolution);
+		};
+		const onResolution = () => {
+			watchResolution();
+			this.layoutChanged();
+		};
+		watchResolution();
+		const stopSettings = xfconf.subscribe(() => this.layoutChanged(), {
+			channel: 'xsettings',
+			path: '/Vibeos/RenderAtScreenResolution',
+		});
 		document.addEventListener('pointerdown', pointerDown, true);
 		document.addEventListener('mousedown', mouseDown, true);
 		document.addEventListener('mouseup', mouseUp, true);
@@ -1322,6 +1372,8 @@ class GtkWmRuntime {
 			document.removeEventListener('mouseup', mouseUp, true);
 			document.removeEventListener('mousemove', mouseMove, true);
 			window.removeEventListener('resize', onResize);
+			resolution?.removeEventListener('change', onResolution);
+			stopSettings();
 		});
 	}
 

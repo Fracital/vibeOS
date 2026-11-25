@@ -13,6 +13,7 @@ import {
 } from './nativeGtk';
 import type { NativeAppSpec } from './nativeGtk';
 import { nativeEnabled } from './variant';
+import { xfconf } from './xfconf';
 import {
 	builtinWasmApps,
 	openWasmAppManager,
@@ -184,6 +185,25 @@ function openSettings(api: DesktopAPI): void {
 						button('Wallpaper Picker', () => openWallpaperPicker(api))
 					);
 					content.append(dimensions);
+					// Native GTK windows draw at the display's device pixel
+					// ratio, 1 or 2 (screenScale () in gtkWm.ts). Off, they draw
+					// at 1 and the browser scales them up, with a quarter of the
+					// surface memory at a ratio of 2.
+					if (nativeEnabled) {
+						const resolutionLabel = element('label', 'vo-app-welcome-toggle');
+						resolutionLabel.title =
+							'Draw native application windows at the pixel density of the display (at most 2x). Turn this off to save memory and CPU on a high resolution display.';
+						const resolutionToggle = element('input');
+						resolutionToggle.type = 'checkbox';
+						resolutionToggle.checked = xfconf.getProperty('xsettings', '/Vibeos/RenderAtScreenResolution');
+						resolutionToggle.addEventListener('change', () =>
+							xfconf.setProperty('xsettings', '/Vibeos/RenderAtScreenResolution', resolutionToggle.checked)
+						);
+						resolutionLabel.append(resolutionToggle, element('span', '', 'Render at screen resolution'));
+						const resolutionSection = element('div', 'vo-app-welcome-setting');
+						resolutionSection.append(resolutionLabel);
+						content.append(resolutionSection);
+					}
 					const welcomeSection = element('div', 'vo-app-welcome-setting');
 					const welcomeLabel = element('label', 'vo-app-welcome-toggle');
 					const welcomeToggle = element('input');

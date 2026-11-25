@@ -70,6 +70,7 @@ export interface XfconfSchema {
 		'/Net/EnableEventSounds': boolean;
 		'/Net/EnableInputFeedbackSounds': boolean;
 		'/Gdk/WindowScalingFactor': number;
+		'/Vibeos/RenderAtScreenResolution': boolean;
 		'/Gtk/CursorThemeName': 'kittydog' | 'tango' | 'system';
 		'/Gtk/CursorThemeSize': number;
 		'/Mouse/Speed': number;
@@ -154,6 +155,7 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/Net/EnableEventSounds': false,
 		'/Net/EnableInputFeedbackSounds': false,
 		'/Gdk/WindowScalingFactor': 1,
+		'/Vibeos/RenderAtScreenResolution': true,
 		'/Gtk/CursorThemeName': 'kittydog',
 		'/Gtk/CursorThemeSize': 32,
 		'/Mouse/Speed': 1,
@@ -538,7 +540,8 @@ const validate = (channel: XfconfChannel, path: string, value: unknown, lookup?:
 			case '/Xft/RGBA': return enumValue(value,['none','rgb','bgr','vrgb','vbgr']);
 			case '/Xfce/SyncThemes': case '/Gtk/ButtonImages': case '/Gtk/MenuImages':
 			case '/Gtk/CanChangeAccels': case '/Gtk/DialogsUseHeader':
-			case '/Net/EnableEventSounds': case '/Net/EnableInputFeedbackSounds': return typeof value === 'boolean';
+			case '/Net/EnableEventSounds': case '/Net/EnableInputFeedbackSounds':
+			case '/Vibeos/RenderAtScreenResolution': return typeof value === 'boolean';
 			case '/Gdk/WindowScalingFactor': return value === 1 || value === 2;
 			case '/Gtk/CursorThemeName': return enumValue(value,['kittydog','tango','system']);
 			case '/Gtk/CursorThemeSize': return finiteRange(value,16,64,true);

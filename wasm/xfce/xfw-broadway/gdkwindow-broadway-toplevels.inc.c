@@ -292,3 +292,65 @@ _gdk_broadway_window_handle_wm_request (GdkWindow                    *window,
       break;
     }
 }
+
+/* Screen scale (BROADWAY_EVENT_SCREEN_SCALE in broadway-toplevel-protocol.h).
+ * Upstream Broadway has no scale factor, so at a browser devicePixelRatio of
+ * 2 every surface was drawn at logical size and the browser stretched it.
+ * One scale holds for the whole display, as broadwayd has one screen. */
+static gint broadway_window_scale = 1;
+
+static gint
+broadway_window_get_scale_factor (GdkWindow *window)
+{
+  return broadway_window_scale;
+}
+
+static cairo_surface_t *
+broadway_window_create_surface (GdkWindow *window)
+{
+  cairo_surface_t *surface;
+
+  surface = _gdk_broadway_server_create_surface (gdk_window_get_width (window) * broadway_window_scale,
+                                                 gdk_window_get_height (window) * broadway_window_scale);
+  cairo_surface_set_device_scale (surface, broadway_window_scale, broadway_window_scale);
+  return surface;
+}
+
+/* As _gdk_x11_window_set_window_scale () does on X11: new surfaces at the
+ * new scale, then a configure event, on which GtkWindow's
+ * check_scale_changed () reloads icons and styles and queues a redraw. */
+void
+_gdk_broadway_display_set_scale (GdkDisplay *display,
+                                 guint32     scale)
+{
+  GdkBroadwayDisplay *broadway_display = GDK_BROADWAY_DISPLAY (display);
+  GList *l;
+
+  scale = CLAMP (scale, 1, BROADWAY_SCREEN_SCALE_MAX);
+  if ((gint) scale == broadway_window_scale)
+    return;
+  broadway_window_scale = scale;
+  if (broadway_display->monitor != NULL)
+    gdk_monitor_set_scale_factor (broadway_display->monitor, scale);
+
+  for (l = broadway_display->toplevels; l != NULL; l = l->next)
+    {
+      GdkWindowImplBroadway *impl = l->data;
+      GdkWindow *window = impl->wrapper;
+      GdkEvent *event;
+
+      if (window == NULL || GDK_WINDOW_DESTROYED (window))
+        continue;
+      _gdk_broadway_window_resize_surface (window);
+      _gdk_window_update_size (window);
+
+      event = gdk_event_new (GDK_CONFIGURE);
+      event->configure.window = g_object_ref (window);
+      event->configure.x = window->x;
+      event->configure.y = window->y;
+      event->configure.width = window->width;
+      event->configure.height = window->height;
+      gdk_event_put (event);
+      gdk_event_free (event);
+    }
+}

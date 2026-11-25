@@ -270,7 +270,34 @@ TOPLEVEL_SERVER = [
     ('static void broadway_server_resync_windows (BroadwayServer *server);\n',
      '#define BROADWAY_TOPLEVELS_DAEMON 1\n'
      '#include "broadway-toplevel-protocol.h"\n\n'
+     'static guint32 broadway_screen_scale = 1;\n'
+     'static gsize broadway_input_payload_len;\n\n'
      'static void broadway_server_resync_windows (BroadwayServer *server);\n'),
+    # screen scale: parse_input_message () gets no length, and an upstream
+    # broadway.js sends 'd' with two values
+    ('            parse_input_message (input, data);\n',
+     '            broadway_input_payload_len = payload_len;\n'
+     '            parse_input_message (input, data);\n'),
+    ('    msg.screen_resize_notify.height = ntohl (*p++);\n',
+     '    msg.screen_resize_notify.height = ntohl (*p++);\n'
+     '    if (broadway_input_payload_len >= 6 * sizeof (guint32))\n'
+     '      {\n'
+     '        /* CLAMP () evaluates its argument more than once */\n'
+     '        guint32 scale = ntohl (*p++);\n\n'
+     '        scale = CLAMP (scale, 1, BROADWAY_SCREEN_SCALE_MAX);\n'
+     '        if (scale != broadway_screen_scale)\n'
+     '          {\n'
+     '            broadway_screen_scale = scale;\n'
+     '            broadway_toplevels_server_notify (0, BROADWAY_TOPLEVELS_CHANGED_SCALE);\n'
+     '          }\n'
+     '      }\n'),
+    # a scaled surface is larger than the window, and one drawn before a
+    # scale change arrives at the old scale: the buffer has the surface's size
+    ('  g_assert (window->width == cairo_image_surface_get_width (surface));\n'
+     '  g_assert (window->height == cairo_image_surface_get_height (surface));\n\n'
+     '  buffer = broadway_buffer_create (window->width, window->height,\n',
+     '  buffer = broadway_buffer_create (cairo_image_surface_get_width (surface),\n'
+     '                                   cairo_image_surface_get_height (surface),\n'),
     # x/y reported by the browser after a move
     ('\twindow->x = message->configure_notify.x;\n'
      '\twindow->y = message->configure_notify.y;\n',
@@ -322,7 +349,12 @@ TOPLEVEL_DAEMON = [
      'static void toplevels_window_destroyed (guint32 id);\n'
      'static void toplevels_window_changed (guint32 id);\n'
      'static void toplevels_client_gone (BroadwayClient *client);\n'
-     'static void toplevels_handle_request (BroadwayClient *client, BroadwayRequest *request);\n'),
+     'static void toplevels_handle_request (BroadwayClient *client, BroadwayRequest *request);\n'
+     'static void toplevels_send_screen_scale (gint32 client_id, gboolean always);\n'),
+    ('  broadway_events_got_input (&ev,\n\t\t\t     client->id);\n\n  return TRUE;\n',
+     '  broadway_events_got_input (&ev,\n\t\t\t     client->id);\n'
+     '  toplevels_send_screen_scale (client->id, FALSE);\n\n'
+     '  return TRUE;\n'),
     ('  for (l = client->windows; l != NULL; l = l->next)\n'
      '    broadway_server_destroy_window (server,\n'
      '\t\t\t\t    GPOINTER_TO_UINT (l->data));\n',
@@ -376,7 +408,8 @@ TOPLEVEL_DAEMON = [
      '  g_buffered_input_stream_set_buffer_size (client->in, 64 * 1024);\n'),
     ('    case BROADWAY_EVENT_FOCUS:\n      return sizeof (BroadwayInputFocusMsg);\n',
      '    case BROADWAY_EVENT_FOCUS:\n      return sizeof (BroadwayInputFocusMsg);\n'
-     '    case BROADWAY_EVENT_WM_REQUEST:\n      return sizeof (BroadwayInputWmRequest);\n'),
+     '    case BROADWAY_EVENT_WM_REQUEST:\n      return sizeof (BroadwayInputWmRequest);\n'
+     '    case BROADWAY_EVENT_SCREEN_SCALE:\n      return sizeof (BroadwayInputScreenScale);\n'),
 ]
 
 TOPLEVEL_WINDOW = [
@@ -392,7 +425,18 @@ TOPLEVEL_WINDOW = [
      'static void broadway_toplevel_deiconify (GdkWindow *window);\n'
      'static void broadway_toplevel_fullscreen (GdkWindow *window);\n'
      'static void broadway_toplevel_unfullscreen (GdkWindow *window);\n'
-     'static void queue_flush (GdkWindow *window);\n'),
+     'static void queue_flush (GdkWindow *window);\n'
+     'static cairo_surface_t *broadway_window_create_surface (GdkWindow *window);\n'
+     'static gint broadway_window_get_scale_factor (GdkWindow *window);\n'),
+    # surfaces at the screen scale (BROADWAY_EVENT_SCREEN_SCALE)
+    ('      impl->surface = _gdk_broadway_server_create_surface (gdk_window_get_width (impl->wrapper),\n'
+     '\t\t\t\t\t\t\t   gdk_window_get_height (impl->wrapper));\n',
+     '      impl->surface = broadway_window_create_surface (impl->wrapper);\n'),
+    ('    impl->surface = _gdk_broadway_server_create_surface (w, h);\n',
+     '    impl->surface = broadway_window_create_surface (impl->wrapper);\n'),
+    ('  impl_class->get_drag_protocol = _gdk_broadway_window_get_drag_protocol;\n',
+     '  impl_class->get_drag_protocol = _gdk_broadway_window_get_drag_protocol;\n'
+     '  impl_class->get_scale_factor = broadway_window_get_scale_factor;\n'),
     # gdk_window_new () passes the title and type hint of a GtkWindow as
     # attributes, which upstream Broadway ignores (X11 applies them here)
     ('  broadway_display->toplevels = g_list_prepend (broadway_display->toplevels, impl);\n',
@@ -500,7 +544,8 @@ TOPLEVEL_EVENTS = [
      '#include "gdkinternals.h"\n'
      '#include "broadway-toplevel-protocol.h"\n\n'
      'void _gdk_broadway_window_handle_wm_request (GdkWindow                    *window,\n'
-     '                                             const BroadwayInputWmRequest *request);\n'),
+     '                                             const BroadwayInputWmRequest *request);\n'
+     'void _gdk_broadway_display_set_scale (GdkDisplay *display, guint32 scale);\n'),
     ('  case BROADWAY_EVENT_FOCUS:\n'
      '    window = g_hash_table_lookup (display_broadway->id_ht, GINT_TO_POINTER (message->focus.old_id));\n',
      '  case BROADWAY_EVENT_WM_REQUEST:\n'
@@ -508,6 +553,9 @@ TOPLEVEL_EVENTS = [
      '                                  GINT_TO_POINTER (((BroadwayInputWmRequest *) message)->id));\n'
      '    if (window)\n'
      '      _gdk_broadway_window_handle_wm_request (window, (BroadwayInputWmRequest *) message);\n'
+     '    break;\n\n'
+     '  case BROADWAY_EVENT_SCREEN_SCALE:\n'
+     '    _gdk_broadway_display_set_scale (display, ((BroadwayInputScreenScale *) message)->scale);\n'
      '    break;\n\n'
      '  case BROADWAY_EVENT_FOCUS:\n'
      '    window = g_hash_table_lookup (display_broadway->id_ht, GINT_TO_POINTER (message->focus.old_id));\n'),

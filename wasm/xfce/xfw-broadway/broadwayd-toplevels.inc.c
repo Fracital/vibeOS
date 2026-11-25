@@ -300,6 +300,28 @@ broadway_toplevels_server_notify (gint32  id,
   if (changes & (BROADWAY_TOPLEVELS_CHANGED_FOCUS | BROADWAY_TOPLEVELS_CHANGED_STACKING
                  | BROADWAY_TOPLEVELS_CHANGED_SCREEN))
     toplevels_send_stacking_all ();
+  if (changes & BROADWAY_TOPLEVELS_CHANGED_SCALE)
+    toplevels_send_screen_scale (-1, TRUE);
+}
+
+/* client_id -1 is every client. A new client starts at scale 1, so it only
+ * needs the event when the scale is not 1. */
+static void
+toplevels_send_screen_scale (gint32   client_id,
+                             gboolean always)
+{
+  BroadwayInputMsg ev;
+  BroadwayInputScreenScale *msg = (BroadwayInputScreenScale *) &ev;
+  guint32 scale = broadway_server_get_screen_scale (server);
+
+  if (!always && scale == 1)
+    return;
+  memset (&ev, 0, sizeof (ev));
+  msg->base.type = BROADWAY_EVENT_SCREEN_SCALE;
+  msg->base.serial = broadway_server_get_next_serial (server) - 1;
+  msg->base.time = broadway_server_get_last_seen_time (server);
+  msg->scale = scale;
+  broadway_events_got_input (&ev, client_id);
 }
 
 /* An EWMH window manager (xfwm4) never focuses or raises a dock or desktop

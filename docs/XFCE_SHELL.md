@@ -138,13 +138,16 @@ the session's root file system. Tango's index.theme already lists those
 directories, so GTK loads a 48 px source for the 44 px launchers. rootfs.data
 grew from 11276620 to 12862469 bytes on 2026-11-25.
 
-At devicePixelRatio 2 the icons are sharper too, but still soft. GTK 3's
-Broadway backend has no scale factor (`GDK_SCALE` only applies on X11 and
-Windows), so broadwayd renders every surface at scale 1 and the browser
-stretches the canvas by 2. Loading icons at the device pixel size would need a
-scale-aware GDK Broadway backend, a rebuild of GTK this project does not do.
-The CSS `image-rendering` of the surfaces is left at its default, because
-`pixelated` makes text and icons blocky at a ratio of 2.
+At devicePixelRatio 2 the panel, xfdesktop and every native window draw at
+scale 2: GDK renders each surface at twice its logical size, loads icons at
+the device pixel size and draws text at that resolution, while the canvas
+keeps its logical CSS size ("Screen scale" in `docs/GTK_WINDOW_MANAGER.md`).
+The patch is in the Broadway files that `patch-broadway-wasm.py` already
+replaces, so it needs `build-broadway-wasm.sh` and a session relink, not a
+GTK rebuild. vibeOS Settings, General, "Render at screen resolution" (on by
+default) turned off draws at scale 1 again and the
+browser stretches the canvas by 2, for a low-end machine with a high
+resolution display.
 
 ## Variants
 
@@ -204,7 +207,9 @@ This is useful while native takeover is being implemented. The full run checks:
    sorts the buttons by class group, so the smoke finds which button is which
    from what a click on the first one does;
 8. the same native menu launching Mousepad as one real native process and GTK
-   window with the correct identity;
+   window with the correct identity, and at devicePixelRatio 2 Mousepad's and
+   the panel's surfaces drawing at twice their CSS size, at 1x with
+   "Render at screen resolution" off;
 9. no duplicate session, panel, desktop, application entry, launcher or HTML
    stand-in, and no native session FAIL line;
 10. native session death restoring the legacy shell without moving the

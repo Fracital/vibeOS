@@ -15,7 +15,9 @@
  *    maximizes, fullscreens, moves or resizes another client's toplevel;
  *  - one new event, WM_REQUEST, that broadwayd forwards to the owning GDK
  *    client for the actions only that client can perform (GDK owns window
- *    geometry and state on Broadway).
+ *    geometry and state on Broadway);
+ *  - one new event, SCREEN_SCALE, that gives every GDK client the browser's
+ *    device pixel scale (see below).
  *
  * Compatibility: request and reply type values start at 0x7600, far above
  * upstream's BroadwayRequestType (0 to 14) and BroadwayReplyType (0 to 5).
@@ -221,12 +223,31 @@ typedef struct {
 
 G_STATIC_ASSERT (sizeof (BroadwayInputWmRequest) <= sizeof (BroadwayInputMsg));
 
+/* Screen scale. The browser appends its device pixel scale to the
+ * SCREEN_SIZE_CHANGED input ('d', width, height, scale); an upstream
+ * broadway.js sends no third value and the scale stays 1. broadwayd sends
+ * this event to every GDK client when the scale changes, and to a new client
+ * after its initial SCREEN_SIZE_CHANGED when the scale is not 1. GDK then
+ * renders each surface at width * scale by height * scale pixels; window
+ * geometry and input coordinates stay in logical pixels. 'c' is unused by
+ * upstream BroadwayEventType. */
+#define BROADWAY_EVENT_SCREEN_SCALE 'c'
+#define BROADWAY_SCREEN_SCALE_MAX 2
+
+typedef struct {
+  BroadwayInputBaseMsg base;
+  guint32 scale;
+} BroadwayInputScreenScale;
+
+G_STATIC_ASSERT (sizeof (BroadwayInputScreenScale) <= sizeof (BroadwayInputMsg));
+
 #ifdef BROADWAY_TOPLEVELS_DAEMON
 /* broadwayd internals: broadway-server.c reports changes to broadwayd.c */
 #define BROADWAY_TOPLEVELS_CHANGED_GEOMETRY (1u << 0)
 #define BROADWAY_TOPLEVELS_CHANGED_FOCUS    (1u << 1)
 #define BROADWAY_TOPLEVELS_CHANGED_STACKING (1u << 2)
 #define BROADWAY_TOPLEVELS_CHANGED_SCREEN   (1u << 3)
+#define BROADWAY_TOPLEVELS_CHANGED_SCALE    (1u << 4)
 
 /* patched broadwayd.c */
 void      broadway_toplevels_server_notify   (gint32 id, guint32 changes);
@@ -241,6 +262,7 @@ gboolean  broadway_server_toplevel_query     (BroadwayServer *server,
 guint32  *broadway_server_toplevel_stacking  (BroadwayServer *server,
                                               guint32        *n_ids);
 gint32    broadway_server_toplevel_focused   (BroadwayServer *server);
+guint32   broadway_server_get_screen_scale   (BroadwayServer *server);
 #endif
 
 #ifdef GDK_COMPILATION

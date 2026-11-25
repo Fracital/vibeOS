@@ -265,6 +265,40 @@ libxfce4windowing is built by `build-xfce-deps.sh` into
 `.parity/xfce-deps/prefix`, so a change to its Broadway backend needs that
 stage and then a relink of the session's gtk-shell module.
 
+## Screen scale
+
+Upstream GTK 3 Broadway has no scale factor (`GDK_SCALE` only applies on
+X11 and Windows): every surface is drawn at its logical size, and at a
+devicePixelRatio of 2 the browser stretched each canvas by 2. The vibeOS
+patch adds one display-wide screen scale, 1 or 2:
+
+- `gtkWm.ts` computes it as `Math.round (devicePixelRatio)` clamped to 1..2,
+  or 1 when the xsettings property `/Vibeos/RenderAtScreenResolution`
+  (vibeOS Settings, General, "Render at screen resolution", on by default;
+  full build only) is off. It appends the scale to the `d` input (width, height,
+  scale) on start, on a resize, on a `matchMedia ('(resolution: ...)')`
+  change and when the property changes. A fractional ratio rounds, so 1.25
+  draws at 1 and 1.5 at 2. The limit is 2 because a 3x surface costs 9 times
+  the memory and encoding time of a 1x one.
+- broadway-server.c reads the third value only when the message has one, so
+  an upstream broadway.js still gets scale 1. broadwayd sends the new
+  `SCREEN_SCALE` event (`'c'`, `broadway-toplevel-protocol.h`) to every
+  client when the scale changes, and to a new client after its initial
+  screen size when the scale is not 1. `broadway_server_window_update ()`
+  makes the buffer the size of the client's surface instead of asserting
+  that it is the window's size.
+- GDK (`gdkwindow-broadway.c`) creates each surface at width * scale by
+  height * scale with `cairo_surface_set_device_scale ()`, and its window
+  class reports the scale through `get_scale_factor`. On a change,
+  `_gdk_broadway_display_set_scale ()` sets the monitor's scale factor,
+  recreates every toplevel's surface and queues a `GDK_CONFIGURE`, on which
+  GtkWindow's `check_scale_changed ()` reloads icons at the new scale and
+  redraws, as `_gdk_x11_window_set_window_scale ()` does on X11.
+- Window geometry, the Broadway root and input coordinates stay in logical
+  pixels. A canvas's CSS size is the logical size; `cmdPutBuffer` sets its
+  backing store to the buffer's size first, because a buffer drawn before a
+  scale change arrives at the old scale.
+
 ## Input
 
 - **Pointer.** Each surface canvas forwards its mouse events to the upstream
