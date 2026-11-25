@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Copy three upstream GTK 3.24.53 Broadway sources and apply the vibeOS
-wasm32 transport patch.
+"""Copy upstream GTK 3.24.53 Broadway sources and apply the vibeOS
+wasm32 transport and local drag patches.
 
 Every change is guarded by __EMSCRIPTEN__, so the patched files still build
 the original socket and POSIX shared memory code on other targets. The
@@ -17,6 +17,7 @@ PINS = {
     'gdk/broadway/gdkbroadway-server.c': 'dedccd213fdc4d570d7eb9466ff6c0c07825a835d4ae38c89520774aebe8e13c',
     'gdk/broadway/broadwayd.c': '64f6d777ea9e03b4d4fb70d9c8ca05a481bcb7a596f7fd14740d6e0cb849be1c',
     'gdk/broadway/broadway-server.c': 'fe9801055b16d80ab06e7351761bf55e8cd33951ac874ede79c562a3e2c6da76',
+    'gdk/broadway/gdkdnd-broadway.c': '03728c9f14c10208e8a0fc710f1cdff4a8d9c45b674b82e614a014824b757b9e',
 }
 
 CLIENT = [
@@ -738,7 +739,16 @@ def main():
     (out / 'gdkbroadway-server.c').write_text(client)
     (out / 'broadway-server.c').write_text(server)
     (out / 'broadwayd.c').write_text(daemon)
-    print(f'PASS patched upstream Broadway client, server and daemon into {out}')
+    dnd = sources['gdk/broadway/gdkdnd-broadway.c']
+    anchor = '#define GDK_TYPE_BROADWAY_DRAG_CONTEXT'
+    if dnd.count(anchor) != 1:
+        sys.exit('gdkdnd-broadway.c: missing drag context anchor')
+    original = dnd.index(anchor)
+    (out / 'gdkdnd-broadway.c').write_text(
+        dnd[:original] + '#ifdef __EMSCRIPTEN__\n'
+        + pathlib.Path(__file__).with_name('gdkdnd-local.inc.c').read_text()
+        + '#else\n' + dnd[original:] + '#endif\n')
+    print(f'PASS patched upstream Broadway client, server, daemon and local drag into {out}')
 
 
 if __name__ == '__main__':

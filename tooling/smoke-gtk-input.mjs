@@ -1,0 +1,258 @@
+// Real input on the native XFCE session, in Chromium or Firefox.
+// Run through slot browser, with VIBEOS_TEST_URL and VIBEOS_CDP_PORT set.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { launchBrowser, openPage, pause } from './cdp-browser.mjs';
+
+const firefox = process.argv.includes('--firefox');
+const inspect = process.argv.includes('--inspect');
+const panelOnly = process.argv.includes('--panel-only');
+const port = Number(process.env.VIBEOS_CDP_PORT);
+const url = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4321/';
+const shots = new URL('../.parity/gtk-input/', import.meta.url).pathname;
+const engine = firefox ? 'firefox' : 'chromium';
+assert.ok(port && port !== 9357, 'set a private VIBEOS_CDP_PORT');
+await mkdir(shots, { recursive: true });
+
+async function firefoxPage() {
+	const profile = await mkdtemp(join(tmpdir(), 'vibeos-gtk-input-firefox-'));
+	await writeFile(join(profile, 'user.js'), 'user_pref("gfx.webrender.software", true);\nuser_pref("layers.acceleration.disabled", true);\n');
+	const child = spawn(process.env.VIBEOS_FIREFOX ?? '/usr/bin/firefox-esr', [
+		'--headless', '--no-remote', '--profile', profile,
+		`--remote-debugging-port=${port}`, 'about:blank',
+	], { stdio: 'ignore' });
+	let socket;
+	const close = async () => {
+		socket?.close();
+		if (child.exitCode === null) {
+			child.kill('SIGTERM');
+			await Promise.race([new Promise(resolve => child.once('exit', resolve)), pause(3000)]);
+			if (child.exitCode === null) child.kill('SIGKILL');
+		}
+		await rm(profile, { recursive: true, force: true });
+	};
+	try {
+		for (let i = 0; i < 100; i++) {
+			socket = new WebSocket(`ws://127.0.0.1:${port}/session`);
+			const opened = await new Promise(resolve => {
+				socket.addEventListener('open', () => resolve(true), { once: true });
+				socket.addEventListener('error', () => resolve(false), { once: true });
+			});
+			if (opened) break;
+			await pause(100);
+		}
+		assert.equal(socket.readyState, WebSocket.OPEN, 'Firefox BiDi socket');
+		let id = 0;
+		const pending = new Map();
+		const errors = [];
+		socket.addEventListener('message', ({data}) => {
+			const msg = JSON.parse(data);
+			if (msg.method === 'log.entryAdded' && msg.params.type === 'javascript' && msg.params.level === 'error')
+				errors.push(msg.params.text);
+			if (!pending.has(msg.id)) return;
+			const { resolve, reject, timer } = pending.get(msg.id);
+			pending.delete(msg.id);
+			clearTimeout(timer);
+			if (msg.type === 'error') reject(Error(JSON.stringify(msg)));
+			else resolve(msg.result);
+		});
+		const send = (method, params = {}) => new Promise((resolve, reject) => {
+			const n = ++id;
+			const timer = setTimeout(() => {
+				pending.delete(n);
+				reject(Error('BiDi timeout: ' + method));
+			}, 90000);
+			pending.set(n, { resolve, reject, timer });
+			socket.send(JSON.stringify({ id: n, method, params }));
+		});
+		await send('session.new', { capabilities: {} });
+		const context = (await send('browsingContext.getTree')).contexts[0].context;
+		await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 800 }, devicePixelRatio: 1 });
+		await send('session.subscribe', { events: ['log.entryAdded'] });
+		const action = (type, actions) => send('input.performActions', { context, actions: [{
+			type, id: type, ...(type === 'pointer' ? { parameters: { pointerType: 'mouse' } } : {}), actions,
+		}] });
+		return {
+			errors, close,
+			goto: url => send('browsingContext.navigate', { context, url, wait: 'none' }),
+			async eval(expression) {
+				const r = await send('script.evaluate', {
+					expression: `(async()=>JSON.stringify(await (${expression})))()`,
+					target: { context }, awaitPromise: true,
+				});
+				if (r.type === 'exception') throw Error(r.exceptionDetails.text);
+				return JSON.parse(r.result.value ?? 'null');
+			},
+			async click(x, y) {
+				await action('pointer', [{ type: 'pointerMove', x, y }, { type: 'pointerDown', button: 0 },
+					{ type: 'pointerUp', button: 0 }]);
+			},
+			async drag(x, y, dx, dy) {
+				await action('pointer', [
+					{ type: 'pointerMove', x, y }, { type: 'pointerDown', button: 0 },
+					...Array.from({ length: 12 }, (_, i) => ({
+						type: 'pointerMove', x: Math.round(x + dx * (i + 1) / 12), y: Math.round(y + dy * (i + 1) / 12), duration: 60,
+					})), { type: 'pause', duration: 350 }, { type: 'pointerUp', button: 0 },
+				]);
+			},
+			async key(key) {
+				const value = ({ Enter: '\uE007', Escape: '\uE00C', ArrowDown: '\uE015', Meta: '\uE03D' })[key] ?? key;
+				await action('key', [{ type: 'keyDown', value }, { type: 'keyUp', value }]);
+			},
+			async screenshot(file) {
+				const { data } = await send('browsingContext.captureScreenshot', { context });
+				await writeFile(file, Buffer.from(data, 'base64'));
+			},
+		};
+	} catch (error) {
+		await close();
+		throw error;
+	}
+}
+
+async function chromiumPage() {
+	const browser = await launchBrowser(port, 'gtk-input');
+	try {
+		const page = await openPage(browser.endpoint);
+		return {
+			...page,
+			async close() { await page.close(); await browser.close(); },
+			async drag(x, y, dx, dy) {
+				await page.mouse('mouseMoved', x, y, 'none', 0);
+				await page.mouse('mousePressed', x, y);
+				for (let i = 1; i <= 12; i++) {
+					await page.mouse('mouseMoved', x + dx * i / 12, y + dy * i / 12);
+					await pause(60);
+				}
+				await pause(350);
+				await page.mouse('mouseReleased', x + dx, y + dy);
+			},
+			async key(key) {
+				const code = ({ Enter: 'Enter', Escape: 'Escape', ArrowDown: 'ArrowDown', Meta: 'MetaLeft', '-': 'Minus' })[key]
+					?? (/\d/.test(key) ? 'Digit' + key : 'Key' + key.toUpperCase());
+				const vk = ({ Enter: 13, Escape: 27, ArrowDown: 40, Meta: 91, '-': 189 })[key] ?? key.toUpperCase().charCodeAt(0);
+				const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk };
+				await page.send('Input.dispatchKeyEvent', { type: key.length === 1 ? 'keyDown' : 'rawKeyDown', ...base,
+					...(key.length === 1 ? { text: key, unmodifiedText: key } : {}), modifiers: key === 'Meta' ? 4 : 0 });
+				await pause(40);
+				await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base, modifiers: 0 });
+			},
+		};
+	} catch (error) {
+		await browser.close();
+		throw error;
+	}
+}
+
+const page = await (firefox ? firefoxPage() : chromiumPage());
+const screenshot = name => page.screenshot(join(shots, engine + '-' + name + '.png'));
+const poll = async (label, fn, accept = Boolean, timeout = 90000) => {
+	const end = Date.now() + timeout;
+	let value;
+	while (Date.now() < end) {
+		value = await fn();
+		if (accept(value)) return value;
+		await pause(300);
+	}
+	throw Error(label + ': ' + JSON.stringify(value));
+};
+const session = js => page.eval(`(async () => {
+	const w = document.querySelector('iframe.vo-native-session-frame')?.contentWindow;
+	return w?.vibeosSession ? await (${js})(w.vibeosSession, w) : null;
+})()`);
+const tops = () => session('(s,w)=>JSON.parse(w.vibeosDaemon.UTF8ToString(w.vibeosDaemon._broadway_wasm_toplevels_json()))');
+const windowRect = title => page.eval(`(() => {
+	const win = [...document.querySelectorAll('.vo-window[data-gtk-surface]')].find(w =>
+		!w.hidden && w.querySelector('.vo-window-title')?.textContent === ${JSON.stringify(title)});
+	const c = win?.querySelector('.vo-gtk-holder canvas');
+	if (!c) return null;
+	const r = c.getBoundingClientRect();
+	return { id: win.dataset.gtkSurface, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+})()`);
+const closeWindow = id => page.eval(`document.querySelector('.vo-window[data-gtk-surface="${id}"] .vo-window-close')?.click()`);
+const launch = argv => session(`(s)=>{s.spawn(${JSON.stringify(argv)});return true;}`);
+const ids = async () => {
+	const result = await session(`s=>s.xfconfQuery(['-c','xfce4-panel','-p','/panels/panel-1/plugin-ids'])`);
+	assert.equal(result?.code, 0, JSON.stringify(result));
+	return result.stdout.split('\n').filter(line => /^\d+$/.test(line.trim())).map(Number);
+};
+
+try {
+	await page.goto(url);
+	await poll('native shell', () => page.eval("document.querySelector('#vibeos-root')?.dataset.nativeShell"), v => v === 'native', 180000);
+	await page.eval("document.querySelector('.vo-welcome .vo-welcome-button.vo-welcome-primary')?.click()");
+	console.log('PASS', engine, 'native shell booted');
+	if (!panelOnly) {
+		await launch(['xfrun4']);
+		const run = await poll('run dialog', async () => (await tops())?.find(t => t.visible && !t.temp && (t.app_id === 'xfce4-appfinder' || t.app_id === 'xfrun4')));
+		const runRect = await poll('run dialog canvas', () => windowRect(run.title));
+		await page.click(runRect.x + 100, runRect.y + 30);
+		await pause(500);
+		for (const key of 'xfce4-about') {
+			await page.key(key);
+			await pause(350);
+		}
+		await page.key('Enter');
+		const about = await poll('xfce4-about launched by xfrun4', async () => (await tops())?.find(t => t.visible && !t.temp && (t.app_id === 'xfce4-about' || /About Xfce/i.test(t.title))));
+		await screenshot('completion');
+		await closeWindow(about.id);
+		await poll('about closed', async () => !(await tops())?.some(t => t.id === about.id && t.visible));
+		console.log('PASS', engine, 'xfrun4 typed xfce4-about and Return launched About Xfce', run.id, about.id);
+
+		await page.eval("window.vibeosApps.open(window.vibeosApps.list().find(a=>a.name==='vibeBrowser').id)");
+		await pause(1000);
+		const visibleMenu = async () => (await tops())?.find(t => t.temp && t.visible && t.x < 60 && t.height > 100);
+		await page.key('Meta');
+		await poll('native menu with HTML browser active', visibleMenu);
+		await page.key('ArrowDown');
+		await page.key('ArrowDown');
+		await screenshot('menu-keys');
+		await page.key('Escape');
+		await poll('native menu dismissed', async () => !(await visibleMenu()));
+		console.log('PASS', engine, 'native menu takes keys over HTML browser and Escape dismisses it');
+
+		await launch(['thunar']);
+		const thunar = await poll('Thunar', async () => (await tops())?.find(t => t.visible && !t.temp && /thunar/i.test(t.app_id ?? '')));
+		const thunarRect = await poll('Thunar surface', () => windowRect(thunar.title));
+		await page.click(thunarRect.x + 18, thunarRect.y + 12);
+		await poll('File menu', async () => (await tops())?.find(t => t.temp && t.visible && t.transient_for === thunar.id));
+		await page.key('Escape');
+		await poll('File menu dismissed', async () => !(await tops())?.some(t => t.temp && t.visible && t.transient_for === thunar.id));
+		await closeWindow(thunar.id);
+		console.log('PASS', engine, 'Thunar File menu Escape');
+	}
+
+	await launch(['xfce4-panel', '--preferences']);
+	const pref = await poll('Panel Preferences', () => windowRect('Panel Preferences'));
+	await pause(500);
+	console.log('Panel Preferences canvas', pref);
+	await screenshot('panel-preferences');
+	// Offsets are relative to the native content (not the vibeOS titlebar).
+	await page.click(pref.x + 237, pref.y + 72);
+	await pause(700);
+	await screenshot('items-before');
+	const before = await ids();
+	assert.ok(before.length > 2, JSON.stringify(before));
+	console.log('Panel plugin order before drag', before);
+	if (!inspect) {
+		await page.drag(pref.x + 112, pref.y + 117, 0, 35);
+		await screenshot('items-after');
+		const after = await poll('panel order changed by dragging a row', ids, v => JSON.stringify(v) !== JSON.stringify(before), 12000);
+		assert.deepEqual(after, [before[1], before[0], ...before.slice(2)], 'first row moves after second row');
+		await page.drag(pref.x + 112, pref.y + 117, 0, 35);
+		await poll('reverse drag restores order', ids, v => JSON.stringify(v) === JSON.stringify(before), 12000);
+		console.log('PASS', engine, 'panel order changed by drag', before, '->', after, 'and restored');
+	}
+	assert.deepEqual(page.errors, [], 'uncaught browser errors');
+} catch (error) {
+	await screenshot('failure').catch(() => {});
+	console.error('FAIL', engine, error);
+	console.error('toplevels', await tops().catch(() => null));
+	console.error('GTK log', await session('(s,w)=>w.vibeosGtkLog?.slice(-60)').catch(() => null));
+	process.exitCode = 1;
+} finally {
+	await page.close();
+}

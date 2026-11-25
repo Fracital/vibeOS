@@ -346,6 +346,15 @@ patch adds one display-wide screen scale, 1 or 2:
   canvas (gtkWm.ts followFocus): right after xfce4-appfinder's window maps,
   broadwayd reports no focused toplevel for a moment, and xfrun4 was then
   active with the keyboard on the panel.
+- **Local drag and drop.** Upstream Broadway leaves the GDK drag protocol
+  unimplemented. The wasm32 client patch registers drop windows and sends
+  enter, motion, leave, status and drop events between source and destination
+  contexts in the same GTK process. GTK transfers selection data itself.
+  This is the same-process path used by reorderable tree views, not a new
+  HTML drag implementation. A drag icon is excluded from target selection;
+  drags between different processes still need a Broadway protocol.
+  See `wasm/xfce/broadway-wasm/gdkdnd-local.inc.c` and
+  `tooling/smoke-gtk-input.mjs`.
 - **Pointer outside GTK.** While the pointer is on no GTK surface (on an
   HTML window, or before the page has seen it at all), broadwayd answers
   GDK's pointer query with root (-100000,-100000)
