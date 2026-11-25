@@ -375,6 +375,7 @@ const launchFromNativeMenu = async (appId, desktopId = null, shotName) => {
 };
 const nativePanel = (list) => list.filter((top) => top.type_hint === DOCK && top.visible).sort((a, b) => a.y - b.y)[0];
 // Toplevel registry state bits from broadway-toplevel-protocol.h
+const STATE_UNDECORATED = 1 << 7;
 const STATE_STRUTS = 1 << 9;
 // Only a panel with xfce4-panel's "Reserve space on borders" (enable-struts)
 // on and autohide off publishes STATE_STRUTS; the default bottom panel
@@ -409,6 +410,26 @@ const sessionCall = (js) => tab.eval(`(async () => {
 	}
 	return 'no session';
 })()`);
+const gtkFrames = () => tab.eval(`[...document.querySelectorAll('.vo-window[data-gtk-surface]')].filter(node => !node.hidden).map(node => {
+	const rect = node.getBoundingClientRect();
+	return {
+		surface: Number(node.dataset.gtkSurface),
+		program: node.dataset.gtkProgram,
+		chrome: node.classList.contains('vo-window-chrome'),
+		csd: node.classList.contains('vo-gtk-csd'),
+		titlebar: getComputedStyle(node.querySelector('.vo-titlebar')).display !== 'none',
+		rect: [rect.x, rect.y, rect.width, rect.height].map(Math.round),
+	};
+})`);
+const drag = async (fromX, fromY, dx, dy) => {
+	await tab.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: fromX, y: fromY});
+	await tab.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: fromX, y: fromY, button: 'left', buttons: 1, clickCount: 1});
+	for(let step = 1; step <= 10; step++){
+		await tab.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: fromX + dx * step / 10, y: fromY + dy * step / 10, button: 'left', buttons: 1});
+		await pause(50);
+	}
+	await tab.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: fromX + dx, y: fromY + dy, button: 'left', buttons: 0, clickCount: 1});
+};
 const checkLite = async () => {
 	await navigate(liteOrigin);
 	await pause(1000);
@@ -637,6 +658,23 @@ const runNativeSuite = async () => {
 	if(running.some((proc) => proc.name === 'xfce4-session'))assert.equal(running.filter((proc) => proc.name === 'xfce4-session').length, 1, 'one xfce4-session process');
 	pass(`native Applications Menu ${mousePath} started mousepad[${mousepad.proc.pid}] as "${mousepad.dom.title}" with its native icon and identity; one session, panel, desktop and Mousepad, no duplicate entries, launchers or HTML stand-ins; screenshot ${await tab.shot('09-native-mousepad.png')}`);
 
+	// The clock's calendar is a window xfce_panel_plugin_popup_window() made
+	// undecorated. It publishes STATE_UNDECORATED and gets no vibeOS frame.
+	const topPanel = nativePanel(await nativeToplevels());
+	// The clock sits left of the workspace switcher and the action buttons,
+	// which keep their width however many tasklist buttons the panel holds.
+	const clockPoint = {x: topPanel.x + topPanel.width - 117, y: topPanel.y + Math.round(topPanel.height / 2)};
+	const beforeClock = new Set((await nativeToplevels()).filter((top) => top.visible).map((top) => top.id));
+	await tab.click(clockPoint.x, clockPoint.y);
+	const calendar = await poll('the clock calendar popup', async () => (await nativeToplevels()).find((top) => top.visible && !top.temp && top.type_hint !== DOCK && !beforeClock.has(top.id)) ?? null, (value) => value != null, T(10000));
+	assert.ok((calendar.state & STATE_UNDECORATED) !== 0, `the calendar publishes STATE_UNDECORATED: ${JSON.stringify(calendar)}`);
+	await pause(T(1000));
+	assert.equal((await gtkFrames()).filter((frame) => frame.surface === calendar.id).length, 0, 'the calendar has no vibeOS frame');
+	const calendarShot = await tab.shot('09b-clock-calendar.png');
+	await tab.click(clockPoint.x, clockPoint.y);
+	await poll('the clock calendar to close', nativeToplevels, (list) => !list.some((top) => top.id === calendar.id && top.visible), T(10000));
+	pass(`the clock's calendar ${calendar.width}x${calendar.height} opened undecorated with no vibeOS frame and closed on a second click; screenshot ${calendarShot}`);
+
 	// Panel struts: the top panel reserves its edge, the autohiding bottom
 	// panel reserves nothing, and xfce4-panel's own enable-struts setting
 	// ("Reserve space on borders") takes the reservation away and back.
@@ -650,6 +688,25 @@ const runNativeSuite = async () => {
 	assert.equal((await setStruts(true))?.code, 0, 'xfconf-query sets panel-1 enable-struts true');
 	await poll('panel-1 to reserve its edge again', workarea, (value) => JSON.stringify(value) === JSON.stringify(strutArea), T(15000));
 	pass(`panel struts reserve ${JSON.stringify(strutArea)}; enable-struts false on panel-1 gave ${JSON.stringify(released.area)} and true restored it; screenshot ${releasedShot}`);
+
+	// A window that draws its own title bar (Thunar with misc-use-csd) is a
+	// chrome window: no vibeOS titlebar, while GTK's header bar still moves
+	// it through the WM and it stays in the tasklist.
+	assert.equal((await sessionCall(`(session) => session.xfconfQuery(['-c', 'thunar', '-p', '/misc-use-csd', '-n', '-t', 'bool', '-s', 'true'])`))?.code, 0, 'xfconf-query sets thunar misc-use-csd');
+	await sessionCall(`(session) => session.spawn(['thunar']).pid`);
+	const thunar = await poll('Thunar with client-side decorations', async () => (await gtkFrames()).find((frame) => frame.program === 'thunar') ?? null, (value) => value != null, T(120000));
+	assert.ok(thunar.chrome && thunar.csd && !thunar.titlebar, `the CSD Thunar is a chrome window with no vibeOS titlebar: ${JSON.stringify(thunar)}`);
+	const thunarTop = (await nativeToplevels()).find((top) => top.id === thunar.surface);
+	assert.ok(thunarTop && (thunarTop.state & (1 << 8)) !== 0 && (thunarTop.state & 16) === 0, `Thunar publishes STATE_CLIENT_DECORATED and stays in the tasklist: ${JSON.stringify(thunarTop)}`);
+	await pause(T(3000));
+	const csdShot = await tab.shot('09d-csd-thunar.png');
+	// The header bar's empty middle, away from its window buttons
+	await drag(thunar.rect[0] + thunar.rect[2] - 122, thunar.rect[1] + 22, 120, 60);
+	const moved = await poll('the header bar drag to move Thunar', async () => (await gtkFrames()).find((frame) => frame.surface === thunar.surface), (value) => value?.rect[0] === thunar.rect[0] + 120 && value?.rect[1] === thunar.rect[1] + 60, T(10000));
+	await tab.click(moved.rect[0] + moved.rect[2] - 23, moved.rect[1] + 22);
+	await poll('the header bar close button to close Thunar', gtkFrames, (list) => !list.some((frame) => frame.surface === thunar.surface), T(15000));
+	assert.equal((await sessionCall(`(session) => session.xfconfQuery(['-c', 'thunar', '-p', '/misc-use-csd', '-s', 'false'])`))?.code, 0, 'xfconf-query resets thunar misc-use-csd');
+	pass(`Thunar with client-side decorations got one title bar (its own), moved ${JSON.stringify(thunar.rect.slice(0, 2))} to ${JSON.stringify(moved.rect.slice(0, 2))} by a header bar drag and closed from its own button; screenshot ${csdShot}`);
 
 	const log = await nativeLog();
 	await writeFile(join(shots, 'session-log.txt'), log.join('\n') + '\n');
