@@ -107,3 +107,24 @@ test('behavior settings write original channels and wire signatures, external ch
 	await assert.rejects(f.keyboard.setBinding('/Default/KeyRepeat','true'),/Invalid/);
 	f.keyboard.dispose();
 });
+
+test('keyboard main replays settings after view mount, honors optional shortcut command and does not replace conflicts without confirmation',async()=>{
+	const {main,parseShortcutsOption}=require('../../../../.parity/settings-tests/xfce/settings/keyboard/main.js');
+	assert.deepEqual(parseShortcutsOption(['xfce4-keyboard-settings','--shortcuts']),{show:true});
+	assert.deepEqual(parseShortcutsOption(['xfce4-keyboard-settings','--shortcuts=thunar']),{show:true,command:'thunar'});
+	assert.deepEqual(parseShortcutsOption(['xfce4-keyboard-settings']),{show:false});
+	const f=fixture(),opened=[];
+	const h=await main({async openView(options){opened.push(options);f.events.length=0;}},{services:{xfconf:f.client},argv:['xfce4-keyboard-settings','--shortcuts=thunar'],send:(type,payload)=>f.events.push([type,payload])});
+	assert.equal(opened[0].title,'Keyboard');
+	assert.ok(f.events.some(([type,p])=>type==='binding'&&p.path==='/Net/CursorBlinkTime'&&p.value===900));
+	await h.receive({type:'ready'});await h.receive({type:'ready'});
+	assert.deepEqual(f.events.filter(([type])=>type==='show-shortcuts'),[['show-shortcuts',{show:true,command:'thunar'}]]);
+	await h.receive({type:'check-shortcut',payload:{request:1,shortcut:'<Alt>F4'}});
+	assert.deepEqual(f.events.at(-1),['shortcut-check',{request:1,valid:true,conflict:{provider:'xfwm4',command:'close_window_key'}}]);
+	await h.receive({type:'save-shortcut',payload:{shortcut:'<Alt>F4',command:'thunar',snotify:false,confirmed:false}});
+	assert.equal(await f.channel.getProperty('/xfwm4/custom/<Alt>F4'),'close_window_key');
+	await h.receive({type:'save-shortcut',payload:{shortcut:'<Alt>F4',command:'thunar',snotify:false,confirmed:true}});
+	assert.equal(await f.channel.getProperty('/xfwm4/custom/<Alt>F4'),undefined);
+	assert.equal(await f.channel.getProperty('/commands/custom/<Alt>F4'),'thunar');
+	h.dispose();
+});

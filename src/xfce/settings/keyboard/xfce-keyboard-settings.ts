@@ -17,7 +17,7 @@ export const bindings = {
 	'/Net/CursorBlink': {channel: 'xsettings', signature: 'b', fallback: false},
 	'/Net/CursorBlinkTime': {channel: 'xsettings', signature: 'i', fallback: 1000},
 } as const;
-type Binding = keyof typeof bindings;
+export type Binding = keyof typeof bindings;
 type Send = (type: string, payload?: CloneValue) => void;
 export type ShortcutInfo = { provider: ShortcutsProvider; shortcut: Shortcut };
 
@@ -30,6 +30,8 @@ export class KeyboardSettings {
 	private providerSignal?: number;
 	private generation = 0;
 	private disposed = false;
+	private values = new Map<Binding,boolean|number>();
+	private rows:Shortcut[]=[];
 
 	// C 310-333.
 	constructor(services: Pick<PlatformServices, 'xfconf'>, private readonly send: Send) {
@@ -49,13 +51,15 @@ export class KeyboardSettings {
 			const binding = bindings[path];
 			const channel = this.channelFor(path);
 			this.signals.push([channel, channel.connect('property-changed::' + path, (_, key, value) => {
-				if (!this.disposed) this.send('binding', {path: key, value: value ?? binding.fallback});
+				if (!this.disposed) { const actual=typeof value===typeof binding.fallback?value as boolean|number:binding.fallback;this.values.set(path,actual);this.send('binding', {path: key, value:actual}); }
 			})]);
 			const value = await channel.getProperty<boolean | number>(path, binding.fallback);
-			if (!this.disposed) this.send('binding', {path, value: value ?? binding.fallback});
+			if (!this.disposed) {this.values.set(path,value??binding.fallback);this.send('binding', {path, value: value ?? binding.fallback});}
 		}
 		await this.loadShortcuts();
 	}
+
+	publish():void{for(const [path,value] of this.values)this.send('binding',{path,value});this.send('shortcuts',this.rows);}
 
 	private channelFor(path: Binding): XfconfChannel {
 		return bindings[path].channel === 'keyboards' ? this.keyboardsChannel : this.xsettingsChannel;
@@ -82,7 +86,7 @@ export class KeyboardSettings {
 		const generation = ++this.generation;
 		const rows = await this.provider.getShortcuts();
 		rows.sort((a, b) => a.command.localeCompare(b.command));
-		if (!this.disposed && generation === this.generation) this.send('shortcuts', rows);
+		if (!this.disposed && generation === this.generation) {this.rows=rows;this.send('shortcuts', rows);}
 	}
 
 	// C 793-848. Called only after the dialog accepted a validated shortcut.

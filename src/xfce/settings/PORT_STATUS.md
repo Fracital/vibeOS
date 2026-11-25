@@ -156,3 +156,20 @@ runs). The harness emits screenshots and behavior-results.json under
 the private directory. Reference coordinates are checked in alongside
 the test. Production adapter and exact visual/interaction parity remain
 open, so Appearance is not registered.
+
+## Keyboard dialog slice after vgtk integration (2026-11-25)
+
+Merged claude/vgtk-hooks 433ab89 in 50f1b14 (took toolkit owner's
+versions for add/add conflicts; no component-local vgtk modifications).
+Keyboard main and command-dialog plus Behavior and Application Shortcuts
+view now mount with the new transient dialog API, replay binding/shortcut
+snapshots after mount, handle --shortcuts[=COMMAND], and perform
+add/edit/remove/reset with capture and explicit conflict validation.
+Command chooser lists real guest directories, not host files. 22/22
+strict tsc and unit checks. No browser parity claim. Still pending:
+XKB registry/catalog and real effect capability, GTK shortcut label
+format, capture/conflict dialog exact text and keyboard accessibility,
+chooser filters/icons, double-click column identity from GtkTreeView,
+CLI/version behavior and browser interaction. Frozen reference rootfs
+contains neither keyboard/mouse/display commands nor an XKB rules
+catalog; do not infer their exact rendered output from other dialogs.
