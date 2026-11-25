@@ -73,3 +73,13 @@ test('cursor theme discovery reads actual guest directories and localized names'
  const themes=await cursorThemes({fs,env:{HOME:'/home/test',XCURSOR_PATH:'/usr/share/icons',LANG:'de_DE.UTF-8'}});
  assert.deepEqual(themes.map(t=>[t.id,t.name]),[['default','Default'],['Blue','Blau']]);
 });
+test('display profiles require EDID-bearing outputs and matching output count',async()=>{
+ const {isUserProfile,profileNameExists,profileMatches,getProfiles}=require('../../../../.parity/settings-tests/xfce/settings/display/display-profiles.js');
+ const data={'/ActiveProfile':'one','/one':'Office','/one/DP-1':'Display','/one/DP-1/EDID':'abc','/one/DP-2':'Display','/one/DP-2/EDID':'def','/bogus':'Fake','/bogus/DP-1':'Display'};
+ const channel={async getProperties(p){return Object.fromEntries(Object.entries(data).filter(([k])=>p==='/'||k===p||k.startsWith(p+'/')));},async getProperty(p){return data[p];}};
+ assert.equal(await isUserProfile(channel,'/one'),true);assert.equal(await isUserProfile(channel,'/bogus'),false);
+ assert.equal(await profileNameExists(channel,'Office'),true);
+ assert.equal(await profileMatches('one',['def','abc'],channel),true);
+ assert.equal(await profileMatches('one',['abc'],channel),false);
+ assert.deepEqual(await getProfiles(['abc','def'],channel,true),['one']);
+});
