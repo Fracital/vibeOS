@@ -130,6 +130,64 @@ static const char wm_css[] =
 	"window.vibeos-gtk-wm decoration { box-shadow: none; margin: 0; border-width: 0; border-radius: 0; }\n"
 	"window.vibeos-gtk-wm headerbar.titlebar, window.vibeos-gtk-wm .titlebar { border-radius: 0; }\n";
 
+/* vibeOS frames every toplevel that does not tell it otherwise, so the
+ * decoration the program asked for is published with the toplevel's state.
+ * GDK publishes no decorations (gdk_broadway_window_set_decorations () is
+ * empty upstream), but the patched GDK ORs the GdkWindow data
+ * "vibeos-broadway-flags" into the state it sends broadwayd, and its
+ * set_type_hint publishes the state again
+ * (wasm/xfce/xfw-broadway/gdkwindow-broadway-toplevels.inc.c). The bits are
+ * BROADWAY_TOPLEVEL_STATE_UNDECORATED and _CLIENT_DECORATED of
+ * broadway-toplevel-protocol.h; broadwayd passes the low 16 bits through. */
+#define BROADWAY_FLAGS_KEY "vibeos-broadway-flags"
+#define STATE_UNDECORATED (1u << 7)
+#define DECORATION_KEY "vibeos-gtk-wm-decoration"
+
+static void
+publish_decoration (GtkWindow *window)
+{
+	GdkWindow *gdk_window = gtk_widget_get_window (GTK_WIDGET (window));
+	guint32 bits = GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (window), DECORATION_KEY));
+	guint32 flags;
+
+	if (gdk_window == NULL)
+		return;
+	flags = GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (gdk_window), BROADWAY_FLAGS_KEY));
+	if ((flags & STATE_UNDECORATED) == (bits & STATE_UNDECORATED))
+		return;
+	flags = (flags & ~STATE_UNDECORATED) | (bits & STATE_UNDECORATED);
+	g_object_set_data (G_OBJECT (gdk_window), BROADWAY_FLAGS_KEY, GUINT_TO_POINTER (flags));
+	gdk_window_set_type_hint (gdk_window, gdk_window_get_type_hint (gdk_window));
+}
+
+/* after GtkWindow's realize, before show maps the window: broadwayd has the
+ * bits when vibeOS decides about the frame */
+static void
+wm_realized (GtkWidget *widget,
+             gpointer   data)
+{
+	publish_decoration (GTK_WINDOW (widget));
+}
+
+/* The decision is taken at the first show only: from then on the window is
+ * undecorated by this file, not by the program. A program that made its
+ * window undecorated (the clock plugin's calendar, xfce_panel_plugin_popup_window
+ * () in libxfce4panel, the drop-down terminal, xfce4-notifyd's bubbles) wants
+ * no frame, as an X11 window manager draws none for it. */
+static void
+remember_decoration (GtkWindow *window)
+{
+	guint32 bits;
+
+	if (g_object_get_data (G_OBJECT (window), DECORATION_KEY) != NULL)
+		return;
+	bits = 1u << 31;
+	if (!gtk_window_get_decorated (window))
+		bits |= STATE_UNDECORATED;
+	g_object_set_data (G_OBJECT (window), DECORATION_KEY, GUINT_TO_POINTER (bits));
+	g_signal_connect_after (window, "realize", G_CALLBACK (wm_realized), NULL);
+}
+
 static void
 wm_show (GtkWidget *widget,
          gpointer   data)
@@ -140,6 +198,9 @@ wm_show (GtkWidget *widget,
 	{
 		GtkWidget *titlebar = gtk_window_get_titlebar (window);
 
+		remember_decoration (window);
+		/* realized before show (xfce4-terminal realizes its window early) */
+		publish_decoration (window);
 		if (titlebar == NULL)
 			gtk_window_set_decorated (window, FALSE);
 		else

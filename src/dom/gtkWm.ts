@@ -10,9 +10,10 @@
 //  - a toplevel (dialogs included) is the content of a vibeOS window, so the
 //    vibeOS frame, titlebar, taskbar entry, stacking and focus are the ones
 //    of every other vibeOS window;
-//  - a popup (menus, combo lists, tooltips: GDK_WINDOW_TEMP surfaces) and an
-//    unframed type hint (dock, splash, notification, drag icon) is an overlay
-//    at its root coordinates.
+//  - a popup (menus, combo lists, tooltips: GDK_WINDOW_TEMP surfaces), an
+//    unframed type hint (dock, splash, notification, drag icon) and a window
+//    its program made undecorated (a panel plugin's popup window, such as the
+//    clock's calendar) is an overlay at its root coordinates.
 //
 // The Broadway root is the vibeOS desktop area: root (0, 0) is the top left
 // corner of the workarea and the screen size broadwayd reports to GDK is the
@@ -57,6 +58,10 @@ const actionMoveResize = 9;
 const stateMinimized = 1 << 1;
 const stateMaximized = 1 << 2;
 const stateModal = 1 << 18;
+// the program made the window undecorated (vibeos-gtk-frame.c publishes it):
+// the clock plugin's calendar and the other panel plugin popups
+// (xfce_panel_plugin_popup_window, a UTILITY window), the drop-down terminal
+const stateUndecorated = 1 << 7;
 
 // GdkWindowTypeHint values that get no vibeOS frame
 const hintDesktop = 7;
@@ -753,7 +758,7 @@ class GtkWmRuntime {
 	private unframed(surface: BroadwaySurface): boolean {
 		if (surface.isTemp) return true;
 		const entry = this.registry.get(surface.id);
-		return entry != null && unframedHints.has(entry.typeHint);
+		return entry != null && (unframedHints.has(entry.typeHint) || (entry.state & stateUndecorated) !== 0);
 	}
 
 	private shellSurface(surface: BroadwaySurface, mapped: boolean): GtkWmShellSurfaceInfo | null {

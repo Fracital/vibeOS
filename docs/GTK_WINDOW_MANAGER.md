@@ -200,6 +200,28 @@ handler, which runs before realize:
   Thunar and Mousepad do not use header bars, so the smoke does not cover
   this branch.
 - Popups (`GTK_WINDOW_POPUP`: menus, combo lists, tooltips) are not touched.
+- A toplevel the program made undecorated before its first show
+  (`gtk_window_set_decorated (FALSE)`) gets no vibeOS frame, as an X11 window
+  manager draws none for it. Panel plugin popups are such windows:
+  `xfce_panel_plugin_popup_window ()` in libxfce4panel shows the clock's
+  calendar as an undecorated UTILITY window that skips the taskbar. GDK
+  publishes no decorations, so the shim ORs
+  `BROADWAY_TOPLEVEL_STATE_UNDECORATED` (bit 7) into the GdkWindow data
+  `vibeos-broadway-flags` after realize and calls `gdk_window_set_type_hint
+  ()` with the current hint, and the patched GDK publishes the state again
+  with that bit. `gtkWm.ts` then shows the surface as an overlay at its root
+  coordinates, like a menu. The decision is taken at the first show, because
+  from then on the window is undecorated by the shim.
+
+Unframed, by type hint: MENU, SPLASHSCREEN, DOCK, DESKTOP, DROPDOWN_MENU,
+POPUP_MENU, TOOLTIP, NOTIFICATION, COMBO and DND. Framed: NORMAL, DIALOG,
+TOOLBAR and UTILITY, unless the window is undecorated. The session's
+programs set these hints: xfce4-panel DOCK (its item and preferences dialogs
+NORMAL and DIALOG), the plugin popups UTILITY and undecorated, xfdesktop
+DESKTOP, xfce4-notifyd NOTIFICATION and undecorated, Thunar's progress
+dialog DIALOG, the drop-down xfce4-terminal NORMAL and undecorated,
+xfce4-appfinder NORMAL (undecorated with `/hide-window-decorations`), every
+other window NORMAL or DIALOG.
 
 ## Input
 
