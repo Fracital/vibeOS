@@ -16,7 +16,7 @@ window.addEventListener('unhandledrejection', event => {
 import {
 	GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkProgressBar, GtkSeparator, GtkImage,
+	GtkProgressBar, GtkSeparator, GtkImage, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView,
 } from '/compiled/index.js';
 
 const checks = [];
@@ -93,6 +93,34 @@ try {
 	const image = new GtkImage({ 'pixel-size': 24, visible: true });
 	box.add(image);
 	assert(image.image.style.width === '24px', 'image sizing');
+	const model = new GtkTreeStore(['string']);
+	const row = model.append(['parent']);
+	model.append(['child'], row);
+	const tree = new GtkTreeView({ model, visible: true });
+	box.add(tree);
+	const column = new GtkTreeViewColumn({ title: 'Name', textColumn: 0, sortable: true });
+	tree.appendColumn(column);
+	tree.expandAll();
+	assert(tree.element.querySelectorAll('tbody tr').length === 2, 'tree expansion');
+	tree.selectPath([0, 0]);
+	assert(tree.getSelectedPaths()[0].join('.') === '0.0', 'tree selection');
+	model.insert(0, ['before']);
+	await Promise.resolve();
+	assert(tree.getSelectedPaths()[0].join('.') === '1.0', 'stable selected iterator');
+	let sort = 0;
+	column.connect('clicked', () => sort++);
+	tree.element.querySelector('th').click();
+	assert(sort === 1, 'column sort signal');
+	tree.collapseAll();
+	assert(tree.element.querySelectorAll('tbody tr').length === 2, 'tree collapse');
+	const list = new GtkListStore();
+	list.append(['<b>item</b>']);
+	const icons = new GtkIconView({ model: list, 'markup-column': 0, visible: true });
+	box.add(icons);
+	await Promise.resolve();
+	assert(icons.element.textContent === 'item', 'icon markup');
+	icons.selectPath([0]);
+	assert(icons.getSelectedPaths()[0][0] === 0, 'icon selection');
 	const size = label.getPreferredWidth();
 	assert(size.natural >= size.minimum && size.natural > 0, 'intrinsic size');
 	box.destroy();

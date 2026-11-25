@@ -18,3 +18,6 @@ export * from './widgets/adjustment';
 export * from './widgets/scale';
 export * from './widgets/progressBar';
 export * from './widgets/separator';
+export * from './widgets/treeStore';
+export * from './widgets/treeView';
+export * from './widgets/iconView';
