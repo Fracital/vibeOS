@@ -6,6 +6,21 @@
 // pointer's motion from where it was when the operation started.
 
 export type MoveResizeHandle = 'bottom-right' | 'left' | 'right' | 'top' | 'bottom';
+export type ResizeEdge = MoveResizeHandle | 'top-left' | 'top-right' | 'bottom-left';
+
+// edgeGetPart() in xfwm4 events.c: corners occupy a third of each side
+// (at least 50 pixels); elsewhere use the nearest normalized side.
+export const easyResizeEdge = (width: number, height: number, x: number, y: number): ResizeEdge => {
+	const cx = Math.max(Math.trunc(width / 3), 50);
+	const cy = Math.max(Math.trunc(height / 3), 50);
+	const dx = Math.max(0, Math.min(x, width - x));
+	const dy = Math.max(0, Math.min(y, height - y));
+	const horizontal = x < width / 2 ? 'left' : 'right';
+	const vertical = y < height / 2 ? 'top' : 'bottom';
+	if(dx < cx && dy < cy)return `${vertical}-${horizontal}`;
+	return Math.trunc(dx / cx) < Math.trunc(dy / cy) ? horizontal : vertical;
+};
+
 
 export interface Bounds {
 	left: number;

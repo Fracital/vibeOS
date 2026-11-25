@@ -47,38 +47,55 @@ const overlap = (a: Rect, b: Rect): number =>
 	Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
 	Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 
-// clientInitPosition () (placement.c): a window smaller than placement_ratio
-// percent of the work area goes where it overlaps the other windows least,
-// scanning from the top left in 8 px steps (smartPlacement ()); a larger one
-// is centered, or centered under the pointer with placement_mode "mouse"
-export const xfwmPlace = (width: number, height: number, area: Rect, others: readonly Rect[]): { x: number; y: number } => {
+// xfwm4 4.20 placement.c: clientInitPosition (849-935) selects
+// center/mouse for small windows, smartPlacement (638-818) for larger ones.
+// coordinates here are outer frames; the insets translate the upstream
+// client-coordinate boundary steps to frame coordinates.
+export const xfwmPlace = (
+	width: number, height: number, area: Rect, others: readonly Rect[],
+	insets = { left: 0, top: 0 },
+): { x: number; y: number } => {
 	const ratio = xfwmOption('/general/placement_ratio');
+	const xmax = Math.max(area.x, area.x + area.width - width);
+	const ymax = Math.max(area.y, area.y + area.height - height);
 	const clamp = (x: number, y: number) => ({
-		x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
-		y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))),
+		x: Math.floor(Math.max(area.x, Math.min(x, xmax))),
+		y: Math.floor(Math.max(area.y, Math.min(y, ymax))),
 	});
+	const center = () => clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
 	if (ratio >= 100 || 100 * width * height < ratio * area.width * area.height) {
-		let best = { x: area.x, y: area.y };
-		let bestOverlap = Infinity;
-		const xmax = area.x + area.width - width;
-		const ymax = area.y + area.height - height;
-		scan: for (let y = area.y; y <= Math.max(area.y, ymax); y += 8) {
-			for (let x = area.x; x <= Math.max(area.x, xmax); x += 8) {
-				const candidate = { x, y, width, height };
-				let total = 0;
-				for (const other of others) total += overlap(candidate, other);
-				if (total < bestOverlap) {
-					bestOverlap = total;
-					best = { x, y };
-					if (total === 0) break scan;
-				}
+		if (xfwmOption('/general/placement_mode') === 'mouse')
+			return clamp(pointer.x - width / 2, pointer.y - height / 2);
+		return center();
+	}
+	if (width >= area.width && height >= area.height) return center();
+
+	// only visible frames intersecting this monitor take part in smart placement
+	const visible = others.filter(other => overlap(area, other) > 0);
+	const advance = (at: number, max: number, axis: 'x' | 'y', span: 'width' | 'height', inset: number): number => {
+		let next = Infinity;
+		for (const other of visible) {
+			const edge = at + inset > other[axis] ? other[axis] + other[span] : other[axis];
+			const target = Math.min(edge, max + inset);
+			if (target > at + inset) next = Math.min(next, target);
+		}
+		return next === Infinity || at >= max ? at + 1 : Math.min(max, next);
+	};
+	let best = { x: area.x, y: area.y };
+	let bestOverlap = Infinity;
+	for (let y = area.y; y <= ymax; y = advance(y, ymax, 'y', 'height', insets.top)) {
+		for (let x = area.x; x <= xmax; x = advance(x, xmax, 'x', 'width', insets.left)) {
+			const candidate = { x, y, width, height };
+			let total = 0;
+			for (const other of visible) total += overlap(candidate, other);
+			if (total < bestOverlap) {
+				bestOverlap = total;
+				best = { x, y };
+				if (total === 0) return clamp(x, y);
 			}
 		}
-		return clamp(best.x, best.y);
 	}
-	if (xfwmOption('/general/placement_mode') === 'mouse')
-		return clamp(pointer.x - width / 2, pointer.y - height / 2);
-	return clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
+	return clamp(best.x, best.y);
 };
 
 // clientSnapPosition () (moveresize.c) with snap_to_border and
@@ -262,6 +279,9 @@ export interface CycleWindow {
 	appId: string;
 	minimized: boolean;
 	workspace: number;
+	sticky: boolean;
+	skipTaskbar: boolean;
+	skipPager: boolean;
 }
 export interface CycleHost {
 	// every window, topmost first
@@ -289,8 +309,6 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 	const release = (event: KeyboardEvent): void => {
 		held.delete(event.key === 'OS' ? 'Meta' : event.key);
 	};
-	document.addEventListener('keydown', press, { capture: true, passive: true });
-	document.addEventListener('keyup', release, { capture: true, passive: true });
 	let open: {
 		list: CycleWindow[];
 		index: number;
@@ -308,7 +326,8 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		const workspace = host.activeWorkspace();
 		const active = host.activeElement();
 		let list = all.filter((win) => {
-			if (!xfwmOption('/general/cycle_workspaces') && win.workspace !== workspace) return false;
+			if (!xfwmOption('/general/cycle_workspaces') && !win.sticky && win.workspace !== workspace) return false;
+			if (xfwmOption('/general/cycle_minimum') && (win.skipTaskbar || win.skipPager)) return false;
 			if (win.minimized && !xfwmOption('/general/cycle_hidden')) return false;
 			return true;
 		});
@@ -451,7 +470,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		if (backward || (event.key === 'Tab' && event.shiftKey)) step(-1);
 		else if (forward || event.key === 'Tab') step(1);
 		else {
-			const nav = xfwmModalActionFor(event);
+			const nav = xfwmModalActionFor(event, open.modifiers);
 			if (nav === 'cancel_key') close(false);
 			else if (nav === 'left_key' || nav === 'up_key') step(-1);
 			else if (nav === 'right_key' || nav === 'down_key') step(1);
@@ -469,18 +488,18 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		else if (!open.physical && !['Alt', 'Control', 'Shift', 'Meta', 'OS'].includes(event.key)) close(true);
 		return true;
 	};
-	const blur = (): void => close(false);
+	const blur = (): void => {held.clear(); close(false);};
 	window.addEventListener('blur', blur);
 	return {
 		isOpen: (): boolean => open != null,
 		start,
+		press,
+		release,
 		keydown,
 		keyup,
 		cancel: (): void => close(false),
 		dispose: (): void => {
 			window.removeEventListener('blur', blur);
-			document.removeEventListener('keydown', press, { capture: true });
-			document.removeEventListener('keyup', release, { capture: true });
 			close(false);
 		},
 	};

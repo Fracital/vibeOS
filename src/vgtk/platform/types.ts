@@ -1,0 +1,130 @@
+export type Unsubscribe = () => void;
+export interface Variant { signature: string; value: unknown }
+export interface BusMatch { sender?: string; path?: string; interfaceName?: string; member?: string }
+export interface BusSignal extends BusMatch { signature: string; args: unknown[] }
+export type BusHandler = (args: unknown[], sender?: string) => unknown[] | Promise<unknown[]>;
+export interface Bus {
+	call(destination: string, path: string, interfaceName: string, method: string, signature: string, args: unknown[]): Promise<unknown[]>;
+	subscribe(match: BusMatch, callback: (signal: BusSignal) => void): Unsubscribe;
+	exportObject(path: string, interfaceName: string, handlers: Record<string, BusHandler>, options?: { methods: Record<string, { inSignature: string; outSignature: string }>; introspectionXml?: string }): Unsubscribe;
+	emitSignal(path: string, interfaceName: string, member: string, signature: string, args: unknown[]): void;
+	requestName(name: string): Promise<void>;
+	releaseName(name: string): Promise<void>;
+}
+export interface FileInfo {
+	size: number; mtime: number; directory: boolean;
+	mimeType?: string; executable?: boolean; hidden?: boolean; readonly?: boolean; uid?: number; gid?: number;
+}
+export interface FileUrl { url: string; releaseId: string }
+export interface ThumbnailService {
+	lookup(path: string, size: number, scale?: number): Promise<FileUrl | undefined>;
+	release(releaseId: string): void;
+}
+export interface FileSystem {
+	readFile(path: string): Promise<Uint8Array>;
+	readDir(path: string): Promise<string[]>;
+	stat(path: string): Promise<FileInfo>;
+	writeFile(path: string, data: Uint8Array): Promise<void>;
+	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
+	sync?(path: string): Promise<void>;
+	mkdir(path: string, recursive?: boolean): Promise<void>;
+	rename(from: string, to: string): Promise<void>;
+	unlink(path: string): Promise<void>;
+	copy(from: string, to: string): Promise<void>;
+	openUrl(path: string): Promise<FileUrl>;
+	releaseUrl(releaseId: string): void;
+	watch(path: string, callback: () => void): Unsubscribe;
+}
+export interface DesktopAction { id: string; name: string; exec: string; icon?: string }
+export interface DesktopEntry {
+	id: string; path: string; name: string; genericName?: string; comment?: string; icon?: string;
+	exec?: string; tryExec?: string; terminal?: boolean; pathDirectory?: string;
+	categories: string[]; keywords: string[]; hidden?: boolean; noDisplay?: boolean;
+	onlyShowIn?: string[]; notShowIn?: string[]; startupNotify?: boolean; actions?: DesktopAction[];
+}
+export interface MenuTree { id: string; name: string; icon?: string; children: MenuNode[] }
+export type MenuNode = ({ kind: 'menu' } & MenuTree) | { kind: 'item'; entry: DesktopEntry } | { kind: 'separator' };
+export interface Garcon {
+	load(menuPath?: string): Promise<MenuTree>;
+	listApplications(): Promise<DesktopEntry[]>;
+	subscribe(callback: () => void): Unsubscribe;
+}
+export interface IconResult { path: string; url: string; size: number; scale: number; symbolic: boolean }
+export interface IconLookup {
+	lookup(name: string, size: number, scale?: number, options?: { theme?: string; symbolic?: boolean; color?: string }): Promise<IconResult | undefined>;
+	setTheme(name: string): void;
+	subscribe(callback: () => void): Unsubscribe;
+}
+export interface Launcher {
+	launch(entry: DesktopEntry, options?: { files?: string[]; uris?: string[]; action?: string; terminal?: boolean }): Promise<void>;
+	spawn(argv: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<number>;
+	openUri(uri: string): Promise<void>;
+}
+export interface WindowInfo {
+	id: string; title: string; appId?: string; icon?: string; pid?: number; workspace: number;
+	minimized: boolean; maximized: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
+	sticky: boolean; x: number; y: number; width: number; height: number;
+}
+export interface WorkspaceInfo { id: number; name: string }
+export type WindowEvent = { type: 'added' | 'changed'; window: WindowInfo } | { type: 'removed'; id: string } |
+	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] } |
+	{ type: 'showing-desktop-changed'; showing: boolean };
+export interface WindowList {
+	list(): readonly WindowInfo[];
+	subscribe(callback: (event: WindowEvent) => void): Unsubscribe;
+	activate(id: string): Promise<void>;
+	minimize(id: string): Promise<void>;
+	unminimize(id: string): Promise<void>;
+	maximize(id: string): Promise<void>;
+	unmaximize(id: string): Promise<void>;
+	close(id: string): Promise<void>;
+	moveToWorkspace(id: string, workspace: number): Promise<void>;
+	activateWorkspace(workspace: number): Promise<void>;
+	getWorkspace(): number;
+	listWorkspaces(): WorkspaceInfo[];
+	getShowingDesktop(): boolean;
+	showDesktop(show: boolean): Promise<void>;
+}
+export interface NotificationRequest {
+	appName: string; replacesId: number; appIcon: string; summary: string; body: string;
+	actions: string[]; hints: Record<string, unknown>; expireTimeout: number;
+}
+export type NotificationEvent = { type: 'notify'; id: number; request: NotificationRequest } |
+	{ type: 'closed'; id: number; reason: number } | { type: 'action'; id: number; action: string };
+export interface Notifications {
+	notify(request: NotificationRequest): Promise<number>;
+	close(id: number): Promise<void>;
+	subscribe(callback: (event: NotificationEvent) => void): Unsubscribe;
+}
+export interface StatusIcon {
+	id: string; service: string; path: string; title: string; status: string;
+	iconName?: string; iconUrl?: string; attentionIconName?: string; tooltip?: string;
+	menuPath?: string; itemIsMenu?: boolean;
+}
+export interface StatusIcons {
+	list(): StatusIcon[];
+	subscribe(callback: (icons: StatusIcon[]) => void): Unsubscribe;
+	activate(id: string, x: number, y: number): Promise<void>;
+	secondaryActivate(id: string, x: number, y: number): Promise<void>;
+	contextMenu(id: string, x: number, y: number): Promise<void>;
+	scroll(id: string, delta: number, orientation: 'horizontal' | 'vertical'): Promise<void>;
+}
+export interface ProcessInfo {
+	pid: number; ppid: number; name: string; argv: string[]; state: string; threads: number;
+	cpuTime: number; rss: number;
+}
+export interface ProcessSample {
+	processes: ProcessInfo[]; cpuTotal: number; cpuIdle: number; memoryTotal: number; memoryFree: number; timestamp: number;
+}
+export interface Processes {
+	list(): Promise<ProcessInfo[]>;
+	sample(): Promise<ProcessSample>;
+	signal(pid: number, signal: number): Promise<void>;
+	setPriority(pid: number, nice: number): Promise<void>;
+}
+
+export type SessionAction = 'lock' | 'logout' | 'shutdown' | 'restart' | 'suspend' | 'hibernate' | 'switch-user';
+export interface SessionActions {
+	capabilities(): Promise<Record<SessionAction, boolean>>;
+	invoke(action: SessionAction): Promise<void>;
+}
