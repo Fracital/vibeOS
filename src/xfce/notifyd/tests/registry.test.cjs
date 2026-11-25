@@ -6,6 +6,7 @@ const { resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const parity = resolve(__dirname, '../../../../.parity');
 const { port, createPort } = require(resolve(parity, 'notifyd-registry/xfce/notifyd/port.js'));
+const { port: configPort } = require(resolve(parity, 'notifyd-registry/xfce/notifyd/notifyd-config/port.js'));
 const { NativePortRegistry, NativePortRuntime, enabledNativePorts } = require(resolve(parity, 'notifyd-registry/vgtk/platform/nativePorts.js'));
 
 test('native port registry selects notifyd only when requested', () => {
@@ -17,6 +18,18 @@ test('native port registry selects notifyd only when requested', () => {
 	}]);
 	assert.equal(registry.program('/usr/lib/xfce4/notifyd/xfce4-notifyd'), 'notifyd');
 	assert.ok(!enabledNativePorts('?native-all=1&native-notifyd=0').includes('notifyd'));
+});
+
+test('settings dialog is independently opt-in, on-demand and per-launch', async () => {
+	const registry = new NativePortRegistry([port, configPort]);
+	assert.deepEqual(registry.metadata('?native-notifyd-config=1'), [{
+		id: 'notifyd-config', replaces: ['xfce4-notifyd-config'], busNames: [], startup: 'on-demand',
+	}]);
+	assert.equal(configPort.instancePolicy, 'per-launch');
+	assert.equal(registry.route('?native-notifyd-config=1', ['xfce4-notifyd-config']), 'gui');
+	assert.equal(registry.route('?native-notifyd-config=1', ['xfce4-notifyd']), 'wasm');
+	assert.equal(registry.route('?native-notifyd=1', ['xfce4-notifyd-config']), 'wasm');
+	assert.deepEqual(registry.metadata('?native-notifyd=0&native-notifyd-config=0'), []);
 });
 
 test('native port runtime owns names on startup, releases names on stop and retains SQLite history across restarts', async () => {
