@@ -715,17 +715,20 @@ try {
 	pass(`no uncaught errors on the page or in its ${workers.size} workers, and no FAIL line in ${fullLog.length} session log lines (${join(shots, 'session-log.txt')})`);
 
 	// 11. the session dies (its page goes away while Thunar runs): the window
-	// manager lets go of its windows, a message window says so, and the next
+	// manager lets go of its windows, the legacy shell returns, and the next
 	// launch starts a new session
 	await openFromMenu('Thunar (native)');
 	const doomed = await waitWindow((w) => w.program === 'thunar', 'Thunar in the running session', T(60000));
 	assert.equal(await tab.eval('document.querySelectorAll("iframe.vo-native-session-frame").length'), 1, 'the launch reused the session frame');
 	await tab.eval(`${frame}.dataset.smokeOld = '1'`);
 	await tab.eval(`${frame}.contentWindow.location.replace('about:blank')`);
-	const ended = await poll('the session teardown', () => tab.eval(`({frames: document.querySelectorAll('iframe.vo-native-session-frame').length, gtk: document.querySelectorAll('.vo-window[data-gtk-surface]').length, messages: [...document.querySelectorAll('.vo-native-gtk-message')].map((p) => p.textContent)})`),
-		(r) => r.frames === 0 && r.gtk === 0 && r.messages.some((t) => /native session ended/.test(t)), T(20000));
+	await poll('the session teardown', () => tab.eval(`({
+		frames: document.querySelectorAll('iframe.vo-native-session-frame').length,
+		gtk: document.querySelectorAll('.vo-window[data-gtk-surface]').length,
+		shell: document.querySelector('#vibeos-root')?.dataset.nativeShell,
+		applications: !!document.querySelector('.vo-applications')?.getClientRects().length
+	})`), (r) => r.frames === 0 && r.gtk === 0 && r.shell === 'legacy' && r.applications, T(20000));
 	const endShot = await tab.shot('14-session-ended.png');
-	await tab.eval('[...document.querySelectorAll(".vo-window")].filter((w) => w.querySelector(".vo-native-gtk-message")).forEach((w) => w.querySelector(".vo-window-close").click())');
 	await openFromMenu('Thunar (native)');
 	const reborn = await waitWindow((w) => w.program === 'thunar' && w.id !== 0, 'Thunar in a new session', T(120000));
 	const fresh = await tab.eval('[...document.querySelectorAll("iframe.vo-native-session-frame")].map((f) => f.dataset.smokeOld ?? "new")');
@@ -736,7 +739,7 @@ try {
 	assert.deepEqual(await failures(), [], 'new session failures');
 	await pause(1000);
 	assert.deepEqual(errors, [], 'uncaught errors after the session ended');
-	pass(`the session's page went away while thunar[${doomed.pid}] ran: its window closed, the frame was removed and a message window said "${ended.messages.find((t) => /native session ended/.test(t))}" (screenshot ${endShot}); the next Thunar (native) started a new session frame, thunar[${reborn.pid}] got Thunar's identity and its close button ended it; still no uncaught error`);
+	pass(`the session's page went away while thunar[${doomed.pid}] ran: its window closed, the frame was removed and the legacy shell returned (screenshot ${endShot}); the next Thunar (native) started a new session frame, thunar[${reborn.pid}] got Thunar's identity and its close button ended it; still no uncaught error`);
 } catch (error) {
 	console.error('FAIL', error && error.stack ? error.stack : error);
 	try { if(tab)await tab.shot('failure.png'); } catch {}
