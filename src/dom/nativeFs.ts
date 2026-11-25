@@ -393,6 +393,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		const { path, mtime } = file;
 		stats.flushes++;
 		file.flushing = own(path, async () => {
+			if (file.unlinked) return;
 			await raw.writeFileBytes(path, bytes, DESKTOP_USER);
 			// The program read the time of its last write from fstat while the
 			// bytes were still here; GLib keeps it as the etag and takes any other
@@ -453,6 +454,13 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		file.timer = 0;
 		files.delete(file.path);
 		if (file.refs > 0) orphans.set(file.ino, file);
+	};
+	// A write-behind already running keeps writing file.path after unlinkFile ():
+	// removing or replacing that path before it ends lets the late write bring
+	// the old bytes back (SQLite then finds its deleted journal again and rolls
+	// the database back). Unlink and rename wait for it first.
+	const settled = async (file: OpenFile): Promise<void> => {
+		while (file.flushing) await file.flushing.catch(() => undefined);
 	};
 	const moveFiles = (from: string, to: string): void => {
 		if (from === to) return;
@@ -640,6 +648,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				if (open) {
 					await load(open).catch(() => undefined);
 					unlinkFile(open);
+					await settled(open);
 				}
 				await raw.rm(path, undefined, DESKTOP_USER);
 				// an open file keeps the number, now unlinked
@@ -680,6 +689,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				if (replaced) {
 					await load(replaced).catch(() => undefined);
 					unlinkFile(replaced);
+					await settled(replaced);
 				}
 				// the memory store replaces nothing on rename. Both changes are
 				// this server's own: the moves below are the only ones, so the
