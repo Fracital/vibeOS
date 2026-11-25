@@ -204,9 +204,45 @@ export function messageArg(message, n, allowPath) {
 	return r.value(sigs[n]);
 }
 
+// g_dbus_message_to_blob iterates a GHashTable with g_direct_hash keys.
+// Reproduce ghash.c's bucket placement, including resize eviction, instead
+// of imposing a different header order on otherwise identical messages.
+// This table has only byte-sized keys and no deletions.
+function glibHeaderEntries(fields) {
+	const primes = [7, 13, 31, 61, 127, 251, 509];
+	let buckets = Array(8).fill(null), shift = 0, count = 0;
+	const hash = entry => Math.max(2, entry[0]);
+	const index = entry => hash(entry) * 11 % primes[shift];
+	for (const entry of fields) {
+		let i = index(entry), step = 0;
+		while (buckets[i] !== null) i = (i + ++step) & (buckets.length - 1);
+		buckets[i] = entry;
+		count++;
+		if (buckets.length > count + Math.floor(count / 16)) continue;
+		const oldSize = buckets.length;
+		shift = Math.max(0, Math.floor(Math.log2(Math.floor(count * 1.333))) - 2);
+		const size = 8 << shift;
+		buckets.length = size;
+		buckets.fill(null, oldSize);
+		const moved = new Uint8Array(size);
+		for (let j = 0; j < oldSize; j++) {
+			if (buckets[j] === null || moved[j]) continue;
+			let item = buckets[j];
+			buckets[j] = null;
+			while (item !== null) {
+				let k = index(item), probe = 0;
+				while (moved[k]) k = (k + ++probe) & (size - 1);
+				moved[k] = 1;
+				[item, buckets[k]] = [buckets[k], item];
+			}
+		}
+	}
+	return buckets.filter(entry => entry !== null);
+}
+
 function writeHeader(w, type, flags, serial, fields) {
 	w.take(16);
-	for (const [id, variant] of fields) {
+	for (const [id, variant] of glibHeaderEntries(fields)) {
 		w.pad(8);
 		w.value('y', id);
 		w.value('v', variant);
@@ -218,10 +254,10 @@ function writeHeader(w, type, flags, serial, fields) {
 	return w.pos;
 }
 
-export function makeMessage({ type, flags = 0, serial, fields = {}, signature = '', values = [], little = true }) {
+export function makeMessage({ type, flags = 0, serial, fields = {}, signature = '', values = [], little = true, emptySignature = false }) {
 	const map = new Map(Object.entries(fields).filter(([, value]) => value != null)
 		.map(([key, value]) => [FIELD[key], { signature: fieldTypes[FIELD[key]], value }]));
-	if (signature) map.set(FIELD.signature, { signature: 'g', value: signature });
+	if (signature || emptySignature) map.set(FIELD.signature, { signature: 'g', value: signature });
 	const w = new Writer(little), start = writeHeader(w, type, flags, serial, map);
 	types(signature).forEach((sig, i) => w.value(sig, values[i]));
 	w.view.setUint32(4, w.pos - start, little);

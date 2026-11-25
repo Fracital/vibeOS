@@ -228,7 +228,8 @@ const introspection = `<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object I
 export class GDBusDaemon {
 	// g_dbus_daemon_init: one GUID per daemon; JS worker serializes state.
 	constructor({ guid, onError = console.warn, services = [], onActivate = null, activationTimeout = 25000, dropOnNativeOwner = [] } = {}) {
-		this.guid = guid ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+		// g_dbus_generate_guid: three random uint32 values and epoch seconds.
+		this.guid = guid ?? Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(16).padStart(8, '0')).join('') + (Math.floor(Date.now() / 1000) >>> 0).toString(16).padStart(8, '0');
 		this.onError = onError;
 		this.clients = new Map();
 		this.names = new Map();
@@ -258,7 +259,7 @@ export class GDBusDaemon {
 	}
 	// send_name_owner_changed: outgoing filter supplies sender and destination.
 	sendNameOwnerChanged(name, oldOwner, newOwner) {
-		const message = parseMessage(makeMessage({ type: signal, serial: 1,
+		const message = parseMessage(makeMessage({ type: signal, flags: 1, serial: 1,
 			fields: { path: BUS_PATH, interface: BUS, member: 'NameOwnerChanged' },
 			signature: 'sss', values: [name, oldOwner ?? '', newOwner ?? ''] }));
 		this.broadcastMessage(message, false, false, null);
@@ -471,15 +472,15 @@ export class GDBusDaemon {
 		client.serial = (client.serial + 1) >>> 0 || 1;
 		return client.serial;
 	}
-	reply(client, message, signature = '', values = [], errorName) {
+	reply(client, message, signature = '', values = [], errorName, emptySignature = true) {
 		if (message.flags & 1) return;
 		const buffer = makeMessage({ type: errorName ? error : method_return, flags: 1,
-			serial: this.nextSerial(client), fields: { sender: BUS, destination: client.id, reply: message.serial, error: errorName }, signature, values });
+			serial: this.nextSerial(client), fields: { sender: BUS, destination: client.id, reply: message.serial, error: errorName }, signature, values, little: message.little, emptySignature });
 		client.port.postMessage(buffer, [buffer]);
 	}
 	nameSignal(client, member, name) {
 		if (client.closed) return;
-		const buffer = makeMessage({ type: signal, serial: this.nextSerial(client),
+		const buffer = makeMessage({ type: signal, flags: 1, serial: this.nextSerial(client),
 			fields: { sender: BUS, destination: client.id, path: BUS_PATH, interface: BUS, member }, signature: 's', values: [name] });
 		client.port.postMessage(buffer, [buffer]);
 	}
@@ -488,7 +489,7 @@ export class GDBusDaemon {
 		const member = header(message, 'member'), iface = header(message, 'interface'), path = header(message, 'path');
 		const sig = header(message, 'signature') ?? '';
 		if (iface === BUS + '.Peer' && !sig) {
-			if (member === 'Ping') return this.reply(client, message);
+			if (member === 'Ping') return this.reply(client, message, '', [], undefined, false);
 			if (member === 'GetMachineId') return this.returnError(client, message, 'Failed', 'Unable to load machine-id');
 		}
 		if (iface === BUS + '.Introspectable' && member === 'Introspect' && !sig && path === BUS_PATH) return this.reply(client, message, 's', [introspection]);
