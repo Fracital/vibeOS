@@ -184,3 +184,31 @@ descendant search, explicit confirmation for reset, and raw array and
 integer ranges using bigint (avoids Number truncation); GLib inline
 numeric editor clamp/parser behavior is still unported. 25/25 tests pass.
 Editor main, GTK cell renderer, view and channel monitor remain open.
+
+## Continuation checkpoint (2026-11-25 23:06 UTC)
+
+- 77e1009: editor view, main lifecycle, typed property dialog, independent
+  channel monitor, geometry writes. Cell renderer formatting, exact
+  inline numeric GLib parsing, browser checks remain.
+- d3cb687 and c463148: MIME helper discovery, localized names, binary
+  substitution, command set selection, legacy Thunar fallback, MIME
+  model and helper preference/association transforms. Shared GAppInfo
+  lookup, atomic serialized persistence, helper process wait/exit status,
+  custom helper dialog, MIME selection UI and CLI remain. No actual
+  user preference file has been modified by these unit tests.
+- 4a406e9: mouse dialog Behavior and Theme pages with real guest cursor
+  catalog. Device provider and Xcursor preview decoder pending.
+- e8374fd: display profile discovery/name matching/EDID comparison.
+  Display view, scrollarea, actual monitor configuration capability,
+  profile apply/rollback and timed confirmation remain.
+- a6a2058: frozen ref-aefc3ef private copy browser comparison. Both
+  engines pass reference/candidate behavior at 1x. Both candidates pass
+  at 2x. Exact RGBA FAIL at 1x: Chromium off 174430/284308 and on
+  167717/284308; Firefox off 174485/284308 and on 167770/284308.
+  Reference dimensions 452x629, isolated candidate 400x540. At 2x
+  reference backing width 452 instead of 904, invalid capture.
+  Use full desktop GTK WM scale path for next comparison; don't upscale.
+  Raw results in tests/appearance-frozen-results.json; private screenshots
+  in .parity/appearance-frozen. Reference tree untouched.
+- 31/31 unit tests pass with strict TypeScript. No new registry wiring
+  or claim of complete port. All commits locally reported to lil xan.
