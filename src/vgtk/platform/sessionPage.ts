@@ -135,6 +135,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			dialog.showAll();
 			Object.assign(frame.style,{position:'absolute',visibility:'hidden',left:'-100000px',top:'0'});
 			document.body.append(frame);
+			dialog.getActionArea().requisition();
 			const {width,height}=measureNaturalClient(dialog.element,Number(dialog.getProperty('default-width')),Number(dialog.getProperty('default-height')));
 			frame.remove();
 			Object.assign(frame.style,{position:'',visibility:'',left:'',top:'',width:'100%',height:'100%'});

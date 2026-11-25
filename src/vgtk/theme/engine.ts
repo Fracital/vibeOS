@@ -189,6 +189,7 @@ export class ThemeEngine {
 					if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&value==='none'){key='--vgtk-indicator-mask';value='none';}
 					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-recolor\(url\([^)]*\)\)$/.test(value)){key='--vgtk-indicator-mask';value=value.slice(13,-1);}
 					else if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
+					else if(/^-GtkButtonBox-child-(?:min-(?:width|height)|internal-pad-[xy])$/.test(key))key='--vgtk-buttonbox-'+key.slice(14);
 					else if(key==='-gtk-outline-radius')key='outline-radius';
 					else{unsupported.add(key);continue;}
 				}

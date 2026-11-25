@@ -2,6 +2,7 @@
 // Toplevel widgets are content only; the existing desktop WM owns frames.
 import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
+import { GtkButtonBox } from './buttonBox';
 import { GtkButton } from './button';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkSettings } from './misc';
@@ -50,7 +51,7 @@ export class GtkWindow extends GtkBin {
 
 export class GtkDialog extends GtkWindow {
 	private readonly content: GtkBox;
-	private readonly actions: GtkBox;
+	private readonly actions: GtkButtonBox;
 	private readonly buttons = new Map<number, GtkButton>();
 	private previousFocus?: HTMLElement;
 	constructor(properties: WidgetProperties = {}) {
@@ -60,7 +61,7 @@ export class GtkDialog extends GtkWindow {
 		layout.element.style.boxSizing='border-box';
 		this.content = new GtkBox({ orientation: 'vertical', visible: true });
 		this.content.element.style.minHeight='0';
-		this.actions = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
+		this.actions = new GtkButtonBox({ orientation: 'horizontal', spacing: 6, visible: true, 'layout-style':'end' });
 		this.actions.element.style.justifyContent = 'flex-end';
 		this.actions.element.classList.add('dialog-action-area');
 		layout.packStart(this.content, true, true);
@@ -91,10 +92,10 @@ export class GtkDialog extends GtkWindow {
 		this.layoutActions();
 		return button;
 	}
-	getActionArea():GtkBox{return this.actions;}
+	getActionArea():GtkButtonBox{return this.actions;}
 	private layoutActions():void{
 		const help=this.buttons.get(-11);
-		if(help){this.actions.reorderChild(help,0);help.element.style.marginInlineEnd='auto';}
+		if(help)this.actions.setChildSecondary(help,true);
 	}
 	setAlternativeButtonOrder(...ids:number[]):void{
 		if(!GtkSettings.getDefault().getProperty('gtk-alternative-button-order'))return;
