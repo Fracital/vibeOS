@@ -41,6 +41,41 @@ Wrangler uses the login on the machine (`npx wrangler@4.167.0 login`) or
   2026-11-23.
 - `_headers` (COOP `same-origin`, COEP `credentialless`) works as on Pages.
 
+## Caching
+
+`public/_headers` sets how long a browser keeps each file:
+
+- `/_astro/*`: `public, max-age=31536000, immutable`. Vite names every file
+  there after its content hash.
+- `/native/v/<16 hex>/*`: the same. `npm run build` ends with
+  `tooling/version-native.mjs`, which hashes the protected bytes of
+  `dist/native/session/`, links every file into `dist/native/v/<hash>/` and
+  writes `/native/session.json` (`{"base": "/native/v/<hash>/"}`).
+  `src/dom/nativeSession.ts` reads that file (`no-cache`) and loads the
+  session frame from the folder it names. The session's loaders fetch
+  relative to the frame, so a loader and its `.wasm` always come from the
+  same build. The leak gate accepts a script there only when it is
+  byte-identical to its listed `native/session/` original.
+- Everything else under `/native/`: `no-cache`, revalidated on every load.
+  `/native/session/` stays for the tooling that checks it
+  (`tooling/deploy.mjs`, the smoke tests) and for tabs of an earlier deploy:
+  a tab whose folder is gone after a deploy starts its next session from
+  `/native/session/`. A session already running in such a tab fails to start
+  a program it has not loaded yet, until the tab is reloaded.
+
+`src/dom/nativeHost.ts` and `src/dom/nativeApplications.ts` fetch
+`programs.json`, `rootfs.json` and `rootfs.data` before the lookup answers,
+so they still read those from `/native/session/` and revalidate them.
+
+Measured 2026-11-25, headless Chromium 1255 and Firefox 153, 3 repeat visits
+each, interleaved: the live site (fixed folder) revalidated 50 to 73 files in
+Chromium and 106 to 136 in Firefox before the native shell was up; this build
+(served by `check-production.mjs --serve` on devbox) revalidated 49 and 44
+to 50, and loaded 81 to 84 session files from `/native/v/` with no request
+to the server. On the live site with `/native/session/*` stored as immutable
+(rewritten on the first visit), Firefox brought the native shell up 1.4 to
+5.4 s sooner than with the fixed folder.
+
 ## Rolling back
 
 ```bash

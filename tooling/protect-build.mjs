@@ -83,11 +83,18 @@ const selfTest = async () => {
 		writeFileSync(join(build, 'index.html'), '<!doctype html><title>t</title><script>var greeting = "hello"; console.log(greeting);</script><script type="module" src="main.js"></script>');
 		writeFileSync(join(build, 'main.js'), 'export const add = (a, b) => a + b; console.log(add(1, 2), "main");\n');
 		writeFileSync(join(build, 'session/hot.js'), 'export const twice = (a) => a * 2; console.log(twice(2), "hot");\n');
+		mkdirSync(join(build, 'native/session'), {recursive: true});
+		writeFileSync(join(build, 'native/session/warm.js'), 'export const thrice = (a) => a * 3; console.log(thrice(2), "warm");\n');
 		const config = join(dir, 'estrogen.toml');
-		writeFileSync(config, "[proxy]\nnames = ['__vibeos_no_proxy_substitution_3c9e']\nvendor = []\n\n[options]\ninline_vm = true\nno_vm_globs = ['session/hot.js']\nrequire_vm = false\n");
+		writeFileSync(config, "[proxy]\nnames = ['__vibeos_no_proxy_substitution_3c9e']\nvendor = []\n\n[options]\ninline_vm = true\nno_vm_globs = ['session/hot.js', 'native/session/warm.js']\nrequire_vm = false\n");
 		const exempt = await vmExemptions(config);
 		const run = protect(build, ['--quiet', '-c', config]);
 		if(run.status !== 0 || !run.report)return [`estrogen exited ${run.status} on the scratch build`];
+		// the versioned copy tooling/version-native.mjs makes after protection
+		const copy = join(build, 'native/v/0123456789abcdef/warm.js');
+		mkdirSync(dirname(copy), {recursive: true});
+		const warm = readFileSync(join(build, 'native/session/warm.js'));
+		writeFileSync(copy, warm);
 		const clean = await check(build, run.report, exempt);
 		if(clean.length)problems.push(`the clean scratch build fails: ${clean.join('; ')}`);
 		const expectFailure = async (what, mutate, undo, list = exempt) => {
@@ -100,6 +107,7 @@ const selfTest = async () => {
 		const html = readFileSync(join(build, 'index.html'), 'utf8');
 		await expectFailure('an unprotected inline script', () => writeFileSync(join(build, 'index.html'), html + '<script>console.log("plain")</script>'), () => writeFileSync(join(build, 'index.html'), html));
 		await expectFailure('a no_vm_globs entry missing from its served directory', () => {}, () => {}, [...exempt, 'session/typo.js']);
+		await expectFailure('a versioned copy with other bytes than its original', () => writeFileSync(copy, Buffer.concat([warm, Buffer.from('\n')])), () => writeFileSync(copy, warm));
 		await expectFailure('a VM chunk listed in no_vm_globs', () => {}, () => {}, [...exempt, 'main.js']);
 		writeFileSync(config, "[options]\nno_vm_globs = ['session/*.js']\n");
 		try {

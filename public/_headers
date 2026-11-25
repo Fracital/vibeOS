@@ -7,6 +7,13 @@
 /native/*
   Cache-Control: no-cache
 
+# the session's content-addressed copy (tooling/version-native.mjs): the
+# folder name is the hash of its files, so a URL never changes its bytes. The
+# detach drops the no-cache of the /native/* rule above.
+/native/v/*
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
 # Vite names every bundle and stylesheet here after its content hash, so a URL
 # never changes its bytes: no revalidation on a repeat visit
 /_astro/*

@@ -31,7 +31,28 @@ import {
 	nativeThunarIcon,
 } from './nativeGtk';
 
-export const nativeSessionBase = '/native/session/';
+// the folder the session is served from. The build copies /native/session/
+// to /native/v/<hash of its bytes>/, served immutable, and names it in
+// /native/session.json (tooling/version-native.mjs), so a repeat visit
+// revalidates none of the session's files. A live binding: nativeHost.ts and
+// nativeApplications.ts read it when they fetch.
+const fixedBase = '/native/session/';
+export let nativeSessionBase = fixedBase;
+const versionedBase = /^\/native\/v\/[0-9a-f]{16}\/$/;
+let baseLookup: Promise<void> | null = null;
+const lookUpBase = (): Promise<void> =>
+	(baseLookup ??= (async () => {
+		try {
+			const response = await fetch('/native/session.json', { cache: 'no-cache' });
+			// a build without the copy (dev, lite) answers with the page itself
+			if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) return;
+			const { base } = (await response.json()) as { base?: unknown };
+			if (typeof base === 'string' && versionedBase.test(base)) nativeSessionBase = base;
+		} catch {
+			// the fixed folder serves the same files
+		}
+	})());
+if (typeof __VIBEOS_NATIVE__ !== 'undefined' && __VIBEOS_NATIVE__) void lookUpBase();
 const sessionRuntime = 'session';
 const sessionEntry = 'index.html';
 const sessionDocs = 'docs/VIBEOS_SESSION.md';
@@ -423,7 +444,14 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 	session.ready = (async () => {
 		let staged = false;
 		try {
+			await lookUpBase();
 			staged = await readManifest(controller.signal);
+			// a tab of an earlier deploy names a folder that deploy took
+			// along: start from the fixed one
+			if (!staged && nativeSessionBase !== fixedBase) {
+				nativeSessionBase = fixedBase;
+				staged = await readManifest(controller.signal);
+			}
 		} catch (error) {
 			console.warn('vibeOS session: manifest check failed', error);
 		}
