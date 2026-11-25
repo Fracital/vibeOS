@@ -127,3 +127,13 @@ full upstream terminal differential: GTK-backed rendering, palette OSC
 commands, pixel-dependent window reports, selection, size, input and the
 remaining vte.cc paths are not yet complete. Unsupported active operations
 are recorded in pendingCommands rather than silently claimed as complete.
+
+### Stage 2: selection and resize model
+
+Ported logical selection endpoint resolution, character/word/line/block
+selection and selected text extraction, selection invalidation when text
+changes, screen resize and reflow marker handling, scrollback resize and
+scroll position. Nine terminal model tests pass, including three new
+selection/resize tests. BiDi visual selection, GLib exact Unicode word
+classification, pointer/clipboard integration and PTY pause while selecting
+remain pending. These tests do not establish upstream Terminal parity.

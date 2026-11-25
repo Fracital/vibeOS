@@ -11,6 +11,7 @@ import { ParserInput, SeqType } from './parser-state.ts';
 import { unicharWidth } from './unicode-width.ts';
 import { appendUnichar } from './vteunistr.ts';
 import { TerminalSequences } from './vteseq.ts';
+import { Selection } from './selection.ts';
 
 export const clamp = (n: number, lo: number, hi: number) => Math.max(lo,Math.min(n,hi));
 const lineDrawingMap = [0x0020,0x25c6,0x2592,0x2409,0x240c,0x240d,0x240a,0x00b0,
@@ -65,6 +66,7 @@ export class Terminal {
 	readonly region: ScrollingRegion;
 	readonly tabstops: Tabstops;
 	readonly sequences: TerminalSequences;
+	readonly selection: Selection;
 	defaults=basicCell.clone();
 	colorDefaults=basicCell.clone();
 	replacements=[false,false];
@@ -79,6 +81,7 @@ export class Terminal {
 	readonly paletteOverrides=new Map<number,string>();
 	readonly pendingCommands=new Set<number>();
 	scrollOnOutput=false;
+	rewrapOnResize=true;
 	constructor(public columns=80,public rows=24,public scrollbackLines=10000,
 		public readonly events: TerminalEvents={}) {
 		this.normal=new Screen(rows,Math.max(scrollbackLines,rows),true);
@@ -86,7 +89,8 @@ export class Terminal {
 		this.screen=this.normal;
 		this.region=new ScrollingRegion(columns,rows);
 		this.tabstops=new Tabstops(columns);
-		this.sequences=new TerminalSequences(this);
+		this.sequences=new TerminalSequences(this);this.selection=new Selection(this);
+		this.alternate.rowData.resize(rows);
 		this.saveCursor(this.normal);this.saveCursor(this.alternate);
 	}
 	resetDefaultAttributes(resetOsc: boolean): void {
@@ -341,6 +345,69 @@ export class Terminal {
 		newScreen.cursor={row:row+newScreen.insertDelta,col:s.cursor.col};
 		newScreen.advanced=s.advanced;this.screen=newScreen;this.ensureRow();
 	}
+
+	screenSetSize(s:Screen,oldColumns:number,oldRows:number,rewrap:boolean):void {
+		const ring=s.rowData;
+		if(this.selection.block&&rewrap&&oldColumns!==this.columns)this.selection.deselectAll();
+		const wasTop=Math.ceil(s.scrollDelta)===ring.delta(),wasBottom=Math.trunc(s.scrollDelta)===s.insertDelta;
+		const saved={row:s.saved.row+s.insertDelta,col:s.saved.col},belowViewport={row:Math.trunc(s.scrollDelta)+oldRows,col:0};
+		const belowParagraph={row:s.cursor.row+1,col:0};
+		while(belowParagraph.row<ring.next()&&ring.isSoftWrapped(belowParagraph.row-1))belowParagraph.row++;
+		const markers=[saved,belowViewport,belowParagraph,s.cursor];
+		const selection=s===this.screen?this.selection.resolved:undefined;
+		if(selection)markers.push(selection.start,selection.end);
+		const oldTopLines=belowParagraph.row-s.insertDelta;
+		if(rewrap&&oldColumns!==this.columns)ring.rewrap(this.columns,markers);
+		if(ring.length()>this.rows){
+			s.insertDelta=ring.next()-this.rows;
+			const newTopLines=belowParagraph.row-s.insertDelta;
+			const drop=Math.min(ring.length()-this.rows,ring.next()-belowParagraph.row,oldTopLines-newTopLines);
+			if(drop>0)ring.shrink(s.insertDelta+this.rows-drop-ring.delta());
+		}
+		let newScroll:number;
+		if(ring.length()<=this.rows){s.insertDelta=ring.delta();newScroll=s.insertDelta;}
+		else{
+			s.insertDelta=ring.next()-this.rows;
+			if(wasBottom)newScroll=s.insertDelta;
+			else if(wasTop)newScroll=ring.delta();
+			else newScroll=belowViewport.row-this.rows+(s.scrollDelta-Math.floor(s.scrollDelta));
+		}
+		s.saved.row=saved.row-s.insertDelta;s.saved.col=saved.col;
+		s.scrollDelta=clamp(newScroll,ring.delta(),s.insertDelta);
+	}
+	setScrollbackLines(lines:number):void {
+		if(lines<0)lines=0x7fffffff;
+		this.scrollbackLines=lines;
+		const s=this.normal,max=Math.max(lines,this.rows);
+		let next=Math.max(this.screen.cursor.row+1,s.rowData.next());
+		s.rowData.resize(max);
+		const low=s.rowData.delta(),high=max+Math.min(0x7fffffff-max,low-this.rows+1);
+		s.insertDelta=clamp(s.insertDelta,low,high);s.scrollDelta=clamp(s.scrollDelta,low,s.insertDelta);
+		next=Math.min(next,s.insertDelta+this.rows);
+		if(s.rowData.next()>next)s.rowData.shrink(next-low);
+		const a=this.alternate;a.rowData.resize(this.rows);
+		a.scrollDelta=a.insertDelta=a.rowData.delta();
+		if(a.rowData.next()>a.insertDelta+this.rows)a.rowData.shrink(this.rows);
+	}
+	setSize(columns:number,rows:number):void {
+		this.updateInsertDelta();
+		const oldColumns=this.columns,oldRows=this.rows;
+		this.columns=columns;this.rows=rows;this.tabstops.resize(columns);
+		if(oldColumns!==columns||oldRows!==rows){
+			this.region.resetWithSize(columns,rows);this.modesPrivate.setNamed('DEC_ORIGIN',false);
+			this.normal.rowData.setVisibleRows(rows);this.alternate.rowData.setVisibleRows(rows);
+			this.screenSetSize(this.normal,oldColumns,oldRows,this.rewrapOnResize);
+			if(this.screen===this.alternate)this.screenSetSize(this.alternate,oldColumns,oldRows,false);
+			this.setScrollbackLines(this.scrollbackLines);
+			const ring=this.screen.rowData;
+			this.screen.cursor.row=clamp(this.screen.cursor.row,ring.delta(),Math.max(ring.delta(),ring.next()-1));
+		}
+		this.events.changed?.();
+	}
+	setScrollValue(value:number):void {
+		this.screen.scrollDelta=clamp(value,this.screen.rowData.delta(),this.screen.insertDelta);this.events.changed?.();
+	}
+
 	feed(bytes: Uint8Array): void {
 		const atBottom=this.screen.scrollDelta===this.screen.insertDelta;
 		this.input.feed(bytes,(type,seq)=>{
@@ -349,6 +416,7 @@ export class Terminal {
 			if(type!==SeqType.GRAPHIC)this.lastGraphic=0;
 		});
 		this.updateInsertDelta();
+		this.selection.deselectIfChanged();
 		if(atBottom||this.scrollOnOutput)this.screen.scrollDelta=this.screen.insertDelta;
 		this.events.changed?.();
 	}
@@ -361,6 +429,7 @@ export class Terminal {
 		for(let i=0;i<256;i++)this.paletteOverrides.delete(i);
 		this.resetDefaultAttributes(true);this.replacements=[false,false];this.replacement=0;
 		if(clearHistory){
+			this.selection.deselectAll();this.selection.selecting=false;
 			this.screen=this.normal;
 			for(const s of [this.normal,this.alternate]){
 				s.insertDelta=s.scrollDelta=s.rowData.reset();s.cursor={row:s.insertDelta,col:0};s.advanced=false;

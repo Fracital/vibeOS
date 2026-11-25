@@ -72,3 +72,45 @@ test('mode reports, cursor style, status strings, title and hyperlink state',()=
 	assert.equal(t.screen.rowData.index(0).cells[1].attr.hyperlinkIdx,0);
 	assert.equal(t.pendingCommands.size,0);
 });
+test('selection endpoints, soft paragraphs, word classes and tabs',()=>{
+	const t=new Terminal(8,4);
+	feed(t,'abcdefghij\r\nX\tY');
+	const sel=t.selection;
+	sel.startSelection({row:1,col:0,half:0},'word');
+	assert.equal(sel.getSelectedText(),'abcdefghij');
+	sel.maybeEndSelection();
+	sel.startSelection({row:2,col:0,half:0},'line');
+	assert.equal(sel.getSelectedText(),'X\tY\n');
+	sel.maybeEndSelection();
+	sel.selectAll();
+	assert.equal(sel.getSelectedText(),'abcdefghij\nX\tY\n');
+	feed(t,'\x1b[1;1HZ');assert.equal(sel.resolved,undefined);
+});
+test('selection does not split wide cells, and trailing empty cells are omitted',()=>{
+	const t=new Terminal(12,4);
+	feed(t,'a中b\x1b[44m\x1b[K');
+	const sel=t.selection;
+	sel.startSelection({row:0,col:1,half:1},'char');
+	sel.modifySelection({row:0,col:2,half:0});
+	assert.equal(sel.getSelectedText(),'中');
+	sel.maybeEndSelection();
+	sel.selectAll();assert.equal(sel.getSelectedText(),'a中b\n');
+});
+test('normal screen resize reflows data and selection; alternate never reflows',()=>{
+	const t=new Terminal(8,4);
+	feed(t,'abcdefghijklm\r\nend');
+	t.selection.selectText({row:0,col:2},{row:1,col:3});
+	assert.equal(t.selection.getSelectedText(),'cdefghijk');
+	t.setSize(5,4);
+	assert.equal(t.selection.getSelectedText(),'cdefghijk');
+	assert.equal(t.getXtermCursorColumn(),3);
+	assert.equal(text(t,0),'abcde');assert.equal(text(t,1),'fghij');assert.equal(text(t,2),'klm');assert.equal(text(t,3),'end');
+	t.setSize(13,4);
+	assert.equal(t.selection.getSelectedText(),'cdefghijk');
+	assert.equal(text(t,0),'abcdefghijklm');assert.equal(text(t,1),'end');
+	feed(t,'\x1b[?1049h\x1b[Habcdefgh');
+	t.setSize(5,4);
+	assert.equal(text(t,0),'abcdefgh');
+	feed(t,'\x1b[?1049l');
+	assert.equal(text(t,0),'abcde');
+});
