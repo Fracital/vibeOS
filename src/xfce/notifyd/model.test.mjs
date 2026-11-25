@@ -117,7 +117,7 @@ test('critical and zero-timeout notifications do not expire', () => {
 
 import { XfceNotifyDaemon } from './xfce-notify-daemon.ts';
 
-async function daemonFixture(initial = [], options = {}) {
+async function daemonFixture(initial = [], options = {}, resetError = undefined) {
 	const clock = new FakeClock();
 	const settings = new Map(initial);
 	const events = [];
@@ -128,7 +128,7 @@ async function daemonFixture(initial = [], options = {}) {
 		hasProperty: async (key) => settings.has(key),
 		getProperty: async (key, fallback) => settings.get(key) ?? fallback,
 		setProperty: async (key, value) => { settings.set(key, value); },
-		resetProperty: async (key) => { settings.delete(key); },
+		resetProperty: async (key) => { if (key === '/backlog' && resetError) throw resetError; settings.delete(key); },
 		prefetch: async () => {},
 		connect: (_, callback) => { changed = callback; return 1; },
 		disconnect: () => { changed = undefined; },
@@ -158,6 +158,13 @@ async function daemonFixture(initial = [], options = {}) {
 		change: (key, value) => { settings.set(key, value); changed(channel, key, value); },
 	};
 }
+
+test('fresh-profile missing backlog is a nonfatal startup cleanup', async () => {
+	const error = Object.assign(new Error('Property does not exist'), { name: 'org.xfce.Xfconf.Error.PropertyNotFound' });
+	const { daemon } = await daemonFixture([], {}, error);
+	daemon.dispose();
+	await assert.rejects(daemonFixture([], {}, new Error('disconnected')), /disconnected/);
+});
 
 const request = (overrides = {}) => ({
 	appName: 'Test', replacesId: 0, appIcon: '', summary: 'Summary', body: 'Body',

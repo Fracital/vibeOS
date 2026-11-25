@@ -557,7 +557,15 @@ export class XfceNotifyDaemon {
 			this.settingsChanged(path, await channel.getProperty(path));
 		}
 		for (const [path] of settings) this.settingsChanged(path, await channel.getProperty(path));
-		await channel.resetProperty('/backlog', true);
+		// The upstream xfconf reset is a void, best-effort cleanup. In a
+		// fresh profile the recursive property may not exist at all.
+		try {
+			await channel.resetProperty('/backlog', true);
+		} catch (error) {
+			if (typeof error !== 'object' || error === null ||
+				(!('name' in error && error.name === 'org.xfce.Xfconf.Error.PropertyNotFound') &&
+				 !('dbusName' in error && error.dbusName === 'org.xfce.Xfconf.Error.PropertyNotFound'))) throw error;
+		}
 		this.settingsHandler = channel.connect('property-changed', (_, path, value) => this.settingsChanged(path, value));
 	}
 
