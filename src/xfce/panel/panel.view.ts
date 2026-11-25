@@ -14,6 +14,8 @@ import { ShowDesktopView } from './plugins/showdesktop/showdesktop.view.ts';
 import { TasklistView } from './plugins/tasklist/tasklist.view.ts';
 import { PagerView } from './plugins/pager/pager.view.ts';
 import { SnPluginView } from './plugins/systray/sn-plugin.view.ts';
+import { ActionsView, ActionConfirmationView } from './plugins/actions/actions.view.ts';
+import type { ActionConfirmation } from './plugins/actions/actions.ts';
 import { ClockView } from './plugins/clock/clock.view.ts';
 import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
 
@@ -39,10 +41,12 @@ export function createView(context: ViewContext): ViewProgram {
 	const tasklists = new Map<number, { widget: TasklistView; panel: PanelWindowView }>();
 	const pagers = new Map<number, {widget:PagerView; panel:PanelWindowView}>();
 	const trays=new Map<number,{widget:SnPluginView;panel:PanelWindowView}>();
+	const confirmations=new Map<number,{widget:ActionConfirmationView;unmount:()=>void}>();
 	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
 
 	function clear() {
+		for(const c of confirmations.values()){c.unmount();c.widget.destroy();}confirmations.clear();
 		for (const panel of panels.values()) panel.destroy();
 		panels.clear();
 		showingDesktop.clear();
@@ -116,6 +120,9 @@ export function createView(context: ViewContext): ViewProgram {
 				} else if (data.name === 'systray') {
 					const widget=new SnPluginView(plugin.properties,metrics.getSize(),metrics.nrows,metrics.getIconSize(),model.horizontal,send,()=>view.relayout());
 					widget.update(data.state);view.itembar.insert(plugin.id,widget,ChildOption.None);trays.set(plugin.id,{widget,panel:view});
+				} else if (data.name === 'actions') {
+					const [a,b]=anchors(model.snapPosition,model.horizontal);
+					view.itembar.insert(plugin.id,new ActionsView(data.state,model.mode,metrics.getSize(),metrics.nrows,metrics.getIconSize(),a,b,name=>send('activate',name)),ChildOption.None);
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
@@ -156,6 +163,18 @@ export function createView(context: ViewContext): ViewProgram {
 					tasklist?.widget.update(payload.data.buttons);
 					tasklist?.panel.relayout();
 				}
+			}
+			if(message.type==='action-confirmation'){
+				const {id,state}=message.payload as unknown as {id:number;state:ActionConfirmation|null};
+				const old=confirmations.get(id);
+				if(!state){if(old){old.unmount();old.widget.destroy();confirmations.delete(id);}return;}
+				if(old){old.widget.updateConfirmation(state);return;}
+				const monitor=display!.monitors().find(m=>m.primary)??display!.monitors()[0];
+				if(!monitor)return;
+				const widget=new ActionConfirmationView(state,accept=>context.send('plugin-event',{id,event:'confirmation',value:accept}));
+				const unmount=display!.mountPopup('panel-confirm-'+id,widget.element,monitor.id);
+				widget.element.style.position='fixed';widget.element.style.left=(monitor.x+monitor.width/2)+'px';widget.element.style.top=(monitor.y+monitor.height/2)+'px';widget.element.style.transform='translate(-50%,-50%)';
+				confirmations.set(id,{widget,unmount});widget.present();
 			}
 			if (message.type === 'error') console.error('Native panel:', message.payload);
 		},

@@ -12,6 +12,7 @@ import { TasklistWidget, type TaskButton } from './plugins/tasklist/tasklist-wid
 import { PagerPlugin, type PagerState } from './plugins/pager/pager.ts';
 import { SnPlugin, type SnState } from './plugins/systray/sn-plugin.ts';
 import { SnConfig } from './plugins/systray/sn-config.ts';
+import { ActionsPlugin, type ActionsState } from './plugins/actions/actions.ts';
 import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 
 export type PanelPluginData =
@@ -21,7 +22,8 @@ export type PanelPluginData =
 	| { name: 'clock'; state: ClockState }
 	| { name: 'tasklist'; buttons: TaskButton[] }
 	| { name: 'pager'; state: PagerState }
-	| {name:'systray';state:SnState};
+	| {name:'systray';state:SnState}
+	| {name:'actions';state:ActionsState};
 
 export interface PanelSnapshot {
 	config: PanelConfiguration;
@@ -35,6 +37,7 @@ export class PanelWorker implements WorkerProgram {
 	private readonly tasklists = new Map<number, TasklistWidget>();
 	private readonly pagers = new Map<number, PagerPlugin>();
 	private readonly trays = new Map<number, SnPlugin>();
+	private readonly actions=new Map<number,ActionsPlugin>();
 	private readonly clocks = new Map<number, ClockPlugin>();
 	private data: Record<number, PanelPluginData> = {};
 	private config: PanelConfiguration = { panels: [], darkMode: false };
@@ -95,6 +98,7 @@ export class PanelWorker implements WorkerProgram {
 		const tasklists = new Map<number, TasklistWidget>();
 		const pagers = new Map<number, PagerPlugin>();
 		const trays = new Map<number,SnPlugin>();
+		const actions=new Map<number,ActionsPlugin>();
 		const clocks = new Map<number, ClockPlugin>();
 		const data: Record<number, PanelPluginData> = {};
 		const scale = this.ctx.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
@@ -131,6 +135,9 @@ export class PanelWorker implements WorkerProgram {
 				} else if (plugin.name === 'systray') {
 					const tray=new SnPlugin(new SnConfig(plugin.properties,metrics.getSize(),metrics.nrows,metrics.getIconSize()),this.ctx.services.statusIcons,this.ctx.services.icons,scale);
 					trays.set(plugin.id,tray);data[plugin.id]={name:'systray',state:await tray.snapshot()};
+				} else if (plugin.name === 'actions') {
+					const action=new ActionsPlugin(this.ctx.services,plugin.properties,scale,metrics.getIconSize(),state=>this.ctx.send('action-confirmation',{id:plugin.id,state} as unknown as CloneValue),message=>this.ctx.send('error',message));
+					actions.set(plugin.id,action);data[plugin.id]={name:'actions',state:await action.snapshot()};
 				} else if (plugin.name === 'clock') {
 					const env = this.ctx.services.env;
 					const rawLocale = env?.LC_ALL || env?.LC_TIME || env?.LANG || 'C';
@@ -163,6 +170,8 @@ export class PanelWorker implements WorkerProgram {
 		for (const [id, plugin] of pagers) this.pagers.set(id, plugin);
 		this.trays.clear();
 		for(const [id,tray] of trays)this.trays.set(id,tray);
+		for(const action of this.actions.values())action.dispose();
+		this.actions.clear();for(const [id,action] of actions)this.actions.set(id,action);
 		this.data = data;
 		this.config = config;
 		this.sendSnapshot();
@@ -182,6 +191,9 @@ export class PanelWorker implements WorkerProgram {
 			return;
 		}
 		if (message.type !== 'plugin-event') return;
+		const action=this.actions.get(payload.id);
+		if(action&&payload.event==='activate'&&typeof payload.value==='string')await action.actionActivate(payload.value);
+		if(action&&payload.event==='confirmation'&&typeof payload.value==='boolean')await action.respond(payload.value);
 		const tray=this.trays.get(payload.id);
 		if(tray&&typeof payload.value==='string'){
 			const args:unknown=JSON.parse(payload.value);
@@ -220,6 +232,7 @@ export class PanelWorker implements WorkerProgram {
 		this.tasklists.clear();
 		this.pagers.clear();
 		this.trays.clear();
+		for(const action of this.actions.values())action.dispose();this.actions.clear();
 		for (const clock of this.clocks.values()) clock.dispose();
 		this.clocks.clear();
 	}
