@@ -10,6 +10,8 @@ import { launchBrowser, openPage, pause } from './cdp-browser.mjs';
 const firefox = process.argv.includes('--firefox');
 const inspect = process.argv.includes('--inspect');
 const panelOnly = process.argv.includes('--panel-only');
+const extraOnly = process.argv.includes('--extra-only');
+const extras = extraOnly || process.argv.includes('--extras');
 const port = Number(process.env.VIBEOS_CDP_PORT);
 const url = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4321/';
 const shots = new URL('../.parity/gtk-input/', import.meta.url).pathname;
@@ -180,12 +182,85 @@ const ids = async () => {
 	return result.stdout.split('\n').filter(line => /^\d+$/.test(line.trim())).map(Number);
 };
 
+// Seed two actual application entries in a fresh browser profile, then
+// reorder their native GtkTreeView rows and read the persisted xfconf data.
+async function testExtraLists() {
+	const config = async (args) => {
+		const r = await session(`s=>s.xfconfQuery(${JSON.stringify(['-c','xfce4-panel',...args])})`);
+		assert.equal(r?.code, 0, JSON.stringify(r));
+		return r.stdout.trim();
+	};
+	const items = '/plugins/plugin-13/items';
+	await config(['-p',items,'-a','-t','string','-s','xfce4-terminal-emulator.desktop','-t','string','-s','xfce4-file-manager.desktop']);
+	const launcherOrder = async () => (await config(['-p',items])).split('\n').filter(v=>v.endsWith('.desktop'));
+	await pause(700);
+	console.log('launcher initial',await launcherOrder());
+	await launch(['xfce4-panel','--preferences=2']);
+	const pref = await poll('Panel Preferences',()=>windowRect('Panel Preferences'));
+	await pause(700);
+	await page.click(pref.x + 237,pref.y + 72);
+	await pause(500);
+	await screenshot('launcher-panel-items');
+	await page.click(pref.x + 112,pref.y + 169);
+	await page.click(pref.x + 132,pref.y + 462);
+	const launcher = await poll('Launcher dialog',()=>windowRect('Launcher'));
+	await pause(600);
+	console.log('Launcher dialog',launcher,'order',await launcherOrder());
+	await screenshot('launcher-items');
+	if (!inspect) {
+		const [x,y,dx,dy] = [112,64,0,56];
+		const before = await launcherOrder();
+		assert.equal(before.length, 2);
+		await page.drag(launcher.x+x,launcher.y+y,dx,dy);
+		const after = await poll('launcher order changed',launcherOrder,v=>JSON.stringify(v)!==JSON.stringify(before),15000);
+		assert.deepEqual(after,[before[1],before[0],...before.slice(2)]);
+		console.log('PASS launcher',before,after);
+		await screenshot('launcher-reordered');
+	}
+	await closeWindow(launcher.id);
+	await closeWindow(pref.id);
+	await launch(['xfce4-panel','--add=whiskermenu']);
+	await pause(900);
+	await screenshot('whisker-choose-panel');
+	const choose = await poll('Add New Item',()=>windowRect('Add New Item'));
+	await page.click(choose.x+242,choose.y+88);
+	const newId = await poll('Whisker plugin added',async()=>{
+		const all=(await config(['-p','/panels/panel-1/plugin-ids'])).split('\n').filter(v=>/^\d+$/.test(v));
+		for(const id of all.filter(x=>Number(x)>18)) {
+			if ((await config(['-p','/plugins/plugin-'+id])) === 'whiskermenu')return id;
+		}
+		return null;
+	});
+	console.log('whisker plugin',newId);
+	const favorites='/plugins/plugin-'+newId+'/favorites';
+	await config(['-p',favorites,'-n','-a','-t','string','-s','xfce4-terminal-emulator.desktop','-t','string','-s','xfce4-file-manager.desktop']);
+	await config(['-p','/plugins/plugin-'+newId+'/view-mode','-n','-t','int','-s','1']);
+	await page.click(1267,12);
+	await pause(1200);
+	const menu=await poll('Whisker menu',async()=> (await tops())?.find(t=>t.visible && t.title === 'Whisker Menu'));
+	console.log('whisker menu',menu,'favorites',await config(['-p',favorites]));
+	await screenshot('whisker-favorites');
+	if (!inspect) {
+		const favoriteOrder=async()=> (await config(['-p',favorites])).split('\n').filter(v=>v.endsWith('.desktop'));
+		const before=await favoriteOrder();
+		assert.deepEqual(before,['xfce4-terminal-emulator.desktop','xfce4-file-manager.desktop']);
+		await page.drag(menu.x+110,menu.y+108,0,54);
+		await pause(700);
+		await screenshot('whisker-reordered');
+		await page.key('Escape');
+		const after=await poll('Whisker favorites reordered',favoriteOrder,v=>JSON.stringify(v)!==JSON.stringify(before),15000);
+		assert.deepEqual(after,[before[1],before[0],...before.slice(2)]);
+		console.log('PASS whisker favorites',before,after);
+	}
+
+}
+
 try {
 	await page.goto(url);
 	await poll('native shell', () => page.eval("document.querySelector('#vibeos-root')?.dataset.nativeShell"), v => v === 'native', 180000);
 	await page.eval("document.querySelector('.vo-welcome .vo-welcome-button.vo-welcome-primary')?.click()");
 	console.log('PASS', engine, 'native shell booted');
-	if (!panelOnly) {
+	if (!panelOnly && !extraOnly) {
 		await launch(['xfrun4']);
 		const run = await poll('run dialog', async () => (await tops())?.find(t => t.visible && !t.temp && (t.app_id === 'xfce4-appfinder' || t.app_id === 'xfrun4')));
 		const runRect = await poll('run dialog canvas', () => windowRect(run.title));
@@ -225,41 +300,45 @@ try {
 		console.log('PASS', engine, 'Thunar File menu Escape');
 	}
 
-	await launch(['xfce4-panel', '--preferences']);
-	const pref = await poll('Panel Preferences', () => windowRect('Panel Preferences'));
-	await pause(500);
-	console.log('Panel Preferences canvas', pref);
-	await screenshot('panel-preferences');
-	// Offsets are relative to the native content (not the vibeOS titlebar).
-	await page.click(pref.x + 237, pref.y + 72);
-	await pause(700);
-	await screenshot('items-before');
-	const before = await ids();
-	assert.ok(before.length > 2, JSON.stringify(before));
-	console.log('Panel plugin order before drag', before);
-	if (!inspect) {
-		// Record the real and grabbed surface IDs for diagnostics. This wraps
-		// the input stream without changing any event or window state.
-		await session(`(s,w)=>{
-			const send = w.sendInput;
-			w.gtkInputTrace = [];
-			w.sendInput = function(type,args) {
-				if (['m','b','B','e','l'].includes(type)) {
-					w.gtkInputTrace.push([type,...args]);
-					if (w.gtkInputTrace.length > 100) w.gtkInputTrace.shift();
-				}
-				return send.call(this,type,args);
-			};
-			return true;
-		}`);
-		await page.drag(pref.x + 112, pref.y + 117, 0, 35);
-		await screenshot('items-after');
-		const after = await poll('panel order changed by dragging a row', ids, v => JSON.stringify(v) !== JSON.stringify(before), 12000);
-		assert.deepEqual(after, [before[1], before[0], ...before.slice(2)], 'first row moves after second row');
-		await page.drag(pref.x + 112, pref.y + 117, 0, 35);
-		await poll('reverse drag restores order', ids, v => JSON.stringify(v) === JSON.stringify(before), 12000);
-		console.log('PASS', engine, 'panel order changed by drag', before, '->', after, 'and restored');
+	if (!extraOnly) {
+		await launch(['xfce4-panel', '--preferences']);
+		const pref = await poll('Panel Preferences', () => windowRect('Panel Preferences'));
+		await pause(500);
+		console.log('Panel Preferences canvas', pref);
+		await screenshot('panel-preferences');
+		// Offsets are relative to the native content (not the vibeOS titlebar).
+		await page.click(pref.x + 237, pref.y + 72);
+		await pause(700);
+		await screenshot('items-before');
+		const before = await ids();
+		assert.ok(before.length > 2, JSON.stringify(before));
+		console.log('Panel plugin order before drag', before);
+		if (!inspect) {
+			// Record the real and grabbed surface IDs for diagnostics. This wraps
+			// the input stream without changing any event or window state.
+			await session(`(s,w)=>{
+				const send = w.sendInput;
+				w.gtkInputTrace = [];
+				w.sendInput = function(type,args) {
+					if (['m','b','B','e','l'].includes(type)) {
+						w.gtkInputTrace.push([type,...args]);
+						if (w.gtkInputTrace.length > 100) w.gtkInputTrace.shift();
+					}
+					return send.call(this,type,args);
+				};
+				return true;
+			}`);
+			await page.drag(pref.x + 112, pref.y + 117, 0, 35);
+			await screenshot('items-after');
+			const after = await poll('panel order changed by dragging a row', ids, v => JSON.stringify(v) !== JSON.stringify(before), 12000);
+			assert.deepEqual(after, [before[1], before[0], ...before.slice(2)], 'first row moves after second row');
+			await page.drag(pref.x + 112, pref.y + 117, 0, 35);
+			await poll('reverse drag restores order', ids, v => JSON.stringify(v) === JSON.stringify(before), 12000);
+			console.log('PASS', engine, 'panel order changed by drag', before, '->', after, 'and restored');
+		}
+		await closeWindow(pref.id);
 	}
+	if (extras) await testExtraLists();
 	assert.deepEqual(page.errors, [], 'uncaught browser errors');
 	assert.doesNotMatch((await session('(s,w)=>w.vibeosGtkLog?.join("\\n")')) ?? '', /vibeos-host: FAIL|RuntimeError|gdk_window_get_screen: assertion|gdk_screen_get_root_window: assertion/, 'native drag worker errors');
 } catch (error) {
