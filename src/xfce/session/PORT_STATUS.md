@@ -39,7 +39,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 184 translated browser paths, 221 not done.
+Inventory: 405 functions, 187 translated browser paths, 218 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -513,7 +513,7 @@ iceauth.ts; 1.0.11 Node wasm and native C differential; per-process production w
 
 ### iceauth/process.c
 
-iceauth.ts; duplicate linked-list memory corruption intentionally not reproduced, signal and error edge paths remain; guest pipe binary reference passed.
+iceauth.ts; duplicate linked-list memory corruption intentionally not reproduced, signal handlers translated, error edge paths remain; guest pipe binary reference passed.
 
 - [x] `binaryEqual` (DONE)
 - [x] `prefix` (DONE)
@@ -526,9 +526,9 @@ iceauth.ts; duplicate linked-list memory corruption intentionally not reproduced
 - [x] `read_auth_entries` (DONE)
 - [x] `cvthexkey` (DONE)
 - [x] `dispatch_command` (DONE)
-- [ ] `die` (NOT DONE)
-- [ ] `catchsig` (NOT DONE)
-- [ ] `register_signals` (NOT DONE)
+- [x] `die` (DONE)
+- [x] `catchsig` (DONE)
+- [x] `register_signals` (DONE)
 - [ ] `auth_initialize` (NOT DONE)
 - [ ] `write_auth_file` (NOT DONE)
 - [ ] `auth_finalize` (NOT DONE)

@@ -39,3 +39,27 @@ test('logout CLI calls the real service contract with fast flag',async()=>{
 	assert.deepEqual(await sessionCli.run(io,{bus:{call:async(...args)=>{calls.push(args);return [];}}}),{code:0});
 	assert.deepEqual(calls[0].slice(3),['Logout','bb',[false,false]]);
 });
+test('iceauth caught SIGINT, SIGHUP and SIGTERM abort edits and unlock without stdin EOF',async()=>{
+	for(const signal of [2,1,15]){
+		const kernel=new KernelFs({home:'/home/user'});await kernel.start();
+		const io=invocation(['iceauth','-f','auth','-v'],[],true);
+		let notify, release, listening=true, received=false;
+		io.onSignal=cb=>{notify=cb;return ()=>{listening=false;};};
+		io.stdin=(async function*(){
+			yield new TextEncoder().encode('add ICE "" net MIT-MAGIC-COOKIE-1 00ff\n');
+			received=true;
+			await new Promise(resolve=>{release=resolve;});
+		})();
+		const result=sessionCli.run(io,{guestAuthorityFs:()=>kernel});
+		while(!received) await new Promise(resolve=>setImmediate(resolve));
+		notify(signal);
+		try {
+			assert.deepEqual(await result,{code:0});
+			assert.equal(listening,false);
+			assert.equal(kernel.page('exists','/tmp/auth'),false);
+			assert.equal(kernel.page('exists','/tmp/auth-c'),false);
+			assert.equal(kernel.page('exists','/tmp/auth-l'),false);
+			assert.match(new TextDecoder().decode(Uint8Array.from(io.errors)),/\r\n\nAborting changes to authority file auth\n$/);
+		} finally { release(); }
+	}
+});

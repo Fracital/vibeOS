@@ -39,6 +39,27 @@ function cvthexkey(s: string): Uint8Array {
 function printHelp(topic?: string): string {
 	return '\n' + table.filter(([name]) => topic === undefined || name.startsWith(topic)).map(([, , help]) => help + '\n\n').join('');
 }
+// A guest pipe may remain open when the application catches a signal.
+// Do not wait for EOF before auth_finalize releases the authority lock.
+async function nextInput(iterator: AsyncIterator<Uint8Array>, signal?: AbortSignal): Promise<IteratorResult<Uint8Array>> {
+	if (!signal) return iterator.next();
+	if (signal.aborted) return {done:true,value:undefined};
+	let stop!: () => void;
+	const interrupted = new Promise<IteratorResult<Uint8Array>>(resolve => {
+		stop = () => resolve({done:true,value:undefined});
+		signal.addEventListener('abort',stop,{once:true});
+	});
+	try { return await Promise.race([iterator.next(),interrupted]); }
+	finally { signal.removeEventListener('abort',stop); }
+}
+async function closeInput(iterator: AsyncIterator<Uint8Array>, signal?: AbortSignal): Promise<void> {
+	const closed = iterator.return?.();
+	if (signal?.aborted) {
+		// An async generator cannot return until its outstanding next settles.
+		// The guest kernel owns and closes the actual stdin stream at exit.
+		void closed?.catch(()=>{});
+	} else await closed;
+}
 export async function runIceAuth(io: CommandIO, services: IceAuthServices): Promise<number> {
 	const { fs, locks } = services;
 	const program = io.argv[0] || 'iceauth';
@@ -95,6 +116,7 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 		if (ignoreLocks) { if (breakLocks) await locks.break(path); }
 		else unlock = await locks.acquire(path, 10, 2, breakLocks ? 0 : 600, io.signal);
 	} catch (error) {
+		if (io.caughtSignal?.() !== undefined) return 0;
 		err(program + ':  ' + (String(error).includes('timeout') ? 'timeout' : 'error') + ' in locking authority file ' + filename + '\n');
 		return 1;
 	}
@@ -156,7 +178,15 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 				if (!chunks) return;
 				const parts: Uint8Array[] = [];
 				let length = 0;
-				for await (const chunk of chunks) { parts.push(chunk); length += chunk.length; }
+				const iterator = chunks[Symbol.asyncIterator]();
+				try {
+					while (!io.signal?.aborted) {
+						const next = await nextInput(iterator,io.signal);
+						if (next.done) break;
+						parts.push(next.value); length += next.value.length;
+					}
+				} finally { await closeInput(iterator,io.signal); }
+				if (io.signal?.aborted) return;
 				const bytes = new Uint8Array(length);
 				let pos = 0;
 				for (const part of parts) { bytes.set(part,pos); pos += part.length; }
@@ -263,7 +293,7 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 							while (length < buffer.length) {
 								if (at === chunk.length) {
 									if (ended) break;
-									const next = await iterator.next();
+									const next = await nextInput(iterator,io.signal);
 									if (next.done) { ended = true; break; }
 									chunk = next.value;
 									at = 0;
@@ -273,7 +303,7 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 								buffer[length++] = byte;
 								if (byte === 10) break;
 							}
-							if (!length) break;
+							if (io.signal?.aborted || !length) break;
 							lineno++;
 							const bytes = buffer.subarray(0,length);
 							const nul = bytes.indexOf(0);
@@ -283,7 +313,7 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 							const words = line.slice(0,-1).trim().split(/[ \t\r\f\v]+/).filter(Boolean);
 							errors += await processCommand(src,lineno,words);
 						}
-					} finally { await iterator.return?.(); }
+					} finally { await closeInput(iterator,io.signal); }
 					return errors;
 				}
 				case 'exit': done = true; return 0;
@@ -294,7 +324,12 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 		const status = await processCommand(input,1,command);
 		dying ||= Boolean(io.signal?.aborted);
 		if (modified) {
-			if (dying) { if (verbose) err('\nAborting changes to authority file ' + filename + '\n'); }
+			if (dying) {
+				if (verbose) {
+					if (io.caughtSignal?.() !== undefined) err('\r\n');
+					err('\nAborting changes to authority file ' + filename + '\n');
+				}
+			}
 			else if (!allowed) err(program + ':  ' + filename + ' not writable, changes ignored\n');
 			else {
 				if (verbose) out((ignoreLocks?'Ignoring locks and writing':'Writing') + ' authority file ' + filename + '\n');
@@ -302,6 +337,6 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 				catch { err(program + ':  unable to write authority file ' + filename + '-n\n'); }
 			}
 		}
-		return dying && !io.signal?.aborted ? 0 : status || io.signal?.aborted ? 1 : 0;
+		return io.caughtSignal?.() !== undefined || (dying && !io.signal?.aborted) ? 0 : status || io.signal?.aborted ? 1 : 0;
 	} finally { await unlock?.(); }
 }

@@ -36,6 +36,18 @@ export const sessionCli = {
 			void writes.catch(()=>{});
 		};
 		const command = invocation.argv[0]?.split('/').at(-1);
+		const interrupted = new AbortController();
+		let caught: number | undefined;
+		const cancel = () => interrupted.abort();
+		invocation.signal.addEventListener('abort',cancel,{once:true});
+		if (invocation.signal.aborted) cancel();
+		const offSignal = invocation.onSignal(number => {
+			// iceauth/process.c register_signals: SIGHUP, SIGINT, SIGTERM.
+			if (command === 'iceauth' && (number === 1 || number === 2 || number === 15)) {
+				caught ??= number;
+				interrupted.abort();
+			}
+		});
 		const io:CommandIO = {
 			argv:invocation.argv,env:invocation.env,cwd:invocation.cwd,
 			stdinChunks:()=>invocation.stdin,
@@ -48,7 +60,7 @@ export const sessionCli = {
 				return bytes;
 			},
 			stdout:bytes=>enqueue(1,bytes),stderr:bytes=>enqueue(2,bytes),
-			flush:()=>writes,isatty:fd=>invocation.isatty(fd),signal:invocation.signal,
+			flush:()=>writes,isatty:fd=>invocation.isatty(fd),signal:interrupted.signal,caughtSignal:()=>caught,
 		};
 		let code:number;
 		try {
@@ -63,7 +75,11 @@ export const sessionCli = {
 						(message,detail)=>services.notifySessionCommandError!(invocation.pid,message,detail):undefined,
 				});
 			} else throw Error('Unknown native session CLI: '+command);
-		} finally {await writes;}
+		} finally {
+			offSignal();
+			invocation.signal.removeEventListener('abort',cancel);
+			await writes;
+		}
 		return {code};
 	},
 };

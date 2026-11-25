@@ -13,6 +13,8 @@ export interface CommandIO {
 	stderr(bytes: Uint8Array): void;
 	isatty(fd: 0 | 1 | 2): boolean;
 	signal?: AbortSignal;
+	// Signal caught by an application handler, distinct from kernel cancellation.
+	caughtSignal?(): number | undefined;
 }
 export const encode = (s: string): Uint8Array => new TextEncoder().encode(s);
 export const decode = (b: Uint8Array): string => new TextDecoder().decode(b);
