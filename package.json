@@ -10,6 +10,7 @@
 		"build:desktop": "tsc --project tsconfig.dom.json --noEmit",
 		"build:legacy": "tsc --project tsconfig.desktop.json",
 		"build": "npm run build:desktop && astro build && node tooling/check-build.mjs && node tooling/protect-build.mjs dist",
+		"build:kernel": "bash wasm/vibeos-kernel/build-kfs.sh",
 		"build:lite": "node tooling/stage-dusk.mjs && npm run build:desktop && VIBEOS_VARIANT=lite astro build && node tooling/check-build.mjs --lite && node tooling/protect-build.mjs dist-lite",
 		"build:all": "npm run build && npm run build:lite",
 		"check:leaks": "node tooling/leak-gate.mjs dist && node tooling/leak-gate.mjs dist-lite",

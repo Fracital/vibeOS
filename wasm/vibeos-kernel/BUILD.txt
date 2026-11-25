@@ -72,6 +72,21 @@ and UBSan; it passes that way too.
 Web modules. If emcc is not on PATH, source /home/dev/emsdk/emsdk_env.sh
 first.
 
+The site build bundles the filesystem module for ?kernel=c, and build/ is
+gitignored, so a fresh checkout has none. Build it first:
+
+npm run build:kernel
+npm run build
+
+npm run build:kernel runs build-kfs.sh: the emcc command below, after
+sourcing $EMSDK/emsdk_env.sh (default ~/emsdk) when emcc is not on PATH; it
+stops with an error naming the file when neither works. npm run build does
+not call emcc. Without the module Vite only warns ("doesn't exist at build
+time") and ?kernel=c would fall back to the JS server, so
+tooling/check-build.mjs fails the full build when dist/_astro has no
+vibeos-kfs.*.wasm or vibeos-kfs.*.mjs. npm run build:lite does not need
+the module (the lite variant has no native session) and does not check it.
+
 The filesystem, for a worker (js/kfs-worker.mjs loads it):
 
 emcc -std=c11 -Wall -Wextra -Werror -I wasm/vibeos-kernel/include \

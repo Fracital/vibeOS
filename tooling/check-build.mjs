@@ -403,6 +403,25 @@ const checkNative = async () => {
 // Both variants are cross-origin isolated: the browser kernel (Terminal, file
 // manager, desktop icons) and the native runtimes need SharedArrayBuffer.
 // _headers rules for /native/ only belong to the full variant.
+// ?kernel=c loads the C kernel's filesystem (wasm/vibeos-kernel/build/vibeos-kfs.*).
+// build/ is gitignored and Vite leaves a missing module's URL unresolved, so a
+// full build made before npm run build:kernel would ship a flag that always
+// falls back to the JS server. The lite build has no native session.
+const checkKernelFs = async () => {
+	let names = [];
+	try { names = await readdir(join(distRoot, '_astro')); } catch(err) {
+		report(`Cannot list dist/_astro/ for the C kernel module: ${err.code ?? err.message}`);
+		return null;
+	}
+	const wasm = names.find((name) => /^vibeos-kfs\.[^.]+\.wasm$/.test(name));
+	const module = names.find((name) => /^vibeos-kfs\.[^.]+\.mjs$/.test(name));
+	if(!wasm || !module){
+		report(`Full build has no C kernel module in dist/_astro/ (${!wasm ? 'vibeos-kfs.*.wasm' : 'vibeos-kfs.*.mjs'} missing): run npm run build:kernel, then npm run build (wasm/vibeos-kernel/BUILD.txt)`);
+		return null;
+	}
+	return wasm;
+};
+
 const checkHeaders = async () => {
 	const text = await readText(join(distRoot, '_headers'));
 	if(text == null)return;
@@ -458,11 +477,13 @@ const native = await checkNative();
 
 let distMatched = 0;
 let limits = null;
+let kernelFs = null;
 if(!sourceOnly){
 	await checkHtml(join(distRoot, 'index.html'), 'Astro dist');
 	await checkFallback(distRoot, 'dist');
 	distMatched = await checkAssetParity(assets, distRoot, 'dist');
 	await checkHeaders();
+	if(!lite)kernelFs = await checkKernelFs();
 	limits = await checkDistLimits();
 }
 
@@ -470,6 +491,7 @@ console.log(`Asset parity: public ${publicMatched}/${assets.length} SHA256 match
 if(lite)console.log(`Native runtimes: none (lite variant${sourceOnly ? '' : `, ${relative(root, distRoot)}/ has no /${nativeRoot}/`})`);
 else if(!native.length)console.log('Native runtimes: not staged (no .parity native builds); the native apps report "Native runtime not built"');
 for(const e of native)console.log(`Native runtime: /${nativeRoot}/${e.id} (${e.app}), ${e.files} files, ${(e.bytes / 1024 / 1024).toFixed(2)} MiB, manifest SHA-256 verified in public${sourceOnly ? '' : ' and dist'}`);
+if(kernelFs != null)console.log(`C kernel module (?kernel=c): /_astro/${kernelFs}`);
 if(limits != null)console.log(`Cloudflare Pages: ${limits.files} files (limit < ${maxFiles}), largest /${limits.largest.path} (${(limits.largest.bytes / 1024 / 1024).toFixed(2)} MiB; limit 25 MiB)`);
 if(failures.length){
 	for(const message of failures.slice(0, 40))console.error(`FAIL: ${message}`);
