@@ -5,6 +5,7 @@ import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOptions, NativeCloseGeometry } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
 import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
+import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
 import { NativeRpc, RpcTransfer } from './rpc';
 import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
@@ -266,6 +267,22 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		return id;
 	});
 	cleanups.push(()=>{for(const close of iceListeners.values())close();});
+	const authority=new Map<number,GuestAuthorityFs>();
+	const authorityFor=(pid:number)=>{
+		const bridge=requireBridge(),kernel=bridge.kernel as {procs:Map<number,{exited?:boolean;placeholder?:boolean}>};
+		const identity=kernel.procs.get(pid);
+		const live=()=>!!identity&&kernel.procs.get(pid)===identity&&!identity.exited&&!identity.placeholder;
+		if(!live()){authority.delete(pid);throw Object.assign(Error('Guest process no longer exists'),{code:'ESRCH',errno:71});}
+		let fs=authority.get(pid);
+		if(!fs){
+			fs=createGuestAuthorityFs(bridge.files as Parameters<typeof createGuestAuthorityFs>[0],pid,bridge.home,live);
+			authority.set(pid,fs);
+		}
+		return fs;
+	};
+	rpc.handle('guest.authority.page',(pid:number,op:string,path:string,data:unknown)=>authorityFor(pid).page(op,path,data));
+	rpc.handle('guest.authority.request',(pid:number,op:number,a:number,b:number,payload:Uint8Array)=>authorityFor(pid).request(pid,op,a,b,payload));
+	cleanups.push(()=>authority.clear());
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
 	rpc.handle('guest.kill',(pid:number,signal:number)=>requireBridge().kill(pid,signal));
 	rpc.handle('session.environment',env=>requireBridge().installEnvironment(env));
@@ -305,8 +322,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			await rpc.call('initialize',[{...value.env},snapshot]);
 		},
-		startService:id=>rpc.call('startService',[id]),
-		async startBoot(){await rpc.call('startBoot');bootReady=true;},
+		startService:id=>rpc.call('startService',[id],[],id==='session'?null:60000),
+		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;},
 		launch:argv=>rpc.call('launch',[argv]),
 		replaces:argv0=>metadata.some(m=>m.replaces.some(p=>basename(p)===basename(argv0))),
 		dispose,

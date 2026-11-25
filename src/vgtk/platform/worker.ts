@@ -89,6 +89,15 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	const notificationName='org.freedesktop.Notifications',notificationPath='/org/freedesktop/Notifications';
 	const services:PlatformServices={
 		fs,env,xfconf,garcon,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,
+		guestAuthorityFs(pid){
+			return {
+				page:(op,path,data)=>rpc.call('guest.authority.page',[pid,op,path,data]),
+				request:(requestPid,op,a,b,payload)=>{
+					if(requestPid!==pid)return Promise.reject(Error('Guest authority PID mismatch'));
+					return rpc.call('guest.authority.request',[pid,op,a,b,payload]);
+				},
+			};
+		},
 		launcher:{
 			spawn,
 			async launch(entry,options){

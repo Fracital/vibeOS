@@ -3,7 +3,7 @@
 // filesystem) and transferred guest ports are never relayed by this channel.
 type Wire =
 	| { kind: 'request'; id: number; method: string; args: unknown[] }
-	| { kind: 'response'; id: number; value?: unknown; error?: {name:string;message:string} }
+	| { kind: 'response'; id: number; value?: unknown; error?: {name:string;message:string;code?:string|number;errno?:string|number} }
 	| { kind: 'event'; method:string; args:unknown[] };
 interface Endpoint {
 	postMessage(value: unknown, transfer?: Transferable[]): void;
@@ -19,7 +19,7 @@ export class NativeRpc {
 	private dead = false;
 	private readonly handlers = new Map<string, Handler>();
 	private readonly events = new Map<string, Set<Handler>>();
-	private readonly pending = new Map<number, {resolve(value:unknown):void;reject(error:Error):void;timer:ReturnType<typeof setTimeout>}>();
+	private readonly pending = new Map<number, {resolve(value:unknown):void;reject(error:Error):void;timer?:ReturnType<typeof setTimeout>}>();
 	private readonly listener = (event:MessageEvent) => { void this.receive(event.data as Wire); };
 	constructor(private readonly endpoint:Endpoint, private readonly timeout=60000) {
 		endpoint.addEventListener('message',this.listener);
@@ -37,11 +37,11 @@ export class NativeRpc {
 	emit(method:string,args:unknown[]=[],transfer:Transferable[]=[]):void {
 		if(!this.dead)this.endpoint.postMessage({kind:'event',method,args},transfer);
 	}
-	call<T>(method:string,args:unknown[]=[],transfer:Transferable[]=[]):Promise<T> {
+	call<T>(method:string,args:unknown[]=[],transfer:Transferable[]=[],timeout:number|null=this.timeout):Promise<T> {
 		if(this.dead)return Promise.reject(Error('Native shell RPC closed'));
 		const id=this.next++;
 		return new Promise<T>((resolve,reject)=>{
-			const timer=setTimeout(()=>{this.pending.delete(id);reject(Error('Native RPC timeout: '+method));},this.timeout);
+			const timer=timeout===null?undefined:setTimeout(()=>{this.pending.delete(id);reject(Error('Native RPC timeout: '+method));},timeout);
 			this.pending.set(id,{resolve:value=>resolve(value as T),reject,timer});
 			try{this.endpoint.postMessage({kind:'request',id,method,args},transfer);}
 			catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
@@ -53,7 +53,7 @@ export class NativeRpc {
 			const pending=this.pending.get(message.id);
 			if(!pending)return;
 			this.pending.delete(message.id);clearTimeout(pending.timer);
-			if(message.error){const error=Error(message.error.message);error.name=message.error.name;pending.reject(error);}
+			if(message.error){const error=Error(message.error.message);error.name=message.error.name;if(message.error.code!==undefined)Object.assign(error,{code:message.error.code});if(message.error.errno!==undefined)Object.assign(error,{errno:message.error.errno});pending.reject(error);}
 			else pending.resolve(message.value);
 		}else if(message.kind==='request'){
 			try{
@@ -63,7 +63,9 @@ export class NativeRpc {
 				if(this.dead)return;
 				this.endpoint.postMessage({kind:'response',id:message.id,value:result instanceof RpcTransfer?result.value:result},result instanceof RpcTransfer?result.transfer:[]);
 			}catch(cause){
-				if(!this.dead)this.endpoint.postMessage({kind:'response',id:message.id,error:{name:cause instanceof Error?cause.name:'Error',message:cause instanceof Error?cause.message:String(cause)}});
+				const detail=cause as {code?:unknown;errno?:unknown}|null;
+				const scalar=(value:unknown)=>typeof value==='number'||typeof value==='string'?value:undefined;
+				if(!this.dead)this.endpoint.postMessage({kind:'response',id:message.id,error:{name:cause instanceof Error?cause.name:'Error',message:cause instanceof Error?cause.message:String(cause),code:scalar(detail?.code),errno:scalar(detail?.errno)}});
 			}
 		}else if(message.kind==='event'){
 			for(const handler of [...(this.events.get(message.method)??[])])try{await handler(...message.args);}catch(error){console.error('Native RPC event',message.method,error);}

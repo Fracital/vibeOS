@@ -1,3 +1,4 @@
+import type { GuestAuthorityFs } from './authorityFs';
 import type { ThemeEngine } from '../theme/engine';
 import type { FontService } from './choosers';
 import type { DisplayInfo } from '../display';
@@ -25,6 +26,7 @@ export interface PlatformServices {
 	env: Readonly<Record<string, string>>;
 	thumbnails: ThumbnailService;
 	fonts?: FontService;
+	guestAuthorityFs?(pid:number):GuestAuthorityFs|Promise<GuestAuthorityFs>;
 	theme?: Pick<ThemeEngine,'loadComponent'>;
 }
 
