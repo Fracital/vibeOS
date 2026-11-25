@@ -5,7 +5,7 @@ import type { ThemeEngine } from './engine';
 import { parseFontDescription } from './fontDescription';
 import { pangoPixelMetrics, readSfntVerticalMetrics } from './fontMetrics';
 
-export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];}
+export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;}
 const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI'];
 export const structureCss=`
 .vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:content-box}
@@ -15,7 +15,9 @@ export const structureCss=`
 .vgtk-theme .g-entry {align-items:center}
 .vgtk-theme .g-button {font:inherit;text-align:center}
 .vgtk-theme .g-checkbutton {border:0;background:none;text-align:left;align-items:center}
-.vgtk-theme .g-check {display:inline-block}
+.vgtk-theme .g-check,.vgtk-theme .g-radio {display:inline-block;position:relative;flex-shrink:0;--vgtk-indicator-mask:none}
+.vgtk-theme .g-check::after,.vgtk-theme .g-radio::after {content:'';position:absolute;inset:0;mask-image:var(--vgtk-indicator-mask);mask-position:center;mask-repeat:no-repeat;mask-size:contain;background-color:currentColor;pointer-events:none}
+.vgtk-theme .g-iconview .g-cell.selected,.vgtk-theme .g-treeview .g-row.selected {background-color:var(--vgtk-color-theme_selected_bg_color,transparent);color:var(--vgtk-color-theme_selected_fg_color,inherit)}
 .vgtk-theme .g-label {justify-content:center}
 `;
 /** Read Fontconfig's ordered prefer lists, not host OS font defaults. */
@@ -101,7 +103,7 @@ export class LiveTheme {
 		}
 		if(this.disposed||generation!==this.generation)return;
 		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss+'\n.vgtk-theme{--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
-		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)]});
+		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors});
 	}
 	dispose():void{
 		this.disposed=true;this.generation++;

@@ -79,13 +79,15 @@ export class GtkToolbar extends GtkBox {
 }
 export class GtkNotebook extends GtkContainer {
 	private readonly tabs: HTMLElement;
+	private readonly tabStrip:HTMLElement;
 	private readonly pages: HTMLElement;
 	private readonly labels: GtkWidget[] = [];
 	constructor(properties: WidgetProperties = {}) {
 		super({page: -1, 'show-tabs': true, ...properties}, 'notebook');
 		this.element.style.display='flex';this.element.style.flexDirection='column';
 		this.element.style.minHeight='0';this.element.style.minWidth='0';
-		this.tabs = document.createElement('div'); this.tabs.className = 'g-header';
+		this.tabs = document.createElement('div'); this.tabs.className = 'g-header top';
+		this.tabStrip=document.createElement('div');this.tabStrip.className='g-tabs';this.tabStrip.style.display='flex';this.tabs.append(this.tabStrip);
 		this.tabs.style.flex='0 0 auto'; this.tabs.setAttribute('role','tablist');
 		this.pages = document.createElement('div'); this.pages.className = 'g-stack';
 		// gtk_notebook_measure_stack includes every visible page, even unmapped.
@@ -104,7 +106,7 @@ export class GtkNotebook extends GtkContainer {
 		const tab = document.createElement('button'); tab.type = 'button'; tab.className = 'g-tab'; tab.setAttribute('role','tab');
 		tab.append(widget.element); widget.showAll();
 		tab.onclick = () => this.setCurrentPage(this.labels.indexOf(widget));
-		this.tabs.append(tab);
+		this.tabStrip.append(tab);
 		if (this.getProperty<number>('page') < 0) this.setCurrentPage(0);
 		this.update();
 		return this.children.length - 1;
@@ -121,8 +123,8 @@ export class GtkNotebook extends GtkContainer {
 			child.element.style.visibility = i === index ? '' : 'hidden';
 			child.element.toggleAttribute('inert', i !== index);
 			child.element.setAttribute('aria-hidden', String(i !== index));
-			this.tabs.children[i]?.classList.toggle('checked', i === index);
-			this.tabs.children[i]?.setAttribute('aria-selected', String(i === index));
+			this.tabStrip.children[i]?.classList.toggle('checked', i === index);
+			this.tabStrip.children[i]?.setAttribute('aria-selected', String(i === index));
 		}
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
@@ -135,7 +137,7 @@ export class GtkNotebook extends GtkContainer {
 		if (index < 0) return;
 		child.element.style.gridArea = ''; child.element.style.visibility = '';
 		child.element.removeAttribute('inert'); child.element.removeAttribute('aria-hidden');
-		this.labels[index]?.destroy(); this.labels.splice(index,1); this.tabs.children[index]?.remove();
+		this.labels[index]?.destroy(); this.labels.splice(index,1); this.tabStrip.children[index]?.remove();
 		super.remove(child);
 		if (this.getProperty<number>('page') >= this.children.length) this.setProperty('page', this.children.length-1);
 		this.update();
