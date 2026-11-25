@@ -177,3 +177,37 @@ test('execute eligibility uses content type, shell preference, data dirs and tru
 	assert.equal((await can('/bin/program')).canExecute,true);
 	cache.dispose();
 });
+test('emblem ordering and directory traverse permission match upstream',()=>{
+	const {ThunarFile}=require('../thunar-file.ts');
+	const f=new ThunarFile(localLocation('/folder'),meta({directory:true,uid:1000,gid:1000,mode:0o40644,symlink:true,writable:false,mountpoint:true,mountIconName:'drive',emblems:['custom']}));
+	assert.deepEqual(f.getEmblemNames(1000,[1000]),['drive','emblem-unreadable','emblem-symbolic-link','custom']);
+	assert.deepEqual(f.getEmblemNames(0,[]),['drive','emblem-symbolic-link','custom']);
+	f.updateInfo(meta({uid:1000,writable:false,emblems:['custom']}));assert.deepEqual(f.getEmblemNames(1000,[]),['emblem-readonly','custom']);f.dispose();
+});
+test('directory metadata settings use only real writer and clear exactly upstream keys',async()=>{
+	const {ThunarFile}=require('../thunar-file.ts');
+	const f=new ThunarFile(localLocation('/folder'),meta({directory:true,metadata:{'thunar-sort-column':'name','emblems':'custom'}}));
+	const writes=[],writer={async set(...args){writes.push(args)}};
+	assert.equal(f.hasDirectorySpecificSettings(),true);
+	await f.setMetadataSetting('thunar-view-type','ThunarDetailsView',writer);
+	assert.equal(f.getMetadataSetting('thunar-view-type'),'ThunarDetailsView');
+	await f.clearDirectorySpecificSettings(writer);
+	assert.equal(f.hasDirectorySpecificSettings(),false);assert.equal(f.getMetadataSetting('emblems'),'custom');
+	assert.equal(writes.length,9);assert.equal(writes[1][2],null);f.dispose();
+});
+test('thumbnail request states, missing ready cache entry and in-flight reset semantics',async()=>{
+	const {ThunarFile}=require('../thunar-file.ts');
+	const f=new ThunarFile(localLocation('/image.png'),meta()),size='normal';
+	let count=0;f.connect('thumbnail-updated',()=>count++);
+	assert.equal(f.getThumbState(size),'unknown');f.requestThumbnail(size,()=>9);assert.equal(f.getThumbState(size),'loading');
+	f.resetThumbnail(size);assert.equal(f.getThumbState(size),'loading');
+	await f.updateThumbnail('ready',size,async()=>null);assert.equal(f.getThumbState(size),'unknown');assert.equal(count,0);
+	f.thumbnailingFinished(9);f.requestThumbnail(size,()=>10);
+	await f.updateThumbnail('ready',size,async()=>'/cache/thumbnail.png');
+	assert.equal(f.getThumbState(size),'ready');assert.equal(count,1);
+	assert.equal(await f.getThumbnailPath(size,async()=>{throw Error('cached')}),'/cache/thumbnail.png');
+	f.thumbnailingFinished(10);await f.updateThumbnail('none',size,async()=>null);
+	assert.equal(await f.getThumbnailPath(size,async()=>{throw Error('none')}),null);assert.equal(count,1);
+	f.resetThumbnail(size);assert.equal(f.getThumbState(size),'unknown');
+	f.setIsThumbnail(true);assert.equal(await f.getThumbnailPath(size,async()=>null),'/image.png');f.dispose();
+});

@@ -1,9 +1,9 @@
 // Thunar 4.21.7 c5787ce8, thunar/thunar-file.c.
 // GPL-2.0-or-later; see THUNAR.LICENSE.
 // Partial source-order port. GType/refcounts/weak pointers use JS GObject/WeakRef.
-// Pending: execute, launch, rename job, drop negotiation, user/group and volume,
-// formatted dates and sizes, content-type database, permissions, emblems, metadata
-// writes, thumbnails, icons, collation, application lists and directory settings.
+// Pending: execute/launch, volume and GAppInfo integration, full content-type
+// database and collation, custom-icon writes, thumbnail generation/cache path,
+// directory-specific persistence, and exact guest GIO/monitor semantics.
 // GIO query/monitor calls go through the guest FS; no host or browser file store.
 import { GObject } from '../../vgtk/object';
 import type { FileInfo, FileSystem } from '../../vgtk/platform/types';
@@ -20,6 +20,7 @@ export interface ThunarFileInfo extends FileInfo {
 	readable?: boolean; writable?: boolean; canRename?: boolean; canTrash?: boolean;
 	allocatedSize?: number; filesystemId?: string; trusted?: boolean; trashOriginalPath?: string; trashDeletionDate?: string;
 	trashItemCount?: number; recentModified?: string; customIconName?: string;
+	emblems?: readonly string[]; mountIconName?: string; metadata?: Record<string,string>;
 }
 export interface FileMonitorEvent {
 	path: string; otherPath?: string;
@@ -38,6 +39,15 @@ export interface ThunarFileSystem {
 	watch?: FileSystem['watch'];
 	watchFile?(path: string, callback: (event: FileMonitorEvent) => void): () => void;
 }
+export type ThumbnailSize = 'normal' | 'large' | 'x-large' | 'xx-large';
+export type ThumbnailState = 'unknown' | 'none' | 'ready' | 'loading';
+interface ThumbnailEntry { state: ThumbnailState; path?: string; request?: number }
+const directorySettings = [
+	'thunar-view-type','thunar-sort-column','thunar-sort-folders-first','thunar-sort-order',
+	'thunar-zoom-level','thunar-zoom-level-ThunarDetailsView','thunar-zoom-level-ThunarIconView',
+	'thunar-zoom-level-ThunarCompactView',
+] as const;
+export interface FileMetadataWriter { set(uri:string,key:string,value:string|null):Promise<void> }
 export interface ExecutePolicy {
 	systemDataDirs: readonly string[];
 	metadataSupported: boolean;
@@ -134,6 +144,8 @@ export class ThunarFile extends GObject implements NavigatorFile {
 	private fileCount = 0;
 	private fileCountTimestamp = 0;
 	private countPending?: Promise<number>;
+	private readonly thumbnailEntries=new Map<ThumbnailSize,ThumbnailEntry>();
+	private isThumbnail=false;
 	constructor(location: FileLocation, info: ThunarFileInfo | null, notMounted = false) {
 		super();
 		this.location = location;
@@ -144,7 +156,7 @@ export class ThunarFile extends GObject implements NavigatorFile {
 	get path(): string | null { return this.location.path; }
 	get uri(): string { return this.location.uri; }
 	replaceFile(location: FileLocation): void {
-		this.location = location; this.fileCountTimestamp = 0; this.countPending = undefined; this.infoReload();
+		this.location = location; this.fileCountTimestamp = 0; this.countPending = undefined; this.thumbnailEntries.clear(); this.infoReload();
 	}
 
 	// thunar_file_info_clear / thunar_file_info_reload
@@ -300,13 +312,91 @@ export class ThunarFile extends GObject implements NavigatorFile {
 		try { return await task; }
 		finally { if (this.countPending === task) this.countPending = undefined; }
 	}
+	// thunar_file_get_emblem_names, ordered prepend semantics.
+	getEmblemNames(effectiveUid:number, groupIds:readonly number[]):string[] {
+		if(!this.info)return [];
+		const names=[...(this.info.emblems??[])];
+		if(this.isSymlink())names.unshift('emblem-symbolic-link');
+		const uid=this.info.uid;
+		let denied=false;
+		if(uid!==undefined&&effectiveUid!==0){
+			const mode=this.getMode();
+			denied=(mode&(uid===effectiveUid?0o100:this.info.gid!==undefined&&groupIds.includes(this.info.gid)?0o010:0o001))===0;
+		}
+		if(!this.isReadable()||(this.isDirectory()&&denied))names.unshift('emblem-unreadable');
+		else if(uid===effectiveUid&&!this.isWritable()&&!this.isTrashed()&&!this.isInRecent())names.unshift('emblem-readonly');
+		if(this.isMountpoint()&&this.info.mountIconName)names.unshift(this.info.mountIconName);
+		return names;
+	}
+	isDesktop(path:string):boolean {return this.path===localLocation(path).path}
+	setIsThumbnail(value:boolean):void {this.isThumbnail=value}
+	getThumbState(size:ThumbnailSize):ThumbnailState {return this.thumbnailEntries.get(size)?.state??'unknown'}
+	async getThumbnailPath(size:ThumbnailSize, lookup:(uri:string,size:ThumbnailSize)=>Promise<string|null>):Promise<string|null>{
+		if(this.getThumbState(size)==='none')return null;
+		if(this.isThumbnail)return this.path;
+		let entry=this.thumbnailEntries.get(size);
+		if(!entry){entry={state:'unknown'};this.thumbnailEntries.set(size,entry)}
+		if(entry.path!==undefined)return entry.path;
+		const uri=this.uri,path=await lookup(uri,size);
+		if(this.uri!==uri||this.thumbnailEntries.get(size)!==entry)return null;
+		if(path!==null)entry.path=path;
+		return path;
+	}
 	getCustomIcon(): string | null { return this.customIconName; }
+	getMetadataSetting(name:string):string|null {return this.info?.metadata?.[name]??null}
+	async setMetadataSetting(name:string,value:string,writer:FileMetadataWriter):Promise<void> {
+		if(!this.info)return;
+		await writer.set(this.uri,name,value);
+		this.info.metadata={...this.info.metadata,[name]:value};
+	}
+	async clearMetadataSetting(name:string,writer:FileMetadataWriter):Promise<void> {
+		if(!this.info)return;
+		await writer.set(this.uri,name,null);
+		if(this.info.metadata){const next={...this.info.metadata};delete next[name];this.info.metadata=next}
+	}
+	async clearDirectorySpecificSettings(writer:FileMetadataWriter):Promise<void> {
+		if(!this.info)return;
+		for(const key of directorySettings)await this.clearMetadataSetting(key,writer);
+		this.changed();
+	}
+	hasDirectorySpecificSettings():boolean {
+		return this.info!==null&&directorySettings.some(key=>Object.hasOwn(this.info?.metadata??{},key));
+	}
+	// thunar_file_update_thumbnail/thumbnailing_finished/request/reset.
+	// The thumbnailer owns lookup and request IDs; no generated bitmap is
+	// fabricated when the real thumbnail service is absent.
+	async updateThumbnail(state:ThumbnailState,size:ThumbnailSize,lookup:(uri:string,size:ThumbnailSize)=>Promise<string|null>):Promise<void>{
+		if(this.getThumbState(size)===state)return;
+		let entry=this.thumbnailEntries.get(size);
+		if(!entry){entry={state};this.thumbnailEntries.set(size,entry)}else entry.state=state;
+		if(state==='none'){delete entry.path;return}
+		if(state==='ready'){
+			const path=await this.getThumbnailPath(size,lookup);
+			if(this.thumbnailEntries.get(size)!==entry)return;
+			if(path===null){entry.state='unknown';return}
+		}
+		this.emit('thumbnail-updated',size);
+	}
+	thumbnailingFinished(request:number):void {
+		for(const entry of this.thumbnailEntries.values())if(entry.request===request){delete entry.request;break}
+	}
+	requestThumbnail(size:ThumbnailSize,queue:(file:ThunarFile,size:ThumbnailSize)=>number):void {
+		if(this.getThumbState(size)!=='unknown'||this.thumbnailEntries.get(size)?.request)return;
+		const entry:ThumbnailEntry={state:'loading'};
+		this.thumbnailEntries.set(size,entry);
+		try{entry.request=queue(this,size)}catch(error){entry.state='unknown';throw error}
+	}
+	resetThumbnail(size:ThumbnailSize):void {
+		if(this.thumbnailEntries.get(size)?.request)return;
+		this.thumbnailEntries.delete(size);
+	}
 	get directory(): boolean { return this.isDirectory(); }
 	get mounted(): boolean { return this.isMounted(); }
 	get displayName(): string { return this.getDisplayName(); }
 
 	updateInfo(info: ThunarFileInfo | null, notMounted = false, emitChanged = true): void {
 		this.infoClear();
+		for(const size of this.thumbnailEntries.keys())this.resetThumbnail(size);
 		this.info = info === null ? null : {...info};
 		this.infoReload();
 		if (notMounted) this.mountedFlag = false;
