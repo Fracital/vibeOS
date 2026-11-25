@@ -226,7 +226,10 @@ const exitStatus = async (name, pid) => {
 	const line = ((await sessionLog()) ?? []).find((l) => l.startsWith(`kernel: ${name}[${pid}] `) && / (exited with status|killed by signal) /.test(l));
 	return line ? line.replace(/^.*\] /, '') : null;
 };
-const transcript = () => sessionEval('const k = s.kernel; const t = k.transcripts[k.transcripts.length - 1]; return t ? k.transcriptText(t) : null;');
+// the terminal's pty: the newest one whose output has dsh's prompt. A pty
+// the page opens later (proc-kernel.mjs openpt) is pushed after it, and the
+// last transcript was then an empty one (step 7 timed out on "sent=0")
+const transcript = () => sessionEval('const k = s.kernel; const t = k.transcripts.map((t) => k.transcriptText(t)).reverse().find((t) => t.output.includes(\'dsh$ \')); return t ?? null;');
 const readFile = (path) => sessionEval(`return s.fs('text', ${JSON.stringify(path)});`).catch(() => null);
 const wm = async () => (await tab.eval('window.vibeosGtkWm.sessions()')).find((s) => s.appId === 'native-session');
 const windows = async () => (await wm())?.windows ?? [];
