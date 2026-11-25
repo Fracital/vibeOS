@@ -402,6 +402,22 @@ const tasklistPoint = async (index) => {
 	// wide, so x 200 + 200 * index is inside button `index`, away from its edges.
 	return {x: panel.x + 200 + index * 200, y: panel.y + Math.round(panel.height / 2)};
 };
+// The host's window list can change before the panel has processed the
+// worker message and painted its tasklist. Read the real top panel canvas,
+// at the center of the second button, to wait for that paint before clicking.
+const tasklistPaint = () => tab.eval(`(() => {
+	const canvas = [...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(node => {
+		const rect = node.getBoundingClientRect();
+		return rect.y < 1 && rect.width > 500 && rect.height > 12;
+	});
+	if(!canvas)return null;
+	const rect = canvas.getBoundingClientRect();
+	const sx = canvas.width / rect.width, sy = canvas.height / rect.height;
+	const data = canvas.getContext('2d').getImageData(Math.round(330 * sx), Math.round(5 * sy), Math.round(150 * sx), Math.round((rect.height - 10) * sy)).data;
+	let hash = 2166136261;
+	for(const byte of data)hash = Math.imul(hash ^ byte, 16777619);
+	return hash >>> 0;
+})()`);
 const shellWindow = async (id) => (await shellState()).windows.find((win) => win.id === id);
 const sessionCall = (js) => tab.eval(`(async () => {
 	for(const frame of document.querySelectorAll('iframe')){
@@ -564,6 +580,7 @@ const runNativeSuite = async () => {
 
 	// vibeBrowser from the real native Garcon menu is the HTML window opened
 	// after takeover.
+	const emptySecondButton = await poll('the top panel canvas', tasklistPaint, (value) => value != null);
 	const browserPath = await launchFromNativeMenu('browser', null, '05-native-menu-browser.png');
 	const afterId = await tab.until(`[...document.querySelectorAll('.vo-window')].map(node => node.dataset.windowId).find(id => id !== ${JSON.stringify(beforeId)} && document.querySelector('.vo-window[data-window-id=' + JSON.stringify(id) + ']').dataset.appId === 'browser') ?? null`, 'vibeBrowser from the native menu');
 	const after = await windowState(afterId);
@@ -575,6 +592,13 @@ const runNativeSuite = async () => {
 		assert.deepEqual([entries[0].title, entries[0].icon], [dom.title, dom.icon], `native title and icon for ${id}`);
 	}
 	assert.deepEqual(await tab.eval('window.vibeosApps.list().map(app => app.id)'), nativeApps, 'launching from the native menu adds no registry entries or launchers');
+	let lastPaint = null, stablePaints = 0;
+	await poll('the second tasklist button to paint and settle', tasklistPaint, (value) => {
+		if(value === emptySecondButton){ lastPaint = null; stablePaints = 0; return false; }
+		stablePaints = value === lastPaint ? stablePaints + 1 : 1;
+		lastPaint = value;
+		return stablePaints >= 4;
+	}, T(15000));
 	pass(`native Applications Menu ${browserPath} launched "${after.title}" with its icon; both HTML windows appear exactly once in the native tasklist with matching title and icon; screenshot ${await tab.shot('05b-two-html-windows.png')}`);
 
 	// Drive the tasklist through xfce4-panel, then read both the bridge and
