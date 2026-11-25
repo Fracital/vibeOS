@@ -35,6 +35,7 @@ process runtime (objects from the xfce4-session port). No empty
 | --- | --- |
 | xfdesktop | tag `xfdesktop-4.21.1`, commit `37729c473382ac6bd406b5e0742d7558060e7d43`, cloned from https://gitlab.xfce.org/xfce/xfdesktop into `xfce-demo/upstream/xfdesktop` (checked out at that tag), exported with `git archive` |
 | `wasm/xfce/patches/xfdesktop-37729c47-broadway.patch` | sha256 `740dcbcc376c42336d439e24afd7fcb021586c8a61319c6701adfd430c084250` |
+| `wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch` | sha256 `9d29f0127af92cc9ae3be9d80b609593cee543bb0d67aca7086ede3793f1fd54` |
 | libyaml 0.2.5 | https://pyyaml.org/download/libyaml/yaml-0.2.5.tar.gz, sha256 `c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4` (cached in `.parity/xfdesktop-wasm/sources/`) |
 | backdrop images | `backgrounds/xfce-verticals.png` (sha256 `297ff1bc5ccc5fd028bdb5933e2e30e0250e606ba6e1ad66c6a62e00cfa1f4cd`, 3840x2160) and `backgrounds/xfce-stripes.png` (sha256 `9bf1d883de95565749a9950737f4c7dd6356c6d7e9419748cc84b963e4c2018f`, 3840x2160) from xfdesktop commit `8f5e2cb34f1258344cd3fe13d6b9301867a602d0`, read with `git show` |
 | upstream `gdk/broadway/broadway.js`, `rawinflate.min.js` | sha256 `736e9237...` and `eecc22ba...`, as in the panel page |
@@ -84,6 +85,14 @@ applied with `patch -p1` to the export:
 No Broadway GDK API is called; the new branches only compare
 `xfw_windowing_get ()` with `XFW_WINDOWING_BROADWAY` (the libxfce4windowing
 Broadway patch, `docs/XFCE_DEPS_WASM.md`).
+
+`wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch`, applied
+after it, fixes an upstream use-after-free that is not about Broadway:
+`check_create_desktop_folder ()` (`src/xfdesktop-file-icon-model.c`) frees
+the "could not create the desktop folder" `GError` and then emits the
+model's `error` signal with it, so the "Desktop Folder Error" dialog showed
+freed memory as its detail text. The patch frees it after the emission.
+Still the same on xfdesktop master in November 2026.
 
 ## What needed X11, and the Broadway answer
 
@@ -405,7 +414,9 @@ each start their own.
 
 ## Files
 
-- `wasm/xfce/patches/xfdesktop-37729c47-broadway.patch`: the pinned patch.
+- `wasm/xfce/patches/xfdesktop-37729c47-broadway.patch`: the Broadway patch.
+- `wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch`: the
+  desktop folder error use-after-free fix.
 - `wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh`: libyaml, xfdesktop,
   data package, browser relink with the process runtime, the gtk-client
   process and page staging.

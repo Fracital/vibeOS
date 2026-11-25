@@ -1,0 +1,34 @@
+vibeOS: fix a use-after-free in upstream xfdesktop 4.21.1 (commit
+37729c47, still the same on xfdesktop master in November 2026), applied by
+wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh after the broadway patch.
+
+check_create_desktop_folder () (src/xfdesktop-file-icon-model.c) builds
+error2 when g_file_make_directory_with_parents () fails, frees it, and then
+emits the model's "error" signal with it. The handler, model_error ()
+(src/xfdesktop-file-icon-manager.c), reads error->domain and error->code
+of the freed GError and passes error->message to its dialog as the
+detail text. When the desktop folder cannot be created (in vibeOS:
+XDG_DESKTOP_DIR="$HOME/blocker/Desktop" with ~/blocker a regular file),
+the "Desktop Folder Error" dialog shows whatever the freed memory holds:
+once "Could not create the desktop folder" over the detail "t." and a
+replacement character, once the generic "A desktop file icon error
+occurred" with the error icon (the freed domain no longer matched) over
+the right detail. A reused code would reach the handler's
+g_assert_not_reached (). The fix frees error2 after the emission, as the
+DESKTOP_NOT_FOLDER branch below it already does with its own error. With
+it the same case shows "Could not create the desktop folder "Desktop""
+over "Error creating directory /home/user/blocker/Desktop: Not a
+directory".
+
+--- a/src/xfdesktop-file-icon-model.c
++++ b/src/xfdesktop-file-icon-model.c
+@@ -594,8 +594,8 @@
+             GError *error2 = g_error_new_literal(XFDESKTOP_FILE_ICON_MODEL_ERROR,
+                                                  XFDESKTOP_FILE_ICON_MODEL_ERROR_CANT_CREATE_DESKTOP_FOLDER,
+                                                  error->message);
+-            g_error_free(error2);
+             g_signal_emit(fmodel, signals[SIG_ERROR], 0, error2);
++            g_error_free(error2);
+             result = FALSE;
+             g_error_free(error);
+         }
