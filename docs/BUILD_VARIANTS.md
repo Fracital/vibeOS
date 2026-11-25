@@ -187,6 +187,29 @@ anything, it runs a self-test on a scratch build (also
 an unprotected script, an unprotected inline script, a listed file the build
 does not serve, a VM chunk on the list and a glob on the list must each fail.
 
+### The Stomp proxy's scripts
+
+15 of the Stomp scripts in `scripts/stomp/` (served as `/scripts/stomp/`)
+take the literal pool too, listed by exact path in `estrogen.toml`: the
+controller, the service worker, the page and worker inject scripts, the
+rewrite, transport and RTC workers, and the controller and site frame
+scripts. Under the VM, Firefox 153 threw `InternalError: too much recursion`
+in `injectDocument.js` on every YouTube load through vibeBrowser
+(2026-11-25, Stomp 4.2.0-nightly.202611230121.gbd761ab): the VM's frames
+deepen each call past Firefox's stack limit. The same page loads with the
+literal pool and with the unprotected files.
+
+`rewriterLib.js` stays in the VM. The inject scripts read it back as text,
+cut it at markers and evaluate the pieces with `Function`, and under the
+literal pool its functions call the file's pool helper, which the pieces
+cannot reach. Under the VM those reads fail too, so the cosmetic ad-block
+rules are not applied (a `Stomp: the cosmetic rules could not be applied`
+warning). The file can only work verbatim, and verbatim it carries the
+canaries `stompBodyPort` and `stompError`. The synchronous bridge
+(localStorage, document.cookie, a synchronous XMLHttpRequest) does not
+depend on it: in Firefox each answered in 8 to 13 ms through the proxy on
+this build.
+
 ### The native session's scripts
 
 The 26 scripts of the native session (`public/native/session`, served as
