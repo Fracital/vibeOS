@@ -4,8 +4,7 @@
 import './emulator.css';
 import type { BrowserHost, DesktopAPI, DesktopWindow } from './types';
 import { assetUrl } from './types';
-import { loadCurl } from './libcurl';
-import type { CurlTransport } from './libcurl';
+import { stompFetch } from './browser';
 import { pinnedFile, v86Core, v86Images } from './v86files';
 import type { HostFetch } from './v86files';
 
@@ -104,7 +103,6 @@ const profiles: Record<string, Profile> = {
 
 let active: { window: DesktopWindow; load(profile: string): void } | null = null;
 let v86ScriptPromise: Promise<void> | null = null;
-let curlPromise: Promise<CurlTransport> | null = null;
 let relayInstalled = false;
 
 const quietAudio = new WeakSet<AudioContext>();
@@ -157,7 +155,8 @@ async function ensureV86(): Promise<V86Constructor> {
 	return constructor;
 }
 
-// what fetches a streamed disk: the host's proxy, else libcurl over the public relay
+// what fetches a streamed disk or state: the host's proxy, else the transport of the page's Stomp
+// controller (the one vibeBrowser's tabs use)
 async function remoteFetch(): Promise<(url: string, init: RequestInit) => Promise<Response>> {
 	const network = hostNetwork;
 	if (network) {
@@ -167,8 +166,12 @@ async function remoteFetch(): Promise<(url: string, init: RequestInit) => Promis
 			signal: init.signal ?? undefined,
 		});
 	}
-	const curl = await ensureCurl();
-	return (url, init) => curl.fetch(url, init);
+	return (url, init) => stompFetch(url, {
+		method: init.method,
+		headers: init.headers as Record<string, string> | undefined,
+		body: init.body,
+		signal: init.signal ?? undefined,
+	});
 }
 
 // the core, BIOS and image options of a launch: the site's own files, or the pinned ones
@@ -261,20 +264,6 @@ const guestRelay = (): string | undefined => {
 	const relay = hostNetwork ? hostRelay : wispEndpoint;
 	return relay && /^wss?:/i.test(relay) ? relay.replace(/^wss:/i, 'wisps:').replace(/^ws:/i, 'wisp:') : undefined;
 };
-
-async function ensureCurl(): Promise<CurlTransport> {
-	if (curlPromise) return curlPromise;
-	curlPromise = (async () => {
-		const curl = await loadCurl();
-		await curl.load_wasm(assetUrl('/scripts/net/libcurl.wasm'));
-		curl.set_websocket(wispEndpoint);
-		return curl;
-	})().catch((error: unknown) => {
-		curlPromise = null;
-		throw error;
-	});
-	return curlPromise;
-}
 
 function installCopyShRelay(): void {
 	if (relayInstalled) return;
