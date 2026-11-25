@@ -263,7 +263,7 @@ anything from these trees.
 `uname ()` is a kernel request too (`VIBEOS_K_UNAME`, answered with
 `this.uname`: vibeOS, vibeos, 0.1.0, `#1 Browser Worker Userspace`,
 wasm32; the values dsh's `uname` prints). `vibeos-uname.c` defines
-`uname ()` and replaces Emscripten's JS one in a program that links
+`uname ()` and replaces Emscripten's JS one; for now only fastfetch links
 it. A process started from a host command gets its host parent from
 `getppid ()` (`init.ppid` is the `hostPpid` when it has no parent here).
 
@@ -288,13 +288,17 @@ The root file system has `/etc/os-release` (`rootfs/etc/os-release`:
 | `xfce4-about` | yes | |
 | `xfconfd` | no | started with the session; channels in `~/.config/xfce4/xfconf` |
 | `xfconf-query` | no | |
+| `fastfetch` | no | fastfetch 2.71.0, a command of dsh (`wasm/xfce/fastfetch-wasm`); presets in `/usr/share/fastfetch/presets` |
 
 Each program is one `.js` and one `.wasm`, relinked (stage 3) from the
 objects and the saved link script of its own build
 (`wasm/xfce/vibeos-session-wasm/relink.py`); xfce4-about, xfconfd,
-xfconf-query and BusyBox are linked from their builds' objects by the
-script itself. Nothing is compiled except the kernel objects, a patched
-copy of one libxfconf file and two link-time shims (stage 1,
+xfconf-query, BusyBox and fastfetch are linked from their builds' objects
+by the script itself. fastfetch also links `vibeos-spawn.c`
+(`posix_spawn ()` on the runtime's `vfork ()` and `execve ()`; Emscripten's
+libc has only a stub that fails with ENOSYS) and `vibeos-uname.c`.
+Nothing is compiled except the kernel objects, a patched copy of one
+libxfconf file and two link-time shims (stage 1,
 `docs/VIBEOS_NATIVE_SESSION.md`):
 `gdbus-no-fd-passing.c`, linked into every relinked program with
 `--wrap=g_dbus_connection_call_with_unix_fd_list[_sync]`, sends a D-Bus
@@ -312,7 +316,8 @@ own for stdin, stdout and stderr: the page opens a pty
 (`window.vibeosSession.spawn (argv, { tty: { rows, cols, onData } })`) the
 size of the shell's terminal, with output processing off, and its bytes go
 to the shell's output as they are written. `isatty ()` and `TIOCGWINSZ`
-then answer as they do for a command run from a shell on Linux. Without a
+then answer as they do for a command run from a shell on Linux, so
+fastfetch prints colors and sizes its logo to the terminal. Without a
 native terminal (a shell of the HTML terminal, a pipe from `run ()`) the
 program gets the line capture as before.
 

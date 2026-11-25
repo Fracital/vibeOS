@@ -26,8 +26,8 @@
 # build-terminal-wasm.sh with build-vte-terminal.sh, build-xfce-panel-wasm.sh
 # (xfce4-about and xfce4-panel), build-xfdesktop-wasm.sh, build-session-wasm.sh
 # (xfce4-session, xfce4-session-logout and iceauth), build-dbus-wasm.sh (the
-# bus, xfconfd, xfconf-query) and build-broadway-wasm.sh. Links run one at a
-# time (BINARYEN_CORES=4).
+# bus, xfconfd, xfconf-query), build-fastfetch-wasm.sh and
+# build-broadway-wasm.sh. Links run one at a time (BINARYEN_CORES=4).
 #
 # broadway.js: the page loads exactly one file of that name, copied from
 # $VIBEOS_BROADWAY_JS (default: the pinned upstream GTK 3 broadway.js), so
@@ -249,6 +249,7 @@ programs=(
 	"xfconfd createXfconfd 0 own -"
 	"xfconf-query createXfconfQuery 0 own -"
 	"busybox create_busybox 0 own -"
+	"fastfetch createFastfetch 0 own -"
 )
 aliases=(xfrun4=xfce4-appfinder Thunar=thunar)
 # programs whose descriptor is not in /usr/bin: NAME=PATH, where upstream
@@ -294,6 +295,7 @@ trees=(
 	"$parity/xfce-panel-wasm/rootfs"
 	"$parity/xfdesktop-wasm/rootfs"
 	"$parity/xfce-session-wasm/rootfs"
+	"$parity/fastfetch-wasm/rootfs"
 )
 # what the shell programs' trees have that the session does not take: their
 # demo home seeds (xfdesktop's sample Desktop files) and the session port's
@@ -579,6 +581,34 @@ link_busybox() {
 	note "PASS linked busybox in $((SECONDS - begin)) s: BusyBox 1.37.0, $(stat -c %s "$www/busybox.wasm") bytes"
 }
 
+# fastfetch: the objects of build-fastfetch-wasm.sh with the runtime, the
+# kernel's pipes and poll () (it reads the output of the programs it starts),
+# posix_spawn () on vfork () (vibeos-spawn.c), uname () from the kernel
+# (vibeos-uname.c) and libxfconf-0 over the session bus (the Xfce theme,
+# icon, font and cursor settings)
+link_fastfetch() {
+	local ff="$parity/fastfetch-wasm/build" xb="$dbus/build-xfconf-4.21.2" begin=$SECONDS objs glib_libs
+	[[ -s "$ff/objects.txt" ]] || fail 'missing fastfetch objects (run fastfetch-wasm/build-fastfetch-wasm.sh)'
+	mapfile -t objs < "$ff/objects.txt"
+	# shellcheck disable=SC2207
+	glib_libs=($(pkg-config --libs --static gio-unix-2.0 gthread-2.0))
+	emcc -o "$www/fastfetch.js" "${objs[@]}" "${runtime_objs[@]}" "$obj/vibeos-kpipe.o" "$obj/vibeos-proc-poll.o" \
+		"$obj/vibeos-spawn.o" "$obj/vibeos-uname.o" -Wl,--wrap=pipe -Wl,--wrap=pipe2 \
+		"$xb/xfconf/libxfconf-0.a" "$xb/common/libxfconf-gvaluefuncs.a" "$prefix/lib/libxfce4util.a" \
+		"$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
+		-L"$merged" -Wl,--start-group "${glib_libs[@]}" -Wl,--end-group \
+		-sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=8 -sSTACK_SIZE=1048576 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 \
+		-sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@20 \
+		-sINITIAL_MEMORY=67108864 -sEXPORT_NAME=createFastfetch "${proc_link[@]}" -g2 \
+		> "$logs/fastfetch-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol|duplicate symbol' "$logs/fastfetch-link.log" | head -30 >&2
+		fail "link of fastfetch (see $logs/fastfetch-link.log)"
+	}
+	no_signature_mismatch "$logs/fastfetch-link.log"
+	validate "$www/fastfetch.wasm"
+	note "PASS linked fastfetch in $((SECONDS - begin)) s: fastfetch 2.71.0, $(stat -c %s "$www/fastfetch.wasm") bytes"
+}
+
 stage3() {
 	local entry name factory display link dir module members xb="$dbus/build-xfconf-4.21.2"
 	shopt -s dotglob
@@ -609,6 +639,7 @@ stage3() {
 				"$xb/common/libxfconf-gvaluefuncs.a" "$xb/xfconf/libxfconf-0.a" "$prefix/lib/libxfce4util.a"
 			;;
 		busybox) link_busybox ;;
+		fastfetch) link_fastfetch ;;
 		*) link_saved "$name" "$factory" "$link" "$dir" ;;
 		esac
 	done

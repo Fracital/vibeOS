@@ -1,0 +1,228 @@
+diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/CMakeLists.txt fastfetch-2.71.0/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -22,7 +22,7 @@
+ ###################
+ if(ANDROID)
+     set(LINUX FALSE)
+-elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
++elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "Linux" OR "${CMAKE_SYSTEM_NAME}" STREQUAL "Emscripten")
+     set(LINUX TRUE CACHE BOOL "..." FORCE) # LINUX means GNU/Linux, not just the kernel
+ elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "FreeBSD")
+     set(FreeBSD TRUE CACHE BOOL "..." FORCE)
+diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/common/impl/settings.c fastfetch-2.71.0/src/common/impl/settings.c
+--- a/src/common/impl/settings.c
++++ b/src/common/impl/settings.c
+@@ -330,6 +330,86 @@
+     dbus.lib->ffdbus_message_unref(reply);
+     return FF_VARIANT_NULL;
+ }
++#elif defined(FF_HAVE_LIBXFCONF)
++    // vibeOS: no libdbus-1 in the wasm session. libxfconf reaches the same
++    // xfconfd (org.xfce.Xfconf on the session bus) through GDBus.
++    #include "common/strutil.h"
++    #include <xfconf/xfconf.h>
++
++static XfconfChannel* getXfconfChannel(const char* channelName) {
++    static gsize initialized = 0;
++    static gboolean ready = FALSE;
++    if (g_once_init_enter(&initialized)) {
++        GError* error = nullptr;
++        ready = xfconf_init(&error);
++        if (!ready) {
++            FF_DEBUG("xfconf_init() failed: %s", error ? error->message : "unknown error");
++            g_clear_error(&error);
++        }
++        g_once_init_leave(&initialized, 1);
++    }
++    return ready ? xfconf_channel_get(channelName) : nullptr;
++}
++
++static FFvariant getXfconfValue(const GValue* value, FFvarianttype type) {
++    if (type == FF_VARIANT_TYPE_STRING) {
++        if (!G_VALUE_HOLDS_STRING(value) || !ffStrSet(g_value_get_string(value))) {
++            return FF_VARIANT_NULL;
++        }
++        return (FFvariant) { .strValue = strdup(g_value_get_string(value)) }; // Leaks, as the D-Bus variant does
++    }
++    if (type == FF_VARIANT_TYPE_INT) {
++        if (G_VALUE_HOLDS_INT(value)) {
++            return (FFvariant) { .intValue = g_value_get_int(value) };
++        }
++        if (G_VALUE_HOLDS_UINT(value)) {
++            return (FFvariant) { .intValue = (int32_t) g_value_get_uint(value) };
++        }
++        return FF_VARIANT_NULL;
++    }
++    if (type == FF_VARIANT_TYPE_BOOL && G_VALUE_HOLDS_BOOLEAN(value)) {
++        return (FFvariant) { .boolValue = (bool) g_value_get_boolean(value), .boolValueSet = true };
++    }
++    return FF_VARIANT_NULL;
++}
++
++FFvariant ffSettingsGetXFConf(const char* channelName, const char* propertyName, FFvarianttype type) {
++    XfconfChannel* channel = getXfconfChannel(channelName);
++    if (!channel) {
++        return FF_VARIANT_NULL;
++    }
++    GValue value = G_VALUE_INIT;
++    if (!xfconf_channel_get_property(channel, propertyName, &value)) {
++        return FF_VARIANT_NULL;
++    }
++    FFvariant result = getXfconfValue(&value, type);
++    g_value_unset(&value);
++    return result;
++}
++
++FFvariant ffSettingsGetXFConfFirstMatch(const char* channelName, const char* propertyPrefix, FFvarianttype type, void* data, FFTestXfconfPropCallback* cb) {
++    XfconfChannel* channel = getXfconfChannel(channelName);
++    if (!channel) {
++        return FF_VARIANT_NULL;
++    }
++    GHashTable* properties = xfconf_channel_get_properties(channel, propertyPrefix);
++    if (!properties) {
++        return FF_VARIANT_NULL;
++    }
++    FFvariant result = FF_VARIANT_NULL;
++    GHashTableIter iter;
++    gpointer key, value;
++    g_hash_table_iter_init(&iter, properties);
++    while (g_hash_table_iter_next(&iter, &key, &value)) {
++        if (cb(data, (const char*) key)) {
++            continue;
++        }
++        result = getXfconfValue((const GValue*) value, type);
++        break;
++    }
++    g_hash_table_destroy(properties);
++    return result;
++}
+ #else  // FF_HAVE_DBUS
+ FFvariant ffSettingsGetXFConf(const char* channelName, const char* propertyName, FFvarianttype type) {
+     FF_UNUSED(channelName, propertyName, type)
+diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/detection/loadavg/loadavg_linux.c fastfetch-2.71.0/src/detection/loadavg/loadavg_linux.c
+--- a/src/detection/loadavg/loadavg_linux.c
++++ b/src/detection/loadavg/loadavg_linux.c
+@@ -22,6 +22,10 @@
+ 
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++    // Emscripten's libc has no sysinfo ()
++    return "/proc/loadavg failed";
++#else
+     // getloadavg requires higher ANDROID_API version
+     struct sysinfo si;
+     if (sysinfo(&si) < 0) {
+@@ -33,4 +37,5 @@
+         result[i] = (double) si.loads[i] / (1 << SI_LOAD_SHIFT);
+     }
+     return nullptr;
++#endif
+ }
+diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/detection/packages/packages.c fastfetch-2.71.0/src/detection/packages/packages.c
+--- a/src/detection/packages/packages.c
++++ b/src/detection/packages/packages.c
+@@ -93,7 +93,12 @@
+     const size_t nameOffset = offsetof(struct linux_dirent64, d_name);
+ 
+     for (;;) {
++#ifdef __EMSCRIPTEN__
++        // Emscripten has no syscall (); its getdents () fills linux_dirent64 records
++        long bytesRead = getdents(fd, (struct dirent*) bytes, sizeof(bytes));
++#else
+         long bytesRead = syscall(SYS_getdents64, fd, bytes, sizeof(bytes));
++#endif
+         if (bytesRead < 0) {
+             if (errno == EINTR) {
+                 continue;
+diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/detection/users/users_linux.c fastfetch-2.71.0/src/detection/users/users_linux.c
+--- a/src/detection/users/users_linux.c
++++ b/src/detection/users/users_linux.c
+@@ -151,6 +151,13 @@
+ #endif
+ 
+ const char* detectByUtmp(FFUsersOptions* options, FFlist* users) {
++#ifdef __EMSCRIPTEN__
++    // Emscripten's libc has no utmp database (no setutxent ()): the users
++    // come from /run/systemd/users where it exists
++    (void) options;
++    (void) users;
++    return nullptr;
++#else
+     struct utmpx* n = nullptr;
+     setutxent();
+ 
+@@ -189,6 +196,7 @@
+     endutxent();
+ 
+     return nullptr;
++#endif
+ }
+ 
+ const char* ffDetectUsers(FFUsersOptions* options, FFlist* users) {
+diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/logo/ascii/v/vibeos.txt fastfetch-2.71.0/src/logo/ascii/v/vibeos.txt
+--- a/src/logo/ascii/v/vibeos.txt
++++ b/src/logo/ascii/v/vibeos.txt
+@@ -0,0 +1,14 @@
++$1 ________________________________________
++$1|  $2____________________________________$1  |
++$1| $2|                                    |$1 |
++$1| $2|  $3       _ _          $4  ___  ____   $2|$1 |
++$1| $2|  $3__   _(_) |__   ___ $4 / _ \/ ___|  $2|$1 |
++$1| $2|  $3\ \ / / | '_ \ / _ \$4| | | \___ \  $2|$1 |
++$1| $2|  $3 \ V /| | |_) |  __/$4| |_| |___) | $2|$1 |
++$1| $2|  $3  \_/ |_|_.__/ \___|$4 \___/|____/  $2|$1 |
++$1| $2|                                    |$1 |
++$1| $2|____________________________________|$1 |
++$1|________________________________________|
++$1             \______________/
++$1         .______________________.
++$1         '----------------------'
+\ No newline at end of file
+diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/logo/ascii/v.inc fastfetch-2.71.0/src/logo/ascii/v.inc
+--- a/src/logo/ascii/v.inc
++++ b/src/logo/ascii/v.inc
+@@ -75,6 +75,21 @@
+         },
+     },
+     #endif
++    #ifdef FASTFETCH_DATATEXT_LOGO_VIBEOS
++    // vibeOS
++    {
++        .names = { "vibeOS", "vibeos" },
++        .lines = FASTFETCH_DATATEXT_LOGO_VIBEOS,
++        .colors = {
++            FF_COLOR_FG_WHITE,
++            FF_COLOR_FG_BLUE,
++            FF_COLOR_FG_LIGHT_CYAN,
++            FF_COLOR_FG_LIGHT_BLUE,
++        },
++        .colorKeys = FF_COLOR_FG_LIGHT_CYAN,
++        .colorTitle = FF_COLOR_FG_LIGHT_BLUE,
++    },
++    #endif
+     #ifdef FASTFETCH_DATATEXT_LOGO_VINCENTOS
+     // VincentOS
+     {
+diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/logo/image/image.c fastfetch-2.71.0/src/logo/image/image.c
+--- a/src/logo/image/image.c
++++ b/src/logo/image/image.c
+@@ -15,7 +15,7 @@
+     #include <sys/syslimits.h>
+ #elif _WIN32
+     #include <windows.h>
+-#elif __linux__
++#elif __linux__ && !__EMSCRIPTEN__
+     #include <sys/sendfile.h>
+ #elif __sun
+     #include <sys/termios.h>
+@@ -1614,7 +1614,7 @@
+     fflush(stdout);
+ 
+     bool sent = false;
+-    #ifdef __linux__
++    #if defined(__linux__) && !defined(__EMSCRIPTEN__)
+     struct stat st;
+     if (fstat(fd, &st) >= 0) {
+         while (st.st_size > 0) {

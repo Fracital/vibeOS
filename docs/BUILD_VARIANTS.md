@@ -221,7 +221,7 @@ string such as `NCYO1KqgkMFepoxyxXBqhVNO` failed the gate at random.
 
 ### The native session's scripts
 
-The 27 scripts of the native session (`public/native/session`, served as
+The 28 scripts of the native session (`public/native/session`, served as
 `/native/session/`) take estrogen's literal pool and name passes instead of the
 VM: every string still goes through the per-file ChaCha20 pool and local names
 are still shortened. They are the Emscripten loaders of the session's wasm

@@ -19,7 +19,7 @@ vendor = []
 # 0.5.5: inline <script> bodies go through the bytecode VM as well (each
 # carries its own runtime).
 inline_vm = true
-# The native session's 27 scripts (public/native/session: the Emscripten
+# The native session's 28 scripts (public/native/session: the Emscripten
 # loaders of its wasm programs, its kernel, process workers, D-Bus host and
 # Broadway client) leave the VM and take estrogen's literal pool and name
 # passes instead: their strings still go through the ChaCha20 pool and their
@@ -52,6 +52,7 @@ no_vm_globs = [
 	'native/session/busybox.js',
 	'native/session/dbus-wasm-bus-worker.mjs',
 	'native/session/dbus-wasm-host.mjs',
+	'native/session/fastfetch.js',
 	'native/session/gdbus-wasm-bus.mjs',
 	'native/session/gtk-apps.js',
 	'native/session/gtk-client.js',

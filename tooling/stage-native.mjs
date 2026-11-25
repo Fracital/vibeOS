@@ -205,6 +205,14 @@ const componentTable = {
 		url: 'https://busybox.net/downloads/busybox-1.37.0.tar.bz2 (sha256 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4)',
 		texts: [[join(terminalSrc, 'busybox-1.37.0/LICENSE'), 'LICENSE']],
 	},
+	fastfetch: {
+		name: 'fastfetch (the system information tool, a command of the shell)',
+		version: '2.71.0',
+		license: 'MIT',
+		modified: ['wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch (Emscripten builds the Linux sources, no getdents64 syscall, sendfile (), sysinfo () or utmp, the xfconf settings through libxfconf-0, the vibeOS logo; applied by wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh)'],
+		url: 'https://github.com/fastfetch-cli/fastfetch/archive/refs/tags/2.71.0.tar.gz (sha256 e71d93de41e8e4b2554c36d2ae51758112a21ecf3a8c98605a2c689251e62987)',
+		texts: [[join(root, '.parity/fastfetch-wasm/src/fastfetch-2.71.0/LICENSE'), 'LICENSE'], [join(root, '.parity/fastfetch-wasm/rootfs/usr/share/licenses/fastfetch/LICENSE.yyjson'), 'LICENSE.yyjson']],
+	},
 };
 const gtkStack = ['gtk', 'glib', 'pango', 'atk', 'gdk-pixbuf', 'cairo', 'pixman', 'harfbuzz', 'fribidi', 'freetype', 'fontconfig', 'expat', 'libepoxy', 'libpng', 'libffi', 'pcre2', 'zlib', 'zlib-js', 'dejavu', 'emscripten', 'musl', 'llvm'];
 // GPL-2.0 modules (xfce4-panel, xfce4-session, xfconfd) link FreeType through
@@ -820,6 +828,7 @@ const runtimes = [
 		['iceauth', 'X.Org iceauth, run by xfce4-session as a child process'],
 		['xfconfd', 'upstream xfconfd 4.21.2 as a process (the user\'s channels in the shared home)'],
 		['xfconf-query', 'upstream xfconf-query 4.21.2, one process per command'],
+		['fastfetch', 'upstream fastfetch 2.71.0, a command of the shell'],
 	];
 	// one module for several programs (build-vibeos-session-wasm.sh shared,
 	// multicall.py): GTK and its stack once; their own .js/.wasm are not built
@@ -838,9 +847,9 @@ const runtimes = [
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
 		build: [...union(parts.map((e) => e.build)), buildPanel, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
-		components: union(parts.map((e) => e.components)),
+		components: union([...parts.map((e) => e.components), ['fastfetch']]),
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
 		files: [
 			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
@@ -867,8 +876,8 @@ const runtimes = [
 			'The files in this directory run one XFCE session on the upstream GTK 3.24.53',
 			'Broadway backend compiled to WebAssembly (wasm32, Emscripten): Thunar,',
 			'Mousepad, xfce4-terminal with BusyBox sh, xfce4-appfinder, xfce4-settings,',
-			'xfce4-notifyd, libnotify\'s notify-send, xfce4-about, xfconfd and',
-			'xfconf-query, each program a process of one vibeOS process kernel with one',
+			'xfce4-notifyd, libnotify\'s notify-send, xfce4-about, xfconfd,',
+			'xfconf-query and fastfetch, each program a process of one vibeOS process kernel with one',
 			'shared file system. The .wasm modules statically link the libraries below;',
 			'gtk-shell.wasm holds xfce4-panel, xfdesktop and xfce4-notifyd, and',
 			'gtk-apps.wasm the settings dialogs, xfce4-appfinder, xfce4-notifyd-config',
