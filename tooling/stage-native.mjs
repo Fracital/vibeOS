@@ -738,7 +738,7 @@ const runtimes = [
 		return spec;
 	});
 	const union = (lists) => [...new Set(lists.flat())];
-	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
+	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c', 'vibeos-cpu.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
 	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],

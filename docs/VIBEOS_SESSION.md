@@ -273,7 +273,8 @@ anything from these trees.
 
 | Path | Content |
 | --- | --- |
-| `/proc/PID/stat`, `cmdline`, `comm`, `status`, `exe`, `loginuid` | every process of the kernel and, inside vibeOS, every process of the vibeOS kernel (dsh, node, host commands; `window.vibeosNativeHost.processes ()`), in one pid space. With `?wm=1` the window manager on the vibeOS page is a process named `xfwm4` with a pid of its own and no `exe`. |
+| `/proc/PID/stat`, `cmdline`, `comm`, `status`, `exe`, `loginuid` | every process of the kernel and, inside vibeOS, every process of the vibeOS kernel (dsh, node, host commands; `window.vibeosNativeHost.processes ()`), in one pid space. With `?wm=1` the window manager on the vibeOS page is a process named `xfwm4` with a pid of its own and no `exe`. For a process of this kernel, `stat` has `utime` (the clock ticks its threads ran, see below), `vsize` (its heap limit) and `rss` (its wasm memory now, in 65536 byte pages, the page size wasm programs get from `getpagesize ()`), and `status` has `VmSize` and `VmRSS`; the other processes have zeros there. |
+| `/proc/stat` | the `cpu` line in clock ticks (100 a second): `user` is the CPU time of every process of this kernel, the ones that ended included, `idle` the rest of uptime times the processors; one `cpuN` line per processor with an equal share (a browser does not say which core ran a Worker); `btime`, `processes`, `procs_running` |
 | `/proc/self` | a link to the caller's pid; Emscripten's own `/proc/self/fd` (the descriptors only the process knows) is mounted again at `/proc/PID/fd` |
 | `/proc/uptime` | seconds since the vibeOS page loaded (the top window's `performance.timeOrigin`) |
 | `/proc/meminfo` | `MemTotal` from `navigator.deviceMemory` (Chromium). Firefox and Safari have none; there it is the sum of the running processes' heap limits (`emscripten_get_heap_max ()`, which `vibeos-proc.c` sends with its inbox, 2 GiB each by default). Used memory is the sum of the processes' wasm memories and the page's JS heap where the browser reports it (`performance.memory`, Chromium); no swap |
@@ -283,6 +284,25 @@ anything from these trees.
 | `/sys/class/drm/card0-Virtual-1/{status,enabled,modes}` | the display: the vibeOS page's viewport in CSS pixels |
 | `/sys/class/drm/card0/device/modalias` | the GPU: `of:NgpuTwebglC` and the browser's WebGL renderer (`RENDERER` in Firefox, `WEBGL_debug_renderer_info` in Chromium); empty without WebGL |
 | `/sys/devices/virtual/dmi/id/{product_name,product_version,sys_vendor}` | the browser, its version and vendor |
+
+The CPU time of a process is measured in the process
+(`proc/vibeos-cpu.c`): a browser has no CPU clock of a Worker, and every
+thread of a process blocks in `emscripten_futex_wait ()` (musl's mutexes
+and condition variables, `poll ()`, the kernel replies), so every link of
+the session wraps that function (`-Wl,--wrap=emscripten_futex_wait`) and
+adds each stretch a thread spends outside it to `vibeos_cpu_busy_us` in
+`vibeos-proc.c`. The inbox message tells the kernel where that counter is,
+and `ProcFs` reads it from the process's memory with `Atomics.load`. Not
+measured: a thread before its first wait, the process's runtime thread
+(the worker's own thread, which idles in the browser's event loop rather
+than in a futex wait, so its stretches would count idle time), the
+JavaScript of a process's worker, the page (broadwayd, the bus, the window manager) and the vibeOS
+kernel's processes, which count as idle.
+
+`kill ()` of a pid that `/proc` lists as a vibeOS kernel process goes to
+that kernel (`system.hostSignal`, `window.vibeosNativeHost.signal ()`,
+which delivers it through `jobs.deliver ()` as dsh's `kill` does), so
+xfce4-taskmanager ends a dsh like a program of this kernel.
 
 `statvfs ()` on a mount of the kernel is a request too (`STATFS`, 19),
 which `ProcFs` answers for every tree, since only the page knows the

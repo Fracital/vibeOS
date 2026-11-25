@@ -102,8 +102,9 @@ check_disk
 
 # the libc entry points the kernel's C side wraps (vibeos-kfd.c,
 # vibeos-proc.c); exit is added by relink.py and proc_link
-# write and writev wake the threads waiting in poll () (vibeos-proc-write.c)
-wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev)
+# write and writev wake the threads waiting in poll () (vibeos-proc-write.c);
+# emscripten_futex_wait measures the CPU time of the process (vibeos-cpu.c)
+wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait)
 kfd_js="$kernel/proc/vibeos-kfd.js"
 passwd_sources=(getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent getgrent_a getgrouplist)
 passwd_objs=()
@@ -113,7 +114,8 @@ passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
 # (session-wasm's patched gspawn-posix.c), the uid/gid 1000, musl's user
 # and group database and uname () from the kernel (vibeos-uname.c; musl's
 # gethostname () calls it too, so the host name is the kernel's "vibeos")
-runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "$obj/vibeos-uname.o" "${passwd_objs[@]}")
+# and the CPU time the process used (vibeos-cpu.c, read by /proc)
+runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "$obj/vibeos-uname.o" "$obj/vibeos-cpu.o" "${passwd_objs[@]}")
 frame_obj="$obj/vibeos-gtk-frame.o"
 # the programs relinked from their saved links (all GTK and GIO programs):
 # a D-Bus call with an fd list goes without it on the session bus, which
@@ -205,7 +207,7 @@ stage1() {
 		-I"$musl/arch/emscripten" -I"$musl/arch/generic" -I"$musl/src/internal" -I"$musl/src/include"
 		-I"$musl/include" -I"$musl/../.." -I"$musl/../../../pthread")
 	: > "$logs/runtime-compile.log"
-	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user vibeos-spawn vibeos-uname; do
+	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user vibeos-spawn vibeos-uname vibeos-cpu; do
 		emcc "${cflags[@]}" -c "$kernel/proc/$f.c" -o "$obj/$f.o" >> "$logs/runtime-compile.log" 2>&1 ||
 			fail "$f.c (see $logs/runtime-compile.log)"
 	done
@@ -247,7 +249,7 @@ stage1() {
 		>> "$logs/runtime-compile.log" 2>&1 || fail "gtk-settings-sync-loader.c (see $logs/runtime-compile.log)"
 	xfconf_cache_object
 	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
-	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, gio-dir-monitor.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o, gtk-settings-sync-loader.o"
+	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o vibeos-cpu.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, gio-dir-monitor.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o, gtk-settings-sync-loader.o"
 }
 
 # --------------------------------------------------------------------
@@ -639,7 +641,7 @@ link_iceauth() {
 	local ice="$parity/xfce-session-wasm/src/iceauth-1.0.11" begin=$SECONDS
 	[[ -s "$ice/iceauth.o" && -s "$ice/process.o" ]] || fail 'missing iceauth objects (run build-session-wasm.sh --stage=1)'
 	emcc "$ice/iceauth.o" "$ice/process.o" \
-		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" "$obj/vibeos-cpu.o" \
 		-L"$parity/xfce-session-wasm/prefix/lib" -lICE "${proc_link[@]}" \
 		-sSTACK_SIZE=1048576 -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@20 \
 		-sPTHREAD_POOL_SIZE=2 -sEXPORT_NAME=createIceauth -o "$www/iceauth.js" \
