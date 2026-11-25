@@ -1,7 +1,9 @@
 // In-session file clipboard shared by the vibeOS desktop and File Manager.
-// This stores virtual guest file paths, not system clipboard content.
+// File operations retain guest paths; the shared selection also offers their text and URIs.
 import * as fs from './fsPromises';
 import { getKernel } from './kernel';
+import { clipboardPage, guestFileOwner } from './clipboardPage';
+import { clipboardStore } from './clipboardStore';
 
 export interface GuestClipboardEntry {
 	path: string;
@@ -19,7 +21,7 @@ let current: StoredGuestClipboard | null = null;
 export const guestClipboardGet = (): GuestClipboardEntry | null =>
 	current ? { path: current.paths[0], paths: [...current.paths], cut: current.cut } : null;
 
-export const guestClipboardSet = (entry: GuestClipboardEntry | null): void => {
+export const guestClipboardSet = (entry: GuestClipboardEntry | null, publish = true): void => {
 	if (entry) {
 		const paths = [
 			...new Set((entry.paths?.length ? entry.paths : [entry.path]).map((path) => fs.resolvePath(path))),
@@ -33,6 +35,9 @@ export const guestClipboardSet = (entry: GuestClipboardEntry | null): void => {
 			throw new Error('Cannot copy both a folder and its descendant');
 		current = { paths, cut: entry.cut === true };
 	} else current = null;
+	if (publish || clipboardStore.current('CLIPBOARD')?.owner.id === guestFileOwner) {
+		clipboardPage.rememberFiles(current?.paths ?? [], current?.cut ?? false, publish);
+	}
 	window.dispatchEvent(new Event('vibeos:file-clipboard-changed'));
 };
 
@@ -47,7 +52,7 @@ export const guestClipboardRemapPath = (from: string, to: string | null): void =
 		return replacement === null ? [] : [replacement + path.slice(source.length)];
 	});
 	if (paths.length === current.paths.length && paths.every((path, index) => path === current!.paths[index])) return;
-	guestClipboardSet(paths.length ? { path: paths[0], paths, cut: current.cut } : null);
+	guestClipboardSet(paths.length ? { path: paths[0], paths, cut: current.cut } : null, false);
 };
 
 // Drag-and-drop and the clipboard use the same guarded guest transfer path.
@@ -113,7 +118,7 @@ export const guestClipboardPasteMany = async (destinationDirectory: string): Pro
 	} finally {
 		if (entry.cut && current === entry && completedCount) {
 			const remaining = entry.paths.slice(completedCount);
-			guestClipboardSet(remaining.length ? { path: remaining[0], paths: remaining, cut: true } : null);
+			guestClipboardSet(remaining.length ? { path: remaining[0], paths: remaining, cut: true } : null, false);
 		}
 	}
 };

@@ -12,6 +12,7 @@ import { clipboardTransport, type SelectionConnection, type SelectionHostMessage
 
 const systemOwner = 'system-clipboard';
 const htmlOwner = 'html-clipboard';
+export const guestFileOwner = 'guest-files';
 
 type ClipboardAccess = Pick<Clipboard, 'read' | 'readText' | 'write' | 'writeText'>;
 
@@ -23,6 +24,7 @@ export class ClipboardPage {
 	private readGesture = 0;
 	private armed = 0;
 	private reading: Promise<boolean> | null = null;
+	private written: { claim: SelectionClaim; text: string } | null = null;
 
 	constructor(store: ClipboardStore, access: () => ClipboardAccess | undefined = () => navigator.clipboard) {
 		this.store = store;
@@ -31,6 +33,16 @@ export class ClipboardPage {
 
 	private offer(id: string, data: Map<string, SelectionData>): SelectionClaim {
 		return this.store.claim('CLIPBOARD', staticSelection(id, Date.now(), data));
+	}
+
+	private importValues(before: SelectionClaim | null, values: Map<string, SelectionData>): boolean {
+		if (!values.size || this.store.current('CLIPBOARD') !== before) return false;
+		// Do not replace our own file/image owner with its plain-text projection.
+		const plain = values.get('text/plain');
+		if (values.size === 1 && plain && this.written?.claim === before &&
+			new TextDecoder().decode(plain.bytes) === this.written.text) return true;
+		this.offer(systemOwner, values);
+		return true;
 	}
 
 	private async imageData(blob: Blob): Promise<SelectionData> {
@@ -47,9 +59,7 @@ export class ClipboardPage {
 		}
 		const image = Array.from(data.files).find((file) => file.type === 'image/png');
 		if (image) values.set('image/png', await this.imageData(image));
-		if (!values.size || this.store.current('CLIPBOARD') !== before) return false;
-		this.offer(systemOwner, values);
-		return true;
+		return this.importValues(before, values);
 	}
 
 	async importSystem(): Promise<boolean> {
@@ -74,9 +84,7 @@ export class ClipboardPage {
 			// A denied read does not erase the in-session selection.
 			return false;
 		}
-		if (!values.size || this.store.current('CLIPBOARD') !== before) return false;
-		this.offer(systemOwner, values);
-		return true;
+		return this.importValues(before, values);
 	}
 
 	rememberText(text: string): void {
@@ -85,13 +93,35 @@ export class ClipboardPage {
 
 	async copyText(text: string): Promise<boolean> {
 		this.rememberText(text);
+		const claim = this.store.current('CLIPBOARD');
 		const clipboard = this.access();
 		if (!clipboard) return false;
 		try {
 			await clipboard.writeText(text);
+			if (claim && this.store.current('CLIPBOARD') === claim) this.written = { claim, text };
 			return true;
 		} catch {
 			return false;
+		}
+	}
+
+	rememberFiles(paths: string[], cut: boolean, publish: boolean): void {
+		if (!paths.length) {
+			this.store.release('CLIPBOARD', guestFileOwner);
+			return;
+		}
+		const uris = paths.map((path) => 'file://' + path.split('/').map(encodeURIComponent).join('/'));
+		const text = paths.join('\n');
+		const claim = this.offer(guestFileOwner, new Map([
+			['text/plain', selectionText(text, 'text/plain')],
+			['text/uri-list', selectionText(uris.join('\r\n') + '\r\n', 'text/uri-list')],
+			['x-special/gnome-copied-files', selectionText([cut ? 'cut' : 'copy', ...uris].join('\n'), 'x-special/gnome-copied-files')],
+		]));
+		if (publish) {
+			const clipboard = this.access();
+			if (clipboard) void clipboard.writeText(text).then(() => {
+				if (this.store.current('CLIPBOARD') === claim) this.written = { claim, text };
+			}).catch(() => {});
 		}
 	}
 
@@ -155,6 +185,7 @@ export class ClipboardPage {
 		}
 		this.armed++;
 		let unsubscribe = () => {};
+		let exported: { claim: SelectionClaim; text: string } | null = null;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const data = new Promise<Blob>((resolve, reject) => {
 			timer = setTimeout(() => reject(new Error('No clipboard owner claimed the selection')), timeoutMs);
@@ -163,7 +194,10 @@ export class ClipboardPage {
 				unsubscribe();
 				void readSelectionText(this.store, selection, claim).then((text) => {
 					if (text === null) reject(new Error('No text selection'));
-					else resolve(new Blob([text], { type: 'text/plain' }));
+					else {
+						exported = { claim, text };
+						resolve(new Blob([text], { type: 'text/plain' }));
+					}
 				}, reject);
 			});
 		});
@@ -173,6 +207,7 @@ export class ClipboardPage {
 		return (async () => {
 			try {
 				await clipboard.write([new ClipboardItem({ 'text/plain': data })]);
+				if (exported) this.written = exported;
 				return true;
 			} catch {
 				return false;
@@ -196,8 +231,10 @@ export class ClipboardPage {
 		try {
 			if (typeof ClipboardItem !== 'undefined' && typeof clipboard.write === 'function') {
 				const items: Record<string, Promise<Blob>> = {};
+				let writtenText: string | null = null;
 				if (text) items['text/plain'] = readSelectionText(this.store, 'CLIPBOARD', claim).then((value) => {
 					if (value === null) throw new Error('No text selection');
+					writtenText = value;
 					return new Blob([value], { type: 'text/plain' });
 				});
 				if (png) items['image/png'] = this.store.convert('CLIPBOARD', 'image/png', claim).then((value) => {
@@ -206,11 +243,13 @@ export class ClipboardPage {
 				});
 				if (!Object.keys(items).length) return false;
 				await clipboard.write([new ClipboardItem(items)]);
+				if (writtenText !== null) this.written = { claim, text: writtenText };
 				return true;
 			}
 			const value = await readSelectionText(this.store, 'CLIPBOARD', claim);
 			if (value === null) return false;
 			await clipboard.writeText(value);
+			this.written = { claim, text: value };
 			return true;
 		} catch {
 			return false;

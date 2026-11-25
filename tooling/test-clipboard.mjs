@@ -172,3 +172,35 @@ test('transport times out missing owner replies', async () => {
 	assert.equal(await store.convert('CLIPBOARD', 'UTF8_STRING'), null);
 	source.close();
 });
+
+test('guest file copy offers URI and cut metadata without losing ownership on system readback', async () => {
+	const store = new ClipboardStore();
+	let system = '';
+	const page = new ClipboardPage(store, () => ({
+		writeText: async (text) => { system = text; },
+		readText: async () => system,
+	}));
+	page.rememberFiles(['/home/user/a b.txt', '/home/user/#c'], true, true);
+	await Promise.resolve();
+	assert.equal(system, '/home/user/a b.txt\n/home/user/#c');
+	const claim = store.current('CLIPBOARD');
+	assert.equal(await page.pasteText(), system);
+	assert.equal(store.current('CLIPBOARD'), claim);
+	const data = await store.convert('CLIPBOARD', 'x-special/gnome-copied-files');
+	assert.equal(new TextDecoder().decode(data.bytes), 'cut\nfile:///home/user/a%20b.txt\nfile:///home/user/%23c');
+	system = 'external';
+	assert.equal(await page.pasteText(), 'external');
+	assert.notEqual(store.current('CLIPBOARD'), claim);
+});
+
+test('remote owners without declared targets answer TARGETS through conversion', async () => {
+	const store = new ClipboardStore();
+	store.claim('CLIPBOARD', {
+		id: 'gtk:1:1',
+		timestamp: 20,
+		async convert(target) {
+			return target === 'TARGETS' ? { type: 'ATOM', format: 32, bytes: new Uint8Array(), atoms: ['UTF8_STRING'] } : null;
+		},
+	});
+	assert.deepEqual((await store.convert('CLIPBOARD', 'TARGETS')).atoms, ['UTF8_STRING']);
+});
