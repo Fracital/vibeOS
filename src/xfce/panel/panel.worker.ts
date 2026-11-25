@@ -5,6 +5,8 @@ import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '.
 import type { XfconfChannel } from '../../vgtk/platform/index.ts';
 import { loadReal, type PanelConfiguration, type PanelProperties } from './panel-application.ts';
 import { listGuestDirectory } from '../../vgtk/platform/choosers.ts';
+import {validatePanelProperty} from './panel-preferences-properties.ts';
+import {addPanel,removePanel,addItem,removeItem,reorderItems} from './panel-mutations.ts';
 import { validatePluginProperty } from './plugin-properties.ts';
 import { implementedPluginNames } from './panel-module.ts';
 import { ShowDesktopPlugin } from './plugins/showdesktop/showdesktop.ts';
@@ -214,6 +216,42 @@ export class PanelWorker implements WorkerProgram {
 		if (message.type === 'position' && typeof payload.value === 'string') {
 			if (!this.config.panels.some(panel => panel.id === payload.id)) return;
 			await this.channel.setProperty('/panels/panel-' + payload.id + '/position', payload.value, 's');
+			return;
+		}
+		if(message.type==='panel-property'){
+			const req=message.payload as {id:number;key:string;value:unknown};
+			if(!this.config.panels.some(p=>p.id===req.id)||typeof req.key!=='string')return;
+			const spec=validatePanelProperty(req.key,req.value);
+			if(spec)await this.channel.setProperty(req.key==='dark-mode'?'/panels/dark-mode':'/panels/panel-'+req.id+'/'+req.key,req.value as boolean|string|number,spec.type);
+			return;
+		}
+		if(message.type==='panel-action'){
+			const id=payload.id;
+			const action=payload.event;
+			const value=payload.value;
+			if(action==='help'){await this.ctx.services.launcher.openUri('https://docs.xfce.org/xfce/xfce4-panel/preferences');return;}
+			if(action==='profiles'){await this.ctx.services.launcher.spawn(['xfce4-panel-profiles']);return;}
+			const config=loadReal(await this.channel.getProperties('/') as PanelProperties);
+			if(action==='add-panel'){
+				const selected=await addPanel(config,this.channel);
+				this.ctx.send('preferences-select',{id:selected});
+			}else if(action==='remove-panel')await removePanel(config,this.channel,id);
+			else if(action==='add-item'&&typeof value==='string')await addItem(config,this.channel,id,value);
+			else if(action==='remove-items'&&Array.isArray(value)){
+				const panel=config.panels.find(p=>p.id===id);
+				if(panel){
+					const selected=value.filter(v=>typeof v==='number'&&panel.plugins.some(plugin=>plugin.id===v));
+					await this.channel.setProperty('/panels/panel-'+id+'/plugin-ids',panel.plugins.filter(p=>!selected.includes(p.id)).map(p=>p.id));
+					for(const item of selected)await this.channel.resetProperty('/plugins/plugin-'+item,true);
+				}
+			}else if(action==='reorder-items'&&Array.isArray(value)&&value.every(v=>typeof v==='number'))await reorderItems(config,this.channel,id,value);
+			return;
+		}
+		if(message.type==='panel-file-list'){
+			const req=message.payload as {id:number;path:string;generation:number};
+			if(!this.config.panels.some(p=>p.id===req.id)||typeof req.path!=='string')return;
+			const entries=await listGuestDirectory(this.ctx.services.fs,req.path);
+			this.ctx.send('panel-file-list',{id:req.id,path:req.path,generation:req.generation,entries} as unknown as CloneValue);
 			return;
 		}
 		if (message.type === 'plugin-file-list') {

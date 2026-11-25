@@ -2,7 +2,8 @@
 // View-side mounting and widget creation. Only implemented internal plugins
 // are accepted. No default switch or wasm suppression until all ten exist.
 import type { ProgramMessage, ViewContext, ViewProgram, MonitorInfo, MenuAnchor } from '../../vgtk/index.ts';
-import { GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog } from '../../vgtk/index.ts';
+import { GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog, GtkLabel, GtkSeparator } from '../../vgtk/index.ts';
+import { PanelPreferencesView, AddItemsView } from './panel-preferences-dialog.view.ts';
 import { PluginPropertiesView, pluginTitles } from './plugin-properties.view.ts';
 import type { ConfiguredPanel, ConfiguredPlugin } from './panel-application.ts';
 import type { PanelSnapshot, PanelPluginData } from './panel.worker.ts';
@@ -86,14 +87,60 @@ export function createView(context: ViewContext): ViewProgram {
 		widget.connect('destroy',()=>{propertyDialogs.delete(plugin.id);unmount();});
 		widget.present();
 	}
-	function pluginMenu(plugin:ConfiguredPlugin,event:MouseEvent) {
+	let preferences:PanelPreferencesView|undefined;
+	let preferencesSelected:number|undefined;
+	let addItemsDialog:AddItemsView|undefined;
+	let backgroundDialog:GtkFileChooserDialog|undefined;
+	function presentTransient(dialog:GtkDialog):void{
+		if(!mountTransient){dialog.destroy();return;}
+		const unmount=mountTransient(dialog);dialog.connect('destroy',unmount);dialog.present();
+	}
+	function confirm(title:string,description:string,action:()=>void){
+		const dialog=new GtkDialog({title:'Remove',modal:true,visible:true});
+		dialog.getContentArea().packStart(new GtkLabel({label:title,visible:true,wrap:true}),false,true);
+		dialog.getContentArea().packStart(new GtkLabel({label:description,visible:true,wrap:true}),false,true);
+		dialog.addButton('Cancel',-6);dialog.addButton('Remove',-3);
+		dialog.connect('response',(_,response)=>{if(response===-3)action();dialog.destroy();});
+		presentTransient(dialog);
+	}
+	function panelAction(event:string,id:number,value?:import('./panel-application.ts').PanelConfigValue){context.send('panel-action',{id,event,value});}
+	function addItems(id:number){
+		addItemsDialog?.destroy();const dialog=new AddItemsView(name=>panelAction('add-item',id,name));
+		addItemsDialog=dialog;dialog.connect('destroy',()=>{addItemsDialog=undefined;});presentTransient(dialog);
+	}
+	function chooseBackground(id:number,initial:string){
+		backgroundDialog?.destroy();const dialog=new GtkFileChooserDialog({title:'Select A Background Image',visible:true});
+		backgroundDialog=dialog;dialog.connect('destroy',()=>{backgroundDialog=undefined;});
+		dialog.connect('folder-requested',(_,path,generation)=>context.send('panel-file-list',{id,path,generation}));
+		dialog.connect('response',(_,response)=>{const value=dialog.getFilename();if(response===-3&&value)context.send('panel-property',{id,key:'background-image',value});dialog.destroy();});
+		presentTransient(dialog);dialog.requestFolder(initial.slice(0,initial.lastIndexOf('/'))||'/');
+	}
+	function openPreferences(id:number){
+		if(!current||!mountTransient)return;
+		if(preferences){preferences.selectPanel(id);preferences.present();return;}
+		const dialog=new PanelPreferencesView(current.config,display!.monitors(),id,{
+			change:(id,key,value)=>context.send('panel-property',{id,key,value}),
+			action:panelAction,properties:openProperties,confirm,addItems,chooseBackground,
+		});
+		preferences=dialog;
+		dialog.connect('destroy',()=>{preferences=undefined;});presentTransient(dialog);
+	}
+	function pluginMenu(panelId:number,plugin:ConfiguredPlugin|undefined,event:MouseEvent) {
 		const menu=new GtkMenu();
-		const title=new GtkMenuItem({label:pluginTitles[plugin.name??'']??plugin.name,visible:true,sensitive:false});
-		menu.append(title);
-		const properties=new GtkMenuItem({label:'Properties',visible:true});
-		properties.connect('activate',()=>openProperties(plugin));menu.append(properties);
+		if(plugin){
+			const title=new GtkMenuItem({label:pluginTitles[plugin.name??'']??plugin.name,visible:true,sensitive:false});
+			menu.append(title);
+			const properties=new GtkMenuItem({label:'Properties',visible:true});
+			properties.connect('activate',()=>openProperties(plugin));menu.append(properties);
+			const remove=new GtkMenuItem({label:'Remove',visible:true});
+			remove.connect('activate',()=>confirm('Are you sure that you want to remove "'+(pluginTitles[plugin.name??'']??plugin.name)+'"?','If you remove the item from the panel, it is permanently lost.',()=>panelAction('remove-items',panelId,[plugin.id])));
+			menu.append(remove);menu.append(new GtkSeparator({visible:true}));
+		}
+		const add=new GtkMenuItem({label:'Add New Items...',visible:true});add.connect('activate',()=>addItems(panelId));menu.append(add);
+		const pref=new GtkMenuItem({label:'Panel Preferences...',visible:true});pref.connect('activate',()=>openPreferences(panelId));menu.append(pref);
+		const view=panels.get(panelId);view?.freezeAutohide();
 		popupMenus.add(menu);
-		menu.connect('deactivate',()=>{popupMenus.delete(menu);queueMicrotask(()=>menu.destroy());});
+		menu.connect('deactivate',()=>{view?.thawAutohide();popupMenus.delete(menu);queueMicrotask(()=>menu.destroy());});
 		menu.popupAtPointer(event);
 	}
 	
@@ -114,6 +161,8 @@ export function createView(context: ViewContext): ViewProgram {
 	function render(snapshot: PanelSnapshot) {
 		clear();
 		current = snapshot;
+		preferences?.updateSnapshot(snapshot.config,display!.monitors());
+		if(preferencesSelected!==undefined&&snapshot.config.panels.some(p=>p.id===preferencesSelected)){preferences?.selectPanel(preferencesSelected);preferencesSelected=undefined;}
 		for(const [id,dialog] of propertyDialogs){
 			const plugin=snapshot.config.panels.flatMap(panel=>panel.plugins).find(plugin=>plugin.id===id);
 			if(plugin)dialog.widget.updateProperties(plugin.properties);else dialog.widget.destroy();
@@ -125,6 +174,9 @@ export function createView(context: ViewContext): ViewProgram {
 				context.send('position', { id: panel.id, value });
 			});
 			panels.set(panel.id, view);
+			view.element.addEventListener('contextmenu',event=>{
+				if(event.defaultPrevented)return;event.preventDefault();pluginMenu(panel.id,undefined,event);
+			});
 			const props = panel.properties;
 			const number = (key: string, fallback: number) => typeof props[key] === 'number' ? Number(props[key]) : fallback;
 			const model = view.model;
@@ -202,7 +254,7 @@ export function createView(context: ViewContext): ViewProgram {
 				if (plugin.name) {
 					view.itembar.getWidget(plugin.id)?.element.addEventListener('contextmenu',event=>{
 						if ((plugin.name==='tasklist'||plugin.name==='systray')&&!event.ctrlKey) return;
-						event.preventDefault();event.stopPropagation();pluginMenu(plugin,event);
+						event.preventDefault();event.stopPropagation();pluginMenu(panel.id,plugin,event);
 					});
 				}
 			}
@@ -238,6 +290,14 @@ export function createView(context: ViewContext): ViewProgram {
 					tasklist?.panel.relayout();
 				}
 			}
+			if(message.type==='preferences-select'){
+				const {id}=message.payload as unknown as {id:number};preferencesSelected=id;
+				if(current?.config.panels.some(p=>p.id===id)){preferences?.selectPanel(id);preferencesSelected=undefined;}
+			}
+			if(message.type==='panel-file-list'){
+				const {path,generation,entries}=message.payload as unknown as {path:string;generation:number;entries:import('../../vgtk/platform/choosers.ts').GuestFileEntry[]};
+				backgroundDialog?.setDirectory(path,entries,generation);
+			}
 			if(message.type==='plugin-file-list'){
 				const {id,path,generation,entries}=message.payload as unknown as {id:number;path:string;generation:number;entries:import('../../vgtk/platform/choosers.ts').GuestFileEntry[]};
 				fileDialogs.get(id)?.widget.setDirectory(path,entries,generation);
@@ -272,6 +332,6 @@ export function createView(context: ViewContext): ViewProgram {
 			}
 			if (message.type === 'error') console.error('Native panel:', message.payload);
 		},
-		dispose() { unsubscribe(); clear(); for(const dialog of fileDialogs.values())dialog.widget.destroy();fileDialogs.clear();for(const dialog of propertyDialogs.values())dialog.widget.destroy();propertyDialogs.clear(); },
+		dispose() { unsubscribe(); clear();preferences?.destroy();addItemsDialog?.destroy();backgroundDialog?.destroy(); for(const dialog of fileDialogs.values())dialog.widget.destroy();fileDialogs.clear();for(const dialog of propertyDialogs.values())dialog.widget.destroy();propertyDialogs.clear(); },
 	};
 }
