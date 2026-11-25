@@ -117,6 +117,17 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	};
 	runtime=new NativePortRuntime(registry,search,{
 		services,connectDBus,readDBusBody:readBody,
+		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),
+		async listenNativeIce(path,accept){
+			const {port1,port2}=new MessageChannel();
+			let closed=false;
+			const close=()=>{if(closed)return;closed=true;port1.postMessage('close');port1.close();};
+			port1.onmessage=event=>{const connection=event.data;if(!closed)accept(connection);else connection.port?.close();};
+			port1.onmessageerror=close;
+			try{await rpc.call('session.ice.listen',[path,port2],[port2]);}
+			catch(error){close();port2.close();throw error;}
+			return close;
+		},
 		async installSessionEnvironment(environment){
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};

@@ -176,3 +176,64 @@ test('openView returns the adapter WM identity rather than the worker instance k
 	assert.deepEqual(ids,[['xfdesktop-settings:1','vo-window-31'],['xfdesktop-settings:2','vo-window-32']]);
 	await runtime.dispose();
 });
+
+test('session client launcher delegates actual guest PID and tracks native handle lifecycle',async()=>{
+	let launch,started=0,stopped=0;
+	const {runtime,adapter}=fixture([
+		descriptor('session',async host=>{
+			launch=host.launchSessionClient;
+			const native=await launch(['panel']);
+			assert.equal(native.kind,'native');await native.ready;
+			return {dispose(){}};
+		}),
+		descriptor('panel',async()=>{started++;return {dispose(){stopped++;}};}),
+	],'?native-session=1&native-panel=1');
+	adapter.spawnGuest=async(argv,options)=>{assert.deepEqual(argv,['xfsettingsd']);assert.deepEqual(options,{cwd:'/tmp'});return 91;};
+	await runtime.startService('session');
+	assert.deepEqual(await launch(['xfsettingsd'],{cwd:'/tmp'}),{kind:'guest',pid:91});
+	const client=await launch(['panel']);
+	await client.ready;
+	let exits=0;client.lifecycle.onExit(()=>exits++);
+	await client.lifecycle.stop();
+	assert.equal(exits,1);assert.equal(stopped,1);
+	await runtime.startBoot();assert.equal(started,1);
+	const next=await launch(['panel']);await next.ready;
+	await client.lifecycle.stop();assert.equal(stopped,1);
+	await next.lifecycle.stop();assert.equal(stopped,2);
+	await runtime.dispose();
+});
+test('boot modal ready and close bypass the service startup serial queue',async()=>{
+	const seen=[];
+	let runtime;
+	const setup=fixture([descriptor('session',async host=>{
+		let finish;
+		const chosen=new Promise(resolve=>finish=resolve);
+		const modal=await host.openBootModal({title:'Choose',modal:true,kind:'popup',resizable:false},{
+			receive(message){seen.push(message.type);if(message.type==='ready')finish();},
+			cancel(){seen.push('cancel');finish();},
+		});
+		await chosen;await modal.close();return {dispose(){}};
+	})],'?native-session=1');
+	runtime=setup.runtime;
+	setup.adapter.openView=async id=>{await runtime.receive(id,{type:'ready'});};
+	await runtime.startService('session');
+	assert.deepEqual(seen,['ready']);
+	assert.equal(runtime.ready('session'),true);
+	await runtime.dispose();
+});
+test('disposing startup cancels the pending modal before waiting on queues',async()=>{
+	let opened;const mounting=new Promise(resolve=>opened=resolve);
+	let cancelled=0;
+	const {runtime,adapter}=fixture([descriptor('session',async host=>{
+		let finish;const waiting=new Promise(resolve=>finish=resolve);
+		await host.openBootModal({title:'Choose',modal:true,kind:'popup',resizable:false},{
+			receive(){},cancel(){cancelled++;finish();},
+		});
+		await waiting;return {dispose(){}};
+	})],'?native-session=1');
+	adapter.openView=async()=>opened();
+	const start=runtime.startService('session');void start.catch(()=>{});
+	await mounting;await runtime.dispose();
+	await assert.rejects(start,/disposed/);
+	assert.equal(cancelled,1);
+});

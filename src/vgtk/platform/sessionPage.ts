@@ -205,6 +205,25 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(options.modal)win.setModal(true);
 				if(options.maximized&&!win.isMaximized())win.toggleMaximize();
 				if(options.fullscreen)throw Error('Native fullscreen request requires the WM fullscreen API');
+			}else if(options.kind==='popup'&&options.modal){
+				const monitor=wm.display.activeMonitor();
+				if(!monitor)throw Error('Native modal requires an active monitor');
+				const shield=document.createElement('div');
+				Object.assign(shield.style,{position:'absolute',inset:'0',display:'flex',alignItems:'center',justifyContent:'center',pointerEvents:'auto'});
+				Object.assign(root.style,{width:'max-content',height:'max-content',maxWidth:'100%',maxHeight:'100%',overflow:'auto'});
+				root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
+				shield.append(root);
+				const focus=document.activeElement as HTMLElement|null;
+				const unmount=wm.display.mountPopup(id,shield,monitor);
+				const guard=(event:FocusEvent)=>{
+					if(!root.contains(event.target as Node)){
+						const target=root.querySelector<HTMLElement>('button:not([disabled]),input:not([disabled]),[tabindex="0"]')??root;
+						target.focus({preventScroll:true});
+					}
+				};
+				root.tabIndex=-1;root.focus({preventScroll:true});
+				document.addEventListener('focusin',guard,true);
+				view.unmount=()=>{document.removeEventListener('focusin',guard,true);unmount();if(focus?.isConnected)focus.focus({preventScroll:true});};
 			}else{
 				// Persistent desktop, dock and popup controllers mount their actual
 				// surfaces through DisplayHost. Do not add a competing full-screen root.
@@ -233,6 +252,20 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	const requireBridge=()=>{if(!bridge||dead)throw Error('Native session bridge unavailable');return bridge;};
 	rpc.handle('guest.dbus',async()=>{const port=await requireBridge().connectDBus();return new RpcTransfer(port,[port]);});
+	const iceListeners=new Map<number,()=>void>();
+	let nextIce=1;
+	rpc.handle('session.ice.listen',async(path:string,port:MessagePort)=>{
+		const kernel=requireBridge().kernel as {listenNativeIce?(path:string,accept:(connection:import('./nativePorts').NativeIceConnection)=>void):Promise<()=>void>|(()=>void)};
+		if(!kernel.listenNativeIce)throw Error('Native ICE kernel listener unavailable');
+		const id=nextIce++;
+		let off:()=>void;
+		try{off=await kernel.listenNativeIce(path,connection=>port.postMessage(connection,[connection.port]));}
+		catch(error){port.close();throw error;}
+		const close=()=>{iceListeners.delete(id);off();port.close();};
+		iceListeners.set(id,close);port.onmessage=event=>{if(event.data==='close')close();};port.onmessageerror=close;
+		return id;
+	});
+	cleanups.push(()=>{for(const close of iceListeners.values())close();});
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
 	rpc.handle('guest.kill',(pid:number,signal:number)=>requireBridge().kill(pid,signal));
 	rpc.handle('session.environment',env=>requireBridge().installEnvironment(env));
