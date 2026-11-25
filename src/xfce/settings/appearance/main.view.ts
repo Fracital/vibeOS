@@ -10,6 +10,7 @@ import {
 } from '../../../vgtk';
 import { bindings, type BindingPath, type ThemeRow } from './main';
 
+const escapeMarkup=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 type ThemeSnapshot = {rows: ThemeRow[]; selected?: string};
 export function createAppearanceView(context: ViewContext): ViewProgram {
 	const dialog = new GtkDialog({title:'Appearance', visible:true, decorated:false});
@@ -35,26 +36,19 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 	}
 	function themeList(container:GtkBox, kind:'ui'|'icon') {
 		const model = new GtkListStore(['string','string','string']);
-		const tree = new GtkTreeView({model,visible:true,'headers-visible':false});
-		const column = new GtkTreeViewColumn({textColumn:1,expand:true});
+		const tree = new GtkTreeView({model,visible:true,'headers-visible':false,'tooltip-column':2});
+		const column = new GtkTreeViewColumn({markupColumn:1,expand:true});
 		tree.appendColumn(column);
 		const scroll = new GtkScrolledWindow({visible:true,'hscrollbar-policy':'never','vscrollbar-policy':'automatic'});
 		scroll.add(tree);
 		container.packStart(scroll,true,true);
-		function activate(path:number[]):void {
-			const iter = model.getIter(path);
-			if (iter) context.send(kind === 'ui' ? 'select-ui-theme' : 'select-icon-theme', model.get<string>(iter,0));
-		}
-		// GtkTreeView's current row-activated only handles Enter/double-click.
-		// Forward a single mouse click through its path lookup until the
-		// upstream activate-on-single-click property is implemented in vgtk.
-		tree.element.addEventListener('click',event => {
-			const r = tree.element.getBoundingClientRect();
-			const path = tree.getPathAtPos(event.clientX-r.left,event.clientY-r.top);
-			if (path && event.detail === 1) activate(path);
+		let updating=false;
+		tree.connect('selection-changed',()=>{
+			if(updating)return;
+			const path=tree.getSelectedPaths()[0];const iter=path&&model.getIter(path);
+			if(iter)context.send(kind==='ui'?'select-ui-theme':'select-icon-theme',model.get<string>(iter,0));
 		});
-		tree.connect('row-activated',(_,path) => activate(path as number[]));
-		const buttons = new GtkBox({orientation:'horizontal',visible:true,halign:'end'});
+		const buttons = new GtkBox({orientation:'horizontal',visible:true,halign:'start'});
 		const add = new GtkButton({label:'Add',visible:true});
 		add.connect('clicked',()=>context.send('install-theme',kind));
 		buttons.packStart(add);
@@ -62,11 +56,14 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 		return {
 			model,
 			update(snapshot:ThemeSnapshot) {
-				model.clear();
-				for (const row of snapshot.rows) {
-					const iter = model.append([row.name,row.displayName + '\n' + row.description,row.comment]);
-					if (row.name === snapshot.selected) tree.selectPath(model.getPath(iter));
-				}
+				updating=true;
+				try{
+					tree.unselectAll();model.clear();
+					for(const row of snapshot.rows){
+						const iter=model.append([row.name,'<b>'+escapeMarkup(row.displayName)+'</b>\n'+escapeMarkup(row.description),row.comment]);
+						if(row.name===snapshot.selected)tree.selectPath(model.getPath(iter));
+					}
+				}finally{updating=false;}
 			},
 		};
 	}

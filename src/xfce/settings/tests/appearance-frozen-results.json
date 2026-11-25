@@ -1,0 +1,330 @@
+[
+  {
+    "engine": "chromium",
+    "dpr": 1,
+    "reference": "pass",
+    "candidate": "pass",
+    "off": {
+      "identical": false,
+      "geometryEqual": false,
+      "reference": [
+        452,
+        629
+      ],
+      "candidate": {
+        "bounds": {
+          "x": 100,
+          "y": 70,
+          "width": 400,
+          "height": 540
+        },
+        "theme": "Arc",
+        "font": "DejaVu Sans 10",
+        "unsupported": [
+          "-GtkArrow-arrow-scaling",
+          "-GtkDialog-action-area-border",
+          "-GtkDialog-button-spacing",
+          "-GtkScrollbar-has-backward-stepper",
+          "-GtkScrollbar-has-forward-stepper",
+          "-GtkScrolledWindow-scrollbar-spacing",
+          "-GtkTextView-error-underline-color",
+          "-GtkToolButton-icon-spacing",
+          "-GtkToolItemGroup-expander-size",
+          "-GtkTreeView-expander-size",
+          "-GtkTreeView-grid-line-pattern",
+          "-GtkTreeView-grid-line-width",
+          "-GtkTreeView-horizontal-separator",
+          "-GtkTreeView-tree-line-pattern",
+          "-GtkTreeView-tree-line-width",
+          "-GtkTreeView-vertical-separator",
+          "-GtkWidget-text-handle-height",
+          "-GtkWidget-text-handle-width",
+          "-GtkWidget-window-dragging",
+          "-gtk-icon-effect",
+          "-gtk-icon-shadow",
+          "-gtk-icon-source",
+          "-gtk-icon-style",
+          "-gtk-icon-transform",
+          "-gtk-outline-bottom-left-radius",
+          "-gtk-outline-bottom-right-radius",
+          "-gtk-outline-top-left-radius",
+          "-gtk-outline-top-right-radius",
+          "background-image: -gtk-gradient(radial, center bottom, 0, center bottom, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.01, to(#5294e2), to(transparent))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#5294e2), to(transparent))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#ffffff), to(transparent))",
+          "background-image: -gtk-gradient(radial, center top, 0, center top, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, left center, 0, left center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, right center, 0, right center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "color: color-mix(in srgb, currentColor 40%, transparent)",
+          "color: color-mix(in srgb, currentColor 55.00000000000001%, transparent)",
+          "missing resource: resource:///org/gnome/arc-theme/assets/thumbnail-frame.png",
+          "outline-color: color-mix(in srgb, currentColor 30%, transparent)"
+        ]
+      },
+      "differingPixels": 174430,
+      "totalPixels": 284308,
+      "maxChannelDelta": 255,
+      "diffBounds": {
+        "x": 0,
+        "y": 0,
+        "width": 452,
+        "height": 629
+      },
+      "referenceBounds": {
+        "x": 100,
+        "y": 100,
+        "width": 452,
+        "height": 629,
+        "backingWidth": 452,
+        "backingHeight": 629
+      }
+    },
+    "on": {
+      "identical": false,
+      "geometryEqual": false,
+      "reference": [
+        452,
+        629
+      ],
+      "candidate": {
+        "bounds": {
+          "x": 100,
+          "y": 70,
+          "width": 400,
+          "height": 540
+        },
+        "theme": "Arc-Darker",
+        "font": "DejaVu Sans 10",
+        "unsupported": [
+          "-GtkArrow-arrow-scaling",
+          "-GtkDialog-action-area-border",
+          "-GtkDialog-button-spacing",
+          "-GtkScrollbar-has-backward-stepper",
+          "-GtkScrollbar-has-forward-stepper",
+          "-GtkScrolledWindow-scrollbar-spacing",
+          "-GtkTextView-error-underline-color",
+          "-GtkToolButton-icon-spacing",
+          "-GtkToolItemGroup-expander-size",
+          "-GtkTreeView-expander-size",
+          "-GtkTreeView-grid-line-pattern",
+          "-GtkTreeView-grid-line-width",
+          "-GtkTreeView-horizontal-separator",
+          "-GtkTreeView-tree-line-pattern",
+          "-GtkTreeView-tree-line-width",
+          "-GtkTreeView-vertical-separator",
+          "-GtkWidget-text-handle-height",
+          "-GtkWidget-text-handle-width",
+          "-GtkWidget-window-dragging",
+          "-gtk-icon-effect",
+          "-gtk-icon-shadow",
+          "-gtk-icon-source",
+          "-gtk-icon-style",
+          "-gtk-icon-transform",
+          "-gtk-outline-bottom-left-radius",
+          "-gtk-outline-bottom-right-radius",
+          "-gtk-outline-top-left-radius",
+          "-gtk-outline-top-right-radius",
+          "background-image: -gtk-gradient(radial, center bottom, 0, center bottom, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.01, to(#5294e2), to(transparent))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#5294e2), to(transparent))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#ffffff), to(transparent))",
+          "background-image: -gtk-gradient(radial, center top, 0, center top, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, left center, 0, left center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, right center, 0, right center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "color: color-mix(in srgb, currentColor 40%, transparent)",
+          "color: color-mix(in srgb, currentColor 55.00000000000001%, transparent)",
+          "missing resource: resource:///org/gnome/arc-theme/assets/thumbnail-frame.png",
+          "outline-color: color-mix(in srgb, currentColor 30%, transparent)"
+        ]
+      },
+      "differingPixels": 167717,
+      "totalPixels": 284308,
+      "maxChannelDelta": 255,
+      "diffBounds": {
+        "x": 0,
+        "y": 0,
+        "width": 452,
+        "height": 629
+      },
+      "referenceBounds": {
+        "x": 100,
+        "y": 100,
+        "width": 452,
+        "height": 629,
+        "backingWidth": 452,
+        "backingHeight": 629
+      }
+    }
+  },
+  {
+    "engine": "chromium",
+    "dpr": 2,
+    "reference": "AssertionError [ERR_ASSERTION]: Reference backing width, no CSS upscaling\n\n452 !== 904\n",
+    "candidate": "pass"
+  },
+  {
+    "engine": "firefox",
+    "dpr": 1,
+    "reference": "pass",
+    "candidate": "pass",
+    "off": {
+      "identical": false,
+      "geometryEqual": false,
+      "reference": [
+        452,
+        629
+      ],
+      "candidate": {
+        "bounds": {
+          "x": 100,
+          "y": 70,
+          "width": 400,
+          "height": 540
+        },
+        "theme": "Arc",
+        "font": "DejaVu Sans 10",
+        "unsupported": [
+          "-GtkArrow-arrow-scaling",
+          "-GtkDialog-action-area-border",
+          "-GtkDialog-button-spacing",
+          "-GtkScrollbar-has-backward-stepper",
+          "-GtkScrollbar-has-forward-stepper",
+          "-GtkScrolledWindow-scrollbar-spacing",
+          "-GtkTextView-error-underline-color",
+          "-GtkToolButton-icon-spacing",
+          "-GtkToolItemGroup-expander-size",
+          "-GtkTreeView-expander-size",
+          "-GtkTreeView-grid-line-pattern",
+          "-GtkTreeView-grid-line-width",
+          "-GtkTreeView-horizontal-separator",
+          "-GtkTreeView-tree-line-pattern",
+          "-GtkTreeView-tree-line-width",
+          "-GtkTreeView-vertical-separator",
+          "-GtkWidget-text-handle-height",
+          "-GtkWidget-text-handle-width",
+          "-GtkWidget-window-dragging",
+          "-gtk-icon-effect",
+          "-gtk-icon-shadow",
+          "-gtk-icon-source",
+          "-gtk-icon-style",
+          "-gtk-icon-transform",
+          "-gtk-outline-bottom-left-radius",
+          "-gtk-outline-bottom-right-radius",
+          "-gtk-outline-top-left-radius",
+          "-gtk-outline-top-right-radius",
+          "background-image: -gtk-gradient(radial, center bottom, 0, center bottom, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.01, to(#5294e2), to(transparent))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#5294e2), to(transparent))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#ffffff), to(transparent))",
+          "background-image: -gtk-gradient(radial, center top, 0, center top, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, left center, 0, left center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, right center, 0, right center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "color: color-mix(in srgb, currentColor 40%, transparent)",
+          "color: color-mix(in srgb, currentColor 55.00000000000001%, transparent)",
+          "missing resource: resource:///org/gnome/arc-theme/assets/thumbnail-frame.png",
+          "outline-color: color-mix(in srgb, currentColor 30%, transparent)"
+        ]
+      },
+      "differingPixels": 174485,
+      "totalPixels": 284308,
+      "maxChannelDelta": 255,
+      "diffBounds": {
+        "x": 0,
+        "y": 0,
+        "width": 452,
+        "height": 629
+      },
+      "referenceBounds": {
+        "x": 100,
+        "y": 100,
+        "width": 452,
+        "height": 629,
+        "backingWidth": 452,
+        "backingHeight": 629
+      }
+    },
+    "on": {
+      "identical": false,
+      "geometryEqual": false,
+      "reference": [
+        452,
+        629
+      ],
+      "candidate": {
+        "bounds": {
+          "x": 100,
+          "y": 70,
+          "width": 400,
+          "height": 540
+        },
+        "theme": "Arc-Darker",
+        "font": "DejaVu Sans 10",
+        "unsupported": [
+          "-GtkArrow-arrow-scaling",
+          "-GtkDialog-action-area-border",
+          "-GtkDialog-button-spacing",
+          "-GtkScrollbar-has-backward-stepper",
+          "-GtkScrollbar-has-forward-stepper",
+          "-GtkScrolledWindow-scrollbar-spacing",
+          "-GtkTextView-error-underline-color",
+          "-GtkToolButton-icon-spacing",
+          "-GtkToolItemGroup-expander-size",
+          "-GtkTreeView-expander-size",
+          "-GtkTreeView-grid-line-pattern",
+          "-GtkTreeView-grid-line-width",
+          "-GtkTreeView-horizontal-separator",
+          "-GtkTreeView-tree-line-pattern",
+          "-GtkTreeView-tree-line-width",
+          "-GtkTreeView-vertical-separator",
+          "-GtkWidget-text-handle-height",
+          "-GtkWidget-text-handle-width",
+          "-GtkWidget-window-dragging",
+          "-gtk-icon-effect",
+          "-gtk-icon-shadow",
+          "-gtk-icon-source",
+          "-gtk-icon-style",
+          "-gtk-icon-transform",
+          "-gtk-outline-bottom-left-radius",
+          "-gtk-outline-bottom-right-radius",
+          "-gtk-outline-top-left-radius",
+          "-gtk-outline-top-right-radius",
+          "background-image: -gtk-gradient(radial, center bottom, 0, center bottom, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.01, to(#5294e2), to(transparent))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#5294e2), to(transparent))",
+          "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#ffffff), to(transparent))",
+          "background-image: -gtk-gradient(radial, center top, 0, center top, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, left center, 0, left center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "background-image: -gtk-gradient(radial, right center, 0, right center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+          "color: color-mix(in srgb, currentColor 40%, transparent)",
+          "color: color-mix(in srgb, currentColor 55.00000000000001%, transparent)",
+          "missing resource: resource:///org/gnome/arc-theme/assets/thumbnail-frame.png",
+          "outline-color: color-mix(in srgb, currentColor 30%, transparent)"
+        ]
+      },
+      "differingPixels": 167770,
+      "totalPixels": 284308,
+      "maxChannelDelta": 255,
+      "diffBounds": {
+        "x": 0,
+        "y": 0,
+        "width": 452,
+        "height": 629
+      },
+      "referenceBounds": {
+        "x": 100,
+        "y": 100,
+        "width": 452,
+        "height": 629,
+        "backingWidth": 452,
+        "backingHeight": 629
+      }
+    }
+  },
+  {
+    "engine": "firefox",
+    "dpr": 2,
+    "reference": "AssertionError [ERR_ASSERTION]: Reference backing width, no CSS upscaling\n\n452 !== 904\n",
+    "candidate": "pass"
+  }
+]
