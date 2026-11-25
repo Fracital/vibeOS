@@ -112,6 +112,27 @@ Super opens the Applications Menu belonging to the active shell: the native
 Garcon menu during takeover and the legacy DOM menu after native session death.
 It works while an HTML application has focus.
 
+## Icon sizes and device pixel ratio
+
+The bottom panel is 48 px, so `xfce_panel_plugin_get_icon_size ()` asks for
+44 px launcher icons, and xfdesktop's icons are 48 px. Debian's
+tango-icon-theme ships PNGs at 16, 22, 24 and 32 px and SVGs above that, and
+the wasm gdk-pixbuf has no SVG loader, so GTK scaled those icons up from
+32 px. Stage 2 of `build-vibeos-session-wasm.sh` runs
+`wasm/xfce/vibeos-session-wasm/tango-sizes.mjs`, which renders the Tango SVGs
+in `/usr/share/icons/Tango/scalable` at 48 and 64 px with sharp (librsvg) into
+the session's root file system. Tango's index.theme already lists those
+directories, so GTK loads a 48 px source for the 44 px launchers. rootfs.data
+grew from 11276620 to 12862469 bytes on 2026-11-25.
+
+At devicePixelRatio 2 the icons are sharper too, but still soft. GTK 3's
+Broadway backend has no scale factor (`GDK_SCALE` only applies on X11 and
+Windows), so broadwayd renders every surface at scale 1 and the browser
+stretches the canvas by 2. Loading icons at the device pixel size would need a
+scale-aware GDK Broadway backend, a rebuild of GTK this project does not do.
+The CSS `image-rendering` of the surfaces is left at its default, because
+`pixelated` makes text and icons blocky at a ratio of 2.
+
 ## Variants
 
 The full build gates native startup with `nativeEnabled`. The lite build has no

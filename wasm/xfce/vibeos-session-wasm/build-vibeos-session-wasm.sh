@@ -8,8 +8,9 @@
 #          shared file system), musl's passwd lookup, the GTK frame
 #          (session-wasm/proc/vibeos-gtk-frame.c) and the self dlsym helper.
 # Stage 2  the one root file system: the union of the root file systems
-#          the programs' own builds staged, with the GSettings schema cache
-#          and the icon theme caches compiled again for the union, one
+#          the programs' own builds staged, with Tango's 48 and 64 px icons
+#          rendered from its SVGs (tango-sizes.mjs), the GSettings schema
+#          cache and the icon theme caches compiled again for the union, one
 #          "#!vibeos-wasm NAME" descriptor per program, and /etc/skel (the
 #          seed of a new home directory); packed as rootfs.data (each
 #          distinct content once) and rootfs.json.
@@ -342,6 +343,10 @@ stage2() {
 	cp "$parity/xfce-panel-wasm/www/xfce4-panel-default.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
 	cp "$parity/xfdesktop-wasm/www/xfce4-desktop.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
 	cp "$here/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml"
+	# Tango at 48 and 64 px, rendered from its SVGs: the programs' trees carry
+	# its PNGs up to 32 px, from which GTK scaled the bottom panel's 44 px
+	# launchers and xfdesktop's 48 px icons up
+	node "$here/tango-sizes.mjs" "$root" 48 64 >> "$logs/rootfs.log" || fail "tango-sizes.mjs (see $logs/rootfs.log)"
 	# the caches the union invalidates, compiled again from its sources
 	glib-compile-schemas --strict "$root/usr/share/glib-2.0/schemas" || fail 'glib-compile-schemas'
 	# GIO takes a type's applications (Thunar's Open and Open With, the
