@@ -625,3 +625,164 @@
 	font-size: 13px;
 	pointer-events: none;
 }
+
+/* xfwm4 compositor options (xfwmBehavior.ts installXfwmEffects). Without
+   use_compositing xfwm4 draws no shadow and every opacity is 100%. */
+#vibeos-root .vo-windows > .vo-window {
+	--xfwm-opacity: 1;
+}
+#vibeos-root .vo-windows > .vo-window:not(.vo-window-chrome) {
+	opacity: calc(var(--vo-window-opacity) * var(--xfwm-opacity) * var(--xfwm-user-opacity, 1));
+}
+#vibeos-root .vo-windows > .vo-window.vo-window-chrome {
+	opacity: calc(var(--xfwm-opacity) * var(--xfwm-user-opacity, 1));
+}
+#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window:not(.vo-active) {
+	--xfwm-opacity: var(--xfwm-inactive-opacity);
+}
+#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window.vo-xfwm-moving {
+	--xfwm-opacity: var(--xfwm-move-opacity);
+}
+#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window.vo-xfwm-resizing {
+	--xfwm-opacity: var(--xfwm-resize-opacity);
+}
+#vibeos-root[data-xfwm-compositing='false'] .vo-windows > .vo-window {
+	--xfwm-user-opacity: 1;
+}
+/* frame_opacity: the decorations only */
+#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window > :is(.vo-titlebar, .vo-xfwm-part, .vo-xfwm-side) {
+	opacity: var(--xfwm-frame-opacity);
+}
+/* show_frame_shadow and the shadow_* options: one 12 px radius shadow
+   (compositor.c) under regular windows that are not maximized */
+#vibeos-root#vibeos-root[data-xfwm-frame-shadow='true'] .vo-windows > .vo-window:not(.vo-maximized, .vo-xfwm-fullscreen) {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
+}
+#vibeos-root#vibeos-root[data-xfwm-frame-shadow='false'] .vo-windows > .vo-window {
+	box-shadow: none;
+}
+/* popup_opacity and show_popup_shadow: GTK menus, combo lists and tooltips */
+#vibeos-root[data-xfwm-compositing='true'] .vo-gtk-overlay > .vo-gtk-surface[data-gtk-temp] {
+	opacity: var(--xfwm-popup-opacity);
+}
+#vibeos-root[data-xfwm-popup-shadow='true'] .vo-gtk-overlay > .vo-gtk-surface[data-gtk-temp] {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
+}
+/* show_dock_shadow: xfce4-panel (a DOCK window) and the legacy panel */
+#vibeos-root[data-xfwm-dock-shadow='true'] .vo-gtk-overlay > .vo-gtk-surface[data-gtk-shell='panel'] {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
+}
+#vibeos-root[data-xfwm-dock-shadow='false'] .vo-panel {
+	box-shadow: none;
+}
+
+/* box_move and box_resize: the outline xfwm4 draws instead of the window */
+.vo-xfwm-outline {
+	position: absolute;
+	box-sizing: border-box;
+	border: 2px solid rgb(255 255 255 / 85%);
+	outline: 1px solid rgb(0 0 0 / 60%);
+	pointer-events: none;
+	z-index: 2000000;
+}
+/* tile_on_move: where the window goes when the button comes up */
+.vo-window.vo-xfwm-moving:is([data-xfwm-tile-hint='maximize'], [data-xfwm-tile-hint^='left'], [data-xfwm-tile-hint^='right'], [data-xfwm-tile-hint^='up'], [data-xfwm-tile-hint^='down']),
+.vo-xfwm-outline:is([data-xfwm-tile-hint='maximize'], [data-xfwm-tile-hint^='left'], [data-xfwm-tile-hint^='right'], [data-xfwm-tile-hint^='up'], [data-xfwm-tile-hint^='down']) {
+	outline: 2px dashed rgb(255 255 255 / 80%);
+}
+
+/* fullscreen_key: the active fullscreen window is above the panels, like
+   xfwm4's fullscreen layer */
+#vibeos-root .vo-windows > .vo-window.vo-xfwm-fullscreen {
+	border-radius: 0;
+	box-shadow: none;
+}
+#vibeos-root .vo-windows > .vo-window.vo-xfwm-fullscreen > :is(.vo-titlebar, .vo-resize, .vo-xfwm-title, .vo-xfwm-side) {
+	display: none;
+}
+#vibeos-root .vo-windows > .vo-window.vo-xfwm-fullscreen > .vo-window-content {
+	margin: 0;
+	flex: 1;
+	border-radius: 0;
+}
+#vibeos-root:has(.vo-windows > .vo-window.vo-active.vo-xfwm-fullscreen) .vo-windows {
+	z-index: 2600;
+}
+
+/* the cycle popup (tabwin.c): icons in a grid, or a list with
+   cycle_tabwin_mode 1; cycle_draw_frame outlines the selected window */
+.vo-xfwm-tabwin {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	z-index: 3200;
+	max-width: min(90vw, 760px);
+	padding: 10px;
+	border-radius: 6px;
+	background: rgb(40 40 40 / 92%);
+	color: #f2f2f2;
+	box-shadow: 0 4px 18px rgb(0 0 0 / 50%);
+	font: 13px var(--xfwm-title-family, sans-serif);
+	pointer-events: auto;
+}
+.vo-xfwm-tabwin-items {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 6px;
+}
+.vo-xfwm-tabwin[data-mode='list'] .vo-xfwm-tabwin-items {
+	flex-direction: column;
+	flex-wrap: nowrap;
+	align-items: stretch;
+}
+.vo-xfwm-tabwin-item {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	min-width: 56px;
+	min-height: 56px;
+	padding: 4px;
+	border: 2px solid transparent;
+	border-radius: 4px;
+}
+.vo-xfwm-tabwin[data-mode='list'] .vo-xfwm-tabwin-item {
+	justify-content: flex-start;
+	min-height: 0;
+}
+.vo-xfwm-tabwin-item.vo-selected {
+	border-color: #6ea2d6;
+	background: rgb(110 162 214 / 25%);
+}
+.vo-xfwm-tabwin-icon {
+	width: 48px;
+	height: 48px;
+	object-fit: contain;
+}
+.vo-xfwm-tabwin[data-mode='list'] .vo-xfwm-tabwin-icon {
+	width: 24px;
+	height: 24px;
+}
+.vo-xfwm-tabwin-preview {
+	max-width: 128px;
+	max-height: 128px;
+}
+.vo-xfwm-tabwin-title {
+	margin-top: 8px;
+	text-align: center;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vo-xfwm-tabwin[data-mode='list'] .vo-xfwm-tabwin-title {
+	display: none;
+}
+.vo-xfwm-cycle-frame {
+	position: absolute;
+	box-sizing: border-box;
+	border: 3px solid #6ea2d6;
+	pointer-events: none;
+	z-index: 3150;
+}

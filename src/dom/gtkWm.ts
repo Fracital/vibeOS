@@ -38,6 +38,7 @@
 // resolved by the frame's identity callback (setGtkWmIdentity) when there is
 // one.
 import type { DesktopAPI, DesktopWindow } from './types';
+import { xfwmPlace } from './xfwmBehavior';
 import type { PanelInsets } from './xfceLayout';
 import { xfconf } from './xfconf';
 import './gtkWm.css';
@@ -333,11 +334,9 @@ interface FramedSurface {
 }
 
 // broadwayd puts a toplevel created at (0, 0), GTK's "no position", at
-// (100, 100) (broadway-server.c, broadway_server_new_window). vibeOS cascades
-// such windows by this step, as a window manager places windows that asked
-// for no position, so they do not open exactly over each other
+// (100, 100) (broadway-server.c, broadway_server_new_window). vibeOS places
+// such windows as xfwm4 places windows that asked for no position.
 const broadwaydDefault = 100;
-const cascadeStep = 32;
 
 const sameGeometry = (a: Geometry, b: Geometry): boolean =>
 	a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
@@ -783,6 +782,8 @@ class GtkWmRuntime {
 		canvas.style.width = `${width}px`;
 		canvas.style.height = `${height}px`;
 		canvas.className = 'vo-gtk-surface';
+		// popup_opacity and show_popup_shadow apply to temp surfaces (desktop.css)
+		if (isTemp) canvas.dataset.gtkTemp = 'true';
 		const surface: BroadwaySurface = {
 			id,
 			x,
@@ -1042,10 +1043,11 @@ class GtkWmRuntime {
 		const parent = this.framed.get(parentId);
 		if (parent) win.setTransientFor(parent.win);
 		// the window manager places the frame around where GTK put the window,
-		// or cascades a window GTK gave no position; syncNow then tells GTK
+		// or places a window GTK gave no position by xfwm4's rules
+		// (xfwmBehavior.ts xfwmPlace ()); syncNow then tells GTK
 		const unplaced =
 			parent == null && !surface.positioned && surface.x === broadwaydDefault && surface.y === broadwaydDefault;
-		this.placeFrame(current, unplaced ? this.cascade(current) : undefined);
+		this.placeFrame(current, unplaced ? this.xfwmPosition(current) : undefined);
 		this.syncNow(current);
 		if (element.classList.contains('vo-active')) this.activated(current);
 		// transients GTK mapped before this window
@@ -1076,33 +1078,22 @@ class GtkWmRuntime {
 		};
 	}
 
-	// the first cascade place from broadwayd's default position where no other
-	// shown window has the top left corner of its content
-	private cascade(entry: FramedSurface): { x: number; y: number } {
+	// clientInitPosition () for a window without a position: the frame's
+	// place in the work area, as the content position GTK gets
+	private xfwmPosition(entry: FramedSurface): { x: number; y: number } {
+		const metrics = this.frameMetrics(entry);
+		const origin = this.origin();
 		const size = this.screen();
-		const corners: { x: number; y: number }[] = [];
-		for (const other of this.framed.values()) {
-			if (other === entry || other.win.element.hidden) continue;
-			const geometry = this.contentGeometry(other);
-			if (geometry) corners.push(geometry);
-		}
-		const width = Math.min(entry.surface.width, size.width / 2);
-		const height = Math.min(entry.surface.height, size.height / 2);
-		let x = broadwaydDefault;
-		let y = broadwaydDefault;
-		for (let i = 1; i <= 64; i++) {
-			const near = (corner: { x: number; y: number }) =>
-				Math.abs(corner.x - x) < cascadeStep / 2 && Math.abs(corner.y - y) < cascadeStep / 2;
-			if (!corners.some(near)) break;
-			x += cascadeStep;
-			y += cascadeStep;
-			// a new diagonal further right once the window would leave the desktop
-			if (x + width > size.width || y + height > size.height) {
-				x = broadwaydDefault + (i % 8) * cascadeStep * 2;
-				y = cascadeStep;
-			}
-		}
-		return { x, y };
+		const width = entry.surface.width + metrics.extraWidth;
+		const height = entry.surface.height + metrics.extraHeight;
+		const others = [...document.querySelectorAll<HTMLElement>('.vo-windows > .vo-window')]
+			.filter((node) => node !== entry.win.element && !node.hidden && !node.classList.contains('vo-workspace-hidden'))
+			.map((node) => {
+				const rect = node.getBoundingClientRect();
+				return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+			});
+		const placed = xfwmPlace(width, height, { x: origin.x, y: origin.y, width: size.width, height: size.height }, others);
+		return { x: placed.x - origin.x + metrics.left, y: placed.y - origin.y + metrics.top };
 	}
 
 	// moves the vibeOS window so its content has GTK's root geometry (or the

@@ -17,7 +17,7 @@ import {openShellTerminal} from './terminal';
 import {createPanelPlugins, legacyPluginId, panelPluginInfo, panelWindowFor, pluginFor, pluginType} from './panelPlugins';
 import type {PanelManager} from './panelPlugins';
 import {createPanelDialogs} from './panelDialogs';
-import {createWorkspaces, getWorkspaces} from './workspaces';
+import {createWorkspaces, deleteWorkspace, getWorkspaces, insertWorkspace, moveInLayout, switchWorkspace} from './workspaces';
 import {createSessionController} from './sessionActions';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
@@ -26,6 +26,10 @@ import {openXfceSettings} from './xfceSettings';
 import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
 import {createXfwmEngine} from './xfwmTheme';
+import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
+import type {Rect, TileMode} from './xfwmBehavior';
+import {xfwmActionFor, xfwmModalActionFor} from './xfwmShortcuts';
+import type {XfwmAction} from './xfwmShortcuts';
 import type {XfwmEngine} from './xfwmTheme';
 import {installXsettings} from './gtkTheme';
 import {installGtkWm} from './gtkWm';
@@ -126,6 +130,33 @@ const positionInsideDesktop = (element: HTMLElement, width: number, height: numb
 	element.style.top = `${safeHeight >= desktopHeight - panelInset ? topMargin : Math.min(Math.max(y, topMargin), Math.max(topMargin, bottomBoundary - (fitInside ? safeHeight : titlebarHeight())))}px`;
 };
 
+// the work area as a rectangle in page coordinates
+const workareaRect = (): Rect => ({
+	x: workarea.left,
+	y: workarea.top,
+	width: Math.max(0, window.innerWidth - workarea.left - workarea.right),
+	height: Math.max(0, window.innerHeight - workarea.top - workarea.bottom),
+});
+const elementRect = (element: HTMLElement): Rect => ({
+	x: element.offsetLeft, y: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight,
+});
+// what the xfwm4 keyboard actions do to one window (registered by openWindow)
+interface XfwmWindowOps {
+	tile(mode: TileMode): void;
+	toggleShade(): void;
+	shade(on: boolean): void;
+	toggleStick(): void;
+	toggleAbove(): void;
+	toggleFullscreen(): void;
+	maximizeAxis(axis: 'horiz' | 'vert'): void;
+	fill(axis: 'both' | 'horiz' | 'vert'): void;
+	raise(): void;
+	lower(): void;
+	keyboardMove(resize: boolean): void;
+	openMenu(): void;
+}
+const xfwmWindowOps = new WeakMap<HTMLElement, XfwmWindowOps>();
+
 // host: the page that embeds the desktop (src/dom/embed.ts), whose tabs the browser shows
 export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const root = document.getElementById('vibeos-root');
@@ -151,6 +182,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	windowsLayer.id = 'vo-windows';
 	windowsLayer.setAttribute('aria-label', 'Open applications');
 	xfwmEngine = createXfwmEngine(root, windowsLayer);
+	trackXfwmInput();
+	installXfwmEffects(root);
+	installXfwmZoom(root);
 	installXsettings();
 	const panel = create('header', 'vo-panel');
 	const launcher = create('button', 'vo-applications', 'Applications');
@@ -218,6 +252,32 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 
 	let topWindow = 100;
 	let serial = 0;
+	// raise_on_focus: the pending delayed raise
+	let raiseTimer = 0;
+	// a keyboard move or resize, or the cycle popup, takes every key while it runs
+	let keyboardGrab: ((event: KeyboardEvent) => boolean) | null = null;
+	// wrap_workspaces and wrap_windows (workspaces.c, the edge windows of
+	// screen.c): wrap_resistance pointer motions against the left or right
+	// screen edge switch to the workspace beyond it, carrying a window that is
+	// being moved. A page cannot warp the pointer to the other edge, so the
+	// pointer has to leave the edge before it can wrap again.
+	let edgeHits = 0;
+	let edgeArmed = true;
+	const edgeWrap = (event: PointerEvent, dragged: HTMLElement | null): void => {
+		const side = event.clientX <= 0 ? -1 : event.clientX >= window.innerWidth - 1 ? 1 : 0;
+		if(!side){
+			edgeHits = 0;
+			edgeArmed = true;
+			return;
+		}
+		if(!edgeArmed || !xfwmOption(dragged ? '/general/wrap_windows' : '/general/wrap_workspaces'))return;
+		const spaces = getWorkspaces();
+		if(!spaces || spaces.count() < 2)return;
+		if(++edgeHits < Math.max(5, Math.min(100, xfwmOption('/general/wrap_resistance'))))return;
+		edgeHits = 0;
+		edgeArmed = false;
+		moveInLayout(spaces, 0, side, dragged);
+	};
 	const windowHandles = new Map<HTMLElement, DesktopWindow>();
 	let windowsHiddenForDesktop: DesktopWindow[] = [];
 	// transient windows (dialogs) and their parents, modal ones, and the
@@ -283,7 +343,17 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(!localStorage.getItem('vibeos.xfconf.v1') && savedWallpaper !== defaultWallpaper)
 			xfconf.setProperty('xfdesktop','/backdrop/screen0/monitor0/workspace0/last-image',savedWallpaper);
 	} catch { /* storage unavailable */ }
-	const applyWorkarea = (next: PanelInsets): void => {
+	// xfwm4 keeps margin_top, _right, _bottom and _left free like a panel
+	// strut: the work area edge is the larger of the two (workspaceUpdateArea ())
+	let rawWorkarea: PanelInsets = {...workarea};
+	const applyWorkarea = (raw: PanelInsets): void => {
+		rawWorkarea = {...raw};
+		const next: PanelInsets = {
+			top: Math.max(raw.top, xfwmOption('/general/margin_top')),
+			right: Math.max(raw.right, xfwmOption('/general/margin_right')),
+			bottom: Math.max(raw.bottom, xfwmOption('/general/margin_bottom')),
+			left: Math.max(raw.left, xfwmOption('/general/margin_left')),
+		};
 		for(const edge of ['top', 'right', 'bottom', 'left'] as const)
 			root.style.setProperty('--vo-workarea-' + edge, next[edge] + 'px');
 		const changed = (['top', 'right', 'bottom', 'left'] as const).some(edge => workarea[edge] !== next[edge]);
@@ -295,6 +365,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(changed)gtkWmLayoutChanged();
 		schedulePanelOcclusion();
 	};
+	xfconf.subscribe((change) => {
+		if(/^\/general\/margin_/.test(change.path))applyWorkarea(rawWorkarea);
+	}, {channel: 'xfwm4'});
 	createXfceLayoutController({
 		root, changeWallpaper,
 		onChange(state){
@@ -313,6 +386,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	});
 	xfceLayoutReady = true;
 
+	// the frames placement and snapping avoid: the shown windows of the
+	// current workspace other than SELF
+	const otherWindowRects = (self: HTMLElement | null): Rect[] =>
+		[...windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window')]
+			.filter(node => node !== self && onCurrentWorkspace(node) && !node.classList.contains('vo-xfwm-fullscreen'))
+			.map(elementRect);
 	const openWindow = (spec: WindowSpec): DesktopWindow => {
 		const outerWidth = Math.max(spec.minWidth ?? 220, spec.width ?? 500);
 		// The original cwindow draws an extra 20px of frame beneath its height.
@@ -365,6 +444,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
 		// The original desktop opens settings, wallpaper and web-apps at (50, 50).
 		// Editors, terminals and the browser request centered placement.
+		// An HTML window always has a position of its own, like a client with
+		// PPosition on X11, so xfwm4's placement rules (placement_ratio,
+		// placement_mode) are for GTK windows only (gtkWm.ts).
 		const initialX = spec.position === 'center' ? Math.max(0, (window.innerWidth - outerWidth) / 2) : (spec.x ?? 50);
 		const initialY = spec.position === 'center' ? (window.innerHeight - (spec.height ?? 418)) / 2 : (spec.y ?? 50);
 
@@ -402,10 +484,20 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				child.inert = false;
 			}
 			dismissMenus();
+			window.clearTimeout(raiseTimer);
 			if(raise){
 				topWindow++;
 				element.style.zIndex = String((alwaysOnTop ? 1000000 : 0) + topWindow);
 				raiseTransients(element);
+			}else if(xfwmOption('/general/raise_on_focus')){
+				// clientFocus () with raise_on_focus: the focused window comes up
+				// after raise_delay unless the focus moved on before
+				raiseTimer = window.setTimeout(() => {
+					if(!element.isConnected || !element.classList.contains('vo-active'))return;
+					topWindow++;
+					element.style.zIndex = String((alwaysOnTop ? 1000000 : 0) + topWindow);
+					raiseTransients(element);
+				}, Math.max(5, Math.min(2000, xfwmOption('/general/raise_delay'))));
 			}
 			// a modal transient keeps the activation while it is open
 			const modal = modalOf(element);
@@ -530,45 +622,155 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			maxButton.title = maximized ? 'Restore window' : 'Maximize window';
 			maxButton.setAttribute('aria-label', maxButton.title);
 		};
+		type Bounds = {left: number; top: number; width: number; height: number};
+		const saveBounds = (): Bounds => ({left: element.offsetLeft, top: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight});
+		// tile_*_key and tile_on_move (clientTile ()): the size before tiling
+		let tiled: TileMode | null = null;
+		let tileRestore: Bounds | null = null;
+		const untile = (): Bounds | null => {
+			const bounds = tileRestore;
+			tiled = null;
+			tileRestore = null;
+			delete element.dataset.xfwmTiled;
+			return bounds;
+		};
+		const tile = (mode: TileMode): void => {
+			if(closed)return;
+			if(tiled === mode){
+				const bounds = untile();
+				if(bounds)positionInsideDesktop(element, bounds.width, bounds.height, bounds.left, bounds.top, true);
+				return;
+			}
+			if(maximized)toggleMaximize();
+			if(element.classList.contains('vo-shaded'))toggleShade();
+			tileRestore ??= saveBounds();
+			tiled = mode;
+			element.dataset.xfwmTiled = mode;
+			const rect = xfwmTileRect(mode, workareaRect());
+			positionInsideDesktop(element, rect.width, rect.height, rect.x, rect.y, true);
+		};
+		// box_move and box_resize: xfwm4 draws an outline and moves the
+		// window once at the end
+		const outline = (): HTMLElement => {
+			const box = create('div', 'vo-xfwm-outline');
+			box.setAttribute('aria-hidden', 'true');
+			Object.assign(box.style, {left: element.style.left, top: element.style.top, width: element.style.width, height: element.style.height});
+			windowsLayer.append(box);
+			return box;
+		};
+		const startMove = (event: PointerEvent, handle: HTMLElement): void => {
+			if(closed || element.classList.contains('vo-xfwm-fullscreen'))return;
+			if(maximized && !xfwmOption('/general/restore_on_move'))return;
+			const startX = event.clientX;
+			const startY = event.clientY;
+			let startLeft = element.offsetLeft;
+			let startTop = element.offsetTop;
+			focus();
+			handle.setPointerCapture(event.pointerId);
+			const box = xfwmOption('/general/box_move') ? outline() : null;
+			const moving = box ?? element;
+			element.classList.add('vo-xfwm-moving');
+			let previous = elementRect(element);
+			let pendingTile: TileMode | 'maximize' | null = null;
+			const onMove = (current: PointerEvent) => {
+				if(current.pointerId !== event.pointerId)return;
+				const speed = mouseSettings.speed;
+				const dx = current.clientX - startX;
+				const dy = current.clientY - startY;
+				// restore_on_move: a maximized or tiled window gets its size back
+				// under the pointer once it really moves
+				if((maximized || tiled) && Math.hypot(dx, dy) > 4){
+					const ratio = element.offsetWidth ? (startX - element.offsetLeft) / element.offsetWidth : 0.5;
+					const grabY = startY - element.offsetTop;
+					if(maximized)toggleMaximize();
+					else{
+						const bounds = untile();
+						if(bounds)positionInsideDesktop(element, bounds.width, bounds.height, element.offsetLeft, element.offsetTop, true);
+					}
+					startLeft = current.clientX - ratio * element.offsetWidth - dx * speed;
+					startTop = current.clientY - grabY - dy * speed;
+					if(box)Object.assign(box.style, {width: element.style.width, height: element.style.height});
+				}
+				let nextX = startLeft + dx * speed;
+				let nextY = startTop + dy * speed;
+				const snapped = xfwmSnap({x: nextX, y: nextY, width: element.offsetWidth, height: element.offsetHeight}, previous, workareaRect(), otherWindowRects(element));
+				nextX = snapped.x;
+				nextY = snapped.y;
+				positionInsideDesktop(moving, element.offsetWidth, element.offsetHeight, nextX, nextY);
+				previous = elementRect(moving);
+				pendingTile = xfwmMoveTile(current.clientX, current.clientY);
+				moving.dataset.xfwmTileHint = pendingTile ?? '';
+				edgeWrap(current, element);
+			};
+			const stop = () => {
+				handle.removeEventListener('pointermove', onMove);
+				handle.removeEventListener('pointerup', stop);
+				handle.removeEventListener('pointercancel', stop);
+				element.classList.remove('vo-xfwm-moving');
+				if(box){
+					positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, box.offsetLeft, box.offsetTop);
+					box.remove();
+				}
+				delete element.dataset.xfwmTileHint;
+				if(pendingTile === 'maximize'){
+					if(!maximized)toggleMaximize();
+				}else if(pendingTile)tile(pendingTile);
+			};
+			handle.addEventListener('pointermove', onMove);
+			handle.addEventListener('pointerup', stop);
+			handle.addEventListener('pointercancel', stop);
+		};
+		const startResize = (event: PointerEvent, handle: HTMLElement, edge: 'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right'): void => {
+			if(closed || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
+			focus();
+			const startX = event.clientX;
+			const startY = event.clientY;
+			const left = element.offsetLeft;
+			const top = element.offsetTop;
+			const width = element.offsetWidth;
+			const height = element.offsetHeight;
+			handle.setPointerCapture(event.pointerId);
+			const box = xfwmOption('/general/box_resize') ? outline() : null;
+			const sizing = box ?? element;
+			element.classList.add('vo-xfwm-resizing');
+			const onMove = (current: PointerEvent) => {
+				if(current.pointerId !== event.pointerId)return;
+				if(maximized)return;
+				const dx = current.clientX - startX;
+				const dy = current.clientY - startY;
+				const fromLeft = edge.includes('left');
+				const fromRight = edge.includes('right');
+				const fromBottom = edge.includes('bottom');
+				const desiredWidth = fromLeft ? width - dx : fromRight ? width + dx : width;
+				const desiredHeight = fromBottom ? height + dy : height;
+				// a captured pointer can leave the viewport; the dragged edge stops at the workarea
+				// border so the opposite edge stays put and the window keeps fitting the desktop.
+				const maxWidth = fromLeft ? left + width - workarea.left : fromRight ? window.innerWidth - workarea.right - left : window.innerWidth;
+				const maxHeight = window.innerHeight - workarea.bottom - top;
+				const newWidth = Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), Math.max(width, maxWidth));
+				const newHeight = Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), Math.max(height, maxHeight));
+				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, top);
+			};
+			const stop = () => {
+				handle.removeEventListener('pointermove', onMove);
+				handle.removeEventListener('pointerup', stop);
+				handle.removeEventListener('pointercancel', stop);
+				element.classList.remove('vo-xfwm-resizing');
+				if(box){
+					positionInsideDesktop(element, box.offsetWidth, box.offsetHeight, box.offsetLeft, box.offsetTop);
+					box.remove();
+				}
+			};
+			handle.addEventListener('pointermove', onMove);
+			handle.addEventListener('pointerup', stop);
+			handle.addEventListener('pointercancel', stop);
+		};
 		const bindDrag = (handle: HTMLElement): (() => void) => {
 			const move = (event: PointerEvent) => {
-				if(event.button !== 0 || closed || maximized)return;
+				if(event.button !== 0 || closed)return;
 				const target = event.target;
 				if(target instanceof Element && target.closest('button, a, input, select, [role="tab"], [data-no-window-drag]'))return;
-				const startX = event.clientX;
-				const startY = event.clientY;
-				const startLeft = element.offsetLeft;
-				const startTop = element.offsetTop;
-				focus();
-				handle.setPointerCapture(event.pointerId);
-				const onMove = (current: PointerEvent) => {
-					if(current.pointerId !== event.pointerId)return;
-					const speed = mouseSettings.speed;
-					const dx = current.clientX - startX;
-					const dy = current.clientY - startY;
-						let nextX = startLeft + dx * speed;
-						let nextY = startTop + dy * speed;
-						if(xfconf.getProperty('xfwm4', '/general/snap_to_border')){
-							const threshold = xfconf.getProperty('xfwm4', '/general/snap_width');
-							const left = workarea.left;
-							const right = window.innerWidth - workarea.right - element.offsetWidth;
-							const top = workarea.top;
-							const bottom = window.innerHeight - workarea.bottom - element.offsetHeight;
-							if(Math.abs(nextX - left) <= threshold)nextX = left;
-							else if(Math.abs(nextX - right) <= threshold)nextX = right;
-							if(Math.abs(nextY - top) <= threshold)nextY = top;
-							else if(Math.abs(nextY - bottom) <= threshold)nextY = bottom;
-						}
-						positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, nextX, nextY);
-				};
-				const stop = () => {
-					handle.removeEventListener('pointermove', onMove);
-					handle.removeEventListener('pointerup', stop);
-					handle.removeEventListener('pointercancel', stop);
-				};
-				handle.addEventListener('pointermove', onMove);
-				handle.addEventListener('pointerup', stop);
-				handle.addEventListener('pointercancel', stop);
+				startMove(event, handle);
 			};
 			handle.addEventListener('pointerdown', move);
 			const cleanup = () => handle.removeEventListener('pointerdown', move);
@@ -639,6 +841,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		closeButton.addEventListener('click', (event) => { event.stopPropagation(); close(); });
 		shadeButton.addEventListener('click', (event) => { event.stopPropagation(); toggleShade(); });
 		stickButton.addEventListener('click', (event) => { event.stopPropagation(); toggleStick(); });
+		// the window menu's Always on Top and xfwm4's above_key share one setter
+		const setAbove = (above: boolean): void => {
+			if(alwaysOnTop === above)return;
+			alwaysOnTop = above;
+			element.classList.toggle('vo-always-on-top', alwaysOnTop);
+			focus();
+		};
+		const toggleAbove = (): void => setAbove(!alwaysOnTop);
 		const moveResize = (mode: 'move' | 'resize') => {
 			if(closed)return;
 			// xfwm4 moves a maximized window by restoring it first
@@ -672,12 +882,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			isShaded: () => element.classList.contains('vo-shaded'),
 			isSticky: () => element.classList.contains('vo-sticky'),
 			isAlwaysOnTop: () => alwaysOnTop,
-			setAlwaysOnTop: (above) => {
-				if(alwaysOnTop === above)return;
-				alwaysOnTop = above;
-				element.classList.toggle('vo-always-on-top', alwaysOnTop);
-				focus();
-			},
+			setAlwaysOnTop: setAbove,
 			// xfwm4 (clientSetWorkspace ()) sends the window away and the view stays: the window
 			// gives up the activation first, or src/dom/workspaces.ts would follow it there
 			moveToWorkspace: (index) => {
@@ -694,10 +899,47 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			move: () => moveResize('move'),
 			resize: () => moveResize('resize'),
 		});
-		element.addEventListener('pointerdown', () => {
+		// a press on the frame always raises (frameButtonPress ()); one in the
+		// window raises with raise_on_click, and with a button other than the
+		// first only with raise_with_any_button (clientButtonPress ())
+		element.addEventListener('pointerdown', (event) => {
+			const onFrame = event.target instanceof Element && event.target.closest('.vo-titlebar, .vo-resize, .vo-xfwm-part, .vo-xfwm-side') !== null;
+			const raise = onFrame || (xfwmOption('/general/raise_on_click') && (event.button === 0 || xfwmOption('/general/raise_with_any_button')));
 			pointerActivation = true;
-			try { focus(xfconf.getProperty('xfwm4', '/general/raise_on_click')); } finally { pointerActivation = false; }
+			try { focus(raise); } finally { pointerActivation = false; }
 		});
+		// focus follows the pointer without click_to_focus, after focus_delay
+		// (clientEnterNotify (), the focus timeout in events.c)
+		let enterTimer = 0;
+		element.addEventListener('pointerenter', () => {
+			window.clearTimeout(enterTimer);
+			if(xfwmOption('/general/click_to_focus') || closed || minimized)return;
+			enterTimer = window.setTimeout(() => {
+				if(!closed && !minimized && element.matches(':hover') && !element.classList.contains('vo-active'))focus(false);
+			}, Math.max(5, Math.min(2000, xfwmOption('/general/focus_delay'))));
+		});
+		element.addEventListener('pointerleave', () => window.clearTimeout(enterTimer));
+		// easy_click: the modifier with button 1 moves the window from any
+		// point, with button 3 resizes it from the nearest bottom corner
+		element.addEventListener('pointerdown', (event) => {
+			if(closed || !easyClickHeld(event))return;
+			if(event.button === 0){
+				event.preventDefault();
+				event.stopPropagation();
+				startMove(event, element);
+			}else if(event.button === 2 && spec.resizable !== false){
+				event.preventDefault();
+				event.stopPropagation();
+				const rect = element.getBoundingClientRect();
+				startResize(event, element, event.clientX < rect.left + rect.width / 2 ? 'bottom-left' : 'bottom-right');
+			}
+		}, true);
+		element.addEventListener('contextmenu', (event) => {
+			if(easyClickHeld(event)){
+				event.preventDefault();
+				event.stopPropagation();
+			}
+		}, true);
 		// keyboard focus entering an inactive window activates and raises it. A click already
 		// activated the window on pointerdown, honoring raise_on_click, so it is left alone.
 		element.addEventListener('focusin', (event) => {
@@ -712,8 +954,157 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 			if(!minimized && !element.hidden && !element.classList.contains('vo-active'))focus();
 		});
+		const shade = (on: boolean): void => {
+			if(element.classList.contains('vo-shaded') !== on)toggleShade();
+		};
+		// fill_window_key and double_click_action "fill" (clientFill ()): the
+		// window grows until it meets another window or the work area edge
+		const fill = (axis: 'both' | 'horiz' | 'vert'): void => {
+			if(closed || maximized)return;
+			if(element.classList.contains('vo-shaded'))toggleShade();
+			const area = workareaRect();
+			const me = elementRect(element);
+			let left = area.x, right = area.x + area.width, top = area.y, bottom = area.y + area.height;
+			for(const other of otherWindowRects(element)){
+				if(axis !== 'vert' && other.y < me.y + me.height && other.y + other.height > me.y){
+					if(other.x + other.width <= me.x)left = Math.max(left, other.x + other.width);
+					if(other.x >= me.x + me.width)right = Math.min(right, other.x);
+				}
+				if(axis !== 'horiz' && other.x < me.x + me.width && other.x + other.width > me.x){
+					if(other.y + other.height <= me.y)top = Math.max(top, other.y + other.height);
+					if(other.y >= me.y + me.height)bottom = Math.min(bottom, other.y);
+				}
+			}
+			const x = axis === 'vert' ? me.x : left;
+			const y = axis === 'horiz' ? me.y : top;
+			positionInsideDesktop(element, axis === 'vert' ? me.width : right - left, axis === 'horiz' ? me.height : bottom - top, x, y, true);
+		};
+		// maximize_horiz_key and maximize_vert_key: one direction only
+		let axisRestore: Bounds | null = null;
+		const maximizeAxis = (axis: 'horiz' | 'vert'): void => {
+			if(closed || maximized)return;
+			if(element.dataset.xfwmMaximized === axis && axisRestore){
+				positionInsideDesktop(element, axisRestore.width, axisRestore.height, axisRestore.left, axisRestore.top, true);
+				axisRestore = null;
+				delete element.dataset.xfwmMaximized;
+				return;
+			}
+			axisRestore = saveBounds();
+			element.dataset.xfwmMaximized = axis;
+			const area = workareaRect();
+			if(axis === 'horiz')positionInsideDesktop(element, area.width, element.offsetHeight, area.x, element.offsetTop, true);
+			else positionInsideDesktop(element, element.offsetWidth, area.height, element.offsetLeft, area.y, true);
+		};
+		// fullscreen_key: the whole viewport, above the panels, without a frame
+		let fullscreenRestore: Bounds | null = null;
+		const toggleFullscreen = (): void => {
+			if(closed)return;
+			if(fullscreenRestore){
+				element.classList.remove('vo-xfwm-fullscreen');
+				const bounds = fullscreenRestore;
+				fullscreenRestore = null;
+				if(maximized)fillWorkarea(element);
+				else positionInsideDesktop(element, bounds.width, bounds.height, bounds.left, bounds.top, true);
+				return;
+			}
+			fullscreenRestore = saveBounds();
+			element.classList.add('vo-xfwm-fullscreen');
+			Object.assign(element.style, {left: '0px', top: '0px', width: window.innerWidth + 'px', height: window.innerHeight + 'px'});
+			focus();
+		};
+		const raiseWindow = (): void => {
+			topWindow++;
+			element.style.zIndex = String(stackBase(element) + topWindow);
+			raiseTransients(element);
+		};
+		const lowerWindow = (): void => {
+			const others = [...windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window')]
+				.filter(node => node !== element && stackBase(node) === stackBase(element)).map(node => Number(node.style.zIndex) - stackBase(node));
+			if(!others.length)return;
+			element.style.zIndex = String(stackBase(element) + Math.min(...others) - 1);
+		};
+		// move_window_key and resize_window_key (clientMove () and
+		// clientResize () without a pointer): the arrow keys move or resize by
+		// 10 px, cancel_key puts the window back, Return or a click ends it
+		const keyboardMove = (resize: boolean): void => {
+			if(closed || maximized || keyboardGrab)return;
+			const before = saveBounds();
+			const state = resize ? 'vo-xfwm-resizing' : 'vo-xfwm-moving';
+			element.classList.add(state);
+			const end = (cancel: boolean): void => {
+				keyboardGrab = null;
+				document.removeEventListener('pointerdown', click, true);
+				element.classList.remove(state);
+				if(cancel)positionInsideDesktop(element, before.width, before.height, before.left, before.top, true);
+			};
+			const click = (): void => end(false);
+			keyboardGrab = (event) => {
+				const nav = xfwmModalActionFor(event);
+				const stepPx = 10;
+				const dx = nav === 'left_key' ? -stepPx : nav === 'right_key' ? stepPx : 0;
+				const dy = nav === 'up_key' ? -stepPx : nav === 'down_key' ? stepPx : 0;
+				if(nav === 'cancel_key')end(true);
+				else if(event.key === 'Enter' || event.key === ' ')end(false);
+				else if(dx || dy){
+					if(resize)positionInsideDesktop(element, element.offsetWidth + dx, element.offsetHeight + dy, element.offsetLeft, element.offsetTop);
+					else positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, element.offsetLeft + dx, element.offsetTop + dy);
+				}
+				return true;
+			};
+			document.addEventListener('pointerdown', click, true);
+		};
+		// popup_menu_key: the window menu below the menu button, as the
+		// button itself opens it (xfwmTheme.ts)
+		const openMenu = (): void => {
+			const bounds = titlebar.getBoundingClientRect();
+			titlebar.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: bounds.left, clientY: bounds.bottom}));
+		};
+		xfwmWindowOps.set(element, {
+			tile, toggleShade, shade, toggleStick, toggleAbove, toggleFullscreen, maximizeAxis, fill,
+			raise: raiseWindow, lower: lowerWindow, keyboardMove, openMenu,
+		});
+		// the title bar double click (double_click_time, double_click_distance)
+		// does double_click_action, before a second press can start a move
+		let lastTitlePress = {time: -Infinity, x: 0, y: 0};
+		titlebar.addEventListener('pointerdown', (event) => {
+			if(event.button !== 0)return;
+			const target = event.target;
+			if(target instanceof Element && target.closest('button, a, input, select, [role="tab"], [data-no-window-drag]'))return;
+			const near = Math.hypot(event.clientX - lastTitlePress.x, event.clientY - lastTitlePress.y) <= xfwmOption('/general/double_click_distance');
+			if(event.timeStamp - lastTitlePress.time <= xfwmOption('/general/double_click_time') && near){
+				lastTitlePress = {time: -Infinity, x: 0, y: 0};
+				event.stopImmediatePropagation();
+				pointerActivation = true;
+				try { focus(); } finally { pointerActivation = false; }
+				switch(xfwmOption('/general/double_click_action')){
+					case 'maximize': toggleMaximize(); break;
+					case 'shade': toggleShade(); break;
+					case 'hide': minimize(); break;
+					case 'fill': fill('both'); break;
+					case 'above': toggleAbove(); break;
+					case 'none': break;
+				}
+				return;
+			}
+			lastTitlePress = {time: event.timeStamp, x: event.clientX, y: event.clientY};
+		});
 		bindDrag(titlebar);
-		titlebar.addEventListener('dblclick', toggleMaximize);
+		// mousewheel_rollup: up on the title bar shades, down unshades;
+		// horiz_scroll_opacity: a sideways scroll changes the window's opacity
+		let userOpacity = 1;
+		titlebar.addEventListener('wheel', (event) => {
+			if(easyClickHeld(event))return;
+			if(event.deltaX !== 0 && Math.abs(event.deltaX) > Math.abs(event.deltaY)){
+				if(!xfwmOption('/general/horiz_scroll_opacity') || !xfwmOption('/general/use_compositing'))return;
+				event.preventDefault();
+				userOpacity = Math.max(0.1, Math.min(1, userOpacity + (event.deltaX > 0 ? 0.05 : -0.05)));
+				element.style.setProperty('--xfwm-user-opacity', String(userOpacity));
+				return;
+			}
+			if(event.deltaY === 0 || !xfwmOption('/general/mousewheel_rollup'))return;
+			event.preventDefault();
+			shade(event.deltaY < 0);
+		}, {passive: false});
 
 		if(spec.resizable !== false)for(const edge of ['left', 'right', 'bottom', 'bottom-left', 'bottom-right'] as const) {
 			const handle = create('div', `vo-resize vo-resize-${edge}`);
@@ -723,43 +1114,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if(event.button !== 0)return;
 				event.preventDefault();
 				event.stopPropagation();
-				focus();
-				const startX = event.clientX;
-				const startY = event.clientY;
-				const left = element.offsetLeft;
-				const top = element.offsetTop;
-				const width = element.offsetWidth;
-				const height = element.offsetHeight;
-				handle.setPointerCapture(event.pointerId);
-				const onMove = (current: PointerEvent) => {
-					if(current.pointerId !== event.pointerId)return;
-					if(maximized)return;
-					const dx = current.clientX - startX;
-					const dy = current.clientY - startY;
-					const fromLeft = edge.includes('left');
-					const fromRight = edge.includes('right');
-					const fromBottom = edge.includes('bottom');
-					const desiredWidth = fromLeft ? width - dx : fromRight ? width + dx : width;
-					const desiredHeight = fromBottom ? height + dy : height;
-					// a captured pointer can leave the viewport; the dragged edge stops at the workarea
-					// border so the opposite edge stays put and the window keeps fitting the desktop.
-					const maxWidth = fromLeft ? left + width - workarea.left : fromRight ? window.innerWidth - workarea.right - left : window.innerWidth;
-					const maxHeight = window.innerHeight - workarea.bottom - top;
-					const newWidth = Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), Math.max(width, maxWidth));
-					const newHeight = Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), Math.max(height, maxHeight));
-					positionInsideDesktop(element, newWidth, newHeight, fromLeft ? left + width - newWidth : left, top);
-				};
-				const stop = () => {
-					handle.removeEventListener('pointermove', onMove);
-					handle.removeEventListener('pointerup', stop);
-					handle.removeEventListener('pointercancel', stop);
-				};
-				handle.addEventListener('pointermove', onMove);
-				handle.addEventListener('pointerup', stop);
-				handle.addEventListener('pointercancel', stop);
+				startResize(event, handle, edge);
 			});
 		}
-		if(xfconf.getProperty('xfwm4', '/general/focus_new') ||
+		// prevent_focus_stealing: a window that opens more than a second
+		// after the last key or button press (no user action asked for it, the
+		// closest a page gets to _NET_WM_USER_TIME) does not take the focus
+		const stealing = xfwmOption('/general/prevent_focus_stealing') && performance.now() - lastUserInput() > 1000;
+		if((xfwmOption('/general/focus_new') && !stealing) ||
 			!windowsLayer.querySelector('.vo-window.vo-active'))focus();
 		else unfocusedSince = document.activeElement ?? document.body;
 		try { onDestroy = spec.render(win); } catch(error) {
@@ -1477,6 +1839,141 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		visible.sort((a,b) => Number(a.element.style.zIndex) - Number(b.element.style.zIndex));
 		visible[0].focus();
 	};
+	const cycle = createXfwmCycle(root, {
+		windows: () => [...windowHandles.values()]
+			.sort((a, b) => Number(b.element.style.zIndex) - Number(a.element.style.zIndex))
+			.map(win => ({
+				element: win.element,
+				title: win.element.querySelector('.vo-window-title')?.textContent ?? '',
+				icon: win.element.querySelector<HTMLImageElement>('.vo-title-icon')?.src ?? '',
+				appId: win.element.dataset.appId ?? '',
+				minimized: win.element.hidden,
+				workspace: workspaces.workspaceOf(win.element),
+			})),
+		activeWorkspace: () => workspaces.active(),
+		activeElement: () => activeWindow()?.element ?? null,
+		activate: (element) => {
+			const win = windowHandles.get(element);
+			if(!win)return;
+			if(workspaces.workspaceOf(element) !== workspaces.active() && !element.classList.contains('vo-sticky'))
+				workspaces.activate(workspaces.workspaceOf(element));
+			win.focus();
+		},
+		raise: (element) => {
+			topWindow++;
+			element.style.zIndex = String(stackBase(element) + topWindow);
+		},
+		restoreStacking: (order) => {
+			// cancel: the stacking from before the cycle (topmost first)
+			for(const element of [...order].reverse()){
+				topWindow++;
+				element.style.zIndex = String(stackBase(element) + topWindow);
+			}
+		},
+	});
+	document.addEventListener('keyup', (event) => {
+		if(cycle.keyup(event))event.stopPropagation();
+	}, true);
+	// the xfwm4 actions of keyboard.c and events.c; false leaves the key to
+	// the page (a workspace that does not exist, no window to act on)
+	const runXfwmAction = (action: XfwmAction, event: KeyboardEvent): boolean => {
+		const win = activeWindow();
+		const ops = win ? xfwmWindowOps.get(win.element) : undefined;
+		const element = win?.element ?? null;
+		const goto = /^workspace_(\d+)_key$/.exec(action);
+		if(goto){
+			const index = Number(goto[1]) - 1;
+			if(index >= workspaces.count())return false;
+			switchWorkspace(workspaces, index);
+			return true;
+		}
+		const send = /^move_window_workspace_(\d+)_key$/.exec(action);
+		if(send){
+			const index = Number(send[1]) - 1;
+			if(!element || index >= workspaces.count())return false;
+			ops?.raise();
+			workspaces.moveTo(element, index);
+			return true;
+		}
+		const tiles: Partial<Record<XfwmAction, TileMode>> = {
+			tile_up_key: 'up', tile_down_key: 'down', tile_left_key: 'left', tile_right_key: 'right',
+			tile_up_left_key: 'up-left', tile_up_right_key: 'up-right', tile_down_left_key: 'down-left', tile_down_right_key: 'down-right',
+		};
+		const mode = tiles[action];
+		if(mode){
+			if(!ops)return false;
+			ops.tile(mode);
+			return true;
+		}
+		switch(action){
+			case 'cycle_windows_key': case 'switch_window_key': case 'switch_application_key':
+				cycle.start(action, event, false);
+				return true;
+			case 'cycle_reverse_windows_key':
+				cycle.start('cycle_windows_key', event, true);
+				return true;
+			case 'show_desktop_key': toggleShowDesktop(); return true;
+			case 'next_workspace_key': switchWorkspace(workspaces, workspaces.active() + 1); return true;
+			case 'prev_workspace_key': switchWorkspace(workspaces, workspaces.active() - 1); return true;
+			case 'left_workspace_key': moveInLayout(workspaces, 0, -1); return true;
+			case 'right_workspace_key': moveInLayout(workspaces, 0, 1); return true;
+			case 'up_workspace_key': moveInLayout(workspaces, -1, 0); return true;
+			case 'down_workspace_key': moveInLayout(workspaces, 1, 0); return true;
+			case 'add_workspace_key': insertWorkspace(workspaces, workspaces.count()); return true;
+			case 'add_adjacent_workspace_key': insertWorkspace(workspaces, workspaces.active() + 1); return true;
+			case 'del_workspace_key': deleteWorkspace(workspaces, workspaces.count() - 1); return true;
+			case 'del_active_workspace_key': deleteWorkspace(workspaces, workspaces.active()); return true;
+		}
+		if(!win || !ops || !element)return false;
+		switch(action){
+			case 'close_window_key': win.close(); break;
+			case 'hide_window_key': win.minimize(); break;
+			case 'maximize_window_key': win.toggleMaximize(); break;
+			case 'maximize_horiz_key': ops.maximizeAxis('horiz'); break;
+			case 'maximize_vert_key': ops.maximizeAxis('vert'); break;
+			case 'fill_window_key': ops.fill('both'); break;
+			case 'fill_horiz_key': ops.fill('horiz'); break;
+			case 'fill_vert_key': ops.fill('vert'); break;
+			case 'shade_window_key': ops.toggleShade(); break;
+			case 'stick_window_key': ops.toggleStick(); break;
+			case 'above_key': ops.toggleAbove(); break;
+			case 'fullscreen_key': ops.toggleFullscreen(); break;
+			case 'raise_window_key': ops.raise(); break;
+			case 'lower_window_key': ops.lower(); break;
+			case 'raiselower_window_key': {
+				const top = [...windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window')]
+					.filter(onCurrentWorkspace).every(node => node === element || Number(node.style.zIndex) < Number(element.style.zIndex));
+				if(top)ops.lower();
+				else ops.raise();
+				break;
+			}
+			case 'move_window_key': ops.keyboardMove(false); break;
+			case 'resize_window_key': ops.keyboardMove(true); break;
+			case 'popup_menu_key': ops.openMenu(); break;
+			case 'move_window_next_workspace_key': switchWorkspace(workspaces, workspaces.active() + 1, element); break;
+			case 'move_window_prev_workspace_key': switchWorkspace(workspaces, workspaces.active() - 1, element); break;
+			case 'move_window_left_workspace_key': moveInLayout(workspaces, 0, -1, element); break;
+			case 'move_window_right_workspace_key': moveInLayout(workspaces, 0, 1, element); break;
+			case 'move_window_up_workspace_key': moveInLayout(workspaces, -1, 0, element); break;
+			case 'move_window_down_workspace_key': moveInLayout(workspaces, 1, 0, element); break;
+			// one monitor: there is no other monitor to move to
+			default: return false;
+		}
+		return true;
+	};
+	// scroll_workspaces: the mouse wheel on the desktop (the HTML wallpaper
+	// or xfdesktop's window) switches workspaces like workspaceSwitch ()
+	root.addEventListener('wheel', (event) => {
+		if(!xfwmOption('/general/scroll_workspaces') || event.deltaY === 0 || easyClickHeld(event))return;
+		const target = event.target;
+		const desktop = target instanceof Element && (target === root || target === windowsLayer || target === wallpaper ||
+			target.closest('canvas[data-gtk-shell="desktop"]') !== null);
+		if(!desktop)return;
+		switchWorkspace(workspaces, workspaces.active() + (event.deltaY > 0 ? 1 : -1));
+	}, {passive: true});
+	document.addEventListener('pointermove', (event) => {
+		if(event.buttons === 0)edgeWrap(event, null);
+	}, {capture: true, passive: true});
 	const shortcutFromEvent = (event: KeyboardEvent): string | null => {
 		const raw = event.key === ' ' ? 'Space' : event.key.startsWith('Arrow') ? event.key.slice(5) : event.key;
 		const modifiers = [
@@ -1503,6 +2000,21 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 		const target = event.target;
 		if(target instanceof Element && target.closest('.vo-xfce-shortcut-capture'))return;
+		if(keyboardGrab || cycle.isOpen()){
+			if((keyboardGrab?.(event) ?? cycle.keydown(event))){
+				event.preventDefault();
+				event.stopPropagation();
+			}
+			return;
+		}
+		// the xfwm4 bindings (Keyboard tab of xfwm4-settings) come first, as
+		// xfwm4 grabs its keys before xfsettingsd's
+		const xfwmAction = xfwmActionFor(event);
+		if(xfwmAction && runXfwmAction(xfwmAction, event)){
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
 		const chord = shortcutFromEvent(event);
 		if(!chord)return;
 		const shortcuts = xfconf.getChannel('xfce4-keyboard-shortcuts');
@@ -1571,6 +2083,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	});
 	window.addEventListener('resize', () => {
 		for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')) {
+			if(element.classList.contains('vo-xfwm-fullscreen')){
+				Object.assign(element.style, {width: window.innerWidth + 'px', height: window.innerHeight + 'px'});
+				continue;
+			}
 			if(element.classList.contains('vo-maximized')){
 				fillWorkarea(element);
 				continue;
@@ -1605,6 +2121,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			// not read the applications folder: start them while it is written.
 			// Only the shell's programs wait for it (startNativeShell). A failed
 			// early start is reported by startNativeShell, which tries again.
+			// xfwm4-settings and the other dialogs write the session's xfconfd;
+			// the bridge copies their xfwm4 channel to this window manager
+			void import('./xfwmBridge').then(bridge => bridge.installXfwmBridge()).catch(() => {});
 			void import('./nativeSession').then(nativeSession => nativeSession.startNativeSession(api)).catch(() => {});
 			const nativeApplications = await import('./nativeApplications');
 			await nativeApplications.installNativeApplications(api);

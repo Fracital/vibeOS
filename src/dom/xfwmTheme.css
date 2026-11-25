@@ -220,3 +220,28 @@
 #vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active .vibe-browser-tabstrip > .vo-window-controls > button:active {
 	background-image: var(--xfwm-d);
 }
+
+/* borderless_maximize off: a maximized window keeps its frame (frame.c
+   frameLeft () and the other sizes are only 0 while the option is on) */
+#vibeos-root[data-xfwm-engine='pixmap'][data-xfwm-borderless-maximize='false'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) > .vo-titlebar {
+	height: var(--xfwm-frame-top);
+	min-height: var(--xfwm-frame-top);
+}
+#vibeos-root[data-xfwm-engine='pixmap'][data-xfwm-borderless-maximize='false'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) > .vo-window-content {
+	margin: 0 var(--xfwm-frame-right) var(--xfwm-frame-bottom) var(--xfwm-frame-left);
+}
+#vibeos-root[data-xfwm-engine='pixmap'][data-xfwm-borderless-maximize='false'] .vo-window.vo-maximized .vo-window-title {
+	margin-top: 0;
+}
+#vibeos-root[data-xfwm-borderless-maximize='false'] .vo-window.vo-maximized .vo-xfwm-title {
+	top: 0;
+}
+#vibeos-root[data-xfwm-borderless-maximize='false'] .vo-window.vo-maximized > .vo-xfwm-side {
+	display: block;
+}
+
+/* titleless_maximize: a maximized window has no title bar; the window menu
+   key, the keyboard shortcuts and the taskbar still reach it */
+#vibeos-root[data-xfwm-titleless-maximize='true'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) > :is(.vo-titlebar, .vo-xfwm-title) {
+	display: none;
+}

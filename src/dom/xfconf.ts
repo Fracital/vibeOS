@@ -9,6 +9,147 @@ export const xfconfVersion = 1;
 export const xfwmThemeNames = ['Default', 'Arc', 'Arc-Dark', 'Arc-Darker', 'Arc-Lighter', 'Dark', 'Light'] as const;
 export type XfwmThemeName = (typeof xfwmThemeNames)[number];
 
+// The xfwm4 channel: every option of xfwm4 4.20 src/settings.c (loadSettings ())
+// that the window manager reads from Xfconf, with its GValue type and the
+// value of xfwm4's own defaults file, where vibeOS keeps upstream's. The
+// vibeOS look differs in theme, title_font, title_alignment, button_layout,
+// snap_width and workspace_count (the original vibeOS title bar and one
+// workspace). The ranges are those of the dialogs' adjustments and of the
+// CLAMP () calls in xfwm4's cb_xfwm4_channel_property_changed ().
+const xfwmBooleanDefaults = {
+	'/general/borderless_maximize': true,
+	'/general/box_move': false,
+	'/general/box_resize': false,
+	'/general/click_to_focus': true,
+	'/general/cycle_apps_only': false,
+	'/general/cycle_draw_frame': true,
+	'/general/cycle_raise': false,
+	'/general/cycle_hidden': true,
+	'/general/cycle_minimum': true,
+	'/general/cycle_minimized': false,
+	'/general/cycle_preview': true,
+	'/general/cycle_workspaces': false,
+	'/general/focus_hint': true,
+	'/general/focus_new': true,
+	'/general/full_width_title': true,
+	'/general/horiz_scroll_opacity': false,
+	'/general/mousewheel_rollup': true,
+	'/general/prevent_focus_stealing': false,
+	'/general/raise_on_click': true,
+	'/general/raise_on_focus': false,
+	'/general/raise_with_any_button': true,
+	'/general/repeat_urgent_blink': false,
+	'/general/restore_on_move': true,
+	'/general/scroll_workspaces': true,
+	'/general/show_app_icon': false,
+	'/general/show_dock_shadow': true,
+	'/general/show_frame_shadow': true,
+	'/general/show_popup_shadow': false,
+	'/general/snap_resist': false,
+	'/general/snap_to_border': true,
+	'/general/snap_to_windows': false,
+	'/general/sync_to_vblank': false,
+	'/general/tile_on_move': true,
+	'/general/titleless_maximize': false,
+	'/general/toggle_workspaces': false,
+	'/general/unredirect_overlays': true,
+	'/general/urgent_blink': false,
+	'/general/use_compositing': true,
+	'/general/wrap_cycle': true,
+	'/general/wrap_layout': true,
+	'/general/wrap_windows': true,
+	'/general/wrap_workspaces': false,
+	'/general/zoom_desktop': true,
+	'/general/zoom_pointer': true,
+} as const satisfies Record<string, boolean>;
+// default, lowest, highest
+const xfwmIntegerSpecs = {
+	'/general/button_offset': [0, 0, 64],
+	'/general/button_spacing': [0, 0, 64],
+	'/general/cycle_tabwin_mode': [0, 0, 1],
+	'/general/double_click_distance': [5, 0, 100],
+	'/general/double_click_time': [250, 0, 2000],
+	'/general/focus_delay': [250, 5, 2000],
+	'/general/frame_border_top': [0, 0, 64],
+	'/general/frame_opacity': [100, 0, 100],
+	'/general/inactive_opacity': [100, 0, 100],
+	'/general/margin_bottom': [0, 0, 4096],
+	'/general/margin_left': [0, 0, 4096],
+	'/general/margin_right': [0, 0, 4096],
+	'/general/margin_top': [0, 0, 4096],
+	'/general/maximized_offset': [0, -64, 64],
+	'/general/move_opacity': [100, 0, 100],
+	'/general/placement_ratio': [20, 0, 100],
+	'/general/popup_opacity': [100, 0, 100],
+	'/general/raise_delay': [250, 5, 2000],
+	'/general/resize_opacity': [100, 0, 100],
+	'/general/shadow_delta_height': [0, -64, 64],
+	'/general/shadow_delta_width': [0, -64, 64],
+	'/general/shadow_delta_x': [0, -64, 64],
+	'/general/shadow_delta_y': [-3, -64, 64],
+	'/general/shadow_opacity': [50, 0, 100],
+	'/general/snap_width': [12, 0, 100],
+	'/general/title_horizontal_offset': [0, -64, 64],
+	'/general/title_vertical_offset_active': [0, -64, 64],
+	'/general/title_vertical_offset_inactive': [0, -64, 64],
+	'/general/workspace_count': [1, 1, 100],
+	'/general/wrap_resistance': [10, 5, 100],
+} as const satisfies Record<string, readonly [number, number, number]>;
+// the string options with a fixed set of values: the dialogs' combo boxes
+// and radio buttons (xfwm4-settings.c double_click_values, tweaks-settings.c
+// modifier_list and the activate_action and placement_mode radios); the
+// first value is the default
+const xfwmChoiceSpecs = {
+	'/general/activate_action': ['bring', 'switch', 'none'],
+	'/general/double_click_action': ['maximize', 'shade', 'hide', 'fill', 'above', 'none'],
+	'/general/easy_click': ['Alt', 'None', 'Control', 'Hyper', 'Meta', 'Shift', 'Super', 'Mod1', 'Mod2', 'Mod3', 'Mod4', 'Mod5'],
+	'/general/placement_mode': ['center', 'mouse'],
+	'/general/title_shadow_active': ['false', 'true', 'frame'],
+	'/general/title_shadow_inactive': ['false', 'true', 'frame'],
+	'/general/vblank_mode': ['auto', 'off', 'glx', 'xpresent'],
+} as const satisfies Record<string, readonly string[]>;
+type XfwmBooleans = {-readonly [K in keyof typeof xfwmBooleanDefaults]: boolean};
+type XfwmIntegers = {-readonly [K in keyof typeof xfwmIntegerSpecs]: number};
+type XfwmChoices = {-readonly [K in keyof typeof xfwmChoiceSpecs]: (typeof xfwmChoiceSpecs)[K][number]};
+export interface XfwmChannel extends XfwmBooleans, XfwmIntegers, XfwmChoices {
+	'/general/theme': XfwmThemeName;
+	'/general/title_font': string;
+	'/general/title_alignment': 'left' | 'center' | 'right';
+	'/general/button_layout': string;
+	// the names xfsettingsd's workspaces helper publishes; empty while unset
+	'/general/workspace_names': readonly string[];
+	// vibeOS: the opacity of every window, not an xfwm4 option
+	'/general/opacity': number;
+}
+// the xfwm4 options xfwm4 itself writes into the channel at startup when
+// they are missing (loadXfconfData (): every option its defaults file has);
+// the margins and the workspace names have no default there
+export const xfwmSeededPaths: readonly string[] = Object.freeze([
+	...Object.keys(xfwmBooleanDefaults),
+	...Object.keys(xfwmIntegerSpecs).filter((path) => !path.startsWith('/general/margin_')),
+	...Object.keys(xfwmChoiceSpecs),
+	'/general/theme', '/general/title_font', '/general/title_alignment', '/general/button_layout',
+]);
+const validWorkspaceName = (value: unknown): boolean =>
+	typeof value === 'string' && value.length <= 128 && !/[\u0000-\u001f\u007f]/.test(value);
+const validateXfwm = (path: string, value: unknown): boolean | null => {
+	if(own(xfwmBooleanDefaults, path))return typeof value === 'boolean';
+	if(own(xfwmIntegerSpecs, path)){
+		const [, min, max] = xfwmIntegerSpecs[path as keyof typeof xfwmIntegerSpecs];
+		return finiteRange(value, min, max, true);
+	}
+	if(own(xfwmChoiceSpecs, path))return enumValue(value, xfwmChoiceSpecs[path as keyof typeof xfwmChoiceSpecs]);
+	switch(path){
+		case '/general/theme': return enumValue(value,xfwmThemeNames);
+		case '/general/title_font': return validWorkspaceName(value) && (value as string).trim().length > 0;
+		case '/general/title_alignment': return enumValue(value,['left','center','right']);
+		case '/general/button_layout': return validButtonLayout(value);
+		case '/general/workspace_names': return Array.isArray(value) && value.length <= 100 && value.every(validWorkspaceName);
+		case '/general/opacity': return finiteRange(value,0.2,1);
+	}
+	return null;
+};
+
 // xfce4-panel keeps one property tree per panel window and per plugin
 // instance, like upstream /panels/panel-N and /plugins/plugin-N.
 export type XfconfAtom = string | number | boolean | readonly number[] | readonly string[];
@@ -75,18 +216,7 @@ export interface XfconfSchema {
 		'/Gtk/CursorThemeSize': number;
 		'/Mouse/Speed': number;
 	};
-	xfwm4: {
-		'/general/theme': XfwmThemeName;
-		'/general/title_font': string;
-		'/general/title_alignment': 'left' | 'center' | 'right';
-		'/general/button_layout': string;
-		'/general/focus_new': boolean;
-		'/general/raise_on_click': boolean;
-		'/general/snap_to_border': boolean;
-		'/general/snap_width': number;
-		'/general/workspace_count': number;
-		'/general/opacity': number;
-	};
+	xfwm4: XfwmChannel;
 	'xfce4-panel': XfcePanelChannel;
 	xfdesktop: {
 		'/backdrop/screen0/monitor0/workspace0/last-image': string;
@@ -161,15 +291,14 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/Mouse/Speed': 1,
 	},
 	xfwm4: {
+		...xfwmBooleanDefaults,
+		...(Object.fromEntries(Object.entries(xfwmIntegerSpecs).map(([path, [fallback]]) => [path, fallback])) as XfwmIntegers),
+		...(Object.fromEntries(Object.entries(xfwmChoiceSpecs).map(([path, [fallback]]) => [path, fallback])) as XfwmChoices),
 		'/general/theme': 'Default',
 		'/general/title_font': 'Open Sans 10',
 		'/general/title_alignment': 'left',
 		'/general/button_layout': 'O|HMC',
-		'/general/focus_new': true,
-		'/general/raise_on_click': true,
-		'/general/snap_to_border': true,
-		'/general/snap_width': 12,
-		'/general/workspace_count': 1,
+		'/general/workspace_names': Object.freeze([] as string[]),
 		'/general/opacity': 1,
 	},
 	'xfce4-panel': {
@@ -548,18 +677,7 @@ const validate = (channel: XfconfChannel, path: string, value: unknown, lookup?:
 			case '/Mouse/Speed': return finiteRange(value,0.5,2);
 		}
 	}
-	if(channel === 'xfwm4'){
-		switch(path){
-			case '/general/theme': return enumValue(value,xfwmThemeNames);
-			case '/general/title_font': return safeLabel(value);
-			case '/general/title_alignment': return enumValue(value,['left','center','right']);
-			case '/general/button_layout': return validButtonLayout(value);
-			case '/general/focus_new': case '/general/raise_on_click': case '/general/snap_to_border': return typeof value === 'boolean';
-			case '/general/snap_width': return finiteRange(value,0,100,true);
-			case '/general/workspace_count': return finiteRange(value,1,12,true);
-			case '/general/opacity': return finiteRange(value,0.2,1);
-		}
-	}
+	if(channel === 'xfwm4')return validateXfwm(path,value) ?? false;
 	if(channel === 'xfce4-panel'){
 		switch(path){
 			case '/panels': return uniqueIds(value,32) && (value as number[]).length > 0;

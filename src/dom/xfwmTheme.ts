@@ -115,17 +115,26 @@ export const loadXfwmTheme = (name: XfwmThemeName): Promise<LoadedXfwmTheme | nu
 	return pending;
 };
 
+// xfwm4 loadSettings () reads its defaults file, then the xfwm4 channel, then
+// the theme's themerc: a key the themerc sets wins over the channel, and the
+// channel's value (/general/KEY) applies where the themerc has none
+const channelOption = (key: string): unknown => (xfconf.getChannel('xfwm4') as Record<string, unknown>)['/general/' + key];
 const rcInt = (theme: LoadedXfwmTheme, key: string, fallback = 0): number => {
 	const value = Number.parseInt(theme.rc.get(key) ?? '', 10);
-	return Number.isFinite(value) ? value : fallback;
+	if (Number.isFinite(value)) return value;
+	const option = channelOption(key);
+	return typeof option === 'number' ? option : fallback;
 };
 const rcBool = (theme: LoadedXfwmTheme, key: string, fallback: boolean): boolean => {
 	const value = theme.rc.get(key);
-	return value == null ? fallback : value.toLowerCase() === 'true';
+	if (value != null) return value.toLowerCase() === 'true';
+	const option = channelOption(key);
+	return typeof option === 'boolean' ? option : fallback;
 };
 // getTitleShadow: "false" is none, "under" draws one shadow below right, anything else a frame.
 const rcShadow = (theme: LoadedXfwmTheme, key: string): 'none' | 'under' | 'frame' => {
-	const value = (theme.rc.get(key) ?? 'false').toLowerCase();
+	const option = channelOption(key);
+	const value = (theme.rc.get(key) ?? (typeof option === 'string' ? option : 'false')).toLowerCase();
 	return value === 'false' ? 'none' : value === 'under' ? 'under' : 'frame';
 };
 const rcColor = (theme: LoadedXfwmTheme, key: string, fallback: string): string => {
@@ -165,6 +174,8 @@ const shadowCss = (kind: 'none' | 'under' | 'frame', color: string): string =>
 			? `1px 1px 0 ${color}`
 			: `-1px 0 0 ${color}, 1px 0 0 ${color}, 0 -1px 0 ${color}, 0 1px 0 ${color}`;
 
+const themeOptions = new Set(['/general/button_layout', '/general/title_alignment', '/general/title_font']);
+
 export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEngine => {
 	let theme: LoadedXfwmTheme | null = null;
 	let requested: XfwmThemeName = xfconf.getProperty('xfwm4', '/general/theme');
@@ -203,6 +214,8 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 		root.style.setProperty('--xfwm-title-style', font.italic ? 'italic' : 'normal');
 		root.dataset.xfwmTheme = requested;
 		root.dataset.xfwmButtonLayout = layout();
+		root.dataset.xfwmBorderlessMaximize = String(xfconf.getProperty('xfwm4', '/general/borderless_maximize'));
+		root.dataset.xfwmTitlelessMaximize = String(xfconf.getProperty('xfwm4', '/general/titleless_maximize'));
 		if (!theme) {
 			root.dataset.xfwmEngine = 'css';
 			for (const name of [...root.style].filter((item) => item.startsWith('--xfwm-frame-'))) root.style.removeProperty(name);
@@ -359,12 +372,15 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 		const decoration = decorations.get(element);
 		const state = active ? 'active' : 'inactive';
 		const decTop = decorationTop();
-		const borderTop = maximized ? rcInt(theme, 'frame_border_top') : 0;
-		const cornerLeft = maximized ? 0 : width('top-left-' + state);
-		const cornerRight = maximized ? 0 : width('top-right-' + state);
-		const frameLeft = maximized ? 0 : width('left-active');
-		const frameRight = maximized ? 0 : width('right-active');
-		const offset = maximized ? Math.max(0, rcInt(theme, 'maximized_offset')) : rcInt(theme, 'button_offset');
+		// borderless_maximize: frameLeft () and the other frame sizes are 0
+		// for a maximized window only while the option is on (frame.c)
+		const frameless = maximized && xfconf.getProperty('xfwm4', '/general/borderless_maximize');
+		const borderTop = frameless ? rcInt(theme, 'frame_border_top') : 0;
+		const cornerLeft = frameless ? 0 : width('top-left-' + state);
+		const cornerRight = frameless ? 0 : width('top-right-' + state);
+		const frameLeft = frameless ? 0 : width('left-active');
+		const frameRight = frameless ? 0 : width('right-active');
+		const offset = frameless ? Math.max(0, rcInt(theme, 'maximized_offset')) : rcInt(theme, 'button_offset');
 		const spacing = rcInt(theme, 'button_spacing');
 		const place = (node: HTMLElement, letter: string, x: number): void => {
 			const pixmap = image(`${buttonLetters[letter]}-${state}`) ?? image(`${buttonLetters[letter]}-active`);
@@ -549,8 +565,7 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 			return;
 		}
 		if (
-			(change.channel === 'xfwm4' &&
-				['/general/button_layout', '/general/title_alignment', '/general/title_font'].includes(change.path)) ||
+			(change.channel === 'xfwm4' && (themeOptions.has(change.path) || /^\/general\/(?:button_|title_|frame_border_top$|full_width_title$|show_app_icon$|maximized_offset$|shadow_opacity$|borderless_maximize$|titleless_maximize$)/.test(change.path))) ||
 			(change.channel === 'xsettings' && change.path === '/Xft/DPI')
 		) {
 			applyRoot();
