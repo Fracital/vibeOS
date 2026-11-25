@@ -4,6 +4,8 @@
 import './emulator.css';
 import type { BrowserHost, DesktopAPI, DesktopWindow } from './types';
 import { assetUrl } from './types';
+import { loadCurl } from './libcurl';
+import type { CurlTransport } from './libcurl';
 import { pinnedFile, v86Core, v86Images } from './v86files';
 import type { HostFetch } from './v86files';
 
@@ -52,11 +54,6 @@ interface V86Instance {
 }
 
 type V86Constructor = new (options: V86Options) => V86Instance;
-type CurlTransport = {
-	load_wasm(path: string): Promise<void>;
-	set_websocket(url: string): void;
-	fetch(url: string, options?: RequestInit): Promise<Response>;
-};
 
 // a state image (scripts/v86/states/, made by tooling/make-v86-states.mjs): a local machine saved
 // at its prompt or desktop, with its disk, and the memory words that hold the guest's clock
@@ -107,7 +104,6 @@ const profiles: Record<string, Profile> = {
 
 let active: { window: DesktopWindow; load(profile: string): void } | null = null;
 let v86ScriptPromise: Promise<void> | null = null;
-let curlScriptPromise: Promise<void> | null = null;
 let curlPromise: Promise<CurlTransport> | null = null;
 let relayInstalled = false;
 
@@ -125,10 +121,6 @@ export const setEmulatorHost = (host: BrowserHost): void => {
 
 function getV86(): V86Constructor | undefined {
 	return (window as Window & { V86?: V86Constructor }).V86;
-}
-
-function getCurl(): CurlTransport | undefined {
-	return (window as Window & { libcurl?: CurlTransport }).libcurl;
 }
 
 function appendScript(url: string): Promise<void> {
@@ -273,15 +265,7 @@ const guestRelay = (): string | undefined => {
 async function ensureCurl(): Promise<CurlTransport> {
 	if (curlPromise) return curlPromise;
 	curlPromise = (async () => {
-		if (!getCurl()) {
-			curlScriptPromise ??= appendScript(assetUrl('/scripts/net/libcurl.js')).catch((error: unknown) => {
-				curlScriptPromise = null;
-				throw error;
-			});
-			await curlScriptPromise;
-		}
-		const curl = getCurl();
-		if (!curl) throw new Error('libcurl transport is missing');
+		const curl = await loadCurl();
 		await curl.load_wasm(assetUrl('/scripts/net/libcurl.wasm'));
 		curl.set_websocket(wispEndpoint);
 		return curl;
