@@ -9,6 +9,8 @@ import { NativeRpc, RpcTransfer } from './rpc';
 import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
 import type { WmSnapshot } from './wmClient';
+import type { GtkDialog } from '../widgets/window';
+import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 
 interface View {
 	program?:ViewProgram;
@@ -19,6 +21,7 @@ interface View {
 	approved:boolean;
 	geometry?:{width:number;height:number};
 	observer?:ResizeObserver;
+	children?:Set<()=>void>;
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
 export async function prepareSessionPorts(search:string,base:string,getDesktop:()=>DesktopAPI|null):Promise<SessionPortHost>{
@@ -35,6 +38,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	function disposeView(id:string):void{
 		const view=views.get(id);if(!view)return;views.delete(id);
 		view.approved=true;view.observer?.disconnect();
+		for(const close of [...(view.children??[])])close();
 		try{view.program?.dispose?.();}finally{view.unmount?.();view.window?.close();view.root.remove();}
 	}
 	function normalGeometry(view:View):void{
@@ -42,6 +46,35 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!win||win.isMaximized()||win.element.classList.contains('vo-xfwm-fullscreen'))return;
 		const width=win.content.clientWidth,height=win.content.clientHeight;
 		if(width>0&&height>0)view.geometry={width,height};
+	}
+	function mountTransient(view:View,dialog:GtkDialog,portId:NativePortId):()=>void{
+		const api=getDesktop();if(!api)throw Error('Native transient requires the desktop API');
+		const children=view.children??=new Set();
+		let live=true,win:DesktopWindow|undefined;
+		const frame=document.createElement('div');
+		frame.className='vgtk-theme g-window background';
+		frame.append(dialog.element);
+		const release=()=>{
+			if(!live)return;live=false;children.delete(release);
+			dialog.disconnect(destroyId);
+			win?.close();frame.remove();
+		};
+		const destroyId=dialog.connect('destroy',release);
+		children.add(release);
+		try{
+			const width=Number(dialog.getProperty('default-width')),height=Number(dialog.getProperty('default-height'));
+			win=api.openWindow({
+				title:String(dialog.getProperty('title')),appId:'native-'+portId,
+				width:width>0?width:undefined,height:height>0?height:undefined,
+				resizable:Boolean(dialog.getProperty('resizable')),position:'center',
+				beforeClose(){if(!live)return true;dialog.close();return false;},
+				render(window){window.content.append(frame);},
+			});
+			if(view.window)win.setTransientFor(view.window);
+			win.setModal(Boolean(dialog.getProperty('modal')));
+			win.focus();
+		}catch(error){release();throw error;}
+		return release;
 	}
 	function requestClose(id:string):void{
 		const view=views.get(id);if(!view||view.closing)return;
@@ -83,7 +116,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				// surfaces through DisplayHost. Do not add a competing full-screen root.
 				root.hidden=true;document.body.append(root);view.unmount=()=>root.remove();
 			}
-			view.program=factory({id,root,display:wm.display,requestClose:()=>requestClose(id),
+			const keyboardGrab=wm as typeof wm & Partial<DesktopKeyboardGrab>;
+			view.program=factory({id,root,display:wm.display,
+				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
+				mountTransient:dialog=>mountTransient(view,dialog,portId),
+				requestClose:()=>requestClose(id),
 				send(type:string,payload?:CloneValue){if(views.get(id)===view)void rpc.call('view.receive',[id,{type,payload}]).catch(console.error);},
 			});
 		}catch(error){disposeView(id);throw error;}
