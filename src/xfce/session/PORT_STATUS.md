@@ -1,0 +1,563 @@
+# Native session port status
+
+Upstream: xfce4-session f6e8535b, iceauth 1.0.11, libICE 1.1.2,
+libSM 1.2.6. This is the function inventory, not a release declaration.
+DONE means a concrete function translation exists for the browser path;
+NOT DONE means missing, incomplete, or a remaining upstream path.
+Even DONE functions require full real-session acceptance. No fixture is
+a pixel-parity result. C allocation, GObject and pointer operations may
+map to JS lifetime/value operations; compiled-out platform branches must
+be documented and verified, not counted as implemented by assumption.
+
+## Acceptance and next work
+
+- [x] Real staged wasm iceauth binary pipe and file bytes, 43/43
+  (3d14cc0; private evidence .parity/session-evidence/staged-iceauth-pipe.json).
+- [x] XFSM inhibition property/store and capability queries (09e08ec);
+  35/35 Node tests, strict tsc, real JS D-Bus interop.
+- [ ] Capture frozen ref-aefc3ef real wasm logout at 1x/2x Chromium and Firefox.
+- [ ] Compare native real-session logout exact RGBA against frozen reference;
+  record exact windows and differing pixels. No native comparison yet.
+- [ ] Translate remaining functions listed below, including errors, caller
+  metadata, failsafe/chooser/autostart/run hooks, saved-workspace restore,
+  capability parity and screenshot lifecycle.
+- [ ] Shared host/boot/command routing with actual kernel Worker ICE RPC:
+  port-vgtk and native-port-plan own those files. No fallback suppression
+  until real startup and process I/O are connected.
+- [ ] Full shell 18/18, session 12/12 and GTK WM smoke in both browsers,
+  pre-approved after integration. Pixel gate must also pass.
+
+## Function inventory (upstream source order within each file)
+
+Inventory: 405 functions, 161 translated browser paths, 244 not done.
+
+### xfce4-session/ice-layer.c
+
+ice-layer.ts, session-runtime.ts; real native C libSM smoke; 0e Worker transport and full error paths pending.
+
+- [ ] `ice_system` (NOT DONE)
+- [ ] `ice_auth_proc` (NOT DONE)
+- [ ] `ice_error_handler` (NOT DONE)
+- [x] `ice_process_messages` (DONE)
+- [x] `ice_connection_watch` (DONE)
+- [x] `ice_connection_accept` (DONE)
+- [x] `ice_tmpfile` (DONE)
+- [x] `fprintfhex` (DONE)
+- [ ] `ice_auth_add` (NOT DONE)
+- [x] `ice_setup_listeners` (DONE)
+- [x] `ice_cleanup` (DONE)
+
+### xfce4-session/main.c
+
+session-runtime.ts; boot ownership and main CLI lifecycle not fully connected.
+
+- [ ] `setup_environment` (NOT DONE)
+- [ ] `init_display` (NOT DONE)
+- [ ] `manager_quit_cb` (NOT DONE)
+- [ ] `bus_acquired` (NOT DONE)
+- [ ] `name_acquired` (NOT DONE)
+- [ ] `name_lost` (NOT DONE)
+- [ ] `xfsm_dbus_init` (NOT DONE)
+- [ ] `xfsm_dbus_require_session` (NOT DONE)
+- [ ] `main` (NOT DONE)
+
+### xfce4-session/sm-layer.c
+
+sm-layer.ts and ice-layer.ts; manager-specific completion remains in xfsm-manager.c.
+
+- [x] `sm_init` (DONE)
+- [x] `sm_new_client` (DONE)
+- [x] `sm_register_client` (DONE)
+- [x] `sm_interact_request` (DONE)
+- [x] `sm_interact_done` (DONE)
+- [x] `sm_save_yourself_request` (DONE)
+- [x] `sm_save_yourself_phase2_request` (DONE)
+- [x] `sm_save_yourself_done` (DONE)
+- [x] `sm_close_connection` (DONE)
+- [x] `sm_set_properties` (DONE)
+- [x] `sm_delete_properties` (DONE)
+- [x] `sm_get_properties` (DONE)
+
+### xfce4-session/xfsm-chooser.c
+
+Not implemented; needs session chooser UI, session thumbnails and persisted session list.
+
+- [ ] `xfsm_chooser_set_sessions` (NOT DONE)
+- [ ] `xfsm_chooser_new_session` (NOT DONE)
+- [ ] `xfsm_chooser_logout` (NOT DONE)
+- [ ] `xfsm_chooser_start_session` (NOT DONE)
+- [ ] `xfsm_chooser_get_session` (NOT DONE)
+- [ ] `xfsm_chooser_class_init` (NOT DONE)
+- [ ] `xfsm_chooser_init` (NOT DONE)
+- [ ] `xfsm_chooser_row_activated` (NOT DONE)
+- [ ] `xfsm_chooser_realized` (NOT DONE)
+
+### xfce4-session/xfsm-client.c
+
+xfsm-client.ts and xfsm-dbus.ts; caller metadata, discard callbacks, registration and shutdown edge cases incomplete.
+
+- [ ] `xfsm_client_class_init` (NOT DONE)
+- [x] `xfsm_client_init` (DONE)
+- [ ] `xfsm_client_finalize` (NOT DONE)
+- [x] `get_state` (DONE)
+- [ ] `xfsm_properties_discard_command_changed` (NOT DONE)
+- [ ] `xfsm_client_signal_prop_change` (NOT DONE)
+- [x] `xfsm_client_generate_id` (DONE)
+- [x] `xfsm_client_new` (DONE)
+- [x] `xfsm_client_set_initial_properties` (DONE)
+- [x] `xfsm_client_get_state` (DONE)
+- [x] `get_client_id` (DONE)
+- [x] `xfsm_client_set_state` (DONE)
+- [x] `xfsm_client_get_id` (DONE)
+- [ ] `xfsm_client_get_app_id` (NOT DONE)
+- [x] `xfsm_client_get_sms_connection` (DONE)
+- [x] `xfsm_client_can_save_state` (DONE)
+- [x] `xfsm_client_get_dbus_save_requested` (DONE)
+- [x] `xfsm_client_set_dbus_save_requested` (DONE)
+- [x] `xfsm_client_get_properties` (DONE)
+- [x] `xfsm_client_steal_properties` (DONE)
+- [ ] `xfsm_client_merge_properties` (NOT DONE)
+- [x] `xfsm_client_delete_properties` (DONE)
+- [x] `xfsm_client_get_object_path` (DONE)
+- [x] `xfsm_client_set_service_name` (DONE)
+- [x] `xfsm_client_get_service_name` (DONE)
+- [ ] `xfsm_client_get_prgname_from_proc` (NOT DONE)
+- [ ] `xfsm_client_get_prgname_from_ps` (NOT DONE)
+- [ ] `xfsm_client_save_program_name` (NOT DONE)
+- [ ] `xfsm_client_save_desktop_file` (NOT DONE)
+- [x] `xfsm_client_get_pid` (DONE)
+- [x] `xfsm_client_set_pid` (DONE)
+- [ ] `xfsm_client_set_app_id` (NOT DONE)
+- [x] `xfsm_client_send_replaced` (DONE)
+- [x] `xfsm_client_send_save_state` (DONE)
+- [ ] `xfsm_client_terminate` (NOT DONE)
+- [ ] `xfsm_client_end_session` (NOT DONE)
+- [ ] `xfsm_client_cancel_shutdown` (NOT DONE)
+- [ ] `xfsm_client_dbus_class_init` (NOT DONE)
+- [ ] `xfsm_client_dbus_init` (NOT DONE)
+- [ ] `xfsm_client_iface_init` (NOT DONE)
+- [ ] `xfsm_client_dbus_cleanup` (NOT DONE)
+- [x] `xfsm_client_dbus_get_id` (DONE)
+- [x] `xfsm_client_dbus_get_state` (DONE)
+- [x] `builder_add_value` (DONE)
+- [x] `xfsm_client_properties_tree_foreach` (DONE)
+- [x] `xfsm_client_dbus_get_all_sm_properties` (DONE)
+- [x] `xfsm_client_dbus_get_sm_properties` (DONE)
+- [ ] `xfsm_client_dbus_set_sm_properties` (NOT DONE)
+- [ ] `xfsm_client_dbus_delete_sm_properties` (NOT DONE)
+- [ ] `xfsm_client_dbus_terminate` (NOT DONE)
+- [ ] `xfsm_client_dbus_end_session_response` (NOT DONE)
+- [ ] `xfsm_client2_dbus_state_saved` (NOT DONE)
+
+### xfce4-session/xfsm-compat-gnome.c
+
+No guest GNOME compatibility agent implementation; check compile/runtime conditions, do not silently claim completion.
+
+- [ ] `child_setup` (NOT DONE)
+- [ ] `gnome_keyring_daemon_startup` (NOT DONE)
+- [ ] `gnome_keyring_daemon_shutdown` (NOT DONE)
+- [ ] `xfsm_compat_gnome_smproxy_startup` (NOT DONE)
+- [ ] `xfsm_compat_gnome_smproxy_shutdown` (NOT DONE)
+- [ ] `xfsm_compat_gnome_startup` (NOT DONE)
+- [ ] `xfsm_compat_gnome_shutdown` (NOT DONE)
+
+### xfce4-session/xfsm-compat-kde.c
+
+No guest KDE compatibility startup implementation; check compile/runtime conditions.
+
+- [ ] `run_timeout` (NOT DONE)
+- [ ] `run` (NOT DONE)
+- [ ] `xfsm_compat_kde_startup` (NOT DONE)
+- [ ] `xfsm_compat_kde_shutdown` (NOT DONE)
+
+### xfce4-session/xfsm-dns.c
+
+Not implemented; browser has no host DNS/hostname check, needs guest resolver contract.
+
+- [ ] `queryhostname` (NOT DONE)
+- [ ] `check_for_dns` (NOT DONE)
+- [ ] `xfsm_dns_check` (NOT DONE)
+
+### xfce4-session/xfsm-error.c
+
+D-Bus error names/messages require exact upstream error mapping.
+
+- [ ] `xfsm_error_get_quark` (NOT DONE)
+- [ ] `xfsm_error_get_type` (NOT DONE)
+- [ ] `throw_error` (NOT DONE)
+
+### xfce4-session/xfsm-fadeout.c
+
+X11-only code; verify compiled Broadway behavior rather than emulate X11 fadeout.
+
+- [ ] `xfsm_x11_fadeout_new_window` (NOT DONE)
+- [ ] `xfsm_fadeout_new` (NOT DONE)
+- [ ] `xfsm_fadeout_destroy` (NOT DONE)
+
+### xfce4-session/xfsm-global.c
+
+Logging, environment, desktop autostart/run hooks and caller metadata remain to translate.
+
+- [ ] `xfsm_enable_verbose` (NOT DONE)
+- [ ] `xfsm_is_verbose_enabled` (NOT DONE)
+- [ ] `xfsm_verbose_real` (NOT DONE)
+- [ ] `xfsm_g_value_new` (NOT DONE)
+- [ ] `xfsm_g_value_free` (NOT DONE)
+- [ ] `xfsm_check_valid_exec` (NOT DONE)
+- [ ] `xfsm_launch_desktop_files_on_shutdown` (NOT DONE)
+- [ ] `xfsm_launch_desktop_files_on_login` (NOT DONE)
+- [ ] `xfsm_launch_desktop_files_on_run_hook` (NOT DONE)
+- [ ] `xfsm_dbus_get_caller_info` (NOT DONE)
+- [ ] `xfsm_delegate_is_authorized` (NOT DONE)
+
+### xfce4-session/xfsm-inhibition.c
+
+xfsm-inhibition.ts; GObject properties/cookie model and unit tests, no native process object required.
+
+- [x] `xfsm_inhibition_init` (DONE)
+- [x] `xfsm_inhibition_set_app_id` (DONE)
+- [x] `xfsm_inhibition_set_reason` (DONE)
+- [x] `xfsm_inhibition_set_cookie` (DONE)
+- [x] `xfsm_inhibition_set_flags` (DONE)
+- [x] `xfsm_inhibition_set_toplevel_xid` (DONE)
+- [x] `xfsm_inhibition_get_app_id` (DONE)
+- [x] `xfsm_inhibition_get_reason` (DONE)
+- [x] `xfsm_inhibition_get_flags` (DONE)
+- [x] `xfsm_inhibition_get_toplevel_xid` (DONE)
+- [x] `xfsm_inhibition_get_cookie` (DONE)
+- [x] `xfsm_inhibition_peek_cookie` (DONE)
+- [x] `xfsm_inhibition_set_property` (DONE)
+- [x] `xfsm_inhibition_get_property` (DONE)
+- [x] `xfsm_inhibition_finalize` (DONE)
+- [x] `xfsm_inhibition_class_init` (DONE)
+- [x] `xfsm_inhibition_new` (DONE)
+
+### xfce4-session/xfsm-inhibitor.c
+
+xfsm-inhibitor.ts; one store per session shared with shutdown, verified unit tests.
+
+- [x] `g_hash_func_inhibition_has_flag` (DONE)
+- [x] `g_hash_func_inhibition_cookie_cmp` (DONE)
+- [x] `xfsm_inhibitor_add` (DONE)
+- [x] `xfsm_inhibitor_remove` (DONE)
+- [x] `xfsm_inhibitor_is_empty` (DONE)
+- [x] `xfsm_inhibitor_has_flags` (DONE)
+- [x] `xfsm_inhibitor_class_init` (DONE)
+- [x] `xfsm_inhibitor_init` (DONE)
+- [x] `xfsm_inhibitor_finalize` (DONE)
+- [x] `xfsm_inhibitor_get` (DONE)
+
+### xfce4-session/xfsm-legacy.c
+
+X11-only legacy session paths not translated; need document compile-time exclusion in actual wasm.
+
+- [ ] `sm_window_new` (NOT DONE)
+- [ ] `sm_window_free` (NOT DONE)
+- [ ] `sm_window_list_clear` (NOT DONE)
+- [ ] `sm_window_list_contains` (NOT DONE)
+- [ ] `wins_error_handler` (NOT DONE)
+- [ ] `has_xsmp_support` (NOT DONE)
+- [ ] `get_wmcommand` (NOT DONE)
+- [ ] `get_wmclientmachine` (NOT DONE)
+- [ ] `get_clientleader` (NOT DONE)
+- [ ] `xfsm_legacy_perform_session_save` (NOT DONE)
+- [ ] `xfsm_legacy_store_session` (NOT DONE)
+- [ ] `xfsm_legacy_load_session` (NOT DONE)
+- [ ] `xfsm_legacy_init` (NOT DONE)
+- [ ] `xfsm_legacy_startup` (NOT DONE)
+- [ ] `xfsm_legacy_shutdown` (NOT DONE)
+
+### xfce4-session/xfsm-logout-dialog.c
+
+xfsm-logout-dialog.view.ts/worker.ts; real pixel parity not verified; screenshot and keyboard grab host contract incomplete.
+
+- [ ] `xfsm_logout_dialog_class_init` (NOT DONE)
+- [ ] `xfsm_logout_dialog_init` (NOT DONE)
+- [ ] `xfsm_logout_dialog_finalize` (NOT DONE)
+- [ ] `xfsm_logout_dialog_set_mode` (NOT DONE)
+- [ ] `xfsm_logout_dialog_button_clicked` (NOT DONE)
+- [ ] `xfsm_logout_dialog_button` (NOT DONE)
+- [ ] `xfsm_logout_dialog_screenshot_new` (NOT DONE)
+- [ ] `xfsm_logout_dialog_screenshot_save` (NOT DONE)
+- [ ] `xfsm_logout_dialog_grab_callback` (NOT DONE)
+- [ ] `xfsm_logout_dialog_run` (NOT DONE)
+- [ ] `xfsm_logout_dialog` (NOT DONE)
+
+### xfce4-session/xfsm-manager.c
+
+xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, restart queues, real bus smoke; exact errors, state and full startup incomplete.
+
+- [ ] `xfsm_manager_class_init` (NOT DONE)
+- [ ] `xfsm_manager_init` (NOT DONE)
+- [ ] `xfsm_manager_finalize` (NOT DONE)
+- [x] `xfsm_manager_set_state` (DONE)
+- [ ] `xfsm_manager_new` (NOT DONE)
+- [ ] `xfsm_manager_startup` (NOT DONE)
+- [ ] `xfsm_manager_restore_active_workspace` (NOT DONE)
+- [ ] `xfsm_run_discard_command` (NOT DONE)
+- [ ] `xfsm_manager_handle_failed_properties` (NOT DONE)
+- [ ] `xfsm_manager_choose_session` (NOT DONE)
+- [ ] `xfsm_manager_load_session` (NOT DONE)
+- [ ] `xfsm_manager_load_failsafe` (NOT DONE)
+- [ ] `xfsm_splash_screen_choose` (NOT DONE)
+- [ ] `xfsm_manager_load_settings` (NOT DONE)
+- [ ] `xfsm_manager_load` (NOT DONE)
+- [ ] `xfsm_manager_set_env_var` (NOT DONE)
+- [ ] `xfsm_manager_restart` (NOT DONE)
+- [x] `xfsm_manager_signal_startup_done` (DONE)
+- [x] `xfsm_manager_new_client` (DONE)
+- [ ] `xfsm_manager_reset_restart_attempts` (NOT DONE)
+- [x] `xfsm_manager_get_pending_properties` (DONE)
+- [ ] `xfsm_manager_handle_old_client_reregister` (NOT DONE)
+- [ ] `xfsm_manager_register_client` (NOT DONE)
+- [x] `xfsm_manager_start_interact` (DONE)
+- [x] `xfsm_manager_interact` (DONE)
+- [x] `xfsm_manager_interact_done` (DONE)
+- [ ] `xfsm_manager_save_yourself_global` (NOT DONE)
+- [ ] `xfsm_manager_save_yourself` (NOT DONE)
+- [ ] `xfsm_manager_save_yourself_phase2` (NOT DONE)
+- [ ] `xfsm_manager_save_yourself_done` (NOT DONE)
+- [ ] `xfsm_manager_close_connection` (NOT DONE)
+- [ ] `xfsm_manager_close_connection_by_ice_conn` (NOT DONE)
+- [ ] `xfsm_manager_terminate_client` (NOT DONE)
+- [ ] `manager_quit_signal` (NOT DONE)
+- [ ] `xfsm_manager_perform_shutdown` (NOT DONE)
+- [ ] `xfsm_manager_check_clients_saving` (NOT DONE)
+- [ ] `xfsm_manager_maybe_enter_phase2` (NOT DONE)
+- [ ] `xfsm_manager_complete_saveyourself` (NOT DONE)
+- [ ] `xfsm_manager_save_timeout` (NOT DONE)
+- [x] `xfsm_manager_start_client_save_timeout` (DONE)
+- [x] `xfsm_manager_cancel_client_save_timeout` (DONE)
+- [ ] `xfsm_manager_store_session` (NOT DONE)
+- [ ] `xfsm_manager_get_shutdown_type` (NOT DONE)
+- [x] `xfsm_manager_get_state` (DONE)
+- [ ] `xfsm_manager_get_queue` (NOT DONE)
+- [ ] `xfsm_manager_get_use_failsafe_mode` (NOT DONE)
+- [ ] `xfsm_manager_increase_failsafe_pending_clients` (NOT DONE)
+- [ ] `xfsm_manager_get_compat_startup` (NOT DONE)
+- [ ] `xfsm_manager_get_start_at` (NOT DONE)
+- [ ] `remove_clients_for_connection` (NOT DONE)
+- [ ] `on_name_owner_notify` (NOT DONE)
+- [ ] `xfsm_manager_dbus_class_init` (NOT DONE)
+- [ ] `xfsm_manager_dbus_init` (NOT DONE)
+- [ ] `xfsm_manager_iface_init` (NOT DONE)
+- [ ] `xfsm_manager_dbus_cleanup` (NOT DONE)
+- [x] `xfsm_manager_dbus_get_info` (DONE)
+- [ ] `xfsm_manager_dbus_get_environment` (NOT DONE)
+- [x] `xfsm_manager_dbus_list_clients` (DONE)
+- [x] `xfsm_manager_dbus_get_state` (DONE)
+- [ ] `xfsm_manager_dbus_checkpoint_idled` (NOT DONE)
+- [ ] `xfsm_manager_dbus_checkpoint` (NOT DONE)
+- [ ] `xfsm_manager_dbus_shutdown_idled` (NOT DONE)
+- [ ] `xfsm_manager_save_yourself_dbus` (NOT DONE)
+- [ ] `xfsm_manager_dbus_logout` (NOT DONE)
+- [ ] `xfsm_manager_dbus_shutdown` (NOT DONE)
+- [ ] `xfsm_manager_dbus_can_shutdown` (NOT DONE)
+- [ ] `xfsm_manager_dbus_restart` (NOT DONE)
+- [ ] `xfsm_manager_dbus_can_restart` (NOT DONE)
+- [ ] `xfsm_manager_dbus_suspend` (NOT DONE)
+- [ ] `xfsm_manager_dbus_can_suspend` (NOT DONE)
+- [ ] `xfsm_manager_dbus_hibernate` (NOT DONE)
+- [ ] `xfsm_manager_dbus_can_hibernate` (NOT DONE)
+- [ ] `xfsm_manager_dbus_hybrid_sleep` (NOT DONE)
+- [ ] `xfsm_manager_dbus_can_hybrid_sleep` (NOT DONE)
+- [x] `xfsm_manager_dbus_inhibit` (DONE)
+- [x] `xfsm_manager_dbus_uninhibit` (DONE)
+- [x] `xfsm_manager_dbus_is_inhibited` (DONE)
+- [ ] `xfsm_manager_dbus_lock` (NOT DONE)
+- [ ] `xfsm_manager_dbus_switch_user` (NOT DONE)
+- [ ] `xfsm_manager_dbus_register_client` (NOT DONE)
+- [ ] `xfsm_manager_dbus_register_client2` (NOT DONE)
+- [ ] `xfsm_manager_dbus_unregister_client` (NOT DONE)
+
+### xfce4-session/xfsm-packagekit.c
+
+No PackageKit guest service; actual absence behavior and conditional code must be verified.
+
+- [ ] `xfsm_packagekit_class_init` (NOT DONE)
+- [ ] `xfsm_packagekit_init` (NOT DONE)
+- [ ] `xfsm_packagekit_finalize` (NOT DONE)
+- [ ] `xfsm_packagekit_get_bool_property` (NOT DONE)
+- [ ] `xfsm_packagekit_trigger_update_action` (NOT DONE)
+- [ ] `xfsm_packagekit_get` (NOT DONE)
+- [ ] `xfsm_packagekit_has_update_prepared` (NOT DONE)
+- [ ] `xfsm_packagekit_try_trigger_shutdown` (NOT DONE)
+- [ ] `xfsm_packagekit_try_trigger_restart` (NOT DONE)
+
+### xfce4-session/xfsm-properties.c
+
+xfsm-properties.ts and xfsm-key-file.ts; direct field mappings. Child watch/free lifecycle still incomplete.
+
+- [x] `compose` (DONE)
+- [x] `strv_to_property` (DONE)
+- [x] `str_to_property` (DONE)
+- [x] `int_to_property` (DONE)
+- [x] `xfsm_properties_new` (DONE)
+- [x] `xfsm_properties_extract_foreach` (DONE)
+- [x] `xfsm_properties_extract` (DONE)
+- [x] `xfsm_properties_load` (DONE)
+- [x] `xfsm_properties_store` (DONE)
+- [x] `xfsm_properties_compare` (DONE)
+- [x] `xfsm_properties_compare_id` (DONE)
+- [x] `xfsm_properties_are_useful` (DONE)
+- [x] `xfsm_properties_can_autorun` (DONE)
+- [x] `xfsm_properties_get_string` (DONE)
+- [x] `xfsm_properties_get_strv` (DONE)
+- [x] `xfsm_properties_get_uchar` (DONE)
+- [x] `xfsm_properties_get` (DONE)
+- [x] `xfsm_properties_set_string` (DONE)
+- [x] `xfsm_properties_set_strv` (DONE)
+- [x] `xfsm_properties_set_uchar` (DONE)
+- [x] `xfsm_properties_set` (DONE)
+- [x] `xfsm_properties_set_from_smprop` (DONE)
+- [x] `xfsm_properties_remove` (DONE)
+- [ ] `xfsm_properties_set_default_child_watch` (NOT DONE)
+- [ ] `xfsm_properties_free` (NOT DONE)
+
+### xfce4-session/xfsm-shutdown-fallback.c
+
+No host power or privileged fallback calls; guest capability equivalence to wasm not yet verified.
+
+- [ ] `get_string_sysctl` (NOT DONE)
+- [ ] `freebsd_supports_sleep_state` (NOT DONE)
+- [ ] `linux_supports_sleep_state` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_user_is_operator` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_bsd_check_auth` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_check_auth_polkit` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_try_action` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_can_suspend` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_can_hibernate` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_can_hybrid_sleep` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_auth_shutdown` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_auth_restart` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_auth_suspend` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_auth_hibernate` (NOT DONE)
+- [ ] `xfsm_shutdown_fallback_auth_hybrid_sleep` (NOT DONE)
+
+### xfce4-session/xfsm-shutdown.c
+
+session-actions.ts, session-runtime.ts, xfsm-inhibitor.ts; actual virtual capability/filter path; backend parity not established.
+
+- [ ] `xfsm_shutdown_class_init` (NOT DONE)
+- [ ] `xfsm_shutdown_init` (NOT DONE)
+- [ ] `xfsm_shutdown_finalize` (NOT DONE)
+- [ ] `xfsm_shutdown_kiosk_can_shutdown` (NOT DONE)
+- [ ] `xfsm_shutdown_get` (NOT DONE)
+- [ ] `xfsm_shutdown_try_restart` (NOT DONE)
+- [ ] `xfsm_shutdown_try_shutdown` (NOT DONE)
+- [ ] `try_systemd_sleep_method` (NOT DONE)
+- [ ] `try_consolekit_sleep_method` (NOT DONE)
+- [ ] `lock_screen` (NOT DONE)
+- [ ] `xfsm_shutdown_try_suspend` (NOT DONE)
+- [ ] `xfsm_shutdown_try_hibernate` (NOT DONE)
+- [ ] `xfsm_shutdown_try_hybrid_sleep` (NOT DONE)
+- [ ] `xfsm_shutdown_try_switch_user` (NOT DONE)
+- [ ] `xfsm_shutdown_try_type` (NOT DONE)
+- [ ] `xfsm_shutdown_can_restart` (NOT DONE)
+- [ ] `xfsm_shutdown_can_shutdown` (NOT DONE)
+- [ ] `xfsm_shutdown_can_suspend` (NOT DONE)
+- [ ] `xfsm_shutdown_can_hibernate` (NOT DONE)
+- [ ] `xfsm_shutdown_can_hybrid_sleep` (NOT DONE)
+- [ ] `xfsm_shutdown_can_switch_user` (NOT DONE)
+- [ ] `xfsm_shutdown_can_save_session` (NOT DONE)
+- [ ] `xfsm_shutdown_can_logout` (NOT DONE)
+- [ ] `xfsm_shutdown_has_update_prepared` (NOT DONE)
+
+### xfce4-session/xfsm-startup.c
+
+xfsm-startup.ts; saved priority restart tests pass; fallback/autostart/environment and agent lifecycle incomplete.
+
+- [ ] `xfsm_gpg_agent_pid` (NOT DONE)
+- [ ] `xfsm_ssh_agent_pid` (NOT DONE)
+- [ ] `xfsm_startup_init_agent` (NOT DONE)
+- [ ] `xfsm_gpg_agent_shutdown` (NOT DONE)
+- [ ] `xfsm_startup_init` (NOT DONE)
+- [ ] `xfsm_startup_shutdown` (NOT DONE)
+- [ ] `xfsm_startup_autostart` (NOT DONE)
+- [ ] `xfsm_startup_foreign` (NOT DONE)
+- [ ] `xfsm_startup_at_set_gtk_modules` (NOT DONE)
+- [ ] `xfsm_startup_at_spi_ior_set` (NOT DONE)
+- [ ] `xfsm_startup_at` (NOT DONE)
+- [ ] `xfsm_startup_begin` (NOT DONE)
+- [x] `xfsm_startup_start_properties` (DONE)
+- [ ] `xfsm_startup_session_continue` (NOT DONE)
+- [x] `xfsm_startup_session_next_prio_group` (DONE)
+- [x] `xfsm_startup_data_free` (DONE)
+- [x] `xfsm_startup_child_watch` (DONE)
+- [x] `xfsm_startup_timeout` (DONE)
+- [ ] `xfsm_startup_handle_failed_startup` (NOT DONE)
+
+### xfce4-session-logout/main.c
+
+xfce4-session-logout.ts; all help variants tested, actual D-Bus logout -lf tested; full wasm error/version/exit comparisons pending.
+
+- [ ] `xfce_session_logout_notify_error` (NOT DONE)
+- [ ] `main` (NOT DONE)
+
+### iceauth/iceauth.c
+
+iceauth.ts; 1.0.11 Node wasm and native C differential; per-process production wiring pending.
+
+- [x] `usage` (DONE)
+- [x] `main` (DONE)
+
+### iceauth/process.c
+
+iceauth.ts; duplicate linked-list memory corruption intentionally not reproduced, signal and error edge paths remain; guest pipe binary reference passed.
+
+- [x] `binaryEqual` (DONE)
+- [x] `prefix` (DONE)
+- [x] `badcommandline` (DONE)
+- [x] `skip_space` (DONE)
+- [x] `skip_nonspace` (DONE)
+- [x] `reallocarray` (DONE)
+- [x] `split_into_words` (DONE)
+- [x] `open_file` (DONE)
+- [x] `read_auth_entries` (DONE)
+- [x] `cvthexkey` (DONE)
+- [x] `dispatch_command` (DONE)
+- [ ] `die` (NOT DONE)
+- [ ] `catchsig` (NOT DONE)
+- [ ] `register_signals` (NOT DONE)
+- [ ] `auth_initialize` (NOT DONE)
+- [ ] `write_auth_file` (NOT DONE)
+- [ ] `auth_finalize` (NOT DONE)
+- [x] `process_command` (DONE)
+- [x] `fprintfhex` (DONE)
+- [x] `dump_entry` (DONE)
+- [x] `extract_entry` (DONE)
+- [x] `match_auth` (DONE)
+- [ ] `merge_entries` (NOT DONE)
+- [x] `search_and_do` (DONE)
+- [x] `remove_entry` (DONE)
+- [x] `print_help` (DONE)
+- [x] `do_help` (DONE)
+- [x] `do_questionmark` (DONE)
+- [x] `do_list` (DONE)
+- [ ] `do_merge` (NOT DONE)
+- [x] `do_extract` (DONE)
+- [ ] `do_add` (NOT DONE)
+- [x] `do_remove` (DONE)
+- [x] `do_info` (DONE)
+- [x] `do_exit` (DONE)
+- [x] `do_quit` (DONE)
+- [x] `do_source` (DONE)
+
+### libICE/src/authutil.c
+
+iceauth-file.ts, iceauth-lock.ts, iceauth-guest.ts; actual KernelFs exclusive MKNOD and 0600 tests.
+
+- [x] `IceAuthFileName` (DONE)
+- [x] `IceLockAuthFile` (DONE)
+- [x] `IceUnlockAuthFile` (DONE)
+- [x] `IceReadAuthFileEntry` (DONE)
+- [x] `IceFreeAuthFileEntry` (DONE)
+- [x] `IceWriteAuthFileEntry` (DONE)
+- [ ] `IceGetAuthFileEntry` (NOT DONE)
+- [x] `read_short` (DONE)
+- [x] `read_string` (DONE)
+- [x] `read_counted_string` (DONE)
+- [x] `write_short` (DONE)
+- [x] `write_string` (DONE)
+- [x] `write_counted_string` (DONE)
+
