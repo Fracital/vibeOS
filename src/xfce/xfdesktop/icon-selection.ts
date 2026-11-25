@@ -8,6 +8,8 @@ export class IconSelection {
 	cursor?: string;
 	private firstClicked?: string;
 	private icons: DesktopIcon[] = [];
+	private keyboardNavigation: string[] | null = null;
+	private keyboardTimer?: ReturnType<typeof setTimeout>;
 
 	setItems(icons: DesktopIcon[]): void {
 		this.icons = icons;
@@ -17,8 +19,13 @@ export class IconSelection {
 		if (this.firstClicked && !ids.has(this.firstClicked)) this.firstClicked = undefined;
 	}
 
-	clear(): void {
+	unselectAll(): void {
 		this.selected.clear();
+	}
+
+	clear(): void {
+		this.cancelKeyboardNavigation();
+		this.unselectAll();
 		this.cursor = undefined;
 		this.firstClicked = undefined;
 	}
@@ -55,31 +62,89 @@ export class IconSelection {
 		else this.selected.add(id);
 	}
 
-	// Preserve an existing multi-selection on press until the drag/click
-	// distinction is known on release, as in button_press/button_release.
+	// button_press keeps an existing selection, including shift-click on an
+	// already selected item. Control-click deselection happens on release.
 	press(id: string, control: boolean, shift: boolean, right: boolean): void {
-		if (this.selected.has(id) && !shift) this.cursor = id;
+		this.cancelKeyboardNavigation();
+		if (this.selected.has(id)) this.cursor = id;
 		else this.click(id, control, shift, right);
 	}
 
-	moveCursor(direction: 'left' | 'right' | 'up' | 'down' | 'first' | 'last', control: boolean, shift: boolean): void {
-		const step = direction === 'left' || direction === 'up' || direction === 'last' ? -1 : 1;
-		const ordered = this.ordered(direction === 'left' || direction === 'right' || direction === 'first' || direction === 'last');
-		if (!ordered.length) return;
-		let target: DesktopIcon | undefined;
-		if (direction === 'first' || direction === 'last') target = direction === 'first' ? ordered[0] : ordered.at(-1);
-		else if (!this.cursor) {
-			const rowMajor = this.ordered();
-			target = step < 0 ? rowMajor.at(-1) : rowMajor[0];
-		} else {
-			const index = ordered.findIndex(icon => icon.id === this.cursor);
-			target = ordered[Math.max(0, Math.min(ordered.length - 1, index + step))];
+	release(id: string, controlClick: boolean, sameItem: boolean): void {
+		if (controlClick && sameItem) this.selected.delete(id);
+	}
+
+	// xfdesktop_icon_view_move_cursor_direction, then
+	// xfdesktop_icon_view_move_cursor_begin_end. Shift and control both add
+	// visited items for arrows; only Home/End select a row-major range.
+	moveCursor(direction: 'left' | 'right' | 'up' | 'down' | 'first' | 'last', control: boolean, shift: boolean, count = 1): void {
+		this.cancelKeyboardNavigation();
+		if (count <= 0) return;
+		const rowMajor = this.ordered();
+		if (!rowMajor.length) return;
+		const old = this.cursor;
+		if (direction === 'first' || direction === 'last') {
+			const target = direction === 'first' ? rowMajor[0] : rowMajor[rowMajor.length - 1];
+			this.cursor = target.id;
+			if (!old || (!control && !shift)) {
+				this.unselectAll();
+				this.selected.add(target.id);
+			} else if (shift) this.selectBetween(old, target.id);
+			else this.selected.add(target.id);
+			return;
 		}
-		if (!target) return;
-		if (!control && !shift) this.selected.clear();
-		if (shift && this.cursor) this.selectBetween(this.cursor, target.id);
-		this.cursor = target.id;
-		this.selected.add(target.id);
+		const step = direction === 'left' || direction === 'up' ? -1 : 1;
+		if (!old) {
+			const target = step < 0 ? rowMajor[rowMajor.length - 1] : rowMajor[0];
+			if (!control) this.unselectAll();
+			this.cursor = target.id;
+			this.selected.add(target.id);
+			return;
+		}
+		const ordered = this.ordered(direction === 'left' || direction === 'right');
+		const index = ordered.findIndex(icon => icon.id === old);
+		if (index < 0) return;
+		if (!control && !shift) this.unselectAll();
+		let remaining = count;
+		for (let i = index + step; i >= 0 && i < ordered.length && remaining > 0; i += step) {
+			const item = ordered[i];
+			this.cursor = item.id;
+			if (shift || control || remaining === 1) this.selected.add(item.id);
+			remaining--;
+		}
+		if (this.selected.size === 0) {
+			const target = step < 0 ? rowMajor[0] : rowMajor[rowMajor.length - 1];
+			this.cursor = target.id;
+			this.selected.add(target.id);
+		}
+	}
+
+	// xfdesktop_icon_view_cancel_keyboard_navigation and
+	// xfdesktop_icon_view_keyboard_navigate.
+	cancelKeyboardNavigation(): void {
+		clearTimeout(this.keyboardTimer);
+		this.keyboardTimer = undefined;
+		this.keyboardNavigation = null;
+	}
+
+	keyboardNavigate(character: string): boolean {
+		if (!this.keyboardNavigation) {
+			this.keyboardNavigation = [];
+			this.unselectAll();
+		}
+		clearTimeout(this.keyboardTimer);
+		this.keyboardTimer = setTimeout(() => this.cancelKeyboardNavigation(), 1500);
+		this.keyboardNavigation.push([...character.toLowerCase()][0]);
+		for (const icon of this.icons) {
+			const chars = [...icon.label];
+			if (this.keyboardNavigation.every((key, index) => key === [...(chars[index] ?? '').toLowerCase()][0])) {
+				this.unselectAll();
+				this.cursor = icon.id;
+				this.selected.add(icon.id);
+				return true;
+			}
+		}
+		return false;
 	}
 
 	toggleCursor(): void {

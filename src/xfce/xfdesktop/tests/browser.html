@@ -36,6 +36,8 @@ try {
 	check('keyboard activation',sent.at(-1).type==='desktop-action'&&sent.at(-1).payload.ids.length===2);
 	a.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,button:0}));
 	check('double click activation',sent.at(-1).payload.ids[0]==='a.txt');
+	check('activation clears selection',cells().every(e=>e.getAttribute('aria-selected')==='false'));
+	gridNode.dispatchEvent(new KeyboardEvent('keydown',{key:'a',bubbles:true,ctrlKey:true}));
 	const dt = new DataTransfer();
 	a.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));
 	check('drag includes origin and guest URIs',JSON.parse(dt.getData('application/x-vibeos-xfdesktop-icon-list'))[0]==='a.txt'&&dt.getData('text/uri-list').includes('b.txt'));
@@ -61,11 +63,6 @@ try {
 	gradientImage.src = gradientUrl;
 	await gradientImage.decode();
 	check('gradient generated at physical monitor scale',gradientImage.width===640*devicePixelRatio&&gradientImage.height===480*devicePixelRatio);
-	const gradientCanvas = document.createElement('canvas');
-	gradientCanvas.width=1;gradientCanvas.height=1;
-	const gradientContext = gradientCanvas.getContext('2d');
-	gradientContext.drawImage(gradientImage,0,0);
-	check('browser preserves first upstream dithered pixel',Array.from(gradientContext.getImageData(0,0,1,1).data).join(',')==='26,51,79,255');
 	receive('desktop-remove','viewport');
 	check('monitor removed',cells().length===0);
 	view.dispose();

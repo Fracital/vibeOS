@@ -104,6 +104,7 @@ class XfdesktopMonitorView {
 		on('focusout', event => {
 			if (!this.element.contains(event.relatedTarget as Node | null)) {
 				this.keyboardFocus = false;
+				this.selection.cancelKeyboardNavigation();
 				this.updateSelection();
 			}
 		});
@@ -223,6 +224,7 @@ class XfdesktopMonitorView {
 
 	private pointerDown(event: PointerEvent): void {
 		if (event.button !== 0 && event.button !== 2) return;
+		this.selection.cancelKeyboardNavigation();
 		this.iconView.grabFocus();
 		this.keyboardFocus = false;
 		this.drag = false;
@@ -276,8 +278,8 @@ class XfdesktopMonitorView {
 			if (this.element.hasPointerCapture(event.pointerId)) this.element.releasePointerCapture(event.pointerId);
 		}
 		const pressed = this.pressed;
-		if (pressed && event.button === 0 && !this.drag && pressed.wasSelected && !pressed.shift) {
-			this.selection.click(pressed.id, pressed.control, pressed.shift);
+		if (pressed && event.button === 0 && !this.drag && pressed.wasSelected) {
+			this.selection.release(pressed.id, pressed.control && event.ctrlKey, this.cellFromTarget(event.target)?.icon.id === pressed.id);
 			this.updateSelection();
 		}
 		this.pressed = undefined;
@@ -293,18 +295,27 @@ class XfdesktopMonitorView {
 		const cell = this.cellFromTarget(event.target);
 		if (!cell && event.shiftKey) { this.popup('root', event.clientX, event.clientY); return; }
 		if (event.shiftKey) return;
-		if (cell && this.frame?.singleClick && event.detail === 1) this.sendAction('open', [cell.icon.id], event);
+		if (cell && this.frame?.singleClick && event.detail === 1) {
+			this.sendAction('open', [cell.icon.id], event);
+			this.selection.unselectAll();
+			this.updateSelection();
+		}
 	}
 
 	private doubleClick(event: MouseEvent): void {
 		const cell = this.cellFromTarget(event.target);
 		if (cell && !this.frame?.singleClick) this.sendAction('open', [cell.icon.id], event);
+		if (cell) {
+			this.selection.unselectAll();
+			this.updateSelection();
+		}
 	}
 
 	private keyDown(event: KeyboardEvent): void {
 		const directions = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'first', End: 'last' } as const;
 		const direction = directions[event.key as keyof typeof directions];
 		this.keyboardFocus = true;
+		if (direction || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || [...event.key].length !== 1) this.selection.cancelKeyboardNavigation();
 		if (direction) this.selection.moveCursor(direction, event.ctrlKey, event.shiftKey);
 		else if (event.ctrlKey && event.key.toLowerCase() === 'a') this.selection.selectAll();
 		else if (event.ctrlKey && event.key === ' ') this.selection.toggleCursor();
@@ -319,6 +330,8 @@ class XfdesktopMonitorView {
 			const cell = this.selection.cursor ? this.cells.get(this.selection.cursor) : undefined;
 			const rect = cell?.widget.element.getBoundingClientRect();
 			this.popup('root', rect?.left ?? this.mouseX, rect?.bottom ?? this.mouseY);
+		} else if (!event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && [...event.key].length === 1 && !/\p{C}/u.test(event.key)) {
+			this.selection.keyboardNavigate(event.key);
 		} else return;
 		this.updateSelection();
 		event.preventDefault();
@@ -417,6 +430,7 @@ class XfdesktopMonitorView {
 
 	dispose(): void {
 		this.abort.abort();
+		this.selection.cancelKeyboardNavigation();
 		this.cancelBand();
 		this.clearDropSlot();
 		for (const cell of this.cells.values()) this.destroyCell(cell);

@@ -365,6 +365,10 @@ test('selection preserves multiple items on drag press and applies keyboard and 
 	assert.deepEqual([...selection.selected], ['a', 'b', 'c']);
 	selection.press('b', false, false, false);
 	assert.equal(selection.selected.size, 3);
+	selection.release('b', false, true);
+	assert.equal(selection.selected.size, 3);
+	selection.release('b', true, true);
+	assert.deepEqual([...selection.selected], ['a', 'c']);
 	selection.click('b', false, false);
 	assert.deepEqual([...selection.selected], ['b']);
 	selection.moveCursor('left', false, false);
@@ -482,4 +486,24 @@ test('dithered horizontal and vertical gradients match the C reference with musl
 	const vertical = [26,51,79,255,26,51,79,255,25,50,79,255,25,51,79,255,119,102,88,255,120,103,88,255,120,103,88,255,120,102,88,255,172,127,97,255,172,127,97,255,172,127,97,255,172,127,97,255];
 	assert.deepEqual([...createGradient(color1, color2, 4, 3, ColorStyle.HorizGradient)], horizontal);
 	assert.deepEqual([...createGradient(color1, color2, 4, 3, ColorStyle.VertGradient)], vertical);
+});
+
+test('keyboard navigation matches directional traversal, range selection and typeahead', () => {
+	const selection = new IconSelection();
+	selection.setItems([{ id:'a', label:'Alpha', row:0, col:0 }, { id:'b', label:'Bravo', row:0, col:1 }, { id:'c', label:'Charlie', row:1, col:0 }]);
+	selection.click('a', false, false);
+	selection.moveCursor('down', false, true);
+	assert.equal(selection.cursor, 'c');
+	assert.deepEqual([...selection.selected], ['a','c']);
+	selection.moveCursor('first', false, true);
+	assert.deepEqual([...selection.selected], ['a','c','b']);
+	assert.equal(selection.keyboardNavigate('B'), true);
+	assert.deepEqual([...selection.selected], ['b']);
+	assert.equal(selection.keyboardNavigate('r'), true);
+	assert.equal(selection.keyboardNavigate('x'), false);
+	assert.deepEqual([...selection.selected], ['b']);
+	selection.cancelKeyboardNavigation();
+	assert.equal(selection.keyboardNavigate('C'), true);
+	assert.deepEqual([...selection.selected], ['c']);
+	selection.cancelKeyboardNavigation();
 });
