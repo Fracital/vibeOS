@@ -25,7 +25,7 @@ export type CloseReason = (typeof CloseReason)[keyof typeof CloseReason];
 // structural subset of the documented vgtk xfconf channel contract.
 export interface SettingsChannel {
 	getProperty<T>(path: string, fallback?: T): Promise<T | undefined>;
-	setProperty(path: string, value: unknown, signature?: string): Promise<void>;
+	setProperty(path: string, value: boolean | string | number | bigint | (boolean | string | number | bigint)[], signature?: string): Promise<void>;
 	resetProperty(path: string, recursive?: boolean): Promise<void>;
 	hasProperty(path: string): Promise<boolean>;
 	prefetch(base?: string): Promise<void>;
