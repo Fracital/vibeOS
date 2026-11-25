@@ -1034,6 +1034,21 @@ const stage = (spec) => {
 				if(!statSync(from).isFile())throw Error('Unexpected native port bundle directory: '+name);
 				portFiles.push({path:name,from,role:'native shell Worker bundle',builtBy:self,source:'src/vgtk/platform/worker.ts'});
 			}
+			// GTK registers this exact GStaticResource before loading a named
+			// theme. The on-disk Adwaita stylesheet is intentionally empty.
+			const gtkResourceC = join(gtkBuild, 'gtk-build/gtk/gtkresources.c');
+			if(existsSync(gtkResourceC)) {
+				const generated = readFileSync(gtkResourceC, 'utf8');
+				const match = /data\[(\d+)\][^\n]*_gtk_resource_data\s*=\s*\{([\s\S]*?)\s*\};/.exec(generated);
+				if(!match)throw Error('Unknown generated GTK resource format');
+				const octets = [...match[2].matchAll(/\\([0-7]{3})/g)].map(m=>parseInt(m[1],8));
+				if(octets.length!==Number(match[1])-1)throw Error('GTK resource size mismatch');
+				const archive=Buffer.from(octets);
+				if(archive.subarray(0,8).toString()!=='GVariant')throw Error('GTK resource header mismatch');
+				const from=join(workerOutput,'native-gtk.gresource');
+				writeFileSync(from,archive);
+				portFiles.push({path:'native-gtk.gresource',from,role:'GTK built-in resource archive',builtBy:self,source:display(gtkResourceC)+' sha256='+sha256(gtkResourceC)});
+			}
 			// This library is built from notifyd's pinned SQLite source by the
 			// integration owner. Stage both files or neither; an absent engine
 			// rejects the opt-in notifyd startup, not the default wasm session.

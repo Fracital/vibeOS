@@ -7,8 +7,9 @@ import type { ThemeSource } from './engine';
 const media:Record<string,string>={png:'image/png',svg:'image/svg+xml',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp'};
 export class GuestThemeSource implements ThemeSource {
 	private urls=new Set<string>();
-	constructor(private readonly fs:FileSystem){}
+	constructor(private readonly fs:FileSystem,private readonly builtin?:GResource){}
 	async exists(path:string):Promise<boolean>{
+		if(path.startsWith('resource:///'))return (await this.builtin?.read(path.slice('resource://'.length)))!==undefined;
 		try{return !(await this.fs.stat(path)).directory;}catch{return false;}
 	}
 	async readText(path:string):Promise<string>{return new TextDecoder().decode(await this.fs.readFile(path));}
@@ -18,8 +19,11 @@ export class GuestThemeSource implements ThemeSource {
 	async forEntry(entry:string):Promise<ThemeSource>{
 		const directory=entry.slice(0,entry.lastIndexOf('/'));
 		const archivePath=directory+'/gtk.gresource';
-		const archive=await this.exists(archivePath)?new GResource(await this.fs.readFile(archivePath)):undefined;
-		const readResource=(path:string)=>archive?.read(path.slice('resource://'.length));
+		const archive=!entry.startsWith('resource:///')&&await this.exists(archivePath)?new GResource(await this.fs.readFile(archivePath)):undefined;
+		const readResource=async(path:string)=>{
+			const name=path.slice('resource://'.length);
+			return await archive?.read(name)??await this.builtin?.read(name);
+		};
 		return {
 			readText:async path=>{
 				if(!path.startsWith('resource:///'))return this.readText(path);

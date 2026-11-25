@@ -14,6 +14,8 @@ import { desktopExec } from './desktopExec';
 import { XfconfClient, BusXfconfTransport } from './xfconfChannel';
 import { ThemeEngine } from '../theme/engine';
 import { GuestThemeSource, guestThemeRoots } from '../theme/guestTheme';
+import {GResource} from '../theme/gresource';
+import {LiveTheme} from '../theme/liveTheme';
 import type { PlatformServices } from './index';
 import type { NotificationEvent, StatusIcons, SessionActions, ThumbnailService } from './types';
 
@@ -54,8 +56,13 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	const icons=new GuestIconLookup(fs,[env.HOME+'/.icons',...dataDirs.map(p=>p+'/icons'),'/usr/share/pixmaps']);
 	cleanups.push(()=>icons.dispose());
 	const fonts=new GuestFontService(fs,[env.HOME+'/.fonts',...dataDirs.map(p=>p+'/fonts')]);
-	const themeSource=new GuestThemeSource(fs);cleanups.push(()=>themeSource.dispose());
+	const hasViews=registry.select(search).some(port=>port.view);
+	const resource=hasViews?await fetch(new URL('native-gtk.gresource',base)):undefined;
+	if(resource&&!resource.ok)throw Error('Missing built-in GTK resource archive');
+	const themeSource=new GuestThemeSource(fs,resource?new GResource(new Uint8Array(await resource.arrayBuffer())):undefined);cleanups.push(()=>themeSource.dispose());
 	const theme=new ThemeEngine(themeSource,guestThemeRoots(env));
+	const liveTheme=new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot]),name=>icons.setTheme(name));
+	cleanups.push(()=>liveTheme.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
 		// A PID-returning guest launch requires the kernel registration seam.
@@ -114,7 +121,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
 		},
-		openView:(id,options,portId)=>rpc.call('view.open',[id,options,portId]),
+		async openView(id,options,portId){await liveTheme.ensure();await rpc.call('view.open',[id,options,portId]);},
 		closeView:id=>rpc.call('view.close',[id]),
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});

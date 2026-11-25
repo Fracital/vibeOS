@@ -12,6 +12,7 @@ import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { DisplayHost } from '../display';
+import type {LiveThemeSnapshot} from '../theme/liveTheme';
 
 interface View {
 	program?:ViewProgram;
@@ -38,8 +39,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const fail=(event:ErrorEvent)=>{console.error('Native shell worker',event.message);rpc.close();void dispose();};
 	worker.addEventListener('error',fail);
 	function portDisplay(display:DisplayHost,portId:NativePortId,view:View):DisplayHost{
-		if(portId!=='panel'&&portId!=='xfdesktop')return display;
+
 		const mount=(kind:'dock'|'desktop',id:string,element:HTMLElement,monitor:string)=>{
+			element.classList.add('vgtk-theme');
 			const unmount=kind==='dock'?display.mountDock(id,element,monitor):display.mountDesktop(id,element,monitor);
 			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return unmount;
 			const children=view.children??=new Set();
@@ -67,7 +69,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			return entry.dispose;
 		};
 		return {...display,mountDock:(id,element,monitor)=>mount('dock',id,element,monitor),
-			mountDesktop:(id,element,monitor)=>mount('desktop',id,element,monitor)};
+			mountDesktop:(id,element,monitor)=>mount('desktop',id,element,monitor),
+			mountPopup:(id,element,monitor)=>{element.classList.add('vgtk-theme');return display.mountPopup(id,element,monitor);}};
 	}
 	function disposeView(id:string):void{
 		const view=views.get(id);if(!view)return;views.delete(id);
@@ -118,6 +121,23 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(win&&view.geometry)geometry={...view.geometry,maximized:win.isMaximized(),fullscreen:win.element.classList.contains('vo-xfwm-fullscreen')};
 		void rpc.call('view.closed',[id,geometry]).then(()=>disposeView(id),error=>{view.closing=false;console.error('Native view close failed',id,error);});
 	}
+	let themeStyle:HTMLStyleElement|undefined,themeGeneration=0;
+	rpc.handle('theme.install',async(snapshot:LiveThemeSnapshot)=>{
+		if(dead)throw Error('Native shell is closed');
+		const generation=++themeGeneration;
+		const next=document.createElement('style');
+		next.dataset.vgtkTheme=snapshot.theme;
+		next.textContent=snapshot.css;
+		document.head.append(next);
+		try{
+			await Promise.all(snapshot.fonts.map(font=>document.fonts.load(font)));
+			if(dead)throw Error('Native shell is closed');
+			if(generation!==themeGeneration){next.remove();return;}
+			themeStyle?.remove();themeStyle=next;
+			if(snapshot.unsupported.length)console.warn('GTK theme unsupported declarations',snapshot.theme,snapshot.unsupported);
+		}catch(error){next.remove();throw error;}
+	});
+	cleanups.push(()=>themeStyle?.remove());
 	rpc.handle('view.open',async(id:string,options:NativeViewOptions={},portId:NativePortId)=>{
 		if(dead)throw Error('Native shell is closed');
 		const existing=views.get(id);

@@ -145,6 +145,9 @@ export class ThemeEngine {
 	}
 	async load(theme:string,scope='vgtk-theme'):Promise<ThemeResult>{
 		if(!themeName(theme))throw Error('Invalid theme name');
+		const builtin=theme==='Adwaita-dark'?'Adwaita/gtk-dark.css':theme+'/gtk.css';
+		const entry='resource:///org/gtk/libgtk/theme/'+builtin;
+		if(await this.source.exists?.(entry))return this.compile(entry,scope);
 		return this.compile(await this.find(theme,'gtk-3.0/gtk.css'),scope);
 	}
 	async loadComponent(theme:string,relativePath:string,scope:string):Promise<string>{
