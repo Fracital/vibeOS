@@ -148,6 +148,22 @@ class Cdp {
 	async type(text) {
 		for(const ch of text)await this.key(ch === '\n' ? 'Enter' : ch);
 	}
+	// Alt held while Tab steps xfwm4's window cycler (xfwmBehavior.ts) until
+	// its title is TITLE; the cycler commits on the Alt release
+	async altTabTo(title) {
+		const alt = {key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, nativeVirtualKeyCode: 18};
+		const tabKey = {key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9, modifiers: 1};
+		await this.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', ...alt, modifiers: 1});
+		for(let i = 0; i < 10; i++){
+			await this.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', ...tabKey});
+			await pause(25);
+			await this.send('Input.dispatchKeyEvent', {type: 'keyUp', ...tabKey});
+			await pause(100);
+			if(await this.eval('document.querySelector(".vo-xfwm-tabwin-title")?.textContent ?? null') === title)break;
+		}
+		await this.send('Input.dispatchKeyEvent', {type: 'keyUp', ...alt, modifiers: 0});
+		await pause(25);
+	}
 	async shot(name) {
 		const {data} = await this.send('Page.captureScreenshot', {format: 'png'});
 		await writeFile(join(shots, name), Buffer.from(data, 'base64'));
@@ -281,9 +297,11 @@ const clickButton = async (id, name) => {
 	}
 	await tab.click(at.x, at.y);
 };
-// the desktop area starts below the top panel (the layout may have other,
-// hidden or floating, panels)
-const area = () => tab.eval('(() => { const tops = [...document.querySelectorAll(".vo-panel")].map((p) => p.getBoundingClientRect()).filter((r) => r.height > 0 && r.y === 0 && r.width > 200); return {x: 0, y: tops.length ? Math.max(...tops.map((r) => r.bottom)) : 26}; })()');
+// the Broadway root origin: gtkWm.ts places its popup layer there once the
+// session attaches (under the native panel it is the page's corner); before
+// that, below the top HTML panel (the layout may have other, hidden or
+// floating, panels)
+const area = () => tab.eval('(() => { const layer = document.querySelector(".vo-gtk-overlay:not(.vo-gtk-underlay)"); if(layer){ const r = layer.getBoundingClientRect(); return {x: r.x, y: r.y}; } const tops = [...document.querySelectorAll(".vo-panel")].map((p) => p.getBoundingClientRect()).filter((r) => r.height > 0 && r.y === 0 && r.width > 200); return {x: 0, y: tops.length ? Math.max(...tops.map((r) => r.bottom)) : 26}; })()');
 const poll = async (label, read, test, timeout = T(30000)) => {
 	const deadline = Date.now() + timeout;
 	let last;
@@ -353,9 +371,17 @@ const focus = async (id) => {
 		let at = await visiblePoint(id);
 		if(at == null){
 			// covered completely: its taskbar button, when it is the group's only window
-			at = await tab.eval(`(() => { const b = document.querySelector('.vo-docklike-item[data-app-id=${JSON.stringify(d.appId)}], .vo-tasklist-button[data-app-id=${JSON.stringify(d.appId)}]'); if(!b || b.dataset.count !== '1')return null; const r = b.getBoundingClientRect(); return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)}; })()`);
+			// and on screen (a hidden HTML button measures 0x0 at the page's corner,
+			// where the click opened the native Applications menu)
+			at = await tab.eval(`(() => { const b = document.querySelector('.vo-docklike-item[data-app-id=${JSON.stringify(d.appId)}], .vo-tasklist-button[data-app-id=${JSON.stringify(d.appId)}]'); if(!b || b.dataset.count !== '1')return null; const r = b.getBoundingClientRect(); const p = {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)}; return r.width > 0 && r.height > 0 && b.contains(document.elementFromPoint(p.x, p.y)) ? p : null; })()`);
 		}
-		assert.ok(at, `window ${id} is covered by other windows`);
+		if(at == null){
+			// the native panel's tasklist buttons are GTK drawing with no page
+			// geometry: Alt+Tab to it, as on xfwm4
+			await tab.altTabTo(d.title);
+			await pause(400);
+			continue;
+		}
 		await tab.click(at.x, at.y);
 		await pause(400);
 	}
@@ -363,11 +389,15 @@ const focus = async (id) => {
 };
 
 // types LINE into the active terminal and waits until the shell printed WANT
+// after its echo of LINE, in whichever pty that echo appears: the newest pty
+// is not always the terminal's (step 7 read an empty slice of another one)
+const ptyLengths = () => sessionEval('const k = s.kernel; return JSON.stringify(k.transcripts.map((t) => [t.pty, k.transcriptText(t).output.length]));').then((j) => new Map(JSON.parse(j ?? '[]')));
 const shell = async (line, want, timeout = T(60000)) => {
-	const before = (await transcript())?.output.length ?? 0;
+	const before = JSON.stringify([...(await ptyLengths())]);
 	await tab.type(line);
 	await tab.key('Enter');
-	return poll(`"${line}" to print ${want}`, async () => ((await transcript())?.output ?? '').slice(before), (s) => want.test(s), timeout);
+	const after = () => sessionEval(`const k = s.kernel; const before = new Map(${before}); const line = ${JSON.stringify(line)}; for(const t of k.transcripts){ const out = k.transcriptText(t).output.slice(before.get(t.pty) ?? 0); const i = out.indexOf(line); if(i >= 0)return out.slice(i + line.length); } return '';`);
+	return poll(`"${line}" to print ${want}`, after, (s) => want.test(s), timeout);
 };
 
 // the session's failure lines and crashes
@@ -406,7 +436,7 @@ try {
 	assert.equal(await tab.eval('window.vibeosGtkWm?.version'), 1, 'window.vibeosGtkWm');
 	// the home directory is the vibeOS kernel's (OPFS); the fresh Chromium
 	// profile of this run starts it empty
-	const desk = await area();
+	let desk = await area();
 
 	// 1. Thunar and Terminal from the menu: one session frame, one
 	// broadwayd, each window with the identity of its program
@@ -505,6 +535,7 @@ try {
 
 	// 5. drag and resize Thunar through its vibeOS frame: GTK follows
 	await focus(thunar.id);
+	desk = await area();
 	let dom = await domWindow(thunar.id);
 	const at = (await windows()).find((w) => w.id === thunar.id);
 	const grab = {x: dom.outer.x + 200, y: dom.outer.y + 15};
@@ -525,12 +556,13 @@ try {
 	await focus(thunar.id);
 	dom = await domWindow(thunar.id);
 	await tab.click(dom.content.x + 98, dom.content.y + 12);
-	const viewMenu = await poll('the View menu overlay', async () => (await wm()).overlays.find((o) => o.visible && o.height > 200), (o) => o != null, T(15000));
+	// the native desktop and panels are overlays too (shell set); a menu is not
+	const viewMenu = await poll('the View menu overlay', async () => (await wm()).overlays.find((o) => o.visible && !o.shell && o.height > 200), (o) => o != null, T(15000));
 	await pause(500);
 	await tab.shot('05-thunar-view-menu.png');
 	// Reload is the first item of the View menu
 	await tab.click(desk.x + viewMenu.x + 55, desk.y + viewMenu.y + 16);
-	await poll('the View menu to close', async () => (await wm()).overlays.filter((o) => o.visible), (l) => l.length === 0, T(10000));
+	await poll('the View menu to close', async () => (await wm()).overlays.some((o) => o.id === viewMenu.id && o.visible), (open) => !open, T(10000));
 	await pause(1500);
 	await tab.key('s', 2);
 	const pattern = await waitWindow((w) => /Select by Pattern/.test(w.title), 'the Select by Pattern dialog', T(30000));
@@ -564,9 +596,12 @@ try {
 	// 7. notify-send from the shell: the popup is an overlay, not a window
 	await focus(term.id);
 	const windowsBefore = (await windows()).length;
+	// a tooltip left on screen (the panel's Applications button) is an overlay
+	// of about the same size: the popup is the one that was not shown before
+	const shownBefore = new Set((await wm()).overlays.filter((o) => o.visible).map((o) => o.id));
 	await shell('notify-send "Smoke title" "from the terminal"; echo sent=$?', /sent=0/);
-	const popup = await poll('the notification popup overlay', async () => (await wm()).overlays.find((o) => o.visible && o.width > 100), (o) => o != null, T(30000));
-	const popupDom = await tab.eval(`(() => { const c = [...document.querySelectorAll('.vo-gtk-overlay > canvas')].find(e => e.style.visibility === 'visible' && e.width > 100); if(!c)return null; const r = c.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, inWindow: !!c.closest('.vo-window')}; })()`);
+	const popup = await poll('the notification popup overlay', async () => (await wm()).overlays.find((o) => o.visible && !o.shell && !shownBefore.has(o.id) && o.width > 100), (o) => o != null, T(30000));
+	const popupDom = await tab.eval(`(() => { const c = [...document.querySelectorAll('.vo-gtk-overlay > canvas')].find(e => { const r = e.getBoundingClientRect(); return e.style.visibility === 'visible' && Math.round(r.x - ${desk.x}) === ${popup.x} && Math.round(r.y - ${desk.y}) === ${popup.y}; }); if(!c)return null; const r = c.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, inWindow: !!c.closest('.vo-window')}; })()`);
 	assert.ok(popupDom && !popupDom.inWindow, `the popup is an overlay canvas: ${JSON.stringify(popupDom)}`);
 	assert.equal((await windows()).length, windowsBefore, 'the popup opened no vibeOS window');
 	await pause(600);

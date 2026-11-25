@@ -299,6 +299,10 @@ const waitWindow = (appId, predicate, label, timeout = 120000) => until(label, a
 
 // GTK drew the whole surface: a resized canvas is transparent until then
 const painted = (d) => d.corners?.every((alpha) => alpha === 255);
+// a menu overlay: the native desktop and panels are overlays too (shell set),
+// and so is a tooltip left under the pointer (the panel's Applications
+// button, 109x51); a menu with its items is taller
+const isMenu = (o) => o.visible && !o.shell && o.height > 100;
 const inside = (r, area) => r.x >= area.x - 0.5 && r.y >= area.y - 0.5 && r.x + r.w <= area.x + area.w + 0.5 && r.y + r.h <= area.y + area.h + 0.5;
 
 try {
@@ -380,9 +384,9 @@ try {
 	// 4. the File menu: an overlay at the menu bar's File item
 	const contentNow = resizedDom.content;
 	await tab.click(contentNow.x + 18, contentNow.y + 12);
-	const menu = await until('the File menu overlay', async () => (await app('native-thunar')).overlays.find((o) => o.visible), (o) => o != null, 15000);
+	const menu = await until('the File menu overlay', async () => (await app('native-thunar')).overlays.find(isMenu), (o) => o != null, 15000);
 	await pause(600);
-	const menuDom = await tab.eval(`(() => { const c = [...document.querySelectorAll('.vo-gtk-overlay > canvas')].find(e => e.style.visibility === 'visible'); const r = c.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, z: getComputedStyle(c.parentElement).zIndex}; })()`);
+	const menuDom = await tab.eval(`(() => { const c = [...document.querySelectorAll('.vo-gtk-overlay > canvas')].find(e => { const r = e.getBoundingClientRect(); return e.style.visibility === 'visible' && Math.round(r.x - ${area.x}) === ${menu.x} && Math.round(r.y - ${area.y}) === ${menu.y}; }); const r = c.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, z: getComputedStyle(c.parentElement).zIndex}; })()`);
 	const gtkWin = (await app('native-thunar')).windows.find((w) => w.id === thunar.id);
 	assert.deepEqual([menuDom.x, menuDom.y], [area.x + menu.x, area.y + menu.y], 'the overlay is at its root position');
 	assert.ok(menu.x >= gtkWin.x - 8 && menu.x <= gtkWin.x + 40 && menu.y >= gtkWin.y + 12 && menu.y <= gtkWin.y + 40, `the File menu ${JSON.stringify(menu)} below File of ${JSON.stringify(gtkWin)}`);
@@ -390,7 +394,7 @@ try {
 	pass(`a click on File opened Thunar's File menu as an overlay ${menu.width}x${menu.height} at root (${menu.x},${menu.y}), ${menu.y - gtkWin.y}px below the window's top and ${menu.x - gtkWin.x}px from its left, on the page at (${menuDom.x},${menuDom.y}) above the windows (z ${menuDom.z}); screenshot ${menuShot}`);
 	// Escape closes the menu (the key goes to broadwayd)
 	await tab.key('Escape');
-	await until('the File menu to close', async () => (await app('native-thunar')).overlays.filter((o) => o.visible), (l) => l.length === 0, 10000);
+	await until('the File menu to close', async () => ({open: (await app('native-thunar')).overlays.some((o) => o.id === menu.id && o.visible)}), (r) => !r.open, 10000);
 
 	// 5. F2 on the first icon of Documents: Thunar's Rename dialog is its own
 	// vibeOS window above Thunar, movable and closable
@@ -439,7 +443,7 @@ try {
 
 	// 6. File > Close closes the vibeOS window, and Thunar exits
 	await tab.click(contentNow.x + 18, contentNow.y + 12);
-	const fileMenu = await until('the File menu overlay', async () => (await app('native-thunar')).overlays.find((o) => o.visible), (o) => o != null, 15000);
+	const fileMenu = await until('the File menu overlay', async () => (await app('native-thunar')).overlays.find(isMenu), (o) => o != null, 15000);
 	await pause(600);
 	await tab.shot('06-thunar-file-menu-close.png');
 	// Close Window is the last item
@@ -514,13 +518,13 @@ try {
 	const smallShot = await tab.shot('09-thunar-640x480.png');
 	// a dialog fits as well
 	await tab.click(fitted.dom.content.x + 18, fitted.dom.content.y + 12);
-	const smallMenu = await until('the File menu at 640x480', async () => (await app('native-thunar')).overlays.find((o) => o.visible), (o) => o != null, 15000);
+	const smallMenu = await until('the File menu at 640x480', async () => (await app('native-thunar')).overlays.find(isMenu), (o) => o != null, 15000);
 	// GTK draws a menu with a transparent shadow margin around it (6 px in
 	// Adwaita), which may hang over the screen edge; the menu itself may not
 	const shadow = 8;
 	assert.ok(smallMenu.x >= -shadow && smallMenu.y >= -shadow && smallMenu.x + smallMenu.width <= 640 + shadow && smallMenu.y + smallMenu.height <= 480 - top + shadow, `the File menu inside the root: ${JSON.stringify(smallMenu)}`);
 	await tab.key('Escape');
-	await until('the File menu to close', async () => (await app('native-thunar')).overlays.filter((o) => o.visible), (l) => l.length === 0, 10000);
+	await until('the File menu to close', async () => ({open: (await app('native-thunar')).overlays.some((o) => o.id === smallMenu.id && o.visible)}), (r) => !r.open, 10000);
 	pass(`at 640x480 Thunar's default 640x480 window does not fit: its vibeOS window is ${fitted.dom.outer.w}x${fitted.dom.outer.h} at (${fitted.dom.outer.x},${fitted.dom.outer.y}) inside the 640x${480 - top} desktop and GTK sized its window to the ${fitted.gtk.width}x${fitted.gtk.height} content; the Broadway root is ${fitted.root.width}x${fitted.root.height}; the File menu (${smallMenu.width}x${smallMenu.height} at (${smallMenu.x},${smallMenu.y})) stays inside it; screenshot ${smallShot}`);
 	await tab.send('Emulation.setDeviceMetricsOverride', {width: 800, height: 600, deviceScaleFactor: 1, mobile: false});
 	const grown = await until('the root to follow the viewport', async () => (await app('native-thunar')).root, (r) => r.width === 800 && r.height === 600 - top, 10000);

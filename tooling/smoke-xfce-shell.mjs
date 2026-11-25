@@ -323,7 +323,9 @@ const nativeLog = () => tab.eval(`(() => {
 	}
 	return [];
 })()`);
-const visibleMenu = (list) => list.find((top) => top.temp && top.visible && top.x < 60 && top.height > 40);
+// the Applications button's tooltip is a temp window under the button too
+// (109x51) and stays while the pointer rests there; the menu is taller
+const visibleMenu = (list) => list.find((top) => top.temp && top.visible && top.x < 60 && top.height > 100);
 const openNativeMenu = async () => {
 	await tab.click(50, 13);
 	return poll('the native Applications Menu', nativeToplevels, (list) => visibleMenu(list) != null, T(15000));
