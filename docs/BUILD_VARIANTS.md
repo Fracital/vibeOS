@@ -82,10 +82,12 @@ are the ones that show the protected build still works.
 `@sysce/estrogen` (devDependency) rewrites the built directory in place, as the
 last build step: `node tooling/protect-build.mjs <dir>` runs
 `estrogen -c estrogen.toml --canary estrogen.canaries.json <dir>` and then the
-leak gate. Every served script is compiled to estrogen's bytecode VM (its
-strings and names go into an encrypted per-file pool), HTML, CSS and SVG are
-minified, and estrogen fails closed on a canary. It must run on fresh Astro
-output, because a second run skips files that already carry its header.
+leak gate. Every served script except the native session's 25 (see
+[The native session's scripts](#the-native-sessions-scripts)) is compiled to
+estrogen's bytecode VM (its strings and names go into an encrypted per-file
+pool), HTML, CSS and SVG are minified, and estrogen fails closed on a canary.
+It must run on fresh Astro output, because a second run skips files that
+already carry its header.
 
 `estrogen.toml` turns the proxy name rename off (a token that matches nothing):
 in its build scope estrogen fails on any file whose path carries a proxy name,
@@ -144,7 +146,12 @@ proxy under other paths, and where the license notices live.
    it would minify again), so with 0.5.4 the gate accepts exit code 2 when only
    HTML and SVG files are named; from 0.5.5 on it requires exit 0.
 2. Any served `.js`, `.mjs` or `.cjs` file lacks the estrogen header and VM
-   runtime: a literal-pool fallback or an unprotected file fails.
+   runtime, or an inline HTML script lacks the VM runtime: a literal-pool
+   fallback or an unprotected file fails. The exceptions are the exact paths
+   in `estrogen.toml`'s `no_vm_globs`, which must carry the literal pool
+   instead. A glob in that list fails, and so does an entry missing from a
+   directory the build serves (lite serves no `/native/`, so it has nothing
+   to exempt).
 3. Its own scan finds a `canaries` value, or a `watch` value without a matching
    exposure, in any served file (scripts, workers, the service worker, HTML,
    JSON, wasm and other binaries): plain, with `%XX`, `\xXX` and `\uXXXX`
@@ -164,9 +171,56 @@ runtime. Under 0.5.4, which has no `--inline-vm`, they took the literal pool.
 ### estrogen 0.5.5
 
 The dependency is `@sysce/estrogen ^0.5.5` (npm, linux-x64 binary sha256
-`55d0b032f11faf9c...`). `estrogen.toml` `[options]` sets `inline_vm = true` and
-`require_vm = true`, so estrogen exits 4 if any chunk ends up protected by
-anything but the VM. The gate requires `--check` to exit 0.
+`55d0b032f11faf9c...`). `estrogen.toml` `[options]` sets `inline_vm = true`.
+The gate requires `--check` to exit 0.
+
+Until 2026-11-25 the config also set `require_vm = true`, so estrogen exited 4
+if any chunk ended up protected by anything but the VM. That gate has no
+exemption (0.5.6 to 0.5.8 fail a `no_vm_globs` file as well), so it is off now
+and `tooling/protect-build.mjs` keeps the same guarantee itself. After estrogen
+it reads the run's `--report` and the built files (`vmInventory` in
+`tooling/leak-gate.mjs`): every served script and every inline HTML script must
+be a VM chunk, except the files in `no_vm_globs`, which must carry the literal
+pool for that reason and no other. Anything else exits 4. Before it protects
+anything, it runs a self-test on a scratch build (also
+`node tooling/protect-build.mjs --self-test`): the clean build must pass, and
+an unprotected script, an unprotected inline script, a listed file the build
+does not serve, a VM chunk on the list and a glob on the list must each fail.
+
+### The native session's scripts
+
+The 25 scripts of the native session (`public/native/session`, served as
+`/native/session/`) take estrogen's literal pool and name passes instead of the
+VM: every string still goes through the per-file ChaCha20 pool and local names
+are still shortened. They are the Emscripten loaders of the session's wasm
+programs (`broadwayd.js`, `xfconfd.js`, `gdbus-wasm-bus.mjs` and the other
+program loaders), its kernel and process workers (`proc-kernel.mjs`,
+`proc-worker.js`, `kernel-fs.mjs`, `kernel-tty.mjs`), the D-Bus host, the
+Broadway client and `vibeos-session.mjs`. `estrogen.toml` lists each by its
+exact path, so a new session script stays in the VM until it is added. None of
+them holds a canary or watched name, and the canary scan covers them as
+before.
+
+Every wasm import and system call of a session program runs through these
+files, so under the VM they slowed the boot most in Firefox. Medians of 5
+interleaved cold and warm boots per browser and build (Chromium 1255 headless
+and Firefox 153 ESR headless, against the same local build with no Range
+support, devbox load 7 to 20, 2026-11-25). "xfconfd" is xfconfd's start to its
+"ready" log line, "takeover" is navigation to the native panel and desktop
+taking over from the HTML shell:
+
+| Build | Chromium xfconfd, cold / warm | Chromium takeover | Firefox xfconfd | Firefox takeover |
+| --- | --- | --- | --- | --- |
+| Every script in the VM | 709 / 627 ms | 13.3 / 10.8 s | 2053 / 1934 ms | 17.2 / 14.9 s |
+| The 15 program loaders out of the VM | 238 / 273 ms | 11.6 / 8.6 s | 287 / 247 ms | 14.1 / 9.0 s |
+| All 25 session scripts out of the VM | 246 / 306 ms | 10.2 / 7.4 s | 308 / 203 ms | 11.7 / 7.6 s |
+
+An earlier round of the same kind (load 12 to 63) put the 9 kernel, worker,
+D-Bus and Broadway scripts alone out of the VM: no gain (Firefox xfconfd 1965
+ms, takeover 16.7 / 14.4 s), because the loaders dominate. The unprotected
+build was the floor there: takeover 10.0 / 7.7 s in Chromium and 9.6 / 6.5 s
+in Firefox, against 11.3 / 8.0 s and 13.1 / 9.2 s with the 25 scripts out of
+the VM in the same round.
 
 Still open: a site-specific or empty `marker` (the default header
 `/* generated by https://estro.help */` is the same on every site). An empty
@@ -181,7 +235,7 @@ scope = "build"` with `keep` and `keep_files`) is in 0.5.5 but not enabled.
 | Files (with `_headers`, `_redirects`) | 4,497 | 4,039 |
 | Served bytes after estrogen | 581.8 MiB | 77.9 MiB |
 | Largest file | `/native/session/mousepad.wasm`, 17.41 MiB | `/dusk/esbuild.wasm`, 11.12 MiB |
-| Served scripts in the VM (estrogen 0.5.5) | 151 of 151, no fallback | 50 of 50, no fallback |
+| Served scripts in the VM (estrogen 0.5.5) | 151 of 151, no fallback (2026-11-25, 0.5.6: 129 of 154, the other 25 the session scripts in the literal pool) | 50 of 50, no fallback (2026-11-25: 52 of 52) |
 | Inline scripts in the VM (`inline_vm`) | 8 of 8 | 3 of 3 |
 | `check-production.mjs` | 27 passed, 1 failed (`leaks.parity-paths`, the known native runtime paths) | 27 passed, 0 failed |
 

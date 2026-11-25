@@ -6,8 +6,9 @@
 [proxy]
 # no proxy name rename: in the build scope estrogen fails on a file whose path
 # carries a proxy name, and vibeOS keeps /scripts/stomp/, /scripts/stomp/epoxy/
-# and /scripts/net/libcurl.* at their historic URLs (AGENTS.md). Every script
-# goes through the bytecode VM instead, which encrypts its strings and names.
+# and /scripts/net/libcurl.* at their historic URLs (AGENTS.md). Those scripts
+# go through the bytecode VM instead, which encrypts their strings and names
+# (every script does but the native session's, below).
 # The token below matches nothing, as in estrogen's consumer examples.
 names = ['__vibeos_no_proxy_substitution_3c9e']
 vendor = []
@@ -16,7 +17,55 @@ vendor = []
 # function_source stays on (the default): libv86.js builds its workers from
 # function source text, which must stay runnable.
 # 0.5.5: inline <script> bodies go through the bytecode VM as well (each
-# carries its own runtime), and the run fails (exit 4) when any chunk ends up
-# protected by anything but the VM.
+# carries its own runtime).
 inline_vm = true
-require_vm = true
+# The native session's 25 scripts (public/native/session: the Emscripten
+# loaders of its wasm programs, its kernel, process workers, D-Bus host and
+# Broadway client) leave the VM and take estrogen's literal pool and name
+# passes instead: their strings still go through the ChaCha20 pool and their
+# local names are still shortened. Every wasm import and system call of a
+# session program runs through these files, and under the VM the native
+# takeover came 5.5 to 7.3 s later in Firefox and 3.1 to 3.4 s later in
+# Chromium; xfconfd's start alone took 2.0 s in Firefox against 0.3 s
+# (docs/BUILD_VARIANTS.md, measured 2026-11-25). The loaders alone fixed
+# xfconfd but left the takeover 1.2 to 2.4 s slower, so the kernel and Broadway
+# scripts are listed too. Every other script stays in the VM. None of these
+# files holds a canary or watched name, and the canary scan and leak gate cover
+# them as before.
+#
+# Entries are exact paths under the build root: tooling/protect-build.mjs and
+# tooling/leak-gate.mjs reject globs and fail on an entry missing from a
+# directory the build serves, so a new session script stays in the VM until it
+# is listed here.
+no_vm_globs = [
+	'native/session/broadway-socket.js',
+	'native/session/broadway-split.js',
+	'native/session/broadway.js',
+	'native/session/broadwayd.js',
+	'native/session/busybox.js',
+	'native/session/dbus-wasm-host.mjs',
+	'native/session/gdbus-wasm-bus.mjs',
+	'native/session/gtk-apps.js',
+	'native/session/gtk-client.js',
+	'native/session/gtk-shell.js',
+	'native/session/iceauth.js',
+	'native/session/kernel-fs.mjs',
+	'native/session/kernel-tty.mjs',
+	'native/session/mousepad.js',
+	'native/session/notify-send.js',
+	'native/session/proc-kernel.mjs',
+	'native/session/proc-worker.js',
+	'native/session/rawinflate.min.js',
+	'native/session/thunar.js',
+	'native/session/vibeos-session.mjs',
+	'native/session/xfce4-about.js',
+	'native/session/xfce4-session.js',
+	'native/session/xfce4-terminal.js',
+	'native/session/xfconf-query.js',
+	'native/session/xfconfd.js',
+]
+# estrogen's require_vm fails on no_vm_globs files as well, so it is off here
+# and tooling/protect-build.mjs applies it instead: after estrogen, every
+# served script and inline HTML script must be a VM chunk, except the files
+# above, which must carry the literal pool, or the build fails (exit 4).
+require_vm = false

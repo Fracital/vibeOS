@@ -11,9 +11,13 @@
 //    have nothing left to rewrite (fixed in 0.5.5), so with 0.5.4 its exit code
 //    2 is accepted when every file it names is HTML or SVG; from 0.5.5 on the
 //    exit code must be 0.
-// 2. A VM inventory of every served .js, .mjs and .cjs file: each must carry
-//    the estrogen header and the bytecode VM runtime. A literal-pool fallback
-//    or an unprotected file fails.
+// 2. A VM inventory of every served .js, .mjs and .cjs file and every inline
+//    HTML script: each must carry the estrogen header (scripts) and the
+//    bytecode VM runtime. The exceptions are the exact paths estrogen.toml
+//    lists in `no_vm_globs`: each must name a served script, and that script
+//    must carry estrogen's literal pool instead of the VM. An unprotected
+//    file, a literal-pool fallback anywhere else, a glob or an entry missing
+//    from a directory the build serves fails.
 // 3. Its own scan of every served file (scripts, workers, HTML, JSON, wasm and
 //    other binaries) for each entry of estrogen.canaries.json: plain, with
 //    %XX, \xXX and \uXXXX escapes decoded, and in base64 (standard and URL
@@ -24,7 +28,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,6 +52,63 @@ export const estrogenVersion = (binary = estrogenBinary()) => {
 	const match = /(\d+)\.(\d+)\.(\d+)/.exec(run.stdout ?? '');
 	if(run.status !== 0 || !match)throw Error(`cannot run ${binary} --version: ${run.stderr || run.error?.message}`);
 	return {text: match[0], parts: match.slice(1).map(Number)};
+};
+
+// The `[options] no_vm_globs` array of an estrogen config: the scripts estrogen
+// keeps out of its bytecode VM. estrogen.toml is the one list, read by
+// protect-build.mjs and by this gate. Entries must be exact paths under the
+// build root, so a new file can never leave the VM by matching a pattern.
+export const vmExemptions = async (configPath = join(root, 'estrogen.toml')) => {
+	const text = await readFile(configPath, 'utf8');
+	const options = /^\[options\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(text)?.[1] ?? '';
+	const array = /^no_vm_globs\s*=\s*\[([^\]]*)\]/m.exec(options.replace(/#[^\n'"]*$/gm, ''));
+	if(!array)return [];
+	const paths = [...array[1].matchAll(/'([^']*)'|"([^"]*)"/g)].map((match) => match[1] ?? match[2]);
+	const bad = paths.filter((path) => /[*?[\]{}!\\]/.test(path) || path.startsWith('/') || !jsExtension.test(path));
+	if(bad.length)throw Error(`${configPath}: no_vm_globs takes exact script paths, not ${bad.map((path) => JSON.stringify(path)).join(', ')}`);
+	return paths;
+};
+
+// The VM inventory of a protected build (check 2): what each served script
+// and inline HTML script carries, and every way that breaks the VM rule.
+export const vmInventory = async (dir, exempt) => {
+	const files = (await listFiles(dir)).filter((path) => !configFiles.has(path));
+	const inventory = {vm: [], exempt: [], literals: [], unprotected: [], inlineScripts: 0, inlineVm: 0};
+	const failures = [];
+	const exemptSet = new Set(exempt);
+	const scripts = new Set(files.filter((path) => jsExtension.test(path)));
+	for(const path of files){
+		if(jsExtension.test(path)){
+			const code = await readFile(join(dir, path), 'utf8');
+			const vm = code.startsWith(header) && code.includes(vmSignature);
+			const pool = code.startsWith(header) && !vm && code.includes(poolSignature);
+			if(exemptSet.has(path)){
+				if(pool)inventory.exempt.push(path);
+				else failures.push(`${path}: in no_vm_globs, but ${vm ? 'a VM chunk (drop it from the list)' : 'without estrogen\'s literal pool'}`);
+			}else if(vm)inventory.vm.push(path);
+			else if(pool){
+				inventory.literals.push(path);
+				failures.push(`${path}: literal-pool fallback, not a VM chunk`);
+			}else{
+				inventory.unprotected.push(path);
+				failures.push(`${path}: unprotected JavaScript`);
+			}
+		}else if(/\.html?$/.test(path)){
+			const html = await readFile(join(dir, path), 'utf8');
+			for(const [, attrs, body] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)){
+				if(/\bsrc\s*=/.test(attrs) || !body.trim() || /type\s*=\s*["']?(?:application\/(?:ld\+)?json|importmap|text\/template)/i.test(attrs))continue;
+				inventory.inlineScripts++;
+				if(body.includes(vmSignature))inventory.inlineVm++;
+				else failures.push(`${path}: inline script ${inventory.inlineScripts} is not a VM chunk`);
+			}
+		}
+	}
+	// A listed file missing from a directory the build serves is a typo or a
+	// stale entry. A build without that directory (lite has no /native/) has
+	// nothing to exempt; a misspelt directory only keeps the loader in the VM.
+	const dirs = new Set(files.map((path) => path.slice(0, path.lastIndexOf('/') + 1)));
+	for(const path of exempt)if(!scripts.has(path) && dirs.has(path.slice(0, path.lastIndexOf('/') + 1)))failures.push(`${path}: in no_vm_globs, but no such script is served`);
+	return {files, inventory, failures};
 };
 
 const atLeast = (parts, wanted) => {
@@ -192,25 +253,11 @@ export const runGate = async (dirArg, options = {}) => {
 	log(`leak-gate: estrogen ${version.text} --check exit ${check.status}${check.markupOnly.length ? ` (estrogen 0.5.4 names ${check.markupOnly.length} HTML/SVG files it would rewrite again or calls unprotected with nothing to rewrite; accepted until 0.5.5, JavaScript is not)` : ''}`);
 
 	// 2. VM inventory of every served script
-	const files = (await listFiles(dir)).filter((path) => !configFiles.has(path));
-	const inventory = {vm: [], literals: [], unprotected: []};
-	let inlineScripts = 0;
-	for(const path of files){
-		if(jsExtension.test(path)){
-			const code = await readFile(join(dir, path), 'utf8');
-			if(!code.startsWith(header))inventory.unprotected.push(path);
-			else if(code.includes(vmSignature))inventory.vm.push(path);
-			else if(code.includes(poolSignature))inventory.literals.push(path);
-			else inventory.unprotected.push(path);
-		}else if(/\.html?$/.test(path)){
-			const html = await readFile(join(dir, path), 'utf8');
-			inlineScripts += [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter(([, attrs, body]) => !/\bsrc\s*=/.test(attrs) && body.trim() && !/type\s*=\s*["']?(?:application\/(?:ld\+)?json|importmap|text\/template)/i.test(attrs)).length;
-		}
-	}
-	result.inventory = {js: inventory.vm.length + inventory.literals.length + inventory.unprotected.length, vm: inventory.vm.length, literals: inventory.literals, unprotected: inventory.unprotected, inlineScripts};
-	for(const path of inventory.literals)failures.push(`${path}: literal-pool fallback, not a VM chunk`);
-	for(const path of inventory.unprotected)failures.push(`${path}: unprotected JavaScript`);
-	log(`leak-gate: ${result.inventory.js} served scripts: ${inventory.vm.length} VM, ${inventory.literals.length} literal-pool fallback, ${inventory.unprotected.length} unprotected; ${inlineScripts} inline HTML scripts (${atLeast(version.parts, [0, 5, 5]) ? 'VM only with inline_vm' : 'literal pool: estrogen 0.5.4 has no --inline-vm'})`);
+	const exempt = await vmExemptions(configPath);
+	const {files, inventory, failures: vmFailures} = await vmInventory(dir, exempt);
+	result.inventory = {js: inventory.vm.length + inventory.exempt.length + inventory.literals.length + inventory.unprotected.length, vm: inventory.vm.length, exempt: inventory.exempt, literals: inventory.literals, unprotected: inventory.unprotected, inlineScripts: inventory.inlineScripts, inlineVm: inventory.inlineVm};
+	failures.push(...vmFailures);
+	log(`leak-gate: ${result.inventory.js} served scripts: ${inventory.vm.length} VM, ${inventory.exempt.length} literal pool by no_vm_globs, ${inventory.literals.length} literal-pool fallback, ${inventory.unprotected.length} unprotected; ${inventory.inlineScripts} inline HTML scripts, ${inventory.inlineVm} VM`);
 
 	// 3. canary scan of every served file
 	const {canaries, watch, exposures} = await loadCanaries(canaryPath);
