@@ -110,12 +110,12 @@ X11-only embedding must follow the patched Broadway behavior.
 | xfwm_settings_shortcut_removed | DONE - subscription reload |
 | free_row | DONE - managed JS row lifetime |
 | free_path | DONE - managed JS path lifetime |
-| xfwm_settings_shortcut_edit_clicked | NOT DONE - multi-row sequential validation pending |
+| xfwm_settings_shortcut_edit_clicked | DONE - stable feature identities, sequential validation and retry |
 | xfwm_settings_shortcut_clear_clicked | DONE - shortcutClearClicked |
 | xfwm_settings_shortcut_reset_clicked | DONE - confirmation and shortcutResetClicked |
 | xfwm_settings_update_treeview_on_conflict_replace | DONE - refresh from xfconf |
-| xfwm_settings_validate_shortcut | NOT DONE - conflict lookup exists; exact reject/retry and capture key release pending |
-| xfwm_settings_shortcut_row_activated | NOT DONE - edit and clear exist; asynchronous conflict and retry audit pending |
+| xfwm_settings_validate_shortcut | NOT DONE - conflict lookup and reject/retry exist; exact key-release and keycap preview pending |
+| xfwm_settings_shortcut_row_activated | NOT DONE - edit and clear exist, serialized conflict/retry; real capture and dialog parity pending |
 
 ## Verification
 
@@ -127,7 +127,8 @@ X11-only embedding must follow the patched Broadway behavior.
   using actual wasm launches; Broadway backing stores 599x488, 607x480,
   470x389 respectively. Whole desktop window frames are 599x518,
   607x510, 470x419. The measured reference is not a candidate comparison.
-- All 48 reference/candidate tab pairs, all subdialogs, exact behavior
+- Chromium 1x/2x and Firefox 2x: 36/36 reference tabs captured. Firefox 1x pending. All 48 reference/candidate tab pairs, all subdialogs, exact behavior
   against production xfconf, and final real-session gates remain pending.
+  41/41 isolated browser checks per engine after the shortcut and binding fixes.
   No pixel-equality claim. No push. Production host integration by
   port-vgtk/main-integration is required before real candidate capture.

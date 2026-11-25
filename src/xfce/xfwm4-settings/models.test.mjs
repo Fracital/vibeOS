@@ -57,6 +57,10 @@ test('bind preserves a change received during snapshot fetch and removes subscri
 	const binding = new SettingsBindings(channel, [{key:'flag', signature:'b', fallback:false}], s => states.push(s));
 	await binding.start();
 	assert.equal(states.at(-1).flag, true);
+	assert.equal(states.length, 1);
+	channel.emit('/general/unrelated', true);
+	channel.emit('/general/flag', true);
+	assert.equal(states.length, 1);
 	binding.dispose(); assert.equal(channel.handlers.size, 0);
 });
 

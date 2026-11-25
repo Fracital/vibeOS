@@ -162,6 +162,8 @@ try {
 	check('shortcut labels rendered',shortcutRow.textContent.includes('Alt+F4'));
 	shortcutRow.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await flush();
 	check('keyboard grab acquired',grabs===1);
+	window.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await flush();
+	check('bare Return re-arms capture',grabs===1);
 	window.dispatchEvent(new KeyboardEvent('keydown',{key:'F9',altKey:true,bubbles:true}));await flush();
 	check('keyboard grab released',grabs===0);
 	check('shortcut edit writes existing channel',shortcuts['/xfwm4/custom/<Alt>F9']?.value==='close_window_key'&&!shortcuts['/xfwm4/custom/<Alt>F4']);

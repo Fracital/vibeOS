@@ -7,7 +7,7 @@ import {box} from './dialog-view.ts';
 
 export type DialogContext = ViewContext & {
 	keyboardGrab?: DesktopKeyboardGrab;
-	// Pending shared host adapter: a child WM frame with transient parent.
+	// Shared host adapter: a child WM frame with transient parent.
 	mountTransient?: (widget:GtkDialog)=>()=>void;
 };
 
@@ -82,19 +82,18 @@ export class DialogPresenter {
 			dialog.addButton('Clear',-2);dialog.addButton('Cancel',-6);
 			let accepted:string|undefined;
 			this.show(dialog,response=>resolve(response===-2?null:response===-5?accepted:undefined));
-			try {
-				captureShortcut(dialog,host,{
+			const arm = () => captureShortcut(dialog,host,{
 					accept:shortcut=>{
 						// Return/space can activate the row; keep waiting.
 						if(shortcut==='Return'||shortcut==='space'){
-							dialog.response(-6);
+							arm();
 							return;
 						}
 						accepted=shortcut;dialog.response(-5);
 					},
 					cancel:()=>dialog.response(-6),
 				});
-			} catch {dialog.response(-6);}
+			try { arm(); } catch {dialog.response(-6);}
 		});
 	}
 }

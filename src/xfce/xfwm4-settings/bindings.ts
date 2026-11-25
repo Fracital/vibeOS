@@ -32,17 +32,18 @@ export class SettingsBindings {
 	}
 
 	async start(): Promise<void> {
-		const changed = new Set<string>();
+		let changed: Set<string> | undefined = new Set<string>();
 		this.signal = this.channel.connect('property-changed', (_channel, path, value) => {
-			changed.add(path);
-			this.update(path, value);
-			if (!this.disposed) this.publish(this.snapshot());
+			if (!this.bindings.has(path) || this.disposed) return;
+			changed?.add(path);
+			if (this.update(path, value) && !changed) this.publish(this.snapshot());
 		});
 		try {
 			const properties = await this.channel.getProperties('/general');
 			for (const [path, value] of Object.entries(properties)) {
-				if (!changed.has(path)) this.update(path, value);
+				if (!changed?.has(path)) this.update(path, value);
 			}
+			changed = undefined;
 			if (!this.disposed) this.publish(this.snapshot());
 		} catch (error) {
 			this.dispose();
@@ -50,11 +51,14 @@ export class SettingsBindings {
 		}
 	}
 
-	private update(path: string, value: unknown): void {
+	private update(path: string, value: unknown): boolean {
 		const binding = this.bindings.get(path);
-		if (!binding) return;
-		this.values[binding.key] = typeof value === typeof binding.fallback
-			? value as SettingValue : binding.fallback;
+		if (!binding) return false;
+		const next = typeof value === typeof binding.fallback &&
+			(binding.signature !== 'i' || Number.isInteger(value)) ? value as SettingValue : binding.fallback;
+		if (Object.is(this.values[binding.key], next)) return false;
+		this.values[binding.key] = next;
+		return true;
 	}
 
 	snapshot(): SettingMap { return {...this.values}; }

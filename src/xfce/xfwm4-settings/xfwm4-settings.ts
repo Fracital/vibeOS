@@ -4,7 +4,7 @@
 // GPL-2.0-or-later.
 // GObject registration, finalize and builder property replaced by JS lifetime.
 // X11 create_plug/main setup skipped. Drag, Cairo indicator, font chooser,
-// and shortcut capture callbacks are pending the vgtk view implementation.
+// and shortcut capture callbacks are translated in the associated views.
 import { SettingsBindings, type SettingsChannel, type SettingMap, type SettingValue } from './bindings.ts';
 import { bindings } from './xfwm4-settings-bindings.ts';
 import { features } from './xfce-shortcuts-xfwm4.ts';
@@ -194,7 +194,7 @@ export class XfwmSettings {
 			const base = '/' + provider;
 			const override = await this.shortcutChannel.getProperty<boolean>(base + '/custom/override', false);
 			const command = await this.shortcutChannel.getProperty<string>(base + (override ? '/custom/' : '/default/') + shortcut);
-			if (command && command !== feature) return {provider, command};
+			if (command) return command === feature ? undefined : {provider, command};
 		}
 	}
 

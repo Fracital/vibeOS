@@ -17,6 +17,8 @@ export class XfwmSettingsView extends DialogView {
 	private readonly shortcutTree = new GtkTreeView({model: this.shortcutStore, 'selection-mode': 'multiple'});
 	private readonly presenter: DialogPresenter;
 	private readonly font: GtkFontButton;
+	private editing = false;
+	private validation?: {feature: string; shortcut: string; resolve: (accepted: boolean) => void};
 
 	constructor(context: ViewContext) {
 		super(context);
@@ -142,21 +144,49 @@ export class XfwmSettingsView extends DialogView {
 		this.apply(this.values);
 	}
 	setShortcuts(rows: ShortcutRow[]): void {
-		this.shortcutStore.clear();
-		for (const row of rows) this.shortcutStore.append([row.name, acceleratorLabel(row.shortcut), row.feature]);
+		const existing=new Map(this.shortcutStore.getRows().map(iter=>[this.shortcutStore.get<string>(iter,2),iter]));
+		for(const row of rows){
+			const iter=existing.get(row.feature);
+			if(iter){
+				this.shortcutStore.set(iter,0,row.name);
+				this.shortcutStore.set(iter,1,acceleratorLabel(row.shortcut));
+				existing.delete(row.feature);
+			}else this.shortcutStore.append([row.name,acceleratorLabel(row.shortcut),row.feature]);
+		}
+		for(const iter of existing.values())this.shortcutStore.remove(iter);
 	}
 	private async editShortcut(path: number[] | undefined): Promise<void> {
 		const iter = path && this.shortcutStore.getIter(path);
 		if (!iter) return;
-		const feature = this.shortcutStore.get<string>(iter, 2);
-		const shortcut = await this.presenter.capture(this.shortcutStore.get<string>(iter, 0));
-		if (shortcut === null) this.context.send('shortcut-clear',[feature]);
-		else if (shortcut) this.context.send('shortcut-validate', {feature, shortcut});
+		await this.editFeatures([{feature:this.shortcutStore.get<string>(iter,2),name:this.shortcutStore.get<string>(iter,0)}]);
 	}
 	private async editSelectedShortcuts():Promise<void> {
-		const paths=this.shortcutTree.getSelectedPaths();
-		for(const path of paths)await this.editShortcut(path);
+		const rows=this.shortcutTree.getSelectedPaths().flatMap(path=>{
+			const iter=this.shortcutStore.getIter(path);
+			return iter?[{feature:this.shortcutStore.get<string>(iter,2),name:this.shortcutStore.get<string>(iter,0)}]:[];
+		});
+		await this.editFeatures(rows);
 	}
+	private async editFeatures(rows: {feature:string;name:string}[]):Promise<void> {
+		if(this.editing)return;
+		this.editing=true;
+		try {
+			for(const {feature,name} of rows) {
+				for(;;) {
+					const shortcut=await this.presenter.capture(name);
+					if(shortcut===null){this.context.send('shortcut-clear',[feature]);break;}
+					if(!shortcut)break;
+					const accepted=await new Promise<boolean>(resolve=>{
+						this.validation={feature,shortcut,resolve};
+						this.context.send('shortcut-validate',{feature,shortcut});
+					});
+					if(accepted||!this.editing)break;
+				}
+				if(!this.editing)break;
+			}
+		} finally {this.editing=false;}
+	}
+
 	setFonts(families:FontFamily[]):void {
 		const chooser=new GtkFontChooserDialog({title:'Select the title font'});
 		chooser.setFonts(families);
@@ -164,9 +194,14 @@ export class XfwmSettingsView extends DialogView {
 		chooser.connect('response',(_sender,response)=>{if(response===-3)name=chooser.getFont();});
 		this.presenter.show(chooser,response=>{if(response===-3&&name)this.font.chooseFont(name);});
 	}
-	override dispose():void {this.presenter.cancel();super.dispose();}
+	override dispose():void {this.editing=false;this.validation?.resolve(false);this.validation=undefined;this.presenter.cancel();super.dispose();}
 	async shortcutValidated(feature: string, shortcut: string, conflict: {command: string} | null): Promise<void> {
-		if (conflict && !await this.presenter.confirm('Conflicting actions for '+acceleratorLabel(shortcut), 'The shortcut is already used for '+conflict.command+'. Use it for this action instead?', 'Use this action')) return;
-		this.context.send('shortcut-edit', {feature, shortcut, replace: !!conflict});
+		const pending=this.validation;
+		if(!pending||pending.feature!==feature||pending.shortcut!==shortcut)return;
+		const accepted=!conflict||await this.presenter.confirm('Conflicting actions for '+acceleratorLabel(shortcut), 'The shortcut is already used for '+conflict.command+'. Use it for this action instead?', 'Use this action');
+		if(this.validation!==pending)return;
+		this.validation=undefined;
+		if(accepted)this.context.send('shortcut-edit',{feature,shortcut,replace:!!conflict});
+		pending.resolve(accepted);
 	}
 }
