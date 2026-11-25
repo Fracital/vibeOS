@@ -296,6 +296,7 @@ const demoChain = [
 const broadwayScripts = [
 	...demoChain,
 	'wasm/xfce/build-fontconfig-wasm.sh',
+	'wasm/xfce/fontconfig-2.17.1-mkdir-race.patch',
 	'wasm/xfce/build-harfbuzz-wasm.sh',
 	'wasm/xfce/build-fribidi-pango.sh',
 	'wasm/xfce/probe-atk-deps.sh',
