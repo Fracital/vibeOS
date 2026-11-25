@@ -108,3 +108,10 @@ test('bus variant signatures, missing versus transport failure, signal filtering
 	signal({ member: 'PropertyRemoved', args: ['test', '/value'] });
 	assert.deepEqual(events, [['test', '/value', undefined]]);
 });
+
+test('bus dictionary entries preserve paths and variants', async () => {
+	const transport = new BusXfconfTransport({
+		async call() { return [[['/size', variantFor(24, 'u')], ['/items', variantFor(['one'])]]]; },
+	});
+	assert.deepEqual(await transport.getAll('panel', '/'), { '/size': variantFor(24, 'u'), '/items': variantFor(['one']) });
+});

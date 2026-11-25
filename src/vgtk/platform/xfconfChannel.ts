@@ -47,7 +47,7 @@ export class BusXfconfTransport implements XfconfTransport {
 	}
 	async getAll(channel: string, base: string): Promise<Record<string, Variant>> {
 		const [value] = await this.call('GetAllProperties', 'ss', [channel, base]);
-		return value as Record<string, Variant>;
+		return Array.isArray(value) ? Object.fromEntries(value as [string, Variant][]) : value as Record<string, Variant>;
 	}
 	async set(channel: string, path: string, value: Variant): Promise<void> {
 		await this.call('SetProperty', 'ssv', [channel, path, value]);
