@@ -73,10 +73,13 @@ Menu (Applications > Demos), each spawned into the session:
 | Notifications (native) | `xfce4-notifyd-config` (the daemon runs with the session) |
 | Test Notification (native) | `notify-send --icon=dialog-information 'Hello from vibeOS' ...` |
 
-The "(native WM)" demo entries are gone. GTK (native), Xfce Panel (native),
-Xfce Session (native), Xfce Desktop (native) and xfdesktop (native) are
-unchanged: each still runs its own runtime in a frame inside one vibeOS
-window and is not part of the session (`docs/NATIVE_INTEGRATION.md`).
+The "(native WM)" demo entries are gone. So are GTK (native), Xfce Panel
+(native), Xfce Session (native), Xfce Desktop (native) and xfdesktop
+(native), removed on 2026-11-25 with their runtimes (`/native/broadway/`,
+`xfce-panel/`, `xfce-session/`, `xfce-desktop/` and `xfdesktop/`): each ran
+its own broadwayd, bus and xfconfd in a frame inside one vibeOS window, and
+xfce4-panel, xfce4-session and xfdesktop now run as processes of the
+session.
 
 ## Window identity
 
@@ -247,10 +250,6 @@ of 9451 to 9455 and a scratch profile it deletes, against the dev server.
 
 ## What does not work
 
-- GTK (native), Xfce Panel, Xfce Session, Xfce Desktop and xfdesktop are
-  separate runtimes with their own broadwayd, bus and xfconfd; they do not
-  see the session's programs, files or settings, and a window of one cannot
-  be transient for a window of another.
 - Mousepad (native) while Mousepad runs opens a new tab, not a new window
   (Mousepad's default `opening-mode`).
 - A second instance's stdin does not reach the primary instance (no fd

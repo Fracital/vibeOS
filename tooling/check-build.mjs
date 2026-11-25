@@ -195,7 +195,7 @@ const checkRuntime = async () => {
 		if(!js.includes(marker))report(`Bundled native desktop runtime missing ${marker}`);
 	}
 	// the native menu entries and their loader exist only in the full variant
-	for(const marker of ['Starting the native GTK runtime...', '/native/broadway/', '/native/session/', 'Native runtime not built']){
+	for(const marker of ['/native/session/', 'Native runtime not built']){
 		if(lite && js.includes(marker))report(`Lite build bundles the native runtime entry ${JSON.stringify(marker)}`);
 		if(!lite && !js.includes(marker))report(`Full build is missing the native runtime entry ${JSON.stringify(marker)}`);
 	}
@@ -296,17 +296,18 @@ const checkArcTheme = async () => {
 	}
 };
 
-// The native runtimes (GTK Broadway, xfce4-panel, xfce4-session, ...) are
-// staged from ignored .parity outputs by tooling/stage-native.mjs into
-// public/native/<id>/, so any of them may be absent. Every directory present
+// The native runtime (the shared session) is staged from ignored .parity
+// outputs by tooling/stage-native.mjs into public/native/session/, so it may
+// be absent. Every directory present under public/native/
 // must carry a manifest; every file must be listed in it with a matching
 // SHA-256 in public/ and dist/, the (L)GPL notices must ship with it, and
 // nothing unlisted may be deployed.
 const nativeRoot = 'native';
-const nativeRuntimes = {broadway: 'broadway-split', 'xfce-panel': 'xfce-panel', 'xfce-session': 'xfce-session', 'xfce-desktop': 'xfce-desktop', xfdesktop: 'xfdesktop', session: 'session'};
-// the per-app runtimes the shared session replaced (docs/VIBEOS_NATIVE_SESSION.md):
-// their programs ship in /native/session/ only
-const retiredNativeRuntimes = ['xfce-settings', 'thunar', 'mousepad', 'appfinder', 'notifyd', 'terminal'];
+const nativeRuntimes = {session: 'session'};
+// the per-app runtimes the shared session replaced and the GTK demo and
+// combined desktop runtimes (docs/VIBEOS_NATIVE_SESSION.md): their programs
+// ship in /native/session/ only
+const retiredNativeRuntimes = ['broadway', 'xfce-panel', 'xfce-session', 'xfce-desktop', 'xfdesktop', 'xfce-settings', 'thunar', 'mousepad', 'appfinder', 'notifyd', 'terminal'];
 const listTree = async (root) => {
 	const present = [];
 	const visit = async (dir) => {

@@ -766,6 +766,5 @@ exit 0. The same programs inside the vibeOS page are checked by
   `build-session-wasm.sh`), and the places that use the retired content
   sync (`kernel.sharedFiles`, `kernel.collect ()`) need to read the kernel
   file system instead: `appfinder-wasm/www/appfinder-page.mjs`,
-  `session-wasm/smoke-session-scenario.mjs`,
-  `xfce-desktop-wasm/smoke-xfce-desktop.mjs` and
+  `session-wasm/smoke-session-scenario.mjs` and
   `smclient-wasm/smoke-smclient-browser.mjs`.

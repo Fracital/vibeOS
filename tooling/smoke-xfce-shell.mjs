@@ -552,7 +552,7 @@ const runNativeSuite = async () => {
 		assert.ok(!labels.includes(banned), banned + ' is in the menu');
 	assert.ok(labels.includes('Mousepad'), 'Mousepad is not in the menu: ' + labels.join(' | '));
 	const visibleIds = await tab.eval('window.vibeosApps.list().filter((app) => app.visible).map((app) => app.appId)');
-	for(const id of ['windowtest', 'js-terminal', 'native-gtk', 'native-panel', 'native-xfce-session', 'native-xfce-desktop', 'native-xfdesktop'])
+	for(const id of ['windowtest', 'js-terminal'])
 		assert.ok(!visibleIds.includes(id), id + ' is a visible menu application');
 	assert.ok(labels.includes('vibeBrowser'), 'vibeBrowser is not in the menu: ' + labels.join(' | '));
 	pass(`no menu label contains "(native)", demos are hidden, and Mousepad and vibeBrowser are listed; screenshot ${await tab.shot('04-menu-labels.png')}`);

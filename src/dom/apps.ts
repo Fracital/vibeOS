@@ -2,16 +2,6 @@ import type { DesktopAPI, DesktopWindow } from './types';
 import { openNodeTerminal, openShellTerminal } from './terminal';
 import { openXfceSettings } from './xfceSettings';
 import { openFileManager } from './fileManager';
-import {
-	nativeDesktopApp,
-	nativeGtkIcon,
-	nativePanelApp,
-	nativeSessionApp,
-	nativeXfdesktopApp,
-	openNativeApp,
-	openNativeGtk,
-} from './nativeGtk';
-import type { NativeAppSpec } from './nativeGtk';
 import { nativeEnabled } from './variant';
 import { xfconf } from './xfconf';
 import {
@@ -1770,43 +1760,12 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => openMarkdown(api, 'vibeOS Readme', '/README.md'),
 		},
 	];
-	// the lite build ships without /native/ (src/dom/variant.ts)
-	if (nativeEnabled)
-		apps.push(
-			{
-				id: 'native-gtk',
-				name: 'GTK',
-				genericName: 'Upstream GTK 3 on Broadway',
-				comment: 'Upstream GTK 3 on Broadway',
-				icon: nativeGtkIcon,
-				categories: ['Development', 'GTK', 'X-vibeOS-Native'],
-				noDisplay: true,
-				launch: () => openNativeGtk(api),
-			},
-			...[
-				['native-panel', nativePanelApp, 'Upstream xfce4-panel on Broadway'],
-				['native-xfce-session', nativeSessionApp, 'Upstream xfce4-session on Broadway'],
-				['native-xfce-desktop', nativeDesktopApp, 'Upstream xfce4-session and xfce4-panel on Broadway'],
-				['native-xfdesktop', nativeXfdesktopApp, 'Upstream xfdesktop on Broadway'],
-			].map(
-				([id, spec, genericName]): VibeosApp => ({
-					id: id as string,
-					name: (spec as NativeAppSpec).title,
-					genericName: genericName as string,
-					comment: genericName as string,
-					icon: (spec as NativeAppSpec).icon,
-					categories: ['Development', 'GTK', 'X-vibeOS-Native'],
-					noDisplay: true,
-					launch: () => openNativeApp(api, spec as NativeAppSpec),
-				})
-			)
-		);
-		// the full build's menu is the native panel's. HTML launchers stay
-		// registered (the failure shell shows them again) but are not menu items,
-		// except the ones no native program replaces: vibeBrowser, and the
-		// Emulator (garcon files its System;Emulator categories under System).
-		const menuApps = new Set(['browser', 'emulator']);
-		if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;
+	// the full build's menu is the native panel's. HTML launchers stay
+	// registered (the failure shell shows them again) but are not menu items,
+	// except the ones no native program replaces: vibeBrowser, and the
+	// Emulator (garcon files its System;Emulator categories under System).
+	const menuApps = new Set(['browser', 'emulator']);
+	if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;
 	return apps;
 }
 

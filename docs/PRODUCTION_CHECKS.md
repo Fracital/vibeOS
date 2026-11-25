@@ -150,6 +150,10 @@ Browser checks (Chromium over the DevTools protocol, one tab, 1280x800):
 
 ## Results
 
+Runs 1 and 2 predate the retirement of the per-app native runtimes on 2026-11-25:
+`/native/broadway/` and `/native/xfce-session/`, which they name, are no longer staged,
+and `/native/session/` is the only native runtime.
+
 ### Run 1 (2026-11-22, build from `npm run build` at 23:41 UTC)
 
 `FAIL production check: 20 passed, 5 failed, 7 warnings`

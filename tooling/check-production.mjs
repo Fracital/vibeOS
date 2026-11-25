@@ -846,7 +846,7 @@ const runChromium = async (origin) => {
 
 		// a native XFCE app (Mousepad by default): an application of the shared
 		// session (src/dom/nativeSession.ts), whose GTK window is a vibeOS
-		// window, or an app with its runtime frame in its own window ---------
+		// window ---------------------------------------------------------------
 		phase.name = 'native-app';
 		if(lite)info('chromium.native-app', 'skipped: the lite build has no native runtimes');
 		else try {
@@ -857,41 +857,32 @@ const runChromium = async (origin) => {
 				const fresh = [...document.querySelectorAll('.vo-window')].filter(node => !${JSON.stringify(before)}.includes(node.dataset.windowId));
 				const message = fresh.find(node => node.querySelector('.vo-native-gtk-message'));
 				if(message)return {kind: 'message', id: message.dataset.windowId, text: message.querySelector('.vo-native-gtk-message').textContent};
-				const own = fresh.find(node => node.querySelector('.vo-native-gtk[data-native-runtime]') && node.getAttribute('aria-label') === ${JSON.stringify(nativeAppLabel)});
-				if(own)return {kind: 'frame', id: own.dataset.windowId};
 				const gtk = fresh.find(node => node.dataset.gtkProgram && node.querySelector('.vo-gtk-holder canvas'));
 				return gtk ? {kind: 'session', id: gtk.dataset.windowId, program: gtk.dataset.gtkProgram, pid: Number(gtk.dataset.gtkPid)} : null;
 			})()`, `${nativeAppLabel} window`, 180000);
 			const win = `document.querySelector('.vo-window[data-window-id="${opened.id}"]')`;
 			if(opened.kind === 'message')throw Error(opened.text);
-			let runtime = 'session';
-			if(opened.kind === 'frame'){
-				runtime = await tab.eval(`${win}.querySelector('.vo-native-gtk').dataset.nativeRuntime`);
-				const state = await tab.until(`(() => { const s = ${win}?.querySelector('.vo-native-gtk')?.dataset.nativeState; return s === 'running' || s === 'missing' || s === 'error' || s === 'exited' ? s : null; })()`, `${nativeAppLabel} start`, 180000);
-				if(state !== 'running')throw Error(`state ${state}: ${await tab.eval(`${win}?.querySelector('.vo-native-gtk-status')?.textContent`)}`);
-			}
+			const runtime = 'session';
 			const tree = await tab.send('Page.getFrameTree');
 			// Pages HTML handling serves .../index.html as the directory URL
 			const frame = (tree.frameTree.childFrames ?? []).find((entry) => new URL(entry.frame.url).pathname.startsWith(`/native/${runtime}/`));
 			if(!frame)throw Error(`no /native/${runtime}/ frame in the frame tree`);
 			const frameContext = () => [...contexts.values()].find((entry) => entry.auxData?.frameId === frame.frame.id && entry.auxData?.isDefault)?.id;
 			const isolated = await tab.until('({isolated: crossOriginIsolated, sab: typeof SharedArrayBuffer === "function"})', 'native frame context', 30000, frameContext);
-			// the session's GTK surface is in the vibeOS window; a runtime frame draws its own
-			const canvases = `[...document.querySelectorAll(${JSON.stringify(opened.kind === 'session' ? `.vo-window[data-window-id="${opened.id}"] .vo-gtk-holder canvas` : 'canvas')})]`;
+			// the session's GTK surface is in the vibeOS window
+			const canvases = `[...document.querySelectorAll(${JSON.stringify(`.vo-window[data-window-id="${opened.id}"] .vo-gtk-holder canvas`)})]`;
 			const surface = await tab.until(`(() => {
 				const all = ${canvases}.filter(e => getComputedStyle(e).display !== 'none').map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }).filter(([w, h]) => w >= 200 && h >= 100);
 				return all.length ? all : null;
-			})()`, `${nativeAppLabel} surface`, 60000, opened.kind === 'session' ? undefined : frameContext);
+			})()`, `${nativeAppLabel} surface`, 60000);
 			const live = [...workerUrls.values()].filter((entry) => entry.alive && entry.url.includes(`/native/${runtime}/`));
-			const what = opened.kind === 'session' ? `${opened.program}[${opened.pid}] in the shared session (/native/session/), its window a vibeOS window` : `/native/${runtime}/`;
+			const what = `${opened.program}[${opened.pid}] in the shared session (/native/session/), its window a vibeOS window`;
 			if(isolated.isolated && isolated.sab)pass('chromium.native-app', `${nativeAppLabel} (${what}) running in ${Date.now() - started} ms: frame crossOriginIsolated, surface ${surface.map((e) => e.join('x')).join(', ')}, ${live.length} live worker targets`);
 			else fail('chromium.native-app', `${nativeAppLabel} frame is not isolated`, isolated);
 			await tab.eval(`${win}.querySelector('.vo-window-close').click()`);
 			await tab.until(`!${win}`, `${nativeAppLabel} window closed`, 10000);
-			if(opened.kind === 'session'){
-				// the close button closed the GTK window: its last one, so the program exits
-				await tab.until(`!document.querySelector('iframe.vo-native-session-frame').contentWindow.vibeosSession.processes().some(p => p.pid === ${opened.pid})`, `${opened.program} to exit`, 30000);
-			}
+			// the close button closed the GTK window: its last one, so the program exits
+			await tab.until(`!document.querySelector('iframe.vo-native-session-frame').contentWindow.vibeosSession.processes().some(p => p.pid === ${opened.pid})`, `${opened.program} to exit`, 30000);
 			await pause(1000);
 		} catch (error) {
 			fail('chromium.native-app', `${nativeAppLabel} did not run: ` + error.message);
@@ -1275,8 +1266,8 @@ if(!skipBrowser){
 	info('server', `serving dist with Pages semantics on ${origin}`);
 	try {
 		if(!lite){
-			const probe = await fetch(origin + 'native/broadway/split.html?apps=gtk:12:12', {redirect: 'manual'});
-			info('server.html-handling', `/native/broadway/split.html -> ${probe.status} ${probe.headers.get('location')}`);
+			const probe = await fetch(origin + 'native/session/index.html', {redirect: 'manual'});
+			info('server.html-handling', `/native/session/index.html -> ${probe.status} ${probe.headers.get('location')}`);
 		}
 		await runChromium(origin);
 		await runPlaywright(origin);

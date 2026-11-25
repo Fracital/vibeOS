@@ -15,9 +15,9 @@ Settings (native) and Notifications (native) spawn their programs into one
 hidden session frame (`/native/session/index.html?wm=1`), and every GTK
 toplevel of every program is a vibeOS window with that program's identity.
 The "(native WM)" demo entries and the per-app runtimes they used are gone.
-GTK (native), Xfce Panel, Xfce Session, Xfce Desktop and xfdesktop (native)
-still run their own runtimes in frame mode, one vibeOS window holding the
-runtime page.
+The frame mode apps (GTK (native), Xfce Panel, Xfce Session, Xfce Desktop
+and xfdesktop (native), one vibeOS window holding a runtime page) were
+removed on 2026-11-25 with their runtimes.
 
 Code:
 
@@ -362,8 +362,6 @@ Implemented but not exercised by Thunar or Mousepad in the smoke:
 
 Limits:
 
-- Only the session page uses `?wm=1`. GTK (native), Xfce Panel, Xfce
-  Session, Xfce Desktop and xfdesktop (native) still run in frame mode.
 - A vibeOS minimize is not reported to GTK as iconified, and a vibeOS
   maximize is not reported as GTK's MAXIMIZED state. GTK only sees the
   geometry.

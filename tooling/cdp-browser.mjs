@@ -1,5 +1,5 @@
 // A headless Playwright Chromium for the vibeOS smokes that start their own
-// browser (smoke-app-registry.mjs, smoke-panel-parity.mjs): a scratch profile
+// browser (smoke-app-registry.mjs): a scratch profile
 // in the system temporary directory that is deleted on close, raw CDP over
 // Node's WebSocket, and a small PNG decoder for pixel measurements.
 import { spawn } from 'node:child_process';

@@ -54,8 +54,8 @@ in a row. Running two smokes at once in the same browser profile is not supporte
 `localStorage`, and a smoke that restores the Xfconf document fires a `storage` event that
 rewrites the other tab's settings.
 
-Not part of this matrix: `smoke-native-gtk.mjs`, `smoke-native-xfce.mjs` and
-`smoke-gdk-pixbuf-browser.mjs` need the staged native wasm32 GTK/Broadway builds, and
+Not part of this matrix: `smoke-gdk-pixbuf-browser.mjs` needs the staged native wasm32
+GTK/Broadway builds, and
 `smoke-network.mjs` clones from GitHub through the public wisp relay, an external service.
 
 ## xfwm4 window behavior
@@ -118,7 +118,8 @@ Upstream: xfce4-panel `panel/panel-window.c`, `panel/panel-application.c`,
 | Directory Menu: nested real folders, filters, sorting, Open Folder, Open in Terminal, Create Folder and Document | `directory-menu` |
 | Docklike: pinned launchers, grouping, hover previews, wheel cycling, Super+N, reorder, web app groups, narrow overflow | `docklike` |
 
-Legacy panel against the native panel (`tooling/smoke-panel-parity.mjs`, 1280x800,
+Legacy panel against the native panel (`tooling/smoke-panel-parity.mjs`, removed on
+2026-11-25 with the standalone `/native/xfce-panel/` runtime it loaded; 1280x800,
 dark Adwaita, both from upstream `default.xml`). Rectangles are x,y width x height in
 CSS pixels; content runs are the columns where a plugin's pixels differ from the
 panel background:

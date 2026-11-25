@@ -43,7 +43,6 @@ const buildDeps = 'wasm/xfce/build-xfce-deps.sh';
 const buildDbus = 'wasm/xfce/dbus-wasm/build-dbus-wasm.sh';
 const buildPanel = 'wasm/xfce/xfce-panel-wasm/build-xfce-panel-wasm.sh';
 const buildSession = 'wasm/xfce/session-wasm/build-session-wasm.sh';
-const buildDesktop = 'wasm/xfce/xfce-desktop-wasm/build-xfce-desktop-wasm.sh';
 const buildXfdesktop = 'wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh';
 const buildSettings = 'wasm/xfce/xfce-settings-wasm/build-xfce-settings-wasm.sh';
 const buildXfwm4Settings = 'wasm/xfce/xfwm4-settings-wasm/build-xfwm4-settings-wasm.sh';
@@ -320,40 +319,21 @@ const programFiles = (name, role, data) => [
 // an app spec in src/dom/nativeGtk.ts); tooling/check-build.mjs verifies every
 // directory under public/native/ from its manifest.
 //
-// retired: true marks the per-application runtimes of Thunar, Mousepad,
-// xfce4-terminal, xfce4-appfinder, xfce4-notifyd and xfce4-settings. They are
-// not staged any more: their programs run as processes of the one shared
-// session runtime (the last entry), which vibeOS starts once
-// (src/dom/nativeSession.ts, docs/VIBEOS_NATIVE_SESSION.md). Their entries
-// stay because the session's notices, components and build chain are made
-// from them, and their builds stay because the session build relinks their
-// objects and unions their root file systems. A staged copy left in
-// public/native/ is removed as stale.
+// retired: true marks the per-application runtimes of xfce4-panel,
+// xfce4-session, xfdesktop, xfce4-settings, Thunar, Mousepad, xfce4-terminal,
+// xfce4-appfinder and xfce4-notifyd. They are not staged any more: their
+// programs run as processes of the one shared session runtime (the last
+// entry), which vibeOS starts once (src/dom/nativeSession.ts,
+// docs/VIBEOS_NATIVE_SESSION.md). Their entries stay because the session's
+// notices, components and build chain are made from them, and their builds
+// stay because the session build relinks their objects and unions their root
+// file systems. The GTK demo runtime (/native/broadway/) and the combined
+// desktop (/native/xfce-desktop/) had no part in the session and are gone
+// from the table. A staged copy left in public/native/ is removed as stale.
 const runtimes = [
 	{
-		id: 'broadway',
-		runtime: 'broadway-split',
-		entry: 'split.html',
-		label: 'native GTK runtime',
-		app: 'GTK (native)',
-		www: '.parity/broadway-wasm/www',
-		docs: 'docs/XFCE_BROADWAY_BROWSER.md',
-		build: [buildGtk, buildBroadway],
-		scripts: broadwayScripts,
-		components: gtkStack,
-		modules: ['broadwayd.wasm', 'gtk-client.wasm'],
-		files: [['split.html', 'page: broadwayd on the page, GTK clients in workers'], ...broadwayFiles, ...demoClientFiles],
-		ignore: ['index.html', 'broadway-host.js', 'gtk-broadway.js', 'gtk-broadway.wasm', 'gtk-broadway.data', 'xfce-client-worker.js', 'COPYING.gtk'],
-		about: [
-			'The files in this directory run upstream GTK 3.24.53 and its broadwayd display',
-			'server compiled to WebAssembly (wasm32, Emscripten). broadwayd.wasm and',
-			'gtk-client.wasm statically link the libraries below; gtk-client.data holds the',
-			'fontconfig configuration and the DejaVu Sans fonts.',
-		],
-		vibeos: 'broadway-socket.js, broadway-split.js, gtk-client-worker.js, the broadway-wasm-host.c transport and the gtk-broadway-demo.c program linked into the wasm modules',
-	},
-	{
 		id: 'xfce-panel',
+		retired: true,
 		runtime: 'xfce-panel',
 		entry: 'index.html',
 		label: 'native xfce4-panel runtime',
@@ -408,6 +388,7 @@ const runtimes = [
 	},
 	{
 		id: 'xfce-session',
+		retired: true,
 		runtime: 'xfce-session',
 		entry: 'session.html',
 		label: 'native xfce4-session runtime',
@@ -455,6 +436,7 @@ const runtimes = [
 	// hosts of the earlier layout are staged when a build still has them
 	{
 		id: 'xfdesktop',
+		retired: true,
 		runtime: 'xfdesktop',
 		entry: 'index.html',
 		label: 'native xfdesktop runtime',
@@ -539,71 +521,6 @@ const runtimes = [
 			'libraries below; the .data packages hold fonts, GTK and icon themes.',
 		],
 		vibeos: 'index.html, xfce-settings-page.js, proc-kernel.mjs, proc-worker.js, the process runtime (vibeos-proc.c), broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, gtk-module-dlfcn.c, vibeos-gtk-frame.c and the Broadway, D-Bus and self-dlsym host code linked into the modules',
-	},
-	// the combined native desktop: xfce4-session as the root process starts
-	// xfce4-panel as its session client; what the panel launches becomes a
-	// process too. Nothing is compiled by its build: it assembles the panel
-	// and session outputs with its own page.
-	{
-		id: 'xfce-desktop',
-		runtime: 'xfce-desktop',
-		entry: 'desktop.html',
-		label: 'native XFCE desktop runtime',
-		app: 'Xfce Desktop (native)',
-		www: '.parity/xfce-native-desktop/www',
-		finished: 'docs/XFCE_NATIVE_DESKTOP.md',
-		docs: 'docs/XFCE_NATIVE_DESKTOP.md',
-		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildPanel, buildDesktop],
-		scripts: [...xfceScripts, ...sessionScripts, buildPanel, 'wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py', buildDesktop],
-		overrides: {
-			...freetypeGpl,
-			...glibSession,
-			libxfce4ui: {
-				name: 'libxfce4ui and xfce4-about',
-				license: 'LGPL-2.0-or-later (library), GPL-2.0-or-later (xfce4-about)',
-				texts: [...componentTable.libxfce4ui.texts, [join(xfceSrc, 'xfce4-panel-e801d6e2/COPYING'), 'GPL-2']],
-			},
-		},
-		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-panel', 'xfce4-whiskermenu-plugin', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'iceauth', 'tango', 'hicolor'],
-		modules: ['broadwayd.wasm', 'xfce4-session.wasm', 'xfce4-panel.wasm', 'xfce4-about.wasm', 'xfce4-session-logout.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm', 'iceauth.wasm', 'xsmp-client.wasm'],
-		files: [
-			['desktop.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
-			['desktop-page.mjs', 'vibeOS page script: starts the bus, xfconfd and xfce4-session, the root process'],
-			['vibeos-desktop-session.xml', 'vibeOS layer of the xfce4-session channel (the vibeOS failsafe session: xfce4-panel and an XSMP client)'],
-			['xfce4-session.xml', 'upstream xfce4-session settings/xfce4-session.xml, the system channel'],
-			['xfce4-panel-default.xml', 'upstream xfce4-panel migrate/default.xml, the system xfce4-panel channel'],
-			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, ICE and D-Bus routing)'],
-			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
-			...broadwayFiles,
-			...busFiles,
-			['xfce4-session.js', 'Emscripten loader for xfce4-session.wasm'],
-			['xfce4-session.wasm', 'upstream xfce4-session (session manager, the root process)'],
-			['xfce4-session.data', 'root file system: fontconfig, DejaVu Sans, Tango and hicolor icons, GTK settings'],
-			['xfce4-panel.js', 'Emscripten loader for xfce4-panel.wasm'],
-			['xfce4-panel.wasm', 'upstream xfce4-panel with its 11 internal plugins and Whisker Menu linked in'],
-			['xfce4-panel.data', 'fonts, plugin and application .desktop files, garcon menu, Tango and hicolor icons, GSettings schemas'],
-			['xfce4-about.js', 'Emscripten loader for xfce4-about.wasm'],
-			['xfce4-about.wasm', 'upstream xfce4-about (libxfce4ui), launched from the panel'],
-			['xfce4-about.data', 'root file system of xfce4-about'],
-			['xfce4-session-logout.js', 'Emscripten loader for xfce4-session-logout.wasm'],
-			['xfce4-session-logout.wasm', 'upstream xfce4-session-logout'],
-			['xfce4-session-logout.data', 'root file system of xfce4-session-logout'],
-			['iceauth.js', 'Emscripten loader for iceauth.wasm'],
-			['iceauth.wasm', 'X.Org iceauth, run by xfce4-session as a child process'],
-			['xsmp-client.js', 'Emscripten loader for xsmp-client.wasm'],
-			['xsmp-client.wasm', 'the vibeOS session\'s XSMP client (plain libSM program)'],
-		],
-		ignore: ['COPYING.gtk'],
-		about: [
-			'The files in this directory run upstream xfce4-session with upstream',
-			'xfce4-panel as its session client, the programs the panel launches',
-			'(xfce4-about, xfce4-session-logout), xfconfd and GLib\'s GDBusDaemon on the',
-			'upstream GTK 3.24.53 Broadway backend compiled to WebAssembly (wasm32,',
-			'Emscripten), with the X.Org ICE and SM libraries for XSMP. The .wasm modules',
-			'statically link the libraries below; the .data packages hold fonts,',
-			'.desktop files, the garcon menu, Tango and hicolor icons and GTK settings.',
-		],
-		vibeos: 'desktop.html, desktop-page.mjs, vibeos-desktop-session.xml, proc-kernel.mjs, proc-worker.js, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, the Xtranswasm.c transport, the process runtime (vibeos-proc.c) and the Broadway, D-Bus and self-dlsym host code linked into the modules',
 	},
 	// upstream Thunar in its own worker (no process kernel), the bus and
 	// xfconfd on the page; the file system is the module's own

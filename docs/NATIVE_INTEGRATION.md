@@ -6,7 +6,13 @@ Since then Thunar, Mousepad, Terminal, Application Finder, Xfce Settings
 and Notifications (native) run as processes of one shared session, every
 GTK window a vibeOS window ([`VIBEOS_NATIVE_SESSION.md`](VIBEOS_NATIVE_SESSION.md));
 their six per-app runtimes below are retired (not staged, sources and
-builds kept). The first five still run in their own runtimes:
+builds kept). On 2026-11-25 the first five were retired too: xfce4-panel,
+xfce4-session and xfdesktop run as processes of the session, which relinks
+their builds' objects, and the GTK demo and combined desktop apps are gone
+with their menu entries (the Broadway build stays, the session links its
+broadwayd and client library; the combined desktop's staging files in
+`wasm/xfce/xfce-desktop-wasm/` are removed). `/native/session/` is the only
+staged runtime. The eleven were:
 
 - **GTK (native)**: the GTK 3 Broadway runtime from
   [`XFCE_BROADWAY_BROWSER.md`](XFCE_BROADWAY_BROWSER.md) (one demo program).
@@ -84,6 +90,11 @@ where Astro serves it in development and copies it into `dist/`.
 | `public/native/appfinder/` (Application Finder (native)) | `.parity/appfinder-wasm/www` | `index.html` | 65 files, 50.06 MiB |
 | `public/native/notifyd/` (Notifications (native)) | `.parity/notifyd-wasm/www` | `index.html` | 71 files, 54.72 MiB |
 | `public/native/terminal/` (Terminal (native)) | `.parity/terminal-wasm/www` | `terminal.html` | 71 files, 32.73 MiB |
+
+Since 2026-11-25 every row above is retired and the table stages only
+`public/native/session/` (`.parity/vibeos-session-wasm/www`, entry
+`index.html`). The rows, and the sizes and duplicates below, record the
+per-app runtimes as they were staged.
 
 Sizes as staged on 2026-11-23 (the native builds change them): 752 files and
 646.7 MiB in all (the first six 422 files and 432.1 MiB, the five
@@ -224,23 +235,25 @@ is reported and not staged.
   complete and verified) and the script says so; without a previous copy it
   is the absent case. Running it again after the build finishes stages the
   new output.
-- **Adding a runtime** is one entry in the `runtimes` table plus an app spec
-  in `src/dom/nativeGtk.ts` (`NativeAppSpec`: base, manifest runtime and
+- **Adding a runtime** was one entry in the `runtimes` table plus an app
+  spec in `src/dom/nativeGtk.ts` (`NativeAppSpec`: base, manifest runtime and
   entry, window size, ready and exit detection, optional toolbar actions)
   and a menu entry in `src/dom/apps.ts`; the combined desktop (`xfce-desktop`)
-  is done that way. An entry with `finished: '<document>'` is staged only
-  once that document exists, for a build that is still being developed.
-  `check-build.mjs` accepts any staged runtime with a valid manifest; its
-  `nativeRuntimes` map only pins the manifest type of the known ids.
-  Staging the desktop adds 102 MiB, most of it copies of the panel and
-  session files (see the duplicates above).
+  was done that way. `NativeAppSpec` and the frame host were removed on
+  2026-11-25 with the last runtimes that used them; a new native program is
+  a program of the session (`VIBEOS_NATIVE_SESSION.md`). An entry with
+  `finished: '<document>'` is staged only once that document exists, for a
+  build that is still being developed. `check-build.mjs` accepts any staged
+  runtime with a valid manifest; its `nativeRuntimes` map only pins the
+  manifest type of the known id (`session`).
 - **`tooling/check-build.mjs`** checks every directory under
   `public/native/`: it needs a `manifest.json` naming that directory as its
-  `id` (the eleven known ids must have their runtime type), lists its entry,
+  `id` (`session` must have its runtime type), lists its entry,
   `NOTICE.txt`, `SOURCE-OFFER.txt` and every module, ships a license text for
   every (L)GPL component, matches every file by size and SHA-256 in `public/`
-  and in `dist/`, and fails on any unlisted file and on any `dist/native/`
-  directory without a staged runtime. With nothing staged it prints
+  and in `dist/`, and fails on any unlisted file, on any `dist/native/`
+  directory without a staged runtime and on a staged copy of a retired
+  runtime (`retiredNativeRuntimes`). With nothing staged it prints
   `Native runtimes: not staged`. The existing Cloudflare limits check covers
   file size and count.
 - **Headers.** `public/_headers` sends COOP and COEP for every path (below)
@@ -286,6 +299,10 @@ of paths. Every Chromium check passes, including `chromium.native-gtk`, and
 the largest served file is `/native/mousepad/mousepad.wasm` (17.40 MiB).
 
 ## The GTK (native) app
+
+Retired on 2026-11-25 with `/native/broadway/`: the menu entry, the spec and
+`openNativeApp` are removed, and so is its smoke, `tooling/smoke-native-gtk.mjs`.
+This section records the app as it was.
 
 `src/dom/nativeGtk.ts`, menu **Demos > GTK (native)**. It opens a vibeOS
 window through `DesktopAPI.openWindow` and loads
@@ -387,6 +404,9 @@ The six application entries now spawn into the shared session
 The specs `nativeSettingsApp`, `nativeThunarApp`, `nativeMousepadApp`,
 `nativeTerminalApp`, `nativeAppfinderApp` and `nativeNotifydApp`, and the
 sections below about their frames, describe the retired per-app runtimes.
+The Xfce Panel, Xfce Session, Xfce Desktop and xfdesktop entries, their
+specs and `openNativeApp` were removed on 2026-11-25, and so was
+`tooling/smoke-native-xfce.mjs`; the descriptions below record them.
 
 Same host as GTK (native): `openNativeApp (api, spec)` in
 `src/dom/nativeGtk.ts` takes a `NativeAppSpec` (runtime directory, manifest

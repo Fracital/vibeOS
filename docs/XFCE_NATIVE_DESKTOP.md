@@ -1,5 +1,12 @@
 # The native desktop: xfce4-session starts xfce4-panel
 
+Retired on 2026-11-25. This page (`/native/xfce-desktop/`, menu entry Xfce
+Desktop (native)) is no longer staged, and its files under
+`wasm/xfce/xfce-desktop-wasm/` (the staging script, the page and the smoke)
+are removed. xfce4-session, xfce4-panel and xfdesktop run as processes of the
+shared session instead ([`VIBEOS_NATIVE_SESSION.md`](VIBEOS_NATIVE_SESSION.md)).
+The rest of this document records the page as it was.
+
 Status: November 23, 2026. Upstream xfce4-session runs as the first process
 of the vibeOS process kernel in Chromium and starts upstream xfce4-panel as
 its session client on one GTK Broadway display. The panel registers with the

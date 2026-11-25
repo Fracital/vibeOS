@@ -9,7 +9,7 @@ a leak gate before the build counts as done.
 | Command | `npm run build` | `npm run build:lite` |
 | Output | `dist/` | `dist-lite/` |
 | Native wasm XFCE runtimes (`/native/`) | yes | no |
-| Native menu entries (Demos > GTK (native), Mousepad (native), ...) | yes | no |
+| Native menu entries (Mousepad (native), Thunar (native), ...) | yes | no |
 | Cross-origin isolation (COOP and COEP in `_headers`) | yes | yes |
 | Stomp service worker | `vibeos-isolation-sw.js` wrapper | `vibeos-isolation-sw.js` wrapper |
 | v86, games, Terminal, file manager, vibeBrowser, wasm-apps demos | yes | yes |
@@ -66,8 +66,9 @@ dist/_headers                     dist-lite/_headers
   absent.
 - `node tooling/check-production.mjs` (full, `dist/`) and
   `node tooling/check-production.mjs --lite` (`dist-lite/`) check the built
-  output and drive a headless Chromium. Full opens GTK (native) and a native
-  XFCE app (`--native-app`, default `Mousepad (native)`); lite checks that the
+  output and drive a headless Chromium. Full checks the native XFCE shell
+  (xfce4-panel and xfdesktop in `/native/session/`) and opens a native XFCE
+  app (`--native-app`, default `Mousepad (native)`); lite checks that the
   applications menu has no native entry. Both boot the desktop, a deep link, the
   emulator (v86 FreeDOS) and vibeBrowser on `https://example.com/` through Stomp.
   Use a separate `--cdp-port` for each when running them together.

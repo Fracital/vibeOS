@@ -19,8 +19,11 @@ so. Paths are relative to the vibeOS repository unless they start with `xfce-dem
   `scripts/net`, `scripts/stomp`, `scripts/v86`, `LICENSE.md`, `README.md`); Astro copies
   them into `dist/`.
 - `prebuild` runs `tooling/stage-dusk.mjs` (copies and patches `@nightnetwork/dusk`, `nova`,
-  `lunassh` into `public/dusk/`) and `tooling/stage-native.mjs` (copies the GTK Broadway
-  runtime from `.parity/broadway-wasm/www` and license texts into `public/native/broadway/`).
+  `lunassh` into `public/dusk/`) and `tooling/stage-native.mjs` (at the audit it copied the
+  GTK Broadway runtime from `.parity/broadway-wasm/www` and license texts into
+  `public/native/broadway/`; since 2026-11-25 it stages only the shared session runtime,
+  `.parity/vibeos-session-wasm/www` into `public/native/session/`, with its own
+  `NOTICE.txt`, `SOURCE-OFFER.txt` and `licenses/`).
 - `public/dusk/` and `public/native/` are in `.gitignore`. A Cloudflare Pages build from a
   fresh clone has no `.parity/` and therefore ships no native runtime (stage-native skips).
   The native runtime is only deployed when the maintainer builds locally and uploads `dist/`.
@@ -116,6 +119,9 @@ all notices now ship in `public/licenses/THIRD_PARTY_NOTICES.txt` (`/licenses/`)
 | @nightnetwork/lunassh (`lunassh.wasm`, `wasm_exec.js`) | 1.0.0 | Apache-2.0 (`ssh/LICENSE.md`); `lunassh.wasm` is a Go program, so it contains the Go runtime (BSD-style per the `wasm_exec.js` header) | `/dusk/ssh/` | Apache yes, Go no |
 
 ### 2.6 Native GTK runtime staged into `public/native/broadway/`
+
+`/native/broadway/` is no longer staged (retired on 2026-11-25); the same components ship in
+`/native/session/`. The table records the audit of the Broadway runtime.
 
 Staged by `tooling/stage-native.mjs` with `NOTICE.txt`, `SOURCE-OFFER.txt`, `manifest.json`
 and `licenses/<component>/`. Every license text below was read from the staged copy.
@@ -470,7 +476,7 @@ Sections 5.1 to 5.3 and 5.6 are unchanged.
 
 26. A "Source code" link in the About dialog License tab (`src/dom/xfceSettings.ts`, the
     `license` section near line 1245) to the repository tag, plus links to `/LICENSE.md`,
-    `/licenses/`, `/native/broadway/NOTICE.txt` and `/native/broadway/SOURCE-OFFER.txt`.
+    `/licenses/`, `/native/session/NOTICE.txt` and `/native/session/SOURCE-OFFER.txt`.
     LGPL-2.1 section 6 asks that a work which "displays copyright notices" during execution
     include the Library's notice "as well as a reference directing the user to the copy of
     this License"; the About dialog shows the vibeOS copyright line.

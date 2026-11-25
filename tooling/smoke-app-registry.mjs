@@ -38,9 +38,7 @@ const reachableBefore = [
 	'doc-licence', 'doc-readme',
 ].map((id) => `vibeos-${id}.desktop`);
 const nativeBefore = [
-	'vibeos-native-gtk.desktop', 'vibeos-native-panel.desktop', 'vibeos-native-xfce-session.desktop',
-	'vibeos-native-xfce-desktop.desktop', 'vibeos-native-xfdesktop.desktop', 'thunar.desktop',
-	'org.xfce.mousepad.desktop', 'xfce4-terminal.desktop', 'xfce4-appfinder.desktop',
+	'thunar.desktop', 'org.xfce.mousepad.desktop', 'xfce4-terminal.desktop', 'xfce4-appfinder.desktop',
 	'xfce4-settings-manager.desktop', 'xfce4-notifyd-config.desktop', 'vibeos-test-notification.desktop',
 ];
 
@@ -184,7 +182,7 @@ try {
 	assert.ok(folder.terminal.startsWith('[Desktop Entry]\n'));
 	for (const id of [...reachableBefore, 'xfce4-terminal-emulator.desktop', 'xfce4-file-manager.desktop', 'xfce4-web-browser.desktop', 'xfce4-session-logout.desktop'])
 		assert.ok(folder.system.includes(id), 'missing ' + id);
-	for (const id of nativeBefore.filter((id) => !id.startsWith('vibeos-native-')))
+	for (const id of nativeBefore)
 		assert.equal(folder.system.includes(id), !lite, (lite ? 'lite build has ' : 'full build lacks ') + id);
 	assert.ok(folder.menu > 1000, 'the XFCE menu file');
 	assert.ok(folder.directories.includes('xfce-accessories.directory') && folder.directories.includes('xfce-settings.directory'));
