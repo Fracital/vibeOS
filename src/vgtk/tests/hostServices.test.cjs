@@ -10,8 +10,8 @@ test('native RPC transfers guest ports, preserves named errors and rejects pendi
 	try{
 		b.handle('sum',(x,y)=>x+y);
 		assert.equal(await a.call('sum',[2,3]),5);
-		b.handle('fail',()=>{const e=Error('gone');e.name='org.freedesktop.DBus.Error.NameHasNoOwner';throw e;});
-		await assert.rejects(a.call('fail'),{name:'org.freedesktop.DBus.Error.NameHasNoOwner',message:'gone'});
+		b.handle('fail',()=>{const e=Error('gone');e.name='org.freedesktop.DBus.Error.NameHasNoOwner';e.code='ENOENT';e.errno=44;throw e;});
+		await assert.rejects(a.call('fail'),{name:'org.freedesktop.DBus.Error.NameHasNoOwner',message:'gone',code:'ENOENT',errno:44});
 		const channel=new MessageChannel();
 		b.handle('port',()=>new RpcTransfer(channel.port1,[channel.port1]));
 		const received=await a.call('port');

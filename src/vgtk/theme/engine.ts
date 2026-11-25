@@ -6,7 +6,7 @@ export interface ThemeSource {
 	exists?(path:string):Promise<boolean>;
 	forEntry?(path:string):Promise<ThemeSource>;
 }
-export interface ThemeResult { css: string; unsupported: string[]; sources: string[] }
+export interface ThemeResult { css: string; unsupported: string[]; sources: string[]; namedColors:Record<string,string> }
 interface Rule { selector: string; body?: string }
 
 function splitTop(text: string, delimiter: string): string[] {
@@ -179,18 +179,22 @@ export class ThemeEngine {
 			if(color===undefined){unsupported.add(token);return token;}
 			return substitute(color,[...seen,name]);
 		});
-		const declarations=async(body:string,path:string):Promise<string>=>{
+		const declarations=async(body:string,path:string,selector=''):Promise<string>=>{
 			const result:string[]=[];
 			for(const declaration of splitTop(body,';')){
 				const i=declaration.indexOf(':');if(i<0)continue;
 				let key=declaration.slice(0,i).trim(),value=declaration.slice(i+1).trim();
 				if(!key||!value)continue;
 				if(key.startsWith('-Gtk')||key.startsWith('-gtk-')){
-					if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
+					if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&value==='none'){key='--vgtk-indicator-mask';value='none';}
+					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-recolor\(url\([^)]*\)\)$/.test(value)){key='--vgtk-indicator-mask';value=value.slice(13,-1);}
+					else if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
+					else if(/^-GtkButtonBox-child-(?:min-(?:width|height)|internal-pad-[xy])$/.test(key))key='--vgtk-buttonbox-'+key.slice(14);
 					else if(key==='-gtk-outline-radius')key='outline-radius';
 					else{unsupported.add(key);continue;}
 				}
 				value=expressions(substitute(value),unsupported);
+				if(key==='background-image'&&/^image\([\s\S]+\)$/.test(value)){const color=value.slice(6,-1);if(parseColor(color))value='linear-gradient('+color+','+color+')';}
 				value=value.replace(/-gtk-scaled\(\s*(url\([^)]*\))\s*,\s*(url\([^)]*\))\s*\)/g,'image-set($1 1x, $2 2x)');
 				const urls=[...value.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)/g)];
 				for(const match of urls){
@@ -220,8 +224,14 @@ export class ThemeEngine {
 				const translated=translateSelector(s);
 				return [':where(.'+scope+') '+translated,':where(.'+scope+')'+translated];
 			});
-			output.push(selectors.join(',')+'{'+await declarations(rule.body,path)+'}');
+			output.push(selectors.join(',')+'{'+await declarations(rule.body,path,rule.selector)+'}');
 		}
-		return {css:output.join('\n'),unsupported:[...unsupported].sort(),sources};
+		const namedColors:Record<string,string>=Object.create(null);
+		for(const name of colors.keys()){
+			const value=expressions(substitute('@'+name),unsupported);
+			if(parseColor(value))namedColors[name]=value;
+		}
+		const cssVariables=Object.entries(namedColors).map(([name,value])=>'--vgtk-color-'+name+':'+value).join(';');
+		return {css:':where(.'+scope+'){'+cssVariables+'}\n'+output.join('\n'),unsupported:[...unsupported].sort(),sources,namedColors};
 	}
 }

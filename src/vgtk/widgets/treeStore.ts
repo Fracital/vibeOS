@@ -61,6 +61,26 @@ export class GtkTreeStore extends GObject {
 		this.emit('row-deleted', path);
 		return position < siblings.length;
 	}
+	// gtk_tree_store_reorder: new_order[new_position] is the old position.
+	reorder(order:readonly number[],parent?:TreeIter):void{
+		const rows=parent?this.row(parent).children:this.roots;
+		if(order.length!==rows.length||new Set(order).size!==rows.length||order.some(i=>!Number.isInteger(i)||i<0||i>=rows.length))throw RangeError('Invalid row permutation');
+		const next=order.map(i=>rows[i]);rows.splice(0,rows.length,...next);
+		this.emit('rows-reordered',parent?this.getPath(parent):[],parent??null,[...order]);
+	}
+	moveBefore(iter:TreeIter,position?:TreeIter):void{this.move(iter,position,false);}
+	moveAfter(iter:TreeIter,position?:TreeIter):void{this.move(iter,position,true);}
+	private move(iter:TreeIter,position:TreeIter|undefined,after:boolean):void{
+		const row=this.row(iter),other=position?this.row(position):undefined;
+		if(row===other)return;
+		if(other&&row.parent!==other.parent)throw Error('Rows must have the same parent');
+		const siblings=row.parent?.children??this.roots;
+		const old=siblings.indexOf(row),order=siblings.map((_,i)=>i);
+		order.splice(old,1);
+		const index=other?order.indexOf(siblings.indexOf(other))+(after?1:0):after?0:order.length;
+		order.splice(index,0,old);
+		this.reorder(order,row.parent?.iter);
+	}
 	clear(): void {
 		while (this.roots.length) this.remove(this.roots[this.roots.length - 1].iter);
 	}

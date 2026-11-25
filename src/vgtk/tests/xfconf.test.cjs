@@ -136,3 +136,31 @@ test('typed variant API retains integral double RGBA components and raw changes'
 	assert.throws(()=>variantFor([1,2],'av',['d']),/count mismatch/);
 	assert.deepEqual(variantFor([1,2],'av',['u','d']),{signature:'av',value:[{signature:'u',value:1},{signature:'d',value:2}]});
 });
+
+test('process-scoped query bypasses stale shared cache and observes only transport signals', async () => {
+	const data = new Map([['/toggle',variantFor(true,'b')]]);
+	const listeners = new Set();
+	const delayed = [];
+	const transport = {
+		async get(_c,p) { return structuredClone(data.get(p)); },
+		async getAll() { return Object.fromEntries(data); },
+		async set(c,p,v) { data.set(p,v); delayed.push([c,p,v]); },
+		async reset(c,p) { data.delete(p); delayed.push([c,p,undefined]); },
+		subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+	};
+	const client = new XfconfClient(transport);
+	const shared = client.channel('test');
+	assert.equal(await shared.getProperty('/toggle'),true);
+	const first = client.openQueryChannel('test');
+	const seen = [];
+	first.channel.connect('property-changed-variant',(_,p,v)=>seen.push([p,v]));
+	await first.channel.setPropertyVariant('/toggle',variantFor(false,'b'));
+	assert.equal(seen.length,0);
+	for(const listener of listeners)listener('test','/toggle',variantFor(true,'b'));
+	const second = client.openQueryChannel('test');
+	assert.equal(await second.channel.getPropertyVariant('/toggle').then(v=>v.value),false);
+	assert.equal(await shared.getProperty('/toggle'),true);
+	for(const signal of delayed)for(const listener of listeners)listener(...signal);
+	assert.deepEqual(seen,[['/toggle',variantFor(true,'b')],['/toggle',variantFor(false,'b')]]);
+	first.close();second.close();client.dispose();assert.equal(listeners.size,0);
+});

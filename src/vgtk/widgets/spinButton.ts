@@ -77,6 +77,12 @@ export class GtkSpinButton extends GtkWidget {
 		const value = this.adjustment.getValue();
 		const lower = this.adjustment.getProperty<number>('lower'), upper = this.adjustment.getProperty<number>('upper');
 		this.input.value = value.toFixed(digits);
+		// gtk_spin_button_get_text_width: max of 30px and the formatted
+		// adjustment bounds, clamped to +/-1e7. Browser ch metrics are a
+		// provisional substitute for Pango's measured string widths.
+		const limit=(v:number)=>Math.max(-1e7,Math.min(1e7,v)).toFixed(digits).length;
+		this.input.size=Math.max(1,limit(lower),limit(upper));
+		this.input.style.width='max(30px,'+this.input.size+'ch)';
 		this.input.setAttribute('aria-valuenow', String(value));
 		this.input.setAttribute('aria-valuemin', String(lower));
 		this.input.setAttribute('aria-valuemax', String(upper));

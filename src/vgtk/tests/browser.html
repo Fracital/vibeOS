@@ -16,7 +16,7 @@ window.addEventListener('unhandledrejection', event => {
 import {
 	measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 const checks = [];
@@ -134,6 +134,31 @@ try {
 	assert(icons.element.textContent === 'item', 'icon markup');
 	icons.selectPath([0]);
 	assert(icons.getSelectedPaths()[0][0] === 0, 'icon selection');
+	const colors=new GtkColorButton({visible:true,'use-alpha':true});
+	box.add(colors);
+	let colorSets=0;colors.connect('color-set',()=>colorSets++);
+	colors.setRgba({red:0.125,green:0.25,blue:0.5,alpha:0.75});
+	assert(colorSets===0&&colors.getRgba().alpha===0.75,'color programmatic update');
+	colors.chooseRgba({red:1,green:0,blue:0,alpha:0.25});
+	assert(colorSets===1&&colors.getRgba().alpha===0.25,'color accepted RGBA');
+	const toggleModel=new GtkListStore(['boolean','boolean']);toggleModel.append([true,true]);toggleModel.append([false,false]);
+	const toggleTree=new GtkTreeView({visible:true,model:toggleModel});box.add(toggleTree);
+	const renderer=new GtkCellRendererToggle();let toggled;
+	renderer.connect('toggled',(_,path)=>toggled=path);
+	toggleTree.appendColumn(new GtkTreeViewColumn({textColumn:-1,toggleColumn:0,toggleSensitiveColumn:1,toggleRenderer:renderer}));
+	await Promise.resolve();
+	const toggleCells=toggleTree.element.querySelectorAll('tbody button');
+	toggleCells[0].click();toggleCells[1].click();
+	assert(toggled==='0'&&toggleCells[0].classList.contains('checked')&&toggleCells[1].disabled&&toggleModel.get(toggleModel.getIter([0]),0)===true,'toggle cell intent and sensitivity');
+	icons.setProperty('tooltip-column',0);icons.setProperty('single-click-activate',true);icons.setProperty('item-padding',9);
+	await Promise.resolve();
+	let iconActivated=0;icons.connect('item-activated',()=>iconActivated++);
+	icons.element.querySelector('.g-cell').click();
+	assert(iconActivated===1&&icons.element.querySelector('.g-cell').style.padding==='9px','icon activation and padding');
+	const initialIcon=list.getIter([0]);list.append(['second']);list.reorder([1,0]);await Promise.resolve();
+	assert(icons.getSelectedPaths()[0][0]===1&&list.getIter([1])===initialIcon,'icon selection follows reordered row');
+	icons.unselectAll();assert(icons.getSelectedPaths().length===0,'icon deselection');
+	compositeTree.unselectAll();assert(compositeTree.getSelectedPaths().length===0,'tree deselection');
 	let link;
 	label.connect('activate-link', (_, href) => { link = href; });
 	label.setMarkup('<a href="https://example.invalid">safe</a> <a href="javascript:alert(1)">unsafe</a>');
@@ -141,6 +166,13 @@ try {
 	assert(link === 'https://example.invalid' && label.element.querySelectorAll('a').length === 1, 'safe link intent only');
 	const entry = new GtkEntry({visible: true});
 	box.add(entry);
+	entry.setIconFromIconName('secondary','edit-clear-symbolic');
+	const entryIcon=entry.element.querySelector('.vgtk-entry-icon[data-icon-name]');
+	let iconPress=0;entry.connect('icon-press',()=>iconPress++);
+	entry.setIconActivatable('secondary',false);entryIcon.dispatchEvent(new PointerEvent('pointerdown'));
+	entry.setIconActivatable('secondary',true);entryIcon.dispatchEvent(new PointerEvent('pointerdown'));
+	entry.setIconSensitive('secondary',false);
+	assert(iconPress===1&&entryIcon.disabled&&entryIcon.style.padding==='0px','entry icon activation and sensitivity');
 	const completions = new GtkListStore();
 	completions.append(['alpha']); completions.append(['beta']);
 	entry.setCompletion(new GtkEntryCompletion({model: completions}));
@@ -169,6 +201,20 @@ try {
 	menuItem.element.click();
 	assert(activated && !menu.getProperty('visible'), 'menu activation and dismissal');
 	menu.destroy();
+	const menuThemeTest=document.createElement('style');
+	menuThemeTest.textContent='.g-menuitem > .g-check {width:14px;height:14px;display:inline-block;margin-right:4px;}';
+	document.head.append(menuThemeTest);
+	const sizedMenu=new GtkMenu();
+	const sizedMenuItem=new GtkMenuItem({label:'Ordinary item',accelerator:'Ctrl+O'});
+	const sizedCheck=new GtkCheckMenuItem({label:'Checked',active:true});
+	sizedMenu.append(sizedMenuItem);sizedMenu.append(sizedCheck);
+	sizedMenu.popupAtPointer({clientX:20,clientY:20});
+	const normalLabel=sizedMenuItem.getChild().element.getBoundingClientRect();
+	const checkLabel=sizedCheck.getChild().element.getBoundingClientRect();
+	assert(normalLabel.left===checkLabel.left,'menu shared toggle allocation');
+	assert(sizedMenuItem.accelWidth()>=sizedCheck.accelWidth(),'menu accelerator requisition');
+	sizedMenu.destroy();menuThemeTest.remove();
+
 	const notebook = new GtkNotebook({visible:true});
 	const page1 = new GtkLabel({label:'first',visible:true}), page2 = new GtkLabel({label:'second',visible:true});
 	notebook.appendPage(page1,'One'); notebook.appendPage(page2,'Two');
@@ -204,9 +250,21 @@ try {
 	const naturalSize=measureNaturalClient(naturalDialog.element,300,-1);
 	assert(naturalSize.width===300&&naturalSize.height>0&&naturalSize.height<300,'natural transient client height measured');
 	naturalDialog.destroy();
+	const msgDialog=new GtkMessageDialog({text:'Question',buttons:'yes-no',modal:true,visible:true});
+	root.append(msgDialog.element);msgDialog.present();
+	assert(msgDialog.getMessageArea().getChildren()[1].getProperty('visible')===false,'message secondary initially hidden');
+	msgDialog.setSecondaryText('More information');
+	assert(msgDialog.getMessageArea().getChildren()[1].getProperty('visible')===true,'message secondary visible');
+	assert(msgDialog.getActionArea().getProperty('layout-style')==='expand','message action layout');
+	assert([...msgDialog.getActionArea().element.querySelectorAll('button')].map(b=>b.textContent).join(',')==='No,Yes','message dialog response order');
+	msgDialog.destroy();
+
 
 	const toolbar = new GtkToolbar({visible:true});
 	const frame = new GtkFrame({label:'Frame',visible:true});
+	const frameLabel=new GtkLabel({label:'Frame title',visible:true});
+	frame.setLabelWidget(frameLabel);frame.setProperty('shadow-type','none');
+	assert(frame.getLabelWidget()===frameLabel&&frame.element.querySelector('legend').textContent==='Frame title'&&frame.element.style.borderWidth==='0px','frame label and shadow-none');
 	toolbar.insert(frame,0);
 	box.add(toolbar);
 	assert(toolbar.getChildren()[0] === frame, 'toolbar insertion');
@@ -266,6 +324,20 @@ try {
 	chooserButton.connect('file-set',()=>selectedFile=chooserButton.getFilename());
 	chooserButton.chooseFile('/home/user/../user/Pictures');
 	assert(selectedFile==='/home/user/Pictures'&&chooserButton.getUri()==='file:///home/user/Pictures','guest chooser button');
+	const overlayTest=new GtkScrolledWindow({visible:true,'overlay-scrolling':true});
+	overlayTest.element.style.width='100px';overlayTest.element.style.height='100px';
+	const overlayContent=new GtkBox({visible:true,'height-request':300});
+	overlayTest.add(overlayContent);root.append(overlayTest.element);
+	const overlayTheme=document.createElement('style');
+	overlayTheme.textContent='.g-scrollbar.vertical .g-slider{min-width:5px;min-height:40px;background:black;}';
+	document.head.append(overlayTheme);
+	overlayTest.element.scrollTop=50;overlayTest.element.dispatchEvent(new Event('scroll'));
+	assert(overlayTest.element.scrollHeight===300,'overlay must not extend scroll range');
+	assert(overlayTest.getVadjustment().getValue()===50,'overlay uses actual adjustment');
+	assert(overlayTest.element.querySelector('.g-scrollbar.vertical .g-slider')!==null,'overlay themed nodes');
+	overlayTest.setProperty('overlay-scrolling',false);
+	assert(overlayTest.element.style.scrollbarWidth===''&&overlayTest.element.querySelector('.g-scrollbar.vertical').parentElement.hidden,'overlay disabling restores standard scrolling');
+	overlayTest.destroy();overlayTheme.remove();
 	const chooser=new GtkFileChooserDialog({visible:true,action:'select-folder'});
 	box.add(chooser);
 	let folderRequest;
@@ -290,11 +362,18 @@ try {
 	assert(grabs===1&&released===0&&!accelerator,'shortcut ignores modifier');
 	const event=new KeyboardEvent('keydown',{key:'F4',altKey:true,cancelable:true});
 	window.dispatchEvent(event);
+	assert(!accelerator&&released===0,'shortcut waits for matching key release');
+	window.dispatchEvent(new KeyboardEvent('keyup',{key:'F4',cancelable:true}));
 	assert(accelerator==='<Alt>F4'&&released===1&&event.defaultPrevented,'shortcut accepted and grab released');
 	let cancelled=false;
 	captureShortcut(label,grabHost,{accept:()=>{},cancel:()=>cancelled=true});
 	window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}));
 	assert(cancelled&&released===2,'shortcut escape releases grab');
+	let valid=false,preview,validated;
+	captureShortcut(label,grabHost,{accept:value=>validated=value,cancel:()=>{},preview:value=>preview=value,validate:async()=>valid});
+	const attempt=async()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',ctrlKey:true,cancelable:true}));assert(preview==='<Control>a','shortcut previews key chord');window.dispatchEvent(new KeyboardEvent('keyup',{key:'a',code:'KeyA',cancelable:true}));await new Promise(resolve=>setTimeout(resolve,0));};
+	await attempt();assert(!validated&&!preview&&released===2,'rejected shortcut rearms without releasing grab');
+	valid=true;await attempt();assert(validated==='<Control>a'&&released===3,'validated shortcut accepts on release');
 	let dragValue,accepted;
 	const transfer=new DataTransfer();
 	const source=dragSourceSet(label,()=>({type:'titlebar-button',value:'close'}));
@@ -348,7 +427,20 @@ try {
  constrainedScroll.add(tallContent);constrained.packStart(constrainedHeader);constrained.packStart(constrainedScroll,true,true);constrained.packEnd(constrainedFooter);
  assert(constrainedFooter.element.getBoundingClientRect().bottom<=constrained.element.getBoundingClientRect().bottom,'expand child shrinks rather than overflowing footer');
  constrained.destroy();
- const size = label.getPreferredWidth();
+ const limited = new GtkBox({orientation:'vertical',visible:true});root.append(limited.element);limited.element.style.height='160px';
+	const tabbed = new GtkNotebook({visible:true});
+	const scrollPage = new GtkBox({orientation:'vertical',visible:true});
+	const longList = new GtkScrolledWindow({visible:true});
+	const bigChild = new GtkLabel({label:'Many rows',visible:true,'height-request':1000});
+	longList.add(bigChild);scrollPage.packStart(longList,true,true);
+	const tabFooter = new GtkButton({label:'Reset',visible:true});scrollPage.packEnd(tabFooter);
+	tabbed.appendPage(scrollPage,'Keyboard');
+	limited.packStart(tabbed,true,true);const finalFooter=new GtkButton({label:'Help',visible:true});limited.packEnd(finalFooter);
+	assert(finalFooter.element.getBoundingClientRect().bottom<=limited.element.getBoundingClientRect().bottom,'notebook keeps dialog footer visible');
+	assert(tabFooter.element.getBoundingClientRect().bottom<=finalFooter.element.getBoundingClientRect().top,'scrolled notebook keeps page footer visible');
+	assert(longList.element.scrollHeight>longList.element.clientHeight,'notebook scrolls inside viewport');
+	limited.destroy();
+	const size = label.getPreferredWidth();
 	assert(size.natural >= size.minimum && size.natural > 0, 'intrinsic size');
 	box.destroy();
 	assert(!root.children.length && !label.parent, 'recursive destroy');

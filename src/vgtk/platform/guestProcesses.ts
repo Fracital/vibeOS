@@ -5,13 +5,15 @@ export class GuestProcesses implements Processes{
 	private async text(path:string):Promise<string>{return new TextDecoder().decode(await this.fs.readFile(path));}
 	async list():Promise<ProcessInfo[]>{
 		const pids=(await this.fs.readDir('/proc')).filter(x=>/^\d+$/.test(x));
-		const processes=await Promise.all(pids.map(async name=>{
+		const processes=await Promise.all(pids.map(async (name):Promise<ProcessInfo|null>=>{
 			try{
 				const raw=await this.text('/proc/'+name+'/stat'), close=raw.lastIndexOf(')'),open=raw.indexOf('(');
 				if(open<0||close<0)return null;
 				const values=raw.slice(close+1).trim().split(/\s+/);
 				const argv=(await this.text('/proc/'+name+'/cmdline')).split('\0').filter(Boolean);
-				return {pid:Number(name),ppid:Number(values[1]),name:raw.slice(open+1,close),argv,state:values[0],threads:Number(values[17]),cpuTime:(Number(values[11])+Number(values[12]))/100,rss:Number(values[21])*65536};
+				const status=await this.text('/proc/'+name+'/status').catch(()=>'');
+				const runtime=/^VibeosRuntime:\t(js|wasm)$/m.exec(status)?.[1] as 'js'|'wasm'|undefined;
+				return {runtime,pid:Number(name),ppid:Number(values[1]),name:raw.slice(open+1,close),argv,state:values[0],threads:Number(values[17]),cpuTime:(Number(values[11])+Number(values[12]))/100,rss:Number(values[21])*65536};
 			}catch{return null;}
 		}));
 		return processes.filter((p):p is ProcessInfo=>p!==null);

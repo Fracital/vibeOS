@@ -5,15 +5,20 @@ import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOptions, NativeCloseGeometry } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
 import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
+import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
 import { NativeRpc, RpcTransfer } from './rpc';
 import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
+import {validateCliInit,type NativeCliInit} from './cliWire';
+import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
 import { measureNaturalClient } from '../widgets/requisition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { DisplayHost } from '../display';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
+import type {SessionAction,SessionActions} from './types';
+const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.page.ts') as Record<string,()=>Promise<{virtualSessionActions():SessionActions;attachSessionActions(invoke:(argv:readonly string[])=>Promise<void>):()=>void}>>;
 
 interface View {
 	program?:ViewProgram;
@@ -35,6 +40,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const rpc=new NativeRpc(worker);
 	const views=new Map<string,View>(),cleanups:(()=>void)[]=[];
 	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false;
+	let actionsModule:Awaited<ReturnType<(typeof sessionActionModules)[string]>>|undefined,actions:SessionActions|undefined;
+	let detachActions:(()=>void)|undefined;
 	const shellMounts=new Set<{element:HTMLElement;portId:NativePortId;frame:number;dispose():void}>();
 	const pending:{id:string;message:ProgramMessage;view:View}[]=[];
 	const fail=(event:ErrorEvent)=>{console.error('Native shell worker',event.message);rpc.close();void dispose();};
@@ -130,6 +137,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			dialog.showAll();
 			Object.assign(frame.style,{position:'absolute',visibility:'hidden',left:'-100000px',top:'0'});
 			document.body.append(frame);
+			dialog.getActionArea().requisition();
 			const {width,height}=measureNaturalClient(dialog.element,Number(dialog.getProperty('default-width')),Number(dialog.getProperty('default-height')));
 			frame.remove();
 			Object.assign(frame.style,{position:'',visibility:'',left:'',top:'',width:'100%',height:'100%'});
@@ -196,6 +204,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
+				const pid=processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
@@ -205,6 +214,25 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(options.modal)win.setModal(true);
 				if(options.maximized&&!win.isMaximized())win.toggleMaximize();
 				if(options.fullscreen)throw Error('Native fullscreen request requires the WM fullscreen API');
+			}else if(options.kind==='popup'&&options.modal){
+				const monitor=wm.display.activeMonitor();
+				if(!monitor)throw Error('Native modal requires an active monitor');
+				const shield=document.createElement('div');
+				Object.assign(shield.style,{position:'absolute',inset:'0',display:'flex',alignItems:'center',justifyContent:'center',pointerEvents:'auto'});
+				Object.assign(root.style,{width:'max-content',height:'max-content',maxWidth:'100%',maxHeight:'100%',overflow:'auto'});
+				root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
+				shield.append(root);
+				const focus=document.activeElement as HTMLElement|null;
+				const unmount=wm.display.mountPopup(id,shield,monitor);
+				const guard=(event:FocusEvent)=>{
+					if(!root.contains(event.target as Node)){
+						const target=root.querySelector<HTMLElement>('button:not([disabled]),input:not([disabled]),[tabindex="0"]')??root;
+						target.focus({preventScroll:true});
+					}
+				};
+				root.tabIndex=-1;root.focus({preventScroll:true});
+				document.addEventListener('focusin',guard,true);
+				view.unmount=()=>{document.removeEventListener('focusin',guard,true);unmount();if(focus?.isConnected)focus.focus({preventScroll:true});};
 			}else{
 				// Persistent desktop, dock and popup controllers mount their actual
 				// surfaces through DisplayHost. Do not add a competing full-screen root.
@@ -233,8 +261,75 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	const requireBridge=()=>{if(!bridge||dead)throw Error('Native session bridge unavailable');return bridge;};
 	rpc.handle('guest.dbus',async()=>{const port=await requireBridge().connectDBus();return new RpcTransfer(port,[port]);});
+	const iceListeners=new Map<number,()=>void>();
+	let nextIce=1;
+	rpc.handle('session.ice.listen',async(path:string,port:MessagePort)=>{
+		const kernel=requireBridge().kernel as {listenNativeIce?(path:string,accept:(connection:import('./nativePorts').NativeIceConnection)=>void):Promise<()=>void>|(()=>void)};
+		if(!kernel.listenNativeIce)throw Error('Native ICE kernel listener unavailable');
+		const id=nextIce++;
+		let off:()=>void;
+		try{off=await kernel.listenNativeIce(path,connection=>port.postMessage(connection,[connection.port]));}
+		catch(error){port.close();throw error;}
+		const close=()=>{iceListeners.delete(id);off();port.close();};
+		iceListeners.set(id,close);port.onmessage=event=>{if(event.data==='close')close();};port.onmessageerror=close;
+		return id;
+	});
+	cleanups.push(()=>{for(const close of iceListeners.values())close();});
+	const processIds=new Map<string,number>();
+	const cliPids=new Set<number>();
+	rpc.on('cli.finished',(pid:number)=>cliPids.delete(pid));
+	cleanups.push(()=>cliPids.clear());
+	type ProcessKernel={
+		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string},handlers:{onExit:(code:number,signal:number)=>void}):Promise<number>;
+		unregisterPageProcess?(pid:number,code:number,signal:number):Promise<boolean>;
+		killAcknowledged?(pid:number,signal:number):Promise<number>;
+	};
+	rpc.handle('process.register',async(id:string,argv:string[])=>{
+		if(processIds.has(id))throw Error('Duplicate native process instance: '+id);
+		const kernel=requireBridge().kernel as ProcessKernel;
+		if(!kernel.registerPageProcess||!kernel.unregisterPageProcess)throw Error('Native process registration requires the 0e kernel');
+		let earlyExit:{code:number;signal:number}|undefined,registeredPid:number|undefined;
+		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0])},{
+			onExit:(code,signal)=>{
+				if(registeredPid===undefined){earlyExit={code,signal};return;}
+				if(processIds.get(id)===registeredPid){processIds.delete(id);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
+			},
+		});
+		registeredPid=pid;
+		if(earlyExit)throw Error('Native process exited before registration completed');
+		if(dead){await kernel.unregisterPageProcess(pid,1,0);throw Error('Native shell is closed');}
+		processIds.set(id,pid);
+		return pid;
+	});
+	rpc.handle('process.unregister',async(id:string,pid:number,code:number,signal:number)=>{
+		if(processIds.get(id)!==pid)return;
+		processIds.delete(id);
+		const kernel=requireBridge().kernel as ProcessKernel;
+		if(!kernel.unregisterPageProcess)throw Error('Native process unregister unavailable');
+		await kernel.unregisterPageProcess(pid,code,signal);
+	});
+	cleanups.push(()=>{const kernel=bridge?.kernel as ProcessKernel|undefined;for(const pid of processIds.values())void kernel?.unregisterPageProcess?.(pid,1,0).catch(console.error);processIds.clear();});
+	const authority=new Map<number,GuestAuthorityFs>();
+	const authorityFor=(pid:number)=>{
+		const bridge=requireBridge(),kernel=bridge.kernel as {procs:Map<number,{exited?:boolean;placeholder?:boolean}>};
+		const identity=kernel.procs.get(pid);
+		const live=()=>!!identity&&kernel.procs.get(pid)===identity&&!identity.exited&&!identity.placeholder;
+		if(!live()){authority.delete(pid);throw Object.assign(Error('Guest process no longer exists'),{code:'ESRCH',errno:71});}
+		let fs=authority.get(pid);
+		if(!fs){
+			fs=createGuestAuthorityFs(bridge.files as Parameters<typeof createGuestAuthorityFs>[0],pid,bridge.home,live);
+			authority.set(pid,fs);
+		}
+		return fs;
+	};
+	rpc.handle('guest.authority.page',(pid:number,op:string,path:string,data:unknown)=>authorityFor(pid).page(op,path,data));
+	rpc.handle('guest.authority.request',(pid:number,op:number,a:number,b:number,payload:Uint8Array)=>authorityFor(pid).request(pid,op,a,b,payload));
+	cleanups.push(()=>authority.clear());
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
-	rpc.handle('guest.kill',(pid:number,signal:number)=>requireBridge().kill(pid,signal));
+	rpc.handle('guest.kill',(pid:number,signal:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;return k.killAcknowledged?k.killAcknowledged(pid,signal):b.kill(pid,signal);});
+	rpc.handle('session.capabilities',()=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.capabilities();});
+	rpc.handle('session.action',(action:SessionAction)=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.invoke(action);});
+	cleanups.push(()=>detachActions?.());
 	rpc.handle('session.environment',env=>requireBridge().installEnvironment(env));
 	rpc.handle('session.removeEnvironment',()=>requireBridge().removeEnvironment());
 	const wmMethods=new Set(['activate','minimize','unminimize','maximize','unmaximize','close','moveToWorkspace','activateWorkspace','showDesktop']);
@@ -261,8 +356,14 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		metadata,
 		async initialize(value){
 			if(bridge)throw Error('Native shell already initialized');bridge=value;
+			const load=Object.values(sessionActionModules)[0];
+			if(load){actionsModule=await load();actions=actionsModule.virtualSessionActions();}
+			else if(descriptors.has('session'))throw Error('Native session page action adapter is missing');
 			const fs=createSessionFiles(value.rootfs,value.files,value.kernel,value.home);
-			rpc.handle('guest.fs',(op,path,data)=>fs(op,path,data));
+			rpc.handle('guest.fs',(op,path,data,pid=0)=>{
+				if(pid!==0&&!cliPids.has(pid)&&![...processIds.values()].includes(pid))throw Error('Unknown native controller PID');
+				return fs(op,path,data,pid);
+			});
 			const wm=getWmHost();
 			// The snapshot and subscriptions are captured synchronously.
 			const snapshot:WmSnapshot=wm?{...wm.snapshot(),monitors:wm.display.monitors(),activeMonitor:wm.display.activeMonitor()}:{windows:[],workspaces:[],workspace:0,showingDesktop:false,monitors:[]};
@@ -270,11 +371,30 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				cleanups.push(wm.windows.subscribe(event=>rpc.emit('wm.event',[event])));
 				cleanups.push(wm.display.subscribe(monitors=>rpc.emit('wm.monitors',[monitors,wm.display.activeMonitor()])));
 			}
+			const provider=getWindowStateProvider();
+			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
 			await rpc.call('initialize',[{...value.env},snapshot]);
 		},
-		startService:id=>rpc.call('startService',[id]),
-		async startBoot(){await rpc.call('startBoot');bootReady=true;},
+		async startService(id){
+			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);
+			if(id==='session'&&started&&!detachActions){
+				if(!actionsModule)throw Error('Native session page action adapter is missing');
+				detachActions=actionsModule.attachSessionActions(async argv=>{
+					if(!await rpc.call<boolean>('launch',[[...argv]]))throw Error('Native session action dispatch failed');
+				});
+			}
+			return started;
+		},
+		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;},
 		launch:argv=>rpc.call('launch',[argv]),
+		route:argv=>registry.route(search,argv),
+		async startCli(init,port){
+			validateCliInit(init);
+			if(dead||registry.route(search,init.argv)!=='cli'||cliPids.has(init.pid)){port.close();throw Error('Invalid native CLI dispatch');}
+			cliPids.add(init.pid);
+			try{await rpc.call('cli.start',[init,port],[port]);}
+			catch(error){cliPids.delete(init.pid);port.close();throw error;}
+		},
 		replaces:argv0=>metadata.some(m=>m.replaces.some(p=>basename(p)===basename(argv0))),
 		dispose,
 	};

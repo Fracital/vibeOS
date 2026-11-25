@@ -60,9 +60,15 @@ export class GtkEntry extends GtkWidget {
 	}
 	private icon(position: IconPosition): HTMLButtonElement {
 		const button = document.createElement('button');
-		button.type = 'button'; button.className = 'g-image'; button.hidden = true;
-		this.listen('pointerdown', event => this.emit('icon-press', position, event), button);
-		this.listen('pointerup', event => this.emit('icon-release', position, event), button);
+		button.type = 'button'; button.className = 'g-image vgtk-entry-icon'; button.hidden = true;
+		button.tabIndex=-1;
+		button.style.flexShrink='0';
+		button.style.width='16px';button.style.height='16px';
+		button.style.padding='0';button.style.border='0';
+		button.style.backgroundSize='16px 16px';button.style.backgroundRepeat='no-repeat';button.style.backgroundPosition='center';
+		button.style.maskSize='16px 16px';button.style.maskRepeat='no-repeat';button.style.maskPosition='center';
+		this.listen('pointerdown', event => {if(this.getIconActivatable(position)&&this.getIconSensitive(position))this.emit('icon-press', position, event);}, button);
+		this.listen('pointerup', event => {if(this.getIconActivatable(position)&&this.getIconSensitive(position))this.emit('icon-release', position, event);}, button);
 		return button;
 	}
 	private update(): void {
@@ -72,6 +78,7 @@ export class GtkEntry extends GtkWidget {
 		this.input.readOnly = !this.getProperty('editable');
 		this.input.type = this.getProperty('visibility') ? 'text' : 'password';
 		this.input.disabled = !this.getProperty('sensitive');
+		for(const position of ['primary','secondary'] as const)this.icons[position].disabled=!this.getProperty('sensitive')||!this.getIconSensitive(position);
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
@@ -85,9 +92,30 @@ export class GtkEntry extends GtkWidget {
 	setIconFromIconName(position: IconPosition, name: string): void {
 		const button = this.icons[position];
 		button.dataset.iconName = name;
+		button.style.removeProperty('background-image');
+		button.style.removeProperty('mask-image');
+		button.style.removeProperty('background-color');
 		button.hidden = !name;
 		button.setAttribute('aria-label', name);
 	}
+	setIconFromUrl(position:IconPosition,url:string,symbolic=false):void {
+		const button=this.icons[position];
+		delete button.dataset.iconName;
+		button.hidden=!url;
+		button.style.backgroundImage=symbolic?'none':'url('+JSON.stringify(url)+')';
+		button.style.maskImage=symbolic?'url('+JSON.stringify(url)+')':'none';
+		button.style.backgroundColor=symbolic?'currentColor':'transparent';
+	}
+	setIconSensitive(position:IconPosition,value:boolean):void {
+		this.setProperty(position+'-icon-sensitive',value);
+		this.update();
+	}
+	getIconSensitive(position:IconPosition):boolean{return this.getProperty(position+'-icon-sensitive')!==false;}
+	setIconActivatable(position:IconPosition,value:boolean):void {
+		this.setProperty(position+'-icon-activatable',value);
+		this.icons[position].style.cursor=value?'pointer':'default';
+	}
+	getIconActivatable(position:IconPosition):boolean{return this.getProperty(position+'-icon-activatable')!==false;}
 	setIconTooltipText(position: IconPosition, text: string): void { this.icons[position].title = text; }
 	showCompletion(matches: {iter: TreeIter; text: string}[]): void {
 		this.popup.replaceChildren();

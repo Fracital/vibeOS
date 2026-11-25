@@ -105,7 +105,7 @@ export interface VibeosSessionApi {
 	onExit(cb: (exit: SessionExit) => void): () => void;
 	// runs xfconf-query ARGS to its end
 	xfconfQuery(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
-	services: { bus?: unknown; xfconfd?: number; notifyd?: number };
+	services: { bus?: unknown; xfconfd?: number; notifyd?: number; nativePorts?: {id:string}[] };
 	launchNative?(argv: string[]): Promise<boolean>;
 	replacesNative?(argv0: string): boolean;
 	disposeNative?(): Promise<void>;
@@ -600,7 +600,7 @@ export const startNativeShell = (api: DesktopAPI): Promise<void> => {
 		});
 		try {
 			for (const program of ['xfdesktop', 'xfce4-panel']) {
-				if (session.replacesNative?.(program)) continue;
+				if (session.services.nativePorts?.some(port => port.id === 'session') || session.replacesNative?.(program)) continue;
 				const { pid } = session.spawn([program], { env: { XDG_DATA_DIRS: nativeDataDirs }, nativeOnly: true });
 				run.pids.set(pid, program);
 			}

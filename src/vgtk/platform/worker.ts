@@ -1,5 +1,6 @@
 // Single native shell worker, staged beside the session's D-Bus client.
 // No component or guest service is loaded on the default wasm path.
+import {startCliWire,type NativeCliInit} from './cliWire';
 import { NativeRpc } from './rpc';
 import { loadRegistry } from './registry';
 import { NativePortRuntime, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
@@ -24,6 +25,7 @@ const rpc=new NativeRpc(endpoint);
 let registry:NativePortRegistry|undefined,search='',runtime:NativePortRuntime|undefined;
 const cleanups:(()=>void|Promise<void>)[]=[];
 let disposed=false;
+const invocations=new Map<number,()=>void>();
 function requireRuntime():NativePortRuntime{if(!runtime||disposed)throw Error('Native shell is not initialized');return runtime;}
 rpc.handle('prepare',async(value:string)=>{
 	if(registry)throw Error('Native shell already prepared');
@@ -67,7 +69,11 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
 		// A PID-returning guest launch requires the kernel registration seam.
 		// Do not return an invented PID for a worker-owned view.
-		if(runtime?.replaces(argv[0]))throw Error('Native PID registration is not available for '+argv[0]);
+		if(registry?.route(search,argv)==='gui'){
+			const result=await requireRuntime().launchInstance(argv);
+			if(result?.pid===undefined)throw Error('Native controller did not register a PID');
+			return result.pid;
+		}
 		return rpc.call<number>('guest.spawn',[argv,options]);
 	};
 	const statusIcons:StatusIcons={
@@ -88,13 +94,22 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	};
 	const notificationName='org.freedesktop.Notifications',notificationPath='/org/freedesktop/Notifications';
 	const services:PlatformServices={
-		fs,env,xfconf,garcon,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,
+		fs,env,xfconf,garcon,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,windowState:wm.windowState,
+		guestAuthorityFs(pid){
+			return {
+				page:(op,path,data)=>rpc.call('guest.authority.page',[pid,op,path,data]),
+				request:(requestPid,op,a,b,payload)=>{
+					if(requestPid!==pid)return Promise.reject(Error('Guest authority PID mismatch'));
+					return rpc.call('guest.authority.request',[pid,op,a,b,payload]);
+				},
+			};
+		},
 		launcher:{
 			spawn,
 			async launch(entry,options){
 				let argv=desktopExec(entry,options);
 				if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
-				if(!await runtime?.launch(argv))await spawn(argv,{cwd:entry.pathDirectory});
+				await spawn(argv,{cwd:entry.pathDirectory});
 			},
 			async openUri(uri){await spawn(['xfce-open',uri]);},
 		},
@@ -117,6 +132,23 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	};
 	runtime=new NativePortRuntime(registry,search,{
 		services,connectDBus,readDBusBody:readBody,
+		registerProcess:(id,argv)=>rpc.call<number>('process.register',[id,argv]),
+		scopeProcessServices(pid,shared){
+			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
+			return {services:{...shared,fs},dispose:()=>fs.dispose()};
+		},
+		unregisterProcess:(id,pid,code,signal)=>rpc.call<void>('process.unregister',[id,pid,code,signal]),
+		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),
+		async listenNativeIce(path,accept){
+			const {port1,port2}=new MessageChannel();
+			let closed=false;
+			const close=()=>{if(closed)return;closed=true;port1.postMessage('close');port1.close();};
+			port1.onmessage=event=>{const connection=event.data;if(!closed)accept(connection);else connection.port?.close();};
+			port1.onmessageerror=close;
+			try{await rpc.call('session.ice.listen',[path,port2],[port2]);}
+			catch(error){close();port2.close();throw error;}
+			return close;
+		},
 		async installSessionEnvironment(environment){
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
@@ -126,6 +158,15 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});
 });
+rpc.handle('cli.start',(init:NativeCliInit,port:MessagePort)=>{
+	const active=requireRuntime();
+	if(invocations.has(init.pid))throw Error('Duplicate native CLI invocation');
+	const cancel=startCliWire(init,port,io=>active.runCli(io),()=>{
+		invocations.delete(init.pid);rpc.emit('cli.finished',[init.pid]);
+	});
+	invocations.set(init.pid,cancel);
+});
+rpc.on('process.exited',(id,pid,code,signal)=>requireRuntime().processExited(id,pid,code,signal));
 rpc.handle('startService',(id:NativePortId)=>requireRuntime().startService(id));
 rpc.handle('startBoot',()=>requireRuntime().startBoot());
 rpc.handle('launch',(argv:string[])=>requireRuntime().launch(argv));
@@ -133,5 +174,6 @@ rpc.handle('view.receive',(id,message)=>requireRuntime().receive(id,message));
 rpc.handle('view.closed',(id,geometry)=>requireRuntime().viewClosed(id,geometry));
 rpc.handle('dispose',async()=>{
 	if(disposed)return;disposed=true;
+	for(const cancel of invocations.values())cancel();
 	try{await runtime?.dispose();}finally{for(const cleanup of cleanups.reverse())await cleanup();}
 });

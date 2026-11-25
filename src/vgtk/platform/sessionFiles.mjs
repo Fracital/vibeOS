@@ -9,16 +9,18 @@ const clean=path=>{
 export function createSessionFiles(rootfs,files,kernel,home){
 	const dirs=new Map(rootfs.index.dirs),links=new Map(rootfs.index.links.map(([p,m,t])=>[p,{mode:m,target:t}]));
 	const mutable=path=>under(path,home)||under(path,'/tmp');
-	const proc=(op,path)=>{
+	const proc=(op,path,callerPid)=>{
+		if(typeof kernel.readProc==='function')return kernel.readProc(op,path,callerPid);
 		const service=kernel.procfs;
+		if(typeof service?.readPage==='function')return service.readPage(op,path,callerPid);
 		if(!service?.mounts)throw Error('Guest procfs page access unavailable');
 		const mount=service.mounts().find(([p])=>under(path,p));
 		if(!mount)throw Error('ENOENT: '+path);
-		let node=service.node(mount[1],0);
-		for(const part of path.slice(mount[0].length).split('/').filter(Boolean))node=service.lookup(node,part,0);
-		if(op==='stat')return service.attr(node,0);
+		let node=service.node(mount[1],callerPid);
+		for(const part of path.slice(mount[0].length).split('/').filter(Boolean))node=service.lookup(node,part,callerPid);
+		if(op==='stat')return service.attr(node,callerPid);
 		if(op==='list'&&node.kind==='dir')return node.entries().map(([n])=>n);
-		if(op==='read'&&node.kind==='file')return new TextEncoder().encode(node.text(0));
+		if(op==='read'&&node.kind==='file')return new TextEncoder().encode(node.text(callerPid));
 		throw Error('Unsupported procfs operation: '+op+' '+path);
 	};
 	const resolve=(path,followFinal=true)=>{
@@ -35,13 +37,13 @@ export function createSessionFiles(rootfs,files,kernel,home){
 		}
 		throw Error('ELOOP: '+path);
 	};
-	return async(op,requested,data)=>{
+	return async(op,requested,data,callerPid=0)=>{
 		let path=clean(requested);
 		const readOnly=['read','text','list','stat','exists'].includes(op);
 		if(mutable(path))return files.page(op,path,data);
 		if(under(path,'/proc')||under(path,'/sys')){
 			if(!readOnly)throw Error('EROFS: '+path);
-			return proc(op,path);
+			return proc(op,path,callerPid);
 		}
 		path=resolve(path,op!=='stat');
 		if(mutable(path))return files.page(op,path,data);
