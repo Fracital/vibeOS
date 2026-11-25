@@ -66,6 +66,9 @@ const stateUndecorated = 1 << 7;
 // xfce4-about, an XfceTitledDialog with gtk-dialogs-use-header): its vibeOS
 // window has no titlebar, so there is one title bar, GTK's
 const stateClientDecorated = 1 << 8;
+// a panel that reserves the screen edge it touches (xfce4-panel's
+// enable-struts with autohide off, published by vibeos-gtk-frame.c)
+const stateStruts = 1 << 9;
 
 // GdkWindowTypeHint values that get no vibeOS frame
 const hintDesktop = 7;
@@ -253,6 +256,9 @@ export interface GtkWmShellSurfaceInfo {
 	width: number;
 	height: number;
 	mapped: boolean;
+	// the panel reserves the screen edge it touches ("Reserve space on
+	// borders" on, autohide off): the workarea leaves its geometry out
+	struts: boolean;
 }
 
 export interface GtkWmSession {
@@ -573,6 +579,10 @@ class GtkWmRuntime {
 	}
 
 	private applyRegistry(id: number, entry: RegistryEntry, previous: RegistryEntry | undefined): void {
+		// the panel's "Reserve space on borders" or autohide changed
+		const overlay = this.overlays.has(id) ? this.page.surfaces[id] : undefined;
+		if (overlay != null && ((entry.state ^ (previous?.state ?? 0)) & stateStruts) !== 0)
+			this.publishShell(overlay, overlay.visible);
 		const framed = this.framed.get(id);
 		if (framed == null) return;
 		// the owner was not known when the window opened
@@ -782,6 +792,7 @@ class GtkWmRuntime {
 			width: surface.width,
 			height: surface.height,
 			mapped,
+			struts: kind === 'panel' && ((registry?.state ?? 0) & stateStruts) !== 0,
 		};
 	}
 

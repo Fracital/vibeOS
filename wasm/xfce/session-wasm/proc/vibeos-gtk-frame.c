@@ -139,13 +139,35 @@ static const char wm_css[] =
  * "vibeos-broadway-flags" into the state it sends broadwayd, and its
  * set_type_hint publishes the state again
  * (wasm/xfce/xfw-broadway/gdkwindow-broadway-toplevels.inc.c). The bits are
- * BROADWAY_TOPLEVEL_STATE_UNDECORATED and _CLIENT_DECORATED of
+ * BROADWAY_TOPLEVEL_STATE_UNDECORATED, _CLIENT_DECORATED and _STRUTS of
  * broadway-toplevel-protocol.h; broadwayd passes the low 16 bits through. */
 #define BROADWAY_FLAGS_KEY "vibeos-broadway-flags"
 #define STATE_UNDECORATED (1u << 7)
 #define STATE_CLIENT_DECORATED (1u << 8)
-#define DECORATION_BITS (STATE_UNDECORATED | STATE_CLIENT_DECORATED)
+#define STATE_STRUTS (1u << 9)
+#define PUBLISHED_BITS (STATE_UNDECORATED | STATE_CLIENT_DECORATED | STATE_STRUTS)
 #define DECORATION_KEY "vibeos-gtk-wm-decoration"
+
+/* xfce4-panel's PanelWindow reserves the screen edge it is snapped to
+ * (_NET_WM_STRUT_PARTIAL on X11) when its "enable-struts" property, the
+ * "Reserve space on borders" option, is on and autohide is off
+ * (panel_window_screen_struts_edge () in panel/panel-window.c). Broadway has
+ * no struts, so that decision is published as STATE_STRUTS, and the panel's
+ * geometry is the strut. Both properties are bound to the panel's xfconf
+ * channel, so the bit follows the setting. */
+static gboolean
+reserves_edge (GtkWindow *window)
+{
+	GObjectClass *klass = G_OBJECT_GET_CLASS (window);
+	gboolean struts = FALSE;
+	guint autohide = 1;
+
+	if (g_object_class_find_property (klass, "enable-struts") == NULL
+	    || g_object_class_find_property (klass, "autohide-behavior") == NULL)
+		return FALSE;
+	g_object_get (window, "enable-struts", &struts, "autohide-behavior", &autohide, NULL);
+	return struts && autohide == 0;
+}
 
 static void
 publish_decoration (GtkWindow *window)
@@ -156,10 +178,12 @@ publish_decoration (GtkWindow *window)
 
 	if (gdk_window == NULL)
 		return;
+	if (reserves_edge (window))
+		bits |= STATE_STRUTS;
 	flags = GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (gdk_window), BROADWAY_FLAGS_KEY));
-	if ((flags & DECORATION_BITS) == (bits & DECORATION_BITS))
+	if ((flags & PUBLISHED_BITS) == (bits & PUBLISHED_BITS))
 		return;
-	flags = (flags & ~DECORATION_BITS) | (bits & DECORATION_BITS);
+	flags = (flags & ~PUBLISHED_BITS) | (bits & PUBLISHED_BITS);
 	g_object_set_data (G_OBJECT (gdk_window), BROADWAY_FLAGS_KEY, GUINT_TO_POINTER (flags));
 	gdk_window_set_type_hint (gdk_window, gdk_window_get_type_hint (gdk_window));
 }
@@ -171,6 +195,14 @@ wm_realized (GtkWidget *widget,
              gpointer   data)
 {
 	publish_decoration (GTK_WINDOW (widget));
+}
+
+static void
+wm_struts_changed (GObject    *object,
+                   GParamSpec *pspec,
+                   gpointer    data)
+{
+	publish_decoration (GTK_WINDOW (object));
 }
 
 /* The decision is taken at the first show only: from then on the window is
@@ -195,6 +227,11 @@ remember_decoration (GtkWindow *window)
 		bits |= STATE_CLIENT_DECORATED;
 	g_object_set_data (G_OBJECT (window), DECORATION_KEY, GUINT_TO_POINTER (bits));
 	g_signal_connect_after (window, "realize", G_CALLBACK (wm_realized), NULL);
+	if (g_object_class_find_property (G_OBJECT_GET_CLASS (window), "enable-struts") != NULL)
+	{
+		g_signal_connect (window, "notify::enable-struts", G_CALLBACK (wm_struts_changed), NULL);
+		g_signal_connect (window, "notify::autohide-behavior", G_CALLBACK (wm_struts_changed), NULL);
+	}
 }
 
 static void

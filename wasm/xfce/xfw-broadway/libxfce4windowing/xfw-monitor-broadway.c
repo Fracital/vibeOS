@@ -8,7 +8,9 @@
  * across changes the way xfw-monitor-x11.c keeps them across XRandR
  * updates. The connector names ("Broadway-0") are made up here: GTK 3 has
  * no connector for Broadway monitors, and xfw_monitor_get_gdk_monitor ()
- * then falls back to the display's only GdkMonitor.
+ * then falls back to the display's only GdkMonitor. The work area is the
+ * monitor minus the edges the panels reserve (_xfw_screen_broadway_get_workarea
+ * () in xfw-screen-broadway.c): xfdesktop lays out its icons in it.
  *
  * Copyright (c) 2026 vibeOS contributors.
  *
@@ -26,6 +28,7 @@
 
 #include "xfw-monitor-broadway.h"
 #include "xfw-monitor-private.h"
+#include "xfw-screen-broadway.h"
 #include "xfw-screen-private.h"
 
 struct _XfwMonitorBroadway {
@@ -72,7 +75,7 @@ steal_monitor_by_connector(GList **monitors, const gchar *connector) {
 }
 
 static void
-monitor_update(XfwMonitor *monitor, GdkMonitor *gdkmonitor, gint index) {
+monitor_update(XfwScreen *screen, XfwMonitor *monitor, GdkMonitor *gdkmonitor, gint index) {
     gint scale = MAX(1, gdk_monitor_get_scale_factor(gdkmonitor));
     const gchar *make = gdk_monitor_get_manufacturer(gdkmonitor);
     const gchar *model = gdk_monitor_get_model(gdkmonitor);
@@ -98,8 +101,8 @@ monitor_update(XfwMonitor *monitor, GdkMonitor *gdkmonitor, gint index) {
     physical.height *= scale;
     _xfw_monitor_set_logical_geometry(monitor, &logical);
     _xfw_monitor_set_physical_geometry(monitor, &physical);
-    /* broadwayd reserves no panel struts: the work area is the page */
-    gdk_monitor_get_workarea(gdkmonitor, &workarea);
+    /* GDK's work area is the whole page: broadwayd knows no struts */
+    _xfw_screen_broadway_get_workarea(XFW_SCREEN_BROADWAY(screen), &logical, &workarea);
     _xfw_monitor_set_workarea(monitor, &workarea);
 
     gchar *identifier = _xfw_monitor_build_identifier(make, model, NULL, xfw_monitor_get_connector(monitor));
@@ -131,7 +134,7 @@ _xfw_monitor_broadway_refresh(XfwScreen *screen, GdkDisplay *display) {
         }
         g_free(connector);
 
-        monitor_update(monitor, gdkmonitor, i);
+        monitor_update(screen, monitor, gdkmonitor, i);
         if (primary == NULL && gdk_monitor_is_primary(gdkmonitor)) {
             primary = monitor;
         }

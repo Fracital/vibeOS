@@ -48,9 +48,15 @@ Once both shell surfaces are available, the native shell controller hides the
 legacy panels, Applications Menu, wallpaper and desktop icons. It does not
 replace or move the HTML windows layer. Existing windows keep their bounds
 when they already fit. The workarea for HTML and framed GTK windows is
-recomputed from the native panels' actual edge struts. With the default native
-layout this reserves the top panel and the bottom panel's 49-pixel height. A
-maximized HTML window therefore verifies the native workarea directly.
+recomputed from the native panels' actual edge struts. A panel reserves its
+edge only when xfce4-panel would set a strut on X11
+(`panel_window_screen_struts_edge ()`): its "Reserve space on borders" option
+(`/panels/panel-N/enable-struts`, on by default) is on and autohide is off.
+With the default native layout this reserves the top panel's 27 pixels; the
+bottom panel autohides intelligently (autohide-behavior 1), so it reserves
+nothing and maximized windows reach the bottom edge under it. A maximized
+HTML window therefore verifies the native workarea directly. See "Panel
+struts" in `docs/GTK_WINDOW_MANAGER.md`.
 
 When the native session ends, its native surfaces and GTK windows are removed
 and the legacy shell becomes visible again. Surviving HTML windows keep their

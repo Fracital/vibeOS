@@ -868,7 +868,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const nativePanelWorkarea = (): PanelInsets => {
 		const next: PanelInsets = {top: 0, right: 0, bottom: 0, left: 0};
 		for(const {surface} of shellSurfaces.values()){
-			if(surface.kind !== 'panel' || !surface.mapped)continue;
+			// a panel with "Reserve space on borders" off or with autohide
+			// reserves nothing, as xfwm4 reads no strut from it
+			if(surface.kind !== 'panel' || !surface.mapped || !surface.struts)continue;
 			const right = surface.x + surface.width;
 			const bottom = surface.y + surface.height;
 			if(surface.width >= surface.height){

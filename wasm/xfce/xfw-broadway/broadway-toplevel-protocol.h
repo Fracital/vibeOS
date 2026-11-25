@@ -80,6 +80,12 @@ typedef enum {
    * gtk_window_set_titlebar): vibeOS manages it without a titlebar of its
    * own. Published by vibeos-gtk-frame.c as well. */
   BROADWAY_TOPLEVEL_STATE_CLIENT_DECORATED = 1 << 8,
+  /* a panel that reserves the screen edge it touches: xfce4-panel's
+   * enable-struts ("Reserve space on borders") with autohide off, the rule
+   * of panel_window_screen_struts_edge (). Its geometry is the strut; the
+   * work area of libxfce4windowing's monitors and of vibeOS leaves it out.
+   * Published by vibeos-gtk-frame.c. */
+  BROADWAY_TOPLEVEL_STATE_STRUTS = 1 << 9,
   BROADWAY_TOPLEVEL_STATE_ACTIVE = 1 << 16,      /* broadwayd keyboard focus */
   BROADWAY_TOPLEVEL_STATE_VISIBLE = 1 << 17,     /* surface shown in the browser */
   BROADWAY_TOPLEVEL_STATE_MODAL = 1 << 18        /* upstream SET_MODAL_HINT */

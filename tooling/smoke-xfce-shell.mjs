@@ -374,9 +374,14 @@ const launchFromNativeMenu = async (appId, desktopId = null, shotName) => {
 	return path.map((step) => step.name).join(' > ');
 };
 const nativePanel = (list) => list.filter((top) => top.type_hint === DOCK && top.visible).sort((a, b) => a.y - b.y)[0];
+// Toplevel registry state bits from broadway-toplevel-protocol.h
+const STATE_STRUTS = 1 << 9;
+// Only a panel with xfce4-panel's "Reserve space on borders" (enable-struts)
+// on and autohide off publishes STATE_STRUTS; the default bottom panel
+// autohides, so it reserves nothing.
 const nativePanelWorkarea = (list) => {
 	const area = {top: 0, right: 0, bottom: 0, left: 0};
-	for(const panel of list.filter((top) => top.type_hint === DOCK && top.visible)){
+	for(const panel of list.filter((top) => top.type_hint === DOCK && top.visible && (top.state & STATE_STRUTS) !== 0)){
 		const right = panel.x + panel.width;
 		const bottom = panel.y + panel.height;
 		const horizontal = panel.width >= panel.height;
@@ -395,6 +400,15 @@ const tasklistPoint = async (index) => {
 	return {x: panel.x + 200 + index * 200, y: panel.y + Math.round(panel.height / 2)};
 };
 const shellWindow = async (id) => (await shellState()).windows.find((win) => win.id === id);
+const sessionCall = (js) => tab.eval(`(async () => {
+	for(const frame of document.querySelectorAll('iframe')){
+		try {
+			const session = frame.contentWindow.vibeosSession;
+			if(session)return await (${js})(session);
+		}catch(error){return String(error);}
+	}
+	return 'no session';
+})()`);
 const checkLite = async () => {
 	await navigate(liteOrigin);
 	await pause(1000);
@@ -622,6 +636,20 @@ const runNativeSuite = async () => {
 	for(const name of ['xfce4-panel', 'xfdesktop', 'mousepad'])assert.equal(running.filter((proc) => proc.name === name).length, 1, `one ${name} process`);
 	if(running.some((proc) => proc.name === 'xfce4-session'))assert.equal(running.filter((proc) => proc.name === 'xfce4-session').length, 1, 'one xfce4-session process');
 	pass(`native Applications Menu ${mousePath} started mousepad[${mousepad.proc.pid}] as "${mousepad.dom.title}" with its native icon and identity; one session, panel, desktop and Mousepad, no duplicate entries, launchers or HTML stand-ins; screenshot ${await tab.shot('09-native-mousepad.png')}`);
+
+	// Panel struts: the top panel reserves its edge, the autohiding bottom
+	// panel reserves nothing, and xfce4-panel's own enable-struts setting
+	// ("Reserve space on borders") takes the reservation away and back.
+	const strutArea = await workarea();
+	assert.ok(strutArea.top > 0, `the top panel reserves the top edge: ${JSON.stringify(strutArea)}`);
+	assert.deepEqual(strutArea, nativePanelWorkarea(await nativeToplevels()), 'the HTML workarea is the edges the struts panels reserve');
+	const setStruts = (on) => sessionCall(`(session) => session.xfconfQuery(['-c', 'xfce4-panel', '-p', '/panels/panel-1/enable-struts', '-n', '-t', 'bool', '-s', '${on}'])`);
+	assert.equal((await setStruts(false))?.code, 0, 'xfconf-query sets panel-1 enable-struts false');
+	const released = await poll('panel-1 to release its strut', async () => ({panel: nativePanel(await nativeToplevels()), area: await workarea()}), (value) => (value.panel.state & STATE_STRUTS) === 0 && value.area.top === 0, T(15000));
+	const releasedShot = await tab.shot('09c-struts-off.png');
+	assert.equal((await setStruts(true))?.code, 0, 'xfconf-query sets panel-1 enable-struts true');
+	await poll('panel-1 to reserve its edge again', workarea, (value) => JSON.stringify(value) === JSON.stringify(strutArea), T(15000));
+	pass(`panel struts reserve ${JSON.stringify(strutArea)}; enable-struts false on panel-1 gave ${JSON.stringify(released.area)} and true restored it; screenshot ${releasedShot}`);
 
 	const log = await nativeLog();
 	await writeFile(join(shots, 'session-log.txt'), log.join('\n') + '\n');

@@ -28,6 +28,8 @@ G_DECLARE_FINAL_TYPE(XfwScreenBroadway, xfw_screen_broadway, XFW, SCREEN_BROADWA
 /* NULL once the connection to broadwayd is lost */
 XfwBroadwayConnection *_xfw_screen_broadway_get_connection(XfwScreenBroadway *screen);
 XfwWorkspace *_xfw_screen_broadway_get_workspace(XfwScreenBroadway *screen);
+/* GEOMETRY minus the edges the panels reserve */
+void _xfw_screen_broadway_get_workarea(XfwScreenBroadway *screen, const GdkRectangle *geometry, GdkRectangle *workarea);
 
 G_END_DECLS
 

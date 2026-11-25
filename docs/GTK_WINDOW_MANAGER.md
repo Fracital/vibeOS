@@ -236,6 +236,35 @@ dialog DIALOG, the drop-down xfce4-terminal NORMAL and undecorated,
 xfce4-appfinder NORMAL (undecorated with `/hide-window-decorations`), every
 other window NORMAL or DIALOG.
 
+## Panel struts
+
+On X11 xfce4-panel sets `_NET_WM_STRUT_PARTIAL` on its window, and xfwm4
+shrinks `_NET_WORKAREA` by it. Broadway has neither, so the shim publishes
+`BROADWAY_TOPLEVEL_STATE_STRUTS` (bit 9) on a DOCK window that would reserve
+its edge: its `enable-struts` property ("Reserve space on borders" in the
+panel preferences, on by default) is true and its `autohide-behavior` is 0,
+the rule of `panel_window_screen_struts_edge ()`. The shim watches both
+properties (`notify::enable-struts`, `notify::autohide-behavior`) and
+publishes the state again when either changes. The three readers of the
+workarea all use that bit and the same edge rule (a horizontal panel touching
+the top or bottom edge, a vertical one touching the left or right edge):
+
+- `gtkWm.ts` reports `struts` on the panel's shell surface, and
+  `nativePanelWorkarea ()` in `desktop.ts` sets the `--vo-workarea-*`
+  properties from the panels that have it. Maximized HTML and GTK windows
+  fill that area, and the Broadway root (`d` message) is its size.
+- The Broadway backend of libxfce4windowing (`xfw-screen-broadway.c`) keeps
+  the mapped DOCK toplevels with the bit and sets each `XfwMonitor`'s
+  workarea from them (`_xfw_screen_broadway_get_workarea ()`). xfdesktop
+  lays its icons out in that workarea, so the Home icon is below the top
+  panel.
+- `tooling/smoke-xfce-shell.mjs` turns `/panels/panel-1/enable-struts` off
+  and on with xfconf-query and checks that the workarea follows.
+
+libxfce4windowing is built by `build-xfce-deps.sh` into
+`.parity/xfce-deps/prefix`, so a change to its Broadway backend needs that
+stage and then a relink of the session's gtk-shell module.
+
 ## Input
 
 - **Pointer.** Each surface canvas forwards its mouse events to the upstream

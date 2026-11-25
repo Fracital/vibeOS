@@ -57,6 +57,9 @@ struct _XfwScreenBroadway {
     GList *windows;  /* opening order */
     GList *windows_stacked;  /* bottom-most first */
     guint32 active_id;
+    /* toplevel id -> GdkRectangle (owned) of each mapped panel that reserves
+     * its screen edge (BROADWAY_TOPLEVEL_STATE_STRUTS) */
+    GHashTable *struts;
 
     struct {
         GList *minimized;
@@ -107,7 +110,73 @@ static void
 xfw_screen_broadway_init(XfwScreenBroadway *screen) {
     screen->windows_by_id = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_object_unref);
     screen->host_windows = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    screen->struts = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     screen->next_host_id = 0x80000000u;
+}
+
+/* Broadway has no _NET_WM_STRUT_PARTIAL, so the panel publishes that it
+ * reserves its edge as a toplevel state bit (vibeos-gtk-frame.c) and its
+ * geometry is the strut. The monitors' work areas follow every change of
+ * that set, as xfw-monitor-x11.c follows _NET_WORKAREA. INFO is NULL for a
+ * removed toplevel. */
+static void
+update_strut(XfwScreenBroadway *bscreen, guint32 id, const XfwBroadwayToplevelInfo *info) {
+    GdkRectangle *previous = g_hash_table_lookup(bscreen->struts, GUINT_TO_POINTER(id));
+    gboolean reserves = info != NULL
+                        && info->type_hint == GDK_WINDOW_TYPE_HINT_DOCK
+                        && (info->state & BROADWAY_TOPLEVEL_STATE_MAPPED)
+                        && !(info->state & BROADWAY_TOPLEVEL_STATE_MINIMIZED)
+                        && (info->state & BROADWAY_TOPLEVEL_STATE_STRUTS);
+
+    if (reserves) {
+        if (previous != NULL && gdk_rectangle_equal(previous, &info->geometry)) {
+            return;
+        }
+        g_hash_table_insert(bscreen->struts, GUINT_TO_POINTER(id), g_memdup2(&info->geometry, sizeof(GdkRectangle)));
+    } else if (!g_hash_table_remove(bscreen->struts, GUINT_TO_POINTER(id))) {
+        return;
+    }
+    _xfw_monitor_broadway_refresh(XFW_SCREEN(bscreen), bscreen->display);
+}
+
+void
+_xfw_screen_broadway_get_workarea(XfwScreenBroadway *bscreen, const GdkRectangle *geometry, GdkRectangle *workarea) {
+    gint top = 0, bottom = 0, left = 0, right = 0;
+    GHashTableIter iter;
+    gpointer value;
+
+    /* the edge a panel touches, as nativePanelWorkarea () in
+     * src/dom/desktop.ts measures it for maximized vibeOS windows */
+    g_hash_table_iter_init(&iter, bscreen->struts);
+    while (g_hash_table_iter_next(&iter, NULL, &value)) {
+        const GdkRectangle *panel = value;
+        gint panel_right = panel->x + panel->width;
+        gint panel_bottom = panel->y + panel->height;
+        gint geometry_right = geometry->x + geometry->width;
+        gint geometry_bottom = geometry->y + geometry->height;
+
+        if (panel_right <= geometry->x || panel->x >= geometry_right
+            || panel_bottom <= geometry->y || panel->y >= geometry_bottom) {
+            continue;
+        }
+        if (panel->width >= panel->height) {
+            if (panel->y <= geometry->y) {
+                top = MAX(top, panel_bottom - geometry->y);
+            } else if (panel_bottom >= geometry_bottom) {
+                bottom = MAX(bottom, geometry_bottom - panel->y);
+            }
+        } else {
+            if (panel->x <= geometry->x) {
+                left = MAX(left, panel_right - geometry->x);
+            } else if (panel_right >= geometry_right) {
+                right = MAX(right, geometry_right - panel->x);
+            }
+        }
+    }
+    workarea->x = geometry->x + left;
+    workarea->y = geometry->y + top;
+    workarea->width = MAX(1, geometry->width - left - right);
+    workarea->height = MAX(1, geometry->height - top - bottom);
 }
 
 static void
@@ -212,6 +281,7 @@ xfw_screen_broadway_finalize(GObject *obj) {
     }
     g_hash_table_destroy(bscreen->host_windows);
     g_hash_table_destroy(bscreen->windows_by_id);
+    g_hash_table_destroy(bscreen->struts);
 
     G_OBJECT_CLASS(xfw_screen_broadway_parent_class)->finalize(obj);
 }
@@ -341,6 +411,7 @@ toplevel_info(gpointer data, const XfwBroadwayToplevelInfo *info) {
     XfwScreen *screen = XFW_SCREEN(bscreen);
     XfwWindowBroadway *window = g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(info->id));
 
+    update_strut(bscreen, info->id, info);
     if (window != NULL) {
         _xfw_window_broadway_update(window, info);
         return;
@@ -676,6 +747,7 @@ remove_window(XfwScreenBroadway *bscreen, XfwWindowBroadway *window) {
     const gchar *host_id = _xfw_window_broadway_get_host_id(window);
 
     g_object_ref(window);
+    update_strut(bscreen, id, NULL);
     if (host_id != NULL) {
         g_hash_table_remove(bscreen->host_windows, host_id);
     }
