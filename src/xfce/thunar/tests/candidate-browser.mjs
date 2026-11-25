@@ -113,6 +113,7 @@ try{
      result.diff=await savePair(join(results,engine+'-'+dpr+'x-window'),reference,candidate);
      console.log(engine,dpr,JSON.stringify(result.diff));
     }catch(error){result.error=String(error.stack??error);console.error(result.error);try{result.diagnostic=await browser.page.eval('({body:document.body.innerText.slice(-4000),frames:[...document.querySelectorAll("iframe")].map(f=>({src:f.src,body:f.contentDocument?.body?.innerText.slice(-2000)}))})');await writeFile(join(results,engine+'-'+dpr+'x-error.png'),await browser.page.screenshot())}catch{}}
+    if(browser.page.console)result.console=browser.page.console;if(browser.page.errors)result.jsErrors=browser.page.errors;
     await writeFile(join(results,'summary.json'),JSON.stringify(outcomes,null,2));
    }
   }finally{await browser.close()}
