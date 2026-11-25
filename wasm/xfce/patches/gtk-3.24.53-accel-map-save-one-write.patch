@@ -1,0 +1,62 @@
+vibeOS: GtkAccelMap, save the whole accelerator map with one write ().
+
+Upstream: GTK 3.24.53 (xfce-demo/upstream/gtk3, commit
+f90db0289333c52b86b08060d6c5ee49742adb28), gtk/gtkaccelmap.c,
+sha256 5a55e8778bc583183fdac1c053c4ef9030cf090fdbeced4461473be7c9da208e.
+
+gtk_accel_map_save_fd () writes the header, then accel_map_print () writes
+each accelerator path with its own write (). In the vibeOS session every
+write () is a request to the page's file system, and each request moves
+the generation that every other process's cached lookups depend on.
+xfce4-terminal, Mousepad and Thunar save their maps through
+gtk_accel_map_save () with one request per line (xfdesktop has its own
+save, wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch).
+
+With the patch accel_map_print () appends to the GString of the header
+and gtk_accel_map_save_fd () writes it once. The file's bytes are the
+same as upstream's.
+
+--- a/gtk/gtkaccelmap.c
++++ b/gtk/gtkaccelmap.c
+@@ -715,10 +715,13 @@
+ 		 GdkModifierType accel_mods,
+ 		 gboolean        changed)
+ {
+-  GString *gstring = g_string_new (changed ? NULL : "; ");
+-  gint fd = GPOINTER_TO_INT (data);
++  /* vibeOS: append to the file's text, which gtk_accel_map_save_fd ()
++   * writes once, instead of one write () per entry */
++  GString *gstring = data;
+   gchar *tmp, *name;
+ 
++  if (!changed)
++    g_string_append (gstring, "; ");
+   g_string_append (gstring, "(gtk_accel_path \"");
+ 
+   tmp = g_strescape (accel_path, NULL);
+@@ -734,10 +737,6 @@
+   g_free (tmp);
+ 
+   g_string_append (gstring, "\")\n");
+-
+-  write_all (fd, gstring->str, gstring->len);
+-
+-  g_string_free (gstring, TRUE);
+ }
+ 
+ /**
+@@ -762,11 +761,11 @@
+   g_string_append (gstring, "; this file is an automated accelerator map dump\n");
+   g_string_append (gstring, ";\n");
+ 
++  gtk_accel_map_foreach (gstring, accel_map_print);
++
+   write_all (fd, gstring->str, gstring->len);
+-  
+-  g_string_free (gstring, TRUE);
+ 
+-  gtk_accel_map_foreach (GINT_TO_POINTER (fd), accel_map_print);
++  g_string_free (gstring, TRUE);
+ }
+ 
+ /**

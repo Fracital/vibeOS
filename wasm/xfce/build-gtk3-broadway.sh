@@ -44,6 +44,7 @@ gio_host_sha='d43dddb9b306cb8427bd383e100b8510da8cfa03b5968624f3787bc66a5a95b8'
 gtk_commit='f90db0289333c52b86b08060d6c5ee49742adb28'
 gtk_patches=(
 	"$root/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch 77b03f4e39af89fbcb8137e62c846dcca6eaaceee2da95ab6a9a40c6e4ad1c21"
+	"$root/patches/gtk-3.24.53-accel-map-save-one-write.patch 193b727f34c208d42d650ba4917b4da0aa946dbe3f06ca73bc2a26e0ea857bf1"
 )
 
 for required in \

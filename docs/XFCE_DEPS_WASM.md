@@ -114,6 +114,19 @@ reruns the GTK pkg-config link smoke. The patched
 `gdkkeys-broadway.c.o` in `libgdk-3.a` has one more store in that
 function than the unpatched one.
 
+**GTK: accelerator map saved with one write.**
+`wasm/xfce/patches/gtk-3.24.53-accel-map-save-one-write.patch` (SHA-256
+`193b727f34c208d42d650ba4917b4da0aa946dbe3f06ca73bc2a26e0ea857bf1`,
+against `gtk/gtkaccelmap.c` SHA-256
+`5a55e8778bc583183fdac1c053c4ef9030cf090fdbeced4461473be7c9da208e` of the
+same commit), applied second by `build-gtk3-broadway.sh`.
+`gtk_accel_map_save_fd ()` wrote the header and then one `write ()` per
+accelerator path. In the vibeOS session each `write ()` is a request to the
+page's file system that also moves the generation other processes' cached
+lookups depend on, so xfce4-terminal, Mousepad and Thunar saved their
+`accels.scm` with one request per line. The patch builds the file in the
+header's `GString` and writes it once; the bytes are the same.
+
 **libffi: function pointer cast emulation.**
 `wasm/xfce/patches/libffi-3.8.1-wasm-fpcast-emu.patch` (SHA-256
 `6cd68b4972654f2e8bf98310346488e84bbd136ac7e3bb5e19c3b8436e57ac4d`,

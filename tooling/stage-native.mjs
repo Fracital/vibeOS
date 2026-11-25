@@ -53,7 +53,7 @@ const buildTerminal = 'wasm/xfce/terminal-wasm/build-vte-terminal.sh';
 
 // every component linked into a staged module or packed into a data package
 const componentTable = {
-	gtk: { name: 'GTK', version: '3.24.53', license: 'LGPL-2.0-or-later', modified: ['wasm/xfce/broadway-wasm/patch-broadway-wasm.py (Broadway on wasm32)', 'wasm/xfce/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch (applied by wasm/xfce/build-gtk3-broadway.sh)'], url: 'https://gitlab.gnome.org/GNOME/gtk (branch gtk-3-24)', git: join(demo, 'upstream/gtk3'), texts: [[join(demo, 'upstream/gtk3/COPYING'), 'COPYING']] },
+	gtk: { name: 'GTK', version: '3.24.53', license: 'LGPL-2.0-or-later', modified: ['wasm/xfce/broadway-wasm/patch-broadway-wasm.py (Broadway on wasm32)', 'wasm/xfce/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch (applied by wasm/xfce/build-gtk3-broadway.sh)', 'wasm/xfce/patches/gtk-3.24.53-accel-map-save-one-write.patch (applied by wasm/xfce/build-gtk3-broadway.sh)'], url: 'https://gitlab.gnome.org/GNOME/gtk (branch gtk-3-24)', git: join(demo, 'upstream/gtk3'), texts: [[join(demo, 'upstream/gtk3/COPYING'), 'COPYING']] },
 	glib: { name: 'GLib (GLib, GObject, GIO, GModule)', version: '2.86.0', license: 'LGPL-2.1-or-later', modified: ['$XFCE_DEMO/patches/glib-wasm-*.patch (six patches, applied by $XFCE_DEMO/tooling/build-native-deps.sh)'], url: 'https://gitlab.gnome.org/GNOME/glib', git: join(demo, 'upstream/glib'), texts: [[join(demo, 'upstream/glib/COPYING'), 'COPYING']] },
 	pango: { name: 'Pango', version: '1.56.4', license: 'LGPL-2.0-or-later', url: 'https://download.gnome.org/sources/pango/1.56/pango-1.56.4.tar.xz', texts: [[join(fontChain, 'text-chain/fribidi-deps/pango-1.56.4/COPYING'), 'COPYING']] },
 	atk: { name: 'ATK', version: '2.38.0', license: 'LGPL-2.0-or-later', url: 'https://download.gnome.org/sources/atk/2.38/atk-2.38.0.tar.xz', texts: [[join(gtkBuild, 'atk/atk-2.38.0/COPYING'), 'COPYING']] },
@@ -256,7 +256,7 @@ const glibSession = { glib: { modified: [...glibDbus.glib.modified, 'wasm/xfce/s
 // the XFCE applications built after the shared GTK keymap and libffi fixes:
 // their chain also names those patches, the libffi build and the vibeOS user
 // database (vibeos-user.c) every one of them links
-const appScripts = [...xfceScripts, ...sessionScripts, buildLibffi, 'wasm/xfce/patches/libffi-3.8.1-wasm-fpcast-emu.patch', 'wasm/xfce/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch', 'wasm/xfce/session-wasm/proc/vibeos-user.c'];
+const appScripts = [...xfceScripts, ...sessionScripts, buildLibffi, 'wasm/xfce/patches/libffi-3.8.1-wasm-fpcast-emu.patch', 'wasm/xfce/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch', 'wasm/xfce/patches/gtk-3.24.53-accel-map-save-one-write.patch', 'wasm/xfce/session-wasm/proc/vibeos-user.c'];
 const appBuild = [buildGtk, buildLibffi, buildBroadway, buildDeps, buildDbus, buildSession];
 const selfDlsym = ['wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'];
 // the main window of a single-application runtime fills the frame (?fill=1)
