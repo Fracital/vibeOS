@@ -108,3 +108,29 @@ test('bookmarks preserve encoded paths, labels and invalid URI rejection',()=>{
 		{uri:'file:///home/user/Work%20Files',label:'Work Files'},{uri:'file:///tmp',label:undefined}
 	]);
 });
+test('view type changes preserve directory and selected URI, bind per-view zoom',async()=>{
+	const f=fixture(),v=f.view;
+	try{
+		await v.navigate('/home/xfce');await tick();
+		v.setSelectedFiles(['file:///home/xfce/Folder']);
+		assert.equal(v.snapshot().viewType,'ThunarDetailsView');
+		assert.equal(v.snapshot().iconSize,24);
+		v.setViewType('ThunarIconView');await tick();
+		assert.equal(v.snapshot().iconSize,64);
+		assert.equal(v.snapshot().zoomLevel,'THUNAR_ZOOM_LEVEL_100_PERCENT');
+		assert.deepEqual(v.snapshot().selected,['file:///home/xfce/Folder']);
+		assert.equal(v.snapshot().directory,'file:///home/xfce');
+		v.setViewType('ThunarCompactView');await tick();
+		assert.equal(v.snapshot().iconSize,16);
+		assert.deepEqual(v.snapshot().selected,['file:///home/xfce/Folder']);
+	}finally{f.dispose()}
+});
+test('icon view upstream wrap widths and compact layout parameters',()=>{
+	const {iconViewWrapWidth,iconViewLayout}=require('../thunar-icon-view.ts');
+	const {compactViewLayout}=require('../thunar-compact-view.ts');
+	assert.deepEqual([25,38,50,75,100,1600].map(n=>iconViewWrapWidth('THUNAR_ZOOM_LEVEL_'+n+'_PERCENT')),[48,64,72,112,128,128]);
+	assert.deepEqual(iconViewLayout('THUNAR_ZOOM_LEVEL_150_PERCENT',true),{orientation:'horizontal',width:-1,margin:5,layout:'rows',wrapWidth:128,maxChars:0,iconPadding:1});
+	assert.deepEqual(iconViewLayout('THUNAR_ZOOM_LEVEL_25_PERCENT',false,5,6),{orientation:'vertical',width:52,margin:3,layout:'rows',wrapWidth:48,maxChars:0,iconPadding:1});
+	assert.deepEqual(compactViewLayout(100),{orientation:'horizontal',width:-1,margin:3,layout:'columns',wrapWidth:-1,maxChars:100,iconPadding:2});
+	assert.equal(compactViewLayout(-1).maxChars,0);
+});

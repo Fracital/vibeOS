@@ -3,6 +3,9 @@
 // Single details window diagnostic. GtkMenuBar, GtkToolItem, GtkStatusbar and
 // GtkEntry icon-source APIs are pending in vgtk; use available widgets without
 // asserting geometry parity. Unsupported actions remain disabled.
+import { GtkStack } from '../../vgtk/widgets/stack';
+import { ThunarIconView } from './thunar-icon-view.view';
+import { ThunarCompactView } from './thunar-compact-view.view';
 import { GtkBox } from '../../vgtk/widgets/box';
 import { GtkButton } from '../../vgtk/widgets/button';
 import { GtkEntry } from '../../vgtk/widgets/entry';
@@ -25,7 +28,7 @@ type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
 	File:[['New Tab'],['New Window'],['Create Folder...'],['Open'],['Properties...'],['Close Window','close']],
 	Edit:[['Undo'],['Redo'],['Cut'],['Copy'],['Paste'],['Select All','select-all'],['Unselect All','select-none'],['Preferences...']],
-	View:[['Show Hidden Files','toggle-show-hidden'],['Show Menubar','toggle-menubar'],['Show Statusbar','toggle-statusbar'],['Reload','reload']],
+	View:[['Show Hidden Files','toggle-show-hidden'],['Show Menubar','toggle-menubar'],['Show Statusbar','toggle-statusbar'],['Reload','reload'],['Icon View','view-as-icons'],['Detailed List','view-as-detailed-list'],['Compact List','view-as-compact-list'],['Zoom In','zoom-in'],['Zoom Out','zoom-out'],['Normal Size','zoom-reset']],
 	Go:[['Back','back'],['Forward','forward'],['Open Parent','up'],['Home','home'],['File System','open-root'],['Open Location...','location']],
 	Bookmarks:[['Add Bookmark']],
 	Help:[['Contents'],['About']],
@@ -34,8 +37,8 @@ const actions:Record<string,[string,string?]> = {
 	back:['Back','back'],forward:['Forward','forward'],'open-parent':['Open Parent','up'],'open-home':['Home','home'],
 	search:['Search'],reload:['Reload','reload'],'show-hidden':['Show Hidden Files','toggle-show-hidden'],
 	'new-tab':['New Tab'],'new-window':['New Window'],'toggle-split-view':['Split View'],
-	undo:['Undo'],redo:['Redo'],'zoom-out':['Zoom Out'],'zoom-in':['Zoom In'],'zoom-reset':['Normal Size'],
-	'view-as-icons':['Icon View'],'view-as-detailed-list':['Detailed List'],'view-as-compact-list':['Compact List'],
+	undo:['Undo'],redo:['Redo'],'zoom-out':['Zoom Out','zoom-out'],'zoom-in':['Zoom In','zoom-in'],'zoom-reset':['Normal Size','zoom-reset'],
+	'view-as-icons':['Icon View','view-as-icons'],'view-as-detailed-list':['Detailed List','view-as-detailed-list'],'view-as-compact-list':['Compact List','view-as-compact-list'],
 	'view-switcher':['View as'],menu:['Menu'],
 };
 const escapeMarkup=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -51,8 +54,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	side.add(tree);pane.pack1(side,false,false);
 	const content=new GtkBox({orientation:'vertical',visible:true,hexpand:true,vexpand:true});
 	const details=new ThunarDetailsView((type,payload)=>context.send(type,payload));
+	const icons=new ThunarIconView((type,payload)=>context.send(type,payload));
+	const compact=new ThunarCompactView((type,payload)=>context.send(type,payload));
+	const viewStack=new GtkStack({hexpand:true,vexpand:true,visible:true});
+	viewStack.addNamed(details.scrolledWindow,'ThunarDetailsView');viewStack.addNamed(icons.scrolledWindow,'ThunarIconView');viewStack.addNamed(compact.scrolledWindow,'ThunarCompactView');
 	const status=new GtkLabel({visible:true,xalign:0,label:'  '});status.element.classList.add('g-statusbar');
-	content.packStart(details.scrolledWindow,true,true);content.packEnd(status,false,true);pane.pack2(content,true,false);
+	content.packStart(viewStack,true,true);content.packEnd(status,false,true);pane.pack2(content,true,false);
 	root.packStart(menubar);root.packStart(toolbar);root.packStart(pane,true,true);
 	context.root.append(root.element);
 	const location=new GtkEntry({visible:true,hexpand:true});
@@ -67,6 +74,9 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const run=(action:string)=>{
 		if(action==='close')context.requestClose();
 		else if(action==='location'){location.grabFocus();location.input.select()}
+		else if(action==='view-as-icons')context.send('view-type','ThunarIconView');
+		else if(action==='view-as-detailed-list')context.send('view-type','ThunarDetailsView');
+		else if(action==='view-as-compact-list')context.send('view-type','ThunarCompactView');
 		else context.send(action);
 	};
 	function openMenu(parent:GtkWidget,entries:MenuAction[]):void{
@@ -130,7 +140,10 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	}
 	function applyState(next:StandardViewState):void{
 		const directoryChanged=state?.directory!==next.directory;state=next;
-		details.applyState(next);status.setText(next.statusbarText);
+		if(next.viewType==='ThunarIconView')icons.applyState(next);
+		else if(next.viewType==='ThunarCompactView')compact.applyState(next);
+		else details.applyState(next);
+		viewStack.setVisibleChildName(next.viewType);status.setText(next.statusbarText);
 		if(directoryChanged){
 			path=next.fullParsedPath;
 			if(next.directory?.startsWith('file:')&&path&&!path.endsWith('/'))path+='/';
@@ -154,6 +167,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		else if(event.ctrlKey&&event.key.toLowerCase()==='h')action='toggle-show-hidden';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='m')action='toggle-menubar';
 		else if(event.key==='F5'||event.ctrlKey&&event.key.toLowerCase()==='r')action='reload';
+		else if(event.ctrlKey&&event.key==='1')action='view-as-icons';
+		else if(event.ctrlKey&&event.key==='2')action='view-as-detailed-list';
+		else if(event.ctrlKey&&event.key==='3')action='view-as-compact-list';
+		else if(event.ctrlKey&&(event.key==='+'||event.key==='='))action='zoom-in';
+		else if(event.ctrlKey&&event.key==='-')action='zoom-out';
+		else if(event.ctrlKey&&event.key==='0')action='zoom-reset';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='a'&&event.target!==location.input)action='select-all';
 		if(action){run(action);return true}
 	});
@@ -173,6 +192,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':status.setText(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;popup?.destroy();details.dispose();store.dispose();root.destroy()},
+		dispose(){disposed=true;popup?.destroy();details.dispose();icons.dispose();compact.dispose();store.dispose();root.destroy()},
 	};
 }

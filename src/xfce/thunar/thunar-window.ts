@@ -2,7 +2,7 @@
 // history, pane and preference binding). GPL-2.0-or-later; see THUNAR.LICENSE.
 // Diagnostic single details window. Tabs, split view, search, job actions,
 // device monitor, application ownership and window placement remain pending.
-import { createStandardViewSession } from './thunar-standard-view';
+import { createStandardViewSession, isThunarViewType } from './thunar-standard-view';
 import { ThunarShortcutsModel } from './thunar-shortcuts-model';
 import { localLocation } from './thunar-file';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
@@ -48,9 +48,19 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 					case 'window-init':
 						if(started)return;
 						started=true;shortcuts.start();
+						{
+							const preferred=prefs.getProperty<string>('default-view'),last=prefs.getProperty<string>('last-view');
+							view.setViewType(isThunarViewType(preferred)?preferred:isThunarViewType(last)?last:'ThunarIconView');
+						}
 						await view.navigate(typeof message.payload==='string'&&message.payload?message.payload:home);
 						await publish();return;
 					case 'home':await view.navigate(home);return;
+					case 'view-type':
+						if(isThunarViewType(message.payload)){view.setViewType(message.payload);await prefs.set('last-view',message.payload)}
+						return;
+					case 'zoom-in':await view.zoom(1);return;
+					case 'zoom-out':await view.zoom(-1);return;
+					case 'zoom-reset':await view.zoom(0);return;
 					case 'location-activate':{
 						if(typeof message.payload!=='string')return;
 						const text=message.payload.startsWith('~/')?home+message.payload.slice(1):message.payload==='~'?home:message.payload;

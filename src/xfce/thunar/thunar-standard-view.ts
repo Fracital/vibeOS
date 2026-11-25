@@ -13,10 +13,12 @@ import { ThunarTreeViewModel, type FileRow, type FileRowMetadata } from './thuna
 import { ThunarColumnModel } from './thunar-column-model';
 import { ThunarFileMetadata } from './thunar-file-metadata';
 import { ThunarPreferences, readLegacyConfiguration } from './thunar-preferences';
-import { columns, zoomLevelToIconSize, type ThunarColumn } from './thunar-enum-types';
+import { columns, zoomLevelToIconSize, zoomLevels, type ThunarColumn } from './thunar-enum-types';
 import { formatSize, getStatusbarTextForFiles, getStatusbarTextForSingleFile } from './thunar-util';
 import type { NavigatorFile, ThunarNavigator } from './thunar-navigator';
 
+export type ThunarViewType='ThunarDetailsView'|'ThunarIconView'|'ThunarCompactView';
+export const isThunarViewType=(value:unknown):value is ThunarViewType=>value==='ThunarDetailsView'||value==='ThunarIconView'||value==='ThunarCompactView';
 export interface DetailsColumnState { column:ThunarColumn; visible:boolean; width:number }
 export interface StandardViewState {
 	directory:string|null;
@@ -34,6 +36,10 @@ export interface StandardViewState {
 	canBack:boolean;
 	canForward:boolean;
 	statusbarText:string;
+	viewType:ThunarViewType;
+	zoomLevel:string;
+	textBesideIcons:boolean;
+	compactMaxChars:number;
 }
 interface StandardViewServices {
 	files:ThunarFileCache;
@@ -64,6 +70,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	private publishQueued=false;
 	private viewDisposed=false;
 	private loading=false;
+	private viewType:ThunarViewType='ThunarDetailsView';
 	private freeBytes:number|undefined;
 	private freeGeneration=0;
 	constructor(services:StandardViewServices) {
@@ -82,10 +89,10 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.model.connect('rows-changed',()=>{this.reconcileSelection();this.publish()});
 		this.model.connect('notify::loading',()=>this.setLoading(this.model.getLoading()));
 		this.columnModel.connect('columns-changed',()=>this.publish());
-		for(const name of ['last-details-view-zoom-level','misc-folder-item-count','last-show-hidden']){
+		for(const name of ['last-details-view-zoom-level','last-icon-view-zoom-level','last-compact-view-zoom-level','misc-folder-item-count','last-show-hidden']){
 			this.prefSignals.push(services.preferences.connect('notify::'+name,()=>this.requestMetadata()));
 		}
-		for(const name of ['last-details-view-fixed-columns','misc-single-click','misc-status-bar-active-info','misc-date-style','misc-date-custom-style','misc-file-size-binary']){
+		for(const name of ['last-details-view-fixed-columns','misc-single-click','misc-status-bar-active-info','misc-date-style','misc-date-custom-style','misc-file-size-binary','misc-text-beside-icons','misc-compact-view-max-chars']){
 			this.prefSignals.push(services.preferences.connect('notify::'+name,()=>this.publish()));
 		}
 	}
@@ -218,7 +225,23 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		const text=getStatusbarTextForFiles(this.model.getAllFiles(),options);
 		return this.freeBytes===undefined?text:text+'  |  Free space: '+formatSize(this.freeBytes,options.binary);
 	}
-	private iconSize():number{return zoomLevelToIconSize(this.services.preferences.getProperty('last-details-view-zoom-level'))}
+	getViewType():ThunarViewType{return this.viewType}
+	setViewType(type:ThunarViewType):void{
+		if(this.viewType===type)return;
+		this.viewType=type;this.requestMetadata();this.publish();
+	}
+	private zoomProperty():'last-details-view-zoom-level'|'last-icon-view-zoom-level'|'last-compact-view-zoom-level'{
+		return this.viewType==='ThunarIconView'?'last-icon-view-zoom-level':this.viewType==='ThunarCompactView'?'last-compact-view-zoom-level':'last-details-view-zoom-level';
+	}
+	private zoomLevel():string{return this.services.preferences.getProperty(this.zoomProperty())}
+	async zoom(delta:-1|0|1):Promise<void>{
+		const levels=zoomLevels.map(n=>'THUNAR_ZOOM_LEVEL_'+n+'_PERCENT');
+		const index=levels.indexOf(this.zoomLevel());
+		const defaultLevel=this.viewType==='ThunarIconView'?100:this.viewType==='ThunarCompactView'?25:38;
+		const next=delta===0?'THUNAR_ZOOM_LEVEL_'+defaultLevel+'_PERCENT':levels[Math.min(levels.length-1,Math.max(0,index+delta))];
+		await this.services.preferences.set(this.zoomProperty(),next);
+	}
+	private iconSize():number{return zoomLevelToIconSize(this.zoomLevel())}
 	requestMetadata():void {
 		const generation=++this.metadataGeneration;
 		const files=this.model.getAllFiles(),size=this.iconSize(),scale=this.services.scale();
@@ -250,7 +273,8 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 			sortColumn:this.model.getSortColumn(),sortOrder:this.model.getSortOrder(),iconSize:this.iconSize(),
 			fixedColumns:this.services.preferences.getProperty('last-details-view-fixed-columns'),
 			singleClick:this.services.preferences.getProperty('misc-single-click'),
-			canBack:this.history.hasBack(),canForward:this.history.hasForward(),statusbarText:this.statusbarText(),
+			canBack:this.history.hasBack(),canForward:this.history.hasForward(),statusbarText:this.statusbarText(),viewType:this.viewType,zoomLevel:this.zoomLevel(),
+			textBesideIcons:this.services.preferences.getProperty('misc-text-beside-icons'),compactMaxChars:this.services.preferences.getProperty('misc-compact-view-max-chars'),
 		};
 	}
 	private publish():void {
