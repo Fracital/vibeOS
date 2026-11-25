@@ -421,8 +421,13 @@ relink_saved() {
 	grep -q -- "-sEXPORT_NAME=$factory\b" "$work/$name-link.sh" || fail "$name: the saved link does not export $factory"
 }
 
+# A failed relink must not leave the previous link in $www: stage 4 would
+# stage it as if it were current (gtk-shell.wasm on 2026-11-25, when the
+# chain that ran stage 3 lost its exit status), so each link removes its
+# old output first and stage 4 reports "missing program" instead.
 link_saved() {
 	local name="$1" begin=$SECONDS
+	rm -f -- "$www/$name.js" "$www/$name.wasm"
 	relink_saved "$@"
 	bash "$work/$name-link.sh" > "$logs/$name-link.log" 2>&1 || {
 		grep -E 'error|undefined symbol|duplicate symbol' "$logs/$name-link.log" | head -30 >&2
@@ -441,6 +446,7 @@ link_saved() {
 link_shared() {
 	local module="$1" factory="$2" begin=$SECONDS entry name f link dir args=()
 	shift 2
+	rm -f -- "$www/$module.js" "$www/$module.wasm"
 	for name in "$@"; do
 		for entry in "${programs[@]}"; do
 			read -r f _ _ link dir <<< "$entry"

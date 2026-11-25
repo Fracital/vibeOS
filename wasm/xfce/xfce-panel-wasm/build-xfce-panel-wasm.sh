@@ -323,6 +323,12 @@ browser_flags=(
 )
 printf ' %q' "${browser_flags[@]}" >> "$work/browser-link.sh"
 echo >> "$work/browser-link.sh"
+# meson resolves the uninstalled libxfce4session-client-1.pc to the
+# diagnostic run directory, and build-xfce-deps.sh deletes that directory
+# two runs later. build-vibeos-session-wasm.sh replays this script
+# (relink.py), so it names the diagnostic symlink, which follows the
+# published run.
+sed -i -E 's|/xfce-deps/diagnostic-runs/[^/ ]+/|/xfce-deps/diagnostic/|g' "$work/browser-link.sh"
 begin=$SECONDS
 (cd "$work/build" && bash "$work/browser-link.sh") > "$log/browser-link.log" 2>&1 || {
 	grep -E 'error|undefined symbol|duplicate symbol' "$log/browser-link.log" | head -30 >&2

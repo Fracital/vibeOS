@@ -23,7 +23,11 @@ work="$repo/.parity/xfce-gtk3-build"
 gtk_build="$work/gtk-build"
 merged="$work/merged-prefix/lib"
 fc_prefix="$work/fontconfig-chain/prefix"
-out="$repo/.parity/broadway-wasm"
+# resolved, because the .pc files below record prefix=$out/prefix: run from a
+# worktree whose .parity/broadway-wasm is a symlink to the main checkout's,
+# the unresolved path put the worktree into the shared .pc, and every session
+# that linked through it used that worktree (2026-11-25)
+out="$(realpath -m -- "$repo/.parity/broadway-wasm")"
 www="$out/www"
 font_dir="${XFCE_BROADWAY_FONT_DIR:-/usr/share/fonts/truetype/dejavu}"
 broadway_js_pin='736e9237b8f2a1b3cdc1d2b0d9ff11433f6d452a78ddd6e452acda17477f1064'
