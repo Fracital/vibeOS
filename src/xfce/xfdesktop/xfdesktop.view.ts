@@ -26,7 +26,11 @@ function installStyles(root: HTMLElement): HTMLStyleElement {
 	style.textContent = `
 		.vgtk-xfdesktop {position:absolute;inset:0;overflow:hidden;user-select:none;touch-action:none}
 		.vgtk-xfdesktop-monitor {position:absolute;overflow:hidden;outline:none}
-		.vgtk-xfdesktop .g-xfdesktopiconview {position:absolute;overflow:visible;outline:none}
+		.vgtk-xfdesktop .g-XfdesktopIconView.view {position:absolute;overflow:visible;outline:none}
+		.vgtk-xfdesktop.theme-fallback .g-XfdesktopIconView.view {background-color:transparent}
+		.vgtk-xfdesktop.theme-fallback .g-XfdesktopIconView.view.label {background-color:transparent;border-radius:3px;color:var(--xfdesktop-selected-fg,HighlightText);text-shadow:1px 1px 2px black}
+		.vgtk-xfdesktop.theme-fallback .g-XfdesktopIconView.view.label.selected {background-color:var(--xfdesktop-selected-bg,Highlight)}
+		.vgtk-xfdesktop.theme-fallback .g-XfdesktopIconView.view.label.selected.backdrop {background-color:color-mix(in srgb,var(--xfdesktop-selected-bg,Highlight) 50%,transparent)}
 		.vgtk-xfdesktop .xfdesktop-cell {position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;box-sizing:border-box;outline:none;cursor:default}
 		.vgtk-xfdesktop .xfdesktop-cell .g-image {object-fit:contain;flex:none;pointer-events:none}
 		.vgtk-xfdesktop .xfdesktop-cell .g-label {max-width:100%;text-align:center;overflow:hidden;border-radius:4px;box-sizing:border-box;pointer-events:none}
@@ -72,7 +76,7 @@ class XfdesktopMonitorView {
 	constructor(private readonly owner: XfdesktopView, readonly monitorId: string) {
 		this.element.className = 'vgtk-xfdesktop-monitor';
 		this.element.dataset.monitorId = monitorId;
-		this.iconView.element.classList.add('view');
+		this.iconView.element.classList.add('view', 'g-XfdesktopIconView');
 		this.iconView.element.tabIndex = 0;
 		this.iconView.element.setAttribute('role', 'listbox');
 		this.iconView.element.setAttribute('aria-multiselectable', 'true');
@@ -453,6 +457,7 @@ export class XfdesktopView implements ViewProgram {
 	private readonly style: HTMLStyleElement;
 	private readonly monitors = new Map<string, XfdesktopMonitorView>();
 	private readonly mounts = new Map<string, () => void>();
+	private readonly themeObserver: MutationObserver;
 	private dialogUnmount?: () => void;
 	private menu?: GtkMenu;
 	private dialog?: GtkDialog;
@@ -462,11 +467,39 @@ export class XfdesktopView implements ViewProgram {
 		this.root.className = 'vgtk-xfdesktop';
 		this.style = installStyles(this.root);
 		context.root.append(this.root);
+		this.themeObserver = new MutationObserver(() => this.updateTheme());
+		this.themeObserver.observe(document.head, { childList: true });
+		this.updateTheme();
 		context.send('desktop-ready');
 	}
 
 	send<T>(type: string, value: T): void {
 		this.context.send(type, clone(value));
+	}
+
+	// xfdesktop_application_theme_changed: only install fallback styling if
+	// the current named GTK provider has no XfdesktopIconView rules.
+	private updateTheme(): void {
+		const provider = document.querySelector<HTMLStyleElement>('style[data-vgtk-theme]');
+		const fallback = !provider?.textContent?.includes('.g-XfdesktopIconView');
+		const roots = [this.root, ...[...this.monitors.values()].map(view => view.element.parentElement).filter((root): root is HTMLElement => !!root)];
+		for (const root of roots) root.classList.toggle('theme-fallback', fallback);
+		if (!fallback) return;
+		const probe = document.createElement('div');
+		probe.className = 'vgtk-theme';
+		probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
+		const selected = document.createElement('div');
+		selected.className = 'view selected g-treeview';
+		probe.append(selected);
+		document.body.append(probe);
+		const style = getComputedStyle(selected);
+		const foreground = style.color;
+		const background = style.backgroundColor;
+		probe.remove();
+		for (const root of roots) {
+			if (provider && foreground) root.style.setProperty('--xfdesktop-selected-fg', foreground);
+			if (provider && background && background !== 'rgba(0, 0, 0, 0)') root.style.setProperty('--xfdesktop-selected-bg', background);
+		}
 	}
 
 	private getMonitor(id: string): XfdesktopMonitorView {
@@ -482,6 +515,7 @@ export class XfdesktopView implements ViewProgram {
 				surface.append(monitor.element);
 				this.mounts.set(id, this.context.display.mountDesktop(this.context.id + ':' + id, surface, id));
 			} else this.root.append(monitor.element);
+			this.updateTheme();
 		}
 		return monitor;
 	}
@@ -621,6 +655,7 @@ export class XfdesktopView implements ViewProgram {
 		this.mounts.clear();
 		this.dialogUnmount?.();
 		this.dialogUnmount = undefined;
+		this.themeObserver.disconnect();
 		this.style.remove();
 		this.root.remove();
 	}

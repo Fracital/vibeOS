@@ -23,7 +23,7 @@ export class XfdesktopIconLabel extends GtkLabel {
 
 	constructor(label: string) {
 		super({ label, visible: true, wrap: true, ellipsize: 'end' });
-		this.element.classList.add('xfdesktop-icon-label');
+		this.element.classList.add('xfdesktop-icon-label', 'g-XfdesktopIconView', 'view', 'label');
 	}
 
 	configure(iconSize: number, style: IconCellStyle, fontSize: number | null, colors: LabelColors): void {
