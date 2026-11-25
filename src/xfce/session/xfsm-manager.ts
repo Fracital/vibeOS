@@ -18,7 +18,9 @@ export interface ManagerHooks extends ClientHooks {
 	clientRegistered?(client: XfsmClient): void;
 	stateChangedManager?(state: ManagerState): void;
 	shutdownCancelled?(): void;
-	storeSession?(properties: XfsmProperties[]): void;
+	storeSession?(properties: XfsmProperties[]): void | Promise<void>;
+	requestShutdown?(request: SaveRequest): void;
+	storeFailed?(error: unknown): void;
 	quit?(type: ShutdownType): void;
 	failedProperties?(properties: XfsmProperties): void;
 }
@@ -34,6 +36,9 @@ export class XfsmManager {
 	private shutdownType: ShutdownType = 'logout';
 	private readonly saveTimers = new Map<XfsmClient, ReturnType<typeof setTimeout>>();
 	private dieTimer?: ReturnType<typeof setTimeout>;
+	private completing = false;
+	private stopped = false;
+	private quitting = false;
 
 	constructor(hooks: ManagerHooks) { this.hooks = hooks; }
 
@@ -168,8 +173,11 @@ export class XfsmManager {
 			if (client.sms) client.transport.send({ type: 'save-yourself', ...request, shutdown: false });
 			client.setState(ClientState.SavingLocal);
 			this.startClientSaveTimeout(client);
+		} else if (request.shutdown && !request.fast) {
+			// XFSM_SHUTDOWN_ASK: never silently turn a request into logout.
+			if (this.hooks.requestShutdown) this.hooks.requestShutdown(request);
+			else client.transport.send({ type: 'shutdown-cancelled' });
 		} else {
-			// the upstream ASK dialog is handled by the worker's UI adapter.
 			this.saveYourselfGlobal(request, 'logout', false);
 		}
 	}
@@ -215,6 +223,7 @@ export class XfsmManager {
 		client.setState(ClientState.Disconnected);
 		this.cancelClientSaveTimeout(client);
 		if (force) client.transport.close();
+		if (!this.runningClients.includes(client) || this.stopped) return;
 		if (this.state === ManagerState.ShutdownPhase2) {
 			if (this.runningClients.every(cl => cl.state === ClientState.Disconnected)) this.quit();
 		} else {
@@ -257,15 +266,34 @@ export class XfsmManager {
 	}
 
 	completeSaveYourself(): void {
+		if (this.stopped || this.completing || (this.state !== ManagerState.Checkpoint && this.state !== ManagerState.Shutdown)) return;
 		if (this.checkClientsSaving() || this.maybeEnterPhase2()) return;
-		if (this.saveSession) this.hooks.storeSession?.(this.sessionProperties());
-		if (this.state === ManagerState.Checkpoint) {
-			this.setState(ManagerState.Idle);
-			for (const client of this.runningClients) {
-				client.setState(ClientState.Idle);
-				if (client.sms) client.transport.send({ type: 'save-complete' });
+		this.completing = true;
+		const finish = () => {
+			this.completing = false;
+			if (this.stopped) return;
+			if (this.state === ManagerState.Checkpoint) {
+				this.setState(ManagerState.Idle);
+				for (const client of this.runningClients) {
+					client.setState(ClientState.Idle);
+					if (client.sms) client.transport.send({ type: 'save-complete' });
+				}
+			} else this.performShutdown();
+		};
+		const failed = (error: unknown) => {
+			this.hooks.storeFailed?.(error);
+			if (this.state === ManagerState.Shutdown) {
+				this.setState(ManagerState.Checkpoint);
+				for (const client of this.runningClients) client.transport.send({ type: 'shutdown-cancelled' });
+				this.hooks.shutdownCancelled?.();
 			}
-		} else this.performShutdown();
+			finish();
+		};
+		try {
+			const stored = this.saveSession && this.hooks.storeSession?.(this.sessionProperties());
+			if (stored && typeof stored.then === 'function') void Promise.resolve(stored).then(finish, failed);
+			else finish();
+		} catch (error) { failed(error); }
 	}
 
 	private startClientSaveTimeout(client: XfsmClient): void {
@@ -286,12 +314,15 @@ export class XfsmManager {
 	}
 
 	private quit(): void {
+		if (this.quitting || this.stopped) return;
+		this.quitting = true;
 		clearTimeout(this.dieTimer);
 		this.dieTimer = undefined;
 		this.hooks.quit?.(this.shutdownType);
 	}
 
 	dispose(): void {
+		this.stopped = true;
 		clearTimeout(this.dieTimer);
 		for (const timer of this.saveTimers.values()) clearTimeout(timer);
 		this.saveTimers.clear();

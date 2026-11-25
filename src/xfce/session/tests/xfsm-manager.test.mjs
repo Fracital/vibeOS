@@ -68,3 +68,35 @@ test('shutdown waits for client disconnect and rejects new clients', () => {
 		assert.deepEqual(quits, ['restart']);
 	} finally { manager.dispose(); }
 });
+
+test('an async session save completes before Die and an unregistered close cannot repeat it', async () => {
+	let resolve;
+	let writes = 0;
+	const manager = new XfsmManager({ pid: 1, storeSession: () => { writes++; return new Promise(done => { resolve = done; }); } });
+	try {
+		manager.signalStartupDone();
+		const a = connect(manager);
+		const unregistered = manager.newClient({ send() {}, close() {} });
+		manager.saveYourselfGlobal({ saveType: 2, shutdown: true, interactStyle: 2, fast: false }, 'logout', true);
+		manager.saveYourselfDone(a.client, true);
+		manager.closeConnection(unregistered);
+		assert.equal(writes, 1);
+		assert.equal(manager.state, ManagerState.Shutdown);
+		assert.notEqual(a.messages.at(-1).type, 'die');
+		resolve();
+		await Promise.resolve();
+		assert.equal(a.messages.at(-1).type, 'die');
+	} finally { manager.dispose(); }
+});
+
+test('non-fast global client logout requires a confirmation handler', () => {
+	let requested;
+	const manager = new XfsmManager({ pid: 1, requestShutdown: request => { requested = request; } });
+	try {
+		manager.signalStartupDone();
+		const { client } = connect(manager);
+		manager.saveYourself(client, { saveType: 2, shutdown: true, interactStyle: 2, fast: false }, true);
+		assert.equal(requested.shutdown, true);
+		assert.equal(manager.state, ManagerState.Idle);
+	} finally { manager.dispose(); }
+});
