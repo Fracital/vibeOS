@@ -38,3 +38,5 @@ export * from './theme/fontMetrics';
 export * from './theme/fontDescription';
 export * from './widgets/textBuffer';
 export * from './widgets/textView';
+export * from './widgets/calendar';
+export * from './widgets/extra';

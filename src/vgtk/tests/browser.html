@@ -14,7 +14,7 @@ window.addEventListener('unhandledrejection', event => {
 </script>
 <script type="module">
 import {
-	GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
+	GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
 	GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
@@ -290,6 +290,29 @@ try {
 	textView.setProperty('editable',false);
 	textView.textElement.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertText',data:'X',cancelable:true,bubbles:true}));
 	assert(buffer.getText()==='A😀ZB','textview readonly rejects user edit');
+	const calendar=new GtkCalendar({year:2024,month:1,day:29,visible:true});box.add(calendar);
+	assert(calendar.element.querySelectorAll('.g-day:not(.other-month)').length===29,'calendar leap month');
+	let monthChanged=0;calendar.connect('month-changed',()=>monthChanged++);calendar.selectMonth(0,2025);
+	calendar.markDay(1);calendar.selectDay(1);
+	assert(monthChanged===1&&calendar.getDate().year===2025&&calendar.getDayIsMarked(1)&&calendar.element.querySelector('.marked.selected').textContent==='1','calendar date and marks');
+	const switcher=new GtkStackSwitcher({stack,visible:true});box.add(switcher);switcher.element.querySelector('button').click();
+	assert(stack.getProperty('visible-child-name')==='a','stack switcher selects child');
+	const revealer=new GtkRevealer({visible:true,'transition-type':'none'});box.add(revealer);
+	const revealed=new GtkLabel({label:'revealed',visible:true});revealer.add(revealed);
+	assert(getComputedStyle(revealed.element).display==='none','revealer hides child');
+	revealer.setRevealChild(true);assert(revealer.getChildRevealed()&&getComputedStyle(revealed.element).display!=='none','revealer shows child');
+	const info=new GtkInfoBar({visible:true,'message-type':'warning'});box.add(info);
+	let infoResponse;info.connect('response',(_,r)=>infoResponse=r);info.addButton('Retry',2).element.click();
+	assert(infoResponse===2&&info.element.classList.contains('warning'),'infobar response and message type');
+	const multiList=new GtkListBox({visible:true,'selection-mode':'multiple'});box.add(multiList);
+	const row1=new GtkListBoxRow({visible:true}),row2=new GtkListBoxRow({visible:true});multiList.add(row1);multiList.add(row2);multiList.selectRow(row1);multiList.selectRow(row2);
+	assert(multiList.getSelectedRows().length===2&&row2.getIndex()===1&&row1.isSelected(),'multiListbox multiple selection');
+	multiList.unselectAll();assert(!row1.isSelected(),'multiListbox deselect');
+	const expander=new GtkExpander({label:'Details',visible:true});box.add(expander);expander.add(new GtkLabel({label:'Detail',visible:true}));
+	expander.element.querySelector('button').click();assert(expander.getExpanded()&&!expander.element.querySelector('.g-content').hidden,'expander activate');
+	const formattedScale=new GtkScale({visible:true,value:5});box.add(formattedScale);
+	formattedScale.connect('format-value',(_,v)=>v+' seconds');formattedScale.setValue(7);
+	assert(formattedScale.element.querySelector('.g-value').textContent==='7 seconds','scale format-value');
 	const size = label.getPreferredWidth();
 	assert(size.natural >= size.minimum && size.natural > 0, 'intrinsic size');
 	box.destroy();
