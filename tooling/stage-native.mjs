@@ -305,6 +305,7 @@ const broadwayScripts = [
 	'wasm/xfce/broadway-wasm/patch-broadway-wasm.py',
 	'wasm/xfce/broadway-wasm/gdkdnd-local.inc.c',
 	'wasm/xfce/patches/gtk-3.24.53-broadway-damage.patch',
+	'wasm/xfce/broadway-wasm/gdkselection-local.inc.c',
 	'wasm/xfce/broadway-wasm/broadway-wasm-host.c',
 	'wasm/xfce/broadway-wasm/gtk-broadway-demo.c',
 ];
