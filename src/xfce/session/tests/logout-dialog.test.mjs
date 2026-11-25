@@ -45,3 +45,12 @@ test('worker rejects disabled actions, reports errors and closes on successful a
 	await worker.receive({ type: 'choose', payload: 'logout' });
 	assert.deepEqual(calls, ['restart', 'logout']);
 });
+
+test('real name comes from guest passwd, not the host or environment', async () => {
+	const { services } = setup();
+	services.fs = { readFile: async path => {
+		assert.equal(path, '/etc/passwd');
+		return new TextEncoder().encode('root:x:0:0:root:/root:/bin/sh\nguest:x:1000:1000:vibeOS User,Room:/home/guest:/bin/sh\n');
+	} };
+	assert.equal((await logoutModel(services)).title, 'Log out vibeOS User');
+});

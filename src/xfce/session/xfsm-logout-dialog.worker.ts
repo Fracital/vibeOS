@@ -35,8 +35,14 @@ export async function logoutModel(services: WorkerContext['services']): Promise<
 			second.push(await button(action, label, icon, fallback));
 	}
 	if (second.length) rows.push(second);
-	const realName = services.env.REALNAME;
-	const username = realName && realName !== 'Unknown' ? realName : services.env.USER || services.env.LOGNAME || 'user';
+	const login = services.env.USER || services.env.LOGNAME || 'user';
+	let realName = '';
+	try {
+		const passwd = new TextDecoder().decode(await services.fs.readFile('/etc/passwd'));
+		const gecos = passwd.split('\n').map(line => line.split(':')).find(fields => fields[0] === login)?.[4];
+		realName = (gecos ?? '').split(',')[0].replaceAll('&', login[0].toUpperCase() + login.slice(1));
+	} catch { /* g_get_real_name() falls back to the login name. */ }
+	const username = realName && realName !== 'Unknown' ? realName : login;
 	return { title: 'Log out ' + username, focus, rows };
 }
 

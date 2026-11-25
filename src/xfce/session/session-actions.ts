@@ -1,6 +1,6 @@
 // xfce4-session f6e8535b, xfsm-shutdown.c and xfsm-manager.c.
-// vibeOS adapter: logind, UPower, ConsoleKit and display manager calls
-// are replaced by injected virtual session actions, never host power calls.
+// Guest shutdown backend: the wasm guest has no logind, ConsoleKit or
+// display manager. Virtual desktop power actions remain separate.
 import type { SessionAction, SessionActions } from '../../vgtk/platform/types';
 export type { SessionAction, SessionActions } from '../../vgtk/platform/types';
 
@@ -24,6 +24,24 @@ export function createSessionActions(handlers: SessionActionHandlers): SessionAc
 			const handler = Object.hasOwn(actions, action) ? actions[action] : undefined;
 			if (typeof handler !== 'function') throw new Error('Session action unavailable: ' + action);
 			await handler();
+		},
+	};
+}
+
+// xfsm-shutdown.c: the guest has no system power backend. In particular,
+// the desktop's virtual restart/shutdown buttons do not establish a guest
+// logind capability.
+export function wasmGuestSessionActions(virtual: SessionActions): SessionActions {
+	return {
+		async capabilities() {
+			const { lock, logout } = await virtual.capabilities();
+			return { lock, logout, restart: false, shutdown: false,
+				suspend: false, hibernate: false, 'switch-user': false };
+		},
+		async invoke(action) {
+			if (action !== 'logout' && action !== 'lock')
+				throw new Error('Session action unavailable: ' + action);
+			await virtual.invoke(action);
 		},
 	};
 }

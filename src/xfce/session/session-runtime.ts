@@ -9,6 +9,7 @@ import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
 import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
 import { XfsmInhibitor, inhibitedSessionActions } from './xfsm-inhibitor.ts';
+import { wasmGuestSessionActions } from './session-actions.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
 export function portStream(port: MessagePort): IceStream {
@@ -46,7 +47,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	// reference before publishing the native panel adapter.
 	const previousActions = services.session;
 	const inhibitors = new XfsmInhibitor();
-	const lowLevel = inhibitedSessionActions(previousActions,inhibitors);
+	const lowLevel = inhibitedSessionActions(wasmGuestSessionActions(previousActions), inhibitors);
 	const channel = services.xfconf.channel('xfce4-session');
 	const sessionName = await channel.getProperty('/general/SessionName', 'Default') || 'Default';
 	// The boot adapter can inject the upstream display basename. A single
