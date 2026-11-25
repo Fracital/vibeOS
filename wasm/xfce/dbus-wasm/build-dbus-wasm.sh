@@ -107,8 +107,22 @@ resource_tool="$(PKG_CONFIG_LIBDIR="$tools_pc:$merged/pkgconfig" pkg-config --va
 export PATH="$(dirname "$resource_tool"):$PATH"
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$tools_pc:$merged/pkgconfig"
 
-complete() { [[ -s "$work/.stage-$1" ]]; }
-mark_complete() { printf 'complete\n' > "$work/.stage-$1"; }
+# a marker names the install prefix: one from a build for $prefix itself
+# does not count, and the stage is rebuilt for /usr
+complete() { [[ "$(cat "$work/.stage-$1" 2>/dev/null)" == 'complete prefix=/usr' ]]; }
+mark_complete() { printf 'complete prefix=/usr\n' > "$work/.stage-$1"; }
+# Xfconf and libxfce4util compile their install directories in (LOCALEDIR,
+# DATADIR, SYSCONFDIR). They are configured for /usr and /etc, the layout of
+# the vibeOS root file systems, and installed through a destdir whose usr
+# and etc lead into $prefix.
+dest="$work/destdir"
+mkdir -p "$dest" "$prefix/etc"
+ln -sfn "$prefix" "$dest/usr"
+ln -sfn "$prefix/etc" "$dest/etc"
+# __FILE__ of the patched GLib objects and the vibeOS sources, without the
+# build machine's checkout path (clang tries the longer prefix first)
+prefix_map=("-ffile-prefix-map=$repo/.parity/=" "-ffile-prefix-map=$repo/=")
+
 
 meson_build() {
 	local name="$1" stage="$2"
@@ -118,13 +132,15 @@ meson_build() {
 	tar -xf "$(ls "$work/sources/$name".tar.*)" -C "$work/src"
 	export PATH="$work/src/$name:$PATH"
 	meson setup "$work/build-$name" "$work/src/$name" \
-		--cross-file "$cross" --prefix="$prefix" --wrap-mode=nofallback \
+		--cross-file "$cross" --prefix=/usr --libdir=lib --wrap-mode=nofallback \
 		-Ddefault_library=static -Dc_args=-pthread \
 		'-Dc_link_args=-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1' "$@" \
 		> "$log/$stage-setup.log" 2>&1 || { tail -30 "$log/$stage-setup.log" >&2; return 1; }
 	meson compile -C "$work/build-$name" -j"$jobs" > "$log/$stage-compile.log" 2>&1 \
 		|| { tail -30 "$log/$stage-compile.log" >&2; return 1; }
-	meson install -C "$work/build-$name" --no-rebuild > "$log/$stage-install.log" 2>&1
+	meson install -C "$work/build-$name" --no-rebuild --destdir "$dest" > "$log/$stage-install.log" 2>&1
+	find "$prefix/lib/pkgconfig" -maxdepth 1 -type f -name '*.pc' \
+		-exec sed -i "s|^prefix=/usr\$|prefix=$prefix|" {} +
 }
 
 if ! complete util; then
@@ -152,9 +168,9 @@ for name in gdbusaddress gdbusdaemon; do
 done
 glib_compile() {
 	local file="$1" out="$2"
-	python3 -I - "$glib_build/compile_commands.json" "$file" "$out" <<'PY' > "$obj/$(basename "$out").cmd"
+	python3 -I - "$glib_build/compile_commands.json" "$file" "$out" "${prefix_map[@]}" <<'PY' > "$obj/$(basename "$out").cmd"
 import json, shlex, sys
-db, src, out = sys.argv[1:]
+db, src, out, *prefix_map = sys.argv[1:]
 name = src.rsplit('/', 1)[-1]
 for e in json.load(open(db)):
 	if e['file'].endswith('gio/' + name):
@@ -170,7 +186,7 @@ for e in json.load(open(db)):
 			if a == '-MD' or a == '-c' or a.endswith('gio/' + name):
 				continue
 			cleaned.append(a)
-		print(shlex.join(cleaned + ['-c', src, '-o', out]))
+		print(shlex.join(cleaned + prefix_map + ['-c', src, '-o', out]))
 		break
 else:
 	raise SystemExit('no compile command for ' + name)
@@ -184,14 +200,14 @@ glib_compile "$work/glib-patched/gdbusdaemon.c" "$obj/gdbusdaemon.o"
 
 # vibeOS sources
 # shellcheck disable=SC2046
-cflags=($(pkg-config --cflags gio-unix-2.0 libxfconf-0) -pthread -O2 -g -Wall)
+cflags=($(pkg-config --cflags gio-unix-2.0 libxfconf-0) -pthread -O2 -g -Wall "${prefix_map[@]}")
 : > "$log/vibeos-compile.log"
 for name in gdbus-wasm-transport gdbus-wasm-bus xfconf-probe; do
 	emcc "${cflags[@]}" -I"$here" -c "$here/$name.c" -o "$obj/$name.o" >> "$log/vibeos-compile.log" 2>&1 \
 		|| { cat "$log/vibeos-compile.log" >&2; exit 1; }
 done
 # the uid/gid every vibeOS process runs as (session-wasm/proc/vibeos-user.c)
-emcc -O2 -g -pthread -c "$here/../session-wasm/proc/vibeos-user.c" -o "$obj/vibeos-user.o" >> "$log/vibeos-compile.log" 2>&1 \
+emcc -O2 -g -pthread "${prefix_map[@]}" -c "$here/../session-wasm/proc/vibeos-user.c" -o "$obj/vibeos-user.o" >> "$log/vibeos-compile.log" 2>&1 \
 	|| { cat "$log/vibeos-compile.log" >&2; exit 1; }
 
 out="$work/www"

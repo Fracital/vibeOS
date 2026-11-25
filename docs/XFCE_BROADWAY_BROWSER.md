@@ -347,6 +347,13 @@ regains focus, so the `c` typed after returning to A replaces `aa`.
 Screenshots land in `.parity/broadway-wasm/screenshots/` and the module logs
 in `.parity/broadway-wasm/browser-log.txt` and `browser-log-split.txt`.
 
+Build paths: `build-broadway-wasm.sh` compiles the patched sources in
+`.parity/broadway-wasm/src` with `-ffile-prefix-map` for the checkout (as
+`$repo` and as its resolved path), so `__FILE__` in GLib's assertion
+messages is `broadway-wasm/src/gdkwindow-broadway.c`, not an absolute path,
+and GTK below it is configured for `/usr` (since 2026-11-25;
+`docs/NATIVE_INTEGRATION.md`, "Build machine paths in the modules").
+
 ## Optimized link
 
 Before this change every module was linked at `-O0`: Binaryen `-O2` after

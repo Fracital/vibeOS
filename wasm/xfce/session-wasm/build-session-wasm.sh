@@ -238,6 +238,9 @@ for e in json.load(open(sys.argv[1] + "/compile_commands.json")):
 	cmd="${cmd/-MD -MQ glib\/libglib-2.0.a.p\/gspawn-posix.c.o -MF glib\/libglib-2.0.a.p\/gspawn-posix.c.o.d/}"
 	cmd="${cmd/-o glib\/libglib-2.0.a.p\/gspawn-posix.c.o/-o $obj/gspawn-posix.o}"
 	cmd="${cmd/..\/..\/upstream\/glib\/glib\/gspawn-posix.c/$out/glib-patched/glib/gspawn-posix.c}"
+	# __FILE__ of the patched copy (it is under .parity) without the checkout
+	# path; clang tries the longer prefix first
+	cmd="$cmd -ffile-prefix-map=$repo/.parity/= -ffile-prefix-map=$repo/="
 	(cd "$glib_build" && eval "$cmd") > "$logs/gspawn-compile.log" 2>&1 ||
 		fail "compile patched gspawn-posix.c (see $logs/gspawn-compile.log)"
 	note "PASS GLib 2.86.0 gspawn-posix.c with $(basename "$gspawn_patch") (result $gspawn_out_sha)"
@@ -282,7 +285,7 @@ passwd_objects() {
 stage2() {
 	mkdir -p "$obj" "$www"
 	glib_objects
-	local cflags=(-O2 -g -pthread -I"$here/proc" -I"$prefix/include")
+	local cflags=(-O2 -g -pthread -I"$here/proc" -I"$prefix/include" "-ffile-prefix-map=$repo/=")
 	emcc "${cflags[@]}" -c "$here/proc/vibeos-proc.c" -o "$obj/vibeos-proc.o" 2> "$logs/proc-compile.log" ||
 		fail "vibeos-proc.c (see $logs/proc-compile.log)"
 	emcc "${cflags[@]}" -c "$here/proc/vibeos-proc-poll.c" -o "$obj/vibeos-proc-poll.o" 2>> "$logs/proc-compile.log" ||

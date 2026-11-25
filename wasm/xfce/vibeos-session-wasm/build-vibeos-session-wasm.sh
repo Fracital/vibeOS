@@ -156,8 +156,8 @@ xfconf_cache_object() {
 	cp "$deps/src/xfconf-4.21.2/xfconf/xfconf-cache.c" "$src/xfconf/"
 	patch -s -p1 -d "$src" < "$here/../patches/xfconf-4.21.2-cache-prefetched-misses.patch" ||
 		fail 'xfconf-4.21.2-cache-prefetched-misses.patch does not apply'
-	python3 -I - "$xb/compile_commands.json" "$src/xfconf/xfconf-cache.c" "$xfconf_cache_obj" > "$work/xfconf-cache-compile.sh" <<'PY' ||
-import json, shlex, sys
+	python3 -I - "$xb/compile_commands.json" "$src/xfconf/xfconf-cache.c" "$xfconf_cache_obj" "$repo" > "$work/xfconf-cache-compile.sh" <<'PY' ||
+import json, re, shlex, sys
 entries = [e for e in json.load(open(sys.argv[1])) if e['file'].endswith('/xfconf/xfconf-cache.c')]
 if len(entries) != 1:
 	sys.exit('no single compile command for xfconf-cache.c')
@@ -172,9 +172,16 @@ for n, a in enumerate(args):
 		continue
 	if a in ('-MD', '-c') or a == entries[0]['file']:
 		continue
-	out.append(a)
+	# build-xfce-deps.sh configures against its staging copy of the prefix
+	# (xfce-deps/staging/<live prefix>), which is renamed to the live prefix
+	# when the run passes: the recorded -I paths name a folder that is gone
+	out.append(re.sub(r'/\S*?/xfce-deps/staging(/\S*?/xfce-deps/prefix)', r'\1', a))
 print('cd ' + shlex.quote(entries[0]['directory']))
-print(shlex.join(out + ['-c', sys.argv[2], '-o', sys.argv[3]]))
+# the patched copy is under .parity: __FILE__ (g_return_if_fail) without
+# the checkout path; clang tries the longer prefix first
+repo = sys.argv[4]
+maps = ['-ffile-prefix-map=' + repo + '/.parity/=', '-ffile-prefix-map=' + repo + '/=']
+print(shlex.join(out + maps + ['-c', sys.argv[2], '-o', sys.argv[3]]))
 PY
 		fail 'no compile command for xfconf-cache.c'
 	bash "$work/xfconf-cache-compile.sh" >> "$logs/runtime-compile.log" 2>&1 ||
@@ -320,15 +327,22 @@ trees=(
 )
 # what the shell programs' trees have that the session does not take: their
 # demo home seeds (xfdesktop's sample Desktop files) and the session port's
-# user database (stage 2 writes the session's own)
-union_skip=(/home/xfce/Desktop /etc/passwd /etc/group)
+# user database (stage 2 writes the session's own). /etc/fonts is the
+# fontconfig chain's own configuration, which each tree copied when its
+# program was built: stage 2 takes it from the chain, so a tree built before
+# a fontconfig rebuild does not conflict with one built after it.
+union_skip=(/home/xfce/Desktop /etc/passwd /etc/group /etc/fonts)
+fc_etc="$gtk3/fontconfig-chain/prefix/etc/fonts"
 stage2() {
 	local root="$work/rootfs" t entry name f
 	for t in "${trees[@]}"; do
 		[[ -d "$t" ]] || fail "missing root file system $t"
 	done
 	rm -rf -- "$root"
-	python3 -I "$here/rootfs.py" union "$root" "${trees[@]}" --skip "${union_skip[@]}" > "$logs/rootfs.log" || fail "rootfs union (see $logs/rootfs.log)"
+	python3 -I "$here/rootfs.py" union "$root" "${trees[@]}" --skip "${union_skip[@]}" > "$logs/rootfs.log" 2>&1 || fail "rootfs union (see $logs/rootfs.log)"
+	[[ -s "$fc_etc/fonts.conf" ]] || fail "missing $fc_etc/fonts.conf (run build-gtk3-broadway.sh)"
+	mkdir -p "$root/etc/fonts"
+	cp -rL -- "$fc_etc/." "$root/etc/fonts/"
 	# one descriptor per program, and the aliases (xfrun4 is
 	# xfce4-appfinder started under that name, as upstream's symlink;
 	# Thunar is the session manager's spelling of thunar)

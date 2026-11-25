@@ -45,7 +45,13 @@ gtk_commit='f90db0289333c52b86b08060d6c5ee49742adb28'
 gtk_patches=(
 	"$root/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch 77b03f4e39af89fbcb8137e62c846dcca6eaaceee2da95ab6a9a40c6e4ad1c21"
 	"$root/patches/gtk-3.24.53-accel-map-save-one-write.patch 193b727f34c208d42d650ba4917b4da0aa946dbe3f06ca73bc2a26e0ea857bf1"
+	"$root/patches/gtk-3.24.53-broadway-cursor-theme.patch 6e9290235cce594cbb6073684a7ec03f402d68a564880f713288331da2a7dd0c"
+	"$root/patches/gtk-3.24.53-theme-png-check-assets.patch 2aa7662c311ea5d94fd0675719abf2de2ec6284b9d9a2756e1e458e88710ce5c"
 )
+# GTK compiles its install directories in (GTK_DATA_PREFIX, GTK_LIBDIR,
+# GTK_SYSCONFDIR, GTK_DATADIR, GTK_LOCALEDIR). They are /usr and /etc, the
+# layout of the vibeOS root file systems, never this build directory.
+gtk_prefix_dir=/usr
 
 for required in \
 	"$cross" "$demo/toolchains/emsdk/emsdk_env.sh" \
@@ -81,7 +87,7 @@ for pin in "${gtk_patches[@]}"; do
 done
 # the GTK source tree and build directory are named by the commit and the
 # patch pins, so a changed patch set never reuses an old build
-gtk_id="$(printf '%s\n' "$gtk_commit" "${gtk_patches[@]##* }" | sha256sum | cut -c1-12)"
+gtk_id="$(printf '%s\n' "$gtk_commit" "${gtk_patches[@]##* }" "prefix=$gtk_prefix_dir" | sha256sum | cut -c1-12)"
 echo "PASS pinned upstream GTK3 $gtk_commit with ${#gtk_patches[@]} patch(es) (build id $gtk_id), Cairo and Cairo Meson option fingerprints"
 
 # This mode checks source inputs and prints the plan, without creating
@@ -146,8 +152,14 @@ export PKG_CONFIG_SYSTEM_LIBRARY_PATH=''
 
 echo 'Building the complete pinned FreeType/Fontconfig/Pango/Cairo dependency chain'
 font_work="$work/fontconfig-chain"
-reset_incomplete fontconfig "$font_work"
-if ! complete fontconfig; then
+# the chain and the merged library directory are named by the chain's
+# scripts, so a changed script (compiled-in paths, flags) rebuilds both
+fc_id="$(cat "$root/build-fontconfig-wasm.sh" "$root/build-harfbuzz-wasm.sh" "$root/build-fribidi-pango.sh" | sha256sum | cut -c1-12)"
+if [[ -s "$work/.stage-fontconfig" && ! -s "$work/.stage-fontconfig-$fc_id" ]]; then
+	rm -f -- "$work/.stage-fontconfig" "$work/.stage-merged"
+fi
+reset_incomplete "fontconfig-$fc_id" "$font_work"
+if ! complete "fontconfig-$fc_id"; then
 	# This worker's existing source-pinned build supports a caller-specified
 	# working directory and writes all its own downloaded sources there.
 	XFCE_DEMO="$demo" XFCE_FONTCONFIG_WORKDIR="$font_work" \
@@ -155,7 +167,7 @@ if ! complete fontconfig; then
 			tail -45 "$work/fontconfig-chain.log" >&2
 			exit 1
 		}
-	mark_complete fontconfig
+	mark_complete "fontconfig-$fc_id"
 fi
 font_prefix="$font_work/prefix"
 fribidi_prefix="$font_work/text-chain/fribidi-deps/fribidi-prefix"
@@ -255,7 +267,7 @@ echo 'PASS pinned Cairo 1.18.7 PDF/PS/SVG target-only static headers and archive
 merged_prefix="$work/merged-prefix"
 merged_lib="$merged_prefix/lib"
 merged_pc="$merged_lib/pkgconfig"
-if ! complete merged; then
+if ! complete "merged-$fc_id"; then
 	rm -rf -- "$merged_prefix"
 	mkdir -p "$merged_pc"
 	shopt -s nullglob
@@ -272,7 +284,7 @@ if ! complete merged; then
 		echo 'Merged libcairo.a is not the upgraded PDF/PS/SVG archive' >&2
 		exit 1
 	}
-	mark_complete merged
+	mark_complete "merged-$fc_id"
 fi
 test -s "$merged_lib/libcairo.a"
 test -s "$merged_lib/libpangocairo-1.0.a"
@@ -368,7 +380,7 @@ echo 'Configuring pinned GTK3 Broadway, without host X11 or Wayland libraries'
 reset_incomplete "gtk-configure-$gtk_id" "$gtk_build"
 if ! complete "gtk-configure-$gtk_id"; then
 	meson setup "$gtk_build" "$gtk_tree" \
-		--wrap-mode=nofallback --cross-file "$cross" --prefix="$work/gtk-prefix" \
+		--wrap-mode=nofallback --cross-file "$cross" --prefix="$gtk_prefix_dir" --libdir=lib \
 		-Ddefault_library=static \
 		-Dx11_backend=false -Dwayland_backend=false -Dbroadway_backend=true \
 		-Dquartz_backend=false -Dwin32_backend=false \
@@ -412,7 +424,13 @@ if [[ "$full_build" == 1 ]]; then
 			echo "See logs and core archives in $work" >&2
 			exit 1
 		fi
-		meson install -C "$gtk_build" --no-rebuild > "$work/gtk-install-$gtk_id.log" 2>&1 || {
+		# installed for /usr: the destdir's usr and etc lead into gtk-prefix
+		gtk_dest="$work/gtk-destdir"
+		rm -rf -- "$gtk_dest"
+		mkdir -p "$gtk_dest" "$work/gtk-prefix/etc"
+		ln -s "$work/gtk-prefix" "$gtk_dest/usr"
+		ln -s "$work/gtk-prefix/etc" "$gtk_dest/etc"
+		meson install -C "$gtk_build" --no-rebuild --destdir "$gtk_dest" > "$work/gtk-install-$gtk_id.log" 2>&1 || {
 			tail -55 "$work/gtk-install-$gtk_id.log" >&2
 			exit 1
 		}

@@ -317,6 +317,16 @@ the `/native/broadway/` cases show the three sources:
   neutral prefix (for example `/usr` and `/etc/fonts`, which only exist in the
   Emscripten virtual file system) removes them.
 
+Status on 2026-11-25: the manifest and `PACKAGE_NAME` cases were fixed earlier,
+and the GTK chain rebuild of 2026-11-25 configures the chain for `/usr` and maps
+`__FILE__` out of `.parity` (`docs/NATIVE_INTEGRATION.md`, "Build machine paths
+in the modules"). `node tooling/check-production.mjs --cdp-port 9483` on that
+build: 27 passed, 1 failed, 5 warnings. `leaks.parity-paths` passes (16 files of
+`/native/session` failed it before); `leaks.build-host-paths` still warns about
+15 files, for the GLib prefix under `/home/dev/src/xfce-demo/build/prefix`. The
+one failure is `chromium.emulator` ("menu entry missing: Emulator"), there since
+53f09e2 hid the HTML launchers on the full build.
+
 ### `_headers`
 
 The current rules are correct for isolation and need no change for coverage:

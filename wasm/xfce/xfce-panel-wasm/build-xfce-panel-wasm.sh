@@ -238,7 +238,11 @@ plugin_flags() {
 		"-DPACKAGE_BUGREPORT=\"https://gitlab.xfce.org/panel-plugins/$name/-/issues\"" "-DGETTEXT_PACKAGE=\"$name\"" \
 		'-DPREFIX="/usr"' '-DBINDIR="/usr/bin"' '-DDATADIR="/usr/share"' '-DINCLUDEDIR="/usr/include"' '-DLIBDIR="/usr/lib"' \
 		'-DLIBEXECDIR="/usr/libexec"' '-DLOCALEDIR="/usr/share/locale"' '-DLOCALSTATEDIR="/var"' '-DSBINDIR="/usr/sbin"' \
-		'-DSYSCONFDIR="/etc"' -DHAVE_XFCE_REVISION_H=1
+		'-DSYSCONFDIR="/etc"' -DHAVE_XFCE_REVISION_H=1 \
+		"-ffile-prefix-map=$repo/.parity/=" "-ffile-prefix-map=$repo/="
+	# the plugin trees are under .parity and compiled by absolute path, so
+	# __FILE__ (g_return_if_fail, g_assert) needs the maps above; clang
+	# tries the longer prefix first
 }
 # compile_plugin OUT TREE C_FLAGS_FILE CXX_FLAGS_FILE SOURCE...
 compile_plugin() {

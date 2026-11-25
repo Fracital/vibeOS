@@ -42,6 +42,19 @@ for line in open(script).read().replace('\\\n', ' ').splitlines():
 if tokens is None:
 	sys.exit(f'{script}: no emcc command')
 
+# A saved link names its inputs by absolute path, in the checkout whose
+# build wrote it. They are read from this checkout's .parity instead: in the
+# checkout that wrote them nothing changes, and a checkout with its own
+# build of a dependency (a private GTK chain in a worktree whose other
+# .parity entries lead to the main checkout) links that build, not the one
+# the saved link was made against.
+parity = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), '.parity') + '/'
+tokens = [re.sub(r'(?:/[^/\s,=:]+)+?/\.parity/', lambda m: parity, t) for t in tokens]
+# Meson resolved the xfce4-session diagnostic's uninstalled .pc through the
+# diagnostic/ symlink, so a link names the timestamped run it was made
+# against; every xfce-deps run publishes a new one and prunes the old
+tokens = [re.sub(r'/xfce-deps/diagnostic-runs/[^/]+/', '/xfce-deps/diagnostic/', t) for t in tokens]
+
 runtime_names = {'vibeos-proc.o', 'vibeos-proc-poll.o', 'vibeos-kfd.o', 'vibeos-kpipe.o', 'vibeos-user.o', 'gspawn-posix.o'}
 drop_wraps = set(wraps) | {'exit'}
 drop_libs = {'-lidbfs.js', '-lnodefs.js'}

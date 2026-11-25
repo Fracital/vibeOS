@@ -261,42 +261,58 @@ is reported and not staged.
   names, so revalidation keeps a loader and its `.wasm` module from the same
   staged build.
 
-### Build machine paths in the modules (known, not fixed here)
+### Build machine paths in the modules
 
-`tooling/check-production.mjs` (`docs/PRODUCTION_CHECKS.md`) reports
-`/home/dev/...` and `.parity/...` strings in served files. The manifests no
-longer contain any (see Manifest above). The rest is inside the build outputs,
-which only a rebuild with the native build scripts changes: the Emscripten
-loaders carry the data package's absolute build path in `PACKAGE_NAME`
-(`/home/dev/src/vibeos/.parity/<build>/www/<program>.data`), and the `.wasm`
-modules and `.data` packages carry build prefixes (compiled-in source and
-sysconfdir paths, for example GTK's `GTK_SYSCONFDIR`, and fontconfig's
-configuration under `.parity/xfce-gtk3-build/`). As staged on 2026-11-23:
+`tooling/check-production.mjs` (`docs/PRODUCTION_CHECKS.md`) fails on a
+`.parity/` path in a served file (`leaks.parity-paths`) and warns on any
+other path of the build machine (`leaks.build-host-paths`). Since the GTK
+chain rebuild of 2026-11-25 no served file has a `.parity/` path
+(`grep -rlaF .parity/ dist` finds none; before it, 16 files of
+`/native/session` did, and 59 with the old per-app runtimes):
 
-| Runtime | Loaders with `PACKAGE_NAME` paths | `.wasm` with paths | `.data` with paths |
-| --- | --- | --- | --- |
-| `broadway` | `gtk-client.js` | 2 of 2 | 1 of 1 |
-| `xfce-panel` | `xfce4-panel.js`, `xfce4-about.js`, `xfce4-session-logout.js`, `gtk-client.js` | 8 of 8 | 4 of 4 |
-| `xfce-session` | `xfce4-session.js`, `xfce4-session-logout.js` | 7 of 8 | 2 of 2 |
-| `xfce-desktop` | `xfce4-session.js`, `xfce4-panel.js`, `xfce4-about.js`, `xfce4-session-logout.js` | 9 of 10 | 4 of 4 |
-| `xfdesktop` | `xfdesktop.js`, `gtk-client.js` | 6 of 6 | 2 of 2 |
-| `xfce-settings` | the four program loaders | 8 of 8 | 4 of 4 |
+- **Compiled-in prefixes.** fontconfig, Pango, GTK, the five xfce-deps
+  libraries (and the xfce4-session diagnostic build that provides
+  `libxfce4session-client-1.a`), xfconf in dbus-wasm and VTE are configured
+  for `--prefix=/usr` (with `/etc` and `/var`), the layout of the session's
+  root file system. Each installs with `meson install --destdir` into a
+  folder whose `usr`, `etc` (and `var`) are symlinks to the old install
+  prefix, so the consumers' paths did not change; only `prefix=` in the
+  `.pc` files is rewritten back to the install prefix. fontconfig's
+  generated `fonts.conf` names `/var/cache/fontconfig`, and the session
+  renders text with `FONTCONFIG_FILE` and `FONTCONFIG_PATH` unset (checked
+  2026-11-25).
+- **`__FILE__`.** Every compile of a source under `.parity` (Expat, the
+  broadway-wasm sources, the patched GLib files of dbus-wasm and
+  session-wasm, the xfconf cache object, the Whisker Menu and Docklike
+  plugins) passes `-ffile-prefix-map=$repo/.parity/=` and
+  `-ffile-prefix-map=$repo/=`; build-broadway-wasm.sh adds the same two
+  for the resolved checkout path, which differs when the checkout is
+  reached through a symlink.
+- **The session's `/etc/fonts`** comes from the fontconfig chain itself,
+  not from the per-program trees (`build-vibeos-session-wasm.sh`,
+  `union_skip`), so a tree built before a fontconfig rebuild does not bring
+  back the old configuration.
+- **Stage markers.** The xfce-deps markers and fingerprints, dbus-wasm's
+  markers and the GTK build id name the `/usr` prefix, so a checkout that
+  built for the `.parity` prefix rebuilds those stages.
 
-They reveal the build host's directory layout and user name, nothing that
-runs: `PACKAGE_NAME` is only the key of the preloaded package, and the
-loaders fetch the `.data` file by `REMOTE_PACKAGE_BASE` next to the loader.
-The fix belongs in the build scripts (`-ffile-prefix-map`, a relative
-`--preload-file` base, a relative sysconfdir).
+The chain, in order: `build-gtk3-broadway.sh`, `session-wasm/build-session-wasm.sh`
+`--stage=1` and `--stage=2`, `build-xfce-deps.sh`, `dbus-wasm/build-dbus-wasm.sh`,
+`broadway-wasm/build-broadway-wasm.sh`, `build-session-wasm.sh` `--stage=3`
+and `--stage=4`, `terminal-wasm/build-vte-terminal.sh`,
+`xfce-panel-wasm/build-xfce-panel-wasm.sh`, then
+`vibeos-session-wasm/build-vibeos-session-wasm.sh` stages 1 to 4. From empty
+build folders it took 11 minutes at `-j4` on devbox on 2026-11-25 (9 for
+the chain, 2 for the session), in a worktree with its own `.parity` for
+these builds.
 
-`node tooling/check-production.mjs --dist <build> --cdp-port 9436` after a
-build with all eleven runtimes staged, on 2026-11-23: 25 passed, 1 failed,
-6 warnings. The failure is still only `leaks.parity-paths`, now 121 served
-files (77 before the five new apps): loaders, `.wasm` modules and `.data`
-packages; no `manifest.json`, `NOTICE.txt` or `SOURCE-OFFER.txt` is among
-them. `leaks.build-host-paths` warns about the same 121 files. The table
-above covers the first six runtimes; the five new ones carry the same kinds
-of paths. Every Chromium check passes, including `chromium.native-gtk`, and
-the largest served file is `/native/mousepad/mousepad.wasm` (17.40 MiB).
+Still in `leaks.build-host-paths` (a warning; 15 files of `/native/session`
+on 2026-11-25): GLib and the base libraries from
+`/home/dev/src/xfce-demo/build/prefix` (94 strings over all modules), GTK's
+`broadway-output.c` from `/home/dev/src/xfce-demo/upstream/gtk3` in
+broadwayd, and `xfw-screen-broadway.c` of the libxfce4windowing Broadway
+backend, which `build-xfce-deps.sh` compiles from `wasm/xfce/xfw-broadway`
+without a prefix map, in wrapper-2.0.
 
 ## The GTK (native) app
 
@@ -814,11 +830,11 @@ commands.
 | --- | --- | --- | --- |
 | `WARNING: GnuTLS not enabled; data will be written to disk unencrypted!` (first line of every terminal) | VTE built without GnuTLS | `vte-0.76.6-wasm-notices.patch` | gone |
 | `PCRE2 library was built without JIT support` | no PCRE2 JIT exists for wasm | same patch | gone |
-| `Could not load a pixbuf from /org/gtk/libgtk/theme/Adwaita/assets/check-symbolic.svg` (and `bullet-symbolic.svg`) | no SVG pixbuf loader; the marks were already drawn from GTK's PNG twin | `gtk-3.24.53-theme-png-check-assets.patch`, prepared, needs a GTK rebuild | gone with the patch, marks pixel identical |
+| `Could not load a pixbuf from /org/gtk/libgtk/theme/Adwaita/assets/check-symbolic.svg` (and `bullet-symbolic.svg`) | no SVG pixbuf loader; the marks were already drawn from GTK's PNG twin | `gtk-3.24.53-theme-png-check-assets.patch`, in `gtk_patches` since the 2026-11-25 GTK rebuild | gone, marks pixel identical |
 | `Could not load a pixbuf from icon theme` (Settings Manager, About Xfce with a red X) | no `org.xfce.about` icon in the session's root file system | `build-appfinder-wasm.sh` installs libxfce4ui's PNGs | gone, icon shown |
 | `Thumbnailer Proxy Failed ... re-initialize` and `Failed to retrieve supported types` for every folder | no tumbler on the bus | Thunar's own preference: no thumbnails, as the system default of its channel | loop gone; one line per Thunar start |
 | `GLib-CRITICAL: g_strstr_len: assertion 'haystack != NULL' failed` | Thunar passes a NULL file system type | `thunar-c5787ce8-fs-type-null.patch` | gone |
-| `GtkSettings Cursor Theme: Unsupported GDK backend` | Broadway has no cursor themes | harmless; `gtk-3.24.53-broadway-cursor-theme.patch`, prepared, needs a GTK rebuild | gone with the patch |
+| `GtkSettings Cursor Theme: Unsupported GDK backend` | Broadway has no cursor themes | harmless; `gtk-3.24.53-broadway-cursor-theme.patch`, in `gtk_patches` since the 2026-11-25 GTK rebuild | gone |
 | `Failed to create file monitor ... Unable to find default local file monitor type` | GLib has no file monitor backend on wasm32 | not done (kernel work, below) | unchanged |
 | `libxfce4ui-Message: startup notification not supported for wayland sessions` | `xfce_spawn ()` on any display that is not X11 (`libxfce4ui/xfce-spawn.c:308`), once per process | left as is: a message, and true (no startup notification on Broadway) | unchanged |
 
@@ -897,9 +913,10 @@ bullet before any change.
 
 `wasm/xfce/patches/gtk-3.24.53-theme-png-check-assets.patch` names only the
 PNG (in `_common.scss` and in the checked-in `gtk-contained*.css`, which
-this build uses because Meson finds no sassc). It is prepared, not in
-`build-gtk3-broadway.sh`'s `gtk_patches` yet, since applying it is a GTK
-rebuild. Checked without one: GTK's resource regenerated from the patched
+this build uses because Meson finds no sassc). It is in
+`build-gtk3-broadway.sh`'s `gtk_patches` since the GTK rebuild of
+2026-11-25 (GTK build `b28d16586dcb`); after that rebuild the session and
+native smokes log no pixbuf warning. Checked before the rebuild: GTK's resource regenerated from the patched
 theme files (the same `glib-compile-resources` command regenerates the
 unpatched resource byte for byte), the two changed members
 (`meson-generated_.._gtkresources.c.o`, `gtksettings.c.o`) compiled with
@@ -985,9 +1002,9 @@ cursors have no images (`gdk_broadway_cursor_get_surface ()` returns NULL),
 `gdk_window_broadway_set_device_cursor ()` only records the cursor and the
 protocol has no cursor message, so the browser keeps its own pointer. The
 warning is harmless. `wasm/xfce/patches/gtk-3.24.53-broadway-cursor-theme.patch`
-(prepared with the theme patch, checked in the same scratch libgtk:
-xfce4-settings-manager no longer logs it) ignores the theme on a Broadway
-display.
+(in `gtk_patches` with the theme patch since the 2026-11-25 rebuild; the
+session and native smokes no longer log the warning) ignores the theme on a
+Broadway display.
 
 ### File monitors (not done here)
 
@@ -1041,20 +1058,13 @@ node tooling/stage-native.mjs                            # public/native/session
 VIBEOS_CDP_PORT=<port> node tooling/smoke-vibeos-native.mjs
 ```
 
-The two GTK patches need a GTK rebuild, with nothing else building: add
-them to `gtk_patches` in `wasm/xfce/build-gtk3-broadway.sh`
-
-```sh
-	"$root/patches/gtk-3.24.53-broadway-cursor-theme.patch 6e9290235cce594cbb6073684a7ec03f402d68a564880f713288331da2a7dd0c"
-	"$root/patches/gtk-3.24.53-theme-png-check-assets.patch 2aa7662c311ea5d94fd0675719abf2de2ec6284b9d9a2756e1e458e88710ce5c"
-```
-
-then run `bash wasm/xfce/build-gtk3-broadway.sh` and
-`bash wasm/xfce/build-xfce-deps.sh --gtk-stage` (see
-`docs/XFCE_DEPS_WASM.md`, "Shared GTK and libffi patches"), and relink
-every GTK program: each app's build, then the session build and staging
-above. The two patches apply in that order after the keymap patch to an
-export of GTK `f90db028`.
+The two GTK patches are in `gtk_patches` in
+`wasm/xfce/build-gtk3-broadway.sh` since 2026-11-25. They apply in this
+order after the keymap and accel-map patches to an export of GTK
+`f90db028`. A change to `gtk_patches` is a GTK rebuild: run
+`bash wasm/xfce/build-gtk3-broadway.sh` and the chain after it ("Build
+machine paths in the modules" lists it), then the session build and
+staging above.
 
 ## Xfconf bridge: design (not implemented)
 

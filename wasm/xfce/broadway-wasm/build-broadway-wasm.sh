@@ -17,6 +17,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
+repo_real="$(cd "$repo" && pwd -P)"
 demo="${XFCE_DEMO:-/home/dev/src/xfce-demo}"
 gtk_src="$demo/upstream/gtk3"
 work="$repo/.parity/xfce-gtk3-build"
@@ -75,6 +76,12 @@ common=(
 	-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -DPCRE2_STATIC -DG_LOG_USE_STRUCTURED=1
 	-DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_56 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_58
 	'-DGTK_VERSION="3.24.53"' -pthread -O2 -g
+	# __FILE__ (GLib's g_assert and g_return_if_fail messages) without the
+	# checkout path: src/ is under .parity (clang tries the longer prefix first).
+	# The sources are passed by their resolved path, which differs from $repo
+	# when the checkout is reached through a symlink (/home/dev/src/vibeOS).
+	"-ffile-prefix-map=$repo/.parity/=" "-ffile-prefix-map=$repo/="
+	"-ffile-prefix-map=$repo_real/.parity/=" "-ffile-prefix-map=$repo_real/="
 )
 gdk=(-DGDK_COMPILATION '-DG_LOG_DOMAIN="Gdk"')
 

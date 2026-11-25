@@ -187,7 +187,9 @@ stage2() {
 	# merged prefix and GTK 3 links it); -Bsymbolic-functions is a shared
 	# library option that wasm-ld does not have; $repo/wasm/xfce/session-wasm/proc has
 	# vibeos-vfork.h, which the patched spawn.cc uses for vfork ()
-	meson setup "$vte_build" "$vte_src" --cross-file "$cross" --prefix="$prefix" --libdir=lib \
+	# configured for /usr: VTE compiles its LOCALEDIR in, and the vibeOS
+	# root file systems have /usr/share/locale, never this build directory
+	meson setup "$vte_build" "$vte_src" --cross-file "$cross" --prefix=/usr --libdir=lib \
 		--wrap-mode=nofallback -Ddefault_library=static -Dprefer_static=true \
 		-Dc_args=-pthread "-Dcpp_args=-pthread -I$repo/wasm/xfce/session-wasm/proc" \
 		-Dgtk3=true -Dgtk4=false -Dgir=false -Dvapi=false -Ddocs=false -Dglade=false \
@@ -202,8 +204,16 @@ stage2() {
 		grep -E '^FAILED|error:' "$logs/vte-compile.log" | head -30 >&2
 		fail "VTE build (see $logs/vte-compile.log)"
 	}
-	meson install -C "$vte_build" --no-rebuild --tags devel > "$logs/vte-install.log" 2>&1 ||
+	# installed through a destdir whose usr and etc lead into $prefix, where
+	# the later stages and the session build read libvte-2.91.a and its .pc
+	local dest="$work/vte-destdir"
+	rm -rf -- "$dest"
+	mkdir -p "$dest" "$prefix/etc"
+	ln -s "$prefix" "$dest/usr"
+	ln -s "$prefix/etc" "$dest/etc"
+	meson install -C "$vte_build" --no-rebuild --tags devel --destdir "$dest" > "$logs/vte-install.log" 2>&1 ||
 		fail "VTE install (see $logs/vte-install.log)"
+	sed -i "s|^prefix=/usr\$|prefix=$prefix|" "$prefix/lib/pkgconfig/vte-2.91.pc"
 	[[ "$(pkg-config --modversion vte-2.91)" == 0.76.6 ]] || fail 'vte-2.91.pc not found'
 	note "PASS VTE 0.76.6 libvte-2.91.a in $((SECONDS - begin)) s ($(emar t "$prefix/lib/libvte-2.91.a" | wc -l) objects), vte-2.91.pc, patches $(basename "$vte_patch") $(basename "$vte_notices_patch")"
 }

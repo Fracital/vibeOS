@@ -14,6 +14,12 @@ target="$demo/build/prefix/lib/pkgconfig"
 prefix="$work/prefix"
 mkdir -p "$prefix"
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$target"
+# The work directory is under .parity; without this map, __FILE__ (Expat's
+# assert messages) put the build machine's .parity path into every module
+# that links the archive (check-production leaks.parity-paths).
+work_abs="$(cd "$work" && pwd)"
+work_real="$(cd "$work" && pwd -P)"
+prefix_map="-ffile-prefix-map=$work_abs/= -ffile-prefix-map=$work_real/="
 
 fetch() {
   local name="$1" url="$2" sha="$3" archive="$4" source="$5" meson_sha="${6:-}"
@@ -53,7 +59,7 @@ emcmake cmake -S "$work/expat/expat-2.7.3" -B "$work/expat-build" \
   -DCMAKE_INSTALL_PREFIX="$prefix" -DEXPAT_SHARED_LIBS=OFF \
   -DEXPAT_BUILD_TOOLS=OFF -DEXPAT_BUILD_TESTS=OFF \
   -DEXPAT_BUILD_EXAMPLES=OFF -DEXPAT_BUILD_DOCS=OFF \
-  -DCMAKE_C_FLAGS=-pthread > "$work/expat-setup.log" 2>&1
+  "-DCMAKE_C_FLAGS=-pthread $prefix_map" > "$work/expat-setup.log" 2>&1
 cmake --build "$work/expat-build" -j4 > "$work/expat-compile.log" 2>&1
 cmake --install "$work/expat-build" > "$work/expat-install.log" 2>&1
 test -s "$prefix/lib/libexpat.a"
@@ -69,16 +75,42 @@ meson install -C "$work/freetype-build" --no-rebuild > "$work/freetype-install.l
 test -s "$prefix/lib/libfreetype.a"
 echo 'PASS Emscripten wasm32 FreeType 2.13.3'
 
+# Fontconfig compiles its configuration, template, cache and XML paths in
+# (FC_CONFIG_PATH, FC_TEMPLATEDIR, FC_CACHEDIR) and writes them into
+# fonts.conf. Configured for /usr, /etc and /var, the defaults are the paths
+# the vibeOS root file systems have, not the build prefix. The install goes
+# through a destdir whose usr, etc and var lead into $prefix, so the
+# consumers find $prefix/etc/fonts and $prefix/lib as before.
 meson setup "$work/fontconfig-build" "$work/fontconfig/fontconfig-2.17.1" \
-  --wrap-mode=nofallback --cross-file "$cross" --prefix="$prefix" \
+  --wrap-mode=nofallback --cross-file "$cross" --prefix=/usr --libdir=lib \
+  --sysconfdir=/etc --localstatedir=/var \
   -Ddefault_library=static -Dxml-backend=expat -Ddoc=disabled \
   -Dnls=disabled -Dtests=disabled -Dtools=disabled \
   -Dcache-build=disabled -Dfontations=disabled \
   -Dc_args=-pthread -Dc_link_args=-pthread > "$work/fontconfig-setup.log" 2>&1
 meson compile -C "$work/fontconfig-build" -j4 > "$work/fontconfig-compile.log" 2>&1
-meson install -C "$work/fontconfig-build" --no-rebuild > "$work/fontconfig-install.log" 2>&1
+fc_dest="$work/fontconfig-destdir"
+rm -rf "$fc_dest"
+mkdir -p "$fc_dest" "$prefix/etc" "$prefix/var"
+ln -s "$prefix" "$fc_dest/usr"
+ln -s "$prefix/etc" "$fc_dest/etc"
+ln -s "$prefix/var" "$fc_dest/var"
+meson install -C "$work/fontconfig-build" --no-rebuild --destdir "$fc_dest" > "$work/fontconfig-install.log" 2>&1
+sed -i "s|^prefix=/usr\$|prefix=$prefix|" "$prefix/lib/pkgconfig/fontconfig.pc"
+# conf.d links name /usr/share/fontconfig/conf.avail; inside $prefix they
+# must lead to $prefix's copy, never to the build machine's /usr
+for link in "$prefix"/etc/fonts/conf.d/*.conf; do
+  [[ -L "$link" ]] || continue
+  ln -sfn "../../../share/fontconfig/conf.avail/$(basename "$(readlink "$link")")" "$link"
+done
 test -s "$prefix/lib/libfontconfig.a"
+test -s "$prefix/etc/fonts/fonts.conf"
 test "$(pkg-config --modversion fontconfig)" = '2.17.1'
+test "$(pkg-config --variable=prefix fontconfig)" = "$prefix"
+if grep -aF "$work" "$prefix/lib/libfontconfig.a" "$prefix/etc/fonts/fonts.conf" > /dev/null; then
+  echo "FAIL libfontconfig.a or fonts.conf names the build directory $work" >&2
+  exit 1
+fi
 echo 'PASS Emscripten wasm32 Fontconfig 2.17.1 with target Expat and FreeType'
 
 # Existing source-pinned HarfBuzz/FriBidi tools reproduce dependencies and
@@ -122,8 +154,11 @@ test -s "$prefix/lib/pkgconfig/cairo-ft.pc"
 echo 'PASS Emscripten wasm32 Cairo with real FreeType/Fontconfig font backend'
 
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$fribidi_prefix/lib/pkgconfig:$target"
+# Pango compiles its sysconfdir and libdir in (pango_get_sysconf_subdirectory,
+# pango_get_lib_subdirectory), and every GTK program links it: configured for
+# /usr, installed through the fontconfig destdir into $prefix.
 meson setup "$work/pango-build" "$pango_source" \
-  --wrap-mode=nofallback --cross-file "$cross" --prefix="$prefix" \
+  --wrap-mode=nofallback --cross-file "$cross" --prefix=/usr --libdir=lib \
   -Ddefault_library=static -Dintrospection=disabled -Ddocumentation=false \
   -Dbuild-testsuite=false -Dbuild-examples=false -Dxft=disabled \
   -Dc_args=-pthread -Dcpp_args=-pthread \
@@ -135,7 +170,14 @@ if ! meson compile -C "$work/pango-build" -j4 > "$work/pango-compile.log" 2>&1; 
   echo "Logs: $work"
   exit 1
 fi
-meson install -C "$work/pango-build" --no-rebuild > "$work/pango-install.log" 2>&1
+meson install -C "$work/pango-build" --no-rebuild --destdir "$fc_dest" > "$work/pango-install.log" 2>&1
+for pc in pango pangocairo pangofc pangoft2 pangoot; do
+  sed -i "s|^prefix=/usr\$|prefix=$prefix|" "$prefix/lib/pkgconfig/$pc.pc"
+done
+if grep -aqF "$work" "$prefix/lib/libpango-1.0.a"; then
+  echo "libpango-1.0.a names the build directory $work" >&2
+  exit 1
+fi
 echo 'PASS Pango 1.56.4 native wasm32 static archives compiled'
 
 # Record strict-signature failure rather than silently masking this
@@ -165,7 +207,8 @@ emcc "$root/build-fontconfig-layout-smoke.c" -o "$work/pango-layout.js" \
   $(pkg-config --cflags --static --libs pangocairo) \
   -pthread -sPTHREAD_POOL_SIZE=4 -sSTACK_SIZE=1048576 \
   -sEMULATE_FUNCTION_POINTER_CASTS=1 -sASSERTIONS=2 \
-  --preload-file "$prefix/etc/fonts@$prefix/etc/fonts" \
+  --preload-file "$prefix/etc/fonts@/etc/fonts" \
+  --preload-file "$prefix/share/fontconfig/conf.avail@/usr/share/fontconfig/conf.avail" \
   --preload-file "$font@/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" \
   > "$work/pango-layout-link.log" 2>&1
 (

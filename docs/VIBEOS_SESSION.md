@@ -333,7 +333,10 @@ the theme and cursor vibeOS shows.
 
 Each program is one `.js` and one `.wasm`, relinked (stage 3) from the
 objects and the saved link script of its own build
-(`wasm/xfce/vibeos-session-wasm/relink.py`); xfce4-about, xfconfd,
+(`wasm/xfce/vibeos-session-wasm/relink.py`, which reads every `.parity`
+input from this checkout's `.parity`, and the xfce4-session diagnostic's
+client library from the published `xfce-deps/diagnostic` link instead of
+the timestamped run the link was made against); xfce4-about, xfconfd,
 xfconf-query, BusyBox and fastfetch are linked from their builds' objects
 by the script itself. fastfetch also links `vibeos-spawn.c`
 (`posix_spawn ()` on the runtime's `vfork ()` and `execve ()`; Emscripten's

@@ -14,8 +14,10 @@
 #
 # Other builds link against .parity/xfce-deps/prefix while this one runs,
 # so nothing is installed there directly: Meson configures every project
-# for that prefix (compiled-in paths name it) and installs into a staging
-# copy (meson install --destdir), the smokes run against the staging copy,
+# for /usr and /etc, the layout of the vibeOS root file systems (compiled-in
+# paths name those, never .parity), and installs into a staging copy of the
+# prefix (meson install --destdir, usr_destdir below), the smokes run
+# against the staging copy,
 # and only a run without FAIL or UNEXPECTED swaps it into place with one
 # rename (renameat2 RENAME_EXCHANGE). The stage markers live inside the
 # prefix, so they always describe the prefix they are in. The diagnostic
@@ -49,7 +51,7 @@ tools_pc="$gtk3/pkgconfig-tools"
 gtk_build="$gtk3/gtk-build"
 cross="$demo/tooling/emscripten.cross"
 # live: the prefix other builds use; prefix: this run's staging copy of it,
-# at the path meson install --destdir "$stage_root" gives a $live prefix
+# under $stage_root, where usr_destdir () installs
 live="$work/prefix"
 stage_root="$work/staging"
 prefix="$stage_root$live"
@@ -198,7 +200,7 @@ mkdir -p "$log"
 
 # The staging prefix starts as a copy of the live one. Only the .pc files
 # name the prefix they are in (they are rewritten to the staging path here
-# and back before the swap); every compiled-in path names $live already.
+# and back before the swap); compiled-in paths name /usr and /etc.
 pc_rewrite() {
 	local from="$1" to="$2"
 	find "$prefix/lib/pkgconfig" -maxdepth 1 -type f -name '*.pc' \
@@ -256,8 +258,10 @@ marker() {
 		printf '%s\n' "$prefix/.vibeos-stages/$1"
 	fi
 }
-complete() { [[ -s "$(marker "$1")" ]]; }
-mark_complete() { printf 'complete\n' > "$(marker "$1")"; }
+# a marker names the install prefix of its stage: one from a build for the
+# .parity prefix does not count, and the stage is rebuilt for /usr
+complete() { [[ "$(cat "$(marker "$1")" 2>/dev/null)" == 'complete prefix=/usr' ]]; }
+mark_complete() { printf 'complete prefix=/usr\n' > "$(marker "$1")"; }
 
 # Fresh extraction for every unfinished stage so reruns are deterministic.
 # Other builds read some of these trees (the libxfce4util tools on PATH,
@@ -284,9 +288,22 @@ meson_xfce() {
 	local name="$1"
 	shift
 	meson setup "$work/build-$name" "$work/src/$name" \
-		--cross-file "$cross" --prefix="$live" --wrap-mode=nofallback \
+		--cross-file "$cross" --prefix=/usr --libdir=lib --wrap-mode=nofallback \
 		-Ddefault_library=static -Dprefer_static=true -Dc_args=-pthread \
 		"-Dc_link_args=$xfce_link_args" "$@"
+}
+
+# A destdir for a /usr build whose usr and etc lead into the staging prefix:
+# the files land where they did when the projects were configured for the
+# prefix itself.
+usr_destdir() {
+	local dest="$stage_root/destdir"
+	if [[ ! -L "$dest/usr" ]]; then
+		mkdir -p "$dest" "$prefix/etc"
+		ln -sfn "$prefix" "$dest/usr"
+		ln -sfn "$prefix/etc" "$dest/etc"
+	fi
+	printf '%s\n' "$dest"
 }
 
 build_install() {
@@ -301,10 +318,13 @@ build_install() {
 		tail -40 "$log/$stage-compile.log" >&2
 		return 1
 	}
-	meson install -C "$work/build-$name" --no-rebuild --destdir "$stage_root" > "$log/$stage-install.log" 2>&1 || {
+	meson install -C "$work/build-$name" --no-rebuild --destdir "$(usr_destdir)" > "$log/$stage-install.log" 2>&1 || {
 		tail -20 "$log/$stage-install.log" >&2
 		return 1
 	}
+	# the symlinked X.Org .pc files are left alone, like pc_rewrite does
+	find "$prefix/lib/pkgconfig" -maxdepth 1 -type f -name '*.pc' \
+		-exec sed -i "s|^prefix=/usr\$|prefix=$prefix|" {} +
 	pc_to_staging
 }
 
@@ -346,10 +366,14 @@ wanted_pc = {'gtk+-3.0.pc', 'gdk-3.0.pc', 'gtk+-broadway-3.0.pc',
 wanted_lib = {'libgtk-3.a', 'libgdk-3.a'}
 count = 0
 for source, destination in json.load(open(manifest)).items():
-	marker = '/gtk-prefix/'
-	if marker not in destination:
+	# GTK is configured for /usr (build-gtk3-broadway.sh); a build from
+	# before that has its own gtk-prefix
+	if destination.startswith('/usr/'):
+		relative = destination[len('/usr/'):]
+	elif '/gtk-prefix/' in destination:
+		relative = destination.split('/gtk-prefix/', 1)[1]
+	else:
 		continue
-	relative = destination.split(marker, 1)[1]
 	base = os.path.basename(relative)
 	keep = relative.startswith('include/gtk-3.0/') \
 		or (relative.startswith('lib/pkgconfig/') and base in wanted_pc) \
@@ -450,7 +474,7 @@ gtk_stage_smoke
 
 # A stage that builds from patched sources is complete only for the exact
 # inputs it was built from: its marker holds their fingerprint.
-fingerprint() { cat "$@" | sha256sum | cut -d' ' -f1; }
+fingerprint() { { cat "$@"; echo 'prefix=/usr'; } | sha256sum | cut -d' ' -f1; }
 complete_for() { [[ "$(cat "$(marker "$1")" 2>/dev/null)" == "$2" ]]; }
 mark_complete_for() { printf '%s\n' "$2" > "$(marker "$1")"; }
 
@@ -710,7 +734,7 @@ upstream_probe() {
 	fi
 	rm -rf -- "$export"
 	PATH="$work/src/libxfce4util-4.21.0:$PATH" meson setup "$work/build-$name" "$src" \
-		--cross-file "$cross" --prefix="$work/unused-prefix" --wrap-mode=nofallback \
+		--cross-file "$cross" --prefix=/usr --wrap-mode=nofallback \
 		-Ddefault_library=static -Dprefer_static=true -Dc_args=-pthread "-Dc_link_args=${xfce_link_args}" "$@" \
 		> "$log/$name-setup.log" 2>&1 && {
 		record "UNEXPECTED $name ${commit:0:8} configured unmodified"
@@ -725,7 +749,7 @@ upstream_probe() {
 		rm -rf -- "$work/build-$name"
 		PKG_CONFIG_LIBDIR="$extra_pc:$PKG_CONFIG_LIBDIR" PATH="$work/src/libxfce4util-4.21.0:$PATH" \
 			meson setup "$work/build-$name" "$src" \
-			--cross-file "$cross" --prefix="$work/unused-prefix" --wrap-mode=nofallback \
+			--cross-file "$cross" --prefix=/usr --wrap-mode=nofallback \
 			-Ddefault_library=static -Dprefer_static=true -Dc_args=-pthread "-Dc_link_args=${xfce_link_args}" "$@" \
 			> "$log/$name-setup-with-diagnostic-deps.log" 2>&1 \
 			&& record "UNEXPECTED $name configured with the diagnostic dependencies" \
@@ -741,7 +765,7 @@ upstream_probe() {
 	[[ "$(grep -c 'DIAGNOSTIC: no windowing backend' "$diag/src/meson.build")" == 1 ]]
 	PKG_CONFIG_LIBDIR="${extra_pc:+$extra_pc:}$PKG_CONFIG_LIBDIR" PATH="$work/src/libxfce4util-4.21.0:$PATH" \
 		meson setup "$diag/build" "$diag/src" \
-		--cross-file "$cross" --prefix="$diag/unused-prefix" --wrap-mode=nofallback \
+		--cross-file "$cross" --prefix=/usr --wrap-mode=nofallback \
 		-Ddefault_library=static -Dprefer_static=true -Dc_args=-pthread "-Dc_link_args=${xfce_link_args}" "$@" \
 		> "$log/diagnostic-$name-setup.log" 2>&1 || {
 		record "DIAGNOSTIC $name without the backend check stops at configure: $(grep -E 'ERROR' "$log/diagnostic-$name-setup.log" | sed "s|^.*$diag/src/||" | head -1)"
