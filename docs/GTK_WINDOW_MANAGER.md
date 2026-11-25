@@ -332,6 +332,20 @@ patch adds one display-wide screen scale, 1 or 2:
   the panel, so typing in xfce4-terminal stopped mid-line
   (smoke-vibeos-native step 2) and a window started from the menu was
   active without the keyboard (smoke-gtk-wm step 1).
+- **Pointer outside GTK.** While the pointer is on no GTK surface (on an
+  HTML window, or before the page has seen it at all), broadwayd answers
+  GDK's pointer query with root (-100000,-100000)
+  (patch-broadway-wasm.py, broadway_server_query_mouse). GDK's Broadway
+  backend takes the root window as the child when broadwayd names no
+  toplevel and then looks up the GTK window at the reported point, and
+  GTK's tooltip query (gtk_tooltip_trigger_tooltip_query, run whenever a
+  widget sets its tooltip) goes through that lookup. With the real
+  values, (0,0) at boot and the last canvas position after a leave, it
+  found xfce4-panel's Applications button at the page corner: its tooltip
+  showed about a second after boot with no input and stayed up for the
+  whole session, since the pointer never entered and left that canvas to
+  hide it. Outside every window the lookup finds nothing, as on X11, where
+  XQueryPointer reports no child there.
 - **Stacking.** broadway.js gives each surface canvas a `z-index` (its GTK
   stacking index); the holder is its own stacking context
   (`isolation: isolate`), so a canvas never covers its frame's resize

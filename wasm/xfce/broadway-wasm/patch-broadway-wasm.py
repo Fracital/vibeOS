@@ -166,6 +166,26 @@ SERVER = [
      '    broadway_server_focus_window (server, window->transient_for);\n'
      '#endif\n\n'
      '  if (server->mouse_in_toplevel_id == id)\n'),
+    ('      if (toplevel)\n\t*toplevel = server->future_mouse_in_toplevel;\n      return;\n',
+     '      if (toplevel)\n\t*toplevel = server->future_mouse_in_toplevel;\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '      /* With no toplevel under the pointer (it is on an HTML window or\n'
+     '       * the page has not seen it yet) GDK falls back to the root window\n'
+     '       * and looks up the GTK window at these coordinates, which start at\n'
+     '       * 0,0 and stay at the last canvas position. GTK\'s tooltip query\n'
+     '       * then showed the tooltip of the panel button at the page corner\n'
+     '       * right after boot, and kept it up with the pointer elsewhere.\n'
+     '       * A point outside every window makes the lookup find nothing,\n'
+     '       * as X11 reports no child window there. */\n'
+     '      if (server->future_mouse_in_toplevel == 0)\n'
+     '\t{\n'
+     '\t  if (root_x)\n'
+     '\t    *root_x = -100000;\n'
+     '\t  if (root_y)\n'
+     '\t    *root_y = -100000;\n'
+     '\t}\n'
+     '#endif\n'
+     '      return;\n'),
 ]
 
 SERVER_APPEND = '''
