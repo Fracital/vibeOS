@@ -56,8 +56,10 @@ vibeOS page, which answers from the layout.
   from the vibeOS side moves the one shared counter, since paths and
   their numbers change under them. A process trusts a cached name while
   the shared counter, the directory's slot and the inode's slot are the
-  ones it read with it. The C kernel (`?kernel=c`) has only the shared
-  counter, which every change moves; the processes then compare that one.
+  ones it read with it, and an absent name (ENOENT, or not in a READDIR)
+  while the shared counter and the directory's slot are. The C kernel
+  (`?kernel=c`) has only the shared counter, which every change moves;
+  the processes then compare that one.
 - New files get mode `0666 & ~022` (and `0777 & ~022` for directories).
   A rename across `/home/user` and `/tmp` is `EXDEV`, as across two mounts.
 

@@ -177,7 +177,12 @@ kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
   slots. A cached entry is used only while the shared counter, its own
   slot and its directory's slot have not moved, so a stale name or size
   is never seen after a change completed, and one program writing a file
-  leaves the other programs' caches of other files alone.
+  leaves the other programs' caches of other files alone. A process also
+  remembers the names a directory did not have (an ENOENT lookup, and
+  every name a READDIR did not list) with the shared counter and the
+  directory's slot read before it asked; a new entry moves that slot, so
+  garcon's repeated probes of absent menu and .directory files are
+  answered without a request.
 - **Open files.** An open file description is a kernel handle with a
   kernel offset, shared by every descriptor that came from it (`dup`, a
   child's inherited stdout, `>>` appends: `O_APPEND` writes land at the

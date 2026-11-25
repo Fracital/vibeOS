@@ -389,12 +389,17 @@ addToLibrary({
 		},
 
 		// FS.lookupNode for directories of this file system: a cached node
-		// while the counters are the ones it was looked up at
+		// while the counters are the ones it was looked up at, and ENOENT
+		// for a name the directory did not have while they still are
 		lookupNode(parent, name) {
 			const errCode = FS.mayLookup(parent);
 			if (errCode) throw new FS.ErrnoError(errCode);
 			const old = VKFILES.cached(parent, name);
 			if (old && (old.mounted || VKFILES.entryFresh(parent, old))) return old;
+			if (!old && VKFILES.absent(parent, name)) throw new FS.ErrnoError(44);
+			// read before asking: a new entry the reply misses moves them after
+			const g = VKFILES.generation();
+			const s = VKFILES.slots ? VKFILES.slot(parent.kino) : 0;
 			let attr = null;
 			try {
 				attr = VKFILES.ask(VKFILES.OP.LOOKUP, { dir: parent.kino, name });
@@ -403,8 +408,28 @@ addToLibrary({
 			}
 			if (old && old.mounted) return old;
 			const node = VKFILES.bind(parent, name, attr);
-			if (!node) throw new FS.ErrnoError(44);
+			if (!node) {
+				VKFILES.missing(parent, g, s).add(name);
+				throw new FS.ErrnoError(44);
+			}
 			return node;
+		},
+
+		// the names PARENT is known not to have while the shared counter is
+		// G and its slot S (garcon probes every data directory for each menu
+		// file and .directory entry, most of them absent)
+		missing(parent, g, s) {
+			let m = parent.kmiss;
+			if (!m || m.g !== g || m.s !== s) m = parent.kmiss = { g, s, names: new Set(), all: false };
+			if (m.names.size >= 4096) m.names.clear();
+			return m.names;
+		},
+
+		absent(parent, name) {
+			const m = parent.kmiss;
+			if (!m || m.g !== VKFILES.generation()) return false;
+			if (VKFILES.slots !== null && m.s !== VKFILES.slot(parent.kino)) return false;
+			return m.all || m.names.has(name);
 		},
 
 		attr(node) {
@@ -514,6 +539,8 @@ addToLibrary({
 				VKFILES.ask(VKFILES.OP.RMDIR, { dir: parent.kino, name });
 			},
 			readdir(node) {
+				const g = VKFILES.generation();
+				const s = VKFILES.slots ? VKFILES.slot(node.kino) : 0;
 				const res = VKFILES.ask(VKFILES.OP.READDIR, { ino: node.kino });
 				// the entries' attributes come along, so getdents () and the
 				// stat () calls that usually follow need no more requests
@@ -522,6 +549,10 @@ addToLibrary({
 					attr.gd = res.gd;
 					VKFILES.bind(node, name, attr);
 				});
+				// every other name is absent until the counters move: the
+				// listing's names are bound above, so a lookup finds them first
+				VKFILES.missing(node, g, s);
+				node.kmiss.all = true;
 				return ['.', '..', ...res.entries.map((e)=>e[0])];
 			}
 		},
