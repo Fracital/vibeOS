@@ -57,6 +57,8 @@ interface Record_ {
 	argv: string[];
 	handle: { kill(): void };
 	signalListeners: Set<string>;
+	// what proc.readStdin hands out; a terminal's lines once typed
+	stdinBuffer: Uint8Array[];
 }
 interface Internals {
 	processes: Map<number, Record_>;
@@ -386,6 +388,26 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			listening.set(shell, set);
 			if (signal === 'SIGCHLD') internals.processes.get(shell)?.signalListeners.add(signal);
 			send({ value: true });
+		},
+		// The shell's terminal input. proc.readStdin answers [] both for
+		// nothing typed yet and for the empty line the line discipline queues
+		// on ^D at an empty line, so dsh could not see the end of input; here
+		// that line is null. A command that blocks on the terminal (cat, read)
+		// waits up to `wait` ms for input, cut short by a signal for the shell.
+		'vibe.tty.read': (m, send) => {
+			const record = internals.processes.get(shell);
+			if (!record || !ptys.get(shell)) {
+				send({ error: 'ENOTTY: not a terminal' });
+				return;
+			}
+			const until = Date.now() + Math.min(Math.max(Number(m['wait']) || 0, 0), 1000);
+			const answer = (): void => {
+				const chunk = record.stdinBuffer.shift();
+				if (chunk) send({ value: chunk.length ? Array.from(chunk) : null });
+				else if (Date.now() >= until || shellSignals.get(shell)?.length) send({ value: [] });
+				else setTimeout(answer, 10);
+			};
+			answer();
 		},
 		'vibe.signal.poll': (_m, send) => {
 			const queue = shellSignals.get(shell) ?? [];

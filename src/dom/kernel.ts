@@ -220,6 +220,13 @@ globalThis.__vibeBackground=(ctx,node)=>{let text=typeof node.sourceText=="strin
 globalThis.__vibeWait=args=>{try{let r=vibeIpc("vibe.jobs.wait",{specs:args.filter(a=>!/^-/.test(a))});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:"dsh: wait: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeAfterExec=(r,sig,bash)=>{sig&&sig.dispose&&sig.dispose();let s=globalThis.__vibeInterrupted;if(!s)return bash&&bash.state&&(bash.state.lastExitCode=r.exitCode),r;globalThis.__vibeInterrupted=void 0;let n={SIGHUP:1,SIGINT:2,SIGQUIT:3,SIGUSR1:10,SIGUSR2:12,SIGPIPE:13,SIGALRM:14,SIGTERM:15}[s]||15;if(s!=="SIGINT"&&s!=="SIGQUIT"){let p=globalThis.process;r.stdout&&p?.stdout.write(r.stdout);r.stderr&&p?.stderr.write(r.stderr);p?.exit?.(128+n)}bash&&bash.state&&(bash.state.lastExitCode=128+n);return{...r,exitCode:128+n}};
 {let why=e=>{let m=String(e&&e.message||e),c=/^(E[A-Z]+)/.exec(m)?.[1],p=/'([^']*)'/.exec(m)?.[1]||"",t={ENOENT:"No such file or directory",EACCES:"Permission denied",EPERM:"Operation not permitted",ENOTDIR:"Not a directory",EISDIR:"Is a directory",ENOSPC:"No space left on device",EROFS:"Read-only file system",ELOOP:"Too many levels of symbolic links"}[c];return"bash: "+(p?p+": ":"")+(t||m)+"\n"},pre=preOpenOutputRedirects,apply=applyRedirections;preOpenOutputRedirects=async function(ctx,r){try{return await pre(ctx,r)}catch(e){return{stdout:"",stderr:why(e),exitCode:1}}};applyRedirections=async function(ctx,res,...rest){try{return await apply(ctx,res,...rest)}catch(e){return{...res,stdout:"",stderr:(res&&res.stderr||"")+why(e),exitCode:1}}}}
+globalThis.__vibeTty={on:!1,buf:"",tty:!0,filters:new Set("cat tac head tail wc sort uniq grep egrep fgrep sed awk tr tee cut paste rev nl fold expand unexpand column base64 md5sum sha1sum sha256sum od strings xargs jq yq".split(" ")),
+run:async function(f){this.on=this.tty;try{return await f()}finally{this.on=!1}},
+poll(wait){if(this.buf){let b=this.buf;return this.buf="",b}let v;if(this.tty)try{v=vibeIpc("vibe.tty.read",{wait})}catch{this.tty=!1}if(!this.tty)try{v=vibeIpc("proc.readStdin")}catch{v=null}return v==null?null:vibeLatin(v)},
+take(ctx,stop){let s="";for(;;){if(ctx.state.signal?.aborted)return s;let c=this.poll(200);if(c===null)return s;s+=c;let i=stop===void 0?-1:s.indexOf(stop);if(i>=0)return this.buf=s.slice(i+1),s.slice(0,i+1)}},
+here(ctx,node,stdin){ctx.state.vibeTtyNow=!!ctx.state.vibeTty&&stdin===""&&ctx.state.groupStdin===""&&!node.redirections.some(r=>r.operator[0]==="<"&&!r.fd)},
+ctx(ctx,c,name){if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!==""||!this.filters.has(name))return c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
+read(ctx,prompt,delim){if(!ctx.state.vibeTtyNow)return;ctx.state.vibeTtyNow=!1;prompt&&vibeTrusted(()=>globalThis.process?.stderr?.write(prompt));ctx.state.groupStdin=this.take(ctx,delim)}};
 `;
 const shellPatches: Array<[string, string]> = [
 	[
@@ -228,7 +235,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'opts={cwd:dshCwdState,stdin,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=await bash.exec(script,opts),',
-		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
+		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
 	],
 	[
 		'return{stdout:`-rw-r--r-- 1 user user ${sizeStr} ${dateStr} ${path2}${fileSuffix}\n`,stderr:"",exitCode:0}',
@@ -265,6 +272,40 @@ const shellPatches: Array<[string, string]> = [
 		'async execute(args,ctx){let cmd=cache.get(def.name);',
 		'async execute(args,ctx){def.name==="node"&&globalThis.process&&ctx.cwd&&(globalThis.process._cwd=ctx.cwd);let cmd=cache.get(def.name);',
 	],
+	[
+		// An interactive line's commands read the terminal (cat, read, a filter
+		// given no file): just-bash takes stdin as a string, so a command whose
+		// stdin is the terminal reads it when it first asks, up to ^D or ^C.
+		'signal:options?.signal,extraArgs:options?.args}',
+		'signal:options?.signal,vibeTty:options?.vibeTty,extraArgs:options?.args}',
+	],
+	[
+		'try{exitCode=await runOnce(bash,script,"")}',
+		'try{exitCode=await globalThis.__vibeTty.run(()=>runOnce(bash,script,""))}',
+	],
+	[
+		'cmdResult=await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd)',
+		'cmdResult=(globalThis.__vibeTty.here(this.ctx,node,stdin),await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd))',
+	],
+	[
+		'guardedCmdCtx=createDefenseAwareCommandContext(cmdCtx,commandName);',
+		'guardedCmdCtx=globalThis.__vibeTty.ctx(ctx,createDefenseAwareCommandContext(cmdCtx,commandName),commandName);',
+	],
+	[
+		'let effectiveStdin=stdin;fileDescriptor>=0?',
+		'let effectiveStdin=stdin;fileDescriptor<0&&globalThis.__vibeTty.read(ctx,_prompt,delimiter===""?"\\0":delimiter);fileDescriptor>=0?',
+	],
+	[
+		// The prompt shares the terminal reader, so lines typed ahead reach the
+		// command that reads them, and ^D at an empty prompt ends the shell.
+		'let chunk=readStdin();if(chunk===null){if(lineBuf.length>0){let rest=lineBuf;return lineBuf="",rest}return null}if(chunk.length===0){await new Promise(r=>setTimeout(r,5));continue}lineBuf+=decode(chunk)',
+		'let chunk=globalThis.__vibeTty.poll(0);if(chunk===null){if(lineBuf.length>0){let rest=lineBuf;return lineBuf="",rest}return null}if(chunk.length===0){await new Promise(r=>setTimeout(r,5));continue}lineBuf+=chunk',
+	],
+	[
+		'return lineBuf=lineBuf.slice(nl2+1),line',
+		'return globalThis.__vibeTty.buf=lineBuf.slice(nl2+1),lineBuf="",line',
+	],
+	['if(line===null)break;', 'if(line===null){stdout.write("exit\\n");break}'],
 	[
 		// just-bash defaults $$ and $PPID to 1 and 0; use the guest process ids.
 		'jbFs=new TfsFs,bash=new Bash({fs:jbFs,',
