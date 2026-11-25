@@ -1,0 +1,47 @@
+# Native panel acceptance
+
+2026-11-25. Upstream xfce4-panel e801d6e2, including vibeOS's wasm
+build patches. Compare against the actual wasm panel, not the old HTML
+panel. native-panel=1 is opt-in, default off. No deployment or default
+change before the acceptance matrix is complete.
+
+Every case below needs paired RGBA screenshots and identical input
+behavior in Chromium 1x, Chromium 2x, Firefox 1x and Firefox 2x. Keep
+theme, font, locale, timezone, screen geometry, workspace, xfconf and
+window state identical. Freeze dynamic data for captures (including
+clock and task titles), but test live updates separately. Compare the
+same physical pixel regions, including menu shadows and borders; record
+the differing pixel count and bounding box. No tolerance qualifies as
+identical. Record any widget/theme differences in the shared vgtk API
+requests file with the corresponding captures.
+
+All cases are pending; model tests do not count as pixel results.
+
+| Surface | Upstream source / resource | Required states |
+| --- | --- | --- |
+| Panel | panel-window.c, panel-itembar.c, panel-base-window.c | Both default panels, all orientations, multirow, locked/unlocked, drag/snap/struts, each autohide state, opacity, theme/color/image backgrounds |
+| Panel menu | panel-window.c, panel-plugin.c | Right-click on empty panel and each plugin, locked/unlocked sensitivity, nested menus |
+| Panel Preferences | panel-preferences-dialog.c, panel-preferences-dialog.glade | Display, Appearance, Items, panel add/remove/selection, item add/remove/reorder, chooser/confirmation |
+| Add New Items | panel-item-dialog.c | Search/filter, selection, add, close |
+| Applications Menu | applicationsmenu-dialog.glade, applicationsmenu.c | Menu, submenu, launch, custom menu chooser, icon and properties |
+| Tasklist | tasklist-dialog.glade, tasklist-widget.c | Active/inactive/urgent/minimized, grouping, overflow, window and group menus, click/middle-click/scroll, properties |
+| Separator | separator-dialog.glade, separator.c | Each style, expand/nonexpand, properties |
+| Pager | pager-dialog.glade, pager.c | Active/inactive workspace, miniature windows, workspace switch, drag, properties |
+| Status Tray | sn-dialog.glade, sn-*.c | Icons, attention, tooltip, status icon context menu, both settings sections and item list |
+| Clock | clock-dialog.glade, clock*.c | Digital/LCD/binary/fuzzy/analog, orientation, calendar popup, tooltip, time settings, format/font/zone properties |
+| Actions | actions-dialog.glade, actions.c | Each available action, button/menu modes, confirmation, properties |
+| Show Desktop | showdesktop-dialog.glade, showdesktop.c | Toggled/untoggled, hover, drag, tooltip, properties |
+| Launcher | launcher-dialog.glade, launcher.c | Single/multiple entries, arrow positions, menu, drag/drop, add/edit/remove, properties tabs |
+| Directory Menu | directorymenu-dialog.glade, directorymenu.c | Nested directories, hidden files, filtering, file/terminal actions, chooser and properties |
+
+Each plugin also requires its standard right-click menu, About (where
+upstream exposes it), removal confirmation and keyboard navigation.
+Optional external plugins are not part of the ten-plugin port; keep
+wasm selectable when they are configured. Do not silently drop them.
+Compare unlocked dragging against the fixed wasm behavior once
+native-port-plan's regression fix is available.
+
+After component parity, run the shell (18/18), session (12/12) and GTK
+WM smoke suites with native-panel=1 in both Chromium and Firefox.
+All builds and browser runs require lil xan approval and the appropriate
+coordinator slot. No shared boot edits from this branch.
