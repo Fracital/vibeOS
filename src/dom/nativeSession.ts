@@ -83,7 +83,7 @@ export interface VibeosSessionApi {
 	onExit(cb: (exit: SessionExit) => void): () => void;
 	// runs xfconf-query ARGS to its end
 	xfconfQuery(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
-	services: { bus?: unknown; xfconfd?: number; notifyd?: number };
+	services: { bus?: unknown; xfconfd?: number; notifyd?: number; nativePorts?: readonly { id: string }[] };
 }
 
 interface SessionKernel {
@@ -515,7 +515,12 @@ export const startNativeShell = (api: DesktopAPI): Promise<void> => {
 			stopShell(run, 'ended');
 		});
 		try {
+			// The ready runtime publishes nativePorts only after startService
+			// and startBoot succeed. In native-session mode the session
+			// manager owns these clients; never spawn a second shell.
+			const sessionOwnsStartup = session.services.nativePorts?.some(port => port.id === 'session') ?? false;
 			for (const program of ['xfdesktop', 'xfce4-panel']) {
+				if (sessionOwnsStartup) continue;
 				const { pid } = session.spawn([program], { env: { XDG_DATA_DIRS: nativeDataDirs }, nativeOnly: true });
 				run.pids.set(pid, program);
 			}
