@@ -158,5 +158,5 @@ export function startCliWire(init:NativeCliInit,port:MessagePort,run:(io:NativeC
 	};
 	// Acknowledgement means the endpoint is installed, not command completion.
 	void Promise.resolve().then(()=>run(io)).then(result=>exit(validateCliResult(result))).catch(error=>{if(!closed){report(error);exit({code:1});}});
-	return ()=>close(Error('Native CLI invocation disposed'));
+	return ()=>{try{exit({code:1});}finally{close(Error('Native CLI invocation disposed'));}};
 }

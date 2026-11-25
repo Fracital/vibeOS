@@ -2,6 +2,16 @@
 import type { PlatformServices } from './index';
 export interface NativeCliInvocation {
 	readonly pid:number;
+	readonly ppid?:number;
+	readonly pgid?:number;
+	readonly sid?:number;
+	// Optional for existing descriptors/fixtures; the v1 kernel wire
+	// always supplies these operations. No synthetic fd operations.
+	read?(fd:number,max:number,nonblock?:boolean):Promise<Uint8Array>;
+	write?(fd:number,bytes:Uint8Array):Promise<number>;
+	ioctl?(fd:number,request:number,arg:number,bytes?:Uint8Array):Promise<{value:number;bytes?:Uint8Array}>;
+	closeFd?(fd:number):Promise<void>;
+	setSignalDisposition?(signal:number,disposition:'default'|'ignore'|'catch'):Promise<void>;
 	readonly argv:readonly string[];
 	readonly cwd:string;
 	readonly env:Readonly<Record<string,string>>;

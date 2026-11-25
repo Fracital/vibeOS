@@ -230,6 +230,19 @@ export class GtkTreeView extends GtkWidget {
 					if (markup !== undefined && markup >= 0) label.append(pangoMarkup(String(model.get(iter, markup) ?? ''), document));
 					else if(Number(column.getProperty('textColumn'))>=0) label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
 					contents.append(label);
+					const suffixColumn=column.getProperty<number|undefined>('suffixColumn');
+					if(suffixColumn!==undefined&&suffixColumn>=0){
+						// gtk_tree_view_column_pack_end: the non-expanding trailing
+						// renderer retains its own requisition before the main text.
+						label.style.flex='1 1 auto';
+						label.style.minWidth='0';
+						const suffix=document.createElement('span');
+						suffix.className='g-cell-suffix';
+						suffix.style.flex='0 0 auto';
+						suffix.style.whiteSpace='pre';
+						suffix.textContent=String(model.get(iter,suffixColumn)??'');
+						contents.append(suffix);
+					}
 					cell.append(contents);
 					cell.ondblclick = event => { if (this.startEditing(model.getPath(iter), column)) event.stopPropagation(); };
 				}
