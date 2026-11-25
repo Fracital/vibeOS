@@ -3,6 +3,7 @@ import {GtkToggleButton,GtkMenu,GtkImage,GtkImageMenuItem,GtkSeparator,GtkDialog
 import type {DirectoryItem,DirectoryState} from './directorymenu.ts';
 export class DirectoryMenuView extends GtkToggleButton {
 	private menu?: GtkMenu;
+	private pointer?:{clientX:number;clientY:number};
 	private readonly submenus=new Map<string,{menu:GtkMenu;item:GtkImageMenuItem}>();
 	constructor(private readonly state:DirectoryState,size:number,iconSize:number,private readonly a:MenuAnchor,private readonly b:MenuAnchor,private readonly send:(event:string,value:string)=>void){
 		super({visible:true,relief:'none','tooltip-text':state.path,name:'directorymenu-button'});
@@ -13,6 +14,7 @@ export class DirectoryMenuView extends GtkToggleButton {
 			else this.menu?.popdown();
 		});
 	}
+	remotePopup(pointer?:{clientX:number;clientY:number}):void{if(this.getActive())return;this.pointer=pointer;this.setActive(true);}
 	updateMenu(path:string,items:DirectoryItem[]):void{
 		const root=path===this.state.path;
 		if(root&&!this.getActive())return;
@@ -30,7 +32,7 @@ export class DirectoryMenuView extends GtkToggleButton {
 			}else mi.connect('activate',()=>this.send('directory-action',JSON.stringify([item.action,item.path])));
 			menu.append(mi);
 		}
-		if(root)menu.popupAtWidget(this,this.a,this.b);
+		if(root){if(this.pointer)menu.popupAtPointer(this.pointer);else menu.popupAtWidget(this,this.a,this.b);this.pointer=undefined;}
 		else menu.popupAtWidget(child!.item,'north-east','north-west');
 	}
 	override destroy():void{this.menu?.popdown();this.menu?.destroy();super.destroy();}

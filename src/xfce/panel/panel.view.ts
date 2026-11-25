@@ -2,7 +2,7 @@
 // View-side mounting and widget creation. Only implemented internal plugins
 // are accepted. No default switch or wasm suppression until all ten exist.
 import type { ProgramMessage, ViewContext, ViewProgram, MonitorInfo, MenuAnchor } from '../../vgtk/index.ts';
-import { GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog, GtkLabel, GtkSeparator } from '../../vgtk/index.ts';
+import { GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog, GtkLabel, GtkSeparator, GtkComboBoxText } from '../../vgtk/index.ts';
 import { PanelPreferencesView, AddItemsView } from './panel-preferences-dialog.view.ts';
 import { PluginPropertiesView, pluginTitles } from './plugin-properties.view.ts';
 import type { ConfiguredPanel, ConfiguredPlugin } from './panel-application.ts';
@@ -52,6 +52,11 @@ export function createView(context: ViewContext): ViewProgram {
 	const directoryDialogs=new Map<number,{widget:DirectoryCreateView;unmount:()=>void}>();
 	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
+	const remotePopups=new Map<number,{remotePopup(pointer?:{clientX:number;clientY:number}):void}>();
+	let pointer:{clientX:number;clientY:number}|undefined;
+	const recordPointer=(event:PointerEvent)=>{pointer={clientX:event.clientX,clientY:event.clientY};};
+	document.addEventListener('pointermove',recordPointer,true);
+	let choosePanelDialog:GtkDialog|undefined;
 	let activeWindow:import('./panel-window.ts').Rectangle|undefined;
 	const propertyDialogs = new Map<number, {widget:PluginPropertiesView; unmount:()=>void}>();
 	const popupMenus = new Set<GtkMenu>();
@@ -150,7 +155,7 @@ export function createView(context: ViewContext): ViewProgram {
 		for(const c of directoryDialogs.values()){c.unmount();c.widget.destroy();}directoryDialogs.clear();directories.clear();
 		for(const c of confirmations.values()){c.unmount();c.widget.destroy();}confirmations.clear();
 		for (const panel of panels.values()) panel.destroy();
-		panels.clear();
+		panels.clear();remotePopups.clear();
 		showingDesktop.clear();
 		clocks.clear();
 		pagers.clear();
@@ -216,7 +221,7 @@ export function createView(context: ViewContext): ViewProgram {
 						iconSize: metrics.getIconSize() * (small ? 1 : metrics.nrows),
 						mode: model.mode, nodes: data.nodes, widgetAnchor, menuAnchor,
 					}, id => send('activate', id), active=>active?view.freezeAutohide():view.thawAutohide());
-					view.itembar.insert(plugin.id, widget, small ? ChildOption.Small : ChildOption.None);
+					view.itembar.insert(plugin.id, widget, small ? ChildOption.Small : ChildOption.None);remotePopups.set(plugin.id,widget);
 				} else if (data.name === 'tasklist') {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
 					const widget = new TasklistView(metrics.getSize(), metrics.nrows, model.mode, metrics.getIconSize(), plugin.properties['show-labels'] !== false, plugin.properties['flat-buttons'] === true, plugin.properties['show-tooltips'] !== false, widgetAnchor, menuAnchor, send);
@@ -237,11 +242,11 @@ export function createView(context: ViewContext): ViewProgram {
 				} else if (data.name === 'launcher') {
 					const [a,b]=anchors(model.snapPosition,model.horizontal);
 					const widget=new LauncherView(data.state,model.mode,metrics.getSize(),metrics.nrows,metrics.getIconSize(),a,b,send);
-					view.itembar.insert(plugin.id,widget,data.state.showLabel&&model.mode===2?ChildOption.None:ChildOption.Small);
+					view.itembar.insert(plugin.id,widget,data.state.showLabel&&model.mode===2?ChildOption.None:ChildOption.Small);remotePopups.set(plugin.id,widget);
 				} else if(data.name==='directorymenu'){
 					const [a,b]=anchors(model.snapPosition,model.horizontal);
 					const widget=new DirectoryMenuView(data.state,Math.trunc(metrics.getSize()/metrics.nrows),metrics.getIconSize(),a,b,send);
-					view.itembar.insert(plugin.id,widget,ChildOption.Small);directories.set(plugin.id,widget);
+					view.itembar.insert(plugin.id,widget,ChildOption.Small);directories.set(plugin.id,widget);remotePopups.set(plugin.id,widget);
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
@@ -272,6 +277,27 @@ export function createView(context: ViewContext): ViewProgram {
 	context.send('ready');
 	return {
 		receive(message: ProgramMessage) {
+			if(message.type==='open-preferences'||message.type==='open-items'){
+				const {id}=message.payload as unknown as {id:number};
+				if(message.type==='open-preferences')openPreferences(id);else addItems(id);
+			}
+			if(message.type==='remote-popup'){
+				const {id,atPointer}=message.payload as unknown as {id:number;atPointer:boolean};
+				remotePopups.get(id)?.remotePopup(atPointer?pointer:undefined);
+			}
+			if(message.type==='choose-panel'&&current){
+				choosePanelDialog?.destroy();
+				const {name,args}=message.payload as unknown as {name:string;args:string[]};
+				const dialog=new GtkDialog({title:'Choose Panel',modal:true,visible:true});
+				choosePanelDialog=dialog;
+				dialog.getContentArea().packStart(new GtkLabel({label:'Please choose a panel for the new plugin:',visible:true}),false,true);
+				const combo=new GtkComboBoxText({visible:true});
+				for(const panel of current.config.panels)combo.append(String(panel.id),'Panel '+panel.id);
+				combo.setProperty('active',0);dialog.getContentArea().packStart(combo,false,true);
+				dialog.addButton('Cancel',-6);dialog.addButton('Add',-3);
+				dialog.connect('response',(_,response)=>{if(response===-3)context.send('choose-panel',{id:Number(combo.getProperty('active-id')),name,args});dialog.destroy();});
+				dialog.connect('destroy',()=>{choosePanelDialog=undefined;});presentTransient(dialog);
+			}
 			if(message.type==='active-window'){activeWindow=message.payload as unknown as import('./panel-window.ts').Rectangle|undefined;for(const panel of panels.values())panel.activeWindowChanged(activeWindow);}
 			if (message.type === 'snapshot') render(message.payload as unknown as PanelSnapshot);
 			if (message.type === 'plugin-state') {
@@ -332,6 +358,6 @@ export function createView(context: ViewContext): ViewProgram {
 			}
 			if (message.type === 'error') console.error('Native panel:', message.payload);
 		},
-		dispose() { unsubscribe(); clear();preferences?.destroy();addItemsDialog?.destroy();backgroundDialog?.destroy(); for(const dialog of fileDialogs.values())dialog.widget.destroy();fileDialogs.clear();for(const dialog of propertyDialogs.values())dialog.widget.destroy();propertyDialogs.clear(); },
+		dispose() { document.removeEventListener('pointermove',recordPointer,true);choosePanelDialog?.destroy();unsubscribe(); clear();preferences?.destroy();addItemsDialog?.destroy();backgroundDialog?.destroy(); for(const dialog of fileDialogs.values())dialog.widget.destroy();fileDialogs.clear();for(const dialog of propertyDialogs.values())dialog.widget.destroy();propertyDialogs.clear(); },
 	};
 }

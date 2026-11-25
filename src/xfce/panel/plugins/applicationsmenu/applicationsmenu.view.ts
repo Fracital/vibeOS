@@ -4,6 +4,7 @@ import type { ApplicationsMenuNode } from './applicationsmenu.ts';
 
 export class ApplicationsMenuView extends GtkToggleButton {
 	private readonly menu = new GtkMenu();
+	private readonly popup: (pointer?:{clientX:number;clientY:number})=>void;
 	constructor(options: { title: string; showTitle: boolean; iconName: string; iconUrl: string; iconSize: number; mode: number; nodes: ApplicationsMenuNode[]; widgetAnchor: MenuAnchor; menuAnchor: MenuAnchor }, activate: (id: string) => void, blockAutohide: (block: boolean) => void) {
 		super({ visible: true, relief: 'none', name: 'applicationmenu-button', 'tooltip-text': 'Applications' });
 		const box = new GtkBox({ visible: true, orientation: options.mode === 0 ? 'horizontal' : 'vertical', spacing: 2 });
@@ -29,22 +30,23 @@ export class ApplicationsMenuView extends GtkToggleButton {
 			}
 		};
 		populate(this.menu, options.nodes);
-		const popup = () => {
+		this.popup = (pointer) => {
 			if (this.menu.getProperty<boolean>('visible')) return;
 			this.setActiveInternal(true);
 			blockAutohide(true);
-			this.menu.popupAtWidget(this, options.widgetAnchor, options.menuAnchor);
+			if(pointer)this.menu.popupAtPointer(pointer);
+			else this.menu.popupAtWidget(this, options.widgetAnchor, options.menuAnchor);
 		};
 		this.setDefaultHandler('clicked', () => {}, 'first');
-		this.connect('clicked', popup);
+		this.connect('clicked', () => this.popup());
 		this.connect('button-press-event', (_, event: PointerEvent) => {
 			if (event.button !== 0 || event.ctrlKey) return false;
-			popup();
+			this.popup();
 			return true;
 		});
 		this.connect('key-press-event', (_, event: KeyboardEvent) => {
 			if (event.key !== 'Enter' && event.key !== ' ') return false;
-			popup();
+			this.popup();
 			return true;
 		});
 		this.menu.connect('deactivate', () => {
@@ -52,6 +54,7 @@ export class ApplicationsMenuView extends GtkToggleButton {
 			blockAutohide(false);
 		});
 	}
+	remotePopup(pointer?:{clientX:number;clientY:number}):void{this.popup(pointer);}
 	override destroy(): void {
 		this.menu.popdown();
 		this.menu.destroy();

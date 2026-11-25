@@ -22,13 +22,14 @@ export async function removePanel(config:PanelConfiguration,channel:Channel,id:n
 	await channel.resetProperty('/panels/panel-'+id,true);
 	for(const plugin of panel.plugins)await channel.resetProperty('/plugins/plugin-'+plugin.id,true);
 }
-export async function addItem(config:PanelConfiguration,channel:Channel,panelId:number,name:string):Promise<number|undefined>{
+export async function addItem(config:PanelConfiguration,channel:Channel,panelId:number,name:string,args:string[]=[]):Promise<number|undefined>{
 	const panel=config.panels.find(p=>p.id===panelId);
 	if(!panel||!(implementedPluginNames as readonly string[]).includes(name))return undefined;
 	const id=nextUniqueId(config.panels.flatMap(p=>p.plugins.map(plugin=>plugin.id)));
 	const base='/plugins/plugin-'+id;
 	await channel.resetProperty(base,true);
 	await channel.setProperty(base,name,'s');
+	if(name==='launcher'&&args.length)await channel.setProperty(base+'/items',args);
 	await channel.setProperty('/panels/panel-'+panelId+'/plugin-ids',[...panel.plugins.map(p=>p.id),id]);
 	return id;
 }

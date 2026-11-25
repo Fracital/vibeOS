@@ -6,6 +6,7 @@ export class LauncherView extends GtkBox {
 	private readonly menu=new GtkMenu();
 	private timeout:ReturnType<typeof setTimeout>|undefined;
 	private popped=false;
+	private readonly popup:()=>void;
 	constructor(state:LauncherState,mode:number,size:number,nrows:number,iconSize:number,a:MenuAnchor,b:MenuAnchor,
 		private readonly send:(event:string,value:string)=>void){
 		const pos=defaultArrowType(state.arrow,mode===0);
@@ -24,7 +25,7 @@ export class LauncherView extends GtkBox {
 		}else this.packStart(button,true,true);
 		const dims=sizeChanged(size,nrows,pos,mode===0,hasArrow);
 		if(!state.showLabel)this.setSizeRequest(dims.width,dims.height);
-		const popup=()=>{
+		const popup=this.popup=()=>{
 			if(this.menu.getProperty<boolean>('visible'))return;
 			this.popped=true;this.menu.popupAtWidget(hasArrow?arrow:button,a,b);
 		};
@@ -56,5 +57,6 @@ export class LauncherView extends GtkBox {
 			if(uris.length){event.preventDefault();send('drop',JSON.stringify([first.key,uris]));}
 		});
 	}
+	remotePopup():void{this.popup();}
 	override destroy():void{clearTimeout(this.timeout);this.menu.popdown();this.menu.destroy();super.destroy();}
 }

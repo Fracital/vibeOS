@@ -206,6 +206,53 @@ export class PanelWorker implements WorkerProgram {
 		for(const launcher of this.launchers.values())await launcher.persistMigratedItems();
 	}
 
+	panelId(requested: number): number | undefined {
+		return this.config.panels.find(panel=>panel.id===requested)?.id??this.config.panels[0]?.id;
+	}
+	showDialog(kind:'preferences'|'items',requested:number):void {
+		const id=this.panelId(requested);
+		if(id!==undefined)this.ctx.send('open-'+kind,{id});
+	}
+	async addNewItem(name:string,args:string[]):Promise<void>{
+		if(!(implementedPluginNames as readonly string[]).includes(name))return;
+		if(this.config.panels.length>1){
+			this.ctx.send('choose-panel',{name,args});
+			return;
+		}
+		const id=this.panelId(0);if(id!==undefined)await this.addToPanel(id,name,args);
+	}
+	async addToPanel(panelId:number,name:string,args:string[]):Promise<void>{
+		const config=loadReal(await this.channel.getProperties('/') as PanelProperties);
+		await addItem(config,this.channel,panelId,name,args);
+	}
+	async save():Promise<void>{
+		await this.queue;
+		for(const launcher of this.launchers.values())await launcher.persistMigratedItems();
+	}
+	async remoteEvent(pluginName:string,name:string,value:unknown):Promise<boolean>{
+		const plugins=this.config.panels.flatMap(panel=>panel.plugins);
+		const matching=plugins.filter(plugin=>plugin.name===pluginName);
+		if(!matching.length)matching.push(...plugins.filter(plugin=>plugin.name+'-'+plugin.id===pluginName));
+		for(const plugin of matching){
+			if(plugin.name==='showdesktop'&&name==='show'){
+				const show=this.showDesktop.get(plugin.id);
+				if(show){await show.toggled(typeof value==='boolean'?value:!show.active);return true;}
+			}
+			if(name==='popup'&&(plugin.name==='applicationsmenu'||plugin.name==='directorymenu')){
+				this.ctx.send('remote-popup',{id:plugin.id,atPointer:value===true});return true;
+			}
+			if(plugin.name==='launcher'){
+				const data=this.data[plugin.id];
+				if(name==='popup'&&data?.name==='launcher'&&data.state.items.length>1){
+					this.ctx.send('remote-popup',{id:plugin.id,atPointer:false});return true;
+				}
+				if(name==='disable-tooltips'&&typeof value==='boolean')
+					await this.channel.setProperty('/plugins/plugin-'+plugin.id+'/disable-tooltips',value,'b');
+			}
+		}
+		return false;
+	}
+
 	async receive(message: ProgramMessage): Promise<void> {
 		if (message.type === 'ready') {
 			this.sendSnapshot();this.sendActiveWindow();
@@ -216,6 +263,11 @@ export class PanelWorker implements WorkerProgram {
 		if (message.type === 'position' && typeof payload.value === 'string') {
 			if (!this.config.panels.some(panel => panel.id === payload.id)) return;
 			await this.channel.setProperty('/panels/panel-' + payload.id + '/position', payload.value, 's');
+			return;
+		}
+		if(message.type==='choose-panel'){
+			const choice=message.payload as {id:number;name:string;args:string[]};
+			if(typeof choice.name==='string'&&Array.isArray(choice.args)&&choice.args.every(arg=>typeof arg==='string'))await this.addToPanel(choice.id,choice.name,choice.args);
 			return;
 		}
 		if(message.type==='panel-property'){
@@ -350,7 +402,7 @@ export class PanelWorker implements WorkerProgram {
 	}
 }
 
-export async function createWorker(context: WorkerContext): Promise<WorkerProgram> {
+export async function createWorker(context: WorkerContext): Promise<PanelWorker> {
 	const worker = new PanelWorker(context);
 	try {
 		await worker.start();
