@@ -73,3 +73,19 @@ widget allocations now exactly match in all four cells (17, 28, 28,
 39 unsupported declarations remain. This is the original d8f6bd5 fixture
 diagnostic, not a real component parity result. Raw evidence is in
 .parity/vgtk-pixel/results; the prior run is in results-before-metrics.
+
+Spin-button diagnostic after matching horizontal CSS nodes, allocating the
+entry the remaining width, and loading actual guest symbolic icons:
+
+| Engine | Scale | Differing pixels | Total |
+| --- | --- | --- | --- |
+| Chromium | 1 | 2034 | 70400 |
+| Chromium | 2 | 6283 | 281600 |
+| Firefox | 1 | 2019 | 70400 |
+| Firefox | 2 | 5956 | 281600 |
+
+All four geometries match, all four exact comparisons fail. The symbolic
+mask is widget rendering from guest PNG alpha, not a comparison mask.
+The diagnostic uses Adwaita assets; the reference did not separately
+report its icon-theme setting. 39 unresolved declarations remain.
+Previous evidence is in .parity/vgtk-pixel/results-before-spin.

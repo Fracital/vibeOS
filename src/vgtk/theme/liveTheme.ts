@@ -1,4 +1,4 @@
-import type { FileSystem } from '../platform/types';
+import type { FileSystem, IconLookup } from '../platform/types';
 import type { FontService } from '../platform/choosers';
 import type { XfconfChannel } from '../platform/xfconfChannel';
 import type { ThemeEngine } from './engine';
@@ -31,7 +31,7 @@ export class LiveTheme {
 	private subscription?:number;
 	private disposed=false;
 	private fontUrls=new Map<string,{url:string;releaseId:string}>();
-	constructor(private readonly channel:XfconfChannel,private readonly fs:FileSystem,private readonly fonts:FontService,private readonly engine:ThemeEngine,private readonly install:(snapshot:LiveThemeSnapshot)=>Promise<void>,private readonly setIcons:(theme:string)=>void){}
+	constructor(private readonly channel:XfconfChannel,private readonly fs:FileSystem,private readonly fonts:FontService,private readonly engine:ThemeEngine,private readonly install:(snapshot:LiveThemeSnapshot)=>Promise<void>,private readonly setIcons:(theme:string)=>void,private readonly icons?:IconLookup){}
 	async ensure():Promise<void>{
 		if(this.disposed)throw Error('Disposed live GTK theme');
 		if(!this.subscription)this.subscription=this.channel.connect('property-changed',(_c,path)=>{if(paths.includes(path))void this.refresh().catch(console.error);});
@@ -76,7 +76,19 @@ export class LiveTheme {
 		const result=await this.engine.load(theme);
 		if(this.disposed||generation!==this.generation)return;
 		this.setIcons(iconName??'Tango');
-		const css=declarations.join('\n')+'\n'+structureCss+'\n.vgtk-theme{--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
+		const iconCss:string[]=[];
+		if(this.icons)for(const [direction,names] of [['down',['value-decrease-symbolic','list-remove-symbolic']],['up',['value-increase-symbolic','list-add-symbolic']]] as const){
+			for(const scale of [1,2]){
+				let icon;
+				for(const name of names){icon=await this.icons.lookup(name,16,scale);if(icon)break;}
+				if(icon?.symbolic){
+					const rule='.vgtk-theme .g-spinbutton .'+direction+' .vgtk-spin-symbol{font-size:0;background-color:currentColor;mask:url('+JSON.stringify(icon.url)+') center / 16px 16px no-repeat;}';
+					iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
+				}
+			}
+		}
+		if(this.disposed||generation!==this.generation)return;
+		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss+'\n.vgtk-theme{--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
 		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)]});
 	}
 	dispose():void{

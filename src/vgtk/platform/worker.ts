@@ -61,7 +61,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 	if(resource&&!resource.ok)throw Error('Missing built-in GTK resource archive');
 	const themeSource=new GuestThemeSource(fs,resource?new GResource(new Uint8Array(await resource.arrayBuffer())):undefined);cleanups.push(()=>themeSource.dispose());
 	const theme=new ThemeEngine(themeSource,guestThemeRoots(env));
-	const liveTheme=new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot]),name=>icons.setTheme(name));
+	const liveTheme=new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot]),name=>icons.setTheme(name),icons);
 	cleanups.push(()=>liveTheme.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
