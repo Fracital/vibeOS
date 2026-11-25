@@ -273,7 +273,18 @@ cat > "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml" <<'XML'
   <property name="misc-thumbnail-mode" type="string" value="THUNAR_THUMBNAIL_MODE_NEVER"/>
 </channel>
 XML
-(cd "$src/icons" && find . -name '*.png' -exec cp --parents {} "$root/usr/share/icons/hicolor/" \;)
+# where icons/meson.build installs them: org.xfce.thunar in NxN/apps, the
+# stock folder icons in NxN/stock/navigation (GTK only searches the
+# directories index.theme lists, so hicolor/NxN/NAME.png is never found)
+for f in "$src"/icons/*x*/*.png; do
+	size="$(basename "$(dirname "$f")")"
+	case "$(basename "$f")" in
+	stock_*) context=stock/navigation ;;
+	*) context=apps ;;
+	esac
+	mkdir -p "$root/usr/share/icons/hicolor/$size/$context"
+	cp "$f" "$root/usr/share/icons/hicolor/$size/$context/"
+done
 # the thunarx plugin descriptors (thunarx-module-dlfcn.c)
 for p in "${plugins[@]}"; do
 	rest="${p#*:}"
