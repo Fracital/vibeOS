@@ -192,6 +192,7 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 						else if (rawAuth(e.authName)) io.stdout(e.authData);
 						else out(hex(e.authData));
 						out('\n');
+						await io.flush?.();
 					}
 					return 0;
 				case 'add': {
@@ -256,6 +257,7 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 					try {
 						while (!done && !io.signal?.aborted) {
 							if (verbose && name==='-' && io.isatty(0)) out('iceauth> ');
+							await io.flush?.();
 							const buffer = new Uint8Array(1023); // musl/Emscripten BUFSIZ - 1
 							let length = 0;
 							while (length < buffer.length) {

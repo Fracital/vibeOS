@@ -9,6 +9,7 @@ export interface CommandIO {
 	// the command is invoked with already-closed stdin.
 	stdinChunks?(): AsyncIterable<Uint8Array>;
 	stdout(bytes: Uint8Array): void;
+	flush?(): Promise<void>;
 	stderr(bytes: Uint8Array): void;
 	isatty(fd: 0 | 1 | 2): boolean;
 	signal?: AbortSignal;
