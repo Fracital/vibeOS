@@ -133,20 +133,50 @@ SERVER = [
      '#elif defined(G_OS_UNIX)\n'),
     # a menu is transient for the window it opened from, and the click that
     # opened it focused that window. Keys are stamped with the focused window,
-    # so Return closed the panel button instead of activating the menu item.
-    # The menu takes the focus with a pointer grab, not merely by mapping: a
-    # tooltip is also a transient temp window but never grabs, and focusing
-    # it on map moved the keyboard to the panel while the pointer rested on a
-    # panel button (typing in xfce4-terminal stopped mid-line,
+    # and GDK Broadway's keyboard grab never reaches the server, so Return
+    # closed the panel button instead of activating the menu item. The menu
+    # becomes the key window: keys go to it while the focus stays put, as an
+    # X11 keyboard grab redirects keys with only grab-mode focus events, which
+    # GDK does not count as a focus loss. Moving the focus itself sent the
+    # window the popup is transient for a focus-out: GtkEntry then popped
+    # down its completion popup and lost the inline completion's selection,
+    # so "xf" typed into xfce4-appfinder gave "xff" (gtk_entry_focus_out ()).
+    # The menu takes the keys with a pointer grab, not merely by mapping: a
+    # tooltip is also a transient temp window but never grabs, and giving it
+    # the keys on map moved the keyboard to the panel while the pointer
+    # rested on a panel button (typing in xfce4-terminal stopped mid-line,
     # smoke-vibeos-native step 2). A popup menu grabs on its own window after
     # it maps (gtk_menu_popup_internal ()); a menu bar's menu maps while the
     # menu bar's window, the one it is transient for, holds the grab.
+    ('  gint32 focused_window_id; /* -1 => none */\n',
+     '  gint32 focused_window_id; /* -1 => none */\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '  gint32 key_window_id; /* 0 => keys go to focused_window_id */\n'
+     '#endif\n'),
+    ('G_DEFINE_TYPE (BroadwayServer, broadway_server, G_TYPE_OBJECT)\n',
+     'G_DEFINE_TYPE (BroadwayServer, broadway_server, G_TYPE_OBJECT)\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     'static void\n'
+     'broadway_server_set_key_window (BroadwayServer *server, gint32 id)\n'
+     '{\n'
+     '  if (server->key_window_id == id)\n'
+     '    return;\n'
+     '  server->key_window_id = id;\n'
+     '}\n'
+     '#endif\n'),
+    ('    msg.key.window_id = server->focused_window_id;\n',
+     '#ifdef __EMSCRIPTEN__\n'
+     '    msg.key.window_id = server->key_window_id > 0 ? server->key_window_id\n'
+     '                                                  : server->focused_window_id;\n'
+     '#else\n'
+     '    msg.key.window_id = server->focused_window_id;\n'
+     '#endif\n'),
     ('  window->visible = TRUE;\n\n  if (server->output)\n',
      '  window->visible = TRUE;\n\n'
      '#ifdef __EMSCRIPTEN__\n'
      '  if (window->is_temp && window->transient_for > 0\n'
      '      && server->pointer_grab_window_id == window->transient_for)\n'
-     '    broadway_server_focus_window (server, id);\n'
+     '    broadway_server_set_key_window (server, id);\n'
      '#endif\n\n'
      '  if (server->output)\n'),
     ('  server->pointer_grab_time = time_;\n',
@@ -156,16 +186,35 @@ SERVER = [
      '    BroadwayWindow *grab_window = g_hash_table_lookup (server->id_ht, GINT_TO_POINTER (id));\n\n'
      '    if (grab_window != NULL && grab_window->visible\n'
      '        && grab_window->is_temp && grab_window->transient_for > 0)\n'
-     '      broadway_server_focus_window (server, id);\n'
+     '      broadway_server_set_key_window (server, id);\n'
      '  }\n'
      '#endif\n'),
+    # a submenu hands the keys back to the menu it opened from; the last
+    # menu hands them back to the focused window
     ('  window->visible = FALSE;\n\n  if (server->mouse_in_toplevel_id == id)\n',
      '  window->visible = FALSE;\n\n'
      '#ifdef __EMSCRIPTEN__\n'
-     '  if (server->focused_window_id == id && window->transient_for > 0)\n'
-     '    broadway_server_focus_window (server, window->transient_for);\n'
+     '  if (server->key_window_id == id)\n'
+     '    {\n'
+     '      BroadwayWindow *parent = g_hash_table_lookup (server->id_ht,\n'
+     '                                                    GINT_TO_POINTER (window->transient_for));\n\n'
+     '      broadway_server_set_key_window (server, (parent != NULL && parent->is_temp && parent->visible)\n'
+     '                                              ? parent->id : 0);\n'
+     '    }\n'
      '#endif\n\n'
      '  if (server->mouse_in_toplevel_id == id)\n'),
+    ('  if (server->pointer_grab_window_id == id)\n'
+     '    server->pointer_grab_window_id = -1;\n\n'
+     '  if (server->output)\n'
+     '    broadway_output_destroy_surface (server->output,\n',
+     '  if (server->pointer_grab_window_id == id)\n'
+     '    server->pointer_grab_window_id = -1;\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '  if (server->key_window_id == id)\n'
+     '    broadway_server_set_key_window (server, 0);\n'
+     '#endif\n\n'
+     '  if (server->output)\n'
+     '    broadway_output_destroy_surface (server->output,\n'),
     ('      if (toplevel)\n\t*toplevel = server->future_mouse_in_toplevel;\n      return;\n',
      '      if (toplevel)\n\t*toplevel = server->future_mouse_in_toplevel;\n\n'
      '#ifdef __EMSCRIPTEN__\n'
@@ -375,6 +424,13 @@ TOPLEVEL_SERVER = [
      '  server->toplevels = g_list_remove (server->toplevels, window);\n'
      '  server->toplevels = g_list_prepend (server->toplevels, window);\n'
      '  broadway_toplevels_server_notify (id, BROADWAY_TOPLEVELS_CHANGED_STACKING);\n'),
+    # the page puts the keyboard on the panel canvas while a menu holds the
+    # keys (gtkWm.ts, replyStacking), which it learns from the active window
+    # dropping to 0 (broadway_server_toplevel_focused ())
+    ('  server->key_window_id = id;\n}\n',
+     '  server->key_window_id = id;\n'
+     '  broadway_toplevels_server_notify (server->focused_window_id, BROADWAY_TOPLEVELS_CHANGED_FOCUS);\n'
+     '}\n'),
     ('  /* Keep track of the new focused window */\n'
      '  server->focused_window_id = new_focused_window;\n',
      '  /* Keep track of the new focused window */\n'

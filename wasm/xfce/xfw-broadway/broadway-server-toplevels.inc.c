@@ -56,9 +56,15 @@ broadway_server_toplevel_stacking (BroadwayServer *server,
   return ids;
 }
 
+/* 0 while a menu or popup holds the keys: the focus stays on the window
+ * the menu opened from (patch-broadway-wasm.py), but pagers and the page
+ * saw no active window while a menu was up when the menu had the focus,
+ * and the page still moves the keyboard to the panel canvas on that 0. */
 gint32
 broadway_server_toplevel_focused (BroadwayServer *server)
 {
+  if (server->key_window_id > 0)
+    return 0;
   return server->focused_window_id > 0 ? server->focused_window_id : 0;
 }
 

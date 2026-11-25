@@ -318,21 +318,30 @@ patch adds one display-wide screen scale, 1 or 2:
   handle is cancelled and never reaches GTK. A press on the frame
   (titlebar, border) keeps the DOM focus on the holder, as xfwm4's frame
   never takes the focus from the client.
-- **Popup focus.** A transient temp window (a menu, a combo list) gets
-  broadwayd's focus when it takes a pointer grab, or when it maps while the
-  window it is transient for holds the grab (a menu bar's menu: GTK grabs
-  on the menu bar's window first), so Escape, Return and the arrow keys
-  reach the menu; when it hides, the focus goes back to the window it is
-  transient for (patch-broadway-wasm.py, broadway_server_grab_pointer,
-  broadway_server_window_show and broadway_server_window_hide). A tooltip
-  is a transient temp window too, but it maps with no grab held and never
-  grabs, so it never takes the focus. Until 2026-11-25 the
-  focus moved on map: the Applications button's tooltip took it while the
-  pointer rested on that button, and when the tooltip hid the focus fell to
-  the panel, so typing in xfce4-terminal stopped mid-line
+- **Popup keys.** A transient temp window (a menu, a combo list, an entry
+  completion list) becomes broadwayd's key window when it takes a pointer
+  grab, or when it maps while the window it is transient for holds the
+  grab (a menu bar's menu: GTK grabs on the menu bar's window first), so
+  Escape, Return and the arrow keys reach the menu. GDK's Broadway keyboard
+  grab never reaches broadwayd, so without this the keys went to the
+  focused window. The focus itself stays put, as an X11 keyboard grab
+  redirects keys with only grab-mode focus events: until 2026-11-25 the
+  popup took broadwayd's focus, the window under it got a focus-out, and
+  GtkEntry popped its completion list down and lost the inline completion's
+  selection (xfrun4: "xf" typed gave "xff"). When the popup hides, the keys
+  go back to the popup it is transient for, or to the focused window
+  (patch-broadway-wasm.py, broadway_server_grab_pointer,
+  broadway_server_window_show and broadway_server_window_hide). While a
+  popup holds the keys the registry reports no active window, and the page
+  then types into the panel canvas, since the DOM focus may be on an HTML
+  window. A tooltip is a transient temp window too, but it maps with no
+  grab held and never grabs, so it never takes the keys. Until 2026-11-25
+  the focus moved on map: the Applications button's tooltip took it while
+  the pointer rested on that button, and when the tooltip hid the focus
+  fell to the panel, so typing in xfce4-terminal stopped mid-line
   (smoke-vibeos-native step 2) and a window started from the menu was
   active without the keyboard (smoke-gtk-wm step 1).
-  When the focus comes back from a popup to a window that is still
+  When the active window comes back from a popup to a window that is still
   active, the window's holder takes the DOM focus back from the panel
   canvas (gtkWm.ts followFocus): right after xfce4-appfinder's window maps,
   broadwayd reports no focused toplevel for a moment, and xfrun4 was then

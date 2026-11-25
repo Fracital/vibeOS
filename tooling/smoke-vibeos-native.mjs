@@ -328,7 +328,7 @@ const menuPaths = {
 	'Terminal (native)': ['System', 'Xfce Terminal'],
 	'Mousepad (native)': ['Accessories', 'Mousepad'],
 	'Test Notification (native)': ['Development', 'Test Notification (native)'],
-	'Xfce Settings (native)': ['Settings', 'Settings Manager (native)'],
+	'Xfce Settings (native)': ['Settings', 'Settings Manager'],
 	'Application Finder (native)': ['Accessories', 'Application Finder'],
 	'Notifications (native)': ['Settings', 'Notifications'],
 };
@@ -696,7 +696,12 @@ try {
 	procs = await poll('the shell to end after the hangup', processes, (list) => !list.some((p) => p.host), T(10000));
 	const left = await tab.eval('document.querySelectorAll(".vo-window[data-gtk-surface]").length');
 	assert.equal(left, 0, 'no GTK window is left');
-	assert.deepEqual(procs.map((p) => p.name).sort(), ['xfce4-notifyd', 'xfconfd'], `only the session services run: ${JSON.stringify(procs)}`);
+	// the native shell's panel and desktop, and the xfconf-query monitors
+	// the page reads xfwm4, keyboard-shortcut and xsettings changes from,
+	// are session services too, started before any application
+	const services = new Set(['xfconfd', 'xfce4-notifyd', 'xfce4-panel', 'xfdesktop', 'xfconf-query']);
+	const names = procs.map((p) => p.name);
+	assert.ok(names.includes('xfconfd') && names.includes('xfce4-notifyd') && names.every((name) => services.has(name)), `only the session services run: ${JSON.stringify(procs)}`);
 	assert.equal(await tab.eval('document.querySelectorAll("iframe.vo-native-session-frame").length'), 1, 'the session stays for the next launch');
 	const exits = {thunar: await exitStatus('thunar', thunar.pid), 'xfce4-terminal': await exitStatus('xfce4-terminal', term.pid), mousepad: await exitStatus('mousepad', mousepad[0].pid)};
 	assert.deepEqual(exits, {thunar: 'exited with status 0', 'xfce4-terminal': 'exited with status 0', mousepad: 'exited with status 0'}, 'the programs exited normally');

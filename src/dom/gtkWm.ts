@@ -587,9 +587,10 @@ class GtkWmRuntime {
 				this.focusedId = active;
 				const requested = active > 0 && this.daemon._broadway_wasm_toplevels_take_activation?.(active) === 1;
 				if (changed || requested) this.followFocus(active, requested);
-				// the daemon reports 0 while a menu or popup is focused, because
-				// those windows are unlisted. The key still has to be typed into
-				// the panel canvas; broadwayd then delivers it to the menu.
+				// the daemon reports 0 while a menu or popup holds the keys
+				// (broadway_server_toplevel_focused). The key still has to be
+				// typed into a GTK canvas, and the DOM focus may be on an HTML
+				// window; broadwayd then delivers it to the menu.
 				if (active === 0) this.focusShell('panel', false);
 				break;
 			}
