@@ -1,18 +1,17 @@
 // xfwm4 4.20, settings-dialogs/workspace-settings.c and
 // xfwm4-workspace-dialog.glade, 7cadce332. GPL-2.0-or-later.
-import { GtkGrid, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
+import { GtkGrid, GtkImage, GtkSpinButton, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
 	type ViewContext } from '../../vgtk/index.ts';
 import { DialogView, box, frame, label } from './dialog-view.ts';
-import type { SettingsWidgetExtensions } from './widget-extensions.ts';
 
 export class WorkspaceSettingsView extends DialogView {
 	private unsubscribe?: () => void;
-	constructor(context: ViewContext, extensions: SettingsWidgetExtensions) {
+	constructor(context: ViewContext) {
 		super(context);
 		const general = this.page('_General');
 		const layout = box(false);
 		layout.packStart(label('_Number of workspaces:'));
-		const count = extensions.spinButton(1, 100, 1);
+		const count = new GtkSpinButton({name: 'workspace_count', lower: 1, upper: 100, step: 1, numeric: true});
 		count.connect('value-changed', () => this.set('workspace_count', count.getValue()));
 		this.updateWith(values => count.setValue(Number(values.workspace_count)));
 		layout.packStart(count);
@@ -20,8 +19,9 @@ export class WorkspaceSettingsView extends DialogView {
 		const names = new GtkListStore(['i', 's']);
 		const tree = new GtkTreeView({model: names});
 		tree.appendColumn(new GtkTreeViewColumn({title: '#', textColumn: 0}));
-		tree.appendColumn(new GtkTreeViewColumn({title: 'Workspace Name', textColumn: 1, expand: true}));
-		extensions.editTreeText(tree, 1, (path, name) => this.context.send('rename', {index: path[0], name}));
+		const nameColumn = new GtkTreeViewColumn({title: 'Workspace Name', textColumn: 1, expand: true, editable: true});
+		tree.appendColumn(nameColumn);
+		nameColumn.connect('edited', (_column, path, name) => this.context.send('rename', {index: (path as number[])[0], name: String(name)}));
 		const scroll = new GtkScrolledWindow();
 		scroll.add(tree);
 		general.packStart(frame('Names', scroll), true, true);
@@ -40,7 +40,7 @@ export class WorkspaceSettingsView extends DialogView {
 		margins.packStart(label('Margins are areas on the edges of the screen where no window will be placed'));
 		const grid = new GtkGrid({'row-spacing': 12, 'column-spacing': 12});
 		const spin = (key: string, x: number, y: number) => {
-			const widget = extensions.spinButton(0, 100, 1);
+			const widget = new GtkSpinButton({name: key, lower: 0, upper: 100, step: 1, numeric: true});
 			widget.connect('value-changed', () => this.set(key, widget.getValue()));
 			this.updateWith(values => widget.setValue(Number(values[key])));
 			grid.attach(widget, x, y);
@@ -48,7 +48,7 @@ export class WorkspaceSettingsView extends DialogView {
 		};
 		const top = spin('margin_top', 1, 0);
 		const left = spin('margin_left', 0, 1);
-		grid.attach(extensions.monitorImage(), 1, 1);
+		grid.attach(new GtkImage({src: new URL('./monitor-icon.svg', import.meta.url).href}), 1, 1);
 		const right = spin('margin_right', 2, 1);
 		const bottom = spin('margin_bottom', 1, 2);
 		const resize = () => {
@@ -59,8 +59,8 @@ export class WorkspaceSettingsView extends DialogView {
 			const applying = this.applying;
 			this.applying = true;
 			try {
-				for (const widget of [top, bottom]) widget.setRange(0, Math.floor(height / 4));
-				for (const widget of [left, right]) widget.setRange(0, Math.floor(width / 4));
+				for (const widget of [top, bottom]) widget.getAdjustment().setProperty('upper', Math.floor(height / 4));
+				for (const widget of [left, right]) widget.getAdjustment().setProperty('upper', Math.floor(width / 4));
 			} finally { this.applying = applying; }
 		};
 		resize();

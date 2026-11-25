@@ -1,7 +1,7 @@
 // xfwm4 4.20, settings-dialogs/xfwm4-settings.c and xfwm4-dialog.glade, 7cadce332.
 // GPL-2.0-or-later. Shared vgtk owns rendering; the missing GTK/libxfce4ui
 // widgets are explicit dependencies, not substituted HTML controls.
-import { GtkButton, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
+import { GtkButton, GtkFontButton, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
 	type ViewContext } from '../../vgtk/index.ts';
 import { DialogView, box, frame, label } from './dialog-view.ts';
 import { XfwmSettings, doubleClickValues, titleAlignValues, type Theme, type ShortcutRow } from './xfwm4-settings.ts';
@@ -31,7 +31,10 @@ export class XfwmSettingsView extends DialogView {
 			if (theme) this.set('theme', theme.name);
 		});
 		const styleOptions = box();
-		const font = extensions.fontButton();
+		const font = new GtkFontButton({title: 'Select the title font'});
+		font.connect('choose-font', () => { void extensions.chooseFont(font.getFontName()).then(name => {
+			if (name) font.chooseFont(name);
+		}); });
 		font.connect('font-set', () => this.set('title_font', font.getFontName()));
 		this.updateWith(values => font.setFontName(String(values.title_font)));
 		styleOptions.packStart(frame('Title fon_t', font));

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>XFWM settings isolated adapter smoke</title>
+<div id="root"></div>
+<script>
+window.addEventListener('error', event => {
+	fetch('/result', {method: 'POST', body: JSON.stringify({checks: [], error: event.message || 'module load failure'})});
+});
+window.addEventListener('unhandledrejection', event => {
+	fetch('/result', {method: 'POST', body: JSON.stringify({checks: [], error: String(event.reason)})});
+});
+</script>
+<script type="module">
+import {port} from '/compiled/xfce/xfwm4-settings/port.js';
+import {NativePortRegistry, NativePortRuntime} from '/compiled/vgtk/platform/nativePorts.js';
+import {XfconfClient, variantFor} from '/compiled/vgtk/platform/xfconfChannel.js';
+
+const checks = [];
+const check = (name, condition) => { if (!condition) throw Error(name); checks.push(name); };
+const properties = {
+	'/general/workspace_count': variantFor(2, 'i'),
+	'/general/workspace_names': variantFor(['Desk 1', 'Desk 2'], 'av'),
+	'/general/use_compositing': variantFor(true, 'b'),
+	'/general/frame_opacity': variantFor(100, 'i'),
+};
+const listeners = new Set(), writes = [];
+const transport = {
+	async get(_channel, path) {return properties[path];},
+	async getAll(_channel, base) {return Object.fromEntries(Object.entries(properties).filter(([path]) => path.startsWith(base + '/')));},
+	async set(channel, path, value) {
+		properties[path] = value; writes.push([channel, path, value]);
+		for (const listener of listeners) listener(channel, path, value);
+	},
+	async reset(channel, path) {
+		delete properties[path];
+		for (const listener of listeners) listener(channel, path, undefined);
+	},
+	subscribe(listener) {listeners.add(listener); return () => listeners.delete(listener);},
+};
+const client = new XfconfClient(transport);
+const views = new Map(), pending = [];
+const monitor = {id:'1', x:0, y:0, width:1280, height:800, scale:1, primary:true, workarea:{x:0,y:0,width:1280,height:800}};
+const display = {monitors: () => [monitor], subscribe: () => () => {}};
+const adapter = {
+	services: {xfconf: client, launcher: {openUri: async () => {}}},
+	async openView(id) {
+		const root = document.createElement('section'); document.querySelector('#root').append(root);
+		const view = port.view({id, root, display, send(type,payload) {
+			pending.push(runtime.receive(id,{type,payload}));
+		}, requestClose() {pending.push(runtime.viewClosed(id));}});
+		views.set(id,{root,view});
+	},
+	async closeView(id) {const entry=views.get(id); if (entry) {entry.view.dispose(); entry.root.remove(); views.delete(id);}},
+	send(id,message) {pending.push(views.get(id).view.receive(structuredClone(message)));},
+};
+const registry = new NativePortRegistry([port]);
+const runtime = new NativePortRuntime(registry, '?native-xfwm4-settings=1', adapter);
+async function flush() { while (pending.length) await Promise.all(pending.splice(0)); await new Promise(resolve => setTimeout(resolve, 0)); }
+function tab(root, title) {const button=[...root.querySelectorAll('[role=tab]')].find(item=>item.textContent===title); if(!button)throw Error('Missing tab '+title);button.click();}
+function control(root, id) {const element=root.querySelector('#'+id);if(!element)throw Error('Missing control '+id);return element;}
+function value(path, expected, signature) {const v=properties['/general/'+path];return v?.value===expected && v?.signature===signature;}
+try {
+	check('default switch off', registry.select('').length===0);
+	check('unimplemented main dialog stays wasm', !runtime.replaces('xfwm4-settings'));
+	check('launch tweaks', await runtime.launch(['/usr/bin/xfwm4-tweaks-settings']));
+	await flush();
+	const tweaksId=runtime.instances('xfwm4-settings')[0];
+	const tweaks=views.get(tweaksId).root;
+	check('six upstream tweaks tabs', [...tweaks.querySelectorAll('[role=tab]')].map(e=>e.textContent).join('|')==='Cycling|Focus|Accessibility|Workspaces|Placement|Compositor');
+	check('initial state does not write', writes.length===0);
+	const previous=control(tweaks,'cycle_raise').getAttribute('aria-checked')==='true';
+	control(tweaks,'cycle_raise').click(); await flush();
+	check('cycle raise typed xfconf write', value('cycle_raise',!previous,'b'));
+	tab(tweaks,'Focus');
+	control(tweaks,'activate_action-switch').click(); await flush();
+	check('focus action typed xfconf write', value('activate_action','switch','s'));
+	tab(tweaks,'Accessibility');
+	const combo=control(tweaks,'easy_click'); combo.value='Control'; combo.dispatchEvent(new Event('change',{bubbles:true})); await flush();
+	check('easy-click typed xfconf write', value('easy_click','Control','s'));
+	tab(tweaks,'Placement');
+	const placement=control(tweaks,'placement_ratio').querySelector('input'); placement.value='50';placement.dispatchEvent(new Event('input',{bubbles:true}));await flush();
+	check('placement ratio typed xfconf write',value('placement_ratio',50,'i'));
+	tab(tweaks,'Compositor');
+	const range=control(tweaks,'frame_opacity').querySelector('input');
+	const before=writes.length;
+	range.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+	range.value='70';range.dispatchEvent(new Event('input',{bubbles:true}));await flush();
+	check('opacity drag defers write',writes.length===before);
+	range.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));await flush();
+	check('opacity release writes integer',value('frame_opacity',70,'i'));
+	control(tweaks,'use_compositing').click(); await flush();
+	check('compositing toggle writes boolean', value('use_compositing',false,'b'));
+	check('launch independent workspaces window', await runtime.launch(['/usr/bin/xfwm4-workspace-settings']));
+	await flush();
+	const ids=runtime.instances('xfwm4-settings');
+	check('two distinct instances', ids.length===2 && ids[0]!==ids[1]);
+	const workspaces=views.get(ids[1]).root;
+	check('two upstream workspace tabs', [...workspaces.querySelectorAll('[role=tab]')].map(e=>e.textContent).join('|')==='General|Margins');
+	control(workspaces,'workspace_count').querySelector('[aria-label=increase]').click();await flush();
+	check('workspace count typed write',value('workspace_count',3,'i'));
+	check('workspace names list updates', workspaces.querySelector('tbody').textContent.includes('Workspace 3'));
+	const cell=workspaces.querySelector('tbody tr td:nth-child(2)');
+	cell.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await flush();
+	const edit=cell.querySelector('input') ?? workspaces.querySelector('tbody input');
+	check('editable workspace cell',!!edit);
+	edit.value='Main';edit.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await flush();
+	check('workspace names array write', properties['/general/workspace_names'].signature==='av' && properties['/general/workspace_names'].value[0].value==='Main');
+	tab(workspaces,'Margins');
+	const top=control(workspaces,'margin_top').querySelector('input');
+	check('monitor-relative top maximum',top.getAttribute('aria-valuemax')==='200');
+	control(workspaces,'margin_top').querySelector('[aria-label=increase]').click();await flush();
+	check('margin typed xfconf write',value('margin_top',1,'i'));
+	await client.channel('xfwm4').setProperty('/general/cycle_raise',previous,'b');await flush();
+	check('external xfconf update reaches other window',control(tweaks,'cycle_raise').getAttribute('aria-checked')===String(previous));
+	await runtime.viewClosed(ids[1]);await flush();
+	check('closing workspaces leaves tweaks open',views.size===1 && views.has(tweaksId));
+	await runtime.dispose();await flush();client.dispose();
+	check('dispose closes remaining dialog',views.size===0 && listeners.size===0);
+	await fetch('/result',{method:'POST',body:JSON.stringify({checks})});
+} catch(error) {
+	await fetch('/result',{method:'POST',body:JSON.stringify({checks,error:String(error?.stack??error)})});
+}
+</script>
