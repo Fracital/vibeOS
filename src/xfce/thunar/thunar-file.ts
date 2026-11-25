@@ -8,12 +8,13 @@
 import { GObject } from '../../vgtk/object';
 import type { FileInfo, FileSystem } from '../../vgtk/platform/types';
 import type { NavigatorFile } from './thunar-navigator';
+import { humanizeFileTime } from './thunar-util';
 
 export interface FileLocation { path: string | null; uri: string }
 export interface LocalLocation extends FileLocation { path: string }
 export type FileKind = 'unknown' | 'regular' | 'directory' | 'symbolic-link' | 'special' | 'shortcut' | 'mountable';
 export interface ThunarFileInfo extends FileInfo {
-	kind?: FileKind; mode?: number; atime?: number; ctime?: number; inode?: number;
+	kind?: FileKind; mode?: number; atime?: number; ctime?: number; birthtime?: number; inode?: number;
 	symlink?: boolean; symlinkTarget?: string; displayName?: string; backup?: boolean;
 	targetUri?: string; mountpoint?: boolean; canMount?: boolean; mounted?: boolean;
 	readable?: boolean; writable?: boolean; canRename?: boolean; canTrash?: boolean;
@@ -158,6 +159,36 @@ export class ThunarFile extends GObject implements NavigatorFile {
 	getFile(): string { return this.uri; }
 	getInfo(): Readonly<ThunarFileInfo> | null { return this.info === null ? null : {...this.info}; }
 	getParentLocation(): FileLocation | null { return parentLocation(this.location); }
+	getDate(kind: 'created'|'accessed'|'modified'|'deleted'|'recency'): number | undefined {
+		if (kind === 'created') return this.info?.birthtime;
+		if (kind === 'accessed') return this.info?.atime;
+		if (kind === 'modified') return this.info?.mtime;
+		const raw = kind === 'deleted' ? this.info?.trashDeletionDate : this.info?.recentModified;
+		return raw ? Date.parse(raw) : undefined;
+	}
+	getDateString(kind: 'created'|'accessed'|'modified'|'deleted'|'recency', style: string, custom: string | null, now?: Date): string {
+		return humanizeFileTime(this.getDate(kind),style,custom,now);
+	}
+	getModeString(): string {
+		const kind = this.getKind(), mode = this.getMode();
+		const type = kind === 'symbolic-link' ? 'l' : kind === 'regular' ? '-' : kind === 'directory' ? 'd'
+			: ({[0o020000]:'c',[0o140000]:'s',[0o010000]:'f',[0o060000]:'b'} as Record<number,string>)[mode & 0o170000] ?? ' ';
+		const text = [type];
+		for (let i = 0; i < 9; i++) text.push(mode & (0o400 >> i) ? 'rwx'[i%3] : '-');
+		if (mode & 0o4000) text[3] = 's';
+		if (mode & 0o2000) text[6] = 's';
+		if (mode & 0o1000) text[9] = 't';
+		return text.join('');
+	}
+	getSizeInBytesString(): string { return String(this.getSize()); } // C.UTF-8 has no grouping
+	getSizeStringFormatted(binary: boolean): string {
+		const size = this.getSize(), base = binary ? 1024 : 1000;
+		if (size < base) return size + (size === 1 ? ' byte' : ' bytes');
+		const units = binary ? ['KiB','MiB','GiB','TiB','PiB','EiB'] : ['kB','MB','GB','TB','PB','EB'];
+		let unit = 0, value = size/base;
+		while (value >= base && unit < units.length-1) { value /= base; unit++; }
+		return value.toFixed(1)+' '+units[unit];
+	}
 	getContentType(): string | null {
 		if (this.contentType === null) {
 			if (this.isDirectory()) this.setContentType('inode/directory');
@@ -167,6 +198,15 @@ export class ThunarFile extends GObject implements NavigatorFile {
 		return this.contentType;
 	}
 	setContentType(value: string): void { if (this.contentType === null) this.contentType = value; }
+	getContentTypeDesc(description: (mime: string)=>string, addLinkTarget: boolean): string {
+		const type = this.getContentType();
+		if (type === null) return '';
+		if (type === 'inode/symlink') return 'broken link';
+		const text = description(type);
+		if (this.isSymlink()) return text + (addLinkTarget ? ' (link to '+(this.getSymlinkTarget() ?? '(null)')+')' : ' (link)');
+		if (this.isMountpoint()) return text + ' (mount point)';
+		return text;
+	}
 	getSymlinkTarget(): string | null { return this.info?.symlinkTarget ?? null; }
 	getBasename(): string { return this.basename; }
 	isSymlink(): boolean { return this.info?.symlink ?? this.info?.kind === 'symbolic-link'; }
@@ -394,4 +434,42 @@ export class ThunarFileCache {
 		for (const [file,watch] of this.watches) this.stopWatch(file,watch);
 		this.cache.clear();
 	}
+}
+
+// thunar_collate_key_for_filename + thunar_file_compare_by_name: GLib C.UTF-8
+// filename key markers and numeric ordering, with host GLib key examples in tests.
+// Non-C locales and full Unicode casefold tables remain pending.
+export function collateKeyForFilename(value: string, smartSort: boolean): string {
+	if (!smartSort) return value;
+	let key = '', zeros = '';
+	const marker = '\x01\x01\x01';
+	for (const match of value.matchAll(/\d+|\.|[^.0-9]+/g)) {
+		const part = match[0];
+		if (part === '.') { key += marker+'\x01'; continue; }
+		if (/^[0-9]/.test(part)) {
+			let count = 0;
+			while (part[count] === '0') count++;
+			if (count === part.length && match.index!+part.length < value.length) count--;
+			const digits = part.slice(count);
+			key += marker+'\x02'+':'.repeat(Math.max(0,digits.length-1))+digits;
+			if (count) zeros += String.fromCharCode(Math.min(count,255));
+		} else key += part.normalize('NFKC');
+	}
+	return key+zeros;
+}
+export function compareUtf8(a: string, b: string): number {
+	const encoder = new TextEncoder(), left = encoder.encode(a), right = encoder.encode(b);
+	for (let i = 0; i < Math.min(left.length,right.length); i++) if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+	return Math.sign(left.length-right.length);
+}
+const casefold = (value: string) => value.toLowerCase().replaceAll('\u00df','ss').replaceAll('\u03c2','\u03c3');
+export function compareByName(a: ThunarFile, b: ThunarFile, caseSensitive: boolean, smartSort: boolean): number {
+	let result = 0;
+	if (!caseSensitive) result = compareUtf8(collateKeyForFilename(casefold(a.displayName),smartSort),collateKeyForFilename(casefold(b.displayName),smartSort));
+	if (result === 0) result = compareUtf8(collateKeyForFilename(a.displayName,smartSort),collateKeyForFilename(b.displayName,smartSort));
+	if (result === 0) {
+		const left = a.getOriginalPath(), right = b.getOriginalPath();
+		result = left === right ? 0 : left === null ? -1 : right === null ? 1 : compareUtf8(left,right);
+	}
+	return result;
 }
