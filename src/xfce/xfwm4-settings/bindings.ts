@@ -24,9 +24,12 @@ export class SettingsBindings {
 
 	private readonly channel: SettingsChannel;
 	private readonly publish: (values: SettingMap) => void;
-	constructor(channel: SettingsChannel, bindings: readonly Binding[], publish: (values: SettingMap) => void) {
+	private readonly changed?: (key: string, value: SettingValue) => void;
+	constructor(channel: SettingsChannel, bindings: readonly Binding[], publish: (values: SettingMap) => void,
+		changed?: (key: string, value: SettingValue) => void) {
 		this.channel = channel;
 		this.publish = publish;
+		this.changed = changed;
 		this.bindings = new Map(bindings.map(binding => [general(binding.key), binding]));
 		for (const binding of bindings) this.values[binding.key] = binding.fallback;
 	}
@@ -36,7 +39,11 @@ export class SettingsBindings {
 		this.signal = this.channel.connect('property-changed', (_channel, path, value) => {
 			if (!this.bindings.has(path) || this.disposed) return;
 			changed?.add(path);
-			if (this.update(path, value) && !changed) this.publish(this.snapshot());
+			if (this.update(path, value) && !changed) {
+				const key = this.bindings.get(path)!.key;
+				this.changed?.(key, this.values[key]);
+				this.publish(this.snapshot());
+			}
 		});
 		try {
 			const properties = await this.channel.getProperties('/general');

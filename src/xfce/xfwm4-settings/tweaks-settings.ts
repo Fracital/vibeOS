@@ -14,9 +14,13 @@ export const modifierList = ['None', 'Alt', 'Control', 'Hyper', 'Meta', 'Shift',
 export class TweaksSettings {
 	private readonly binding: SettingsBindings;
 	private readonly channel: SettingsChannel;
+	private readonly localToggles = new Set<string>();
 	constructor(channel: SettingsChannel, publish: (values: SettingMap) => void) {
 		this.channel = channel;
-		this.binding = new SettingsBindings(channel, bindings, publish);
+		this.binding = new SettingsBindings(channel, bindings, publish, (key, value) => {
+			if (this.localToggles.has(key) || typeof value !== 'boolean') return;
+			void this.toggledSideEffects(key, value).catch(console.error);
+		});
 	}
 
 	async cbEasyClickComboBoxChanged(index: number): Promise<void> {
@@ -42,17 +46,30 @@ export class TweaksSettings {
 	async cbActivatePlacementMouseRadioToggled(active: boolean): Promise<void> {
 		if (active) await this.binding.set('placement_mode', 'mouse');
 	}
+	private async toggledSideEffects(key: string, active: boolean): Promise<void> {
+		if (key === 'urgent_blink') {
+			if (this.binding.snapshot().repeat_urgent_blink) await this.binding.set('repeat_urgent_blink', false);
+		} else if (key === 'tile_on_move' && active) {
+			await this.channel.setProperty('/general/wrap_windows', false, 'b');
+		} else if (key === 'borderless_maximize') {
+			if (this.binding.snapshot().titleless_maximize) await this.binding.set('titleless_maximize', false);
+		}
+	}
+	private async toggle(key: string, active: boolean): Promise<void> {
+		this.localToggles.add(key);
+		try {
+			await this.toggledSideEffects(key, active);
+			await this.binding.set(key, active);
+		} finally { this.localToggles.delete(key); }
+	}
 	async cbUrgentBlinkButtonToggled(active: boolean): Promise<void> {
-		await this.binding.set('repeat_urgent_blink', false);
-		await this.binding.set('urgent_blink', active);
+		await this.toggle('urgent_blink', active);
 	}
 	async cbTileOnMoveCheckToggled(active: boolean): Promise<void> {
-		if (active) await this.channel.setProperty('/general/wrap_windows', false, 'b');
-		await this.binding.set('tile_on_move', active);
+		await this.toggle('tile_on_move', active);
 	}
 	async cbBorderlessMaximizeButtonToggled(active: boolean): Promise<void> {
-		await this.binding.set('titleless_maximize', false);
-		await this.binding.set('borderless_maximize', active);
+		await this.toggle('borderless_maximize', active);
 	}
 
 	async wmTweaksDialogConfigureWidgets(): Promise<void> { await this.binding.start(); }

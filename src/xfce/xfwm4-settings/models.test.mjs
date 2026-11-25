@@ -88,6 +88,21 @@ test('tweaks writes exact xfconf types and coupled options', async () => {
 	model.dispose(); assert.equal(channel.handlers.size, 0);
 });
 
+test('external toggles invoke dependent xfconf writes after initial binding', async () => {
+	const channel = new Channel({'/general/urgent_blink':true, '/general/repeat_urgent_blink':true,
+		'/general/borderless_maximize':true, '/general/titleless_maximize':true, '/general/tile_on_move':false});
+	const model = new TweaksSettings(channel, () => {});
+	await model.wmTweaksDialogConfigureWidgets();
+	assert.deepEqual(channel.writes, []);
+	await channel.setProperty('/general/urgent_blink',false,'b');
+	await channel.setProperty('/general/borderless_maximize',false,'b');
+	await channel.setProperty('/general/tile_on_move',true,'b');
+	assert.deepEqual(channel.writes,[['/general/urgent_blink',false,'b'],['/general/repeat_urgent_blink',false,'b'],
+		['/general/borderless_maximize',false,'b'],['/general/titleless_maximize',false,'b'],
+		['/general/tile_on_move',true,'b'],['/general/wrap_windows',false,'b']]);
+	model.dispose();
+});
+
 test('workspace names extend with defaults and survive shrinking', async () => {
 	const channel = new Channel({'/general/workspace_count':3, '/general/workspace_names':['One']});
 	const states = [];

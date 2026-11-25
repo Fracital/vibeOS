@@ -30,6 +30,7 @@ export class XfwmSettings {
 	private rows: ShortcutRow[] = [];
 	private shortcutSignal = 0;
 	private alive = true;
+	private localWrapToggle = false;
 	private reloadRevision = 0;
 
 	private readonly channel: SettingsChannel;
@@ -47,7 +48,11 @@ export class XfwmSettings {
 		this.env = env;
 		this.publishThemes = publishThemes;
 		this.publishShortcuts = publishShortcuts;
-		this.binding = new SettingsBindings(channel, bindings, publish);
+		this.binding = new SettingsBindings(channel, bindings, publish, (key, value) => {
+			if (key === 'wrap_windows' && value === true && !this.localWrapToggle) {
+				void this.channel.setProperty('/general/tile_on_move', false, 'b').catch(console.error);
+			}
+		});
 	}
 
 	async constructed(): Promise<void> {
@@ -143,8 +148,11 @@ export class XfwmSettings {
 	static clickToFocusPropertyChanged(value: unknown): boolean { return value !== false; }
 
 	async cbWrapWindowsToggled(active: boolean): Promise<void> {
-		if (active) await this.channel.setProperty('/general/tile_on_move', false, 'b');
-		await this.binding.set('wrap_windows', active);
+		this.localWrapToggle = true;
+		try {
+			if (active) await this.channel.setProperty('/general/tile_on_move', false, 'b');
+			await this.binding.set('wrap_windows', active);
+		} finally { this.localWrapToggle = false; }
 	}
 
 	async initializeShortcuts(): Promise<void> {
