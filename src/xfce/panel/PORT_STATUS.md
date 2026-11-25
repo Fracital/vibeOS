@@ -4,7 +4,7 @@ Source: patched xfce4-panel e801d6e2, local private extraction. Functions are li
 A checked entry means its algorithm is translated, not that RGBA parity has passed. Unchecked includes incomplete translation and platform-specific functions awaiting explicit review.
 
 No real-session pixel pair has passed. All ten default plugin types have worker and view implementations. The optional native switch is not registered or enabled.
-Inventory: 1318 functions, 12 algorithm translations marked done. This is a conservative audit; remaining entries require source-by-source verification.
+Inventory: 1317 functions, 12 algorithm translations marked done. This is a conservative audit; remaining entries require source-by-source verification.
 
 ## panel/main.c
 
@@ -19,7 +19,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-application.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_application_class_init`
 - [ ] `panel_application_init`
 - [ ] `panel_application_finalize`
 - [ ] `panel_application_xfconf_window_bindings`
@@ -58,7 +58,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-base-window.c
 
-- [ ] `G_DEFINE_TYPE_WITH_PRIVATE`
+- [ ] `panel_base_window_class_init`
 - [ ] `panel_base_window_scale_factor_changed`
 - [ ] `panel_base_window_init`
 - [ ] `panel_base_window_get_property`
@@ -101,7 +101,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-dbus-service.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_dbus_service_class_init`
 - [ ] `panel_dbus_service_init`
 - [ ] `panel_dbus_service_finalize`
 - [ ] `panel_dbus_service_display_preferences_dialog`
@@ -151,7 +151,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-itembar.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_itembar_class_init`
 - [ ] `panel_itembar_init`
 - [ ] `panel_itembar_set_property`
 - [ ] `panel_itembar_get_property`
@@ -179,7 +179,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-module-factory.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_module_factory_class_init`
 - [ ] `panel_module_factory_init`
 - [ ] `panel_module_factory_finalize`
 - [ ] `panel_module_factory_load_modules_dir`
@@ -202,7 +202,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-module.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_module_class_init`
 - [ ] `panel_module_init`
 - [ ] `panel_module_dispose`
 - [ ] `panel_module_load`
@@ -223,7 +223,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-plugin-external-wrapper-broadway.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_plugin_external_wrapper_broadway_class_init`
 - [ ] `panel_plugin_external_wrapper_broadway_init`
 - [ ] `panel_plugin_external_wrapper_broadway_constructed`
 - [ ] `panel_plugin_external_wrapper_broadway_finalize`
@@ -242,7 +242,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-plugin-external-wrapper-wayland.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_plugin_external_wrapper_wayland_class_init`
 - [ ] `panel_plugin_external_wrapper_wayland_init`
 - [ ] `panel_plugin_external_wrapper_wayland_constructed`
 - [ ] `panel_plugin_external_wrapper_wayland_finalize`
@@ -260,7 +260,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-plugin-external-wrapper-x11.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_plugin_external_wrapper_x11_class_init`
 - [ ] `panel_plugin_external_wrapper_x11_init`
 - [ ] `panel_plugin_external_wrapper_x11_size_allocate`
 - [ ] `panel_plugin_external_wrapper_x11_get_argv`
@@ -275,7 +275,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-plugin-external-wrapper.c
 
-- [ ] `G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE`
+- [ ] `panel_plugin_external_wrapper_class_init`
 - [ ] `panel_plugin_external_wrapper_init`
 - [ ] `panel_plugin_external_wrapper_get_property`
 - [ ] `panel_plugin_external_wrapper_constructed`
@@ -292,7 +292,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-plugin-external.c
 
-- [ ] `G_DEFINE_ABSTRACT_TYPE_WITH_CODE`
+- [ ] `panel_plugin_external_class_init`
 - [ ] `panel_plugin_external_init`
 - [ ] `panel_plugin_external_provider_init`
 - [ ] `plugin_property_free`
@@ -387,7 +387,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-tic-tac-toe.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_tic_tac_toe_class_init`
 - [ ] `panel_tic_tac_toe_init`
 - [ ] `panel_tic_tac_toe_response`
 - [ ] `panel_tic_tac_toe_has_winner`
@@ -406,7 +406,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## panel/panel-window.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `panel_window_class_init`
 - [ ] `panel_window_decrease_size`
 - [ ] `panel_window_force_redraw`
 - [ ] `panel_window_is_active_changed`
@@ -442,7 +442,6 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 - [ ] `set_all_provider_info`
 - [ ] `panel_window_realize`
 - [ ] `panel_window_hide`
-- [ ] `_panel_window_show`
 - [ ] `panel_window_unmap`
 - [ ] `panel_window_screen_struts_edge`
 - [ ] `panel_window_screen_struts_set`
@@ -507,7 +506,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## libxfce4panel/xfce-arrow-button.c
 
-- [ ] `G_DEFINE_TYPE_WITH_PRIVATE`
+- [ ] `xfce_arrow_button_class_init`
 - [ ] `xfce_arrow_button_init`
 - [ ] `xfce_arrow_button_set_property`
 - [ ] `xfce_arrow_button_get_property`
@@ -537,7 +536,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## libxfce4panel/xfce-panel-image.c
 
-- [ ] `G_DEFINE_TYPE_WITH_PRIVATE`
+- [ ] `xfce_panel_image_class_init`
 - [ ] `xfce_panel_image_init`
 - [ ] `xfce_panel_image_get_property`
 - [ ] `xfce_panel_image_set_property`
@@ -562,7 +561,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## libxfce4panel/xfce-panel-plugin-provider.c
 
-- [ ] `G_DEFINE_INTERFACE`
+- [ ] `xfce_panel_plugin_provider_default_init`
 - [ ] `xfce_panel_plugin_provider_get_name`
 - [ ] `xfce_panel_plugin_provider_get_unique_id`
 - [ ] `xfce_panel_plugin_provider_emit_hidden_event`
@@ -670,7 +669,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/applicationsmenu/applicationsmenu.c
 
-- [ ] `XFCE_PANEL_DEFINE_PLUGIN`
+- [ ] `applications_menu_plugin_class_init`
 - [ ] `applications_menu_plugin_init`
 - [ ] `applications_menu_plugin_get_property`
 - [ ] `applications_menu_plugin_set_property`
@@ -691,7 +690,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 ## plugins/tasklist/tasklist-widget.c
 
 - [ ] `xfce_tasklist_app_get_name`
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `xfce_tasklist_class_init`
 - [ ] `xfce_tasklist_init`
 - [ ] `xfce_tasklist_get_property`
 - [ ] `xfce_tasklist_set_property`
@@ -805,7 +804,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/tasklist/tasklist.c
 
-- [ ] `XFCE_PANEL_DEFINE_PLUGIN_RESIDENT`
+- [ ] `tasklist_plugin_class_init`
 - [ ] `tasklist_plugin_init`
 - [ ] `tasklist_plugin_construct`
 - [ ] `tasklist_plugin_mode_changed`
@@ -817,7 +816,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/separator/separator.c
 
-- [ ] `XFCE_PANEL_DEFINE_PLUGIN`
+- [ ] `separator_plugin_class_init`
 - [ ] `separator_plugin_init`
 - [ ] `separator_plugin_get_property`
 - [ ] `separator_plugin_set_property`
@@ -829,7 +828,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/pager/pager-buttons.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `pager_buttons_class_init`
 - [ ] `pager_buttons_init`
 - [ ] `pager_buttons_get_property`
 - [ ] `workspace_group_created`
@@ -855,7 +854,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/pager/pager.c
 
-- [ ] `XFCE_PANEL_DEFINE_PLUGIN_RESIDENT`
+- [ ] `pager_plugin_class_init`
 - [ ] `pager_plugin_init`
 - [ ] `pager_plugin_get_property`
 - [ ] `pager_plugin_set_property`
@@ -915,7 +914,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/systray/sn-box.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `sn_box_class_init`
 - [ ] `sn_box_init`
 - [ ] `sn_box_get_property`
 - [ ] `sn_box_finalize`
@@ -937,7 +936,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/systray/sn-button.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `sn_button_class_init`
 - [ ] `sn_button_init`
 - [ ] `sn_button_get_item`
 - [ ] `sn_button_get_name`
@@ -1008,7 +1007,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/systray/sn-icon-box.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `sn_icon_box_class_init`
 - [ ] `sn_icon_box_init`
 - [ ] `sn_icon_box_child_type`
 - [ ] `sn_icon_box_forall`
@@ -1052,7 +1051,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/systray/sn-plugin.c
 
-- [ ] `XFCE_PANEL_DEFINE_PLUGIN`
+- [ ] `sn_plugin_class_init`
 - [ ] `sn_plugin_init`
 - [ ] `sn_plugin_free`
 - [ ] `sn_plugin_size_changed`
@@ -1080,7 +1079,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/systray/systray-box.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `systray_box_class_init`
 - [ ] `systray_box_init`
 - [ ] `systray_box_get_property`
 - [ ] `systray_box_finalize`
@@ -1108,7 +1107,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/systray/systray-manager.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `systray_manager_class_init`
 - [ ] `systray_manager_init`
 - [ ] `systray_manager_error_quark`
 - [ ] `systray_manager_finalize`
@@ -1132,7 +1131,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/systray/systray-socket.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `systray_socket_class_init`
 - [ ] `systray_socket_init`
 - [ ] `systray_socket_finalize`
 - [ ] `systray_socket_realize`
@@ -1167,7 +1166,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/clock/clock-analog.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `xfce_clock_analog_class_init`
 - [ ] `xfce_clock_analog_init`
 - [ ] `xfce_clock_analog_set_property`
 - [ ] `xfce_clock_analog_get_property`
@@ -1183,7 +1182,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/clock/clock-binary.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `xfce_clock_binary_class_init`
 - [ ] `xfce_clock_binary_init`
 - [ ] `xfce_clock_binary_set_property`
 - [ ] `xfce_clock_binary_get_property`
@@ -1203,7 +1202,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/clock/clock-digital.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `xfce_clock_digital_class_init`
 - [ ] `xfce_clock_digital_init`
 - [ ] `xfce_clock_digital_set_property`
 - [ ] `xfce_clock_digital_get_property`
@@ -1215,7 +1214,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/clock/clock-fuzzy.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `xfce_clock_fuzzy_class_init`
 - [ ] `xfce_clock_fuzzy_init`
 - [ ] `xfce_clock_fuzzy_set_property`
 - [ ] `xfce_clock_fuzzy_get_property`
@@ -1225,7 +1224,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/clock/clock-lcd.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `xfce_clock_lcd_class_init`
 - [ ] `xfce_clock_lcd_init`
 - [ ] `xfce_clock_lcd_set_property`
 - [ ] `xfce_clock_lcd_get_property`
@@ -1255,7 +1254,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/clock/clock-time.c
 
-- [ ] `G_DEFINE_FINAL_TYPE`
+- [ ] `clock_time_class_init`
 - [ ] `clock_time_init`
 - [ ] `clock_time_finalize`
 - [ ] `clock_time_get_property`
@@ -1274,7 +1273,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/clock/clock.c
 
-- [ ] `XFCE_PANEL_DEFINE_PLUGIN`
+- [ ] `clock_plugin_class_init`
 - [ ] `clock_plugin_init`
 - [ ] `clock_plugin_get_property`
 - [ ] `clock_plugin_set_property`
@@ -1348,7 +1347,7 @@ Inventory: 1318 functions, 12 algorithm translations marked done. This is a cons
 
 ## plugins/showdesktop/showdesktop.c
 
-- [ ] `XFCE_PANEL_DEFINE_PLUGIN`
+- [ ] `show_desktop_plugin_class_init`
 - [ ] `show_desktop_plugin_init`
 - [ ] `show_desktop_plugin_construct`
 - [ ] `show_desktop_plugin_screen_changed`
