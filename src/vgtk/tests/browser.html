@@ -313,7 +313,15 @@ try {
 	const formattedScale=new GtkScale({visible:true,value:5});box.add(formattedScale);
 	formattedScale.connect('format-value',(_,v)=>v+' seconds');formattedScale.setValue(7);
 	assert(formattedScale.element.querySelector('.g-value').textContent==='7 seconds','scale format-value');
-	const size = label.getPreferredWidth();
+	const constrained=new GtkBox({orientation:'vertical',visible:true});constrained.element.style.height='100px';document.body.append(constrained.element);
+ const constrainedHeader=new GtkLabel({label:'Header',visible:true,'height-request':20});
+ const constrainedFooter=new GtkLabel({label:'Footer',visible:true,'height-request':20});
+ const constrainedScroll=new GtkScrolledWindow({visible:true});
+ const tallContent=new GtkLabel({label:'Tall content',visible:true,'height-request':200});
+ constrainedScroll.add(tallContent);constrained.packStart(constrainedHeader);constrained.packStart(constrainedScroll,true,true);constrained.packEnd(constrainedFooter);
+ assert(constrainedFooter.element.getBoundingClientRect().bottom<=constrained.element.getBoundingClientRect().bottom,'expand child shrinks rather than overflowing footer');
+ constrained.destroy();
+ const size = label.getPreferredWidth();
 	assert(size.natural >= size.minimum && size.natural > 0, 'intrinsic size');
 	box.destroy();
 	assert(!root.children.length && !label.parent, 'recursive destroy');

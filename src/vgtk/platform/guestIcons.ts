@@ -63,13 +63,12 @@ export class GuestIconLookup implements IconLookup{
 		};
 		const directories=[...index.directories].sort((a,b)=>rank(a)-rank(b));
 		for(const d of directories){
-			for(const suffix of ['png','svg','xpm']){
+			for(const suffix of (name.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){
 				const path=d.path+'/'+name+'.'+suffix;
 				try{if(!(await this.fs.stat(path)).directory)return path;}catch{}
 			}
 		}
 		for(const parent of index.inherits){if(!safeName(parent))continue;const path=await this.find(name,parent,size,scale,seen);if(path)return path;}
-		if(theme!=='hicolor'&&!seen.has('hicolor'))return this.find(name,'hicolor',size,scale,seen);
 	}
 	async lookup(name:string,size:number,scale=1,options:{theme?:string;symbolic?:boolean;color?:string}={}):Promise<IconResult|undefined>{
 		const theme=options.theme??this.theme,key=JSON.stringify([name,size,scale,theme,options.symbolic,options.color]);
@@ -78,10 +77,16 @@ export class GuestIconLookup implements IconLookup{
 		if(name.startsWith('/')){try{if(!(await this.fs.stat(name)).directory)path=name;}catch{}}
 		else if(safeName(name)){
 			for(const candidate of options.symbolic&&!name.endsWith('-symbolic')?[name+'-symbolic',name]:[name]){
-				path=await this.find(candidate,theme,size,scale,new Set());
+				const seen=new Set<string>();
+				// gtk_icon_theme_load_themes: selected theme/inheritance, then
+				// Adwaita, gnome and hicolor. Do not jump directly to hicolor.
+				for(const fallback of [theme,'Adwaita','gnome','hicolor']){
+					path=await this.find(candidate,fallback,size,scale,seen);
+					if(path)break;
+				}
 				if(path)break;
 				for(const root of this.roots){
-					for(const ext of ['png','svg','xpm']){const direct=root+'/'+candidate+'.'+ext;try{if(!(await this.fs.stat(direct)).directory){path=direct;break;}}catch{}}
+					for(const ext of (candidate.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){const direct=root+'/'+candidate+'.'+ext;try{if(!(await this.fs.stat(direct)).directory){path=direct;break;}}catch{}}
 					if(path)break;
 				}
 				if(path)break;

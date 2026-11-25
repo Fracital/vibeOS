@@ -42,6 +42,8 @@ export class GtkMenu extends GtkContainer {
 	private place(x: number, y: number, menuAnchor: MenuAnchor): void {
 		const document = this.element.ownerDocument;
 		this.focusedBefore = document.activeElement as HTMLElement | null ?? undefined;
+		// GTK popups have their own CSS context, even outside the parent widget tree.
+		this.element.classList.add('vgtk-theme');
 		if (!this.element.isConnected) document.body.append(this.element);
 		this.showAll();
 		const rect = this.element.getBoundingClientRect();
