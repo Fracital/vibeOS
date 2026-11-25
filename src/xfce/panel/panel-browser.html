@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Panel isolated behavior fixture</title>
+<style>
+html,body { margin:0; width:100%; height:100%; }
+.g-window { background:#ddd; border:0 solid #555; }
+.g-button { margin:0; padding:0; border:1px solid #777; }
+.g-menu { background:#eee; }
+</style>
+</head>
+<body>
+<script type="module">
+import { createView } from '/compiled/xfce/panel/panel.view.js';
+const messages = [];
+const struts = new Map();
+const monitors = [{id:'viewport',x:0,y:0,width:800,height:600,workarea:{x:0,y:0,width:800,height:600},scale:1,primary:true}];
+const display = {
+	monitors: () => monitors,
+	subscribe: () => () => {},
+	activeMonitor: () => 'viewport',
+	mountDock(id, element) {
+		element.dataset.dock = id;
+		document.body.append(element);
+		return () => element.remove();
+	},
+	setStrut(id,strut) { struts.set(id,strut); },
+	clearStrut(id) { struts.delete(id); },
+};
+const view = createView({
+	id:'panel', root:document.body, display,
+	send(type,payload){ messages.push({type,payload}); },requestClose(){},
+});
+view.receive({type:'snapshot',payload:{
+	config:{darkMode:false,panels:[{id:1,properties:{position:'p=9;x=400;y=13',size:26,length:40,'length-adjust':false,'icon-size':16},plugins:[
+		{id:1,name:'applicationsmenu',properties:{}},
+		{id:2,name:'separator',properties:{expand:true,style:0}},
+		{id:3,name:'showdesktop',properties:{}},
+	]}]},
+	data:{
+		1:{name:'applicationsmenu',icon:'',nodes:[{kind:'item',id:'demo.desktop',label:'Demo application',icon:'',tooltip:''}]},
+		2:{name:'separator'},
+		3:{name:'showdesktop',icon:'',active:false,tooltip:'Minimize all open windows and show the desktop'},
+	},
+}});
+window.panelFixture={messages,struts,view};
+</script>
+</body>
+</html>
