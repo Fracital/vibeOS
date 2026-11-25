@@ -15,7 +15,14 @@ be documented and verified, not counted as implemented by assumption.
   (3d14cc0; private evidence .parity/session-evidence/staged-iceauth-pipe.json).
 - [x] XFSM inhibition property/store and capability queries (09e08ec);
   35/35 Node tests, strict tsc, real JS D-Bus interop.
-- [ ] Capture frozen ref-aefc3ef real wasm logout at 1x/2x Chromium and Firefox.
+- [x] Capture frozen ref-aefc3ef real wasm logout at 1x/2x Chromium and Firefox.
+  Four actual manager/CLI captures: 346x187 at 1x, 692x374 at 2x.
+  Private evidence .parity/session-evidence/{chromium,firefox}-{1,2}x-wasm.png
+  and matching JSON/viewport/log. Exact comparator counts every RGBA pixel,
+  including missing pixels in differing allocations. No native comparison yet.
+- [x] Match observed guest account GECOS and guest capabilities (2c14444).
+  Known wasm behavior: no logind or ConsoleKit, so Restart and Shut Down
+  are disabled; independent virtual desktop actions remain available.
 - [ ] Compare native real-session logout exact RGBA against frozen reference;
   record exact windows and differing pixels. No native comparison yet.
 - [ ] Translate remaining functions listed below, including errors, caller

@@ -1,87 +1,188 @@
-import { createServer } from 'node:http';
-import { readFile, mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
-import { join, resolve } from 'node:path';
-import { homedir } from 'node:os';
+// Real-session pixel gate. The old isolated widget test is
+// logout-widget-browser.mjs and is NOT a parity reference.
+// Run under slot browser, one browser at a time:
+// node src/xfce/session/tests/logout-browser.mjs chromium 1
+// Set SESSION_NATIVE_URL to a full, staged integrated vibeOS build.
+// Optionally set SESSION_WASM_URL to the same full build with the native
+// session switch disabled; otherwise serve the frozen production reference ref-aefc3ef.
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createReadStream, statSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { join, resolve, extname } from 'node:path';
+import { launchBrowser, openPage, pause } from '../../../../tooling/cdp-browser.mjs';
+import { cropPng, encodePng, compareRgba } from './exact-rgba.mjs';
 
-const compiled = resolve('.parity/session-browser/compiled');
-const privateDir = resolve('.parity/session-browser');
-const fixture = resolve('src/xfce/session/tests/logout-browser.html');
-await mkdir(privateDir, { recursive: true });
-let resolveResult;
-const server = createServer(async (request, response) => {
+const kind = process.argv[2] ?? 'chromium';
+const dpr = Number(process.argv[3] ?? 1);
+assert.ok(['chromium','firefox'].includes(kind));
+assert.ok([1,2].includes(dpr));
+const port = Number(process.env.SESSION_CDP_PORT ?? 9562);
+assert.ok(port > 1024 && port !== 9357 && port !== 4321);
+const out = resolve('.parity/session-evidence');
+await mkdir(out,{recursive:true});
+const name = kind+'-'+dpr+'x';
+const root = resolve(process.env.SESSION_WASM_ORACLE ?? '/home/dev/src/vibeos/.parity/ref-aefc3ef');
+const mime = {'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.json':'application/json','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf'};
+const server = createServer((req,res)=>{
+	const path = resolve(root,'.'+new URL(req.url,'http://localhost').pathname);
+	let file=path===root?join(root,'index.html'):path;
+	try{if(statSync(file).isDirectory())file=join(file,'index.html');}catch{}
 	try {
-		const path = new URL(request.url, 'http://localhost').pathname;
-		if (process.env.VGTK_DEBUG) console.log(request.method, path);
-		if (path === '/result' && request.method === 'POST') {
-			let body = '';
-			for await (const chunk of request) body += chunk;
-			response.end('ok');
-			resolveResult?.(JSON.parse(body));
-			return;
-		}
-		if (path === '/') {
-			response.setHeader('content-type', 'text/html');
-			response.end(await readFile(fixture));
-			return;
-		}
-		if (!path.startsWith('/compiled/')) throw Error('unknown path');
-		const relative = path.slice('/compiled/'.length);
-		if (relative.includes('..')) throw Error('invalid path');
-		const file = join(compiled, relative);
-		let data;
-		for (const candidate of [file, file + '.js', join(file, 'index.js')]) {
-			try { data = await readFile(candidate); break; } catch {}
-		}
-		if (!data) throw Error('module not found');
-		response.setHeader('content-type', 'text/javascript');
-		response.end(data);
-	} catch (error) {
-		if (process.env.VGTK_DEBUG) console.error(request.url, error);
-		response.statusCode = 404;
-		response.end('not found');
-	}
+		if (!file.startsWith(root+'/') || !statSync(file).isFile()) throw Error();
+		res.writeHead(200,{'Content-Type':mime[extname(file)]??'application/octet-stream','Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'credentialless','Cache-Control':'no-store'});
+		createReadStream(file).pipe(res);
+	} catch { res.writeHead(404).end(); }
 });
-await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const url = 'http://127.0.0.1:' + server.address().port;
-const browsers = [
-	['Chromium', process.env.CHROMIUM ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'), profile => ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-proxy-server', '--no-first-run', '--user-data-dir=' + profile]],
-	['Firefox', process.env.FIREFOX ?? 'firefox', profile => ['--headless', '--no-remote', '--profile', profile]],
-];
-try {
-	for (const [name, command, args] of browsers) {
-		for (const dpr of [1, 2]) {
-		const profile = await mkdtemp(join(privateDir, name + '-'));
-		let timer;
-		let child;
-		try {
-			const result = new Promise((resolve, reject) => {
-				resolveResult = resolve;
-				timer = setTimeout(() => reject(Error(name + ' smoke timed out')), 30000);
-			});
-			if (name === 'Firefox') await writeFile(join(profile, 'user.js'), 'user_pref("layout.css.devPixelsPerPx", "' + dpr + '");\n');
-			const scale = name === 'Chromium' ? ['--force-device-scale-factor=' + dpr] : [];
-			child = spawn(command, [...args(profile), ...scale, url], { stdio: process.env.VGTK_DEBUG ? 'inherit' : 'ignore' });
-			child.once('error', error => resolveResult?.({ error: error.message }));
-			child.once('exit', code => resolveResult?.({ error: name + ' exited before result: ' + code }));
-			const value = await result;
-			assert.ok(!value.error, name + ': ' + value.error + '; passed: ' + JSON.stringify(value.checks));
-			assert.equal(value.dpr, dpr, name + ' DPR');
-			console.log(name + ' DPR ' + dpr + ': ' + value.checks.length + ' checks passed');
-		} finally {
-			clearTimeout(timer);
-			resolveResult = undefined;
-			if (child && child.exitCode === null && child.signalCode === null) {
-				const exited = new Promise(resolve => child.once('exit', resolve));
-				child.kill('SIGTERM');
-				await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 2000))]);
-				if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
-			}
-			await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const defaultWasmUrl = 'http://127.0.0.1:'+server.address().port+'/?native-session=0';
+const wasmUrl = process.env.SESSION_WASM_URL ?? defaultWasmUrl;
+const nativeUrl = process.env.SESSION_NATIVE_URL;
+const width=1280,height=800;
+const eventually = async (fn,label,timeout=120000) => {
+	let last;
+	for (const end=Date.now()+timeout;Date.now()<end;await pause(200)) {
+		try { last=await fn(); if(last)return last; } catch(e) {last=String(e);}
+	}
+	throw Error('timeout '+label+': '+JSON.stringify(last));
+};
+async function firefox() {
+	const profile = await mkdtemp(join(out,'firefox-profile-'));
+	const child = spawn(process.env.VIBEOS_FIREFOX??'firefox',['--headless','--no-remote','--profile',profile,'--remote-debugging-port',String(port),'about:blank'],{stdio:'ignore'});
+	let socket;
+	try {
+		for(let i=0;i<200;i++){
+			try {
+				socket=new WebSocket('ws://127.0.0.1:'+port+'/session');
+				await new Promise((ok,fail)=>{socket.addEventListener('open',ok,{once:true});socket.addEventListener('error',fail,{once:true});});
+				break;
+			} catch {socket=null;await pause(150);}
 		}
-	}
-	}
-} finally {
-	server.close();
+		assert.ok(socket,'Firefox BiDi connection');
+		let id=0;
+		const pending=new Map();
+		socket.addEventListener('message',({data})=>{
+			const m=JSON.parse(data),p=pending.get(m.id);
+			if(!p)return;
+			pending.delete(m.id);clearTimeout(p.timer);
+			if(m.type==='error')p.reject(Error(JSON.stringify(m)));else p.resolve(m.result);
+		});
+		const send=(method,params={})=>new Promise((resolve,reject)=>{
+			const n=++id;pending.set(n,{resolve,reject,timer:setTimeout(()=>{pending.delete(n);reject(Error('BiDi timeout '+method));},90000)});
+			socket.send(JSON.stringify({id:n,method,params}));
+		});
+		await send('session.new',{capabilities:{alwaysMatch:{}}});
+		const {contexts}=await send('browsingContext.getTree');
+		const context=contexts[0].context;
+		await send('browsingContext.setViewport',{context,viewport:{width,height},devicePixelRatio:dpr});
+		return {
+			async eval(expression){
+				const r=await send('script.evaluate',{expression:'(async()=>JSON.stringify(await ('+expression+')))()',target:{context},awaitPromise:true});
+				if(r.type==='exception')throw Error(JSON.stringify(r.exceptionDetails));
+				return r.result.type==='undefined'?undefined:JSON.parse(r.result.value);
+			},
+			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});},
+			async capture(file){const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});await writeFile(file,Buffer.from(data,'base64'));},
+			async close(){try{await send('session.end');}catch{}socket.close();child.kill('SIGTERM');await pause(1000);await rm(profile,{recursive:true,force:true});},
+		};
+	}catch(e){socket?.close();child.kill('SIGTERM');await pause(500);await rm(profile,{recursive:true,force:true});throw e;}
 }
+async function browserPage() {
+	if(kind==='firefox')return firefox();
+	const browser=await launchBrowser(port,'logout-parity');
+	try {
+		const p=await openPage(browser.endpoint,{width,height});
+		await p.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
+		return {...p,capture:file=>p.screenshot(file),async close(){try{await p.close();}finally{await browser.close();}}};
+	} catch(e) {await browser.close();throw e;}
+}
+const getSession='(document.querySelector("iframe.vo-native-session-frame")?.contentWindow ?? window)';
+const call = js => '(async()=>{const w='+getSession+';const s=w.vibeosSession;return await ('+js+')(s,w)})()';
+const topList = call('(s,w)=>JSON.parse(w.vibeosDaemon.UTF8ToString(w.vibeosDaemon._broadway_wasm_toplevels_json()))');
+const visible = ts=>ts.filter(t=>t.visible&&t.width>100&&t.height>60);
+async function capture(url,mode) {
+	const p=await browserPage();
+	const full=join(out,name+'-'+mode+'-viewport.png');
+	const meta=join(out,name+'-'+mode+'.json');
+	try {
+		await p.goto(url);
+		// A production page has a welcome screen and hidden session iframe.
+		await eventually(()=>p.eval('document.querySelector("#vibeos-root")?.dataset.booted==="true" || !!window.vibeosSession'),'desktop or standalone session');
+		await p.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+		await eventually(()=>p.eval(call('(s)=>s&&Promise.race([s.ready.then(()=>true),new Promise(r=>setTimeout(()=>r(false),250))])')),'actual session ready');
+		assert.equal(await p.eval('devicePixelRatio'),dpr);
+		if(await p.eval('!!document.querySelector("#vibeos-root")'))
+			await eventually(()=>p.eval('window.vibeosNativeShell?.state()==="native"'),'production native shell ready');
+		if(mode==='wasm') {
+			const pid=await p.eval(call('(s)=>s.spawn(["xfce4-session"],{env:{XFSM_VERBOSE:"1"}}).pid'));
+			console.log(name,'real wasm manager PID',pid);
+			await eventually(()=>p.eval(call('(s)=>s.processes().some(p=>p.name==="xfce4-session")')),'wasm manager process');
+			await eventually(()=>p.eval(call('async s=>{try{return String(await s.fs("text","/home/user/.xfce4-session.verbose-log")).includes("state is now XFSM_MANAGER_IDLE");}catch{return false;}}')),'wasm manager IDLE');
+			// Wait for the actual daemon's D-Bus service, using the actual
+			// logout command (it returns failure until the name is owned).
+			// Do not replace the D-Bus service or inject a test client.
+		}
+		if(mode==='native'){
+			assert.ok(await p.eval(call('s=>s.services.nativePorts?.some(p=>p.id==="session") && s.replacesNative("xfce4-session-logout")')), 'actual native session port not active');
+			assert.equal(await p.eval(call('s=>s.processes().some(p=>p.name==="xfce4-session")')),false,'wasm manager must not coexist with native manager');
+		}
+		const before=mode==='wasm'?await p.eval(topList):[];
+		const result=await eventually(async()=>{
+			const r=await p.eval(call('s=>s.run(["xfce4-session-logout"])'));
+			if(r.code!==0)return false;
+			return r;
+		},mode+' logout command succeeds',60000);
+		console.log(name,mode,'logout command',JSON.stringify(result));
+		if(mode==='native')assert.equal(await p.eval(call('s=>s.processes().some(p=>p.name==="xfce4-session" || p.name==="xfce4-session-logout")')),false,'wasm session or logout command still running');
+		let rect, stable='', since=0;
+		await eventually(async()=>{
+			let r;
+			if(mode==='wasm'){
+				const ts=visible(await p.eval(topList));
+				const candidates=ts.filter(t=>!before.some(b=>b.id===t.id&&b.visible));
+				// GTK_WINDOW_POPUP is override-redirect and has no app_id in
+				// the Broadway registry. It is the newly mapped modal,
+				// focused temporary toplevel, not the CLI's error window.
+				const t=candidates.find(t=>t.temp&&t.modal&&t.focused&&t.width>200&&t.height>100);
+				if(t)r=await p.eval(call(`(s,w)=>{const c=[...document.querySelectorAll('canvas'),...w.document.querySelectorAll('canvas')].find(c=>c.surface?.id===${t.id});const b=c?.getBoundingClientRect();if(!b)return null;const f=c.ownerDocument===document?null:w.frameElement?.getBoundingClientRect();return {x:b.x+(f?.x??0),y:b.y+(f?.y??0),width:b.width,height:b.height,id:${t.id}};}`));
+			}else{
+				r=await p.eval(`(()=>{const e=[...document.querySelectorAll('.xfsm-logout-dialog')].find(e=>e.getClientRects().length&&!e.hidden);if(!e)return null;const b=e.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height};})()`);
+			}
+			if(!r||!r.width||!r.height)return false;
+			const key=JSON.stringify(r);
+			if(key!==stable){stable=key;since=Date.now();return false;}
+			if(Date.now()-since<1000)return false;
+			rect=r;return true;
+		},mode+' real logout dialog stable',60000);
+		await p.capture(full);
+		// Save exact physical-pixel bounds of the rendered window. No
+		// scaling, theme normalization, masking or tolerance is used.
+		const bounds={x:Math.floor(rect.x*dpr),y:Math.floor(rect.y*dpr),
+			width:Math.ceil((rect.x+rect.width)*dpr)-Math.floor(rect.x*dpr),
+			height:Math.ceil((rect.y+rect.height)*dpr)-Math.floor(rect.y*dpr)};
+		const evidence={url,reference:mode==='wasm'?root:undefined,mode,kind,dpr,rect,bounds,processes:await p.eval(call('s=>s.processes()'))};
+		await writeFile(meta,JSON.stringify(evidence,null,2)+'\n');
+		const crop=cropPng(await readFile(full),bounds);
+		await writeFile(join(out,name+'-'+mode+'.png'),encodePng(crop));
+		console.log(name,mode,'window',JSON.stringify(bounds));
+		return {full,bounds};
+	} finally {
+		await writeFile(join(out,name+'-'+mode+'-log.json'),JSON.stringify(await p.eval(call('(s,w)=>({lines:s?.lines,gtk:w.vibeosGtkLog})')).catch(e=>({error:String(e)})),null,2));
+		await p.close();
+	}
+}
+async function compare(a,b) {
+	const A=cropPng(await readFile(a.full),a.bounds);
+	const B=cropPng(await readFile(b.full),b.bounds);
+	const {result,diff}=compareRgba(A,B);
+	await writeFile(join(out,name+'-diff.png'),encodePng(diff));
+	await writeFile(join(out,name+'-diff.json'),JSON.stringify(result,null,2)+'\n');
+	console.log(name,result.exact?'1 of 1 windows exact':'0 of 1 windows exact',result.pixelsDiffer+' pixels differ',JSON.stringify(result));
+	assert.ok(result.exact,'exact RGBA gate failed');
+}
+try{
+	const a=await capture(wasmUrl,'wasm');
+	if(!nativeUrl){console.log(name,'REFERENCE CAPTURED; native integration unavailable; 0 comparisons performed');}
+	else {const b=await capture(nativeUrl,'native');await compare(a,b);}
+}finally{server.close();}
