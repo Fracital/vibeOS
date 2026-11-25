@@ -193,3 +193,12 @@ window and tab attributes, shell command tokenization, color parsing and
 error paths. Strict TypeScript passes. The differential test exercises
 both window reuse states against the original WASM object, with all cases
 matching. GLib shell and GDK color helpers are not yet exhaustive ports.
+
+### Application preferences
+
+Generated all 95 property definitions directly from upstream GParamSpec
+and enum declarations. `preferences.ts` uses an Xfconf channel, preserves
+legacy string transforms, enum-name storage, typed uint/double/bool/string
+writes, notifications and old palette migration. The fixture tests pass
+2/2 with strict TypeScript. Actual Xfconf daemon integration and resource
+lookup/RC parsing remain unverified.
