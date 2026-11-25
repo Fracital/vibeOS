@@ -6,11 +6,11 @@ test('shell worker collects virtual processes and validates signal intents', asy
 	const encoder = new TextEncoder();
 	const files = new Map([
 		['/etc/passwd', 'user:x:1000:1000::/home/user:/bin/sh\n'],
-		['/proc/self/status', 'Uid: 1000 1000 1000 1000\n'],
+		['/proc/self/status', 'Uid: 999 999 999 999\n'],
 		['/proc/meminfo', 'MemTotal: 1024 kB\nMemAvailable: 512 kB\n'],
 		['/proc/stat', 'cpu  100 0 0 900\ncpu0 100 0 0 900\n'],
 		['/proc/11/stat', '11 (task) S 1 1 1 0 -1 0 0 0 0 0 10 0 0 0 20 0 1 0 1 65536 1 0\n'],
-		['/proc/11/status', 'Uid: 1000 1000 1000 1000\n'],
+		['/proc/11/status', 'Uid: 1000 1000 1000 1000\nVibeosRuntime:\tjs\n'],
 		['/proc/11/cmdline', 'task\0'],
 	]);
 	const sent = [];
@@ -26,6 +26,7 @@ test('shell worker collects virtual processes and validates signal intents', asy
 	};
 	const worker = await createWorker({
 		id: 'taskmanager',
+		pid: 11,
 		send(type, payload) { sent.push({ type, payload }); },
 		services: {
 			fs: {
@@ -46,6 +47,8 @@ test('shell worker collects virtual processes and validates signal intents', asy
 	try {
 		const snapshot = sent.at(-1).payload;
 		assert.equal(snapshot.info.cpu, 10);
+		assert.equal(snapshot.ownerUid, 1000);
+		assert.equal(snapshot.rows[0].runtime, 'js');
 		assert.equal(snapshot.rows[0].uidName, 'user');
 		assert.equal(snapshot.rows[0].rss, 65536);
 		const id = snapshot.rows[0].id;

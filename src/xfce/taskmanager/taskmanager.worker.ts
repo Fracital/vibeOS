@@ -14,7 +14,7 @@ import { createProcessTree } from './process-tree-model.ts';
 const priorityValues = [15, 5, 0, -5, -15];
 const decoder = new TextDecoder();
 
-export async function createWorker(context: WorkerContext): Promise<WorkerProgram> {
+export async function createWorker(context: WorkerContext & { pid?: number }): Promise<WorkerProgram> {
 	const { fs, xfconf, processes, icons } = context.services;
 	const backend = new TaskManagerLinux(fs);
 	// Do not claim a functioning native task manager against an adapter that
@@ -30,15 +30,17 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 	} catch {
 		// getpwuid_r fallback in upstream is "nobody".
 	}
-	// The session ProcFs currently reports uid 1000. Prefer the actual virtual
-	// process uid whenever the adapter resolves /proc/self.
+	// The registered controller PID is authoritative, not the shell worker's
+	// process identity. Only older adapters without a PID use /proc/self.
 	let ownerUid = 1000;
+	const ownStatus = context.pid === undefined ? '/proc/self/status' : `/proc/${context.pid}/status`;
 	try {
-		const status = decoder.decode(await fs.readFile('/proc/self/status'));
+		const status = decoder.decode(await fs.readFile(ownStatus));
 		const match = /^Uid:\s+(\d+)/m.exec(status);
 		if (match) ownerUid = Number(match[1]);
-	} catch {
-		// Kernel uses uid 1000 for all current virtual processes.
+	} catch (error) {
+		if (context.pid !== undefined) throw error;
+		// Older virtual kernels use uid 1000.
 	}
 	const manager = new XtmTaskManager(backend, uid => getUidName(uid, passwd));
 	let timer: ReturnType<typeof setTimeout> | undefined;
