@@ -105,3 +105,13 @@ rows, combining cells, hyperlinks, thaw, truncate, repeated reflow,
 marker coordinates and exported byte contents. 5/5 ring tests passed.
 The reference link uses the original terminal build's function-pointer
 cast emulation flags; without them GLib type registration trapped.
+
+### Stage 2: width, modes and tab stops
+
+Generated the Unicode width tables and DEC/ECMA mode tables from the
+actual upstream source/build headers. Ported mode bitfields and saved
+modes (modes.hh), and the 32-bit tab-stop word operations (tabstops.hh).
+The screen helper oracle compiles the upstream inline implementations
+to wasm and compares the hash of every codepoint width in both ambiguous
+width modes, mode operations and tab-stop operations. Six combined
+ring/helper tests passed. Next: Terminal state and sequence handlers.

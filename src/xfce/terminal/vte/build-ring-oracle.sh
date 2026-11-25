@@ -7,7 +7,7 @@ build="$base/.parity/terminal-wasm/build-vte"
 upstream="$base/.claude/upstream-src/vte-0.76.6/src"
 private="$root/.parity/ring-oracle"
 mkdir -p "$private"
-cp "$build"/config.h "$build"/src/libvte-2.91.a.p/{ring.cc.o,vterowdata.cc.o,vtestream.cc.o,vteunistr.cc.o} "$private/"
+cp "$build"/src/modes-{ecma,dec}.hh "$build"/config.h "$build"/src/libvte-2.91.a.p/{ring.cc.o,vterowdata.cc.o,vtestream.cc.o,vteunistr.cc.o} "$private/"
 source /home/dev/emsdk/emsdk_env.sh >/dev/null 2>&1
 python3 - "$base" "$build" "$upstream" "$root" "$private" <<'PY'
 import json,pathlib,shlex,subprocess,sys
@@ -25,6 +25,9 @@ args=['em++','-I'+str(private),'-I'+str(upstream),*('-I'+x for x in includes),
       *(str(lib/('lib'+n+'.a')) for n in ['gio-2.0','gobject-2.0','gmodule-2.0','glib-2.0','ffi','pcre2-8','z']),
       '-o',str(private/'oracle.cjs')]
 subprocess.run(args,check=True)
+screen_args=args[:args.index(str(root/'src/xfce/terminal/vte/ring-oracle.cc'))]
+screen_args += [str(root/'src/xfce/terminal/vte/screen-oracle.cc'),'-o',str(private/'screen-oracle.cjs')]
+subprocess.run(screen_args,check=True)
 PY
 node_modules/.bin/tsc --strict --skipLibCheck --target es2022 --module nodenext \
   --moduleResolution nodenext --rewriteRelativeImportExtensions \
