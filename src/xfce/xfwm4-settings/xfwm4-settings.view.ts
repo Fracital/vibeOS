@@ -1,11 +1,13 @@
 // xfwm4 4.20, settings-dialogs/xfwm4-settings.c and xfwm4-dialog.glade, 7cadce332.
 // GPL-2.0-or-later. Shared vgtk owns rendering; the missing GTK/libxfce4ui
 // widgets are explicit dependencies, not substituted HTML controls.
-import { GtkButton, GtkFontButton, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
+import { GtkButton, GtkFontButton, GtkFontChooserDialog, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
 	type ViewContext } from '../../vgtk/index.ts';
 import { DialogView, box, frame, label } from './dialog-view.ts';
 import { XfwmSettings, doubleClickValues, titleAlignValues, type Theme, type ShortcutRow } from './xfwm4-settings.ts';
-import type { SettingsWidgetExtensions } from './widget-extensions.ts';
+import { TitlebarLayout } from './titlebar-layout.ts';
+import { DialogPresenter, acceleratorLabel, type DialogContext } from './shortcut-dialog.ts';
+import type { FontFamily } from '../../vgtk/platform/choosers.ts';
 
 export class XfwmSettingsView extends DialogView {
 	private themes: Theme[] = [];
@@ -13,11 +15,12 @@ export class XfwmSettingsView extends DialogView {
 	private readonly themeTree = new GtkTreeView({model: this.themeStore, 'headers-visible': false});
 	private readonly shortcutStore = new GtkListStore(['s', 's', 's']);
 	private readonly shortcutTree = new GtkTreeView({model: this.shortcutStore, 'selection-mode': 'multiple'});
-	private readonly extensions: SettingsWidgetExtensions;
+	private readonly presenter: DialogPresenter;
+	private readonly font: GtkFontButton;
 
-	constructor(context: ViewContext, extensions: SettingsWidgetExtensions) {
+	constructor(context: ViewContext) {
 		super(context);
-		this.extensions = extensions;
+		this.presenter = new DialogPresenter(context as DialogContext);
 
 		// Style tab
 		const style = this.page('_Style', false);
@@ -31,10 +34,8 @@ export class XfwmSettingsView extends DialogView {
 			if (theme) this.set('theme', theme.name);
 		});
 		const styleOptions = box();
-		const font = new GtkFontButton({title: 'Select the title font'});
-		font.connect('choose-font', () => { void extensions.chooseFont(font.getFontName()).then(name => {
-			if (name) font.chooseFont(name);
-		}); });
+		const font = this.font = new GtkFontButton({title: 'Select the title font'});
+		font.connect('choose-font', () => this.context.send('font-list'));
 		font.connect('font-set', () => this.set('title_font', font.getFontName()));
 		this.updateWith(values => font.setFontName(String(values.title_font)));
 		styleOptions.packStart(frame('Title fon_t', font));
@@ -43,7 +44,7 @@ export class XfwmSettingsView extends DialogView {
 		styleOptions.packStart(frame('Title _alignment', alignment));
 		const layout = box();
 		layout.packStart(label('Click and drag the buttons to change the layout'));
-		const titlebar = extensions.titlebarLayout(value => this.set('button_layout', value));
+		const titlebar = new TitlebarLayout(value => this.set('button_layout', value));
 		layout.packStart(titlebar);
 		styleOptions.packStart(frame('Button layout', layout));
 		style.packStart(styleOptions, true, true);
@@ -55,6 +56,7 @@ export class XfwmSettingsView extends DialogView {
 			layout.setSensitive(theme?.buttonLayout ?? false);
 			const {active, hidden} = XfwmSettings.buttonLayoutPropertyChanged(String(values.button_layout));
 			titlebar.setLayout(active, hidden);
+			titlebar.setTitleAlignment(String(values.title_alignment));
 		});
 
 		// Keyboard tab
@@ -74,11 +76,11 @@ export class XfwmSettingsView extends DialogView {
 		edit.setSensitive(false); clear.setSensitive(false);
 		this.shortcutTree.connect('selection-changed', () => {
 			const count = this.shortcutTree.getSelectedPaths().length;
-			edit.setSensitive(count === 1);
+			edit.setSensitive(count > 0);
 			clear.setSensitive(count > 0);
 		});
 		this.shortcutTree.connect('row-activated', (_widget, path) => { void this.editShortcut(path as number[]); });
-		edit.connect('clicked', () => { void this.editShortcut(this.shortcutTree.getSelectedPaths()[0]); });
+		edit.connect('clicked', () => { void this.editSelectedShortcuts(); });
 		clear.connect('clicked', () => {
 			const features = this.shortcutTree.getSelectedPaths().flatMap(path => {
 				const iter = this.shortcutStore.getIter(path);
@@ -86,7 +88,7 @@ export class XfwmSettingsView extends DialogView {
 			});
 			this.context.send('shortcut-clear', features);
 		});
-		reset.connect('clicked', () => { void extensions.confirmShortcutReset().then(confirmed => {
+		reset.connect('clicked', () => { void this.presenter.confirm('Reset to Defaults','This will reset all shortcuts to their default values. Do you really want to do this?','Yes').then(confirmed => {
 			if (confirmed) this.context.send('shortcut-reset', true);
 		}); });
 
@@ -141,17 +143,30 @@ export class XfwmSettingsView extends DialogView {
 	}
 	setShortcuts(rows: ShortcutRow[]): void {
 		this.shortcutStore.clear();
-		for (const row of rows) this.shortcutStore.append([row.name, row.shortcut, row.feature]);
+		for (const row of rows) this.shortcutStore.append([row.name, acceleratorLabel(row.shortcut), row.feature]);
 	}
 	private async editShortcut(path: number[] | undefined): Promise<void> {
 		const iter = path && this.shortcutStore.getIter(path);
 		if (!iter) return;
 		const feature = this.shortcutStore.get<string>(iter, 2);
-		const shortcut = await this.extensions.captureShortcut(this.shortcutStore.get<string>(iter, 0));
-		if (shortcut) this.context.send('shortcut-validate', {feature, shortcut});
+		const shortcut = await this.presenter.capture(this.shortcutStore.get<string>(iter, 0));
+		if (shortcut === null) this.context.send('shortcut-clear',[feature]);
+		else if (shortcut) this.context.send('shortcut-validate', {feature, shortcut});
 	}
+	private async editSelectedShortcuts():Promise<void> {
+		const paths=this.shortcutTree.getSelectedPaths();
+		for(const path of paths)await this.editShortcut(path);
+	}
+	setFonts(families:FontFamily[]):void {
+		const chooser=new GtkFontChooserDialog({title:'Select the title font'});
+		chooser.setFonts(families);
+		let name:string|undefined;
+		chooser.connect('response',(_sender,response)=>{if(response===-3)name=chooser.getFont();});
+		this.presenter.show(chooser,response=>{if(response===-3&&name)this.font.chooseFont(name);});
+	}
+	override dispose():void {this.presenter.cancel();super.dispose();}
 	async shortcutValidated(feature: string, shortcut: string, conflict: {command: string} | null): Promise<void> {
-		if (conflict && !await this.extensions.confirmShortcutConflict(shortcut, conflict.command)) return;
+		if (conflict && !await this.presenter.confirm('Conflicting actions for '+acceleratorLabel(shortcut), 'The shortcut is already used for '+conflict.command+'. Use it for this action instead?', 'Use this action')) return;
 		this.context.send('shortcut-edit', {feature, shortcut, replace: !!conflict});
 	}
 }

@@ -35,7 +35,7 @@ const server = createServer(async (request, response) => {
 			try { data = await readFile(candidate); break; } catch {}
 		}
 		if (!data) throw Error('module not found');
-		response.setHeader('content-type', file.endsWith('.svg') ? 'image/svg+xml' : 'text/javascript');
+		response.setHeader('content-type', file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.png') ? 'image/png' : 'text/javascript');
 		response.end(data);
 	} catch (error) {
 		if (process.env.XFWM_DEBUG) console.error(request.url, error);

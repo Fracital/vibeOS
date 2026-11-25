@@ -24,17 +24,28 @@ const properties = {
 	'/general/use_compositing': variantFor(true, 'b'),
 	'/general/frame_opacity': variantFor(100, 'i'),
 };
+const shortcuts = {
+	'/providers':variantFor(['xfwm4','commands'],'av'),
+	'/xfwm4/custom/override':variantFor(true,'b'),
+	'/xfwm4/default/<Alt>F4':variantFor('close_window_key','s'),
+	'/xfwm4/custom/<Alt>F4':variantFor('close_window_key','s'),
+};
+const channelMap=channel=>channel==='xfce4-keyboard-shortcuts'?shortcuts:properties;
 const listeners = new Set(), writes = [];
 const transport = {
-	async get(_channel, path) {return properties[path];},
-	async getAll(_channel, base) {return Object.fromEntries(Object.entries(properties).filter(([path]) => path.startsWith(base + '/')));},
+	async get(channel, path) {return channelMap(channel)[path];},
+	async getAll(channel, base) {return Object.fromEntries(Object.entries(channelMap(channel)).filter(([path]) => path.startsWith(base + '/')));},
 	async set(channel, path, value) {
-		properties[path] = value; writes.push([channel, path, value]);
+		channelMap(channel)[path] = value; writes.push([channel, path, value]);
 		for (const listener of listeners) listener(channel, path, value);
 	},
-	async reset(channel, path) {
-		delete properties[path];
-		for (const listener of listeners) listener(channel, path, undefined);
+	async reset(channel, path, recursive) {
+		for(const key of Object.keys(channelMap(channel))) {
+			if(key===path||(recursive&&key.startsWith(path+'/'))) {
+				delete channelMap(channel)[key];
+				for(const listener of listeners)listener(channel,key,undefined);
+			}
+		}
 	},
 	subscribe(listener) {listeners.add(listener); return () => listeners.delete(listener);},
 };
@@ -42,11 +53,16 @@ const client = new XfconfClient(transport);
 const views = new Map(), pending = [];
 const monitor = {id:'1', x:0, y:0, width:1280, height:800, scale:1, primary:true, workarea:{x:0,y:0,width:1280,height:800}};
 const display = {monitors: () => [monitor], subscribe: () => () => {}};
+let grabs=0;
 const adapter = {
-	services: {xfconf: client, launcher: {openUri: async () => {}}},
+	services: {xfconf: client, launcher: {openUri: async () => {}},env:{HOME:'/home/user'},
+		fs:{readDir:async path=>path==='/usr/share/themes'?['Default','Arc']:[],
+			stat:async path=>({directory:false}),readFile:async path=>new TextEncoder().encode('')},
+		fonts:{list:async()=>[{name:'Guest Sans',faces:[{name:'Guest Sans Regular',style:'Regular',weight:400,path:'/usr/share/fonts/guest.ttf'}]}]}},
+
 	async openView(id) {
 		const root = document.createElement('section'); document.querySelector('#root').append(root);
-		const view = port.view({id, root, display, send(type,payload) {
+		const view = port.view({id, root, display, keyboardGrab:{grabKeyboard(){grabs++;return()=>{grabs--;};}}, send(type,payload) {
 			pending.push(runtime.receive(id,{type,payload}));
 		}, requestClose() {pending.push(runtime.viewClosed(id));}});
 		views.set(id,{root,view});
@@ -62,7 +78,7 @@ function control(root, id) {const element=root.querySelector('#'+id);if(!element
 function value(path, expected, signature) {const v=properties['/general/'+path];return v?.value===expected && v?.signature===signature;}
 try {
 	check('default switch off', registry.select('').length===0);
-	check('unimplemented main dialog stays wasm', !runtime.replaces('xfwm4-settings'));
+	check('all three executables registered in isolated registry', ['xfwm4-settings','xfwm4-tweaks-settings','xfwm4-workspace-settings'].every(name=>runtime.replaces(name)));
 	check('launch tweaks', await runtime.launch(['/usr/bin/xfwm4-tweaks-settings']));
 	await flush();
 	const tweaksId=runtime.instances('xfwm4-settings')[0];
@@ -115,6 +131,48 @@ try {
 	check('external xfconf update reaches other window',control(tweaks,'cycle_raise').getAttribute('aria-checked')===String(previous));
 	await runtime.viewClosed(ids[1]);await flush();
 	check('closing workspaces leaves tweaks open',views.size===1 && views.has(tweaksId));
+	const mainWrites=writes.length;
+	check('launch main Window Manager',await runtime.launch(['/usr/bin/xfwm4-settings']));
+	await flush();
+	const mainId=runtime.instances('xfwm4-settings').find(id=>id!==tweaksId);
+	const main=views.get(mainId).root;
+	check('four upstream main tabs',[...main.querySelectorAll('[role=tab]')].map(e=>e.textContent).join('|')==='Style|Keyboard|Focus|Advanced');
+	check('main initial state does not write',writes.length===mainWrites);
+	check('guest themes listed',main.querySelector('tbody').textContent.includes('Default')&&main.querySelector('tbody').textContent.includes('Arc'));
+	const themeCell=[...main.querySelectorAll('tbody tr')].find(row=>row.textContent==='Arc');
+	themeCell.click();await flush();
+	check('theme selection writes string',value('theme','Arc','s'));
+	const align=control(main,'title_alignment');align.value='right';align.dispatchEvent(new Event('change',{bubbles:true}));await flush();
+	check('title alignment typed write',value('title_alignment','right','s'));
+	const hidden=main.querySelector('#button-layout-S'),activeFrame=[...main.querySelectorAll('fieldset')].find(f=>f.querySelector('legend')?.textContent==='Active');
+	const dt=new DataTransfer();
+	hidden.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));
+	activeFrame.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt,clientX:activeFrame.getBoundingClientRect().right-1}));
+	hidden.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:dt}));
+	await flush();
+	check('titlebar drag writes layout',value('button_layout','O|HMCS','s'));
+	main.querySelector('.g-fontbutton').click();await flush();
+	const chooser=main.querySelector('.g-dialog[aria-label="Select the title font"]');
+	check('guest font chooser opens',!!chooser);
+	[...chooser.querySelectorAll('button')].find(b=>b.textContent==='Guest Sans Regular').click();
+	[...chooser.querySelectorAll('button')].find(b=>b.textContent==='Select').click();await flush();
+	check('guest font selected',value('title_font','Guest Sans 12','s'));
+	tab(main,'Keyboard');
+	const shortcutRow=[...main.querySelectorAll('tbody tr')].find(row=>row.textContent.includes('Close window'));
+	check('shortcut labels rendered',shortcutRow.textContent.includes('Alt+F4'));
+	shortcutRow.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await flush();
+	check('keyboard grab acquired',grabs===1);
+	window.dispatchEvent(new KeyboardEvent('keydown',{key:'F9',altKey:true,bubbles:true}));await flush();
+	check('keyboard grab released',grabs===0);
+	check('shortcut edit writes existing channel',shortcuts['/xfwm4/custom/<Alt>F9']?.value==='close_window_key'&&!shortcuts['/xfwm4/custom/<Alt>F4']);
+	tab(main,'Focus');
+	control(main,'click_to_focus-false').click();await flush();
+	check('focus radio writes boolean',value('click_to_focus',false,'b'));
+	tab(main,'Advanced');
+	const doubleClick=control(main,'double_click_action');doubleClick.value='shade';doubleClick.dispatchEvent(new Event('change',{bubbles:true}));await flush();
+	check('double click typed write',value('double_click_action','shade','s'));
+	await runtime.viewClosed(mainId);await flush();
+	check('main close leaves tweaks open',views.size===1&&views.has(tweaksId));
 	await runtime.dispose();await flush();client.dispose();
 	check('dispose closes remaining dialog',views.size===0 && listeners.size===0);
 	await fetch('/result',{method:'POST',body:JSON.stringify({checks})});

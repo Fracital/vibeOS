@@ -5,6 +5,7 @@ import type { SettingMap, SettingValue } from './bindings.ts';
 import { XfwmSettings } from './xfwm4-settings.ts';
 import { TweaksSettings } from './tweaks-settings.ts';
 import { WorkspaceSettings } from './workspace-settings.ts';
+import { GuestFontService } from '../../vgtk/platform/choosers.ts';
 
 export const dialogs = {
 	'xfwm4-settings': {title: 'Window Manager', help: 'preferences'},
@@ -48,6 +49,13 @@ export async function createWorker(context: WorkerContext, dialog: DialogName): 
 					if (!(model instanceof WorkspaceSettings)) throw Error('Not the workspace dialog');
 					const {index, name} = message.payload as {index: number; name: string};
 					await model.treeviewWsNamesCellEdited(index, name);
+					break;
+				}
+				case 'font-list': {
+					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
+					const home=services.env.HOME;
+					const fonts=services.fonts ?? new GuestFontService(services.fs,['/usr/share/fonts','/usr/local/share/fonts',...(home?[home+'/.fonts',(services.env.XDG_DATA_HOME??home+'/.local/share')+'/fonts']:[])]);
+					context.send('fonts',(await fonts.list()).map(family=>({name:family.name,faces:family.faces.map(face=>({...face}))})));
 					break;
 				}
 				case 'shortcut-clear':

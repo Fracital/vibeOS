@@ -1,17 +1,16 @@
-// On-demand native port seam. Registration is pending real guest adapters,
-// remaining vgtk/libxfce4ui extensions and pixel parity.
-// Do not register this descriptor until all three dialogs pass parity.
+// On-demand native port, opt-in via native-xfwm4-settings=1.
+// Production adapter/registration and pixel parity remain release gates.
 import type { NativePortDescriptor, NativePortContext, NativePortHost, NativePortHandle } from '../../vgtk/platform/nativePorts.ts';
 import type { ViewContext, ViewProgram } from '../../vgtk/shell.ts';
 import { dialogs, dialogName, createWorker, type DialogName } from './worker.ts';
 import { TweaksSettingsView } from './tweaks-settings.view.ts';
 import { XfwmSettingsView } from './xfwm4-settings.view.ts';
 import { WorkspaceSettingsView } from './workspace-settings.view.ts';
-import type { SettingsWidgetExtensions } from './widget-extensions.ts';
+import type { FontFamily } from '../../vgtk/platform/choosers.ts';
 import type { SettingMap } from './bindings.ts';
 import type { Theme, ShortcutRow } from './xfwm4-settings.ts';
 
-export function createView(context: ViewContext, extensions?: SettingsWidgetExtensions): ViewProgram {
+export function createView(context: ViewContext): ViewProgram {
 	let view: TweaksSettingsView | XfwmSettingsView | WorkspaceSettingsView | undefined;
 	return {
 		async receive(message) {
@@ -21,13 +20,11 @@ export function createView(context: ViewContext, extensions?: SettingsWidgetExte
 				view = undefined;
 				if (dialog === 'xfwm4-tweaks-settings') view = new TweaksSettingsView(context);
 				else if (dialog === 'xfwm4-workspace-settings') view = new WorkspaceSettingsView(context);
-				else {
-					if (!extensions) throw Error('XFWM settings requires shared vgtk widget extensions');
-					if (dialog === 'xfwm4-settings') view = new XfwmSettingsView(context, extensions);
-					else throw Error('Unknown settings dialog');
-				}
+				else if (dialog === 'xfwm4-settings') view = new XfwmSettingsView(context);
+				else throw Error('Unknown settings dialog');
 			} else if (message.type === 'settings') view?.apply(message.payload as SettingMap);
 			else if (view instanceof XfwmSettingsView) {
+				if (message.type === 'fonts') view.setFonts(message.payload as unknown as FontFamily[]);
 				if (message.type === 'themes') view.setThemes(message.payload as unknown as Theme[]);
 				if (message.type === 'shortcuts') view.setShortcuts(message.payload as unknown as ShortcutRow[]);
 				if (message.type === 'shortcut-validation') {
@@ -40,9 +37,8 @@ export function createView(context: ViewContext, extensions?: SettingsWidgetExte
 	};
 }
 
-async function start(host: NativePortHost, context: NativePortContext, allWidgets: boolean): Promise<NativePortHandle> {
+async function start(host: NativePortHost, context: NativePortContext): Promise<NativePortHandle> {
 	const dialog = dialogName(context.argv);
-	if (dialog === 'xfwm4-settings' && !allWidgets) throw Error('XFWM settings widget extensions not installed');
 	await host.openView({title: dialogs[dialog].title});
 	try {
 		context.send('dialog', dialog);
@@ -57,16 +53,15 @@ async function start(host: NativePortHost, context: NativePortContext, allWidget
 	}
 }
 
-export function createPort(extensions?: SettingsWidgetExtensions): NativePortDescriptor {
+export function createPort(): NativePortDescriptor {
 	return {
 		id: 'xfwm4-settings',
-		// The incomplete main dialog must not intercept its wasm executable.
-		replaces: Object.keys(dialogs).filter(name => extensions || name !== 'xfwm4-settings'),
+		replaces: Object.keys(dialogs),
 		busNames: [],
 		startup: 'on-demand',
 		instancePolicy: 'per-launch',
-		view: context => createView(context, extensions),
-		start: (host, context) => start(host, context, !!extensions),
+		view: createView,
+		start,
 	};
 }
 export const port = createPort();
