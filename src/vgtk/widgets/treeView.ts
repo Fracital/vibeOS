@@ -2,6 +2,7 @@
 // DOM rows and headers replace GDK drawing; model identity persists across reordering.
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
+import { GtkCellRendererToggle } from './cellRendererToggle';
 import { pangoMarkup } from './label';
 import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
 
@@ -182,11 +183,34 @@ export class GtkTreeView extends GtkWidget {
 						image.style.flexShrink = '0';
 						contents.append(image);
 					}
+					const toggleColumn=column.getProperty<number|undefined>('toggleColumn');
+					const renderer=column.getProperty<GtkCellRendererToggle|undefined>('toggleRenderer');
+					if(toggleColumn!==undefined||renderer) {
+						const toggle=document.createElement('button');
+						toggle.type='button';
+						toggle.className=renderer?.getProperty('radio')?'g-radio':'g-check';
+						const active=toggleColumn!==undefined?Boolean(model.get(iter,toggleColumn)):Boolean(renderer?.getProperty('active'));
+						const sensitiveColumn=column.getProperty<number|undefined>('toggleSensitiveColumn');
+						const sensitive=sensitiveColumn===undefined||Boolean(model.get(iter,sensitiveColumn));
+						toggle.disabled=!sensitive||renderer?.getProperty('activatable')===false||renderer?.getProperty('sensitive')===false;
+						toggle.classList.toggle('checked',active);
+						toggle.classList.toggle('inconsistent',Boolean(renderer?.getProperty('inconsistent')));
+						toggle.setAttribute('role',renderer?.getProperty('radio')?'radio':'checkbox');
+						toggle.setAttribute('aria-checked',String(active));
+						toggle.onclick=event=>{
+							event.stopPropagation();
+							if(toggle.disabled||!model.has(iter))return;
+							const path=model.getPath(iter);
+							renderer?.activate(path.join(':'));
+							column.emit('toggled',path);
+						};
+						contents.append(toggle);
+					}
 					const label = document.createElement('span');
 					label.style.whiteSpace = 'pre-wrap';
 					const markup = column.getProperty<number | undefined>('markupColumn');
-					if (markup !== undefined) label.append(pangoMarkup(String(model.get(iter, markup) ?? ''), document));
-					else label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
+					if (markup !== undefined && markup >= 0) label.append(pangoMarkup(String(model.get(iter, markup) ?? ''), document));
+					else if(Number(column.getProperty('textColumn'))>=0) label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
 					contents.append(label);
 					cell.append(contents);
 					cell.ondblclick = event => { if (this.startEditing(model.getPath(iter), column)) event.stopPropagation(); };

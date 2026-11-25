@@ -42,3 +42,5 @@ export * from './widgets/calendar';
 export * from './widgets/extra';
 
 export * from './widgets/requisition';
+export * from './widgets/colorButton';
+export * from './widgets/cellRendererToggle';

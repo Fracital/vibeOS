@@ -16,7 +16,7 @@ window.addEventListener('unhandledrejection', event => {
 import {
 	measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 const checks = [];
@@ -134,6 +134,27 @@ try {
 	assert(icons.element.textContent === 'item', 'icon markup');
 	icons.selectPath([0]);
 	assert(icons.getSelectedPaths()[0][0] === 0, 'icon selection');
+	const colors=new GtkColorButton({visible:true,'use-alpha':true});
+	box.add(colors);
+	let colorSets=0;colors.connect('color-set',()=>colorSets++);
+	colors.setRgba({red:0.125,green:0.25,blue:0.5,alpha:0.75});
+	assert(colorSets===0&&colors.getRgba().alpha===0.75,'color programmatic update');
+	colors.chooseRgba({red:1,green:0,blue:0,alpha:0.25});
+	assert(colorSets===1&&colors.getRgba().alpha===0.25,'color accepted RGBA');
+	const toggleModel=new GtkListStore(['boolean','boolean']);toggleModel.append([true,true]);toggleModel.append([false,false]);
+	const toggleTree=new GtkTreeView({visible:true,model:toggleModel});box.add(toggleTree);
+	const renderer=new GtkCellRendererToggle();let toggled;
+	renderer.connect('toggled',(_,path)=>toggled=path);
+	toggleTree.appendColumn(new GtkTreeViewColumn({textColumn:-1,toggleColumn:0,toggleSensitiveColumn:1,toggleRenderer:renderer}));
+	await Promise.resolve();
+	const toggleCells=toggleTree.element.querySelectorAll('tbody button');
+	toggleCells[0].click();toggleCells[1].click();
+	assert(toggled==='0'&&toggleCells[0].classList.contains('checked')&&toggleCells[1].disabled&&toggleModel.get(toggleModel.getIter([0]),0)===true,'toggle cell intent and sensitivity');
+	icons.setProperty('tooltip-column',0);icons.setProperty('single-click-activate',true);icons.setProperty('item-padding',9);
+	await Promise.resolve();
+	let iconActivated=0;icons.connect('item-activated',()=>iconActivated++);
+	icons.element.querySelector('.g-cell').click();
+	assert(iconActivated===1&&icons.element.querySelector('.g-cell').style.padding==='9px','icon activation and padding');
 	let link;
 	label.connect('activate-link', (_, href) => { link = href; });
 	label.setMarkup('<a href="https://example.invalid">safe</a> <a href="javascript:alert(1)">unsafe</a>');
