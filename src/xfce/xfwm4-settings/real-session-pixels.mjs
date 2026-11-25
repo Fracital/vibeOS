@@ -1,0 +1,208 @@
+// Real-session XFWM settings pixel capture. Frozen production reference,
+// real launch paths only; no fixture, replay, injection, scaling or tolerance.
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { createServer as netServer } from 'node:net';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
+import { resolve, join, extname, sep } from 'node:path';
+import { launchBrowser, openPage, pause, decodePng } from '../../../tooling/cdp-browser.mjs';
+import { cropPng, encodePng, compareExact } from '../../vgtk/tests/pixel/diff.mjs';
+
+const mode=process.env.XFWM_MODE??'reference';
+assert.ok(['reference','candidate','compare'].includes(mode),'XFWM_MODE');
+const reference='/home/dev/src/vibeos/.parity/ref-aefc3ef';
+const site=resolve(mode==='candidate'?(process.env.XFWM_CANDIDATE_DIR??'missing-candidate'):reference);
+const out=resolve('.parity/xfwm4-settings-pixels'), results=out;
+await mkdir(out,{recursive:true});
+const provenance={reference:'ref-aefc3ef',site,mode};
+const matrix=['chromium','firefox'].flatMap(engine=>[1,2].map(dpr=>({engine,dpr})))
+	.filter(({engine,dpr})=>(!process.env.XFWM_BROWSER||engine===process.env.XFWM_BROWSER.toLowerCase())&&(!process.env.XFWM_DPR||dpr===Number(process.env.XFWM_DPR)));
+
+const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm','.png':'image/png','.svg':'image/svg+xml','.ttf':'font/ttf','.woff2':'font/woff2','.data':'application/octet-stream','.ico':'image/x-icon'};
+const server=createServer(async(req,res)=>{
+	res.setHeader('Cross-Origin-Opener-Policy','same-origin');
+	res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
+	res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+	res.setHeader('Cache-Control','no-store');
+	try {
+		const path=decodeURIComponent(new URL(req.url,'http://127.0.0.1').pathname);
+		let file=resolve(site,'.'+path);
+		if(file!==site&&!file.startsWith(site+sep))throw Error('invalid path');
+		let found;
+		for(const candidate of [file, file+'.js', join(file,'index.html'), join(file,'index.js')]){
+			try{if((await stat(candidate)).isFile()){found=candidate;break;}}catch{}
+		}
+		if(!found)throw Error('not found '+path);
+		res.setHeader('Content-Type',mime[extname(found)]??'application/octet-stream');
+		res.setHeader('Content-Length',(await stat(found)).size);
+		createReadStream(found).on('error',()=>res.destroy()).pipe(res);
+	}catch(error){res.statusCode=404;res.end(String(error));}
+});
+if(mode!=='compare')await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const origin=mode==='compare'?'':('http://127.0.0.1:'+server.address().port+'/?native-xfwm4-settings='+(mode==='candidate'?'1':'0'));
+async function port() {
+	const s=netServer();
+	await new Promise(resolve=>s.listen(0,'127.0.0.1',resolve));
+	const p=s.address().port;await new Promise(resolve=>s.close(resolve));
+	if(p===9357||p===4321)return port();
+	return p;
+}
+async function firefox(debugPort) {
+	const profile=await mkdtemp(join(out,'firefox-'));
+	const child=spawn(process.env.VIBEOS_FIREFOX??'firefox',['--no-remote','--profile',profile,'--remote-debugging-port',String(debugPort),'about:blank'],{stdio:'ignore'});
+	let socket;
+	const cleanup=async()=>{
+		socket?.close();
+		if(child.exitCode===null&&child.signalCode===null){const done=new Promise(resolve=>child.once('exit',resolve));child.kill('SIGTERM');await Promise.race([done,pause(2000)]);if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await done;}}
+		await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+	};
+	try {
+		for(let i=0;i<150;i++){
+			try{
+				const ws=new WebSocket('ws://127.0.0.1:'+debugPort+'/session');
+				await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
+				socket=ws;break;
+			}catch{await pause(150);}
+		}
+		assert.ok(socket,'Firefox BiDi connection');
+		let id=0;const pending=new Map();
+		socket.addEventListener('message',({data})=>{const m=JSON.parse(data),p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);if(m.type==='error')p.reject(Error(JSON.stringify(m)));else p.resolve(m.result);});
+		const send=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject,timer:setTimeout(()=>{pending.delete(n);reject(Error('BiDi timeout '+method));},90000)});socket.send(JSON.stringify({id:n,method,params}));});
+		const session=await send('session.new',{capabilities:{alwaysMatch:{}}});
+		const {contexts}=await send('browsingContext.getTree');const context=contexts[0].context;
+		return {version:session.capabilities?.browserVersion??'unknown',page:{
+			async eval(expression){const r=await send('script.evaluate',{expression:'(async()=>JSON.stringify(await ('+expression+')))()',target:{context},awaitPromise:true});if(r.type==='exception')throw Error(JSON.stringify(r.exceptionDetails));return r.result.type==='undefined'?undefined:JSON.parse(r.result.value);},
+			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});},
+			async scale(dpr){await send('browsingContext.setViewport',{context,viewport:{width:1280,height:800},devicePixelRatio:dpr});},
+			async screenshot(){const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});return Buffer.from(data,'base64');},
+			async click(x,y){await send('input.performActions',{context,actions:[{type:'pointer',id:'mouse',parameters:{pointerType:'mouse'},actions:[{type:'pointerMove',x:Math.round(x),y:Math.round(y),duration:0,origin:'viewport'},{type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]});},
+		},close:async()=>{try{await send('session.end');}finally{await cleanup();}}};
+	}catch(error){await cleanup();throw error;}
+}
+async function chromium(debugPort){
+	const browser=await launchBrowser(debugPort,'xfwm4-settings-pixels');
+	const page=await openPage(browser.endpoint,{width:1280,height:800});
+	page.scale=dpr=>page.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:dpr,mobile:false});
+	return {version:browser.version,page,close:async()=>{try{await page.close();}finally{await browser.close();}}};
+}
+async function poll(label,fn,accept=Boolean,timeout=120000){
+	const deadline=Date.now()+timeout;let last;
+	do{try{last=await fn();if(accept(last))return last;}catch(error){last=String(error);}await pause(200);}while(Date.now()<deadline);
+	throw Error('Timed out '+label+': '+JSON.stringify(last));
+}
+const specs=[
+	{program:'xfwm4-settings',desktop:'xfce-wm-settings.desktop',title:'Window Manager',tabs:['Style','Keyboard','Focus','Advanced']},
+	{program:'xfwm4-tweaks-settings',desktop:'xfce-wmtweaks-settings.desktop',title:'Window Manager Tweaks',tabs:['Cycling','Focus','Accessibility','Workspaces','Placement','Compositor']},
+	{program:'xfwm4-workspace-settings',desktop:'xfce-workspaces-settings.desktop',title:'Workspaces',tabs:['General','Margins']},
+];
+const session='document.querySelector("iframe.vo-native-session-frame")?.contentWindow.vibeosSession';
+const call=(page,code)=>page.eval('(async()=>{const s='+session+';return await ('+code+')(s);})()');
+const windowQuery=spec=>`[...document.querySelectorAll('.vo-window')].filter(w=>w.querySelector('.vo-window-title')?.textContent?.trim()===${JSON.stringify(spec.title)}&&!w.hidden).at(-1)`;
+const windowState=(page,spec)=>page.eval(`(()=>{const w=${windowQuery(spec)};if(!w)return null;
+	const surface=w.querySelector('canvas.vo-gtk-surface')??w.querySelector('.vo-gtk-holder canvas');
+	const root=w.querySelector('[data-native-port="xfwm4-settings"]');
+	const r=w.getBoundingClientRect(),c=(surface??root)?.getBoundingClientRect();
+	if(!c||c.width<100||c.height<100)return null;
+	const visible=[r.x+r.width/2,r.y+r.height/2];
+	return {frame:{x:r.x,y:r.y,width:r.width,height:r.height},content:{x:c.x,y:c.y,width:c.width,height:c.height},
+		wasm:!!surface,native:!!root,backing:surface?[surface.width,surface.height]:null,program:w.dataset.gtkProgram??null,
+		visible:w.contains(document.elementFromPoint(...visible)),title:w.querySelector('.vo-window-title')?.textContent,appId:w.dataset.appId??null};
+})()`);
+const key=(engine,dpr,spec,tab)=>engine+'-'+dpr+'x-'+spec.program+'-'+tab.toLowerCase();
+
+async function boot(page,dpr){
+	await page.scale(dpr);await page.goto(origin);
+	await poll('desktop boot',()=>page.eval('document.querySelector("#vibeos-root")?.dataset.booted'),v=>v==='true');
+	await page.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	await poll('native session ready',()=>page.eval(`(async()=>{const s=${session};if(!s)return false;await s.ready;return window.vibeosNativeShell?.state();})()`),v=>v==='native',120000);
+	assert.equal(await page.eval('devicePixelRatio'),dpr);
+	const setting=await call(page,`async s=>{const p='/'+'Vibeos/RenderAtScreenResolution';const current=await s.xfconfQuery(['-c','xsettings','-p',p]);return await s.xfconfQuery(['-c','xsettings','-p',p,...(current.code===0?[]:['-n','-t','bool']),'-s','true']);}`);
+	assert.equal(setting.code,0,'render at screen resolution');
+	await pause(750);
+	return call(page,`async s=>({theme:await s.xfconfQuery(['-c','xsettings','-p','/Net/ThemeName']),font:await s.xfconfQuery(['-c','xsettings','-p','/Gtk/FontName']),xfwm:await s.xfconfQuery(['-c','xfwm4','-l','-v'])})`);
+}
+async function capture(page,engine,dpr,spec,tab,index,coordinates){
+	if(index>0){
+		const state=await windowState(page,spec);
+		if(mode==='candidate'){
+			const center=await page.eval(`(()=>{const w=${windowQuery(spec)};const node=[...w.querySelectorAll('[role=tab]')].find(n=>n.textContent.trim()===${JSON.stringify(tab)});if(!node)return null;const r=node.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+			assert.ok(center,'Missing native tab '+tab);await page.click(center.x,center.y);
+		}else{
+			const point=coordinates?.[spec.program]?.[tab];
+			if(!point)throw Error('Missing measured wasm tab coordinates: '+spec.program+' '+tab);
+			await page.click(state.content.x+point[0],state.content.y+point[1]);
+		}
+		await pause(500);
+	}
+	const state=await poll('visible window '+spec.title,()=>windowState(page,spec),v=>v?.visible);
+	assert.equal(state.wasm,mode==='reference','reference must be actual wasm surface');
+	assert.equal(state.native,mode==='candidate','candidate must be native root');
+	if(mode==='reference'){
+		assert.equal(state.program,spec.program,'wasm executable');
+		assert.deepEqual(state.backing,[Math.round(state.content.width*dpr),Math.round(state.content.height*dpr)],'actual Broadway backing scale');
+	}
+	const base=join(out,mode+'-'+key(engine,dpr,spec,tab));
+	const screenshot=await page.screenshot();
+	await writeFile(base+'-viewport.png',screenshot);
+	const frame=cropPng(screenshot,state.frame,dpr);
+	await writeFile(base+'.png',encodePng(frame));
+	const content=cropPng(screenshot,state.content,dpr);
+	await writeFile(base+'-content.png',encodePng(content));
+	const metadata={mode,engine,dpr,program:spec.program,tab,state,reference:provenance.reference};
+	await writeFile(base+'.json',JSON.stringify(metadata,null,2)+'\n');
+	console.log(mode,engine,dpr,spec.program,tab,JSON.stringify(state));
+	return metadata;
+}
+async function collect(browser,engine,dpr){
+	const page=browser.page,metadata=[];
+	const coordinates=JSON.parse(await readFile(join(out,'tab-coordinates.json'),'utf8').catch(()=> '{}'));
+	const settings=await boot(page,dpr);
+	for(const spec of specs){
+		const available=await poll('desktop registration '+spec.desktop,()=>page.eval(`window.vibeosApps?.list().find(a=>a.id===${JSON.stringify(spec.desktop)})`));
+		assert.equal(available.exec?.split(/\s+/)[0],spec.program,'desktop entry executable');
+		assert.ok(await page.eval(`window.vibeosApps.launch(${JSON.stringify(spec.desktop)})`),'Launch '+spec.desktop);
+		await poll('window '+spec.title,()=>windowState(page,spec));
+		await pause(450);
+		const tabs=process.env.XFWM_DISCOVER==='1'?[spec.tabs[0]]:spec.tabs;
+		for(const [i,tab] of tabs.entries())metadata.push(await capture(page,engine,dpr,spec,tab,i,coordinates[engine+'-'+dpr+'x']??coordinates.default));
+		const closed=await page.eval(`(()=>{const w=${windowQuery(spec)};const b=w?.querySelector('.vo-window-close');if(!b)return false;b.click();return true;})()`);
+		assert.ok(closed,'Close '+spec.title);
+		await poll('window closed '+spec.title,()=>windowState(page,spec),v=>v===null);
+	}
+	await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-run.json'),JSON.stringify({provenance,engine,dpr,version:browser.version,settings,metadata},null,2)+'\n');
+	return metadata;
+}
+async function compare(){
+	const outcomes=[];
+	for(const {engine,dpr} of matrix)for(const spec of specs)for(const tab of spec.tabs){
+		const name=key(engine,dpr,spec,tab);
+		try{
+			const [a,b]=await Promise.all(['reference','candidate'].map(mode=>readFile(join(out,mode+'-'+name+'.png'))));
+			const {report,image}=compareExact(decodePng(a),decodePng(b));
+			await writeFile(join(out,name+'-diff.png'),encodePng(image));
+			outcomes.push({engine,dpr,program:spec.program,tab,...report});
+		}catch(error){outcomes.push({engine,dpr,program:spec.program,tab,error:String(error)});}
+	}
+	await writeFile(join(out,'comparison.json'),JSON.stringify(outcomes,null,2)+'\n');
+	const exact=outcomes.filter(r=>r.identical).length,compared=outcomes.filter(r=>r.differingPixels!==undefined);
+	console.log(exact+' of '+outcomes.length+' pages exact; '+compared.reduce((sum,r)=>sum+r.differingPixels,0)+' pixels differ across '+compared.length+' valid pairs.');
+	assert.ok(outcomes.length&&exact===outcomes.length,'Exact RGBA gate failed or incomplete');
+}
+if(mode==='compare')await compare();
+else{
+	const outcomes=[];
+	try{
+		for(const engine of [...new Set(matrix.map(r=>r.engine))]){
+			const browser=await (engine==='chromium'?chromium:firefox)(await port());
+			try{
+				for(const {dpr} of matrix.filter(r=>r.engine===engine)){
+					try{outcomes.push(...await collect(browser,engine,dpr));}
+					catch(error){console.error(engine,dpr,error);outcomes.push({engine,dpr,error:String(error.stack??error)});}
+				}
+			}finally{await browser.close();}
+		}
+	}finally{server.close();await writeFile(join(out,mode+'-summary.json'),JSON.stringify(outcomes,null,2)+'\n');}
+	assert.equal(outcomes.filter(r=>!r.error).length,matrix.length*(process.env.XFWM_DISCOVER==='1'?3:12),'Incomplete real-session capture');
+}
