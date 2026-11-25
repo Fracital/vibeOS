@@ -76,6 +76,10 @@ typedef enum {
    * (FALSE)): vibeOS draws no frame. Published by
    * wasm/xfce/session-wasm/proc/vibeos-gtk-frame.c, not by GDK. */
   BROADWAY_TOPLEVEL_STATE_UNDECORATED = 1 << 7,
+  /* the window draws its own title bar and buttons (a GtkHeaderBar set with
+   * gtk_window_set_titlebar): vibeOS manages it without a titlebar of its
+   * own. Published by vibeos-gtk-frame.c as well. */
+  BROADWAY_TOPLEVEL_STATE_CLIENT_DECORATED = 1 << 8,
   BROADWAY_TOPLEVEL_STATE_ACTIVE = 1 << 16,      /* broadwayd keyboard focus */
   BROADWAY_TOPLEVEL_STATE_VISIBLE = 1 << 17,     /* surface shown in the browser */
   BROADWAY_TOPLEVEL_STATE_MODAL = 1 << 18        /* upstream SET_MODAL_HINT */

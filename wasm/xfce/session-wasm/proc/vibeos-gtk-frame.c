@@ -43,10 +43,10 @@
  * custom titlebar (gtk_window_set_titlebar (), usually a GtkHeaderBar) stays
  * decorated, because update_csd_visibility () in gtk/gtkwindow.c hides the
  * titlebar widget of an undecorated window and a header bar often holds
- * the window's own controls. Its header bar loses the window buttons
- * (decoration layout "") and the window its shadow, margin and rounded
- * corners (the CSS below, style class vibeos-gtk-wm), so it sits inside the
- * vibeOS frame as part of the content. The variable stays in the
+ * the window's own controls. It keeps its title bar and window buttons and
+ * loses its shadow, margin and rounded corners (the CSS below, style class
+ * vibeos-gtk-wm); vibeOS gives it a vibeOS window without a titlebar, so
+ * there is one title bar, GTK's. The variable stays in the
  * environment: what the program starts is on the same display and is
  * managed too. VIBEOS_GTK_WM wins over VIBEOS_FILL_FRAME.
  *
@@ -123,8 +123,10 @@ is_managed_window (GtkWindow *window)
 		&& !GTK_IS_OFFSCREEN_WINDOW (window);
 }
 
-/* the frame is vibeOS's: a kept header bar draws no shadow, margin, border
- * or rounded corner around the window (get_shadow_width () in
+/* a window with a header bar keeps its title bar and buttons, but draws no
+ * shadow, margin, border or rounded corner around itself: the surface is
+ * exactly the window, which fills its frameless vibeOS window, and a press at
+ * its edge reaches the vibeOS resize handles (get_shadow_width () in
  * gtk/gtkwindow.c measures the decoration node's margin and shadow) */
 static const char wm_css[] =
 	"window.vibeos-gtk-wm decoration { box-shadow: none; margin: 0; border-width: 0; border-radius: 0; }\n"
@@ -141,6 +143,8 @@ static const char wm_css[] =
  * broadway-toplevel-protocol.h; broadwayd passes the low 16 bits through. */
 #define BROADWAY_FLAGS_KEY "vibeos-broadway-flags"
 #define STATE_UNDECORATED (1u << 7)
+#define STATE_CLIENT_DECORATED (1u << 8)
+#define DECORATION_BITS (STATE_UNDECORATED | STATE_CLIENT_DECORATED)
 #define DECORATION_KEY "vibeos-gtk-wm-decoration"
 
 static void
@@ -153,9 +157,9 @@ publish_decoration (GtkWindow *window)
 	if (gdk_window == NULL)
 		return;
 	flags = GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (gdk_window), BROADWAY_FLAGS_KEY));
-	if ((flags & STATE_UNDECORATED) == (bits & STATE_UNDECORATED))
+	if ((flags & DECORATION_BITS) == (bits & DECORATION_BITS))
 		return;
-	flags = (flags & ~STATE_UNDECORATED) | (bits & STATE_UNDECORATED);
+	flags = (flags & ~DECORATION_BITS) | (bits & DECORATION_BITS);
 	g_object_set_data (G_OBJECT (gdk_window), BROADWAY_FLAGS_KEY, GUINT_TO_POINTER (flags));
 	gdk_window_set_type_hint (gdk_window, gdk_window_get_type_hint (gdk_window));
 }
@@ -173,7 +177,10 @@ wm_realized (GtkWidget *widget,
  * undecorated by this file, not by the program. A program that made its
  * window undecorated (the clock plugin's calendar, xfce_panel_plugin_popup_window
  * () in libxfce4panel, the drop-down terminal, xfce4-notifyd's bubbles) wants
- * no frame, as an X11 window manager draws none for it. */
+ * no frame, as an X11 window manager draws none for it. A window with a
+ * custom titlebar draws its own title bar and window buttons (client-side
+ * decorations, _GTK_FRAME_EXTENTS on X11): vibeOS manages it without its
+ * own titlebar. */
 static void
 remember_decoration (GtkWindow *window)
 {
@@ -184,6 +191,8 @@ remember_decoration (GtkWindow *window)
 	bits = 1u << 31;
 	if (!gtk_window_get_decorated (window))
 		bits |= STATE_UNDECORATED;
+	else if (gtk_window_get_titlebar (window) != NULL)
+		bits |= STATE_CLIENT_DECORATED;
 	g_object_set_data (G_OBJECT (window), DECORATION_KEY, GUINT_TO_POINTER (bits));
 	g_signal_connect_after (window, "realize", G_CALLBACK (wm_realized), NULL);
 }
@@ -204,11 +213,7 @@ wm_show (GtkWidget *widget,
 		if (titlebar == NULL)
 			gtk_window_set_decorated (window, FALSE);
 		else
-		{
 			gtk_style_context_add_class (gtk_widget_get_style_context (widget), "vibeos-gtk-wm");
-			if (GTK_IS_HEADER_BAR (titlebar))
-				gtk_header_bar_set_decoration_layout (GTK_HEADER_BAR (titlebar), "");
-		}
 	}
 	g_signal_chain_from_overridden_handler (widget);
 }

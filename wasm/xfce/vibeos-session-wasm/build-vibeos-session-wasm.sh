@@ -389,15 +389,17 @@ proc_link=(
 # writes $work/NAME-link.sh, the session link of a program from its saved
 # link (relink.py)
 relink_saved() {
-	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" add_frame=0 extra_exports=''
+	# every GTK program of the session gets the GTK frame (relink.py adds it
+	# to a link with GTK only): without it GTK draws its own client-side
+	# titlebar, shadow and window buttons inside the vibeOS frame
+	# (xfce4-notifyd-config, xfce4-notifyd, gtk-client did)
+	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" add_frame=1 extra_exports=''
 	[[ -s "$script" ]] || fail "missing saved link $script (run that program's build)"
 	[[ -s "$nofd_obj" ]] || fail "missing $nofd_obj (run --stage=1)"
 	case "$name" in
 	xfce4-panel)
-		add_frame=1
 		extra_exports='_vibeos_native_shell_begin,_vibeos_native_shell_window,_vibeos_native_shell_end,_vibeos_native_shell_icon'
 		;;
-	xfdesktop|xfce4-session|xfce4-session-logout) add_frame=1 ;;
 	esac
 	local extra_objs="$nofd_obj" extra_wraps="${nofd_wraps[*]}"
 	if grep -Eq -- '(libxfconf-0\.a|-lxfconf-0)\b' "$script"; then
@@ -470,12 +472,13 @@ link_about() {
 	# shellcheck disable=SC2046,SC2086
 	[[ -s "$xfconf_cache_obj" ]] || fail "missing $xfconf_cache_obj (run --stage=1)"
 	emcc "$about/main.o" "${runtime_objs[@]}" "$xfconf_cache_obj" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
-		"$obj/self-dlfcn.o" "$about/self-symbols.o" \
+		"$obj/self-dlfcn.o" "$about/self-symbols.o" "$frame_obj" \
 		$broadway_libs -L"$prefix/lib" -Wl,--whole-archive -lxfce4ui-2 -Wl,--no-whole-archive \
 		$(pkg-config --libs --static libxfce4ui-2 libxfce4util-1.0 gtk+-3.0) \
 		-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 \
 		-sERROR_ON_UNDEFINED_SYMBOLS=1 -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=8 \
 		-Wl,--wrap=exit "${wraps[@]/#/-Wl,--wrap=}" "${passwd_ldflags[@]}" --js-library "$kfd_js" \
+		-Wl,--wrap=gtk_init,--wrap=gtk_init_check,--wrap=gtk_init_with_args \
 		-sSTACK_SIZE=4194304 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 -sINITIAL_MEMORY=134217728 -sALLOW_MEMORY_GROWTH=1 \
 		-sMODULARIZE=1 -sEXPORT_NAME=createXfce4About -sENVIRONMENT=web,worker -sASSERTIONS=0 -O0 --profiling-funcs \
 		-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_broadway_wasm_client_deliver \

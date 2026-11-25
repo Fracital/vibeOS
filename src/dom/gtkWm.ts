@@ -62,6 +62,10 @@ const stateModal = 1 << 18;
 // the clock plugin's calendar and the other panel plugin popups
 // (xfce_panel_plugin_popup_window, a UTILITY window), the drop-down terminal
 const stateUndecorated = 1 << 7;
+// the window draws its own title bar and buttons (a GtkHeaderBar:
+// xfce4-about, an XfceTitledDialog with gtk-dialogs-use-header): its vibeOS
+// window has no titlebar, so there is one title bar, GTK's
+const stateClientDecorated = 1 << 8;
 
 // GdkWindowTypeHint values that get no vibeOS frame
 const hintDesktop = 7;
@@ -843,7 +847,13 @@ class GtkWmRuntime {
 		let framed: FramedSurface | null = null;
 		const owned = this.identityOf(id);
 		const identity: GtkWmIdentity = owned ?? { appId: this.appId, title: this.title, icon: this.icon };
+		// a header-bar window moves, maximizes, minimizes and closes itself
+		// with GTK's own buttons and drag (gdk_broadway_window_begin_move_drag
+		// moves the surface, and the frame follows it); the vibeOS window still
+		// gives it the resize edges, stacking, focus and the taskbar entry
+		const clientDecorated = ((entry?.state ?? 0) & stateClientDecorated) !== 0;
 		const win = this.host.api.openWindow({
+			chrome: clientDecorated,
 			title: entry?.title || identity.title,
 			appId: identity.appId,
 			icon: entry?.icon || identity.icon,
@@ -866,6 +876,7 @@ class GtkWmRuntime {
 		});
 		const element = win.element;
 		element.dataset.gtkSurface = String(id);
+		if (clientDecorated) element.classList.add('vo-gtk-csd');
 		element.dataset.gtkApp = identity.appId;
 		if (identity.program) element.dataset.gtkProgram = identity.program;
 		if (identity.pid) element.dataset.gtkPid = String(identity.pid);

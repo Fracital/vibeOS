@@ -190,15 +190,28 @@ handler, which runs before realize:
   GtkHeaderBar) stays decorated. GTK hides the titlebar widget of an
   undecorated window (`update_csd_visibility ()`), and a header bar often
   holds the window's own controls (a file chooser's path bar, a search
-  button), so dropping it would lose them. Two changes make it sit inside the
-  vibeOS frame, below the vibeOS titlebar, as part of the content:
-  - The header bar gets the decoration layout `""`, so it shows no window
-    buttons.
+  button), so dropping it would lose them. The window draws its own title bar
+  and window buttons, so vibeOS draws none:
   - The window gets the style class `vibeos-gtk-wm`, and a screen CSS
-    provider removes its shadow, margin, border and rounded corners.
+    provider removes its shadow, margin, border and rounded corners. The
+    surface is exactly the window.
+  - The shim publishes `BROADWAY_TOPLEVEL_STATE_CLIENT_DECORATED` (bit 8) the
+    same way as the undecorated bit below, and `gtkWm.ts` opens the window as
+    a vibeOS window without a titlebar (`chrome`, class `vo-gtk-csd`). It
+    keeps the vibeOS resize edges, stacking, focus and taskbar entry.
+  - GTK's own buttons do the rest. Minimize iconifies (the registry's
+    MINIMIZED state minimizes the vibeOS window), maximize maximizes the
+    vibeOS window through the MAXIMIZED state, close closes the window. A
+    drag on the header bar is GDK's move emulation
+    (`gdk_broadway_window_begin_move_drag`), which moves the surface, and the
+    vibeOS window follows a move it did not ask for.
 
-  Thunar and Mousepad do not use header bars, so the smoke does not cover
-  this branch.
+  Thunar with `misc-use-csd` and Mousepad's dialogs with its
+  client-side-decorations setting are such windows.
+- Every GTK program of the session links this file
+  (`build-vibeos-session-wasm.sh`: relink_saved and link_about). A program
+  without it draws GTK's own titlebar, shadow and buttons inside the vibeOS
+  frame: xfce4-about showed two title bars until 2026-11-25.
 - Popups (`GTK_WINDOW_POPUP`: menus, combo lists, tooltips) are not touched.
 - A toplevel the program made undecorated before its first show
   (`gtk_window_set_decorated (FALSE)`) gets no vibeOS frame, as an X11 window
@@ -281,7 +294,6 @@ instance, programs started by programs; `docs/VIBEOS_NATIVE_SESSION.md`).
 Implemented but not exercised by Thunar or Mousepad in the smoke:
 
 - application-initiated maximize, iconify and `gtk_window_move`
-- header-bar windows
 - DOCK, DESKTOP, NOTIFICATION and other unframed type hints (overlays; a
   DESKTOP window lies under the windows)
 
