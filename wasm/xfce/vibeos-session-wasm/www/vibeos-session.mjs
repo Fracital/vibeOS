@@ -425,7 +425,7 @@ async function startBus() {
 		const decoder = new TextDecoder();
 		const activatable = implementation === 'js' ? loadServices(
 			rootfs.index.files.map(([path])=>path),
-			path=>decoder.decode(rootfsBytes(path)),
+			path=>decoder.decode(rootfsBytes(path).slice()),
 			message=>log('vibeos-session: D-Bus service: ' + message)
 		) : [];
 		// Several names can share one executable (Thunar and notifyd).
