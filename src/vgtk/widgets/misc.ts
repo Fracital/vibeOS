@@ -38,19 +38,40 @@ export class GtkComboBoxText extends GtkWidget {
 }
 export class GtkFrame extends GtkBin {
 	private readonly labelElement: HTMLElement;
+	private labelWidget?:GtkWidget;
 	constructor(properties: WidgetProperties = {}) {
-		super({label: '', 'shadow-type': 'etched-in', ...properties}, 'frame', 'fieldset');
+		super({label: '', 'label-xalign':0, 'shadow-type': 'etched-in', ...properties}, 'frame', 'fieldset');
 		this.labelElement = document.createElement('legend');
 		this.labelElement.className = 'g-label';
 		this.element.prepend(this.labelElement);
 		this.update();
 	}
 	private update(): void {
-		this.labelElement.textContent = this.getProperty<string>('label');
-		this.labelElement.hidden = !this.labelElement.textContent;
+		if(!this.labelWidget)this.labelElement.textContent = this.getProperty<string>('label');
+		this.labelElement.hidden = !this.labelWidget&&!this.labelElement.textContent;
+		const align=this.getProperty<number>('label-xalign');
+		this.labelElement.style.marginInlineStart=align===0?'0':'auto';
+		this.labelElement.style.marginInlineEnd=align===1?'0':'auto';
+		const flat=this.getProperty('shadow-type')==='none';
+		this.element.style.border=flat?'0':'';
+		this.element.style.padding=flat?'0':'';
+		this.element.style.minWidth='0';
 		this.element.classList.toggle('flat', this.getProperty('shadow-type') === 'none');
 	}
-	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name,value); if (name === 'label' || name === 'shadow-type') this.update(); }
+	setLabelWidget(widget?:GtkWidget):void{
+		if(this.labelWidget===widget)return;
+		if(widget?.parent)throw Error('Frame label already parented');
+		if(this.labelWidget){this.labelWidget.parent=undefined;this.labelWidget.element.remove();}
+		this.labelWidget=widget;
+		this.labelElement.replaceChildren();
+		if(widget){widget.parent=this;this.labelElement.append(widget.element);}
+		this.update();
+	}
+	getLabelWidget():GtkWidget|undefined{return this.labelWidget;}
+	override remove(child:GtkWidget):void{if(child===this.labelWidget)this.setLabelWidget(undefined);else super.remove(child);}
+	override showAll():void{super.showAll();this.labelWidget?.showAll();}
+	override dispose():void{this.labelWidget?.destroy();super.dispose();}
+	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name,value); if (name === 'label' || name === 'shadow-type' || name==='label-xalign') this.update(); }
 }
 export class GtkToolbar extends GtkBox {
 	constructor(properties: WidgetProperties = {}) { super({orientation: 'horizontal', 'toolbar-style': 'both', ...properties}); this.element.classList.add('g-toolbar'); }

@@ -162,6 +162,13 @@ try {
 	assert(link === 'https://example.invalid' && label.element.querySelectorAll('a').length === 1, 'safe link intent only');
 	const entry = new GtkEntry({visible: true});
 	box.add(entry);
+	entry.setIconFromIconName('secondary','edit-clear-symbolic');
+	const entryIcon=entry.element.querySelector('.vgtk-entry-icon[data-icon-name]');
+	let iconPress=0;entry.connect('icon-press',()=>iconPress++);
+	entry.setIconActivatable('secondary',false);entryIcon.dispatchEvent(new PointerEvent('pointerdown'));
+	entry.setIconActivatable('secondary',true);entryIcon.dispatchEvent(new PointerEvent('pointerdown'));
+	entry.setIconSensitive('secondary',false);
+	assert(iconPress===1&&entryIcon.disabled&&entryIcon.style.padding==='0px','entry icon activation and sensitivity');
 	const completions = new GtkListStore();
 	completions.append(['alpha']); completions.append(['beta']);
 	entry.setCompletion(new GtkEntryCompletion({model: completions}));
@@ -228,6 +235,9 @@ try {
 
 	const toolbar = new GtkToolbar({visible:true});
 	const frame = new GtkFrame({label:'Frame',visible:true});
+	const frameLabel=new GtkLabel({label:'Frame title',visible:true});
+	frame.setLabelWidget(frameLabel);frame.setProperty('shadow-type','none');
+	assert(frame.getLabelWidget()===frameLabel&&frame.element.querySelector('legend').textContent==='Frame title'&&frame.element.style.borderWidth==='0px','frame label and shadow-none');
 	toolbar.insert(frame,0);
 	box.add(toolbar);
 	assert(toolbar.getChildren()[0] === frame, 'toolbar insertion');
