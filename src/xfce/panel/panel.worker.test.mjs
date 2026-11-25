@@ -28,6 +28,7 @@ function servicesFor(config) {
 			display: { monitors: () => [{ primary: true, scale: 2 }] },
 			windows: {
 				getShowingDesktop: () => showing,
+                list: () => [],
 				showDesktop: async (value) => {
 					showing = value;
 					for (const callback of listeners) callback({ type: 'showing-desktop-changed', showing });

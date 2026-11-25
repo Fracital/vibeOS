@@ -57,6 +57,10 @@ export class PanelWorker implements WorkerProgram {
 		this.channel = ctx.services.xfconf.channel('xfce4-panel');
 	}
 
+	private sendActiveWindow():void {
+		const window=this.ctx.services.windows.list().find(window=>window.active&&!window.minimized);
+		this.ctx.send('active-window',window?{x:window.x,y:window.y,width:window.width,height:window.height}:null);
+	}
 	private sendSnapshot(): void {
 		if (this.disposed) return;
 		this.ctx.send('snapshot', { config: this.config, data: this.data } as unknown as CloneValue);
@@ -83,6 +87,7 @@ export class PanelWorker implements WorkerProgram {
 			this.queue=this.queue.then(async()=>{for(const [id,tray] of this.trays)this.sendPlugin(id,{name:'systray',state:await tray.snapshot()});}).catch(error=>this.ctx.send('error',String(error)));
 		}));
 		this.subscriptions.push(this.ctx.services.windows.subscribe(event => {
+			this.sendActiveWindow();
 			if (event.type === 'showing-desktop-changed')
 				for (const plugin of this.showDesktop.values()) plugin.showDesktopChanged();
 			for (const [id, plugin] of this.tasklists) this.sendPlugin(id, { name: 'tasklist', buttons: plugin.snapshot() });
@@ -201,7 +206,7 @@ export class PanelWorker implements WorkerProgram {
 
 	async receive(message: ProgramMessage): Promise<void> {
 		if (message.type === 'ready') {
-			this.sendSnapshot();
+			this.sendSnapshot();this.sendActiveWindow();
 			return;
 		}
 		const payload = message.payload as { id?: number; event?: string; value?: unknown } | undefined;

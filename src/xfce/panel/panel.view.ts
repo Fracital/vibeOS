@@ -51,6 +51,7 @@ export function createView(context: ViewContext): ViewProgram {
 	const directoryDialogs=new Map<number,{widget:DirectoryCreateView;unmount:()=>void}>();
 	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
+	let activeWindow:import('./panel-window.ts').Rectangle|undefined;
 	const propertyDialogs = new Map<number, {widget:PluginPropertiesView; unmount:()=>void}>();
 	const popupMenus = new Set<GtkMenu>();
 	const fileDialogs=new Map<number,{widget:GtkFileChooserDialog;key:string;unmount:()=>void}>();
@@ -162,7 +163,7 @@ export function createView(context: ViewContext): ViewProgram {
 						iconUrl: data.icon,
 						iconSize: metrics.getIconSize() * (small ? 1 : metrics.nrows),
 						mode: model.mode, nodes: data.nodes, widgetAnchor, menuAnchor,
-					}, id => send('activate', id), () => {});
+					}, id => send('activate', id), active=>active?view.freezeAutohide():view.thawAutohide());
 					view.itembar.insert(plugin.id, widget, small ? ChildOption.Small : ChildOption.None);
 				} else if (data.name === 'tasklist') {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
@@ -205,7 +206,7 @@ export function createView(context: ViewContext): ViewProgram {
 					});
 				}
 			}
-			view.relayout();
+			view.relayout();view.configureAutohide(number('enter-opacity',100),number('leave-opacity',100),number('popdown-speed',25));view.activeWindowChanged(activeWindow);
 		}
 	}
 
@@ -219,6 +220,7 @@ export function createView(context: ViewContext): ViewProgram {
 	context.send('ready');
 	return {
 		receive(message: ProgramMessage) {
+			if(message.type==='active-window'){activeWindow=message.payload as unknown as import('./panel-window.ts').Rectangle|undefined;for(const panel of panels.values())panel.activeWindowChanged(activeWindow);}
 			if (message.type === 'snapshot') render(message.payload as unknown as PanelSnapshot);
 			if (message.type === 'plugin-state') {
 				const payload = message.payload as unknown as { id: number; data: PanelPluginData };

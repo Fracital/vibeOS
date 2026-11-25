@@ -4,6 +4,7 @@
 // menus and multi-monitor drag remain pending.
 import { GtkContainer, GtkWidget, type DisplayHost, type MonitorInfo, type DockStrut } from '../../vgtk/index.ts';
 import { PanelWindow, PanelBorders, StrutsEdge } from './panel-window.ts';
+import {PanelAutohide,AutohideState,hiddenAllocation} from './panel-autohide.ts';
 import { PanelItembar, ChildOption } from './panel-itembar.ts';
 
 export class PanelItembarView extends GtkContainer {
@@ -47,6 +48,12 @@ export class PanelWindowView extends GtkContainer {
 	private unmount: (() => void) | undefined;
 	private lastStrut = '';
 	private pointer: number | null = null;
+	private autohide?:PanelAutohide;
+	private readonly hiddenWindow=new GtkWidget({visible:false,name:'XfcePanelWindowHidden'},'window');
+	private unmountHidden?:()=>void;
+	private enterOpacity=100;
+	private leaveOpacity=100;
+	private hiddenOffset?:{x:number;y:number};
 
 	constructor(
 		readonly id: string,
@@ -74,14 +81,47 @@ export class PanelWindowView extends GtkContainer {
 			handle.element.addEventListener('pointercancel', () => this.finish());
 		}
 		this.unmount = display.mountDock(id, this.element, monitor.id);
+		this.hiddenWindow.addCssClass('xfce4-panel');this.hiddenWindow.addCssClass('panel');this.hiddenWindow.addCssClass('background');
+		this.hiddenWindow.element.addEventListener('pointerenter',()=>this.autohide?.hiddenEnter());
+		this.hiddenWindow.element.addEventListener('pointerleave',()=>this.autohide?.hiddenLeave());
+		this.hiddenWindow.element.addEventListener('dragover',()=>this.autohide?.hiddenEnter());
+		this.hiddenWindow.element.addEventListener('dragleave',()=>this.autohide?.hiddenLeave());
+		this.element.addEventListener('pointerenter',()=>this.autohide?.enter());
+		this.element.addEventListener('pointerleave',()=>this.autohide?.leave());
 	}
 
+	configureAutohide(enter:number,leave:number,speed:number):void {
+		this.enterOpacity=enter;this.leaveOpacity=leave;this.element.style.opacity=String(leave/100);
+		this.autohide?.dispose();
+		this.autohide=new PanelAutohide(this.model,(state,offset)=>{
+			this.hiddenOffset=offset;this.updateAutohide(state);
+		},enter=>{this.element.style.opacity=String((enter?this.enterOpacity:this.leaveOpacity)/100);},undefined,speed);
+		if(this.model.autohideBehavior!==0&&!this.unmountHidden)
+			this.unmountHidden=this.display.mountDock(this.id+'-hidden',this.hiddenWindow.element,this.monitor.id);
+		this.autohide.setBehavior();
+	}
+	activeWindowChanged(window:import('./panel-window.ts').Rectangle|undefined):void{this.autohide?.activeWindowChanged(window);}
+	freezeAutohide():void{this.autohide?.freeze();}
+	thawAutohide():void{this.autohide?.thaw();}
+	private updateAutohide(state:AutohideState):void {
+		const hidden=state===AutohideState.Hidden||state===AutohideState.Popup;
+		this.hiddenWindow.setVisible(hidden);
+		if(hidden)this.hiddenWindow.sizeAllocate(hiddenAllocation(this.model));
+		const rect=this.model.alloc;
+		if(hidden&&!this.hiddenOffset)this.setVisible(false);
+		else{
+			this.setVisible(true);
+			if(this.hiddenOffset)this.sizeAllocate({...rect,x:rect.x+this.hiddenOffset.x,y:rect.y+this.hiddenOffset.y});
+			else this.sizeAllocate(rect);
+		}
+	}
 	updateMonitor(monitor: MonitorInfo): void {
 		if (monitor.id !== this.monitor.id) {
 			this.display.clearStrut(this.id);
 			this.unmount?.();
 			this.lastStrut = '';
 			this.unmount = this.display.mountDock(this.id, this.element, monitor.id);
+			if(this.unmountHidden){this.unmountHidden();this.unmountHidden=this.display.mountDock(this.id+'-hidden',this.hiddenWindow.element,monitor.id);}
 		}
 		this.monitor = monitor;
 		this.model.area = monitor;
@@ -102,6 +142,7 @@ export class PanelWindowView extends GtkContainer {
 		this.itembar.sizeAllocate(model.childAllocation());
 		this.drawHandles();
 		this.screenStrutsSet();
+		if(this.autohide)this.updateAutohide(this.autohide.state);
 	}
 
 	private drawHandles(): void {
@@ -155,7 +196,7 @@ export class PanelWindowView extends GtkContainer {
 			this.model.buttonReleaseEvent();
 			return false;
 		}
-		this.pointer = event.pointerId;
+		this.pointer = event.pointerId;this.freezeAutohide();
 		return true;
 	}
 
@@ -176,10 +217,11 @@ export class PanelWindowView extends GtkContainer {
 
 	private finish(): void {
 		this.pointer = null;
-		if (this.model.buttonReleaseEvent()) this.positionChanged(this.model.getPositionProperty());
+		if (this.model.buttonReleaseEvent()) {this.positionChanged(this.model.getPositionProperty());this.thawAutohide();}
 	}
 
 	override destroy(): void {
+		this.autohide?.dispose();this.unmountHidden?.();this.hiddenWindow.destroy();
 		this.display.clearStrut(this.id);
 		this.unmount?.();
 		this.unmount = undefined;
