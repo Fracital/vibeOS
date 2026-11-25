@@ -1,0 +1,1265 @@
+# xfdesktop port status
+
+Reference: upstream xfdesktop `37729c473382ac6bd406b5e0742d7558060e7d43`.
+Function order and line numbers are from the read-only source copy.
+The inventory includes every C definition found in `src/` and `common/`,
+including linked helpers; settings are the separate port-xfdesktop-settings
+assignment. Macro-generated GType functions are not textual definitions.
+Conditional X11, volume and notification source is recorded as excluded
+rather than silently omitted. Other conditional definitions remain listed.
+
+Done means the relevant function body has a translated counterpart, not
+that its whole component has passed visual or real-session behavioral parity.
+Any incomplete or unreviewed translation remains not done, including
+functions whose broader behavior is implemented but is not yet line-by-line.
+The inventory is deliberately conservative; neither an isolated fixture nor
+a C arithmetic oracle is evidence of full session parity.
+
+- Done: 38
+- Not done (in scope): 950
+- Not done (excluded by build/plan): 67
+
+## Real-session gates
+
+| Gate | Status |
+| --- | --- |
+| Shell smoke with native-xfdesktop=1, Chromium/Firefox | Blocked on production port-vgtk hooks |
+| Session smoke with native-xfdesktop=1, Chromium/Firefox | Blocked on production port-vgtk hooks |
+| GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Blocked on production port-vgtk hooks |
+| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Not done; actual native host unavailable |
+| Actual wasm reference capture | In progress, first Chromium readiness timed out |
+
+The next unblocked items are the remaining icon-view and icon-label functions,
+then backdrop manager/cycler, file utils and other definitions in the source
+order. Clipboard depends on the shared service, not on a private clipboard.
+No switch may suppress the wasm program before the real gates pass.
+
+## src/main.c (1 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 41 | `main` | not done |  |
+
+## src/menu.c (4 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 50 | `menu_populate` | not done |  |
+| 107 | `menu_settings_changed` | not done |  |
+| 128 | `menu_init` | not done |  |
+| 154 | `menu_cleanup` | not done |  |
+
+## src/windowlist.c (4 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 64 | `windowlist_populate` | not done |  |
+| 113 | `windowlist_show_setting_changed` | not done |  |
+| 118 | `windowlist_init` | not done |  |
+| 129 | `windowlist_cleanup` | not done |  |
+
+## src/xfce-desktop.c (53 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 238 | `xfce_desktop_place_on_monitor` | not done |  |
+| 267 | `set_accountsservice_user_bg` | not done |  |
+| 330 | `backdrop_loaded` | not done |  |
+| 397 | `fetch_backdrop` | not done |  |
+| 417 | `screen_composited_changed_cb` | not done |  |
+| 422 | `workspace_changed_cb` | not done |  |
+| 428 | `group_workspace_added` | not done |  |
+| 438 | `group_workspace_removed` | not done |  |
+| 453 | `group_monitor_added` | not done |  |
+| 470 | `group_monitor_removed` | not done |  |
+| 485 | `workspace_group_created_cb` | not done |  |
+| 505 | `workspace_group_destroyed_cb` | not done |  |
+| 518 | `manager_backdrop_changed` | not done |  |
+| 536 | `xfce_desktop_class_init` | not done |  |
+| 625 | `xfce_desktop_init` | not done |  |
+| 632 | `xfce_desktop_constructed` | not done |  |
+| 695 | `xfce_desktop_dispose` | not done |  |
+| 729 | `xfce_desktop_finalize` | not done |  |
+| 747 | `xfce_desktop_set_property` | not done |  |
+| 798 | `xfce_desktop_get_property` | not done |  |
+| 851 | `xfce_desktop_realize` | not done |  |
+| 890 | `xfce_desktop_unrealize` | not done |  |
+| 923 | `xfce_desktop_draw` | not done |  |
+| 945 | `xfce_desktop_enter_leave_event` | not done |  |
+| 964 | `xfce_desktop_focus_in_out_event` | not done |  |
+| 982 | `style_refresh_cb` | not done |  |
+| 1015 | `xfce_desktop_style_updated` | not done |  |
+| 1036 | `update_backdrop_workspace` | not done |  |
+| 1081 | `draw_backdrop_media` | not done |  |
+| 1117 | `clear_backdrop_media` | not done |  |
+| 1130 | `replace_backdrop_media` | not done |  |
+| 1180 | `backdrop_overlapped_by_window` | not done |  |
+| 1186 | `handle_overlap_by_window` | not done |  |
+| 1203 | `window_geometry_cb` | not done |  |
+| 1209 | `window_state_cb` | not done |  |
+| 1215 | `screen_handlers_connect` | not done |  |
+| 1226 | `screen_handlers_disconnect` | not done |  |
+| 1236 | `screen_active_window_cb` | not done |  |
+| 1254 | `playbin_eos_cb` | not done |  |
+| 1263 | `playbin_state_cb` | not done |  |
+| 1276 | `init_gst` | not done |  |
+| 1295 | `playbin_initial_launch` | not done |  |
+| 1319 | `configure_playbin` | not done |  |
+| 1373 | `xfce_desktop_new` | not done |  |
+| 1395 | `xfce_desktop_get_monitor` | not done |  |
+| 1401 | `xfce_desktop_monitor_changed` | not done |  |
+| 1423 | `xfce_desktop_set_single_workspace_mode` | not done |  |
+| 1436 | `xfce_desktop_set_single_workspace_number` | not done |  |
+| 1464 | `xfce_desktop_set_is_active` | not done |  |
+| 1477 | `xfce_desktop_is_active` | not done |  |
+| 1485 | `xfce_desktop_refresh` | not done |  |
+| 1494 | `xfce_desktop_cycle_backdrop` | not done |  |
+| 1506 | `xfce_desktop_put_to_layer` | not done |  |
+
+## src/xfdesktop-application.c (56 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 248 | `xfdesktop_application_class_init` | not done |  |
+| 274 | `xfdesktop_application_init` | not done |  |
+| 322 | `xfdesktop_application_constructed` | not done |  |
+| 341 | `xfdesktop_application_set_property` | not done |  |
+| 356 | `xfdesktop_application_get_property` | not done |  |
+| 371 | `xfdesktop_application_finalize` | not done |  |
+| 412 | `xfdesktop_application_get` | not done |  |
+| 430 | `session_logout` | not done |  |
+| 437 | `session_replaced` | not done |  |
+| 444 | `session_die` | not done |  |
+| 464 | `scroll_cb` | not done |  |
+| 477 | `reload_idle_cb` | not done |  |
+| 500 | `find_desktop_for_monitor` | not done |  |
+| 515 | `find_active_desktop` | not done |  |
+| 564 | `desktop_action_reload` | not done |  |
+| 571 | `desktop_action_primary_menu` | not done |  |
+| 579 | `desktop_action_secondary_menu` | not done |  |
+| 587 | `desktop_action_next_background` | not done |  |
+| 595 | `desktop_action_fixup` | not done |  |
+| 620 | `xfdesktop_application_action_activated` | not done |  |
+| 662 | `xfdesktop_handle_quit_signals` | not done |  |
+| 669 | `cancel_wait_for_wm` | not done |  |
+| 678 | `wait_for_wm_complete` | not done |  |
+| 701 | `accel_map_changed` | not done |  |
+| 717 | `xfdesktop_application_startup` | not done |  |
+| 758 | `xfdesktop_application_theme_changed` | not done |  |
+| 799 | `desktop_destroyed` | not done |  |
+| 806 | `create_desktop` | not done |  |
+| 848 | `add_monitor_desktop` | not done |  |
+| 865 | `remove_monitor_desktop` | not done |  |
+| 886 | `handle_new_mirror_sets` | not done |  |
+| 904 | `mirror_set_monitors_compare` | not done |  |
+| 926 | `build_monitor_mirror_sets` | not done |  |
+| 983 | `handle_monitors_changed` | not done |  |
+| 1016 | `monitor_changed_idled` | not done |  |
+| 1036 | `monitor_changed` | not done |  |
+| 1058 | `screen_monitor_added` | not done |  |
+| 1074 | `screen_monitor_removed` | not done |  |
+| 1082 | `xfdesktop_application_start` | not done |  |
+| 1191 | `xfdesktop_application_shutdown` | not done |  |
+| 1247 | `check_bool_option` | not done |  |
+| 1260 | `xfdesktop_application_handle_local_options` | not done |  |
+| 1318 | `handle_option` | not done |  |
+| 1352 | `xfdesktop_application_command_line` | not done |  |
+| 1369 | `xfce_desktop_menu_destroy_idled` | not done |  |
+| 1376 | `xfce_desktop_menu_deactivated` | not done |  |
+| 1384 | `do_menu_popup` | not done |  |
+| 1440 | `popup_root_menu` | not done |  |
+| 1446 | `popup_secondary_root_menu` | not done |  |
+| 1458 | `icon_view_active` | not done |  |
+| 1467 | `update_active_desktop` | not done |  |
+| 1478 | `xfce_desktop_button_press_event` | not done |  |
+| 1515 | `xfce_desktop_button_release_event` | not done |  |
+| 1526 | `xfce_desktop_popup_menu` | not done |  |
+| 1556 | `xfce_desktop_delete_event` | not done |  |
+| 1562 | `xfdesktop_application_set_icon_style` | not done |  |
+
+## src/xfdesktop-backdrop-cycler.c (32 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 124 | `xfdesktop_backdrop_cycler_class_init` | not done |  |
+| 199 | `xfdesktop_backdrop_cycler_init` | not done |  |
+| 203 | `xfdesktop_backdrop_cycler_constructed` | not done |  |
+| 224 | `xfdesktop_backdrop_cycler_set_property` | not done |  |
+| 268 | `xfdesktop_backdrop_cycler_get_property` | not done |  |
+| 311 | `xfdesktop_backdrop_cycler_finalize` | not done |  |
+| 333 | `xfdesktop_backdrop_clear_directory_monitor` | not done |  |
+| 349 | `xfdesktop_g_file_equal0` | not done |  |
+| 360 | `glist_compare_by_file_collate_key` | not done |  |
+| 385 | `xfdesktop_backdrop_cycler_update_image_file` | not done |  |
+| 412 | `xfdesktop_g_file_compare` | not done |  |
+| 423 | `cb_xfdesktop_backdrop_cycler_image_files_changed` | not done |  |
+| 517 | `sort_image_list` | not done |  |
+| 596 | `list_image_files_in_dir` | not done |  |
+| 634 | `xfdesktop_backdrop_cycler_load_image_files` | not done |  |
+| 671 | `xfdesktop_backdrop_cycler_choose_next` | done | backdrop/xfdesktop-backdrop-cycler.ts: chooseNext |
+| 704 | `xfdesktop_backdrop_cycler_choose_random` | done | backdrop/xfdesktop-backdrop-cycler.ts: chooseRandom |
+| 734 | `xfdesktop_backdrop_cycler_choose_chronological` | done | backdrop/xfdesktop-backdrop-cycler.ts: chooseChronological |
+| 769 | `xfdesktop_backdrop_cycler_do_cycle` | not done |  |
+| 797 | `xfdesktop_backdrop_cycler_remove_backdrop_timer` | not done |  |
+| 807 | `xfdesktop_backdrop_cycler_timer` | not done |  |
+| 883 | `xfdesktop_backdrop_cycler_set_image_style` | not done |  |
+| 907 | `xfdesktop_backdrop_cycler_set_image_filename` | not done |  |
+| 961 | `xfdesktop_backdrop_cycler_set_enabled` | not done |  |
+| 996 | `xfdesktop_backdrop_cycler_set_period` | not done |  |
+| 1021 | `xfdesktop_backdrop_cycler_set_timer` | not done |  |
+| 1106 | `xfdesktop_backdrop_cycler_set_random_order` | not done |  |
+| 1130 | `xfdesktop_backdrop_cycler_image_filename_changed` | not done |  |
+| 1147 | `xfdesktop_backdrop_cycler_new` | not done |  |
+| 1161 | `xfdesktop_backdrop_cycler_get_property_prefix` | not done |  |
+| 1167 | `xfdesktop_backdrop_cycler_is_enabled` | done | backdrop/xfdesktop-backdrop-cycler.ts: isEnabled |
+| 1175 | `xfdesktop_backdrop_cycler_cycle_backdrop` | not done |  |
+
+## src/xfdesktop-backdrop-manager.c (39 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 128 | `monitor_ref` | not done |  |
+| 135 | `monitor_unref` | not done |  |
+| 146 | `monitor_new` | not done |  |
+| 164 | `monitor_get_identifier` | not done |  |
+| 170 | `get_or_create_monitor` | not done |  |
+| 183 | `monitor_get_from_identifier` | not done |  |
+| 199 | `backdrop_free` | not done |  |
+| 214 | `render_instance_data_free` | not done |  |
+| 225 | `render_data_free` | not done |  |
+| 247 | `xfdesktop_backdrop_manager_class_init` | not done |  |
+| 284 | `xfdesktop_backdrop_manager_init` | not done |  |
+| 291 | `xfdesktop_backdrop_manager_constructed` | not done |  |
+| 305 | `xfdesktop_backdrop_manager_set_property` | not done |  |
+| 324 | `xfdesktop_backdrop_manager_get_property` | not done |  |
+| 343 | `xfdesktop_backdrop_manager_finalize` | not done |  |
+| 358 | `build_property_prefix_prefix` | done | backdrop/xfdesktop-backdrop-manager.ts: buildPropertyPrefixPrefix |
+| 369 | `build_property_prefix` | not done |  |
+| 430 | `fetch_color` | not done |  |
+| 448 | `find_workspace_by_number` | not done |  |
+| 466 | `parse_property_prefix` | not done |  |
+| 514 | `emit_backdrop_changed` | not done |  |
+| 542 | `invalidate_backdrops_for_property_prefix` | not done |  |
+| 551 | `channel_property_changed` | not done |  |
+| 566 | `backdrops_ht_monitor_removed` | not done |  |
+| 573 | `compute_spanning_geometry` | not done |  |
+| 594 | `screen_monitor_removed` | not done |  |
+| 609 | `notify_complete` | not done |  |
+| 630 | `backdrop_image_file_changed` | not done |  |
+| 681 | `render_finished` | not done |  |
+| 752 | `forward_cancellation` | not done |  |
+| 758 | `create_video_backdrop` | not done |  |
+| 773 | `create_backdrop` | not done |  |
+| 856 | `xfdesktop_backdrop_manager_new` | not done |  |
+| 864 | `xfdesktop_backdrop_manager_get_image_surface` | not done |  |
+| 923 | `get_backdrop_cycler` | not done |  |
+| 932 | `xfdesktop_backdrop_manager_can_cycle_backdrop` | not done |  |
+| 945 | `xfdesktop_backdrop_manager_cycle_backdrop` | not done |  |
+| 960 | `backdrops_ht_invalidate` | not done |  |
+| 972 | `xfdesktop_backdrop_manager_monitor_changed` | not done |  |
+
+## src/xfdesktop-backdrop-media.c (14 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 51 | `xfdesktop_backdrop_media_finalize` | not done |  |
+| 73 | `xfdesktop_backdrop_media_class_init` | not done |  |
+| 79 | `xfdesktop_backdrop_media_init` | not done |  |
+| 83 | `xfdesktop_backdrop_media_new_from_image` | not done |  |
+| 91 | `xfdesktop_backdrop_media_get_kind` | not done |  |
+| 97 | `xfdesktop_backdrop_media_get_image_surface` | not done |  |
+| 104 | `xfdesktop_backdrop_media_equal` | not done |  |
+| 134 | `xfdesktop_backdrop_media_new_from_video_uri` | not done |  |
+| 143 | `xfdesktop_backdrop_media_get_video_uri` | not done |  |
+| 150 | `xfdesktop_backdrop_media_video_materialize` | not done |  |
+| 216 | `xfdesktop_backdrop_media_video_dematerialize` | not done |  |
+| 225 | `xfdesktop_backdrop_media_video_is_materialized` | not done |  |
+| 233 | `xfdesktop_backdrop_media_get_video_widget` | not done |  |
+| 242 | `xfdesktop_backdrop_media_get_video_playbin` | not done |  |
+
+## src/xfdesktop-backdrop-renderer.c (18 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 71 | `image_data_complete` | not done |  |
+| 78 | `image_data_error` | not done |  |
+| 113 | `image_data_cancelled` | not done |  |
+| 120 | `image_data_free` | not done |  |
+| 135 | `create_solid` | not done |  |
+| 162 | `fast_pow` | done | backdrop/xfdesktop-backdrop-renderer.ts: fastPow |
+| 187 | `decode_gamma` | done | backdrop/xfdesktop-backdrop-renderer.ts: decodeGamma |
+| 196 | `encode_gamma` | done | backdrop/xfdesktop-backdrop-renderer.ts: encodeGamma |
+| 205 | `round_threshold` | done | backdrop/xfdesktop-backdrop-renderer.ts: roundThreshold |
+| 216 | `gen_threshold` | done | backdrop/xfdesktop-backdrop-renderer.ts: randThreshold |
+| 221 | `interpolate` | done | backdrop/xfdesktop-backdrop-renderer.ts: createGradient (encoded channel loop) |
+| 226 | `create_gradient` | done | backdrop/xfdesktop-backdrop-renderer.ts: createGradient (RGB24 pixel calculation) |
+| 286 | `generate_canvas` | not done |  |
+| 303 | `loader_closed_cb` | not done |  |
+| 505 | `loader_size_prepared_cb` | not done |  |
+| 555 | `file_input_stream_ready_cb` | not done |  |
+| 587 | `file_ready_cb` | not done |  |
+| 612 | `xfdesktop_backdrop_render` | not done |  |
+
+## src/xfdesktop-cell-renderer-icon-label.c (14 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 149 | `xfdesktop_cell_renderer_icon_label_class_init` | not done |  |
+| 252 | `xfdesktop_cell_renderer_icon_label_init` | not done |  |
+| 271 | `xfdesktop_cell_renderer_icon_label_set_property` | not done |  |
+| 335 | `xfdesktop_cell_renderer_icon_label_get_property` | not done |  |
+| 397 | `xfdesktop_cell_renderer_icon_label_finalize` | not done |  |
+| 411 | `xfdesktop_cell_renderer_icon_label_render` | not done |  |
+| 476 | `xfdesktop_cell_renderer_icon_label_get_preferred_width` | not done |  |
+| 520 | `xfdesktop_cell_renderer_icon_label_get_preferred_height` | not done |  |
+| 554 | `xfdesktop_cell_renderer_icon_label_get_preferred_height_for_width` | not done |  |
+| 586 | `xfdesktop_cell_renderer_icon_label_get_preferred_width_for_height` | not done |  |
+| 618 | `xfdesktop_cell_renderer_icon_label_get_aligned_area` | not done |  |
+| 638 | `get_size` | not done |  |
+| 677 | `create_layout` | not done |  |
+| 786 | `xfdesktop_cell_renderer_icon_label_new` | not done |  |
+
+## src/xfdesktop-clipboard-manager.c (18 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 144 | `xfdesktop_clipboard_manager_get_type` | not done |  |
+| 173 | `xfdesktop_clipboard_manager_class_init` | not done |  |
+| 217 | `xfdesktop_clipboard_manager_init` | not done |  |
+| 228 | `xfdesktop_clipboard_manager_finalize` | not done |  |
+| 258 | `xfdesktop_clipboard_manager_get_property` | not done |  |
+| 280 | `xfdesktop_clipboard_manager_file_destroyed` | not done |  |
+| 299 | `xfdesktop_clipboard_manager_owner_changed` | not done |  |
+| 319 | `xfdesktop_clipboard_manager_contents_received` | not done |  |
+| 421 | `xfdesktop_clipboard_manager_targets_received` | not done |  |
+| 460 | `xfdesktop_clipboard_manager_get_callback` | not done |  |
+| 515 | `xfdesktop_clipboard_manager_clear_callback` | not done |  |
+| 540 | `xfdesktop_clipboard_manager_transfer_files` | not done |  |
+| 599 | `xfdesktop_clipboard_manager_get_for_display` | not done |  |
+| 645 | `xfdesktop_clipboard_manager_has_cutted_file` | not done |  |
+| 666 | `xfdesktop_clipboard_manager_copy_files` | not done |  |
+| 685 | `xfdesktop_clipboard_manager_cut_files` | not done |  |
+| 693 | `xfdesktop_clipboard_manager_get_can_paste` | not done |  |
+| 719 | `xfdesktop_clipboard_manager_paste_files` | not done |  |
+
+## src/xfdesktop-file-icon-manager.c (134 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 155 | `monitor_data_for_icon_view` | not done |  |
+| 170 | `monitor_data_free` | not done |  |
+| 196 | `monitor_configuration_response_data_free` | not done |  |
+| 217 | `create_desktop_file_with_position_data_free` | not done |  |
+| 234 | `xds_drop_data_free` | not done |  |
+| 391 | `xfdesktop_file_icon_manager_class_init` | not done |  |
+| 444 | `xfdesktop_file_icon_manager_init` | not done |  |
+| 455 | `xfdesktop_file_icon_manager_constructed` | not done |  |
+| 575 | `xfdesktop_file_icon_manager_set_property` | not done |  |
+| 601 | `xfdesktop_file_icon_manager_get_property` | not done |  |
+| 627 | `xfdesktop_file_icon_manager_dispose` | not done |  |
+| 665 | `xfdesktop_file_icon_manager_finalize` | not done |  |
+| 694 | `toplevel_window_for_monitor_data` | not done |  |
+| 703 | `xfdesktop_file_icon_manager_open_icon` | not done |  |
+| 715 | `xfdesktop_file_icon_menu_executed` | not done |  |
+| 720 | `xfdesktop_file_icon_menu_open_all` | not done |  |
+| 725 | `xfdesktop_file_icon_manager_rename` | not done |  |
+| 761 | `xfdesktop_file_icon_menu_rename` | not done |  |
+| 766 | `xfdesktop_file_icon_manager_delete_selected` | not done |  |
+| 793 | `xfdesktop_file_icon_menu_app_info_executed` | not done |  |
+| 829 | `xfdesktop_file_icon_menu_open_folder` | not done |  |
+| 844 | `xfdesktop_file_icon_menu_open_desktop` | not done |  |
+| 857 | `xfdesktop_file_icon_menu_other_app` | not done |  |
+| 871 | `xfdesktop_file_icon_menu_set_default_app` | not done |  |
+| 885 | `xfdesktop_file_icon_manager_cut_selected_files` | not done |  |
+| 895 | `xfdesktop_file_icon_menu_cut` | not done |  |
+| 900 | `xfdesktop_file_icon_manager_copy_selected_files` | not done |  |
+| 910 | `xfdesktop_file_icon_menu_copy` | not done |  |
+| 915 | `xfdesktop_file_icon_menu_trash` | not done |  |
+| 920 | `xfdesktop_file_icon_menu_delete` | not done |  |
+| 925 | `xfdesktop_file_icon_menu_paste` | not done |  |
+| 930 | `xfdesktop_file_icon_manager_paste_into_folder` | not done |  |
+| 946 | `xfdesktop_file_icon_menu_paste_into_folder` | not done |  |
+| 951 | `xfdesktop_file_icon_menu_arrange_icons` | not done |  |
+| 958 | `xfdesktop_file_icon_menu_next_background` | not done |  |
+| 965 | `xfdesktop_file_icon_manager_show_selected_properties` | not done |  |
+| 981 | `xfdesktop_file_icon_menu_properties` | not done |  |
+| 986 | `xfdesktop_file_icon_manager_desktop_properties` | not done |  |
+| 999 | `xfdesktop_menu_item_from_app_info` | not done |  |
+| 1040 | `xfdesktop_file_icon_menu_free_icon_list_idled` | not done |  |
+| 1047 | `xfdesktop_file_icon_menu_free_icon_list` | not done |  |
+| 1052 | `desktop_file_created` | not done |  |
+| 1086 | `xfdesktop_file_icon_menu_edit_launcher` | not done |  |
+| 1121 | `xfdesktop_file_icon_menu_create_launcher` | not done |  |
+| 1144 | `xfdesktop_file_icon_manager_create_folder` | not done |  |
+| 1162 | `xfdesktop_file_icon_menu_create_folder` | not done |  |
+| 1170 | `create_from_template` | not done |  |
+| 1189 | `xfdesktop_file_icon_template_item_activated` | not done |  |
+| 1197 | `compare_template_files` | not done |  |
+| 1219 | `xfdesktop_file_icon_menu_fill_template_menu` | not done |  |
+| 1311 | `xfdesktop_menu_create_menu_item_from_thunarx_menu_item` | not done |  |
+| 1367 | `xfdesktop_settings_launch` | not done |  |
+| 1389 | `update_icon_monitors` | not done |  |
+| 1420 | `attach_monitor_model` | not done |  |
+| 1432 | `attach_monitor_models` | not done |  |
+| 1447 | `maybe_complete_monitor_update` | not done |  |
+| 1461 | `request_monitor_update` | not done |  |
+| 1467 | `xfdesktop_file_icon_manager_freeze` | not done |  |
+| 1474 | `xfdesktop_file_icon_manager_thaw` | not done |  |
+| 1484 | `finish_create_icon_view` | not done |  |
+| 1558 | `config_chooser_dialog_response` | not done |  |
+| 1587 | `monitor_configuration_response_data_free_closure` | not done |  |
+| 1592 | `begin_create_icon_view` | not done |  |
+| 1698 | `xfdesktop_file_icon_manager_desktop_added` | not done |  |
+| 1706 | `xfdesktop_file_icon_manager_desktop_removed` | not done |  |
+| 1742 | `xfdesktop_file_icon_manager_get_focused_desktop` | not done |  |
+| 1760 | `add_menu_item` | not done |  |
+| 1785 | `add_menu_separator` | not done |  |
+| 1792 | `xfdesktop_file_icon_manager_get_context_menu` | not done |  |
+| 2302 | `xfdesktop_file_icon_manager_activate_icons` | not done |  |
+| 2310 | `xfdesktop_file_icon_manager_toggle_cursor_icon` | not done |  |
+| 2319 | `xfdesktop_file_icon_manager_select_all_icons` | not done |  |
+| 2328 | `xfdesktop_file_icon_manager_unselect_all_icons` | not done |  |
+| 2337 | `xfdesktop_file_icon_manager_sort_icons` | not done |  |
+| 2361 | `xfdesktop_file_icon_manager_reload` | not done |  |
+| 2378 | `xfdesktop_file_icon_manager_get_cached_icon_position` | not done |  |
+| 2407 | `update_icon_position` | not done |  |
+| 2435 | `clear_icon_position` | not done |  |
+| 2443 | `linear_pos` | not done |  |
+| 2452 | `xfdesktop_file_icon_manager_start_grid_resize` | not done |  |
+| 2520 | `xfdesktop_file_icon_manager_end_grid_resize` | not done |  |
+| 2530 | `xfdesktop_file_icon_manager_get_selected_icons` | not done |  |
+| 2552 | `find_active_monitor_data` | not done |  |
+| 2568 | `file_icon_manager_action_create_folder` | not done |  |
+| 2576 | `file_icon_manager_action_create_document` | not done |  |
+| 2584 | `file_icon_manager_action_open` | not done |  |
+| 2592 | `file_icon_manager_action_open_with_other` | not done |  |
+| 2597 | `file_icon_manager_action_open_filesystem` | not done |  |
+| 2612 | `file_icon_manager_action_open_home` | not done |  |
+| 2627 | `file_icon_manager_action_open_trash` | not done |  |
+| 2642 | `file_icon_manager_action_rename` | not done |  |
+| 2650 | `file_icon_manager_action_cut` | not done |  |
+| 2658 | `file_icon_manager_action_copy` | not done |  |
+| 2666 | `file_icon_manager_action_paste` | not done |  |
+| 2677 | `file_icon_manager_action_paste_into_folder` | not done |  |
+| 2685 | `file_icon_manager_action_trash` | not done |  |
+| 2693 | `file_icon_manager_action_delete` | not done |  |
+| 2701 | `file_icon_manager_action_empty_trash` | not done |  |
+| 2708 | `file_icon_manager_action_toggle_show_hidden` | not done |  |
+| 2715 | `file_icon_manager_action_properties` | not done |  |
+| 2723 | `file_icon_manager_action_fixup` | not done |  |
+| 2792 | `accel_map_changed` | not done |  |
+| 2802 | `xfdesktop_file_icon_manager_clipboard_changed` | not done |  |
+| 2826 | `icon_is_writable_directory` | not done |  |
+| 2835 | `files_are_on_same_filesystem` | not done |  |
+| 2843 | `file_is_writable_cached` | not done |  |
+| 2864 | `select_drag_action` | not done |  |
+| 2993 | `determine_icon_on_drop_dest` | not done |  |
+| 3006 | `handle_drag_highlight` | not done |  |
+| 3020 | `xfdesktop_file_icon_manager_drag_motion` | not done |  |
+| 3088 | `fetch_xds_property` | not done |  |
+| 3124 | `update_xds_property` | not done |  |
+| 3135 | `handle_files_drop_data` | not done |  |
+| 3225 | `handle_xdnd_direct_save_drop_data` | not done |  |
+| 3281 | `show_xds_drop_error` | not done |  |
+| 3295 | `close_xds_file_ready` | not done |  |
+| 3315 | `write_all_xds_data_ready` | not done |  |
+| 3335 | `create_xds_file_ready` | not done |  |
+| 3359 | `handle_application_octet_stream_drop_data` | not done |  |
+| 3412 | `handle_netscape_url_drop_data` | not done |  |
+| 3468 | `get_dragged_files_for_icons` | not done |  |
+| 3495 | `xfdesktop_file_icon_manager_drag_data_received` | not done |  |
+| 3554 | `handle_xdnd_direct_save_drop` | not done |  |
+| 3605 | `xfdesktop_file_icon_manager_drag_drop` | not done |  |
+| 3655 | `xfdesktop_file_icon_manager_drag_leave` | not done |  |
+| 3673 | `xfdesktop_dnd_item` | not done |  |
+| 3683 | `xfdesktop_file_icon_manager_drag_drop_ask` | not done |  |
+| 3743 | `xfdesktop_file_icon_manager_drag_data_get` | not done |  |
+| 3786 | `model_ready` | not done |  |
+| 3805 | `model_error` | not done |  |
+| 3852 | `model_icon_removed` | not done |  |
+| 3860 | `xfdesktop_file_icon_manager_icon_moved` | not done |  |
+| 3881 | `xfdesktop_file_icon_manager_activate_selected` | not done |  |
+| 3898 | `xfdesktop_file_icon_manager_new` | not done |  |
+
+## src/xfdesktop-file-icon-model-filter.c (12 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 110 | `xfdesktop_file_icon_model_filter_class_init` | not done |  |
+| 207 | `xfdesktop_file_icon_model_filter_init` | not done |  |
+| 220 | `xfdesktop_file_icon_model_filter_constructed` | not done |  |
+| 234 | `xfdesktop_file_icon_model_filter_set_property` | not done |  |
+| 302 | `xfdesktop_file_icon_model_filter_get_property` | not done |  |
+| 361 | `xfdesktop_file_icon_model_filter_finalize` | not done |  |
+| 368 | `xfdesktop_file_icon_model_filter_visible` | not done |  |
+| 389 | `is_special_file_visible` | not done |  |
+| 404 | `is_volume_visible` | not done |  |
+| 474 | `is_regular_file_visible` | not done |  |
+| 479 | `xfdesktop_file_icon_model_filter_new` | not done |  |
+| 497 | `xfdesktop_file_icon_model_filter_get_icon` | not done |  |
+
+## src/xfdesktop-file-icon-model.c (44 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 48 | `add_file_data_free` | not done |  |
+| 61 | `changed_file_data_free` | not done |  |
+| 200 | `xfdesktop_file_icon_model_class_init` | not done |  |
+| 297 | `xfdesktop_file_icon_model_tree_model_init` | not done |  |
+| 303 | `xfdesktop_file_icon_model_init` | not done |  |
+| 321 | `xfdesktop_file_icon_model_constructed` | not done |  |
+| 356 | `xfdesktop_file_icon_model_set_property` | not done |  |
+| 387 | `xfdesktop_file_icon_model_get_property` | not done |  |
+| 418 | `xfdesktop_file_icon_model_finalize` | not done |  |
+| 464 | `xfdesktop_file_icon_model_get_value` | not done |  |
+| 572 | `xfdesktop_file_icon_model_item_free` | not done |  |
+| 582 | `check_create_desktop_folder` | not done |  |
+| 619 | `add_icon` | not done |  |
+| 646 | `remove_icon` | not done |  |
+| 677 | `add_special_file_icon` | not done |  |
+| 685 | `add_volume_icon` | not done |  |
+| 700 | `add_mount_icon` | not done |  |
+| 715 | `volume_added` | not done |  |
+| 723 | `volume_removed` | not done |  |
+| 732 | `volume_changed` | not done |  |
+| 740 | `mount_added` | not done |  |
+| 762 | `mount_removed` | not done |  |
+| 777 | `mount_changed` | not done |  |
+| 785 | `mount_pre_unmount` | not done |  |
+| 802 | `load_removable_media` | not done |  |
+| 823 | `queue_thumbnail` | not done |  |
+| 837 | `add_regular_icon` | not done |  |
+| 854 | `file_info_loaded_for_add` | not done |  |
+| 874 | `file_info_loaded_for_change` | not done |  |
+| 900 | `file_monitor_changed` | not done |  |
+| 1062 | `update_file_info_done` | not done |  |
+| 1082 | `update_file_info` | not done |  |
+| 1106 | `metadata_update_timer` | not done |  |
+| 1116 | `metadata_monitor_changed` | not done |  |
+| 1138 | `enumerator_close_done` | not done |  |
+| 1143 | `enumerator_files_ready` | not done |  |
+| 1219 | `file_enumerator_ready` | not done |  |
+| 1247 | `thumbnail_ready` | not done |  |
+| 1265 | `xfdesktop_file_icon_model_set_show_thumbnails` | not done |  |
+| 1287 | `xfdesktop_file_icon_model_new` | not done |  |
+| 1298 | `xfdesktop_file_icon_model_get_icon` | not done |  |
+| 1314 | `xfdesktop_file_icon_model_get_icon_for_file` | not done |  |
+| 1326 | `xfdesktop_file_icon_model_get_icon_iter` | not done |  |
+| 1338 | `xfdesktop_file_icon_model_reload` | not done |  |
+
+## src/xfdesktop-file-icon.c (23 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 62 | `xfdesktop_file_icon_class_init` | not done |  |
+| 84 | `xfdesktop_file_icon_init` | not done |  |
+| 87 | `xfdesktop_file_icon_finalize` | not done |  |
+| 100 | `xfdesktop_file_icon_set_property` | not done |  |
+| 121 | `xfdesktop_file_icon_get_property` | not done |  |
+| 140 | `xfdesktop_file_icon_get_identifier` | not done |  |
+| 155 | `xfdesktop_file_icon_activate` | not done |  |
+| 188 | `xfdesktop_file_icon_peek_file_info` | not done |  |
+| 203 | `xfdesktop_file_icon_peek_filesystem_info` | not done |  |
+| 218 | `xfdesktop_file_icon_peek_file` | not done |  |
+| 233 | `xfdesktop_file_icon_update_file_info` | not done |  |
+| 247 | `xfdesktop_file_icon_can_rename_file` | not done |  |
+| 262 | `xfdesktop_file_icon_can_delete_file` | not done |  |
+| 277 | `xfdesktop_file_icon_is_hidden_file` | not done |  |
+| 289 | `xfdesktop_file_icon_add_emblems` | not done |  |
+| 331 | `xfdesktop_file_icon_invalidate_icon` | not done |  |
+| 340 | `xfdesktop_file_icon_has_gicon` | not done |  |
+| 347 | `xfdesktop_file_icon_get_gicon` | not done |  |
+| 362 | `xfdesktop_file_icon_get_opacity` | not done |  |
+| 374 | `xfdesktop_file_icon_sort_key_for_file` | not done |  |
+| 381 | `xfdesktop_file_icon_peek_sort_key` | not done |  |
+| 409 | `xfdesktop_file_icon_hash` | not done |  |
+| 431 | `xfdesktop_file_icon_equal` | not done |  |
+
+## src/xfdesktop-file-utils.c (78 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 108 | `xfdesktop_file_utils_is_desktop_file` | done | file-utils.ts: isDesktopFile |
+| 122 | `xfdesktop_file_utils_file_is_executable` | not done |  |
+| 153 | `xfdesktop_file_utils_format_time_for_display` | not done |  |
+| 204 | `xfdesktop_file_utils_query_key_file` | not done |  |
+| 242 | `xfdesktop_file_utils_get_display_name` | not done |  |
+| 302 | `xfdesktop_file_utils_next_new_file_name` | not done |  |
+| 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | not done |  |
+| 351 | `xfdesktop_file_utils_file_list_from_string` | not done |  |
+| 368 | `xfdesktop_file_utils_file_list_to_string` | not done |  |
+| 393 | `xfdesktop_file_utils_file_list_to_uri_array` | done | file-utils.ts: fileListToUriArray |
+| 410 | `xfdesktop_file_utils_file_list_free` | not done |  |
+| 420 | `xfdesktop_file_utils_get_fallback_icon` | not done |  |
+| 463 | `xfdesktop_file_utils_set_window_cursor` | not done |  |
+| 479 | `xfdesktop_file_utils_unset_window_cursor` | not done |  |
+| 490 | `xfdesktop_file_utils_change_working_directory` | not done |  |
+| 527 | `xfdesktop_file_utils_app_info_launch` | not done |  |
+| 575 | `report_open_folders_error` | not done |  |
+| 587 | `xfdesktop_file_utils_open_folders_fallback` | not done |  |
+| 622 | `show_folders_finished` | not done |  |
+| 649 | `xfdesktop_file_utils_open_folders` | not done |  |
+| 689 | `xfdesktop_file_utils_async_handle_error` | not done |  |
+| 708 | `rename_cb` | not done |  |
+| 716 | `xfdesktop_file_utils_rename_file` | not done |  |
+| 760 | `bulk_rename_cb` | not done |  |
+| 768 | `xfdesktop_file_utils_bulk_rename` | not done |  |
+| 824 | `unlink_files_cb` | not done |  |
+| 832 | `xfdesktop_file_utils_unlink_files` | not done |  |
+| 885 | `trash_files_cb` | not done |  |
+| 893 | `xfdesktop_file_utils_trash_files` | not done |  |
+| 946 | `empty_trash_cb` | not done |  |
+| 954 | `xfdesktop_file_utils_empty_trash` | not done |  |
+| 994 | `show_template_creation_error` | not done |  |
+| 1015 | `new_empty_file_name` | not done |  |
+| 1023 | `template_create_done` | not done |  |
+| 1039 | `empty_file_close_done` | not done |  |
+| 1057 | `empty_file_create_done` | not done |  |
+| 1076 | `xfdesktop_file_utils_create_file_from_template` | not done |  |
+| 1106 | `folder_create_done` | not done |  |
+| 1134 | `xfdesktop_file_utils_create_folder` | not done |  |
+| 1139 | `show_editable_file_create_dialog` | not done |  |
+| 1231 | `xfdesktop_file_utils_prompt_for_template_file_name` | not done |  |
+| 1293 | `xfdesktop_file_utils_prompt_for_new_folder_name` | not done |  |
+| 1324 | `show_properties_fdo_cb` | not done |  |
+| 1334 | `show_properties_cb` | not done |  |
+| 1342 | `xfdesktop_file_utils_show_properties_dialog` | not done |  |
+| 1411 | `launch_cb` | not done |  |
+| 1419 | `xfdesktop_file_utils_launch` | not done |  |
+| 1472 | `execute_finished_cb` | not done |  |
+| 1506 | `xfdesktop_file_utils_execute` | not done |  |
+| 1615 | `display_chooser_cb` | not done |  |
+| 1623 | `xfdesktop_file_utils_display_app_chooser_dialog` | not done |  |
+| 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done |  |
+| 1721 | `transfer_files_cb` | not done |  |
+| 1744 | `xfdesktop_file_utils_transfer_files` | not done |  |
+| 1812 | `create_desktop_file_data_free` | not done |  |
+| 1821 | `create_desktop_file_stdout_data_ready` | not done |  |
+| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done |  |
+| 1972 | `xfdesktop_file_utils_dbus_init` | not done |  |
+| 2029 | `xfdesktop_file_utils_peek_trash_proxy` | not done |  |
+| 2035 | `xfdesktop_file_utils_peek_filemanager_proxy` | not done |  |
+| 2041 | `xfdesktop_file_utils_peek_filemanager_fdo_proxy` | not done |  |
+| 2048 | `xfdesktop_file_utils_peek_thunar_proxy` | not done |  |
+| 2054 | `xfdesktop_file_utils_peek_thunar_proxy` | not done |  |
+| 2061 | `xfdesktop_file_utils_trash_proxy_new_cb` | not done |  |
+| 2068 | `xfdesktop_file_utils_file_manager_proxy_new_cb` | not done |  |
+| 2075 | `xfdesktop_file_utils_file_manager_fdo_proxy_new_cb` | not done |  |
+| 2084 | `xfdesktop_file_utils_thunar_proxy_new_cb` | not done |  |
+| 2093 | `xfdesktop_file_utils_dbus_cleanup` | not done |  |
+| 2118 | `xfdesktop_thunarx_file_info_get_name` | not done |  |
+| 2127 | `xfdesktop_thunarx_file_info_get_uri` | not done |  |
+| 2136 | `xfdesktop_thunarx_file_info_get_parent_uri` | not done |  |
+| 2154 | `xfdesktop_thunarx_file_info_get_uri_scheme_file` | not done |  |
+| 2163 | `xfdesktop_thunarx_file_info_get_mime_type` | not done |  |
+| 2172 | `xfdesktop_thunarx_file_info_has_mime_type` | not done |  |
+| 2187 | `xfdesktop_thunarx_file_info_is_directory` | not done |  |
+| 2196 | `xfdesktop_thunarx_file_info_get_file_info` | not done |  |
+| 2204 | `xfdesktop_thunarx_file_info_get_filesystem_info` | not done |  |
+| 2212 | `xfdesktop_thunarx_file_info_get_location` | not done |  |
+
+## src/xfdesktop-icon-position-configs.c (33 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 137 | `state_str` | not done |  |
+| 179 | `libyaml_strerror` | not done |  |
+| 205 | `compare_configs_by_level` | done | icon-positions.ts: compareConfigsByLevel |
+| 213 | `compare_candidates` | done | icon-positions.ts: compareCandidates |
+| 229 | `xfdesktop_icon_position_monitor_free` | not done |  |
+| 237 | `xfdesktop_icon_position_config_new_internal` | not done |  |
+| 248 | `save_icons` | not done |  |
+| 504 | `save_icons_idled` | not done |  |
+| 518 | `schedule_save` | not done |  |
+| 525 | `scalar_equal` | not done |  |
+| 532 | `scalar_to_str` | not done |  |
+| 540 | `scalar_to_int` | not done |  |
+| 569 | `scalar_to_uint` | not done |  |
+| 598 | `scalar_to_uint64` | not done |  |
+| 627 | `validate_position_config` | not done |  |
+| 636 | `validate_monitor_config` | not done |  |
+| 653 | `validate_position` | not done |  |
+| 664 | `xfdesktop_icon_position_configs_new` | not done |  |
+| 675 | `xfdesktop_icon_position_configs_load` | not done |  |
+| 1151 | `xfdesktop_icon_position_configs_lookup` | done | icon-positions.ts: lookup |
+| 1194 | `xfdesktop_icon_position_configs_remove_icon` | done | icon-positions.ts: removeIcon |
+| 1208 | `xfdesktop_icon_position_configs_remove_icon_from_all` | done | icon-positions.ts: removeIconFromAll |
+| 1220 | `xfdesktop_icon_position_configs_set_icon_position` | done | icon-positions.ts: setIconPosition |
+| 1255 | `xfdesktop_icon_position_configs_add_monitor` | not done |  |
+| 1349 | `xfdesktop_icon_position_configs_assign_monitor` | not done |  |
+| 1374 | `xfdesktop_icon_position_configs_unassign_monitor` | done | icon-positions.ts: unassignMonitor |
+| 1391 | `xfdesktop_icon_position_configs_delete_config` | done | icon-positions.ts: deleteConfig |
+| 1404 | `xfdesktop_icon_position_configs_save` | not done |  |
+| 1411 | `xfdesktop_icon_position_configs_free` | not done |  |
+| 1431 | `xfdesktop_icon_position_config_new` | done | icon-positions.ts: newPositionConfig |
+| 1437 | `_xfdesktop_icon_position_config_set_icon_position` | done | icon-positions.ts: setIconPosition (free function) |
+| 1456 | `xfdesktop_icon_position_config_get_monitor_display_names` | done | icon-positions.ts: getMonitorDisplayNames |
+| 1469 | `xfdesktop_icon_position_config_free` | not done |  |
+
+## src/xfdesktop-icon-position-migration.c (5 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 34 | `already_migrated` | not done |  |
+| 43 | `mark_migrated` | not done |  |
+| 60 | `get_full_workarea_geom` | not done |  |
+| 80 | `get_icon_view_geometry` | not done |  |
+| 107 | `xfdesktop_icon_positions_try_migrate` | not done |  |
+
+## src/xfdesktop-icon-view-holder.c (14 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 51 | `xfdesktop_icon_view_holder_class_init` | not done |  |
+| 58 | `xfdesktop_icon_view_holder_init` | not done |  |
+| 61 | `xfdesktop_icon_view_holder_finalize` | not done |  |
+| 73 | `update_x11_icon_view_geometry` | not done |  |
+| 94 | `desktop_monitor_changed` | not done |  |
+| 123 | `init_for_x11` | not done |  |
+| 145 | `forward_button_to_desktop` | not done |  |
+| 154 | `forward_popup_menu_to_desktop` | not done |  |
+| 162 | `forward_enter_leave_to_desktop` | not done |  |
+| 173 | `init_for_wayland` | not done |  |
+| 210 | `xfdesktop_icon_view_holder_new` | not done |  |
+| 253 | `xfdesktop_icon_view_holder_get_desktop` | not done |  |
+| 259 | `xfdesktop_icon_view_holder_get_icon_view` | not done |  |
+| 265 | `xfdesktop_icon_view_holder_get_menu_parent` | not done |  |
+
+## src/xfdesktop-icon-view-manager.c (28 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 89 | `xfdesktop_icon_view_manager_class_init` | not done |  |
+| 158 | `xfdesktop_icon_view_manager_init` | not done |  |
+| 166 | `xfdesktop_icon_view_manager_constructed` | not done |  |
+| 191 | `xfdesktop_icon_view_manager_set_property` | not done |  |
+| 236 | `xfdesktop_icon_view_manager_get_property` | not done |  |
+| 279 | `xfdesktop_icon_view_manager_finalize` | not done |  |
+| 299 | `xfdesktop_icon_view_manager_set_show_icons_on_primary` | not done |  |
+| 311 | `icon_view_action_activate` | not done |  |
+| 316 | `icon_view_action_toggle_cursor` | not done |  |
+| 321 | `icon_view_action_select_all` | not done |  |
+| 329 | `icon_view_action_unselect_all` | not done |  |
+| 334 | `icon_view_action_arrange_icons` | not done |  |
+| 341 | `icon_view_action_fixup` | not done |  |
+| 370 | `accel_map_changed` | not done |  |
+| 381 | `xfdesktop_icon_view_manager_get_screen` | not done |  |
+| 387 | `xfdesktop_icon_view_manager_get_desktops` | not done |  |
+| 394 | `xfdesktop_icon_view_manager_get_channel` | not done |  |
+| 401 | `xfdesktop_icon_view_manager_get_backdrop_manager` | not done |  |
+| 407 | `xfdesktop_icon_view_manager_get_accel_group` | not done |  |
+| 413 | `xfdesktop_icon_view_manager_get_show_icons_on_primary` | not done |  |
+| 420 | `xfdesktop_icon_view_manager_desktop_added` | not done |  |
+| 434 | `xfdesktop_icon_view_manager_desktop_removed` | not done |  |
+| 448 | `xfdesktop_icon_view_manager_get_focused_desktop` | not done |  |
+| 454 | `xfdesktop_icon_view_manager_get_context_menu` | not done |  |
+| 473 | `xfdesktop_icon_view_manager_sort_icons` | not done |  |
+| 539 | `xfdesktop_icon_view_manager_reload` | not done |  |
+| 548 | `xfdesktop_icon_view_manager_freeze` | not done |  |
+| 557 | `xfdesktop_icon_view_manager_thaw` | not done |  |
+
+## src/xfdesktop-icon-view-model.c (22 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 74 | `xfdesktop_icon_view_model_class_init` | not done |  |
+| 82 | `xfdesktop_icon_view_model_tree_model_init` | not done |  |
+| 99 | `xfdesktop_icon_view_model_init` | not done |  |
+| 109 | `xfdesktop_icon_view_model_finalize` | not done |  |
+| 127 | `xfdesktop_icon_view_model_get_flags` | not done |  |
+| 133 | `xfdesktop_icon_view_model_get_n_columns` | not done |  |
+| 139 | `xfdesktop_icon_view_model_get_column_type` | not done |  |
+| 167 | `xfdesktop_icon_view_model_get_iter` | not done |  |
+| 188 | `xfdesktop_icon_view_model_get_path` | not done |  |
+| 207 | `xfdesktop_icon_view_model_iter_previous` | not done |  |
+| 224 | `xfdesktop_icon_view_model_iter_next` | not done |  |
+| 241 | `xfdesktop_icon_view_model_iter_parent` | not done |  |
+| 250 | `xfdesktop_icon_view_model_iter_has_child` | not done |  |
+| 257 | `xfdesktop_icon_view_model_iter_n_children` | not done |  |
+| 272 | `xfdesktop_icon_view_model_iter_children` | not done |  |
+| 292 | `xfdesktop_icon_view_model_iter_nth_child` | not done |  |
+| 317 | `xfdesktop_icon_view_model_append` | not done |  |
+| 354 | `xfdesktop_icon_view_model_remove` | not done |  |
+| 380 | `xfdesktop_icon_view_model_changed` | not done |  |
+| 405 | `xfdesktop_icon_view_model_get_model_item` | not done |  |
+| 418 | `xfdesktop_icon_view_model_get_iter_for_key` | not done |  |
+| 443 | `xfdesktop_icon_view_model_clear` | not done |  |
+
+## src/xfdesktop-icon-view.c (154 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 164 | `view_item_new` | not done |  |
+| 198 | `view_item_get_iter` | not done |  |
+| 222 | `view_item_get_path` | not done |  |
+| 235 | `view_item_free` | not done |  |
+| 255 | `sort_item_new` | not done |  |
+| 268 | `sort_item_compare` | not done |  |
+| 284 | `sort_item_free` | not done |  |
+| 293 | `int_compare` | not done |  |
+| 620 | `xfdesktop_icon_view_class_init` | not done |  |
+| 980 | `xfdesktop_icon_view_init` | not done |  |
+| 1051 | `xfdesktop_icon_view_constructed` | not done |  |
+| 1098 | `xfdesktop_icon_view_dispose` | not done |  |
+| 1126 | `xfdesktop_icon_view_finalize` | not done |  |
+| 1148 | `xfdesktop_icon_view_set_property` | not done |  |
+| 1259 | `xfdesktop_icon_view_get_property` | not done |  |
+| 1378 | `xfdesktop_icon_view_invalidate_all` | not done |  |
+| 1387 | `xfdesktop_icon_view_invalidate_pixbuf_cache` | not done |  |
+| 1400 | `xfdesktop_icon_view_add_move_binding` | not done |  |
+| 1432 | `xfdesktop_icon_view_clear_drag_event` | not done |  |
+| 1451 | `context_menu_drag_timeout` | not done |  |
+| 1484 | `context_menu_drag_timeout_destroy` | not done |  |
+| 1491 | `xfdesktop_icon_view_set_cursor` | not done |  |
+| 1500 | `update_item_under_pointer` | not done |  |
+| 1536 | `xfdesktop_icon_view_button_press` | not done |  |
+| 1695 | `xfdesktop_icon_view_button_release` | not done |  |
+| 1759 | `xfdesktop_icon_view_cancel_keyboard_navigation` | not done |  |
+| 1774 | `keyboard_navigation_timeout` | not done |  |
+| 1782 | `xfdesktop_icon_view_keyboard_navigate` | not done |  |
+| 1856 | `xfdesktop_icon_view_key_press` | not done |  |
+| 1894 | `xfdesktop_icon_view_focus_in` | not done |  |
+| 1908 | `xfdesktop_icon_view_focus_out` | not done |  |
+| 1927 | `xfdesktop_icon_view_maybe_begin_drag` | not done |  |
+| 1968 | `xfdesktop_icon_view_show_tooltip` | not done |  |
+| 2049 | `xfdesktop_icon_view_xfconf_tooltip_icon_size_changed` | not done |  |
+| 2058 | `xfdesktop_icon_view_motion_notify` | not done |  |
+| 2178 | `xfdesktop_icon_view_leave_notify` | not done |  |
+| 2198 | `xfdesktop_icon_view_get_surface_for_item` | not done |  |
+| 2309 | `xfdesktop_icon_view_drag_begin` | not done |  |
+| 2331 | `free_dragged_icons` | not done |  |
+| 2336 | `xfdesktop_icon_view_drag_data_get` | not done |  |
+| 2385 | `xfdesktop_icon_view_drag_motion` | not done |  |
+| 2438 | `xfdesktop_icon_view_drag_leave` | not done |  |
+| 2445 | `grid_layout_bytes` | not done |  |
+| 2454 | `xfdesktop_icon_view_drag_drop` | not done |  |
+| 2502 | `xfdesktop_icon_view_drag_data_received` | not done |  |
+| 2632 | `xfdesktop_icon_view_sort_icons` | not done |  |
+| 2702 | `xfdesktop_icon_view_icon_theme_changed` | not done |  |
+| 2708 | `xfdesktop_icon_view_style_updated` | not done |  |
+| 2775 | `scale_factor_changed_cb` | not done |  |
+| 2786 | `xfdesktop_icon_view_size_allocate` | not done |  |
+| 2809 | `xfdesktop_icon_view_realize` | not done |  |
+| 2839 | `xfdesktop_icon_view_unrealize` | not done |  |
+| 2869 | `xfdesktop_icon_view_shift_to_slot_area` | not done |  |
+| 2886 | `xfdesktop_icon_view_place_item` | not done |  |
+| 2920 | `xfdesktop_icon_view_place_item_in_grid_at` | not done |  |
+| 2935 | `xfdesktop_icon_view_place_item_at` | not done |  |
+| 2962 | `xfdesktop_icon_view_unplace_item` | not done |  |
+| 3006 | `xfdesktop_icon_view_set_cell_properties` | not done |  |
+| 3037 | `xfdesktop_icon_view_unset_cell_properties` | not done |  |
+| 3048 | `xfdesktop_icon_view_update_item_extents` | not done |  |
+| 3100 | `update_icon_surface_for_state` | not done |  |
+| 3175 | `xfdesktop_icon_view_draw_item_cell` | not done |  |
+| 3232 | `xfdesktop_icon_view_draw_item` | not done |  |
+| 3299 | `xfdesktop_icon_view_draw` | not done |  |
+| 3397 | `xfdesktop_icon_view_select_between` | done | icon-selection.ts: selectBetween |
+| 3437 | `xfdesktop_icon_view_find_first_icon` | done | icon-selection.ts: moveCursor (row-major first) |
+| 3456 | `xfdesktop_icon_view_find_last_icon` | done | icon-selection.ts: moveCursor (row-major last) |
+| 3475 | `xfdesktop_icon_view_move_cursor_direction` | done | icon-selection.ts: moveCursor (directional traversal) |
+| 3566 | `xfdesktop_icon_view_move_cursor_begin_end` | done | icon-selection.ts: moveCursor (first/last) |
+| 3602 | `xfdesktop_icon_view_move_cursor` | not done |  |
+| 3642 | `xfdesktop_icon_view_temp_unplace_items` | not done |  |
+| 3653 | `xfdesktop_icon_view_place_items` | not done |  |
+| 3686 | `_xfdesktop_icon_view_build_grid_params` | not done |  |
+| 3718 | `xfdesktop_icon_view_size_grid` | not done |  |
+| 3791 | `xfdesktop_icon_view_queue_draw_item` | not done |  |
+| 3815 | `xfdesktop_icon_view_invalidate_item` | not done |  |
+| 3834 | `xfdesktop_icon_view_invalidate_item_text` | not done |  |
+| 3849 | `xfdesktop_icon_view_select_item_internal` | not done |  |
+| 3874 | `xfdesktop_icon_view_unselect_item_internal` | not done |  |
+| 3891 | `next_pos` | done | icon-view.ts: nextPos |
+| 3976 | `xfdesktop_icon_view_get_next_free_grid_position_for_grid` | done | icon-view.ts: getNextFreeGridPosition |
+| 4004 | `xfdesktop_icon_view_get_next_free_grid_position` | done | icon-view.ts: getNextFreeGridPosition |
+| 4019 | `xfdesktop_icon_view_item_in_grid_slot` | done | icon-view.ts: itemInGridSlot |
+| 4029 | `xfdesktop_icon_view_item_in_slot` | done | icon-view.ts: itemInGridSlot |
+| 4034 | `xfdesktop_check_icon_clicked` | not done |  |
+| 4044 | `xfdesktop_icon_view_populate_items` | not done |  |
+| 4077 | `xfdesktop_icon_view_connect_model_signals` | not done |  |
+| 4089 | `xfdesktop_icon_view_disconnect_model_signals` | not done |  |
+| 4105 | `xfdesktop_icon_view_model_row_inserted` | not done |  |
+| 4125 | `xfdesktop_icon_view_model_row_changed` | not done |  |
+| 4155 | `xfdesktop_icon_view_model_row_deleted` | not done |  |
+| 4175 | `xfdesktop_icon_view_clear_grid_layout` | not done |  |
+| 4184 | `xfdesktop_icon_view_items_free` | not done |  |
+| 4203 | `xfdesktop_icon_view_get_icon_drag_info` | not done |  |
+| 4208 | `xfdesktop_icon_view_get_icon_drag_target` | not done |  |
+| 4213 | `xfdesktop_icon_view_new` | not done |  |
+| 4221 | `xfdesktop_icon_view_new_with_model` | not done |  |
+| 4232 | `xfdesktop_icon_view_validate_column_type` | not done |  |
+| 4253 | `xfdesktop_icon_view_set_model` | not done |  |
+| 4295 | `xfdesktop_icon_view_get_model` | not done |  |
+| 4302 | `xfdesktop_icon_view_set_column` | not done |  |
+| 4329 | `xfdesktop_icon_view_set_pixbuf_column` | not done |  |
+| 4346 | `xfdesktop_icon_view_set_icon_opacity_column` | not done |  |
+| 4361 | `xfdesktop_icon_view_set_text_column` | not done |  |
+| 4378 | `xfdesktop_icon_view_set_search_column` | not done |  |
+| 4385 | `xfdesktop_icon_view_set_sort_priority_column` | not done |  |
+| 4392 | `xfdesktop_icon_view_set_tooltip_icon_column` | not done |  |
+| 4399 | `xfdesktop_icon_view_set_tooltip_text_column` | not done |  |
+| 4406 | `xfdesktop_icon_view_set_row_column` | not done |  |
+| 4413 | `xfdesktop_icon_view_set_col_column` | not done |  |
+| 4420 | `xfdesktop_icon_view_set_selection_mode` | not done |  |
+| 4464 | `xfdesktop_icon_view_get_selection_mode` | not done |  |
+| 4473 | `xfdesktop_icon_view_enable_drag_source` | not done |  |
+| 4498 | `xfdesktop_icon_view_enable_drag_dest` | not done |  |
+| 4522 | `xfdesktop_icon_view_unset_drag_source` | not done |  |
+| 4537 | `xfdesktop_icon_view_unset_drag_dest` | not done |  |
+| 4552 | `xfdesktop_icon_view_draw_highlight` | not done |  |
+| 4571 | `xfdesktop_icon_view_unset_highlight` | not done |  |
+| 4590 | `xfdesktop_icon_view_get_drag_dest_targets` | not done |  |
+| 4596 | `xfdesktop_icon_view_widget_coords_to_item_internal` | not done |  |
+| 4611 | `xfdesktop_icon_view_widget_coords_to_item` | not done |  |
+| 4630 | `xfdesktop_icon_view_widget_coords_to_slot_coords` | done | icon-view.ts: widgetCoordsToSlotCoords |
+| 4654 | `xfdesktop_icon_view_slot_coords_to_widget_coords` | done | icon-view.ts: slotCoordsToWidgetCoords |
+| 4678 | `xfdesktop_icon_view_get_cursor` | not done |  |
+| 4702 | `xfdesktop_icon_view_get_selected_items` | not done |  |
+| 4720 | `xfdesktop_icon_view_find_item` | not done |  |
+| 4738 | `xfdesktop_icon_view_select_item` | not done |  |
+| 4754 | `xfdesktop_icon_view_toggle_cursor` | not done |  |
+| 4767 | `xfdesktop_icon_view_select_all` | not done |  |
+| 4786 | `xfdesktop_icon_view_unselect_item` | not done |  |
+| 4802 | `xfdesktop_icon_view_unselect_all` | not done |  |
+| 4822 | `xfdesktop_icon_view_set_item_sensitive` | not done |  |
+| 4841 | `xfdesktop_icon_view_set_icon_size` | not done |  |
+| 4863 | `xfdesktop_icon_view_get_icon_size` | not done |  |
+| 4870 | `xfdesktop_icon_view_set_font_size` | not done |  |
+| 4894 | `xfdesktop_icon_view_get_font_size` | not done |  |
+| 4901 | `xfdesktop_icon_view_set_use_font_size` | not done |  |
+| 4925 | `xfdesktop_icon_view_set_center_text` | not done |  |
+| 4953 | `insert_icon_label_fg_color_attrs` | not done |  |
+| 4984 | `xfdesktop_icon_view_set_icon_label_fg_color` | not done |  |
+| 5009 | `remove_fg_color_attrs` | not done |  |
+| 5015 | `xfdesktop_icon_view_set_use_icon_label_fg_color` | not done |  |
+| 5049 | `remove_label_bg_style_provider` | not done |  |
+| 5058 | `add_label_bg_style_provider` | not done |  |
+| 5084 | `xfdesktop_icon_view_set_icon_label_bg_color` | not done |  |
+| 5110 | `xfdesktop_icon_view_set_use_icon_label_bg_color` | not done |  |
+| 5132 | `xfdesktop_icon_view_get_single_click` | not done |  |
+| 5140 | `xfdesktop_icon_view_set_single_click` | not done |  |
+| 5165 | `xfdesktop_icon_view_set_single_click_underline_hover` | not done |  |
+| 5191 | `xfdesktop_icon_view_set_gravity` | not done |  |
+| 5206 | `xfdesktop_icon_view_set_show_tooltips` | not done |  |
+| 5220 | `xfdesktop_icon_view_get_tooltip_icon_size` | not done |  |
+| 5236 | `find_slot_for_coords` | not done |  |
+| 5245 | `xfdesktop_icon_view_grid_geometry_for_metrics` | not done |  |
+
+## src/xfdesktop-icon.c (16 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 57 | `xfdesktop_icon_class_init` | not done |  |
+| 91 | `xfdesktop_icon_init` | not done |  |
+| 99 | `xfdesktop_icon_finalize` | not done |  |
+| 107 | `xfdesktop_icon_set_monitor` | not done |  |
+| 121 | `xfdesktop_icon_get_monitor` | not done |  |
+| 127 | `xfdesktop_icon_set_position` | not done |  |
+| 146 | `xfdesktop_icon_get_position` | not done |  |
+| 164 | `xfdesktop_icon_peek_label` | not done |  |
+| 177 | `xfdesktop_icon_peek_identifier` | not done |  |
+| 193 | `xfdesktop_icon_peek_tooltip` | not done |  |
+| 225 | `xfdesktop_icon_set_thumbnail_file` | not done |  |
+| 241 | `xfdesktop_icon_activate` | not done |  |
+| 260 | `xfdesktop_icon_populate_context_menu` | not done |  |
+| 278 | `xfdesktop_icon_pixbuf_changed` | not done |  |
+| 285 | `xfdesktop_icon_label_changed` | not done |  |
+| 292 | `xfdesktop_icon_position_changed` | not done |  |
+
+## src/xfdesktop-notify.c (15 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 41 | `xfdesktop_notify_init` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 63 | `icon_name_for_gicon` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 85 | `show_notification` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 114 | `file_info_loaded_for_unmount` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 165 | `xfdesktop_notify_unmount` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 182 | `xfdesktop_notify_unmount_finish` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 225 | `do_notify_eject` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 259 | `file_info_loaded_for_eject_mount` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 285 | `xfdesktop_notify_eject_mount` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 311 | `file_info_loaded_for_eject_volume` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 337 | `xfdesktop_notify_eject_volume` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 378 | `eject_finish_handle_notification` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 406 | `xfdesktop_notify_eject_mount_finish` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 420 | `xfdesktop_notify_eject_volume_finish` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+| 436 | `xfdesktop_notify_uninit` | not done (out of scope) | notifications disabled in wasm xfdesktop build |
+
+## src/xfdesktop-regular-file-icon.c (26 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 165 | `xfdesktop_regular_file_icon_class_init` | not done |  |
+| 263 | `xfdesktop_regular_file_icon_init` | not done |  |
+| 276 | `xfdesktop_regular_file_icon_constructed` | not done |  |
+| 340 | `xfdesktop_regular_file_icon_set_property` | not done |  |
+| 427 | `xfdesktop_regular_file_icon_get_property` | not done |  |
+| 478 | `xfdesktop_regular_file_icon_finalize` | not done |  |
+| 508 | `xfdesktop_regular_file_icon_tfi_init` | not done |  |
+| 524 | `xfdesktop_regular_file_icon_delete_thumbnail_file` | not done |  |
+| 541 | `xfdesktop_regular_file_icon_set_thumbnail_file` | not done |  |
+| 563 | `xfdesktop_check_file_is_valid` | not done |  |
+| 576 | `is_folder_icon` | not done |  |
+| 596 | `xfdesktop_load_icon_location_from_folder` | not done |  |
+| 617 | `xfdesktop_load_icon_from_desktop_file` | not done |  |
+| 729 | `xfdesktop_regular_file_icon_get_gicon` | not done |  |
+| 835 | `xfdesktop_regular_file_icon_peek_label` | not done |  |
+| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done |  |
+| 921 | `xfdesktop_regular_file_can_write_parent` | not done |  |
+| 953 | `xfdesktop_regular_file_icon_is_hidden_file` | not done |  |
+| 958 | `xfdesktop_regular_file_icon_peek_file_info` | not done |  |
+| 965 | `xfdesktop_regular_file_icon_peek_filesystem_info` | not done |  |
+| 972 | `xfdesktop_regular_file_icon_peek_file` | not done |  |
+| 979 | `xfdesktop_regular_file_icon_update_file_info` | not done |  |
+| 1032 | `cb_folder_contents_changed` | not done |  |
+| 1085 | `is_desktop_file_hidden` | not done |  |
+| 1117 | `is_file_hidden` | not done |  |
+| 1141 | `xfdesktop_regular_file_icon_new` | not done |  |
+
+## src/xfdesktop-special-file-icon.c (25 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 104 | `xfdesktop_special_file_icon_class_init` | not done |  |
+| 123 | `xfdesktop_special_file_icon_init` | not done |  |
+| 126 | `xfdesktop_special_file_icon_finalize` | not done |  |
+| 163 | `xfdesktop_special_file_icon_tfi_get_uri_scheme` | not done |  |
+| 174 | `xfdesktop_special_file_icon_tfi_init` | not done |  |
+| 191 | `xfdesktop_special_file_icon_get_gicon` | not done |  |
+| 264 | `xfdesktop_special_file_icon_peek_label` | not done |  |
+| 280 | `xfdesktop_special_file_icon_peek_tooltip` | not done |  |
+| 336 | `xfdesktop_special_file_icon_trash_open` | not done |  |
+| 353 | `xfdesktop_special_file_icon_trash_empty` | not done |  |
+| 363 | `xfdesktop_special_file_icon_populate_context_menu` | not done |  |
+| 403 | `xfdesktop_special_file_icon_peek_file_info` | not done |  |
+| 410 | `xfdesktop_special_file_icon_peek_filesystem_info` | not done |  |
+| 417 | `xfdesktop_special_file_icon_peek_file` | not done |  |
+| 424 | `xfdesktop_special_file_icon_changed` | not done |  |
+| 444 | `child_file_enumerator_close_done` | not done |  |
+| 450 | `child_files_ready` | not done |  |
+| 492 | `child_enumerator_ready` | not done |  |
+| 518 | `xfdesktop_special_file_icon_update_trash_count` | not done |  |
+| 550 | `filesystem_info_loaded` | not done |  |
+| 579 | `file_info_loaded` | not done |  |
+| 607 | `start_metadata_update` | not done |  |
+| 631 | `xfdesktop_special_file_icon_file_for_type` | not done |  |
+| 646 | `xfdesktop_special_file_icon_new` | not done |  |
+| 673 | `xfdesktop_special_file_icon_get_icon_type` | not done |  |
+
+## src/xfdesktop-volume-icon.c (41 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 127 | `xfdesktop_volume_icon_class_init` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 154 | `xfdesktop_volume_icon_init` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 157 | `xfdesktop_volume_icon_finalize` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 196 | `xfdesktop_volume_icon_tfi_init` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 213 | `xfdesktop_volume_icon_is_mounted` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 220 | `xfdesktop_volume_icon_get_gicon` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 244 | `xfdesktop_volume_icon_get_opacity` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 249 | `xfdesktop_volume_icon_peek_label` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 269 | `xfdesktop_volume_icon_get_identifier` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 306 | `xfdesktop_volume_icon_peek_tooltip` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 350 | `xfdesktop_volume_icon_eject_finish` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 411 | `xfdesktop_volume_icon_unmount_finish` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 455 | `xfdesktop_volume_icon_mounted_file_info_ready` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 503 | `xfdesktop_volume_icon_mount_finish` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 546 | `xfdesktop_volume_icon_fetch_file_info` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 571 | `xfdesktop_volume_icon_fetch_filesystem_info` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 594 | `xfdesktop_volume_icon_menu_mount` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 614 | `xfdesktop_volume_icon_menu_unmount` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 638 | `xfdesktop_volume_icon_menu_eject` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 681 | `xfdesktop_volume_icon_menu_properties` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 697 | `xfdesktop_volume_icon_add_context_menu_option` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 719 | `xfdesktop_volume_icon_open_activated` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 738 | `xfdesktop_volume_icon_populate_context_menu` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 827 | `xfdesktop_volume_icon_peek_file_info` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 834 | `xfdesktop_volume_icon_peek_filesystem_info` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 841 | `xfdesktop_volume_icon_peek_file` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 848 | `xfdesktop_volume_icon_update_file_info` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 880 | `xfdesktop_volume_icon_activate` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 905 | `xfdesktop_volume_icon_hash` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 911 | `xfdesktop_volume_icon_get_sort_key` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 927 | `xfdesktop_volume_icon_file_info_ready` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 967 | `xfdesktop_volume_icon_filesystem_info_ready` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1005 | `xfdesktop_volume_icon_new` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1034 | `xfdesktop_volume_icon_new_for_volume` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1039 | `xfdesktop_volume_icon_new_for_mount` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1045 | `xfdesktop_volume_icon_peek_volume` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1052 | `xfdesktop_volume_icon_peek_mount` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1058 | `xfdesktop_volume_icon_mounted` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1082 | `xfdesktop_volume_icon_unmounted` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1098 | `xfdesktop_volume_icon_sort_key_for_volume` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+| 1123 | `xfdesktop_volume_icon_sort_key_for_mount` | not done (out of scope) | no volumes in vibeOS, plan excludes |
+
+## src/xfdesktop-window-icon-manager.c (43 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 59 | `monitor_data_free` | not done |  |
+| 115 | `xfdesktop_window_icon_manager_class_init` | not done |  |
+| 132 | `xfdesktop_window_icon_manager_init` | not done |  |
+| 137 | `xfdesktop_window_icon_manager_constructed` | not done |  |
+| 180 | `xfdesktop_window_icon_manager_finalize` | not done |  |
+| 212 | `xfdesktop_window_icon_manager_desktop_added` | not done |  |
+| 218 | `xfdesktop_window_icon_manager_desktop_removed` | not done |  |
+| 224 | `xfdesktop_window_icon_manager_get_focused_desktop` | not done |  |
+| 242 | `xfce4_appfinder_launch` | not done |  |
+| 249 | `xfdesktop_settings_launch` | not done |  |
+| 254 | `menu_arrange_icons` | not done |  |
+| 261 | `menu_next_background` | not done |  |
+| 268 | `add_menu_item` | not done |  |
+| 284 | `build_root_context_menu` | not done |  |
+| 343 | `xfdesktop_window_icon_manager_get_context_menu` | not done |  |
+| 378 | `find_active_monitor_data` | not done |  |
+| 395 | `xfdesktop_window_icon_manager_activate_icons` | not done |  |
+| 404 | `xfdesktop_window_icon_manager_toggle_cursor_icon` | not done |  |
+| 414 | `xfdesktop_window_icon_manager_unselect_all_icons` | not done |  |
+| 423 | `xfdesktop_window_icon_manager_sort_icons` | not done |  |
+| 447 | `window_for_filter_path` | not done |  |
+| 463 | `icon_view_icon_selection_changed` | not done |  |
+| 481 | `icon_view_icon_activated` | not done |  |
+| 498 | `window_clear_monitor_override` | not done |  |
+| 504 | `icon_view_icon_moved` | not done |  |
+| 544 | `icon_view_drag_data_get` | not done |  |
+| 567 | `filter_visible_func` | not done |  |
+| 595 | `find_workspace_group_for_monitor` | not done |  |
+| 610 | `create_icon_view` | not done |  |
+| 667 | `refilter_model` | not done |  |
+| 683 | `workspace_group_monitor_added` | not done |  |
+| 692 | `workspace_group_monitor_removed` | not done |  |
+| 701 | `workspace_group_active_workspace_changed` | not done |  |
+| 732 | `screen_window_closed` | not done |  |
+| 757 | `refresh_workspace_group_monitors` | not done |  |
+| 765 | `workspace_group_created` | not done |  |
+| 777 | `workspace_group_destroyed` | not done |  |
+| 790 | `workspace_destroyed` | not done |  |
+| 801 | `window_icon_manager_action_unminimize` | not done |  |
+| 815 | `window_icon_manager_action_close` | not done |  |
+| 829 | `window_icon_manager_action_fixup` | not done |  |
+| 844 | `accel_map_changed` | not done |  |
+| 854 | `xfdesktop_window_icon_manager_new` | not done |  |
+
+## src/xfdesktop-window-icon-model.c (20 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 38 | `model_item_new` | not done |  |
+| 53 | `model_item_free` | not done |  |
+| 111 | `xfdesktop_window_icon_model_class_init` | not done |  |
+| 135 | `xfdesktop_window_icon_model_init` | not done |  |
+| 139 | `xfdesktop_window_icon_model_constructed` | not done |  |
+| 153 | `xfdesktop_window_icon_model_set_property` | not done |  |
+| 168 | `xfdesktop_window_icon_model_get_property` | not done |  |
+| 183 | `xfdesktop_window_icon_model_finalize` | not done |  |
+| 198 | `xfdesktop_window_icon_model_tree_model_init` | not done |  |
+| 204 | `xfdesktop_window_icon_model_get_value` | not done |  |
+| 279 | `xfdesktop_window_icon_model_item_free` | not done |  |
+| 289 | `window_monitors_changed` | not done |  |
+| 294 | `window_state_changed` | not done |  |
+| 305 | `window_closed` | not done |  |
+| 310 | `window_opened` | not done |  |
+| 332 | `xfdesktop_window_icon_model_new` | not done |  |
+| 340 | `xfdesktop_window_icon_model_changed` | not done |  |
+| 350 | `xfdesktop_window_icon_model_set_position` | not done |  |
+| 369 | `xfdesktop_window_icon_model_get_window` | done | xfdesktop-window-icon-model.ts: getWindow |
+| 386 | `xfdesktop_window_icon_model_get_window_iter` | not done |  |
+
+## src/xfdesktop-x11.c (11 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 50 | `event_forward_to_rootwin` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 116 | `xfdesktop_x11_desktop_scrolled` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 122 | `xfdesktop_x11_set_root_image_file_property` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 145 | `xfdesktop_x11_set_root_image_surface` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 185 | `xfdesktop_x11_set_compat_properties` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 219 | `xfdesktop_x11_set_desktop_manager_selection` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 327 | `wait_for_wm_free` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 337 | `cb_wait_for_wm_timeout` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 364 | `cb_wait_for_wm_timeout_destroyed` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 384 | `xfdesktop_x11_wait_for_wm` | not done (out of scope) | X11 backend not compiled for Broadway |
+| 425 | `xfdesktop_x11_get_full_workarea` | not done (out of scope) | X11 backend not compiled for Broadway |
+
+## common/xfdesktop-common.c (21 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 107 | `xfdesktop_compare_paths` | not done |  |
+| 129 | `xfce_translate_image_styles` | not done |  |
+| 146 | `xfdesktop_remove_whitspaces` | not done |  |
+| 168 | `create_menu_item` | not done |  |
+| 203 | `xfdesktop_menu_create_menu_item_with_markup` | not done |  |
+| 215 | `xfdesktop_menu_create_menu_item_with_mnemonic` | not done |  |
+| 226 | `xfdesktop_get_monitor_num` | not done |  |
+| 246 | `xfdesktop_get_current_monitor_num` | not done |  |
+| 265 | `xfdesktop_workspace_get_number_and_total` | not done |  |
+| 293 | `xfdesktop_find_toplevel` | not done |  |
+| 318 | `xfdesktop_widget_unrealize` | not done |  |
+| 327 | `xfdesktop_object_ref` | not done |  |
+| 336 | `xfdesktop_object_unref` | not done |  |
+| 343 | `xfdesktop_find_xfw_seat_for_gdk_seat` | not done |  |
+| 371 | `xfdesktop_find_active_workspace_on_monitor` | not done |  |
+| 395 | `xfdesktop_debug` | not done |  |
+| 417 | `xfdesktop_debug_set` | not done |  |
+| 428 | `maybe_migrate_gdkcolor` | not done |  |
+| 495 | `maybe_migrate_image_show` | not done |  |
+| 528 | `fixup_image_filename` | not done |  |
+| 554 | `xfdesktop_migrate_backdrop_settings` | not done |  |
+
+## common/xfdesktop-extensions.c (2 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 24 | `xfdesktop_g_list_last` | not done |  |
+| 45 | `xfdesktop_g_list_append` | not done |  |
+
+## common/xfdesktop-keyboard-shortcuts.c (16 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 143 | `dummy_callback` | not done |  |
+| 159 | `accel_map_save_timeout` | not done |  |
+| 166 | `accel_map_changed` | not done |  |
+| 179 | `accel_map_append_entry` | not done |  |
+| 206 | `accel_map_save_file` | not done |  |
+| 242 | `find_accel_map_filename` | not done |  |
+| 247 | `load_accel_map` | not done |  |
+| 263 | `accel_map_dir_changed` | not done |  |
+| 287 | `unwatch_accel_map_directory` | not done |  |
+| 298 | `watch_accel_map_directory` | not done |  |
+| 316 | `accel_map_file_changed` | not done |  |
+| 334 | `unwatch_accel_map_file` | not done |  |
+| 345 | `watch_accel_map_file` | not done |  |
+| 363 | `xfdesktop_keyboard_shortcuts_init` | not done |  |
+| 373 | `xfdesktop_keyboard_shortcuts_save` | not done |  |
+| 393 | `xfdesktop_keyboard_shortcuts_shutdown` | not done |  |
+
+## common/xfdesktop-mime-type.c (6 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 35 | `xfdesktop_get_file_mime_type` | not done |  |
+| 49 | `build_pixbuf_mime_type_set` | not done |  |
+| 65 | `is_pixbuf_mimetype` | not done |  |
+| 76 | `xfdesktop_media_mime_type_to_filter` | not done |  |
+| 89 | `xfdesktop_file_has_media_mime_type` | not done |  |
+| 115 | `xfdesktop_file_has_video_mime_type` | not done |  |
+
+## common/xfdesktop-thumbnailer.c (13 functions)
+
+| Line | Upstream function | Status | Translation |
+| ---: | --- | --- | --- |
+| 86 | `xfdesktop_thumbnailer_class_init` | not done |  |
+| 105 | `xfdesktop_thumbnailer_init` | not done |  |
+| 170 | `xfdesktop_thumbnailer_dispose` | not done |  |
+| 194 | `xfdesktop_thumbnailer_finalize` | not done |  |
+| 214 | `xfdesktop_thumbnailer_new` | not done |  |
+| 232 | `xfdesktop_thumbnailer_is_supported` | not done |  |
+| 273 | `xfdesktop_thumbnailer_queue_thumbnail` | not done |  |
+| 316 | `xfdesktop_thumbnailer_dequeue_foreach` | not done |  |
+| 329 | `xfdesktop_thumbnailer_dequeue_thumbnail` | not done |  |
+| 377 | `xfdesktop_thumbnailer_queue_request_timer` | not done |  |
+| 450 | `xfdesktop_thumbnailer_request_finished_dbus` | not done |  |
+| 462 | `xfdesktop_thumbnailer_thumbnail_ready_dbus` | not done |  |
+| 557 | `xfdesktop_thumbnailer_delete_thumbnail` | not done |  |
