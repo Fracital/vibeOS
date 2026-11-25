@@ -238,15 +238,15 @@ and the note says why.
 | `cycle_windows_key`, `cycle_reverse_windows_key`, `switch_window_key`, `switch_application_key` | Honored, with the cycle popup |
 | `close_window_key`, `hide_window_key`, `maximize_window_key`, `maximize_horiz_key`, `maximize_vert_key`, `shade_window_key`, `stick_window_key`, `above_key`, `fullscreen_key`, `raise_window_key`, `lower_window_key`, `raiselower_window_key` | Honored |
 | `fill_window_key`, `fill_horiz_key`, `fill_vert_key` | Honored |
-| `move_window_key`, `resize_window_key` | Partly: the arrow keys move or resize by 10 px, Escape restores, Return or a click ends; the pointer is not warped to the window |
-| `popup_menu_key` | Honored: the window menu opens below the menu button |
+| `move_window_key`, `resize_window_key` | Partly: they start the window menu's Move and Resize (`src/dom/windowMoveResize.ts`): the window follows the pointer, the arrow keys move it by 16 px or resize it by 10 px, Escape restores, Return or a click ends; the pointer is not warped to the window |
+| `popup_menu_key` | Honored: xfwm4's window menu (`src/dom/windowContextMenu.ts`) opens under the title with its first item selected; the key follows the binding, so a rebound key opens it and Alt+Space then does not |
 | `tile_*_key` (8) | Honored; the same key again restores the window |
 | `show_desktop_key` | Honored |
 | `workspace_1_key` to `workspace_12_key`, `next_workspace_key`, `prev_workspace_key`, `left_workspace_key`, `right_workspace_key`, `up_workspace_key`, `down_workspace_key` | Honored |
 | `move_window_workspace_1_key` to `_12_key`, `move_window_next_workspace_key`, `move_window_prev_workspace_key`, `move_window_left_workspace_key`, `move_window_right_workspace_key`, `move_window_up_workspace_key`, `move_window_down_workspace_key` | Honored |
 | `add_workspace_key`, `add_adjacent_workspace_key`, `del_workspace_key`, `del_active_workspace_key` | Honored |
 | `move_window_to_monitor_*_key` | Not honored: the page is one monitor |
-| `up_key`, `down_key`, `left_key`, `right_key`, `cancel_key` | Honored inside a keyboard move, resize or cycle |
+| `up_key`, `down_key`, `left_key`, `right_key`, `cancel_key` | Partly: honored inside the cycle popup; a keyboard move or resize takes the arrow keys and Escape themselves, the defaults of these bindings |
 
 libxfce4ui's default tree also binds `move_window_left_key`,
 `move_window_right_key` and `move_window_up_key`, which name no action xfwm4

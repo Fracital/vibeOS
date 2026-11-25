@@ -9,7 +9,7 @@ import { createDocklikeTaskbar } from './docklike';
 import {createXfceLayoutController} from './xfceLayout';
 import {createDesktopContextMenu} from './desktopContextMenu';
 import {createPanelContextMenu, createPanelPopup} from './panelContextMenu';
-import {createWindowContextMenu} from './windowContextMenu';
+import {createWindowContextMenu, type WindowContextMenu} from './windowContextMenu';
 import {startMoveResize} from './windowMoveResize';
 import {mountDesktopIcons} from './desktopIcons';
 import {openFileManager} from './fileManager';
@@ -28,7 +28,7 @@ import {xfconf, normalizeShortcut} from './xfconf';
 import {createXfwmEngine} from './xfwmTheme';
 import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
 import type {Rect, TileMode} from './xfwmBehavior';
-import {xfwmActionFor, xfwmModalActionFor} from './xfwmShortcuts';
+import {xfwmActionFor} from './xfwmShortcuts';
 import type {XfwmAction} from './xfwmShortcuts';
 import type {XfwmEngine} from './xfwmTheme';
 import {installXsettings} from './gtkTheme';
@@ -152,7 +152,7 @@ interface XfwmWindowOps {
 	fill(axis: 'both' | 'horiz' | 'vert'): void;
 	raise(): void;
 	lower(): void;
-	keyboardMove(resize: boolean): void;
+	moveResize(mode: 'move' | 'resize'): void;
 	openMenu(): void;
 }
 const xfwmWindowOps = new WeakMap<HTMLElement, XfwmWindowOps>();
@@ -254,8 +254,6 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	let serial = 0;
 	// raise_on_focus: the pending delayed raise
 	let raiseTimer = 0;
-	// a keyboard move or resize, or the cycle popup, takes every key while it runs
-	let keyboardGrab: ((event: KeyboardEvent) => boolean) | null = null;
 	// wrap_workspaces and wrap_windows (workspaces.c, the edge windows of
 	// screen.c): wrap_resistance pointer motions against the left or right
 	// screen edge switch to the workspace beyond it, carrying a window that is
@@ -456,7 +454,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		let maximized = false;
 		let minimized = false;
 		let alwaysOnTop = false;
-		let cleanupWindowMenu = () => {};
+		let windowMenu: WindowContextMenu | null = null;
 		let restoreBounds: {left: number; top: number; width: number; height: number} | null = null;
 		let dockHandle: DockWindowHandle | null = null;
 		let unregisterDock = () => {};
@@ -542,7 +540,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			closed = true;
 			try { onDestroy?.(); } finally {
 				windowGeometryObserver.disconnect();
-				cleanupWindowMenu();
+				windowMenu?.dispose();
 				for(const cleanup of dragCleanups)cleanup();
 				unregisterDock();
 				windowHandles.delete(element);
@@ -864,7 +862,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				finish: () => focus(),
 			}, mode);
 		};
-		cleanupWindowMenu = createWindowContextMenu({
+		windowMenu = createWindowContextMenu({
 			window: element,
 			titlebar,
 			focus, minimize, close, toggleMaximize, toggleShade, toggleStick,
@@ -1023,45 +1021,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(!others.length)return;
 			element.style.zIndex = String(stackBase(element) + Math.min(...others) - 1);
 		};
-		// move_window_key and resize_window_key (clientMove () and
-		// clientResize () without a pointer): the arrow keys move or resize by
-		// 10 px, cancel_key puts the window back, Return or a click ends it
-		const keyboardMove = (resize: boolean): void => {
-			if(closed || maximized || keyboardGrab)return;
-			const before = saveBounds();
-			const state = resize ? 'vo-xfwm-resizing' : 'vo-xfwm-moving';
-			element.classList.add(state);
-			const end = (cancel: boolean): void => {
-				keyboardGrab = null;
-				document.removeEventListener('pointerdown', click, true);
-				element.classList.remove(state);
-				if(cancel)positionInsideDesktop(element, before.width, before.height, before.left, before.top, true);
-			};
-			const click = (): void => end(false);
-			keyboardGrab = (event) => {
-				const nav = xfwmModalActionFor(event);
-				const stepPx = 10;
-				const dx = nav === 'left_key' ? -stepPx : nav === 'right_key' ? stepPx : 0;
-				const dy = nav === 'up_key' ? -stepPx : nav === 'down_key' ? stepPx : 0;
-				if(nav === 'cancel_key')end(true);
-				else if(event.key === 'Enter' || event.key === ' ')end(false);
-				else if(dx || dy){
-					if(resize)positionInsideDesktop(element, element.offsetWidth + dx, element.offsetHeight + dy, element.offsetLeft, element.offsetTop);
-					else positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, element.offsetLeft + dx, element.offsetTop + dy);
-				}
-				return true;
-			};
-			document.addEventListener('pointerdown', click, true);
-		};
-		// popup_menu_key: the window menu below the menu button, as the
-		// button itself opens it (xfwmTheme.ts)
-		const openMenu = (): void => {
-			const bounds = titlebar.getBoundingClientRect();
-			titlebar.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: bounds.left, clientY: bounds.bottom}));
-		};
 		xfwmWindowOps.set(element, {
 			tile, toggleShade, shade, toggleStick, toggleAbove, toggleFullscreen, maximizeAxis, fill,
-			raise: raiseWindow, lower: lowerWindow, keyboardMove, openMenu,
+			raise: raiseWindow, lower: lowerWindow,
+			// the window menu's Move and Resize (windowMoveResize.ts) and its keyboard popup
+			moveResize, openMenu: () => windowMenu?.popupFromKeyboard(),
 		});
 		// the title bar double click (double_click_time, double_click_distance)
 		// does double_click_action, before a second press can start a move
@@ -1947,8 +1911,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				else ops.raise();
 				break;
 			}
-			case 'move_window_key': ops.keyboardMove(false); break;
-			case 'resize_window_key': ops.keyboardMove(true); break;
+			case 'move_window_key': ops.moveResize('move'); break;
+			case 'resize_window_key': ops.moveResize('resize'); break;
 			case 'popup_menu_key': ops.openMenu(); break;
 			case 'move_window_next_workspace_key': switchWorkspace(workspaces, workspaces.active() + 1, element); break;
 			case 'move_window_prev_workspace_key': switchWorkspace(workspaces, workspaces.active() - 1, element); break;
@@ -2000,8 +1964,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 		const target = event.target;
 		if(target instanceof Element && target.closest('.vo-xfce-shortcut-capture'))return;
-		if(keyboardGrab || cycle.isOpen()){
-			if((keyboardGrab?.(event) ?? cycle.keydown(event))){
+		// the cycle popup takes every key while it runs (a window menu Move or
+		// Resize takes them in windowMoveResize.ts before they get here)
+		if(cycle.isOpen()){
+			if(cycle.keydown(event)){
 				event.preventDefault();
 				event.stopPropagation();
 			}

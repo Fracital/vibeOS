@@ -314,7 +314,14 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 	window.addEventListener('resize', dismiss);
 };
 
-export const createWindowContextMenu = (options: WindowContextMenuOptions): (() => void) => {
+export interface WindowContextMenu {
+	// xfwm4's popup_menu_key (Alt+Space by default): src/dom/desktop.ts runs it from the
+	// binding on the Keyboard tab of xfwm4-settings, so a rebound key opens the menu instead
+	popupFromKeyboard(): void;
+	dispose(): void;
+}
+
+export const createWindowContextMenu = (options: WindowContextMenuOptions): WindowContextMenu => {
 	const workspaceRows = (): Row[] => {
 		const workspaces = getWorkspaces();
 		if (!workspaces) return [];
@@ -370,20 +377,17 @@ export const createWindowContextMenu = (options: WindowContextMenuOptions): (() 
 		// a contextmenu event that a press fired has buttons set; the title icon's synthetic one does not
 		open(event.clientX, event.clientY, false, event.buttons ? { x: event.clientX, y: event.clientY } : null);
 	};
-	// xfwm4's default popup_menu_key, Alt+Space, opens the active window's menu under its title.
-	const keydown = (event: KeyboardEvent): void => {
-		if (event.code !== 'Space' || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return;
-		if (!options.window.classList.contains('vo-active') || options.window.closest('[inert]') || current) return;
-		event.preventDefault();
-		event.stopPropagation();
-		const title = options.titlebar.getBoundingClientRect();
-		open(title.left, title.bottom, true, null);
-	};
 	options.titlebar.addEventListener('contextmenu', context);
-	document.addEventListener('keydown', keydown, true);
-	return () => {
-		if (current?.window === options.window) current.dismiss();
-		options.titlebar.removeEventListener('contextmenu', context);
-		document.removeEventListener('keydown', keydown, true);
+	return {
+		// the active window's menu under its title, with the first item selected
+		popupFromKeyboard() {
+			if (!options.window.classList.contains('vo-active') || options.window.closest('[inert]') || current) return;
+			const title = options.titlebar.getBoundingClientRect();
+			open(title.left, title.bottom, true, null);
+		},
+		dispose() {
+			if (current?.window === options.window) current.dismiss();
+			options.titlebar.removeEventListener('contextmenu', context);
+		},
 	};
 };
