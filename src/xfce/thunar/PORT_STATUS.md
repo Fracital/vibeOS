@@ -83,3 +83,5 @@ No switch or activation suppression until the descriptor and real service are re
 - Coordinator correction (2026-11-25): own only upstream bus names org.xfce.FileManager, org.xfce.Thunar, org.freedesktop.FileManager1. org.xfce.Trash is exported at /org/xfce/FileManager. vgtk registers thunar as boot persistent with multiple child views after pixel reference matrix; js-dbus-bus owns activation suppression.
 
 - Preferences slice: all 100 non-VTE upstream property specs, typed xfconf get/set/reset, legacy config migration and remote change notifications. Node 18/18 overall and strict noEmit. Full GLib enum transforms, legacy XfceRc locale/escape behavior and live wasm interop still pending. VTE excluded by wasm build flags.
+
+- Local file slice: partial thunar-file.c cache with weak identity, concurrent lookup coalescing, guest stat, URI canonicalization, hidden/backup flags and metadata reload/eviction. Remote, trash, symlinks, special names, monitoring and exact GIO errors still pending. Node 21/21 overall and strict noEmit.
