@@ -3,8 +3,9 @@
 // Copyright (C) 2002-2003 Jasper Huijsmans (huysmans@users.sourceforge.net)
 // Copyright (C) 2003 Benedikt Meurer <benedikt.meurer@unix-ag.uni-siegen.de>
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Partial port: selection, list updates and timer interval state.
-// Deferred: GObject bindings, filesystem enumeration/watch, and actual timer scheduling.
+// Selection and timer interval state. GObject properties, guest directory
+// monitoring and timer scheduling are bound in backdrop/runtime.ts.
+// GLib filename collation and PRNG equivalence remain unverified.
 import { CyclePeriod, ImageStyle } from './types.ts';
 
 export class XfdesktopBackdropCycler {
@@ -36,6 +37,10 @@ export class XfdesktopBackdropCycler {
 			index = foundList.indexOf(file);
 		}
 		if (index !== -1) foundList.splice(index, 1);
+	}
+
+	hasImages(): boolean {
+		return this.imageFiles.length !== 0 || this.usedImageFiles.length !== 0;
 	}
 
 	private sortImageList(): void {

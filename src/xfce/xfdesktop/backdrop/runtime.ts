@@ -43,7 +43,7 @@ export class BackdropRuntime {
 				this.ownImageChange = undefined;
 				return;
 			}
-			this.schedule(() => this.refresh());
+			this.schedule(() => this.refresh(path.slice(this.prefix.length)));
 		});
 		await this.refresh();
 	}
@@ -54,7 +54,11 @@ export class BackdropRuntime {
 		}).catch(this.reportError);
 	}
 
-	private async refresh(): Promise<void> {
+	private async refresh(changed?: string): Promise<void> {
+		const wasEnabled = this.cycler.isEnabled();
+		const oldEnabled = this.cycler.enabled;
+		const oldPeriod = this.cycler.period;
+		const oldTimer = this.cycler.timer;
 		const settings = createBackdrop(this.channel, this.prefix);
 		const filename = settings.imageFilename ?? '/usr/share/backgrounds/xfce/xfce-verticals.png';
 		this.cycler.setImageStyle(settings.imageStyle);
@@ -62,25 +66,36 @@ export class BackdropRuntime {
 		this.cycler.setEnabled(this.channel.getCached(this.prefix + '/backdrop-cycle-enable', false) ?? false);
 		this.cycler.setPeriod(this.channel.getCached<CyclePeriod>(this.prefix + '/backdrop-cycle-period', CyclePeriod.Minutes) ?? CyclePeriod.Minutes);
 		this.cycler.setRandomOrder(this.channel.getCached(this.prefix + '/backdrop-cycle-random-order', false) ?? false);
-		const directory = settings.imageStyle === ImageStyle.None ? '' : filename.slice(0, filename.lastIndexOf('/')) || '/';
+		const directory = filename.slice(0, filename.lastIndexOf('/')) || '/';
 		if (directory !== this.directory) {
 			this.unwatch?.();
 			this.unwatch = undefined;
 			this.directory = directory;
 			this.files.clear();
-			if (directory) this.unwatch = this.fs.watch(directory, () => this.schedule(async () => {
+		}
+		// Upstream keeps a directory monitor even while cycling is disabled.
+		// If it is absent, only create it when an image style is in use.
+		if (directory && !this.unwatch && settings.imageStyle !== ImageStyle.None) {
+			this.unwatch = this.fs.watch(directory, () => this.schedule(async () => {
 				await this.reloadFiles();
 				await this.render();
 			}));
 		}
 		await this.reloadFiles();
-		this.setTimer(this.cycler.setTimer(this.channel.getCached(this.prefix + '/backdrop-cycle-timer', 10) ?? 10));
+		const timer = this.channel.getCached(this.prefix + '/backdrop-cycle-timer', 10) ?? 10;
+		// Color and random-order changes do not restart the timer. Only
+		// upstream's timer-setting bindings and external last-image do.
+		if (changed === undefined || changed === '/last-image' || changed === '/backdrop-cycle-timer'
+			|| oldPeriod !== this.cycler.period || oldEnabled !== this.cycler.enabled
+			|| (!wasEnabled && this.cycler.isEnabled()) || oldTimer !== timer) {
+			this.setTimer(this.cycler.setTimer(timer));
+		}
 		await this.render();
 	}
 
 	private async reloadFiles(): Promise<void> {
 		if (!this.directory || !this.cycler.isEnabled()) {
-			this.files.clear();
+			if (!this.cycler.enabled) this.files.clear();
 			return;
 		}
 		const names = await this.fs.readDir(this.directory);
@@ -98,7 +113,12 @@ export class BackdropRuntime {
 		for (const file of this.files) if (!files.has(file)) this.cycler.fileDeleted(file);
 		for (const file of files) if (!this.files.has(file)) this.cycler.fileCreated(file, true);
 		this.cycler.loadImageFiles([...files]);
+		const changed = this.files.size !== files.size || [...files].some(file => !this.files.has(file));
 		this.files = files;
+		if (changed) {
+			if (!this.cycler.hasImages()) this.setTimer(0);
+			else if (this.timer === undefined) this.setTimer(this.cycler.setTimer(this.cycler.timer));
+		}
 	}
 
 	private setTimer(seconds: number): void {

@@ -525,3 +525,54 @@ test('icon label rectangle and item extents follow upstream integer geometry', (
 	assert.ok(!rectangleContains(extents.icon,75,6));
 	assert.ok(rectangleIntersects(extents.text,{x:0,y:60,width:12,height:1}));
 });
+
+test('wallpaper cycle timer survives unrelated properties and restarts after new image creation', async t => {
+	const prefix = '/backdrop/screen0/monitorBroadway-0/workspace0';
+	const props = new Map([
+		[prefix + '/last-image', '/wall/a.png'],
+		[prefix + '/backdrop-cycle-enable', true],
+		[prefix + '/backdrop-cycle-period', CyclePeriod.Seconds],
+		[prefix + '/backdrop-cycle-timer', 10],
+	]);
+	let onChange, watcher, files = ['a.png', 'b.png'];
+	const flush = () => new Promise(resolve => setImmediate(resolve));
+	const channel = {
+		prefetch: async () => {},
+		getCached: (key, fallback) => props.get(key) ?? fallback,
+		connect: (_, cb) => { onChange = cb; return 1; },
+		disconnect() {},
+		async setProperty(key, value) { props.set(key, value); onChange(channel, key, value); },
+	};
+	const fs = {
+		watch: (_, cb) => { watcher = cb; return () => {}; },
+		readDir: async () => files,
+		stat: async () => ({ directory: false, mimeType: 'image/png' }),
+		openUrl: async name => ({ url: name, releaseId: name }),
+		releaseUrl() {},
+	};
+	const errors = [];
+	t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+	const runtime = new BackdropRuntime(channel, fs, prefix, () => {}, error => errors.push(error));
+	try {
+		await runtime.start();
+		t.mock.timers.tick(6000);
+		await channel.setProperty(prefix + '/color-style', 1);
+		await flush();
+		t.mock.timers.tick(4000);
+		await flush();
+		assert.equal(props.get(prefix + '/last-image'), '/wall/b.png');
+		files = [];
+		watcher();
+		await flush();
+		t.mock.timers.tick(20000);
+		await flush();
+		assert.equal(props.get(prefix + '/last-image'), '/wall/b.png');
+		files = ['c.png'];
+		watcher();
+		await flush();
+		t.mock.timers.tick(10000);
+		await flush();
+		assert.equal(props.get(prefix + '/last-image'), '/wall/c.png');
+		assert.deepEqual(errors, []);
+	} finally { runtime.dispose(); }
+});
