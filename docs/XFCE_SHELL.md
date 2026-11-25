@@ -100,6 +100,19 @@ other native-only operations return an Xfw error instead of silently doing
 nothing. The bridge is production window-manager API, not a smoke-only control
 surface.
 
+The tasklist decides on a click from its own copy of the state: it minimizes
+a window that `xfw_window_is_active ()` reports active and activates any
+other. Two sources move that state, the page's `windows()` rows and
+broadwayd's stacking messages, which name broadwayd's focused toplevel. While
+an HTML window is active, broadwayd's focus is on no toplevel or rests on
+xfdesktop's DESKTOP window or a panel, so `toplevel_stacking ()` keeps the
+HTML window active unless a normal GTK window takes the focus. The page's rows
+are applied at `G_PRIORITY_HIGH`, before GDK input that arrived after them.
+Before 2026-11-25 a stacking message that arrived after the page's row cleared
+the activation, and a tasklist click then activated the active HTML window
+instead of minimizing it (the shell smoke's "native tasklist to minimize
+vibeBrowser" timeout).
+
 ## Applications Menu
 
 The native panel reads the same applications folder as the legacy menu. Native

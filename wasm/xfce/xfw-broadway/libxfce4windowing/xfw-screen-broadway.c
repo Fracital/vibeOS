@@ -666,7 +666,11 @@ shell_push(ShellOp *op) {
     }
     g_mutex_unlock(&shell_mu);
     if (schedule) {
-        g_main_context_invoke(context, shell_drain, NULL);
+        /* above GDK's input (G_PRIORITY_DEFAULT): the page posts the state
+         * a click changed before the next click reaches this process, and
+         * at equal priority the tasklist could handle that click first,
+         * with the old active window */
+        g_main_context_invoke_full(context, G_PRIORITY_HIGH, shell_drain, NULL, NULL);
     }
 }
 
@@ -803,6 +807,21 @@ toplevel_stacking(gpointer data, guint32 active_id, guint32 screen_width, guint3
     if (active_id != bscreen->active_id) {
         XfwWindowBroadway *previous = g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(bscreen->active_id));
         XfwWindowBroadway *active = g_hash_table_lookup(bscreen->windows_by_id, GUINT_TO_POINTER(active_id));
+
+        /* broadwayd only knows its own toplevels. While an HTML window is
+         * active its focus is on none of them (0) or rests on xfdesktop's
+         * DESKTOP or a panel, which an X11 window manager never makes the
+         * active window. The page's native-shell state owns the HTML
+         * window's activation: taking either here cleared it whenever this
+         * message arrived after the page's, and the tasklist then activated
+         * the active HTML window on a click instead of minimizing it. Only a
+         * normal GTK window that takes the focus takes the activation. */
+        if (previous != NULL && _xfw_window_broadway_get_host_id(previous) != NULL
+            && (active == NULL
+                || xfw_window_get_window_type(XFW_WINDOW(active)) == XFW_WINDOW_TYPE_DESKTOP
+                || xfw_window_get_window_type(XFW_WINDOW(active)) == XFW_WINDOW_TYPE_DOCK)) {
+            return;
+        }
 
         bscreen->active_id = active_id;
         /* the new window first, so XfwScreen::active-window-changed is
