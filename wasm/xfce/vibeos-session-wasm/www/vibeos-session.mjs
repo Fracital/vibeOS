@@ -98,6 +98,19 @@ const log = (text)=>{
 	record(text);
 };
 
+// The boot programs' modules, compiled from the first moment of the page:
+// ProcKernel compiles a module only when the first process of it asks
+// (proc-kernel.mjs compiled ()), so xfconfd, the panel and xfdesktop each
+// waited 140 ms (Chromium) to 340 ms (Firefox) for gtk-shell.wasm or
+// xfconfd.wasm after the bus and the home directory were up. Compiling
+// runs off the main thread and overlaps the root file system load.
+const earlyModules = new Map(['xfconfd.wasm', 'gtk-shell.wasm', 'xfconf-query.wasm'].map((file)=>{
+	const url = new URL(file, location.href).href;
+	const module = WebAssembly.compileStreaming(fetch(url));
+	module.catch(()=>{});
+	return [url, module];
+}));
+
 let programs = null;
 let rootfs = null;
 let files = null;
@@ -549,6 +562,11 @@ async function main() {
 		pthreadUrl: new URL('pthread-port.js', location.href).href,
 		system: systemFacts()
 	});
+	// a failed early compile is forgotten, as in compiled (): the process compiles again
+	for(const [url, module] of earlyModules) {
+		kernel.modules.set(url, module);
+		module.catch(()=>kernel.modules.delete(url));
+	}
 	// with ?wm=1 the window manager is vibeOS's xfwm4 port on the parent
 	// page (src/dom/gtkWm.ts): a process of the system without a program
 	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'] });
