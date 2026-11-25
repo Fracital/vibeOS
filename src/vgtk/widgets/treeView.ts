@@ -2,6 +2,7 @@
 // DOM rows and headers replace GDK drawing; model identity persists across reordering.
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
+import { pangoMarkup } from './label';
 import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
 
 export class GtkTreeViewColumn extends GObject {
@@ -162,19 +163,41 @@ export class GtkTreeView extends GtkWidget {
 						};
 						cell.append(expander);
 					}
+					const contents = document.createElement('div');
+					contents.style.display = 'flex';
+					contents.style.alignItems = 'center';
+					contents.style.justifyContent = Number(column.getProperty('xalign')) >= 0.5 ? 'flex-end' : 'flex-start';
+					contents.style.gap = Math.max(0, Number(column.getProperty('spacing') ?? 0)) + 'px';
 					const icon = column.getProperty<number | undefined>('iconColumn');
 					if (icon !== undefined && model.get(iter, icon)) {
 						const image = document.createElement('img');
 						image.src = String(model.get(iter, icon));
 						image.alt = '';
-						cell.append(image);
+						const size = Number(column.getProperty('iconSize'));
+						if (Number.isFinite(size) && size > 0) {
+							image.style.width = size + 'px';
+							image.style.height = size + 'px';
+							image.style.objectFit = 'contain';
+						}
+						image.style.flexShrink = '0';
+						contents.append(image);
 					}
-					cell.append(document.createTextNode(String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '')));
+					const label = document.createElement('span');
+					label.style.whiteSpace = 'pre-wrap';
+					const markup = column.getProperty<number | undefined>('markupColumn');
+					if (markup !== undefined) label.append(pangoMarkup(String(model.get(iter, markup) ?? ''), document));
+					else label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
+					contents.append(label);
+					cell.append(contents);
 					cell.ondblclick = event => { if (this.startEditing(model.getPath(iter), column)) event.stopPropagation(); };
 				}
-				row.onclick = event => this.select(iter, event.ctrlKey || event.metaKey);
+				row.onclick = event => {
+					this.select(iter, event.ctrlKey || event.metaKey);
+					if (this.getProperty('activate-on-single-click') && event.detail <= 1)
+						this.emit('row-activated', model.getPath(iter), columns[0]);
+				};
 				row.oncontextmenu = () => { if (!this.selected.has(iter)) this.select(iter, false); };
-				row.ondblclick = () => this.emit('row-activated', model.getPath(iter), columns[0]);
+				row.ondblclick = () => { if (!this.getProperty('activate-on-single-click')) this.emit('row-activated', model.getPath(iter), columns[0]); };
 				if (this.expanded.has(iter)) visit(iter, depth + 1);
 			}
 		};

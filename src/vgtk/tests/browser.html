@@ -113,6 +113,19 @@ try {
 	assert(sort === 1, 'column sort signal');
 	tree.collapseAll();
 	assert(tree.element.querySelectorAll('tbody tr').length === 2, 'tree collapse');
+	const compositeModel = new GtkListStore();
+	compositeModel.append(['plain', '<b>title</b>\n<small>description</small>', 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7']);
+	const compositeTree = new GtkTreeView({model:compositeModel,visible:true,'activate-on-single-click':true});
+	compositeTree.appendColumn(new GtkTreeViewColumn({textColumn:0,markupColumn:1,iconColumn:2,iconSize:32,spacing:2}));
+	box.add(compositeTree);
+	await Promise.resolve();
+	const compositeRow = compositeTree.element.querySelector('tbody tr');
+	assert(compositeRow.textContent === 'title\ndescription' && compositeRow.querySelector('img').style.width === '32px','tree composite markup and icon');
+	let compositeActivated = 0;
+	compositeTree.connect('row-activated',()=>compositeActivated++);
+	compositeRow.click();
+	assert(compositeActivated === 1,'tree single-click activation');
+
 	const list = new GtkListStore();
 	list.append(['<b>item</b>']);
 	const icons = new GtkIconView({ model: list, 'markup-column': 0, visible: true });
