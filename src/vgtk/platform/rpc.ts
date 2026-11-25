@@ -3,7 +3,7 @@
 // filesystem) and transferred guest ports are never relayed by this channel.
 type Wire =
 	| { kind: 'request'; id: number; method: string; args: unknown[] }
-	| { kind: 'response'; id: number; value?: unknown; error?: {name:string;message:string;code?:string|number;errno?:string|number} }
+	| { kind: 'response'; id: number; value?: unknown; error?: {name:string;message:string;code?:string|number;errno?:string|number;syscall?:string;path?:string} }
 	| { kind: 'event'; method:string; args:unknown[] };
 interface Endpoint {
 	postMessage(value: unknown, transfer?: Transferable[]): void;
@@ -53,7 +53,7 @@ export class NativeRpc {
 			const pending=this.pending.get(message.id);
 			if(!pending)return;
 			this.pending.delete(message.id);clearTimeout(pending.timer);
-			if(message.error){const error=Error(message.error.message);error.name=message.error.name;if(message.error.code!==undefined)Object.assign(error,{code:message.error.code});if(message.error.errno!==undefined)Object.assign(error,{errno:message.error.errno});pending.reject(error);}
+			if(message.error){const error=Error(message.error.message);error.name=message.error.name;if(message.error.code!==undefined)Object.assign(error,{code:message.error.code});if(message.error.errno!==undefined)Object.assign(error,{errno:message.error.errno});if(message.error.syscall!==undefined)Object.assign(error,{syscall:message.error.syscall});if(message.error.path!==undefined)Object.assign(error,{path:message.error.path});pending.reject(error);}
 			else pending.resolve(message.value);
 		}else if(message.kind==='request'){
 			try{
@@ -63,9 +63,9 @@ export class NativeRpc {
 				if(this.dead)return;
 				this.endpoint.postMessage({kind:'response',id:message.id,value:result instanceof RpcTransfer?result.value:result},result instanceof RpcTransfer?result.transfer:[]);
 			}catch(cause){
-				const detail=cause as {code?:unknown;errno?:unknown}|null;
+				const detail=cause as {code?:unknown;errno?:unknown;syscall?:unknown;path?:unknown}|null;
 				const scalar=(value:unknown)=>typeof value==='number'||typeof value==='string'?value:undefined;
-				if(!this.dead)this.endpoint.postMessage({kind:'response',id:message.id,error:{name:cause instanceof Error?cause.name:'Error',message:cause instanceof Error?cause.message:String(cause),code:scalar(detail?.code),errno:scalar(detail?.errno)}});
+				if(!this.dead)this.endpoint.postMessage({kind:'response',id:message.id,error:{name:cause instanceof Error?cause.name:'Error',message:cause instanceof Error?cause.message:String(cause),code:scalar(detail?.code),errno:scalar(detail?.errno),syscall:typeof detail?.syscall==='string'?detail.syscall:undefined,path:typeof detail?.path==='string'?detail.path:undefined}});
 			}
 		}else if(message.kind==='event'){
 			for(const handler of [...(this.events.get(message.method)??[])])try{await handler(...message.args);}catch(error){console.error('Native RPC event',message.method,error);}

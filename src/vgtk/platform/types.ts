@@ -14,6 +14,8 @@ export interface Bus {
 export interface FileInfo {
 	size: number; mtime: number; directory: boolean;
 	mimeType?: string; executable?: boolean; hidden?: boolean; readonly?: boolean; uid?: number; gid?: number;
+	mode?:number; atime?:number; ctime?:number; inode?:number; nlink?:number; symlink?:boolean; symlinkTarget?:string;
+	kind?:'unknown'|'regular'|'directory'|'symbolic-link'|'special'|'shortcut'|'mountable';
 }
 export interface FileUrl { url: string; releaseId: string }
 export interface ThumbnailService {
@@ -24,6 +26,8 @@ export interface FileSystem {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;
 	stat(path: string): Promise<FileInfo>;
+	lstat?(path:string):Promise<FileInfo>;
+	readlink?(path:string):Promise<string>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
 	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
 	sync?(path: string): Promise<void>;
