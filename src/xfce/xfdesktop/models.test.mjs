@@ -672,3 +672,35 @@ test('desktop menu lifecycle matches show and icon setting resets and lazy Garco
 	menu.cleanup(channel);
 	assert.equal(disconnected, 1); assert.equal(unsubscribed, 1);
 });
+
+import { WindowListMenu, windowlistPopulate } from './windowlist.ts';
+
+test('window list lifecycle resets visibility and disconnects only its own channel', () => {
+	let handler, disconnects = 0, updates = 0;
+	const channel = { getCached: (path, fallback) => path === '/windowlist-menu/show' ? false : fallback, connect: (_, cb) => { handler = cb; return 1; }, disconnect: () => disconnects++ };
+	const menu = new WindowListMenu(() => updates++);
+	menu.init(channel);
+	assert.equal(menu.settings().show, false);
+	handler(channel, '/windowlist-menu/show', undefined);
+	assert.equal(menu.settings().show, true);
+	handler(channel, '/windowlist-menu/show-icons', false);
+	assert.equal(updates, 2);
+	assert.equal(windowlistPopulate(null, [], false), null);
+	assert.equal(windowlistPopulate([], [], true)[1].label, 'Window List');
+	menu.cleanup({});
+	assert.equal(disconnects, 0);
+	menu.cleanup(channel);
+	assert.equal(disconnects, 1);
+});
+
+test('authoritative window state overrides stale window list and sorts by actual stacking index', () => {
+	const windows = [{id:'a', title:'A', workspace:0, minimized:false}, {id:'b', title:'B', workspace:0}, {id:'c', title:'C', workspace:0}];
+	const states = new Map([
+		['a', {id:'a', workspace:0, stackingIndex:3, shaded:true, minimized:true, skipTaskbar:false, skipPager:false}],
+		['b', {id:'b', workspace:0, stackingIndex:0, shaded:false, minimized:false, skipTaskbar:false, skipPager:false}],
+		['c', {id:'c', workspace:0, stackingIndex:1, shaded:false, minimized:false, skipTaskbar:false, skipPager:true}],
+	]);
+	const provider = {get: id => states.get(id), list: () => [...states.values()], subscribe: () => () => {}};
+	const list = {list: () => windows, listWorkspaces: () => [{id:0,name:'One'}], getWorkspace: () => 0};
+	assert.deepEqual(buildWindowListMenu(list, windowListSettings((_, fallback) => fallback), provider).map(i=>i.label), ['One','B','=A=']);
+});

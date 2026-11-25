@@ -19,7 +19,8 @@ import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } f
 import { IconPositionStore } from './icon-position-store.ts';
 import { buildTransferFileLists, fileIsExecutable, fileUri, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
-import { windowListSettings } from './windowlist.ts';
+import { WindowListMenu } from './windowlist.ts';
+import { windowStateProvider } from './window-state.ts';
 import { handleOption, parseRemoteOptions } from './options.ts';
 import type { Rgba } from './backdrop/types.ts';
 import type { ActionIntent, DesktopIcon, DesktopFrame, DropIntent, DesktopBackdrop, MenuCache } from './messages.ts';
@@ -91,6 +92,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	private templateWatches: (() => void)[] = [];
 	private menuCache?: MenuCache;
 	private readonly desktopMenu: DesktopMenu;
+	private readonly windowListMenu: WindowListMenu;
 	private folder = '';
 	private home = '';
 	private revision = 0;
@@ -105,12 +107,13 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.services = context.services;
 		this.channel = this.services.xfconf.channel('xfce4-desktop');
 		this.desktopMenu = new DesktopMenu(this.services.garcon, () => this.queueMenu());
+		this.windowListMenu = new WindowListMenu(() => this.queueMenu());
 		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, '');
 		this.windowModel = new XfdesktopWindowIconModel(this.services.windows, () => {
 			this.queueRefresh();
 			this.queueMenu();
 		});
-		this.windowManager = new XfdesktopWindowIconManager(this.windowModel, this.services.windows);
+		this.windowManager = new XfdesktopWindowIconManager(this.windowModel, this.services.windows, windowStateProvider(this.services));
 	}
 
 	private reportError = (error: unknown): void => {
@@ -133,6 +136,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
 		await this.channel.prefetch('/');
 		this.desktopMenu.init(this.channel);
+		this.windowListMenu.init(this.channel);
+		this.cleanups.push(() => this.desktopMenu.cleanup(this.channel), () => this.windowListMenu.cleanup(this.channel));
 		this.folder = await userDirectory(this.services, this.home, configHome, 'DESKTOP');
 		this.templatesDir = await userDirectory(this.services, this.home, configHome, 'TEMPLATES');
 		this.positions = new IconPositionStore(this.services.fs, configHome + '/xfce4/desktop/icons.screen0.yaml', this.reportError);
@@ -144,7 +149,6 @@ export class XfdesktopWorker implements WorkerProgram {
 				this.queueRefresh();
 				this.queueMenu();
 			}
-			if (path.startsWith('/windowlist-menu/')) this.queueMenu();
 			if (path.startsWith('/backdrop/')) {
 				this.queueRefresh();
 				this.queueMenu();
@@ -152,7 +156,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		});
 		this.cleanups.push(() => this.channel.disconnect(signal));
 		this.cleanups.push(this.services.display.subscribe(() => this.queueRefresh()));
-		this.cleanups.push(() => this.desktopMenu.cleanup(this.channel));
+		const provider = windowStateProvider(this.services);
+		if (provider) this.cleanups.push(provider.subscribe(() => { this.queueMenu(); this.queueRefresh(); }));
 		this.cleanups.push(this.services.icons.subscribe(() => {
 			this.fileModel?.scheduleReload();
 			this.queueMenu();
@@ -346,7 +351,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		const canCycle = [...this.states.values()].some(state => this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false));
 		const result = await buildMenuCache(this.services, {
 			showApps: this.desktopMenu.show, showAppIcons: this.desktopMenu.showIcons, desktopMenu: this.desktopMenu,
-			windowList: windowListSettings((path, fallback) => this.setting(path, fallback)),
+			windowList: this.windowListMenu.settings(),
 			canCycle, canPaste: false, templates: this.templatesDir !== this.home ? this.templatesDir : undefined,
 		});
 		if (this.disposed) return;

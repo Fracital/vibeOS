@@ -2,6 +2,8 @@
 // libxfce4windowingui/xfw-window-list-menu.c, populate_window_list_menu.
 // SPDX-License-Identifier: GPL-2.0-or-later
 import type { WindowList, WindowInfo } from '../../vgtk/platform/types.ts';
+import type { XfconfChannel } from '../../vgtk/platform/index.ts';
+import { stackedWindows, type WindowStateProvider } from './window-state.ts';
 import type { MenuItem } from './messages.ts';
 
 export function windowListSettings(get: (path: string, fallback: boolean) => boolean) {
@@ -18,18 +20,61 @@ export function windowListSettings(get: (path: string, fallback: boolean) => boo
 	};
 }
 
+// windowlist_init, windowlist_show_setting_changed, windowlist_cleanup.
+export class WindowListMenu {
+	private channel?: XfconfChannel;
+	private signal?: number;
+	private show = true;
+
+	constructor(private readonly changed: () => void) {}
+
+	init(channel?: XfconfChannel): void {
+		if (!channel) return;
+		this.channel = channel;
+		this.show = channel.getCached<boolean>('/windowlist-menu/show', true) ?? true;
+		this.signal = channel.connect('property-changed', (_, path, value) => {
+			if (!path.startsWith('/windowlist-menu/')) return;
+			if (path === '/windowlist-menu/show') this.showSettingChanged(value);
+			else this.changed();
+		});
+	}
+
+	showSettingChanged(value: unknown): void {
+		this.show = typeof value === 'boolean' ? value : true;
+		this.changed();
+	}
+
+	settings(): ReturnType<typeof windowListSettings> {
+		return { ...windowListSettings((path, fallback) => this.channel?.getCached<boolean>(path, fallback) ?? fallback), show: this.show };
+	}
+
+	cleanup(channel?: XfconfChannel): void {
+		if (!this.channel || this.channel !== channel) return;
+		if (this.signal !== undefined) channel?.disconnect(this.signal);
+		this.channel = undefined;
+		this.signal = undefined;
+	}
+}
+
+export function windowlistPopulate(menu: MenuItem[] | null, windows: MenuItem[], show: boolean): MenuItem[] | null {
+	if (!show) return menu;
+	if (menu === null) return windows;
+	menu.push({ kind: 'separator' }, { kind: 'submenu', label: 'Window List', children: windows });
+	return menu;
+}
+
 type Settings = ReturnType<typeof windowListSettings>;
 type WindowMetadata = WindowInfo & { skipPager?: boolean; shaded?: boolean };
 
-export function buildWindowListMenu(service: Pick<WindowList, 'list' | 'listWorkspaces' | 'getWorkspace'>, settings: Settings): MenuItem[] {
+export function buildWindowListMenu(service: Pick<WindowList, 'list' | 'listWorkspaces' | 'getWorkspace'>, settings: Settings, provider?: WindowStateProvider): MenuItem[] {
 	if (!settings.show) return [];
 	const menu: MenuItem[] = [];
 	const active = service.getWorkspace();
-	const windows: readonly WindowMetadata[] = service.list();
+	const windows: readonly WindowMetadata[] = stackedWindows(service.list(), provider);
 	const urgent: MenuItem[] = [];
 	const windowItem = (win: WindowMetadata): MenuItem => {
 		const title = win.title || '(Unnamed window)';
-		const label = win.shaded ? '=' + title + '=' : win.minimized ? '[' + title + ']' : title;
+		const label = win.active ? title : win.shaded ? '=' + title + '=' : win.minimized ? '[' + title + ']' : title;
 		return { kind: 'item', label, action: 'window:' + win.id,
 			url: settings.icons ? win.icon : undefined, bold: win.active, italic: win.active };
 	};

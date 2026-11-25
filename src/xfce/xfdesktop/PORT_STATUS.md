@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 45
-- Not done (in scope): 943
+- Done: 48
+- Not done (in scope): 940
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -100,10 +100,12 @@ native-candidate-dialogs,matrix-14debcc-diffs}/.
 | firefox-2x-root-menu | 3730271 / 4096000 | 365729 |
 | firefox-2x-create-folder | 3141844 / 4096000 | 954156 |
 
-Window list now reads actual xfconf settings and lists workspace headings, pinned
-windows and urgent windows, with real workspace activation. Workspace group
-capabilities, add/remove actions, skip-pager/shaded metadata, stacking order
-and minimized icon saturation are still missing from the shared window host.
+Window list consumes PlatformServices.windowState (8931eb7) when installed,
+including authoritative stacking index, skipPager, shaded, minimized and
+workspace; changes refresh both window icons and menu. The old WindowList
+remains the base identity/title/icon source. Workspace-group capabilities
+and add/remove operations, minimized icon saturation and live provider
+verification remain outstanding. windowlist_populate is still not done.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
 then backdrop manager/cycler, file utils and other definitions in the source
@@ -130,9 +132,9 @@ No switch may suppress the wasm program before the real gates pass.
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
 | 64 | `windowlist_populate` | not done |  |
-| 113 | `windowlist_show_setting_changed` | not done |  |
-| 118 | `windowlist_init` | not done |  |
-| 129 | `windowlist_cleanup` | not done |  |
+| 113 | `windowlist_show_setting_changed` | done | windowlist.ts: WindowListMenu.showSettingChanged |
+| 118 | `windowlist_init` | done | windowlist.ts: WindowListMenu.init |
+| 129 | `windowlist_cleanup` | done | windowlist.ts: WindowListMenu.cleanup |
 
 ## src/xfce-desktop.c (53 functions)
 

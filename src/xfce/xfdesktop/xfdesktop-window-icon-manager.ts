@@ -3,14 +3,16 @@
 // Xfw monitor membership maps to intersections with the WM monitor bounds.
 import type { MonitorInfo } from '../../vgtk/display.ts';
 import type { WindowInfo, WindowList } from '../../vgtk/platform/index.ts';
+import { windowWithState, type WindowStateProvider } from './window-state.ts';
 import type { XfdesktopWindowIconModel, WindowModelItem } from './xfdesktop-window-icon-model.ts';
 
 export class XfdesktopWindowIconManager {
 	private monitorOverrides = new Map<string, string>();
 
-	constructor(private readonly model: XfdesktopWindowIconModel, private readonly windows: WindowList) {}
+	constructor(private readonly model: XfdesktopWindowIconModel, private readonly windows: WindowList, private readonly provider?: WindowStateProvider) {}
 
 	filterVisibleFunc(window: WindowInfo, monitor: MonitorInfo): boolean {
+		window = windowWithState(window, this.provider);
 		const activeWorkspace = this.windows.getWorkspace();
 		const override = this.monitorOverrides.get(window.id);
 		const onMonitor = override !== undefined ? override === monitor.id
