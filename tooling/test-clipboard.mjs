@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 // Node strips the TS types; resolve the extensionless desktop imports as Astro does.
 registerHooks({
 	resolve(specifier, context, nextResolve) {
-		if (specifier === './clipboardStore') return nextResolve('./clipboardStore.ts', context);
+		if (['./clipboardStore', './clipboardTransport'].includes(specifier)) return nextResolve(specifier + '.ts', context);
 		return nextResolve(specifier, context);
 	},
 });

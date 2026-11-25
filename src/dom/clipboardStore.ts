@@ -12,7 +12,7 @@ export interface SelectionData {
 export interface SelectionOwner {
 	id: string;
 	timestamp: number;
-	targets: readonly string[];
+	targets?: readonly string[];
 	convert(target: string): Promise<SelectionData | null>;
 	clear?(selection: SelectionName): void;
 }
@@ -59,7 +59,7 @@ export class ClipboardStore {
 
 	claim(selection: SelectionName, owner: SelectionOwner): SelectionClaim {
 		const previous = this.current(selection);
-		const claim = { selection, generation: ++this.generation, owner: { ...owner, targets: [...owner.targets] } };
+		const claim = { selection, generation: ++this.generation, owner: { ...owner, targets: owner.targets && [...owner.targets] } };
 		this.claims.set(selection, claim);
 		if (previous && previous.owner.id !== owner.id) previous.owner.clear?.(selection);
 		this.changed(selection, claim);
@@ -82,7 +82,7 @@ export class ClipboardStore {
 		const claim = this.current(selection);
 		if (!claim || (expected && claim !== expected)) return null;
 		const owner = claim.owner;
-		if (target === 'TARGETS') {
+		if (target === 'TARGETS' && owner.targets) {
 			return {
 				type: 'ATOM',
 				format: 32,

@@ -8,7 +8,7 @@ import {
 // Each connection is bound to a process by the display host, not by a
 // client-supplied PID. The local owner token identifies its GdkWindow.
 export type SelectionClientMessage =
-	| { type: 'selection-claim'; selection: SelectionName; owner: number; timestamp: number; targets: string[] }
+	| { type: 'selection-claim'; selection: SelectionName; owner: number; timestamp: number; targets?: string[] }
 	| { type: 'selection-release'; selection: SelectionName; owner: number }
 	| { type: 'selection-convert'; selection: SelectionName; target: string; request: number }
 	| { type: 'selection-reply'; request: number; data: SelectionData | null };
@@ -41,7 +41,10 @@ export class ClipboardTransport {
 		this.timeout = timeout;
 	}
 
-	connect(send: (message: SelectionHostMessage) => void): SelectionConnection {
+	connect(
+		send: (message: SelectionHostMessage) => void,
+		convert = (selection: SelectionName, target: string) => this.store.convert(selection, target),
+	): SelectionConnection {
 		const peer = ++this.nextPeer;
 		const owned = new Map<SelectionName, { owner: number; generation: number }>();
 		const pending = new Map<number, Pending>();
@@ -93,7 +96,9 @@ export class ClipboardTransport {
 							clear: () => {
 								owned.delete(selection);
 								cancel(selection, owner);
-								if (!closed) send({ type: 'selection-clear', selection, owner });
+								if (!closed) {
+									try { send({ type: 'selection-clear', selection, owner }); } catch { /* owner exited */ }
+								}
 							},
 						});
 						owned.set(selection, { owner, generation: claim.generation });
@@ -108,8 +113,10 @@ export class ClipboardTransport {
 						break;
 					}
 					case 'selection-convert':
-						void this.store.convert(message.selection, message.target).then((data) => {
-							if (!closed) send({ type: 'selection-result', request: message.request, data });
+						void convert(message.selection, message.target).catch(() => null).then((data) => {
+							if (!closed) {
+								try { send({ type: 'selection-result', request: message.request, data }); } catch { /* requester exited */ }
+							}
 						});
 						break;
 					case 'selection-reply':
