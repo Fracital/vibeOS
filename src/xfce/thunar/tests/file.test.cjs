@@ -211,3 +211,20 @@ test('thumbnail request states, missing ready cache entry and in-flight reset se
 	f.resetThumbnail(size);assert.equal(f.getThumbState(size),'unknown');
 	f.setIsThumbnail(true);assert.equal(await f.getThumbnailPath(size,async()=>null),'/image.png');f.dispose();
 });
+test('structured guest WASI errno maps to the GIO query error domain',()=>{
+	const cases=[
+		[44,'NOT_FOUND','No such file or directory'],[54,'NOT_DIRECTORY','Not a directory'],
+		[20,'EXISTS','File exists'],[31,'IS_DIRECTORY','Is a directory'],
+		[55,'NOT_EMPTY','Directory not empty'],[51,'NO_SPACE','No space left on device'],
+		[69,'READ_ONLY','Read-only file system'],[10,'BUSY','Device or resource busy'],
+		[75,'FAILED','Invalid cross-device link'],[19,'FAILED','Disk quota exceeded'],
+		[6,'WOULD_BLOCK','Resource temporarily unavailable']
+	];
+	for(const [errno,code,message] of cases){
+		const mapped=queryError(Object.assign(new Error('guest error'),{errno:-errno}),'/file');
+		assert.equal(mapped.code,code);
+		assert.equal(mapped.message,'Error when getting information for file \u201c/file\u201d: '+message);
+	}
+	const named=queryError(Object.assign(new Error('guest error'),{code:'ENOENT',errno:2}),'/file');
+	assert.equal(named.code,'NOT_FOUND');
+});

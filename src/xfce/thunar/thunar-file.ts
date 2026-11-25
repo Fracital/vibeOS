@@ -66,6 +66,7 @@ export class GioError extends Error {
 		super(message); this.name = 'GioError'; this.code = code; this.domain = domain;
 	}
 }
+// g_io_error_from_errno mapping for the guest WASI/musl errno set.
 const errnoInfo: Record<string, [string, string]> = {
 	ENOENT: ['NOT_FOUND', 'No such file or directory'],
 	ENOTDIR: ['NOT_DIRECTORY', 'Not a directory'],
@@ -76,11 +77,33 @@ const errnoInfo: Record<string, [string, string]> = {
 	EIO: ['FAILED', 'Input/output error'],
 	EINVAL: ['INVALID_ARGUMENT', 'Invalid argument'],
 	ENOSYS: ['NOT_SUPPORTED', 'Function not implemented'],
+	EEXIST: ['EXISTS', 'File exists'],
+	EISDIR: ['IS_DIRECTORY', 'Is a directory'],
+	ENOTEMPTY: ['NOT_EMPTY', 'Directory not empty'],
+	ENOSPC: ['NO_SPACE', 'No space left on device'],
+	EDQUOT: ['FAILED', 'Disk quota exceeded'],
+	EROFS: ['READ_ONLY', 'Read-only file system'],
+	EXDEV: ['FAILED', 'Invalid cross-device link'],
+	EBUSY: ['BUSY', 'Device or resource busy'],
+	EAGAIN: ['WOULD_BLOCK', 'Resource temporarily unavailable'],
+	EBADF: ['FAILED', 'Bad file descriptor'],
+	EFBIG: ['FAILED', 'File too large'],
+	EINTR: ['FAILED', 'Interrupted system call'],
+	ENOTSUP: ['NOT_SUPPORTED', 'Operation not supported'],
+	EOPNOTSUPP: ['NOT_SUPPORTED', 'Operation not supported'],
 };
+// NativeFS uses WASI numbering, not the Linux host errno values.
+const wasiErrno: Record<number,string> = {2:'EACCES',6:'EAGAIN',8:'EBADF',10:'EBUSY',19:'EDQUOT',20:'EEXIST',22:'EFBIG',27:'EINTR',28:'EINVAL',29:'EIO',31:'EISDIR',32:'ELOOP',37:'ENAMETOOLONG',44:'ENOENT',51:'ENOSPC',52:'ENOSYS',54:'ENOTDIR',55:'ENOTEMPTY',58:'ENOTSUP',63:'EPERM',69:'EROFS',75:'EXDEV'};
 function errnoOf(error: unknown): string | undefined {
-	if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') return error.code;
-	// The current vgtk RPC omits errno. Only accept the exact guest errno
-	// prefix format, never guess an errno from unstructured English prose.
+	if (typeof error === 'object' && error !== null) {
+		const detail = error as {code?:unknown;errno?:unknown};
+		if (typeof detail.code === 'string' && detail.code in errnoInfo) return detail.code;
+		if (typeof detail.errno === 'string' && detail.errno in errnoInfo) return detail.errno;
+		if (typeof detail.errno === 'number') return wasiErrno[Math.abs(detail.errno)];
+		if (typeof detail.code === 'number') return wasiErrno[Math.abs(detail.code)];
+	}
+	// Legacy guest errors may use the exact errno prefix. Do not guess an
+	// errno from unstructured English prose or reinterpret Linux host numbers.
 	return error instanceof Error ? /^([A-Z][A-Z0-9]+): /.exec(error.message)?.[1] : undefined;
 }
 export function queryError(error: unknown, path: string): unknown {
