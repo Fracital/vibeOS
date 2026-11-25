@@ -210,3 +210,24 @@ test('real folder enumeration filters by bytes and changes the actual workspace 
 	await state.xfdesktop_background_settings_destroy();
 	assert.deepEqual(errors,[]);
 });
+
+test('keyboard action map preserves all upstream sections, conflicts, clears and resets',async()=>{
+	const {DesktopAccelerators,sections,parseAccelMap}=require(base+'xfdesktop-keyboard-shortcuts.js');
+	const editor=require(base+'xfce-shortcuts-editor.js');
+	const {xfdesktop_keyboard_shortcut_settings_init}=require(base+'xfdesktop-keyboard-shortcuts-settings.js');
+	let saved='';const fs={async stat(){throw Error('missing');},watch(){return ()=>{};},async mkdir(){},async writeFileAtomic(path,bytes){assert.equal(path,'/home/user/.config/xfce4/desktop/accels.scm');saved=new TextDecoder().decode(bytes);}};
+	const model=new DesktopAccelerators(fs,{HOME:'/home/user'},()=>{});
+	await model.xfdesktop_keyboard_shortcuts_init();
+	assert.deepEqual(sections.map(s=>s.entries.length),[8,10,2,26]);
+	const path='<Actions>/XfceDesktop/reload';
+	assert.equal(await editor.xfce_shortcuts_editor_validate_shortcut(model,path,'F5'),'reload-1');
+	assert.equal(saved,'');
+	await editor.xfce_shortcuts_editor_validate_shortcut(model,path,'<Control>F8');
+	assert.equal(parseAccelMap(saved).get(path),'<Primary>F8');
+	await editor.xfce_shortcuts_editor_shortcut_clear_clicked(model,path);
+	assert.equal(parseAccelMap(saved).get(path),'');
+	await editor.xfce_shortcuts_editor_shortcut_reset_clicked(model,path);
+	assert.equal(xfdesktop_keyboard_shortcut_settings_init(model)[0].entries[0].accelerator,'<Primary>r');
+	assert.equal(parseAccelMap(saved).has(path),false);
+	await model.xfdesktop_keyboard_shortcuts_shutdown();
+});
