@@ -2,6 +2,8 @@
 #include "config.h"
 #include <cstdio>
 #include <string>
+#include <cstring>
+#include <vector>
 #include "ring.hh"
 #include "vterowdata.hh"
 
@@ -15,8 +17,9 @@ static void dump_row(VteRowData const* r) {
 int main(int argc, char** argv) {
     FILE* input = argc > 1 ? fopen(argv[1], "r") : nullptr;
     if (!input) return 2;
-    vte::base::Ring ring(40, false);
-    ring.set_visible_rows(40);
+    bool streams = argc > 2 && strcmp(argv[2],"streams")==0;
+    vte::base::Ring ring(streams ? 300 : 40, streams);
+    ring.set_visible_rows(streams ? 4 : 40);
     VteRowData scratch;
     _vte_row_data_init(&scratch);
     char op;
@@ -34,6 +37,53 @@ int main(int argc, char** argv) {
             case 'w':
                 fscanf(input,"%u%u%u",&pos,&bits,&col);
                 r=ring.index_writable(pos); r->attr.soft_wrapped=bits; r->attr.bidi_flags=col; break;
+            case 'h': {
+                char buf[256];
+                fscanf(input,"%255s",buf);
+                printf("link=%u ",ring.get_hyperlink_idx(strcmp(buf,"-")==0 ? nullptr : buf));
+                break;
+            }
+            case 'g': {
+                fscanf(input,"%u%u%u",&pos,&col,&bits);
+                char const* href=nullptr;
+                auto idx=ring.get_hyperlink_at_position(pos,col,bits!=0,&href);
+                printf("hover=%u,%s ",idx,href?href:"-");
+                break;
+            }
+            case 'u': {
+                fscanf(input,"%u%u%u",&pos,&col,&cp);
+                r=ring.index_writable(pos);
+                auto c=_vte_unistr_append_unichar(r->cells[col].c,cp);
+                auto width=r->cells[col].attr.columns();
+                for(unsigned i=0;i<width;i++)r->cells[col+i].c=c;
+                break;
+            }
+            case 'y': {
+                unsigned cols,n;
+                fscanf(input,"%u%u",&cols,&n);
+                std::vector<VteVisualPosition> markers(n);
+                std::vector<VteVisualPosition*> refs(n+1,nullptr);
+                for (unsigned i=0;i<n;i++) {
+                    fscanf(input,"%ld%ld",&markers[i].row,&markers[i].col);
+                    refs[i]=&markers[i];
+                }
+                ring.rewrap(cols,refs.data());
+                printf("markers=");
+                for(auto& m:markers)printf("%ld,%ld;",m.row,m.col);
+                printf(" ");
+                break;
+            }
+            case 'b': {
+                auto stream=g_memory_output_stream_new_resizable();
+                if(!ring.write_contents(stream,VTE_WRITE_DEFAULT,nullptr,nullptr))return 4;
+                printf("bytes=");
+                auto data=(const unsigned char*)g_memory_output_stream_get_data(G_MEMORY_OUTPUT_STREAM(stream));
+                auto size=g_memory_output_stream_get_data_size(G_MEMORY_OUTPUT_STREAM(stream));
+                for(unsigned i=0;i<size;i++)printf("%02x",data[i]);
+                printf(" ");
+                g_object_unref(stream);
+                break;
+            }
             case 'c':
                 fscanf(input,"%u",&pos); _vte_row_data_clear(ring.index_writable(pos)); break;
             case 'k':

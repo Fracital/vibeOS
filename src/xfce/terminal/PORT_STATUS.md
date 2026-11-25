@@ -90,3 +90,18 @@ Reproduce after coordinator approval:
 
 The frozen real-session reference for all eventual pixel gates is
 /home/dev/src/vibeos/.parity/ref-aefc3ef (read-only).
+
+### Stage 2: stream-backed ring and reflow, 2026-11-25
+
+Ported vteunistr.cc/h combining intern table, freeze/thaw, attribute change
+runs, hyperlink index translation, frozen row offsets, marker conversion,
+rewrap and writeContents. The underlying file/compression storage of
+vtestream.cc is still pending; current JS logical byte stream retains
+uncompressed bytes and advances its tail. Row/attribute records are
+managed JS values rather than packed native structs. This is not full
+line-by-line storage parity, but the differential tests compare the actual
+stream-backed wasm Ring on the same operations: frozen and writable
+rows, combining cells, hyperlinks, thaw, truncate, repeated reflow,
+marker coordinates and exported byte contents. 5/5 ring tests passed.
+The reference link uses the original terminal build's function-pointer
+cast emulation flags; without them GLib type registration trapped.

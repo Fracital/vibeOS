@@ -6,6 +6,7 @@ import { writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { Ring } from '../../../../.parity/ring-oracle/js/ring.js';
 import { Cell, CellAttr } from '../../../../.parity/ring-oracle/js/cell.js';
+import { appendUnichar } from '../../../../.parity/ring-oracle/js/vteunistr.js';
 import { RowData } from '../../../../.parity/ring-oracle/js/vterowdata.js';
 
 function dumpRow(r) {
@@ -17,14 +18,14 @@ function dump(ring) {
 	for(let i=ring.delta();i<ring.next();i++) rows.push(dumpRow(ring.index(i)));
 	return [[ring.delta(),ring.length(),ring.next()].join(','),...rows].join('|');
 }
-function runner() {
-	const ring = new Ring(40,false);
-	ring.setVisibleRows(40);
+function runner(streams=false) {
+	const ring = new Ring(streams?300:40,streams);
+	ring.setVisibleRows(streams?4:40);
 	const scratch = new RowData();
 	const ops=[],actual=[];
 	function run(op,...args) {
 		const [pos,col,cp,bits,fg,bg,dc,link]=args;
-		let row;
+		let row,prefix='';
 		switch(op) {
 			case 'a': ring.append(pos); break;
 			case 'i': ring.insert(pos,col); break;
@@ -35,6 +36,24 @@ function runner() {
 			case 'x': ring.reset(); break;
 			case 'w': row=ring.indexWritable(pos); row.attr.softWrapped=Boolean(col); row.attr.bidiFlags=cp; break;
 			case 'c': ring.indexWritable(pos).clear(); break;
+			case 'y': {
+				const markers=Array.from({length:col},(_,i)=>({row:args[2+i*2],col:args[3+i*2]}));
+				ring.rewrap(pos,markers);
+				prefix='markers='+markers.map(m=>m.row+','+m.col+';').join('')+' ';break;
+			}
+			case 'b':prefix='bytes='+Buffer.from(ring.writeContents()).toString('hex')+' ';break;
+			case 'h': prefix='link='+ring.getHyperlinkIdx(pos==='-'?undefined:pos)+' ';break;
+			case 'g': {
+				const {idx,hyperlink}=ring.getHyperlinkAtPosition(pos,col,Boolean(cp));
+				prefix='hover='+idx+','+(hyperlink??'-')+' ';break;
+			}
+			case 'u': {
+				row=ring.indexWritable(pos);
+				const c=appendUnichar(row.cells[col].c,cp);
+				const width=row.cells[col].attr.columns();
+				for(let i=0;i<width;i++)row.cells[col+i].c=c;
+				break;
+			}
 			case 'k': ring.index(pos).copy(scratch); scratch.copy(ring.indexWritable(col)); break;
 			case 'm': ring.indexWritable(pos).remove(col); break;
 			case 't': ring.indexWritable(pos).shrink(col); break;
@@ -49,12 +68,12 @@ function runner() {
 			}
 			default: throw Error(op);
 		}
-		ops.push([op,...args].join(' ')); actual.push(dump(ring));
+		ops.push([op,...args].join(' ')); actual.push(prefix+dump(ring));
 	}
 	function verify() {
 		const input = resolve('.parity/ring-oracle/input.txt');
 		writeFileSync(input,ops.join('\n')+'\n');
-		const r = spawnSync(process.execPath,[resolve('.parity/ring-oracle/oracle.cjs'),input],{encoding:'utf8',maxBuffer:96*1024*1024});
+		const r = spawnSync(process.execPath,[resolve('.parity/ring-oracle/oracle.cjs'),input,...(streams?['streams']:[])],{encoding:'utf8',maxBuffer:96*1024*1024});
 		assert.equal(r.status,0,String(r.stderr));
 		const expected=r.stdout.trimEnd().split('\n');
 		assert.equal(actual.length,expected.length);
@@ -108,4 +127,48 @@ test('packed attribute accessor masks and row copy do not alias',()=>{
 	r.getWritable(1).attr.setBold(false);
 	assert.equal(r.get(0).attr.bold(),true);assert.equal(r.get(2).attr.bold(),true);
 	r.shrink(1);r.expand(3);assert.equal(r.get(1).attr.bold(),false);
+});
+test('frozen ring, combining cells, hyperlink pool, thaw and truncation vs actual VTE wasm',()=>{
+	const {ring,run,verify}=runner(true);
+	for(let i=0;i<70;i++){
+		run('a',i&15);
+		const p=ring.next()-1;
+		if(i===0 || i===35)run('h','id;https://example.org');
+		if(i===25 || i===55)run('h','-');
+		const link=i<25 || (i>=35&&i<55)?1:0;
+		run('p',p,0,0x41+i%26,1,256,257,256,link);
+		run('p',p,0,0x4e00,2|32,1,2,256,link);
+		run('p',p,0,0x4e00,2|32|16,1,2,256,link);
+		if(i===0)run('u',p,1,0x301);
+		run('f',p,5,0,1,256,257,256,0);
+		run('w',p,i%3!==2?1:0,i&15);
+	}
+	run('g',0,0,0);run('g',0,0,1);run('g',0,1,1);run('g',70,0,1);
+	run('n',4,1,0x62,1,0,257,256,0);
+	run('r',2);run('s',33);run('d',12);
+	run('a',7);
+	run('x');run('a',0);
+	verify();
+});
+test('reflow of hard/soft rows, multicolumn characters and marker offsets',()=>{
+	const {ring,run,verify}=runner(true);
+	for(let i=0;i<50;i++) {
+		run('a',i%4);
+		const p=ring.next()-1;
+		run('p',p,0,65+i%26,1,256,257,256,0);
+		run('p',p,0,0x4e00,2|32,1,2,256,0);
+		run('p',p,0,0x4e00,2|32|16,1,2,256,0);
+		run('p',p,0,0x65,1,256,257,256,0);
+		run('w',p,i%3===0?0:1,i%4);
+	}
+	run('b');
+	run('y',5,5,0,0,1,2,5,4,49,4,51,2);
+	run('b');
+	run('y',13,4,0,0,4,2,10,3,ring.next()+1,3);
+	run('b');
+	run('y',4,3,0,0,1,1,ring.next()-1,0);
+	run('b');
+	run('n',ring.delta()+1,0,0x43,1,256,257,256,0);
+	run('b');
+	verify();
 });

@@ -17,7 +17,7 @@ includes=[str((build/x[2:]).resolve()) for x in shlex.split(entry['command']) if
 lib=base/'.parity/xfce-gtk3-build/merged-prefix/lib'
 args=['em++','-I'+str(private),'-I'+str(upstream),*('-I'+x for x in includes),
       '-std=gnu++20','-O2','-pthread','-DVTE_COMPILATION','-DVTE_GTK=3','-DG_DISABLE_ASSERT','-DG_DISABLE_CAST_CHECKS',
-      '-sENVIRONMENT=node','-sNODERAWFS=1','-sEXIT_RUNTIME=1',
+      '-sEMULATE_FUNCTION_POINTER_CASTS=1','-sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24','-sENVIRONMENT=node','-sNODERAWFS=1','-sEXIT_RUNTIME=1',
       str(root/'src/xfce/terminal/vte/ring-oracle.cc'),
       *(str(p) for p in private.glob('*.o')),
       str(base/'.parity/terminal-wasm/prefix/lib/libvte-2.91.a'),
