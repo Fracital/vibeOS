@@ -1,0 +1,118 @@
+// xfce4-panel e801d6e2, panel/panel-application.c.
+// View-side mounting and widget creation. Only implemented internal plugins
+// are accepted. No default switch or wasm suppression until all ten exist.
+import type { ProgramMessage, ViewContext, ViewProgram, MonitorInfo, MenuAnchor } from '../../vgtk/index.ts';
+import type { ConfiguredPanel } from './panel-application.ts';
+import type { PanelSnapshot, PanelPluginData } from './panel.worker.ts';
+import { PanelWindowView } from './panel-window.view.ts';
+import { SnapPosition, AutohideBehavior } from './panel-window.ts';
+import { ChildOption } from './panel-itembar.ts';
+import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
+import { SeparatorPlugin } from './plugins/separator/separator.ts';
+import { SeparatorView } from './plugins/separator/separator.view.ts';
+import { ShowDesktopView } from './plugins/showdesktop/showdesktop.view.ts';
+import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
+
+function chooseMonitor(panel: ConfiguredPanel, monitors: MonitorInfo[]): MonitorInfo | undefined {
+	const output = panel.properties['output-name'];
+	return monitors.find(monitor => monitor.id === output) ?? monitors.find(monitor => monitor.primary) ?? monitors[0];
+}
+
+function anchors(snap: SnapPosition, horizontal: boolean): [MenuAnchor, MenuAnchor] {
+	if (horizontal) {
+		if ([SnapPosition.S, SnapPosition.SC, SnapPosition.SW, SnapPosition.SE].includes(snap)) return ['north-west', 'south-west'];
+		return ['south-west', 'north-west'];
+	}
+	if ([SnapPosition.E, SnapPosition.EC, SnapPosition.NE, SnapPosition.SE].includes(snap)) return ['north-west', 'north-east'];
+	return ['north-east', 'north-west'];
+}
+
+export function createView(context: ViewContext): ViewProgram {
+	const display = context.display;
+	if (!display) throw Error('Native panel requires DisplayHost');
+	const panels = new Map<number, PanelWindowView>();
+	const showingDesktop = new Map<number, ShowDesktopView>();
+	let current: PanelSnapshot | undefined;
+
+	function clear() {
+		for (const panel of panels.values()) panel.destroy();
+		panels.clear();
+		showingDesktop.clear();
+	}
+
+	function render(snapshot: PanelSnapshot) {
+		clear();
+		current = snapshot;
+		for (const panel of snapshot.config.panels) {
+			const monitor = chooseMonitor(panel, display!.monitors());
+			if (!monitor) continue;
+			const view = new PanelWindowView('native-panel-' + panel.id, display!, monitor, value => {
+				context.send('position', { id: panel.id, value });
+			});
+			panels.set(panel.id, view);
+			const props = panel.properties;
+			const number = (key: string, fallback: number) => typeof props[key] === 'number' ? Number(props[key]) : fallback;
+			const model = view.model;
+			model.mode = number('mode', 0);
+			model.length = number('length', 10) / 100;
+			model.positionLocked = props['position-locked'] === true;
+			model.lengthAdjust = props['length-adjust'] !== false;
+			model.strutsEnabled = props['enable-struts'] !== false;
+			model.autohideBehavior = Math.min(number('autohide-behavior', 0), AutohideBehavior.Always);
+			if (typeof props.position === 'string') model.setPosition(props.position);
+			view.itembar.model.size = number('size', 48);
+			view.itembar.model.nrows = number('nrows', 1);
+			const metrics = new PanelPluginMetrics(view.itembar.model.size, view.itembar.model.nrows, number('icon-size', 0), model.mode);
+			for (const plugin of panel.plugins) {
+				const data = snapshot.data[plugin.id];
+				if (!data) throw Error('Missing data for native plugin ' + plugin.id);
+				const send = (event: string, value?: boolean | string) => context.send('plugin-event', { id: plugin.id, event, value });
+				if (data.name === 'separator') {
+					const separator = new SeparatorPlugin();
+					separator.expand = plugin.properties.expand === true;
+					if (typeof plugin.properties.style === 'number') separator.setStyle(plugin.properties.style);
+					if (typeof plugin.properties.size === 'number') separator.size = plugin.properties.size;
+					view.itembar.insert(plugin.id, new SeparatorView(separator, model.horizontal, metrics.getSize()), separator.expand ? ChildOption.Expand : ChildOption.None);
+				} else if (data.name === 'showdesktop') {
+					const widget = new ShowDesktopView(Math.trunc(metrics.getSize() / metrics.nrows), metrics.getIconSize(), data.icon, send);
+					widget.update(data.active, data.tooltip);
+					showingDesktop.set(plugin.id, widget);
+					view.itembar.insert(plugin.id, widget, ChildOption.Small);
+				} else if (data.name === 'applicationsmenu') {
+					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
+					const small = plugin.properties.small === true;
+					const widget = new ApplicationsMenuView({
+						title: typeof plugin.properties['button-title'] === 'string' ? plugin.properties['button-title'] : 'Applications',
+						showTitle: plugin.properties['show-button-title'] !== false,
+						iconName: typeof plugin.properties['button-icon'] === 'string' ? plugin.properties['button-icon'] : 'org.xfce.panel.applicationsmenu',
+						iconUrl: data.icon,
+						iconSize: metrics.getIconSize() * (small ? 1 : metrics.nrows),
+						mode: model.mode, nodes: data.nodes, widgetAnchor, menuAnchor,
+					}, id => send('activate', id), () => {});
+					view.itembar.insert(plugin.id, widget, small ? ChildOption.Small : ChildOption.None);
+				}
+			}
+			view.relayout();
+		}
+	}
+
+	const unsubscribe = display.subscribe(monitors => {
+		if (!current) return;
+		for (const config of current.config.panels) {
+			const monitor = chooseMonitor(config, monitors);
+			if (monitor) panels.get(config.id)?.updateMonitor(monitor);
+		}
+	});
+	context.send('ready');
+	return {
+		receive(message: ProgramMessage) {
+			if (message.type === 'snapshot') render(message.payload as unknown as PanelSnapshot);
+			if (message.type === 'plugin-state') {
+				const payload = message.payload as unknown as { id: number; data: PanelPluginData };
+				if (payload.data.name === 'showdesktop') showingDesktop.get(payload.id)?.update(payload.data.active, payload.data.tooltip);
+			}
+			if (message.type === 'error') console.error('Native panel:', message.payload);
+		},
+		dispose() { unsubscribe(); clear(); },
+	};
+}
