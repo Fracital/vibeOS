@@ -238,6 +238,20 @@ try {
 	assert.ok(before.length > 2, JSON.stringify(before));
 	console.log('Panel plugin order before drag', before);
 	if (!inspect) {
+		// Record the real and grabbed surface IDs for diagnostics. This wraps
+		// the input stream without changing any event or window state.
+		await session(`(s,w)=>{
+			const send = w.sendInput;
+			w.gtkInputTrace = [];
+			w.sendInput = function(type,args) {
+				if (['m','b','B','e','l'].includes(type)) {
+					w.gtkInputTrace.push([type,...args]);
+					if (w.gtkInputTrace.length > 100) w.gtkInputTrace.shift();
+				}
+				return send.call(this,type,args);
+			};
+			return true;
+		}`);
 		await page.drag(pref.x + 112, pref.y + 117, 0, 35);
 		await screenshot('items-after');
 		const after = await poll('panel order changed by dragging a row', ids, v => JSON.stringify(v) !== JSON.stringify(before), 12000);
@@ -247,11 +261,13 @@ try {
 		console.log('PASS', engine, 'panel order changed by drag', before, '->', after, 'and restored');
 	}
 	assert.deepEqual(page.errors, [], 'uncaught browser errors');
+	assert.doesNotMatch((await session('(s,w)=>w.vibeosGtkLog?.join("\\n")')) ?? '', /vibeos-host: FAIL|RuntimeError|gdk_window_get_screen: assertion|gdk_screen_get_root_window: assertion/, 'native drag worker errors');
 } catch (error) {
 	await screenshot('failure').catch(() => {});
 	console.error('FAIL', engine, error);
 	console.error('toplevels', await tops().catch(() => null));
 	console.error('GTK log', await session('(s,w)=>w.vibeosGtkLog?.slice(-60)').catch(() => null));
+	console.error('pointer trace', await session('(s,w)=>w.gtkInputTrace').catch(() => null));
 	process.exitCode = 1;
 } finally {
 	await page.close();

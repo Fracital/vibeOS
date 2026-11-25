@@ -66,6 +66,7 @@ local_event (GdkDragContext *context,
   event->dnd.time = time;
   event->dnd.x_root = x_root;
   event->dnd.y_root = y_root;
+  gdk_event_set_screen (event, gdk_window_get_screen (window));
   if (device)
     {
       gdk_event_set_device (event, device);

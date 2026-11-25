@@ -18,6 +18,7 @@ PINS = {
     'gdk/broadway/broadwayd.c': '64f6d777ea9e03b4d4fb70d9c8ca05a481bcb7a596f7fd14740d6e0cb849be1c',
     'gdk/broadway/broadway-server.c': 'fe9801055b16d80ab06e7351761bf55e8cd33951ac874ede79c562a3e2c6da76',
     'gdk/broadway/gdkdnd-broadway.c': '03728c9f14c10208e8a0fc710f1cdff4a8d9c45b674b82e614a014824b757b9e',
+    'gtk/gtkdnd.c': '5adba35b3cc8c4dc6c5afe1d6605ee9113f8908223d79cf8a6e98fee17d2eb01',
 }
 
 CLIENT = [
@@ -748,6 +749,19 @@ def main():
         dnd[:original] + '#ifdef __EMSCRIPTEN__\n'
         + pathlib.Path(__file__).with_name('gdkdnd-local.inc.c').read_text()
         + '#else\n' + dnd[original:] + '#endif\n')
+    # GtkTreeView passes the gesture's borrowed event. Taking a GTK grab
+    # and resetting the widget's controllers can free it before the initial
+    # motion callback, so keep a copy for the whole drag-begin call.
+    gtk_dnd = apply(sources['gtk/gtkdnd.c'], [
+        ('  gboolean managed;\n\n  managed = gtk_drag_is_managed (widget);',
+         '  gboolean managed;\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  g_autoptr (GdkEvent) saved_event = event ? gdk_event_copy (event) : NULL;\n'
+         '  event = saved_event;\n'
+         '#endif\n\n'
+         '  managed = gtk_drag_is_managed (widget);'),
+    ], 'gtkdnd.c (drag event lifetime)')
+    (out / 'gtkdnd.c').write_text(gtk_dnd)
     print(f'PASS patched upstream Broadway client, server, daemon and local drag into {out}')
 
 

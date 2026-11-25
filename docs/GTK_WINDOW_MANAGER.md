@@ -353,6 +353,12 @@ patch adds one display-wide screen scale, 1 or 2:
   This is the same-process path used by reorderable tree views, not a new
   HTML drag implementation. A drag icon is excluded from target selection;
   drags between different processes still need a Broadway protocol.
+  GtkTreeView also passes a borrowed gesture event to GTK drag begin.
+  Taking a grab and resetting controllers can free it before the initial
+  motion callback; the wasm32 patch keeps a copy throughout drag begin.
+  A Chromium repeated drag otherwise traps after an invalid GdkWindow.
+  The panel Items smoke checks the saved plugin order after dragging and
+  after restoring it in Chromium and Firefox, and rejects worker errors.
   See `wasm/xfce/broadway-wasm/gdkdnd-local.inc.c` and
   `tooling/smoke-gtk-input.mjs`.
 - **Pointer outside GTK.** While the pointer is on no GTK surface (on an
