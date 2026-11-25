@@ -106,7 +106,8 @@ typedef enum {
   BROADWAY_TOPLEVEL_ACTION_UNFULLSCREEN,   /* owner: gdk_window_unfullscreen */
   BROADWAY_TOPLEVEL_ACTION_MOVE_RESIZE,    /* owner: gdk_window_move_resize */
   BROADWAY_TOPLEVEL_ACTION_SET_SKIP_TASKBAR, /* owner, x = 0 or 1 */
-  BROADWAY_TOPLEVEL_ACTION_SET_SKIP_PAGER  /* owner, x = 0 or 1 */
+  BROADWAY_TOPLEVEL_ACTION_SET_SKIP_PAGER, /* owner, x = 0 or 1 */
+  BROADWAY_TOPLEVEL_ACTION_CLEAR_FOCUS     /* broadwayd: focus out of the named window */
 } BroadwayToplevelAction;
 
 /* Requests. Variable parts follow the fixed fields; the request size is

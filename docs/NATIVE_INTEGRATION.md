@@ -835,7 +835,7 @@ commands.
 | `Thumbnailer Proxy Failed ... re-initialize` and `Failed to retrieve supported types` for every folder | no tumbler on the bus | Thunar's own preference: no thumbnails, as the system default of its channel | loop gone; one line per Thunar start |
 | `GLib-CRITICAL: g_strstr_len: assertion 'haystack != NULL' failed` | Thunar passes a NULL file system type | `thunar-c5787ce8-fs-type-null.patch` | gone |
 | `GtkSettings Cursor Theme: Unsupported GDK backend` | Broadway has no cursor themes | harmless; `gtk-3.24.53-broadway-cursor-theme.patch`, in `gtk_patches` since the 2026-11-25 GTK rebuild | gone |
-| `Failed to create file monitor ... Unable to find default local file monitor type` | GLib has no file monitor backend on wasm32 | not done (kernel work, below) | unchanged |
+| `Failed to create file monitor ... Unable to find default local file monitor type` | GLib has no file monitor backend on wasm32 | directories: `gio-dir-monitor.c` in every relinked program ("File monitors", below); single files keep GLib's path | gone for directories |
 | `libxfce4ui-Message: startup notification not supported for wayland sessions` | `xfce_spawn ()` on any display that is not X11 (`libxfce4ui/xfce-spawn.c:308`), once per process | left as is: a message, and true (no startup notification on Broadway) | unchanged |
 
 ### GnuTLS in VTE: decision
@@ -1006,7 +1006,7 @@ warning is harmless. `wasm/xfce/patches/gtk-3.24.53-broadway-cursor-theme.patch`
 session and native smokes no longer log the warning) ignores the theme on a
 Broadway display.
 
-### File monitors (not done here)
+### File monitors
 
 GIO picks a local file monitor from the `gio-local-file-monitor` extension
 point (`gio/glocalfilemonitor.c`), filled by inotify, kqueue, FEN or Win32
@@ -1033,8 +1033,16 @@ default local file monitor type", and programs miss changes made by others
   extension point and linked into every program, which maps the kernel's
   events to `g_file_monitor_source_handle_event ()`.
 
-The kernel file system is being reworked at the moment; this belongs with
-that work.
+What runs now (2026-11-25) is a smaller step, without kernel work:
+`wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c`, linked into every program
+the session relinks with `--wrap=g_local_file_monitor_new_for_path`, gives a
+directory a GFileMonitor that lists it (readdir and lstat) in a GLib worker
+thread once a second and emits CREATED, DELETED, CHANGED,
+CHANGES_DONE_HINT, ATTRIBUTE_CHANGED and RENAMED (`docs/VIBEOS_SESSION.md`).
+xfdesktop shows a document made with Create Document at once, and Thunar's
+folder views follow other processes. A single file keeps GLib's own path
+(`g_file_monitor_file ()` falls back to GIO's poll monitor). Kernel watches
+as above would replace the rescan.
 
 ### Folding the fixes into the session
 

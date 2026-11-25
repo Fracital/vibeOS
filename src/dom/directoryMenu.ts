@@ -4,6 +4,7 @@ import * as fs from './fsPromises';
 import { getKernel } from './kernel';
 import { validApplicationsMenuIcon } from './xfconf';
 import { assetUrl } from './types';
+import { iconSrcset } from './appRegistry';
 import './directoryMenu.css';
 
 export interface DirectoryMenuPreferences {
@@ -157,6 +158,16 @@ const safeName = (value: string | null): string | null => {
 const basename = (path: string): string => path.split('/').pop() || '/';
 const iconSource = (value: string): string =>
 	value.startsWith('https://') ? value : assetUrl('/tango/' + value.replace(/^\/tango\//, ''));
+// the panel button's icon, with its larger files: layoutPanel () sets sizes
+// to the panel's icon size, so a 44 px button does not scale the 16 px file up
+const setButtonIcon = (icon: HTMLImageElement, value: string): void => {
+	const sources = iconSrcset(iconSource(value));
+	if (sources) {
+		if (!icon.sizes) icon.sizes = '16px';
+		icon.srcset = sources;
+	} else icon.removeAttribute('srcset');
+	icon.src = iconSource(value);
+};
 
 export const createDirectoryMenu = (options: DirectoryMenuOptions): DirectoryMenuController => {
 	const button = document.createElement('button');
@@ -167,7 +178,7 @@ export const createDirectoryMenu = (options: DirectoryMenuOptions): DirectoryMen
 	button.setAttribute('aria-haspopup', 'menu');
 	button.setAttribute('aria-expanded', 'false');
 	const icon = document.createElement('img');
-	icon.src = iconSource(readDirectoryMenuPreferences().iconName);
+	setButtonIcon(icon, readDirectoryMenuPreferences().iconName);
 	icon.alt = '';
 	button.append(icon);
 	let popups: HTMLElement[] = [];
@@ -413,7 +424,7 @@ export const createDirectoryMenu = (options: DirectoryMenuOptions): DirectoryMen
 	};
 	const onSettings = (): void => {
 		preferences = readDirectoryMenuPreferences();
-		icon.src = iconSource(preferences.iconName);
+		setButtonIcon(icon, preferences.iconName);
 		button.title = 'Directory Menu: ' + preferences.baseDirectory;
 		if (popups.length) dismiss();
 	};

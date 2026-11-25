@@ -519,6 +519,12 @@ __wrap_exit (int status)
 	__real_exit (status);
 }
 
+/* the time this process's threads ran, in microseconds: vibeos-cpu.c adds
+ * to it where that object is linked (the session's programs); the kernel
+ * reads it for /proc (kernel-proc.mjs), so it is 8-byte aligned and
+ * stays where it is */
+_Atomic uint64_t vibeos_cpu_busy_us __attribute__ ((aligned (8)));
+
 /* Runs before main (), on the module's main runtime thread, after the file
  * system and the standard streams exist. */
 __attribute__ ((constructor)) static void
@@ -534,17 +540,19 @@ vibeos_proc_init (void)
 	inbox->cap = INBOX_CAP;
 
 	/* the heap limit goes with the inbox: /proc/meminfo has no other
-	 * total to report in a browser without navigator.deviceMemory */
+	 * total to report in a browser without navigator.deviceMemory; so does
+	 * where the CPU time counter is */
 	ok = EM_ASM_INT ({
 		if (!Module.vibeosProc)
 			return 0;
-		Module.vibeosProc.inbox ($0, $1, wasmMemory, $6);
+		Module.vibeosProc.inbox ($0, $1, wasmMemory, $6, $7);
 		HEAP32[$2 >> 2] = Module.vibeosProc.pid;
 		HEAP32[$3 >> 2] = Module.vibeosProc.ppid;
 		HEAP32[$4 >> 2] = Module.vibeosProc.pgid || Module.vibeosProc.pid;
 		HEAP32[$5 >> 2] = Module.vibeosProc.sid || Module.vibeosProc.pid;
 		return 1;
-	}, inbox, INBOX_CAP, &self_pid, &parent_pid, &self_pgid, &self_sid, (double) emscripten_get_heap_max ());
+	}, inbox, INBOX_CAP, &self_pid, &parent_pid, &self_pgid, &self_sid, (double) emscripten_get_heap_max (),
+		(void *) &vibeos_cpu_busy_us);
 	if (!ok) {
 		self_pid = getpid ();
 		return;

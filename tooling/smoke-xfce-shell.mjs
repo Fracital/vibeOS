@@ -1,5 +1,5 @@
 // Real Chromium verification of the native XFCE shell. The full build's
-// first paint is a plain boot state, not the legacy panels. It then checks
+// first paint is the boot screen, not the legacy panels. It then checks
 // the native panel, xfdesktop, an HTML window in the native tasklist, menu
 // labels, and restoration of the legacy shell after session death.
 // The lite build and the embedded desktop keep the legacy shell.
@@ -220,7 +220,7 @@ const observerSource = `(() => {
 			legacyPanels: panels.filter(visible).length,
 			applications: visible(document.querySelector('.vo-applications')),
 			wallpaper: visible(document.querySelector('.vo-wallpaper')),
-			boot: visible(document.querySelector('.vo-boot')),
+			boot: visible(document.querySelector('#vo-loader')),
 			nativeShell: document.querySelector('#vibeos-root')?.dataset.nativeShell ?? '',
 			nativeFrames: frames.length,
 			visibleNativeFrames: frames.filter(visible).length,
@@ -402,6 +402,22 @@ const tasklistPoint = async (index) => {
 	// wide, so x 200 + 200 * index is inside button `index`, away from its edges.
 	return {x: panel.x + 200 + index * 200, y: panel.y + Math.round(panel.height / 2)};
 };
+// The host's window list can change before the panel has processed the
+// worker message and painted its tasklist. Read the real top panel canvas,
+// at the center of the second button, to wait for that paint before clicking.
+const tasklistPaint = () => tab.eval(`(() => {
+	const canvas = [...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(node => {
+		const rect = node.getBoundingClientRect();
+		return rect.y < 1 && rect.width > 500 && rect.height > 12;
+	});
+	if(!canvas)return null;
+	const rect = canvas.getBoundingClientRect();
+	const sx = canvas.width / rect.width, sy = canvas.height / rect.height;
+	const data = canvas.getContext('2d').getImageData(Math.round(330 * sx), Math.round(5 * sy), Math.round(150 * sx), Math.round((rect.height - 10) * sy)).data;
+	let hash = 2166136261;
+	for(const byte of data)hash = Math.imul(hash ^ byte, 16777619);
+	return hash >>> 0;
+})()`);
 const shellWindow = async (id) => (await shellState()).windows.find((win) => win.id === id);
 const sessionCall = (js) => tab.eval(`(async () => {
 	for(const frame of document.querySelectorAll('iframe')){
@@ -438,6 +454,7 @@ const checkLite = async () => {
 	const state = await legacyState();
 	assert.ok(state.panels > 0 && state.applications && state.wallpaper, `lite keeps the visible legacy shell: ${JSON.stringify(state)}`);
 	assert.equal(state.nativeFrames, 0, 'lite starts no native session frame');
+	assert.equal(await tab.eval('!!document.getElementById("vo-loader")'), false, 'lite has no boot screen');
 	const nativeApps = await tab.eval('window.vibeosApps.list().filter(app => /native/i.test(app.id + " " + app.name)).map(app => app.id)');
 	assert.deepEqual(nativeApps, [], 'lite has no native application entries');
 	pass(`lite keeps the legacy panel, Applications button and wallpaper, starts no native session and lists no native applications; screenshot ${await tab.shot('90-lite.png')}`);
@@ -449,11 +466,11 @@ const checkFirstPaint = async () => {
 	assert.equal(first.legacyPanels, 0, 'the full build does not show the legacy panels at the first paint');
 	assert.equal(first.applications, false, 'the legacy Applications button is not the first paint');
 	assert.equal(first.wallpaper, false, 'the legacy wallpaper is not the first paint');
-	assert.equal(first.boot, true, 'a plain boot status is visible while the native shell starts');
+	assert.equal(first.boot, true, 'the boot screen is visible while the native shell starts');
 	assert.ok(first.nativeShell === 'booting' || first.nativeShell === 'starting', `boot state, not the legacy shell: ${first.nativeShell}`);
 	assert.equal(first.visibleNativeFrames, 0, 'no native shell covers the first desktop paint');
 	assert.deepEqual(await workarea(), {top: 0, right: 0, bottom: 0, left: 0}, 'the boot state does not reserve a fake panel');
-	pass(`plain boot status at the first desktop paint (${first.at.toFixed(1)} ms), with no legacy panel, Applications button, wallpaper or visible native frame; screenshot ${await tab.shot('01-boot-state.png')}`);
+	pass(`boot screen at the first desktop paint (${first.at.toFixed(1)} ms), with no legacy panel, Applications button, wallpaper or visible native frame; screenshot ${await tab.shot('01-boot-state.png')}`);
 };
 
 const runBaseline = async () => {
@@ -508,6 +525,8 @@ const runNativeSuite = async () => {
 	assert.equal(legacy.wallpaper, false, 'native takeover hides the legacy wallpaper');
 	assert.equal(legacy.desktopIcons, false, 'native takeover hides legacy desktop icons');
 	assert.equal(legacy.menu, false, 'native takeover leaves no legacy Applications Menu open');
+	// the boot screen fades off the painted shell (0.35 s) and is then removed
+	await poll('the boot screen to go after takeover', () => tab.eval('!!document.getElementById("vo-loader")'), (present) => !present, T(5000));
 	const panels = processes.tops.filter((top) => top.type_hint === DOCK && top.visible);
 	assert.equal(panels.length, 2, 'exactly the two upstream default panels');
 	assert.ok(nativePanel(processes.tops).width >= width - 1, 'the native top panel spans the viewport');
@@ -561,6 +580,7 @@ const runNativeSuite = async () => {
 
 	// vibeBrowser from the real native Garcon menu is the HTML window opened
 	// after takeover.
+	const emptySecondButton = await poll('the top panel canvas', tasklistPaint, (value) => value != null);
 	const browserPath = await launchFromNativeMenu('browser', null, '05-native-menu-browser.png');
 	const afterId = await tab.until(`[...document.querySelectorAll('.vo-window')].map(node => node.dataset.windowId).find(id => id !== ${JSON.stringify(beforeId)} && document.querySelector('.vo-window[data-window-id=' + JSON.stringify(id) + ']').dataset.appId === 'browser') ?? null`, 'vibeBrowser from the native menu');
 	const after = await windowState(afterId);
@@ -572,6 +592,13 @@ const runNativeSuite = async () => {
 		assert.deepEqual([entries[0].title, entries[0].icon], [dom.title, dom.icon], `native title and icon for ${id}`);
 	}
 	assert.deepEqual(await tab.eval('window.vibeosApps.list().map(app => app.id)'), nativeApps, 'launching from the native menu adds no registry entries or launchers');
+	let lastPaint = null, stablePaints = 0;
+	await poll('the second tasklist button to paint and settle', tasklistPaint, (value) => {
+		if(value === emptySecondButton){ lastPaint = null; stablePaints = 0; return false; }
+		stablePaints = value === lastPaint ? stablePaints + 1 : 1;
+		lastPaint = value;
+		return stablePaints >= 4;
+	}, T(15000));
 	pass(`native Applications Menu ${browserPath} launched "${after.title}" with its icon; both HTML windows appear exactly once in the native tasklist with matching title and icon; screenshot ${await tab.shot('05b-two-html-windows.png')}`);
 
 	// Drive the tasklist through xfce4-panel, then read both the bridge and

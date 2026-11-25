@@ -19,7 +19,7 @@ import {
 	setPanelEdge,
 	snap,
 } from './xfceLayout';
-import type { PanelRect, PanelWindowConfig } from './xfceLayout';
+import type { PanelRect } from './xfceLayout';
 import {
 	createActionsPlugin,
 	createLauncherPlugin,
@@ -28,6 +28,7 @@ import {
 	createShowDesktopPlugin,
 	createSystrayPlugin,
 	createTasklistPlugin,
+	panelIconSize,
 } from './panelBuiltins';
 import type { PanelPluginContext, PanelPluginInstance } from './panelBuiltins';
 import type { PanelPopup } from './panelContextMenu';
@@ -348,16 +349,6 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 		layout();
 		options.onChange?.();
 	};
-	const autoIconSize = (config: PanelWindowConfig): number => {
-		// xfce_panel_plugin_get_icon_size() with XFCE_PANEL_PLUGIN_ICON_PADDING 4
-		if (config.iconSize) return config.iconSize;
-		const width = config.size;
-		if (width < 20) return 12;
-		if (width < 28) return 16;
-		if (width < 36) return 24;
-		if (width < 42) return 32;
-		return width - 4;
-	};
 	const layoutPanel = (id: number): void => {
 		const element = panels.get(id);
 		if (!element || element.hidden) return;
@@ -369,7 +360,11 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 		element.dataset.keepBelow = String(config.keepBelow);
 		element.style.setProperty('--vo-panel-row-size', config.size + 'px');
 		element.style.setProperty('--vo-panel-rows', String(config.nrows));
-		element.style.setProperty('--vo-panel-icon-size', autoIconSize(config) + 'px');
+		const iconSize = panelIconSize(config);
+		element.style.setProperty('--vo-panel-icon-size', iconSize + 'px');
+		// the icons with larger files (panelBuiltins image ()) take the file for this size
+		for (const icon of element.querySelectorAll<HTMLImageElement>('img[srcset]'))
+			if (icon.sizes !== iconSize + 'px') icon.sizes = iconSize + 'px';
 		element.style.setProperty('--vo-panel-enter-opacity', String(config.enterOpacity / 100));
 		element.style.setProperty('--vo-panel-leave-opacity', String(config.leaveOpacity / 100));
 		if (config.backgroundStyle === 1) {

@@ -8,7 +8,7 @@
 #          shared file system), musl's passwd lookup, the GTK frame
 #          (session-wasm/proc/vibeos-gtk-frame.c) and the self dlsym helper.
 # Stage 2  the one root file system: the union of the root file systems
-#          the programs' own builds staged, with Tango's 48 and 64 px icons
+#          the programs' own builds staged, with Tango's 44, 48, 64 and 88 px icons
 #          rendered from its SVGs (tango-sizes.mjs), the Xfce components'
 #          hicolor icons and the Adwaita fallback icons rendered to PNG
 #          (icon-data.mjs), the Arc GTK themes, the GSettings schema
@@ -25,12 +25,13 @@
 #
 # Inputs: the outputs of build-thunar-wasm.sh, build-mousepad-wasm.sh,
 # build-appfinder-wasm.sh, build-notifyd-wasm.sh, build-xfce-settings-wasm.sh,
-# build-xfwm4-settings-wasm.sh,
+# build-xfwm4-settings-wasm.sh, build-taskmanager-wasm.sh,
 # build-terminal-wasm.sh with build-vte-terminal.sh, build-xfce-panel-wasm.sh
 # (xfce4-about and xfce4-panel), build-xfdesktop-wasm.sh, build-session-wasm.sh
 # (xfce4-session, xfce4-session-logout and iceauth), build-dbus-wasm.sh (the
 # bus, xfconfd, xfconf-query), build-fastfetch-wasm.sh and
-# build-broadway-wasm.sh. Links run one at a time (BINARYEN_CORES=4).
+# build-broadway-wasm.sh; xfwm4 is compiled here from xfwm4.c. Links run one
+# at a time (BINARYEN_CORES=4).
 #
 # broadway.js: the page loads exactly one file of that name, copied from
 # $VIBEOS_BROADWAY_JS (default: the pinned upstream GTK 3 broadway.js), so
@@ -101,8 +102,9 @@ check_disk
 
 # the libc entry points the kernel's C side wraps (vibeos-kfd.c,
 # vibeos-proc.c); exit is added by relink.py and proc_link
-# write and writev wake the threads waiting in poll () (vibeos-proc-write.c)
-wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev)
+# write and writev wake the threads waiting in poll () (vibeos-proc-write.c);
+# emscripten_futex_wait measures the CPU time of the process (vibeos-cpu.c)
+wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait)
 kfd_js="$kernel/proc/vibeos-kfd.js"
 passwd_sources=(getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent getgrent_a getgrouplist)
 passwd_objs=()
@@ -112,13 +114,19 @@ passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
 # (session-wasm's patched gspawn-posix.c), the uid/gid 1000, musl's user
 # and group database and uname () from the kernel (vibeos-uname.c; musl's
 # gethostname () calls it too, so the host name is the kernel's "vibeos")
-runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "$obj/vibeos-uname.o" "${passwd_objs[@]}")
+# and the CPU time the process used (vibeos-cpu.c, read by /proc)
+runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "$obj/vibeos-uname.o" "$obj/vibeos-cpu.o" "${passwd_objs[@]}")
 frame_obj="$obj/vibeos-gtk-frame.o"
 # the programs relinked from their saved links (all GTK and GIO programs):
 # a D-Bus call with an fd list goes without it on the session bus, which
 # cannot pass fds (gdbus-no-fd-passing.c: GApplication's remote command line)
 nofd_obj="$obj/gdbus-no-fd-passing.o"
 nofd_wraps=(g_dbus_connection_call_with_unix_fd_list g_dbus_connection_call_with_unix_fd_list_sync)
+# the same programs: a directory monitor that rescans the folder, as the wasm
+# GLib has no file monitor backend and g_file_monitor_directory () returned
+# NULL (gio-dir-monitor.c: xfdesktop never showed a new file on the desktop)
+dirmon_obj="$obj/gio-dir-monitor.o"
+dirmon_wraps=(g_local_file_monitor_new_for_path)
 # xfce4-terminal only: a property set on a disposed VteTerminal does nothing
 # instead of reaching VTE's throwing setters (vte-after-dispose.c)
 vte_obj="$obj/vte-after-dispose.o"
@@ -199,7 +207,7 @@ stage1() {
 		-I"$musl/arch/emscripten" -I"$musl/arch/generic" -I"$musl/src/internal" -I"$musl/src/include"
 		-I"$musl/include" -I"$musl/../.." -I"$musl/../../../pthread")
 	: > "$logs/runtime-compile.log"
-	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user vibeos-spawn vibeos-uname; do
+	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user vibeos-spawn vibeos-uname vibeos-cpu; do
 		emcc "${cflags[@]}" -c "$kernel/proc/$f.c" -o "$obj/$f.o" >> "$logs/runtime-compile.log" 2>&1 ||
 			fail "$f.c (see $logs/runtime-compile.log)"
 	done
@@ -229,6 +237,9 @@ stage1() {
 	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gio-unix-2.0) -c "$here/gdbus-no-fd-passing.c" -o "$nofd_obj" \
 		>> "$logs/runtime-compile.log" 2>&1 || fail "gdbus-no-fd-passing.c (see $logs/runtime-compile.log)"
 	# shellcheck disable=SC2046
+	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gio-2.0) -c "$here/gio-dir-monitor.c" -o "$dirmon_obj" \
+		>> "$logs/runtime-compile.log" 2>&1 || fail "gio-dir-monitor.c (see $logs/runtime-compile.log)"
+	# shellcheck disable=SC2046
 	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gtk+-3.0) -c "$here/vte-after-dispose.c" -o "$vte_obj" \
 		>> "$logs/runtime-compile.log" 2>&1 || fail "vte-after-dispose.c (see $logs/runtime-compile.log)"
 	# shellcheck disable=SC2046
@@ -238,7 +249,7 @@ stage1() {
 		>> "$logs/runtime-compile.log" 2>&1 || fail "gtk-settings-sync-loader.c (see $logs/runtime-compile.log)"
 	xfconf_cache_object
 	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
-	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o, gtk-settings-sync-loader.o"
+	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o vibeos-cpu.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, gio-dir-monitor.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o, gtk-settings-sync-loader.o"
 }
 
 # --------------------------------------------------------------------
@@ -270,6 +281,8 @@ programs=(
 	"xfce4-popup-whiskermenu createXfcePopupWhiskermenu 0 xfce-panel-wasm/popup-whiskermenu-browser-link.sh xfce-panel-wasm/build"
 	"xfce4-popup-applicationsmenu createXfcePopupApplicationsmenu 0 xfce-panel-wasm/popup-applicationsmenu-browser-link.sh xfce-panel-wasm/build"
 	"xfdesktop createXfdesktop 1 xfdesktop-wasm/browser-link.sh xfdesktop-wasm/build"
+	"xfdesktop-settings createXfdesktopSettings 1 xfdesktop-wasm/settings-browser-link.sh xfdesktop-wasm/build"
+	"xfce4-taskmanager createXfce4Taskmanager 1 taskmanager-wasm/browser-link.sh taskmanager-wasm/build"
 	"xfce4-session createXfce4Session 1 xfce-session-wasm/browser-link-xfce4-session.sh xfce-session-wasm/build"
 	"xfce4-session-logout createXfce4SessionLogout 1 xfce-session-wasm/browser-link-xfce4-session-logout.sh xfce-session-wasm/build"
 	"iceauth createIceauth 0 own -"
@@ -277,6 +290,7 @@ programs=(
 	"xfconf-query createXfconfQuery 0 own -"
 	"busybox create_busybox 0 own -"
 	"fastfetch createFastfetch 0 own -"
+	"xfwm4 createXfwm4 0 own -"
 )
 aliases=(xfrun4=xfce4-appfinder Thunar=thunar)
 # programs whose descriptor is not in /usr/bin: NAME=PATH, where upstream
@@ -325,6 +339,7 @@ trees=(
 	"$parity/xfdesktop-wasm/rootfs"
 	"$parity/xfce-session-wasm/rootfs"
 	"$parity/fastfetch-wasm/rootfs"
+	"$parity/taskmanager-wasm/rootfs"
 )
 # what the shell programs' trees have that the session does not take: their
 # demo home seeds (xfdesktop's sample Desktop files) and the session port's
@@ -390,10 +405,12 @@ stage2() {
 	cp "$parity/xfce-panel-wasm/www/xfce4-panel-default.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
 	cp "$parity/xfdesktop-wasm/www/xfce4-desktop.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
 	cp "$here/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml"
-	# Tango at 48 and 64 px, rendered from its SVGs: the programs' trees carry
-	# its PNGs up to 32 px, from which GTK scaled the bottom panel's 44 px
-	# launchers and xfdesktop's 48 px icons up
-	node "$here/tango-sizes.mjs" "$root" 48 64 >> "$logs/rootfs.log" || fail "tango-sizes.mjs (see $logs/rootfs.log)"
+	# Tango at 44, 48, 64 and 88 px, rendered from its SVGs: the programs'
+	# trees carry its PNGs up to 32 px, from which GTK scaled the bottom
+	# panel's 44 px launchers and xfdesktop's 48 px icons up. 44 and 88 are
+	# those launchers at scale 1 and 2 (tango-sizes.mjs lists them in
+	# index.theme), so GTK draws them unscaled
+	node "$here/tango-sizes.mjs" "$root" 44 48 64 88 >> "$logs/rootfs.log" || fail "tango-sizes.mjs (see $logs/rootfs.log)"
 	# the icons the programs ask for that their trees lack: the Xfce
 	# components' hicolor icons where upstream installs them (xfce4-about's
 	# component list, Default Applications) and the Adwaita fallback theme
@@ -412,6 +429,15 @@ stage2() {
 		cp "/usr/share/themes/$t/gtk-3.0/"{gtk.css,gtk-dark.css,gtk.gresource,thumbnail.png} "$root/usr/share/themes/$t/gtk-3.0/"
 	done
 	note "INFO GTK themes: $(cd "$root/usr/share/themes" && for t in *; do [[ -d "$t/gtk-3.0" ]] && printf '%s ' "$t"; done)($(dpkg-query -W -f='${Package} ${Version}' arc-theme 2>/dev/null))"
+	# Tango has no application-x-generic, the icon GIO falls back to for a type
+	# without its own (g_content_type_get_icon ()): an empty file, which is
+	# application/x-zerosize, showed on the desktop as a label with no icon
+	# (Create Document > Empty File). Tango's own generic file is unknown.
+	for f in "$root"/usr/share/icons/Tango/*/mimetypes/unknown.png; do
+		[[ -e "${f%/*}/application-x-generic.png" ]] || cp "$f" "${f%/*}/application-x-generic.png"
+	done
+	[[ -s "$root/usr/share/icons/Tango/48x48/mimetypes/application-x-generic.png" ]] ||
+		fail 'Tango has no 48 px application-x-generic icon'
 	# the caches the union invalidates, compiled again from its sources
 	glib-compile-schemas --strict "$root/usr/share/glib-2.0/schemas" || fail 'glib-compile-schemas'
 	# GIO takes a type's applications (Thunar's Open and Open With, the
@@ -472,6 +498,7 @@ relink_saved() {
 	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" add_frame=1 extra_exports=''
 	[[ -s "$script" ]] || fail "missing saved link $script (run that program's build)"
 	[[ -s "$nofd_obj" ]] || fail "missing $nofd_obj (run --stage=1)"
+	[[ -s "$dirmon_obj" ]] || fail "missing $dirmon_obj (run --stage=1)"
 	case "$name" in
 	# the window list of the panel's libxfce4windowing (the tasklist,
 	# Docklike in wrapper-2.0), fed by the page (proc-worker.js nativeShell)
@@ -479,7 +506,7 @@ relink_saved() {
 		extra_exports='_vibeos_native_shell_begin,_vibeos_native_shell_window,_vibeos_native_shell_end,_vibeos_native_shell_icon'
 		;;
 	esac
-	local extra_objs="$nofd_obj" extra_wraps="${nofd_wraps[*]}"
+	local extra_objs="$nofd_obj $dirmon_obj" extra_wraps="${nofd_wraps[*]} ${dirmon_wraps[*]}"
 	if grep -Eq -- '(libxfconf-0\.a|-lxfconf-0)\b' "$script"; then
 		[[ -s "$xfconf_cache_obj" ]] || fail "missing $xfconf_cache_obj (run --stage=1)"
 		extra_objs+=" $xfconf_cache_obj"
@@ -617,7 +644,7 @@ link_iceauth() {
 	local ice="$parity/xfce-session-wasm/src/iceauth-1.0.11" begin=$SECONDS
 	[[ -s "$ice/iceauth.o" && -s "$ice/process.o" ]] || fail 'missing iceauth objects (run build-session-wasm.sh --stage=1)'
 	emcc "$ice/iceauth.o" "$ice/process.o" \
-		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" "$obj/vibeos-cpu.o" \
 		-L"$parity/xfce-session-wasm/prefix/lib" -lICE "${proc_link[@]}" \
 		-sSTACK_SIZE=1048576 -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@20 \
 		-sPTHREAD_POOL_SIZE=2 -sEXPORT_NAME=createIceauth -o "$www/iceauth.js" \
@@ -628,6 +655,25 @@ link_iceauth() {
 	no_signature_mismatch "$logs/iceauth-link.log"
 	validate "$www/iceauth.wasm"
 	note "PASS linked iceauth in $((SECONDS - begin)) s: upstream iceauth 1.0.11, $(stat -c %s "$www/iceauth.wasm") bytes"
+}
+
+# xfwm4 (xfwm4.c): the session's xfwm4, which stands for the HTML window
+# manager. xfce4-appearance-settings offers "Set matching Xfwm4 theme" only
+# when an xfwm4 is in PATH. No GLib: musl and the process runtime.
+link_xfwm4() {
+	local begin=$SECONDS
+	emcc -pthread -O2 -Wall -c "$here/xfwm4.c" -o "$obj/xfwm4.o" > "$logs/xfwm4-link.log" 2>&1 ||
+		fail "xfwm4.c (see $logs/xfwm4-link.log)"
+	emcc "$obj/xfwm4.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" "$obj/vibeos-cpu.o" \
+		"${proc_link[@]}" -sSTACK_SIZE=1048576 -sPTHREAD_POOL_SIZE=1 -sEXPORT_NAME=createXfwm4 -o "$www/xfwm4.js" \
+		>> "$logs/xfwm4-link.log" 2>&1 || {
+		grep -E 'error|undefined symbol|duplicate symbol' "$logs/xfwm4-link.log" | head -30 >&2
+		fail "link of xfwm4 (see $logs/xfwm4-link.log)"
+	}
+	no_signature_mismatch "$logs/xfwm4-link.log"
+	validate "$www/xfwm4.wasm"
+	note "PASS linked xfwm4 in $((SECONDS - begin)) s: the session's xfwm4 (xfwm4.c), $(stat -c %s "$www/xfwm4.wasm") bytes"
 }
 
 link_busybox() {
@@ -708,6 +754,7 @@ stage3() {
 			;;
 		busybox) link_busybox ;;
 		fastfetch) link_fastfetch ;;
+		xfwm4) link_xfwm4 ;;
 		*) link_saved "$name" "$factory" "$link" "$dir" ;;
 		esac
 	done

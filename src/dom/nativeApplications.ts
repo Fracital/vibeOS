@@ -97,19 +97,28 @@ const readRange = async (url: string, start: number, end: number): Promise<Uint8
 
 // where an icon theme name is in the session's themes at 16 px, as GTK looks
 // it up (the hicolor fallback, then Tango)
-const iconFile = (paths: ReadonlyMap<string, RootfsFile>, name: string): RootfsFile | null => {
-	const candidates = [
-		`/usr/share/icons/hicolor/16x16/apps/${name}.png`,
-		`/usr/share/icons/hicolor/16x16/${name}.png`,
-		...['apps', 'actions', 'categories', 'status', 'places', 'devices', 'mimetypes'].map(
-			(context) => `/usr/share/icons/Tango/16x16/${context}/${name}.png`
-		),
+// an icon's files in the session's themes, 16 px first: the hicolor icons
+// Xfce installs (48, 96 and 128 px beside 16) or Tango's (44 and 88 px, the
+// HTML panel's launchers at 1x and 2x, beside 16), so a launcher drawn at
+// 44 px is not the 16 px file scaled up
+const iconFiles = (paths: ReadonlyMap<string, RootfsFile>, name: string): Array<readonly [RootfsFile, number]> => {
+	const themes: Array<Array<readonly [string, number]>> = [
+		[['hicolor/16x16/apps', 16], ['hicolor/48x48/apps', 48], ['hicolor/96x96/apps', 96], ['hicolor/128x128/apps', 128]],
+		[['hicolor/16x16', 16]],
+		...['apps', 'actions', 'categories', 'status', 'places', 'devices', 'mimetypes'].map((context) => [
+			[`Tango/16x16/${context}`, 16] as const,
+			[`Tango/44x44/${context}`, 44] as const,
+			[`Tango/88x88/${context}`, 88] as const,
+		]),
 	];
-	for (const candidate of candidates) {
-		const file = paths.get(candidate);
-		if (file) return file;
+	for (const theme of themes) {
+		if (!paths.has(`/usr/share/icons/${theme[0][0]}/${name}.png`)) continue;
+		return theme.flatMap(([dir, size]) => {
+			const file = paths.get(`/usr/share/icons/${dir}/${name}.png`);
+			return file ? [[file, size] as const] : [];
+		});
 	}
-	return null;
+	return [];
 };
 
 const identityFor = (argv0: string, entry: DesktopEntry | null): NativeSessionApp['identity'] => {
@@ -178,11 +187,16 @@ const install = async (api: DesktopAPI): Promise<void> => {
 	}
 	await Promise.all(
 		[...names].map(async (name) => {
-			const file = iconFile(paths, name);
-			if (!file) return;
+			const found = iconFiles(paths, name);
+			if (!found.length) return;
 			try {
-				const bytes = await readRange(base + 'rootfs.data', file[2], file[3]);
-				provideIcon(name, URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' })));
+				const urls = await Promise.all(
+					found.map(async ([file, size]) => {
+						const bytes = await readRange(base + 'rootfs.data', file[2], file[3]);
+						return [URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' })), size] as const;
+					})
+				);
+				provideIcon(name, urls[0][0], urls.slice(1));
 			} catch {
 				// the Tango counterpart stays
 			}
@@ -191,7 +205,7 @@ const install = async (api: DesktopAPI): Promise<void> => {
 	wholeFiles.clear();
 	performance.mark('vibeos:apps-icons');
 	// the panel has no file monitor, so Garcon only sees files already written.
-	// The icons do not change the folder (its Icon= names come from xfceIcons),
+	// The icons do not change the folder (its Icon= names do not depend on them),
 	// so the sync setNativeApplications started covers it: a new full pass here
 	// rewrote nothing and, once rootfs.data.gz made the icons come after that
 	// sync, cost 0.9 s in Firefox while the session booted

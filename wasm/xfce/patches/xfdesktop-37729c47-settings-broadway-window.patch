@@ -1,0 +1,161 @@
+vibeOS: let xfdesktop-settings find its own window on Broadway, for
+upstream xfdesktop 4.21.1 (commit 37729c47). Applied by
+wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh after the broadway,
+desktop folder error and accel map patches.
+
+The Background tab tracks the XfwWindow of the settings dialog, so it can
+show the backdrop of the monitor and workspace the dialog is on.
+is_our_window () matches that window by XID on X11 and by title on
+Wayland, and every other windowing hits g_assert_not_reached (), so on
+Broadway the first window that libxfce4windowing reported aborted
+xfdesktop-settings (exit status 134) before its dialog was drawn.
+
+On Broadway libxfce4windowing reports the pid of the client that owns
+each toplevel (XfwApplicationInstance), and there is no XEmbed, so the dialog is
+never a GtkPlug in the settings manager: the window of this process with
+the dialog's title is ours. Broadway announces a window (window-opened)
+with its first toplevel message, which can come before the client has
+published its title and its application id with the pid, and upstream
+looks at each window only then; on Broadway a window that does not match
+yet is looked at again on its name-changed and class-changed signals.
+broadwayd's list of windows can also come in while the dialog is built,
+so the dialog is in the XfwScreen's list before workspace_tracking_init ()
+connects window-opened; on Broadway that function also looks at the
+windows the screen lists already, from an idle callback, once the tab's
+widgets exist.
+
+Once the window is found, the Background tab loads the backdrop folder
+twice in a row and the second load cancels the first.
+xfdesktop_image_list_add_dir () showed every error of
+g_file_enumerate_children_async (), so the cancellation came up as an
+"Unable to load images from folder" dialog; it now skips
+G_IO_ERROR_CANCELLED, as cb_enumerator_file_ready () already does.
+
+--- a/settings/xfdesktop-background-settings.c
++++ b/settings/xfdesktop-background-settings.c
+@@ -31,6 +31,10 @@
+ #include <libxfce4windowing/libxfce4windowing.h>
+ #include <xfconf/xfconf.h>
+ 
++#ifdef ENABLE_BROADWAY
++#include <unistd.h>
++#endif
++
+ #ifdef ENABLE_X11
+ #include <gdk/gdkx.h>
+ #include <gtk/gtkx.h>
+@@ -625,10 +629,14 @@
+                                                      NULL);
+         }
+ 
+-        xfce_dialog_show_error(GTK_WINDOW(background_settings->settings->settings_toplevel),
+-                               error,
+-                               _("Unable to load images from folder \"%s\""),
+-                               g_file_peek_path(new_folder));
++        // a newer load of the folder cancels this one: not an error to show,
++        // as in cb_enumerator_file_ready ()
++        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
++            xfce_dialog_show_error(GTK_WINDOW(background_settings->settings->settings_toplevel),
++                                   error,
++                                   _("Unable to load images from folder \"%s\""),
++                                   g_file_peek_path(new_folder));
++        }
+ 
+         g_object_unref(new_folder);
+         g_error_free(error);
+@@ -1685,6 +1693,19 @@
+         // TODO: check window geometry?
+     } else
+ #endif  /* ENABLE_WAYLAND */
++#ifdef ENABLE_BROADWAY
++    if (xfw_windowing_get() == XFW_WINDOWING_BROADWAY) {
++        // Broadway reports the pid of the client that owns each toplevel,
++        // and a settings dialog is never embedded there (no XEmbed), so
++        // our window is the one of this process with our title.
++        XfwApplication *app = xfw_window_get_application(window);
++        XfwApplicationInstance *instance = app != NULL ? xfw_application_get_instance(app, window) : NULL;
++
++        matches = instance != NULL
++            && xfw_application_instance_get_pid(instance) == (gint)getpid()
++            && g_strcmp0(xfw_window_get_name(window), gtk_window_get_title(GTK_WINDOW(toplevel))) == 0;
++    } else
++#endif  /* ENABLE_BROADWAY */
+     {
+         g_assert_not_reached();
+     }
+@@ -1692,6 +1713,15 @@
+     return matches;
+ }
+ 
++static void cb_window_opened(XfwScreen *screen, XfwWindow *window, XfdesktopBackgroundSettings *background_settings);
++
++#ifdef ENABLE_BROADWAY
++static void
++cb_broadway_window_changed(XfwWindow *window, XfdesktopBackgroundSettings *background_settings) {
++    cb_window_opened(background_settings->xfw_screen, window, background_settings);
++}
++#endif  /* ENABLE_BROADWAY */
++
+ static void
+ cb_window_opened(XfwScreen *screen, XfwWindow *window, XfdesktopBackgroundSettings *background_settings) {
+     /* If we already found our window, exit */
+@@ -1701,6 +1731,20 @@
+ 
+     /* If they don't match then it's not our window, exit */
+     if (!is_our_window(background_settings, window)) {
++#ifdef ENABLE_BROADWAY
++        // Broadway announces a window with its first toplevel message, which
++        // can come before the client has published its title and its
++        // application id and pid, so look again when those arrive.
++        if (xfw_windowing_get() == XFW_WINDOWING_BROADWAY
++            && g_object_get_data(G_OBJECT(window), "xfdesktop-settings-watched") == NULL)
++        {
++            g_object_set_data(G_OBJECT(window), "xfdesktop-settings-watched", GINT_TO_POINTER(1));
++            g_signal_connect(window, "name-changed",
++                             G_CALLBACK(cb_broadway_window_changed), background_settings);
++            g_signal_connect(window, "class-changed",
++                             G_CALLBACK(cb_broadway_window_changed), background_settings);
++        }
++#endif  /* ENABLE_BROADWAY */
+         return;
+     }
+ 
+@@ -1864,6 +1908,21 @@
+     }
+ }
+ 
++#ifdef ENABLE_BROADWAY
++static gboolean
++broadway_find_listed_window(gpointer data) {
++    XfdesktopBackgroundSettings *background_settings = data;
++
++    for (GList *l = xfw_screen_get_windows(background_settings->xfw_screen);
++         l != NULL && background_settings->xfw_window == NULL;
++         l = l->next)
++    {
++        cb_window_opened(background_settings->xfw_screen, XFW_WINDOW(l->data), background_settings);
++    }
++    return G_SOURCE_REMOVE;
++}
++#endif  /* ENABLE_BROADWAY */
++
+ static void
+ workspace_tracking_init(XfdesktopBackgroundSettings *background_settings) {
+     background_settings->xfw_screen = xfw_screen_get_default();
+@@ -1921,6 +1980,16 @@
+     g_signal_connect(background_settings->xfw_screen, "window-opened",
+                      G_CALLBACK(cb_window_opened), background_settings);
+ 
++#ifdef ENABLE_BROADWAY
++    // broadwayd's list of windows can come in while the dialog is built, so
++    // on Broadway the dialog can be in the screen's list already, and
++    // window-opened never comes for it. Look at that list once the tab's
++    // widgets exist (cb_window_opened () updates them).
++    if (xfw_windowing_get() == XFW_WINDOWING_BROADWAY) {
++        g_idle_add(broadway_find_listed_window, background_settings);
++    }
++#endif  /* ENABLE_BROADWAY */
++
+ }
+ 
+ #ifdef ENABLE_VIDEO_BACKDROP

@@ -8,18 +8,26 @@ windows. The lite build and an embedded desktop always keep the legacy shell.
 ## Startup and ownership
 
 On the full build, `bootDesktop()` does not present the legacy panels. The
-first paint is a plain boot status ("Starting the desktop") on the desktop
-background. The legacy panels, wallpaper and icons are in the page but hidden.
-They are not a second panel, and they are not what a working full build shows.
+first paint is the boot screen: the vibeOS emblem, its name and an
+indeterminate progress bar on a dark teal gradient. It is static markup with
+inline CSS in `src/pages/index.astro` (full build only), so it paints before
+any script or stylesheet loads, and only transform and opacity animate, which
+the compositor keeps running while the page's scripts hold the main thread.
+It covers everything under it, HTML windows opened during boot included. The
+legacy panels, wallpaper and icons are in the page but hidden. They are not a
+second panel, and they are not what a working full build shows.
 
 Native startup is asynchronous and runs only after the applications folder has
 been synchronized to the shared file system. Garcon has no file monitor in this
 runtime, so starting the panel earlier would give it an incomplete Applications
-Menu. When xfce4-panel and xfdesktop have both painted, the boot status goes
-away and those real surfaces are the desktop. If the native session fails to
-start, the legacy shell becomes visible. That is the failure path. The lite
-build and an embedded desktop have no native runtime, so they show the legacy
-shell immediately.
+Menu. When xfce4-panel and xfdesktop have both painted, `data-native-shell`
+becomes `native`, and the boot screen fades off the painted surfaces in 0.35 s
+and is removed from the page. If the native session fails to start, or has not
+painted a panel and the desktop after 45 s (`bootFallbackMs` in
+`src/dom/desktop.ts`), the boot screen fades off the legacy shell instead. That
+is the failure path; a stalled native shell that paints later still takes over.
+The lite build and an embedded desktop have no native runtime and no boot
+screen, so they show the legacy shell immediately.
 
 `startNativeShell()` in `src/dom/nativeSession.ts` starts one xfdesktop and one
 xfce4-panel with `nativeOnly` in the existing `/native/session/` runtime. They
@@ -148,10 +156,33 @@ tango-icon-theme ships PNGs at 16, 22, 24 and 32 px and SVGs above that, and
 the wasm gdk-pixbuf has no SVG loader, so GTK scaled those icons up from
 32 px. Stage 2 of `build-vibeos-session-wasm.sh` runs
 `wasm/xfce/vibeos-session-wasm/tango-sizes.mjs`, which renders the Tango SVGs
-in `/usr/share/icons/Tango/scalable` at 48 and 64 px with sharp (librsvg) into
-the session's root file system. Tango's index.theme already lists those
-directories, so GTK loads a 48 px source for the 44 px launchers. rootfs.data
-grew from 11276620 to 12862469 bytes on 2026-11-25.
+in `/usr/share/icons/Tango/scalable` at 44, 48, 64 and 88 px with sharp
+(librsvg) into the session's root file system. The script adds Fixed 44 and
+88 px directories to Tango's index.theme, so GTK can load the launcher
+icons at exactly 44 physical pixels at scale 1 and 88 at scale 2. The
+native Show Desktop and App Finder icons come from hicolor's installed PNG
+sizes (48 px and larger), which GTK resamples when they do not exactly
+match. The panel-icons session build packed rootfs.data at 18949803 bytes
+from the current staged program trees, compared with 12862469 bytes in
+the earlier 48 and 64 px build. The staged trees changed in the meantime,
+so the difference is not exclusively the new Tango PNGs.
+
+The HTML panel, used in lite and after native session failure, draws the
+same 44 CSS px launcher icons. `tooling/gen-tango-large.mjs` generates its
+44 and 88 px Tango PNGs and alias index from the same SVGs. `iconSrcset ()`
+in `src/dom/appRegistry.ts` supplies width descriptors, and the panel sets
+the image's `sizes` to the configured icon size. The browser can then pick
+the 44 or 88 px file at ratio 1 or 2 instead of stretching a 16 px file.
+Show Desktop uses the upstream xfce4-panel artwork at its installed sizes;
+native application entries also expose the larger PNGs from the session
+root file system. The 16 px sources remain available for the top panel.
+
+Tango has no `application-x-generic`, the icon GIO names last for a type
+without its own (`g_content_type_get_icon ()`). An empty file is
+`application/x-zerosize`, so a document made by xfdesktop's Create Document >
+Empty File showed as a label with no icon. Stage 2 copies Tango's own generic
+file icon, `mimetypes/unknown.png`, to `mimetypes/application-x-generic.png` in
+every Tango size directory.
 
 At devicePixelRatio 2 the panel, xfdesktop and every native window draw at
 scale 2: GDK renders each surface at twice its logical size, loads icons at
@@ -202,12 +233,12 @@ VIBEOS_SHELL_SCRATCH=/tmp/claude-1000/-home-dev-src-vibeos/9671494b-64d1-4171-a8
 `--baseline` runs only the first-paint, pre-takeover window and lite checks.
 This is useful while native takeover is being implemented. The full run checks:
 
-1. a plain boot status at the first desktop paint, with no legacy panel,
+1. the boot screen at the first desktop paint, with no legacy panel,
    Applications button or wallpaper, and no fake panel strut;
 2. the HTML windowtest demo (`spicy!`) opened before takeover, with its title,
    icon and workarea;
-3. native panel and xfdesktop takeover, legacy shell hiding, native panel
-   workarea and unchanged pre-existing window geometry;
+3. native panel and xfdesktop takeover, legacy shell hiding, the boot screen
+   removed, native panel workarea and unchanged pre-existing window geometry;
 4. the pre-takeover window appearing once in the native tasklist with its real
    title and icon;
 5. Super opening the native menu, not the hidden legacy menu;

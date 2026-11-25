@@ -5,7 +5,7 @@
 // instance reads its own /plugins/plugin-N properties through Xfconf.
 import { iconUrl } from './types';
 import type { AppEntry, DesktopWindow } from './types';
-import { applicationEntry, entryIcon, launchEntry, onApplicationsChanged } from './appRegistry';
+import { applicationEntry, entryIcon, iconSrcset, launchEntry, onApplicationsChanged } from './appRegistry';
 import { pluginProperty, setPluginProperty } from './xfceLayout';
 import type { PanelWindowConfig } from './xfceLayout';
 import type { PanelPopup, PanelMenuEntry } from './panelContextMenu';
@@ -38,8 +38,29 @@ const create = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', t
 	if (text) node.textContent = text;
 	return node;
 };
-const image = (src: string, className = ''): HTMLImageElement => {
+// xfce_panel_plugin_get_icon_size () with XFCE_PANEL_PLUGIN_ICON_PADDING 4:
+// the size of a plugin's icon in a panel of that config
+export const panelIconSize = (config: PanelWindowConfig | null): number => {
+	if (!config) return 16;
+	if (config.iconSize) return config.iconSize;
+	const width = config.size;
+	if (width < 20) return 12;
+	if (width < 28) return 16;
+	if (width < 36) return 24;
+	if (width < 42) return 32;
+	return width - 4;
+};
+// an icon drawn at SIZE CSS pixels: with its larger files in srcset, the
+// browser takes the one for that size and the device pixel ratio (the 44 px
+// file for a 44 px launcher, the 88 px one at 2x) instead of scaling the
+// 16 px file up. layoutPanel () sets sizes again when the panel resizes.
+const image = (src: string, className = '', size = 16): HTMLImageElement => {
 	const picture = create('img', className);
+	const sources = iconSrcset(src);
+	if (sources) {
+		picture.sizes = `${size}px`;
+		picture.srcset = sources;
+	}
 	picture.src = iconUrl(src);
 	picture.alt = '';
 	picture.draggable = false;
@@ -190,7 +211,7 @@ export const createLauncherPlugin = (context: PanelPluginContext): PanelPluginIn
 		const label = pluginProperty<boolean>(context.id, 'show-label');
 		button.replaceChildren();
 		if (label) button.append(create('span', 'vo-launcher-label', first?.name ?? 'No items'));
-		else button.append(image(first?.icon ?? 'mimetypes/16/application-x-executable.png'));
+		else button.append(image(first?.icon ?? 'mimetypes/16/application-x-executable.png', '', panelIconSize(context.panel())));
 		button.title = tooltips ? (first ? first.name + (first.comment ? '\n' + first.comment : '') : 'No items') : '';
 		button.setAttribute('aria-label', first?.name ?? 'Empty launcher');
 		const where = position();
@@ -338,7 +359,7 @@ export const createTasklistPlugin = (context: PanelPluginContext): PanelPluginIn
 			button.classList.toggle('vo-active', members.some(isActive));
 			button.classList.toggle('vo-minimized', members.every(isMinimized));
 			const title = members.length > 1 ? windowGroup(win) : windowTitle(win);
-			button.append(image(windowIcon(win)));
+			button.append(image(windowIcon(win), '', panelIconSize(context.panel())));
 			if (labels)
 				button.append(
 					create('span', 'vo-tasklist-label', members.every(isMinimized) ? '[' + title + ']' : title)
@@ -538,7 +559,7 @@ export const createActionsPlugin = (context: PanelPluginContext): PanelPluginIns
 				button.dataset.action = name;
 				button.title = entry.displayName;
 				button.setAttribute('aria-label', entry.displayName);
-				button.append(image(entry.icon));
+				button.append(image(entry.icon, '', panelIconSize(context.panel())));
 				button.addEventListener('click', (event) => {
 					event.stopPropagation();
 					context.session.run(name, confirm());
@@ -557,7 +578,8 @@ export const createShowDesktopPlugin = (context: PanelPluginContext): PanelPlugi
 	const element = create('button', 'vo-panel-show-desktop');
 	element.type = 'button';
 	element.setAttribute('aria-label', 'Show Desktop');
-	element.append(image('apps/16/cs-windows.png'));
+	// showdesktop.c's icon, org.xfce.panel.showdesktop, from xfce4-panel's own icons
+	element.append(image('/icons/xfce4-panel/16/org.xfce.panel.showdesktop.png', '', panelIconSize(context.panel())));
 	let hovered = false;
 	element.addEventListener('click', (event) => {
 		event.stopPropagation();

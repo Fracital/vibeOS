@@ -33,6 +33,7 @@ const notifydSrc = join(root, '.parity/notifyd-wasm/src');
 const terminalSrc = join(root, '.parity/terminal-wasm/src');
 const panelPlugins = join(root, '.parity/xfce-panel-wasm/plugins');
 const xfwm4Src = join(root, '.parity/xfwm4-settings-wasm/src');
+const taskmanagerSrc = join(root, '.parity/taskmanager-wasm/src');
 const nativeRoot = join(root, 'public/native');
 const emscripten = resolve(process.env.VIBEOS_EMSCRIPTEN ?? join(demo, 'toolchains/emsdk/upstream/emscripten'));
 const manifestName = 'manifest.json';
@@ -46,6 +47,7 @@ const buildSession = 'wasm/xfce/session-wasm/build-session-wasm.sh';
 const buildXfdesktop = 'wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh';
 const buildSettings = 'wasm/xfce/xfce-settings-wasm/build-xfce-settings-wasm.sh';
 const buildXfwm4Settings = 'wasm/xfce/xfwm4-settings-wasm/build-xfwm4-settings-wasm.sh';
+const buildTaskmanager = 'wasm/xfce/taskmanager-wasm/build-taskmanager-wasm.sh';
 const buildLibffi = 'wasm/xfce/build-libffi-wasm.sh';
 const buildThunar = 'wasm/xfce/thunar-wasm/build-thunar-wasm.sh';
 const buildMousepad = 'wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh';
@@ -92,7 +94,7 @@ const componentTable = {
 	xtrans: { name: 'xtrans', version: '1.6.0', license: 'MIT AND X11 (see COPYING)', modified: ['wasm/xfce/session-wasm/patches/xtrans-1.6.0-wasm.patch', 'wasm/xfce/session-wasm/xtrans/Xtranswasm.c (new transport)'], url: 'https://xorg.freedesktop.org/releases/individual/lib/xtrans-1.6.0.tar.xz', texts: [[join(sessionSrc, 'xtrans-1.6.0/COPYING'), 'COPYING']] },
 	iceauth: { name: 'iceauth', version: '1.0.11', license: 'X11 (see COPYING)', url: 'https://xorg.freedesktop.org/releases/individual/app/iceauth-1.0.11.tar.xz', texts: [[join(sessionSrc, 'iceauth-1.0.11/COPYING'), 'COPYING']] },
 	tango: { name: 'Tango icon theme (PNG icons in the .data packages)', version: 'Debian tango-icon-theme 0.9.0-1', license: 'CC0-1.0 (application-pdf icons LGPL-2.1)', url: 'https://git.golem.linux.it/matteobin/tango-icon-theme', texts: [[join(docDir, 'tango-icon-theme/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
-	xfdesktop: { name: 'xfdesktop', version: 'git 37729c47 (xfdesktop-4.21.1)', license: 'GPL-2.0-or-later', modified: ['wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch', 'wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch'], url: 'https://gitlab.xfce.org/xfce/xfdesktop', git: join(demo, 'upstream/xfdesktop'), texts: [[join(xfdesktopSrc, 'xfdesktop-37729c47/COPYING'), 'COPYING']] },
+	xfdesktop: { name: 'xfdesktop', version: 'git 37729c47 (xfdesktop-4.21.1)', license: 'GPL-2.0-or-later', modified: ['wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch', 'wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch', 'wasm/xfce/patches/xfdesktop-37729c47-settings-broadway-window.patch'], url: 'https://gitlab.xfce.org/xfce/xfdesktop', git: join(demo, 'upstream/xfdesktop'), texts: [[join(xfdesktopSrc, 'xfdesktop-37729c47/COPYING'), 'COPYING']] },
 	// the two raster backdrops of the last upstream commit that had them
 	'xfdesktop-backdrops': {
 		name: 'xfdesktop backdrops xfce-verticals.png and xfce-stripes.png (in xfdesktop.data)',
@@ -119,6 +121,14 @@ const componentTable = {
 		modified: ['wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build (new file: the settings-dialogs/Makefile.am programs built with Meson)'],
 		url: 'https://archive.xfce.org/src/xfce/xfwm4/4.20/xfwm4-4.20.0.tar.bz2',
 		texts: [[join(xfwm4Src, 'xfwm4-4.20.0/COPYING'), 'COPYING']],
+	},
+	'xfce4-taskmanager': {
+		name: 'xfce4-taskmanager (the process list of the session, its icons and .desktop file)',
+		version: '1.6.0 (xfce4-taskmanager-1.6.0.tar.xz, sha256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90)',
+		license: 'GPL-2.0-or-later (COPYING and the file headers)',
+		modified: ['wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch (libXmu only with X11; the Linux backend for Emscripten; applied by wasm/xfce/taskmanager-wasm/build-taskmanager-wasm.sh)'],
+		url: 'https://archive.xfce.org/src/apps/xfce4-taskmanager/1.6/xfce4-taskmanager-1.6.0.tar.xz',
+		texts: [[join(taskmanagerSrc, 'xfce4-taskmanager-1.6.0/COPYING'), 'COPYING']],
 	},
 	'gnome-themes-extra': { name: 'Adwaita, Adwaita-dark and HighContrast GTK themes (in the .data packages)', version: 'Debian gnome-themes-extra-data 3.28-4', license: 'LGPL-2.1-or-later', url: 'https://gitlab.gnome.org/GNOME/gnome-themes-extra', texts: [[join(docDir, 'gnome-themes-extra-data/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
 	'gnome-accessibility-themes': { name: 'HighContrast icon theme (PNG icons in the .data packages)', version: 'Debian gnome-accessibility-themes 3.28-4', license: 'LGPL-2.1-or-later', url: 'https://gitlab.gnome.org/GNOME/gnome-themes-extra', texts: [[join(docDir, 'gnome-accessibility-themes/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
@@ -293,6 +303,7 @@ const broadwayScripts = [
 	buildGtk,
 	buildBroadway,
 	'wasm/xfce/broadway-wasm/patch-broadway-wasm.py',
+	'wasm/xfce/broadway-wasm/gdkdnd-local.inc.c',
 	'wasm/xfce/broadway-wasm/broadway-wasm-host.c',
 	'wasm/xfce/broadway-wasm/gtk-broadway-demo.c',
 ];
@@ -444,7 +455,7 @@ const runtimes = [
 		www: '.parity/xfdesktop-wasm/www',
 		docs: 'docs/XFDESKTOP_WASM.md',
 		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildXfdesktop],
-		scripts: [...xfceScripts, ...sessionScripts, buildXfdesktop, 'wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch', 'wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
+		scripts: [...xfceScripts, ...sessionScripts, buildXfdesktop, 'wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch', 'wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch', 'wasm/xfce/patches/xfdesktop-37729c47-settings-broadway-window.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
 		overrides: { ...freetypeGpl, ...glibSession },
 		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'libyaml', 'xfdesktop', 'xfdesktop-backdrops', 'tango', 'hicolor', 'shared-mime-info'],
 		modules: ['broadwayd.wasm', 'xfdesktop.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm'],
@@ -737,7 +748,7 @@ const runtimes = [
 		return spec;
 	});
 	const union = (lists) => [...new Set(lists.flat())];
-	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
+	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c', 'vibeos-cpu.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
 	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
@@ -763,12 +774,15 @@ const runtimes = [
 		['xfce4-popup-whiskermenu', 'Whisker Menu 2.10.1 xfce4-popup-whiskermenu, which opens the panel\'s Whisker Menu (Show Whisker Menu in the keyboard shortcuts)'],
 		['xfce4-popup-applicationsmenu', 'xfce4-panel\'s xfce4-popup-applicationsmenu (its script as a program, wasm/xfce/xfce-panel-wasm/xfce4-popup-applicationsmenu.c), which opens the panel\'s Applications Menu (Super, Alt+F1)'],
 		['xfdesktop', 'upstream xfdesktop (CLIENT role), the native desktop'],
+		['xfdesktop-settings', 'upstream xfdesktop-settings of xfdesktop 4.21.1, Desktop (CLIENT role)'],
+		['xfce4-taskmanager', 'upstream xfce4-taskmanager 1.6.0, Task Manager (CLIENT role)'],
 		['xfce4-session', 'upstream xfce4-session, the native session manager'],
 		['xfce4-session-logout', 'upstream xfce4-session-logout'],
 		['iceauth', 'X.Org iceauth, run by xfce4-session as a child process'],
 		['xfconfd', 'upstream xfconfd 4.21.2 as a process (the user\'s channels in the shared home)'],
 		['xfconf-query', 'upstream xfconf-query 4.21.2, one process per command'],
 		['fastfetch', 'upstream fastfetch 2.71.0, a command of the shell'],
+		['xfwm4', 'the session\'s xfwm4 (wasm/xfce/vibeos-session-wasm/xfwm4.c): xfwm4 4.20.0\'s options and version, exits 0 because the HTML window manager manages the display'],
 	];
 	// one module for several programs (build-vibeos-session-wasm.sh shared,
 	// multicall.py): GTK and its stack once; their own .js/.wasm are not built
@@ -786,10 +800,10 @@ const runtimes = [
 		app: 'vibeOS session (native)',
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
-		build: [...union(parts.map((e) => e.build)), buildPanel, buildXfwm4Settings, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/vibeos-session-wasm/gtk-settings-sync-loader.c', 'wasm/xfce/vibeos-session-wasm/icon-data.mjs', 'wasm/xfce/vibeos-session-wasm/tango-sizes.mjs', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		build: [...union(parts.map((e) => e.build)), buildPanel, buildXfwm4Settings, buildTaskmanager, buildVibeosSession],
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildTaskmanager, 'wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/vibeos-session-wasm/gtk-settings-sync-loader.c', 'wasm/xfce/vibeos-session-wasm/xfwm4.c', 'wasm/xfce/vibeos-session-wasm/icon-data.mjs', 'wasm/xfce/vibeos-session-wasm/tango-sizes.mjs', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
-		components: union([...parts.map((e) => e.components), ['fastfetch', 'xfwm4', 'xfce4-settings', 'garcon', 'arc-theme', 'adwaita-icon-theme', 'thunar-volman-icons', 'tumbler-icons']]),
+		components: union([...parts.map((e) => e.components), ['fastfetch', 'xfwm4', 'xfce4-taskmanager', 'xfce4-settings', 'garcon', 'arc-theme', 'adwaita-icon-theme', 'thunar-volman-icons', 'tumbler-icons']]),
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
 		files: [
 			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
@@ -821,7 +835,7 @@ const runtimes = [
 			'The files in this directory run one XFCE session on the upstream GTK 3.24.53',
 			'Broadway backend compiled to WebAssembly (wasm32, Emscripten): Thunar,',
 			'Mousepad, xfce4-terminal with BusyBox sh, xfce4-appfinder, xfce4-settings,',
-			'the xfwm4 settings dialogs,',
+			'the xfwm4 settings dialogs, xfdesktop-settings, xfce4-taskmanager,',
 			'xfce4-notifyd, libnotify\'s notify-send, xfce4-about, xfconfd,',
 			'xfconf-query and fastfetch, each program a process of one vibeOS process kernel with one',
 			'shared file system. The .wasm modules statically link the libraries below;',
@@ -831,7 +845,7 @@ const runtimes = [
 			'one copy of those libraries;',
 			'rootfs.data holds fonts, icons, themes and the programs\' data files.',
 		],
-		vibeos: 'index.html, vibeos-session.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, kernel-proc.mjs, proc-worker.js, the process kernel\'s C side (wasm/xfce/session-wasm/proc), vibeos-gtk-frame.c, gdbus-no-fd-passing.c, gtk-settings-sync-loader.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+		vibeos: 'index.html, vibeos-session.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, kernel-proc.mjs, proc-worker.js, the process kernel\'s C side (wasm/xfce/session-wasm/proc), vibeos-gtk-frame.c, gdbus-no-fd-passing.c, gio-dir-monitor.c, gtk-settings-sync-loader.c, xfwm4.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
 	});
 }
 

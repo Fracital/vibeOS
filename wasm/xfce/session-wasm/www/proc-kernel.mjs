@@ -101,7 +101,9 @@ export class ProcKernel {
 	// that a process worker makes can block forever in Firefox under load;
 	// without it, processes make their own, as before.
 	// system: what uname () and /proc and /sys report (kernel-proc.mjs):
-	// { uname, bootTime, display, hostProcesses, pageProcesses }.
+	// { uname, bootTime, display, hostProcesses, pageProcesses, hostSignal }.
+	// hostSignal (pid, sig) => boolean: a signal to a process of the host
+	// kernel that /proc lists (kill () of a pid that is not this kernel's).
 	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {} }) {
 		this.programs = programs;
 		this.log = log;
@@ -115,6 +117,7 @@ export class ProcKernel {
 		this.fs = fs;
 		this.uname = { sysname: 'vibeOS', nodename: 'vibeos', release: '0.1.0', version: '#1 Browser Worker Userspace', machine: 'wasm32', ...(system.uname || {}) };
 		this.procfs = new ProcFs(this, { ...system, uname: this.uname });
+		this.hostSignal = typeof system.hostSignal === 'function' ? system.hostSignal : null;
 		this.host = host;
 		this.allocPid = allocPid;
 		this.listeners = new Set();
@@ -521,7 +524,12 @@ export class ProcKernel {
 
 	// signal () of the session kernel, kept for the page
 	signal(pid, sig) {
-		return this.deliverTo(this.procs.get(pid), sig);
+		const proc = this.procs.get(pid);
+		// a process of the host kernel that /proc lists (xfce4-taskmanager
+		// ends a dsh the same way it ends a program of this kernel)
+		if((proc == null || proc.exited) && pid > 0 && this.hostSignal && this.procfs.isHostProcess(pid))
+			return this.hostSignal(pid, sig) ? 0 : -E.ESRCH;
+		return this.deliverTo(proc, sig);
 	}
 
 	killpg(pgrp, sig) {
@@ -543,7 +551,12 @@ export class ProcKernel {
 			});
 			return 0;
 		}
-		return this.deliverTo(this.procs.get(pid), sig);
+		const proc = this.procs.get(pid);
+		// a process of the host kernel that /proc lists (xfce4-taskmanager
+		// ends a dsh the same way it ends a program of this kernel)
+		if((proc == null || proc.exited) && pid > 0 && this.hostSignal && this.procfs.isHostProcess(pid))
+			return this.hostSignal(pid, sig) ? 0 : -E.ESRCH;
+		return this.deliverTo(proc, sig);
 	}
 
 	groupInSession(pgrp, sid) {
@@ -1022,6 +1035,8 @@ export class ProcKernel {
 			// the most this process's heap may grow to
 			// (emscripten_get_heap_max (); /proc/meminfo)
 			proc.heapMax = typeof msg.heapMax === 'number' ? msg.heapMax : 0;
+			// the microseconds its threads ran (vibeos-cpu.c; /proc/PID/stat)
+			proc.cpu = typeof msg.cpuPtr === 'number' && msg.cpuPtr % 8 === 0 && msg.cpuPtr > 0 ? new BigUint64Array(msg.memory.buffer, msg.cpuPtr, 1) : null;
 			proc.inbox = {
 				memory: msg.memory,
 				cap: msg.cap,

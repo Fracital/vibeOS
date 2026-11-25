@@ -128,6 +128,9 @@ export interface VibeosNativeHost {
 	kernelStarted(kernel: NativeKernel): void;
 	// the vibeOS kernel's processes, for the session's /proc (kernel-proc.mjs)
 	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number }>;
+	// a signal to one of those processes (kill () in the session of a pid
+	// that /proc lists, xfce4-taskmanager's End and Kill); false if none
+	signal(pid: number, signal: number): boolean;
 }
 
 const encoder = /* @__PURE__ */ new TextEncoder();
@@ -699,6 +702,18 @@ export const installNativeHost = (): void => {
 		},
 		processes: () =>
 			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime })) : [],
+		signal: (pid, signal) => {
+			if (!vibe || !vibe.processes().some((p) => p.pid === pid)) return false;
+			if (signal === 0) return true;
+			const name = signalName(signal);
+			if (!name) return false;
+			try {
+				vibe.jobs.deliver(pid, name);
+				return true;
+			} catch {
+				return false;
+			}
+		},
 	};
 	(window as unknown as { vibeosNativeHost?: VibeosNativeHost }).vibeosNativeHost = host;
 };

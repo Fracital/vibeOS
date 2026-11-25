@@ -503,7 +503,8 @@ function systemFacts() {
 	return {
 		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
-		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null
+		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,
+		hostSignal: nativeHost && typeof nativeHost.signal === 'function' ? (pid, sig)=>nativeHost.signal(pid, sig) : null
 	};
 }
 

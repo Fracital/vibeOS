@@ -328,7 +328,7 @@ const menuPaths = {
 	'Terminal (native)': ['System', 'Xfce Terminal'],
 	'Mousepad (native)': ['Accessories', 'Mousepad'],
 	'Test Notification (native)': ['Development', 'Test Notification (native)'],
-	'Xfce Settings (native)': ['Settings', 'Settings Manager (native)'],
+	'Xfce Settings (native)': ['Settings', 'Settings Manager'],
 	'Application Finder (native)': ['Accessories', 'Application Finder'],
 	'Notifications (native)': ['Settings', 'Notifications'],
 };
@@ -487,7 +487,7 @@ try {
 	assert.ok(job && Number(job[1]) === shellPid && /dsh -c mousepad/.test(job.slice(2).join(' ')), `mousepad[${mousepad[0].pid}] is the child of the job ${mousepad[0].ppid}, a child of the shell ${shellPid}: ${JSON.stringify(job)}`);
 	pass(`"mousepad $HOME/x.txt &" in the terminal started mousepad[${mousepad[0].pid}] in the session as the child of the shell's job ${mousepad[0].ppid} (dsh pid ${shellPid}, ps in the shell lists both); its "${editorDom.title}" window is a vibeOS window of its own with Mousepad's identity (taskbar group native-mousepad, count 1, icon ${editorDom.icon.startsWith('data:') ? 'from GTK' : editorDom.icon}); screenshot ${await tab.shot('02-mousepad-from-shell.png')}`);
 
-	// 3. save in Mousepad: the shell sees the file (Thunar below, after View > Reload)
+	// 3. save in Mousepad: the shell sees the file (Thunar below, via its directory monitor)
 	await focus(editor.id);
 	editorDom = await domWindow(editor.id);
 	await tab.key('End', 2);
@@ -547,19 +547,10 @@ try {
 		({w, d}) => w.width === Math.round(dom.content.w - 120) && w.height === Math.round(dom.content.h - 80) && d.canvas.w === w.width && d.canvas.h === w.height && painted(d), T(15000));
 	pass(`a drag on Thunar's vibeOS titlebar moved it by (90,50) to root (${moved.w.x},${moved.w.y}) and GTK took that position; a drag on the frame's corner resized the content from ${dom.content.w}x${dom.content.h} to ${resized.d.content.w}x${resized.d.content.h} and GTK resized its window to ${resized.w.width}x${resized.w.height}; screenshot ${await tab.shot('04-thunar-moved-resized.png')}`);
 
-	// 6. Thunar: View > Reload, then Select by Pattern finds x.txt and F2 opens
-	// its Rename dialog as its own vibeOS window, transient and modal
+	// 6. Thunar: the directory monitor must have picked up x.txt without
+	// View > Reload. Select by Pattern finds it and F2 opens its Rename dialog
+	// as its own vibeOS window, transient and modal.
 	await focus(thunar.id);
-	dom = await domWindow(thunar.id);
-	await tab.click(dom.content.x + 98, dom.content.y + 12);
-	// the native desktop and panels are overlays too (shell set); a menu is not
-	const viewMenu = await poll('the View menu overlay', async () => (await wm()).overlays.find((o) => o.visible && !o.shell && o.height > 200), (o) => o != null, T(15000));
-	await pause(500);
-	await tab.shot('05-thunar-view-menu.png');
-	// Reload is the first item of the View menu
-	await tab.click(desk.x + viewMenu.x + 55, desk.y + viewMenu.y + 16);
-	await poll('the View menu to close', async () => (await wm()).overlays.some((o) => o.id === viewMenu.id && o.visible), (open) => !open, T(10000));
-	await pause(1500);
 	await tab.key('s', 2);
 	const pattern = await waitWindow((w) => /Select by Pattern/.test(w.title), 'the Select by Pattern dialog', T(30000));
 	await pause(500);
@@ -587,7 +578,7 @@ try {
 	await clickButton(rename.id, 'close');
 	await poll('the dialog to close', async () => ({dom: await domWindow(rename.id), gtk: (await windows()).some((w) => w.id === rename.id)}), (r) => r.dom == null && !r.gtk, T(15000));
 	assert.ok((await domWindow(thunar.id)).active, 'Thunar is active again after the dialog closed');
-	pass(`after View > Reload Thunar finds the file Mousepad saved: Select by Pattern "x.txt" and F2 opened "${rename.title}", its own vibeOS window ${renameDom.outer.w}x${renameDom.outer.h} with Thunar's identity, transient for Thunar and modal (a click on Thunar left it active, screenshot ${renameShot}); a drag moved it to root (${renameMoved.x},${renameMoved.y}); its vibeOS close button closed it in GTK`);
+	pass(`without View > Reload Thunar finds the file Mousepad saved: Select by Pattern "x.txt" and F2 opened "${rename.title}", its own vibeOS window ${renameDom.outer.w}x${renameDom.outer.h} with Thunar's identity, transient for Thunar and modal (a click on Thunar left it active, screenshot ${renameShot}); a drag moved it to root (${renameMoved.x},${renameMoved.y}); its vibeOS close button closed it in GTK`);
 
 	// 7. notify-send from the shell: the popup is an overlay, not a window
 	await focus(term.id);
@@ -705,7 +696,12 @@ try {
 	procs = await poll('the shell to end after the hangup', processes, (list) => !list.some((p) => p.host), T(10000));
 	const left = await tab.eval('document.querySelectorAll(".vo-window[data-gtk-surface]").length');
 	assert.equal(left, 0, 'no GTK window is left');
-	assert.deepEqual(procs.map((p) => p.name).sort(), ['xfce4-notifyd', 'xfconfd'], `only the session services run: ${JSON.stringify(procs)}`);
+	// the native shell's panel and desktop, and the xfconf-query monitors
+	// the page reads xfwm4, keyboard-shortcut and xsettings changes from,
+	// are session services too, started before any application
+	const services = new Set(['xfconfd', 'xfce4-notifyd', 'xfce4-panel', 'xfdesktop', 'xfconf-query']);
+	const names = procs.map((p) => p.name);
+	assert.ok(names.includes('xfconfd') && names.includes('xfce4-notifyd') && names.every((name) => services.has(name)), `only the session services run: ${JSON.stringify(procs)}`);
 	assert.equal(await tab.eval('document.querySelectorAll("iframe.vo-native-session-frame").length'), 1, 'the session stays for the next launch');
 	const exits = {thunar: await exitStatus('thunar', thunar.pid), 'xfce4-terminal': await exitStatus('xfce4-terminal', term.pid), mousepad: await exitStatus('mousepad', mousepad[0].pid)};
 	assert.deepEqual(exits, {thunar: 'exited with status 0', 'xfce4-terminal': 'exited with status 0', mousepad: 'exited with status 0'}, 'the programs exited normally');
@@ -719,17 +715,20 @@ try {
 	pass(`no uncaught errors on the page or in its ${workers.size} workers, and no FAIL line in ${fullLog.length} session log lines (${join(shots, 'session-log.txt')})`);
 
 	// 11. the session dies (its page goes away while Thunar runs): the window
-	// manager lets go of its windows, a message window says so, and the next
+	// manager lets go of its windows, the legacy shell returns, and the next
 	// launch starts a new session
 	await openFromMenu('Thunar (native)');
 	const doomed = await waitWindow((w) => w.program === 'thunar', 'Thunar in the running session', T(60000));
 	assert.equal(await tab.eval('document.querySelectorAll("iframe.vo-native-session-frame").length'), 1, 'the launch reused the session frame');
 	await tab.eval(`${frame}.dataset.smokeOld = '1'`);
 	await tab.eval(`${frame}.contentWindow.location.replace('about:blank')`);
-	const ended = await poll('the session teardown', () => tab.eval(`({frames: document.querySelectorAll('iframe.vo-native-session-frame').length, gtk: document.querySelectorAll('.vo-window[data-gtk-surface]').length, messages: [...document.querySelectorAll('.vo-native-gtk-message')].map((p) => p.textContent)})`),
-		(r) => r.frames === 0 && r.gtk === 0 && r.messages.some((t) => /native session ended/.test(t)), T(20000));
+	await poll('the session teardown', () => tab.eval(`({
+		frames: document.querySelectorAll('iframe.vo-native-session-frame').length,
+		gtk: document.querySelectorAll('.vo-window[data-gtk-surface]').length,
+		shell: document.querySelector('#vibeos-root')?.dataset.nativeShell,
+		applications: !!document.querySelector('.vo-applications')?.getClientRects().length
+	})`), (r) => r.frames === 0 && r.gtk === 0 && r.shell === 'legacy' && r.applications, T(20000));
 	const endShot = await tab.shot('14-session-ended.png');
-	await tab.eval('[...document.querySelectorAll(".vo-window")].filter((w) => w.querySelector(".vo-native-gtk-message")).forEach((w) => w.querySelector(".vo-window-close").click())');
 	await openFromMenu('Thunar (native)');
 	const reborn = await waitWindow((w) => w.program === 'thunar' && w.id !== 0, 'Thunar in a new session', T(120000));
 	const fresh = await tab.eval('[...document.querySelectorAll("iframe.vo-native-session-frame")].map((f) => f.dataset.smokeOld ?? "new")');
@@ -740,7 +739,7 @@ try {
 	assert.deepEqual(await failures(), [], 'new session failures');
 	await pause(1000);
 	assert.deepEqual(errors, [], 'uncaught errors after the session ended');
-	pass(`the session's page went away while thunar[${doomed.pid}] ran: its window closed, the frame was removed and a message window said "${ended.messages.find((t) => /native session ended/.test(t))}" (screenshot ${endShot}); the next Thunar (native) started a new session frame, thunar[${reborn.pid}] got Thunar's identity and its close button ended it; still no uncaught error`);
+	pass(`the session's page went away while thunar[${doomed.pid}] ran: its window closed, the frame was removed and the legacy shell returned (screenshot ${endShot}); the next Thunar (native) started a new session frame, thunar[${reborn.pid}] got Thunar's identity and its close button ended it; still no uncaught error`);
 } catch (error) {
 	console.error('FAIL', error && error.stack ? error.stack : error);
 	try { if(tab)await tab.shot('failure.png'); } catch {}

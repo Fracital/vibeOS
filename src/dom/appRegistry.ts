@@ -12,6 +12,7 @@
 import type { AppEntry, DesktopAPI } from './types';
 import { iconUrl } from './types';
 import { tangoIcons16 } from './tangoIndex';
+import { tangoLargeIcons } from './tangoLarge';
 import type { DesktopEntry, DesktopValue } from './desktopEntry';
 import {
 	desktopEntryFromText,
@@ -88,10 +89,13 @@ const xfceIcons: Readonly<Record<string, string>> = {
 	'preferences-desktop-screensaver': 'apps/16/preferences-desktop-screensaver.png',
 };
 for (const [name, path] of Object.entries(xfceIcons)) iconPaths.set(name, path);
-// icons a module resolved itself (the native session's own theme files)
+// icons a module resolved itself (the native session's own theme files),
+// with the larger files of the same icon as [url, width] (iconSrcset ())
 const providedIcons = new Map<string, string>();
-export const provideIcon = (name: string, url: string): void => {
+const providedLarger = new Map<string, ReadonlyArray<readonly [string, number]>>();
+export const provideIcon = (name: string, url: string, larger: ReadonlyArray<readonly [string, number]> = []): void => {
 	providedIcons.set(name, url);
+	if (larger.length) providedLarger.set(url, [[url, 16], ...larger]);
 };
 export const fallbackIcon = 'mimetypes/16/application-x-executable.png';
 // the 16px Tango files by icon name (the first context that has one wins)
@@ -139,6 +143,56 @@ export const iconCandidates = (icon: string): string[] => {
 	return path ? [path, fallbackIcon] : [fallbackIcon];
 };
 export const entryIcon = (icon: string): string => iconCandidates(icon)[0];
+
+// The lookup above gives a 16 px file. An image drawn larger (the HTML
+// panel's 44 px launchers) also names larger files of the same icon in its
+// srcset, so it is not a 16 px file scaled up: Tango at 44 and 88 px
+// (tango/<context>/44 and 88, tooling/gen-tango-large.mjs), xfce4-panel's own
+// icons at the sizes it installs, and the larger files a module provided.
+let tangoLarge: Map<string, string> | null = null;
+const largeTango = (context: string, name: string): string | null => {
+	if (!tangoLarge) {
+		tangoLarge = new Map();
+		for (const [owner, tokens] of Object.entries(tangoLargeIcons))
+			for (const token of tokens.split(' ')) {
+				if (!token) continue;
+				const [icon, file = `${owner}/${icon}`] = token.split(':');
+				tangoLarge.set(`${owner}/${icon}`, file);
+				// Tango2 and Debian's Tango file some names in other contexts
+				if (!tangoLarge.has(icon)) tangoLarge.set(icon, file);
+			}
+	}
+	return tangoLarge.get(`${context}/${name}`) ?? tangoLarge.get(name) ?? null;
+};
+const tangoFile =
+	/(?:^|\/tango\/)(actions|apps|categories|devices|emblems|emotes|mimetypes|places|status)\/(16|22|24|32)\/([A-Za-z0-9_.+-]+)\.png$/;
+const xfcePanelFile = /\/icons\/xfce4-panel\/(\d+)\/([A-Za-z0-9_.+-]+)\.png$/;
+// the sizes of xfce4-panel's icons/ (public/icons/xfce4-panel/SOURCE)
+const xfcePanelSizes = [16, 24, 32, 48, 64, 96, 128];
+// a srcset with width descriptors, or '' for an icon with no larger file.
+// The image's sizes attribute must give its CSS size, or the browser takes
+// the largest file.
+export const iconSrcset = (icon: string): string => {
+	const url = iconUrl(icon);
+	const path = url.split(/[?#]/)[0];
+	let sources: ReadonlyArray<readonly [string, number]> = providedLarger.get(url) ?? [];
+	const tango = sources.length ? null : tangoFile.exec(path);
+	const panel = sources.length || tango ? null : xfcePanelFile.exec(path);
+	if (tango) {
+		const file = largeTango(tango[1], tango[3]);
+		if (file) {
+			const [context, name] = file.split('/');
+			sources = [
+				[url, Number(tango[2])],
+				[iconUrl(`${context}/44/${name}.png`), 44],
+				[iconUrl(`${context}/88/${name}.png`), 88],
+			];
+		}
+	} else if (panel) {
+		sources = xfcePanelSizes.map((size) => [url.replace(/\/\d+\/([^/]+)$/, `/${size}/$1`), size] as const);
+	}
+	return sources.map(([source, width]) => `${source} ${width}w`).join(', ');
+};
 // sets an image to an icon, falling back to the generic icon on a load error
 export const setIconImage = (image: HTMLImageElement, icon: string): void => {
 	const candidates = iconCandidates(icon);
@@ -753,10 +807,19 @@ const untranslated = (text: string): string => {
 		.join('\n');
 };
 
+// The session's own themes have every org.xfce.* icon the upstream files name
+// (each program's tree and wasm/xfce/vibeos-session-wasm/icon-data.mjs), so
+// the native menu keeps those names, as on a stock XFCE. Their Tango
+// counterparts in xfceIcons are for the HTML menus only: written into this
+// folder, which comes first in XDG_DATA_DIRS, they replaced Appearance's,
+// the Settings Manager's and the other settings icons with generic ones, and
+// Notifications with cs-notifications, a name no session theme has (GTK drew
+// image-missing). Only a name the session lacks takes its Tango counterpart.
 const nativeMirrorText = (file: ApplicationFile): string => {
 	const text = untranslated(file.text);
 	const entry = desktopEntryFromText('icon', file.path, text, 'C');
-	const path = entry?.icon ? xfceIcons[entry.icon] : undefined;
+	if (!entry?.icon || entry.icon.startsWith('org.xfce.')) return text;
+	const path = xfceIcons[entry.icon];
 	if (!path) return text;
 	const name = fileName(path).replace(/\.png$/, '');
 	return text.replace(/^Icon=.*$/m, 'Icon=' + name);

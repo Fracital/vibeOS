@@ -138,6 +138,19 @@ close.
   connection is closed" (exit 143). The shim drops a non-empty fd list on a
   connection without `G_DBUS_CAPABILITY_FLAGS_UNIX_FD_PASSING`; the primary
   instance then sees no stdin, as without fd passing.
+- **`gio-dir-monitor.c`** (all relinked session programs,
+  `--wrap=g_local_file_monitor_new_for_path`). The wasm GLib has no inotify,
+  kqueue or FAM backend: for one file GIO falls back to its poll monitor, but
+  `g_file_monitor_directory ()` returned NULL. xfdesktop's desktop folder
+  model never heard of a new file, so Create Document wrote
+  `~/Desktop/New Empty File` and no icon appeared until a reload (reported as
+  a frozen desktop, 2026-11-25). A directory now gets a `GFileMonitor` that
+  lists the folder (readdir and lstat through the kernel) in a GLib worker
+  thread every second, 50 times the scan time when a scan takes over 20 ms
+  and at most every 10 s, and emits CREATED, DELETED, CHANGED,
+  CHANGES_DONE_HINT, ATTRIBUTE_CHANGED and, with
+  `G_FILE_MONITOR_WATCH_MOVES`, RENAMED for an inode with a new name, in the
+  context the monitor was made in. A file monitor keeps GLib's own path.
 - **`vte-after-dispose.c`** (xfce4-terminal only,
   `--wrap=gtk_widget_destroy,g_object_set`). VTE drops its C++ widget in
   dispose, then GtkScrolledWindow's remove resets the terminal's

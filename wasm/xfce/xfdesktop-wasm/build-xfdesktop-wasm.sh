@@ -25,7 +25,10 @@
 # dialog showed freed memory as its detail) and
 # xfdesktop-37729c47-accel-map-save.patch (upstream saved accels.scm on every
 # accel map change, about a thousand one-line writes at startup; it is now
-# saved once per burst of changes, in one write). It runs on
+# saved once per burst of changes, in one write) and
+# xfdesktop-37729c47-settings-broadway-window.patch (xfdesktop-settings
+# matched its own window only on X11 and Wayland and aborted on Broadway).
+# It runs on
 # libxfce4windowing's Broadway backend (monitors, workspaces, the window
 # list). The file icon view reads the desktop directory through GIO on the
 # module's own file system and needs libyaml (icon positions), which this
@@ -41,7 +44,9 @@
 # wasm/xfce/session-wasm/{www,rootfs} (session-wasm/build-session-wasm.sh,
 # stage 2: the process runtime), the xfdesktop checkout in
 # xfce-demo/upstream/xfdesktop.
-# Output: .parity/xfdesktop-wasm/www (entry: index.html)
+# Output: .parity/xfdesktop-wasm/www (entry: index.html), and the saved
+# links that build-vibeos-session-wasm.sh relinks: browser-link.sh
+# (xfdesktop) and settings-browser-link.sh (xfdesktop-settings)
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,6 +63,8 @@ xfd_error_patch="$repo/wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error
 xfd_error_patch_sha='9d29f0127af92cc9ae3be9d80b609593cee543bb0d67aca7086ede3793f1fd54'
 xfd_accel_patch="$repo/wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch"
 xfd_accel_patch_sha='7d9fd429e61a2686992955337aff55a5e357b6f6521ca4ebd3052dbe6cffe8d2'
+xfd_window_patch="$repo/wasm/xfce/patches/xfdesktop-37729c47-settings-broadway-window.patch"
+xfd_window_patch_sha='5f449eb038a394200b44b5b50341e92e771bfe3989f0eac5100ed86641ef6269'
 # the last upstream raster backdrops: xfdesktop removed xfce-stripes.png and
 # xfce-verticals.png in 79328611 ("SVG wallpapers with licenses"); this is
 # its parent. The wasm gdk-pixbuf has the PNG and GIF loaders only (no SVG,
@@ -103,7 +110,7 @@ icon_sizes=(16x16 22x22 24x24 32x32)
 
 fail() { echo "FAIL $*" >&2; exit 1; }
 
-for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$xfd_patch" "$xfd_error_patch" "$xfd_accel_patch" \
+for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$xfd_patch" "$xfd_error_patch" "$xfd_accel_patch" "$xfd_window_patch" \
 	"$prefix/lib/pkgconfig/libxfce4windowing-0.pc" "$prefix/lib/pkgconfig/garcon-gtk3-1.pc" \
 	"$prefix/lib/pkgconfig/libxfce4ui-2.pc" "$prefix/lib/pkgconfig/libxfconf-0.pc" \
 	"$gtk_stage/lib/pkgconfig/gtk+-3.0.pc" "$merged/pkgconfig/glib-2.0.pc" \
@@ -125,6 +132,8 @@ printf '%s  %s\n' "$xfd_error_patch_sha" "$xfd_error_patch" | sha256sum --check 
 	|| fail "patch pin: $xfd_error_patch does not match $xfd_error_patch_sha"
 printf '%s  %s\n' "$xfd_accel_patch_sha" "$xfd_accel_patch" | sha256sum --check --status \
 	|| fail "patch pin: $xfd_accel_patch does not match $xfd_accel_patch_sha"
+printf '%s  %s\n' "$xfd_window_patch_sha" "$xfd_window_patch" | sha256sum --check --status \
+	|| fail "patch pin: $xfd_window_patch does not match $xfd_window_patch_sha"
 if [[ ! -d "$xfd_checkout/.git" ]]; then
 	git clone --quiet "$xfd_url" "$xfd_checkout" || fail "git clone $xfd_url"
 fi
@@ -133,7 +142,7 @@ git -C "$xfd_checkout" cat-file -e "$backdrop_commit^{commit}" || fail "xfdeskto
 for pin in "$broadway_js_pin  $gtk_src/gdk/broadway/broadway.js" "$rawinflate_pin  $gtk_src/gdk/broadway/rawinflate.min.js"; do
 	printf '%s\n' "$pin" | sha256sum --check --status || fail "pin mismatch: ${pin#*  }"
 done
-echo "PASS pinned inputs: xfdesktop $xfd_commit (xfdesktop-4.21.1), patches sha256=$xfd_patch_sha $xfd_error_patch_sha $xfd_accel_patch_sha"
+echo "PASS pinned inputs: xfdesktop $xfd_commit (xfdesktop-4.21.1), patches sha256=$xfd_patch_sha $xfd_error_patch_sha $xfd_accel_patch_sha $xfd_window_patch_sha"
 
 mkdir -p "$work/logs" "$work/sources" "$work/src"
 log="$work/logs"
@@ -188,7 +197,8 @@ git -C "$xfd_checkout" archive "$xfd_commit" | tar -x -C "$src"
 (cd "$src" && patch -p1 --forward --quiet) < "$xfd_patch"
 (cd "$src" && patch -p1 --forward --quiet) < "$xfd_error_patch" || fail "apply $xfd_error_patch"
 (cd "$src" && patch -p1 --forward --quiet) < "$xfd_accel_patch" || fail "apply $xfd_accel_patch"
-echo "PASS exported xfdesktop ${xfd_commit:0:8} and applied $(basename "$xfd_patch"), $(basename "$xfd_error_patch") and $(basename "$xfd_accel_patch")"
+(cd "$src" && patch -p1 --forward --quiet) < "$xfd_window_patch" || fail "apply $xfd_window_patch"
+echo "PASS exported xfdesktop ${xfd_commit:0:8} and applied $(basename "$xfd_patch"), $(basename "$xfd_error_patch"), $(basename "$xfd_accel_patch") and $(basename "$xfd_window_patch")"
 
 # 3. configure and build with Meson. No X11 or Wayland (neither exists for
 # this GTK), Broadway on; the desktop menu with garcon; desktop icons with
@@ -377,6 +387,42 @@ export BINARYEN_CORES="${BINARYEN_CORES:-4}"
 "$demo/toolchains/emsdk/upstream/bin/wasm-opt" "$www/xfdesktop.wasm" -O2 -g -o "$www/xfdesktop.wasm" \
 	>> "$log/browser-link.log" 2>&1 || fail 'wasm-opt of xfdesktop.wasm'
 echo "PASS linked xfdesktop.wasm for a Web Worker in $((SECONDS - begin)) s: $linked bytes, -O2 $(stat -c %s "$www/xfdesktop.wasm") bytes, data package $(stat -c %s "$www/xfdesktop.data") bytes"
+
+# 4a. xfdesktop-settings (Desktop: Background, Menus, Icons), built by the
+# same Meson run, as a program of the vibeOS session: its saved browser
+# link, which build-vibeos-session-wasm.sh relinks (relink.py), and its self
+# dlsym table (the GtkBuilder types of its dialog). The session links it
+# with its own root file system, so this link has no data package.
+python3 -I "$self_dlsym/gen-self-symbols.py" "$work/build/settings/xfdesktop-settings.wasm" '[a-z0-9_]+_get_type' \
+	"$work/settings-self-symbols.c" > "$log/settings-self-symbols.log" || fail 'gen-self-symbols.py xfdesktop-settings'
+emcc -pthread -O2 -c "$work/settings-self-symbols.c" -o "$work/settings-self-symbols.o"
+link_cmd="$(ninja -C "$work/build" -t commands settings/xfdesktop-settings.js | tail -n 1)"
+python3 -I - "$work/build" "$link_cmd" "$www/xfdesktop-settings.js" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
+	"$work/self-dlfcn.o" "$work/settings-self-symbols.o" "${proc_objects[@]}" \
+	> "$work/settings-browser-link.sh" <<'PY'
+import os, shlex, sys
+build, cmd, out, *objects = sys.argv[1:]
+args = []
+for a in shlex.split(cmd):
+	# Ninja passes long link lines through a response file
+	if a.startswith('@'):
+		args += shlex.split(open(os.path.join(build, a[1:])).read())
+	else:
+		args.append(a)
+i = args.index('-o')
+args[i + 1] = out
+args[i + 2:i + 2] = objects
+print(shlex.join(args), end='')
+PY
+# xfdesktop's browser flags without the data package (the last two)
+settings_flags=("${browser_flags[@]:0:${#browser_flags[@]}-2}")
+settings_flags=("${settings_flags[@]/#-sEXPORT_NAME=createXfdesktop/-sEXPORT_NAME=createXfdesktopSettings}")
+[[ " ${settings_flags[*]} " == *' -sEXPORT_NAME=createXfdesktopSettings '* && " ${settings_flags[*]} " != *' --preload-file '* ]] ||
+	fail 'xfdesktop-settings link flags'
+printf ' %q' "${settings_flags[@]}" >> "$work/settings-browser-link.sh"
+echo >> "$work/settings-browser-link.sh"
+sed -i -E 's|/xfce-deps/diagnostic-runs/[^/ ]+/|/xfce-deps/diagnostic/|g' "$work/settings-browser-link.sh"
+echo "PASS saved link $work/settings-browser-link.sh (createXfdesktopSettings); self dlsym table: $(cat "$log/settings-self-symbols.log")"
 
 # 4b. the GTK demo client as a process of this page: the broadway-wasm
 # demo program (gtk-broadway-demo.o, the object behind its gtk-client.wasm:

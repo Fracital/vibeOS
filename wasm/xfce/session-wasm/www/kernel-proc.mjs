@@ -124,7 +124,53 @@ export class ProcFs {
 		this.storageAsked = 0;
 		this.askStorage();
 		this.gpu = null;
+		// CPU time in microseconds: pid => the last figure read from a live
+		// process of this kernel, and what the processes that ended had
+		// used (the cpu line of /proc/stat counts both, as Linux does)
+		this.cpuSeen = new Map();
+		this.cpuEnded = 0;
 		this.build();
+	}
+
+	// the microseconds the threads of PROC (a process of this kernel) ran:
+	// vibeos-cpu.c's counter in its memory, 0 for a process without one
+	cpuOf(proc) {
+		let us = this.cpuSeen.get(proc.pid) || 0;
+		if(proc.cpu && !proc.exited) {
+			try {
+				us = Number(Atomics.load(proc.cpu, 0));
+			} catch (err) {
+				// a memory that is gone with its worker: the last figure
+			}
+		}
+		this.cpuSeen.set(proc.pid, us);
+		return us;
+	}
+
+	// the microseconds every process of this kernel ran since it started
+	cpuTotal() {
+		let total = 0;
+		const live = new Set();
+		for(const p of this.kernel.procs.values()) {
+			if(p.exited || p.placeholder)continue;
+			live.add(p.pid);
+			total += this.cpuOf(p);
+		}
+		for(const [pid, us] of this.cpuSeen) {
+			if(live.has(pid))continue;
+			this.cpuEnded += us;
+			this.cpuSeen.delete(pid);
+		}
+		return total + this.cpuEnded;
+	}
+
+	isHostProcess(pid) {
+		if(!this.hostProcesses)return false;
+		try {
+			return (this.hostProcesses() || []).some((h)=>h.pid === pid);
+		} catch (err) {
+			return false;
+		}
 	}
 
 	// refreshes this.storage, at most once a second; a statfs () answers
@@ -162,6 +208,7 @@ export class ProcFs {
 		file(PROC_ROOT, 'uptime', ()=>this.uptimeText());
 		file(PROC_ROOT, 'meminfo', ()=>this.meminfoText());
 		file(PROC_ROOT, 'cpuinfo', ()=>this.cpuinfoText());
+		file(PROC_ROOT, 'stat', ()=>this.statText());
 		file(PROC_ROOT, 'version', ()=>{
 			const u = this.uname;
 			return `${u.sysname} version ${u.release} (${u.machine}) ${u.version}\n`;
@@ -289,6 +336,28 @@ export class ProcFs {
 		return own ? reply(fs.quota, fs.quota - fs.used, fs.quota - fs.used, ST_NOSUID) : null;
 	}
 
+	// the CPU time of the machine in clock ticks (100 a second, as
+	// sysconf (_SC_CLK_TCK) reports): user is what the processes of this
+	// kernel ran (vibeos-cpu.c), idle the rest of uptime times the cores.
+	// The page itself (broadwayd, the bus, the window manager), the vibeOS
+	// kernel's processes and nice, system and iowait time are not measured
+	// and count as idle. A browser does not say which core ran a Worker,
+	// so each cpuN line is an equal share of the total.
+	statText() {
+		const nav = globalThis.navigator;
+		const cores = Math.max(1, nav && nav.hardwareConcurrency || 1);
+		const up = Math.max(0, Date.now() - this.bootTime) / 10;
+		const user = Math.round(this.cpuTotal() / 10000);
+		const idle = Math.max(0, Math.round(up * cores) - user);
+		const line = (name, u, i)=>`${name} ${u} 0 0 ${i} 0 0 0 0 0 0`;
+		const lines = [line('cpu ', user, idle)];
+		for(let i = 0; i < cores; i++)lines.push(line(`cpu${i}`, Math.round(user / cores), Math.round(idle / cores)));
+		let running = 0;
+		for(const p of this.kernel.procs.values())if(!p.exited && !p.placeholder)running++;
+		lines.push(`btime ${Math.floor(this.bootTime / 1000)}`, `processes ${this.kernel.nextPid - 100}`, `procs_running ${running}`, 'procs_blocked 0');
+		return lines.join('\n') + '\n';
+	}
+
 	cpuinfoText() {
 		const nav = globalThis.navigator;
 		const cores = Math.max(1, nav && nav.hardwareConcurrency || 1);
@@ -317,7 +386,7 @@ export class ProcFs {
 			out.set(p.pid, {
 				pid: p.pid, ppid: p.ppid || p.hostPpid || 0, pgid: p.pgid, sid: p.sid,
 				name: p.name, argv: p.argv || [p.name], exe: exeOf(p.path, p.name),
-				start: p.started || this.bootTime, tty: p.ctty && p.ctty.index != null ? p.ctty.index : -1
+				start: p.started || this.bootTime, tty: p.ctty && p.ctty.index != null ? p.ctty.index : -1, proc: p
 			});
 		}
 		if(this.hostProcesses) {
@@ -343,6 +412,20 @@ export class ProcFs {
 		return out;
 	}
 
+	// { vsize, rss } in bytes of PROC (a process of this kernel): its wasm
+	// heap limit and the memory it has now; zeros for anything else
+	memoryOf(proc) {
+		let rss = 0;
+		if(proc && !proc.exited && proc.inbox) {
+			try {
+				rss = proc.inbox.memory.buffer.byteLength;
+			} catch (err) {
+				rss = 0;
+			}
+		}
+		return { vsize: proc ? Math.max(proc.heapMax || 0, rss) : 0, rss };
+	}
+
 	pidEntryText(info, entry, caller) {
 		const uid = 1000;
 		switch(entry) {
@@ -352,14 +435,27 @@ export class ProcFs {
 			const tty = info.tty >= 0 ? (136 << 8) | (info.tty & 0xff) | ((info.tty >> 8) << 20) : 0;
 			const ticks = Math.max(0, Math.round((info.start - this.bootTime) / 10));
 			const comm = info.name.slice(0, 15);
-			return `${info.pid} (${comm}) ${state} ${info.ppid} ${info.pgid} ${info.sid} ${tty} -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${ticks} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n`;
+			// utime: the clock ticks its threads ran (vibeos-cpu.c); vsize:
+			// the most its wasm memory may grow to; rss: its wasm memory
+			// now, in pages of 65536 bytes, the size getpagesize () and
+			// sysconf (_SC_PAGESIZE) return to a wasm program
+			// (xfce4-taskmanager multiplies by it). A process of the host
+			// kernel or the page has none of these here.
+			const m = this.memoryOf(info.proc);
+			const utime = info.proc ? Math.round(this.cpuOf(info.proc) / 10000) : 0;
+			const threads = info.proc ? 1 + (info.proc.threads ? info.proc.threads.size || 0 : 0) : 1;
+			return `${info.pid} (${comm}) ${state} ${info.ppid} ${info.pgid} ${info.sid} ${tty} -1 0 0 0 0 0 ${utime} 0 0 0 20 0 ${threads} 0 ${ticks} ${m.vsize} ${Math.floor(m.rss / 65536)} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n`;
 		}
 		case 'cmdline':
 			return info.argv.map((a)=>`${a}\0`).join('');
 		case 'comm':
 			return `${info.name.slice(0, 15)}\n`;
-		case 'status':
-			return `Name:\t${info.name.slice(0, 15)}\nState:\t${info.pid === caller ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\nThreads:\t1\n`;
+		case 'status': {
+			const m = this.memoryOf(info.proc);
+			const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
+			const mem = info.proc ? `VmSize:\t${kb(m.vsize)}\nVmRSS:\t${kb(m.rss)}\n` : '';
+			return `Name:\t${info.name.slice(0, 15)}\nState:\t${info.pid === caller ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\n${mem}Threads:\t1\n`;
+		}
 		case 'loginuid':
 			return `${uid}`;
 		default:

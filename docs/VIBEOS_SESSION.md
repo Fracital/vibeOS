@@ -232,11 +232,13 @@ kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
   memory and starts empty at every load. Only one page owns the store (a
   Web Lock): a second tab gets a home directory in memory and says so in
   its log.
-- **What it is not.** There are no file change notifications (GLib has no
-  file monitor on wasm32; Thunar shows a change after View > Reload).
-  There are no hard links, devices or FIFOs in the shared mounts. Mode bits
-  are kept and reported but not enforced; every process is uid 1000. The
-  limits are 512 MiB per file and 1 GiB in total.
+- **Change notifications.** GLib has no file monitor backend on wasm32, so
+  every relinked program gets a directory monitor that rescans the folder
+  once a second (`gio-dir-monitor.c`, below): xfdesktop and Thunar show a
+  file another process made, renamed or removed within about a second.
+- **What it is not.** There are no hard links, devices or FIFOs in the
+  shared mounts. Mode bits are kept and reported but not enforced; every
+  process is uid 1000. The limits are 512 MiB per file and 1 GiB in total.
 - **A program's own data package.** A program linked with its own
   package (the runtimes that have no `rootfs.data`) may put files under
   `/home/user` or `/tmp`; when the shared mounts are set up, those that the
@@ -271,7 +273,8 @@ anything from these trees.
 
 | Path | Content |
 | --- | --- |
-| `/proc/PID/stat`, `cmdline`, `comm`, `status`, `exe`, `loginuid` | every process of the kernel and, inside vibeOS, every process of the vibeOS kernel (dsh, node, host commands; `window.vibeosNativeHost.processes ()`), in one pid space. With `?wm=1` the window manager on the vibeOS page is a process named `xfwm4` with a pid of its own and no `exe`. |
+| `/proc/PID/stat`, `cmdline`, `comm`, `status`, `exe`, `loginuid` | every process of the kernel and, inside vibeOS, every process of the vibeOS kernel (dsh, node, host commands; `window.vibeosNativeHost.processes ()`), in one pid space. With `?wm=1` the window manager on the vibeOS page is a process named `xfwm4` with a pid of its own and no `exe`. For a process of this kernel, `stat` has `utime` (the clock ticks its threads ran, see below), `vsize` (its heap limit) and `rss` (its wasm memory now, in 65536 byte pages, the page size wasm programs get from `getpagesize ()`), and `status` has `VmSize` and `VmRSS`; the other processes have zeros there. |
+| `/proc/stat` | the `cpu` line in clock ticks (100 a second): `user` is the CPU time of every process of this kernel, the ones that ended included, `idle` the rest of uptime times the processors; one `cpuN` line per processor with an equal share (a browser does not say which core ran a Worker); `btime`, `processes`, `procs_running` |
 | `/proc/self` | a link to the caller's pid; Emscripten's own `/proc/self/fd` (the descriptors only the process knows) is mounted again at `/proc/PID/fd` |
 | `/proc/uptime` | seconds since the vibeOS page loaded (the top window's `performance.timeOrigin`) |
 | `/proc/meminfo` | `MemTotal` from `navigator.deviceMemory` (Chromium). Firefox and Safari have none; there it is the sum of the running processes' heap limits (`emscripten_get_heap_max ()`, which `vibeos-proc.c` sends with its inbox, 2 GiB each by default). Used memory is the sum of the processes' wasm memories and the page's JS heap where the browser reports it (`performance.memory`, Chromium); no swap |
@@ -281,6 +284,25 @@ anything from these trees.
 | `/sys/class/drm/card0-Virtual-1/{status,enabled,modes}` | the display: the vibeOS page's viewport in CSS pixels |
 | `/sys/class/drm/card0/device/modalias` | the GPU: `of:NgpuTwebglC` and the browser's WebGL renderer (`RENDERER` in Firefox, `WEBGL_debug_renderer_info` in Chromium); empty without WebGL |
 | `/sys/devices/virtual/dmi/id/{product_name,product_version,sys_vendor}` | the browser, its version and vendor |
+
+The CPU time of a process is measured in the process
+(`proc/vibeos-cpu.c`): a browser has no CPU clock of a Worker, and every
+thread of a process blocks in `emscripten_futex_wait ()` (musl's mutexes
+and condition variables, `poll ()`, the kernel replies), so every link of
+the session wraps that function (`-Wl,--wrap=emscripten_futex_wait`) and
+adds each stretch a thread spends outside it to `vibeos_cpu_busy_us` in
+`vibeos-proc.c`. The inbox message tells the kernel where that counter is,
+and `ProcFs` reads it from the process's memory with `Atomics.load`. Not
+measured: a thread before its first wait, the process's runtime thread
+(the worker's own thread, which idles in the browser's event loop rather
+than in a futex wait, so its stretches would count idle time), the
+JavaScript of a process's worker, the page (broadwayd, the bus, the window manager) and the vibeOS
+kernel's processes, which count as idle.
+
+`kill ()` of a pid that `/proc` lists as a vibeOS kernel process goes to
+that kernel (`system.hostSignal`, `window.vibeosNativeHost.signal ()`,
+which delivers it through `jobs.deliver ()` as dsh's `kill` does), so
+xfce4-taskmanager ends a dsh like a program of this kernel.
 
 `statvfs ()` on a mount of the kernel is a request too (`STATFS`, 19),
 which `ProcFs` answers for every tree, since only the page knows the
@@ -330,6 +352,9 @@ the theme and cursor vibeOS shows.
 | `xfconfd` | no | started with the session; channels in `~/.config/xfce4/xfconf` |
 | `xfconf-query` | no | |
 | `fastfetch` | no | fastfetch 2.71.0, a command of dsh (`wasm/xfce/fastfetch-wasm`); presets in `/usr/share/fastfetch/presets` |
+| `xfwm4` | no | `xfwm4.c`: xfwm4 4.20.0's options and `--version`; a start or `--replace` exits 0, because the HTML window manager manages the display. xfce4-appearance-settings shows "Set matching Xfwm4 theme" only when an xfwm4 is in `PATH` (docs/XFWM4_SETTINGS.md) |
+| `xfdesktop-settings` | yes | Desktop (Background, Menus, Icons) of xfdesktop 4.21.1, from the same Meson build as `xfdesktop` (`build-xfdesktop-wasm.sh` saves its link); it writes the `xfce4-desktop` channel of the session's xfconfd, and the running `xfdesktop` applies each change as it is made |
+| `xfce4-taskmanager` | yes | xfce4-taskmanager 1.6.0 (`wasm/xfce/taskmanager-wasm`), its Linux backend on this kernel's `/proc`: every process of the session and of the vibeOS kernel, the CPU time and memory of the session's own; End, Kill, Stop and Continue are `kill ()`. No X11 or libwnck, so no window picker and no window names in the tree |
 
 Each program is one `.js` and one `.wasm`, relinked (stage 3) from the
 objects and the saved link script of its own build
@@ -338,19 +363,25 @@ input from this checkout's `.parity`, and the xfce4-session diagnostic's
 client library from the published `xfce-deps/diagnostic` link instead of
 the timestamped run the link was made against); xfce4-about, xfconfd,
 xfconf-query, BusyBox and fastfetch are linked from their builds' objects
-by the script itself. fastfetch also links `vibeos-spawn.c`
+by the script itself, and xfwm4 is compiled and linked from `xfwm4.c` there. fastfetch also links `vibeos-spawn.c`
 (`posix_spawn ()` on the runtime's `vfork ()` and `execve ()`; Emscripten's
 libc has only a stub that fails with ENOSYS).
 fastfetch prints no Packages line: vibeOS and Dusk have no package
 manager or package database for it to count.
 Nothing is compiled except the kernel objects, a patched copy of one
-libxfconf file and two link-time shims (stage 1,
+libxfconf file and three link-time shims (stage 1,
 `docs/VIBEOS_NATIVE_SESSION.md`):
 `gdbus-no-fd-passing.c`, linked into every relinked program with
 `--wrap=g_dbus_connection_call_with_unix_fd_list[_sync]`, sends a D-Bus
 call's fd list only on a connection that can pass fds, so a second
 `thunar` or `mousepad` hands its command line to the running instance
-instead of losing its bus connection; `vte-after-dispose.c`, linked into
+instead of losing its bus connection; `gio-dir-monitor.c`, linked into
+every relinked program with `--wrap=g_local_file_monitor_new_for_path`,
+gives a directory the monitor GLib's build lacks (a rescan in a GLib worker
+thread every second, slower for a folder whose scan takes over 20 ms), so
+`g_file_monitor_directory ()` no longer returns NULL and xfdesktop shows a
+document made by Create Document at once instead of after a reload;
+`vte-after-dispose.c`, linked into
 xfce4-terminal only with `--wrap=gtk_widget_destroy,g_object_set`, keeps
 GtkScrolledWindow from setting properties on a disposed VteTerminal, whose
 setters throw and, without C++ exception catching, aborted xfce4-terminal

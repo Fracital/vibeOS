@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Copy three upstream GTK 3.24.53 Broadway sources and apply the vibeOS
-wasm32 transport patch.
+"""Copy upstream GTK 3.24.53 Broadway sources and apply the vibeOS
+wasm32 transport and local drag patches.
 
 Every change is guarded by __EMSCRIPTEN__, so the patched files still build
 the original socket and POSIX shared memory code on other targets. The
@@ -17,6 +17,8 @@ PINS = {
     'gdk/broadway/gdkbroadway-server.c': 'dedccd213fdc4d570d7eb9466ff6c0c07825a835d4ae38c89520774aebe8e13c',
     'gdk/broadway/broadwayd.c': '64f6d777ea9e03b4d4fb70d9c8ca05a481bcb7a596f7fd14740d6e0cb849be1c',
     'gdk/broadway/broadway-server.c': 'fe9801055b16d80ab06e7351761bf55e8cd33951ac874ede79c562a3e2c6da76',
+    'gdk/broadway/gdkdnd-broadway.c': '03728c9f14c10208e8a0fc710f1cdff4a8d9c45b674b82e614a014824b757b9e',
+    'gtk/gtkdnd.c': '5adba35b3cc8c4dc6c5afe1d6605ee9113f8908223d79cf8a6e98fee17d2eb01',
 }
 
 CLIENT = [
@@ -133,20 +135,50 @@ SERVER = [
      '#elif defined(G_OS_UNIX)\n'),
     # a menu is transient for the window it opened from, and the click that
     # opened it focused that window. Keys are stamped with the focused window,
-    # so Return closed the panel button instead of activating the menu item.
-    # The menu takes the focus with a pointer grab, not merely by mapping: a
-    # tooltip is also a transient temp window but never grabs, and focusing
-    # it on map moved the keyboard to the panel while the pointer rested on a
-    # panel button (typing in xfce4-terminal stopped mid-line,
+    # and GDK Broadway's keyboard grab never reaches the server, so Return
+    # closed the panel button instead of activating the menu item. The menu
+    # becomes the key window: keys go to it while the focus stays put, as an
+    # X11 keyboard grab redirects keys with only grab-mode focus events, which
+    # GDK does not count as a focus loss. Moving the focus itself sent the
+    # window the popup is transient for a focus-out: GtkEntry then popped
+    # down its completion popup and lost the inline completion's selection,
+    # so "xf" typed into xfce4-appfinder gave "xff" (gtk_entry_focus_out ()).
+    # The menu takes the keys with a pointer grab, not merely by mapping: a
+    # tooltip is also a transient temp window but never grabs, and giving it
+    # the keys on map moved the keyboard to the panel while the pointer
+    # rested on a panel button (typing in xfce4-terminal stopped mid-line,
     # smoke-vibeos-native step 2). A popup menu grabs on its own window after
     # it maps (gtk_menu_popup_internal ()); a menu bar's menu maps while the
     # menu bar's window, the one it is transient for, holds the grab.
+    ('  gint32 focused_window_id; /* -1 => none */\n',
+     '  gint32 focused_window_id; /* -1 => none */\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '  gint32 key_window_id; /* 0 => keys go to focused_window_id */\n'
+     '#endif\n'),
+    ('G_DEFINE_TYPE (BroadwayServer, broadway_server, G_TYPE_OBJECT)\n',
+     'G_DEFINE_TYPE (BroadwayServer, broadway_server, G_TYPE_OBJECT)\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     'static void\n'
+     'broadway_server_set_key_window (BroadwayServer *server, gint32 id)\n'
+     '{\n'
+     '  if (server->key_window_id == id)\n'
+     '    return;\n'
+     '  server->key_window_id = id;\n'
+     '}\n'
+     '#endif\n'),
+    ('    msg.key.window_id = server->focused_window_id;\n',
+     '#ifdef __EMSCRIPTEN__\n'
+     '    msg.key.window_id = server->key_window_id > 0 ? server->key_window_id\n'
+     '                                                  : server->focused_window_id;\n'
+     '#else\n'
+     '    msg.key.window_id = server->focused_window_id;\n'
+     '#endif\n'),
     ('  window->visible = TRUE;\n\n  if (server->output)\n',
      '  window->visible = TRUE;\n\n'
      '#ifdef __EMSCRIPTEN__\n'
      '  if (window->is_temp && window->transient_for > 0\n'
      '      && server->pointer_grab_window_id == window->transient_for)\n'
-     '    broadway_server_focus_window (server, id);\n'
+     '    broadway_server_set_key_window (server, id);\n'
      '#endif\n\n'
      '  if (server->output)\n'),
     ('  server->pointer_grab_time = time_;\n',
@@ -156,16 +188,35 @@ SERVER = [
      '    BroadwayWindow *grab_window = g_hash_table_lookup (server->id_ht, GINT_TO_POINTER (id));\n\n'
      '    if (grab_window != NULL && grab_window->visible\n'
      '        && grab_window->is_temp && grab_window->transient_for > 0)\n'
-     '      broadway_server_focus_window (server, id);\n'
+     '      broadway_server_set_key_window (server, id);\n'
      '  }\n'
      '#endif\n'),
+    # a submenu hands the keys back to the menu it opened from; the last
+    # menu hands them back to the focused window
     ('  window->visible = FALSE;\n\n  if (server->mouse_in_toplevel_id == id)\n',
      '  window->visible = FALSE;\n\n'
      '#ifdef __EMSCRIPTEN__\n'
-     '  if (server->focused_window_id == id && window->transient_for > 0)\n'
-     '    broadway_server_focus_window (server, window->transient_for);\n'
+     '  if (server->key_window_id == id)\n'
+     '    {\n'
+     '      BroadwayWindow *parent = g_hash_table_lookup (server->id_ht,\n'
+     '                                                    GINT_TO_POINTER (window->transient_for));\n\n'
+     '      broadway_server_set_key_window (server, (parent != NULL && parent->is_temp && parent->visible)\n'
+     '                                              ? parent->id : 0);\n'
+     '    }\n'
      '#endif\n\n'
      '  if (server->mouse_in_toplevel_id == id)\n'),
+    ('  if (server->pointer_grab_window_id == id)\n'
+     '    server->pointer_grab_window_id = -1;\n\n'
+     '  if (server->output)\n'
+     '    broadway_output_destroy_surface (server->output,\n',
+     '  if (server->pointer_grab_window_id == id)\n'
+     '    server->pointer_grab_window_id = -1;\n\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '  if (server->key_window_id == id)\n'
+     '    broadway_server_set_key_window (server, 0);\n'
+     '#endif\n\n'
+     '  if (server->output)\n'
+     '    broadway_output_destroy_surface (server->output,\n'),
     ('      if (toplevel)\n\t*toplevel = server->future_mouse_in_toplevel;\n      return;\n',
      '      if (toplevel)\n\t*toplevel = server->future_mouse_in_toplevel;\n\n'
      '#ifdef __EMSCRIPTEN__\n'
@@ -375,6 +426,13 @@ TOPLEVEL_SERVER = [
      '  server->toplevels = g_list_remove (server->toplevels, window);\n'
      '  server->toplevels = g_list_prepend (server->toplevels, window);\n'
      '  broadway_toplevels_server_notify (id, BROADWAY_TOPLEVELS_CHANGED_STACKING);\n'),
+    # the page puts the keyboard on the panel canvas while a menu holds the
+    # keys (gtkWm.ts, replyStacking), which it learns from the active window
+    # dropping to 0 (broadway_server_toplevel_focused ())
+    ('  server->key_window_id = id;\n}\n',
+     '  server->key_window_id = id;\n'
+     '  broadway_toplevels_server_notify (server->focused_window_id, BROADWAY_TOPLEVELS_CHANGED_FOCUS);\n'
+     '}\n'),
     ('  /* Keep track of the new focused window */\n'
      '  server->focused_window_id = new_focused_window;\n',
      '  /* Keep track of the new focused window */\n'
@@ -617,6 +675,23 @@ TOPLEVEL_EVENTS = [
      '    break;\n\n'
      '  case BROADWAY_EVENT_FOCUS:\n'
      '    window = g_hash_table_lookup (display_broadway->id_ht, GINT_TO_POINTER (message->focus.old_id));\n'),
+
+    # The focus event also drives GtkWindow's is-active and the window state
+    # drives GTK's :backdrop styling. Use the keyboard device for focus.
+    ('\tevent->focus_change.in = FALSE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_pointer);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_pointer));\n',
+     '\tgdk_synthesize_window_state (window, GDK_WINDOW_STATE_FOCUSED, 0);\n'
+     '\tevent->focus_change.in = FALSE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_keyboard);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_keyboard));\n'),
+    ('\tevent->focus_change.in = TRUE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_pointer);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_pointer));\n',
+     '\tgdk_synthesize_window_state (window, 0, GDK_WINDOW_STATE_FOCUSED);\n'
+     '\tevent->focus_change.in = TRUE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_keyboard);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_keyboard));\n'),
 ]
 
 
@@ -682,7 +757,29 @@ def main():
     (out / 'gdkbroadway-server.c').write_text(client)
     (out / 'broadway-server.c').write_text(server)
     (out / 'broadwayd.c').write_text(daemon)
-    print(f'PASS patched upstream Broadway client, server and daemon into {out}')
+    dnd = sources['gdk/broadway/gdkdnd-broadway.c']
+    anchor = '#define GDK_TYPE_BROADWAY_DRAG_CONTEXT'
+    if dnd.count(anchor) != 1:
+        sys.exit('gdkdnd-broadway.c: missing drag context anchor')
+    original = dnd.index(anchor)
+    (out / 'gdkdnd-broadway.c').write_text(
+        dnd[:original] + '#ifdef __EMSCRIPTEN__\n'
+        + pathlib.Path(__file__).with_name('gdkdnd-local.inc.c').read_text()
+        + '#else\n' + dnd[original:] + '#endif\n')
+    # GtkTreeView passes the gesture's borrowed event. Taking a GTK grab
+    # and resetting the widget's controllers can free it before the initial
+    # motion callback, so keep a copy for the whole drag-begin call.
+    gtk_dnd = apply(sources['gtk/gtkdnd.c'], [
+        ('  gboolean managed;\n\n  managed = gtk_drag_is_managed (widget);',
+         '  gboolean managed;\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  g_autoptr (GdkEvent) saved_event = event ? gdk_event_copy (event) : NULL;\n'
+         '  event = saved_event;\n'
+         '#endif\n\n'
+         '  managed = gtk_drag_is_managed (widget);'),
+    ], 'gtkdnd.c (drag event lifetime)')
+    (out / 'gtkdnd.c').write_text(gtk_dnd)
+    print(f'PASS patched upstream Broadway client, server, daemon and local drag into {out}')
 
 
 if __name__ == '__main__':
