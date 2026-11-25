@@ -107,9 +107,10 @@ passwd_objs=()
 for f in "${passwd_sources[@]}"; do passwd_objs+=("$obj/musl-passwd-$f.o"); done
 passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
 # every program: the kernel's C side, GLib's spawn through the kernel
-# (session-wasm's patched gspawn-posix.c), the uid/gid 1000 and musl's
-# user and group database
-runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "${passwd_objs[@]}")
+# (session-wasm's patched gspawn-posix.c), the uid/gid 1000, musl's user
+# and group database and uname () from the kernel (vibeos-uname.c; musl's
+# gethostname () calls it too, so the host name is the kernel's "vibeos")
+runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "$obj/vibeos-uname.o" "${passwd_objs[@]}")
 frame_obj="$obj/vibeos-gtk-frame.o"
 # the programs relinked from their saved links (all GTK and GIO programs):
 # a D-Bus call with an fd list goes without it on the session bus, which
@@ -590,9 +591,8 @@ link_busybox() {
 
 # fastfetch: the objects of build-fastfetch-wasm.sh with the runtime, the
 # kernel's pipes and poll () (it reads the output of the programs it starts),
-# posix_spawn () on vfork () (vibeos-spawn.c), uname () from the kernel
-# (vibeos-uname.c) and libxfconf-0 over the session bus (the Xfce theme,
-# icon, font and cursor settings)
+# posix_spawn () on vfork () (vibeos-spawn.c) and libxfconf-0 over the
+# session bus (the Xfce theme, icon, font and cursor settings)
 link_fastfetch() {
 	local ff="$parity/fastfetch-wasm/build" xb="$dbus/build-xfconf-4.21.2" begin=$SECONDS objs glib_libs
 	[[ -s "$ff/objects.txt" ]] || fail 'missing fastfetch objects (run fastfetch-wasm/build-fastfetch-wasm.sh)'
@@ -600,7 +600,7 @@ link_fastfetch() {
 	# shellcheck disable=SC2207
 	glib_libs=($(pkg-config --libs --static gio-unix-2.0 gthread-2.0))
 	emcc -o "$www/fastfetch.js" "${objs[@]}" "${runtime_objs[@]}" "$obj/vibeos-kpipe.o" "$obj/vibeos-proc-poll.o" \
-		"$obj/vibeos-spawn.o" "$obj/vibeos-uname.o" -Wl,--wrap=pipe -Wl,--wrap=pipe2 \
+		"$obj/vibeos-spawn.o" -Wl,--wrap=pipe -Wl,--wrap=pipe2 \
 		"$xb/xfconf/libxfconf-0.a" "$xb/common/libxfconf-gvaluefuncs.a" "$prefix/lib/libxfce4util.a" \
 		"$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
 		-L"$merged" -Wl,--start-group "${glib_libs[@]}" -Wl,--end-group \

@@ -57,8 +57,8 @@ self.onmessage = (e)=>{
 		// vibeos-kfd.js once the runtime is up
 		kfs: kfs || null,
 		cwd: null,
-		inbox(ptr, cap, memory) {
-			post({ type: 'inbox', ptr, cap, memory });
+		inbox(ptr, cap, memory, heapMax) {
+			post({ type: 'inbox', ptr, cap, memory, heapMax });
 		},
 		spawn(req) {
 			post({ type: 'spawn', ...req });

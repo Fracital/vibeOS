@@ -38,7 +38,9 @@ const fileMax = 512 * 1024 * 1024;
 export const OP = {
 	LOOKUP: 1, GETATTR: 2, SETATTR: 3, MKNOD: 4, SYMLINK: 5, READLINK: 6, UNLINK: 7, RMDIR: 8,
 	RENAME: 9, READDIR: 10, OPEN: 11, CLOSE: 12, READ: 13, WRITE: 14, SEEK: 15, HSTAT: 16,
-	HSETATTR: 17, ADOPT: 18
+	HSETATTR: 17, ADOPT: 18,
+	// answered by kernel-proc.mjs for every tree (the browser's storage)
+	STATFS: 19
 };
 
 class FsError extends Error {

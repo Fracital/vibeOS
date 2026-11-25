@@ -260,7 +260,10 @@ const display = {
 // tty: { rows, cols, onData (bytes) }: the process gets a terminal of that
 // size for stdin, stdout and stderr, whose output goes to onData as it is
 // written (a command of a shell on a native terminal, src/dom/nativeHost.ts)
-function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false, tty = null } = {}) {
+// pipe (fd, bytes): stdout and stderr are pipes whose bytes go to pipe as
+// they are written, so isatty (1) is 0 (a dsh command in a pipeline, a
+// redirect or $(...))
+function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false, tty = null, pipe = null } = {}) {
 	if(kernel == null)throw new Error('the session is not running yet');
 	if(!Array.isArray(argv) || argv.length === 0)throw new Error('spawn: argv must be a non-empty array');
 	const all = { ...sessionEnv, ...env };
@@ -268,18 +271,32 @@ function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0,
 	if(found == null || (nativeOnly && found.name === hostProgram))throw new Error(`spawn: no program ${argv[0]}`);
 	if(settingsPrograms.has(found.name) && all.GTK_MODULES == null)all.GTK_MODULES = 'xfsettingsd-gtk-settings-sync';
 	const terminal = tty ? openTerminal(tty) : null;
-	const fds = terminal ? [0, 1, 2].map((fd)=>({ fd, id: terminal.slave, flags: O_RDWR })) : [];
+	const pipes = !terminal && pipe ? [1, 2].map((fd)=>openOutput(fd, pipe)) : [];
+	const fds = terminal ? [0, 1, 2].map((fd)=>({ fd, id: terminal.slave, flags: O_RDWR })) : pipes.map((p, i)=>({ fd: i + 1, id: p.w, flags: O_WRONLY }));
 	const pid = kernel.spawn({ path: found.path, program: found.name, argv: argv.map(String), envp: envList(all), cwd, onOutput, fixedPid, hostPpid, fds });
-	// the process holds the terminal now; the page keeps only the master
+	// the process holds the terminal (or the pipes' write ends) now; the
+	// page keeps only the master (the read ends)
 	if(terminal)kernel.pageClose(terminal.slave);
+	pipes.forEach((p)=>kernel.pageClose(p.w));
 	if(pid < 0) {
 		if(terminal)kernel.pageClose(terminal.master);
+		pipes.forEach((p)=>kernel.pageClose(p.r));
 		throw new Error(`spawn ${argv[0]}: errno ${-pid}`);
 	}
 	return { pid };
 }
 
-const O_RDWR = 2, O_NOCTTY = 0o400, OPOST = 0o1;
+const O_WRONLY = 1, O_RDWR = 2, O_NOCTTY = 0o400, OPOST = 0o1;
+
+// a pipe for spawn ()'s pipe option: { r, w } endpoint ids
+function openOutput(fd, onData) {
+	const ids = kernel.openPipe({
+		onData: (bytes)=>onData(fd, bytes),
+		// the last writer closed it: the process (and any child) ended
+		onEnd: ()=>queueMicrotask(()=>kernel.pageClose(ids.r))
+	});
+	return ids;
+}
 // a pty for spawn ()'s tty option: { master, slave } endpoint ids
 function openTerminal({ rows, cols, onData }) {
 	let master = 0;

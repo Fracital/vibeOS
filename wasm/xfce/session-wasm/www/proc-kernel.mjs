@@ -715,6 +715,19 @@ export class ProcKernel {
 		return pty;
 	}
 
+	// the page as the reader of a pipe: { r, w } endpoint ids, the page
+	// holding both. A process given W for a descriptor writes to a pipe, so
+	// isatty () is 0 there (Emscripten's default stdout is a tty).
+	// onData (bytes); onEnd () once no one holds the write end
+	openPipe({ onData, onEnd } = {}) {
+		const pipe = new Pipe(this, this.newEndpointId(), this.newEndpointId());
+		this.register(pipe);
+		this.hold(this.page, pipe.r.id);
+		this.hold(this.page, pipe.w.id);
+		this.pageEndpoints.set(pipe.r.id, { onData, onEnd });
+		return { r: pipe.r.id, w: pipe.w.id };
+	}
+
 	pageWrite(id, bytes) {
 		const ep = this.endpoints.get(id);
 		if(ep == null || !ep.holders.has(0))return -E.EBADF;
@@ -1006,6 +1019,9 @@ export class ProcKernel {
 	onMessage(proc, msg) {
 		switch(msg.type) {
 		case 'inbox':
+			// the most this process's heap may grow to
+			// (emscripten_get_heap_max (); /proc/meminfo)
+			proc.heapMax = typeof msg.heapMax === 'number' ? msg.heapMax : 0;
 			proc.inbox = {
 				memory: msg.memory,
 				cap: msg.cap,

@@ -241,7 +241,7 @@ addToLibrary({
 		OP: {
 			LOOKUP: 1, GETATTR: 2, SETATTR: 3, MKNOD: 4, SYMLINK: 5, READLINK: 6, UNLINK: 7, RMDIR: 8,
 			RENAME: 9, READDIR: 10, OPEN: 11, CLOSE: 12, READ: 13, WRITE: 14, SEEK: 15, HSTAT: 16,
-			HSETATTR: 17, ADOPT: 18
+			HSETATTR: 17, ADOPT: 18, STATFS: 19
 		},
 		// the largest read or write one request carries (the reply must
 		// fit the inbox ring of vibeos-proc.c, 1 MiB)
@@ -837,6 +837,19 @@ addToLibrary({
 			FS.lookupNode = (parent, name)=>(parent.kino != null ? VKFILES.lookupNode(parent, name) : lookupNode(parent, name));
 			// after the lookup above, which asks again for names of /proc
 			proc.forEach(([path, ino])=>VKFILES.mountProc(path, ino));
+			// statvfs () of a mount of the kernel: its capacity is the
+			// kernel's to know (the browser's storage for the home, none
+			// for /proc); Emscripten's figures are placeholders. A kernel
+			// without an answer (ENOSYS) leaves them.
+			const statfsNode = FS.statfsNode;
+			FS.statfsNode = (node)=>{
+				const stats = statfsNode(node);
+				if (node && node.mount && node.mount.type === VKFILES) {
+					const r = VKFILES.call(VKFILES.OP.STATFS, 0, 0, { ino: node.mount.opts.ino }, null, 4096);
+					if (r.value === 0 && r.bytes.length) Object.assign(stats, JSON.parse((VKFILES.decoder ||= new TextDecoder()).decode(r.bytes)));
+				}
+				return stats;
+			};
 			// whether a read or write uses the stream's offset (see read ())
 			const read = FS.read;
 			FS.read = function (stream, buffer, offset, length, position) {

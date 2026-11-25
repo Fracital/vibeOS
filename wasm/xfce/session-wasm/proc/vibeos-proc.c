@@ -9,6 +9,7 @@
 
 #include <emscripten.h>
 #include <emscripten/console.h>
+#include <emscripten/heap.h>
 #include <emscripten/proxying.h>
 #include <emscripten/threading.h>
 #include <errno.h>
@@ -532,16 +533,18 @@ vibeos_proc_init (void)
 	memset (inbox, 0, sizeof (VibeosRing));
 	inbox->cap = INBOX_CAP;
 
+	/* the heap limit goes with the inbox: /proc/meminfo has no other
+	 * total to report in a browser without navigator.deviceMemory */
 	ok = EM_ASM_INT ({
 		if (!Module.vibeosProc)
 			return 0;
-		Module.vibeosProc.inbox ($0, $1, wasmMemory);
+		Module.vibeosProc.inbox ($0, $1, wasmMemory, $6);
 		HEAP32[$2 >> 2] = Module.vibeosProc.pid;
 		HEAP32[$3 >> 2] = Module.vibeosProc.ppid;
 		HEAP32[$4 >> 2] = Module.vibeosProc.pgid || Module.vibeosProc.pid;
 		HEAP32[$5 >> 2] = Module.vibeosProc.sid || Module.vibeosProc.pid;
 		return 1;
-	}, inbox, INBOX_CAP, &self_pid, &parent_pid, &self_pgid, &self_sid);
+	}, inbox, INBOX_CAP, &self_pid, &parent_pid, &self_pgid, &self_sid, (double) emscripten_get_heap_max ());
 	if (!ok) {
 		self_pid = getpid ();
 		return;

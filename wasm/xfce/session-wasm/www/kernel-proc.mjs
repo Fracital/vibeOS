@@ -8,7 +8,8 @@
 // answers those reads from what it knows: its process table (and the host
 // kernel's, so the pid space is the one vibeOS has), the time the system
 // started, the memory its processes hold, the browser's core count and
-// memory class, and the size of the display.
+// memory class, the size of the display, the browser's WebGL renderer and
+// the storage the browser grants the origin.
 //
 // Every file is generated when it is opened (a snapshot per open file, as
 // Linux's seq files are). Nothing here is cached by the processes: every
@@ -17,7 +18,7 @@
 // that is not there now may be there on the next lookup). Both trees are
 // read only.
 
-const ENOENT = 44, EINVAL = 28, EBADF = 8, EROFS = 69, ENOTDIR = 54, EISDIR = 31;
+const ENOENT = 44, EINVAL = 28, ENOSYS = 52, EBADF = 8, EROFS = 69, ENOTDIR = 54, EISDIR = 31;
 const S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
 const O_ACCMODE = 3, O_RDONLY = 0;
 
@@ -25,7 +26,7 @@ const O_ACCMODE = 3, O_RDONLY = 0;
 const OP = {
 	LOOKUP: 1, GETATTR: 2, SETATTR: 3, MKNOD: 4, SYMLINK: 5, READLINK: 6, UNLINK: 7, RMDIR: 8,
 	RENAME: 9, READDIR: 10, OPEN: 11, CLOSE: 12, READ: 13, WRITE: 14, SEEK: 15, HSTAT: 16,
-	HSETATTR: 17, ADOPT: 18
+	HSETATTR: 17, ADOPT: 18, STATFS: 19
 };
 
 // inode numbers: fixed nodes from FIXED, a process's entries from PIDS
@@ -39,6 +40,9 @@ const SYS_ROOT = FIXED + 2;
 
 // the entries of /proc/PID, by index (0 is the directory)
 const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd'];
+
+// statvfs () flags (Linux's ST_RDONLY, ST_NOSUID)
+const ST_RDONLY = 1, ST_NOSUID = 2;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -55,6 +59,27 @@ const fail = (errno)=>{
 
 // the engine that runs the processes' WebAssembly, named after the browser
 const wasmEngine = (ua)=>/Firefox\//.test(ua) ? 'SpiderMonkey' : /Chrome\/|Chromium\//.test(ua) ? 'V8' : /Safari\//.test(ua) ? 'JavaScriptCore' : '';
+
+// the browser's WebGL renderer, the GPU it draws with as the browser names
+// it: Firefox gives it as RENDERER (rounded to a model family), Chromium
+// only through WEBGL_debug_renderer_info (RENDERER is "WebKit WebGL")
+const webglRenderer = ()=>{
+	try {
+		const canvas = typeof document !== 'undefined' ? document.createElement('canvas') : new OffscreenCanvas(1, 1);
+		const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+		if(!gl)return '';
+		let name = String(gl.getParameter(gl.RENDERER) || '');
+		if(!name || /^(WebKit WebGL|Mozilla)$/.test(name)) {
+			const info = gl.getExtension('WEBGL_debug_renderer_info');
+			if(info)name = String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || '');
+		}
+		const lose = gl.getExtension('WEBGL_lose_context');
+		if(lose)lose.loseContext();
+		return /^(WebKit WebGL|Mozilla)$/.test(name) ? '' : name.replace(/[\n\0]/g, ' ').trim();
+	} catch (err) {
+		return '';
+	}
+};
 
 // the browser vibeOS runs in: { name, version }
 const browserOf = (nav)=>{
@@ -93,7 +118,25 @@ export class ProcFs {
 		this.nextHandle = HANDLES;
 		this.fixed = new Map();
 		this.mountTime = Date.now();
+		// navigator.storage.estimate (): { quota, usage } of the origin, or
+		// null until it answers (statfs () of the shared file system)
+		this.storage = null;
+		this.storageAsked = 0;
+		this.askStorage();
+		this.gpu = null;
 		this.build();
+	}
+
+	// refreshes this.storage, at most once a second; a statfs () answers
+	// with the last estimate, the request itself cannot wait for a promise
+	askStorage() {
+		const nav = globalThis.navigator;
+		if(!nav || !nav.storage || typeof nav.storage.estimate !== 'function')return;
+		if(Date.now() - this.storageAsked < 1000)return;
+		this.storageAsked = Date.now();
+		nav.storage.estimate().then((e)=>{
+			if(e && typeof e.quota === 'number')this.storage = { quota: e.quota, usage: e.usage || 0 };
+		}, ()=>{});
 	}
 
 	// [mount path, root inode] pairs for the processes (kfs.extra)
@@ -125,12 +168,20 @@ export class ProcFs {
 		});
 		// no swap: the header and no device, as Linux prints it
 		file(PROC_ROOT, 'swaps', ()=>'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n');
+		file(PROC_ROOT, 'mounts', ()=>this.mountsText());
 		const sys = {
 			class: dir(SYS_ROOT, 'class'),
 			devices: dir(SYS_ROOT, 'devices')
 		};
 		// the display vibeOS draws on, as a DRM connector
 		const drm = dir(sys.class, 'drm');
+		// the GPU: the browser's WebGL renderer as a device of the Open
+		// Firmware bus (its modalias names it; the fastfetch patch reads a
+		// "webgl" type), empty when the browser has no WebGL
+		file(dir(dir(drm, 'card0'), 'device'), 'modalias', ()=>{
+			if(this.gpu === null)this.gpu = webglRenderer();
+			return this.gpu ? `of:NgpuTwebglC${this.gpu}\n` : '';
+		});
 		const card = dir(drm, 'card0-Virtual-1');
 		const size = ()=>(this.display ? this.display() : null);
 		file(card, 'status', ()=>(size() ? 'connected\n' : 'disconnected\n'));
@@ -172,10 +223,17 @@ export class ProcFs {
 		const heap = globalThis.performance && performance.memory ? performance.memory.usedJSHeapSize : 0;
 		used += heap || 0;
 		const lines = [];
-		// navigator.deviceMemory: the device's memory in GiB, rounded down to
-		// a power of two and capped by the browser (Chromium; Firefox has
-		// none, and then there is no total to report)
-		const total = nav && typeof nav.deviceMemory === 'number' ? nav.deviceMemory * 1024 * 1024 * 1024 : 0;
+		// the total: navigator.deviceMemory, the device's memory in GiB,
+		// rounded down to a power of two and capped by the browser
+		// (Chromium). Firefox and Safari have none; then it is the most the
+		// session's processes may hold, the sum of their heap limits
+		// (emscripten_get_heap_max (), which vibeos-proc.c sends with its
+		// inbox), with what they hold now as used
+		let total = nav && typeof nav.deviceMemory === 'number' ? nav.deviceMemory * 1024 * 1024 * 1024 : 0;
+		if(total === 0) {
+			for(const proc of this.kernel.procs.values())
+				if(!proc.exited && proc.inbox != null)total += proc.heapMax || 0;
+		}
 		if(total > 0) {
 			const free = Math.max(0, total - used);
 			lines.push(`MemTotal:       ${kb(total)}`, `MemFree:        ${kb(free)}`, `MemAvailable:   ${kb(free)}`);
@@ -184,11 +242,60 @@ export class ProcFs {
 		return lines.join('\n') + '\n';
 	}
 
+	// the mounts of a process, as /proc/mounts lists them: its own root (a
+	// memory copy of the root file system image, no capacity of its own),
+	// the shared file system's home (vkfs, the type of the $VKFILES mount),
+	// its /tmp (memory only, a tmpfs), these trees and the ptys
+	mountsText() {
+		const fs = this.kernel.fs;
+		const shared = fs && typeof fs.mounts === 'function' ? fs.mounts() : [];
+		const lines = ['rootfs / rootfs rw 0 0'];
+		shared.forEach(([path], i)=>{
+			lines.push(i === 0 ? `vkfs ${path} vkfs rw,nosuid,nodev,relatime 0 0` : `tmpfs ${path} tmpfs rw,nosuid,nodev 0 0`);
+		});
+		lines.push('proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0', 'sysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0',
+			'devpts /dev/pts devpts rw,nosuid,noexec,relatime,mode=620 0 0');
+		return lines.join('\n') + '\n';
+	}
+
+	// statvfs () of the mount whose root is INO: null to leave the answer
+	// to the process (Emscripten's defaults)
+	statfs(ino) {
+		const bsize = 4096;
+		const reply = (bytes, free, avail, flags)=>({
+			bsize, frsize: bsize, blocks: Math.floor(bytes / bsize), bfree: Math.floor(free / bsize),
+			bavail: Math.floor(avail / bsize), files: 0, ffree: 0, fsid: 0, flags, namelen: 255
+		});
+		// /proc and /sys hold no data, as on Linux
+		if(ino >= FIXED)return reply(0, 0, 0, ST_NOSUID | (ino === SYS_ROOT ? ST_RDONLY : 0));
+		const fs = this.kernel.fs;
+		const shared = fs && typeof fs.mounts === 'function' ? fs.mounts() : [];
+		const own = typeof fs.quota === 'number' && typeof fs.used === 'number';
+		if(shared.length && ino === shared[0][1]) {
+			// the home: what the browser grants the origin (it holds the
+			// store, the Origin Private File System or IndexedDB), within
+			// the file system's own quota where it has one (kernel-fs.mjs)
+			this.askStorage();
+			let total = this.storage ? this.storage.quota : 0;
+			let free = this.storage ? Math.max(0, this.storage.quota - this.storage.usage) : 0;
+			if(own) {
+				total = total ? Math.min(total, fs.quota) : fs.quota;
+				free = this.storage ? Math.min(free, fs.quota - fs.used) : fs.quota - fs.used;
+			}
+			return total > 0 ? reply(total, Math.max(0, free), Math.max(0, free), ST_NOSUID) : null;
+		}
+		// /tmp is page memory: its capacity is the file system's quota where
+		// it has one; otherwise there is no figure, and the process answers
+		return own ? reply(fs.quota, fs.quota - fs.used, fs.quota - fs.used, ST_NOSUID) : null;
+	}
+
 	cpuinfoText() {
 		const nav = globalThis.navigator;
 		const cores = Math.max(1, nav && nav.hardwareConcurrency || 1);
 		const engine = wasmEngine(String(nav && nav.userAgent || ''));
-		const model = `WebAssembly${engine ? ` (${engine})` : ''}`;
+		// "Wasm": fastfetch's CPU line with the logo has to fit an 80
+		// column terminal, also as "Wasm (JavaScriptCore) (16)"
+		const model = `Wasm${engine ? ` (${engine})` : ''}`;
 		// model name ahead of processor: fastfetch takes the name of a CPU
 		// of an architecture it does not know from the first of "model
 		// name", "cpu model" and "processor" it meets
@@ -358,6 +465,19 @@ export class ProcFs {
 	// kernel-fs.mjs), or null when it is not for this tree: a handle this
 	// tree opened, or an inode in its range
 	request(pid, op, a, b, payload) {
+		// statvfs () for every tree: the shared file system's servers
+		// (kernel-fs.mjs, nativeFs.ts) know no browser storage
+		if(op === OP.STATFS) {
+			let ino = 0;
+			try {
+				const n = payload && payload.length >= 4 ? new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, true) : 0;
+				ino = n > 0 ? Number(JSON.parse(decoder.decode(payload.subarray(4, 4 + n))).ino) : 0;
+			} catch (err) {
+				return { value: -EINVAL };
+			}
+			const stats = this.statfs(ino);
+			return stats ? { value: 0, bytes: encoder.encode(JSON.stringify(stats)) } : { value: -ENOSYS };
+		}
 		const handleOp = op === OP.CLOSE || op === OP.READ || op === OP.WRITE || op === OP.SEEK || op === OP.HSTAT || op === OP.HSETATTR || op === OP.ADOPT;
 		if(handleOp && !this.handles.has(a))return null;
 		let args = {};
