@@ -11,6 +11,7 @@ import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 import { SeparatorPlugin } from './plugins/separator/separator.ts';
 import { SeparatorView } from './plugins/separator/separator.view.ts';
 import { ShowDesktopView } from './plugins/showdesktop/showdesktop.view.ts';
+import { TasklistView } from './plugins/tasklist/tasklist.view.ts';
 import { ClockView } from './plugins/clock/clock.view.ts';
 import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
 
@@ -33,6 +34,7 @@ export function createView(context: ViewContext): ViewProgram {
 	if (!display) throw Error('Native panel requires DisplayHost');
 	const panels = new Map<number, PanelWindowView>();
 	const showingDesktop = new Map<number, ShowDesktopView>();
+	const tasklists = new Map<number, { widget: TasklistView; panel: PanelWindowView }>();
 	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
 
@@ -41,6 +43,7 @@ export function createView(context: ViewContext): ViewProgram {
 		panels.clear();
 		showingDesktop.clear();
 		clocks.clear();
+		tasklists.clear();
 	}
 
 	function render(snapshot: PanelSnapshot) {
@@ -93,6 +96,12 @@ export function createView(context: ViewContext): ViewProgram {
 						mode: model.mode, nodes: data.nodes, widgetAnchor, menuAnchor,
 					}, id => send('activate', id), () => {});
 					view.itembar.insert(plugin.id, widget, small ? ChildOption.Small : ChildOption.None);
+				} else if (data.name === 'tasklist') {
+					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
+					const widget = new TasklistView(metrics.getSize(), metrics.nrows, model.mode, metrics.getIconSize(), plugin.properties['show-labels'] !== false, plugin.properties['flat-buttons'] === true, plugin.properties['show-tooltips'] !== false, widgetAnchor, menuAnchor, send);
+					widget.update(data.buttons);
+					view.itembar.insert(plugin.id, widget, ChildOption.Expand);
+					tasklists.set(plugin.id, { widget, panel: view });
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
@@ -122,6 +131,11 @@ export function createView(context: ViewContext): ViewProgram {
 				const payload = message.payload as unknown as { id: number; data: PanelPluginData };
 				if (payload.data.name === 'showdesktop') showingDesktop.get(payload.id)?.update(payload.data.active, payload.data.tooltip);
 				if (payload.data.name === 'clock') clocks.get(payload.id)?.update(payload.data.state);
+				if (payload.data.name === 'tasklist') {
+					const tasklist = tasklists.get(payload.id);
+					tasklist?.widget.update(payload.data.buttons);
+					tasklist?.panel.relayout();
+				}
 			}
 			if (message.type === 'error') console.error('Native panel:', message.payload);
 		},

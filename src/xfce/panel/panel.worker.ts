@@ -8,13 +8,15 @@ import { implementedPluginNames } from './panel-module.ts';
 import { ShowDesktopPlugin } from './plugins/showdesktop/showdesktop.ts';
 import { ApplicationsMenuPlugin, type ApplicationsMenuNode } from './plugins/applicationsmenu/applicationsmenu.ts';
 import { ClockPlugin, type ClockState } from './plugins/clock/clock.ts';
+import { TasklistWidget, type TaskButton } from './plugins/tasklist/tasklist-widget.ts';
 import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 
 export type PanelPluginData =
 	| { name: 'separator' }
 	| { name: 'showdesktop'; icon: string; active: boolean; tooltip?: string }
 	| { name: 'applicationsmenu'; icon: string; nodes: ApplicationsMenuNode[] }
-	| { name: 'clock'; state: ClockState };
+	| { name: 'clock'; state: ClockState }
+	| { name: 'tasklist'; buttons: TaskButton[] };
 
 export interface PanelSnapshot {
 	config: PanelConfiguration;
@@ -25,6 +27,7 @@ export class PanelWorker implements WorkerProgram {
 	private readonly channel: XfconfChannel;
 	private readonly showDesktop = new Map<number, ShowDesktopPlugin>();
 	private readonly applicationsMenu = new Map<number, ApplicationsMenuPlugin>();
+	private readonly tasklists = new Map<number, TasklistWidget>();
 	private readonly clocks = new Map<number, ClockPlugin>();
 	private data: Record<number, PanelPluginData> = {};
 	private config: PanelConfiguration = { panels: [], darkMode: false };
@@ -61,6 +64,7 @@ export class PanelWorker implements WorkerProgram {
 		this.subscriptions.push(this.ctx.services.windows.subscribe(event => {
 			if (event.type === 'showing-desktop-changed')
 				for (const plugin of this.showDesktop.values()) plugin.showDesktopChanged();
+			for (const [id, plugin] of this.tasklists) this.sendPlugin(id, { name: 'tasklist', buttons: plugin.snapshot() });
 		}));
 	}
 
@@ -76,6 +80,7 @@ export class PanelWorker implements WorkerProgram {
 		if (!config.panels.length) throw Error('Native panel has no configured panels; migration is not implemented');
 		const showDesktop = new Map<number, ShowDesktopPlugin>();
 		const applicationsMenu = new Map<number, ApplicationsMenuPlugin>();
+		const tasklists = new Map<number, TasklistWidget>();
 		const clocks = new Map<number, ClockPlugin>();
 		const data: Record<number, PanelPluginData> = {};
 		const scale = this.ctx.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
@@ -101,6 +106,10 @@ export class PanelWorker implements WorkerProgram {
 					const nodes = await state.setGarconMenu(scale);
 					applicationsMenu.set(plugin.id, state);
 					data[plugin.id] = { name: 'applicationsmenu', icon, nodes };
+				} else if (plugin.name === 'tasklist') {
+					const tasklist = new TasklistWidget(this.ctx.services.windows, plugin.properties);
+					tasklists.set(plugin.id, tasklist);
+					data[plugin.id] = { name: 'tasklist', buttons: tasklist.snapshot() };
 				} else if (plugin.name === 'clock') {
 					const env = this.ctx.services.env;
 					const rawLocale = env?.LC_ALL || env?.LC_TIME || env?.LANG || 'C';
@@ -127,6 +136,8 @@ export class PanelWorker implements WorkerProgram {
 		for (const clock of this.clocks.values()) clock.dispose();
 		this.clocks.clear();
 		for (const [id, clock] of clocks) this.clocks.set(id, clock);
+		this.tasklists.clear();
+		for (const [id, plugin] of tasklists) this.tasklists.set(id, plugin);
 		this.data = data;
 		this.config = config;
 		this.sendSnapshot();
@@ -156,6 +167,8 @@ export class PanelWorker implements WorkerProgram {
 				case 'drag-leave': show.dragLeave(); break;
 			}
 		}
+		if (typeof payload.event === 'string' && typeof payload.value === 'string')
+			await this.tasklists.get(payload.id)?.action(payload.event, payload.value);
 		if (payload.event === 'activate' && typeof payload.value === 'string')
 			await this.applicationsMenu.get(payload.id)?.activate(payload.value);
 	}
@@ -166,6 +179,7 @@ export class PanelWorker implements WorkerProgram {
 		for (const plugin of this.showDesktop.values()) plugin.dispose();
 		this.showDesktop.clear();
 		this.applicationsMenu.clear();
+		this.tasklists.clear();
 		for (const clock of this.clocks.values()) clock.dispose();
 		this.clocks.clear();
 	}
