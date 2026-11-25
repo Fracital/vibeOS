@@ -522,9 +522,28 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 
 	const handles = new Map<
 		number,
-		{ path: string; contents: Uint8Array; appendOnly: boolean; dirty: boolean; closed: boolean }
+		{
+			path: string;
+			contents: Uint8Array;
+			appendOnly: boolean;
+			dirty: boolean;
+			closed: boolean;
+			unlinked?: boolean;
+		}
 	>();
 	let nextHandle = 1;
+	// A handle writes its bytes back by path on close and fsync. Without these
+	// a handle on a file removed (rm, or a rename over it) while it was open
+	// brought the file back at its old name, and one on a renamed file wrote
+	// the old name instead of following the file. Both run under the exclusive
+	// lock, as close and fsync do, so a write cannot land between them.
+	const unlinkHandles = (path: string): void => {
+		for (const record of handles.values()) if (within(record.path, path)) record.unlinked = true;
+	};
+	const moveHandles = (from: string, to: string): void => {
+		for (const record of handles.values())
+			if (!record.unlinked && within(record.path, from)) record.path = to + record.path.slice(from.length);
+	};
 	const openHandleFor = (handle: number) => {
 		const record = handles.get(handle);
 		if (!record || record.closed) throw fsError('EBADF', 'read');
@@ -643,6 +662,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				}
 				usedBytes = Math.max(0, usedBytes - freed);
 				dropInodes(target);
+				unlinkHandles(target);
 				touchDirectory(parentOf(target));
 				await publish();
 			});
@@ -709,6 +729,8 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					});
 				}
 				dropInodes(destination);
+				if (existing) unlinkHandles(destination);
+				moveHandles(source, destination);
 				for (const [key, inode] of [...inodes]) {
 					if (!within(key, source)) continue;
 					inodes.delete(key);
@@ -858,13 +880,25 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		},
 		closeHandle: async (handle) => {
 			const record = handles.get(handle);
-			if (!record) throw fsError('EBADF', 'close');
-			handles.delete(handle);
+			if (!record || record.closed) throw fsError('EBADF', 'close');
 			record.closed = true;
-			if (record.dirty) {
-				await exclusive(() => writeBytesUnlocked(record.path, record.contents, 'write'));
-				emit({ type: 'write', path: record.path });
+			if (!record.dirty) {
+				handles.delete(handle);
+				return;
 			}
+			// the record stays in handles until the write-back ran, so an rm or
+			// rename that takes the lock first still finds it
+			let written = false;
+			try {
+				written = await exclusive(async () => {
+					if (record.unlinked) return false;
+					await writeBytesUnlocked(record.path, record.contents, 'write');
+					return true;
+				});
+			} finally {
+				handles.delete(handle);
+			}
+			if (written) emit({ type: 'write', path: record.path });
 		},
 		fstatHandle: async (handle) => {
 			const record = openHandleFor(handle);
@@ -881,9 +915,13 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		fsyncHandle: async (handle) => {
 			const record = openHandleFor(handle);
 			if (!record.dirty) return;
-			await exclusive(() => writeBytesUnlocked(record.path, record.contents, 'fsync'));
+			const written = await exclusive(async () => {
+				if (record.unlinked) return false;
+				await writeBytesUnlocked(record.path, record.contents, 'fsync');
+				return true;
+			});
 			record.dirty = false;
-			emit({ type: 'write', path: record.path });
+			if (written) emit({ type: 'write', path: record.path });
 		},
 	};
 	return backend;
