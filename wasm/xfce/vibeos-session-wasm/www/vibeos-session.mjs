@@ -83,7 +83,7 @@ const sessionEnv = {
 // xfce4-settings' GTK module (xfsettingsd-gtk-settings-sync: applies the
 // xsettings channel to GtkSettings) is linked into the settings programs
 // only, so only they, and the dialogs they start, get it
-const settingsPrograms = new Set(['xfce4-settings-manager', 'xfce4-appearance-settings', 'xfce4-mime-settings', 'xfce4-settings-editor', 'xfce4-mime-helper']);
+const settingsPrograms = new Set(['xfce4-settings-manager', 'xfce4-appearance-settings', 'xfce4-mime-settings', 'xfce4-settings-editor', 'xfce4-mime-helper', 'xfwm4-settings', 'xfwm4-tweaks-settings', 'xfwm4-workspace-settings']);
 
 const lines = [];
 const log = (text)=>{

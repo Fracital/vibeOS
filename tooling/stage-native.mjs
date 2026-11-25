@@ -32,6 +32,7 @@ const appfinderSrc = join(root, '.parity/appfinder-wasm/src');
 const notifydSrc = join(root, '.parity/notifyd-wasm/src');
 const terminalSrc = join(root, '.parity/terminal-wasm/src');
 const panelPlugins = join(root, '.parity/xfce-panel-wasm/plugins');
+const xfwm4Src = join(root, '.parity/xfwm4-settings-wasm/src');
 const nativeRoot = join(root, 'public/native');
 const emscripten = resolve(process.env.VIBEOS_EMSCRIPTEN ?? join(demo, 'toolchains/emsdk/upstream/emscripten'));
 const manifestName = 'manifest.json';
@@ -45,6 +46,7 @@ const buildSession = 'wasm/xfce/session-wasm/build-session-wasm.sh';
 const buildDesktop = 'wasm/xfce/xfce-desktop-wasm/build-xfce-desktop-wasm.sh';
 const buildXfdesktop = 'wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh';
 const buildSettings = 'wasm/xfce/xfce-settings-wasm/build-xfce-settings-wasm.sh';
+const buildXfwm4Settings = 'wasm/xfce/xfwm4-settings-wasm/build-xfwm4-settings-wasm.sh';
 const buildLibffi = 'wasm/xfce/build-libffi-wasm.sh';
 const buildThunar = 'wasm/xfce/thunar-wasm/build-thunar-wasm.sh';
 const buildMousepad = 'wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh';
@@ -110,6 +112,14 @@ const componentTable = {
 		url: 'https://gitlab.xfce.org/xfce/xfce4-settings',
 		git: join(demo, 'upstream/xfce4-settings'),
 		texts: [[join(settingsSrc, 'xfce4-settings-aacc6077/COPYING'), 'COPYING']],
+	},
+	xfwm4: {
+		name: 'xfwm4 settings dialogs (xfwm4-settings, xfwm4-tweaks-settings, xfwm4-workspace-settings, their icons and .desktop files)',
+		version: '4.20.0 (xfwm4-4.20.0.tar.bz2, sha256 a58b63e49397aa0d8d1dcf0636be93c8bb5926779aef5165e0852890190dcf06)',
+		license: 'GPL-2.0-or-later (COPYING and the file headers)',
+		modified: ['wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build (new file: the settings-dialogs/Makefile.am programs built with Meson)'],
+		url: 'https://archive.xfce.org/src/xfce/xfwm4/4.20/xfwm4-4.20.0.tar.bz2',
+		texts: [[join(xfwm4Src, 'xfwm4-4.20.0/COPYING'), 'COPYING']],
 	},
 	'gnome-themes-extra': { name: 'Adwaita, Adwaita-dark and HighContrast GTK themes (in the .data packages)', version: 'Debian gnome-themes-extra-data 3.28-4', license: 'LGPL-2.1-or-later', url: 'https://gitlab.gnome.org/GNOME/gnome-themes-extra', texts: [[join(docDir, 'gnome-themes-extra-data/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
 	'gnome-accessibility-themes': { name: 'HighContrast icon theme (PNG icons in the .data packages)', version: 'Debian gnome-accessibility-themes 3.28-4', license: 'LGPL-2.1-or-later', url: 'https://gitlab.gnome.org/GNOME/gnome-themes-extra', texts: [[join(docDir, 'gnome-accessibility-themes/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
@@ -818,6 +828,9 @@ const runtimes = [
 		['xfce4-mime-settings', 'upstream xfce4-mime-settings (CLIENT role)'],
 		['xfce4-settings-editor', 'upstream xfce4-settings-editor (CLIENT role)'],
 		['xfce4-mime-helper', 'upstream xfce4-mime-helper (CLIENT role)'],
+		['xfwm4-settings', 'upstream xfwm4-settings 4.20.0, Window Manager (CLIENT role)'],
+		['xfwm4-tweaks-settings', 'upstream xfwm4-tweaks-settings 4.20.0, Window Manager Tweaks (CLIENT role)'],
+		['xfwm4-workspace-settings', 'upstream xfwm4-workspace-settings 4.20.0, Workspaces (CLIENT role)'],
 		['xfce4-notifyd', 'upstream xfce4-notifyd 0.9.7, org.freedesktop.Notifications (CLIENT role)'],
 		['xfce4-notifyd-config', 'upstream xfce4-notifyd-config (CLIENT role)'],
 		['notify-send', 'libnotify 0.8.9 tools/notify-send'],
@@ -836,7 +849,7 @@ const runtimes = [
 	// multicall.py): GTK and its stack once; their own .js/.wasm are not built
 	const shared = [
 		['gtk-shell', 'upstream xfce4-panel (with Whisker Menu), xfdesktop and xfce4-notifyd in one module (CLIENT role), each process started as one of them', ['xfce4-panel', 'xfdesktop', 'xfce4-notifyd']],
-		['gtk-apps', 'upstream xfce4-settings-manager, xfce4-appearance-settings, xfce4-mime-settings, xfce4-settings-editor, xfce4-mime-helper, xfce4-notifyd-config, xfce4-appfinder and xfce4-session-logout in one module (CLIENT role), each process started as one of them', ['xfce4-settings-manager', 'xfce4-appearance-settings', 'xfce4-mime-settings', 'xfce4-settings-editor', 'xfce4-mime-helper', 'xfce4-notifyd-config', 'xfce4-appfinder', 'xfce4-session-logout']],
+		['gtk-apps', 'upstream xfce4-settings-manager, xfce4-appearance-settings, xfce4-mime-settings, xfce4-settings-editor, xfce4-mime-helper, xfwm4-settings, xfwm4-tweaks-settings, xfwm4-workspace-settings, xfce4-notifyd-config, xfce4-appfinder and xfce4-session-logout in one module (CLIENT role), each process started as one of them', ['xfce4-settings-manager', 'xfce4-appearance-settings', 'xfce4-mime-settings', 'xfce4-settings-editor', 'xfce4-mime-helper', 'xfwm4-settings', 'xfwm4-tweaks-settings', 'xfwm4-workspace-settings', 'xfce4-notifyd-config', 'xfce4-appfinder', 'xfce4-session-logout']],
 	];
 	const inShared = new Set(shared.flatMap(([, , members]) => members));
 	const own = programs.filter(([name]) => !inShared.has(name));
@@ -848,10 +861,10 @@ const runtimes = [
 		app: 'vibeOS session (native)',
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
-		build: [...union(parts.map((e) => e.build)), buildPanel, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		build: [...union(parts.map((e) => e.build)), buildPanel, buildXfwm4Settings, buildVibeosSession],
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
-		components: union([...parts.map((e) => e.components), ['fastfetch']]),
+		components: union([...parts.map((e) => e.components), ['fastfetch', 'xfwm4']]),
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
 		files: [
 			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
@@ -883,6 +896,7 @@ const runtimes = [
 			'The files in this directory run one XFCE session on the upstream GTK 3.24.53',
 			'Broadway backend compiled to WebAssembly (wasm32, Emscripten): Thunar,',
 			'Mousepad, xfce4-terminal with BusyBox sh, xfce4-appfinder, xfce4-settings,',
+			'the xfwm4 settings dialogs,',
 			'xfce4-notifyd, libnotify\'s notify-send, xfce4-about, xfconfd,',
 			'xfconf-query and fastfetch, each program a process of one vibeOS process kernel with one',
 			'shared file system. The .wasm modules statically link the libraries below;',

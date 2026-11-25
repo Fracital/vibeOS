@@ -1,0 +1,498 @@
+vibeOS: build the xfwm4 4.20.0 settings dialogs (xfwm4-settings,
+xfwm4-tweaks-settings, xfwm4-workspace-settings) for a GTK 3 without the X11
+backend (GTK's Broadway backend, wasm32).
+
+C sources only; every change is behind GDK_WINDOWING_X11, which an X11
+build of GTK defines, so upstream X11 builds compile exactly as before.
+
+- gdk/gdkx.h and gtk/gtkx.h, gtk_plug_new () (the --socket-id embedding of
+  the settings manager), gdk_x11_set_sm_client_id () and the "Xfwm4" EWMH
+  name check exist on X11 only. Without X11 the --socket-id option is still
+  parsed, and the dialog opens as a window of its own, as the settings
+  manager expects of a dialog it cannot embed. The window manager of such a
+  display does not announce a name through EWMH; it reads the xfwm4 channel
+  itself, so no name is checked.
+- xfwm4-workspace-settings takes the number of workspaces from libwnck,
+  which reads the X11 root window, and changes it with
+  wnck_screen_change_workspace_count (). Without X11 it reads
+  /general/workspace_count of the xfwm4 channel (the property its spin
+  button is bound to and which xfwm4 keeps equal to the real count) and
+  follows that property instead of libwnck's workspace-created and
+  workspace-destroyed signals. The window manager acts on the property
+  itself, as xfwm4 does in its own channel handler.
+- common/xfwm-common.c: a GDK 3 display other than X11 has one screen, so
+  its screen number is 0.
+
+Apply with patch -p1 in the extracted xfwm4-4.20.0.tar.bz2
+(wasm/xfce/xfwm4-settings-wasm/build-xfwm4-settings-wasm.sh does this and
+checks this file's SHA-256).
+
+diff -ruN a/common/xfwm-common.c b/common/xfwm-common.c
+--- a/common/xfwm-common.c
++++ b/common/xfwm-common.c
+@@ -19,7 +19,10 @@
+  */
+ 
+ #include <string.h>
++#include <gdk/gdk.h>
++#ifdef GDK_WINDOWING_X11
+ #include <gdk/gdkx.h>
++#endif
+ 
+ #include "xfwm-common.h"
+ #define DEFAULT_REFRESH_RATE 30
+@@ -218,7 +221,12 @@
+   gint         number;
+ 
+   name = gdk_display_get_name (gdk_screen_get_display (screen));
++#ifdef GDK_WINDOWING_X11
+   number = gdk_x11_screen_get_screen_number (screen);
++#else
++  /* a GDK 3 display other than X11 has exactly one screen */
++  number = 0;
++#endif
+ 
+   return substitute_screen_number (name, number);
+ }
+@@ -228,5 +236,9 @@
+ gboolean
+ xfwm_is_default_screen (GdkScreen *screen)
+ {
++#ifdef GDK_WINDOWING_X11
+   return gdk_x11_screen_get_screen_number (screen) == gdk_x11_get_default_screen();
++#else
++  return screen == gdk_screen_get_default ();
++#endif
+ }
+diff -ruN a/settings-dialogs/tweaks-settings.c b/settings-dialogs/tweaks-settings.c
+--- a/settings-dialogs/tweaks-settings.c
++++ b/settings-dialogs/tweaks-settings.c
+@@ -36,9 +36,11 @@
+ #endif
+ 
+ #include <gdk/gdk.h>
+-#include <gdk/gdkx.h>
+ #include <gtk/gtk.h>
++#ifdef GDK_WINDOWING_X11
++#include <gdk/gdkx.h>
+ #include <gtk/gtkx.h>
++#endif
+ 
+ #include <libxfce4ui/libxfce4ui.h>
+ #include <xfconf/xfconf.h>
+@@ -48,7 +50,13 @@
+ #include "xfwm4-tweaks-dialog_ui.h"
+ #include "range-debouncer.h"
+ 
++#ifdef GDK_WINDOWING_X11
+ static Window opt_socket_id = 0;
++#else
++/* without X11 there is no GtkPlug: the option is parsed and the dialog
++ * opens as a window of its own */
++static gint opt_socket_id = 0;
++#endif
+ static gboolean opt_version = FALSE;
+ 
+ static const gchar *const modifier_list[] = {
+@@ -507,11 +515,13 @@
+ main (int argc, gchar **argv)
+ {
+     GtkWidget *dialog;
++#ifdef GDK_WINDOWING_X11
+     GtkWidget *plug;
+     GtkWidget *plug_child;
++    const gchar  *wm_name;
++#endif
+     GtkBuilder *builder;
+     GError *cli_error = NULL;
+-    const gchar  *wm_name;
+ 
+     xfce_textdomain (GETTEXT_PACKAGE, LOCALEDIR, "UTF-8");
+ 
+@@ -525,12 +535,17 @@
+         }
+     }
+ 
++    /* the window manager announces its name through EWMH on X11; another
++     * display has no such check, and its window manager reads the xfwm4
++     * channel itself */
++#ifdef GDK_WINDOWING_X11
+     wm_name = gdk_x11_screen_get_window_manager_name (gdk_screen_get_default ());
+     if (G_UNLIKELY (g_ascii_strcasecmp (wm_name, "Xfwm4")))
+     {
+         g_print ("These settings cannot work with your current window manager (%s)\n", wm_name);
+         return 1;
+     }
++#endif
+ 
+     if (opt_version)
+     {
+@@ -551,19 +566,24 @@
+     {
+         wm_tweaks_dialog_configure_widgets (builder);
+ 
++#ifdef GDK_WINDOWING_X11
+         if (opt_socket_id == 0)
++#endif
+         {
+             dialog = GTK_WIDGET (gtk_builder_get_object (builder, "main-dialog"));
+             gtk_widget_show (dialog);
+             g_signal_connect (dialog, "response", G_CALLBACK (wm_tweaks_dialog_response), NULL);
+ 
+             /* To prevent the settings dialog to be saved in the session */
++#ifdef GDK_WINDOWING_X11
+             gdk_x11_set_sm_client_id ("FAKE ID");
++#endif
+ 
+             gtk_main ();
+ 
+             gtk_widget_destroy (dialog);
+         }
++#ifdef GDK_WINDOWING_X11
+         else
+         {
+             /* Create plug widget */
+@@ -585,6 +605,7 @@
+             /* Enter main loop */
+             gtk_main ();
+         }
++#endif
+ 
+         g_object_unref (builder);
+     }
+diff -ruN a/settings-dialogs/workspace-settings.c b/settings-dialogs/workspace-settings.c
+--- a/settings-dialogs/workspace-settings.c
++++ b/settings-dialogs/workspace-settings.c
+@@ -26,14 +26,18 @@
+ #include <string.h>
+ 
+ #include <glib.h>
+-#include <gdk/gdkx.h>
+ #include <gtk/gtk.h>
++#ifdef GDK_WINDOWING_X11
++#include <gdk/gdkx.h>
+ #include <gtk/gtkx.h>
++#endif
+ 
+ #ifdef XFCONF_LEGACY
+ #include <dbus/dbus-glib.h>
+ #endif
++#ifdef GDK_WINDOWING_X11
+ #include <libwnck/libwnck.h>
++#endif
+ 
+ #include <libxfce4util/libxfce4util.h>
+ #include <libxfce4ui/libxfce4ui.h>
+@@ -48,7 +52,13 @@
+ #define WORKSPACE_NAMES_PROP       "/general/workspace_names"
+ #define WORKSPACE_COUNT_PROP       "/general/workspace_count"
+ 
++#ifdef GDK_WINDOWING_X11
+ static Window opt_socket_id = 0;
++#else
++/* without X11 there is no GtkPlug: the option is parsed and the dialog
++ * opens as a window of its own */
++static gint opt_socket_id = 0;
++#endif
+ static gboolean opt_version = FALSE;
+ 
+ 
+@@ -59,6 +69,7 @@
+     N_COLS,
+ };
+ 
++#ifdef GDK_WINDOWING_X11
+ static WnckScreen *
+ get_default_wnck_screen(void)
+ {
+@@ -71,12 +82,25 @@
+ #endif
+ 
+ }
++#endif
++
++/* the number of workspaces. libwnck reads it from the X11 root window;
++ * without X11 it is the window manager's /general/workspace_count, which
++ * xfwm4 keeps equal to the real count */
++static gint
++get_workspace_count(void)
++{
++#ifdef GDK_WINDOWING_X11
++    return wnck_screen_get_workspace_count(get_default_wnck_screen());
++#else
++    return xfconf_channel_get_int(xfconf_channel_get(WORKSPACES_CHANNEL), WORKSPACE_COUNT_PROP, 1);
++#endif
++}
+ 
+ static void
+ workspace_names_update_xfconf(gint workspace,
+                               const gchar *new_name)
+ {
+-    WnckScreen *screen = get_default_wnck_screen();
+     XfconfChannel *channel;
+     gchar **names;
+     gboolean do_update_xfconf = TRUE;
+@@ -86,7 +110,7 @@
+ 
+     if(!names) {
+         /* the property doesn't exist; let's build one from scratch */
+-        gint i, n_workspaces = wnck_screen_get_workspace_count(screen);
++        gint i, n_workspaces = get_workspace_count();
+ 
+         names = g_new0 (gchar *, n_workspaces + 1);
+         for(i = 0; i < n_workspaces; ++i) {
+@@ -98,7 +122,7 @@
+         names[n_workspaces] = NULL;
+     } else {
+         gint i, prop_len = g_strv_length(names);
+-        gint n_workspaces = wnck_screen_get_workspace_count(screen);
++        gint n_workspaces = get_workspace_count();
+ 
+         if(prop_len < n_workspaces) {
+             /* the property exists, but it's smaller than the current
+@@ -168,14 +192,13 @@
+                               GtkTreeView *treeview)
+ {
+     GtkTreeModel *model = gtk_tree_view_get_model(treeview);
+-    WnckScreen *screen = get_default_wnck_screen();
+     guint i, n_workspaces;
+     GtkTreePath *path;
+     GtkTreeIter iter;
+ 
+     g_return_if_fail(GTK_IS_TREE_VIEW(treeview));
+ 
+-    n_workspaces = wnck_screen_get_workspace_count(screen);
++    n_workspaces = get_workspace_count();
+     for(i = 0; i < n_workspaces && i < names->len; ++i) {
+         GValue *val = g_ptr_array_index(names, i);
+         const gchar *new_name;
+@@ -251,6 +274,7 @@
+ }
+ 
+ 
++#ifdef GDK_WINDOWING_X11
+ static void
+ xfconf_workspace_count_changed(XfconfChannel *channel,
+                                const gchar *property,
+@@ -259,6 +283,7 @@
+ {
+     wnck_screen_change_workspace_count(screen, g_value_get_int(value));
+ }
++#endif
+ 
+ static void
+ workspace_dialog_count_changed(GtkTreeView *treeview)
+@@ -285,7 +310,9 @@
+     GtkListStore *ls;
+     GtkCellRenderer *render;
+     GtkTreeViewColumn *col;
++#ifdef GDK_WINDOWING_X11
+     WnckScreen *screen;
++#endif
+ 
+     treeview = GTK_WIDGET (gtk_builder_get_object(builder, "treeview_ws_names"));
+ 
+@@ -312,23 +339,35 @@
+ 
+     gtk_tree_view_append_column(GTK_TREE_VIEW(treeview), col);
+ 
++#ifdef GDK_WINDOWING_X11
+     screen = get_default_wnck_screen();
+     wnck_screen_force_update (screen);
++#endif
+ 
+     workspace_dialog_count_changed (GTK_TREE_VIEW (treeview));
+ 
+     /* watch ws count changes */
++#ifdef GDK_WINDOWING_X11
+     g_signal_connect_swapped(G_OBJECT(screen), "workspace-created",
+                              G_CALLBACK (workspace_dialog_count_changed), treeview);
+     g_signal_connect_swapped(G_OBJECT(screen), "workspace-destroyed",
+                              G_CALLBACK (workspace_dialog_count_changed), treeview);
++#else
++    /* the window manager follows /general/workspace_count itself, and the
++     * names list follows the count once it has changed */
++    g_signal_connect_swapped(G_OBJECT(channel),
++                             "property-changed::" WORKSPACE_COUNT_PROP,
++                             G_CALLBACK (workspace_dialog_count_changed), treeview);
++#endif
+ 
+     g_signal_connect(G_OBJECT(channel),
+                      "property-changed::" WORKSPACE_NAMES_PROP,
+                      G_CALLBACK(xfconf_workspace_names_changed), treeview);
++#ifdef GDK_WINDOWING_X11
+     g_signal_connect(G_OBJECT(channel),
+                      "property-changed::" WORKSPACE_COUNT_PROP,
+                      G_CALLBACK(xfconf_workspace_count_changed), screen);
++#endif
+ }
+ 
+ 
+@@ -430,8 +469,10 @@
+ {
+     GtkBuilder *builder;
+     GtkWidget *dialog;
++#ifdef GDK_WINDOWING_X11
+     GtkWidget *plug;
+     GtkWidget *plug_child;
++#endif
+     XfconfChannel *channel;
+     GError *cli_error = NULL;
+ 
+@@ -470,18 +511,27 @@
+     if(builder) {
+         workspace_dialog_configure_widgets (builder, channel);
+ 
++#ifdef GDK_WINDOWING_X11
+         if(opt_socket_id == 0) {
++#else
++        /* no GtkPlug without X11: always a dialog of its own */
++        {
++#endif
+             dialog = GTK_WIDGET (gtk_builder_get_object (builder, "main-dialog"));
+             gtk_widget_show (dialog);
+             g_signal_connect (dialog, "response", G_CALLBACK (workspace_dialog_response), NULL);
+ 
+             /* To prevent the settings dialog to be saved in the session */
++#ifdef GDK_WINDOWING_X11
+             gdk_x11_set_sm_client_id ("FAKE ID");
++#endif
+ 
+             gtk_main ();
+ 
+             gtk_widget_destroy(dialog);
+-        } else {
++        }
++#ifdef GDK_WINDOWING_X11
++        else {
+             /* Create plug widget */
+             plug = gtk_plug_new (opt_socket_id);
+             g_signal_connect (plug, "delete-event", G_CALLBACK (gtk_main_quit), NULL);
+@@ -493,7 +543,9 @@
+             gtk_widget_show (plug_child);
+ 
+             /* To prevent the settings dialog to be saved in the session */
++#ifdef GDK_WINDOWING_X11
+             gdk_x11_set_sm_client_id ("FAKE ID");
++#endif
+ 
+             /* Stop startup notification */
+             gdk_notify_startup_complete ();
+@@ -501,6 +553,7 @@
+             /* Enter main loop */
+             gtk_main ();
+         }
++#endif
+     }
+ 
+     xfconf_shutdown();
+diff -ruN a/settings-dialogs/xfwm4-settings.c b/settings-dialogs/xfwm4-settings.c
+--- a/settings-dialogs/xfwm4-settings.c
++++ b/settings-dialogs/xfwm4-settings.c
+@@ -35,9 +35,11 @@
+ #include <glib-object.h>
+ 
+ #include <gdk/gdk.h>
+-#include <gdk/gdkx.h>
+ #include <gtk/gtk.h>
++#ifdef GDK_WINDOWING_X11
++#include <gdk/gdkx.h>
+ #include <gtk/gtkx.h>
++#endif
+ 
+ #include <libxfce4util/libxfce4util.h>
+ #include <libxfce4ui/libxfce4ui.h>
+@@ -235,7 +237,13 @@
+ 
+ 
+ static gboolean           opt_version = FALSE;
++#ifdef GDK_WINDOWING_X11
+ static Window             opt_socket_id = 0;
++#else
++/* without X11 there is no GtkPlug: the option is parsed and the dialog
++ * opens as a window of its own */
++static gint               opt_socket_id = 0;
++#endif
+ static GOptionEntry       opt_entries[] = {
+   { "socket-id", 's', G_OPTION_FLAG_IN_MAIN, G_OPTION_ARG_INT, &opt_socket_id,
+     N_("Settings manager socket"), N_("SOCKET ID") },
+@@ -817,6 +825,7 @@
+ 
+ 
+ 
++#ifdef GDK_WINDOWING_X11
+ static GtkWidget *
+ xfwm_settings_create_plug (XfwmSettings   *settings,
+                            Window          socket_id)
+@@ -835,6 +844,7 @@
+ 
+   return plug;
+ }
++#endif
+ 
+ 
+ 
+@@ -861,9 +871,11 @@
+ {
+   XfwmSettings *settings;
+   GtkWidget    *dialog;
++#ifdef GDK_WINDOWING_X11
+   GtkWidget    *plug;
+-  GError       *error = NULL;
+   const gchar  *wm_name;
++#endif
++  GError       *error = NULL;
+ 
+   xfce_textdomain (GETTEXT_PACKAGE, LOCALEDIR, "UTF-8");
+ 
+@@ -879,12 +891,17 @@
+       return EXIT_FAILURE;
+     }
+ 
++  /* the window manager announces its name through EWMH on X11; another
++   * display has no such check, and its window manager reads the xfwm4
++   * channel itself */
++#ifdef GDK_WINDOWING_X11
+   wm_name = gdk_x11_screen_get_window_manager_name (gdk_screen_get_default ());
+   if (G_UNLIKELY (g_ascii_strcasecmp (wm_name, "Xfwm4")))
+     {
+       g_print ("These settings cannot work with your current window manager (%s)\n", wm_name);
+       return EXIT_FAILURE;
+     }
++#endif
+ 
+   if (G_UNLIKELY (opt_version))
+     {
+@@ -912,19 +929,24 @@
+       return EXIT_FAILURE;
+     }
+ 
++#ifdef GDK_WINDOWING_X11
+   if (G_UNLIKELY (opt_socket_id == 0))
++#endif
+     {
+       dialog = xfwm_settings_create_dialog (settings);
+       gtk_widget_show (dialog);
+       g_signal_connect (dialog, "response", G_CALLBACK (xfwm_settings_response), NULL);
+ 
+       /* To prevent the settings dialog to be saved in the session */
++#ifdef GDK_WINDOWING_X11
+       gdk_x11_set_sm_client_id ("FAKE ID");
++#endif
+ 
+       gtk_main ();
+ 
+       gtk_widget_destroy (dialog);
+     }
++#ifdef GDK_WINDOWING_X11
+   else
+     {
+       plug = xfwm_settings_create_plug (settings, opt_socket_id);
+@@ -938,6 +960,7 @@
+ 
+       gtk_main ();
+     }
++#endif
+ 
+   g_object_unref (settings);
+ 

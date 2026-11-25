@@ -376,6 +376,9 @@ const nativeTwins: Readonly<Record<string, string>> = {
 	'settings-manager': 'xfce4-settings-manager.desktop',
 	'settings-appearance': 'xfce4-appearance-settings.desktop',
 	'settings-editor': 'xfce4-settings-editor.desktop',
+	// the HTML Window Manager page gives way to xfwm4-settings; both write
+	// the xfwm4 channel, which xfwmBridge.ts keeps in step with xfconfd
+	'settings-window-manager': 'xfce-wm-settings.desktop',
 };
 const nativeDesktopAvailable = (id: string): boolean =>
 	state.nativeRunner != null && state.system.get(systemApplicationsDir + '/' + id)?.origin === 'native';

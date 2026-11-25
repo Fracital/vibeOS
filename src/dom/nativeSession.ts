@@ -77,6 +77,8 @@ export interface VibeosSessionApi {
 	processes(): SessionProcess[];
 	kill(pid: number, signal?: number | string): number;
 	onExit(cb: (exit: SessionExit) => void): () => void;
+	// runs xfconf-query ARGS to its end
+	xfconfQuery(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
 	services: { bus?: unknown; xfconfd?: number; notifyd?: number };
 }
 
@@ -133,6 +135,17 @@ const programIdentities: Record<string, GtkWmIdentity> = {
 		'native-xfce-settings-editor',
 		'Settings Editor',
 		'categories/16/preferences-system.png'
+	),
+	'xfwm4-settings': identity('native-xfwm4-settings', 'Window Manager', 'apps/16/preferences-system-windows.png'),
+	'xfwm4-tweaks-settings': identity(
+		'native-xfwm4-tweaks-settings',
+		'Window Manager Tweaks',
+		'apps/16/preferences-system-windows.png'
+	),
+	'xfwm4-workspace-settings': identity(
+		'native-xfwm4-workspace-settings',
+		'Workspaces',
+		'categories/16/preferences-desktop.png'
 	),
 	'xfce4-notifyd-config': identity('native-notifyd', 'Notifications', nativeNotifydIcon),
 	'xfce4-notifyd': identity('native-notifyd-daemon', 'Notification Daemon', nativeNotifydIcon),
@@ -375,6 +388,13 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		}
 		const ready = await page.vibeosSession.ready;
 		readyApi = ready;
+		for (const listener of readyListeners) {
+			try {
+				listener(ready);
+			} catch (error) {
+				console.warn('vibeOS session: a ready listener failed', error);
+			}
+		}
 		// the frame's document went away (it cannot be navigated by the user,
 		// but a crashed renderer or a removed frame ends the session)
 		session.timer = window.setInterval(() => {
@@ -442,6 +462,14 @@ export const startNativeShell = (api: DesktopAPI): Promise<void> => {
 
 // the session's API when it has started and is alive, else null
 let readyApi: VibeosSessionApi | null = null;
+// modules that keep state in step with the session's services (xfwmBridge.ts
+// mirrors the xfwm4 channel of its xfconfd); each starts once per session
+const readyListeners = new Set<(session: VibeosSessionApi) => void>();
+export const onNativeSessionReady = (listener: (session: VibeosSessionApi) => void): (() => void) => {
+	readyListeners.add(listener);
+	if (readyApi && runningNativeSession()) listener(readyApi);
+	return () => readyListeners.delete(listener);
+};
 export const runningNativeSession = (): VibeosSessionApi | null =>
 	current != null && !current.dead && current.iframe.isConnected ? readyApi : null;
 

@@ -23,6 +23,7 @@
 #
 # Inputs: the outputs of build-thunar-wasm.sh, build-mousepad-wasm.sh,
 # build-appfinder-wasm.sh, build-notifyd-wasm.sh, build-xfce-settings-wasm.sh,
+# build-xfwm4-settings-wasm.sh,
 # build-terminal-wasm.sh with build-vte-terminal.sh, build-xfce-panel-wasm.sh
 # (xfce4-about and xfce4-panel), build-xfdesktop-wasm.sh, build-session-wasm.sh
 # (xfce4-session, xfce4-session-logout and iceauth), build-dbus-wasm.sh (the
@@ -236,6 +237,9 @@ programs=(
 	"xfce4-mime-settings createXfceMimeSettings 1 xfce-settings-wasm/xfce4-mime-settings-browser-link.sh xfce-settings-wasm/build"
 	"xfce4-settings-editor createXfceSettingsEditor 1 xfce-settings-wasm/xfce4-settings-editor-browser-link.sh xfce-settings-wasm/build"
 	"xfce4-mime-helper createXfceMimeHelper 1 xfce-settings-wasm/xfce4-mime-helper-browser-link.sh xfce-settings-wasm/build"
+	"xfwm4-settings createXfwm4Settings 1 xfwm4-settings-wasm/xfwm4-settings-browser-link.sh xfwm4-settings-wasm/build"
+	"xfwm4-tweaks-settings createXfwm4TweaksSettings 1 xfwm4-settings-wasm/xfwm4-tweaks-settings-browser-link.sh xfwm4-settings-wasm/build"
+	"xfwm4-workspace-settings createXfwm4WorkspaceSettings 1 xfwm4-settings-wasm/xfwm4-workspace-settings-browser-link.sh xfwm4-settings-wasm/build"
 	"xfce4-notifyd createXfce4Notifyd 1 notifyd-wasm/xfce4-notifyd-browser-link.sh notifyd-wasm/build"
 	"xfce4-notifyd-config createXfce4NotifydConfig 1 notifyd-wasm/xfce4-notifyd-config-browser-link.sh notifyd-wasm/build"
 	"notify-send createNotifySend 0 notifyd-wasm/notify-send-browser-link.sh notifyd-wasm/libnotify-build"
@@ -267,10 +271,11 @@ helpers=(wrapper-2.0=/usr/lib/xfce4/panel/wrapper-2.0)
 # which loads when the first of them starts. Every other program still loads
 # only when it is started. A module is one program for licensing: VTE has
 # GPL-3.0-or-later files and xfce4-settings and xfconf GPL-2.0-only ones, so
-# xfce4-terminal never shares a module with those.
+# xfce4-terminal never shares a module with those. xfwm4's settings dialogs
+# are GPL-2.0-or-later, which can join the GPL-2.0-only module.
 shared=(
 	"gtk-shell createVibeosGtkShell xfce4-panel xfdesktop xfce4-notifyd"
-	"gtk-apps createVibeosGtkApps xfce4-settings-manager xfce4-appearance-settings xfce4-mime-settings xfce4-settings-editor xfce4-mime-helper xfce4-notifyd-config xfce4-appfinder xfce4-session-logout"
+	"gtk-apps createVibeosGtkApps xfce4-settings-manager xfce4-appearance-settings xfce4-mime-settings xfce4-settings-editor xfce4-mime-helper xfwm4-settings xfwm4-tweaks-settings xfwm4-workspace-settings xfce4-notifyd-config xfce4-appfinder xfce4-session-logout"
 )
 # the shared module of program $1, or nothing
 shared_module() {
@@ -291,6 +296,7 @@ trees=(
 	"$parity/appfinder-wasm/rootfs"
 	"$parity/notifyd-wasm/rootfs"
 	"$parity/xfce-settings-wasm/rootfs"
+	"$parity/xfwm4-settings-wasm/rootfs"
 	"$parity/terminal-wasm/rootfs"
 	"$parity/xfce-panel-wasm/rootfs"
 	"$parity/xfdesktop-wasm/rootfs"
