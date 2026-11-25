@@ -4,11 +4,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Partial translation in upstream order. Not yet ported: tag space tracking,
 // GType registration/property dispatch, syntax engine,
-// pixbuf and child anchors, source marks/sequence, search context integration,
+// pixbuf and child anchors, search context integration,
 // invalid-char tags, tag priority and source-tag creation.
 // GTK/Pango cursor and GLib Unicode/collation equivalents remain provisional.
 import {GtkTextBuffer, GtkTextIter, GtkTextMark, GtkTextTag} from '../../../vgtk/widgets/textBuffer';
 import {SourceTextIter} from './textIterAdapter';
+import {GtkSourceMark} from './gtksourcemark';
+import {GtkSourceMarksSequence} from './gtksourcemarkssequence';
 import {GtkSourceUndoManagerDefault,type GtkSourceUndoManager} from './gtksourceundomanagerdefault';
 
 const BRACKET_MATCHING_CHARS_LIMIT = 10000;
@@ -34,20 +36,28 @@ export class GtkSourceBuffer extends GtkTextBuffer {
 	private undoManager:GtkSourceUndoManager|null=null;
 	private undoManagerOwned=false;
 	private undoHandlers:number[]=[];
+	private allSourceMarks:GtkSourceMarksSequence<GtkSourceMark>;
+	private sourceMarks=new Map<string,GtkSourceMarksSequence<GtkSourceMark>>();
 
 	constructor(properties:Record<string,unknown>={}) {
 		super({'highlight-syntax':true,'highlight-matching-brackets':true,'max-undo-levels':-1,'implicit-trailing-newline':true,...properties});
+		this.allSourceMarks=new GtkSourceMarksSequence(this);
 		this.connect('changed',()=>this.cursorMoved(),{after:true});
 		this.connect('mark-set',(_b,_iter,mark:GtkTextMark)=>{
-			if (mark===this.getInsert()) this.cursorMoved();
+			if(mark instanceof GtkSourceMark){
+				this.addSourceMark(mark);this.emit('source-mark-updated',mark);
+			} else if (mark===this.getInsert()) this.cursorMoved();
 		},{after:true});
+		this.connect('mark-deleted',(_b,mark:GtkTextMark)=>this.sourceMarkDeleted(mark),{after:true});
 		this.connect('notify::highlight-matching-brackets',()=>this.updateBracketHighlighting());
 		this.setUndoManager(null);
 		this.setDefaultHandler('undo',()=>this.undoManager?.undo());
 		this.setDefaultHandler('redo',()=>this.undoManager?.redo());
 	}
 	override dispose():void {
+		for(const mark of this.allSourceMarks.getMarksInRange(...this.getBounds()))mark.setSourceBuffer(null);
 		this.emit('source-buffer-disposing');
+		this.sourceMarks.clear();
 		this.disconnectUndoManager();
 		if (this.bracketHighlightingTimeout !== undefined) clearTimeout(this.bracketHighlightingTimeout);
 		this.bracketHighlightingTimeout=undefined;
@@ -212,6 +222,42 @@ export class GtkSourceBuffer extends GtkTextBuffer {
 		this.bracketStyle={...style};
 		this.updateBracketMatchStyle();
 	}
+	private addSourceMark(mark:GtkSourceMark):void{
+		mark.setSourceBuffer(this);this.allSourceMarks.add(mark);
+		const category=mark.getCategory();
+		let seq=this.sourceMarks.get(category);
+		if(!seq){seq=new GtkSourceMarksSequence(this);this.sourceMarks.set(category,seq);}
+		seq.add(mark);
+	}
+	private sourceMarkDeleted(mark:GtkTextMark):void{
+		if(!(mark instanceof GtkSourceMark))return;
+		const category=mark.getCategory(),seq=this.sourceMarks.get(category);
+		if(seq?.isEmpty()){seq.dispose();this.sourceMarks.delete(category);}
+		mark.setSourceBuffer(null);this.emit('source-mark-updated',mark);
+	}
+	createSourceMark(name:string|null,category:string,where:GtkTextIter):GtkSourceMark{
+		const mark=new GtkSourceMark(name,category);this.addMark(mark,where);return mark;
+	}
+	private getMarksSequence(category:string|null):GtkSourceMarksSequence<GtkSourceMark>|undefined{
+		return category===null?this.allSourceMarks:this.sourceMarks.get(category);
+	}
+	sourceMarkNext(mark:GtkSourceMark,category:string|null=null):GtkSourceMark|null{return this.getMarksSequence(category)?.next(mark)??null;}
+	sourceMarkPrev(mark:GtkSourceMark,category:string|null=null):GtkSourceMark|null{return this.getMarksSequence(category)?.prev(mark)??null;}
+	forwardIterToSourceMark(iter:GtkTextIter,category:string|null=null):boolean{return this.getMarksSequence(category)?.forwardIter(iter)??false;}
+	backwardIterToSourceMark(iter:GtkTextIter,category:string|null=null):boolean{return this.getMarksSequence(category)?.backwardIter(iter)??false;}
+	getSourceMarksAtIter(iter:GtkTextIter,category:string|null=null):GtkSourceMark[]{return this.getMarksSequence(category)?.getMarksAtIter(iter)??[];}
+	getSourceMarksAtLine(line:number,category:string|null=null):GtkSourceMark[]{
+		const seq=this.getMarksSequence(category);
+		if(!seq)return [];
+		const start=this.getIterAtLine(line),end=start.copy();
+		const adapter=new SourceTextIter(end);
+		if(!adapter.endsLine())adapter.forwardToLineEnd();
+		return seq.getMarksInRange(start,end);
+	}
+	removeSourceMarks(start:GtkTextIter,end:GtkTextIter,category:string|null=null):void{
+		for(const mark of this.getMarksSequence(category)?.getMarksInRange(start,end)??[])this.deleteMark(mark);
+	}
+	hasSourceMarks():boolean{return !this.allSourceMarks.isEmpty();}
 	private getContextClassTag(contextClass:string):GtkTextTag|undefined {
 		return this.getTagTable().lookup(CONTEXT_CLASSES_PREFIX+contextClass);
 	}

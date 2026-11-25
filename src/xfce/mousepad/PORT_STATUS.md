@@ -116,3 +116,12 @@ uninitialized action as originally hypothesized.
 - The full Mousepad application, first-launch/quit regression and exact
   Chromium/Firefox RGBA comparison against .parity/ref-aefc3ef remain
   unimplemented. Native switch stays off; no parity certification.
+
+### Stage 1a: source marks
+
+- Ported GtkSourceMark and ordered GtkSourceMarksSequence, connected to
+  actual vgtk buffer mark-set/deleted signals and source-mark-updated.
+  Four upstream test-mark.c cases and one gravity/move/range/lifetime
+  regression pass. Strict build and combined suite: 295/295, lil xan
+  mcp-20261125T224455-0b4b54. Mark ownership adapter remains pending
+  GtkTextMark.getBuffer() in vgtk; requested exact API.
