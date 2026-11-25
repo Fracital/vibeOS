@@ -1,0 +1,164 @@
+// GTK gtk/gtkwidget.c, f90db0289333c52b86b08060d6c5ee49742adb28.
+// GDK realization, surfaces and event masks are replaced by DOM nodes and events.
+import { GObject } from '../object';
+import type { Allocation } from '../display';
+import type { RequestedSize } from '../sizeRequest';
+
+export type WidgetProperties = Record<string, unknown>;
+export type Orientation = 'horizontal' | 'vertical';
+const defaults = {
+	visible: false, sensitive: true, hexpand: false, vexpand: false,
+	halign: 'fill', valign: 'fill', 'width-request': -1, 'height-request': -1,
+	'margin-top': 0, 'margin-bottom': 0, 'margin-start': 0, 'margin-end': 0,
+	'no-show-all': false,
+};
+
+const styledDocuments = new WeakSet<Document>();
+function installStructureStyles(document: Document): void {
+	if (styledDocuments.has(document)) return;
+	const sheet = document.createElement('style');
+	sheet.textContent = '[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }';
+	document.head.append(sheet);
+	styledDocuments.add(document);
+}
+
+const alignments: Record<string, string> = { fill: 'stretch', start: 'start', end: 'end', center: 'center', baseline: 'baseline' };
+const events: Record<string, string> = {
+	pointerdown: 'button-press-event', pointerup: 'button-release-event', keydown: 'key-press-event',
+	keyup: 'key-release-event', pointerenter: 'enter-notify-event', pointerleave: 'leave-notify-event',
+	focusin: 'focus-in-event', focusout: 'focus-out-event', pointermove: 'motion-notify-event',
+	contextmenu: 'popup-menu', wheel: 'scroll-event',
+};
+
+export class GtkWidget extends GObject {
+	readonly element: HTMLElement;
+	parent: GtkWidget | undefined;
+	private destroyed = false;
+	private readonly eventListeners = new AbortController();
+
+	constructor(properties: WidgetProperties = {}, node = 'widget', tag = 'div') {
+		super({ ...defaults, ...properties });
+		this.element = document.createElement(tag);
+		this.element.classList.add('g-' + node);
+		this.element.setAttribute('data-vgtk', '');
+		installStructureStyles(this.element.ownerDocument);
+		this.element.style.boxSizing = 'border-box';
+		for (const key of [...Object.keys(defaults), 'tooltip-text', 'name']) {
+			this.applyWidgetProperty(key, this.getProperty(key));
+		}
+		for (const [domName, signal] of Object.entries(events)) {
+			this.element.addEventListener(domName, event => {
+				if (!this.getProperty<boolean>('sensitive')) return;
+				if (this.emit(signal, event) === true) {
+					event.preventDefault();
+					event.stopPropagation();
+				}
+			}, { signal: this.eventListeners.signal });
+		}
+	}
+
+	protected listen(type: string, callback: EventListener, element = this.element): void {
+		element.addEventListener(type, callback, { signal: this.eventListeners.signal });
+	}
+
+	protected override propertyChanged(name: string, value: unknown): void {
+		this.applyWidgetProperty(name, value);
+	}
+
+	private applyWidgetProperty(name: string, value: unknown): void {
+		const element = this.element;
+		switch (name) {
+			case 'visible': element.hidden = !value; break;
+			case 'sensitive':
+				element.toggleAttribute('inert', !value);
+				element.setAttribute('aria-disabled', String(!value));
+				if ('disabled' in element) (element as HTMLButtonElement).disabled = !value;
+				break;
+			case 'name': if (value) element.id = String(value); else element.removeAttribute('id'); break;
+			case 'tooltip-text': element.title = String(value ?? ''); break;
+			case 'hexpand': element.classList.toggle('g-hexpand', Boolean(value)); break;
+			case 'vexpand': element.classList.toggle('g-vexpand', Boolean(value)); break;
+			case 'halign': element.style.justifySelf = alignments[String(value)] ?? ''; break;
+			case 'valign': element.style.alignSelf = alignments[String(value)] ?? ''; break;
+			case 'width-request': element.style.minWidth = Number(value) < 0 ? '' : Number(value) + 'px'; break;
+			case 'height-request': element.style.minHeight = Number(value) < 0 ? '' : Number(value) + 'px'; break;
+			case 'margin-top': element.style.marginTop = Number(value) + 'px'; break;
+			case 'margin-bottom': element.style.marginBottom = Number(value) + 'px'; break;
+			case 'margin-start': element.style.marginInlineStart = Number(value) + 'px'; break;
+			case 'margin-end': element.style.marginInlineEnd = Number(value) + 'px'; break;
+		}
+	}
+
+	show(): void {
+		if (!this.getProperty<boolean>('visible')) {
+			this.setProperty('visible', true);
+			this.emit('show');
+		}
+	}
+	hide(): void {
+		if (this.getProperty<boolean>('visible')) {
+			this.setProperty('visible', false);
+			this.emit('hide');
+		}
+	}
+	showAll(): void { if (!this.getProperty<boolean>('no-show-all')) this.show(); }
+	setSensitive(value: boolean): void { this.setProperty('sensitive', value); }
+	setVisible(value: boolean): void { if (value) this.show(); else this.hide(); }
+	addCssClass(name: string): void { this.element.classList.add(name); }
+	removeCssClass(name: string): void { this.element.classList.remove(name); }
+	grabFocus(): void { this.element.focus({ preventScroll: true }); }
+	setSizeRequest(width: number, height: number): void {
+		this.freezeNotify();
+		this.setProperty('width-request', width);
+		this.setProperty('height-request', height);
+		this.thawNotify();
+	}
+
+	// explicit size requests use browser intrinsic sizes in the current theme.
+	private measure(axis: 'width' | 'height'): RequestedSize {
+		const clone = this.element.cloneNode(true) as HTMLElement;
+		const root = this.element.parentElement ?? document.body;
+		if (!root) return { minimum: 0, natural: 0 };
+		clone.removeAttribute('id');
+		for (const child of clone.querySelectorAll('[id]')) child.removeAttribute('id');
+		clone.hidden = false;
+		clone.removeAttribute('data-vgtk-inactive');
+		Object.assign(clone.style, { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', inset: 'auto', left: '-100000px', top: '0', flex: 'none' });
+		root.append(clone);
+		try {
+			clone.style[axis] = 'min-content';
+			const minimum = Math.ceil(clone.getBoundingClientRect()[axis]);
+			clone.style[axis] = 'max-content';
+			const natural = Math.max(minimum, Math.ceil(clone.getBoundingClientRect()[axis]));
+			return { minimum, natural };
+		} finally {
+			clone.remove();
+		}
+	}
+
+	getPreferredWidth(): RequestedSize { return this.measure('width'); }
+	getPreferredHeight(): RequestedSize { return this.measure('height'); }
+
+	sizeAllocate(allocation: Allocation): void {
+		Object.assign(this.element.style, {
+			position: 'absolute', left: allocation.x + 'px', top: allocation.y + 'px',
+			width: Math.max(0, allocation.width) + 'px', height: Math.max(0, allocation.height) + 'px',
+		});
+		this.emit('size-allocate', allocation);
+	}
+
+	destroy(): void {
+		if (this.destroyed) return;
+		this.destroyed = true;
+		this.emit('destroy');
+		const parent = this.parent as (GtkWidget & { remove?: (child: GtkWidget) => void }) | undefined;
+		parent?.remove?.(this);
+		this.element.remove();
+		this.dispose();
+	}
+
+	override dispose(): void {
+		this.eventListeners.abort();
+		super.dispose();
+	}
+}
