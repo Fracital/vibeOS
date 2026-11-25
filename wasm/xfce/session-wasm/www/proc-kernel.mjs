@@ -49,6 +49,7 @@
 // The page itself can hold endpoints as pid 0 (openpt (), pipe ()).
 import { E, SIG, KIND, Pipe, Pty } from './kernel-tty.mjs';
 import { KernelFs } from './kernel-fs.mjs';
+import { ProcFs } from './kernel-proc.mjs';
 
 const FRAME_DATA = 1;
 const FRAME_CLOSE = 2;
@@ -64,7 +65,8 @@ const SIGKILL = 9;
 // request codes of vibeos-proc.h
 const K = {
 	READ: 1, WRITE: 2, IOCTL: 3, OPENPT: 4, OPENPTS: 5, PIPE: 6, SETSID: 7, SETPGID: 8, GETPGID: 9,
-	GETSID: 10, VFORK: 11, EXEC: 12, CLOSE: 13, VEXIT: 14, KILL: 15, SIGDISP: 16, OPENTTY: 17, FS: 18
+	GETSID: 10, VFORK: 11, EXEC: 12, CLOSE: 13, VEXIT: 14, KILL: 15, SIGDISP: 16, OPENTTY: 17, FS: 18,
+	UNAME: 19
 };
 const O_NOCTTY = 0o400;
 const O_NONBLOCK = 0o4000;
@@ -98,7 +100,9 @@ export class ProcKernel {
 	// pthread Workers of every process ('pthread-worker'), since a Worker
 	// that a process worker makes can block forever in Firefox under load;
 	// without it, processes make their own, as before.
-	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null }) {
+	// system: what uname () and /proc and /sys report (kernel-proc.mjs):
+	// { uname, bootTime, display, hostProcesses, pageProcesses }.
+	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {} }) {
 		this.programs = programs;
 		this.log = log;
 		this.rootfs = rootfs;
@@ -109,6 +113,8 @@ export class ProcKernel {
 			fs.start();
 		}
 		this.fs = fs;
+		this.uname = { sysname: 'vibeOS', nodename: 'vibeos', release: '0.1.0', version: '#1 Browser Worker Userspace', machine: 'wasm32', ...(system.uname || {}) };
+		this.procfs = new ProcFs(this, { ...system, uname: this.uname });
 		this.host = host;
 		this.allocPid = allocPid;
 		this.listeners = new Set();
@@ -268,6 +274,9 @@ export class ProcKernel {
 			this.procs.set(pid, proc);
 		}
 		proc.argv = argv && argv.length ? argv : [name];
+		proc.path = commandPath;
+		// a vfork () child that execs keeps the time it started
+		proc.started ??= Date.now();
 		// exec: caught signals return to the default, ignored ones stay
 		proc.disp = new Int8Array(65);
 		sigign.forEach((sig)=>{
@@ -280,7 +289,7 @@ export class ProcKernel {
 		(fds || []).forEach((d)=>{
 			if(d == null)return;
 			// an open file of the shared file system: the child shares it
-			if(d.kh != null && this.fs.hold(d.kh, pid)) {
+			if(d.kh != null && (this.procfs.hold(d.kh, pid) || this.fs.hold(d.kh, pid))) {
 				initFds.push({ fd: d.fd, kh: d.kh, flags: d.flags & ~0o2000000 });
 				return;
 			}
@@ -317,13 +326,16 @@ export class ProcKernel {
 			script: program.script,
 			factory: program.factory,
 			pid,
-			ppid,
+			// getppid () of a command the host kernel runs is its shell
+			ppid: ppid || proc.hostPpid || 0,
 			pgid: proc.pgid,
 			sid: proc.sid,
 			argv: proc.argv,
 			env,
 			cwd: cwd || env.HOME || '/',
-			kfs: { mounts: this.fs.mounts(), gen: this.fs.genBuffer, slots: this.fs.slotBuffer ?? null },
+			// proc: the /proc and /sys mounts (kernel-proc.mjs), apart from
+			// MOUNTS so a runtime built before them keeps Emscripten's /proc
+			kfs: { mounts: this.fs.mounts(), proc: this.procfs.mounts(), gen: this.fs.genBuffer, slots: this.fs.slotBuffer ?? null },
 			rootfs: this.rootfs,
 			fds: initFds,
 			sigign: sigign.filter((s)=>s > 0),
@@ -900,7 +912,7 @@ export class ProcKernel {
 		case K.FS: {
 			// file handles belong to the process that sends the request; a
 			// file system served by the host kernel answers with a promise
-			const res = this.fs.request(proc.pid, msg.a, msg.b, msg.c, msg.bytes);
+			const res = this.procfs.request(proc.pid, msg.a, msg.b, msg.c, msg.bytes) ?? this.fs.request(proc.pid, msg.a, msg.b, msg.c, msg.bytes);
 			if(res && typeof res.then === 'function') {
 				res.then((r)=>reply(r.value, r.bytes), (err)=>{
 					this.log(`kernel: FAIL file system request ${msg.a} of ${proc.name}[${proc.pid}]: ${err && err.stack ? err.stack : err}`);
@@ -909,6 +921,12 @@ export class ProcKernel {
 				return;
 			}
 			return reply(res.value, res.bytes);
+		}
+		case K.UNAME: {
+			// struct utsname, field by field (vibeos-uname.c)
+			const u = this.uname;
+			const text = [u.sysname, u.nodename, u.release, u.version, u.machine].map((f)=>`${f}\0`).join('');
+			return reply(0, new TextEncoder().encode(text));
 		}
 		default:
 			this.log(`kernel: unknown request ${msg.op} from ${proc.name}[${proc.pid}]`);
@@ -1242,6 +1260,7 @@ export class ProcKernel {
 		// its endpoints, open files and pending requests
 		[...proc.holds].forEach((id)=>this.release(proc, id));
 		this.fs.releaseAll(proc.pid);
+		this.procfs.releaseAll(proc.pid);
 		this.endpoints.forEach((ep)=>{
 			ep.readers = ep.readers.filter((r)=>r.proc !== proc);
 			ep.writers = ep.writers.filter((w)=>w.proc !== proc);

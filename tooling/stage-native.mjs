@@ -794,8 +794,8 @@ const runtimes = [
 		return spec;
 	});
 	const union = (lists) => [...new Set(lists.flat())];
-	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
-	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'proc-worker.js', 'pthread-port.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
+	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
+	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
 		['mousepad', 'upstream Mousepad with the shortcuts plugin (CLIENT role)'],
@@ -838,7 +838,7 @@ const runtimes = [
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
 		build: [...union(parts.map((e) => e.build)), buildPanel, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
 		components: union(parts.map((e) => e.components)),
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
@@ -851,6 +851,7 @@ const runtimes = [
 			['proc-kernel.mjs', 'vibeOS process kernel, page side (processes, sessions, process groups, signals, kernel file descriptors, vfork () and execve (), D-Bus routing)'],
 			['kernel-tty.mjs', 'vibeOS ptys (N_TTY line discipline) and pipes of the process kernel'],
 			['kernel-fs.mjs', 'vibeOS shared file system of the kernel (/home/xfce in IndexedDB, /tmp)'],
+			['kernel-proc.mjs', 'vibeOS /proc and /sys of the process kernel (processes, uptime, memory, processors, the display)'],
 			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
 			['pthread-port.js', 'vibeOS pthread Workers of the processes and the bus, made by the page'],
 			...broadwayFiles,
@@ -875,7 +876,7 @@ const runtimes = [
 			'one copy of those libraries;',
 			'rootfs.data holds fonts, icons, themes and the programs\' data files.',
 		],
-		vibeos: 'index.html, vibeos-session.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, proc-worker.js, the process kernel\'s C side (wasm/xfce/session-wasm/proc), vibeos-gtk-frame.c, gdbus-no-fd-passing.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+		vibeos: 'index.html, vibeos-session.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, kernel-proc.mjs, proc-worker.js, the process kernel\'s C side (wasm/xfce/session-wasm/proc), vibeos-gtk-frame.c, gdbus-no-fd-passing.c, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
 	});
 }
 

@@ -179,7 +179,7 @@ stage1() {
 		-I"$musl/arch/emscripten" -I"$musl/arch/generic" -I"$musl/src/internal" -I"$musl/src/include"
 		-I"$musl/include" -I"$musl/../.." -I"$musl/../../../pthread")
 	: > "$logs/runtime-compile.log"
-	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user; do
+	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user vibeos-spawn vibeos-uname; do
 		emcc "${cflags[@]}" -c "$kernel/proc/$f.c" -o "$obj/$f.o" >> "$logs/runtime-compile.log" 2>&1 ||
 			fail "$f.c (see $logs/runtime-compile.log)"
 	done
@@ -216,7 +216,7 @@ stage1() {
 		>> "$logs/runtime-compile.log" 2>&1 || fail "xfconfd-ready.c (see $logs/runtime-compile.log)"
 	xfconf_cache_object
 	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
-	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o"
+	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o"
 }
 
 # --------------------------------------------------------------------
@@ -332,7 +332,7 @@ stage2() {
 	# the user (docs/UNIFIED_KERNEL.md): user, uid 1000, home /home/user and
 	# the shell dsh, as in the vibeOS kernel; the programs' own trees carry
 	# the session port's xfce user, which this overlay replaces
-	cp "$here"/rootfs/etc/{passwd,group,profile} "$root/etc/"
+	cp "$here"/rootfs/etc/{passwd,group,profile,os-release} "$root/etc/"
 	# the descriptor of a host program: a program of the vibeOS kernel
 	# (dsh, its commands, node), started by the page's host bridge
 	# (src/dom/nativeHost.ts). The page points the names of the vibeOS
@@ -665,7 +665,7 @@ stage4() {
 	cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 	cp "$broadway"/www/broadwayd.{js,wasm} "$www/"
 	cp "$broadway_src"/www/broadway-socket.js "$broadway_src"/www/broadway-split.js "$www/"
-	cp "$kernel"/www/{proc-kernel.mjs,kernel-tty.mjs,kernel-fs.mjs,proc-worker.js,pthread-port.js} "$www/"
+	cp "$kernel"/www/{proc-kernel.mjs,kernel-tty.mjs,kernel-fs.mjs,kernel-proc.mjs,proc-worker.js,pthread-port.js} "$www/"
 	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm} "$www/"
 	# the bus runs in its own Worker (dbus-wasm-bus-worker.mjs); both files
 	# come from the source, the bus module from build-dbus-wasm.sh

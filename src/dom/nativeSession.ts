@@ -69,6 +69,8 @@ export interface VibeosSessionApi {
 			pid?: number;
 			ppid?: number;
 			nativeOnly?: boolean;
+			// a terminal for stdin, stdout and stderr: ROWS x COLS, its output to onData
+			tty?: { rows: number; cols: number; onData: (bytes: Uint8Array) => void };
 		}
 	): { pid: number };
 	programKind(argv0: string): 'native' | 'host' | null;

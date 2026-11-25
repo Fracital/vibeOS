@@ -126,6 +126,8 @@ export interface VibeosNativeHost {
 	};
 	allocPid(): number;
 	kernelStarted(kernel: NativeKernel): void;
+	// the vibeOS kernel's processes, for the session's /proc (kernel-proc.mjs)
+	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number }>;
 }
 
 const encoder = /* @__PURE__ */ new TextEncoder();
@@ -437,6 +439,23 @@ const nativeCommand =
 				const bytes = encoder.encode(line + '\n');
 				lines = lines.then(() => (fd === 2 ? stderr(bytes) : stdout(bytes))).catch(() => undefined);
 			};
+			// a shell on a native terminal (xfce4-terminal): the program gets
+			// a terminal of the terminal's size, as it would on Linux, so
+			// isatty () and TIOCGWINSZ answer (fastfetch's colors and logo
+			// width). Its bytes reach the shell's output as they are written.
+			const shell = record ? [...bridges.values()].find((b) => b.duskPid === record.ppid && b.pty && !b.nativeEnded) : undefined;
+			let tty: { rows: number; cols: number; onData: (bytes: Uint8Array) => void } | undefined;
+			if (shell) {
+				const size = await winsize(shell.proc, shell.pty);
+				tty = {
+					rows: size.rows,
+					cols: size.cols,
+					onData: (bytes) => {
+						const copy = bytes.slice();
+						lines = lines.then(() => stdout(copy)).catch(() => undefined);
+					},
+				};
+			}
 			let ended: (code: number) => void = () => undefined;
 			const done = new Promise<number>((resolve) => {
 				ended = resolve;
@@ -449,6 +468,7 @@ const nativeCommand =
 					pid: record?.pid ?? 0,
 					ppid: record?.ppid ?? 0,
 					nativeOnly: true,
+					tty,
 				}).pid;
 			} catch (error) {
 				await stderr(encoder.encode(name + ': ' + errorText(error) + '\n'));
@@ -663,6 +683,8 @@ export const installNativeHost = (): void => {
 		kernelStarted: (kernel) => {
 			nativeKernel = kernel;
 		},
+		processes: () =>
+			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime })) : [],
 	};
 	(window as unknown as { vibeosNativeHost?: VibeosNativeHost }).vibeosNativeHost = host;
 };

@@ -221,13 +221,13 @@ string such as `NCYO1KqgkMFepoxyxXBqhVNO` failed the gate at random.
 
 ### The native session's scripts
 
-The 26 scripts of the native session (`public/native/session`, served as
+The 27 scripts of the native session (`public/native/session`, served as
 `/native/session/`) take estrogen's literal pool and name passes instead of the
 VM: every string still goes through the per-file ChaCha20 pool and local names
 are still shortened. They are the Emscripten loaders of the session's wasm
 programs (`broadwayd.js`, `xfconfd.js`, `gdbus-wasm-bus.mjs` and the other
 program loaders), its kernel and process workers (`proc-kernel.mjs`,
-`proc-worker.js`, `kernel-fs.mjs`, `kernel-tty.mjs`), the D-Bus host and the
+`proc-worker.js`, `kernel-fs.mjs`, `kernel-tty.mjs`, `kernel-proc.mjs`), the D-Bus host and the
 bus Worker (`dbus-wasm-bus-worker.mjs`, added after the measurements below,
 since every D-Bus message crosses it), the Broadway client and
 `vibeos-session.mjs`. `estrogen.toml` lists each by its

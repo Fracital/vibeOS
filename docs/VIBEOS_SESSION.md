@@ -236,6 +236,40 @@ kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
   example under `/etc`) gets a private copy first; other processes never
   see that change and it ends with the process.
 
+## /proc, /sys and uname
+
+The kernel serves two more read-only trees over the same `VKFILES`
+requests: `/proc` and `/sys` (`www/kernel-proc.mjs`, class `ProcFs`). Its
+inode numbers start at 0x40000000 and its file handles too, far above the
+numbers of `kernel-fs.mjs` and `nativeFs.ts`, so `proc-kernel.mjs` sends a
+request to `ProcFs` when its inode or handle is in that range and to the
+shared file system otherwise. A file's content is made when it is opened
+(one snapshot per open file, like Linux's seq files). Every attribute
+carries `g: -1`, which never equals the shared counter, and `v: 1`, which
+tells `vibeos-kfd.js` not to remember absent names, so no process caches
+anything from these trees.
+
+| Path | Content |
+| --- | --- |
+| `/proc/PID/stat`, `cmdline`, `comm`, `status`, `exe`, `loginuid` | every process of the kernel and, inside vibeOS, every process of the vibeOS kernel (dsh, node, host commands; `window.vibeosNativeHost.processes ()`), in one pid space. With `?wm=1` the window manager on the vibeOS page is a process named `xfwm4` with a pid of its own and no `exe`. |
+| `/proc/self` | a link to the caller's pid; Emscripten's own `/proc/self/fd` (the descriptors only the process knows) is mounted again at `/proc/PID/fd` |
+| `/proc/uptime` | seconds since the vibeOS page loaded (the top window's `performance.timeOrigin`) |
+| `/proc/meminfo` | `MemTotal` from `navigator.deviceMemory` (Chromium; Firefox has no such value and then `/proc/meminfo` has no total), used memory as the sum of the processes' wasm memories and the page's JS heap where the browser reports it; no swap |
+| `/proc/cpuinfo` | `navigator.hardwareConcurrency` processors, model name "WebAssembly (V8)", "(SpiderMonkey)" or "(JavaScriptCore)" |
+| `/proc/version`, `/proc/swaps` | the uname values; an empty swap table |
+| `/sys/class/drm/card0-Virtual-1/{status,enabled,modes}` | the display: the vibeOS page's viewport in CSS pixels |
+| `/sys/devices/virtual/dmi/id/{product_name,product_version,sys_vendor}` | the browser, its version and vendor |
+
+`uname ()` is a kernel request too (`VIBEOS_K_UNAME`, answered with
+`this.uname`: vibeOS, vibeos, 0.1.0, `#1 Browser Worker Userspace`,
+wasm32; the values dsh's `uname` prints). `vibeos-uname.c` defines
+`uname ()` and replaces Emscripten's JS one in a program that links
+it. A process started from a host command gets its host parent from
+`getppid ()` (`init.ppid` is the `hostPpid` when it has no parent here).
+
+The root file system has `/etc/os-release` (`rootfs/etc/os-release`:
+`ID=vibeos`, `VERSION_ID=0.1.0`).
+
 ## Programs
 
 | Program | Display | Notes |
@@ -271,6 +305,16 @@ xfce4-terminal only with `--wrap=gtk_widget_destroy,g_object_set`, keeps
 GtkScrolledWindow from setting properties on a disposed VteTerminal, whose
 setters throw and, without C++ exception catching, aborted xfce4-terminal
 whenever its window closed.
+
+A program that is a command of dsh (src/dom/nativeHost.ts) and is started
+from a shell on a native terminal (xfce4-terminal) gets a terminal of its
+own for stdin, stdout and stderr: the page opens a pty
+(`window.vibeosSession.spawn (argv, { tty: { rows, cols, onData } })`) the
+size of the shell's terminal, with output processing off, and its bytes go
+to the shell's output as they are written. `isatty ()` and `TIOCGWINSZ`
+then answer as they do for a command run from a shell on Linux. Without a
+native terminal (a shell of the HTML terminal, a pipe from `run ()`) the
+program gets the line capture as before.
 
 Every program that links libxfconf-0 also gets `xfconf-cache.o`, ahead of
 `libxfconf-0.a`: xfconf 4.21.2's `xfconf/xfconf-cache.c` with

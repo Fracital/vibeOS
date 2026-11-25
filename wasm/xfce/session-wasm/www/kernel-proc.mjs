@@ -1,0 +1,474 @@
+// vibeOS process kernel: /proc and /sys, the page side of two more $VKFILES
+// mounts (wasm/xfce/session-wasm/proc/vibeos-kfd.js, "extra" mounts), used
+// by proc-kernel.mjs. See docs/VIBEOS_SESSION.md, "/proc and /sys".
+//
+// Programs read system facts the Linux way: fastfetch, ps, top and GLib
+// walk /proc/PID/stat for parents, read /proc/uptime, /proc/meminfo and
+// /proc/cpuinfo, and find displays under /sys/class/drm. Here the kernel
+// answers those reads from what it knows: its process table (and the host
+// kernel's, so the pid space is the one vibeOS has), the time the system
+// started, the memory its processes hold, the browser's core count and
+// memory class, and the size of the display.
+//
+// Every file is generated when it is opened (a snapshot per open file, as
+// Linux's seq files are). Nothing here is cached by the processes: every
+// attribute carries g: -1, which never equals the shared change counter,
+// and v: 1, which tells vibeos-kfd.js not to remember absent names (a pid
+// that is not there now may be there on the next lookup). Both trees are
+// read only.
+
+const ENOENT = 44, EINVAL = 28, EBADF = 8, EROFS = 69, ENOTDIR = 54, EISDIR = 31;
+const S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
+const O_ACCMODE = 3, O_RDONLY = 0;
+
+// the operation numbers of kernel-fs.mjs (vibeos-kfd.js VKFILES.OP)
+const OP = {
+	LOOKUP: 1, GETATTR: 2, SETATTR: 3, MKNOD: 4, SYMLINK: 5, READLINK: 6, UNLINK: 7, RMDIR: 8,
+	RENAME: 9, READDIR: 10, OPEN: 11, CLOSE: 12, READ: 13, WRITE: 14, SEEK: 15, HSTAT: 16,
+	HSETATTR: 17, ADOPT: 18
+};
+
+// inode numbers: fixed nodes from FIXED, a process's entries from PIDS
+// (pid * 16 + the entry's index); handles from HANDLES. kernel-fs.mjs and
+// nativeFs.ts count theirs from small numbers, far below these.
+const FIXED = 0x40000000;
+const PIDS = 0x48000000;
+const HANDLES = 0x40000000;
+const PROC_ROOT = FIXED + 1;
+const SYS_ROOT = FIXED + 2;
+
+// the entries of /proc/PID, by index (0 is the directory)
+const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd'];
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+class ProcError extends Error {
+	constructor(errno) {
+		super(`errno ${errno}`);
+		this.errno = errno;
+	}
+}
+const fail = (errno)=>{
+	throw new ProcError(errno);
+};
+
+// the engine that runs the processes' WebAssembly, named after the browser
+const wasmEngine = (ua)=>/Firefox\//.test(ua) ? 'SpiderMonkey' : /Chrome\/|Chromium\//.test(ua) ? 'V8' : /Safari\//.test(ua) ? 'JavaScriptCore' : '';
+
+// the browser vibeOS runs in: { name, version }
+const browserOf = (nav)=>{
+	const ua = String(nav && nav.userAgent || '');
+	const firefox = /Firefox\/([\d.]+)/.exec(ua);
+	if(firefox)return { name: 'Firefox', version: firefox[1], vendor: 'Mozilla' };
+	const brands = nav && nav.userAgentData && Array.isArray(nav.userAgentData.brands) ? nav.userAgentData.brands : [];
+	const known = brands.filter((b)=>!/not.a.brand/i.test(b.brand));
+	const brand = known.find((b)=>b.brand !== 'Chromium') || known[0];
+	const chrome = /(HeadlessChrome|Chrome|Chromium)\/([\d.]+)/.exec(ua);
+	if(brand)return { name: brand.brand, version: chrome && chrome[2].split('.')[0] === brand.version ? chrome[2] : brand.version, vendor: 'Google' };
+	if(chrome)return { name: chrome[1], version: chrome[2], vendor: 'Google' };
+	const safari = /Version\/([\d.]+).*Safari\//.exec(ua);
+	if(safari)return { name: 'Safari', version: safari[1], vendor: 'Apple' };
+	return { name: 'Web browser', version: '', vendor: '' };
+};
+
+export class ProcFs {
+	// kernel: the ProcKernel (its process table); options:
+	//  bootTime: when the system started (ms since the epoch);
+	//  uname: { sysname, nodename, release, version, machine };
+	//  display () => { width, height } in CSS pixels, or null;
+	//  hostProcesses () => [{ pid, ppid, pgid, argv, execPath, startTime }]:
+	//    the processes of the host kernel (the vibeOS kernel's dsh, node,
+	//    commands) that have no process here;
+	//  pageProcesses: [{ pid, name, argv }] parts of the system that run on
+	//    the page itself, not as programs (the window manager)
+	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [] } = {}) {
+		this.kernel = kernel;
+		this.bootTime = bootTime;
+		this.uname = uname;
+		this.display = display;
+		this.hostProcesses = hostProcesses;
+		this.pageProcesses = pageProcesses;
+		this.handles = new Map();
+		this.nextHandle = HANDLES;
+		this.fixed = new Map();
+		this.mountTime = Date.now();
+		this.build();
+	}
+
+	// [mount path, root inode] pairs for the processes (kfs.extra)
+	mounts() {
+		return [['/proc', PROC_ROOT], ['/sys', SYS_ROOT]];
+	}
+
+	// ---- the fixed tree ----
+
+	build() {
+		const add = (ino, parent, name, kind, extra = {})=>{
+			const node = { ino, parent, name, kind, entries: kind === 'dir' ? new Map() : null, ...extra };
+			this.fixed.set(ino, node);
+			if(parent)this.fixed.get(parent).entries.set(name, ino);
+			return ino;
+		};
+		let next = FIXED + 16;
+		const dir = (parent, name)=>add(next++, parent, name, 'dir');
+		const file = (parent, name, text)=>add(next++, parent, name, 'file', { text });
+		add(PROC_ROOT, 0, '', 'dir', { pids: true });
+		add(SYS_ROOT, 0, '', 'dir');
+		add(next++, PROC_ROOT, 'self', 'link', { link: (pid)=>String(pid) });
+		file(PROC_ROOT, 'uptime', ()=>this.uptimeText());
+		file(PROC_ROOT, 'meminfo', ()=>this.meminfoText());
+		file(PROC_ROOT, 'cpuinfo', ()=>this.cpuinfoText());
+		file(PROC_ROOT, 'version', ()=>{
+			const u = this.uname;
+			return `${u.sysname} version ${u.release} (${u.machine}) ${u.version}\n`;
+		});
+		// no swap: the header and no device, as Linux prints it
+		file(PROC_ROOT, 'swaps', ()=>'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n');
+		const sys = {
+			class: dir(SYS_ROOT, 'class'),
+			devices: dir(SYS_ROOT, 'devices')
+		};
+		// the display vibeOS draws on, as a DRM connector
+		const drm = dir(sys.class, 'drm');
+		const card = dir(drm, 'card0-Virtual-1');
+		const size = ()=>(this.display ? this.display() : null);
+		file(card, 'status', ()=>(size() ? 'connected\n' : 'disconnected\n'));
+		file(card, 'enabled', ()=>(size() ? 'enabled\n' : 'disabled\n'));
+		file(card, 'modes', ()=>{
+			const s = size();
+			return s ? `${s.width}x${s.height}\n` : '';
+		});
+		// the machine vibeOS runs on is the browser (Host in fastfetch)
+		const dmi = dir(dir(dir(sys.devices, 'virtual'), 'dmi'), 'id');
+		const nav = globalThis.navigator;
+		file(dmi, 'product_name', ()=>`${browserOf(nav).name}\n`);
+		file(dmi, 'product_version', ()=>`${browserOf(nav).version}\n`);
+		file(dmi, 'sys_vendor', ()=>`${browserOf(nav).vendor}\n`);
+	}
+
+	// ---- file contents ----
+
+	uptimeText() {
+		const up = Math.max(0, (Date.now() - this.bootTime) / 1000);
+		// the idle time of all cores is not something a page can know
+		return `${up.toFixed(2)} 0.00\n`;
+	}
+
+	meminfoText() {
+		const nav = globalThis.navigator;
+		const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
+		// what the session's processes hold: each one's wasm memory, and the
+		// page's JavaScript heap where the browser reports it (Chromium)
+		let used = 0;
+		for(const proc of this.kernel.procs.values()) {
+			if(proc.exited || proc.inbox == null)continue;
+			try {
+				used += proc.inbox.memory.buffer.byteLength;
+			} catch (err) {
+				// a memory that is gone with its worker
+			}
+		}
+		const heap = globalThis.performance && performance.memory ? performance.memory.usedJSHeapSize : 0;
+		used += heap || 0;
+		const lines = [];
+		// navigator.deviceMemory: the device's memory in GiB, rounded down to
+		// a power of two and capped by the browser (Chromium; Firefox has
+		// none, and then there is no total to report)
+		const total = nav && typeof nav.deviceMemory === 'number' ? nav.deviceMemory * 1024 * 1024 * 1024 : 0;
+		if(total > 0) {
+			const free = Math.max(0, total - used);
+			lines.push(`MemTotal:       ${kb(total)}`, `MemFree:        ${kb(free)}`, `MemAvailable:   ${kb(free)}`);
+		}
+		lines.push('Buffers:        0 kB', 'Cached:         0 kB', 'SwapTotal:      0 kB', 'SwapFree:       0 kB');
+		return lines.join('\n') + '\n';
+	}
+
+	cpuinfoText() {
+		const nav = globalThis.navigator;
+		const cores = Math.max(1, nav && nav.hardwareConcurrency || 1);
+		const engine = wasmEngine(String(nav && nav.userAgent || ''));
+		const model = `WebAssembly${engine ? ` (${engine})` : ''}`;
+		// model name ahead of processor: fastfetch takes the name of a CPU
+		// of an architecture it does not know from the first of "model
+		// name", "cpu model" and "processor" it meets
+		let text = '';
+		for(let i = 0; i < cores; i++) {
+			text += `model name\t: ${model}\nprocessor\t: ${i}\ncpu cores\t: ${cores}\n\n`;
+		}
+		return text;
+	}
+
+	// ---- processes ----
+
+	// pid => { pid, ppid, pgid, sid, name, argv, exe, start, tty, self }
+	processes() {
+		const out = new Map();
+		const exeOf = (path, name)=>path && path.includes('/') ? path : `/usr/bin/${name}`;
+		for(const p of this.kernel.procs.values()) {
+			if(p.exited || p.placeholder)continue;
+			out.set(p.pid, {
+				pid: p.pid, ppid: p.ppid || p.hostPpid || 0, pgid: p.pgid, sid: p.sid,
+				name: p.name, argv: p.argv || [p.name], exe: exeOf(p.path, p.name),
+				start: p.started || this.bootTime, tty: p.ctty && p.ctty.index != null ? p.ctty.index : -1
+			});
+		}
+		if(this.hostProcesses) {
+			let list = [];
+			try {
+				list = this.hostProcesses() || [];
+			} catch (err) {
+				list = [];
+			}
+			for(const h of list) {
+				if(out.has(h.pid))continue;
+				const exe = h.execPath || (h.argv && h.argv[0]) || '';
+				out.set(h.pid, {
+					pid: h.pid, ppid: h.ppid || 0, pgid: h.pgid || h.pid, sid: h.pgid || h.pid,
+					name: exe.slice(exe.lastIndexOf('/') + 1) || 'host', argv: h.argv && h.argv.length ? h.argv : [exe],
+					exe, start: h.startTime || this.bootTime, tty: -1
+				});
+			}
+		}
+		for(const p of this.pageProcesses) {
+			if(!out.has(p.pid))out.set(p.pid, { pid: p.pid, ppid: 0, pgid: p.pid, sid: p.pid, name: p.name, argv: p.argv || [p.name], exe: null, start: this.bootTime, tty: -1 });
+		}
+		return out;
+	}
+
+	pidEntryText(info, entry, caller) {
+		const uid = 1000;
+		switch(entry) {
+		case 'stat': {
+			const state = info.pid === caller ? 'R' : 'S';
+			// tty_nr: /dev/pts/N is major 136, minor N
+			const tty = info.tty >= 0 ? (136 << 8) | (info.tty & 0xff) | ((info.tty >> 8) << 20) : 0;
+			const ticks = Math.max(0, Math.round((info.start - this.bootTime) / 10));
+			const comm = info.name.slice(0, 15);
+			return `${info.pid} (${comm}) ${state} ${info.ppid} ${info.pgid} ${info.sid} ${tty} -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${ticks} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n`;
+		}
+		case 'cmdline':
+			return info.argv.map((a)=>`${a}\0`).join('');
+		case 'comm':
+			return `${info.name.slice(0, 15)}\n`;
+		case 'status':
+			return `Name:\t${info.name.slice(0, 15)}\nState:\t${info.pid === caller ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\nThreads:\t1\n`;
+		case 'loginuid':
+			return `${uid}`;
+		default:
+			return '';
+		}
+	}
+
+	// ---- nodes ----
+
+	// { ino, kind: 'dir' | 'file' | 'link', text (caller) => string,
+	//   link (caller) => string, entries (caller) => [[name, ino]] }
+	node(ino, caller) {
+		const fixed = this.fixed.get(ino);
+		if(fixed) {
+			return {
+				ino, kind: fixed.kind, mtime: this.mountTime,
+				text: fixed.text,
+				link: fixed.link ? ()=>fixed.link(caller) : null,
+				entries: fixed.kind === 'dir' ? ()=>{
+					const list = [...fixed.entries];
+					if(fixed.pids)for(const pid of [...this.processes().keys()].sort((a, b)=>a - b))list.push([String(pid), PIDS + pid * 16]);
+					return list;
+				} : null
+			};
+		}
+		if(ino < PIDS)fail(ENOENT);
+		const pid = Math.floor((ino - PIDS) / 16);
+		const index = (ino - PIDS) % 16;
+		const info = this.processes().get(pid);
+		if(info == null || index >= pidEntries.length)fail(ENOENT);
+		const entry = pidEntries[index];
+		if(entry === '' || entry === 'fd') {
+			return {
+				ino, kind: 'dir', mtime: info.start,
+				entries: entry === '' ? ()=>pidEntries.map((name, i)=>[name, PIDS + pid * 16 + i]).filter(([name])=>name && (name !== 'exe' || info.exe)) : ()=>[]
+			};
+		}
+		if(entry === 'exe') {
+			if(!info.exe)fail(ENOENT);
+			return { ino, kind: 'link', mtime: info.start, link: ()=>info.exe };
+		}
+		return { ino, kind: 'file', mtime: info.start, text: ()=>this.pidEntryText(info, entry, caller) };
+	}
+
+	attr(node, caller) {
+		const mode = node.kind === 'dir' ? S_IFDIR | 0o555 : node.kind === 'link' ? S_IFLNK | 0o777 : S_IFREG | 0o444;
+		const target = node.kind === 'link' ? node.link() : undefined;
+		const size = node.kind === 'file' ? encoder.encode(node.text(caller)).length : node.kind === 'link' ? target.length : 0;
+		return {
+			ino: node.ino, mode, nlink: node.kind === 'dir' ? 2 : 1, uid: 0, gid: 0, size,
+			atime: node.mtime, mtime: node.mtime, ctime: node.mtime, target,
+			g: -1, gn: -1, gd: -1, v: 1
+		};
+	}
+
+	lookup(dir, name, caller) {
+		if(dir.kind !== 'dir')fail(ENOTDIR);
+		const found = dir.entries().find(([n])=>n === name);
+		if(found == null)fail(ENOENT);
+		return this.node(found[1], caller);
+	}
+
+	// ---- requests (the shapes of kernel-fs.mjs run ()) ----
+
+	// whether the JSON of PAYLOAD (N bytes) has a number of 10 digits, the
+	// shape of every inode of this tree (0x40000000 and up)
+	mayOwn(payload, n) {
+		let digits = 0;
+		for(let i = 4; i < 4 + n; i++) {
+			const c = payload[i];
+			if(c >= 48 && c <= 57) {
+				if(++digits >= 10)return true;
+			} else {
+				digits = 0;
+			}
+		}
+		return false;
+	}
+
+	// the mount root of inode INO
+	rootOf(ino) {
+		for(let node = this.fixed.get(ino); node; node = this.fixed.get(node.parent)) {
+			if(node.parent === 0)return node.ino;
+		}
+		return PROC_ROOT;
+	}
+
+	hold(h, pid) {
+		const handle = this.handles.get(h);
+		if(handle == null)return false;
+		handle.holders.add(pid);
+		return true;
+	}
+
+	releaseAll(pid) {
+		for(const handle of [...this.handles.values()]) {
+			handle.holders.delete(pid);
+			if(handle.holders.size === 0)this.handles.delete(handle.h);
+		}
+	}
+
+	// a request from process PID ({ value, bytes }, the shapes of
+	// kernel-fs.mjs), or null when it is not for this tree: a handle this
+	// tree opened, or an inode in its range
+	request(pid, op, a, b, payload) {
+		const handleOp = op === OP.CLOSE || op === OP.READ || op === OP.WRITE || op === OP.SEEK || op === OP.HSTAT || op === OP.HSETATTR || op === OP.ADOPT;
+		if(handleOp && !this.handles.has(a))return null;
+		let args = {};
+		if(payload && payload.length >= 4) {
+			const n = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, true);
+			if(n > 0) {
+				// the inode numbers of the other trees are below FIXED; this
+				// skips parsing their requests twice
+				if(!handleOp && !this.mayOwn(payload, n))return null;
+				args = JSON.parse(decoder.decode(payload.subarray(4, 4 + n)));
+			}
+		}
+		if(!handleOp) {
+			const ino = args.ino ?? args.dir ?? args.odir;
+			if(typeof ino !== 'number' || ino < FIXED)return null;
+		}
+		try {
+			return this.run(pid, op, a, b, args);
+		} catch (err) {
+			if(err instanceof ProcError)return { value: -err.errno };
+			this.kernel.log(`kernel-proc: FAIL operation ${op}: ${err && err.stack ? err.stack : err}`);
+			return { value: -EINVAL };
+		}
+	}
+
+	run(pid, op, a, b, args) {
+		const json = (obj)=>({ value: 0, bytes: encoder.encode(JSON.stringify(obj)) });
+		const handleOf = (h)=>{
+			const handle = this.handles.get(h);
+			if(handle == null || !handle.holders.has(pid))fail(EBADF);
+			return handle;
+		};
+		switch(op) {
+		case OP.LOOKUP: {
+			const dir = this.node(args.dir, pid);
+			if(args.name === '.')return json(this.attr(dir, pid));
+			return json(this.attr(this.lookup(dir, args.name, pid), pid));
+		}
+		case OP.GETATTR:
+			return json(this.attr(this.node(args.ino, pid), pid));
+		case OP.READLINK: {
+			const node = this.node(args.ino, pid);
+			if(node.kind !== 'link')fail(EINVAL);
+			return json({ target: node.link() });
+		}
+		case OP.READDIR: {
+			const dir = this.node(args.ino, pid);
+			if(dir.kind !== 'dir')fail(ENOTDIR);
+			const entries = [];
+			for(const [name, ino] of dir.entries()) {
+				try {
+					entries.push([name, this.attr(this.node(ino, pid), pid)]);
+				} catch (err) {
+					// a process that ended while listing
+					if(!(err instanceof ProcError))throw err;
+				}
+			}
+			return json({ entries, g: -1, gd: -1 });
+		}
+		case OP.OPEN: {
+			const node = this.node(args.ino, pid);
+			if((b & O_ACCMODE) !== O_RDONLY)fail(node.kind === 'dir' ? EISDIR : EROFS);
+			const h = this.nextHandle++;
+			const data = node.kind === 'file' ? encoder.encode(node.text(pid)) : new Uint8Array(0);
+			this.handles.set(h, { h, ino: node.ino, data, pos: 0, holders: new Set([pid]), attr: this.attr(node, pid) });
+			return { value: h };
+		}
+		case OP.CLOSE: {
+			const handle = this.handles.get(a);
+			if(handle) {
+				handle.holders.delete(pid);
+				if(handle.holders.size === 0)this.handles.delete(a);
+			}
+			return { value: 0 };
+		}
+		case OP.READ: {
+			const handle = handleOf(a);
+			const implicit = args.pos == null || args.pos < 0;
+			const start = implicit ? handle.pos : args.pos;
+			const bytes = handle.data.subarray(Math.min(start, handle.data.length), Math.min(start + Math.max(0, b), handle.data.length));
+			if(implicit)handle.pos = start + bytes.length;
+			const out = new Uint8Array(8 + bytes.length);
+			new DataView(out.buffer).setFloat64(0, start, true);
+			out.set(bytes, 8);
+			return { value: bytes.length, bytes: out };
+		}
+		case OP.SEEK: {
+			const handle = handleOf(a);
+			const base = args.whence === 1 ? handle.pos : args.whence === 2 ? handle.data.length : 0;
+			const pos = base + args.offset;
+			if(pos < 0 || ![0, 1, 2].includes(args.whence))fail(EINVAL);
+			handle.pos = pos;
+			return json({ pos });
+		}
+		case OP.HSTAT:
+			return json(handleOf(a).attr);
+		case OP.ADOPT: {
+			const handle = handleOf(a);
+			return json({ attr: handle.attr, path: null, flags: O_RDONLY, pos: handle.pos, root: this.rootOf(handle.ino) });
+		}
+		case OP.SETATTR:
+		case OP.MKNOD:
+		case OP.SYMLINK:
+		case OP.UNLINK:
+		case OP.RMDIR:
+		case OP.RENAME:
+		case OP.WRITE:
+		case OP.HSETATTR:
+			fail(EROFS);
+		}
+		fail(EINVAL);
+		return { value: -EINVAL };
+	}
+}

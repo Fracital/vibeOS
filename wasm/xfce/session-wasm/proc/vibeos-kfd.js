@@ -375,6 +375,9 @@ addToLibrary({
 		// ATTR.gd is the directory's slot when the entry was read
 		bind(parent, name, attr) {
 			const old = VKFILES.cached(parent, name);
+			// a mount point keeps its node: a second node for the name would
+			// hide the mount from later lookups (readdir () binds every name)
+			if (old && old.mounted) return old;
 			if (old && attr && old.kino === attr.ino && ((old.mode ^ attr.mode) & 0o170000) === 0 && !old.mounted) {
 				VKFILES.adoptAttr(old, attr);
 				old.kdir = attr.gd;
@@ -409,7 +412,9 @@ addToLibrary({
 			if (old && old.mounted) return old;
 			const node = VKFILES.bind(parent, name, attr);
 			if (!node) {
-				VKFILES.missing(parent, g, s).add(name);
+				// ATTR.v: a directory whose names come and go without the
+				// counters moving (/proc, kernel-proc.mjs)
+				if (!(parent.kattr && parent.kattr.v)) VKFILES.missing(parent, g, s).add(name);
 				throw new FS.ErrnoError(44);
 			}
 			return node;
@@ -507,6 +512,34 @@ addToLibrary({
 
 		mounts: [],
 
+		// mounts the kernel's tree INO at PATH (/proc, /sys). Emscripten's
+		// /proc/self/fd (the open descriptors, which only this process
+		// knows) moves onto the kernel's /proc/PID/fd, where /proc/self
+		// points
+		mountProc(path, ino) {
+			let fd = null;
+			if (path === '/proc') {
+				try {
+					fd = FS.lookupPath('/proc/self/fd').node.mount.type;
+				} catch (e) {}
+			}
+			try {
+				FS.mkdirTree(path);
+				FS.mount(VKFILES, { ino }, path);
+				VKFILES.mounts.push({ path, ino });
+			} catch (e) {
+				err(`vibeos-kfd: cannot mount ${path}: ${e}`);
+				return;
+			}
+			if (fd) {
+				try {
+					FS.mount(fd, {}, '/proc/self/fd');
+				} catch (e) {
+					err(`vibeos-kfd: cannot mount /proc/self/fd: ${e}`);
+				}
+			}
+		},
+
 		mountRoot(ino) {
 			const m = VKFILES.mounts.find((x)=>x.ino === ino) || VKFILES.mounts[0];
 			return FS.lookupPath(m.path).node;
@@ -551,8 +584,10 @@ addToLibrary({
 				});
 				// every other name is absent until the counters move: the
 				// listing's names are bound above, so a lookup finds them first
-				VKFILES.missing(node, g, s);
-				node.kmiss.all = true;
+				if (!(node.kattr && node.kattr.v)) {
+					VKFILES.missing(node, g, s);
+					node.kmiss.all = true;
+				}
 				return ['.', '..', ...res.entries.map((e)=>e[0])];
 			}
 		},
@@ -719,7 +754,8 @@ addToLibrary({
 		// mounts the shared file system at each [path, kernel inode] of
 		// MOUNTS; GEN is the kernel's change counter, SLOTS its per-inode
 		// counters (absent: GEN moves for every change)
-		setup(mounts, gen, slots) {
+		// PROC: the kernel's /proc and /sys mounts (kernel-proc.mjs)
+		setup(mounts, gen, slots, proc = []) {
 			VKFILES.gen = new Int32Array(gen);
 			VKFILES.slots = slots ? new Int32Array(slots) : null;
 			VKFILES.mounts = mounts.map(([path, ino])=>({ path, ino }));
@@ -734,6 +770,8 @@ addToLibrary({
 			});
 			const lookupNode = FS.lookupNode;
 			FS.lookupNode = (parent, name)=>(parent.kino != null ? VKFILES.lookupNode(parent, name) : lookupNode(parent, name));
+			// after the lookup above, which asks again for names of /proc
+			proc.forEach(([path, ino])=>VKFILES.mountProc(path, ino));
 			// whether a read or write uses the stream's offset (see read ())
 			const read = FS.read;
 			FS.read = function (stream, buffer, offset, length, position) {
@@ -778,7 +816,7 @@ addToLibrary({
 		// the shared file system, then the working directory in it
 		if (proc && proc.kfs) {
 			Module.vibeosFiles = VKFILES;
-			VKFILES.setup(proc.kfs.mounts, proc.kfs.gen, proc.kfs.slots);
+			VKFILES.setup(proc.kfs.mounts, proc.kfs.gen, proc.kfs.slots, proc.kfs.proc || []);
 			if (proc.cwd) {
 				try {
 					FS.chdir(proc.cwd);

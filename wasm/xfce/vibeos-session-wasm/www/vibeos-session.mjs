@@ -224,16 +224,44 @@ const display = {
 // for this program, so both kernels name it alike); ppid: the parent it
 // reports (a process of the vibeOS kernel). Neither changes who gets its
 // exit: the page does.
-function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false } = {}) {
+// tty: { rows, cols, onData (bytes) }: the process gets a terminal of that
+// size for stdin, stdout and stderr, whose output goes to onData as it is
+// written (a command of a shell on a native terminal, src/dom/nativeHost.ts)
+function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false, tty = null } = {}) {
 	if(kernel == null)throw new Error('the session is not running yet');
 	if(!Array.isArray(argv) || argv.length === 0)throw new Error('spawn: argv must be a non-empty array');
 	const all = { ...sessionEnv, ...env };
 	const found = findProgram(String(argv[0]), all);
 	if(found == null || (nativeOnly && found.name === hostProgram))throw new Error(`spawn: no program ${argv[0]}`);
 	if(settingsPrograms.has(found.name) && all.GTK_MODULES == null)all.GTK_MODULES = 'xfsettingsd-gtk-settings-sync';
-	const pid = kernel.spawn({ path: found.path, program: found.name, argv: argv.map(String), envp: envList(all), cwd, onOutput, fixedPid, hostPpid });
-	if(pid < 0)throw new Error(`spawn ${argv[0]}: errno ${-pid}`);
+	const terminal = tty ? openTerminal(tty) : null;
+	const fds = terminal ? [0, 1, 2].map((fd)=>({ fd, id: terminal.slave, flags: O_RDWR })) : [];
+	const pid = kernel.spawn({ path: found.path, program: found.name, argv: argv.map(String), envp: envList(all), cwd, onOutput, fixedPid, hostPpid, fds });
+	// the process holds the terminal now; the page keeps only the master
+	if(terminal)kernel.pageClose(terminal.slave);
+	if(pid < 0) {
+		if(terminal)kernel.pageClose(terminal.master);
+		throw new Error(`spawn ${argv[0]}: errno ${-pid}`);
+	}
 	return { pid };
+}
+
+const O_RDWR = 2, O_NOCTTY = 0o400, OPOST = 0o1;
+// a pty for spawn ()'s tty option: { master, slave } endpoint ids
+function openTerminal({ rows, cols, onData }) {
+	let master = 0;
+	const pty = kernel.openpt({
+		onData: (bytes)=>onData(bytes),
+		// the last holder of the slave side closed it: the process ended
+		onEnd: ()=>queueMicrotask(()=>kernel.pageClose(master))
+	});
+	master = pty.m.id;
+	// the bytes as the program writes them: the terminal of the shell that
+	// receives them turns newlines into CR LF itself
+	pty.termios.oflag &= ~OPOST;
+	pty.winsize = { rows: rows || 24, cols: cols || 80, xpixel: 0, ypixel: 0 };
+	const slave = kernel.openSlave(kernel.page, pty, O_RDWR | O_NOCTTY);
+	return { master, slave };
 }
 
 // the program PATH or NAME (looked up in PATH) starts in this session:
@@ -391,6 +419,25 @@ function startApps() {
 	});
 }
 
+// what /proc and /sys report (kernel-proc.mjs): the system started with the
+// vibeOS page, and the display is that page's viewport (the top window when
+// it is reachable: inside vibeOS this page is a hidden frame and the windows
+// are drawn on the top page), and the host kernel's processes share the pid
+// space
+function systemFacts() {
+	let top = window;
+	try {
+		if(window.top && window.top.performance && window.top.innerWidth > 0)top = window.top;
+	} catch (err) {
+		// a vibeOS page of another origin
+	}
+	return {
+		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
+		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
+		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null
+	};
+}
+
 async function main() {
 	await window.vibeosSplitStarted;
 	if(wm) {
@@ -442,8 +489,12 @@ async function main() {
 		resolve: resolveProgram,
 		host: nativeHost ? nativeHost.kernelHost : null,
 		allocPid: nativeHost ? nativeHost.allocPid : null,
-		pthreadUrl: new URL('pthread-port.js', location.href).href
+		pthreadUrl: new URL('pthread-port.js', location.href).href,
+		system: systemFacts()
 	});
+	// with ?wm=1 the window manager is vibeOS's xfwm4 port on the parent
+	// page (src/dom/gtkWm.ts): a process of the system without a program
+	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'] });
 	if(nativeHost)nativeHost.kernelStarted(kernel);
 	kernel.subscribe((e)=>{
 		if(e.kind !== 'exit')return;

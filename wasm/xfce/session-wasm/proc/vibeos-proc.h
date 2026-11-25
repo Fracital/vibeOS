@@ -74,6 +74,7 @@ enum {
 	VIBEOS_K_SIGDISP = 16,	/* a = signal, b = 0 default, 1 ignore, 2 catch */
 	VIBEOS_K_OPENTTY = 17,	/* c = open flags: this process's controlling terminal */
 	VIBEOS_K_FS = 18,	/* a = file system operation, payload = its arguments (vibeos-kfd.js) */
+	VIBEOS_K_UNAME = 19,	/* reply payload: the fields of struct utsname, each ending in NUL */
 };
 
 /* Sends request OP to the kernel as process AS (0: this process) and waits
