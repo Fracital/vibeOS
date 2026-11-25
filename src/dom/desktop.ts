@@ -1,5 +1,5 @@
 import { openAppManager, registerApplications } from './apps';
-import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, setIconImage, vibeosAppsApi } from './appRegistry';
+import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
 import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
@@ -400,6 +400,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		element.setAttribute('aria-label', spec.title);
 		element.dataset.appId = spec.appId ?? '';
 		element.dataset.windowId = `vo-window-${++serial}`;
+		const desktopId = windowDesktopId(spec.appId);
+		if(desktopId)element.dataset.desktopId = desktopId;
 		const titlebar = create('div', 'vo-titlebar');
 		const titleIcon = create('img', 'vo-title-icon');
 		titleIcon.alt = '';
@@ -1412,7 +1414,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const rect = element.getBoundingClientRect();
 		return [{
 			id: element.dataset.windowId ?? '',
-			appId: element.dataset.appId ?? '',
+			appId: element.dataset.desktopId || (element.dataset.appId ?? ''),
 			title: element.querySelector('.vo-window-title')?.textContent ?? '',
 			icon: element.querySelector<HTMLImageElement>('.vo-title-icon')?.src ?? '',
 			x: Math.round(rect.x),
@@ -1998,6 +2000,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		else if(chord === shortcuts['/commands/custom/open-browser'])api.openBrowser();
 		else if(chord === shortcuts['/commands/custom/open-settings'])launchApp('settings-manager');
 		else if(chord === shortcuts['/commands/custom/show-applications'])setMenu(applicationMenu.hidden);
+		// the command an XFCE user binds for this: it asks the panel over D-Bus
+		// to pop up its Whisker Menu, and fails with a message when none is added
+		else if(chord === shortcuts['/commands/custom/show-whisker-menu'] && nativeEnabled)
+			void import('./nativeSession').then(nativeSession =>
+				nativeSession.runningNativeSession()?.spawn(['xfce4-popup-whiskermenu'], {nativeOnly: true}));
 		else if(chord === shortcuts['/commands/custom/window-close'])activeWindow()?.close();
 		else if(chord === shortcuts['/commands/custom/window-minimize'])activeWindow()?.minimize();
 		else if(chord === shortcuts['/commands/custom/window-maximize'])activeWindow()?.toggleMaximize();

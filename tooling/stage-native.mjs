@@ -837,6 +837,7 @@ const runtimes = [
 		['xfce4-about', 'upstream xfce4-about of libxfce4ui 4.21.9 (CLIENT role)'],
 		['xfce4-panel', 'upstream xfce4-panel (CLIENT role), the native shell panels'],
 		['wrapper-2.0', 'upstream xfce4-panel wrapper-2.0 with Docklike 0.5.1 linked in (CLIENT role), started by the panel for the Docklike plugin'],
+		['xfce4-popup-whiskermenu', 'Whisker Menu 2.10.1 xfce4-popup-whiskermenu, which opens the panel\'s Whisker Menu (Show Whisker Menu in the keyboard shortcuts)'],
 		['xfdesktop', 'upstream xfdesktop (CLIENT role), the native desktop'],
 		['xfce4-session', 'upstream xfce4-session, the native session manager'],
 		['xfce4-session-logout', 'upstream xfce4-session-logout'],

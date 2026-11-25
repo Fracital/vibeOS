@@ -246,6 +246,7 @@ programs=(
 	"xfce4-about createXfce4About 1 own -"
 	"xfce4-panel createXfcePanel 1 xfce-panel-wasm/browser-link.sh xfce-panel-wasm/build"
 	"wrapper-2.0 createXfcePanelWrapper 1 xfce-panel-wasm/wrapper-browser-link.sh xfce-panel-wasm/build"
+	"xfce4-popup-whiskermenu createXfcePopupWhiskermenu 0 xfce-panel-wasm/popup-whiskermenu-browser-link.sh xfce-panel-wasm/build"
 	"xfdesktop createXfdesktop 1 xfdesktop-wasm/browser-link.sh xfdesktop-wasm/build"
 	"xfce4-session createXfce4Session 1 xfce-session-wasm/browser-link-xfce4-session.sh xfce-session-wasm/build"
 	"xfce4-session-logout createXfce4SessionLogout 1 xfce-session-wasm/browser-link-xfce4-session-logout.sh xfce-session-wasm/build"

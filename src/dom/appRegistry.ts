@@ -522,8 +522,30 @@ export const openVibeosApp = (appId: string, args: readonly string[] = []): bool
 	}
 	const app = appFor(appId);
 	if (!app) return false;
-	app.launch(args);
+	launchingApp = app.id;
+	try {
+		app.launch(args);
+	} finally {
+		launchingApp = null;
+	}
 	return true;
+};
+
+// the vibeOS application whose launch is running: the windows it opens are
+// that application's, whatever app id their WindowSpec gives
+let launchingApp: string | null = null;
+
+// the desktop id (vibeos-<app-id>, no .desktop) of the application a new HTML
+// window belongs to, or ''. The native shell sends it as the window's class
+// id, so Docklike and the panel tasklist find the desktop file and its Icon;
+// a window app id like 'settings' or '' matches no desktop file.
+export const windowDesktopId = (specAppId: string | undefined): string => {
+	for (const id of [launchingApp, specAppId]) {
+		if (!id) continue;
+		const name = vibeosDesktopId(id);
+		if (applicationEntry(name)) return name.slice(0, -'.desktop'.length);
+	}
+	return '';
 };
 
 // runs an expanded command line the way xfce_spawn () does: the programs the

@@ -458,16 +458,30 @@ plugin's source is changed.
   origin) whenever either changes. `src/dom/gtkWm.ts` keeps the
   wrapper's DOCK windows stacked above the panel's.
 
+- The plug window is the size of its slot (`get_preferred_width` and
+  `get_preferred_height` of `wrapper-plug-broadway.c`), as an X11 socket
+  sizes its plug. Without that, GtkWindow sized the surface to the
+  plugin's minimum: a Docklike button in an Adwaita-like theme is 34 px
+  tall, and the plug covered 7 px below the 27 px panel.
+- Docklike takes a group's icon from the `.desktop` file whose id matches
+  the window's class id, as upstream does. An HTML window's class id is
+  the desktop id of the vibeOS application that opened it
+  (`vibeos-app-manager`, from `windowDesktopId ()` in
+  `src/dom/appRegistry.ts`), so Docklike and the panel's tasklist find
+  `vibeos-<app-id>.desktop` and its `Icon`. A window that no application
+  opened keeps its app id or window id.
+- `xfce4-popup-whiskermenu` is built from Whisker's
+  `panel-plugin/xfce4-popup-whiskermenu.cpp` (gio, glib and xfconf, no
+  GTK) and is a program of the session (`/usr/bin`). It finds the
+  Whisker Menu plugins in the `xfce4-panel` channel and calls
+  `PluginEvent` on `org.xfce.Panel`, so the menu opens as on XFCE. The
+  keyboard shortcut "Show Whisker Menu" (Settings > Keyboard,
+  `/commands/custom/show-whisker-menu`) runs it; it is unbound by
+  default, as on XFCE, where Whisker Menu is not on the default panel.
+
 What does not work: the standalone `xfce-panel` page has no
-`wrapper-2.0` program, so Docklike is listed there but does not start;
-`xfce4-popup-whiskermenu` is not built; and the Tango theme has no
-`user-bookmarks`, `document-open-recent` or `avatar-default` icon, so
-Whisker shows the missing-image icon for Favorites, Recently Used and
-the user picture. Docklike takes a group's icon from the `.desktop` file
-whose id matches the window's class id, as upstream does; an HTML
-window's class id is its vibeOS app id or window id (`settings`,
-`vo-window-2`), not `vibeos-<app-id>`, so HTML windows get the generic
-`application-x-executable` icon.
+`wrapper-2.0` program, so Docklike is listed there but does not start
+(those per-program pages are being retired).
 
 Every program, shared or not, is compiled once per page:
 `proc-worker.js` gives the Emscripten loader an `instantiateWasm` hook

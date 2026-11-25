@@ -51,7 +51,7 @@ panel_patch_sha='7db01166bed871af29e35fdb439314021b013b2a6de206fc1cc891c3937eebe
 # on top of it: plugins built outside the panel (Whisker Menu linked into
 # xfce4-panel, external plugins in wrapper-2.0 with a Broadway plug)
 plugins_patch="$repo/wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch"
-plugins_patch_sha='6cece7b8a1aaa69f351077de9c4f03a5d749324176ed2a49bf0447c1b39b0a82'
+plugins_patch_sha='f7f5a26f121af313fe1dfeb57c1f0a01a522b30a0b80e8aea766750c144e271c'
 # The optional panel plugins, release tarballs from archive.xfce.org.
 # Neither is on the default panel; both are listed in Add New Items.
 # Whisker Menu is GPL-2.0-or-later and is linked into xfce4-panel like the
@@ -557,6 +557,47 @@ linked=$(stat -c %s "$www/wrapper-2.0.wasm")
 "$demo/toolchains/emsdk/upstream/bin/wasm-opt" "$www/wrapper-2.0.wasm" -O2 -g -o "$www/wrapper-2.0.wasm" \
 	>> "$log/wrapper-link.log" 2>&1 || fail 'wasm-opt of wrapper-2.0.wasm'
 echo "PASS linked wrapper-2.0 with Docklike $docklike_version for a Web Worker in $((SECONDS - begin)) s: $linked bytes, -O2 $(stat -c %s "$www/wrapper-2.0.wasm") bytes; self dlsym table: $(cat "$log/wrapper-self-symbols.log")"
+
+# 3c. xfce4-popup-whiskermenu, the command a keyboard shortcut runs to open
+# Whisker Menu (the popup_whiskermenu executable of Whisker's
+# panel-plugin/meson.build: gio, glib and xfconf, no GTK). It reads the
+# panel's plugin ids from xfconf and calls PluginEvent on org.xfce.Panel.
+# Its browser link is the saved script the session build relinks
+# (build-vibeos-session-wasm.sh, program xfce4-popup-whiskermenu)
+popup="$plugins/popup-whiskermenu"
+mkdir -p "$popup"
+{
+	plugin_flags xfce4-whiskermenu-plugin "$whisker_version" 2_50
+	# shellcheck disable=SC2046
+	printf '%s\n' "-I$wm" $(pkg-config --cflags gio-2.0 glib-2.0 libxfconf-0) -fvisibility-inlines-hidden
+} > "$popup/cxxflags"
+xargs -a "$popup/cxxflags" -d '\n' em++ -std=gnu++11 -c "$wm/panel-plugin/xfce4-popup-whiskermenu.cpp" \
+	-o "$popup/xfce4-popup-whiskermenu.cpp.o" >> "$log/plugins.log" 2>&1 || fail "compile xfce4-popup-whiskermenu.cpp (see $log/plugins.log)"
+# shellcheck disable=SC2046
+popup_link=(em++ -o "$www/xfce4-popup-whiskermenu.js" "$popup/xfce4-popup-whiskermenu.cpp.o" "${proc_objects[@]}"
+	"$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o"
+	$(pkg-config --libs --static libxfconf-0 gio-2.0 glib-2.0)
+	-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24
+	-sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=4 -Wl,--wrap=exit "${passwd_ldflags[@]}"
+	-sSTACK_SIZE=4194304 -sDEFAULT_PTHREAD_STACK_SIZE=1048576
+	-sINITIAL_MEMORY=33554432 -sALLOW_MEMORY_GROWTH=1
+	-sMODULARIZE=1 -sEXPORT_NAME=createXfcePopupWhiskermenu -sENVIRONMENT=web,worker
+	-sERROR_ON_UNDEFINED_SYMBOLS=1 -sASSERTIONS=0 -O0 --profiling-funcs
+	-sEXPORTED_FUNCTIONS=_main,_malloc,_free
+	-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,ENV,FS,wasmMemory
+	"-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,print,printErr,preRun,onExit,onAbort]")
+printf '%q ' "${popup_link[@]}" > "$work/popup-whiskermenu-browser-link.sh"
+echo >> "$work/popup-whiskermenu-browser-link.sh"
+begin=$SECONDS
+(cd "$work/build" && bash "$work/popup-whiskermenu-browser-link.sh") > "$log/popup-whiskermenu-link.log" 2>&1 || {
+	grep -E 'error|undefined symbol|duplicate symbol' "$log/popup-whiskermenu-link.log" | head -30 >&2
+	fail "browser link of xfce4-popup-whiskermenu (see $log/popup-whiskermenu-link.log)"
+}
+if grep -q 'function signature mismatch' "$log/popup-whiskermenu-link.log"; then
+	grep -A2 'function signature mismatch' "$log/popup-whiskermenu-link.log" >&2
+	fail 'wasm-ld reported a function signature mismatch in xfce4-popup-whiskermenu'
+fi
+echo "PASS linked xfce4-popup-whiskermenu (Whisker Menu $whisker_version) for a Web Worker in $((SECONDS - begin)) s: $(stat -c %s "$www/xfce4-popup-whiskermenu.wasm") bytes"
 
 # 4. upstream xfce4-about (libxfce4ui 4.21.9, the "About Xfce" menu item),
 # compiled as its xfce4-about/meson.build does, without libgtop (the deps

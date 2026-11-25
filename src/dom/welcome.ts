@@ -35,6 +35,8 @@ export const openWelcome = (api: DesktopAPI): void => {
 	}
 
 	const win = api.openWindow({
+		// the boot opens it without vibeos-open: this names its application
+		appId: 'welcome',
 		title: 'Getting Started with vibeOS',
 		icon: 'categories/24/applications-system.png',
 		width: 560,

@@ -240,6 +240,7 @@ export interface XfconfSchema {
 		'/commands/custom/open-browser': string;
 		'/commands/custom/open-settings': string;
 		'/commands/custom/show-applications': string;
+		'/commands/custom/show-whisker-menu': string;
 		'/commands/custom/window-close': string;
 		'/commands/custom/window-minimize': string;
 		'/commands/custom/window-maximize': string;
@@ -404,6 +405,8 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/commands/custom/open-browser': '',
 		'/commands/custom/open-settings': '',
 		'/commands/custom/show-applications': '',
+		// unbound, as on XFCE, where Whisker Menu is not on the default panel
+		'/commands/custom/show-whisker-menu': '',
 		'/commands/custom/window-close': '',
 		'/commands/custom/window-minimize': '',
 		'/commands/custom/window-maximize': '',

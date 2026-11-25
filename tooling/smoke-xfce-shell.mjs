@@ -579,7 +579,12 @@ const runNativeSuite = async () => {
 	await poll('vibeBrowser active after launch', () => shellWindow(afterId), (value) => value?.active, T(10000));
 	const firstPoint = await tasklistPoint(0);
 	await tab.click(firstPoint.x, firstPoint.y);
-	const firstClick = await poll('the first tasklist button to act', async () => ({browser: await shellWindow(afterId), demo: await shellWindow(beforeId)}), (value) => value.browser?.minimized || value.demo?.active, T(10000));
+	// one snapshot of both windows: minimizing vibeBrowser activates the demo,
+	// and two reads could see the demo active before vibeBrowser minimized
+	const firstClick = await poll('the first tasklist button to act', async () => {
+		const windows = (await shellState()).windows;
+		return {browser: windows.find((win) => win.id === afterId), demo: windows.find((win) => win.id === beforeId)};
+	}, (value) => value.browser?.minimized || value.demo?.active, T(10000));
 	const browserIndex = firstClick.browser?.minimized ? 0 : 1;
 	const postPoint = await tasklistPoint(browserIndex);
 	const prePoint = await tasklistPoint(1 - browserIndex);

@@ -905,7 +905,7 @@ diff -ruN a/wrapper/wrapper-module.c b/wrapper/wrapper-module.c
 diff -ruN a/wrapper/wrapper-plug-broadway.c b/wrapper/wrapper-plug-broadway.c
 --- a/wrapper/wrapper-plug-broadway.c	1969-12-31 19:00:00.000000000 -0500
 +++ b/wrapper/wrapper-plug-broadway.c	2026-11-25 03:07:35.621042977 -0500
-@@ -0,0 +1,536 @@
+@@ -0,0 +1,580 @@
 +/*
 + * Copyright (C) 2022 Gaël Bonithon <gael@xfce.org>
 + * Copyright (C) 2026 vibeOS contributors (Broadway port of
@@ -966,6 +966,14 @@ diff -ruN a/wrapper/wrapper-plug-broadway.c b/wrapper/wrapper-plug-broadway.c
 +static void
 +wrapper_plug_broadway_realize (GtkWidget *widget);
 +static void
++wrapper_plug_broadway_get_preferred_width (GtkWidget *widget,
++                                           gint *minimum,
++                                           gint *natural);
++static void
++wrapper_plug_broadway_get_preferred_height (GtkWidget *widget,
++                                            gint *minimum,
++                                            gint *natural);
++static void
 +wrapper_plug_broadway_size_allocate (GtkWidget *widget,
 +                                     GtkAllocation *allocation);
 +static void
@@ -1024,6 +1032,8 @@ diff -ruN a/wrapper/wrapper-plug-broadway.c b/wrapper/wrapper-plug-broadway.c
 +  gtkwidget_class->leave_notify_event = wrapper_plug_broadway_leave_notify_event;
 +  gtkwidget_class->motion_notify_event = wrapper_plug_broadway_motion_notify_event;
 +  gtkwidget_class->realize = wrapper_plug_broadway_realize;
++  gtkwidget_class->get_preferred_width = wrapper_plug_broadway_get_preferred_width;
++  gtkwidget_class->get_preferred_height = wrapper_plug_broadway_get_preferred_height;
 +  gtkwidget_class->size_allocate = wrapper_plug_broadway_size_allocate;
 +
 +  /* GtkWidget::size-allocate is flagged G_SIGNAL_RUN_FIRST so we need to overwrite it */
@@ -1200,6 +1210,40 @@ diff -ruN a/wrapper/wrapper-plug-broadway.c b/wrapper/wrapper-plug-broadway.c
 +                                 "Embedded", NULL, NULL);
 +
 +  GTK_WIDGET_CLASS (wrapper_plug_broadway_parent_class)->realize (widget);
++}
++
++
++
++/* The window is the size of the plugin's slot once the panel has sent it,
++ * as an X11 socket sizes its plug. GtkWindow otherwise sizes its surface
++ * to the child's minimum: a Docklike button in an Adwaita-like theme is
++ * 34 px tall (24 px min-height and the padding), so the plug covered 7 px
++ * of the screen below a 27 px panel. The child is still told its own
++ * size (SetRequisition below), so the panel grows the slot for it. */
++static void
++wrapper_plug_broadway_get_preferred_width (GtkWidget *widget,
++                                           gint *minimum,
++                                           gint *natural)
++{
++  WrapperPlugBroadway *plug = WRAPPER_PLUG_BROADWAY (widget);
++
++  GTK_WIDGET_CLASS (wrapper_plug_broadway_parent_class)->get_preferred_width (widget, minimum, natural);
++  if (plug->geometry.width > 1)
++    *minimum = *natural = plug->geometry.width;
++}
++
++
++
++static void
++wrapper_plug_broadway_get_preferred_height (GtkWidget *widget,
++                                            gint *minimum,
++                                            gint *natural)
++{
++  WrapperPlugBroadway *plug = WRAPPER_PLUG_BROADWAY (widget);
++
++  GTK_WIDGET_CLASS (wrapper_plug_broadway_parent_class)->get_preferred_height (widget, minimum, natural);
++  if (plug->geometry.height > 1)
++    *minimum = *natural = plug->geometry.height;
 +}
 +
 +
