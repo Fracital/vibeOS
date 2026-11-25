@@ -11,6 +11,7 @@ import { createSessionFiles } from './sessionFiles.mjs';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
+import type { DisplayHost } from '../display';
 
 interface View {
 	program?:ViewProgram;
@@ -31,10 +32,43 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const worker=new Worker(new URL('native-port-worker.mjs',base),{type:'module',name:'vibeos-native-shell'});
 	const rpc=new NativeRpc(worker);
 	const views=new Map<string,View>(),cleanups:(()=>void)[]=[];
-	let bridge:SessionBridge|undefined,dead=false,frame=0;
+	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false;
+	const shellMounts=new Set<{element:HTMLElement;portId:NativePortId;frame:number;dispose():void}>();
 	const pending:{id:string;message:ProgramMessage;view:View}[]=[];
 	const fail=(event:ErrorEvent)=>{console.error('Native shell worker',event.message);rpc.close();void dispose();};
 	worker.addEventListener('error',fail);
+	function portDisplay(display:DisplayHost,portId:NativePortId,view:View):DisplayHost{
+		if(portId!=='panel'&&portId!=='xfdesktop')return display;
+		const mount=(kind:'dock'|'desktop',id:string,element:HTMLElement,monitor:string)=>{
+			const unmount=kind==='dock'?display.mountDock(id,element,monitor):display.mountDesktop(id,element,monitor);
+			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return unmount;
+			const children=view.children??=new Set();
+			const entry={element,portId,frame:0,dispose(){
+				if(!shellMounts.delete(entry))return;
+				cancelAnimationFrame(entry.frame);
+				delete element.dataset.vgtkShellPainted;
+				children.delete(entry.dispose);
+				unmount();
+			}};
+			shellMounts.add(entry);children.add(entry.dispose);
+			// Only a mounted, laid-out surface after successful service startup
+			// counts toward takeover. Wait through a rendering frame, not a
+			// hidden worker controller or a merely registered descriptor.
+			const painted=()=>{
+				if(dead||!shellMounts.has(entry))return;
+				if(!element.isConnected){entry.dispose();return;}
+				const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
+				if(bootReady&&rect.width>0&&rect.height>0&&style.visibility==='visible'&&style.display!=='none'&&Number(style.opacity)>0){
+					element.dataset.vgtkShellPainted=portId;
+					window.dispatchEvent(new Event('vibeos:native-shell-painted'));
+				}else entry.frame=requestAnimationFrame(painted);
+			};
+			entry.frame=requestAnimationFrame(()=>{entry.frame=requestAnimationFrame(painted);});
+			return entry.dispose;
+		};
+		return {...display,mountDock:(id,element,monitor)=>mount('dock',id,element,monitor),
+			mountDesktop:(id,element,monitor)=>mount('desktop',id,element,monitor)};
+	}
 	function disposeView(id:string):void{
 		const view=views.get(id);if(!view)return;views.delete(id);
 		view.approved=true;view.observer?.disconnect();
@@ -117,7 +151,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				root.hidden=true;document.body.append(root);view.unmount=()=>root.remove();
 			}
 			const keyboardGrab=wm as typeof wm & Partial<DesktopKeyboardGrab>;
-			view.program=factory({id,root,display:wm.display,
+			view.program=factory({id,root,display:portDisplay(wm.display,portId,view),
 				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
 				mountTransient:dialog=>mountTransient(view,dialog,portId),
 				requestClose:()=>requestClose(id),
@@ -178,7 +212,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			await rpc.call('initialize',[{...value.env},snapshot]);
 		},
 		startService:id=>rpc.call('startService',[id]),
-		startBoot:()=>rpc.call('startBoot'),
+		async startBoot(){await rpc.call('startBoot');bootReady=true;},
 		launch:argv=>rpc.call('launch',[argv]),
 		replaces:argv0=>metadata.some(m=>m.replaces.some(p=>basename(p)===basename(argv0))),
 		dispose,
