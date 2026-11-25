@@ -72,7 +72,6 @@ html[data-gtk-palette]
 	:is(
 		.vo-application-menu,
 		.vo-submenu,
-		.vo-window-popup,
 		.vo-desktop-popup,
 		.vo-panel-popup,
 		.vo-directory-menu-popup,
@@ -93,7 +92,6 @@ html[data-gtk-palette] .vo-menu-item {
 html[data-gtk-palette]
 	:is(
 		.vo-menu-item,
-		.vo-window-popup-action,
 		.vo-desktop-popup-item,
 		.vo-panel-popup-item,
 		.vo-directory-menu-entry,
@@ -108,7 +106,6 @@ html[data-gtk-palette]
 html[data-gtk-palette]
 	:is(
 		.vo-menu-item,
-		.vo-window-popup-action,
 		.vo-desktop-popup-item,
 		.vo-panel-popup-item,
 		.vo-directory-menu-entry,
@@ -123,7 +120,6 @@ html[data-gtk-palette]
 }
 html[data-gtk-palette]
 	:is(
-		.vo-window-popup-divider,
 		.vo-desktop-popup-separator,
 		.vo-panel-popup-separator,
 		.vo-directory-menu-separator,

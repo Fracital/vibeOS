@@ -1,0 +1,141 @@
+// The Move and Resize entries of xfwm4's window menu (events.c menu_callback () ->
+// clientMove () and clientResize (c, CORNER_BOTTOM_RIGHT)). xfwm4 grabs the pointer and the
+// keyboard: the window follows the pointer with no button held, the arrow keys move it by 16
+// px or resize it by 10 px (moveresize.c), a click or Return ends the operation and Escape puts
+// the window back. A page cannot warp the pointer to the window, so the window follows the
+// pointer's motion from where it was when the operation started.
+
+export type MoveResizeHandle = 'bottom-right' | 'left' | 'right' | 'top' | 'bottom';
+
+export interface Bounds {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}
+
+export interface MoveResizeTarget {
+	element: HTMLElement;
+	bounds(): Bounds;
+	apply(bounds: Bounds): void;
+	minWidth: number;
+	minHeight: number;
+	finish(): void;
+}
+
+// moveresize.c: key_move is 16, and a resize steps by 10 for windows without size increments.
+const moveStep = 16;
+const resizeStep = 10;
+const cursors: Record<MoveResizeHandle, string> = {
+	'bottom-right': 'se-resize',
+	left: 'w-resize',
+	right: 'e-resize',
+	top: 'n-resize',
+	bottom: 's-resize',
+};
+const arrows: Record<string, [number, number]> = {
+	ArrowLeft: [-1, 0],
+	ArrowRight: [1, 0],
+	ArrowUp: [0, -1],
+	ArrowDown: [0, 1],
+};
+
+let cancelCurrent: (() => void) | null = null;
+
+export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize'): void => {
+	cancelCurrent?.();
+	const original = target.bounds();
+	let handle: MoveResizeHandle = 'bottom-right';
+	let start = original;
+	let anchor: { x: number; y: number } | null = null;
+	// The shield takes every click while the operation runs, as xfwm4's pointer grab does, so
+	// the click that ends it never reaches a window below. It exists only during the operation.
+	const shield = document.createElement('div');
+	shield.className = 'vo-moveresize-shield';
+	shield.dataset.mode = mode;
+	shield.style.cursor = mode === 'move' ? 'move' : cursors[handle];
+	document.body.append(shield);
+
+	const resized = (base: Bounds, dx: number, dy: number): Bounds => {
+		let { left, top, width, height } = base;
+		if (handle === 'bottom-right' || handle === 'right') width = Math.max(target.minWidth, width + dx);
+		if (handle === 'bottom-right' || handle === 'bottom') height = Math.max(target.minHeight, height + dy);
+		if (handle === 'left') {
+			const next = Math.max(target.minWidth, width - dx);
+			left += width - next;
+			width = next;
+		}
+		if (handle === 'top') {
+			const next = Math.max(target.minHeight, height - dy);
+			top += height - next;
+			height = next;
+		}
+		return { left, top, width, height };
+	};
+	const rebase = (): void => {
+		start = target.bounds();
+		anchor = null;
+	};
+	const swallow = (event: Event): void => {
+		event.preventDefault();
+		event.stopPropagation();
+	};
+	const end = (restore: boolean): void => {
+		if (cancelCurrent !== cancel) return;
+		cancelCurrent = null;
+		shield.remove();
+		window.removeEventListener('keydown', keydown, true);
+		window.removeEventListener('keyup', swallow, true);
+		window.removeEventListener('blur', blur);
+		if (!target.element.isConnected) return;
+		if (restore) target.apply(original);
+		target.finish();
+	};
+	const cancel = (): void => end(true);
+	const keydown = (event: KeyboardEvent): void => {
+		swallow(event);
+		if (!target.element.isConnected) return end(false);
+		const arrow = arrows[event.key];
+		if (arrow) {
+			const [x, y] = arrow;
+			const now = target.bounds();
+			if (mode === 'move') {
+				target.apply({ ...now, left: now.left + x * moveStep, top: now.top + y * moveStep });
+			} else {
+				// moveresize.c: an arrow along the axis of the side being resized moves that side;
+				// any other arrow first switches the resize to the side it points to.
+				const sameAxis = x !== 0 ? handle === 'left' || handle === 'right' : handle === 'top' || handle === 'bottom';
+				if (sameAxis) target.apply(resized(now, x * resizeStep, y * resizeStep));
+				else {
+					handle = x < 0 ? 'left' : x > 0 ? 'right' : y < 0 ? 'top' : 'bottom';
+					shield.style.cursor = cursors[handle];
+				}
+			}
+			rebase();
+			return;
+		}
+		if (event.key === 'Escape') end(true);
+		else if (event.key === 'Enter' || event.key === ' ') end(false);
+	};
+	const blur = (): void => end(false);
+	shield.addEventListener('pointermove', (event) => {
+		if (!target.element.isConnected) return end(false);
+		if (!anchor) {
+			anchor = { x: event.clientX, y: event.clientY };
+			return;
+		}
+		const dx = event.clientX - anchor.x;
+		const dy = event.clientY - anchor.y;
+		if (mode === 'move') target.apply({ ...start, left: start.left + dx, top: start.top + dy });
+		else target.apply(resized(start, dx, dy));
+	});
+	shield.addEventListener('pointerdown', (event) => {
+		swallow(event);
+		end(false);
+	});
+	shield.addEventListener('contextmenu', swallow);
+	window.addEventListener('keydown', keydown, true);
+	window.addEventListener('keyup', swallow, true);
+	window.addEventListener('blur', blur);
+	cancelCurrent = cancel;
+};

@@ -450,9 +450,9 @@ The browser-backed File Manager has folder navigation, address bar,
 history, sorting, show/hide hidden files, text preview, create, rename,
 copy, paste, duplicate, properties and permanent deletion; it marks Trash
 unsupported instead of inventing behavior. See docs/THUNAR_SOURCE.md.
-All standard window titlebars have functional XFWM4-inspired right-click
-Maximize/Restore, Minimize, Always on Top and Close actions. See
-docs/WINDOW_MENU_SOURCE.md. vibeBrowser has a six-action tab context menu;
+Every window titlebar has xfwm4's window menu, drawn and driven as a GTK 3
+Adwaita menu (keyboard navigation, mnemonics, the workspace submenu, Move
+and Resize). See docs/WINDOW_MENU_SOURCE.md. vibeBrowser has a six-action tab context menu;
 see docs/BROWSER_TABMENU_SOURCE.md.
 
 Chromium regression scripts include smoke-docklike, smoke-panel-config,

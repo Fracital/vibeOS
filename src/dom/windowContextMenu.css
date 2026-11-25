@@ -1,40 +1,105 @@
-.vo-window-popup {
+/* xfwm4's window menu as GTK 3.24 Adwaita draws a menu on a composited display, the way
+   xfdesktop's and Thunar's GTK menus look in the native session (gtk-contained.css: "menu",
+   ".csd menu", ".csd.popup decoration", "menuitem", "check", "radio", "separator" and the
+   menuitem arrow). With an Arc palette, gtkTheme.ts sets the --gtk-* colors. */
+.vo-gtk-menu {
 	position: fixed;
 	z-index: 12001;
-	min-width: 180px;
+	min-width: 40px;
 	max-width: calc(100vw - 8px);
-	padding: 4px;
-	border: 1px solid #858b94;
-	border-radius: 3px;
-	background: #f5f5f5;
-	color: #242424;
-	box-shadow: 3px 5px 13px rgb(0 0 0 / 30%);
-	font:
-		12px 'Open Sans',
-		Arial,
-		sans-serif;
-}
-.vo-window-popup[hidden] {
-	display: none;
-}
-.vo-window-popup-action {
-	width: 100%;
-	min-height: 28px;
-	padding: 6px 10px;
-	border: none;
-	border-radius: 2px;
-	background: transparent;
-	color: inherit;
-	text-align: left;
-}
-.vo-window-popup-action:hover,
-.vo-window-popup-action:focus-visible {
+	padding: 4px 0;
+	border-radius: 5px;
+	background: var(--gtk-menu-bg, #ffffff);
+	color: var(--gtk-fg, #2e3436);
+	box-shadow:
+		0 1px 2px rgb(0 0 0 / 20%),
+		0 0 0 1px rgb(0 0 0 / 13%);
+	line-height: 16px;
+	white-space: nowrap;
+	cursor: default;
+	user-select: none;
 	outline: none;
-	background: #3874b8;
-	color: white;
 }
-.vo-window-popup-divider {
+.vo-gtk-menuitem {
+	display: flex;
+	align-items: center;
+	min-height: 16px;
+	padding: 4px 6px;
+}
+.vo-gtk-menuitem.vo-selected {
+	background: var(--gtk-selected-bg, #3584e4);
+	color: var(--gtk-selected-fg, #ffffff);
+}
+.vo-gtk-menuitem[aria-disabled='true'] {
+	color: var(--gtk-insensitive-fg, #929595);
+}
+.vo-gtk-menu-label {
+	flex: 1;
+}
+.vo-gtk-mnemonic {
+	text-decoration: none;
+}
+.vo-gtk-menu.vo-mnemonics .vo-gtk-mnemonic {
+	text-decoration: underline;
+}
+
+/* menu menuitem check, radio: 14 px, a 1 px border in the text color, 7 px before the label.
+   An item without one keeps the space empty (GtkMenu reserve-toggle-size). */
+.vo-gtk-toggle {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 14px;
+	height: 14px;
+	margin-right: 7px;
+}
+.vo-gtk-toggle[data-kind] {
+	border: 1px solid currentColor;
+	border-radius: 3px;
+}
+.vo-gtk-toggle[data-kind='radio'] {
+	border-radius: 50%;
+}
+.vo-gtk-toggle[data-kind='check'][data-checked='true']::after {
+	content: '';
+	width: 12px;
+	height: 12px;
+	background: currentColor;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.7 9.6 3.4' fill='none' stroke='%23000' stroke-width='1.8'/%3E%3C/svg%3E")
+		center / 12px 12px no-repeat;
+}
+.vo-gtk-toggle[data-kind='radio'][data-checked='true']::after {
+	content: '';
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: currentColor;
+}
+
+/* menuitem arrow: 16 px, 10 px after the label. The native session's icon theme has no
+   pan-end-symbolic, so GTK draws its filled triangle, as here. */
+.vo-gtk-menu-arrow {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin-left: 10px;
+	background: currentColor;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 3.5 11 8l-5 4.5z'/%3E%3C/svg%3E")
+		center / 16px 16px no-repeat;
+}
+
+.vo-gtk-menu-separator {
 	height: 1px;
-	margin: 4px;
-	background: #c3c3c3;
+	background: rgb(0 0 0 / 10%);
+}
+html[data-gtk-palette] .vo-gtk-menu-separator {
+	background: var(--gtk-borders);
+}
+
+/* Move and Resize from the window menu: takes the pointer until the operation ends. */
+.vo-moveresize-shield {
+	position: fixed;
+	z-index: 12002;
+	inset: 0;
+	background: transparent;
 }

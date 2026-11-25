@@ -10,13 +10,14 @@ import {createXfceLayoutController} from './xfceLayout';
 import {createDesktopContextMenu} from './desktopContextMenu';
 import {createPanelContextMenu, createPanelPopup} from './panelContextMenu';
 import {createWindowContextMenu} from './windowContextMenu';
+import {startMoveResize} from './windowMoveResize';
 import {mountDesktopIcons} from './desktopIcons';
 import {openFileManager} from './fileManager';
 import {openShellTerminal} from './terminal';
 import {createPanelPlugins, legacyPluginId, panelPluginInfo, panelWindowFor, pluginFor, pluginType} from './panelPlugins';
 import type {PanelManager} from './panelPlugins';
 import {createPanelDialogs} from './panelDialogs';
-import {createWorkspaces} from './workspaces';
+import {createWorkspaces, getWorkspaces} from './workspaces';
 import {createSessionController} from './sessionActions';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
@@ -638,17 +639,60 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		closeButton.addEventListener('click', (event) => { event.stopPropagation(); close(); });
 		shadeButton.addEventListener('click', (event) => { event.stopPropagation(); toggleShade(); });
 		stickButton.addEventListener('click', (event) => { event.stopPropagation(); toggleStick(); });
+		const moveResize = (mode: 'move' | 'resize') => {
+			if(closed)return;
+			// xfwm4 moves a maximized window by restoring it first
+			if(mode === 'move' && maximized)toggleMaximize();
+			if(element.classList.contains('vo-shaded') && mode === 'resize')return;
+			focus();
+			startMoveResize({
+				element,
+				bounds: () => ({left: element.offsetLeft, top: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight}),
+				apply: ({left, top, width, height}) => positionInsideDesktop(element, width, height, left, top),
+				minWidth: spec.minWidth ?? 220,
+				minHeight: (spec.minHeight ?? 100) + 20,
+				finish: () => focus(),
+			}, mode);
+		};
 		cleanupWindowMenu = createWindowContextMenu({
 			window: element,
 			titlebar,
-			focus, minimize, close, toggleMaximize,
+			focus, minimize, close, toggleMaximize, toggleShade, toggleStick,
+			// events.c clientWithdrawAll (): every other window of the workspace, keeping this
+			// window's transients, which follow it
+			minimizeOthers: () => {
+				const own = new Set(transientsOf(element));
+				for(const [node, handle] of windowHandles)
+					if(node !== element && !own.has(node) && onCurrentWorkspace(node))handle.minimize();
+				focus();
+			},
 			isMaximized: () => maximized,
+			isResizable: () => spec.resizable !== false,
+			isTransient: () => transientParents.has(element),
+			isShaded: () => element.classList.contains('vo-shaded'),
+			isSticky: () => element.classList.contains('vo-sticky'),
 			isAlwaysOnTop: () => alwaysOnTop,
-			toggleAlwaysOnTop: () => {
-				alwaysOnTop = !alwaysOnTop;
+			setAlwaysOnTop: (above) => {
+				if(alwaysOnTop === above)return;
+				alwaysOnTop = above;
 				element.classList.toggle('vo-always-on-top', alwaysOnTop);
 				focus();
 			},
+			// xfwm4 (clientSetWorkspace ()) sends the window away and the view stays: the window
+			// gives up the activation first, or src/dom/workspaces.ts would follow it there
+			moveToWorkspace: (index) => {
+				const workspaces = getWorkspaces();
+				if(!workspaces || closed)return;
+				element.classList.remove('vo-active');
+				workspaces.moveTo(element, index);
+				const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')]
+					.filter(node => node !== element && onCurrentWorkspace(node));
+				remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
+				remaining.at(-1)?.classList.add('vo-active');
+				docklike?.refreshAll();
+			},
+			move: () => moveResize('move'),
+			resize: () => moveResize('resize'),
 		});
 		element.addEventListener('pointerdown', () => {
 			pointerActivation = true;
