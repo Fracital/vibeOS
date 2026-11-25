@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runIceAuth } from '../iceauth.ts';
+import { readAuthEntries, writeAuthEntries } from '../iceauth-file.ts';
+import { iceAuthority } from '../ice-layer.ts';
+import { mkdtemp, readFile, writeFile, stat, rename, rm } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+function memory() {
+	const files = new Map(), events = [];
+	const fs = {
+		async stat(p) { if (!files.has(p)) throw Error('ENOENT'); return {}; },
+		async readFile(p) { if (!files.has(p)) throw Error('ENOENT'); return files.get(p).slice(); },
+		async writeFile(p,b) { files.set(p,b.slice()); },
+		async writeFileAtomic(p,b) { files.set(p,b.slice()); },
+	};
+	const locks = {
+		async acquire(path,...args) { events.push(['lock',path,...args.slice(0,3)]); return () => events.push(['unlock',path]); },
+		async break(path) { events.push(['break',path]); },
+	};
+	return {files,events,fs,locks};
+}
+async function invoke(services, argv, stdin = '', env = { HOME: '/home/user' }, cwd = '/') {
+	const out = [], err = [];
+	const io = {argv:['iceauth',...argv],env,cwd,stdin:async()=>typeof stdin==='string'?new TextEncoder().encode(stdin):stdin,
+		stdout:b=>out.push(b),stderr:b=>err.push(b),isatty:()=>false};
+	const status = await runIceAuth(io,services);
+	return {status,stdout:Buffer.concat(out),stderr:Buffer.concat(err)};
+}
+test('ICE authority binary matches native session cookie encoding', () => {
+	const bytes = iceAuthority('wasm/emscripten:/tmp/.ICE-wasm/test', Uint8Array.from({length:16},(_,i)=>i));
+	assert.deepEqual(writeAuthEntries(readAuthEntries(bytes)),bytes);
+	assert.deepEqual(readAuthEntries(bytes).map(e=>e.protocolName),['ICE','XSMP']);
+	assert.equal(readAuthEntries(bytes.slice(0,-1)).length,1);
+});
+test('add/list/filter/extract/merge/remove and lock flags', async () => {
+	const f = memory(), path = '/home/user/.ICEauthority';
+	const add = await invoke(f,['add','ICE','""','network','MIT-MAGIC-COOKIE-1','012345']);
+	assert.equal(add.status,0);
+	assert.match(add.stderr.toString(),/creating new authority file/);
+	assert.deepEqual(f.events,[['lock',path,10,2,600],['unlock',path]]);
+	const list = await invoke(f,['list']);
+	assert.equal(list.stdout.toString(),'ICE "" network MIT-MAGIC-COOKIE-1 012345\n');
+	assert.equal((await invoke(f,['list','netid=other'])).stdout.length,0);
+	const extracted = await invoke(f,['extract','-','protoname=ICE']);
+	assert.deepEqual(new Uint8Array(extracted.stdout),f.files.get(path));
+	const merged = await invoke(f,['-f','/second','merge','-'],extracted.stdout);
+	assert.equal(merged.status,0);
+	assert.deepEqual(f.files.get('/second'),f.files.get(path));
+	await invoke(f,['-b','-i','remove','netid=network']);
+	assert.equal(f.files.get(path).length,0);
+	assert.deepEqual(f.events.at(-1),['break',path]);
+});
+test('source quit rolls back and exit commits, bad commands retain preceding changes', async () => {
+	const f=memory(), path='/home/user/.ICEauthority';
+	const add='add ICE "" net MIT-MAGIC-COOKIE-1 aabb\n';
+	assert.equal((await invoke(f,[],add+'quit\n')).status,0);
+	assert.equal(f.files.has(path),false);
+	assert.equal((await invoke(f,[],add+'bad\nexit\n')).status,1);
+	assert.equal(readAuthEntries(f.files.get(path)).length,1);
+	assert.equal((await invoke(f,['add','ICE','""','net','MIT-MAGIC-COOKIE-1','abc'])).status,1);
+	assert.equal((await invoke(f,['--version'])).stdout.toString(),'iceauth 1.0.11\n');
+});
+test('native C iceauth differential (installed 1.0.10, same command/file format)', async t => {
+	const root = resolve('.parity');
+	const dir = await mkdtemp(join(root,'iceauth-diff-'));
+	t.after(()=>rm(dir,{recursive:true,force:true}));
+	const f = memory();
+	const nativePath = join(dir,'native'), jsPath = join(dir,'js');
+	const cases = [
+		['add','ICE','""','network','MIT-MAGIC-COOKIE-1','012345'],
+		['list'], ['info'], ['list','netid=network'],
+		['add','ICE','""','network','MIT-MAGIC-COOKIE-1','012345'],
+		['list'], ['add','ICE','""','network','MIT-MAGIC-COOKIE-1','abcd'], ['list'],
+		['extract','-','protoname=ICE'], ['remove','netid=not-found'],
+		['-v','remove','netid=network'], ['list'], ['help','add'], ['?'],
+		['add','ICE','abc','net','MIT-MAGIC-COOKIE-1','1234'],
+		['merge','missing'], ['extract','-','netid=not-found'], ['unknown'],
+	];
+	for (const args of cases) {
+		// Move leading flags ahead of the command for both implementations.
+		const native = spawnSync('/usr/bin/iceauth',['-f',nativePath,...args],{cwd:dir,argv0:'iceauth'});
+		assert.equal(native.error,undefined);
+		const js = await invoke(f,['-f',jsPath,...args],'',{},dir);
+		const normalize = b => b.toString().replaceAll(nativePath,'AUTH').replaceAll(jsPath,'AUTH');
+		assert.equal(js.status,native.status,args.join(' ')+' status');
+		assert.equal(normalize(js.stdout),normalize(native.stdout),args.join(' ')+' stdout');
+		assert.equal(normalize(js.stderr),normalize(native.stderr),args.join(' ')+' stderr');
+		const c = await readFile(nativePath).catch(()=>undefined);
+		assert.deepEqual(f.files.has(jsPath)?Buffer.from(f.files.get(jsPath)):undefined,c,args.join(' ')+' file bytes');
+	}
+});
+
+test('wasm iceauth 1.0.11 differential: process output and status', async () => {
+	const ref = resolve('.parity/iceauth-reference/iceauth.cjs');
+	const path = '/tmp/iceauth-compare';
+	const add = 'add ICE "" net MIT-MAGIC-COOKIE-1 012345\n';
+	const scripts = [
+		add+'list\ninfo\nexit\n',
+		add+'add ICE 0102 other MIT-MAGIC-COOKIE-1 aabb\nlist netid=other\nextract /tmp/extracted protoname=ICE\nexit\n',
+		// The C duplicate path leaves a dangling list node in a single process.
+		// JS rejects duplicates without reading freed memory; tested above.
+		add+'add ICE "" net MIT-MAGIC-COOKIE-1 abcd\nlist\nexit\n',
+		add+'remove netid=net\ninfo\nquit\n',
+		add+'unknown\nexit\n',
+		add+'help add\n?\nlist\nquit\n',
+		'add ICE abc net MIT-MAGIC-COOKIE-1 abcd\n',
+		'merge missing\nextract - netid=no\n',
+		'info\nno-newline',
+	];
+	for (const script of scripts) {
+		const argv = ['-q','-f',path,'source','-'];
+		const wasm = spawnSync(process.execPath,[ref,...argv],{input:script,timeout:10000});
+		assert.equal(wasm.error,undefined);
+		const js = await invoke(memory(),argv,script);
+		assert.equal(js.status,wasm.status,script);
+		assert.deepEqual(js.stdout,wasm.stdout,script+' stdout bytes');
+		assert.equal(js.stderr.toString(),wasm.stderr.toString().replaceAll(ref,'iceauth'),script+' stderr');
+	}
+	for (const argv of [['-V'], ['--help'], ['--version'], ['-f'], ['-z']]) {
+		const wasm = spawnSync(process.execPath,[ref,...argv],{timeout:10000});
+		const js = await invoke(memory(),argv);
+		assert.equal(js.status,wasm.status,argv.join(' '));
+		assert.deepEqual(js.stdout,wasm.stdout);
+		assert.equal(js.stderr.toString(),wasm.stderr.toString().replaceAll(ref,'iceauth'));
+	}
+});
