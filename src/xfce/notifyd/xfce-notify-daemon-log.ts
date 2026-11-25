@@ -2,7 +2,8 @@
 // Copyright (c) 2023 Brian Tarricone; GPL-2.0-only, see COPYING.
 // generated GDBus skeleton replaced by the vgtk typed bus export.
 
-import type { Bus, BusHandler, Unsubscribe } from '../../vgtk/platform/types.ts';
+import type { BusHandler, Unsubscribe } from '../../vgtk/platform/types.ts';
+import type { NotifydBus } from './notifyd-bus.ts';
 import type { XfceNotifyLog, LogSignal } from './xfce-notify-log.ts';
 import type { StoredLogEntry } from './xfce-notify-log-types.ts';
 
@@ -27,13 +28,13 @@ function error(name: string, message: string): Error {
 const unavailable = () => error('org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code0', 'Log is unavailable');
 const notFound = () => error('org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code1', 'Log entry not found');
 
-export function emitLogSignal(bus: Bus, signal: LogSignal): void {
+export function emitLogSignal(bus: NotifydBus, signal: LogSignal): void {
 	if (signal.member === 'Truncated') bus.emitSignal(notifydPath, logInterface, signal.member, 'u', [signal.count]);
 	else if (signal.member === 'Cleared') bus.emitSignal(notifydPath, logInterface, signal.member, '', []);
 	else bus.emitSignal(notifydPath, logInterface, signal.member, 's', [signal.id]);
 }
 
-export function exportLog(bus: Bus, log?: XfceNotifyLog): Unsubscribe {
+export function exportLog(bus: NotifydBus, log?: XfceNotifyLog): Unsubscribe {
 	const handlers: Record<string, BusHandler> = {
 		Get: async ([id]) => {
 			if (!log) throw unavailable();

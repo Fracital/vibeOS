@@ -7,7 +7,7 @@ import { XfceNotifyDaemon, placeNotificationWindow, type DaemonSettings, type Re
 import { translateGeometry } from './xfce-notify-window.ts';
 import type { XfceNotification } from './xfce-notification.ts';
 import { getDesktopIcon, iconFilePath, pixbufDataUrl } from './xfce-notify-log-util.ts';
-import { actionInvoked, notificationClosed, registerNotifyd } from './notifyd-bus.ts';
+import { actionInvoked, notificationClosed, registerNotifyd, type NotifydBus } from './notifyd-bus.ts';
 import { XfceNotifyLog, type LogStorage } from './xfce-notify-log.ts';
 import { emitLogSignal } from './xfce-notify-daemon-log.ts';
 
@@ -42,14 +42,23 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 
 // Persistent storage is injected by the platform once the SQLite adapter is
 // available. No substitute store or filesystem path is guessed here.
-export async function createNotifydWorker(context: WorkerContext, storage?: LogStorage): Promise<WorkerProgram> {
+export interface NotifydWorkerHandle extends WorkerProgram {
+	dispose(): Promise<void>;
+}
+
+export async function createNotifydWorker(
+	context: WorkerContext,
+	storage?: LogStorage,
+	bus: NotifydBus = context.services.bus,
+	onQuit?: () => void,
+): Promise<NotifydWorkerHandle> {
 	const { services, send } = context;
 	const active = new Map<number, Active>();
 	let stopped = false;
 	let releaseBus: (() => Promise<void>) | undefined;
 	let unsubscribe = () => {};
 	const reportError = (error: unknown) => console.error('notifyd:', error);
-	const log = storage ? new XfceNotifyLog(storage, signal => emitLogSignal(services.bus, signal), reportError) : undefined;
+	const log = storage ? new XfceNotifyLog(storage, signal => emitLogSignal(bus, signal), reportError) : undefined;
 
 	function sendPopup(entry: Active, popup: Popup): void {
 		const p = entry.notification.properties;
@@ -189,27 +198,33 @@ export async function createNotifydWorker(context: WorkerContext, storage?: LogS
 				if (entry) entry.slide = pixels;
 				send('slide', { id, pixels });
 			},
-			closed: (id, reason) => notificationClosed(services.bus, id, reason),
-			actionInvoked: (id, action) => actionInvoked(services.bus, id, action),
+			closed: (id, reason) => notificationClosed(bus, id, reason),
+			actionInvoked: (id, action) => actionInvoked(bus, id, action),
 			theme: theme => send('theme', { theme }),
 		},
 	});
 
-	function dispose(): void {
-		if (stopped) return;
+	let disposal: Promise<void> | undefined;
+	function dispose(): Promise<void> {
+		if (disposal) return disposal;
 		stopped = true;
 		unsubscribe();
 		daemon.dispose();
-		if (releaseBus) void releaseBus().catch(reportError);
-		if (log) void log.dispose().catch(reportError);
+		disposal = (async () => {
+			try { if (log) await log.dispose(); }
+			finally { if (releaseBus) await releaseBus(); }
+		})();
+		return disposal;
 	}
 
 	try {
 		await daemon.loadConfig();
 		unsubscribe = services.display.subscribe(updateMonitors);
-		releaseBus = await registerNotifyd(services.bus, daemon, dispose, log);
+		releaseBus = await registerNotifyd(bus, daemon, () => {
+			void dispose().catch(reportError).finally(onQuit);
+		}, log);
 	} catch (error) {
-		dispose();
+		await dispose();
 		throw error;
 	}
 

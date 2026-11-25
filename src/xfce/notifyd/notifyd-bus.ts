@@ -4,11 +4,13 @@
 // 2015 Ali Abdallah; GPL-2.0-only, see COPYING.
 // generated skeletons replaced by the vgtk bus service backed by DBusClient.
 
-import type { Bus, Unsubscribe } from '../../vgtk/platform/types.ts';
+import type { Bus, Unsubscribe, BusHandler, Variant } from '../../vgtk/platform/types.ts';
 import { CloseReason } from './xfce-notify-common.ts';
 import type { XfceNotifyDaemon, NotificationRequest } from './xfce-notify-daemon.ts';
 import { exportLog, notifydName, notifydPath } from './xfce-notify-daemon-log.ts';
 import type { XfceNotifyLog } from './xfce-notify-log.ts';
+
+export type NotifydBus = Pick<Bus, 'exportObject' | 'emitSignal' | 'requestName' | 'releaseName'>;
 
 const name = 'org.freedesktop.Notifications';
 const path = '/org/freedesktop/Notifications';
@@ -25,16 +27,16 @@ function requestFromArgs(args: unknown[]): NotificationRequest {
 	return { appName, replacesId, appIcon, summary, body, actions, hints: hints as Record<string, unknown>, expireTimeout };
 }
 
-export function notificationClosed(bus: Bus, id: number, reason: CloseReason): void {
+export function notificationClosed(bus: NotifydBus, id: number, reason: CloseReason): void {
 	bus.emitSignal(path, name, 'NotificationClosed', 'uu', [id, reason]);
 }
 
-export function actionInvoked(bus: Bus, id: number, action: string): void {
+export function actionInvoked(bus: NotifydBus, id: number, action: string): void {
 	bus.emitSignal(path, name, 'ActionInvoked', 'us', [id, action]);
 }
 
 export async function registerNotifyd(
-	bus: Bus,
+	bus: NotifydBus,
 	daemon: XfceNotifyDaemon,
 	onQuit: () => void,
 	log?: XfceNotifyLog,
@@ -109,4 +111,119 @@ export async function registerNotifyd(
 		await dispose();
 		throw error;
 	}
+}
+
+// A dedicated DBusClient from the native port host. Only server-side export
+// and name ownership are adapted here; transport, auth, routing and wire
+// encoding/decoding are the existing bus owner's implementation.
+export interface NotifydMessage {
+	type: number;
+	flags: number;
+	serial: number;
+	fields: Map<number, Variant>;
+}
+export interface NotifydPeer {
+	busCall(member: string, signature?: string, values?: unknown[]): Promise<unknown[]>;
+	onMessage(listener: (message: NotifydMessage) => void): Unsubscribe;
+	reply(message: NotifydMessage, signature?: string, values?: unknown[], errorName?: string): void;
+	signal(message: { path: string; interface: string; member: string; signature: string; values: unknown[] }): void;
+	close(): void;
+}
+
+interface Exported {
+	handlers: Record<string, BusHandler>;
+	methods: Record<string, { inSignature: string; outSignature: string }>;
+	xml: string;
+}
+
+export function createNotifydBus(peer: NotifydPeer, readBody: (message: NotifydMessage) => unknown[], onNameLost: () => void): NotifydBus & { dispose(): void } {
+	const objects = new Map<string, Map<string, Exported>>();
+	const owned = new Set<string>();
+	let disposed = false;
+	const errorPrefix = 'org.freedesktop.DBus.Error.';
+
+	async function dispatch(message: NotifydMessage): Promise<void> {
+		const field = (number: number) => message.fields.get(number)?.value;
+		if (disposed) return;
+		if (message.type === 4 && field(2) === 'org.freedesktop.DBus' && field(3) === 'NameLost') {
+			const [lost] = readBody(message);
+			if (typeof lost === 'string' && owned.delete(lost)) onNameLost();
+			return;
+		}
+		if (message.type !== 1) return;
+		const object = objects.get(String(field(1)));
+		const iface = field(2);
+		const member = String(field(3));
+		const signature = field(8) ?? '';
+		const respond = (sig: string, values: unknown[], error?: string) => {
+			if (!disposed && !(message.flags & 1)) peer.reply(message, sig, values, error);
+		};
+		const fail = (code: string, reason: string) => respond('s', [reason], errorPrefix + code);
+		if (!object) { fail('UnknownObject', 'Unknown notifyd object'); return; }
+		try {
+			if (iface === 'org.freedesktop.DBus.Introspectable' && member === 'Introspect') {
+				if (signature !== '') { fail('InvalidArgs', 'Invalid method signature'); return; }
+				const standard = '<interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg name="xml_data" type="s" direction="out"/></method></interface>' +
+					'<interface name="org.freedesktop.DBus.Peer"><method name="Ping"/></interface>';
+				respond('s', ['<node>' + [...object.values()].map(e => e.xml).join('') + standard + '</node>']);
+				return;
+			}
+			if (iface === 'org.freedesktop.DBus.Peer' && member === 'Ping') {
+				if (signature !== '') { fail('InvalidArgs', 'Invalid method signature'); return; }
+				respond('', []);
+				return;
+			}
+			const exported = typeof iface === 'string' ? object.get(iface) :
+				[...object.values()].find(entry => Object.hasOwn(entry.methods, member));
+			const method = exported && Object.hasOwn(exported.methods, member) ? exported.methods[member] : undefined;
+			if (!method || !exported) { fail('UnknownMethod', 'Unknown method ' + member); return; }
+			if (signature !== method.inSignature) { fail('InvalidArgs', 'Invalid method signature'); return; }
+			const sender = field(7);
+			const values = await exported.handlers[member](readBody(message), typeof sender === 'string' ? sender : undefined);
+			respond(method.outSignature, values);
+		} catch (error) {
+			const remoteName = error && typeof error === 'object' && 'dbusName' in error && typeof error.dbusName === 'string'
+				? error.dbusName : errorPrefix + 'Failed';
+			respond('s', [error instanceof Error ? error.message : String(error)], remoteName);
+		}
+	}
+
+	const unsubscribe = peer.onMessage(message => {
+		void dispatch(message).catch(error => console.error('notifyd D-Bus:', error));
+	});
+	return {
+		exportObject(path, iface, handlers, options) {
+			if (!options || !options.introspectionXml) throw new Error('notifyd requires typed D-Bus exports');
+			let interfaces = objects.get(path);
+			if (!interfaces) {
+				interfaces = new Map();
+				objects.set(path, interfaces);
+			}
+			if (interfaces.has(iface)) throw new Error('Duplicate notifyd D-Bus interface: ' + iface);
+			interfaces.set(iface, { handlers, methods: options.methods, xml: options.introspectionXml });
+			return () => {
+				interfaces.delete(iface);
+				if (!interfaces.size) objects.delete(path);
+			};
+		},
+		emitSignal(path, iface, member, signature, values) {
+			if (!disposed) peer.signal({ path, interface: iface, member, signature, values });
+		},
+		async requestName(name) {
+			// DBUS_NAME_FLAG_DO_NOT_QUEUE. Never wait behind the wasm daemon.
+			const [result] = await peer.busCall('RequestName', 'su', [name, 4]);
+			if (result !== 1 && result !== 4) throw new Error('Native notifyd could not own ' + name);
+			owned.add(name);
+		},
+		async releaseName(name) {
+			owned.delete(name);
+			await peer.busCall('ReleaseName', 's', [name]);
+		},
+		dispose() {
+			disposed = true;
+			unsubscribe();
+			objects.clear();
+			owned.clear();
+		},
+	};
 }
