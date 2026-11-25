@@ -33,7 +33,7 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 	};
 	let pid=100;
 	const facade=await startKernelWorker({
-		programs:{test:{script:'test.js',factory:'Test'},gui:{script:'test.js',factory:'Test',display:true},host:{host:true}},
+		programs:{test:{script:'test.js',factory:'Test'},gui:{script:'test.js',factory:'Test',display:true},host:{host:true,runtimes:{host:'wasm'}}},
 		log:text=>logs.push(text),
 		rootfs:{buffer:new SharedArrayBuffer(16),index:{files:[]}},
 		fs:{genBuffer:new SharedArrayBuffer(4),mounts:()=>[],hold:()=>true,releaseAll:p=>released.push(p),request:()=>({value:42})},
@@ -43,7 +43,7 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 			port2.onmessage=({data})=>port2.postMessage(data);
 			return {key:1,port:port1};
 		},disconnect(){}},
-		system:{bootTime:Date.now(),display:()=>({width:800,height:600}),hostProcesses:()=>[],hostSignal:()=>false},
+		system:{bootTime:Date.now(),display:()=>({width:800,height:600}),hostProcesses:()=>[{pid:88,ppid:0,pgid:88,argv:['dsh','-i'],execPath:'/bin/dsh',startTime:1,runtime:'js'}],hostSignal:()=>false},
 		host:{spawn(proc,init){hostProcs.push({proc,init});},signal(){},reaped(){}},
 		allocPid:()=>++pid,
 		pthreadUrl:'pthread-port.js'
@@ -63,9 +63,27 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 	};
 	const spec=program=>({program,path:'/bin/'+program,argv:[program],envp:[],cwd:'/'});
 	try {
+		const read=async(path,caller=0)=>new TextDecoder().decode(await facade.readProc('read',path,caller));
+		const exited=[];
+		const task=await facade.registerPageProcess({argv:['xfce4-taskmanager'],path:'/usr/bin/xfce4-taskmanager',runtime:'js'},{onExit:(code,signal)=>exited.push([code,signal])});
+		assert.ok(task > 100);
+		assert.equal(facade.procs.get(task).runtime,'js');
+		assert.match(await read('/proc/self/status',task),/^VibeosRuntime:\tjs$/m);
+		assert.equal(await read('/proc/'+task+'/comm'),'xfce4-taskmanag\n');
+		assert.equal(await read('/proc/'+task+'/cmdline'),'xfce4-taskmanager\0');
+		assert.match(await read('/proc/'+task+'/stat'),/^\d+ \(xfce4-taskmanag\)/);
+		assert.equal(await facade.readProc('readlink','/proc/'+task+'/exe'),'/usr/bin/xfce4-taskmanager');
+		assert.match(await read('/proc/88/status'),/^VibeosRuntime:\tjs$/m);
+		assert.equal(await facade.killAcknowledged(task,15),0);
+		assert.equal(await facade.exited(task),15);
+		assert.deepEqual(exited,[[0,15]]);
+		assert.equal(await facade.unregisterPageProcess(task),false);
+		await assert.rejects(read('/proc/'+task+'/status'),/errno 44/);
 		const lines=[];
 		const first=facade.spawnPage(spec('test'),{onOutput:(fd,text)=>lines.push({fd,text})});
-		assert.equal(first,101);
+		assert.equal(first,102);
+		assert.equal(facade.procs.get(first).runtime,'wasm');
+		assert.match(await read('/proc/'+first+'/status'),/^VibeosRuntime:\twasm$/m);
 		assert.equal(facade.procs.get(first).name,'test');
 		const p=await until(()=>spawned.find(p=>p.init.pid===first));
 		const port=p.init.kernelPort;
@@ -107,6 +125,7 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 		const hp=facade.spawnPage(spec('host'));
 		const entry=await until(()=>hostProcs.find(h=>h.proc.pid===hp));
 		assert.equal(entry.proc,facade.procs.get(hp));
+		assert.match(await read('/proc/'+hp+'/status'),/^VibeosRuntime:\twasm$/m);
 		assert.deepEqual((await facade.hostCall(entry.proc,{op:19})).value,0);
 		facade.hostExit(entry.proc,0);
 		assert.equal(await facade.exited(hp),0);

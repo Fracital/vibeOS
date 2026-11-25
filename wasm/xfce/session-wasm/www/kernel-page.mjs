@@ -20,6 +20,7 @@ export async function startKernelWorker(options, {
 	const send = (msg,transfer)=>worker.postMessage(msg,transfer);
 	const procs = new Map();
 	const output = new Map();
+	const pageCallbacks = new Map();
 	const waiters = new Map();
 	const listeners = new Set();
 	const events = [];
@@ -77,6 +78,9 @@ export async function startKernelWorker(options, {
 		proc.status=signal ? signal&255 : (code&255)<<8;
 		proc.inbox=null;
 		output.delete(pid);
+		const callbacks=pageCallbacks.get(pid);
+		pageCallbacks.delete(pid);
+		try {callbacks?.onExit?.(code,signal);} catch(error) {log('kernel: FAIL page process exit '+error.message);}
 		for(const resolve of waiters.get(pid) || [])resolve(proc.status);
 		waiters.delete(pid);
 	}
@@ -124,15 +128,26 @@ export async function startKernelWorker(options, {
 		procs,events,transcripts,modules,newPid,
 		transcriptText: ProcKernel.prototype.transcriptText,
 		procfs:{pageProcesses:{push:proc=>{fire('addPageProcess',[proc]);}}},
+		async registerPageProcess(spec,callbacks={}) {
+			const pid=spec.fixedPid || newPid();
+			if(procs.has(pid))throw new Error('page process PID already used');
+			pageCallbacks.set(pid,callbacks);
+			try {
+				return await rpc.call('registerPageProcess',[{...spec,fixedPid:pid}]);
+			} catch(error) {pageCallbacks.delete(pid);throw error;}
+		},
+		unregisterPageProcess: (pid,code=0,signal=0)=>rpc.call('unregisterPageProcess',[pid,code,signal]),
 		subscribe(cb) { listeners.add(cb);return ()=>listeners.delete(cb); },
 		listenNativeIce: ice.listenNativeIce,
+		readProc: (op,path,caller=0)=>rpc.call('procRead',[op,path,caller]),
+		killAcknowledged: (pid,sig)=>rpc.call('kill',[pid,sig]),
 		spawnPage(spec,{tty=null,pipe=null,onOutput=null}={}) {
 			if(closed)throw new Error('kernel Worker is closed');
 			const pid=spec.fixedPid && !procs.has(spec.fixedPid) ? spec.fixedPid : newPid();
 			const program=programs[spec.program];
 			if(!program) return -E.ENOENT;
 			const name=program.host ? spec.path.split('/').pop() : spec.program;
-			updateProc({pid,ppid:0,hostPpid:spec.hostPpid,name,argv:spec.argv,pgid:pid,sid:pid,exited:false,host:!!program.host,displayClient:!!program.display});
+			updateProc({pid,ppid:0,hostPpid:spec.hostPpid,name,argv:spec.argv,pgid:pid,sid:pid,exited:false,host:!!program.host,displayClient:!!program.display,runtime:program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm')});
 			output.set(pid,{tty,pipe,onOutput});
 			void rpc.call('spawnPage',[{...spec,fixedPid:pid},{tty:tty && {rows:tty.rows,cols:tty.cols},pipe:!!pipe,output:!!onOutput}]).then(actual=>{
 				if(actual===pid)return;
@@ -198,6 +213,7 @@ export async function startKernelWorker(options, {
 				} else cb?.onOutput?.(msg.fd,msg.text);
 				break;
 			}
+			case 'page-process-signal': pageCallbacks.get(msg.pid)?.onSignal?.(msg.signal);break;
 			case 'host-spawn': host?.spawn(updateProc(msg.proc),msg.init);break;
 			case 'host-signal': host?.signal(procs.get(msg.pid),msg.signal);break;
 			case 'host-reaped': host?.reaped(procs.get(msg.pid));break;

@@ -23,7 +23,7 @@
 //    control signals reach the native process;
 //  - ps, pgrep and kill see the session's processes (src/dom/processTools.ts).
 import type { ProcessManager } from '@nightnetwork/dusk';
-import { getKernel, KERNEL_ENV, KERNEL_HOME, KERNEL_SHELL, type VibeKernel } from './kernel';
+import { getKernel, KERNEL_ENV, KERNEL_HOME, KERNEL_SHELL, runtimeManager, type ProcessRuntime, type VibeKernel } from './kernel';
 import { createKernelFs, createNativeFs, kernelFsWanted, NATIVE_HOME, NATIVE_TMP, type NativeFsServer, type NativeSkel } from './nativeFs';
 import { SIGNALS } from './jobControl';
 import { setForeignProcessSource, type ForeignProcess } from './processTools';
@@ -119,6 +119,7 @@ interface Bridge {
 export interface VibeosNativeHost {
 	attachSession(options: { log: (line: string) => void; skel: NativeSkel; home: string }): Promise<NativeFsServer>;
 	commands(): string[];
+	commandRuntimes(): Record<string, ProcessRuntime>;
 	kernelHost: {
 		spawn(proc: NativeProc, init: NativeInit): void;
 		signal(proc: NativeProc, signal: number): void;
@@ -127,7 +128,7 @@ export interface VibeosNativeHost {
 	allocPid(): number;
 	kernelStarted(kernel: NativeKernel): void;
 	// the vibeOS kernel's processes, for the session's /proc (kernel-proc.mjs)
-	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number }>;
+	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number; runtime: ProcessRuntime }>;
 	// a signal to one of those processes (kill () in the session of a pid
 	// that /proc lists, xfce4-taskmanager's End and Kill); false if none
 	signal(pid: number, signal: number): boolean;
@@ -629,6 +630,7 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 		for (const name of Object.keys(table)) {
 			if (notCommands.has(name) || !/^[a-z0-9][a-z0-9._+-]*$/i.test(name)) continue;
 			manager.registerStreamingHostBinary(name, nativeCommand(kernel, name));
+			runtimeManager(manager).setBinaryRuntime(name, 'wasm');
 			manager.registerAlias('/bin/' + name, name);
 			nativeCommands.add(name);
 		}
@@ -692,6 +694,9 @@ export const installNativeHost = (): void => {
 			return files;
 		},
 		commands: () => (vibe ? hostCommandNames(vibe) : []),
+		commandRuntimes: () => vibe ? Object.fromEntries(hostCommandNames(vibe).map(name => [
+			name, runtimeManager(vibe!.manager).runtimeForBinary('/bin/' + name)
+		])) : {},
 		kernelHost,
 		allocPid: () => {
 			if (!vibe) throw Error('the vibeOS kernel is not running');
@@ -701,7 +706,7 @@ export const installNativeHost = (): void => {
 			nativeKernel = kernel;
 		},
 		processes: () =>
-			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime })) : [],
+			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime, runtime: p.runtime })) : [],
 		signal: (pid, signal) => {
 			if (!vibe || !vibe.processes().some((p) => p.pid === pid)) return false;
 			if (signal === 0) return true;

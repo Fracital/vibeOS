@@ -61,6 +61,20 @@ const fillWorkarea = (element: HTMLElement): void => {
 // The Default theme title bar is 30px; xfwm4 pixmap themes use their title-3 image height.
 let xfwmEngine: XfwmEngine | null = null;
 const titlebarHeight = (): number => xfwmEngine?.frameTop() ?? 30;
+
+// Keep HTML process registration separate from window placement and focus.
+const trackHtmlWindowProcess = (spec: WindowSpec, close: () => void): (() => void) => {
+	let live = true;
+	let release: (() => void) | undefined;
+	// vgtk service instances and native GTK frames have their own PIDs.
+	if(nativeEnabled && spec.appId && !spec.appId.startsWith('native-')) {
+		void import('./nativeSession').then(session => {
+			if(live)release = session.trackPageWindowProcess([spec.appId!],close);
+		}).catch(console.error);
+	}
+	return () => {live = false;release?.();};
+};
+
 const defaultWallpaper = 'wallpapers/a.png';
 const wallpaperKey = 'vibeos.wallpaper';
 const webLaunchersKey = 'vibeos.docklike.webapps.v1';
@@ -564,9 +578,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		window.addEventListener('blur', onHostBlur);
 		let onDestroy: void | (() => void);
 		let closed = false;
-		const close = () => {
-			if(closed || (spec.beforeClose && spec.beforeClose() === false))return;
+		const close = (force = false) => {
+			if(closed || (!force && spec.beforeClose && spec.beforeClose() === false))return;
 			closed = true;
+			releaseProcess();
 			try { onDestroy?.(); } finally {
 				windowGeometryObserver.disconnect();
 				windowMenu?.dispose();
@@ -587,6 +602,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
 			docklike?.refreshAll();
 		};
+		const releaseProcess = trackHtmlWindowProcess(spec, () => close(true));
 		const minimize = () => {
 			if(closed || minimized)return;
 			minimized = true;

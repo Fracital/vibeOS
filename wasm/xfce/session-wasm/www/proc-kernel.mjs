@@ -263,6 +263,7 @@ export class ProcKernel {
 		const program = this.programs[programKey];
 		// a host program is named by its command, not by the descriptor
 		const name = program.host ? commandPath.slice(commandPath.lastIndexOf('/') + 1) || programKey : programKey;
+		const runtime = program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm');
 		const parent = ppid ? this.procs.get(ppid) : this.page;
 		let proc;
 		if(pid) {
@@ -283,6 +284,8 @@ export class ProcKernel {
 		}
 		proc.argv = argv && argv.length ? argv : [name];
 		proc.path = commandPath;
+		proc.runtime = runtime;
+		proc.host = false;
 		// a vfork () child that execs keeps the time it started
 		proc.started ??= Date.now();
 		// exec: caught signals return to the default, ignored ones stay
@@ -321,7 +324,7 @@ export class ProcKernel {
 			if(at > 0)env[e.slice(0, at)] = e.slice(at + 1);
 		});
 		if(program.entry)env.VIBEOS_PROGRAM = program.entry;
-		this.event('spawn', { pid, ppid, name, argv: proc.argv, pgid: proc.pgid, sid: proc.sid });
+		this.event('spawn', { pid, ppid, name, argv: proc.argv, pgid: proc.pgid, sid: proc.sid, runtime });
 		this.log(`kernel: spawn ${name} pid ${pid} (parent ${ppid}) argv ${JSON.stringify(proc.argv)}`);
 		const onMessage = (msg)=>{
 			try {
@@ -369,6 +372,28 @@ export class ProcKernel {
 		proc.worker.onerror = (e)=>this.log(`kernel: FAIL worker ${name} ${e.message}`);
 		proc.worker.postMessage(init);
 		return pid;
+	}
+
+	// Page/JS service instances have actual kernel PIDs and wait status.
+	// Their controller owns the implementation, not a second process table.
+	registerPageProcess({argv, runtime = 'js', fixedPid = 0, path = null}, callbacks = {}) {
+		if(!Array.isArray(argv) || !argv.length || !argv[0] || !['js','wasm'].includes(runtime))
+			throw new Error('invalid page process');
+		const pid = fixedPid || this.newPid();
+		if(this.procs.has(pid))throw new Error('page process PID already used');
+		const name = String(argv[0]).split('/').pop();
+		const proc = this.newProc({pid, ppid:0, pgid:pid, sid:pid, name, argv:argv.map(String),
+			path:path || null, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks});
+		this.procs.set(pid, proc);
+		this.event('spawn', {pid,ppid:0,pgid:pid,sid:pid,name,argv:proc.argv,runtime});
+		return pid;
+	}
+
+	unregisterPageProcess(pid, code = 0, signal = 0) {
+		const proc = this.procs.get(pid);
+		if(!proc?.pageManaged || proc.exited)return false;
+		this.reap(proc, code, signal);
+		return true;
 	}
 
 	// ---- host processes ----
@@ -505,6 +530,11 @@ export class ProcKernel {
 		if(proc == null || proc.exited || proc.page)return -E.ESRCH;
 		this.event('signal', { pid: proc.pid, signal: sig });
 		if(sig === 0)return 0;
+		if(proc.pageManaged) {
+			if(sig === SIGKILL || terminate.has(sig) || core.has(sig))this.reap(proc,0,sig);
+			else proc.pageCallbacks?.onSignal?.(sig);
+			return 0;
+		}
 		if(proc.placeholder) {
 			// a vfork () child shares its parent's memory and runs the
 			// parent's code until it execs; it keeps the signal for then
@@ -1370,6 +1400,9 @@ export class ProcKernel {
 		proc.exited = true;
 		proc.status = signal ? signal & 0xff : (code & 0xff) << 8;
 		this.event('exit', { pid: proc.pid, name: proc.name, code, signal });
+		if(proc.pageManaged) {
+			try { proc.pageCallbacks?.onExit?.(code,signal); } catch(error) { this.log('kernel: FAIL page process exit '+error.message); }
+		}
 		this.log(`kernel: ${proc.name}[${proc.pid}] ${signal ? `killed by signal ${signal & 0x7f}` : `exited with status ${code}`}`);
 		if(proc.retry)clearTimeout(proc.retry);
 		if(proc.nativeShellUnsubscribe) {

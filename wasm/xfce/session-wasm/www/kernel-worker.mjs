@@ -9,7 +9,7 @@ const O_WRONLY = 1, O_RDWR = 2, O_NOCTTY = 0o400, OPOST = 1;
 const summary = p=>({
 	pid: p.pid, ppid: p.ppid, hostPpid: p.hostPpid, name: p.name, argv: p.argv,
 	pgid: p.pgid, sid: p.sid, path: p.path, host: p.host, hostPath: p.hostPath,
-	displayClient: !!p.display, exited: p.exited, placeholder: p.placeholder, status: p.status
+	displayClient: !!p.display, runtime:p.runtime, pageManaged:!!p.pageManaged, exited: p.exited, placeholder: p.placeholder, status: p.status
 });
 
 export function createKernelWorkerRuntime(send, config) {
@@ -131,7 +131,10 @@ export function createKernelWorkerRuntime(send, config) {
 	Object.assign(handlers, ice.handlers, {
 		spawnPage,
 		kill: (pid,sig)=>kernel.kill(pid,sig),
+		procRead: (op,path,caller=0)=>kernel.procfs.readPage(op,path,caller),
 		addPageProcess: proc=>kernel.procfs.pageProcesses.push(proc),
+		registerPageProcess: spec=>kernel.registerPageProcess(spec,{onSignal:signal=>emit('page-process-signal',{pid:spec.fixedPid,signal})}),
+		unregisterPageProcess: (pid,code,signal)=>kernel.unregisterPageProcess(pid,code,signal),
 		seedModule: (url,module)=>{ if(!kernel.modules.has(url))kernel.modules.set(url,Promise.resolve(module)); },
 		hostCall: (pid,msg)=>kernel.hostCall(kernel.procs.get(pid) || {exited:true},msg),
 		hostExit: (pid,code,signal)=>kernel.hostExit(kernel.procs.get(pid),code,signal),

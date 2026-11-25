@@ -8,7 +8,7 @@
 // fail closed.
 import { createHash } from 'node:crypto';
 
-export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v1';
+export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v2-runtime';
 const expectedSha256 = '20da7079d741ed990b736e0bc4fa5451b6e2af5aeced596a1788008d548020be';
 const original =
 	'  const persistent = ((options == null ? void 0 : options.fs) ?? "tfs") === "memory" ? createMemoryBackend() : await createTfsBackend();';
@@ -30,7 +30,27 @@ export const patchDuskBackend = (source) => {
 		!after.includes('const engineHolder = { engine: null };')
 	)
 		throw Error('Dusk bootRepl context changed; refusing to patch the persistent mount.');
-	const patched = source.slice(0, index) + replacement + source.slice(index + original.length);
+	let patched = source.slice(0, index) + replacement + source.slice(index + original.length);
+	// Dusk 1.0.1 resolves aliases and shell wrappers before allocating
+	// its process record. Record the declared executable runtime there,
+	// not from the name displayed by ps. SpiderMonkey's JS engine being
+	// wasm does not make a JavaScript guest command a wasm program.
+	const replace = (before, after, count = 1) => {
+		if(patched.split(before).length - 1 !== count)throw Error('Dusk process runtime anchor changed: ' + before);
+		patched = patched.split(before).join(after);
+	};
+	replace('    __publicField(this, "processes", /* @__PURE__ */ new Map());',
+		'    __publicField(this, "processes", /* @__PURE__ */ new Map());\n    this.binaryRuntimes = new Map();');
+	replace('  registerBinary(name, jsSource) {',
+		'  runtimeForBinary(name) {\n    return this.binaryRuntimes.get(this.resolveAlias(name, []).cmd) || "js";\n  }\n  setBinaryRuntime(name, runtime) {\n    if (runtime !== "js" && runtime !== "wasm") throw Error("invalid process runtime");\n    this.binaryRuntimes.set(name, runtime);\n  }\n  registerBinary(name, jsSource) {');
+	replace('      execPath: r.execPath,','      execPath: r.execPath,\n      runtime: r.runtime,');
+	replace('execPath: cmd,','execPath: cmd, runtime: this.runtimeForBinary(cmd),',3);
+	replace('execPath: "/bin/node",\n      env,','execPath: "/bin/node", runtime: "js",\n      env,');
+	replace('execPath: "/bin/node",\n              env,','execPath: "/bin/node", runtime: "js",\n              env,');
+	replace('    this.registerLazyBinary("/bin/python", loadPython);',
+		'    this.registerLazyBinary("/bin/python", loadPython);\n    this.setBinaryRuntime("/bin/python", "wasm");\n    this.setBinaryRuntime("/bin/python3", "wasm");');
+	replace('    for (const [name, src] of Object.entries(BUILTIN_BINARIES)) {',
+		'    for (const name of ["/bin/dpm", "/bin/npm", "/bin/pnpm", "/bin/npx", "/bin/dpx"]) this.setBinaryRuntime(name, "wasm");\n    for (const [name, src] of Object.entries(BUILTIN_BINARIES)) {');
 	if (patched.length > 25 * 1024 * 1024 || patched === source)
 		throw Error('Patched Dusk bundle failed safety checks.');
 	return { patched, upstreamSha256: expectedSha256, patchedSha256: sha256(patched) };

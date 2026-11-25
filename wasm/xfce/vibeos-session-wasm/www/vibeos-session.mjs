@@ -378,7 +378,8 @@ function processes() {
 		name: p.name,
 		argv: [...(p.argv || [])],
 		display: !!p.displayClient,
-		host: !!p.host
+		host: !!p.host,
+		runtime: p.runtime
 	}));
 }
 
@@ -543,8 +544,8 @@ async function main() {
 	if(nativeHost) {
 		// the vibeOS kernel's file system; a home directory that has no
 		// XDG directories yet gets those of /etc/skel
-		programs[hostProgram] = { host: true };
 		files = await nativeHost.attachSession({ log, skel: skel(), home });
+		programs[hostProgram] = { host: true, runtimes: nativeHost.commandRuntimes?.() || {} };
 		publishHostCommands(nativeHost.commands());
 		log(`vibeos-session: on the vibeOS kernel: ${home} and /tmp are its files, the shell is dsh`);
 	} else {
@@ -591,7 +592,7 @@ async function main() {
 	}
 	// with ?wm=1 the window manager is vibeOS's xfwm4 port on the parent
 	// page (src/dom/gtkWm.ts): a process of the system without a program
-	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'] });
+	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'], runtime:'js' });
 	if(nativeHost)nativeHost.kernelStarted(kernel);
 	kernel.subscribe((e)=>{
 		if(e.kind !== 'exit')return;
@@ -628,6 +629,8 @@ const api = {
 	spawn,
 	run,
 	processes,
+	registerPageProcess: (spec,callbacks)=>Promise.resolve(kernel.registerPageProcess(spec,callbacks)),
+	unregisterPageProcess: (pid,code=0,signal=0)=>Promise.resolve(kernel.unregisterPageProcess(pid,code,signal)),
 	kill,
 	onExit,
 	programKind,
