@@ -1,0 +1,122 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+
+// Node strips the TS types; resolve the extensionless desktop imports as Astro does.
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier === './clipboardStore') return nextResolve('./clipboardStore.ts', context);
+		return nextResolve(specifier, context);
+	},
+});
+const { ClipboardStore, staticSelection, selectionText, readSelectionText } = await import('../src/dom/clipboardStore.ts');
+const { ClipboardPage } = await import('../src/dom/clipboardPage.ts');
+const offer = (store, selection, id, text) =>
+	store.claim(selection, staticSelection(id, 1234, new Map([['text/plain', selectionText(text, 'text/plain')]])));
+
+test('primary and clipboard are independent, including empty text', async () => {
+	const store = new ClipboardStore();
+	offer(store, 'PRIMARY', 'first', 'primary');
+	offer(store, 'CLIPBOARD', 'second', '');
+	assert.equal(await readSelectionText(store), '');
+	assert.equal(await readSelectionText(store, 'PRIMARY'), 'primary');
+	assert.equal(store.release('CLIPBOARD', 'first'), false);
+	store.releaseOwner('second');
+	assert.equal(await readSelectionText(store), null);
+	assert.equal(await readSelectionText(store, 'PRIMARY'), 'primary');
+});
+
+test('selection targets and timestamp use portable atoms and 32-bit values', async () => {
+	const store = new ClipboardStore();
+	offer(store, 'CLIPBOARD', 'first', 'unicode: \u00e9');
+	const targets = await store.convert('CLIPBOARD', 'TARGETS');
+	assert.equal(targets.type, 'ATOM');
+	assert.equal(targets.format, 32);
+	assert.deepEqual(targets.atoms, ['TARGETS', 'TIMESTAMP', 'text/plain', 'UTF8_STRING', 'TEXT', 'text/plain;charset=utf-8']);
+	const stamp = await store.convert('CLIPBOARD', 'TIMESTAMP');
+	assert.equal(new DataView(stamp.bytes.buffer).getUint32(0, true), 1234);
+	assert.equal(await readSelectionText(store), 'unicode: \u00e9');
+});
+
+test('old owners receive clear and in-flight replies cannot replace a new owner', async () => {
+	const store = new ClipboardStore();
+	let resolve;
+	const cleared = [];
+	const old = store.claim('CLIPBOARD', {
+		id: 'gtk:1', timestamp: 1, targets: ['UTF8_STRING'],
+		convert: () => new Promise((done) => { resolve = done; }),
+		clear: (selection) => cleared.push(selection),
+	});
+	const pending = store.convert('CLIPBOARD', 'UTF8_STRING');
+	offer(store, 'CLIPBOARD', 'gtk:2', 'new');
+	resolve(selectionText('old'));
+	assert.equal(await pending, null);
+	assert.deepEqual(cleared, ['CLIPBOARD']);
+	assert.equal(store.release('CLIPBOARD', 'gtk:1', old.generation), false);
+	assert.equal(await readSelectionText(store), 'new');
+});
+
+test('PNG is copied as bytes and URI lists become text paths', async () => {
+	const store = new ClipboardStore();
+	const bytes = new Uint8Array([137, 80, 78, 71]);
+	store.claim('CLIPBOARD', staticSelection('gtk:thunar', 1, new Map([
+		['image/png', { type: 'image/png', format: 8, bytes }],
+		['text/uri-list', selectionText('file:///home/a%20b\r\n# comment\r\nfile:///tmp/c\r\n', 'text/uri-list')],
+	])));
+	bytes[0] = 0;
+	const png = await store.convert('CLIPBOARD', 'image/png');
+	assert.deepEqual([...png.bytes], [137, 80, 78, 71]);
+	png.bytes[0] = 0;
+	assert.equal((await store.convert('CLIPBOARD', 'image/png')).bytes[0], 137);
+	assert.equal(await readSelectionText(store), '/home/a b\n/tmp/c');
+});
+
+test('DOM paste imports text and system read failures preserve the shared store', async () => {
+	const store = new ClipboardStore();
+	const page = new ClipboardPage(store, () => ({
+		read: async () => { throw Error('denied'); },
+		writeText: async () => { throw Error('denied'); },
+	}));
+	assert.equal(await page.copyText('internal'), false);
+	assert.equal(await page.pasteText(), 'internal');
+	assert.equal(await page.importPaste({ types: ['text/plain'], getData: () => 'external', files: [] }), true);
+	assert.equal(await readSelectionText(store), 'external');
+});
+
+test('a delayed system read cannot overwrite a newer copy', async () => {
+	const store = new ClipboardStore();
+	let resolve;
+	const page = new ClipboardPage(store, () => ({ readText: () => new Promise((done) => { resolve = done; }) }));
+	const pending = page.importSystem();
+	offer(store, 'CLIPBOARD', 'gtk:new', 'new');
+	resolve('old');
+	assert.equal(await pending, false);
+	assert.equal(await readSelectionText(store), 'new');
+});
+
+test('deferred browser write starts in the gesture and resolves on a GTK claim', async () => {
+	const store = new ClipboardStore();
+	const original = globalThis.ClipboardItem;
+	globalThis.ClipboardItem = class {
+		constructor(items) { this.items = items; }
+	};
+	try {
+		let started = false;
+		let output;
+		const page = new ClipboardPage(store, () => ({
+			async write(items) {
+				started = true;
+				output = await (await items[0].items['text/plain']).text();
+			},
+		}));
+		const writing = page.armTextCopy();
+		assert.equal(started, true);
+		offer(store, 'PRIMARY', 'gtk:other', 'not copied');
+		offer(store, 'CLIPBOARD', 'gtk:1', 'copied');
+		assert.equal(await writing, true);
+		assert.equal(output, 'copied');
+	} finally {
+		if (original === undefined) delete globalThis.ClipboardItem;
+		else globalThis.ClipboardItem = original;
+	}
+});
