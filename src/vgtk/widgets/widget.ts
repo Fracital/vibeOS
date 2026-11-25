@@ -42,7 +42,8 @@ export class GtkWidget extends GObject {
 		this.element.classList.add('g-' + node);
 		this.element.setAttribute('data-vgtk', '');
 		installStructureStyles(this.element.ownerDocument);
-		this.element.style.boxSizing = 'border-box';
+		// GTK CSS minima describe the content area (gtk_css_gadget_get_preferred_size).
+		this.element.style.boxSizing = 'content-box';
 		for (const key of [...Object.keys(defaults), 'tooltip-text', 'name']) {
 			this.applyWidgetProperty(key, this.getProperty(key));
 		}
@@ -141,7 +142,7 @@ export class GtkWidget extends GObject {
 
 	sizeAllocate(allocation: Allocation): void {
 		Object.assign(this.element.style, {
-			position: 'absolute', left: allocation.x + 'px', top: allocation.y + 'px',
+			position: 'absolute', boxSizing: 'border-box', left: allocation.x + 'px', top: allocation.y + 'px',
 			width: Math.max(0, allocation.width) + 'px', height: Math.max(0, allocation.height) + 'px',
 		});
 		this.emit('size-allocate', allocation);

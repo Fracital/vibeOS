@@ -33,3 +33,4 @@ export * from './theme/engine';
 export * from './widgets/chooser';
 export * from './widgets/inputGrab';
 export * from './widgets/drag';
+export * from './theme/fontMetrics';

@@ -58,3 +58,18 @@ compiler reports 39 unresolved declarations/resources including missing
 Arc thumbnail-frame.png. The fixture-specific structural reset and
 ThemeEngine are not yet the production theme path. This is one widget
 fixture only, not every port window, menu, popup or preferences page.
+
+Content-box minima and SFNT line metrics diagnostic: all five logical
+widget allocations now exactly match in all four cells (17, 28, 28,
+28, 21 pixels). The full-window gate remains failing:
+
+| Engine | Scale | Differing pixels | Total |
+| --- | --- | --- | --- |
+| Chromium | 1 | 4224 | 70400 |
+| Chromium | 2 | 15045 | 281600 |
+| Firefox | 1 | 3587 | 70400 |
+| Firefox | 2 | 12301 | 281600 |
+
+39 unsupported declarations remain. This is the original d8f6bd5 fixture
+diagnostic, not a real component parity result. Raw evidence is in
+.parity/vgtk-pixel/results; the prior run is in results-before-metrics.
