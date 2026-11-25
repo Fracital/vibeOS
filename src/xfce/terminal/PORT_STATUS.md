@@ -202,3 +202,23 @@ legacy string transforms, enum-name storage, typed uint/double/bool/string
 writes, notifications and old palette migration. The fixture tests pass
 2/2 with strict TypeScript. Actual Xfconf daemon integration and resource
 lookup/RC parsing remain unverified.
+
+### Screen command and title helpers
+
+`screen-command.ts` ports terminal-screen.c shell discovery, explicit
+command/argv[0] semantics, environment filtering, title substitutions and
+hold/relaunch wait-status messages. Two model tests pass; combined options
+and preferences suite 5/5. Requested the exact executable/argv[0] and guest
+identity/access contracts, as a real login shell cannot be started by
+substituting the browser or host environment.
+
+### Current integration gate
+
+Native activation remains disabled. The shared guest PTY provider,
+clipboard bridge, Pango/Cairo text rasterizer and FriBidi provider are not
+available on the merged vgtk revision. No browser parity claim: the
+unfocused cursor and input regressions have Node-level tests only. The
+screen model and native application are incomplete, including remaining
+VTE command paths, storage backend fidelity, GTK view and dialog wiring,
+and end-to-end launch. All pixel gates must use the real frozen
+ref-aefc3ef session in Chromium and Firefox, at 1x and 2x.
