@@ -78,3 +78,17 @@ uninitialized action as originally hypothesized.
 - textIterAdapter.ts bridges still-missing GtkTextIter operations; Intl
   segmentation, line boundaries and visible search are provisional,
   not Pango equivalence. Exact API requested from port-vgtk.
+
+### Stage 1a: GtkSourceBuffer partial translation
+
+- gtksourcebuffer.ts subclasses actual vgtk GtkTextBuffer: bracket matching
+  (context masks, scan limit, left/right precedence), delayed matching tags,
+  context class toggles, selection preservation, case change, join and sort,
+  implicit trailing newline and highlight properties.
+- 84 upstream buffer vectors plus two additional tests pass; 256/256 total
+  with iterators. Bracket class vectors use explicit test tags; they do not
+  certify C language parsing. Strict isolated TS build passed under
+  mcp-20261125T222837-954ec5.
+- Unported functions listed in module header. Undo, source marks, language
+  engine, search contexts, full style scheme, exact GLib Unicode/locale
+  semantics and minimal-damage tag updates still outstanding.
