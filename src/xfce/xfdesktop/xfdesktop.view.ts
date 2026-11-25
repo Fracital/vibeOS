@@ -146,7 +146,7 @@ class XfdesktopMonitorView {
 				widget.element.setAttribute('role', 'option');
 				widget.element.dataset.iconId = icon.id;
 				widget.element.draggable = true;
-				const image = new GtkImage({ visible: true, 'pixel-size': iconSize, src: icon.url });
+				const image = new GtkImage({ visible: true, 'pixel-size': iconSize, valign: 'center', src: icon.url });
 				const label = new XfdesktopIconLabel(icon.label);
 				widget.element.append(image.element, label.element);
 				this.iconView.element.append(widget.element);

@@ -48,6 +48,7 @@ export class XfdesktopIconLabel extends GtkLabel {
 		node.style.left = '50%';
 		node.style.transform = 'translateX(-50%)';
 		node.style.top = labelY + 'px';
+		node.style.width = 'max-content';
 		node.style.maxWidth = Math.min(slotSize, labelWidth) + 'px';
 		node.style.padding = padding + 'px';
 		node.style.borderRadius = this.style.labelRadius + 'px';

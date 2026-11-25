@@ -247,7 +247,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		}
 	}
 
-	private publishIcons(): void {
+	private publishIcons(sortMonitor?: string): void {
 		if (this.disposed) return;
 		const style = this.setting<number>('/desktop-icons/style', 2);
 		const iconSize = this.iconSize();
@@ -267,7 +267,7 @@ export class XfdesktopWorker implements WorkerProgram {
 					filter.showSpecialFilesystem = this.setting('/desktop-icons/file-icons/show-filesystem', true);
 					filter.showSpecialTrash = this.setting('/desktop-icons/file-icons/show-trash', true);
 					filter.showHiddenFiles = this.setting('/desktop-icons/show-hidden-files', false);
-					for (const icon of this.fileModel.getIcons()) {
+					for (const icon of this.fileModel.getIcons(sortMonitor === monitor.id)) {
 						const filtered: FileIcon = icon.kind === 'special'
 							? { id: icon.id, kind: 'special', iconType: icon.iconType! }
 							: { id: icon.id, kind: 'regular', hidden: icon.hidden };
@@ -455,7 +455,7 @@ export class XfdesktopWorker implements WorkerProgram {
 						if (icon.kind === 'window') this.windowModel.setPosition(icon.id, -1, -1);
 						else this.positions!.configs.removeIcon(state.positions, icon.id);
 					}
-					this.publishIcons();
+					this.publishIcons(state.monitor.id);
 				}
 				break;
 			case 'next': await state?.backdrop?.cycle(); break;

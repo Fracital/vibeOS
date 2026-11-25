@@ -88,9 +88,10 @@ export class XfdesktopFileIconModel {
 		return this.icons.get(id);
 	}
 
-	getIcons(): DesktopFileIcon[] {
+	getIcons(sort = false): DesktopFileIcon[] {
+		if (!sort) return [...this.icons.values()];
 		const priority = (icon: DesktopFileIcon) => icon.kind === 'special' ? 0 : this.sortFoldersBeforeFiles && !icon.directory ? 3 : 2;
-		return [...this.icons.values()].sort((a, b) => priority(a) - priority(b) || a.label.localeCompare(b.label, undefined, { numeric: true }));
+		return [...this.icons.values()].sort((a, b) => priority(a) - priority(b) || a.label.localeCompare(b.label));
 	}
 
 	takeRetired(): DesktopFileIcon[] {

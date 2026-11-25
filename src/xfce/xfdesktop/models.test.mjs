@@ -270,7 +270,8 @@ test('desktop file enumeration resolves icons, monitors new files and retires th
 		thumbnails: { lookup: async path => ({ url: 'thumb:' + path, releaseId: path }), release: id => releases.push(id) },
 	}, '/home/dev/Desktop', '/home/dev', () => changed++, error => { throw error; });
 	await model.start();
-	assert.deepEqual(model.getIcons().map(icon => icon.label), ['File System', 'Home', 'Trash', 'folder', 'picture.png']);
+	assert.deepEqual(model.getIcons().map(icon => icon.label), ['Home', 'File System', 'Trash', 'folder', 'picture.png']);
+	assert.deepEqual(model.getIcons(true).map(icon => icon.label), ['File System', 'Home', 'Trash', 'folder', 'picture.png']);
 	assert.equal(model.getIcon('trash:///').iconName, 'user-trash-full');
 	assert.match(model.getIcon('/home/dev/Desktop/picture.png').url, /^thumb:/);
 	names = ['folder', 'new.png'];
