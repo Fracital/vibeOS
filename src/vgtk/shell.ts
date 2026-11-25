@@ -1,4 +1,5 @@
 import type { PlatformServices } from './platform';
+import type { DisplayHost } from './display';
 
 export type CloneValue = null | undefined | string | boolean | number | bigint | ArrayBuffer | ArrayBufferView |
 	Date | CloneValue[] | { [key: string]: CloneValue } | Map<CloneValue, CloneValue> | Set<CloneValue>;
@@ -13,7 +14,7 @@ interface Context {
 	send(type: string, payload?: CloneValue): void;
 }
 export interface WorkerContext extends Context { services: PlatformServices }
-export interface ViewContext extends Context { root: HTMLElement }
+export interface ViewContext extends Context { root: HTMLElement; display?: DisplayHost }
 export interface WorkerProgram {
 	receive(message: ProgramMessage): void | Promise<void>;
 	dispose?(): void;
@@ -164,6 +165,7 @@ export class ShellHost {
 		private readonly endpoint: ShellEndpoint<ShellEvent, ShellCommand>,
 		private readonly onError: (id: string, error: unknown) => void = (id, error) => console.error(id, error),
 		private readonly frames: FrameScheduler = defaultFrames,
+		private readonly display?: DisplayHost,
 	) {
 		endpoint.addEventListener('message', this.listener);
 	}
@@ -182,7 +184,7 @@ export class ShellHost {
 		const generation = this.nextGeneration++;
 		let ready = false;
 		const program = factory({
-			id, root,
+			id, root, display: this.display,
 			send: (type, payload) => {
 				if (this.disposed || (ready && this.programs.get(id) !== instance)) return;
 				const envelope = { program: id, generation, message: { type, payload } };

@@ -1,5 +1,6 @@
+import type { DisplayInfo } from '../display';
 import type { XfconfClient } from './xfconfChannel';
-import type { Bus, FileSystem, Garcon, IconLookup, Launcher, Notifications, Processes, StatusIcons, WindowList } from './types';
+import type { Bus, FileSystem, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList } from './types';
 
 export * from './types';
 export * from './xfconfCache';
@@ -16,4 +17,8 @@ export interface PlatformServices {
 	fs: FileSystem;
 	bus: Bus;
 	processes: Processes;
+	session: SessionActions;
+	display: DisplayInfo;
+	env: Readonly<Record<string, string>>;
+	thumbnails: ThumbnailService;
 }
