@@ -1,0 +1,172 @@
+// GTK gtk/gtkmenu.c, gtk/gtkmenuitem.c, gtk/gtkcheckmenuitem.c, gtk/gtkradiomenuitem.c.
+// DOM overlay replaces GTK popup surfaces; the view owns menu input.
+import { GtkContainer, GtkBin } from './container';
+import { GtkLabel } from './label';
+import { GtkImage } from './image';
+import { GtkWidget, type WidgetProperties } from './widget';
+
+export type MenuAnchor = 'north-west' | 'north-east' | 'south-west' | 'south-east' | 'north' | 'south' | 'west' | 'east' | 'center';
+function anchor(rect: DOMRect, name: MenuAnchor): [number, number] {
+	return [name.includes('west') || name === 'west' ? rect.left : name.includes('east') || name === 'east' ? rect.right : rect.left + rect.width / 2,
+		name.includes('north') || name === 'north' ? rect.top : name.includes('south') || name === 'south' ? rect.bottom : rect.top + rect.height / 2];
+}
+
+export class GtkMenu extends GtkContainer {
+	private popupListeners?: AbortController;
+	private focusedBefore?: HTMLElement;
+	private submenu?: GtkMenu;
+	private owner?: GtkMenuItem;
+	constructor(properties: WidgetProperties = {}) {
+		super(properties, 'menu');
+		this.element.style.display = 'flex';
+		this.element.style.flexDirection = 'column';
+		this.element.style.position = 'fixed';
+		this.element.style.zIndex = '10000';
+		this.element.setAttribute('role', 'menu');
+		this.element.tabIndex = -1;
+		this.listen('keydown', event => this.key(event as KeyboardEvent));
+	}
+	append(child: GtkWidget): void { this.add(child); }
+	private items(): GtkMenuItem[] { return this.children.filter((child): child is GtkMenuItem => child instanceof GtkMenuItem && child.getProperty<boolean>('visible') && child.getProperty<boolean>('sensitive')); }
+	private key(event: KeyboardEvent): void {
+		const items = this.items();
+		const active = this.element.ownerDocument.activeElement;
+		const index = items.findIndex(item => item.element === active || item.element.contains(active));
+		if (event.key === 'Escape' || event.key === 'ArrowLeft' && this.owner) { this.popdown(); event.preventDefault(); event.stopPropagation(); }
+		else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			const next = index < 0 ? 0 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+			items[next]?.grabFocus(); event.preventDefault(); event.stopPropagation();
+		} else if (event.key === 'ArrowRight' && index >= 0) { items[index].openSubmenu(); event.preventDefault(); }
+		else if ((event.key === 'Enter' || event.key === ' ') && index >= 0) { items[index].activate(); event.preventDefault(); }
+	}
+	private place(x: number, y: number, menuAnchor: MenuAnchor): void {
+		const document = this.element.ownerDocument;
+		this.focusedBefore = document.activeElement as HTMLElement | null ?? undefined;
+		if (!this.element.isConnected) document.body.append(this.element);
+		this.showAll();
+		const rect = this.element.getBoundingClientRect();
+		const [ax, ay] = anchor(new DOMRect(0, 0, rect.width, rect.height), menuAnchor);
+		const view = document.defaultView!;
+		this.element.style.left = Math.max(0, Math.min(x - ax, view.innerWidth - rect.width)) + 'px';
+		this.element.style.top = Math.max(0, Math.min(y - ay, view.innerHeight - rect.height)) + 'px';
+		this.popupListeners?.abort();
+		this.popupListeners = new AbortController();
+		document.addEventListener('pointerdown', event => {
+			if (!this.containsPopup(event.target as Node)) this.popdown();
+		}, { capture: true, signal: this.popupListeners.signal });
+		this.items()[0]?.grabFocus();
+	}
+	private containsPopup(node: Node): boolean { return this.element.contains(node) || Boolean(this.submenu?.containsPopup(node)); }
+	popupAtPointer(event: {clientX: number; clientY: number}): void { this.place(event.clientX, event.clientY, 'north-west'); }
+	popupAtWidget(widget: GtkWidget, widgetAnchor: MenuAnchor = 'south-west', menuAnchor: MenuAnchor = 'north-west'): void {
+		const [x, y] = anchor(widget.element.getBoundingClientRect(), widgetAnchor);
+		this.place(x, y, menuAnchor);
+	}
+	openSubmenu(owner: GtkMenuItem, menu: GtkMenu): void {
+		if (this.submenu !== menu) this.submenu?.popdown();
+		this.submenu = menu;
+		menu.owner = owner;
+		menu.popupAtWidget(owner, 'north-east', 'north-west');
+	}
+	popdown(): void {
+		if (!this.getProperty('visible')) return;
+		this.submenu?.popdown(); this.submenu = undefined;
+		this.popupListeners?.abort(); this.popupListeners = undefined;
+		this.hide();
+		this.emit('deactivate');
+		if (this.focusedBefore?.isConnected) this.focusedBefore.focus({preventScroll: true});
+	}
+	popdownChain(): void {
+		const parent = this.owner?.parent;
+		this.popdown();
+		if (parent instanceof GtkMenu) parent.popdownChain();
+	}
+	override dispose(): void { this.popupListeners?.abort(); this.submenu?.popdown(); super.dispose(); }
+}
+
+export class GtkMenuItem extends GtkBin {
+	private labelWidget?: GtkLabel;
+	private submenu?: GtkMenu;
+	constructor(properties: WidgetProperties = {}, node = 'menuitem') {
+		super({ label: '', ...properties }, node);
+		this.element.setAttribute('role', 'menuitem');
+		this.element.tabIndex = -1;
+		this.element.style.display = 'flex';
+		this.setLabel(String(this.getProperty('label') ?? ''));
+		this.listen('click', event => { event.stopPropagation(); this.activate(); });
+		this.listen('pointerenter', () => { this.grabFocus(); if (this.submenu) this.openSubmenu(); });
+	}
+	setLabel(label: string): void {
+		if (this.getProperty('label') !== label) this.setProperty('label', label);
+		if (!this.labelWidget && !this.getChild()) {
+			this.labelWidget = new GtkLabel({label, visible: true, xalign: 0});
+			super.add(this.labelWidget);
+		} else this.labelWidget?.setText(label);
+	}
+	override add(child: GtkWidget): void { this.labelWidget?.destroy(); this.labelWidget = undefined; super.add(child); }
+	protected override propertyChanged(name: string, value: unknown): void {
+		super.propertyChanged(name, value);
+		if (name === 'label') this.setLabel(String(value));
+	}
+	setSubmenu(menu: GtkMenu): void { this.submenu = menu; this.element.setAttribute('aria-haspopup', 'menu'); }
+	openSubmenu(): void { if (this.submenu && this.parent instanceof GtkMenu) this.parent.openSubmenu(this, this.submenu); }
+	activate(): void {
+		if (!this.getProperty('sensitive')) return;
+		if (this.submenu) { this.openSubmenu(); return; }
+		this.emit('activate');
+		if (this.parent instanceof GtkMenu) this.parent.popdownChain();
+	}
+	override destroy(): void { this.submenu?.destroy(); super.destroy(); }
+}
+export class GtkImageMenuItem extends GtkMenuItem {
+	private readonly image: GtkImage;
+	constructor(properties: WidgetProperties = {}) {
+		super(properties, 'menuitem');
+		this.image = new GtkImage({ visible: true, 'icon-name': properties['icon-name'], src: properties.src, 'pixel-size': properties['pixel-size'] ?? 16 });
+		this.element.prepend(this.image.element);
+	}
+	override destroy(): void { this.image.destroy(); super.destroy(); }
+}
+export class GtkCheckMenuItem extends GtkMenuItem {
+	private readonly indicator: HTMLElement;
+	constructor(properties: WidgetProperties = {}, role = 'menuitemcheckbox') {
+		super({active: false, ...properties});
+		this.indicator = document.createElement('span');
+		this.indicator.className = role === 'menuitemradio' ? 'g-radio' : 'g-check';
+		this.element.prepend(this.indicator);
+		this.element.setAttribute('role', role);
+		this.update();
+	}
+	private update(): void {
+		this.indicator.classList.toggle('checked', this.getActive());
+		this.element.setAttribute('aria-checked', String(this.getActive()));
+	}
+	protected override propertyChanged(name: string, value: unknown): void {
+		super.propertyChanged(name, value);
+		if (name === 'active') { this.update(); this.emit('toggled'); }
+	}
+	setActive(active: boolean): void { this.setProperty('active', active); }
+	getActive(): boolean { return Boolean(this.getProperty('active')); }
+	override activate(): void { if (this.getProperty('sensitive')) this.setActive(!this.getActive()); super.activate(); }
+}
+export class GtkRadioMenuItem extends GtkCheckMenuItem {
+	private readonly group: Set<GtkRadioMenuItem>;
+	constructor(properties: WidgetProperties = {}) {
+		const peer = properties.group as GtkRadioMenuItem | undefined;
+		super({active: !peer, ...properties}, 'menuitemradio');
+		this.group = peer?.group ?? new Set();
+		this.group.add(this);
+		if (this.getActive()) this.setActive(true);
+	}
+	override setActive(active: boolean): void {
+		if (active) for (const item of this.group) if (item !== this) item.setProperty('active', false);
+		super.setActive(active);
+	}
+	override activate(): void {
+		if (!this.getProperty('sensitive')) return;
+		this.setActive(true);
+		this.emit('activate');
+		if (this.parent instanceof GtkMenu) this.parent.popdownChain();
+	}
+	override dispose(): void { this.group.delete(this); super.dispose(); }
+}
