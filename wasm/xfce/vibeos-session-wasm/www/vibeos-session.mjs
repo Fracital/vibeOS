@@ -615,7 +615,7 @@ async function main() {
 			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, kill,
 			async connectDBus() {
 				await router.whenBus('session');
-				const port = router.connect('session');
+				const port = router.connect('session', { nativePort: true });
 				if(!port)throw new Error('Session bus unavailable');
 				return port;
 			},
