@@ -9,7 +9,9 @@
 #          (session-wasm/proc/vibeos-gtk-frame.c) and the self dlsym helper.
 # Stage 2  the one root file system: the union of the root file systems
 #          the programs' own builds staged, with Tango's 48 and 64 px icons
-#          rendered from its SVGs (tango-sizes.mjs), the GSettings schema
+#          rendered from its SVGs (tango-sizes.mjs), the Xfce components'
+#          hicolor icons and the Adwaita fallback icons rendered to PNG
+#          (icon-data.mjs), the Arc GTK themes, the GSettings schema
 #          cache and the icon theme caches compiled again for the union, one
 #          "#!vibeos-wasm NAME" descriptor per program, and /etc/skel (the
 #          seed of a new home directory); packed as rootfs.data (each
@@ -366,6 +368,24 @@ stage2() {
 	# its PNGs up to 32 px, from which GTK scaled the bottom panel's 44 px
 	# launchers and xfdesktop's 48 px icons up
 	node "$here/tango-sizes.mjs" "$root" 48 64 >> "$logs/rootfs.log" || fail "tango-sizes.mjs (see $logs/rootfs.log)"
+	# the icons the programs ask for that their trees lack: the Xfce
+	# components' hicolor icons where upstream installs them (xfce4-about's
+	# component list, Default Applications) and the Adwaita fallback theme
+	# that holds the symbolic icons, rendered from SVG (icon-data.mjs)
+	node "$here/icon-data.mjs" "$root" "$demo" "$deps/src" "$parity/xfwm4-settings-wasm/src/xfwm4-4.20.0" >> "$logs/rootfs.log" || fail "icon-data.mjs (see $logs/rootfs.log)"
+	# GTK 3 themes beside GTK's builtin Adwaita, Adwaita-dark and
+	# HighContrast: Arc and its variants, the theme family the HTML desktop
+	# draws (src/dom/gtkTheme.ts, public/themes/arc), from the build host's
+	# Debian arc-theme package (release 20221218, the release
+	# public/themes/arc/SOURCE names). Their assets are PNG in gtk.gresource,
+	# which the wasm gdk-pixbuf loads.
+	for t in Arc Arc-Dark Arc-Darker Arc-Lighter; do
+		[[ -s "/usr/share/themes/$t/gtk-3.0/gtk.gresource" ]] || fail "missing /usr/share/themes/$t/gtk-3.0 (install arc-theme on the build host)"
+		mkdir -p "$root/usr/share/themes/$t/gtk-3.0"
+		cp "/usr/share/themes/$t/index.theme" "$root/usr/share/themes/$t/"
+		cp "/usr/share/themes/$t/gtk-3.0/"{gtk.css,gtk-dark.css,gtk.gresource,thumbnail.png} "$root/usr/share/themes/$t/gtk-3.0/"
+	done
+	note "INFO GTK themes: $(cd "$root/usr/share/themes" && for t in *; do [[ -d "$t/gtk-3.0" ]] && printf '%s ' "$t"; done)($(dpkg-query -W -f='${Package} ${Version}' arc-theme 2>/dev/null))"
 	# the caches the union invalidates, compiled again from its sources
 	glib-compile-schemas --strict "$root/usr/share/glib-2.0/schemas" || fail 'glib-compile-schemas'
 	# GIO takes a type's applications (Thunar's Open and Open With, the
