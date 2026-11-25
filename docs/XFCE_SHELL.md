@@ -153,6 +153,13 @@ the session's root file system. Tango's index.theme already lists those
 directories, so GTK loads a 48 px source for the 44 px launchers. rootfs.data
 grew from 11276620 to 12862469 bytes on 2026-11-25.
 
+Tango has no `application-x-generic`, the icon GIO names last for a type
+without its own (`g_content_type_get_icon ()`). An empty file is
+`application/x-zerosize`, so a document made by xfdesktop's Create Document >
+Empty File showed as a label with no icon. Stage 2 copies Tango's own generic
+file icon, `mimetypes/unknown.png`, to `mimetypes/application-x-generic.png` in
+every Tango size directory.
+
 At devicePixelRatio 2 the panel, xfdesktop and every native window draw at
 scale 2: GDK renders each surface at twice its logical size, loads icons at
 the device pixel size and draws text at that resolution, while the canvas

@@ -232,11 +232,13 @@ kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
   memory and starts empty at every load. Only one page owns the store (a
   Web Lock): a second tab gets a home directory in memory and says so in
   its log.
-- **What it is not.** There are no file change notifications (GLib has no
-  file monitor on wasm32; Thunar shows a change after View > Reload).
-  There are no hard links, devices or FIFOs in the shared mounts. Mode bits
-  are kept and reported but not enforced; every process is uid 1000. The
-  limits are 512 MiB per file and 1 GiB in total.
+- **Change notifications.** GLib has no file monitor backend on wasm32, so
+  every relinked program gets a directory monitor that rescans the folder
+  once a second (`gio-dir-monitor.c`, below): xfdesktop and Thunar show a
+  file another process made, renamed or removed within about a second.
+- **What it is not.** There are no hard links, devices or FIFOs in the
+  shared mounts. Mode bits are kept and reported but not enforced; every
+  process is uid 1000. The limits are 512 MiB per file and 1 GiB in total.
 - **A program's own data package.** A program linked with its own
   package (the runtimes that have no `rootfs.data`) may put files under
   `/home/user` or `/tmp`; when the shared mounts are set up, those that the
@@ -344,13 +346,19 @@ libc has only a stub that fails with ENOSYS).
 fastfetch prints no Packages line: vibeOS and Dusk have no package
 manager or package database for it to count.
 Nothing is compiled except the kernel objects, a patched copy of one
-libxfconf file and two link-time shims (stage 1,
+libxfconf file and three link-time shims (stage 1,
 `docs/VIBEOS_NATIVE_SESSION.md`):
 `gdbus-no-fd-passing.c`, linked into every relinked program with
 `--wrap=g_dbus_connection_call_with_unix_fd_list[_sync]`, sends a D-Bus
 call's fd list only on a connection that can pass fds, so a second
 `thunar` or `mousepad` hands its command line to the running instance
-instead of losing its bus connection; `vte-after-dispose.c`, linked into
+instead of losing its bus connection; `gio-dir-monitor.c`, linked into
+every relinked program with `--wrap=g_local_file_monitor_new_for_path`,
+gives a directory the monitor GLib's build lacks (a rescan in a GLib worker
+thread every second, slower for a folder whose scan takes over 20 ms), so
+`g_file_monitor_directory ()` no longer returns NULL and xfdesktop shows a
+document made by Create Document at once instead of after a reload;
+`vte-after-dispose.c`, linked into
 xfce4-terminal only with `--wrap=gtk_widget_destroy,g_object_set`, keeps
 GtkScrolledWindow from setting properties on a disposed VteTerminal, whose
 setters throw and, without C++ exception catching, aborted xfce4-terminal

@@ -186,6 +186,14 @@ runtime shares home by copy at spawn and exit
 (`docs/XFCE_SESSION_WASM.md`). The backend belongs in the shared GLib build
 and would need every GIO consumer relinked; it was not done here.
 
+The shared vibeOS session (`docs/VIBEOS_SESSION.md`) has one file system for
+every process, and since 2026-11-25 its relinked programs, Thunar included,
+link `wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c`: a link-time
+`--wrap=g_local_file_monitor_new_for_path` that gives a directory a polling
+monitor (readdir and lstat from a GLib worker thread every second). There a
+change made by another process shows in Thunar without View > Reload. This
+standalone runtime does not link it.
+
 ## Trash and delete
 
 Delete moves to the trash with GLib's own `g_file_trash ()` for local

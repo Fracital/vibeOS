@@ -119,6 +119,11 @@ frame_obj="$obj/vibeos-gtk-frame.o"
 # cannot pass fds (gdbus-no-fd-passing.c: GApplication's remote command line)
 nofd_obj="$obj/gdbus-no-fd-passing.o"
 nofd_wraps=(g_dbus_connection_call_with_unix_fd_list g_dbus_connection_call_with_unix_fd_list_sync)
+# the same programs: a directory monitor that rescans the folder, as the wasm
+# GLib has no file monitor backend and g_file_monitor_directory () returned
+# NULL (gio-dir-monitor.c: xfdesktop never showed a new file on the desktop)
+dirmon_obj="$obj/gio-dir-monitor.o"
+dirmon_wraps=(g_local_file_monitor_new_for_path)
 # xfce4-terminal only: a property set on a disposed VteTerminal does nothing
 # instead of reaching VTE's throwing setters (vte-after-dispose.c)
 vte_obj="$obj/vte-after-dispose.o"
@@ -229,6 +234,9 @@ stage1() {
 	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gio-unix-2.0) -c "$here/gdbus-no-fd-passing.c" -o "$nofd_obj" \
 		>> "$logs/runtime-compile.log" 2>&1 || fail "gdbus-no-fd-passing.c (see $logs/runtime-compile.log)"
 	# shellcheck disable=SC2046
+	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gio-2.0) -c "$here/gio-dir-monitor.c" -o "$dirmon_obj" \
+		>> "$logs/runtime-compile.log" 2>&1 || fail "gio-dir-monitor.c (see $logs/runtime-compile.log)"
+	# shellcheck disable=SC2046
 	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gtk+-3.0) -c "$here/vte-after-dispose.c" -o "$vte_obj" \
 		>> "$logs/runtime-compile.log" 2>&1 || fail "vte-after-dispose.c (see $logs/runtime-compile.log)"
 	# shellcheck disable=SC2046
@@ -238,7 +246,7 @@ stage1() {
 		>> "$logs/runtime-compile.log" 2>&1 || fail "gtk-settings-sync-loader.c (see $logs/runtime-compile.log)"
 	xfconf_cache_object
 	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
-	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o, gtk-settings-sync-loader.o"
+	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o vibeos-spawn.o vibeos-uname.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, gio-dir-monitor.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o, gtk-settings-sync-loader.o"
 }
 
 # --------------------------------------------------------------------
@@ -412,6 +420,15 @@ stage2() {
 		cp "/usr/share/themes/$t/gtk-3.0/"{gtk.css,gtk-dark.css,gtk.gresource,thumbnail.png} "$root/usr/share/themes/$t/gtk-3.0/"
 	done
 	note "INFO GTK themes: $(cd "$root/usr/share/themes" && for t in *; do [[ -d "$t/gtk-3.0" ]] && printf '%s ' "$t"; done)($(dpkg-query -W -f='${Package} ${Version}' arc-theme 2>/dev/null))"
+	# Tango has no application-x-generic, the icon GIO falls back to for a type
+	# without its own (g_content_type_get_icon ()): an empty file, which is
+	# application/x-zerosize, showed on the desktop as a label with no icon
+	# (Create Document > Empty File). Tango's own generic file is unknown.
+	for f in "$root"/usr/share/icons/Tango/*/mimetypes/unknown.png; do
+		[[ -e "${f%/*}/application-x-generic.png" ]] || cp "$f" "${f%/*}/application-x-generic.png"
+	done
+	[[ -s "$root/usr/share/icons/Tango/48x48/mimetypes/application-x-generic.png" ]] ||
+		fail 'Tango has no 48 px application-x-generic icon'
 	# the caches the union invalidates, compiled again from its sources
 	glib-compile-schemas --strict "$root/usr/share/glib-2.0/schemas" || fail 'glib-compile-schemas'
 	# GIO takes a type's applications (Thunar's Open and Open With, the
@@ -472,6 +489,7 @@ relink_saved() {
 	local name="$1" factory="$2" script="$parity/$3" dir="$parity/$4" add_frame=1 extra_exports=''
 	[[ -s "$script" ]] || fail "missing saved link $script (run that program's build)"
 	[[ -s "$nofd_obj" ]] || fail "missing $nofd_obj (run --stage=1)"
+	[[ -s "$dirmon_obj" ]] || fail "missing $dirmon_obj (run --stage=1)"
 	case "$name" in
 	# the window list of the panel's libxfce4windowing (the tasklist,
 	# Docklike in wrapper-2.0), fed by the page (proc-worker.js nativeShell)
@@ -479,7 +497,7 @@ relink_saved() {
 		extra_exports='_vibeos_native_shell_begin,_vibeos_native_shell_window,_vibeos_native_shell_end,_vibeos_native_shell_icon'
 		;;
 	esac
-	local extra_objs="$nofd_obj" extra_wraps="${nofd_wraps[*]}"
+	local extra_objs="$nofd_obj $dirmon_obj" extra_wraps="${nofd_wraps[*]} ${dirmon_wraps[*]}"
 	if grep -Eq -- '(libxfconf-0\.a|-lxfconf-0)\b' "$script"; then
 		[[ -s "$xfconf_cache_obj" ]] || fail "missing $xfconf_cache_obj (run --stage=1)"
 		extra_objs+=" $xfconf_cache_obj"
