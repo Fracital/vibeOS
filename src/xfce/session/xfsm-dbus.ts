@@ -8,6 +8,7 @@ import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts'
 import type { PropertyValue } from './xfsm-properties.ts';
 import { XfsmInhibition } from './xfsm-inhibition.ts';
 import { XfsmInhibitor } from './xfsm-inhibitor.ts';
+import { XfsmError, XfsmErrorCode, throwError, xfsmErrorNames } from './xfsm-error.ts';
 
 export const service = 'org.xfce.SessionManager';
 const managerPath = '/org/xfce/SessionManager';
@@ -80,8 +81,9 @@ export class XfsmDbus {
 			if (value !== undefined) this.emit(client.objectPath, clientInterface, 'SmPropertyChanged', 'sv', [name, variant(value)]);
 		}
 	}
-	private schedule(operation: () => void | Promise<void>): void {
-		if (this.queued || this.manager.state !== ManagerState.Idle) throw Error('Session manager is busy');
+	private schedule(operation: () => void | Promise<void>, request: string): void {
+		if (this.queued || this.manager.state !== ManagerState.Idle)
+			throwError(XfsmErrorCode.BadState, 'Session manager must be in idle state when requesting a ' + request);
 		this.queued = true;
 		setTimeout(() => {
 			if (this.stopped) return;
@@ -124,27 +126,28 @@ export class XfsmDbus {
 	private managerMethods(): Methods {
 		const actions = this.options.actions;
 		const can = (action: SessionAction): Method => ['', 'b', async () => [(await actions.capabilities())[action]]];
-		const invoke = (action: SessionAction): Method => ['', '', () => { this.schedule(() => actions.invoke(action)); return []; }];
+		const invoke = (action: SessionAction): Method => ['', '', () => { this.schedule(() => actions.invoke(action), action === 'switch-user' ? 'user switch' : 'sleep'); return []; }];
 		return {
 			GetInfo: ['', 'sss', () => ['xfce4-session', '4.21.2-dev-0a38247', 'Xfce']],
 			GetEnvironment: ['', 'a{ss}', () => [Object.entries(this.options.env())]],
 			ListClients: ['', 'ao', () => [this.manager.runningClients.filter(c => c.state !== ClientState.Disconnected).map(c => c.objectPath)]],
 			GetState: ['', 'u', () => [this.manager.state]],
-			Checkpoint: ['s', '', ([name]) => { this.schedule(() => this.options.checkpoint(text(name))); return []; }],
-			Logout: ['bb', '', ([prompt, save]) => { this.schedule(() => this.options.logout(Boolean(prompt), Boolean(save))); return []; }],
-			Shutdown: ['b', '', ([save]) => { this.schedule(() => this.options.shutdown('shutdown', Boolean(save))); return []; }],
-			Restart: ['b', '', ([save]) => { this.schedule(() => this.options.shutdown('restart', Boolean(save))); return []; }],
+			Checkpoint: ['s', '', ([name]) => { this.schedule(() => this.options.checkpoint(text(name)), 'checkpoint'); return []; }],
+			Logout: ['bb', '', ([prompt, save]) => { this.schedule(() => this.options.logout(Boolean(prompt), Boolean(save)), 'shutdown'); return []; }],
+			Shutdown: ['b', '', ([save]) => { this.schedule(() => this.options.shutdown('shutdown', Boolean(save)), 'shutdown'); return []; }],
+			Restart: ['b', '', ([save]) => { this.schedule(() => this.options.shutdown('restart', Boolean(save)), 'restart'); return []; }],
 			CanShutdown: can('shutdown'), CanRestart: can('restart'), CanSuspend: can('suspend'), CanHibernate: can('hibernate'),
 			CanHybridSleep: ['', 'b', () => [false]],
 			Suspend: invoke('suspend'), Hibernate: invoke('hibernate'), SwitchUser: invoke('switch-user'),
-			HybridSleep: ['', '', () => { throw Error('Hybrid sleep is unavailable'); }],
+			HybridSleep: ['', '', () => { this.schedule(() => { throw Error('Hybrid sleep is unavailable'); }, 'sleep'); return []; }],
 			Lock: ['', 'b', async () => { try { await actions.invoke('lock'); return [true]; } catch { return [false]; } }],
 			RegisterClient: ['ss', 'o', ([app, id], sender) => this.register(sender, text(id) || text(app), false, text(app))],
 			RegisterClient2: ['s', 'sob', ([id], sender) => this.register(sender, text(id), true)],
-			UnregisterClient: ['o', '', ([path], sender) => {
+			UnregisterClient: ['o', '', ([path]) => {
 				const client = this.manager.runningClients.find(c => c.objectPath === path);
-				if (!client || client.sms || this.owners.get(client) !== sender) throw Error('Not the registered D-Bus client');
-				this.manager.closeConnection(client, true);
+				if (!client) throwError(XfsmErrorCode.BadValue, "Client with id of '" + path + "' was not found");
+				if (client.sms) throwError(XfsmErrorCode.BadValue, "Client with id of '" + path + "' is an XSMP client");
+				this.manager.closeConnection(client);
 				return [];
 			}],
 			Inhibit: ['susu', 'u', ([appId, xid, reason, flags]) => {
@@ -160,25 +163,33 @@ export class XfsmDbus {
 		const own = (sender: string) => {
 			if (this.owners.get(client) !== sender) throw Error('Not the registered D-Bus client');
 		};
-		const properties = (names: string[]) => [names.flatMap(name => {
-			const value = client.properties?.get(name);
+		const requireProperties = () => client.properties ?? throwError(XfsmErrorCode.BadValue, "The client doesn't have any properties set yet");
+		const properties = (names: string[]) => {
+			const props = requireProperties();
+			return [names.flatMap(name => {
+			const value = props.get(name);
 			return value === undefined ? [] : [[name, variant(value)]];
-		})];
+			})];
+		};
 		return {
 			GetID: ['', 's', () => [client.id]],
 			GetState: ['', 'u', () => [client.state]],
 			GetAllSmProperties: ['', 'a{sv}', () => properties(client.properties?.extract().map(p => p.name) ?? [])],
 			GetSmProperties: ['as', 'a{sv}', ([names]) => properties(names as string[])],
 			SetSmProperties: ['a{sv}', '', ([entries]) => {
+				const props = requireProperties();
 				for (const [name, value] of entries as [string, Variant][]) {
-					if (!['s', 'as', 'y'].includes(value.signature) || !client.properties?.set(name, value.value as PropertyValue))
-						throw Error('Invalid SM property ' + name);
-					this.propertyChanged(client, name, false);
+					// xfsm_properties_set rejects unsupported GValue types;
+					// the D-Bus setter continues to the next property.
+					if (['s', 'as', 'y'].includes(value.signature) && props.set(name, value.value as PropertyValue))
+						this.propertyChanged(client, name, false);
 				}
 				return [];
 			}],
-			DeleteSmProperties: ['as', '', ([names]) => { client.deleteProperties(names as string[]); return []; }],
+			DeleteSmProperties: ['as', '', ([names]) => { requireProperties(); client.deleteProperties(names as string[]); return []; }],
 			Terminate: ['', '', () => {
+				if (this.manager.state !== ManagerState.Idle || client.state !== ClientState.Idle)
+					throwError(XfsmErrorCode.BadState, 'Unable to terminate client, error was: Can only terminate clients when in the idle state');
 				if (client.sms) client.transport.send({ type: 'die' });
 				else this.emit(client.objectPath, clientInterface, 'Stop');
 				return [];
@@ -187,7 +198,7 @@ export class XfsmDbus {
 				own(sender);
 				if (this.manager.state === ManagerState.Shutdown) this.manager.saveYourselfDone(client, Boolean(ok));
 				else if (this.manager.state === ManagerState.ShutdownPhase2) this.manager.closeConnection(client, true);
-				else throw Error('Unexpected end session response');
+				else throwError(XfsmErrorCode.BadState, 'This method should be sent in response to a QueryEndSession or EndSession signal only');
 				return [];
 			}],
 		};
@@ -224,7 +235,7 @@ export class XfsmDbus {
 			if (!method) return respond('s', ['Unknown method'], 'org.freedesktop.DBus.Error.UnknownMethod');
 			if ((field(8) ?? '') !== method[0]) return respond('s', ['Invalid signature'], 'org.freedesktop.DBus.Error.InvalidArgs');
 			respond(method[1], await method[2](this.readBody(message), sender));
-		} catch (error) { respond('s', [String(error)], 'org.xfce.Session.Error.Failed'); }
+		} catch (error) { respond('s', [error instanceof Error ? error.message : String(error)], error instanceof XfsmError ? error.name : xfsmErrorNames[XfsmErrorCode.BadState]); }
 	}
 	async start(): Promise<void> {
 		this.off = this.peer.onMessage(message => { void this.dispatch(message).catch(this.options.report); });

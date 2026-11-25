@@ -36,7 +36,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 161 translated browser paths, 244 not done.
+Inventory: 405 functions, 164 translated browser paths, 241 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -187,11 +187,11 @@ Not implemented; browser has no host DNS/hostname check, needs guest resolver co
 
 ### xfce4-session/xfsm-error.c
 
-D-Bus error names/messages require exact upstream error mapping.
+D-Bus error domain, enum and reply strings translated to JS; real bus tests cover checkpoint, terminate, response and unregister errors.
 
-- [ ] `xfsm_error_get_quark` (NOT DONE)
-- [ ] `xfsm_error_get_type` (NOT DONE)
-- [ ] `throw_error` (NOT DONE)
+- [x] `xfsm_error_get_quark` (DONE)
+- [x] `xfsm_error_get_type` (DONE)
+- [x] `throw_error` (DONE)
 
 ### xfce4-session/xfsm-fadeout.c
 

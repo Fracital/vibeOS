@@ -48,12 +48,17 @@ try {
 	assert.equal(id, 'saved-client');
 	assert.equal(resumed, false);
 	assert.deepEqual(await call('ListClients'), [[client]]);
-	await call('SetSmProperties', 'a{sv}', [[['RestartCommand', {signature:'as',value:['app']}]]], client, 'org.xfce.Session.Client');
+	await call('SetSmProperties', 'a{sv}', [[['Unsupported', {signature:'b',value:true}], ['RestartCommand', {signature:'as',value:['app']}]]], client, 'org.xfce.Session.Client');
 	assert.deepEqual(manager.runningClients[0].properties.getStrv('RestartCommand'), ['app']);
+	assert.equal(manager.runningClients[0].properties.get('Unsupported'), undefined);
+	await assert.rejects(call('UnregisterClient','o',['/not/found']), {name:'org.xfce.SessionManager.Error.General',message:"Client with id of '/not/found' was not found"});
+	await assert.rejects(call('EndSessionResponse','bs',[true,''],client,'org.xfce.Session.Client'), {name:'org.xfce.SessionManager.Error.Failed',message:'This method should be sent in response to a QueryEndSession or EndSession signal only'});
 	await peer.busCall('AddMatch', 's', ["type='signal',path='" + client + "'"]);
 	const signals = [];
 	peer.onSignal(signal => { signals.push(signal.member); });
 	manager.saveYourselfGlobal({saveType:2,shutdown:true,interactStyle:2,fast:false}, 'logout', true);
+	await assert.rejects(call('Checkpoint','s',['busy']),{name:'org.xfce.SessionManager.Error.Failed',message:'Session manager must be in idle state when requesting a checkpoint'});
+	await assert.rejects(call('Terminate','',[],client,'org.xfce.Session.Client'),{name:'org.xfce.SessionManager.Error.Failed',message:'Unable to terminate client, error was: Can only terminate clients when in the idle state'});
 	await call('EndSessionResponse', 'bs', [true, ''], client, 'org.xfce.Session.Client');
 	await call('StateSaved', 'b', [true], client, 'org.xfce.Session.Client2');
 	assert.equal(manager.state, ManagerState.ShutdownPhase2);
