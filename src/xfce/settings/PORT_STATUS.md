@@ -173,3 +173,14 @@ chooser filters/icons, double-click column identity from GtkTreeView,
 CLI/version behavior and browser interaction. Frozen reference rootfs
 contains neither keyboard/mouse/display commands nor an XKB rules
 catalog; do not infer their exact rendered output from other dialogs.
+
+## Settings Editor worker
+
+Source translations of xfce-settings-editor-box.c and
+xfce-settings-prop-dialog.c use vgtk typed variant reads and signals,
+real channel enumeration and lock checks; hierarchical property removal,
+descendant search, explicit confirmation for reset, and raw array and
+64-bit values retain signatures. The property dialog conversion validates
+integer ranges using bigint (avoids Number truncation); GLib inline
+numeric editor clamp/parser behavior is still unported. 25/25 tests pass.
+Editor main, GTK cell renderer, view and channel monitor remain open.
