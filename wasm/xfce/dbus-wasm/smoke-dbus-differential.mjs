@@ -70,6 +70,17 @@ async function run(busMode) {
 		await call(c, 'ListNames');
 		await call(c, 'ListActivatableNames');
 		await call(c, 'GetId');
+		for (const [iface, member, signature, values] of [
+			[BUS + '.Peer', 'Ping', '', []],
+			[BUS + '.Introspectable', 'Introspect', '', []],
+			[BUS + '.Properties', 'GetAll', 's', [BUS]],
+			[BUS, 'NoSuchMethod', '', []],
+			[BUS, 'RequestName', 's', [service]],
+		]) {
+			try {
+				trace.push([member, await c.call({ destination: BUS, path: BUS_PATH, interface: iface, member, signature, values })]);
+			} catch (error) { trace.push([member, error.name, error.message]); }
+		}
 		await call(c, 'StartServiceByName', 'su', [service, 0]);
 		await flush('queue and replacement signals');
 		await call(c, 'RemoveMatch', 's', ["type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged'"]);
