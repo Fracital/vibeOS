@@ -23,3 +23,30 @@ diff -ruN a/meson.build b/meson.build
      os_implementation = 'linux'
      headers += [
        'sys/resource.h',
+diff -ruN a/src/meson.build b/src/meson.build
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -35,6 +35,15 @@
+ ]
+ endif
+ 
++# The Broadway archive needs GTK/GLib symbols; link it only into the
++# Emscripten application, not Meson's compiler sanity probes.
++taskmanager_link_args = []
++if host_machine.system() == 'emscripten'
++  taskmanager_link_args = run_command(find_program('pkg-config'),
++    '--libs', '--maximum-traverse-depth=2', 'vibeos-broadway-wasm-client',
++    check: true).stdout().strip().split()
++endif
++
+ taskmanager = executable(
+   'xfce4-taskmanager',
+   taskmanager_sources,
+@@ -53,6 +62,7 @@
+     libx11,
+     libwnck,
+   ],
++  link_args: taskmanager_link_args,
+   install: true,
+   install_dir: get_option('prefix') / get_option('bindir'),
+ )

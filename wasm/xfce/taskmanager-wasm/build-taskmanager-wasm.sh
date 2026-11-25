@@ -32,7 +32,7 @@ cross="$demo/tooling/emscripten.cross"
 tarball_url='https://archive.xfce.org/src/apps/xfce4-taskmanager/1.6/xfce4-taskmanager-1.6.0.tar.xz'
 tarball_sha='29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90'
 patch_file="$repo/wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch"
-patch_sha='c44139f933c9bd55a92f8a8425a57955a40fd430af09f7349de2ba316b5f34ec'
+patch_sha='14c37a007b3b8da22ca2a395a910abf5ab43197076c3fe9152d99f323c893330'
 parity="$repo/.parity"
 deps="$parity/xfce-deps"
 prefix="$deps/prefix"
@@ -93,7 +93,6 @@ export PKG_CONFIG_LIBDIR="$deps/pkgconfig-tools:$broadway/prefix/lib/pkgconfig:$
 # .desktop file) of the build host
 resource_tool="$(PKG_CONFIG_LIBDIR="$tools_pc:$merged/pkgconfig" pkg-config --variable=glib_compile_resources gio-2.0)"
 export PATH="$deps/host-tools/bin:$(dirname "$resource_tool"):$PATH"
-broadway_libs="$(pkg-config --libs --maximum-traverse-depth=2 vibeos-broadway-wasm-client)"
 
 # 1. the release tarball and the patch
 src="$work/src/xfce4-taskmanager-1.6.0"
@@ -106,7 +105,7 @@ echo "PASS extracted xfce4-taskmanager-1.6.0 and applied $(basename "$patch_file
 # 2. configure and build with Meson: no X11, no libwnck; the program links
 # GTK (fpcast emulation, wider limit) and the vibeOS Broadway host in its
 # CLIENT role, as the other session programs do
-link_args="-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 --profiling-funcs $broadway_libs"
+link_args="-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 --profiling-funcs"
 meson setup "$work/build" "$src" \
 	--cross-file "$cross" --prefix=/usr --wrap-mode=nofallback \
 	-Ddefault_library=static -Dprefer_static=true -Dc_args=-pthread "-Dc_link_args=$link_args" \
