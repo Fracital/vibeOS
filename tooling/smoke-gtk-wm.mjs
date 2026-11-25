@@ -16,7 +16,13 @@
 // VIBEOS_WM_CDP_PORT (default 9441) is the port of the Chromium it starts;
 // VIBEOS_CHROMIUM is that Chromium's binary. Screenshots go to
 // .parity/gtk-wm/.
+// VIBEOS_WM_BROWSER=firefox uses Firefox's WebDriver BiDi input instead.
+// With VIBEOS_FIREFOX_HEADED=1 run on an isolated Xvfb display.
+// VIBEOS_LIVE_TERMINAL=1 runs the desktop focus and interactive Ctrl+C
+// regression probe alone. VIBEOS_LIVE_BASELINE=1 records baseline results
+// without requiring the fixes (only for comparisons, not release checks).
 import assert from 'node:assert/strict';
+import { startFirefox } from './xfwm-firefox-bidi.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -151,6 +157,7 @@ const errors = [];
 let browser = null;
 let profile = null;
 let tab = null;
+let firefox = null;
 
 const startChromium = async () => {
 	assert.notEqual(port, '9357', 'port 9357 is not this smoke\'s Chromium');
@@ -185,6 +192,7 @@ const startChromium = async () => {
 };
 
 const stopChromium = async () => {
+	if(firefox){await firefox.stop(); firefox = null;}
 	if(browser && browser.exitCode == null && browser.signalCode == null){
 		const exited = new Promise((resolve) => browser.once('exit', resolve));
 		browser.kill('SIGTERM');
@@ -315,27 +323,206 @@ const topStrut = async () => (await nativeToplevels())
 	.reduce((bottom, t) => Math.max(bottom, t.y + t.height), 0);
 const inside = (r, area) => r.x >= area.x - 0.5 && r.y >= area.y - 0.5 && r.x + r.w <= area.x + area.w + 0.5 && r.y + r.h <= area.y + area.h + 0.5;
 
+
+// VTE draws a filled block when the widget has focus and a hollow block
+// otherwise. A fixed cursor shape and distinctive color isolate that paint
+// from the terminal theme, font, titlebar and daemon's focus registry.
+const cursorPaint = (id) => tab.eval(`(() => {
+	const c = ${windowOf(id)}?.querySelector('.vo-gtk-holder canvas');
+	if(!c)return null;
+	const {width: w, height: h} = c;
+	const pixels = c.getContext('2d').getImageData(0, 0, w, h).data;
+	let count = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
+	for(let y = 0; y < h; y++)for(let x = 0; x < w; x++){
+		const i = (y * w + x) * 4;
+		if(pixels[i] < 200 || pixels[i + 1] > 70 || pixels[i + 2] < 200 || pixels[i + 3] < 240)continue;
+		count++;
+		x0 = Math.min(x0, x); y0 = Math.min(y0, y);
+		x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+	}
+	return count ? {count, width: x1 - x0 + 1, height: y1 - y0 + 1, fill: count / ((x1 - x0 + 1) * (y1 - y0 + 1))} : null;
+})()`);
+
+const clickVisible = async (id, selector) => {
+	const point = await tab.eval(`(() => {
+		const node = ${windowOf(id)}?.querySelector(${JSON.stringify(selector)});
+		if(!node)return null;
+		const r = node.getBoundingClientRect();
+		for(const y of [0.5, 0.25, 0.75, 0.1, 0.9])for(const x of [0.5, 0.25, 0.75, 0.1, 0.9]){
+			const p = {x: r.left + x * r.width, y: r.top + y * r.height};
+			if(node.contains(document.elementFromPoint(p.x, p.y)))return p;
+		}
+		return null;
+	})()`);
+	assert.ok(point, `visible ${selector} in GTK window ${id}`);
+	await tab.click(point.x, point.y);
+};
+
+const testCursorFocus = async () => {
+	const argv = ['xfce4-terminal', '--disable-server', '--title=WM focus probe', '--geometry=40x10+20+100',
+		'--execute', '/bin/sh', '-c', "printf '\\033[2 q\\033]12;#ff00ff\\007\\033[2J\\033[H'; sleep 180"];
+	const spawned = await sessionEval(`return s.spawn(${JSON.stringify(argv)});`);
+	assert.ok(spawned?.pid > 0, 'started the terminal focus probe');
+	const terminal = await waitWindow('native-terminal', (w) => w.title === 'WM focus probe', 'terminal cursor probe');
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const solid = await until('VTE focused block cursor', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000).catch(async error => {
+		console.error('Focus diagnostic', JSON.stringify({documentFocus: await tab.eval('document.hasFocus()'), activeElement: await tab.eval('document.activeElement?.outerHTML.slice(0,300)'), dom: {...await domWindow(terminal.id), icon: undefined}, gtk: await nativeToplevels()}));
+		throw error;
+	});
+	await openFromMenu('Thunar (native)');
+	const other = await waitWindow('native-thunar', (w) => w.title === 'user - Thunar', 'second GTK window for focus probe');
+	await clickVisible(other.id, '.vo-titlebar');
+	const hollow = await until('VTE unfocused hollow cursor', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill < 0.65, 15000);
+	await clickButton(other.id, 'close');
+	await until('Thunar to close', () => tab.eval(`!${windowOf(other.id)}`), (r) => r === true);
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const solidAgain = await until('VTE block cursor after refocus', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000);
+	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
+	const html = `document.querySelector('.vo-window[data-app-id="settings"]')`;
+	await tab.until(`${html}?.classList.contains('vo-active')`, 'HTML settings active');
+	const htmlHollow = await until('VTE hollow cursor while HTML app is active', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill < 0.65, 15000);
+	const close = await tab.eval(`(() => {const r = ${html}.querySelector('.vo-window-close').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+	await tab.click(close.x, close.y);
+	await tab.until(`!${html}`, 'HTML settings closed');
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const htmlRefocus = await until('VTE block cursor after HTML app closes', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000);
+	pass(`VTE cursor fill on click, GTK focus loss and refocus, HTML focus loss and refocus: ${[solid,hollow,solidAgain,htmlHollow,htmlRefocus].map(p => p.fill.toFixed(2)).join(', ')}; measured actual client paint, not the WM registry`);
+	await tab.key('c', 2);
+	await until('terminal command to exit after Ctrl+C', () => tab.eval(`!${windowOf(terminal.id)}`), (r) => r === true, 30000);
+};
+
+// Clicking the real native desktop (not a second GTK or HTML window) must
+// clear the terminal's client focus. Also exercise the interactive shell:
+// after an actual sleep starts, Ctrl+C must reach the PTY and restore the
+// prompt, not just close an application running a noninteractive command.
+const testLiveTerminal = async () => {
+	const baseline = process.env.VIBEOS_LIVE_BASELINE === '1';
+	const launch = async (title, extra = []) => {
+		const argv = ['xfce4-terminal', '--disable-server', '--title=' + title, '--geometry=40x10+20+100', ...extra];
+		const {pid} = await sessionEval(`return s.spawn(${JSON.stringify(argv)});`);
+		const terminal = await waitWindow('native-terminal', w => w.title === title, title);
+		await clickVisible(terminal.id, '.vo-gtk-holder');
+		return {pid, terminal};
+	};
+	const probe = await launch('Live focus probe', ['--execute', '/bin/sh', '-c',
+		"printf '\\033[2 q\\033]12;#ff00ff\\007\\033[2J\\033[H'; sleep 180"]);
+	const id = probe.terminal.id;
+	await until('magenta cursor', ()=>cursorPaint(id), p=>p.width>=4 && p.height>=8, 10000);
+	const initial = await cursorPaint(id);
+	const point = await tab.eval(`(() => {
+		for(const y of [innerHeight/2,innerHeight*.75,innerHeight*.25])
+			for(const x of [innerWidth-40,innerWidth*.75,innerWidth/2]){
+				const el=document.elementFromPoint(x,y);
+				if(el?.dataset?.gtkShell==='desktop')return {x,y};
+			}
+		return null;
+	})()`);
+	assert.ok(point,'visible native desktop');
+	await tab.click(point.x, point.y);
+	await pause(400);
+	const desktop = await cursorPaint(id);
+	const desktopFocus = await tab.eval(`({active:document.activeElement?.outerHTML.slice(0,180),frame:${windowOf(id)}?.className})`);
+	const desktopRegistry = await nativeToplevels();
+	await clickVisible(id, '.vo-gtk-holder');
+	await pause(300);
+	const refocus = await cursorPaint(id);
+	console.log('FOCUS',JSON.stringify({initial,desktop,refocus,desktopFocus,desktopRegistry:desktopRegistry.find(t=>t.id===id)}));
+	await sessionEval(`return s.kill(${probe.pid},9);`);
+	await until('focus probe closed', ()=>tab.eval(`!${windowOf(id)}`), r=>r===true, 10000);
+	const {pid, terminal} = await launch('Live terminal probe');
+	const transcript = () => sessionEval(`const k = s.kernel; return k.transcripts.map(t=>k.transcriptText(t)).reverse().find(t=>t.output.includes('dsh$ ')) ?? null;`);
+	await until('interactive shell prompt', transcript, t => t.output.endsWith('dsh$ '), 30000);
+	await tab.eval(`(() => {
+		const f = ${sessionFrame}.contentWindow;
+		window.__terminalProbe = {keys:[],wire:[],focus:[]};
+		const info = el => ({tag:el?.tagName,cls:String(el?.className || ''),shell:el?.dataset?.gtkShell});
+		for(const name of ['keydown','keyup','focusin','focusout'])document.addEventListener(name,e=>{
+			const entry={name,key:e.key,ctrl:e.ctrlKey,target:info(e.target),active:info(document.activeElement)};
+			window.__terminalProbe[name.startsWith('focus')?'focus':'keys'].push(entry);
+		},true);
+		const send = f.sendInput;
+		f.sendInput = function(cmd,args){if(cmd==='k'||cmd==='K')window.__terminalProbe.wire.push({cmd,args,active:info(document.activeElement)});return send.call(this,cmd,args);};
+	})()`);
+	await tab.type('sleep 100\n');
+	await until('sleep running', ()=>tab.eval(`[...(window.vibeosNativeHost?.processes() || []), ...(${sessionFrame}.contentWindow.vibeosSession.processes())]`), ps=>ps.some(p=>p.argv?.includes('100') && (p.name === 'sleep' || p.execPath?.endsWith('sleep') || p.argv.some(a=>a.includes('sleep')))), 15000).catch(async error=>{
+		console.log('SLEEP DIAGNOSTIC', JSON.stringify({transcript:await transcript(),events:await tab.eval('window.__terminalProbe')}));
+		throw error;
+	});
+	const before = await transcript();
+	const started = Date.now();
+	await tab.key('c',2);
+	let interrupted;
+	try {
+		interrupted = await until('prompt after Ctrl+C', transcript,t=>t.output.length>before.output.length && t.output.endsWith('dsh$ '), 2000);
+	} catch(error) { console.log('INTERRUPT TIMEOUT',error.message); }
+	const elapsed = Date.now()-started;
+	const after = await transcript();
+	const diagnostic = await tab.eval('window.__terminalProbe');
+	console.log('INTERRUPT',JSON.stringify({elapsed,prompt:!!interrupted,before:before.input.slice(-100),after:after?.input.slice(-100),output:after?.output.slice(-150),diagnostic,registry:(await nativeToplevels()).find(t=>t.id===terminal.id)}));
+	if(!baseline){
+		assert.ok(initial?.fill>.8 && desktop?.fill<.65 && refocus?.fill>.8,'cursor fills on focus, hollows on desktop click, fills on refocus');
+		assert.ok(interrupted && elapsed<=2000,'Ctrl+C restored prompt within 2 s');
+		assert.ok(after.input.slice(before.input.length).includes('\x03'),'VTE wrote ^C to PTY');
+		pass(`terminal desktop focus and Ctrl+C prompt in ${elapsed} ms`);
+	}
+	await sessionEval(`return s.kill(${pid},9);`);
+};
+
 try {
 	await mkdir(shots, {recursive: true});
-	await startChromium();
-	const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
-	assert.ok(created.ok, 'Chromium CDP unavailable');
-	tab = await Session.connect((await created.json()).webSocketDebuggerUrl);
-	tab.on((message) => {
-		if(message.method === 'Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
-	});
-	await tab.send('Page.enable');
-	await tab.send('Runtime.enable');
-	await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
-	await tab.send('Page.navigate', {url: origin});
+	if(process.env.VIBEOS_WM_BROWSER === 'firefox'){
+		firefox = await startFirefox({port,width,height,onError: error => errors.push(error)});
+		tab = Object.assign(Object.create(Session.prototype), {
+			eval: firefox.evaluate,
+			move: firefox.move,
+			press: firefox.press,
+			release: firefox.release,
+			key: firefox.key,
+			shot: async name => {
+				const {data} = await firefox.send('browsingContext.captureScreenshot', {context:firefox.context});
+				await writeFile(join(shots, name), Buffer.from(data, 'base64'));
+				return '.parity/gtk-wm/' + name;
+			},
+			send: async (method,params) => {
+				if(method !== 'Emulation.setDeviceMetricsOverride')throw Error(`unsupported BiDi adapter command ${method}`);
+				return firefox.send('browsingContext.setViewport', {context:firefox.context,viewport:{width:params.width,height:params.height},devicePixelRatio:1});
+			},
+		});
+		await firefox.send('browsingContext.activate', {context:firefox.context});
+		await firefox.send('browsingContext.navigate', {context:firefox.context,url:origin,wait:'complete'});
+	}else{
+		await startChromium();
+		const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
+		assert.ok(created.ok, 'Chromium CDP unavailable');
+		tab = await Session.connect((await created.json()).webSocketDebuggerUrl);
+		tab.on((message) => {
+			if(message.method === 'Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
+		});
+		await tab.send('Page.enable');
+		await tab.send('Page.bringToFront');
+		await tab.send('Runtime.enable');
+		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+		await tab.send('Page.navigate', {url: origin});
+	}
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")', 'native shell takeover and boot screen removal', 180000);
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	await firefox?.focusContent();
+	if(!await tab.eval('document.hasFocus()'))await tab.click(width - 40, height / 2);
+	assert.equal(await tab.eval('document.hasFocus()'), true, 'browser content has real keyboard focus');
 	assert.equal(await tab.eval('crossOriginIsolated'), true, 'vibeOS page must be cross-origin isolated');
 	assert.equal(await tab.eval('window.vibeosGtkWm?.version'), 1, 'window.vibeosGtkWm');
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
+	if(process.env.VIBEOS_LIVE_TERMINAL === '1'){
+		await testLiveTerminal();
+	}else{
+	await testCursorFocus();
+	if(process.env.VIBEOS_FOCUS_ONLY === '1'){
+		assert.deepEqual(await hostFailures(), [], 'session host failures');
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	} else {
 	// 1. Thunar: one vibeOS window with Thunar's title, a taskbar entry, no
 	// GTK titlebar, and no vibeOS window for the session frame
 	const started = Date.now();
@@ -567,6 +754,8 @@ try {
 	assert.deepEqual(await hostFailures(), [], 'session host failures');
 	assert.deepEqual(errors, [], 'uncaught errors on the page');
 	pass('no uncaught errors on the vibeOS page and no FAIL line in the session log');
+	}
+	}
 } catch (error) {
 	console.error('FAIL', error && error.stack ? error.stack : error);
 	try { if(tab)await tab.shot('failure.png'); } catch {}
