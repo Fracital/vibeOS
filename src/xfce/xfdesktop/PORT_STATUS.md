@@ -25,7 +25,7 @@ a C arithmetic oracle is evidence of full session parity.
 | --- | --- |
 | Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
-| GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Not run; actual native host available. |
+| GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0. Firefox failed before checks at real browser content focus assertion (line 693). Candidate d30bd9b. |
 | Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/8 desktop/root-menu pairs exact. Other states pending. |
 | Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
 
@@ -63,6 +63,20 @@ upstream desktop theme fallback: desktop 970107 / 1024000 exact, 53893
 different; root menu 955959 / 1024000 exact, 68041 different. Both fail.
 The regression captures and first matrix are preserved separately.
 Other browser/scale pairs have not been rerun on this candidate.
+
+Real Create New Folder dialog, Chromium 1x candidate `3f4fe14`:
+809344 / 1024000 exact, 214656 different. The actual wasm frame is
+300x140; native frame is 300x438 because the shared mountTransient
+implementation maps the GTK natural-height request (-1) to the WM
+default. Requested natural-height support, not a hardcoded height.
+Captured dialogs and metadata in the `*-dialogs` directories.
+
+The official unmodified GTK WM smoke ran against candidate `d30bd9b`
+with native-xfdesktop=1, using private loopback HTTP and debug ports.
+Chromium: 15/15, exit 0; Firefox: exit 1 before checks at line 693
+(browser content has real keyboard focus). Logs and screenshots are
+preserved in the private .parity directory. Shell/session acceptance
+tests still require native-aware harnesses, not simulated process records.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
 then backdrop manager/cycler, file utils and other definitions in the source

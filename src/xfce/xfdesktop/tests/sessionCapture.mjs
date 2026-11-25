@@ -12,7 +12,7 @@ import { resolve, join, extname } from 'node:path';
 const dist = resolve(process.argv[2] ?? '/home/dev/src/vibeos/.parity/ref-aefc3ef');
 const mode = process.argv[3] ?? 'wasm';
 assert.ok(['wasm', 'native'].includes(mode));
-const out = resolve('.parity/xfdesktop-session-captures', mode + '-' + (mode === 'wasm' ? 'ref-aefc3ef' : 'candidate'));
+const out = resolve('.parity/xfdesktop-session-captures', mode + '-' + (mode === 'wasm' ? 'ref-aefc3ef' : 'candidate') + (process.env.XFDESKTOP_CAPTURE_DIALOGS === '1' ? '-dialogs' : ''));
 await mkdir(out, { recursive: true });
 const types = { '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.css':'text/css', '.json':'application/json', '.wasm':'application/wasm', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2', '.woff':'font/woff', '.jpg':'image/jpeg', '.webp':'image/webp' };
 const server = createServer(async (req, res) => {
@@ -191,7 +191,17 @@ async function capture(browser, scale) {
 		const menuShot = await commands.shot();
 		assert.notEqual(menuShot,desktop,'desktop menu must change the screenshot');
 		await writeFile(prefix+'-root-menu.png',Buffer.from(menuShot,'base64'));
-		await writeFile(prefix+'-metadata.json',JSON.stringify({url,state,mode,browser,scale,dist,manifestHash,menu:JSON.parse(menu),candidateCommit:process.env.XFDESKTOP_CANDIDATE_COMMIT??null},null,2)+'\n');
+		let folderDialog = null;
+		if (process.env.XFDESKTOP_CAPTURE_DIALOGS === '1') {
+			// Both real menus begin at (500,350); the third item is Create Folder.
+			// A real pointer action, followed by title and visible-window checks,
+			// ensures a menu screenshot cannot be mistaken for a dialog capture.
+			await commands.click(550,416);
+			folderDialog = JSON.parse(await poll(()=>commands.eval(`(()=>{const w=[...document.querySelectorAll('.vo-window')].find(e=>e.querySelector('.vo-window-title')?.textContent === 'Create New Folder');if(!w||!w.getClientRects().length)return null;return JSON.stringify({title:w.querySelector('.vo-window-title').textContent,rect:w.getBoundingClientRect().toJSON()})})()`),'visible Create New Folder dialog',15000));
+			await pause(350);
+			await screenshot('create-folder');
+		}
+		await writeFile(prefix+'-metadata.json',JSON.stringify({url,state,mode,browser,scale,dist,manifestHash,menu:JSON.parse(menu),folderDialog,candidateCommit:process.env.XFDESKTOP_CANDIDATE_COMMIT??null},null,2)+'\n');
 		console.log(browser+' '+scale+'x real '+mode+' desktop and menu captured');
 	} finally {
 		protocol?.close();
