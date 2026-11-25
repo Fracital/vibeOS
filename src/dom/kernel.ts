@@ -35,7 +35,7 @@ export const KERNEL_ENV: Record<string, string> = {
 	SHELL: KERNEL_SHELL,
 	HISTFILE: KERNEL_HOME + '/.dsh_history',
 	HISTSIZE: '1000',
-	DSH_PROMPT: 'vibeOS:',
+	DSH_PROMPT: '\u2b22 user@vibeos:',
 };
 
 export type KernelPhase = 'idle' | 'loading' | 'booting' | 'ready' | 'error';
@@ -350,7 +350,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'return lineBuf=lineBuf.slice(nl2+1),line',
-		'return globalThis.__vibeTty.buf=lineBuf.slice(nl2+1),lineBuf="",line',
+		'return globalThis.__vibeTty.buf=lineBuf.slice(nl2+1),lineBuf="",new TextDecoder().decode(Uint8Array.from(line,c=>c.charCodeAt(0)&255))',
 	],
 	['if(line===null)break;', 'if(line===null){stdout.write("exit\\n");break}'],
 	[

@@ -69,6 +69,7 @@ interface Internals {
 }
 interface ShellPty {
 	rawMode: boolean;
+	setPrompt(prompt: string, history: string[], size: number): void;
 	slaveWrite(bytes: Uint8Array): void;
 }
 interface Job {
@@ -464,6 +465,19 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		// that line is null. A command that blocks on the terminal (cat, read)
 		// waits up to `wait` ms for input, cut short by a signal for the shell.
 		// A terminal child (sh -c on an interactive line) reads the same way.
+		'vibe.tty.prompt': (m, send) => {
+			const record = internals.processes.get(shell);
+			const owner = terminalOf(shell);
+			const pty = owner === undefined ? undefined : ptys.get(owner);
+			if (!record || !isShell(record) || !pty || (owner !== shell && !inForeground(shell, owner!))) {
+				send({ error: 'ENOTTY: not a foreground shell' });
+				return;
+			}
+			const size = Math.max(1, Math.min(100000, Math.floor(Number(m['size']) || 1000)));
+			const history = Array.isArray(m['history']) ? m['history'].filter((line): line is string => typeof line === 'string').slice(-size) : [];
+			pty.setPrompt(String(m['prompt'] ?? ''), history, size);
+			send({ value: true });
+		},
 		'vibe.tty.read': (m, send) => {
 			const record = internals.processes.get(shell);
 			if (!record || terminalOf(shell) === undefined) {
