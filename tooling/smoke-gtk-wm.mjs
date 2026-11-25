@@ -17,6 +17,8 @@
 // VIBEOS_CHROMIUM is that Chromium's binary. Screenshots go to
 // .parity/gtk-wm/.
 import assert from 'node:assert/strict';
+import { startFirefox } from './xfwm-firefox-bidi.mjs';
+import { verifyEasyClick } from './smoke-xfwm-behavior.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -124,10 +126,30 @@ class Session {
 		}
 		await this.release(to.x, to.y);
 	}
+	async easyDrag(from,to,button=0,mods=1,keyHeld=true){
+		const key = mods===2 ? 'Control' : 'Alt';
+		const code = key+'Left';
+		const windowsVirtualKeyCode = mods===2 ? 17 : 18;
+		const mouseButton = button===2 ? 'right' : 'left';
+		const buttons = button===2 ? 2 : 1;
+		if(keyHeld)await this.send('Input.dispatchKeyEvent',{type:'rawKeyDown',key,code,windowsVirtualKeyCode,modifiers:mods});
+		try{
+			await this.send('Input.dispatchMouseEvent',{type:'mouseMoved',...from,modifiers:mods});
+			await this.send('Input.dispatchMouseEvent',{type:'mousePressed',...from,button:mouseButton,buttons,clickCount:1,modifiers:mods});
+			for(let i=1;i<=10;i++){
+				await this.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:from.x+(to.x-from.x)*i/10,y:from.y+(to.y-from.y)*i/10,button:mouseButton,buttons,modifiers:mods});
+				await pause(35);
+			}
+			await this.send('Input.dispatchMouseEvent',{type:'mouseReleased',...to,button:mouseButton,buttons:0,clickCount:1,modifiers:mods});
+		}finally{
+			if(keyHeld)await this.send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode,modifiers:0});
+		}
+	}
+
 	// one keystroke as Chromium delivers it; MODS is a CDP modifier mask
 	// (1 Alt, 2 Ctrl, 8 Shift)
 	async key(key, mods = 0) {
-		const named = {Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
+		const named = {F3: ['F3',114], Tab: ['Tab', 9], ArrowRight: ['ArrowRight', 39], ArrowLeft: ['ArrowLeft', 37], '`': ['Backquote', 192], '~': ['Backquote', 192], Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
 		const [code, keyCode, text] = named ?? [/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : /[0-9]/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : '', key.toUpperCase().charCodeAt(0), key];
 		const base = {key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, modifiers: mods};
 		const typed = text != null && !(mods & 3);
@@ -135,6 +157,12 @@ class Session {
 		await pause(30);
 		await this.send('Input.dispatchKeyEvent', {type: 'keyUp', ...base});
 		await pause(30);
+	}
+	async cycleKey(key, mods) {await this.key(key, mods);}
+	async hold(key, down, mods) {
+		const code = key + 'Left';
+		const keyCode = {Alt:18,Control:17,Shift:16,Meta:91}[key];
+		await this.send('Input.dispatchKeyEvent', {type:down?'rawKeyDown':'keyUp',key,code,windowsVirtualKeyCode:keyCode,nativeVirtualKeyCode:keyCode,modifiers:mods});
 	}
 	async type(text) {
 		for(const ch of text)await this.key(ch === '\n' ? 'Enter' : ch);
@@ -151,6 +179,7 @@ const errors = [];
 let browser = null;
 let profile = null;
 let tab = null;
+let firefox = null;
 
 const startChromium = async () => {
 	assert.notEqual(port, '9357', 'port 9357 is not this smoke\'s Chromium');
@@ -185,6 +214,7 @@ const startChromium = async () => {
 };
 
 const stopChromium = async () => {
+	if(firefox){await firefox.stop(); firefox = null;}
 	if(browser && browser.exitCode == null && browser.signalCode == null){
 		const exited = new Promise((resolve) => browser.once('exit', resolve));
 		browser.kill('SIGTERM');
@@ -315,27 +345,382 @@ const topStrut = async () => (await nativeToplevels())
 	.reduce((bottom, t) => Math.max(bottom, t.y + t.height), 0);
 const inside = (r, area) => r.x >= area.x - 0.5 && r.y >= area.y - 0.5 && r.x + r.w <= area.x + area.w + 0.5 && r.y + r.h <= area.y + area.h + 0.5;
 
+
+// VTE draws a filled block when the widget has focus and a hollow block
+// otherwise. A fixed cursor shape and distinctive color isolate that paint
+// from the terminal theme, font, titlebar and daemon's focus registry.
+const cursorPaint = (id) => tab.eval(`(() => {
+	const c = ${windowOf(id)}?.querySelector('.vo-gtk-holder canvas');
+	if(!c)return null;
+	const {width: w, height: h} = c;
+	const pixels = c.getContext('2d').getImageData(0, 0, w, h).data;
+	let count = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
+	for(let y = 0; y < h; y++)for(let x = 0; x < w; x++){
+		const i = (y * w + x) * 4;
+		if(pixels[i] < 200 || pixels[i + 1] > 70 || pixels[i + 2] < 200 || pixels[i + 3] < 240)continue;
+		count++;
+		x0 = Math.min(x0, x); y0 = Math.min(y0, y);
+		x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+	}
+	return count ? {count, width: x1 - x0 + 1, height: y1 - y0 + 1, fill: count / ((x1 - x0 + 1) * (y1 - y0 + 1))} : null;
+})()`);
+
+const clickVisible = async (id, selector) => {
+	const point = await tab.eval(`(() => {
+		const node = ${windowOf(id)}?.querySelector(${JSON.stringify(selector)});
+		if(!node)return null;
+		const r = node.getBoundingClientRect();
+		for(const y of [0.5, 0.25, 0.75, 0.1, 0.9])for(const x of [0.5, 0.25, 0.75, 0.1, 0.9]){
+			const p = {x: r.left + x * r.width, y: r.top + y * r.height};
+			if(node.contains(document.elementFromPoint(p.x, p.y)))return p;
+		}
+		return null;
+	})()`);
+	assert.ok(point, `visible ${selector} in GTK window ${id}`);
+	await tab.click(point.x, point.y);
+};
+
+const testCursorFocus = async () => {
+	const argv = ['xfce4-terminal', '--disable-server', '--title=WM focus probe', '--geometry=40x10+20+100',
+		'--execute', '/bin/sh', '-c', "printf '\\033[2 q\\033]12;#ff00ff\\007\\033[2J\\033[H'; sleep 180"];
+	const spawned = await sessionEval(`return s.spawn(${JSON.stringify(argv)});`);
+	assert.ok(spawned?.pid > 0, 'started the terminal focus probe');
+	const terminal = await waitWindow('native-terminal', (w) => w.title === 'WM focus probe', 'terminal cursor probe');
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const solid = await until('VTE focused block cursor', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000).catch(async error => {
+		console.error('Focus diagnostic', JSON.stringify({documentFocus: await tab.eval('document.hasFocus()'), activeElement: await tab.eval('document.activeElement?.outerHTML.slice(0,300)'), dom: {...await domWindow(terminal.id), icon: undefined}, gtk: await nativeToplevels()}));
+		throw error;
+	});
+	await openFromMenu('Thunar (native)');
+	const other = await waitWindow('native-thunar', (w) => w.title === 'user - Thunar', 'second GTK window for focus probe');
+	await clickVisible(other.id, '.vo-titlebar');
+	const hollow = await until('VTE unfocused hollow cursor', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill < 0.65, 15000);
+	await clickButton(other.id, 'close');
+	await until('Thunar to close', () => tab.eval(`!${windowOf(other.id)}`), (r) => r === true);
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const solidAgain = await until('VTE block cursor after refocus', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000);
+	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
+	const html = `document.querySelector('.vo-window[data-app-id="settings"]')`;
+	await tab.until(`${html}?.classList.contains('vo-active')`, 'HTML settings active');
+	const htmlHollow = await until('VTE hollow cursor while HTML app is active', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill < 0.65, 15000);
+	const close = await tab.eval(`(() => {const r = ${html}.querySelector('.vo-window-close').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+	await tab.click(close.x, close.y);
+	await tab.until(`!${html}`, 'HTML settings closed');
+	await clickVisible(terminal.id, '.vo-gtk-holder');
+	const htmlRefocus = await until('VTE block cursor after HTML app closes', () => cursorPaint(terminal.id), (p) => p.width >= 4 && p.height >= 8 && p.fill > 0.8, 15000);
+	pass(`VTE cursor fill on click, GTK focus loss and refocus, HTML focus loss and refocus: ${[solid,hollow,solidAgain,htmlHollow,htmlRefocus].map(p => p.fill.toFixed(2)).join(', ')}; measured actual client paint, not the WM registry`);
+	await tab.key('c', 2);
+	await until('terminal command to exit after Ctrl+C', () => tab.eval(`!${windowOf(terminal.id)}`), (r) => r === true, 30000);
+};
+
+
+const testCommandShortcuts = async () => {
+	const query = args => sessionEval(`return s.xfconfQuery(${JSON.stringify(['-c','xfce4-keyboard-shortcuts',...args])});`);
+	const listing = await query(['-lv']);
+	assert.equal(listing.code,0);
+	assert.match(listing.stdout,/commands\/default/);
+	await tab.key('F3',1);
+	await tab.until(`document.querySelector('.vo-window[data-app-id="native-appfinder"]') !== null || [...document.querySelectorAll('.vo-window-title')].some(e=>e.textContent.includes('Application Finder'))`,'Alt+F3 application finder',30000);
+	pass('Alt+F3 starts native application finder');
+	await tab.key('f',3);
+	await waitWindow('native-thunar',w=>w.title.includes('Thunar'),'Ctrl+Alt+F file manager');
+	pass('Ctrl+Alt+F starts file manager');
+	await tab.key('l',4);
+	await tab.until('!!document.querySelector(".vo-session-lock")','Super+L lock');
+	await tab.eval('document.querySelector(".vo-session-lock .vo-session-primary").click()');
+	await tab.until('!document.querySelector(".vo-session-lock")','unlock');
+	pass('Super+L locks the desktop');
+	const override='/commands/custom/override';
+	const custom='/commands/custom/<Primary><Alt>b';
+	try{
+		assert.equal((await query(['-p',custom,'-n','-t','string','-s','xfce-open --launch WebBrowser'])).code,0);
+		assert.equal((await query(['-p',override,'-n','-t','bool','-s','true'])).code,0);
+		// Observe the real native xfconfd monitor; do not invoke the handler.
+		await tab.until(`(async()=>{const u=performance.getEntriesByType('resource').map(e=>e.name).find(u=>u.includes('/src/dom/xfceCommandShortcuts.ts'));return u && (await import(u)).commandShortcuts()['<Primary><Alt>b']==='xfce-open --launch WebBrowser';})()`,'custom command applied',10000);
+		await tab.key('b',3);
+		await tab.until('!!document.querySelector(".vo-window[data-app-id=browser]")','custom command launches browser',10000);
+		pass('native custom override triggers a newly bound command');
+	}finally{
+		await query(['-p',custom,'-r']);
+		await query(['-p',override,'-r']);
+	}
+};
+
+const testCycleFullscreen = async () => {
+	const fullscreen = 'document.fullscreenElement === document.documentElement';
+	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), null);
+	await tab.until(fullscreen, 'default fullscreen on first trusted click', 10000);
+	pass('fullscreen entered on the first trusted desktop interaction');
+	await tab.eval('document.exitFullscreen()');
+	await tab.until('!document.fullscreenElement', 'exit fullscreen');
+	await tab.click(60, 100);
+	await tab.until(fullscreen, 'fullscreen reentry', 10000);
+	pass('fullscreen reentered on next trusted desktop click');
+	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
+	const settings = 'document.querySelector(".vo-window[data-app-id=settings]")';
+	await tab.until('!!'+settings, 'settings');
+	await tab.eval(`[...${settings}.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode')).querySelector('input').click()`);
+	await tab.until('!document.fullscreenElement', 'fullscreen mode disabled in settings');
+	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), 'false');
+	await tab.click(60,100);
+	assert.equal(await tab.eval(fullscreen),false);
+	await tab.eval(`${settings}.querySelector('.vo-window-close').click()`);
+	pass('fullscreen setting persists and disabling it stops reentry');
+	await openFromMenu('Thunar (native)');
+	const native = await waitWindow('native-thunar', w => w.title === 'user - Thunar', 'Thunar for cycling');
+	assert.equal(await tab.eval("window.vibeosApps.open('browser')"), true);
+	const html = 'document.querySelector(".vo-window[data-app-id=browser]")';
+	await tab.until('!!'+html, 'browser window');
+	const active = id => `document.querySelector('.vo-window.vo-active')?.dataset.appId === ${JSON.stringify(id)}`;
+	const popup = 'document.querySelector(".vo-xfwm-tabwin")';
+	await tab.until(active('browser'),'HTML active');
+	await tab.hold('Control',true,2);
+	await tab.hold('Alt',true,3);
+	await tab.cycleKey('`',3);
+	await tab.until('!!'+popup,'alternate cycle popup',5000);
+	const selected = await tab.eval(`${popup}.querySelector('.vo-selected')?.outerHTML`);
+	await tab.cycleKey('ArrowRight',3);
+	assert.notEqual(await tab.eval(`${popup}.querySelector('.vo-selected')?.outerHTML`),selected);
+	await tab.cycleKey('Escape',3);
+	await tab.until('!'+popup,'Escape cancels cycle');
+	await tab.hold('Alt',false,2);
+	await tab.hold('Control',false,0);
+	assert.equal(await tab.eval(active('browser')),true);
+	await tab.hold('Control',true,2);
+	await tab.hold('Alt',true,3);
+	await tab.cycleKey('`',3);
+	await tab.hold('Alt',false,2);
+	await tab.hold('Control',false,0);
+	await tab.until(active('native-thunar'),'alternate cycle commits on modifier release',5000);
+	pass('alternate Ctrl+Alt+grave cycle from HTML: arrows, Escape cancel, release commits to native window');
+	await clickVisible(native.id,'.vo-gtk-holder');
+	await tab.hold('Alt',true,1);
+	await tab.cycleKey('Tab',1);
+	await tab.until('!!'+popup,'Alt+Tab from GTK',5000);
+	await tab.hold('Alt',false,0);
+	await tab.until(active('browser'),'Alt+Tab commits to HTML',5000);
+	pass('Alt+Tab from native GTK canvas');
+	await tab.eval(`(()=>{const f=document.createElement('iframe');f.id='cycle-probe';f.srcdoc='<input autofocus>';f.style.cssText='position:absolute;inset:50px 0 0;width:100%;height:80%;z-index:10000';${html}.querySelector('.vo-window-content').append(f);})()`);
+	await tab.until('!!document.querySelector("#cycle-probe")?.contentDocument?.querySelector("input")','iframe ready');
+	const point = await tab.eval('(()=>{const r=document.querySelector("#cycle-probe").getBoundingClientRect();return {x:r.left+30,y:r.top+15}})()');
+	await tab.click(point.x,point.y);
+	await tab.until('document.activeElement?.id === "cycle-probe"','iframe focus');
+	await tab.hold('Alt',true,1);
+	await tab.cycleKey('Tab',1);
+	await tab.until('!!'+popup,'cycle from iframe',5000);
+	await tab.hold('Alt',false,0);
+	await tab.until(active('native-thunar'),'iframe Alt+Tab commits',5000);
+	pass('Alt+Tab from accessible iframe document');
+};
+
+// Real native and HTML launches, with the upstream threshold and both modes.
+const testPlacement = async () => {
+	const configure = (ratio,mode='center') => tab.eval(`(async()=>{const {xfconf}=await import('/src/dom/xfconf.ts');xfconf.setProperty('xfwm4','/general/placement_ratio',${ratio});xfconf.setProperty('xfwm4','/general/placement_mode',${JSON.stringify(mode)});})()`);
+	const area = await tab.eval(`(()=>{const s=getComputedStyle(document.querySelector('#vibeos-root'));const n=e=>parseFloat(s.getPropertyValue('--vo-workarea-'+e))||0;return {x:n('left'),y:n('top'),width:innerWidth-n('left')-n('right'),height:innerHeight-n('top')-n('bottom')}})()`);
+	const html = () => tab.eval(`[...document.querySelectorAll('.vo-window:has(.vo-app-demo)')].map(w=>{const r=w.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})`);
+	const near = (a,b) => Math.abs(a-b)<=1;
+	const centered = r => near(r.x,area.x+Math.max(0,(area.width-r.w)/2)) && near(r.y,area.y+Math.max(0,(area.height-r.h)/2));
+	const inside = r => r.x>=area.x-1 && r.y>=area.y-1 && r.x+r.w<=area.x+area.width+1 && r.y+r.h<=area.y+area.height+1;
+	const distinct = rects => new Set(rects.map(r=>r.x+','+r.y)).size;
+	const intersections = (a,b) => Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x))*Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));
+	await configure(100);
+	assert.equal(await tab.eval("window.vibeosApps.open('windowtest')"),true);
+	await tab.until("!!document.querySelector('.vo-app-demo')",'centered HTML window');
+	const htmlCenter = (await html())[0];
+	await tab.eval("document.querySelector('.vo-window:has(.vo-app-demo) .vo-window-close').click()");
+	await configure(0);
+	for(let i=0;i<3;i++){
+		assert.equal(await tab.eval("window.vibeosApps.open('windowtest')"),true);
+		await tab.until(`document.querySelectorAll('.vo-app-demo').length===${i+1}`,'smart HTML window '+i);
+	}
+	const htmlSmart = await html();
+	await tab.shot('placement-html.png');
+	await tab.eval("document.querySelectorAll('.vo-window:has(.vo-app-demo) .vo-window-close').forEach(b=>b.click())");
+	await configure(100);
+	const native = [];
+	for(let i=0;i<3;i++){
+		if(i===1)await configure(0);
+		const title = 'Placement probe '+i;
+		const spawned = await sessionEval(`return s.spawn(${JSON.stringify(['xfce4-terminal','--disable-server','--title='+title,'--geometry=40x10'])});`);
+		assert.ok(spawned?.pid>0);
+		const w = await waitWindow('native-terminal',w=>w.title===title,title);
+		await pause(500);
+		native.push({id:w.id,...(await domWindow(w.id)).outer});
+	}
+	const gtkRects = await Promise.all(native.map(async w=>({...((await domWindow(w.id)).outer),id:w.id})));
+	console.log('Placement geometry',JSON.stringify({area,htmlCenter,htmlSmart,gtkRects}));
+	await tab.shot('placement-gtk.png');
+	assert.ok(centered(htmlCenter),'HTML ratio 100 centers the frame');
+	assert.ok(htmlSmart.every(inside) && distinct(htmlSmart)===3,'three smart HTML frames occupy distinct positions in the workarea');
+	assert.ok(htmlSmart.every((a,i)=>htmlSmart.slice(0,i).every(b=>intersections(a,b)===0)),'smart HTML frames avoid overlap when room permits');
+	assert.ok(centered(gtkRects[0]),'GTK ratio 100 centers the frame');
+	assert.ok(gtkRects.every(inside) && distinct(gtkRects)===3,'three GTK frames occupy distinct positions in the workarea');
+	pass('placement: centered and smart HTML/GTK windows, workarea and non-overlap');
+	for(const w of native)await clickButton(w.id,'close');
+	await configure(20,'mouse');
+	await tab.move(area.x+area.width*0.75,area.y+area.height*0.6);
+	const modes = await tab.eval(`(async()=>{const {xfwmPlace}=await import('/src/dom/xfwmBehavior.ts');const area=${JSON.stringify(area)};return {small:xfwmPlace(100,100,area,[]),large:xfwmPlace(area.width-100,area.height-100,area,[])}})()`);
+	assert.ok(near(modes.small.x,area.x+area.width*0.75-50) && near(modes.small.y,area.y+area.height*0.6-50),'small window follows mouse');
+	assert.deepEqual(modes.large,{x:area.x,y:area.y},'large window still uses smart placement in mouse mode');
+	await configure(20);
+	pass('placement: ratio selects mouse for small windows and smart placement for large windows');
+};
+
+const testWmHost = async () => {
+	await tab.eval(`(async()=>{window.wmProbe=(await import('/src/dom/wmHost.ts')).getWmHost();window.wmEvents=[];window.wmDisplays=[];wmProbe.windows.subscribe(e=>wmEvents.push(e));wmProbe.display.subscribe(e=>wmDisplays.push(e));})()`);
+	const snapshot = () => tab.eval('wmProbe.snapshot()');
+	await openFromMenu('Thunar (native)');
+	const native = await waitWindow('native-thunar', w => w.title === 'user - Thunar','WM host Thunar');
+	assert.equal(await tab.eval("window.vibeosApps.open('browser')"), true);
+	await tab.until('!!document.querySelector(".vo-window[data-app-id=browser]")','HTML window');
+	const ids = await tab.eval(`({gtk:document.querySelector('.vo-window[data-gtk-surface="${native.id}"]').dataset.windowId,html:document.querySelector('.vo-window[data-app-id=browser]').dataset.windowId})`);
+	await tab.until(`wmEvents.some(e=>e.type==='added'&&e.window.id===${JSON.stringify(ids.gtk)})&&wmEvents.some(e=>e.type==='added'&&e.window.id===${JSON.stringify(ids.html)})`,'both added events');
+	const info = id => snapshot().then(s=>s.windows.find(w=>w.id===id));
+	const gtk = await info(ids.gtk), html = await info(ids.html);
+	assert.ok(gtk.pid > 0 && gtk.width > 0 && html.width > 0);
+	assert.notEqual(gtk.id,html.id);
+	const action = (name,...args) => tab.eval(`wmProbe.windows[${JSON.stringify(name)}](...${JSON.stringify(args)}).then(()=>true)`);
+	await action('activate',ids.gtk);
+	await tab.until(`wmProbe.windows.list().some(w=>w.id===${JSON.stringify(ids.gtk)}&&w.active)`,'GTK activate');
+	await action('minimize',ids.gtk);
+	assert.equal((await info(ids.gtk)).minimized,true);
+	await action('unminimize',ids.gtk);
+	assert.equal((await info(ids.gtk)).minimized,false);
+	await action('maximize',ids.html);
+	assert.equal((await info(ids.html)).maximized,true);
+	await action('maximize',ids.html);
+	assert.equal((await info(ids.html)).maximized,true);
+	await action('unmaximize',ids.html);
+	assert.equal((await info(ids.html)).maximized,false);
+	pass('WM host: stable GTK/HTML IDs, PID, activation, minimize/unminimize and maximize/unmaximize');
+	if((await snapshot()).workspaces.length < 2){
+		await tab.eval("(async()=>{const {xfconf}=await import('/src/dom/xfconf.ts');xfconf.setProperty('xfwm4','/general/workspace_count',2)})()");
+		await tab.until('wmProbe.windows.listWorkspaces().length >= 2','second workspace');
+	}
+	const start = await snapshot();
+	const destination = (start.workspace+1)%start.workspaces.length;
+	await action('moveToWorkspace',ids.gtk,destination);
+	await tab.until(`wmProbe.windows.list().some(w=>w.id===${JSON.stringify(ids.gtk)}&&w.workspace===${destination})`,'workspace move');
+	await action('activateWorkspace',destination);
+	await tab.until(`wmEvents.some(e=>e.type==='workspace-changed'&&e.workspace===${destination})`,'workspace event');
+	await action('activateWorkspace',start.workspace);
+	await action('moveToWorkspace',ids.gtk,start.workspace);
+	pass('WM host: workspace actions and ordered workspace events');
+	await action('minimize',ids.gtk);
+	await action('showDesktop',true);
+	assert.equal((await snapshot()).showingDesktop,true);
+	assert.equal((await info(ids.html)).minimized,true);
+	await tab.until("wmEvents.some(e=>e.type==='showing-desktop-changed'&&e.showing)",'show desktop event');
+	await action('showDesktop',true);
+	await action('showDesktop',false);
+	assert.equal((await info(ids.gtk)).minimized,true);
+	assert.equal((await info(ids.html)).minimized,false);
+	await tab.until("wmEvents.some(e=>e.type==='showing-desktop-changed'&&!e.showing)",'restore desktop event');
+	pass('WM host: idempotent show desktop preserves previously minimized windows');
+	const before = await tab.eval('wmProbe.display.monitors()[0]');
+	const reserved = Math.max(before.workarea.y+70,100);
+	await tab.eval(`(()=>{const d=wmProbe.display;const id=d.activeMonitor();window.removeDock=d.mountDock('probe-dock',document.createElement('div'),id);window.removeDesktop=d.mountDesktop('probe-desktop',document.createElement('div'),id);window.removePopup=d.mountPopup('probe-popup',document.createElement('div'),id);d.setStrut('probe-dock',{monitorId:id,edge:'top',size:${reserved},start:0,end:${before.width}})})()`);
+	await tab.until(`wmDisplays.some(m=>m[0].workarea.y===${reserved})`,'display workarea event');
+	await action('maximize',ids.html);
+	const maximized = await info(ids.html);
+	assert.equal(maximized.y,reserved);
+	assert.equal(maximized.width,before.workarea.width);
+	assert.equal((await tab.eval('wmProbe.display.monitors()[0]')).height,before.height);
+	assert.equal(await tab.eval('document.querySelectorAll("[data-wm-mount]").length'),3);
+	await tab.eval('(()=>{removeDock();removeDesktop();removePopup()})()');
+	await tab.until(`wmProbe.display.monitors()[0].workarea.y===${before.workarea.y}`,'strut removed');
+	assert.equal((await info(ids.html)).y,before.workarea.y);
+	assert.equal(await tab.eval('document.querySelectorAll("[data-wm-mount]").length'),0);
+	pass('WM host: dock struts change workarea and maximized bounds, unmount restores; desktop/popup mounts');
+	await action('close',ids.html);
+	await tab.until(`wmEvents.some(e=>e.type==='removed'&&e.id===${JSON.stringify(ids.html)})`,'HTML removed event');
+	assert.equal(await tab.eval(`wmProbe.windows.activate(${JSON.stringify(ids.html)}).then(()=>false,()=>true)`),true);
+	await action('unminimize',ids.gtk);
+	await action('close',ids.gtk);
+	await tab.until(`wmEvents.some(e=>e.type==='removed'&&e.id===${JSON.stringify(ids.gtk)})`,'GTK removed event');
+	pass('WM host: removed events and unknown window rejection');
+};
+
 try {
 	await mkdir(shots, {recursive: true});
-	await startChromium();
-	const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
-	assert.ok(created.ok, 'Chromium CDP unavailable');
-	tab = await Session.connect((await created.json()).webSocketDebuggerUrl);
-	tab.on((message) => {
-		if(message.method === 'Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
-	});
-	await tab.send('Page.enable');
-	await tab.send('Runtime.enable');
-	await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
-	await tab.send('Page.navigate', {url: origin});
+	if(process.env.VIBEOS_WM_BROWSER === 'firefox'){
+		firefox = await startFirefox({port,width,height,onError: error => errors.push(error)});
+		tab = Object.assign(Object.create(Session.prototype), {
+			eval: firefox.evaluate,
+			move: firefox.move,
+			press: firefox.press,
+			release: firefox.release,
+			key: firefox.key,
+			hold: firefox.hold,
+			cycleKey: firefox.cycleKey,
+			easyDrag: firefox.easyDrag,
+			shot: async name => {
+				const {data} = await firefox.send('browsingContext.captureScreenshot', {context:firefox.context});
+				await writeFile(join(shots, name), Buffer.from(data, 'base64'));
+				return '.parity/gtk-wm/' + name;
+			},
+			send: async (method,params) => {
+				if(method !== 'Emulation.setDeviceMetricsOverride')throw Error(`unsupported BiDi adapter command ${method}`);
+				return firefox.send('browsingContext.setViewport', {context:firefox.context,viewport:{width:params.width,height:params.height},devicePixelRatio:1});
+			},
+		});
+		await firefox.send('browsingContext.activate', {context:firefox.context});
+		await firefox.send('browsingContext.navigate', {context:firefox.context,url:origin,wait:'complete'});
+	}else{
+		await startChromium();
+		const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
+		assert.ok(created.ok, 'Chromium CDP unavailable');
+		tab = await Session.connect((await created.json()).webSocketDebuggerUrl);
+		tab.on((message) => {
+			if(message.method === 'Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
+		});
+		await tab.send('Page.enable');
+		await tab.send('Runtime.enable');
+		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+		await tab.send('Page.navigate', {url: origin});
+	}
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")', 'native shell takeover and boot screen removal', 180000);
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	if(process.env.VIBEOS_CYCLE_ONLY !== '1'){
+		// The module has already loaded its preference; apply through the settings UI.
+		await tab.eval("window.vibeosApps.open('settings')");
+		await tab.until('!!document.querySelector(".vo-window[data-app-id=settings]")','fullscreen preference settings');
+		await tab.eval(`(()=>{const w=document.querySelector('.vo-window[data-app-id=settings]');const toggle=[...w.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode'))?.querySelector('input');if(toggle?.checked)toggle.click();w.querySelector('.vo-window-close').click();})()`);
+	}
+	if(firefox)await firefox.focusContent();
+	else await tab.click(width-30,height/2);
+	assert.equal(await tab.eval('document.hasFocus()'), true, 'browser content has real keyboard focus');
 	assert.equal(await tab.eval('crossOriginIsolated'), true, 'vibeOS page must be cross-origin isolated');
 	assert.equal(await tab.eval('window.vibeosGtkWm?.version'), 1, 'window.vibeosGtkWm');
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
+	if(process.env.VIBEOS_PLACEMENT_ONLY === '1'){
+		await testPlacement();
+		assert.deepEqual(await hostFailures(), [], 'session host failures');
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else if(process.env.VIBEOS_WM_HOST_ONLY === '1'){
+		await testWmHost();
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else if(process.env.VIBEOS_COMMAND_ONLY === '1'){
+		await testCommandShortcuts();
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else if(process.env.VIBEOS_CYCLE_ONLY === '1'){
+		await testCycleFullscreen();
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else if(process.env.VIBEOS_EASY_CLICK_ONLY === '1'){
+		await openFromMenu('Thunar (native)');
+		const native = await waitWindow('native-thunar', w => w.title === 'user - Thunar', 'Thunar for easy_click');
+		await verifyEasyClick(tab, `.vo-window[data-gtk-surface="${native.id}"]`);
+		assert.deepEqual(await hostFailures(), [], 'session host failures');
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else{
+	await testCursorFocus();
+	if(process.env.VIBEOS_FOCUS_ONLY === '1'){
+		assert.deepEqual(await hostFailures(), [], 'session host failures');
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	} else {
 	// 1. Thunar: one vibeOS window with Thunar's title, a taskbar entry, no
 	// GTK titlebar, and no vibeOS window for the session frame
 	const started = Date.now();
@@ -567,6 +952,8 @@ try {
 	assert.deepEqual(await hostFailures(), [], 'session host failures');
 	assert.deepEqual(errors, [], 'uncaught errors on the page');
 	pass('no uncaught errors on the vibeOS page and no FAIL line in the session log');
+	}
+	}
 } catch (error) {
 	console.error('FAIL', error && error.stack ? error.stack : error);
 	try { if(tab)await tab.shot('failure.png'); } catch {}

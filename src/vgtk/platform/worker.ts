@@ -1,0 +1,137 @@
+// Single native shell worker, staged beside the session's D-Bus client.
+// No component or guest service is loaded on the default wasm path.
+import { NativeRpc } from './rpc';
+import { loadRegistry } from './registry';
+import { NativePortRuntime, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
+import { NativeBus } from './bus';
+import { GuestFileSystem } from './guestFs';
+import { GuestProcesses } from './guestProcesses';
+import { GuestIconLookup } from './guestIcons';
+import { GuestGarcon } from './guestDesktop';
+import { GuestFontService } from './choosers';
+import { createWmClient, type WmSnapshot } from './wmClient';
+import { desktopExec } from './desktopExec';
+import { XfconfClient, BusXfconfTransport } from './xfconfChannel';
+import { ThemeEngine } from '../theme/engine';
+import { GuestThemeSource, guestThemeRoots } from '../theme/guestTheme';
+import {GResource} from '../theme/gresource';
+import {LiveTheme} from '../theme/liveTheme';
+import type { PlatformServices } from './index';
+import type { NotificationEvent, StatusIcons, SessionActions, ThumbnailService } from './types';
+
+const endpoint=self as unknown as ConstructorParameters<typeof NativeRpc>[0];
+const rpc=new NativeRpc(endpoint);
+let registry:NativePortRegistry|undefined,search='',runtime:NativePortRuntime|undefined;
+const cleanups:(()=>void|Promise<void>)[]=[];
+let disposed=false;
+function requireRuntime():NativePortRuntime{if(!runtime||disposed)throw Error('Native shell is not initialized');return runtime;}
+rpc.handle('prepare',async(value:string)=>{
+	if(registry)throw Error('Native shell already prepared');
+	search=value;registry=await loadRegistry(search);return registry.metadata(search);
+});
+rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
+	if(!registry||runtime||disposed)throw Error('Invalid native shell initialization');
+	const wm=createWmClient(rpc,snapshot);cleanups.push(()=>wm.dispose());
+	const base=globalThis.location.href;
+	// The JS bus owner stages these modules; either the wasm or JS daemon
+	// may be the wire peer. No fake fallback if the modules are missing.
+	const clientUrl=new URL('dbus-js-client.mjs',base).href,wireUrl=new URL('dbus-wire.mjs',base).href;
+	const [{DBusClient},{readBody}]=await Promise.all([
+		import(/* @vite-ignore */clientUrl) as Promise<{DBusClient:{connect(router:{whenBus():Promise<void>;connect():MessagePort}):Promise<DBusPeer>}}>,
+		import(/* @vite-ignore */wireUrl) as Promise<{readBody(message:DBusMessage):unknown[]}>,
+	]);
+	const connectDBus=async()=>{
+		const port=await rpc.call<MessagePort>('guest.dbus');
+		return DBusClient.connect({whenBus:async()=>{},connect:()=>port});
+	};
+	const bus=new NativeBus(await connectDBus(),readBody);
+	cleanups.push(()=>bus.dispose());
+	await bus.initialize();
+	const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data]));
+	cleanups.push(()=>fs.dispose());
+	const xfconf=new XfconfClient(new BusXfconfTransport(bus));
+	cleanups.push(()=>xfconf.dispose());
+	const garcon=new GuestGarcon(fs,env);cleanups.push(()=>garcon.dispose());
+	const dataDirs=[env.XDG_DATA_HOME||env.HOME+'/.local/share',...(env.XDG_DATA_DIRS||'/usr/share').split(':')];
+	const icons=new GuestIconLookup(fs,[env.HOME+'/.icons',...dataDirs.map(p=>p+'/icons'),'/usr/share/pixmaps']);
+	cleanups.push(()=>icons.dispose());
+	const fonts=new GuestFontService(fs,[env.HOME+'/.fonts',...dataDirs.map(p=>p+'/fonts')]);
+	const hasViews=registry.select(search).some(port=>port.view);
+	const resource=hasViews?await fetch(new URL('native-gtk.gresource',base)):undefined;
+	if(resource&&!resource.ok)throw Error('Missing built-in GTK resource archive');
+	const themeSource=new GuestThemeSource(fs,resource?new GResource(new Uint8Array(await resource.arrayBuffer())):undefined);cleanups.push(()=>themeSource.dispose());
+	const theme=new ThemeEngine(themeSource,guestThemeRoots(env));
+	const liveTheme=new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot]),name=>icons.setTheme(name),icons);
+	cleanups.push(()=>liveTheme.dispose());
+	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
+	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
+		// A PID-returning guest launch requires the kernel registration seam.
+		// Do not return an invented PID for a worker-owned view.
+		if(runtime?.replaces(argv[0]))throw Error('Native PID registration is not available for '+argv[0]);
+		return rpc.call<number>('guest.spawn',[argv,options]);
+	};
+	const statusIcons:StatusIcons={
+		list(){throw Error('StatusNotifier host has not been implemented');},
+		subscribe(){throw Error('StatusNotifier host has not been implemented');},
+		async activate(){throw Error('StatusNotifier host has not been implemented');},
+		async secondaryActivate(){throw Error('StatusNotifier host has not been implemented');},
+		async contextMenu(){throw Error('StatusNotifier host has not been implemented');},
+		async scroll(){throw Error('StatusNotifier host has not been implemented');},
+	};
+	const session:SessionActions={
+		capabilities:()=>rpc.call('session.capabilities'),
+		invoke:action=>rpc.call('session.action',[action]),
+	};
+	const thumbnails:ThumbnailService={
+		async lookup(){throw Error('Guest thumbnail service has not been implemented');},
+		release:()=>{throw Error('Guest thumbnail service has not been implemented');},
+	};
+	const notificationName='org.freedesktop.Notifications',notificationPath='/org/freedesktop/Notifications';
+	const services:PlatformServices={
+		fs,env,xfconf,garcon,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,
+		launcher:{
+			spawn,
+			async launch(entry,options){
+				let argv=desktopExec(entry,options);
+				if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
+				if(!await runtime?.launch(argv))await spawn(argv,{cwd:entry.pathDirectory});
+			},
+			async openUri(uri){await spawn(['xfce-open',uri]);},
+		},
+		notifications:{
+			async notify(request){
+				const [id]=await bus.call(notificationName,notificationPath,notificationName,'Notify','susssasa{sv}i',[request.appName,request.replacesId,request.appIcon,request.summary,request.body,request.actions,request.hints,request.expireTimeout]);
+				return Number(id);
+			},
+			async close(id){await bus.call(notificationName,notificationPath,notificationName,'CloseNotification','u',[id]);},
+			subscribe(callback){
+				return bus.subscribe({sender:notificationName,path:notificationPath,interfaceName:notificationName},signal=>{
+					const [id,detail]=signal.args;
+					let event:NotificationEvent|undefined;
+					if(signal.member==='NotificationClosed')event={type:'closed',id:Number(id),reason:Number(detail)};
+					if(signal.member==='ActionInvoked')event={type:'action',id:Number(id),action:String(detail)};
+					if(event)callback(event);
+				});
+			},
+		},
+	};
+	runtime=new NativePortRuntime(registry,search,{
+		services,connectDBus,readDBusBody:readBody,
+		async installSessionEnvironment(environment){
+			await rpc.call('session.environment',[environment]);
+			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
+		},
+		async openView(id,options,portId){await liveTheme.ensure();return rpc.call<string|undefined>('view.open',[id,options,portId]);},
+		closeView:id=>rpc.call('view.close',[id]),
+		send:(id,message)=>rpc.emit('view.message',[id,message]),
+	});
+});
+rpc.handle('startService',(id:NativePortId)=>requireRuntime().startService(id));
+rpc.handle('startBoot',()=>requireRuntime().startBoot());
+rpc.handle('launch',(argv:string[])=>requireRuntime().launch(argv));
+rpc.handle('view.receive',(id,message)=>requireRuntime().receive(id,message));
+rpc.handle('view.closed',(id,geometry)=>requireRuntime().viewClosed(id,geometry));
+rpc.handle('dispose',async()=>{
+	if(disposed)return;disposed=true;
+	try{await runtime?.dispose();}finally{for(const cleanup of cleanups.reverse())await cleanup();}
+});

@@ -2,6 +2,7 @@
 // Pango layout is browser text; markup is parsed, not inserted as HTML.
 import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
+import {fontDescriptionStyle} from '../theme/fontDescription';
 
 const styles: Record<string, Partial<CSSStyleDeclaration>> = {
 	b: { fontWeight: 'bold' }, big: { fontSize: 'larger' }, i: { fontStyle: 'italic' },
@@ -70,6 +71,8 @@ export class GtkLabel extends GtkWidget {
 	}
 	private render(): void {
 		const text = this.getProperty<string>('label') ?? '';
+		const font=this.getProperty<string>('font-description');
+		Object.assign(this.element.style,font?fontDescriptionStyle(font):{fontFamily:'',fontSize:'',fontWeight:'',fontStyle:'',fontStretch:'',lineHeight:''});
 		if (this.getProperty<boolean>('use-markup')) this.content.replaceChildren(pangoMarkup(text, this.element.ownerDocument, href => { this.emit('activate-link', href); }));
 		else this.content.textContent = text;
 		const wrap = this.getProperty<boolean>('wrap');
@@ -85,7 +88,7 @@ export class GtkLabel extends GtkWidget {
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle'].includes(name)) this.render();
+		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description'].includes(name)) this.render();
 	}
 	setText(text: string): void {
 		this.freezeNotify();

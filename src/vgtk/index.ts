@@ -29,3 +29,16 @@ export * from './widgets/window';
 export * from './widgets/misc';
 export * from './widgets/spinButton';
 export * from './widgets/fontButton';
+export * from './theme/engine';
+export * from './widgets/chooser';
+export * from './widgets/inputGrab';
+export * from './widgets/drag';
+export * from './theme/fontMetrics';
+
+export * from './theme/fontDescription';
+export * from './widgets/textBuffer';
+export * from './widgets/textView';
+export * from './widgets/calendar';
+export * from './widgets/extra';
+
+export * from './widgets/requisition';

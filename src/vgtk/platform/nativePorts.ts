@@ -3,8 +3,9 @@ import type { PlatformServices } from './index';
 import type { XfconfTransport } from './xfconfCache';
 import { XfconfClient } from './xfconfChannel';
 import type { Variant, Unsubscribe } from './types';
+import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult} from './cli';
 
-export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query'] as const;
+export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox'] as const;
 export type NativePortId = typeof nativePortIds[number];
 
 export function enabledNativePorts(search: string): NativePortId[] {
@@ -56,7 +57,7 @@ export interface NativePortHost {
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment(env: NativeSessionEnvironment): Promise<Unsubscribe>;
-	openView(options?: NativeViewOptions): Promise<void>;
+	openView(options?: NativeViewOptions): Promise<string | undefined>;
 	closeView(): Promise<void>;
 }
 export interface NativePortContext extends WorkerContext {
@@ -80,6 +81,7 @@ export interface NativePortDescriptor {
 	instancePolicy?: 'singleton' | 'per-launch';
 	closePolicy?: 'dispose' | 'keep-running';
 	view?: ViewFactory;
+	cli?: NativeCliDescriptor;
 	start(host: NativePortHost, context: NativePortContext): NativePortHandle | Promise<NativePortHandle>;
 }
 export interface NativePortMetadata {
@@ -87,6 +89,7 @@ export interface NativePortMetadata {
 	replaces: readonly string[];
 	busNames: readonly string[];
 	startup: 'boot' | 'on-demand';
+	cliNames?: readonly string[];
 }
 function basename(path: string): string { return path.substring(path.lastIndexOf('/') + 1); }
 
@@ -98,6 +101,10 @@ export class NativePortRegistry {
 		for (const port of descriptors) {
 			if (!nativePortIds.includes(port.id) || this.ports.has(port.id)) throw Error('Invalid or duplicate native port: ' + port.id);
 			if (port.instancePolicy === 'per-launch' && (port.startup !== 'on-demand' || port.busNames.length)) throw Error('Per-launch ports must be on-demand and own no bus names: ' + port.id);
+			if(port.cli){
+				const names=new Set(port.replaces.map(basename));
+				if(!port.cli.names.length||port.cli.names.some(name=>!name||basename(name)!==name||!names.has(name)))throw Error('Invalid CLI names for '+port.id);
+			}
 			this.ports.set(port.id, port);
 			for (const name of port.replaces) {
 				const key = basename(name);
@@ -118,8 +125,8 @@ export class NativePortRegistry {
 		});
 	}
 	metadata(search: string): NativePortMetadata[] {
-		return this.select(search).map(({id, replaces, busNames, startup}) => ({
-			id, replaces: [...replaces], busNames: [...busNames], startup: startup ?? 'boot',
+		return this.select(search).map(({id, replaces, busNames, startup,cli}) => ({
+			id, replaces: [...replaces], busNames: [...busNames], startup: startup ?? 'boot', ...(cli?{cliNames:[...cli.names]}:{}),
 		}));
 	}
 	program(argv0: string): NativePortId | undefined { return this.programs.get(basename(argv0)); }
@@ -131,7 +138,7 @@ export interface NativePortAdapter {
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment?(env: NativeSessionEnvironment): Promise<Unsubscribe>;
-	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<void>;
+	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<string | undefined>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
 }
@@ -209,14 +216,24 @@ export class NativePortRuntime {
 			throw error;
 		}
 	}
+	async startService(id: NativePortId): Promise<boolean> {
+		if (this.disposed) throw Error('Native port runtime is disposed');
+		const port = this.selected.get(id);
+		if (!port) return false;
+		if (port.startup === 'on-demand') throw Error('Not a boot service: ' + id);
+		await this.serial(id, async () => {
+			if (!this.handles.has(id)) await this.start(port, [port.replaces[0] ?? id]);
+		});
+		return true;
+	}
 	async startBoot(): Promise<void> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		// Xfconf must own its name before any other component reads settings.
-		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query'];
+		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox'];
 		try {
 			for (const id of order) {
 				const port = this.selected.get(id);
-				if (port && port.startup !== 'on-demand' && !this.handles.has(id)) await this.serial(id, () => this.start(port, [port.replaces[0] ?? id]));
+				if (port && port.startup !== 'on-demand') await this.startService(id);
 			}
 		} catch (error) {
 			try { await this.dispose(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native port startup and cleanup failed'); }
@@ -229,10 +246,18 @@ export class NativePortRuntime {
 	}
 	ready(id: NativePortId): boolean { return [...this.handles.values()].some(entry => entry.port.id === id); }
 	instances(id: NativePortId): string[] { return [...this.handles].filter(([,entry]) => entry.port.id === id).map(([key]) => key); }
+	async runCli(io:NativeCliInvocation):Promise<NativeCliResult>{
+		if(this.disposed)throw Error('Native port runtime is disposed');
+		const name=basename(io.argv[0]??''),id=this.registry.program(name),port=id&&this.selected.get(id);
+		if(!port||!port.cli?.names.includes(name))throw Error('No enabled native CLI descriptor: '+name);
+		if(!Number.isSafeInteger(io.pid)||io.pid<=0)throw Error('Native CLI requires an allocated kernel PID');
+		return validateCliResult(await port.cli.run(io,this.services));
+	}
 	async launch(argv: readonly string[]): Promise<boolean> {
 		const id = this.registry.program(argv[0] ?? '');
 		const port = id && this.selected.get(id);
 		if (!port) return false;
+		if(port.cli?.names.includes(basename(argv[0])))throw Error('Native CLI requires kernel invocation: '+argv[0]);
 		const instanceId = port.instancePolicy === 'per-launch' ? port.id + ':' + this.nextInstance++ : port.id;
 		await this.serial(instanceId, () => this.start(port, argv, instanceId));
 		return true;

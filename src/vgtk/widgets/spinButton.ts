@@ -15,8 +15,11 @@ export class GtkSpinButton extends GtkWidget {
 		super({ value: 0, lower: 0, upper: 100, step: 1, digits: 0, numeric: false, wrap: false,
 			'update-policy': 'always', 'snap-to-ticks': false, 'climb-rate': 0, ...properties }, 'spinbutton');
 		this.element.style.display = 'inline-flex';
+		this.element.classList.add('horizontal');
 		this.input = document.createElement('input');
 		this.input.className = 'g-entry';
+		this.input.style.flex = '1 1 0px';
+		this.input.style.minWidth = '0';
 		this.input.setAttribute('role', 'spinbutton');
 		this.input.inputMode = 'decimal';
 		this.down = this.makeButton('decrease', '-', 'step-backward');
@@ -47,8 +50,15 @@ export class GtkSpinButton extends GtkWidget {
 	}
 	private makeButton(label: string, text: string, direction: SpinDirection): HTMLButtonElement {
 		const button = document.createElement('button');
-		button.type = 'button'; button.className = 'g-button ' + label;
-		button.setAttribute('aria-label', label); button.textContent = text;
+		button.type = 'button'; button.className = 'g-button ' + (label === 'decrease' ? 'down' : 'up');
+		button.style.flex = '0 0 auto'; button.style.display = 'inline-flex';
+		button.style.alignItems = 'center'; button.style.justifyContent = 'center';
+		button.setAttribute('aria-label', label);
+		const icon = document.createElement('span');
+		icon.className = 'vgtk-spin-symbol'; icon.textContent = text;
+		icon.setAttribute('aria-hidden','true');
+		Object.assign(icon.style,{display:'inline-block',width:'16px',height:'16px'});
+		button.append(icon);
 		this.listen('click', () => { this.update(); this.spin(direction); }, button);
 		return button;
 	}

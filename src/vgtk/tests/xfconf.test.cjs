@@ -115,3 +115,24 @@ test('bus dictionary entries preserve paths and variants', async () => {
 	});
 	assert.deepEqual(await transport.getAll('panel', '/'), { '/size': variantFor(24, 'u'), '/items': variantFor(['one']) });
 });
+
+test('typed variant API retains integral double RGBA components and raw changes',async()=>{
+	const {channel,client,transport}=fixture();
+	transport.listChannels=async()=>['xsettings','xfdesktop'];
+	transport.isPropertyLocked=async(name,path)=>name==='xfce4-panel'&&path==='/locked';
+	const seen=[];
+	channel.connect('property-changed-variant',(_,path,value)=>seen.push([path,value]));
+	const rgba={signature:'av',value:[0,1,0.5,1].map(value=>({signature:'d',value}))};
+	await channel.setProperty('/rgba',[0,1,.5,1],'av','d');
+	assert.deepEqual(await channel.getPropertyVariant('/rgba'),rgba);
+	assert.deepEqual(seen,[['/rgba',rgba]]);
+	await channel.setPropertyVariant('/rgba',rgba);
+	assert.equal(seen.length,1);
+	assert.deepEqual(await channel.getProperty('/rgba'),[0,1,.5,1]);
+	assert.deepEqual((await channel.getPropertiesVariants('/'))['/rgba'],rgba);
+	assert.deepEqual(await client.listChannels(),['xsettings','xfdesktop']);
+	assert.equal(await channel.isPropertyLocked('/locked'),true);
+	assert.equal(await channel.isPropertyLocked('/rgba'),false);
+	assert.throws(()=>variantFor([1,2],'av',['d']),/count mismatch/);
+	assert.deepEqual(variantFor([1,2],'av',['u','d']),{signature:'av',value:[{signature:'u',value:1},{signature:'d',value:2}]});
+});

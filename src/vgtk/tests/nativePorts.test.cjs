@@ -21,7 +21,7 @@ function fixture(ports, search) {
 test('default off, all switch, per-port override, missing build and collisions', () => {
 	assert.deepEqual(enabledNativePorts(''), []);
 	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel']);
-	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 11);
+	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 17);
 	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['settings','xfwm4-settings']);
 	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
 	assert.equal(registry.program('xfce4-panel'), 'panel');
@@ -128,4 +128,51 @@ test('persistent service remains alive after view closes', async () => {
 	await runtime.viewClosed('appfinder',{width:400,height:300,maximized:true,fullscreen:false});
 	assert.equal(closed,1); assert.equal(stopped,0); assert.equal(runtime.ready('appfinder'),true);
 	await runtime.dispose(); assert.equal(stopped,1);
+});
+
+test('phased startup is idempotent and never starts disabled services', async () => {
+	const order = [];
+	const { runtime } = fixture([
+		descriptor('notifyd', () => { order.push('notifyd'); return {dispose(){}}; }),
+		descriptor('session', () => { order.push('session'); return {dispose(){}}; }),
+	], '?native-notifyd=1');
+	assert.equal(await runtime.startService('session'), false);
+	assert.equal(await runtime.startService('notifyd'), true);
+	await runtime.startBoot();
+	assert.deepEqual(order,['notifyd']);
+	await runtime.dispose();
+});
+
+test('CLI invocations keep real child identity and never create GUI handles',async()=>{
+	const seen=[];
+	const {runtime,registry}=fixture([descriptor('fastfetch',()=>{throw Error('unexpected GUI startup')},{
+		startup:'on-demand',cli:{names:['fastfetch'],async run(io){
+			seen.push([io.pid,io.argv,io.cwd,io.env.LANG]);
+			await io.stdout(new Uint8Array([42]));return {code:7};
+		}},
+	})],'?native-fastfetch=1');
+	const bytes=[];
+	const invoke={pid:42,argv:['/usr/bin/fastfetch','--json'],cwd:'/tmp',env:{LANG:'C'},stdin:(async function*(){})(),stdout:async b=>bytes.push(...b),stderr:async()=>{},isatty:()=>false,terminalSize:()=>undefined,signal:new AbortController().signal,onSignal:()=>()=>{}};
+	assert.deepEqual(registry.metadata('?native-fastfetch=1')[0].cliNames,['fastfetch']);
+	assert.deepEqual(await runtime.runCli(invoke),{code:7});
+	assert.deepEqual(seen,[[42,invoke.argv,'/tmp','C']]);
+	assert.deepEqual(bytes,[42]);
+	assert.equal(runtime.ready('fastfetch'),false);
+	await assert.rejects(runtime.runCli({...invoke,pid:0}),/allocated kernel PID/);
+	await assert.rejects(runtime.launch(['fastfetch']),/kernel invocation/);
+	await runtime.dispose();
+});
+
+test('openView returns the adapter WM identity rather than the worker instance key',async()=>{
+	const ids=[];
+	const {runtime,adapter}=fixture([descriptor('xfdesktop-settings',async(host,ctx)=>{
+		ids.push([ctx.instanceId,await host.openView()]);
+		return {dispose(){}};
+	},{startup:'on-demand',instancePolicy:'per-launch'})],'?native-xfdesktop-settings=1');
+	let next=30;
+	adapter.openView=async()=> 'vo-window-'+(++next);
+	await runtime.launch(['xfdesktop-settings']);
+	await runtime.launch(['xfdesktop-settings']);
+	assert.deepEqual(ids,[['xfdesktop-settings:1','vo-window-31'],['xfdesktop-settings:2','vo-window-32']]);
+	await runtime.dispose();
 });

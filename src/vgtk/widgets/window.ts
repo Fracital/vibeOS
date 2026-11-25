@@ -4,6 +4,7 @@ import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
 import { GtkButton } from './button';
 import { GtkWidget, type WidgetProperties } from './widget';
+import { GtkSettings } from './misc';
 
 export class GtkWindow extends GtkBin {
 	private readonly observer: ResizeObserver;
@@ -36,10 +37,11 @@ export class GtkWindow extends GtkBin {
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
 	close(): void { if (this.emit('delete-event') !== true) { this.hide(); this.emit('closed'); } }
-	move(x: number, y: number): void { this.emit('move-request', x, y); }
+	move(x: number, y: number): void { this.emit('move-request', x, y); this.element.dispatchEvent(new CustomEvent('vgtk:move-request',{bubbles:true,detail:{x,y}})); }
 	resize(width: number, height: number): void {
 		this.freezeNotify(); this.setProperty('default-width', width); this.setProperty('default-height', height); this.thawNotify();
 		this.emit('resize-request', width, height);
+		this.element.dispatchEvent(new CustomEvent('vgtk:resize-request',{bubbles:true,detail:{width,height}}));
 	}
 	setKeepAbove(value: boolean): void { this.setProperty('keep-above', value); }
 	setCloseOnFocusOut(value: boolean): void { this.setProperty('close-on-focus-out', value); }
@@ -56,6 +58,8 @@ export class GtkDialog extends GtkWindow {
 		const layout = new GtkBox({ orientation: 'vertical', visible: true });
 		this.content = new GtkBox({ orientation: 'vertical', visible: true });
 		this.actions = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
+		this.actions.element.style.justifyContent = 'flex-end';
+		this.actions.element.classList.add('dialog-action-area');
 		layout.packStart(this.content, true, true);
 		layout.packEnd(this.actions, false, true);
 		super.add(layout);
@@ -79,9 +83,21 @@ export class GtkDialog extends GtkWindow {
 	addButton(label: string, responseId: number): GtkButton {
 		const button = new GtkButton({label, visible: true});
 		button.connect('clicked', () => this.response(responseId));
-		this.actions.packEnd(button);
+		this.actions.packStart(button);
 		this.buttons.set(responseId, button);
+		this.layoutActions();
 		return button;
+	}
+	getActionArea():GtkBox{return this.actions;}
+	private layoutActions():void{
+		const help=this.buttons.get(-11);
+		if(help){this.actions.reorderChild(help,0);help.element.style.marginInlineEnd='auto';}
+	}
+	setAlternativeButtonOrder(...ids:number[]):void{
+		if(!GtkSettings.getDefault().getProperty('gtk-alternative-button-order'))return;
+		let index=0;
+		for(const id of ids){if(id===-1)break;const button=this.buttons.get(id);if(button)this.actions.reorderChild(button,index++);}
+		this.layoutActions();
 	}
 	setDefaultResponse(id: number): void { this.setProperty('default-response', id); }
 	response(id: number): void { this.emit('response', id); }

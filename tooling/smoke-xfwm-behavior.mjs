@@ -6,6 +6,7 @@
 // Only xfwm4 workspace_count, button_layout, focus_new, raise_on_click and snap_to_border
 // change, and all of them are restored.
 import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
 
 const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4342/';
 const endpoint = 'http://127.0.0.1:' + (process.env.VIBEOS_CDP_PORT ?? '9357');
@@ -112,6 +113,7 @@ const assertInside = async (app, label) => {
 	assert.ok(box.top >= panelHeight && box.bottom <= size.h, `${label}: ${app} vertical bounds ${JSON.stringify(box)} in ${size.h}`);
 	assert.equal(box.title.h, titlebarHeight, `${label}: ${app} title bar height`);
 };
+if(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
 try{
 	const response = await fetch(endpoint + '/json/new?about:blank', {method: 'PUT'});
 	assert.equal(response.ok, true, 'Chromium unavailable');
@@ -339,3 +341,82 @@ try{
 	if(socket)socket.close();
 	if(tab)await fetch(endpoint + '/json/close/' + tab.id).catch(() => {});
 }
+
+// Shared by the full native GTK smoke and the lite behavior smoke. The
+// runner supplies a trusted mouse/keyboard transport (CDP or BiDi).
+export const verifyEasyClick = async (tab, nativeSelector) => {
+	const evalPage = expression => tab.eval(expression);
+	const setting = (name, value) => evalPage(`window.__xfwmEasy.xfconf.setProperty('xfwm4', '/general/${name}', ${JSON.stringify(value)})`);
+	await evalPage(`(async()=>{const own=performance.getEntriesByType('resource').map(e=>e.name).find(u=>u.includes('/src/dom/xfconf.ts'))??'/src/dom/xfconf.ts';window.__xfwmEasy={xfconf:(await import(own)).xfconf};})()`);
+	const settings = {easy_click:'Alt',snap_to_border:false,snap_to_windows:false,tile_on_move:false,box_move:false,box_resize:false};
+	const original = await evalPage(`Object.fromEntries(${JSON.stringify(Object.keys(settings))}.map(k=>[k,window.__xfwmEasy.xfconf.getProperty('xfwm4','/general/'+k)]))`);
+	const geometry = sel => evalPage(`(()=>{const r=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom};})()`);
+	const pointer = (r, x, y) => ({x:Math.round(r.x+r.w*x), y:Math.round(r.y+r.h*y)});
+	const check = (actual, expected, label) => assert.ok(Math.abs(actual-expected)<=2, `${label}: ${actual} != ${expected}`);
+	const move = async (sel, from, dx, dy, mods=1, keyHeld=true) => {
+		const before=await geometry(sel);
+		await tab.easyDrag(from,{x:from.x+dx,y:from.y+dy},0,mods,keyHeld);
+		await pause(180);
+		const after=await geometry(sel);
+		check(after.x,before.x+dx,'easy_click move x'); check(after.y,before.y+dy,'easy_click move y');
+		check(after.w,before.w,'move width'); check(after.h,before.h,'move height');
+		return after;
+	};
+	const resize = async (sel, from, dx, dy, edge, mods=1) => {
+		const before=await geometry(sel);
+		await tab.easyDrag(from,{x:from.x+dx,y:from.y+dy},2,mods);
+		await pause(400);
+		const after=await geometry(sel);
+		check(after.x,edge.includes('left')?before.x+dx:before.x,'resize left');
+		check(after.y,edge.includes('top')?before.y+dy:before.y,'resize top');
+		check(after.right,edge.includes('right')?before.right+dx:before.right,'resize right');
+		check(after.bottom,edge.includes('bottom')?before.bottom+dy:before.bottom,'resize bottom');
+		return after;
+	};
+	const clientEvents = sel => evalPage(`(()=>{const n=document.querySelector(${JSON.stringify(sel)});window.__xfwmEasy.events=[];for(const name of ['pointerdown','mousedown','contextmenu'])n.addEventListener(name,e=>window.__xfwmEasy.events.push(e.type),true);return true;})()`);
+	const noClientPress = async label => assert.deepEqual(await evalPage('window.__xfwmEasy.events'),[],label);
+	const editor = '.vo-window[data-app-id="browser"]';
+	try{
+		for(const [name,value] of Object.entries(settings))await setting(name,value);
+		assert.equal(await evalPage("window.vibeosApps.open('browser')"),true);
+		await tab.until(`!!document.querySelector(${JSON.stringify(editor)})`,'HTML browser');
+		await clientEvents(editor+' .vibe-browser');
+		let r=await geometry(editor);
+		r=await move(editor,pointer(r,.5,.5),45,30);
+		r=await resize(editor,pointer(r,.14,.22),35,30,'top-left');
+		r=await resize(editor,pointer(r,.86,.22),-20,18,'top-right');
+		r=await resize(editor,pointer(r,.86,.84),-25,-20,'bottom-right');
+		r=await resize(editor,pointer(r,.14,.84),25,-20,'bottom-left');
+		await noClientPress('HTML app did not receive easy_click presses');
+		console.log('PASS easy_click Alt drag and all four Alt+right-drag corners from HTML browser content');
+		await setting('easy_click','Control');
+		r=await move(editor,pointer(r,.5,.5),-35,-25,2);
+		console.log('PASS easy_click respects changed Control modifier');
+		await setting('easy_click','Alt');
+		// A local fixture in a real app frame exercises a separate Document.
+		// No remote network or proxy is needed to reproduce frame hit testing.
+		await evalPage(`(()=>{const f=document.createElement('iframe');f.id='wm-easy-frame';f.style.cssText='position:absolute;inset:0;width:100%;height:100%;border:0;z-index:10';f.srcdoc='<input id="focus" autofocus><p>iframe drag fixture</p>';document.querySelector('${editor} .vo-window-content').append(f);})()`);
+		await tab.until('document.querySelector("#wm-easy-frame")?.contentDocument?.querySelector("#focus")!=null','iframe document loaded');
+		const framePoint = await evalPage(`(()=>{const f=document.querySelector('#wm-easy-frame');const r=f.getBoundingClientRect();return {x:Math.round(r.left+120),y:Math.round(r.top+80)};})()`);
+		await tab.click(framePoint.x,framePoint.y);
+		assert.equal(await evalPage('document.activeElement?.id'),'wm-easy-frame','iframe has keyboard focus');
+		await move(editor,framePoint,35,25);
+		const nextPoint = await evalPage(`(()=>{const r=document.querySelector('#wm-easy-frame').getBoundingClientRect();return {x:Math.round(r.left+50),y:Math.round(r.top+45)};})()`);
+		await resize(editor,nextPoint,25,20,'top-left');
+		console.log('PASS easy_click move and resize across iframe document');
+		await evalPage("document.querySelector('#wm-easy-frame').remove()");
+		await evalPage(`document.querySelector('${editor} .vo-window-close').click()`);
+		await tab.until(`!document.querySelector('${editor}')`,'HTML browser closed');
+		if(nativeSelector){
+			await clientEvents(nativeSelector+' canvas');
+			r=await geometry(nativeSelector);
+			r=await move(nativeSelector,pointer(r,.5,.6),45,35);
+			r=await resize(nativeSelector,pointer(r,.14,.25),-20,-18,'top-left');
+			r=await resize(nativeSelector,pointer(r,.86,.85),25,18,'bottom-right');
+			await noClientPress('Broadway canvas did not receive easy_click presses');
+			console.log('PASS easy_click native GTK canvas move and resize without delivering client presses');
+		}
+	}finally{
+		for(const [name,value] of Object.entries(original))await setting(name,value);
+	}
+};
