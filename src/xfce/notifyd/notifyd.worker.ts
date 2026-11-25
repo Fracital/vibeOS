@@ -10,6 +10,7 @@ import type { XfceNotification } from './xfce-notification.ts';
 import { getDesktopIcon, iconFilePath, pixbufDataUrl, cacheLogIcon } from './xfce-notify-log-util.ts';
 import { actionInvoked, notificationClosed, registerNotifyd, type NotifydBus } from './notifyd-bus.ts';
 import { XfceNotifyLog, type LogStorage } from './xfce-notify-log.ts';
+import { resolveNotificationSound, type NotificationSound } from './notifyd-sound.ts';
 import { emitLogSignal } from './xfce-notify-daemon-log.ts';
 
 interface Popup {
@@ -54,11 +55,34 @@ export async function createNotifydWorker(
 ): Promise<NotifydWorkerHandle> {
 	const { services, send } = context;
 	const active = new Map<number, Active>();
+	const audio = new Map<number, string>();
+	let nextAudioId = 1;
 	let stopped = false;
 	let releaseBus: (() => Promise<void>) | undefined;
 	let unsubscribe = () => {};
 	const reportError = (error: unknown) => console.error('notifyd:', error);
 	const log = storage ? new XfceNotifyLog(storage, signal => emitLogSignal(bus, signal), reportError) : undefined;
+
+	async function playSound(sound: NotificationSound): Promise<void> {
+		try {
+			const theme = await services.xfconf.channel('xsettings').getProperty('/Net/SoundThemeName', 'freedesktop') ?? 'freedesktop';
+			const path = await resolveNotificationSound(services.fs, services.env, sound, theme);
+			if (!path || stopped) return;
+			const opened = await services.fs.openUrl(path);
+			if (stopped) { services.fs.releaseUrl(opened.releaseId); return; }
+			const token = nextAudioId++;
+			audio.set(token, opened.releaseId);
+			send('sound', { token, url: opened.url });
+		} catch (error) { reportError(error); }
+	}
+
+	function releaseSound(token: number): void {
+		const releaseId = audio.get(token);
+		if (releaseId !== undefined) {
+			audio.delete(token);
+			services.fs.releaseUrl(releaseId);
+		}
+	}
 
 	function sendPopup(entry: Active, popup: Popup): void {
 		const p = entry.notification.properties;
@@ -212,6 +236,7 @@ export async function createNotifydWorker(
 			closed: (id, reason) => notificationClosed(bus, id, reason),
 			actionInvoked: (id, action) => actionInvoked(bus, id, action),
 			theme: theme => send('theme', { theme }),
+			sound: (_, sound) => { void playSound(sound); },
 		},
 	});
 
@@ -220,6 +245,7 @@ export async function createNotifydWorker(
 		if (disposal) return disposal;
 		stopped = true;
 		unsubscribe();
+		for (const token of audio.keys()) { send('sound-stop', { token }); releaseSound(token); }
 		daemon.dispose();
 		disposal = (async () => {
 			try { if (log) await log.dispose(); }
@@ -246,6 +272,11 @@ export async function createNotifydWorker(
 		receive(message: ProgramMessage) {
 			if (stopped || !message.payload || typeof message.payload !== 'object' || Array.isArray(message.payload)) return;
 			const payload = message.payload as Record<string, unknown>;
+			if (message.type === 'sound-ended' && typeof payload.token === 'number') {
+				releaseSound(payload.token);
+				if (typeof payload.error === 'string') reportError(Error('Notification sound: ' + payload.error));
+				return;
+			}
 			const { id, monitorId, version, width, height, ltr, action } = payload;
 			if (typeof id !== 'number') return;
 			const entry = active.get(id);

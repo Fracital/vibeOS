@@ -256,10 +256,34 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 	style.textContent = componentCss;
 	context.root.append(style);
 	const bubbles = new Map<string, { id: number; monitorId: string; bubble: Bubble }>();
+	const audio = new Map<number, HTMLAudioElement>();
+	function stopSound(token: number, report?: string): void {
+		const player = audio.get(token);
+		if (!player) return;
+		audio.delete(token);
+		player.pause();
+		player.removeAttribute('src');
+		player.load();
+		context.send('sound-ended', { token, error: report ?? null });
+	}
 	return {
 		receive(message: ProgramMessage) {
 			if (!message.payload || typeof message.payload !== 'object' || Array.isArray(message.payload)) return;
 			const data = message.payload as Record<string, unknown>;
+			if (message.type === 'sound' && typeof data.token === 'number' && typeof data.url === 'string') {
+				const token = data.token;
+				if (audio.has(token)) return;
+				const player = new Audio(data.url);
+				audio.set(token, player);
+				player.addEventListener('ended', () => stopSound(token), { once: true });
+				player.addEventListener('error', () => stopSound(token, player.error?.message ?? 'audio load failed'), { once: true });
+				void player.play().catch(error => stopSound(token, String(error)));
+				return;
+			}
+			if (message.type === 'sound-stop' && typeof data.token === 'number') {
+				stopSound(data.token);
+				return;
+			}
 			if (message.type === 'theme' && typeof data.theme === 'string') {
 				// ThemeEngine component sheet integration is pending; no I/O in view.
 				context.root.dataset.notifydTheme = data.theme;
@@ -286,6 +310,7 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 			}
 		},
 		dispose() {
+			for (const token of audio.keys()) stopSound(token);
 			for (const { bubble } of bubbles.values()) bubble.dispose();
 			bubbles.clear();
 			style.remove();

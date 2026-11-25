@@ -144,6 +144,7 @@ async function daemonFixture(initial = [], options = {}) {
 			closed: (id, reason) => events.push(['closed', id, reason]),
 			actionInvoked: (id, action) => events.push(['action', id, action]),
 			theme: (theme) => events.push(['theme', theme]),
+			...(options.events ?? {}),
 		},
 		log: {
 			insert: (entry) => { log.push(entry); return String(log.length); },
@@ -507,4 +508,41 @@ test('slide moves to the physical edge before drawing the clipped content', () =
 	assert.deepEqual(closed, [CloseReason.Expired]);
 	assert.equal(slideDirection(4, false), -1);
 	assert.equal(slideDirection(4, true), 1);
+});
+
+import { resolveNotificationSound } from './notifyd-sound.ts';
+test('sound hints play once per notification and respect suppress-sound, mute, and DND', async () => {
+	const sounds = [];
+	const f = await daemonFixture([], { monitorIds: () => ['left', 'right'], events: { sound: (id, sound) => sounds.push([id, sound]) } });
+	const { id } = await f.daemon.notify(request({ hints: { 'sound-name': 'message-new', 'sound-file': '/tmp/test.wav' } }));
+	assert.deepEqual(sounds, [[id, { file: '/tmp/test.wav', name: 'message-new' }]]);
+	await f.daemon.notify(request({ replacesId: id, hints: { 'sound-name': 'new' } }));
+	assert.deepEqual(sounds.at(-1), [id, { name: 'new' }]);
+	await f.daemon.notify(request({ hints: { 'suppress-sound': true, 'sound-name': 'new' } }));
+	f.change('/mute-sounds', true);
+	await f.daemon.notify(request({ hints: { 'sound-name': 'new' } }));
+	f.change('/mute-sounds', false);
+	f.change('/do-not-disturb', true);
+	await f.daemon.notify(request({ hints: { 'sound-name': 'new' } }));
+	assert.equal(sounds.length, 2);
+	assert.ok(f.daemon.getCapabilities().includes('sound'));
+	f.daemon.dispose();
+});
+
+test('sound theme resolves guest inherited files and respects disabled marker', async () => {
+	const files = new Map([
+		['/usr/share/sounds/Custom/index.theme', '[Sound Theme]\nInherits=freedesktop\nDirectories=stereo\n[stereo]\nOutputProfile=stereo'],
+		['/usr/share/sounds/freedesktop/stereo/message.oga', 'sound'],
+		['/tmp/test.wav', 'sound'],
+	]);
+	const fs = {
+		stat: async path => { if (!files.has(path)) throw Error('not found'); return { directory: false }; },
+		readFile: async path => { if (!files.has(path)) throw Error('not found'); return new TextEncoder().encode(files.get(path)); },
+	};
+	const env = { HOME: '/home/user', XDG_DATA_DIRS: '/usr/share' };
+	assert.equal(await resolveNotificationSound(fs, env, { name: 'message-new' }, 'Custom'), '/usr/share/sounds/freedesktop/stereo/message.oga');
+	assert.equal(await resolveNotificationSound(fs, env, { file: '/tmp/test.wav' }, 'Custom'), '/tmp/test.wav');
+	assert.equal(await resolveNotificationSound(fs, env, { name: '../secret' }, 'Custom'), undefined);
+	files.set('/usr/share/sounds/Custom/stereo/message-new.disabled', '');
+	assert.equal(await resolveNotificationSound(fs, env, { name: 'message-new' }, 'Custom'), undefined);
 });

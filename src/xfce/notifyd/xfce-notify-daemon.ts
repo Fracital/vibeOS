@@ -3,7 +3,7 @@
 // 2015 Ali Abdallah; GPL-2.0-only, see COPYING.
 // GObject and generated GDBus skeleton boilerplate omitted. Monitor placement,
 // theme providers and bus-name acquisition are separate view/worker stages.
-// Sound handling and exact GLib Unicode application matching remain deferred.
+// Exact GLib Unicode application matching remains deferred.
 
 import {
 	CloseReason, Urgency, deniedCriticalNotificationsProp, displayFields,
@@ -14,6 +14,7 @@ import {
 import { XfceNotification, type NotificationProperties } from './xfce-notification.ts';
 import { XfceNotifyWindow, type Clock } from './xfce-notify-window.ts';
 import { type NotificationActions } from './xfce-notify-types.ts';
+import type { NotificationSound } from './notifyd-sound.ts';
 import { pixbufFromImageData, type ImageDataHint } from './xfce-notify-log-util.ts';
 
 export interface Rectangle {
@@ -100,6 +101,7 @@ export interface NotifyDaemonEvents {
 	closed(id: number, reason: CloseReason): void;
 	actionInvoked(id: number, action: string): void;
 	theme(theme: string): void;
+	sound?(id: number, sound: NotificationSound): void;
 }
 
 export interface DaemonSettings {
@@ -251,8 +253,10 @@ export class XfceNotifyDaemon {
 	}
 
 	getCapabilities(): string[] {
-		// sound is not advertised until implemented.
-		return ['action-icons', 'actions', 'body', 'body-hyperlinks', 'body-markup', 'icon-static', 'x-canonical-private-icon-only'];
+		const capabilities = ['action-icons', 'actions', 'body', 'body-hyperlinks', 'body-markup', 'icon-static'];
+		if (this.options.events.sound) capabilities.push('sound');
+		capabilities.push('x-canonical-private-icon-only');
+		return capabilities;
 	}
 
 	async updateKnownApplications(newAppName: string): Promise<void> {
@@ -313,6 +317,7 @@ export class XfceNotifyDaemon {
 		let iconOnly = false;
 		let transient = false;
 		let actionsAreIconNames = false;
+		let sound: NotificationSound | undefined = this.config.muteSounds ? undefined : {};
 		let logLevelOk = false;
 		let logLevelAppsOk = false;
 		const outId = replacesId !== 0 ? replacesId : this.generateId();
@@ -343,6 +348,14 @@ export class XfceNotifyDaemon {
 				actionsAreIconNames = hint(value, 'b') === true;
 			} else if (key === 'x-canonical-private-icon-only') {
 				iconOnly = true;
+			} else if (key === 'sound-file' || key === 'sound-name') {
+				const v = hint(value, 's');
+				if (sound && typeof v === 'string') {
+					if (key === 'sound-file') sound.file = v;
+					else sound.name = v;
+				}
+			} else if (key === 'suppress-sound' && hint(value, 'b') === true) {
+				sound = undefined;
 			}
 		}
 
@@ -416,6 +429,10 @@ export class XfceNotifyDaemon {
 			this.activeNotifications.set(outId, entry);
 			this.options.events.show(notification, entry.config);
 			for (const monitorId of this.options.monitorIds?.(entry.config) ?? ['']) this.addWindow(outId, monitorId);
+		}
+		// xfce_notification_play_sound only runs once the notification has windows.
+		if (!suppressed && sound && (sound.file || sound.name) && this.activeNotifications.get(outId)?.windows.size) {
+			this.options.events.sound?.(outId, sound);
 		}
 		// caller must emit Unknown after completing the D-Bus method reply.
 		return { id: outId, suppressed: suppressed && !active };
