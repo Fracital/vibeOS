@@ -6,3 +6,8 @@
 # .wasm module always come from the same staged build
 /native/*
   Cache-Control: no-cache
+
+# Vite names every bundle and stylesheet here after its content hash, so a URL
+# never changes its bytes: no revalidation on a repeat visit
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
