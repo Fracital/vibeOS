@@ -122,3 +122,45 @@ test('file filter respects primary monitor, assigned monitor and hidden settings
 	assert.equal(filter.visible({ id: 'trash', kind: 'special', iconType: 'trash' }), false);
 	assert.equal(filter.visible(null), false);
 });
+
+import { XfdesktopIconPositionConfigs, PositionLevel, newPositionConfig, setIconPosition } from './icon-positions.ts';
+
+test('position configs prioritize assigned higher levels and remove duplicate positions', () => {
+	let saves = 0;
+	const configs = new XfdesktopIconPositionConfigs(() => saves++);
+	const primary = newPositionConfig(PositionLevel.Primary);
+	const secondary = newPositionConfig(PositionLevel.Secondary);
+	const a = { id: 'a', displayName: 'A', geometry: { x: 0, y: 0, width: 100, height: 100 } };
+	const b = { id: 'b', displayName: 'B', geometry: { x: 100, y: 0, width: 100, height: 100 } };
+	configs.assignMonitor(primary, a);
+	configs.assignMonitor(secondary, b);
+	setIconPosition(primary, 'file', 1, 2);
+	setIconPosition(secondary, 'file', 2, 3);
+	assert.deepEqual(configs.lookup('file'), { monitor: b, row: 2, col: 3 });
+	configs.setIconPosition(primary, 'file', 4, 5, 123456789012345n);
+	assert.equal(secondary.iconPositions.has('file'), false);
+	assert.equal(primary.iconPositions.get('file').lastSeen, 123456789012345n);
+	assert.deepEqual(configs.lookup('file'), { monitor: a, row: 4, col: 5 });
+	configs.unassignMonitor(a);
+	assert.equal(configs.lookup('file'), null);
+	configs.removeIconFromAll('file');
+	assert.equal(primary.iconPositions.has('file'), false);
+	assert.equal(saves, 4);
+});
+
+test('position configs match monitor ID, then unique size, then exact geometry', () => {
+	const configs = new XfdesktopIconPositionConfigs(() => {});
+	const a = newPositionConfig(PositionLevel.Primary);
+	const b = newPositionConfig(PositionLevel.Secondary);
+	const first = { id: 'a', displayName: 'A', geometry: { x: 0, y: 0, width: 100, height: 100 } };
+	const second = { id: 'b', displayName: 'B', geometry: { x: 100, y: 0, width: 100, height: 100 } };
+	a.monitors.set(first.id, first);
+	b.monitors.set(second.id, second);
+	configs.load([a, b]);
+	assert.deepEqual(configs.addMonitor({ ...first, geometry: second.geometry }, PositionLevel.Secondary), { config: a, candidates: [] });
+	const exact = { ...second, id: 'changed' };
+	assert.deepEqual(configs.addMonitor(exact, PositionLevel.Secondary), { config: b, candidates: [] });
+	configs.load([a, b]);
+	const ambiguous = { id: 'new', displayName: 'New', geometry: { x: 200, y: 0, width: 100, height: 100 } };
+	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
+});
