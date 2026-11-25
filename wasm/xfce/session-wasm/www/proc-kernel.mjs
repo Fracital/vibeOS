@@ -94,7 +94,11 @@ export class ProcKernel {
 	// allocPid () => a new pid, when the host kernel shares its pid space
 	// (default: this kernel counts from 100). fs.request () may answer with
 	// a promise (a file system served by the host kernel).
-	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null }) {
+	// pthreadUrl: the URL of pthread-port.js. With it, the kernel makes the
+	// pthread Workers of every process ('pthread-worker'), since a Worker
+	// that a process worker makes can block forever in Firefox under load;
+	// without it, processes make their own, as before.
+	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null }) {
 		this.programs = programs;
 		this.log = log;
 		this.rootfs = rootfs;
@@ -111,6 +115,7 @@ export class ProcKernel {
 		this.dbusRouter = dbusRouter;
 		this.display = display;
 		this.workerUrl = workerUrl;
+		this.pthreadUrl = pthreadUrl;
 		// url => Promise<WebAssembly.Module>: each wasm file is fetched and
 		// compiled once on the page, and every process of it instantiates that
 		// one compiled module (proc-worker.js, 'wasm-module')
@@ -321,7 +326,8 @@ export class ProcKernel {
 			kfs: { mounts: this.fs.mounts(), gen: this.fs.genBuffer, slots: this.fs.slotBuffer ?? null },
 			rootfs: this.rootfs,
 			fds: initFds,
-			sigign: sigign.filter((s)=>s > 0)
+			sigign: sigign.filter((s)=>s > 0),
+			pthreadUrl: this.pthreadUrl
 		};
 		if(program.host)return this.spawnHost(proc, init, commandPath);
 		// the readiness of each endpoint, ahead of everything else
@@ -937,6 +943,7 @@ export class ProcKernel {
 		proc.queue = [];
 		proc.worker = null;
 		if(old)old.terminate();
+		this.endThreads(proc);
 		if(this.display && proc.display) {
 			proc.display = false;
 			this.display.onExit(proc);
@@ -1023,6 +1030,32 @@ export class ProcKernel {
 					if(worker && proc.worker === worker && !proc.exited)worker.postMessage({ type: 'wasm-module', url: msg.url, error: String(err && err.message ? err.message : err) });
 				}
 			);
+			break;
+		}
+		case 'pthread-worker': {
+			// pthread-port.js: a pthread Worker of this process, made here
+			const worker = proc.worker;
+			if(worker == null || proc.exited || this.pthreadUrl == null) {
+				msg.port.close();
+				break;
+			}
+			const thread = new Worker(this.pthreadUrl, { name: 'em-pthread' });
+			thread.onerror = (e)=>{
+				// the process's own handler reports it, as for a Worker it made
+				e.preventDefault();
+				if(proc.worker === worker && !proc.exited)worker.postMessage({ type: 'pthread-error', id: msg.id, message: e.message, filename: e.filename, lineno: e.lineno });
+			};
+			thread.postMessage({ port: msg.port, url: msg.url, module: msg.module }, [msg.port]);
+			if(proc.threads == null)proc.threads = new Map();
+			proc.threads.set(msg.id, thread);
+			break;
+		}
+		case 'pthread-terminate': {
+			const thread = proc.threads?.get(msg.id);
+			if(thread) {
+				thread.terminate();
+				proc.threads.delete(msg.id);
+			}
 			break;
 		}
 		case 'ice-listen':
@@ -1167,6 +1200,14 @@ export class ProcKernel {
 		};
 	}
 
+	// the pthread Workers the kernel made for PROC ('pthread-worker') end
+	// with its worker, as Workers the process made itself would
+	endThreads(proc) {
+		if(proc.threads == null)return;
+		proc.threads.forEach((thread)=>thread.terminate());
+		proc.threads = null;
+	}
+
 	// SIGNAL: the low 7 bits are the signal, 0x80 a core dump
 	reap(proc, code, signal) {
 		if(proc.exited)return;
@@ -1183,6 +1224,7 @@ export class ProcKernel {
 			proc.nativeShellUnsubscribe = null;
 		}
 		if(proc.worker)proc.worker.terminate();
+		this.endThreads(proc);
 		if(proc.host) {
 			// requests still waiting end; the host ends its process
 			const waiting = [...proc.hostReplies.values()];

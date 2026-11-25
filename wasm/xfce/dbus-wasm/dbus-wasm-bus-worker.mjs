@@ -11,15 +11,22 @@
 //       (a process worker was terminated): ends the connection as an 'eof'
 //       would, so the bus drops the peer and its names.
 // To the page: { type: 'line', stream, text }, { type: 'bus-ready', bus },
-// { type: 'exit', code, error }.
+// { type: 'exit', code, error }. With start's pthreadUrl (pthread-port.js)
+// the page makes the bus module's pthread Workers: 'pthread-worker' and
+// 'pthread-terminate' go to the page, 'pthread-error' comes back.
 import { DBusWasmRouter, startProcess } from './dbus-wasm-host.mjs';
 
 const router = new DBusWasmRouter();
 const ports = new Map();
+let pthreadError = null;
 
 self.onmessage = async ({ data: m }) => {
 	if (m.type === 'start') {
 		try {
+			if (m.pthreadUrl) {
+				await import(m.pthreadUrl);
+				pthreadError = self.vibeosPageThreads((msg, transfer) => postMessage(msg, transfer));
+			}
 			const factory = (await import(m.moduleUrl)).default;
 			const proc = startProcess(factory, {
 				router,
@@ -34,6 +41,10 @@ self.onmessage = async ({ data: m }) => {
 		} catch (error) {
 			postMessage({ type: 'exit', code: -1, error: String(error?.stack ?? error) });
 		}
+		return;
+	}
+	if (m.type === 'pthread-error') {
+		pthreadError?.(m);
 		return;
 	}
 	if (m.type === 'connect') {

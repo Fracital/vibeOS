@@ -342,6 +342,7 @@ async function startBus() {
 			moduleUrl: new URL('gdbus-wasm-bus.mjs', location.href).href,
 			wasmUrl: new URL('gdbus-wasm-bus.wasm', location.href).href,
 			workerUrl: new URL('dbus-wasm-bus-worker.mjs', location.href).href,
+			pthreadUrl: new URL('pthread-port.js', location.href).href,
 			args: ['session'],
 			onLine
 		});
@@ -440,7 +441,8 @@ async function main() {
 		rootfs: { buffer: rootfs.buffer, index: rootfs.index },
 		resolve: resolveProgram,
 		host: nativeHost ? nativeHost.kernelHost : null,
-		allocPid: nativeHost ? nativeHost.allocPid : null
+		allocPid: nativeHost ? nativeHost.allocPid : null,
+		pthreadUrl: new URL('pthread-port.js', location.href).href
 	});
 	if(nativeHost)nativeHost.kernelStarted(kernel);
 	kernel.subscribe((e)=>{

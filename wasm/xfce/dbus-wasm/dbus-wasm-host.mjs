@@ -266,8 +266,12 @@ export function startProcess(factory, options) {
 // DBusWasmRouter does; connectDirect (name) returns { key, port } for a port
 // that is handed to another Worker, so its bytes never pass through this
 // thread, and disconnect (key) ends that connection when the Worker is gone.
-export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null }) {
+// With pthreadUrl (the URL of session-wasm's pthread-port.js), this thread
+// makes the bus module's pthread Workers: a Worker that the bus Worker
+// makes itself can block forever in Firefox under load.
+export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null }) {
 	const worker = new Worker(workerUrl, { type: 'module', name });
+	const threads = new Map();
 	const lines = [];
 	const listeners = new Set();
 	let nextKey = 1;
@@ -286,6 +290,19 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		for (const listener of listeners) listener(entry);
 	};
 	worker.onmessage = ({ data: m }) => {
+		if (m.type === 'pthread-worker') {
+			const thread = new Worker(pthreadUrl, { name: 'em-pthread' });
+			thread.onerror = (event) => {
+				event.preventDefault();
+				worker.postMessage({ type: 'pthread-error', id: m.id, message: event.message, filename: event.filename, lineno: event.lineno });
+			};
+			thread.postMessage({ port: m.port, url: m.url, module: m.module }, [m.port]);
+			threads.set(m.id, thread);
+		}
+		if (m.type === 'pthread-terminate') {
+			threads.get(m.id)?.terminate();
+			threads.delete(m.id);
+		}
 		if (m.type === 'line') emit(m.stream, m.text);
 		if (m.type === 'bus-ready' && m.bus === bus) readyResolve();
 		if (m.type === 'exit') {
@@ -300,7 +317,7 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		readyReject(new Error(text));
 		exitResolve(-1);
 	};
-	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env });
+	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl });
 	const open = (busName) => {
 		const key = nextKey++;
 		const channel = new MessageChannel();
@@ -319,7 +336,11 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		exited,
 		ready,
 		router,
-		terminate: () => worker.terminate(),
+		terminate: () => {
+			worker.terminate();
+			threads.forEach((thread) => thread.terminate());
+			threads.clear();
+		},
 		waitFor(re, ms = 20000) {
 			const found = lines.find((l) => re.test(l.text));
 			if (found) return Promise.resolve(found.text);

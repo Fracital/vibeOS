@@ -30,8 +30,15 @@
 'use strict';
 
 self.onmessage = (e)=>{
-	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign } = e.data;
+	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl } = e.data;
 	self.onmessage = null;
+	// the page makes this program's pthread Workers (pthread-port.js): a
+	// Worker made here can block forever in Firefox under load
+	let pthreadError = null;
+	if(pthreadUrl) {
+		importScripts(pthreadUrl);
+		pthreadError = self.vibeosPageThreads((msg, transfer)=>postMessage(msg, transfer));
+	}
 	importScripts(script);
 
 	let nextIceId = 0;
@@ -294,6 +301,7 @@ self.onmessage = (e)=>{
 		if(msg && (msg.type === 'dbus-port' || msg.type === 'dbus-relay'))dbusAnswer(msg);
 		if(msg && msg.type === 'native-shell-state')nativeShell.update(msg.windows || []);
 		if(msg && msg.type === 'wasm-module' && msg.url === wasmUrl && wasmWaiter)wasmWaiter(msg);
+		if(msg && msg.type === 'pthread-error' && pthreadError)pthreadError(msg);
 	};
 
 	// the root file system: directories, files as views into the shared

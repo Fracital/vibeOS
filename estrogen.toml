@@ -57,6 +57,7 @@ no_vm_globs = [
 	'native/session/notify-send.js',
 	'native/session/proc-kernel.mjs',
 	'native/session/proc-worker.js',
+	'native/session/pthread-port.js',
 	'native/session/rawinflate.min.js',
 	'native/session/thunar.js',
 	'native/session/vibeos-session.mjs',

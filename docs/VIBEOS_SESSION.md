@@ -66,6 +66,32 @@ Before this, the bus's own pipe syscalls, its port handlers and every
 relayed message were tasks on the page's main thread, together with
 broadwayd and the window manager.
 
+### pthread Workers from the page
+
+The page makes every pthread Worker of the processes and of the bus
+Worker (`pthread-port.js`). A process or bus Worker gets the script's URL
+(`pthreadUrl` in its start message), and `vibeosPageThreads ()` replaces its
+`Worker` with a stand-in: Emscripten's `new Worker ()` sends one end of a
+MessageChannel to the page (`pthread-worker`), the kernel or
+`startBusWorker ()` makes a Worker named `em-pthread` from
+`pthread-port.js` and passes the port on, and that Worker loads the
+program's script with `postMessage` and `onmessage` bound to the port.
+`terminate ()` is `pthread-terminate`; the page reports a pthread
+Worker's errors back as `pthread-error`. The kernel ends a process's
+pthread Workers when it reaps the process or the process calls execve ().
+
+Before this, each process and the bus Worker made its own pool. Firefox
+153.7.0esr driven over WebDriver BiDi can block forever in such a nested
+`new Worker ()` under heavy CPU load. On devbox (28 cores) with 16 CPU
+burners on 2026-11-25, 3 of 10 BiDi-driven boots stalled this way (0 of
+10 plain headless boots, same load): one process worker (xfce4-panel,
+xfdesktop or xfconfd) stuck in `PThread.init ()`, which makes the 8 pool
+Workers before `main ()`, while the page's own thread still made a Worker
+in 3 ms. A stuck bus pool cost 30 s before the page bus took over, and a
+stuck xfconfd left the session without processes until vibeOS gave up on
+it after 120 s. With the page making the Workers, 24 of 24 BiDi-driven
+boots under the same load came up.
+
 ## The kernel: what was merged
 
 Before this runtime there were two kernels:
@@ -85,7 +111,7 @@ They are now one implementation in `wasm/xfce/session-wasm`:
 | Side | Files |
 | --- | --- |
 | C (linked into every process) | `proc/vibeos-proc.c`, `vibeos-proc.h`, `vibeos-kfd.c`, `vibeos-kfd.js`, `vibeos-kfd-internal.h`, `vibeos-kpipe.c` and `vibeos-proc-poll.c` (processes without a display), `vibeos-vfork.h`, `vibeos-user.c` |
-| Page | `www/proc-kernel.mjs`, `www/kernel-tty.mjs`, `www/kernel-fs.mjs` (new), `www/proc-worker.js` |
+| Page | `www/proc-kernel.mjs`, `www/kernel-tty.mjs`, `www/kernel-fs.mjs` (new), `www/proc-worker.js`, `www/pthread-port.js` |
 
 The terminal kernel was the superset, so it became the base, with these
 changes:
