@@ -78,8 +78,10 @@ interface Bridge {
 	// the newest HTML value of each path that waits for its xfconf-query
 	queue: Map<string, XfconfAtom>;
 	writing: boolean;
-	// set while a native value goes into the HTML store
-	applying: boolean;
+	// the path whose native value goes into the HTML store. Only its echo is
+	// skipped: what the HTML side writes in reaction (the workspace names
+	// that follow a new count, src/dom/workspaces.ts) still goes to xfconfd
+	applying: string | null;
 	stopped: boolean;
 	cleanup: Array<() => void>;
 }
@@ -142,14 +144,14 @@ const applyNative = (bridge: Bridge, path: string, value: XfconfAtom | undefined
 	if (bridge.queue.has(path)) return;
 	const current = xfconf.getProperty('xfwm4', path as XfwmPath);
 	if (sameValue(current, value)) return;
-	bridge.applying = true;
+	bridge.applying = path;
 	try {
 		xfconf.setProperty('xfwm4', path as XfwmPath, value as never);
 	} catch (error) {
 		// a value the HTML window manager cannot take (out of its range)
 		console.warn(`vibeOS xfwm4 bridge: ignored native ${path} = ${String(value)}`, error);
 	} finally {
-		bridge.applying = false;
+		bridge.applying = null;
 	}
 };
 
@@ -237,7 +239,7 @@ const start = async (session: VibeosSessionApi): Promise<void> => {
 	if (running?.session === session) return;
 	stopXfwmBridge();
 	const bridge: Bridge = {
-		session, echoes: new Map(), queue: new Map(), writing: false, applying: false, stopped: false, cleanup: [],
+		session, echoes: new Map(), queue: new Map(), writing: false, applying: null, stopped: false, cleanup: [],
 	};
 	running = bridge;
 	// changes from now on are seen by the monitor; the listing below may
@@ -254,7 +256,7 @@ const start = async (session: VibeosSessionApi): Promise<void> => {
 	bridge.cleanup.push(
 		xfconf.subscribe(
 			(change) => {
-				if (bridge.applying || bridge.stopped || !kindOf(change.path)) return;
+				if (bridge.applying === change.path || bridge.stopped || !kindOf(change.path)) return;
 				push(bridge, change.path, change.value);
 			},
 			{ channel: 'xfwm4' }
