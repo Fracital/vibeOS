@@ -162,7 +162,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			actions: lowLevel,
 			env: () => ({ ...services.env, ...sessionEnv }),
 			logout: async (prompt, allowSave) => {
-				if (prompt) { dialogAllowSave = allowSave; await showDialog(); }
+				if (prompt && await channel.getProperty('/general/PromptOnLogout', true)) { dialogAllowSave = allowSave; await showDialog(); }
 				else await shutdown('logout', allowSave);
 			},
 			shutdown,

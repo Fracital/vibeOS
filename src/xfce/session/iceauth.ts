@@ -79,8 +79,15 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 		}
 	}
 	verbose ??= io.isatty(1);
-	filename ??= io.env.ICEAUTHORITY || (io.env.HOME ? io.env.HOME + '/.ICEauthority' : undefined);
-	if (!filename) { err(program + ':  unable to generate an authority file name\n'); return 1; }
+	if (filename === undefined) {
+		// IceAuthFileName() prefers the environment override, then
+		// XDG_RUNTIME_DIR (without a dot), then HOME.
+		const runtime = io.env.XDG_RUNTIME_DIR;
+		const directory = runtime || io.env.HOME;
+		filename = io.env.ICEAUTHORITY ?? (directory ? (directory.length === 1 ? '' : directory) +
+			'/' + (runtime !== undefined ? 'ICEauthority' : '.ICEauthority') : undefined);
+	}
+	if (filename === undefined) { err(program + ':  unable to generate an authority file name\n'); return 1; }
 	const path = guestPath(io.cwd, filename);
 	let unlock: (() => void | Promise<void>) | undefined;
 	if (breakLocks && verbose) out('Attempting to break locks on authority file ' + filename + '\n');

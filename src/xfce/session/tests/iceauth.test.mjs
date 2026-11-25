@@ -126,3 +126,11 @@ test('wasm iceauth 1.0.11 differential: process output and status', async () => 
 		assert.equal(js.stderr.toString(),wasm.stderr.toString().replaceAll(ref,'iceauth'));
 	}
 });
+
+test('authority filename follows ICEAUTHORITY and XDG_RUNTIME_DIR before HOME', async () => {
+	const f=memory();
+	await invoke(f,['add','ICE','""','net','cookie','abcd'],'',{HOME:'/home/user',XDG_RUNTIME_DIR:'/run/user/1000'});
+	assert.ok(f.files.has('/run/user/1000/ICEauthority'));
+	await invoke(f,['add','ICE','""','net','cookie','abcd'],'',{HOME:'/home/user',XDG_RUNTIME_DIR:'/run/user/1000',ICEAUTHORITY:'auth'},'/tmp');
+	assert.ok(f.files.has('/tmp/auth'));
+});

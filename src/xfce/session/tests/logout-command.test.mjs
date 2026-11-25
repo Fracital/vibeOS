@@ -33,3 +33,14 @@ test('logout propagates D-Bus error as process exit 1', async () => {
 	assert.equal(await runLogoutCommand(f.io,f.services),1);
 	assert.match(f.stderr.join(''), /Received error while trying to log out \(no owner\)/);
 });
+
+test('help bytes agree with upstream installed GOption parser', async () => {
+	const { spawnSync } = await import('node:child_process');
+	for (const flag of ['--help','--help-all','--help-gtk']) {
+		const native = spawnSync('/usr/bin/xfce4-session-logout',[flag],{env:{...process.env,LC_ALL:'C.UTF-8'}});
+		assert.equal(native.status,0);
+		const f = fixture([flag]);
+		assert.equal(await runLogoutCommand(f.io,f.services),0);
+		assert.equal(f.stdout.join(''),native.stdout.toString());
+	}
+});

@@ -20,15 +20,15 @@ const entries = [
 const version = 'xfce4-session 4.21.2-dev-0a38247 (Xfce 4.21)\n\nCopyright (c) 2004-2026\n\tThe Xfce development team. All rights reserved.\n\nWritten by Benedikt Meurer <benny@xfce.org>\nand Brian Tarricone <kelnos@xfce.org>.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfce4-session>.\n';
 function help(program: string, topic: string): string {
 	const line = (option: string, description: string) => '  ' + option.padEnd(25) + description + '\n';
-	let result = 'Usage:\n  ' + program.split('/').at(-1) + ' [OPTION\u2026]\n\nHelp Options:\n' +
+	let result = 'Usage:\n  ' + program.split('/').at(-1) + ' [OPTION\u2026]\n\n';
+	if (topic !== 'help-gtk') result += 'Help Options:\n' +
 		line('-?, --help','Show help options') + line('--help-all','Show all help options') + line('--help-gtk','Show GTK+ Options') + '\n';
-	if (topic !== 'help-gtk') {
-		result += 'Application Options:\n' + entries.map(([long, short, desc]) => line('-' + short + ', --' + long, desc)).join('') +
-			line('--display=DISPLAY','X display to use') + '\n';
-	}
 	if (topic !== 'help') result += 'GTK+ Options\n' + line('--class=CLASS','Program class as used by the window manager') +
-		line('--name=NAME','Program name as used by the window manager') + line('--gtk-module=MODULES','Load additional GTK+ modules') +
-		line('--g-fatal-warnings','Make all warnings fatal') + '\n';
+		line('--name=NAME','Program name as used by the window manager') +
+		(topic === 'help-gtk' ? line('--display=DISPLAY','X display to use') : '') +
+		line('--gtk-module=MODULES','Load additional GTK+ modules') + line('--g-fatal-warnings','Make all warnings fatal') + '\n';
+	if (topic !== 'help-gtk') result += 'Application Options:\n' + entries.map(([long, short, desc]) => line('-' + short + ', --' + long, desc)).join('') +
+		line('--display=DISPLAY','X display to use') + '\n';
 	return result;
 }
 export interface LogoutCommandServices {
