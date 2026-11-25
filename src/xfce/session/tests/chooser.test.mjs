@@ -44,3 +44,32 @@ test('chooser resolves guest previews and follows upstream response transitions'
 	const logout = new XfsmChooser([], {release(){}});
 	assert.deepEqual(logout.cancel(),{kind:'logout'});
 });
+
+test('boot modal delivers responses before startup settles and always releases previews', async () => {
+	const {chooseSession} = await import('../xfsm-chooser-boot.ts');
+	let receiver, closes=0;
+	const models=[], released=[];
+	const services={
+		display:{monitors:()=>[{id:'a',primary:true,scale:2}],activeMonitor:()=> 'a'},
+		icons:{lookup:async(name,size,scale)=>{assert.equal(scale,2);return {url:name};}},
+		thumbnails:{lookup:async()=>({url:'preview',releaseId:'preview-1'}),release:id=>released.push(id)},
+	};
+	const done=chooseSession({openBootModal:async(options,handler)=>{
+		assert.equal(options.kind,'popup');
+		receiver=handler;
+		handler.receive({type:'ready'});
+		return {close:async()=>{closes++;}};
+	}}, {services,send:(type,payload)=>models.push({type,payload})}, [{name:'Old',atime:10,previewPath:'/old'}]);
+	while(!receiver) await new Promise(resolve=>setImmediate(resolve));
+	assert.equal(models.at(-1).payload.mode,'choose');
+	receiver.receive({type:'chooser-new'});
+	assert.equal(models.at(-1).payload.mode,'new');
+	receiver.receive({type:'chooser-name',payload:''});
+	assert.equal(models.at(-1).payload.mode,'new');
+	receiver.receive({type:'chooser-cancel'});
+	assert.equal(models.at(-1).payload.mode,'choose');
+	receiver.receive({type:'chooser-load',payload:'Old'});
+	assert.deepEqual(await done,{kind:'load',name:'Old'});
+	assert.equal(closes,1);
+	assert.deepEqual(released,['preview-1']);
+});

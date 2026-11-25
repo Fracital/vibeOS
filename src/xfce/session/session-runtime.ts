@@ -9,6 +9,7 @@ import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
 import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
 import { loadFailsafe } from './xfsm-failsafe.ts';
+import { chooseSession } from './xfsm-chooser-boot.ts';
 import type { SessionHostExtension } from './session-launch-seam.ts';
 import { XfsmInhibitor, inhibitedSessionActions } from './xfsm-inhibitor.ts';
 import { wasmGuestSessionActions } from './session-actions.ts';
@@ -54,7 +55,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const inhibitors = new XfsmInhibitor();
 	const lowLevel = inhibitedSessionActions(wasmGuestSessionActions(previousActions), inhibitors);
 	const channel = services.xfconf.channel('xfce4-session');
-	const sessionName = await channel.getProperty('/general/SessionName', 'Default') || 'Default';
+	let sessionName = await channel.getProperty('/general/SessionName', 'Default') || 'Default';
 	// The boot adapter can inject the upstream display basename. A single
 	// virtual display has a stable default rather than a physical host name.
 	const store = new XfsmSessionStore(services.fs, sessionFileName(services.env, services.env.VIBEOS_SESSION_DISPLAY_NAME || 'vibeos:0'));
@@ -160,9 +161,6 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		if (authorityWritten) await services.fs.unlink(authority);
 	};
 	try {
-		const saved = await store.loadSession(sessionName);
-		const failsafe = saved.length === 0;
-		manager.pendingProperties.push(...(failsafe ? await loadFailsafe(channel, services.env.HOSTNAME || 'vibeos', manager.hooks.pid) : saved));
 		await services.fs.writeFileAtomic(authority, iceAuthority(networkId, cookie));
 		authorityWritten = true;
 		unlisten = await host.listenNativeIce(path, info => {
@@ -187,6 +185,24 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			report: error => ctx.send('error', String(error)),
 		}, inhibitors);
 		await dbus.start();
+		let createNew = false;
+		if (await channel.getProperty('/chooser/AlwaysDisplay', false)) {
+			const sessions = await store.listSessions();
+			if (sessions.length) {
+				if (!extension.openBootModal) throw Error('Native session chooser requires the shared boot modal receiver');
+				const choice = await chooseSession({openBootModal:extension.openBootModal.bind(extension)},ctx,sessions);
+				if (choice.kind === 'logout') {
+					await lowLevel.invoke('logout');
+					throw Error('Session login cancelled');
+				}
+				sessionName = choice.name;
+				createNew = choice.kind === 'new';
+			}
+		}
+		const saved = createNew ? [] : await store.loadSession(sessionName);
+		const failsafe = saved.length === 0;
+		if (!createNew && !failsafe) await channel.setProperty('/general/SessionName', sessionName);
+		manager.pendingProperties.push(...(failsafe ? await loadFailsafe(channel, services.env.HOSTNAME || 'vibeos', manager.hooks.pid) : saved));
 		await startup.restore(() => launchDesktopFilesOnLogin(services), failsafe);
 		if (saved.length) await store.restoreActiveWorkspace(sessionName, services.windows);
 		services.session = actions;

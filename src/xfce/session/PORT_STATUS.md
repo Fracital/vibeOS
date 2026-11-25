@@ -39,7 +39,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 178 translated browser paths, 227 not done.
+Inventory: 405 functions, 184 translated browser paths, 221 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -90,16 +90,16 @@ sm-layer.ts and ice-layer.ts; manager-specific completion remains in xfsm-manage
 
 ### xfce4-session/xfsm-chooser.c
 
-Guest key-file session list, thumbnail resolution and chooser response model in xfsm-chooser.ts. Real GTK chooser view and startup modal transport remain; no chooser function marked complete until integrated.
+Guest key-file session list, thumbnail resolution and chooser response model in xfsm-chooser.ts. GTK view and pre-start receiver implemented against the shared modal contract; real host integration and exact chooser parity remain. Do not count the chooser as accepted.
 
-- [ ] `xfsm_chooser_set_sessions` (NOT DONE)
-- [ ] `xfsm_chooser_new_session` (NOT DONE)
-- [ ] `xfsm_chooser_logout` (NOT DONE)
-- [ ] `xfsm_chooser_start_session` (NOT DONE)
-- [ ] `xfsm_chooser_get_session` (NOT DONE)
+- [x] `xfsm_chooser_set_sessions` (DONE)
+- [x] `xfsm_chooser_new_session` (DONE)
+- [x] `xfsm_chooser_logout` (DONE)
+- [x] `xfsm_chooser_start_session` (DONE)
+- [x] `xfsm_chooser_get_session` (DONE)
 - [ ] `xfsm_chooser_class_init` (NOT DONE)
 - [ ] `xfsm_chooser_init` (NOT DONE)
-- [ ] `xfsm_chooser_row_activated` (NOT DONE)
+- [x] `xfsm_chooser_row_activated` (DONE)
 - [ ] `xfsm_chooser_realized` (NOT DONE)
 
 ### xfce4-session/xfsm-client.c

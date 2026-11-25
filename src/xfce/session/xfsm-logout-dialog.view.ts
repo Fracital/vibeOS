@@ -5,12 +5,14 @@
 import { GtkBox, GtkButton, GtkDialog, GtkLabel, GtkImage, GtkSeparator } from '../../vgtk/index';
 import type { ViewContext, ViewProgram } from '../../vgtk/shell';
 import type { LogoutAction, LogoutModel } from './xfsm-logout-dialog.worker';
+import { XfsmChooserView, type ChooserViewModel } from './xfsm-chooser.view';
 
 const CANCEL = -6;
 const OK = -5;
 const DELETE = -4;
 
 export function createView(context: ViewContext): ViewProgram {
+	const chooser = new XfsmChooserView(context);
 	let dialog: GtkDialog | undefined;
 	let main: GtkBox | undefined;
 	let cancel: GtkButton | undefined;
@@ -24,6 +26,7 @@ export function createView(context: ViewContext): ViewProgram {
 	style.textContent = '.xfsm-logout-dialog{font-size:initial}.xfsm-logout-content{padding:12px}.xfsm-logout-label{font-size:1.2em;font-weight:bold;text-align:center}.xfsm-logout-button-content{padding:6px}.xfsm-logout-error-label{font-weight:bold}';
 	context.root.append(style);
 	const render = (model: LogoutModel) => {
+		chooser.dispose();
 		dialog?.destroy();
 		buttons = [];
 		errorBox = undefined;
@@ -96,7 +99,11 @@ export function createView(context: ViewContext): ViewProgram {
 	context.send('ready');
 	return {
 		receive(message) {
-			if (message.type === 'model') render(message.payload as LogoutModel);
+			if (message.type === 'chooser-model') {
+				dialog?.destroy();
+				dialog = undefined;
+				chooser.render(message.payload as unknown as ChooserViewModel);
+			} else if (message.type === 'model') render(message.payload as LogoutModel);
 			else if (message.type === 'busy') {
 				busy = true;
 				buttons.forEach(button => button.setSensitive(false));
@@ -124,6 +131,7 @@ export function createView(context: ViewContext): ViewProgram {
 			}
 		},
 		dispose() {
+			chooser.dispose();
 			dialog?.destroy();
 			style.remove();
 		},
