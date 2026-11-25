@@ -5,24 +5,31 @@ import { migrateSettings, knownApplicationsProp, mutedApplicationsProp,
 	deniedCriticalNotificationsProp, excludedFromLogApplicationsProp } from '../xfce-notify-common.ts';
 import { readConfig, writeConfig, sensitivity, listThemes, knownApplications,
 	setAppSwitch, forgetApplication, previewNotification, configProperties, type AppSwitch } from './model.ts';
+import { ConfigAssets } from './assets.ts';
 import { NotifyLogClient, LogViewerModel } from './history.ts';
 
 export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProgram> {
-	const { bus, xfconf, fs, env, garcon, icons, launcher } = ctx.services;
+	const { bus, xfconf, fs, env, garcon, launcher } = ctx.services;
 	const channel = xfconf.channel('xfce4-notifyd');
 	await migrateSettings(channel);
 	await channel.prefetch();
 	const client = new NotifyLogClient(bus);
+	const assets = new ConfigAssets(ctx.services);
+	let historyGeneration = 0;
+	let historyPending: Promise<void> = Promise.resolve();
 	let disposed = false;
 	let queue: Promise<unknown> = Promise.resolve();
 	const report = (error: unknown) => {
 		if (!disposed) ctx.send('config-error', String(error));
 	};
 	const publishHistory = () => {
-		if (!disposed) ctx.send('history', {
-			entries: history.entries.map(entry => ({ ...entry })),
-			hasUnread: history.hasUnread, loading: history.loading, exhausted: history.exhausted,
-		});
+		const generation = ++historyGeneration;
+		const snapshot = { entries: [...history.entries], hasUnread: history.hasUnread, loading: history.loading, exhausted: history.exhausted };
+		historyPending = historyPending.then(async () => {
+			if (disposed || generation !== historyGeneration) return;
+			const entries = await Promise.all(snapshot.entries.map(async entry => ({ ...entry, ...await assets.history(entry) })));
+			if (!disposed && generation === historyGeneration) ctx.send('history', { ...snapshot, entries });
+		}).catch(report);
 	};
 	const history = new LogViewerModel(client, publishHistory, report);
 	function serial(fn: () => Promise<void>): Promise<void> {
@@ -33,14 +40,13 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 	async function publishConfig() {
 		const values = await readConfig(channel);
 		const themes = await listThemes(fs, env, String(values['/theme']));
-		if (!disposed) ctx.send('config', { values, sensitivity: sensitivity(values), themes });
+		if (!disposed) ctx.send('config', { values, sensitivity: sensitivity(values), themes, timezone: env.TZ || 'UTC', locale: env.LC_TIME || env.LC_ALL || env.LANG || 'C' });
 	}
 	async function publishApplications() {
 		const counts = await client.counts().catch(error => { report(error); return new Map<string, number>(); });
 		const apps = await knownApplications(channel, counts, await garcon.listApplications());
 		const rows = await Promise.all(apps.map(async app => {
-			const icon = await icons.lookup(app.icon || 'application-x-executable', 32, 1).catch(() => undefined);
-			return { ...app, iconUrl: icon?.url ?? null };
+			return { ...app, iconUrl: await assets.application(app.id, app.icon) };
 		}));
 		if (!disposed) ctx.send('applications', rows);
 	}
@@ -62,6 +68,7 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 			if (properties.has(path)) await publishConfig();
 			if (appProperties.has(path)) await publishApplications();
 			if (path === '/theme') await previewNotification(bus);
+			if (path === '/date-time-format' || path === '/date-time-custom-format') await history.refresh();
 		}).catch(() => undefined);
 	});
 	const ownerUnsubscribe = bus.subscribe({ sender: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus',
@@ -78,7 +85,8 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 		disposed = true;
 		channel.disconnect(changeId);
 		ownerUnsubscribe(); countsUnsubscribe(); appsUnsubscribe();
-		await Promise.all([queue, history.dispose()]);
+		await Promise.all([queue, history.dispose(), historyPending]);
+		assets.dispose();
 	}
 	async function receive(message: ProgramMessage) {
 		await serial(async () => {
@@ -87,7 +95,11 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 			switch (message.type) {
 				case 'ready':
 					await publishConfig(); await publishDaemon(); await publishApplications();
-					await history.refresh().catch(report); break;
+					const names = ['window-close-symbolic', 'help-browser', 'dialog-information-symbolic', 'view-refresh-symbolic', 'edit-clear-symbolic', 'checkbox-checked-symbolic', 'edit-clear'];
+					const sizes = [16, 16, 16, 16, 16, 16, 48];
+					const iconEntries = await Promise.all(names.map(async (name, i) => [name, await assets.icon(name, sizes[i])]));
+					ctx.send('icons', Object.fromEntries(iconEntries));
+					await history.refresh().catch(report); await historyPending; break;
 				case 'set-property':
 					await writeConfig(channel, String(data.path), data.value); await publishConfig(); break;
 				case 'preview': await previewNotification(bus); break;
@@ -106,7 +118,10 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 					break;
 				}
 				case 'history-read-all': await client.markAllRead(); break;
-				case 'history-clear': await client.clear(); break;
+				case 'history-clear-prompt': ctx.send('cache-size', await assets.cacheSize()); break;
+				case 'history-clear':
+					if (data.includeCache === true) await assets.clearCache();
+					await client.clear(); break;
 				default: throw Error('Unknown notification settings action: ' + message.type);
 			}
 		}).catch(() => undefined);
