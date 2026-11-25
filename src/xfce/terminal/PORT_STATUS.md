@@ -160,3 +160,20 @@ FriBidi adapter. Canvas path rasterization is not verified as Cairo
 pixel-equivalent. No pointer cursor synthesized. No browser RGBA pass
 claimed. Source coverage remains incomplete (preedit paint and viewport
 GTK integration among other paths).
+
+### Stage 4: keymap, paste, and shared PTY client
+
+Generated all 93 original GDK key mappings (144 table entries) and
+ported the upstream key modifier encoding. Differential oracle links
+the actual keymap.cc.o from the original VTE WASM build: all 5,952
+key/modifier/cursor/keypad combinations matched. Ported widget key
+dispatch, XFCE copy/paste accelerator precedence, focus reports, and
+pastify control handling. TerminalPty uses the requested shared service
+contract, including ordered partial writes, EAGAIN, resize and exit/EOF.
+The input test uses the frozen reference's kernel-tty.mjs line discipline:
+Ctrl+C is one 0x03 byte and causes one foreground-group SIGINT in
+canonical ISIG mode, or one raw byte with ISIG disabled. Ctrl+Shift+C
+writes selection to the clipboard fixture and no bytes to PTY. All four
+input tests pass. Combined stage 2-4 suite 27/27, strict TS.
+The shared service itself, real clipboard, actual GUI key/focus events,
+IME and end-to-end shell spawn remain unverified.
