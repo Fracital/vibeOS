@@ -150,3 +150,30 @@ test('rename uses atomic no-replace, updates identity, and does not signal job-d
 	await cache.rename(file,'next');assert.equal(changed,1);
 	file.dispose();cache.dispose();
 });
+test('drop negotiation follows GDK masks, same-filesystem move and remote no-IO rule',async()=>{
+	const {DragAction:A}=require('../thunar-file.ts');
+	const cache=new ThunarFileCache({stat:async p=>meta({directory:p!=='/source/file',filesystemId:p==='/other'?'b':'a',writable:true}),queryUri:async()=>{throw Error('remote query must not happen')}});
+	const dest=await cache.getForUri('/dest');
+	assert.deepEqual(await cache.acceptsDrop(dest,[localLocation('/source/file')],A.Copy|A.Move,A.Copy,async()=>false),{actions:A.Copy|A.Move,suggested:A.Move});
+	assert.deepEqual(await cache.acceptsDrop(dest,[fileLocation('sftp://server/file')],A.Copy|A.Move,A.Copy,async()=>false),{actions:A.Copy|A.Move,suggested:A.Copy});
+	assert.deepEqual(await cache.acceptsDrop(dest,[localLocation('/dest')],A.Copy|A.Move,A.Copy,async()=>false),{actions:0,suggested:0});
+	assert.deepEqual(await cache.acceptsDrop(dest,[localLocation('/source/file')],A.Copy|A.Ask,A.Copy,async()=>false),{actions:A.Copy|A.Ask,suggested:A.Ask});
+	const trash=cache.getWithInfo(fileLocation('trash:///'),meta({directory:true,writable:true}));
+	assert.deepEqual(await cache.acceptsDrop(trash,[localLocation('/source/file')],A.Copy|A.Move|A.Link,A.Copy,async()=>false),{actions:A.Move,suggested:A.Move});
+	assert.deepEqual(await cache.acceptsDrop(trash,[fileLocation('trash:///old')],A.Move,A.Move,async()=>false),{actions:0,suggested:0});
+	cache.dispose();
+});
+test('execute eligibility uses content type, shell preference, data dirs and trusted metadata',async()=>{
+	const cache=new ThunarFileCache({stat:async p=>meta({executable:!p.startsWith('/usr/share'),trusted:p.includes('trusted'),mimeType:p.endsWith('.sh')?'application/x-shellscript':p.endsWith('.json')?'application/json':p.endsWith('.txt')?'text/plain':'application/x-executable'})});
+	const policy={systemDataDirs:['/usr/share'],metadataSupported:true,shellScripts:'ask',contentType:async f=>f.getContentType(),contentTypeCanExecute:()=>true,contentTypeIsA:(type,other)=>type==='application/x-shellscript'&&other==='text/plain',contentTypeEquals:(a,b)=>a===b};
+	const can=async p=>cache.canExecute(await cache.getForUri(p),policy);
+	assert.deepEqual(await can('/x.sh'),{canExecute:true,ask:true});
+	assert.equal((await cache.canExecute(await cache.getForUri('/x.sh'),{...policy,shellScripts:'never'})).canExecute,false);
+	assert.equal((await can('/x.json')).canExecute,false);
+	assert.equal((await can('/x.txt')).canExecute,false);
+	assert.equal((await can('/usr/share/applications/x.desktop')).canExecute,true);
+	assert.equal((await can('/home/user/x.desktop')).canExecute,false);
+	assert.equal((await can('/home/user/trusted.desktop')).canExecute,true);
+	assert.equal((await can('/bin/program')).canExecute,true);
+	cache.dispose();
+});

@@ -18,7 +18,7 @@ export interface ThunarFileInfo extends FileInfo {
 	symlink?: boolean; symlinkTarget?: string; displayName?: string; backup?: boolean;
 	targetUri?: string; mountpoint?: boolean; canMount?: boolean; mounted?: boolean;
 	readable?: boolean; writable?: boolean; canRename?: boolean; canTrash?: boolean;
-	allocatedSize?: number; trashOriginalPath?: string; trashDeletionDate?: string;
+	allocatedSize?: number; filesystemId?: string; trusted?: boolean; trashOriginalPath?: string; trashDeletionDate?: string;
 	trashItemCount?: number; recentModified?: string; customIconName?: string;
 }
 export interface FileMonitorEvent {
@@ -38,6 +38,17 @@ export interface ThunarFileSystem {
 	watch?: FileSystem['watch'];
 	watchFile?(path: string, callback: (event: FileMonitorEvent) => void): () => void;
 }
+export interface ExecutePolicy {
+	systemDataDirs: readonly string[];
+	metadataSupported: boolean;
+	shellScripts: 'never' | 'ask' | 'always';
+	contentType(file: ThunarFile): Promise<string | null>;
+	contentTypeCanExecute(type: string): boolean;
+	contentTypeIsA(type: string, supertype: string): boolean;
+	contentTypeEquals(type: string, other: string): boolean;
+}
+export const DragAction = { Default:1, Copy:2, Move:4, Link:8, Private:16, Ask:32 } as const;
+export interface DropDecision { actions: number; suggested: number }
 export class GioError extends Error {
 	readonly code: string;
 	readonly domain: string;
@@ -442,6 +453,77 @@ export class ThunarFileCache {
 		try { file.updateInfo(await this.load(destination), false, false); }
 		catch { /* GIO rename succeeded; upstream ignores the reload error. */ }
 		if (!calledFromJob) file.changed();
+	}
+
+	// thunar_file_accepts_drop. Source lookups stay cached for remote files;
+	// drag motion must not initiate blocking remote IO.
+	async acceptsDrop(file: ThunarFile, sources: readonly FileLocation[], offered: number,
+		suggested: number, canExecute: () => Promise<boolean>): Promise<DropDecision> {
+		const {Copy,Move,Link,Ask,Private}=DragAction;
+		const reject={actions:0,suggested:0};
+		if (!sources.length) return reject;
+		let actions=offered;
+		if (actions & Ask) suggested=Ask;
+		if (file.isDirectory() && file.isWritable()) {
+			actions &= Copy|Move|Link|Ask;
+			if (file.isTrash()) actions &= ~(Copy|Link);
+			for (const source of sources) {
+				if (source.uri===file.uri || (source.uri.startsWith('trash:')&&file.isTrashed())) return reject;
+			}
+			if ((actions&Copy) && (actions&Move) && suggested===Copy) {
+				suggested=Move;
+				for (const source of sources) {
+					if (source.uri.startsWith('trash:')) break;
+					let origin=this.cacheLookup(source);
+					if (!origin&&source.path===null) {suggested=Copy;break}
+					origin??=await this.get(source).catch(()=>null);
+					if (!origin) {suggested=Copy;break}
+					const parent=await this.getParent(origin).catch(()=>null);
+					const targetInfo=file.getInfo(),sourceInfo=origin.getInfo();
+					// Missing IDs from an incomplete guest adapter are not evidence
+					// that two paths share a filesystem.
+					if (!parent?.isWritable() || !targetInfo?.filesystemId ||
+						targetInfo.filesystemId!==sourceInfo?.filesystemId) {suggested=Copy;break}
+				}
+			}
+		} else if (await canExecute()) actions &= Copy|Move|Link|Private;
+		else return reject;
+		if (!actions) return reject;
+		if (!(suggested&actions)) suggested=[Ask,Copy,Link,Move,Private].find(action=>action&actions)??0;
+		return {actions,suggested};
+	}
+
+	// thunar_file_can_execute. Actual spawning remains in thunar_file_execute;
+	// no executable is inferred from extension alone or run during a test.
+	async canExecute(file: ThunarFile, policy: ExecutePolicy): Promise<{canExecute:boolean;ask:boolean}> {
+		const deny={canExecute:false,ask:false};
+		let target=file;
+		if (file.isSymlink()) {
+			const location=await this.resolveSymlink({path:file.path,uri:file.uri});
+			if (!location) return deny;
+			if (location.uri!==file.uri) {
+				const resolved=await this.get(location).catch(()=>null);
+				if (!resolved) return deny;
+				target=resolved;
+			}
+		}
+		const info=target.getInfo();
+		if (!info) return deny;
+		if (!target.isDesktopFile()) {
+			if (info.executable!==true) return deny;
+			const type=await policy.contentType(target);
+			if (!type || !policy.contentTypeCanExecute(type)) return deny;
+			if (['text/plain','application/json','application/xml'].some(other=>policy.contentTypeEquals(type,other))) return deny;
+			if (policy.contentTypeIsA(type,'text/plain')) {
+				if (policy.shellScripts==='never') return deny;
+				return {canExecute:true,ask:policy.shellScripts==='ask'};
+			}
+			return {canExecute:true,ask:false};
+		}
+		if (target.path!==null && policy.systemDataDirs.some(dir=>target.path!.startsWith(dir)))
+			return {canExecute:true,ask:false};
+		if (info.executable!==true || (policy.metadataSupported&&info.trusted!==true)) return deny;
+		return {canExecute:true,ask:false};
 	}
 
 	// thunar_file_monitor. Child events belong to thunar-folder.c, not here.
