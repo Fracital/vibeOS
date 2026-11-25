@@ -203,6 +203,7 @@ const shellPrelude = String.raw`
 var vibeTrusted=fn=>typeof DefenseInDepthBox!="undefined"&&DefenseInDepthBox?DefenseInDepthBox.runTrusted(fn):fn(),
 vibeIpc=(f,args={})=>{let ipc=globalThis.ipc;if(!ipc)throw new Error("EIO: kernel IPC unavailable");let r=vibeTrusted(()=>ipc.send({f,...args}));if(r.error)throw new Error(String(r.error).split("\n")[0]);return r.value},
 vibeLatin=a=>{let s="";for(let i=0;i<(a?a.length:0);i++)s+=String.fromCharCode(a[i]);return s},
+vibeSleepCommand={name:"sleep",trusted:!1,async execute(argv,ctx){let own=()=>(init_sleep(),sleepCommand).execute(argv,ctx);if(!ctx.vibeFg||argv.includes("--help"))return own();let env={},token;for(let[k,v]of ctx.env.entries())env[k]=String(v);try{token=vibeIpc("vibe.child.start",{command:"sleep",args:argv,options:{cwd:ctx.cwd,env}})}catch{return own()}for(let killed=!1;;){!killed&&ctx.signal?.aborted&&(killed=!0,vibeIpc("vibe.child.kill",{token,signal:"SIGTERM"}));let r=vibeIpc("vibe.child.wait",{token,wait:50});if(r)return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:killed?0:r.status};await new Promise(f=>_setTimeout(f,0))}}},
 vibeJobCommand=name=>({name,trusted:!0,async execute(argv,ctx){try{if(name==="umask"){if(argv.length===0)return{stdout:vibeIpc("vibe.umask",{mask:null}).toString(8).padStart(4,"0")+"\n",stderr:"",exitCode:0};if(!/^[0-7]{1,4}$/.test(argv[0]))return{stdout:"",stderr:"dsh: umask: "+argv[0]+": octal number out of range\n",exitCode:1};vibeIpc("vibe.umask",{mask:parseInt(argv[0],8)});return{stdout:"",stderr:"",exitCode:0}}if(name==="kill"){let specs=argv.filter(a=>/^%/.test(a)),args=argv.filter(a=>!/^%/.test(a)),sig="TERM",skip=0;if(args[0]==="-s"&&args[1])sig=args[1],skip=2;else if(/^-[^-]/.test(args[0]||"")&&!/^-[lL]$/.test(args[0]))sig=args[0].slice(1),skip=1;args[skip]==="--"&&skip++;for(let spec of specs)vibeIpc("vibe.jobs.signal",{spec,signal:sig});if(specs.length&&args.length<=skip)return{stdout:"",stderr:"",exitCode:0};let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let r=vibeIpc("process.spawnSync",{command:"/bin/kill",args,options:{cwd:ctx.cwd,env}});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}if(name==="jobs"){let r=vibeIpc("vibe.jobs.list");return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:0,stdoutKind:"bytes"}}if(name==="bg")return{stdout:vibeIpc("vibe.jobs.bg",{spec:argv[0]}),stderr:"",exitCode:0};let r=vibeIpc("vibe.jobs.fg",{spec:argv[0]});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status,stdoutKind:"bytes"}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}}});
 (()=>{let st=s=>({isFile:!!s.isFile,isDirectory:!!s.isDirectory,isSymbolicLink:!!s.isSymlink,mode:s.mode&4095,rawMode:s.mode,size:s.size,mtime:new Date(s.mtimeMs),atime:new Date(s.atimeMs),ctime:new Date(s.ctimeMs),uid:s.uid,gid:s.gid,nlink:s.nlink,ino:s.ino}),P=TfsFs.prototype;
 P.stat=async function(p){return st(vibeIpc("fs.stat",{path:p}))};
@@ -225,7 +226,7 @@ run:async function(f){this.on=this.tty;try{return await f()}finally{this.on=!1}}
 poll(wait){if(this.buf){let b=this.buf;return this.buf="",b}let v;if(this.tty)try{v=vibeIpc("vibe.tty.read",{wait})}catch{this.tty=!1}if(!this.tty)try{v=vibeIpc("proc.readStdin")}catch{v=null}return v==null?null:vibeLatin(v)},
 take(ctx,stop){let s="";for(;;){if(ctx.state.signal?.aborted)return s;let c=this.poll(200);if(c===null)return s;s+=c;let i=stop===void 0?-1:s.indexOf(stop);if(i>=0)return this.buf=s.slice(i+1),s.slice(0,i+1)}},
 here(ctx,node,stdin){ctx.state.vibeTtyNow=!!ctx.state.vibeTty&&stdin===""&&ctx.state.groupStdin===""&&!node.redirections.some(r=>r.operator[0]==="<"&&!r.fd)},
-ctx(ctx,c,name){if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!==""||!this.filters.has(name))return c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
+ctx(ctx,c,name){ctx.state.vibeTty&&(c.vibeFg=!0);if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!==""||!this.filters.has(name))return c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
 read(ctx,prompt,delim){if(!ctx.state.vibeTtyNow)return;ctx.state.vibeTtyNow=!1;prompt&&vibeTrusted(()=>globalThis.process?.stderr?.write(prompt));ctx.state.groupStdin=this.take(ctx,delim)}};
 `;
 const shellPatches: Array<[string, string]> = [
@@ -459,17 +460,21 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			return { stdout, stderr, status };
 		});
 	}
+	// vibeSleepCommand runs sleep on an interactive line as the sleep child of
+	// processTools.ts, so ^Z stops it, and calls the builtin (sleepCommand)
+	// everywhere else.
 	const dshMarker = 'customCommands:[curlCommand2,python3Command2,pythonCommand,';
 	for (const command of ['/bin/dsh', '/bin/sh', '/bin/jsh']) {
 		const original = manager.getBinarySource(command);
-		if (!original?.includes(dshMarker)) throw Error('Dusk shell command ABI changed: ' + command);
+		if (!original?.includes(dshMarker) || !original.includes('sleepCommand={name:"sleep",'))
+			throw Error('Dusk shell command ABI changed: ' + command);
 		const source = patchShellSource(original, command);
 		manager.registerBinary(
 			command,
 			source.replace(
 				dshMarker,
 				dshMarker +
-					'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),dpmCommand("vibeos-open"),'
+					'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),dpmCommand("vibeos-open"),vibeSleepCommand,'
 			)
 		);
 	}

@@ -83,6 +83,9 @@ interface Job {
 	stderr: Uint8Array[];
 	// Pending reply to the shell that waits for this job, if any.
 	settle?: (prefix: string, suffix: string, status: number) => void;
+	// A stopped job whose process has ended: it reads Stopped until it is
+	// continued (fg, bg, kill -CONT %N), then completes with this.
+	finish?: () => void;
 }
 
 export interface JobControl {
@@ -123,6 +126,9 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 	const foreign = new Map<number, (signal: string) => void>();
 	// shells blocked in the wait builtin, released by ^C
 	const waiting = new Map<number, (status: number) => void>();
+	// foreground children a shell started with vibe.child.start, by token
+	const started = new Map<number, { shell: number; job?: Job; result?: IpcReply }>();
+	let nextToken = 0;
 
 	const isShell = (record: Record_): boolean => shellPaths.has(record.argv0) || shellPaths.has(record.execPath);
 	const alive = (record: Record_): boolean => internals.processes.get(record.pid) === record;
@@ -289,6 +295,19 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		}
 		jobs.set(job.shell, list);
 	};
+	// A process can end while its job is stopped (a host binary such as
+	// sleep keeps running); like a stopped Linux process, the job reads
+	// Stopped and completes when it is continued.
+	const complete = (job: Job, status: number): void => {
+		job.status = status;
+		job.finish = () => {
+			job.finish = undefined;
+			job.state = 'Done';
+			if (foreground.get(job.shell) === job) foreground.delete(job.shell);
+			job.settle?.('', '', status);
+		};
+		if (job.state !== 'Stopped') job.finish();
+	};
 	const pick = (shell: number, spec: unknown): Job | undefined => {
 		const list = jobs.get(shell) ?? [];
 		const text = typeof spec === 'string' ? spec.replace(/^%/, '') : '';
@@ -327,7 +346,8 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 	const runChild = async (
 		callerPid: number,
 		message: Record<string, unknown>,
-		send: (reply: IpcReply) => void
+		send: (reply: IpcReply) => void,
+		onStart?: (job: Job) => void
 	): Promise<void> => {
 		const options = {
 			...((message['options'] as Record<string, unknown> | undefined) ?? {}),
@@ -365,6 +385,7 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		};
 		job.settle = reply;
 		if (interactive.has(callerPid)) foreground.set(callerPid, job);
+		onStart?.(job);
 		const pump = async (stream: ReadableStream<Uint8Array>, into: 'stdout' | 'stderr'): Promise<void> => {
 			const reader = stream.getReader();
 			for (;;) {
@@ -374,10 +395,7 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			}
 		};
 		const [code] = await Promise.all([child.exit, pump(child.stdout, 'stdout'), pump(child.stderr, 'stderr')]);
-		job.status = exitCode(child.pid, code);
-		job.state = 'Done';
-		if (foreground.get(callerPid) === job) foreground.delete(callerPid);
-		job.settle?.('', '', job.status);
+		complete(job, exitCode(child.pid, code));
 	};
 
 	const jobFuncs = (shell: number): IpcTable => ({
@@ -483,6 +501,7 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			foreground.set(shell, job);
 			const child = internals.processes.get(job.pid);
 			for (const record of child ? [child, ...descendants(child.pid)] : []) deliverOne(record, 'SIGCONT');
+			job.finish?.();
 		},
 		'vibe.jobs.pid': (m, send) => {
 			const job = pick(shell, m['spec']);
@@ -520,11 +539,7 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 						}
 					};
 					void Promise.all([child.exit, pump(child.stdout, 'stdout'), pump(child.stderr, 'stderr')]).then(
-						([code]) => {
-							job.status = exitCode(child.pid, code);
-							job.state = 'Done';
-							job.settle?.('', '', job.status);
-						}
+						([code]) => complete(job, exitCode(child.pid, code))
 					);
 				},
 				(error: unknown) => send({ error: errorText(error) })
@@ -598,7 +613,63 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			}
 			const child = internals.processes.get(job.pid);
 			for (const record of child ? [...descendants(child.pid).reverse(), child] : []) deliverOne(record, name);
+			if (job.finish && name === 'SIGCONT') job.finish();
+			else if (job.finish && !ignoredByDefault.has(name) && !stopSignals.has(name)) {
+				// its process is gone; the signal ends the stopped job
+				job.state = 'Running';
+				complete(job, 128 + SIGNALS[name]);
+			}
 			send({ value: true });
+		},
+		// A builtin that runs a child in the foreground without blocking the
+		// shell (sleep on an interactive line): start answers a token once
+		// the child runs, wait answers its result or null after up to `wait`
+		// ms, and kill signals it when the builtin's own signal aborts (the
+		// timeout builtin). ^C and ^Z reach it as the foreground job.
+		'vibe.child.start': (m, send) => {
+			const token = ++nextToken;
+			const entry: { shell: number; job?: Job; result?: IpcReply } = { shell };
+			started.set(token, entry);
+			void runChild(
+				shell,
+				m,
+				(reply) => {
+					if (entry.job) entry.result = reply;
+					else {
+						started.delete(token);
+						send(reply);
+					}
+				},
+				(job) => {
+					entry.job = job;
+					send({ value: token });
+				}
+			);
+		},
+		'vibe.child.wait': (m, send) => {
+			const token = Number(m['token']);
+			const entry = started.get(token);
+			if (!entry || entry.shell !== shell) {
+				send({ error: 'ECHILD: no such child' });
+				return;
+			}
+			const until = Date.now() + Math.min(Math.max(Number(m['wait']) || 0, 0), 1000);
+			const answer = (): void => {
+				if (entry.result) {
+					started.delete(token);
+					send(entry.result);
+				} else if (Date.now() >= until) send({ value: null });
+				else setTimeout(answer, 5);
+			};
+			answer();
+		},
+		'vibe.child.kill': (m, send) => {
+			const entry = started.get(Number(m['token']));
+			const child = entry?.shell === shell && entry.job ? internals.processes.get(entry.job.pid) : undefined;
+			const name = String(m['signal'] ?? 'SIGTERM');
+			if (child && name in SIGNALS)
+				for (const record of [...descendants(child.pid).reverse(), child]) deliverOne(record, name);
+			send({ value: !!child });
 		},
 		'vibe.jobs.bg': (m, send) => {
 			const job = pick(shell, m['spec']);
@@ -609,6 +680,7 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			job.state = 'Running';
 			const child = internals.processes.get(job.pid);
 			for (const record of child ? [child, ...descendants(child.pid)] : []) deliverOne(record, 'SIGCONT');
+			job.finish?.();
 			send({ value: '[' + job.id + ']+ ' + job.command + ' &\n' });
 		},
 	});

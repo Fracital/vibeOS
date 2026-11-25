@@ -474,4 +474,39 @@ export const registerProcessTools = (manager: ProcessManager): void => {
 	register('id', id);
 	register('hostname', hostname);
 	register('groups', groups);
+	// The interactive shell runs sleep as this child process, so the terminal's
+	// ^Z stops it as a job (jobs, fg, bg). Its timer runs on while stopped, as
+	// time a stopped nanosleep spends stopped still counts. No /bin alias:
+	// /bin/sleep stays Dusk's own script.
+	manager.registerStreamingHostBinary('sleep', ({ args, stderr }) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let wake: (status: number) => void = () => {};
+		const exit = new Promise<number>((resolve) => (wake = resolve));
+		const fail = (text: string): void => {
+			void stderr(new TextEncoder().encode('sleep: ' + text + '\n')).then(() => wake(1));
+		};
+		const units: Record<string, number> = { '': 1000, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+		let total = 0;
+		for (const arg of args) {
+			const match = /^(\d+\.?\d*|\.\d+)([smhd]?)$/.exec(arg);
+			if (arg === 'inf' || arg === 'infinity') total = Infinity;
+			else if (match) total += Number(match[1]) * units[match[2]];
+			else {
+				fail("invalid time interval '" + arg + "'");
+				return { exit, kill: () => {} };
+			}
+		}
+		if (!args.length) fail('missing operand');
+		else if (total !== Infinity) {
+			// setTimeout takes at most 2^31-1 ms; longer sleeps wait in steps
+			const until = performance.now() + total;
+			const step = (): void => {
+				const left = until - performance.now();
+				if (left <= 0) wake(0);
+				else timer = setTimeout(step, Math.min(left, 2 ** 31 - 1));
+			};
+			step();
+		}
+		return { exit, kill: () => clearTimeout(timer) };
+	});
 };
