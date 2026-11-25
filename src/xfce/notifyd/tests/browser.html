@@ -78,6 +78,7 @@ try {
 		['Bright', 'rgb(242, 241, 241)'],
 		['Retro', 'rgb(249, 237, 190)'],
 		['XP-Balloon', 'rgb(255, 255, 225)'],
+		['ZOMG-PONIES!', 'rgb(255, 105, 180)'],
 	]) {
 		await loadTheme(theme);
 		assert(!bubble.classList.contains('keycap') && getComputedStyle(bubble).backgroundColor === color, 'actual ' + theme + ' component CSS applied to existing popup');

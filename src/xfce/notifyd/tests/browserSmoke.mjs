@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { ThemeEngine } = require(resolve('.parity/notifyd-registry/vgtk/theme/engine.js'));
 const upstreamThemes = resolve('.parity/xfce4-notifyd-9031cd94/themes/gtk-3.20');
-const fixtureThemes = new Set(['Default', 'Smoke', 'Bright', 'Retro', 'XP-Balloon']);
+const fixtureThemes = new Set(['Default', 'Smoke', 'Bright', 'Retro', 'XP-Balloon', 'ZOMG-PONIES!']);
 function upstreamPath(path) {
 	const match = /^\/usr\/share\/themes\/([^/]+)\/xfce-notify-4\.0\/([^/]+)$/.exec(path);
 	if (!match || !fixtureThemes.has(match[1]) || match[2] === '.' || match[2] === '..') throw Error('Unknown fixture theme path');
