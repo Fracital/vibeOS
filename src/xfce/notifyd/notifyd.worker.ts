@@ -219,6 +219,9 @@ export async function createNotifydWorker(
 
 	try {
 		await daemon.loadConfig();
+		if (daemon.config.notificationLog && !storage) {
+			throw new Error('Native notifyd requires persistent history storage when notification logging is enabled');
+		}
 		unsubscribe = services.display.subscribe(updateMonitors);
 		releaseBus = await registerNotifyd(bus, daemon, () => {
 			void dispose().catch(reportError).finally(onQuit);
