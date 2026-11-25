@@ -28,5 +28,23 @@ test('digital clock layout and worker data use upstream defaults', () => {
 	assert.deepEqual(legacy.snapshot().labels.map(label => label.text), ['20:56:12']);
 	const fuzzy = new ClockPlugin({timezone:'UTC',mode:3}, 'en-US', () => {}, now);
 	assert.equal(fuzzy.snapshot().labels[0].text,'five to nine');
-	assert.throws(() => new ClockPlugin({mode:0}, 'en-US', () => {}), /not implemented/);
+	assert.throws(() => new ClockPlugin({mode:5}, 'en-US', () => {}), /Invalid clock mode/);
+});
+
+import { analogAngles } from './plugins/clock/clock-analog.js';
+import { binaryRects, BinaryMode } from './plugins/clock/clock-binary.js';
+import { lcdGlyphs, lcdRatio } from './plugins/clock/clock-lcd.js';
+test('graphic clock modes use upstream angles, bit geometry, LCD digit sequence',()=>{
+	const time={hour:13,minute:5,second:30};
+	assert.ok(Math.abs(analogAngles(time,false).hour-(Math.PI-Math.PI/6*(1+5/60)))<1e-12);
+	assert.equal(analogAngles(time,false).second,0);
+	assert.equal(binaryRects({hour:0,minute:1,second:0},BinaryMode.Decimal,false,false,false,21,21).length,1);
+	assert.equal(lcdRatio(true,true),4.5);
+	const glyphs=lcdGlyphs(time,{seconds:true,military:false,meridiem:true,flash:false,inactive:true},108,24);
+	assert.deepEqual(glyphs.map(g=>g.value),[-1,1,1,0,5,1,3,0,11]);
+	for(const mode of [0,1,4]){
+		const clock=new ClockPlugin({mode,timezone:'UTC','show-seconds':true},'en-US',()=>{},()=>new Date('2026-11-25T13:05:30Z'));
+		assert.equal(clock.snapshot().graphic.time.hour,13);
+		assert.equal(clock.snapshot().graphic.seconds,true);
+	}
 });

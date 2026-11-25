@@ -67,3 +67,25 @@ export function getRows(mode: BinaryMode, seconds: boolean): number {
 	}
 	return rows;
 }
+
+export interface BinaryRect {x:number;y:number;width:number;height:number;alpha:number}
+export function binaryRects(time:ClockFields,mode:BinaryMode,seconds:boolean,inactive:boolean,grid:boolean,width:number,height:number,padX=0,padY=0):BinaryRect[]{
+	width-=1+2*padX;height-=1+2*padY;
+	const cols=getCols(mode,seconds),rows=getRows(mode,seconds);
+	const w0=Math.min(width,16*cols),h0=Math.min(height,16*rows);
+	let x=padX+1+Math.trunc((width-w0)/2),y=padY+1+Math.trunc((height-h0)/2);
+	width=w0-w0%cols;height=h0-h0%rows;
+	x+=Math.trunc((w0-width)/2);y+=Math.trunc((h0-height)/2);
+	const w=width/cols,h=height/rows,rects:BinaryRect[]=[];
+	if(w<1||h<1)return rects;
+	if(grid){
+		for(let col=0;col<=cols;col++)rects.push({x:x-1+col*w,y:y-1,width:1,height:height+1,alpha:.4});
+		for(let row=0;row<=rows;row++)rects.push({x:x-1,y:y-1+row*h,width:width+1,height:1,alpha:.4});
+	}
+	const table=mode===BinaryMode.Decimal?drawBinary(time,seconds,rows,cols):mode===BinaryMode.Sexagesimal?drawTrueBinary(time,seconds,rows,cols):drawBinaryTime(time,seconds);
+	for(let col=0;col<cols;col++)for(let row=0;row<rows;row++){
+		const active=Boolean(table&(1<<(row*cols+col)));
+		if(active||inactive)rects.push({x:x+(cols-1-col)*w,y:y+(rows-1-row)*h,width:w-1,height:h-1,alpha:active?1:.2});
+	}
+	return rects;
+}

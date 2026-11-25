@@ -2,10 +2,12 @@
 // Copyright (C) 2007-2010 Nick Schermer <nick@xfce.org>.
 // Copyright (C) 2012 Guido Berhoerster <gber@opensuse.org>.
 // GPL-2.0-or-later. Worker clock lifecycle for digital/fuzzy display.
-// Analog/binary/LCD view integration, calendar and click commands pending.
+// Calendar and click commands pending.
 import type { PanelProperties } from '../../panel-application.ts';
 import { ClockTime, intervalFromFormat } from './clock-time.ts';
 import { DigitalClock } from './clock-digital.ts';
+import type { ClockFields, BinaryMode } from './clock-binary.ts';
+import type { LcdOptions } from './clock-lcd.ts';
 import { fuzzyUpdate } from './clock-fuzzy.ts';
 
 export enum ClockMode { Analog, Binary, Digital, Fuzzy, Lcd }
@@ -14,6 +16,7 @@ export interface ClockState {
 	mode: ClockMode;
 	labels: { text: string | null; font?: string; markup: boolean }[];
 	tooltip: string | null;
+	graphic?: {time:ClockFields;binaryMode:BinaryMode;grid:boolean}&LcdOptions;
 }
 
 export class ClockPlugin {
@@ -23,6 +26,7 @@ export class ClockPlugin {
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private readonly tooltipFormat: string;
 	private readonly fuzziness: number;
+	private readonly options: Omit<NonNullable<ClockState['graphic']>,'time'>;
 
 	constructor(properties: PanelProperties, locale: string, private readonly update: (state: ClockState) => void, private readonly now = () => new Date()) {
 		const str = (name: string, fallback: string) => typeof properties[name] === 'string' ? properties[name] : fallback;
@@ -41,8 +45,10 @@ export class ClockPlugin {
 			this.digital.layout = 3;
 			this.digital.timeFormat = properties['digital-format'];
 		}
-		if (this.mode !== ClockMode.Digital && this.mode !== ClockMode.Fuzzy)
-			throw Error('Native clock mode not implemented: ' + this.mode);
+		if (!Number.isInteger(this.mode)||this.mode<0||this.mode>4) throw Error('Invalid clock mode: '+this.mode);
+		this.options={seconds:properties['show-seconds']===true,military:typeof properties['show-military']==='boolean'?properties['show-military']:this.mode===ClockMode.Lcd,
+			binaryMode:num('binary-mode',0),grid:properties['show-grid']===true,meridiem:properties['show-meridiem']===true,
+			flash:properties['flash-separators']===true,inactive:typeof properties['show-inactive']==='boolean'?properties['show-inactive']:this.mode===ClockMode.Binary};
 	}
 
 	snapshot(): ClockState {
@@ -52,13 +58,15 @@ export class ClockPlugin {
 			const labels = this.digital.update(this.time, now);
 			return { mode: this.mode, tooltip, labels: this.digital.updateLayout().map(name => ({ text: labels[name], font: name === 'date' ? this.digital.dateFont : this.digital.timeFont, markup: true })) };
 		}
-		const { hour, minute } = this.time.getTime(now);
+		const time=this.time.getTime(now);
+		if(this.mode!==ClockMode.Fuzzy)return {mode:this.mode,tooltip,labels:[],graphic:{time,...this.options}};
+		const {hour,minute}=time;
 		return { mode: this.mode, tooltip, labels: [{ text: fuzzyUpdate(hour, minute, this.fuzziness), markup: false }] };
 	}
 
 	start(): void {
 		this.dispose();
-		const interval = Math.min(this.mode === ClockMode.Digital ? this.digital.interval() : 60, intervalFromFormat(this.tooltipFormat));
+		const interval = Math.min(this.mode === ClockMode.Digital ? this.digital.interval() : this.options.seconds || (this.mode===ClockMode.Lcd && this.options.flash) ? 1 : 60, intervalFromFormat(this.tooltipFormat));
 		const tick = () => {
 			this.update(this.snapshot());
 			const time = this.now();

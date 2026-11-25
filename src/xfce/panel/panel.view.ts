@@ -140,7 +140,7 @@ export function createView(context: ViewContext): ViewProgram {
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
-					const widget = new ClockView(angle, () => { if (mounted) view.relayout(); });
+					const widget = new ClockView(angle, () => { if (mounted) view.relayout(); },metrics.getSize(),model.horizontal);
 					widget.update(data.state);
 					view.itembar.insert(plugin.id, widget, ChildOption.None);
 					mounted = true;
