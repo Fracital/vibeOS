@@ -44,6 +44,7 @@ import { openAppFinder } from './appFinder';
 // a static import that the lite build tree-shakes with the call below (a
 // dynamic import would still emit the native chunk into dist-lite)
 import { installNativeApplications } from './nativeApplications';
+import { runningNativeSession } from './nativeSession';
 
 const wallpaperImages = [
 	{ label: 'Default', path: '/tango/wallpapers/a.png' },
@@ -1241,6 +1242,67 @@ function refreshBuiltinMetadata(): void {
 	}
 }
 
+// The optional xfce4-panel plugins the native session ships (built by
+// wasm/xfce/xfce-panel-wasm/build-xfce-panel-wasm.sh). They are not on the
+// default panel. Adding one runs the stock `xfce4-panel --add=NAME`, which asks
+// the running panel over D-Bus to add it, as Panel > Add New Items does; the
+// panel removes it again from the plugin's own right-click menu.
+const panelPlugins = [
+	{
+		module: 'whiskermenu',
+		name: 'Whisker Menu',
+		icon: 'applications-button.png',
+		description: 'Application menu with search, favorites, recently used and categories.',
+	},
+	{
+		module: 'docklike',
+		name: 'Docklike Taskbar',
+		icon: 'apps/24/preferences-system-windows.png',
+		description: 'Dock-style taskbar: pinned applications and their open windows, grouped per application.',
+	},
+];
+
+function panelPluginSection(progress: HTMLElement): HTMLElement {
+	const section = element('section', 'vo-app-catalog-list');
+	section.append(
+		element('h3', '', 'Panel plugins'),
+		element(
+			'p',
+			'vo-app-catalog-empty',
+			'Optional items for the XFCE panel. To remove one, right-click it on the panel and choose Remove.'
+		)
+	);
+	for (const plugin of panelPlugins) {
+		const card = element('article', 'vo-app-catalog-card');
+		const picture = element('img', 'vo-app-catalog-icon');
+		picture.src = iconUrl(plugin.icon);
+		picture.alt = '';
+		const details = element('div', 'vo-app-catalog-details');
+		append(
+			details,
+			element('h3', '', plugin.name),
+			element('span', 'vo-app-catalog-type', 'Xfce panel plugin'),
+			element('p', '', plugin.description)
+		);
+		const actions = element('div', 'vo-app-catalog-actions');
+		actions.append(
+			button('Add to panel', () => {
+				const session = runningNativeSession();
+				if (!session) {
+					progress.textContent =
+						'The XFCE desktop is not running, so ' + plugin.name + ' cannot be added now.';
+					return;
+				}
+				session.spawn(['xfce4-panel', '--add=' + plugin.module], { nativeOnly: true });
+				progress.textContent = 'Asked the panel to add ' + plugin.name + '.';
+			})
+		);
+		append(card, picture, details, actions);
+		section.append(card);
+	}
+	return section;
+}
+
 function launchInstalledApp(api: DesktopAPI, site: InstalledSite): void {
 	api.openWebApp(
 		site.title,
@@ -1299,6 +1361,7 @@ export function openAppManager(api: DesktopAPI): void {
 			const list = element('div', 'vo-app-catalog-list');
 			list.setAttribute('aria-live', 'polite');
 			append(root, intro, form, progress, list);
+			if (nativeEnabled) root.append(panelPluginSection(progress));
 			const updateList = (): void => {
 				list.replaceChildren();
 				const apps = installedSites()
