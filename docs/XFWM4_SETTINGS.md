@@ -71,6 +71,13 @@ channel of the session's xfconfd (kept in the session's home).
   is true) or `/xfwm4/default`, as libxfce4ui's shortcuts provider does, and
   hands the accelerators to `src/dom/xfwmShortcuts.ts`.
 
+While the native shell starts, the bridge, the xsettings monitor
+(`src/dom/nativeXsettings.ts`) and the theme and cursor mirror
+(`mirrorXfconf ()` in `src/dom/nativeSession.ts`) wait for the takeover
+(the `vibeos:shell-native` event of `src/dom/desktop.ts`), the shell's
+failure or 10 s. Their 11 xfconf-query processes ran beside xfdesktop and
+the panel before, and the takeover came 0.26 to 0.62 s later.
+
 `/general/opacity` (the opacity of every window) is a vibeOS option, not an
 xfwm4 one, and stays in the HTML store.
 

@@ -219,6 +219,8 @@ interface RunningSession {
 	unmirror?: () => void;
 	// ends the native xsettings monitor (nativeXsettings.ts)
 	stopXsettings: () => void;
+	// the page's xfconf-query processes run (afterShellStart)
+	helpers?: boolean;
 }
 
 let current: RunningSession | null = null;
@@ -266,9 +268,38 @@ const mirrorXfconf = (session: VibeosSessionApi): (() => void) => {
 };
 
 type NativeShellState = 'starting' | 'failed' | 'ended';
+let shellState: NativeShellState | 'native' | null = null;
 const publishShellState = (state: NativeShellState): void => {
+	shellState = state;
 	window.dispatchEvent(new CustomEvent('vibeos:native-shell-state', { detail: state }));
 };
+// the takeover (src/dom/desktop.ts maybeTakeOver)
+window.addEventListener('vibeos:shell-native', () => {
+	if (shellState === 'starting') shellState = 'native';
+});
+
+// The page's own xfconf-query processes (mirrorXfconf, the xfwm4 bridge, the
+// xsettings monitor: 5 at once, 11 in all, each a Worker with its pthread
+// pool and its own copy of the root file system) started with the session
+// and ran beside xfdesktop and the panel, the boot's slowest part. None of
+// them is needed for the first paint, so while the shell starts they wait
+// for the takeover, the shell's end, or shellHelpersMs.
+const shellHelpersMs = 10000;
+const afterShellStart = (): Promise<void> =>
+	shellState !== 'starting'
+		? Promise.resolve()
+		: new Promise((resolve) => {
+				const done = (): void => {
+					window.clearTimeout(timer);
+					window.removeEventListener('vibeos:shell-native', done);
+					window.removeEventListener('vibeos:native-shell-state', done);
+					resolve();
+				};
+				const timer = window.setTimeout(done, shellHelpersMs);
+				window.addEventListener('vibeos:shell-native', done);
+				// failed or ended: the legacy shell, nothing to wait for
+				window.addEventListener('vibeos:native-shell-state', done);
+			});
 
 interface ShellRun {
 	session: VibeosSessionApi;
@@ -446,16 +477,20 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		}
 		const ready = await page.vibeosSession.ready;
 		readyApi = ready;
-		if (!session.dead) session.unmirror = mirrorXfconf(ready);
-		for (const listener of readyListeners) {
-			try {
-				listener(ready);
-			} catch (error) {
-				console.warn('vibeOS session: a ready listener failed', error);
+		void afterShellStart().then(() => {
+			if (session.dead || current !== session) return;
+			session.helpers = true;
+			session.unmirror = mirrorXfconf(ready);
+			for (const listener of readyListeners) {
+				try {
+					listener(ready);
+				} catch (error) {
+					console.warn('vibeOS session: a ready listener failed', error);
+				}
 			}
-		}
-		// the HTML windows follow the native Appearance settings
-		if (!session.dead) session.stopXsettings = watchNativeXsettings(ready);
+			// the HTML windows follow the native Appearance settings
+			session.stopXsettings = watchNativeXsettings(ready);
+		});
 		// the frame's document went away (it cannot be navigated by the user,
 		// but a crashed renderer or a removed frame ends the session)
 		session.timer = window.setInterval(() => {
@@ -528,7 +563,7 @@ let readyApi: VibeosSessionApi | null = null;
 const readyListeners = new Set<(session: VibeosSessionApi) => void>();
 export const onNativeSessionReady = (listener: (session: VibeosSessionApi) => void): (() => void) => {
 	readyListeners.add(listener);
-	if (readyApi && runningNativeSession()) listener(readyApi);
+	if (readyApi && current?.helpers && runningNativeSession()) listener(readyApi);
 	return () => readyListeners.delete(listener);
 };
 export const runningNativeSession = (): VibeosSessionApi | null =>

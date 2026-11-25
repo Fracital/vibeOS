@@ -1284,6 +1284,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		nativeShellActive = true;
 		root.dataset.nativeShell = 'native';
 		performance.mark('vibeos:shell-native');
+		window.dispatchEvent(new Event('vibeos:shell-native'));
 		applyWorkarea(nativePanelWorkarea());
 		gtkWmLayoutChanged();
 		nativeShellChanged();
