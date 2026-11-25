@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { checkBoolOption, handleOption, parseRemoteOptions } from './options.ts';
 import assert from 'node:assert/strict';
 import { ImageStyle, CyclePeriod, ColorStyle } from './backdrop/types.ts';
 import { XfdesktopBackdropCycler } from './backdrop/xfdesktop-backdrop-cycler.ts';
@@ -476,6 +477,9 @@ test('GApplication registration owns bus name, routes actions and unregisters cl
 	assert.deepEqual(calls.at(-1), ['xfdesktop', '--windowlist']);
 	await handlers.get('org.freedesktop.Application').ActivateAction(['reload', []]);
 	assert.deepEqual(calls.at(-1), ['xfdesktop', '--reload']);
+	await handlers.get('org.gtk.Actions').Activate(['debug', [{ signature: 'b', value: false }]]);
+	assert.deepEqual(calls.at(-1), ['xfdesktop', '--disable-debug']);
+	await assert.rejects(handlers.get('org.gtk.Actions').Activate(['menu', []]));
 	await dispose();
 	assert.equal(handlers.size, 0);
 	assert.deepEqual(calls.at(-1), ['release', 'org.xfce.xfdesktop']);
@@ -576,4 +580,14 @@ test('wallpaper cycle timer survives unrelated properties and restarts after new
 		assert.equal(props.get(prefix + '/last-image'), '/wall/c.png');
 		assert.deepEqual(errors, []);
 	} finally { runtime.dispose(); }
+});
+
+test('remote action priority follows upstream option table rather than argv order', () => {
+	assert.deepEqual(handleOption(parseRemoteOptions(['xfdesktop', '-ARQ'])), { name: 'quit' });
+	assert.deepEqual(handleOption(parseRemoteOptions(['xfdesktop', '--arrange', '-W', '-M'])), { name: 'menu', argument: true });
+	assert.deepEqual(handleOption(parseRemoteOptions(['xfdesktop', '-de'])), { name: 'debug', argument: true });
+	assert.equal(handleOption(parseRemoteOptions(['xfdesktop', '--', '--reload'])), undefined);
+	assert.throws(() => parseRemoteOptions(['xfdesktop', '--unknown']));
+	assert.equal(checkBoolOption(new Map([['x', 'true']]), 'x', false), false);
+	assert.equal(checkBoolOption(new Map([['x', false]]), 'x', true), false);
 });

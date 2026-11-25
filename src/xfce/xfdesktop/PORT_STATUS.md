@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 39
-- Not done (in scope): 949
+- Done: 41
+- Not done (in scope): 947
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -55,6 +55,14 @@ images in private `.parity/xfdesktop-session-captures/`. Earlier welcome
 screenshots did not open a menu; retained under `initial-welcome/` but not
 counted. Subsequent icon-order and alignment fixes are not included in
 this build. Clock/panel pixels were not masked; all differences count.
+
+Chromium 1x follow-up: candidate `57520dc` had a generic GTK view
+background that concealed the wallpaper (969518 desktop pixels different,
+933192 root menu pixels different). Candidate `d30bd9b` applies the
+upstream desktop theme fallback: desktop 970107 / 1024000 exact, 53893
+different; root menu 955959 / 1024000 exact, 68041 different. Both fail.
+The regression captures and first matrix are preserved separately.
+Other browser/scale pairs have not been rerun on this candidate.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
 then backdrop manager/cycler, file utils and other definitions in the source
@@ -187,9 +195,9 @@ No switch may suppress the wasm program before the real gates pass.
 | 1074 | `screen_monitor_removed` | not done |  |
 | 1082 | `xfdesktop_application_start` | not done |  |
 | 1191 | `xfdesktop_application_shutdown` | not done |  |
-| 1247 | `check_bool_option` | not done |  |
+| 1247 | `check_bool_option` | done | options.ts: checkBoolOption |
 | 1260 | `xfdesktop_application_handle_local_options` | not done |  |
-| 1318 | `handle_option` | not done |  |
+| 1318 | `handle_option` | done | options.ts: handleOption, worker launch action dispatch |
 | 1352 | `xfdesktop_application_command_line` | not done |  |
 | 1369 | `xfce_desktop_menu_destroy_idled` | not done |  |
 | 1376 | `xfce_desktop_menu_deactivated` | not done |  |

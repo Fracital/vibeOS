@@ -19,6 +19,7 @@ import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } f
 import { IconPositionStore } from './icon-position-store.ts';
 import { buildTransferFileLists, fileIsExecutable, fileUri, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache } from './menu.ts';
+import { handleOption, parseRemoteOptions } from './options.ts';
 import type { Rgba } from './backdrop/types.ts';
 import type { ActionIntent, DesktopIcon, DesktopFrame, DropIntent, DesktopBackdrop, MenuCache } from './messages.ts';
 
@@ -483,6 +484,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		}
 	}
 
+	private debugEnabled = false;
+
 	private async drop(intent: DropIntent): Promise<void> {
 		const state = this.states.get(intent.monitorId);
 		if (!state?.frame?.grid) return;
@@ -564,12 +567,20 @@ export class XfdesktopWorker implements WorkerProgram {
 	async launch(argv: readonly string[]): Promise<void> {
 		const monitorId = this.services.display.activeMonitor() ?? [...this.states.keys()][0] ?? '';
 		const common = { ids: [], monitorId, time: 0 };
-		if (argv.includes('--reload') || argv.includes('-R')) await this.action({ ...common, action: 'reload' });
-		else if (argv.includes('--next') || argv.includes('-N')) await this.action({ ...common, action: 'next' });
-		else if (argv.includes('--arrange') || argv.includes('-A')) await this.action({ ...common, action: 'arrange' });
-		else if (argv.includes('--menu') || argv.includes('-M')) this.context.send('desktop-popup', 'root');
-		else if (argv.includes('--windowlist') || argv.includes('-W')) this.context.send('desktop-popup', 'windows');
-		else if (argv.includes('--quit') || argv.includes('-Q')) throw Error('xfdesktop quit requires host stop lifecycle');
+		const action = handleOption(parseRemoteOptions(argv));
+		switch (action?.name) {
+			case 'quit': throw Error('xfdesktop quit requires host stop lifecycle');
+			case 'reload': await this.action({ ...common, action: 'reload' }); break;
+			case 'next': await this.action({ ...common, action: 'next' }); break;
+			case 'menu': this.context.send('desktop-popup', action.argument ? 'root' : 'windows'); break;
+			case 'arrange':
+				for (const id of this.states.keys()) await this.action({ ...common, monitorId: id, action: 'arrange' });
+				break;
+			case 'debug':
+				this.debugEnabled = action.argument === true;
+				if (this.debugEnabled) console.debug('DBG[xfdesktop-common.c:421] xfdesktop_debug_set(): debugging enabled');
+				break;
+		}
 	}
 
 	async dispose(): Promise<void> {

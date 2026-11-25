@@ -5,6 +5,7 @@
 // per-invocation CLI transport; unsupported command lines return failure.
 import type { Bus, BusHandler, Unsubscribe, Variant } from '../../vgtk/platform/index.ts';
 import type { XfdesktopWorker } from './xfdesktop.worker.ts';
+import { handleOption, parseRemoteOptions } from './options.ts';
 
 export const APPLICATION_ID = 'org.xfce.xfdesktop';
 export const APPLICATION_PATH = '/org/xfce/xfdesktop';
@@ -26,8 +27,13 @@ export async function registerApplication(bus: Bus, app: XfdesktopWorker): Promi
 	const activate = async (name: string, parameters: unknown[]): Promise<void> => {
 		if (!actionArgs.has(name)) throw Error('Unknown xfdesktop action: ' + name);
 		switch (name) {
-			case 'menu': await app.launch(['xfdesktop', variantValue(parameters[0]) === false ? '--windowlist' : '--menu']); break;
-			case 'debug': break;
+			case 'menu':
+			case 'debug': {
+				const value = variantValue(parameters[0]);
+				if (parameters.length !== 1 || typeof value !== 'boolean') throw Error('Expected boolean action argument');
+				await app.launch(['xfdesktop', name === 'menu' ? (value ? '--menu' : '--windowlist') : (value ? '--enable-debug' : '--disable-debug')]);
+				break;
+			}
 			default: await app.launch(['xfdesktop', '--' + name]); break;
 		}
 	};
@@ -62,8 +68,11 @@ export async function registerApplication(bus: Bus, app: XfdesktopWorker): Promi
 					const bytes = arg instanceof Uint8Array ? arg : Array.isArray(arg) ? Uint8Array.from(arg) : new Uint8Array();
 					return new TextDecoder().decode(bytes).replace(/\0$/, '');
 				});
-				if (argv.length < 2 || !argv.slice(1).some(arg => ['--reload', '-R', '--next', '-N', '--menu', '-M', '--windowlist', '-W', '--arrange', '-A', '--quit', '-Q'].includes(arg))) return [1];
-				try { await app.launch(argv); return [0]; }
+				try {
+					if (!handleOption(parseRemoteOptions(argv))) return [1];
+					await app.launch(argv);
+					return [0];
+				}
 				catch { return [1]; }
 			},
 		}, {
