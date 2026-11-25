@@ -2,7 +2,7 @@
 // Copyright(c) 2024 Brian Tarricone, <brian@tarricone.org>
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Partial port: in-memory configuration selection, assignment and icon positions.
-// Deferred: libyaml event parsing/emitting, atomic replacement and delayed save I/O.
+// Persistence and YAML schema are in icon-position-store.ts and icon-position-yaml.ts.
 export enum PositionLevel {
 	Invalid = -1,
 	Primary = 0,

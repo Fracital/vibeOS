@@ -315,3 +315,39 @@ test('window icons reflect minimized windows, workspace and monitor, and restore
 	model.finalize();
 	assert.equal(handler, undefined);
 });
+
+import { loadIconPositions, saveIconPositions } from './icon-position-yaml.ts';
+import { IconPositionStore } from './icon-position-store.ts';
+import { readFileSync } from 'node:fs';
+
+test('upstream YAML fixture and emitted indentless sequence round trip', () => {
+	const upstream = readFileSync('src/xfce/xfdesktop/fixtures/icon-positions-test.yaml', 'utf8');
+	const configs = loadIconPositions(upstream);
+	assert.equal(configs[0].monitors.get('abc123Vx').displayName, 'FooCorp 27"');
+	assert.equal(configs[1].iconPositions.get('Monkeys Are Nice').lastSeen, 9438943898923n);
+	configs[0].iconPositions.set('a:b "# \\ name', { row: 0, col: 1, lastSeen: 18446744073709551615n });
+	assert.deepEqual(loadIconPositions(saveIconPositions(configs)), configs);
+	assert.deepEqual(loadIconPositions(saveIconPositions([])), []);
+	assert.throws(() => loadIconPositions('configs: *alias'));
+	assert.throws(() => loadIconPositions('configs:\n- level: 0\n  icons:\n    a:\n      row: 1'));
+});
+
+test('icon position store persists guest format atomically and backs up invalid data', async () => {
+	let file = 'configs: *bad';
+	const operations = [];
+	const fs = {
+		readFile: async () => new TextEncoder().encode(file),
+		rename: async (from, to) => operations.push(['rename', from, to]),
+		mkdir: async (...args) => operations.push(['mkdir', ...args]),
+		writeFileAtomic: async (path, data) => { file = new TextDecoder().decode(data); operations.push(['write', path]); },
+	};
+	const store = new IconPositionStore(fs, '/home/dev/.config/xfce4/desktop/icons.screen0.yaml', () => {});
+	await store.load();
+	assert.equal(operations[0][0], 'rename');
+	const cfg = newPositionConfig(PositionLevel.Primary);
+	store.configs.assignMonitor(cfg, { id: 'm', displayName: 'M', geometry: { x: 0, y: 0, width: 100, height: 100 } });
+	store.configs.setIconPosition(cfg, '/file', 1, 2, 5n);
+	await store.dispose();
+	assert.deepEqual(operations.slice(1).map(op => op[0]), ['mkdir', 'write']);
+	assert.equal(loadIconPositions(file)[0].iconPositions.get('/file').lastSeen, 5n);
+});
