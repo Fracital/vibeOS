@@ -19,6 +19,7 @@ import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } f
 import { IconPositionStore } from './icon-position-store.ts';
 import { buildTransferFileLists, fileIsExecutable, fileUri, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache } from './menu.ts';
+import { windowListSettings } from './windowlist.ts';
 import { handleOption, parseRemoteOptions } from './options.ts';
 import type { Rgba } from './backdrop/types.ts';
 import type { ActionIntent, DesktopIcon, DesktopFrame, DropIntent, DesktopBackdrop, MenuCache } from './messages.ts';
@@ -140,6 +141,7 @@ export class XfdesktopWorker implements WorkerProgram {
 				this.queueRefresh();
 				this.queueMenu();
 			}
+			if (path.startsWith('/windowlist-menu/')) this.queueMenu();
 			if (path.startsWith('/backdrop/')) {
 				this.queueRefresh();
 				this.queueMenu();
@@ -341,6 +343,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		const canCycle = [...this.states.values()].some(state => this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false));
 		const result = await buildMenuCache(this.services, {
 			showApps: this.setting('/desktop-menu/show', true), showAppIcons: this.setting('/desktop-menu/show-icons', true),
+			windowList: windowListSettings((path, fallback) => this.setting(path, fallback)),
 			canCycle, canPaste: false, templates: this.templatesDir !== this.home ? this.templatesDir : undefined,
 		});
 		if (this.disposed) return;
@@ -440,6 +443,11 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (intent.action.startsWith('application:')) {
 			const entry = this.applications.get(intent.action.slice('application:'.length));
 			if (entry) await this.services.launcher.launch(entry);
+			return;
+		}
+		if (intent.action.startsWith('workspace:')) {
+			const id = Number(intent.action.slice('workspace:'.length));
+			if (this.services.windows.listWorkspaces().some(workspace => workspace.id === id)) await this.services.windows.activateWorkspace(id);
 			return;
 		}
 		if (intent.action.startsWith('window:')) {

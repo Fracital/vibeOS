@@ -26,7 +26,7 @@ a C arithmetic oracle is evidence of full session parity.
 | Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
 | GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0. Firefox failed before checks at real browser content focus assertion (line 693). Candidate d30bd9b. |
-| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/8 desktop/root-menu pairs exact. Other states pending. |
+| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/12 desktop/root-menu/Create New Folder pairs exact (14debcc). Other states pending. |
 | Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
 
 ### First real capture matrix (2026-11-25)
@@ -77,6 +77,33 @@ Chromium: 15/15, exit 0; Firefox: exit 1 before checks at line 693
 (browser content has real keyboard focus). Logs and screenshots are
 preserved in the private .parity directory. Shell/session acceptance
 tests still require native-aware harnesses, not simulated process records.
+
+### Real session follow-up: candidate 14debcc
+
+Both browsers and scales captured with Create New Folder dialog, using frozen
+wasm reference aefc3ef. No normalization. 0/12 exact. Full screenshots, metadata
+and diffs retained in .parity/xfdesktop-session-captures/{wasm-ref-aefc3ef-dialogs,
+native-candidate-dialogs,matrix-14debcc-diffs}/.
+
+| Browser/scale/state | Identical / total pixels | Differing pixels |
+| --- | ---: | ---: |
+| chromium-1x-desktop | 970145 / 1024000 | 53855 |
+| chromium-1x-root-menu | 955997 / 1024000 | 68003 |
+| chromium-1x-create-folder | 809299 / 1024000 | 214701 |
+| chromium-2x-desktop | 3956944 / 4096000 | 139056 |
+| chromium-2x-root-menu | 3890228 / 4096000 | 205772 |
+| chromium-2x-create-folder | 3295168 / 4096000 | 800832 |
+| firefox-1x-desktop | 876378 / 1024000 | 147622 |
+| firefox-1x-root-menu | 867498 / 1024000 | 156502 |
+| firefox-1x-create-folder | 728010 / 1024000 | 295990 |
+| firefox-2x-desktop | 3784504 / 4096000 | 311496 |
+| firefox-2x-root-menu | 3730271 / 4096000 | 365729 |
+| firefox-2x-create-folder | 3141844 / 4096000 | 954156 |
+
+Window list now reads actual xfconf settings and lists workspace headings, pinned
+windows and urgent windows, with real workspace activation. Workspace group
+capabilities, add/remove actions, skip-pager/shaded metadata, stacking order
+and minimized icon saturation are still missing from the shared window host.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
 then backdrop manager/cycler, file utils and other definitions in the source

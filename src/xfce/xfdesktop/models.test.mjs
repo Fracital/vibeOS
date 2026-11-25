@@ -615,3 +615,28 @@ test('libxfce4ui filename validation permits whitespace warnings and counts Unic
 	assert.equal(checkFilename('  ').valid, true);
 	assert.equal(checkFilename('.').valid, true);
 });
+
+import { buildWindowListMenu, windowListSettings } from './windowlist.ts';
+
+test('window list defaults to flat workspace headings and honors live xfconf flags', () => {
+	const windows = [
+		{id: 'a', title: 'Active', workspace: 0, active: true, icon: 'icon:a'},
+		{id: 'b', title: 'Minimized', workspace: 1, minimized: true, urgent: true},
+		{id: 'c', title: 'Pinned', workspace: -1, sticky: true},
+		{id: 'd', title: 'Hidden', workspace: 0, skipPager: true},
+	];
+	const service = { list: () => windows, listWorkspaces: () => [{id: 0, name: 'One'}, {id: 1, name: 'Two'}], getWorkspace: () => 0 };
+	const settings = windowListSettings((_, fallback) => fallback);
+	const menu = buildWindowListMenu(service, settings);
+	assert.deepEqual(menu.map(entry => entry.label), ['One', 'Active', 'Pinned', 'Two', '[Minimized]', 'Pinned']);
+	assert.equal(menu[0].action, 'workspace:0');
+	assert.equal(menu[1].bold, true);
+	assert.equal(menu[1].url, 'icon:a');
+	assert.equal(menu[3].italic, true);
+	const filtered = buildWindowListMenu(service, { ...settings, all: false, stickyOnce: true, urgent: true, icons: false, submenus: true });
+	assert.deepEqual(filtered[0].children.map(entry => entry.label), ['Active', 'Pinned']);
+	assert.equal(filtered[0].children[0].url, undefined);
+	assert.equal(filtered[2].label, 'Urgent Windows');
+	assert.equal(filtered[3].action, 'window:b');
+	assert.deepEqual(buildWindowListMenu(service, { ...settings, show: false }), []);
+});

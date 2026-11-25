@@ -567,6 +567,12 @@ export class XfdesktopView implements ViewProgram {
 				}
 				const properties = { label: entry.label ?? '', visible: true, sensitive: entry.sensitive !== false, src: entry.url };
 				const widget = entry.url ? new GtkImageMenuItem(properties) : new GtkMenuItem(properties);
+				const label = widget.getChild();
+				if (label) {
+					if (entry.bold) label.element.style.fontWeight = 'bold';
+					if (entry.italic) label.element.style.fontStyle = 'italic';
+					if (entry.center) { label.element.style.flex = '1'; label.element.style.textAlign = 'center'; }
+				}
 				if (entry.kind === 'submenu') widget.setSubmenu(create(entry.children ?? []));
 				else widget.connect('activate', () => { if (entry.action) activate(entry.action); });
 				menu.append(widget);

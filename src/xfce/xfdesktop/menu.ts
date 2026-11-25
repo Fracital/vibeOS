@@ -4,6 +4,7 @@
 // Root menus are prepared in the worker and displayed synchronously by the view.
 // Deferred: custom ThunarX providers, MIME app lists.
 import type { DesktopEntry, MenuNode, PlatformServices } from '../../vgtk/platform/index.ts';
+import { buildWindowListMenu, windowListSettings } from './windowlist.ts';
 import type { DesktopIcon, MenuCache, MenuItem } from './messages.ts';
 
 export const separator = (): MenuItem => ({ kind: 'separator' });
@@ -23,7 +24,7 @@ const iconNames = {
 } as const;
 
 export async function buildMenuCache(
-	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string },
+	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string; windowList?: ReturnType<typeof windowListSettings> },
 ): Promise<{ cache: MenuCache; applications: Map<string, DesktopEntry>; templates: Map<string, string> }> {
 	const icons: Record<string, string> = {};
 	await Promise.all(Object.entries(iconNames).map(async ([key, name]) => {
@@ -106,12 +107,7 @@ export async function buildMenuCache(
 	if (options.canCycle) root.push(item('Next Background', 'next', icons.next));
 	root.push(separator(), item('Desktop Settings...', 'settings', icons.settings));
 	if (options.showApps) root.push(separator(), submenu('Applications', appItems, icons.applications));
-	const windows: MenuItem[] = [];
-	for (const workspace of services.windows.listWorkspaces()) {
-		const entries = services.windows.list().filter(window => !window.skipTaskbar && (window.workspace === workspace.id || window.sticky))
-			.map(window => item(window.title, 'window:' + window.id));
-		windows.push(submenu(workspace.name, entries.length ? entries : [item('No windows', '', undefined, false)]));
-	}
+	const windows = buildWindowListMenu(services.windows, options.windowList ?? windowListSettings((_, fallback) => fallback));
 	return { cache: { root, applications: appItems, windows, icons }, applications, templates };
 }
 

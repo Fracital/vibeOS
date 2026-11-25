@@ -26,6 +26,9 @@ export interface MenuItem {
 	action?: string;
 	url?: string;
 	sensitive?: boolean;
+	bold?: boolean;
+	italic?: boolean;
+	center?: boolean;
 	children?: MenuItem[];
 }
 export interface DesktopFrame {
