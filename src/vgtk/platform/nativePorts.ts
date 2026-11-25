@@ -44,9 +44,13 @@ export interface NativeViewOptions {
 	modal?: boolean;
 	kind?: 'window' | 'dock' | 'desktop' | 'popup';
 }
+export interface NativeIceConnection { id: number; pid: number; hostname: string; port: MessagePort }
+export interface NativeSessionEnvironment { SESSION_MANAGER: string; ICEAUTHORITY: string }
 export interface NativePortHost {
 	connectDBus(): Promise<DBusPeer>;
 	readDBusBody(message: DBusMessage): unknown[];
+	listenNativeIce(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
+	installSessionEnvironment(env: NativeSessionEnvironment): Promise<Unsubscribe>;
 	openView(options?: NativeViewOptions): Promise<void>;
 	closeView(): Promise<void>;
 }
@@ -114,6 +118,8 @@ export interface NativePortAdapter {
 	services: PlatformServices;
 	connectDBus(): Promise<DBusPeer>;
 	readDBusBody(message: DBusMessage): unknown[];
+	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
+	installSessionEnvironment?(env: NativeSessionEnvironment): Promise<Unsubscribe>;
 	openView(id: NativePortId, options?: NativeViewOptions): Promise<void>;
 	closeView(id: NativePortId): Promise<void>;
 	send(id: NativePortId, message: ProgramMessage): void;
@@ -155,6 +161,14 @@ export class NativePortRuntime {
 		const host: NativePortHost = {
 			connectDBus: () => this.adapter.connectDBus(),
 			readDBusBody: message => this.adapter.readDBusBody(message),
+			listenNativeIce: (path, accept) => {
+				if (port.id !== 'session' || !this.adapter.listenNativeIce) return Promise.reject(Error('Native ICE listener is unavailable'));
+				return this.adapter.listenNativeIce(path, accept);
+			},
+			installSessionEnvironment: env => {
+				if (port.id !== 'session' || !this.adapter.installSessionEnvironment) return Promise.reject(Error('Native session environment is unavailable'));
+				return this.adapter.installSessionEnvironment(env);
+			},
 			openView: options => {
 				if (!live || this.disposed) return Promise.reject(Error('Native port is stopped: ' + port.id));
 				return this.adapter.openView(port.id, options);
