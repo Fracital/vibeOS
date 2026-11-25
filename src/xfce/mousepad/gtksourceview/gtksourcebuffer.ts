@@ -3,12 +3,13 @@
 // Copyright (C) 2003 Paolo Maggi, Gustavo Giraldez
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Partial translation in upstream order. Not yet ported: tag space tracking,
-// GType registration/property dispatch, default undo manager, syntax engine,
+// GType registration/property dispatch, syntax engine,
 // pixbuf and child anchors, source marks/sequence, search context integration,
 // invalid-char tags, tag priority and source-tag creation.
 // GTK/Pango cursor and GLib Unicode/collation equivalents remain provisional.
 import {GtkTextBuffer, GtkTextIter, GtkTextMark, GtkTextTag} from '../../../vgtk/widgets/textBuffer';
 import {SourceTextIter} from './textIterAdapter';
+import {GtkSourceUndoManagerDefault,type GtkSourceUndoManager} from './gtksourceundomanagerdefault';
 
 const BRACKET_MATCHING_CHARS_LIMIT = 10000;
 const CONTEXT_CLASSES_PREFIX = 'gtksourceview:context-classes:';
@@ -30,6 +31,9 @@ export class GtkSourceBuffer extends GtkTextBuffer {
 	private tmpInsertMark: GtkTextMark|null = null;
 	private tmpSelectionBoundMark: GtkTextMark|null = null;
 	private bracketStyle: Record<string,unknown> = {};
+	private undoManager:GtkSourceUndoManager|null=null;
+	private undoManagerOwned=false;
+	private undoHandlers:number[]=[];
 
 	constructor(properties:Record<string,unknown>={}) {
 		super({'highlight-syntax':true,'highlight-matching-brackets':true,'max-undo-levels':-1,'implicit-trailing-newline':true,...properties});
@@ -38,11 +42,53 @@ export class GtkSourceBuffer extends GtkTextBuffer {
 			if (mark===this.getInsert()) this.cursorMoved();
 		},{after:true});
 		this.connect('notify::highlight-matching-brackets',()=>this.updateBracketHighlighting());
+		this.setUndoManager(null);
+		this.setDefaultHandler('undo',()=>this.undoManager?.undo());
+		this.setDefaultHandler('redo',()=>this.undoManager?.redo());
 	}
 	override dispose():void {
+		this.emit('source-buffer-disposing');
+		this.disconnectUndoManager();
 		if (this.bracketHighlightingTimeout !== undefined) clearTimeout(this.bracketHighlightingTimeout);
 		this.bracketHighlightingTimeout=undefined;
 		super.dispose();
+	}
+	private disconnectUndoManager():void {
+		const manager=this.undoManager;
+		if(!manager)return;
+		for(const id of this.undoHandlers)manager.disconnect(id);
+		if(this.undoManagerOwned)manager.dispose();
+		this.undoManager=null;this.undoHandlers=[];
+	}
+	setUndoManager(manager:GtkSourceUndoManager|null):void {
+		if(manager!==null&&manager===this.undoManager)return;
+		this.disconnectUndoManager();
+		this.undoManagerOwned=manager===null;
+		this.undoManager=manager??new GtkSourceUndoManagerDefault(this,this.getMaxUndoLevels());
+		this.undoHandlers=[
+			this.undoManager.connect('can-undo-changed',()=>this.setProperty('can-undo',this.canUndo())),
+			this.undoManager.connect('can-redo-changed',()=>this.setProperty('can-redo',this.canRedo())),
+		];
+		this.setProperty('undo-manager',this.undoManager);
+		this.setProperty('can-undo',this.canUndo());
+		this.setProperty('can-redo',this.canRedo());
+	}
+	getUndoManager():GtkSourceUndoManager|null{return this.undoManager;}
+	canUndo():boolean{return this.undoManager?.canUndo()??false;}
+	canRedo():boolean{return this.undoManager?.canRedo()??false;}
+	undo():void{this.emit('undo');}
+	redo():void{this.emit('redo');}
+	getMaxUndoLevels():number{return this.getProperty('max-undo-levels');}
+	setMaxUndoLevels(value:number):void{
+		if(this.getMaxUndoLevels()===value)return;
+		if(!Number.isInteger(value)||value<-1)throw Error('Invalid max undo levels');
+		if(this.undoManager instanceof GtkSourceUndoManagerDefault)this.undoManager.setMaxUndoLevels(value);
+		this.setProperty('max-undo-levels',value);
+	}
+	beginNotUndoableAction():void{this.undoManager?.beginNotUndoableAction();}
+	endNotUndoableAction():void{this.undoManager?.endNotUndoableAction();}
+	isUndoRedoEnabled():boolean{
+		return this.undoManager!==null&&(!(this.undoManager instanceof GtkSourceUndoManagerDefault)||this.getMaxUndoLevels()!==0);
 	}
 	private updateBracketMatchStyle():void {
 		if (!this.bracketMatchTag) return;

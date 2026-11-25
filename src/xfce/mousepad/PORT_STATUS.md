@@ -92,3 +92,27 @@ uninitialized action as originally hypothesized.
 - Unported functions listed in module header. Undo, source marks, language
   engine, search contexts, full style scheme, exact GLib Unicode/locale
   semantics and minimal-damage tag updates still outstanding.
+
+### Stage 1a follow-up: search, undo, language and style loading
+
+- Search settings and partial search context are bound to GtkSourceBuffer.
+  Tests cover occurrence counts, nonoverlapping forward/backward navigation,
+  wrap-around, edits, captures, lookaround, replacement, UTF-8 offset handling,
+  cancellation and disposal. Regex uses JS RegExp, not PCRE; the incremental
+  region scanner, complete GLib replacement syntax and exact Unicode folding
+  remain outstanding.
+- Default undo manager is bound to GtkSourceBuffer, including grouped edits,
+  merge rules, history limits, modified state, nested non-undoable actions
+  and selection restoration (upstream bug 672893).
+- Language and style managers read pinned upstream files unchanged via a
+  worker-compatible XML reader and injected guest FileSystem. Language
+  metadata, style identifiers, filename/MIME guessing, scheme inheritance,
+  priority, color resolution and cache are present. Language context parsing,
+  highlighting engine, RNG validation, MIME database integration, exact
+  locale ordering, Gdk named colors and GtkSourceView CSS application remain.
+- Strict isolated TypeScript build and Node suite passed 290/290 under
+  lil xan go mcp-20261125T224331-2ca65f. Logs in private
+  .parity/mousepad-tests/combined.log. No browser or server runs.
+- The full Mousepad application, first-launch/quit regression and exact
+  Chromium/Firefox RGBA comparison against .parity/ref-aefc3ef remain
+  unimplemented. Native switch stays off; no parity certification.
