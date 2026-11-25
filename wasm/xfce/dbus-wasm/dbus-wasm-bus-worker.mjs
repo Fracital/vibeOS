@@ -28,8 +28,10 @@ self.onmessage = async ({ data: m }) => {
 				const { GDBusDaemon } = await import('./gdbus-daemon.mjs');
 				daemon = new GDBusDaemon({
 					onError: error => postMessage({ type: 'line', stream: 'stderr', text: String(error.stack ?? error) }),
+					services: m.services ?? [],
+					onActivate: request => postMessage({ type: 'activate', ...request }),
 				});
-				router.registerBus(m.bus, port => daemon.accept(port));
+				router.registerBus(m.bus, (port, onClose) => daemon.accept(port, onClose));
 				postMessage({ type: 'line', stream: 'stdout', text: 'GDBusDaemon (JavaScript) serving wasm:bus=' + m.bus });
 				postMessage({ type: 'bus-ready', bus: m.bus });
 				return;
@@ -54,6 +56,14 @@ self.onmessage = async ({ data: m }) => {
 		}
 		return;
 	}
+	if (m.type === 'activation-services') {
+		daemon?.setServices(m.services);
+		return;
+	}
+	if (m.type === 'activation-exit') {
+		daemon?.activationFailed(m.name, m.id, m.reason);
+		return;
+	}
 	if (m.type === 'pthread-error') {
 		pthreadError?.(m);
 		return;
@@ -66,7 +76,7 @@ self.onmessage = async ({ data: m }) => {
 			return;
 		}
 		ports.set(m.key, m.port);
-		accept(m.port);
+		accept(m.port, () => ports.delete(m.key));
 		return;
 	}
 	if (m.type === 'disconnect') {

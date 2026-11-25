@@ -112,22 +112,132 @@ const methods = {
 	GetConnectionSELinuxSecurityContext: ['s', 'ay'], GetId: ['', 's'], StartServiceByName: ['su', 'u'],
 	ReloadConfig: ['', ''], UpdateActivationEnvironment: ['a{ss}', ''],
 };
-const introspection = '<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">\n<node>\n' +
-	'<interface name="org.freedesktop.DBus">' + Object.entries(methods).map(([name, [input, output]]) =>
-		'<method name="' + name + '">' + [...input.matchAll(/a\{ss\}|as|ay|[sub]/g)].map(([s]) => '<arg type="' + s + '" direction="in"/>').join('') +
-		[...output.matchAll(/as|ay|[sub]/g)].map(([s]) => '<arg type="' + s + '" direction="out"/>').join('') + '</method>').join('') +
-	'<signal name="NameOwnerChanged"><arg type="s"/><arg type="s"/><arg type="s"/></signal><signal name="NameAcquired"><arg type="s"/></signal><signal name="NameLost"><arg type="s"/></signal></interface>' +
-	'<interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg type="s" direction="out"/></method></interface>' +
-	'<interface name="org.freedesktop.DBus.Peer"><method name="Ping"/><method name="GetMachineId"><arg type="s" direction="out"/></method></interface></node>';
+// Introspection from the patched GLib 2.86.0 skeleton.
+const introspection = `<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+                      "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!-- GDBus 2.86.0 -->
+<node>
+  <interface name="org.freedesktop.DBus.Properties">
+    <method name="Get">
+      <arg type="s" name="interface_name" direction="in"/>
+      <arg type="s" name="property_name" direction="in"/>
+      <arg type="v" name="value" direction="out"/>
+    </method>
+    <method name="GetAll">
+      <arg type="s" name="interface_name" direction="in"/>
+      <arg type="a{sv}" name="properties" direction="out"/>
+    </method>
+    <method name="Set">
+      <arg type="s" name="interface_name" direction="in"/>
+      <arg type="s" name="property_name" direction="in"/>
+      <arg type="v" name="value" direction="in"/>
+    </method>
+    <signal name="PropertiesChanged">
+      <arg type="s" name="interface_name"/>
+      <arg type="a{sv}" name="changed_properties"/>
+      <arg type="as" name="invalidated_properties"/>
+    </signal>
+  </interface>
+  <interface name="org.freedesktop.DBus.Introspectable">
+    <method name="Introspect">
+      <arg type="s" name="xml_data" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.DBus.Peer">
+    <method name="Ping"/>
+    <method name="GetMachineId">
+      <arg type="s" name="machine_uuid" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.DBus">
+    <method name="Hello">
+      <arg type="s" name="assigned_name" direction="out"/>
+    </method>
+    <method name="RequestName">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="u" name="flags" direction="in"/>
+      <arg type="u" name="value" direction="out"/>
+    </method>
+    <method name="ReleaseName">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="u" name="value" direction="out"/>
+    </method>
+    <method name="StartServiceByName">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="u" name="flags" direction="in"/>
+      <arg type="u" name="value" direction="out"/>
+    </method>
+    <method name="NameHasOwner">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="b" name="has_owner" direction="out"/>
+    </method>
+    <method name="ListNames">
+      <arg type="as" name="names" direction="out"/>
+    </method>
+    <method name="ListActivatableNames">
+      <arg type="as" name="activatable_names" direction="out"/>
+    </method>
+    <method name="AddMatch">
+      <arg type="s" name="rule" direction="in"/>
+    </method>
+    <method name="RemoveMatch">
+      <arg type="s" name="rule" direction="in"/>
+    </method>
+    <method name="GetNameOwner">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="s" name="unique_name" direction="out"/>
+    </method>
+    <method name="ListQueuedOwners">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="as" name="queued_owners" direction="out"/>
+    </method>
+    <method name="GetConnectionUnixUser">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="u" name="uid" direction="out"/>
+    </method>
+    <method name="GetConnectionUnixProcessID">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="u" name="pid" direction="out"/>
+    </method>
+    <method name="GetConnectionSELinuxSecurityContext">
+      <arg type="s" name="name" direction="in"/>
+      <arg type="ay" name="security_context" direction="out"/>
+    </method>
+    <method name="UpdateActivationEnvironment">
+      <arg type="a{ss}" name="environment" direction="in"/>
+    </method>
+    <method name="ReloadConfig"/>
+    <method name="GetId">
+      <arg type="s" name="unique_id" direction="out"/>
+    </method>
+    <signal name="NameOwnerChanged">
+      <arg type="s" name="name"/>
+      <arg type="s" name="old_owner"/>
+      <arg type="s" name="new_owner"/>
+    </signal>
+    <signal name="NameLost">
+      <arg type="s" name="name"/>
+    </signal>
+    <signal name="NameAcquired">
+      <arg type="s" name="name"/>
+    </signal>
+  </interface>
+</node>
+`;
 
 export class GDBusDaemon {
 	// g_dbus_daemon_init: one GUID per daemon; JS worker serializes state.
-	constructor({ guid, onError = console.warn } = {}) {
+	constructor({ guid, onError = console.warn, services = [], onActivate = null, activationTimeout = 25000 } = {}) {
 		this.guid = guid ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 		this.onError = onError;
 		this.clients = new Map();
 		this.names = new Map();
 		this.peers = new Set();
+		this.services = new Map(services);
+		this.onActivate = onActivate;
+		this.activationTimeout = activationTimeout;
+		this.activations = new Map();
+		this.nextActivationId = 1;
 		this.major = 1;
 		this.minor = 0;
 	}
@@ -171,6 +281,7 @@ export class GDBusDaemon {
 			this.nameSignal(owner.client, 'NameAcquired', name.name);
 		}
 		this.sendNameOwnerChanged(name.name, old?.client.id, owner?.client.id);
+		if (owner) this.activationOwned(name.name);
 		if (!name.owner && !name.queue.length) this.names.delete(name.name);
 	}
 	// name_release_owner
@@ -270,8 +381,49 @@ export class GDBusDaemon {
 	// handle_start_service_by_name
 	handleStartServiceByName(client, message, name) {
 		if (this.names.has(name)) this.reply(client, message, 'u', [2]);
-		else this.returnError(client, message, 'ServiceUnknown', 'No support for activation for name: ' + name);
+		else if (!this.activate(name, client, message, true))
+			this.returnError(client, message, 'ServiceUnknown', 'No support for activation for name: ' + name);
 	}
+	// dbus-daemon activation extension; disabled for pure GDBusDaemon parity
+	// when no service files or process launcher are supplied.
+	setServices(services) { this.services = new Map(services); }
+	activate(name, client, message, explicit) {
+		const argv = this.services.get(name);
+		if (!argv || !this.onActivate) return false;
+		let pending = this.activations.get(name);
+		if (pending) {
+			pending.requests.push({ client, message, explicit });
+			return true;
+		}
+		const id = this.nextActivationId++;
+		pending = { id, requests: [{ client, message, explicit }], timer: null };
+		this.activations.set(name, pending);
+		pending.timer = setTimeout(() => this.activationFailed(name, id, 'Timed out activating ' + name), this.activationTimeout);
+		try { this.onActivate({ name, id, argv }); }
+		catch (error) { this.activationFailed(name, id, String(error)); }
+		return true;
+	}
+	activationOwned(name) {
+		const pending = this.activations.get(name);
+		if (!pending) return;
+		clearTimeout(pending.timer);
+		this.activations.delete(name);
+		for (const { client, message, explicit } of pending.requests) {
+			if (client.closed) continue;
+			if (explicit) this.reply(client, message, 'u', [1]);
+			else this.routeMessage(client, message);
+		}
+	}
+	activationFailed(name, id, reason) {
+		const pending = this.activations.get(name);
+		if (!pending || pending.id !== id) return;
+		clearTimeout(pending.timer);
+		this.activations.delete(name);
+		for (const { client, message } of pending.requests) {
+			if (!client.closed) this.returnError(client, message, 'ServiceUnknown', reason);
+		}
+	}
+
 	// return_error
 	returnError(client, message, name, text) {
 		this.reply(client, message, 's', [text], 'org.freedesktop.DBus.Error.' + name);
@@ -282,7 +434,10 @@ export class GDBusDaemon {
 		let target = null;
 		if (dest != null && dest !== BUS) {
 			target = this.clients.get(dest) ?? this.names.get(dest)?.owner?.client;
-			if (!target && message.type === method_call) this.returnError(client, message, 'ServiceUnknown', 'The name ' + dest + ' is unknown');
+			if (!target && message.type === method_call) {
+				if (!(message.flags & 2) && this.activate(dest, client, message, false)) return;
+				this.returnError(client, message, 'ServiceUnknown', 'The name ' + dest + ' is unknown');
+			}
 		}
 		this.broadcastMessage(message, !!target, true, target);
 		if (target) this.send(target, message);
@@ -327,9 +482,16 @@ export class GDBusDaemon {
 			if (member === 'GetMachineId') return this.returnError(client, message, 'Failed', 'Unable to load machine-id');
 		}
 		if (iface === BUS + '.Introspectable' && member === 'Introspect' && !sig && path === BUS_PATH) return this.reply(client, message, 's', [introspection]);
-		const method = (!iface || iface === BUS) && path === BUS_PATH && Object.hasOwn(methods, member) ? methods[member] : null;
-		if (!method) return this.returnError(client, message, 'UnknownMethod', 'No such interface ' + (iface ?? ''));
-		if (sig !== method[0]) return this.returnError(client, message, 'InvalidArgs', 'Type of message, "' + '(' + sig + ')' + '", does not match expected type "' + '(' + method[0] + ')' + '"');
+		if (iface === BUS + '.Properties' && path === BUS_PATH) {
+			if (member === 'GetAll' && sig === 's' && readBody(message)[0] === BUS) return this.reply(client, message, 'a{sv}', [[]]);
+		}
+		const method = iface === BUS && path === BUS_PATH && Object.hasOwn(methods, member) ? methods[member] : null;
+		if (!method) {
+			if (path !== BUS_PATH || !iface) return this.returnError(client, message, 'UnknownMethod', 'Object does not exist at path \u201c' + path + '\u201d');
+			if (iface === BUS) return this.returnError(client, message, 'UnknownMethod', 'No such method \u201c' + member + '\u201d');
+			return this.returnError(client, message, 'UnknownMethod', 'No such interface \u201c' + iface + '\u201d on object at path ' + path);
+		}
+		if (sig !== method[0]) return this.returnError(client, message, 'InvalidArgs', 'Type of message, \u201c(' + sig + ')\u201d, does not match expected type \u201c(' + method[0] + ')\u201d');
 		const [name, flags] = readBody(message);
 		switch (member) {
 			case 'AddMatch': return this.handleAddMatch(client, message, name);
@@ -339,7 +501,7 @@ export class GDBusDaemon {
 			case 'GetId': return this.reply(client, message, 's', [this.guid]);
 			case 'GetNameOwner': return this.handleGetNameOwner(client, message, name);
 			case 'Hello': return this.handleHello(client, message);
-			case 'ListActivatableNames': return this.reply(client, message, 'as', [[]]);
+			case 'ListActivatableNames': return this.reply(client, message, 'as', [[...this.services.keys()]]);
 			case 'ListNames': return this.reply(client, message, 'as', [[...this.clients.keys(), ...this.names.keys()]]);
 			case 'ListQueuedOwners': {
 				const n = this.names.get(name);
@@ -374,8 +536,8 @@ export class GDBusDaemon {
 		else send('ERROR "Unknown command"');
 	}
 	// _g_dbus_daemon_wasm_add_stream / on_new_connection
-	accept(port) {
-		const client = { port, stream: new ByteStream(), auth: 'nul', id: null, serial: 0, matches: [], closed: false };
+	accept(port, onClose = null) {
+		const client = { port, stream: new ByteStream(), auth: 'nul', id: null, serial: 0, matches: [], closed: false, onClose };
 		this.peers.add(client);
 		port.onmessage = ({ data }) => {
 			if (client.closed) return;
@@ -408,6 +570,11 @@ export class GDBusDaemon {
 		this.clientFree(client);
 		client.port.postMessage('eof');
 		client.port.close();
+		client.onClose?.();
 	}
-	close() { for (const client of this.peers) this.disconnect(client); }
+	close() {
+		for (const pending of this.activations.values()) clearTimeout(pending.timer);
+		this.activations.clear();
+		for (const client of this.peers) this.disconnect(client);
+	}
 }

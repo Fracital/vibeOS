@@ -269,7 +269,7 @@ export function startProcess(factory, options) {
 // With pthreadUrl (the URL of session-wasm's pthread-port.js), this thread
 // makes the bus module's pthread Workers: a Worker that the bus Worker
 // makes itself can block forever in Firefox under load.
-export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null, implementation = 'wasm' }) {
+export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null, implementation = 'wasm', services = [], onActivate = null }) {
 	const worker = new Worker(workerUrl, { type: 'module', name });
 	const threads = new Map();
 	const lines = [];
@@ -290,6 +290,16 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		for (const listener of listeners) listener(entry);
 	};
 	worker.onmessage = ({ data: m }) => {
+		if (m.type === 'activate') {
+			Promise.resolve().then(() => {
+				if (!onActivate) throw Error('No D-Bus activation launcher');
+				return onActivate(m.argv, m.name);
+			}).then(code => {
+				worker.postMessage({ type: 'activation-exit', name: m.name, id: m.id, reason: 'Service ' + m.name + ' exited with status ' + code });
+			}, error => {
+				worker.postMessage({ type: 'activation-exit', name: m.name, id: m.id, reason: String(error) });
+			});
+		}
 		if (m.type === 'pthread-worker') {
 			const thread = new Worker(pthreadUrl, { name: 'em-pthread' });
 			thread.onerror = (event) => {
@@ -317,7 +327,7 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		readyReject(new Error(text));
 		exitResolve(-1);
 	};
-	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl, implementation });
+	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl, implementation, services: [...services] });
 	const open = (busName) => {
 		const key = nextKey++;
 		const channel = new MessageChannel();
@@ -329,6 +339,7 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		connect: (busName) => (busName === bus ? open(busName).port : null),
 		connectDirect: (busName) => (busName === bus ? open(busName) : null),
 		disconnect: (key) => worker.postMessage({ type: 'disconnect', key }),
+		setServices: services => worker.postMessage({ type: 'activation-services', services: [...services] }),
 	};
 	return {
 		name,

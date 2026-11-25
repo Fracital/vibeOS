@@ -245,6 +245,6 @@ link_module xfconf-query createXfconfQuery "$xb/xfconf-query/xfconf-query.js.p/m
 	"$xb/common/libxfconf-gvaluefuncs.a" "$xb/xfconf/libxfconf-0.a" "$prefix/lib/libxfce4util.a"
 link_module xfconf-probe createXfconfProbe "$obj/xfconf-probe.o" \
 	"$xb/xfconf/libxfconf-0.a" "$prefix/lib/libxfce4util.a"
-cp "$here/dbus-wasm-host.mjs" "$here/dbus-wasm-scenario.mjs" "$here/dbus-wire.mjs" "$here/gdbus-daemon.mjs" "$out/"
+cp "$here/dbus-wasm-host.mjs" "$here/dbus-wasm-scenario.mjs" "$here/dbus-wire.mjs" "$here/gdbus-daemon.mjs" "$here/dbus-js-client.mjs" "$here/dbus-activation.mjs" "$here/dbus-wasm-bus-worker.mjs" "$out/"
 cp "$here/www/index.html" "$out/"
 echo "PASS linked gdbus-wasm-bus, xfconfd, xfconf-query and xfconf-probe into $out"

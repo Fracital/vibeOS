@@ -7,7 +7,7 @@
 // phase 'second': run after everything was torn down (a new Node router or a
 //   reloaded page) and checks that the stored settings come back.
 
-import { DBusWasmRouter, startProcess, runProcess } from './dbus-wasm-host.mjs';
+import { DBusWasmRouter, startProcess, runProcess, startBusWorker } from './dbus-wasm-host.mjs';
 
 export const SIGINT = 2;
 export const SIGTERM = 15;
@@ -62,6 +62,17 @@ export class Session {
 	}
 
 	async startBus() {
+		if (this.busMode === 'js' && typeof Worker !== 'undefined' && typeof document !== 'undefined') {
+			const bus = startBusWorker({
+				bus: 'session', implementation: 'js', name: 'gdbus-js-bus',
+				workerUrl: new URL('dbus-wasm-bus-worker.mjs', this.base).href,
+				onLine: this.onLine,
+			});
+			this.router = bus.router;
+			this.bus = { exited: Promise.resolve(0), raise: () => bus.terminate() };
+			await bus.ready;
+			return bus.waitFor(/serving wasm:bus=session/);
+		}
 		if (this.busMode === 'js') {
 			const { GDBusDaemon } = await import('./gdbus-daemon.mjs');
 			const daemon = new GDBusDaemon({ onError: error => this.onLine?.('gdbus-js-bus', 'stderr', String(error.stack ?? error)) });
