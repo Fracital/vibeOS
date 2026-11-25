@@ -137,3 +137,12 @@ scroll position. Nine terminal model tests pass, including three new
 selection/resize tests. BiDi visual selection, GLib exact Unicode word
 classification, pointer/clipboard integration and PTY pause while selecting
 remain pending. These tests do not establish upstream Terminal parity.
+
+### Stage 2: palette and OSC colors
+
+Ported vte.cc palette sources, defaults, packed RGB expansion, bold/dim,
+reverse/selection/cursor colors and vteseq.cc OSC color set/query/reset,
+including BEL-terminated replies. VTE rgb::parse uses Pango; named color
+data is from the original Pango 1.56.4 build's generated table. Two new
+model tests pass, 11/11 terminal model tests total, strict TS. Full
+Terminal wasm differential still pending. Stage 3 will consume this palette.

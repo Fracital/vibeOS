@@ -114,3 +114,17 @@ test('normal screen resize reflows data and selection; alternate never reflows',
 	feed(t,'\x1b[?1049l');
 	assert.equal(text(t,0),'abcde');
 });
+test('OSC palette setting, precedence, query, special colors and reset',()=>{
+	const replies=[],t=new Terminal(8,2,30,{send:b=>replies.push(dec.decode(b))});
+	feed(t,'\x1b]4;1;?;16;?;231;?;232;?\x1b\\');
+	assert.deepEqual(replies,['\x1b]4;1;rgb:c000/0000/0000\x1b\\','\x1b]4;16;rgb:0000/0000/0000\x1b\\','\x1b]4;231;rgb:ffff/ffff/ffff\x1b\\','\x1b]4;232;rgb:0808/0808/0808\x1b\\']);
+	replies.length=0;
+	feed(t,'\x1b]4;1;rgb:123/abc/def;1;?\x1b\\\x1b]10;Light Blue\x1b\\\x1b]12;?\x1b\\\x1b]104;1\x1b\\\x1b]4;1;?\x1b\\');
+	assert.deepEqual(replies,['\x1b]4;1;rgb:1231/abca/defd\x1b\\','\x1b]12;rgb:adad/d8d8/e6e6\x1b\\','\x1b]4;1;rgb:c000/0000/0000\x1b\\']);
+	feed(t,'\x1b[1;31mA\x1b[2mB\x1b[7mC');
+	const row=t.screen.rowData.index(0);t.boldIsBright=true;
+	assert.deepEqual(t.palette.determineColors(row.cells[0].attr,false,false,false,true),[521,257,256]);
+	assert.deepEqual(t.palette.rgbFromIndex(521|1024),{red:43690,green:10922,blue:10922});
+	assert.deepEqual(t.palette.determineColors(row.cells[2].attr,true,true,false,true),[257,521|1024,256]);
+});
+test('BEL-terminated OSC color query replies with BEL',()=>{const replies=[],t=new Terminal(8,2,30,{send:b=>replies.push(dec.decode(b))});feed(t,'\x1b]11;?\x07');assert.deepEqual(replies,['\x1b]11;rgb:0000/0000/0000\x07']);});

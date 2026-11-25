@@ -12,6 +12,7 @@ import { unicharWidth } from './unicode-width.ts';
 import { appendUnichar } from './vteunistr.ts';
 import { TerminalSequences } from './vteseq.ts';
 import { Selection } from './selection.ts';
+import { Palette } from './palette.ts';
 
 export const clamp = (n: number, lo: number, hi: number) => Math.max(lo,Math.min(n,hi));
 const lineDrawingMap = [0x0020,0x25c6,0x2592,0x2409,0x240c,0x240d,0x240a,0x00b0,
@@ -78,7 +79,8 @@ export class Terminal {
 	focused=false;
 	windowTitle='';
 	readonly titleStack: string[]=[];
-	readonly paletteOverrides=new Map<number,string>();
+	readonly palette=new Palette();
+	boldIsBright=false;
 	readonly pendingCommands=new Set<number>();
 	scrollOnOutput=false;
 	rewrapOnResize=true;
@@ -426,7 +428,7 @@ export class Terminal {
 		this.input.reset();this.lastGraphic=0;this.modesEcma.reset();this.modesPrivate.clearSaved();this.modesPrivate.reset();
 		if(clearTabstops)this.tabstops.reset();
 		if(clearHistory)this.titleStack.length=0;
-		for(let i=0;i<256;i++)this.paletteOverrides.delete(i);
+		this.palette.resetIndexed();
 		this.resetDefaultAttributes(true);this.replacements=[false,false];this.replacement=0;
 		if(clearHistory){
 			this.selection.deselectAll();this.selection.selecting=false;

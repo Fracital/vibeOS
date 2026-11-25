@@ -8,6 +8,7 @@ import { basicCell } from './cell.ts';
 import { BOLD, DIM } from './attr.ts';
 import { DEFAULT_BG, DEFAULT_FG } from './color-triple.ts';
 import { clamp, type Terminal } from './vte.ts';
+import { BOLD_FG,HIGHLIGHT_BG,HIGHLIGHT_FG,CURSOR_BG,black,parseColor,rgbString } from './palette.ts';
 
 const CSI='\x1b[',DCS='\x1bP',ST='\x1b\\',OSC='\x1b]';
 const firmwareVersion=7606;
@@ -349,6 +350,19 @@ export class TerminalSequences {
 	LS3(_s: Sequence): void {}
 	LS3R(_s: Sequence): void {}
 	NEL(_s: Sequence): void {this.t.cursorDownWithScrolling(true);this.carriageReturn();}
+	private oscColorIndex(osc:number,value:number):number|undefined {
+		if(value<0)return;
+		if(osc===4||osc===104){if(value<256)return value;value-=256;}
+		if(value===0)return BOLD_FG;
+		if(value<=4)return -1;
+	}
+	private setOscColor(s:Sequence,osc:number,number:number,index:number,fallback:number,spec:string):void {
+		const palette=this.t.palette;
+		if(spec==='?'){
+			const color=(index!==-1?palette.getColor(index):undefined)??(fallback!==-1?palette.getColor(fallback):undefined)??black;
+			this.t.send(OSC+osc+';'+(number!==-1?number+';':'')+rgbString(color)+(s.st()===7?'\x07':ST));
+		}else if(index!==-1){const color=parseColor(spec);if(color)palette.setColor(index,0,color);}
+	}
 	OSC(s: Sequence): void {
 		const t=this.t,str=s.stringUtf8(),separator=str.indexOf(';'),head=separator<0?str:str.slice(0,separator);
 		if(head!==''&&!/^\d+$/.test(head))return;
@@ -374,10 +388,26 @@ export class TerminalSequences {
 				}break;
 			case -1:case 0:case 2:
 				t.windowTitle=enc.encode(rest).length<1024?rest:'';t.events.title?.(t.windowTitle);break;
-			case 4:case 5:case 10:case 11:case 12:case 17:case 19:case 104:case 105:case 110:case 111:case 112:case 117:case 119:
-				// Color parsing, query replies and special-color handling require
-				// the palette port; keep a visible inventory until implemented.
-				t.pendingCommands.add(Command.OSC);break;
+			case 4:case 5:
+				for(let i=0;i+1<tokens.length;i+=2){
+					const value=tokens[i]===''?-1:/^\d+$/.test(tokens[i])?Number(tokens[i]):-1;
+					const index=this.oscColorIndex(osc,value);
+					if(index!==undefined)this.setOscColor(s,osc,value,index,DEFAULT_FG,tokens[i+1]);
+				}break;
+			case 10:case 11:case 12:case 17:case 19:{
+				const index=osc===10?DEFAULT_FG:osc===11?DEFAULT_BG:osc===12?CURSOR_BG:osc===17?HIGHLIGHT_BG:HIGHLIGHT_FG;
+				if(separator>=0)this.setOscColor(s,osc,-1,index,osc===19?DEFAULT_BG:osc===12||osc===17?DEFAULT_FG:-1,tokens[0]);
+				break;
+			}
+			case 104:case 105:
+				if(rest===''){if(osc===104)t.palette.resetIndexed();t.palette.resetColor(BOLD_FG,0);}
+				else for(const token of tokens){const i=this.oscColorIndex(osc,/^\d+$/.test(token)?Number(token):-1);if(i!==undefined&&i!==-1)t.palette.resetColor(i,0);}
+				break;
+			case 110:t.palette.resetColor(DEFAULT_FG,0);break;
+			case 111:t.palette.resetColor(DEFAULT_BG,0);break;
+			case 112:t.palette.resetColor(CURSOR_BG,0);break;
+			case 117:t.palette.resetColor(HIGHLIGHT_BG,0);break;
+			case 119:t.palette.resetColor(HIGHLIGHT_FG,0);break;
 		}
 	}
 	REP(s: Sequence): void {
