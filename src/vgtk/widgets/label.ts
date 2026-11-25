@@ -1,0 +1,90 @@
+// GTK gtk/gtklabel.c, f90db0289333c52b86b08060d6c5ee49742adb28.
+// Pango layout is browser text; markup is parsed, not inserted as HTML.
+import { GtkWidget } from './widget';
+import type { WidgetProperties } from './widget';
+
+const styles: Record<string, Partial<CSSStyleDeclaration>> = {
+	b: { fontWeight: 'bold' }, big: { fontSize: 'larger' }, i: { fontStyle: 'italic' },
+	s: { textDecoration: 'line-through' }, small: { fontSize: 'smaller' }, sub: { verticalAlign: 'sub', fontSize: 'smaller' },
+	sup: { verticalAlign: 'super', fontSize: 'smaller' }, tt: { fontFamily: 'monospace' }, u: { textDecoration: 'underline' },
+};
+const attributes: Record<string, string> = {
+	foreground: 'color', color: 'color', background: 'backgroundColor', weight: 'fontWeight',
+	style: 'fontStyle', family: 'fontFamily', font_family: 'fontFamily', stretch: 'fontStretch',
+};
+export function pangoMarkup(markup: string, document: Document): DocumentFragment {
+	const fragment = document.createDocumentFragment();
+	const parsed = new DOMParser().parseFromString('<markup>' + markup + '</markup>', 'application/xml');
+	if (parsed.querySelector('parsererror')) {
+		fragment.append(document.createTextNode(markup));
+		return fragment;
+	}
+	const append = (source: Node, target: Node) => {
+		if (source.nodeType === Node.TEXT_NODE) {
+			target.appendChild(document.createTextNode(source.textContent ?? ''));
+			return;
+		}
+		if (source.nodeType !== Node.ELEMENT_NODE) return;
+		const node = source as Element;
+		const span = document.createElement('span');
+		if (styles[node.localName]) Object.assign(span.style, styles[node.localName]);
+		if (node.localName === 'span') {
+			for (const [name, property] of Object.entries(attributes)) {
+				const value = node.getAttribute(name);
+				if (value !== null) (span.style as unknown as Record<string, string>)[property] = value;
+			}
+			const size = node.getAttribute('size');
+			if (size !== null) span.style.fontSize = /^\d+$/.test(size) ? Number(size) / 1024 + 'pt' : size;
+			if (node.hasAttribute('underline')) span.style.textDecoration = node.getAttribute('underline') === 'none' ? 'none' : 'underline';
+			if (node.getAttribute('strikethrough') === 'true') span.style.textDecoration = 'line-through';
+		}
+		for (const child of node.childNodes) append(child, span);
+		target.appendChild(span);
+	};
+	for (const child of parsed.documentElement.childNodes) append(child, fragment);
+	return fragment;
+}
+
+export class GtkLabel extends GtkWidget {
+	private readonly content: HTMLSpanElement;
+
+	constructor(properties: WidgetProperties = {}) {
+		super({ label: '', 'use-markup': false, wrap: false, ellipsize: 'none', xalign: 0.5, yalign: 0.5, angle: 0, ...properties }, 'label', 'span');
+		this.element.style.display = 'inline-flex';
+		if (this.getProperty<number>('width-request') < 0) this.element.style.minWidth = '0';
+		this.content = document.createElement('span');
+		this.element.append(this.content);
+		this.render();
+	}
+	private render(): void {
+		const text = this.getProperty<string>('label') ?? '';
+		if (this.getProperty<boolean>('use-markup')) this.content.replaceChildren(pangoMarkup(text, this.element.ownerDocument));
+		else this.content.textContent = text;
+		const wrap = this.getProperty<boolean>('wrap');
+		const ellipsize = this.getProperty<string>('ellipsize');
+		this.content.style.whiteSpace = wrap ? 'pre-wrap' : 'pre';
+		this.content.style.overflow = ellipsize === 'none' ? '' : 'hidden';
+		this.content.style.textOverflow = ellipsize === 'none' ? '' : 'ellipsis';
+		this.content.style.minWidth = '0';
+		this.content.style.transform = this.getProperty<number>('angle') ? 'rotate(' + -this.getProperty<number>('angle') + 'deg)' : '';
+		const align = (value: number) => value <= 0 ? 'flex-start' : value >= 1 ? 'flex-end' : 'center';
+		this.element.style.justifyContent = align(this.getProperty<number>('xalign'));
+		this.element.style.alignItems = align(this.getProperty<number>('yalign'));
+	}
+	protected override propertyChanged(name: string, value: unknown): void {
+		super.propertyChanged(name, value);
+		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle'].includes(name)) this.render();
+	}
+	setText(text: string): void {
+		this.freezeNotify();
+		this.setProperty('use-markup', false);
+		this.setProperty('label', text);
+		this.thawNotify();
+	}
+	setMarkup(markup: string): void {
+		this.freezeNotify();
+		this.setProperty('use-markup', true);
+		this.setProperty('label', markup);
+		this.thawNotify();
+	}
+}

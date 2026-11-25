@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>vgtk isolated widget smoke</title>
+<body>
+<div id="root"></div>
+<script>
+window.addEventListener('error', event => {
+	fetch('/result', { method: 'POST', body: JSON.stringify({ checks: [], error: event.message || 'module load failure' }) });
+});
+window.addEventListener('unhandledrejection', event => {
+	fetch('/result', { method: 'POST', body: JSON.stringify({ checks: [], error: String(event.reason) }) });
+});
+</script>
+<script type="module">
+import {
+	GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
+	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
+	GtkProgressBar, GtkSeparator, GtkImage,
+} from '/compiled/index.js';
+
+const checks = [];
+const assert = (condition, name) => {
+	if (!condition) throw Error(name);
+	checks.push(name);
+};
+const root = document.getElementById('root');
+try {
+	const box = new GtkBox({ orientation: 'vertical', spacing: 4 });
+	root.append(box.element);
+	const label = new GtkLabel({ label: 'example', visible: true });
+	box.add(label);
+	assert(getComputedStyle(box.element).display === 'none', 'hidden container overrides flex');
+	box.showAll();
+	assert(getComputedStyle(box.element).display === 'flex', 'showAll reveals flex container');
+	assert(label.parent === box && label.element.textContent === 'example', 'container ownership');
+	label.setMarkup('<b>bold</b> &amp; <span foreground="#f00">red</span><script>text</scr' + 'ipt>');
+	assert(label.element.textContent === 'bold & redtext' && !label.element.querySelector('script'), 'Pango subset is inert');
+	assert(label.element.firstElementChild.firstElementChild.style.fontWeight === 'bold', 'Pango bold');
+	label.setProperty('angle', 90);
+	assert(label.element.firstElementChild.style.transform === 'rotate(-90deg)', 'label angle');
+	const end = new GtkButton({ label: 'end', visible: true });
+	box.packEnd(end);
+	assert(box.getChildren().length === 2 && box.element.lastElementChild === end.element, 'box pack end');
+	const stack = new GtkStack({ visible: true });
+	box.add(stack);
+	const a = new GtkBox({ visible: true });
+	const b = new GtkGrid({ visible: true });
+	stack.addNamed(a, 'a');
+	stack.addNamed(b, 'b');
+	assert(getComputedStyle(a.element).display === 'flex' && getComputedStyle(b.element).display === 'none', 'stack selects first page');
+	stack.setVisibleChildName('b');
+	assert(getComputedStyle(b.element).display === 'grid' && getComputedStyle(a.element).display === 'none', 'stack preserves layout display');
+	const child = new GtkLabel({ visible: true, label: 'grid' });
+	b.attach(child, 1, 2, 2, 1);
+	assert(child.element.style.gridColumn === '2 / span 2' && child.element.style.gridRow === '3 / span 1', 'grid attachment');
+	const order = [];
+	const toggle = new GtkToggleButton({ visible: true, label: 'toggle' });
+	box.add(toggle);
+	toggle.connect('toggled', () => order.push('toggled'));
+	toggle.connect('notify::active', () => order.push('notify'));
+	toggle.connect('clicked', () => order.push('clicked'));
+	toggle.element.click();
+	assert(toggle.getActive() && toggle.element.classList.contains('checked'), 'toggle activation');
+	assert(order.join(',') === 'toggled,notify,clicked', 'toggle signal order');
+	const check = new GtkCheckButton({ label: 'check', visible: true });
+	box.add(check);
+	check.setActive(true);
+	assert(check.element.querySelector('.g-check').classList.contains('checked'), 'check indicator');
+	const radio1 = new GtkRadioButton({ label: 'one', visible: true });
+	const radio2 = new GtkRadioButton({ group: radio1, label: 'two', visible: true });
+	box.add(radio1); box.add(radio2);
+	radio2.element.click();
+	assert(!radio1.getActive() && radio2.getActive(), 'radio group exclusivity');
+	const sw = new GtkSwitch({ visible: true });
+	box.add(sw);
+	sw.element.click();
+	assert(sw.getActive() && sw.getProperty('state'), 'switch activation');
+	const scale = new GtkScale({ visible: true, min: 0, max: 5 });
+	box.add(scale);
+	scale.setValue(9);
+	assert(scale.getValue() === 5 && scale.input.value === '5', 'scale clamping');
+	const adjustment = new GtkAdjustment({ upper: 100, 'page-size': 20 });
+	adjustment.setValue(95);
+	assert(adjustment.getValue() === 80, 'adjustment clamping');
+	const progress = new GtkProgressBar({ visible: true, 'show-text': true });
+	box.add(progress);
+	progress.setFraction(0.42);
+	assert(progress.element.querySelector('.g-progress').style.width === '42%', 'progress fraction');
+	const sep = new GtkSeparator({ visible: true, orientation: 'vertical' });
+	box.add(sep);
+	assert(sep.element.getAttribute('aria-orientation') === 'vertical', 'separator orientation');
+	const image = new GtkImage({ 'pixel-size': 24, visible: true });
+	box.add(image);
+	assert(image.image.style.width === '24px', 'image sizing');
+	const size = label.getPreferredWidth();
+	assert(size.natural >= size.minimum && size.natural > 0, 'intrinsic size');
+	box.destroy();
+	assert(!root.children.length && !label.parent, 'recursive destroy');
+	await fetch('/result', { method: 'POST', body: JSON.stringify({ checks }) });
+} catch (error) {
+	await fetch('/result', { method: 'POST', body: JSON.stringify({ checks, error: error.stack || String(error) }) });
+}
+</script>
+</body>
+</html>
