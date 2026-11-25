@@ -19,10 +19,21 @@ import { DBusWasmRouter, startProcess } from './dbus-wasm-host.mjs';
 const router = new DBusWasmRouter();
 const ports = new Map();
 let pthreadError = null;
+let daemon = null;
 
 self.onmessage = async ({ data: m }) => {
 	if (m.type === 'start') {
 		try {
+			if (m.implementation === 'js') {
+				const { GDBusDaemon } = await import('./gdbus-daemon.mjs');
+				daemon = new GDBusDaemon({
+					onError: error => postMessage({ type: 'line', stream: 'stderr', text: String(error.stack ?? error) }),
+				});
+				router.registerBus(m.bus, port => daemon.accept(port));
+				postMessage({ type: 'line', stream: 'stdout', text: 'GDBusDaemon (JavaScript) serving wasm:bus=' + m.bus });
+				postMessage({ type: 'bus-ready', bus: m.bus });
+				return;
+			}
 			if (m.pthreadUrl) {
 				await import(m.pthreadUrl);
 				pthreadError = self.vibeosPageThreads((msg, transfer) => postMessage(msg, transfer));

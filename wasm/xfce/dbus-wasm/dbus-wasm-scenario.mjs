@@ -17,8 +17,9 @@ const TYPED = 'vibeos-test';
 const CLI = 'vibeos-cli';
 
 export class Session {
-	constructor({ base, persist, onLine }) {
+	constructor({ base, persist, onLine, busMode = 'js' }) {
 		this.base = base;
+		this.busMode = busMode;
 		this.persist = persist;
 		this.onLine = onLine;
 		this.router = new DBusWasmRouter();
@@ -61,6 +62,20 @@ export class Session {
 	}
 
 	async startBus() {
+		if (this.busMode === 'js') {
+			const { GDBusDaemon } = await import('./gdbus-daemon.mjs');
+			const daemon = new GDBusDaemon({ onError: error => this.onLine?.('gdbus-js-bus', 'stderr', String(error.stack ?? error)) });
+			const accept = port => daemon.accept(port);
+			this.router.registerBus('session', accept);
+			const banner = 'GDBusDaemon (JavaScript) serving wasm:bus=session';
+			this.onLine?.('gdbus-js-bus', 'stdout', banner);
+			let resolve;
+			this.bus = {
+				exited: new Promise(r => { resolve = r; }),
+				raise: () => { this.router.unregisterBus('session', accept); daemon.close(); resolve(0); },
+			};
+			return banner;
+		}
 		this.bus = await this.start('gdbus-wasm-bus', ['session']);
 		await this.router.whenBus('session');
 		return this.bus.waitFor(/serving wasm:bus=session/);
@@ -78,8 +93,8 @@ export class Session {
 	}
 }
 
-export async function runScenario({ base, persist, phase, report, onLine }) {
-	const session = new Session({ base, persist, onLine });
+export async function runScenario({ base, persist, phase, report, onLine, busMode = 'js' }) {
+	const session = new Session({ base, persist, onLine, busMode });
 	const check = (ok, text) => report(ok ? 'PASS' : 'FAIL', text);
 	const query = (args) => session.run('xfconf-query', args);
 

@@ -269,7 +269,7 @@ export function startProcess(factory, options) {
 // With pthreadUrl (the URL of session-wasm's pthread-port.js), this thread
 // makes the bus module's pthread Workers: a Worker that the bus Worker
 // makes itself can block forever in Firefox under load.
-export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null }) {
+export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null, implementation = 'wasm' }) {
 	const worker = new Worker(workerUrl, { type: 'module', name });
 	const threads = new Map();
 	const lines = [];
@@ -317,7 +317,7 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		readyReject(new Error(text));
 		exitResolve(-1);
 	};
-	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl });
+	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl, implementation });
 	const open = (busName) => {
 		const key = nextKey++;
 		const channel = new MessageChannel();
