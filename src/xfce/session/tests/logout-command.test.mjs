@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { runLogoutCommand } from '../xfce4-session-logout.ts';
 function fixture(argv) {
 	const calls = [], stdout = [], stderr = [];
@@ -34,7 +35,7 @@ test('logout propagates D-Bus error as process exit 1', async () => {
 	assert.match(f.stderr.join(''), /Received error while trying to log out \(no owner\)/);
 });
 
-test('help bytes agree with upstream installed GOption parser', async () => {
+test('help bytes agree with upstream installed GOption parser', {skip: !existsSync('/usr/bin/xfce4-session-logout')}, async () => {
 	const { spawnSync } = await import('node:child_process');
 	for (const flag of ['--help','--help-all','--help-gtk']) {
 		const native = spawnSync('/usr/bin/xfce4-session-logout',[flag],{env:{...process.env,LC_ALL:'C.UTF-8'}});

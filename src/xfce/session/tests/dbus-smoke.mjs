@@ -1,5 +1,6 @@
 // Run with private .parity/session-dbus populated from the JS bus branch.
 import assert from 'node:assert/strict';
+import { runLogoutCommand } from '../xfce4-session-logout.ts';
 import { XfsmDbus, service } from '../xfsm-dbus.ts';
 import { XfsmManager, ManagerState } from '../xfsm-manager.ts';
 import { DBusClient } from '../../../../.parity/session-dbus/dbus-js-client.mjs';
@@ -24,16 +25,25 @@ const manager = new XfsmManager({
 const path = '/org/xfce/SessionManager';
 const iface = 'org.xfce.Session.Manager';
 const call = (member, signature = '', values = [], p = path, i = iface) => peer.call({ destination: service, path: p, interface: i, member, signature, values });
+let logoutCall;
+const logoutCalled = new Promise(resolve => { logoutCall = resolve; });
 const actions = { capabilities: async () => ({logout: true}), invoke: async () => {} };
 daemon = new XfsmDbus(owner, manager, readBody, {
 	actions, env: () => ({ HOME: '/home/user' }),
-	logout: async () => {}, shutdown: async () => {}, checkpoint() {},
+	logout: async (prompt, save) => { logoutCall([prompt,save]); }, shutdown: async () => {}, checkpoint() {},
 	report: error => { console.error(error); process.exitCode = 1; },
 });
 try {
 	await daemon.start();
 	manager.signalStartupDone();
 	assert.deepEqual(await peer.busCall('NameHasOwner', 's', [service]), [true]);
+	const status = await runLogoutCommand({
+		argv: ['/usr/bin/xfce4-session-logout','-lf'],env:{},cwd:'/home/user',
+		stdin: async()=>new Uint8Array(),stdout:()=>{},stderr:b=>{throw Error(new TextDecoder().decode(b));},isatty:()=>false,
+	}, { bus: { call: (destination,path,iface,member,signature,values) => peer.call({destination,path,interface:iface,member,signature,values}) } });
+	assert.equal(status,0);
+	assert.deepEqual(await logoutCalled,[false,false]);
+
 	const [id, client, resumed] = await call('RegisterClient2', 's', ['saved-client']);
 	assert.equal(id, 'saved-client');
 	assert.equal(resumed, false);
@@ -54,7 +64,7 @@ try {
 	assert.ok(signals.includes('EndSession'));
 	await daemon.dispose();
 	assert.deepEqual(await peer.busCall('NameHasOwner', 's', [service]), [false]);
-	console.log('PASS real D-Bus registration, properties, two-round save, shutdown, release');
+	console.log('PASS real logout CLI, D-Bus registration, properties, two-round save, shutdown, release');
 } finally {
 	manager.dispose();
 	await daemon.dispose();

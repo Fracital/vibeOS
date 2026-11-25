@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { runIceAuth } from '../iceauth.ts';
 import { readAuthEntries, writeAuthEntries } from '../iceauth-file.ts';
 import { iceAuthority } from '../ice-layer.ts';
-import { mkdtemp, readFile, writeFile, stat, rename, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -62,8 +63,11 @@ test('source quit rolls back and exit commits, bad commands retain preceding cha
 	assert.equal((await invoke(f,['add','ICE','""','net','MIT-MAGIC-COOKIE-1','abc'])).status,1);
 	assert.equal((await invoke(f,['--version'])).stdout.toString(),'iceauth 1.0.11\n');
 });
-test('native C iceauth differential (installed 1.0.10, same command/file format)', async t => {
+const nativeReference = process.env.ICEAUTH_NATIVE_REFERENCE ?? '/usr/bin/iceauth';
+const wasmReference = resolve(process.env.ICEAUTH_WASM_REFERENCE ?? '.parity/iceauth-reference/iceauth.cjs');
+test('native C iceauth differential (same command/file format)', {skip: !existsSync(nativeReference)}, async t => {
 	const root = resolve('.parity');
+	await mkdir(root,{recursive:true});
 	const dir = await mkdtemp(join(root,'iceauth-diff-'));
 	t.after(()=>rm(dir,{recursive:true,force:true}));
 	const f = memory();
@@ -80,7 +84,7 @@ test('native C iceauth differential (installed 1.0.10, same command/file format)
 	];
 	for (const args of cases) {
 		// Move leading flags ahead of the command for both implementations.
-		const native = spawnSync('/usr/bin/iceauth',['-f',nativePath,...args],{cwd:dir,argv0:'iceauth'});
+		const native = spawnSync(nativeReference,['-f',nativePath,...args],{cwd:dir,argv0:'iceauth'});
 		assert.equal(native.error,undefined);
 		const js = await invoke(f,['-f',jsPath,...args],'',{},dir);
 		const normalize = b => b.toString().replaceAll(nativePath,'AUTH').replaceAll(jsPath,'AUTH');
@@ -92,8 +96,10 @@ test('native C iceauth differential (installed 1.0.10, same command/file format)
 	}
 });
 
-test('wasm iceauth 1.0.11 differential: process output and status', async () => {
-	const ref = resolve('.parity/iceauth-reference/iceauth.cjs');
+// Copy the upstream Node launcher as iceauth.cjs and its iceauth.wasm
+// to .parity/iceauth-reference, or set ICEAUTH_WASM_REFERENCE.
+test('wasm iceauth 1.0.11 differential: process output and status', {skip: !existsSync(wasmReference)}, async () => {
+	const ref = wasmReference;
 	const path = '/tmp/iceauth-compare';
 	const add = 'add ICE "" net MIT-MAGIC-COOKIE-1 012345\n';
 	const scripts = [
