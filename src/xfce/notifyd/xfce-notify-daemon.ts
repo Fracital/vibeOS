@@ -373,7 +373,7 @@ export class XfceNotifyDaemon {
 		let logId: string | null = null;
 		if (this.config.notificationLog && this.options.log && logLevelOk && logLevelAppsOk &&
 			!transient && !this.excludedFromLog.has(newAppName)) {
-			iconId = await this.options.cacheIcon?.(imageData, imagePath, appIcon, desktopId) ?? iconName;
+			iconId = this.options.cacheIcon ? await this.options.cacheIcon(imageData, imagePath, appIcon, desktopId) : iconName;
 			const n = active?.notification;
 			if (!n || summary !== n.getSummary() || body !== n.getBody() || iconId !== n.getIconId()) {
 				logId = this.logInsert({ appId: newAppName, summary, body, iconId, expireTimeout, actions });

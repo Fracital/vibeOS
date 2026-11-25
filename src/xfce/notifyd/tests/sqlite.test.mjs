@@ -55,3 +55,32 @@ print(json.dumps(c.execute("SELECT id,summary,hex(actions),is_read FROM notifica
 		assert.deepEqual(await fs.readFile(file), before);
 	} finally { await rm(root, { recursive: true, force: true }); }
 });
+
+import { cacheLogIcon, serializeImageVariant, pixbufFromImageData } from '../xfce-notify-log-util.ts';
+
+test('history icon cache matches GLib GVariant SHA1 and persistent tmp file format', async () => {
+	const directory = '/home/user/.cache/xfce4/notifyd/icons';
+	const files = new Map([['/tmp/test.png', Uint8Array.of(1, 2, 3)]]);
+	const writes = [];
+	const fs = {
+		mkdir: async () => {},
+		readDir: async dir => [...files.keys()].filter(p => p.startsWith(dir + '/')).map(p => p.slice(dir.length + 1)),
+		readFile: async p => files.get(p),
+		writeFileAtomic: async (p, bytes) => { files.set(p, bytes.slice()); writes.push(p); },
+	};
+	const image = [1, 2, 4, false, 8, 3, [1, 2, 3, 0, 4, 5, 6]];
+	// Independently checked with libglib g_variant_parse/get_data.
+	assert.equal(Buffer.from(serializeImageVariant(pixbufFromImageData(image))).toString('hex'), '01000000020000000400000000000000080000000300000001020300040506');
+	const cache = (...args) => cacheLogIcon(fs, { HOME: '/home/user' }, ...args, async id => id + '-icon');
+	const hash = await cache(image, null, '', null);
+	assert.equal(hash, '5b70aa46d1e53decb2ad1f7d2f1047f119f125df');
+	assert.deepEqual([...files.get(directory + '/' + hash + '.png').slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+	assert.equal(await cache(image, null, '', null), hash);
+	assert.equal(writes.length, 1);
+	const tmpHash = await cache(null, '/tmp/test.png', '', null);
+	assert.equal(tmpHash, '7037807198c22a7d2b0807371d763779a84fdfcf');
+	assert.deepEqual(files.get(directory + '/' + tmpHash + '.png'), files.get('/tmp/test.png'));
+	assert.equal(await cache(null, '/usr/share/picture.png', '', null), '/usr/share/picture.png');
+	assert.equal(await cache(null, null, 'mail', 'ignored'), 'mail');
+	assert.equal(await cache(null, null, '', 'app'), 'app-icon');
+});

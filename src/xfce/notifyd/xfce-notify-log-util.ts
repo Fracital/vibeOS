@@ -2,10 +2,9 @@
 // Copyright (c) 2016 Simon Steinbeiss, 2023 Brian Tarricone;
 // GPL-2.0-only, see COPYING.
 // GdkPixbuf and GDesktopAppInfo adapters are replaced by worker data and
-// vgtk services. History icon cache, log migration and cache statistics
-// are deferred until the shared persistent history backend is agreed.
+// vgtk services. Legacy keyfile migration and cache statistics are deferred.
 
-import type { DesktopEntry } from '../../vgtk/platform/types.ts';
+import type { DesktopEntry, FileSystem } from '../../vgtk/platform/types.ts';
 
 export interface ImageDataHint {
 	width: number;
@@ -117,4 +116,61 @@ export function iconFilePath(iconName: string): string | null {
 		}
 	}
 	return null;
+}
+
+// The GVariant tuple (iiibiiay) has three int32 fields, one byte boolean,
+// padding to four-byte alignment, two int32 fields and the final byte array.
+// The final variable-length member needs no framing offset. Guest GLib is
+// little endian. Hash this representation, not the PNG or D-Bus wire bytes.
+export function serializeImageVariant(pixbuf: ImageDataHint): Uint8Array<ArrayBuffer> {
+	const bytes = new Uint8Array(24 + pixbuf.data.length);
+	const view = new DataView(bytes.buffer);
+	view.setInt32(0, pixbuf.width, true);
+	view.setInt32(4, pixbuf.height, true);
+	view.setInt32(8, pixbuf.rowstride, true);
+	bytes[12] = pixbuf.hasAlpha ? 1 : 0;
+	view.setInt32(16, pixbuf.bitsPerSample, true);
+	view.setInt32(20, pixbuf.channels, true);
+	bytes.set(pixbuf.data, 24);
+	return bytes;
+}
+
+async function sha1(bytes: Uint8Array): Promise<string> {
+	const hash = await crypto.subtle.digest('SHA-1', Uint8Array.from(bytes));
+	return Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join('');
+}
+
+// common/xfce-notify-log-util.c: xfce_notify_log_cache_icon.
+export async function cacheLogIcon(
+	fs: FileSystem, env: Readonly<Record<string, string>>,
+	imageData: unknown, imagePath: string | null, appIcon: string, desktopId: string | null,
+	desktopIcon: (id: string) => Promise<string | null>,
+): Promise<string | null> {
+	const cache = env.XDG_CACHE_HOME || (env.HOME ? env.HOME + '/.cache' : '');
+	if (!cache.startsWith('/')) throw Error('notifyd requires guest HOME or XDG_CACHE_HOME');
+	const directory = cache.replace(/\/+$/, '') + '/xfce4/notifyd/icons';
+	async function save(id: string, bytes: Uint8Array): Promise<void> {
+		await fs.mkdir(directory, true);
+		const name = id + '.png';
+		if (!(await fs.readDir(directory)).includes(name)) await fs.writeFileAtomic(directory + '/' + name, bytes);
+	}
+	if (imageData != null) {
+		const pixbuf = pixbufFromImageData(imageData);
+		if (!pixbuf) return null;
+		const id = await sha1(serializeImageVariant(pixbuf));
+		await save(id, await pixbufToPng(pixbuf));
+		return id;
+	}
+	if (imagePath !== null) {
+		// The upstream copies files directly under /tmp, regardless of suffix.
+		if (imagePath.slice(0, imagePath.lastIndexOf('/')) === '/tmp') {
+			const bytes = await fs.readFile(imagePath);
+			const id = await sha1(bytes);
+			await save(id, bytes);
+			return id;
+		}
+		return imagePath;
+	}
+	if (appIcon) return appIcon;
+	return desktopId ? desktopIcon(desktopId) : null;
 }

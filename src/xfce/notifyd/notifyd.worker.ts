@@ -6,7 +6,7 @@ import type { MonitorInfo } from '../../vgtk/display.ts';
 import { XfceNotifyDaemon, placeNotificationWindow, type DaemonSettings, type Rectangle } from './xfce-notify-daemon.ts';
 import { translateGeometry } from './xfce-notify-window.ts';
 import type { XfceNotification } from './xfce-notification.ts';
-import { getDesktopIcon, iconFilePath, pixbufDataUrl } from './xfce-notify-log-util.ts';
+import { getDesktopIcon, iconFilePath, pixbufDataUrl, cacheLogIcon } from './xfce-notify-log-util.ts';
 import { actionInvoked, notificationClosed, registerNotifyd, type NotifydBus } from './notifyd-bus.ts';
 import { XfceNotifyLog, type LogStorage } from './xfce-notify-log.ts';
 import { emitLogSignal } from './xfce-notify-daemon-log.ts';
@@ -155,10 +155,15 @@ export async function createNotifydWorker(
 		}
 	}
 
+	const desktopIcon = async (desktopId: string) => getDesktopIcon(desktopId, await services.garcon.listApplications());
 	const daemon = new XfceNotifyDaemon({
 		settings: services.xfconf.channel('xfce4-notifyd'),
 		log,
-		desktopIcon: async desktopId => getDesktopIcon(desktopId, await services.garcon.listApplications()),
+		desktopIcon,
+		cacheIcon: async (data, path, icon, desktopId) => {
+			try { return await cacheLogIcon(services.fs, services.env, data, path, icon, desktopId, desktopIcon); }
+			catch (error) { reportError(error); return null; }
+		},
 		reportError,
 		events: {
 			show(notification, config) {
