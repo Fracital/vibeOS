@@ -43,21 +43,26 @@ Name=Mousepad Preferences
 Exec=mousepad --preferences
 `;
 
-// a server without ranges sends the whole file. One install reads many ranges
-// of the same file, so the first whole copy serves the rest of that install.
-const wholeFiles = new Map<string, Uint8Array>();
+// The session page fetches rootfs.data whole a moment later (vibeos-session.mjs),
+// so this install reads it with the same plain request: the session then
+// revalidates the cached copy instead of downloading it again. A copy fetched
+// with a Range header is not reused that way (Firefox downloaded the 11 MB file
+// twice per boot), and the live server ignores ranges anyway. One copy serves
+// every read of this install.
+const wholeFiles = new Map<string, Promise<Uint8Array>>();
 const readRange = async (url: string, start: number, end: number): Promise<Uint8Array> => {
-	const whole = wholeFiles.get(url);
-	if (whole) return whole.slice(start, end);
-	const response = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
-	if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
-	const bytes = new Uint8Array(await response.arrayBuffer());
-	if (response.status === 200) {
-		wholeFiles.set(url, bytes);
-		return bytes.slice(start, end);
+	let whole = wholeFiles.get(url);
+	if (!whole) {
+		whole = fetch(url).then(async (response) => {
+			if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
+			return new Uint8Array(await response.arrayBuffer());
+		});
+		wholeFiles.set(url, whole);
+		whole.catch(() => wholeFiles.delete(url));
 	}
-	if (bytes.length !== end - start) throw Error(`${url}: ${bytes.length} bytes for a range of ${end - start}`);
-	return bytes;
+	const bytes = await whole;
+	if (bytes.length < end) throw Error(`${url}: ${bytes.length} bytes, a read up to ${end}`);
+	return bytes.slice(start, end);
 };
 
 // where an icon theme name is in the session's themes at 16 px, as GTK looks
