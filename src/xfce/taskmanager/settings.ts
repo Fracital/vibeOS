@@ -37,7 +37,7 @@ export const defaults = {
 	'window-maximized': false,
 	'window-width': defaultWindowWidth,
 	'window-height': defaultWindowHeight,
-	'handle-position': 0,
+	'handle-position': 100,
 };
 
 type Widen<T> = T extends boolean ? boolean : T extends number ? number : T extends null ? string | null : T;

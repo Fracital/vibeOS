@@ -131,6 +131,8 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 						const nice = priorityValues[payload.priority];
 						if (nice !== undefined) await processes.setPriority(row.pid, nice);
 					}
+				} else if (message.type === 'help') {
+					await context.services.launcher.openUri('https://docs.xfce.org/apps/xfce4-taskmanager/start');
 				} else if (message.type === 'refresh') {
 					await collectData();
 				}
