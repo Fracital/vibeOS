@@ -5,7 +5,7 @@
 
 import * as vgtk from '../../vgtk/index.ts';
 import { isNotificationLink } from './xfce-notify-common.ts';
-import { childVisibility, type BubbleData } from './xfce-notify-window.ts';
+import { childVisibility, slideDirection, type BubbleData } from './xfce-notify-window.ts';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell.ts';
 
 // Use the landed vgtk widget classes directly. Injection is for component
@@ -74,6 +74,8 @@ class Bubble {
 	private readonly unmount: () => void;
 	private readonly observer: ResizeObserver;
 	private lastSlide = 0;
+	private positionX: number | undefined;
+	private positionedWidth = 0;
 	private hovered = false;
 
 	constructor(context: ViewContext, widgets: NotifyWidgets, data: BubbleData) {
@@ -201,10 +203,13 @@ class Bubble {
 		this.measure();
 	}
 
-	position(x: number, y: number): void {
+	position(x: number, y: number, width?: number): void {
+		this.positionX = x;
+		this.positionedWidth = width ?? this.root.element.offsetWidth;
 		this.root.element.style.left = x + 'px';
 		this.root.element.style.top = y + 'px';
 		this.root.element.style.visibility = 'visible';
+		this.applySlide();
 	}
 
 	opacity(value: number): void {
@@ -212,10 +217,26 @@ class Bubble {
 	}
 
 	slide(pixels: number): void {
-		if (this.lastSlide === pixels) return;
 		this.lastSlide = pixels;
-		const direction = this.data.location === 0 || this.data.location === 1 ? -1 : 1;
-		this.root.element.style.transform = 'translateX(' + direction * pixels + 'px)';
+		this.applySlide();
+	}
+
+	private applySlide(): void {
+		const element = this.root.element;
+		const direction = slideDirection(this.data.location, getComputedStyle(element).direction !== 'rtl');
+		const offset = direction * this.lastSlide;
+		element.style.transform = offset ? 'translateX(' + offset + 'px)' : '';
+		const monitor = this.context.display?.monitors().find(monitor => monitor.id === this.data.monitorId);
+		if (!offset || this.positionX === undefined || !monitor) {
+			element.style.clipPath = '';
+			return;
+		}
+		// The upstream window moves to the monitor edge and then draws the
+		// content offset inside the original window. Clipping the translated
+		// DOM root at the same physical edge produces that visible region.
+		const left = Math.max(0, monitor.x - this.positionX - offset);
+		const right = Math.max(0, this.positionX + offset + this.positionedWidth - monitor.x - monitor.width);
+		element.style.clipPath = 'inset(0px ' + Math.min(right, this.positionedWidth) + 'px 0px ' + Math.min(left, this.positionedWidth) + 'px)';
 	}
 
 	dispose(): void {
@@ -252,7 +273,7 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 				if (previous) previous.bubble.update(snapshot);
 				else bubbles.set(key, { id: data.id, monitorId: data.monitorId, bubble: new Bubble(context, widgets, snapshot) });
 			} else if (message.type === 'position' && typeof data.x === 'number' && typeof data.y === 'number') {
-				bubbles.get(key)?.bubble.position(data.x, data.y);
+				bubbles.get(key)?.bubble.position(data.x, data.y, typeof data.width === 'number' ? data.width : undefined);
 			} else {
 				for (const [key, entry] of bubbles) {
 					if (entry.id !== data.id || (data.monitorId !== undefined && entry.monitorId !== data.monitorId)) continue;

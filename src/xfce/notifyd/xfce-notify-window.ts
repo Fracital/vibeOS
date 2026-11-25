@@ -36,6 +36,8 @@ export class XfceNotifyWindow {
 	private mouseHover = false;
 	private opacity = 0;
 	private slidePixels = 0;
+	private drawOffset = 0;
+	private movedPixels = 0;
 	private realized = false;
 	private closed = false;
 	private expireTimeout = defaultExpireTimeout;
@@ -47,6 +49,7 @@ export class XfceNotifyWindow {
 	public doSlideout: boolean;
 	private readonly timer: Clock;
 	private readonly width: () => number;
+	private readonly edgeDistance: () => number;
 
 	constructor(
 		events: WindowEvents,
@@ -55,6 +58,7 @@ export class XfceNotifyWindow {
 		doSlideout: boolean,
 		timer: Clock = clock,
 		width: () => number = () => 300,
+		edgeDistance: () => number = () => 0,
 	) {
 		this.events = events;
 		this.normalOpacity = normalOpacity;
@@ -62,6 +66,7 @@ export class XfceNotifyWindow {
 		this.doSlideout = doSlideout;
 		this.timer = timer;
 		this.width = width;
+		this.edgeDistance = edgeDistance;
 	}
 
 	startExpiration(): void {
@@ -129,9 +134,16 @@ export class XfceNotifyWindow {
 		this.fadeId = null;
 		let done = !this.doFadeout && !this.doSlideout;
 		if (this.doSlideout) {
-			this.slidePixels += 10;
+			// Move to the physical monitor edge first, then translate the
+			// clipped contents. Upstream starts the draw offset at one pixel.
+			if (this.drawOffset === 0) {
+				const edge = this.edgeDistance();
+				this.movedPixels = Math.min(this.movedPixels + 10, edge);
+				if (this.movedPixels >= edge) this.drawOffset = 1;
+			} else this.drawOffset += 10;
+			this.slidePixels = this.movedPixels + this.drawOffset;
 			this.events.slide(this.slidePixels);
-			done = this.slidePixels >= this.width();
+			done = this.drawOffset >= this.width();
 		}
 		if (this.doFadeout) {
 			this.setOpacity(Math.max(0, this.opacity - this.normalOpacity / (fadeTime / fadeChangeTimeout)));
@@ -144,10 +156,20 @@ export class XfceNotifyWindow {
 	private resetFadeAndSlide(): void {
 		if (this.fadeId !== null) this.timer.clear(this.fadeId);
 		this.fadeId = null;
+		this.drawOffset = 0;
+		this.movedPixels = 0;
 		if (this.slidePixels !== 0) {
 			this.slidePixels = 0;
 			this.events.slide(0);
 		}
+	}
+
+	setDoFadeout(value: boolean): void {
+		if (this.fadeId === null) this.doFadeout = value;
+	}
+
+	setDoSlideout(value: boolean): void {
+		if (this.fadeId === null) this.doSlideout = value;
 	}
 
 	buttonClicked(action: string): void {
@@ -259,4 +281,10 @@ export function childVisibility(data: BubbleData) {
 		gauge: data.gaugeValueSet,
 		actions: data.actions.length > 0 && !data.gaugeValueSet,
 	};
+}
+
+// The upstream x11/Broadway slide chooses a physical edge by location and
+// text direction, not by where the notification happens to be stacked.
+export function slideDirection(location: number, ltr: boolean): number {
+	return location === 2 || location === 3 || (ltr && (location === 4 || location === 5)) ? 1 : -1;
 }

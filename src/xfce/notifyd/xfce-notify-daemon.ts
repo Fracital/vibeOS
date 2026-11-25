@@ -95,8 +95,8 @@ export interface NotifyDaemonEvents {
 	show(notification: XfceNotification, config: Readonly<DaemonSettings>): void;
 	update(notification: XfceNotification): void;
 	remove(id: number): void;
-	opacity(id: number, value: number): void;
-	slide(id: number, pixels: number): void;
+	opacity(id: number, value: number, monitorId?: string): void;
+	slide(id: number, pixels: number, monitorId?: string): void;
 	closed(id: number, reason: CloseReason): void;
 	actionInvoked(id: number, action: string): void;
 	theme(theme: string): void;
@@ -175,10 +175,16 @@ function matchString(search: string, candidate: string): boolean {
 	return tokenize(search).every((token) => tokenize(candidate).some((word) => word.startsWith(token)));
 }
 
-interface Active {
-	notification: XfceNotification;
+interface ActiveWindow {
 	window: XfceNotifyWindow;
 	width: number;
+	edgeDistance: number;
+}
+
+interface Active {
+	notification: XfceNotification;
+	config: Readonly<DaemonSettings>;
+	windows: Map<string, ActiveWindow>;
 }
 
 interface HintValue {
@@ -199,6 +205,7 @@ export interface DaemonOptions {
 	events: NotifyDaemonEvents;
 	log?: NotificationLog;
 	clock?: Clock;
+	monitorIds?: (config: Readonly<DaemonSettings>) => string[];
 	desktopIcon?: (desktopId: string) => Promise<string | null>;
 	cacheIcon?: (imageData: unknown, imagePath: string | null, appIcon: string, desktopId: string | null) => Promise<string | null>;
 	reportError?: (error: unknown) => void;
@@ -237,7 +244,7 @@ export class XfceNotifyDaemon {
 		if (reason === CloseReason.Dismissed && active.notification.logId !== null) {
 			this.options.log?.markRead(active.notification.logId);
 		}
-		active.window.dispose();
+		for (const item of active.windows.values()) item.window.dispose();
 		this.activeNotifications.delete(id);
 		this.options.events.remove(id);
 		this.options.events.closed(id, reason);
@@ -403,24 +410,12 @@ export class XfceNotifyDaemon {
 			this.update(active, properties);
 		} else {
 			const notification = new XfceNotification(outId, logId, properties, this.config.doFadeout, this.config.doSlideout);
-			const entry: Active = {
-				notification,
-				width: 300,
-				window: new XfceNotifyWindow({
-					opacity: (value) => this.options.events.opacity(outId, value),
-					slide: (pixels) => this.options.events.slide(outId, pixels),
-					closed: (reason) => this.closed(outId, reason),
-					actionInvoked: (action) => this.actionInvoked(outId, action),
-				}, this.config.initialOpacity, this.config.doFadeout, this.config.doSlideout, this.options.clock,
-				() => entry.width),
-			};
+			const entry: Active = { notification, config: { ...this.config }, windows: new Map() };
 			// upstream asserts on collision; never silently replace an unrelated active notification.
 			if (this.activeNotifications.has(outId)) throw new Error('notification ID collision');
 			this.activeNotifications.set(outId, entry);
-			entry.window.setExpireTimeout(expireTimeout);
-			entry.window.setUrgency(urgency);
-			this.options.events.show(notification, { ...this.config });
-			entry.window.realize();
+			this.options.events.show(notification, entry.config);
+			for (const monitorId of this.options.monitorIds?.(entry.config) ?? ['']) this.addWindow(outId, monitorId);
 		}
 		// caller must emit Unknown after completing the D-Bus method reply.
 		return { id: outId, suppressed: suppressed && !active };
@@ -428,37 +423,78 @@ export class XfceNotifyDaemon {
 
 	private update(active: Active, properties: NotificationProperties): void {
 		active.notification.update(properties);
-		active.window.setUrgency(properties.urgency);
-		active.window.setExpireTimeout(properties.expireTimeout);
+		for (const item of active.windows.values()) {
+			item.window.setUrgency(properties.urgency);
+			item.window.setExpireTimeout(properties.expireTimeout);
+		}
 		this.options.events.update(active.notification);
 	}
 
-	measure(id: number, width: number): void {
+	// xfce_notification_create_windows / create_notify_window: one timer
+	// and hover state for every actual popup. Closing any copy closes all.
+	addWindow(id: number, monitorId: string): void {
 		const active = this.activeNotifications.get(id);
-		if (active && Number.isFinite(width) && width > 0) active.width = width;
+		if (!active || active.windows.has(monitorId)) return;
+		const p = active.notification.properties;
+		const item: ActiveWindow = {
+			width: 300, edgeDistance: 0,
+			window: new XfceNotifyWindow({
+				opacity: value => this.options.events.opacity(id, value, monitorId),
+				slide: pixels => this.options.events.slide(id, pixels, monitorId),
+				closed: reason => this.closed(id, reason),
+				actionInvoked: action => this.actionInvoked(id, action),
+			}, active.config.initialOpacity, active.notification.doFadeout, active.notification.doSlideout,
+				this.options.clock, () => item.width, () => item.edgeDistance),
+		};
+		active.windows.set(monitorId, item);
+		item.window.setExpireTimeout(p.expireTimeout);
+		item.window.setUrgency(p.urgency);
+		item.window.realize();
 	}
 
-	pointerMotion(id: number): void {
-		this.activeNotifications.get(id)?.window.motionNotify();
+	removeWindow(id: number, monitorId: string): void {
+		const active = this.activeNotifications.get(id);
+		const item = active?.windows.get(monitorId);
+		if (item) {
+			item.window.dispose();
+			active!.windows.delete(monitorId);
+		}
 	}
 
-	pointerLeave(id: number): void {
-		this.activeNotifications.get(id)?.window.enterLeave();
+	private window(id: number, monitorId?: string): ActiveWindow | undefined {
+		const active = this.activeNotifications.get(id);
+		return monitorId === undefined ? active?.windows.values().next().value : active?.windows.get(monitorId);
 	}
 
-	dismiss(id: number): void {
-		this.activeNotifications.get(id)?.window.buttonRelease();
+	measure(id: number, width: number, monitorId?: string, edgeDistance = 0): void {
+		const item = this.window(id, monitorId);
+		if (item && Number.isFinite(width) && width > 0) {
+			item.width = width;
+			item.edgeDistance = Math.max(0, edgeDistance);
+		}
 	}
 
-	clickAction(id: number, action: string): void {
+	pointerMotion(id: number, monitorId?: string): void {
+		this.window(id, monitorId)?.window.motionNotify();
+	}
+
+	pointerLeave(id: number, monitorId?: string): void {
+		this.window(id, monitorId)?.window.enterLeave();
+	}
+
+	dismiss(id: number, monitorId?: string): void {
+		this.window(id, monitorId)?.window.buttonRelease();
+	}
+
+	clickAction(id: number, action: string, monitorId?: string): void {
 		const active = this.activeNotifications.get(id);
 		if (active?.notification.properties.actions.actions.some((item) => item.id === action)) {
-			active.window.buttonClicked(action);
+			this.window(id, monitorId)?.window.buttonClicked(action);
 		}
 	}
 
 	closeNotification(id: number): Promise<void> {
-		return this.enqueue(() => this.activeNotifications.get(id)?.window.close(CloseReason.Client));
+		return this.enqueue(() => this.closed(id, CloseReason.Client));
 	}
 
 	getServerInformation(): string[] {
@@ -480,16 +516,16 @@ export class XfceNotifyDaemon {
 			if (setting) Object.assign(this.config, { [setting[1]]: settingValue(setting, value) });
 			if (path === '/do-not-disturb' && this.config.doNotDisturb) {
 				const toRemove = [...this.activeNotifications.values()].filter((entry) => entry.notification.getUrgency() < Urgency.Critical);
-				for (const entry of toRemove) entry.window.close(CloseReason.Unknown);
+				for (const entry of toRemove) this.closed(entry.notification.id, CloseReason.Unknown);
 			} else if (path === '/do-fadeout') {
 				for (const entry of this.activeNotifications.values()) {
 					entry.notification.setDoFadeout(this.config.doFadeout);
-					entry.window.doFadeout = this.config.doFadeout;
+					for (const item of entry.windows.values()) item.window.setDoFadeout(this.config.doFadeout);
 				}
 			} else if (path === '/do-slideout') {
 				for (const entry of this.activeNotifications.values()) {
 					entry.notification.setDoSlideout(this.config.doSlideout);
-					entry.window.doSlideout = this.config.doSlideout;
+					for (const item of entry.windows.values()) item.window.setDoSlideout(this.config.doSlideout);
 				}
 			}
 		}
@@ -512,7 +548,7 @@ export class XfceNotifyDaemon {
 		this.disposed = true;
 		if (this.settingsHandler !== null) this.options.settings.disconnect(this.settingsHandler);
 		for (const [id, entry] of this.activeNotifications) {
-			entry.window.dispose();
+			for (const item of entry.windows.values()) item.window.dispose();
 			this.options.events.remove(id);
 		}
 		this.activeNotifications.clear();

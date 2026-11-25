@@ -5,7 +5,7 @@ import type { WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/sh
 import { isNotificationLink } from './xfce-notify-common.ts';
 import type { MonitorInfo } from '../../vgtk/display.ts';
 import { XfceNotifyDaemon, placeNotificationWindow, type DaemonSettings, type Rectangle } from './xfce-notify-daemon.ts';
-import { translateGeometry } from './xfce-notify-window.ts';
+import { translateGeometry, slideDirection } from './xfce-notify-window.ts';
 import type { XfceNotification } from './xfce-notification.ts';
 import { getDesktopIcon, iconFilePath, pixbufDataUrl, cacheLogIcon } from './xfce-notify-log-util.ts';
 import { actionInvoked, notificationClosed, registerNotifyd, type NotifydBus } from './notifyd-bus.ts';
@@ -17,6 +17,8 @@ interface Popup {
 	geometry?: Rectangle;
 	size?: { width: number; height: number };
 	ltr: boolean;
+	opacity: number;
+	slide: number;
 }
 interface Active {
 	notification: XfceNotification;
@@ -24,8 +26,6 @@ interface Active {
 	popups: Map<string, Popup>;
 	version: number;
 	releaseId?: string;
-	opacity: number;
-	slide: number;
 	iconUrl?: string;
 	actionIcons: (string | undefined)[];
 }
@@ -71,7 +71,7 @@ export async function createNotifydWorker(
 			gaugeValue: p.gaugeValue, gaugeValueSet: p.gaugeValueSet,
 			urgency: p.urgency, showTextWithGauge: entry.config.showTextWithGauge,
 			minWidth: entry.config.minWidthEnabled ? entry.config.minWidth : 0,
-			opacity: entry.opacity, slide: entry.slide, location: entry.config.notifyLocation,
+			opacity: popup.opacity, slide: popup.slide, location: entry.config.notifyLocation,
 		});
 	}
 
@@ -83,6 +83,9 @@ export async function createNotifydWorker(
 			.filter((geometry): geometry is Rectangle => !!geometry);
 		popup.geometry = placeNotificationWindow(popup.size, workarea, entry.config.notifyLocation, reserved);
 		const g = translateGeometry(popup.geometry, workarea, entry.config.notifyLocation, popup.ltr);
+		const direction = slideDirection(entry.config.notifyLocation, popup.ltr);
+		const edgeDistance = direction > 0 ? popup.monitor.x + popup.monitor.width - g.x - g.width : g.x - popup.monitor.x;
+		daemon.measure(entry.notification.id, g.width, popup.monitor.id, edgeDistance);
 		send('position', { id: entry.notification.id, monitorId: popup.monitor.id, x: g.x, y: g.y, width: g.width, height: g.height });
 	}
 
@@ -136,6 +139,7 @@ export async function createNotifydWorker(
 			for (const [monitorId] of entry.popups) {
 				if (!targets.some(target => target.id === monitorId)) {
 					entry.popups.delete(monitorId);
+					daemon.removeWindow(id, monitorId);
 					send('remove', { id, monitorId });
 				}
 			}
@@ -145,9 +149,10 @@ export async function createNotifydWorker(
 					popup.monitor = monitor;
 					popup.geometry = undefined;
 				} else {
-					const created = { monitor, ltr: true };
+					const created = { monitor, ltr: true, opacity: entry.config.initialOpacity, slide: 0 };
 					entry.popups.set(monitor.id, created);
 					sendPopup(entry, created);
+					daemon.addWindow(id, monitor.id);
 				}
 			}
 		}
@@ -159,6 +164,7 @@ export async function createNotifydWorker(
 	const desktopIcon = async (desktopId: string) => getDesktopIcon(desktopId, await services.garcon.listApplications());
 	const daemon = new XfceNotifyDaemon({
 		settings: services.xfconf.channel('xfce4-notifyd'),
+		monitorIds: config => selectMonitors(services.display.monitors(), services.display.activeMonitor(), config.showNotificationsOn).map(monitor => monitor.id),
 		log,
 		desktopIcon,
 		cacheIcon: async (data, path, icon, desktopId) => {
@@ -168,10 +174,10 @@ export async function createNotifydWorker(
 		reportError,
 		events: {
 			show(notification, config) {
-				const entry: Active = { notification, config, popups: new Map(), version: 1, opacity: config.initialOpacity, slide: 0, actionIcons: [] };
+				const entry: Active = { notification, config, popups: new Map(), version: 1, actionIcons: [] };
 				active.set(notification.id, entry);
 				for (const monitor of selectMonitors(services.display.monitors(), services.display.activeMonitor(), config.showNotificationsOn)) {
-					const popup = { monitor, ltr: true };
+					const popup = { monitor, ltr: true, opacity: config.initialOpacity, slide: 0 };
 					entry.popups.set(monitor.id, popup);
 					sendPopup(entry, popup);
 				}
@@ -193,15 +199,15 @@ export async function createNotifydWorker(
 				send('remove', { id });
 				releaseIcon(entry);
 			},
-			opacity(id, value) {
-				const entry = active.get(id);
-				if (entry) entry.opacity = value;
-				send('opacity', { id, value });
+			opacity(id, value, monitorId) {
+				const popup = active.get(id)?.popups.get(monitorId ?? '');
+				if (popup) popup.opacity = value;
+				send('opacity', { id, monitorId, value });
 			},
-			slide(id, pixels) {
-				const entry = active.get(id);
-				if (entry) entry.slide = pixels;
-				send('slide', { id, pixels });
+			slide(id, pixels, monitorId) {
+				const popup = active.get(id)?.popups.get(monitorId ?? '');
+				if (popup) popup.slide = pixels;
+				send('slide', { id, monitorId, pixels });
 			},
 			closed: (id, reason) => notificationClosed(bus, id, reason),
 			actionInvoked: (id, action) => actionInvoked(bus, id, action),
@@ -252,12 +258,11 @@ export async function createNotifydWorker(
 				if (popup.size?.width === width && popup.size.height === height && popup.ltr === (ltr !== false)) return;
 				popup.size = { width, height };
 				popup.ltr = ltr !== false;
-				daemon.measure(id, width);
 				position(entry, popup);
-			} else if (message.type === 'motion') daemon.pointerMotion(id);
-			else if (message.type === 'leave') daemon.pointerLeave(id);
-			else if (message.type === 'dismiss') daemon.dismiss(id);
-			else if (message.type === 'action' && typeof action === 'string') daemon.clickAction(id, action);
+			} else if (message.type === 'motion') daemon.pointerMotion(id, typeof monitorId === 'string' ? monitorId : undefined);
+			else if (message.type === 'leave') daemon.pointerLeave(id, typeof monitorId === 'string' ? monitorId : undefined);
+			else if (message.type === 'dismiss') daemon.dismiss(id, typeof monitorId === 'string' ? monitorId : undefined);
+			else if (message.type === 'action' && typeof action === 'string') daemon.clickAction(id, action, typeof monitorId === 'string' ? monitorId : undefined);
 			else if (message.type === 'link' && typeof payload.uri === 'string' && isNotificationLink(payload.uri)) {
 				return services.launcher.openUri(payload.uri);
 			}

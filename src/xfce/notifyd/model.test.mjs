@@ -117,7 +117,7 @@ test('critical and zero-timeout notifications do not expire', () => {
 
 import { XfceNotifyDaemon } from './xfce-notify-daemon.ts';
 
-async function daemonFixture(initial = []) {
+async function daemonFixture(initial = [], options = {}) {
 	const clock = new FakeClock();
 	const settings = new Map(initial);
 	const events = [];
@@ -134,7 +134,7 @@ async function daemonFixture(initial = []) {
 		disconnect: () => { changed = undefined; },
 	};
 	const daemon = new XfceNotifyDaemon({
-		settings: channel, clock,
+		settings: channel, clock, ...options,
 		events: {
 			show: (n, config) => events.push(['show', n.id, structuredClone(n.properties), config]),
 			update: (n) => events.push(['update', n.id, structuredClone(n.properties)]),
@@ -473,4 +473,38 @@ import { isNotificationLink } from './xfce-notify-common.ts';
 test('links accept only the supported absolute URI protocols', () => {
 	for (const url of ['https://example.test/', 'http://example.test/', 'mailto:a@example.test', 'ftp://example.test/file']) assert.equal(isNotificationLink(url), true);
 	for (const url of ['javascript:alert(1)', 'data:text/html,hi', '/relative', 'file:///etc/passwd']) assert.equal(isNotificationLink(url), false);
+});
+
+test('independent monitor hover timers close all copies when any expires', async () => {
+	const f = await daemonFixture([], { monitorIds: () => ['left', 'right'] });
+	const { id } = await f.daemon.notify(request({ expireTimeout: 2000 }));
+	assert.equal(f.clock.jobs.size, 2);
+	f.daemon.pointerMotion(id, 'left');
+	assert.equal(f.clock.jobs.size, 1);
+	f.clock.tick(2000);
+	assert.deepEqual(f.events.at(-1), ['closed', id, CloseReason.Expired]);
+	assert.equal(f.clock.jobs.size, 0);
+	f.daemon.dispose();
+});
+
+import { slideDirection } from './xfce-notify-window.ts';
+test('slide moves to the physical edge before drawing the clipped content', () => {
+	const clock = new FakeClock();
+	const pixels = [];
+	const closed = [];
+	const window = new XfceNotifyWindow({
+		opacity: () => {}, slide: p => pixels.push(p), closed: r => closed.push(r), actionInvoked: () => {},
+	}, 0.9, false, true, clock, () => 20, () => 16);
+	window.setExpireTimeout(2000);
+	window.realize();
+	clock.tick(1200 + 25);
+	assert.deepEqual(pixels, [10]);
+	clock.tick(25);
+	assert.deepEqual(pixels, [10, 17]);
+	clock.tick(25);
+	assert.deepEqual(pixels, [10, 17, 27]);
+	clock.tick(25);
+	assert.deepEqual(closed, [CloseReason.Expired]);
+	assert.equal(slideDirection(4, false), -1);
+	assert.equal(slideDirection(4, true), 1);
 });
