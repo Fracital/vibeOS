@@ -375,3 +375,22 @@ test('failed second bus name acquisition rolls back exports and first name', asy
 	assert.equal(bus.objects.size, 0);
 	f.daemon.dispose();
 });
+
+import { pixbufFromImageData, pixbufToPng, iconFilePath } from './xfce-notify-log-util.ts';
+import { inflateSync } from 'node:zlib';
+
+test('image hints validate padded rows and encode the original RGB pixels', async () => {
+	const pixels = [1, 2, 3, 0, 4, 5, 6];
+	const pixbuf = pixbufFromImageData([1, 2, 4, false, 8, 3, pixels]);
+	assert.ok(pixbuf);
+	const png = Buffer.from(await pixbufToPng(pixbuf));
+	assert.equal(png.readUInt32BE(16), 1);
+	assert.equal(png.readUInt32BE(20), 2);
+	assert.equal(png.toString('ascii', 37, 41), 'IDAT');
+	assert.deepEqual([...inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)))], [0, 1, 2, 3, 0, 4, 5, 6]);
+	assert.equal(pixbufFromImageData([1, 2, 4, false, 8, 3, [1]]), null);
+	assert.equal(pixbufFromImageData([1, 1, 3, true, 8, 3, [1, 2, 3]]), null);
+	assert.equal(pixbufFromImageData([1, 1, 3, false, 8, 3, [1, -1, 3]]), null);
+	assert.equal(iconFilePath('file:///tmp/my%20icon.png'), '/tmp/my icon.png');
+	assert.equal(iconFilePath('file://remote/tmp/icon.png'), null);
+});

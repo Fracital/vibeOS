@@ -5,6 +5,7 @@
 // Sound hooks deferred pending a platform audio service.
 
 import type { NotificationActions } from './xfce-notify-types.ts';
+import type { ImageDataHint } from './xfce-notify-log-util.ts';
 import type { Urgency } from './xfce-notify-common.ts';
 
 export interface NotificationProperties {
@@ -12,7 +13,7 @@ export interface NotificationProperties {
 	body: string | null;
 	iconOnly: boolean;
 	iconName: string | null;
-	iconPixmap: unknown;
+	iconPixmap: ImageDataHint | null;
 	iconId: string | null;
 	gaugeValue: number;
 	gaugeValueSet: boolean;

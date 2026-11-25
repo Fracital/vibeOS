@@ -14,6 +14,7 @@ import {
 import { XfceNotification, type NotificationProperties } from './xfce-notification.ts';
 import { XfceNotifyWindow, type Clock } from './xfce-notify-window.ts';
 import { type NotificationActions } from './xfce-notify-types.ts';
+import { pixbufFromImageData, type ImageDataHint } from './xfce-notify-log-util.ts';
 
 export interface Rectangle {
 	x: number;
@@ -297,7 +298,7 @@ export class XfceNotifyDaemon {
 		let imagePath: string | null = null;
 		let desktopId: string | null = null;
 		let iconName: string | null = null;
-		let iconPixmap: unknown = null;
+		let iconPixmap: ImageDataHint | null = null;
 		let iconId: string | null = null;
 		let valueHint = 0;
 		let urgency: Urgency = Urgency.Normal;
@@ -347,10 +348,10 @@ export class XfceNotifyDaemon {
 		}
 		const applicationIsMuted = this.applicationIsMuted(newAppName);
 
-		if (imageData != null) iconPixmap = imageData;
+		if (imageData != null) iconPixmap = pixbufFromImageData(imageData);
 		else if (imagePath !== null) iconName = imagePath;
 		else if (appIcon !== '') iconName = appIcon;
-		else if (iconData != null) iconPixmap = iconData;
+		else if (iconData != null) iconPixmap = pixbufFromImageData(iconData);
 		else if (desktopId !== null) iconName = await this.options.desktopIcon?.(desktopId) ?? null;
 
 		const actions: NotificationActions = { idsAreIconNames: actionsAreIconNames, actions: [] };
