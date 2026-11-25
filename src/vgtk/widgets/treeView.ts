@@ -24,6 +24,7 @@ export class GtkTreeView extends GtkWidget {
 	private queued = false;
 	private dead = false;
 	private dragged?: GtkTreeViewColumn;
+	private editor?: {iter:TreeIter;column:GtkTreeViewColumn;input:HTMLInputElement;finish:(commit:boolean)=>void};
 
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'selection-mode': 'single', 'headers-visible': true, ...properties }, 'treeview');
@@ -38,12 +39,16 @@ export class GtkTreeView extends GtkWidget {
 		this.setModel(this.getProperty<GtkTreeStore | undefined>('model'));
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
+			if (this.editor) return;
 			const rows = [...this.rowNodes.keys()].filter(iter => !this.separator?.(this.model!, iter));
 			const current = rows.findIndex(iter => this.selected.has(iter));
 			if (key.key === 'ArrowDown' || key.key === 'ArrowUp') {
 				const next = rows[Math.max(0, Math.min(rows.length - 1, current + (key.key === 'ArrowDown' ? 1 : -1)))];
 				if (next && this.model) this.selectPath(this.model.getPath(next));
 				key.preventDefault();
+			} else if (key.key === 'F2' && current >= 0 && this.model) {
+				const column = this.columns.find(col => col.getProperty('editable') || col.getProperty('editableColumn') !== undefined);
+				if (column) this.startEditing(this.model.getPath(rows[current]), column);
 			} else if (key.key === 'Enter' && current >= 0 && this.model) {
 				this.emit('row-activated', this.model.getPath(rows[current]), this.columns[0]);
 			}
@@ -90,6 +95,10 @@ export class GtkTreeView extends GtkWidget {
 		queueMicrotask(() => { this.queued = false; if (!this.dead) this.render(); });
 	}
 	private render(): void {
+		if (this.editor) {
+			if (this.model?.has(this.editor.iter)) return;
+			this.editor.finish(false);
+		}
 		const model = this.model;
 		const columns = this.columns.filter(column => column.getProperty('visible'));
 		this.head.hidden = !this.getProperty('headers-visible');
@@ -161,6 +170,7 @@ export class GtkTreeView extends GtkWidget {
 						cell.append(image);
 					}
 					cell.append(document.createTextNode(String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '')));
+					cell.ondblclick = event => { if (this.startEditing(model.getPath(iter), column)) event.stopPropagation(); };
 				}
 				row.onclick = event => this.select(iter, event.ctrlKey || event.metaKey);
 				row.oncontextmenu = () => { if (!this.selected.has(iter)) this.select(iter, false); };
@@ -171,6 +181,36 @@ export class GtkTreeView extends GtkWidget {
 		visit(undefined, 0);
 		this.updateSelection();
 		if (changed) this.emit('selection-changed');
+	}
+	startEditing(path: TreePath, column: GtkTreeViewColumn): boolean {
+		const model = this.model, iter = model?.getIter(path);
+		if (!model || !iter) return false;
+		const editableColumn = column.getProperty<number | undefined>('editableColumn');
+		if (!(editableColumn !== undefined ? model.get(iter,editableColumn) : column.getProperty('editable'))) return false;
+		if (this.editor) this.editor.finish(false);
+		const row = this.rowNodes.get(iter);
+		const index = this.columns.filter(col => col.getProperty('visible')).indexOf(column);
+		const cell = row?.cells[index];
+		if (!cell) return false;
+		const input = document.createElement('input');
+		input.className = 'g-entry';
+		input.value = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
+		const finish = (commit:boolean) => {
+			if (this.editor?.input !== input) return;
+			this.editor = undefined;
+			if (commit && model.has(iter)) column.emit('edited',model.getPath(iter),input.value);
+			this.schedule();
+		};
+		this.editor = {iter,column,input,finish};
+		cell.replaceChildren(input);
+		input.addEventListener('keydown',event => {
+			if (event.key === 'Enter' || event.key === 'Escape') {
+				event.stopPropagation(); event.preventDefault(); finish(event.key === 'Enter');
+			}
+		});
+		input.addEventListener('blur',() => finish(true));
+		input.focus(); input.select();
+		return true;
 	}
 	private updateSelection(): void {
 		for (const [iter, row] of this.rowNodes) {
@@ -209,6 +249,7 @@ export class GtkTreeView extends GtkWidget {
 	collapseAll(): void { this.expanded.clear(); this.render(); }
 	override dispose(): void {
 		this.dead = true;
+		this.editor?.finish(false);
 		for (const id of this.modelSignals) this.model?.disconnect(id);
 		for (const [column, id] of this.columnSignals) column.disconnect(id);
 		super.dispose();
