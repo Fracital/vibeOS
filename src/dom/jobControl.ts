@@ -97,6 +97,10 @@ export interface JobControl {
 	// a process of another kernel behind this pid (a native program started
 	// from dsh, src/dom/nativeHost.ts): signals go to it, not to Dusk
 	setForeign(pid: number, deliver: ((signal: string) => void) | null): void;
+	// whether the child shell PID is starting now writes to the terminal as
+	// it comes (vibe.child.start: the last command of a line, no redirect
+	// and no substitution), not into a pipe or a capture
+	startsToTerminal(pid: number): boolean;
 }
 
 const encoder = new TextEncoder();
@@ -134,6 +138,8 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 	// (dsh passes options.vibeTty): its reads take the typed lines of the
 	// shell that holds the pty, as it asks for them.
 	const ttyOwner = new Map<number, number>();
+	// shells whose child, being spawned now, writes to the terminal
+	const spawningToTerminal = new Set<number>();
 
 	const isShell = (record: Record_): boolean => shellPaths.has(record.argv0) || shellPaths.has(record.execPath);
 	const alive = (record: Record_): boolean => internals.processes.get(record.pid) === record;
@@ -386,11 +392,16 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		const args = ((message['args'] as unknown[] | undefined) ?? []).map(String);
 		const command = String(message['command']);
 		let child: Awaited<ReturnType<ProcessManager['spawn']>>;
+		// a host binary starts inside spawn () and asks then
+		// (startsToTerminal); only vibe.child.start passes onStart
+		if (onStart) spawningToTerminal.add(callerPid);
 		try {
 			child = await manager.spawn(command, args, options as never);
 		} catch (error) {
 			send({ error: errorText(error) });
 			return;
+		} finally {
+			spawningToTerminal.delete(callerPid);
 		}
 		// Only Dusk programs (workers) read stdin through proc.readStdin; a
 		// host binary's stdin stream is closed as before.
@@ -801,5 +812,6 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			if (target) foreign.set(pid, target);
 			else foreign.delete(pid);
 		},
+		startsToTerminal: (pid) => spawningToTerminal.has(pid),
 	};
 };

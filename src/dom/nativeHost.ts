@@ -420,6 +420,8 @@ const nativeCommand =
 	(kernel: VibeKernel, name: string) =>
 	({ args, cwd, env, stdout, stderr }: { args: string[]; cwd: string; env: Record<string, string>; stdout(chunk: Uint8Array): Promise<void>; stderr(chunk: Uint8Array): Promise<void> }) => {
 		const record = claimRecord(kernel, name);
+		// read now: the answer holds only while dsh's spawn of this command runs
+		const toTerminal = record ? kernel.jobs.startsToTerminal(record.ppid) : false;
 		let session: VibeosSessionApi | null = null;
 		let nativePid = 0;
 		let killed = false;
@@ -439,11 +441,13 @@ const nativeCommand =
 				const bytes = encoder.encode(line + '\n');
 				lines = lines.then(() => (fd === 2 ? stderr(bytes) : stdout(bytes))).catch(() => undefined);
 			};
-			// a shell on a native terminal (xfce4-terminal): the program gets
-			// a terminal of the terminal's size, as it would on Linux, so
-			// isatty () and TIOCGWINSZ answer (fastfetch's colors and logo
-			// width). Its bytes reach the shell's output as they are written.
-			const shell = record ? [...bridges.values()].find((b) => b.duskPid === record.ppid && b.pty && !b.nativeEnded) : undefined;
+			// a shell on a native terminal (xfce4-terminal) with this command's
+			// output going to that terminal: the program gets a terminal of
+			// the terminal's size, as it would on Linux, so isatty () and
+			// TIOCGWINSZ answer (fastfetch's colors and logo width). Its bytes
+			// reach the shell's output as they are written. In a pipe, a
+			// redirect or $(...) its output is captured, and isatty () is 0.
+			const shell = record && toTerminal ? [...bridges.values()].find((b) => b.duskPid === record.ppid && b.pty && !b.nativeEnded) : undefined;
 			let tty: { rows: number; cols: number; onData: (bytes: Uint8Array) => void } | undefined;
 			if (shell) {
 				const size = await winsize(shell.proc, shell.pty);
@@ -456,6 +460,15 @@ const nativeCommand =
 					},
 				};
 			}
+			// output captured by dsh (a pipe, a redirect, $(...)): stdout and
+			// stderr are pipes, so `fastfetch | cat` prints no colors
+			const pipe =
+				record && !toTerminal
+					? (fd: number, bytes: Uint8Array): void => {
+							const copy = bytes.slice();
+							lines = lines.then(() => (fd === 2 ? stderr(copy) : stdout(copy))).catch(() => undefined);
+						}
+					: undefined;
 			let ended: (code: number) => void = () => undefined;
 			const done = new Promise<number>((resolve) => {
 				ended = resolve;
@@ -469,6 +482,7 @@ const nativeCommand =
 					ppid: record?.ppid ?? 0,
 					nativeOnly: true,
 					tty,
+					pipe,
 				}).pid;
 			} catch (error) {
 				await stderr(encoder.encode(name + ': ' + errorText(error) + '\n'));

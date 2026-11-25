@@ -23,6 +23,12 @@
 #   - settings.c: the xfconf reads through libxfconf-0 (upstream reads
 #     xfconf only through its D-Bus code, which needs libdbus; the session
 #     has GDBus and libxfconf-0, which every Xfce program of it uses);
+#   - gpu_linux.c: a card whose modalias is "of:NgpuTwebglC" and the
+#     browser's WebGL renderer, which the Open Firmware parser cannot take
+#     (capitals, commas); disk_linux.c: rootfs (a process's own copy of the
+#     root image) is no disk, vkfs (the shared file system) is;
+#   - display.c: no line wrap by default (a WebGL renderer string beside
+#     the logo is wider than an 80 column terminal);
 #   - the vibeOS logo (src/logo/ascii/v/vibeos.txt), picked by ID=vibeos.
 #
 # Paths expand with glob (3), not wordexp (3), which Emscripten does not have.

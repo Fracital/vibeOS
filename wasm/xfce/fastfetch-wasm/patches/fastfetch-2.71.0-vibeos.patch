@@ -1,4 +1,4 @@
-diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/CMakeLists.txt fastfetch-2.71.0/CMakeLists.txt
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -22,7 +22,7 @@
@@ -10,7 +10,7 @@ diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktre
      set(LINUX TRUE CACHE BOOL "..." FORCE) # LINUX means GNU/Linux, not just the kernel
  elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "FreeBSD")
      set(FreeBSD TRUE CACHE BOOL "..." FORCE)
-diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/common/impl/settings.c fastfetch-2.71.0/src/common/impl/settings.c
+diff -ruN a/src/common/impl/settings.c b/src/common/impl/settings.c
 --- a/src/common/impl/settings.c
 +++ b/src/common/impl/settings.c
 @@ -330,6 +330,86 @@
@@ -100,7 +100,75 @@ diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktre
  #else  // FF_HAVE_DBUS
  FFvariant ffSettingsGetXFConf(const char* channelName, const char* propertyName, FFvarianttype type) {
      FF_UNUSED(channelName, propertyName, type)
-diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/detection/loadavg/loadavg_linux.c fastfetch-2.71.0/src/detection/loadavg/loadavg_linux.c
+diff -ruN a/src/detection/disk/disk_linux.c b/src/detection/disk/disk_linux.c
+--- a/src/detection/disk/disk_linux.c
++++ b/src/detection/disk/disk_linux.c
+@@ -23,6 +23,17 @@
+ #endif
+ 
+ static bool isPhysicalDevice(const struct mntent* device) {
++#ifdef __EMSCRIPTEN__
++    // vibeOS: the root of a process is its own memory copy of the root file
++    // system image (rootfs, no capacity of its own); the user's files are on
++    // the session's shared file system (vkfs), the disk of the system
++    if (ffStrEquals(device->mnt_type, "rootfs")) {
++        return false;
++    }
++    if (ffStrEquals(device->mnt_type, "vkfs")) {
++        return true;
++    }
++#endif
+ #ifndef __ANDROID__ // On Android, `/dev` is not accessible, so that the following checks always fail
+ 
+     // Always show the root path
+diff -ruN a/src/detection/gpu/gpu_linux.c b/src/detection/gpu/gpu_linux.c
+--- a/src/detection/gpu/gpu_linux.c
++++ b/src/detection/gpu/gpu_linux.c
+@@ -523,7 +523,43 @@
+ }
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++// vibeOS: the kernel's card0 is the browser's WebGL renderer
++// (session-wasm/www/kernel-proc.mjs), "of:NgpuTwebglC" and the renderer as
++// the browser names it, which has capitals, commas and parentheses that a
++// compatible string never has. Whether the GPU is integrated is not known.
++static const char* detectWebGL(FFlist* gpus, FFstrbuf* buffer) {
++    ffStrbufTrimRightSpace(buffer);
++    const char* name = buffer->chars + strlen("of:NgpuTwebglC");
++    if (*name == '\0') {
++        return "No WebGL renderer";
++    }
++
++    FFGPUResult* gpu = FF_LIST_ADD(FFGPUResult, *gpus);
++    gpu->index = FF_GPU_INDEX_UNSET;
++    gpu->deviceId = 0;
++    ffStrbufInitS(&gpu->name, name);
++    ffStrbufInit(&gpu->vendor);
++    ffStrbufInit(&gpu->driver);
++    ffStrbufInit(&gpu->memoryType);
++    ffStrbufInitStatic(&gpu->platformApi, "WebGL");
++    gpu->temperature = FF_GPU_TEMP_UNSET;
++    gpu->coreCount = FF_GPU_CORE_COUNT_UNSET;
++    gpu->coreUsage = FF_GPU_CORE_USAGE_UNSET;
++    gpu->type = FF_GPU_TYPE_UNKNOWN;
++    gpu->dedicated.total = gpu->dedicated.used = gpu->shared.total = gpu->shared.used = FF_GPU_VMEM_SIZE_UNSET;
++    gpu->frequency = FF_GPU_FREQUENCY_UNSET;
++    gpu->pcieSpeed = FF_GPU_PCIE_SPEED_UNSET;
++    return nullptr;
++}
++#endif
++
+ static const char* detectOf(FFlist* gpus, FFstrbuf* buffer, FFstrbuf* drmDir, const char* drmKey) {
++#ifdef __EMSCRIPTEN__
++    if (ffStrbufStartsWithS(buffer, "of:NgpuTwebglC")) {
++        return detectWebGL(gpus, buffer);
++    }
++#endif
+     char compatible[256]; // vendor,model-name
+     if (sscanf(buffer->chars + strlen("of:"), "NgpuT%*[^C]C%255[^C]", compatible) != 1) {
+         FF_DEBUG("Failed to parse of modalias or not a GPU device");
+diff -ruN a/src/detection/loadavg/loadavg_linux.c b/src/detection/loadavg/loadavg_linux.c
 --- a/src/detection/loadavg/loadavg_linux.c
 +++ b/src/detection/loadavg/loadavg_linux.c
 @@ -22,6 +22,10 @@
@@ -120,7 +188,7 @@ diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktre
      return nullptr;
 +#endif
  }
-diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/detection/packages/packages.c fastfetch-2.71.0/src/detection/packages/packages.c
+diff -ruN a/src/detection/packages/packages.c b/src/detection/packages/packages.c
 --- a/src/detection/packages/packages.c
 +++ b/src/detection/packages/packages.c
 @@ -93,7 +93,12 @@
@@ -136,7 +204,7 @@ diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktre
          if (bytesRead < 0) {
              if (errno == EINTR) {
                  continue;
-diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/detection/users/users_linux.c fastfetch-2.71.0/src/detection/users/users_linux.c
+diff -ruN a/src/detection/users/users_linux.c b/src/detection/users/users_linux.c
 --- a/src/detection/users/users_linux.c
 +++ b/src/detection/users/users_linux.c
 @@ -151,6 +151,13 @@
@@ -161,7 +229,7 @@ diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktre
  }
  
  const char* ffDetectUsers(FFUsersOptions* options, FFlist* users) {
-diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/logo/ascii/v/vibeos.txt fastfetch-2.71.0/src/logo/ascii/v/vibeos.txt
+diff -ruN a/src/logo/ascii/v/vibeos.txt b/src/logo/ascii/v/vibeos.txt
 --- a/src/logo/ascii/v/vibeos.txt
 +++ b/src/logo/ascii/v/vibeos.txt
 @@ -0,0 +1,14 @@
@@ -180,7 +248,7 @@ diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktre
 +$1         .______________________.
 +$1         '----------------------'
 \ No newline at end of file
-diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/logo/ascii/v.inc fastfetch-2.71.0/src/logo/ascii/v.inc
+diff -ruN a/src/logo/ascii/v.inc b/src/logo/ascii/v.inc
 --- a/src/logo/ascii/v.inc
 +++ b/src/logo/ascii/v.inc
 @@ -75,6 +75,21 @@
@@ -205,7 +273,7 @@ diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktre
      #ifdef FASTFETCH_DATATEXT_LOGO_VINCENTOS
      // VincentOS
      {
-diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktrees-fastfetch-a6439b/2b48dbba-b3d3-4d5f-8be2-f15e0d1d4023/scratchpad/pristine/fastfetch-2.71.0/src/logo/image/image.c fastfetch-2.71.0/src/logo/image/image.c
+diff -ruN a/src/logo/image/image.c b/src/logo/image/image.c
 --- a/src/logo/image/image.c
 +++ b/src/logo/image/image.c
 @@ -15,7 +15,7 @@
@@ -226,3 +294,20 @@ diff -ruN '--exclude=.git' /tmp/claude-1000/-home-dev-src-vibeos--claude-worktre
      struct stat st;
      if (fstat(fd, &st) >= 0) {
          while (st.st_size > 0) {
+diff -ruN a/src/options/display.c b/src/options/display.c
+--- a/src/options/display.c
++++ b/src/options/display.c
+@@ -955,7 +955,13 @@
+ 
+     options->showErrors = false;
+     options->pipe = !ffIsTerminal(STDOUT_FILENO) || !!getenv("NO_COLOR");
++#ifdef __EMSCRIPTEN__
++    // vibeOS: its terminals open at 80 columns, and a WebGL renderer string
++    // with the logo beside it is wider; a wrapped line lands under the logo
++    options->disableLinewrap = true;
++#else
+     options->disableLinewrap = false;
++#endif
+ 
+ #ifndef NDEBUG
+     options->debugMode = !!getenv("FF_DEBUG");

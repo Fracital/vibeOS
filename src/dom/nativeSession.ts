@@ -19,6 +19,7 @@ declare const __VIBEOS_EMBED__: boolean | undefined;
 import { setGtkWmIdentity } from './gtkWm';
 import type { GtkWmIdentity, GtkWmOwner } from './gtkWm';
 import { nativeDataDirs } from './appRegistry';
+import { xfconf } from './xfconf';
 import {
 	nativeAppfinderIcon,
 	nativeGtkIcon,
@@ -71,6 +72,8 @@ export interface VibeosSessionApi {
 			nativeOnly?: boolean;
 			// a terminal for stdin, stdout and stderr: ROWS x COLS, its output to onData
 			tty?: { rows: number; cols: number; onData: (bytes: Uint8Array) => void };
+			// pipes for stdout and stderr (isatty () is 0), their bytes to pipe
+			pipe?: (fd: number, bytes: Uint8Array) => void;
 		}
 	): { pid: number };
 	programKind(argv0: string): 'native' | 'host' | null;
@@ -212,9 +215,52 @@ interface RunningSession {
 	ready: Promise<VibeosSessionApi>;
 	timer: number;
 	dead: boolean;
+	unmirror?: () => void;
 }
 
 let current: RunningSession | null = null;
+
+// The window manager and the pointer are vibeOS's own (xfwmTheme.ts, the
+// page's cursors), set in the page's xfconf store. The session's xfconfd
+// gets the same values, so a program that reads xfconf (fastfetch's WM
+// Theme and Cursor lines, xfce4-settings-editor) sees what vibeOS shows.
+// One xfconf-query at a time, so the last change is the one that stays.
+const mirrored = [
+	['xfwm4', '/general/theme', 'string'],
+	['xsettings', '/Gtk/CursorThemeName', 'string'],
+	['xsettings', '/Gtk/CursorThemeSize', 'int'],
+] as const;
+const mirrorXfconf = (session: VibeosSessionApi): (() => void) => {
+	let chain = Promise.resolve();
+	const set = (channel: string, path: string, type: string, value: unknown): void => {
+		const argv = ['xfconf-query', '-c', channel, '-p', path, '-n', '-t', type, '-s', String(value)];
+		chain = chain.then(
+			() =>
+				new Promise<void>((resolve) => {
+					let pid = 0;
+					const stop = session.onExit((exit) => {
+						if (exit.pid !== pid) return;
+						stop();
+						resolve();
+					});
+					try {
+						pid = session.spawn(argv, { nativeOnly: true }).pid;
+					} catch (error) {
+						console.warn('vibeOS session: ' + argv.join(' ') + ' did not start', error);
+						stop();
+						resolve();
+					}
+				})
+		);
+	};
+	const current = (channel: string, path: string): unknown =>
+		(xfconf.getProperty as (channel: string, path: string) => unknown).call(xfconf, channel, path);
+	for (const [channel, path, type] of mirrored) set(channel, path, type, current(channel, path));
+	return xfconf.subscribe((change) => {
+		const entry = mirrored.find(([channel, path]) => channel === change.channel && path === change.path);
+		if (entry) set(entry[0], entry[1], entry[2], change.value);
+	});
+};
 
 type NativeShellState = 'starting' | 'failed' | 'ended';
 const publishShellState = (state: NativeShellState): void => {
@@ -312,6 +358,8 @@ const readManifest = async (signal: AbortSignal): Promise<boolean> => {
 // broadway-split.js client is terminated, the frame goes away
 const teardown = (session: RunningSession) => {
 	session.dead = true;
+	session.unmirror?.();
+	session.unmirror = undefined;
 	window.clearInterval(session.timer);
 	const child = frameWindow(session.iframe);
 	try {
@@ -388,6 +436,7 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		}
 		const ready = await page.vibeosSession.ready;
 		readyApi = ready;
+		if (!session.dead) session.unmirror = mirrorXfconf(ready);
 		for (const listener of readyListeners) {
 			try {
 				listener(ready);

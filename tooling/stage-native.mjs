@@ -220,7 +220,7 @@ const componentTable = {
 		name: 'fastfetch (the system information tool, a command of the shell)',
 		version: '2.71.0',
 		license: 'MIT',
-		modified: ['wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch (Emscripten builds the Linux sources, no getdents64 syscall, sendfile (), sysinfo () or utmp, the xfconf settings through libxfconf-0, the vibeOS logo; applied by wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh)'],
+		modified: ['wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch (Emscripten builds the Linux sources, no getdents64 syscall, sendfile (), sysinfo () or utmp, the xfconf settings through libxfconf-0, the WebGL renderer as the GPU, vkfs as the disk, no line wrap by default, the vibeOS logo; applied by wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh)'],
 		url: 'https://github.com/fastfetch-cli/fastfetch/archive/refs/tags/2.71.0.tar.gz (sha256 e71d93de41e8e4b2554c36d2ae51758112a21ecf3a8c98605a2c689251e62987)',
 		texts: [[join(root, '.parity/fastfetch-wasm/src/fastfetch-2.71.0/LICENSE'), 'LICENSE'], [join(root, '.parity/fastfetch-wasm/rootfs/usr/share/licenses/fastfetch/LICENSE.yyjson'), 'LICENSE.yyjson']],
 	},

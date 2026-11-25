@@ -274,21 +274,42 @@ anything from these trees.
 | `/proc/PID/stat`, `cmdline`, `comm`, `status`, `exe`, `loginuid` | every process of the kernel and, inside vibeOS, every process of the vibeOS kernel (dsh, node, host commands; `window.vibeosNativeHost.processes ()`), in one pid space. With `?wm=1` the window manager on the vibeOS page is a process named `xfwm4` with a pid of its own and no `exe`. |
 | `/proc/self` | a link to the caller's pid; Emscripten's own `/proc/self/fd` (the descriptors only the process knows) is mounted again at `/proc/PID/fd` |
 | `/proc/uptime` | seconds since the vibeOS page loaded (the top window's `performance.timeOrigin`) |
-| `/proc/meminfo` | `MemTotal` from `navigator.deviceMemory` (Chromium; Firefox has no such value and then `/proc/meminfo` has no total), used memory as the sum of the processes' wasm memories and the page's JS heap where the browser reports it; no swap |
-| `/proc/cpuinfo` | `navigator.hardwareConcurrency` processors, model name "WebAssembly (V8)", "(SpiderMonkey)" or "(JavaScriptCore)" |
+| `/proc/meminfo` | `MemTotal` from `navigator.deviceMemory` (Chromium). Firefox and Safari have none; there it is the sum of the running processes' heap limits (`emscripten_get_heap_max ()`, which `vibeos-proc.c` sends with its inbox, 2 GiB each by default). Used memory is the sum of the processes' wasm memories and the page's JS heap where the browser reports it (`performance.memory`, Chromium); no swap |
+| `/proc/cpuinfo` | `navigator.hardwareConcurrency` processors, model name "Wasm (V8)", "Wasm (SpiderMonkey)" or "Wasm (JavaScriptCore)" (short enough for fastfetch's CPU line beside its logo in 80 columns) |
 | `/proc/version`, `/proc/swaps` | the uname values; an empty swap table |
+| `/proc/mounts` | `rootfs` at `/` (the process's own memory copy of the root image), `vkfs` at the home, `tmpfs` at `/tmp`, `proc`, `sysfs` and `devpts` |
 | `/sys/class/drm/card0-Virtual-1/{status,enabled,modes}` | the display: the vibeOS page's viewport in CSS pixels |
+| `/sys/class/drm/card0/device/modalias` | the GPU: `of:NgpuTwebglC` and the browser's WebGL renderer (`RENDERER` in Firefox, `WEBGL_debug_renderer_info` in Chromium); empty without WebGL |
 | `/sys/devices/virtual/dmi/id/{product_name,product_version,sys_vendor}` | the browser, its version and vendor |
+
+`statvfs ()` on a mount of the kernel is a request too (`STATFS`, 19),
+which `ProcFs` answers for every tree, since only the page knows the
+browser's storage. The home has what `navigator.storage.estimate ()`
+grants the origin (quota, and quota minus usage free), within
+`kernel-fs.mjs`'s own 1 GiB quota where that file system serves; `/proc`
+and `/sys` have nothing, as on Linux; `/tmp` has `kernel-fs.mjs`'s quota,
+and inside vibeOS (`nativeFs.ts`, Dusk's memory) no figure, so the process
+keeps Emscripten's. `vibeos-kfd.js` asks from `FS.statfsNode`.
 
 `uname ()` is a kernel request too (`VIBEOS_K_UNAME`, answered with
 `this.uname`: vibeOS, vibeos, 0.1.0, `#1 Browser Worker Userspace`,
 wasm32; the values dsh's `uname` prints). `vibeos-uname.c` defines
-`uname ()` and replaces Emscripten's JS one; for now only fastfetch links
-it. A process started from a host command gets its host parent from
+`uname ()` and replaces Emscripten's JS one in every program (it is one of
+the runtime objects); musl's `gethostname ()` calls it, so GLib's
+`g_get_host_name ()` and the ICE network ids of xfce4-session name the host
+`vibeos`, where they named it `emscripten` before. A process started from a host command gets its host parent from
 `getppid ()` (`init.ppid` is the `hostPpid` when it has no parent here).
 
 The root file system has `/etc/os-release` (`rootfs/etc/os-release`:
 `ID=vibeos`, `VERSION_ID=0.1.0`).
+
+The window manager and the pointer are vibeOS's (`src/dom/xfwmTheme.ts`,
+the page's cursors), and their settings live in the page's xfconf store
+(`src/dom/xfconf.ts`). Once the session is ready, `src/dom/nativeSession.ts`
+sets `xfwm4 /general/theme`, `xsettings /Gtk/CursorThemeName` and
+`/Gtk/CursorThemeSize` in the session's xfconfd too, and again on every
+change (one `xfconf-query -n` at a time), so programs that read xfconf see
+the theme and cursor vibeOS shows.
 
 ## Programs
 
@@ -316,7 +337,9 @@ objects and the saved link script of its own build
 xfconf-query, BusyBox and fastfetch are linked from their builds' objects
 by the script itself. fastfetch also links `vibeos-spawn.c`
 (`posix_spawn ()` on the runtime's `vfork ()` and `execve ()`; Emscripten's
-libc has only a stub that fails with ENOSYS) and `vibeos-uname.c`.
+libc has only a stub that fails with ENOSYS).
+fastfetch prints no Packages line: vibeOS and Dusk have no package
+manager or package database for it to count.
 Nothing is compiled except the kernel objects, a patched copy of one
 libxfconf file and two link-time shims (stage 1,
 `docs/VIBEOS_NATIVE_SESSION.md`):
@@ -330,16 +353,24 @@ GtkScrolledWindow from setting properties on a disposed VteTerminal, whose
 setters throw and, without C++ exception catching, aborted xfce4-terminal
 whenever its window closed.
 
-A program that is a command of dsh (src/dom/nativeHost.ts) and is started
-from a shell on a native terminal (xfce4-terminal) gets a terminal of its
-own for stdin, stdout and stderr: the page opens a pty
+A program that is a command of dsh (src/dom/nativeHost.ts), started from
+a shell on a native terminal (xfce4-terminal) with its output going to
+that terminal, gets a terminal of its own for stdin, stdout and stderr:
+the page opens a pty
 (`window.vibeosSession.spawn (argv, { tty: { rows, cols, onData } })`) the
 size of the shell's terminal, with output processing off, and its bytes go
 to the shell's output as they are written. `isatty ()` and `TIOCGWINSZ`
 then answer as they do for a command run from a shell on Linux, so
-fastfetch prints colors and sizes its logo to the terminal. Without a
-native terminal (a shell of the HTML terminal, a pipe from `run ()`) the
-program gets the line capture as before.
+fastfetch prints colors and sizes its logo to the terminal. dsh starts a
+command whose output goes to the terminal through `vibe.child.start` (the
+last command of a line, no `>` redirect, no `$(...)`), and jobControl.ts
+answers `startsToTerminal (shell pid)` while that spawn runs. A command
+earlier in a pipe (`fastfetch | cat`), redirected or substituted gets
+kernel pipes for stdout and stderr instead (`spawn (argv, { pipe (fd,
+bytes) })`, `ProcKernel.openPipe ()`, the page holding the read ends), so
+`isatty (1)` is 0 and fastfetch prints no colors. Without either option
+(a shell of the HTML terminal, `run ()`) a process keeps Emscripten's
+default stdout, a tty whose lines go to `onOutput`.
 
 Every program that links libxfconf-0 also gets `xfconf-cache.o`, ahead of
 `libxfconf-0.a`: xfconf 4.21.2's `xfconf/xfconf-cache.c` with
