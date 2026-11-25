@@ -39,7 +39,7 @@ test('failed restart-anyway stays saved, failed never runs discard', async () =>
 		launcher: { spawn: async argv => { calls.push(argv); throw Error('missing'); } } });
 	const p = new XfsmProperties('a', 'host');
 	p.setStrv('RestartCommand', ['app']);
-	p.setUchar('RestartStyleHint', 2);
+	p.setUchar('RestartStyleHint', 1);
 	manager.pendingProperties.push(p);
 	try {
 		await startup.restore();

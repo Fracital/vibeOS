@@ -83,8 +83,8 @@ export class XfsmStartup {
 	async failedProperties(properties: XfsmProperties): Promise<void> {
 		if (this.stopped || !properties.areUseful()) return;
 		const hint = properties.getUchar('RestartStyleHint', 0);
-		if (hint === 2) this.manager.restartProperties.push(properties);
-		else if (hint === 1) {
+		if (hint === 1) this.manager.restartProperties.push(properties);
+		else if (hint === 2) {
 			while (!this.stopped && ++properties.restartAttempts <= MAX_RESTART_ATTEMPTS) {
 				if (await this.startProperties(properties)) return;
 			}
