@@ -743,6 +743,34 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				const file = fileAt(path, st);
 				file.refs++;
 				handles.set(h, { h, file, dir: null, flags, pos: 0, holders: new Set([pid]) });
+				// a process that asks (vibeos-kfd.js, args.whole) gets a small
+				// file opened read-only whole with its attributes, and answers
+				// its READ, SEEK and HSTAT itself while the counters stay
+				// where they were here: xfce4-panel read its menu's 81 files
+				// in 1 KB and 4 KB pieces, 1179 requests before its first
+				// paint. The counters are read before the bytes are, so a
+				// change while they load moves them past the reply's.
+				const whole = num('whole');
+				if (whole > 0 && (flags & O_ACCMODE) === O_RDONLY && st.size <= whole) {
+					const g = Atomics.load(gen, 0);
+					const gn = slotOf(file.ino);
+					try {
+						await load(file);
+					} catch {
+						// READ loads it again and reports the error
+						return { value: h };
+					}
+					if (file.size > whole) return { value: h };
+					const attr = await attrOf(path, st, file);
+					attr.g = g;
+					attr.gn = gn;
+					const head = encoder.encode(JSON.stringify(attr));
+					const out = new Uint8Array(4 + head.length + file.size);
+					new DataView(out.buffer).setUint32(0, head.length, true);
+					out.set(head, 4);
+					out.set(file.data.subarray(0, file.size), 4 + head.length);
+					return { value: h, bytes: out };
+				}
 				return { value: h };
 			}
 			case OP.CLOSE:

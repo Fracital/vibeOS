@@ -254,6 +254,11 @@ addToLibrary({
 		scratchCap: 0,
 		depth: 0,
 		refs: new Map(),
+		// handle -> { data, attr, pos } of a small file opened read-only whole
+		// (see open ()); READ, SEEK and HSTAT of it are answered here
+		whole: new Map(),
+		// the largest file the server sends whole on OPEN
+		WHOLE: 61440,
 		implicit: false,
 		encoder: null,
 		decoder: null,
@@ -476,7 +481,30 @@ addToLibrary({
 				return;
 			}
 			VKFILES.refs.delete(h);
+			VKFILES.whole.delete(h);
 			VKFILES.post(VKFILES.OP.CLOSE, h, 0);
+		},
+
+		// the bytes of handle H while they are the server's: neither the
+		// counter for everything nor the file's slot moved since the OPEN
+		// that sent them. Else the copy goes and the server has the offset
+		// back, and the caller asks the server.
+		local(h) {
+			const copy = VKFILES.whole.get(h);
+			if (!copy) return null;
+			if (copy.attr.g === VKFILES.generation() && VKFILES.slots !== null && copy.attr.gn === VKFILES.slot(copy.attr.ino)) return copy;
+			VKFILES.unlocal(h);
+			return null;
+		},
+
+		// handle H's offset to the server, before it reads or writes the
+		// handle itself or passes it to another process (execve (), spawn),
+		// which then shares that offset
+		unlocal(h) {
+			const copy = VKFILES.whole.get(h);
+			if (!copy) return;
+			VKFILES.whole.delete(h);
+			if (copy.pos) VKFILES.ask(VKFILES.OP.SEEK, { offset: copy.pos, whence: 0 }, h);
 		},
 
 		// a descriptor inherited across spawn or execve (): the parent's
@@ -621,10 +649,19 @@ addToLibrary({
 		fileStreamOps: {
 			open(stream) {
 				if (stream.kh) return;
-				const r = VKFILES.call(VKFILES.OP.OPEN, 0, stream.flags & ~0o2000000, { ino: stream.node.kino });
+				const flags = stream.flags & ~0o2000000;
+				// O_RDONLY: the server may send a small file whole (src/dom/nativeFs.ts
+				// OPEN); one that does not know the argument sends none
+				const ask = (flags & 3) === 0 && VKFILES.slots !== null ? { ino: stream.node.kino, whole: VKFILES.WHOLE } : { ino: stream.node.kino };
+				const r = VKFILES.call(VKFILES.OP.OPEN, 0, flags, ask, null, VKFILES.WHOLE + 4096);
 				if (r.value < 0) throw new FS.ErrnoError(-r.value);
 				stream.kh = r.value;
 				VKFILES.ref(stream.kh);
+				if (r.bytes.length >= 4) {
+					const n = new DataView(r.bytes.buffer, r.bytes.byteOffset, 4).getUint32(0, true);
+					const attr = JSON.parse((VKFILES.decoder ||= new TextDecoder()).decode(r.bytes.subarray(4, 4 + n)));
+					VKFILES.whole.set(stream.kh, { data: r.bytes.subarray(4 + n), attr, pos: 0 });
+				}
 			},
 			dup(stream) {
 				if (stream.kh) VKFILES.ref(stream.kh);
@@ -633,10 +670,13 @@ addToLibrary({
 				if (stream.kh) VKFILES.unref(stream.kh);
 			},
 			getattr(stream) {
+				const copy = VKFILES.local(stream.kh);
+				if (copy) return VKFILES.stat(copy.attr);
 				const attr = VKFILES.ask(VKFILES.OP.HSTAT, null, stream.kh);
 				return VKFILES.stat(attr);
 			},
 			setattr(stream, attr) {
+				VKFILES.unlocal(stream.kh);
 				VKFILES.ask(VKFILES.OP.HSETATTR, VKFILES.setArgs(attr), stream.kh);
 			},
 			// POSITION is the stream's own unless the caller gave one
@@ -645,6 +685,18 @@ addToLibrary({
 			read(stream, buffer, offset, length, position) {
 				const implicit = VKFILES.implicit;
 				VKFILES.implicit = false;
+				const copy = VKFILES.local(stream.kh);
+				if (copy) {
+					const start = implicit ? copy.pos : position;
+					const end = Math.min(copy.data.length, start + length);
+					const n = Math.max(0, end - start);
+					if (n) buffer.set(copy.data.subarray(start, end), offset);
+					if (implicit) {
+						copy.pos = start + n;
+						stream.position = start;
+					}
+					return n;
+				}
 				let done = 0;
 				while (done < length) {
 					const want = Math.min(length - done, VKFILES.CHUNK);
@@ -664,6 +716,7 @@ addToLibrary({
 				const implicit = VKFILES.implicit;
 				VKFILES.implicit = false;
 				if (length === 0) return 0;
+				VKFILES.unlocal(stream.kh);
 				let done = 0;
 				while (done < length) {
 					const n = Math.min(length - done, VKFILES.CHUNK);
@@ -680,6 +733,13 @@ addToLibrary({
 				return done;
 			},
 			llseek(stream, offset, whence) {
+				const copy = VKFILES.local(stream.kh);
+				if (copy && (whence === 0 || whence === 1 || whence === 2)) {
+					const pos = (whence === 0 ? 0 : whence === 1 ? copy.pos : copy.data.length) + offset;
+					if (!(pos >= 0)) throw new FS.ErrnoError(28);	// EINVAL
+					copy.pos = pos;
+					return pos;
+				}
 				return VKFILES.ask(VKFILES.OP.SEEK, { offset, whence }, stream.kh).pos;
 			},
 			// a private copy of the range; MAP_SHARED writes reach the file
@@ -687,6 +747,11 @@ addToLibrary({
 			mmap(stream, length, position, prot, flags) {
 				const ptr = mmapAlloc(length);
 				if (!ptr) throw new FS.ErrnoError(48);
+				const copy = VKFILES.local(stream.kh);
+				if (copy) {
+					HEAPU8.set(copy.data.subarray(Math.min(position, copy.data.length), Math.min(position + length, copy.data.length)), ptr);
+					return { ptr, allocated: true };
+				}
 				let done = 0;
 				while (done < length) {
 					const want = Math.min(length - done, VKFILES.CHUNK);
@@ -861,7 +926,10 @@ addToLibrary({
 			FS.streams.forEach((s, fd)=>{
 				if (!s || (s.cloexec ?? ((s.flags & 0o2000000) !== 0))) return;
 				if (s.vk) list.push({ fd, id: s.vk.id, flags: s.flags });
-				else if (s.kh) list.push({ fd, kh: s.kh, flags: s.flags });
+				else if (s.kh) {
+					VKFILES.unlocal(s.kh);
+					list.push({ fd, kh: s.kh, flags: s.flags });
+				}
 			});
 			return list;
 		};
@@ -933,11 +1001,13 @@ addToLibrary({
 		return n;
 	},
 
-	vibeos_kfd_js_path__deps: ['$VKFS'],
+	vibeos_kfd_js_path__deps: ['$VKFS', '$VKFILES'],
 	vibeos_kfd_js_path__proxy: 'sync',
 	vibeos_kfd_js_path: (fd, buf, cap, pos, flags, kh) => {
 		const s = FS.streams[fd];
 		if (!s || !s.path) return 0;
+		// the spawned process gets the handle and its offset from the server
+		if (s.kh) VKFILES.unlocal(s.kh);
 		stringToUTF8(s.path, buf, cap);
 		HEAPF64[pos >> 3] = s.position || 0;
 		HEAP32[flags >> 2] = s.flags;

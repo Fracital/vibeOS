@@ -193,7 +193,8 @@ kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
   visible to every other process as soon as the call returns
   (`cat > /tmp/f` in one shell, `cat /tmp/f` in another, a Mousepad save
   read by Thunar and `ls`).
-- **Caches.** A process caches lookups and attributes, never data. A
+- **Caches.** A process caches lookups and attributes, and the contents of
+  small files it opened read only. A
   shared generation counter (a `SharedArrayBuffer` word) and 4096 slot
   counters (`slotBuffer`, one per inode number modulo 4096) count changes:
   a change to an inode moves its slot, a new or removed entry moves the
@@ -209,6 +210,16 @@ kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
   directory's slot read before it asked; a new entry moves that slot, so
   garcon's repeated probes of absent menu and .directory files are
   answered without a request.
+- **Small files read whole.** Under the vibeOS kernel an `O_RDONLY` OPEN
+  of a file of up to 60 KB returns the file and its attributes in the
+  reply (nativeFs.ts), and the process answers READ, SEEK, fstat and
+  mmap of that handle itself (vibeos-kfd.js). The copy is used only while
+  the shared counter and the file's slot stand where they stood when the
+  server read the file; once either moves, or the handle is passed to a
+  child, the process sends the copy's offset to the server with a SEEK
+  and goes back to asking. garcon reads every .desktop file twice at
+  panel start, so this takes the READ, SEEK and HSTAT requests out of the
+  panel's boot.
 - **Open files.** An open file description is a kernel handle with a
   kernel offset, shared by every descriptor that came from it (`dup`, a
   child's inherited stdout, `>>` appends: `O_APPEND` writes land at the
