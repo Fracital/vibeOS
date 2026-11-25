@@ -70,6 +70,7 @@ export class SettingsEditorBox{
 	private query='';
 	private changeChain:Promise<void>=Promise.resolve();
 	private disposed=false;
+	private monitors=new Map<number,{channel:XfconfChannel;signal:number}>();
 	constructor(private readonly services:Pick<PlatformServices,'xfconf'>,private readonly send:Send){}
 	// C 445-483.
 	async loadChannels():Promise<void>{
@@ -137,6 +138,20 @@ export class SettingsEditorBox{
 		else if(this.names.length)await this.selectChannel(this.names[0]);
 		else {this.disconnect();this.channel=undefined;this.tree=new PropertyTree();this.channelLocked=false;this.publish();}
 	}
+	// C 887-1040. Each monitor owns its subscription, even after selection
+	// changes. The view prepends entries to its GtkTextBuffer.
+	startMonitor(id:number,name:string):void{
+		if(!this.names.includes(name))throw Error('Unknown channel');
+		this.stopMonitor(id);
+		const channel=this.services.xfconf.channel(name);
+		const signal=channel.connect('property-changed-variant',(_,path,value)=>{
+			const formatted=value?gTypeName(value)+': '+valueText(value):'reset';
+			this.send('monitor-line',{id,text:Math.floor(Date.now()/1000)+': '+path+' ('+formatted+')\n'});
+		});
+		this.monitors.set(id,{channel,signal});
+		this.send('monitor-line',{id,text:'start monitoring channel "'+name+'"\n'});
+	}
+	stopMonitor(id:number):void{const m=this.monitors.get(id);if(m)m.channel.disconnect(m.signal);this.monitors.delete(id);}
 	private disconnect(){if(this.signal!==undefined)this.channel?.disconnect(this.signal);this.signal=undefined;this.generation++;}
-	dispose(){this.disposed=true;this.disconnect();}
+	dispose(){this.disposed=true;this.disconnect();for(const id of [...this.monitors.keys()])this.stopMonitor(id);}
 }

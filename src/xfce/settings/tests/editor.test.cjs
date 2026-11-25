@@ -28,7 +28,7 @@ test('editor loads daemon channels, exact variants and locks, respects reset con
 	const data=new Map([['test:/parent',{signature:'u',value:1}],['test:/parent/child',{signature:'av',value:[{signature:'d',value:1},{signature:'t',value:18446744073709551615n}]}],['test:/locked',{signature:'b',value:true}]]);
 	const calls=[],events=[];let notify;
 	const transport={
-		async listChannels(){return ['test'];},
+		async listChannels(){return ['test','other'];},
 		async isPropertyLocked(c,p){return p==='/locked';},
 		async get(c,p){return data.get(c+':'+p);},
 		async getAll(c,p){return Object.fromEntries([...data].filter(([k])=>k.startsWith(c+':')).map(([k,v])=>[k.slice(c.length+1),v]));},
@@ -50,5 +50,13 @@ test('editor loads daemon channels, exact variants and locks, respects reset con
 	const after=events.filter(([t])=>t==='properties').at(-1)[1];
 	assert.equal(after.rows.find(r=>r.path==='/parent').type,'Empty');
 	assert.ok(after.rows.find(r=>r.path==='/parent').children.length);
+	model.startMonitor(7,'test');
+	await model.selectChannel('other');
+	notify('test','/monitored',{signature:'s',value:'changed'});
+	assert.ok(events.some(([t,p])=>t==='monitor-line'&&p.id===7&&p.text.includes('/monitored')));
+	model.stopMonitor(7);
+	const count=events.filter(([t])=>t==='monitor-line').length;
+	notify('test','/monitored',{signature:'s',value:'again'});
+	assert.equal(events.filter(([t])=>t==='monitor-line').length,count);
 	model.dispose();
 });
