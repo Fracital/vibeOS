@@ -1,0 +1,71 @@
+// xfce4-session f6e8535b, xfsm-logout-dialog.c.
+// Copyright (c) 2003-2004 Benedikt Meurer, 2011 Nick Schermer.
+// Worker side: shutdown capability checks, xfconf and icon resolution.
+// PackageKit offline updates and hybrid sleep are not available in vibeOS.
+import type { WorkerContext, WorkerProgram } from '../../vgtk/shell';
+import type { SessionAction } from '../../vgtk/platform/types';
+
+export type LogoutAction = Exclude<SessionAction, 'lock'>;
+export type LogoutButton = { action: LogoutAction; label: string; enabled: boolean; src?: string };
+export type LogoutModel = { title: string; focus: string; rows: LogoutButton[][] };
+const primary = [
+	['logout', '_Log Out', 'xfsm-logout', 'system-log-out'],
+	['restart', '_Restart', 'xfsm-reboot', 'system-reboot'],
+	['shutdown', 'Shut _Down', 'xfsm-shutdown', 'system-shutdown'],
+] as const;
+const optional = [
+	['suspend', 'Sus_pend', 'xfsm-suspend', 'system-suspend', 'ShowSuspend'],
+	['hibernate', '_Hibernate', 'xfsm-hibernate', 'system-hibernate', 'ShowHibernate'],
+	['switch-user', 'Switch _User', 'xfsm-switch-user', 'system-users', 'ShowSwitchUser'],
+] as const;
+
+export async function logoutModel(services: WorkerContext['services']): Promise<LogoutModel> {
+	const channel = services.xfconf.channel('xfce4-session');
+	const capabilities = await services.session.capabilities();
+	const focus = await channel.getProperty('/shutdown/DefaultAction', 'logout') ?? 'logout';
+	const button = async (action: LogoutAction, label: string, icon: string, fallback: string): Promise<LogoutButton> => {
+		const result = await services.icons.lookup(icon, 48) ?? await services.icons.lookup(fallback, 48) ??
+			(action === 'switch-user' ? await services.icons.lookup('system-users-symbolic', 48) : undefined);
+		return { action, label, enabled: capabilities[action], src: result?.url };
+	};
+	const rows = [await Promise.all(primary.map(([action, label, icon, fallback]) => button(action, label, icon, fallback)))];
+	const second: LogoutButton[] = [];
+	for (const [action, label, icon, fallback, key] of optional) {
+		if (await channel.getProperty('/shutdown/' + key, true) && capabilities[action])
+			second.push(await button(action, label, icon, fallback));
+	}
+	if (second.length) rows.push(second);
+	const realName = services.env.REALNAME;
+	const username = realName && realName !== 'Unknown' ? realName : services.env.USER || services.env.LOGNAME || 'user';
+	return { title: 'Log out ' + username, focus, rows };
+}
+
+export function createWorker(context: WorkerContext): WorkerProgram {
+	const { services } = context;
+	let model: LogoutModel | undefined;
+	let busy = false;
+	let disposed = false;
+	return {
+		async receive(message) {
+			if (disposed) return;
+			if (message.type === 'ready') {
+				model = await logoutModel(services);
+				if (!disposed) context.send('model', model);
+			} else if (message.type === 'cancel' && !busy) {
+				context.send('close');
+			} else if (message.type === 'choose' && !busy) {
+				const action = model?.rows.flat().find(button => button.action === message.payload && button.enabled)?.action;
+				if (!action) return;
+				busy = true;
+				context.send('busy');
+				try {
+					await services.session.invoke(action);
+					if (!disposed) context.send('close');
+				} catch (error) {
+					if (!disposed) context.send('error', error instanceof Error ? error.message : String(error));
+				} finally { busy = false; }
+			}
+		},
+		dispose() { disposed = true; },
+	};
+}
