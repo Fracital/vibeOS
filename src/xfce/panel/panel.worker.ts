@@ -4,6 +4,7 @@
 import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '../../vgtk/index.ts';
 import type { XfconfChannel } from '../../vgtk/platform/index.ts';
 import { loadReal, type PanelConfiguration, type PanelProperties } from './panel-application.ts';
+import { validatePluginProperty } from './plugin-properties.ts';
 import { implementedPluginNames } from './panel-module.ts';
 import { ShowDesktopPlugin } from './plugins/showdesktop/showdesktop.ts';
 import { ApplicationsMenuPlugin, type ApplicationsMenuNode } from './plugins/applicationsmenu/applicationsmenu.ts';
@@ -207,6 +208,14 @@ export class PanelWorker implements WorkerProgram {
 		if (message.type === 'position' && typeof payload.value === 'string') {
 			if (!this.config.panels.some(panel => panel.id === payload.id)) return;
 			await this.channel.setProperty('/panels/panel-' + payload.id + '/position', payload.value, 's');
+			return;
+		}
+		if (message.type === 'plugin-property') {
+			const change = message.payload as {id: number; key?: string; value?: unknown};
+			const plugin = this.config.panels.flatMap(panel => panel.plugins).find(plugin => plugin.id === change.id);
+			if (!plugin?.name || typeof change.key !== 'string') return;
+			const spec = validatePluginProperty(plugin.name, change.key, change.value);
+			if (spec) await this.channel.setProperty('/plugins/plugin-' + plugin.id + '/' + change.key, change.value as boolean | string | number, spec.type);
 			return;
 		}
 		if (message.type !== 'plugin-event') return;

@@ -22,6 +22,8 @@ export class PanelItembarView extends GtkContainer {
 		this.add(widget);
 	}
 
+	getWidget(id: number): GtkWidget | undefined { return this.items.get(id)?.widget; }
+
 	measureChildren(): void {
 		this.model.children = Array.from(this.items, ([id, { widget, option }]) => {
 			const length = this.model.horizontal ? widget.getPreferredWidth() : widget.getPreferredHeight();

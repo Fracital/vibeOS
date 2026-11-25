@@ -71,3 +71,20 @@ test('worker refuses incomplete and external configs before emitting a panel sna
 		assert.equal(messages.length, 0);
 	}
 });
+
+test('plugin property changes preserve xfconf types and reject unknown keys and ranges', async () => {
+	const {context,writes}=servicesFor({
+		'/panels':[1],'/panels/panel-1/plugin-ids':[1,2],
+		'/plugins/plugin-1':'separator','/plugins/plugin-2':'showdesktop',
+	});
+	const worker=await createWorker(context);
+	const change=(id,key,value)=>worker.receive({type:'plugin-property',payload:{id,key,value}});
+	await change(1,'style',3);
+	await change(1,'size',0);
+	await change(1,'expand',true);
+	await change(2,'show-tooltip',false);
+	await change(2,'show-on-hover',1);
+	await change(2,'../../panels',true);
+	assert.deepEqual(writes,[['/plugins/plugin-1/style',3,'u'],['/plugins/plugin-1/expand',true,'b'],['/plugins/plugin-2/show-tooltip',false,'b']]);
+	worker.dispose();
+});

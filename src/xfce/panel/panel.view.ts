@@ -2,7 +2,9 @@
 // View-side mounting and widget creation. Only implemented internal plugins
 // are accepted. No default switch or wasm suppression until all ten exist.
 import type { ProgramMessage, ViewContext, ViewProgram, MonitorInfo, MenuAnchor } from '../../vgtk/index.ts';
-import type { ConfiguredPanel } from './panel-application.ts';
+import { GtkDialog, GtkMenu, GtkMenuItem } from '../../vgtk/index.ts';
+import { PluginPropertiesView, pluginTitles } from './plugin-properties.view.ts';
+import type { ConfiguredPanel, ConfiguredPlugin } from './panel-application.ts';
 import type { PanelSnapshot, PanelPluginData } from './panel.worker.ts';
 import { PanelWindowView } from './panel-window.view.ts';
 import { SnapPosition, AutohideBehavior } from './panel-window.ts';
@@ -49,8 +51,34 @@ export function createView(context: ViewContext): ViewProgram {
 	const directoryDialogs=new Map<number,{widget:DirectoryCreateView;unmount:()=>void}>();
 	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
+	const propertyDialogs = new Map<number, {widget:PluginPropertiesView; unmount:()=>void}>();
+	const popupMenus = new Set<GtkMenu>();
+	const mountTransient = (context as ViewContext & {mountTransient?:(dialog:GtkDialog)=>()=>void}).mountTransient;
+	function openProperties(plugin: ConfiguredPlugin) {
+		const existing=propertyDialogs.get(plugin.id);
+		if(existing){existing.widget.present();return;}
+		if(!mountTransient) {console.error('Native panel requires mountTransient for plugin properties');return;}
+		const widget=new PluginPropertiesView(plugin,(key,value)=>context.send('plugin-property',{id:plugin.id,key,value}),
+			()=>context.send('plugin-help',{id:plugin.id}));
+		const unmount=mountTransient(widget);
+		propertyDialogs.set(plugin.id,{widget,unmount});
+		widget.connect('destroy',()=>{propertyDialogs.delete(plugin.id);unmount();});
+		widget.present();
+	}
+	function pluginMenu(plugin:ConfiguredPlugin,event:MouseEvent) {
+		const menu=new GtkMenu();
+		const title=new GtkMenuItem({label:pluginTitles[plugin.name??'']??plugin.name,visible:true,sensitive:false});
+		menu.append(title);
+		const properties=new GtkMenuItem({label:'Properties',visible:true});
+		properties.connect('activate',()=>openProperties(plugin));menu.append(properties);
+		popupMenus.add(menu);
+		menu.connect('deactivate',()=>{popupMenus.delete(menu);queueMicrotask(()=>menu.destroy());});
+		menu.popupAtPointer(event);
+	}
+	
 
 	function clear() {
+		for(const menu of popupMenus)menu.popdown();popupMenus.clear();
 		for(const c of directoryDialogs.values()){c.unmount();c.widget.destroy();}directoryDialogs.clear();directories.clear();
 		for(const c of confirmations.values()){c.unmount();c.widget.destroy();}confirmations.clear();
 		for (const panel of panels.values()) panel.destroy();
@@ -65,6 +93,10 @@ export function createView(context: ViewContext): ViewProgram {
 	function render(snapshot: PanelSnapshot) {
 		clear();
 		current = snapshot;
+		for(const [id,dialog] of propertyDialogs){
+			const plugin=snapshot.config.panels.flatMap(panel=>panel.plugins).find(plugin=>plugin.id===id);
+			if(plugin)dialog.widget.updateProperties(plugin.properties);else dialog.widget.destroy();
+		}
 		for (const panel of snapshot.config.panels) {
 			const monitor = chooseMonitor(panel, display!.monitors());
 			if (!monitor) continue;
@@ -146,6 +178,11 @@ export function createView(context: ViewContext): ViewProgram {
 					mounted = true;
 					clocks.set(plugin.id, widget);
 				}
+				if (plugin.name === 'separator' || plugin.name === 'showdesktop') {
+					view.itembar.getWidget(plugin.id)?.element.addEventListener('contextmenu',event=>{
+						event.preventDefault();event.stopPropagation();pluginMenu(plugin,event);
+					});
+				}
 			}
 			view.relayout();
 		}
@@ -208,6 +245,6 @@ export function createView(context: ViewContext): ViewProgram {
 			}
 			if (message.type === 'error') console.error('Native panel:', message.payload);
 		},
-		dispose() { unsubscribe(); clear(); },
+		dispose() { unsubscribe(); clear(); for(const dialog of propertyDialogs.values())dialog.widget.destroy();propertyDialogs.clear(); },
 	};
 }
