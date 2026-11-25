@@ -2,8 +2,6 @@
 import type {NativePortHost,NativePortContext} from '../../vgtk/platform/nativePorts.ts';
 import type {ProgramMessage} from '../../vgtk/shell.ts';
 import {createWorker,type PanelWorker} from './panel.worker.ts';
-import {SnWatcher} from './plugins/systray/sn-watcher.ts';
-import {loadReal,type PanelProperties} from './panel-application.ts';
 
 const service='org.xfce.Panel',path='/org/xfce/Panel';
 export const methods={
@@ -28,7 +26,6 @@ export function parsePanelEvent(text:string):[string,string,{signature:string;va
 }
 export async function start(host:NativePortHost,context:NativePortContext){
 	let worker:PanelWorker|undefined;
-	let watcher:SnWatcher|undefined;
 	let active=true,owned=false,unexport:(()=>void)|undefined;
 	let serial:Promise<unknown>=Promise.resolve();
 	const run=<T>(fn:()=>Promise<T>):Promise<T>=>{
@@ -36,17 +33,12 @@ export async function start(host:NativePortHost,context:NativePortContext){
 	};
 	const ensureWorker=async()=>{
 		if(worker)return worker;
-		const config=loadReal(await context.services.xfconf.channel('xfce4-panel').getProperties('/') as PanelProperties);
-		if(config.panels.some(panel=>panel.plugins.some(plugin=>plugin.name==='systray'))){
-			watcher=new SnWatcher(context.services.bus);
-			await watcher.start();
-		}
 		worker=await createWorker(context);
 		await host.openView({kind:'dock'});
 		await worker.receive({type:'ready'});
 		return worker;
 	};
-	const stopWorker=async()=>{worker?.dispose();worker=undefined;await watcher?.dispose();watcher=undefined;await host.closeView();};
+	const stopWorker=async()=>{await worker?.dispose();worker=undefined;await host.closeView();};
 	const terminate=async(restart:boolean)=>{
 		await worker?.save();await stopWorker();
 		if(restart)await ensureWorker();

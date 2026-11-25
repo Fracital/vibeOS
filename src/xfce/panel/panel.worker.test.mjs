@@ -89,3 +89,30 @@ test('plugin property changes preserve xfconf types and reject unknown keys and 
 	assert.deepEqual(writes,[['/plugins/plugin-1/style',3,'u'],['/plugins/plugin-1/expand',true,'b'],['/plugins/plugin-2/show-tooltip',false,'b']]);
 	worker.dispose();
 });
+
+test('watcher starts and stops when tray is inserted and removed without restarting panel', async () => {
+	const config={'/panels':[1],'/panels/panel-1/plugin-ids':[1],'/plugins/plugin-1':'separator'};
+	const {context,messages}=servicesFor(config);
+	let onConfig,subscribed=false;
+	const names=[];
+	const exports=new Map();
+	const channel=context.services.xfconf.channel();
+	channel.connect=(_name,callback)=>{onConfig=callback;return 1;};
+	context.services.xfconf.channel=()=>channel;
+	context.services.bus={
+		exportObject:(_path,name,handlers)=>{exports.set(name,handlers);return()=>exports.delete(name);},
+		subscribe:()=>()=>{},emitSignal:()=>{},
+		requestName:async name=>names.push(name),releaseName:async name=>names.push('-'+name),
+	};
+	context.services.statusIcons={list:()=>[],subscribe(){subscribed=true;return()=>{subscribed=false;};}};
+	const worker=await createWorker(context);
+	assert.deepEqual(names,[]);assert.equal(subscribed,false);
+	config['/panels/panel-1/plugin-ids']=[1,2];config['/plugins/plugin-2']='systray';onConfig();
+	await new Promise(resolve=>setTimeout(resolve,0));
+	assert.equal(messages.at(-1).payload.data[2].name,'systray');assert.equal(subscribed,true);
+	config['/panels/panel-1/plugin-ids']=[1];onConfig();
+	await new Promise(resolve=>setTimeout(resolve,0));
+	assert.equal(subscribed,false);assert.equal(exports.size,0);
+	assert.deepEqual(names,['org.kde.StatusNotifierWatcher','-org.kde.StatusNotifierWatcher']);
+	await worker.dispose();
+});

@@ -16,6 +16,7 @@ import { TasklistWidget, type TaskButton } from './plugins/tasklist/tasklist-wid
 import { PagerPlugin, type PagerState } from './plugins/pager/pager.ts';
 import { SnPlugin, type SnState } from './plugins/systray/sn-plugin.ts';
 import { SnConfig } from './plugins/systray/sn-config.ts';
+import { SnWatcher } from './plugins/systray/sn-watcher.ts';
 import { ActionsPlugin, type ActionsState } from './plugins/actions/actions.ts';
 import { LauncherPlugin, type LauncherState } from './plugins/launcher/launcher.ts';
 import { DirectoryMenuPlugin, type DirectoryState } from './plugins/directorymenu/directorymenu.ts';
@@ -53,6 +54,8 @@ export class PanelWorker implements WorkerProgram {
 	private config: PanelConfiguration = { panels: [], darkMode: false };
 	private subscriptions: (() => void)[] = [];
 	private disposed = false;
+	private watcher?:SnWatcher;
+	private traySubscription?:()=>void;
 	private queue: Promise<void> = Promise.resolve();
 
 	constructor(private readonly ctx: WorkerContext) {
@@ -85,9 +88,7 @@ export class PanelWorker implements WorkerProgram {
 		this.subscriptions.push(() => this.channel.disconnect(handler));
 		this.subscriptions.push(this.ctx.services.icons.subscribe(changed));
 		this.subscriptions.push(this.ctx.services.garcon.subscribe(changed));
-		if(this.ctx.services.statusIcons)this.subscriptions.push(this.ctx.services.statusIcons.subscribe(()=>{
-			this.queue=this.queue.then(async()=>{for(const [id,tray] of this.trays)this.sendPlugin(id,{name:'systray',state:await tray.snapshot()});}).catch(error=>this.ctx.send('error',String(error)));
-		}));
+
 		this.subscriptions.push(this.ctx.services.windows.subscribe(event => {
 			this.sendActiveWindow();
 			if (event.type === 'showing-desktop-changed')
@@ -108,6 +109,21 @@ export class PanelWorker implements WorkerProgram {
 			}
 		}
 		if (!config.panels.length) throw Error('Native panel has no configured panels; migration is not implemented');
+		const trayConfigured=config.panels.some(panel=>panel.plugins.some(plugin=>plugin.name==='systray'));
+		if(trayConfigured&&!this.watcher){
+			const watcher=new SnWatcher(this.ctx.services.bus);
+			await watcher.start();
+			if(this.disposed){await watcher.dispose();return;}
+			this.watcher=watcher;
+			this.traySubscription=this.ctx.services.statusIcons.subscribe(()=>{
+				this.queue=this.queue.then(async()=>{if(!this.disposed)for(const [id,tray] of this.trays)this.sendPlugin(id,{name:'systray',state:await tray.snapshot()});}).catch(error=>this.ctx.send('error',String(error)));
+			});
+		}else if(!trayConfigured&&this.watcher){
+			this.traySubscription?.();this.traySubscription=undefined;
+			const watcher=this.watcher;this.watcher=undefined;
+			await watcher.dispose();
+		}
+
 		const showDesktop = new Map<number, ShowDesktopPlugin>();
 		const applicationsMenu = new Map<number, ApplicationsMenuPlugin>();
 		const tasklists = new Map<number, TasklistWidget>();
@@ -385,7 +401,7 @@ export class PanelWorker implements WorkerProgram {
 			await this.applicationsMenu.get(payload.id)?.activate(payload.value);
 	}
 
-	dispose(): void {
+	async dispose(): Promise<void> {
 		this.disposed = true;
 		for (const remove of this.subscriptions.splice(0)) remove();
 		for (const plugin of this.showDesktop.values()) plugin.dispose();
@@ -399,6 +415,9 @@ export class PanelWorker implements WorkerProgram {
 		for(const directory of this.directories.values())directory.dispose();this.directories.clear();
 		for (const clock of this.clocks.values()) clock.dispose();
 		this.clocks.clear();
+		this.traySubscription?.();this.traySubscription=undefined;
+		const watcher=this.watcher;this.watcher=undefined;
+		await watcher?.dispose();
 	}
 }
 
@@ -408,7 +427,7 @@ export async function createWorker(context: WorkerContext): Promise<PanelWorker>
 		await worker.start();
 		return worker;
 	} catch (error) {
-		worker.dispose();
+		await worker.dispose();
 		throw error;
 	}
 }
