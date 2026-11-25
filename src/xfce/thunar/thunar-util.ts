@@ -41,3 +41,55 @@ export function humanizeFileTime(ms: number | undefined, dateStyle: string, date
 	if (style === 'DDMMYYYY') return dateFormat(file,'%d-%m-%Y %H:%M:%S');
 	return dateFormat(file,dateCustomStyle ?? '');
 }
+
+// thunar_util_get_statusbar_text_for_files and _for_single_file, C.UTF-8.
+// The folder caller must pass the full model, not just visible rows.
+import type { ThunarFile } from './thunar-file';
+export interface StatusbarOptions {
+	active:number;
+	showHidden:boolean;
+	binary:boolean;
+	dateStyle:string;
+	dateCustomStyle:string|null;
+}
+export function formatSize(size:number,binary:boolean,long=false):string {
+	const base=binary?1024:1000;
+	if(size<base)return size+(size===1?' byte':' bytes');
+	const units=binary?['KiB','MiB','GiB','TiB','PiB','EiB']:['kB','MB','GB','TB','PB','EB'];
+	let value=size/base,unit=0;
+	while(value>=base&&unit<units.length-1){value/=base;unit++}
+	const formatted=value.toFixed(1)+' '+units[unit];
+	return long?formatted+' ('+size+' bytes)':formatted;
+}
+const joinStatus=(parts:string[])=>parts.join('  |  ');
+export function getStatusbarTextForFiles(files:readonly ThunarFile[],options:StatusbarOptions):string {
+	let folders=0,hiddenFolders=0,count=0,hiddenFiles=0,size=0,modified:number|undefined;
+	for(const file of files){
+		if(file.isDirectory()){folders++;if(file.isHidden())hiddenFolders++}
+		else{count++;if(file.isHidden())hiddenFiles++;size+=file.getSize()}
+		const date=file.getDate('modified');
+		if(date!==undefined&&(modified===undefined||date>=modified))modified=date;
+	}
+	const hidden=(n:number)=>options.active&32&&!options.showHidden&&n>0?' ('+n+' hidden)':'';
+	const parts:string[]=[];
+	if(folders)parts.push(folders+(folders===1?' folder':' folders')+hidden(hiddenFolders));
+	if(count)parts.push(count+(count===1?' file':' files')+hidden(hiddenFiles)+(options.active&1?': '+formatSize(size,options.binary,!!(options.active&2)):''));
+	if(!parts.length)parts.push('0 items');
+	if(options.active&16&&modified!==undefined)parts.push('Last Modified: '+humanizeFileTime(modified,options.dateStyle,options.dateCustomStyle));
+	return joinStatus(parts);
+}
+export function getStatusbarTextForSingleFile(file:ThunarFile,options:StatusbarOptions,description:string):string {
+	const parts:string[]=[];
+	if(options.active&8)parts.push('"'+file.displayName+'"'+(file.displayName!==file.getBasename()?' ('+file.getBasename()+')':''));
+	if(options.active&1&&(file.isRegular()||file.isSymlink()))parts.push(formatSize(file.getSize(),options.binary,!!(options.active&2)));
+	if(options.active&4){
+		const type=file.getContentType();
+		const value=type==='inode/symlink'?'broken link':file.isSymlink()?'link to '+file.getSymlinkTarget():file.isShortcut()?'shortcut':file.isMountable()?'mountable':file.isMountpoint()?'mount point':description;
+		if(value)parts.push(value);
+	}
+	const original=file.getOriginalPath();
+	if(original!==null)parts.push('Original Path: '+original);
+	// Image dimensions require the guest image-info service (GdkPixbuf).
+	if(options.active&16)parts.push('Last Modified: '+file.getDateString('modified',options.dateStyle,options.dateCustomStyle));
+	return joinStatus(parts);
+}

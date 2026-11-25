@@ -91,3 +91,20 @@ test('desktop icons honor executable permission and system data dirs, keep actua
 	assert.equal(await m.icon(await files.getForUri('/home/user/blocked.desktop'),48,1),'application-x-desktop');
 	files.dispose();
 });
+test('statusbar counts all folder contents including hidden files; selection uses selected rows',async()=>{
+	const f=fixture(),v=f.view;
+	try{
+		await v.navigate('/home/xfce');await tick();
+		assert.equal(v.snapshot().statusbarText,'1 folder  |  3 files: 126 bytes');
+		v.setSelectedFiles(['file:///home/xfce/Folder']);
+		assert.equal(v.snapshot().statusbarText,'"Folder"  |  folder');
+		v.setSelectedFiles(['file:///home/xfce/file2','file:///home/xfce/file10']);
+		assert.equal(v.snapshot().statusbarText,'Selection: 2 files: 84 bytes');
+	}finally{f.dispose()}
+});
+test('bookmarks preserve encoded paths, labels and invalid URI rejection',()=>{
+	const {parseBookmarks}=require('../thunar-shortcuts-model.ts');
+	assert.deepEqual(parseBookmarks('file:///home/user/Work%20Files Work Files\nfile:///tmp\n\nfile://server/x Invalid\n'),[
+		{uri:'file:///home/user/Work%20Files',label:'Work Files'},{uri:'file:///tmp',label:undefined}
+	]);
+});

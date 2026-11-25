@@ -14,6 +14,7 @@ import { ThunarColumnModel } from './thunar-column-model';
 import { ThunarFileMetadata } from './thunar-file-metadata';
 import { ThunarPreferences, readLegacyConfiguration } from './thunar-preferences';
 import { columns, zoomLevelToIconSize, type ThunarColumn } from './thunar-enum-types';
+import { formatSize, getStatusbarTextForFiles, getStatusbarTextForSingleFile } from './thunar-util';
 import type { NavigatorFile, ThunarNavigator } from './thunar-navigator';
 
 export interface DetailsColumnState { column:ThunarColumn; visible:boolean; width:number }
@@ -32,6 +33,7 @@ export interface StandardViewState {
 	singleClick:boolean;
 	canBack:boolean;
 	canForward:boolean;
+	statusbarText:string;
 }
 interface StandardViewServices {
 	files:ThunarFileCache;
@@ -42,6 +44,7 @@ interface StandardViewServices {
 	scale:()=>number;
 	launch:(uri:string)=>Promise<void>;
 	error:(error:unknown)=>void;
+	freeSpace?:(path:string)=>Promise<number|undefined>;
 }
 export class ThunarStandardView extends GObject implements ThunarNavigator {
 	readonly history:ThunarHistory;
@@ -61,6 +64,8 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	private publishQueued=false;
 	private viewDisposed=false;
 	private loading=false;
+	private freeBytes:number|undefined;
+	private freeGeneration=0;
 	constructor(services:StandardViewServices) {
 		super();this.services=services;
 		this.history=new ThunarHistory({
@@ -80,7 +85,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		for(const name of ['last-details-view-zoom-level','misc-folder-item-count','last-show-hidden']){
 			this.prefSignals.push(services.preferences.connect('notify::'+name,()=>this.requestMetadata()));
 		}
-		for(const name of ['last-details-view-fixed-columns','misc-single-click']){
+		for(const name of ['last-details-view-fixed-columns','misc-single-click','misc-status-bar-active-info','misc-date-style','misc-date-custom-style','misc-file-size-binary']){
 			this.prefSignals.push(services.preferences.connect('notify::'+name,()=>this.publish()));
 		}
 	}
@@ -123,7 +128,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.metadataGeneration++;
 		this.disconnectDirectory();
 		this.selectedFiles=[];this.filesToSelect=null;
-		this.currentDirectory=directory;
+		this.currentDirectory=directory;this.freeBytes=undefined;this.refreshFreeSpace();
 		if(!directory){this.setLoading(false);this.notify('current-directory');this.publish();return}
 		this.dirSignals=[
 			directory.connect('destroy',()=>{void this.loadFallbackDirectory(directory).catch(this.services.error)}),
@@ -195,7 +200,24 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		if(file.isDirectory())await this.setCurrentDirectory(file);
 		else await this.services.launch(file.uri);
 	}
-	async reload():Promise<void>{await this.folder?.folder.reload(true)}
+	async reload():Promise<void>{await this.folder?.folder.reload(true);this.refreshFreeSpace()}
+	private refreshFreeSpace():void {
+		const generation=++this.freeGeneration,path=this.currentDirectory?.path;
+		if(!path||!this.services.freeSpace)return;
+		void this.services.freeSpace(path).then(bytes=>{
+			if(!this.viewDisposed&&generation===this.freeGeneration){this.freeBytes=bytes;this.publish()}
+		}).catch(()=>{});
+	}
+	statusbarText():string {
+		const prefs=this.services.preferences;
+		if(this.loading)return 'Loading folder contents...';
+		const options={active:prefs.getProperty<number>('misc-status-bar-active-info'),showHidden:prefs.getProperty<boolean>('last-show-hidden'),binary:prefs.getProperty<boolean>('misc-file-size-binary'),dateStyle:prefs.getProperty<string>('misc-date-style'),dateCustomStyle:prefs.getProperty<string|null>('misc-date-custom-style')};
+		const selected=this.model.getFiles().filter(file=>this.selectedFiles.includes(file.uri));
+		if(selected.length===1)return getStatusbarTextForSingleFile(selected[0],options,this.model.getValue(selected[0],'THUNAR_COLUMN_TYPE'));
+		if(selected.length>1)return 'Selection: '+getStatusbarTextForFiles(selected,options);
+		const text=getStatusbarTextForFiles(this.model.getAllFiles(),options);
+		return this.freeBytes===undefined?text:text+'  |  Free space: '+formatSize(this.freeBytes,options.binary);
+	}
 	private iconSize():number{return zoomLevelToIconSize(this.services.preferences.getProperty('last-details-view-zoom-level'))}
 	requestMetadata():void {
 		const generation=++this.metadataGeneration;
@@ -228,7 +250,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 			sortColumn:this.model.getSortColumn(),sortOrder:this.model.getSortOrder(),iconSize:this.iconSize(),
 			fixedColumns:this.services.preferences.getProperty('last-details-view-fixed-columns'),
 			singleClick:this.services.preferences.getProperty('misc-single-click'),
-			canBack:this.history.hasBack(),canForward:this.history.hasForward(),
+			canBack:this.history.hasBack(),canForward:this.history.hasForward(),statusbarText:this.statusbarText(),
 		};
 	}
 	private publish():void {
@@ -246,7 +268,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 
 // Isolated worker factory, also used by the eventual persistent window owner.
 // No registration/activation suppression until the entire port passes.
-export async function createStandardViewWorker(context:WorkerContext):Promise<WorkerProgram>{
+export async function createStandardViewSession(context:WorkerContext){
 	const {services}=context;
 	const home=services.env.HOME??'/home/user';
 	const preferences=new ThunarPreferences(services.xfconf.channel('thunar'),{trash:false,metadata:false});
@@ -255,7 +277,8 @@ export async function createStandardViewWorker(context:WorkerContext):Promise<Wo
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
 	const error=(error:unknown)=>context.send('error',error instanceof Error?error.message:String(error));
 	const scale=()=>services.display.monitors().find(m=>m.id===services.display.activeMonitor())?.scale??1;
-	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:uri=>services.launcher.openUri(uri),error});
+	const statfs=(services.fs as typeof services.fs & {statfs?(path:string):Promise<{freeBytes:number|bigint}>}).statfs;
+	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:uri=>services.launcher.openUri(uri),error,freeSpace:statfs?async path=>Number((await statfs.call(services.fs,path)).freeBytes):undefined});
 	view.connect('state-changed',(_sender,state:StandardViewState)=>context.send('state',state as unknown as CloneValue));
 	const stopScale=services.display.subscribe(()=>view.requestMetadata());
 	const stopIcons=services.icons.subscribe(()=>view.requestMetadata());
@@ -268,6 +291,7 @@ export async function createStandardViewWorker(context:WorkerContext):Promise<Wo
 		lookupIcon:async(name,size,scale)=>(await services.icons.lookup(name,size,scale))?.url,
 	};
 	return {
+		view,preferences,files,metadata,home,scale,
 		async receive(message:ProgramMessage){
 			try{
 				const payload=message.payload;
@@ -294,3 +318,5 @@ export async function createStandardViewWorker(context:WorkerContext):Promise<Wo
 		dispose(){stopScale();stopIcons();view.dispose();folders.dispose();files.dispose();preferences.dispose()},
 	};
 }
+
+export async function createStandardViewWorker(context:WorkerContext):Promise<WorkerProgram>{return createStandardViewSession(context)}
