@@ -68,3 +68,25 @@ wired. Do not count a parser event or a fake transport as a pass.
 
 These regressions are not yet fixed or verified by the parser-only port.
 No port.ts registration or shared files were changed.
+
+## Stage 2, 2026-11-25: row data and writable ring
+
+Merged vgtk-hooks commit 181594e (merge 016df01, no rebase).
+Translated attr.hh, color-triple.hh (64-bit BigInt), cell.hh,
+vterowdata.cc/hh and the non-stream ring.cc/hh path. The row operations
+retain allocation length and stale initialized slots on shrink/expand.
+Ring uses absolute row positions, the upstream power-of-two writable
+array, resize/shrink/insert/remove/drop/reset and hyperlink pool.
+Strict TS and three tests pass, including two exact per-operation
+comparisons against actual wasm ring.cc.o/vterowdata.cc.o. The normal
+screen's stream-backed ring and rewrap are explicitly not implemented.
+Uninitialized cells after expand are not readable until initialized,
+as upstream documents. No browser parity or activation claim.
+
+Reproduce after coordinator approval:
+
+    /home/dev/.cache/vibeos-coord/slot build bash src/xfce/terminal/vte/build-ring-oracle.sh
+    node --test src/xfce/terminal/vte/ring.test.mjs
+
+The frozen real-session reference for all eventual pixel gates is
+/home/dev/src/vibeos/.parity/ref-aefc3ef (read-only).
