@@ -5,9 +5,12 @@
 //
 //   npm run build
 //   node tooling/check-production.mjs --serve --port 4490 &
-//   node wasm/vibeos-kernel/conformance/page-check.mjs --url http://127.0.0.1:4490/ [--cdp-port N] [--chrome PATH] [--js]
+//   node wasm/vibeos-kernel/conformance/page-check.mjs --url http://127.0.0.1:4490/ [--cdp-port N] [--chrome PATH] [--js] [--drop-letter]
 //
 // --js runs the same steps without the flag (the JS server), to compare.
+// --drop-letter leaves a letter out of the file name and of the text the
+// first time they are typed (what a loaded host did), so the step has to
+// notice and type them again.
 //
 // Starts its own headless Chromium with a throwaway profile under
 // build/page-check (removed afterwards) and a DevTools port in 9531 to 9539
@@ -302,27 +305,100 @@ try {
 	);
 	check('the native Applications Menu (' + menuPath.map((p) => p.name).join(' > ') + ') opened Mousepad', true, '"' + win.title + '"');
 	await pause(1500);
-	await click(Math.round(win.x + win.w / 2), Math.round(win.y + win.h / 2));
+	// Under load the page can lose a typed letter on its way to Broadway (a
+	// save went to ~/kerlcnote). Letters go slowly, and what was typed is read
+	// back: the window title names the file a save went to, and the file
+	// holds the text. A wrong name or text is typed again, at most 3 times; a
+	// save that never happens still times out.
+	// --drop-letter leaves out one letter the first time each of the two is
+	// typed, to show the read back and the second typing work
+	const dropped = new Set(process.argv.includes('--drop-letter') ? [] : [NOTE, TYPED]);
+	const typeSlowly = async (text) => {
+		const skip = dropped.has(text) ? -1 : text.length - 4;
+		dropped.add(text);
+		for (let i = 0; i < text.length; i++) {
+			if (i === skip) continue;
+			await key(text[i]);
+			await pause(60);
+		}
+	};
+	const center = [Math.round(win.x + win.w / 2), Math.round(win.y + win.h / 2)];
+	const mousepadTitle = async () => {
+		const title = await evaluate(`document.querySelector('.vo-window[data-gtk-program="mousepad"] .vo-window-title')?.textContent ?? ''`);
+		return /^\*?(.+?) - Mousepad$/.exec(title)?.[1] ?? null;
+	};
+	const want = '~/' + NOTE.slice('/home/user/'.length);
+	await click(...center);
 	await pause(500);
-	for (const ch of TYPED) await key(ch);
+	await typeSlowly(TYPED);
 	await key('Enter');
-	const withDialog = new Set(((await toplevels()) ?? []).map((t) => t.id));
-	await key('s', 2);
-	const dialog = await poll('the Save As dialog', async () => ((await toplevels()) ?? []).find((t) => !withDialog.has(t.id) && t.visible), 30000);
-	await pause(1500);
-	console.log('     screenshot ' + (await shot('02-save-dialog.png')) + ' (dialog ' + dialog.width + 'x' + dialog.height + ')');
-	for (const ch of NOTE) await key(ch);
-	await pause(300);
-	await key('Enter');
-	const saved = await poll(
-		'the save to reach the C kernel',
-		async () => {
+	let savedAs = null;
+	for (let attempt = 1; attempt <= 3 && savedAs !== want; attempt++) {
+		if (attempt > 1) console.log('     typing lost letters: Mousepad saved ' + savedAs + ', not ' + want + '; Save As again');
+		const withDialog = new Set(((await toplevels()) ?? []).map((t) => t.id));
+		// Ctrl+S the first time, Ctrl+Shift+S (Save As) after
+		await key(attempt === 1 ? 's' : 'S', attempt === 1 ? 2 : 2 | 8);
+		const dialog = await poll('the Save As dialog', async () => ((await toplevels()) ?? []).find((t) => !withDialog.has(t.id) && t.visible), 30000);
+		await pause(1500);
+		if (attempt === 1) console.log('     screenshot ' + (await shot('02-save-dialog.png')) + ' (dialog ' + dialog.width + 'x' + dialog.height + ')');
+		// the name field holds the last name, selected; Ctrl+A makes sure
+		else await key('a', 2);
+		await typeSlowly(NOTE);
+		await pause(300);
+		await key('Enter');
+		await poll('the Save As dialog to close', async () => !((await toplevels()) ?? []).some((t) => t.id === dialog.id && t.visible), 60000);
+		savedAs = await poll('the saved name in the Mousepad title', async () => {
+			const name = await mousepadTitle();
+			return name && !name.startsWith('Untitled') ? name : null;
+		}, 60000);
+	}
+	check('Mousepad saved under the typed name', savedAs === want, savedAs);
+	let saved = null;
+	for (let attempt = 1; attempt <= 3; attempt++) {
+		saved = await poll('the save to reach the C kernel', async () => {
 			const text = await sessionFs('text', NOTE);
-			return typeof text === 'string' && text.includes(TYPED) ? text : null;
-		},
-		60000
-	);
-	check('Mousepad saved ' + NOTE, true, JSON.stringify(saved));
+			return typeof text === 'string' ? text : null;
+		}, 60000);
+		// a save is one write, but give a slow one time to finish
+		for (let i = 0; i < 20 && !saved.includes(TYPED); i++) {
+			await pause(500);
+			const text = await sessionFs('text', NOTE);
+			if (typeof text === 'string') saved = text;
+		}
+		if (saved.includes(TYPED)) break;
+		if (attempt === 3) break;
+		console.log('     typing lost letters: the file holds ' + JSON.stringify(saved) + '; typing the text again');
+		const before = saved;
+		await click(...center);
+		await pause(300);
+		await key('a', 2);
+		await typeSlowly(TYPED);
+		await key('Enter');
+		const beforeSave = new Set(((await toplevels()) ?? []).map((t) => t.id));
+		await key('s', 2);
+		// Mousepad compares the file's mtime with the one it saw at the last
+		// save. A dirty file's mtime is its write time and, once flushed, the
+		// OPFS lastModified (nativeFs.ts and the C kernel alike), so a second
+		// save can be taken for an outside change. That is a real fault: it
+		// is a failed check, and Save in the dialog lets the rest run.
+		const outside = await poll('the second save or Mousepad\'s "Externally Modified" dialog', async () => {
+			const fresh = ((await toplevels()) ?? []).find((t) => !beforeSave.has(t.id) && t.visible && /Externally Modified/.test(t.title ?? ''));
+			if (fresh) return fresh;
+			const text = await sessionFs('text', NOTE);
+			return typeof text === 'string' && text !== before ? { saved: true } : null;
+		}, 60000);
+		check('a second save of the same file is not taken for an outside change', !!outside.saved, outside.saved ? '' : 'Mousepad: "' + outside.title + '"');
+		if (!outside.saved) {
+			console.log('     screenshot ' + (await shot('03-externally-modified.png')));
+			// Save is the last of the dialog's three buttons, bottom right
+			await click(Math.round(outside.x + outside.width - 90), Math.round(outside.y + outside.height - 18));
+		}
+		await poll('the second save to reach the C kernel', async () => {
+			const text = await sessionFs('text', NOTE);
+			return typeof text === 'string' && text !== before ? text : null;
+		}, 60000);
+	}
+	check('Mousepad saved ' + NOTE, typeof saved === 'string' && saved.includes(TYPED), JSON.stringify(saved));
 	const stored = await poll('the save to reach OPFS', async () => {
 		const text = await opfsText(NOTE_OPFS);
 		return typeof text === 'string' && text.includes(TYPED) ? text : null;
