@@ -1,5 +1,6 @@
 // Single native shell worker, staged beside the session's D-Bus client.
 // No component or guest service is loaded on the default wasm path.
+import {startCliWire,type NativeCliInit} from './cliWire';
 import { NativeRpc } from './rpc';
 import { loadRegistry } from './registry';
 import { NativePortRuntime, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
@@ -24,6 +25,7 @@ const rpc=new NativeRpc(endpoint);
 let registry:NativePortRegistry|undefined,search='',runtime:NativePortRuntime|undefined;
 const cleanups:(()=>void|Promise<void>)[]=[];
 let disposed=false;
+const invocations=new Map<number,()=>void>();
 function requireRuntime():NativePortRuntime{if(!runtime||disposed)throw Error('Native shell is not initialized');return runtime;}
 rpc.handle('prepare',async(value:string)=>{
 	if(registry)throw Error('Native shell already prepared');
@@ -156,6 +158,14 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});
 });
+rpc.handle('cli.start',(init:NativeCliInit,port:MessagePort)=>{
+	const active=requireRuntime();
+	if(invocations.has(init.pid))throw Error('Duplicate native CLI invocation');
+	const cancel=startCliWire(init,port,io=>active.runCli(io),()=>{
+		invocations.delete(init.pid);rpc.emit('cli.finished',[init.pid]);
+	});
+	invocations.set(init.pid,cancel);
+});
 rpc.on('process.exited',(id,pid,code,signal)=>requireRuntime().processExited(id,pid,code,signal));
 rpc.handle('startService',(id:NativePortId)=>requireRuntime().startService(id));
 rpc.handle('startBoot',()=>requireRuntime().startBoot());
@@ -164,5 +174,6 @@ rpc.handle('view.receive',(id,message)=>requireRuntime().receive(id,message));
 rpc.handle('view.closed',(id,geometry)=>requireRuntime().viewClosed(id,geometry));
 rpc.handle('dispose',async()=>{
 	if(disposed)return;disposed=true;
+	for(const cancel of invocations.values())cancel();
 	try{await runtime?.dispose();}finally{for(const cleanup of cleanups.reverse())await cleanup();}
 });

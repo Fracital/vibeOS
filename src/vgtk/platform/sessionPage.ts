@@ -9,6 +9,7 @@ import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
 import { NativeRpc, RpcTransfer } from './rpc';
 import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
+import {validateCliInit,type NativeCliInit} from './cliWire';
 import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
@@ -275,6 +276,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	cleanups.push(()=>{for(const close of iceListeners.values())close();});
 	const processIds=new Map<string,number>();
+	const cliPids=new Set<number>();
+	rpc.on('cli.finished',(pid:number)=>cliPids.delete(pid));
+	cleanups.push(()=>cliPids.clear());
 	type ProcessKernel={
 		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string},handlers:{onExit:(code:number,signal:number)=>void}):Promise<number>;
 		unregisterPageProcess?(pid:number,code:number,signal:number):Promise<boolean>;
@@ -357,7 +361,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			else if(descriptors.has('session'))throw Error('Native session page action adapter is missing');
 			const fs=createSessionFiles(value.rootfs,value.files,value.kernel,value.home);
 			rpc.handle('guest.fs',(op,path,data,pid=0)=>{
-				if(pid!==0&&![...processIds.values()].includes(pid))throw Error('Unknown native controller PID');
+				if(pid!==0&&!cliPids.has(pid)&&![...processIds.values()].includes(pid))throw Error('Unknown native controller PID');
 				return fs(op,path,data,pid);
 			});
 			const wm=getWmHost();
@@ -384,6 +388,13 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;},
 		launch:argv=>rpc.call('launch',[argv]),
 		route:argv=>registry.route(search,argv),
+		async startCli(init,port){
+			validateCliInit(init);
+			if(dead||registry.route(search,init.argv)!=='cli'||cliPids.has(init.pid)){port.close();throw Error('Invalid native CLI dispatch');}
+			cliPids.add(init.pid);
+			try{await rpc.call('cli.start',[init,port],[port]);}
+			catch(error){cliPids.delete(init.pid);port.close();throw error;}
+		},
 		replaces:argv0=>metadata.some(m=>m.replaces.some(p=>basename(p)===basename(argv0))),
 		dispose,
 	};

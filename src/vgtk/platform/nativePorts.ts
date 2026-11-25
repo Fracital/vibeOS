@@ -296,7 +296,8 @@ export class NativePortRuntime {
 		const name=basename(io.argv[0]??''),id=this.registry.program(name),port=id&&this.selected.get(id);
 		if(!port||!port.cli||this.registry.route(this.search,io.argv)!=='cli')throw Error('No enabled native CLI descriptor: '+name);
 		if(!Number.isSafeInteger(io.pid)||io.pid<=0)throw Error('Native CLI requires an allocated kernel PID');
-		return validateCliResult(await port.cli.run(io,this.services));
+		const scope=this.adapter.scopeProcessServices?.(io.pid,this.services);
+		try{return validateCliResult(await port.cli.run(io,scope?.services??this.services));}finally{scope?.dispose();}
 	}
 	async launchInstance(argv:readonly string[]):Promise<{instanceId:string;pid?:number}|undefined>{
 		const id=this.registry.program(argv[0]??''),port=id&&this.selected.get(id);

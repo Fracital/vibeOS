@@ -1,3 +1,4 @@
+import type {NativeCliInit} from './cliWire';
 import type {NativePortMetadata, NativePortId} from './nativePorts';
 import type {FileInfo} from './types';
 // Actual session bridge (created by vibeos-session.mjs after its kernel exists).
@@ -21,6 +22,7 @@ export interface SessionPortHost {
 	launch(argv:string[]):Promise<boolean>;
 	replaces(argv0:string):boolean;
 	route(argv:readonly string[]):'cli'|'gui'|'wasm';
+	startCli(init:NativeCliInit,port:MessagePort):Promise<void>;
 	dispose():Promise<void>;
 }
 export type SessionPortFactory = (search:string,base:string)=>Promise<SessionPortHost>;
