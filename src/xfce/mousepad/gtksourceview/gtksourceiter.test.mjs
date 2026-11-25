@@ -3,105 +3,38 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import * as source from './gtksourceiter.ts';
-
-// Test double for the upstream GTK calls, restricted to the upstream fixture
-// alphabet. This is not a production GtkTextIter or a Pango implementation.
-class FixtureIter {
-	constructor(text, offset = 0) {
-		this.text = Array.from(text);
-		this.offset = offset;
-	}
-	copy() { return new FixtureIter(this.text.join(''), this.offset); }
-	assign(other) { this.offset = other.offset; }
-	compare(other) { return this.offset - other.offset; }
-	getChar() { return this.text[this.offset] ?? ''; }
-	isStart() { return this.offset === 0; }
-	isEnd() { return this.offset === this.text.length; }
-	forwardVisibleCursorPosition() {
-		if (!this.isEnd()) this.offset++;
-		return !this.isEnd();
-	}
-	backwardVisibleCursorPosition() {
-		if (this.isStart()) return false;
-		this.offset--;
-		return true;
-	}
-	backwardCursorPosition() { return this.backwardVisibleCursorPosition(); }
-	wordAt(offset) { return /^[a-zA-Z0-9]$/.test(this.text[offset] ?? ''); }
-	startsWord() { return this.wordAt(this.offset) && !this.wordAt(this.offset - 1); }
-	endsWord() { return !this.wordAt(this.offset) && this.wordAt(this.offset - 1); }
-	forwardVisibleWordEnd() {
-		for (let i = this.offset + 1; i <= this.text.length; i++) {
-			if (!this.wordAt(i) && this.wordAt(i - 1)) {
-				this.offset = i;
-				return !this.isEnd();
-			}
-		}
-		return false;
-	}
-	backwardVisibleWordStart() {
-		for (let i = this.offset - 1; i >= 0; i--) {
-			if (this.wordAt(i) && !this.wordAt(i - 1)) {
-				this.offset = i;
-				return true;
-			}
-		}
-		return false;
-	}
-	forwardSearch(text, limit) {
-		const i = this.text.indexOf(text, this.offset);
-		if (i < 0 || (limit && i + 1 > limit.offset)) return undefined;
-		return {start: new FixtureIter(this.text.join(''), i), end: new FixtureIter(this.text.join(''), i + 1)};
-	}
-	backwardSearch(text, limit) {
-		if (this.isStart()) return undefined;
-		const i = this.text.lastIndexOf(text, this.offset - 1);
-		if (i < 0 || (limit && i < limit.offset)) return undefined;
-		return {start: new FixtureIter(this.text.join(''), i), end: new FixtureIter(this.text.join(''), i + 1)};
-	}
-	getLine() {
-		let line = 0;
-		for (let i = 0; i < this.offset; i++) {
-			if (this.text[i] === '\n' || (this.text[i] === '\r' && this.text[i + 1] !== '\n')) line++;
-		}
-		return line;
-	}
-	setLineOffset(offset) {
-		while (!this.startsLine()) this.offset--;
-		this.offset += offset;
-	}
-	endsLine() { return this.isEnd() || this.getChar() === '\n' || this.getChar() === '\r'; }
-	startsLine() {
-		return this.isStart() || this.text[this.offset - 1] === '\n'
-			|| (this.text[this.offset - 1] === '\r' && this.getChar() !== '\n');
-	}
-	forwardToLineEnd() { while (!this.endsLine()) this.offset++; }
-	forwardToEnd() { this.offset = this.text.length; }
-	forwardChar() { return this.forwardVisibleCursorPosition(); }
-	backwardChar() { return this.backwardVisibleCursorPosition(); }
+// Compile the real toolkit and port via the approved private .parity build.
+import {createRequire} from 'node:module';
+const require = createRequire(import.meta.url);
+const source = require('../../../../.parity/mousepad-tests/xfce/mousepad/gtksourceview/gtksourceiter.js');
+const {GtkTextBuffer} = require('../../../../.parity/mousepad-tests/vgtk/widgets/textBuffer.js');
+const {SourceTextIter} = require('../../../../.parity/mousepad-tests/xfce/mousepad/gtksourceview/textIterAdapter.js');
+function realIter(text, offset = 0) {
+	const buffer = new GtkTextBuffer({text});
+	return new SourceTextIter(buffer.getIterAtOffset(offset));
 }
+const offsetOf = iter => iter.iter.getOffset();
 
 const checkMovement = (name, text, offset, result, ret) => {
 	test(name + ' ' + JSON.stringify([text, offset, result, ret]), () => {
-		const iter = new FixtureIter(text, offset);
+		const iter = realIter(text, offset);
 		const actual = source[name](iter);
-		assert.equal(iter.offset, result);
+		assert.equal(offsetOf(iter), result);
 		if (ret !== undefined) assert.equal(actual, ret);
 	});
 };
 const checkPredicate = (name, text, offset, expected) => {
 	test(name + ' ' + JSON.stringify([text, offset, expected]), () => {
-		assert.equal(source[name](new FixtureIter(text, offset), true), expected);
+		assert.equal(source[name](realIter(text, offset), true), expected);
 	});
 };
 const checkBoundary = (name, text, offset, expected) => {
 	test(name + ' ' + JSON.stringify([text, offset, expected]), () => {
-		const iter = new FixtureIter(text, offset);
+		const iter = realIter(text, offset);
 		const result = iter.copy();
 		source[name](iter, result);
-		assert.equal(result.offset, expected);
-		assert.equal(iter.offset, offset);
+		assert.equal(offsetOf(result), expected);
+		assert.equal(offsetOf(iter), offset);
 	});
 };
 
@@ -282,21 +215,21 @@ test('word selection and whitespace selection', () => {
 		['abc\n  def', 5, 4, 6],
 		['ab()cd', 3, 2, 4],
 	]) {
-		const iter = new FixtureIter(text, offset);
+		const iter = realIter(text, offset);
 		const start = iter.copy();
 		const end = iter.copy();
 		source.extendSelectionWord(iter, start, end);
-		assert.deepEqual([start.offset, end.offset], [first, last]);
+		assert.deepEqual([offsetOf(start), offsetOf(end)], [first, last]);
 	}
 });
 
 test('signed multiword movement and end return', () => {
-	const iter = new FixtureIter('ab()cd ef');
+	const iter = realIter('ab()cd ef');
 	assert.equal(source.forwardVisibleWordEnds(iter, 2), true);
-	assert.equal(iter.offset, 4);
+	assert.equal(offsetOf(iter), 4);
 	assert.equal(source.backwardVisibleWordStarts(iter, -2), false);
-	assert.equal(iter.offset, 9);
+	assert.equal(offsetOf(iter), 9);
 	assert.equal(source.forwardVisibleWordEnds(iter, -2), true);
-	assert.equal(iter.offset, 4);
+	assert.equal(offsetOf(iter), 4);
 	assert.equal(source.backwardVisibleWordStarts(iter, 0), false);
 });

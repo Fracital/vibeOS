@@ -59,3 +59,22 @@ do not establish GTK, browser or wasm parity.
   Fixture adapter covers the upstream fixture alphabet only; actual
   Pango segmentation, hidden text and grapheme semantics remain untested.
 - No build, dev server or browser run.
+
+### Stage 1a follow-up (2026-11-25)
+
+Merged claude/vgtk-hooks at 16f75fc (including ac2fa40). Reference
+is read-only .parity/ref-aefc3ef in the main checkout; no shared output.
+Read 231192f: mousepad_application_action_quit activates file.close-window,
+which can destroy the last document, window, action group and action,
+then reads that action's state. The patched C holds a reference across
+activation and the state read. Native implementation must retain the
+action/result across closure, including cancellation, with a SIGTERM
+first-launch regression. This is a quit-time lifetime bug, not an
+uninitialized action as originally hypothesized.
+
+- All 168 upstream vectors and two extra tests pass on actual vgtk
+  GtkTextBuffer/GtkTextIter (170/170). Strict TS isolated build passed
+  through slot build with lil xan approval mcp-20261125T222651-dc2331.
+- textIterAdapter.ts bridges still-missing GtkTextIter operations; Intl
+  segmentation, line boundaries and visible search are provisional,
+  not Pango equivalence. Exact API requested from port-vgtk.
