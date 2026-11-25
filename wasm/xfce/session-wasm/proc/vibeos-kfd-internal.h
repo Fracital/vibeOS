@@ -22,6 +22,7 @@ pid_t vibeos_proc_self (void);
 pid_t vibeos_proc_pgid (void);
 int vibeos_proc_active (void);
 int vibeos_proc_child_add (pid_t pid, pid_t pgid);
+void vibeos_proc_catching_signals (void);
 pid_t __syscall_getpgid (pid_t pid);
 
 /* vibeos-kfd.c */

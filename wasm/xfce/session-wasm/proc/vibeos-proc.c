@@ -8,6 +8,7 @@
 #include "vibeos-proc.h"
 
 #include <emscripten.h>
+#include <emscripten/console.h>
 #include <emscripten/proxying.h>
 #include <emscripten/threading.h>
 #include <errno.h>
@@ -277,11 +278,11 @@ reply_arrived (int token, int value, const uint8_t *payload, uint32_t len)
 }
 
 /* a signal the kernel delivers because this process catches it (the kernel
- * applies default and ignore dispositions itself). The handler runs on this
- * thread; blocking calls of the other threads see the count change and
- * return EINTR (or restart, with SA_RESTART). */
+ * applies default and ignore dispositions itself). The handler runs on the
+ * signal thread; blocking calls of the other threads see the count change
+ * and return EINTR (or restart, with SA_RESTART). */
 static void
-deliver_signal (int sig)
+run_signal (int sig)
 {
 	int restart = 0;
 
@@ -297,6 +298,92 @@ deliver_signal (int sig)
 	if (!restart)
 		atomic_fetch_add (&caught_norestart, 1);
 	notify_change ();
+}
+
+/* Handlers run on their own thread, not on the pump thread. A handler may
+ * block in a call that Emscripten proxies to the main runtime thread (GLib's
+ * SIGCHLD handler writes its wakeup pipe). While that thread runs another
+ * proxied call, say a read () waiting in reply_wait (), it runs no further
+ * proxied calls (proxying.c skips a queue that is processing), and the
+ * reply it waits for is in the inbox behind the signal. With the handler on
+ * the pump thread neither thread moved again: xfce4-terminal froze for good
+ * when its shell exited. Here the pump goes on delivering replies while a
+ * handler waits.
+ *
+ * The pump itself must make no proxied call either, and pthread_create ()
+ * from a pthread is one (pthreadCreateProxied): started from the pump, the
+ * thread hung the same way. So the first sigaction () that installs a
+ * handler starts it (vibeos-kfd.c), before the kernel learns the
+ * disposition; a process that never catches a signal has no extra thread. */
+#define MAX_SIGNALS 256
+
+static pthread_mutex_t signal_lock = PTHREAD_MUTEX_INITIALIZER;
+static int signal_queue[MAX_SIGNALS];
+static unsigned signal_head, signal_tail;	/* under signal_lock */
+static _Atomic uint32_t signal_word;		/* futex: a signal was queued */
+static _Atomic int signal_thread;		/* 0 none yet, 2 starting, 1 runs, -1 failed */
+
+static void *
+signal_main (void *data)
+{
+	(void) data;
+	for (;;) {
+		uint32_t word = atomic_load (&signal_word);
+		int sig = 0;
+
+		pthread_mutex_lock (&signal_lock);
+		if (signal_tail != signal_head)
+			sig = signal_queue[signal_tail++ % MAX_SIGNALS];
+		pthread_mutex_unlock (&signal_lock);
+		if (sig > 0)
+			run_signal (sig);
+		else
+			emscripten_futex_wait ((void *) &signal_word, word, INFINITY);
+	}
+	return NULL;
+}
+
+/* sigaction () installed a handler: start the signal thread once */
+void
+vibeos_proc_catching_signals (void)
+{
+	int none = 0;
+	pthread_t thread;
+
+	if (self_pid < 0 || !atomic_compare_exchange_strong (&signal_thread, &none, 2))
+		return;
+	if (pthread_create (&thread, NULL, signal_main, NULL) == 0) {
+		pthread_detach (thread);
+		atomic_store (&signal_thread, 1);
+	} else {
+		fprintf (stderr, "vibeos-proc: cannot start the signal thread; handlers run on the inbox thread\n");
+		atomic_store (&signal_thread, -1);
+	}
+}
+
+/* called by the pump thread */
+static void
+deliver_signal (int sig)
+{
+	int queued = 0;
+
+	if (atomic_load (&signal_thread) != 1) {
+		run_signal (sig);
+		return;
+	}
+	pthread_mutex_lock (&signal_lock);
+	if (signal_head - signal_tail < MAX_SIGNALS) {
+		signal_queue[signal_head++ % MAX_SIGNALS] = sig;
+		queued = 1;
+	}
+	pthread_mutex_unlock (&signal_lock);
+	if (!queued) {
+		/* not stderr: a write () from the pump is a proxied call too */
+		emscripten_console_errorf ("vibeos-proc: signal %d dropped, %d signals wait for their handlers", sig, MAX_SIGNALS);
+		return;
+	}
+	atomic_fetch_add (&signal_word, 1);
+	emscripten_futex_wake ((void *) &signal_word, 1);
 }
 
 static void *

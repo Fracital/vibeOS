@@ -378,6 +378,8 @@ __wrap___sigaction (int sig, const struct sigaction *sa, struct sigaction *old)
 	if (res == 0 && sa != NULL && !vibeos_vfork_active () && vibeos_proc_active ()) {
 		int after = disposition (&__sig_actions[sig]);
 
+		if (after == 2)
+			vibeos_proc_catching_signals ();
 		if (after != before)
 			vibeos_k_post (VIBEOS_K_SIGDISP, 0, sig, after, 0);
 	}
