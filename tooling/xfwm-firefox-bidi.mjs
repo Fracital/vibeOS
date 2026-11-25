@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {createConnection} from 'node:net';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const specialKeys = {Enter: '\uE007', Escape: '\uE00C', Tab: '\uE004', F2: '\uE032', F4: '\uE034', F10: '\uE03A', Home: '\uE011', End: '\uE010', ArrowLeft: '\uE012', ArrowUp: '\uE013', ArrowRight: '\uE014', ArrowDown: '\uE015'};
+const specialKeys = {Enter: '\uE007', Escape: '\uE00C', Tab: '\uE004', F2: '\uE032', F3: '\uE033', F4: '\uE034', F10: '\uE03A', Home: '\uE011', End: '\uE010', ArrowLeft: '\uE012', ArrowUp: '\uE013', ArrowRight: '\uE014', ArrowDown: '\uE015'};
 const modifierKeys = [[1, '\uE00A'], [2, '\uE009'], [4, '\uE03D'], [8, '\uE008']];
 
 export const startFirefox = async ({port, width, height, onError}) => {

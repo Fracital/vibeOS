@@ -269,5 +269,4 @@ libxfce4ui's default tree also binds `move_window_left_key`,
 `move_window_right_key` and `move_window_up_key`, which name no action xfwm4
 4.20 reads; they do nothing here either.
 
-vibeOS's own `/commands/*` shortcuts (`xfce4-keyboard-shortcuts` in the HTML
-store) still run for a chord no xfwm4 action takes.
+The native xfce4-keyboard-shortcuts /commands provider is read from xfconfd, with custom override taking precedence over the upstream defaults. Window manager actions run first. Legacy HTML-only shortcuts remain as fallbacks for chords not reserved by the upstream provider. See [XFWM4_PARITY_AUDIT.md](XFWM4_PARITY_AUDIT.md) for individual browser test coverage and unsupported commands.

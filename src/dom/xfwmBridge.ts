@@ -19,6 +19,7 @@
 import { xfconf, xfconfDefaults, type XfconfAtom, type XfwmChannel } from './xfconf';
 import { onNativeSessionReady, type VibeosSessionApi } from './nativeSession';
 import { setXfwmShortcuts } from './xfwmShortcuts';
+import { setCommandShortcuts } from './xfceCommandShortcuts';
 
 type XfwmPath = keyof XfwmChannel & string;
 type Kind = 'bool' | 'int' | 'string' | 'strings';
@@ -192,7 +193,7 @@ const onMonitor = async (bridge: Bridge, line: string): Promise<void> => {
 // /xfwm4/custom while /xfwm4/custom/override is true, else /xfwm4/default
 // (xfce_shortcuts_provider_get_shortcuts ())
 const readShortcuts = async (session: VibeosSessionApi): Promise<void> => {
-	const result = await session.xfconfQuery(['-c', 'xfce4-keyboard-shortcuts', '-p', '/xfwm4', '-lv']);
+	const result = await session.xfconfQuery(['-c', 'xfce4-keyboard-shortcuts', '-lv']);
 	if (result.code !== 0) return;
 	const listing = parseListing(result.stdout);
 	const custom = listing.get('/xfwm4/custom/override') === 'true';
@@ -203,6 +204,14 @@ const readShortcuts = async (session: VibeosSessionApi): Promise<void> => {
 		map[path.slice(prefix.length)] = action;
 	}
 	setXfwmShortcuts(map, custom);
+	const commandPrefix = listing.get('/commands/custom/override') === 'true' ? '/commands/custom/' : '/commands/default/';
+	const commands: Record<string,string> = {};
+	for (const [path, command] of listing) {
+		if (!path.startsWith(commandPrefix)) continue;
+		const key = path.slice(commandPrefix.length);
+		if (!key.includes('/') && key !== 'override') commands[key] = command;
+	}
+	setCommandShortcuts(commands);
 };
 
 const startMonitor = (bridge: Bridge, args: string[], onLine: (line: string) => void): void => {
@@ -246,7 +255,7 @@ const start = async (session: VibeosSessionApi): Promise<void> => {
 	// already show some of them, which applyNative takes as no-ops
 	startMonitor(bridge, ['-c', 'xfwm4', '-m', '-v'], (line) => void onMonitor(bridge, line));
 	let shortcutTimer = 0;
-	startMonitor(bridge, ['-c', 'xfce4-keyboard-shortcuts', '-p', '/xfwm4', '-m'], () => {
+	startMonitor(bridge, ['-c', 'xfce4-keyboard-shortcuts', '-m'], () => {
 		// one dialog action writes many properties (a reset of the tree):
 		// read the tree once they are done
 		window.clearTimeout(shortcutTimer);

@@ -1,5 +1,5 @@
 import { openAppManager, registerApplications } from './apps';
-import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
+import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
 import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
@@ -30,6 +30,7 @@ import {createXfwmEngine} from './xfwmTheme';
 import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
 import type {Rect, TileMode} from './xfwmBehavior';
 import {xfwmActionFor} from './xfwmShortcuts';
+import {commandShortcutFor, isDefaultCommandChord} from './xfceCommandShortcuts';
 import {installFullscreenMode} from './xfwmFullscreen';
 import type {XfwmAction} from './xfwmShortcuts';
 import type {XfwmEngine} from './xfwmTheme';
@@ -1980,6 +1981,31 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		void import('./nativeSession').then(nativeSession =>
 			nativeSession.runningNativeSession()?.spawn(argv, {nativeOnly: true}));
 	};
+	const runXfceCommand = (argv: string[]): void => {
+		switch(argv[0]){
+			case 'xfce4-popup-applicationsmenu':
+				if(root.dataset.nativeShell === 'native')runNative(argv);
+				else setMenu(applicationMenu.hidden);
+				break;
+			case 'xfdesktop':
+				if(argv[1] !== '--menu'){void runCommand(argv);break;}
+				if(root.dataset.nativeShell === 'native')runNative(argv);
+				else desktopMenus.showRoot(workarea.left + 16, workarea.top + 16);
+				break;
+			case 'xfce4-appfinder':
+				if(nativeEnabled)runNative(argv);
+				else launchApp('app-finder');
+				break;
+			case 'xfce4-session-logout': session.showLogoutDialog(); break;
+			case 'xflock4': session.run('lock-screen', false); break;
+			case 'thunar':
+				if(argv.length > 1)void runCommand(argv);
+				else launchApp('file-manager');
+				break;
+			case 'xfce4-display-settings': openXfceSettings(api, 'display'); break;
+			default: void runCommand(argv);
+		}
+	};
 	// Super pressed and released with no other key between: Super+D, Super+Tab
 	// and the other Super chords must not also open the menu
 	let superAlone = false;
@@ -2016,10 +2042,19 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			event.stopPropagation();
 			return;
 		}
-		const chord = shortcutFromEvent(event);
-		if(!chord)return;
 		const shortcuts = xfconf.getChannel('xfce4-keyboard-shortcuts');
 		if(!shortcuts['/general/enabled'])return;
+		const command = commandShortcutFor(event);
+		if(command){
+			runXfceCommand(command);
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
+		// Do not resurrect a removed native default through the old HTML aliases.
+		if(isDefaultCommandChord(event))return;
+		const chord = shortcutFromEvent(event);
+		if(!chord)return;
 		let handled = true;
 		if(chord === shortcuts['/commands/launch-terminal'])launchApp('terminal');
 		else if(chord === shortcuts['/commands/launch-browser'])api.openBrowser();

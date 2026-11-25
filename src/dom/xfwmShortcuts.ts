@@ -98,6 +98,7 @@ const keysyms: Readonly<Record<string, string>> = {
 	Delete: 'Delete', Insert: 'Insert', Home: 'Home', End: 'End', Page_Up: 'PageUp', Prior: 'PageUp',
 	Page_Down: 'PageDown', Next: 'PageDown', Left: 'ArrowLeft', Right: 'ArrowRight', Up: 'ArrowUp',
 	Down: 'ArrowDown', Print: 'PrintScreen', Menu: 'ContextMenu', Pause: 'Pause',
+	XF86WWW: 'LaunchWebBrowser', HomePage: 'BrowserHome', XF86Mail: 'LaunchMail', XF86Display: 'DisplayToggleIntExt',
 };
 // keypad keysyms: the key's KeyboardEvent.code
 const keypad: Readonly<Record<string, string>> = {

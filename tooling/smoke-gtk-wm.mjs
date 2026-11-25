@@ -149,7 +149,7 @@ class Session {
 	// one keystroke as Chromium delivers it; MODS is a CDP modifier mask
 	// (1 Alt, 2 Ctrl, 8 Shift)
 	async key(key, mods = 0) {
-		const named = {Tab: ['Tab', 9], ArrowRight: ['ArrowRight', 39], ArrowLeft: ['ArrowLeft', 37], '`': ['Backquote', 192], '~': ['Backquote', 192], Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
+		const named = {F3: ['F3',114], Tab: ['Tab', 9], ArrowRight: ['ArrowRight', 39], ArrowLeft: ['ArrowLeft', 37], '`': ['Backquote', 192], '~': ['Backquote', 192], Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
 		const [code, keyCode, text] = named ?? [/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : /[0-9]/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : '', key.toUpperCase().charCodeAt(0), key];
 		const base = {key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, modifiers: mods};
 		const typed = text != null && !(mods & 3);
@@ -414,6 +414,38 @@ const testCursorFocus = async () => {
 };
 
 
+const testCommandShortcuts = async () => {
+	const query = args => sessionEval(`return s.xfconfQuery(${JSON.stringify(['-c','xfce4-keyboard-shortcuts',...args])});`);
+	const listing = await query(['-lv']);
+	assert.equal(listing.code,0);
+	assert.match(listing.stdout,/commands\/default/);
+	await tab.key('F3',1);
+	await tab.until(`document.querySelector('.vo-window[data-app-id="native-appfinder"]') !== null || [...document.querySelectorAll('.vo-window-title')].some(e=>e.textContent.includes('Application Finder'))`,'Alt+F3 application finder',30000);
+	pass('Alt+F3 starts native application finder');
+	await tab.key('f',3);
+	await waitWindow('native-thunar',w=>w.title.includes('Thunar'),'Ctrl+Alt+F file manager');
+	pass('Ctrl+Alt+F starts file manager');
+	await tab.key('l',4);
+	await tab.until('!!document.querySelector(".vo-session-lock")','Super+L lock');
+	await tab.eval('document.querySelector(".vo-session-lock .vo-session-primary").click()');
+	await tab.until('!document.querySelector(".vo-session-lock")','unlock');
+	pass('Super+L locks the desktop');
+	const override='/commands/custom/override';
+	const custom='/commands/custom/<Primary><Alt>b';
+	try{
+		assert.equal((await query(['-p',custom,'-n','-t','string','-s','xfce-open --launch WebBrowser'])).code,0);
+		assert.equal((await query(['-p',override,'-n','-t','bool','-s','true'])).code,0);
+		// Observe the real native xfconfd monitor; do not invoke the handler.
+		await tab.until(`(async()=>{const u=performance.getEntriesByType('resource').map(e=>e.name).find(u=>u.includes('/src/dom/xfceCommandShortcuts.ts'));return u && (await import(u)).commandShortcuts()['<Primary><Alt>b']==='xfce-open --launch WebBrowser';})()`,'custom command applied',10000);
+		await tab.key('b',3);
+		await tab.until('!!document.querySelector(".vo-window[data-app-id=browser]")','custom command launches browser',10000);
+		pass('native custom override triggers a newly bound command');
+	}finally{
+		await query(['-p',custom,'-r']);
+		await query(['-p',override,'-r']);
+	}
+};
+
 const testCycleFullscreen = async () => {
 	const fullscreen = 'document.fullscreenElement === document.documentElement';
 	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), null);
@@ -536,7 +568,10 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
-	if(process.env.VIBEOS_CYCLE_ONLY === '1'){
+	if(process.env.VIBEOS_COMMAND_ONLY === '1'){
+		await testCommandShortcuts();
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else if(process.env.VIBEOS_CYCLE_ONLY === '1'){
 		await testCycleFullscreen();
 		assert.deepEqual(errors, [], 'uncaught errors on the page');
 	}else if(process.env.VIBEOS_EASY_CLICK_ONLY === '1'){
