@@ -50,6 +50,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const extension = host as NativePortHost & Partial<SessionHostExtension>;
 	if (!extension.launchSessionClient) throw Error('Native session requires the shared session client launcher');
 	const services = ctx.services;
+	if (services.env.SESSION_MANAGER) throw Error('Another session manager is already running');
 	const pid = (ctx as NativePortContext & {pid?: number}).pid;
 	const guestAuthority = (services as typeof services & {
 		guestAuthorityFs?(pid: number): GuestAuthorityFs | Promise<GuestAuthorityFs>;
@@ -78,6 +79,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	let authorityWritten = false;
 	let showing = false;
 	let disposed = false;
+	let released = false;
 	let dbus: XfsmDbus | undefined;
 	let checkpointName: string | undefined;
 	let dialogAllowSave = true;
@@ -108,7 +110,10 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		storeFailed: error => { settleShutdown?.(error); },
 		shutdownCancelled: () => { dbus?.shutdownCancelled(); settleShutdown?.(new Error('Session shutdown cancelled')); },
 		requestShutdown: () => { void showDialog().catch(error => ctx.send('error', String(error))); },
-		quit: type => { void startup.stopNativeClients().then(() => lowLevel.invoke(type)).then(() => settleShutdown?.(), error => settleShutdown?.(error)); },
+		quit: type => {
+			void finishManager().then(() => lowLevel.invoke(type))
+				.then(() => settleShutdown?.(), error => settleShutdown?.(error));
+		},
 	});
 	const startup = new XfsmStartup(manager, services, extension.launchSessionClient.bind(extension));
 	const sm = new SmLayer(manager);
@@ -152,21 +157,34 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			if (type === 'close') void closeDialog().catch(error => ctx.send('error', String(error)));
 		},
 	});
+	// manager_quit_cb/name_lost: relinquish the bus name, close the
+	// ICE connections and restore the guest environment before logout.
+	// Every cleanup is attempted even if the bus or a client failed.
+	const finishManager = async () => {
+		if (released) return;
+		released = true;
+		const errors: unknown[] = [];
+		const cleanup = async (fn: () => unknown) => {
+			try { await fn(); } catch (error) { errors.push(error); }
+		};
+		startup.dispose();
+		manager.dispose();
+		await cleanup(() => startup.stopNativeClients());
+		await cleanup(() => dbus?.dispose());
+		if (services.session === actions) services.session = previousActions;
+		await cleanup(() => unsetEnv?.());
+		await cleanup(() => unlisten?.());
+		for (const connection of connections) await cleanup(() => connection.close());
+		connections.clear();
+		if (authorityWritten) await cleanup(() => services.fs.unlink(authority));
+		if (errors.length) throw new AggregateError(errors, 'Session manager cleanup failed');
+	};
 	const dispose = async () => {
 		if (disposed) return;
 		disposed = true;
 		dialog.dispose?.();
-		startup.dispose();
-		await startup.stopNativeClients().catch(error => ctx.send('error', String(error)));
-		manager.dispose();
-		await dbus?.dispose();
 		settleShutdown?.(new Error('Session manager stopped'));
-		if (services.session === actions) services.session = previousActions;
-		unsetEnv?.();
-		unlisten?.();
-		for (const connection of connections) connection.close();
-		connections.clear();
-		if (authorityWritten) await services.fs.unlink(authority);
+		await finishManager();
 	};
 	try {
 		await authorityFs.writeFileAtomic(authority, iceAuthority(networkId, cookie, xsmpCookie));
@@ -179,6 +197,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		unsetEnv = await host.installSessionEnvironment(sessionEnv);
 		dbus = new XfsmDbus(await host.connectDBus(), manager, message => host.readDBusBody(message), {
 			actions: lowLevel,
+			busName: services.env.XFCE4_SESSION_DBUS_BUS_NAME,
+			nameLost: dispose,
 			callerServices: services,
 			env: () => ({ ...services.env, ...sessionEnv }),
 			logout: async (prompt, allowSave) => {
@@ -232,7 +252,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			dispose,
 		};
 	} catch (error) {
-		await dispose();
+		try { await dispose(); } catch (cleanupError) { ctx.send('error', String(cleanupError)); }
 		throw error;
 	}
 }

@@ -39,7 +39,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 190 translated browser paths, 215 not done.
+Inventory: 405 functions, 194 translated browser paths, 211 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -59,15 +59,15 @@ ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host auth
 
 ### xfce4-session/main.c
 
-session-runtime.ts; boot ownership and main CLI lifecycle not fully connected.
+session-runtime.ts; registered guest PID, authority setup, duplicate-manager guard, service name ownership/release and NameLost cleanup. Peer-disconnect notification and manager process termination still need the shared runtime lifecycle. Boot ownership and main CLI lifecycle not fully connected.
 
-- [ ] `setup_environment` (NOT DONE)
+- [x] `setup_environment` (DONE)
 - [ ] `init_display` (NOT DONE)
-- [ ] `manager_quit_cb` (NOT DONE)
+- [x] `manager_quit_cb` (DONE)
 - [ ] `bus_acquired` (NOT DONE)
 - [ ] `name_acquired` (NOT DONE)
-- [ ] `name_lost` (NOT DONE)
-- [ ] `xfsm_dbus_init` (NOT DONE)
+- [x] `name_lost` (DONE)
+- [x] `xfsm_dbus_init` (DONE)
 - [ ] `xfsm_dbus_require_session` (NOT DONE)
 - [ ] `main` (NOT DONE)
 

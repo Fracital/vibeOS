@@ -26,6 +26,8 @@ export interface SessionBusOptions {
 	shutdown(type: ShutdownType, allowSave: boolean): Promise<void>;
 	checkpoint(name: string): void;
 	report(error: unknown): void;
+	nameLost?(): void | Promise<void>;
+	busName?: string;
 }
 const variant = (value: PropertyValue): Variant => ({ signature: typeof value === 'string' ? 's' : typeof value === 'number' ? 'y' : 'as', value });
 const text = (value: unknown): string => String(value);
@@ -48,6 +50,7 @@ export class XfsmDbus {
 	private owned = false;
 	private queued = false;
 	private stopped = false;
+	private get busName(): string { return this.options.busName || service; }
 	readonly peer: DBusPeer;
 	readonly manager: XfsmManager;
 	readonly readBody: (message: DBusMessage) => unknown[];
@@ -239,14 +242,20 @@ export class XfsmDbus {
 	async start(): Promise<void> {
 		this.off = this.peer.onMessage(message => { void this.dispatch(message).catch(this.options.report); });
 		this.offSignal = this.peer.onSignal(signal => {
-			if (signal.interface !== 'org.freedesktop.DBus' || signal.member !== 'NameOwnerChanged' || signal.sender !== 'org.freedesktop.DBus') return;
+			if (signal.interface !== 'org.freedesktop.DBus' || signal.sender !== 'org.freedesktop.DBus') return;
+			if (signal.member === 'NameLost' && signal.values?.[0] === this.busName && this.owned && !this.stopped) {
+				this.owned = false;
+				void Promise.resolve().then(() => this.options.nameLost?.()).catch(this.options.report);
+				return;
+			}
+			if (signal.member !== 'NameOwnerChanged') return;
 			const [name, , owner] = signal.values ?? [];
 			if (owner || typeof name !== 'string' || !name.startsWith(':')) return;
 			for (const [client, sender] of this.owners) if (sender === name) this.manager.closeConnection(client, true);
 		});
 		try {
 			await this.peer.busCall('AddMatch', 's', ["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'"]);
-			const [result] = await this.peer.busCall('RequestName', 'su', [service, 4]);
+			const [result] = await this.peer.busCall('RequestName', 'su', [this.busName, 4]);
 			if (result !== 1 && result !== 4) throw Error('Session bus name is already owned');
 			this.owned = true;
 		} catch (error) { await this.dispose(); throw error; }
@@ -257,7 +266,7 @@ export class XfsmDbus {
 		this.off?.();
 		this.offSignal?.();
 		this.inhibitors.dispose();
-		try { if (this.owned) await this.peer.busCall('ReleaseName', 's', [service]); }
+		try { if (this.owned) await this.peer.busCall('ReleaseName', 's', [this.busName]); }
 		finally { this.peer.close(); }
 	}
 }

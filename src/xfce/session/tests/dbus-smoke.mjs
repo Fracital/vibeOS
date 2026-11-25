@@ -25,6 +25,8 @@ const manager = new XfsmManager({
 const path = '/org/xfce/SessionManager';
 const iface = 'org.xfce.Session.Manager';
 const call = (member, signature = '', values = [], p = path, i = iface) => peer.call({ destination: service, path: p, interface: i, member, signature, values });
+let nameLost;
+const lost = new Promise(resolve=>{nameLost=resolve;});
 let logoutCall;
 const logoutCalled = new Promise(resolve => { logoutCall = resolve; });
 const actions = { capabilities: async () => ({logout: true}), invoke: async () => {} };
@@ -32,6 +34,7 @@ daemon = new XfsmDbus(owner, manager, readBody, {
 	actions, env: () => ({ HOME: '/home/user' }),
 	logout: async (prompt, save) => { logoutCall([prompt,save]); }, shutdown: async () => {}, checkpoint() {},
 	report: error => { console.error(error); process.exitCode = 1; },
+	nameLost:()=>nameLost(),
 });
 try {
 	await daemon.start();
@@ -68,6 +71,10 @@ try {
 	assert.ok(signals.includes('QueryEndSession'));
 	assert.ok(signals.includes('RequestSaveState'));
 	assert.ok(signals.includes('EndSession'));
+	await owner.busCall('ReleaseName','s',[service]);
+	const timeout = setTimeout(()=>{throw Error('NameLost not delivered');},1000);
+	await lost;
+	clearTimeout(timeout);
 	await daemon.dispose();
 	assert.deepEqual(await peer.busCall('NameHasOwner', 's', [service]), [false]);
 	console.log('PASS real logout CLI, D-Bus registration, properties, two-round save, shutdown, release');

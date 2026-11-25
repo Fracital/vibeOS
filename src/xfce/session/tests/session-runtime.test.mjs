@@ -18,7 +18,7 @@ async function setup() {
 	let env;
 	const actions = {
 		async capabilities() { return { lock: true, logout: true, restart: true, shutdown: true, suspend: false, hibernate: false, 'switch-user': false }; },
-		async invoke(action) { calls.push(action); },
+		async invoke(action) { if(action==='logout') { assert.equal(env,undefined); assert.equal(accept,undefined); } calls.push(action); },
 	};
 	const services = {
 		guestAuthorityFs: pid => { assert.equal(pid, 123); return kernel; },
@@ -41,7 +41,7 @@ async function setup() {
 	};
 	const host = {
 		async launchSessionClient(argv, options) { return {kind:'guest',pid:await services.launcher.spawn(argv,options)}; },
-		async connectDBus() { return { onMessage: () => () => {}, onSignal: () => () => {}, busCall: async () => [1], signal() {}, close() {} }; },
+		async connectDBus() { return { onMessage: () => () => {}, onSignal: () => () => {}, busCall: async member => { calls.push(member); return [1]; }, signal() {}, close() {} }; },
 		readDBusBody() { return []; },
 		async listenNativeIce(path, fn) { accept = fn; calls.push('listen:' + path); return () => { accept = undefined; }; },
 		async installSessionEnvironment(value) { env = value; return () => { env = undefined; }; },
@@ -74,6 +74,7 @@ test('runtime installs private authority, exposes panel actions, and cleans up o
 		assert.equal(f.messages.at(-1).type, 'model');
 		await handle.receive({ type: 'choose', payload: 'logout' });
 		assert.ok(f.calls.includes('logout'));
+		assert.ok(f.calls.indexOf('ReleaseName') < f.calls.indexOf('logout'));
 		assert.equal(f.messages.at(-1).type, 'close');
 	} finally { await handle.dispose(); }
 	assert.equal(f.ctx.services.session, f.actions);
@@ -81,4 +82,11 @@ test('runtime installs private authority, exposes panel actions, and cleans up o
 	assert.equal(f.kernel.page('exists',authority),false);
 	assert.equal(f.accept, undefined);
 	assert.equal(f.env, undefined);
+});
+
+test('existing SESSION_MANAGER refuses boot before authority or bus ownership', async () => {
+	const f=await setup();
+	f.ctx.services.env.SESSION_MANAGER='wasm/emscripten:/tmp/existing';
+	await assert.rejects(startSession(f.host,f.ctx),/Another session manager is already running/);
+	assert.equal(f.calls.length,0);
 });
