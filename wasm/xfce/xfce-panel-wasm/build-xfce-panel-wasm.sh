@@ -734,7 +734,7 @@ echo "PASS linked upstream xfce4-about (libxfce4ui 4.21.9, tarball sha256=$ui_ta
 # 5. stage the page: broadwayd and broadway.js, the D-Bus bus and xfconfd
 # modules, the panel's system xfconf defaults (its own migrate/default.xml,
 # which upstream's migrate helper would import), a GTK demo client
-cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$broadway"/www/broadwayd.{js,wasm} "$broadway"/www/gtk-client.{js,wasm,data} "$www/"
 cp "$broadway_src"/www/broadway-socket.js "$broadway_src"/www/broadway-split.js \

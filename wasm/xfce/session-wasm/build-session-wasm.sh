@@ -521,7 +521,7 @@ INI
 
 	# the page: broadwayd and broadway.js, the D-Bus bus and xfconfd, the
 	# process kernel
-	cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+	cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 	cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 	cp "$broadway"/www/broadwayd.{js,wasm} "$www/"
 	cp "$repo"/wasm/xfce/broadway-wasm/www/broadway-socket.js "$repo"/wasm/xfce/broadway-wasm/www/broadway-split.js "$www/"

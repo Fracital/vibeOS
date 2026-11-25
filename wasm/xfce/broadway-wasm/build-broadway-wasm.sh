@@ -106,6 +106,7 @@ compile() {
 rm -f "$out"/obj/*.o
 compile "$out/src/gdkbroadway-server.c" gdkbroadway-server.o "${gdk[@]}"
 compile "$out/src/gdkwindow-broadway.c" gdkwindow-broadway.o "${gdk[@]}"
+compile "$out/src/gdkcursor-broadway.c" gdkcursor-broadway.o "${gdk[@]}"
 compile "$out/src/gdkeventsource.c" gdkeventsource.o "${gdk[@]}"
 compile "$out/src/gdkdnd-broadway.c" gdkdnd-broadway.o "${gdk[@]}"
 compile "$out/src/gdkselection-broadway.c" gdkselection-broadway.o "${gdk[@]}"
@@ -146,7 +147,7 @@ passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
 
 obj="$out/obj"
 daemon_objs=("$obj/broadway-server.o" "$obj/broadwayd.o" "$obj/broadway-output.o" "$obj/broadway-buffer.o")
-gdk_objs=("$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkeventsource.o" "$obj/gdkdnd-broadway.o" "$obj/gtkdnd.o" "$obj/gdkselection-broadway.o" "$obj/gdkproperty-broadway.o" "$obj/gtkselection.o")
+gdk_objs=("$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkcursor-broadway.o" "$obj/gdkeventsource.o" "$obj/gdkdnd-broadway.o" "$obj/gtkdnd.o" "$obj/gdkselection-broadway.o" "$obj/gdkproperty-broadway.o" "$obj/gtkselection.o")
 
 # Installable archives. The GDK members are full patched copies of upstream
 # gdkbroadway-server.c, gdkwindow-broadway.c, gdkeventsource.c and
@@ -309,7 +310,7 @@ link 'daemon module broadwayd.wasm (upstream broadwayd, no GTK)' link-daemon.log
 	-sINITIAL_MEMORY=67108864 -sPTHREAD_POOL_SIZE=2 \
 	-sEXPORTED_FUNCTIONS="_malloc,_free,_broadway_wasm_init,_broadway_wasm_pump_daemon$browser_exports,_broadway_wasm_daemon_client_open,_broadway_wasm_daemon_client_write,_broadway_wasm_daemon_client_read,_broadway_wasm_daemon_client_close,_broadway_wasm_toplevels_json,_broadway_wasm_toplevels_take_activation"
 
-cp "$gtk_src/gdk/broadway/broadway.js" "$www/broadway.js"
+cp "$out/src/broadway.js" "$www/broadway.js"
 patch --batch --forward "$www/broadway.js" "$here/../patches/gtk-3.24.53-broadway-damage.patch"
 cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/rawinflate.min.js"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"

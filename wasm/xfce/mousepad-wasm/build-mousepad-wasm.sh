@@ -401,7 +401,7 @@ echo "INFO self dlsym table: $(cat "$log/self-symbols.log")"
 echo "PASS linked mousepad.wasm for a Web Worker in $((SECONDS - begin)) s: $linked bytes, -O2 $(stat -c %s "$www/mousepad.wasm") bytes, data package $(stat -c %s "$www/mousepad.data") bytes"
 
 # 7. stage the page: broadwayd and broadway.js, the D-Bus session bus
-cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$src/COPYING" "$www/COPYING.mousepad"
 cp "$work/src/gtksourceview-4.8.4/COPYING" "$www/COPYING.gtksourceview"

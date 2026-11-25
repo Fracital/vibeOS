@@ -412,7 +412,7 @@ echo "PASS linked thunar.wasm for a Web Worker in $((SECONDS - begin)) s: $linke
 
 # 6. stage the page: broadwayd and broadway.js, the D-Bus bus, xfconfd and
 # xfconf-query modules
-cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$src/COPYING" "$www/COPYING.thunar"
 # libthunarx and the thunarx plugins are LGPL; libffi (linked by every

@@ -452,7 +452,7 @@ stage5() {
 	browser_link "$demo_build" vte-demo.js vte-demo createVteDemo
 	browser_link "$terminal_build" terminal/xfce4-terminal.js xfce4-terminal createXfce4Terminal "${frame_link[@]}"
 
-	cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+	cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 	cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 	for m in "$vte_src"/COPYING*; do cp "$m" "$www/${m##*/}.vte"; done
 	cp "$terminal_src/COPYING" "$www/COPYING.xfce4-terminal"

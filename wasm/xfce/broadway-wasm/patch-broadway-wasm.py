@@ -843,6 +843,133 @@ def apply_selection(root, out):
     (out / 'gtkselection.c').write_text(gtk)
 
 
+# Pointer cursor state is per native surface. Keep this independent of the
+# selection and toplevel patches, including its own pinned object/output TUs.
+CURSOR_PINS = {
+    'gdkcursor-broadway.c': '534647c7bae5e3ee69af7ee0ccc4972b81cdae8cec016dc5b5b2dde2c10c146c',
+    'broadway-output.c': 'c939cf97e01e0180734abc86b4104f564e5c5dc864935036a3031dc4c1defdfb',
+    'broadway.js': '736e9237b8f2a1b3cdc1d2b0d9ff11433f6d452a78ddd6e452acda17477f1064',
+}
+
+
+def cursor_include(role, gdk=False):
+    return ('\n#ifdef __EMSCRIPTEN__\n'
+            + ('#define VIBEOS_CURSOR_GDK\n' if gdk else '')
+            + '#define VIBEOS_CURSOR_' + role + '\n'
+            + '#include "broadway-cursor.inc.c"\n'
+            + '#undef VIBEOS_CURSOR_' + role + '\n'
+            + ('#undef VIBEOS_CURSOR_GDK\n' if gdk else '')
+            + '#endif\n')
+
+
+def apply_cursor(root, out, client, server, daemon):
+    sources = {}
+    for name, pin in CURSOR_PINS.items():
+        raw = (root / 'gdk/broadway' / name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != pin:
+            sys.exit(f'{name}: cursor source does not match pin {pin}')
+        sources[name] = raw.decode('utf-8')
+
+    protocol = cursor_include('PROTOCOL')
+    gdk_protocol = cursor_include('PROTOCOL', True)
+    client = apply(client, [
+        ('#include "broadway-toplevel-protocol.h"\n',
+         '#include "broadway-toplevel-protocol.h"\n' + gdk_protocol),
+    ], 'cursor client') + cursor_include('CLIENT')
+    server = apply(server, [
+        ('struct BroadwayWindow {\n', protocol + 'struct BroadwayWindow {\n'
+         '#ifdef __EMSCRIPTEN__\n  BroadwayRequestCursor *cursor;\n#endif\n'),
+        ('      g_free (window->cached_surface_name);\n',
+         '#ifdef __EMSCRIPTEN__\n      g_free (window->cursor);\n#endif\n'
+         '      g_free (window->cached_surface_name);\n'),
+        ('      if (window->transient_for != -1)\n',
+         '#ifdef __EMSCRIPTEN__\n'
+         '      if (window->cursor)\n'
+         '        broadway_output_cursor (server->output, window->cursor);\n'
+         '#endif\n      if (window->transient_for != -1)\n'),
+        ('static void broadway_server_resync_windows (BroadwayServer *server);\n',
+         '#ifdef __EMSCRIPTEN__\n'
+         'void broadway_output_cursor (BroadwayOutput *, const BroadwayRequestCursor *);\n'
+         '#endif\nstatic void broadway_server_resync_windows (BroadwayServer *server);\n'),
+    ], 'cursor server') + cursor_include('SERVER')
+    daemon = apply(daemon, [
+        ('static void\nclient_handle_request (BroadwayClient *client,',
+         protocol + '#ifdef __EMSCRIPTEN__\n'
+         'static void cursor_request (BroadwayClient *, const BroadwayRequestCursor *);\n'
+         '#endif\nstatic void\nclient_handle_request (BroadwayClient *client,'),
+        ('    case BROADWAY_REQUEST_SET_TITLE:\n    case BROADWAY_REQUEST_SET_APP_ID:\n    case BROADWAY_REQUEST_SET_ICON:\n    case BROADWAY_REQUEST_SET_TOPLEVEL_STATE:\n    case BROADWAY_REQUEST_WATCH_TOPLEVELS:',
+         '#ifdef __EMSCRIPTEN__\n    case BROADWAY_REQUEST_SET_CURSOR:\n'
+         '      cursor_request (client, (const BroadwayRequestCursor *) request);\n'
+         '      break;\n#endif\n'
+         '    case BROADWAY_REQUEST_SET_TITLE:\n    case BROADWAY_REQUEST_SET_APP_ID:\n    case BROADWAY_REQUEST_SET_ICON:\n    case BROADWAY_REQUEST_SET_TOPLEVEL_STATE:\n    case BROADWAY_REQUEST_WATCH_TOPLEVELS:'),
+    ], 'cursor daemon') + cursor_include('DAEMON')
+    window_path = out / 'gdkwindow-broadway.c'
+    window = apply(window_path.read_text(), [
+        ('#include "broadway-toplevel-protocol.h"\n',
+         '#include "broadway-toplevel-protocol.h"\n' + gdk_protocol),
+        ('static void\ngdk_window_broadway_set_device_cursor (GdkWindow *window,',
+         cursor_include('WINDOW') + '\nstatic void\ngdk_window_broadway_set_device_cursor (GdkWindow *window,'),
+        ('  if (!GDK_WINDOW_DESTROYED (window))\n    GDK_DEVICE_GET_CLASS (device)->set_window_cursor (device, window, cursor);',
+         '  if (!GDK_WINDOW_DESTROYED (window))\n    {\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '      if (gdk_device_get_source (device) != GDK_SOURCE_KEYBOARD)\n'
+         '        vibeos_window_cursor (window, cursor);\n'
+         '#endif\n      GDK_DEVICE_GET_CLASS (device)->set_window_cursor (device, window, cursor);\n    }'),
+    ], 'cursor window')
+    window_path.write_text(window)
+
+    obj = apply(sources['gdkcursor-broadway.c'], [
+        ('  GdkCursor cursor;\n', '  GdkCursor cursor;\n'
+         '#ifdef __EMSCRIPTEN__\n  gchar *name;\n  cairo_surface_t *surface;\n'
+         '  gdouble xhot, yhot;\n#endif\n'),
+        ('  G_OBJECT_CLASS (gdk_broadway_cursor_parent_class)->finalize (object);',
+         '#ifdef __EMSCRIPTEN__\n'
+         '  GdkBroadwayCursor *self = (GdkBroadwayCursor *) object;\n'
+         '  g_free (self->name);\n'
+         '  if (self->surface) cairo_surface_destroy (self->surface);\n'
+         '#endif\n  G_OBJECT_CLASS (gdk_broadway_cursor_parent_class)->finalize (object);'),
+        ('  g_return_val_if_fail (cursor != NULL, NULL);\n\n  return NULL;',
+         '  g_return_val_if_fail (cursor != NULL, NULL);\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  GdkBroadwayCursor *self = (GdkBroadwayCursor *) cursor;\n'
+         '  if (x_hot) *x_hot = self->xhot;\n'
+         '  if (y_hot) *y_hot = self->yhot;\n'
+         '  if (self->surface) return cairo_surface_reference (self->surface);\n'
+         '#endif\n  return NULL;'),
+        ('  cursor = (GdkCursor *) private;\n',
+         '#ifdef __EMSCRIPTEN__\n'
+         '  private->surface = cairo_surface_reference (surface);\n'
+         '  private->xhot = x;\n  private->yhot = y;\n#endif\n'
+         '  cursor = (GdkCursor *) private;\n'),
+    ], 'cursor object')
+    # The named constructor is the final GDK_CURSOR_IS_PIXMAP constructor.
+    anchor = '  return GDK_CURSOR (private);\n}\n\ngboolean\n_gdk_broadway_display_supports_cursor_alpha'
+    obj = apply(obj, [(anchor, '#ifdef __EMSCRIPTEN__\n'
+        '  private->name = g_strdup (name);\n#endif\n' + anchor)], 'named cursor')
+    (out / 'gdkcursor-broadway.c').write_text(obj + cursor_include('OBJECT'))
+    output = apply(sources['broadway-output.c'], [
+        ('#include "broadway-output.h"\n', '#include "broadway-output.h"\n'
+         '#include "broadway-protocol.h"\n' + protocol),
+    ], 'cursor output')
+    (out / 'broadway-output.c').write_text(output + cursor_include('OUTPUT'))
+
+    js = apply(sources['broadway.js'], [
+        ('var active = false;\n', (pathlib.Path(__file__).with_name('broadway-cursor.js').read_text()
+                                    + '\nvar active = false;\n')),
+        ("\tcase 'g': // Grab", """\tcase 'C': // vibeOS surface cursor
+            id = cmd.get_16();
+            var cursorKind = cmd.get_16(), cursorWidth = cmd.get_16(), cursorHeight = cmd.get_16();
+            var cursorX = cmd.get_16(), cursorY = cmd.get_16(), cursorScale = cmd.get_16();
+            cmdSetCursor(id, cursorKind, cursorWidth, cursorHeight, cursorX, cursorY,
+                         cursorScale, cmd.get_data());
+            break;
+
+\tcase 'g': // Grab"""),
+    ], 'browser cursor')
+    (out / 'broadway.js').write_text(js)
+    return client, server, daemon
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -862,6 +989,7 @@ def main():
     client, server, daemon = apply_toplevels(root, out, client, server, daemon)
 
     out.mkdir(parents=True, exist_ok=True)
+    client, server, daemon = apply_cursor(root, out, client, server, daemon)
     (out / 'gdkbroadway-server.c').write_text(client)
     (out / 'broadway-server.c').write_text(server)
     (out / 'broadwayd.c').write_text(daemon)

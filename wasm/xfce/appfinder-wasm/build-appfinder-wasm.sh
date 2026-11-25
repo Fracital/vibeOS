@@ -378,7 +378,7 @@ optimize "$www/gtk-client.wasm"
 echo "PASS linked gtk-client.wasm (wasm/xfce/broadway-wasm/gtk-broadway-demo.c as a process) in $((SECONDS - begin)) s: $linked bytes, -O2 $(stat -c %s "$www/gtk-client.wasm") bytes"
 
 # 5. stage the page
-cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$src/COPYING" "$www/COPYING.xfce4-appfinder"
 cp "$broadway"/www/broadwayd.{js,wasm} "$www/"

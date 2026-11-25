@@ -368,7 +368,7 @@ echo "PASS compiled upstream xfsettingsd/gtk-settings-module.c (GTK module xfset
 
 # 5. relink each program for a Web Worker from Meson's own link command
 self_dlsym="$here/../self-dlsym"
-cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 for p in "${programs[@]}"; do
 	target="${p%%:*}"
 	factory="${p#*:}"

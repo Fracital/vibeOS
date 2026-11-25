@@ -840,9 +840,10 @@ stage4() {
 	} > "$www/programs.json"
 	python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$www/programs.json" || fail 'programs.json is not JSON'
 
-	cp "$broadway_js" "$www/broadway.js"
 	if [[ "$broadway_js" == "$gtk_src/gdk/broadway/broadway.js" ]]; then
-		patch --batch --forward "$www/broadway.js" "$here/../patches/gtk-3.24.53-broadway-damage.patch"
+		cp "$broadway/www/broadway.js" "$www/broadway.js"
+	else
+		cp "$broadway_js" "$www/broadway.js"
 	fi
 	cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 	cp "$broadway"/www/broadwayd.{js,wasm} "$www/"

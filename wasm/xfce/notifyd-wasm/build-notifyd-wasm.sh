@@ -402,7 +402,7 @@ optimize "$www/notify-watch.wasm"
 echo "PASS linked notify-watch.wasm (vibeOS GDBus watcher, notify-watch.c) as a process: $(stat -c %s "$www/notify-watch.wasm") bytes"
 
 # 4. stage the page
-cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$src/COPYING" "$www/COPYING.xfce4-notifyd"
 cp "$src_root/libnotify-0.8.9/COPYING" "$www/COPYING.libnotify"

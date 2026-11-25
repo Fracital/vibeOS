@@ -468,7 +468,7 @@ echo "PASS linked gtk-client.wasm (broadway-wasm gtk-broadway-demo.o sha256=$(sh
 # 5. stage the page: broadwayd and broadway.js, the process kernel and its
 # worker script (copied unchanged from session-wasm), the D-Bus bus, xfconfd
 # and xfconf-query modules, the xfce4-desktop system channel
-cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+cp "$broadway/www/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$src/COPYING" "$www/COPYING.xfdesktop"
 cp "$broadway"/www/broadwayd.{js,wasm} "$www/"

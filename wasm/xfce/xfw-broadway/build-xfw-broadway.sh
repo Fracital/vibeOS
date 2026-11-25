@@ -87,10 +87,11 @@ compile() {
 : > "$out/compile.log"
 compile "$out/src/gdkbroadway-server.c" gdkbroadway-server.o "${gdk[@]}"
 compile "$out/src/gdkwindow-broadway.c" gdkwindow-broadway.o "${gdk[@]}"
+compile "$out/src/gdkcursor-broadway.c" gdkcursor-broadway.o "${gdk[@]}"
 compile "$out/src/gdkeventsource.c" gdkeventsource.o "${gdk[@]}"
 compile "$out/src/broadway-server.c" broadway-server.o "${gdk[@]}"
 compile "$out/src/broadwayd.c" broadwayd.o "${gdk[@]}"
-compile "$gtk_src/gdk/broadway/broadway-output.c" broadway-output.o "${gdk[@]}"
+compile "$out/src/broadway-output.c" broadway-output.o "${gdk[@]}"
 compile "$gtk_src/gdk/broadway/broadway-buffer.c" broadway-buffer.o "${gdk[@]}"
 compile "$broadway/broadway-wasm-host.c" host-all.o -DBROADWAY_WASM_ROLE=0
 compile "$here/xfw-broadway-demo.c" xfw-broadway-demo.o -I"$xfw_prefix/include/xfce4/libxfce4windowing-0"
@@ -116,7 +117,7 @@ for name in browser_connect browser_send browser_recv browser_close; do
 done
 begin=$SECONDS
 # shellcheck disable=SC2086
-emcc "$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkeventsource.o" \
+emcc "$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkcursor-broadway.o" "$obj/gdkeventsource.o" \
 	"$obj/broadway-server.o" "$obj/broadwayd.o" "$obj/broadway-output.o" "$obj/broadway-buffer.o" \
 	"$obj/host-all.o" "$obj/xfw-broadway-demo.o" "$obj/vibeos-user.o" "${passwd_objs[@]}" \
 	-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent \
@@ -146,7 +147,7 @@ emcc "$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkeventsourc
 echo "PASS linked xfw-broadway-demo (libxfce4windowing Broadway backend + GTK + broadwayd) in $((SECONDS - begin)) s"
 
 # the page and host scripts of the Broadway browser host, unchanged
-cp "$gtk_src/gdk/broadway/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
+cp "$out/src/broadway.js" "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$broadway/www/index.html" "$broadway/www/broadway-socket.js" "$broadway/www/broadway-host.js" "$www/"
 ls -l "$www" > "$out/www-files.txt"
