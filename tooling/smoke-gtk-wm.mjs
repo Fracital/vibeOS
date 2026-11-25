@@ -28,7 +28,8 @@ import { startFirefox } from './xfwm-firefox-bidi.mjs';
 import { verifyEasyClick } from './smoke-xfwm-behavior.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { decodePng } from './cdp-browser.mjs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +43,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const width = 1280;
 const height = 800;
 const titlebar = 30;
+const dpr = Number(process.env.VIBEOS_WM_DPR || 1);
 
 class Session {
 	constructor(socket) {
@@ -156,7 +158,7 @@ class Session {
 	// one keystroke as Chromium delivers it; MODS is a CDP modifier mask
 	// (1 Alt, 2 Ctrl, 8 Shift)
 	async key(key, mods = 0) {
-		const named = {F3: ['F3',114], Tab: ['Tab', 9], ArrowRight: ['ArrowRight', 39], ArrowLeft: ['ArrowLeft', 37], '`': ['Backquote', 192], '~': ['Backquote', 192], Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
+		const named = {F3: ['F3',114], Tab: ['Tab', 9], ArrowDown: ['ArrowDown', 40], ArrowRight: ['ArrowRight', 39], ArrowLeft: ['ArrowLeft', 37], '`': ['Backquote', 192], '~': ['Backquote', 192], Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
 		const [code, keyCode, text] = named ?? [/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : /[0-9]/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : '', key.toUpperCase().charCodeAt(0), key];
 		const base = {key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, modifiers: mods};
 		const typed = text != null && !(mods & 3);
@@ -805,6 +807,131 @@ const testWmHost = async () => {
 	pass('WM host: removed events and unknown window rejection');
 };
 
+// A shell canvas can own keyboard focus while its GTK menu is open.
+// Compare the device-pixel strip below the panel with the same scene
+// without a browser outline. This preserves the actual GTK buffer, dock
+// shadow, popup and window geometry, instead of hiding the panel.
+const testPanelLine = async () => {
+	const label = (firefox ? 'firefox' : 'chromium') + '-' + dpr;
+	const baseline = process.env.VIBEOS_PANEL_LINE_BASELINE === '1';
+	assert.equal(await tab.eval('devicePixelRatio'), dpr);
+	const geometry = async () => tab.eval(`(() => {
+		const p = [...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(c=>{const r=c.getBoundingClientRect();return r.top===0 && r.width>=innerWidth/2 && r.height>0;});
+		const d = document.querySelector('canvas[data-gtk-shell="desktop"]');
+		if(!p || !d)return null;
+		const r=p.getBoundingClientRect(), dr=d.getBoundingClientRect();
+		const check=c=>{
+			const im=c.surface?.imageData;
+			if(!im || !c.width || !c.height)return null;
+			const h=Math.min(im.height,c.height), w=Math.min(im.width,c.width);
+			const y=c===d ? Math.min(h-1,Math.round(r.bottom*c.height/dr.height)) : h-1;
+			const canvas=c.getContext('2d').getImageData(0,y,w,1).data;
+			const row=im.data.subarray(y*im.width*4,y*im.width*4+w*4);
+			let differences=0, opaque=0;
+			for(let i=0;i<w*4;i+=4){
+				if(row[i+3]!==255)continue;
+				opaque++;
+				if(canvas[i]!==row[i]||canvas[i+1]!==row[i+1]||canvas[i+2]!==row[i+2]||canvas[i+3]!==row[i+3])differences++;
+			}
+			return {width:c.width,height:c.height,decodedWidth:im.width,decodedHeight:im.height,y,opaque,differences};
+		};
+		const css=getComputedStyle(p);
+		return {panel:{id:p.surface?.id,x:r.x,y:r.y,w:r.width,h:r.height,shadow:css.boxShadow,outline:css.outline,outlineOffset:css.outlineOffset,focus:document.activeElement===p,focusVisible:p.matches(':focus-visible'),buffer:check(p)},desktop:{x:dr.x,y:dr.y,w:dr.width,h:dr.height,buffer:check(d)},scale:devicePixelRatio};
+	})()`);
+	const start=await until('top panel and desktop',geometry,g=>g?.panel?.buffer?.opaque>0 && g.desktop.w===width,30000);
+	console.log('PANEL GEOMETRY',JSON.stringify(start));
+	const results=[];
+	const frame=()=>tab.eval('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))');
+	const capture=async name=>{
+		const geo=await geometry();
+		assert.ok(geo?.panel.buffer?.opaque>0,'painted top panel');
+		const panel=geo.panel;
+		const prefix=(baseline?'ref-':'fixed-')+label+'-'+name;
+		const actualName=prefix+'.png';
+		const controlName=prefix+'-no-outline.png';
+		await tab.shot(actualName);
+		const previous=await tab.eval(`(()=>{const c=[...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(c=>c.surface?.id===${panel.id});const old=[c.style.getPropertyValue('outline'),c.style.getPropertyPriority('outline')];c.style.setProperty('outline','none','important');return old;})()`);
+		try {
+			await frame();
+			await tab.shot(controlName);
+		} finally {
+			await tab.eval(`(()=>{const c=[...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(c=>c.surface?.id===${panel.id});if(c)c.style.setProperty('outline',...${JSON.stringify(previous)});return true;})()`);
+			await frame();
+		}
+		const actual=decodePng(await readFile(join(shots,actualName)));
+		const control=decodePng(await readFile(join(shots,controlName)));
+		assert.equal(actual.width,control.width);
+		assert.equal(actual.height,control.height);
+		assert.equal(actual.width,Math.round(width*dpr),'screenshot device width');
+		const edge=(panel.y+panel.h)*dpr;
+		const left=Math.max(0,Math.ceil(panel.x*dpr)), right=Math.min(actual.width,Math.floor((panel.x+panel.w)*dpr));
+		const rows=[];
+		for(let y=Math.floor(edge);y<Math.ceil(edge+4*dpr);y++){
+			let changed=0, lighter=0, white=0, maxRun=0,run=0;
+			for(let x=left;x<right;x++){
+				const at=(y*actual.width+x)*4;
+				const pix=actual.data.subarray(at,at+4), ref=control.data.subarray(at,at+4);
+				if(!pix.equals(ref)){
+					changed++;
+					const delta=pix[0]+pix[1]+pix[2]-ref[0]-ref[1]-ref[2];
+					if(delta>0)lighter++;
+					if(pix[0]>=245&&pix[1]>=245&&pix[2]>=245&&delta>0){white++;run++;maxRun=Math.max(maxRun,run);}
+					else run=0;
+				}else run=0;
+			}
+			rows.push({y,changed,lighter,white,maxRun});
+		}
+		const result={name,rows,panel:panel.buffer,desktop:geo.desktop.buffer,outline:panel.outline,outlineOffset:panel.outlineOffset,focus:panel.focus,focusVisible:panel.focusVisible};
+		results.push(result);console.log('PANEL ROW',JSON.stringify(result));
+	};
+	await capture('idle');
+	for(const x of [30,100,240,640,1100,1250]){
+		await tab.move(x,start.panel.h/2);await pause(100);await tab.move(x,start.panel.h+70);await pause(100);
+	}
+	await capture('hover');
+	await tab.click(45,start.panel.h/2);await pause(350);
+	await capture('menu-open');
+	// The CSS rule must not change DOM focus or GTK's own keyboard input.
+	// The focused temporary menu is not in the daemon's toplevel registry,
+	// but the Broadway wire still carries its key events.
+	const menuState=()=>tab.eval(`(()=>{const f=${sessionFrame}.contentWindow;return Object.values(f.surfaces).filter(s=>s?.isTemp&&s.visible&&s.height>100).map(s=>s.id);})()`);
+	const menus=await menuState();
+	assert.ok(menus.length>0,'real GTK panel menu opened');
+	assert.equal((await geometry()).panel.focus,true,'panel canvas owns keyboard for its menu');
+	await tab.eval(`(()=>{const f=${sessionFrame}.contentWindow;window.__panelKeys=[];const send=f.sendInput;f.sendInput=function(cmd,args){if(cmd==='k'||cmd==='K')window.__panelKeys.push({cmd,args,focus:document.activeElement?.dataset?.gtkShell});return send.call(this,cmd,args);};return true;})()`);
+	await tab.key('Tab');
+	await tab.key('ArrowDown');
+	await tab.key('Escape');
+	const keys=await tab.eval('window.__panelKeys');
+	console.log('PANEL KEYBOARD',JSON.stringify({menus,after:await menuState(),keys}));
+	for(const keyval of [65289,65364,65307])for(const cmd of ['k','K']) {
+		assert.ok(keys.some(k=>k.cmd===cmd && k.args[0]===keyval && k.focus==='panel'),'panel forwarded '+cmd+' '+keyval);
+	}
+	await until('GTK panel menu closed by Escape',menuState,m=>m.length===0,5000);
+	await tab.click(width-50,height/2);await pause(250);
+	await capture('menu-closed');
+	const spawned=await sessionEval("return s.spawn(['thunar']);");
+	const win=await waitWindow('native-thunar',w=>w.title.includes('Thunar'),'Thunar for move',60000);
+	const dom=await domWindow(win.id);
+	const from={x:dom.outer.x+60,y:dom.outer.y+15};
+	await tab.drag(from,{x:from.x+140,y:start.panel.h+16});
+	await pause(300);await capture('window-moved');
+	await tab.key('F10',1);await pause(350);await capture('maximized');
+	await sessionEval(`return s.kill(${spawned.pid},9);`);
+	await pause(300);await capture('window-closed');
+	const changed=results.reduce((n,r)=>n+r.rows.reduce((sum,row)=>sum+row.changed,0),0);
+	console.log('PANEL SUMMARY',JSON.stringify({label,changed,results,errors,failures:await hostFailures()}));
+	assert.ok(results.every(r=>r.panel.differences===0 && r.desktop?.differences===0),'opaque backing buffer matches canvas at panel boundary');
+	assert.deepEqual(await hostFailures(),[]);
+	assert.deepEqual(errors,[]);
+	if(baseline){
+		console.log('BASELINE outline pixel differences',changed,label);
+		return;
+	}
+	assert.equal(changed,0,'no browser outline pixels below the panel (exact RGBA)');
+	pass('panel bottom strip '+label);
+};
+
 try {
 	await mkdir(shots, {recursive: true});
 	if(process.env.VIBEOS_WM_BROWSER === 'firefox'){
@@ -828,6 +955,7 @@ try {
 				return firefox.send('browsingContext.setViewport', {context:firefox.context,viewport:{width:params.width,height:params.height},devicePixelRatio:1});
 			},
 		});
+		await firefox.send('browsingContext.setViewport', {context:firefox.context,viewport:{width,height},devicePixelRatio:dpr});
 		await firefox.send('browsingContext.activate', {context:firefox.context});
 		await firefox.send('browsingContext.navigate', {context:firefox.context,url:origin,wait:'complete'});
 	}else{
@@ -841,7 +969,7 @@ try {
 		await tab.send('Page.enable');
 		await tab.send('Page.bringToFront');
 		await tab.send('Runtime.enable');
-		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: dpr, mobile: false});
 		await tab.send('Page.navigate', {url: origin});
 	}
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
@@ -861,7 +989,9 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
-	if(process.env.VIBEOS_PANEL_DRAG === '1'){
+	if(process.env.VIBEOS_PANEL_LINE === '1'){
+		await testPanelLine();
+	}else if(process.env.VIBEOS_PANEL_DRAG === '1'){
 		await testPanelDrag();
 	}else if(process.env.VIBEOS_LIVE_TERMINAL === '1'){
 		await testLiveTerminal();
