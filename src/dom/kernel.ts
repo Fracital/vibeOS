@@ -9,6 +9,7 @@ import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
 import { installJobControl, type JobControl } from './jobControl';
+import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
 // build variant constants (astro.config.mjs, src/dom/variant.ts)
 declare const __VIBEOS_NATIVE__: boolean | undefined;
@@ -237,6 +238,7 @@ emit(ctx,r){if(!r||!this.on(ctx)||!r.stdout&&!r.stderr)return r;this.write(r.std
 async off(ctx,f){let v=ctx.state.vibeOut;if(!v)return f();ctx.state.vibeOut=void 0;try{return await f()}finally{ctx.state.vibeOut=v}},
 hold(ctx,reds,f){return ctx.state.vibeOut&&reds?.some(r=>r.operator.includes(">"))?this.off(ctx,f):f()},
 async child(command,args,options,ctx){let token=vibeIpc("vibe.child.start",{command,args,options}),put=r=>r&&this.write(vibeLatin(r.stdout),vibeLatin(r.stderr),!0);for(let killed=!1;;){!killed&&ctx.signal?.aborted&&(killed=!0,vibeIpc("vibe.child.kill",{token,signal:"SIGTERM"}));let r=vibeIpc("vibe.child.wait",{token,wait:50});if(r)return put(r),r.status>128&&ctx.signal?.poll?.(),{stdout:"",stderr:"",exitCode:r.status};put(vibeIpc("vibe.child.read",{token}));await new Promise(f=>_setTimeout(f,0))}}};
+globalThis.__vibeOut.py=async function(m,ctx){let token;try{token=vibeIpc("vibe.py.start",m)}catch{return null}let put=r=>r&&this.write(vibeLatin(r.stdout),vibeLatin(r.stderr),!0);for(let killed=!1;;){!killed&&ctx.signal?.aborted&&(killed=!0,vibeIpc("vibe.py.kill",{token}));let r=vibeIpc("vibe.py.wait",{token,wait:50});if(r)return put(r),{stdout:"",stderr:"",exitCode:r.exitCode};put(vibeIpc("vibe.py.read",{token}));await new Promise(f=>_setTimeout(f,0))}};
 globalThis.__vibeConsole=(c,flush)=>{let w={};for(let k of Object.keys(c))w[k]=(...a)=>{let r=c[k](...a);return flush(),r};return w};
 globalThis.__vibeNode=(ctx,stdin,err)=>{let g=globalThis,P=g.process,st=null;try{st=P&&P.stdin}catch{}let live=new Set,o={st:g.setTimeout,si:g.setInterval,ct:g.clearTimeout,ci:g.clearInterval,exit:P&&P.exit},failed=!1,code=0,stopped=!1,ev=["data","end"],before=st?ev.map(e=>st.listeners?st.listeners(e):[]):[],ended=!1,
 guard=(f,a)=>{if(stopped)return;try{typeof f=="function"&&f(...a)}catch(e){if(e&&e.vibeExit!==void 0)code=e.vibeExit;else err((e&&e.stack||String(e))+"\n"),code=1;failed=!0}},
@@ -404,8 +406,10 @@ const shellPatches: Array<[string, string]> = [
 	[
 		// Pyodide takes stdin as one string when the code starts, so python3
 		// code that reads input gets the terminal's lines up to ^D first.
+		// Output that nothing captures is written as Python prints it
+		// (vibe.py.*, pythonStream.ts); captured output takes python.exec.
 		'try{let argvForPy=[displayName,...scriptArgs],r=call("python.exec"',
-		'try{if(ctx.vibeTerminal&&!stdinText&&/\\b(input|stdin|fileinput)\\b/.test(code)&&(stdinText=globalThis.__vibeTty.take(ctx),ctx.signal?.aborted))return{stdout:"",stderr:"",exitCode:130};let argvForPy=[displayName,...scriptArgs],r=call("python.exec"',
+		'try{if(ctx.vibeTerminal&&!stdinText&&/\\b(input|stdin|fileinput)\\b/.test(code)&&(stdinText=globalThis.__vibeTty.take(ctx),ctx.signal?.aborted))return{stdout:"",stderr:"",exitCode:130};let argvForPy=[displayName,...scriptArgs],vr=ctx.vibeOut&&await globalThis.__vibeOut.py({code,argv:argvForPy,stdin:stdinText,scriptPath:scriptPath??void 0},ctx);if(vr)return vr;let r=call("python.exec"',
 	],
 	[
 		// node runs in dsh's own realm (js-exec), and returned once the code's
@@ -519,6 +523,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	if (!fs) throw Error('Dusk booted without a filesystem backend');
 	const vfs = installGuestVfs(manager, fs, persistent);
 	const jobs = installJobControl(manager);
+	installPythonStreaming(manager);
 	vfs.processState = jobs.state;
 	setProcessStateSource(jobs.state);
 	guardProcEnvironments(fs);
