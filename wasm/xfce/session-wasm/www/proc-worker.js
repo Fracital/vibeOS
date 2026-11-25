@@ -30,21 +30,24 @@
 'use strict';
 
 self.onmessage = (e)=>{
-	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort } = e.data;
+	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort, kernelPort } = e.data;
 	self.onmessage = null;
+	// The kernel's request/reply stream is independent of the display and
+	// page clipboard. Old launchers omit the port and use the page relay.
+	const post = (msg, transfer)=>postMessage(msg, transfer || []);
+	const kernelPost = (msg, transfer)=>kernelPort ? kernelPort.postMessage(msg, transfer || []) : post(msg, transfer);
 	// the page makes this program's pthread Workers (pthread-port.js): a
 	// Worker made here can block forever in Firefox under load
 	let pthreadError = null;
 	if(pthreadUrl) {
 		importScripts(pthreadUrl);
-		pthreadError = self.vibeosPageThreads((msg, transfer)=>postMessage(msg, transfer));
+		pthreadError = self.vibeosPageThreads(kernelPost);
 	}
 	importScripts(script);
 
 	let nextIceId = 0;
 	let mod = null;
 	let exited = false;
-	const post = (msg, transfer)=>postMessage(msg, transfer || []);
 	const displayPost = (msg, transfer)=>displayPort ? displayPort.postMessage(msg, transfer || []) : post(msg, transfer);
 
 	const vibeosProc = {
@@ -59,17 +62,17 @@ self.onmessage = (e)=>{
 		kfs: kfs || null,
 		cwd: null,
 		inbox(ptr, cap, memory, heapMax, cpuPtr) {
-			post({ type: 'inbox', ptr, cap, memory, heapMax, cpuPtr });
+			kernelPost({ type: 'inbox', ptr, cap, memory, heapMax, cpuPtr });
 		},
 		spawn(req) {
-			post({ type: 'spawn', ...req });
+			kernelPost({ type: 'spawn', ...req });
 		},
 		kill(token, target, signal) {
-			post({ type: 'kill', token, target, signal });
+			kernelPost({ type: 'kill', token, target, signal });
 		},
 		// a kernel request (read, write, ioctl, open, session, vfork, exec)
 		k(msg) {
-			post({ type: 'k', ...msg }, msg.bytes ? [msg.bytes.buffer] : []);
+			kernelPost({ type: 'k', ...msg }, msg.bytes ? [msg.bytes.buffer] : []);
 		},
 		// vibeos-proc.c's exit () wrapper: exit () is the end of the process
 		// whatever its other threads are doing, also when Emscripten keeps
@@ -84,26 +87,26 @@ self.onmessage = (e)=>{
 	// Xtranswasm.c: listeners and connections to other processes
 	const iceWasm = {
 		listen(path, fd) {
-			post({ type: 'ice-listen', path, fd });
+			kernelPost({ type: 'ice-listen', path, fd });
 			return 0;
 		},
 		unlisten(path) {
-			post({ type: 'ice-unlisten', path });
+			kernelPost({ type: 'ice-unlisten', path });
 		},
 		connect(path, fd) {
 			// ids are unique across processes: pid in the high bits
 			const id = pid * 65536 + (++nextIceId & 0xffff);
-			post({ type: 'ice-connect', id, path, fd });
+			kernelPost({ type: 'ice-connect', id, path, fd });
 			return id;
 		},
 		accepted(id, fd) {
-			post({ type: 'ice-accepted', id, fd });
+			kernelPost({ type: 'ice-accepted', id, fd });
 		},
 		send(id, bytes) {
-			post({ type: 'ice-send', id, bytes }, [bytes.buffer]);
+			kernelPost({ type: 'ice-send', id, bytes }, [bytes.buffer]);
 		},
 		close(id) {
-			post({ type: 'ice-close', id });
+			kernelPost({ type: 'ice-close', id });
 		}
 	};
 
@@ -121,9 +124,9 @@ self.onmessage = (e)=>{
 			if(item === 'eof')conn.port.postMessage('eof');
 			else conn.port.postMessage(item.buffer, [item.buffer]);
 		} else if(item === 'eof') {
-			post({ type: 'dbus-eof', id: conn.id });
+			kernelPost({ type: 'dbus-eof', id: conn.id });
 		} else {
-			post({ type: 'dbus-output', id: conn.id, bytes: item }, [item.buffer]);
+			kernelPost({ type: 'dbus-output', id: conn.id, bytes: item }, [item.buffer]);
 		}
 	};
 	const dbusInputDone = (conn)=>{
@@ -158,7 +161,7 @@ self.onmessage = (e)=>{
 	const dbusWasm = {
 		connect(bus, id, fd) {
 			dbusConns.set(id, { id, fd, mode: null, port: null, queue: [], inDone: false });
-			post({ type: 'dbus-connect', bus, id, fd });
+			kernelPost({ type: 'dbus-connect', bus, id, fd });
 			return 0;
 		},
 		output(id, bytes) {
@@ -206,14 +209,14 @@ self.onmessage = (e)=>{
 	};
 	const nativeShell = {
 		subscribe() {
-			post({ type: 'native-shell-subscribe' });
+			kernelPost({ type: 'native-shell-subscribe' });
 		},
 		unsubscribe() {
 			nativeShellIcons.clear();
-			post({ type: 'native-shell-unsubscribe' });
+			kernelPost({ type: 'native-shell-unsubscribe' });
 		},
 		action(id, action, x, y, width, height) {
-			post({ type: 'native-shell-action', id, action, x, y, width, height });
+			kernelPost({ type: 'native-shell-action', id, action, x, y, width, height });
 		},
 		update(windows) {
 			if(mod == null || typeof mod._vibeos_native_shell_begin !== 'function')return;
@@ -299,7 +302,7 @@ self.onmessage = (e)=>{
 		mod.HEAPU8.set(bytes, ptr);
 		const res = mod._broadway_wasm_client_deliver(msg.stream, ptr, bytes.length);
 		mod._free(ptr);
-		if(res < 0)post({ type: 'output', fd: 2, text: `vibeos-proc: FAIL deliver to display stream ${msg.stream}: ${res}` });
+		if(res < 0)kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: FAIL deliver to display stream ${msg.stream}: ${res}` });
 	};
 	if(displayPort)displayPort.onmessage = ({ data })=>{
 		if(data?.type === 'deliver')deliver(data);
@@ -315,19 +318,19 @@ self.onmessage = (e)=>{
 		wasmWaiter = (msg)=>{
 			wasmWaiter = null;
 			if(msg.module == null) {
-				post({ type: 'output', fd: 2, text: `vibeos-proc: the page has no compiled ${wasmUrl} (${msg.error}), compiling it here` });
+				kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: the page has no compiled ${wasmUrl} (${msg.error}), compiling it here` });
 				own();
 				return;
 			}
 			WebAssembly.instantiate(msg.module, imports).then((instance)=>receive(instance, msg.module), (err)=>{
-				post({ type: 'output', fd: 2, text: `vibeos-proc: FAIL instantiate ${wasmUrl}: ${err && err.message ? err.message : err}` });
+				kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: FAIL instantiate ${wasmUrl}: ${err && err.message ? err.message : err}` });
 				finish(1);
 			});
 		};
-		post({ type: 'wasm-module', url: wasmUrl });
+		kernelPost({ type: 'wasm-module', url: wasmUrl });
 		return {};
 	};
-	self.onmessage = (event)=>{
+	const receive = (event)=>{
 		const msg = event.data;
 		if(msg && msg.type === 'deliver')deliver(msg);
 		if(msg && ['selection-request', 'selection-result', 'selection-clear'].includes(msg.type))selectionDeliver(msg);
@@ -336,6 +339,8 @@ self.onmessage = (e)=>{
 		if(msg && msg.type === 'wasm-module' && msg.url === wasmUrl && wasmWaiter)wasmWaiter(msg);
 		if(msg && msg.type === 'pthread-error' && pthreadError)pthreadError(msg);
 	};
+	self.onmessage = receive;
+	if(kernelPort)kernelPort.onmessage = receive;
 
 	// the root file system: directories, files as views into the shared
 	// buffer (copied on the first write), symbolic links
@@ -379,7 +384,7 @@ self.onmessage = (e)=>{
 			try {
 				FS.symlink(target, path);
 			} catch (err) {
-				post({ type: 'output', fd: 2, text: `vibeos-proc: cannot link ${path}: ${err}` });
+				kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: cannot link ${path}: ${err}` });
 			}
 		});
 	};
@@ -392,10 +397,11 @@ self.onmessage = (e)=>{
 			displayPost({ type: 'exit' });
 			displayPort.close();
 		}
-		post({ type: 'proc-exit', code });
+		kernelPost({ type: 'proc-exit', code });
+		kernelPort?.close();
 	};
 
-	const line = (fd)=>(text)=>post({ type: 'output', fd, text });
+	const line = (fd)=>(text)=>kernelPost({ type: 'output', fd, text });
 
 	self[factory]({
 		arguments: argv.slice(1),
@@ -429,7 +435,7 @@ self.onmessage = (e)=>{
 		}],
 		onExit: (code)=>finish(code),
 		onAbort: (what)=>{
-			post({ type: 'output', fd: 2, text: `vibeos-proc: abort ${what}` });
+			kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: abort ${what}` });
 			finish(134);
 		}
 	}).then(
@@ -438,7 +444,7 @@ self.onmessage = (e)=>{
 		// the end of main () arrives as onExit
 		()=>pendingDeliver.splice(0).forEach(deliver),
 		(err)=>{
-			post({ type: 'output', fd: 2, text: `vibeos-proc: ${err && err.stack ? err.stack : err}` });
+			kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: ${err && err.stack ? err.stack : err}` });
 			finish(err && typeof err.status === 'number' ? err.status : 1);
 		}
 	);

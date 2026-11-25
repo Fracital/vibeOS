@@ -170,7 +170,7 @@ window.vibeosStartDisplayWorker = async function(workerUrl = 'broadway-display-w
 			// Broadway streams can travel directly between the two workers.
 			const { port1, port2 } = new MessageChannel();
 			post({ type: 'client-port', name, port: port1 }, [port1]);
-			client.worker.postMessage({ ...init, displayPort: port2 }, [port2]);
+			client.worker.postMessage({ ...init, displayPort: port2 }, [port2, ...(init.kernelPort ? [init.kernelPort] : [])]);
 		} else {
 			client.worker.postMessage(init);
 		}

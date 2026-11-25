@@ -37,6 +37,7 @@
 // (the fallback when that Worker cannot start).
 import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.mjs';
 import { ProcKernel } from './proc-kernel.mjs';
+import { startKernelWorker } from './kernel-page.mjs';
 import { KernelFs } from './kernel-fs.mjs';
 
 const { record } = window.vibeosBroadway;
@@ -289,6 +290,15 @@ function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0,
 	const found = findProgram(String(argv[0]), all);
 	if(found == null || (nativeOnly && found.name === hostProgram))throw new Error(`spawn: no program ${argv[0]}`);
 	if(programs[found.name]?.display && !noSettingsSync.has(found.name) && all.GTK_MODULES == null)all.GTK_MODULES = settingsSyncModule;
+	// The Worker creates and owns all tty and pipe endpoints. The page
+	// reserves the PID immediately, as the public spawn API requires.
+	if(kernel.spawnPage) {
+		const pid = kernel.spawnPage({
+			path: found.path, program: found.name, argv: argv.map(String), envp: envList(all), cwd, fixedPid, hostPpid
+		}, {tty,pipe,onOutput});
+		if(pid < 0)throw new Error(`spawn ${argv[0]}: errno ${-pid}`);
+		return {pid};
+	}
 	const terminal = tty ? openTerminal(tty) : null;
 	const pipes = !terminal && pipe ? [1, 2].map((fd)=>openOutput(fd, pipe)) : [];
 	const fds = terminal ? [0, 1, 2].map((fd)=>({ fd, id: terminal.slave, flags: O_RDWR })) : pipes.map((p, i)=>({ fd: i + 1, id: p.w, flags: O_WRONLY }));
@@ -549,7 +559,7 @@ async function main() {
 
 	await startBus();
 
-	kernel = new ProcKernel({
+	const kernelOptions = {
 		log,
 		dbusRouter: router,
 		display,
@@ -561,7 +571,19 @@ async function main() {
 		allocPid: nativeHost ? nativeHost.allocPid : null,
 		pthreadUrl: new URL('pthread-port.js', location.href).href,
 		system: systemFacts()
-	});
+	};
+	let kernelMode = query.get('kernel');
+	if(!kernelMode && window.parent !== window) {
+		try { kernelMode = new URLSearchParams(window.parent.location.search).get('kernel'); } catch {}
+	}
+	if(kernelMode === 'worker') {
+		kernel = await startKernelWorker(kernelOptions, {
+			spawnDisplay: (name,init,onMessage)=>window.vibeosSpawn(name,[],{worker:'proc-worker.js',init,onMessage}),
+			shellApi: ()=>{ try { return window.parent.vibeosNativeShell; } catch { return null; } }
+		});
+		window.addEventListener('pagehide', event=>{if(!event.persisted)kernel.close();});
+		log('vibeos-session: the process kernel runs in its own Worker');
+	} else kernel = new ProcKernel(kernelOptions);
 	// a failed early compile is forgotten, as in compiled (): the process compiles again
 	for(const [url, module] of earlyModules) {
 		kernel.modules.set(url, module);

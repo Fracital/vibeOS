@@ -751,7 +751,7 @@ const runtimes = [
 	});
 	const union = (lists) => [...new Set(lists.flat())];
 	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c', 'vibeos-cpu.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
-	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
+	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js', 'kernel-worker.mjs', 'kernel-page.mjs', 'kernel-host-rpc.mjs', 'kernel-worker-broker.mjs', 'kernel-ice-rpc.mjs'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
 		['mousepad', 'upstream Mousepad with the shortcuts plugin (CLIENT role)'],
@@ -811,6 +811,11 @@ const runtimes = [
 			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
 			['broadway-display-page.js', 'DOM and input host for the Broadway display worker'],
 			['broadway-display-worker.js', 'Broadway daemon and OffscreenCanvas renderer in a dedicated worker'],
+			['kernel-worker.mjs', 'Worker-owned process kernel runtime'],
+			['kernel-page.mjs', 'Page facade and host services for the process kernel Worker'],
+			['kernel-host-rpc.mjs', 'Kernel and host control RPC'],
+			['kernel-worker-broker.mjs', 'Page-owned process and pthread Worker creation'],
+			['kernel-ice-rpc.mjs', 'Native session ICE listener RPC'],
 			['vibeos-session.mjs', 'vibeOS session page: the root file system, the kernel\'s file system (IndexedDB home), the bus, the kernel, xfconfd, xfce4-notifyd and window.vibeosSession'],
 			['programs.json', 'the program table of the kernel'],
 			['rootfs.data', 'the read-only root file system of every process: fonts, icons, themes, GSettings schemas, the programs\' data files, /etc and /etc/skel'],

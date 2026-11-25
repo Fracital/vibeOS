@@ -63,7 +63,7 @@ async function setup(withClipboard = true) {
 	runInNewContext(source, { window, Worker, MessageChannel, URLSearchParams, location: { search: '' } });
 	await window.vibeosStartDisplayWorker();
 	const display = workers[0];
-	const spawn = (name)=>window.vibeosSpawn(name, [], { worker: 'proc-worker.js', init: { env: {} } });
+	const spawn = (name, init = {})=>window.vibeosSpawn(name, [], { worker: 'proc-worker.js', init: { env: {}, ...init } });
 	return { window, display, spawn, connections, events, logs };
 }
 
@@ -127,4 +127,16 @@ test('display Worker error closes selections on every client', async ()=>{
 	display.onerror({ message: 'display failed' });
 	assert.deepEqual(connections.map((connection)=>connection.closed), [1, 1]);
 	assert.ok(a.terminated && b.terminated && display.terminated);
+});
+
+
+test('process startup transfers both display and kernel ports', async ()=>{
+	const { spawn, display } = await setup();
+	const kernelPort = {};
+	const { worker } = spawn('kernel-process', { kernelPort });
+	const { message, transfer } = worker.messages[0];
+	assert.equal(message.kernelPort, kernelPort);
+	assert.deepEqual(Array.from(transfer), [message.displayPort, kernelPort]);
+	const registration = display.messages.find(entry=>entry.message.type === 'client-port');
+	assert.notEqual(registration.message.port, kernelPort);
 });

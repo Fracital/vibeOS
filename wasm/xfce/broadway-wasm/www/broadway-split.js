@@ -217,7 +217,8 @@ function spawn(name, args, options = {}) {
 	const query = new URLSearchParams(location.search);
 	const env = {};
 	if(query.has('gdk_debug'))env.GDK_DEBUG = query.get('gdk_debug');
-	client.worker.postMessage(options.init ? { ...options.init, env: { ...env, ...options.init.env } } : { args: ['--name', name, ...args], env });
+	const init = options.init ? { ...options.init, env: { ...env, ...options.init.env } } : { args: ['--name', name, ...args], env };
+	client.worker.postMessage(init, init.kernelPort ? [init.kernelPort] : []);
 	return client;
 }
 
