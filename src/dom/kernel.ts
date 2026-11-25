@@ -217,7 +217,7 @@ P.realpath=async function(p){return vibeIpc("vibe.fs.realpath",{path:resolvePath
 P.readdirWithFileTypes=async function(p){return vibeIpc("vibe.fs.readdirTypes",{path:p})};P.ensureParent=function(){}})();
 globalThis.__vibeLs={line(s){let m=s.rawMode??s.mode??(s.isDirectory?16877:33188),t=s.isSymbolicLink?"l":(m&61440)===16384?"d":(m&61440)===8192?"c":"-",r="",b="rwxrwxrwx";for(let i=0;i<9;i++)r+=m&256>>i?b[i]:"-";m&512&&(r=r.slice(0,8)+(m&1?"t":"T"));let o=u=>u===0?"root":u===1000||u===void 0?"user":String(u);return t+r+" "+(s.nlink??1)+" "+o(s.uid)+" "+o(s.gid)},async arrow(ctx,s,p){if(!s.isSymbolicLink)return"";try{return" -> "+await ctx.fs.readlink(p)}catch{return""}}};
 globalThis.__vibeSignal=()=>{let ctl=new AbortController,signal=ctl.signal,last=0,fresh=!0,timer=null,listeners=0,check=()=>{let now=Date.now();if(signal.aborted||now-last<20)return;last=now;let q=[];try{q=vibeIpc("vibe.signal.poll")||[]}catch{}for(let s of q){if(fresh&&(s==="SIGINT"||s==="SIGQUIT"))continue;globalThis.__vibeInterrupted=s;ctl.abort();break}},loop=()=>vibeTrusted(()=>{timer=null;check();!signal.aborted&&listeners>0&&(timer=_setTimeout(loop,50))});check();fresh=!1;return{get aborted(){return check(),signal.aborted},get reason(){return signal.reason},addEventListener(t,f,o){signal.addEventListener(t,f,o);listeners++;timer===null&&typeof _setTimeout=="function"&&vibeTrusted(()=>{timer=_setTimeout(loop,50)})},removeEventListener(t,f,o){signal.removeEventListener(t,f,o);listeners=Math.max(0,listeners-1);listeners===0&&timer!==null&&(vibeTrusted(()=>_clearTimeout(timer)),timer=null)},throwIfAborted(){check(),signal.throwIfAborted()},dispose(){timer!==null&&vibeTrusted(()=>_clearTimeout(timer));timer=null}}};
-globalThis.__vibeHostCommand=name=>{try{if(!vibeIpc("vibe.commands.host",{name}))return null}catch{return null}return{name,trusted:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));ctx.vibeTerminal&&(options.vibeTty=!0);let r=vibeIpc("process.spawnSync",{command:"/bin/"+name,args:argv,options});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
+globalThis.__vibeHostCommand=name=>{try{if(!vibeIpc("vibe.commands.host",{name}))return null}catch{return null}return{name,trusted:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));ctx.vibeTerminal&&(options.vibeTty=!0);if(ctx.vibeOut)return await globalThis.__vibeOut.child("/bin/"+name,argv,options,ctx);let r=vibeIpc("process.spawnSync",{command:"/bin/"+name,args:argv,options});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
 globalThis.__vibeBackground=(ctx,node)=>{let text=typeof node.sourceText=="string"?node.sourceText.replace(/\s*&\s*$/,""):typeof serializeStatement=="function"?serializeStatement({...node,background:!1}):"",env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);try{let r=vibeIpc("vibe.jobs.spawn",{script:text,cwd:ctx.state.cwd,env});ctx.state.lastBackgroundPid=r.pid;ctx.state.lastExitCode=0;ctx.state.env.set("?","0");return{stdout:"",stderr:r.interactive?"["+r.id+"] "+r.pid+"\n":"",exitCode:0}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeWait=args=>{try{let r=vibeIpc("vibe.jobs.wait",{specs:args.filter(a=>!/^-/.test(a))});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:"dsh: wait: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeAfterExec=(r,sig,bash)=>{sig&&sig.dispose&&sig.dispose();let s=globalThis.__vibeInterrupted;if(!s)return bash&&bash.state&&(bash.state.lastExitCode=r.exitCode),r;globalThis.__vibeInterrupted=void 0;let n={SIGHUP:1,SIGINT:2,SIGQUIT:3,SIGUSR1:10,SIGUSR2:12,SIGPIPE:13,SIGALRM:14,SIGTERM:15}[s]||15;if(s!=="SIGINT"&&s!=="SIGQUIT"){let p=globalThis.process;r.stdout&&p?.stdout.write(r.stdout);r.stderr&&p?.stderr.write(r.stderr);p?.exit?.(128+n)}bash&&bash.state&&(bash.state.lastExitCode=128+n);return{...r,exitCode:128+n}};
@@ -226,11 +226,18 @@ globalThis.__vibeTty={on:!1,buf:"",tty:!0,filters:new Set("cat tac head tail wc 
 run:async function(f){this.on=this.tty;try{return await f()}finally{this.on=!1}},
 poll(wait){if(this.buf){let b=this.buf;return this.buf="",b}let v;if(this.tty)try{v=vibeIpc("vibe.tty.read",{wait})}catch{this.tty=!1}if(!this.tty)try{v=vibeIpc("proc.readStdin")}catch{v=null}return v==null?null:vibeLatin(v)},
 take(ctx,stop){let s="";for(;;){if((ctx.state?ctx.state.signal:ctx.signal)?.aborted)return s;let c=this.poll(200);if(c===null)return s;s+=c;let i=stop===void 0?-1:s.indexOf(stop);if(i>=0)return this.buf=s.slice(i+1),s.slice(0,i+1)}},
-here(ctx,node,stdin){ctx.state.vibeTtyNow=!!ctx.state.vibeTty&&stdin===""&&ctx.state.groupStdin===""&&!node.redirections.some(r=>r.operator[0]==="<"&&!r.fd);ctx.state.vibeTtyBare=ctx.state.vibeTtyNow&&!node.redirections.length&&!node.args.length&&!ctx.substitutionDepth},
+here(ctx,node,stdin,name,args){ctx.state.vibeTtyNow=!!ctx.state.vibeTty&&stdin===""&&ctx.state.groupStdin===""&&!node.redirections.some(r=>r.operator[0]==="<"&&!r.fd);ctx.state.vibeTtyBare=ctx.state.vibeTtyNow&&!node.redirections.length&&!ctx.substitutionDepth;ctx.state.vibeTtyCall=[name,...args]},
 child(){if(this.isChild===void 0)try{this.isChild=!!vibeIpc("vibe.tty.is")}catch{this.isChild=!1}return this.isChild},
 runChild(f){return this.child()?this.run(f):f()},
-ctx(ctx,c,name){ctx.state.vibeTty===!0&&(c.vibeFg=!0);if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!=="")return c;if(!this.filters.has(name))return c.vibeTerminal=!0,c.vibeTtyOut=ctx.state.vibeTtyBare&&/^(sh|dsh|jsh)$/.test(name),c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
+ctx(ctx,c,name){ctx.state.vibeTty===!0&&(c.vibeFg=!0);c.vibeOut=globalThis.__vibeOut.on(ctx);if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!=="")return c;if(!this.filters.has(name))return c.vibeTerminal=!0,c.vibeTtyOut=ctx.state.vibeTtyBare&&/^(sh|dsh|jsh)$/.test(name)&&(a=>a.length===1&&a[0]===name||a.length===2&&a[0]!==name&&a[1]===name)(ctx.state.vibeTtyCall||[]),c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
 read(ctx,prompt,delim){if(!ctx.state.vibeTtyNow)return;ctx.state.vibeTtyNow=!1;prompt&&vibeTrusted(()=>globalThis.process?.stderr?.write(prompt));ctx.state.groupStdin=this.take(ctx,delim)}};
+globalThis.__vibeOut={on:ctx=>!!ctx.state.vibeOut&&!ctx.substitutionDepth,
+write(o,e,bytes){let P=globalThis.process,b=t=>bytes?Uint8Array.from(t,c=>c.charCodeAt(0)&255):t;P&&(o||e)&&vibeTrusted(()=>{o&&P.stdout.write(b(o));e&&P.stderr.write(b(e))})},
+emit(ctx,r){if(!r||!this.on(ctx)||!r.stdout&&!r.stderr)return r;this.write(r.stdout,"",r.stdoutKind==="bytes");this.write("",r.stderr);return{...r,stdout:"",stderr:"",stdoutKind:void 0}},
+async off(ctx,f){let v=ctx.state.vibeOut;if(!v)return f();ctx.state.vibeOut=void 0;try{return await f()}finally{ctx.state.vibeOut=v}},
+hold(ctx,reds,f){return ctx.state.vibeOut&&reds?.some(r=>r.operator.includes(">"))?this.off(ctx,f):f()},
+async child(command,args,options,ctx){let token=vibeIpc("vibe.child.start",{command,args,options}),put=r=>r&&this.write(vibeLatin(r.stdout),vibeLatin(r.stderr),!0);for(let killed=!1;;){!killed&&ctx.signal?.aborted&&(killed=!0,vibeIpc("vibe.child.kill",{token,signal:"SIGTERM"}));let r=vibeIpc("vibe.child.wait",{token,wait:50});if(r)return put(r),{stdout:"",stderr:"",exitCode:r.status};put(vibeIpc("vibe.child.read",{token}));await new Promise(f=>_setTimeout(f,0))}}};
+globalThis.__vibeConsole=(c,flush)=>{let w={};for(let k of Object.keys(c))w[k]=(...a)=>{let r=c[k](...a);return flush(),r};return w};
 globalThis.__vibeNode=(ctx,stdin,err)=>{let g=globalThis,P=g.process,st=null;try{st=P&&P.stdin}catch{}let live=new Set,o={st:g.setTimeout,si:g.setInterval,ct:g.clearTimeout,ci:g.clearInterval,exit:P&&P.exit},failed=!1,code=0,stopped=!1,ev=["data","end"],before=st?ev.map(e=>st.listeners?st.listeners(e):[]):[],ended=!1,
 guard=(f,a)=>{if(stopped)return;try{typeof f=="function"&&f(...a)}catch(e){if(e&&e.vibeExit!==void 0)code=e.vibeExit;else err((e&&e.stack||String(e))+"\n"),code=1;failed=!0}},
 wants=()=>!ended&&!!st&&ev.some((e,i)=>(st.listeners?st.listeners(e).length:0)>before[i].length),
@@ -251,7 +258,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'opts={cwd:dshCwdState,stdin,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=await bash.exec(script,opts),',
-		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
+		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
 	],
 	[
 		'return{stdout:`-rw-r--r-- 1 user user ${sizeStr} ${dateStr} ${path2}${fileSuffix}\n`,stderr:"",exitCode:0}',
@@ -296,7 +303,7 @@ const shellPatches: Array<[string, string]> = [
 		// given no file): just-bash takes stdin as a string, so a command whose
 		// stdin is the terminal reads it when it first asks, up to ^D or ^C.
 		'signal:options?.signal,extraArgs:options?.args}',
-		'signal:options?.signal,vibeTty:options?.vibeTty,extraArgs:options?.args}',
+		'signal:options?.signal,vibeTty:options?.vibeTty,vibeOut:options?.vibeOut,extraArgs:options?.args}',
 	],
 	[
 		'try{exitCode=await runOnce(bash,script,"")}',
@@ -316,7 +323,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'cmdResult=await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd)',
-		'cmdResult=(globalThis.__vibeTty.here(this.ctx,node,stdin),await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd))',
+		'cmdResult=(globalThis.__vibeTty.here(this.ctx,node,stdin,commandName,args),await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd))',
 	],
 	[
 		'guardedCmdCtx=createDefenseAwareCommandContext(cmdCtx,commandName);',
@@ -342,7 +349,7 @@ const shellPatches: Array<[string, string]> = [
 		// stdin reads the typed lines as it asks for them (jobControl.ts
 		// ttyOwner); a bare nested shell also writes to the terminal.
 		'stdin.length>0&&(options.stdin=toBytes(stdin));let response=ipc.send({f:"process.spawnSync"',
-		'stdin.length>0&&(options.stdin=toBytes(stdin));ctx.vibeTerminal&&(options.vibeTty=!0,ctx.vibeTtyOut&&(options.vibeTtyOut=!0));let response=ipc.send({f:"process.spawnSync"',
+		'stdin.length>0&&(options.stdin=toBytes(stdin));ctx.vibeTerminal&&(options.vibeTty=!0,ctx.vibeTtyOut&&(options.vibeTtyOut=!0));if(ctx.vibeOut&&!options.vibeTtyOut)try{return await globalThis.__vibeOut.child(`/bin/${name}`,argv,options,ctx)}catch(e){return{stdout:"",stderr:`${name}: ${e&&e.message||e}\n`,exitCode:127}}let response=ipc.send({f:"process.spawnSync"',
 	],
 	[
 		// sh -c and sh FILE started that way: the script's commands read the
@@ -364,15 +371,15 @@ const shellPatches: Array<[string, string]> = [
 	// child sleep stopped by ^Z would let the rest of bash -c run on.
 	[
 		'return await ctx.exec(scriptToRun,{env:positionalEnv,cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal})',
-		'return await ctx.exec(scriptToRun,{env:positionalEnv,cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,vibeTty:ctx.vibeTerminal&&2})',
+		'return await ctx.exec(scriptToRun,{env:positionalEnv,cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,vibeTty:ctx.vibeTerminal&&2,vibeOut:ctx.vibeOut})',
 	],
 	[
 		'replaceEnv:!0,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,args:cmdArgs})',
-		'replaceEnv:!0,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,vibeTty:ctx.vibeTerminal&&2,args:cmdArgs})',
+		'replaceEnv:!0,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,vibeTty:ctx.vibeTerminal&&2,vibeOut:ctx.vibeOut,args:cmdArgs})',
 	],
 	[
 		'{env:mapToRecord(ctx.env),cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,args:commandArgs.slice(1)}',
-		'{env:mapToRecord(ctx.env),cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,vibeTty:ctx.vibeTerminal&&2,args:commandArgs.slice(1)}',
+		'{env:mapToRecord(ctx.env),cwd:ctx.cwd,stdin:ctx.stdin,stdinKind:"bytes",signal:ctx.signal,vibeTty:ctx.vibeTerminal&&2,vibeOut:ctx.vibeOut,args:commandArgs.slice(1)}',
 	],
 	[
 		// ^C reaches the command timeout runs (it had only timeout's own signal).
@@ -381,7 +388,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'{cwd:ctx.cwd,signal:controller.signal,stdin:ctx.stdin,stdinKind:"bytes",args:commandArgs.slice(1)}',
-		'{cwd:ctx.cwd,signal:controller.signal,stdin:ctx.stdin,stdinKind:"bytes",vibeTty:ctx.vibeTerminal&&2,args:commandArgs.slice(1)}',
+		'{cwd:ctx.cwd,signal:controller.signal,stdin:ctx.stdin,stdinKind:"bytes",vibeTty:ctx.vibeTerminal&&2,vibeOut:ctx.vibeOut,args:commandArgs.slice(1)}',
 	],
 	[
 		// Pyodide takes stdin as one string when the code starts, so python3
@@ -401,7 +408,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'g2.console=captureConsole;try{let wrapped=',
-		'g2.console=captureConsole;try{vloop=globalThis.__vibeNode(vctx,stdin,t=>stderrBuf+=t);let wrapped=',
+		'g2.console=captureConsole;try{let vflush=()=>{if(!vctx?.vibeOut)return;let o=stdoutBuf,e=stderrBuf;stdoutBuf=stderrBuf="",globalThis.__vibeOut.write(o,e)};vctx?.vibeOut&&(g2.console=globalThis.__vibeConsole(captureConsole,vflush));vloop=globalThis.__vibeNode(vctx,stdin,t=>{stderrBuf+=t,vflush()});let wrapped=',
 	],
 	[
 		// The code's promise comes back unsettled (in a box, as an async
@@ -430,6 +437,27 @@ const shellPatches: Array<[string, string]> = [
 		// reaching JavaScript; dsh's user runs JavaScript anyway (node -e).
 		'jbFs=new TfsFs,bash=new Bash({fs:jbFs,',
 		'jbFs=new TfsFs,bash=new Bash({defenseInDepth:!1,processInfo:{pid:Number(globalThis.process?.pid)||1,ppid:Number(globalThis.process?.ppid)||0,uid:1000,gid:1000},fs:jbFs,',
+	],
+	// Output used to reach the terminal only when the whole line ended (and ^C
+	// dropped it). Each pipeline's output is written as soon as it finishes,
+	// unless something captures it: a pipe to a later stage, $(...), or an
+	// output redirection of the command, its compound or its function.
+	[
+		'let exitCode=0,stdoutKind2,lastExecutedIndex=-1,lastPipelineNegated=!1;',
+		'stderr=globalThis.__vibeOut.emit(this.ctx,{stdout:"",stderr}).stderr;let exitCode=0,stdoutKind2,lastExecutedIndex=-1,lastPipelineNegated=!1;',
+	],
+	['let result2=await this.executePipeline(pipeline);', 'let result2=globalThis.__vibeOut.emit(this.ctx,await this.executePipeline(pipeline));'],
+	[
+		'try{result2=await executeCommand2(command,stdin)}catch(error){if(error instanceof BadSubstitutionError)',
+		'try{result2=await(isLast?executeCommand2(command,stdin):globalThis.__vibeOut.off(ctx,()=>executeCommand2(command,stdin)))}catch(error){if(error instanceof BadSubstitutionError)',
+	],
+	[
+		'async executeCommand(node,stdin){switch(',
+		'async executeCommand(node,stdin){return globalThis.__vibeOut.hold(this.ctx,node.redirections,()=>this.vibeCommand(node,stdin))}async vibeCommand(node,stdin){switch(',
+	],
+	[
+		'execResult=await ctx.executeCommand(func.body,effectiveStdin);',
+		'execResult=await globalThis.__vibeOut.hold(ctx,func.redirections,()=>ctx.executeCommand(func.body,effectiveStdin));',
 	],
 ];
 const patchShellSource = (source: string, command: string): string => {

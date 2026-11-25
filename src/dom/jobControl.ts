@@ -710,6 +710,17 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			};
 			answer();
 		},
+		// the output a running child wrote since the last read, so dsh can
+		// write it as it comes instead of when the child ends
+		'vibe.child.read': (m, send) => {
+			const entry = started.get(Number(m['token']));
+			if (!entry || entry.shell !== shell || !entry.job || entry.result) {
+				send({ value: null });
+				return;
+			}
+			const output = drainOutput(entry.job);
+			send({ value: output.stdout.length || output.stderr.length ? { stdout: Array.from(output.stdout), stderr: Array.from(output.stderr) } : null });
+		},
 		'vibe.child.kill': (m, send) => {
 			const entry = started.get(Number(m['token']));
 			const child = entry?.shell === shell && entry.job ? internals.processes.get(entry.job.pid) : undefined;
