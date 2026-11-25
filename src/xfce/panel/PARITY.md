@@ -71,3 +71,25 @@ Firefox fell back to the legacy shell (no matching exception captured).
 Private .parity/panel-context/results contains failure diagnostics. There
 are zero successful pairs, not zero pixel differences. Panel-side watcher
 is implemented; the vgtk StatusNotifier bus adapter remains required.
+
+## WASM default and uninstall smoke (private branch)
+
+Defaults 0051186 and patches ad2a7a0 were built with the actual cached
+upstream Whisker 2.10.1 and Docklike 0.5.1 objects. Both changed objects
+compiled; saved session links rebuilt gtk-shell and wrapper-2.0 with
+only the corresponding changed object. The private site used appfinder
+0b44fef (uninstall command) and 60a29ba (Garcon Web Apps category).
+
+Headed Chromium and Firefox, DPR 1: the new WASM panel booted, a real
+local test web app installed via App Manager and both its guest desktop
+file and PNG existed. In Whisker, built-in Web Browser offered Hide
+Application but no Uninstall Application; the installed web app offered
+Uninstall Application. Cancel preserved both files and catalog identity.
+Confirm removed both files and catalog identity, and reopening Whisker
+removed the Web Apps category. Firefox showed the installed app without
+restart. Chromium initially failed to show it and required a panel
+restart, which also exposed overlapping legacy and native panels.
+These are not parity passes. Docklike click smoke and bundled demo
+eligibility are unverified; user WASM uninstall resolver was not yet
+present in appfinder's 9f3d524. Evidence is private
+.parity/uninstall-smoke/results and chromium.log/firefox.log.
