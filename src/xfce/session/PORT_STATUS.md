@@ -36,7 +36,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 164 translated browser paths, 241 not done.
+Inventory: 405 functions, 165 translated browser paths, 240 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -300,7 +300,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_set_state` (DONE)
 - [ ] `xfsm_manager_new` (NOT DONE)
 - [ ] `xfsm_manager_startup` (NOT DONE)
-- [ ] `xfsm_manager_restore_active_workspace` (NOT DONE)
+- [x] `xfsm_manager_restore_active_workspace` (DONE)
 - [ ] `xfsm_run_discard_command` (NOT DONE)
 - [ ] `xfsm_manager_handle_failed_properties` (NOT DONE)
 - [ ] `xfsm_manager_choose_session` (NOT DONE)

@@ -37,6 +37,13 @@ test('atomic session storage preserves other groups and refuses corrupt data', a
 	assert.equal(parsed.getInteger('Session: Default', 'Screen0_ActiveWorkspace'), 2);
 	assert.equal(parsed.getInteger('Session: Other', 'LastAccess'), 20);
 	assert.deepEqual((await store.loadSession('Default'))[0].getStrv('RestartCommand'), ['prog', 'arg,1']);
+	const activated = [];
+	const windows = { listWorkspaces: () => [{id:0},{id:1},{id:2}], activateWorkspace: async id => activated.push(id) };
+	await store.restoreActiveWorkspace('Default', windows);
+	await store.restoreActiveWorkspace('Other', windows);
+	await store.restoreActiveWorkspace('Missing', windows);
+	await store.restoreActiveWorkspace('Default', {...windows,listWorkspaces:()=>[{id:0}]});
+	assert.deepEqual(activated,[2,1]);
 	files.set(path, new TextEncoder().encode('not a keyfile'));
 	await assert.rejects(store.storeSession('Other', [p], [], 0), /Invalid/);
 	assert.equal(new TextDecoder().decode(files.get(path)), 'not a keyfile');

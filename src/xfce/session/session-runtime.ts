@@ -152,7 +152,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		if (authorityWritten) await services.fs.unlink(authority);
 	};
 	try {
-		manager.pendingProperties.push(...await store.loadSession(sessionName));
+		const saved = await store.loadSession(sessionName);
+		manager.pendingProperties.push(...saved);
 		await services.fs.writeFileAtomic(authority, iceAuthority(networkId, cookie));
 		authorityWritten = true;
 		unlisten = await host.listenNativeIce(path, info => {
@@ -177,6 +178,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		}, inhibitors);
 		await dbus.start();
 		await startup.restore();
+		if (saved.length) await store.restoreActiveWorkspace(sessionName, services.windows);
 		services.session = actions;
 		return {
 			receive: message => dialog.receive(message),

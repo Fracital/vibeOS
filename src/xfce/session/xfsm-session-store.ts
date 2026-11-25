@@ -3,7 +3,7 @@
 // xfsm-manager.c xfsm_manager_{load,store}_session.
 // The display basename is injected by the runtime, so the same cache file
 // can be used by the wasm session. No host filesystem access.
-import type { FileSystem } from '../../vgtk/platform/types';
+import type { FileSystem, WindowList } from '../../vgtk/platform/types';
 import { XfsmKeyFile } from './xfsm-key-file.ts';
 import { XfsmProperties } from './xfsm-properties.ts';
 
@@ -53,6 +53,16 @@ export class XfsmSessionStore {
 			if (client) properties.push(client);
 		}
 		return properties;
+	}
+
+	// xfsm_manager_restore_active_workspace: a browser session has one
+	// workspace group. Restore after the window manager and clients start.
+	async restoreActiveWorkspace(sessionName: string, windows: Pick<WindowList, 'listWorkspaces' | 'activateWorkspace'>): Promise<void> {
+		const file = await this.openKeyFile(true);
+		const workspace = file?.getInteger('Session: ' + sessionName, 'Screen0_ActiveWorkspace');
+		if (workspace === undefined || workspace < 0) return;
+		const target = windows.listWorkspaces()[workspace];
+		if (target) await windows.activateWorkspace(target.id);
 	}
 
 	storeSession(sessionName: string, properties: XfsmProperties[], workspaces: number[], lastAccess = Date.now()): Promise<void> {
