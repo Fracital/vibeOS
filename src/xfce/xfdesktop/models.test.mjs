@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ImageStyle, CyclePeriod, ColorStyle } from './backdrop/types.ts';
 import { XfdesktopBackdropCycler } from './backdrop/xfdesktop-backdrop-cycler.ts';
-import { loaderClosed, loaderSizePrepared } from './backdrop/xfdesktop-backdrop-renderer.ts';
+import { createGradient, loaderClosed, loaderSizePrepared } from './backdrop/xfdesktop-backdrop-renderer.ts';
 import { buildPropertyPrefix, createBackdrop } from './backdrop/xfdesktop-backdrop-manager.ts';
 import { buildGridParams, Gravity, XfdesktopIconView } from './icon-view.ts';
 import { XfdesktopFileIconModelFilter } from './file-icons/xfdesktop-file-icon-model-filter.ts';
@@ -474,4 +474,12 @@ test('GApplication registration owns bus name, routes actions and unregisters cl
 	await dispose();
 	assert.equal(handlers.size, 0);
 	assert.deepEqual(calls.at(-1), ['release', 'org.xfce.xfdesktop']);
+});
+
+test('dithered horizontal and vertical gradients match the C reference with musl rand_r', () => {
+	const color1 = [0.1, 0.2, 0.3, 0.5], color2 = [0.8, 0.6, 0.4, 0.2];
+	const horizontal = [26,51,79,255,109,93,85,255,150,113,92,255,184,138,100,255,25,51,79,255,109,93,85,255,150,113,92,255,183,138,99,255,25,50,78,255,109,93,86,255,150,113,92,255,183,138,100,255];
+	const vertical = [26,51,79,255,26,51,79,255,25,50,79,255,25,51,79,255,119,102,88,255,120,103,88,255,120,103,88,255,120,102,88,255,172,127,97,255,172,127,97,255,172,127,97,255,172,127,97,255];
+	assert.deepEqual([...createGradient(color1, color2, 4, 3, ColorStyle.HorizGradient)], horizontal);
+	assert.deepEqual([...createGradient(color1, color2, 4, 3, ColorStyle.VertGradient)], vertical);
 });

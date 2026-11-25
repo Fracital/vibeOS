@@ -57,6 +57,8 @@ class XfdesktopMonitorView {
 	private readonly selection = new IconSelection();
 	private readonly abort = new AbortController();
 	private frame?: DesktopFrame;
+	private backdrop?: DesktopBackdrop;
+	private backdropGeometry = '';
 	private mouseX = 0;
 	private mouseY = 0;
 	private keyboardFocus = false;
@@ -124,6 +126,7 @@ class XfdesktopMonitorView {
 			left: (monitor.workarea.x - monitor.x) + 'px', top: (monitor.workarea.y - monitor.y) + 'px',
 			width: monitor.workarea.width + 'px', height: monitor.workarea.height + 'px',
 		});
+		this.applyBackdrop();
 		this.selection.setItems(frame.icons);
 		const ids = new Set(frame.icons.map(icon => icon.id));
 		for (const [id, cell] of this.cells) {
@@ -167,6 +170,22 @@ class XfdesktopMonitorView {
 			});
 		}
 		this.updateSelection();
+	}
+
+	setBackdrop(backdrop: DesktopBackdrop): void {
+		this.backdrop = backdrop;
+		this.backdropGeometry = '';
+		this.applyBackdrop();
+	}
+
+	private applyBackdrop(): void {
+		if (!this.backdrop || !this.frame) return;
+		const { monitor } = this.frame;
+		const geometry = monitor.width + ':' + monitor.height + ':' + monitor.scale;
+		if (this.backdropGeometry === geometry) return;
+		renderBackdrop(this.element, this.backdrop.frame, monitor.width, monitor.height, monitor.scale);
+		this.backdropGeometry = geometry;
+		this.owner.send('backdrop-ack', { monitorId: this.backdrop.monitorId, token: this.backdrop.token, revision: this.backdrop.frame.revision });
 	}
 
 	private cellFromTarget(target: EventTarget | null): Cell | undefined {
@@ -447,8 +466,7 @@ export class XfdesktopView implements ViewProgram {
 			case 'desktop-backdrop': {
 				const payload = message.payload as unknown as DesktopBackdrop;
 				const monitor = this.getMonitor(payload.monitorId);
-				renderBackdrop(monitor.element, payload.frame);
-				this.send('backdrop-ack', { monitorId: payload.monitorId, token: payload.token, revision: payload.frame.revision });
+				monitor.setBackdrop(payload);
 				break;
 			}
 			case 'desktop-remove': {
