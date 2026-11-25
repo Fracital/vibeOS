@@ -185,6 +185,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				else if (argv.includes('--logout')) await direct.invoke('logout');
 				else if (argv.includes('--suspend')) await direct.invoke('suspend');
 				else if (argv.includes('--hibernate')) await direct.invoke('hibernate');
+				else if (argv.includes('--lock')) await direct.invoke('lock');
+				else if (argv.includes('--switch-user')) await direct.invoke('switch-user');
 				else if (argv.length === 1) await showDialog();
 				else throw new Error('Unsupported session logout arguments');
 			},
