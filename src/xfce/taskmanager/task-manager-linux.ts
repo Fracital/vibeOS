@@ -1,0 +1,197 @@
+// xfce4-taskmanager 1.6.0, src/task-manager-linux.c and task-manager.h.
+// Release SHA-256: 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
+// Copyright (c) 2008-2010 Mike Massonnet, 2006 Johannes Zellner.
+// GPL-2.0-or-later; see COPYING.
+// get_pagesize uses the vibeOS /proc ABI (65536 bytes, as in Emscripten).
+
+export interface ProcFs {
+	readFile(path: string): Promise<Uint8Array>;
+	readDir(path: string): Promise<string[]>;
+}
+
+export interface Task {
+	uid: number;
+	pid: number;
+	ppid: number;
+	name: string;
+	cmdline: string;
+	state: string;
+	cpuUser: number;
+	cpuSystem: number;
+	vsz: number;
+	rss: number;
+	prio: number;
+	groupCpuUser: number;
+	groupCpuSystem: number;
+	groupVsz: number;
+	groupRss: number;
+}
+
+export interface MemoryUsage {
+	memoryTotal: number;
+	memoryAvailable: number;
+	memoryFree: number;
+	memoryCache: number;
+	memoryBuffers: number;
+	swapTotal: number;
+	swapFree: number;
+}
+
+export interface CpuUsage {
+	cpuCount: number;
+	cpuUser: number;
+	cpuSystem: number;
+}
+
+const decoder = new TextDecoder();
+
+export class TaskManagerLinux {
+	private cpuCount = 0;
+	private jiffiesTotalDelta = 0;
+	private jiffiesUser = 0;
+	private jiffiesSystem = 0;
+	private jiffiesTotal = 0;
+	private hashCpuUser = new Map<number, number>();
+	private hashCpuSystem = new Map<number, number>();
+
+	constructor(private readonly fs: ProcFs) {}
+
+	async getMemoryUsage(): Promise<MemoryUsage | undefined> {
+		let text: string;
+		try {
+			text = decoder.decode(await this.fs.readFile('/proc/meminfo'));
+		} catch {
+			return undefined;
+		}
+		const values = new Map<string, number>();
+		for (const line of text.split('\n')) {
+			const match = /^(MemTotal|MemFree|MemAvailable|Cached|Buffers|SwapTotal|SwapFree):\s+(\d+)\s+kB/.exec(line);
+			if (match && !values.get(match[1])) values.set(match[1], Number(match[2]) * 1024);
+		}
+		const memoryTotal = values.get('MemTotal') ?? 0;
+		const memoryFree = values.get('MemFree') ?? 0;
+		const memoryCache = values.get('Cached') ?? 0;
+		const memoryBuffers = values.get('Buffers') ?? 0;
+		const memoryAvailable = values.get('MemAvailable') || memoryFree + memoryCache + memoryBuffers;
+		return {
+			memoryTotal, memoryAvailable, memoryFree, memoryCache, memoryBuffers,
+			swapTotal: values.get('SwapTotal') ?? 0,
+			swapFree: values.get('SwapFree') ?? 0,
+		};
+	}
+
+	async getCpuUsage(): Promise<CpuUsage | undefined> {
+		let lines: string[];
+		try {
+			lines = decoder.decode(await this.fs.readFile('/proc/stat')).split('\n');
+		} catch {
+			return undefined;
+		}
+		const match = /^cpu\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/.exec(lines[0]);
+		if (!match) return undefined;
+		const [, user, userNice, system, idle] = match.map(Number);
+		if (this.cpuCount === 0) {
+			for (const line of lines.slice(1)) {
+				if (!/^cpu\d+\s/.test(line)) break;
+				this.cpuCount++;
+			}
+			if (this.cpuCount === 0) this.cpuCount = 1;
+		}
+		const jiffiesUserOld = this.jiffiesUser;
+		const jiffiesSystemOld = this.jiffiesSystem;
+		const jiffiesTotalOld = this.jiffiesTotal;
+		this.jiffiesUser = user + userNice;
+		this.jiffiesSystem = system;
+		this.jiffiesTotal = this.jiffiesUser + this.jiffiesSystem + idle;
+		let cpuUser = 0;
+		let cpuSystem = 0;
+		if (this.jiffiesTotal > jiffiesTotalOld) {
+			this.jiffiesTotalDelta = this.jiffiesTotal - jiffiesTotalOld;
+			cpuUser = (this.jiffiesUser - jiffiesUserOld) * 100 / this.jiffiesTotalDelta;
+			cpuSystem = (this.jiffiesSystem - jiffiesSystemOld) * 100 / this.jiffiesTotalDelta;
+		}
+		return { cpuCount: this.cpuCount, cpuUser, cpuSystem };
+	}
+
+	private async getTaskCmdline(task: Task): Promise<boolean> {
+		try {
+			const bytes = (await this.fs.readFile(`/proc/${task.pid}/cmdline`)).subarray(0, 1023);
+			task.cmdline = decoder.decode(bytes).replace(/\0/g, ' ').replace(/ $/, '');
+			if (bytes.length === 0) task.cmdline = `[${task.name}]`;
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	private getCpuPercent(pid: number, jiffiesUser: number, jiffiesSystem: number): [number, number] {
+		const jiffiesUserOld = this.hashCpuUser.get(pid) ?? 0;
+		const jiffiesSystemOld = this.hashCpuSystem.get(pid) ?? 0;
+		this.hashCpuUser.set(pid, jiffiesUser);
+		this.hashCpuSystem.set(pid, jiffiesSystem);
+		if (jiffiesUser < jiffiesUserOld || jiffiesSystem < jiffiesSystemOld) return [0, 0];
+		if (this.cpuCount > 0 && this.jiffiesTotalDelta > 0) {
+			return [
+				(jiffiesUser - jiffiesUserOld) * 100 / this.jiffiesTotalDelta,
+				(jiffiesSystem - jiffiesSystemOld) * 100 / this.jiffiesTotalDelta,
+			];
+		}
+		return [0, 0];
+	}
+
+	private async getTaskDetails(pid: number): Promise<Task | undefined> {
+		try {
+			const buffer = decoder.decode(await this.fs.readFile(`/proc/${pid}/stat`));
+			const p1 = buffer.indexOf('(');
+			const p2 = buffer.lastIndexOf(')');
+			if (p1 < 0 || p2 <= p1 || Number(buffer.slice(0, p1).trim()) !== pid) return undefined;
+			const fields = buffer.slice(p2 + 1).trim().split(/\s+/);
+			if (fields.length < 22) return undefined;
+			// fields[0] is stat field 3 (state), since comm may contain spaces and parentheses.
+			const [ppid, jiffiesUser, jiffiesSystem, prio, vsz, pages] = [1, 11, 12, 16, 20, 21].map(i => Number(fields[i]));
+			if (![ppid, jiffiesUser, jiffiesSystem, prio, vsz, pages].every(Number.isFinite)) return undefined;
+			const [cpuUser, cpuSystem] = this.getCpuPercent(pid, jiffiesUser, jiffiesSystem);
+			const task: Task = {
+				pid, ppid, name: buffer.slice(p1 + 1, p2), cmdline: '', state: fields[0],
+				uid: 0, cpuUser, cpuSystem, vsz, rss: pages * 65536, prio,
+				groupCpuUser: 0, groupCpuSystem: 0, groupVsz: 0, groupRss: 0,
+			};
+			const status = decoder.decode(await this.fs.readFile(`/proc/${pid}/status`));
+			const uids = /^Uid:\s+(\d+)\s+(\d+)/m.exec(status);
+			if (uids) task.uid = Number(uids[2]);
+			if (!await this.getTaskCmdline(task)) return undefined;
+			return task;
+		} catch {
+			// proc entries can disappear between readdir and the individual reads.
+			return undefined;
+		}
+	}
+
+	async getTaskList(): Promise<Task[] | undefined> {
+		let names: string[];
+		try {
+			names = await this.fs.readDir('/proc');
+		} catch {
+			return undefined;
+		}
+		const tasks: Task[] = [];
+		for (const name of names) {
+			if (!/^\d+$/.test(name)) continue;
+			const pid = Number(name);
+			if (pid <= 0) continue;
+			const task = await this.getTaskDetails(pid);
+			if (task) tasks.push(task);
+		}
+		tasks.sort((a, b) => a.pid - b.pid);
+		return tasks;
+	}
+
+	async pidIsSleeping(pid: number): Promise<boolean> {
+		try {
+			const status = decoder.decode(await this.fs.readFile(`/proc/${pid}/status`));
+			return /^State:\s+T/m.test(status);
+		} catch {
+			return false;
+		}
+	}
+}
