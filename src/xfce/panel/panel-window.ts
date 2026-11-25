@@ -31,6 +31,7 @@ enum EdgeGravity {
 }
 
 const snapDistance = 10;
+export const handleSizeTotal = 13;
 const clamp = (value: number, low: number, high: number): number =>
 	value > high ? high : value < low ? low : value;
 
@@ -44,6 +45,90 @@ export class PanelWindow {
 	length = 0.10;
 	autohideBehavior = AutohideBehavior.Never;
 	strutsEnabled = true;
+	positionLocked = false;
+	lengthAdjust = true;
+	grabTime = 0;
+	grabX = 0;
+	grabY = 0;
+
+	getPositionProperty(): string {
+		return 'p=' + this.snapPosition + ';x=' + this.baseX + ';y=' + this.baseY;
+	}
+
+	// panel_window_motion_notify_event, Broadway seat-grab path (77ccfb0).
+	motionNotifyEvent(pointerX: number, pointerY: number): boolean {
+		if (this.grabTime === 0) return false;
+		const windowX = clamp(pointerX - this.grabX, this.area.x, this.area.x + this.area.width - this.alloc.width);
+		const windowY = clamp(pointerY - this.grabY, this.area.y, this.area.y + this.area.height - this.alloc.height);
+		this.grabX = clamp(pointerX - windowX, 0, this.alloc.width);
+		this.grabY = clamp(pointerY - windowY, 0, this.alloc.height);
+		this.baseX = windowX + Math.trunc(this.alloc.width / 2);
+		this.baseY = windowY + Math.trunc(this.alloc.height / 2);
+		this.alloc.x = windowX;
+		this.alloc.y = windowY;
+		this.snapPosition = this.getSnapPosition();
+		return true;
+	}
+
+	buttonPressEvent(button: number, modifiers: boolean, x: number, y: number, time: number): boolean {
+		if (button !== 1 || modifiers || this.positionLocked || this.grabTime !== 0) return false;
+		this.grabTime = time || 1;
+		this.grabX = x;
+		this.grabY = y;
+		return true;
+	}
+
+	buttonReleaseEvent(): boolean {
+		if (this.grabTime === 0) return false;
+		this.grabTime = 0;
+		return true;
+	}
+
+	getPreferredWidth(child: { minimum: number; natural: number }) {
+		let extra = !this.positionLocked && this.horizontal ? 2 * handleSizeTotal : 0;
+		const borders = this.screenUpdateBorders();
+		if (borders & PanelBorders.Left) extra++;
+		if (borders & PanelBorders.Right) extra++;
+		let minimum = child.minimum + extra;
+		let natural = child.natural + extra;
+		if (this.horizontal) {
+			if (!this.lengthAdjust) minimum = natural = extra;
+			const length = Math.trunc(this.area.width * this.length);
+			minimum = clamp(minimum, length, this.area.width);
+			natural = clamp(natural, length, this.area.width);
+		}
+		return { minimum, natural };
+	}
+
+	getPreferredHeight(child: { minimum: number; natural: number }) {
+		let extra = !this.positionLocked && !this.horizontal ? 2 * handleSizeTotal : 0;
+		const borders = this.screenUpdateBorders();
+		if (borders & PanelBorders.Top) extra++;
+		if (borders & PanelBorders.Bottom) extra++;
+		let minimum = child.minimum + extra;
+		let natural = child.natural + extra;
+		if (!this.horizontal) {
+			if (!this.lengthAdjust) minimum = natural = extra;
+			const length = Math.trunc(this.area.height * this.length);
+			minimum = clamp(minimum, length, this.area.height);
+			natural = clamp(natural, length, this.area.height);
+		}
+		return { minimum, natural };
+	}
+
+	childAllocation(): Rectangle {
+		const child = { x: 0, y: 0, width: this.alloc.width, height: this.alloc.height };
+		const borders = this.screenUpdateBorders();
+		if (borders & PanelBorders.Left) { child.x++; child.width--; }
+		if (borders & PanelBorders.Top) { child.y++; child.height--; }
+		if (borders & PanelBorders.Right) child.width--;
+		if (borders & PanelBorders.Bottom) child.height--;
+		if (!this.positionLocked) {
+			if (this.horizontal) { child.x += handleSizeTotal; child.width -= 2 * handleSizeTotal; }
+			else { child.y += handleSizeTotal; child.height -= 2 * handleSizeTotal; }
+		}
+		return child;
+	}
 
 	get horizontal(): boolean {
 		return this.mode === 0;

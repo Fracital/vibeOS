@@ -1,0 +1,186 @@
+// xfce4-panel e801d6e2, panel/panel-window.c and panel-base-window.c.
+// View adapter for the upstream geometry. Broadway seat grab becomes pointer
+// capture; persistence is sent only on release. Autohide, image background,
+// menus and multi-monitor drag remain pending.
+import { GtkContainer, GtkWidget, type DisplayHost, type MonitorInfo, type DockStrut } from '../../vgtk/index.ts';
+import { PanelWindow, PanelBorders, StrutsEdge } from './panel-window.ts';
+import { PanelItembar, ChildOption } from './panel-itembar.ts';
+
+export class PanelItembarView extends GtkContainer {
+	readonly model = new PanelItembar();
+	private readonly items = new Map<number, { widget: GtkWidget; option: ChildOption }>();
+
+	constructor() {
+		super({ visible: true }, 'box');
+		this.addCssClass('panel-itembar');
+		this.element.style.position = 'relative';
+	}
+
+	insert(id: number, widget: GtkWidget, option: ChildOption): void {
+		if (this.items.has(id)) throw new Error('Duplicate panel plugin ' + id);
+		this.items.set(id, { widget, option });
+		this.add(widget);
+	}
+
+	measureChildren(): void {
+		this.model.children = Array.from(this.items, ([id, { widget, option }]) => {
+			const length = this.model.horizontal ? widget.getPreferredWidth() : widget.getPreferredHeight();
+			return { id, option, visible: widget.getProperty<boolean>('visible'), minimumLength: length.minimum, naturalLength: length.natural, row: 0 };
+		});
+	}
+
+	override getPreferredWidth() { return this.model.getPreferredWidth(); }
+	override getPreferredHeight() { return this.model.getPreferredHeight(); }
+	override sizeAllocate(rect: { x: number; y: number; width: number; height: number }): void {
+		super.sizeAllocate(rect);
+		const result = this.model.sizeAllocate({ ...rect, x: 0, y: 0 });
+		for (const child of result.children) this.items.get(child.id)?.widget.sizeAllocate(child.rect);
+	}
+}
+
+export class PanelWindowView extends GtkContainer {
+	readonly model = new PanelWindow();
+	readonly itembar = new PanelItembarView();
+	private readonly handles: GtkWidget[] = [];
+	private unmount: (() => void) | undefined;
+	private lastStrut = '';
+	private pointer: number | null = null;
+
+	constructor(
+		readonly id: string,
+		private readonly display: DisplayHost,
+		private monitor: MonitorInfo,
+		private readonly positionChanged: (value: string) => void,
+	) {
+		super({ visible: true, name: 'XfcePanelWindow' }, 'window');
+		this.addCssClass('xfce4-panel');
+		this.addCssClass('panel');
+		this.addCssClass('background');
+		this.add(this.itembar);
+		this.model.area = monitor;
+		for (let i = 0; i < 2; i++) {
+			const handle = new GtkWidget({ visible: true }, 'widget');
+			handle.addCssClass('panel-handle');
+			handle.element.style.cursor = 'move';
+			handle.element.style.touchAction = 'none';
+			this.add(handle);
+			this.handles.push(handle);
+			handle.connect('button-press-event', (_, arg) => this.press(arg as PointerEvent));
+			handle.connect('motion-notify-event', (_, arg) => this.motion(arg as PointerEvent));
+			handle.connect('button-release-event', (_, arg) => this.release(arg as PointerEvent));
+			handle.element.addEventListener('lostpointercapture', () => this.finish());
+			handle.element.addEventListener('pointercancel', () => this.finish());
+		}
+		this.unmount = display.mountDock(id, this.element, monitor.id);
+	}
+
+	updateMonitor(monitor: MonitorInfo): void {
+		if (monitor.id !== this.monitor.id) {
+			this.display.clearStrut(this.id);
+			this.unmount?.();
+			this.lastStrut = '';
+			this.unmount = this.display.mountDock(this.id, this.element, monitor.id);
+		}
+		this.monitor = monitor;
+		this.model.area = monitor;
+		this.relayout();
+	}
+
+	relayout(): void {
+		const model = this.model;
+		this.itembar.model.mode = model.mode;
+		this.itembar.measureChildren();
+		const width = model.getPreferredWidth(this.itembar.getPreferredWidth()).natural;
+		const height = model.getPreferredHeight(this.itembar.getPreferredHeight()).natural;
+		model.alloc = model.sizeAllocateSetXy(width, height);
+		this.sizeAllocate(model.alloc);
+		const borders = model.screenUpdateBorders();
+		for (const [name, bit] of [['left', PanelBorders.Left], ['right', PanelBorders.Right], ['top', PanelBorders.Top], ['bottom', PanelBorders.Bottom]] as const)
+			this.element.style.setProperty('border-' + name + '-width', borders & bit ? '1px' : '0px');
+		this.itembar.sizeAllocate(model.childAllocation());
+		this.drawHandles();
+		this.screenStrutsSet();
+	}
+
+	private drawHandles(): void {
+		const { width, height } = this.model.alloc;
+		const horizontal = this.model.horizontal;
+		for (let i = 0; i < this.handles.length; i++) {
+			const handle = this.handles[i];
+			handle.setVisible(!this.model.positionLocked);
+			handle.sizeAllocate(horizontal
+				? { x: i ? width - 13 : 0, y: 0, width: 13, height }
+				: { x: 0, y: i ? height - 13 : 0, width, height: 13 });
+			// Cairo handle dots from panel_window_draw, represented by CSS boxes.
+			handle.element.replaceChildren();
+			const hw = horizontal ? 5 : Math.trunc(width / 2);
+			const hh = horizontal ? Math.trunc(height / 2) : 5;
+			const x = horizontal ? (i ? 3 : 5) : Math.trunc((width - hw) / 2);
+			const y = horizontal ? Math.trunc((height - hh) / 2) : (i ? 3 : 5);
+			for (let xx = 0; xx < hw; xx += 3) {
+				for (let yy = 0; yy < hh; yy += 3) {
+					const dot = document.createElement('span');
+					Object.assign(dot.style, { position: 'absolute', left: (x + xx) + 'px', top: (y + yy) + 'px', width: '2px', height: '2px', background: 'currentColor', opacity: '0.5', pointerEvents: 'none' });
+					handle.element.append(dot);
+				}
+			}
+		}
+	}
+
+	private screenStrutsSet(): void {
+		const edge = this.model.screenStrutsEdge();
+		const rect = this.model.alloc;
+		const monitor = this.monitor;
+		let strut: DockStrut | undefined;
+		if (edge === StrutsEdge.Top || edge === StrutsEdge.Bottom) {
+			strut = { monitorId: monitor.id, edge: edge === StrutsEdge.Top ? 'top' : 'bottom', size: rect.height, start: rect.x - monitor.x, end: rect.x - monitor.x + rect.width };
+		} else if (edge === StrutsEdge.Left || edge === StrutsEdge.Right) {
+			strut = { monitorId: monitor.id, edge: edge === StrutsEdge.Left ? 'left' : 'right', size: rect.width, start: rect.y - monitor.y, end: rect.y - monitor.y + rect.height };
+		}
+		const next = strut ? JSON.stringify(strut) : '';
+		if (next === this.lastStrut) return;
+		this.lastStrut = next;
+		if (strut) this.display.setStrut(this.id, strut);
+		else this.display.clearStrut(this.id);
+	}
+
+	private press(event: PointerEvent): boolean {
+		const rect = this.element.getBoundingClientRect();
+		if (!this.model.buttonPressEvent(event.button + 1, event.altKey || event.ctrlKey || event.shiftKey || event.metaKey, Math.trunc(event.clientX - rect.left), Math.trunc(event.clientY - rect.top), Math.trunc(event.timeStamp))) return false;
+		try {
+			(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		} catch {
+			this.model.buttonReleaseEvent();
+			return false;
+		}
+		this.pointer = event.pointerId;
+		return true;
+	}
+
+	private motion(event: PointerEvent): boolean {
+		if (this.pointer !== event.pointerId) return false;
+		if (!this.model.motionNotifyEvent(Math.trunc(event.clientX), Math.trunc(event.clientY))) return false;
+		this.relayout();
+		return true;
+	}
+
+	private release(event: PointerEvent): boolean {
+		if (this.pointer !== event.pointerId) return false;
+		this.finish();
+		const target = event.currentTarget as HTMLElement;
+		if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+		return true;
+	}
+
+	private finish(): void {
+		this.pointer = null;
+		if (this.model.buttonReleaseEvent()) this.positionChanged(this.model.getPositionProperty());
+	}
+
+	override destroy(): void {
+		this.display.clearStrut(this.id);
+		this.unmount?.();
+		this.unmount = undefined;
+		super.destroy();
+	}
+}

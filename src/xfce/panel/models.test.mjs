@@ -156,3 +156,32 @@ test('panel config uses persistent IDs and preserves plugin order and invalid na
 	assert.deepEqual(loadReal({ '/panels': 2 }).panels.map((panel) => panel.id), [0, 1]);
 	assert.equal(config.darkMode, true);
 });
+
+test('unlocked panel drag clamps, snaps and persists on release', () => {
+	const panel = new PanelWindow();
+	panel.area = { x: 0, y: 0, width: 1000, height: 700 };
+	panel.alloc = { x: 400, y: 0, width: 200, height: 26 };
+	panel.setPosition('p=9;x=500;y=13');
+	assert.equal(panel.buttonPressEvent(1, false, 5, 12, 100), true);
+	assert.equal(panel.motionNotifyEvent(405, 685), true);
+	assert.equal(panel.alloc.y, 673);
+	assert.equal(panel.snapPosition, SnapPosition.SC);
+	assert.equal(panel.buttonReleaseEvent(), true);
+	assert.equal(panel.getPositionProperty(), 'p=10;x=500;y=686');
+	assert.equal(panel.motionNotifyEvent(20, 20), false);
+	panel.positionLocked = true;
+	assert.equal(panel.buttonPressEvent(1, false, 5, 12, 200), false);
+});
+
+test('panel size request and child allocation include handles and borders', () => {
+	const panel = new PanelWindow();
+	panel.area = { x: 0, y: 0, width: 1000, height: 700 };
+	panel.snapPosition = SnapPosition.N;
+	panel.length = 1;
+	panel.alloc = { x: 0, y: 0, width: 1000, height: 27 };
+	assert.deepEqual(panel.getPreferredWidth({ minimum: 40, natural: 100 }), { minimum: 1000, natural: 1000 });
+	assert.deepEqual(panel.getPreferredHeight({ minimum: 26, natural: 26 }), { minimum: 27, natural: 27 });
+	assert.deepEqual(panel.childAllocation(), { x: 13, y: 0, width: 974, height: 26 });
+	panel.positionLocked = true;
+	assert.deepEqual(panel.childAllocation(), { x: 0, y: 0, width: 1000, height: 26 });
+});
