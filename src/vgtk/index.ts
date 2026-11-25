@@ -36,3 +36,5 @@ export * from './widgets/drag';
 export * from './theme/fontMetrics';
 
 export * from './theme/fontDescription';
+export * from './widgets/textBuffer';
+export * from './widgets/textView';

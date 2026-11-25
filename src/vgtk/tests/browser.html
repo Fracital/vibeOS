@@ -14,7 +14,7 @@ window.addEventListener('unhandledrejection', event => {
 </script>
 <script type="module">
 import {
-	GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
+	GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
 	GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
@@ -279,6 +279,17 @@ try {
 	label.element.dispatchEvent(new DragEvent('dragend',{dataTransfer:transfer,bubbles:true}));
 	assert(dragValue==='close'&&accepted===true,'typed local titlebar drag');
 	source();target();
+	const buffer=new GtkTextBuffer({text:'A😀B'});
+	const textView=new GtkTextView({buffer,visible:true});box.add(textView);
+	const bold=buffer.createTag('bold',{weight:700});buffer.applyTag(bold,buffer.getIterAtOffset(1),buffer.getIterAtOffset(2));
+	await Promise.resolve();
+	assert(textView.textElement.querySelector('span[style]').textContent==='😀','textview tag rendering uses character offsets');
+	buffer.placeCursor(buffer.getIterAtOffset(2));textView.grabFocus();
+	textView.textElement.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertText',data:'Z',cancelable:true,bubbles:true}));
+	assert(buffer.getText()==='A😀ZB','textview insert updates shared buffer');
+	textView.setProperty('editable',false);
+	textView.textElement.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertText',data:'X',cancelable:true,bubbles:true}));
+	assert(buffer.getText()==='A😀ZB','textview readonly rejects user edit');
 	const size = label.getPreferredWidth();
 	assert(size.natural >= size.minimum && size.natural > 0, 'intrinsic size');
 	box.destroy();
