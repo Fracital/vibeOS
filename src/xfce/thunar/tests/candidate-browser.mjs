@@ -93,7 +93,7 @@ try{
     const result={engine,dpr,version:browser.version};outcomes.push(result);
     try{
      const page=browser.page;
-     await page.scale(dpr);await page.goto(origin+'?native-thunar=1');
+     await page.scale(dpr);await page.goto(origin+'?native-thunar=1&kernel=worker');
      await poll('desktop boot',()=>page.eval('document.querySelector("#vibeos-root")?.dataset.booted'),v=>v==='true',60000);
      await page.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
      await poll('native session',()=>page.eval('(async()=>{const s='+session+';if(!s?.kernel)return false;await s.ready;return !!window.vibeosGtkWm?.sessions().length;})()'),Boolean,60000);
