@@ -8,15 +8,6 @@ import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts'
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
-// Pending vgtk host extension requested in vgtk-api-requests.md. Fail
-// before replacing the fallback if the boot adapter does not supply it.
-export interface SessionHost extends NativePortHost {
-	listenNativeIce(path: string, accept: (info: { id: number; pid: number; hostname: string; port: MessagePort }) => void): Promise<() => void>;
-	installSessionEnvironment(env: { SESSION_MANAGER: string; ICEAUTHORITY: string }): Promise<() => void>;
-	sessionDisplayName(): Promise<string>;
-	virtualSessionActions: SessionActions;
-}
-
 export function portStream(port: MessagePort): IceStream {
 	let closed = false;
 	const data = new Set<(bytes: Uint8Array) => void>();
@@ -45,17 +36,18 @@ export function portStream(port: MessagePort): IceStream {
 }
 
 export async function startSession(host: NativePortHost, ctx: NativePortContext): Promise<NativePortHandle> {
-	const sessionHost = host as Partial<SessionHost>;
-	if (!sessionHost.listenNativeIce || !sessionHost.installSessionEnvironment ||
-		!sessionHost.sessionDisplayName || !sessionHost.virtualSessionActions)
+	if (!host.listenNativeIce || !host.installSessionEnvironment)
 		throw new Error('Native session requires the ICE and virtual session boot adapters');
-	const adapter = sessionHost as SessionHost;
 	const services = ctx.services;
-	const lowLevel = adapter.virtualSessionActions;
-	const previousActions = services.session;
+	// The shared host supplies the low-level guest actions. Keep that
+	// reference before publishing the native panel adapter.
+	const lowLevel = services.session;
+	const previousActions = lowLevel;
 	const channel = services.xfconf.channel('xfce4-session');
 	const sessionName = await channel.getProperty('/general/SessionName', 'Default') || 'Default';
-	const store = new XfsmSessionStore(services.fs, sessionFileName(services.env, await adapter.sessionDisplayName()));
+	// The boot adapter can inject the upstream display basename. A single
+	// virtual display has a stable default rather than a physical host name.
+	const store = new XfsmSessionStore(services.fs, sessionFileName(services.env, services.env.VIBEOS_SESSION_DISPLAY_NAME || 'vibeos:0'));
 	const cookie = crypto.getRandomValues(new Uint8Array(16));
 	const id = crypto.randomUUID();
 	const path = '/tmp/.ICE-wasm/' + id;
@@ -139,11 +131,11 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		manager.pendingProperties.push(...await store.loadSession(sessionName));
 		await services.fs.writeFileAtomic(authority, iceAuthority(networkId, cookie));
 		authorityWritten = true;
-		unlisten = await adapter.listenNativeIce(path, info => {
+		unlisten = await host.listenNativeIce(path, info => {
 			const conn = new IceConnection(portStream(info.port), sm, info.hostname, cookie, () => connections.delete(conn));
 			connections.add(conn);
 		});
-		unsetEnv = await adapter.installSessionEnvironment({ SESSION_MANAGER: networkId, ICEAUTHORITY: authority });
+		unsetEnv = await host.installSessionEnvironment({ SESSION_MANAGER: networkId, ICEAUTHORITY: authority });
 		manager.signalStartupDone();
 		services.session = actions;
 		return {

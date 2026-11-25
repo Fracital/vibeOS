@@ -32,5 +32,5 @@ export function createSessionActions(handlers: SessionActionHandlers): SessionAc
 export function nativeSessionEnabled(search: string): boolean {
 	const params = new URLSearchParams(search);
 	const enabled = params.get('native-session');
-	return enabled === '1' || (enabled !== '0' && params.get('native-all') === '1');
+	return (enabled ?? params.get('native-all')) === '1';
 }
