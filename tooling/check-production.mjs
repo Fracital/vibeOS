@@ -131,10 +131,10 @@ const walk = async (directory, prefix = '') => {
 			symlinks.push(path);
 			const target = await stat(full).catch(() => null);
 			if(target?.isDirectory())await walk(full, path + '/');
-			else if(target?.isFile())files.set(path, {size: target.size, full});
+			else if(target?.isFile())files.set(path, {size: target.size, mtime: target.mtimeMs, full});
 		}
 		else if(info.isDirectory())await walk(full, path + '/');
-		else if(info.isFile())files.set(path, {size: info.size, full});
+		else if(info.isFile())files.set(path, {size: info.size, mtime: info.mtimeMs, full});
 	}
 };
 const textExtensions = new Set(['html', 'htm', 'js', 'mjs', 'cjs', 'css', 'json', 'map', 'txt', 'md', 'xml', 'svg', 'scss', 'c', 'h', 'in', '']);
@@ -412,7 +412,9 @@ const startServer = async (port = 0) => {
 			return;
 		}
 		const file = files.get(result.path);
-		const etag = '"' + createHash('sha1').update(`${result.path}:${file.size}`).digest('hex').slice(0, 16) + '"';
+		// the modification time stands in for the content hash of the Pages
+		// ETag, so a rebuilt file with the same size is not answered 304
+		const etag = '"' + createHash('sha1').update(`${result.path}:${file.size}:${file.mtime}`).digest('hex').slice(0, 16) + '"';
 		const {headers} = applyHeaderRules(headerRules, url.pathname, null, {
 			...base,
 			'content-type': contentTypeOf(result.path),
