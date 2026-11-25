@@ -63,3 +63,31 @@ test('metadata resolves MIME description, icon, owner, group from guest files',a
 	assert.deepEqual(await m.describe(file,24,2,false),{description:'plain & text',owner:'Test User (xfce)',ownerName:'xfce',group:'users',itemCount:undefined,iconUrl:'guest-icon'});
 	assert.equal(file.getContentType(),'text/plain');cache.dispose();
 });
+test('special directory icons use guest XDG paths and desktop fallback, not basename heuristics',async()=>{
+	const {parseUserDirs}=require('../thunar-file-metadata.ts');
+	assert.deepEqual([...parseUserDirs('XDG_DOCUMENTS_DIR="$HOME/Work Files"\nXDG_MUSIC_DIR="/mnt/Music"\nXDG_DOWNLOAD_DIR="$(touch unsafe)"\n','/home/user')],[['DOCUMENTS','/home/user/Work Files'],['MUSIC','/mnt/Music'],['DESKTOP','/home/user/Desktop']]);
+	const fs={async readFile(p){if(p==='/home/user/.config/user-dirs.dirs')return new TextEncoder().encode('XDG_DOCUMENTS_DIR="$HOME/Work Files"');throw Error('missing')},async readDir(){return []}};
+	const icons={async lookup(name){return {url:name}},setTheme(){},subscribe(){return()=>{}}};
+	const files=new ThunarFileCache({stat:async()=>({size:0,mtime:0,directory:true})});
+	const m=new ThunarFileMetadata(fs,icons,{HOME:'/home/user'});
+	assert.equal(await m.icon(await files.getForUri('/home/user/Work Files'),48,1),'folder-documents');
+	assert.equal(await m.icon(await files.getForUri('/home/user/Documents'),48,1),'folder');
+	assert.equal(await m.icon(await files.getForUri('/home/user/Desktop'),48,1),'user-desktop');
+	assert.equal(await m.icon(await files.getForUri('/home/user/Documents'),48,1,'drop'),'folder-drag-accept');
+	assert.equal(await m.icon(await files.getForUri('/home/user'),48,1),'user-home');
+	files.dispose();
+});
+test('desktop icons honor executable permission and system data dirs, keep actual filename without GVfs',async()=>{
+	const {desktopIcon}=require('../thunar-file-metadata.ts');
+	assert.equal(desktopIcon('[Desktop Entry]\nName=Launcher\nIcon=foo.svg\nExec=ignored'),'foo');
+	assert.equal(desktopIcon('[Desktop Entry]\nIcon=/icons/test.png'),'/icons/test.png');
+	const fs={async readFile(p){if(p.endsWith('.desktop'))return new TextEncoder().encode('[Desktop Entry]\nName=Launcher\nIcon=custom.svg');throw Error('missing')},async readDir(){return []}};
+	const icons={async lookup(name){return {url:name}},setTheme(){},subscribe(){return()=>{}}};
+	const files=new ThunarFileCache({stat:async p=>({size:0,mtime:0,directory:false,mimeType:'application/x-desktop',executable:p.includes('allowed')})});
+	const m=new ThunarFileMetadata(fs,icons,{HOME:'/home/user',XDG_DATA_DIRS:'/usr/share'});
+	assert.equal(await m.icon(await files.getForUri('/usr/share/applications/x.desktop'),48,1),'custom');
+	const allowed=await files.getForUri('/home/user/allowed.desktop');
+	assert.equal(await m.icon(allowed,48,1),'custom');assert.equal(allowed.displayName,'allowed.desktop');
+	assert.equal(await m.icon(await files.getForUri('/home/user/blocked.desktop'),48,1),'application-x-desktop');
+	files.dispose();
+});
