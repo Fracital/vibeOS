@@ -1,0 +1,19 @@
+import type { XfconfClient } from './xfconfChannel';
+import type { Bus, FileSystem, Garcon, IconLookup, Launcher, Notifications, Processes, StatusIcons, WindowList } from './types';
+
+export * from './types';
+export * from './xfconfCache';
+export * from './xfconfChannel';
+
+export interface PlatformServices {
+	xfconf: Pick<XfconfClient, 'channel'>;
+	garcon: Garcon;
+	icons: IconLookup;
+	launcher: Launcher;
+	windows: WindowList;
+	notifications: Notifications;
+	statusIcons: StatusIcons;
+	fs: FileSystem;
+	bus: Bus;
+	processes: Processes;
+}
