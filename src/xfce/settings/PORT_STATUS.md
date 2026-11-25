@@ -101,3 +101,22 @@ rendering (currently a local underlined GtkButton action), guest file/font
 chooser, theme installer, and actual WM/guest adapter remain incomplete.
 No Appearance replacement registered. Need live wasm and native pixel
 and behavior comparison in Chromium and headed Firefox.
+
+## Mouse and Display worker slices
+
+Mouse: main.c non-device GTK bindings and formatting, plus xfce-device.c
+property encoding (name sanitization, enabled, acceleration, handedness,
+scrolling, typed libinput arrays, Wacom rotation and monitor assignment).
+The real device manager is X11/Wayland-only upstream; browser input does
+not expose an equivalent physical-device inventory. Need a capability
+adapter and view; no fake device enumeration, no registration.
+
+Display: display-settings.c common monitor geometry/selection/mirroring/
+extension logic consumes actual DisplayInfo snapshots. The current API
+only reports active monitors; it cannot change hardware mode, EDID,
+rotation, monitor enablement or primary selection. No fabricated hardware
+modes or successful profile apply. Need host configuration capability
+contract, common display-profiles.c, main.c and scrollarea.c translation,
+then view and verification.
+
+Combined strict TypeScript and isolated tests: 21/21.
