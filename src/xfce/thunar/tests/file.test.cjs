@@ -112,3 +112,41 @@ test('changed signals coalesce repeated events into one trailing emission',async
 	file.changed();file.changed();file.changed();assert.equal(count,1);
 	await new Promise(r=>setTimeout(r,120));assert.equal(count,2);file.dispose();
 });
+test('recursive symlink resolution handles relative target and parent symlink, absolute target, loop and missing target',async()=>{
+	const links={'/entry':'/dir/next','/dir':'/real','/dir/next':'next2','/real/next2':'/result','/real/next':'/result','/loop':'/loop','/broken':'missing'};
+	const cache=new ThunarFileCache({
+		lstat:async p=>p in links?meta({symlink:true,symlinkTarget:links[p]}):p==='/missing'?Promise.reject(missing()):meta({directory:p==='/'||p==='/real'}),
+		stat:async p=>p==='/broken'?Promise.reject(missing()):meta({directory:p==='/dir'||p==='/'||p==='/real'})
+	});
+	// GIO resolves a symlink parent before resolving a relative link.
+	assert.equal((await cache.resolveSymlink(localLocation('/entry'))).path,'/result');
+	assert.equal((await cache.resolveSymlink(localLocation('/real/next'))).path,'/result');
+	assert.equal(await cache.resolveSymlink(localLocation('/loop')),null);
+	assert.equal(await cache.resolveSymlink(localLocation('/broken')),null);
+	cache.dispose();
+});
+test('folder count caches against mtime, coalesces jobs and includes hidden names without a fontconfig exception',async()=>{
+	let mtime=10,reads=0,names=['.fontconfig','Documents'];
+	const file=new (require('../thunar-file.ts').ThunarFile)(localLocation('/home/user'),meta({directory:true,mtime}));
+	const fs={stat:async()=>meta({directory:true,mtime}),readDir:async()=>{reads++;return names}};
+	assert.equal(file.getFileCount(),0);
+	assert.deepEqual(await Promise.all([file.countFiles(fs,()=>20),file.countFiles(fs,()=>20)]),[2,2]);
+	assert.equal(reads,1);assert.equal(file.getFileCount(),2);
+	assert.equal(await file.countFiles(fs,()=>30),2);assert.equal(reads,1);
+	mtime=25;names=['Documents'];assert.equal(await file.countFiles(fs,()=>30),1);assert.equal(reads,2);
+	file.dispose();
+});
+test('rename uses atomic no-replace, updates identity, and does not signal job-driven changes',async()=>{
+	const entries=new Map([['/old',meta()],['/exists',meta()]]);
+	const cache=new ThunarFileCache({
+		stat:async p=>{if(!entries.has(p))throw missing();return entries.get(p)},
+		renameNoReplace:async(a,b)=>{if(entries.has(b))throw Object.assign(Error('exists'),{code:'EEXIST'});entries.set(b,entries.get(a));entries.delete(a)}
+	});
+	const file=await cache.getForUri('/old');let changed=0;file.connect('changed',()=>changed++);
+	await assert.rejects(cache.rename(file,'exists'),{code:'EXISTS'});assert.equal(file.path,'/old');
+	let dirs;await cache.rename(file,'a:b',true,async(a,b)=>{dirs=[a,b]});
+	assert.deepEqual(dirs,['/old','/a:b']);assert.equal(file.path,'/a:b');assert.equal(file.displayName,'a:b');
+	assert.equal(cache.cacheLookup(localLocation('/old')),null);assert.equal(await cache.getForUri('/a:b'),file);assert.equal(changed,0);
+	await cache.rename(file,'next');assert.equal(changed,1);
+	file.dispose();cache.dispose();
+});

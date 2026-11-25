@@ -33,6 +33,8 @@ export interface ThunarFileSystem {
 	readlink?(path: string): Promise<string>;
 	queryUri?(uri: string): Promise<ThunarFileInfo>;
 	readFile?: FileSystem['readFile'];
+	readDir?: FileSystem['readDir'];
+	renameNoReplace?(from: string, to: string): Promise<void>;
 	watch?: FileSystem['watch'];
 	watchFile?(path: string, callback: (event: FileMonitorEvent) => void): () => void;
 }
@@ -118,6 +120,9 @@ export class ThunarFile extends GObject implements NavigatorFile {
 	private customIconName: string | null = null;
 	private changedTimer?: ReturnType<typeof setTimeout>;
 	private changeRequested = false;
+	private fileCount = 0;
+	private fileCountTimestamp = 0;
+	private countPending?: Promise<number>;
 	constructor(location: FileLocation, info: ThunarFileInfo | null, notMounted = false) {
 		super();
 		this.location = location;
@@ -127,7 +132,9 @@ export class ThunarFile extends GObject implements NavigatorFile {
 	}
 	get path(): string | null { return this.location.path; }
 	get uri(): string { return this.location.uri; }
-	replaceFile(location: FileLocation): void { this.location = location; this.infoReload(); }
+	replaceFile(location: FileLocation): void {
+		this.location = location; this.fileCountTimestamp = 0; this.countPending = undefined; this.infoReload();
+	}
 
 	// thunar_file_info_clear / thunar_file_info_reload
 	private infoClear(): void {
@@ -254,17 +261,45 @@ export class ThunarFile extends GObject implements NavigatorFile {
 	isChmodable(euid: number): boolean { return !this.isTrashed() && (euid === 0 || this.info?.uid === euid); }
 	isRenameable(): boolean { return this.info?.canRename === true; }
 	canBeTrashed(): boolean { return this.info?.canTrash === true; }
+	// thunar_file_get_file_count / thunar_file_set_file_count
+	getFileCount(): number { return this.isDirectory() ? this.fileCount : 0; }
+	setFileCount(count: number): void { if (this.isDirectory()) this.fileCount = count; }
+	async countFiles(fs: Pick<FileSystem, 'readDir'> & Partial<Pick<FileSystem, 'stat'>>, now = Date.now): Promise<number> {
+		if (!this.isDirectory()) return 0;
+		if (this.path === null) return -1;
+		const path = this.path;
+		if (this.countPending) return this.countPending;
+		const task = (async () => {
+			let modified: number;
+			try { modified = fs.stat ? (await fs.stat(path)).mtime : this.info?.mtime ?? 0; }
+			catch { return -1; }
+			if (this.path !== path) return -1;
+			if (modified < this.fileCountTimestamp) return this.fileCount;
+			this.fileCountTimestamp = now();
+			try {
+				const count = (await fs.readDir(path)).length;
+				if (this.path === path) this.setFileCount(count);
+				return count;
+			} catch {
+				if (this.path === path) this.fileCountTimestamp = 0;
+				return -1;
+			}
+		})();
+		this.countPending = task;
+		try { return await task; }
+		finally { if (this.countPending === task) this.countPending = undefined; }
+	}
 	getCustomIcon(): string | null { return this.customIconName; }
 	get directory(): boolean { return this.isDirectory(); }
 	get mounted(): boolean { return this.isMounted(); }
 	get displayName(): string { return this.getDisplayName(); }
 
-	updateInfo(info: ThunarFileInfo | null, notMounted = false): void {
+	updateInfo(info: ThunarFileInfo | null, notMounted = false, emitChanged = true): void {
 		this.infoClear();
 		this.info = info === null ? null : {...info};
 		this.infoReload();
 		if (notMounted) this.mountedFlag = false;
-		this.changed();
+		if (emitChanged) this.changed();
 	}
 	signalDestroy(): void { this.emit('destroy'); }
 	// thunar_file_changed: immediate first event, trailing event if requested
@@ -364,6 +399,49 @@ export class ThunarFileCache {
 			this.watch(file);
 			this.watches.get(file)!.count = count;
 		}
+	}
+
+	// thunar_g_file_resolve_symlink_internal. Query fresh GIO attributes; never
+	// infer link targets from names or a stale object in the file cache.
+	async resolveSymlink(location: FileLocation, seen = new Set<string>()): Promise<FileLocation | null> {
+		if (seen.has(location.uri)) return null;
+		seen.add(location.uri);
+		let info: ThunarFileInfo;
+		try { info = await this.load(location); } catch { return null; }
+		if (!(info.symlink || info.kind === 'symbolic-link')) return location;
+		const target = info.symlinkTarget;
+		if (target === undefined || target.length === 0) return null;
+		if (target.startsWith('/')) return this.resolveSymlink(localLocation(target), seen);
+		const parent = parentLocation(location);
+		if (parent === null) return null;
+		const resolved = await this.resolveSymlink(parent, seen);
+		if (resolved?.path === null || !resolved) return null;
+		return this.resolveSymlink(localLocation(target, resolved.path), seen);
+	}
+	// thunar_file_rename: GIO set_display_name must never overwrite a destination.
+	// Do not emulate this with a racy stat + replacing rename.
+	async rename(file: ThunarFile, name: string, calledFromJob = false,
+		updateSpecialDir?: (oldPath: string, newPath: string) => Promise<void>): Promise<void> {
+		const parent = file.getParentLocation();
+		if (!file.path || !parent?.path || !this.fs.renameNoReplace)
+			throw new GioError('NOT_SUPPORTED', 'Operation not supported');
+		if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0'))
+			throw new GioError('INVALID_FILENAME', 'Invalid filename');
+		const oldPath = file.path, destination = localLocation(parent.path + '/' + name);
+		if (destination.path === oldPath) return;
+		try { await this.fs.renameNoReplace(oldPath, destination.path); }
+		catch (error) {
+			const code = errnoOf(error);
+			if (code === 'EEXIST') throw new GioError('EXISTS', 'Error renaming file: File exists');
+			const known = code === undefined ? undefined : errnoInfo[code];
+			if (known) throw new GioError(known[0], 'Error renaming file: ' + known[1]);
+			throw error;
+		}
+		await updateSpecialDir?.(oldPath, destination.path).catch(() => {});
+		this.replaceFile(file, destination);
+		try { file.updateInfo(await this.load(destination), false, false); }
+		catch { /* GIO rename succeeded; upstream ignores the reload error. */ }
+		if (!calledFromJob) file.changed();
 	}
 
 	// thunar_file_monitor. Child events belong to thunar-folder.c, not here.

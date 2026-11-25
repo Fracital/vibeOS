@@ -23,7 +23,7 @@ const decodeXml = (value:string) => value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x
 	return ({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"} as Record<string,string>)[key]??_match;
 });
 export class ThunarFileMetadata {
-	private readonly fs:Pick<FileSystem,'readFile'|'readDir'>;
+	private readonly fs:Pick<FileSystem,'readFile'|'readDir'> & Partial<Pick<FileSystem,'stat'>>;
 	private readonly icons:IconLookup;
 	private readonly home:string;
 	private readonly roots:string[];
@@ -34,7 +34,7 @@ export class ThunarFileMetadata {
 	private users=new Map<number,{name:string;real:string}>();
 	private groups=new Map<number,string>();
 	private descriptions=new Map<string,Promise<string>>();
-	constructor(fs:Pick<FileSystem,'readFile'|'readDir'>,icons:IconLookup,env:Readonly<Record<string,string>>) {
+	constructor(fs:Pick<FileSystem,'readFile'|'readDir'> & Partial<Pick<FileSystem,'stat'>>,icons:IconLookup,env:Readonly<Record<string,string>>) {
 		this.fs=fs;this.icons=icons;this.home=env.HOME??'/home/user';
 		const dataHome=env.XDG_DATA_HOME??this.home+'/.local/share';
 		this.roots=[dataHome,...(env.XDG_DATA_DIRS??'/usr/local/share:/usr/share').split(':')].filter(p=>p.startsWith('/')).map(p=>p.replace(/\/$/,'')+'/mime');
@@ -114,7 +114,7 @@ export class ThunarFileMetadata {
 		const owner=user?(user.real&&user.real!==user.name?user.real+' ('+user.name+')':user.name):undefined;
 		const group=info?.gid===undefined?undefined:this.groups.get(info.gid);
 		const count=countFolders&&file.isDirectory()&&file.path!==null
-			?this.fs.readDir(file.path).then(names=>names.length,()=>-1):Promise.resolve(undefined);
+			?file.countFiles(this.fs):Promise.resolve(undefined);
 		const [description,iconUrl,itemCount]=await Promise.all([this.description(mime),this.icon(file,size,scale),count]);
 		return {description,owner,ownerName:user?.name,group,itemCount,iconUrl};
 	}
