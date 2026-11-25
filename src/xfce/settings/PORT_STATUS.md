@@ -60,3 +60,24 @@ chooser, composite icon preview cells, theme install helper with actual
 guest file/drop and process exit status, GSettings synchronization when
 schemas exist, exact resource search/collation/locale parity and live
 Chromium/Firefox comparisons. No descriptor registration for Appearance.
+
+## Keyboard worker slice
+
+Read xfwm-parity's XFWM4_PARITY_AUDIT.md and xfwmBridge.ts. The real
+application shortcut dispatch consumes /commands/custom while /override
+is true, otherwise /commands/default. The port does not edit the bridge
+or create a second shortcut store. The worker uses the original channels.
+
+The translated portion of xfce-keyboard-settings.c covers key repeat,
+Num Lock restore and cursor blink bindings, listing/editing/adding/
+removing/resetting shortcuts, and conflict detection with explicit
+confirmation. The local shortcut provider translation uses libxfce4ui
+4.21.9, commit 9e5b8a1efbd887821d451bb68d582bdeee2c5e7b, including
+construction/register/default clone, custom override, startup-notify
+ordering and recursive deletion.
+
+Remaining: keyboard main and command-dialog modules, vgtk UI,
+accelerator labels and capture/grab with browser shortcut interception,
+XKB registry/layout/model/group/compose controls, and real keyboard
+effects (browser hardware limits must be explicit). No registration.
+Current isolated tests are 14/14; no browser or actual guest validation.
