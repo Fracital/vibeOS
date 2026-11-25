@@ -3,7 +3,7 @@ import type { SizeOptions } from '../common/impl/size';
 export interface Options { type: string; key?: string; format?: string; compactType?: string; condition?: { succeeded?: boolean }; [key: string]: unknown }
 export interface Context { guest: Guest; uname: Uname; pipe: boolean; size: SizeOptions; percent: boolean; separator: string; showErrors: boolean }
 export interface Line { key: string | null; text: string; kind?: 'title'|'separator'|'break'|'colors' }
-export interface ModuleResult { result?: unknown; error?: string; lines: Line[]; args?: Record<string, unknown> }
+export interface ModuleResult { result?: unknown; error?: string; textError?: string; lines: Line[]; args?: Record<string, unknown> }
 export type Module = (ctx: Context, options: Options) => Promise<ModuleResult> | ModuleResult;
 export const fail = (error: string): ModuleResult => ({error,lines:[]});
 export const ok = (result: unknown, key: string | null, text: string, args?: Record<string,unknown>): ModuleResult => ({result,lines:[{key,text}],args});

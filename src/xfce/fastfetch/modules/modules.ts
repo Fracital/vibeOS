@@ -1,5 +1,7 @@
 // fastfetch 2.71.0 src/modules/modules.c, registry of ported modules.
 import type { Module } from "./types";
+import { ffPrintUsers } from "./users/users";
+import { ffPrintLoadavg } from "./loadavg/loadavg";
 import { ffPrintBattery } from "./battery/battery";
 import { ffPrintBoard } from "./board/board";
 import { ffPrintBreak } from "./break/break";
@@ -31,6 +33,8 @@ import { ffPrintUptime } from "./uptime/uptime";
 import { ffPrintWM } from "./wm/wm";
 import { ffPrintWMTheme } from "./wmtheme/wmtheme";
 export const modules: Record<string,Module> = {
+	users: ffPrintUsers,
+	loadavg: ffPrintLoadavg,
 	battery: ffPrintBattery,
 	board: ffPrintBoard,
 	break: ffPrintBreak,

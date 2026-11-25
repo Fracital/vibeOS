@@ -18,7 +18,7 @@ Guest; stdout/stderr and exit code are returned to the future CLI adapter.
 | Uptime | /proc/uptime, guest clock and timezone | default text and JSON |
 | Packages | no supported package DB | empty session result only |
 | Shell | /proc/PID/stat, cmdline, exe, SHELL, passwd identity | parent traversal partial |
-| Display | /sys/class/drm/card*-*/status, modes | sysfs fallback only |
+| Display | /sys/class/drm/card*-*/enabled, modes | sysfs fallback only |
 | DE | xfce4-session --version | Xfce only |
 | WM | /proc/PID/comm, XDG_CURRENT_DESKTOP, DESKTOP_SESSION | Xfce path partial |
 | WMTheme | xfconf xfwm4 /general/theme | Xfwm4 only |
@@ -27,9 +27,9 @@ Guest; stdout/stderr and exit code are returned to the future CLI adapter.
 | Font | xfconf xsettings /Gtk/FontName, GTK config | Xfce path partial |
 | Cursor | xfconf xsettings /Gtk/CursorThemeName, /Gtk/CursorThemeSize, XCURSOR_* | partial |
 | Terminal | /proc/PID/stat, cmdline, exe, TERM, TERM_PROGRAM | parent traversal partial |
-| TerminalFont | Xfce terminalrc FontName | partial; JSON schema not yet verified |
+| TerminalFont | Xfce terminalrc/XML, Xfconf monospace font | positive path unit-tested; WASM parity pending |
 | CPU | /proc/cpuinfo | wasm32 branch |
-| GPU | /sys/class/drm/card*/device/modalias | patched WebGL branch; positive path unverified |
+| GPU | /sys/class/drm/card*/device/modalias | patched WebGL branch; positive path unit-tested; WASM parity pending |
 | Memory | /proc/meminfo, optional /proc/spl/kstat/zfs/arcstats | default |
 | Swap | /proc/swaps, /proc/meminfo fallback | empty session verified in replay |
 | Disk | /proc/mounts, guest statvfs | patched vkfs path |
@@ -64,14 +64,37 @@ inputs from reported reference facts, including rounded text-mode memory
 and uptime. This is a formatting regression check, NOT independent live
 detection or a terminal screenshot comparison.
 
+The expanded oracle captures actual procfs/sysfs opened bytes, directory
+entries, links and statvfs replies for each invocation. Rootfs input comes
+from the same staged artifact; Xfconf and DE version are obtained using
+guest commands. Identity uses the guest passwd file and process metadata;
+the environment is reconstructed from the session defaults and test options.
+The clock is sampled at the uptime file open, not the WASM clock import.
+An attempted JS glue clock probe recorded no calls and was removed.
+
+Run:
+```sh
+node src/xfce/fastfetch/tests/replay-trace.mjs
+node --test src/xfce/fastfetch/tests/detection.test.mjs
+```
+
+Expanded traces in .parity/fastfetch-oracle/{Chromium,Firefox}-expanded.json:
+29/30 exact stdout/stderr/exit comparisons, including 15/15 Firefox and
+14/15 Chromium. Chromium JSON differs only in bootTime by -1 ms. The
+diagnostic identifies this difference but the strict test still exits
+nonzero; there is no accepted normalization. An earlier expanded capture
+had the same one-ms discrepancy in Firefox instead. Five detection unit
+tests pass (GPU, memory fallback, Pango, terminal and font). Strict
+TypeScript compilation and all 18 formatting regressions pass.
+
 ## Remaining
 
 - Complete mechanical translation, including omitted upstream functions,
   real process parent/version discovery, positive GPU and terminal font,
   general module formats, color options, help, configuration validation,
   other logos and optional modules.
-- Capture independent guest inputs from actual wasm reads, then compare.
-  Dynamic uptime and memory must be accounted for; no output normalization
+- Resolve exact WASM clock sampling and independently exercise positive GPU,
+  terminal/font and other remaining detector branches. No output normalization
   should hide formatting or detection differences.
 - CLI host/registry seam pending from port-vgtk and native-port-plan.
   The requested switch stays off until actual per-invocation integration,

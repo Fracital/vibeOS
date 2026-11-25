@@ -7,7 +7,7 @@ export async function ffConnectDisplayServerImpl(guest: Guest) {
 		const name = /^card\d+-(.+)$/.exec(entry)?.[1];
 		if (!name) continue;
 		const path = '/sys/class/drm/' + entry + '/';
-		if ((await guest.readText(path + 'status'))?.trim() !== 'connected') continue;
+		if ((await guest.readText(path + 'enabled'))?.trim() !== 'enabled') continue;
 		const mode = /^(\d+)x(\d+)/.exec(await guest.readText(path + 'modes') ?? '');
 		if (!mode) continue;
 		const width = +mode[1], height = +mode[2];

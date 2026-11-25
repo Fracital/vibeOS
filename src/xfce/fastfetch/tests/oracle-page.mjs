@@ -9,22 +9,90 @@ const cases = [
 	{ id: 'config', args: ['-c', '/usr/share/fastfetch/presets/neofetch.jsonc'], tty: false },
 	{ id: 'version', args: ['--version'], tty: false },
 	{ id: 'structure', args: ['--list-structure'], tty: false },
+	{ id: 'print-structure', args: ['--print-structure'], tty: false },
+	{ id: 'subset', args: ['-s', 'OS:Kernel:Memory:Disk'], tty: false },
+	{ id: 'extra-modules', args: ['-s', 'Loadavg:Users', '--format', 'json'], tty: false },
+	{ id: 'errors', args: ['-s', 'GPU:LocalIp:Battery:PowerAdapter:Loadavg:Users', '--show-errors', '--logo', 'none'], tty: true },
+	{ id: 'no-logo-pipe', args: ['--logo', 'none'], tty: false },
+	{ id: 'pipe-false', args: ['--pipe', 'false', '--logo', 'none'], tty: false },
 	{ id: 'no-color', args: [], tty: true, env: { NO_COLOR: '1' } },
 ];
 const results = [];
+const decode = new TextDecoder();
+function traceProcFs(kernel) {
+	const fs = kernel.procfs;
+	const paths = new Map(fs.mounts().map(([path, ino]) => [ino, path]));
+	for (const [path, ino] of kernel.fs.mounts()) paths.set(ino, path);
+	function pathOf(ino) {
+		if (paths.has(ino)) return paths.get(ino);
+		const node = fs.fixed.get(ino);
+		if (node) return pathOf(node.parent) + '/' + node.name;
+		if (ino >= 0x48000000) {
+			const n = ino - 0x48000000;
+			const name = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd'][n % 16];
+			return '/proc/' + Math.floor(n / 16) + (name ? '/' + name : '');
+		}
+		return String(ino);
+	}
+	let active;
+	const run = fs.run;
+	fs.run = function(pid, op, a, b, args) {
+		const r = run.call(this, pid, op, a, b, args);
+		if (active && pid === active.pid) {
+			const path = pathOf(args.ino);
+			if (op === 11 && r.value >= 0) {
+				const data = this.handles.get(r.value)?.data;
+				if (data) {
+					active.files[path] = decode.decode(data);
+					if(path === '/proc/uptime') active.now = Date.now();
+				}
+			} else if (op === 10 && r.value === 0) {
+				active.dirs[path] = JSON.parse(decode.decode(r.bytes)).entries.map(x => x[0]);
+			} else if(op === 6 && r.value === 0) {
+				active.links[path] = JSON.parse(decode.decode(r.bytes)).target;
+			}
+		}
+		return r;
+	};
+	const request = fs.request;
+	fs.request = function(pid, op, a, b, payload) {
+		const r = request.call(this,pid,op,a,b,payload);
+		if (active && pid === active.pid && op === 19 && r?.value === 0) {
+			const n = new DataView(payload.buffer,payload.byteOffset,4).getUint32(0,true);
+			const ino = JSON.parse(decode.decode(payload.subarray(4,4+n))).ino;
+			active.stats[pathOf(ino)] = JSON.parse(decode.decode(r.bytes));
+		}
+		return r;
+	};
+	return {start(pid) {active={pid,files:{},dirs:{},links:{},stats:{},now:Date.now()};}, stop(){const result=active;active=undefined;return result;}};
+}
 try {
 	const session = await window.vibeosSession.ready;
+	const trace = traceProcFs(session.kernel);
+	const settings = {};
+	for (const [channel, property] of [
+		['xsettings','/Net/ThemeName'], ['xsettings','/Net/IconThemeName'], ['xsettings','/Gtk/FontName'],
+		['xsettings','/Gtk/CursorThemeName'], ['xsettings','/Gtk/CursorThemeSize'], ['xfwm4','/general/theme']
+	]) {
+		const r = await session.xfconfQuery(['-c',channel,'-p',property]);
+		if(r.code === 0) settings[channel+':'+property]=r.stdout.trim();
+	}
+	const version = await session.run(['xfce4-session','--version']);
 	for (const entry of cases) {
 		const stdout = [], stderr = [];
 		const options = entry.tty
 			? { tty: { rows: 24, cols: 80, onData: bytes => stdout.push(...bytes) } }
 			: { pipe: (fd, bytes) => (fd === 2 ? stderr : stdout).push(...bytes) };
 		const { pid } = session.spawn(['fastfetch', ...entry.args], { ...options, env: { TERM: 'xterm-256color', ...entry.env } });
+		trace.start(pid);
+		const proc = session.kernel.procs.get(pid);
+		const identity = {pid,ppid:proc.ppid,exePath:proc.path};
 		const status = await session.kernel.exited(pid);
+		const inputs = trace.stop();
 		await new Promise(resolve => setTimeout(resolve, 50));
-		results.push({ ...entry, pid, status, stdout, stderr });
+		results.push({ ...entry, pid, status, stdout, stderr, inputs, identity });
 	}
-	await fetch('/oracle-result', { method: 'POST', body: JSON.stringify({ results }) });
+	await fetch('/oracle-result', { method: 'POST', body: JSON.stringify({ results, settings, version, uname:session.kernel.uname, offset:-new Date().getTimezoneOffset() }) });
 } catch (error) {
 	await fetch('/oracle-result', { method: 'POST', body: JSON.stringify({ error: String(error), results, log: window.vibeosSession?.lines }) });
 }

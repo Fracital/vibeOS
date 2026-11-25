@@ -29,7 +29,7 @@ for(const browser of ['Chromium','Firefox']){
 			'/proc/uptime':ms/1000+' 0\n',
 			'/proc/swaps':'Filename Type Size Used Priority\n',
 			'/proc/mounts':'vkfs /home/user vkfs rw 0 0\n',
-			'/sys/class/drm/card0-Virtual-1/status':'connected\n',
+			'/sys/class/drm/card0-Virtual-1/enabled':'enabled\n',
 			'/sys/class/drm/card0-Virtual-1/modes':width+'x'+height+'\n',
 			'/usr/share/fastfetch/presets/neofetch.jsonc':preset,
 		};

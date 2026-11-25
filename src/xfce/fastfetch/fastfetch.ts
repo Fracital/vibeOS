@@ -8,7 +8,9 @@ import type { SizeOptions } from './common/impl/size';
 import { ffLogoPrint } from './logo/logo';
 export const structure = 'Title:Separator:OS:Host:Kernel:Uptime:Packages:Shell:Display:DE:WM:WMTheme:Theme:Icons:Font:Cursor:Terminal:TerminalFont:CPU:GPU:Memory:Swap:Disk:LocalIp:Battery:PowerAdapter:Locale:Break:Colors';
 const version='fastfetch 2.71.0 (Unknown)\n';
+const displayNames:Record<string,string>={localip:'Local IP',poweradapter:'Power Adapter',loadavg:'Load Average',de:'Desktop Environment',wm:'Window Manager',wmtheme:'WM Theme',terminalfont:'Terminal Font'};
 const names=new Map(structure.split(':').map(n=>[n.toLowerCase(),n]));
+names.set("loadavg","Loadavg");names.set("users","Users");
 export interface InvocationResult {stdout: string; stderr: string; code: number}
 interface Config { logo?: string | {type?:string;source?:string;padding?:{right?:number}}; display?: {pipe?:boolean;separator?:string;showErrors?:boolean;size?:Omit<SizeOptions,'maxPrefix'> & {maxPrefix?:number|string}}; modules?: (string|Options)[] }
 const success=(stdout:string):InvocationResult=>({stdout,stderr:'',code:0});
@@ -66,7 +68,8 @@ export async function ffRun(argv: readonly string[], guest: Guest): Promise<Invo
 		const r=await module(ctx,options);
 		previousSucceeded=r.error===undefined;
 		results.push(r.error!==undefined?{type,error:r.error}:{type,result:r.result});
-		if(r.error&&r.lines.length===0&&ctx.showErrors)r.lines.push({key:options.key??type,text:r.error});
+		const textError=r.textError??r.error;
+		if(textError&&r.lines.length===0&&ctx.showErrors)r.lines.push({key:options.key??displayNames[key]??type,text:pipe?textError:'\x1b[1;31m'+textError+'\x1b[m'});
 		for(const line of r.lines){
 			if(line.key!==null){
 				line.key=options.key??line.key;

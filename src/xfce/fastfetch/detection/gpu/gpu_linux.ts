@@ -7,7 +7,7 @@ export async function ffDetectGPUImpl(guest: Guest) {
 		if (!/^card\d+$/.test(card)) continue;
 		const modalias = (await guest.readText('/sys/class/drm/' + card + '/device/modalias') ?? '').trimEnd();
 		const prefix = 'of:NgpuTwebglC';
-		if (!modalias.startsWith(prefix)) continue;
+		if (!modalias.startsWith(prefix) || modalias.length === prefix.length) continue;
 		gpus.push({index:null,coreCount:null,coreUsage:null,memory:{dedicated:{total:null,used:null},shared:{total:null,used:null},type:null},driver:'',name:modalias.slice(prefix.length),temperature:null,type:null,vendor:'',platformApi:'WebGL',frequency:null,deviceId:0,pcieSpeed:null});
 	}
 	return gpus;

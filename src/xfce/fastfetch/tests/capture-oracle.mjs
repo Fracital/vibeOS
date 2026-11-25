@@ -62,7 +62,7 @@ try {
 		timer = setTimeout(() => reject(Error('oracle timed out')), 180000);
 	});
 	const data = await Promise.race([result, failure]);
-	await writeFile(join(privateDir, browser + '.json'), JSON.stringify(data, null, 2));
+	await writeFile(join(privateDir, browser + '-expanded.json'), JSON.stringify(data, null, 2));
 	if (data.error) throw Error(data.error);
 	for (const c of data.results) console.log(c.id, c.status, c.stdout.length, c.stderr.length);
 } finally {
