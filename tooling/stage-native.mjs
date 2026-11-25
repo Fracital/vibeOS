@@ -89,7 +89,7 @@ const componentTable = {
 	xtrans: { name: 'xtrans', version: '1.6.0', license: 'MIT AND X11 (see COPYING)', modified: ['wasm/xfce/session-wasm/patches/xtrans-1.6.0-wasm.patch', 'wasm/xfce/session-wasm/xtrans/Xtranswasm.c (new transport)'], url: 'https://xorg.freedesktop.org/releases/individual/lib/xtrans-1.6.0.tar.xz', texts: [[join(sessionSrc, 'xtrans-1.6.0/COPYING'), 'COPYING']] },
 	iceauth: { name: 'iceauth', version: '1.0.11', license: 'X11 (see COPYING)', url: 'https://xorg.freedesktop.org/releases/individual/app/iceauth-1.0.11.tar.xz', texts: [[join(sessionSrc, 'iceauth-1.0.11/COPYING'), 'COPYING']] },
 	tango: { name: 'Tango icon theme (PNG icons in the .data packages)', version: 'Debian tango-icon-theme 0.9.0-1', license: 'CC0-1.0 (application-pdf icons LGPL-2.1)', url: 'https://git.golem.linux.it/matteobin/tango-icon-theme', texts: [[join(docDir, 'tango-icon-theme/copyright'), 'copyright'], [join(demo, 'upstream/glib/COPYING'), 'LGPL-2.1']] },
-	xfdesktop: { name: 'xfdesktop', version: 'git 37729c47 (xfdesktop-4.21.1)', license: 'GPL-2.0-or-later', modified: ['wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch'], url: 'https://gitlab.xfce.org/xfce/xfdesktop', git: join(demo, 'upstream/xfdesktop'), texts: [[join(xfdesktopSrc, 'xfdesktop-37729c47/COPYING'), 'COPYING']] },
+	xfdesktop: { name: 'xfdesktop', version: 'git 37729c47 (xfdesktop-4.21.1)', license: 'GPL-2.0-or-later', modified: ['wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch', 'wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch'], url: 'https://gitlab.xfce.org/xfce/xfdesktop', git: join(demo, 'upstream/xfdesktop'), texts: [[join(xfdesktopSrc, 'xfdesktop-37729c47/COPYING'), 'COPYING']] },
 	// the two raster backdrops of the last upstream commit that had them
 	'xfdesktop-backdrops': {
 		name: 'xfdesktop backdrops xfce-verticals.png and xfce-stripes.png (in xfdesktop.data)',
@@ -410,7 +410,7 @@ const runtimes = [
 		www: '.parity/xfdesktop-wasm/www',
 		docs: 'docs/XFDESKTOP_WASM.md',
 		build: [buildGtk, buildBroadway, buildDeps, buildDbus, buildSession, buildXfdesktop],
-		scripts: [...xfceScripts, ...sessionScripts, buildXfdesktop, 'wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
+		scripts: [...xfceScripts, ...sessionScripts, buildXfdesktop, 'wasm/xfce/patches/xfdesktop-37729c47-broadway.patch', 'wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch', 'wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch', 'wasm/xfce/self-dlsym/self-dlfcn.c', 'wasm/xfce/self-dlsym/gen-self-symbols.py'],
 		overrides: { ...freetypeGpl, ...glibSession },
 		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'garcon', 'libxfce4windowing', 'xfce4-session', 'libice', 'libsm', 'xtrans', 'libyaml', 'xfdesktop', 'xfdesktop-backdrops', 'tango', 'hicolor', 'shared-mime-info'],
 		modules: ['broadwayd.wasm', 'xfdesktop.wasm', 'gdbus-wasm-bus.wasm', 'xfconfd.wasm', 'xfconf-query.wasm'],

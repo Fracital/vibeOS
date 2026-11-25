@@ -169,7 +169,7 @@ scripts copy only `COPYING.gtk` into those `www/` directories.
 | iceauth | 1.0.11, SHA-256 `9d633cf0...` | `COPYING`: The Open Group notice | `iceauth.wasm` |
 | xorgproto | 2026.1 | per-protocol `COPYING-*` files (headers only, compile time) | headers |
 | GLib GDBus wasm transport | GLib above, patched by `dbus-wasm/patch-glib-dbus-wasm.py` and `session-wasm/patches/glib-2.86.0-gspawn-wasm.patch` | LGPL-2.1-or-later | `gdbus-wasm-bus.wasm`, xfconfd, panel, session |
-| xfdesktop | git `37729c473382ac6bd406b5e0742d7558060e7d43`, patches `xfdesktop-37729c47-broadway.patch`, `xfdesktop-37729c47-desktop-folder-error.patch` | `COPYING` GPL-2.0; headers "version 2 ... or any later version" | planned |
+| xfdesktop | git `37729c473382ac6bd406b5e0742d7558060e7d43`, patches `xfdesktop-37729c47-broadway.patch`, `xfdesktop-37729c47-desktop-folder-error.patch`, `xfdesktop-37729c47-accel-map-save.patch` | `COPYING` GPL-2.0; headers "version 2 ... or any later version" | planned |
 | libyaml | 0.2.5 tarball | `License`: MIT, Ingy dot Net and Kirill Simonov | xfdesktop build |
 | xfce4-settings | git `aacc6077e924fc0947b906b5a45e1d86526bb6a1`, patch `xfce4-settings-aacc6077-broadway.patch` | `COPYING` GPL-2.0 | planned |
 | Tango icon theme packed into `xfce4-panel.data` and `xfce4-session.data` | Debian tango-icon-theme 0.9.0-1 | Debian `copyright`: CC0-1.0 for `*`; LGPL-2.1 for `32x32/mimetypes/application-pdf.png` and its SVGs (that PNG is in the panel rootfs) | panel, session data |

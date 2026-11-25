@@ -16,13 +16,16 @@
 # from the broadway-wasm demo object as a process of the same runtime. A
 # name outside the table fails with ENOENT.
 #
-# xfdesktop is built by its own Meson with two pinned patches:
+# xfdesktop is built by its own Meson with three pinned patches:
 # wasm/xfce/patches/xfdesktop-37729c47-broadway.patch (a 'broadway'
 # backend option, and Broadway branches where upstream knows only X11 and
 # Wayland: desktop window placement, the icon view container) and
 # xfdesktop-37729c47-desktop-folder-error.patch (upstream frees the
 # "could not create the desktop folder" error before it emits it, so the
-# dialog showed freed memory as its detail). It runs on
+# dialog showed freed memory as its detail) and
+# xfdesktop-37729c47-accel-map-save.patch (upstream saved accels.scm on every
+# accel map change, about a thousand one-line writes at startup; it is now
+# saved once per burst of changes, in one write). It runs on
 # libxfce4windowing's Broadway backend (monitors, workspaces, the window
 # list). The file icon view reads the desktop directory through GIO on the
 # module's own file system and needs libyaml (icon positions), which this
@@ -53,6 +56,8 @@ xfd_patch="$repo/wasm/xfce/patches/xfdesktop-37729c47-broadway.patch"
 xfd_patch_sha='740dcbcc376c42336d439e24afd7fcb021586c8a61319c6701adfd430c084250'
 xfd_error_patch="$repo/wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch"
 xfd_error_patch_sha='9d29f0127af92cc9ae3be9d80b609593cee543bb0d67aca7086ede3793f1fd54'
+xfd_accel_patch="$repo/wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch"
+xfd_accel_patch_sha='7d9fd429e61a2686992955337aff55a5e357b6f6521ca4ebd3052dbe6cffe8d2'
 # the last upstream raster backdrops: xfdesktop removed xfce-stripes.png and
 # xfce-verticals.png in 79328611 ("SVG wallpapers with licenses"); this is
 # its parent. The wasm gdk-pixbuf has the PNG and GIF loaders only (no SVG,
@@ -98,7 +103,7 @@ icon_sizes=(16x16 22x22 24x24 32x32)
 
 fail() { echo "FAIL $*" >&2; exit 1; }
 
-for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$xfd_patch" "$xfd_error_patch" \
+for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$xfd_patch" "$xfd_error_patch" "$xfd_accel_patch" \
 	"$prefix/lib/pkgconfig/libxfce4windowing-0.pc" "$prefix/lib/pkgconfig/garcon-gtk3-1.pc" \
 	"$prefix/lib/pkgconfig/libxfce4ui-2.pc" "$prefix/lib/pkgconfig/libxfconf-0.pc" \
 	"$gtk_stage/lib/pkgconfig/gtk+-3.0.pc" "$merged/pkgconfig/glib-2.0.pc" \
@@ -117,6 +122,8 @@ printf '%s  %s\n' "$xfd_patch_sha" "$xfd_patch" | sha256sum --check --status \
 	|| fail "patch pin: $xfd_patch does not match $xfd_patch_sha"
 printf '%s  %s\n' "$xfd_error_patch_sha" "$xfd_error_patch" | sha256sum --check --status \
 	|| fail "patch pin: $xfd_error_patch does not match $xfd_error_patch_sha"
+printf '%s  %s\n' "$xfd_accel_patch_sha" "$xfd_accel_patch" | sha256sum --check --status \
+	|| fail "patch pin: $xfd_accel_patch does not match $xfd_accel_patch_sha"
 if [[ ! -d "$xfd_checkout/.git" ]]; then
 	git clone --quiet "$xfd_url" "$xfd_checkout" || fail "git clone $xfd_url"
 fi
@@ -125,7 +132,7 @@ git -C "$xfd_checkout" cat-file -e "$backdrop_commit^{commit}" || fail "xfdeskto
 for pin in "$broadway_js_pin  $gtk_src/gdk/broadway/broadway.js" "$rawinflate_pin  $gtk_src/gdk/broadway/rawinflate.min.js"; do
 	printf '%s\n' "$pin" | sha256sum --check --status || fail "pin mismatch: ${pin#*  }"
 done
-echo "PASS pinned inputs: xfdesktop $xfd_commit (xfdesktop-4.21.1), patches sha256=$xfd_patch_sha $xfd_error_patch_sha"
+echo "PASS pinned inputs: xfdesktop $xfd_commit (xfdesktop-4.21.1), patches sha256=$xfd_patch_sha $xfd_error_patch_sha $xfd_accel_patch_sha"
 
 mkdir -p "$work/logs" "$work/sources" "$work/src"
 log="$work/logs"
@@ -179,7 +186,8 @@ mkdir -p "$src"
 git -C "$xfd_checkout" archive "$xfd_commit" | tar -x -C "$src"
 (cd "$src" && patch -p1 --forward --quiet) < "$xfd_patch"
 (cd "$src" && patch -p1 --forward --quiet) < "$xfd_error_patch" || fail "apply $xfd_error_patch"
-echo "PASS exported xfdesktop ${xfd_commit:0:8} and applied $(basename "$xfd_patch") and $(basename "$xfd_error_patch")"
+(cd "$src" && patch -p1 --forward --quiet) < "$xfd_accel_patch" || fail "apply $xfd_accel_patch"
+echo "PASS exported xfdesktop ${xfd_commit:0:8} and applied $(basename "$xfd_patch"), $(basename "$xfd_error_patch") and $(basename "$xfd_accel_patch")"
 
 # 3. configure and build with Meson. No X11 or Wayland (neither exists for
 # this GTK), Broadway on; the desktop menu with garcon; desktop icons with

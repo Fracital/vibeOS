@@ -1,0 +1,171 @@
+vibeOS: save xfdesktop's accel map once per burst of changes, in one
+write (), for upstream xfdesktop 4.21.1 (commit 37729c47, the same on
+xfdesktop master in November 2026). Applied by
+wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh after the broadway and
+desktop folder error patches.
+
+accel_map_changed () (common/xfdesktop-keyboard-shortcuts.c) calls
+xfdesktop_keyboard_shortcuts_save () on every GtkAccelMap "changed"
+signal. The desktop, icon view, window icon and file icon managers
+connect their action entries at startup, which changes the map once per
+entry, so upstream rewrites accels.scm dozens of times in a row, and
+gtk_accel_map_save () writes each line with its own write (). In the
+vibeOS session every one of those writes is a request to the page's file
+system, and each request moves the generation that every other process's
+cached lookups depend on. A warm boot measured 1035 WRITE requests from
+xfdesktop (about 3.6 s of its main thread) while xfce4-panel was
+loading its menu.
+
+With the patch a change starts a 1 s timer (restarted by the next
+change) and the map is saved when it fires, or at shutdown if a change
+is still waiting. The file is built in memory with the same header and
+lines as gtk_accel_map_save_fd () of GTK 3.24.53 and written with one
+write (). Loading, the file monitors and the DUMMY_ACCEL_PATH reload
+signal are unchanged.
+
+--- a/common/xfdesktop-keyboard-shortcuts.c
++++ b/common/xfdesktop-keyboard-shortcuts.c
+@@ -16,7 +16,12 @@
+  *  Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
+  */
+ 
++#include <errno.h>
++#include <fcntl.h>
++#include <unistd.h>
++
+ #include <gio/gio.h>
++#include <glib/gstdio.h>
+ #include <libxfce4util/libxfce4util.h>
+ #include <libxfce4ui/libxfce4ui.h>
+ 
+@@ -27,6 +32,9 @@
+ 
+ #define DUMMY_ACCEL_PATH "<Actions>/Xfdesktop/dummy"
+ 
++/* vibeOS: how long the accel map has to stay unchanged before it is saved */
++#define ACCEL_MAP_SAVE_DELAY_MS 1000
++
+ #define ENTRY(id, path, accel, label) \
+     { id, path, accel, XFCE_GTK_MENU_ITEM, label, NULL, NULL, G_CALLBACK(dummy_callback) }
+ 
+@@ -139,14 +147,97 @@
+ 
+ static GFileMonitor *accel_map_file_monitor = NULL;
+ static GFileMonitor *accel_map_dir_monitor = NULL;
++static guint accel_map_save_id = 0;
++
++/* vibeOS: connecting the action entries at startup changes the accel map
++ * once per entry, and upstream saved the whole map on every change, one
++ * write () per line from gtk_accel_map_save (). In the vibeOS session each
++ * of those writes is a request to the page's file system that also drops
++ * every other process's cached lookups, about a thousand of them while the
++ * panel loads its menu. A burst of changes is saved once, when it ends. */
++static gboolean
++accel_map_save_timeout(gpointer data) {
++    accel_map_save_id = 0;
++    xfdesktop_keyboard_shortcuts_save();
++    return G_SOURCE_REMOVE;
++}
+ 
+ static void
+ accel_map_changed(GtkAccelMap *accel_map, const gchar *accel_path) {
+     if (g_strcmp0(accel_path, DUMMY_ACCEL_PATH) != 0) {
+-        xfdesktop_keyboard_shortcuts_save();
++        if (accel_map_save_id != 0) {
++            g_source_remove(accel_map_save_id);
++        }
++        accel_map_save_id = g_timeout_add(ACCEL_MAP_SAVE_DELAY_MS, accel_map_save_timeout, NULL);
+     }
+ }
+ 
++/* vibeOS: gtk_accel_map_save_fd () with one write () for the whole file
++ * instead of one per entry. Same header and lines (accel_map_print () in
++ * gtk/gtkaccelmap.c of GTK 3.24.53). */
++static void
++accel_map_append_entry(gpointer data,
++                       const gchar *accel_path,
++                       guint accel_key,
++                       GdkModifierType accel_mods,
++                       gboolean changed)
++{
++    GString *text = data;
++    gchar *tmp;
++    gchar *name;
++
++    if (!changed) {
++        g_string_append(text, "; ");
++    }
++    g_string_append(text, "(gtk_accel_path \"");
++    tmp = g_strescape(accel_path, NULL);
++    g_string_append(text, tmp);
++    g_free(tmp);
++    g_string_append(text, "\" \"");
++    name = gtk_accelerator_name(accel_key, accel_mods);
++    tmp = g_strescape(name, NULL);
++    g_free(name);
++    g_string_append(text, tmp);
++    g_free(tmp);
++    g_string_append(text, "\")\n");
++}
++
++static void
++accel_map_save_file(const gchar *filename) {
++    GString *text = g_string_new("; ");
++    const gchar *at;
++    gsize left;
++    gint fd;
++
++    if (g_get_prgname() != NULL) {
++        g_string_append(text, g_get_prgname());
++    }
++    g_string_append(text, " GtkAccelMap rc-file         -*- scheme -*-\n");
++    g_string_append(text, "; this file is an automated accelerator map dump\n");
++    g_string_append(text, ";\n");
++    gtk_accel_map_foreach(text, accel_map_append_entry);
++
++    fd = g_open(filename, O_CREAT | O_TRUNC | O_WRONLY, 0644);
++    if (fd >= 0) {
++        at = text->str;
++        left = text->len;
++        while (left > 0) {
++            gssize count = write(fd, at, left);
++            if (count < 0) {
++                if (errno == EINTR) {
++                    continue;
++                }
++                g_warning("Could not save %s: %s", filename, g_strerror(errno));
++                break;
++            }
++            at += count;
++            left -= count;
++        }
++        close(fd);
++    }
++    g_string_free(text, TRUE);
++}
++
+ static gchar *
+ find_accel_map_filename(void) {
+     return xfce_resource_lookup(XFCE_RESOURCE_CONFIG, ACCEL_MAP_REL_FILE);
+@@ -285,7 +376,7 @@
+         gboolean was_watching_file = unwatch_accel_map_file();
+         gboolean was_watching_dir = unwatch_accel_map_directory();
+ 
+-        gtk_accel_map_save(accel_map_filename);
++        accel_map_save_file(accel_map_filename);
+ 
+         if (was_watching_file) {
+             watch_accel_map_file();
+@@ -301,6 +392,12 @@
+ void
+ xfdesktop_keyboard_shortcuts_shutdown(void) {
+     g_signal_handlers_disconnect_by_func(gtk_accel_map_get(), accel_map_changed, NULL);
++    /* a change still waiting for its save is saved now */
++    if (accel_map_save_id != 0) {
++        g_source_remove(accel_map_save_id);
++        accel_map_save_id = 0;
++        xfdesktop_keyboard_shortcuts_save();
++    }
+     unwatch_accel_map_file();
+     unwatch_accel_map_directory();
+ }

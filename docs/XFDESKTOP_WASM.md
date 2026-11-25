@@ -36,6 +36,7 @@ process runtime (objects from the xfce4-session port). No empty
 | xfdesktop | tag `xfdesktop-4.21.1`, commit `37729c473382ac6bd406b5e0742d7558060e7d43`, cloned from https://gitlab.xfce.org/xfce/xfdesktop into `xfce-demo/upstream/xfdesktop` (checked out at that tag), exported with `git archive` |
 | `wasm/xfce/patches/xfdesktop-37729c47-broadway.patch` | sha256 `740dcbcc376c42336d439e24afd7fcb021586c8a61319c6701adfd430c084250` |
 | `wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch` | sha256 `9d29f0127af92cc9ae3be9d80b609593cee543bb0d67aca7086ede3793f1fd54` |
+| `wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch` | sha256 `7d9fd429e61a2686992955337aff55a5e357b6f6521ca4ebd3052dbe6cffe8d2` |
 | libyaml 0.2.5 | https://pyyaml.org/download/libyaml/yaml-0.2.5.tar.gz, sha256 `c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4` (cached in `.parity/xfdesktop-wasm/sources/`) |
 | backdrop images | `backgrounds/xfce-verticals.png` (sha256 `297ff1bc5ccc5fd028bdb5933e2e30e0250e606ba6e1ad66c6a62e00cfa1f4cd`, 3840x2160) and `backgrounds/xfce-stripes.png` (sha256 `9bf1d883de95565749a9950737f4c7dd6356c6d7e9419748cc84b963e4c2018f`, 3840x2160) from xfdesktop commit `8f5e2cb34f1258344cd3fe13d6b9301867a602d0`, read with `git show` |
 | upstream `gdk/broadway/broadway.js`, `rawinflate.min.js` | sha256 `736e9237...` and `eecc22ba...`, as in the panel page |
@@ -93,6 +94,17 @@ the "could not create the desktop folder" `GError` and then emits the
 model's `error` signal with it, so the "Desktop Folder Error" dialog showed
 freed memory as its detail text. The patch frees it after the emission.
 Still the same on xfdesktop master in November 2026.
+
+`wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch`, applied last,
+changes when `accels.scm` is written. Upstream `accel_map_changed ()`
+(`common/xfdesktop-keyboard-shortcuts.c`) saves the whole accel map on every
+GtkAccelMap `changed` signal, and the managers connect their action entries
+at startup one change at a time; `gtk_accel_map_save ()` then writes each
+line with its own `write ()`. In the vibeOS session that was about 1000
+WRITE requests to the page's file system per boot. The patch saves 1 s
+after the last change of a burst (and at shutdown if a save is still
+waiting), building the file in memory with the same header and lines as
+GTK 3.24.53's `gtk_accel_map_save_fd ()` and writing it with one `write ()`.
 
 ## What needed X11, and the Broadway answer
 
@@ -417,6 +429,8 @@ each start their own.
 - `wasm/xfce/patches/xfdesktop-37729c47-broadway.patch`: the Broadway patch.
 - `wasm/xfce/patches/xfdesktop-37729c47-desktop-folder-error.patch`: the
   desktop folder error use-after-free fix.
+- `wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch`: one accel map
+  save per burst of changes, in one write.
 - `wasm/xfce/xfdesktop-wasm/build-xfdesktop-wasm.sh`: libyaml, xfdesktop,
   data package, browser relink with the process runtime, the gtk-client
   process and page staging.
