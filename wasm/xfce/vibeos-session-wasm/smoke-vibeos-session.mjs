@@ -451,7 +451,11 @@ async function scenario(cdp, url) {
 	const af = await focusWindow(cdp, /Application Finder|Run/, 'the application finder');
 	await pause(1500);
 	const aboutBefore = await cdp.processes();
-	await cdp.type('xfce4-about');
+	// a leading space: the run entry completes inline from the commands it
+	// knows, so after "x" it may insert "xfce4-" and the rest of the typed
+	// name lands after it ("xfce4-fce4-about"); no command starts with a
+	// space, and the command line is parsed without it
+	await cdp.type(' xfce4-about');
 	await pause(500);
 	await cdp.key('Enter');
 	const about = await cdp.until(list => titled(list, /About the Xfce Desktop Environment|About Xfce/), 'the xfce4-about window');

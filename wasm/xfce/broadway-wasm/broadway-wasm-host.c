@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <gio/gunixinputstream.h>
@@ -275,7 +276,7 @@ broadway_wasm_browser_close (void)
 
 #endif /* HAS_DAEMON */
 
-#if HAS_CLIENT && defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 /* Runs one poll syscall over the entries with a nonnegative fd and copies
  * revents back; entries with a negative fd get revents 0 and are ignored,
  * as POSIX requires. Emscripten 7.0.1 reports POLLNVAL for them (pollOne ()
@@ -916,6 +917,61 @@ typedef struct {
 } DaemonClient;
 
 static DaemonClient clients[MAX_CLIENTS];
+
+/* broadwayd runs on the browser main thread, where nothing else runs while
+ * it waits: the page reads what broadwayd wrote to a client or to
+ * broadway.js only after the call into broadwayd returns
+ * (broadway-split.js, drainAll ()). GLib's g_unix_output_stream_write ()
+ * polls the descriptor for POLLOUT with timeout -1 before every write and
+ * polls again while there is none. Emscripten's pipe reports POLLOUT only
+ * while at most 64 KiB minus PIPE_BUF is queued (libpipefs.js), and on the
+ * main thread poll () can only probe. So one dispatch that queued more than
+ * that for one reader (WATCH_TOPLEVELS answers every listed toplevel with
+ * its 64x64 icon, then the stacking) made broadwayd spin in that poll
+ * forever, with the page frozen, because the reader that would empty the
+ * pipe is the page itself.
+ *
+ * A blocking write to an Emscripten pipe never waits: it appends whatever
+ * is queued (only O_NONBLOCK writers are held to the pipe's capacity). So
+ * on the main thread this poll () reports the write end of every blocking
+ * pipe writable: the write that follows completes at once and the page
+ * drains the bytes after the dispatch. Readiness is otherwise the
+ * syscall's. Other threads (none in broadwayd today) keep the blocking poll
+ * proxied to the main thread, as libc's poll () does. This definition
+ * replaces libc's poll.o at link time, as the ALL role's does. */
+int
+poll (struct pollfd *fds, nfds_t nfds, int timeout)
+{
+  gboolean main_thread = emscripten_is_main_browser_thread ();
+  int res;
+  nfds_t i;
+
+  res = poll_syscall_live (fds, nfds, main_thread ? 0 : timeout, !main_thread && timeout != 0);
+  if (res < 0)
+    {
+      errno = -res;
+      return -1;
+    }
+  if (!main_thread)
+    return res;
+
+  for (i = 0; i < nfds; i++)
+    {
+      struct stat st;
+      int flags;
+
+      if (fds[i].fd < 0 || !(fds[i].events & POLLOUT)
+          || (fds[i].revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL)))
+        continue;
+      flags = fcntl (fds[i].fd, F_GETFL);
+      if (flags < 0 || (flags & O_NONBLOCK) || fstat (fds[i].fd, &st) != 0 || !S_ISFIFO (st.st_mode))
+        continue;
+      if (fds[i].revents == 0)
+        res++;
+      fds[i].revents |= POLLOUT;
+    }
+  return res;
+}
 
 /* Copies size bytes of the client's surface name into dst. The page looks
  * the name up in what the client modules published and returns a view of

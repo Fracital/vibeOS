@@ -130,6 +130,18 @@ page, main thread                                    worker A (one per applicati
   patched daemon objects as the single module, without GTK. It is event
   driven: a client message or a browser message is written into the matching
   pipe, the daemon context is pumped, and every output pipe is drained.
+  The output pipes are drained only after the pump returns, so the DAEMON
+  role has its own `poll ()` (in `broadway-wasm-host.c`): on the main
+  thread it reports the write end of every blocking pipe writable.
+  `g_unix_output_stream_write ()` polls for `POLLOUT` before each write,
+  and Emscripten's pipe stops reporting it above 64 KiB minus `PIPE_BUF`
+  queued. Without the override, one dispatch that queued more than that for
+  one reader spun in `poll ()` forever with the page frozen. The frozen
+  pages were in that loop writing the stacking reply to the vibeOS window
+  manager's registry stream; `WATCH_TOPLEVELS` answers every listed
+  toplevel with its info and an icon of up to 64x64, then the stacking,
+  all in one dispatch. A blocking write to an
+  Emscripten pipe never waits, so the write after the poll completes.
 - **Each application in a worker.** `gtk-client-worker.js` loads
   `gtk-client.wasm` and runs its `main ()` with its own argv and environment.
   `main ()` blocks in `gtk_main ()`; the factory promise resolves only when
