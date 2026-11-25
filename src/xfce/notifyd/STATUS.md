@@ -2,7 +2,7 @@
 
 Upstream: xfce4-notifyd 0.9.7, 9031cd94, the exact revision used by the
 wasm build. Source is staged in this worktree's private
-.parity/xfce4-notifyd-9031cd94. The settings dialog remains the wasm program.
+.parity/xfce4-notifyd-9031cd94. The settings dialog remains the wasm program until the new config port is ready.
 
 ## Integration
 
@@ -88,6 +88,28 @@ rejected by the compiler theme-name validation (reported to port-vgtk).
   policy. The wasm baseline was built with sound disabled, so this is
   an optional native extension, not a verified audible parity claim.
 
+## Expanded settings dialog scope
+
+The coordinator assigned xfce4-notifyd-config in this worktree as well.
+The config/model.ts and config/history.ts ports cover xfconf bindings,
+known applications, theme enumeration, preview, log paging, log change
+signals and upstream selection behavior. config/config.worker.ts connects
+these models to the guest services and cleans up subscriptions. All eight
+config tests pass. The worker is not registered as a native replacement.
+
+The exact Glade view and log row icon/timestamp rendering still require
+implementation. Shared widget requests (GtkStackSwitcher, GtkRevealer,
+GtkInfoBar, GtkListBox/Row, GtkExpander and GtkScale format-value) and
+the separate notifyd-config native registry id are recorded in the shared
+API requests file. Do not suppress the wasm settings executable before
+the native view is complete. Compare settings/history screenshots against
+the wasm settings program independently of the daemon differential.
+
+```sh
+"$TSC" --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution Bundler --allowImportingTsExtensions src/xfce/notifyd/*.ts src/xfce/notifyd/config/*.ts
+node --test src/xfce/notifyd/config/model.test.mjs src/xfce/notifyd/config/history.test.mjs src/xfce/notifyd/config/config.worker.test.mjs
+```
+
 ## Remaining gates
 
 - Runtime theme service and shared boot/host wiring, SQLite staging,
@@ -105,5 +127,11 @@ rejected by the compiler theme-name validation (reported to port-vgtk).
   pixel-compare.py is self-tested. Real 1x and 2x captures in both
   browsers are not yet available. Full shell 18/18, session 12/12 and
   GTK WM smoke in both browsers remain unrun.
+
+The coordinator conditionally pre-approved the integrated tests (4 GiB
+disk, 6 GiB RAM, 20 minutes, separate build/browser slots) only once the
+shared owner revisions and native-aware smoke harness land. At this
+checkpoint port-vgtk is at 56c571b and js-dbus-bus at dc371d4; the
+coordinator has not released the integrated test gate.
 
 No dependencies added, no master push, no deployment.
