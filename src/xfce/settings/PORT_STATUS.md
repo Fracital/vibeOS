@@ -120,3 +120,39 @@ contract, common display-profiles.c, main.c and scrollarea.c translation,
 then view and verification.
 
 Combined strict TypeScript and isolated tests: 21/21.
+
+## Appearance behavior comparison
+
+Actual prebuilt d8f6bd5 guest session assets, copied into this worktree's
+private .parity/appearance-reference/www, with a fresh browser profile:
+Chromium and headed Firefox both passed the wasm reference and isolated
+vgtk candidate tests, in separate runs. Both use real xfconfd and
+xfconf-query, trusted browser clicks and an actual xfwm4-settings spawn.
+Off preserves Light on Arc selection; on applies Arc and Arc-Darker;
+turning off resets Default; subsequent off selection preserves Light.
+The wasm reference also checks that SyncThemes is initially absent or
+false. The candidate initializes its GtkSwitch with the false fallback.
+
+The candidate is a test-only view/worker bridge in the guest session page,
+not production NativePortRuntime. Its read-only system resources come
+from the real staged rootfs.json and rootfs.data; the session page FS API
+only exposes the home and /tmp mounts. No icon previews are supplied by
+the harness. Earlier failures (restyled wasm row coordinates, directory
+ESM import, synchronous filesystem exceptions, then missing rootfs
+resources) were harness issues corrected before the passing runs.
+The reference coordinates were measured at 1024x768 from the real
+Broadway dialog and remain fixture-specific. No exact pixel comparison
+or native-settings=1 integration claim.
+
+Reproduction (coordinator approval for browser, private copied assets):
+compile appearance/main.ts and main.view.ts plus dependencies with
+tsc --target es2022 --module es2022 --moduleResolution bundler
+--lib ES2022,DOM,DOM.Iterable --skipLibCheck --rootDir src
+--outDir .parity/appearance-reference/www/compiled; copy the candidate
+script from tests/appearance-candidate.mjs to www/candidate.mjs.
+Run tests/appearance-browser.mjs from the repository root using slot
+browser and xvfb-run -a (SETTINGS_PART=reference or candidate for separate
+runs). The harness emits screenshots and behavior-results.json under
+the private directory. Reference coordinates are checked in alongside
+the test. Production adapter and exact visual/interaction parity remain
+open, so Appearance is not registered.
