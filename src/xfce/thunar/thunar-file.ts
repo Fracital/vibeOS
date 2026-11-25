@@ -1,32 +1,88 @@
 // Thunar 4.21.7 c5787ce8, thunar/thunar-file.c.
 // GPL-2.0-or-later; see THUNAR.LICENSE.
-// Partial port: get/get_with_info/get_for_uri/get_async, file getters, cache_lookup,
-// and reload for local guest files. GObject refcounts and GFile identities use JS
-// weak references and canonical URI keys. Other functions remain unported:
-// mount/device/recent/trash, symlinks, monitors, launch, metadata, permissions,
-// thumbnails, collation, icons, emblems, rename, copy and deletion.
+// Partial source-order port. GType/refcounts/weak pointers use JS GObject/WeakRef.
+// Pending: execute, launch, rename job, drop negotiation, user/group and volume,
+// formatted dates and sizes, content-type database, permissions, emblems, metadata
+// writes, thumbnails, icons, collation, application lists and directory settings.
+// GIO query/monitor calls go through the guest FS; no host or browser file store.
 import { GObject } from '../../vgtk/object';
 import type { FileInfo, FileSystem } from '../../vgtk/platform/types';
 import type { NavigatorFile } from './thunar-navigator';
 
-export interface LocalLocation { path: string; uri: string }
+export interface FileLocation { path: string | null; uri: string }
+export interface LocalLocation extends FileLocation { path: string }
+export type FileKind = 'unknown' | 'regular' | 'directory' | 'symbolic-link' | 'special' | 'shortcut' | 'mountable';
+export interface ThunarFileInfo extends FileInfo {
+	kind?: FileKind; mode?: number; atime?: number; ctime?: number; inode?: number;
+	symlink?: boolean; symlinkTarget?: string; displayName?: string; backup?: boolean;
+	targetUri?: string; mountpoint?: boolean; canMount?: boolean; mounted?: boolean;
+	readable?: boolean; writable?: boolean; canRename?: boolean; canTrash?: boolean;
+	allocatedSize?: number; trashOriginalPath?: string; trashDeletionDate?: string;
+	trashItemCount?: number; recentModified?: string; customIconName?: string;
+}
+export interface FileMonitorEvent {
+	path: string; otherPath?: string;
+	type: 'changed' | 'changes-done-hint' | 'deleted' | 'created' | 'attribute-changed' | 'pre-unmount' | 'unmounted' | 'moved' | 'renamed' | 'moved-in' | 'moved-out';
+}
+// Additional operations requested in vgtk-api-requests.md. Optional until vgtk
+// exposes real kernel metadata. Never synthesize a mounted trash or remote FS.
+export interface ThunarFileSystem {
+	stat(path: string): Promise<ThunarFileInfo>;
+	lstat?(path: string): Promise<ThunarFileInfo>;
+	readlink?(path: string): Promise<string>;
+	queryUri?(uri: string): Promise<ThunarFileInfo>;
+	readFile?: FileSystem['readFile'];
+	watch?: FileSystem['watch'];
+	watchFile?(path: string, callback: (event: FileMonitorEvent) => void): () => void;
+}
+export class GioError extends Error {
+	readonly code: string;
+	readonly domain: string;
+	constructor(code: string, message: string, domain = 'g-io-error-quark') {
+		super(message); this.name = 'GioError'; this.code = code; this.domain = domain;
+	}
+}
+const errnoInfo: Record<string, [string, string]> = {
+	ENOENT: ['NOT_FOUND', 'No such file or directory'],
+	ENOTDIR: ['NOT_DIRECTORY', 'Not a directory'],
+	EACCES: ['PERMISSION_DENIED', 'Permission denied'],
+	EPERM: ['PERMISSION_DENIED', 'Operation not permitted'],
+	ELOOP: ['TOO_MANY_LINKS', 'Too many levels of symbolic links'],
+	ENAMETOOLONG: ['FILENAME_TOO_LONG', 'File name too long'],
+	EIO: ['FAILED', 'Input/output error'],
+	EINVAL: ['INVALID_ARGUMENT', 'Invalid argument'],
+	ENOSYS: ['NOT_SUPPORTED', 'Function not implemented'],
+};
+function errnoOf(error: unknown): string | undefined {
+	if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') return error.code;
+	// The current vgtk RPC omits errno. Only accept the exact guest errno
+	// prefix format, never guess an errno from unstructured English prose.
+	return error instanceof Error ? /^([A-Z][A-Z0-9]+): /.exec(error.message)?.[1] : undefined;
+}
+export function queryError(error: unknown, path: string): unknown {
+	if (error instanceof GioError) return error;
+	const errno = errnoOf(error);
+	const known = errno === undefined ? undefined : errnoInfo[errno];
+	if (!known) return error;
+	return new GioError(known[0], 'Error when getting information for file \u201c' + path + '\u201d: ' + known[1]);
+}
 
 export function localLocation(input: string, cwd?: string): LocalLocation {
 	let path = input;
 	if (/^[a-z][a-z0-9+.-]*:/i.test(input)) {
 		const match = /^file:\/\/(?:localhost)?(\/[^?#]*)$/i.exec(input);
-		if (!match) throw Error('Unsupported guest URI: ' + input);
+		if (!match) throw new GioError('NOT_SUPPORTED', 'Operation not supported');
 		path = match[1].split('/').map(segment => {
 			const decoded = decodeURIComponent(segment);
-			if (decoded.includes('/') || decoded.includes('\0')) throw Error('Invalid file URI segment');
+			if (decoded.includes('/') || decoded.includes('\0')) throw new GioError('INVALID_ARGUMENT', 'Invalid file URI segment');
 			return decoded;
 		}).join('/');
 	}
 	if (!path.startsWith('/')) {
-		if (!cwd?.startsWith('/')) throw Error('Relative path requires guest cwd');
+		if (!cwd?.startsWith('/')) throw new GioError('INVALID_ARGUMENT', 'Relative path requires guest cwd');
 		path = cwd + '/' + path;
 	}
-	if (path.includes('\0')) throw Error('Invalid guest path');
+	if (path.includes('\0')) throw new GioError('INVALID_ARGUMENT', 'Invalid guest path');
 	const components: string[] = [];
 	for (const component of path.split('/')) {
 		if (!component || component === '.') continue;
@@ -37,83 +93,305 @@ export function localLocation(input: string, cwd?: string): LocalLocation {
 	return { path, uri: 'file:///' + components.map(encodeURIComponent).join('/') };
 }
 
+export function fileLocation(input: string, cwd?: string): FileLocation {
+	if (/^[a-z][a-z0-9+.-]*:/i.test(input) && !/^file:/i.test(input)) return {path: null, uri: input};
+	return localLocation(input, cwd);
+}
+export function parentLocation(location: FileLocation): FileLocation | null {
+	if (location.path !== null) {
+		if (location.path === '/') return null;
+		return localLocation(location.path.slice(0, location.path.lastIndexOf('/')) || '/');
+	}
+	const m = /^(\w[\w+.-]*:\/\/[^/]*)(\/.*)?$/.exec(location.uri);
+	if (!m || !m[2] || m[2] === '/') return null;
+	return {path:null, uri:m[1] + (m[2].replace(/\/+$/, '').slice(0, m[2].replace(/\/+$/, '').lastIndexOf('/')) || '/')};
+}
+
 export class ThunarFile extends GObject implements NavigatorFile {
-	private info: FileInfo;
-	readonly path: string;
-	readonly uri: string;
-	constructor(location: LocalLocation, info: FileInfo) {
+	private info: ThunarFileInfo | null;
+	private location: FileLocation;
+	private mountedFlag = true;
+	private basename = '<UNKNOWN>';
+	private name = '<UNKNOWN>';
+	private contentType: string | null = null;
+	private customIconName: string | null = null;
+	private changedTimer?: ReturnType<typeof setTimeout>;
+	private changeRequested = false;
+	constructor(location: FileLocation, info: ThunarFileInfo | null, notMounted = false) {
 		super();
-		this.path = location.path;
-		this.uri = location.uri;
-		this.info = { ...info };
+		this.location = location;
+		this.info = info === null ? null : {...info};
+		this.infoReload();
+		if (notMounted) this.mountedFlag = false;
 	}
+	get path(): string | null { return this.location.path; }
+	get uri(): string { return this.location.uri; }
+	replaceFile(location: FileLocation): void { this.location = location; this.infoReload(); }
+
+	// thunar_file_info_clear / thunar_file_info_reload
+	private infoClear(): void {
+		this.info = null;
+		this.mountedFlag = true;
+		this.basename = '<UNKNOWN>';
+		this.name = '<UNKNOWN>';
+		this.contentType = null;
+		this.customIconName = null;
+	}
+	private infoReload(): void {
+		const info = this.info;
+		if (info?.kind === 'mountable') this.mountedFlag = !!info.targetUri && !info.canMount;
+		if (info?.mounted !== undefined) this.mountedFlag = info.mounted;
+		if (this.path !== null) this.basename = this.path === '/' ? '/' : this.path.slice(this.path.lastIndexOf('/') + 1);
+		else {
+			const trimmed = this.uri.replace(/\/+$/, '');
+			const part = trimmed.slice(trimmed.lastIndexOf('/') + 1);
+			try { this.basename = part.includes(':') ? '<UNKNOWN>' : decodeURIComponent(part); }
+			catch { this.basename = part; }
+		}
+		if (this.path === '/proc/kmsg') this.setContentType('application/octet-stream');
+		this.customIconName = info?.customIconName || null;
+		if (this.isTrash()) this.name = 'Trash';
+		else if (info?.displayName) this.name = info.displayName === '/' ? 'File System' : info.displayName;
+		else this.name = this.basename === '/' ? 'File System' : this.basename === '<UNKNOWN>' ? '?' : this.basename;
+	}
+
 	getFile(): string { return this.uri; }
-	getInfo(): Readonly<FileInfo> { return { ...this.info }; }
-	getBasename(): string { return this.path === '/' ? '/' : this.path.slice(this.path.lastIndexOf('/') + 1); }
-	getSize(): number { return this.info.size; }
-	isMounted(): boolean { return true; } // only successful local stat, never remote placeholders
-	isDirectory(): boolean { return this.info.directory; }
-	isHidden(): boolean {
-		return (this.info.hidden ?? this.getBasename().startsWith('.')) || this.getBasename().endsWith('~');
+	getInfo(): Readonly<ThunarFileInfo> | null { return this.info === null ? null : {...this.info}; }
+	getParentLocation(): FileLocation | null { return parentLocation(this.location); }
+	getContentType(): string | null {
+		if (this.contentType === null) {
+			if (this.isDirectory()) this.setContentType('inode/directory');
+			else if (this.info?.mimeType) this.setContentType(this.info.mimeType);
+			else if (this.getKind() === 'symbolic-link') this.setContentType('inode/symlink');
+		}
+		return this.contentType;
 	}
-	getDisplayName(): string { return this.getBasename(); }
+	setContentType(value: string): void { if (this.contentType === null) this.contentType = value; }
+	getSymlinkTarget(): string | null { return this.info?.symlinkTarget ?? null; }
+	getBasename(): string { return this.basename; }
+	isSymlink(): boolean { return this.info?.symlink ?? this.info?.kind === 'symbolic-link'; }
+	getSize(): number { return this.info?.size ?? 0; }
+	getSizeOnDisk(): number { return this.info?.allocatedSize ?? -1; }
+	getKind(): FileKind { return this.info?.kind ?? (this.info ? this.info.directory ? 'directory' : 'regular' : 'unknown'); }
+	getTargetLocation(): FileLocation | null {
+		if (this.info === null) return this.location;
+		return this.info.targetUri ? fileLocation(this.info.targetUri) : null;
+	}
+	getMode(): number { return this.info === null ? 0 : this.info.mode ?? (this.isDirectory() ? 0o777 : 0o666); }
+	isMounted(): boolean { return this.mountedFlag; }
+	isDirectory(): boolean { return this.getKind() === 'directory'; }
+	isShortcut(): boolean { return this.getKind() === 'shortcut'; }
+	isMountable(): boolean { return this.getKind() === 'mountable'; }
+	isMountpoint(): boolean { return this.info?.mountpoint === true; }
+	isLocal(): boolean { return this.path !== null; }
+	isParent(child: ThunarFile): boolean { return child.getParentLocation()?.uri === this.uri; }
+	isGfileAncestor(ancestor: FileLocation): boolean {
+		let current = this.getParentLocation();
+		while (current !== null) {
+			if (current.uri === ancestor.uri) return true;
+			current = parentLocation(current);
+		}
+		return false;
+	}
+	isAncestor(ancestor: ThunarFile): boolean { return this.isGfileAncestor({path:ancestor.path,uri:ancestor.uri}); }
+	isReadable(): boolean { return this.info !== null && (this.info.readable ?? true); }
+	isWritable(): boolean { return this.info !== null && (this.info.writable ?? (this.info.readonly === undefined || !this.info.readonly)); }
+	isHidden(): boolean {
+		return this.info !== null && ((this.info.hidden ?? this.basename.startsWith('.')) || (this.info.backup ?? this.basename.endsWith('~')));
+	}
+	isHome(home: string): boolean { return this.uri === localLocation(home).uri; }
+	isRegular(): boolean { return this.getKind() === 'regular'; }
+	isTrash(): boolean { return this.uri === 'trash:///'; }
+	isTrashed(): boolean { return this.uri.startsWith('trash:'); }
+	isRecent(): boolean { return this.uri === 'recent:///'; }
+	isInRecent(): boolean { return this.uri.startsWith('recent:'); }
+	isDesktopFile(): boolean { return this.basename.endsWith('.desktop') && this.isRegular(); }
+	getDisplayName(): string { return this.name; }
+	getDeletionDate(): string | null { return this.info?.trashDeletionDate ?? null; }
+	getRecency(): string | null { return this.info?.recentModified ?? null; }
+	getOriginalPath(): string | null { return this.info?.trashOriginalPath ?? null; }
+	getTrashItemCount(): number { return this.info?.trashItemCount ?? 0; }
+	isChmodable(euid: number): boolean { return !this.isTrashed() && (euid === 0 || this.info?.uid === euid); }
+	isRenameable(): boolean { return this.info?.canRename === true; }
+	canBeTrashed(): boolean { return this.info?.canTrash === true; }
+	getCustomIcon(): string | null { return this.customIconName; }
 	get directory(): boolean { return this.isDirectory(); }
 	get mounted(): boolean { return this.isMounted(); }
 	get displayName(): string { return this.getDisplayName(); }
 
-	// The worker owns refreshing metadata; clients observe the same cached object.
-	updateInfo(info: FileInfo): void {
-		this.info = { ...info };
+	updateInfo(info: ThunarFileInfo | null, notMounted = false): void {
+		this.infoClear();
+		this.info = info === null ? null : {...info};
+		this.infoReload();
+		if (notMounted) this.mountedFlag = false;
+		this.changed();
+	}
+	signalDestroy(): void { this.emit('destroy'); }
+	// thunar_file_changed: immediate first event, trailing event if requested
+	// during the upstream 100ms window.
+	changed(): void {
+		if (this.changedTimer !== undefined) { this.changeRequested = true; return; }
 		this.emit('changed');
+		this.changedTimer = setTimeout(() => {
+			if (this.changeRequested) this.emit('changed');
+			this.changeRequested = false;
+			this.changedTimer = undefined;
+		}, 100);
+	}
+	override dispose(): void {
+		clearTimeout(this.changedTimer);
+		this.changedTimer = undefined;
+		super.dispose();
 	}
 }
+interface Watch { count: number; stop?: () => void; active: boolean; pending: boolean; again: boolean }
 
 export class ThunarFileCache {
 	private readonly cache = new Map<string, WeakRef<ThunarFile>>();
 	private readonly pending = new Map<string, Promise<ThunarFile>>();
+	private readonly watches = new Map<ThunarFile, Watch>();
 	private readonly finalizers = new FinalizationRegistry<string>(key => {
 		if (!this.cache.get(key)?.deref()) this.cache.delete(key);
 	});
-	private readonly fs: Pick<FileSystem, 'stat'>;
-	constructor(fs: Pick<FileSystem, 'stat'>) { this.fs = fs; }
+	private readonly fs: ThunarFileSystem;
+	constructor(fs: ThunarFileSystem) { this.fs = fs; }
 
-	async get(location: LocalLocation): Promise<ThunarFile> {
+	// thunar_file_load. stat follows the final link, lstat retains its target.
+	// A broken link is itself a valid file in GIO.
+	private async load(location: FileLocation): Promise<ThunarFileInfo> {
+		if (location.path === null) {
+			if (!this.fs.queryUri) throw new GioError('NOT_SUPPORTED', 'Operation not supported');
+			return this.fs.queryUri(location.uri);
+		}
+		const path = location.path;
+		try {
+			if (!this.fs.lstat) return await this.fs.stat(path);
+			const own = await this.fs.lstat(path);
+			if (!(own.symlink || own.kind === 'symbolic-link' || (own.mode !== undefined && (own.mode & 0o170000) === 0o120000))) return own;
+			const symlinkTarget = own.symlinkTarget ?? await this.fs.readlink?.(path);
+			try {
+				const followed = await this.fs.stat(path);
+				return {...followed, symlink:true, symlinkTarget, hidden:own.hidden, backup:own.backup, displayName:own.displayName};
+			} catch (error) {
+				if (!['ENOENT','ENOTDIR','ELOOP'].includes(errnoOf(error) ?? '')) throw error;
+				return {...own, directory:false, kind:'symbolic-link', symlink:true, symlinkTarget, mimeType:'inode/symlink'};
+			}
+		} catch (error) { throw queryError(error, path); }
+	}
+	async get(location: FileLocation): Promise<ThunarFile> {
 		const cached = this.cacheLookup(location);
 		if (cached) return cached;
 		const pending = this.pending.get(location.uri);
 		if (pending) return pending;
-		const task = this.fs.stat(location.path).then(info => this.getWithInfo(location, info));
+		const task = this.load(location).then(info => this.getWithInfo(location, info)).catch(error => {
+			if (error instanceof GioError && error.code === 'NOT_MOUNTED') return new ThunarFile(location, null, true);
+			throw error;
+		});
 		this.pending.set(location.uri, task);
 		try { return await task; }
 		finally { this.pending.delete(location.uri); }
 	}
 
-	getWithInfo(location: LocalLocation, info: FileInfo): ThunarFile {
+	getWithInfo(location: FileLocation, info: ThunarFileInfo, notMounted = false): ThunarFile {
 		const cached = this.cacheLookup(location);
 		if (cached) return cached;
-		const file = new ThunarFile(location, info);
+		const file = new ThunarFile(location, info, notMounted);
 		this.cache.set(location.uri, new WeakRef(file));
 		this.finalizers.register(file, location.uri);
 		return file;
 	}
 
-	getForUri(input: string, cwd?: string): Promise<ThunarFile> {
-		return this.get(localLocation(input, cwd));
+	getForUri(input: string, cwd?: string): Promise<ThunarFile> { return this.get(fileLocation(input, cwd)); }
+	getAsync(location: FileLocation): Promise<ThunarFile> { return this.get(location); }
+	async getParent(file: ThunarFile): Promise<ThunarFile> {
+		const parent = file.getParentLocation();
+		if (parent === null) throw new GioError('NOENT', 'The root folder has no parent', 'g-file-error-quark');
+		return this.get(parent);
+	}
+	async exists(file: ThunarFile): Promise<boolean> {
+		try { await this.load({path:file.path,uri:file.uri}); return true; } catch { return false; }
 	}
 
-	// Async GIO callback is replaced by a Promise, preserving errors.
-	getAsync(location: LocalLocation): Promise<ThunarFile> { return this.get(location); }
-
-	cacheLookup(location: LocalLocation): ThunarFile | null {
-		return this.cache.get(location.uri)?.deref() ?? null;
-	}
-
-	async reload(file: ThunarFile): Promise<void> {
-		try { file.updateInfo(await this.fs.stat(file.path)); }
-		catch (error) {
-			if (this.cache.get(file.uri)?.deref() === file) this.cache.delete(file.uri);
-			file.emit('destroy');
-			throw error;
+	replaceFile(file: ThunarFile, location: FileLocation): void {
+		if (this.cache.get(file.uri)?.deref() === file) this.cache.delete(file.uri);
+		file.replaceFile(location);
+		this.cache.set(file.uri, new WeakRef(file));
+		this.finalizers.register(file, file.uri);
+		const watch = this.watches.get(file);
+		if (watch) {
+			const count = watch.count;
+			this.stopWatch(file, watch);
+			this.watch(file);
+			this.watches.get(file)!.count = count;
 		}
+	}
+
+	// thunar_file_monitor. Child events belong to thunar-folder.c, not here.
+	private async monitor(file: ThunarFile, event: FileMonitorEvent): Promise<void> {
+		if (file.path !== event.path && file.uri !== event.path) return;
+		switch (event.type) {
+			case 'deleted': this.signalDestroy(file); return;
+			case 'created':
+			case 'attribute-changed':
+			case 'pre-unmount': await this.reload(file); break;
+		}
+		file.changed();
+	}
+	watch(file: ThunarFile): void {
+		const old = this.watches.get(file);
+		if (old) { old.count++; return; }
+		const watch: Watch = {count:1,active:true,pending:false,again:false};
+		this.watches.set(file, watch);
+		if (file.path === null || this.watches.size > 10000) return;
+		if (this.fs.watchFile) {
+			watch.stop = this.fs.watchFile(file.path, event => {
+				if (watch.active) void this.monitor(file,event).catch(() => {});
+			});
+		} else if (this.fs.watch) {
+			// Coarse vgtk fallback cannot distinguish child events or move events.
+			// Requery the monitored file and suppress unchanged metadata.
+			watch.stop = this.fs.watch(file.path, () => { void this.poll(file, watch); });
+		}
+	}
+	private async poll(file: ThunarFile, watch: Watch): Promise<void> {
+		if (!watch.active) return;
+		if (watch.pending) { watch.again = true; return; }
+		watch.pending = true;
+		try {
+			do {
+				watch.again = false;
+				const info = await this.load({path:file.path,uri:file.uri});
+				if (!watch.active) break;
+				if (JSON.stringify(info) !== JSON.stringify(file.getInfo())) file.updateInfo(info);
+			} while (watch.active && watch.again);
+		} catch { if (watch.active) this.signalDestroy(file); }
+		finally { watch.pending = false; }
+	}
+	private stopWatch(file: ThunarFile, watch: Watch): void {
+		watch.active = false; watch.stop?.(); this.watches.delete(file);
+	}
+	unwatch(file: ThunarFile): void {
+		const watch = this.watches.get(file);
+		if (!watch) throw Error('Thunar file is not watched');
+		if (--watch.count === 0) this.stopWatch(file, watch);
+	}
+	async reload(file: ThunarFile): Promise<void> {
+		try { file.updateInfo(await this.load({path:file.path,uri:file.uri})); }
+		catch (error) {
+			if (error instanceof GioError && error.code === 'NOT_MOUNTED') { file.updateInfo(null,true); return; }
+			this.signalDestroy(file); throw error;
+		}
+	}
+	reloadIdle(file: ThunarFile): void { queueMicrotask(() => { void this.reload(file).catch(() => {}); }); }
+	signalDestroy(file: ThunarFile): void {
+		const watch = this.watches.get(file);
+		if (watch) this.stopWatch(file,watch);
+		if (this.cache.get(file.uri)?.deref() === file) this.cache.delete(file.uri);
+		file.signalDestroy();
+	}
+	cacheLookup(location: FileLocation): ThunarFile | null { return this.cache.get(location.uri)?.deref() ?? null; }
+	dispose(): void {
+		for (const [file,watch] of this.watches) this.stopWatch(file,watch);
+		this.cache.clear();
 	}
 }

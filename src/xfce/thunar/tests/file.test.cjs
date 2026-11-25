@@ -41,3 +41,74 @@ test('hidden and backup names, explicit metadata, reload and eviction', async ()
 	info={size:1,mtime:3,directory:false};
 	assert.notEqual(await cache.getForUri('/a~'),file);
 });
+const { GioError, fileLocation, queryError } = require('../thunar-file.ts');
+const meta = (extra={}) => ({size:5,mtime:1,directory:false,...extra});
+const missing = () => Object.assign(Error('ENOENT: no such file or directory'),{code:'ENOENT'});
+test('GIO local query errors retain domain, errno mapping and original path', async () => {
+	const cache=new ThunarFileCache({stat:async()=>{throw missing()}});
+	await assert.rejects(cache.getForUri('/a b'),{name:'GioError',code:'NOT_FOUND',domain:'g-io-error-quark',message:'Error when getting information for file \u201c/a b\u201d: No such file or directory'});
+	const opaque=Error('connection lost');assert.equal(queryError(opaque,'/a'),opaque);
+	assert.equal(queryError(Error('EACCES: /private'),'/private').code,'PERMISSION_DENIED');
+});
+test('file metadata follows links but preserves link identity and broken symlink kind',async()=>{
+	const cache=new ThunarFileCache({
+		lstat:async p=>meta({symlink:true,kind:'symbolic-link',symlinkTarget:p==='/broken'?'gone':'docs'}),
+		stat:async p=>{if(p==='/broken')throw missing();return meta({directory:true,kind:'directory',mode:0o40755});}
+	});
+	const link=await cache.getForUri('/link');
+	assert.equal(link.isSymlink(),true);assert.equal(link.getSymlinkTarget(),'docs');assert.equal(link.isDirectory(),true);
+	assert.equal(link.getMode(),0o40755);assert.equal(link.getContentType(),'inode/directory');
+	assert.equal(link.uri,'file:///link');
+	const broken=await cache.getForUri('/broken');assert.equal(broken.getKind(),'symbolic-link');assert.equal(broken.getContentType(),'inode/symlink');assert.equal(broken.getSymlinkTarget(),'gone');
+});
+test('root names, special content type, parent and ancestor rules',async()=>{
+	const cache=new ThunarFileCache({stat:async p=>meta({directory:p!=='/proc/kmsg'})});
+	const root=await cache.getForUri('/');
+	assert.equal(root.getDisplayName(),'File System');assert.equal(root.getBasename(),'/');
+	await assert.rejects(cache.getParent(root),{code:'NOENT',domain:'g-file-error-quark',message:'The root folder has no parent'});
+	const kmsg=await cache.getForUri('/proc/kmsg');assert.equal(kmsg.getContentType(),'application/octet-stream');
+	const proc=await cache.getParent(kmsg);assert.equal(proc.isParent(kmsg),true);assert.equal(kmsg.isAncestor(root),true);assert.equal(root.isAncestor(root),false);
+});
+test('trash URI is unsupported without a real VFS, and actual URI metadata is retained when provided',async()=>{
+	const unsupported=new ThunarFileCache({stat:async()=>{throw Error('local stat not allowed')}});
+	await assert.rejects(unsupported.getForUri('trash:///'),{code:'NOT_SUPPORTED',message:'Operation not supported'});
+	const cache=new ThunarFileCache({
+		stat:async()=>{throw Error('local stat not allowed')},
+		queryUri:async uri=>uri==='trash:///'?meta({directory:true,trashItemCount:2}):uri==='sftp://host/'?Promise.reject(new GioError('NOT_MOUNTED','Not mounted')):meta({displayName:'report.txt',trashOriginalPath:'/home/u/report.txt',trashDeletionDate:'2026-11-25T12:00:00'})
+	});
+	const trash=await cache.getForUri('trash:///');assert.equal(trash.getDisplayName(),'Trash');assert.equal(trash.getTrashItemCount(),2);
+	const item=await cache.getForUri('trash:///report.txt');assert.equal(item.isTrash(),false);assert.equal(item.isTrashed(),true);assert.equal(item.getOriginalPath(),'/home/u/report.txt');assert.equal(item.getDeletionDate(),'2026-11-25T12:00:00');
+	assert.equal(await cache.getParent(item),trash);
+	const remote=await cache.getForUri('sftp://host/');assert.equal(remote.mounted,false);assert.equal(remote.getKind(),'unknown');
+	assert.equal(cache.cacheLookup(fileLocation('sftp://host/')),null);
+});
+test('watch reference count, child events, reconnect and deletion',async()=>{
+	const watches=new Map();const stopped=[];let size=5;
+	const cache=new ThunarFileCache({stat:async()=>meta({directory:true,size}),watchFile(path,cb){watches.set(path,cb);return()=>{stopped.push(path);watches.delete(path)}}});
+	const file=await cache.getForUri('/a');let changed=0,destroyed=0;
+	file.connect('changed',()=>changed++);file.connect('destroy',()=>destroyed++);
+	cache.watch(file);cache.watch(file);assert.equal(watches.size,1);
+	watches.get('/a')({path:'/a/child',type:'deleted'});assert.equal(destroyed,0);
+	cache.unwatch(file);assert.equal(watches.size,1);
+	cache.replaceFile(file,fileLocation('/b'));assert.deepEqual(stopped,['/a']);assert.equal(cache.cacheLookup(fileLocation('/b')),file);
+	size=9;watches.get('/b')({path:'/b',type:'attribute-changed'});await new Promise(r=>setImmediate(r));
+	assert.equal(file.getSize(),9);assert.equal(changed,1);
+	watches.get('/b')({path:'/b',type:'deleted'});assert.equal(destroyed,1);assert.equal(watches.size,0);
+	assert.equal(cache.cacheLookup(fileLocation('/b')),null);
+	file.dispose();cache.dispose();
+});
+test('coarse watch rechecks actual metadata, ignores unchanged child event, stops on unwatch',async()=>{
+	let callback, size=5, stopped=0;
+	const cache=new ThunarFileCache({stat:async()=>meta({directory:true,size}),watch(path,cb){callback=cb;return()=>stopped++}});
+	const file=await cache.getForUri('/a');let changed=0;file.connect('changed',()=>changed++);
+	cache.watch(file);callback();await new Promise(r=>setImmediate(r));assert.equal(changed,0);
+	size=6;callback();await new Promise(r=>setImmediate(r));assert.equal(changed,1);
+	cache.unwatch(file);assert.equal(stopped,1);size=7;callback();await new Promise(r=>setImmediate(r));assert.equal(file.getSize(),6);
+	file.dispose();
+});
+test('changed signals coalesce repeated events into one trailing emission',async()=>{
+	const cache=new ThunarFileCache({stat:async()=>meta()});
+	const file=await cache.getForUri('/a');let count=0;file.connect('changed',()=>count++);
+	file.changed();file.changed();file.changed();assert.equal(count,1);
+	await new Promise(r=>setTimeout(r,120));assert.equal(count,2);file.dispose();
+});
