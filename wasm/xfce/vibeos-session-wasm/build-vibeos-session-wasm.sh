@@ -97,7 +97,8 @@ check_disk
 
 # the libc entry points the kernel's C side wraps (vibeos-kfd.c,
 # vibeos-proc.c); exit is added by relink.py and proc_link
-wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r)
+# write and writev wake the threads waiting in poll () (vibeos-proc-write.c)
+wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev)
 kfd_js="$kernel/proc/vibeos-kfd.js"
 passwd_sources=(getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent getgrent_a getgrouplist)
 passwd_objs=()
@@ -106,7 +107,7 @@ passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
 # every program: the kernel's C side, GLib's spawn through the kernel
 # (session-wasm's patched gspawn-posix.c), the uid/gid 1000 and musl's
 # user and group database
-runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "${passwd_objs[@]}")
+runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "${passwd_objs[@]}")
 frame_obj="$obj/vibeos-gtk-frame.o"
 # the programs relinked from their saved links (all GTK and GIO programs):
 # a D-Bus call with an fd list goes without it on the session bus, which
@@ -177,7 +178,7 @@ stage1() {
 		-I"$musl/arch/emscripten" -I"$musl/arch/generic" -I"$musl/src/internal" -I"$musl/src/include"
 		-I"$musl/include" -I"$musl/../.." -I"$musl/../../../pthread")
 	: > "$logs/runtime-compile.log"
-	for f in vibeos-proc vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user; do
+	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user; do
 		emcc "${cflags[@]}" -c "$kernel/proc/$f.c" -o "$obj/$f.o" >> "$logs/runtime-compile.log" 2>&1 ||
 			fail "$f.c (see $logs/runtime-compile.log)"
 	done
@@ -214,7 +215,7 @@ stage1() {
 		>> "$logs/runtime-compile.log" 2>&1 || fail "xfconfd-ready.c (see $logs/runtime-compile.log)"
 	xfconf_cache_object
 	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
-	note "PASS kernel C side: vibeos-proc.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o"
+	note "PASS kernel C side: vibeos-proc.o vibeos-proc-write.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o"
 }
 
 # --------------------------------------------------------------------
@@ -513,7 +514,7 @@ link_iceauth() {
 	local ice="$parity/xfce-session-wasm/src/iceauth-1.0.11" begin=$SECONDS
 	[[ -s "$ice/iceauth.o" && -s "$ice/process.o" ]] || fail 'missing iceauth objects (run build-session-wasm.sh --stage=1)'
 	emcc "$ice/iceauth.o" "$ice/process.o" \
-		"$obj/vibeos-proc.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" \
 		-L"$parity/xfce-session-wasm/prefix/lib" -lICE "${proc_link[@]}" \
 		-sSTACK_SIZE=1048576 -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@20 \
 		-sPTHREAD_POOL_SIZE=2 -sEXPORT_NAME=createIceauth -o "$www/iceauth.js" \
@@ -633,7 +634,10 @@ stage4() {
 	cp "$broadway"/www/broadwayd.{js,wasm} "$www/"
 	cp "$broadway_src"/www/broadway-socket.js "$broadway_src"/www/broadway-split.js "$www/"
 	cp "$kernel"/www/{proc-kernel.mjs,kernel-tty.mjs,kernel-fs.mjs,proc-worker.js} "$www/"
-	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm,dbus-wasm-host.mjs} "$www/"
+	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm} "$www/"
+	# the bus runs in its own Worker (dbus-wasm-bus-worker.mjs); both files
+	# come from the source, the bus module from build-dbus-wasm.sh
+	cp "$repo"/wasm/xfce/dbus-wasm/{dbus-wasm-host.mjs,dbus-wasm-bus-worker.mjs} "$www/"
 	cp "$here"/www/{index.html,vibeos-session.mjs} "$www/"
 	rm -f -- "$www"/*.data.part
 	for f in "$www"/*.js "$www"/*.mjs; do

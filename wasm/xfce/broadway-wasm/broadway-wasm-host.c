@@ -545,18 +545,26 @@ broadway_wasm_init (void)
  * proxied blocking poll () asynchronously, which needs that loop: a thread
  * such as GLib's worker would wait forever. Synchronous proxied calls are
  * served during the sleep, so other threads probe without blocking and back
- * off, up to 250 ms, between probes.
+ * off, up to 250 ms, between probes. In a session process (the vibeOS
+ * process runtime, session-wasm/proc/vibeos-proc.c) the wait between probes
+ * is on the process's change word instead, which every write (), close ()
+ * and inbox frame advances, so it ends as soon as data arrives; the backoff
+ * stays as its limit. A module without that runtime sleeps.
  *
  * pipe mode: the main runtime thread is free, so a blocking poll () from
  * any thread is libc's, proxied and completed as soon as a descriptor is
  * ready.
  *
  * This definition replaces libc's poll.o at link time. */
+extern uint32_t vibeos_proc_change_word (void) __attribute__ ((weak));
+extern void vibeos_proc_change_wait (uint32_t word, double ms) __attribute__ ((weak));
+
 int
 poll (struct pollfd *fds, nfds_t nfds, int timeout)
 {
   gint64 deadline;
   double backoff = 1;
+  gboolean change_wait = vibeos_proc_change_word != NULL && vibeos_proc_change_wait != NULL;
   int res;
 
   if (timeout == 0 || emscripten_is_main_runtime_thread ())
@@ -574,6 +582,7 @@ poll (struct pollfd *fds, nfds_t nfds, int timeout)
   for (;;)
     {
       gint64 now;
+      uint32_t word = change_wait ? vibeos_proc_change_word () : 0;
 
       res = poll_syscall_live (fds, nfds, 0, FALSE);
       if (res != 0)
@@ -581,7 +590,10 @@ poll (struct pollfd *fds, nfds_t nfds, int timeout)
       now = g_get_monotonic_time ();
       if (now >= deadline)
         break;
-      emscripten_thread_sleep (MIN (backoff, (deadline - now) / 1000.0));
+      if (change_wait)
+        vibeos_proc_change_wait (word, MIN (backoff, (deadline - now) / 1000.0));
+      else
+        emscripten_thread_sleep (MIN (backoff, (deadline - now) / 1000.0));
       backoff = MIN (backoff * 2, 250);
     }
 

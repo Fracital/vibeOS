@@ -715,7 +715,11 @@ __wrap_close (int fd)
 		e->kind = VFD_CLOSED;
 		return 0;
 	}
-	return __real_close (fd);
+	if (__real_close (fd) != 0)
+		return -1;
+	/* the other end of a pipe now reads end of stream */
+	vibeos_proc_fd_changed ();
+	return 0;
 }
 
 int

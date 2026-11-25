@@ -258,6 +258,94 @@ export function startProcess(factory, options) {
 	};
 }
 
+// Starts a bus module (EXPORT_ES6, like gdbus-wasm-bus.mjs) in a dedicated
+// Worker (dbus-wasm-bus-worker.mjs) instead of on this thread. Returns the
+// process API of startProcess () (name, lines, exited, waitFor) plus ready
+// (resolves when the bus is registered, rejects if the worker fails first)
+// and router: connect (name) gives a page module a port to the bus, as
+// DBusWasmRouter does; connectDirect (name) returns { key, port } for a port
+// that is handed to another Worker, so its bytes never pass through this
+// thread, and disconnect (key) ends that connection when the Worker is gone.
+export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null }) {
+	const worker = new Worker(workerUrl, { type: 'module', name });
+	const lines = [];
+	const listeners = new Set();
+	let nextKey = 1;
+	let exitResolve;
+	let readyResolve;
+	let readyReject;
+	const exited = new Promise((resolve) => (exitResolve = resolve));
+	const ready = new Promise((resolve, reject) => {
+		readyResolve = resolve;
+		readyReject = reject;
+	});
+	const emit = (stream, text) => {
+		const entry = { stream, text };
+		lines.push(entry);
+		onLine?.(name, stream, text);
+		for (const listener of listeners) listener(entry);
+	};
+	worker.onmessage = ({ data: m }) => {
+		if (m.type === 'line') emit(m.stream, m.text);
+		if (m.type === 'bus-ready' && m.bus === bus) readyResolve();
+		if (m.type === 'exit') {
+			if (m.error) emit('stderr', m.error);
+			readyReject(new Error(`${name} exited with ${m.code} before it served ${bus}`));
+			exitResolve(m.code);
+		}
+	};
+	worker.onerror = (event) => {
+		const text = `${name}: worker error: ${event.message ?? event}`;
+		emit('stderr', text);
+		readyReject(new Error(text));
+		exitResolve(-1);
+	};
+	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env });
+	const open = (busName) => {
+		const key = nextKey++;
+		const channel = new MessageChannel();
+		worker.postMessage({ type: 'connect', bus: busName, key, port: channel.port2 }, [channel.port2]);
+		return { key, port: channel.port1 };
+	};
+	const router = {
+		whenBus: (busName) => (busName === bus ? ready : new Promise(() => {})),
+		connect: (busName) => (busName === bus ? open(busName).port : null),
+		connectDirect: (busName) => (busName === bus ? open(busName) : null),
+		disconnect: (key) => worker.postMessage({ type: 'disconnect', key }),
+	};
+	return {
+		name,
+		lines,
+		exited,
+		ready,
+		router,
+		terminate: () => worker.terminate(),
+		waitFor(re, ms = 20000) {
+			const found = lines.find((l) => re.test(l.text));
+			if (found) return Promise.resolve(found.text);
+			return new Promise((resolve, reject) => {
+				const timer = setTimeout(() => {
+					listeners.delete(listener);
+					reject(new Error(`${name}: timed out waiting for ${re}`));
+				}, ms);
+				const listener = (entry) => {
+					if (!re.test(entry.text)) return;
+					clearTimeout(timer);
+					listeners.delete(listener);
+					resolve(entry.text);
+				};
+				listeners.add(listener);
+				exited.then(() => {
+					if (!listeners.has(listener)) return;
+					clearTimeout(timer);
+					listeners.delete(listener);
+					reject(new Error(`${name}: exited before ${re}`));
+				});
+			});
+		},
+	};
+}
+
 // run a module to completion; resolves { code, stdout, stderr }
 export async function runProcess(factory, options) {
 	const proc = startProcess(factory, options);

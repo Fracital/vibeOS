@@ -180,6 +180,7 @@ export class ProcKernel {
 			exited: false,
 			signaled: 0,
 			dbus: new Map(),
+			dbusDirect: new Set(),
 			broadway: null,
 			holds: new Set(),
 			disp: new Int8Array(65),
@@ -1137,7 +1138,19 @@ export class ProcKernel {
 		if(conn.a.closed && conn.b.closed)this.iceConns.delete(id);
 	}
 
+	// A bus in its own Worker (dbusRouter.connectDirect, startBusWorker () in
+	// dbus-wasm-host.mjs) gets a port that goes straight to the process
+	// worker, so the connection's bytes never pass through this page. A bus
+	// on this page keeps the relay: the worker posts dbus-output, and the
+	// bytes for the process come back through its inbox.
 	dbusConnect(proc, msg) {
+		const direct = this.dbusRouter && this.dbusRouter.connectDirect && proc.worker ? this.dbusRouter.connectDirect(msg.bus) : null;
+		if(direct != null) {
+			proc.dbusDirect.add(direct.key);
+			proc.worker.postMessage({ type: 'dbus-port', id: msg.id, port: direct.port }, [direct.port]);
+			return;
+		}
+		if(proc.worker)proc.worker.postMessage({ type: 'dbus-relay', id: msg.id });
 		const port = this.dbusRouter ? this.dbusRouter.connect(msg.bus) : null;
 		if(port == null) {
 			this.log(`kernel: no D-Bus bus ${msg.bus} for ${proc.name}`);
@@ -1224,6 +1237,9 @@ export class ProcKernel {
 			port.close();
 		});
 		proc.dbus.clear();
+		// a direct port died with the worker: the bus ends the connection
+		proc.dbusDirect.forEach((key)=>this.dbusRouter.disconnect(key));
+		proc.dbusDirect.clear();
 		if(this.display && proc.display) {
 			proc.display = false;
 			this.display.onExit(proc);

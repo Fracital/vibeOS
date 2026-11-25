@@ -17,6 +17,7 @@ enum {
 /* vibeos-proc.c */
 uint32_t vibeos_proc_change_word (void);
 void vibeos_proc_change_wait (uint32_t word, double ms);
+void vibeos_proc_fd_changed (void);
 pid_t vibeos_proc_self (void);
 pid_t vibeos_proc_pgid (void);
 int vibeos_proc_active (void);

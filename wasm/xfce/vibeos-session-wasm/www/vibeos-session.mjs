@@ -33,7 +33,9 @@
 // page attaches to window.parent.vibeosGtkWm before any program starts,
 // and every program gets VIBEOS_GTK_WM=1.
 // ?fresh=1 deletes the stored home directory first.
-import { DBusWasmRouter, startProcess } from './dbus-wasm-host.mjs';
+// ?bus=page runs the D-Bus bus on this page instead of in its own Worker
+// (the fallback when that Worker cannot start).
+import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.mjs';
 import { ProcKernel } from './proc-kernel.mjs';
 import { KernelFs } from './kernel-fs.mjs';
 
@@ -94,7 +96,9 @@ let programs = null;
 let rootfs = null;
 let files = null;
 let kernel = null;
-const router = new DBusWasmRouter();
+// the session bus's router: the bus Worker's, or a page router when the
+// bus runs on this page (startBus ())
+let router = null;
 const exitCallbacks = new Set();
 const services = {};
 
@@ -324,6 +328,50 @@ async function waitForXfconfd({ pid, ready }) {
 	log(`vibeos-session: xfconfd ready, owns org.xfce.Xfconf (${Math.round(performance.now() - started)} ms after it started)`);
 }
 
+// The session bus runs in its own Worker (dbus-wasm-bus-worker.mjs): its
+// syscalls and its port traffic stay off this thread, and every process
+// gets a port straight to it (ProcKernel dbusConnect ()), so D-Bus bytes
+// between processes never pass through this page. If that Worker cannot
+// start, or with ?bus=page, the bus runs on this page as before.
+async function startBus() {
+	const onLine = (who, stream, text)=>log(`[${who}${stream === 'stderr' ? ' stderr' : ''}] ${text}`);
+	if(query.get('bus') !== 'page') {
+		const bus = startBusWorker({
+			bus: 'session',
+			name: 'gdbus-wasm-bus',
+			moduleUrl: new URL('gdbus-wasm-bus.mjs', location.href).href,
+			wasmUrl: new URL('gdbus-wasm-bus.wasm', location.href).href,
+			workerUrl: new URL('dbus-wasm-bus-worker.mjs', location.href).href,
+			args: ['session'],
+			onLine
+		});
+		try {
+			await Promise.race([
+				bus.ready.then(()=>bus.waitFor(/serving wasm:bus=session/, 30000)),
+				new Promise((resolve, reject)=>setTimeout(()=>reject(new Error('no bus after 30 s')), 30000))
+			]);
+			services.bus = bus;
+			router = bus.router;
+			log('vibeos-session: the session bus runs in its own Worker');
+			return;
+		} catch (err) {
+			bus.terminate();
+			log(`vibeos-session: FAIL the bus Worker: ${err && err.message ? err.message : err}; the bus runs on the page`);
+		}
+	}
+	router = new DBusWasmRouter();
+	services.bus = startProcess(await busFactory(), {
+		router,
+		name: 'gdbus-wasm-bus',
+		wasmUrl: new URL('gdbus-wasm-bus.wasm', location.href).href,
+		args: ['session'],
+		env: {},
+		onLine
+	});
+	await router.whenBus('session');
+	await services.bus.waitFor(/serving wasm:bus=session/);
+}
+
 async function busFactory() {
 	const mod = await import(new URL('gdbus-wasm-bus.mjs', location.href).href);
 	return mod.default;
@@ -381,16 +429,7 @@ async function main() {
 		files.flush().catch((err)=>log(`vibeos-session: FAIL flush on pagehide: ${err && err.message ? err.message : err}`));
 	});
 
-	services.bus = startProcess(await busFactory(), {
-		router,
-		name: 'gdbus-wasm-bus',
-		wasmUrl: new URL('gdbus-wasm-bus.wasm', location.href).href,
-		args: ['session'],
-		env: {},
-		onLine: (who, stream, text)=>log(`[${who}${stream === 'stderr' ? ' stderr' : ''}] ${text}`)
-	});
-	await router.whenBus('session');
-	await services.bus.waitFor(/serving wasm:bus=session/);
+	await startBus();
 
 	kernel = new ProcKernel({
 		log,

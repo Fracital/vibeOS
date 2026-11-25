@@ -45,6 +45,27 @@ starts the bus, the kernel, then `xfconfd` and, once xfconfd owns
 `org.xfce.Xfconf`, `xfce4-notifyd`, then the programs of `?apps=`
 (see "Startup").
 
+### D-Bus off the page
+
+The bus (`gdbus-wasm-bus.wasm`) runs in a Worker of its own,
+`dbus-wasm-bus-worker.mjs`, started by `startBusWorker ()` in
+`dbus-wasm-host.mjs`. When a process connects to `wasm:bus=session`,
+`ProcKernel` creates a MessageChannel, gives one port to the bus Worker and
+transfers the other to the process worker (`dbus-port`). `proc-worker.js`
+then sends the connection's bytes on that port and writes what arrives into
+the transport's pipe (`_gdbus_wasm_fd_write`), so D-Bus traffic between
+processes never passes through the page's main thread. Bytes the transport
+sends before the port arrives wait in the worker, in order. When a process
+ends, the page tells the bus Worker (`disconnect`), which ends the
+connection as an `eof` from the process would, and the bus drops the peer
+and its names. If the bus Worker does not start within 30 s, or with
+`?bus=page`, the bus runs on the page as before: the kernel relays the
+bytes (`dbus-relay`, `dbus-output`, the inbox).
+
+Before this, the bus's own pipe syscalls, its port handlers and every
+relayed message were tasks on the page's main thread, together with
+broadwayd and the window manager.
+
 ## The kernel: what was merged
 
 Before this runtime there were two kernels:
@@ -100,9 +121,37 @@ Every process of this runtime links the same kernel objects, compiled once
 in stage 1 of the build: `vibeos-proc.o`, `vibeos-kfd.o`, GLib's patched
 `gspawn-posix.o`, `vibeos-user.o` and musl's passwd and group lookup, with
 `--wrap` for `exit _exit _Exit ioctl fcntl dup dup2 dup3 close open chdir
-__sigaction sigaction __ptsname_r ptsname_r` and `--js-library
+__sigaction sigaction __ptsname_r ptsname_r write writev` and `--js-library
 vibeos-kfd.js`. BusyBox also links `vibeos-kpipe.o` (`--wrap=pipe,pipe2`) and
 `vibeos-proc-poll.o`.
+
+`vibeos-proc-write.o` wraps `write` and `writev`, and `vibeos-kfd.c`'s
+`close`, so that each advances the process's change word
+(`vibeos_proc_fd_changed ()`). A pthread cannot block in `poll ()` on its
+descriptors, because they live on the main runtime thread. So
+`vibeos-proc-poll.c` and the Broadway client's `poll ()`
+(`broadway-wasm-host.c`) probe and then wait on that word, capped by the
+old backoff from 1 ms to 250 ms. A write by any thread of the process, or
+an inbox frame, ends the wait at once. Before, the wait was a plain sleep,
+and a reader that had been idle noticed new bytes only at its next probe.
+Every D-Bus round trip crosses several such readers (the GDBus worker
+thread, the transport's pump thread, the caller's main loop), and after a
+quiet moment each one took about 500 ms.
+
+Round trips measured with a test program (`GetId` on the bus, and
+`GetProperty` on xfconfd through the bus), 30 calls each, medians in ms,
+Chromium, host load 18 to 23. "busy page" keeps the page's main thread
+busy 7 ms of every 10 ms.
+
+| | bus, back to back | bus, 50 ms between calls | xfconfd, back to back | xfconfd, 50 ms between | xfconfd, busy page |
+|---|---|---|---|---|---|
+| before | 32.0 | 506.3 | 32.0 | 506.3 | 255.9 |
+| bus Worker only | 31.9 | 506.8 | 17.4 | 506.5 | 68.8 |
+| wakeups only | 8.3 | 7.3 | 7.4 | 15.4 | 27.6 |
+| both | 2.8 | 4.4 | 6.0 | 8.3 | 7.0 |
+
+Firefox ESR 153 shows the same: xfconfd after 50 ms between calls, 507.2 ms
+before and 7.1 ms with both.
 
 ## The shared file system and its consistency model
 

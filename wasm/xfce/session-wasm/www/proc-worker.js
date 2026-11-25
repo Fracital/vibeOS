@@ -100,17 +100,70 @@ self.onmessage = (e)=>{
 	};
 
 	// gdbus-wasm-transport.c (wasm/xfce/dbus-wasm): the page joins the
-	// connection to the bus; incoming bytes come back through the inbox
+	// connection to the bus and answers with one of
+	//  - dbus-port: a MessagePort straight to the bus Worker. This thread
+	//    sends the connection's bytes on it and writes what arrives into fd
+	//    (the transport's read pipe), so nothing passes through the page.
+	//  - dbus-relay: the bus is on the page; bytes go to the page as
+	//    dbus-output and come back through the inbox.
+	// Bytes the transport sends before the answer wait here, in order.
+	const dbusConns = new Map();
+	const dbusSend = (conn, item)=>{
+		if(conn.mode === 'port') {
+			if(item === 'eof')conn.port.postMessage('eof');
+			else conn.port.postMessage(item.buffer, [item.buffer]);
+		} else if(item === 'eof') {
+			post({ type: 'dbus-eof', id: conn.id });
+		} else {
+			post({ type: 'dbus-output', id: conn.id, bytes: item }, [item.buffer]);
+		}
+	};
+	const dbusInputDone = (conn)=>{
+		if(conn.inDone)return;
+		conn.inDone = true;
+		if(mod && !exited)mod._gdbus_wasm_fd_close(conn.fd);
+	};
+	const dbusAnswer = (msg)=>{
+		const conn = dbusConns.get(msg.id);
+		if(conn == null || conn.mode != null)return;
+		if(msg.type === 'dbus-port') {
+			conn.mode = 'port';
+			conn.port = msg.port;
+			conn.port.onmessage = ({ data })=>{
+				if(conn.inDone || exited || mod == null)return;
+				if(data === 'eof') {
+					dbusInputDone(conn);
+					return;
+				}
+				const bytes = new Uint8Array(data);
+				const ptr = mod._malloc(bytes.length);
+				mod.HEAPU8.set(bytes, ptr);
+				const rc = mod._gdbus_wasm_fd_write(conn.fd, ptr, bytes.length);
+				mod._free(ptr);
+				if(rc < 0)dbusInputDone(conn);
+			};
+		} else {
+			conn.mode = 'relay';
+		}
+		conn.queue.splice(0).forEach((item)=>dbusSend(conn, item));
+	};
 	const dbusWasm = {
 		connect(bus, id, fd) {
+			dbusConns.set(id, { id, fd, mode: null, port: null, queue: [], inDone: false });
 			post({ type: 'dbus-connect', bus, id, fd });
 			return 0;
 		},
 		output(id, bytes) {
-			post({ type: 'dbus-output', id, bytes }, [bytes.buffer]);
+			const conn = dbusConns.get(id);
+			if(conn == null)return;
+			if(conn.mode == null)conn.queue.push(bytes);
+			else dbusSend(conn, bytes);
 		},
 		eof(id) {
-			post({ type: 'dbus-eof', id });
+			const conn = dbusConns.get(id);
+			if(conn == null)return;
+			if(conn.mode == null)conn.queue.push('eof');
+			else dbusSend(conn, 'eof');
 		}
 	};
 
@@ -238,6 +291,7 @@ self.onmessage = (e)=>{
 	self.onmessage = (event)=>{
 		const msg = event.data;
 		if(msg && msg.type === 'deliver')deliver(msg);
+		if(msg && (msg.type === 'dbus-port' || msg.type === 'dbus-relay'))dbusAnswer(msg);
 		if(msg && msg.type === 'native-shell-state')nativeShell.update(msg.windows || []);
 		if(msg && msg.type === 'wasm-module' && msg.url === wasmUrl && wasmWaiter)wasmWaiter(msg);
 	};

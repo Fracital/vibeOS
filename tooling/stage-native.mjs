@@ -767,7 +767,7 @@ const runtimes = [
 		return spec;
 	});
 	const union = (lists) => [...new Set(lists.flat())];
-	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
+	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
 	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'proc-worker.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
@@ -810,7 +810,7 @@ const runtimes = [
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
 		build: [...union(parts.map((e) => e.build)), buildPanel, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
 		components: union(parts.map((e) => e.components)),
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
@@ -825,7 +825,8 @@ const runtimes = [
 			['kernel-fs.mjs', 'vibeOS shared file system of the kernel (/home/xfce in IndexedDB, /tmp)'],
 			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
 			...broadwayFiles,
-			['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus bus module (bus router)'],
+			['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus bus module (bus router, the bus Worker)'],
+			['dbus-wasm-bus-worker.mjs', 'vibeOS Worker that runs the session bus off the page'],
 			['gdbus-wasm-bus.mjs', 'Emscripten loader for gdbus-wasm-bus.wasm'],
 			['gdbus-wasm-bus.wasm', 'GLib GDBusDaemon as the session bus (wasm:bus=session)'],
 			...shared.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),

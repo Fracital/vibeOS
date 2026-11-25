@@ -14,14 +14,18 @@
  *    emscripten_futex_wait (), which returns as soon as another thread
  *    proxies a call to this one (every pipe write from the inbox pump or a
  *    GLib thread is such a call), and probes again;
- *  - other threads probe, synchronously proxied, and back off from 1 ms to
- *    250 ms between probes.
+ *  - other threads probe, synchronously proxied, and wait between probes on
+ *    the process's change word, which every write () and close () in this
+ *    process and every inbox frame advance (vibeos_proc_fd_changed ()), so
+ *    new data ends the wait at once. The wait is capped by a backoff from
+ *    1 ms to 250 ms, for a change that does not advance the word.
  * Entries with a negative fd are ignored, as POSIX requires: Emscripten
  * 7.0.1 reports POLLNVAL for them (pollOne () in libsyscall.js), and
  * g_spawn_sync () polls { stdout, -1 } when it captures only stdout, which
  * then never sleeps.
  * This definition replaces libc's poll.o at link time. */
 #include "vibeos-proc.h"
+#include "vibeos-kfd-internal.h"
 
 #include <emscripten.h>
 #include <emscripten/threading.h>
@@ -78,6 +82,7 @@ poll (struct pollfd *fds, nfds_t nfds, int timeout)
 
 	for (;;) {
 		double left;
+		uint32_t word = vibeos_proc_change_word ();
 
 		res = probe (fds, nfds);
 		if (res != 0 || timeout == 0)
@@ -92,7 +97,7 @@ poll (struct pollfd *fds, nfds_t nfds, int timeout)
 		if (main_thread) {
 			vibeos_proc_idle_wait (left);
 		} else {
-			emscripten_thread_sleep (backoff < left ? backoff : left);
+			vibeos_proc_change_wait (word, backoff < left ? backoff : left);
 			backoff = backoff * 2 < 250 ? backoff * 2 : 250;
 		}
 	}

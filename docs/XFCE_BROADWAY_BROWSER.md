@@ -110,7 +110,10 @@ host that replaces libc's at link time:
   loop. While `gtk_main ()` sleeps in `emscripten_futex_wait` that loop never
   runs, so such a thread would hang forever. In `CLIENT` other threads probe
   (a synchronous proxied call, which the sleeping main thread does serve) and
-  back off from 1 ms to 250 ms between probes.
+  back off from 1 ms to 250 ms between probes. In a vibeOS session process
+  the wait between probes is on the process's change word
+  (`vibeos_proc_change_wait ()`), which every write, close and inbox frame
+  advances, so it ends as soon as data arrives (docs/VIBEOS_SESSION.md).
 
 ### One display, several modules (`split.html`)
 

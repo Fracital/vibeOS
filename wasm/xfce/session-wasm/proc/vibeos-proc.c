@@ -113,6 +113,19 @@ vibeos_proc_change_word (void)
 	return atomic_load (&change_word);
 }
 
+/* A write or close can make a descriptor readable (or hung up) for a
+ * thread that sleeps in poll (). Every file descriptor operation runs on
+ * the main runtime thread, so a pthread's poll () cannot block on the
+ * descriptors themselves: it probes and waits on change_word, and this
+ * wakes it as soon as data arrives instead of after its backoff. Called by
+ * close () (vibeos-kfd.c) and, in the session, every write ()
+ * (vibeos-proc-write.c). */
+void
+vibeos_proc_fd_changed (void)
+{
+	notify_change ();
+}
+
 void
 vibeos_proc_change_wait (uint32_t word, double ms)
 {
