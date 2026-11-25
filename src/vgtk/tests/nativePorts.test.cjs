@@ -162,3 +162,17 @@ test('CLI invocations keep real child identity and never create GUI handles',asy
 	await assert.rejects(runtime.launch(['fastfetch']),/kernel invocation/);
 	await runtime.dispose();
 });
+
+test('openView returns the adapter WM identity rather than the worker instance key',async()=>{
+	const ids=[];
+	const {runtime,adapter}=fixture([descriptor('xfdesktop-settings',async(host,ctx)=>{
+		ids.push([ctx.instanceId,await host.openView()]);
+		return {dispose(){}};
+	},{startup:'on-demand',instancePolicy:'per-launch'})],'?native-xfdesktop-settings=1');
+	let next=30;
+	adapter.openView=async()=> 'vo-window-'+(++next);
+	await runtime.launch(['xfdesktop-settings']);
+	await runtime.launch(['xfdesktop-settings']);
+	assert.deepEqual(ids,[['xfdesktop-settings:1','vo-window-31'],['xfdesktop-settings:2','vo-window-32']]);
+	await runtime.dispose();
+});

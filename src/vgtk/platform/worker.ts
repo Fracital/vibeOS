@@ -121,7 +121,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
 		},
-		async openView(id,options,portId){await liveTheme.ensure();await rpc.call('view.open',[id,options,portId]);},
+		async openView(id,options,portId){await liveTheme.ensure();return rpc.call<string|undefined>('view.open',[id,options,portId]);},
 		closeView:id=>rpc.call('view.close',[id]),
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});

@@ -57,7 +57,7 @@ export interface NativePortHost {
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment(env: NativeSessionEnvironment): Promise<Unsubscribe>;
-	openView(options?: NativeViewOptions): Promise<void>;
+	openView(options?: NativeViewOptions): Promise<string | undefined>;
 	closeView(): Promise<void>;
 }
 export interface NativePortContext extends WorkerContext {
@@ -138,7 +138,7 @@ export interface NativePortAdapter {
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment?(env: NativeSessionEnvironment): Promise<Unsubscribe>;
-	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<void>;
+	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<string | undefined>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
 }

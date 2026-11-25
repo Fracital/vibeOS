@@ -167,7 +167,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	rpc.handle('view.open',async(id:string,options:NativeViewOptions={},portId:NativePortId)=>{
 		if(dead)throw Error('Native shell is closed');
 		const existing=views.get(id);
-		if(existing){existing.window?.focus();return;}
+		if(existing){existing.window?.focus();return existing.window?.element.dataset.windowId;}
 		const descriptor=descriptors.get(portId),factory=descriptor?.view;
 		if(!factory)throw Error('No native view factory for '+portId);
 		const wm=getWmHost();
@@ -184,6 +184,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
+				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
 				normalGeometry(view);
@@ -204,6 +205,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				requestClose:()=>requestClose(id),
 				send(type:string,payload?:CloneValue){if(views.get(id)===view)void rpc.call('view.receive',[id,{type,payload}]).catch(console.error);},
 			});
+		return view.window?.element.dataset.windowId;
 		}catch(error){disposeView(id);throw error;}
 	});
 	rpc.handle('view.close',(id:string)=>disposeView(id));
