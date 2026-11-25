@@ -15,6 +15,8 @@ import { measureNaturalClient } from '../widgets/requisition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { DisplayHost } from '../display';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
+import type {SessionAction,SessionActions} from './types';
+const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.page.ts') as Record<string,()=>Promise<{virtualSessionActions():SessionActions;attachSessionActions(invoke:(argv:readonly string[])=>Promise<void>):()=>void}>>;
 
 interface View {
 	program?:ViewProgram;
@@ -36,6 +38,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const rpc=new NativeRpc(worker);
 	const views=new Map<string,View>(),cleanups:(()=>void)[]=[];
 	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false;
+	let actionsModule:Awaited<ReturnType<(typeof sessionActionModules)[string]>>|undefined,actions:SessionActions|undefined;
+	let detachActions:(()=>void)|undefined;
 	const shellMounts=new Set<{element:HTMLElement;portId:NativePortId;frame:number;dispose():void}>();
 	const pending:{id:string;message:ProgramMessage;view:View}[]=[];
 	const fail=(event:ErrorEvent)=>{console.error('Native shell worker',event.message);rpc.close();void dispose();};
@@ -285,6 +289,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	cleanups.push(()=>authority.clear());
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
 	rpc.handle('guest.kill',(pid:number,signal:number)=>requireBridge().kill(pid,signal));
+	rpc.handle('session.capabilities',()=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.capabilities();});
+	rpc.handle('session.action',(action:SessionAction)=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.invoke(action);});
+	cleanups.push(()=>detachActions?.());
 	rpc.handle('session.environment',env=>requireBridge().installEnvironment(env));
 	rpc.handle('session.removeEnvironment',()=>requireBridge().removeEnvironment());
 	const wmMethods=new Set(['activate','minimize','unminimize','maximize','unmaximize','close','moveToWorkspace','activateWorkspace','showDesktop']);
@@ -311,6 +318,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		metadata,
 		async initialize(value){
 			if(bridge)throw Error('Native shell already initialized');bridge=value;
+			const load=Object.values(sessionActionModules)[0];
+			if(load){actionsModule=await load();actions=actionsModule.virtualSessionActions();}
+			else if(descriptors.has('session'))throw Error('Native session page action adapter is missing');
 			const fs=createSessionFiles(value.rootfs,value.files,value.kernel,value.home);
 			rpc.handle('guest.fs',(op,path,data)=>fs(op,path,data));
 			const wm=getWmHost();
@@ -322,7 +332,16 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			await rpc.call('initialize',[{...value.env},snapshot]);
 		},
-		startService:id=>rpc.call('startService',[id],[],id==='session'?null:60000),
+		async startService(id){
+			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);
+			if(id==='session'&&started&&!detachActions){
+				if(!actionsModule)throw Error('Native session page action adapter is missing');
+				detachActions=actionsModule.attachSessionActions(async argv=>{
+					if(!await rpc.call<boolean>('launch',[[...argv]]))throw Error('Native session action dispatch failed');
+				});
+			}
+			return started;
+		},
 		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;},
 		launch:argv=>rpc.call('launch',[argv]),
 		route:argv=>registry.route(search,argv),
