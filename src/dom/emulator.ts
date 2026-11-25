@@ -58,7 +58,28 @@ type CurlTransport = {
 	fetch(url: string, options?: RequestInit): Promise<Response>;
 };
 
+// a state image (scripts/v86/states/, made by tooling/make-v86-states.mjs): a local machine saved
+// at its prompt or desktop, with its disk, and the memory words that hold the guest's clock
+type ClockKind = 'day1980' | 'sec' | 'negsec' | 'ns' | 'negns';
+type MachineState = {
+	file: string;
+	integrity: string;
+	image: string;
+	imageSha256: string;
+	disk: 'fda' | 'hda' | 'cdrom';
+	savedAt: number;
+	clock: Partial<Record<ClockKind, number[]>>;
+	bda: boolean;
+};
+type StateManifest = {
+	core: Record<string, string>;
+	options: { memory_size: number; vga_memory_size: number };
+	machines: Record<string, MachineState>;
+};
+
 const v86Base = (): string => assetUrl('/scripts/v86/');
+const memorySize = 64 * 1024 * 1024;
+const vgaMemorySize = 8 * 1024 * 1024;
 const remote = (name: string): string => `https://i.copy.sh/${name}`;
 const wispEndpoint = 'wss://holywisp.fracit.al/';
 
@@ -182,6 +203,65 @@ async function machineFiles(item: Profile): Promise<Pick<V86Options, 'bios' | 'v
 		vga_bios: { buffer: vgaBios },
 		...disks,
 	};
+}
+
+// the saved state of a local machine, when one was made with this core and this image; null
+// (start it cold) for anything else. The embedded desktop reads only pinned files, and the
+// states are not pinned, so it always starts cold
+let stateManifest: Promise<StateManifest | null> | null = null;
+async function machineState(key: string, item: Profile): Promise<{ entry: MachineState; data: ArrayBuffer } | null> {
+	if (hostNetwork || item.streamed) return null;
+	stateManifest ??= fetch(`${v86Base()}states/states.json`)
+		.then((response) => (response.ok ? (response.json() as Promise<StateManifest>) : null))
+		.catch(() => null);
+	const manifest = await stateManifest;
+	const entry = manifest?.machines[key];
+	if (!manifest || !entry) return null;
+	const pinned = v86Images[entry.image];
+	const matches =
+		manifest.core['libv86.js'] === v86Core.script.sha256 &&
+		manifest.core['v86.wasm'] === v86Core.wasm.sha256 &&
+		manifest.core['seabios.bin'] === v86Core.bios.sha256 &&
+		manifest.core['vgabios.bin'] === v86Core.vgaBios.sha256 &&
+		manifest.options.memory_size === (item.memory_size ?? memorySize) &&
+		manifest.options.vga_memory_size === vgaMemorySize &&
+		item[entry.disk]?.image === entry.image &&
+		pinned?.sha256 === entry.imageSha256;
+	if (!matches) {
+		console.warn(`v86: the saved state of ${item.name} was made with other files, starting it cold`);
+		return null;
+	}
+	try {
+		const response = await fetch(`${v86Base()}states/${entry.file}`, { integrity: entry.integrity });
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		return { entry, data: await response.arrayBuffer() };
+	} catch (error) {
+		console.warn(`v86: cannot fetch the saved state of ${item.name}, starting it cold`, error);
+		return null;
+	}
+}
+
+// a restored guest still has the clock of the moment its state was saved: move its clock words
+// forward by the state's age, and give a DOS its BIOS tick count (the time of day, UTC like the
+// real time clock v86 emulates). The real time clock itself catches up by itself
+function correctClock(vm: V86Instance, state: MachineState): void {
+	const memory = (vm as V86Instance & { v86?: { cpu?: { mem8?: Uint8Array } } }).v86?.cpu?.mem8;
+	if (!memory) return;
+	const view = new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
+	const now = Date.now();
+	const seconds = Math.round((now - state.savedAt) / 1000);
+	const days = Math.floor(now / 86400000) - Math.floor(state.savedAt / 86400000);
+	const ns = BigInt(seconds) * 1000000000n;
+	const words = (kind: ClockKind): number[] => (state.clock[kind] ?? []).filter((at) => at >= 0 && at + 8 <= memory.byteLength);
+	for (const at of words('day1980')) view.setUint16(at, view.getUint16(at, true) + days, true);
+	for (const at of words('sec')) view.setUint32(at, view.getUint32(at, true) + seconds, true);
+	for (const at of words('negsec')) view.setInt32(at, view.getInt32(at, true) - seconds, true);
+	for (const at of words('ns')) view.setBigInt64(at, view.getBigInt64(at, true) + ns, true);
+	for (const at of words('negns')) view.setBigInt64(at, view.getBigInt64(at, true) - ns, true);
+	if (state.bda) {
+		view.setUint32(0x46c, Math.floor((((now / 1000) % 86400) * 1193180) / 65536), true);
+		memory[0x470] = 0;
+	}
 }
 
 // the guest network's relay, as v86 names a wisp server
@@ -491,7 +571,9 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				try { await old.stop(); } catch (error) { console.error('v86 stop:', error); }
 				try { await old.destroy(); } catch (error) { console.error('v86 destroy:', error); }
 			};
-			const loadProfile = (selected: string) => {
+			// a local machine opens from its saved state (machineState) when there is one; COLD
+			// boots it from its disk, which is also what happens when the state does not load
+			const loadProfile = (selected: string, cold = false) => {
 				const item = profiles[selected];
 				if (!item) return;
 				selector.value = selected;
@@ -507,23 +589,48 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							installCopyShRelay();
 						}
 						if (hostNetwork) tell(`Fetching the emulator for ${item.name}...`);
-						const [Constructor, files] = await Promise.all([ensureV86(), machineFiles(item)]);
+						const [Constructor, files, state] = await Promise.all([ensureV86(), machineFiles(item), cold ? null : machineState(selected, item)]);
 						if (closed || sequence !== generation) return;
 						resetScreen();
 							resizeToScreen();
 						const { name: _name, category: _category, streamed: _streamed, fda: _fda, hda: _hda, cdrom: _cdrom, ...options } = item;
 						const relay = guestRelay();
+						// a state carries its disk, so the disk starts as zeros of its size and the
+						// image is not downloaded. A local guest keeps the network card's address
+						// from any state it restores (this one or one from the State menu), the
+						// address its driver already uses
+						const disk = state && item[state.entry.disk];
 						const vm = new Constructor({
 							...files,
+							...(state && disk && { [state.entry.disk]: { buffer: new ArrayBuffer(disk.size), size: disk.size } }),
 							screen_container: screen,
 							screen: { use_graphical_text: true, scale: 1 },
-							memory_size: 64 * 1024 * 1024,
-							vga_memory_size: 8 * 1024 * 1024,
+							memory_size: memorySize,
+							vga_memory_size: vgaMemorySize,
 							...(relay && { network_relay_url: relay }),
-							autostart: true,
+							autostart: !state,
+							...(!item.streamed && { preserve_mac_from_state_image: true }),
 							...options,
 						});
 						instance = vm;
+						if (state) {
+							let data: ArrayBuffer | null = state.data;
+							vm.add_listener('emulator-loaded', () => {
+								const saved = data;
+								data = null;
+								if (!saved || vm !== instance || generation !== sequence || closed) return;
+								void (async () => {
+									try {
+										await vm.restore_state(saved);
+										correctClock(vm, state.entry);
+										vm.run();
+									} catch (error) {
+										console.warn(`v86: the saved state of ${item.name} did not load, starting it cold`, error);
+										if (vm === instance && generation === sequence && !closed) loadProfile(selected, true);
+									}
+								})();
+							});
+						}
 						// v86's speaker calls audio_context.resume() on every start and
 						// suspend() on every stop without handling the promises; a resume
 						// still waiting for a user gesture is rejected when destroy()

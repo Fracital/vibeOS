@@ -1,0 +1,18 @@
+Saved machine states for the Emulator's local systems
+
+Each <machine>.bin.zst is a v86 save_state () image, compressed with zstd, of
+one of the images in ../images/ booted to its prompt or desktop. It holds the
+machine's memory and its disk, so it contains the same software as the image
+it was made from and carries that image's license (see ../images/SOURCE and
+../images/COPYING.GPL-2).
+
+They are made, not vendored: tooling/make-v86-states.mjs boots each image with
+the core and BIOS in this directory and writes the states and states.json.
+states.json records the SHA-256 of the core, the BIOS files and each image, so
+the states must be made again whenever any of them is replaced:
+
+  node tooling/make-v86-states.mjs           make every state
+  node tooling/make-v86-states.mjs --check   check states.json against the files
+
+src/dom/emulator.ts restores a state only when states.json names the core and
+image it is about to use, and starts the machine from its disk otherwise.
