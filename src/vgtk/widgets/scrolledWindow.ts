@@ -3,6 +3,20 @@
 import { GtkBin } from './container';
 import { GtkAdjustment } from './adjustment';
 import type { GtkWidget, WidgetProperties } from './widget';
+import type { RequestedSize } from '../sizeRequest';
+// gtk_scrolled_window_measure: collect child requisition for each axis,
+// then apply policy and content bounds. Scrollbar gadget contributions
+// and the indicator animation are separate, unfinished rendering work.
+export function scrollChildRequest(child:RequestedSize,policy:string,propagate:boolean,minContent:number,maxContent:number):RequestedSize{
+	let minimum=0,natural=propagate?child.natural:0;
+	if(policy==='never')minimum=child.minimum;
+	else{
+		const min=Math.max(0,minContent),max=maxContent>=0?Math.max(min,maxContent):Number.MAX_SAFE_INTEGER;
+		minimum=Math.min(max,min);
+		natural=Math.max(min,Math.min(max,natural));
+	}
+	return {minimum,natural:Math.max(minimum,natural)};
+}
 const overflow: Record<string, string> = { automatic: 'auto', always: 'scroll', never: 'hidden', external: 'hidden' };
 export class GtkViewport extends GtkBin {
 	constructor(properties: WidgetProperties = {}) { super(properties, 'viewport'); }
@@ -13,19 +27,36 @@ export class GtkScrolledWindow extends GtkBin {
 	private readonly observer: ResizeObserver;
 	private syncing = false;
 	constructor(properties: WidgetProperties = {}) {
-		super({ 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', ...properties }, 'scrolledwindow');
-		this.element.style.minHeight = '0';
-		this.element.style.minWidth = '0';
-		this.observer = new ResizeObserver(() => this.sync());
+		super({ 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'propagate-natural-width':false,'propagate-natural-height':false,'min-content-width':-1,'min-content-height':-1,'max-content-width':-1,'max-content-height':-1,...properties }, 'scrolledwindow');
+		this.element.style.contain = 'size';
+		this.element.style.minHeight = Math.max(0,this.getProperty<number>('height-request'))+'px';
+		this.element.style.minWidth = Math.max(0,this.getProperty<number>('width-request'))+'px';
+		this.observer = new ResizeObserver(() => { this.requisition(); this.sync(); });
 		this.observer.observe(this.element);
 		this.horizontal.connect('value-changed', () => { if (!this.syncing) this.element.scrollLeft = this.horizontal.getValue(); });
 		this.vertical.connect('value-changed', () => { if (!this.syncing) this.element.scrollTop = this.vertical.getValue(); });
 		this.listen('scroll', () => this.sync());
 		this.policy();
+		this.requisition();
 	}
 	private policy(): void {
 		this.element.style.overflowX = overflow[this.getProperty<string>('hscrollbar-policy')] ?? 'auto';
 		this.element.style.overflowY = overflow[this.getProperty<string>('vscrollbar-policy')] ?? 'auto';
+	}
+	private requisition():void{
+		const child=this.getChild();
+		const request=(axis:'width'|'height')=>{
+			const policy=this.getProperty<string>(axis==='width'?'hscrollbar-policy':'vscrollbar-policy');
+			const propagate=this.getProperty<boolean>('propagate-natural-'+axis);
+			const size=child?.getProperty('visible')&&(policy==='never'||propagate)?(axis==='width'?child.getPreferredWidth():child.getPreferredHeight()):{minimum:0,natural:0};
+			const r=scrollChildRequest(size,policy,propagate,this.getProperty('min-content-'+axis),this.getProperty('max-content-'+axis));
+			const explicit=Math.max(0,this.getProperty<number>(axis+'-request'));
+			const minimum=Math.max(explicit,r.minimum);
+			return {minimum,natural:Math.max(minimum,r.natural)};
+		};
+		const w=request('width'),h=request('height');
+		this.element.style.containIntrinsicSize=w.natural+'px '+h.natural+'px';
+		this.element.style.minWidth=w.minimum+'px';this.element.style.minHeight=h.minimum+'px';
 	}
 	private sync(): void {
 		this.syncing = true;
@@ -40,9 +71,9 @@ export class GtkScrolledWindow extends GtkBin {
 			}
 		} finally { this.syncing = false; }
 	}
-	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name, value); if (name.endsWith('scrollbar-policy')) this.policy(); }
-	override add(child: GtkWidget): void { super.add(child); this.observer.observe(child.element); this.sync(); }
-	override remove(child: GtkWidget): void { this.observer.unobserve(child.element); super.remove(child); this.sync(); }
+	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name, value); if (name.endsWith('scrollbar-policy')) this.policy(); if(this.observer && (/scrollbar-policy$|^(propagate-natural-|min-content-|max-content-)|-request$/.test(name)))this.requisition(); }
+	override add(child: GtkWidget): void { super.add(child); this.observer.observe(child.element); this.requisition(); this.sync(); }
+	override remove(child: GtkWidget): void { this.observer.unobserve(child.element); super.remove(child); this.requisition(); this.sync(); }
 	getHadjustment(): GtkAdjustment { return this.horizontal; }
 	getVadjustment(): GtkAdjustment { return this.vertical; }
 	override dispose(): void { this.observer.disconnect(); this.horizontal.dispose(); this.vertical.dispose(); super.dispose(); }

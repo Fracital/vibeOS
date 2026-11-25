@@ -56,7 +56,10 @@ export class GtkDialog extends GtkWindow {
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'default-response': -1, ...properties }, 'dialog');
 		const layout = new GtkBox({ orientation: 'vertical', visible: true });
+		layout.element.style.height='100%';layout.element.style.minHeight='0';
+		layout.element.style.boxSizing='border-box';
 		this.content = new GtkBox({ orientation: 'vertical', visible: true });
+		this.content.element.style.minHeight='0';
 		this.actions = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
 		this.actions.element.style.justifyContent = 'flex-end';
 		this.actions.element.classList.add('dialog-action-area');

@@ -62,11 +62,17 @@ export class GtkNotebook extends GtkContainer {
 	private readonly labels: GtkWidget[] = [];
 	constructor(properties: WidgetProperties = {}) {
 		super({page: -1, 'show-tabs': true, ...properties}, 'notebook');
-		this.tabs = document.createElement('div'); this.tabs.className = 'g-header'; this.tabs.setAttribute('role','tablist');
+		this.element.style.display='flex';this.element.style.flexDirection='column';
+		this.element.style.minHeight='0';this.element.style.minWidth='0';
+		this.tabs = document.createElement('div'); this.tabs.className = 'g-header';
+		this.tabs.style.flex='0 0 auto'; this.tabs.setAttribute('role','tablist');
 		this.pages = document.createElement('div'); this.pages.className = 'g-stack';
 		// gtk_notebook_measure_stack includes every visible page, even unmapped.
 		this.pages.style.display = 'grid';
 		this.pages.style.gridTemplateAreas = '"page"';
+		this.pages.style.gridTemplateRows='minmax(0,1fr)';
+		this.pages.style.gridTemplateColumns='minmax(0,1fr)';
+		this.pages.style.flex='1 1 auto';this.pages.style.minHeight='0';this.pages.style.minWidth='0';
 		this.element.append(this.tabs,this.pages);
 	}
 	protected override childHost(): HTMLElement { return this.pages; }
