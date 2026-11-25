@@ -8,6 +8,7 @@ import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts'
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
 import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
+import { XfsmInhibitor, inhibitedSessionActions } from './xfsm-inhibitor.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
 export function portStream(port: MessagePort): IceStream {
@@ -43,8 +44,9 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const services = ctx.services;
 	// The shared host supplies the low-level guest actions. Keep that
 	// reference before publishing the native panel adapter.
-	const lowLevel = services.session;
-	const previousActions = lowLevel;
+	const previousActions = services.session;
+	const inhibitors = new XfsmInhibitor();
+	const lowLevel = inhibitedSessionActions(previousActions,inhibitors);
 	const channel = services.xfconf.channel('xfce4-session');
 	const sessionName = await channel.getProperty('/general/SessionName', 'Default') || 'Default';
 	// The boot adapter can inject the upstream display basename. A single
@@ -171,7 +173,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				manager.saveYourselfGlobal({ saveType: 2, shutdown: false, interactStyle: 0, fast: false }, 'logout', true);
 			},
 			report: error => ctx.send('error', String(error)),
-		});
+		}, inhibitors);
 		await dbus.start();
 		await startup.restore();
 		services.session = actions;

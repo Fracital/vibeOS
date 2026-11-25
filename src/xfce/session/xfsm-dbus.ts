@@ -6,6 +6,8 @@ import type { SessionActions, SessionAction, Variant } from '../../vgtk/platform
 import { XfsmClient, ClientState, generateId } from './xfsm-client.ts';
 import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts';
 import type { PropertyValue } from './xfsm-properties.ts';
+import { XfsmInhibition } from './xfsm-inhibition.ts';
+import { XfsmInhibitor } from './xfsm-inhibitor.ts';
 
 export const service = 'org.xfce.SessionManager';
 const managerPath = '/org/xfce/SessionManager';
@@ -37,8 +39,7 @@ function introspect(interfaces: [string, Methods, Record<string, string>?][]): s
 
 export class XfsmDbus {
 	private readonly owners = new Map<XfsmClient, string>();
-	private readonly inhibitors = new Map<number, { sender: string; flags: number }>();
-	private cookie = 0;
+	readonly inhibitors: XfsmInhibitor;
 	private off?: () => void;
 	private offSignal?: () => void;
 	private owned = false;
@@ -48,7 +49,8 @@ export class XfsmDbus {
 	readonly manager: XfsmManager;
 	readonly readBody: (message: DBusMessage) => unknown[];
 	readonly options: SessionBusOptions;
-	constructor(peer: DBusPeer, manager: XfsmManager, readBody: (message: DBusMessage) => unknown[], options: SessionBusOptions) {
+	constructor(peer: DBusPeer, manager: XfsmManager, readBody: (message: DBusMessage) => unknown[], options: SessionBusOptions, inhibitors = new XfsmInhibitor()) {
+		this.inhibitors = inhibitors;
 		this.peer = peer; this.manager = manager; this.readBody = readBody; this.options = options;
 	}
 
@@ -124,7 +126,7 @@ export class XfsmDbus {
 		const can = (action: SessionAction): Method => ['', 'b', async () => [(await actions.capabilities())[action]]];
 		const invoke = (action: SessionAction): Method => ['', '', () => { this.schedule(() => actions.invoke(action)); return []; }];
 		return {
-			GetInfo: ['', 'sss', () => ['xfce4-session', '4.21', 'Xfce']],
+			GetInfo: ['', 'sss', () => ['xfce4-session', '4.21.2-dev-0a38247', 'Xfce']],
 			GetEnvironment: ['', 'a{ss}', () => [Object.entries(this.options.env())]],
 			ListClients: ['', 'ao', () => [this.manager.runningClients.filter(c => c.state !== ClientState.Disconnected).map(c => c.objectPath)]],
 			GetState: ['', 'u', () => [this.manager.state]],
@@ -145,16 +147,13 @@ export class XfsmDbus {
 				this.manager.closeConnection(client, true);
 				return [];
 			}],
-			Inhibit: ['susu', 'u', ([, , , flags], sender) => {
-				do { this.cookie = (this.cookie + 1) >>> 0; } while (!this.cookie || this.inhibitors.has(this.cookie));
-				this.inhibitors.set(this.cookie, { sender, flags: Number(flags) });
-				return [this.cookie];
+			Inhibit: ['susu', 'u', ([appId, xid, reason, flags]) => {
+				const inhibition = new XfsmInhibition(text(appId),Number(xid),Number(flags),text(reason));
+				this.inhibitors.add(inhibition);
+				return [inhibition.getCookie()];
 			}],
-			Uninhibit: ['u', '', ([cookie], sender) => {
-				if (this.inhibitors.get(Number(cookie))?.sender === sender) this.inhibitors.delete(Number(cookie));
-				return [];
-			}],
-			IsInhibited: ['u', 'b', ([flags]) => [[...this.inhibitors.values()].some(i => (i.flags & Number(flags)) !== 0)]],
+			Uninhibit: ['u', '', ([cookie]) => { this.inhibitors.remove(Number(cookie)); return []; }],
+			IsInhibited: ['u', 'b', ([flags]) => [this.inhibitors.hasFlags(Number(flags))]],
 		};
 	}
 	private clientMethods(client: XfsmClient): Methods {
@@ -234,7 +233,6 @@ export class XfsmDbus {
 			const [name, , owner] = signal.values ?? [];
 			if (owner || typeof name !== 'string' || !name.startsWith(':')) return;
 			for (const [client, sender] of this.owners) if (sender === name) this.manager.closeConnection(client, true);
-			for (const [id, inhibition] of this.inhibitors) if (inhibition.sender === name) this.inhibitors.delete(id);
 		});
 		try {
 			await this.peer.busCall('AddMatch', 's', ["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'"]);
@@ -248,6 +246,7 @@ export class XfsmDbus {
 		this.stopped = true;
 		this.off?.();
 		this.offSignal?.();
+		this.inhibitors.dispose();
 		try { if (this.owned) await this.peer.busCall('ReleaseName', 's', [service]); }
 		finally { this.peer.close(); }
 	}
