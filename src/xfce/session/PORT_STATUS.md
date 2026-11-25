@@ -36,7 +36,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 172 translated browser paths, 233 not done.
+Inventory: 405 functions, 175 translated browser paths, 230 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -101,7 +101,7 @@ Not implemented; needs session chooser UI, session thumbnails and persisted sess
 
 ### xfce4-session/xfsm-client.c
 
-xfsm-client.ts and xfsm-dbus.ts; caller metadata, discard callbacks, registration and shutdown edge cases incomplete.
+xfsm-client.ts and xfsm-dbus.ts; caller metadata partly translated; old discard spawn is wired, but synchronous exit wait remains; registration and shutdown edge cases incomplete.
 
 - [ ] `xfsm_client_class_init` (NOT DONE)
 - [x] `xfsm_client_init` (DONE)
@@ -301,8 +301,8 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [ ] `xfsm_manager_new` (NOT DONE)
 - [ ] `xfsm_manager_startup` (NOT DONE)
 - [x] `xfsm_manager_restore_active_workspace` (DONE)
-- [ ] `xfsm_run_discard_command` (NOT DONE)
-- [ ] `xfsm_manager_handle_failed_properties` (NOT DONE)
+- [x] `xfsm_run_discard_command` (DONE)
+- [x] `xfsm_manager_handle_failed_properties` (DONE)
 - [ ] `xfsm_manager_choose_session` (NOT DONE)
 - [ ] `xfsm_manager_load_session` (NOT DONE)
 - [ ] `xfsm_manager_load_failsafe` (NOT DONE)
@@ -313,7 +313,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [ ] `xfsm_manager_restart` (NOT DONE)
 - [x] `xfsm_manager_signal_startup_done` (DONE)
 - [x] `xfsm_manager_new_client` (DONE)
-- [ ] `xfsm_manager_reset_restart_attempts` (NOT DONE)
+- [x] `xfsm_manager_reset_restart_attempts` (DONE)
 - [x] `xfsm_manager_get_pending_properties` (DONE)
 - [ ] `xfsm_manager_handle_old_client_reregister` (NOT DONE)
 - [ ] `xfsm_manager_register_client` (NOT DONE)

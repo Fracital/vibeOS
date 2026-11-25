@@ -84,7 +84,11 @@ export class XfsmClient {
 		for (const prop of props) {
 			const oldDiscard = prop.name === 'DiscardCommand' ? properties.getStrv(prop.name) : undefined;
 			if (properties.setFromSmprop(prop)) {
-				if (oldDiscard) this.hooks.discardChanged?.(properties, oldDiscard);
+				if (oldDiscard) {
+					const next = properties.getStrv(prop.name);
+					if (!next || next.length !== oldDiscard.length || next.some((v, i) => v !== oldDiscard[i]))
+						this.hooks.discardChanged?.(properties, oldDiscard);
+				}
 				this.hooks.propertyChanged?.(this, prop.name, false);
 			}
 		}

@@ -54,3 +54,22 @@ test('failed restart-anyway stays saved, failed never runs discard', async () =>
 		assert.deepEqual(calls.at(-1), ['discard']);
 	} finally { startup.dispose(); manager.dispose(); }
 });
+
+test('restart-immediately spawn failure is saved without burning all restart attempts', async () => {
+	const calls = [];
+	const manager = new XfsmManager({pid:1});
+	const startup = new XfsmStartup(manager,{env:{},processes:{list:async()=>[]},launcher:{spawn:async(argv,opts)=>{calls.push([argv,opts]);throw Error('missing');}}});
+	const p = new XfsmProperties('id','host');
+	p.setStrv('RestartCommand',['bad']);
+	p.setUchar('RestartStyleHint',2);
+	try {
+		await startup.failedProperties(p);
+		assert.equal(calls.length,1);
+		assert.equal(p.restartAttempts,1);
+		assert.deepEqual(manager.restartProperties,[p]);
+		p.setStrv('Environment',['FOO=a=b','BAR=2']);
+		p.setString('CurrentDirectory','/home/user');
+		await assert.rejects(startup.runCommand(p,['discard','$FOO']));
+		assert.deepEqual(calls.at(-1),[['discard','$FOO'],{cwd:'/home/user',env:{FOO:'a=b',BAR:'2'}}]);
+	} finally { startup.dispose();manager.dispose(); }
+});

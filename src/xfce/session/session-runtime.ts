@@ -86,6 +86,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		stateChanged: (client, old, state) => dbus?.clientStateChanged(client, old, state),
 		propertyChanged: (client, name, deleted) => dbus?.propertyChanged(client, name, deleted),
 		failedProperties: properties => { void startup.failedProperties(properties); },
+		discardChanged: (properties, oldCommand) => { void startup.runCommand(properties, oldCommand).catch(error => ctx.send('error', String(error))); },
 		storeSession: props => {
 			const name = checkpointName || sessionName;
 			checkpointName = undefined;

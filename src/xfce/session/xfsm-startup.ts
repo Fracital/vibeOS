@@ -8,9 +8,11 @@ import { XfsmManager, ManagerState } from './xfsm-manager.ts';
 type StartupServices = { launcher: Pick<Launcher, 'spawn'>; processes: Pick<Processes, 'list'>; env: Readonly<Record<string, string>> };
 const STARTUP_TIMEOUT = 8000;
 const MAX_RESTART_ATTEMPTS = 5;
+const RESTART_RESET_TIMEOUT = 5 * 60 * 1000;
 export class XfsmStartup {
 	private readonly pending = new Map<XfsmProperties, (ok: boolean) => void>();
 	private stopped = false;
+	private readonly resetTimers = new Map<XfsmProperties, ReturnType<typeof setTimeout>>();
 	private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 	readonly manager: XfsmManager;
 	readonly services: StartupServices;
@@ -26,13 +28,21 @@ export class XfsmStartup {
 	}
 	registered(properties: XfsmProperties): void {
 		this.pending.get(properties)?.(true);
+		if (properties.restartAttempts > 0 && !this.resetTimers.has(properties)) {
+			const timer = setTimeout(() => {
+				properties.restartAttempts = 0;
+				this.resetTimers.delete(properties);
+			}, RESTART_RESET_TIMEOUT);
+			this.resetTimers.set(properties, timer);
+		}
 	}
-	private async startProperties(properties: XfsmProperties): Promise<boolean> {
+	private async startProperties(properties: XfsmProperties): Promise<"registered" | "spawn-failed" | "client-failed"> {
 		const command = properties.getStrv('RestartCommand');
-		if (!command?.length || !properties.canAutorun() || this.stopped) return false;
+		if (!command?.length || !properties.canAutorun() || this.stopped) return 'spawn-failed';
 		const queue = this.manager.startingProperties;
 		queue.push(properties);
 		let registered = false;
+		let spawned = false;
 		let done = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let poll: ReturnType<typeof setTimeout> | undefined;
@@ -53,6 +63,7 @@ export class XfsmStartup {
 		try {
 			const pid = await this.spawn(properties, command);
 			if (pid <= 0) throw Error('Session client did not start');
+			spawned = true;
 			properties.pid = pid;
 			properties.ownsChild = true;
 			if (!done) {
@@ -78,20 +89,35 @@ export class XfsmStartup {
 			}
 		} catch { finish(false); }
 		await completed;
-		return registered;
+		return registered ? 'registered' : spawned ? 'client-failed' : 'spawn-failed';
 	}
+	// Saved discard and shutdown commands are not variable-expanded; they
+	// use the saved working directory and SM Environment vector.
+	async runCommand(properties: XfsmProperties, command: string[]): Promise<number> {
+		const entries = properties.getStrv('Environment');
+		const env = entries ? Object.fromEntries(entries.flatMap(entry => {
+			const at = entry.indexOf('=');
+			return at > 0 ? [[entry.slice(0, at), entry.slice(at + 1)]] : [];
+		})) : undefined;
+		return this.services.launcher.spawn(command, {cwd:properties.getString('CurrentDirectory'),env});
+	}
+
 	async failedProperties(properties: XfsmProperties): Promise<void> {
 		if (this.stopped || !properties.areUseful()) return;
+		clearTimeout(this.resetTimers.get(properties));
+		this.resetTimers.delete(properties);
 		const hint = properties.getUchar('RestartStyleHint', 0);
 		if (hint === 1) this.manager.restartProperties.push(properties);
 		else if (hint === 2) {
 			while (!this.stopped && ++properties.restartAttempts <= MAX_RESTART_ATTEMPTS) {
-				if (await this.startProperties(properties)) return;
+				const result = await this.startProperties(properties);
+				if (result === 'registered') return;
+				if (result === 'spawn-failed') break;
 			}
 			if (!this.stopped) this.manager.restartProperties.push(properties);
 		} else {
 			const discard = properties.getStrv('DiscardCommand');
-			if (discard?.length) await this.spawn(properties, discard).catch(() => {});
+			if (discard?.length) await this.runCommand(properties, discard).catch(() => {});
 		}
 	}
 	async restore(autostart?: () => Promise<unknown>): Promise<void> {
@@ -103,7 +129,7 @@ export class XfsmStartup {
 			while (queue[0]?.getUchar('_GSM_Priority', 50) === priority) group.push(queue.shift()!);
 			await Promise.all(group.map(async p => {
 				if (!p.canAutorun()) return;
-				if (!await this.startProperties(p)) await this.failedProperties(p);
+				if (await this.startProperties(p) !== 'registered') await this.failedProperties(p);
 			}));
 		}
 		if (!this.stopped && this.manager.state === ManagerState.Startup) {
@@ -116,5 +142,7 @@ export class XfsmStartup {
 		for (const resolve of this.pending.values()) resolve(false);
 		for (const timer of this.timers) clearTimeout(timer);
 		this.timers.clear();
+		for (const timer of this.resetTimers.values()) clearTimeout(timer);
+		this.resetTimers.clear();
 	}
 }
