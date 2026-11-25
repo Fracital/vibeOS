@@ -675,6 +675,23 @@ TOPLEVEL_EVENTS = [
      '    break;\n\n'
      '  case BROADWAY_EVENT_FOCUS:\n'
      '    window = g_hash_table_lookup (display_broadway->id_ht, GINT_TO_POINTER (message->focus.old_id));\n'),
+
+    # The focus event also drives GtkWindow's is-active and the window state
+    # drives GTK's :backdrop styling. Use the keyboard device for focus.
+    ('\tevent->focus_change.in = FALSE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_pointer);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_pointer));\n',
+     '\tgdk_synthesize_window_state (window, GDK_WINDOW_STATE_FOCUSED, 0);\n'
+     '\tevent->focus_change.in = FALSE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_keyboard);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_keyboard));\n'),
+    ('\tevent->focus_change.in = TRUE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_pointer);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_pointer));\n',
+     '\tgdk_synthesize_window_state (window, 0, GDK_WINDOW_STATE_FOCUSED);\n'
+     '\tevent->focus_change.in = TRUE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_keyboard);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_keyboard));\n'),
 ]
 
 
