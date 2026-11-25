@@ -65,6 +65,7 @@ interface Internals {
 	dispatchByPid: Map<number, (js: string) => Promise<void>>;
 	_deliverSignal(pid: number, signal: string): void;
 	buildSpawnFuncs(holder: unknown, callerPid?: number): IpcTable;
+	engineFactory(pid: number, funcs: IpcTable): Promise<unknown>;
 }
 interface ShellPty {
 	rawMode: boolean;
@@ -129,6 +130,10 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 	// foreground children a shell started with vibe.child.start, by token
 	const started = new Map<number, { shell: number; job?: Job; result?: IpcReply }>();
 	let nextToken = 0;
+	// A child an interactive line started with the terminal as its stdin
+	// (dsh passes options.vibeTty): its reads take the typed lines of the
+	// shell that holds the pty, as it asks for them.
+	const ttyOwner = new Map<number, number>();
 
 	const isShell = (record: Record_): boolean => shellPaths.has(record.argv0) || shellPaths.has(record.execPath);
 	const alive = (record: Record_): boolean => internals.processes.get(record.pid) === record;
@@ -205,6 +210,9 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		if (signal === 'SIGTSTP') {
 			if (!job) return;
 			const child = internals.processes.get(job.pid);
+			// a nested interactive shell passes ^Z on to its own foreground
+			// job and is not stopped itself, like bash
+			if (child && interactive.has(child.pid)) return routeTerminal(child, signal);
 			for (const record of child ? [child, ...descendants(child.pid)] : []) stop(record);
 			job.state = 'Stopped';
 			foreground.delete(shell.pid);
@@ -341,6 +349,28 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		return true;
 	};
 
+	const terminalOf = (pid: number): number | undefined => (ptys.get(pid) ? pid : ttyOwner.get(pid));
+	// A terminal child reads only while its job is the terminal's foreground
+	// job; a job sent to the background with bg gets nothing.
+	const inForeground = (pid: number, owner: number): boolean => {
+		const job = foreground.get(owner);
+		for (let record = internals.processes.get(pid); job && record; ) {
+			if (record.pid === job.pid) return true;
+			if (record.ppid === record.pid) break;
+			record = internals.processes.get(record.ppid);
+		}
+		return false;
+	};
+	// The next typed line for a terminal child: [] for nothing yet (also
+	// while it is not the foreground job), null for ^D at an empty line.
+	const ttyChunk = (pid: number): number[] | null => {
+		const owner = ttyOwner.get(pid);
+		const record = owner === undefined ? undefined : internals.processes.get(owner);
+		if (!record || !inForeground(pid, owner!)) return [];
+		const chunk = record.stdinBuffer.shift();
+		return !chunk ? [] : chunk.length ? Array.from(chunk) : null;
+	};
+
 	// Runs a child for a guest's spawnSync and keeps its output until the
 	// call returns, so ^Z can hand control back to the shell early.
 	const runChild = async (
@@ -349,7 +379,7 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		send: (reply: IpcReply) => void,
 		onStart?: (job: Job) => void
 	): Promise<void> => {
-		const options = {
+		const options: Record<string, unknown> = {
 			...((message['options'] as Record<string, unknown> | undefined) ?? {}),
 			_parentPid: callerPid,
 		};
@@ -362,7 +392,15 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			send({ error: errorText(error) });
 			return;
 		}
-		void child.stdin.close().catch(() => {});
+		// Only Dusk programs (workers) read stdin through proc.readStdin; a
+		// host binary's stdin stream is closed as before.
+		const owner = options['vibeTty'] && internals.dispatchByPid.has(child.pid) ? terminalOf(callerPid) : undefined;
+		// a bare nested shell (dsh passes vibeTtyOut) is interactive: its
+		// prompt and output go to the terminal as they come
+		const live = owner !== undefined && !!options['vibeTtyOut'];
+		if (owner !== undefined) ttyOwner.set(child.pid, owner);
+		else void child.stdin.close().catch(() => {});
+		if (live) interactive.add(child.pid);
 		const job: Job = {
 			id: 0,
 			shell: callerPid,
@@ -391,10 +429,12 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			for (;;) {
 				const { done, value } = await reader.read();
 				if (done) return;
-				if (value?.length) job[into].push(value);
+				if (value?.length && !(live && toTerminal(owner!, value))) job[into].push(value);
 			}
 		};
 		const [code] = await Promise.all([child.exit, pump(child.stdout, 'stdout'), pump(child.stderr, 'stderr')]);
+		ttyOwner.delete(child.pid);
+		interactive.delete(child.pid);
 		complete(job, exitCode(child.pid, code));
 	};
 
@@ -412,21 +452,28 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		// on ^D at an empty line, so dsh could not see the end of input; here
 		// that line is null. A command that blocks on the terminal (cat, read)
 		// waits up to `wait` ms for input, cut short by a signal for the shell.
+		// A terminal child (sh -c on an interactive line) reads the same way.
 		'vibe.tty.read': (m, send) => {
 			const record = internals.processes.get(shell);
-			if (!record || !ptys.get(shell)) {
+			if (!record || terminalOf(shell) === undefined) {
 				send({ error: 'ENOTTY: not a terminal' });
 				return;
 			}
 			const until = Date.now() + Math.min(Math.max(Number(m['wait']) || 0, 0), 1000);
 			const answer = (): void => {
-				const chunk = record.stdinBuffer.shift();
-				if (chunk) send({ value: chunk.length ? Array.from(chunk) : null });
+				let value: number[] | null = [];
+				if (ptys.get(shell)) {
+					const chunk = record.stdinBuffer.shift();
+					if (chunk) value = chunk.length ? Array.from(chunk) : null;
+				} else value = ttyChunk(shell);
+				if (value === null || value.length) send({ value });
 				else if (Date.now() >= until || shellSignals.get(shell)?.length) send({ value: [] });
 				else setTimeout(answer, 10);
 			};
 			answer();
 		},
+		// whether this shell's stdin is the terminal of the line that ran it
+		'vibe.tty.is': (_m, send) => send({ value: ttyOwner.has(shell) }),
 		'vibe.signal.poll': (_m, send) => {
 			const queue = shellSignals.get(shell) ?? [];
 			shellSignals.delete(shell);
@@ -709,6 +756,23 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 		};
 		gate(callerPid, table);
 		return table;
+	};
+
+	// proc.readStdin of a terminal child takes the terminal's lines (held
+	// while the child is stopped, like the gated kernel calls).
+	const originalEngineFactory = internals.engineFactory.bind(manager);
+	internals.engineFactory = (pid, funcs) => {
+		const own = funcs['proc.readStdin'];
+		if (own)
+			funcs['proc.readStdin'] = (message, send) => {
+				if (!ttyOwner.has(pid)) return own(message, send);
+				const read = (): void => send({ value: ttyChunk(pid) });
+				if (!stopped.has(pid)) return read();
+				const queue = held.get(pid) ?? [];
+				queue.push(read);
+				held.set(pid, queue);
+			};
+		return originalEngineFactory(pid, funcs);
 	};
 
 	const exitCode = (pid: number, code: number): number => {
