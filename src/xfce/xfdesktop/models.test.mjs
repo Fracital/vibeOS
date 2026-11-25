@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { checkBoolOption, handleOption, parseRemoteOptions } from './options.ts';
+import { checkFilename } from './filename-input.ts';
 import assert from 'node:assert/strict';
 import { ImageStyle, CyclePeriod, ColorStyle } from './backdrop/types.ts';
 import { XfdesktopBackdropCycler } from './backdrop/xfdesktop-backdrop-cycler.ts';
@@ -458,6 +459,8 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		await action('create-empty', [], { value: 'created.txt', row: 2, col: 3 });
 		await new Promise(resolve => setTimeout(resolve, 100));
 		assert.ok(files.has(desktop + '/created.txt'));
+		await action('create-empty', [], { value: ' spaced ' });
+		assert.ok(files.has(desktop + '/ spaced '));
 		assert.ok(frame().icons.some(icon => icon.label === 'created.txt'));
 		await worker.receive({ type: 'desktop-drop', payload: { ids: [desktop + '/note.txt'], uris: [], monitorId: monitor.id, row: 1, col: 4, action: 'move', time: 42 } });
 		const moved = frame().icons.find(icon => icon.label === 'note.txt');
@@ -601,4 +604,14 @@ test('remote action priority follows upstream option table rather than argv orde
 	assert.throws(() => parseRemoteOptions(['xfdesktop', '--unknown']));
 	assert.equal(checkBoolOption(new Map([['x', 'true']]), 'x', false), false);
 	assert.equal(checkBoolOption(new Map([['x', false]]), 'x', true), false);
+});
+
+test('libxfce4ui filename validation permits whitespace warnings and counts Unicode characters', () => {
+	assert.equal(checkFilename('').valid, false);
+	assert.equal(checkFilename('a/b').tooltip, 'Directory separator illegal in filename');
+	assert.equal(checkFilename('a', 0).tooltip, 'Filename is too long');
+	assert.equal(checkFilename('🙂', 1).valid, true);
+	assert.deepEqual(checkFilename(' name '), { valid: true, icon: '', tooltip: '', whitespaceWarning: true });
+	assert.equal(checkFilename('  ').valid, true);
+	assert.equal(checkFilename('.').valid, true);
 });

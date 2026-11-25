@@ -14,6 +14,7 @@ import { XfdesktopIconLabel } from './icon-label.ts';
 import { defaultIconCellStyle, rectangleContains, rectangleIntersects } from './icon-label-geometry.ts';
 import { desktopRootMenu, fileContextMenu } from './menu.ts';
 import { fileListToUriArray } from './file-utils.ts';
+import { checkFilename } from './filename-input.ts';
 
 const INTERNAL_DND = 'application/x-vibeos-xfdesktop-icon-list';
 
@@ -617,7 +618,31 @@ export class XfdesktopView implements ViewProgram {
 		dialog.add(hbox);
 		dialog.addButton('Cancel', -6);
 		const accept = dialog.addButton('Create', -3);
-		const update = () => accept.setSensitive(!!entry.getText().trim() && !/[\/\0]/.test(entry.getText()) && !['.', '..'].includes(entry.getText().trim()));
+		let warningTimer: ReturnType<typeof setTimeout> | undefined;
+		const cancelWarning = () => { clearTimeout(warningTimer); warningTimer = undefined; };
+		const update = () => {
+			cancelWarning();
+			const result = checkFilename(entry.getText());
+			entry.setIconFromIconName('secondary', result.icon);
+			entry.element.title = result.tooltip;
+			entry.element.classList.remove('warning');
+			entry.element.classList.toggle('error', !result.valid);
+			accept.setSensitive(result.valid);
+			if (result.whitespaceWarning) warningTimer = setTimeout(() => {
+				warningTimer = undefined;
+				entry.setIconFromIconName('secondary', 'dialog-warning');
+				entry.element.title = 'Filenames should not start or end with a space';
+				entry.element.classList.add('warning');
+			}, 1000);
+		};
+		entry.input.addEventListener('keydown', event => {
+			if (event.ctrlKey && event.key === 'z') {
+				event.preventDefault();
+				event.stopPropagation();
+				entry.setText(prefill);
+			}
+		});
+		dialog.connect('destroy', cancelWarning);
 		entry.connect('changed', update);
 		update();
 		dialog.setDefaultResponse(-3);

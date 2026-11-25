@@ -387,7 +387,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	}
 
 	private async createFile(intent: ActionIntent, directory: boolean, template?: string): Promise<void> {
-		const name = intent.value?.trim();
+		const name = intent.value;
 		if (!name || name === '.' || name === '..' || /[\/\0]/.test(name)) throw Error('Invalid file name');
 		const path = this.folder.replace(/\/$/, '') + '/' + name;
 		try {
