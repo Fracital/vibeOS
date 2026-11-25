@@ -74,7 +74,7 @@ Code adapted or ported into first-party sources:
 
 Origin                               Version   License         Source file             Bundled into
 srcset (npm)                         5.0.3     MIT             src/srcset.ts           injectDocument, injectDocumentFull
-@mercuryworkshop/rpc (scramjet)      0.0.1     AGPL-3.0-only   src/transport/rpc.ts    Controller, controllerFrame, injectWorker, injectWorkerFull, rewriteWorker, rewriterLib, rtcWorker, serviceWorker, siteFrame, transportWorker
+@mercuryworkshop/rpc                 0.0.1     AGPL-3.0-only   src/transport/rpc.ts    Controller, controllerFrame, injectWorker, injectWorkerFull, rewriteWorker, rewriterLib, rtcWorker, serviceWorker, siteFrame, transportWorker
 WebRTC (webrtc.googlesource.com)     24d4c4c6  BSD-3-Clause    src/rtc/vad.ts, cng.ts  rtcWorker
 libopus SILK iCDF tables             1.5.2     BSD-3-Clause    rust/rtc/src/lbrr.rs    rtc.wasm
 
@@ -281,12 +281,12 @@ Notes:
   2026-10-17, SHA-256 3d92f70d719426d7e82dc4aee181058d0ad570d2559f0ea3ece8e731a25e5f33);
   the file's own header names MPL-2.0, whose text is in the adblock 0.13.5
   section.
-- src/transport/rpc.ts says it is "Adapted from scramjet's
-  @mercuryworkshop/rpc (workspace package, not on npm)". That package is
-  packages/rpc of https://github.com/MercuryWorkshop/scramjet, and its
+- src/transport/rpc.ts is adapted from MercuryWorkshop's
+  @mercuryworkshop/rpc, a workspace package that is not on npm. Its
   package.json (last changed in commit 6c8ac2e6, 2026-05-20) declares
-  AGPL-3.0-only. The scramjet repository ships no license file; the
-  AGPL-3.0 text is in epoxy/LICENSE.
+  AGPL-3.0-only, and its repository ships no license file. The header of
+  src/transport/rpc.ts in the powerMouse source named in SOURCE gives the
+  upstream repository. The AGPL-3.0 text is in epoxy/LICENSE.
 - src/rtc/vad.ts and src/rtc/cng.ts port WebRTC's voice activity detector
   and comfort noise encoder at revision
   24d4c4c63323032ebc0d73f00d2ffa605d58a51b; the WebRTC LICENSE below is
