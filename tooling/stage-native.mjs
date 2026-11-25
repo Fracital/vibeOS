@@ -156,7 +156,7 @@ const componentTable = {
 		name: 'Mousepad (with the shortcuts plugin linked in)',
 		version: 'git e9b6bebf (mousepad-0.7.0)',
 		license: 'GPL-2.0-or-later',
-		modified: ['no source patch; wasm/xfce/mousepad-wasm/mousepad-dlfcn.c (new file: dlopen () of the plugin linked into the program)'],
+		modified: ['wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch (a use after free when a signal quits Mousepad, applied by wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh)', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c (new file: dlopen () of the plugin linked into the program)'],
 		url: 'https://gitlab.xfce.org/apps/mousepad (tag mousepad-0.7.0)',
 		// the commit the build exports with git archive (the checkout may be ahead)
 		commit: 'e9b6bebf91bfcf20a5c3a4d23a476471c98ee456',
@@ -581,7 +581,7 @@ const runtimes = [
 		www: '.parity/mousepad-wasm/www',
 		docs: 'docs/MOUSEPAD_WASM.md',
 		build: [...appBuild, buildMousepad],
-		scripts: [...appScripts, buildMousepad, 'wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c', 'wasm/xfce/mousepad-wasm/samples/hello.c', 'wasm/xfce/mousepad-wasm/samples/hello.py', ...selfDlsym, gtkFrame],
+		scripts: [...appScripts, buildMousepad, 'wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch', 'wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c', 'wasm/xfce/mousepad-wasm/samples/hello.c', 'wasm/xfce/mousepad-wasm/samples/hello.py', ...selfDlsym, gtkFrame],
 		overrides: { ...freetypeGpl, ...glibDbus, 'shared-mime-info': { name: 'shared-mime-info database (in mousepad.data)' } },
 		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'libice', 'libsm', 'xtrans', 'libxml2', 'gtksourceview', 'mousepad', 'tango', 'hicolor', 'shared-mime-info'],
 		modules: ['broadwayd.wasm', 'mousepad.wasm', 'gdbus-wasm-bus.wasm'],
