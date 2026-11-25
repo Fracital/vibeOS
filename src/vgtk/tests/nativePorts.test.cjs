@@ -1,0 +1,164 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { enabledNativePorts, NativePortRegistry, NativePortRuntime } = require('../../../.parity/vgtk-tests/platform/nativePorts.js');
+
+const descriptor = (id, start, options = {}) => ({
+	id, replaces: [id], busNames: [], start, ...options,
+});
+function fixture(ports, search) {
+	const events = [];
+	const xfconf = { channel() { throw Error('unexpected bus xfconf'); } };
+	const adapter = {
+		services: { xfconf },
+		async openView(id, options) { events.push(['open', id, options]); },
+		async closeView(id) { events.push(['close', id]); },
+		send(id, message) { events.push(['send', id, message]); },
+	};
+	const registry = new NativePortRegistry(ports);
+	return { runtime: new NativePortRuntime(registry, search, adapter), registry, events, adapter };
+}
+
+test('default off, all switch, per-port override, missing build and collisions', () => {
+	assert.deepEqual(enabledNativePorts(''), []);
+	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel']);
+	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 17);
+	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['settings','xfwm4-settings']);
+	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
+	assert.equal(registry.program('xfce4-panel'), 'panel');
+	assert.deepEqual(registry.metadata('?native-panel=1'), [{ id: 'panel', replaces: ['/usr/bin/xfce4-panel'], busNames: [], startup: 'boot' }]);
+	assert.throws(() => registry.select('?native-all=1'), /not built/);
+	assert.throws(() => new NativePortRegistry([descriptor('panel'), descriptor('session', () => {}, { replaces: ['panel'] })]), /Duplicate/);
+});
+
+test('xfconfd starts first and injects direct transport, shutdown reverses boot order', async () => {
+	const order = [];
+	const transport = {
+		subscribe() { order.push('subscribe'); return () => order.push('unsubscribe'); },
+		async get() { return { signature: 'u', value: 42 }; },
+	};
+	const ports = [
+		descriptor('panel', async (_, ctx) => {
+			order.push(await ctx.services.xfconf.channel('panel').getProperty('/size'));
+			return { dispose() { order.push('panel stop'); } };
+		}),
+		descriptor('xfconfd', async () => {
+			order.push('xfconfd');
+			return { transport, dispose() { order.push('xfconfd stop'); } };
+		}),
+	];
+	const { runtime } = fixture(ports, '?native-panel=1&native-xfconfd=1');
+	await runtime.startBoot();
+	assert.equal(runtime.ready('xfconfd'), true);
+	assert.equal(runtime.ready('panel'), true);
+	await runtime.dispose();
+	assert.deepEqual(order, ['xfconfd', 'subscribe', 42, 'panel stop', 'unsubscribe', 'xfconfd stop']);
+});
+
+test('on-demand launch, repeat argv, view close stops handle and suppresses stale sends', async () => {
+	const launches = [];
+	let send;
+	let stopped = 0;
+	const { runtime, events } = fixture([descriptor('taskmanager', async (host, ctx) => {
+		launches.push(ctx.argv);
+		send = ctx.send;
+		await host.openView({ title: 'Task Manager' });
+		return Object.freeze({
+			launch(argv) { launches.push(argv); },
+			dispose() { stopped++; },
+		});
+	}, { startup: 'on-demand' })], '?native-taskmanager=1');
+	await runtime.startBoot();
+	assert.equal(runtime.ready('taskmanager'), false);
+	assert.equal(await runtime.launch(['other']), false);
+	await Promise.all([runtime.launch(['taskmanager', 'a']), runtime.launch(['taskmanager', 'b'])]);
+	assert.deepEqual(launches, [['taskmanager', 'a'], ['taskmanager', 'b']]);
+	const oldSend = send;
+	await runtime.viewClosed('taskmanager');
+	assert.equal(stopped, 1);
+	assert.equal(runtime.ready('taskmanager'), false);
+	oldSend('stale', 1);
+	await runtime.launch(['taskmanager', 'c']);
+	oldSend('stale', 2);
+	send('fresh', 3);
+	assert.deepEqual(events.filter(e => e[0] === 'send'), [['send', 'taskmanager', {type: 'fresh', payload: 3}]]);
+	await runtime.dispose();
+	assert.equal(stopped, 2);
+});
+
+test('failed boot rolls back previously started components and never reports readiness', async () => {
+	let stopped = 0;
+	const { runtime } = fixture([
+		descriptor('notifyd', () => ({dispose() { stopped++; }})),
+		descriptor('panel', () => { throw Error('startup failed'); }),
+	], '?native-notifyd=1&native-panel=1');
+	await assert.rejects(runtime.startBoot(), /startup failed/);
+	assert.equal(runtime.ready('panel'), false);
+	assert.equal(runtime.ready('notifyd'), false);
+	assert.equal(stopped, 1);
+});
+
+test('independent settings launches receive exact WM geometry before disposal', async () => {
+	const order = [];
+	const { runtime, events } = fixture([descriptor('settings', async (host, ctx) => {
+		order.push(['start',ctx.id,ctx.portId,ctx.argv]);
+		await host.openView({title: ctx.argv[0]});
+		return {
+			beforeClose(geometry) { order.push(['geometry',ctx.id,geometry]); },
+			dispose() { order.push(['dispose',ctx.id]); },
+		};
+	}, {startup:'on-demand',instancePolicy:'per-launch',replaces:['manager','appearance']})], '?native-settings=1');
+	await runtime.launch(['manager']);
+	await runtime.launch(['appearance']);
+	assert.deepEqual(runtime.instances('settings'), ['settings:1','settings:2']);
+	assert.deepEqual(events.filter(e=>e[0]==='open').map(e=>e[1]), ['settings:1','settings:2']);
+	await assert.rejects(runtime.viewClosed('settings:1'), /geometry required/);
+	assert.equal(runtime.instances('settings').length,2);
+	const geometry={width:640,height:480,maximized:false,fullscreen:false};
+	await runtime.viewClosed('settings:1',geometry);
+	assert.deepEqual(order.slice(-2), [['geometry','settings:1',geometry],['dispose','settings:1']]);
+	assert.deepEqual(runtime.instances('settings'), ['settings:2']);
+	await runtime.dispose();
+});
+test('persistent service remains alive after view closes', async () => {
+	let closed=0, stopped=0;
+	const { runtime } = fixture([descriptor('appfinder', () => ({
+		beforeClose() { closed++; }, dispose() { stopped++; }
+	}), {startup:'on-demand',closePolicy:'keep-running',busNames:['org.xfce.Appfinder']})], '?native-appfinder=1');
+	await runtime.launch(['appfinder']);
+	await runtime.viewClosed('appfinder',{width:400,height:300,maximized:true,fullscreen:false});
+	assert.equal(closed,1); assert.equal(stopped,0); assert.equal(runtime.ready('appfinder'),true);
+	await runtime.dispose(); assert.equal(stopped,1);
+});
+
+test('phased startup is idempotent and never starts disabled services', async () => {
+	const order = [];
+	const { runtime } = fixture([
+		descriptor('notifyd', () => { order.push('notifyd'); return {dispose(){}}; }),
+		descriptor('session', () => { order.push('session'); return {dispose(){}}; }),
+	], '?native-notifyd=1');
+	assert.equal(await runtime.startService('session'), false);
+	assert.equal(await runtime.startService('notifyd'), true);
+	await runtime.startBoot();
+	assert.deepEqual(order,['notifyd']);
+	await runtime.dispose();
+});
+
+test('CLI invocations keep real child identity and never create GUI handles',async()=>{
+	const seen=[];
+	const {runtime,registry}=fixture([descriptor('fastfetch',()=>{throw Error('unexpected GUI startup')},{
+		startup:'on-demand',cli:{names:['fastfetch'],async run(io){
+			seen.push([io.pid,io.argv,io.cwd,io.env.LANG]);
+			await io.stdout(new Uint8Array([42]));return {code:7};
+		}},
+	})],'?native-fastfetch=1');
+	const bytes=[];
+	const invoke={pid:42,argv:['/usr/bin/fastfetch','--json'],cwd:'/tmp',env:{LANG:'C'},stdin:(async function*(){})(),stdout:async b=>bytes.push(...b),stderr:async()=>{},isatty:()=>false,terminalSize:()=>undefined,signal:new AbortController().signal,onSignal:()=>()=>{}};
+	assert.deepEqual(registry.metadata('?native-fastfetch=1')[0].cliNames,['fastfetch']);
+	assert.deepEqual(await runtime.runCli(invoke),{code:7});
+	assert.deepEqual(seen,[[42,invoke.argv,'/tmp','C']]);
+	assert.deepEqual(bytes,[42]);
+	assert.equal(runtime.ready('fastfetch'),false);
+	await assert.rejects(runtime.runCli({...invoke,pid:0}),/allocated kernel PID/);
+	await assert.rejects(runtime.launch(['fastfetch']),/kernel invocation/);
+	await runtime.dispose();
+});

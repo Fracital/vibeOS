@@ -1,0 +1,280 @@
+// GTK gtk/gtktreeview.c and gtk/gtktreeviewcolumn.c, f90db0289333c52b86b08060d6c5ee49742adb28.
+// DOM rows and headers replace GDK drawing; model identity persists across reordering.
+import { GObject } from '../object';
+import { GtkWidget, type WidgetProperties } from './widget';
+import { pangoMarkup } from './label';
+import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
+
+export class GtkTreeViewColumn extends GObject {
+	constructor(properties: Record<string, unknown> = {}) {
+		super({ title: '', textColumn: 0, visible: true, sortable: false, reorderable: false, expand: false, xalign: 0, ...properties });
+	}
+}
+export class GtkTreeView extends GtkWidget {
+	private readonly table: HTMLTableElement;
+	private readonly head: HTMLTableSectionElement;
+	private readonly body: HTMLTableSectionElement;
+	private readonly columns: GtkTreeViewColumn[] = [];
+	private readonly columnSignals = new Map<GtkTreeViewColumn, number>();
+	private model?: GtkTreeStore;
+	private modelSignals: number[] = [];
+	private readonly selected = new Set<TreeIter>();
+	private readonly expanded = new Set<TreeIter>();
+	private readonly rowNodes = new Map<TreeIter, HTMLTableRowElement>();
+	private separator?: (model: GtkTreeStore, iter: TreeIter) => boolean;
+	private queued = false;
+	private dead = false;
+	private dragged?: GtkTreeViewColumn;
+	private editor?: {iter:TreeIter;column:GtkTreeViewColumn;input:HTMLInputElement;finish:(commit:boolean)=>void};
+
+	constructor(properties: WidgetProperties = {}) {
+		super({ 'selection-mode': 'single', 'headers-visible': true, ...properties }, 'treeview');
+		this.table = document.createElement('table');
+		this.table.style.width = '100%';
+		this.table.style.borderCollapse = 'collapse';
+		this.head = this.table.createTHead();
+		this.body = this.table.createTBody();
+		this.element.append(this.table);
+		this.element.tabIndex = 0;
+		this.element.setAttribute('role', 'treegrid');
+		this.setModel(this.getProperty<GtkTreeStore | undefined>('model'));
+		this.listen('keydown', event => {
+			const key = event as KeyboardEvent;
+			if (this.editor) return;
+			const rows = [...this.rowNodes.keys()].filter(iter => !this.separator?.(this.model!, iter));
+			const current = rows.findIndex(iter => this.selected.has(iter));
+			if (key.key === 'ArrowDown' || key.key === 'ArrowUp') {
+				const next = rows[Math.max(0, Math.min(rows.length - 1, current + (key.key === 'ArrowDown' ? 1 : -1)))];
+				if (next && this.model) this.selectPath(this.model.getPath(next));
+				key.preventDefault();
+			} else if (key.key === 'F2' && current >= 0 && this.model) {
+				const column = this.columns.find(col => col.getProperty('editable') || col.getProperty('editableColumn') !== undefined);
+				if (column) this.startEditing(this.model.getPath(rows[current]), column);
+			} else if (key.key === 'Enter' && current >= 0 && this.model) {
+				this.emit('row-activated', this.model.getPath(rows[current]), this.columns[0]);
+			}
+		});
+	}
+	setModel(model?: GtkTreeStore): void {
+		if (this.model === model && this.modelSignals.length) return;
+		for (const id of this.modelSignals) this.model?.disconnect(id);
+		this.modelSignals = [];
+		this.model = model;
+		this.selected.clear();
+		this.expanded.clear();
+		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed']) {
+			this.modelSignals.push(model.connect(name, () => this.schedule()));
+		}
+		if (this.getProperty('model') !== model) super.setProperty('model', model);
+		this.render();
+	}
+	protected override propertyChanged(name: string, value: unknown): void {
+		super.propertyChanged(name, value);
+		if (name === 'model') this.setModel(value as GtkTreeStore);
+		else if (name === 'headers-visible' || name === 'selection-mode') this.schedule();
+	}
+	appendColumn(column: GtkTreeViewColumn): void {
+		if (this.columns.includes(column)) return;
+		this.columns.push(column);
+		this.columnSignals.set(column, column.connect('notify', () => this.schedule()));
+		this.schedule();
+		this.emit('columns-changed');
+	}
+	getColumns(): GtkTreeViewColumn[] { return [...this.columns]; }
+	moveColumnAfter(column: GtkTreeViewColumn, baseColumn?: GtkTreeViewColumn): void {
+		const index = this.columns.indexOf(column);
+		if (index < 0 || column === baseColumn || (baseColumn && !this.columns.includes(baseColumn))) return;
+		this.columns.splice(index, 1);
+		this.columns.splice(baseColumn ? this.columns.indexOf(baseColumn) + 1 : 0, 0, column);
+		this.schedule();
+		this.emit('columns-changed');
+	}
+	setRowSeparatorFunc(callback: (model: GtkTreeStore, iter: TreeIter) => boolean): void { this.separator = callback; this.schedule(); }
+	private schedule(): void {
+		if (this.queued || this.dead) return;
+		this.queued = true;
+		queueMicrotask(() => { this.queued = false; if (!this.dead) this.render(); });
+	}
+	private render(): void {
+		if (this.editor) {
+			if (this.model?.has(this.editor.iter)) return;
+			this.editor.finish(false);
+		}
+		const model = this.model;
+		const columns = this.columns.filter(column => column.getProperty('visible'));
+		this.head.hidden = !this.getProperty('headers-visible');
+		this.head.replaceChildren();
+		const header = this.head.insertRow();
+		for (const column of columns) {
+			const cell = document.createElement('th');
+			const order = column.getProperty<string | undefined>('sortOrder');
+			cell.className = 'g-button';
+			cell.textContent = String(column.getProperty('title') ?? '') + (order === 'ascending' ? ' ^' : order === 'descending' ? ' v' : '');
+			cell.style.textAlign = Number(column.getProperty('xalign')) >= 0.5 ? 'right' : 'left';
+			const width = column.getProperty<number>('width');
+			if (width > 0) cell.style.width = width + 'px';
+			if (column.getProperty('sortable')) {
+				cell.tabIndex = 0;
+				cell.onclick = () => column.emit('clicked');
+				cell.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') column.emit('clicked'); };
+			}
+			if (column.getProperty('reorderable')) {
+				cell.draggable = true;
+				cell.ondragstart = () => { this.dragged = column; };
+				cell.ondragover = event => event.preventDefault();
+				cell.ondrop = event => { event.preventDefault(); if (this.dragged) this.moveColumnAfter(this.dragged, column); this.dragged = undefined; };
+				cell.ondragend = () => { this.dragged = undefined; };
+			}
+			header.append(cell);
+		}
+		this.body.replaceChildren();
+		this.rowNodes.clear();
+		if (!model) return;
+		let changed = false;
+		for (const iter of this.selected) if (!model.has(iter)) { this.selected.delete(iter); changed = true; }
+		for (const iter of this.expanded) if (!model.has(iter)) this.expanded.delete(iter);
+		const visit = (parent: TreeIter | undefined, depth: number) => {
+			for (const iter of model.getRows(parent)) {
+				const row = this.body.insertRow();
+				this.rowNodes.set(iter, row);
+				const separator = this.separator?.(model, iter);
+				if (separator) {
+					const cell = row.insertCell(); cell.colSpan = Math.max(1, columns.length);
+					cell.append(document.createElement('hr')); continue;
+				}
+				row.className = 'g-row';
+				for (const [index, column] of columns.entries()) {
+					const cell = row.insertCell();
+					cell.style.textAlign = Number(column.getProperty('xalign')) >= 0.5 ? 'right' : 'left';
+					const background = column.getProperty<number | undefined>('backgroundColumn');
+					const foreground = column.getProperty<number | undefined>('foregroundColumn');
+					if (background !== undefined) cell.style.backgroundColor = String(model.get(iter, background) ?? '');
+					if (foreground !== undefined) cell.style.color = String(model.get(iter, foreground) ?? '');
+					if (index === 0 && depth) cell.style.paddingInlineStart = depth * 16 + 'px';
+					if (index === 0 && model.getRows(iter).length) {
+						const expander = document.createElement('button');
+						expander.type = 'button';
+						expander.textContent = this.expanded.has(iter) ? '-' : '+';
+						expander.onclick = event => {
+							event.stopPropagation();
+							if (this.expanded.delete(iter)) this.emit('row-collapsed', iter, model.getPath(iter));
+							else { this.expanded.add(iter); this.emit('row-expanded', iter, model.getPath(iter)); }
+							this.render();
+						};
+						cell.append(expander);
+					}
+					const contents = document.createElement('div');
+					contents.style.display = 'flex';
+					contents.style.alignItems = 'center';
+					contents.style.justifyContent = Number(column.getProperty('xalign')) >= 0.5 ? 'flex-end' : 'flex-start';
+					contents.style.gap = Math.max(0, Number(column.getProperty('spacing') ?? 0)) + 'px';
+					const icon = column.getProperty<number | undefined>('iconColumn');
+					if (icon !== undefined && model.get(iter, icon)) {
+						const image = document.createElement('img');
+						image.src = String(model.get(iter, icon));
+						image.alt = '';
+						const size = Number(column.getProperty('iconSize'));
+						if (Number.isFinite(size) && size > 0) {
+							image.style.width = size + 'px';
+							image.style.height = size + 'px';
+							image.style.objectFit = 'contain';
+						}
+						image.style.flexShrink = '0';
+						contents.append(image);
+					}
+					const label = document.createElement('span');
+					label.style.whiteSpace = 'pre-wrap';
+					const markup = column.getProperty<number | undefined>('markupColumn');
+					if (markup !== undefined) label.append(pangoMarkup(String(model.get(iter, markup) ?? ''), document));
+					else label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
+					contents.append(label);
+					cell.append(contents);
+					cell.ondblclick = event => { if (this.startEditing(model.getPath(iter), column)) event.stopPropagation(); };
+				}
+				row.onclick = event => {
+					this.select(iter, event.ctrlKey || event.metaKey);
+					if (this.getProperty('activate-on-single-click') && event.detail <= 1)
+						this.emit('row-activated', model.getPath(iter), columns[0]);
+				};
+				row.oncontextmenu = () => { if (!this.selected.has(iter)) this.select(iter, false); };
+				row.ondblclick = () => { if (!this.getProperty('activate-on-single-click')) this.emit('row-activated', model.getPath(iter), columns[0]); };
+				if (this.expanded.has(iter)) visit(iter, depth + 1);
+			}
+		};
+		visit(undefined, 0);
+		this.updateSelection();
+		if (changed) this.emit('selection-changed');
+	}
+	startEditing(path: TreePath, column: GtkTreeViewColumn): boolean {
+		const model = this.model, iter = model?.getIter(path);
+		if (!model || !iter) return false;
+		const editableColumn = column.getProperty<number | undefined>('editableColumn');
+		if (!(editableColumn !== undefined ? model.get(iter,editableColumn) : column.getProperty('editable'))) return false;
+		if (this.editor) this.editor.finish(false);
+		const row = this.rowNodes.get(iter);
+		const index = this.columns.filter(col => col.getProperty('visible')).indexOf(column);
+		const cell = row?.cells[index];
+		if (!cell) return false;
+		const input = document.createElement('input');
+		input.className = 'g-entry';
+		input.value = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
+		const finish = (commit:boolean) => {
+			if (this.editor?.input !== input) return;
+			this.editor = undefined;
+			if (commit && model.has(iter)) column.emit('edited',model.getPath(iter),input.value);
+			this.schedule();
+		};
+		this.editor = {iter,column,input,finish};
+		cell.replaceChildren(input);
+		input.addEventListener('keydown',event => {
+			if (event.key === 'Enter' || event.key === 'Escape') {
+				event.stopPropagation(); event.preventDefault(); finish(event.key === 'Enter');
+			}
+		});
+		input.addEventListener('blur',() => finish(true));
+		input.focus(); input.select();
+		return true;
+	}
+	private updateSelection(): void {
+		for (const [iter, row] of this.rowNodes) {
+			row.classList.toggle('selected', this.selected.has(iter));
+			row.setAttribute('aria-selected', String(this.selected.has(iter)));
+		}
+	}
+	private select(iter: TreeIter, toggle: boolean): void {
+		const mode = this.getProperty('selection-mode');
+		if (mode === 'none' || !this.model || this.separator?.(this.model, iter)) return;
+		const before = [...this.selected];
+		if (mode !== 'multiple' || !toggle) this.selected.clear();
+		if (!(toggle && mode === 'multiple' && this.selected.delete(iter))) this.selected.add(iter);
+		this.updateSelection();
+		if (before.length !== this.selected.size || before.some(row => !this.selected.has(row))) this.emit('selection-changed');
+	}
+	selectPath(path: TreePath): void {
+		const iter = this.model?.getIter(path);
+		if (iter && !this.selected.has(iter)) this.select(iter, this.getProperty('selection-mode') === 'multiple');
+	}
+	getSelectedPaths(): TreePath[] {
+		return this.model ? [...this.selected].filter(iter => this.model!.has(iter)).map(iter => this.model!.getPath(iter)) : [];
+	}
+	getPathAtPos(x: number, y: number): TreePath | undefined {
+		const rect = this.element.getBoundingClientRect();
+		for (const [iter, row] of this.rowNodes) {
+			const box = row.getBoundingClientRect();
+			if (rect.left + x >= box.left && rect.left + x < box.right && rect.top + y >= box.top && rect.top + y < box.bottom) return this.model?.getPath(iter);
+		}
+		return undefined;
+	}
+	expandAll(): void {
+		const visit = (parent?: TreeIter) => { for (const iter of this.model?.getRows(parent) ?? []) { this.expanded.add(iter); visit(iter); } };
+		visit(); this.render();
+	}
+	collapseAll(): void { this.expanded.clear(); this.render(); }
+	override dispose(): void {
+		this.dead = true;
+		this.editor?.finish(false);
+		for (const id of this.modelSignals) this.model?.disconnect(id);
+		for (const [column, id] of this.columnSignals) column.disconnect(id);
+		super.dispose();
+	}
+}

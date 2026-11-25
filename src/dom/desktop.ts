@@ -1,5 +1,5 @@
 import { openAppManager, registerApplications } from './apps';
-import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
+import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
 import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
@@ -10,7 +10,8 @@ import {createXfceLayoutController} from './xfceLayout';
 import {createDesktopContextMenu} from './desktopContextMenu';
 import {createPanelContextMenu, createPanelPopup} from './panelContextMenu';
 import {createWindowContextMenu, type WindowContextMenu} from './windowContextMenu';
-import {startMoveResize} from './windowMoveResize';
+import {easyResizeEdge, startMoveResize, type ResizeEdge} from './windowMoveResize';
+import {installEasyClickModifier, pagePoint, setXfwmFrameKeys, watchXfwmFrameInput, type PointerPoint} from './xfwmFrameInput';
 import {mountDesktopIcons} from './desktopIcons';
 import {openFileManager} from './fileManager';
 import {openShellTerminal} from './terminal';
@@ -19,6 +20,7 @@ import type {PanelManager} from './panelPlugins';
 import {createPanelDialogs} from './panelDialogs';
 import {createWorkspaces, deleteWorkspace, getWorkspaces, insertWorkspace, moveInLayout, switchWorkspace} from './workspaces';
 import {createSessionController} from './sessionActions';
+import {installWmHost} from './wmHost';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
 import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
@@ -26,9 +28,11 @@ import {openXfceSettings} from './xfceSettings';
 import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
 import {createXfwmEngine} from './xfwmTheme';
-import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
+import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
 import type {Rect, TileMode} from './xfwmBehavior';
 import {xfwmActionFor} from './xfwmShortcuts';
+import {commandShortcutFor, isDefaultCommandChord} from './xfceCommandShortcuts';
+import {installFullscreenMode} from './xfwmFullscreen';
 import type {XfwmAction} from './xfwmShortcuts';
 import type {XfwmEngine} from './xfwmTheme';
 import {installXsettings} from './gtkTheme';
@@ -183,6 +187,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	windowsLayer.setAttribute('aria-label', 'Open applications');
 	xfwmEngine = createXfwmEngine(root, windowsLayer);
 	trackXfwmInput();
+	installEasyClickModifier();
+	installFullscreenMode();
 	installXfwmEffects(root);
 	installXfwmZoom(root);
 	installXsettings();
@@ -271,7 +277,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// pointer has to leave the edge before it can wrap again.
 	let edgeHits = 0;
 	let edgeArmed = true;
-	const edgeWrap = (event: PointerEvent, dragged: HTMLElement | null): void => {
+	const edgeWrap = (event: Pick<PointerEvent, 'clientX'>, dragged: HTMLElement | null): void => {
 		const side = event.clientX <= 0 ? -1 : event.clientX >= window.innerWidth - 1 ? 1 : 0;
 		if(!side){
 			edgeHits = 0;
@@ -288,6 +294,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	const windowHandles = new Map<HTMLElement, DesktopWindow>();
 	let windowsHiddenForDesktop: DesktopWindow[] = [];
+	let showingDesktop = false;
+	let wmHostChanged = (): void => {};
+	let exitShowingDesktop = (): void => {};
+	const restoreWindows = new WeakMap<HTMLElement, () => void>();
 	// transient windows (dialogs) and their parents, modal ones, and the
 	// transients minimized along with their parent
 	const transientParents = new Map<HTMLElement, HTMLElement>();
@@ -354,13 +364,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// xfwm4 keeps margin_top, _right, _bottom and _left free like a panel
 	// strut: the work area edge is the larger of the two (workspaceUpdateArea ())
 	let rawWorkarea: PanelInsets = {...workarea};
+	let dockInsets: PanelInsets = {top: 0, right: 0, bottom: 0, left: 0};
 	const applyWorkarea = (raw: PanelInsets): void => {
 		rawWorkarea = {...raw};
 		const next: PanelInsets = {
-			top: Math.max(raw.top, xfwmOption('/general/margin_top')),
-			right: Math.max(raw.right, xfwmOption('/general/margin_right')),
-			bottom: Math.max(raw.bottom, xfwmOption('/general/margin_bottom')),
-			left: Math.max(raw.left, xfwmOption('/general/margin_left')),
+			top: Math.max(raw.top, dockInsets.top, xfwmOption('/general/margin_top')),
+			right: Math.max(raw.right, dockInsets.right, xfwmOption('/general/margin_right')),
+			bottom: Math.max(raw.bottom, dockInsets.bottom, xfwmOption('/general/margin_bottom')),
+			left: Math.max(raw.left, dockInsets.left, xfwmOption('/general/margin_left')),
 		};
 		for(const edge of ['top', 'right', 'bottom', 'left'] as const)
 			root.style.setProperty('--vo-workarea-' + edge, next[edge] + 'px');
@@ -370,7 +381,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
 			else positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
 		}
-		if(changed)gtkWmLayoutChanged();
+		if(changed){gtkWmLayoutChanged();wmHostChanged();}
 		schedulePanelOcclusion();
 	};
 	xfconf.subscribe((change) => {
@@ -452,13 +463,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			nativeShellChanged();
 		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
-		// The original desktop opens settings, wallpaper and web-apps at (50, 50).
-		// Editors, terminals and the browser request centered placement.
-		// An HTML window always has a position of its own, like a client with
-		// PPosition on X11, so xfwm4's placement rules (placement_ratio,
-		// placement_mode) are for GTK windows only (gtkWm.ts).
-		const initialX = spec.position === 'center' ? Math.max(0, (window.innerWidth - outerWidth) / 2) : (spec.x ?? 50);
-		const initialY = spec.position === 'center' ? (window.innerHeight - (spec.height ?? 418)) / 2 : (spec.y ?? 50);
+		// explicit app positions (including centered dialogs) are client hints;
+		// ordinary HTML windows without them use the same WM rules as GTK.
+		const area = workareaRect();
+		const placed = spec.position === 'center'
+			? { x: area.x + Math.max(0, (area.width - outerWidth) / 2), y: area.y + Math.max(0, (area.height - outerHeight) / 2) }
+			: spec.x != null || spec.y != null
+				? { x: spec.x ?? 50, y: spec.y ?? 50 }
+				: xfwmPlace(outerWidth, outerHeight, area, otherWindowRects(element), { left: 0, top: spec.chrome ? 0 : titlebarHeight() });
+		const initialX = spec.x ?? placed.x;
+		const initialY = spec.y ?? placed.y;
 
 		// a new window always opens fully inside the workarea (AGENTS.md); the
 		// partial off-screen allowance in positionInsideDesktop is for dragging
@@ -485,6 +499,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		let pointerActivation = false;
 		const focus = (raise = true) => {
 			if(!element.isConnected)return;
+			if(showingDesktop)exitShowingDesktop();
 			unfocusedSince = null;
 			restoreVisibility();
 			// the transients minimized with this window come back with it
@@ -668,11 +683,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			windowsLayer.append(box);
 			return box;
 		};
-		const startMove = (event: PointerEvent, handle: HTMLElement): void => {
+		const startMove = (event: PointerEvent, handle: HTMLElement, point: PointerPoint = pagePoint): void => {
 			if(closed || element.classList.contains('vo-xfwm-fullscreen'))return;
 			if(maximized && !xfwmOption('/general/restore_on_move'))return;
-			const startX = event.clientX;
-			const startY = event.clientY;
+			const {x: startX, y: startY} = point(event);
 			let startLeft = element.offsetLeft;
 			let startTop = element.offsetTop;
 			focus();
@@ -685,8 +699,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const onMove = (current: PointerEvent) => {
 				if(current.pointerId !== event.pointerId)return;
 				const speed = mouseSettings.speed;
-				const dx = current.clientX - startX;
-				const dy = current.clientY - startY;
+				const {x, y} = point(current);
+				const dx = x - startX;
+				const dy = y - startY;
 				// restore_on_move: a maximized or tiled window gets its size back
 				// under the pointer once it really moves
 				if((maximized || tiled) && Math.hypot(dx, dy) > 4){
@@ -697,8 +712,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						const bounds = untile();
 						if(bounds)positionInsideDesktop(element, bounds.width, bounds.height, element.offsetLeft, element.offsetTop, true);
 					}
-					startLeft = current.clientX - ratio * element.offsetWidth - dx * speed;
-					startTop = current.clientY - grabY - dy * speed;
+					startLeft = x - ratio * element.offsetWidth - dx * speed;
+					startTop = y - grabY - dy * speed;
 					if(box)Object.assign(box.style, {width: element.style.width, height: element.style.height});
 				}
 				let nextX = startLeft + dx * speed;
@@ -708,9 +723,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				nextY = snapped.y;
 				positionInsideDesktop(moving, element.offsetWidth, element.offsetHeight, nextX, nextY);
 				previous = elementRect(moving);
-				pendingTile = xfwmMoveTile(current.clientX, current.clientY);
+				pendingTile = xfwmMoveTile(x, y);
 				moving.dataset.xfwmTileHint = pendingTile ?? '';
-				edgeWrap(current, element);
+				edgeWrap({clientX: x}, element);
 			};
 			const stop = () => {
 				handle.removeEventListener('pointermove', onMove);
@@ -730,11 +745,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			handle.addEventListener('pointerup', stop);
 			handle.addEventListener('pointercancel', stop);
 		};
-		const startResize = (event: PointerEvent, handle: HTMLElement, edge: 'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right'): void => {
+		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
 			if(closed || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
 			focus();
-			const startX = event.clientX;
-			const startY = event.clientY;
+			const {x: startX, y: startY} = point(event);
 			const left = element.offsetLeft;
 			const top = element.offsetTop;
 			const width = element.offsetWidth;
@@ -746,20 +760,22 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const onMove = (current: PointerEvent) => {
 				if(current.pointerId !== event.pointerId)return;
 				if(maximized)return;
-				const dx = current.clientX - startX;
-				const dy = current.clientY - startY;
+				const {x, y} = point(current);
+				const dx = x - startX;
+				const dy = y - startY;
 				const fromLeft = edge.includes('left');
 				const fromRight = edge.includes('right');
 				const fromBottom = edge.includes('bottom');
+				const fromTop = edge.includes('top');
 				const desiredWidth = fromLeft ? width - dx : fromRight ? width + dx : width;
-				const desiredHeight = fromBottom ? height + dy : height;
+				const desiredHeight = fromTop ? height - dy : fromBottom ? height + dy : height;
 				// a captured pointer can leave the viewport; the dragged edge stops at the workarea
 				// border so the opposite edge stays put and the window keeps fitting the desktop.
 				const maxWidth = fromLeft ? left + width - workarea.left : fromRight ? window.innerWidth - workarea.right - left : window.innerWidth;
-				const maxHeight = window.innerHeight - workarea.bottom - top;
+				const maxHeight = fromTop ? top + height - workarea.top : window.innerHeight - workarea.bottom - top;
 				const newWidth = Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), Math.max(width, maxWidth));
 				const newHeight = Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), Math.max(height, maxHeight));
-				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, top);
+				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, fromTop ? top + height - newHeight : top);
 			};
 			const stop = () => {
 				handle.removeEventListener('pointermove', onMove);
@@ -929,27 +945,30 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}, Math.max(5, Math.min(2000, xfwmOption('/general/focus_delay'))));
 		});
 		element.addEventListener('pointerleave', () => window.clearTimeout(enterTimer));
-		// easy_click: the modifier with button 1 moves the window from any
-		// point, with button 3 resizes it from the nearest bottom corner
-		element.addEventListener('pointerdown', (event) => {
-			if(closed || !easyClickHeld(event))return;
-			if(event.button === 0){
-				event.preventDefault();
-				event.stopPropagation();
-				startMove(event, element);
-			}else if(event.button === 2 && spec.resizable !== false){
-				event.preventDefault();
-				event.stopPropagation();
+		// easy_click grabs the press before the client (including Broadway's
+		// compatibility mousedown) sees it. A child document needs its own
+		// capture listener and coordinates translated to the desktop.
+		const easyDown = (event: PointerEvent, handle: HTMLElement, point: PointerPoint): void => {
+			if(closed || !easyClickHeld(event) || element.classList.contains('vo-xfwm-fullscreen'))return;
+			if(event.button !== 0 && (event.button !== 2 || spec.resizable === false || maximized))return;
+			if(event.button === 0 && maximized && !xfwmOption('/general/restore_on_move'))return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			if(event.button === 0)startMove(event, handle, point);
+			else{
 				const rect = element.getBoundingClientRect();
-				startResize(event, element, event.clientX < rect.left + rect.width / 2 ? 'bottom-left' : 'bottom-right');
+				const {x, y} = point(event);
+				startResize(event, handle, easyResizeEdge(rect.width, rect.height, x - rect.left, y - rect.top), point);
 			}
-		}, true);
+		};
+		element.addEventListener('pointerdown', event => easyDown(event, element, pagePoint), true);
 		element.addEventListener('contextmenu', (event) => {
 			if(easyClickHeld(event)){
 				event.preventDefault();
-				event.stopPropagation();
+				event.stopImmediatePropagation();
 			}
 		}, true);
+		dragCleanups.push(watchXfwmFrameInput(content, easyDown));
 		// keyboard focus entering an inactive window activates and raises it. A click already
 		// activated the window on pointerdown, honoring raise_on_click, so it is left alone.
 		element.addEventListener('focusin', (event) => {
@@ -1107,6 +1126,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 		if(!closed){
 			windowHandles.set(element, win);
+			restoreWindows.set(element, restoreVisibility);
 			dockHandle = {
 				id: element.dataset.windowId!,
 				appId: spec.appId ?? 'window:' + spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
@@ -1278,8 +1298,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const maybeTakeOver = (): void => {
 		if(nativeShellActive || !nativeShellPreparing)return;
 		const surfaces = [...shellSurfaces.values()];
-		if(!surfaces.some(record => record.painted && record.surface.kind === 'desktop'))return;
-		if(!surfaces.some(record => record.painted && record.surface.kind === 'panel'))return;
+		const paintedNative = (port: 'panel'|'xfdesktop'): boolean => {
+			const search = new URLSearchParams(window.location.search);
+			if((search.get('native-' + port) ?? search.get('native-all')) !== '1')return false;
+			const kind = port === 'panel' ? 'dock' : 'desktop';
+			return [...root.querySelectorAll<HTMLElement>('[data-wm-kind="' + kind + '"] [data-vgtk-shell-painted="' + port + '"]')]
+				.some(element => element.isConnected && element.getBoundingClientRect().width > 0 && element.getBoundingClientRect().height > 0);
+		};
+		if(!paintedNative('xfdesktop') && !surfaces.some(record => record.painted && record.surface.kind === 'desktop'))return;
+		if(!paintedNative('panel') && !surfaces.some(record => record.painted && record.surface.kind === 'panel'))return;
 		if(!companionWaited && surfaces.some(record => !record.painted)){
 			companionTimer ||= window.setTimeout(() => {
 				companionWaited = true;
@@ -1294,10 +1321,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		nativeShellActive = true;
 		root.dataset.nativeShell = 'native';
 		performance.mark('vibeos:shell-native');
+		window.dispatchEvent(new Event('vibeos:shell-native'));
 		applyWorkarea(nativePanelWorkarea());
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 	};
+	window.addEventListener('vibeos:native-shell-painted', maybeTakeOver);
 	// the next frame, or a short timeout where frames do not come (a hidden or
 	// throttled page), so a check never waits on rendering alone
 	const nextFrame = (): Promise<void> => new Promise(resolve => {
@@ -1797,8 +1826,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		setMenu(applicationMenu.hidden);
 	});
 
-	const toggleShowDesktop = (): void => {
-		if(windowsHiddenForDesktop.length){
+	const setShowingDesktop = (show: boolean): void => {
+		if(show === showingDesktop)return;
+		showingDesktop = show;
+		wmHostChanged();
+		if(!show){
 			// restore bottom to top so the stacking order and the active window come back.
 			const restore = [...windowsHiddenForDesktop].sort((a,b) => Number(a.element.style.zIndex) - Number(b.element.style.zIndex));
 			windowsHiddenForDesktop = [];
@@ -1808,6 +1840,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		windowsHiddenForDesktop = [...windowHandles.values()].filter(win => onCurrentWorkspace(win.element));
 		for(const win of windowsHiddenForDesktop)win.minimize();
 	};
+	exitShowingDesktop = () => setShowingDesktop(false);
+	const toggleShowDesktop = (): void => setShowingDesktop(!showingDesktop);
+	const wmHost = installWmHost({root,windowsLayer,listWindows,workspaces,
+		workarea: () => workarea, setDockInsets(insets){
+			if(Object.keys(insets).every(edge => insets[edge as keyof PanelInsets] === dockInsets[edge as keyof PanelInsets]))return;
+			dockInsets = insets;applyWorkarea(rawWorkarea);
+		}, getShowingDesktop: () => showingDesktop, setShowingDesktop,
+		unminimize: win => {if(win.element.hidden)restoreWindows.get(win.element)?.();},
+	});
+	wmHostChanged = wmHost.changed;
 	const activeWindow = (): DesktopWindow | undefined => {
 		const node = windowsLayer.querySelector<HTMLElement>('.vo-window.vo-active:not([hidden])');
 		return node ? windowHandles.get(node) : undefined;
@@ -1828,6 +1870,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				appId: win.element.dataset.appId ?? '',
 				minimized: win.element.hidden,
 				workspace: workspaces.workspaceOf(win.element),
+				sticky: win.element.classList.contains('vo-sticky'),
+				skipTaskbar: win.element.dataset.gtkSkipTaskbar === 'true',
+				skipPager: win.element.dataset.gtkSkipPager === 'true',
 			})),
 		activeWorkspace: () => workspaces.active(),
 		activeElement: () => activeWindow()?.element ?? null,
@@ -1850,9 +1895,6 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 		},
 	});
-	document.addEventListener('keyup', (event) => {
-		if(cycle.keyup(event))event.stopPropagation();
-	}, true);
 	// the xfwm4 actions of keyboard.c and events.c; false leaves the key to
 	// the page (a workspace that does not exist, no window to act on)
 	const runXfwmAction = (action: XfwmAction, event: KeyboardEvent): boolean => {
@@ -1972,15 +2014,48 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// (check-build fails when lite bundles /native/session/).
 	const runNative = (argv: string[]): void => {
 		if(!nativeEnabled)return;
-		void import('./nativeSession').then(nativeSession =>
-			nativeSession.runningNativeSession()?.spawn(argv, {nativeOnly: true}));
+		void import('./nativeSession').then(async nativeSession => {
+			const running = nativeSession.runningNativeSession();
+			if(!running)return;
+			if(running.replacesNative?.(argv[0])){
+				if(!await running.launchNative?.(argv))throw Error('Native shortcut launch failed: ' + argv[0]);
+				return;
+			}
+			running.spawn(argv, {nativeOnly: true});
+		}).catch(error => console.error('Native shortcut failed', error));
+	};
+	const runXfceCommand = (argv: string[]): void => {
+		switch(argv[0]){
+			case 'xfce4-popup-applicationsmenu':
+				if(root.dataset.nativeShell === 'native')runNative(argv);
+				else setMenu(applicationMenu.hidden);
+				break;
+			case 'xfdesktop':
+				if(argv[1] !== '--menu'){void runCommand(argv);break;}
+				if(root.dataset.nativeShell === 'native')runNative(argv);
+				else desktopMenus.showRoot(workarea.left + 16, workarea.top + 16);
+				break;
+			case 'xfce4-appfinder':
+				if(nativeEnabled)runNative(argv);
+				else launchApp('app-finder');
+				break;
+			case 'xfce4-session-logout': session.showLogoutDialog(); break;
+			case 'xflock4': session.run('lock-screen', false); break;
+			case 'thunar':
+				if(argv.length > 1)void runCommand(argv);
+				else launchApp('file-manager');
+				break;
+			case 'xfce4-display-settings': openXfceSettings(api, 'display'); break;
+			default: void runCommand(argv);
+		}
 	};
 	// Super pressed and released with no other key between: Super+D, Super+Tab
 	// and the other Super chords must not also open the menu
 	let superAlone = false;
-	document.addEventListener('keydown', event => {
+	const desktopKeyDown = (event: KeyboardEvent): void => {
+		cycle.press(event);
 		if(!event.repeat)superAlone = event.key === 'Meta' && !event.ctrlKey && !event.altKey && !event.shiftKey;
-		if(event.defaultPrevented || event.repeat || windowsLayer.closest('[inert]'))return;
+		if(event.defaultPrevented || windowsLayer.closest('[inert]'))return;
 		// Super opens whichever shell is on screen. Under the native shell it
 		// runs xfce4-popup-applicationsmenu when Super is released (the keyup
 		// listener below); the legacy menu opens on the press, as before.
@@ -2001,6 +2076,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 			return;
 		}
+		if(event.repeat)return;
 		// the xfwm4 bindings (Keyboard tab of xfwm4-settings) come first, as
 		// xfwm4 grabs its keys before xfsettingsd's
 		const xfwmAction = xfwmActionFor(event);
@@ -2009,10 +2085,19 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			event.stopPropagation();
 			return;
 		}
-		const chord = shortcutFromEvent(event);
-		if(!chord)return;
 		const shortcuts = xfconf.getChannel('xfce4-keyboard-shortcuts');
 		if(!shortcuts['/general/enabled'])return;
+		const command = commandShortcutFor(event);
+		if(command){
+			runXfceCommand(command);
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
+		// Do not resurrect a removed native default through the old HTML aliases.
+		if(isDefaultCommandChord(event))return;
+		const chord = shortcutFromEvent(event);
+		if(!chord)return;
 		let handled = true;
 		if(chord === shortcuts['/commands/launch-terminal'])launchApp('terminal');
 		else if(chord === shortcuts['/commands/launch-browser'])api.openBrowser();
@@ -2045,11 +2130,13 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			event.preventDefault();
 			event.stopPropagation();
 		}
-	}, true);
+	};
 	// Super under the native shell. Upstream XFCE 4.20 binds no Super_L
 	// (libxfce4ui's xfce4-keyboard-shortcuts.xml binds this command to
 	// <Alt>F1); Super is vibeOS's binding, as it is for the legacy menu.
-	document.addEventListener('keyup', event => {
+	const desktopKeyUp = (event: KeyboardEvent): void => {
+		cycle.release(event);
+		if(cycle.keyup(event)){event.preventDefault();event.stopPropagation();return;}
 		if(event.key !== 'Meta' || !superAlone)return;
 		superAlone = false;
 		if(root.dataset.nativeShell !== 'native' || windowsLayer.closest('[inert]'))return;
@@ -2058,7 +2145,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		runNative(['xfce4-popup-applicationsmenu']);
 		event.preventDefault();
 		event.stopPropagation();
-	}, true);
+	};
+	document.addEventListener('keydown', desktopKeyDown, true);
+	document.addEventListener('keyup', desktopKeyUp, true);
+	setXfwmFrameKeys(event => event.type === 'keydown' ? desktopKeyDown(event) : desktopKeyUp(event));
 
 	const onDesktopBackground = (target: EventTarget | null): boolean => target instanceof Element &&
 		(target === root || target === windowsLayer || target === wallpaper) && !desktopMenus.contains(target);

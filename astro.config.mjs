@@ -51,6 +51,10 @@ export default defineConfig({
 		},
 	},
 	vite: {
+		// Final-byte hashes require an acyclic chunk graph. The page's lazy
+		// chunks import its entry back, so keep those modules in one chunk.
+		// Worker entrypoints and emitted binary assets remain separate.
+		build: {rolldownOptions: {output: {codeSplitting: false}}},
 		define: {
 			__VIBEOS_NATIVE__: JSON.stringify(nativeEnabled),
 			// the site is never the embedded desktop (src/dom/embed.ts, docs/EMBED.md)
