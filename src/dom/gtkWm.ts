@@ -41,6 +41,7 @@ import type { DesktopAPI, DesktopWindow } from './types';
 import { xfwmPlace } from './xfwmBehavior';
 import type { PanelInsets } from './xfceLayout';
 import { xfconf } from './xfconf';
+import { gtkClipboardKeys } from './clipboardPage';
 import './gtkWm.css';
 
 // the generic GTK icon (nativeGtkIcon in nativeGtk.ts)
@@ -919,14 +920,11 @@ class GtkWmRuntime {
 				// focusable on its own, so Super and the menu keys never reached
 				// xfce4-panel.
 				surface.canvas.tabIndex = -1;
-				const forward = (type: 'keydown' | 'keypress' | 'keyup', handler: (event: KeyboardEvent) => void) => {
-					surface.canvas.addEventListener(type, (event) => {
-						if (!event.defaultPrevented) handler(event);
-					});
-				};
-				forward('keydown', (event) => page.onKeyDown(event));
-				forward('keypress', (event) => page.onKeyPress(event));
-				forward('keyup', (event) => page.onKeyUp(event));
+				const clipboard = gtkClipboardKeys(page);
+				surface.canvas.addEventListener('keydown', clipboard.keydown);
+				surface.canvas.addEventListener('keypress', clipboard.keypress);
+				surface.canvas.addEventListener('keyup', clipboard.keyup);
+				surface.canvas.addEventListener('paste', clipboard.paste);
 			}
 			surface.canvas.style.left = `${surface.x}px`;
 			surface.canvas.style.top = `${surface.y}px`;
@@ -1019,15 +1017,12 @@ class GtkWmRuntime {
 		// its keys go to broadwayd, which sends them to its focused window.
 		// vibeOS shortcuts run before, in the capture phase, and cancel the
 		// chords they use.
-		on(holder, 'keydown', (event) => {
-			if (!event.defaultPrevented) this.page.onKeyDown(event);
-		});
-		on(holder, 'keypress', (event) => {
-			if (!event.defaultPrevented) this.page.onKeyPress(event);
-		});
-		on(holder, 'keyup', (event) => {
-			if (!event.defaultPrevented) this.page.onKeyUp(event);
-		});
+		const clipboard = gtkClipboardKeys(this.page);
+		on(holder, 'keydown', clipboard.keydown);
+		on(holder, 'keypress', clipboard.keypress);
+		on(holder, 'keyup', clipboard.keyup);
+		on(holder, 'paste', clipboard.paste);
+		listeners.push(clipboard.dispose);
 
 		const resizeObserver = new ResizeObserver(() => this.scheduleSync(current));
 		resizeObserver.observe(holder);
