@@ -199,7 +199,14 @@ else{
 			try{
 				for(const {dpr} of matrix.filter(r=>r.engine===engine)){
 					try{outcomes.push(...await collect(browser,engine,dpr));}
-					catch(error){console.error(engine,dpr,error);outcomes.push({engine,dpr,error:String(error.stack??error)});}
+					catch(error){
+						console.error(engine,dpr,error);
+						const failure={engine,dpr,error:String(error.stack??error),console:browser.page.console??[],exceptions:browser.page.errors??[]};
+						await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-error.json'),JSON.stringify(failure,null,2)+'\n');
+						try{await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-error.png'),await browser.page.screenshot());}catch{}
+						console.error(JSON.stringify(failure));
+						outcomes.push(failure);
+					}
 				}
 			}finally{await browser.close();}
 		}

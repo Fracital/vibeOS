@@ -22,7 +22,9 @@ class Channel {
 	}
 	async setProperty(path, value, signature) { this.writes.push([path, value, signature]); this.properties[path] = value; this.emit(path, value); }
 	async resetProperty(path, recursive) {
-		for (const key of Object.keys(this.properties)) {
+		const keys=Object.keys(this.properties).filter(key=>key===path||(recursive&&key.startsWith(path+'/')));
+		if(!keys.length)throw Object.assign(Error('Property does not exist'),{name:'org.xfce.Xfconf.Error.PropertyNotFound'});
+		for (const key of keys) {
 			if (key === path || (recursive && key.startsWith(path + '/'))) {
 				delete this.properties[key]; this.emit(key, undefined);
 			}

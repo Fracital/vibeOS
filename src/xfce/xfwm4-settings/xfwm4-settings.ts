@@ -167,15 +167,28 @@ export class XfwmSettings {
 		this.publishShortcuts(this.rows.map(row => ({...row})));
 	}
 
+	// xfce_shortcuts_provider_reset_shortcut/reset_to_defaults call the void
+	// xfconf reset API. Resetting a missing custom subtree on first launch is
+	// legal; other D-Bus failures must still be surfaced.
+	private async resetShortcutProperty(path: string, recursive = false): Promise<void> {
+		try { await this.shortcutChannel.resetProperty(path, recursive); }
+		catch (error) {
+			const name = error instanceof Error ? error.name : '';
+			const dbusName = error && typeof error === 'object' && 'dbusName' in error ? error.dbusName : '';
+			if (name !== 'org.xfce.Xfconf.Error.PropertyNotFound' &&
+				dbusName !== 'org.xfce.Xfconf.Error.PropertyNotFound') throw error;
+		}
+	}
+
 	async shortcutClearClicked(featuresToClear: readonly string[]): Promise<void> {
 		for (const feature of featuresToClear) {
 			const row = this.rows.find(item => item.feature === feature);
-			if (row?.shortcut) await this.shortcutChannel.resetProperty(custom + '/' + row.shortcut, true);
+			if (row?.shortcut) await this.resetShortcutProperty(custom + '/' + row.shortcut, true);
 		}
 	}
 	async shortcutResetClicked(confirmed: boolean): Promise<void> {
 		if (!confirmed) return;
-		await this.shortcutChannel.resetProperty(custom, true);
+		await this.resetShortcutProperty(custom, true);
 		const properties = await this.shortcutChannel.getProperties(defaults);
 		for (const [path, value] of Object.entries(properties)) {
 			if (!path.startsWith(defaults + '/')) continue;
@@ -204,10 +217,10 @@ export class XfwmSettings {
 		const conflict = await this.validateShortcut(shortcut, feature);
 		if (conflict) {
 			if (!replace) throw Error('Shortcut already assigned: ' + conflict.command);
-			await this.shortcutChannel.resetProperty('/' + conflict.provider + '/custom/' + shortcut, true);
+			await this.resetShortcutProperty('/' + conflict.provider + '/custom/' + shortcut, true);
 		}
-		if (row.shortcut) await this.shortcutChannel.resetProperty(custom + '/' + row.shortcut, true);
-		await this.shortcutChannel.resetProperty(custom + '/' + shortcut, true);
+		if (row.shortcut) await this.resetShortcutProperty(custom + '/' + row.shortcut, true);
+		await this.resetShortcutProperty(custom + '/' + shortcut, true);
 		await this.shortcutChannel.setProperty(custom + '/' + shortcut, feature, 's');
 	}
 	async set(key: string, value: SettingValue): Promise<void> {
