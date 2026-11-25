@@ -236,3 +236,82 @@ test('concurrent requests serialize known application writes', async () => {
 	assert.deepEqual(f.settings.get('/applications/known_applications'), ['A', 'M', 'Z']);
 	f.daemon.dispose();
 });
+
+import { placeNotificationWindow } from './xfce-notify-daemon.ts';
+import { translateGeometry } from './xfce-notify-window.ts';
+import { XfceNotifyLog } from './xfce-notify-log.ts';
+
+test('placement uses upstream 16px spacing, column wrap and workarea origin', () => {
+	const workarea = { x: 10, y: 30, width: 800, height: 300 };
+	const first = placeNotificationWindow({ width: 200, height: 120 }, workarea, 2, []);
+	assert.deepEqual(first, { x: 16, y: 16, width: 200, height: 120 });
+	const second = placeNotificationWindow({ width: 220, height: 140 }, workarea, 2, [first]);
+	assert.deepEqual(second, { x: 16, y: 152, width: 220, height: 140 });
+	const third = placeNotificationWindow({ width: 200, height: 120 }, workarea, 2, [first, second]);
+	assert.deepEqual(third, { x: 252, y: 16, width: 200, height: 120 });
+	assert.deepEqual(translateGeometry(first, workarea, 2), { x: 594, y: 46, width: 200, height: 120 });
+	assert.deepEqual(translateGeometry(first, workarea, 3), { x: 594, y: 194, width: 200, height: 120 });
+	assert.deepEqual(translateGeometry(first, workarea, 4), { x: 426, y: 46, width: 200, height: 120 });
+});
+
+test('history queue, retry, unread and paging preserve write order', async () => {
+	const rows = new Map();
+	const signals = [];
+	const errors = [];
+	let busy = true;
+	const storage = {
+		readEntries: async () => structuredClone([...rows.values()]),
+		apply: async (op) => {
+			if (busy) { busy = false; throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }); }
+			if (op.type === 'write') {
+				rows.set(op.entry.id, op.entry);
+				return true;
+			}
+			if (op.type === 'mark-read') {
+				const changed = [...rows.values()].filter((row) => op.id === null || row.id === op.id);
+				for (const row of changed) row.isRead = true;
+				return changed.length > 0;
+			}
+			if (op.type === 'delete') {
+				if (op.id !== null) return rows.delete(op.id);
+				const had = rows.size > 0;
+				rows.clear();
+				return had;
+			}
+			if (op.type === 'truncate') {
+				const ordered = [...rows.values()].sort((a, b) => a.timestamp > b.timestamp ? -1 : 1);
+				for (const row of ordered.slice(op.count)) rows.delete(row.id);
+				return ordered.length > op.count;
+			}
+		},
+	};
+	let seq = 0;
+	let time = 0n;
+	const log = new XfceNotifyLog(storage, (s) => signals.push(s), (e) => errors.push(e),
+		() => ++time, () => String(++seq), () => 'UTC');
+	const entry = { appId: 'Test', summary: 'Summary', body: 'Body', iconId: null,
+		expireTimeout: 1000, actions: { idsAreIconNames: false, actions: [] } };
+	const a = log.insert(entry);
+	const b = log.insert(entry);
+	const c = log.insert({ ...entry, appId: 'Other' });
+	log.markRead(b);
+	await log.flush();
+	assert.deepEqual(errors, []);
+	assert.deepEqual(signals.map((s) => s.member), ['RowAdded', 'RowAdded', 'RowAdded', 'RowChanged']);
+	assert.deepEqual((await log.read(null, 10)).map((r) => r.id), [c, b, a]);
+	assert.deepEqual((await log.read(c, 10)).map((r) => r.id), [b, a]);
+	assert.deepEqual((await log.readUnread(null, 10)).map((r) => r.id), [c, a]);
+	assert.equal(await log.hasUnreadMessages(), true);
+	assert.equal(await log.countUnreadMessages(), 2);
+	assert.deepEqual(await log.getAppIdCounts(), [['Test', 2], ['Other', 1]]);
+	log.truncate(2);
+	log.markAllRead();
+	await log.flush();
+	assert.equal(await log.get(a), undefined);
+	assert.equal(await log.hasUnreadMessages(), false);
+	log.delete(b);
+	log.clear();
+	await log.dispose();
+	assert.equal(rows.size, 0);
+	assert.deepEqual(signals.slice(-4).map((s) => s.member), ['Truncated', 'RowChanged', 'RowDeleted', 'Cleared']);
+});

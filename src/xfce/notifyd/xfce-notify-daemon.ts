@@ -15,6 +15,54 @@ import { XfceNotification, type NotificationProperties } from './xfce-notificati
 import { XfceNotifyWindow, type Clock } from './xfce-notify-window.ts';
 import { type NotificationActions } from './xfce-notify-types.ts';
 
+export interface Rectangle {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+const space = 16;
+
+function intersects(a: Rectangle, b: Rectangle): boolean {
+	return a.x < b.x + b.width && a.x + a.width > b.x &&
+		a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+export function placeNotificationWindow(
+	allocation: Pick<Rectangle, 'width' | 'height'>,
+	workarea: Rectangle,
+	location: number,
+	reserved: readonly Rectangle[],
+): Rectangle {
+	const widgetGeom = { x: space, y: space, ...allocation };
+	const isCenter = location === 4 || location === 5;
+	let pastCenter = false;
+	let maxWidth = 0;
+
+	while (true) {
+		if (isCenter && !pastCenter && widgetGeom.x + widgetGeom.width > Math.floor(workarea.width / 2)) {
+			widgetGeom.x = Math.floor(workarea.width / 2) + space;
+			pastCenter = true;
+		}
+		const overlapRect = reserved.find((rectangle) => intersects(rectangle, widgetGeom));
+		if (!overlapRect) break;
+		if (overlapRect.x === widgetGeom.x && overlapRect.width > maxWidth) maxWidth = overlapRect.width;
+		widgetGeom.y = overlapRect.y + overlapRect.height + space;
+		if (widgetGeom.y + widgetGeom.height > workarea.height) {
+			widgetGeom.x += maxWidth + space;
+			widgetGeom.y = space;
+			maxWidth = 0;
+			if (widgetGeom.x + widgetGeom.width > workarea.width) {
+				widgetGeom.x = space;
+				widgetGeom.y = space;
+				break;
+			}
+		}
+	}
+	return widgetGeom;
+}
+
 export interface NotificationRequest {
 	appName: string;
 	replacesId: number;

@@ -7,6 +7,8 @@
 
 import { CloseReason, Urgency } from './xfce-notify-common.ts';
 
+import type { Rectangle } from './xfce-notify-daemon.ts';
+
 const defaultExpireTimeout = 10000;
 const fadeTime = 800;
 const fadeChangeTimeout = 50;
@@ -187,4 +189,43 @@ export class XfceNotifyWindow {
 		this.dispose();
 		this.events.closed(reason);
 	}
+}
+
+export function translateGeometry(rectangle: Rectangle, workarea: Rectangle, location: number, ltr = true): Rectangle {
+	const geom = { ...rectangle };
+	switch (location) {
+		case 0:
+			geom.x = workarea.x + rectangle.x;
+			geom.y = workarea.y + rectangle.y;
+			break;
+		case 2:
+			geom.x = workarea.x + workarea.width - rectangle.x - rectangle.width;
+			geom.y = workarea.y + rectangle.y;
+			break;
+		case 1:
+			geom.x = workarea.x + rectangle.x;
+			geom.y = workarea.y + workarea.height - rectangle.y - rectangle.height;
+			break;
+		case 3:
+			geom.x = workarea.x + workarea.width - rectangle.x - rectangle.width;
+			geom.y = workarea.y + workarea.height - rectangle.y - rectangle.height;
+			break;
+		case 4:
+		case 5: {
+			const halfWidth = Math.floor(workarea.width / 2);
+			const isSecondHalf = rectangle.x >= halfWidth;
+			if (!isSecondHalf) {
+				geom.x = ltr ? workarea.x + halfWidth + rectangle.x :
+					workarea.x + workarea.width - rectangle.x - rectangle.width - halfWidth;
+			} else {
+				geom.x = ltr ? workarea.x + workarea.width - rectangle.x - rectangle.width :
+					workarea.x + rectangle.x;
+			}
+			geom.y = location === 4 ? workarea.y + rectangle.y :
+				workarea.y + workarea.height - rectangle.y - rectangle.height;
+			break;
+		}
+		default: throw new RangeError('unknown notification location');
+	}
+	return geom;
 }
