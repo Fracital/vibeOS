@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { KernelFs } from '../../../../wasm/xfce/session-wasm/www/kernel-fs.mjs';
 import { startSession } from '../session-runtime.ts';
 
-function setup() {
+async function setup() {
 	const files = new Map();
+	const kernel = new KernelFs({home:'/home/guest'}); await kernel.start();
 	const calls = [];
 	const messages = [];
 	const settings = new Map([
@@ -19,6 +21,7 @@ function setup() {
 		async invoke(action) { calls.push(action); },
 	};
 	const services = {
+		guestAuthorityFs: pid => { assert.equal(pid, 123); return kernel; },
 		session: actions, env: { HOME: '/home/guest', USER: 'guest' },
 		windows: { getWorkspace: () => 0 },
 		processes: { list: async () => [] },
@@ -32,7 +35,7 @@ function setup() {
 			async readDir() { return []; },
 			async readFile(path) { return files.get(path); },
 			async writeFileAtomic(path, bytes) { files.set(path, bytes); },
-			async unlink(path) { files.delete(path); },
+			async unlink(path) { files.delete(path); kernel.page('unlink',path); },
 		},
 		icons: { async lookup() {} },
 	};
@@ -45,22 +48,24 @@ function setup() {
 		async openView() { calls.push('open'); },
 		async closeView() { calls.push('close'); },
 	};
-	return { ctx: { services, send: (type, payload) => messages.push({ type, payload }) }, host, actions, calls, messages, files, settings, get env() { return env; }, get accept() { return accept; } };
+	return { ctx: { pid: 123, services, send: (type, payload) => messages.push({ type, payload }) }, host, actions, calls, messages, files, kernel, settings, get env() { return env; }, get accept() { return accept; } };
 }
 
 test('runtime fails before replacing fallback when native host seam is missing', async () => {
-	const f = setup();
+	const f = await setup();
 	await assert.rejects(startSession({}, f.ctx), /requires the ICE/);
 	assert.equal(f.ctx.services.session, f.actions);
 	assert.equal(f.files.size, 0);
 });
 
 test('runtime installs private authority, exposes panel actions, and cleans up on disposal', async () => {
-	const f = setup();
+	const f = await setup();
 	const handle = await startSession(f.host, f.ctx);
+	const authority = f.env.ICEAUTHORITY;
 	try {
 		assert.match(f.env.SESSION_MANAGER, /^wasm\/emscripten:\/tmp\/\.ICE-wasm\//);
-		assert.ok(f.files.get(f.env.ICEAUTHORITY).length > 16);
+		assert.ok(f.kernel.page('read', f.env.ICEAUTHORITY).length > 16);
+		assert.equal(f.kernel.page('stat',f.env.ICEAUTHORITY).mode & 0o777,0o600);
 		assert.notEqual(f.ctx.services.session, f.actions);
 		assert.ok(f.calls.includes('spawn:xfce4-panel'));
 		await f.ctx.services.session.invoke('logout');
@@ -73,6 +78,7 @@ test('runtime installs private authority, exposes panel actions, and cleans up o
 	} finally { await handle.dispose(); }
 	assert.equal(f.ctx.services.session, f.actions);
 	assert.equal(f.files.size, 0);
+	assert.equal(f.kernel.page('exists',authority),false);
 	assert.equal(f.accept, undefined);
 	assert.equal(f.env, undefined);
 });

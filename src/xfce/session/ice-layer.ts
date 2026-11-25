@@ -6,6 +6,7 @@
 import { SmLayer } from './sm-layer.ts';
 import type { ClientMessage, XfsmClient } from './xfsm-client.ts';
 import type { SmProp } from './xfsm-properties.ts';
+import { writeAuthEntries, type IceAuthFileEntry } from './iceauth-file.ts';
 
 export interface IceStream {
 	send(bytes: Uint8Array): void;
@@ -127,15 +128,17 @@ export class IceConnection {
 	private readonly offData: () => void;
 	private readonly offClose: () => void;
 	private readonly onClosed?: () => void;
+	private readonly reportIOError?: (message: string) => void;
 	private timer?: ReturnType<typeof setTimeout>;
 
-	constructor(stream: IceStream, sm: SmLayer, hostname: string, cookie: Uint8Array, onClosed?: () => void) {
+	constructor(stream: IceStream, sm: SmLayer, hostname: string, cookie: Uint8Array, onClosed?: () => void, reportIOError?: (message: string) => void) {
 		if (cookie.length !== 16) throw new Error('ICE requires a 16-byte magic cookie');
 		this.stream = stream;
 		this.sm = sm;
 		this.hostname = hostname;
 		this.cookie = cookie.slice();
 		this.onClosed = onClosed;
+		this.reportIOError = reportIOError;
 		this.offData = stream.onData(bytes => this.receive(bytes));
 		this.offClose = stream.onClose(() => this.close(false));
 		this.timer = setTimeout(() => this.close(), AUTH_TIMEOUT);
@@ -162,8 +165,9 @@ export class IceConnection {
 				this.dispatch(message);
 				if ((this.state as State) === 'closed') break;
 			}
-		} catch {
-			this.close();
+		} catch (error) {
+			try { this.reportIOError?.('ICE I/O error on connection: ' + (error instanceof Error ? error.message : String(error))); }
+			finally { this.close(); }
 		}
 	}
 
@@ -296,19 +300,22 @@ export function listenIce(listener: IceListener, path: string, sm: SmLayer, cook
 	};
 }
 
-// libICE authutil.c writes 16-bit big-endian counted strings without
-// padding. Use a private ICEAUTHORITY path, not the user's existing file.
-export function iceAuthority(networkId: string, cookie: Uint8Array): Uint8Array {
+// ice_auth_proc never grants host-based authentication. The peer must
+// complete the cookie exchange, even when it is a local guest process.
+export function iceHostAuth(_hostname: string): boolean { return false; }
+
+// ice_auth_add generates a distinct entry for each protocol. libICE's
+// _IcePoMagicCookie1Proc and _IcePaMagicCookie1Proc actually look up ICE
+// for both handshakes, including XSMP.
+export function iceAuthEntry(protocol: 'ICE' | 'XSMP', networkId: string,
+	cookie: Uint8Array = crypto.getRandomValues(new Uint8Array(16))): IceAuthFileEntry {
 	if (cookie.length !== 16) throw new Error('ICE requires a 16-byte magic cookie');
-	const field = (value: Uint8Array): Uint8Array => {
-		if (value.length > 65535) throw new Error('ICE authority field too long');
-		const header = new Uint8Array(2);
-		new DataView(header.buffer).setUint16(0, value.length);
-		return concat(header, value);
-	};
-	const entry = (protocol: string): Uint8Array => concat(
-		field(encoder.encode(protocol)), field(new Uint8Array()), field(encoder.encode(networkId)),
-		field(encoder.encode('MIT-MAGIC-COOKIE-1')), field(cookie),
-	);
-	return concat(entry('ICE'), entry('XSMP'));
+	return { protocolName: protocol, protocolData: new Uint8Array(),
+		networkId, authName: 'MIT-MAGIC-COOKIE-1', authData: cookie.slice() };
+}
+
+// A private authority file means no shared user authority entries are
+// overwritten. The same counted-string encoding is used by iceauth.
+export function iceAuthority(networkId: string, cookie: Uint8Array, xsmpCookie = cookie): Uint8Array {
+	return writeAuthEntries([iceAuthEntry('ICE', networkId, cookie), iceAuthEntry('XSMP', networkId, xsmpCookie)]);
 }

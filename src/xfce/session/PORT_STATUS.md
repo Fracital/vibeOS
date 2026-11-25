@@ -39,21 +39,21 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 187 translated browser paths, 218 not done.
+Inventory: 405 functions, 190 translated browser paths, 215 not done.
 
 ### xfce4-session/ice-layer.c
 
-ice-layer.ts, session-runtime.ts; real native C libSM smoke; 0e Worker transport and full error paths pending.
+ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host authentication, registered PID and mode 0600 authority via guest MKNOD; real C libSM smoke. 0e Worker transport exists on claude/native-port-plan-integrated; real integration pending. ice_system still needs upstream child wait semantics.
 
 - [ ] `ice_system` (NOT DONE)
-- [ ] `ice_auth_proc` (NOT DONE)
-- [ ] `ice_error_handler` (NOT DONE)
+- [x] `ice_auth_proc` (DONE)
+- [x] `ice_error_handler` (DONE)
 - [x] `ice_process_messages` (DONE)
 - [x] `ice_connection_watch` (DONE)
 - [x] `ice_connection_accept` (DONE)
 - [x] `ice_tmpfile` (DONE)
 - [x] `fprintfhex` (DONE)
-- [ ] `ice_auth_add` (NOT DONE)
+- [x] `ice_auth_add` (DONE)
 - [x] `ice_setup_listeners` (DONE)
 - [x] `ice_cleanup` (DONE)
 

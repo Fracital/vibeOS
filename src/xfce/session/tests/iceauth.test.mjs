@@ -170,3 +170,32 @@ test('source applies the wasm musl fgets buffer size in bytes', async () => {
 	assert.equal(tooLong.status,1);
 	assert.match(tooLong.stderr.toString(),/line too long/);
 });
+
+test('ICE entries use independent cookies and host-based authentication is always refused',async()=>{
+	const {iceAuthEntry,iceHostAuth}=await import('../ice-layer.ts');
+	const ice=iceAuthEntry('ICE','network',new Uint8Array(16).fill(1));
+	const xsmp=iceAuthEntry('XSMP','network',new Uint8Array(16).fill(2));
+	assert.deepEqual(readAuthEntries(iceAuthority('network',ice.authData,xsmp.authData)),[ice,xsmp]);
+	assert.equal(iceHostAuth('localhost'),false);
+	assert.equal(iceHostAuth('vibeos'),false);
+});
+test('malformed ICE connection logs I/O error and removes stream watches', async()=>{
+	const {IceConnection}=await import('../ice-layer.ts');
+	const {SmLayer}=await import('../sm-layer.ts');
+	const {XfsmManager}=await import('../xfsm-manager.ts');
+	let receive, offData=0, offClose=0, closed=0;
+	const errors=[], messages=[];
+	const manager=new XfsmManager({pid:1});
+	const connection=new IceConnection({
+		send:bytes=>messages.push(bytes),close:()=>closed++,
+		onData:fn=>{receive=fn;return ()=>offData++;},
+		onClose:()=>()=>offClose++,
+	},new SmLayer(manager),'vibeos',new Uint8Array(16),undefined,msg=>errors.push(msg));
+	try{
+		receive(Uint8Array.of(0,99,0,0,0,0,0,0));
+		assert.deepEqual([closed,offData,offClose],[1,1,1]);
+		assert.match(errors[0],/ICE I\/O error on connection: Expected ICE byte order/);
+		receive(new Uint8Array(8));
+		assert.equal(errors.length,1);
+	} finally {connection.close();manager.dispose();}
+});

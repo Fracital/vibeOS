@@ -44,7 +44,7 @@ try {
 	const flags = execFileSync('pkg-config', ['--cflags', '--libs', 'sm', 'ice', 'glib-2.0'], { encoding: 'utf8' }).trim().split(/\s+/);
 	execFileSync('cc', [source, '-o', binary, ...flags]);
 	await new Promise((resolve, reject) => server.listen(path, resolve).on('error', reject));
-	await writeFile(authority, iceAuthority(network, cookie), { mode: 0o600 });
+	await writeFile(authority, iceAuthority(network, cookie, randomBytes(16)), { mode: 0o600 });
 	child = spawn(binary, [], { env: { ...process.env, ICEAUTHORITY: authority, SESSION_MANAGER: network }, stdio: ['ignore', 'inherit', 'inherit'] });
 	timeout = setTimeout(() => child.kill(), 10000);
 	timer = setInterval(() => {

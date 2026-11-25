@@ -3,6 +3,7 @@
 import type { NativePortContext, NativePortHandle, NativePortHost } from '../../vgtk/platform/nativePorts';
 import type { SessionActions } from '../../vgtk/platform/types';
 import { IceConnection, iceAuthority, type IceStream } from './ice-layer.ts';
+import { createIceAuthGuestServices, type GuestAuthorityFs } from './iceauth-guest.ts';
 import { SmLayer } from './sm-layer.ts';
 import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts';
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
@@ -49,6 +50,12 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const extension = host as NativePortHost & Partial<SessionHostExtension>;
 	if (!extension.launchSessionClient) throw Error('Native session requires the shared session client launcher');
 	const services = ctx.services;
+	const pid = (ctx as NativePortContext & {pid?: number}).pid;
+	const guestAuthority = (services as typeof services & {
+		guestAuthorityFs?(pid: number): GuestAuthorityFs | Promise<GuestAuthorityFs>;
+	}).guestAuthorityFs;
+	if (!pid || !guestAuthority) throw Error('Native session requires a registered guest PID and private authority filesystem');
+	const authorityFs = createIceAuthGuestServices(await guestAuthority(pid), pid).fs;
 	// The shared host supplies the low-level guest actions. Keep that
 	// reference before publishing the native panel adapter.
 	const previousActions = services.session;
@@ -60,6 +67,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	// virtual display has a stable default rather than a physical host name.
 	const store = new XfsmSessionStore(services.fs, sessionFileName(services.env, services.env.VIBEOS_SESSION_DISPLAY_NAME || 'vibeos:0'));
 	const cookie = crypto.getRandomValues(new Uint8Array(16));
+	const xsmpCookie = crypto.getRandomValues(new Uint8Array(16));
 	const id = crypto.randomUUID();
 	const path = '/tmp/.ICE-wasm/' + id;
 	const authority = '/tmp/.ICEauthority-' + id;
@@ -85,7 +93,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		catch (error) { showing = false; throw error; }
 	};
 	const manager = new XfsmManager({
-		pid: 0,
+		pid,
 		clientRegistered: client => { if (client.properties) startup.registered(client.properties); dbus?.clientRegistered(client); },
 		stateChangedManager: (state, old) => dbus?.managerStateChanged(state, old),
 		stateChanged: (client, old, state) => dbus?.clientStateChanged(client, old, state),
@@ -161,10 +169,10 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		if (authorityWritten) await services.fs.unlink(authority);
 	};
 	try {
-		await services.fs.writeFileAtomic(authority, iceAuthority(networkId, cookie));
+		await authorityFs.writeFileAtomic(authority, iceAuthority(networkId, cookie, xsmpCookie));
 		authorityWritten = true;
 		unlisten = await host.listenNativeIce(path, info => {
-			const conn = new IceConnection(portStream(info.port), sm, info.hostname, cookie, () => connections.delete(conn));
+			const conn = new IceConnection(portStream(info.port), sm, info.hostname, cookie, () => connections.delete(conn), message => ctx.send('error', message));
 			connections.add(conn);
 		});
 		const sessionEnv = { SESSION_MANAGER: networkId, ICEAUTHORITY: authority };
