@@ -21,7 +21,8 @@ function fixture(ports, search) {
 test('default off, all switch, per-port override, missing build and collisions', () => {
 	assert.deepEqual(enabledNativePorts(''), []);
 	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel']);
-	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 6);
+	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 11);
+	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['settings','xfwm4-settings']);
 	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
 	assert.equal(registry.program('xfce4-panel'), 'panel');
 	assert.deepEqual(registry.metadata('?native-panel=1'), [{ id: 'panel', replaces: ['/usr/bin/xfce4-panel'], busNames: [], startup: 'boot' }]);
