@@ -5,6 +5,8 @@
 <div id="root"></div>
 <script type="module">
 import { createView } from '/compiled/xfce/xfdesktop/xfdesktop.view.js';
+import port from '/compiled/xfce/xfdesktop/port.js';
+import { NativePortRegistry, NativePortRuntime } from '/compiled/vgtk/platform/nativePorts.js';
 import { buildGridParams } from '/compiled/xfce/xfdesktop/icon-view.js';
 const checks = [], sent = [];
 const check = (name, condition) => { if (!condition) throw Error(name); checks.push(name); };
@@ -55,6 +57,51 @@ try {
 	check('monitor removed',cells().length===0);
 	view.dispose();
 	check('view disposed',root.children.length===0);
+	const registry = new NativePortRegistry([port]);
+	check('opt-in default disabled',registry.metadata('').length===0);
+	check('explicit native switch',registry.metadata('?native-xfdesktop=1')[0].replaces[0]==='xfdesktop');
+	const settings = new Map(), subs = new Map(), names = new Set(), objects = new Set(), watches = new Map(), guestFiles = new Map();
+	let signal = 0, runtime, nativeView;
+	const channel = {
+		prefetch:async()=>{}, getCached:(key,fallback)=>settings.get(key)??fallback,
+		connect:(_name,cb)=>{subs.set(++signal,cb);return signal;},disconnect:id=>subs.delete(id),
+		setProperty:async(key,value)=>{settings.set(key,value);for(const cb of subs.values())cb(channel,key,value);}
+	};
+	const nofile=()=>Object.assign(Error('ENOENT'),{code:'ENOENT'});
+	const services={
+		env:{HOME:'/home/dev'},xfconf:{channel:()=>channel},
+		fs:{
+			readFile:async path=>{if(!guestFiles.has(path))throw nofile();return guestFiles.get(path);},
+			readDir:async()=>[],stat:async()=>{throw nofile();},mkdir:async()=>{},
+			watch:(path,cb)=>{watches.set(path,cb);return()=>watches.delete(path);},
+			openUrl:async()=>({url:svg,releaseId:'wallpaper'}),releaseUrl(){},
+			writeFileAtomic:async(path,data)=>guestFiles.set(path,data)
+		},
+		display:{monitors:()=>[monitor],activeMonitor:()=>monitor.id,subscribe:()=>()=>{}},
+		windows:{list:()=>[],getWorkspace:()=>0,listWorkspaces:()=>[],subscribe:()=>()=>{}},
+		garcon:{load:async()=>({children:[]}),subscribe:()=>()=>{}},
+		icons:{lookup:async()=>({url:svg}),subscribe:()=>()=>{}},
+		thumbnails:{lookup:async()=>undefined,release(){}},
+		bus:{call:async()=>[false],subscribe:()=>()=>{},requestName:async name=>names.add(name),releaseName:async name=>names.delete(name),
+			exportObject:(_path,iface)=>{objects.add(iface);return()=>objects.delete(iface);}},
+		launcher:{spawn:async()=>{},launch:async()=>{},openUri:async()=>{}}
+	};
+	const adapter = {
+		services,
+		connectDBus:async()=>{throw Error('unexpected raw peer');},readDBusBody:()=>[],
+		openView:async(id,options)=>{check('native desktop host kind',options.kind==='desktop');nativeView=port.view({id,root,send:(type,payload)=>void runtime.receive(id,{type,payload}),requestClose(){}});},
+		closeView:async()=>nativeView?.dispose(),
+		send:(_id,message)=>nativeView.receive(message)
+	};
+	runtime=new NativePortRuntime(registry,'?native-xfdesktop=1',adapter);
+	await runtime.startBoot();
+	check('native descriptor ready',runtime.ready('xfdesktop')&&runtime.replaces('/usr/bin/xfdesktop'));
+	check('guest bus name acquired',names.has('org.xfce.xfdesktop')&&objects.size===3);
+	check('worker populates real native view',cells().length===3);
+	await runtime.launch(['xfdesktop','--menu']);
+	check('remote menu activation',document.body.textContent.includes('Desktop Settings...'));
+	await runtime.dispose();
+	check('native descriptor teardown',names.size===0&&objects.size===0&&watches.size===0&&root.children.length===0);
 	await fetch('/result',{method:'POST',body:JSON.stringify({checks,scale:devicePixelRatio})});
 } catch (error) {
 	await fetch('/result',{method:'POST',body:JSON.stringify({checks,error:String(error.stack??error),scale:devicePixelRatio})});
