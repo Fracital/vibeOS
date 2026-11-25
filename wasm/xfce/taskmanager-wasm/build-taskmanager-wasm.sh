@@ -9,7 +9,8 @@
 #
 # Upstream is the release tarball, pinned by SHA-256, built by its own Meson
 # with one pinned patch (wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch:
-# libXmu only with X11, and the Linux backend for Emscripten's host system).
+# libXmu only with X11, Linux backend for Emscripten, and display-only
+# runtime suffixes from the vibeOS process status field).
 # No X11 and no libwnck (both X11 only): the window picker and the window
 # names and icons of the tree are not built.
 #
@@ -32,7 +33,7 @@ cross="$demo/tooling/emscripten.cross"
 tarball_url='https://archive.xfce.org/src/apps/xfce4-taskmanager/1.6/xfce4-taskmanager-1.6.0.tar.xz'
 tarball_sha='29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90'
 patch_file="$repo/wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch"
-patch_sha='14c37a007b3b8da22ca2a395a910abf5ab43197076c3fe9152d99f323c893330'
+patch_sha='49ab52df7285c5158b10002be71344e3c87ad63ed201ae46dbedd684e065f12e'
 parity="$repo/.parity"
 deps="$parity/xfce-deps"
 prefix="$deps/prefix"
