@@ -420,7 +420,28 @@ async function waitForXfconfd({ pid, ready }) {
 async function startBus() {
 	const onLine = (who, stream, text)=>log(`[${who}${stream === 'stderr' ? ' stderr' : ''}] ${text}`);
 	if(query.get('bus') !== 'page') {
+		const implementation = query.get('bus') === 'wasm' ? 'wasm' : 'js';
+		const { loadServices } = await import('./dbus-activation.mjs');
+		const decoder = new TextDecoder();
+		const activatable = implementation === 'js' ? loadServices(
+			rootfs.index.files.map(([path])=>path),
+			path=>decoder.decode(rootfsBytes(path)),
+			message=>log('vibeos-session: D-Bus service: ' + message)
+		) : [];
+		// Several names can share one executable (Thunar and notifyd).
+		const launches = new Map();
 		const bus = startBusWorker({
+			implementation,
+			services: activatable,
+			onActivate: async (argv, name)=>{
+				const key = JSON.stringify(argv);
+				if(launches.has(key))return launches.get(key);
+				const { pid } = spawn(argv, { nativeOnly: true });
+				log(`vibeos-session: activating ${name} as pid ${pid}`);
+				const exited = kernel.exited(pid).then(status=>(status >> 8) || (status & 0x7f)).finally(()=>launches.delete(key));
+				launches.set(key, exited);
+				return exited;
+			},
 			bus: 'session',
 			name: 'gdbus-wasm-bus',
 			moduleUrl: new URL('gdbus-wasm-bus.mjs', location.href).href,
