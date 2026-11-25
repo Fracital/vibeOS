@@ -17,6 +17,8 @@ import { SnPluginView } from './plugins/systray/sn-plugin.view.ts';
 import { ActionsView, ActionConfirmationView } from './plugins/actions/actions.view.ts';
 import type { ActionConfirmation } from './plugins/actions/actions.ts';
 import { LauncherView } from './plugins/launcher/launcher.view.ts';
+import { DirectoryMenuView, DirectoryCreateView } from './plugins/directorymenu/directorymenu.view.ts';
+import type { DirectoryItem } from './plugins/directorymenu/directorymenu.ts';
 import { ClockView } from './plugins/clock/clock.view.ts';
 import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
 
@@ -43,10 +45,13 @@ export function createView(context: ViewContext): ViewProgram {
 	const pagers = new Map<number, {widget:PagerView; panel:PanelWindowView}>();
 	const trays=new Map<number,{widget:SnPluginView;panel:PanelWindowView}>();
 	const confirmations=new Map<number,{widget:ActionConfirmationView;unmount:()=>void}>();
+	const directories=new Map<number,DirectoryMenuView>();
+	const directoryDialogs=new Map<number,{widget:DirectoryCreateView;unmount:()=>void}>();
 	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
 
 	function clear() {
+		for(const c of directoryDialogs.values()){c.unmount();c.widget.destroy();}directoryDialogs.clear();directories.clear();
 		for(const c of confirmations.values()){c.unmount();c.widget.destroy();}confirmations.clear();
 		for (const panel of panels.values()) panel.destroy();
 		panels.clear();
@@ -128,6 +133,10 @@ export function createView(context: ViewContext): ViewProgram {
 					const [a,b]=anchors(model.snapPosition,model.horizontal);
 					const widget=new LauncherView(data.state,model.mode,metrics.getSize(),metrics.nrows,metrics.getIconSize(),a,b,send);
 					view.itembar.insert(plugin.id,widget,data.state.showLabel&&model.mode===2?ChildOption.None:ChildOption.Small);
+				} else if(data.name==='directorymenu'){
+					const [a,b]=anchors(model.snapPosition,model.horizontal);
+					const widget=new DirectoryMenuView(data.state,Math.trunc(metrics.getSize()/metrics.nrows),metrics.getIconSize(),a,b,send);
+					view.itembar.insert(plugin.id,widget,ChildOption.Small);directories.set(plugin.id,widget);
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
@@ -168,6 +177,22 @@ export function createView(context: ViewContext): ViewProgram {
 					tasklist?.widget.update(payload.data.buttons);
 					tasklist?.panel.relayout();
 				}
+			}
+			if(message.type==='directory-menu'){
+				const {id,path,items}=message.payload as unknown as {id:number;path:string;items:DirectoryItem[]};
+				directories.get(id)?.updateMenu(path,items);
+			}
+			if(message.type==='directory-create'){
+				const {id,path,folder,initial}=message.payload as unknown as {id:number;path:string;folder:boolean;initial:string};
+				const old=directoryDialogs.get(id);if(old){old.unmount();old.widget.destroy();}
+				const monitor=display!.monitors().find(m=>m.primary)??display!.monitors()[0];if(!monitor)return;
+				const widget=new DirectoryCreateView(folder,initial,(name,open)=>{
+					const current=directoryDialogs.get(id);if(current){current.unmount();current.widget.destroy();directoryDialogs.delete(id);}
+					if(name)context.send('plugin-event',{id,event:'directory-create',value:JSON.stringify([path,name,folder,open])});
+				});
+				const unmount=display!.mountPopup('directory-create-'+id,widget.element,monitor.id);
+				widget.element.style.position='fixed';widget.element.style.left=(monitor.x+monitor.width/2)+'px';widget.element.style.top=(monitor.y+monitor.height/2)+'px';widget.element.style.transform='translate(-50%,-50%)';
+				directoryDialogs.set(id,{widget,unmount});widget.present();
 			}
 			if(message.type==='action-confirmation'){
 				const {id,state}=message.payload as unknown as {id:number;state:ActionConfirmation|null};

@@ -14,6 +14,7 @@ import { SnPlugin, type SnState } from './plugins/systray/sn-plugin.ts';
 import { SnConfig } from './plugins/systray/sn-config.ts';
 import { ActionsPlugin, type ActionsState } from './plugins/actions/actions.ts';
 import { LauncherPlugin, type LauncherState } from './plugins/launcher/launcher.ts';
+import { DirectoryMenuPlugin, type DirectoryState } from './plugins/directorymenu/directorymenu.ts';
 import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 
 export type PanelPluginData =
@@ -25,7 +26,8 @@ export type PanelPluginData =
 	| { name: 'pager'; state: PagerState }
 	| {name:'systray';state:SnState}
 	| {name:'actions';state:ActionsState}
-	| {name:'launcher';state:LauncherState};
+	| {name:'launcher';state:LauncherState}
+	| {name:'directorymenu';state:DirectoryState};
 
 export interface PanelSnapshot {
 	config: PanelConfiguration;
@@ -41,6 +43,7 @@ export class PanelWorker implements WorkerProgram {
 	private readonly trays = new Map<number, SnPlugin>();
 	private readonly actions=new Map<number,ActionsPlugin>();
 	private readonly launchers=new Map<number,LauncherPlugin>();
+	private readonly directories = new Map<number, DirectoryMenuPlugin>();
 	private readonly clocks = new Map<number, ClockPlugin>();
 	private data: Record<number, PanelPluginData> = {};
 	private config: PanelConfiguration = { panels: [], darkMode: false };
@@ -103,6 +106,7 @@ export class PanelWorker implements WorkerProgram {
 		const trays = new Map<number,SnPlugin>();
 		const actions=new Map<number,ActionsPlugin>();
 		const launchers=new Map<number,LauncherPlugin>();
+		const directories = new Map<number, DirectoryMenuPlugin>();
 		const clocks = new Map<number, ClockPlugin>();
 		const data: Record<number, PanelPluginData> = {};
 		const scale = this.ctx.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
@@ -145,6 +149,9 @@ export class PanelWorker implements WorkerProgram {
 				} else if (plugin.name === 'launcher') {
 					const launcher=new LauncherPlugin(this.ctx.services,plugin.id,plugin.properties,scale,metrics.getIconSize(),keys=>this.channel.setProperty('/plugins/plugin-'+plugin.id+'/items',keys));
 					await launcher.itemsLoad();launchers.set(plugin.id,launcher);data[plugin.id]={name:'launcher',state:await launcher.snapshot()};
+				} else if (plugin.name === 'directorymenu') {
+					const directory=new DirectoryMenuPlugin(this.ctx.services,plugin.properties,scale,metrics.getIconSize());
+					directories.set(plugin.id,directory);data[plugin.id]={name:'directorymenu',state:await directory.snapshot()};
 				} else if (plugin.name === 'clock') {
 					const env = this.ctx.services.env;
 					const rawLocale = env?.LC_ALL || env?.LC_TIME || env?.LANG || 'C';
@@ -181,6 +188,8 @@ export class PanelWorker implements WorkerProgram {
 		this.actions.clear();for(const [id,action] of actions)this.actions.set(id,action);
 		for(const launcher of this.launchers.values())launcher.dispose();
 		this.launchers.clear();for(const [id,launcher] of launchers)this.launchers.set(id,launcher);
+		for(const directory of this.directories.values())directory.dispose();
+		this.directories.clear();for(const [id,directory] of directories)this.directories.set(id,directory);
 		this.data = data;
 		this.config = config;
 		this.sendSnapshot();
@@ -201,6 +210,23 @@ export class PanelWorker implements WorkerProgram {
 			return;
 		}
 		if (message.type !== 'plugin-event') return;
+		const directory=this.directories.get(payload.id);
+		if(directory&&typeof payload.value==='string'){
+			if(payload.event==='directory-load'){
+				const items=await directory.menuLoad(payload.value);
+				this.ctx.send('directory-menu',{id:payload.id,path:payload.value,items} as unknown as CloneValue);
+			} else if(payload.event==='directory-action'){
+				const [action,path]=JSON.parse(payload.value);
+				if(action==='new-folder'||action==='new-document'){
+					const date=new Date(),pad=(n:number)=>String(n).padStart(2,'0');
+					const initial=date.getFullYear()+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+' '+pad(date.getHours())+':'+pad(date.getMinutes())+':'+pad(date.getSeconds());
+					this.ctx.send('directory-create',{id:payload.id,path,folder:action==='new-folder',initial});
+				}else await directory.activate(action,path);
+			}else if(payload.event==='directory-create'){
+				const [path,name,folder,open]=JSON.parse(payload.value);
+				await directory.create(path,name,folder,open);
+			}
+		}
 		const launcher=this.launchers.get(payload.id);
 		if(launcher&&typeof payload.value==='string'){
 			if(payload.event==='activate')await launcher.itemExec(payload.value);
@@ -252,6 +278,7 @@ export class PanelWorker implements WorkerProgram {
 		this.trays.clear();
 		for(const action of this.actions.values())action.dispose();this.actions.clear();
 		for(const launcher of this.launchers.values())launcher.dispose();this.launchers.clear();
+		for(const directory of this.directories.values())directory.dispose();this.directories.clear();
 		for (const clock of this.clocks.values()) clock.dispose();
 		this.clocks.clear();
 	}
