@@ -7,6 +7,7 @@
 // HAVE_WNCK icon rendering is excluded as in the wasm build.
 
 import type { Settings, SettingKey } from './settings.ts';
+import type { ProcessRuntime } from './task-manager-linux.ts';
 import type { TaskRow } from './task-manager.ts';
 
 interface Column {
@@ -64,4 +65,14 @@ export function sortRows(rows: readonly TaskRow[], settings: Settings): TaskRow[
 		const bv = b[column.value];
 		return direction * (typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv)));
 	});
+}
+
+// The display renderer alone consumes this suffix. The plain command remains
+// the model's filter/sort key; raw cmdline and PID remain action operands.
+export function runtimeSuffix(runtime: ProcessRuntime | null | undefined): string {
+	return runtime === 'js' ? ' (JS)' : runtime === 'wasm' ? ' (WASM)' : '';
+}
+
+export function displayCommand(row: Pick<TaskRow, 'command' | 'runtime'>): string {
+	return row.command + runtimeSuffix(row.runtime);
 }

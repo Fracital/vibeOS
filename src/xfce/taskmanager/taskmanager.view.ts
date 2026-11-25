@@ -13,7 +13,7 @@ import { GtkBox, GtkToolbar, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkD
 import { XtmSettingsDialog } from './settings-dialog.ts';
 import { defaults, type Settings, type SettingKey } from './settings.ts';
 import { type SystemInfo, type TaskRow, type TaskSignal, legendColorStarting, legendColorChanging, legendColorTerminating } from './task-manager.ts';
-import { columns, readColumnsPositions, saveColumnsPositions } from './process-tree-view.ts';
+import { columns, readColumnsPositions, saveColumnsPositions, displayCommand } from './process-tree-view.ts';
 import { XtmProcessMonitor, widgetIsDarkMode } from './process-monitor.ts';
 import { statusbarColors, statusbarLabels } from './process-statusbar.ts';
 
@@ -43,7 +43,7 @@ const backgroundColumn = columns.length;
 const foregroundColumn = columns.length + 1;
 
 function rowValues(row: TaskRow): unknown[] {
-	return [...columns.map(column => String(row[column.text])), row.background, row.foreground];
+	return [...columns.map((column, i) => i === 0 ? displayCommand(row) : String(row[column.text])), row.background, row.foreground];
 }
 
 export function createView(context: ViewContext): ViewProgram {

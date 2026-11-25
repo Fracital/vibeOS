@@ -9,11 +9,13 @@ export interface ProcFs {
 	readDir(path: string): Promise<string[]>;
 }
 
+export type ProcessRuntime = 'js' | 'wasm';
 export interface Task {
 	uid: number;
 	pid: number;
 	ppid: number;
 	name: string;
+	runtime: ProcessRuntime | null;
 	cmdline: string;
 	state: string;
 	cpuUser: number;
@@ -44,6 +46,18 @@ export interface CpuUsage {
 }
 
 const decoder = new TextDecoder();
+
+// Proposed /proc status ABI in the runtime-label handoff; unknown or older
+// kernels have no suffix, rather than guessing from a process name.
+export function readProcessRuntime(status: string): ProcessRuntime | null {
+	let runtime: ProcessRuntime | null = null;
+	for (const line of status.split('\n')) {
+		if (!line.startsWith('VibeosRuntime:')) continue;
+		const value = line.slice('VibeosRuntime:'.length).trim();
+		runtime = value === 'js' || value === 'wasm' ? value : null;
+	}
+	return runtime;
+}
 
 export class TaskManagerLinux {
 	private cpuCount = 0;
@@ -156,13 +170,14 @@ export class TaskManagerLinux {
 			if (![ppid, jiffiesUser, jiffiesSystem, prio, vsz, pages].every(Number.isFinite)) return undefined;
 			const [cpuUser, cpuSystem] = this.getCpuPercent(pid, jiffiesUser, jiffiesSystem);
 			const task: Task = {
-				pid, ppid, name: buffer.slice(p1 + 1, p2), cmdline: '', state: fields[0],
+				pid, ppid, name: buffer.slice(p1 + 1, p2), runtime: null, cmdline: '', state: fields[0],
 				uid: 0, cpuUser, cpuSystem, vsz, rss: pages * 65536, prio,
 				groupCpuUser: 0, groupCpuSystem: 0, groupVsz: 0, groupRss: 0,
 			};
 			const status = decoder.decode(await this.fs.readFile(`/proc/${pid}/status`));
 			const uids = /^Uid:\s+(\d+)\s+(\d+)/m.exec(status);
 			if (uids) task.uid = Number(uids[2]);
+			task.runtime = readProcessRuntime(status);
 			if (!await this.getTaskCmdline(task)) return undefined;
 			return task;
 		} catch {
