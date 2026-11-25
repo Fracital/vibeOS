@@ -23,7 +23,9 @@ export class GtkStack extends GtkContainer {
 		this.names.set(name, child);
 		if (!this.getProperty('visible-child-name')) this.setVisibleChildName(name);
 		this.update();
+		this.emit('pages-changed');
 	}
+	getPages():{name:string;title:string|undefined;child:GtkWidget}[]{return [...this.names].map(([name,child])=>({name,title:child.element.getAttribute('aria-label')??undefined,child}));}
 	addTitled(child: GtkWidget, name: string, title: string): void {
 		child.element.setAttribute('aria-label', title);
 		this.addNamed(child, name);
@@ -36,6 +38,7 @@ export class GtkStack extends GtkContainer {
 		super.remove(child);
 		if (!entry) return;
 		this.names.delete(entry[0]);
+		this.emit('pages-changed');
 		child.element.removeAttribute('data-vgtk-inactive');
 		if (this.getProperty('visible-child-name') === entry[0]) this.setProperty('visible-child-name', this.names.keys().next().value ?? '');
 	}

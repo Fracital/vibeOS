@@ -49,6 +49,12 @@ for name in ["gtk.css", "gtk.gresource"]:
     hashes[name] = extract("/usr/share/themes/Arc/gtk-3.0/" + name, theme / name)
 for name in ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf"]:
     hashes[name] = extract("/usr/share/fonts/truetype/dejavu/" + name, site / "vgtk-fixture/fonts" / name)
+for size in [16, 32]:
+    for direction in ["decrease", "increase"]:
+        name = f"value-{direction}-symbolic.symbolic.png"
+        hashes[f"{size}/{name}"] = extract(
+            f"/usr/share/icons/Adwaita/{size}x{size}/actions/{name}",
+            site / "vgtk-fixture/icons" / str(size) / name)
 resource = theme / "gtk.gresource"
 for path in subprocess.check_output(["gresource", "list", str(resource)], text=True).splitlines():
     target = site / "vgtk-fixture/resources" / path.lstrip("/")

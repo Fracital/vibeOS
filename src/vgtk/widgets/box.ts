@@ -26,7 +26,10 @@ export class GtkBox extends GtkContainer {
 			const pack = this.packing.get(child) ?? { end: false, expand: false, fill: true, padding: 0 };
 			const style = child.element.style;
 			style.flexGrow = homogeneous || pack.expand ? '1' : '0';
-			style.flexShrink = '0';
+			// GTK distributes below-natural allocations down to the children's
+			// minima before giving any extra space to expand children. Preserve
+			// the explicit minima of paned/scrolled children in constrained boxes.
+			style.flexShrink = pack.expand || homogeneous ? '1' : '0';
 			style.flexBasis = homogeneous ? '0px' : 'auto';
 			style.alignSelf = pack.fill ? 'stretch' : 'center';
 			style.marginInlineStart = child.getProperty<number>('margin-start') + (vertical ? 0 : pack.padding) + 'px';

@@ -3,8 +3,10 @@
 export interface ThemeSource {
 	readText(path: string): Promise<string>;
 	resolveUrl(path: string): Promise<string | undefined>;
+	exists?(path:string):Promise<boolean>;
+	forEntry?(path:string):Promise<ThemeSource>;
 }
-export interface ThemeResult { css: string; unsupported: string[]; sources: string[] }
+export interface ThemeResult { css: string; unsupported: string[]; sources: string[]; namedColors:Record<string,string> }
 interface Rule { selector: string; body?: string }
 
 function splitTop(text: string, delimiter: string): string[] {
@@ -128,24 +130,39 @@ function expressions(text:string, unsupported:Set<string>):string {
 	}
 	return text;
 }
+function themeName(name:string):boolean { return !!name && name!=='.' && name!=='..' && !/[\\/\0]/.test(name); }
 export class ThemeEngine {
-	constructor(private readonly source:ThemeSource,private readonly themesRoot='/usr/share/themes') {}
+	constructor(private readonly source:ThemeSource,private readonly themesRoot:string|string[]='/usr/share/themes') {}
+	private async find(theme:string,relativePath:string):Promise<string>{
+		const roots=typeof this.themesRoot==='string'?[this.themesRoot]:this.themesRoot;
+		if(!this.source.exists)return roots[0]+'/'+theme+'/'+relativePath;
+		const paths=relativePath==='gtk-3.0/gtk.css'?[24,22,20,18,16,14,0].map(minor=>'gtk-3.'+minor+'/gtk.css'):[relativePath];
+		for(const root of roots)for(const path of paths){
+			const entry=root+'/'+theme+'/'+path;
+			if(await this.source.exists(entry))return entry;
+		}
+		throw Error('GTK theme file not found: '+theme+'/'+relativePath);
+	}
 	async load(theme:string,scope='vgtk-theme'):Promise<ThemeResult>{
-		if(!/^[\w.-]+$/.test(theme))throw Error('Invalid theme name');
-		return this.compile(this.themesRoot+'/'+theme+'/gtk-3.0/gtk.css',scope);
+		if(!themeName(theme))throw Error('Invalid theme name');
+		const builtin=theme==='Adwaita-dark'?'Adwaita/gtk-dark.css':theme+'/gtk.css';
+		const entry='resource:///org/gtk/libgtk/theme/'+builtin;
+		if(await this.source.exists?.(entry))return this.compile(entry,scope);
+		return this.compile(await this.find(theme,'gtk-3.0/gtk.css'),scope);
 	}
 	async loadComponent(theme:string,relativePath:string,scope:string):Promise<string>{
-		if(!/^[\w.-]+$/.test(theme)||relativePath.split('/').includes('..')||relativePath.startsWith('/'))throw Error('Invalid component theme path');
-		return (await this.compile(this.themesRoot+'/'+theme+'/'+relativePath,scope)).css;
+		if(!themeName(theme)||relativePath.split('/').includes('..')||relativePath.startsWith('/')||/[\\\0]/.test(relativePath))throw Error('Invalid component theme path');
+		return (await this.compile(await this.find(theme,relativePath),scope)).css;
 	}
 	async compile(entry:string,scope='vgtk-theme'):Promise<ThemeResult>{
 		if(!/^[\w-]+$/.test(scope))throw Error('Invalid theme scope');
+		const source=await this.source.forEntry?.(entry)??this.source;
 		const unsupported=new Set<string>(),sources:string[]=[],colors=new Map<string,string>();
 		const collect=async(path:string,stack:string[]):Promise<{rule:Rule;path:string}[]>=>{
 			if(stack.includes(path))throw Error('GTK CSS import cycle: '+path);
 			sources.push(path);
 			const result:{rule:Rule;path:string}[]=[];
-			for(const rule of parseRules(stripComments(await this.source.readText(path)))){
+			for(const rule of parseRules(stripComments(await source.readText(path)))){
 				const imported=/^@import\s+(?:url\(\s*)?["']?([^"'\s)]+)["']?\s*\)?$/i.exec(rule.selector);
 				const color=/^@define-color\s+([\w-]+)\s+([\s\S]+)$/.exec(rule.selector);
 				if(imported)result.push(...await collect(resolvePath(path,imported[1]),[...stack,path]));
@@ -162,25 +179,29 @@ export class ThemeEngine {
 			if(color===undefined){unsupported.add(token);return token;}
 			return substitute(color,[...seen,name]);
 		});
-		const declarations=async(body:string,path:string):Promise<string>=>{
+		const declarations=async(body:string,path:string,selector=''):Promise<string>=>{
 			const result:string[]=[];
 			for(const declaration of splitTop(body,';')){
 				const i=declaration.indexOf(':');if(i<0)continue;
 				let key=declaration.slice(0,i).trim(),value=declaration.slice(i+1).trim();
 				if(!key||!value)continue;
 				if(key.startsWith('-Gtk')||key.startsWith('-gtk-')){
-					if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
+					if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&value==='none'){key='--vgtk-indicator-mask';value='none';}
+					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-recolor\(url\([^)]*\)\)$/.test(value)){key='--vgtk-indicator-mask';value=value.slice(13,-1);}
+					else if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
+					else if(/^-GtkButtonBox-child-(?:min-(?:width|height)|internal-pad-[xy])$/.test(key))key='--vgtk-buttonbox-'+key.slice(14);
 					else if(key==='-gtk-outline-radius')key='outline-radius';
 					else{unsupported.add(key);continue;}
 				}
 				value=expressions(substitute(value),unsupported);
+				if(key==='background-image'&&/^image\([\s\S]+\)$/.test(value)){const color=value.slice(6,-1);if(parseColor(color))value='linear-gradient('+color+','+color+')';}
 				value=value.replace(/-gtk-scaled\(\s*(url\([^)]*\))\s*,\s*(url\([^)]*\))\s*\)/g,'image-set($1 1x, $2 2x)');
 				const urls=[...value.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)/g)];
 				for(const match of urls){
 					const url=match[1]??match[2]??match[3];
 					if(url.startsWith('data:'))continue;
 					const resource=resolvePath(path,url);
-					const target=await this.source.resolveUrl(resource);
+					const target=await source.resolveUrl(resource);
 					if(target===undefined){unsupported.add('missing resource: '+resource);value='';break;}
 					value=value.replace(match[0],'url('+JSON.stringify(target)+')');
 				}
@@ -203,8 +224,14 @@ export class ThemeEngine {
 				const translated=translateSelector(s);
 				return [':where(.'+scope+') '+translated,':where(.'+scope+')'+translated];
 			});
-			output.push(selectors.join(',')+'{'+await declarations(rule.body,path)+'}');
+			output.push(selectors.join(',')+'{'+await declarations(rule.body,path,rule.selector)+'}');
 		}
-		return {css:output.join('\n'),unsupported:[...unsupported].sort(),sources};
+		const namedColors:Record<string,string>=Object.create(null);
+		for(const name of colors.keys()){
+			const value=expressions(substitute('@'+name),unsupported);
+			if(parseColor(value))namedColors[name]=value;
+		}
+		const cssVariables=Object.entries(namedColors).map(([name,value])=>'--vgtk-color-'+name+':'+value).join(';');
+		return {css:':where(.'+scope+'){'+cssVariables+'}\n'+output.join('\n'),unsupported:[...unsupported].sort(),sources,namedColors};
 	}
 }

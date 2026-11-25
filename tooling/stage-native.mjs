@@ -253,7 +253,7 @@ const freetypeGpl = {
 const broadwayFiles = [
 	['broadway-socket.js', 'vibeOS WebSocket replacement for broadway.js'],
 	['broadway-split.js', 'vibeOS page host for broadwayd.wasm and the client workers'],
-	['broadway.js', 'upstream GTK 3.24.53 Broadway renderer, unmodified'],
+	['broadway.js', 'GTK 3.24.53 Broadway renderer (session uses the damage rectangle patch)'],
 	['rawinflate.min.js', 'upstream zlib.js inflate shipped with GTK Broadway, unmodified'],
 	['broadwayd.js', 'Emscripten loader for broadwayd.wasm'],
 	['broadwayd.wasm', 'upstream broadwayd (DAEMON role)'],
@@ -304,6 +304,7 @@ const broadwayScripts = [
 	buildBroadway,
 	'wasm/xfce/broadway-wasm/patch-broadway-wasm.py',
 	'wasm/xfce/broadway-wasm/gdkdnd-local.inc.c',
+	'wasm/xfce/patches/gtk-3.24.53-broadway-damage.patch',
 	'wasm/xfce/broadway-wasm/broadway-wasm-host.c',
 	'wasm/xfce/broadway-wasm/gtk-broadway-demo.c',
 ];
@@ -1011,11 +1012,72 @@ const stage = (spec) => {
 	const unlisted = readdirSync(www).filter((name) => !known.has(name));
 	if(unlisted.length)console.log(`stage-native: ${spec.www} has files the ${spec.id} runtime does not list, not staged: ${unlisted.join(', ')}`);
 
-	const chain = [...spec.scripts, self].map((path) => resolve(root, path));
+	// Native JS ports share one shell Worker. Bundle only the descriptors in
+	// this checkout, without pulling in another port's private worktree.
+	// Vite is already part of the Astro build; no added dependency.
+	const portFiles = [], portSources = [];
+	if(spec.id === 'session' && existsSync(join(root, 'src/vgtk/platform/worker.ts'))) {
+		const workerOutput = join(root, '.parity/vgtk-stage/worker');
+		const bundle = `
+			import {build} from 'vite';
+			await build({configFile:false,publicDir:false,logLevel:'error',build:{
+				outDir:process.argv[1],emptyOutDir:true,copyPublicDir:false,target:'es2022',
+				lib:{entry:'src/vgtk/platform/worker.ts',formats:['es'],fileName:()=> 'native-port-worker.mjs'},
+				rollupOptions:{output:{inlineDynamicImports:true}},sourcemap:false,
+			}});
+		`;
+		try {
+			execFileSync(process.execPath, ['--input-type=module', '-e', bundle, workerOutput], {cwd:root,stdio:'inherit'});
+			if(!existsSync(join(workerOutput, 'native-port-worker.mjs')))throw Error('native port worker missing');
+			for(const name of readdirSync(workerOutput).sort()) {
+				const from = join(workerOutput, name);
+				if(!statSync(from).isFile())throw Error('Unexpected native port bundle directory: '+name);
+				portFiles.push({path:name,from,role:'native shell Worker bundle',builtBy:self,source:'src/vgtk/platform/worker.ts'});
+			}
+			// GTK registers this exact GStaticResource before loading a named
+			// theme. The on-disk Adwaita stylesheet is intentionally empty.
+			const gtkResourceC = join(gtkBuild, 'gtk-build/gtk/gtkresources.c');
+			if(existsSync(gtkResourceC)) {
+				const generated = readFileSync(gtkResourceC, 'utf8');
+				const match = /data\[(\d+)\][^\n]*_gtk_resource_data\s*=\s*\{([\s\S]*?)\s*\};/.exec(generated);
+				if(!match)throw Error('Unknown generated GTK resource format');
+				const octets = [...match[2].matchAll(/\\([0-7]{3})/g)].map(m=>parseInt(m[1],8));
+				if(octets.length!==Number(match[1])-1)throw Error('GTK resource size mismatch');
+				const archive=Buffer.from(octets);
+				if(archive.subarray(0,8).toString()!=='GVariant')throw Error('GTK resource header mismatch');
+				const from=join(workerOutput,'native-gtk.gresource');
+				writeFileSync(from,archive);
+				portFiles.push({path:'native-gtk.gresource',from,role:'GTK built-in resource archive',builtBy:self,source:display(gtkResourceC)+' sha256='+sha256(gtkResourceC)});
+			}
+			// This library is built from notifyd's pinned SQLite source by the
+			// integration owner. Stage both files or neither; an absent engine
+			// rejects the opt-in notifyd startup, not the default wasm session.
+			const sqliteDir = join(root, '.parity/notifyd-sqlite');
+			const sqliteNames = ['notifyd-sqlite.mjs','notifyd-sqlite.wasm'];
+			if(sqliteNames.every(name=>existsSync(join(sqliteDir,name))&&statSync(join(sqliteDir,name)).size>0)) {
+				for(const name of sqliteNames)portFiles.push({path:name,from:join(sqliteDir,name),role:'notifyd SQLite engine',builtBy:'src/xfce/notifyd/build-sqlite.sh',source:name});
+			}
+			const collect = directory => {
+				if(!existsSync(directory))return;
+				for(const name of readdirSync(directory).sort()) {
+					const path=join(directory,name);
+					if(statSync(path).isDirectory()){if(name!=='tests')collect(path);}
+					else if(/\.(?:ts|mjs|mts|c|h|sh)$/.test(name)||/^(?:COPYING|LICENSE|.*\.LICENSE)$/.test(name))
+						portSources.push(relative(root,path));
+				}
+			};
+			collect(join(root,'src/vgtk'));
+			collect(join(root,'src/xfce'));
+		} catch(error) {
+			process.exitCode=1;
+			return `stage-native: ERROR native port worker: ${error.message}`;
+		}
+	}
+	const chain = [...spec.scripts, ...portSources, self].map((path) => resolve(root, path));
 	const missingScripts = chain.filter((path) => !existsSync(path));
 	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
 	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
-	const outputs = files.map(([name, role]) => ({ path: name, from: join(www, name), role, builtBy: spec.build[spec.build.length - 1], source: name }));
+	const outputs = [...files.map(([name, role]) => ({ path: name, from: join(www, name), role, builtBy: spec.build[spec.build.length - 1], source: name })), ...portFiles];
 	for(const component of components){
 		component.commit ??= gitCommit(component.git);
 		for(const [from, as] of component.texts){

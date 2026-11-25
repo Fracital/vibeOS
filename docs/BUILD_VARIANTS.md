@@ -59,15 +59,18 @@ dist/_headers                     dist-lite/_headers
 ## Checks
 
 - `node tooling/check-build.mjs` (full) and `node tooling/check-build.mjs --lite`
-  run inside the build commands, before estrogen. Both check asset parity, the
-  Pages limits and the isolation headers. Full verifies every native manifest
+  run inside the build commands, before estrogen. The final protected output
+  also runs `check-build.mjs --protected` (with `--lite` for lite). The check
+  automatically selects protected mode when the immutable manifest is present.
+  The raw check verifies asset parity; both modes check Pages limits and
+  isolation headers. Full verifies every native manifest
   and requires the native entries in the bundle and the `/native/*` header rule;
   lite requires that `/native/`, the native entries and the `/native/` rule are
   absent.
 - `node tooling/check-production.mjs` (full, `dist/`) and
   `node tooling/check-production.mjs --lite` (`dist-lite/`) check the built
   output and drive a headless Chromium. Full checks the native XFCE shell
-  (xfce4-panel and xfdesktop in `/native/session/`) and opens a native XFCE
+  (xfce4-panel and xfdesktop in the resolved session directory) and opens a native XFCE
   app (`--native-app`, default `Mousepad (native)`); lite checks that the
   applications menu has no native entry. Both boot the desktop, a deep link, the
   emulator (v86 FreeDOS) and vibeBrowser on `https://example.com/` through Stomp.
@@ -81,14 +84,44 @@ are the ones that show the protected build still works.
 ## estrogen
 
 `@sysce/estrogen` (devDependency) rewrites the built directory in place, as the
-last build step: `node tooling/protect-build.mjs <dir>` runs
-`estrogen -c estrogen.toml --canary estrogen.canaries.json <dir>` and then the
+production protection step: `node tooling/protect-build.mjs <dir>` runs
+estrogen with the config, canaries and a content-derived `--seed`, then the
 leak gate. Every served script except the native session's 26 (see
 [The native session's scripts](#the-native-sessions-scripts)) is compiled to
 estrogen's bytecode VM (its strings and names go into an encrypted per-file
 pool), HTML, CSS and SVG are minified, and estrogen fails closed on a canary.
 It must run on fresh Astro output, because a second run skips files that
 already carry its header.
+
+### Immutable production assets
+
+Vite hashes raw chunks, not estrogen's protected output. The build instead
+walks the Astro asset dependency graph from leaves to entry, rewrites each
+importer to the final names of its dependencies before protecting it, and
+names each asset with the full SHA-256 of its final bytes. The page chunks
+are combined because they originally formed a circular import graph: exact
+final-byte addresses cannot reference one another in a cycle. Worker
+entrypoints, CSS and wasm remain separate. References in HTML, import maps
+and other served files are rewritten before protection as well.
+
+Estrogen receives a SHA-256 seed of the sorted pre-protection paths and
+bytes of each independent protection group (one Astro asset at a time, the
+native tree, and the remaining output). The seed changes whenever the input
+code changes, so different code still gets different seeds. This is for
+reproducible obfuscation, not a secret cryptographic key; a random per-build
+seed would defeat immutable caching and make unchanged input change URLs.
+An unrelated page change does not change the native tree's seed.
+
+After protection, the native session manifest is refreshed to describe its
+served bytes and the version directory is named from the final tree hash.
+The final check verifies every immutable file against its name and the
+release manifest, the native pointer, and the contents of both native
+trees. The release manifest records the full digest of each Astro asset
+and of the native directory as a whole. Set `VIBEOS_PREVIOUS_IMMUTABLE_MANIFEST` to a prior release manifest
+to also check for URL reuse. Deploy checks the current manifest against the
+one served by the previous release before uploading. HTML and
+`immutable-manifest.json` remain revalidated.
+
 
 `estrogen.toml` turns the proxy name rename off (a token that matches nothing):
 in its build scope estrogen fails on any file whose path carries a proxy name,

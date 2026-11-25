@@ -823,6 +823,7 @@ const runChromium = async (origin) => {
 						const daemon = frame.contentWindow.vibeosDaemon;
 						if(!session || !daemon)return null;
 						return {
+							base: new URL('.', frame.src).pathname,
 							processes: session.processes().map(proc => proc.name),
 							tops: JSON.parse(daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json())),
 						};
@@ -834,9 +835,9 @@ const runChromium = async (origin) => {
 			const desktop = shell.tops.find(top => top.type_hint === 7 && top.visible);
 			const panelCount = shell.processes.filter(name => name === 'xfce4-panel').length;
 			const desktopCount = shell.processes.filter(name => name === 'xfdesktop').length;
-			const live = [...workerUrls.values()].filter(entry => entry.alive && entry.url.includes('/native/session/'));
+			const live = [...workerUrls.values()].filter(entry => entry.alive && entry.url.startsWith(new URL(shell.base, origin).href));
 			if(panelCount === 1 && desktopCount === 1 && panels.length === 2 && desktop && desktop.width >= 1200 && desktop.height >= 700){
-				pass('chromium.native-gtk', `native XFCE shell running in ${Date.now() - started} ms: one xfce4-panel and xfdesktop in /native/session/, two panels and desktop ${desktop.width}x${desktop.height}, ${live.length} live native worker targets`);
+				pass('chromium.native-gtk', `native XFCE shell running in ${Date.now() - started} ms: one xfce4-panel and xfdesktop in ${shell.base}, two panels and desktop ${desktop.width}x${desktop.height}, ${live.length} live native worker targets`);
 			}else{
 				fail('chromium.native-gtk', 'native shell did not provide its real panel and desktop surfaces', {processes: shell.processes, panels, desktop});
 			}
@@ -862,11 +863,11 @@ const runChromium = async (origin) => {
 			})()`, `${nativeAppLabel} window`, 180000);
 			const win = `document.querySelector('.vo-window[data-window-id="${opened.id}"]')`;
 			if(opened.kind === 'message')throw Error(opened.text);
-			const runtime = 'session';
+			const sessionBase = await tab.eval(`new URL('.', document.querySelector('iframe.vo-native-session-frame').src).pathname`);
 			const tree = await tab.send('Page.getFrameTree');
 			// Pages HTML handling serves .../index.html as the directory URL
-			const frame = (tree.frameTree.childFrames ?? []).find((entry) => new URL(entry.frame.url).pathname.startsWith(`/native/${runtime}/`));
-			if(!frame)throw Error(`no /native/${runtime}/ frame in the frame tree`);
+			const frame = (tree.frameTree.childFrames ?? []).find((entry) => new URL(entry.frame.url).pathname.startsWith(sessionBase));
+			if(!frame)throw Error(`no ${sessionBase} frame in the frame tree`);
 			const frameContext = () => [...contexts.values()].find((entry) => entry.auxData?.frameId === frame.frame.id && entry.auxData?.isDefault)?.id;
 			const isolated = await tab.until('({isolated: crossOriginIsolated, sab: typeof SharedArrayBuffer === "function"})', 'native frame context', 30000, frameContext);
 			// the session's GTK surface is in the vibeOS window
@@ -875,8 +876,8 @@ const runChromium = async (origin) => {
 				const all = ${canvases}.filter(e => getComputedStyle(e).display !== 'none').map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }).filter(([w, h]) => w >= 200 && h >= 100);
 				return all.length ? all : null;
 			})()`, `${nativeAppLabel} surface`, 60000);
-			const live = [...workerUrls.values()].filter((entry) => entry.alive && entry.url.includes(`/native/${runtime}/`));
-			const what = `${opened.program}[${opened.pid}] in the shared session (/native/session/), its window a vibeOS window`;
+			const live = [...workerUrls.values()].filter((entry) => entry.alive && entry.url.startsWith(new URL(sessionBase, origin).href));
+			const what = `${opened.program}[${opened.pid}] in the shared session (${sessionBase}), its window a vibeOS window`;
 			if(isolated.isolated && isolated.sab)pass('chromium.native-app', `${nativeAppLabel} (${what}) running in ${Date.now() - started} ms: frame crossOriginIsolated, surface ${surface.map((e) => e.join('x')).join(', ')}, ${live.length} live worker targets`);
 			else fail('chromium.native-app', `${nativeAppLabel} frame is not isolated`, isolated);
 			await tab.eval(`${win}.querySelector('.vo-window-close').click()`);
@@ -1266,8 +1267,12 @@ if(!skipBrowser){
 	info('server', `serving dist with Pages semantics on ${origin}`);
 	try {
 		if(!lite){
-			const probe = await fetch(origin + 'native/session/index.html', {redirect: 'manual'});
-			info('server.html-handling', `/native/session/index.html -> ${probe.status} ${probe.headers.get('location')}`);
+			const pointerPath = join(distRoot, 'native/session.json');
+			const base = existsSync(pointerPath) ? JSON.parse(await readFile(pointerPath, 'utf8')).base : '/native/session/';
+			const {entry} = JSON.parse(await readFile(join(distRoot, base, 'manifest.json'), 'utf8'));
+			const path = base + entry;
+			const probe = await fetch(new URL(path, origin), {redirect: 'manual'});
+			info('server.html-handling', `${path} -> ${probe.status} ${probe.headers.get('location')}`);
 		}
 		await runChromium(origin);
 		await runPlaywright(origin);

@@ -30,3 +30,15 @@ test('missing theme resource is reported and omitted rather than faked',async()=
 	assert.doesNotMatch(result.css,/background-image/);
 	assert.match(result.css,/color:#123456/);
 });
+
+test('named selected colors and symbolic indicator mask are translated from theme source',async()=>{
+	const engine=new ThemeEngine({readText:async()=> '@define-color theme_selected_bg_color #3584e4; @define-color theme_selected_fg_color #fff; check { -gtk-icon-source:none; } check:checked { background-image: image(@theme_selected_bg_color); -gtk-icon-source: -gtk-recolor(url("check.png")); }',resolveUrl:async p=>'/guest/check.png'},'/themes');
+	const result=await engine.load('Arc');
+	assert.equal(result.namedColors.theme_selected_bg_color,'#3584e4');
+	assert.equal(result.namedColors.theme_selected_fg_color,'#fff');
+	assert.match(result.css,/--vgtk-color-theme_selected_bg_color:#3584e4/);
+	assert.match(result.css,/--vgtk-indicator-mask:none/);
+	assert.match(result.css,/--vgtk-indicator-mask:url\("\/guest\/check.png"\)/);
+	assert.match(result.css,/background-image:linear-gradient\(#3584e4,#3584e4\)/);
+	assert.deepEqual(result.unsupported,[]);
+});

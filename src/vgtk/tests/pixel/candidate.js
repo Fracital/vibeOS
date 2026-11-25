@@ -1,4 +1,4 @@
-import {GtkBox,GtkButton,GtkEntry,GtkSpinButton,GtkCheckButton,GtkLabel,ThemeEngine} from '/vgtk-fixture/compiled/index.js';
+import {GtkBox,GtkButton,GtkEntry,GtkSpinButton,GtkCheckButton,GtkLabel,ThemeEngine,readSfntVerticalMetrics,pangoPixelMetrics} from '/vgtk-fixture/compiled/index.js';
 
 export async function renderCandidate(x,y) {
 	const style = document.createElement('style');
@@ -16,15 +16,20 @@ export async function renderCandidate(x,y) {
 		},
 	});
 	const result=await theme.load('Arc');
+	const font=readSfntVerticalMetrics(new Uint8Array(await (await fetch('/vgtk-fixture/fonts/DejaVuSans.ttf')).arrayBuffer()));
+	const metrics=pangoPixelMetrics(font,10);
 	// Base GTK widget nodes do not inherit browser button/input defaults.
 	// This is a structural reset, not a per-fixture palette.
+	const iconSize=devicePixelRatio>=2?32:16;
 	style.textContent=`
+	.vgtk-theme .g-spinbutton .down .vgtk-spin-symbol {font-size:0;background-color:currentColor;mask:url('/vgtk-fixture/icons/${iconSize}/value-decrease-symbolic.symbolic.png') center / 16px 16px no-repeat;}
+	.vgtk-theme .g-spinbutton .up .vgtk-spin-symbol {font-size:0;background-color:currentColor;mask:url('/vgtk-fixture/icons/${iconSize}/value-increase-symbolic.symbolic.png') center / 16px 16px no-repeat;}
+
 	@font-face {font-family:"VgtkGuestDejaVu";src:url("/vgtk-fixture/fonts/DejaVuSans.ttf")}
 	@font-face {font-family:"VgtkGuestDejaVu";src:url("/vgtk-fixture/fonts/DejaVuSans-Bold.ttf");font-weight:bold}
-	.vgtk-theme {font-family:"VgtkGuestDejaVu";font-size:10pt;line-height:normal}
-	.vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:border-box}
+	.vgtk-theme {font-family:"VgtkGuestDejaVu";font-size:10pt;line-height:${metrics.height}px}
+	.vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:content-box}
 	.vgtk-theme input.g-entry-text {border:0;background:transparent;padding:0;outline:0}
-	.vgtk-theme [data-vgtk] {box-sizing:border-box}
 	.vgtk-theme .g-entry input {min-width:0}
 	.vgtk-theme .g-button {font:inherit;text-align:center}
 	.vgtk-theme .g-checkbutton {border:0;background:none;text-align:left;align-items:center}

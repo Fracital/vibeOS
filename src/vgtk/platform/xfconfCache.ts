@@ -7,6 +7,8 @@ export type XfconfScalar = boolean | string | number | bigint;
 export type XfconfValue = XfconfScalar | XfconfScalar[];
 
 export interface XfconfTransport {
+	listChannels?():Promise<string[]>;
+	isPropertyLocked?(channel:string,path:string):Promise<boolean>;
 	get(channel: string, path: string): Promise<Variant | undefined>;
 	getAll(channel: string, base: string): Promise<Record<string, Variant>>;
 	set(channel: string, path: string, value: Variant): Promise<void>;

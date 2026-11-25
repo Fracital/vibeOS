@@ -2,6 +2,7 @@
 // Pango layout is browser text; markup is parsed, not inserted as HTML.
 import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
+import {fontDescriptionStyle} from '../theme/fontDescription';
 
 const styles: Record<string, Partial<CSSStyleDeclaration>> = {
 	b: { fontWeight: 'bold' }, big: { fontSize: 'larger' }, i: { fontStyle: 'italic' },
@@ -70,6 +71,8 @@ export class GtkLabel extends GtkWidget {
 	}
 	private render(): void {
 		const text = this.getProperty<string>('label') ?? '';
+		const font=this.getProperty<string>('font-description');
+		Object.assign(this.element.style,font?fontDescriptionStyle(font):{fontFamily:'',fontSize:'',fontWeight:'',fontStyle:'',fontStretch:'',lineHeight:''});
 		if (this.getProperty<boolean>('use-markup')) this.content.replaceChildren(pangoMarkup(text, this.element.ownerDocument, href => { this.emit('activate-link', href); }));
 		else this.content.textContent = text;
 		const wrap = this.getProperty<boolean>('wrap');
@@ -78,6 +81,15 @@ export class GtkLabel extends GtkWidget {
 		this.content.style.overflow = ellipsize === 'none' ? '' : 'hidden';
 		this.content.style.textOverflow = ellipsize === 'none' ? '' : 'ellipsis';
 		this.content.style.minWidth = '0';
+		const maxChars=this.getProperty<number>('max-width-chars')??-1;
+		const chars=this.getProperty<number>('width-chars')??-1;
+		this.content.style.maxWidth=maxChars>=0?maxChars+'ch':'';
+		this.content.style.minWidth=chars>=0?chars+'ch':'0';
+		const justify=this.getProperty<string>('justify')??'left';
+		this.content.style.textAlign=justify==='fill'?'justify':justify;
+		this.content.style.userSelect=this.getProperty('selectable')?'text':'';
+		this.content.style.overflowWrap=wrap?'break-word':'';
+
 		this.content.style.transform = this.getProperty<number>('angle') ? 'rotate(' + -this.getProperty<number>('angle') + 'deg)' : '';
 		const align = (value: number) => value <= 0 ? 'flex-start' : value >= 1 ? 'flex-end' : 'center';
 		this.element.style.justifyContent = align(this.getProperty<number>('xalign'));
@@ -85,7 +97,7 @@ export class GtkLabel extends GtkWidget {
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle'].includes(name)) this.render();
+		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description','max-width-chars','width-chars','justify','selectable'].includes(name)) this.render();
 	}
 	setText(text: string): void {
 		this.freezeNotify();
