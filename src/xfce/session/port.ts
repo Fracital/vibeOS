@@ -1,0 +1,13 @@
+import type { NativePortDescriptor } from '../../vgtk/platform/nativePorts';
+import { createView } from './xfsm-logout-dialog.view';
+import { startSession } from './session-runtime';
+
+export const port: NativePortDescriptor = {
+	id: 'session',
+	replaces: ['xfce4-session-logout'],
+	busNames: [],
+	startup: 'boot',
+	view: createView,
+	start: startSession,
+};
+export default port;

@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { startSession } from '../session-runtime.ts';
+
+function setup() {
+	const files = new Map();
+	const calls = [];
+	const messages = [];
+	const settings = new Map();
+	let accept;
+	let env;
+	const actions = {
+		async capabilities() { return { lock: true, logout: true, restart: true, shutdown: true, suspend: false, hibernate: false, 'switch-user': false }; },
+		async invoke(action) { calls.push(action); },
+	};
+	const services = {
+		session: actions, env: { HOME: '/home/guest', USER: 'guest' },
+		windows: { getWorkspace: () => 0 },
+		xfconf: { channel: () => ({
+			async getProperty(path, fallback) { return settings.get(path) ?? fallback; },
+			async setProperty(path, value) { settings.set(path, value); },
+		}) },
+		fs: {
+			async mkdir() {},
+			async readDir() { return []; },
+			async readFile(path) { return files.get(path); },
+			async writeFileAtomic(path, bytes) { files.set(path, bytes); },
+			async unlink(path) { files.delete(path); },
+		},
+		icons: { async lookup() {} },
+	};
+	const host = {
+		virtualSessionActions: actions,
+		async sessionDisplayName() { return 'broadway'; },
+		async listenNativeIce(path, fn) { accept = fn; calls.push('listen:' + path); return () => { accept = undefined; }; },
+		async installSessionEnvironment(value) { env = value; return () => { env = undefined; }; },
+		async openView() { calls.push('open'); },
+		async closeView() { calls.push('close'); },
+	};
+	return { ctx: { services, send: (type, payload) => messages.push({ type, payload }) }, host, actions, calls, messages, files, settings, get env() { return env; }, get accept() { return accept; } };
+}
+
+test('runtime fails before replacing fallback when native host seam is missing', async () => {
+	const f = setup();
+	await assert.rejects(startSession({}, f.ctx), /requires the ICE/);
+	assert.equal(f.ctx.services.session, f.actions);
+	assert.equal(f.files.size, 0);
+});
+
+test('runtime installs private authority, exposes panel actions, and cleans up on disposal', async () => {
+	const f = setup();
+	const handle = await startSession(f.host, f.ctx);
+	try {
+		assert.match(f.env.SESSION_MANAGER, /^wasm\/emscripten:\/tmp\/\.ICE-wasm\//);
+		assert.ok(f.files.get(f.env.ICEAUTHORITY).length > 16);
+		assert.notEqual(f.ctx.services.session, f.actions);
+		await f.ctx.services.session.invoke('logout');
+		assert.equal(f.calls.at(-1), 'open');
+		await handle.receive({ type: 'ready' });
+		assert.equal(f.messages.at(-1).type, 'model');
+		await handle.receive({ type: 'choose', payload: 'logout' });
+		assert.ok(f.calls.includes('logout'));
+		assert.equal(f.messages.at(-1).type, 'close');
+	} finally { await handle.dispose(); }
+	assert.equal(f.ctx.services.session, f.actions);
+	assert.equal(f.files.size, 0);
+	assert.equal(f.accept, undefined);
+	assert.equal(f.env, undefined);
+});
