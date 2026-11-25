@@ -13,6 +13,7 @@ import { SeparatorView } from './plugins/separator/separator.view.ts';
 import { ShowDesktopView } from './plugins/showdesktop/showdesktop.view.ts';
 import { TasklistView } from './plugins/tasklist/tasklist.view.ts';
 import { PagerView } from './plugins/pager/pager.view.ts';
+import { SnPluginView } from './plugins/systray/sn-plugin.view.ts';
 import { ClockView } from './plugins/clock/clock.view.ts';
 import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
 
@@ -37,6 +38,7 @@ export function createView(context: ViewContext): ViewProgram {
 	const showingDesktop = new Map<number, ShowDesktopView>();
 	const tasklists = new Map<number, { widget: TasklistView; panel: PanelWindowView }>();
 	const pagers = new Map<number, {widget:PagerView; panel:PanelWindowView}>();
+	const trays=new Map<number,{widget:SnPluginView;panel:PanelWindowView}>();
 	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
 
@@ -46,6 +48,7 @@ export function createView(context: ViewContext): ViewProgram {
 		showingDesktop.clear();
 		clocks.clear();
 		pagers.clear();
+		trays.clear();
 		tasklists.clear();
 	}
 
@@ -110,6 +113,9 @@ export function createView(context: ViewContext): ViewProgram {
 					widget.update(data.state);
 					view.itembar.insert(plugin.id,widget,ChildOption.None);
 					pagers.set(plugin.id,{widget,panel:view});
+				} else if (data.name === 'systray') {
+					const widget=new SnPluginView(plugin.properties,metrics.getSize(),metrics.nrows,metrics.getIconSize(),model.horizontal,send,()=>view.relayout());
+					widget.update(data.state);view.itembar.insert(plugin.id,widget,ChildOption.None);trays.set(plugin.id,{widget,panel:view});
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
@@ -143,6 +149,7 @@ export function createView(context: ViewContext): ViewProgram {
 					pager?.widget.update(payload.data.state);
 					pager?.panel.relayout();
 				}
+				if(payload.data.name==='systray'){const tray=trays.get(payload.id);tray?.widget.update(payload.data.state);tray?.panel.relayout();}
 				if (payload.data.name === 'clock') clocks.get(payload.id)?.update(payload.data.state);
 				if (payload.data.name === 'tasklist') {
 					const tasklist = tasklists.get(payload.id);
