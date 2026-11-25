@@ -156,10 +156,26 @@ tango-icon-theme ships PNGs at 16, 22, 24 and 32 px and SVGs above that, and
 the wasm gdk-pixbuf has no SVG loader, so GTK scaled those icons up from
 32 px. Stage 2 of `build-vibeos-session-wasm.sh` runs
 `wasm/xfce/vibeos-session-wasm/tango-sizes.mjs`, which renders the Tango SVGs
-in `/usr/share/icons/Tango/scalable` at 48 and 64 px with sharp (librsvg) into
-the session's root file system. Tango's index.theme already lists those
-directories, so GTK loads a 48 px source for the 44 px launchers. rootfs.data
-grew from 11276620 to 12862469 bytes on 2026-11-25.
+in `/usr/share/icons/Tango/scalable` at 44, 48, 64 and 88 px with sharp
+(librsvg) into the session's root file system. The script adds Fixed 44 and
+88 px directories to Tango's index.theme, so GTK can load the launcher
+icons at exactly 44 physical pixels at scale 1 and 88 at scale 2. The
+native Show Desktop and App Finder icons come from hicolor's installed PNG
+sizes (48 px and larger), which GTK resamples when they do not exactly
+match. The panel-icons session build packed rootfs.data at 18949803 bytes
+from the current staged program trees, compared with 12862469 bytes in
+the earlier 48 and 64 px build. The staged trees changed in the meantime,
+so the difference is not exclusively the new Tango PNGs.
+
+The HTML panel, used in lite and after native session failure, draws the
+same 44 CSS px launcher icons. `tooling/gen-tango-large.mjs` generates its
+44 and 88 px Tango PNGs and alias index from the same SVGs. `iconSrcset ()`
+in `src/dom/appRegistry.ts` supplies width descriptors, and the panel sets
+the image's `sizes` to the configured icon size. The browser can then pick
+the 44 or 88 px file at ratio 1 or 2 instead of stretching a 16 px file.
+Show Desktop uses the upstream xfce4-panel artwork at its installed sizes;
+native application entries also expose the larger PNGs from the session
+root file system. The 16 px sources remain available for the top panel.
 
 Tango has no `application-x-generic`, the icon GIO names last for a type
 without its own (`g_content_type_get_icon ()`). An empty file is
