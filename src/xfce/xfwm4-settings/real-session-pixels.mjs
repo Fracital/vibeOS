@@ -77,6 +77,7 @@ async function firefox(debugPort) {
 			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});},
 			async scale(dpr){await send('browsingContext.setViewport',{context,viewport:{width:1280,height:800},devicePixelRatio:dpr});},
 			async screenshot(){const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});return Buffer.from(data,'base64');},
+			async wheel(x,y,deltaY){await send('input.performActions',{context,actions:[{type:'wheel',id:'wheel',actions:[{type:'scroll',x:Math.round(x),y:Math.round(y),deltaX:0,deltaY:Math.round(deltaY),duration:100,origin:'viewport'}]}]});},
 			async click(x,y){await send('input.performActions',{context,actions:[{type:'pointer',id:'mouse',parameters:{pointerType:'mouse'},actions:[{type:'pointerMove',x:Math.round(x),y:Math.round(y),duration:0,origin:'viewport'},{type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]});},
 		},close:async()=>{try{await send('session.end');}finally{await cleanup();}}};
 	}catch(error){await cleanup();throw error;}
@@ -84,6 +85,7 @@ async function firefox(debugPort) {
 async function chromium(debugPort){
 	const browser=await launchBrowser(debugPort,'xfwm4-settings-pixels');
 	const page=await openPage(browser.endpoint,{width:1280,height:800});
+	page.wheel=(x,y,deltaY)=>page.send('Input.dispatchMouseEvent',{type:'mouseWheel',x,y,deltaX:0,deltaY});
 	page.scale=dpr=>page.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:dpr,mobile:false});
 	return {version:browser.version,page,close:async()=>{try{await page.close();}finally{await browser.close();}}};
 }
@@ -215,8 +217,19 @@ async function popupWindows(page) {
 	})`);
 }
 async function nativePoint(page,spec,selector,text) {
-	return page.eval(`(()=>{const w=${windowQuery(spec)};const n=${selector?'w.querySelector('+JSON.stringify(selector)+')':'[...w.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(text)+')'};
-		if(!n)return null;const r=n.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return n.contains(document.elementFromPoint(x,y))?[x,y]:null;})()`);
+	for(let attempt=0;attempt<10;attempt++){
+		const point=await page.eval(`(()=>{const w=${windowQuery(spec)};const nodes=${selector?'[...w.querySelectorAll('+JSON.stringify(selector)+')]':'[...w.querySelectorAll("button")].filter(b=>b.textContent.trim()==='+JSON.stringify(text)+')'};
+			const n=nodes.find(n=>n.getClientRects().length&&!n.closest('[aria-hidden=true]')&&getComputedStyle(n).visibility!=='hidden');
+			if(!n)return null;const r=n.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+			if(n.contains(document.elementFromPoint(x,y)))return {point:[x,y]};
+			const root=w.querySelector('[data-native-port="xfwm4-settings"]'),c=root?.getBoundingClientRect();
+			if(!c||root.scrollHeight<=root.clientHeight)return null;
+			return {wheel:[c.right-20,c.top+c.height/2,y<c.top?-600:600]};})()`);
+		if(!point)return null;
+		if(point.point)return point.point;
+		await page.wheel(...point.wheel);await pause(200);
+	}
+	return null;
 }
 async function capturePopups(page,engine,dpr,spec,coordinates) {
 	const results=[];
@@ -225,7 +238,7 @@ async function capturePopups(page,engine,dpr,spec,coordinates) {
 			if(c.tab&&c.tab!==spec.tabs[0]){
 				const state=await windowState(page,spec);
 				const point=mode==='reference'?[state.content.x+coordinates[spec.program][c.tab][0],state.content.y+coordinates[spec.program][c.tab][1]]:
-					await page.eval(`(()=>{const w=${windowQuery(spec)};const n=[...w.querySelectorAll('[role=tab]')].find(t=>t.textContent.trim()===${JSON.stringify(c.tab)});const r=n.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()`);
+					await nativePoint(page,spec,null,c.tab);
 				await page.click(...point);await pause(400);
 			}
 			const state=await windowState(page,spec);
