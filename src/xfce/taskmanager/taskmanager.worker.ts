@@ -1,0 +1,156 @@
+// xfce4-taskmanager 1.6.0, src/main.c (collect_data, init_timeout, refresh_rate_changed).
+// Release SHA-256: 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
+// GPL-2.0-or-later; see COPYING.
+// GApplication/GTK main loop and X11 status icon are replaced by shell lifecycle.
+// The task manager's timer, proc I/O and xfconf remain entirely in the shell worker.
+
+import type { WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
+import { TaskManagerLinux } from './task-manager-linux.ts';
+import { XtmTaskManager, getUidName, taskSignals, type TaskSignal, type SystemInfo, type TaskRow } from './task-manager.ts';
+import { XtmSettings, channelName, type SettingKey, defaults, type Settings } from './settings.ts';
+import { columnClicked, sortRows, visibleFunc, readColumnsPositions } from './process-tree-view.ts';
+import { createProcessTree } from './process-tree-model.ts';
+
+const priorityValues = [15, 5, 0, -5, -15];
+const decoder = new TextDecoder();
+
+export async function createWorker(context: WorkerContext): Promise<WorkerProgram> {
+	const { fs, xfconf, processes } = context.services;
+	const backend = new TaskManagerLinux(fs);
+	let passwd = '';
+	try {
+		passwd = decoder.decode(await fs.readFile('/etc/passwd'));
+	} catch {
+		// getpwuid_r fallback in upstream is "nobody".
+	}
+	// The session ProcFs currently reports uid 1000. Prefer the actual virtual
+	// process uid whenever the adapter resolves /proc/self.
+	let ownerUid = 1000;
+	try {
+		const status = decoder.decode(await fs.readFile('/proc/self/status'));
+		const match = /^Uid:\s+(\d+)/m.exec(status);
+		if (match) ownerUid = Number(match[1]);
+	} catch {
+		// Kernel uses uid 1000 for all current virtual processes.
+	}
+	const manager = new XtmTaskManager(backend, uid => getUidName(uid, passwd));
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let disposed = false;
+	let collecting = false;
+	let filter = '';
+	let systemInfo: SystemInfo | undefined;
+	let sampleSequence = 0;
+	let ready = false;
+	let currentRows: TaskRow[] = [];
+
+	const reportError = (error: unknown): void => {
+		if (!disposed) context.send('error', String(error));
+	};
+
+	const publish = (): void => {
+		if (disposed) return;
+		const snapshot = settings.snapshot();
+		currentRows = sortRows(manager.getRows().filter(row =>
+			visibleFunc(row, filter, snapshot['show-all-processes'], ownerUid)), snapshot);
+		context.send('snapshot', {
+			settings: { ...snapshot },
+			ownerUid,
+			info: systemInfo ? { ...systemInfo } : null,
+			sampleSequence,
+			rows: currentRows.map(row => ({ ...row })),
+			// Stable IDs describe hierarchy without duplicating entire process rows.
+			tree: snapshot['process-tree'] ? createProcessTree(currentRows).map(serializeNode) : null,
+		});
+	};
+
+	const schedule = (): void => {
+		if (timer !== undefined) clearTimeout(timer);
+		timer = undefined;
+		if (!disposed && !collecting) {
+			timer = setTimeout(() => { void collectData(); }, Math.max(1, settings.getProperty('refresh-rate')));
+		}
+	};
+
+	const collectData = async (): Promise<void> => {
+		if (disposed || collecting) return;
+		collecting = true;
+		try {
+			// upstream collects totals before the new task list.
+			systemInfo = await manager.getSystemInfo();
+			await manager.updateModel();
+			sampleSequence++;
+			publish();
+		} catch (error) {
+			reportError(error);
+		} finally {
+			collecting = false;
+			schedule();
+		}
+	};
+
+	const settings = new XtmSettings(xfconf.channel(channelName), key => {
+		manager.settingChanged(settings.getProperty('more-precision'), settings.getProperty('full-command-line'));
+		if (!ready || disposed) return;
+		if (key === 'refresh-rate') schedule();
+		publish();
+	});
+	await settings.bindXfconf();
+	if (readColumnsPositions(settings.getProperty('columns-positions')) === null) {
+		await settings.setProperty('columns-positions', null);
+	}
+	ready = true;
+	manager.settingChanged(settings.getProperty('more-precision'), settings.getProperty('full-command-line'));
+	await collectData();
+
+	return {
+		async receive(message: ProgramMessage): Promise<void> {
+			if (disposed) return;
+			const payload = message.payload;
+			try {
+				if (message.type === 'filter' && typeof payload === 'string') {
+					filter = payload;
+					publish();
+				} else if (message.type === 'sort' && typeof payload === 'number' &&
+					Number.isInteger(payload) && payload >= 0 && payload < 12) {
+					const { columnId, sortType } = columnClicked(payload, settings.snapshot());
+					await settings.setProperty('sort-column-id', columnId);
+					await settings.setProperty('sort-type', sortType);
+				} else if (message.type === 'setting' && isRecord(payload) && typeof payload.key === 'string' &&
+					Object.hasOwn(defaults, payload.key)) {
+					const key = payload.key as SettingKey;
+					await settings.setProperty(key, payload.value as Settings[typeof key]);
+				} else if ((message.type === 'signal' || message.type === 'priority') && isRecord(payload)) {
+					const row = currentRows.find(r => r.id === payload.id && r.cpuStr !== '-');
+					if (!row) return;
+					if (message.type === 'signal' && typeof payload.signal === 'string' && Object.hasOwn(taskSignals, payload.signal)) {
+						const signal = payload.signal as TaskSignal;
+						if ((signal === 'kill' || (signal === 'terminate' && settings.getProperty('prompt-terminate-task'))) &&
+							payload.confirmed !== true) return;
+						await processes.signal(row.pid, taskSignals[signal]);
+					} else if (message.type === 'priority' && typeof payload.priority === 'number') {
+						const nice = priorityValues[payload.priority];
+						if (nice !== undefined) await processes.setPriority(row.pid, nice);
+					}
+				} else if (message.type === 'refresh') {
+					await collectData();
+				}
+			} catch (error) {
+				reportError(error);
+			}
+		},
+		dispose(): void {
+			disposed = true;
+			if (timer !== undefined) clearTimeout(timer);
+			settings.dispose();
+		},
+	};
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+type WireNode = { id: number; children: WireNode[] };
+function serializeNode(node: ReturnType<typeof createProcessTree>[number]): WireNode {
+	return { id: node.row.id, children: node.children.map(serializeNode) };
+}
