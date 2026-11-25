@@ -94,7 +94,7 @@ test('a delayed system read cannot overwrite a newer copy', async () => {
 	assert.equal(await readSelectionText(store), 'new');
 });
 
-test('deferred browser write starts in the gesture and resolves on a GTK claim', async () => {
+test('browser write selects the MIME type after the GTK claim', async () => {
 	const store = new ClipboardStore();
 	const original = globalThis.ClipboardItem;
 	globalThis.ClipboardItem = class {
@@ -110,10 +110,11 @@ test('deferred browser write starts in the gesture and resolves on a GTK claim',
 			},
 		}));
 		const writing = page.armTextCopy();
-		assert.equal(started, true);
+		assert.equal(started, false);
 		offer(store, 'PRIMARY', 'gtk:other', 'not copied');
 		offer(store, 'CLIPBOARD', 'gtk:1', 'copied');
 		assert.equal(await writing, true);
+		assert.equal(started, true);
 		assert.equal(output, 'copied');
 	} finally {
 		if (original === undefined) delete globalThis.ClipboardItem;
@@ -203,4 +204,35 @@ test('remote owners without declared targets answer TARGETS through conversion',
 		},
 	});
 	assert.deepEqual((await store.convert('CLIPBOARD', 'TARGETS')).atoms, ['UTF8_STRING']);
+});
+
+test('image-only keyboard copy chooses PNG without an empty or rejected text format', async () => {
+	const store = new ClipboardStore();
+	const original = globalThis.ClipboardItem;
+	globalThis.ClipboardItem = class { constructor(items) { this.items = items; } };
+	try {
+		const published = [];
+		const page = new ClipboardPage(store, () => ({
+			async write(items) {
+				for (const [type, data] of Object.entries(items[0].items)) {
+					published.push([type, Array.from(new Uint8Array(await (await data).arrayBuffer()))]);
+				}
+			},
+		}));
+		page.observeGtkClaims();
+		page.noteGtkGesture();
+		const pending = page.armTextCopy();
+		store.claim('CLIPBOARD', {
+			id: 'gtk:1:1', timestamp: 1,
+			async convert(target) {
+				if (target === 'TARGETS') return {type:'ATOM',format:32,bytes:new Uint8Array(),atoms:['image/png']};
+				return target === 'image/png' ? {type:target,format:8,bytes:new Uint8Array([137,80,78,71])} : null;
+			},
+		});
+		assert.equal(await pending, true);
+		assert.deepEqual(published, [['image/png',[137,80,78,71]]]);
+	} finally {
+		if (original === undefined) delete globalThis.ClipboardItem;
+		else globalThis.ClipboardItem = original;
+	}
 });

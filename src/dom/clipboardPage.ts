@@ -176,47 +176,31 @@ export class ClipboardPage {
 		});
 	}
 
-	// Call directly from the copy gesture. ClipboardItem accepts a promise,
-	// allowing GTK's asynchronous selection conversion to finish afterwards.
-	armTextCopy(timeoutMs = 2500): Promise<boolean> {
-		const clipboard = this.access();
-		if (!clipboard || typeof ClipboardItem === 'undefined' || typeof clipboard.write !== 'function') {
-			return Promise.resolve(false);
-		}
+	// The keyboard gesture starts the owner wait, not a text-only write.
+	// Chromium and Firefox retain transient activation while GTK answers.
+	// Choose actual MIME types before constructing the ClipboardItem: a
+	// rejected or empty text promise cannot represent an image-only copy.
+	async armTextCopy(timeoutMs = 2500): Promise<boolean> {
+		if (!this.access()) return false;
 		this.armed++;
 		let unsubscribe = () => {};
-		let exported: { claim: SelectionClaim; text: string } | null = null;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const data = new Promise<Blob>((resolve, reject) => {
-			timer = setTimeout(() => reject(new Error('No clipboard owner claimed the selection')), timeoutMs);
-			unsubscribe = this.store.subscribe((selection, claim) => {
-				if (selection !== 'CLIPBOARD' || !claim || claim.owner.id === systemOwner) return;
-				unsubscribe();
-				void readSelectionText(this.store, selection, claim).then((text) => {
-					if (text === null) reject(new Error('No text selection'));
-					else {
-						exported = { claim, text };
-						resolve(new Blob([text], { type: 'text/plain' }));
-					}
-				}, reject);
+		try {
+			const claim = await new Promise<SelectionClaim | null>((resolve) => {
+				timer = setTimeout(() => resolve(null), timeoutMs);
+				unsubscribe = this.store.subscribe((selection, claim) => {
+					if (selection !== 'CLIPBOARD' || !claim || !claim.owner.id.startsWith('gtk:')) return;
+					unsubscribe();
+					clearTimeout(timer);
+					resolve(claim);
+				});
 			});
-		});
-		// A synchronous ClipboardItem/write exception must not leave a
-		// rejected promise without a handler or an active subscription.
-		void data.catch(() => {});
-		return (async () => {
-			try {
-				await clipboard.write([new ClipboardItem({ 'text/plain': data })]);
-				if (exported) this.written = exported;
-				return true;
-			} catch {
-				return false;
-			} finally {
-				unsubscribe();
-				clearTimeout(timer);
-				this.armed--;
-			}
-		})();
+			return claim !== null && await this.exportClaim(claim);
+		} finally {
+			unsubscribe();
+			clearTimeout(timer);
+			this.armed--;
+		}
 	}
 
 	// When the target list is already known, preserve PNG as well as text.
@@ -243,7 +227,7 @@ export class ClipboardPage {
 				});
 				if (!Object.keys(items).length) return false;
 				await clipboard.write([new ClipboardItem(items)]);
-				if (writtenText !== null) this.written = { claim, text: writtenText };
+				if (writtenText !== null && this.store.current('CLIPBOARD') === claim) this.written = { claim, text: writtenText };
 				return true;
 			}
 			const value = await readSelectionText(this.store, 'CLIPBOARD', claim);

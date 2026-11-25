@@ -3,7 +3,7 @@
 import * as fs from './fsPromises';
 import { getKernel } from './kernel';
 import { clipboardPage, guestFileOwner } from './clipboardPage';
-import { clipboardStore } from './clipboardStore';
+import { clipboardStore, type SelectionClaim } from './clipboardStore';
 
 export interface GuestClipboardEntry {
 	path: string;
@@ -17,9 +17,66 @@ interface StoredGuestClipboard {
 }
 
 let current: StoredGuestClipboard | null = null;
+let currentClaim: SelectionClaim | null = null;
+
+const changed = (): void => {
+	if (typeof window !== 'undefined') window.dispatchEvent(new Event('vibeos:file-clipboard-changed'));
+};
 
 export const guestClipboardGet = (): GuestClipboardEntry | null =>
-	current ? { path: current.paths[0], paths: [...current.paths], cut: current.cut } : null;
+	current && currentClaim === clipboardStore.current('CLIPBOARD')
+		? { path: current.paths[0], paths: [...current.paths], cut: current.cut }
+		: null;
+
+// Only local file URIs, never arbitrary copied text or remote URLs, can
+// become guest file operations. Preserve the GNOME cut/copy marker.
+const parseGuestFiles = (value: string, gnome: boolean): StoredGuestClipboard | null => {
+	const lines = value.replace(/\0+$/, '').split(/\r?\n/);
+	const operation = gnome ? lines.shift() : 'copy';
+	if (operation !== 'copy' && operation !== 'cut') return null;
+	const paths: string[] = [];
+	for (const line of lines) {
+		if (!line || line.startsWith('#')) continue;
+		try {
+			const url = new URL(line);
+			if (url.protocol !== 'file:' || url.host || url.search || url.hash) return null;
+			const path = fs.resolvePath(decodeURIComponent(url.pathname));
+			if (path === '/' || path.includes('\0')) return null;
+			if (!paths.includes(path)) paths.push(path);
+		} catch {
+			return null;
+		}
+	}
+	if (!paths.length || paths.some((path) => paths.some((other) => path !== other && path.startsWith(other + '/')))) return null;
+	return { paths, cut: operation === 'cut' };
+};
+
+const observeFiles = async (claim: SelectionClaim): Promise<void> => {
+	const targets = claim.owner.targets ?? (await clipboardStore.convert('CLIPBOARD', 'TARGETS', claim))?.atoms ?? [];
+	if (clipboardStore.current('CLIPBOARD') !== claim) return;
+	for (const target of ['x-special/gnome-copied-files', 'text/uri-list']) {
+		if (!targets.includes(target)) continue;
+		const data = await clipboardStore.convert('CLIPBOARD', target, claim);
+		if (clipboardStore.current('CLIPBOARD') !== claim) return;
+		if (!data || data.format !== 8) continue;
+		const entry = parseGuestFiles(new TextDecoder().decode(data.bytes), target === 'x-special/gnome-copied-files');
+		if (!entry) continue;
+		current = entry;
+		currentClaim = claim;
+		changed();
+		return;
+	}
+};
+
+clipboardStore.subscribe((selection, claim) => {
+	if (selection !== 'CLIPBOARD') return;
+	// Local file operations set their own synchronous state below.
+	if (claim?.owner.id === guestFileOwner) return;
+	current = null;
+	currentClaim = null;
+	changed();
+	if (claim) void observeFiles(claim);
+});
 
 export const guestClipboardSet = (entry: GuestClipboardEntry | null, publish = true): void => {
 	if (entry) {
@@ -35,16 +92,25 @@ export const guestClipboardSet = (entry: GuestClipboardEntry | null, publish = t
 			throw new Error('Cannot copy both a folder and its descendant');
 		current = { paths, cut: entry.cut === true };
 	} else current = null;
-	if (publish || clipboardStore.current('CLIPBOARD')?.owner.id === guestFileOwner) {
-		clipboardPage.rememberFiles(current?.paths ?? [], current?.cut ?? false, publish);
+	const previous = currentClaim;
+	if (publish || (previous && previous === clipboardStore.current('CLIPBOARD'))) {
+		if (current) {
+			// A successful partial cut/remap consumes the old remote selection.
+			// Publish the remaining paths as a local owner without an OS write.
+			clipboardPage.rememberFiles(current.paths, current.cut, publish);
+			currentClaim = clipboardStore.current('CLIPBOARD');
+		} else if (previous) {
+			clipboardStore.release('CLIPBOARD', previous.owner.id, previous.generation);
+			currentClaim = null;
+		}
 	}
-	window.dispatchEvent(new Event('vibeos:file-clipboard-changed'));
+	changed();
 };
 
 // Keep cross-app clipboard paths valid after a desktop or File Manager move.
 // A deleted folder also invalidates any copied descendants it contained.
 export const guestClipboardRemapPath = (from: string, to: string | null): void => {
-	if (!current) return;
+	if (!current || currentClaim !== clipboardStore.current('CLIPBOARD')) return;
 	const source = fs.resolvePath(from);
 	const replacement = to === null ? null : fs.resolvePath(to);
 	const paths = current.paths.flatMap((path) => {
@@ -102,7 +168,7 @@ export const guestTransferPaths = async (
 };
 
 export const guestClipboardPasteMany = async (destinationDirectory: string): Promise<string[]> => {
-	const entry = current;
+	const entry = currentClaim === clipboardStore.current('CLIPBOARD') ? current : null;
 	if (!entry) throw new Error('No copied or cut guest files to paste');
 	let completedCount = 0;
 	try {
