@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { clipboardReleaseCases } from './smoke-clipboard-release.mjs';
 import { spawn } from 'node:child_process';
+import {focusFirefoxWindow, focusFirefoxContent} from './firefox-x11-focus.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -135,11 +136,14 @@ try {
 	await send('session.new', {capabilities: {}});
 	const {contexts} = await send('browsingContext.getTree');
 	context = contexts[0].context;
+	await focusFirefoxWindow(ff.pid);
 	await send('browsingContext.setViewport', {context, viewport: {width: 1280, height: 800}});
 	await send('browsingContext.navigate', {context, url: origin, wait: 'complete'});
 	await send('browsingContext.activate', {context});
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")', 'native shell', 180000);
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	await focusFirefoxContent(expression => tab.eval(expression));
+	assert.equal(await tab.eval('document.hasFocus()'), true, 'browser content has real keyboard focus');
 	await tab.eval(`(() => {
 		const host = window.vibeosClipboardHost;
 		window.clipboardSmokeWrites = [];
