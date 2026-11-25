@@ -90,6 +90,8 @@ export interface WindowStateProvider {
 	subscribe(callback:(event:WindowStateEvent)=>void):Unsubscribe;
 }
 export interface GuestPtyOptions {
+	/** Executable separate from argv[0], for G_SPAWN_FILE_AND_ARGV_ZERO. */
+	executable?:string;
 	cwd?:string; env?:Record<string,string>;
 	rows:number; columns:number; pixelWidth:number; pixelHeight:number;
 }
@@ -102,6 +104,10 @@ export interface GuestPtyHandlers {
 export interface GuestPty {
 	readonly pid:number;
 	write(bytes:Uint8Array):Promise<number>;
+	/** Pause the real master drain, keeping bounded kernel backpressure. */
+	setReadEnabled(enabled:boolean):Promise<void>;
+	/** Slave termios TCGETS c_cc[VERASE], if available. */
+	getEraseChar():Promise<number|undefined>;
 	resize(rows:number,columns:number,pixelWidth:number,pixelHeight:number):Promise<void>;
 	close():Promise<void>;
 }
