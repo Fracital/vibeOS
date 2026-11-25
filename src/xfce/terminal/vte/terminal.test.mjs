@@ -1,0 +1,74 @@
+// Screen-state tests; these are not the real-session pixel parity gate.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Terminal } from '../../../../.parity/ring-oracle/js/vte.js';
+import { appendToString } from '../../../../.parity/ring-oracle/js/vteunistr.js';
+const enc=new TextEncoder(),dec=new TextDecoder();
+const feed=(t,s)=>t.feed(enc.encode(s));
+function text(t,row){
+	const r=t.screen.rowData.index(t.screen.insertDelta+row);
+	if(!r)return '';
+	let s='';
+	for(let i=0;i<r.len;i++)if(!r.cells[i].attr.fragment())s+=r.cells[i].c?appendToString(r.cells[i].c):' ';
+	return s;
+}
+test('graphic insertion, pending wrap, DEC charset, combining and wide fragments',()=>{
+	const t=new Terminal(8,3);
+	feed(t,'abcdefgh');assert.equal(t.screen.cursor.col,8);assert.equal(t.getXtermCursorColumn(),7);
+	feed(t,'\x1b[K');assert.equal(t.screen.cursor.col,8);
+	feed(t,'i');assert.equal(text(t,0),'abcdefgh');assert.equal(t.screen.rowData.index(0).attr.softWrapped,true);
+	feed(t,'\r\n\x1b(0lqk\x1b(B中\u0301');
+	assert.equal(text(t,2),'┌─┐中́');
+	const r=t.screen.rowData.index(2);
+	assert.equal(r.cells[3].attr.columns(),2);assert.equal(r.cells[4].attr.fragment(),true);
+	feed(t,'\x1b[2;5H\x1b[6n');
+});
+test('cursor and horizontal margin, insert delete and erase',()=>{
+	const replies=[],t=new Terminal(8,4,100,{send:b=>replies.push(dec.decode(b))});
+	feed(t,'abcdefgh\x1b[1;3H\x1b[2P');
+	assert.equal(text(t,0),'abefgh  ');
+	feed(t,'\x1b[2@XY');assert.equal(text(t,0),'abXYefgh');
+	feed(t,'\x1b[1K');assert.equal(text(t,0),'     fgh');
+	feed(t,'\x1b[?69h\x1b[2;6s\x1b[2;4r\x1b[?6h\x1b[2;3H\x1b[6n\x1b[?6n');
+	assert.deepEqual(replies,['\x1b[2;3R','\x1b[?2;3;1R']);
+	assert.deepEqual([t.getXtermCursorRow(),t.getXtermCursorColumn()],[2,3]);
+});
+test('normal history, restricted scroll and alternate screen restoration',()=>{
+	const t=new Terminal(8,3,50);
+	feed(t,'one\r\ntwo\r\nthree\r\nfour');
+	assert.equal(t.screen.insertDelta,1);assert.equal(text(t,0),'two');assert.equal(text(t,2),'four');
+	feed(t,'\x1b[?1049hALT');assert.equal(t.screen,t.alternate);assert.equal(text(t,2),'    ALT');
+	feed(t,'\x1b[?1049l');assert.equal(t.screen,t.normal);assert.equal(text(t,2),'four');
+	assert.equal(t.getXtermCursorColumn(),4);
+	feed(t,'\x1b[2;3r\x1b[3;1H\n');
+	assert.equal(text(t,0),'two');assert.equal(text(t,1),'four');assert.equal(text(t,2),'');
+	assert.equal(t.screen.insertDelta,1);
+});
+test('SGR color encodings, resets, repeat, and malformed UTF8 chunking',()=>{
+	const t=new Terminal(10,3);
+	feed(t,'\x1b[1;31;48;5;33mA\x1b[4:3;38:2::12:34:56mB\x1b[0mC\x1b[2b');
+	const r=t.screen.rowData.index(0);
+	assert.equal(r.cells[0].attr.bold(),true);assert.equal(r.cells[0].attr.fore(),513);assert.equal(r.cells[0].attr.back(),33);
+	assert.equal(r.cells[1].attr.underline(),3);assert.equal(r.cells[1].attr.fore(),0x10c2238);
+	assert.equal(r.cells[2].attr.fore(),256);assert.equal(text(t,0),'ABCCC');
+	t.feed(Uint8Array.of(0xe2,0x82));t.feed(Uint8Array.of(0xac,0xff,65));
+	assert.equal(text(t,0),'ABCCC€�A');
+});
+test('smart tabs and fragment cleanup',()=>{
+	const t=new Terminal(16,2);
+	feed(t,'a\tb');let r=t.screen.rowData.index(0);
+	assert.equal(r.cells[1].c,9);assert.equal(r.cells[1].attr.columns(),7);assert.equal(r.cells[7].attr.fragment(),true);
+	feed(t,'\x1b[1;5HX');r=t.screen.rowData.index(0);
+	assert.equal(text(t,0),'a   X\tb');assert.equal(r.cells[5].attr.columns(),3);
+});
+test('mode reports, cursor style, status strings, title and hyperlink state',()=>{
+	const replies=[],titles=[],t=new Terminal(10,4,50,{send:b=>replies.push(dec.decode(b)),title:s=>titles.push(s)});
+	t.sequences.allowHyperlink=true;
+	feed(t,'\x1b[?25$p\x1b[?25l\x1b[?25$p\x1b[5 q\x1bP$q q\x1b\\\x1b]2;one\x07\x1b[22t\x1b]2;two\x07\x1b[23t');
+	assert.deepEqual(replies,['\x1b[?25;1$y','\x1b[?25;2$y','\x1bP1$r5 q\x1b\\']);
+	assert.deepEqual(titles,['one','two','one']);
+	feed(t,'\x1b]8;id=abc;https://example.com\x07x\x1b]8;;\x07y');
+	assert.equal(t.screen.rowData.getHyperlinkAtPosition(0,0,false).hyperlink,'abc;https://example.com');
+	assert.equal(t.screen.rowData.index(0).cells[1].attr.hyperlinkIdx,0);
+	assert.equal(t.pendingCommands.size,0);
+});

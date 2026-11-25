@@ -115,3 +115,15 @@ The screen helper oracle compiles the upstream inline implementations
 to wasm and compares the hash of every codepoint width in both ambiguous
 width modes, mode operations and tab-stop operations. Six combined
 ring/helper tests passed. Next: Terminal state and sequence handlers.
+
+### Stage 2: Terminal and sequence handlers (model checkpoint)
+
+Ported the vte.cc core insertion, fragment cleanup, cursor save/restore,
+scrolling, ring helpers, normal/alternate switching, mode and BiDi flags,
+and vteseq.cc active command dispatch with cursor, erase, margins,
+character sets, SGR, alternate buffer, status replies and OSC title/link
+handling. Strict TS and six independent model tests pass. These are not a
+full upstream terminal differential: GTK-backed rendering, palette OSC
+commands, pixel-dependent window reports, selection, size, input and the
+remaining vte.cc paths are not yet complete. Unsupported active operations
+are recorded in pendingCommands rather than silently claimed as complete.
