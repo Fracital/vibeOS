@@ -40,3 +40,5 @@ export * from './widgets/textBuffer';
 export * from './widgets/textView';
 export * from './widgets/calendar';
 export * from './widgets/extra';
+
+export * from './widgets/requisition';

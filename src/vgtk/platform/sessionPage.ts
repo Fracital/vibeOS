@@ -10,6 +10,7 @@ import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
+import { measureNaturalClient } from '../widgets/requisition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { DisplayHost } from '../display';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
@@ -124,7 +125,15 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const destroyId=dialog.connect('destroy',release);
 		children.add(release);
 		try{
-			const width=Number(dialog.getProperty('default-width')),height=Number(dialog.getProperty('default-height'));
+			// GTK shows the content before computing its initial requisition.
+			// Measure it in the actual theme context without exposing a frame.
+			dialog.showAll();
+			Object.assign(frame.style,{position:'absolute',visibility:'hidden',left:'-100000px',top:'0'});
+			document.body.append(frame);
+			const {width,height}=measureNaturalClient(dialog.element,Number(dialog.getProperty('default-width')),Number(dialog.getProperty('default-height')));
+			frame.remove();
+			Object.assign(frame.style,{position:'',visibility:'',left:'',top:'',width:'100%',height:'100%'});
+			Object.assign(dialog.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});
 			win=api.openWindow({
 				title:String(dialog.getProperty('title')),appId:'native-'+portId,
 				width:width>0?width:undefined,height:height>0?height:undefined,
@@ -133,6 +142,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				render(window){window.content.append(frame);},
 			});
 			resizeClient(win,width,height);bindClientRequests(win,frame);
+			// Recenter after converting client to frame dimensions.
+			const area=getWmHost()?.display.monitors().find(m=>m.id===getWmHost()?.display.activeMonitor())?.workarea;
+			if(area){const r=win.element.getBoundingClientRect();win.setBounds(area.x+(area.width-r.width)/2,area.y+(area.height-r.height)/2,r.width,r.height);}
 			if(view.window)win.setTransientFor(view.window);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();

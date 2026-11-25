@@ -14,7 +14,7 @@ window.addEventListener('unhandledrejection', event => {
 </script>
 <script type="module">
 import {
-	GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
+	measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
 	GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
@@ -193,6 +193,18 @@ try {
 	dialog.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
 	assert(response === -6, 'dialog escape response');
 	dialog.destroy();
+	const naturalDialog=new GtkDialog({title:'Natural',visible:true,'default-width':300});
+	naturalDialog.getContentArea().add(new GtkLabel({label:'A short prompt',visible:true}));
+	naturalDialog.addButton('No',0);naturalDialog.addButton('Yes',1);naturalDialog.addButton('Help',-11);
+	root.append(naturalDialog.element);
+	assert([...naturalDialog.getActionArea().element.querySelectorAll('button')].map(b=>b.textContent).join(',')==='Help,No,Yes','dialog order with secondary help');
+	GtkSettings.getDefault().setProperty('gtk-alternative-button-order',true);naturalDialog.setAlternativeButtonOrder(1,0);
+	assert([...naturalDialog.getActionArea().element.querySelectorAll('button')].map(b=>b.textContent).join(',')==='Help,Yes,No','alternative dialog order');
+	GtkSettings.getDefault().setProperty('gtk-alternative-button-order',false);
+	const naturalSize=measureNaturalClient(naturalDialog.element,300,-1);
+	assert(naturalSize.width===300&&naturalSize.height>0&&naturalSize.height<300,'natural transient client height measured');
+	naturalDialog.destroy();
+
 	const toolbar = new GtkToolbar({visible:true});
 	const frame = new GtkFrame({label:'Frame',visible:true});
 	toolbar.insert(frame,0);
