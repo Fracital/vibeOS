@@ -48,6 +48,7 @@ export interface DesktopFrame {
 	revision: number;
 }
 export interface MenuCache {
+	showApplications?: boolean;
 	root: MenuItem[];
 	applications: MenuItem[];
 	windows: MenuItem[];

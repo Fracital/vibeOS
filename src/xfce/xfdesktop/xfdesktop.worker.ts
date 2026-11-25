@@ -18,7 +18,7 @@ import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.t
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore } from './icon-position-store.ts';
 import { buildTransferFileLists, fileIsExecutable, fileUri, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
-import { buildMenuCache } from './menu.ts';
+import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { windowListSettings } from './windowlist.ts';
 import { handleOption, parseRemoteOptions } from './options.ts';
 import type { Rgba } from './backdrop/types.ts';
@@ -90,6 +90,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	private templatesDir = '';
 	private templateWatches: (() => void)[] = [];
 	private menuCache?: MenuCache;
+	private readonly desktopMenu: DesktopMenu;
 	private folder = '';
 	private home = '';
 	private revision = 0;
@@ -103,6 +104,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	constructor(private readonly context: WorkerContext) {
 		this.services = context.services;
 		this.channel = this.services.xfconf.channel('xfce4-desktop');
+		this.desktopMenu = new DesktopMenu(this.services.garcon, () => this.queueMenu());
 		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, '');
 		this.windowModel = new XfdesktopWindowIconModel(this.services.windows, () => {
 			this.queueRefresh();
@@ -130,6 +132,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (!this.home?.startsWith('/')) throw Error('xfdesktop requires guest HOME');
 		const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
 		await this.channel.prefetch('/');
+		this.desktopMenu.init(this.channel);
 		this.folder = await userDirectory(this.services, this.home, configHome, 'DESKTOP');
 		this.templatesDir = await userDirectory(this.services, this.home, configHome, 'TEMPLATES');
 		this.positions = new IconPositionStore(this.services.fs, configHome + '/xfce4/desktop/icons.screen0.yaml', this.reportError);
@@ -149,7 +152,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		});
 		this.cleanups.push(() => this.channel.disconnect(signal));
 		this.cleanups.push(this.services.display.subscribe(() => this.queueRefresh()));
-		this.cleanups.push(this.services.garcon.subscribe(() => this.queueMenu()));
+		this.cleanups.push(() => this.desktopMenu.cleanup(this.channel));
 		this.cleanups.push(this.services.icons.subscribe(() => {
 			this.fileModel?.scheduleReload();
 			this.queueMenu();
@@ -342,7 +345,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	private async refreshMenus(): Promise<void> {
 		const canCycle = [...this.states.values()].some(state => this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false));
 		const result = await buildMenuCache(this.services, {
-			showApps: this.setting('/desktop-menu/show', true), showAppIcons: this.setting('/desktop-menu/show-icons', true),
+			showApps: this.desktopMenu.show, showAppIcons: this.desktopMenu.showIcons, desktopMenu: this.desktopMenu,
 			windowList: windowListSettings((path, fallback) => this.setting(path, fallback)),
 			canCycle, canPaste: false, templates: this.templatesDir !== this.home ? this.templatesDir : undefined,
 		});

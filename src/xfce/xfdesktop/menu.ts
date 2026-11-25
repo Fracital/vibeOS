@@ -3,13 +3,77 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Root menus are prepared in the worker and displayed synchronously by the view.
 // Deferred: custom ThunarX providers, MIME app lists.
-import type { DesktopEntry, MenuNode, PlatformServices } from '../../vgtk/platform/index.ts';
+import type { DesktopEntry, MenuNode, MenuTree, PlatformServices, Garcon, XfconfChannel } from '../../vgtk/platform/index.ts';
 import { buildWindowListMenu, windowListSettings } from './windowlist.ts';
 import type { DesktopIcon, MenuCache, MenuItem } from './messages.ts';
 
 export const separator = (): MenuItem => ({ kind: 'separator' });
 export const item = (label: string, action: string, url?: string, sensitive = true): MenuItem => ({ kind: 'item', label, action, url, sensitive });
 export const submenu = (label: string, children: MenuItem[], url?: string): MenuItem => ({ kind: 'submenu', label, children, url });
+
+// menu.c: the Garcon tree is lazily loaded, invalidated when hidden,
+// and released when the application is shut down.
+export class DesktopMenu {
+	private channel?: XfconfChannel;
+	private signal?: number;
+	private unsubscribe?: () => void;
+	private tree?: Promise<MenuTree>;
+	private inited = false;
+	show = true;
+	showIcons = true;
+
+	constructor(private readonly garcon: Garcon, private readonly changed: () => void) {}
+
+	init(channel?: XfconfChannel): void {
+		if (this.inited) throw Error('Desktop menu already initialized');
+		this.inited = true;
+		this.channel = channel;
+		this.show = channel?.getCached<boolean>('/desktop-menu/show', true) !== false;
+		if (this.show && channel) this.showIcons = channel.getCached<boolean>('/desktop-menu/show-icons', true) !== false;
+		this.signal = channel?.connect('property-changed', (_, path, value) => this.settingsChanged(path, value));
+		this.unsubscribe = this.garcon.subscribe(() => { this.tree = undefined; this.changed(); });
+	}
+
+	settingsChanged(path: string, value: unknown): void {
+		if (path === '/desktop-menu/show') {
+			this.show = typeof value === 'boolean' ? value : true;
+			if (!this.show) this.tree = undefined;
+		} else if (path === '/desktop-menu/show-icons') {
+			this.showIcons = typeof value === 'boolean' ? value : true;
+		} else return;
+		this.changed();
+	}
+
+	async load(): Promise<MenuNode[]> {
+		if (!this.show) return [];
+		const tree = this.tree ??= this.garcon.load();
+		try {
+			const result = await tree;
+			return this.show && this.tree === tree ? result.children : [];
+		} catch (error) {
+			if (this.tree === tree) this.tree = undefined;
+			throw error;
+		}
+	}
+
+	cleanup(channel?: XfconfChannel): void {
+		if (!this.inited) return;
+		if (this.signal !== undefined) (channel ?? this.channel)?.disconnect(this.signal);
+		this.unsubscribe?.();
+		this.unsubscribe = undefined;
+		this.signal = undefined;
+		this.channel = undefined;
+		this.tree = undefined;
+		this.inited = false;
+	}
+}
+
+export function menuPopulate(menu: MenuItem[] | null, applications: MenuItem[], show: boolean, icon?: string): MenuItem[] | null {
+	if (!show) return menu;
+	if (menu === null) return applications;
+	menu.push(separator(), submenu('Applications', applications, icon));
+	return menu;
+}
 
 const iconNames = {
 	'create-launcher': 'application-x-executable', 'create-link': 'insert-link',
@@ -24,7 +88,7 @@ const iconNames = {
 } as const;
 
 export async function buildMenuCache(
-	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string; windowList?: ReturnType<typeof windowListSettings> },
+	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string; windowList?: ReturnType<typeof windowListSettings>; desktopMenu?: DesktopMenu },
 ): Promise<{ cache: MenuCache; applications: Map<string, DesktopEntry>; templates: Map<string, string> }> {
 	const icons: Record<string, string> = {};
 	await Promise.all(Object.entries(iconNames).map(async ([key, name]) => {
@@ -55,7 +119,7 @@ export async function buildMenuCache(
 		}
 		return result;
 	};
-	const appItems = options.showApps ? await convert((await services.garcon.load()).children) : [];
+	const appItems = options.showApps ? await convert(options.desktopMenu ? await options.desktopMenu.load() : (await services.garcon.load()).children) : [];
 	const templates = new Map<string, string>();
 	const scanTemplates = async (directory: string, depth: number): Promise<MenuItem[]> => {
 		// Bound recursion for directory symlinks and pathological trees.
@@ -106,9 +170,9 @@ export async function buildMenuCache(
 	];
 	if (options.canCycle) root.push(item('Next Background', 'next', icons.next));
 	root.push(separator(), item('Desktop Settings...', 'settings', icons.settings));
-	if (options.showApps) root.push(separator(), submenu('Applications', appItems, icons.applications));
+	menuPopulate(root, appItems, options.showApps, icons.applications);
 	const windows = buildWindowListMenu(services.windows, options.windowList ?? windowListSettings((_, fallback) => fallback));
-	return { cache: { root, applications: appItems, windows, icons }, applications, templates };
+	return { cache: { root, applications: appItems, windows, icons, showApplications: options.showApps }, applications, templates };
 }
 
 export function fileContextMenu(
@@ -139,7 +203,7 @@ export function fileContextMenu(
 		result.push(separator(), item('Rename...', 'rename', undefined, !multiple), separator());
 	}
 	result.push(item('Properties...', 'properties', icons.properties));
-	if (cache.applications.length) result.push(separator(), submenu('Applications', cache.applications, icons.applications));
+	menuPopulate(result, cache.applications, cache.showApplications ?? cache.applications.length > 0, icons.applications);
 	return result;
 }
 
@@ -149,6 +213,6 @@ export function desktopRootMenu(cache: MenuCache, style: number, canCycle: boole
 	const result = [item('Run Program...', 'run'), separator(), item('Arrange Desktop Icons', 'arrange', cache.icons.arrange)];
 	if (canCycle) result.push(item('Next Background', 'next', cache.icons.next));
 	result.push(separator(), item('Desktop Settings...', 'settings', cache.icons.settings));
-	if (cache.applications.length) result.push(separator(), submenu('Applications', cache.applications, cache.icons.applications));
+	menuPopulate(result, cache.applications, cache.showApplications ?? cache.applications.length > 0, cache.icons.applications);
 	return result;
 }

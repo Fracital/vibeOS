@@ -640,3 +640,35 @@ test('window list defaults to flat workspace headings and honors live xfconf fla
 	assert.equal(filtered[3].action, 'window:b');
 	assert.deepEqual(buildWindowListMenu(service, { ...settings, show: false }), []);
 });
+
+import { DesktopMenu, menuPopulate } from './menu.ts';
+
+test('desktop menu lifecycle matches show and icon setting resets and lazy Garcon loading', async () => {
+	let loads = 0, settingsChanged, garconChanged, disconnected = 0, unsubscribed = 0;
+	const channel = {
+		getCached: (path, fallback) => path === '/desktop-menu/show' ? false : fallback,
+		connect: (_, callback) => { settingsChanged = callback; return 7; },
+		disconnect: id => { assert.equal(id, 7); disconnected++; },
+	};
+	const garcon = {load: async () => { loads++; return {children: []}; }, subscribe: cb => { garconChanged = cb; return () => unsubscribed++; }};
+	const menu = new DesktopMenu(garcon, () => {});
+	menu.init(channel);
+	await menu.load();
+	assert.equal(loads, 0);
+	settingsChanged(channel, '/desktop-menu/show', undefined);
+	await menu.load(); await menu.load();
+	assert.equal(loads, 1);
+	garconChanged(); await menu.load();
+	assert.equal(loads, 2);
+	settingsChanged(channel, '/desktop-menu/show-icons', false);
+	assert.equal(menu.showIcons, false);
+	settingsChanged(channel, '/desktop-menu/show', false);
+	assert.deepEqual(await menu.load(), []);
+	settingsChanged(channel, '/desktop-menu/show', true);
+	await menu.load();
+	assert.equal(loads, 3);
+	assert.deepEqual(menuPopulate([], [], true), [{kind:'separator'}, {kind:'submenu', label:'Applications', children:[], url:undefined}]);
+	assert.equal(menuPopulate(null, [], false), null);
+	menu.cleanup(channel);
+	assert.equal(disconnected, 1); assert.equal(unsubscribed, 1);
+});

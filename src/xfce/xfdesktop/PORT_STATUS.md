@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 41
-- Not done (in scope): 947
+- Done: 45
+- Not done (in scope): 943
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -120,10 +120,10 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 50 | `menu_populate` | not done |  |
-| 107 | `menu_settings_changed` | not done |  |
-| 128 | `menu_init` | not done |  |
-| 154 | `menu_cleanup` | not done |  |
+| 50 | `menu_populate` | done | menu.ts: menuPopulate |
+| 107 | `menu_settings_changed` | done | menu.ts: DesktopMenu.settingsChanged |
+| 128 | `menu_init` | done | menu.ts: DesktopMenu.init |
+| 154 | `menu_cleanup` | done | menu.ts: DesktopMenu.cleanup |
 
 ## src/windowlist.c (4 functions)
 
