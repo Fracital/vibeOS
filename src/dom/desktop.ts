@@ -22,6 +22,7 @@ import {createSessionController} from './sessionActions';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
 import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
+import {installClipboardPage} from './clipboardPage';
 import {openXfceSettings} from './xfceSettings';
 import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
@@ -163,6 +164,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	if(!root)throw new Error('Missing desktop root');
 	if(root.dataset.booted === 'true')return null;
 	root.dataset.booted = 'true';
+	installClipboardPage();
 	performance.mark('vibeos:desktop-boot');
 	// the full build does not present the HTML panels. They stay in the page
 	// for a failed native start, hidden until that failure.

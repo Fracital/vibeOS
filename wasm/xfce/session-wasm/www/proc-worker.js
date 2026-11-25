@@ -187,6 +187,10 @@ self.onmessage = (e)=>{
 		},
 		shmForget(name) {
 			post({ type: 'shmforget', name });
+		},
+		selection(message) {
+			// The selection service is on the page, not in the display worker.
+			post(message, message.data?.bytes ? [message.data.bytes.buffer] : []);
 		}
 	};
 	// xfce4-panel's libxfce4windowing Broadway backend subscribes to the
@@ -255,6 +259,30 @@ self.onmessage = (e)=>{
 			}
 		}
 	};
+	const selectionDeliver = (message)=>{
+		if(exited || !mod?._broadway_wasm_selection_deliver)return;
+		const data = message.data;
+		const bytes = data?.atoms
+			? new TextEncoder().encode(data.atoms.map((atom)=>atom + '\0').join(''))
+			: new Uint8Array(data?.bytes || []);
+		const pointers = [];
+		const str = (value)=>{
+			if(value == null)return 0;
+			const ptr = cString(value);
+			pointers.push(ptr);
+			return ptr;
+		};
+		const ptr = mod._malloc(bytes.length || 1);
+		try {
+			mod.HEAPU8.set(bytes, ptr);
+			mod._broadway_wasm_selection_deliver(str(message.type), str(message.selection),
+				message.owner || 0, message.request || 0, str(message.target), str(data?.type),
+				data?.format || 0, ptr, bytes.length, data?.atoms ? 1 : 0);
+		} finally {
+			for(const pointer of pointers)mod._free(pointer);
+			mod._free(ptr);
+		}
+	};
 	const pendingDeliver = [];
 	const deliver = (msg)=>{
 		if(exited || mod == null || mod._broadway_wasm_client_deliver == null) {
@@ -298,6 +326,7 @@ self.onmessage = (e)=>{
 	self.onmessage = (event)=>{
 		const msg = event.data;
 		if(msg && msg.type === 'deliver')deliver(msg);
+		if(msg && ['selection-request', 'selection-result', 'selection-clear'].includes(msg.type))selectionDeliver(msg);
 		if(msg && (msg.type === 'dbus-port' || msg.type === 'dbus-relay'))dbusAnswer(msg);
 		if(msg && msg.type === 'native-shell-state')nativeShell.update(msg.windows || []);
 		if(msg && msg.type === 'wasm-module' && msg.url === wasmUrl && wasmWaiter)wasmWaiter(msg);
