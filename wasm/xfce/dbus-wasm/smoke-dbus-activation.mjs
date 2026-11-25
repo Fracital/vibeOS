@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { GDBusDaemon } from './gdbus-daemon.mjs';
 import { DBusWasmRouter } from './dbus-wasm-host.mjs';
 import { DBusClient } from './dbus-js-client.mjs';
-import { parseService, loadServices } from './dbus-activation.mjs';
+import { parseService, loadServices, nativeActivationPolicy } from './dbus-activation.mjs';
 import { TYPE, header, readBody } from './dbus-wire.mjs';
 
 const name = 'org.xfce.FileManager', missing = 'org.example.NoOwner', hangs = 'org.example.Hangs';
@@ -13,6 +13,25 @@ const services = loadServices([
 	'/usr/share/dbus-1/services/hangs.service',
 ], path => '[D-BUS Service]\nName=' + (path.includes('filemanager') ? name : path.includes('fails') ? missing : hangs) + '\nExec=/usr/bin/thunar --daemon "a b"\n');
 assert.deepEqual(parseService('[D-BUS Service]\nName=org.example.Test\nExec=/bin/test "x y" \'\' a\\ b\n').argv, ['/bin/test', 'x y', '', 'a b']);
+const descriptors = [
+	{id:'session',busNames:['org.xfce.SessionManager']},
+	{id:'xfconfd',busNames:['org.xfce.Xfconf']},
+	{id:'thunar',busNames:['org.xfce.FileManager','org.xfce.Thunar','org.freedesktop.FileManager1']},
+	{id:'notifyd',busNames:['org.freedesktop.Notifications','org.xfce.Notifyd']}
+];
+const policyInput = new Map([...descriptors.flatMap(port=>port.busNames).map(name=>[name,['/usr/bin/test']]),['org.example.Other',['/bin/test']]]);
+assert.deepEqual([...nativeActivationPolicy(policyInput,[]).services], [...policyInput]);
+for (const descriptor of descriptors) {
+	const policy = nativeActivationPolicy(policyInput,[descriptor]);
+	for (const name of policyInput.keys()) {
+		assert.equal(policy.services.has(name),descriptor.id==='notifyd'||!descriptor.busNames.includes(name));
+		assert.equal(policy.dropOnNativeOwner.has(name),descriptor.id==='notifyd'&&descriptor.busNames.includes(name));
+	}
+}
+const all = nativeActivationPolicy(policyInput,descriptors);
+assert.deepEqual([...all.services.keys()],['org.freedesktop.Notifications','org.xfce.Notifyd','org.example.Other']);
+assert.equal(policyInput.size,8);
+console.log('PASS native activation policy: all seven names, per-port selection, notifyd retained until ownership');
 const router = new DBusWasmRouter();
 const launches = [];
 const daemon = new GDBusDaemon({ services, activationTimeout: 100, onActivate: request => launches.push(request) });

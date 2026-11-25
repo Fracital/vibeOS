@@ -227,13 +227,15 @@ const introspection = `<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object I
 
 export class GDBusDaemon {
 	// g_dbus_daemon_init: one GUID per daemon; JS worker serializes state.
-	constructor({ guid, onError = console.warn, services = [], onActivate = null, activationTimeout = 25000 } = {}) {
+	constructor({ guid, onError = console.warn, services = [], onActivate = null, activationTimeout = 25000, dropOnNativeOwner = [] } = {}) {
 		this.guid = guid ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 		this.onError = onError;
 		this.clients = new Map();
 		this.names = new Map();
 		this.peers = new Set();
 		this.services = new Map(services);
+		this.dropOnNativeOwner = new Set(dropOnNativeOwner);
+		this.retiredServices = new Set();
 		this.onActivate = onActivate;
 		this.activationTimeout = activationTimeout;
 		this.activations = new Map();
@@ -281,7 +283,13 @@ export class GDBusDaemon {
 			this.nameSignal(owner.client, 'NameAcquired', name.name);
 		}
 		this.sendNameOwnerChanged(name.name, old?.client.id, owner?.client.id);
-		if (owner) this.activationOwned(name.name);
+		if (owner) {
+			if (owner.client.nativePort && this.dropOnNativeOwner.has(name.name)) {
+				this.services.delete(name.name);
+				this.retiredServices.add(name.name);
+			}
+			this.activationOwned(name.name);
+		}
 		if (!name.owner && !name.queue.length) this.names.delete(name.name);
 	}
 	// name_release_owner
@@ -386,7 +394,9 @@ export class GDBusDaemon {
 	}
 	// dbus-daemon activation extension; disabled for pure GDBusDaemon parity
 	// when no service files or process launcher are supplied.
-	setServices(services) { this.services = new Map(services); }
+	setServices(services) {
+		this.services = new Map([...services].filter(([name]) => !this.retiredServices.has(name)));
+	}
 	activate(name, client, message, explicit) {
 		const argv = this.services.get(name);
 		if (!argv || !this.onActivate) return false;
@@ -536,8 +546,8 @@ export class GDBusDaemon {
 		else send('ERROR "Unknown command"');
 	}
 	// _g_dbus_daemon_wasm_add_stream / on_new_connection
-	accept(port, onClose = null) {
-		const client = { port, stream: new ByteStream(), auth: 'nul', id: null, serial: 0, matches: [], closed: false, onClose };
+	accept(port, onClose = null, nativePort = false) {
+		const client = { port, stream: new ByteStream(), auth: 'nul', id: null, serial: 0, matches: [], closed: false, onClose, nativePort };
 		this.peers.add(client);
 		port.onmessage = ({ data }) => {
 			if (client.closed) return;

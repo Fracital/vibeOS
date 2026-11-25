@@ -29,9 +29,10 @@ self.onmessage = async ({ data: m }) => {
 				daemon = new GDBusDaemon({
 					onError: error => postMessage({ type: 'line', stream: 'stderr', text: String(error.stack ?? error) }),
 					services: m.services ?? [],
+					dropOnNativeOwner: m.dropOnNativeOwner ?? [],
 					onActivate: request => postMessage({ type: 'activate', ...request }),
 				});
-				router.registerBus(m.bus, (port, onClose) => daemon.accept(port, onClose));
+				router.registerBus(m.bus, (port, onClose, nativePort) => daemon.accept(port, onClose, nativePort));
 				postMessage({ type: 'line', stream: 'stdout', text: 'GDBusDaemon (JavaScript) serving wasm:bus=' + m.bus });
 				postMessage({ type: 'bus-ready', bus: m.bus });
 				return;
@@ -76,7 +77,7 @@ self.onmessage = async ({ data: m }) => {
 			return;
 		}
 		ports.set(m.key, m.port);
-		accept(m.port, () => ports.delete(m.key));
+		accept(m.port, () => ports.delete(m.key), m.nativePort === true);
 		return;
 	}
 	if (m.type === 'disconnect') {

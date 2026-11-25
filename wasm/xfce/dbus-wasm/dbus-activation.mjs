@@ -66,3 +66,18 @@ export function loadServices(paths, readFile, onError = console.warn) {
 	}
 	return services;
 }
+
+// Enabled descriptors are supplied by the session host, not inferred from
+// query parameters: a requested but unavailable port must not hide a service.
+// Notifyd keeps its activation entries until a tagged native peer owns them.
+export function nativeActivationPolicy(services, metadata) {
+	const available = new Map(services);
+	const dropOnNativeOwner = new Set();
+	for (const port of metadata) {
+		for (const name of port.busNames) {
+			if (port.id === 'notifyd') dropOnNativeOwner.add(name);
+			else available.delete(name);
+		}
+	}
+	return { services: available, dropOnNativeOwner };
+}

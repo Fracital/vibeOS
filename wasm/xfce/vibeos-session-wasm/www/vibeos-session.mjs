@@ -435,25 +435,29 @@ async function waitForXfconfd({ pid, ready }) {
 // gets a port straight to it (ProcKernel dbusConnect ()), so D-Bus bytes
 // between processes never pass through this page. If that Worker cannot
 // start, or with ?bus=page, the bus runs on this page as before.
-async function startBus() {
+async function startBus(metadata) {
 	const onLine = (who, stream, text)=>log(`[${who}${stream === 'stderr' ? ' stderr' : ''}] ${text}`);
 	if(query.get('bus') !== 'page') {
 		const implementation = query.get('bus') === 'js' ? 'js' : 'wasm';
-		let activatable = [];
+		let activatable = [], dropOnNativeOwner = [];
 		if (implementation === 'js') {
-			const { loadServices } = await import('./dbus-activation.mjs');
+			const { loadServices, nativeActivationPolicy } = await import('./dbus-activation.mjs');
 			const decoder = new TextDecoder();
 			activatable = loadServices(
 				rootfs.index.files.map(([path])=>path),
 				path=>decoder.decode(rootfsBytes(path).slice()),
 				message=>log('vibeos-session: D-Bus service: ' + message)
 			);
+			const policy = nativeActivationPolicy(activatable, metadata);
+			activatable = policy.services;
+			dropOnNativeOwner = policy.dropOnNativeOwner;
 		}
 		// Several names can share one executable (Thunar and notifyd).
 		const launches = new Map();
 		const bus = startBusWorker({
 			implementation,
 			services: activatable,
+			dropOnNativeOwner,
 			onActivate: async (argv, name)=>{
 				const key = JSON.stringify(argv);
 				if(launches.has(key))return launches.get(key);
@@ -595,7 +599,7 @@ async function main() {
 	const portIds = ['panel','xfdesktop','notifyd','taskmanager','appfinder','xfconfd','session','settings','xfwm4-settings','xfdesktop-settings','about','xfconf-query','notifyd-config','thunar','terminal','mousepad','fastfetch','busybox'];
 	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
 		throw new Error('Native port host unavailable in this session');
-	await startBus();
+	await startBus(nativePortMetadata);
 
 	kernel = new ProcKernel({
 		log,

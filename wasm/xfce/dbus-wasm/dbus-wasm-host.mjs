@@ -269,7 +269,7 @@ export function startProcess(factory, options) {
 // With pthreadUrl (the URL of session-wasm's pthread-port.js), this thread
 // makes the bus module's pthread Workers: a Worker that the bus Worker
 // makes itself can block forever in Firefox under load.
-export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null, implementation = 'wasm', services = [], onActivate = null }) {
+export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null, implementation = 'wasm', services = [], onActivate = null, dropOnNativeOwner = [] }) {
 	const worker = new Worker(workerUrl, { type: 'module', name });
 	const threads = new Map();
 	const lines = [];
@@ -327,16 +327,16 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		readyReject(new Error(text));
 		exitResolve(-1);
 	};
-	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl, implementation, services: [...services] });
-	const open = (busName) => {
+	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl, implementation, services: [...services], dropOnNativeOwner: [...dropOnNativeOwner] });
+	const open = (busName, nativePort = false) => {
 		const key = nextKey++;
 		const channel = new MessageChannel();
-		worker.postMessage({ type: 'connect', bus: busName, key, port: channel.port2 }, [channel.port2]);
+		worker.postMessage({ type: 'connect', bus: busName, key, port: channel.port2, nativePort }, [channel.port2]);
 		return { key, port: channel.port1 };
 	};
 	const router = {
 		whenBus: (busName) => (busName === bus ? ready : new Promise(() => {})),
-		connect: (busName) => (busName === bus ? open(busName).port : null),
+		connect: (busName, options) => (busName === bus ? open(busName, options?.nativePort === true).port : null),
 		connectDirect: (busName) => (busName === bus ? open(busName) : null),
 		disconnect: (key) => worker.postMessage({ type: 'disconnect', key }),
 		setServices: services => worker.postMessage({ type: 'activation-services', services: [...services] }),

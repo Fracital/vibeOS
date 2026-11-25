@@ -22,16 +22,19 @@ if (!isMainThread) {
 		terminate() { return this.thread.terminate(); }
 	};
 	const name = 'org.xfce.FileManager', failed = 'org.example.Failed';
+	const notify = 'org.freedesktop.Notifications', notifyAlias = 'org.xfce.Notifyd';
 	const launches = [], peers = [];
 	let release;
 	const lifetime = new Promise(resolve => { release = resolve; });
 	const bus = startBusWorker({
 		bus: 'session', name: 'gdbus-js-bus', implementation: 'js',
 		workerUrl: new URL('./dbus-wasm-bus-worker.mjs', import.meta.url),
-		services: [[name, ['/usr/bin/Thunar', '--gapplication-service']], [failed, ['/usr/bin/false']]],
+		services: [[name, ['/usr/bin/Thunar', '--gapplication-service']], [failed, ['/usr/bin/false']], [notify, ['/usr/bin/xfce4-notifyd']], [notifyAlias, ['/usr/bin/xfce4-notifyd']]],
+		dropOnNativeOwner: [notify, notifyAlias],
 		onActivate: async (argv, service) => {
 			launches.push([service, argv]);
 			if(service === failed)return 1;
+			if(service === notify || service === notifyAlias)return lifetime;
 			const owner = await DBusClient.connect(bus.router);
 			peers.push(owner);
 			owner.onMessage(message => {
@@ -50,7 +53,7 @@ if (!isMainThread) {
 			destination, path: '/org/xfce/FileManager', interface: name, member: 'Echo',
 			signature: 's', values: [value]
 		});
-		assert.deepEqual((await a.busCall('ListActivatableNames'))[0], [name, failed]);
+		assert.deepEqual((await a.busCall('ListActivatableNames'))[0], [name, failed, notify, notifyAlias]);
 		assert.deepEqual(await Promise.all([echo(a,name,'a'),echo(b,name,'b')]), [['a'],['b']]);
 		assert.deepEqual(launches, [[name, ['/usr/bin/Thunar', '--gapplication-service']]]);
 		await assert.rejects(echo(a,failed,'bad'), {
@@ -70,6 +73,35 @@ if (!isMainThread) {
 			await new Promise(resolve=>setTimeout(resolve,2));
 		}
 		assert.deepEqual(await a.busCall('NameHasOwner','s',['org.example.Direct']),[false]);
+		// A WASM process taking the name must not retire its activation entry.
+		const ordinary = new DBusClient(bus.router.connectDirect('session').port);
+		peers.push(ordinary);
+		await ordinary.authenticated;
+		await ordinary.busCall('Hello');
+		await ordinary.busCall('RequestName','su',[notify,0]);
+		assert((await a.busCall('ListActivatableNames'))[0].includes(notify));
+		await ordinary.busCall('ReleaseName','s',[notify]);
+		const pending = a.busCall('StartServiceByName','su',[notify,0]);
+		for(let i = 0; i < 100 && !launches.some(([service])=>service===notify); i++)
+			await new Promise(resolve=>setTimeout(resolve,2));
+		assert(launches.some(([service])=>service===notify));
+		const native = new DBusClient(bus.router.connect('session',{ nativePort:true }));
+		peers.push(native);
+		await native.authenticated;
+		await native.busCall('Hello');
+		await native.busCall('RequestName','su',[notify,0]);
+		assert.deepEqual(await pending,[1]);
+		let names = (await a.busCall('ListActivatableNames'))[0];
+		assert(!names.includes(notify) && names.includes(notifyAlias));
+		await native.busCall('RequestName','su',[notifyAlias,0]);
+		names = (await a.busCall('ListActivatableNames'))[0];
+		assert(!names.includes(notify) && !names.includes(notifyAlias));
+		bus.router.setServices([[notify,['/usr/bin/xfce4-notifyd']],[notifyAlias,['/usr/bin/xfce4-notifyd']]]);
+		await native.busCall('ReleaseName','s',[notify]);
+		await native.busCall('ReleaseName','s',[notifyAlias]);
+		assert.deepEqual((await a.busCall('ListActivatableNames'))[0],[]);
+		await assert.rejects(a.busCall('StartServiceByName','su',[notify,0]),{name:'org.freedesktop.DBus.Error.ServiceUnknown'});
+		console.log('PASS native notifyd activation retirement: direct WASM ownership retains entries, native ownership resolves pending activation and retires each name');
 		console.log('PASS Worker activation protocol: real MessagePorts, one launch for concurrent calls, ownership delivery, failed exit, direct disconnect');
 	} finally {
 		for(const peer of peers)peer.close();
