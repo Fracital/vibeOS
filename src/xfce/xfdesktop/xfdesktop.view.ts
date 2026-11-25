@@ -556,6 +556,12 @@ export class XfdesktopView implements ViewProgram {
 		this.dialogUnmount = undefined;
 		this.dialog = dialog;
 		const element = dialog.element;
+		const transientContext: ViewContext & { mountTransient?(dialog: GtkDialog): () => void } = this.context;
+		if (transientContext.mountTransient) {
+			this.dialogUnmount = transientContext.mountTransient(dialog);
+			dialog.present();
+			return;
+		}
 		Object.assign(element.style, { position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', zIndex: '10002' });
 		const monitor = this.context.display?.activeMonitor() ?? [...this.monitors.keys()][0];
 		if (this.context.display && monitor) {
