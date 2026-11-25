@@ -11,6 +11,7 @@ import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 import { SeparatorPlugin } from './plugins/separator/separator.ts';
 import { SeparatorView } from './plugins/separator/separator.view.ts';
 import { ShowDesktopView } from './plugins/showdesktop/showdesktop.view.ts';
+import { ClockView } from './plugins/clock/clock.view.ts';
 import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
 
 function chooseMonitor(panel: ConfiguredPanel, monitors: MonitorInfo[]): MonitorInfo | undefined {
@@ -32,12 +33,14 @@ export function createView(context: ViewContext): ViewProgram {
 	if (!display) throw Error('Native panel requires DisplayHost');
 	const panels = new Map<number, PanelWindowView>();
 	const showingDesktop = new Map<number, ShowDesktopView>();
+	const clocks = new Map<number, ClockView>();
 	let current: PanelSnapshot | undefined;
 
 	function clear() {
 		for (const panel of panels.values()) panel.destroy();
 		panels.clear();
 		showingDesktop.clear();
+		clocks.clear();
 	}
 
 	function render(snapshot: PanelSnapshot) {
@@ -90,6 +93,14 @@ export function createView(context: ViewContext): ViewProgram {
 						mode: model.mode, nodes: data.nodes, widgetAnchor, menuAnchor,
 					}, id => send('activate', id), () => {});
 					view.itembar.insert(plugin.id, widget, small ? ChildOption.Small : ChildOption.None);
+				} else if (data.name === 'clock') {
+					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
+					let mounted = false;
+					const widget = new ClockView(angle, () => { if (mounted) view.relayout(); });
+					widget.update(data.state);
+					view.itembar.insert(plugin.id, widget, ChildOption.None);
+					mounted = true;
+					clocks.set(plugin.id, widget);
 				}
 			}
 			view.relayout();
@@ -110,6 +121,7 @@ export function createView(context: ViewContext): ViewProgram {
 			if (message.type === 'plugin-state') {
 				const payload = message.payload as unknown as { id: number; data: PanelPluginData };
 				if (payload.data.name === 'showdesktop') showingDesktop.get(payload.id)?.update(payload.data.active, payload.data.tooltip);
+				if (payload.data.name === 'clock') clocks.get(payload.id)?.update(payload.data.state);
 			}
 			if (message.type === 'error') console.error('Native panel:', message.payload);
 		},

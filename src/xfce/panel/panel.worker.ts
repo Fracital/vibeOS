@@ -7,12 +7,14 @@ import { loadReal, type PanelConfiguration, type PanelProperties } from './panel
 import { implementedPluginNames } from './panel-module.ts';
 import { ShowDesktopPlugin } from './plugins/showdesktop/showdesktop.ts';
 import { ApplicationsMenuPlugin, type ApplicationsMenuNode } from './plugins/applicationsmenu/applicationsmenu.ts';
+import { ClockPlugin, type ClockState } from './plugins/clock/clock.ts';
 import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 
 export type PanelPluginData =
 	| { name: 'separator' }
 	| { name: 'showdesktop'; icon: string; active: boolean; tooltip?: string }
-	| { name: 'applicationsmenu'; icon: string; nodes: ApplicationsMenuNode[] };
+	| { name: 'applicationsmenu'; icon: string; nodes: ApplicationsMenuNode[] }
+	| { name: 'clock'; state: ClockState };
 
 export interface PanelSnapshot {
 	config: PanelConfiguration;
@@ -23,6 +25,7 @@ export class PanelWorker implements WorkerProgram {
 	private readonly channel: XfconfChannel;
 	private readonly showDesktop = new Map<number, ShowDesktopPlugin>();
 	private readonly applicationsMenu = new Map<number, ApplicationsMenuPlugin>();
+	private readonly clocks = new Map<number, ClockPlugin>();
 	private data: Record<number, PanelPluginData> = {};
 	private config: PanelConfiguration = { panels: [], darkMode: false };
 	private subscriptions: (() => void)[] = [];
@@ -73,6 +76,7 @@ export class PanelWorker implements WorkerProgram {
 		if (!config.panels.length) throw Error('Native panel has no configured panels; migration is not implemented');
 		const showDesktop = new Map<number, ShowDesktopPlugin>();
 		const applicationsMenu = new Map<number, ApplicationsMenuPlugin>();
+		const clocks = new Map<number, ClockPlugin>();
 		const data: Record<number, PanelPluginData> = {};
 		const scale = this.ctx.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
 		for (const panel of config.panels) {
@@ -97,6 +101,17 @@ export class PanelWorker implements WorkerProgram {
 					const nodes = await state.setGarconMenu(scale);
 					applicationsMenu.set(plugin.id, state);
 					data[plugin.id] = { name: 'applicationsmenu', icon, nodes };
+				} else if (plugin.name === 'clock') {
+					const env = this.ctx.services.env;
+					const rawLocale = env?.LC_ALL || env?.LC_TIME || env?.LANG || 'C';
+					let locale = rawLocale.split('.')[0].split('@')[0].replace('_', '-');
+					if (locale === 'C' || locale === 'POSIX') locale = 'en-US';
+					try { new Intl.DateTimeFormat(locale); } catch { locale = 'en-US'; }
+					const clock = new ClockPlugin(plugin.properties, locale, state => {
+						this.sendPlugin(plugin.id, { name: 'clock', state });
+					});
+					clocks.set(plugin.id, clock);
+					data[plugin.id] = { name: 'clock', state: clock.snapshot() };
 				}
 			}
 		}
@@ -109,9 +124,13 @@ export class PanelWorker implements WorkerProgram {
 		for (const [id, plugin] of showDesktop) this.showDesktop.set(id, plugin);
 		this.applicationsMenu.clear();
 		for (const [id, plugin] of applicationsMenu) this.applicationsMenu.set(id, plugin);
+		for (const clock of this.clocks.values()) clock.dispose();
+		this.clocks.clear();
+		for (const [id, clock] of clocks) this.clocks.set(id, clock);
 		this.data = data;
 		this.config = config;
 		this.sendSnapshot();
+		for (const clock of this.clocks.values()) clock.start();
 	}
 
 	async receive(message: ProgramMessage): Promise<void> {
@@ -147,6 +166,8 @@ export class PanelWorker implements WorkerProgram {
 		for (const plugin of this.showDesktop.values()) plugin.dispose();
 		this.showDesktop.clear();
 		this.applicationsMenu.clear();
+		for (const clock of this.clocks.values()) clock.dispose();
+		this.clocks.clear();
 	}
 }
 
