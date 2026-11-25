@@ -168,6 +168,25 @@ toplevel_send_stacking (BroadwayClient *watcher)
   g_free (all);
 }
 
+/* The toplevel the last TOPLEVEL_ACTION ACTIVATE named (a tasklist, Docklike
+ * or window list click), until the page takes it. broadwayd's focus also
+ * moves for GTK's own reasons (a dialog closing gives its parent the
+ * focus), which the page does not follow while an HTML window is active;
+ * an activation request is a window manager's _NET_ACTIVE_WINDOW from a
+ * pager, which xfwm4 always honors. */
+static guint32 toplevel_activation;
+
+/* TRUE once for ID after an activation of ID. A stacking reply the page
+ * still had queued from before the request leaves the request in place. */
+__attribute__ ((used)) gboolean
+broadway_wasm_toplevels_take_activation (guint32 id)
+{
+  if (id == 0 || id != toplevel_activation)
+    return FALSE;
+  toplevel_activation = 0;
+  return TRUE;
+}
+
 static void
 toplevels_send_stacking_all (void)
 {
@@ -395,6 +414,10 @@ toplevels_handle_action (BroadwayRequestToplevelAction *request)
         toplevel_send_wm_request (toplevel, BROADWAY_TOPLEVEL_ACTION_UNMINIMIZE, 0, 0, 0, 0);
       broadway_server_window_raise (server, toplevel->id);
       broadway_server_focus_window (server, toplevel->id);
+      toplevel_activation = toplevel->id;
+      /* the page learns of the activation from a stacking reply, which a
+       * window that already had broadwayd's focus would not get */
+      toplevels_send_stacking_all ();
       broadway_server_flush (server);
       break;
     case BROADWAY_TOPLEVEL_ACTION_CLOSE:

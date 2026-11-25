@@ -121,6 +121,9 @@ interface BroadwayDaemon {
 	_broadway_wasm_daemon_client_read(id: number, ptr: number, max: number): number;
 	_broadway_wasm_daemon_client_close(id: number): void;
 	_broadway_wasm_browser_send(ptr: number, length: number): number;
+	// 1 once for the toplevel a TOPLEVEL_ACTION ACTIVATE named, else 0;
+	// absent from a broadwayd built before it (broadwayd-toplevels.inc.c)
+	_broadway_wasm_toplevels_take_activation?(id: number): number;
 }
 
 // broadway-socket.js helpers
@@ -580,7 +583,8 @@ class GtkWmRuntime {
 				const active = i32(12);
 				const changed = active !== this.focusedId;
 				this.focusedId = active;
-				if (changed) this.followFocus(active);
+				const requested = active > 0 && this.daemon._broadway_wasm_toplevels_take_activation?.(active) === 1;
+				if (changed || requested) this.followFocus(active, requested);
 				// the daemon reports 0 while a menu or popup is focused, because
 				// those windows are unlisted. The key still has to be typed into
 				// the panel canvas; broadwayd then delivers it to the menu.
@@ -673,13 +677,17 @@ class GtkWmRuntime {
 
 	// broadwayd moved the keyboard focus (a click, a new window, an
 	// application's gtk_window_present): the vibeOS window follows when the
-	// active vibeOS window is one of this runtime's or there is none
-	private followFocus(id: number): void {
+	// active vibeOS window is one of this runtime's or there is none. A
+	// focus change a TOPLEVEL_ACTION ACTIVATE asked for (the tasklist,
+	// Docklike) is a pager's _NET_ACTIVE_WINDOW and is followed over an HTML
+	// window too: without that, Mousepad's tasklist button did nothing while
+	// vibeBrowser was active, and the next click minimized Mousepad.
+	private followFocus(id: number, requested = false): void {
 		const target = this.framed.get(id);
 		if (target == null || target.win.element.classList.contains('vo-active')) return;
 		const active = this.host.windowsLayer.querySelector<HTMLElement>('.vo-window.vo-active:not([hidden])');
 		const ours = active == null || [...this.framed.values()].some((entry) => entry.win.element === active);
-		if (ours) target.win.focus();
+		if (ours || requested) target.win.focus();
 	}
 
 	// ---- broadway.js ----

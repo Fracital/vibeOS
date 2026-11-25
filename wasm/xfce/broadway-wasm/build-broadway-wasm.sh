@@ -289,7 +289,7 @@ link 'daemon module broadwayd.wasm (upstream broadwayd, no GTK)' link-daemon.log
 	-Wl,--end-group "${link_common[@]}" \
 	-sEXPORT_NAME=createBroadwayDaemon -sENVIRONMENT=web,worker \
 	-sINITIAL_MEMORY=67108864 -sPTHREAD_POOL_SIZE=2 \
-	-sEXPORTED_FUNCTIONS="_malloc,_free,_broadway_wasm_init,_broadway_wasm_pump_daemon$browser_exports,_broadway_wasm_daemon_client_open,_broadway_wasm_daemon_client_write,_broadway_wasm_daemon_client_read,_broadway_wasm_daemon_client_close,_broadway_wasm_toplevels_json"
+	-sEXPORTED_FUNCTIONS="_malloc,_free,_broadway_wasm_init,_broadway_wasm_pump_daemon$browser_exports,_broadway_wasm_daemon_client_open,_broadway_wasm_daemon_client_write,_broadway_wasm_daemon_client_read,_broadway_wasm_daemon_client_close,_broadway_wasm_toplevels_json,_broadway_wasm_toplevels_take_activation"
 
 cp "$gtk_src/gdk/broadway/broadway.js" "$www/broadway.js"
 cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/rawinflate.min.js"
