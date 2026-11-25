@@ -809,8 +809,44 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		}
 	};
 
-	// one request at a time, in arrival order
+	// Requests run one at a time, in arrival order, except reads that change
+	// nothing: LOOKUP, GETATTR, READLINK, and HSTAT and READ of a file
+	// already in memory. Those answer at once unless a request that changes
+	// something is running or about to (they would see it half done: a
+	// rename between the store and the inode numbers), and such a request
+	// waits for the reads in flight before it starts. A read that overtakes a queued
+	// change comes before it: that change's caller has no answer yet. A
+	// process waits for each answer, so its own requests stay in order (its
+	// CLOSE, sent without waiting, leaves the file open and its bytes in
+	// memory until it runs). The session boot answered about 500 reads of
+	// xfce4-panel behind other processes' requests, 3 to 4 ms each.
 	let queue: Promise<unknown> = Promise.resolve();
+	let changing = 0;
+	let reading = 0;
+	let readsDone: (() => void) | null = null;
+	const CHANGES = new Set<number>([OP.SETATTR, OP.MKNOD, OP.SYMLINK, OP.UNLINK, OP.RMDIR, OP.RENAME, OP.WRITE, OP.HSETATTR, OP.CLOSE]);
+	const inMemory = (h: number, pid: number): boolean => {
+		const handle = handles.get(h);
+		if (!handle || !handle.holders.has(pid)) return false;
+		if (handle.dir) return true;
+		const file = handle.file;
+		return !!file && (file.unlinked || (file.loaded && !file.stale));
+	};
+	const quick = (op: number, a: number, pid: number): boolean => {
+		if (changing) return false;
+		if (op === OP.LOOKUP || op === OP.GETATTR || op === OP.READLINK) return true;
+		return (op === OP.HSTAT || op === OP.READ) && inMemory(a, pid);
+	};
+	const answer = async (pid: number, op: number, a: number, b: number, args: Record<string, unknown>, data: Uint8Array | null): Promise<NativeFsReply> => {
+		try {
+			return await run(pid, op, a, b, args, data);
+		} catch (error) {
+			const code = codeOf(error);
+			if (code && errnos[code]) return { value: -errnos[code] };
+			log('native-fs: FAIL operation ' + op + ' of pid ' + pid + ': ' + (error instanceof Error ? error.stack : String(error)));
+			return { value: -errnos.EIO };
+		}
+	};
 	const request: NativeFsServer['request'] = (pid, op, a, b, payload) => {
 		stats.requests++;
 		let args: Record<string, unknown> = {};
@@ -820,14 +856,24 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			if (n > 0) args = JSON.parse(decoder.decode(payload.subarray(4, 4 + n))) as Record<string, unknown>;
 			data = payload.subarray(4 + n);
 		}
+		if (quick(op, a, pid)) {
+			reading++;
+			return answer(pid, op, a, b, args, data).finally(() => {
+				if (--reading === 0 && readsDone) {
+					readsDone();
+					readsDone = null;
+				}
+			});
+		}
 		const task = queue.then(async (): Promise<NativeFsReply> => {
+			if (!CHANGES.has(op)) return answer(pid, op, a, b, args, data);
+			// from here new reads queue behind it, so the ones in flight drain
+			changing++;
 			try {
-				return await run(pid, op, a, b, args, data);
-			} catch (error) {
-				const code = codeOf(error);
-				if (code && errnos[code]) return { value: -errnos[code] };
-				log('native-fs: FAIL operation ' + op + ' of pid ' + pid + ': ' + (error instanceof Error ? error.stack : String(error)));
-				return { value: -errnos.EIO };
+				while (reading > 0) await new Promise<void>((resolve) => (readsDone = resolve));
+				return await answer(pid, op, a, b, args, data);
+			} finally {
+				changing--;
 			}
 		});
 		queue = task;
