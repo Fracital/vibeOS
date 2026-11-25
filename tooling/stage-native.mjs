@@ -206,6 +206,12 @@ const broadwayFiles = [
 	['broadwayd.js', 'Emscripten loader for broadwayd.wasm'],
 	['broadwayd.wasm', 'upstream broadwayd (DAEMON role)'],
 ];
+// proc-kernel.mjs imports these two since 7edf668; the standalone pages that
+// stage proc-kernel.mjs without them fail to load the page module
+const kernelModules = [
+	['kernel-tty.mjs', 'vibeOS ptys (N_TTY line discipline) and pipes of the process kernel'],
+	['kernel-fs.mjs', 'vibeOS shared file system of the kernel (/home and /tmp of every process, in memory on this page)'],
+];
 const busFiles = [
 	['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus modules (bus router, processes, IDBFS)'],
 	['gdbus-wasm-bus.mjs', 'Emscripten loader for gdbus-wasm-bus.wasm'],
@@ -330,6 +336,7 @@ const runtimes = [
 			['xfce-panel-page.js', 'vibeOS page script: starts the bus, xfconfd, the process kernel with xfce4-panel, and the demo window'],
 			['xfce4-panel-default.xml', 'upstream xfce4-panel migrate/default.xml, the system xfce4-panel channel'],
 			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, D-Bus routing)'],
+			...kernelModules,
 			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
 			...broadwayFiles,
 			...busFiles,
@@ -353,7 +360,7 @@ const runtimes = [
 			'.data packages hold fonts, .desktop files, the garcon menu, Tango and',
 			'hicolor icons and GTK\'s GSettings schemas.',
 		],
-		vibeos: 'index.html, xfce-panel-page.js, proc-kernel.mjs, proc-worker.js, broadway-socket.js, broadway-split.js, gtk-client-worker.js, dbus-wasm-host.mjs, and the Broadway, D-Bus transport, process runtime (vibeos-proc.c) and self-dlsym host code linked into the modules',
+		vibeos: 'index.html, xfce-panel-page.js, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, proc-worker.js, broadway-socket.js, broadway-split.js, gtk-client-worker.js, dbus-wasm-host.mjs, and the Broadway, D-Bus transport, process runtime (vibeos-proc.c) and self-dlsym host code linked into the modules',
 	},
 	{
 		id: 'xfce-session',
@@ -372,6 +379,7 @@ const runtimes = [
 			['session.html', 'page: broadwayd, the D-Bus bus and xfconfd on the page, every process in its own worker'],
 			['session-page.mjs', 'vibeOS page script: starts the bus, xfconfd and xfce4-session'],
 			['proc-kernel.mjs', 'vibeOS process runtime, page side (spawn, wait, signals, ICE and D-Bus routing)'],
+			...kernelModules,
 			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
 			['xfce4-session.xml', 'upstream xfce4-session settings/xfce4-session.xml, the system channel'],
 			['vibeos-session.xml', 'vibeOS layer of the xfce4-session channel (FailsafeSessionName)'],
@@ -396,7 +404,7 @@ const runtimes = [
 			'libraries for XSMP. The .wasm modules statically link the libraries below;',
 			'the .data packages hold fonts, Tango icons and GTK settings.',
 		],
-		vibeos: 'session.html, session-page.mjs, proc-kernel.mjs, proc-worker.js, vibeos-session.xml, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, the Xtranswasm.c transport, the process runtime (vibeos-proc.c) and the Broadway and D-Bus host code linked into the modules',
+		vibeos: 'session.html, session-page.mjs, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, proc-worker.js, vibeos-session.xml, broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs, the Xtranswasm.c transport, the process runtime (vibeos-proc.c) and the Broadway and D-Bus host code linked into the modules',
 	},
 	// upstream xfdesktop (backdrop and file icons) with the bus and xfconfd on
 	// the page and xfdesktop as a process of the process kernel; the worker
@@ -428,6 +436,7 @@ const runtimes = [
 			['xfce-client-worker.js', 'vibeOS worker host for XFCE programs (Broadway streams and D-Bus connections)'],
 			...demoClientFiles,
 			['proc-kernel.mjs', 'vibeOS process runtime, page side'],
+			...kernelModules,
 			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
 		],
 		ignore: ['COPYING.gtk', 'COPYING.xfdesktop'],
@@ -438,7 +447,7 @@ const runtimes = [
 			'modules statically link the libraries below; xfdesktop.data holds fonts,',
 			'the two upstream raster backdrops, icons and the MIME database.',
 		],
-		vibeos: 'index.html, xfdesktop-page.js, xfce4-desktop.xml, proc-kernel.mjs, proc-worker.js, the process runtime (vibeos-proc.c), broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
+		vibeos: 'index.html, xfdesktop-page.js, xfce4-desktop.xml, proc-kernel.mjs, kernel-tty.mjs, kernel-fs.mjs, proc-worker.js, the process runtime (vibeos-proc.c), broadway-socket.js, broadway-split.js, dbus-wasm-host.mjs and the Broadway, D-Bus and self-dlsym host code linked into the modules',
 	},
 	// upstream xfce4-settings: the settings manager as a kernel process, which
 	// starts the dialogs as its child processes, with xfconfd's xsettings channel
@@ -1001,6 +1010,15 @@ const stage = (spec) => {
 	const present = (spec.optional ?? []).filter(([name]) => existsSync(join(www, name)) && statSync(join(www, name)).size > 0);
 	const files = [...spec.files, ...present];
 	const known = new Set([...files.map(([name]) => name), ...(spec.optional ?? []).map(([name]) => name), ...spec.ignore]);
+	// a staged module that imports a sibling the runtime does not stage loads
+	// nothing on the site (check-production assets.references): stop the build here
+	const staged = new Set(files.map(([name]) => name));
+	const unresolved = files.filter(([name]) => /\.m?js$/.test(name)).flatMap(([name]) =>
+		[...readFileSync(join(www, name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/([^'"?#]+)['"]/g)].map((m) => m[1]).filter((dep) => !staged.has(dep)).map((dep) => `${name} imports ./${dep}`));
+	if(unresolved.length){
+		process.exitCode = 1;
+		return `stage-native: ERROR ${spec.label}: ${[...new Set(unresolved)].join(', ')}, which the runtime does not stage. List it in the runtime's files in ${self}.`;
+	}
 	const unlisted = readdirSync(www).filter((name) => !known.has(name));
 	if(unlisted.length)console.log(`stage-native: ${spec.www} has files the ${spec.id} runtime does not list, not staged: ${unlisted.join(', ')}`);
 
