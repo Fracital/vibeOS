@@ -142,3 +142,23 @@ test('phased startup is idempotent and never starts disabled services', async ()
 	assert.deepEqual(order,['notifyd']);
 	await runtime.dispose();
 });
+
+test('CLI invocations keep real child identity and never create GUI handles',async()=>{
+	const seen=[];
+	const {runtime,registry}=fixture([descriptor('fastfetch',()=>{throw Error('unexpected GUI startup')},{
+		startup:'on-demand',cli:{names:['fastfetch'],async run(io){
+			seen.push([io.pid,io.argv,io.cwd,io.env.LANG]);
+			await io.stdout(new Uint8Array([42]));return {code:7};
+		}},
+	})],'?native-fastfetch=1');
+	const bytes=[];
+	const invoke={pid:42,argv:['/usr/bin/fastfetch','--json'],cwd:'/tmp',env:{LANG:'C'},stdin:(async function*(){})(),stdout:async b=>bytes.push(...b),stderr:async()=>{},isatty:()=>false,terminalSize:()=>undefined,signal:new AbortController().signal,onSignal:()=>()=>{}};
+	assert.deepEqual(registry.metadata('?native-fastfetch=1')[0].cliNames,['fastfetch']);
+	assert.deepEqual(await runtime.runCli(invoke),{code:7});
+	assert.deepEqual(seen,[[42,invoke.argv,'/tmp','C']]);
+	assert.deepEqual(bytes,[42]);
+	assert.equal(runtime.ready('fastfetch'),false);
+	await assert.rejects(runtime.runCli({...invoke,pid:0}),/allocated kernel PID/);
+	await assert.rejects(runtime.launch(['fastfetch']),/kernel invocation/);
+	await runtime.dispose();
+});

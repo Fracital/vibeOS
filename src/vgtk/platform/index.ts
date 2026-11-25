@@ -29,3 +29,5 @@ export interface PlatformServices {
 }
 
 export * from './choosers';
+
+export * from './cli';
