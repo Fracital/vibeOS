@@ -8,7 +8,7 @@ import type { Line } from '../modules/types';
 const RESET='\x1b[m';
 const sgr=(s:string)=>s?'\x1b['+s+'m':'';
 export interface LogoOptions {type?:string;source?:string;position?:string;printRemaining?:boolean; padding?:{left?:number;right?:number;top?:number;bottom?:number};color?:Record<string,string>;width?:number;height?:number}
-export interface DisplayOptions {brightColor?:boolean;disableLinewrap?:boolean;hideCursor?:boolean;color?:{keys?:string;title?:string;output?:string;separator?:string};key?:{type?:string;paddingLeft?:number;width?:number};constants?:string[];duration?:{abbreviation?:boolean;spaceBeforeUnit?:string};percent?:{type?:number;ndigits?:number;spaceBeforeUnit?:string;width?:number};bar?:{width?:number;charElapsed?:string;charTotal?:string}}
+export interface DisplayOptions {brightColor?:boolean;disableLinewrap?:boolean;hideCursor?:boolean;color?:{keys?:string;title?:string;output?:string;separator?:string};key?:{type?:string;paddingLeft?:number;width?:number};constants?:string[];duration?:{abbreviation?:boolean;spaceBeforeUnit?:string};percent?:{type?:number;ndigits?:number;spaceBeforeUnit?:string;width?:number;green?:number;yellow?:number;colorGreen?:string;colorYellow?:string;colorRed?:string};bar?:{width?:number;charElapsed?:string;charTotal?:string;colorElapsed?:string;colorTotal?:string;colorBorder?:string;borderLeft?:string;borderRight?:string}}
 const native:BuiltinLogo={names:['vibeos'],rows:vibeos,colors:colors.map(String),colorKeys:'96',colorTitle:'94'};
 export async function resolveLogo(guest:Guest,opt:LogoOptions):Promise<BuiltinLogo>{
  const source=opt.source??'vibeos',type=opt.type??'auto';

@@ -21,7 +21,7 @@ for(const browser of ['Chromium','Firefox']){
 	const trace=JSON.parse(readFileSync(path,'utf8'));
 	for(const c of trace.results){
 		total++;
-		const input=c.inputs;
+		const input=c.inputs;let clockIndex=0;
 		const guest={
 			env:{HOME:home,USER:userName,LOGNAME:userName,SHELL:userShell,LANG:'C.UTF-8',XDG_CURRENT_DESKTOP:'XFCE',XDG_CONFIG_HOME:home+'/.config',TERM:'xterm-256color',...c.env},
 			identity:{...c.identity,uid:+uid,userName,fullUserName,homeDir:home+'/',userShell,cwd:home+'/'},
@@ -32,11 +32,12 @@ for(const browser of ['Chromium','Firefox']){
 			statvfs:async path=>input.stats[path],
 			xfconf:async(channel,key)=>trace.settings[channel+':'+key],
 			run:async argv=>argv.join(' ')==='xfce4-session --version'?trace.version:argv[0].endsWith('xfce4-terminal')&&argv[1]==='--version'?trace.terminalVersion:{code:127,stdout:'',stderr:''},
-			now:()=>{if(input.files['/proc/uptime']&&input.clock?.length!==1)throw Error('missing or ambiguous WASM clock sample');return input.clock?.[0]?.ms??input.now;},timezoneOffset:()=>trace.offset,
+			now:()=>{if(!input.clock?.[clockIndex])throw Error('missing WASM clock sample '+clockIndex);return input.clock[clockIndex++].ms;},timezoneOffset:()=>trace.offset,
 		};
 		const r=await ffRun(c.args,guest);
 		const expected=Buffer.from(c.stdout).toString();
 		try{
+			assert.equal(clockIndex,input.clock?.length??0);
 			assert.equal(r.stdout,expected);
 			assert.equal(r.stderr,Buffer.from(c.stderr).toString());
 			assert.equal(r.code,c.status>>8);

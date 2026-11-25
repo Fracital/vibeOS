@@ -3,4 +3,4 @@
 import { type Module, ok, fail } from "../types";
 import { ffDetectLocale } from '../../detection/locale/locale_linux';
 import { failed } from '../../guest';
-export const ffPrintLocale: Module = ({guest}) => {const r=ffDetectLocale(guest);return failed(r)?fail(r.error):ok(r.locale,'Locale',r.locale);};
+export const ffPrintLocale: Module = ({guest}) => {const r=ffDetectLocale(guest);return failed(r)?fail(r.error):ok(r.locale,'Locale',r.locale,{result:r.locale});};

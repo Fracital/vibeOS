@@ -54,8 +54,34 @@ const extraFiles={
 	'/home/user/ff-oracle-logo.txt':'$1Alpha\n$2Beta\n',
 	'/home/user/ff-oracle-config.jsonc':JSON.stringify({logo:{type:'none'},display:{constants:['ok'],color:{keys:'blue'}},modules:[{type:'kernel',key:'K {module-name}',format:'{sysname} {release} {?arch}({arch}){?} {$1}'},{type:'memory',format:'{used} of {total} {percentage}'},{type:'terminal',key:' '}]}),
 };
-const flagsBatch=new URLSearchParams(location.search).get('batch')==='flags';
-const cases=flagsBatch?flagCases:defaultCases;
+const moduleConfig=[
+ {type:'title',format:'{user-name}|{host-name}|{home-dir}|{exe-path}|{user-shell}|{full-user-name}|{user-id}|{pid}|{cwd}'},
+ {type:'os',format:'{sysname}|{name}|{pretty-name}|{id}|{id-like}|{variant}|{variant-id}|{version}|{version-id}|{codename}|{build-id}|{arch}|{kernel-release}'},
+ {type:'host',format:'{family}|{name}|{version}|{sku}|{vendor}|{serial}|{uuid}'},
+ {type:'shell',format:'{process-name}|{exe}|{exe-name}|{version}|{pid}|{pretty-name}|{exe-path}|{tty}'},
+ {type:'display',format:'{width}|{height}|{refresh-rate}|{scaled-width}|{scaled-height}|{name}|{type}|{rotation}|{is-primary}|{physical-width}|{physical-height}|{inch}|{ppi}|{bit-depth}|{hdr-enabled}|{manufacture-year}|{manufacture-week}|{serial}|{platform-api}|{hdr-compatible}|{scale-factor}|{preferred-width}|{preferred-height}|{preferred-refresh-rate}|{dpi}'},
+ {type:'de',format:'{process-name}|{pretty-name}|{version}'},
+ {type:'wm',format:'{process-name}|{pretty-name}|{protocol-name}|{plugin-name}|{version}'},
+ {type:'theme',format:'{theme1}|{theme2}'},{type:'icons',format:'{icons1}|{icons2}'},
+ {type:'font',format:'{font1}|{font2}|{font3}|{font4}|{combined}'},
+ {type:'terminal',format:'{process-name}|{exe}|{exe-name}|{pid}|{pretty-name}|{version}|{exe-path}|{tty}'},
+ {type:'terminalfont',format:'{combined}|{name}|{size}|{styles}'},
+ {type:'cpu',format:'{name}|{vendor}|{cores-physical}|{cores-logical}|{cores-online}|{freq-base}|{freq-max}|{temperature}|{core-types}|{packages}|{march}|{numa-nodes}'},
+ {type:'gpu',format:'{vendor}|{name}|{driver}|{temperature}|{core-count}|{type}|{dedicated-total}|{dedicated-used}|{shared-total}|{shared-used}|{platform-api}|{frequency}|{index}|{dedicated-percentage-num}|{dedicated-percentage-bar}|{shared-percentage-num}|{shared-percentage-bar}|{core-usage-num}|{core-usage-bar}|{memory-type}|{pcie-max-speed}|{pcie-curr-speed}'},
+ {type:'memory',format:'{used}|{total}|{percentage}|{percentage-bar}',percent:{type:3}},
+ {type:'swap',format:'{used}|{total}|{percentage}|{percentage-bar}|{name}'},
+ {type:'disk',format:'{size-used}|{size-total}|{size-percentage}|{files-used}|{files-total}|{files-percentage}|{is-external}|{is-hidden}|{filesystem}|{name}|{is-readonly}|{create-time}|{size-percentage-bar}|{files-percentage-bar}|{days}|{hours}|{minutes}|{seconds}|{milliseconds}|{mountpoint}|{mount-from}|{years}|{days-of-year}|{years-fraction}|{size-free}|{bytes-used}|{bytes-total}'},
+ {type:'locale',format:'{result}'},
+ {type:'uptime',format:'{days}|{hours}|{minutes}|{seconds}|{milliseconds}|{boot-time}|{years}|{days-of-year}|{years-fraction}|{formatted}'}
+];
+extraFiles['/home/user/ff-oracle-modules.jsonc']=JSON.stringify({logo:{type:'none'},modules:moduleConfig});
+const moduleCases=[
+ {id:'module-formats',args:['-c','/home/user/ff-oracle-modules.jsonc'],tty:false,gpu:true,terminalParent:true},
+ {id:'module-formats-tty',args:['-c','/home/user/ff-oracle-modules.jsonc'],tty:true,gpu:true,terminalParent:true},
+];
+const batch=new URLSearchParams(location.search).get('batch');
+const flagsBatch=batch==='flags'||batch==='modules';
+const cases=batch==='modules'?moduleCases:flagsBatch?flagCases:defaultCases;
 
 const results = [];
 const clock = new BroadcastChannel('fastfetch-clock-oracle');

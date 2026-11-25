@@ -143,6 +143,31 @@ and colors, optional modules, complete per-module format arguments and
 non-vibeOS detection branches. Live native process execution and actual
 RGBA comparison are still gated on kernel CLI dispatch/guest services.
 
+## Default module format arguments and exact libc clock arithmetic
+
+The modules oracle uses a real Xfce terminal parent, WebGL fixture and
+guest JSONC configuration with the upstream format argument lists for
+19 modules. All 4/4 Chromium/headed Firefox (pipe and TTY) outputs match.
+The new disk age format case exposed the exact Emscripten clock conversion:
+`Math.round(rawMilliseconds * 1e6)` is stored as i64 nanoseconds, then libc
+truncates it to milliseconds. At 1795647824538 ms the resulting timestamp
+is 1795647824537 ms. The native calculation now duplicates the conversion
+rather than adjusting output or sampling adjacent times. Replay consumes
+each actual imported clock sample in sequence and asserts sample count.
+
+94/94 strict trace comparisons total (44 positive/default + 46 flags +
+4 module format), 18/18 legacy format replay, 11/11 isolated unit tests.
+```sh
+FASTFETCH_TRACE_SUFFIX=-modules node src/xfce/fastfetch/tests/replay-trace.mjs
+node --test src/xfce/fastfetch/tests/{detection,format,time}.test.mjs
+```
+
+Remaining advanced format work: integer vs floating argument distinction
+for conditional formats, configurable fractional precision, more per-module
+options and optional modules, non-vibeOS detector branches, full option
+validation, image logos and comprehensive cell width. No native process or
+RGBA success claimed.
+
 ## Private CLI integration
 
 Merged bc8a7ee into claude/port-fastfetch-integration only. The descriptor

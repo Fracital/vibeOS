@@ -10,4 +10,4 @@ export async function detectWM(guest: import('../../guest').Guest) {
  const name=guest.env.XDG_CURRENT_DESKTOP || guest.env.DESKTOP_SESSION || '';
  return {processName:name,prettyName:name,protocolName:'',pluginName:'',version:''};
 }
-export const ffPrintWM: Module = async ({guest}) => {const r=await detectWM(guest);return r.prettyName?ok(r,'Window Manager',r.prettyName,r):fail('Failed to detect WM');};
+export const ffPrintWM: Module = async ({guest}) => {const r=await detectWM(guest);return r.prettyName?ok(r,'Window Manager',r.prettyName,{ 'process-name':r.processName,'pretty-name':r.prettyName,'protocol-name':r.protocolName,'plugin-name':r.pluginName,version:r.version}):fail('Failed to detect WM');};

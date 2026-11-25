@@ -123,10 +123,14 @@ export async function ffRun(argv: readonly string[], guest: Guest): Promise<Invo
 		if(textError&&r.lines.length===0&&ctx.showErrors)r.lines.push({key:options.key??displayNames[key]??type,text:pipe?textError:'\x1b[1;31m'+textError+'\x1b[m'});
 		for(const line of r.lines){
 			if(line.key!==null){
-				line.key=options.key===undefined?line.key:options.key===' '?' ':ffParseFormatString(options.key,{index:0,icon:'','module-name':line.key},{pipe,env:guest.env,constants:display.constants});
-				line.text=(options.format?ffParseFormatString(options.format,r.args??{},{pipe,env:guest.env,constants:display.constants}):line.text);
+				line.key=options.key===undefined?line.key:options.key===' '?' ':ffParseFormatString(options.key,line.keyArgs??{index:0,icon:'','module-name':line.key},{pipe,env:guest.env,constants:display.constants});
+				line.text=(options.format?ffParseFormatString(options.format,line.args??r.args??{},{pipe,env:guest.env,constants:display.constants}):line.text);
 				line.separator=ctx.separator;
+                if(typeof options.keyColor==='string')line.keyColor=ffParseColor(options.keyColor);
+                if(typeof options.outputColor==='string')line.outputColor=ffParseColor(options.outputColor);
+                if(typeof options.keyWidth==='number')line.keyWidth=options.keyWidth;
 			}
+            else if(line.kind==='title'&&options.format)line.text=(pipe||display.color?.output?'':'\x1b[m')+ffParseFormatString(options.format,r.args??{},{pipe,env:guest.env,constants:display.constants});
 			lines.push(line);
 		}
 	}
