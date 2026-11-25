@@ -134,3 +134,33 @@ test('authority filename follows ICEAUTHORITY and XDG_RUNTIME_DIR before HOME', 
 	await invoke(f,['add','ICE','""','net','cookie','abcd'],'',{HOME:'/home/user',XDG_RUNTIME_DIR:'/run/user/1000',ICEAUTHORITY:'auth'},'/tmp');
 	assert.ok(f.files.has('/tmp/auth'));
 });
+
+test('interactive source consumes chunks without waiting for EOF, prompts before read', async () => {
+	const f = memory(), text = [];
+	let closed = false;
+	const io = {
+		argv:['iceauth','-v'],env:{HOME:'/home/user'},cwd:'/',
+		stdin:async()=>{ throw Error('bulk reader must not be used'); },
+		async *stdinChunks() {
+			try {
+				assert.match(text.join(''),/iceauth> $/);
+				yield new TextEncoder().encode('add ICE "" net cookie ab');
+				yield new TextEncoder().encode('cd\nlist\n');
+				assert.match(text.join(''),/ICE "" net cookie abcd\niceauth> $/);
+				yield new TextEncoder().encode('exit\n');
+				throw Error('exit must not wait for more input');
+			} finally { closed = true; }
+		},
+		isatty:()=>true, stdout:b=>text.push(new TextDecoder().decode(b)),stderr:()=>{},
+	};
+	assert.equal(await runIceAuth(io,f),0);
+	assert.equal(closed,true);
+	assert.equal(readAuthEntries(f.files.get('/home/user/.ICEauthority')).length,1);
+});
+test('source applies the wasm musl fgets buffer size in bytes', async () => {
+	const f=memory();
+	assert.equal((await invoke(f,['source','-'],'list '+'x'.repeat(1017)+'\n')).status,0);
+	const tooLong=await invoke(f,['source','-'],'list '+'x'.repeat(1018)+'\n');
+	assert.equal(tooLong.status,1);
+	assert.match(tooLong.stderr.toString(),/line too long/);
+});

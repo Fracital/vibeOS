@@ -139,14 +139,28 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 			const cmd = args[0];
 			const prefix = () => program + ': ' + source + ':' + line + ':  ';
 			const bad = () => { err(prefix() + 'bad "' + cmd + '" command line\n'); return 1; };
-			const open = async (name: string) => {
+			const openStream = async (name: string): Promise<AsyncIterable<Uint8Array> | undefined> => {
 				if (name === '-') {
 					if (usedStdin) { err(prefix() + cmd + ':  stdin already in use\n'); return; }
 					usedStdin = true;
-					return io.stdin();
+					if (io.stdinChunks) return io.stdinChunks();
+					return (async function* () { yield await io.stdin(); })();
 				}
-				try { return await fs.readFile(guestPath(io.cwd,name)); }
-				catch { err(prefix() + cmd + ':  unable to open file ' + name + '\n'); }
+				try {
+					const bytes = await fs.readFile(guestPath(io.cwd,name));
+					return (async function* () { yield bytes; })();
+				} catch { err(prefix() + cmd + ':  unable to open file ' + name + '\n'); }
+			};
+			const open = async (name: string) => {
+				const chunks = await openStream(name);
+				if (!chunks) return;
+				const parts: Uint8Array[] = [];
+				let length = 0;
+				for await (const chunk of chunks) { parts.push(chunk); length += chunk.length; }
+				const bytes = new Uint8Array(length);
+				let pos = 0;
+				for (const part of parts) { bytes.set(part,pos); pos += part.length; }
+				return bytes;
 			};
 			const full = table.find(([name,min]) => cmd.length >= min && name.startsWith(cmd))?.[0];
 			switch (full) {
@@ -234,18 +248,40 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 				case 'source': {
 					if (args.length !== 2 || !args[1]) return bad();
 					const name = args[1], src = name==='-'?'(stdin)':name;
-					const bytes = await open(name);
-					if (!bytes) return 1;
-					const lines = decode(bytes).split('\n');
-					let errors = 0;
-					for (let i=0; i<lines.length && !done && !io.signal?.aborted; i++) {
-						if (i === lines.length-1 && !lines[i]) break;
-						if (verbose && name==='-' && io.isatty(0)) out('iceauth> ');
-						if (lines[i].startsWith('#')) continue;
-						if (i===lines.length-1 || lines[i].length >= 8191) { err(program + ': ' + src + ':' + (i+1) + ':  line too long\n'); errors++; break; }
-						const words = lines[i].trim().split(/[ \t\r\f\v]+/).filter(Boolean);
-						errors += await processCommand(src,i+1,words);
-					}
+					const stream = await openStream(name);
+					if (!stream) return 1;
+					const iterator = stream[Symbol.asyncIterator]();
+					let errors = 0, lineno = 0, at = 0, ended = false;
+					let chunk: Uint8Array = new Uint8Array();
+					try {
+						while (!done && !io.signal?.aborted) {
+							if (verbose && name==='-' && io.isatty(0)) out('iceauth> ');
+							const buffer = new Uint8Array(1023); // musl/Emscripten BUFSIZ - 1
+							let length = 0;
+							while (length < buffer.length) {
+								if (at === chunk.length) {
+									if (ended) break;
+									const next = await iterator.next();
+									if (next.done) { ended = true; break; }
+									chunk = next.value;
+									at = 0;
+									continue;
+								}
+								const byte = chunk[at++];
+								buffer[length++] = byte;
+								if (byte === 10) break;
+							}
+							if (!length) break;
+							lineno++;
+							const bytes = buffer.subarray(0,length);
+							const nul = bytes.indexOf(0);
+							const line = decode(nul < 0 ? bytes : bytes.subarray(0,nul));
+							if (!line.length || line[0] === '#') continue;
+							if (!line.endsWith('\n')) { err(program + ': ' + src + ':' + lineno + ':  line too long\n'); errors++; break; }
+							const words = line.slice(0,-1).trim().split(/[ \t\r\f\v]+/).filter(Boolean);
+							errors += await processCommand(src,lineno,words);
+						}
+					} finally { await iterator.return?.(); }
 					return errors;
 				}
 				case 'exit': done = true; return 0;

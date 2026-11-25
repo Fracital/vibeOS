@@ -5,6 +5,9 @@ export interface CommandIO {
 	env: Readonly<Record<string, string>>;
 	cwd: string;
 	stdin(): Promise<Uint8Array>;
+	// A real terminal/pipe supplies chunks; the bulk reader is used when
+	// the command is invoked with already-closed stdin.
+	stdinChunks?(): AsyncIterable<Uint8Array>;
 	stdout(bytes: Uint8Array): void;
 	stderr(bytes: Uint8Array): void;
 	isatty(fd: 0 | 1 | 2): boolean;
