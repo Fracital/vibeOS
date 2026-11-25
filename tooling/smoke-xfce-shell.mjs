@@ -1,5 +1,5 @@
 // Real Chromium verification of the native XFCE shell. The full build's
-// first paint is a plain boot state, not the legacy panels. It then checks
+// first paint is the boot screen, not the legacy panels. It then checks
 // the native panel, xfdesktop, an HTML window in the native tasklist, menu
 // labels, and restoration of the legacy shell after session death.
 // The lite build and the embedded desktop keep the legacy shell.
@@ -220,7 +220,7 @@ const observerSource = `(() => {
 			legacyPanels: panels.filter(visible).length,
 			applications: visible(document.querySelector('.vo-applications')),
 			wallpaper: visible(document.querySelector('.vo-wallpaper')),
-			boot: visible(document.querySelector('.vo-boot')),
+			boot: visible(document.querySelector('#vo-loader')),
 			nativeShell: document.querySelector('#vibeos-root')?.dataset.nativeShell ?? '',
 			nativeFrames: frames.length,
 			visibleNativeFrames: frames.filter(visible).length,
@@ -438,6 +438,7 @@ const checkLite = async () => {
 	const state = await legacyState();
 	assert.ok(state.panels > 0 && state.applications && state.wallpaper, `lite keeps the visible legacy shell: ${JSON.stringify(state)}`);
 	assert.equal(state.nativeFrames, 0, 'lite starts no native session frame');
+	assert.equal(await tab.eval('!!document.getElementById("vo-loader")'), false, 'lite has no boot screen');
 	const nativeApps = await tab.eval('window.vibeosApps.list().filter(app => /native/i.test(app.id + " " + app.name)).map(app => app.id)');
 	assert.deepEqual(nativeApps, [], 'lite has no native application entries');
 	pass(`lite keeps the legacy panel, Applications button and wallpaper, starts no native session and lists no native applications; screenshot ${await tab.shot('90-lite.png')}`);
@@ -449,11 +450,11 @@ const checkFirstPaint = async () => {
 	assert.equal(first.legacyPanels, 0, 'the full build does not show the legacy panels at the first paint');
 	assert.equal(first.applications, false, 'the legacy Applications button is not the first paint');
 	assert.equal(first.wallpaper, false, 'the legacy wallpaper is not the first paint');
-	assert.equal(first.boot, true, 'a plain boot status is visible while the native shell starts');
+	assert.equal(first.boot, true, 'the boot screen is visible while the native shell starts');
 	assert.ok(first.nativeShell === 'booting' || first.nativeShell === 'starting', `boot state, not the legacy shell: ${first.nativeShell}`);
 	assert.equal(first.visibleNativeFrames, 0, 'no native shell covers the first desktop paint');
 	assert.deepEqual(await workarea(), {top: 0, right: 0, bottom: 0, left: 0}, 'the boot state does not reserve a fake panel');
-	pass(`plain boot status at the first desktop paint (${first.at.toFixed(1)} ms), with no legacy panel, Applications button, wallpaper or visible native frame; screenshot ${await tab.shot('01-boot-state.png')}`);
+	pass(`boot screen at the first desktop paint (${first.at.toFixed(1)} ms), with no legacy panel, Applications button, wallpaper or visible native frame; screenshot ${await tab.shot('01-boot-state.png')}`);
 };
 
 const runBaseline = async () => {
@@ -508,6 +509,8 @@ const runNativeSuite = async () => {
 	assert.equal(legacy.wallpaper, false, 'native takeover hides the legacy wallpaper');
 	assert.equal(legacy.desktopIcons, false, 'native takeover hides legacy desktop icons');
 	assert.equal(legacy.menu, false, 'native takeover leaves no legacy Applications Menu open');
+	// the boot screen fades off the painted shell (0.35 s) and is then removed
+	await poll('the boot screen to go after takeover', () => tab.eval('!!document.getElementById("vo-loader")'), (present) => !present, T(5000));
 	const panels = processes.tops.filter((top) => top.type_hint === DOCK && top.visible);
 	assert.equal(panels.length, 2, 'exactly the two upstream default panels');
 	assert.ok(nativePanel(processes.tops).width >= width - 1, 'the native top panel spans the viewport');

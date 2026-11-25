@@ -220,9 +220,19 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const applicationMenu = create('nav', 'vo-application-menu');
 	applicationMenu.setAttribute('aria-label', 'Applications');
 	applicationMenu.hidden = true;
-	const bootStatus = create('p', 'vo-boot', 'Starting the desktop');
-	bootStatus.setAttribute('role', 'status');
-	root.append(wallpaper, windowsLayer, panel, applicationMenu, bootStatus);
+	root.append(wallpaper, windowsLayer, panel, applicationMenu);
+	// The boot screen in the full build's page (src/pages/index.astro) covers the
+	// desktop from the first paint and fades off once data-native-shell leaves
+	// booting and starting. It is removed after that fade, so a later state
+	// change (a native shell that ends, or a second start) never shows it again.
+	const loader = document.getElementById('vo-loader');
+	if(loader){
+		if(!nativeEnabled)loader.remove();
+		else loader.addEventListener('transitionend', event => {
+			if(event.target !== loader || event.propertyName !== 'opacity')return;
+			if(root.dataset.nativeShell === 'native' || root.dataset.nativeShell === 'legacy')loader.remove();
+		});
+	}
 	// Xfce intelligently hides a panel when another window overlaps it, not
 	// merely because that window has focus. The panel manager measures every
 	// panel from its untransformed geometry so hiding does not oscillate.
@@ -1387,10 +1397,13 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			nativeShellChanged();
 		}else if(state === 'failed' || state === 'ended')legacyShell();
 	});
-	// the boot status is not the desktop. A native start that has not painted a
-	// panel and the desktop by then (a slow network, a stalled step) shows the
-	// HTML shell, and the native shell still replaces it once it paints.
-	const bootFallbackMs = 15000;
+	// The boot screen stays until the native panel and desktop paint, however
+	// long a cold start takes (12 to 22 s in Firefox on a busy host, more on a
+	// slow network). A start that has not painted them by this deadline is
+	// treated as stalled (a client that never connects to broadwayd was seen
+	// under ?kernel=c): the HTML shell shows, and the native shell still
+	// replaces it if it paints later.
+	const bootFallbackMs = 45000;
 	const showHtmlShellWhileNativeStarts = (): void => {
 		if(nativeShellActive || bootFallback)return;
 		if(root.dataset.nativeShell !== 'booting' && root.dataset.nativeShell !== 'starting')return;

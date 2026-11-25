@@ -8,18 +8,26 @@ windows. The lite build and an embedded desktop always keep the legacy shell.
 ## Startup and ownership
 
 On the full build, `bootDesktop()` does not present the legacy panels. The
-first paint is a plain boot status ("Starting the desktop") on the desktop
-background. The legacy panels, wallpaper and icons are in the page but hidden.
-They are not a second panel, and they are not what a working full build shows.
+first paint is the boot screen: the vibeOS emblem, its name and an
+indeterminate progress bar on a dark teal gradient. It is static markup with
+inline CSS in `src/pages/index.astro` (full build only), so it paints before
+any script or stylesheet loads, and only transform and opacity animate, which
+the compositor keeps running while the page's scripts hold the main thread.
+It covers everything under it, HTML windows opened during boot included. The
+legacy panels, wallpaper and icons are in the page but hidden. They are not a
+second panel, and they are not what a working full build shows.
 
 Native startup is asynchronous and runs only after the applications folder has
 been synchronized to the shared file system. Garcon has no file monitor in this
 runtime, so starting the panel earlier would give it an incomplete Applications
-Menu. When xfce4-panel and xfdesktop have both painted, the boot status goes
-away and those real surfaces are the desktop. If the native session fails to
-start, the legacy shell becomes visible. That is the failure path. The lite
-build and an embedded desktop have no native runtime, so they show the legacy
-shell immediately.
+Menu. When xfce4-panel and xfdesktop have both painted, `data-native-shell`
+becomes `native`, and the boot screen fades off the painted surfaces in 0.35 s
+and is removed from the page. If the native session fails to start, or has not
+painted a panel and the desktop after 45 s (`bootFallbackMs` in
+`src/dom/desktop.ts`), the boot screen fades off the legacy shell instead. That
+is the failure path; a stalled native shell that paints later still takes over.
+The lite build and an embedded desktop have no native runtime and no boot
+screen, so they show the legacy shell immediately.
 
 `startNativeShell()` in `src/dom/nativeSession.ts` starts one xfdesktop and one
 xfce4-panel with `nativeOnly` in the existing `/native/session/` runtime. They
@@ -209,12 +217,12 @@ VIBEOS_SHELL_SCRATCH=/tmp/claude-1000/-home-dev-src-vibeos/9671494b-64d1-4171-a8
 `--baseline` runs only the first-paint, pre-takeover window and lite checks.
 This is useful while native takeover is being implemented. The full run checks:
 
-1. a plain boot status at the first desktop paint, with no legacy panel,
+1. the boot screen at the first desktop paint, with no legacy panel,
    Applications button or wallpaper, and no fake panel strut;
 2. the HTML windowtest demo (`spicy!`) opened before takeover, with its title,
    icon and workarea;
-3. native panel and xfdesktop takeover, legacy shell hiding, native panel
-   workarea and unchanged pre-existing window geometry;
+3. native panel and xfdesktop takeover, legacy shell hiding, the boot screen
+   removed, native panel workarea and unchanged pre-existing window geometry;
 4. the pre-takeover window appearing once in the native tasklist with its real
    title and icon;
 5. Super opening the native menu, not the hidden legacy menu;
