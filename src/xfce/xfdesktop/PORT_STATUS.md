@@ -23,11 +23,38 @@ a C arithmetic oracle is evidence of full session parity.
 
 | Gate | Status |
 | --- | --- |
-| Shell smoke with native-xfdesktop=1, Chromium/Firefox | Blocked on production port-vgtk hooks |
-| Session smoke with native-xfdesktop=1, Chromium/Firefox | Blocked on production port-vgtk hooks |
-| GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Blocked on production port-vgtk hooks |
-| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Not done; actual native host unavailable |
-| Actual wasm reference capture | Failed on pre-reference dist (Chromium 1x, desktop surface 1x1, upstream width > 0 assertion); frozen ref-aefc3ef capture pending |
+| Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
+| Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
+| GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Not run; actual native host available. |
+| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/8 desktop/root-menu pairs exact. Other states pending. |
+| Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
+
+### First real capture matrix (2026-11-25)
+
+Frozen read-only reference: `/home/dev/src/vibeos/.parity/ref-aefc3ef`,
+master `aefc3ef`, immutable manifest SHA256
+`ba31ca3fe55e1c02e5136d3452527a1d9ec179ddeb14d98c8a2576689e501db2`.
+Private candidate build: `8f83bb4` (includes production vgtk hooks through
+`03db6b2`, D-Bus files from `dc371d4`, frozen reference wasm assets).
+Native candidate has no xfdesktop wasm process. Welcome closed by real
+pointer input; both menus verified open. No normalization or masks.
+
+| Browser | Surface | Equal / total pixels | Differing pixels |
+| --- | --- | ---: | ---: |
+| Chromium 1x | Desktop | 968122 / 1024000 | 55878 |
+| Chromium 1x | Root menu | 923332 / 1024000 | 100668 |
+| Chromium 2x | Desktop | 3948339 / 4096000 | 147661 |
+| Chromium 2x | Root menu | 3759458 / 4096000 | 336542 |
+| Firefox 1x | Desktop | 874565 / 1024000 | 149435 |
+| Firefox 1x | Root menu | 835076 / 1024000 | 188924 |
+| Firefox 2x | Desktop | 3775951 / 4096000 | 320049 |
+| Firefox 2x | Root menu | 3599242 / 4096000 | 496758 |
+
+0 of 8 captured states exact. Original PNGs, metadata and difference
+images in private `.parity/xfdesktop-session-captures/`. Earlier welcome
+screenshots did not open a menu; retained under `initial-welcome/` but not
+counted. Subsequent icon-order and alignment fixes are not included in
+this build. Clock/panel pixels were not masked; all differences count.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
 then backdrop manager/cycler, file utils and other definitions in the source
