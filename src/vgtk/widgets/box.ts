@@ -1,0 +1,63 @@
+// GTK gtk/gtkbox.c, f90db0289333c52b86b08060d6c5ee49742adb28.
+// Common layout uses flexbox; exact size allocation beyond natural sizes is pending.
+import { GtkContainer } from './container';
+import type { GtkWidget, WidgetProperties, Orientation } from './widget';
+
+interface Packing { end: boolean; expand: boolean; fill: boolean; padding: number }
+export class GtkBox extends GtkContainer {
+	private readonly packing = new Map<GtkWidget, Packing>();
+
+	constructor(properties: WidgetProperties = {}) {
+		super({ orientation: 'horizontal', spacing: 0, homogeneous: false, ...properties }, 'box');
+		this.element.style.display = 'flex';
+		this.layout();
+	}
+	private layout(): void {
+		const vertical = this.getProperty<Orientation>('orientation') === 'vertical';
+		const homogeneous = this.getProperty<boolean>('homogeneous');
+		this.element.style.flexDirection = vertical ? 'column' : 'row';
+		this.element.style.gap = this.getProperty<number>('spacing') + 'px';
+		this.element.classList.toggle('vertical', vertical);
+		this.element.classList.toggle('horizontal', !vertical);
+		const start = this.children.filter(child => !this.packing.get(child)?.end);
+		const end = this.children.filter(child => this.packing.get(child)?.end).reverse();
+		const ordered = [...start, ...end];
+		for (const child of ordered) {
+			const pack = this.packing.get(child) ?? { end: false, expand: false, fill: true, padding: 0 };
+			const style = child.element.style;
+			style.flexGrow = homogeneous || pack.expand ? '1' : '0';
+			style.flexShrink = '0';
+			style.flexBasis = homogeneous ? '0px' : 'auto';
+			style.alignSelf = pack.fill ? 'stretch' : 'center';
+			style.marginInlineStart = child.getProperty<number>('margin-start') + (vertical ? 0 : pack.padding) + 'px';
+			style.marginInlineEnd = child.getProperty<number>('margin-end') + (vertical ? 0 : pack.padding) + 'px';
+			style.marginTop = child.getProperty<number>('margin-top') + (vertical ? pack.padding : 0) + 'px';
+			style.marginBottom = child.getProperty<number>('margin-bottom') + (vertical ? pack.padding : 0) + 'px';
+			this.element.append(child.element);
+		}
+		if (end.length && !homogeneous && !ordered.some(child => this.packing.get(child)?.expand)) {
+			if (vertical) end[0].element.style.marginTop = 'auto';
+			else end[0].element.style.marginInlineStart = 'auto';
+		}
+	}
+	protected override propertyChanged(name: string, value: unknown): void {
+		super.propertyChanged(name, value);
+		if (['orientation', 'spacing', 'homogeneous'].includes(name)) this.layout();
+	}
+	private pack(child: GtkWidget, end: boolean, expand: boolean, fill: boolean, padding: number): void {
+		super.add(child);
+		this.packing.set(child, { end, expand, fill, padding });
+		this.layout();
+	}
+	packStart(child: GtkWidget, expand = false, fill = true, padding = 0): void { this.pack(child, false, expand, fill, padding); }
+	packEnd(child: GtkWidget, expand = false, fill = true, padding = 0): void { this.pack(child, true, expand, fill, padding); }
+	override add(child: GtkWidget): void { this.packStart(child); }
+	override remove(child: GtkWidget): void { super.remove(child); this.packing.delete(child); this.layout(); }
+	reorderChild(child: GtkWidget, position: number): void {
+		const index = this.children.indexOf(child);
+		if (index < 0) return;
+		this.children.splice(index, 1);
+		this.children.splice(position < 0 ? this.children.length : position, 0, child);
+		this.layout();
+	}
+}
