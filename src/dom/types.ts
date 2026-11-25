@@ -184,6 +184,10 @@ export interface StompControllerInstance {
 	frames: StompFrame[];
 	wait(): Promise<void>;
 	createFrame(element: HTMLIFrameElement): StompFrame;
+	// the controller's transport (epoxy over wisp): the origin's answer, not a proxied one
+	transport: {
+		request(remote: URL, method: string, body: BodyInit | null, headers: [string, string][], signal?: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> | null; headers: HeadersInit; status: number; statusText: string }>;
+	};
 }
 
 // a tab of the page that hosts the desktop: its live frame element and what it shows. The
