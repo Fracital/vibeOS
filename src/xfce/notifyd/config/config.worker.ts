@@ -95,8 +95,8 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 			switch (message.type) {
 				case 'ready':
 					await publishConfig(); await publishDaemon(); await publishApplications();
-					const names = ['window-close-symbolic', 'help-browser', 'dialog-information-symbolic', 'view-refresh-symbolic', 'edit-clear-symbolic', 'checkbox-checked-symbolic', 'edit-clear'];
-					const sizes = [16, 16, 16, 16, 16, 16, 48];
+					const names = ['window-close-symbolic', 'help-browser', 'dialog-information-symbolic', 'view-refresh-symbolic', 'edit-clear-symbolic', 'checkbox-checked-symbolic', 'edit-delete-symbolic', 'edit-clear'];
+					const sizes = [16, 16, 16, 16, 16, 16, 16, 48];
 					const iconEntries = await Promise.all(names.map(async (name, i) => [name, await assets.icon(name, sizes[i])]));
 					ctx.send('icons', Object.fromEntries(iconEntries));
 					await history.refresh().catch(report); await historyPending; break;

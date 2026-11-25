@@ -69,7 +69,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	info.getContentArea().packStart(infoContent, true, true);
 	dnd.add(info); plug.packStart(dnd);
 	const stack = new gtk.GtkStack({ ...visible, name: 'stack', 'transition-type': 'slide-left-right' });
-	const switcher = new gtk.GtkStackSwitcher({ ...visible, name: 'stack_switcher', 'margin-start': 12, 'margin-end': 12, stack });
+	const switcher = new gtk.GtkStackSwitcher({ ...visible, name: 'stack_switcher', halign: 'center', 'margin-start': 12, 'margin-end': 12, stack });
 	plug.packStart(switcher, false, false); plug.packStart(stack, true, true);
 	stack.element.style.minHeight = '0';
 
@@ -280,8 +280,8 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		const unread = history.entries.filter(row => ids.includes(row.id) && !row.isRead).map(row => row.id);
 		if (!ids.length) return;
 		const popup = new gtk.GtkMenu({ ...visible }); menu = popup;
-		const read = new gtk.GtkMenuItem({ ...visible, label: unread.length > 1 ? 'Mark ' + unread.length + ' log entries read' : 'Mark log entry read', sensitive: unread.length > 0 });
-		const del = new gtk.GtkMenuItem({ ...visible, label: ids.length > 1 ? 'Delete ' + ids.length + ' log entries' : 'Delete log entry' });
+		const read = new gtk.GtkImageMenuItem({ ...visible, 'icon-name': 'checkbox-checked-symbolic', src: assetUrls.get('checkbox-checked-symbolic') ?? '', label: unread.length > 1 ? 'Mark ' + unread.length + ' log entries read' : 'Mark log entry read', sensitive: unread.length > 0 });
+		const del = new gtk.GtkImageMenuItem({ ...visible, 'icon-name': 'edit-delete-symbolic', src: assetUrls.get('edit-delete-symbolic') ?? '', label: ids.length > 1 ? 'Delete ' + ids.length + ' log entries' : 'Delete log entry' });
 		read.connect('activate', () => context.send('history-read', { ids: unread }));
 		del.connect('activate', () => context.send('history-delete', { ids }));
 		popup.append(read); popup.append(del);
