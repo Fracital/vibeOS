@@ -131,6 +131,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	if(!root)throw new Error('Missing desktop root');
 	if(root.dataset.booted === 'true')return null;
 	root.dataset.booted = 'true';
+	performance.mark('vibeos:desktop-boot');
 	// the full build does not present the HTML panels. They stay in the page
 	// for a failed native start, hidden until that failure.
 	root.dataset.nativeShell = nativeEnabled ? 'booting' : 'legacy';
@@ -884,53 +885,86 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// (bootFallbackMs below). The native shell still takes over once it paints.
 	let bootFallback = false;
 	let bootFallbackTimer = 0;
+	// a painted panel and desktop are a usable shell. Another shell surface
+	// (a second panel) that maps with them gets this long to paint as well,
+	// so it does not pop in a moment later, but it cannot hold the takeover.
+	const shellCompanionWaitMs = 1000;
+	let companionTimer = 0;
+	let companionWaited = false;
 	const maybeTakeOver = (): void => {
 		if(nativeShellActive || !nativeShellPreparing)return;
 		const surfaces = [...shellSurfaces.values()];
 		if(!surfaces.some(record => record.painted && record.surface.kind === 'desktop'))return;
 		if(!surfaces.some(record => record.painted && record.surface.kind === 'panel'))return;
-		if(surfaces.some(record => !record.painted))return;
+		if(!companionWaited && surfaces.some(record => !record.painted)){
+			companionTimer ||= window.setTimeout(() => {
+				companionWaited = true;
+				maybeTakeOver();
+			}, shellCompanionWaitMs);
+			return;
+		}
+		window.clearTimeout(companionTimer);
 		window.clearTimeout(bootFallbackTimer);
 		if(bootFallback)dismissMenus();
 		bootFallback = false;
 		nativeShellActive = true;
 		root.dataset.nativeShell = 'native';
+		performance.mark('vibeos:shell-native');
 		applyWorkarea(nativePanelWorkarea());
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 	};
+	// the next frame, or a short timeout where frames do not come (a hidden or
+	// throttled page), so a check never waits on rendering alone
+	const nextFrame = (): Promise<void> => new Promise(resolve => {
+		const timer = window.setTimeout(resolve, 100);
+		requestAnimationFrame(() => {
+			window.clearTimeout(timer);
+			resolve();
+		});
+	});
 	const checkShellPaint = async (key: string, record: ShellSurfaceRecord): Promise<void> => {
-		// a mapped canvas can still be transparent until its first Broadway frame.
-		// Keep the legacy shell until both kinds have actual painted pixels.
+		// a mapped canvas can still be transparent until its first Broadway frame
+		// (xfce4-panel maps its window seconds before it draws). Check until it
+		// paints or goes away: a slow client must not be given up on.
 		const unreadable = (): void => {
 			// pixels that cannot be read (no 2d context, or getImageData throws)
 			// cannot prove a paint, and must not hold the boot status either
 			record.painted = true;
 			maybeTakeOver();
 		};
-		for(let frame = 0; frame < 600; frame++){
-			await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-			if(shellSurfaces.get(key) !== record || !record.surface.canvas.isConnected)return;
-			const canvas = record.surface.canvas;
-			if(canvas.width < 1 || canvas.height < 1)continue;
-			try {
-				const context = canvas.getContext('2d');
-				if(!context){
+		const began = performance.now();
+		try {
+			for(;;){
+				await nextFrame();
+				// every frame at first, then a few times a second
+				if(performance.now() - began > 3000)await new Promise(resolve => window.setTimeout(resolve, 200));
+				if(shellSurfaces.get(key) !== record || !record.surface.canvas.isConnected)return;
+				const canvas = record.surface.canvas;
+				if(canvas.width < 1 || canvas.height < 1)continue;
+				try {
+					const context = canvas.getContext('2d');
+					if(!context){
+						unreadable();
+						return;
+					}
+					for(const [px, py] of [[0, 0], [0.5, 0.5], [0.9, 0.1], [0.1, 0.9]]){
+						const x = Math.min(canvas.width - 1, Math.floor(canvas.width * px));
+						const y = Math.min(canvas.height - 1, Math.floor(canvas.height * py));
+						if(context.getImageData(x, y, 1, 1).data[3] === 0)continue;
+						performance.mark('vibeos:shell-painted-' + record.surface.kind);
+						record.painted = true;
+						maybeTakeOver();
+						return;
+					}
+				} catch {
 					unreadable();
 					return;
 				}
-				for(const [px, py] of [[0, 0], [0.5, 0.5], [0.9, 0.1], [0.1, 0.9]]){
-					const x = Math.min(canvas.width - 1, Math.floor(canvas.width * px));
-					const y = Math.min(canvas.height - 1, Math.floor(canvas.height * py));
-					if(context.getImageData(x, y, 1, 1).data[3] === 0)continue;
-					record.painted = true;
-					maybeTakeOver();
-					return;
-				}
-			} catch {
-				unreadable();
-				return;
 			}
+		} finally {
+			// a later update of the surface checks it again
+			record.checking = false;
 		}
 	};
 	const onGtkShellSurface = (surface: GtkWmShellSurfaceInfo): void => {
@@ -942,6 +976,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 		let record = shellSurfaces.get(key);
 		if(!record){
+			performance.mark('vibeos:shell-mapped-' + surface.kind);
 			record = {surface, painted: false, checking: false};
 			shellSurfaces.set(key, record);
 		}else record.surface = surface;
@@ -954,6 +989,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	const legacyShell = (): void => {
 		window.clearTimeout(bootFallbackTimer);
+		window.clearTimeout(companionTimer);
+		companionTimer = 0;
+		companionWaited = false;
 		bootFallback = false;
 		nativeShellPreparing = false;
 		nativeShellActive = false;
@@ -967,6 +1005,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	window.addEventListener('vibeos:native-shell-state', event => {
 		const state = (event as CustomEvent<unknown>).detail;
 		if(state === 'starting'){
+			performance.mark('vibeos:shell-starting');
 			nativeShellPreparing = true;
 			// the HTML shell shown after the boot deadline stays until the takeover
 			if(!bootFallback)root.dataset.nativeShell = 'starting';
@@ -983,6 +1022,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(root.dataset.nativeShell !== 'booting' && root.dataset.nativeShell !== 'starting')return;
 		bootFallback = true;
 		root.dataset.nativeShell = 'legacy';
+		performance.mark('vibeos:shell-fallback');
 		applyWorkarea(legacyWorkarea);
 		gtkWmLayoutChanged();
 		nativeShellChanged();
@@ -1515,9 +1555,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	window.setInterval(refreshClock, 15000);
 	const bootNativeShell = async (): Promise<void> => {
 		try {
+			// the session page, its kernel attach, xfconfd and xfce4-notifyd do
+			// not read the applications folder: start them while it is written.
+			// Only the shell's programs wait for it (startNativeShell). A failed
+			// early start is reported by startNativeShell, which tries again.
+			void import('./nativeSession').then(nativeSession => nativeSession.startNativeSession(api)).catch(() => {});
 			const nativeApplications = await import('./nativeApplications');
 			await nativeApplications.installNativeApplications(api);
+			performance.mark('vibeos:shell-apps-installed');
 			await vibeosAppsApi.synced();
+			performance.mark('vibeos:shell-synced');
 			const nativeSession = await import('./nativeSession');
 			await nativeSession.startNativeShell(api);
 		} catch(error) {
