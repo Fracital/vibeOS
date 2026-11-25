@@ -37,3 +37,14 @@ test('selection, tag range movement, nested user actions',()=>{
 	b.getTagTable().remove(tag);assert.deepEqual(b.tagsAt(b.getIterAtOffset(1)),[]);
 	b.dispose();
 });
+
+test('Pango paragraph delimiters preserve character and UTF-8 offsets',()=>{
+	const b=new GtkTextBuffer({text:'a\r\nb\rc\u2029d\n'});
+	assert.equal(b.getLineCount(),5);
+	assert.deepEqual([0,1,2,3,4].map(i=>b.getIterAtLine(i).getOffset()),[0,3,5,7,9]);
+	assert.equal(b.getIterAtOffset(2).getLine(),0);
+	assert.equal(b.getIterAtOffset(3).getLine(),1);
+	assert.equal(b.getIterAtLineOffset(2,20).getOffset(),6);
+	assert.equal(b.getIterAtOffset(7).getLineIndex(),0);
+	b.dispose();
+});

@@ -28,6 +28,20 @@ export class GtkTextMark extends GObject {
 	getLeftGravity():boolean{return this.leftGravity;}
 	getDeleted():boolean{return this.deleted;}
 }
+/** Pango paragraph boundaries used by GtkTextBTree: CRLF is one delimiter. */
+export interface TextParagraph {start:number;end:number;next:number}
+export function textParagraphs(chars:readonly string[]):TextParagraph[]{
+	const result:TextParagraph[]=[];
+	let start=0;
+	for(let i=0;i<chars.length;i++){
+		const ch=chars[i];
+		if(ch!=='\r'&&ch!=='\n'&&ch!=='\u2029')continue;
+		const next=i+(ch==='\r'&&chars[i+1]==='\n'?2:1);
+		result.push({start,end:i,next});start=next;i=next-1;
+	}
+	result.push({start,end:chars.length,next:chars.length});
+	return result;
+}
 export class GtkTextIter {
 	constructor(readonly buffer:GtkTextBuffer,private offset:number,private stamp=buffer.revision){}
 	/** Buffer mutation revalidates only the iterators supplied to that operation. */
@@ -84,19 +98,17 @@ export class GtkTextBuffer extends GObject {
 	}
 	getTagTable():GtkTextTagTable{return this.table;}
 	getCharCount():number{return this.text.length;}
-	getLineCount():number{return this.text.filter(c=>c==='\n').length+1;}
+	getLineCount():number{return textParagraphs(this.text).length;}
 	charAt(offset:number):string{return this.text[offset]??'\0';}
-	lineForOffset(offset:number):number{return this.text.slice(0,offset).filter(c=>c==='\n').length;}
+	lineForOffset(offset:number):number{const paragraphs=textParagraphs(this.text);let line=0;while(line+1<paragraphs.length&&paragraphs[line+1].start<=offset)line++;return line;}
 	getIterAtOffset(offset:number):GtkTextIter{return new GtkTextIter(this,offset<0?this.text.length:Math.min(this.text.length,Math.max(0,Math.trunc(offset))));}
 	getIterAtLine(line:number):GtkTextIter{
-		if(line<=0)return this.getStartIter();
-		let remaining=Math.trunc(line);
-		for(let i=0;i<this.text.length;i++)if(this.text[i]==='\n'&&--remaining===0)return this.getIterAtOffset(i+1);
-		return this.getEndIter();
+		const paragraphs=textParagraphs(this.text);
+		return this.getIterAtOffset(paragraphs[Math.max(0,Math.trunc(line))]?.start??this.text.length);
 	}
 	getIterAtLineOffset(line:number,offset:number):GtkTextIter{
-		const start=this.getIterAtLine(line).getOffset(),end=this.text.indexOf('\n',start);
-		return this.getIterAtOffset(Math.min(start+Math.max(0,offset),end<0?this.text.length:end));
+		const paragraph=textParagraphs(this.text)[Math.max(0,Math.trunc(line))];
+		return this.getIterAtOffset(paragraph?Math.min(paragraph.start+Math.max(0,offset),paragraph.end):this.text.length);
 	}
 	getStartIter():GtkTextIter{return this.getIterAtOffset(0);}
 	getEndIter():GtkTextIter{return this.getIterAtOffset(-1);}

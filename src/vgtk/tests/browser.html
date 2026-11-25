@@ -396,6 +396,14 @@ try {
 	textView.setProperty('editable',false);
 	textView.textElement.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertText',data:'X',cancelable:true,bubbles:true}));
 	assert(buffer.getText()==='A😀ZB','textview readonly rejects user edit');
+	const paraBuffer=new GtkTextBuffer({text:'First\r\nSecond\u2029'});
+	const paraView=new GtkTextView({buffer:paraBuffer,visible:true,editable:false});box.add(paraView);
+	const paraTag=paraBuffer.createTag('para',{'left-margin':12,'pixels-above-lines':5,justification:'center'});
+	paraBuffer.applyTag(paraTag,paraBuffer.getIterAtOffset(0),paraBuffer.getIterAtOffset(1));
+	await Promise.resolve();
+	const paragraphs=paraView.textElement.querySelectorAll('.g-text-paragraph');
+	assert(paragraphs.length===3&&paragraphs[0].style.marginLeft==='12px'&&paragraphs[0].style.paddingTop==='5px'&&paragraphs[0].style.textAlign==='center'&&paragraphs[1].style.marginLeft==='0px','readonly text paragraph attributes use first segment');
+	assert(paraView.textElement.textContent===paraBuffer.getText(),'readonly paragraph delimiters retain scalar offsets');
 	const calendar=new GtkCalendar({year:2024,month:1,day:29,visible:true});box.add(calendar);
 	assert(calendar.element.querySelectorAll('.g-day:not(.other-month)').length===29,'calendar leap month');
 	let monthChanged=0;calendar.connect('month-changed',()=>monthChanged++);calendar.selectMonth(0,2025);
