@@ -19,7 +19,7 @@
 //      back past the next call's start (startKernelFs's lateNotify), the
 //      timing a loaded host gives; it must answer as A does
 //
-// Times and the change counter (g) are left out of the comparison except
+// Times and the change counters (g, gn, gd) are left out of the comparison except
 // where a step sets them. Inode numbers are compared as a one-to-one
 // mapping between the two sides.
 
@@ -208,6 +208,9 @@ const runSteps = async (target, steps) => {
 
 const INO_KEYS = new Set(['ino', 'dir', 'odir', 'ndir']);
 const TIME_KEYS = new Set(['atime', 'mtime', 'ctime']);
+// cache counters: each server moves its own as it likes (nativeFs.ts has
+// per-inode slots, gn and gd; the C kernel has the one counter g)
+const GEN_KEYS = new Set(['g', 'gn', 'gd']);
 // a step with times set compares the times it set; ctime is the clock's
 const timeKept = (key, opts) => opts.times && key !== 'ctime';
 const plain = (v) => (v instanceof Uint8Array ? Array.from(v) : v);
@@ -226,7 +229,7 @@ const compare = (x, y, opts, map, path = '', out = []) => {
 	x = plain(x);
 	y = plain(y);
 	const key = path.split('.').pop();
-	if (key === 'g') return out;
+	if (GEN_KEYS.has(key)) return out;
 	if (TIME_KEYS.has(key) && !timeKept(key, opts)) return out;
 	if (INO_KEYS.has(key) && typeof x === 'number' && typeof y === 'number') {
 		if (!sameIno(map, x, y)) out.push({ path, js: x, c: y, kind: 'ino' });
@@ -240,7 +243,7 @@ const compare = (x, y, opts, map, path = '', out = []) => {
 	if (x && y && typeof x === 'object' && typeof y === 'object') {
 		const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
 		for (const k of keys) {
-			if (k === 'g' || (TIME_KEYS.has(k) && !timeKept(k, opts))) continue;
+			if (GEN_KEYS.has(k) || (TIME_KEYS.has(k) && !timeKept(k, opts))) continue;
 			if (x[k] === undefined && y[k] === undefined) continue;
 			compare(x[k], y[k], opts, map, path ? path + '.' + k : k, out);
 		}
@@ -377,7 +380,7 @@ const pageValue = async (server, step) => {
 	try {
 		const v = await server.page(...step);
 		if (v && typeof v === 'object' && !(v instanceof Uint8Array) && !Array.isArray(v)) {
-			const { ino, atime, mtime, ctime, g, ...rest } = v;
+			const { ino, atime, mtime, ctime, g, gn, ...rest } = v;
 			return rest;
 		}
 		if (step[0] === 'mkdir') return typeof v;

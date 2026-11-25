@@ -318,7 +318,7 @@ export class ProcKernel {
 			argv: proc.argv,
 			env,
 			cwd: cwd || env.HOME || '/',
-			kfs: { mounts: this.fs.mounts(), gen: this.fs.genBuffer },
+			kfs: { mounts: this.fs.mounts(), gen: this.fs.genBuffer, slots: this.fs.slotBuffer ?? null },
 			rootfs: this.rootfs,
 			fds: initFds,
 			sigign: sigign.filter((s)=>s > 0)

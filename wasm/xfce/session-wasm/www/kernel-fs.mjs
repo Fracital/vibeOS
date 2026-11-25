@@ -67,8 +67,15 @@ export class KernelFs {
 		this.user = user;
 		this.quota = quota;
 		this.used = 0;
+		// genBuffer: the counter processes compare every cached lookup and
+		// attribute to; slotBuffer: one counter per inode (by number modulo
+		// its length), so a change drops only the caches of that inode and,
+		// for its directory's slot, of that directory's entries. Inode
+		// numbers outlive a rename here, so every change moves slots only
 		this.genBuffer = new SharedArrayBuffer(4);
 		this.gen = new Int32Array(this.genBuffer);
+		this.slotBuffer = new SharedArrayBuffer(4 * 4096);
+		this.slots = new Int32Array(this.slotBuffer);
 		this.inodes = new Map();
 		this.handles = new Map();
 		this.nextIno = 16;
@@ -109,8 +116,13 @@ export class KernelFs {
 	}
 
 	changed(node) {
-		Atomics.add(this.gen, 0, 1);
+		if(node)Atomics.add(this.slots, node.ino & (this.slots.length - 1), 1);
+		else Atomics.add(this.gen, 0, 1);
 		if(node && node.persist)this.markDirty(node);
+	}
+
+	slot(node) {
+		return Atomics.load(this.slots, node.ino & (this.slots.length - 1));
 	}
 
 	markDirty(node) {
@@ -124,7 +136,7 @@ export class KernelFs {
 			ino: node.ino, mode: node.mode, nlink: node.nlink, uid: node.uid, gid: node.gid,
 			size: isDir(node.mode) ? 4096 : isLink(node.mode) ? node.target.length : node.size,
 			atime: node.atime, mtime: node.mtime, ctime: node.ctime, target: node.target ?? undefined,
-			g: Atomics.load(this.gen, 0)
+			g: Atomics.load(this.gen, 0), gn: this.slot(node)
 		};
 	}
 
@@ -559,7 +571,7 @@ export class KernelFs {
 			if(args.name === '..')return json(this.attr(this.get(dir.parent)));
 			const ino = dir.entries.get(args.name);
 			if(ino == null)fail(ENOENT);
-			return json(this.attr(this.get(ino)));
+			return json({ ...this.attr(this.get(ino)), gd: this.slot(dir) });
 		}
 		case OP.GETATTR:
 			return json(this.attr(this.get(args.ino)));
@@ -581,7 +593,7 @@ export class KernelFs {
 			if(op === OP.SYMLINK)node.target = String(args.target);
 			this.link(dir, args.name, node);
 			this.changed(node);
-			return json(this.attr(node));
+			return json({ ...this.attr(node), gd: this.slot(dir) });
 		}
 		case OP.READLINK: {
 			const node = this.get(args.ino);
@@ -614,7 +626,7 @@ export class KernelFs {
 		case OP.READDIR: {
 			const dir = this.dir(args.ino);
 			const entries = [...dir.entries].map(([name, ino])=>[name, this.attr(this.get(ino))]);
-			return json({ entries, g: Atomics.load(this.gen, 0) });
+			return json({ entries, g: Atomics.load(this.gen, 0), gd: this.slot(dir) });
 		}
 		case OP.OPEN: {
 			const node = this.get(args.ino);
@@ -755,6 +767,7 @@ export class KernelFs {
 			case 'stat': {
 				const a = this.attr(this.resolve(path, true));
 				delete a.g;
+				delete a.gn;
 				a.type = isDir(a.mode) ? 'dir' : isLink(a.mode) ? 'link' : 'file';
 				return a;
 			}

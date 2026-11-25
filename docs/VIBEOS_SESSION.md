@@ -168,9 +168,16 @@ kernel, `docs/UNIFIED_KERNEL.md`). Processes mount it at
   (`cat > /tmp/f` in one shell, `cat /tmp/f` in another, a Mousepad save
   read by Thunar and `ls`).
 - **Caches.** A process caches lookups and attributes, never data. A
-  shared generation counter (a `SharedArrayBuffer` word) counts every
-  change anywhere; a cached entry is used only while the counter has not
-  moved, so a stale name or size is never seen after a change completed.
+  shared generation counter (a `SharedArrayBuffer` word) and 4096 slot
+  counters (`slotBuffer`, one per inode number modulo 4096) count changes:
+  a change to an inode moves its slot, a new or removed entry moves the
+  directory's slot, and under the vibeOS kernel (nativeFs.ts, where
+  inode numbers follow paths) a rename or rmdir moves the shared counter;
+  kernel-fs.mjs keeps an inode's number across a rename and moves only
+  slots. A cached entry is used only while the shared counter, its own
+  slot and its directory's slot have not moved, so a stale name or size
+  is never seen after a change completed, and one program writing a file
+  leaves the other programs' caches of other files alone.
 - **Open files.** An open file description is a kernel handle with a
   kernel offset, shared by every descriptor that came from it (`dup`, a
   child's inherited stdout, `>>` appends: `O_APPEND` writes land at the

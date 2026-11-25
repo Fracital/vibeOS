@@ -48,9 +48,16 @@ vibeOS page, which answers from the layout.
   Mousepad wrote it.
 - A write from the vibeOS side to a file a native process holds open marks
   it stale; the next native read loads it again.
-- Every change, native or not, bumps the shared change counter that the
-  processes stamp their lookup and attribute caches with, so no process
-  sees a stale name or size after a change completed.
+- Every change, native or not, moves a counter that the processes stamp
+  their lookup and attribute caches with, so no process sees a stale name
+  or size after a change completed. A write, a setattr or a new or
+  removed entry moves the slot of that inode and of its directory (4096
+  slots, by inode number); a rename, an rmdir, or a rename or removal
+  from the vibeOS side moves the one shared counter, since paths and
+  their numbers change under them. A process trusts a cached name while
+  the shared counter, the directory's slot and the inode's slot are the
+  ones it read with it. The C kernel (`?kernel=c`) has only the shared
+  counter, which every change moves; the processes then compare that one.
 - New files get mode `0666 & ~022` (and `0777 & ~022` for directories).
   A rename across `/home/user` and `/tmp` is `EXDEV`, as across two mounts.
 

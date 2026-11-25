@@ -247,6 +247,9 @@ addToLibrary({
 		// fit the inbox ring of vibeos-proc.c, 1 MiB)
 		CHUNK: 262144,
 		gen: null,
+		// the server's per-inode counters (null: a server without them,
+		// whose one counter moves for every change)
+		slots: null,
 		scratch: 0,
 		scratchCap: 0,
 		depth: 0,
@@ -257,6 +260,24 @@ addToLibrary({
 
 		generation() {
 			return Atomics.load(VKFILES.gen, 0);
+		},
+
+		slot(ino) {
+			return Atomics.load(VKFILES.slots, ino & (VKFILES.slots.length - 1));
+		},
+
+		// whether NODE's attributes are the server's: neither the counter
+		// for everything nor the node's own slot moved since they came
+		fresh(node) {
+			if (node.kgen !== VKFILES.generation()) return false;
+			return VKFILES.slots === null || node.kslot === VKFILES.slot(node.kino);
+		},
+
+		// whether NODE is still child NAME of PARENT with these attributes:
+		// fresh, and the directory's slot did not move either
+		entryFresh(parent, node) {
+			if (!VKFILES.fresh(node)) return false;
+			return VKFILES.slots === null || node.kdir === VKFILES.slot(parent.kino);
 		},
 
 		// one request: OP with A, B, the JSON arguments ARGS and the bytes
@@ -335,6 +356,7 @@ addToLibrary({
 			node.mode = attr.mode;
 			node.kattr = attr;
 			node.kgen = attr.g;
+			node.kslot = attr.gn;
 			node.link = attr.target;
 			VKFILES.setOps(node);
 		},
@@ -349,27 +371,30 @@ addToLibrary({
 		},
 
 		// the node for child NAME of PARENT with ATTR (null: there is
-		// none): the cached node when it is the same file, else a new one
+		// none): the cached node when it is the same file, else a new one.
+		// ATTR.gd is the directory's slot when the entry was read
 		bind(parent, name, attr) {
 			const old = VKFILES.cached(parent, name);
 			if (old && attr && old.kino === attr.ino && ((old.mode ^ attr.mode) & 0o170000) === 0 && !old.mounted) {
 				VKFILES.adoptAttr(old, attr);
+				old.kdir = attr.gd;
 				return old;
 			}
 			if (old && !old.mounted) FS.hashRemoveNode(old);
 			if (!attr) return null;
 			const node = FS.createNode(parent, name, attr.mode, 0);
 			VKFILES.adoptAttr(node, attr);
+			node.kdir = attr.gd;
 			return node;
 		},
 
 		// FS.lookupNode for directories of this file system: a cached node
-		// while the change counter is the one it was looked up at
+		// while the counters are the ones it was looked up at
 		lookupNode(parent, name) {
 			const errCode = FS.mayLookup(parent);
 			if (errCode) throw new FS.ErrnoError(errCode);
 			const old = VKFILES.cached(parent, name);
-			if (old && (old.mounted || old.kgen === VKFILES.generation())) return old;
+			if (old && (old.mounted || VKFILES.entryFresh(parent, old))) return old;
 			let attr = null;
 			try {
 				attr = VKFILES.ask(VKFILES.OP.LOOKUP, { dir: parent.kino, name });
@@ -384,7 +409,7 @@ addToLibrary({
 
 		attr(node) {
 			let attr = node.kattr;
-			if (!attr || node.kgen !== VKFILES.generation()) {
+			if (!attr || !VKFILES.fresh(node)) {
 				attr = VKFILES.ask(VKFILES.OP.GETATTR, { ino: node.kino });
 				VKFILES.adoptAttr(node, attr);
 			}
@@ -494,6 +519,7 @@ addToLibrary({
 				// stat () calls that usually follow need no more requests
 				res.entries.forEach(([name, attr])=>{
 					attr.g = res.g;
+					attr.gd = res.gd;
 					VKFILES.bind(node, name, attr);
 				});
 				return ['.', '..', ...res.entries.map((e)=>e[0])];
@@ -511,7 +537,7 @@ addToLibrary({
 			getattr: (node)=>VKFILES.attr(node),
 			setattr() {},
 			readlink(node) {
-				if (node.link == null || node.kgen !== VKFILES.generation()) {
+				if (node.link == null || !VKFILES.fresh(node)) {
 					node.link = VKFILES.ask(VKFILES.OP.READLINK, { ino: node.kino }).target;
 				}
 				return node.link;
@@ -660,9 +686,11 @@ addToLibrary({
 		},
 
 		// mounts the shared file system at each [path, kernel inode] of
-		// MOUNTS; GEN is the kernel's change counter
-		setup(mounts, gen) {
+		// MOUNTS; GEN is the kernel's change counter, SLOTS its per-inode
+		// counters (absent: GEN moves for every change)
+		setup(mounts, gen, slots) {
 			VKFILES.gen = new Int32Array(gen);
+			VKFILES.slots = slots ? new Int32Array(slots) : null;
 			VKFILES.mounts = mounts.map(([path, ino])=>({ path, ino }));
 			VKFILES.mounts.forEach((m)=>{
 				FS.mkdirTree(m.path);
@@ -719,7 +747,7 @@ addToLibrary({
 		// the shared file system, then the working directory in it
 		if (proc && proc.kfs) {
 			Module.vibeosFiles = VKFILES;
-			VKFILES.setup(proc.kfs.mounts, proc.kfs.gen);
+			VKFILES.setup(proc.kfs.mounts, proc.kfs.gen, proc.kfs.slots);
 			if (proc.cwd) {
 				try {
 					FS.chdir(proc.cwd);

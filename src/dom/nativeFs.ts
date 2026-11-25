@@ -84,6 +84,8 @@ const O_APPEND = 0o2000;
 const UMASK = 0o022;
 const fileMax = 512 * 1024 * 1024;
 const flushDelay = 40;
+// slot counters of genBuffer's per-inode companion (a power of two)
+const SLOTS = 4096;
 const skelStamp = NATIVE_HOME + '/.config/vibeos/native-skel';
 
 export interface NativeFsReply {
@@ -102,6 +104,9 @@ export interface NativeFsAttr {
 	ctime: number;
 	target?: string;
 	g?: number;
+	// the inode's slot counter, and (lookups, new entries) the directory's
+	gn?: number;
+	gd?: number;
 }
 export interface NativeSkel {
 	dirs: string[];
@@ -111,6 +116,7 @@ export interface NativeSkel {
 // the object proc-kernel.mjs and vibeos-session.mjs use as their `fs`
 export interface NativeFsServer {
 	genBuffer: SharedArrayBuffer;
+	slotBuffer?: SharedArrayBuffer;
 	mounts(): Array<[string, number]>;
 	request(pid: number, op: number, a: number, b: number, payload: Uint8Array | null): Promise<NativeFsReply>;
 	hold(h: number, pid: number): boolean;
@@ -176,10 +182,24 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 	const vfs = kernel.vfs;
 	// the layout as guestVfs left it; the wrappers below sit in front of it
 	const raw = { ...layout } as Required<FSBackend>;
+	// genBuffer: the counter every process compares all its cached
+	// lookups and attributes to. It moves only for what renumbers paths
+	// (rename, rmdir, a change from the vibeOS side that renames or
+	// removes); a write or a new entry moves the slot of that inode and of
+	// its directory instead, so one program saving a file leaves the other
+	// programs' caches alone (a session boot writes about 1,000 times).
+	// Inodes share a slot by number modulo SLOTS: a shared slot only costs
+	// an extra request
 	const genBuffer = new SharedArrayBuffer(4);
 	const gen = new Int32Array(genBuffer);
 	const bump = (): void => {
 		Atomics.add(gen, 0, 1);
+	};
+	const slotBuffer = new SharedArrayBuffer(4 * SLOTS);
+	const slots = new Int32Array(slotBuffer);
+	const slotOf = (ino: number): number => Atomics.load(slots, ino & (SLOTS - 1));
+	const touch = (ino: number): void => {
+		Atomics.add(slots, ino & (SLOTS - 1), 1);
 	};
 	const stats = { requests: 0, flushes: 0, reloads: 0 };
 
@@ -214,6 +234,25 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			paths.set(ino, next);
 		}
 	};
+	// the slot of PATH, when anyone can have it cached (it has a number)
+	const touchPath = (path: string): void => {
+		const ino = inos.get(path);
+		if (ino !== undefined) touch(ino);
+	};
+	// a change at PATH from the vibeOS side: the path and its directory,
+	// or for directories it created with it, the nearest one that has a
+	// number
+	const touchEntry = (path: string): void => {
+		touchPath(path);
+		for (let dir = parentOf(path); ; dir = parentOf(dir)) {
+			const ino = inos.get(dir);
+			if (ino !== undefined) {
+				touch(ino);
+				return;
+			}
+			if (dir === '/') return;
+		}
+	};
 	const homeIno = inoOf(NATIVE_HOME);
 	const tmpIno = inoOf(NATIVE_TMP);
 	const mountOf = (path: string): string | null =>
@@ -236,8 +275,9 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 
 	const attrOf = async (path: string, st: GuestStat, file?: OpenFile): Promise<NativeFsAttr> => {
 		const open = file ?? files.get(path);
+		const ino = open?.ino ?? inoOf(path);
 		const attr: NativeFsAttr = {
-			ino: open?.ino ?? inoOf(path),
+			ino,
 			mode: st.mode,
 			nlink: st.nlink,
 			uid: st.uid,
@@ -247,6 +287,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			mtime: st.mtimeMs,
 			ctime: st.ctimeMs,
 			g: Atomics.load(gen, 0),
+			gn: slotOf(ino),
 		};
 		if (open && open.loaded && (st.mode & S_IFMT) === S_IFREG) {
 			attr.size = open.size;
@@ -262,7 +303,31 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		}
 		return attr;
 	};
-	const attrAt = async (path: string): Promise<NativeFsAttr> => attrOf(path, await lstat(path));
+	// the counters are read before the store is: a change from the vibeOS
+	// side while lstat waits then moves them past what the reply carries,
+	// and the process asks again
+	const attrAt = async (path: string): Promise<NativeFsAttr> => {
+		const g = Atomics.load(gen, 0);
+		// the number first, so a change at the path while lstat waits moves
+		// its slot; a path that turns out not to exist gives it back
+		const fresh = !files.has(path) && !inos.has(path);
+		const ino = files.get(path)?.ino ?? inoOf(path);
+		const gn = slotOf(ino);
+		let st: GuestStat;
+		try {
+			st = await lstat(path);
+		} catch (error) {
+			if (fresh && inos.get(path) === ino && !files.has(path)) {
+				inos.delete(path);
+				paths.delete(ino);
+			}
+			throw error;
+		}
+		const attr = await attrOf(path, st);
+		attr.g = g;
+		if (attr.ino === ino) attr.gn = gn;
+		return attr;
+	};
 	const orphanAttr = (file: OpenFile): NativeFsAttr => {
 		const st = file.stat;
 		return {
@@ -276,6 +341,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			mtime: file.mtime,
 			ctime: file.mtime,
 			g: Atomics.load(gen, 0),
+			gn: slotOf(file.ino),
 		};
 	};
 
@@ -440,7 +506,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		file.mtime = Date.now();
 		file.dirty = true;
 		scheduleFlush(file);
-		bump();
+		touch(file.ino);
 	};
 	const setTimes = async (path: string, args: Record<string, number | null | undefined>): Promise<void> => {
 		if (args['atime'] == null && args['mtime'] == null) return;
@@ -471,10 +537,11 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				}
 			}
 		}
+		if (file) touch(file.ino);
 		if (!path) return;
 		if (args['mode'] != null) await vfs.chmod(path, args['mode'] & 0o7777, DESKTOP_USER);
 		await setTimes(path, args);
-		bump();
+		touchPath(path);
 	};
 
 	// ---- operations ----
@@ -516,7 +583,8 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				const dir = pathOf(num('dir'));
 				if (args['name'] === '.') return json(await attrAt(dir));
 				if (args['name'] === '..') return json(await attrAt(parentOf(dir)));
-				return json(await attrAt(entryPath(num('dir'), args['name'])));
+				const gd = slotOf(num('dir'));
+				return json({ ...(await attrAt(entryPath(num('dir'), args['name']))), gd });
 			}
 			case OP.GETATTR: {
 				const orphan = orphans.get(num('ino'));
@@ -553,8 +621,10 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 						fail('EPERM');
 					}
 				}
-				bump();
-				return json(await attrAt(path));
+				touch(num('dir'));
+				touchPath(path);
+				const gd = slotOf(num('dir'));
+				return json({ ...(await attrAt(path)), gd });
 			}
 			case OP.READLINK: {
 				const path = pathOf(num('ino'));
@@ -572,8 +642,10 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 					unlinkFile(open);
 				}
 				await raw.rm(path, undefined, DESKTOP_USER);
+				// an open file keeps the number, now unlinked
+				touchPath(path);
+				touch(num('dir'));
 				dropInos(path);
-				bump();
 				return json({});
 			}
 			case OP.RMDIR: {
@@ -624,6 +696,8 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			}
 			case OP.READDIR: {
 				const path = pathOf(num('ino'));
+				const g = Atomics.load(gen, 0);
+				const gd = slotOf(num('ino'));
 				const names = await raw.readdir(path, DESKTOP_USER);
 				const entries = (
 					await Promise.all(
@@ -637,7 +711,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 						})
 					)
 				).filter((entry): entry is [string, NativeFsAttr] => entry !== null);
-				return json({ entries, g: Atomics.load(gen, 0) });
+				return json({ entries, g, gd });
 			}
 			case OP.OPEN: {
 				const flags = b;
@@ -689,7 +763,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				file.mtime = Date.now();
 				file.dirty = true;
 				scheduleFlush(file);
-				bump();
+				touch(file.ino);
 				if (implicit || handle.flags & O_APPEND) handle.pos = start + bytes.length;
 				return pos64(bytes.length, start);
 			}
@@ -795,7 +869,10 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 	layout.subscribe((event) => {
 		const path = event.path;
 		if (!mountOf(path) && !(event.previousPath && mountOf(event.previousPath))) return;
-		bump();
+		// a flush of this server's own write changes no entry (MKNOD made it)
+		if (event.type === 'rename' || event.type === 'rm') bump();
+		else if (writing.has(path)) touchPath(path);
+		else touchEntry(path);
 		if (writing.has(path)) return;
 		if (event.type === 'rename' && event.previousPath) {
 			moveInos(event.previousPath, path);
@@ -844,7 +921,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			case 'stat': {
 				const st = (await layout.lstat(path, DESKTOP_USER)) as GuestStat;
 				const type = st.mode & S_IFMT;
-				return { ...(await attrOf(path, st)), g: undefined, type: type === S_IFDIR ? 'dir' : type === S_IFLNK ? 'link' : 'file' };
+				return { ...(await attrOf(path, st)), g: undefined, gn: undefined, type: type === S_IFDIR ? 'dir' : type === S_IFLNK ? 'link' : 'file' };
 			}
 			case 'exists':
 				return layout.exists(path, DESKTOP_USER);
@@ -897,6 +974,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 
 	return {
 		genBuffer,
+		slotBuffer,
 		mounts: () => [
 			[NATIVE_HOME, homeIno],
 			[NATIVE_TMP, tmpIno],

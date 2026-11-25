@@ -166,8 +166,9 @@ desktop: a read got a lock's empty reply, xfdesktop's LOOKUP of ~/Desktop
 failed with EIO ("Could not create the desktop folder"), and from then on
 every lock answered EINVAL (a saved file read EINVAL after a reload).
 
-Times and the change counter are not compared, except times a step sets.
-Inode numbers are compared as a one-to-one mapping. The full result is
+Times and the change counters (g, and nativeFs.ts's slots gn and gd) are
+not compared, except times a step sets. Inode numbers are compared as a
+one-to-one mapping. The full result is
 build/conformance/result.json. The exit status is 0 when nothing differs
 but inode numbers.
 
