@@ -1,0 +1,143 @@
+// xfdesktop src/xfdesktop-icon-view.c, 37729c473382ac6bd406b5e0742d7558060e7d43.
+// Copyright (c) 2006-2009,2022-2024 Brian Tarricone, <brian@tarricone.org>
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Partial port: grid allocation, placement, gravity and slot coordinates.
+// Deferred: GTK rendering, model signals, selection, keyboard, drag and drop.
+export enum Gravity {
+	Horizontal = 1 << 0,
+	Right = 1 << 1,
+	Bottom = 1 << 2,
+}
+export interface GridParams {
+	nrows: number;
+	ncols: number;
+	xspacing: number;
+	yspacing: number;
+	xmargin: number;
+	ymargin: number;
+	slotSize: number;
+}
+export interface Slot {
+	row: number;
+	col: number;
+}
+export interface ViewItem extends Slot {
+	id: string;
+	placed: boolean;
+}
+
+const MIN_MARGIN = 8;
+
+export function buildGridParams(width: number, height: number, slotSize: number): GridParams | null {
+	if (!Number.isFinite(slotSize) || slotSize <= 0) return null;
+	const nrows = Math.max(Math.trunc((height - MIN_MARGIN * 2) / slotSize), 0);
+	const ncols = Math.max(Math.trunc((width - MIN_MARGIN * 2) / slotSize), 0);
+	if (nrows <= 0 || ncols <= 0) return null;
+	const xrest = Math.trunc(width - ncols * slotSize);
+	const xspacing = ncols > 1 ? Math.trunc((xrest - MIN_MARGIN * 2) / (ncols - 1)) : 1;
+	const xmargin = Math.trunc((xrest - (ncols - 1) * xspacing) / 2);
+	const yrest = Math.trunc(height - nrows * slotSize);
+	const yspacing = nrows > 1 ? Math.trunc((yrest - MIN_MARGIN * 2) / (nrows - 1)) : 1;
+	const ymargin = Math.trunc((yrest - (nrows - 1) * yspacing) / 2);
+	return { nrows, ncols, xspacing, yspacing, xmargin, ymargin, slotSize };
+}
+
+export class XfdesktopIconView {
+	private gridLayout: Array<ViewItem | undefined>;
+
+	constructor(readonly grid: GridParams, public gravity = 0) {
+		this.gridLayout = new Array(grid.nrows * grid.ncols);
+	}
+
+	private valid(row: number, col: number): boolean {
+		return Number.isInteger(row) && Number.isInteger(col)
+			&& row >= 0 && row < this.grid.nrows && col >= 0 && col < this.grid.ncols;
+	}
+
+	placeItemInGridAt(item: ViewItem, row: number, col: number): boolean {
+		if (!this.valid(row, col) || item.placed || this.itemInGridSlot(row, col)) return false;
+		this.gridLayout[col * this.grid.nrows + row] = item;
+		item.row = row;
+		item.col = col;
+		item.placed = true;
+		return true;
+	}
+
+	placeItems(items: ViewItem[]): void {
+		// First try the positions already set, then place remaining items.
+		for (const item of items) {
+			if (!item.placed && !this.placeItemInGridAt(item, item.row, item.col)) {
+				item.row = -1;
+				item.col = -1;
+			}
+		}
+		for (const item of items) {
+			if (!item.placed) {
+				const slot = this.getNextFreeGridPosition(-1, -1);
+				if (slot) this.placeItemInGridAt(item, slot.row, slot.col);
+			}
+		}
+	}
+
+	nextPos(row: number, col: number): Slot | null {
+		if ((row === -1) !== (col === -1)) return null;
+		const { nrows, ncols } = this.grid;
+		const bottom = (this.gravity & Gravity.Bottom) !== 0;
+		const right = (this.gravity & Gravity.Right) !== 0;
+		if (row === -1 && col === -1) {
+			row = bottom ? nrows - 1 : 0;
+			col = right ? ncols - 1 : 0;
+		} else if ((this.gravity & Gravity.Horizontal) !== 0) {
+			col += right ? -1 : 1;
+			if (col < 0 || col >= ncols) {
+				col = col < 0 ? ncols - 1 : 0;
+				row += bottom ? -1 : 1;
+				if (row < 0 || row >= nrows) return null;
+			}
+		} else {
+			row += bottom ? -1 : 1;
+			if (row < 0 || row >= nrows) {
+				row = row < 0 ? nrows - 1 : 0;
+				col += right ? -1 : 1;
+				if (col < 0 || col >= ncols) return null;
+			}
+		}
+		return { row, col };
+	}
+
+	getNextFreeGridPosition(row: number, col: number): Slot | null {
+		if (!(row === -1 && col === -1) && !this.valid(row, col)) return null;
+		let next = this.nextPos(row, col);
+		while (next) {
+			if (!this.itemInGridSlot(next.row, next.col)) return next;
+			next = this.nextPos(next.row, next.col);
+		}
+		return null;
+	}
+
+	itemInGridSlot(row: number, col: number): ViewItem | undefined {
+		if (!this.valid(row, col)) return undefined;
+		return this.gridLayout[col * this.grid.nrows + row];
+	}
+
+	clearGridLayout(): void {
+		for (const item of this.gridLayout) {
+			if (item) item.placed = false;
+		}
+		this.gridLayout.fill(undefined);
+	}
+
+	widgetCoordsToSlotCoords(wx: number, wy: number): Slot | null {
+		const row = Math.trunc((wy - this.grid.ymargin) / (this.grid.slotSize + this.grid.yspacing));
+		const col = Math.trunc((wx - this.grid.xmargin) / (this.grid.slotSize + this.grid.xspacing));
+		return this.valid(row, col) ? { row: row || 0, col: col || 0 } : null;
+	}
+
+	slotCoordsToWidgetCoords(row: number, col: number): { x: number; y: number } | null {
+		if (!this.valid(row, col)) return null;
+		return {
+			x: Math.trunc(this.grid.xmargin + col * this.grid.slotSize + col * this.grid.xspacing),
+			y: Math.trunc(this.grid.ymargin + row * this.grid.slotSize + row * this.grid.yspacing),
+		};
+	}
+}
