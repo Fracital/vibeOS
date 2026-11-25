@@ -76,7 +76,7 @@ ui_patch="$root/patches/libxfce4ui-4.21.9-broadway.patch"
 xfw_patch="$root/patches/libxfce4windowing-4.20.7-broadway.patch"
 broadway_protocol="$demo/upstream/gtk3/gdk/broadway/broadway-protocol.h"
 file_pins=(
-	"$ui_patch 00557bd7d3eb290afff4636dcc9c0d3fa99391b9759dd763f928bb1e95088e60"
+	"$ui_patch 18cdd2e7d89ace182a58ffcebf497b288f68aac388a1b81889dc6d770d3ba92d"
 	"$xfw_patch d5e80ad6fef5b77916a25d32ddad4c4a3a7c649f22f72f5f4b011cdc43faef2f"
 	"$broadway_protocol be974a2a0f4f2ae48e8cc5aea156749faa3bdbd7518330181c2af783eaeb7391"
 )
@@ -458,7 +458,8 @@ mark_complete_for() { printf '%s\n' "$2" > "$(marker "$1")"; }
 # (patches/libxfce4ui-4.21.9-broadway.patch): a 'broadway' feature option
 # satisfies upstream's backend check with gdk-broadway-3.0, xfce4-about is
 # skipped without host msgfmt, and xfce-spawn.c's daemon () child callback
-# is compiled out (Emscripten has no fork, so it can never run). The patch
+# calls setsid () instead (Emscripten has no daemon (); the callback runs in
+# the child of the session runtime's vfork (), before execve ()). The patch
 # also builds the XSMP session client XfceSMClient with the wasm32 libSM
 # and libICE of build-session-wasm.sh stage 1 (ENABLE_LIBSM, without
 # ENABLE_X11). The X11-only services (XfceClipboardManager, the XGrabKey

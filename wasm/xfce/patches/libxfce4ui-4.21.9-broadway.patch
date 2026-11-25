@@ -3,8 +3,9 @@ vibeOS: build libxfce4ui 4.21.9 for GTK's Broadway backend (wasm32).
 Adds a 'broadway' feature option (gdk-broadway-3.0) so that upstream's
 "at least one backend" check accepts a Broadway-only GTK, builds
 xfce4-about only when the host has gettext msgfmt (it installs a merged
-.desktop file), and compiles out the daemon () call in xfce-spawn.c's
-child setup callback, which Emscripten cannot reach (no fork, no daemon).
+.desktop file), and replaces the daemon () call in xfce-spawn.c's child
+setup callback with setsid () (Emscripten has no daemon (); the callback
+runs in the child of the session runtime's vfork ()).
 
 Session management: XfceSMClient is an XSMP client (libSM, libICE), and
 XSMP needs no X server. The 'sm' and 'ice' lookup moves out of the X11
@@ -140,15 +141,24 @@ with patch -p1 in the extracted libxfce4ui-4.21.9 tree
  #endif
 --- a/libxfce4ui/xfce-spawn.c
 +++ b/libxfce4ui/xfce-spawn.c
-@@ -248,12 +248,19 @@
+@@ -248,12 +248,28 @@
  static void
  background_process_call (gpointer _unused)
  {
 +#ifdef __EMSCRIPTEN__
-+  /* vibeOS wasm32: Emscripten has no fork(), so g_spawn_async() fails with
-+   * a GError before any child setup function could run, and its libc does
-+   * not provide daemon(). This callback is unreachable there. */
-+  g_assert_not_reached ();
++  /* vibeOS wasm32: g_spawn_async () runs this callback in the child of the
++   * runtime's vfork (), before execve () (session-wasm/patches/
++   * glib-2.86.0-gspawn-wasm.patch). Emscripten's libc has no daemon (),
++   * and its fork () is not needed: this child is already the process that
++   * runs the program, and GLib reaps it. What daemon (1, 0) is for here is
++   * a session of its own, away from the caller's controlling terminal.
++   * The standard descriptors stay: the runtime does not carry a local
++   * /dev/null descriptor across execve (), and the program's messages
++   * then go to the session log like the caller's. */
++  if (G_UNLIKELY (setsid () == -1))
++    {
++      perror ("xfce_spawn: setsid() failed");
++    }
 +#else
    /* 1 = leave current working directory unchanged (we already set this)
     * 0 = redirect /dev/{stdin, stdout, stderr} to /dev/null */

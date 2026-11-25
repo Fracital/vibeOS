@@ -63,7 +63,7 @@ Further pins checked by the script before anything is built:
 
 | Input | Pin |
 | --- | --- |
-| `wasm/xfce/patches/libxfce4ui-4.21.9-broadway.patch` | SHA-256 `00557bd7d3eb290afff4636dcc9c0d3fa99391b9759dd763f928bb1e95088e60` |
+| `wasm/xfce/patches/libxfce4ui-4.21.9-broadway.patch` | SHA-256 `18cdd2e7d89ace182a58ffcebf497b288f68aac388a1b81889dc6d770d3ba92d` |
 | `wasm/xfce/patches/libxfce4windowing-4.20.7-broadway.patch` | SHA-256 `d5e80ad6fef5b77916a25d32ddad4c4a3a7c649f22f72f5f4b011cdc43faef2f` |
 | `xfce-demo/upstream/gtk3/gdk/broadway/broadway-protocol.h` (copied into libxfce4windowing) | SHA-256 `be974a2a0f4f2ae48e8cc5aea156749faa3bdbd7518330181c2af783eaeb7391` |
 | xfce4-session (xfce-demo checkout, exported with `git archive`) | commit `f6e8535b698fa8ade9ba8c304920131bbf4b1b4e` |
@@ -503,10 +503,15 @@ above, applied with `patch -p1` to the extracted archive):
   `msgfmt` (it installs a merged `.desktop` file), like garcon's data.
 - `libxfce4ui/xfce-spawn.c`: `background_process_call()`, the child setup
   callback of `g_spawn_async()`, calls `daemon (1, 0)`. Emscripten's libc
-  has no `daemon()`, and `g_spawn_async()` fails with a GError before any
-  child setup could run (there is no `fork()`), so the callback is
-  `g_assert_not_reached ()` under `__EMSCRIPTEN__`. Process spawning from
-  XFCE components is a separate vibeOS concern (see `docs/BROWSER_KERNEL.md`).
+  has no `daemon()`. In the native session the patched GLib spawn runs a
+  child setup function in the child of the runtime's `vfork ()`, before
+  `execve ()` (`wasm/xfce/session-wasm/patches/glib-2.86.0-gspawn-wasm.patch`),
+  so under `__EMSCRIPTEN__` the callback calls `setsid ()`: the child gets a
+  session of its own, as `daemon ()` gives it, without the second `fork ()`
+  (the vfork child is already the process that runs the program). The
+  standard descriptors are left alone: a local `/dev/null` descriptor does
+  not survive the runtime's `execve ()`, and the program's messages go to the
+  session log.
 - Session management (`meson.build`, `libxfce4ui/meson.build`,
   `libxfce4ui.h.in`, `libxfce4ui.symbols.in`, `xfce-sm-client.c`): see
   "XfceSMClient on Broadway" below.
