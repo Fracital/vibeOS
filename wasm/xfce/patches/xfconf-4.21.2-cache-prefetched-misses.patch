@@ -1,0 +1,95 @@
+vibeOS: answer a lookup that misses a fully prefetched xfconf cache
+locally, applied to a copy of xfconf/xfconf-cache.c by
+wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh (stage 1). The
+object it compiles is linked into every session program ahead of
+libxfconf-0.a, so the archive's xfconf-cache.c.o is not used.
+
+A channel fetches all of its properties when it is created
+(xfconf_cache_prefetch, GetAllProperties). A later lookup of a property
+that is not in the tree still made a blocking GetProperty call, which
+answers "property not found" for every unset preference. Thunar reads
+dozens of them at start, and on the session bus each call is a round
+trip through the page to xfconfd's worker: about 1.2 s of a 2 s Thunar
+start in a CPU profile. Every cache already listens for PropertyChanged
+and PropertyRemoved, so a property set after the prefetch reaches the
+tree the same way a changed value does. A reset evicts entries and may
+bring a property back with a system default, so after one the cache asks
+xfconfd again, as before.
+
+--- a/xfconf/xfconf-cache.c
++++ b/xfconf/xfconf-cache.c
+@@ -262,6 +262,13 @@
+ 
+     GTree *properties;
+ 
++    /* the channel's properties under complete_base were all fetched
++     * (xfconf_cache_prefetch), so a property missing from the tree there does
++     * not exist and needs no GetProperty call. A reset clears it: the reset
++     * evicts entries, and the property may come back with a system default */
++    gboolean complete;
++    gchar *complete_base;
++
+     GHashTable *pending_calls;
+     GHashTable *old_properties;
+ 
+@@ -492,6 +499,7 @@
+     g_hash_table_unref(cache->pending_calls);
+ 
+     g_free(cache->channel_name);
++    g_free(cache->complete_base);
+ 
+     g_tree_destroy(cache->properties);
+     g_hash_table_destroy(cache->old_properties);
+@@ -787,6 +795,9 @@
+         }
+         /* TODO: honor max entries */
+         ret = TRUE;
++        cache->complete = TRUE;
++        g_free(cache->complete_base);
++        cache->complete_base = g_strdup(property_base ? property_base : "/");
+         g_variant_iter_free(iter);
+         g_variant_unref(props_variant);
+     } else {
+@@ -799,6 +810,21 @@
+ }
+ 
+ static gboolean
++xfconf_cache_is_complete_for(XfconfCache *cache,
++                             const gchar *property)
++{
++    gsize len;
++
++    if (!cache->complete || cache->complete_base == NULL)
++        return FALSE;
++    if (strcmp(cache->complete_base, "/") == 0)
++        return TRUE;
++    len = strlen(cache->complete_base);
++    return strncmp(property, cache->complete_base, len) == 0
++           && (property[len] == '\0' || property[len] == '/');
++}
++
++static gboolean
+ xfconf_cache_lookup_locked(XfconfCache *cache,
+                            const gchar *property,
+                            GValue *value,
+@@ -807,6 +833,12 @@
+     XfconfCacheItem *item = NULL;
+     item = g_tree_lookup(cache->properties, property);
+ 
++    if (!item && xfconf_cache_is_complete_for(cache, property)) {
++        /* what GetProperty would answer: property not found */
++        item = xfconf_cache_item_new(NULL, TRUE);
++        g_tree_insert(cache->properties, g_strdup(property), item);
++    }
++
+     if (!item) {
+         GVariant *variant;
+         GDBusProxy *proxy = _xfconf_get_gdbus_proxy();
+@@ -1094,6 +1126,7 @@
+          * recursive==TRUE. */
+ 
+         g_tree_remove(cache->properties, property_base);
++        cache->complete = FALSE;
+ 
+         if (recursive) {
+             XfconfCacheRecurseData rdata;

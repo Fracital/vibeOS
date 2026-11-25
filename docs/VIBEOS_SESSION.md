@@ -172,8 +172,9 @@ Each program is one `.js` and one `.wasm`, relinked (stage 3) from the
 objects and the saved link script of its own build
 (`wasm/xfce/vibeos-session-wasm/relink.py`); xfce4-about, xfconfd,
 xfconf-query and BusyBox are linked from their builds' objects by the
-script itself. Nothing is compiled except the kernel objects and two
-link-time shims (stage 1, `docs/VIBEOS_NATIVE_SESSION.md`):
+script itself. Nothing is compiled except the kernel objects, a patched
+copy of one libxfconf file and two link-time shims (stage 1,
+`docs/VIBEOS_NATIVE_SESSION.md`):
 `gdbus-no-fd-passing.c`, linked into every relinked program with
 `--wrap=g_dbus_connection_call_with_unix_fd_list[_sync]`, sends a D-Bus
 call's fd list only on a connection that can pass fds, so a second
@@ -183,6 +184,21 @@ xfce4-terminal only with `--wrap=gtk_widget_destroy,g_object_set`, keeps
 GtkScrolledWindow from setting properties on a disposed VteTerminal, whose
 setters throw and, without C++ exception catching, aborted xfce4-terminal
 whenever its window closed.
+
+Every program that links libxfconf-0 also gets `xfconf-cache.o`, ahead of
+`libxfconf-0.a`: xfconf 4.21.2's `xfconf/xfconf-cache.c` with
+`wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch`, compiled
+with the command Meson recorded for the archive's copy. A channel fetches
+all of its properties when it is created (`GetAllProperties`); upstream
+then still sent a blocking `GetProperty` for each property that is not
+set, and each answered "not found". With the patch the cache answers such
+a miss itself until a reset, after which it asks xfconfd again as before
+(a reset can bring a property back with a system default). Properties set
+later reach the cache through `PropertyChanged`, as changed values always
+did. Thunar sent 33 `GetProperty` calls at start and now sends none
+(counted with `G_DBUS_DEBUG=message`); in a CPU profile of a Thunar start
+they were about 1.2 s of 2 s, each one a round trip through the page to
+xfconfd's worker.
 `xfsettingsd` is not built for wasm32, so it is not part of the session.
 
 ### Shared GTK modules

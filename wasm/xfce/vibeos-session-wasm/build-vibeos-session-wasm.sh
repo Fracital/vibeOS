@@ -120,11 +120,52 @@ vte_wraps=(gtk_widget_destroy g_object_set)
 # xfconfd only: a line on stdout once it owns org.xfce.Xfconf, which the page
 # waits for instead of polling with xfconf-query (xfconfd-ready.c)
 xfconfd_ready_obj="$obj/xfconfd-ready.o"
+# every program that links libxfconf-0: its cache answers a lookup that
+# misses a fully prefetched channel without a GetProperty round trip
+# (patches/xfconf-4.21.2-cache-prefetched-misses.patch). The object goes in
+# ahead of libxfconf-0.a, so the archive's own xfconf-cache.c.o is not used.
+xfconf_cache_obj="$obj/xfconf-cache.o"
 
 # wasm-ld can emit invalid code for a --wrap whose __real_ symbol nothing
 # else pulls in (build-terminal-wasm.sh validate_wasm): every module is
 # validated, and the GTK programs optimized, with wasm-opt
 wasm_opt="$demo/toolchains/emsdk/upstream/bin/wasm-opt"
+
+# xfconf-cache.c of the libxfconf-0.a build, patched, compiled with the
+# command Meson recorded for it
+xfconf_cache_object() {
+	local xb="$deps/build-xfconf-4.21.2" src="$obj/xfconf-cache-src"
+	[[ -s "$xb/compile_commands.json" ]] || fail "missing $xb/compile_commands.json (run build-xfce-deps.sh)"
+	rm -rf -- "$src"
+	mkdir -p "$src/xfconf"
+	cp "$deps/src/xfconf-4.21.2/xfconf/xfconf-cache.c" "$src/xfconf/"
+	patch -s -p1 -d "$src" < "$here/../patches/xfconf-4.21.2-cache-prefetched-misses.patch" ||
+		fail 'xfconf-4.21.2-cache-prefetched-misses.patch does not apply'
+	python3 -I - "$xb/compile_commands.json" "$src/xfconf/xfconf-cache.c" "$xfconf_cache_obj" > "$work/xfconf-cache-compile.sh" <<'PY' ||
+import json, shlex, sys
+entries = [e for e in json.load(open(sys.argv[1])) if e['file'].endswith('/xfconf/xfconf-cache.c')]
+if len(entries) != 1:
+	sys.exit('no single compile command for xfconf-cache.c')
+args = shlex.split(entries[0]['command'])
+out, skip = [], 0
+for n, a in enumerate(args):
+	if skip:
+		skip -= 1
+		continue
+	if a in ('-MQ', '-MF', '-o'):
+		skip = 1
+		continue
+	if a in ('-MD', '-c') or a == entries[0]['file']:
+		continue
+	out.append(a)
+print('cd ' + shlex.quote(entries[0]['directory']))
+print(shlex.join(out + ['-c', sys.argv[2], '-o', sys.argv[3]]))
+PY
+		fail 'no compile command for xfconf-cache.c'
+	bash "$work/xfconf-cache-compile.sh" >> "$logs/runtime-compile.log" 2>&1 ||
+		fail "xfconf-cache.c (see $logs/runtime-compile.log)"
+	rm -rf -- "$src"
+}
 
 # --------------------------------------------------------------------
 # Stage 1: the kernel's C side
@@ -171,8 +212,9 @@ stage1() {
 	# shellcheck disable=SC2046
 	emcc -pthread -O2 -g -Wall $(pkg-config --cflags gio-2.0) -c "$here/xfconfd-ready.c" -o "$xfconfd_ready_obj" \
 		>> "$logs/runtime-compile.log" 2>&1 || fail "xfconfd-ready.c (see $logs/runtime-compile.log)"
+	xfconf_cache_object
 	(cd "$obj" && sha256sum ./*.o) > "$out/runtime-objects.txt"
-	note "PASS kernel C side: vibeos-proc.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o"
+	note "PASS kernel C side: vibeos-proc.o vibeos-kfd.o vibeos-kpipe.o vibeos-proc-poll.o vibeos-user.o ($(emnm "$obj/vibeos-kfd.o" | grep -c ' T ') + $(emnm "$obj/vibeos-proc.o" | grep -c ' T ') global functions), gspawn-posix.o, musl passwd, vibeos-gtk-frame.o, self-dlfcn.o, gdbus-no-fd-passing.o, vte-after-dispose.o, xfconfd-ready.o, xfconf-cache.o"
 }
 
 # --------------------------------------------------------------------
@@ -350,6 +392,10 @@ relink_saved() {
 	xfdesktop|xfce4-session|xfce4-session-logout) add_frame=1 ;;
 	esac
 	local extra_objs="$nofd_obj" extra_wraps="${nofd_wraps[*]}"
+	if grep -Eq -- '(libxfconf-0\.a|-lxfconf-0)\b' "$script"; then
+		[[ -s "$xfconf_cache_obj" ]] || fail "missing $xfconf_cache_obj (run --stage=1)"
+		extra_objs+=" $xfconf_cache_obj"
+	fi
 	if [[ "$name" == xfce4-terminal ]]; then
 		[[ -s "$vte_obj" ]] || fail "missing $vte_obj (run --stage=1)"
 		extra_objs+=" $vte_obj"
@@ -414,7 +460,8 @@ link_about() {
 	# build-xfce-panel-wasm.sh step 4: libxfce4ui whole (GtkBuilder finds
 	# XfceTitledDialog by its *_get_type (), self dlsym)
 	# shellcheck disable=SC2046,SC2086
-	emcc "$about/main.o" "${runtime_objs[@]}" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
+	[[ -s "$xfconf_cache_obj" ]] || fail "missing $xfconf_cache_obj (run --stage=1)"
+	emcc "$about/main.o" "${runtime_objs[@]}" "$xfconf_cache_obj" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
 		"$obj/self-dlfcn.o" "$about/self-symbols.o" \
 		$broadway_libs -L"$prefix/lib" -Wl,--whole-archive -lxfce4ui-2 -Wl,--no-whole-archive \
 		$(pkg-config --libs --static libxfce4ui-2 libxfce4util-1.0 gtk+-3.0) \
