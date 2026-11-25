@@ -228,3 +228,24 @@ test('structured guest WASI errno maps to the GIO query error domain',()=>{
 	const named=queryError(Object.assign(new Error('guest error'),{code:'ENOENT',errno:2}),'/file');
 	assert.equal(named.code,'NOT_FOUND');
 });
+test('human-readable, long and exact size getters share the GLib formatting path',()=>{
+	const {ThunarFile}=require('../thunar-file.ts');
+	const file=new ThunarFile(localLocation('/report'),meta({size:1024}));
+	assert.equal(file.getSizeString(),'1.0 kB');
+	assert.equal(file.getSizeStringFormatted(true),'1.0 KiB');
+	assert.equal(file.getSizeStringLong(true),'1.0 KiB (1024 bytes)');
+	assert.equal(file.getSizeInBytesString(),'1024');
+	file.dispose();
+});
+test('cached display name does not query guest storage and uses GIO fallback',async()=>{
+	let calls=0;
+	const cache=new ThunarFileCache({stat:async()=>{calls++;return meta({displayName:'Override'})}});
+	assert.equal(cache.cachedDisplayName(localLocation('/')),'File System');
+	assert.equal(cache.cachedDisplayName(fileLocation('trash:///')),'Trash');
+	assert.equal(cache.cachedDisplayName(localLocation('/a b')),'a b');
+	assert.equal(calls,0);
+	const file=await cache.getForUri('/a b');
+	assert.equal(cache.cachedDisplayName(localLocation('/a b')),'Override');
+	assert.equal(calls,1);
+	file.dispose();cache.dispose();
+});

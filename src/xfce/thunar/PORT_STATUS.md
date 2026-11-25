@@ -109,3 +109,6 @@ No switch or activation suppression until the descriptor and real service are re
 - Icon/compact view slice: source-derived icon wrap widths and zoom margin, text-beside preference and compact column-major layout request, shared standard model selection/activation, per-view persisted zoom values and window View actions/accelerators. 55/55 Node and strict noEmit. Actual column-major, renderer sizing/ellipsis and exact GTK icon layout still await vgtk; browser validation pending.
 
 - vgtk-hooks 433ab89 merged at 41ac270: real followed stat/lstat/readlink, structured RPC errors, stable model reorder and unselect APIs. Details/icon views now synchronize rows incrementally by URI while retaining GtkTreeIter identity and use GTK column minimum width. 56/56 Node, strict noEmit; live guest and browser parity still pending.
+
+- `515dbb2`: structured guest WASI errno mapping to GIO error codes and English messages; tested against host GLib's mapping, 57/57 unit tests and strict noEmit. Real wasm error wording still needs an end-to-end comparison.
+- File size accessors and non-loading cached display-name fallback: 59/59 unit tests and strict noEmit. C.UTF-8 formatting only; non-UTF-8 guest name encoding is not represented by the current filesystem API.

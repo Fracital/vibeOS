@@ -8,7 +8,7 @@
 import { GObject } from '../../vgtk/object';
 import type { FileInfo, FileSystem } from '../../vgtk/platform/types';
 import type { NavigatorFile } from './thunar-navigator';
-import { humanizeFileTime } from './thunar-util';
+import { formatSize, humanizeFileTime } from './thunar-util';
 
 export interface FileLocation { path: string | null; uri: string }
 export interface LocalLocation extends FileLocation { path: string }
@@ -233,15 +233,10 @@ export class ThunarFile extends GObject implements NavigatorFile {
 		if (mode & 0o1000) text[9] = 't';
 		return text.join('');
 	}
+	getSizeString(): string { return formatSize(this.getSize(),false); }
 	getSizeInBytesString(): string { return String(this.getSize()); } // C.UTF-8 has no grouping
-	getSizeStringFormatted(binary: boolean): string {
-		const size = this.getSize(), base = binary ? 1024 : 1000;
-		if (size < base) return size + (size === 1 ? ' byte' : ' bytes');
-		const units = binary ? ['KiB','MiB','GiB','TiB','PiB','EiB'] : ['kB','MB','GB','TB','PB','EB'];
-		let unit = 0, value = size/base;
-		while (value >= base && unit < units.length-1) { value /= base; unit++; }
-		return value.toFixed(1)+' '+units[unit];
-	}
+	getSizeStringFormatted(binary: boolean): string { return formatSize(this.getSize(),binary); }
+	getSizeStringLong(binary: boolean): string { return formatSize(this.getSize(),binary,true); }
 	getContentType(): string | null {
 		if (this.contentType === null) {
 			if (this.isDirectory()) this.setContentType('inode/directory');
@@ -703,6 +698,16 @@ export class ThunarFileCache {
 		file.signalDestroy();
 	}
 	cacheLookup(location: FileLocation): ThunarFile | null { return this.cache.get(location.uri)?.deref() ?? null; }
+	cachedDisplayName(location: FileLocation): string {
+		const cached=this.cacheLookup(location);
+		if(cached)return cached.getDisplayName();
+		if(location.path==='/')return 'File System';
+		if(location.uri==='trash:///')return 'Trash';
+		if(location.path!==null)return location.path.split('/').pop()||'?';
+		const part=location.uri.replace(/\/+$/,'').split('/').pop();
+		if(!part||part.includes(':'))return '?';
+		try{return decodeURIComponent(part)}catch{return part}
+	}
 	dispose(): void {
 		for (const [file,watch] of this.watches) this.stopWatch(file,watch);
 		this.cache.clear();
