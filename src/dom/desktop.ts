@@ -10,7 +10,8 @@ import {createXfceLayoutController} from './xfceLayout';
 import {createDesktopContextMenu} from './desktopContextMenu';
 import {createPanelContextMenu, createPanelPopup} from './panelContextMenu';
 import {createWindowContextMenu, type WindowContextMenu} from './windowContextMenu';
-import {startMoveResize} from './windowMoveResize';
+import {easyResizeEdge, startMoveResize, type ResizeEdge} from './windowMoveResize';
+import {installEasyClickModifier, pagePoint, watchXfwmFrameInput, type PointerPoint} from './xfwmFrameInput';
 import {mountDesktopIcons} from './desktopIcons';
 import {openFileManager} from './fileManager';
 import {openShellTerminal} from './terminal';
@@ -183,6 +184,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	windowsLayer.setAttribute('aria-label', 'Open applications');
 	xfwmEngine = createXfwmEngine(root, windowsLayer);
 	trackXfwmInput();
+	installEasyClickModifier();
 	installXfwmEffects(root);
 	installXfwmZoom(root);
 	installXsettings();
@@ -271,7 +273,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// pointer has to leave the edge before it can wrap again.
 	let edgeHits = 0;
 	let edgeArmed = true;
-	const edgeWrap = (event: PointerEvent, dragged: HTMLElement | null): void => {
+	const edgeWrap = (event: Pick<PointerEvent, 'clientX'>, dragged: HTMLElement | null): void => {
 		const side = event.clientX <= 0 ? -1 : event.clientX >= window.innerWidth - 1 ? 1 : 0;
 		if(!side){
 			edgeHits = 0;
@@ -668,11 +670,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			windowsLayer.append(box);
 			return box;
 		};
-		const startMove = (event: PointerEvent, handle: HTMLElement): void => {
+		const startMove = (event: PointerEvent, handle: HTMLElement, point: PointerPoint = pagePoint): void => {
 			if(closed || element.classList.contains('vo-xfwm-fullscreen'))return;
 			if(maximized && !xfwmOption('/general/restore_on_move'))return;
-			const startX = event.clientX;
-			const startY = event.clientY;
+			const {x: startX, y: startY} = point(event);
 			let startLeft = element.offsetLeft;
 			let startTop = element.offsetTop;
 			focus();
@@ -685,8 +686,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const onMove = (current: PointerEvent) => {
 				if(current.pointerId !== event.pointerId)return;
 				const speed = mouseSettings.speed;
-				const dx = current.clientX - startX;
-				const dy = current.clientY - startY;
+				const {x, y} = point(current);
+				const dx = x - startX;
+				const dy = y - startY;
 				// restore_on_move: a maximized or tiled window gets its size back
 				// under the pointer once it really moves
 				if((maximized || tiled) && Math.hypot(dx, dy) > 4){
@@ -697,8 +699,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						const bounds = untile();
 						if(bounds)positionInsideDesktop(element, bounds.width, bounds.height, element.offsetLeft, element.offsetTop, true);
 					}
-					startLeft = current.clientX - ratio * element.offsetWidth - dx * speed;
-					startTop = current.clientY - grabY - dy * speed;
+					startLeft = x - ratio * element.offsetWidth - dx * speed;
+					startTop = y - grabY - dy * speed;
 					if(box)Object.assign(box.style, {width: element.style.width, height: element.style.height});
 				}
 				let nextX = startLeft + dx * speed;
@@ -708,9 +710,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				nextY = snapped.y;
 				positionInsideDesktop(moving, element.offsetWidth, element.offsetHeight, nextX, nextY);
 				previous = elementRect(moving);
-				pendingTile = xfwmMoveTile(current.clientX, current.clientY);
+				pendingTile = xfwmMoveTile(x, y);
 				moving.dataset.xfwmTileHint = pendingTile ?? '';
-				edgeWrap(current, element);
+				edgeWrap({clientX: x}, element);
 			};
 			const stop = () => {
 				handle.removeEventListener('pointermove', onMove);
@@ -730,11 +732,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			handle.addEventListener('pointerup', stop);
 			handle.addEventListener('pointercancel', stop);
 		};
-		const startResize = (event: PointerEvent, handle: HTMLElement, edge: 'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right'): void => {
+		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
 			if(closed || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
 			focus();
-			const startX = event.clientX;
-			const startY = event.clientY;
+			const {x: startX, y: startY} = point(event);
 			const left = element.offsetLeft;
 			const top = element.offsetTop;
 			const width = element.offsetWidth;
@@ -746,20 +747,22 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const onMove = (current: PointerEvent) => {
 				if(current.pointerId !== event.pointerId)return;
 				if(maximized)return;
-				const dx = current.clientX - startX;
-				const dy = current.clientY - startY;
+				const {x, y} = point(current);
+				const dx = x - startX;
+				const dy = y - startY;
 				const fromLeft = edge.includes('left');
 				const fromRight = edge.includes('right');
 				const fromBottom = edge.includes('bottom');
+				const fromTop = edge.includes('top');
 				const desiredWidth = fromLeft ? width - dx : fromRight ? width + dx : width;
-				const desiredHeight = fromBottom ? height + dy : height;
+				const desiredHeight = fromTop ? height - dy : fromBottom ? height + dy : height;
 				// a captured pointer can leave the viewport; the dragged edge stops at the workarea
 				// border so the opposite edge stays put and the window keeps fitting the desktop.
 				const maxWidth = fromLeft ? left + width - workarea.left : fromRight ? window.innerWidth - workarea.right - left : window.innerWidth;
-				const maxHeight = window.innerHeight - workarea.bottom - top;
+				const maxHeight = fromTop ? top + height - workarea.top : window.innerHeight - workarea.bottom - top;
 				const newWidth = Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), Math.max(width, maxWidth));
 				const newHeight = Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), Math.max(height, maxHeight));
-				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, top);
+				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, fromTop ? top + height - newHeight : top);
 			};
 			const stop = () => {
 				handle.removeEventListener('pointermove', onMove);
@@ -929,27 +932,30 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}, Math.max(5, Math.min(2000, xfwmOption('/general/focus_delay'))));
 		});
 		element.addEventListener('pointerleave', () => window.clearTimeout(enterTimer));
-		// easy_click: the modifier with button 1 moves the window from any
-		// point, with button 3 resizes it from the nearest bottom corner
-		element.addEventListener('pointerdown', (event) => {
-			if(closed || !easyClickHeld(event))return;
-			if(event.button === 0){
-				event.preventDefault();
-				event.stopPropagation();
-				startMove(event, element);
-			}else if(event.button === 2 && spec.resizable !== false){
-				event.preventDefault();
-				event.stopPropagation();
+		// easy_click grabs the press before the client (including Broadway's
+		// compatibility mousedown) sees it. A child document needs its own
+		// capture listener and coordinates translated to the desktop.
+		const easyDown = (event: PointerEvent, handle: HTMLElement, point: PointerPoint): void => {
+			if(closed || !easyClickHeld(event) || element.classList.contains('vo-xfwm-fullscreen'))return;
+			if(event.button !== 0 && (event.button !== 2 || spec.resizable === false || maximized))return;
+			if(event.button === 0 && maximized && !xfwmOption('/general/restore_on_move'))return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			if(event.button === 0)startMove(event, handle, point);
+			else{
 				const rect = element.getBoundingClientRect();
-				startResize(event, element, event.clientX < rect.left + rect.width / 2 ? 'bottom-left' : 'bottom-right');
+				const {x, y} = point(event);
+				startResize(event, handle, easyResizeEdge(rect.width, rect.height, x - rect.left, y - rect.top), point);
 			}
-		}, true);
+		};
+		element.addEventListener('pointerdown', event => easyDown(event, element, pagePoint), true);
 		element.addEventListener('contextmenu', (event) => {
 			if(easyClickHeld(event)){
 				event.preventDefault();
-				event.stopPropagation();
+				event.stopImmediatePropagation();
 			}
 		}, true);
+		dragCleanups.push(watchXfwmFrameInput(content, easyDown));
 		// keyboard focus entering an inactive window activates and raises it. A click already
 		// activated the window on pointerdown, honoring raise_on_click, so it is left alone.
 		element.addEventListener('focusin', (event) => {

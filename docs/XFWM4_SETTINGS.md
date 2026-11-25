@@ -167,7 +167,7 @@ and the note says why.
 
 | Option | Status | Notes |
 | --- | --- | --- |
-| `easy_click` | Partly | Alt, Control, Shift, Super, Meta, Mod1 and Mod4 with button 1 move and with button 3 resize from any point of a window; Hyper, Mod2, Mod3 and Mod5 cannot be seen by a page; None turns it off |
+| `easy_click` | Partly | Alt, Control, Shift, Super, Meta, Mod1 and Mod4 with button 1 move and with button 3 resize from any point of a window. Resize picks a corner or side as xfwm4 does. The host window manager may grab Alt+drag before the browser sees it; choose a free modifier in Tweaks. Accessible iframe documents participate; an opaque cross-origin iframe needs the modifier pressed while the desktop or window chrome has focus. Hyper, Mod2, Mod3 and Mod5 cannot be seen by a page; None turns it off |
 | `raise_with_any_button` | Honored | |
 | `borderless_maximize` | Honored | off keeps the frame of a maximized window (pixmap themes) |
 | `titleless_maximize` | Honored | |

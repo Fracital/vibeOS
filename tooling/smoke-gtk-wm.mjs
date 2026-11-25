@@ -18,6 +18,7 @@
 // .parity/gtk-wm/.
 import assert from 'node:assert/strict';
 import { startFirefox } from './xfwm-firefox-bidi.mjs';
+import { verifyEasyClick } from './smoke-xfwm-behavior.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -125,6 +126,26 @@ class Session {
 		}
 		await this.release(to.x, to.y);
 	}
+	async easyDrag(from,to,button=0,mods=1,keyHeld=true){
+		const key = mods===2 ? 'Control' : 'Alt';
+		const code = key+'Left';
+		const windowsVirtualKeyCode = mods===2 ? 17 : 18;
+		const mouseButton = button===2 ? 'right' : 'left';
+		const buttons = button===2 ? 2 : 1;
+		if(keyHeld)await this.send('Input.dispatchKeyEvent',{type:'rawKeyDown',key,code,windowsVirtualKeyCode,modifiers:mods});
+		try{
+			await this.send('Input.dispatchMouseEvent',{type:'mouseMoved',...from,modifiers:mods});
+			await this.send('Input.dispatchMouseEvent',{type:'mousePressed',...from,button:mouseButton,buttons,clickCount:1,modifiers:mods});
+			for(let i=1;i<=10;i++){
+				await this.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:from.x+(to.x-from.x)*i/10,y:from.y+(to.y-from.y)*i/10,button:mouseButton,buttons,modifiers:mods});
+				await pause(35);
+			}
+			await this.send('Input.dispatchMouseEvent',{type:'mouseReleased',...to,button:mouseButton,buttons:0,clickCount:1,modifiers:mods});
+		}finally{
+			if(keyHeld)await this.send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode,modifiers:0});
+		}
+	}
+
 	// one keystroke as Chromium delivers it; MODS is a CDP modifier mask
 	// (1 Alt, 2 Ctrl, 8 Shift)
 	async key(key, mods = 0) {
@@ -396,6 +417,7 @@ try {
 			press: firefox.press,
 			release: firefox.release,
 			key: firefox.key,
+			easyDrag: firefox.easyDrag,
 			shot: async name => {
 				const {data} = await firefox.send('browsingContext.captureScreenshot', {context:firefox.context});
 				await writeFile(join(shots, name), Buffer.from(data, 'base64'));
@@ -424,13 +446,21 @@ try {
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")', 'native shell takeover and boot screen removal', 180000);
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
-	await firefox?.focusContent();
+	if(firefox)await firefox.focusContent();
+	else await tab.click(width-30,height/2);
 	assert.equal(await tab.eval('document.hasFocus()'), true, 'browser content has real keyboard focus');
 	assert.equal(await tab.eval('crossOriginIsolated'), true, 'vibeOS page must be cross-origin isolated');
 	assert.equal(await tab.eval('window.vibeosGtkWm?.version'), 1, 'window.vibeosGtkWm');
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
+	if(process.env.VIBEOS_EASY_CLICK_ONLY === '1'){
+		await openFromMenu('Thunar (native)');
+		const native = await waitWindow('native-thunar', w => w.title === 'user - Thunar', 'Thunar for easy_click');
+		await verifyEasyClick(tab, `.vo-window[data-gtk-surface="${native.id}"]`);
+		assert.deepEqual(await hostFailures(), [], 'session host failures');
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else{
 	await testCursorFocus();
 	if(process.env.VIBEOS_FOCUS_ONLY === '1'){
 		assert.deepEqual(await hostFailures(), [], 'session host failures');
@@ -667,6 +697,7 @@ try {
 	assert.deepEqual(await hostFailures(), [], 'session host failures');
 	assert.deepEqual(errors, [], 'uncaught errors on the page');
 	pass('no uncaught errors on the vibeOS page and no FAIL line in the session log');
+	}
 	}
 } catch (error) {
 	console.error('FAIL', error && error.stack ? error.stack : error);

@@ -94,6 +94,15 @@ export const startFirefox = async ({port, width, height, onError}) => {
 			move:(x,y)=>pointer([{type:'pointerMove',x:Math.round(x),y:Math.round(y),origin:'viewport',duration:0}]),
 			press:()=>pointer([{type:'pointerDown',button:0}]),
 			release:()=>pointer([{type:'pointerUp',button:0}]),
+			easyDrag:async (from,to,button=0,mods=1)=>{
+				const value=modifierKeys.find(([bit])=>bit===mods)?.[1];
+				await keys([{type:'keyDown',value}]);
+				try{
+					await pointer([{type:'pointerMove',x:Math.round(from.x),y:Math.round(from.y),origin:'viewport',duration:0},{type:'pointerDown',button}]);
+					for(let i=1;i<=10;i++)await pointer([{type:'pointerMove',x:Math.round(from.x+(to.x-from.x)*i/10),y:Math.round(from.y+(to.y-from.y)*i/10),origin:'viewport',duration:35}]);
+					await pointer([{type:'pointerUp',button}]);
+				}finally{await keys([{type:'keyUp',value}]);}
+			},
 			key:async (key,mods=0)=>{
 				const value = specialKeys[key] ?? key;
 				const modifiers = modifierKeys.filter(([bit])=>mods&bit).map(([,k])=>k);
