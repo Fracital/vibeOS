@@ -146,3 +146,17 @@ including BEL-terminated replies. VTE rgb::parse uses Pango; named color
 data is from the original Pango 1.56.4 build's generated table. Two new
 model tests pass, 11/11 terminal model tests total, strict TS. Full
 Terminal wasm differential still pending. Stage 3 will consume this palette.
+
+### Stage 3: drawing and cursor geometry
+
+Ported RingView paragraph copying, BidiRow mappings, VTE draw_cells,
+draw_rows, paint_cursor, DrawingContext metrics, Cairo rectangle/line
+and undercurl geometry, and minifont graphics. Focused block draws
+filled/reversed text; unfocused block draws an outline even when the
+blink phase is off. Wide cells and pending wrap handled. Five Node
+drawing-operation tests pass, strict TS. Exact glyph rasterization
+requires requested Pango/Cairo adapter; complex BiDi requires requested
+FriBidi adapter. Canvas path rasterization is not verified as Cairo
+pixel-equivalent. No pointer cursor synthesized. No browser RGBA pass
+claimed. Source coverage remains incomplete (preedit paint and viewport
+GTK integration among other paths).
