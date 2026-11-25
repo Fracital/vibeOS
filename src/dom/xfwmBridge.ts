@@ -202,7 +202,7 @@ const readShortcuts = async (session: VibeosSessionApi): Promise<void> => {
 		if (!path.startsWith(prefix) || path === prefix + 'override') continue;
 		map[path.slice(prefix.length)] = action;
 	}
-	setXfwmShortcuts(map);
+	setXfwmShortcuts(map, custom);
 };
 
 const startMonitor = (bridge: Bridge, args: string[], onLine: (line: string) => void): void => {

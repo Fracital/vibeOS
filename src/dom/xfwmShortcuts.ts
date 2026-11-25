@@ -43,6 +43,9 @@ export const xfwmDefaultShortcuts: Readonly<Record<string, string>> = Object.fre
 	Down: 'down_key',
 	'<Alt>Tab': 'cycle_windows_key',
 	'<Alt><Shift>Tab': 'cycle_reverse_windows_key',
+	// An alternate chord for browsers whose host grabs Alt+Tab.
+	'<Primary><Alt>grave': 'cycle_windows_key',
+	'<Primary><Alt><Shift>grave': 'cycle_reverse_windows_key',
 	'<Alt>Delete': 'del_workspace_key',
 	'<Primary><Alt>Down': 'down_workspace_key',
 	'<Primary><Alt>Left': 'left_workspace_key',
@@ -124,6 +127,10 @@ export const parseXfwmAccelerator = (text: string): XfwmAccelerator | null => {
 		}
 	}
 	if (!rest) return null;
+	if (rest === 'grave') {
+		accel.code = 'Backquote';
+		return accel;
+	}
 	if (rest.startsWith('KP_')) {
 		const name = rest.slice(3);
 		if (/^[0-9]$/.test(name)) accel.code = 'Numpad' + name;
@@ -177,8 +184,13 @@ export const xfwmShortcuts = (): Readonly<Record<string, string>> => active;
 
 // the provider's tree from the native channel (xfwmBridge.ts): MAP is
 // accelerator to action, already chosen between custom and default
-export const setXfwmShortcuts = (map: Readonly<Record<string, string>>): void => {
-	active = Object.freeze({ ...map });
+export const setXfwmShortcuts = (map: Readonly<Record<string, string>>, custom = true): void => {
+	const defaults: Record<string, string> = {};
+	if (!custom) {
+		for (const key of ['<Primary><Alt>grave', '<Primary><Alt><Shift>grave'])
+			if (!(key in map)) defaults[key] = xfwmDefaultShortcuts[key];
+	}
+	active = Object.freeze({ ...defaults, ...map });
 	bindings = compile(active);
 	try {
 		globalThis.localStorage?.setItem(cacheKey, JSON.stringify(active));
@@ -205,10 +217,17 @@ export const xfwmActionFor = (event: KeyboardEvent): XfwmAction | null => {
 	return null;
 };
 // the navigation action of EVENT inside a keyboard move, resize or cycle
-export const xfwmModalActionFor = (event: KeyboardEvent): XfwmAction | null => {
+export const xfwmModalActionFor = (event: KeyboardEvent, held?: Pick<XfwmAccelerator, 'alt' | 'ctrl' | 'meta' | 'shift'>): XfwmAction | null => {
 	for (const binding of bindings) {
 		if (!modalActions.has(binding.action)) continue;
 		if (matchesXfwmAccelerator(binding.parsed, event)) return binding.action;
+		if (held && matchesXfwmAccelerator({
+			...binding.parsed,
+			alt: binding.parsed.alt || held.alt,
+			ctrl: binding.parsed.ctrl || held.ctrl,
+			meta: binding.parsed.meta || held.meta,
+			shift: binding.parsed.shift || held.shift,
+		}, event)) return binding.action;
 	}
 	return null;
 };

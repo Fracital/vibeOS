@@ -4,6 +4,7 @@ import { openXfceSettings } from './xfceSettings';
 import { openFileManager } from './fileManager';
 import { nativeEnabled } from './variant';
 import { xfconf } from './xfconf';
+import { fullscreenModeEnabled, setFullscreenMode } from './xfwmFullscreen';
 import {
 	builtinWasmApps,
 	openWasmAppManager,
@@ -195,6 +196,16 @@ function openSettings(api: DesktopAPI): void {
 						resolutionSection.append(resolutionLabel);
 						content.append(resolutionSection);
 					}
+					const fullscreenSection = element('div', 'vo-app-welcome-setting');
+					const fullscreenLabel = element('label', 'vo-app-welcome-toggle');
+					const fullscreenToggle = element('input');
+					fullscreenToggle.type = 'checkbox';
+					fullscreenToggle.checked = fullscreenModeEnabled();
+					fullscreenToggle.addEventListener('change', () => setFullscreenMode(fullscreenToggle.checked));
+					fullscreenLabel.title = 'Enter fullscreen on interaction and capture desktop keyboard shortcuts where the browser permits it. Hold Escape to leave fullscreen.';
+					fullscreenLabel.append(fullscreenToggle, element('span', '', 'Fullscreen desktop mode'));
+					fullscreenSection.append(fullscreenLabel);
+					content.append(fullscreenSection);
 					const welcomeSection = element('div', 'vo-app-welcome-setting');
 					const welcomeLabel = element('label', 'vo-app-welcome-toggle');
 					const welcomeToggle = element('input');

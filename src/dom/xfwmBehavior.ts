@@ -289,8 +289,6 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 	const release = (event: KeyboardEvent): void => {
 		held.delete(event.key === 'OS' ? 'Meta' : event.key);
 	};
-	document.addEventListener('keydown', press, { capture: true, passive: true });
-	document.addEventListener('keyup', release, { capture: true, passive: true });
 	let open: {
 		list: CycleWindow[];
 		index: number;
@@ -451,7 +449,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		if (backward || (event.key === 'Tab' && event.shiftKey)) step(-1);
 		else if (forward || event.key === 'Tab') step(1);
 		else {
-			const nav = xfwmModalActionFor(event);
+			const nav = xfwmModalActionFor(event, open.modifiers);
 			if (nav === 'cancel_key') close(false);
 			else if (nav === 'left_key' || nav === 'up_key') step(-1);
 			else if (nav === 'right_key' || nav === 'down_key') step(1);
@@ -469,18 +467,18 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		else if (!open.physical && !['Alt', 'Control', 'Shift', 'Meta', 'OS'].includes(event.key)) close(true);
 		return true;
 	};
-	const blur = (): void => close(false);
+	const blur = (): void => {held.clear(); close(false);};
 	window.addEventListener('blur', blur);
 	return {
 		isOpen: (): boolean => open != null,
 		start,
+		press,
+		release,
 		keydown,
 		keyup,
 		cancel: (): void => close(false),
 		dispose: (): void => {
 			window.removeEventListener('blur', blur);
-			document.removeEventListener('keydown', press, { capture: true });
-			document.removeEventListener('keyup', release, { capture: true });
 			close(false);
 		},
 	};

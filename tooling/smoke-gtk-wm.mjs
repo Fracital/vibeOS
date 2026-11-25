@@ -149,7 +149,7 @@ class Session {
 	// one keystroke as Chromium delivers it; MODS is a CDP modifier mask
 	// (1 Alt, 2 Ctrl, 8 Shift)
 	async key(key, mods = 0) {
-		const named = {Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
+		const named = {Tab: ['Tab', 9], ArrowRight: ['ArrowRight', 39], ArrowLeft: ['ArrowLeft', 37], '`': ['Backquote', 192], '~': ['Backquote', 192], Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
 		const [code, keyCode, text] = named ?? [/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : /[0-9]/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : '', key.toUpperCase().charCodeAt(0), key];
 		const base = {key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, modifiers: mods};
 		const typed = text != null && !(mods & 3);
@@ -157,6 +157,12 @@ class Session {
 		await pause(30);
 		await this.send('Input.dispatchKeyEvent', {type: 'keyUp', ...base});
 		await pause(30);
+	}
+	async cycleKey(key, mods) {await this.key(key, mods);}
+	async hold(key, down, mods) {
+		const code = key + 'Left';
+		const keyCode = {Alt:18,Control:17,Shift:16,Meta:91}[key];
+		await this.send('Input.dispatchKeyEvent', {type:down?'rawKeyDown':'keyUp',key,code,windowsVirtualKeyCode:keyCode,nativeVirtualKeyCode:keyCode,modifiers:mods});
 	}
 	async type(text) {
 		for(const ch of text)await this.key(ch === '\n' ? 'Enter' : ch);
@@ -407,6 +413,74 @@ const testCursorFocus = async () => {
 	await until('terminal command to exit after Ctrl+C', () => tab.eval(`!${windowOf(terminal.id)}`), (r) => r === true, 30000);
 };
 
+
+const testCycleFullscreen = async () => {
+	const fullscreen = 'document.fullscreenElement === document.documentElement';
+	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), null);
+	await tab.until(fullscreen, 'default fullscreen on first trusted click', 10000);
+	pass('fullscreen entered on the first trusted desktop interaction');
+	await tab.eval('document.exitFullscreen()');
+	await tab.until('!document.fullscreenElement', 'exit fullscreen');
+	await tab.click(60, 100);
+	await tab.until(fullscreen, 'fullscreen reentry', 10000);
+	pass('fullscreen reentered on next trusted desktop click');
+	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
+	const settings = 'document.querySelector(".vo-window[data-app-id=settings]")';
+	await tab.until('!!'+settings, 'settings');
+	await tab.eval(`[...${settings}.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode')).querySelector('input').click()`);
+	await tab.until('!document.fullscreenElement', 'fullscreen mode disabled in settings');
+	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), 'false');
+	await tab.click(60,100);
+	assert.equal(await tab.eval(fullscreen),false);
+	await tab.eval(`${settings}.querySelector('.vo-window-close').click()`);
+	pass('fullscreen setting persists and disabling it stops reentry');
+	await openFromMenu('Thunar (native)');
+	const native = await waitWindow('native-thunar', w => w.title === 'user - Thunar', 'Thunar for cycling');
+	assert.equal(await tab.eval("window.vibeosApps.open('browser')"), true);
+	const html = 'document.querySelector(".vo-window[data-app-id=browser]")';
+	await tab.until('!!'+html, 'browser window');
+	const active = id => `document.querySelector('.vo-window.vo-active')?.dataset.appId === ${JSON.stringify(id)}`;
+	const popup = 'document.querySelector(".vo-xfwm-tabwin")';
+	await tab.until(active('browser'),'HTML active');
+	await tab.hold('Control',true,2);
+	await tab.hold('Alt',true,3);
+	await tab.cycleKey('`',3);
+	await tab.until('!!'+popup,'alternate cycle popup',5000);
+	const selected = await tab.eval(`${popup}.querySelector('.vo-selected')?.outerHTML`);
+	await tab.cycleKey('ArrowRight',3);
+	assert.notEqual(await tab.eval(`${popup}.querySelector('.vo-selected')?.outerHTML`),selected);
+	await tab.cycleKey('Escape',3);
+	await tab.until('!'+popup,'Escape cancels cycle');
+	await tab.hold('Alt',false,2);
+	await tab.hold('Control',false,0);
+	assert.equal(await tab.eval(active('browser')),true);
+	await tab.hold('Control',true,2);
+	await tab.hold('Alt',true,3);
+	await tab.cycleKey('`',3);
+	await tab.hold('Alt',false,2);
+	await tab.hold('Control',false,0);
+	await tab.until(active('native-thunar'),'alternate cycle commits on modifier release',5000);
+	pass('alternate Ctrl+Alt+grave cycle from HTML: arrows, Escape cancel, release commits to native window');
+	await clickVisible(native.id,'.vo-gtk-holder');
+	await tab.hold('Alt',true,1);
+	await tab.cycleKey('Tab',1);
+	await tab.until('!!'+popup,'Alt+Tab from GTK',5000);
+	await tab.hold('Alt',false,0);
+	await tab.until(active('browser'),'Alt+Tab commits to HTML',5000);
+	pass('Alt+Tab from native GTK canvas');
+	await tab.eval(`(()=>{const f=document.createElement('iframe');f.id='cycle-probe';f.srcdoc='<input autofocus>';f.style.cssText='position:absolute;inset:50px 0 0;width:100%;height:80%;z-index:10000';${html}.querySelector('.vo-window-content').append(f);})()`);
+	await tab.until('!!document.querySelector("#cycle-probe")?.contentDocument?.querySelector("input")','iframe ready');
+	const point = await tab.eval('(()=>{const r=document.querySelector("#cycle-probe").getBoundingClientRect();return {x:r.left+30,y:r.top+15}})()');
+	await tab.click(point.x,point.y);
+	await tab.until('document.activeElement?.id === "cycle-probe"','iframe focus');
+	await tab.hold('Alt',true,1);
+	await tab.cycleKey('Tab',1);
+	await tab.until('!!'+popup,'cycle from iframe',5000);
+	await tab.hold('Alt',false,0);
+	await tab.until(active('native-thunar'),'iframe Alt+Tab commits',5000);
+	pass('Alt+Tab from accessible iframe document');
+};
+
 try {
 	await mkdir(shots, {recursive: true});
 	if(process.env.VIBEOS_WM_BROWSER === 'firefox'){
@@ -417,6 +491,8 @@ try {
 			press: firefox.press,
 			release: firefox.release,
 			key: firefox.key,
+			hold: firefox.hold,
+			cycleKey: firefox.cycleKey,
 			easyDrag: firefox.easyDrag,
 			shot: async name => {
 				const {data} = await firefox.send('browsingContext.captureScreenshot', {context:firefox.context});
@@ -446,6 +522,12 @@ try {
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")', 'native shell takeover and boot screen removal', 180000);
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+	if(process.env.VIBEOS_CYCLE_ONLY !== '1'){
+		// The module has already loaded its preference; apply through the settings UI.
+		await tab.eval("window.vibeosApps.open('settings')");
+		await tab.until('!!document.querySelector(".vo-window[data-app-id=settings]")','fullscreen preference settings');
+		await tab.eval(`(()=>{const w=document.querySelector('.vo-window[data-app-id=settings]');const toggle=[...w.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode'))?.querySelector('input');if(toggle?.checked)toggle.click();w.querySelector('.vo-window-close').click();})()`);
+	}
 	if(firefox)await firefox.focusContent();
 	else await tab.click(width-30,height/2);
 	assert.equal(await tab.eval('document.hasFocus()'), true, 'browser content has real keyboard focus');
@@ -454,7 +536,10 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
-	if(process.env.VIBEOS_EASY_CLICK_ONLY === '1'){
+	if(process.env.VIBEOS_CYCLE_ONLY === '1'){
+		await testCycleFullscreen();
+		assert.deepEqual(errors, [], 'uncaught errors on the page');
+	}else if(process.env.VIBEOS_EASY_CLICK_ONLY === '1'){
 		await openFromMenu('Thunar (native)');
 		const native = await waitWindow('native-thunar', w => w.title === 'user - Thunar', 'Thunar for easy_click');
 		await verifyEasyClick(tab, `.vo-window[data-gtk-surface="${native.id}"]`);

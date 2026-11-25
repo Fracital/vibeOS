@@ -11,7 +11,7 @@ import {createDesktopContextMenu} from './desktopContextMenu';
 import {createPanelContextMenu, createPanelPopup} from './panelContextMenu';
 import {createWindowContextMenu, type WindowContextMenu} from './windowContextMenu';
 import {easyResizeEdge, startMoveResize, type ResizeEdge} from './windowMoveResize';
-import {installEasyClickModifier, pagePoint, watchXfwmFrameInput, type PointerPoint} from './xfwmFrameInput';
+import {installEasyClickModifier, pagePoint, setXfwmFrameKeys, watchXfwmFrameInput, type PointerPoint} from './xfwmFrameInput';
 import {mountDesktopIcons} from './desktopIcons';
 import {openFileManager} from './fileManager';
 import {openShellTerminal} from './terminal';
@@ -30,6 +30,7 @@ import {createXfwmEngine} from './xfwmTheme';
 import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
 import type {Rect, TileMode} from './xfwmBehavior';
 import {xfwmActionFor} from './xfwmShortcuts';
+import {installFullscreenMode} from './xfwmFullscreen';
 import type {XfwmAction} from './xfwmShortcuts';
 import type {XfwmEngine} from './xfwmTheme';
 import {installXsettings} from './gtkTheme';
@@ -185,6 +186,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	xfwmEngine = createXfwmEngine(root, windowsLayer);
 	trackXfwmInput();
 	installEasyClickModifier();
+	installFullscreenMode();
 	installXfwmEffects(root);
 	installXfwmZoom(root);
 	installXsettings();
@@ -1856,9 +1858,6 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 		},
 	});
-	document.addEventListener('keyup', (event) => {
-		if(cycle.keyup(event))event.stopPropagation();
-	}, true);
 	// the xfwm4 actions of keyboard.c and events.c; false leaves the key to
 	// the page (a workspace that does not exist, no window to act on)
 	const runXfwmAction = (action: XfwmAction, event: KeyboardEvent): boolean => {
@@ -1984,9 +1983,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// Super pressed and released with no other key between: Super+D, Super+Tab
 	// and the other Super chords must not also open the menu
 	let superAlone = false;
-	document.addEventListener('keydown', event => {
+	const desktopKeyDown = (event: KeyboardEvent): void => {
+		cycle.press(event);
 		if(!event.repeat)superAlone = event.key === 'Meta' && !event.ctrlKey && !event.altKey && !event.shiftKey;
-		if(event.defaultPrevented || event.repeat || windowsLayer.closest('[inert]'))return;
+		if(event.defaultPrevented || windowsLayer.closest('[inert]'))return;
 		// Super opens whichever shell is on screen. Under the native shell it
 		// runs xfce4-popup-applicationsmenu when Super is released (the keyup
 		// listener below); the legacy menu opens on the press, as before.
@@ -2007,6 +2007,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 			return;
 		}
+		if(event.repeat)return;
 		// the xfwm4 bindings (Keyboard tab of xfwm4-settings) come first, as
 		// xfwm4 grabs its keys before xfsettingsd's
 		const xfwmAction = xfwmActionFor(event);
@@ -2051,11 +2052,13 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			event.preventDefault();
 			event.stopPropagation();
 		}
-	}, true);
+	};
 	// Super under the native shell. Upstream XFCE 4.20 binds no Super_L
 	// (libxfce4ui's xfce4-keyboard-shortcuts.xml binds this command to
 	// <Alt>F1); Super is vibeOS's binding, as it is for the legacy menu.
-	document.addEventListener('keyup', event => {
+	const desktopKeyUp = (event: KeyboardEvent): void => {
+		cycle.release(event);
+		if(cycle.keyup(event)){event.preventDefault();event.stopPropagation();return;}
 		if(event.key !== 'Meta' || !superAlone)return;
 		superAlone = false;
 		if(root.dataset.nativeShell !== 'native' || windowsLayer.closest('[inert]'))return;
@@ -2064,7 +2067,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		runNative(['xfce4-popup-applicationsmenu']);
 		event.preventDefault();
 		event.stopPropagation();
-	}, true);
+	};
+	document.addEventListener('keydown', desktopKeyDown, true);
+	document.addEventListener('keyup', desktopKeyUp, true);
+	setXfwmFrameKeys(event => event.type === 'keydown' ? desktopKeyDown(event) : desktopKeyUp(event));
 
 	const onDesktopBackground = (target: EventTarget | null): boolean => target instanceof Element &&
 		(target === root || target === windowsLayer || target === wallpaper) && !desktopMenus.contains(target);

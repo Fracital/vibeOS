@@ -3,6 +3,7 @@
 // knows the configured modifier is held. An opaque cross-origin frame cannot
 // report keys pressed inside it; its chrome must be focused first.
 import {easyClickHeld} from './xfwmBehavior';
+import {fullscreenGesture} from './xfwmFullscreen';
 
 export type PointerPoint = (event: Pick<PointerEvent, 'clientX' | 'clientY'>) => {x: number; y: number};
 export const pagePoint: PointerPoint = event => ({x: event.clientX, y: event.clientY});
@@ -21,6 +22,14 @@ export const installEasyClickModifier = (): void => {
 	window.addEventListener('keydown', modifier, true);
 	window.addEventListener('keyup', modifier, true);
 	window.addEventListener('blur', () => document.documentElement.classList.remove(modifierClass));
+};
+
+let frameKeys: ((event: KeyboardEvent) => void) | undefined;
+export const setXfwmFrameKeys = (handler: (event: KeyboardEvent) => void): void => {frameKeys = handler;};
+const childKey = (event: KeyboardEvent): void => {
+	modifier(event);
+	if(event.type === 'keydown')fullscreenGesture(event);
+	frameKeys?.(event);
 };
 
 export const watchXfwmFrameInput = (container: HTMLElement, down: (event: PointerEvent, capture: HTMLElement, point: PointerPoint) => void): (() => void) => {
@@ -53,15 +62,17 @@ export const watchXfwmFrameInput = (container: HTMLElement, down: (event: Pointe
 					};
 					child.addEventListener('pointerdown', onDown, true);
 					child.addEventListener('contextmenu', context, true);
-					child.addEventListener('keydown', modifier, true);
-					child.addEventListener('keyup', modifier, true);
+					child.addEventListener('keydown', childKey, true);
+					child.addEventListener('keyup', childKey, true);
+					child.addEventListener('click', fullscreenGesture, true);
 					const stopNested = watch(child, childPoint);
 					cleanupDoc = () => {
 						stopNested();
 						child.removeEventListener('pointerdown', onDown, true);
 						child.removeEventListener('contextmenu', context, true);
-						child.removeEventListener('keydown', modifier, true);
-						child.removeEventListener('keyup', modifier, true);
+						child.removeEventListener('keydown', childKey, true);
+						child.removeEventListener('keyup', childKey, true);
+						child.removeEventListener('click', fullscreenGesture, true);
 					};
 				};
 				frame.addEventListener('load', load);

@@ -103,6 +103,8 @@ export const startFirefox = async ({port, width, height, onError}) => {
 					await pointer([{type:'pointerUp',button}]);
 				}finally{await keys([{type:'keyUp',value}]);}
 			},
+			hold:async (key,down)=>{const value=modifierKeys.find(([bit])=>bit==={Alt:1,Control:2,Meta:4,Shift:8}[key])?.[1];await keys([{type:down?'keyDown':'keyUp',value}]);},
+			cycleKey:async key=>{const value=specialKeys[key]??key;await keys([{type:'keyDown',value},{type:'keyUp',value}]);},
 			key:async (key,mods=0)=>{
 				const value = specialKeys[key] ?? key;
 				const modifiers = modifierKeys.filter(([bit])=>mods&bit).map(([,k])=>k);
