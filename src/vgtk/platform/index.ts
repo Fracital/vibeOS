@@ -5,6 +5,7 @@ import type { Bus, FileSystem, Garcon, IconLookup, Launcher, Notifications, Proc
 export * from './types';
 export * from './xfconfCache';
 export * from './xfconfChannel';
+export * from './nativePorts';
 
 export interface PlatformServices {
 	xfconf: Pick<XfconfClient, 'channel'>;
