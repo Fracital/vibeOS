@@ -195,9 +195,9 @@ glib_build="$demo/build/glib-wasm-devbox"
 gtk3="$repo/.parity/xfce-gtk3-build"
 merged="$gtk3/merged-prefix/lib"
 gspawn_in_sha='f89484aaa09ac36378617f122f49a4f7fb541bfc0ab407f3b31eebc1a5bd10c4'
-gspawn_out_sha='193fd81256daf93e44cd7e83b1d80bd79a67dc63632bfb727cedb30618e00958'
+gspawn_out_sha='e43a9616676feb8cae9e18629915c6b164f30ab7b6ea746a9491487bd352d550'
 gspawn_patch="$here/patches/glib-2.86.0-gspawn-wasm.patch"
-gspawn_patch_sha='3b9555b9e08baa3feb8d800b98bee1bf4853d8981e9b94bc0fc348e33aeeab18'
+gspawn_patch_sha='55cddece72b2297efc383c6c7e4bdbc7b8ab0f766e57065c3216a00c0eb2c25a'
 obj="$out/obj"
 www="$out/www"
 

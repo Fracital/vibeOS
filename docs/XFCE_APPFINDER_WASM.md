@@ -25,7 +25,7 @@ no stub symbols, no no-op APIs.
 | Input | Pin |
 | --- | --- |
 | xfce4-appfinder | tag `xfce4-appfinder-4.21.1`, commit `1ce6be94d8bc0abdd8fd565a55133a1be90496b8`, cloned from `https://gitlab.xfce.org/xfce/xfce4-appfinder.git` into `xfce-demo/upstream/xfce4-appfinder`, exported with `git archive` |
-| GLib 2.86.0 `glib/gspawn-posix.c` | input sha256 `f89484aa...`, patched with `wasm/xfce/session-wasm/patches/glib-2.86.0-gspawn-wasm.patch` (sha256 `3b9555b9e08baa3feb8d800b98bee1bf4853d8981e9b94bc0fc348e33aeeab18`), result sha256 `193fd812...`, compiled with the exact command of the GLib build |
+| GLib 2.86.0 `glib/gspawn-posix.c` | input sha256 `f89484aa...`, patched with `wasm/xfce/session-wasm/patches/glib-2.86.0-gspawn-wasm.patch` (sha256 `55cddece72b2297efc383c6c7e4bdbc7b8ab0f766e57065c3216a00c0eb2c25a`), result sha256 `e43a9616...`, compiled with the exact command of the GLib build |
 | upstream `gdk/broadway/broadway.js`, `rawinflate.min.js` | sha256 `736e9237...`, `eecc22ba...`, as in the panel page |
 | Tango icon theme, DejaVu fonts | data from the build host's Debian packages (`tango-icon-theme 0.9.0-1`), printed by the build |
 | `xfce4-about.desktop` | from the pinned `libxfce4ui-4.21.9.tar.xz` of `build-xfce-deps.sh` |

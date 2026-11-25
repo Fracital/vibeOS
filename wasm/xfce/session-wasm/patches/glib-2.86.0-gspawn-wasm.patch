@@ -1,46 +1,270 @@
-vibeOS: start WebAssembly processes through the host instead of fork ()/exec ().
+vibeOS: start WebAssembly processes through the host instead of fork ()/exec (), and through the runtime's vfork ()/execve () when a child setup function or remapped descriptors are asked for.
 Applied to a copy of GLib 2.86.0 glib/gspawn-posix.c (input SHA-256 f89484aaa09ac36378617f122f49a4f7fb541bfc0ab407f3b31eebc1a5bd10c4).
 
 --- a/glib/gspawn-posix.c
 +++ b/glib/gspawn-posix.c
-@@ -1329,6 +1329,48 @@
+@@ -1245,6 +1245,127 @@
+           _g_spawn_invalid_source_fd (pipefd->fds[G_UNIX_PIPE_END_WRITE], source_fds, n_fds, error));
+ }
+ 
++#ifdef __EMSCRIPTEN__
++#include <setjmp.h>
++#include <limits.h>
++#include "gmain.h"
++
++/* vfork () of the vibeOS runtime (vibeos-vfork.h in vibeOS), in
++ * vibeos-kfd.o. Weak: a program linked without it (the standalone pages of
++ * a single program) reports a child setup function as an error. */
++extern jmp_buf *vibeos_vfork_enter (void) __attribute__ ((weak));
++extern pid_t vibeos_vfork_child (void) __attribute__ ((weak));
++extern pid_t vibeos_vfork_parent (void) __attribute__ ((weak));
++
++/* What the child of wasm_vfork_child () reports when it ends before
++ * execve (); it shares this memory until then. */
++typedef struct
++{
++  volatile gboolean failed;
++  volatile gint stage;
++  volatile gint errsv;
++} WasmVforkResult;
++
++static void
++wasm_vfork_reaped (GPid pid, gint status, gpointer data)
++{
++  (void) pid;
++  (void) status;
++  (void) data;
++}
++
++/* The child of a vfork (): what do_exec () does after fork (), with
++ * descriptors, signal state, process group and session of the child's own.
++ * Ends in execve () or _exit (), both of which return to the parent. */
++static void G_GNUC_NORETURN
++wasm_vfork_child (const gchar *program, const gchar * const *argv, const gchar * const *envp,
++                  const gchar *working_directory, gboolean search_path,
++                  gboolean search_path_from_envp, gboolean child_inherits_stdin, gint stdin_fd,
++                  const gint *source_fds, const gint *target_fds, gsize n_fds,
++                  GSpawnChildSetupFunc child_setup, gpointer user_data, WasmVforkResult *result)
++{
++  char * const *env;
++  const gchar *path;
++  gsize i;
++  gint first_errno = 0;
++
++  if (working_directory != NULL && chdir (working_directory) < 0)
++    {
++      result->errsv = errno;
++      result->failed = TRUE;
++      result->stage = CHILD_CHDIR_FAILED;
++      _exit (127);
++    }
++  if (stdin_fd >= 0)
++    {
++      if (stdin_fd != 0 && dup2 (stdin_fd, 0) < 0)
++        {
++          result->errsv = errno;
++          result->failed = TRUE;
++          result->stage = CHILD_DUPFD_FAILED;
++          _exit (127);
++        }
++    }
++  else if (!child_inherits_stdin)
++    close (0);
++  for (i = 0; i < n_fds; i++)
++    if (source_fds[i] != target_fds[i] && dup2 (source_fds[i], target_fds[i]) < 0)
++      {
++        result->errsv = errno;
++        result->failed = TRUE;
++        result->stage = CHILD_DUPFD_FAILED;
++        _exit (127);
++      }
++  if (child_setup != NULL)
++    child_setup (user_data);
++  /* after the setup function, which may have changed the environment */
++  env = (char * const *) (envp != NULL ? envp : (const gchar * const *) environ);
++  if (!search_path || strchr (program, '/') != NULL)
++    {
++      execve (program, (char * const *) argv, env);
++      first_errno = errno;
++    }
++  else
++    {
++      path = search_path_from_envp ? g_environ_getenv ((gchar **) envp, "PATH") : g_getenv ("PATH");
++      if (path == NULL)
++        path = "/bin:/usr/bin:.";
++      while (*path != '\0')
++        {
++          gchar full[PATH_MAX];
++          const gchar *end = strchr (path, ':');
++          gsize len = end != NULL ? (gsize) (end - path) : strlen (path);
++
++          if (len + 1 + strlen (program) < sizeof full)
++            {
++              if (len == 0)
++                g_strlcpy (full, program, sizeof full);
++              else
++                {
++                  memcpy (full, path, len);
++                  full[len] = '/';
++                  g_strlcpy (full + len + 1, program, sizeof full - len - 1);
++                }
++              execve (full, (char * const *) argv, env);
++              /* as execvp (): the first error other than "not there" is
++               * the one reported */
++              if (errno != ENOENT && errno != ENOTDIR && first_errno == 0)
++                first_errno = errno;
++            }
++          path += len;
++          if (*path == ':')
++            path++;
++        }
++      if (first_errno == 0)
++        first_errno = ENOENT;
++    }
++  result->errsv = first_errno;
++  result->failed = TRUE;
++  result->stage = CHILD_EXEC_FAILED;
++  _exit (127);
++}
++#endif /* __EMSCRIPTEN__ */
++
+ static gboolean
+ fork_exec (gboolean              intermediate_child,
+            const gchar          *working_directory,
+@@ -1329,6 +1450,144 @@
  
    child_close_fds[n_child_close_fds++] = -1;
  
 +#ifdef __EMSCRIPTEN__
-+  /* vibeOS: WebAssembly has no fork () or exec (). A process is a new
-+   * module instance that the host starts through vibeos_proc_spawn () (see
-+   * wasm/xfce/session-wasm/proc/vibeos-proc.h in vibeOS). The child
-+   * inherits no file descriptors besides its standard streams, so
-+   * close_descriptors holds by construction; it starts in
-+   * working_directory; the host resolves the program name the way
-+   * search_path would. A child setup function (code that would run in the
-+   * child), remapped file descriptors and a standard input pipe cannot be
-+   * provided and are reported as errors instead of being ignored. */
++  /* vibeOS: WebAssembly has no fork (). A process is a new module instance
++   * that the host starts (see wasm/xfce/session-wasm/proc/vibeos-proc.h in
++   * vibeOS), in one of two ways:
++   *
++   *  - vibeos_proc_spawn (): the child inherits the kernel file descriptors
++   *    of this process and its standard output and error go to the page log,
++   *    to /dev/null or to a pipe of this process; it starts in
++   *    working_directory and the host resolves the program name the way
++   *    search_path would.
++   *  - vfork () and execve () of the vibeOS runtime, when the caller gives a
++   *    child setup function, remapped file descriptors or a standard input
++   *    descriptor: the child runs on this thread in this module's memory
++   *    until execve (), with descriptors, signal state, process group and
++   *    session of its own (vibeos-vfork.h), so the setup function and the
++   *    dup2 () calls act on the child as they would after fork (). What
++   *    the setup function changes in memory (g_setenv () for one, as
++   *    xfce_execute_preferred_application () passes) is this process's
++   *    memory too. Only kernel file descriptors and files reach the
++   *    program; the local pipes of a GTK program do not, so a standard
++   *    input pipe, and output pipes together with this way, are reported as
++   *    errors instead of being lost.
++   *
++   * gio-launch-desktop, the wrapper GDesktopAppInfo starts programs
++   * through to set GIO_LAUNCHED_DESKTOP_FILE_PID for the journal, is not a
++   * program here: the program it would start is started instead. */
 +  {
 +    extern pid_t vibeos_proc_spawn (const char *path, char *const argv[], char *const envp[],
 +                                    const char *cwd, int detached, int stdout_fd, int stderr_fd);
 +    const gchar * const *child_argv = file_and_argv_zero ? argv + 1 : argv;
++    const gchar *program = argv[0];
++    const gchar *base = strrchr (program, '/') ? strrchr (program, '/') + 1 : program;
 +    gint out = stdout_to_null ? -2 : (stdout_fd >= 0 ? stdout_fd : -1);
 +    gint err = stderr_to_null ? -2 : (stderr_fd >= 0 ? stderr_fd : -1);
 +    pid_t spawned;
 +
-+    if (child_setup != NULL || n_fds > 0 || stdin_pipe_out != NULL || stdin_fd >= 0)
++    if (!file_and_argv_zero && strcmp (base, "gio-launch-desktop") == 0 && child_argv[1] != NULL)
++      {
++        child_argv++;
++        program = child_argv[0];
++      }
++
++    if (stdin_pipe_out != NULL)
 +      {
 +        g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_FAILED,
-+                     _("Failed to spawn child process “%s” (%s)"), argv[0],
-+                     "a WebAssembly process cannot run a child setup function, "
-+                     "remap file descriptors or read a standard input pipe");
++                     _("Failed to spawn child process “%s” (%s)"), program,
++                     "a WebAssembly process cannot give a child a standard input pipe");
 +        goto cleanup_and_fail;
 +      }
 +
-+    spawned = vibeos_proc_spawn (argv[0], (char * const *) child_argv, (char * const *) envp,
++    if (child_setup != NULL || n_fds > 0 || stdin_fd >= 0)
++      {
++        WasmVforkResult result = { FALSE, 0, 0 };
++        jmp_buf *jb;
++
++        if (vibeos_vfork_enter == NULL)
++          {
++            g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_FAILED,
++                         _("Failed to spawn child process “%s” (%s)"), program,
++                         "this WebAssembly program has no vfork () to run a child setup function "
++                         "or remap file descriptors");
++            goto cleanup_and_fail;
++          }
++        if (stdout_fd >= 0 || stderr_fd >= 0)
++          {
++            g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_FAILED,
++                         _("Failed to spawn child process “%s” (%s)"), program,
++                         "a WebAssembly process cannot give an output pipe to a child "
++                         "that runs a setup function or gets remapped file descriptors");
++            goto cleanup_and_fail;
++          }
++        jb = vibeos_vfork_enter ();
++        if (jb == NULL)
++          {
++            int errsv = errno;
++
++            g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_FORK,
++                         _("Failed to fork (%s)"), g_strerror (errsv));
++            goto cleanup_and_fail;
++          }
++        if (setjmp (*jb) == 0)
++          {
++            vibeos_vfork_child ();
++            wasm_vfork_child (program, child_argv, envp, working_directory, search_path,
++                              search_path_from_envp, child_inherits_stdin, stdin_fd,
++                              source_fds, target_fds, n_fds, child_setup, user_data, &result);
++          }
++        spawned = vibeos_vfork_parent ();
++        if (spawned < 0)
++          {
++            g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_FORK,
++                         _("Failed to fork (%s)"), g_strerror (-spawned));
++            goto cleanup_and_fail;
++          }
++        if (result.failed)
++          {
++            /* the child ended with _exit () before execve (): reap it */
++            while (waitpid (spawned, NULL, 0) < 0 && errno == EINTR)
++              ;
++            if (result.stage == CHILD_CHDIR_FAILED)
++              g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_CHDIR,
++                           _("Failed to change to directory “%s” (%s)"),
++                           working_directory, g_strerror (result.errsv));
++            else if (result.stage == CHILD_DUPFD_FAILED)
++              g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_FAILED,
++                           _("Failed to duplicate file descriptor for child process (%s)"),
++                           g_strerror (result.errsv));
++            else
++              g_set_error (error, G_SPAWN_ERROR, _g_spawn_exec_err_to_g_error (result.errsv),
++                           _("Failed to execute child process “%s” (%s)"),
++                           program, g_strerror (result.errsv));
++            goto cleanup_and_fail;
++          }
++        /* the intermediate child of g_spawn_async () without
++         * G_SPAWN_DO_NOT_REAP_CHILD would have left the program to init;
++         * this child is the program, so the main loop reaps it */
++        if (intermediate_child)
++          g_child_watch_add (spawned, wasm_vfork_reaped, NULL);
++        if (child_pid)
++          *child_pid = spawned;
++        goto success;
++      }
++
++    spawned = vibeos_proc_spawn (program, (char * const *) child_argv, (char * const *) envp,
 +                                 working_directory, intermediate_child, out, err);
 +    if (spawned < 0)
 +      {
 +        g_set_error (error, G_SPAWN_ERROR, _g_spawn_exec_err_to_g_error (-spawned),
 +                     _("Failed to execute child process “%s” (%s)"),
-+                     argv[0], g_strerror (-spawned));
++                     program, g_strerror (-spawned));
 +        goto cleanup_and_fail;
 +      }
 +    if (child_pid)

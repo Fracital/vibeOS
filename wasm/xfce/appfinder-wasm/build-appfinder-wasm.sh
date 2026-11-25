@@ -64,9 +64,9 @@ jobs=4
 broadway_js_pin='736e9237b8f2a1b3cdc1d2b0d9ff11433f6d452a78ddd6e452acda17477f1064'
 rawinflate_pin='eecc22badfd43885c141c4b906ef9cd60bfe56044ffd657e816f1e891fc1bc82'
 gspawn_in_sha='f89484aaa09ac36378617f122f49a4f7fb541bfc0ab407f3b31eebc1a5bd10c4'
-gspawn_out_sha='193fd81256daf93e44cd7e83b1d80bd79a67dc63632bfb727cedb30618e00958'
+gspawn_out_sha='e43a9616676feb8cae9e18629915c6b164f30ab7b6ea746a9491487bd352d550'
 gspawn_patch="$session_src/patches/glib-2.86.0-gspawn-wasm.patch"
-gspawn_patch_sha='3b9555b9e08baa3feb8d800b98bee1bf4853d8981e9b94bc0fc348e33aeeab18'
+gspawn_patch_sha='55cddece72b2297efc383c6c7e4bdbc7b8ab0f766e57065c3216a00c0eb2c25a'
 icon_sizes=(16x16 22x22 24x24 32x32 48x48)
 # with VIBEOS_FILL_FRAME=1 (the page's ?fill=1) the main window of
 # xfce4-appfinder fills the frame, undecorated and maximized

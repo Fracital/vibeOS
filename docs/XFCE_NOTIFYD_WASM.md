@@ -36,7 +36,7 @@ the real library built here.
 | libnotify | `libnotify-0.8.9.tar.xz` from download.gnome.org, sha256 `c906bb084027ea512f94a60fbfc0cc8d4f17e4b4d525bed370d07a6d8714c923` (the value of GNOME's `.sha256sum`) |
 | libnotify patch | `wasm/xfce/notifyd-wasm/patches/libnotify-0.8.9-static-library.patch`, sha256 `674ef4f6a0644168a429c4bb3b9c453c673e2105e933f5f416a10a5589cc9166` |
 | sqlite | `sqlite-autoconf-3540100.tar.gz` from sqlite.org, sha256 `926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e`; the build also checks the SHA3-256 sqlite.org publishes, `b6ced585c750916b1052667239a12c25a7ff34e7f06e1e6e01ecb0427657d9c4` |
-| GLib 2.86.0 `glib/gspawn-posix.c` | input sha256 `f89484aa...`, patched with `wasm/xfce/session-wasm/patches/glib-2.86.0-gspawn-wasm.patch` (sha256 `3b9555b9...`), result sha256 `193fd812...`, as in the appfinder page |
+| GLib 2.86.0 `glib/gspawn-posix.c` | input sha256 `f89484aa...`, patched with `wasm/xfce/session-wasm/patches/glib-2.86.0-gspawn-wasm.patch` (sha256 `55cddece...`), result sha256 `e43a9616...`, as in the appfinder page |
 | upstream `gdk/broadway/broadway.js`, `rawinflate.min.js` | sha256 `736e9237...`, `eecc22ba...` |
 | Tango icon theme, DejaVu fonts | data from the build host's Debian packages (`tango-icon-theme 0.9.0-1`), printed by the build |
 

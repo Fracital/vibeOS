@@ -125,7 +125,7 @@ windows have no root warning bar.
 | --- | --- | --- |
 | `session-wasm/patches/xtrans-1.6.0-wasm.patch` | registers `Xtranswasm.c` in `Xtransports[]` under `WASMCONN` | `e90e4d5f7a1f7b52c30ece9a5d01fdf8d3aab7b580c243e92af14e2ccf9040bc` |
 | `session-wasm/patches/libICE-1.1.2-wasm.patch` | `IceLockAuthFile ()` creates the lock with `O_EXCL` on Emscripten, whose MEMFS has no hard links | `f363dd212daa286cbb60c0c3b5ed0246a9f3916218e269e74adc4aefedbc0414` |
-| `session-wasm/patches/glib-2.86.0-gspawn-wasm.patch` | GLib spawns a new process through `vibeos_proc_spawn ()` instead of `fork ()`/`exec ()` (input file pinned at `f89484aa...`, result at `193fd812...`) | `3b9555b9e08baa3feb8d800b98bee1bf4853d8981e9b94bc0fc348e33aeeab18` |
+| `session-wasm/patches/glib-2.86.0-gspawn-wasm.patch` | GLib spawns a new process through `vibeos_proc_spawn ()` instead of `fork ()`/`exec ()`, and through the runtime's `vfork ()`/`execve ()` when the caller passes a child setup function or remapped descriptors (input file pinned at `f89484aa...`, result at `e43a9616...`) | `55cddece72b2297efc383c6c7e4bdbc7b8ab0f766e57065c3216a00c0eb2c25a` |
 | `patches/xfce4-session-f6e8535b-broadway.patch` | Broadway backend and XSMP without X11 (below) | `85fce7efc057b93461360d47e3f72d5735edcd6b69201161563bd503d68d93e3` |
 
 The xfce4-session patch:
