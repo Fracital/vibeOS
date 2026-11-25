@@ -1,6 +1,7 @@
 // Trusted Chromium input through real GTK surfaces and the system clipboard.
 // Start a full vibeOS server on VIBEOS_TEST_URL before running this smoke.
 import assert from 'node:assert/strict';
+import { clipboardReleaseCases } from './smoke-clipboard-release.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -301,6 +302,7 @@ try {
 	assert.ok(events.some((e) => e.type === 'selection-reply' && e.direction === 'client'), 'GTK answered the remote request');
 	assert.ok(events.some((e) => e.type === 'selection-convert' && e.direction === 'client'), 'GTK requested selection conversion');
 	pass('actual process selection protocol observed');
+	await clipboardReleaseCases({tab, frame, focus, appWindow, systemWrite, pass, pause});
 	assert.deepEqual(errors, []);
 } catch (error) {
 	console.error('FAIL', error.stack || error);

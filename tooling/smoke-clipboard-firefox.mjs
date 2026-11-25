@@ -2,6 +2,7 @@
 // Run under xvfb-run -a. The isolated profile enables Firefox's clipboard
 // testing permission; keyboard paste still uses real DOM paste events.
 import assert from 'node:assert/strict';
+import { clipboardReleaseCases } from './smoke-clipboard-release.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -209,6 +210,7 @@ try {
 	assert.ok(events.some((e) => e.type === 'selection-reply' && e.direction === 'client'), 'GTK answered the remote request');
 	assert.ok(events.some((e) => e.type === 'selection-convert' && e.direction === 'client'), 'GTK requested selection conversion');
 	pass('actual process selection protocol observed');
+	await clipboardReleaseCases({tab, frame, focus, appWindow, systemWrite, pass, pause});
 
 } catch (error) {
 	console.error('FAIL', error.stack || error);
