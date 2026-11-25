@@ -4,6 +4,7 @@
 // GTK construction uses the shared toolkit, not a second widget implementation.
 
 import * as vgtk from '../../vgtk/index.ts';
+import { isNotificationLink } from './xfce-notify-common.ts';
 import { childVisibility, type BubbleData } from './xfce-notify-window.ts';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell.ts';
 
@@ -37,7 +38,7 @@ export function sanitizeMarkup(markup: string): string {
 		if (name === 'b' || name === 'i' || name === 'u') return '<' + name + '>' + inner + '</' + name + '>';
 		if (name === 'a') {
 			const href = element.getAttribute('href');
-			if (href && /^(https?:|mailto:)/i.test(href)) return '<a href="' + escapeMarkup(href) + '">' + inner + '</a>';
+			if (href && isNotificationLink(href)) return '<a href="' + escapeMarkup(href) + '">' + inner + '</a>';
 		} else if (name === 'img' && element.hasAttribute('alt')) {
 			return ' [' + escapeMarkup(element.getAttribute('alt')!) + '] ' + inner;
 		}
@@ -125,12 +126,9 @@ class Bubble {
 			if (!(event.target instanceof Element) || event.target.closest('button,a,.g-button')) return;
 			this.intent('dismiss');
 		});
-		this.root.element.addEventListener('click', event => {
-			const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
-			if (!anchor) return;
-			event.preventDefault();
-			event.stopPropagation();
-			this.intent('link', { uri: anchor.getAttribute('href') ?? '' });
+		this.body.connect('activate-link', (_, uri) => {
+			if (typeof uri === 'string' && isNotificationLink(uri)) this.intent('link', { uri });
+			return true;
 		});
 		this.update(data);
 		this.unmount = display.mountPopup('notifyd:' + data.id + ':' + data.monitorId, this.root.element, data.monitorId);

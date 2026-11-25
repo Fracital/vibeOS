@@ -81,3 +81,10 @@ export async function migrateSettings(channel: SettingsChannel): Promise<void> {
 	await migrateEnumSetting(channel, '/log-level-apps', logLevelApps);
 	await migrateEnumSetting(channel, '/notify-location', positions);
 }
+
+// GtkLabel's link callback delegates to the guest launcher. Match vgtk's
+// supported absolute URI protocols; no relative or script URLs.
+export function isNotificationLink(uri: string): boolean {
+	try { return ['http:', 'https:', 'mailto:', 'ftp:'].includes(new URL(uri).protocol); }
+	catch { return false; }
+}

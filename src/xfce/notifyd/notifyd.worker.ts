@@ -2,6 +2,7 @@
 // Widget measurement arrives from the view; placement and lifetime remain here.
 
 import type { WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell.ts';
+import { isNotificationLink } from './xfce-notify-common.ts';
 import type { MonitorInfo } from '../../vgtk/display.ts';
 import { XfceNotifyDaemon, placeNotificationWindow, type DaemonSettings, type Rectangle } from './xfce-notify-daemon.ts';
 import { translateGeometry } from './xfce-notify-window.ts';
@@ -257,7 +258,7 @@ export async function createNotifydWorker(
 			else if (message.type === 'leave') daemon.pointerLeave(id);
 			else if (message.type === 'dismiss') daemon.dismiss(id);
 			else if (message.type === 'action' && typeof action === 'string') daemon.clickAction(id, action);
-			else if (message.type === 'link' && typeof payload.uri === 'string' && /^(https?:|mailto:)/i.test(payload.uri)) {
+			else if (message.type === 'link' && typeof payload.uri === 'string' && isNotificationLink(payload.uri)) {
 				return services.launcher.openUri(payload.uri);
 			}
 		},

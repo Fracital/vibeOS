@@ -468,3 +468,9 @@ test('turning off both effects during fade still expires the notification', () =
 	f.clock.tick(50);
 	assert.deepEqual(f.closed, [CloseReason.Expired]);
 });
+
+import { isNotificationLink } from './xfce-notify-common.ts';
+test('links accept only the supported absolute URI protocols', () => {
+	for (const url of ['https://example.test/', 'http://example.test/', 'mailto:a@example.test', 'ftp://example.test/file']) assert.equal(isNotificationLink(url), true);
+	for (const url of ['javascript:alert(1)', 'data:text/html,hi', '/relative', 'file:///etc/passwd']) assert.equal(isNotificationLink(url), false);
+});

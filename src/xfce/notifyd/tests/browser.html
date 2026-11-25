@@ -44,7 +44,7 @@ try {
 	const send = (type, payload) => view.receive({ type, payload });
 	const png = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 	const base = {
-		id: 1, monitorId: 'primary', version: 1, summary: 'Summary', body: '<b>Body</b> <img alt="picture"/>',
+		id: 1, monitorId: 'primary', version: 1, summary: 'Summary', body: '<b>Body</b> <img alt="picture"/> <a href="https://example.test/">Link</a>',
 		iconOnly: false, iconUrl: png, actions: [{ id: 'open', label: 'Open', iconUrl: null }],
 		gaugeValue: 0, gaugeValueSet: false, urgency: 1, showTextWithGauge: false,
 		minWidth: 150, opacity: 0.9, slide: 0, location: 2,
@@ -59,6 +59,11 @@ try {
 	assert(getComputedStyle(bubble).visibility === 'visible' && bubble.style.top === '56px', 'position applied after measurement');
 	assert(summary.textContent === 'Summary' && !summary.hidden, 'summary visible');
 	assert(body.textContent.includes('Body') && body.textContent.includes('[picture]'), 'body markup and image alt');
+	const link = body.querySelector('a');
+	assert(link?.href === 'https://example.test/', 'safe hyperlink rendered by GtkLabel');
+	const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+	link.dispatchEvent(event);
+	assert(event.defaultPrevented && intents.filter(e => e.type === 'link' && e.payload.uri === 'https://example.test/').length === 1, 'hyperlink intent exactly once, no browser navigation');
 	assert(bubble.querySelector('img').getAttribute('src') === png, 'resolved icon URL');
 	assert(!bubble.querySelector('button').hidden, 'action button visible');
 	bubble.querySelector('button').click();
