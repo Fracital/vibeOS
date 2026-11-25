@@ -9,6 +9,6 @@ tsc=${TSC:-./node_modules/.bin/tsc}
 mapfile -t sources < <(find "$source_dir" -name '*.ts' -type f)
 "$tsc" --strict --target ES2022 --module ESNext --moduleResolution Bundler \
 	--rewriteRelativeImportExtensions --skipLibCheck --outDir "$out_dir" \
-	--rootDir "$source_dir" "${sources[@]}"
-sed "s/\\.ts'/.js'/g" "$source_dir/models.test.mjs" > "$out_dir/models.test.mjs"
-node --test "$out_dir/models.test.mjs"
+	--rootDir src "${sources[@]}"
+sed "s/\\.ts'/.js'/g" "$source_dir/models.test.mjs" > "$out_dir/xfce/xfdesktop/models.test.mjs"
+node --test "$out_dir/xfce/xfdesktop/models.test.mjs"

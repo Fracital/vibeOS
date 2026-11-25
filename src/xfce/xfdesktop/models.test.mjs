@@ -207,3 +207,46 @@ test('file manager calls match upstream XML and fall back only for open folders'
 		['org.xfce.FileManager', 'LinkInto', 'sassss', ['', ['file:///Desktop/a'], 'file:///target', '', '_TIME42']],
 	]);
 });
+
+import { BackdropRuntime } from './backdrop/runtime.ts';
+import { renderBackdrop } from './backdrop/view.ts';
+
+test('backdrop runtime watches wallpaper and releases replaced URL after view acknowledgement', async () => {
+	const prefix = '/backdrop/screen0/monitorBroadway-0/workspace0';
+	const properties = new Map([[prefix + '/last-image', '/wall/a.png'], [prefix + '/image-style', ImageStyle.Zoomed]]);
+	const frames = [], released = [], errors = [];
+	let onChange, watch, disconnected = false, unwatched = false, nextLease = 0;
+	const channel = {
+		prefetch: async () => {},
+		getCached: (path, fallback) => properties.get(path) ?? fallback,
+		connect: (signal, cb) => { onChange = cb; return 1; },
+		disconnect: () => { disconnected = true; },
+		setProperty: async (path, value) => { properties.set(path, value); onChange(channel, path, value); },
+	};
+	const fs = {
+		watch: (path, cb) => { assert.equal(path, '/wall'); watch = cb; return () => { unwatched = true; }; },
+		openUrl: async path => ({ url: 'blob:' + path + '/' + ++nextLease, releaseId: String(nextLease) }),
+		releaseUrl: id => released.push(id),
+	};
+	const runtime = new BackdropRuntime(channel, fs, prefix, frame => frames.push(frame), error => errors.push(error));
+	await runtime.start();
+	assert.equal(frames[0].imageFilename, '/wall/a.png');
+	watch();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(frames.length, 2);
+	assert.deepEqual(released, []);
+	runtime.acknowledge(frames[1].revision);
+	assert.deepEqual(released, ['1']);
+	const element = { style: {} };
+	renderBackdrop(element, frames[1]);
+	assert.equal(element.style.backgroundSize, 'cover, 100% 100%');
+	assert.match(element.style.backgroundImage, /blob:/);
+	await channel.setProperty(prefix + '/image-style', ImageStyle.None);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(frames.at(-1).url, '');
+	runtime.acknowledge(frames.at(-1).revision);
+	runtime.dispose();
+	assert.ok(disconnected && unwatched);
+	assert.deepEqual(released, ['1', '2']);
+	assert.deepEqual(errors, []);
+});
