@@ -21,7 +21,7 @@
 		"check": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/smoke-dusk-fs-patch.mjs && npm run build:desktop && node tooling/check-build.mjs --source"
 	},
 	"devDependencies": {
-		"@sysce/estrogen": "^0.5.8",
+		"@sysce/estrogen": "^0.5.9",
 		"astro": "^7.4.13",
 		"typescript": "^5.9.3"
 	},
