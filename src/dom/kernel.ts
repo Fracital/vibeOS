@@ -240,6 +240,7 @@ g.setInterval=(f,ms,...a)=>{let id=o.si.call(g,()=>guard(f,a),ms);live.add(id);r
 g.clearTimeout=id=>{live.delete(id);o.ct.call(g,id)};g.clearInterval=id=>{live.delete(id);o.ci.call(g,id)};
 P&&(P.exit=c=>{throw{vibeExit:Number(c??P.exitCode??0)||0}});
 return{get code(){return code},stop(){if(stopped)return;stopped=!0;for(let id of live)o.ct.call(g,id),o.ci.call(g,id);live.clear();g.setTimeout=o.st;g.setInterval=o.si;g.clearTimeout=o.ct;g.clearInterval=o.ci;P&&(P.exit=o.exit);st&&ev.forEach((e,i)=>{for(let f of st.listeners?st.listeners(e):[])before[i].includes(f)||st.removeListener(e,f)})},
+async settle(p){if(!p||typeof p.then!="function")return;let done=!1,bad=!1,why;p.then(()=>{done=!0},e=>{done=bad=!0,why=e});for(;!done&&!stopped&&!failed&&!ctx?.signal?.aborted;)await new Promise(f=>_setTimeout(f,10));if(bad)throw why},
 async wait(){for(;!stopped&&!failed&&!ctx?.signal?.aborted;){let w=wants();if(w)if(ctx?.vibeTerminal){let c=globalThis.__vibeTty.poll(live.size?10:50);c===null?end():c&&give(c)}else stdin&&give(stdin),end();else if(!live.size)break;await new Promise(f=>_setTimeout(f,w?0:10))}this.stop()}}};
 `;
 const shellPatches: Array<[string, string]> = [
@@ -384,7 +385,7 @@ const shellPatches: Array<[string, string]> = [
 		// process.stdin never had data. __vibeNode keeps the command running
 		// while the code's timers or stdin listeners are live, feeds stdin
 		// (the pipe, or the terminal as typed), and clears what is left when
-		// ^C aborts the command.
+		// ^C aborts the command, also while the top level still awaits.
 		'runCode=async(code,stdin,cwd,args)=>{let g2=globalThis,',
 		'runCode=async(code,stdin,cwd,args,vctx)=>{let vloop,g2=globalThis,',
 	],
@@ -393,8 +394,14 @@ const shellPatches: Array<[string, string]> = [
 		'g2.console=captureConsole;try{vloop=globalThis.__vibeNode(vctx,stdin,t=>stderrBuf+=t);let wrapped=',
 	],
 	[
+		// The code's promise comes back unsettled (in a box, as an async
+		// function's return would adopt it), so ^C can end a top-level await.
+		'result2=await DefenseInDepthBox.runTrustedAsync(async()=>(0,eval)(wrapped));',
+		'result2=(await DefenseInDepthBox.runTrustedAsync(async()=>({p:(0,eval)(wrapped)}))).p;',
+	],
+	[
 		'return result2&&typeof result2.then=="function"&&await result2,{stdout:stdoutBuf,stderr:stderrBuf,exitCode:0}}catch(e){',
-		'return result2&&typeof result2.then=="function"&&await result2,await vloop.wait(),{stdout:stdoutBuf,stderr:stderrBuf,exitCode:vloop.code}}catch(e){if(vloop?.stop(),e&&e.vibeExit!==void 0)return{stdout:stdoutBuf,stderr:stderrBuf,exitCode:e.vibeExit};',
+		'return await vloop.settle(result2),await vloop.wait(),{stdout:stdoutBuf,stderr:stderrBuf,exitCode:vloop.code}}catch(e){if(vloop?.stop(),e&&e.vibeExit!==void 0)return{stdout:stdoutBuf,stderr:stderrBuf,exitCode:e.vibeExit};',
 	],
 	[
 		'finally{if(g2.console=origConsole,g2.process)try{origArgv',
