@@ -63,3 +63,13 @@ test('display uses actual host monitor snapshots, upstream cloned/mirrored/exten
 	assert.equal(display.getMirroredState(),'none');assert.equal(display.getSelectedOutputId(),0);assert.equal(display.getNActiveOutputs(),1);
 	display.dispose();assert.equal(unsub,true);
 });
+test('cursor theme discovery reads actual guest directories and localized names',async()=>{
+ const {cursorThemes}=require('../../../../.parity/settings-tests/xfce/settings/mouse/main.js');
+ const fs={
+ async readDir(p){if(p==='/usr/share/icons')return ['Blue','NotCursor'];throw Error('missing');},
+ async stat(p){return {directory:p==='/usr/share/icons/Blue/cursors'};},
+ async readFile(p){if(p==='/usr/share/icons/Blue/index.theme')return new TextEncoder().encode('[Icon Theme]\nName=Blue\nName[de]=Blau\nComment=Test\n');throw Error('missing');}
+ };
+ const themes=await cursorThemes({fs,env:{HOME:'/home/test',XCURSOR_PATH:'/usr/share/icons',LANG:'de_DE.UTF-8'}});
+ assert.deepEqual(themes.map(t=>[t.id,t.name]),[['default','Default'],['Blue','Blau']]);
+});
