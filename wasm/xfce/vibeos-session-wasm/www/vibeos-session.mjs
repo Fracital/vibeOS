@@ -33,7 +33,8 @@
 // page attaches to window.parent.vibeosGtkWm before any program starts,
 // and every program gets VIBEOS_GTK_WM=1.
 // ?fresh=1 deletes the stored home directory first.
-// ?bus=page runs the D-Bus bus on this page instead of in its own Worker
+// ?bus=js opts into the experimental JavaScript bus; the WASM bus is the default.
+// ?bus=page runs the WASM bus on this page instead of in its own Worker
 // (the fallback when that Worker cannot start).
 import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.mjs';
 import { ProcKernel } from './proc-kernel.mjs';
@@ -420,14 +421,17 @@ async function waitForXfconfd({ pid, ready }) {
 async function startBus() {
 	const onLine = (who, stream, text)=>log(`[${who}${stream === 'stderr' ? ' stderr' : ''}] ${text}`);
 	if(query.get('bus') !== 'page') {
-		const implementation = query.get('bus') === 'wasm' ? 'wasm' : 'js';
-		const { loadServices } = await import('./dbus-activation.mjs');
-		const decoder = new TextDecoder();
-		const activatable = implementation === 'js' ? loadServices(
-			rootfs.index.files.map(([path])=>path),
-			path=>decoder.decode(rootfsBytes(path).slice()),
-			message=>log('vibeos-session: D-Bus service: ' + message)
-		) : [];
+		const implementation = query.get('bus') === 'js' ? 'js' : 'wasm';
+		let activatable = [];
+		if (implementation === 'js') {
+			const { loadServices } = await import('./dbus-activation.mjs');
+			const decoder = new TextDecoder();
+			activatable = loadServices(
+				rootfs.index.files.map(([path])=>path),
+				path=>decoder.decode(rootfsBytes(path).slice()),
+				message=>log('vibeos-session: D-Bus service: ' + message)
+			);
+		}
 		// Several names can share one executable (Thunar and notifyd).
 		const launches = new Map();
 		const bus = startBusWorker({

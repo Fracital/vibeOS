@@ -45,7 +45,7 @@ const result = spawnSync(process.execPath, [probe, '--probe'], {
 	stdio: 'inherit',
 	env: {
 		...process.env,
-		VIBEOS_PROBE_APPS: 'xfce4-panel&helpers=js',
+		VIBEOS_PROBE_APPS: 'xfce4-panel&bus=js&helpers=js',
 		VIBEOS_PROBE_WAIT: process.env.VIBEOS_PROBE_WAIT ?? '15000',
 		VIBEOS_PROBE_EVAL: expression,
 	},
