@@ -1108,7 +1108,10 @@ export class ProcKernel {
 			break;
 		}
 		case 'ice-listen':
-			if(this.iceListeners.has(msg.path))this.log(`kernel: FAIL ICE listener ${msg.path} exists`);
+			if(this.iceListeners.has(msg.path)) {
+				this.log(`kernel: FAIL ICE listener ${msg.path} exists`);
+				break;
+			}
 			this.iceListeners.set(msg.path, { pid: proc.pid, fd: msg.fd });
 			this.event('ice-listen', { pid: proc.pid, path: msg.path });
 			break;
@@ -1120,7 +1123,7 @@ export class ProcKernel {
 			break;
 		case 'ice-accepted': {
 			const conn = this.iceConns.get(msg.id);
-			if(conn == null)break;
+			if(conn == null || conn.b.native || conn.b.pid !== proc.pid)break;
 			conn.b.fd = msg.fd;
 			conn.toB.forEach((bytes)=>this.frame(this.procs.get(conn.b.pid), FRAME_DATA, conn.b.fd, 0, bytes));
 			conn.toB = [];
@@ -1179,8 +1182,63 @@ export class ProcKernel {
 		}
 	}
 
+	// Native session manager listener. Accepted streams use a transferable
+	// port, so the shell Worker owns protocol parsing, not the kernel.
+	listenNativeIce(path, accept) {
+		if(this.iceListeners.has(path))throw new Error('ICE listener already exists: ' + path);
+		const listener = { native: true, accept };
+		this.iceListeners.set(path, listener);
+		return ()=>{
+			if(this.iceListeners.get(path) !== listener)return;
+			this.iceListeners.delete(path);
+			for(const conn of this.iceConns.values()) {
+				if(conn.b.listener === listener)this.closeNativeIce(conn, true);
+			}
+		};
+	}
+
+	connectNativeIce(proc, msg, listener) {
+		if(this.iceConns.has(msg.id)) {
+			this.frame(proc, FRAME_CLOSE, msg.fd, 0);
+			return;
+		}
+		const { port1, port2 } = new MessageChannel();
+		const conn = {
+			id: msg.id,
+			a: { pid: proc.pid, fd: msg.fd, closed: false },
+			b: { native: true, listener, port: port1, closed: false }
+		};
+		this.iceConns.set(msg.id, conn);
+		port1.onmessage = ({ data })=>{
+			if(this.iceConns.get(conn.id) !== conn)return;
+			if(data?.type === 'data' && data.bytes instanceof Uint8Array)
+				this.frame(proc, FRAME_DATA, msg.fd, 0, data.bytes);
+			else if(data?.type === 'close')this.closeNativeIce(conn, true);
+		};
+		port1.onmessageerror = ()=>this.closeNativeIce(conn, true);
+		try {
+			listener.accept({ id: msg.id, pid: proc.pid, hostname: this.uname.nodename, port: port2 });
+		} catch(err) {
+			port2.close();
+			this.closeNativeIce(conn, true);
+			this.log('kernel: native ICE accept failed: ' + err);
+		}
+	}
+
+	closeNativeIce(conn, notifyClient) {
+		if(this.iceConns.get(conn.id) !== conn)return;
+		this.iceConns.delete(conn.id);
+		if(notifyClient)this.frame(this.procs.get(conn.a.pid), FRAME_CLOSE, conn.a.fd, 0);
+		conn.b.port.postMessage({ type: 'close' });
+		conn.b.port.close();
+	}
+
 	iceConnect(proc, msg) {
 		const listener = this.iceListeners.get(msg.path);
+		if(listener?.native) {
+			this.connectNativeIce(proc, msg, listener);
+			return;
+		}
 		if(listener == null || !this.procs.has(listener.pid) || this.procs.get(listener.pid).exited) {
 			// connection refused: the client reads end of stream
 			this.event('ice-refused', { pid: proc.pid, path: msg.path });
@@ -1202,6 +1260,10 @@ export class ProcKernel {
 	iceSend(proc, id, bytes) {
 		const conn = this.iceConns.get(id);
 		if(conn == null)return;
+		if(conn.b.native) {
+			if(proc.pid === conn.a.pid)conn.b.port.postMessage({ type: 'data', bytes });
+			return;
+		}
 		if(proc.pid === conn.a.pid) {
 			if(conn.b.fd == null)conn.toB.push(bytes);
 			else this.frame(this.procs.get(conn.b.pid), FRAME_DATA, conn.b.fd, 0, bytes);
@@ -1213,6 +1275,10 @@ export class ProcKernel {
 	iceClose(pid, id) {
 		const conn = this.iceConns.get(id);
 		if(conn == null)return;
+		if(conn.b.native) {
+			if(pid === conn.a.pid)this.closeNativeIce(conn, false);
+			return;
+		}
 		const [self, other] = pid === conn.a.pid ? [conn.a, conn.b] : [conn.b, conn.a];
 		if(self.closed)return;
 		self.closed = true;
