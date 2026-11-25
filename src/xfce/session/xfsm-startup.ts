@@ -4,6 +4,7 @@
 import type { Launcher, Processes } from '../../vgtk/platform/types';
 import type { XfsmProperties } from './xfsm-properties.ts';
 import { XfsmManager, ManagerState } from './xfsm-manager.ts';
+import type { SessionClientLaunch, SessionClientLauncher, SessionClientLifecycle } from './session-launch-seam.ts';
 
 type StartupServices = { launcher: Pick<Launcher, 'spawn'>; processes: Pick<Processes, 'list'>; env: Readonly<Record<string, string>> };
 const STARTUP_TIMEOUT = 8000;
@@ -12,20 +13,28 @@ const RESTART_RESET_TIMEOUT = 5 * 60 * 1000;
 export class XfsmStartup {
 	private readonly pending = new Map<XfsmProperties, (ok: boolean) => void>();
 	private stopped = false;
+	private readonly nativeClients = new Map<XfsmProperties, {lifecycle: SessionClientLifecycle; off: () => void}>();
 	private failsafe = false;
+	private readonly awaitingGuest = new Set<XfsmProperties>();
+	private unclaimedRegistrations = 0;
 	private readonly resetTimers = new Map<XfsmProperties, ReturnType<typeof setTimeout>>();
 	private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 	readonly manager: XfsmManager;
 	readonly services: StartupServices;
-	constructor(manager: XfsmManager, services: StartupServices) {
+	private readonly launchSessionClient?: SessionClientLauncher;
+	constructor(manager: XfsmManager, services: StartupServices, launchSessionClient?: SessionClientLauncher) {
 		this.manager = manager;
 		this.services = services;
+		this.launchSessionClient = launchSessionClient;
 	}
 	private expand(s: string): string {
 		return s.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, a, b) => this.services.env[a ?? b] ?? '');
 	}
-	private async spawn(properties: XfsmProperties, command: string[]): Promise<number> {
-		return this.services.launcher.spawn(command.map(arg => this.expand(arg)), { cwd: properties.getString('CurrentDirectory') });
+	private async spawn(properties: XfsmProperties, command: string[]): Promise<SessionClientLaunch> {
+		const argv = command.map(arg => this.expand(arg));
+		const options = {cwd: properties.getString('CurrentDirectory')};
+		if (this.launchSessionClient) return this.launchSessionClient(argv, options);
+		return {kind:'guest', pid:await this.services.launcher.spawn(argv, options)};
 	}
 	registered(properties: XfsmProperties): void {
 		const registered = this.pending.get(properties);
@@ -33,7 +42,9 @@ export class XfsmStartup {
 		else if (this.failsafe && this.manager.state === ManagerState.Startup) {
 			// New clients have new IDs in failsafe mode. As upstream,
 			// count registrations within the currently starting group.
-			this.pending.values().next().value?.(true);
+			const guest = this.awaitingGuest.values().next().value;
+			if (guest) this.pending.get(guest)?.(true);
+			else if (this.pending.size) this.unclaimedRegistrations++;
 		}
 		if (properties.restartAttempts > 0 && !this.resetTimers.has(properties)) {
 			const timer = setTimeout(() => {
@@ -62,17 +73,52 @@ export class XfsmStartup {
 			if (timer) { clearTimeout(timer); this.timers.delete(timer); }
 			if (poll) { clearTimeout(poll); this.timers.delete(poll); }
 			this.pending.delete(properties);
+			this.awaitingGuest.delete(properties);
 			const i = queue.indexOf(properties);
 			if (i !== -1) queue.splice(i, 1);
 			resolve(ok);
 		};
 		this.pending.set(properties, finish);
 		try {
-			const pid = await this.spawn(properties, command);
+			const launched = await this.spawn(properties, command);
+			if (launched.kind === 'native') {
+				spawned = true;
+				let active = true;
+				const off = launched.lifecycle.onExit(() => {
+					if (!active) return;
+					active = false;
+					this.nativeClients.delete(properties);
+					if (!done) finish(false);
+					else if (registered && !this.stopped) void this.failedProperties(properties);
+				});
+				if (active && !this.stopped) this.nativeClients.set(properties,{lifecycle:launched.lifecycle,off});
+				timer = setTimeout(() => finish(false), STARTUP_TIMEOUT);
+				this.timers.add(timer);
+				void launched.ready.then(
+					() => finish(active && !this.stopped),
+					() => finish(false),
+				);
+				await completed;
+				if (!registered) {
+					active = false;
+					this.nativeClients.delete(properties);
+					off();
+					await launched.lifecycle.stop().catch(() => {});
+				}
+				return registered ? 'registered' : 'client-failed';
+			}
+			const pid = launched.pid;
 			if (pid <= 0) throw Error('Session client did not start');
 			spawned = true;
 			properties.pid = pid;
 			properties.ownsChild = true;
+			if (!done && this.failsafe) {
+				this.awaitingGuest.add(properties);
+				if (this.unclaimedRegistrations > 0) {
+					this.unclaimedRegistrations--;
+					finish(true);
+				}
+			}
 			if (!done) {
 				timer = setTimeout(() => finish(false), STARTUP_TIMEOUT);
 				this.timers.add(timer);
@@ -133,6 +179,7 @@ export class XfsmStartup {
 		queue.sort((a, b) => a.compare(b));
 		while (!this.stopped && queue.length) {
 			const priority = queue[0].getUchar('_GSM_Priority', 50);
+			this.unclaimedRegistrations = 0;
 			const group: XfsmProperties[] = [];
 			while (queue[0]?.getUchar('_GSM_Priority', 50) === priority) group.push(queue.shift()!);
 			await Promise.all(group.map(async p => {
@@ -142,9 +189,16 @@ export class XfsmStartup {
 		}
 		if (!this.stopped && this.manager.state === ManagerState.Startup) {
 			this.failsafe = false;
+			this.unclaimedRegistrations = 0;
 			await autostart?.();
 			if (!this.stopped && this.manager.state === ManagerState.Startup) this.manager.signalStartupDone();
 		}
+	}
+	async stopNativeClients(): Promise<void> {
+		const clients = [...this.nativeClients.values()];
+		this.nativeClients.clear();
+		for (const {off} of clients) off();
+		await Promise.all(clients.map(({lifecycle}) => lifecycle.stop()));
 	}
 	dispose(): void {
 		this.stopped = true;

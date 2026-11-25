@@ -48,3 +48,60 @@ test('failsafe launches next priority after registration with a new ID', async (
 		assert.equal(manager.startingProperties.length, 0);
 	} finally { startup.dispose(); manager.dispose(); }
 });
+
+test('native replacement readiness and lifecycle gate later priority without invented PID', async () => {
+	const calls = [], stopped = [];
+	const manager = new XfsmManager({pid:1, clientRegistered: client => startup.registered(client.properties)});
+	let ready;
+	const startup = new XfsmStartup(manager, {
+		env:{}, processes:{list:async()=>[]},
+		launcher:{spawn:async()=>{throw Error('native replacement must not use guest spawn');}},
+	}, async argv => {
+		calls.push(argv[0]);
+		if (argv[0] === 'xfce4-panel') {
+			return {kind:'native', ready:new Promise(resolve=>{ready=resolve;}), lifecycle:{
+				onExit:()=>()=>{}, stop:async()=>stopped.push(argv[0]),
+			}};
+		}
+		const client=manager.newClient({send(){},close(){}});
+		manager.registerClient(client,'vibeos');
+		return {kind:'guest',pid:123};
+	});
+	manager.pendingProperties.push(...await loadFailsafe(channel(settings),'vibeos',1));
+	try {
+		const completion=startup.restore(undefined,true);
+		await new Promise(resolve=>setImmediate(resolve));
+		assert.deepEqual(calls,['xfce4-panel']);
+		assert.equal(manager.runningClients.length,0);
+		ready();
+		await completion;
+		assert.deepEqual(calls,['xfce4-panel','Thunar','xfdesktop']);
+		assert.equal(manager.runningClients.length,2);
+		await startup.stopNativeClients();
+		assert.deepEqual(stopped,['xfce4-panel']);
+	} finally {startup.dispose();manager.dispose();}
+});
+
+test('guest registration cannot satisfy a native replacement in the same priority group', async () => {
+	const manager = new XfsmManager({pid:1,clientRegistered:client=>startup.registered(client.properties)});
+	const started=[];
+	let ready;
+	const startup = new XfsmStartup(manager,{env:{},processes:{list:async()=>[]},launcher:{spawn:async()=>0}},async argv=>{
+		started.push(argv[0]);
+		if (argv[0]==='xfce4-panel') return {kind:'native',ready:new Promise(resolve=>{ready=resolve;}),lifecycle:{onExit:()=>()=>{},stop:async()=>{}}};
+		const client=manager.newClient({send(){},close(){}});
+		manager.registerClient(client,'vibeos');
+		return {kind:'guest',pid:123};
+	});
+	manager.pendingProperties.push(...await loadFailsafe(channel({...settings,'/sessions/vibeOS/Client1_Priority':25}),'vibeos',1));
+	try {
+		const completion=startup.restore(undefined,true);
+		await new Promise(resolve=>setImmediate(resolve));
+		assert.deepEqual(started,['Thunar','xfce4-panel']);
+		assert.equal(manager.state,ManagerState.Startup);
+		ready();
+		await completion;
+		assert.deepEqual(started,['Thunar','xfce4-panel','xfdesktop']);
+		await startup.stopNativeClients();
+	} finally {startup.dispose();manager.dispose();}
+});

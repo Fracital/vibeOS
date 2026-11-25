@@ -37,6 +37,7 @@ function setup() {
 		icons: { async lookup() {} },
 	};
 	const host = {
+		async launchSessionClient(argv, options) { return {kind:'guest',pid:await services.launcher.spawn(argv,options)}; },
 		async connectDBus() { return { onMessage: () => () => {}, onSignal: () => () => {}, busCall: async () => [1], signal() {}, close() {} }; },
 		readDBusBody() { return []; },
 		async listenNativeIce(path, fn) { accept = fn; calls.push('listen:' + path); return () => { accept = undefined; }; },

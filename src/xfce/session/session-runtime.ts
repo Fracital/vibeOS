@@ -9,6 +9,7 @@ import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
 import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
 import { loadFailsafe } from './xfsm-failsafe.ts';
+import type { SessionHostExtension } from './session-launch-seam.ts';
 import { XfsmInhibitor, inhibitedSessionActions } from './xfsm-inhibitor.ts';
 import { wasmGuestSessionActions } from './session-actions.ts';
 import { launchDesktopFilesOnLogin, launchDesktopFilesOnShutdown } from './xfsm-run-hooks.ts';
@@ -44,6 +45,8 @@ export function portStream(port: MessagePort): IceStream {
 export async function startSession(host: NativePortHost, ctx: NativePortContext): Promise<NativePortHandle> {
 	if (!host.listenNativeIce || !host.installSessionEnvironment)
 		throw new Error('Native session requires the ICE and virtual session boot adapters');
+	const extension = host as NativePortHost & Partial<SessionHostExtension>;
+	if (!extension.launchSessionClient) throw Error('Native session requires the shared session client launcher');
 	const services = ctx.services;
 	// The shared host supplies the low-level guest actions. Keep that
 	// reference before publishing the native panel adapter.
@@ -96,9 +99,9 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		storeFailed: error => { settleShutdown?.(error); },
 		shutdownCancelled: () => { dbus?.shutdownCancelled(); settleShutdown?.(new Error('Session shutdown cancelled')); },
 		requestShutdown: () => { void showDialog().catch(error => ctx.send('error', String(error))); },
-		quit: type => { void lowLevel.invoke(type).then(() => settleShutdown?.(), error => settleShutdown?.(error)); },
+		quit: type => { void startup.stopNativeClients().then(() => lowLevel.invoke(type)).then(() => settleShutdown?.(), error => settleShutdown?.(error)); },
 	});
-	const startup = new XfsmStartup(manager, services);
+	const startup = new XfsmStartup(manager, services, extension.launchSessionClient.bind(extension));
 	const sm = new SmLayer(manager);
 	const shutdown = async (action: ShutdownType, allowSave: boolean) => {
 		if (!(await lowLevel.capabilities())[action]) throw Error('Session action unavailable: ' + action);
@@ -145,6 +148,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		disposed = true;
 		dialog.dispose?.();
 		startup.dispose();
+		await startup.stopNativeClients().catch(error => ctx.send('error', String(error)));
 		manager.dispose();
 		await dbus?.dispose();
 		settleShutdown?.(new Error('Session manager stopped'));
