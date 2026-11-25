@@ -44,9 +44,13 @@ await new Promise(resolve => reservation.close(resolve));
 if (['9357','4321'].includes(debugPort)) throw Error('reserved debug port');
 const origin = 'http://127.0.0.1:' + server.address().port + '/?native-xfdesktop=1';
 console.log('Real native smoke:', script, browser, origin, 'private debug port', debugPort);
-const child = spawn(process.execPath, [script], { stdio: 'inherit', env: {
+// The official Firefox helper performs an X11 click and asserts real content
+// focus. Never borrow the interactive developer's DISPLAY.
+const headed = browser === 'firefox';
+const child = spawn(headed ? 'xvfb-run' : process.execPath, headed ? ['-a', '-s', '-screen 0 1600x1000x24', process.execPath, script] : [script], { stdio: 'inherit', env: {
 	...process.env, VIBEOS_TEST_URL: origin, VIBEOS_WM_CDP_PORT: debugPort,
 	VIBEOS_CDP_PORT: debugPort, VIBEOS_WM_BROWSER: browser,
+	VIBEOS_FIREFOX_HEADED: headed ? '1' : '0',
 }});
 const timeout = setTimeout(() => child.kill('SIGTERM'), 240_000);
 try {
