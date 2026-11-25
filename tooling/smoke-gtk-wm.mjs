@@ -262,7 +262,9 @@ const until = (label, read, test, timeout = 30000) => (async () => {
 // as JSON: CDP returns at most 100 elements of an array from the frame's realm by value
 const frameLog = async () => JSON.parse((await sessionEval('return JSON.stringify(f.contentWindow.vibeosGtkLog || []);')) ?? '[]');
 const hostFailures = async () => (await frameLog()).filter((e) => /^(vibeos-host|vibeos-session|kernel|kernel-fs): FAIL\b/.test(e) || /Aborted\(|RuntimeError/.test(e));
-const origin0 = () => tab.eval('(() => { const r = document.querySelector(".vo-panel")?.getBoundingClientRect(); return {x: 0, y: r ? r.bottom : 26}; })()');
+// the Broadway root's page origin: gtkWm's overlay layer, at the page corner
+// under the native shell (the hidden HTML panel measures 0x0)
+const origin0 = () => tab.eval('(() => { const r = document.querySelector(".vo-gtk-overlay:not(.vo-gtk-underlay)")?.getBoundingClientRect(); return {x: r ? r.x : 0, y: r ? r.y : 0}; })()');
 
 // the freedesktop menu (src/dom/appRegistry.ts) files native programs under
 // their upstream categories, and the runtimes under Development
@@ -303,6 +305,14 @@ const painted = (d) => d.corners?.every((alpha) => alpha === 255);
 // and so is a tooltip left under the pointer (the panel's Applications
 // button, 109x51); a menu with its items is taller
 const isMenu = (o) => o.visible && !o.shell && o.height > 100;
+// broadwayd's toplevel registry: the native panels (type hint 6, dock)
+// and xfdesktop (7) next to the programs' windows
+const nativeToplevels = async () => JSON.parse(await tab.eval(`(() => { const f = ${sessionFrame}.contentWindow; return f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json()); })()`));
+// the height the native top panel reserves when its "Reserve space on
+// borders" is on (STATE_STRUTS, 1 << 9): maximized windows start below it
+const topStrut = async () => (await nativeToplevels())
+	.filter((t) => t.type_hint === 6 && t.visible && (t.state & (1 << 9)) !== 0 && t.y <= 0 && t.width >= t.height)
+	.reduce((bottom, t) => Math.max(bottom, t.y + t.height), 0);
 const inside = (r, area) => r.x >= area.x - 0.5 && r.y >= area.y - 0.5 && r.x + r.w <= area.x + area.w + 0.5 && r.y + r.h <= area.y + area.h + 0.5;
 
 try {
@@ -432,12 +442,27 @@ try {
 	// minimize hides the vibeOS window; the taskbar restores and activates it
 	await clickButton(thunar.id, 'minimize');
 	await until('Thunar to minimize', () => domWindow(thunar.id), (d) => d.hidden && !d.active, 10000);
-	const taskbarItem = await tab.eval(`(() => { const r = document.querySelector('.vo-tasklist-button[data-app-id="native-thunar"]').getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+	// The HTML taskbar is hidden under the native shell (b5c66c9): the
+	// taskbar is xfce4-panel's tasklist in the top panel, a Broadway surface
+	// at the page corner. Its buttons are 200px wide after the Applications
+	// button (about 103px), so x 200 is inside the first one; Thunar has to
+	// be the only window it lists for that button to be Thunar's.
+	const tops = await nativeToplevels();
+	const panel = tops.filter((t) => t.type_hint === 6 && t.visible).sort((a, b) => a.y - b.y)[0];
+	assert.ok(panel, `the native top panel: ${JSON.stringify(tops)}`);
+	const listed = [
+		// the panels (dock, 6) and xfdesktop (desktop, 7) are listed to
+		// libxfce4windowing too; the tasklist plugin skips both types
+		...tops.filter((t) => t.listed && t.type_hint !== 6 && t.type_hint !== 7).map((t) => `gtk ${t.id} ${t.title}`),
+		...(await tab.eval('(window.vibeosNativeShell?.windows() ?? []).map((w) => "html " + w.id + " " + w.title)')),
+	];
+	assert.deepEqual(listed, [`gtk ${thunar.id} ${tops.find((t) => t.id === thunar.id)?.title}`], 'Thunar is the only window in the native tasklist');
+	const taskbarItem = {x: panel.x + 200, y: panel.y + Math.round(panel.height / 2)};
 	await tab.click(taskbarItem.x, taskbarItem.y);
-	const restored = await until('the taskbar to restore Thunar', () => domWindow(thunar.id), (d) => !d.hidden && d.active && d.focused, 10000);
+	const restored = await until('the native tasklist to restore Thunar', () => domWindow(thunar.id), (d) => !d.hidden && d.active && d.focused, 10000);
 	const focusedInGtk = await tab.eval(`(() => { const f = document.querySelector('iframe.vo-native-session-frame').contentWindow; return JSON.parse(f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json())).find(t => t.id === ${thunar.id}).focused; })()`);
 	assert.equal(focusedInGtk, true, 'broadwayd focuses the restored window');
-	pass(`the vibeOS minimize button hid Thunar's window; its taskbar entry restored it at (${restored.outer.x},${restored.outer.y}), active, with the keyboard focus in vibeOS and in broadwayd`);
+	pass(`the vibeOS minimize button hid Thunar's window; its button in the native tasklist (page ${taskbarItem.x},${taskbarItem.y}) restored it at (${restored.outer.x},${restored.outer.y}), active, with the keyboard focus in vibeOS and in broadwayd`);
 
 	assert.deepEqual(await hostFailures(), [], 'session host failures');
 
@@ -468,11 +493,13 @@ try {
 	await tab.key('F10', 1);
 	const maxed = await until('Alt+F10 to maximize Mousepad', async () => ({dom: await domWindow(editor.id), gtk: (await app('native-mousepad')).windows.find((w) => w.id === editor.id)}),
 		({dom: d, gtk}) => d.maximized && gtk.width === d.content.w && gtk.height === d.content.h && painted(d), 15000);
-	assert.deepEqual([maxed.dom.content.w, maxed.dom.content.h], [width, height - area.y - titlebar], 'maximized is the desktop minus the titlebar');
+	// the work area is the page below the native top panel's reserved edge
+	const strut = await topStrut();
+	assert.deepEqual([maxed.dom.outer.y, maxed.dom.content.w, maxed.dom.content.h], [strut, width, height - strut - titlebar], 'maximized fills the work area below the native panel, minus the titlebar');
 	const maxShot = await tab.shot('07-mousepad-maximized.png');
 	await tab.key('F10', 1);
 	await until('Alt+F10 to restore Mousepad', () => domWindow(editor.id), (d) => !d.maximized, 15000);
-	pass(`${line.length} keys typed into Mousepad's text view through its vibeOS window (title "*Untitled 1 - Mousepad" in GTK and on the vibeOS titlebar); the vibeOS shortcut Alt+F10 maximized the window to ${maxed.gtk.width}x${maxed.gtk.height} (the ${width}x${height - area.y} desktop minus the titlebar), GTK followed (screenshot ${maxShot}), and Alt+F10 restored it`);
+	pass(`${line.length} keys typed into Mousepad's text view through its vibeOS window (title "*Untitled 1 - Mousepad" in GTK and on the vibeOS titlebar); the vibeOS shortcut Alt+F10 maximized the window to ${maxed.gtk.width}x${maxed.gtk.height} (the ${width}x${height - strut} work area below the native top panel, minus the titlebar), GTK followed (screenshot ${maxShot}), and Alt+F10 restored it`);
 
 	await clickButton(editor.id, 'close');
 	const save = await waitWindow('native-mousepad', (w) => w.id !== editor.id, 'the save changes dialog', 30000);
@@ -503,10 +530,12 @@ try {
 	}
 	await openFromMenu('Thunar (native)');
 	const small = await waitWindow('native-thunar', (w) => w.title === 'user - Thunar', 'Thunar at 640x480');
-	// the work area is below panel 1 (27 px with its border); the dock hides
+	// the Broadway root starts at the page corner (area); the work area
+	// starts below the native top panel's reserved edge. The dock hides
 	// intelligently, so it reserves no strut
-	const top = Math.round((await origin0()).y);
-	const desk = {x: 0, y: top, w: 640, h: 480 - top};
+	const top = Math.round(area.y);
+	const strut640 = await topStrut();
+	const desk = {x: 0, y: strut640, w: 640, h: 480 - strut640};
 	const fitted = await until('Thunar to fit the 640x480 desktop', async () => ({dom: await domWindow(small.id), gtk: (await app('native-thunar')).windows.find((w) => w.id === small.id), root: (await app('native-thunar')).root}),
 		({dom: d, gtk}) => inside(d.outer, desk) && gtk.width === d.content.w && gtk.height === d.content.h && painted(d), 20000);
 	assert.deepEqual(fitted.root, {width: 640, height: 480 - top}, `the root is the 640x${480 - top} desktop`);
@@ -525,7 +554,7 @@ try {
 	assert.ok(smallMenu.x >= -shadow && smallMenu.y >= -shadow && smallMenu.x + smallMenu.width <= 640 + shadow && smallMenu.y + smallMenu.height <= 480 - top + shadow, `the File menu inside the root: ${JSON.stringify(smallMenu)}`);
 	await tab.key('Escape');
 	await until('the File menu to close', async () => ({open: (await app('native-thunar')).overlays.some((o) => o.id === smallMenu.id && o.visible)}), (r) => !r.open, 10000);
-	pass(`at 640x480 Thunar's default 640x480 window does not fit: its vibeOS window is ${fitted.dom.outer.w}x${fitted.dom.outer.h} at (${fitted.dom.outer.x},${fitted.dom.outer.y}) inside the 640x${480 - top} desktop and GTK sized its window to the ${fitted.gtk.width}x${fitted.gtk.height} content; the Broadway root is ${fitted.root.width}x${fitted.root.height}; the File menu (${smallMenu.width}x${smallMenu.height} at (${smallMenu.x},${smallMenu.y})) stays inside it; screenshot ${smallShot}`);
+	pass(`at 640x480 Thunar's default 640x480 window does not fit: its vibeOS window is ${fitted.dom.outer.w}x${fitted.dom.outer.h} at (${fitted.dom.outer.x},${fitted.dom.outer.y}) inside the 640x${480 - strut640} work area and GTK sized its window to the ${fitted.gtk.width}x${fitted.gtk.height} content; the Broadway root is ${fitted.root.width}x${fitted.root.height}; the File menu (${smallMenu.width}x${smallMenu.height} at (${smallMenu.x},${smallMenu.y})) stays inside it; screenshot ${smallShot}`);
 	await tab.send('Emulation.setDeviceMetricsOverride', {width: 800, height: 600, deviceScaleFactor: 1, mobile: false});
 	const grown = await until('the root to follow the viewport', async () => (await app('native-thunar')).root, (r) => r.width === 800 && r.height === 600 - top, 10000);
 	pass(`resizing the viewport to 800x600 resized the Broadway root to ${grown.width}x${grown.height}`);

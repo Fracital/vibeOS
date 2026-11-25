@@ -389,15 +389,11 @@ const focus = async (id) => {
 };
 
 // types LINE into the active terminal and waits until the shell printed WANT
-// after its echo of LINE, in whichever pty that echo appears: the newest pty
-// is not always the terminal's (step 7 read an empty slice of another one)
-const ptyLengths = () => sessionEval('const k = s.kernel; return JSON.stringify(k.transcripts.map((t) => [t.pty, k.transcriptText(t).output.length]));').then((j) => new Map(JSON.parse(j ?? '[]')));
 const shell = async (line, want, timeout = T(60000)) => {
-	const before = JSON.stringify([...(await ptyLengths())]);
+	const before = (await transcript())?.output.length ?? 0;
 	await tab.type(line);
 	await tab.key('Enter');
-	const after = () => sessionEval(`const k = s.kernel; const before = new Map(${before}); const line = ${JSON.stringify(line)}; for(const t of k.transcripts){ const out = k.transcriptText(t).output.slice(before.get(t.pty) ?? 0); const i = out.indexOf(line); if(i >= 0)return out.slice(i + line.length); } return '';`);
-	return poll(`"${line}" to print ${want}`, after, (s) => want.test(s), timeout);
+	return poll(`"${line}" to print ${want}`, async () => ((await transcript())?.output ?? '').slice(before), (s) => want.test(s), timeout);
 };
 
 // the session's failure lines and crashes
@@ -606,10 +602,9 @@ try {
 	assert.equal((await windows()).length, windowsBefore, 'the popup opened no vibeOS window');
 	await pause(600);
 	pass(`notify-send exited 0 and xfce4-notifyd's popup ${popup.width}x${popup.height} is an overlay at root (${popup.x},${popup.y}) (page ${popupDom.x},${popupDom.y}), not a vibeOS window; screenshot ${await tab.shot('07-notification.png')}`);
-	// the menu's Test Notification runs notify-send in the session as well
-	await openFromMenu('Test Notification (native)');
-	await poll('notify-send from the menu to finish', async () => (await sessionLog()) ?? [], (log) => log.filter((l) => /^kernel: notify-send\[\d+\] exited with status 0$/.test(l)).length >= 2, T(30000));
-	pass('menu Demos > Test Notification (native) ran notify-send in the session, which exited 0');
+	// The menu's Test Notification entry ran the same notify-send; 53f09e2
+	// took it out of the menu with the other demos (smoke-xfce-shell checks
+	// that it stays out), so the shell above is the one notify-send path.
 
 	// 8. programs started by programs: xfrun4 runs xfce4-about, the settings
 	// manager starts Appearance; each window has its own program's identity
