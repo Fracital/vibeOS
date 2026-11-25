@@ -45,3 +45,13 @@ After component parity, run the shell (18/18), session (12/12) and GTK
 WM smoke suites with native-panel=1 in both Chromium and Firefox.
 All builds and browser runs require lil xan approval and the appropriate
 coordinator slot. No shared boot edits from this branch.
+
+## Real-session reference attempts, 2026-11-25
+
+The four earlier runs on the d8f6bd5 staging reference found no panel
+canvas. The Chromium 1x retry on frozen production ref-aefc3ef failed
+native shell takeover: xfce4-panel PID 10 alive, but only a 1x1 desktop
+toplevel and canvas were listed. See private
+.parity/panel-reference/results/chromium-1x-failure.json and .png.
+No successful paired pixel capture, so no differing-pixel count can
+be reported. This is a failed gate, not a zero mismatch result.
