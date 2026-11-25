@@ -26,7 +26,7 @@ for(const browser of ['Chromium','Firefox']){
 			env:{HOME:home,USER:userName,LOGNAME:userName,SHELL:userShell,LANG:'C.UTF-8',XDG_CURRENT_DESKTOP:'XFCE',XDG_CONFIG_HOME:home+'/.config',TERM:'xterm-256color',...c.env},
 			identity:{...c.identity,uid:+uid,userName,fullUserName,homeDir:home+'/',userShell,cwd:home+'/'},
 			isTTY:c.tty,cols:80,pageSize:65536,uname:async()=>trace.uname,
-			readText:async path=>input.files[path]??rootText(path),
+			readText:async path=>input.files[path]??trace.extraFiles?.[path]??rootText(path),
 			readDir:async path=>input.dirs[path],
 			readLink:async path=>input.links[path],
 			statvfs:async path=>input.stats[path],

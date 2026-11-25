@@ -11,6 +11,7 @@ const privateDir = resolve('.parity/fastfetch-oracle');
 const www = join(privateDir, 'www');
 const fixture = new URL('./oracle-page.mjs', import.meta.url);
 const browser = process.env.FASTFETCH_BROWSER ?? 'Chromium';
+const batch = process.env.FASTFETCH_BATCH ?? 'positive';
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
 let complete;
 const result = new Promise(resolve => { complete = resolve; });
@@ -59,7 +60,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const profile = await mkdtemp(join(privateDir, browser + '-'));
 let child, timer;
 try {
-	const url = 'http://127.0.0.1:' + server.address().port + '/?fresh=1';
+	const url = 'http://127.0.0.1:' + server.address().port + '/?fresh=1&batch='+encodeURIComponent(batch);
 	const firefox = browser === 'Firefox';
 	child = spawn(firefox ? '/usr/bin/firefox-esr' : join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'), [
 		...(firefox ? ['--no-remote', '--profile', profile] : ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--user-data-dir=' + profile, '--window-size=1400,900']),
@@ -71,7 +72,7 @@ try {
 		timer = setTimeout(() => reject(Error('oracle timed out')), 180000);
 	});
 	const data = await Promise.race([result, failure]);
-	await writeFile(join(privateDir, browser + '-positive.json'), JSON.stringify(data, null, 2));
+	await writeFile(join(privateDir, browser + '-'+batch+'.json'), JSON.stringify(data, null, 2));
 	if (data.error) throw Error(data.error);
 	for (const c of data.results) console.log(c.id, c.status, c.stdout.length, c.stderr.length);
 } finally {

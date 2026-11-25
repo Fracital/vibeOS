@@ -1,6 +1,6 @@
 // Capture unmodified fastfetch.wasm stdout/stderr via the kernel's pty/pipe.
 // No output normalization: store byte arrays, including terminal controls.
-const cases = [
+const defaultCases = [
 	{ id: 'default-pipe', args: [], tty: false },
 	{ id: 'default-tty', args: [], tty: true },
 	{ id: 'logo-none', args: ['--logo', 'none'], tty: true },
@@ -24,6 +24,39 @@ const cases = [
 	{ id: 'key-format', args: ['-s','Kernel','--logo','none','--kernel-format','{name} {release} {?release}yes{?}'], tty:false },
 	{ id: 'no-color', args: [], tty: true, env: { NO_COLOR: '1' } },
 ];
+
+const flagCases = [
+	{id:'color',args:['--logo','none','--color','red','--color-output','green','--color-separator','yellow','-s','Title:OS:Memory'],tty:true},
+	{id:'keyless',args:['--logo','none','--key-type','none','-s','OS:Kernel'],tty:true},
+	{id:'key-padding',args:['--logo','none','--key-padding-left','2','--key-width','20','-s','OS:Kernel'],tty:true},
+	{id:'bright-off',args:['--bright-color','false','-s','Title:OS'],tty:true},
+	{id:'cursor-wrap',args:['--logo-type','none','--hide-cursor','true','--disable-linewrap','false','-s','OS'],tty:true},
+	{id:'size',args:['--logo','none','--size-binary-prefix','si','--size-ndigits','1','--size-space-before-unit','never','-s','Memory:Disk'],tty:false},
+	{id:'size-max',args:['--logo','none','--size-max-prefix','MB','--size-ndigits','0','-s','Memory'],tty:false},
+	{id:'duration',args:['--logo','none','--duration-abbreviation','true','--duration-space-before-unit','never','-s','Uptime'],tty:false},
+	{id:'percent-num',args:['--logo','none','--percent-type','1','--percent-ndigits','2','--percent-space-before-unit','always','-s','Memory'],tty:true},
+	{id:'percent-bar',args:['--logo','none','--percent-type','3','--bar-width','6','-s','Memory'],tty:true},
+	{id:'percent-hide',args:['--logo','none','--percent-type','5','-s','Memory'],tty:false},
+	{id:'percent-off',args:['--logo','none','--percent-type','0','-s','Memory'],tty:false},
+	{id:'logo-linux',args:['--logo','linux','-s','Title:OS'],tty:true},
+	{id:'logo-small',args:['--logo','small','-s','Title:OS'],tty:true},
+	{id:'logo-debian',args:['--logo','debian','-s','Title:OS'],tty:false},
+	{id:'logo-pad',args:['--logo-padding-left','2','--logo-padding-top','1','--logo-padding-right','3','--logo-print-remaining','false','-s','OS'],tty:true},
+	{id:'logo-top',args:['--logo-position','top','-s','OS'],tty:false},
+	{id:'logo-right',args:['--logo-position','right','-s','OS'],tty:true},
+	{id:'logo-custom',args:['--data','$1red $$\n$2blue','--logo-color-1','red','--logo-color-2','blue','-s','OS:Kernel'],tty:true},
+	{id:'logo-file',args:['--file','/home/user/ff-oracle-logo.txt','-s','OS:Kernel'],tty:false},
+	{id:'config-format',args:['-c','/home/user/ff-oracle-config.jsonc'],tty:true},
+	{id:'json-alias',args:['-j','-s','OS:Kernel'],tty:false},
+	{id:'disabled',args:['-s','OS:Kernel:Memory','--structure-disabled','Kernel'],tty:false},
+];
+const extraFiles={
+	'/home/user/ff-oracle-logo.txt':'$1Alpha\n$2Beta\n',
+	'/home/user/ff-oracle-config.jsonc':JSON.stringify({logo:{type:'none'},display:{constants:['ok'],color:{keys:'blue'}},modules:[{type:'kernel',key:'K {module-name}',format:'{sysname} {release} {?arch}({arch}){?} {$1}'},{type:'memory',format:'{used} of {total} {percentage}'},{type:'terminal',key:' '}]}),
+};
+const flagsBatch=new URLSearchParams(location.search).get('batch')==='flags';
+const cases=flagsBatch?flagCases:defaultCases;
+
 const results = [];
 const clock = new BroadcastChannel('fastfetch-clock-oracle');
 const clockRecords = [];
@@ -79,6 +112,7 @@ function traceProcFs(kernel) {
 try {
 	const session = await window.vibeosSession.ready;
 	const trace = traceProcFs(session.kernel);
+	if(flagsBatch)for(const [path,source] of Object.entries(extraFiles))await session.fs("write",path,source);
 	const settings = {};
 	for (const [channel, property] of [
 		['xsettings','/Net/ThemeName'], ['xsettings','/Net/IconThemeName'], ['xsettings','/Gtk/FontName'],
@@ -121,7 +155,7 @@ try {
 		inputs.clock=clockRecords.slice(clockStart);
 		results.push({ ...entry, pid, status, stdout, stderr, inputs, identity });
 	}
-	await fetch('/oracle-result', { method: 'POST', body: JSON.stringify({ results, settings, version, terminalVersion, uname:session.kernel.uname, offset:-new Date().getTimezoneOffset() }) });
+	await fetch('/oracle-result', { method: 'POST', body: JSON.stringify({ results, settings, version, terminalVersion, extraFiles:flagsBatch?extraFiles:{}, uname:session.kernel.uname, offset:-new Date().getTimezoneOffset() }) });
 } catch (error) {
 	await fetch('/oracle-result', { method: 'POST', body: JSON.stringify({ error: String(error), results, log: window.vibeosSession?.lines }) });
 }

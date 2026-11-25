@@ -117,6 +117,32 @@ raw version, structure-disabled, right padding and module-option rejection.
 Full option set and additional logo sources remain incomplete. Kernel CLI
 dispatch and extra guest system services are not present at bc8a7ee.
 
+## Common flags and ASCII logo verification (2026-11-25)
+
+Additional actual WASM captures in Chromium and headed Firefox use the
+same exact reference binary and opened guest inputs, including a guest
+custom logo file and JSONC config. All 46/46 cases pass raw stdout,
+stderr and exit comparisons: display colors, hidden keys, key padding
+and width, bright color, cursor/linewrap, size and duration units,
+percentage flags and basic bar, Linux/Debian/small logo, left/top/right
+placement, padding, custom data/file logos, config constants and format,
+JSON alias and disabled structure. Source-derived ASCII table contains
+546 upstream logo entries including unknown; the vibeOS patch remains
+a separate entry. All 44/44 earlier positive/clock cases and 18/18
+formatting regression cases still pass, with 9/9 isolated unit tests.
+Replay uses captured WASM realtime import, never output normalization.
+
+Run the additional replay:
+```sh
+FASTFETCH_TRACE_SUFFIX=-flags node src/xfce/fastfetch/tests/replay-trace.mjs
+```
+
+Remaining: image/terminal graphics, comprehensive alternate logo
+selection and cell widths, full option/config validation, bar thresholds
+and colors, optional modules, complete per-module format arguments and
+non-vibeOS detection branches. Live native process execution and actual
+RGBA comparison are still gated on kernel CLI dispatch/guest services.
+
 ## Private CLI integration
 
 Merged bc8a7ee into claude/port-fastfetch-integration only. The descriptor
