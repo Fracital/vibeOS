@@ -250,3 +250,68 @@ test('backdrop runtime watches wallpaper and releases replaced URL after view ac
 	assert.deepEqual(released, ['1', '2']);
 	assert.deepEqual(errors, []);
 });
+
+import { XfdesktopFileIconModel } from './file-icons/xfdesktop-file-icon-model.ts';
+import { XfdesktopWindowIconModel } from './xfdesktop-window-icon-model.ts';
+import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
+
+test('desktop file enumeration resolves icons, monitors new files and retires thumbnails', async () => {
+	let names = ['folder', 'picture.png'], onWatch, changed = 0;
+	const releases = [];
+	const model = new XfdesktopFileIconModel({
+		env: {},
+		bus: { call: async () => [true] },
+		fs: {
+			readDir: async () => names,
+			stat: async path => ({ directory: path.endsWith('folder'), mimeType: path.endsWith('.png') ? 'image/png' : 'inode/directory', size: 5, mtime: 0 }),
+			watch: (path, callback) => { onWatch = callback; return () => { onWatch = undefined; }; },
+		},
+		icons: { lookup: async name => ({ url: 'icon:' + name }) },
+		thumbnails: { lookup: async path => ({ url: 'thumb:' + path, releaseId: path }), release: id => releases.push(id) },
+	}, '/home/dev/Desktop', '/home/dev', () => changed++, error => { throw error; });
+	await model.start();
+	assert.deepEqual(model.getIcons().map(icon => icon.label), ['File System', 'Home', 'Trash', 'folder', 'picture.png']);
+	assert.equal(model.getIcon('trash:///').iconName, 'user-trash-full');
+	assert.match(model.getIcon('/home/dev/Desktop/picture.png').url, /^thumb:/);
+	names = ['folder', 'new.png'];
+	onWatch();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(changed, 2);
+	assert.equal(model.getIcon('/home/dev/Desktop/picture.png'), undefined);
+	assert.ok(model.getIcon('/home/dev/Desktop/new.png'));
+	model.takeRetired().forEach(icon => icon.release?.());
+	assert.deepEqual(releases, ['/home/dev/Desktop/picture.png']);
+	model.dispose();
+	assert.equal(onWatch, undefined);
+	assert.deepEqual(releases, ['/home/dev/Desktop/picture.png', '/home/dev/Desktop/new.png']);
+});
+
+test('window icons reflect minimized windows, workspace and monitor, and restore on activation', async () => {
+	let handler, activeWorkspace = 0;
+	const restored = [];
+	const a = { id: 'a', title: 'Terminal', minimized: true, workspace: 0, x: 0, y: 0, width: 100, height: 100 };
+	const b = { ...a, id: 'b', workspace: 1 };
+	const c = { ...a, id: 'c', skipTaskbar: true };
+	const windows = {
+		list: () => [a, b, c], subscribe: callback => { handler = callback; return () => { handler = undefined; }; },
+		getWorkspace: () => activeWorkspace,
+		unminimize: async id => restored.push('restore:' + id),
+		activate: async id => restored.push('activate:' + id),
+	};
+	const model = new XfdesktopWindowIconModel(windows, () => {});
+	model.constructed();
+	const manager = new XfdesktopWindowIconManager(model, windows);
+	const monitor = { id: 'viewport', x: 0, y: 0, width: 500, height: 500 };
+	assert.deepEqual(manager.getVisibleItems(monitor).map(item => item.window.id), ['a']);
+	activeWorkspace = 1;
+	handler({ type: 'workspace-changed', workspace: 1 });
+	assert.deepEqual(manager.getVisibleItems(monitor).map(item => item.window.id), ['b']);
+	manager.moveIcon('b', 'other', 2, 3);
+	assert.deepEqual(manager.getVisibleItems(monitor), []);
+	await manager.activate('b');
+	assert.deepEqual(restored, ['restore:b', 'activate:b']);
+	handler({ type: 'removed', id: 'b' });
+	assert.equal(model.getWindow('b'), undefined);
+	model.finalize();
+	assert.equal(handler, undefined);
+});
