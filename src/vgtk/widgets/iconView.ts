@@ -25,7 +25,7 @@ export class GtkIconView extends GtkWidget {
 		this.signals = [];
 		this.model = model;
 		this.selected.clear();
-		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed']) this.signals.push(model.connect(name, () => this.schedule()));
+		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed', 'rows-reordered']) this.signals.push(model.connect(name, () => this.schedule()));
 		if (this.getProperty('model') !== model) super.setProperty('model', model);
 		this.schedule();
 	}
@@ -112,6 +112,20 @@ export class GtkIconView extends GtkWidget {
 	selectPath(path: TreePath): void {
 		const iter = this.model?.getIter(path);
 		if (iter && !this.selected.has(iter)) this.select(iter, this.getProperty('selection-mode') === 'multiple');
+	}
+	unselectAll():void{
+		if(!this.selected.size)return;
+		this.selected.clear();this.updateSelection();this.emit('selection-changed');
+	}
+	selectAll():void{
+		if(this.getProperty('selection-mode')!=='multiple'||!this.model)return;
+		const before=this.selected.size;
+		for(const iter of this.model.getRows())if(this.model.has(iter))this.selected.add(iter);
+		this.updateSelection();if(this.selected.size!==before)this.emit('selection-changed');
+	}
+	unselectPath(path:TreePath):void{
+		const iter=this.model?.getIter(path);
+		if(iter&&this.selected.delete(iter)){this.updateSelection();this.emit('selection-changed');}
 	}
 	getSelectedPaths(): TreePath[] {
 		return this.model ? [...this.selected].filter(iter => this.model!.has(iter)).map(iter => this.model!.getPath(iter)) : [];

@@ -13,6 +13,7 @@ export const structureCss=`
 .vgtk-theme .g-entry input {min-width:0}
 .vgtk-theme .vgtk-entry-icon {padding:0;border:0;margin:0;min-height:0;min-width:0;background:transparent;box-shadow:none;background-size:16px 16px;background-repeat:no-repeat;background-position:center;mask-size:16px 16px;mask-repeat:no-repeat;mask-position:center}
 .vgtk-theme .g-entry {align-items:center}
+.vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
 .vgtk-theme .g-button {font:inherit;text-align:center}
 .vgtk-theme .g-checkbutton {border:0;background:none;text-align:left;align-items:center}
 .vgtk-theme .g-check,.vgtk-theme .g-radio {display:inline-block;position:relative;flex-shrink:0;--vgtk-indicator-mask:none}
@@ -91,11 +92,11 @@ export class LiveTheme {
 				}
 			}
 		}
-		if(this.icons)for(const name of ['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic']){
+		if(this.icons)for(const name of ['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic','pan-up-symbolic','pan-down-symbolic']){
 			for(const scale of [1,2]){
 				const icon=await this.icons.lookup(name,16,scale);
 				if(!icon)continue;
-				const selector='.vgtk-theme .vgtk-entry-icon[data-icon-name='+JSON.stringify(name)+']';
+				const selector='.vgtk-theme :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
 				const url='url('+JSON.stringify(icon.url)+')';
 				const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url:'background-image:'+url)+';}';
 				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');

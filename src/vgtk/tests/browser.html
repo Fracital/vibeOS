@@ -155,6 +155,10 @@ try {
 	let iconActivated=0;icons.connect('item-activated',()=>iconActivated++);
 	icons.element.querySelector('.g-cell').click();
 	assert(iconActivated===1&&icons.element.querySelector('.g-cell').style.padding==='9px','icon activation and padding');
+	const initialIcon=list.getIter([0]);list.append(['second']);list.reorder([1,0]);await Promise.resolve();
+	assert(icons.getSelectedPaths()[0][0]===1&&list.getIter([1])===initialIcon,'icon selection follows reordered row');
+	icons.unselectAll();assert(icons.getSelectedPaths().length===0,'icon deselection');
+	compositeTree.unselectAll();assert(compositeTree.getSelectedPaths().length===0,'tree deselection');
 	let link;
 	label.connect('activate-link', (_, href) => { link = href; });
 	label.setMarkup('<a href="https://example.invalid">safe</a> <a href="javascript:alert(1)">unsafe</a>');
