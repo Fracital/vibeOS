@@ -281,7 +281,19 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'try{exitCode=await runOnce(bash,script,"")}',
-		'try{exitCode=await globalThis.__vibeTty.run(()=>runOnce(bash,script,""))}',
+		'try{if(globalThis.__vibeTty.exit=!1,exitCode=await globalThis.__vibeTty.run(()=>runOnce(bash,script,"")),globalThis.__vibeTty.exit)return exitCode}',
+	],
+	[
+		// exit N ends the interactive shell with status N: just-bash turns the
+		// ExitError into a result, and the prompt loop only knew a bare exit.
+		// The mark sits on the outermost exec's result alone, so an exit in a
+		// nested bash -c, a subshell or a pipeline does not end the shell.
+		'if(error instanceof ExitError)return this.logResult({stdout:error.stdout,stderr:error.stderr,exitCode:error.exitCode,env:',
+		'if(error instanceof ExitError)return this.logResult({stdout:error.stdout,stderr:error.stderr,exitCode:error.exitCode,vibeExit:!0,env:',
+	],
+	[
+		'return result2.stderr&&proc?.stderr.write(result2.stderr),result2.exitCode}',
+		'return result2.stderr&&proc?.stderr.write(result2.stderr),result2.vibeExit&&(globalThis.__vibeTty.exit=!0),result2.exitCode}',
 	],
 	[
 		'cmdResult=await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd)',
