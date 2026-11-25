@@ -16,6 +16,7 @@ import { PagerView } from './plugins/pager/pager.view.ts';
 import { SnPluginView } from './plugins/systray/sn-plugin.view.ts';
 import { ActionsView, ActionConfirmationView } from './plugins/actions/actions.view.ts';
 import type { ActionConfirmation } from './plugins/actions/actions.ts';
+import { LauncherView } from './plugins/launcher/launcher.view.ts';
 import { ClockView } from './plugins/clock/clock.view.ts';
 import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
 
@@ -123,6 +124,10 @@ export function createView(context: ViewContext): ViewProgram {
 				} else if (data.name === 'actions') {
 					const [a,b]=anchors(model.snapPosition,model.horizontal);
 					view.itembar.insert(plugin.id,new ActionsView(data.state,model.mode,metrics.getSize(),metrics.nrows,metrics.getIconSize(),a,b,name=>send('activate',name)),ChildOption.None);
+				} else if (data.name === 'launcher') {
+					const [a,b]=anchors(model.snapPosition,model.horizontal);
+					const widget=new LauncherView(data.state,model.mode,metrics.getSize(),metrics.nrows,metrics.getIconSize(),a,b,send);
+					view.itembar.insert(plugin.id,widget,data.state.showLabel&&model.mode===2?ChildOption.None:ChildOption.Small);
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
