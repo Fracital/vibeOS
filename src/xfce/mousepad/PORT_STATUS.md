@@ -125,3 +125,14 @@ uninitialized action as originally hypothesized.
   regression pass. Strict build and combined suite: 295/295, lil xan
   mcp-20261125T224455-0b4b54. Mark ownership adapter remains pending
   GtkTextMark.getBuffer() in vgtk; requested exact API.
+
+### Stage 1a: region algebra
+
+- Ported GtkSourceRegion add/subtract/intersect, bounds, iterator and
+  debug representation with actual vgtk left/right-gravity marks.
+  Four upstream test-region.c cases and one edit/iterator regression pass.
+  Strict build and combined suite: 300/300, lil xan
+  mcp-20261125T224736-25728f. GList translated to array indices; split
+  invalidates iterators explicitly (upstream misses timestamp update).
+  WeakRef plus deleted insert-mark check bridges weak notification;
+  exact API request appended. Region-based search scan not yet wired.
