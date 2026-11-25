@@ -4,7 +4,7 @@ import type { XfconfTransport } from './xfconfCache';
 import { XfconfClient } from './xfconfChannel';
 import type { Variant, Unsubscribe } from './types';
 
-export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query'] as const;
+export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox'] as const;
 export type NativePortId = typeof nativePortIds[number];
 
 export function enabledNativePorts(search: string): NativePortId[] {
@@ -209,14 +209,24 @@ export class NativePortRuntime {
 			throw error;
 		}
 	}
+	async startService(id: NativePortId): Promise<boolean> {
+		if (this.disposed) throw Error('Native port runtime is disposed');
+		const port = this.selected.get(id);
+		if (!port) return false;
+		if (port.startup === 'on-demand') throw Error('Not a boot service: ' + id);
+		await this.serial(id, async () => {
+			if (!this.handles.has(id)) await this.start(port, [port.replaces[0] ?? id]);
+		});
+		return true;
+	}
 	async startBoot(): Promise<void> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		// Xfconf must own its name before any other component reads settings.
-		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query'];
+		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox'];
 		try {
 			for (const id of order) {
 				const port = this.selected.get(id);
-				if (port && port.startup !== 'on-demand' && !this.handles.has(id)) await this.serial(id, () => this.start(port, [port.replaces[0] ?? id]));
+				if (port && port.startup !== 'on-demand') await this.startService(id);
 			}
 		} catch (error) {
 			try { await this.dispose(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native port startup and cleanup failed'); }

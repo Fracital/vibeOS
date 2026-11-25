@@ -21,7 +21,7 @@ function fixture(ports, search) {
 test('default off, all switch, per-port override, missing build and collisions', () => {
 	assert.deepEqual(enabledNativePorts(''), []);
 	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel']);
-	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 11);
+	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 17);
 	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['settings','xfwm4-settings']);
 	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
 	assert.equal(registry.program('xfce4-panel'), 'panel');
@@ -128,4 +128,17 @@ test('persistent service remains alive after view closes', async () => {
 	await runtime.viewClosed('appfinder',{width:400,height:300,maximized:true,fullscreen:false});
 	assert.equal(closed,1); assert.equal(stopped,0); assert.equal(runtime.ready('appfinder'),true);
 	await runtime.dispose(); assert.equal(stopped,1);
+});
+
+test('phased startup is idempotent and never starts disabled services', async () => {
+	const order = [];
+	const { runtime } = fixture([
+		descriptor('notifyd', () => { order.push('notifyd'); return {dispose(){}}; }),
+		descriptor('session', () => { order.push('session'); return {dispose(){}}; }),
+	], '?native-notifyd=1');
+	assert.equal(await runtime.startService('session'), false);
+	assert.equal(await runtime.startService('notifyd'), true);
+	await runtime.startBoot();
+	assert.deepEqual(order,['notifyd']);
+	await runtime.dispose();
 });

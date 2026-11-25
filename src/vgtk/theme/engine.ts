@@ -128,14 +128,15 @@ function expressions(text:string, unsupported:Set<string>):string {
 	}
 	return text;
 }
+function themeName(name:string):boolean { return !!name && name!=='.' && name!=='..' && !/[\\/\0]/.test(name); }
 export class ThemeEngine {
 	constructor(private readonly source:ThemeSource,private readonly themesRoot='/usr/share/themes') {}
 	async load(theme:string,scope='vgtk-theme'):Promise<ThemeResult>{
-		if(!/^[\w.-]+$/.test(theme))throw Error('Invalid theme name');
+		if(!themeName(theme))throw Error('Invalid theme name');
 		return this.compile(this.themesRoot+'/'+theme+'/gtk-3.0/gtk.css',scope);
 	}
 	async loadComponent(theme:string,relativePath:string,scope:string):Promise<string>{
-		if(!/^[\w.-]+$/.test(theme)||relativePath.split('/').includes('..')||relativePath.startsWith('/'))throw Error('Invalid component theme path');
+		if(!themeName(theme)||relativePath.split('/').includes('..')||relativePath.startsWith('/')||/[\\\0]/.test(relativePath))throw Error('Invalid component theme path');
 		return (await this.compile(this.themesRoot+'/'+theme+'/'+relativePath,scope)).css;
 	}
 	async compile(entry:string,scope='vgtk-theme'):Promise<ThemeResult>{

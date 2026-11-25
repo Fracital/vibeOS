@@ -1,3 +1,4 @@
+import type { ThemeEngine } from '../theme/engine';
 import type { FontService } from './choosers';
 import type { DisplayInfo } from '../display';
 import type { XfconfClient } from './xfconfChannel';
@@ -24,6 +25,7 @@ export interface PlatformServices {
 	env: Readonly<Record<string, string>>;
 	thumbnails: ThumbnailService;
 	fonts?: FontService;
+	theme?: Pick<ThemeEngine,'loadComponent'>;
 }
 
 export * from './choosers';

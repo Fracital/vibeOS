@@ -1,0 +1,149 @@
+// Page endpoint of the native shell. Only this endpoint constructs widgets
+// and uses the real desktop window manager. Worker models remain off-page.
+import { getWmHost } from '../../dom/wmHost';
+import type { DesktopAPI, DesktopWindow } from '../../dom/types';
+import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOptions, NativeCloseGeometry } from './nativePorts';
+import type { SessionPortHost, SessionBridge } from './sessionContract';
+import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
+import { NativeRpc, RpcTransfer } from './rpc';
+import { loadRegistry } from './registry';
+import { createSessionFiles } from './sessionFiles.mjs';
+import type { WmSnapshot } from './wmClient';
+
+interface View {
+	program?:ViewProgram;
+	root:HTMLElement;
+	window?:DesktopWindow;
+	unmount?:()=>void;
+	closing:boolean;
+	approved:boolean;
+	geometry?:{width:number;height:number};
+	observer?:ResizeObserver;
+}
+const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
+export async function prepareSessionPorts(search:string,base:string,getDesktop:()=>DesktopAPI|null):Promise<SessionPortHost>{
+	const registry=await loadRegistry(search);
+	const descriptors=new Map<NativePortId,NativePortDescriptor>(registry.select(search).map(d=>[d.id,d]));
+	const metadata=registry.metadata(search);
+	const worker=new Worker(new URL('native-port-worker.mjs',base),{type:'module',name:'vibeos-native-shell'});
+	const rpc=new NativeRpc(worker);
+	const views=new Map<string,View>(),cleanups:(()=>void)[]=[];
+	let bridge:SessionBridge|undefined,dead=false,frame=0;
+	const pending:{id:string;message:ProgramMessage;view:View}[]=[];
+	const fail=(event:ErrorEvent)=>{console.error('Native shell worker',event.message);rpc.close();void dispose();};
+	worker.addEventListener('error',fail);
+	function disposeView(id:string):void{
+		const view=views.get(id);if(!view)return;views.delete(id);
+		view.approved=true;view.observer?.disconnect();
+		try{view.program?.dispose?.();}finally{view.unmount?.();view.window?.close();view.root.remove();}
+	}
+	function normalGeometry(view:View):void{
+		const win=view.window;
+		if(!win||win.isMaximized()||win.element.classList.contains('vo-xfwm-fullscreen'))return;
+		const width=win.content.clientWidth,height=win.content.clientHeight;
+		if(width>0&&height>0)view.geometry={width,height};
+	}
+	function requestClose(id:string):void{
+		const view=views.get(id);if(!view||view.closing)return;
+		view.closing=true;normalGeometry(view);
+		const win=view.window;
+		let geometry:NativeCloseGeometry|undefined;
+		if(win&&view.geometry)geometry={...view.geometry,maximized:win.isMaximized(),fullscreen:win.element.classList.contains('vo-xfwm-fullscreen')};
+		void rpc.call('view.closed',[id,geometry]).then(()=>disposeView(id),error=>{view.closing=false;console.error('Native view close failed',id,error);});
+	}
+	rpc.handle('view.open',async(id:string,options:NativeViewOptions={},portId:NativePortId)=>{
+		if(dead)throw Error('Native shell is closed');
+		const existing=views.get(id);
+		if(existing){existing.window?.focus();return;}
+		const descriptor=descriptors.get(portId),factory=descriptor?.view;
+		if(!factory)throw Error('No native view factory for '+portId);
+		const wm=getWmHost();
+		if(!wm)throw Error('Native WM host is unavailable');
+		const root=document.createElement('div');root.className='vgtk-theme g-window background';root.dataset.nativePort=portId;
+		const view:View={root,closing:false,approved:false};views.set(id,view);
+		try{
+			if(!options.kind||options.kind==='window'){
+				const api=getDesktop();if(!api)throw Error('Native toplevel requires the desktop API');
+				const win=api.openWindow({
+					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
+					resizable:options.resizable,
+					beforeClose(){if(view.approved)return true;requestClose(id);return false;},
+					render(win){win.content.append(root);},
+				});
+				view.window=win;
+				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
+				normalGeometry(view);
+				view.observer=new ResizeObserver(()=>normalGeometry(view));view.observer.observe(win.content);
+				if(options.transientFor){const parent=views.get(options.transientFor)?.window;if(!parent)throw Error('Unknown native transient parent');win.setTransientFor(parent);}
+				if(options.modal)win.setModal(true);
+				if(options.maximized&&!win.isMaximized())win.toggleMaximize();
+				if(options.fullscreen)throw Error('Native fullscreen request requires the WM fullscreen API');
+			}else{
+				// Persistent desktop, dock and popup controllers mount their actual
+				// surfaces through DisplayHost. Do not add a competing full-screen root.
+				root.hidden=true;document.body.append(root);view.unmount=()=>root.remove();
+			}
+			view.program=factory({id,root,display:wm.display,requestClose:()=>requestClose(id),
+				send(type:string,payload?:CloneValue){if(views.get(id)===view)void rpc.call('view.receive',[id,{type,payload}]).catch(console.error);},
+			});
+		}catch(error){disposeView(id);throw error;}
+	});
+	rpc.handle('view.close',(id:string)=>disposeView(id));
+	rpc.on('view.message',(id:string,message:ProgramMessage)=>{
+		const view=views.get(id);if(!view)return;
+		pending.push({id,message,view});
+		if(frame)return;
+		frame=requestAnimationFrame(()=>{
+			frame=0;
+			for(const entry of pending.splice(0))if(views.get(entry.id)===entry.view)
+				try{void Promise.resolve(entry.view.program?.receive(entry.message)).catch(console.error);}catch(error){console.error(error);}
+		});
+	});
+	const requireBridge=()=>{if(!bridge||dead)throw Error('Native session bridge unavailable');return bridge;};
+	rpc.handle('guest.dbus',async()=>{const port=await requireBridge().connectDBus();return new RpcTransfer(port,[port]);});
+	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
+	rpc.handle('guest.kill',(pid:number,signal:number)=>requireBridge().kill(pid,signal));
+	rpc.handle('session.environment',env=>requireBridge().installEnvironment(env));
+	rpc.handle('session.removeEnvironment',()=>requireBridge().removeEnvironment());
+	const wmMethods=new Set(['activate','minimize','unminimize','maximize','unmaximize','close','moveToWorkspace','activateWorkspace','showDesktop']);
+	rpc.handle('wm.action',(method:string,...args:unknown[])=>{
+		const wm=getWmHost();if(!wm||!wmMethods.has(method))throw Error('Unsupported WM operation '+method);
+		const fn=wm.windows[method as keyof typeof wm.windows] as (...values:unknown[])=>unknown;
+		return fn(...args);
+	});
+	async function dispose():Promise<void>{
+		if(dead)return;
+		try{await rpc.call('dispose');}catch(error){console.error('Native worker disposal',error);}
+		finally{
+			dead=true;cancelAnimationFrame(frame);pending.length=0;
+			for(const cleanup of cleanups.splice(0))cleanup();
+			for(const id of [...views.keys()])disposeView(id);
+			rpc.close();worker.removeEventListener('error',fail);worker.terminate();bridge=undefined;
+		}
+	}
+	try{
+		const selected=await rpc.call<NativePortMetadata[]>('prepare',[search]);
+		if(JSON.stringify(selected)!==JSON.stringify(metadata))throw Error('Native page/worker registry mismatch');
+	}catch(error){rpc.close();worker.terminate();throw error;}
+	return {
+		metadata,
+		async initialize(value){
+			if(bridge)throw Error('Native shell already initialized');bridge=value;
+			const fs=createSessionFiles(value.rootfs,value.files,value.kernel,value.home);
+			rpc.handle('guest.fs',(op,path,data)=>fs(op,path,data));
+			const wm=getWmHost();
+			// The snapshot and subscriptions are captured synchronously.
+			const snapshot:WmSnapshot=wm?{...wm.snapshot(),monitors:wm.display.monitors(),activeMonitor:wm.display.activeMonitor()}:{windows:[],workspaces:[],workspace:0,showingDesktop:false,monitors:[]};
+			if(wm){
+				cleanups.push(wm.windows.subscribe(event=>rpc.emit('wm.event',[event])));
+				cleanups.push(wm.display.subscribe(monitors=>rpc.emit('wm.monitors',[monitors,wm.display.activeMonitor()])));
+			}
+			await rpc.call('initialize',[{...value.env},snapshot]);
+		},
+		startService:id=>rpc.call('startService',[id]),
+		startBoot:()=>rpc.call('startBoot'),
+		launch:argv=>rpc.call('launch',[argv]),
+		replaces:argv0=>metadata.some(m=>m.replaces.some(p=>basename(p)===basename(argv0))),
+		dispose,
+	};
+}
