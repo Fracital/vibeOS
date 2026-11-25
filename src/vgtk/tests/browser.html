@@ -16,7 +16,7 @@ window.addEventListener('unhandledrejection', event => {
 import {
 	measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 const checks = [];
@@ -201,6 +201,20 @@ try {
 	menuItem.element.click();
 	assert(activated && !menu.getProperty('visible'), 'menu activation and dismissal');
 	menu.destroy();
+	const menuThemeTest=document.createElement('style');
+	menuThemeTest.textContent='.g-menuitem > .g-check {width:14px;height:14px;display:inline-block;margin-right:4px;}';
+	document.head.append(menuThemeTest);
+	const sizedMenu=new GtkMenu();
+	const sizedMenuItem=new GtkMenuItem({label:'Ordinary item',accelerator:'Ctrl+O'});
+	const sizedCheck=new GtkCheckMenuItem({label:'Checked',active:true});
+	sizedMenu.append(sizedMenuItem);sizedMenu.append(sizedCheck);
+	sizedMenu.popupAtPointer({clientX:20,clientY:20});
+	const normalLabel=sizedMenuItem.getChild().element.getBoundingClientRect();
+	const checkLabel=sizedCheck.getChild().element.getBoundingClientRect();
+	assert(normalLabel.left===checkLabel.left,'menu shared toggle allocation');
+	assert(sizedMenuItem.accelWidth()>=sizedCheck.accelWidth(),'menu accelerator requisition');
+	sizedMenu.destroy();menuThemeTest.remove();
+
 	const notebook = new GtkNotebook({visible:true});
 	const page1 = new GtkLabel({label:'first',visible:true}), page2 = new GtkLabel({label:'second',visible:true});
 	notebook.appendPage(page1,'One'); notebook.appendPage(page2,'Two');
@@ -236,6 +250,15 @@ try {
 	const naturalSize=measureNaturalClient(naturalDialog.element,300,-1);
 	assert(naturalSize.width===300&&naturalSize.height>0&&naturalSize.height<300,'natural transient client height measured');
 	naturalDialog.destroy();
+	const msgDialog=new GtkMessageDialog({text:'Question',buttons:'yes-no',modal:true,visible:true});
+	root.append(msgDialog.element);msgDialog.present();
+	assert(msgDialog.getMessageArea().getChildren()[1].getProperty('visible')===false,'message secondary initially hidden');
+	msgDialog.setSecondaryText('More information');
+	assert(msgDialog.getMessageArea().getChildren()[1].getProperty('visible')===true,'message secondary visible');
+	assert(msgDialog.getActionArea().getProperty('layout-style')==='expand','message action layout');
+	assert([...msgDialog.getActionArea().element.querySelectorAll('button')].map(b=>b.textContent).join(',')==='No,Yes','message dialog response order');
+	msgDialog.destroy();
+
 
 	const toolbar = new GtkToolbar({visible:true});
 	const frame = new GtkFrame({label:'Frame',visible:true});

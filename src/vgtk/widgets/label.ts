@@ -81,6 +81,15 @@ export class GtkLabel extends GtkWidget {
 		this.content.style.overflow = ellipsize === 'none' ? '' : 'hidden';
 		this.content.style.textOverflow = ellipsize === 'none' ? '' : 'ellipsis';
 		this.content.style.minWidth = '0';
+		const maxChars=this.getProperty<number>('max-width-chars')??-1;
+		const chars=this.getProperty<number>('width-chars')??-1;
+		this.content.style.maxWidth=maxChars>=0?maxChars+'ch':'';
+		this.content.style.minWidth=chars>=0?chars+'ch':'0';
+		const justify=this.getProperty<string>('justify')??'left';
+		this.content.style.textAlign=justify==='fill'?'justify':justify;
+		this.content.style.userSelect=this.getProperty('selectable')?'text':'';
+		this.content.style.overflowWrap=wrap?'break-word':'';
+
 		this.content.style.transform = this.getProperty<number>('angle') ? 'rotate(' + -this.getProperty<number>('angle') + 'deg)' : '';
 		const align = (value: number) => value <= 0 ? 'flex-start' : value >= 1 ? 'flex-end' : 'center';
 		this.element.style.justifyContent = align(this.getProperty<number>('xalign'));
@@ -88,7 +97,7 @@ export class GtkLabel extends GtkWidget {
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description'].includes(name)) this.render();
+		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description','max-width-chars','width-chars','justify','selectable'].includes(name)) this.render();
 	}
 	setText(text: string): void {
 		this.freezeNotify();

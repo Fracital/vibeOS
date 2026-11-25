@@ -4,6 +4,7 @@ import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
 import { GtkButtonBox } from './buttonBox';
 import { GtkButton } from './button';
+import { GtkLabel } from './label';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkSettings } from './misc';
 
@@ -116,4 +117,54 @@ export class GtkDialog extends GtkWindow {
 		if (this.previousFocus?.isConnected) this.previousFocus.focus({preventScroll: true});
 	}
 	override add(child: GtkWidget): void { this.content.add(child); }
+}
+
+// gtkmessagedialog.ui and gtk_message_dialog_add_buttons. Text is laid
+// out with the current theme font; exact Pango rasterization is pending.
+export class GtkMessageDialog extends GtkDialog {
+	private readonly area:GtkBox;
+	private readonly primary:GtkLabel;
+	private readonly secondary:GtkLabel;
+	constructor(properties:WidgetProperties={}){
+		super({title:'',resizable:false,'message-type':'info',buttons:'none',text:'','secondary-text':'','use-markup':false,'secondary-use-markup':false,...properties});
+		this.element.classList.add('g-messagedialog');
+		(this.getChild() as GtkBox).setProperty('spacing',20);
+		const row=new GtkBox({visible:true,spacing:30,'margin-start':30,'margin-end':30});
+		this.area=new GtkBox({visible:true,orientation:'vertical',spacing:10});
+		this.primary=new GtkLabel({visible:true,wrap:true,'max-width-chars':60,justify:'center'});
+		this.secondary=new GtkLabel({visible:false,'no-show-all':true,wrap:true,'max-width-chars':60,justify:'center','margin-bottom':2});
+		this.area.packStart(this.primary,false,false);
+		this.area.packStart(this.secondary,true,true);
+		row.packStart(this.area,true,true);
+		this.getContentArea().packStart(row,false,false);
+		this.getActionArea().setLayout('expand');
+		this.updateText();
+		const buttons=String(this.getProperty('buttons'));
+		switch(buttons){
+			case 'ok':this.addButton('OK',-5);break;
+			case 'close':this.addButton('Close',-7);break;
+			case 'cancel':this.addButton('Cancel',-6);break;
+			case 'yes-no':this.addButton('No',-9);this.addButton('Yes',-8);this.setAlternativeButtonOrder(-8,-9,-1);break;
+			case 'ok-cancel':this.addButton('Cancel',-6);this.addButton('OK',-5);this.setAlternativeButtonOrder(-5,-6,-1);break;
+		}
+	}
+	private updateText():void{
+		if(!this.primary)return;
+		const primary=String(this.getProperty('text')??'');
+		const secondary=String(this.getProperty('secondary-text')??'');
+		const markup=Boolean(this.getProperty('use-markup'));
+		if(markup)this.primary.setMarkup(primary);else this.primary.setText(primary);
+		if(this.getProperty('secondary-use-markup'))this.secondary.setMarkup(secondary);else this.secondary.setText(secondary);
+		this.secondary.setProperty('visible',Boolean(secondary));
+		this.primary.element.style.fontWeight=markup?'':'bold';
+		this.primary.element.style.fontSize=!markup&&secondary?'120%':'';
+	}
+	protected override propertyChanged(name:string,value:unknown):void{
+		super.propertyChanged(name,value);
+		if(['text','secondary-text','use-markup','secondary-use-markup'].includes(name))this.updateText();
+	}
+	getMessageArea():GtkBox{return this.area;}
+	setMarkup(text:string):void{this.setProperty('use-markup',true);this.setProperty('text',text);}
+	setSecondaryText(text:string):void{this.setProperty('secondary-use-markup',false);this.setProperty('secondary-text',text);}
+	setSecondaryMarkup(text:string):void{this.setProperty('secondary-use-markup',true);this.setProperty('secondary-text',text);}
 }
