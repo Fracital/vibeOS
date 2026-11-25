@@ -1,0 +1,16 @@
+Provenance of the files in icons/xfce4-panel/
+
+<size>/org.xfce.panel.showdesktop.png (16, 24, 32, 48, 64, 96 and 128 px):
+the Show Desktop plugin's icon, byte-identical to icons/<size>x<size>/
+org.xfce.panel.showdesktop.png in xfce4-panel git
+e801d6e2c99fb599a882041fe1f10dc2a52097c8 (https://gitlab.xfce.org/xfce/xfce4-panel),
+the revision the native panel is built from. xfce4-panel installs them as
+hicolor/<size>x<size>/apps/org.xfce.panel.showdesktop.png, and
+plugins/showdesktop/showdesktop.c draws that icon name.
+
+The HTML panel's Show Desktop button (src/dom/panelBuiltins.ts) draws them,
+the size for its icon size and the display's pixel ratio taken from srcset
+(iconSrcset () in src/dom/appRegistry.ts).
+
+License: GNU GPL 2.0 or later, as xfce4-panel; COPYING is xfce4-panel's
+COPYING at that revision, unchanged.

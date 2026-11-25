@@ -8,7 +8,7 @@
 #          shared file system), musl's passwd lookup, the GTK frame
 #          (session-wasm/proc/vibeos-gtk-frame.c) and the self dlsym helper.
 # Stage 2  the one root file system: the union of the root file systems
-#          the programs' own builds staged, with Tango's 48 and 64 px icons
+#          the programs' own builds staged, with Tango's 44, 48, 64 and 88 px icons
 #          rendered from its SVGs (tango-sizes.mjs), the Xfce components'
 #          hicolor icons and the Adwaita fallback icons rendered to PNG
 #          (icon-data.mjs), the Arc GTK themes, the GSettings schema
@@ -400,10 +400,12 @@ stage2() {
 	cp "$parity/xfce-panel-wasm/www/xfce4-panel-default.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
 	cp "$parity/xfdesktop-wasm/www/xfce4-desktop.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
 	cp "$here/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml"
-	# Tango at 48 and 64 px, rendered from its SVGs: the programs' trees carry
-	# its PNGs up to 32 px, from which GTK scaled the bottom panel's 44 px
-	# launchers and xfdesktop's 48 px icons up
-	node "$here/tango-sizes.mjs" "$root" 48 64 >> "$logs/rootfs.log" || fail "tango-sizes.mjs (see $logs/rootfs.log)"
+	# Tango at 44, 48, 64 and 88 px, rendered from its SVGs: the programs'
+	# trees carry its PNGs up to 32 px, from which GTK scaled the bottom
+	# panel's 44 px launchers and xfdesktop's 48 px icons up. 44 and 88 are
+	# those launchers at scale 1 and 2 (tango-sizes.mjs lists them in
+	# index.theme), so GTK draws them unscaled
+	node "$here/tango-sizes.mjs" "$root" 44 48 64 88 >> "$logs/rootfs.log" || fail "tango-sizes.mjs (see $logs/rootfs.log)"
 	# the icons the programs ask for that their trees lack: the Xfce
 	# components' hicolor icons where upstream installs them (xfce4-about's
 	# component list, Default Applications) and the Adwaita fallback theme

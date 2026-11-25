@@ -54,3 +54,19 @@ These files were added to the vibeOS repository between 2020-07-14 and
 2020-10-08 (commits 3e2ee7c, 29a36aa, da6b94b, cc5ae7c, 26627d5, 6edc105).
 Whether they are first-party vibeOS artwork or third-party files is for the
 maintainer to confirm.
+
+3. Tango at 44 and 88 px (<context>/44/, <context>/88/; 462 PNGs, added
+   2026-11-25)
+
+Rendered, not vendored: tooling/gen-tango-large.mjs renders the SVGs of
+Debian's tango-icon-theme 0.9.0-1 (/usr/share/icons/Tango/scalable on the
+build host; upstream https://git.golem.linux.it/matteobin/tango-icon-theme)
+with sharp (librsvg) through wasm/xfce/vibeos-session-wasm/tango-sizes.mjs,
+the same renderer and sizes the native session's Tango theme gets, so the
+HTML panel and the native panel draw the same pixels. 44 px is a launcher
+in the 48 px bottom panel, 88 px the same at a device pixel ratio of 2.
+Each distinct SVG is one file under its own name (231 per size); the
+names that are links to it in Debian's theme are listed in
+src/dom/tangoLarge.ts.
+License: CC0-1.0, per Debian's copyright file for the theme. Its one
+LGPL-2.1 icon, mimetypes/application-pdf, is not rendered.
