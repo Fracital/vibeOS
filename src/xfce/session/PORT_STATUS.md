@@ -36,7 +36,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 166 translated browser paths, 239 not done.
+Inventory: 405 functions, 172 translated browser paths, 233 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -203,17 +203,17 @@ X11-only code; verify compiled Broadway behavior rather than emulate X11 fadeout
 
 ### xfce4-session/xfsm-global.c
 
-Caller PID lookup translated; logging, environment, desktop autostart/run hooks remain. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
+Caller PID lookup and desktop autostart/run hook filtering translated; logging and environment remain. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
 
 - [ ] `xfsm_enable_verbose` (NOT DONE)
 - [ ] `xfsm_is_verbose_enabled` (NOT DONE)
 - [ ] `xfsm_verbose_real` (NOT DONE)
 - [ ] `xfsm_g_value_new` (NOT DONE)
 - [ ] `xfsm_g_value_free` (NOT DONE)
-- [ ] `xfsm_check_valid_exec` (NOT DONE)
-- [ ] `xfsm_launch_desktop_files_on_shutdown` (NOT DONE)
-- [ ] `xfsm_launch_desktop_files_on_login` (NOT DONE)
-- [ ] `xfsm_launch_desktop_files_on_run_hook` (NOT DONE)
+- [x] `xfsm_check_valid_exec` (DONE)
+- [x] `xfsm_launch_desktop_files_on_shutdown` (DONE)
+- [x] `xfsm_launch_desktop_files_on_login` (DONE)
+- [x] `xfsm_launch_desktop_files_on_run_hook` (DONE)
 - [x] `xfsm_dbus_get_caller_info` (DONE)
 - [ ] `xfsm_delegate_is_authorized` (NOT DONE)
 
@@ -480,14 +480,14 @@ xfsm-startup.ts; saved priority restart tests pass; fallback/autostart/environme
 - [ ] `xfsm_gpg_agent_shutdown` (NOT DONE)
 - [ ] `xfsm_startup_init` (NOT DONE)
 - [ ] `xfsm_startup_shutdown` (NOT DONE)
-- [ ] `xfsm_startup_autostart` (NOT DONE)
+- [x] `xfsm_startup_autostart` (DONE)
 - [ ] `xfsm_startup_foreign` (NOT DONE)
 - [ ] `xfsm_startup_at_set_gtk_modules` (NOT DONE)
 - [ ] `xfsm_startup_at_spi_ior_set` (NOT DONE)
 - [ ] `xfsm_startup_at` (NOT DONE)
 - [ ] `xfsm_startup_begin` (NOT DONE)
 - [x] `xfsm_startup_start_properties` (DONE)
-- [ ] `xfsm_startup_session_continue` (NOT DONE)
+- [x] `xfsm_startup_session_continue` (DONE)
 - [x] `xfsm_startup_session_next_prio_group` (DONE)
 - [x] `xfsm_startup_data_free` (DONE)
 - [x] `xfsm_startup_child_watch` (DONE)

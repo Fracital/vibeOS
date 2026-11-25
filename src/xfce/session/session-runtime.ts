@@ -10,6 +10,7 @@ import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
 import { XfsmInhibitor, inhibitedSessionActions } from './xfsm-inhibitor.ts';
 import { wasmGuestSessionActions } from './session-actions.ts';
+import { launchDesktopFilesOnLogin, launchDesktopFilesOnShutdown } from './xfsm-run-hooks.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
 export function portStream(port: MessagePort): IceStream {
@@ -108,8 +109,9 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				settleShutdown = undefined;
 				if (error) reject(error); else resolve();
 			};
-			try { manager.saveYourselfGlobal({ saveType: 2, shutdown: true, interactStyle: 2, fast: false }, action, save); }
-			catch (error) { settleShutdown(error); }
+			void launchDesktopFilesOnShutdown(services, action).then(() => {
+				if (!disposed) manager.saveYourselfGlobal({ saveType: 2, shutdown: true, interactStyle: 2, fast: false }, action, save);
+			}).catch(error => settleShutdown?.(error));
 		});
 	};
 	const direct: SessionActions = {
@@ -178,7 +180,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			report: error => ctx.send('error', String(error)),
 		}, inhibitors);
 		await dbus.start();
-		await startup.restore();
+		await startup.restore(() => launchDesktopFilesOnLogin(services));
 		if (saved.length) await store.restoreActiveWorkspace(sessionName, services.windows);
 		services.session = actions;
 		return {

@@ -94,7 +94,7 @@ export class XfsmStartup {
 			if (discard?.length) await this.spawn(properties, discard).catch(() => {});
 		}
 	}
-	async restore(): Promise<void> {
+	async restore(autostart?: () => Promise<unknown>): Promise<void> {
 		const queue = this.manager.pendingProperties;
 		queue.sort((a, b) => a.compare(b));
 		while (!this.stopped && queue.length) {
@@ -106,7 +106,10 @@ export class XfsmStartup {
 				if (!await this.startProperties(p)) await this.failedProperties(p);
 			}));
 		}
-		if (!this.stopped && this.manager.state === ManagerState.Startup) this.manager.signalStartupDone();
+		if (!this.stopped && this.manager.state === ManagerState.Startup) {
+			await autostart?.();
+			if (!this.stopped && this.manager.state === ManagerState.Startup) this.manager.signalStartupDone();
+		}
 	}
 	dispose(): void {
 		this.stopped = true;

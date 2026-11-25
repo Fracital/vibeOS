@@ -25,7 +25,10 @@ test('saved clients relaunch in priority groups and reuse their IDs', async () =
 		manager.pendingProperties.push(p);
 	}
 	try {
-		await startup.restore();
+		await startup.restore(async () => {
+			assert.equal(manager.state, ManagerState.Startup);
+			assert.equal(manager.runningClients.length, 2);
+		});
 		assert.deepEqual(calls, [['app', 'early', '/home/guest'], ['app', 'later', '/home/guest']]);
 		assert.equal(manager.state, ManagerState.Idle);
 		assert.deepEqual(manager.runningClients.map(c => c.id), ['early', 'later']);
