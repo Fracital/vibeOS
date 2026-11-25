@@ -26,6 +26,7 @@ export function createView(context: ViewContext): ViewProgram {
 			else if (message.type === 'help-confirm') view?.showHelp((message.payload as {icon:string}).icon);
 			else if (message.type === 'help-error') view?.showHelpError(String(message.payload));
 			else if (view instanceof XfwmSettingsView) {
+				if (message.type === 'shortcut-reset-confirm') view.showReset((message.payload as {icon:string}).icon);
 				if (message.type === 'fonts') view.setFonts(message.payload as unknown as FontFamily[]);
 				if (message.type === 'themes') view.setThemes(message.payload as unknown as Theme[]);
 				if (message.type === 'shortcuts') view.setShortcuts(message.payload as unknown as ShortcutRow[]);

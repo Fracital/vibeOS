@@ -194,6 +194,73 @@ async function behavior(page,spec,coordinates){
 	}
 	return results;
 }
+// Capture the live transient WM surface after an actual user click.
+const sameWindow=(a,b)=>a.id&&b.id?a.id===b.id:a.title===b.title&&JSON.stringify(a.frame)===JSON.stringify(b.frame);
+const popupCases={
+	'xfwm4-settings':[
+		{name:'font',tab:'Style',point:[410,98],selector:'.g-fontbutton'},
+		{name:'reset',tab:'Keyboard',point:[372,416],text:'Reset to Defaults'},
+		{name:'shortcut',tab:'Keyboard',point:[166,416],text:'Edit',select:[120,117]},
+		{name:'help',point:[44,469],text:'Help'},
+	],
+	'xfwm4-tweaks-settings':[{name:'help',point:[44,461],text:'Help'}],
+	'xfwm4-workspace-settings':[{name:'help',point:[44,370],text:'Help'}],
+};
+async function popupWindows(page) {
+	return page.eval(`[...document.querySelectorAll('.vo-window')].filter(w=>!w.hidden&&w.getBoundingClientRect().width>0).map(w=>{
+		const r=w.getBoundingClientRect(),surface=w.querySelector('canvas.vo-gtk-surface')??w.querySelector('.vo-gtk-holder canvas');
+		const native=w.querySelector('.g-dialog');
+		return {id:w.id,title:w.querySelector('.vo-window-title')?.textContent?.trim(),frame:{x:r.x,y:r.y,width:r.width,height:r.height},wasm:!!surface,native:!!native,program:w.dataset.gtkProgram??null,
+			backing:surface?[surface.width,surface.height]:null,active:w.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+	})`);
+}
+async function nativePoint(page,spec,selector,text) {
+	return page.eval(`(()=>{const w=${windowQuery(spec)};const n=${selector?'w.querySelector('+JSON.stringify(selector)+')':'[...w.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(text)+')'};
+		if(!n)return null;const r=n.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return n.contains(document.elementFromPoint(x,y))?[x,y]:null;})()`);
+}
+async function capturePopups(page,engine,dpr,spec,coordinates) {
+	const results=[];
+	for(const c of popupCases[spec.program]){
+		try {
+			if(c.tab&&c.tab!==spec.tabs[0]){
+				const state=await windowState(page,spec);
+				const point=mode==='reference'?[state.content.x+coordinates[spec.program][c.tab][0],state.content.y+coordinates[spec.program][c.tab][1]]:
+					await page.eval(`(()=>{const w=${windowQuery(spec)};const n=[...w.querySelectorAll('[role=tab]')].find(t=>t.textContent.trim()===${JSON.stringify(c.tab)});const r=n.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()`);
+				await page.click(...point);await pause(400);
+			}
+			const state=await windowState(page,spec);
+			if(c.select){
+				const point=mode==='reference'?[state.content.x+c.select[0],state.content.y+c.select[1]]:
+					await nativePoint(page,spec,'.g-treeview tbody tr',null);
+				assert.ok(point,'shortcut row visible');
+				await page.click(...point);await pause(150);
+			}
+			const before=await popupWindows(page);
+			const point=mode==='reference'?[state.content.x+c.point[0],state.content.y+c.point[1]]:await nativePoint(page,spec,c.selector,c.text);
+			assert.ok(point,'popup control must be visible: '+c.name);
+			await page.click(...point);
+			const popup=await poll('new '+c.name+' transient',async()=>{const windows=await popupWindows(page);return windows.find(w=>w.active&&!before.some(b=>sameWindow(b,w)));},Boolean,10000);
+			assert.equal(popup.wasm,mode==='reference','actual wasm popup');
+			assert.equal(popup.native,mode==='candidate','actual native popup');
+			await pause(500);
+			const screenshot=await page.screenshot(),base=join(out,mode+'-'+key(engine,dpr,spec,'popup-'+c.name));
+			await writeFile(base+'-viewport.png',screenshot);
+			await writeFile(base+'.png',encodePng(cropPng(screenshot,popup.frame,dpr)));
+			const data={mode,engine,dpr,program:spec.program,popup:c.name,state:popup,nativeBase:provenance.nativeBase};
+			await writeFile(base+'.json',JSON.stringify(data,null,2)+'\n');
+			console.log('popup',mode,spec.program,c.name,popup.title,popup.frame);
+			results.push(data);
+			const close=mode==='reference'&&c.name==='reset'?[popup.frame.x+popup.frame.width/4,popup.frame.y+popup.frame.height-17]:await page.eval(`(()=>{const w=[...document.querySelectorAll('.vo-window')].find(w=>{const r=w.getBoundingClientRect();return r.x===${popup.frame.x}&&r.y===${popup.frame.y}&&r.width===${popup.frame.width}&&r.height===${popup.frame.height};});const b=w?.querySelector('.vo-window-close');if(!b)return false;const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()`);
+			assert.ok(close,'popup close button');await page.click(...close);
+			await poll('popup closed',async()=>!(await popupWindows(page)).some(w=>sameWindow(popup,w)),Boolean,5000);
+		}catch(error){
+			console.error('popup failure',spec.program,c.name,String(error));
+			await writeFile(join(out,mode+'-'+key(engine,dpr,spec,'popup-'+c.name)+'-error.png'),await page.screenshot());
+			results.push({mode,engine,dpr,program:spec.program,popup:c.name,error:String(error)});
+		}
+	}
+	return results;
+}
 async function collect(browser,engine,dpr){
 	const page=browser.page,metadata=[],behaviorResults=[];
 	const coordinates=JSON.parse(await readFile(new URL('./reference-tab-coordinates.json', import.meta.url),'utf8'));
@@ -205,7 +272,8 @@ async function collect(browser,engine,dpr){
 		await poll('window '+spec.title,()=>windowState(page,spec));
 		await pause(450);
 		const tabs=process.env.XFWM_DISCOVER==='1'?[spec.tabs[0]]:spec.tabs;
-		if(process.env.XFWM_BEHAVIOR==='1')behaviorResults.push(...await behavior(page,spec,coordinates[engine+'-'+dpr+'x']??coordinates.default));
+		if(process.env.XFWM_POPUPS==='1')metadata.push(...await capturePopups(page,engine,dpr,spec,coordinates.default));
+		else if(process.env.XFWM_BEHAVIOR==='1')behaviorResults.push(...await behavior(page,spec,coordinates[engine+'-'+dpr+'x']??coordinates.default));
 		else for(const [i,tab] of tabs.entries())metadata.push(await capture(page,engine,dpr,spec,tab,i,coordinates[engine+'-'+dpr+'x']??coordinates.default));
 		const closed=await page.eval(`(()=>{const w=${windowQuery(spec)};const b=w?.querySelector('.vo-window-close');if(!b)return false;b.click();return true;})()`);
 		assert.ok(closed,'Close '+spec.title);
@@ -215,7 +283,7 @@ async function collect(browser,engine,dpr){
 		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-behavior.json'),JSON.stringify({provenance,engine,dpr,version:browser.version,behaviorResults},null,2)+'\n');
 		return behaviorResults;
 	}
-	await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-run.json'),JSON.stringify({provenance,engine,dpr,version:browser.version,settings,metadata},null,2)+'\n');
+	await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-'+(process.env.XFWM_POPUPS==='1'?'popups':'run')+'.json'),JSON.stringify({provenance,engine,dpr,version:browser.version,settings,metadata},null,2)+'\n');
 	return metadata;
 }
 async function compare(){
@@ -264,5 +332,5 @@ else{
 			}finally{await browser.close();}
 		}
 	}finally{server.close();await writeFile(join(out,mode+'-summary.json'),JSON.stringify(outcomes,null,2)+'\n');}
-	assert.equal(outcomes.filter(r=>!r.error).length,matrix.length*(process.env.XFWM_BEHAVIOR==='1'?5:process.env.XFWM_DISCOVER==='1'?3:12),'Incomplete real-session capture');
+	assert.equal(outcomes.filter(r=>!r.error).length,matrix.length*(process.env.XFWM_POPUPS==='1'?6:process.env.XFWM_BEHAVIOR==='1'?5:process.env.XFWM_DISCOVER==='1'?3:12),'Incomplete real-session capture');
 }

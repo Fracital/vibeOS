@@ -64,6 +64,12 @@ export async function createWorker(context: WorkerContext, dialog: DialogName): 
 					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
 					await model.shortcutClearClicked(message.payload as string[]);
 					break;
+				case 'shortcut-reset-confirm': {
+					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
+					const icon=await services.icons.lookup('dialog-question',48,1);
+					context.send('shortcut-reset-confirm',{icon:icon?.url??''});
+					break;
+				}
 				case 'shortcut-reset':
 					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
 					await model.shortcutResetClicked(message.payload === true);

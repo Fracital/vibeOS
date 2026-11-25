@@ -1,7 +1,7 @@
 // xfwm4 4.20, settings-dialogs/xfwm4-settings.c and xfwm4-dialog.glade, 7cadce332.
 // GPL-2.0-or-later. Shared vgtk owns rendering; the missing GTK/libxfce4ui
 // widgets are explicit dependencies, not substituted HTML controls.
-import { GtkButton, GtkFontButton, GtkFontChooserDialog, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
+import { GtkButton, GtkDialog, GtkImage, GtkLabel, GtkFontButton, GtkFontChooserDialog, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
 	type ViewContext } from '../../vgtk/index.ts';
 import { DialogView, box, frame, label } from './dialog-view.ts';
 import { XfwmSettings, doubleClickValues, titleAlignValues, type Theme, type ShortcutRow } from './xfwm4-settings.ts';
@@ -37,7 +37,7 @@ export class XfwmSettingsView extends DialogView {
 			if (theme) this.set('theme', theme.name);
 		});
 		const styleOptions = box();
-		const font = this.font = new GtkFontButton({title: 'Select the title font'});
+		const font = this.font = new GtkFontButton();
 		font.connect('choose-font', () => this.context.send('font-list'));
 		font.connect('font-set', () => this.set('title_font', font.getFontName()));
 		this.updateWith(values => font.setFontName(String(values.title_font)));
@@ -90,9 +90,7 @@ export class XfwmSettingsView extends DialogView {
 			});
 			this.context.send('shortcut-clear', features);
 		});
-		reset.connect('clicked', () => { void this.presenter.confirm('Reset to Defaults','This will reset all shortcuts to their default values. Do you really want to do this?','Yes').then(confirmed => {
-			if (confirmed) this.context.send('shortcut-reset', true);
-		}); });
+		reset.connect('clicked', () => this.context.send('shortcut-reset-confirm'));
 
 		// Focus tab
 		const focus = this.page('_Focus');
@@ -194,8 +192,22 @@ export class XfwmSettingsView extends DialogView {
 		} finally {this.editing=false;}
 	}
 
+	showReset(icon:string):void {
+		const dialog=new GtkDialog({title:'Window Manager',modal:true});
+		const row=box(false,12,12);
+		row.packStart(new GtkImage({src:icon,'pixel-size':48}));
+		const text=box(true,6);
+		text.packStart(new GtkLabel({label:'<big><b>Reset to Defaults</b></big>','use-markup':true,xalign:0}));
+		text.packStart(new GtkLabel({label:'This will reset all shortcuts to their default values. Do you really want to do this?',wrap:true,xalign:0}));
+		row.packStart(text,true,true);
+		dialog.getContentArea().packStart(row,true,true);
+		dialog.addButton('No',-9);dialog.addButton('Yes',-8);
+		dialog.setDefaultResponse(-9);
+		this.presenter.show(dialog,response=>{if(response===-8)this.context.send('shortcut-reset',true);});
+	}
+
 	setFonts(families:FontFamily[]):void {
-		const chooser=new GtkFontChooserDialog({title:'Select the title font'});
+		const chooser=new GtkFontChooserDialog({title:'Pick a Font'});
 		chooser.setFonts(families);
 		let name:string|undefined;
 		chooser.connect('response',(_sender,response)=>{if(response===-3)name=chooser.getFont();});
