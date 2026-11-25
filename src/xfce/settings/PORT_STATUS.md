@@ -1,0 +1,43 @@
+# xfce4-settings native port status
+
+Upstream xfce4-settings aacc6077e924fc0947b906b5a45e1d86526bb6a1.
+Local base d8f6bd5, vgtk dependency 1252cc4.
+
+The Settings Manager worker and vgtk view are the first translation slice.
+The descriptor is deliberately not registered yet: the vgtk registry does
+not include settings. Do not suppress the guest manager or enable
+native-settings=1 until the live adapter and gates are ready.
+
+Implemented and isolated Node-tested:
+- main.c argument parsing, manager lifecycle, -d desktop ID lookup.
+- xfce-settings-manager-dialog.c category collection, sorting and filtering,
+  themed and file icon service calls, launch through the guest launcher,
+  Return on filtered results, menu reload and resource cleanup.
+- Exact xfconf manager channel and normal geometry write paths/signatures,
+  with fullscreen/maximized exclusion.
+
+Remaining manager work:
+- GtkIconView single-click activation, cursor navigation across categories,
+  scroll-to-item, focus/selection semantics, tooltip and icon size API.
+  The current toolkit only supports double-click and Enter activation.
+- WM close geometry/state (including the frame's close button) and
+  exact upstream libxfce4ui help confirmation/version behavior.
+- Exact Unicode casefold/collation and the upstream equal-filter edge
+  case. The current code preserves the applied search for equal input.
+- Actual guest garcon, icon, launcher, xfconf and WM adapter integration;
+  Chromium and headed Firefox screenshot/behavior parity, shell/session/WM
+  gates. Isolated unit tests are not live acceptance.
+- CLI version/help stdout routing through the native host, or keep
+  non-GUI invocations routed to the guest executable.
+
+The X11 plug/socket branch is excluded per the native port plan. The
+non-X11 upstream code launches independent toplevels. The settings
+registry needs independent toplevel lifecycle for manager plus dialogs
+under one opt-in switch, and guest desktop-entry staging for keyboard,
+mouse and display (not installed by the d8f6bd5 wasm settings build).
+No changes outside this component's tree; requests are in the shared
+handoff API-request log.
+
+Next in order: appearance, keyboard, mouse and display; no claim of a
+complete dialog port until each has its own source translation and
+verified settings round trip.

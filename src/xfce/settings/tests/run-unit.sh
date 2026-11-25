@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run only after lil xan has approved the isolated TypeScript compile.
+set -euo pipefail
+cd "$(dirname "$0")/../../../.."
+out=.parity/settings-tests
+mkdir -p "$out"
+flags=(--strict --target es2022 --module commonjs --moduleResolution node --lib ES2022,DOM,DOM.Iterable --skipLibCheck)
+node_modules/.bin/tsc "${flags[@]}" --noEmit src/xfce/settings/port.ts
+node_modules/.bin/tsc "${flags[@]}" --rootDir src --outDir "$out" src/xfce/settings/port.ts
+printf '%s\n' '{"type":"commonjs"}' > "$out/package.json"
+node --test src/xfce/settings/tests/*.test.cjs
