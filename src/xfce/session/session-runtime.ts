@@ -6,6 +6,7 @@ import { IceConnection, iceAuthority, type IceStream } from './ice-layer.ts';
 import { SmLayer } from './sm-layer.ts';
 import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts';
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
+import { XfsmStartup } from './xfsm-startup.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
 export function portStream(port: MessagePort): IceStream {
@@ -72,12 +73,15 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	};
 	const manager = new XfsmManager({
 		pid: 0,
+		clientRegistered: client => { if (client.properties) startup.registered(client.properties); },
+		failedProperties: properties => { void startup.failedProperties(properties); },
 		storeSession: props => store.storeSession(sessionName, props, [services.windows.getWorkspace()]),
 		storeFailed: error => { settleShutdown?.(error); },
 		shutdownCancelled: () => { settleShutdown?.(new Error('Session shutdown cancelled')); },
 		requestShutdown: () => { void showDialog().catch(error => ctx.send('error', String(error))); },
 		quit: type => { void lowLevel.invoke(type).then(() => settleShutdown?.(), error => settleShutdown?.(error)); },
 	});
+	const startup = new XfsmStartup(manager, services);
 	const sm = new SmLayer(manager);
 	const direct: SessionActions = {
 		capabilities: () => lowLevel.capabilities(),
@@ -118,6 +122,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		if (disposed) return;
 		disposed = true;
 		dialog.dispose?.();
+		startup.dispose();
 		manager.dispose();
 		settleShutdown?.(new Error('Session manager stopped'));
 		if (services.session === actions) services.session = previousActions;
@@ -136,7 +141,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			connections.add(conn);
 		});
 		unsetEnv = await host.installSessionEnvironment({ SESSION_MANAGER: networkId, ICEAUTHORITY: authority });
-		manager.signalStartupDone();
+		await startup.restore();
 		services.session = actions;
 		return {
 			receive: message => dialog.receive(message),
