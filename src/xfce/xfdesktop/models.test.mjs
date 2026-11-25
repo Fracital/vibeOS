@@ -351,3 +351,117 @@ test('icon position store persists guest format atomically and backs up invalid 
 	assert.deepEqual(operations.slice(1).map(op => op[0]), ['mkdir', 'write']);
 	assert.equal(loadIconPositions(file)[0].iconPositions.get('/file').lastSeen, 5n);
 });
+
+import { createWorker } from './xfdesktop.worker.ts';
+import { IconSelection } from './icon-selection.ts';
+import { registerApplication } from './application.ts';
+import { desktopRootMenu } from './menu.ts';
+
+test('selection preserves multiple items on drag press and applies keyboard and rubberband operations', () => {
+	const selection = new IconSelection();
+	selection.setItems([{ id: 'a', row: 0, col: 0 }, { id: 'b', row: 0, col: 1 }, { id: 'c', row: 1, col: 0 }]);
+	selection.click('a', false, false);
+	selection.click('c', false, true);
+	assert.deepEqual([...selection.selected], ['a', 'b', 'c']);
+	selection.press('b', false, false, false);
+	assert.equal(selection.selected.size, 3);
+	selection.click('b', false, false);
+	assert.deepEqual([...selection.selected], ['b']);
+	selection.moveCursor('left', false, false);
+	assert.deepEqual([...selection.selected], ['a']);
+	selection.rubberBand(['a', 'c'], new Set(['a']), true);
+	assert.deepEqual([...selection.selected], ['c']);
+	selection.setItems([{ id: 'a', row: 0, col: 0 }]);
+	assert.equal(selection.selected.size, 0);
+});
+
+test('native desktop worker starts, updates files, routes actions and persists moved icons', async () => {
+	const messages = [], calls = [], files = new Map(), watches = new Map(), listeners = new Map();
+	const desktop = '/home/dev/Desktop';
+	const settings = new Map([['/desktop-icons/style', 2]]);
+	const monitor = { id: 'viewport', x: 0, y: 0, width: 1000, height: 700, scale: 1, primary: true, workarea: { x: 0, y: 28, width: 1000, height: 672 } };
+	const missing = path => Object.assign(Error('ENOENT: ' + path), { code: 'ENOENT' });
+	files.set(desktop + '/note.txt', new Uint8Array([1]));
+	let signal = 0;
+	const channel = {
+		prefetch: async () => {},
+		getCached: (key, fallback) => settings.get(key) ?? fallback,
+		connect: (_name, callback) => { listeners.set(++signal, callback); return signal; },
+		disconnect: id => listeners.delete(id),
+		setProperty: async (key, value) => { settings.set(key, value); for (const cb of listeners.values()) cb(channel, key, value); },
+	};
+	const fs = {
+		readFile: async path => { if (!files.has(path)) throw missing(path); return files.get(path); },
+		readDir: async path => [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')).map(p => p.slice(path.length + 1)),
+		stat: async path => { if (!files.has(path)) throw missing(path); return { directory: false, size: files.get(path).length, mtime: 0, mimeType: 'text/plain' }; },
+		mkdir: async () => {},
+		writeFile: async (path, bytes) => { files.set(path, bytes); watches.get(desktop)?.(); },
+		writeFileAtomic: async (path, bytes) => files.set(path, bytes),
+		watch: (path, callback) => { watches.set(path, callback); return () => watches.delete(path); },
+		openUrl: async path => ({ url: 'blob:' + path, releaseId: path }),
+		releaseUrl: () => {},
+	};
+	const services = {
+		env: { HOME: '/home/dev' },
+		xfconf: { channel: () => channel },
+		fs,
+		display: { monitors: () => [monitor], activeMonitor: () => monitor.id, subscribe: () => () => {} },
+		windows: { list: () => [], getWorkspace: () => 0, listWorkspaces: () => [{ id: 0, name: 'Workspace 1' }], subscribe: () => () => {} },
+		garcon: { load: async () => ({ children: [{ kind: 'item', entry: { id: 'terminal', name: 'Terminal' } }] }), subscribe: () => () => {} },
+		icons: { lookup: async name => ({ url: 'icon:' + name }), subscribe: () => () => {} },
+		thumbnails: { lookup: async () => undefined, release: () => {} },
+		bus: { call: async (...args) => { calls.push(args); return [false]; }, subscribe: () => () => {} },
+		launcher: { launch: async entry => calls.push(['launch', entry.id]), spawn: async argv => calls.push(argv), openUri: async () => {} },
+	};
+	const worker = await createWorker({ id: 'xfdesktop', services, send: (type, payload) => messages.push({ type, payload: structuredClone(payload) }) });
+	try {
+		const frame = () => messages.findLast(m => m.type === 'desktop-frames').payload[0];
+		const menu = messages.findLast(m => m.type === 'desktop-menus').payload;
+		assert.ok(messages.some(m => m.type === 'desktop-backdrop'));
+		assert.ok(frame().icons.some(icon => icon.label === 'note.txt'));
+		assert.equal(desktopRootMenu(menu, 0, false)[0].label, 'Terminal');
+		assert.equal(desktopRootMenu(menu, 1, false)[0].action, 'run');
+		const action = (action, ids = [], extra = {}) => worker.receive({ type: 'desktop-action', payload: { action, ids, monitorId: monitor.id, time: 42, ...extra } });
+		await action('open', [desktop + '/note.txt']);
+		assert.ok(calls.some(call => call[3] === 'LaunchFiles'));
+		await action('open', ['trash:///']);
+		assert.ok(calls.some(call => call[3] === 'DisplayTrash'));
+		await action('application:terminal');
+		assert.ok(calls.some(call => call[0] === 'launch' && call[1] === 'terminal'));
+		await action('create-empty', [], { value: 'created.txt', row: 2, col: 3 });
+		await new Promise(resolve => setTimeout(resolve, 100));
+		assert.ok(files.has(desktop + '/created.txt'));
+		assert.ok(frame().icons.some(icon => icon.label === 'created.txt'));
+		await worker.receive({ type: 'desktop-drop', payload: { ids: [desktop + '/note.txt'], uris: [], monitorId: monitor.id, row: 1, col: 4, action: 'move', time: 42 } });
+		const moved = frame().icons.find(icon => icon.label === 'note.txt');
+		assert.deepEqual([moved.row, moved.col], [1, 4]);
+		await worker.receive({ type: 'desktop-drop', payload: { ids: [], uris: ['file:///tmp/a%20b.txt'], monitorId: monitor.id, row: 1, col: 4, action: 'copy', time: 42 } });
+		const transfer = calls.findLast(call => call[3] === 'CopyTo');
+		assert.ok(transfer);
+		assert.ok(JSON.stringify(transfer).includes('a%20b.txt'));
+		assert.ok(!JSON.stringify(transfer).includes('%2520'));
+		await worker.receive({ type: 'desktop-ready' });
+		assert.ok(messages.filter(m => m.type === 'desktop-backdrop').length >= 2);
+		assert.deepEqual(messages.filter(m => m.type === 'desktop-error'), []);
+	} finally { await worker.dispose(); }
+	assert.equal(watches.size, 0);
+	assert.equal(listeners.size, 0);
+	assert.ok(files.has('/home/dev/.config/xfce4/desktop/icons.screen0.yaml'));
+});
+
+test('GApplication registration owns bus name, routes actions and unregisters cleanly', async () => {
+	const handlers = new Map(), calls = [];
+	const bus = {
+		exportObject: (_path, iface, methods) => { handlers.set(iface, methods); return () => handlers.delete(iface); },
+		requestName: async name => calls.push(['request', name]),
+		releaseName: async name => calls.push(['release', name]),
+	};
+	const dispose = await registerApplication(bus, { launch: async argv => calls.push(argv) });
+	await handlers.get('org.gtk.Actions').Activate(['menu', [{ signature: 'b', value: false }]]);
+	assert.deepEqual(calls.at(-1), ['xfdesktop', '--windowlist']);
+	await handlers.get('org.freedesktop.Application').ActivateAction(['reload', []]);
+	assert.deepEqual(calls.at(-1), ['xfdesktop', '--reload']);
+	await dispose();
+	assert.equal(handlers.size, 0);
+	assert.deepEqual(calls.at(-1), ['release', 'org.xfce.xfdesktop']);
+});

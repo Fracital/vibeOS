@@ -14,6 +14,7 @@ export class XfdesktopFileIconModel {
 	private queue = Promise.resolve();
 	private disposed = false;
 	private dirty = false;
+	private started = false;
 	private size = 48;
 	private scale = 1;
 	private showThumbnails = true;
@@ -29,11 +30,13 @@ export class XfdesktopFileIconModel {
 
 	async start(): Promise<void> {
 		this.unwatch = this.services.fs.watch(this.folder, () => this.scheduleReload());
-		await this.reload();
+		this.started = true;
+		this.queue = this.reload();
+		await this.queue;
 	}
 
 	scheduleReload(): void {
-		if (this.dirty || this.disposed) return;
+		if (this.dirty || this.disposed || !this.started) return;
 		this.dirty = true;
 		this.queue = this.queue.then(async () => {
 			this.dirty = false;
@@ -59,7 +62,7 @@ export class XfdesktopFileIconModel {
 			const names = await this.services.fs.readDir(this.folder);
 			for (const name of names) {
 				if (!name || name === '.' || name === '..' || name.includes('/')) continue;
-				const path = this.folder + '/' + name;
+				const path = this.folder.replace(/\/$/, '') + '/' + name;
 				try {
 					const info = await this.services.fs.stat(path);
 					// Refresh changed metadata and images, retain the old lease until view ack.

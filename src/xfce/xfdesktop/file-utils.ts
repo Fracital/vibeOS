@@ -63,7 +63,7 @@ export function fileListFromString(value: string): string[] {
 	return value.split(/\r?\n/).filter((line) => !line.startsWith('#')).map((line) => line.trim()).filter(Boolean);
 }
 
-function fileUri(file: string): string {
+export function fileUri(file: string): string {
 	if (!file.startsWith('/')) {
 		if (/^[a-z][a-z0-9+.-]*:/i.test(file)) return file;
 		throw new TypeError('Expected an absolute file path or URI');
@@ -155,12 +155,32 @@ export class XfdesktopFileUtils {
 		await this.callTrash('MoveToTrash', 'asss', [fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
 	}
 
+	async displayTrash(eventTime: number): Promise<void> {
+		await this.callTrash('DisplayTrash', 'ss', [this.displayName, this.startupId(eventTime)]);
+	}
+
 	async emptyTrash(eventTime: number): Promise<void> {
 		await this.callTrash('EmptyTrash', 'ss', [this.displayName, this.startupId(eventTime)]);
 	}
 
 	async launch(file: string, eventTime: number): Promise<void> {
 		await this.callFileManager('LaunchFiles', 'sasss', [parentPath(file), [fileUri(file)], this.displayName, this.startupId(eventTime)]);
+	}
+
+	async execute(file: string, workingDirectory: string, files: readonly string[], eventTime: number): Promise<void> {
+		await this.callFileManager('Execute', 'ssasss', [workingDirectory, fileUri(file), fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
+	}
+
+	async showPropertiesDialog(files: readonly string[], eventTime: number): Promise<void> {
+		if (files.length === 1) {
+			await this.callFileManager('DisplayFileProperties', 'sss', [fileUri(files[0]), this.displayName, this.startupId(eventTime)]);
+		} else if (files.length > 1) {
+			await this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowItemProperties', 'ass', [fileListToUriArray(files), this.startupId(eventTime)]);
+		}
+	}
+
+	async displayAppChooserDialog(file: string, open: boolean, eventTime: number): Promise<void> {
+		await this.callFileManager('DisplayApplicationChooserDialog', 'sbbss', [fileUri(file), open, !open, this.displayName, this.startupId(eventTime)]);
 	}
 
 	async transferFiles(action: DragAction, sourceFiles: readonly string[], targetFiles: readonly string[], eventTime: number): Promise<void> {

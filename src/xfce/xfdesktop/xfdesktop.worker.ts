@@ -1,0 +1,565 @@
+// xfdesktop src/xfdesktop-application.c, xfdesktop-file-icon-manager.c,
+// xfdesktop-icon-view-manager.c and xfce-desktop.c, 37729c47.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Worker lifecycle adapter. GDK/Xfw/GIO objects are provided by vgtk services.
+// Deferred: legacy position migration, MIME application associations, ThunarX,
+// desktop-item editor output pipe, multi-monitor spanning crop.
+import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '../../vgtk/shell.ts';
+import type { MonitorInfo } from '../../vgtk/display.ts';
+import type { DesktopEntry, PlatformServices, XfconfChannel } from '../../vgtk/platform/index.ts';
+import { BackdropRuntime } from './backdrop/runtime.ts';
+import { buildPropertyPrefix } from './backdrop/xfdesktop-backdrop-manager.ts';
+import { XfdesktopFileIconModel } from './file-icons/xfdesktop-file-icon-model.ts';
+import { XfdesktopFileIconModelFilter, type FileIcon } from './file-icons/xfdesktop-file-icon-model-filter.ts';
+import type { DesktopFileIcon } from './file-icons/xfdesktop-file-icon.ts';
+import { XfdesktopWindowIconModel } from './xfdesktop-window-icon-model.ts';
+import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
+import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
+import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
+import { IconPositionStore } from './icon-position-store.ts';
+import { buildTransferFileLists, fileIsExecutable, fileUri, XfdesktopFileUtils } from './file-utils.ts';
+import { buildMenuCache } from './menu.ts';
+import type { ActionIntent, DesktopIcon, DesktopFrame, DropIntent, DesktopBackdrop, MenuCache } from './messages.ts';
+
+function message<T>(value: T): CloneValue {
+	return value as unknown as CloneValue;
+}
+
+function pathForMonitor(monitor: MonitorInfo): string {
+	// The browser's single Broadway output is the existing wasm settings key.
+	// Prefer the explicit connector metadata once the display adapter has it.
+	return (monitor as MonitorInfo & { connector?: string }).connector ?? (monitor.id === 'viewport' ? 'Broadway-0' : monitor.id);
+}
+
+function monitorForPosition(monitor: MonitorInfo): Monitor {
+	const info = monitor as MonitorInfo & { identifier?: string; description?: string };
+	return {
+		id: info.identifier ?? pathForMonitor(monitor),
+		displayName: info.description ?? pathForMonitor(monitor),
+		geometry: { x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height },
+	};
+}
+
+function isNotFound(error: unknown): boolean {
+	return error instanceof Error && ((error as Error & { code?: string }).code === 'ENOENT' || error.name === 'NotFoundError' || /ENOENT|no such file|not found/i.test(error.message));
+}
+
+async function userDesktopDirectory(services: PlatformServices, home: string, configHome: string): Promise<string> {
+	if (services.env.XDG_DESKTOP_DIR?.startsWith('/')) return services.env.XDG_DESKTOP_DIR;
+	try {
+		const source = new TextDecoder().decode(await services.fs.readFile(configHome + '/user-dirs.dirs'));
+		const match = source.match(/^XDG_DESKTOP_DIR="((?:[^"\\]|\\.)*)"\s*$/m);
+		if (match) {
+			const value = match[1].replace(/^\$HOME(?=\/|$)/, home).replace(/\\(["\\$])/g, '$1');
+			if (value.startsWith('/')) return value.replace(/\/$/, '') || '/';
+		}
+	} catch (error) {
+		if (!isNotFound(error)) throw error;
+	}
+	return home + '/Desktop';
+}
+
+interface DesktopMonitorState {
+	monitor: MonitorInfo;
+	positionMonitor: Monitor;
+	positions: PositionConfig;
+	frame?: DesktopFrame;
+	backdrop?: BackdropRuntime;
+	prefix?: string;
+	backdropToken?: number;
+	lastBackdrop?: DesktopBackdrop;
+}
+
+export class XfdesktopWorker implements WorkerProgram {
+	private readonly services: PlatformServices;
+	private readonly channel: XfconfChannel;
+	private readonly fileUtils: XfdesktopFileUtils;
+	private readonly states = new Map<string, DesktopMonitorState>();
+	private readonly cleanups: (() => void)[] = [];
+	private readonly retired = new Map<number, DesktopFileIcon[]>();
+	private fileModel?: XfdesktopFileIconModel;
+	private windowModel: XfdesktopWindowIconModel;
+	private windowManager: XfdesktopWindowIconManager;
+	private positions?: IconPositionStore;
+	private applications = new Map<string, DesktopEntry>();
+	private menuCache?: MenuCache;
+	private folder = '';
+	private home = '';
+	private revision = 0;
+	private nextBackdropToken = 0;
+	private disposed = false;
+	private ready = false;
+	private queue = Promise.resolve();
+	private refreshPending = false;
+	private menuPending = false;
+
+	constructor(private readonly context: WorkerContext) {
+		this.services = context.services;
+		this.channel = this.services.xfconf.channel('xfce4-desktop');
+		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, '');
+		this.windowModel = new XfdesktopWindowIconModel(this.services.windows, () => {
+			this.queueRefresh();
+			this.queueMenu();
+		});
+		this.windowManager = new XfdesktopWindowIconManager(this.windowModel, this.services.windows);
+	}
+
+	private reportError = (error: unknown): void => {
+		if (!this.disposed) this.context.send('desktop-error', error instanceof Error ? error.message : String(error));
+	};
+
+	private schedule(operation: () => Promise<void>): void {
+		this.queue = this.queue.then(async () => {
+			if (!this.disposed) await operation();
+		}).catch(this.reportError);
+	}
+
+	private setting<T>(path: string, fallback: T): T {
+		return this.channel.getCached<T>(path, fallback) ?? fallback;
+	}
+
+	async start(): Promise<void> {
+		this.home = this.services.env.HOME;
+		if (!this.home?.startsWith('/')) throw Error('xfdesktop requires guest HOME');
+		const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
+		await this.channel.prefetch('/');
+		this.folder = await userDesktopDirectory(this.services, this.home, configHome);
+		this.positions = new IconPositionStore(this.services.fs, configHome + '/xfce4/desktop/icons.screen0.yaml', this.reportError);
+		await this.positions.load();
+		if (!this.services.display.monitors().length) throw Error('xfdesktop requires a display monitor');
+		this.windowModel.constructed();
+		const signal = this.channel.connect('property-changed', (_channel, path) => {
+			if (path.startsWith('/desktop-icons/') || path.startsWith('/desktop-menu/')) {
+				this.queueRefresh();
+				this.queueMenu();
+			}
+			if (path.startsWith('/backdrop/')) {
+				this.queueRefresh();
+				this.queueMenu();
+			}
+		});
+		this.cleanups.push(() => this.channel.disconnect(signal));
+		this.cleanups.push(this.services.display.subscribe(() => this.queueRefresh()));
+		this.cleanups.push(this.services.garcon.subscribe(() => this.queueMenu()));
+		this.cleanups.push(this.services.icons.subscribe(() => {
+			this.fileModel?.scheduleReload();
+			this.queueMenu();
+		}));
+		this.cleanups.push(this.services.bus.subscribe({
+			sender: 'org.xfce.FileManager', path: '/org/xfce/FileManager', interfaceName: 'org.xfce.Trash', member: 'TrashChanged',
+		}, () => this.fileModel?.scheduleReload()));
+		await this.refreshMonitors();
+		await this.ensureFileModel();
+		this.ready = true;
+		this.publishIcons();
+		await this.refreshMenus();
+	}
+
+	private queueRefresh(): void {
+		if (!this.ready || this.disposed || this.refreshPending) return;
+		this.refreshPending = true;
+		this.schedule(async () => {
+			this.refreshPending = false;
+			await this.refreshMonitors();
+			await this.ensureFileModel();
+			this.publishIcons();
+		});
+	}
+
+	private queueMenu(): void {
+		if (!this.ready || this.disposed || this.menuPending) return;
+		this.menuPending = true;
+		this.schedule(async () => {
+			this.menuPending = false;
+			await this.refreshMenus();
+		});
+	}
+
+	private async ensureFileModel(): Promise<void> {
+		const fileMode = this.setting<number>('/desktop-icons/style', 2) === 2;
+		if (!fileMode) {
+			if (this.fileModel) {
+				this.fileModel.dispose();
+				this.fileModel = undefined;
+			}
+			return;
+		}
+		const size = this.iconSize();
+		const scale = this.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
+		const thumbnails = this.setting('/desktop-icons/show-thumbnails', true);
+		if (!this.fileModel) {
+			await this.services.fs.mkdir(this.folder, true);
+			this.fileModel = new XfdesktopFileIconModel(this.services, this.folder, this.home, () => this.queueRefresh(), this.reportError);
+			this.fileModel.setIconSettings(size, scale, thumbnails);
+			await this.fileModel.start();
+		} else {
+			this.fileModel.setIconSettings(size, scale, thumbnails);
+		}
+		this.fileModel.sortFoldersBeforeFiles = this.setting('/desktop-icons/sort-folders-before-files', true);
+	}
+
+	private iconSize(): number {
+		return Math.max(16, Math.min(192, this.setting('/desktop-icons/icon-size', 48)));
+	}
+
+	private async refreshMonitors(): Promise<void> {
+		const monitors = this.services.display.monitors();
+		const ids = new Set(monitors.map(monitor => monitor.id));
+		for (const [id, state] of this.states) {
+			if (!ids.has(id)) {
+				state.backdrop?.dispose();
+				this.positions?.configs.unassignMonitor(state.positionMonitor);
+				this.states.delete(id);
+				this.context.send('desktop-remove', id);
+			}
+		}
+		for (const monitor of monitors) {
+			let state = this.states.get(monitor.id);
+			if (!state) {
+				const positionMonitor = monitorForPosition(monitor);
+				const level = monitor.primary ? PositionLevel.Primary : PositionLevel.Secondary;
+				const match = this.positions!.configs.addMonitor(positionMonitor, level);
+				const positions = match.config ?? newPositionConfig(level);
+				if (!match.config) this.positions!.configs.assignMonitor(positions, positionMonitor);
+				state = { monitor, positionMonitor, positions };
+				this.states.set(monitor.id, state);
+			}
+			state.monitor = monitor;
+			const { prefix } = buildPropertyPrefix(this.channel, 0, pathForMonitor(monitor), pathForMonitor(monitors[0]), this.services.windows.getWorkspace());
+			if (state.prefix !== prefix) {
+				state.backdrop?.dispose();
+				state.prefix = prefix;
+				const token = ++this.nextBackdropToken;
+				state.backdropToken = token;
+				state.backdrop = new BackdropRuntime(this.channel, this.services.fs, prefix, frame => {
+					const payload: DesktopBackdrop = { monitorId: monitor.id, token, frame };
+					state!.lastBackdrop = payload;
+					this.context.send('desktop-backdrop', message(payload));
+				}, this.reportError);
+				await state.backdrop.start();
+			}
+		}
+	}
+
+	private publishIcons(): void {
+		if (this.disposed) return;
+		const style = this.setting<number>('/desktop-icons/style', 2);
+		const iconSize = this.iconSize();
+		const revision = ++this.revision;
+		const frames: DesktopFrame[] = [];
+		for (const state of this.states.values()) {
+			const monitor = state.monitor;
+			// xfdesktop-icon-view.c style defaults: width proportion 1.9,
+			// cell padding 6. Theme style properties can override these.
+			const grid = buildGridParams(monitor.workarea.width, monitor.workarea.height, iconSize * 1.9 + 12);
+			const entries: DesktopIcon[] = [];
+			const items: ViewItem[] = [];
+			if (grid && !(this.setting('/desktop-icons/primary', false) && !monitor.primary)) {
+				if (style === 2 && this.fileModel) {
+					const filter = new XfdesktopFileIconModelFilter(state.positionMonitor.id, monitor.primary, id => this.positions!.configs.lookup(id)?.monitor.id);
+					filter.showSpecialHome = this.setting('/desktop-icons/file-icons/show-home', true);
+					filter.showSpecialFilesystem = this.setting('/desktop-icons/file-icons/show-filesystem', true);
+					filter.showSpecialTrash = this.setting('/desktop-icons/file-icons/show-trash', true);
+					filter.showHiddenFiles = this.setting('/desktop-icons/show-hidden-files', false);
+					for (const icon of this.fileModel.getIcons()) {
+						const filtered: FileIcon = icon.kind === 'special'
+							? { id: icon.id, kind: 'special', iconType: icon.iconType! }
+							: { id: icon.id, kind: 'regular', hidden: icon.hidden };
+						if (!filter.visible(filtered)) continue;
+						const position = this.positions!.configs.lookup(icon.id);
+						items.push({ id: icon.id, row: position?.row ?? -1, col: position?.col ?? -1, placed: false });
+						entries.push({
+							id: icon.id, path: icon.path, label: icon.label, url: icon.url, tooltip: icon.tooltip,
+							opacity: icon.opacity, kind: icon.kind, directory: icon.directory,
+							executable: !!icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable }, (a, b) => a === b),
+							row: -1, col: -1, x: 0, y: 0,
+						});
+					}
+				} else if (style === 1) {
+					for (const item of this.windowManager.getVisibleItems(monitor)) {
+						const window = item.window;
+						items.push({ id: window.id, row: item.row, col: item.col, placed: false });
+						entries.push({
+							id: window.id, path: '', label: window.title, url: window.icon ?? '', tooltip: window.title, opacity: 0.65,
+							kind: 'window', directory: false, executable: false, row: -1, col: -1, x: 0, y: 0,
+						});
+					}
+				}
+				const view = new XfdesktopIconView(grid, this.setting('/desktop-icons/gravity', 0));
+				view.placeItems(items);
+				for (let i = items.length - 1; i >= 0; i--) {
+					const item = items[i];
+					const entry = entries[i];
+					const coords = item.placed ? view.slotCoordsToWidgetCoords(item.row, item.col) : null;
+					if (!coords) {
+						entries.splice(i, 1);
+						continue;
+					}
+					Object.assign(entry, { row: item.row, col: item.col, x: coords.x, y: coords.y });
+					if (entry.kind === 'window') this.windowModel.setPosition(item.id, item.row, item.col);
+					else {
+						const old = this.positions!.configs.lookup(item.id);
+						if (!old || old.row !== item.row || old.col !== item.col || old.monitor.id !== state.positionMonitor.id) {
+							this.positions!.configs.setIconPosition(state.positions, item.id, item.row, item.col, BigInt(Date.now()) * 1000n);
+						}
+					}
+				}
+			}
+			const frame: DesktopFrame = {
+				monitor, grid, icons: entries, iconSize, iconStyle: style,
+				fontSize: this.setting('/desktop-icons/use-custom-font-size', false) ? this.setting('/desktop-icons/font-size', 12) : null,
+				singleClick: this.setting('/desktop-icons/single-click', false),
+				underlineHover: this.setting('/desktop-icons/single-click-underline-hover', false),
+				showTooltips: this.setting('/desktop-icons/show-tooltips', true),
+				showDelete: this.setting('/desktop-menu/show-delete', true),
+				canCycle: this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false),
+				revision,
+			};
+			state.frame = frame;
+			frames.push(frame);
+		}
+		const retired = this.fileModel?.takeRetired() ?? [];
+		if (retired.length) this.retired.set(revision, retired);
+		this.context.send('desktop-frames', message(frames));
+	}
+
+	private async refreshMenus(): Promise<void> {
+		const canCycle = [...this.states.values()].some(state => this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false));
+		const result = await buildMenuCache(this.services, {
+			showApps: this.setting('/desktop-menu/show', true), showAppIcons: this.setting('/desktop-menu/show-icons', true),
+			canCycle, canPaste: false,
+		});
+		if (this.disposed) return;
+		this.applications = result.applications;
+		this.menuCache = result.cache;
+		this.context.send('desktop-menus', message(result.cache));
+	}
+
+	private acknowledgeIcons(revision: number): void {
+		for (const [retiredRevision, icons] of this.retired) {
+			if (retiredRevision <= revision) {
+				for (const icon of icons) icon.release?.();
+				this.retired.delete(retiredRevision);
+			}
+		}
+	}
+
+	private selectedFiles(ids: string[]): DesktopFileIcon[] {
+		return ids.flatMap(id => {
+			const icon = this.fileModel?.getIcon(id);
+			return icon ? [icon] : [];
+		});
+	}
+
+	private async activate(ids: string[], time: number): Promise<void> {
+		const files = this.selectedFiles(ids);
+		const folders = files.filter(icon => icon.directory && icon.path !== 'trash:///').map(icon => icon.path);
+		if (files.some(icon => icon.path === 'trash:///')) await this.fileUtils.displayTrash(time);
+		if (folders.length) await this.fileUtils.openFolders(folders, time);
+		for (const icon of files.filter(icon => !icon.directory)) {
+			if (icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable }, (a, b) => a === b)) {
+				await this.fileUtils.execute(icon.path, this.folder, [], time);
+			} else await this.fileUtils.launch(icon.path, time);
+		}
+		for (const id of ids) if (this.windowModel.getWindow(id)) await this.windowManager.activate(id);
+	}
+
+	private async createFile(intent: ActionIntent, directory: boolean): Promise<void> {
+		const name = intent.value?.trim();
+		if (!name || name === '.' || name === '..' || /[\/\0]/.test(name)) throw Error('Invalid file name');
+		const path = this.folder.replace(/\/$/, '') + '/' + name;
+		try {
+			await this.services.fs.stat(path);
+			throw Error('File already exists: ' + name);
+		} catch (error) {
+			if (!isNotFound(error)) throw error;
+		}
+		if (directory) await this.services.fs.mkdir(path);
+		else await this.services.fs.writeFile(path, new Uint8Array());
+		const state = this.states.get(intent.monitorId);
+		if (state && intent.row !== undefined && intent.col !== undefined && intent.row >= 0 && intent.col >= 0) {
+			this.positions!.configs.setIconPosition(state.positions, path, intent.row, intent.col, BigInt(Date.now()) * 1000n);
+		}
+		this.fileModel?.scheduleReload();
+	}
+
+	async action(intent: ActionIntent): Promise<void> {
+		if (this.disposed) return;
+		const files = this.selectedFiles(intent.ids);
+		const paths = files.map(icon => icon.path);
+		const time = intent.time;
+		if (intent.action.startsWith('application:')) {
+			const entry = this.applications.get(intent.action.slice('application:'.length));
+			if (entry) await this.services.launcher.launch(entry);
+			return;
+		}
+		if (intent.action.startsWith('window:')) {
+			await this.services.windows.activate(intent.action.slice('window:'.length));
+			return;
+		}
+		const state = this.states.get(intent.monitorId) ?? [...this.states.values()][0];
+		switch (intent.action) {
+			case 'open': await this.activate(intent.ids, time); break;
+			case 'close-window':
+				for (const id of intent.ids) if (this.windowModel.getWindow(id)) await this.services.windows.close(id);
+				break;
+			case 'open-desktop': await this.fileUtils.openFolders([this.folder], time); break;
+			case 'create-launcher':
+			case 'create-link':
+				await this.services.launcher.spawn(['xfce-desktop-item-edit', '--create-new', '--type', intent.action === 'create-link' ? 'Link' : 'Application', fileUri(this.folder)]);
+				break;
+			case 'edit-launcher':
+				if (paths[0]) await this.services.launcher.spawn(['xfce-desktop-item-edit', fileUri(paths[0])]);
+				break;
+			case 'create-folder': await this.createFile(intent, true); break;
+			case 'create-empty': await this.createFile(intent, false); break;
+			case 'run': await this.services.launcher.spawn(['xfce4-appfinder', '--collapsed']); break;
+			case 'settings': await this.services.launcher.spawn(['xfdesktop-settings']); break;
+			case 'arrange':
+				if (state) {
+					for (const icon of state.frame?.icons ?? []) {
+						if (icon.kind === 'window') this.windowModel.setPosition(icon.id, -1, -1);
+						else this.positions!.configs.removeIcon(state.positions, icon.id);
+					}
+					this.publishIcons();
+				}
+				break;
+			case 'next': await state?.backdrop?.cycle(); break;
+			case 'reload': this.fileModel?.scheduleReload(); this.queueRefresh(); break;
+			case 'rename':
+				if (paths.length === 1 && files[0].kind === 'regular') await this.fileUtils.renameFile(paths[0], time);
+				break;
+			case 'trash':
+				await this.fileUtils.trashFiles(files.filter(icon => icon.kind === 'regular').map(icon => icon.path), time);
+				break;
+			case 'delete':
+				await this.fileUtils.unlinkFiles(files.filter(icon => icon.kind === 'regular').map(icon => icon.path), time);
+				break;
+			case 'empty-trash': await this.fileUtils.emptyTrash(time); break;
+			case 'properties': await this.fileUtils.showPropertiesDialog(paths, time); break;
+			case 'open-with':
+			case 'default-app':
+				if (paths[0]) await this.fileUtils.displayAppChooserDialog(paths[0], intent.action === 'open-with', time);
+				break;
+			case 'cut':
+			case 'copy':
+			case 'paste':
+			case 'paste-into':
+				throw Error('Guest clipboard service is not connected to native ports');
+		}
+	}
+
+	private async drop(intent: DropIntent): Promise<void> {
+		const state = this.states.get(intent.monitorId);
+		if (!state?.frame?.grid) return;
+		const target = intent.targetId ? this.fileModel?.getIcon(intent.targetId) : undefined;
+		const files = this.selectedFiles(intent.ids);
+		const sources = files.filter(icon => icon.kind === 'regular').map(icon => icon.path);
+		const external = intent.uris.flatMap(uri => {
+			try {
+				const url = new URL(uri);
+				if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost')) return [];
+				const path = decodeURIComponent(url.pathname);
+				return path.includes('\0') ? [] : [path];
+			} catch { return []; }
+		});
+		if (target?.path === 'trash:///') {
+			await this.fileUtils.trashFiles(sources.length ? sources : external, intent.time);
+			return;
+		}
+		if (target?.directory && !sources.includes(target.path)) {
+			const transfer = buildTransferFileLists(intent.action, sources.length ? sources : external, target.path);
+			await this.fileUtils.transferFiles(intent.action, transfer.sourceFiles, transfer.destFiles, intent.time);
+			return;
+		}
+		if (!intent.ids.length && external.length) {
+			// External URI drop into the desktop directory is a file transfer.
+			const transfer = buildTransferFileLists(intent.action, external, this.folder);
+			await this.fileUtils.transferFiles(intent.action, transfer.sourceFiles, transfer.destFiles, intent.time);
+			return;
+		}
+		if (intent.action !== 'move' || intent.row < 0 || intent.col < 0) return;
+		const grid = state.frame.grid;
+		const view = new XfdesktopIconView(grid, this.setting('/desktop-icons/gravity', 0));
+		const selected = new Set(intent.ids);
+		const existing = state.frame.icons.filter(icon => !selected.has(icon.id));
+		view.placeItems(existing.map(icon => ({ id: icon.id, row: icon.row, col: icon.col, placed: false })));
+		const moving = [...this.states.values()].flatMap(other => other.frame?.icons ?? []).filter(icon => selected.has(icon.id));
+		const origin = moving.find(icon => icon.id === intent.ids[0]) ?? moving[0];
+		if (!origin) return;
+		for (const icon of [origin, ...moving.filter(icon => icon !== origin)]) {
+			const item: ViewItem = { id: icon.id, row: -1, col: -1, placed: false };
+			let row = intent.row + icon.row - origin.row;
+			let col = intent.col + icon.col - origin.col;
+			if (!view.placeItemInGridAt(item, row, col)) {
+				const slot = view.getNextFreeGridPosition(-1, -1);
+				if (!slot) continue;
+				row = slot.row;
+				col = slot.col;
+				view.placeItemInGridAt(item, row, col);
+			}
+			if (icon.kind === 'window') this.windowManager.moveIcon(icon.id, state.monitor.id, row, col);
+			else this.positions!.configs.setIconPosition(state.positions, icon.id, row, col, BigInt(Date.now()) * 1000n);
+		}
+		this.publishIcons();
+	}
+
+	async receive(programMessage: ProgramMessage): Promise<void> {
+		try {
+			switch (programMessage.type) {
+				case 'desktop-ack': this.acknowledgeIcons(Number(programMessage.payload)); break;
+				case 'backdrop-ack': {
+					const ack = programMessage.payload as unknown as { monitorId: string; token: number; revision: number };
+					const state = this.states.get(ack.monitorId);
+					if (state?.backdropToken === ack.token) state.backdrop?.acknowledge(ack.revision);
+					break;
+				}
+				case 'desktop-action': await this.action(programMessage.payload as unknown as ActionIntent); break;
+				case 'desktop-drop': await this.drop(programMessage.payload as unknown as DropIntent); break;
+				case 'desktop-ready':
+					for (const state of this.states.values()) if (state.lastBackdrop) this.context.send('desktop-backdrop', message(state.lastBackdrop));
+					this.publishIcons();
+					if (this.menuCache) this.context.send('desktop-menus', message(this.menuCache));
+					break;
+			}
+		} catch (error) {
+			this.reportError(error);
+		}
+	}
+
+	async launch(argv: readonly string[]): Promise<void> {
+		const monitorId = this.services.display.activeMonitor() ?? [...this.states.keys()][0] ?? '';
+		const common = { ids: [], monitorId, time: 0 };
+		if (argv.includes('--reload') || argv.includes('-R')) await this.action({ ...common, action: 'reload' });
+		else if (argv.includes('--next') || argv.includes('-N')) await this.action({ ...common, action: 'next' });
+		else if (argv.includes('--arrange') || argv.includes('-A')) await this.action({ ...common, action: 'arrange' });
+		else if (argv.includes('--menu') || argv.includes('-M')) this.context.send('desktop-popup', 'root');
+		else if (argv.includes('--windowlist') || argv.includes('-W')) this.context.send('desktop-popup', 'windows');
+		else if (argv.includes('--quit') || argv.includes('-Q')) throw Error('xfdesktop quit requires host stop lifecycle');
+	}
+
+	async dispose(): Promise<void> {
+		if (this.disposed) return;
+		this.disposed = true;
+		for (const cleanup of this.cleanups.splice(0)) cleanup();
+		this.windowModel.finalize();
+		this.fileModel?.dispose();
+		for (const icons of this.retired.values()) for (const icon of icons) icon.release?.();
+		this.retired.clear();
+		for (const state of this.states.values()) state.backdrop?.dispose();
+		this.states.clear();
+		await this.queue;
+		await this.positions?.dispose();
+	}
+}
+
+export async function createWorker(context: WorkerContext): Promise<XfdesktopWorker> {
+	const worker = new XfdesktopWorker(context);
+	try {
+		await worker.start();
+		return worker;
+	} catch (error) {
+		await worker.dispose();
+		throw error;
+	}
+}
