@@ -1,0 +1,83 @@
+// upstream common/xfce-notify-common.c and .h, xfce4-notifyd 9031cd94
+// Copyright (c) 2023 Brian Tarricone; GPL-2.0-only, see COPYING.
+// markup and placeholder widget functions belong to the view stage.
+
+export const knownApplicationsProp = '/applications/known_applications';
+export const mutedApplicationsProp = '/applications/muted_applications';
+export const deniedCriticalNotificationsProp = '/applications/denied-critical-notifications';
+export const excludedFromLogApplicationsProp = '/applications/excluded-from-log';
+
+export const displayFields = ['full', 'icon-summary', 'icon-appname'] as const;
+export const showOn = ['active-monitor', 'primary-monitor', 'all-monitors'] as const;
+export const positions = [
+	'top-left', 'bottom-left', 'top-right', 'bottom-right', 'top-center', 'bottom-center',
+] as const;
+export const datetimeFormats = ['locale-default', 'relative-times', 'iso8601', 'custom'] as const;
+export const logLevels = ['not-fully-shown', 'always'] as const;
+export const logLevelApps = ['all', 'except-blocked', 'only-blocked'] as const;
+
+export const Urgency = { Low: 0, Normal: 1, Critical: 2 } as const;
+export type Urgency = (typeof Urgency)[keyof typeof Urgency];
+
+export const CloseReason = { Expired: 1, Dismissed: 2, Client: 3, Unknown: 4 } as const;
+export type CloseReason = (typeof CloseReason)[keyof typeof CloseReason];
+
+// structural subset of the documented vgtk xfconf channel contract.
+export interface SettingsChannel {
+	getProperty<T>(path: string, fallback?: T): Promise<T | undefined>;
+	setProperty(path: string, value: unknown, signature?: string): Promise<void>;
+	resetProperty(path: string, recursive?: boolean): Promise<void>;
+	hasProperty(path: string): Promise<boolean>;
+	prefetch(base?: string): Promise<void>;
+	connect(signal: 'property-changed', callback: (channel: unknown, path: string, value: unknown) => void): number;
+	disconnect(id: number): void;
+}
+
+export function enumValueFromNick(values: readonly string[], nick: unknown, fallback: number): number {
+	const value = typeof nick === 'string' ? values.indexOf(nick) : -1;
+	return value < 0 ? fallback : value;
+}
+
+export function enumNickFromValue(values: readonly string[], value: number): string | undefined {
+	return values[value];
+}
+
+async function migrateLogMaxSizeSetting(channel: SettingsChannel): Promise<void> {
+	if (!(await channel.hasProperty('/log-max-size-enabled'))) {
+		const value = await channel.getProperty('/log-max-size', 1000) ?? 1000;
+		await channel.setProperty('/log-max-size-enabled', value > 0, 'b');
+		if (value === 0) {
+			await channel.setProperty('/log-max-size', 1000, 'u');
+		}
+	}
+}
+
+async function migrateShowNotificationsOnSetting(channel: SettingsChannel): Promise<void> {
+	if (await channel.hasProperty('/primary-monitor')) {
+		const value = await channel.getProperty('/primary-monitor', 0);
+		await channel.setProperty('/show-notifications-on', showOn[value === 1 ? 1 : 0], 's');
+		await channel.resetProperty('/primary-monitor', false);
+	}
+}
+
+async function migrateEnumSetting(channel: SettingsChannel, path: string, values: readonly string[]): Promise<void> {
+	if (await channel.hasProperty(path)) {
+		const value = await channel.getProperty<unknown>(path);
+		if (typeof value === 'number') {
+			const nick = enumNickFromValue(values, value);
+			if (nick !== undefined) {
+				await channel.resetProperty(path, false);
+				await channel.setProperty(path, nick, 's');
+			}
+		}
+	}
+}
+
+export async function migrateSettings(channel: SettingsChannel): Promise<void> {
+	await migrateLogMaxSizeSetting(channel);
+	await migrateShowNotificationsOnSetting(channel);
+	await migrateEnumSetting(channel, '/date-time-format', datetimeFormats);
+	await migrateEnumSetting(channel, '/log-level', logLevels);
+	await migrateEnumSetting(channel, '/log-level-apps', logLevelApps);
+	await migrateEnumSetting(channel, '/notify-location', positions);
+}
