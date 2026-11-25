@@ -110,6 +110,7 @@ for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$xfd_patch" "$xfd_e
 	"$broadway/prefix/lib/pkgconfig/vibeos-broadway-wasm-client.pc" \
 	"$broadway/www/broadwayd.wasm" "$broadway/obj/gtk-broadway-demo.o" \
 	"${proc_objects[@]}" "$session_here/www/proc-kernel.mjs" "$session_here/www/proc-worker.js" \
+	"$session_here/www/kernel-tty.mjs" "$session_here/www/kernel-fs.mjs" \
 	"$session_here/rootfs/etc/passwd" "$session_here/rootfs/etc/group" \
 	"$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
 	"$dbus/www/gdbus-wasm-bus.wasm" "$dbus/www/xfconfd.wasm" "$dbus/www/xfconf-query.wasm" \
@@ -420,7 +421,10 @@ cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$src/COPYING" "$www/COPYING.xfdesktop"
 cp "$broadway"/www/broadwayd.{js,wasm} "$www/"
 cp "$broadway_src"/www/broadway-socket.js "$broadway_src"/www/broadway-split.js "$www/"
-cp "$session_here/www/proc-kernel.mjs" "$session_here/www/proc-worker.js" "$www/"
+# proc-kernel.mjs imports kernel-tty.mjs and kernel-fs.mjs; without them the
+# page module does not load and no process starts
+cp "$session_here/www/proc-kernel.mjs" "$session_here/www/kernel-tty.mjs" "$session_here/www/kernel-fs.mjs" \
+	"$session_here/www/proc-worker.js" "$www/"
 for m in gdbus-wasm-bus xfconfd xfconf-query; do
 	cp "$dbus/www/$m.mjs" "$dbus/www/$m.wasm" "$www/"
 done

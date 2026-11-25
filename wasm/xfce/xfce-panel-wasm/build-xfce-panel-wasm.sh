@@ -97,6 +97,7 @@ for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$panel_patch" \
 	"$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
 	"$dbus/www/gdbus-wasm-bus.wasm" "$dbus/www/xfconfd.wasm" "$dbus/www/xfconf-query.wasm" \
 	"${proc_objects[@]}" "$session_here/www/proc-kernel.mjs" "$session_here/www/proc-worker.js" \
+	"$session_here/www/kernel-tty.mjs" "$session_here/www/kernel-fs.mjs" \
 	"$session_here/rootfs/etc/passwd" "$session_out/www/xfce4-session-logout.wasm" "$ui_tarball" \
 	"$deps/host-tools/bin/msgfmt" "$deps/pkgconfig-tools/gdk-pixbuf-2.0.pc" \
 	"$fc_prefix/etc/fonts/fonts.conf" "$font_dir/DejaVuSans.ttf" "$font_dir/DejaVuSans-Bold.ttf" \
@@ -416,7 +417,10 @@ done
 cp "$dbus/www/dbus-wasm-host.mjs" "$www/"
 # the process kernel and its worker, and xfce4-session-logout (the "Log Out"
 # menu item; without a session manager on the bus it reports that itself)
-cp "$session_here/www/proc-kernel.mjs" "$session_here/www/proc-worker.js" "$www/"
+# proc-kernel.mjs imports kernel-tty.mjs and kernel-fs.mjs; without them the
+# page module does not load and no process starts
+cp "$session_here/www/proc-kernel.mjs" "$session_here/www/kernel-tty.mjs" "$session_here/www/kernel-fs.mjs" \
+	"$session_here/www/proc-worker.js" "$www/"
 cp "$session_out"/www/xfce4-session-logout.{js,wasm,data} "$www/"
 cp "$work/build/migrate/default.xml" "$www/xfce4-panel-default.xml"
 cp "$here"/www/* "$www/"
