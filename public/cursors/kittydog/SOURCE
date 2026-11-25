@@ -1,10 +1,8 @@
 Kittydog Crystal cursor theme
 
-Origin: not established. The author, original download location and
-license of this cursor theme are unknown. Web searches for "Kittydog
-Crystal" (2026-11-23) found no published source. Do not assume a license;
-the maintainer has to confirm redistribution rights with whoever supplied
-the archive.
+Author: the vibeOS owner (vida). Redistribution with vibeOS is confirmed
+by her on 2026-11-25. The original archive's license file was absent.
+All 80 original cursor files and index.theme are preserved here.
 
 What is known:
 - The PNGs were converted from a user-provided archive,
@@ -26,3 +24,7 @@ compare, AE = 0) to the first 32x32 image of the Xcursor file of the same
 name in the archive. hotspots.json holds the xhot and yhot values of those
 images. wait.png, progress.png and half-busy.png are the first frame of an
 animated cursor.
+
+The original Xcursor images are used by the GTK cursor bridge. The first
+frame at the nearest nominal size is selected; this archive contains only
+32-pixel nominal sizes. The bridge scales that frame for other device sizes.

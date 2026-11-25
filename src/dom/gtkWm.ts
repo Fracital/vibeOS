@@ -43,6 +43,7 @@ import { xfwmPlace, xfwmPlaceFrozen, frozenPlacementEnabled } from './xfwmBehavi
 import type { PanelInsets } from './xfceLayout';
 import { xfconf } from './xfconf';
 import { gtkClipboardKeys } from './clipboardPage';
+import { cssCursorName, gtkCursorSettings, themedGtkCursor } from './gtkCursor';
 import './gtkWm.css';
 
 // the generic GTK icon (nativeGtkIcon in nativeGtk.ts)
@@ -121,6 +122,8 @@ interface BroadwaySurface {
 	visible: boolean;
 	imageData: ImageData | null;
 	bufferNeedsFullPaint?: boolean;
+	cursorName?: string;
+	cursorGeneration?: number;
 	canvas: SurfaceCanvas;
 	toplevelElement: HTMLElement;
 }
@@ -189,6 +192,7 @@ interface BroadwayPage extends Window {
 	): void;
 	cmdSetTransientFor(id: number, parentId: number): void;
 	cmdPutBuffer(id: number, width: number, height: number, compressed: Uint8Array): void;
+	cmdSetCursor?(id: number, kind: number, width: number, height: number, xhot: number, yhot: number, scale: number, data: Uint8Array): void;
 	onMouseMove(event: MouseEvent): boolean | void;
 	onMouseOver(event: MouseEvent): boolean | void;
 	onMouseOut(event: MouseEvent): boolean | void;
@@ -795,6 +799,24 @@ class GtkWmRuntime {
 		return original;
 	}
 
+	private applyNamedCursor(surface: BroadwaySurface): void {
+		const name = surface.cursorName;
+		if (name === undefined) return;
+		const generation = (surface.cursorGeneration ?? 0) + 1;
+		surface.cursorGeneration = generation;
+		surface.canvas.style.cursor = cssCursorName(name);
+		void themedGtkCursor(name, gtkCursorSettings()).then((value) => {
+			if (!this.detached && this.page.surfaces[surface.id] === surface &&
+				surface.cursorGeneration === generation && surface.cursorName === name)
+				surface.canvas.style.cursor = value;
+		});
+	}
+
+	private refreshNamedCursors(): void {
+		for (const surface of Object.values(this.page.surfaces))
+			if (surface) this.applyNamedCursor(surface);
+	}
+
 	private wrapBroadway(): void {
 		const page = this.page;
 		const originalSetTransient = page.cmdSetTransientFor;
@@ -827,6 +849,20 @@ class GtkWmRuntime {
 			}
 			originalPutBuffer(id, width, height, compressed);
 		});
+		const originalSetCursor = page.cmdSetCursor;
+		if (originalSetCursor) this.replace('cmdSetCursor', (id, kind, width, height, xhot, yhot, scale, data) => {
+			const surface = page.surfaces[id];
+			if (!surface) return;
+			if (kind === 0) {
+				surface.cursorName = new TextDecoder().decode(data);
+				this.applyNamedCursor(surface);
+			} else {
+				surface.cursorName = undefined;
+				surface.cursorGeneration = (surface.cursorGeneration ?? 0) + 1;
+				originalSetCursor(id, kind, width, height, xhot, yhot, scale, data);
+			}
+		});
+
 		this.replace('cmdSetTransientFor', (id, parentId) => {
 			originalSetTransient(id, parentId);
 			const child = this.framed.get(id);
@@ -877,6 +913,7 @@ class GtkWmRuntime {
 			transientParent: 0,
 			visible: false,
 			imageData: null,
+			cursorName: 'default',
 			canvas,
 			toplevelElement: canvas,
 		};
@@ -884,6 +921,7 @@ class GtkWmRuntime {
 		canvas.style.visibility = 'hidden';
 		this.listenCanvas(canvas);
 		page.surfaces[id] = surface;
+		this.applyNamedCursor(surface);
 		page.stackingOrder.push(surface);
 		page.sendConfigureNotify(surface);
 	}
@@ -1529,8 +1567,13 @@ class GtkWmRuntime {
 		const onResolution = () => {
 			watchResolution();
 			this.layoutChanged();
+			this.refreshNamedCursors();
 		};
 		watchResolution();
+		const stopCursorSettings = xfconf.subscribe((change) => {
+			if (change.path === '/Gtk/CursorThemeName' || change.path === '/Gtk/CursorThemeSize')
+				this.refreshNamedCursors();
+		}, {channel: 'xsettings'});
 		const stopSettings = xfconf.subscribe(() => this.layoutChanged(), {
 			channel: 'xsettings',
 			path: '/Vibeos/RenderAtScreenResolution',
@@ -1553,6 +1596,7 @@ class GtkWmRuntime {
 			window.removeEventListener('blur', onFocusChange);
 			resolution?.removeEventListener('change', onResolution);
 			stopSettings();
+			stopCursorSettings();
 		});
 	}
 
