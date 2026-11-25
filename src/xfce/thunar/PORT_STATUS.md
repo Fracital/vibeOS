@@ -75,4 +75,5 @@ No switch or activation suppression until the descriptor and real service are re
 
 ## Verified steps
 
-None yet.
+
+- Navigation slice: navigator/history worker logic and initial GIO URI helpers including the vibeOS null filesystem type patch. Node 7/7; history menu rendering, actual file cache/lookup, property binding and remaining GIO functions pending.
