@@ -114,11 +114,19 @@ export class XfwmSettings {
 		await this.binding.set('title_alignment', alignment);
 	}
 
-	static buttonLayoutPropertyChanged(value: string): {active: string[]; hidden: string[]} {
-		const buttons = ['O', 'T', 'S', 'H', 'M', 'C'];
-		const active = [...new Set(value)].filter(key => key === '|' || buttons.includes(key));
-		if (!active.includes('|')) active.unshift('|');
-		return {active, hidden: buttons.filter(key => !active.includes(key))};
+	static buttonLayoutPropertyChanged(value: string, previous = {active: ['|'], hidden: ['O', 'T', 'S', 'H', 'M', 'C']}): {active: string[]; hidden: string[]} {
+		// GTK moves every non-title active child to the end of the hidden box,
+		// then reparents matching children in string order, including duplicates.
+		const active = previous.active.filter(key => key === '|');
+		const hidden = [...previous.hidden, ...previous.active.filter(key => key !== '|')];
+		for (const key of value) {
+			const list = active.includes(key) ? active : hidden;
+			const index = list.indexOf(key);
+			if (index < 0) continue;
+			list.splice(index, 1);
+			active.push(key);
+		}
+		return {active, hidden};
 	}
 
 	async saveButtonLayout(layout: string): Promise<void> {

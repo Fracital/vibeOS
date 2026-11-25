@@ -4,6 +4,7 @@
 // GdkDragContext and Cairo replaced by vgtk local DnD and canvas.
 import {GtkBox, GtkButton, GtkDrawingArea, GtkFrame, GtkImage, GtkLabel, dragSourceSet, dragDestSet} from '../../vgtk/index.ts';
 import {box} from './dialog-view.ts';
+import {XfwmSettings} from './xfwm4-settings.ts';
 
 const icons: Record<string,string> = {O:'menu', T:'stick', S:'shade', H:'minimize', M:'maximize', C:'close'};
 const iconUrls: Record<string,string> = {
@@ -41,6 +42,7 @@ export class TitlebarLayout extends GtkBox {
 	private readonly release: (()=>void)[] = [];
 	private active: string[] = ['|'];
 	private hidden = Object.keys(icons);
+	private propertyValue?: string;
 	private dragging?: string;
 	private position = -1;
 	private readonly changed: (layout:string)=>void;
@@ -158,6 +160,12 @@ export class TitlebarLayout extends GtkBox {
 		cr.lineTo(x+dx,y+spacing);cr.closePath();cr.fill();
 	}
 	// xfwm_settings_button_layout_property_changed
+	applyProperty(value: string): void {
+		if (this.propertyValue === value) return;
+		this.propertyValue = value;
+		const {active, hidden} = XfwmSettings.buttonLayoutPropertyChanged(value, {active: this.active, hidden: this.hidden});
+		this.setLayout(active, hidden);
+	}
 	setLayout(active:string[],hidden:string[]): void {
 		const nextHidden=[...new Set([...hidden,...this.hidden,...Object.keys(icons)])].filter(key=>!active.includes(key)&&Object.hasOwn(icons,key));
 		if (this.active.join('')===active.join('') && this.hidden.join('')===nextHidden.join('') && this.activeBox.getChildren().length) return;

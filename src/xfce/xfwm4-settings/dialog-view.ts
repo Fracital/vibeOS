@@ -17,8 +17,8 @@ export const frame = (title: string, child: GtkWidget): GtkFrame => {
 };
 
 export class DialogView {
-	readonly root = box(true, 6, 6);
-	readonly notebook = new GtkNotebook({vexpand: true, hexpand: true});
+	readonly root = box(true, 0);
+	readonly notebook = new GtkNotebook({vexpand: true, hexpand: true, 'margin-top':6, 'margin-bottom':6, 'margin-start':6, 'margin-end':6});
 	protected applying = true;
 	protected values: SettingMap = {};
 	private readonly updates: ((values: SettingMap) => void)[] = [];
@@ -33,8 +33,8 @@ export class DialogView {
 		const close = new GtkButton({label: 'Close'});
 		help.connect('clicked', () => this.context.send('help'));
 		close.connect('clicked', () => this.context.requestClose());
+		actions.packStart(help);
 		actions.packEnd(close);
-		actions.packEnd(help);
 		this.root.packEnd(actions);
 	}
 
@@ -49,19 +49,19 @@ export class DialogView {
 	}
 	protected updateWith(update: (values: SettingMap) => void): void { this.updates.push(update); }
 
-	check(parent: GtkBox, key: string, text: string, integer = false): GtkCheckButton {
+	check(parent: GtkBox, key: string, text: string, integer = false, expand = false): GtkCheckButton {
 		const widget = new GtkCheckButton({label: mnemonic(text), name: key});
 		widget.connect('toggled', () => this.set(key, integer ? Number(widget.getActive()) : widget.getActive()));
 		this.updateWith(values => widget.setActive(Boolean(values[key])));
-		parent.packStart(widget);
+		parent.packStart(widget, expand, true);
 		return widget;
 	}
 
-	radio(parent: GtkBox, key: string, text: string, value: SettingValue, group?: GtkRadioButton): GtkRadioButton {
+	radio(parent: GtkBox, key: string, text: string, value: SettingValue, group?: GtkRadioButton, expand = false): GtkRadioButton {
 		const widget = new GtkRadioButton({label: mnemonic(text), group, name: key + '-' + value});
 		widget.connect('toggled', () => { if (widget.getActive()) this.set(key, value); });
 		this.updateWith(values => { if (Object.is(values[key], value)) widget.setActive(true); });
-		parent.packStart(widget);
+		parent.packStart(widget, expand, true);
 		return widget;
 	}
 

@@ -40,13 +40,11 @@ export class TweaksSettingsView extends DialogView {
 		this.check(accessibility, 'raise_with_any_button', '_Raise windows when any mouse button is pressed');
 		this.check(accessibility, 'borderless_maximize', 'Hide frame of windows when ma_ximized');
 		const titleless = this.check(accessibility, 'titleless_maximize', 'Hide title of windows when maximized');
-		titleless.setProperty('margin-start', 18);
 		this.check(accessibility, 'tile_on_move', 'Automatically _tile windows when moving toward the screen edge');
 		this.check(accessibility, 'snap_resist', 'Use _edge resistance instead of window snapping');
 		this.check(accessibility, 'mousewheel_rollup', 'Use mouse wheel on title bar to ro_ll up the window');
 		this.check(accessibility, 'urgent_blink', "Notify of _urgency by making window's decoration blink");
 		const repeat = this.check(accessibility, 'repeat_urgent_blink', 'Keep urgent windows _blinking repeatedly');
-		repeat.setProperty('margin-start', 18);
 		this.updateWith(values => {
 			repeat.setSensitive(Boolean(values.urgent_blink));
 			titleless.setSensitive(Boolean(values.borderless_maximize));

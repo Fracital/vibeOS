@@ -8,8 +8,8 @@ export class WorkspaceSettingsView extends DialogView {
 	private unsubscribe?: () => void;
 	constructor(context: ViewContext) {
 		super(context);
-		const general = this.page('_General');
-		const layout = box(false);
+		const general = this.page('_General', true, 6);
+		const layout = box(false, 12);
 		layout.packStart(label('_Number of workspaces:'));
 		const count = new GtkSpinButton({name: 'workspace_count', lower: 1, upper: 100, step: 1, numeric: true});
 		count.connect('value-changed', () => this.set('workspace_count', count.getValue()));
@@ -36,7 +36,7 @@ export class WorkspaceSettingsView extends DialogView {
 			for (const row of rows.slice(namesArray.length)) names.remove(row);
 		});
 
-		const margins = this.page('_Margins');
+		const margins = this.page('_Margins', true, 6);
 		margins.packStart(label('Margins are areas on the edges of the screen where no window will be placed'));
 		const grid = new GtkGrid({'row-spacing': 12, 'column-spacing': 12});
 		const spin = (key: string, x: number, y: number) => {

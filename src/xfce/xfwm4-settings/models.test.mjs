@@ -126,5 +126,7 @@ test('window manager themes, coupled wrap option and shortcut defaults', async (
 	assert.equal(shortcuts.properties['/commands/custom/<Alt>F2'],undefined);
 	assert.equal(shortcuts.properties['/xfwm4/custom/<Alt>F2'],'close_window_key');
 	assert.deepEqual(XfwmSettings.buttonLayoutPropertyChanged('O|HMC'),{active:['O','|','H','M','C'],hidden:['T','S']});
+	assert.deepEqual(XfwmSettings.buttonLayoutPropertyChanged('O|HOO?'),{active:['|','H','O'],hidden:['T','S','M','C']});
+	assert.deepEqual(XfwmSettings.buttonLayoutPropertyChanged('T|', {active:['O','|','H','M','C'],hidden:['S','T']}),{active:['T','|'],hidden:['S','O','H','M','C']});
 	model.dispose(); assert.equal(shortcuts.handlers.size,0);
 });

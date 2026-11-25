@@ -27,9 +27,10 @@ export class XfwmSettingsView extends DialogView {
 		// Style tab
 		const style = this.page('_Style', false);
 		this.themeTree.appendColumn(new GtkTreeViewColumn({textColumn: 0}));
-		const themeScroll = new GtkScrolledWindow();
+		const themeScroll = new GtkScrolledWindow({'width-request':200});
 		themeScroll.add(this.themeTree);
-		style.packStart(frame('The_me', themeScroll), true, true);
+		style.setProperty('spacing',12);
+		style.packStart(frame('The_me', themeScroll));
 		this.themeTree.connect('selection-changed', () => {
 			const selected = this.themeTree.getSelectedPaths()[0];
 			const theme = selected && this.themes[selected[0]];
@@ -56,8 +57,7 @@ export class XfwmSettingsView extends DialogView {
 			const theme = this.themes[index];
 			alignment.setSensitive(theme?.titleAlignment ?? false);
 			layout.setSensitive(theme?.buttonLayout ?? false);
-			const {active, hidden} = XfwmSettings.buttonLayoutPropertyChanged(String(values.button_layout));
-			titlebar.setLayout(active, hidden);
+			titlebar.applyProperty(String(values.button_layout));
 			titlebar.setTitleAlignment(String(values.title_alignment));
 		});
 
@@ -97,8 +97,11 @@ export class XfwmSettingsView extends DialogView {
 		// Focus tab
 		const focus = this.page('_Focus');
 		const focusModel = box();
-		const click = this.radio(focusModel, 'click_to_focus', 'Click to foc_us', true);
-		this.radio(focusModel, 'click_to_focus', 'Focus follows _mouse', false, click);
+		const focusRadios = box(false, 12);
+		focusRadios.setProperty('homogeneous',true);
+		const click = this.radio(focusRadios, 'click_to_focus', 'Click to foc_us', true);
+		this.radio(focusRadios, 'click_to_focus', 'Focus follows _mouse', false, click);
+		focusModel.packStart(focusRadios);
 		const delay = box();
 		this.scale(delay, 'focus_delay', '_Delay before window receives focus:', 5, 2000, 'Short', 'Long');
 		focusModel.packStart(delay);
@@ -118,18 +121,22 @@ export class XfwmSettingsView extends DialogView {
 		// Advanced tab
 		const advanced = this.page('Ad_vanced');
 		const snap = box();
-		this.check(snap, 'snap_to_border', 'To screen _borders');
-		this.check(snap, 'snap_to_windows', 'To other _windows');
+		const snapChecks = box(false, 0);
+		this.check(snapChecks, 'snap_to_border', 'To screen _borders', false, true);
+		this.check(snapChecks, 'snap_to_windows', 'To other _windows', false, true);
+		snap.packStart(snapChecks);
 		this.scale(snap, 'snap_width', 'Dis_tance:', 5, 100, 'Small', 'Wide');
 		advanced.packStart(frame('Windows snapping', snap));
 		const wrap = box();
-		this.check(wrap, 'wrap_workspaces', 'With the mouse _pointer');
-		this.check(wrap, 'wrap_windows', 'With a _dragged window');
+		const wrapChecks = box(false, 0);
+		this.check(wrapChecks, 'wrap_workspaces', 'With the mouse _pointer', false, true);
+		this.check(wrapChecks, 'wrap_windows', 'With a _dragged window', false, true);
+		wrap.packStart(wrapChecks);
 		this.scale(wrap, 'wrap_resistance', '_Edge resistance:', 5, 100, 'Small', 'Wide');
 		advanced.packStart(frame('Wrap workspaces when reaching the screen edge', wrap));
-		const hide = box(false);
-		this.check(hide, 'box_move', 'When _moving');
-		this.check(hide, 'box_resize', 'When _resizing');
+		const hide = box(false, 0);
+		this.check(hide, 'box_move', 'When _moving', false, true);
+		this.check(hide, 'box_resize', 'When _resizing', false, true);
 		advanced.packStart(frame('Hide content of windows', hide));
 		const doubleClick = box();
 		this.combo(doubleClick, 'double_click_action', doubleClickValues);

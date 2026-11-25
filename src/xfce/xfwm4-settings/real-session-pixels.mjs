@@ -157,7 +157,7 @@ async function capture(page,engine,dpr,spec,tab,index,coordinates){
 }
 async function collect(browser,engine,dpr){
 	const page=browser.page,metadata=[];
-	const coordinates=JSON.parse(await readFile(join(out,'tab-coordinates.json'),'utf8').catch(()=> '{}'));
+	const coordinates=JSON.parse(await readFile(new URL('./reference-tab-coordinates.json', import.meta.url),'utf8'));
 	const settings=await boot(page,dpr);
 	for(const spec of specs){
 		const available=await poll('desktop registration '+spec.desktop,()=>page.eval(`window.vibeosApps?.list().find(a=>a.id===${JSON.stringify(spec.desktop)})`));
