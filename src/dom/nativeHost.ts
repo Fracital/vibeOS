@@ -1,3 +1,4 @@
+import { shellExitStatus } from './waitStatus';
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 import {launchPreferredApplication} from './nativeLaunchRouting';
 import { bindBlockLease, blockSnapshot, installSessionBlockRegistry, sessionSystemBusContext, type BlockDevice, type SessionBlockRegistry, type SessionSystemBusProviders } from './nativeBlock';
@@ -717,7 +718,7 @@ const nativeCommand =
 				};
 				const drains = 'readError' in job ? [drain(() => job.read(), stdout), drain(() => job.readError(), stderr)] : [];
 				const [status] = await Promise.all([job.wait(), ...drains]);
-				return status & 127 ? 128 + (status & 127) : (status >>> 8) & 255;
+				return shellExitStatus(status);
 			} catch (error) {
 				if (abort.signal.aborted) return 128 + SIGKILL;
 				await stderr(encoder.encode(name + ': ' + errorText(error) + '\n'));
@@ -839,7 +840,7 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			return port.run(session.pty.spawn.bind(session.pty), [command,...args], {
 				executable:native?name:kind==='host'&&registered?'vibeos-host':command, callerPid, cwd,
 				env:kind==='native'?nativeEnv(options.env??{},cwd):options.env,
-			}, job=>onStart(job.pid,job.signal.bind(job)));
+			}, job=>onStart(job.pid,job.signal.bind(job))).then(shellExitStatus);
 		});
 		let table: Record<string, { alias?: string }>;
 		try {
