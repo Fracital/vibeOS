@@ -181,6 +181,40 @@ real-session exact-pixel passes.
   or new default activation. Consumer application parity gates remain
   with owners. Local commits only.
 
+## Coordinator queue 15:53Z, 2026-11-26
+
+- f0986494: generic GtkContainer border, GtkBox cross-axis FILL independent
+  of pack.fill, integer centered allocation, GtkImage async source keeps
+  parent allocation. Native 360px box border 12: children x12 width336;
+  label in 26px area y4; BOTH_HORIZ icon allocation 16x27 offset 0,5.
+- 85a15dd3: GTK FORCE_SIZE on actual decoded PNG pixels, device-scale
+  resampling with fb43325d and integer compositing on known opaque solid
+  backgrounds. Actual guest hicolor org.xfce.webbrowser 48/96 sources
+  scale to 44/88; independent native GtkIconInfo and Cairo composite oracle,
+  screenshot RGBA C1/F1 0/1936, C2/F2 0/7744. Unsupported formats and
+  complex backdrops retain browser rendering. GuestIconLookup already
+  selects 48/96 for this name and 44px request. Fourth launcher actual
+  requested name/scale still needed from panel owner; no name-specific
+  or source-path override.
+- 2caa961b: Cairo coverage for uniform solid GtkEntry background/border,
+  zero-blur centered inset, actual opaque backdrop. Focused native
+  GtkSearchEntry CSS-only oracle (239x34 Adwaita), C1/F1 0/8126,
+  C2/F2 0/32504, no icons or caret included. Firefox test uses actual
+  Xdotool content click and private Xvfb/xfwm4, document.hasFocus=true.
+  No claim for arbitrary CSS shadow/gradient or full Task Manager.
+- 7cbadb9c: canonical RootScreenshot/RootWindowProvider in platform/rootWindow,
+  SessionBridge extends provider with GuestPtyService retained. Actual
+  581a63f8 BroadwayRootBacking type-compatible, 1x/2x 1280x800 and
+  2560x1600 capture both exact frozen 255-byte PNG SHA256 via consumer;
+  copy isolation and dispose checked. Integration owner should import and
+  re-export canonical RootScreenshot in dom/broadwayRootBacking.ts instead
+  of duplicating the type. No foreign owner files edited.
+- Final: 120/120 units (actual wallpaper and icons), strict platform TS,
+  265/265 isolated widget smoke each Chromium/Firefox. Private logs
+  .parity/{force-icon/browser,entry-border/browser,entry-border/firefox,
+  vgtk-final-unit,vgtk-final-browser}.log. No session rebuild/push; app
+  owner real-session recaptures remain the parity gate.
+
 ## Verified results and blockers
 
 - Frozen real wasm reference: /home/dev/src/vibeos/.parity/ref-aefc3ef,
