@@ -22,6 +22,7 @@ const overflow: Record<string, string> = { automatic: 'auto', always: 'scroll', 
 export class GtkViewport extends GtkBin {
 	constructor(properties: WidgetProperties = {}) { super(properties, 'viewport'); }
 }
+export type GtkShadowType='none'|'in'|'out'|'etched-in'|'etched-out';
 export class GtkScrolledWindow extends GtkBin {
 	private readonly horizontal = new GtkAdjustment();
 	private readonly vertical = new GtkAdjustment();
@@ -29,8 +30,9 @@ export class GtkScrolledWindow extends GtkBin {
 	private syncing = false;
 	private readonly indicators:readonly OverlayScrollbar[];
 	constructor(properties: WidgetProperties = {}) {
-		super({ 'overlay-scrolling':true, 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'propagate-natural-width':false,'propagate-natural-height':false,'min-content-width':-1,'min-content-height':-1,'max-content-width':-1,'max-content-height':-1,...properties }, 'scrolledwindow');
+		super({ 'shadow-type':'none','overlay-scrolling':true, 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'propagate-natural-width':false,'propagate-natural-height':false,'min-content-width':-1,'min-content-height':-1,'max-content-width':-1,'max-content-height':-1,...properties }, 'scrolledwindow');
 		this.element.style.contain = 'size';
+		this.updateShadow();
 		this.element.style.position='relative';
 		this.indicators=[new OverlayScrollbar(this.element,false),new OverlayScrollbar(this.element,true)];
 		this.listen('pointermove',event=>{if(this.getProperty('overlay-scrolling'))for(const i of this.indicators)i.pointer(event as PointerEvent);});
@@ -45,6 +47,14 @@ export class GtkScrolledWindow extends GtkBin {
 		this.policy();
 		this.requisition();
 	}
+	// gtk_scrolled_window_set_shadow_type: all non-NONE shadows
+	// add the GTK_STYLE_CLASS_FRAME CSS class to the actual CSS node.
+	// The theme's border/padding participates in size and scroll allocation.
+	private updateShadow():void{
+		this.element.classList.toggle('frame',this.getShadowType()!=='none');
+	}
+	setShadowType(type:GtkShadowType):void{this.setProperty('shadow-type',type);}
+	getShadowType():GtkShadowType{return this.getProperty('shadow-type');}
 	private policy(): void {
 		this.element.style.scrollbarWidth=this.getProperty('overlay-scrolling')?'none':'';
 		this.element.style.overflowX = overflow[this.getProperty<string>('hscrollbar-policy')] ?? 'auto';
@@ -82,7 +92,7 @@ export class GtkScrolledWindow extends GtkBin {
 			indicator.sync(Boolean(this.getProperty('overlay-scrolling'))&&['automatic','always'].includes(policy));
 		}
 	}
-	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name, value); if (name.endsWith('scrollbar-policy')||name==='overlay-scrolling'){this.policy();if(this.indicators)this.sync();} if(this.observer && (/scrollbar-policy$|^(propagate-natural-|min-content-|max-content-)|-request$/.test(name)))this.requisition(); }
+	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name, value); if(name==='shadow-type'){this.updateShadow();this.queueResize();} if (name.endsWith('scrollbar-policy')||name==='overlay-scrolling'){this.policy();if(this.indicators)this.sync();} if(this.observer && (/scrollbar-policy$|^(propagate-natural-|min-content-|max-content-)|-request$/.test(name)))this.requisition(); }
 	override add(child: GtkWidget): void { super.add(child); this.observer.observe(child.element); this.requisition(); this.sync(); }
 	override remove(child: GtkWidget): void { this.observer.unobserve(child.element); super.remove(child); this.requisition(); this.sync(); }
 	getHadjustment(): GtkAdjustment { return this.horizontal; }

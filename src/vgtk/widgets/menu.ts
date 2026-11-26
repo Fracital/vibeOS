@@ -3,6 +3,7 @@
 import { GtkContainer, GtkBin } from './container';
 import { GtkLabel } from './label';
 import { GtkImage } from './image';
+import {applyThemeScope,themeScopeOf,defaultThemeScope} from '../theme/scope';
 import { GtkWidget, type WidgetProperties } from './widget';
 
 export type MenuAnchor = 'north-west' | 'north-east' | 'south-west' | 'south-east' | 'north' | 'south' | 'west' | 'east' | 'center';
@@ -39,11 +40,11 @@ export class GtkMenu extends GtkContainer {
 		} else if (event.key === 'ArrowRight' && index >= 0) { items[index].openSubmenu(); event.preventDefault(); }
 		else if ((event.key === 'Enter' || event.key === ' ') && index >= 0) { items[index].activate(); event.preventDefault(); }
 	}
-	private place(x: number, y: number, menuAnchor: MenuAnchor): void {
+	private place(x: number, y: number, menuAnchor: MenuAnchor, anchorNode?:Element): void {
 		const document = this.element.ownerDocument;
 		this.focusedBefore = document.activeElement as HTMLElement | null ?? undefined;
 		// GTK popups have their own CSS context, even outside the parent widget tree.
-		this.element.classList.add('vgtk-theme');
+		applyThemeScope(this.element,this.getProperty<string|undefined>('theme-scope')??themeScopeOf(anchorNode)??themeScopeOf(this.owner?.element)??themeScopeOf(this.parent?.element)??themeScopeOf(this.focusedBefore)??defaultThemeScope);
 		if (!this.element.isConnected) document.body.append(this.element);
 		this.showAll();
 		this.element.style.width='max-content';
@@ -80,10 +81,13 @@ export class GtkMenu extends GtkContainer {
 		for(const item of items)item.allocateColumns(toggle,accel);
 	}
 	private containsPopup(node: Node): boolean { return this.element.contains(node) || Boolean(this.submenu?.containsPopup(node)); }
-	popupAtPointer(event: {clientX: number; clientY: number}): void { this.place(event.clientX, event.clientY, 'north-west'); }
+	popupAtPointer(event: {clientX: number; clientY: number;target?:EventTarget|null},owner?:GtkWidget): void {
+		const target=owner?.element??(event.target instanceof Element?event.target:this.element.ownerDocument.elementFromPoint(event.clientX,event.clientY)??undefined);
+		this.place(event.clientX,event.clientY,'north-west',target);
+	}
 	popupAtWidget(widget: GtkWidget, widgetAnchor: MenuAnchor = 'south-west', menuAnchor: MenuAnchor = 'north-west'): void {
 		const [x, y] = anchor(widget.element.getBoundingClientRect(), widgetAnchor);
-		this.place(x, y, menuAnchor);
+		this.place(x, y, menuAnchor,widget.element);
 	}
 	openSubmenu(owner: GtkMenuItem, menu: GtkMenu): void {
 		if (this.submenu !== menu) this.submenu?.popdown();

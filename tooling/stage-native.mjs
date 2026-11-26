@@ -1083,6 +1083,14 @@ const stage = (spec) => {
 			if(sqliteNames.every(name=>existsSync(join(sqliteDir,name))&&statSync(join(sqliteDir,name)).size>0)) {
 				for(const name of sqliteNames)portFiles.push({path:name,from:join(sqliteDir,name),role:'notifyd SQLite engine',builtBy:'src/xfce/notifyd/build-sqlite.sh',source:name});
 			}
+			// Link-only from the same guest Pango/Cairo/Fontconfig archives.
+			// Stage the loader and its exact module together, never a host font
+			// rasterizer or a partial pair.
+			const textDir=join(root,'.parity/vgtk-text');
+			const textNames=['native-text-rasterizer.mjs','native-text-rasterizer.wasm'];
+			if(textNames.every(name=>existsSync(join(textDir,name))&&statSync(join(textDir,name)).size>0)){
+				for(const name of textNames)portFiles.push({path:name,from:join(textDir,name),role:'guest Pango Cairo text rasterizer',builtBy:'src/vgtk/theme/buildTextRasterizer.sh',source:'src/vgtk/theme/textRasterizer.c'});
+			}
 			const collect = directory => {
 				if(!existsSync(directory))return;
 				for(const name of readdirSync(directory).sort()) {

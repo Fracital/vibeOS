@@ -27,6 +27,7 @@ export * from './widgets/entry';
 export * from './widgets/menu';
 export * from './widgets/window';
 export * from './widgets/misc';
+export * from './widgets/alignment';
 export * from './widgets/spinButton';
 export * from './widgets/fontButton';
 export * from './theme/engine';

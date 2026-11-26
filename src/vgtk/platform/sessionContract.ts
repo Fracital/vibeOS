@@ -19,7 +19,7 @@ export interface SessionPortHost {
 	initialize(bridge:SessionBridge):Promise<void>;
 	startService(id:NativePortId):Promise<boolean>;
 	startBoot():Promise<void>;
-	launch(argv:string[]):Promise<boolean>;
+	launch(argv:string[],environment?:Record<string,string>):Promise<boolean>;
 	replaces(argv0:string):boolean;
 	route(argv:readonly string[]):'cli'|'gui'|'wasm';
 	startCli(init:NativeCliInit,port:MessagePort):Promise<void>;
