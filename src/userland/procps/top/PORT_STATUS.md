@@ -8,12 +8,13 @@ SHA256: 22870d6feb2478adb617ce4f09a787addaf2d260c5a8aa7b17d889a962c5e42e
 Base: 0dea1dc. Devbox oracle: /usr/bin/top 4.0.4, C locale, ORIG_TOPDEFS.
 
 Registers a generated guestSource through the port-coreutils registry ABI.
-The registry and app-tree install seam must be integrated before release.
+The immutable app-tree seam is live in the private held-14-15 stack.
+Provider and app-tree changes remain with their owners.
 Do not claim complete native RGBA parity.
 
 ## Verification
 
-82/82 Node tests passed in the private held-snapshot integration worktree.
+86/86 Node tests passed in the private held-14-15 integration worktree.
 Standalone strict TypeScript checking passed. Native /usr/bin/top 4.0.4
 oracle compares CLI stdout/stderr/status and default task header/row
 bytes for a sleeping Linux child at widths 40, 80, 132 and 512.
@@ -123,15 +124,75 @@ node --experimental-strip-types --test src/userland/procps/top/top.test.mjs src/
 - Private Astro JS build succeeded; full protected build check lacks
   staged C kernel artifacts. Prior overlay results are not live dsh tests.
 
+## Held-14-15 integration (2026-11-26 05:34Z)
+
+- Original requested cumulative patch verified, SHA256
+  32637fcd6cbc33958c33ded96919bf73f447254dc8ee211cd0979a4245be69d7.
+  Clean applied on detached dfa92d5, then dsh base and 4994bb3 seam,
+  immutable appfinder tree and dd53d30 registry, and port-terminal
+  fresh-query PTY changes stacked privately. Conflict resolutions retained
+  both provider and app-tree semantics. Not committed to owner branches.
+  Later held-14-15 v2 f55982b6 adds child-exit accounting changes; not used.
+- Provider's already relinked native terminal reused read-only after
+  byte comparison of kfd.c/js, proc.c/h and kpipe.c. Staged terminal JS
+  cd94d4a1686ea2cafd162e927f3283cb85d7c041b16b6eb066c77ca8d22ed423,
+  WASM 95a2c12662c81584c7fa3e4cc75dc5ba4bd6120fd44824aa3c6613bbd0577675.
+  Original held-14-15 page/worker JS overlay, private C filesystem build,
+  desktop strict tsc, guest bundle reproducibility, private Astro build
+  passed. No full protected distribution build or shared stage write.
+- Actual registry /usr/bin/top served from immutable app tree. The initial
+  script is 183131 bytes including shebang. Live dsh `which top`, `top -V`,
+  interactive `top -d 3`, h/Z, r to 5, denied r to 0, q and shell return
+  pass in native VTE Chromium/Firefox at both scales. Real /proc reports
+  PR 25/NI 5 after r, and NI remains 5 on raise denial. All four reach 99x39
+  rather than the transient 21x2 grid. No test-only top install hook.
+- Top reads available stat(23) virtual bytes and stat(24) resident pages
+  if statm is not available. Provider fixture checks thread count 3,
+  VIRT 256 KiB, RES 128 KiB, 15 CPU ticks, delta 5, starttime and nice.
+  These describe the guest WASM linear memory and measured execution, not
+  host OS RSS/CPU. /proc/PID/task enumeration and system-wide metrics remain
+  unavailable. No invented shared memory, thread rows or load values.
+- Native top 4.0.4 help/Z escape bytes match at 100x40, 99x39 and 80x24,
+  including two subsequent color edits. Final 86/86 tests pass. WASI
+  proc IPC errno translation corrected: EACCES -> Permission denied and
+  negative 71 -> No such process. Chromium 1x live rerun confirms both
+  diagnostics (kill targets a nonexistent guest PID only), renice and q.
+  Further Chromium 1x caught-signal probe: SIGTSTP ack 0 and state T;
+  foreground PTY lflag restored from 34849 to 35387, SIGCONT ack 0 and
+  state R with lflag 34849, SIGWINCH ack 0 and redraw, q exits. This is
+  live top self-suspension, not only a disposable child signal test.
+  Updated registry script 183764 bytes, SHA256
+  df67aece8436744e7426aeb4c073ed9b28780d5e6c7c10def38d5c000ab072ce.
+- All four desktop canvas hashes equal frozen ref-aefc3ef. Frozen terminal
+  baseline (echo TOP_BASELINE) full-window RGBA fails: C1/F1 2938 pixels,
+  C2/F2 10136 pixels. Frame pixels identical; difference boxes are
+  [1,32,273,82] at 1x and [3,65,546,164] at 2x (exclusive right/bottom).
+  Shared dsh prompt/echo renderer dependency relayed. Frozen reference has
+  no top command; do not substitute a synthetic top capture for it.
+- Real devbox top h/Z captures with Inconsolata and same 99x39 grid are
+  794x665 at 1x and 1588x1330 at 2x. Browser client is 798x669 and
+  1596x1338 respectively; full window 798x699 and 1596x1398. No resizing,
+  masks or normalization: all four fail exact comparison on dimensions.
+  Cross-engine help/Z full-window diffs 926 pixels each at 1x (873 frame,
+  53 client), 2443 each at 2x (2323 frame, 120 client). Shared renderer
+  difference remains; top escape bytes are independently verified.
+- Evidence: private integration .parity/top-1415/results/native-results.json,
+  devbox-oracle.json, comparison.json, cross-engine-regions.json, raw
+  lossless captures, tests-final.log, errno-results/native-results.json,
+  signal-results/native-results.json. Raw RGBA retained losslessly as gzip.
+  Local commits 39e4243, faf7199, db8b29e, no push.
+
 ## Remaining implementation gaps
 
 The requested interactive handlers h, k, r, f, o, W, 1, t, m, c, V, H,
 E, e and additional window/task controls are present; k/r dispatch tested
-with injected host callbacks, not live acknowledged guest signals.
+with injected host callbacks and live held-provider renice/kill tests;
+live caught TSTP/CONT/WINCH verified in Chromium 1x; other signals and
+engines are not exhaustive.
 Y file/pipe viewer, Z color editor, bottom panels, signal lifecycle and
 unchanged-row redraw optimization have partial implementations with
 native PTY oracle coverage. Full upstream inspection/search/navigation,
-bottom panel formatting, terminfo/locale coverage, live guest signal
+bottom panel formatting, terminfo/locale coverage, exhaustive guest signal
 lifecycle, and byte-exact interactive redraw are not claimed.
 The function list below tracks partial translations, not a claim that
 the full upstream top is complete or byte-exact.
