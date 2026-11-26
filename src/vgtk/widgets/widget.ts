@@ -24,7 +24,8 @@ function installStructureStyles(document: Document): void {
 	// GtkTreeView allocates its bin window to at least the visible viewport,
 	// while longer models extend the scrollable content.
 	sheet.textContent = `
-		[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }
+		[data-vgtk][hidden], [data-vgtk-inactive], [data-vgtk-pane-collapsed] { display: none !important; }
+		[data-vgtk-paned-child] { min-width:0!important; min-height:0!important; }
 		img[data-vgtk-pixbuf-painted="symbolic"] {clip-path:inset(100%);}
 		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
 		.g-text[data-vgtk-textview-caret-suppressed] {caret-color:transparent!important}
@@ -182,7 +183,7 @@ export class GtkWidget extends GObject {
 		clone.removeAttribute('id');
 		for (const child of clone.querySelectorAll('[id]')) child.removeAttribute('id');
 		clone.hidden = false;
-		clone.removeAttribute('data-vgtk-inactive');
+		clone.removeAttribute('data-vgtk-inactive');clone.removeAttribute('data-vgtk-pane-collapsed');clone.removeAttribute('data-vgtk-paned-child');
 		prepareRequisitionClone(clone,axis);
 		Object.assign(clone.style, { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', inset: 'auto', left: '-100000px', top: '0', flex: 'none' });
 		root.append(clone);
