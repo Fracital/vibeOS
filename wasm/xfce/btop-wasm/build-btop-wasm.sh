@@ -55,7 +55,7 @@ done
 for f in getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent getgrent_a getgrouplist; do
     objs+=("$runtime/musl-passwd-$f.o")
 done
-wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait exit getpwuid getpwnam getpwent pipe pipe2)
+wraps=(_exit _Exit quick_exit setpriority getpriority fsync fdatasync fallocate posix_fallocate ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait exit getpwuid getpwnam getpwent pipe pipe2)
 em++ "$BTOP_OBJECTS/"*.o "${objs[@]}" "${wraps[@]/#/-Wl,--wrap=}" \
     -pthread -fexceptions -O1 -sASSERTIONS=0 -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sENVIRONMENT=web,worker \
     -sALLOW_MEMORY_GROWTH=1 -sERROR_ON_UNDEFINED_SYMBOLS=1 --js-library "$kernel/proc/vibeos-kfd.js" \

@@ -237,3 +237,83 @@ matched proc workload need verification with terminal and kernel owners.
   No push, no staging of generated release assets.
 
 Retest cleanup: 337985536 bytes removed; 2666496 bytes retained (private test artifact allocation).
+
+## Deployed master retest (2026-11-26 21:57Z onward)
+
+- True merge 6c946bb9, parents 4b87ea34 and deployed master 02d36131.
+  One stage-native.mjs conflict: preserved master's asset/source-offer list
+  and btop entries. No rebase, cherry-pick, push, or deployment.
+- The held dfa92d5 provider's required foreground PTY, quick_exit,
+  stddef.h and Emscripten JS library corrections are now in master.
+  The prior held private artifacts and workarounds are superseded.
+  Recompiled the canonical common C runtime and musl passwd objects
+  without private compiler workarounds; matched the session's wrapper
+  list (quick_exit, setpriority/getpriority, fsync/fdatasync/fallocate).
+- Upstream production binary (NOT the proc snapshot replay binary):
+  btop.wasm 2,396,073 bytes,
+  SHA256 ac18d2614c0851d17394ce919fcb22dce41d4e634db7079fc4187944616abeef;
+  btop.js 258,925 bytes,
+  SHA256 61be0c65e8fe0ced08e126ec1f6184ea40adac4e3f983ce69a1ce6a2e88fb21d.
+  Artifact: .parity/btop-wasm/www/{btop.wasm,btop.js}.
+- Original smoke-btop-pty.mjs passed C1/C2/F1/F2 (0 browser errors)
+  against private deployed native/session assets with btop descriptor,
+  binary, loader, themes and licenses added. Menu, Escape, real SGR mouse
+  sequence, resize, q, wait 0, EOF, alternate-screen restoration, PID
+  removal; quit-to-observation ms 264/259/299/299, including 100ms delay.
+  This is a direct foreground PTY test, not the Dusk shell handoff.
+
+### Real desktop command gate (C1)
+
+Booted the deployed desktop assets with native-kernel=1 and private
+session overlay; actual native xfce4-terminal, matching 99x39 grid
+(798x669 client). Typed plain btop in the Dusk shell. Registry resolved
+/bin/btop; pid 22, parent dsh pid 21, runtime wasm. Actual upstream btop
+reported "No tty detected!" and exited status 1. Prompt returned.
+The direct PTY tests above show the same executable works with a PTY.
+
+- Staging: wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh
+  stage 2 builds rootfs descriptor /usr/bin/btop, stage 3 compiles own
+  module btop/createBtop and emits programs.json. tooling/stage-native.mjs
+  carries source offer and program/component entries. The native session
+  must be staged, content-addressed and deployed via main integration.
+- Registration: src/dom/nativeHost.ts installNativeCommands reads
+  nativeSessionBase + programs.json and registers streaming host binary
+  btop plus /bin/btop alias and wasm runtime metadata. No JS-native port
+  descriptor is needed for this upstream WASM program. This loop registers
+  every allowed entry, independently of the feature selector. There is no
+  dedicated native-btop default-off command registration gate on this base.
+  native-kernel=1 opts into the new foreground launcher, native-kernel=0
+  forces it off; generic native-*=1 also enables it unless overridden.
+  Do not mistake the foreground selector for a btop availability gate.
+  Recommend an explicit default-off btop gate until release checks pass;
+  shared registry/gating decisions belong to integration/native-port-plan.
+- Foreground: nativeHost.ts nativeCommand checks startsToTerminal(callerPid)
+  and the matching bridge to choose PTY; otherwise spawnStream (pipe).
+  Its new setForegroundLauncher/terminalPty port exists under the opt-in,
+  but jobControl.ts runChild still calls manager.spawn directly without
+  calling launchForeground; it closes host-binary stdin in the legacy
+  path. This was reproduced, not merely inferred from source. Lil xan
+  assigned the common fix to native-port-plan-2, which must retest btop
+  and fastfetch color in C1 and F1. No btop-only keyboard or isatty hack.
+  Hold live launch gate for that provider sha.
+
+### Availability and network ownership
+
+The synchronous C API vibeos_proc_available(path, field) now exists in
+master wasm/xfce/session-wasm/proc/vibeos-proc.h/.c (opcode 21). Native
+procAvailable in kernel-proc.mjs distinguishes field measurements from
+Linux-shaped compatibility bytes. This supersedes the missing C API
+blocker. The btop collector does not yet call it; port-btop-wasm owns
+consumption and honest unavailable rendering, including aggregate CPU,
+physical memory, per-process CPU denominator and RSS semantics.
+Availability was observed false for /proc/stat:user, /proc/meminfo:
+MemTotal and MemFree, /proc/loadavg:load1 and true for /proc/stat:btime
+and /proc/uptime:uptime. Per-process memory counters, when present, are
+WASM heap allocation/limit rather than physical Linux RSS; availability
+at launch can be false before the module is initialized. Do not claim
+host RAM, CPU or network numbers from the compatibility bytes.
+native-port-plan-2 owns kernel measurement availability, /proc/statm,
+/proc/loadavg, /proc/filesystems, /proc/PID/mountinfo, /proc/PID/io and
+other absent procfs nodes, plus real session network interfaces and
+statistics (/sys/class/net and getifaddrs). The existing upstream
+getifaddrs failure cleanup guard does not create interfaces.
