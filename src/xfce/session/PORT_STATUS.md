@@ -103,7 +103,7 @@ ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host auth
 
 ### xfce4-session/main.c
 
-session-runtime.ts; registered guest PID, authority setup, duplicate-manager guard, service name ownership/release and NameLost cleanup. Actual bus/name acquired callbacks, display setup rollback, frozen guest DBUS_SESSION_BUS_ADDRESS and absent dbus-launch branch verified; optional exec replacement is injectable but not available in the shared browser adapter. Manager main CLI and signal/termination lifecycle remain incomplete.
+session-runtime.ts; registered guest PID, authority setup, duplicate-manager guard, service name ownership/release and NameLost cleanup. Actual bus/name acquired callbacks, display setup rollback, frozen guest DBUS_SESSION_BUS_ADDRESS and absent dbus-launch branch verified; optional exec replacement is injectable but not available in the shared browser adapter. Owner implementation 72b002a7 consumes the boot-process contract and declares the explicit xfce4-session CLI. Live protected integration b755887c + owner code verified PID 3, SIGPIPE ignore, explicit version/help output, inherited-manager refusal and actual logout/daemon exit 0. Main remains NOT DONE at the live acceptance boundary: shared boot stdio rejects cross-realm bytes, and direct-console CLI isatty differs from frozen Emscripten. The frozen wasm-only GModule assertion messages are an intentional non-emulation per coordinator decision; they are not native GLib diagnostics. Explicit alternate-bus-name second daemon is outside the frozen target per coordinator decision.
 
 - [x] `setup_environment` (DONE)
 - [x] `init_display` (DONE)
@@ -250,7 +250,7 @@ X11-only code. Frozen build.ninja has ENABLE_BROADWAY/ENABLE_XSMP, no ENABLE_X11
 
 ### xfce4-session/xfsm-global.c
 
-Caller PID lookup, parent-PID authorization, typed GValue initialization/free integrated into property tree, and desktop autostart/run hook filtering translated. Verbose prints once via injectable stdout; boot stdout adapter still missing, so enable_verbose remains NOT DONE. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
+Caller PID lookup, parent-PID authorization, typed GValue initialization/free integrated into property tree, and desktop autostart/run hook filtering translated. Verbose prints once via the registered boot process (72b002a7). Live diagnostic-only XFSM_VERBOSE environment produced the expected log file and name-acquired/IDLE trace, but no stdout announcement. Same-iframe Uint8Array write returned 21 and emitted the line; parent-realm Uint8Array returned -28 (EINVAL) from the shared proc-kernel instanceof check. enable_verbose remains NOT DONE pending the realm-safe shared sink fix. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
 
 - [ ] `xfsm_enable_verbose` (NOT DONE)
 - [x] `xfsm_is_verbose_enabled` (DONE)
@@ -643,8 +643,8 @@ NOT DONE pending the actual adapters below.
 
 | Upstream function | Blocking owner | Required shared implementation |
 | --- | --- | --- |
-| xfce4-session/main.c main | native-port-plan-2 | Boot PID stdout/stderr, SIGPIPE disposition and exit lifecycle; explicit command entry routed separately from boot |
-| xfsm_enable_verbose | native-port-plan-2 | Real boot process stdout stream |
+| xfce4-session/main.c main | native-port-plan-2 | Boot stdio cross-realm EINVAL; direct-console CLI isatty parity; page action CLI dispatch. Signal and exit lifecycle verified live. |
+| xfsm_enable_verbose | native-port-plan-2 | Realm-safe boot stdout stream, then verify actual verbose announcement |
 | xfsm_logout_dialog_grab_callback | port-vgtk-2 | Actual mapped hidden/view keyboard grab and release |
 | xfsm_logout_dialog_run | port-vgtk-2 | Actual modal keyboard ownership and response/release lifecycle |
 | xfsm_logout_dialog | port-vgtk-2 | Capture, grab, PNG save and accessibility window hints integrated |
@@ -737,3 +737,7 @@ acknowledgement, diagnostic scripts and both screenshots are under
 .parity/session-evidence/root-matrix-2026-11-26/allocation-diagnostic/.
 Both private copies were deleted: 1288699904 bytes of allocated tree
 size (1251746551 apparent bytes); no change to the original reference.
+
+### 2026-11-26 16:40Z daemon integration
+
+Owner commit 72b002a7; protected private build on native-integration-base b755887c. 126 unit tests and strict TypeScript passed. Real Chromium reference and native CLI captures, build log and boot lifecycle are in .parity/session-evidence/main-daemon/. The boot verbose environment was enabled only in private staged runtime for diagnosis; no production environment override committed. PID 3 accepted SIGPIPE ignore and exited 0 after actual xfce4-session-logout CLI. Same-iframe boot diagnostic write succeeded (21 bytes), parent-realm write returned -28; native verbose log exists but stdout announcement was absent. The owner forwarded both cross-realm and direct-console isatty defects to native-port-plan-2. No fresh logout RGBA matrix claimed.
