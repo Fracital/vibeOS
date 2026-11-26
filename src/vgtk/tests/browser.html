@@ -114,6 +114,7 @@ try {
 	assert(sort === 1, 'column sort signal');
 	column.setProperty('sortOrder','ascending');column.setProperty('xalign',1);await Promise.resolve();
 	assert(tree.element.querySelector('.vgtk-sort-arrow').dataset.iconName==='pan-down-symbolic','GTK ascending arrow points down by default');
+	assert(tree.element.querySelector('.vgtk-sort-arrow').hasAttribute('data-vgtk-pixbuf'),'sort arrow registers the symbolic pixbuf painter');
 	assert(getComputedStyle(tree.element.querySelector('th')).textAlign==='left','header alignment independent of cell renderer');
 	column.setProperty('headerAlignment',1);tree.setProperty('alternative-sort-arrows',true);await Promise.resolve();
 	assert(tree.element.querySelector('.vgtk-sort-arrow').dataset.iconName==='pan-up-symbolic'&&tree.element.querySelector('th .vgtk-sort-arrow')===tree.element.querySelector('th div').firstElementChild,'alternative sort arrow and right-aligned header');
@@ -217,6 +218,17 @@ try {
 
 	const list = new GtkListStore();
 	list.append(['<b>item</b>']);
+	// Native-sized PNG alpha compositing without a browser-specific branch.
+	const pixbufHost=document.createElement('div');Object.assign(pixbufHost.style,{position:'absolute',left:'0px',top:'0px',width:'200px',height:'40px',background:'white'});root.append(pixbufHost);
+	const pixbufModel=new GtkListStore();pixbufModel.append(['pixel','data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAG0lEQVR4nGOYPmv2bz0TMzGG/wwM/////88AAEhmCHG3IrY8AAAAAElFTkSuQmCC']);
+	const pixbufIcon=new GtkIconView({visible:true,model:pixbufModel,'pixbuf-column':1,'pixbuf-size':2,'item-width':120,'item-orientation':'horizontal','item-padding':0,margin:0});pixbufHost.append(pixbufIcon.element);
+	for(let i=0;i<60&&!pixbufIcon.element.querySelector('[data-vgtk-pixbuf-painted]');i++)await new Promise(resolve=>requestAnimationFrame(resolve));
+	const pixbufSource=pixbufIcon.element.querySelector('img');
+	assert(pixbufSource?.dataset.vgtkPixbufPainted==='opaque','icon view paints native-size pixbuf against opaque backdrop');
+	assert([...pixbufSource.nextElementSibling.getContext('2d').getImageData(0,0,1,1).data].join(',')==='153,156,157,255','opaque pixbuf bytes match integer GDK composition');
+	pixbufHost.style.backgroundImage='linear-gradient(white,black)';await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(!pixbufSource.hasAttribute('data-vgtk-pixbuf-painted'),'non-solid icon view backdrop restores original image');
+	pixbufIcon.destroy();pixbufModel.dispose();pixbufHost.remove();
 	const icons = new GtkIconView({ model: list, 'markup-column': 0, visible: true });
 	box.add(icons);
 	await Promise.resolve();

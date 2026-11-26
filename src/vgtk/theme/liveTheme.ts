@@ -126,7 +126,7 @@ export class LiveTheme {
 				if(!icon)continue;
 				const selector='.'+this.scope+' :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
 				const url='url('+JSON.stringify(icon.url)+')';
-				const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url:'background-image:'+url)+';}';
+				const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url+';--vgtk-symbolic-png:'+url:'background-image:'+url)+';}';
 				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
 			}
 		}

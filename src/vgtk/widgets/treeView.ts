@@ -1,3 +1,4 @@
+import {paintPixbuf} from '../theme/pixbufPaint';
 // GTK gtk/gtktreeview.c and gtk/gtktreeviewcolumn.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // DOM rows and headers replace GDK drawing; model identity persists across reordering.
 import { GObject } from '../object';
@@ -212,7 +213,7 @@ export class GtkTreeView extends GtkWidget {
 				arrow.style.display='inline-block';arrow.style.width='16px';arrow.style.height='16px';arrow.style.verticalAlign='middle';
 				arrow.style.flexShrink='0';
 				if(headerAlignment<=0.5)headerContents.append(arrow);else headerContents.prepend(arrow);
-				if(order==='ascending'||order==='descending')cell.setAttribute('aria-sort',order);else arrow.style.opacity='0';
+				if(order==='ascending'||order==='descending'){cell.setAttribute('aria-sort',order);paintPixbuf(arrow,'mask');}else arrow.style.opacity='0';
 			}
 			cell.style.textAlign = headerAlignment>0.5?'right':headerAlignment===0.5?'center':'left';
 			if (column.getProperty('sortable')) {

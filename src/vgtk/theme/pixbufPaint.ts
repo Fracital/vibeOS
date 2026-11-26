@@ -1,0 +1,165 @@
+// gdk/gdkcairo.c:gdk_cairo_surface_paint_pixbuf and pixman OVER.
+// A native-size guest PNG can be composited against a known opaque CSS
+// backdrop before browser upload. This avoids a second, browser-specific
+// alpha rounding operation. No inferred colors or screen pixels are used.
+export interface Pixbuf {width:number;height:number;data:Uint8Array;}
+type RGB=readonly [number,number,number];
+export function multiplyByte(c:number,a:number):number {
+	const t=c*a+0x80;return ((t>>8)+t)>>8;
+}
+export function compositePixbuf(pixbuf:Pixbuf,backdrop:RGB,symbolic?:RGB):Uint8ClampedArray<ArrayBuffer>{
+	const out=new Uint8ClampedArray(pixbuf.data.length);
+	for(let i=0;i<out.length;i+=4){
+		const a=pixbuf.data[i+3];
+		for(let c=0;c<3;c++)out[i+c]=multiplyByte(symbolic?.[c]??pixbuf.data[i+c],a)+multiplyByte(backdrop[c],255-a);
+		out[i+3]=255;
+	}
+	return out;
+}
+const limit=1024*1024;
+const paeth=(a:number,b:number,c:number)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;};
+// Decode the straight (not canvas-round-tripped) PNG channels. Only
+// eight-bit RGB/RGBA/indexed PNG (including Adam7) is admitted. Unsupported
+// formats and profiles retain the browser image path, without parity claims.
+export async function decodePixbufPng(bytes:Uint8Array):Promise<Pixbuf>{
+	if(bytes.length>limit||bytes.length<33||[137,80,78,71,13,10,26,10].some((b,i)=>bytes[i]!==b))throw Error('Unsupported pixbuf PNG');
+	const dv=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+	let width=0,height=0,type=-1,channels=0,interlace=0,ended=false,header=false,palette:Uint8Array|undefined,alpha:Uint8Array|undefined;
+	const parts:Uint8Array<ArrayBuffer>[]=[];
+	for(let p=8;p+12<=bytes.length;){
+		const length=dv.getUint32(p),end=p+12+length;
+		if(end>bytes.length)throw Error('Truncated PNG');
+		const name=String.fromCharCode(...bytes.subarray(p+4,p+8)),data=bytes.subarray(p+8,end-4);
+		if(!header&&name!=='IHDR')throw Error('Missing PNG header');
+		if(name==='IHDR'){
+			if(header||length!==13)throw Error('Invalid PNG header');
+			header=true;width=dv.getUint32(p+8);height=dv.getUint32(p+12);type=data[9];channels=type===6?4:type===2?3:type===3?1:0;interlace=data[12];
+			if(!width||!height||width*height>limit/4||data[8]!==8||!channels||data[10]||data[11]||interlace>1)throw Error('Unsupported PNG format');
+		}else if(name==='IDAT')parts.push(new Uint8Array(data));
+		else if(name==='PLTE')palette=data;
+		else if(name==='tRNS')alpha=data;
+		else if(name==='IEND'){ended=true;break;}
+		else if(name==='iCCP'||name==='gAMA'||name==='cHRM'||name==='acTL'||!(name.charCodeAt(0)&32))throw Error('Unsupported PNG profile or chunk');
+		p=end;
+	}
+	if(!ended||!parts.length||(type===3&&(!palette||palette.length%3||palette.length>768))||(type!==3&&alpha))throw Error('Unsupported PNG data');
+	// PNG Adam7: each pass is a separate filtered subimage.
+	const pattern=interlace?[[0,0,8,8],[4,0,8,8],[0,4,4,8],[2,0,4,4],[0,2,2,4],[1,0,2,2],[0,1,1,2]]:[[0,0,1,1]];
+	const passes=pattern.map(([x,y,dx,dy])=>({x,y,dx,dy,w:Math.max(0,Math.ceil((width-x)/dx)),h:Math.max(0,Math.ceil((height-y)/dy))})).filter(p=>p.w&&p.h);
+	const raw=new Uint8Array(passes.reduce((n,p)=>n+(p.w*channels+1)*p.h,0));
+	const reader=new Blob(parts).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+	let used=0;
+	try{for(;;){const {done,value}=await reader.read();if(done)break;if(used+value.length>raw.length)throw Error('PNG inflated size');raw.set(value,used);used+=value.length;}}
+	finally{await reader.cancel().catch(()=>{});}
+	if(used!==raw.length)throw Error('Truncated PNG data');
+	const data=new Uint8Array(width*height*4);
+	let offset=0;
+	for(const pass of passes){
+		const stride=pass.w*channels,prior=new Uint8Array(stride),line=new Uint8Array(stride);
+		for(let y=0;y<pass.h;y++){
+			const filter=raw[offset++];if(filter>4)throw Error('Invalid PNG filter');
+			for(let x=0;x<stride;x++){const a=x>=channels?line[x-channels]:0,b=prior[x],c=x>=channels?prior[x-channels]:0;line[x]=raw[offset++]+(filter===1?a:filter===2?b:filter===3?(a+b)>>1:filter===4?paeth(a,b,c):0);}
+			for(let x=0;x<pass.w;x++){
+				const p=x*channels,q=((pass.y+y*pass.dy)*width+pass.x+x*pass.dx)*4;
+				if(type===3){const index=line[p],i=index*3;if(i+2>=palette!.length)throw Error('Invalid PNG palette index');data[q]=palette![i];data[q+1]=palette![i+1];data[q+2]=palette![i+2];data[q+3]=alpha?.[index]??255;}
+				else{data[q]=line[p];data[q+1]=line[p+1];data[q+2]=line[p+2];data[q+3]=type===6?line[p+3]:255;}
+			}
+			prior.set(line);
+		}
+	}
+	return {width,height,data};
+}
+function rgb(value:string):{color:RGB;alpha:number}|undefined{
+	const m=/^rgba?\((.*)\)$/.exec(value);if(!m)return;
+	const a=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+	if((a.length!==3&&a.length!==4)||a.some(v=>!Number.isFinite(v))||a.slice(0,3).some(v=>v<0||v>255||!Number.isInteger(v)))return;
+	return {color:[a[0],a[1],a[2]],alpha:a[3]??1};
+}
+function simple(style:CSSStyleDeclaration):boolean{
+	return style.backgroundImage==='none'&&style.filter==='none'&&style.mixBlendMode==='normal'&&style.opacity==='1'&&style.transform==='none';
+}
+function solidBackdrop(element:HTMLElement):RGB|undefined{
+	let color:RGB|undefined;
+	for(let node:HTMLElement|null=element;node;node=node.parentElement){
+		const style=getComputedStyle(node);
+		// Even an opaque child participates in ancestor opacity/filter.
+		if(style.opacity!=='1'||style.filter!=='none'||style.mixBlendMode!=='normal'||style.transform!=='none')return;
+		if(color)continue;
+		if(style.backgroundImage!=='none')return;
+		const value=rgb(style.backgroundColor);
+		if(!value)return;if(value.alpha===1)color=value.color;else if(value.alpha!==0)return;
+	}
+	return color;
+}
+interface Entry{kind:'image'|'mask';url?:string;source?:Pixbuf;canvas?:HTMLCanvasElement;key?:string;loading?:boolean;failed?:boolean;maskStyle?:{maskImage:string;backgroundColor:string;position:string};}
+const entries=new WeakMap<HTMLElement,Entry>(),painters=new WeakMap<Document,PixbufPainter>();
+function restore(node:HTMLElement,e:Entry):void{
+	e.canvas?.remove();e.canvas=undefined;e.key=undefined;
+	if(e.maskStyle){Object.assign(node.style,e.maskStyle);e.maskStyle=undefined;}
+	node.removeAttribute('data-vgtk-pixbuf-painted');
+}
+function safeSource(url:string,doc:Document):boolean{
+	if(url.startsWith('data:image/png;'))return true;
+	try{const parsed=new URL(url,doc.baseURI);return parsed.protocol==='blob:'?parsed.origin===doc.location.origin:parsed.origin===doc.location.origin&&['http:','https:'].includes(parsed.protocol);}catch{return false;}
+}
+class PixbufPainter{
+	private pending=false;
+	private readonly seen=new Set<HTMLElement>();
+	private readonly resize=new ResizeObserver(()=>this.schedule());
+	private readonly cache=new Map<string,Promise<Pixbuf>>();
+	constructor(private readonly doc:Document){
+		new MutationObserver(()=>this.schedule()).observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','src','hidden','aria-selected','aria-disabled','data-icon-name']});
+		for(const event of ['resize','focusin','focusout','pointerover','pointerout','vgtk:theme-changed'])doc.defaultView?.addEventListener(event,()=>this.schedule(),true);
+		doc.addEventListener('vgtk:theme-changed',()=>this.schedule());
+		doc.addEventListener('load',()=>this.schedule(),true);
+	}
+	schedule():void{if(this.pending)return;this.pending=true;this.doc.defaultView?.requestAnimationFrame(()=>{this.pending=false;this.paint();});}
+	private fetch(url:string):Promise<Pixbuf>{
+		let promise=this.cache.get(url);if(!promise){
+			promise=(async()=>{const response=await fetch(url);if(!response.ok||!response.body)throw Error('Pixmap unavailable');const reader=response.body.getReader(),parts:Uint8Array<ArrayBuffer>[]=[];let length=0;
+				try{for(;;){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>limit)throw Error('Pixmap too large');parts.push(new Uint8Array(value));}}
+				finally{await reader.cancel().catch(()=>{});}
+				const bytes=new Uint8Array(length);let offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length;}return decodePixbufPng(bytes);
+			})();this.cache.set(url,promise);if(this.cache.size>128)this.cache.delete(this.cache.keys().next().value!);
+		}return promise;
+	}
+	private paint():void{
+		const connected=new Set(this.doc.querySelectorAll<HTMLElement>('[data-vgtk-pixbuf]'));
+		for(const node of this.seen)if(!connected.has(node)){this.resize.unobserve(node);this.seen.delete(node);}
+		for(const node of connected){
+			const e=entries.get(node);if(!e)continue;
+			if(!this.seen.has(node)){this.seen.add(node);this.resize.observe(node);}
+			try{this.paintNode(node,e);}catch{restore(node,e);}
+		}
+	}
+	private paintNode(node:HTMLElement,e:Entry):void{
+		const style=getComputedStyle(node),symbolic=e.kind==='mask';
+		const source=symbolic?/^url\(["']?(.*?)["']?\)$/.exec(style.getPropertyValue('--vgtk-symbolic-png').trim())?.[1]:(node as HTMLImageElement).currentSrc;
+		if(!source||!safeSource(source,this.doc)){restore(node,e);return;}
+		if(e.url!==source){restore(node,e);e.url=source;e.source=undefined;e.loading=false;e.failed=false;}
+		if(!e.source&&!e.loading&&!e.failed){e.loading=true;void this.fetch(source).then(p=>{if(e.url===source){e.source=p;e.loading=false;this.schedule();}},()=>{if(e.url===source){e.failed=true;e.loading=false;}});}
+		const p=e.source,rect=node.getBoundingClientRect(),scale=this.doc.defaultView?.devicePixelRatio??1;
+		const bg=node.parentElement&&solidBackdrop(node.parentElement);
+		const color=symbolic?rgb(style.color):undefined;
+		// Only a one-to-one device-pixel allocation, with no scaling,
+		// padding, border, transforms or complex backdrop, is supported.
+		if(!p||!bg||!simple(style)||!node.getClientRects().length||style.visibility!=='visible'||p.width!==rect.width*scale||p.height!==rect.height*scale||!Number.isInteger(rect.x*scale)||!Number.isInteger(rect.y*scale)||
+			['paddingTop','paddingBottom','paddingLeft','paddingRight','borderTopWidth','borderBottomWidth','borderLeftWidth','borderRightWidth'].some(k=>parseFloat(style[k as keyof CSSStyleDeclaration] as string)>0)||symbolic&&(!color||color.alpha!==1)||!symbolic&&(style.position!=='absolute'||!(node as HTMLImageElement).naturalWidth||rgb(style.backgroundColor)?.alpha!==0)){restore(node,e);return;}
+		const key=JSON.stringify([source,bg,color?.color,rect.width,rect.height,style.left,style.top]);
+		if(e.key===key&&e.canvas?.isConnected)return;
+		const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
+		canvas.width=p.width;canvas.height=p.height;
+		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:rect.width+'px',height:rect.height+'px',left:symbolic?'0px':style.left,top:symbolic?'0px':style.top,maxWidth:'none',maxHeight:'none'});
+		const context=canvas.getContext('2d',{alpha:false});if(!context)throw Error('Pixmap canvas unavailable');
+		context.putImageData(new ImageData(compositePixbuf(p,bg,color?.color),p.width,p.height),0,0);
+		if(symbolic){e.maskStyle??={position:node.style.position,maskImage:node.style.maskImage,backgroundColor:node.style.backgroundColor};if(style.position==='static')node.style.position='relative';node.style.maskImage='none';node.style.backgroundColor='transparent';node.append(canvas);}
+		else node.after(canvas);
+		node.setAttribute('data-vgtk-pixbuf-painted','opaque');e.key=key;
+	}
+}
+export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'='image'):void{
+	if(entries.has(node))return;entries.set(node,{kind});node.setAttribute('data-vgtk-pixbuf','');
+	let painter=painters.get(node.ownerDocument);if(!painter){painter=new PixbufPainter(node.ownerDocument);painters.set(node.ownerDocument,painter);}
+	painter.schedule();
+}
+export function clearPixbuf(node:HTMLElement):void{const e=entries.get(node);if(e)restore(node,e);entries.delete(node);node.removeAttribute('data-vgtk-pixbuf');}

@@ -3,6 +3,7 @@
 import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
 import { pangoMarkup } from './label';
 import {iconCellTextOptions,measurePangoText,paintPangoText,clearPangoText} from '../theme/paintText';
+import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
 import {layoutIcons,type CellRequest,type IconLayout} from './iconLayout';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
@@ -70,7 +71,7 @@ export class GtkIconView extends GtkWidget {
 		queueMicrotask(() => { this.queued = false; if (!this.dead) this.render(); });
 	}
 	private render(): void {
-		for(const cell of this.cellNodes.values())clearPangoText(cell.label);
+		for(const cell of this.cellNodes.values()){clearPangoText(cell.label);if(cell.image)clearPixbuf(cell.image);}
 		this.cellNodes.clear();
 		this.element.replaceChildren();
 		this.nodes.clear();
@@ -97,7 +98,7 @@ export class GtkIconView extends GtkWidget {
 				image.style.flexShrink='0';
 				image.style.position='absolute';
 				image.addEventListener('load',()=>{const cell=this.cellNodes.get(iter);if(cell?.image===image){cell.request=undefined;this.allocateItems();}},{once:true});
-				iconNode=image;item.append(image);
+				iconNode=image;item.append(image);paintPixbuf(image);
 			}
 			const label = document.createElement('span');
 			const textColumn = this.getProperty<number>('text-column');
@@ -284,7 +285,7 @@ export class GtkIconView extends GtkWidget {
 		this.scrollObserver.disconnect();
 		this.element.ownerDocument.fonts?.removeEventListener('loadingdone',this.fontChange);
 		this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.remeasure);
-		for(const cell of this.cellNodes.values())clearPangoText(cell.label);
+		for(const cell of this.cellNodes.values()){clearPangoText(cell.label);if(cell.image)clearPixbuf(cell.image);}
 		for (const id of this.signals) this.model?.disconnect(id);
 		super.dispose();
 	}
