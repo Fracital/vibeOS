@@ -265,6 +265,7 @@ export class ThemeEngine {
 					else if(/^-GtkTreeView-(?:(?:horizontal|vertical)-separator|expander-size)$/.test(key)&&/^\d+$/.test(value)){
 						key='--vgtk-treeview-'+key.slice(13);value+='px';
 					}
+					else if(key==='-GtkScrolledWindow-scrollbar-spacing'&&/^\d+$/.test(value)){key='--vgtk-scrolledwindow-scrollbar-spacing';value+='px';}
 					else if(key==='-GtkToolButton-icon-spacing'&&/^\d+$/.test(value)){key='--vgtk-toolbutton-icon-spacing';value+='px';}
 					else if(key==='-GtkToolbar-button-relief'&&['none','normal','half'].includes(value)){key='--vgtk-toolbar-button-relief';}
 					else if(key==='-GtkWidget-cursor-aspect-ratio')key='--vgtk-cursor-aspect-ratio';

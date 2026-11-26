@@ -304,10 +304,12 @@ const introspection = `<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object I
 
 export class GDBusDaemon {
 	// g_dbus_daemon_init: one GUID per daemon; JS worker serializes state.
-	constructor({ guid, onError = console.warn, services = [], onActivate = null, activationTimeout = 25000, dropOnNativeOwner = [], onIdleTimeout = null } = {}) {
+	constructor({ guid, onError = console.warn, services = [], onActivate = null, activationTimeout = 25000, dropOnNativeOwner = [], onIdleTimeout = null, policy = null, fdBroker = null } = {}) {
 		// g_dbus_generate_guid: three random uint32 values and epoch seconds.
 		this.guid = guid ?? Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(16).padStart(8, '0')).join('') + (Math.floor(Date.now() / 1000) >>> 0).toString(16).padStart(8, '0');
 		this.onError = onError;
+		this.policy = policy;
+		this.fdBroker = fdBroker;
 		this.onIdleTimeout = onIdleTimeout;
 		this.idleTimer = null;
 		this.closed = false;
@@ -327,6 +329,7 @@ export class GDBusDaemon {
 	// broadcast_message: compute all matches before transferring any buffer.
 	broadcastMessage(message, hasDestination, preserveSerial, notTo) {
 		const recipients = this.clients.values().reverse().filter(client => client !== notTo &&
+			(!this.policy || this.policy.broadcast(message, client, hasDestination)) &&
 			client.matches.some(match => matchMatches(this, match, message, hasDestination)));
 		for (const client of recipients) {
 			const copy = parseMessage(message.buffer.slice(0));
@@ -397,6 +400,7 @@ export class GDBusDaemon {
 	}
 	// client_free, connection_closed
 	clientFree(client) {
+		this.fdBroker?.disconnect(client);
 		this.peers.delete(client);
 		if (!client.id) return;
 		this.clients.delete(client.id);
@@ -417,7 +421,11 @@ export class GDBusDaemon {
 	}
 	// handle_add_match
 	handleAddMatch(client, message, rule) {
-		try { client.matches.unshift(matchNew(rule)); }
+		try {
+			const match = matchNew(rule);
+			if (this.policy && !this.policy.match(client, match)) return this.returnError(client, message, 'AccessDenied', 'Match rule denied by system bus policy');
+			client.matches.unshift(match);
+		}
 		catch { return this.returnError(client, message, 'MatchRuleInvalid', 'Invalid rule: ' + rule); }
 		this.reply(client, message);
 	}
@@ -430,6 +438,7 @@ export class GDBusDaemon {
 	}
 	// handle_hello
 	handleHello(client, message) {
+		client.hello = true;
 		this.reply(client, message, 's', [client.id]);
 		this.nameSignal(client, 'NameAcquired', client.id);
 	}
@@ -464,6 +473,7 @@ export class GDBusDaemon {
 		if (!validName(value)) return this.returnError(client, message, 'InvalidArgs', 'Requested bus name "' + value + '" is not valid');
 		if (value.startsWith(':')) return this.returnError(client, message, 'InvalidArgs', 'Cannot acquire a service starting with \':\' such as "' + value + '"');
 		if (value === BUS) return this.returnError(client, message, 'InvalidArgs', 'Cannot acquire a service named ' + BUS + ', because that is reserved');
+		if (this.policy && !this.policy.own(client, value)) return this.returnError(client, message, 'AccessDenied', 'Name ownership denied by system bus policy');
 		let name = this.names.get(value);
 		if (!name) {
 			name = { name: value, owner: null, queue: [] };
@@ -522,6 +532,7 @@ export class GDBusDaemon {
 		clearTimeout(pending.timer);
 		this.activations.delete(name);
 		for (const { client, message } of pending.requests) {
+			this.fdBroker?.drop(client, message.serial);
 			if (!client.closed) this.returnError(client, message, 'ServiceUnknown', reason);
 		}
 	}
@@ -538,17 +549,44 @@ export class GDBusDaemon {
 			target = this.clients.get(dest) ?? this.names.get(dest)?.owner?.client;
 			if (!target && message.type === method_call) {
 				if (!(message.flags & 2) && this.activate(dest, client, message, false)) return;
+				this.fdBroker?.drop(client, message.serial);
 				this.returnError(client, message, 'ServiceUnknown', 'The name ' + dest + ' is unknown');
 			}
 		}
+		if (header(message, 'fds')) {
+			if (target && this.fdBroker?.deliver(client, target, message)) this.send(target, message);
+			else {
+				this.fdBroker?.drop(client, message.serial);
+				if (target) this.returnError(client, message, 'AccessDenied', 'UNIX file descriptor recipient is not authorized');
+			}
+			return;
+		}
 		this.broadcastMessage(message, !!target, true, target);
-		if (target) this.send(target, message);
+		if (target) {
+			if (message.type === method_return || message.type === error)
+				this.fdBroker?.returned(client, target, header(message, 'reply'));
+			this.send(target, message);
+		}
 		else if (dest === BUS && message.type === method_call) this.dispatch(client, message);
 	}
 	// filter_function (incoming): always overwrite a client-supplied sender.
-	filterFunction(client, message) {
+	filterFunction(client, message, grants = []) {
 		const rewritten = rewriteHeaders(message, { sender: client.id });
-		this.routeMessage(client, parseMessage(rewritten));
+		message = parseMessage(rewritten);
+		if (this.policy && !this.policy.send(client, message, this)) {
+			this.fdBroker?.rejectGrants(client, grants);
+			if (message.type === method_call) this.returnError(client, message, 'AccessDenied', 'Message denied by system bus policy');
+			return;
+		}
+		const count = header(message, 'fds') ?? 0;
+		if (count || grants.length) {
+			if (!client.fdNegotiated || !this.fdBroker?.receive(client, message, grants)) {
+				this.fdBroker?.rejectGrants(client, grants);
+				if (message.type === method_call) this.returnError(client, message, 'InvalidArgs', 'Invalid or unnegotiated UNIX file descriptor list');
+				return;
+			}
+		}
+		this.routeMessage(client, message);
 	}
 	// filter_function (outgoing): supply implicit sender and destination.
 	send(client, message) {
@@ -626,8 +664,13 @@ export class GDBusDaemon {
 		};
 		if (client.auth === 'begin') {
 			if (line === 'BEGIN') { client.auth = 'ready'; this.clientNew(client); }
-			else if (line === 'NEGOTIATE_UNIX_FD') send('ERROR "Unix FD passing not supported"');
-			else if (line === 'CANCEL' || line.startsWith('ERROR')) { client.auth = 'auth'; send('REJECTED EXTERNAL ANONYMOUS'); }
+			else if (line === 'NEGOTIATE_UNIX_FD') {
+				if (this.fdBroker && client.identity?.claimGrant) {
+					client.fdNegotiated = true;
+					send('AGREE_UNIX_FD');
+				} else send('ERROR "Unix FD passing not supported"');
+			}
+			else if (line === 'CANCEL' || line.startsWith('ERROR')) { client.auth = 'auth'; client.fdNegotiated = false; send('REJECTED EXTERNAL ANONYMOUS'); }
 			else send('ERROR "Unknown command"');
 			return;
 		}
@@ -638,13 +681,21 @@ export class GDBusDaemon {
 		else send('ERROR "Unknown command"');
 	}
 	// _g_dbus_daemon_wasm_add_stream / on_new_connection
-	accept(port, onClose = null, nativePort = false) {
-		const client = { port, stream: new ByteStream(), auth: 'nul', id: null, serial: 0, matches: [], closed: false, onClose, nativePort };
+	accept(port, onClose = null, nativePort = false, identity = null) {
+		const client = { port, stream: new ByteStream(), auth: 'nul', id: null, serial: 0, matches: [], closed: false, onClose, nativePort, identity, fdNegotiated: false, hello: false };
 		this.peers.add(client);
 		port.onmessage = ({ data }) => {
 			if (client.closed) return;
 			if (data === 'eof') { this.disconnect(client); return; }
 			try {
+				// Ancillary grants arrive with one complete message, never mixed
+				// with SASL or a partly buffered frame.
+				if (data?.bytes instanceof ArrayBuffer && Array.isArray(data.grants)) {
+					if (!this.fdBroker || client.auth !== 'ready' || client.stream.bytes.length)
+						throw Error('Unexpected D-Bus ancillary frame');
+					this.filterFunction(client, parseMessage(data.bytes), data.grants);
+					return;
+				}
 				if (!(data instanceof ArrayBuffer)) throw Error('Expected D-Bus stream bytes');
 				client.stream.push(data);
 				if (client.auth === 'nul' && client.stream.bytes.length) {
@@ -659,6 +710,7 @@ export class GDBusDaemon {
 				let message;
 				while ((message = client.stream.message())) this.filterFunction(client, message);
 			} catch (err) {
+				if (Array.isArray(data?.grants)) this.fdBroker?.rejectGrants(client, data.grants);
 				this.onError(err);
 				this.disconnect(client);
 			}

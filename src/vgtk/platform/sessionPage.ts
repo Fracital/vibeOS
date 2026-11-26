@@ -2,7 +2,6 @@
 // and uses the real desktop window manager. Worker models remain off-page.
 import { getWmHost } from '../../dom/wmHost';
 import {dispatchSessionAction} from '../../dom/nativeLaunchRouting';
-import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
@@ -10,6 +9,7 @@ import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
 import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
 import { NativeRpc, RpcTransfer } from './rpc';
 import {serveGuestPtys} from './ptyRpc';
+import {serveGuestCapture} from './captureRpc';
 import {serveWindowPicking} from './windowPickRpc';
 import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
@@ -22,7 +22,8 @@ import {floorCenteredPopup} from './popupPlacement';
 import { measureNaturalClient,measureInitialClient } from '../widgets/requisition';
 import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
-import type { DisplayHost } from '../display';
+import type { Allocation, DisplayHost } from '../display';
+import {desktopParentAllocation} from './transientPlacement';
 import {applyThemeScope,defaultThemeScope} from '../theme/scope';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
@@ -45,6 +46,7 @@ interface View {
 	geometry?:{width:number;height:number};
 	observer?:ResizeObserver;
 	children?:Set<()=>void>;
+	desktopParents?:Map<string,HTMLElement>;
 	initialRequisition?:{width?:number;height?:number;position?:GtkWindowPosition;parent?:DesktopWindow};
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
@@ -68,14 +70,18 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const mount=(kind:'dock'|'desktop',id:string,element:HTMLElement,monitor:string)=>{
 			applyThemeScope(element,view.themeScope);
 			const unmount=kind==='dock'?display.mountDock(id,element,monitor):display.mountDesktop(id,element,monitor);
-			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return unmount;
+			// A desktop controller has no DesktopWindow; its mounted holder
+			// is full-monitor geometry while the controller root is hidden.
+			if(kind==='desktop'&&element.parentElement)(view.desktopParents??=new Map()).set(monitor,element.parentElement);
+			const remove=()=>{if(kind==='desktop'&&view.desktopParents?.get(monitor)===element.parentElement)view.desktopParents.delete(monitor);unmount();};
+			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return remove;
 			const children=view.children??=new Set();
 			const entry={element,portId,frame:0,dispose(){
 				if(!shellMounts.delete(entry))return;
 				cancelAnimationFrame(entry.frame);
 				delete element.dataset.vgtkShellPainted;
 				children.delete(entry.dispose);
-				unmount();
+				remove();
 			}};
 			shellMounts.add(entry);children.add(entry.dispose);
 			// Only a mounted, laid-out surface after successful service startup
@@ -145,10 +151,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	// The default client size is a request, not permission to allocate
 	// below the widget's minimum. GTK negotiates after the child tree is
 	// constructed; do it before the first rendered native frame.
-	function mapPosition(position:GtkWindowPosition|undefined,width:number,height:number,parent?:DesktopWindow):ClientPosition|undefined{
+	function mapPosition(position:GtkWindowPosition|undefined,width:number,height:number,parent?:DesktopWindow,desktopParent?:Allocation):ClientPosition|undefined{
 		const display=getWmHost()?.display;if(!display)return;
 		const mapped=parent&&!parent.element.hidden&&!parent.element.classList.contains('vo-workspace-hidden')&&parent.content.getClientRects().length?parent.content.getBoundingClientRect():undefined;
-		return initialClientPosition(position,width,height,display.monitors(),display.activeMonitor(),mapped&&mapped.width>0&&mapped.height>0?mapped:undefined);
+		return initialClientPosition(position,width,height,display.monitors(),display.activeMonitor(),mapped&&mapped.width>0&&mapped.height>0?mapped:desktopParent);
 	}
 	function initialRequisition(view:View):void{
 		const request=view.initialRequisition,win=view.window;
@@ -204,7 +210,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				render(window){window.content.append(frame);},
 			});
 			if(view.window)win.setTransientFor(view.window);
-			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window));bindClientRequests(win,frame);
+			const display=getWmHost()?.display;
+			const active=display?.activeMonitor();
+			const desktopParent=!view.window&&display?desktopParentAllocation(
+				view.root,view.desktopParents,display.monitors(),active,
+			):undefined;
+			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window,desktopParent));bindClientRequests(win,frame);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
 		}catch(error){release();throw error;}
@@ -383,9 +394,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		return kernel?.pickWindow?.bind(kernel);
 	},pid=>!dead&&descriptors.has('taskmanager')&&new URLSearchParams(search).get('taskmanager-identify')==='1'&&processIds.get('taskmanager')===pid);
 	cleanups.push(()=>picking.dispose());
-	const ptys=serveGuestPtys(rpc,()=>bridge?.pty,pid=>!dead&&([...processIds.values()].includes(pid)||cliPids.has(pid)));
+	const livePid=(pid:number)=>!dead&&([...processIds.values()].includes(pid)||cliPids.has(pid));
+	const ptys=serveGuestPtys(rpc,()=>bridge?.pty,livePid);
+	const captures=serveGuestCapture(rpc,()=>bridge?.spawnCapture.bind(bridge),livePid);
+	cleanups.push(()=>captures.dispose());
 	cleanups.push(()=>{void ptys.dispose().catch(console.error);});
-	rpc.on('cli.finished',(pid:number)=>{if(cliPids.delete(pid)){void ptys.release(pid).catch(console.error);disposeView('cli:'+pid);}});
+	rpc.on('cli.finished',(pid:number)=>{if(cliPids.delete(pid)){captures.release(pid);void ptys.release(pid).catch(console.error);disposeView('cli:'+pid);}});
 	rpc.on('cli.error',(pid:number,message:string)=>console.error('Native CLI '+pid+': '+message));
 	cleanups.push(()=>cliPids.clear());
 	type ProcessKernel={
@@ -404,7 +418,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0])},{
 			onExit:(code,signal)=>{
 				if(registeredPid===undefined){earlyExit={code,signal};return;}
-				if(processIds.get(id)===registeredPid){logoutGrabs.release(id);processIds.delete(id);picking.release(registeredPid);void ptys.release(registeredPid).catch(console.error);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
+				if(processIds.get(id)===registeredPid){logoutGrabs.release(id);processIds.delete(id);picking.release(registeredPid);captures.release(registeredPid);void ptys.release(registeredPid).catch(console.error);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
 			},
 		});
 		registeredPid=pid;
@@ -443,6 +457,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		logoutGrabs.release(id);
 		processIds.delete(id);
 		picking.release(pid);
+		captures.release(pid);
 		await ptys.release(pid);
 		const kernel=requireBridge().kernel as ProcessKernel;
 		if(!kernel.unregisterPageProcess)throw Error('Native process unregister unavailable');
@@ -533,7 +548,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			const provider=getWindowStateProvider();
 			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
-			await rpc.call('initialize',[{...value.env},snapshot,{XDG_DATA_DIRS:nativeDataDirs},Boolean(wm&&getDesktop()),!!value.pty]);
+			await rpc.call('initialize',[{...value.env},snapshot,{},Boolean(wm&&getDesktop()),!!value.pty]);
 		},
 		async startService(id){
 			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);

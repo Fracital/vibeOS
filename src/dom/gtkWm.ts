@@ -38,6 +38,7 @@
 // resolved by the frame's identity callback (setGtkWmIdentity) when there is
 // one.
 import type { DesktopAPI, DesktopWindow } from './types';
+import {tryGrabKeyboard} from './xfwmKeyboardGrab';
 import { xfwmPlace, xfwmPlaceFrozen, frozenPlacementEnabled } from './xfwmBehavior';
 import type { PanelInsets } from './xfceLayout';
 import { xfconf } from './xfconf';
@@ -1648,6 +1649,8 @@ export function installGtkWm(host: GtkWmHost): { layoutChanged(): void } {
 	const pickWindow = (signal?: AbortSignal): Promise<GtkWmPick> => {
 		if (signal?.aborted) return Promise.resolve(null);
 		if (picking) return Promise.reject(new Error('Window pick already active'));
+		const unlock = tryGrabKeyboard('picker');
+		if (!unlock) return Promise.reject(new Error('Keyboard grab already active'));
 		picking = true;
 		return new Promise(resolve => {
 			const previous = document.activeElement;
@@ -1680,6 +1683,7 @@ export function installGtkWm(host: GtkWmHost): { layoutChanged(): void } {
 				signal?.removeEventListener('abort', cancel);
 				shield.remove();
 				picking = false;
+				unlock();
 				if (restore && previous instanceof HTMLElement && previous.isConnected)
 					previous.focus({ preventScroll: true });
 				resolve(result);

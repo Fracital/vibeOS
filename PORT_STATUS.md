@@ -155,3 +155,104 @@ and trusted Escape releases it in all four cells. Restoring HTML
 focus after an intentional panel menu closes is not changed here.
 Evidence .parity/dock-focus/{reference,baseline,baseline-html,fixed}-*.json.
 The actual JS Mousepad port must rerun its owner-side caret matrix.
+
+## WM window picker
+
+window.vibeosGtkWm.pickWindow(signal?: AbortSignal) returns the agreed
+GtkWmPick union (GTK surfaceId plus actual unique windowId, HTML
+windowId, or null). Kernel owner resolves the PID against its live
+registry. One crosshair shield covers GTK, HTML and sandboxed iframe
+clients, consumes selection input without raising the target, and
+restores the prior focus when done. Desktop/panel/no owner return null.
+Escape, abort, pre-abort and document loss cancel; concurrent requests
+reject. No guest PID inference or new dependencies.
+Trusted smoke-pick-window.mjs: all four C1/C2/F1/F2 cells, 40/40
+selection/cancellation checks, zero leaked client events (including
+sandbox iframe), restored focus and ordinary input after cleanup.
+Evidence .parity/pick-window/{chromium,firefox}-{1,2}x.json.
+Full kernel/CLI PID integration is owned by native-port-plan-2.
+
+## Initial GTK client position / centering
+
+Frozen C1/C2 Broadway trace at 1280x800: expanded Appfinder creates
+(100,100,580,422) and shows without a position request; WM places frame
+at (350,174). Collapsed creates 580x100/116, explicitly moves its
+client to (350,350/342), then maps; frame lands at (350,320/312).
+Moved Mousepad parent client at (160,115,640,480) sends Go To client
+position (336,293), size 288x124; frame lands at (336,263).
+Evidence .parity/center-hints/reference-chromium-{1,2}x-1280.json.
+
+DesktopWindow.setSize accepts {initial:true,clientPosition:{x,y}}
+in viewport client coordinates. The WM subtracts measured frame
+insets and windows-layer origin, bypasses smart placement, and
+constrains the frame. Without the position, initial placement uses
+the final frame size. Legacy frame-center hint remains supported.
+No new position enum or application-specific WM offsets.
+The vgtk owner computes CENTER / CENTER_ON_PARENT from requisition
+and mapped parent and forwards the explicit position when GTK moves.
+No move for unpositioned expanded Appfinder / Notifyd.
+
+Candidate geometry tests C1/C2/F1/F2 at 1280x800 match expanded,
+collapsed and moved-parent reference coordinates; clamp, undecorated
+window and subsequent resize checks pass. At 1024x768, all four cells
+match Notifyd owner reference client (147,99,730,600), after
+provisional client width 550. Boot candidate at 1280 then resize.
+Reference 1024 direct boot fails C1/F1 (native shell timeout even
+fresh browser); Firefox Go To dialog times out at both DPRs. Logs:
+.parity/center-hints/trace-{c,f}-1-1024.log and
+trace-f-{1,2}-1280.log. Fresh Notifyd trace unavailable; use
+port-notifyd-integration/.parity/notifyd-session-pixel/summary.json
+owner-recorded coordinates, as approved. These are geometry fixtures,
+not pixel parity of the JS ports; owner-side exact RGBA reruns needed.
+Candidate logs and records: .parity/center-hints/candidate-*.json.
+Explicit upstream-placement selector also passes all eight geometry
+cells. The unpositioned default oracle is not asserted for that
+selector; compatibility frame center uses its workarea. Evidence:
+.parity/center-hints/upstream/candidate-*.json.
+
+## Logout keyboard ownership
+
+Page WM provider tryGrabLogoutKeyboard(target) implements the mapped hidden
+probe and mapped dialog contract from 45c7398d logoutHost.ts. The owner
+lock is exclusive with window picking, keyboard Move/Resize, cycling
+and shortcut capture. Normal key delivery to the dialog remains intact;
+outside focus attempts are redirected, WM accelerators are suspended,
+and the idempotent release restores the prior connected focus target.
+This is page-local ownership, not an OS or browser-reserved key grab.
+The worker/session lifecycle is owned by port-session.
+
+Strict TS and diff-check pass. tooling/smoke-native-wm-contracts.mjs
+uses the real lite desktop and trusted Alt+F4; 15/15 checks each in
+C1/C2/F1/F2 (60/60), including contention, unmapped rejection, child
+focus, focus guard, picker rejection, hidden mounted probe and release.
+Chromium required Page.bringToFront; the initial background-page fixture
+failed focus event delivery. Firefox's BiDi expression needed an IIFE.
+Evidence .parity/native-wm-contracts/{chromium,firefox}-{1,2}x.json.
+These are WM contract tests, not logout-dialog RGBA captures.
+
+## GTK client geometry hints
+
+DesktopWindow.setGeometryHints and WindowSpec.geometryHints implement the
+d001b285 structural provider. Snap requested logical client dimensions to
+base + integral increments, then enforce minimum; subtract actual frame
+extents before constraining and add them back before placement. Workarea
+fit takes precedence if a minimum cannot fit. Initial size is constrained
+before the frozen placement decision; explicit clientPosition remains
+authoritative (fa82d4a9). Native host must compute centered explicit
+positions from the constrained client size if that size changes. Pointer
+resize preserves the opposite edge and uses the grid; keyboard resize
+uses an integral number of increments per xfwm4 moveresize.c. Maximize
+and tile keep their existing workarea sizing.
+
+Unit tests 3/3; strict TS and diff-check pass. Real WM geometry fixture
+(tooling/smoke-wm-geometry-hints.mjs, lite server, starting-native-shell
+state event to exercise display-root placement, viewport 1280x850) passes
+C1/C2/F1/F2. All four: base 73x122, min 113x141, inc 10x19, final initial
+request 821x489 -> client 813x483, frame 813x513 at (234,169), matching
+the frozen terminal recorded geometry. Trusted corner drag -> 903x540,
+left-edge drag -> 113x540 with right edge unchanged, min 113x141,
+explicit client position (100,150), trusted keyboard resize -> 823x502,
+dynamic hints and clearing pass. Provisional legacy openWindow dimensions
+are not the final client request; the host completes initial configure
+via setSize before paint. Evidence .parity/geometry-hints/{chromium,firefox}-{1,2}x.json.
+These are geometry fixtures, not a registered-terminal RGBA rerun.

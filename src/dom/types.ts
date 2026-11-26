@@ -1,4 +1,5 @@
 import type { WindowApplicationIdentity } from './windowIdentity';
+import type {ClientGeometryHints} from './xfwmGeometry';
 
 export interface DesktopWindow {
 	element: HTMLElement;
@@ -8,7 +9,10 @@ export interface DesktopWindow {
 	setIcon(icon: string): void;
 	// moves the window to another taskbar group (the application id)
 	setAppId(appId: string, identity?: WindowApplicationIdentity): void;
-	setSize(width: number, height: number, options?: {initial?: boolean}): void;
+	// Initial configure may include an explicit viewport client position.
+	// Width and height are still outer frame dimensions.
+	setSize(width: number, height: number, options?: {initial?: boolean; clientPosition?: {x: number; y: number}}): void;
+	setGeometryHints(hints?: ClientGeometryHints): void;
 	focus(): void;
 	minimize(): void;
 	toggleMaximize(): void;
@@ -32,6 +36,7 @@ export interface WindowSpec extends WindowApplicationIdentity {
 	height?: number;
 	minWidth?: number;
 	minHeight?: number;
+	geometryHints?: ClientGeometryHints;
 	position?: 'center';
 	x?: number;
 	y?: number;

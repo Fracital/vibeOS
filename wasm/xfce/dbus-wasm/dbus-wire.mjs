@@ -255,9 +255,12 @@ function writeHeader(w, type, flags, serial, fields) {
 }
 
 export function makeMessage({ type, flags = 0, serial, fields = {}, signature = '', values = [], little = true, emptySignature = false }) {
-	const map = new Map(Object.entries(fields).filter(([, value]) => value != null)
+	const map = new Map(Object.entries(fields).filter(([key, value]) => key !== 'fds' && value != null)
 		.map(([key, value]) => [FIELD[key], { signature: fieldTypes[FIELD[key]], value }]));
 	if (signature || emptySignature) map.set(FIELD.signature, { signature: 'g', value: signature });
+	// GDBus attaches the GUnixFDList after setting the body/signature.
+	// The insertion order affects GLib's hash table iteration.
+	if (fields.fds != null) map.set(FIELD.fds, { signature: 'u', value: fields.fds });
 	const w = new Writer(little), start = writeHeader(w, type, flags, serial, map);
 	types(signature).forEach((sig, i) => w.value(sig, values[i]));
 	w.view.setUint32(4, w.pos - start, little);

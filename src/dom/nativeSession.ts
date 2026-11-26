@@ -793,7 +793,9 @@ export async function openNativeSessionApp(api: DesktopAPI, app: NativeSessionAp
 	}
 	try {
 		const environment={XDG_DATA_DIRS:nativeDataDirs};
-		if (session.replacesNative?.(app.argv[0]) && await session.launchNative?.(app.argv,environment)) return true;
+		// The native port inherits the actual guest XDG environment. The
+		// extra vibeOS catalog directories belong to the legacy launcher only.
+		if (session.replacesNative?.(app.argv[0]) && await session.launchNative?.(app.argv)) return true;
 		const { pid } = session.spawn(app.argv, { env: environment, desktopId: nativeKernelFeaturesWanted() ? app.identity.desktopId : undefined });
 		// a program that fails at its start says so in a vibeOS window
 		const remove = session.onExit((exit) => {

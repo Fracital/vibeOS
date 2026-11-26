@@ -25,7 +25,10 @@ function installStructureStyles(document: Document): void {
 	// while longer models extend the scrollable content.
 	sheet.textContent = `
 		[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }
+		img[data-vgtk-pixbuf-painted="symbolic"] {clip-path:inset(100%);}
 		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
+		.g-text[data-vgtk-textview-caret-suppressed] {caret-color:transparent!important}
+		.g-textview > .vgtk-textview-caret[hidden] {display:none!important}
 		.g-entry > input[data-vgtk-empty-caret] {caret-color:transparent!important}
 		.g-entry > .vgtk-entry-caret[hidden],.g-entry:not(:has(> input:focus)) > .vgtk-entry-caret,.backdrop .g-entry > .vgtk-entry-caret {display:none!important}
 		.g-scrolledwindow:has(> .g-treeview) { display: flex; flex-direction: column; align-items: stretch; }

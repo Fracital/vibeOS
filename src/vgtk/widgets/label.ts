@@ -112,7 +112,7 @@ export class GtkLabel extends GtkWidget {
 		if(!this.content.querySelector('a')&&!this.getProperty('selectable')&&!this.getProperty('angle')&&chars<0&&maxChars<0){
 			const modes:Record<string,number>={none:0,start:1,middle:2,end:3};
 			paintPangoText(this.content,{description:font,markup,markupText:markup?text:undefined,singleParagraph:!wrap&&!this.content.textContent?.includes('\n'),ellipsize:modes[ellipsize]??0,
-				naturalWidth:!wrap&&ellipsize==='none',naturalHeight:!wrap&&ellipsize==='none',xalign:this.getProperty<number>('xalign'),yalign:this.getProperty<number>('yalign')});
+				inkOverhang:true,naturalWidth:!wrap&&ellipsize==='none',naturalHeight:!wrap&&ellipsize==='none',xalign:this.getProperty<number>('xalign'),yalign:this.getProperty<number>('yalign')});
 		}
 	}
 	private updateEmptyAllocation():void{

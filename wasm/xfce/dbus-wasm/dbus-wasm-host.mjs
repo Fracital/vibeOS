@@ -65,7 +65,7 @@ async function compileOnce(wasmUrl) {
 // persist: { mount: '/home/xfce/.config', nodeDir: '/abs/host/dir' } in Node
 // (NODEFS) or { mount, idb: true } in a browser (IDBFS, synced to IndexedDB).
 export function startProcess(factory, options) {
-	const { router, name, wasmUrl, args = [], env = {}, persist = null, onLine = null } = options;
+	const { router, name, wasmUrl, args = [], env = {}, persist = null, onLine = null, fdTransport = null } = options;
 	const bridges = new Map();
 	const lines = [];
 	const listeners = new Set();
@@ -117,7 +117,7 @@ export function startProcess(factory, options) {
 
 	const dbusWasm = {
 		connect(bus, id, inFd) {
-			const port = router.connect(bus);
+			const port = router.connect(bus, bus === 'system' ? { guestIdentity: fdTransport?.identity } : undefined);
 			if (!port) return -1;
 			attach(id, port, inFd);
 			return 0;
@@ -147,6 +147,23 @@ export function startProcess(factory, options) {
 			};
 			router.registerBus(bus, busAccept);
 		},
+	};
+
+	// Only a trusted host that supplies a retained-FD exporter exposes this
+	// capability to GDBus. The exporter must synchronously retain all
+	// descriptions before the GUnixFDList is released.
+	if (fdTransport) dbusWasm.outputWithFds = (id, bytes, fds) => {
+		const bridge = bridges.get(id);
+		if (!bridge || bridge.outDone) return -1;
+		try {
+			const grants = fdTransport.exportFds(mod, id, fds);
+			if (!Array.isArray(grants) || grants.length !== fds.length) return -1;
+			bridge.port.postMessage({ bytes: bytes.buffer, grants }, [bytes.buffer]);
+			return 0;
+		} catch (error) {
+			emit('stderr', 'FD export: ' + error.message);
+			return -1;
+		}
 	};
 
 	const syncPersist = () =>

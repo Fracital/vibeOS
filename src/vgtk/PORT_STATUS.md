@@ -182,6 +182,15 @@ real-session exact-pixel passes.
   with owners. Local commits only.
 
 - Panel label and terminal scrollbar: generic GtkButton child allocation floors half-pixel placement, both panel titles y4.5 to y4 in C1/C2/F1/F2 isolated guest-Pango fixture; text RGBA still non-exact (Applications C1 430/1760, C2 1050/7040, F1 433/1760, F2 1050/7040; action C1 683/1920, C2 2006/7680, F1 638/1920, F2 2006/7680). No title-specific offsets. GtkScrollbar synchronous GTK requisition 15px with Adwaita right class, Cairo solid padding-box rounded thumb: unoccluded frozen terminal scrollbar x798 y25 w15 h447 exact C1/F1 0/6705, C2/F2 0/26820. The terminal resize grip overlaps y472 onward and is not part of the standalone scrollbar comparison. Explicit live adjustment and grip are terminal-owner integration. 122/122 units, 281/281 browser smoke on final implementation; evidence `.parity/panel-label-fixture/`.
+- GtkBox integer surplus regression: taskmanager pinned process-count status fixture natural widths 56/81, parent width 192, spacing16. GTK 39px surplus allocation 20/19, candidate fractional 19.5/19.5 before; after correction child slots 76/100, process text origin x101, C1 dark glyph bounds x102–181 match reference (previous x101–180). Generic equal-minimum/natural expanding non-filling case, no app CSS. Text region still non-exact C1 501/1649 C2 1222/6596 F1 503/1649 F2 1222/6596; full taskmanager owner recapture pending. Browser smoke 283/283 each. Evidence `.parity/status-box-fixture/`.
+
+
+
+## Symbolic FORCE_SIZE and TextView caret (2026-11-26, 17:08Z)
+
+- `06f28b05` applies GtkIconTheme's symbolic palette weights and alpha after FORCE_SIZE scaling, with current theme color in the composition cache key. `ae196d5f` waits for the actual scaled responsive image candidate after Firefox's decode-request race. Frozen Settings icon (16x27 logical allocation), C1/F1 0/432, C2/F2 0/1728; dynamic tint verified. The 2x fixture uses the actual 32px guest icon; the worker's DPR-appropriate source lookup remains an app-owner integration gate. Existing non-symbolic FORCE_SIZE raw and composited oracles remain exact: C1/F1 0/1936, C2/F2 0/7744. Evidence `.parity/symbolic-force/`.
+- `6c8868fb` uses the guest text node's actual font, Pango cursor rectangles, GTK insertion stem and TextView-specific blink phases, CSS caret color/aspect ratio, settings and focus/selection/composition gates. Frozen Mousepad empty editor region x1 y28 w32 h24: C1/F1 0/768, C2/F2 0/3072 with both the private raw cursor oracle and unchanged shipping Pango artifact. Cursor at x3 y28 1x17 logical, RGB13,13,13; read-only key navigation, selection, focus loss, nonempty UTF-8 insertion with raw oracle pass. The existing shipped bridge has measured empty-layout support only; nonempty editing retains native caret pending the TypeScript Pango cursor provider. Conditional VGTK_TEXT_CURSOR_ORACLE export is test-only, not a shipped WASM surface expansion. Styled-paragraph and split-cursor layout remain incomplete; full Mousepad capture and WM focus holder remain owner integrations. Evidence `.parity/textview-caret/`.
+- 127/127 unit tests, strict CJS/ESM/platform TypeScript, 283/283 Chromium and Firefox smoke. No app-side edits or push.
 
 ## Verified results and blockers
 
@@ -8392,3 +8401,18 @@ Source unavailable at pinned path: not done.
 
 
 Total mechanically identified definitions: 7700. All not done.
+
+### Provisional GtkWindow geometry (2026-11-26)
+
+- GTK pre-map geometry is queried from the actual child requisition and a temporary themed decoration/default-headerbar measurement tree. GtkWindow.getProvisionalGeometry() provides contentRequisition/contentAllocation/windowAllocation/csd/windowRequisition; GtkWindow.setDefaultSize() preserves the content-coordinate request and getComputedGeometryHints() exposes the GTK requisition clamp separately from the native WM ABI. No extra visible CSD frame is mounted. The existing WM owns actual mapped geometry.
+- Staged Adwaita resource and frozen guest Pango fixture: all four logical cells C1/C2/F1/F2 agree with the original terminal-screen trace: child 291x71, provisional GTK allocation 343x160, CSD 52x89; terminal client derivation base 73x122, inc 10x19, min 113x141, default request 821x489. GTK internal CSD-inclusive request 873x578 is not the host client request; the WM constrains 821x489 to 813x483. No terminal dimensions in the shared implementation. Unit 130/130, browser smoke 289/289 each, strict TS passed. Full terminal integration and RGBA gate remain owner work. Evidence .parity/window-csd/.
+
+### Adjustment-backed scrollbar placement (2026-11-26)
+
+- The interim standalone placement seam in e5ff1a9a is superseded. GtkScrolledWindow owns placement and internal GtkScrollbar gadgets for GtkScrollable children (get/set Hadjustment and Vadjustment); the child owns logical units. setPlacement()/unsetPlacement() follow GTK corner/RTL side mapping. Non-overlay bars consume their themed requisition including scrollbar spacing, automatic policy follows the child adjustment range, and DOM scroll extents never overwrite logical adjustments. Adjustment replacement and detachment preserve external ownership. The existing DOM child path is retained; the independent logical overlay path currently lacks full GTK fade and junction painting.
+- Terminal-shaped packed fixture with actual Adwaita CSS: preferred width 15, root x798 width15, trough x799 width14, slider x798 width16 height460, Cairo padding-box thumb 8x452 logical. Settled RGBA match against the unobscured frozen prompt scrollbar region x798 y25 w15 h447: C1/F1 0/6705, C2/F2 0/26820. The resize-grip overlap is not part of this widget-only comparison. First capture was mid-transition; settled captures pass. Evidence .parity/scrollbar-placement/. Revalidated through the GtkScrolledWindow + GtkScrollable fixture, not a standalone range with manually assigned classes: same four exact counts, unit 131/131, browser smoke 301/301 each, strict TS passed. Terminal must pack a GtkScrollable VTE child into the scrolled window and supply the corner derived from its scrollbar setting; full application capture remains owner work.
+
+### GtkLabel ink clip (2026-11-26)
+
+- GtkLabel paints the union of logical allocation and translated Pango ink extents, following gtk_label_size_allocate, without enlarging its requisition. Opaque compositing extends only within a known solid background; overflow-clipped labels retain their existing clip.
+- Terminal menubar fixture uses real guest Pango and staged Adwaita, matches frozen raw RGBA in C1/C2/F1/F2: 0/20325, 0/81300, 0/20325, 0/81300 (before 4/6/4/6, negative-bearing T). All 132 units and strict TS passed; evidence .parity/menubar-ink/. Full application capture remains terminal owner work.

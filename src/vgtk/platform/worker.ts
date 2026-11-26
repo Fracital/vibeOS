@@ -3,6 +3,7 @@
 import {startCliWire,type NativeCliInit} from './cliWire';
 import { NativeRpc } from './rpc';
 import {guestPtyClient} from './ptyRpc';
+import {guestCaptureClient} from './captureRpc';
 import { loadRegistry } from './registry';
 import { NativePortRuntime, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
 import { NativeBus } from './bus';
@@ -21,7 +22,7 @@ import {GResource} from '../theme/gresource';
 import {LiveTheme} from '../theme/liveTheme';
 import type {RootScreenshot} from './rootWindow';
 import type { PlatformServices } from './index';
-import type { NotificationEvent, SessionActions, ThumbnailService } from './types';
+import type { NotificationEvent, SessionActions, ThumbnailService, SpawnCaptureOptions } from './types';
 
 const endpoint=self as unknown as ConstructorParameters<typeof NativeRpc>[0];
 const rpc=new NativeRpc(endpoint);
@@ -93,6 +94,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	};
 	cleanups.push(()=>{for(const entry of processThemes.values())entry.theme.dispose();processThemes.clear();});
 
+	const captures=guestCaptureClient(rpc);cleanups.push(()=>captures.dispose());
 	const ptys=ptyAvailable?guestPtyClient(rpc):undefined;
 	if(ptys)cleanups.push(()=>ptys.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
@@ -107,6 +109,11 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		return rpc.call<number>('guest.spawn',[argv,options]);
 	};
 	const desktopSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...desktopEnvironment,...options?.env}});
+	const capture=(pid:number,processEnv:Readonly<Record<string,string>>)=>(argv:string[],options?:SpawnCaptureOptions)=>{
+		// A singleton GUI controller cannot supply kernel pipe output.
+		if(registry?.route(search,argv)==='gui')return Promise.reject(Error('Native GUI capture requires a CLI process'));
+		return captures.scoped(pid)(argv,{...options,env:{...processEnv,...options?.env}});
+	};
 	const statusIcons=new GuestStatusIcons(bus);
 	cleanups.push(()=>statusIcons.dispose());
 	const session:SessionActions={
@@ -130,7 +137,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			};
 		},
 		launcher:{
-			spawn:desktopSpawn,
+			spawn:desktopSpawn,spawnCapture:capture(0,desktopEnvironment),
 			waitForExit:pid=>rpc.call<number>('guest.waitForExit',[pid],[],null),
 			async launch(entry,options){
 				let argv=desktopExec(entry,options);
@@ -172,7 +179,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			const garcon=new GuestGarcon(fs,processEnv);
 			const scopedSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...processEnv,...options?.env}});
 			const launcher:PlatformServices['launcher']={
-				spawn:scopedSpawn,waitForExit:shared.launcher.waitForExit,
+				spawn:scopedSpawn,spawnCapture:capture(pid,processEnv),waitForExit:shared.launcher.waitForExit,
 				async launch(entry,options){
 					let argv=desktopExec(entry,options);
 					if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
@@ -180,7 +187,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 				},
 				async openUri(uri){await scopedSpawn(['xfce-open',uri]);},
 			};
-			return {services:{...shared,fs,env:processEnv,garcon,launcher,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
+			return {services:{...shared,fs,env:processEnv,garcon,launcher,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();captures.release(pid);void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
 		},
 		unregisterProcess:async(id,pid,code,signal)=>{try{await rpc.call<void>('process.unregister',[id,pid,code,signal]);}finally{await dropTheme(id);}},
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),

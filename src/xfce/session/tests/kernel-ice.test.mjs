@@ -39,3 +39,16 @@ test('native ICE listener routes bytes and closes without a wasm manager PID', a
 		off();
 	}
 });
+
+test('ICE connection closes its transport and owner even if client cleanup throws',async()=>{
+	const {IceConnection}=await import('../ice-layer.ts');
+	const events=[];
+	const stream={send(){},onData(){return()=>events.push('offData');},onClose(){return()=>events.push('offClose');},close(){events.push('stream');}};
+	const sm={manager:{closeConnection(client){events.push(client);throw Error('cleanup failed');}}};
+	const connection=new IceConnection(stream,sm,'guest',new Uint8Array(16),()=>events.push('owner'));
+	// Test the post-authentication close branch using its owned client.
+	const client={id:'authenticated'};connection.client=client;
+	assert.throws(()=>connection.close(),/cleanup failed/);
+	connection.close();
+	assert.deepEqual(events,['offData','offClose',client,'stream','owner']);
+});

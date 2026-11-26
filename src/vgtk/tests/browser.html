@@ -82,12 +82,36 @@ try {
 	assert(scrollbar.slider.getBoundingClientRect().width===50&&scrollbar.slider.style.left==='0px','horizontal GtkScrollbar allocates same logical page fraction');
 	scrollbar.destroy();another.setValue(75);assert(another.getValue()===75,'GtkScrollbar does not dispose supplied adjustment');
 	adjustment.dispose();another.dispose();scrollbarTheme.remove();
-	const adwaita=document.createElement('style');adwaita.textContent='.g-scrollbar.right{background:#cecece;border-left:1px solid #cdc7c2}.g-scrollbar.right .g-slider{min-width:8px;min-height:40px;margin:-1px;border:4px solid transparent;border-radius:10px;background-clip:padding-box;background-color:#7e8182}';document.head.append(adwaita);
-	const full=new GtkAdjustment({lower:0,upper:24,'page-size':24});const themed=new GtkScrollbar({visible:true,orientation:'vertical',adjustment:full});themed.addCssClass('right');themed.element.style.height='458px';root.append(themed.element);
-	assert(themed.getPreferredWidth().minimum===15&&themed.getPreferredWidth().natural===15,'Adwaita scrollbar synchronous requisition includes negative margin and side border');
+	const adwaita=document.createElement('style');adwaita.textContent='.g-scrolledwindow{--vgtk-scrolledwindow-scrollbar-spacing:0px}.g-scrollbar{background:#cecece}.g-scrollbar.right{border-left:1px solid #cdc7c2}.g-scrollbar.left{border-right:1px solid #cdc7c2}.g-scrollbar .g-slider{min-width:8px;min-height:40px;margin:-1px;border:4px solid transparent;border-radius:10px;background-clip:padding-box;background-color:#7e8182}';document.head.append(adwaita);
+	const full=new GtkAdjustment({lower:0,upper:24,'page-size':24});
+	const standalone=new GtkScrollbar('vertical',full);standalone.show();root.append(standalone.element);
+	assert(standalone.getPreferredWidth().natural===14&&!standalone.element.classList.contains('right')&&!standalone.setPlacement,'standalone GtkScrollbar has no placement border or placement API');standalone.destroy();
+	class LogicalChild extends GtkWidget {
+		getHadjustment(){return this.h??null} getVadjustment(){return this.v??null}
+		setHadjustment(a){this.h=a} setVadjustment(a){this.v=a}
+	}
+	const scrollHost=new GtkScrolledWindow({visible:true,'overlay-scrolling':false,'hscrollbar-policy':'never','vscrollbar-policy':'always','propagate-natural-width':true,'propagate-natural-height':true,vadjustment:full});
+	Object.assign(scrollHost.element.style,{width:'813px',height:'458px'});
+	const drawing=new LogicalChild({visible:true,'width-request':272,'height-request':40});scrollHost.add(drawing);root.append(scrollHost.element);
+	const themed=scrollHost.getVscrollbar();
+	assert(drawing.getVadjustment()===full&&themed.getAdjustment()===full&&drawing.getHadjustment()===scrollHost.getHadjustment(),'GtkScrollable shares scrolled-window adjustments');
+	assert(scrollHost.getPreferredWidth().natural===287&&themed.getPreferredWidth().minimum===15,'scrolled-window requisition adds actual themed scrollbar width');
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+	assert(full.getProperty('upper')===24&&full.getProperty('page-size')===24,'logical adjustment must not be replaced by DOM pixel extents');
 	const thumb=themed.slider.querySelector('canvas');assert(thumb?.width===8*devicePixelRatio&&thumb?.height===452*devicePixelRatio,'Adwaita full-page scrollbar paint uses GTK inner padding box');
-	themed.destroy();full.dispose();adwaita.remove();
+	const outer=themed.element.getBoundingClientRect(),hostRect=scrollHost.element.getBoundingClientRect(),troughRect=themed.trough.getBoundingClientRect(),sliderRect=themed.slider.getBoundingClientRect();
+	assert(outer.x-hostRect.x===798&&outer.width===15&&troughRect.x-outer.x===1&&troughRect.width===14&&sliderRect.x===outer.x&&sliderRect.width===16,'GtkScrolledWindow includes the GTK placement border: '+[outer.x-hostRect.x,outer.width,troughRect.x-outer.x,troughRect.width,sliderRect.x-outer.x,sliderRect.width]);
+	scrollHost.setPlacement('top-right');assert(themed.element.classList.contains('left')&&!themed.element.classList.contains('right')&&themed.element.getBoundingClientRect().x===hostRect.x,'GtkScrolledWindow placement changes side and allocation');
+	scrollHost.element.dir='rtl';scrollHost.getPreferredWidth();assert(themed.element.classList.contains('right')&&!themed.element.classList.contains('left')&&themed.element.getBoundingClientRect().right===hostRect.right,'GtkScrolledWindow placement flips in RTL');
+	scrollHost.element.dir='ltr';scrollHost.unsetPlacement();scrollHost.setProperty('vscrollbar-policy','automatic');
+	assert(!themed.getProperty('visible')&&scrollHost.getPreferredWidth().natural===287,'automatic hidden scrollbar remains in GTK requisition');
+	full.setProperty('upper',48);assert(themed.getProperty('visible'),'automatic scrollbar uses logical adjustment range');
+	const replacement=new GtkAdjustment({upper:60,'page-size':20});scrollHost.setVadjustment(replacement);
+	assert(drawing.getVadjustment()===replacement&&themed.getAdjustment()===replacement,'replacing scrolled adjustment updates child and range');
+	scrollHost.setProperty('vscrollbar-policy','never');assert(!themed.getProperty('visible')&&scrollHost.getPreferredWidth().natural===272,'never policy removes scrollbar requisition');
+	scrollHost.remove(drawing);assert(drawing.getVadjustment()===null&&drawing.getHadjustment()===null&&!scrollHost.getVscrollbar(),'removing GtkScrollable detaches adjustments and internal bars');
+	drawing.destroy();scrollHost.destroy();replacement.setValue(12);assert(replacement.getValue()===12,'GtkScrolledWindow does not dispose external adjustments');
+	full.dispose();replacement.dispose();adwaita.remove();
 	}
 	{
 	const host=document.createElement('div');Object.assign(host.style,{width:'360px',height:'200px',font:'13px/17px sans-serif'});root.append(host);
@@ -103,6 +127,12 @@ try {
 	assert(l.top-p.top===4&&l.height===17,'GtkBox centered cross-axis allocation floors 4.5 to 4: '+[l.top-p.top,l.height]);
 	const centeredButton=new GtkButton({visible:true,label:'Title'});Object.assign(centeredButton.element.style,{position:'absolute',top:'0',height:'24px',padding:'0',border:'1px solid transparent',font:'13px/17px sans-serif'});host.append(centeredButton.element);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 	assert(centeredButton.element.firstElementChild.getBoundingClientRect().top-centeredButton.element.getBoundingClientRect().top===4,'GtkButton centers odd label in integer allocation');centeredButton.destroy();
+	const expanding=new GtkBox({visible:true,orientation:'horizontal',spacing:16});expanding.element.style.width='192px';host.append(expanding.element);
+	const first=new GtkWidget({visible:true,'width-request':56}),second=new GtkWidget({visible:true,'width-request':81});first.element.style.width='56px';second.element.style.width='81px';expanding.packStart(first,true,false);expanding.packStart(second,true,false);
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===100,'GtkBox distributes odd integer expansion remainder to first child: '+[first.element.getBoundingClientRect().width,second.element.getBoundingClientRect().width]);
+	expanding.element.style.width='193px';await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===101,'GtkBox resets expansion weights after resize');expanding.destroy();
 	label.setProperty('valign','fill');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 	assert(label.element.getBoundingClientRect().height===26&&label.element.firstElementChild.getBoundingClientRect().top-label.element.getBoundingClientRect().top===4,'GtkLabel content centers with integer floor inside FILL allocation');
 	borderBox.setBorderWidth(6);assert(entry.element.getBoundingClientRect().width===348,'GtkContainer dynamic border width');
@@ -635,6 +665,21 @@ try {
 	explicitWindow.setGeometryHints();
 	assert(windowGeometryRequest(explicitWindow.element).hints===undefined,'GtkWindow clears geometry hints explicitly');
 	explicitWindow.destroy();
+	const csdTheme=await new ThemeEngine({readText:async()=> 'decoration { margin:5px; padding:2px; border:1px solid black; box-shadow: 0 2px 3px 1px rgba(0,0,0,0.5); } headerbar.default-decoration { min-height:30px; padding:3px; border-bottom:1px solid black; }',resolveUrl:async p=>p}).compile('/csd.css','provisional-window-test');
+	const csdStyle=document.createElement('style');csdStyle.textContent=csdTheme.css;document.head.append(csdStyle);
+	const csdHost=document.createElement('div');csdHost.className='provisional-window-test';root.append(csdHost);
+	const csdWindow=new GtkWindow({visible:true,title:'Test',resizable:false});
+	const csdChild=new GtkWidget({visible:true,'width-request':300,'height-request':90});csdWindow.add(csdChild);csdHost.append(csdWindow.element);
+	const provisional=csdWindow.getProvisionalGeometry();
+	assert(provisional.csd.width===24&&provisional.csd.height===61,'GtkWindow themed shadow and header requisition: '+JSON.stringify(provisional));
+	assert(provisional.windowAllocation.width===324&&provisional.windowAllocation.height===151&&provisional.contentAllocation.width===300&&provisional.contentAllocation.height===90,'GtkWindow provisional GTK allocation from child requisition');
+	csdWindow.setDefaultSize(400,200);
+	const explicitCsd=csdWindow.getProvisionalGeometry();
+	assert(explicitCsd.windowAllocation.width===424&&explicitCsd.windowAllocation.height===261,'GTK default size includes CSD only in logical allocation');
+	assert(measureInitialClient(csdWindow.element).width===400&&measureInitialClient(csdWindow.element).height===200,'native host initial size remains content-only');
+	assert(!csdHost.querySelector('.g-decoration,.g-headerbar'),'GtkWindow provisional CSD does not mount another visible frame');
+	csdWindow.setProperty('decorated',false);assert(csdWindow.getProvisionalGeometry().csd.width===0&&csdWindow.getProvisionalGeometry().csd.height===0,'undecorated GtkWindow excludes CSD');csdWindow.destroy();csdHost.remove();csdStyle.remove();
+
 
 	const msgDialog=new GtkMessageDialog({text:'Question',buttons:'yes-no',modal:true,visible:true});
 	root.append(msgDialog.element);msgDialog.present();
