@@ -301,3 +301,41 @@ CENTER contrast: y99 versus y84 respectively in all four cells,
 same 730x600 dimensions. Owner correction landed e6ffcae0 on
 claude/port-notifyd; application-level recapture remains owner-side.
 Evidence .parity/wm-followup/geometry-fixture.log.
+
+## Follow-up: terminal and Mousepad rounded client corners
+
+Read-only registered Terminal stage (port-terminal/.parity/registered-1711/dist)
+vs frozen prompt frame captures; 1280x850, frame 813x513 at (234,169).
+The two 12-logical-pixel corner boxes have the following raw RGBA mismatch
+counts, not normalized or shifted:
+
+| variant | C1 L/R | C2 L/R | F1 L/R | F2 L/R |
+| --- | --- | --- | --- | --- |
+| baseline | 15/16 | 30/30 | 15/15 | 29/30 |
+| root identity opacity filter | 0/0 | 0/0 | 0/0 | 0/0 |
+| root identity mask | 0/0 | 0/0 | 15/15 | 29/30 |
+| root translateZ / will-change:opacity | 15/0 | 30/0 | 15/15 | 29/30 |
+| rounded clip-path, holder, isolation, outer hidden | 15/16 | 30/30 | 15/15 | 29/30 |
+
+The root filter changes menu-bar mismatches from 4/6/4/6 to
+1297/4185/1687/4833 against the same frozen capture. It cannot ship.
+The original reference is one GTK canvas clipped by the rounded content
+boundary; native DOM paints multiple opaque backgrounds/descendants
+through that boundary. The identity filter proves grouping all client
+paint before applying the parent antialiased clip makes the corner exact
+in both engines, but introduces a different text antialiasing path.
+The mask/layer variants are engine-dependent and not solutions. Removing
+root/window backgrounds, clipping the root, and grouping only the stack,
+notebook, scrolledwindow or outer content do not solve the corner.
+No per-app color or geometry compensation and no production CSS change.
+
+Full frame mismatch counts baseline 2773/10388/2772/10387 and filter
+4035/14507/4425/15155; this stage has additional independent content
+differences and is not the merged-base production parity matrix.
+The lite WM fixture also reproduces a difference with a nested opaque
+HTML tree vs a single canvas. Reproducers:
+tooling/smoke-wm-corner-paint.mjs and tooling/smoke-wm-corner-fixture.mjs.
+Raw artifacts .parity/wm-followup/corner and corner-targeted; fixture
+artifacts .parity/wm-followup/corner-fixture. The rendering owner must
+provide one grouped client paint/clip without changing glyph AA, for
+Terminal and Mousepad alike.
