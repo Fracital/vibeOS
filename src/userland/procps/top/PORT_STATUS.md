@@ -462,3 +462,77 @@ RGBA gzip and original screenshots. Reclaimed 975769600 allocated bytes;
 11456512 retained (before cleanup log). No push; private build removed.
 Exact RGBA gate remains failed; no remaining top-owned h/Z byte or
 geometry discrepancy identified.
+
+## JS terminal client differential (2026-11-26 14:06Z)
+
+Private 9388e75 + c41f9a9 + 044a486 + xfwm-parity 79e7971 +
+port-terminal ce38a49, prior app-tree/dsh integration, exact terminal
+owner's f05729c textRasterizer.ts and matching raw Pango module pair.
+Merged the window identity and initial-sizing type interface, retaining
+both signatures. No production application registration changes.
+Protected build 7a9657ab7a7795fc passes 4427/4427 assets, 162 native files,
+35 program entries and seven immutable addresses; strict tsc and the
+provider winsize tests 5/5. The terminal owner does not yet have a
+registered full JS application. Private harness uses the actual
+GtkDrawingArea, VteDrawingArea, WidgetGrid, Terminal, TerminalPty and
+TerminalKeyboard; directly launches immutable /usr/bin/top via the
+session.pty.spawn API (real guest process, not a fake provider).
+All four cells use actual 99x39 PTY, 798x669 or 1596x1338 client, trusted
+h/Z/q keys, settled focused frames, clean exit/EOF. Each live help
+sequence is exactly 4736/4736 bytes and initial color 3207/3207 bytes,
+including CRLF, against the native procps 4.0.4 PTY oracle.
+
+All exact RGBA, no masks, no rescaling. Reproduced the owner's equivalent
+output static baseline vs frozen reference: 83/271/80/272 pixels, all
+bottom 11 logical px. Live JS vs prior settled same-grid WASM VTE screens:
+
+    cell    baseline    live help    live color
+    C1         83           2983         2987
+    C2        271          11887        11891
+    F1         80             80           84
+    F2        272            272          276
+
+TOP_JS_FIXTURE_FOCUS_OUTLINE: Chromium trusted keyboard events cause
+the fixture canvas's browser focus-visible outline 1px auto
+rgb(16,16,16), versus none with pointer focus. Verified by replaying
+the entire actual live PTY stream in the same JS client: trusted key
+without a PTY changes 2942/11748 screenshot pixels at 1x/2x, ZERO backing
+pixels, and reproduces both live screenshots exactly. Firefox has zero
+screenshot change. Retain all original unmasked captures. This is a
+private fixture focus artifact, not a top byte or GTK glyph difference.
+No CSS suppression or pixel adjustment used.
+
+TOP_VTE_ORACLE_RENDERER now separated by actual equal-input comparison.
+Pointer-focused replay of the exact live stream (canvas backing equals
+the screenshot crop) compared against the aa27e72 same-grid WASM VTE
+captures gives:
+
+    cell  baseline   help  color  extra help  extra color  JS vs host help/color
+    C1       83        83    87       0           4          19656/17070
+    C2      271       271   275       0           4          76839/63034
+    F1       80        80    84       0           4          19656/17070
+    F2      272       272   276       0           4          76839/63034
+
+Extra counts computed by coordinate set difference, not simply arithmetic
+subtraction: every baseline coordinate has the same differing pixel pair
+in both top states. Help has zero extra; color has four additional cyan
+column-head glyph pixels per cell, at 1x x81/89 y106/107, at 2x x162/178
+y211..213. Identical top input bytes, shared VTE/Pango raster residual,
+not a top-owned output error. Relay to terminal/render owners. The
+native-host comparison uses the earlier upstream same-size native oracle;
+native/guest library versions differ as documented above. Exact full
+client and host-oracle gates remain failed.
+
+FROZEN_REF_DSH_BASELINE: replay actual captured outer PTY bytes, not joined
+child transcript. The first diagnostic had included the duplicate child
+output; corrected replay uses outer prefix verified by C1 raw transcript
+and preserves F2 actual multirow redraw sequence. JS current vs JS frozen
+prompt differences 2938/10136/2938/10136 exactly equal native WASM prompt
+differences; same-stream JS vs WASM has only 83/271/80/272 corner pixels
+for BOTH current and frozen streams, zero extra. Thus prompt difference
+belongs to dsh-readline; no top-owned residual in these measured states.
+Frozen ref still lacks top, no invented baseline. All four replay cells
+completed. Evidence .parity/top-js-terminal/{results,replay-results,
+comparison.json,replay-comparison.json,prompt-source.json,manifests,
+composed-stack.patch}. Private stage removed; 1157144576 allocated bytes
+reclaimed, 19038208 evidence retained. No owner code modified, no push.
