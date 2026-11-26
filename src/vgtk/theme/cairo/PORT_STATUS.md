@@ -169,3 +169,16 @@ stroke, operators and complete image-context/adapter remain open.
 - Initial scaled OVER mismatch was corrected by using Cairo's
   source-bounded extents for the transform correction point.
 - Clip/context integration and adapter gate remain.
+
+## Stage 1l: independent TypeScript surface adapter
+
+- TsCairoRasterizer and TsCairoImageSurface implement the existing
+  image/context API with pure TypeScript paths, paint, stroke, state
+  save/restore, transforms, patterns and integral rectangular clips.
+- Existing direct Cairo path oracle passes unchanged: 23 assertions
+  in each Node scale and 24 in each browser cell, including independent
+  pixel buffers, exact BGRA and opaque canvas RGBA and lifetime checks.
+  Six cells total 58515 exact pixels.
+- The guest C adapter remains active. Non-integral or nonrectangular
+  clips currently fail explicitly; they need their own native gate
+  before any production replacement.
