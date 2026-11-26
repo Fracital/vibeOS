@@ -120,3 +120,58 @@ EMSCRIPTEN_KEEPALIVE int ft_test_bitmap(FT_Face face, int glyph, int size26,
 	out[6] = (intptr_t)slot->bitmap.buffer;
 	return 0;
 }
+
+/* Internal size fields are diagnostic only; the probe uses the matching
+ * upstream headers and the same guest archive as the public API oracle. */
+#include "ttobjs.h"
+EMSCRIPTEN_KEEPALIVE int ft_test_prep(FT_Face face, int size26, int mode, int32_t *out, int capacity)
+{
+	if (FT_Set_Char_Size(face, size26, size26, 72, 72)) return -1;
+	if (FT_Load_Glyph(face, 0, FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT | (mode << 16))) return -2;
+	TT_Size size = (TT_Size)face->size;
+	TT_GraphicsState *gs = &size->GS;
+	int n = 16 + size->cvt_size + size->storage_size;
+	if (n > capacity) return -3;
+	*out++ = size->metrics->x_scale;
+	*out++ = size->metrics->x_ppem;
+	*out++ = size->point_size;
+	*out++ = size->num_function_defs;
+	*out++ = gs->minimum_distance;
+	*out++ = gs->round_state;
+	*out++ = gs->auto_flip;
+	*out++ = gs->control_value_cutin;
+	*out++ = gs->single_width_cutin;
+	*out++ = gs->single_width_value;
+	*out++ = gs->delta_base;
+	*out++ = gs->delta_shift;
+	*out++ = gs->instruct_control;
+	*out++ = (gs->scan_control ? 256 : 0) | gs->scan_type;
+	*out++ = size->cvt_size;
+	*out++ = size->storage_size;
+	for (unsigned i=0; i<size->cvt_size; i++) *out++=size->cvt[i];
+	for (unsigned i=0; i<size->storage_size; i++) *out++=size->storage[i];
+	return n;
+}
+
+EMSCRIPTEN_KEEPALIVE int ft_test_hinted(FT_Face face, int glyph, int size26, int mode, int32_t *out, int capacity)
+{
+	if (FT_Set_Char_Size(face, size26, size26, 72, 72)) return -1;
+	if (FT_Load_Glyph(face, glyph, FT_LOAD_NO_BITMAP | (mode << 16))) return -2;
+	FT_GlyphSlot slot = face->glyph;
+	FT_Outline *o = &slot->outline;
+	int n = 6 + o->n_points * 3 + o->n_contours;
+	if (n > capacity) return -3;
+	*out++ = slot->metrics.horiAdvance;
+	*out++ = o->flags;
+	*out++ = o->n_points;
+	*out++ = o->n_contours;
+	*out++ = slot->metrics.horiBearingX;
+	*out++ = slot->advance.x;
+	for (int i=0; i<o->n_points; i++) {
+		*out++ = o->points[i].x;
+		*out++ = o->points[i].y;
+		*out++ = o->tags[i];
+	}
+	for (int i=0; i<o->n_contours; i++) *out++ = o->contours[i];
+	return n;
+}

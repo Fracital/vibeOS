@@ -184,7 +184,8 @@ p=src/vgtk/tests/text-stack
 out=.parity/text-stack
 root=/home/dev/src/vibeos/.parity/ref-aefc3ef/native/v/0a2a5de8c9da0b53
 mkdir -p "$out/ft-runtime"
-$slot build emcc "$p/freetype-oracle.c" -o "$out/ft-runtime/freetype.mjs" \
+ft=/home/dev/src/vibeos/.parity/xfce-gtk3-build/fontconfig-chain/freetype/freetype-2.13.3
+$slot build emcc "$p/freetype-oracle.c" -I"$ft/include" -I"$ft/src/truetype" -o "$out/ft-runtime/freetype.mjs" \
   --no-entry -O0 -pthread -sPTHREAD_POOL_SIZE=1 -sALLOW_MEMORY_GROWTH=1 \
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=node \
   -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8,HEAP32,PThread \
@@ -227,3 +228,22 @@ and padding bytes. Both device scales are covered. A1 stays packed at
 the seam; no A8 expansion is necessary for exact native mask bytes.
 TrueType scan-mode tags and dropout mode are accepted by the rasterizer,
 but hinted outlines and hint-derived scan modes still need verification.
+
+### Stage 2d: native TrueType bytecode v40
+
+The ttinterp.ts interpreter ports the font program, pre-program and glyph
+instruction execution in FreeType 2.13.3 ttinterp.c. The loader supplies
+raw and scaled point zones, four phantom points, recursive composite
+placement and scan-mode tags. All five staged faces pass 140 native
+prep-state comparisons (seven sizes, normal/mono/LCD/LCD-V), including
+CVT, storage, graphics state and function count. All 13020 hinted outline
+comparisons across the same matrix match every coordinate, tag, contour,
+outline flag, and grid-fitted horizontal metric. The test intentionally
+excludes LIGHT/autofit and does not yet claim Cairo hinted mask parity.
+The interpreter has explicit failures for unported instructions and
+invalid program limits; arbitrary non-corpus font programs are unverified.
+
+```sh
+$slot build node "$p/freetype-hint.test.mjs" "$out/ft-runtime/freetype.mjs" \
+  "$out/ft-compiled" "$root"
+```

@@ -2,6 +2,7 @@
 // TT_Load_Simple_Glyph, TT_Load_Composite_Glyph,
 // TT_Process_Composite_Component, tt_loader_set_pp, TT_Load_Glyph.
 // Unscaled, unhinted static TrueType outlines only.
+import type {TTInterpreter} from './ttinterp.js';
 import type {SfntFace, SfntReader} from './ttload.js';
 import {ttFaceGetMetrics} from './ttmtx.js';
 import {ttFaceGetLocation} from './ttpload.js';
@@ -15,6 +16,8 @@ export interface FtOutline {
 	advance: number;
 	origin: number;
 	overlap: boolean;
+	flags?: number;
+	phantoms?: FtPoint[];
 }
 const ARGS_ARE_WORDS = 1, ARGS_ARE_XY_VALUES = 2, WE_HAVE_A_SCALE = 8,
 	MORE_COMPONENTS = 32, WE_HAVE_AN_XY_SCALE = 64, WE_HAVE_A_2X2 = 128,
@@ -65,7 +68,7 @@ function ttLoadSimpleGlyph(c: Cursor, count: number, result: FtOutline): void {
 	}
 }
 
-function ttLoadCompositeGlyph(face: SfntFace, c: Cursor, result: FtOutline, stack: Set<number>, xScale: number, yScale: number): void {
+function ttLoadCompositeGlyph(face: SfntFace, c: Cursor, result: FtOutline, stack: Set<number>, xScale: number, yScale: number, vm?: TTInterpreter): void {
 	let flags = 0, first = true;
 	do {
 		flags = c.u16();
@@ -78,8 +81,8 @@ function ttLoadCompositeGlyph(face: SfntFace, c: Cursor, result: FtOutline, stac
 		if (flags & WE_HAVE_A_SCALE) xx = yy = c.i16() * 4;
 		else if (flags & WE_HAVE_AN_XY_SCALE) { xx = c.i16() * 4; yy = c.i16() * 4; }
 		else if (flags & WE_HAVE_A_2X2) { xx = c.i16() * 4; yx = c.i16() * 4; xy = c.i16() * 4; yy = c.i16() * 4; }
-		const child = loadTruetypeGlyph(face, index, stack, xScale, yScale);
-		if (flags & USE_MY_METRICS) { result.origin = child.origin; result.advance = child.advance; }
+		const child = loadTruetypeGlyph(face, index, stack, xScale, yScale, vm);
+		if (flags & USE_MY_METRICS) { result.origin = child.origin; result.advance = child.advance; result.phantoms=child.phantoms; }
 		if (first && flags & OVERLAP_COMPOUND) result.overlap = true;
 		first = false;
 		result.overlap ||= child.overlap;
@@ -99,6 +102,7 @@ function ttLoadCompositeGlyph(face: SfntFace, c: Cursor, result: FtOutline, stac
 		} else {
 			dx = ftMulFix(dx, xScale);
 			dy = ftMulFix(dy, yScale);
+			if(vm && (flags&4))dy=(dy+32)&-64;
 		}
 		const base = result.points.length;
 		for (const point of transformed) result.points.push({x: point.x + dx, y: point.y + dy, tag: point.tag});
@@ -107,7 +111,7 @@ function ttLoadCompositeGlyph(face: SfntFace, c: Cursor, result: FtOutline, stac
 	if (flags & WE_HAVE_INSTR) result.instructions = c.instructions();
 }
 
-function loadTruetypeGlyph(face: SfntFace, glyph: number, stack: Set<number>, xScale: number, yScale: number): FtOutline {
+function loadTruetypeGlyph(face: SfntFace, glyph: number, stack: Set<number>, xScale: number, yScale: number, vm?: TTInterpreter): FtOutline {
 	if (stack.has(glyph) || stack.size >= 64) throw Error('Recursive TrueType composite');
 	stack.add(glyph);
 	try {
@@ -118,16 +122,35 @@ function loadTruetypeGlyph(face: SfntFace, glyph: number, stack: Set<number>, xS
 		const origin = (data.bytes.length ? data.i16(2) : 0) - metrics.bearing;
 		result.origin = ftMulFix(origin, xScale);
 		result.advance = ftMulFix(origin + metrics.advance, xScale) - result.origin;
+		const p3x=vm?.grayClearType?Math.trunc(metrics.advance/2):0;
+		const rawPhantoms:FtPoint[]=[{x:origin,y:0,tag:0},{x:origin+metrics.advance,y:0,tag:0},
+			{x:p3x,y:face.typoAscender,tag:0},{x:p3x,y:face.typoDescender,tag:0}];
+		if(vm)result.phantoms=rawPhantoms.map(p=>({...p,x:ftMulFix(p.x,xScale),y:ftMulFix(p.y,yScale)}));
 		if (!count) return result;
 		const c = new Cursor(data);
 		if (count > 0) {
 			ttLoadSimpleGlyph(c, count, result);
+			const raw=result.points.map(p=>({...p}));
 			for (const point of result.points) {
 				point.x = ftMulFix(point.x, xScale);
 				point.y = ftMulFix(point.y, yScale);
 			}
-		} else if (count === -1) ttLoadCompositeGlyph(face, c, result, stack, xScale, yScale);
+			if(vm){
+				const points=[...result.points,...result.phantoms!.map(p=>({...p}))];
+				vm.hint(points,[...raw,...rawPhantoms],result.contours,result.instructions);
+				if(!vm.backward)result.phantoms=points.slice(-4);
+			}
+		} else if (count === -1) {
+			ttLoadCompositeGlyph(face, c, result, stack, xScale, yScale, vm);
+			if(vm&&result.instructions.length&&result.points.length){
+				for(const p of result.points)p.tag&=~24;
+				const points=[...result.points,...result.phantoms!.map(p=>({...p}))];
+				vm.hint(points,points.map(p=>({...p})),result.contours,result.instructions,true);
+				if(!vm.backward)result.phantoms=points.slice(-4);
+			}
+		}
 		else throw Error('Invalid TrueType contour count');
+		if(vm&&result.phantoms){result.origin=result.phantoms[0].x;result.advance=result.phantoms[1].x-result.origin;}
 		return result;
 	} finally { stack.delete(glyph); }
 }
@@ -145,4 +168,13 @@ export function ttNominalScale(face: SfntFace, pixelSize26: number): number {
 	if (!Number.isSafeInteger(pixelSize26) || pixelSize26 < 64 || pixelSize26 > 0xffff * 64)
 		throw Error('Invalid FreeType nominal pixel size');
 	return ftDivFix(pixelSize26, face.unitsPerEm);
+}
+
+// Native v40 hinted loader. The interpreter must be prepared for the size and mode.
+export function ttLoadHintedGlyph(face:SfntFace,glyph:number,vm:TTInterpreter):FtOutline {
+	vm.beginGlyph();
+	const g=loadTruetypeGlyph(face,glyph,new Set(),vm.scale,vm.scale,vm);
+	for(const p of g.points)p.x-=g.origin;
+	g.flags=vm.outlineFlags()|(g.overlap?64:0);
+	return g;
 }
