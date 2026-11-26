@@ -59,7 +59,7 @@ test('queued PTY writes preserve order through partial writes, EAGAIN, and onWri
 	let h,attempt=0,closed=0;const actual=[],resizes=[],events=[];
 	const service={spawn:async(argv,opts,handlers)=>{
 		h=handlers;assert.deepEqual(argv,['sh']);assert.deepEqual(opts,size);
-		return {pid:99,write:async b=>{attempt++;if(attempt===1)return -E.EAGAIN;if(attempt===2){actual.push(b[0]);return 1;}actual.push(...b);return b.length;},resize:async(...args)=>resizes.push(args),close:async()=>{closed++;}};
+		return {pid:99,write:async b=>{attempt++;if(attempt===1)throw Object.assign(Error("again"),{errno:E.EAGAIN});if(attempt===2){actual.push(b[0]);queueMicrotask(()=>h.onWritable());return 1;}actual.push(...b);return b.length;},resize:async(...args)=>resizes.push(args),close:async()=>{closed++;}};
 	}};
 	const pty=new TerminalPty(service,{data:b=>events.push([...b]),exit:s=>events.push(s),end:()=>events.push('end')});
 	pty.write(Uint8Array.of(1,2,3));await pty.open(['sh'],size);await tick();assert.deepEqual(actual,[]);

@@ -6,12 +6,12 @@ export interface GuestPty {
 	close():Promise<void>;
 }
 export interface PtySize {rows:number;columns:number;pixelWidth:number;pixelHeight:number}
-export interface PtySpawnOptions extends PtySize {cwd?:string;env?:Record<string,string>}
-export interface PtyHandlers {onData(bytes:Uint8Array):void;onExit(status:number):void;onEnd():void;onWritable():void}
+export interface PtySpawnOptions extends PtySize {executable?:string;cwd?:string;env?:Record<string,string>;callerPid?:number;signal?:AbortSignal}
+export interface PtyHandlers {onData(bytes:Uint8Array):void|Promise<void>;onExit(status:number):void;onEnd():void;onWritable():void}
 export interface GuestPtyService {
 	spawn(argv:readonly string[],options:PtySpawnOptions,handlers:PtyHandlers):Promise<GuestPty>;
 }
-export interface PtyEvents {data(bytes:Uint8Array):void;exit(status:number):void;end():void;error?(error:unknown):void}
+export interface PtyEvents {data(bytes:Uint8Array):void|Promise<void>;exit(status:number):void;end():void;error?(error:unknown):void}
 const EAGAIN=6,EINTR=27;
 export class TerminalPty {
 	private pty?:GuestPty;
@@ -28,7 +28,7 @@ export class TerminalPty {
 	open(argv:readonly string[],options:PtySpawnOptions):Promise<void>{
 		if(this.closed||this.opening||this.pty)throw new Error('PTY already opened or closed');
 		const handlers:PtyHandlers={
-			onData:bytes=>{if(!this.closed&&!this.ended)this.events.data(bytes);},
+			onData:bytes=>{if(!this.closed&&!this.ended)return this.events.data(bytes);},
 			onExit:status=>{if(!this.closed)this.events.exit(status);},
 			onEnd:()=>{if(!this.closed&&!this.ended){this.ended=true;this.pending=[];this.events.end();}},
 			onWritable:()=>{this.writableEpoch++;void this.drain();}
@@ -49,12 +49,23 @@ export class TerminalPty {
 		try{
 			while(!this.closed&&!this.ended&&this.pending.length){
 				const bytes=this.pending[0],epoch=this.writableEpoch;
-				const n=await this.pty.write(bytes);
+				const n=await this.pty.write(bytes).catch(error=>{
+					if(typeof error==='object'&&error!==null){
+						if('errno' in error&&(error.errno===EAGAIN||error.errno===EINTR))return -Number(error.errno);
+						if('code' in error&&error.code==='EAGAIN')return -EAGAIN;
+						if('code' in error&&error.code==='EINTR')return -EINTR;
+					}
+					throw error;
+				});
 				if(this.closed||this.ended)return;
 				if(n===-EINTR)continue;
 				if(n===-EAGAIN||n===0){if(this.writableEpoch!==epoch)continue;return;}
 				if(!Number.isInteger(n)||n<0||n>bytes.length)throw new Error('PTY write failed: '+n);
-				if(n===bytes.length)this.pending.shift();else this.pending[0]=bytes.subarray(n);
+				if(n===bytes.length)this.pending.shift();else {
+					this.pending[0]=bytes.subarray(n);
+					// Provider registers onWritable after a short write too.
+					if(this.writableEpoch===epoch)return;
+				}
 			}
 		}catch(e){this.pending=[];this.events.error?.(e);}
 		finally{this.draining=false;}

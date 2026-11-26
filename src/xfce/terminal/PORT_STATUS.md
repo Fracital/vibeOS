@@ -222,3 +222,228 @@ screen model and native application are incomplete, including remaining
 VTE command paths, storage backend fidelity, GTK view and dialog wiring,
 and end-to-end launch. All pixel gates must use the real frozen
 ref-aefc3ef session in Chromium and Firefox, at 1x and 2x.
+
+### Held-13 foreground grid investigation, 2026-11-26
+
+Private integration .parity/held13-grid: base 1f2dc0e, cumulative
+native-port-plan held-13 SHA256
+2e5f40cf3893a21e2d9328af37b952d82933167dbeaf6d2dc2c6296e3d1f9f8c,
+then dsh-readline 576fb93. Native stage copied read-only from provider;
+stage.sha256 identifies staged files. No owner tree changes or relink.
+
+Before fix all native VTE clients are 798x669 logical, 99x39 PTY.
+Both 2x children inherited 21x2 while both 1x children inherited 99x39.
+Canvas backing is 798x669 or 1596x1338 as expected. Outer PTY changed
+from 21x2 to 99x39 during first allocation before the foreground group
+received a resize notification. Thus the truncated top transcript was
+not caused by the canvas transform. The terminal-completion branch now
+refreshes getWinsize() after reserving foreground ownership and uses a
+revision guard so concurrent resize notifications win. Private
+nativeHost-live-winsize.diff supplies the outer TIOCGWINSZ query.
+Strict build passes; controller 7/7. Real Node grid and matching outer/
+child 99x39 pass C1/C2/F1/F2 in grid-fixed-results. Desktop canvas
+hash equals frozen reference in all four, not a terminal RGBA pass.
+
+The native reference 802x682 at 100x40 is consistent with 8x17 cell
+metrics and one pixel style padding on every side. The live candidate
+loses 4x13 pixels and its actual grid is 99x39; its raster has 17-pixel
+row pitch. Inconsolata 10.5 resolves to DejaVu Sans Mono in the host
+fontconfig; guest staged fonts contain DejaVu Sans Mono and not
+Inconsolata. Do not compensate by guessing a CSS font size. grid.ts
+ports VTE font measurement with Pango-unit ceil, logical GTK3
+requisition/allocation and one DPR transform, plus matching zero-pixel
+TIOCSWINSZ fields. vgtk-render raw Pango extents/baseline/context ascent
+and height remain needed for the real view. Model tests 12/12 pass,
+including input/drawing regression and 40-row draw at both scales.
+pty.ts accepts provider rejected errno and partial-write readiness.
+
+Ctrl+Z sends one 0x1a to outer and child. Kernel signal event reaches
+foreground PID 19 once on all four, but JS Node remains R (disp[20]=2),
+not stopped; reported to native-port-plan and dsh-readline via lil xan.
+Held-13 marks host caught dispositions uniformly, unlike native
+default dispositions. This is not a terminal-byte failure and not
+proof of suspension. No native JS activation or RGBA parity claim.
+
+Supplementary first-map trace: create surface at 237x135, then client
+move-resize request to 798x669 before show. The frozen Firefox static
+probe has the same 798x669 client at 1x and 1596x1338 at 2x.
+Unmasked client comparisons differ by 6008/533862 and 23399/2135448
+pixels respectively; command/output equivalence was not established,
+so these are diagnostic mismatches, not a parity matrix. The initial
+bare-Node top guest invocation with flags failed the Node argument
+parser; subsequent Firefox input probe did not reach the guest command.
+Do not infer top failure or success from this supplementary harness.
+Retest the actual registered top command in its owner's integration
+after applying the live-winsize adapter.
+Adapter diff SHA256:
+ccf59e533ac1e4fecbe584a92a1d4751da759cbefa38aaf1030a55c78ddb5530
+
+Held-13 direct native provider check (headed C1): explicit WASM BusyBox
+cat, PID=PGID=SID 13, 100x40, host=false. One Ctrl+Z byte caused one
+SIGTSTP event, default disposition 0, stopRequested=true. While blocked
+on a read it stayed R; newline reached a syscall boundary and /proc
+became T. SIGCONT returned it to R and cat output resumed. EOF/close
+produced raw status 1 (SIGHUP), not a clean-exit claim. Native default
+suspension at the syscall boundary verified, host-managed Node
+suspension still blocked. Evidence native-default-stop-results under
+the private held13-grid archive.
+
+### Raw Pango integration, stage 3 follow-up (2026-11-26)
+
+Plan/cost before implementation: one FontInfo adapter module (roughly
+100 lines) and real guest-module test (roughly 70 lines), using the
+held-08 raw ABI without duplicating the renderer. One link from the
+existing merged prefix, strict focused TS, two-scale metric/draw
+checks, and four headed candidate/frozen terminal captures with equal
+transcripts. Approved 1G disk, 4G RAM, 8 minutes, coordinator request
+mcp-20261126T063157-2c94c5. Do not stage the port as a production
+replacement until its widget, actual PTY and application are wired.
+
+Grid surface follow-up: one widget-facing GTK3 allocation/draw adapter,
+roughly 60 TS lines, actual held Pango with full backing and no DOM text.
+Private fixture consumes the exact bytes from the settled WASM captures;
+four cells compare the full client, not just glyph regions. Approved
+0.2G disk, 2.5G RAM, 4 minutes, mcp-20261126T063503-64eb22. This is a
+partial renderer, not a registered terminal application.
+
+Held-08 applied after joint reference (SHA256 cac5524835a137eb1fe05bab83f46b26fd486f66746b8342d3fd813d232611e6);
+raw patch SHA256 2d6e2535a105d3fb84a1fd47f335666c7b2985524df0745e2302229f34cf7313.
+Private focused stack: 23 vgtk files from joint patch, 2 raw metrics
+files; link and strict TS pass. Actual frozen rootfs font tree read
+using index start/end offsets, not host fonts. Inconsolata 10.5 request
+with guest fallback has raw M logical 8192x17408, baseline 13312,
+context ascent/descent/height 13312/4096/17408. VTE FontInfo produces
+8x17, ascent 13, descent 4, 802x682 for 100x40 plus style border.
+All four styles measure 8x17. Adapter draws cropped actual BGRA backdrop
+byte-identically to a full Cairo draw at 1x/2x. The first fixture read
+used an incorrect end-offset interpretation and failed Fontconfig;
+corrected read uses [start,end). font-pango.test.mjs reproduces the
+passing test; no production rasterizer modifications.
+
+Corrected native Bash reference (dsh-readline/.parity/prompt-parity/
+native-oracle.json and native-{1,2}.rgba) verifies:
+1x 794x665, SHA256 615a792d8e6ecb82f5014b630fb735553156d96fcc559e2655425b02dd94eaaa;
+2x 1588x1330, SHA256 114e620edc756fd51b47892b3609a351445dc90ddb46773e299d3fe5764d077f.
+The native oracle has actual Inconsolata, private XDG_CONFIG_HOME
+and palette, Bash 5.2, PS1 U+2B22 and same echo TOP_BASELINE.
+Top owner's baseline frame diffs vs frozen are 2938 (1x), 10136
+(2x) on both engines; reference and candidate have same frame pixels
+outside prompt/output regions. The upstream Bash capture differs in
+client geometry (794x665 vs 798x669 logical), hence no direct exact
+comparison. Keep the named gap and do not scale/crop it away.
+
+Equivalent command gate: .parity/held13-grid/.parity/equivalent-output.mjs
+runs actual native BusyBox sh printf and blocks in read, using the same
+ANSI plain/color output and hidden cursor on both sessions. The exact
+unmodified PTY transcript is checked before capture. Trusted titlebar
+click, owner vo-gtk-holder, no animations, two identical whole-window
+frames. Held13 WASM client and frame vs frozen:
+C1 0/533862 and 0/557802; C2 0/2135448 and 0/2231208;
+F1 0/533862 and 0/557802. F2 candidate transcript/focus pass;
+frozen boot timed out when switching from candidate in same context.
+Retain evidence; fresh F2 retry is separate.
+
+WidgetGrid uses actual FontInfo/Pango and the translated Terminal model,
+allocation and painter. The focused standalone browser fixture replays
+the real exact PTY bytes, not a screenshot, into JS Terminal. Full client
+comparisons with frozen window crop, without masks:
+C1 83/533862, C2 271/2135448, F1 80/533862. All differing pixels in
+the bottom 11 logical px at the two corners, no text differences.
+No per-app geometry adjustment; frozen WM pixmap side/corner overlays
+can overlap the holder. GTK3 resize-grip APIs are removed. The
+standalone widget does not include WM chrome. Full port remains off,
+still needs actual application and GTK widget/PTY/clipboard wiring,
+Cairo clip and cached glyph-run paths, complex bidi/IME and full corpus.
+
+Fresh headed Firefox 2x retry (mcp-20261126T063723-7ff287):
+equivalent-output-f2-retry/firefox-2.json proves exact full PTY bytes,
+same 99x39 grid, trusted titlebar focus, settled identical frame,
+0/2231208 frame and 0/2135448 client pixels different. All four held13
+WASM terminal cells now exact for this deterministic plain/color
+corpus. This does not establish prompt or JavaScript full-app parity.
+F2 JS standalone follow-up resource request mcp-20261126T063905-fb7035
+pending; do not run without GO.
+
+F2 JS widget fixture completed under coordinator GO (063905-fb7035):
+272/2135448 differing pixels, bounds x0..1595 y1316..1337, all bottom
+corners. 99x39 and 1596x1338 backing verified, no pending parser commands.
+The JS backing hashes agree cross-engine at each scale:
+1x 6bec6388a7187eedb8011e101a8ad01ce92b50431dddffecae8e1b8b2dcdf520;
+2x b651455f110314698ce9f40e1c950025426cb08a0e4b4e39785d180bf487c8ca.
+Full client comparisons remain nonexact; no normalization or masking.
+All four existing WASM terminal comparisons exact with equal transcript.
+
+### 2026-11-26, held-24 drawing-area integration plan
+
+Before code: source-sized terminal window geometry helper (roughly 50 TS
+lines) translates terminal-screen.c:2337-2440 and GDK constraint floor;
+focused host GDK oracle and model checks. Bind WidgetGrid to actual
+GtkDrawingArea draw signal (roughly 40 TS lines), let the container own
+CSS allocation and never set CSS width/height on each draw. Four headed
+cells resize a real held-24 GtkDrawingArea and replay the entire 40-row
+grid at 1x/2x. Approval 100152-d893d9, 0.2G disk/2.5G RAM/4 min.
+Do not adjust the WM or frozen baseline for the observed discrepancy.
+
+### 2026-11-26, held-24 / measured geometry / real top results
+
+Private raw-Pango stack applied the remaining held vgtk deltas through
+23/23a/24 (per-delta apply check and index; no owner source edits).
+VteDrawingArea binds the real GtkDrawingArea draw signal and takes its
+logical allocation and initialized transform. WidgetGrid does not own CSS
+size in this mode. All four held24-area-results cells pass 40/39/40
+rendered rows and one resize callback per logical allocation; 2x backing
+1604x1364 -> 1596x1338 -> 1604x1364, CSS dimensions remain 100%.
+The first hidden-by-default widget fixture was invalid and is retained
+separately. These are functional paint/resize tests, not full-app RGBA.
+
+Geometry instrument approval 100550-1c619d. Copied original
+terminal-screen.c and added only GEOM_HINT/GEOM_REQUEST stderr traces;
+private .parity/geometry-instrumentation/trace.diff records the changes.
+The plain Meson link failed on runtime symbols; standalone browser link
+was not suitable for the session kernel. The saved original session link
+(.parity/vibeos-session-wasm/work/xfce4-terminal-link.sh) with only the
+screen object and output paths replaced, followed by its wasm-opt -O2 -g,
+launched successfully with the private HTTP overlay. Frozen artifacts
+were never modified. C1 trace in held13-grid/.parity/geometry-trace-results:
+
+    GEOM_HINT grid=21x2 cell=8x17 vbox_req=170x36 vbox_alloc=185x46
+    toplevel_alloc=237x135 chrome=2x2 csd=52x89 base=54x91
+    inc=8x17 min=86x108 mapped=0
+    GEOM_REQUEST cols=100 rows=40 cell=8x17 terminal_req=170x36
+    vbox_req=170x36 pad=2x2 requested=802x682 mapped=0
+
+GDK constraint floor gives 54+93*8=798, 91+34*17=669. Measured client
+798x669, actual 99x39 grid. Updated geometry differential test to use
+these measured inputs rather than hypothetical base 6x6; five geometry
+and grid tests pass, including installed libgdk differential. Do not
+hardcode the provisional CSD or change frozen WM allocation.
+
+Registered top owner integration: .parity/top-owner-sync/.parity/
+registered-top-ownerpath-results/grid-{chromium,firefox}-2.json.
+Actual /usr/bin/top bundle sha df67aece8436744e7426aeb4c073ed9b28780d5e6c7c10def38d5c000ab072ce.
+Both 2x cells: outer and child 99x39, backing 1596x1338, full rows,
+help/color/quit real keys, child exit and prompt restored. Exact outer
+prompt transcript has one TOP_BASELINE output and no CSI 1A redraw.
+The post-exit echo assertion only matched typed input, not output, so
+no claim about that command's completion. Earlier rootfs-only attempt
+lacked Dusk registry visibility; held16 executable path correction
+required owner-hostpath.delta in private staged session (reported).
+Idle refresh transport final robustness: 11/11 unit tests; browser
+cells used the 9-test version before async resize/error handling.
+
+Corrected Bash oracle (owner script, isolated Xvfb/DBus, exact configured
+palette, frozen guest DejaVu Sans Mono sha54bf827e..., xdotool requested
+same client dimensions) now yields 99x39 and exact dimensions 798x669,
+1596x1338. Native frames settle and retain full RGBA; separate from the
+frozen browser reference. Evidence .parity/geometry-instrumentation/
+native-guest-fonts/native-oracle.json and prompt-comparison-2x.json.
+Comparing single captured live top prompt frames diagnostically, not
+settled candidate parity: C2 4623/2135448 differing, F2 4624/2135448.
+4352 differences in first 55 logical rows (both), remaining 271/272
+bottom corners. Cursor region exact; typed echo and output glyphs also
+differ from native Bash capture, not just prompt text. Palette bright
+green and background agree. Native/guest raster differences remain to
+isolate; no font or pixel tolerance workaround. Previous frozen WASM
+plain/ANSI equivalent output all four cells exact; JS standalone full
+client and full application remain nonexact/unverified. No commits or
+production registration.
