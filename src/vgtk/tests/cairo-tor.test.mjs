@@ -1,5 +1,5 @@
 // Public Cairo fill oracle for the TOR polygon scan converter.
-export function checkCairoTor(module, tor, polygon, dpr) {
+export function checkCairoTor(module, tor, polygon, dpr, modes=[0,2,3,5,6]) {
 	const width=48*dpr,height=36*dpr,pixelCount=width*height;
 	const fixtures=[
 		[[[1.25,2.5],[44.75,4.25],[19.375,33.625]]],
@@ -40,8 +40,8 @@ export function checkCairoTor(module, tor, polygon, dpr) {
 			module.HEAP32.set(points,ptr/4);
 			for(const rule of [0,1]){
 				const clipped=polygon.clipPolygonEdges(edges,[{p1:{x:0,y:0},p2:{x:width*256,y:height*256}}]);
-				const actual=tor.torScanConvert(clipped,{x:0,y:0,width,height},rule);
-				for(const aa of [0,2,3,5,6]){
+				for(const aa of modes){
+					const actual=tor.torScanConvert(clipped,{x:0,y:0,width,height},rule,aa);
 					if(!module.ccall('vgtk_test_polygon','number',Array(7).fill('number'),[width,height,rule,aa,ptr,points.length/3,out]))
 						throw Error('native polygon fill failed');
 					const expected=module.HEAPU8.subarray(out,out+pixelCount);
