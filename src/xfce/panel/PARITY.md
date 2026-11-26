@@ -193,3 +193,51 @@ Full pixel parity is not achieved. Remaining diagnosed dependencies:
   antialiased caps; this needs the shared Cairo raster path.
 
 No activation of native-panel by default and no push.
+
+## Merged shared menu image fix (2026-11-26)
+
+The owner tree merged the green integration tip a8e483fe at 128a0f19
+and vGTK 171a7b2d at 5ad7eacb (merge parents d1264682 and 171a7b2d).
+No panel-specific image workaround. The earlier 128a0f19 browser
+attempt failed during GtkImageMenuItem construction due to undefined
+icon-name; 171a7b2d restores actual menu opening in all four cells.
+Strict TypeScript, Astro build and 54/54 panel tests passed.
+
+Paired captures at the same minute, neutral pointer (640,400), private
+headed Xvfb, asserted 1280x800 logical viewport at each DPR. Both panel
+rectangles exact in all four cells. Unmasked RGBA against aefc3ef:
+
+| Case | Top different / total | Bottom different / total | Clock different / total | Applications button different / total | Pager different / total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| C1 | 1631 / 34560 | 4669 / 14994 | 0 / 2376 | 595 / 2754 | 555 / 2349 |
+| C2 | 4006 / 138240 | 16428 / 59976 | 0 / 9504 | 1395 / 11016 | 1421 / 9396 |
+| F1 | 1519 / 34560 | 4669 / 14994 | 0 / 2376 | 433 / 2754 | 603 / 2349 |
+| F2 | 4039 / 138240 | 16428 / 59976 | 0 / 9504 | 1395 / 11016 | 1454 / 9396 |
+
+Pager renders Workspace 0 (owner d1264682); RGBA still differs.
+The Applications Menu opens after real input in every cell. Its native
+content rectangle is (6,26,168,185), frozen canvas (-6,21,185,274).
+The unmasked viewport-aligned bounding rectangle clipped to the
+viewport is (0,21,179,274) logical; this includes background pixels
+because popup geometry differs. C1 23496/49046, C2 91942/196184,
+F1 23507/49046, F2 90664/196184 differing pixels. No isolated menu
+surface parity claim. Candidate omits terminal, file manager, web
+browser and Internet entries and includes Development.
+
+Relative to the prior cached-icon matrix 5514ada4, the three missing
+launcher desktop entries account for all bottom excess over eight
+separator endpoint pixels. The upstream environment change e73c08d6
+removed the desktop data directory override. The frozen panel's
+process-scoped self-environment oracle measured the mirrored XDG
+search path; the new integration needs to restore that environment
+for the panel process without overriding other apps. Relayed to
+native-port-plan-2; no panel workaround. Shared GtkLabel/button
+alignment and pager checked-state compositing remain vGTK/renderer
+dependencies. The C2/F1/F2 Applications and actions text crops reach
+zero differences in a diagnostic one-physical-pixel vertical shift;
+all parity scores above remain unshifted. Menu geometry/arrow/focus
+rendering belongs to vGTK after the catalog is restored. Separator
+endpoint rounding remains vgtk-render.
+
+Evidence: .parity/panel-menu-fix/rgba.json, region-comparison.json,
+menu-rgba.json, capture JSONs and paired PNGs. No push or default enable.
