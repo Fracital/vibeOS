@@ -7,6 +7,29 @@ import { PanelWindow, PanelBorders, StrutsEdge } from './panel-window.ts';
 import {PanelAutohide,AutohideState,hiddenAllocation} from './panel-autohide.ts';
 import { PanelItembar, ChildOption } from './panel-itembar.ts';
 
+// panel-base-window.c:PANEL_BASE_CSS, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION.
+// GTK's widget size request is a total requisition, not a CSS content minimum.
+const panelStyles = new WeakSet<Document>();
+function installPanelBaseCss(document: Document): void {
+	if (panelStyles.has(document)) return;
+	const style = document.createElement('style');
+	style.textContent = `
+.vgtk-theme.xfce4-panel.background { border-style: solid; }
+.vgtk-theme.xfce4-panel.background .g-button {
+	background: transparent;
+	padding: 0;
+}
+.vgtk-theme.xfce4-panel.background .g-button.panel-square-button {
+	box-sizing: border-box;
+}
+.vgtk-theme.xfce4-panel.background.marching-ants-dashed { border: 1px dashed #ff0000; }
+.vgtk-theme.xfce4-panel.background.marching-ants-dotted { border: 1px dotted #ff0000; }
+`;
+	document.head.append(style);
+	panelStyles.add(document);
+}
+
+
 export class PanelItembarView extends GtkContainer {
 	readonly model = new PanelItembar();
 	private readonly items = new Map<number, { widget: GtkWidget; option: ChildOption }>();
@@ -62,6 +85,7 @@ export class PanelWindowView extends GtkContainer {
 		private readonly positionChanged: (value: string) => void,
 	) {
 		super({ visible: true, name: 'XfcePanelWindow' }, 'window');
+		installPanelBaseCss(this.element.ownerDocument);
 		this.addCssClass('xfce4-panel');
 		this.addCssClass('panel');
 		this.addCssClass('background');
