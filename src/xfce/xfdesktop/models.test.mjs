@@ -1614,3 +1614,48 @@ test('icon drop preserves cross-view occupancy, gravity, and upstream unplaced d
 	]);
 	assert.deepEqual(planIconDrop(grid,0,[],[dragged[0]],{row:1,col:2},false), [{id:'a',row:1,col:1}]);
 });
+
+import { FileDragAction, selectFileDropAction } from './file-icons/drop-action.ts';
+
+test('file drag action matches upstream filesystem, writable parent and trash rules', () => {
+	const {Copy, Move, Link, Ask, Private, None} = FileDragAction;
+	const actions = Copy | Move | Link | Private;
+	const dest = {uri:'file:///folder',directory:true,filesystemId:'a',executable:false};
+	const source = {uri:'file:///src',parentWritable:true,info:{filesystemId:'a'}};
+	assert.deepEqual(selectFileDropAction(dest,[source],actions,Copy), {selected:Move,allowed:Copy|Move|Link});
+	assert.equal(selectFileDropAction(dest,[source,{...source,info:{filesystemId:'b'}}],actions,Move).selected,Copy);
+	assert.equal(selectFileDropAction(dest,[{...source,parentWritable:false}],actions,Move).selected,Copy);
+	assert.equal(selectFileDropAction(dest,[{...source,info:null}],actions,Move).selected,Copy);
+	assert.deepEqual(selectFileDropAction(dest,[{...source,uri:dest.uri}],actions,Move),{selected:None,allowed:0});
+	const trash = {...dest,uri:'trash:///'};
+	assert.deepEqual(selectFileDropAction(trash,[{...source,info:null}],actions,Copy),{selected:Move,allowed:Move});
+	assert.deepEqual(selectFileDropAction(trash,[{...source,parentWritable:false}],actions,Move),{selected:None,allowed:0});
+	assert.deepEqual(selectFileDropAction(dest,[source],actions|Ask,Move),{selected:Ask,allowed:Copy|Move|Link|Ask});
+});
+
+test('file drag action masks unsupported targets and preserves upstream fallback order', () => {
+	const {Copy, Move, Link, Ask, Private, None} = FileDragAction;
+	const dest = {uri:'file:///program',directory:false,executable:true};
+	assert.deepEqual(selectFileDropAction(dest,[],Copy|Move|Link|Private|Ask,Move),{selected:Copy,allowed:Copy|Move|Link|Private});
+	assert.equal(selectFileDropAction(dest,[],Private,Copy).selected,Private);
+	assert.equal(selectFileDropAction({...dest,executable:false},[],Copy,Copy).selected,None);
+	assert.equal(selectFileDropAction({...dest,executable:false,directory:true,canWrite:false},[],Copy,Copy).selected,None);
+	assert.equal(selectFileDropAction(null,[],Copy,Copy).selected,None);
+});
+
+test('desktop icon name and tooltip honor guest LANGUAGE fallbacks and the C terminator', async () => {
+	const entry = new TextEncoder().encode('[Desktop Entry]\nName=Base\nName[fr]=French\nComment=Base comment\nComment[fr]=French comment\n');
+	const services = {
+		env: {LANG:'C.UTF-8',LANGUAGE:'zz:fr'},
+		fs: {readFile:async path => {if(path.endsWith('.desktop')) return entry; throw Error('missing');}},
+		icons: {lookup:async name => ({url:name})},
+	};
+	const info = {directory:false,size:5,mtime:null,mimeType:'application/x-desktop'};
+	const icon = await newRegularFileIcon('/Desktop/app.desktop',info,services,48,1,false);
+	assert.equal(icon.label,'French');
+	assert.match(icon.tooltip,/^French comment\nName: French\n/);
+	services.env.LANGUAGE = 'zz:C:fr';
+	const base = await newRegularFileIcon('/Desktop/app.desktop',info,services,48,1,false);
+	assert.equal(base.label,'Base');
+	assert.match(base.tooltip,/^Base comment\nName: Base\n/);
+});

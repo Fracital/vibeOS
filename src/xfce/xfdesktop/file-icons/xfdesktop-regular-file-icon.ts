@@ -33,7 +33,7 @@ export async function newRegularFileIcon(
 	const name = path.slice(path.lastIndexOf('/') + 1);
 	const desktop = isDesktopFile({ name, mimeType: info.mimeType });
 	const locale = services.env.LC_ALL || services.env.LC_MESSAGES || services.env.LANG || 'C';
-	const label = await getDisplayName(path, { name, mimeType: info.mimeType }, file => services.fs.readFile(file), locale);
+	const label = await getDisplayName(path, { name, mimeType: info.mimeType }, file => services.fs.readFile(file), locale, services.env.LANGUAGE);
 	let iconName = info.directory ? 'folder' : info.mimeType?.replace('/', '-') ?? 'text-x-generic';
 	let comment = '';
 	let fields: Map<string, string> | undefined;
