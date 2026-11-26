@@ -138,19 +138,72 @@ function cellListRenderEdge(cells:Map<number,Cell>,edge:Edge,sign:number):void{
 	addCell(cells,ix2,sign*(GRID_Y-yLast),sign*(GRID_Y-yLast)*fx2);
 }
 
-// Winding intervals from sub_row/full_row. Edges at the same cell
-// form a single event; do not split a continuous winding span.
-function intervals(active:readonly Edge[],windingMask:number,visit:(left:Edge,right:Edge)=>void):void{
-	let winding=0,left:Edge|undefined;
+// merge_sorted_edges and sort_edges: preserve Cairo's alternating
+// tie order. Equal cell positions can have different slopes, and
+// selecting another edge changes the analytical full-row area.
+function mergeEdges(a:Edge[],b:Edge[]):Edge[]{
+	const out:Edge[]=[];
+	let i=0,j=0;
+	let first=a[0].cell<=b[0].cell;
+	while(i<a.length&&j<b.length){
+		if(first){const x=b[j].cell;while(i<a.length&&a[i].cell<=x)out.push(a[i++]);}
+		else{const x=a[i].cell;while(j<b.length&&b[j].cell<=x)out.push(b[j++]);}
+		first=!first;
+	}
+	return out.concat(a.slice(i),b.slice(j));
+}
+function sortEdges(list:Edge[],start:number,level:number):{sorted:Edge[];next:number}{
+	if(start+1>=list.length)return {sorted:[list[start]],next:start+1};
+	let sorted=list[start].cell<=list[start+1].cell?[list[start],list[start+1]]:[list[start+1],list[start]];
+	let next=start+2;
+	for(let i=0;i<level&&next<list.length;i++){
+		const part=sortEdges(list,next,i);
+		sorted=mergeEdges(sorted,part.sorted);next=part.next;
+	}
+	return {sorted,next};
+}
+// sub_row: step edges in old traversal order and insertion-sort
+// backwards as Cairo does. The winding test sees pre-step xend and
+// the next edge's as-yet-unstepped cell.
+function subRow(active:Edge[],cells:Map<number,Cell>,mask:number):Edge[]{
+	let winding=0,start:number|undefined,prevX=-Infinity;
+	const next:Edge[]=[];
 	for(let i=0;i<active.length;i++){
-		const edge=active[i];
-		if(!left)left=edge;
-		winding+=edge.dir;
-		if((winding&windingMask)===0&&active[i+1]?.cell!==edge.cell){
-			visit(left,edge);
-			left=undefined;
+		const e=active[i],end=e.cell;
+		if(--e.heightLeft){
+			step(e,false);
+			if(e.cell<prevX){
+				let j=next.length;
+				while(j&&e.cell<next[j-1].cell)j--;
+				next.splice(j,0,e);
+			}else{prevX=e.cell;next.push(e);}
+		}
+		winding+=e.dir;
+		if((winding&mask)===0){
+			if(active[i+1]?.cell!==end){
+				if(start!==undefined)cellListAddSubspan(cells,start,end);
+				start=undefined;
+			}
+		}else if(start===undefined)start=end;
+	}
+	return next;
+}
+// full_row: process the left and right boundary of each winding
+// interval in native order, stepping internal edges once.
+function fullRow(active:Edge[],cells:Map<number,Cell>,mask:number):Edge[]{
+	let i=0;
+	while(i<active.length){
+		const left=active[i++];let winding=left.dir;
+		while(i<active.length){
+			const right=active[i++];winding+=right.dir;
+			if((winding&mask)===0&&active[i]?.cell!==right.cell){
+				cellListRenderEdge(cells,left,1);cellListRenderEdge(cells,right,-1);break;
+			}
+			step(right,true);
 		}
 	}
+	for(const e of active)e.heightLeft-=GRID_Y;
+	return active.filter(e=>e.heightLeft>0);
 }
 
 // GRID_AREA_TO_ALPHA with GRID_XY = 2*256*15.
@@ -159,25 +212,42 @@ export function torGridAreaToAlpha(area:number):number{
 }
 
 // blit_a8. Convert cell deltas to coverage over the clipped row.
-function blitA8(cells:Map<number,Cell>,row:Uint8Array,xmin:number):void{
+function blitA8(cells:Map<number,Cell>,row:Uint8Array,xmin:number,maskless?:Uint8Array):void{
 	let cover=0,prev=xmin;
+	// blit_a8 compares raw grid areas, not quantized alpha bytes.
+	// Adjacent equally quantized spans may not be merged by Cairo.
+	const spans:{x:number;alpha:number}[]=[];
+	let lastArea=0;
+	const emit=(x:number,area:number)=>{
+		if(maskless&&area!==lastArea){spans.push({x,alpha:torGridAreaToAlpha(area)});lastArea=area;}
+	};
 	const xmax=xmin+row.length;
 	for(const [x,cell] of [...cells].sort((a,b)=>a[0]-b[0])){
 		if(x<xmin){cover+=cell.coveredHeight*GRID_X*2;continue;}
 		if(x>=xmax)break;
+		if(x>prev)emit(prev,cover);
 		if(x>prev)row.fill(torGridAreaToAlpha(cover),prev-xmin,x-xmin);
 		cover+=cell.coveredHeight*GRID_X*2;
+		emit(x,cover-cell.uncoveredArea);
 		row[x-xmin]=torGridAreaToAlpha(cover-cell.uncoveredArea);
 		prev=x+1;
 	}
 	if(prev<xmax)row.fill(torGridAreaToAlpha(cover),prev-xmin);
+	if(maskless){
+		if(prev<=xmax)emit(prev,cover);
+		if(lastArea&&spans[spans.length-1].x<xmax)spans.push({x:xmax,alpha:0});
+		for(let i=0;i+1<spans.length;i++){
+			const a=spans[i],b=spans[i+1];
+			if(a.alpha===255&&(spans.length===2||b.x-a.x>=8))maskless.fill(1,a.x-xmin,b.x-xmin);
+		}
+	}
 }
 
 // glitter_scan_converter_render: activate edges in y buckets, select
 // full row only when no edge starts/ends midrow and order is preserved.
 // Native optimizes vertical runs across identical rows; here each row
 // is emitted explicitly, with the same integer coverage.
-export function torScanConvert(edges:readonly FixedEdge[],bounds:ScanBounds,fillRule:0|1=0):Uint8Array{
+export function torScanConvert(edges:readonly FixedEdge[],bounds:ScanBounds,fillRule:0|1=0,maskless?:Uint8Array):Uint8Array{
 	const {x,y,width,height}=bounds;
 	if(![x,y,width,height].every(Number.isSafeInteger)||width<0||height<0||width*height>16777216)
 		throw RangeError('Invalid scan converter bounds');
@@ -187,13 +257,13 @@ export function torScanConvert(edges:readonly FixedEdge[],bounds:ScanBounds,fill
 		const e=polygonAddEdge(edge,y*GRID_Y,(y+height)*GRID_Y);
 		if(!e)continue;
 		const bucket=buckets.get(e.ytop);
-		if(bucket)bucket.unshift(e);else buckets.set(e.ytop,[e]);
+		if(bucket)bucket.push(e);else buckets.set(e.ytop,[e]);
 	}
 	let active:Edge[]=[];
 	const mask=fillRule===0?~0:1;
 	const activate=(gridY:number)=>{
 		const bucket=buckets.get(gridY);
-		if(bucket)active=active.concat(bucket).sort((a,b)=>a.cell-b.cell);
+		if(bucket){const sorted=sortEdges(bucket,0,0xffffffff).sorted;active=active.length?mergeEdges(active,sorted):sorted;}
 	};
 	for(let row=0;row<height;row++){
 		const gridY=(y+row)*GRID_Y;
@@ -201,26 +271,12 @@ export function torScanConvert(edges:readonly FixedEdge[],bounds:ScanBounds,fill
 		activate(gridY);
 		let midrow=false;
 		for(let sub=1;sub<GRID_Y;sub++)if(buckets.has(gridY+sub)){midrow=true;break;}
-		if(!midrow&&canDoFullRow(active)){
-			const boundary=new Set<Edge>();
-			intervals(active,mask,(left,right)=>{
-				boundary.add(left);boundary.add(right);
-				cellListRenderEdge(cells,left,1);cellListRenderEdge(cells,right,-1);
-			});
-			for(const e of active){
-				if(!boundary.has(e))step(e,true);
-				e.heightLeft-=GRID_Y;
-			}
-			active=active.filter(e=>e.heightLeft>0);
-		}else{
-			for(let sub=0;sub<GRID_Y;sub++){
-				if(sub)activate(gridY+sub);
-				intervals(active,mask,(left,right)=>cellListAddSubspan(cells,left.cell,right.cell));
-				for(const e of active)if(--e.heightLeft)step(e,false);
-				active=active.filter(e=>e.heightLeft>0).sort((a,b)=>a.cell-b.cell);
-			}
+		if(!midrow&&canDoFullRow(active))active=fullRow(active,cells,mask);
+		else for(let sub=0;sub<GRID_Y;sub++){
+			if(sub)activate(gridY+sub);
+			active=subRow(active,cells,mask);
 		}
-		blitA8(cells,pixels.subarray(row*width,(row+1)*width),x);
+		blitA8(cells,pixels.subarray(row*width,(row+1)*width),x,maskless?.subarray(row*width,(row+1)*width));
 	}
 	return pixels;
 }

@@ -75,20 +75,37 @@ function subRow(active:readonly Edge[],cells:Map<number,Cell>,mask:number):void{
 export function tor22GridAreaToAlpha(area:number):number{
 	return ((area<<3)|-((area&0x20)>>5))&255;
 }
-function blitA8(cells:Map<number,Cell>,row:Uint8Array,xmin:number):void{
+function blitA8(cells:Map<number,Cell>,row:Uint8Array,xmin:number,maskless?:Uint8Array):void{
 	let cover=0,prev=xmin;
+	// blit_a8 compares raw grid areas, not quantized alpha bytes.
+	// Adjacent equally quantized spans may not be merged by Cairo.
+	const spans:{x:number;alpha:number}[]=[];
+	let lastArea=0;
+	const emit=(x:number,area:number)=>{
+		if(maskless&&area!==lastArea){spans.push({x,alpha:tor22GridAreaToAlpha(area)});lastArea=area;}
+	};
 	const xmax=xmin+row.length;
 	for(const [x,cell] of [...cells].sort((a,b)=>a[0]-b[0])){
 		if(x<xmin){cover+=cell.coveredHeight*GRID_X*2;continue;}
 		if(x>=xmax)break;
+		if(x>prev)emit(prev,cover);
 		if(x>prev)row.fill(tor22GridAreaToAlpha(cover),prev-xmin,x-xmin);
 		cover+=cell.coveredHeight*GRID_X*2;
+		emit(x,cover-cell.uncoveredArea);
 		row[x-xmin]=tor22GridAreaToAlpha(cover-cell.uncoveredArea);
 		prev=x+1;
 	}
 	if(prev<xmax)row.fill(tor22GridAreaToAlpha(cover),prev-xmin);
+	if(maskless){
+		if(prev<=xmax)emit(prev,cover);
+		if(lastArea&&spans[spans.length-1].x<xmax)spans.push({x:xmax,alpha:0});
+		for(let i=0;i+1<spans.length;i++){
+			const a=spans[i],b=spans[i+1];
+			if(a.alpha===255&&(spans.length===2||b.x-a.x>=8))maskless.fill(1,a.x-xmin,b.x-xmin);
+		}
+	}
 }
-export function tor22ScanConvert(edges:readonly FixedEdge[],bounds:ScanBounds,fillRule:0|1=0):Uint8Array{
+export function tor22ScanConvert(edges:readonly FixedEdge[],bounds:ScanBounds,fillRule:0|1=0,maskless?:Uint8Array):Uint8Array{
 	const {x,y,width,height}=bounds;
 	if(![x,y,width,height].every(Number.isSafeInteger)||width<0||height<0||width*height>16777216)
 		throw RangeError('Invalid scan converter bounds');
@@ -109,7 +126,7 @@ export function tor22ScanConvert(edges:readonly FixedEdge[],bounds:ScanBounds,fi
 			subRow(active,cells,mask);
 			active=active.filter(e=>e.heightLeft>0).sort((a,b)=>a.x.quo-b.x.quo);
 		}
-		blitA8(cells,pixels.subarray(i*width,(i+1)*width),x);
+		blitA8(cells,pixels.subarray(i*width,(i+1)*width),x,maskless?.subarray(i*width,(i+1)*width));
 	}
 	return pixels;
 }
