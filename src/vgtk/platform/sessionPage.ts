@@ -394,7 +394,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!kernel.waitForExit)throw Error('Native guest wait requires the kernel CLI provider');
 		return await kernel.waitForExit(pid);
 	});
-	rpc.handle('guest.spawn',(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>requireBridge().spawn(argv,{...options,env:{XDG_DATA_DIRS:nativeDataDirs,...options?.env}}).pid);
+	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
 	rpc.handle('guest.kill',(pid:number,signal:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;return k.killAcknowledged?k.killAcknowledged(pid,signal):b.kill(pid,signal);});
 	rpc.handle('session.capabilities',()=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.capabilities();});
 	rpc.handle('session.action',(action:SessionAction)=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.invoke(action);});

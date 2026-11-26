@@ -96,16 +96,16 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	if(ptys)cleanups.push(()=>ptys.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
-		const launchOptions={...options,env:{...desktopEnvironment,...options?.env}};
 		// A PID-returning guest launch requires the kernel registration seam.
 		// Do not return an invented PID for a worker-owned view.
 		if(registry?.route(search,argv)==='gui'){
-			const result=await requireRuntime().launchInstance(argv,launchOptions.env);
+			const result=await requireRuntime().launchInstance(argv,options?.env);
 			if(result?.pid===undefined)throw Error('Native controller did not register a PID');
 			return result.pid;
 		}
-		return rpc.call<number>('guest.spawn',[argv,launchOptions]);
+		return rpc.call<number>('guest.spawn',[argv,options]);
 	};
+	const desktopSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...desktopEnvironment,...options?.env}});
 	const statusIcons=new GuestStatusIcons(bus);
 	cleanups.push(()=>statusIcons.dispose());
 	const session:SessionActions={
@@ -129,14 +129,14 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			};
 		},
 		launcher:{
-			spawn,
+			spawn:desktopSpawn,
 			waitForExit:pid=>rpc.call<number>('guest.waitForExit',[pid],[],null),
 			async launch(entry,options){
 				let argv=desktopExec(entry,options);
 				if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
-				await spawn(argv,{cwd:entry.pathDirectory});
+				await desktopSpawn(argv,{cwd:entry.pathDirectory});
 			},
-			async openUri(uri){await spawn(['xfce-open',uri]);},
+			async openUri(uri){await desktopSpawn(['xfce-open',uri]);},
 		},
 		notifications:{
 			async notify(request){
