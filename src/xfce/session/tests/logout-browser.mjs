@@ -130,8 +130,10 @@ async function capture(url,mode) {
 			const managers=await p.eval(call('s=>s.processes().filter(p=>p.name==="xfce4-session")'));
 			assert.equal(managers.length,1,'exactly one real session manager PID');
 			assert.equal(managers[0].runtime,'js');
-			const status=await p.eval(call(`s=>s.fs("text","/proc/${managers[0].pid}/status")`));
-			assert.match(status,/VibeosRuntime:\s*js/);
+			const status=await p.eval(call(`s=>s.run(["busybox","cat","/proc/${managers[0].pid}/status"])`));
+			console.log(name,"guest procfs",JSON.stringify(status));
+			assert.equal(status.code,0);
+			assert.match(status.stdout,/VibeosRuntime:\s*js/);
 		}
 		const before=mode==='wasm'?await p.eval(topList):[];
 		const result=await eventually(async()=>{
