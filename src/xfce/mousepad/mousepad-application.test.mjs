@@ -55,7 +55,11 @@ test('default off and first-launch SIGTERM exit notification regression',async()
 	const {runtime,events}=fixture();
 	await runtime.startBoot();
 	const launched=await runtime.launchInstance(['mousepad']);
-	assert.equal(events.find(e=>e[0]==='open')[2].title,'Untitled 1 - Mousepad');
+	const options=events.find(e=>e[0]==='open')[2];
+	assert.equal(options.title,'Untitled 1 - Mousepad');
+	assert.equal(options.desktopId,'org.xfce.mousepad.desktop');
+	assert.equal(options.iconName,'org.xfce.mousepad');
+	assert.equal(options.program,'mousepad');
 	assert.equal(runtime.ready('mousepad'),true);
 	// The real runtime receives processExited after the kernel has handled
 	// SIGTERM. This verifies cleanup ordering, not kernel signal delivery.

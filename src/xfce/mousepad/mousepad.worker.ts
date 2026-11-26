@@ -26,7 +26,7 @@ export async function startMousepad(host:NativePortHost,ctx:NativePortContext):P
 			await open(arg.startsWith('file://')?decodeURIComponent(new URL(arg).pathname):arg);
 		}
 		if(!win.documents.length)win.addDocument(app.createDocument());
-		await host.openView({title:win.getTitle(),width:640,height:480});
+		await host.openView({title:win.getTitle(),desktopId:'org.xfce.mousepad.desktop',iconName:'org.xfce.mousepad',width:640,height:480});
 		state();
 	}catch(error){app.dispose();throw error;}
 	return{
