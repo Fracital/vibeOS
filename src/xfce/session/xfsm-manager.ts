@@ -109,6 +109,7 @@ export class XfsmManager {
 		this.runningClients.splice(index, 1);
 		old.setState(ClientState.Disconnected);
 		old.transport.close();
+		old.finalize();
 		client.setInitialProperties(properties);
 		this.runningClients.push(client);
 		this.hooks.clientRegistered?.(client);
@@ -236,18 +237,23 @@ export class XfsmManager {
 		if (client.state === ClientState.Disconnected) return;
 		client.setState(ClientState.Disconnected);
 		this.cancelClientSaveTimeout(client);
-		if (force) client.transport.close();
-		if (!this.runningClients.includes(client) || this.stopped) return;
+		if (force) {
+			if (client.sms) client.transport.close();
+			else if (this.state === ManagerState.ShutdownPhase2) client.terminate();
+		}
+		if (!this.runningClients.includes(client) || this.stopped) { client.finalize(); return; }
 		if (this.state === ManagerState.ShutdownPhase2) {
 			if (this.runningClients.every(cl => cl.state === ClientState.Disconnected)) this.quit();
 		} else {
 			const index = this.runningClients.indexOf(client);
 			if (index !== -1) this.runningClients.splice(index, 1);
 			if (this.state === ManagerState.Shutdown || this.state === ManagerState.Checkpoint) {
+				client.finalize();
 				this.completeSaveYourself();
 			} else {
 				const properties = client.stealProperties();
 				if (properties) this.hooks.failedProperties?.(properties);
+				client.finalize();
 			}
 		}
 	}
@@ -346,5 +352,12 @@ export class XfsmManager {
 		clearTimeout(this.dieTimer);
 		for (const timer of this.saveTimers.values()) clearTimeout(timer);
 		this.saveTimers.clear();
+		for(const client of this.runningClients.splice(0)){
+			if(client.sms)client.transport.close();
+			client.finalize();
+		}
+		this.pendingProperties.length=0;
+		this.startingProperties.length=0;
+		this.restartProperties.length=0;
 	}
 }

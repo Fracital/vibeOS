@@ -27,6 +27,7 @@ let quit;
 const manager = new XfsmManager({
 	pid: 1,
 	clientRegistered: c => daemon.clientRegistered(c),
+	finalized:c=>daemon.clientFinalized(c),
 	stateChanged: (c, old, state) => daemon.clientStateChanged(c, old, state),
 	stateChangedManager: (state, old) => daemon.managerStateChanged(state, old),
 	propertyChanged: (c, name, deleted) => daemon.propertyChanged(c, name, deleted),
@@ -61,7 +62,13 @@ try {
 	const [legacyPath] = await call('RegisterClient','ss',['legacy-test','']);
 	assert.ok(legacyPath.startsWith('/org/xfce/SessionClients/'));
 	assert.deepEqual(await call('ListClients'), [[legacyPath]]);
+	const [legacyXml]=await call('Introspect','',[],legacyPath,'org.freedesktop.DBus.Introspectable');
+	for(const method of ['GetID','GetState','GetSmProperties','GetAllSmProperties','SetSmProperties','DeleteSmProperties','Terminate','EndSessionResponse'])
+		assert.ok(legacyXml.includes('<method name="'+method+'">'),method);
+	assert.ok(!legacyXml.includes('org.xfce.Session.Client2'));
+	await assert.rejects(call('StateSaved','b',[true],legacyPath,'org.xfce.Session.Client2'),{name:'org.freedesktop.DBus.Error.UnknownMethod'});
 	await call('UnregisterClient','o',[legacyPath]);
+	await assert.rejects(call('GetID','',[],legacyPath,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownObject'});
 	assert.deepEqual(await call('ListClients'), [[]]);
 	const status = await runLogoutCommand({
 		argv: ['/usr/bin/xfce4-session-logout','-lf'],env:{},cwd:'/home/user',

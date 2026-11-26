@@ -24,6 +24,7 @@ export interface ClientHooks {
 	stateChanged?(client: XfsmClient, oldState: ClientState, state: ClientState): void;
 	propertyChanged?(client: XfsmClient, name: string, deleted: boolean): void;
 	discardChanged?(properties: XfsmProperties, oldCommand: string[]): void;
+	finalized?(client:XfsmClient):void;
 }
 
 let addr: string | undefined;
@@ -42,6 +43,7 @@ export class XfsmClient {
 	state: ClientState = ClientState.Idle;
 	id = '';
 	private appId?: string;
+	private finalized=false;
 	objectPath = '';
 	properties?: XfsmProperties;
 	dbusSaveRequested = false;
@@ -92,6 +94,17 @@ export class XfsmClient {
 		return properties;
 	}
 
+	// xfsm_client_finalize: unexport the interfaces before releasing values.
+	finalize(): void {
+		if(this.finalized)return;
+		this.finalized=true;
+		this.hooks.finalized?.(this);
+		this.properties=undefined;
+		this.appId=undefined;
+		this.id='';
+		this.objectPath='';
+	}
+
 	mergeProperties(props: SmProp[]): void {
 		const properties = this.properties;
 		if (!properties) return;
@@ -103,7 +116,11 @@ export class XfsmClient {
 					if (!next || next.length !== oldDiscard.length || next.some((v, i) => v !== oldDiscard[i]))
 						this.hooks.discardChanged?.(properties, oldDiscard);
 				}
-				this.hooks.propertyChanged?.(this, prop.name, false);
+				// Upstream xfsm_client_signal_prop_change builds and unrefs a
+				// GVariant but does not emit SmPropertyChanged in f6e8535b.
+				// The JS property value is already represented by its variant
+				// type; no observable signal is sent here.
+				if(this.finalized)return;
 			}
 		}
 	}

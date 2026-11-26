@@ -48,6 +48,7 @@ function introspect(interfaces: [string, Methods, Record<string, string>?][]): s
 
 export class XfsmDbus {
 	private readonly owners = new Map<XfsmClient, string>();
+	private readonly exportedClients=new Map<string,XfsmClient>();
 	readonly inhibitors: XfsmInhibitor;
 	private off?: () => void;
 	private offSignal?: () => void;
@@ -71,12 +72,17 @@ export class XfsmDbus {
 		this.emit(managerPath, managerInterface, 'StateChanged', 'uu', [old, state]);
 	}
 	clientRegistered(client: XfsmClient): void {
+		if(this.exportedClients.has(client.objectPath))throw Error('Client object path already exported');
+		this.exportedClients.set(client.objectPath,client);
 		this.emit(managerPath, managerInterface, 'ClientRegistered', 'o', [client.objectPath]);
+	}
+	clientFinalized(client:XfsmClient):void{
+		if(this.exportedClients.get(client.objectPath)===client)this.exportedClients.delete(client.objectPath);
+		this.owners.delete(client);
 	}
 	shutdownCancelled(): void { this.emit(managerPath, managerInterface, 'ShutdownCancelled'); }
 	clientStateChanged(client: XfsmClient, old: ClientState, state: ClientState): void {
 		this.emit(client.objectPath, clientInterface, 'StateChanged', 'uu', [old, state]);
-		if (state === ClientState.Disconnected) this.owners.delete(client);
 		if (client.sms || state !== ClientState.Saving) return;
 		if (this.manager.state === ManagerState.Checkpoint && client.client2)
 			this.emit(client.objectPath, client2Interface, 'RequestSaveState');
@@ -137,7 +143,7 @@ export class XfsmDbus {
 		return {
 			GetInfo: ['', 'sss', () => ['xfce4-session', '4.21.2-dev-0a38247', 'Xfce']],
 			GetEnvironment: ['', 'a{ss}', () => [Object.entries(this.options.env())]],
-			ListClients: ['', 'ao', () => [this.manager.runningClients.filter(c => c.state !== ClientState.Disconnected).map(c => c.objectPath)]],
+			ListClients: ['', 'ao', () => [this.manager.runningClients.map(c => c.objectPath)]],
 			GetState: ['', 'u', () => [this.manager.state]],
 			Checkpoint: ['s', '', ([name]) => { this.schedule(() => this.options.checkpoint(text(name)), 'checkpoint'); return []; }],
 			Logout: ['bb', '', ([prompt, save]) => { this.schedule(() => this.options.logout(Boolean(prompt), Boolean(save)), 'shutdown'); return []; }],
@@ -223,7 +229,7 @@ export class XfsmDbus {
 		const interfaces: [string, Methods, Record<string, string>?][] = [];
 		if (path === managerPath) interfaces.push([managerInterface, this.managerMethods(), { StateChanged: 'uu', ClientRegistered: 'o', ShutdownCancelled: '' }]);
 		else {
-			const client = this.manager.runningClients.find(c => c.objectPath === path && c.state !== ClientState.Disconnected);
+			const client = this.exportedClients.get(String(path));
 			if (client) {
 				interfaces.push([clientInterface, this.clientMethods(client), { StateChanged: 'uu', SmPropertyChanged: 'sv', SmPropertyDeleted: 's', QueryEndSession: 'u', EndSession: 'u', CancelEndSession: '', Stop: '' }]);
 				if (client.client2) interfaces.push([client2Interface, this.client2Methods(client), { RequestSaveState: '', Replaced: '' }]);
@@ -273,6 +279,8 @@ export class XfsmDbus {
 		this.off?.();
 		this.offSignal?.();
 		this.inhibitors.dispose();
+		this.exportedClients.clear();
+		this.owners.clear();
 		try { if (this.owned) await this.peer.busCall('ReleaseName', 's', [this.busName]); }
 		finally { this.peer.close(); }
 	}
