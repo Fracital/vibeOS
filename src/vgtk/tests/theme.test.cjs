@@ -10,7 +10,7 @@ test('GTK defaults use installed settings.ini and process configuration in GTK o
 	const reads=[];
 	const fs={readFile:async path=>{reads.push(path);if(!(path in files))throw Error('missing');return new TextEncoder().encode(files[path]);}};
 	const env={HOME:'/home/test',XDG_CONFIG_DIRS:'/custom',GTK_THEME:'Adwaita:dark'};
-	assert.deepEqual(await readDefaultGtkSettings(fs,env),{theme:'Adwaita',font:'Sans 12',icon:'Tango',dpi:120,antialias:-1,hinting:0,hintStyle:'',rgba:'',preferDark:true,themeOverride:true,cursorBlink:true,cursorBlinkTime:1200,cursorBlinkTimeout:10,keynavUseCaret:false,buttonImages:false});
+	assert.deepEqual(await readDefaultGtkSettings(fs,env),{theme:'Adwaita',font:'Sans 12',icon:'Tango',dpi:120,antialias:-1,hinting:0,hintStyle:'',rgba:'',preferDark:true,themeOverride:true,cursorBlink:true,cursorBlinkTime:1200,cursorBlinkTimeout:10,keynavUseCaret:false,buttonImages:false,primaryButtonWarpsSlider:true});
 	assert.deepEqual(reads,['/usr/share/gtk-3.0/settings.ini','/etc/gtk-3.0/settings.ini','/custom/gtk-3.0/settings.ini','/home/test/.config/gtk-3.0/settings.ini']);
 	const channel={connect(){throw Error('unexpected xsettings subscription');},getProperty(){throw Error('unexpected xsettings read');}};
 	const theme=new LiveTheme(channel,fs,{list:async()=>[]},{},()=>{},()=>{},undefined,'',{scope:'isolated',ignoreXsettings:true,environment:env});

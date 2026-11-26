@@ -1173,7 +1173,7 @@ try {
 	assert(formattedScale.element.querySelector('.g-value').textContent==='7 seconds','scale format-value');
 	const scaleTheme=await new ThemeEngine({readText:async()=> 'scale {min-height:10px;min-width:10px;padding:12px;} scale trough {border:1px solid #cdc7c2;} scale highlight {margin:-1px;border:1px solid #185fb4;} scale slider {min-height:18px;min-width:18px;margin:-9px;border:1px solid #b8b0a8;}',resolveUrl:async p=>p}).compile('/scale.css','scale-probe');
 	const scaleSheet=document.createElement('style');scaleSheet.textContent=scaleTheme.css;document.head.append(scaleSheet);
-	const scaleProbe=new GtkScale({visible:true,min:0,max:1,step:.01,value:.9,'value-pos':'right'});
+	const scaleProbe=new GtkScale({visible:true,min:0,max:1,step:.01,digits:2,value:.9,'value-pos':'right'});
 	applyThemeScope(scaleProbe.element,'scale-probe');scaleProbe.connect('format-value',(_,v)=>Math.round(v*100)+'%');scaleProbe.element.style.width='315px';root.append(scaleProbe.element);scaleProbe.refreshValue();
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 	const scaleRect=scaleProbe.element.getBoundingClientRect(),trackRect=scaleProbe.trough.getBoundingClientRect(),scaleValueRect=scaleProbe.element.querySelector('.g-value').getBoundingClientRect();
@@ -1182,6 +1182,24 @@ try {
 	assert(scaleProbe.input.getBoundingClientRect().height>=scaleProbe.slider.getBoundingClientRect().height,'GtkScale native input covers visible slider hit area');
 	scaleProbe.input.value='.25';scaleProbe.input.dispatchEvent(new Event('input',{bubbles:true}));
 	assert(scaleProbe.getValue()===.25&&scaleProbe.element.querySelector('.g-value').textContent==='25%','GtkScale keeps native input bridge and value format');
+	{
+	const scaleEvent=(type,x,y,opts={})=>scaleProbe.input.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:17,button:0,clientX:x,clientY:y,...opts}));
+	const tr=scaleProbe.trough.getBoundingClientRect(),cy=tr.top+tr.height/2;
+	scaleProbe.setValue(.25);scaleEvent('pointerdown',tr.left+tr.width*.75,cy);scaleEvent('pointerup',tr.left+tr.width*.75,cy);
+	assert(scaleProbe.getValue()>=.74&&scaleProbe.getValue()<=.76,'GTK scale primary warp uses trough rather than native input extent');
+	scaleProbe.element.style.setProperty('--vgtk-primary-button-warps-slider','0');scaleProbe.setValue(.25);
+	scaleEvent('pointerdown',tr.left+tr.width*.75,cy);scaleEvent('pointerup',tr.left+tr.width*.75,cy);
+	assert(scaleProbe.getValue()===.35,'GTK scale primary page when warp disabled');
+	scaleEvent('pointerdown',tr.left+tr.width*.75,cy,{shiftKey:true});scaleEvent('pointerup',tr.left+tr.width*.75,cy,{shiftKey:true});
+	assert(scaleProbe.getValue()>=.74&&scaleProbe.getValue()<=.76,'GTK scale shift reverses primary setting');
+	scaleProbe.setValue(.25);const sr=scaleProbe.slider.getBoundingClientRect(),sx=sr.left+sr.width/2,sy=sr.top+sr.height/2;
+	scaleEvent('pointerdown',sx,sy);scaleEvent('pointermove',sx+tr.width/4,sy);scaleEvent('pointerup',sx+tr.width/4,sy);
+	assert(scaleProbe.getValue()>=.49&&scaleProbe.getValue()<=.51,'GTK scale drag preserves grab offset');
+	scaleProbe.setValue(.25);scaleProbe.input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+	assert(scaleProbe.getValue()===.26,'GTK scale keyboard step increment');
+	scaleProbe.input.dispatchEvent(new KeyboardEvent('keydown',{key:'PageDown',bubbles:true,cancelable:true}));
+	assert(scaleProbe.getValue()===.36,'GTK scale keyboard page increment');
+	}
 	scaleProbe.setValuePos('top');assert(scaleProbe.element.querySelector('.g-value').classList.contains('top')&&scaleProbe.getPreferredHeight().natural>34,'GtkScale top value adds range border requisition');
 	scaleProbe.destroy();scaleSheet.remove();
 

@@ -3,6 +3,7 @@
 // keyboard/input bridge; its UA intrinsic dimensions are not requisitions.
 import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
+import {GtkSettings} from './settings';
 import {measurePangoText,paintPangoText,clearPangoText} from '../theme/paintText';
 
 type Axis='width'|'height';
@@ -41,6 +42,18 @@ export function scaleRangeAllocation(available:Size,minimum:Size,value:Size,posi
 	return {x:x.offset,y:y.offset,width:x.size,height:y.size};
 }
 
+// gtk_range_coord_to_value uses the trough content box and the slider's
+// margin box, not the visually overhanging CSS border box.
+export function scaleCoordValue(coord:number,start:number,length:number,slider:number,min:number,max:number,inverted=false):number{
+	const fraction=length===slider?1:Math.max(0,coord-start)/(length-slider);
+	return min+(inverted?1-fraction:fraction)*(max-min);
+}
+export function scaleTroughAction(button:number,shift:boolean,primaryWarps:boolean,touch=false):'warp'|'page'|'none'{
+	if(touch||button===0&&(primaryWarps!==shift)||button===1&&!primaryWarps)return 'warp';
+	if(button===0||button===1)return 'page';
+	return 'none';
+}
+
 export class GtkScale extends GtkWidget {
 	readonly input: HTMLInputElement;
 	readonly contents:HTMLElement;
@@ -50,6 +63,10 @@ export class GtkScale extends GtkWidget {
 	private readonly sizer:HTMLElement;
 	private readonly valueLabel: HTMLElement;
 	private readonly observer:ResizeObserver;
+	private drag?:{id:number;start:number;sliderStart:number;zoom:number};
+	private pointerId?:number;
+	private pageTimer?:ReturnType<typeof setTimeout>;
+	private pageDirection=0;
 	private readonly themeChanged=()=>this.layout();
 	constructor(properties: WidgetProperties = {}) {
 		super({ orientation: 'horizontal', min: 0, max: 100, step: 1, value: 0, 'draw-value': true, 'value-pos':'top', digits:1, ...properties }, 'scale');
@@ -61,7 +78,7 @@ export class GtkScale extends GtkWidget {
 		this.input = document.createElement('input');
 		this.input.type = 'range';
 		this.input.className = 'vgtk-scale-input';
-		Object.assign(this.input.style,{position:'absolute',opacity:'0',pointerEvents:'auto',boxSizing:'border-box',padding:'0',margin:'0',border:'0',minWidth:'0',minHeight:'0',inset:'0'});
+		Object.assign(this.input.style,{position:'absolute',opacity:'0',pointerEvents:'auto',touchAction:'none',boxSizing:'border-box',padding:'0',margin:'0',border:'0',minWidth:'0',minHeight:'0',inset:'0'});
 		this.contents.append(this.input);
 		this.valueLabel = document.createElement('span');
 		this.valueLabel.className = 'g-value';
@@ -69,9 +86,100 @@ export class GtkScale extends GtkWidget {
 		this.element.append(this.sizer,this.contents,this.valueLabel);
 		this.observer=new ResizeObserver(this.themeChanged);this.observer.observe(this.element);
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
-		this.listen('input', () => this.setValue(this.input.valueAsNumber), this.input);
+		this.listen('input', () => {if(this.pointerId===undefined)this.setValue(this.input.valueAsNumber);else this.input.value=String(this.getValue());}, this.input);
+		this.listen('pointerdown',e=>this.press(e as PointerEvent),this.input);
+		this.listen('pointermove',e=>this.move(e as PointerEvent),this.input);
+		for(const type of ['pointerup','pointercancel','lostpointercapture'])this.listen(type,e=>{if((e as PointerEvent).pointerId===this.pointerId)this.release();},this.input);
+		this.listen('keydown',e=>this.key(e as KeyboardEvent),this.input);
 		this.update();
 	}
+	private get vertical():boolean{return this.getProperty('orientation')==='vertical';}
+	private get inverted():boolean{return !this.vertical&&getComputedStyle(this.element).direction==='rtl';}
+	private coordinate(e:PointerEvent):number{return this.vertical?e.clientY:e.clientX;}
+	private axisGeometry(){
+		const vertical=this.vertical,rect=this.trough.getBoundingClientRect(),style=getComputedStyle(this.trough);
+		const slider=this.slider.getBoundingClientRect(),sliderStyle=getComputedStyle(this.slider);
+		const leading=vertical?'top':'left',trailing=vertical?'bottom':'right';
+		const start=(vertical?rect.top:rect.left)+px(style,'border-'+leading+'-width')+px(style,'padding-'+leading);
+		const length=(vertical?rect.height:rect.width)-px(style,'border-'+leading+'-width')-px(style,'padding-'+leading)-px(style,'border-'+trailing+'-width')-px(style,'padding-'+trailing);
+		return {start,length:Math.max(0,length),sliderStart:(vertical?slider.top:slider.left)-px(sliderStyle,'margin-'+leading),sliderLength:(vertical?slider.height:slider.width)+px(sliderStyle,'margin-'+leading)+px(sliderStyle,'margin-'+trailing)};
+	}
+	private coordValue(coord:number):number{
+		const g=this.axisGeometry();
+		return scaleCoordValue(coord,g.start,g.length,g.sliderLength,this.getProperty<number>('min'),this.getProperty<number>('max'),this.inverted);
+	}
+	private changeValue(value:number):void{
+		const min=this.getProperty<number>('min'),max=this.getProperty<number>('max');
+		value=Math.max(min,Math.min(max,value));
+		const digits=this.getProperty('draw-value')?Math.max(0,Math.min(64,this.getProperty<number>('digits'))):-1;
+		if(digits>=0){const power=10**digits;value=Math.floor(value*power+0.5)/power;}
+		this.setValue(value);
+	}
+	private increment(page:boolean):number{
+		return page?(this.getProperty<number|undefined>('page-increment')??10*this.getProperty<number>('step')):this.getProperty<number>('step');
+	}
+	private page():void{this.changeValue(this.getValue()+this.pageDirection*this.increment(true));}
+	private press(e:PointerEvent):void{
+		if(!this.getProperty('sensitive')||this.pointerId!==undefined||e.button>1)return;
+		const thumb=this.slider.getBoundingClientRect(),g=this.axisGeometry(),coord=this.coordinate(e);
+		const onThumb=e.clientX>=thumb.left&&e.clientX<thumb.right&&e.clientY>=thumb.top&&e.clientY<thumb.bottom;
+		const scoped=getComputedStyle(this.element).getPropertyValue('--vgtk-primary-button-warps-slider').trim();
+		const primaryWarps=scoped?scoped==='1':GtkSettings.getDefault().getProperty<boolean>('gtk-primary-button-warps-slider');
+		const trough=this.trough.getBoundingClientRect();
+		if(!onThumb&&(e.clientX<Math.min(thumb.left,trough.left)||e.clientX>=Math.max(thumb.right,trough.right)||e.clientY<Math.min(thumb.top,trough.top)||e.clientY>=Math.max(thumb.bottom,trough.bottom))) {e.preventDefault();return;}
+		const action=onThumb?'drag':scaleTroughAction(e.button,e.shiftKey,primaryWarps,e.pointerType==='touch');
+		if(action==='none')return;
+		e.preventDefault();this.input.focus({preventScroll:true});
+		this.pointerId=e.pointerId;
+		try{this.input.setPointerCapture(e.pointerId);}catch{/* synthetic events have no active pointer */}
+		if(action==='page'){
+			this.pageDirection=this.coordValue(coord)>this.getValue()?1:-1;
+			this.page();
+			const repeat=()=>{if(this.pointerId===undefined)return;this.page();this.pageTimer=setTimeout(repeat,250);};
+			this.pageTimer=setTimeout(()=>{this.pageTimer=setTimeout(repeat,250);},500);
+			return;
+		}
+		let sliderStart=g.sliderStart;
+		if(action==='warp'){
+			const value=(this.coordValue(coord)+this.coordValue(coord-g.sliderLength))/2;
+			const min=this.getProperty<number>('min'),max=this.getProperty<number>('max');
+			let ratio=max===min?0:(value-min)/(max-min);
+			if(this.inverted)ratio=1-ratio;
+			ratio=Math.max(0,Math.min(1,ratio));
+			sliderStart=g.start+Math.floor(g.length*ratio)-Math.floor(g.sliderLength/2);
+		}
+		const span=this.getProperty<number>('max')-this.getProperty<number>('min');
+		const zoom=onThumb&&e.shiftKey?Math.min(1,g.length/span):1;
+		this.drag={id:e.pointerId,start:coord,sliderStart,zoom:onThumb&&e.shiftKey&&zoom===1?.25:zoom};
+		if(action==='warp')this.changeValue(this.coordValue(sliderStart));
+	}
+	private move(e:PointerEvent):void{
+		const d=this.drag;if(!d||d.id!==e.pointerId)return;
+		e.preventDefault();this.changeValue(this.coordValue(d.sliderStart+d.zoom*(this.coordinate(e)-d.start)));
+	}
+	private release():void{
+		const id=this.pointerId;this.pointerId=undefined;this.drag=undefined;
+		if(this.pageTimer!==undefined){clearTimeout(this.pageTimer);this.pageTimer=undefined;}
+		if(id!==undefined&&this.input.hasPointerCapture(id))this.input.releasePointerCapture(id);
+	}
+	private key(e:KeyboardEvent):void{
+		if(e.key==='Escape'&&this.pointerId!==undefined){this.release();e.preventDefault();return;}
+		let delta:number|undefined;
+		switch(e.key){
+			case 'Home':this.changeValue(this.getProperty<number>('min'));break;
+			case 'End':this.changeValue(this.getProperty<number>('max'));break;
+			case 'ArrowLeft':case 'ArrowUp':delta=-this.increment(e.ctrlKey);break;
+			case 'ArrowRight':case 'ArrowDown':delta=this.increment(e.ctrlKey);break;
+			case '+':this.changeValue(this.getValue()+this.increment(e.ctrlKey));break;
+			case '-':this.changeValue(this.getValue()-this.increment(e.ctrlKey));break;
+			case 'PageUp':delta=-this.increment(true);break;
+			case 'PageDown':delta=this.increment(true);break;
+			default:return;
+		}
+		if(delta!==undefined)this.changeValue(this.getValue()+(this.inverted?-delta:delta));
+		e.preventDefault();
+	}
+
 	private format(value:number):string{
 		const formatted=this.emit('format-value',value);
 		return typeof formatted==='string'?formatted:value.toFixed(Math.max(0,Math.min(64,this.getProperty<number>('digits'))));
@@ -124,8 +232,8 @@ export class GtkScale extends GtkWidget {
 		// A CSS scale trough may be much thinner than its visible thumb.
 		// Keep the native input's hit area at least as large as that thumb.
 		const sliderRect=this.slider.getBoundingClientRect();
-		const hitW=vertical?Math.max(trackW,Math.ceil(sliderRect.width)):trackW;
-		const hitH=vertical?trackH:Math.max(trackH,Math.ceil(sliderRect.height));
+		const hitW=vertical?Math.max(trackW,Math.ceil(sliderRect.width)):trackW+Math.ceil(sliderRect.width);
+		const hitH=vertical?trackH+Math.ceil(sliderRect.height):Math.max(trackH,Math.ceil(sliderRect.height));
 		set(this.input,'left',Math.floor((trackW-hitW)/2)+'px');set(this.input,'top',Math.floor((trackH-hitH)/2)+'px');
 		set(this.input,'width',hitW+'px');set(this.input,'height',hitH+'px');
 		const clamp=(v:number,max:number)=>Math.max(0,Math.min(Math.max(0,max),v));
@@ -163,7 +271,7 @@ export class GtkScale extends GtkWidget {
 	override getPreferredWidth(){this.layout();return super.getPreferredWidth();}
 	override getPreferredHeight(){this.layout();return super.getPreferredHeight();}
 	override grabFocus():void{this.input.focus({preventScroll:true});}
-	override dispose():void{this.observer.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);clearPangoText(this.valueLabel);super.dispose();}
+	override dispose():void{this.release();this.observer.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);clearPangoText(this.valueLabel);super.dispose();}
 	setValuePos(position:'left'|'right'|'top'|'bottom'):void{this.setProperty('value-pos',position);}
 	refreshValue():void{this.update();}
 	setValue(value: number): void { this.setProperty('value', value); }

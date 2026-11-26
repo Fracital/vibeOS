@@ -8530,3 +8530,8 @@ Total mechanically identified definitions: 7700. All not done.
 
 - gtk_stack_switcher_init sets both CSS classes stack-switcher and linked. vGTK had only linked and the node class; Adwaita's .stack-switcher > button.text-button override (10px sides, not generic 16px) was missing.
 - Actual copied notifyd view all four cells now group x122 y32 485x34, buttons [121,121,121,122], matching frozen client geometry. No button gradient/shadow claims. 341/341 C/F smoke, strict TS. Evidence .parity/stack-switcher/.
+
+### Scale value and range interaction follow-up
+
+- Shared GtkScale value label now uses the guest Pango bridge for computed CSS sRGB colors, including Adwaita alpha(currentColor,0.55). Scratch notifyd with the GTK background class and actual guest theme/font: frozen 90% crop x673 y206 37x17 has 0/629 differences C1/F1 and 0/2516 C2/F2; Cairo solid backdrop, no browser text fallback. Evidence .parity/scale-input/ (matrix-bg.log).
+- GTK range pointer mapping uses the trough content box and slider margin box, preserves grab offset and observes gtk-primary-button-warps-slider from scoped XSettings/settings.ini. Primary/middle and Shift warp/page selection, 500ms initial/250ms page repeat, shifted thumb fine movement and keyboard step/page increments covered. Native input is retained as the focus/accessibility bridge, including extended endpoint hit area. Secondary-button autoscroll, long-press and dynamic Shift edge autoscroll are not implemented; no claim of complete GtkRange gesture parity. Browser smoke dispatches synthetic events; full live application input verification remains with owner. 157/157 units, 359/359 C/F smoke, strict CJS/ESM/platform TS.
