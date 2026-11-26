@@ -667,7 +667,7 @@ const api = {
 	kill,
 	onExit,
 	programKind,
-	launchNative: async argv=>nativePorts?.replaces(argv[0]) ? await nativePorts.launch(argv) : false,
+	launchNative: async (argv,environment)=>nativePorts?.replaces(argv[0]) ? await nativePorts.launch(argv,environment) : false,
 	replacesNative: argv0=>nativePorts?.replaces(argv0) ?? false,
 	disposeNative: ()=>nativePorts?.dispose() ?? Promise.resolve(),
 	// inside vibeOS the page's file access is asynchronous (a promise)

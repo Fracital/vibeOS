@@ -32,7 +32,7 @@ rpc.handle('prepare',async(value:string)=>{
 	if(registry)throw Error('Native shell already prepared');
 	search=value;registry=await loadRegistry(search);return registry.metadata(search);
 });
-rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
+rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={})=>{
 	if(!registry||runtime||disposed)throw Error('Invalid native shell initialization');
 	const wm=createWmClient(rpc,snapshot);cleanups.push(()=>wm.dispose());
 	const base=globalThis.location.href;
@@ -71,7 +71,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 		// A PID-returning guest launch requires the kernel registration seam.
 		// Do not return an invented PID for a worker-owned view.
 		if(registry?.route(search,argv)==='gui'){
-			const result=await requireRuntime().launchInstance(argv);
+			const result=await requireRuntime().launchInstance(argv,options?.env);
 			if(result?.pid===undefined)throw Error('Native controller did not register a PID');
 			return result.pid;
 		}
@@ -127,11 +127,22 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 		},
 	};
 	runtime=new NativePortRuntime(registry,search,{
-		services,connectDBus,readDBusBody:readBody,
+		services,desktopEnvironment,connectDBus,readDBusBody:readBody,
 		registerProcess:(id,argv)=>rpc.call<number>('process.register',[id,argv]),
-		scopeProcessServices(pid,shared){
+		scopeProcessServices(pid,shared,processEnv){
 			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
-			return {services:{...shared,fs},dispose:()=>fs.dispose()};
+			const garcon=new GuestGarcon(fs,processEnv);
+			const scopedSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...processEnv,...options?.env}});
+			const launcher:PlatformServices['launcher']={
+				spawn:scopedSpawn,waitForExit:shared.launcher.waitForExit,
+				async launch(entry,options){
+					let argv=desktopExec(entry,options);
+					if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
+					await scopedSpawn(argv,{cwd:entry.pathDirectory});
+				},
+				async openUri(uri){await scopedSpawn(['xfce-open',uri]);},
+			};
+			return {services:{...shared,fs,env:processEnv,garcon,launcher},dispose:()=>{garcon.dispose();fs.dispose();}};
 		},
 		unregisterProcess:(id,pid,code,signal)=>rpc.call<void>('process.unregister',[id,pid,code,signal]),
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),
@@ -165,7 +176,7 @@ rpc.handle('cli.start',(init:NativeCliInit,port:MessagePort)=>{
 rpc.on('process.exited',(id,pid,code,signal)=>requireRuntime().processExited(id,pid,code,signal));
 rpc.handle('startService',(id:NativePortId)=>requireRuntime().startService(id));
 rpc.handle('startBoot',()=>requireRuntime().startBoot());
-rpc.handle('launch',(argv:string[])=>requireRuntime().launch(argv));
+rpc.handle('launch',(argv:string[],environment?:Record<string,string>)=>requireRuntime().launch(argv,environment));
 rpc.handle('view.receive',(id,message)=>requireRuntime().receive(id,message));
 rpc.handle('view.closed',(id,geometry)=>requireRuntime().viewClosed(id,geometry));
 rpc.handle('dispose',async()=>{

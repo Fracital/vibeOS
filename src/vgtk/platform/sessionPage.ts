@@ -1,6 +1,7 @@
 // Page endpoint of the native shell. Only this endpoint constructs widgets
 // and uses the real desktop window manager. Worker models remain off-page.
 import { getWmHost } from '../../dom/wmHost';
+import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOptions, NativeCloseGeometry } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
@@ -422,7 +423,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			const provider=getWindowStateProvider();
 			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
-			await rpc.call('initialize',[{...value.env},snapshot]);
+			await rpc.call('initialize',[{...value.env},snapshot,{XDG_DATA_DIRS:nativeDataDirs}]);
 		},
 		async startService(id){
 			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);
@@ -435,7 +436,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			return started;
 		},
 		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;},
-		launch:argv=>rpc.call('launch',[argv]),
+		launch:(argv,environment)=>rpc.call('launch',[argv,environment]),
 		route:argv=>registry.route(search,argv),
 		async startCli(init,port){
 			validateCliInit(init);

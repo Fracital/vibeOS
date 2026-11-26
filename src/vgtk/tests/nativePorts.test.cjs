@@ -5,11 +5,11 @@ const { enabledNativePorts, NativePortRegistry, NativePortRuntime } = require('.
 const descriptor = (id, start, options = {}) => ({
 	id, replaces: [id], busNames: [], start, ...options,
 });
-function fixture(ports, search) {
+function fixture(ports, search,env) {
 	const events = [];
 	const xfconf = { channel() { throw Error('unexpected bus xfconf'); } };
 	const adapter = {
-		services: { xfconf },
+		services: { xfconf,env },
 		async openView(id, options) { events.push(['open', id, options]); },
 		async closeView(id) { events.push(['close', id]); },
 		send(id, message) { events.push(['send', id, message]); },
@@ -188,7 +188,7 @@ test('session client launcher delegates actual guest PID and tracks native handl
 		}),
 		descriptor('panel',async()=>{started++;return {dispose(){stopped++;}};}),
 	],'?native-session=1&native-panel=1');
-	adapter.spawnGuest=async(argv,options)=>{assert.deepEqual(argv,['xfsettingsd']);assert.deepEqual(options,{cwd:'/tmp'});return 91;};
+	adapter.spawnGuest=async(argv,options)=>{assert.deepEqual(argv,['xfsettingsd']);assert.deepEqual(options,{cwd:'/tmp',env:{}});return 91;};
 	await runtime.startService('session');
 	assert.deepEqual(await launch(['xfsettingsd'],{cwd:'/tmp'}),{kind:'guest',pid:91});
 	const client=await launch(['panel']);
@@ -296,4 +296,62 @@ test('native launch returns actual PID and scopes guest services until controlle
 	assert.deepEqual(await runtime.launchInstance(['taskmanager']),{instanceId:'taskmanager',pid:321});
 	await runtime.viewClosed('taskmanager');
 	assert.deepEqual(seen,[['start',321,321],['dispose'],['unregister'],['scope dispose']]);
+});
+
+test('native boot and per-launch environments use the actual desktop XDG order without global mutation',async()=>{
+	const seen=[],scopeReleases=[];
+	const {runtime,adapter}=fixture([
+		descriptor('panel',(_host,ctx)=>{seen.push(['panel',ctx.env,ctx.services.env]);return {dispose(){}};}),
+		descriptor('appfinder',(_host,ctx)=>{seen.push(['appfinder',ctx.env,ctx.services.env]);return {dispose(){}};},{startup:'on-demand',instancePolicy:'per-launch'}),
+	],'?native-panel=1&native-appfinder=1',{HOME:'/home/user',XDG_DATA_DIRS:'/usr/share',LANG:'C.UTF-8'});
+	adapter.desktopEnvironment={XDG_DATA_DIRS:'/home/user/.local/share/vibeos:/usr/local/share:/usr/share'};
+	let pid=100;
+	adapter.registerProcess=async()=>++pid;
+	adapter.scopeProcessServices=(pid,shared,env)=>{
+		assert.equal(Object.isFrozen(env),true);
+		return {services:{...shared,env},dispose(){scopeReleases.push(pid);}};
+	};
+	await runtime.startBoot();
+	await runtime.launch(['appfinder'],{LANG:'de_DE.UTF-8',XDG_DATA_DIRS:'/custom:/usr/share'});
+	await runtime.launch(['appfinder']);
+	assert.deepEqual(seen.map(([id,env])=>[id,env.LANG,env.XDG_DATA_DIRS]),[
+		['panel','C.UTF-8',adapter.desktopEnvironment.XDG_DATA_DIRS],
+		['appfinder','de_DE.UTF-8','/custom:/usr/share'],
+		['appfinder','C.UTF-8',adapter.desktopEnvironment.XDG_DATA_DIRS],
+	]);
+	assert(seen.every(([,env,servicesEnv])=>env===servicesEnv));
+	assert.equal(adapter.services.env.XDG_DATA_DIRS,'/usr/share');
+	await runtime.dispose();assert.deepEqual(scopeReleases,[103,102,101]);
+});
+test('session boot clients receive installed SM environment, inherited desktop directories and explicit overrides',async()=>{
+	let launch,release,guestOptions;const seen=[];
+	const {runtime,adapter}=fixture([
+		descriptor('session',async(host,ctx)=>{
+			launch=host.launchSessionClient;
+			release=await host.installSessionEnvironment({SESSION_MANAGER:'sm',ICEAUTHORITY:'/tmp/auth'});
+			const client=await launch(['panel'],{env:{LANG:'C'}});await client.ready;
+			return {dispose(){release();}};
+		}),
+		descriptor('panel',(_host,ctx)=>{seen.push(ctx.env);return {dispose(){}};}),
+	],'?native-session=1&native-panel=1');
+	adapter.desktopEnvironment={XDG_DATA_DIRS:'/mirror:/usr/local/share:/usr/share'};
+	let removed=0;adapter.installSessionEnvironment=async()=>()=>removed++;
+	adapter.spawnGuest=async(_argv,options)=>{guestOptions=options;return 90;};
+	await runtime.startService('session');
+	assert.deepEqual(seen[0],{XDG_DATA_DIRS:adapter.desktopEnvironment.XDG_DATA_DIRS,SESSION_MANAGER:'sm',ICEAUTHORITY:'/tmp/auth',LANG:'C'});
+	await launch(['xfsettingsd'],{cwd:'/tmp',env:{LANG:'C.UTF-8'}});
+	assert.deepEqual(guestOptions,{cwd:'/tmp',env:{XDG_DATA_DIRS:adapter.desktopEnvironment.XDG_DATA_DIRS,SESSION_MANAGER:'sm',ICEAUTHORITY:'/tmp/auth',LANG:'C.UTF-8'}});
+	await runtime.dispose();assert.equal(removed,1);
+});
+test('native CLI services retain only the actual invocation environment',async()=>{
+	const {runtime,adapter}=fixture([descriptor('fastfetch',()=>{throw Error('unexpected GUI');},{
+		startup:'on-demand',cli:{names:['fastfetch'],async run(io,services){
+			assert.deepEqual(services.env,{LANG:'C'});assert.equal(services.env.HOME,undefined);
+			assert.equal(services.env.XDG_DATA_DIRS,undefined);return {code:0};
+		}},
+	})],'?native-fastfetch=1');
+	adapter.desktopEnvironment={XDG_DATA_DIRS:'/mirror:/usr/share'};
+	let scoped;adapter.scopeProcessServices=(pid,shared,env)=>{scoped=env;return {services:shared,dispose(){}};};
+	const io={pid:42,argv:['fastfetch'],env:{LANG:'C'}};
+	assert.deepEqual(await runtime.runCli(io),{code:0});assert.deepEqual(scoped,io.env);await runtime.dispose();
 });
