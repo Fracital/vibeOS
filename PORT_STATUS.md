@@ -256,3 +256,25 @@ dynamic hints and clearing pass. Provisional legacy openWindow dimensions
 are not the final client request; the host completes initial configure
 via setSize before paint. Evidence .parity/geometry-hints/{chromium,firefox}-{1,2}x.json.
 These are geometry fixtures, not a registered-terminal RGBA rerun.
+
+## 2026-11-26 follow-up: Notifyd first map
+
+Merged a8e483fe locally at e506a903 (retained the shared identity and
+geometry contracts and the stricter local settled-dock smoke).
+Read-only C1 trace at 1024x768, after boot at 1280x850, against
+ref-aefc3ef: surface 5 created (100,100,730,600,false), then shown
+without a position or transient-parent request. Frame (147,69,730,630),
+client (147,99,730,600). Evidence .parity/wm-followup/notifyd-frozen-trace.json,
+tooling/smoke-wm-frozen-trace.mjs.
+
+Upstream xfce4-notifyd-config.glade specifies CENTER_ON_PARENT.
+GTK3 gtk/gtkwindow.c get_effective_position (9541-9551 in the frozen
+source) converts CENTER_ON_PARENT without a mapped transient parent
+to NONE. The Notifyd owner's port.ts instead requests CENTER, which
+centers the client itself at (147,84). Existing WM correctly centers
+the decorated frame when no explicit client position is supplied.
+Mapped parent centering continues to use the parent's client bounds.
+No application-name or 15px WM offset is correct. Notifyd source is
+not yet in this integration base. Owner correction: preserve the
+Glade position 'center-on-parent' in the port descriptor and test
+expectation. Relayed to lil xan for port-notifyd.
