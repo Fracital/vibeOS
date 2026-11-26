@@ -26,7 +26,7 @@ export async function newSpecialFileIcon(
 	if (type !== 'trash') {
 		try {
 			info = await services.fs.stat(path);
-			tooltip = label + '\nSize: ' + formatFileSize(info.size) + '\nLast modified: ' + formatTimeForDisplay(Math.trunc(info.mtime / 1000));
+			tooltip = label + '\nSize: ' + formatFileSize(info.size) + '\nLast modified: ' + (info.mtime === null ? 'Unknown' : formatTimeForDisplay(Math.trunc(info.mtime / 1000)));
 		} catch { /* no file info */ }
 	}
 	return {
