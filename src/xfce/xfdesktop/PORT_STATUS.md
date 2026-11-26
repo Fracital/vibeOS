@@ -26,7 +26,7 @@ a C arithmetic oracle is evidence of full session parity.
 | Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
 | GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0 (d30bd9b). Headed Firefox 15/15, exit 0 (05eaee6, private Xvfb and trusted click before content focus assertion). |
-| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/12 desktop/root-menu/Create New Folder pairs exact (14debcc). Other states pending. |
+| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/16 settled desktop/selection/root-menu/Create New Folder pairs exact (44ba01e, 2026-11-26). Other states pending. |
 | Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
 
 Headed Firefox production WM gate: private integration commit `05eaee6`
@@ -108,14 +108,61 @@ native-candidate-dialogs,matrix-14debcc-diffs}/.
 | firefox-2x-root-menu | 3730271 / 4096000 | 365729 |
 | firefox-2x-create-folder | 3141844 / 4096000 | 954156 |
 
+### Current shared-stack capture, 2026-11-26
+
+Private comparison commit `44ba01ec77d11ba922261a2facae4a3c585a5d32`,
+tree `57f0c2b6d4285fd72855796569d3557aa9bef19f`: base `9388e75`, kernel
+`c41f9a9`, XFWM `044a486` and `79e7971`, scoped vgtk `58cdc75`, and
+xfdesktop owner files at `25eeabb`. The immutable wasm oracle is still
+`ref-aefc3ef`. Private staging used the matched session build artifacts
+and a private manifest; no deployment or default-switch change.
+
+Each settled cell consumed the actual panel workarea, showed icon rows at
+y=37/145/253, and produced two consecutive identical desktop PNGs before
+the real pointer-driven selection, menu and folder-dialog captures.
+Every pixel participates in the exact RGBA comparison, including the clock.
+All counts below belong to the commit/tree above; full disjoint region
+attribution with commit and tree on every row is retained in
+`.parity/matrix-9388e75/regions-settled.json`. The first capture matrix
+(`regions.json`) is also retained; its initial Firefox grid was unsettled.
+
+| Cell | Desktop different | Background | Icons | Labels | Panel/dock | Selection total | Root menu total | Folder dialog total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 53851 | 44952 | 5310 | 2908 | 681 | 54347 | 64847 | 105990 |
+| Chromium 2x | 139056 | 104567 | 21138 | 11745 | 1606 | 141170 | 188581 | 353223 |
+| Firefox 1x | 147618 | 135966 | 5762 | 3783 | 2107 | 148031 | 153071 | 196969 |
+| Firefox 2x | 311752 | 272461 | 21924 | 13079 | 4288 | 313728 | 348393 | 526282 |
+
+0/16 exact. Reference folder frame (490,315,300,140), candidate
+(490,330,300,140). Reference root menu (495,346,213,249), candidate
+(500,350,193,239). Shared frame/menu residuals and icon allocation/tint
+residuals relayed to their owners. No masking or alignment.
+
+The background is the largest residual in every cell. Host GdkPixbuf
+2.42.12 load-at-size and composite reproduces the frozen raw canvas exactly
+in the diagnostic region x150..1279, y40..699 at both scales (745800 and
+2983200 pixels), using the real guest wallpaper. This is a diagnostic,
+not full-screen parity. Shared exact GdkPixbuf scaling/composite and
+saturation/pixelation are requested from port-vgtk-2; GtkImage allocation
+commits a875ca8/84caaf2 do not implement these functions.
+
+Kernel exclusive-create/copy and capture tests pass 5/5 on c41f9a9.
+The owner now consumes the existing exclusive filesystem operations;
+`tests/testExclusiveFileCreation.sh` passes against the integrated real
+GuestFileSystem/KernelFs and checks collisions and concurrent creates.
+Child capture itself is implemented in the kernel. The scoped vgtk
+Launcher/SessionBridge lack spawnCapture, as shown by the failing
+`.parity/matrix-9388e75/launcher-capture-contract.ts` TS2339 test.
+The request was relayed to the shared owner, not duplicated in the kernel.
+
 Window list consumes PlatformServices.windowState (8931eb7) when installed,
 including authoritative stacking index, skipPager, shaded, minimized and
 workspace; changes refresh both window icons and menu. The old WindowList
 remains the base identity/title/icon source. The group-aware menu, action
 validation, explicit workspace activation and removal confirmation are
-translated. The real group capability provider is not installed yet;
-Broadway's frozen Xfw dummy manager has no create/remove capabilities.
-Minimized icon saturation and live provider verification remain outstanding.
+translated. The frozen Broadway Xfw dummy manager has no create/remove capabilities.
+This is a named backend difference from X11/Wayland, not a parity blocker.
+Minimized icon saturation and live window-list verification remain outstanding.
 windowlist_populate is still not done.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
@@ -142,7 +189,7 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 64 | `windowlist_populate` | not done | windowlist.ts: group-aware population, last-workspace action validation and confirmation; shared group provider and minimized icon pixels pending |
+| 64 | `windowlist_populate` | not done | windowlist.ts: group-aware population, last-workspace action validation and confirmation; frozen Broadway does not advertise create/remove (named backend difference); minimized icon pixels pending |
 | 113 | `windowlist_show_setting_changed` | done | windowlist.ts: WindowListMenu.showSettingChanged |
 | 118 | `windowlist_init` | done | windowlist.ts: WindowListMenu.init |
 | 129 | `windowlist_cleanup` | done | windowlist.ts: WindowListMenu.cleanup |
@@ -704,9 +751,9 @@ No switch may suppress the wasm program before the real gates pass.
 | 1023 | `template_create_done` | done | file-utils.ts: createFileFromTemplate completion (copy promise) |
 | 1039 | `empty_file_close_done` | not done |  |
 | 1057 | `empty_file_create_done` | not done |  |
-| 1076 | `xfdesktop_file_utils_create_file_from_template` | not done | copy/write completion and error path ported; exclusive create/copy not available in FileSystem |
+| 1076 | `xfdesktop_file_utils_create_file_from_template` | not done | exclusive copy/create via real GuestFileSystem and kernel (d31b15a); actual adapter regression passes; live dialog action not rerun |
 | 1106 | `folder_create_done` | done | file-utils.ts: folderCreationError and createFolder completion |
-| 1134 | `xfdesktop_file_utils_create_folder` | not done |  |
+| 1134 | `xfdesktop_file_utils_create_folder` | not done | mkdirExclusive via real GuestFileSystem/kernel; existing directory and race regression passes; live dialog action not rerun |
 | 1139 | `show_editable_file_create_dialog` | not done |  |
 | 1231 | `xfdesktop_file_utils_prompt_for_template_file_name` | not done |  |
 | 1293 | `xfdesktop_file_utils_prompt_for_new_folder_name` | not done |  |
@@ -724,7 +771,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 1744 | `xfdesktop_file_utils_transfer_files` | not done | transferFiles: move/copy/link signatures and absent proxy error; real service unverified |
 | 1812 | `create_desktop_file_data_free` | not done |  |
 | 1821 | `create_desktop_file_stdout_data_ready` | not done |  |
-| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | real argv with --print-saved-uri, name/command/url/display branches and launch error; guest stdout pipe not exposed |
+| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | real argv with --print-saved-uri, name/command/url/display branches and launch error; kernel spawnCapture present and tested; Launcher/SessionBridge capture RPC absent (TS2339 contract regression) |
 | 1972 | `xfdesktop_file_utils_dbus_init` | not done | init: three asynchronously activated bus proxies; shared connection retained; real-session wire timing not verified |
 | 2029 | `xfdesktop_file_utils_peek_trash_proxy` | not done | peekProxy: Trash interface readiness, independent of name ownership |
 | 2035 | `xfdesktop_file_utils_peek_filemanager_proxy` | not done | peekProxy: FileManager interface readiness |
