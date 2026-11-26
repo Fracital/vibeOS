@@ -260,6 +260,19 @@ try {
 	label.setMarkup('<a href="https://example.invalid">safe</a> <a href="javascript:alert(1)">unsafe</a>');
 	label.element.querySelector('a').click();
 	assert(link === 'https://example.invalid' && label.element.querySelectorAll('a').length === 1, 'safe link intent only');
+	// gtkscrolledwindow.c: shadow type controls the theme frame node,
+	// not a hard-coded border size. The scrollable child uses content area.
+	const shadowTheme=await new ThemeEngine({readText:async()=>'scrolledwindow.frame {border:1px solid #cdc7c2;}',resolveUrl:async p=>p}).compile('/shadow.css','shadow-fixture');
+	const shadowStyle=document.createElement('style');shadowStyle.textContent=shadowTheme.css;document.head.append(shadowStyle);
+	const framedScroll=new GtkScrolledWindow({visible:true,'shadow-type':'in'}),framedTree=new GtkTreeView({visible:true});
+	framedScroll.element.classList.add('shadow-fixture');Object.assign(framedScroll.element.style,{boxSizing:'border-box',width:'200px',height:'100px'});framedScroll.add(framedTree);root.append(framedScroll.element);
+	await new Promise(resolve=>requestAnimationFrame(resolve));
+	let outer=framedScroll.element.getBoundingClientRect(),inner=framedTree.element.getBoundingClientRect();
+	assert(framedScroll.getShadowType()==='in'&&framedScroll.element.classList.contains('frame')&&inner.x===outer.x+1&&inner.y===outer.y+1&&inner.width===198,'scrolledwindow shadow-in allocates child inside theme border');
+	framedScroll.setShadowType('none');await new Promise(resolve=>requestAnimationFrame(resolve));outer=framedScroll.element.getBoundingClientRect();inner=framedTree.element.getBoundingClientRect();
+	assert(!framedScroll.element.classList.contains('frame')&&inner.x===outer.x&&inner.y===outer.y&&inner.width===200,'shadow-none removes CSS frame and restores viewport allocation');
+	for(const shadow of ['out','etched-in','etched-out']){framedScroll.setShadowType(shadow);assert(framedScroll.element.classList.contains('frame'),'non-none shadow shares GTK frame style '+shadow);}
+	framedScroll.destroy();shadowStyle.remove();
 	const entry = new GtkEntry({visible: true});
 	box.add(entry);
 	entry.setIconFromIconName('secondary','edit-clear-symbolic');
