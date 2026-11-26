@@ -4,6 +4,8 @@ import { GObject } from '../object';
 import {installMenubarPaint} from '../theme/menubarPaint';
 import type { Allocation } from '../display';
 import type { RequestedSize } from '../sizeRequest';
+import {syncDialogInsets} from './dialogInset';
+import {refreshPangoNaturalSize} from '../theme/paintText';
 import { prepareRequisitionClone, measureHomogeneousBoxes } from './requisition';
 
 export type WidgetProperties = Record<string, unknown>;
@@ -168,6 +170,7 @@ export class GtkWidget extends GObject {
 
 	// explicit size requests use browser intrinsic sizes in the current theme.
 	private measure(axis: 'width' | 'height'): RequestedSize {
+		syncDialogInsets(this.element);refreshPangoNaturalSize(this.element);
 		const clone = this.element.cloneNode(true) as HTMLElement;
 		const root = this.element.parentElement ?? document.body;
 		if (!root) return { minimum: 0, natural: 0 };

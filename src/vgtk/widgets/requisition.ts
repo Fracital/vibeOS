@@ -1,3 +1,5 @@
+import {syncDialogInsets} from './dialogInset';
+import {refreshPangoNaturalSize} from '../theme/paintText';
 // Measure a realized GTK content root at a requested width (height-for-width).
 // The browser measures actual styled content; no WM fallback size is used.
 // This is not yet a complete port of GtkWidget's size request cache.
@@ -33,6 +35,7 @@ export function measureHomogeneousBoxes(clone:HTMLElement,axis:'width'|'height')
 	}
 }
 export function measureNaturalClient(element:HTMLElement,width=-1,height=-1):{width:number;height:number}{
+	syncDialogInsets(element);refreshPangoNaturalSize(element);
 	const clone=element.cloneNode(true) as HTMLElement;
 	const host=element.parentElement;
 	if(!host)throw Error('Natural client measurement requires a themed host');
