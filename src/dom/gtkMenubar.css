@@ -1,0 +1,93 @@
+/* GtkMenuBar and the menus it opens, as GTK 3.24 draws them in the native session: Adwaita
+   (gtk-contained.css "menubar", "menubar > menuitem", "menu", "menu menuitem") for every theme
+   without a palette, Arc (arc-theme 20221218 gtk-main.css) where gtkTheme.ts sets one. Sizes
+   are the ones measured on Mousepad in the frozen ref-aefc3ef session at 1x: a 25 px menubar,
+   25 px Adwaita and 27 px Arc menu rows. */
+.vo-gtk-menubar {
+	display: flex;
+	flex: none;
+	align-items: stretch;
+	min-width: 0;
+	padding: 0;
+	overflow: hidden;
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
+	box-shadow: inset 0 -1px rgb(0 0 0 / 10%);
+	line-height: 17px;
+	white-space: nowrap;
+	cursor: default;
+	user-select: none;
+}
+.vo-gtk-menubar-item {
+	display: flex;
+	align-items: center;
+	min-height: 16px;
+	padding: 4px 8px;
+}
+/* menubar > menuitem:hover, which GTK sets on the item whose menu is open */
+.vo-gtk-menubar-item.vo-selected {
+	box-shadow: inset 0 -3px #3584e4;
+	color: #1b6acb;
+}
+.vo-gtk-menubar.vo-mnemonics .vo-gtk-mnemonic {
+	text-decoration: underline;
+}
+
+/* the grab of an open menu, under the menu (12001) and over everything else */
+.vo-gtk-menubar-grab {
+	position: fixed;
+	inset: 0;
+	z-index: 12000;
+	background: transparent;
+	cursor: default;
+}
+
+/* a menubar's menu sits on its item with no rounded corners and only the right and bottom
+   shadow, as Broadway shows Mousepad's File menu */
+.vo-gtk-menubar-menu {
+	padding: 0;
+	border-radius: 0;
+	box-shadow:
+		1px 1px 0 rgb(0 0 0 / 20%),
+		2px 2px 2px rgb(0 0 0 / 5%);
+	line-height: 17px;
+}
+.vo-gtk-menu-image {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin-right: 6px;
+}
+/* *:disabled { -gtk-icon-effect: dim }: an insensitive item's image is faded, as Mousepad's
+   insensitive Reload is */
+.vo-gtk-menuitem[aria-disabled='true'] .vo-gtk-menu-image {
+	opacity: 0.5;
+}
+
+/* Arc: menubar on $header_bg in $header_fg, the open item filled with $selected_bg; menus on
+   $menu_bg with a 1 px $borders frame, 5 px item padding and separators of 2 px margin drawn
+   in the menu color */
+html[data-gtk-palette] .vo-gtk-menubar {
+	background: var(--gtk-header-bg);
+	color: var(--gtk-header-fg);
+	box-shadow: none;
+}
+html[data-gtk-palette] .vo-gtk-menubar-item.vo-selected {
+	background: var(--gtk-selected-bg);
+	color: var(--gtk-selected-fg);
+	box-shadow: none;
+}
+html[data-gtk-palette] .vo-gtk-menubar-menu {
+	border: 1px solid var(--gtk-borders);
+	box-shadow: none;
+}
+html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-menuitem {
+	padding: 5px;
+}
+html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-menu-separator {
+	margin: 2px 0;
+	background: var(--gtk-menu-bg);
+}
+html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-toggle {
+	margin: 0 6px 0 2px;
+}
