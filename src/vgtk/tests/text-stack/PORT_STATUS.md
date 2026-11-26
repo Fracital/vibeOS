@@ -623,3 +623,58 @@ deterministic. The captured states include default windows, typed
 terminal/editor inputs, menu scenes, expanded/collapsed Appfinder and
 notifyd settings tabs, not every possible application setting or future
 user input.
+
+### Supplemental live capture (2026-11-26)
+
+Coordinator grant mcp-20261126T203852-9b9d0e. The same private stage,
+unchanged runtime and fonts, ran serial C1/F1/C2/F2 with the four
+supplemental scenes: four panel application submenus, three panel
+preference tabs and six dropdown openings, notifyd preference dropdowns,
+and Appfinder list mode with the real xfconf item-icon-size value 1.
+The Log controls in notifyd were disabled in the first two captures.
+A trusted UI click enabling notification logging exposed both dropdowns
+in C2/F2, followed by C1/F1 Log-only captures. Every cell now has all
+seven notifyd dropdowns observed. No production runtime changes were
+needed for these cases.
+
+| Run | Cell | Scene checks | Trace events | Pixel layout |
+| --- | --- | ---: | ---: | ---: |
+| Supplemental | C1 | 4/4 | 17593 | 7621 |
+| Supplemental | F1 | 4/4 | 15869 | 6786 |
+| Supplemental | C2 | 4/4 | 20566 | 8989 |
+| Supplemental | F2 | 4/4 | 16228 | 6925 |
+| Log-only | C1 | 1/1 | 3627 | 1422 |
+| Log-only | F1 | 1/1 | 3293 | 1267 |
+
+Combined primary and supplemental corpus: 58/58 scene checks, 173575
+trace events, 68652 pixel layouts, 2522 raw layouts, 16 context and
+64 font-width metrics: 71254/71254 ordered results exact.
+2626 draw calls retain target geometry and color.
+926/926 unique live tuples match independent native Pango raw/pixel
+geometry, font-width and context metrics; 1852 native BGRA hashes.
+516 app/string pairs, of which 212 are new versus the legacy fixtures.
+The 926 tuples include the previous 782 and 144 newly observed tuples.
+354/1144 legacy probe rows have corresponding observed app/string
+tuples; 790 have no matching observed app/string and remain explicitly
+probes in the old regression fixtures. No synthetic width is promoted
+to the live corpus. This is not exhaustive state-space or browser RGBA
+parity. The observed corpus is the union of all ten verified captures.
+
+To regenerate the final corpus from committed traces:
+```sh
+$slot build node "$p/trace-corpus.mjs" "$p/live-traces" "$out/ui-live-inputs.json" \
+  "$p/live-traces/supplemental" "$p/live-traces/log1x"
+cmp "$out/ui-live-inputs.json" "$p/ui-live-inputs.json"
+$slot build node "$p/trace-replay.test.mjs" "$out/pango-compiled" "$root" "$p/live-traces/supplemental"
+$slot build node "$p/trace-replay.test.mjs" "$out/pango-compiled" "$root" "$p/live-traces/log1x" C1 F1
+```
+
+Supplemental capture command is the primary command with
+TRACE_SUPPLEMENTAL=1 and a distinct output directory. For the recorded
+first C1/F1 supplemental runs set TRACE_ENABLE_LOG=0. C2/F2 use the
+default logging toggle. The two additional C1/F1 runs use
+TRACE_SUPPLEMENTAL=1 TRACE_SCENES=notifyd-dropdowns TRACE_LOG_ONLY=1
+and another output directory. All use the same private stage, approved
+browser slot and private Xvfb. The per-scene reports retain actual
+opened menu text and visible Appfinder rows, and the full compressed
+traces retain observed constraints.

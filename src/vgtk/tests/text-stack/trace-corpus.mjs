@@ -6,15 +6,15 @@ import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
-const [dir,out]=process.argv.slice(2),cells=['C1','F1','C2','F2'],rows=new Map(),inventory=[];
+const [dir,out,...extra]=process.argv.slice(2),cells=['C1','F1','C2','F2'],rows=new Map(),inventory=[];
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const phaseApp={panel:'panel','xfdesktop-menu':'xfdesktop',terminal:'terminal',mousepad:'mousepad',thunar:'thunar',taskmanager:'taskmanager',appfinder:'appfinder','appfinder-collapsed':'appfinder','notifyd-config':'notifyd','session-logout':'session',boot:'boot'};
-for(const cell of cells){
- const file=join(dir,cell+'.jsonl'),gz=file+'.gz';
+const phaseApp={panel:'panel','xfdesktop-menu':'xfdesktop',terminal:'terminal',mousepad:'mousepad',thunar:'thunar',taskmanager:'taskmanager',appfinder:'appfinder','appfinder-collapsed':'appfinder','notifyd-config':'notifyd','session-logout':'session',boot:'boot','panel-submenus':'panel','panel-preferences':'panel','notifyd-dropdowns':'notifyd','appfinder-alternate':'appfinder'};
+for(const [run,traceDir] of [dir,...extra].entries())for(const cell of cells){
+ const file=join(traceDir,cell+'.jsonl'),gz=file+'.gz';
  if(!existsSync(file)&&!existsSync(gz))continue;
- if(!existsSync(join(dir,cell+".json")))continue;
+ if(!existsSync(join(traceDir,cell+".json")))continue;
  const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(gz));
- const report=JSON.parse(readFileSync(join(dir,cell+'.json')));
+ const report=JSON.parse(readFileSync(join(traceDir,cell+'.json')));
  if(!report.traceSha256)continue;
  assert.equal(sha(bytes),report.traceSha256,'trace SHA '+cell);
  const events=bytes.toString().trim().split('\n').filter(Boolean).map(JSON.parse);
@@ -35,14 +35,14 @@ for(const cell of cells){
   const key=JSON.stringify([app,e.value,e.font,e.layout]);
   let row=rows.get(key);
   if(!row){row={app,value:e.value,font:e.font,layout:e.layout,origins:[],observed:{}};rows.set(key,row);}
-  const origin={cell,realm:e.realm,seq:e.seq,phase:e.phase,scope:e.scope??null,entry:e.name,scale:e.scale,result:e.result};
+  const origin={...(run?{run}:{}),cell,realm:e.realm,seq:e.seq,phase:e.phase,scope:e.scope??null,entry:e.name,scale:e.scale,result:e.result};
   const mode=e.name==='vgtk_text_layout_units'?'raw':'pixel';
   if(mode in row.observed)assert.deepEqual(row.observed[mode],e.result,'inconsistent live layout result '+JSON.stringify({app,value:e.value,font:e.font,layout:e.layout}));
   else row.observed[mode]=e.result;
   // One origin per cell and ABI mode, with every call preserved in trace.
-  if(!row.origins.some(o=>o.cell===cell&&o.entry===e.name))row.origins.push(origin);
+  if(!row.origins.some(o=>(o.run??0)===run&&o.cell===cell&&o.entry===e.name))row.origins.push(origin);
  }
- inventory.push({cell,sha256:sha(bytes),events:events.length,bridge:report.bridge,scenes:report.scenes.map(s=>({name:s.name,ok:!!s.ok,error:s.error,events:s.events})),layouts:sceneCounts,fonts:[...fonts].map(JSON.parse),constraints:constraints.size,ellipsize:[...modes],drawScales:[...drawScales],provenance:report.provenance});
+ inventory.push({...(run?{run}:{}),cell,sha256:sha(bytes),events:events.length,bridge:report.bridge,scenes:report.scenes.map(s=>({name:s.name,ok:!!s.ok,error:s.error,events:s.events})),layouts:sceneCounts,fonts:[...fonts].map(JSON.parse),constraints:constraints.size,ellipsize:[...modes],drawScales:[...drawScales],provenance:report.provenance});
 }
 const result=[...rows.values()].map((r,id)=>({id,...r}));
 const legacy=[];
