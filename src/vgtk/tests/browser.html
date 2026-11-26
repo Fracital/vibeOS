@@ -13,6 +13,7 @@ window.addEventListener('unhandledrejection', event => {
 });
 </script>
 <script type="module">
+import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
@@ -121,9 +122,25 @@ try {
 	await Promise.resolve();
 	const compositeRow = compositeTree.element.querySelector('tbody tr');
 	assert(compositeRow.textContent === 'title\ndescription' && compositeRow.querySelector('img').style.width === '32px','tree composite markup and icon');
+	const iconRendererColumn=compositeTree.getColumns()[0];
+	iconRendererColumn.setProperty('iconXpad',1);iconRendererColumn.setProperty('iconYpad',1);
+	await Promise.resolve();
+	const paddedImage=compositeTree.element.querySelector('tbody img');
+	assert(paddedImage.getBoundingClientRect().height===34&&paddedImage.getBoundingClientRect().width===34,'tree icon renderer preferred size includes xpad and ypad');
+	const pitchModel=new GtkListStore();pitchModel.append(['',compositeModel.get(compositeModel.getRows()[0],2)]);
+	pitchModel.append(['',compositeModel.get(compositeModel.getRows()[0],2)]);
+	const pitchTree=new GtkTreeView({model:pitchModel,visible:true,'headers-visible':false});
+	const pitchColumn=new GtkTreeViewColumn({textColumn:-1,iconColumn:1,iconSize:24});pitchTree.appendColumn(pitchColumn);box.add(pitchTree);
+	await Promise.resolve();
+	const pitch=()=>{const rows=pitchTree.element.querySelectorAll('tbody tr');return rows[1].getBoundingClientRect().top-rows[0].getBoundingClientRect().top;};
+	assert(pitch()===26,'zero icon padding preserves 26px row requisition');
+	pitchColumn.setProperty('iconXpad',1);pitchColumn.setProperty('iconYpad',1);await Promise.resolve();
+	assert(pitch()===28,'1px icon renderer padding produces native 28px row pitch');
+	pitchTree.destroy();pitchModel.dispose();
+
 	let compositeActivated = 0;
 	compositeTree.connect('row-activated',()=>compositeActivated++);
-	compositeRow.click();
+	compositeTree.element.querySelector("tbody tr").click();
 	assert(compositeActivated === 1,'tree single-click activation');
 
 	const list = new GtkListStore();
@@ -143,6 +160,9 @@ try {
 	treeViewport.element.style.width='180px';treeViewport.element.style.height='100px';root.append(treeViewport.element);treeViewport.add(rangeTree);
 	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	assert(rangeTree.getVisibleRange()?.start[0]===0&&rangeTree.getVisibleRange()?.end[0]<29,'tree visible range limited to viewport');
+	rangeTree.element.style.backgroundColor='rgb(242, 243, 244)';
+	const stickyHead=rangeTree.element.querySelector('thead');
+	assert(getComputedStyle(stickyHead).backgroundColor==='rgb(242, 243, 244)'&&getComputedStyle(stickyHead).zIndex==='1','sticky header inherits view color and paints above rows');
 	rangeTree.setCursor([15],rangeColumn,false);
 	assert(rangeTree.getSelectedPaths()[0][0]===15&&treeViewport.element.scrollTop>0,'tree cursor selects and clamps row');
 	rangeTree.scrollToCell([29],undefined,true,1,0);
@@ -246,6 +266,19 @@ try {
 	menuItem.connect('activate', () => {activated = true;});
 	menu.append(menuItem);
 	menu.popupAtPointer({clientX:20,clientY:20});
+	const scopedRoot=document.createElement('div');root.append(scopedRoot);applyThemeScope(scopedRoot,'vgtk-test-dark');
+	const scopedAnchor=new GtkButton({visible:true,label:'Scoped'});scopedRoot.append(scopedAnchor.element);
+	const scopedMenu=new GtkMenu();const scopedItem=new GtkMenuItem({visible:true,label:'Scoped menu'});
+	const nestedScopedMenu=new GtkMenu();nestedScopedMenu.append(new GtkMenuItem({visible:true,label:'Submenu'}));scopedItem.setSubmenu(nestedScopedMenu);scopedMenu.append(scopedItem);scopedMenu.popupAtWidget(scopedAnchor);
+	assert(scopedMenu.element.classList.contains('vgtk-test-dark')&&!scopedMenu.element.classList.contains('vgtk-theme'),'widget anchored menu inherits only process scope');
+	scopedItem.openSubmenu();
+	assert(nestedScopedMenu.element.dataset.vgtkThemeScope==='vgtk-test-dark','submenu inherits detached parent menu scope');
+	scopedMenu.popdown();scopedMenu.popupAtPointer({clientX:20,clientY:20},scopedAnchor);
+	assert(scopedMenu.element.dataset.vgtkThemeScope==='vgtk-test-dark','pointer menu explicit owner scope');
+	scopedMenu.destroy();
+	const scopedPopover=new GtkPopover({'relative-to':scopedAnchor});scopedPopover.append(new GtkMenuItem({visible:true,label:'Popover'}));scopedPopover.popup();
+	assert(scopedPopover.element.dataset.vgtkThemeScope==='vgtk-test-dark','popover uses relative widget scope');scopedPopover.destroy();scopedAnchor.destroy();scopedRoot.remove();
+
 	assert(menu.getProperty('visible') && menu.element.isConnected, 'menu popup');
 	menuItem.element.click();
 	assert(activated && !menu.getProperty('visible'), 'menu activation and dismissal');
