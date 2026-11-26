@@ -1550,15 +1550,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	window.vibeosNativeShell = {
 		...(nativeEnabled && nativeKernelFeaturesWanted() ? {resolveWindowIdentity: async (request: import('./nativeWindowIdentity').NativeWindowIdentityRequest) => (await import('./nativeWindowIdentity')).resolveNativeWindowIdentity(request)} : {}),
 		async pickWindow(signal) {
-			type Pick = {kind:'gtk';surfaceId:number;windowId?:string} | {kind:'html';windowId:string} | null;
-			const wm=window.vibeosGtkWm as (typeof window.vibeosGtkWm & {pickWindow?(signal?:AbortSignal):Promise<Pick>});
+			const wm=window.vibeosGtkWm;
 			if(!wm?.pickWindow)return -52;
 			const picked=await wm.pickWindow(signal);
 			if(!picked || signal?.aborted)return 0;
 			const matches=[...windowHandles.values()].map(win=>win.element).filter(element=>{
 				if(!element.isConnected)return false;
 				if(picked.kind==='html')return element.dataset.windowId===picked.windowId&&!element.dataset.gtkSurface;
-				return Number(element.dataset.gtkSurface)===picked.surfaceId&&(!picked.windowId||element.dataset.windowId===picked.windowId);
+				return Number(element.dataset.gtkSurface)===picked.surfaceId&&element.dataset.windowId===picked.windowId;
 			});
 			if(matches.length!==1)return 0;
 			const pid=Number(matches[0].dataset.processPid||matches[0].dataset.gtkPid||0);
