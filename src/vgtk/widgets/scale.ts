@@ -63,6 +63,18 @@ export function scaleAutoscrollIncrement(step:number,page:number,mode:AutoMode,d
 	return (mode==='start'||mode.endsWith('backward')?-amount:amount)/20;
 }
 
+// GTK update_autoscroll_mode: edge coordinates are relative to the
+// widget allocation, not to the smaller trough content box.
+export function scaleEdgeAutoscroll(position:number,size:number,inverted:boolean):AutoMode|undefined{
+	if(position<15)return inverted?'step-forward':'step-backward';
+	if(position>size-15)return inverted?'step-backward':'step-forward';
+	return undefined;
+}
+export function scaleFineTuneFactor(trough:number,span:number):number{
+	const zoom=Math.min(1,trough/span);
+	return zoom===1?.25:zoom;
+}
+
 export class GtkScale extends GtkWidget {
 	readonly input: HTMLInputElement;
 	readonly contents:HTMLElement;
@@ -73,7 +85,8 @@ export class GtkScale extends GtkWidget {
 	private readonly sizer:HTMLElement;
 	private readonly valueLabel: HTMLElement;
 	private readonly observer:ResizeObserver;
-	private drag?:{id:number;start:number;sliderStart:number;zoom:number};
+	private drag?:{id:number;start:number;sliderStart:number;zoom:boolean;inDrag:boolean};
+	private longPress?:{timer:ReturnType<typeof setTimeout>;x:number;y:number;coord:number;threshold:number};
 	private pointerId?:number;
 	private grabListeners?:AbortController;
 	private grabButton=0;
@@ -108,10 +121,11 @@ export class GtkScale extends GtkWidget {
 		this.listen('pointerdown',e=>this.press(e as PointerEvent),this.contents);
 		this.listen('lostpointercapture',e=>{
 			const p=e as PointerEvent;
-			// Chromium can drop secondary capture after contextmenu even
-			// when its default action is canceled. Preserve the document
-			// grab until the held button is actually released.
-			if(p.pointerId===this.pointerId&&!(this.grabButton===2&&(p.buttons&2)))this.release();
+			// Capture can be lost during a held gesture, including when
+			// fine-tune reallocates the hit box. The document grab remains
+			// active until the actual button release or cancellation.
+			const mask=this.grabButton===0?1:this.grabButton===1?4:2;
+			if(p.pointerId===this.pointerId&&!(p.buttons&mask))this.release();
 		},this.contents);
 		this.listen('keydown',e=>this.key(e as KeyboardEvent),this.input);
 		this.update();
@@ -157,6 +171,31 @@ export class GtkScale extends GtkWidget {
 		if(this.autoFrame!==undefined)cancelAnimationFrame(this.autoFrame);
 		this.autoFrame=undefined;this.autoScroll=undefined;
 	}
+	private settingNumber(name:string):number{
+		const scoped=getComputedStyle(this.element).getPropertyValue('--vgtk-'+name.slice(4)).trim();
+		return scoped&&Number.isFinite(Number(scoped))?Number(scoped):GtkSettings.getDefault().getProperty<number>(name);
+	}
+	private cancelLongPress():void{
+		if(this.longPress)clearTimeout(this.longPress.timer);
+		this.longPress=undefined;
+	}
+	private setZoom(zoom:boolean):void{
+		if(this.drag)this.drag.zoom=zoom;
+		this.element.classList.toggle('fine-tune',zoom);
+		this.layout();
+	}
+	private armLongPress(e:PointerEvent):void{
+		if(e.button!==0&&e.pointerType!=='touch')return;
+		const threshold=Math.max(1,this.settingNumber('gtk-dnd-drag-threshold'));
+		const timer=setTimeout(()=>{
+			const press=this.longPress,d=this.drag;this.longPress=undefined;
+			if(!press||!d||d.zoom)return;
+			// update_initial_slider_position uses the latest gesture point.
+			d.sliderStart=this.axisGeometry().sliderStart;d.start=press.coord;
+			this.setZoom(true);
+		},2*Math.max(0,this.settingNumber('gtk-long-press-time')));
+		this.longPress={timer,x:e.clientX,y:e.clientY,coord:this.coordinate(e),threshold};
+	}
 	private press(e:PointerEvent):void{
 		if(!this.getProperty('sensitive')||this.pointerId!==undefined||e.button>2)return;
 		const thumb=this.slider.getBoundingClientRect(),g=this.axisGeometry(),coord=this.coordinate(e);
@@ -196,24 +235,47 @@ export class GtkScale extends GtkWidget {
 			ratio=Math.max(0,Math.min(1,ratio));
 			sliderStart=g.start+Math.floor(g.length*ratio)-Math.floor(g.sliderLength/2);
 		}
-		const span=this.getProperty<number>('max')-this.getProperty<number>('min');
-		const zoom=onThumb&&e.shiftKey?Math.min(1,g.length/span):1;
-		this.drag={id:e.pointerId,start:coord,sliderStart,zoom:onThumb&&e.shiftKey&&zoom===1?.25:zoom};
+		this.drag={id:e.pointerId,start:coord,sliderStart,zoom:false,inDrag:false};
+		if(onThumb&&e.shiftKey)this.setZoom(true);
 		if(action==='warp')this.changeValue(this.coordValue(sliderStart));
+		this.armLongPress(e);
 	}
 	private move(e:PointerEvent):void{
 		if(e.pointerId===this.pointerId&&e.isTrusted&&!e.buttons&&e.pointerType!=='touch'){this.release();return;}
-		if(this.autoScroll&&this.pointerId===e.pointerId){e.preventDefault();this.autoScroll.distance=this.crossCoordinate(e)-this.autoScroll.originCross;return;}
+		if(this.autoScroll&&this.pointerId===e.pointerId&&(this.autoScroll.mode==='start'||this.autoScroll.mode==='end')){e.preventDefault();this.autoScroll.distance=this.crossCoordinate(e)-this.autoScroll.originCross;return;}
 		const d=this.drag;if(!d||d.id!==e.pointerId)return;
-		e.preventDefault();this.changeValue(this.coordValue(d.sliderStart+d.zoom*(this.coordinate(e)-d.start)));
+		e.preventDefault();
+		const coord=this.coordinate(e),press=this.longPress;
+		if(press){
+			if(Math.abs(e.clientX-press.x)>press.threshold||Math.abs(e.clientY-press.y)>press.threshold)this.cancelLongPress();
+			else press.coord=coord;
+		}
+		d.inDrag=true;
+		const rect=this.element.getBoundingClientRect();
+		const mode=d.zoom?scaleEdgeAutoscroll(coord-(this.vertical?rect.top:rect.left),this.vertical?rect.height:rect.width,this.inverted):undefined;
+		if(mode!==this.autoScroll?.mode){
+			if(mode)this.startAutoscroll(mode,this.crossCoordinate(e));else this.stopAutoscroll();
+		}
+		if(mode)return;
+		const t=this.trough.getBoundingClientRect(),style=getComputedStyle(this.trough);
+		const trough=this.vertical?t.height+px(style,'margin-top')+px(style,'margin-bottom'):t.width+px(style,'margin-left')+px(style,'margin-right');
+		const zoom=d.zoom?scaleFineTuneFactor(trough,this.getProperty<number>('max')-this.getProperty<number>('min')):1;
+		this.changeValue(this.coordValue(d.sliderStart+zoom*(coord-d.start)));
 	}
 	private release():void{
-		const id=this.pointerId;this.pointerId=undefined;this.grabListeners?.abort();this.grabListeners=undefined;this.drag=undefined;this.stopAutoscroll();this.element.classList.remove('dragging');
+		const id=this.pointerId;this.pointerId=undefined;this.grabListeners?.abort();this.grabListeners=undefined;this.drag=undefined;this.cancelLongPress();this.stopAutoscroll();this.element.classList.remove('dragging');if(this.element.classList.contains('fine-tune'))this.setZoom(false);
 		if(this.pageTimer!==undefined){clearTimeout(this.pageTimer);this.pageTimer=undefined;}
 		if(id!==undefined&&this.hit.hasPointerCapture(id))this.hit.releasePointerCapture(id);
 	}
 	private key(e:KeyboardEvent):void{
 		if(e.key==='Escape'&&this.pointerId!==undefined){this.release();e.preventDefault();return;}
+		if(e.key==='Shift'&&this.drag?.inDrag){
+			// gtk_range_key_press retains the initial coordinate delta while
+			// replacing the initial slider margin-box position.
+			const d=this.drag,delta=d.start-d.sliderStart;
+			d.sliderStart=this.axisGeometry().sliderStart;d.start=d.sliderStart+delta;
+			this.setZoom(!d.zoom);e.preventDefault();return;
+		}
 		let delta:number|undefined;
 		switch(e.key){
 			case 'Home':this.changeValue(this.getProperty<number>('min'));break;
