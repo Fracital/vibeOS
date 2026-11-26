@@ -2,6 +2,7 @@
 import {parseFontDescription,type PangoFontDescription} from '../fontDescription.js';
 import {paragraphLevels,visualOrder} from '../fribidi/bidi.js';
 import type {TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextRectangle} from '../textRasterizer.js';
+import {ellipsizeRuns} from './ellipsize.js';
 import {parseMarkup,styledDescription,type MarkupStyle,type MarkupSpan} from './markup.js';
 import {PangoFontMap,PangoFont,UNKNOWN,EMPTY,zeroRect,roundUnits,ceilUnits} from './font.js';
 const encoder=new TextEncoder();
@@ -81,9 +82,9 @@ export class PangoLayout {
  private lastMetrics?:TextLayoutMetrics;
  readonly desc:PangoFontDescription;
  constructor(readonly map:PangoFontMap,readonly options:TextFontOptions){this.desc=parseFontDescription(options.description);}
- private line(list:Character[],start:number,length:number,y:number,base:number,options:TextLayoutOptions,wrapEnd=false,insertHyphen=false):PangoLine{
+ private line(list:Character[],start:number,length:number,y:number,base:number,options:TextLayoutOptions,wrapEnd=false,insertHyphen=false,ellipsize=false):PangoLine{
   const baseFont=this.map.load(this.options,this.desc);
-  const runs=itemize(this.map,this.options,this.desc,list);let x=0,ink:TextRectangle|null=null,logical:TextRectangle|null=null;
+  let runs=itemize(this.map,this.options,this.desc,list);let x=0,ink:TextRectangle|null=null,logical:TextRectangle|null=null;
   const last=list.at(-1);
   if(wrapEnd&&last){
    const run=runs.find(r=>last.start>=r.start&&last.start<r.start+r.length);
@@ -98,10 +99,26 @@ export class PangoLayout {
    }
   }
   const tab=baseFont.shaper.shape('        ',{scale:baseFont.scale,script:'Latn',language:this.options.language}).reduce((a,g)=>a+roundUnits(g.xAdvance),0);
+  // Tabs are expanded before the logical cluster gap is selected.
+  if(ellipsize){
+   let advance=0;for(const r of [...runs].sort((a,b)=>a.start-b.start))for(const g of r.glyphs){
+    if(g.id===EMPTY&&list.find(c=>c.start===g.cluster)?.cp===9)g.width=tab-advance%tab;
+    advance+=g.width;
+   }
+   runs=ellipsizeRuns(runs,Math.round((options.width??-1)*1024),options.ellipsize??0,byte=>{
+    const c=list.find(c=>c.start===byte)!;
+    const desc=c.style?styledDescription(this.desc,c.style):this.desc;
+    const font=this.map.load(this.options,desc);
+    const ell=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(c.text)?'\u22ef':'\u2026';
+    const value=font.match.font.cmap.charIndex(ell.codePointAt(0)!)?ell:'...';
+    const glyphs=font.shaper.shape(value,{scale:font.scale,script:'Latn',language:this.options.language}).map(g=>({id:g.id,cluster:byte,width:roundUnits(g.xAdvance),xOffset:g.xOffset,yOffset:-g.yOffset||0}));
+    return {font,glyphs};
+   },byte=>{const c=list.find(c=>c.start===byte);return !c||!/^\p{M}$/u.test(c.text);});
+  }
   for(const r of runs){
    let runInk:TextRectangle|null=null,runLogical:TextRectangle|null=null;const startX=x,rise=r.rise??0;
    for(const g of r.glyphs){
-    if(g.id===EMPTY&&list.find(c=>c.start===g.cluster)?.cp===9)g.width=tab-x%tab;
+    if(!ellipsize&&g.id===EMPTY&&list.find(c=>c.start===g.cluster)?.cp===9)g.width=tab-x%tab;
     const ext=g.id&UNKNOWN?unknown(this.map,r.font,g.id&~UNKNOWN):{ink:r.font.ink(g.id),logical:r.font.logical};
     if(ext.ink.width&&ext.ink.height)runInk=union(runInk,{...ext.ink,x:x-startX+g.xOffset+ext.ink.x,y:g.yOffset+ext.ink.y});
     runLogical=union(runLogical,{...ext.logical,x:0,width:0});x+=g.width;
@@ -135,25 +152,28 @@ export class PangoLayout {
  measureUnits(text:string,options:TextLayoutOptions={}):TextLayoutMetrics{
   this.ready=false;this.lines=[];
   if(text.includes('\0'))throw Error('Embedded NUL in Pango input');
-  if(options.ellipsize)throw Error('Pango ellipsis not implemented');
+
   let attrs:MarkupSpan[]=[];if(options.markup){const p=parseMarkup(text);text=p.text;attrs=p.attributes;}
   let y=0,pos=0,ink:TextRectangle|null=null,logical:TextRectangle|null=null,missingGlyphs=0;
   const paragraphs=options.singleParagraph?[text]:text.split('\n');
   const width=Math.round((options.width??-1)*1024);
-  const wrap=options.wrap??0;
+  const wrap=options.wrap??2;
+  const height=options.height??-1;
+  let lineHeight=this.map.load(this.options,this.desc).logical.height;
   for(const paragraph of paragraphs){
-   if(this.lines.length&&options.height!==undefined&&options.height>=0&&y>options.height*1024)break;
+   if(this.lines.length&&height>=0&&(options.ellipsize?y+lineHeight>height*1024:y>height*1024))break;
    const {list,base}=chars(paragraph,pos,this.options),length=encoder.encode(paragraph).length;
    for(const c of list)c.style=attrs.find(a=>a.start<=c.start&&c.start<a.end)?.style;
-   let at=0;
+   let at=0,lineOfParagraph=1;
    do{
     const start=list[at]?.start??pos;
     let end=list.length;
     const boundary=(e:number)=>e===list.length||/\s|[-\u2010]/u.test(list[e-1].text);
     const hyphen=(e:number)=>e<list.length&&/^[\p{L}\p{N}\p{M}]$/u.test(list[e-1].text)&&/^[\p{L}\p{N}\p{M}]$/u.test(list[e].text);
     const make=(e:number)=>this.line(list.slice(at,e),start,(list[e-1]?.end??start)-start,y,base,options,e<list.length,hyphen(e));
-    let line=make(end);
-    if(width>=0&&line.logical.width>width&&at<end){
+    const ellipsize=!!options.ellipsize&&width>=0&&(height<0?lineOfParagraph>=-height:lineHeight*2>height*1024-y);
+    let line=ellipsize?this.line(list.slice(at),start,(list.at(-1)?.end??start)-start,y,base,options,false,false,true):make(end);
+    if(!ellipsize&&width>=0&&line.logical.width>width&&at<end){
      const wordEnds:number[]=[],charEnds:number[]=[];
      for(let e=at+1;e<=list.length;e++){
       if(boundary(e))wordEnds.push(e);
@@ -169,7 +189,7 @@ export class PangoLayout {
      else end=fitting(wordEnds)??fitting(charEnds)??charEnds[0];
      line=make(end);
     }
-    this.lines.push(line);y+=line.logical.height;
+    this.lines.push(line);y+=line.logical.height;lineHeight=line.logical.height;lineOfParagraph++;
     if(line.ink.width&&line.ink.height)ink=union(ink,line.ink);
     logical=union(logical,line.logical);
     for(const r of line.runs)for(const g of r.glyphs)if(g.id&UNKNOWN)missingGlyphs++;

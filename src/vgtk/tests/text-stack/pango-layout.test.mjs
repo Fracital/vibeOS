@@ -14,14 +14,14 @@ const {PangoLayout}=await load('pango/layout.js');
 const fm=new PangoFontMap(new FcFontSet(fonts,configs));let count=0,bad=0,runBad=0;const failures={};
 const rect=r=>[r.x,r.y,r.width,r.height];
 for(const r of expected.records){
- const o=r.input.layout;if(o.ellipsize)continue;
+ const o=r.input.layout;
  if(!r.raw){assert.throws(()=>new PangoLayout(fm,r.input.font).measureUnits(r.input.value,o));continue;}
  const l=new PangoLayout(fm,r.input.font);const m=l.measureUnits(r.input.value,o);
  const actual=[...rect(m.ink),...rect(m.logical),m.baseline,m.missingGlyphs];
  if(JSON.stringify(actual)!==JSON.stringify(r.raw)){if(bad++<30)console.log('metric',r.input.id,r.input.value,r.input.font,actual,r.raw);let key=r.input.group;failures[key]=(failures[key]??0)+1;}
- const a=l.lines.map(line=>line.runs.map(r=>[r.start,r.length,r.level,r.font.match.font.file,r.glyphs.map(g=>[g.id,g.cluster,g.width,g.xOffset,g.yOffset])]));
- const b=detail[r.input.id].details.lines.map(line=>line.runs.map(r=>[r.start,r.length,r.level,r.file,r.glyphs.map(g=>g.slice(0,5))]));
+ const a=l.lines.map(line=>[line.start,line.length,line.baseline,rect(line.ink),rect(line.logical),line.runs.map(r=>[r.start,r.length,r.level,r.flags,r.font.match.font.file,r.glyphs.map(g=>[g.id,g.cluster,g.width,g.xOffset,g.yOffset])])]);
+ const b=detail[r.input.id].details.lines.map(line=>[line.start,line.length,line.baseline,line.ink,line.logical,line.runs.map(r=>[r.start,r.length,r.level,r.flags,r.file,r.glyphs.map(g=>g.slice(0,5))])]);
  if(JSON.stringify(a)!==JSON.stringify(b)){if(runBad++<20)console.log('runs',r.input.id,r.input.value,JSON.stringify(a),JSON.stringify(b));}
  count++;
 }
-console.log({count,bad,runBad,failures});assert.equal(bad,0);assert.equal(runBad,0);
+console.log({count,bad,runBad,failures});assert.equal(count,4396);assert.equal(bad,0);assert.equal(runBad,0);

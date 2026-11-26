@@ -419,3 +419,13 @@ explicitly. Actual decoration/color drawing is renderer-owned.
 ```sh
 $slot build node "$p/pango-markup.test.mjs" "$out/pango-compiled"
 ```
+
+### Stage 4e: start/middle/end ellipsization
+
+Ported logical cluster gap expansion and run splitting from Pango
+ellipsize.c, including padded ellipsis advance, minimum elided bidi
+level, ellipsis analysis flag, and paragraph/height-dependent last-line
+selection. All 4396 valid saved layouts pass raw metrics, per-line
+extents/baseline and run flags/geometry, including all 324 ellipsis
+cases. Both malformed markup records reject. The tests do not yet
+establish complete grapheme-boundary or complex-script conformance.
