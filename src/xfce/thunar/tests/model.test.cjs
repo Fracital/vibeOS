@@ -56,3 +56,13 @@ test('pattern selection uses visible names and returns reverse tree traversal or
 	assert.deepEqual(model.getPathsForPattern('\ud800',true,true),[]);
 	model.dispose();folder.dispose();cache.dispose();prefs.dispose();
 });
+test('filename collation appends raw leading-zero count bytes and uses pinned full casefold',()=>{
+	const {collateKeyBytes,compareByName}=require('../thunar-file.ts');
+	assert.deepEqual([...collateKeyBytes('x'+'0'.repeat(150)+'1',true)],[120,1,1,1,2,49,150]);
+	assert.deepEqual([...collateKeyBytes('x'+'0'.repeat(256)+'1',true)],[120,1,1,1,2,49]);
+	const make=name=>new ThunarFile(localLocation('/'+name),{directory:false,size:1,mtime:1});
+	// Cherokee full casefold maps lowercase to uppercase, not the reverse.
+	const a=make('ꭰa'),b=make('Ꭰb');
+	assert.equal(compareByName(a,b,false,true),-1);
+	a.dispose();b.dispose();
+});

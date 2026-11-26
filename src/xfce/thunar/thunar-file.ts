@@ -8,6 +8,7 @@
 import { GObject } from '../../vgtk/object';
 import type { FileInfo, FileSystem } from '../../vgtk/platform/types';
 import type { NavigatorFile } from './thunar-navigator';
+import { normalizeUnicode, casefoldUnicode } from './thunar-unicode';
 import { formatSize, humanizeFileTime } from './thunar-util';
 
 export interface FileLocation { path: string | null; uri: string }
@@ -715,36 +716,51 @@ export class ThunarFileCache {
 }
 
 // thunar_collate_key_for_filename + thunar_file_compare_by_name: GLib C.UTF-8
-// filename key markers and numeric ordering, with host GLib key examples in tests.
-// Non-C locales and full Unicode casefold tables remain pending.
-export function collateKeyForFilename(value: string, smartSort: boolean): string {
-	if (!smartSort) return value;
-	let key = '', zeros = '';
-	const marker = '\x01\x01\x01';
-	for (const match of value.matchAll(/\d+|\.|[^.0-9]+/g)) {
-		const part = match[0];
-		if (part === '.') { key += marker+'\x01'; continue; }
-		if (/^[0-9]/.test(part)) {
-			let count = 0;
-			while (part[count] === '0') count++;
-			if (count === part.length && match.index!+part.length < value.length) count--;
-			const digits = part.slice(count);
-			key += marker+'\x02'+':'.repeat(Math.max(0,digits.length-1))+digits;
-			if (count) zeros += String.fromCharCode(Math.min(count,255));
-		} else key += part.normalize('NFKC');
+// filename key markers and numeric ordering; Unicode 16 pinned to GLib 2.86.
+// Non-C locales still require a guest strxfrm provider.
+function filenameKeyParts(value:string,smartSort:boolean):{key:string;zeros:number[]}{
+	if(!smartSort)return {key:value,zeros:[]};
+	let key='';
+	const zeros:number[]=[];
+	const marker='\x01\x01\x01';
+	for(const match of value.matchAll(/\d+|\.|[^.0-9]+/g)){
+		const part=match[0];
+		if(part==='.') {key+=marker+'\x01';continue}
+		if(/^[0-9]/.test(part)){
+			let count=0;
+			while(part[count]==='0')count++;
+			if(count===part.length&&match.index!+part.length<value.length)count--;
+			const digits=part.slice(count);
+			key+=marker+'\x02'+':'.repeat(Math.max(0,digits.length-1))+digits;
+			if(count)zeros.push(count&255);
+		}else key+=normalizeUnicode(part,'NFKC');
 	}
-	return key+zeros;
+	return {key,zeros};
 }
-export function compareUtf8(a: string, b: string): number {
-	const encoder = new TextEncoder(), left = encoder.encode(a), right = encoder.encode(b);
-	for (let i = 0; i < Math.min(left.length,right.length); i++) if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+// Human-readable representation used by existing tests. For actual comparison
+// the trailing zero-count bytes are raw bytes, not UTF-8-encoded characters.
+export function collateKeyForFilename(value:string,smartSort:boolean):string{
+	const {key,zeros}=filenameKeyParts(value,smartSort);
+	return key+String.fromCharCode(...zeros);
+}
+export function collateKeyBytes(value:string,smartSort:boolean):Uint8Array{
+	const {key,zeros}=filenameKeyParts(value,smartSort);
+	const prefix=new TextEncoder().encode(key);
+	const nul=zeros.indexOf(0),tail=nul<0?zeros:zeros.slice(0,nul);
+	const bytes=new Uint8Array(prefix.length+tail.length);bytes.set(prefix);bytes.set(tail,prefix.length);
+	return bytes;
+}
+function compareBytes(left:Uint8Array,right:Uint8Array):number{
+	for(let i=0;i<Math.min(left.length,right.length);i++)if(left[i]!==right[i])return left[i]<right[i]?-1:1;
 	return Math.sign(left.length-right.length);
 }
-const casefold = (value: string) => value.toLowerCase().replaceAll('\u00df','ss').replaceAll('\u03c2','\u03c3');
+export function compareUtf8(a:string,b:string):number{
+	const encoder=new TextEncoder();return compareBytes(encoder.encode(a),encoder.encode(b));
+}
 export function compareByName(a: ThunarFile, b: ThunarFile, caseSensitive: boolean, smartSort: boolean): number {
 	let result = 0;
-	if (!caseSensitive) result = compareUtf8(collateKeyForFilename(casefold(a.displayName),smartSort),collateKeyForFilename(casefold(b.displayName),smartSort));
-	if (result === 0) result = compareUtf8(collateKeyForFilename(a.displayName,smartSort),collateKeyForFilename(b.displayName,smartSort));
+	if (!caseSensitive) result = compareBytes(collateKeyBytes(casefoldUnicode(a.displayName),smartSort),collateKeyBytes(casefoldUnicode(b.displayName),smartSort));
+	if (result === 0) result = compareBytes(collateKeyBytes(a.displayName,smartSort),collateKeyBytes(b.displayName,smartSort));
 	if (result === 0) {
 		const left = a.getOriginalPath(), right = b.getOriginalPath();
 		result = left === right ? 0 : left === null ? -1 : right === null ? 1 : compareUtf8(left,right);
