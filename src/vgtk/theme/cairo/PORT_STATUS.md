@@ -182,3 +182,19 @@ stroke, operators and complete image-context/adapter remain open.
 - The guest C adapter remains active. Non-integral or nonrectangular
   clips currently fail explicitly; they need their own native gate
   before any production replacement.
+
+## Stage 1m: rectilinear clips, bounded operators
+
+- Disjoint fixed 24.8 clip boxes, intersection of clip stacks, even-odd
+  rectangular holes, fractional edges and outward-rounded extents.
+- Bentley-Ottmann polygon intersection for disjoint clip boxes.
+  Native sweep intersection rounding and deferred edge continuation
+  retain the original line endpoints.
+- Paint uses rectangular coverage; fill/stroke preserve native
+  box/polygon dispatch. The native aligned-box CLEAR stroke source
+  behavior is retained rather than normalized to ideal Cairo semantics.
+- Differential adapter test: five clips x six shapes x three AA modes
+  x ten bounded operators, 900 cases per cell, 5400 cases and 18144000
+  exact pixels across Node and four browser cells.
+- Complex clip with unbounded operators is explicitly rejected pending
+  the native traps fallback. Arbitrary polygon clip paths remain open.

@@ -7,9 +7,18 @@ import {fillCoverage} from './cairo/cairoFillCoverage';
 import {strokeCoverage} from './cairo/cairoStrokeCoverage';
 import {normalizeDash,type DashPattern} from './cairo/cairoStrokeDash';
 import type {StrokeStyle} from './cairo/cairoStrokePolygon';
-import {pathFillBoxes,type CoverageBounds} from './cairo/cairoRectangularScanConverter';
+import {rectangularScanConvert,type CoverageBounds} from './cairo/cairoRectangularScanConverter';
+import {alignedBoxes,boundsBox,boxExtents,boxEdges,containsBox,intersectBoxes,rectilinearPathBoxes} from './cairo/cairoClipBoxes';
+import {clipPolygonEdges,type FixedBox} from './cairo/cairoPolygon';
+import {intersectPolygons} from './cairo/cairoPolygonIntersect';
+import {torScanConvert} from './cairo/cairoTorScanConverter';
+import {tor22ScanConvert} from './cairo/cairoTor22ScanConverter';
+import {monoScanConvert} from './cairo/cairoMonoScanConverter';
+import {strokeBoxes} from './cairo/cairoStrokeBoxes';
+import {strokePolygon} from './cairo/cairoStrokePolygon';
+import {strokeDashedPolygon} from './cairo/cairoStrokeDashedPolygon';
 import {imagePattern,inverseMatrix,type ImagePixels} from './cairo/cairoImagePattern';
-import {compositeImage,solidSource,solidWithPaintAlpha,type SolidRgba} from './cairo/cairoImageComposite';
+import {boundedByMask,compositeImage,solidSource,solidWithPaintAlpha,type SolidRgba} from './cairo/cairoImageComposite';
 
 const maxPixels=16777216;
 const finite=(values:readonly number[])=>{
@@ -23,7 +32,7 @@ const unit=(value:number)=>{
 };
 type Source={rgba:SolidRgba}|{image:ImagePixels;matrix:CairoMatrix};
 interface State{
-	ctm:CairoMatrix;source:Source;clip:CoverageBounds;style:StrokeStyle;
+	ctm:CairoMatrix;source:Source;clip:readonly FixedBox[];style:StrokeStyle;
 	dash:DashPattern;aa:number;rule:0|1;op:number;
 }
 const translation=(x0:number,y0:number):CairoMatrix=>({...identityMatrix(),x0,y0});
@@ -61,7 +70,7 @@ export class TsCairoImageSurface{
 		readonly pixelWidth:number,readonly pixelHeight:number,private readonly onDispose:()=>void){
 		this.image={width:pixelWidth,height:pixelHeight,pixels:new Uint32Array(pixelWidth*pixelHeight)};
 		this.device=scaling(deviceScale,deviceScale);
-		this.state={ctm:identityMatrix(),source:{rgba:[0,0,0,1]},clip:{x:0,y:0,width:pixelWidth,height:pixelHeight},
+		this.state={ctm:identityMatrix(),source:{rgba:[0,0,0,1]},clip:[boundsBox({x:0,y:0,width:pixelWidth,height:pixelHeight})],
 			style:{width:2,cap:0,join:0,miterLimit:10},dash:{dashes:[],offset:0},aa:0,rule:0,op:2};
 	}
 	private check(...args:number[]):void{
@@ -92,19 +101,12 @@ export class TsCairoImageSurface{
 	restore():void{
 		this.check();const state=this.stack.pop();if(!state)throw Error('Cairo restore failed');this.state=state;
 	}
-	// _cairo_clip_intersect_path, initial integral-box path. Reject
-	// other clips until their polygon/clip-mask oracle is implemented.
+	// _cairo_clip_intersect_path and the rectilinear box intersection.
 	clip():void{
-		this.check();const b=this.state.clip,boxes=pathFillBoxes(this.path.commands(),b,this.state.aa);
-		if(!boxes||boxes.length>1||boxes.some(v=>[v.p1.x,v.p1.y,v.p2.x,v.p2.y].some(n=>n%256)))
-			throw Error('Cairo TypeScript clip requires an integral rectangle');
-		if(!boxes.length)this.state.clip={x:b.x,y:b.y,width:0,height:0};
-		else{
-			const {p1,p2}=boxes[0];
-			const x=Math.max(b.x,Math.min(p1.x,p2.x)/256),y=Math.max(b.y,Math.min(p1.y,p2.y)/256);
-			this.state.clip={x,y,width:Math.max(0,Math.min(b.x+b.width,Math.max(p1.x,p2.x)/256)-x),
-				height:Math.max(0,Math.min(b.y+b.height,Math.max(p1.y,p2.y)/256)-y)};
-		}
+		this.check();
+		const b=boxExtents(this.state.clip),boxes=rectilinearPathBoxes(this.path,b,this.state.rule,this.state.aa);
+		if(!boxes)throw Error('Cairo TypeScript clip requires a rectilinear path');
+		this.state.clip=intersectBoxes(this.state.clip,boxes);
 		this.path.clear();
 	}
 	setSourceRgb(r:number,g:number,b:number):void{this.setSourceRgba(r,g,b,1);}
@@ -135,21 +137,55 @@ export class TsCairoImageSurface{
 	}
 	private draw(kind:'paint'|'fill'|'stroke',alpha=1):void{
 		this.check();
-		const {clip:b,style,ctm,dash,aa,op,rule,source}=this.state;
+		const {clip,style,ctm,dash,aa,op,rule,source}=this.state;
+		const b=boxExtents(clip);
 		if(!b.width||!b.height||op===6)return;
 		const maskless=op===13?new Uint8Array(b.width*b.height):undefined;
-		const coverage=kind==='fill'?fillCoverage(this.path,b,rule,aa,0.1,maskless):
-			kind==='stroke'?strokeCoverage(this.path,style,multiplyMatrix(ctm,this.device),dash,b,aa):undefined;
+		let coverage:Uint8Array|undefined;
+		let effectiveOp=op;
+		const aligned=alignedBoxes(clip),whole=clip.length===1&&aligned;
+		const matrix=multiplyMatrix(ctm,this.device);
+		if(whole){
+			if(kind==='stroke'&&op===0&&'rgba' in source){
+				const boxes=strokeBoxes(this.path,style,matrix,dash,aa,b);
+				// cairo-image-compositor.c fill_boxes retains the stroke source for CLEAR.
+				if(boxes&&alignedBoxes(boxes))effectiveOp=1;
+			}
+			coverage=kind==='fill'?fillCoverage(this.path,b,rule,aa,0.1,maskless):
+				kind==='stroke'?strokeCoverage(this.path,style,matrix,dash,b,aa):undefined;
+		}else{
+			if(!boundedByMask(op))throw Error('Cairo TypeScript complex clip with unbounded operator is not yet supported');
+			const boxes=kind==='paint'?clip:kind==='fill'?rectilinearPathBoxes(this.path,b,rule,aa):strokeBoxes(this.path,style,matrix,dash,aa,b);
+			if(boxes){
+				const result=kind==='paint'?boxes:intersectBoxes(boxes,clip);
+				const ext=boxExtents(result);
+				// clip_and_composite_boxes uses rectangular spans if an
+				// integral rectangle encloses the entire result. Otherwise
+				// it falls through to the default TOR polygon compositor.
+				if(kind==='stroke'&&op===0&&'rgba' in source&&alignedBoxes(result))effectiveOp=1;
+				coverage=kind==='paint'||alignedBoxes(result)||containsBox(clip,boundsBox(ext))?
+					rectangularScanConvert(result,b):torScanConvert(clipPolygonEdges(boxEdges(result),[]),b,0,maskless);
+			}else{
+				const edges=kind==='fill'?this.path.fillEdges():dash.dashes.length?
+					strokeDashedPolygon(this.path,style,matrix,dash):strokePolygon(this.path,style,matrix);
+				const scan=aa===1?monoScanConvert:aa===4?tor22ScanConvert:torScanConvert;
+				const fillRule=kind==='fill'?rule:0;
+				const clipped=clip.length===1?clipPolygonEdges(edges,clip):
+					intersectPolygons(clipPolygonEdges(edges,[boundsBox(b)]),boxEdges(clip),fillRule,0);
+				coverage=scan(clipped,b,clip.length===1?fillRule:0,maskless);
+			}
+		}
 		const pixels=this.image.pixels;
 		const full=b.x===0&&b.y===0&&b.width===this.pixelWidth&&b.height===this.pixelHeight;
-		const target=full?pixels:new Uint32Array(b.width*b.height);
-		if(!full)for(let y=0;y<b.height;y++)target.set(pixels.subarray((b.y+y)*this.pixelWidth+b.x,(b.y+y)*this.pixelWidth+b.x+b.width),y*b.width);
+		const inPlace=full;
+		const target=inPlace?pixels:new Uint32Array(b.width*b.height);
+		if(!inPlace)for(let y=0;y<b.height;y++)target.set(pixels.subarray((b.y+y)*this.pixelWidth+b.x,(b.y+y)*this.pixelWidth+b.x+b.width),y*b.width);
 		const src='rgba' in source?solidSource(source.rgba):imagePattern(
 			source.image===this.image?{...source.image,pixels:source.image.pixels.slice()}:source.image,source.matrix,b,op);
 		const reduced=solidWithPaintAlpha(src,op,alpha);
-		compositeImage(target,reduced.source,op,coverage,this.clear,reduced.alpha,b.width,aa===1,maskless);
-		if(!full)for(let y=0;y<b.height;y++)pixels.set(target.subarray(y*b.width,(y+1)*b.width),(b.y+y)*this.pixelWidth+b.x);
-		this.clear=full&&kind==='paint'&&alpha===1&&(op===0||op===1&&'rgba' in source&&source.rgba[3]===0);
+		compositeImage(target,reduced.source,effectiveOp,coverage,this.clear,reduced.alpha,b.width,aa===1,maskless);
+		if(!inPlace)for(let y=0;y<b.height;y++)pixels.set(target.subarray(y*b.width,(y+1)*b.width),(b.y+y)*this.pixelWidth+b.x);
+		this.clear=full&&whole&&kind==='paint'&&alpha===1&&(op===0||op===1&&'rgba' in source&&source.rgba[3]===0);
 	}
 	fill():void{this.fillPreserve();this.path.clear();}
 	fillPreserve():void{this.draw('fill');}
