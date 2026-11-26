@@ -1,0 +1,112 @@
+// Pango 1.56.4 itemization, shaping and layout extents in Pango units.
+import {parseFontDescription,type PangoFontDescription} from '../fontDescription.js';
+import {paragraphLevels,visualOrder} from '../fribidi/bidi.js';
+import type {TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextRectangle} from '../textRasterizer.js';
+import {PangoFontMap,PangoFont,UNKNOWN,EMPTY,zeroRect,roundUnits} from './font.js';
+const encoder=new TextEncoder();
+type Character={cp:number;text:string;start:number;end:number;script:string;level:number;emoji:boolean};
+export type PangoGlyph={id:number;cluster:number;width:number;xOffset:number;yOffset:number};
+export type PangoRun={start:number;length:number;level:number;flags:number;font:PangoFont;glyphs:PangoGlyph[]};
+export type PangoLine={start:number;length:number;baseline:number;ink:TextRectangle;logical:TextRectangle;runs:PangoRun[]};
+const script=(s:string):string=>{
+ for(const [name,re] of [['Latn',/\p{Script=Latin}/u],['Hebr',/\p{Script=Hebrew}/u],['Arab',/\p{Script=Arabic}/u],['Deva',/\p{Script=Devanagari}/u],['Hani',/\p{Script=Han}/u],['Grek',/\p{Script=Greek}/u],['Cyrl',/\p{Script=Cyrillic}/u]] as const)if(re.test(s))return name;
+ return 'Zyyy';
+};
+function chars(text:string,offset:number,options:TextFontOptions):{list:Character[];base:number}{
+ const parts=[...text],levels=paragraphLevels(parts.map(c=>c.codePointAt(0)!),'auto',options.direction===1||options.direction===5?1:0);
+ const list:Character[]=[];let pos=offset;
+ for(let i=0;i<parts.length;i++){
+  const text=parts[i],cp=text.codePointAt(0)!,end=pos+encoder.encode(text).length;
+  list.push({cp,text,start:pos,end,script:script(text),level:levels.levels[i],emoji:/\p{Emoji_Presentation}/u.test(text)});pos=end;
+ }
+ let current=list.find(c=>c.script!=='Zyyy')?.script??'Latn';
+ for(const c of list){if(c.script==='Zyyy')c.script=current;else current=c.script;}
+ return {list,base:levels.base};
+}
+type HexBox={font:PangoFont;pad:number;digitWidth:number;digitHeight:number;height:number;descent:number};
+const hexes=new WeakMap<PangoFont,HexBox>();
+function hexbox(map:PangoFontMap,f:PangoFont):HexBox{
+ let h=hexes.get(f);if(h)return h;
+ const px=f.pixelSize/2.2,mini=f.hinted?Math.ceil(px-1e-5):px;
+ const font=map.load(f.options,{...f.desc,families:['monospace'],size:Math.round(mini*1024)/1024,absolute:true});
+ let w=0,ht=0;for(const c of '0123456789ABCDEF'){
+  const r=font.ink(font.match.font.cmap.charIndex(c.codePointAt(0)!));w=Math.max(w,r.width/1024);ht=Math.max(ht,r.height/1024);
+ }
+ const a=f.context.ascent/1024,d=f.context.descent/1024,hint=(v:number)=>f.hinted?Math.ceil(v-1e-5):v;
+ let pad=hint(Math.min((a+d)/43,mini));w=hint(w);ht=hint(ht);
+ const height=5*pad+2*ht,descent=hint(height<=a?2*pad:height<=a+d-2*pad?2*pad+height-a:d*height/(a+d));
+ h={font,pad,digitWidth:w,digitHeight:ht,height,descent};hexes.set(f,h);return h;
+}
+function unknown(map:PangoFontMap,font:PangoFont,cp:number):{ink:TextRectangle;logical:TextRectangle}{
+ const h=hexbox(map,font),p=h.pad,cols=cp>0xffff?3:2,units=(v:number)=>Math.trunc(v*1024);
+ return {ink:{x:units(p),y:units(h.descent-h.height),width:units(4*p+cols*(h.digitWidth+p)),height:units(h.height)},
+ logical:{x:0,y:units(h.descent-h.height-p),width:units(5*p+cols*(h.digitWidth+p)),height:units(h.height+2*p)}};
+}
+function shapeRun(map:PangoFontMap,font:PangoFont,list:Character[],raw=false):PangoGlyph[]{
+ const text=list.map(c=>c.text).join(''),start=list[0].start;
+ const shape=font.shaper.shape(text,{scale:font.scale,script:list[0].script,language:font.options.language,rtl:!!(list[0].level&1)});
+ const glyphs:PangoGlyph[]=[];
+ for(const g of shape){
+  const cluster=start+g.cluster,cp=list.find(c=>c.start===cluster)?.cp??0;
+  const missing=g.id===0,id=missing?UNKNOWN|cp:g.id;
+  const width=missing?unknown(map,font,cp).logical.width:g.xAdvance;
+  glyphs.push({id,cluster,width:raw?width:roundUnits(width),xOffset:!raw&&!font.hinted?roundUnits(g.xOffset):g.xOffset,yOffset:!raw&&!font.hinted?roundUnits(-g.yOffset):-g.yOffset||0});
+ }
+ return glyphs;
+}
+function itemize(map:PangoFontMap,options:TextFontOptions,desc:PangoFontDescription,list:Character[],raw=false):PangoRun[]{
+ const runs:PangoRun[]=[];let group:Character[]=[],font:PangoFont|undefined,last:Character|undefined;
+ const flush=()=>{if(!group.length||!font)return;const first=group[0];runs.push({start:first.start,length:group[group.length-1].end-first.start,level:first.level,flags:128,font,glyphs:shapeRun(map,font,group,raw)});group=[];};
+ for(const c of list){
+  const use=c.emoji?{...desc,families:['emoji']}:desc;
+  let f=map.load(options,use,[c.cp]);
+  if(c.script==='Hebr'&&desc.families.some(s=>s.toLowerCase()==='monospace'))f=map.load(options,use,[0x05d0]);
+  if((c.script==='Hebr'||c.script==='Arab')&&desc.families.some(s=>s.toLowerCase()==='serif'))f=map.load(options,use,[c.script==='Hebr'?0x05d0:0x0627]);
+  if(c.cp===32&&group.length&&last!.script===c.script&&last!.level===c.level&&!c.emoji&&!last!.emoji&&font!.match.font.cmap.charIndex(32))f=font!;
+  if(c.cp===9){flush();runs.push({start:c.start,length:c.end-c.start,level:c.level,flags:128,font:f,glyphs:[{id:EMPTY,cluster:c.start,width:0,xOffset:0,yOffset:0}]});last=undefined;continue;}
+  if(group.length&&(f!==font||c.level!==last!.level||c.script!==last!.script||c.emoji!==last!.emoji))flush();
+  font=f;group.push(c);last=c;
+ }
+ flush();return visualOrder(runs,runs.map(r=>r.level));
+}
+function union(a:TextRectangle|null,b:TextRectangle):TextRectangle{
+ if(!a)return {...b};const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y);
+ return {x,y,width:Math.max(a.x+a.width,b.x+b.width)-x,height:Math.max(a.y+a.height,b.y+b.height)-y};
+}
+export class PangoLayout {
+ lines:PangoLine[]=[];
+ private ready=false;
+ private lastMetrics?:TextLayoutMetrics;
+ readonly desc:PangoFontDescription;
+ constructor(readonly map:PangoFontMap,readonly options:TextFontOptions){this.desc=parseFontDescription(options.description);}
+ private line(list:Character[],start:number,length:number,y:number,base:number,options:TextLayoutOptions):PangoLine{
+  const baseFont=this.map.load(this.options,this.desc);
+  const runs=itemize(this.map,this.options,this.desc,list);let x=0,ink:TextRectangle|null=null,logical:TextRectangle|null=null;
+  const tab=baseFont.shaper.shape('        ',{scale:baseFont.scale,script:'Latn',language:this.options.language}).reduce((a,g)=>a+roundUnits(g.xAdvance),0);
+  for(const r of runs)for(const g of r.glyphs){
+   if(g.id===EMPTY&&list.find(c=>c.start===g.cluster)?.cp===9)g.width=tab-x%tab;
+   const ext=g.id&UNKNOWN?unknown(this.map,r.font,g.id&~UNKNOWN):{ink:r.font.ink(g.id),logical:r.font.logical};
+   if(ext.ink.width&&ext.ink.height)ink=union(ink,{...ext.ink,x:x+g.xOffset+ext.ink.x,y:g.yOffset+ext.ink.y});
+   logical=union(logical,{...ext.logical,x:0,width:0});x+=g.width;
+  }
+  if(!logical)logical={...baseFont.logical};
+  const baseline=y-logical.y,offset=0;
+  const rect=ink?{...ink,x:ink.x+offset,y:ink.y+baseline}:{x:offset,y:baseline,width:0,height:0};
+  return {start,length,baseline,ink:rect,logical:{x:offset,y,width:x,height:logical.height},runs};
+ }
+ measureUnits(text:string,options:TextLayoutOptions={}):TextLayoutMetrics{
+  this.ready=false;this.lines=[];
+  if(text.includes('\0'))throw Error('Embedded NUL in Pango input');
+  if(options.markup||options.singleParagraph||options.width!==undefined&&options.width>=0)throw Error('Pango markup or constrained layout not implemented');
+  let y=0,pos=0,ink:TextRectangle|null=null,logical:TextRectangle|null=null,missingGlyphs=0;
+  for(const paragraph of text.split('\n')){
+   const {list,base}=chars(paragraph,pos,this.options),length=encoder.encode(paragraph).length;
+   const line=this.line(list,pos,length,y,base,options);this.lines.push(line);y+=line.logical.height;pos+=length+1;
+   if(line.ink.width&&line.ink.height)ink=union(ink,line.ink);
+   logical=union(logical,line.logical);
+   for(const r of line.runs)for(const g of r.glyphs)if(g.id&UNKNOWN)missingGlyphs++;
+  }
+  const baseline=this.lines[0].baseline;this.lastMetrics={ink:ink??{...zeroRect(),y:baseline},logical:logical!,baseline,missingGlyphs};this.ready=true;return this.lastMetrics;
+ }
+ contextMetrics(){return this.map.load(this.options,this.desc).context;}
+}

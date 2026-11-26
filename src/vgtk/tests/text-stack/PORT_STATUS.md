@@ -370,3 +370,26 @@ $slot build emcc "$p/fribidi-oracle.c" -o "$out/bidi-runtime/fribidi.mjs" --no-e
 $slot build node_modules/.bin/tsc --target ES2022 --module ES2022 --moduleResolution bundler --strict --skipLibCheck --rootDir src/vgtk/theme --outDir "$out/bidi-compiled" src/vgtk/theme/fribidi/bidi.ts
 $slot build node "$p/fribidi.test.mjs" "$out/bidi-compiled" "$out/bidi-runtime/fribidi.mjs"
 ```
+
+## Stage 4b: unconstrained Pango itemization and raw layout
+
+The new pango/font.ts and pango/layout.ts modules compute font extents,
+raw logical-unit geometry, fallback itemization, UTF-8 clusters, bidi
+visual order, tabs, missing-glyph extents, and paragraph line extents.
+PangoLayout.measureUnits and PangoLayout.contextMetrics are the pure TS
+equivalents of vgtk_text_layout_units and vgtk_text_context_metrics
+needed by port-terminal 6bc7b64c. The production interface is not
+swapped yet.
+
+Strict compilation passes. All 4396 valid context-metric records and
+3784 applicable single-run ink extents are exact. All 3892 unconstrained
+layout cases have exact raw metrics and glyph run geometry. Constraints,
+single-paragraph controls, ellipsis, markup and font-width metrics
+remain; the preliminary width metric implementation was isolated after
+1256 of 4398 records disagreed and is not part of this checkpoint.
+
+```sh
+$slot build node_modules/.bin/tsc --target ES2022 --module ES2022 --moduleResolution bundler --strict --skipLibCheck --rootDir src/vgtk/theme --outDir "$out/pango-compiled" src/vgtk/theme/pango/layout.ts
+$slot build node "$p/pango-font.test.mjs" "$out/pango-compiled" "$root"
+$slot build node "$p/pango-layout.test.mjs" "$out/pango-compiled" "$root"
+```
