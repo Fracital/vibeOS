@@ -39,7 +39,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 209 translated browser paths, 196 not done.
+Inventory: 405 functions, 217 translated browser paths, 188 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -312,7 +312,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [ ] `xfsm_splash_screen_choose` (NOT DONE)
 - [ ] `xfsm_manager_load_settings` (NOT DONE)
 - [ ] `xfsm_manager_load` (NOT DONE)
-- [ ] `xfsm_manager_set_env_var` (NOT DONE)
+- [x] `xfsm_manager_set_env_var` (DONE)
 - [ ] `xfsm_manager_restart` (NOT DONE)
 - [x] `xfsm_manager_signal_startup_done` (DONE)
 - [x] `xfsm_manager_new_client` (DONE)
@@ -353,7 +353,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [ ] `xfsm_manager_iface_init` (NOT DONE)
 - [ ] `xfsm_manager_dbus_cleanup` (NOT DONE)
 - [x] `xfsm_manager_dbus_get_info` (DONE)
-- [ ] `xfsm_manager_dbus_get_environment` (NOT DONE)
+- [x] `xfsm_manager_dbus_get_environment` (DONE)
 - [x] `xfsm_manager_dbus_list_clients` (DONE)
 - [x] `xfsm_manager_dbus_get_state` (DONE)
 - [ ] `xfsm_manager_dbus_checkpoint_idled` (NOT DONE)
@@ -362,19 +362,19 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [ ] `xfsm_manager_save_yourself_dbus` (NOT DONE)
 - [ ] `xfsm_manager_dbus_logout` (NOT DONE)
 - [ ] `xfsm_manager_dbus_shutdown` (NOT DONE)
-- [ ] `xfsm_manager_dbus_can_shutdown` (NOT DONE)
+- [x] `xfsm_manager_dbus_can_shutdown` (DONE)
 - [ ] `xfsm_manager_dbus_restart` (NOT DONE)
-- [ ] `xfsm_manager_dbus_can_restart` (NOT DONE)
+- [x] `xfsm_manager_dbus_can_restart` (DONE)
 - [ ] `xfsm_manager_dbus_suspend` (NOT DONE)
-- [ ] `xfsm_manager_dbus_can_suspend` (NOT DONE)
+- [x] `xfsm_manager_dbus_can_suspend` (DONE)
 - [ ] `xfsm_manager_dbus_hibernate` (NOT DONE)
-- [ ] `xfsm_manager_dbus_can_hibernate` (NOT DONE)
+- [x] `xfsm_manager_dbus_can_hibernate` (DONE)
 - [ ] `xfsm_manager_dbus_hybrid_sleep` (NOT DONE)
-- [ ] `xfsm_manager_dbus_can_hybrid_sleep` (NOT DONE)
+- [x] `xfsm_manager_dbus_can_hybrid_sleep` (DONE)
 - [x] `xfsm_manager_dbus_inhibit` (DONE)
 - [x] `xfsm_manager_dbus_uninhibit` (DONE)
 - [x] `xfsm_manager_dbus_is_inhibited` (DONE)
-- [ ] `xfsm_manager_dbus_lock` (NOT DONE)
+- [x] `xfsm_manager_dbus_lock` (DONE)
 - [ ] `xfsm_manager_dbus_switch_user` (NOT DONE)
 - [ ] `xfsm_manager_dbus_register_client` (NOT DONE)
 - [ ] `xfsm_manager_dbus_register_client2` (NOT DONE)

@@ -209,7 +209,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			busName: services.env.XFCE4_SESSION_DBUS_BUS_NAME,
 			nameLost: dispose,
 			callerServices: services,
-			env: () => ({ ...services.env, ...sessionEnv }),
+			// Upstream exports manager-set variables, not the entire process environment.
+			env: () => ({ SESSION_MANAGER: networkId }),
 			logout: async (prompt, allowSave) => {
 				if (prompt && await channel.getProperty('/general/PromptOnLogout', true)) { dialogAllowSave = allowSave; await showDialog(); }
 				else await shutdown('logout', allowSave);

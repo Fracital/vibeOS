@@ -29,9 +29,9 @@ let nameLost;
 const lost = new Promise(resolve=>{nameLost=resolve;});
 let logoutCall;
 const logoutCalled = new Promise(resolve => { logoutCall = resolve; });
-const actions = { capabilities: async () => ({logout: true}), invoke: async () => {} };
+const actions = { capabilities: async () => ({logout:true,lock:true,shutdown:false,restart:false,suspend:false,hibernate:false,'switch-user':false}), invoke: async action => { assert.equal(action,'lock'); } };
 daemon = new XfsmDbus(owner, manager, readBody, {
-	actions, env: () => ({ HOME: '/home/user' }),
+	actions, env: () => ({ SESSION_MANAGER: 'wasm/emscripten:/tmp/test' }),
 	logout: async (prompt, save) => { logoutCall([prompt,save]); }, shutdown: async () => {}, checkpoint() {},
 	report: error => { console.error(error); process.exitCode = 1; },
 	nameLost:()=>nameLost(),
@@ -40,6 +40,15 @@ try {
 	await daemon.start();
 	manager.signalStartupDone();
 	assert.deepEqual(await peer.busCall('NameHasOwner', 's', [service]), [true]);
+	assert.deepEqual(await call('GetEnvironment'), [[['SESSION_MANAGER','wasm/emscripten:/tmp/test']]]);
+	for (const method of ['CanShutdown','CanRestart','CanSuspend','CanHibernate','CanHybridSleep'])
+		assert.deepEqual(await call(method), [false], method);
+	assert.deepEqual(await call('Lock'), [true]);
+	const [legacyPath] = await call('RegisterClient','ss',['legacy-test','']);
+	assert.ok(legacyPath.startsWith('/org/xfce/SessionClients/'));
+	assert.deepEqual(await call('ListClients'), [[legacyPath]]);
+	await call('UnregisterClient','o',[legacyPath]);
+	assert.deepEqual(await call('ListClients'), [[]]);
 	const status = await runLogoutCommand({
 		argv: ['/usr/bin/xfce4-session-logout','-lf'],env:{},cwd:'/home/user',
 		stdin: async()=>new Uint8Array(),stdout:()=>{},stderr:b=>{throw Error(new TextDecoder().decode(b));},isatty:()=>false,
