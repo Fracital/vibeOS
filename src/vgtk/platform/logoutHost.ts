@@ -2,7 +2,9 @@
 // suppresses its own shortcuts while leaving normal GTK events alone.
 import type {DisplayHost} from '../display';
 import type {Unsubscribe} from './types';
-import {validateRootScreenshot,type RootScreenshot} from '../theme/pixbufPng';
+import {validateRootScreenshot} from '../theme/pixbufPng';
+import type {RootScreenshot,RootWindowProvider} from './rootWindow';
+export type {RootScreenshot,RootWindowProvider} from './rootWindow';
 
 export type LogoutGrabTarget='hidden'|'view';
 export interface LogoutKeyboardProvider {
@@ -11,11 +13,6 @@ export interface LogoutKeyboardProvider {
 export interface NativeWindowHints {
 	decorated?:boolean;
 	keepAbove?:boolean;
-}
-export interface RootWindowProvider {
-	// Actual GDK root backing intersected with the screen, straight RGBA.
-	// Undefined means unavailable. Never substitute composed desktop pixels.
-	captureRootWindow?():RootScreenshot|undefined|Promise<RootScreenshot|undefined>;
 }
 export async function captureRootBacking(provider:RootWindowProvider):Promise<RootScreenshot|undefined>{
 	const image=await provider.captureRootWindow?.();if(!image)return;

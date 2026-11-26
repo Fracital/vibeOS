@@ -18,7 +18,7 @@ import { ThemeEngine } from '../theme/engine';
 import { GuestThemeSource, guestThemeRoots } from '../theme/guestTheme';
 import {GResource} from '../theme/gresource';
 import {LiveTheme} from '../theme/liveTheme';
-import type {RootScreenshot} from '../theme/pixbufPng';
+import type {RootScreenshot} from './rootWindow';
 import type { PlatformServices } from './index';
 import type { NotificationEvent, SessionActions, ThumbnailService } from './types';
 

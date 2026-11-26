@@ -3,7 +3,8 @@ import type { PlatformServices } from './index';
 import type { XfconfTransport } from './xfconfCache';
 import { XfconfClient } from './xfconfChannel';
 import type { Variant, Unsubscribe } from './types';
-import {encodeScaledRootPng,type RootScreenshot} from '../theme/pixbufPng';
+import {encodeScaledRootPng} from '../theme/pixbufPng';
+import type {RootScreenshot} from './rootWindow';
 import type {LogoutGrabTarget,NativeWindowHints} from './logoutHost';
 import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult} from './cli';
 

@@ -2,7 +2,8 @@
 // filters, zlib IDAT, no invented density/profile/text metadata.
 import {scalePixbuf} from './pixops';
 import type {Pixbuf} from './pixbufPaint';
-export interface RootScreenshot {width:number;height:number;rgba:Uint8Array;displayName:string}
+import type {RootScreenshot} from '../platform/rootWindow';
+export type {RootScreenshot} from '../platform/rootWindow';
 export function validateRootScreenshot(image:RootScreenshot):void{
  if(!Number.isSafeInteger(image.width)||!Number.isSafeInteger(image.height)||image.width<1||image.height<1||
   image.width*image.height>0x1fffffff||!(image.rgba instanceof Uint8Array)||image.rgba.length!==image.width*image.height*4||
