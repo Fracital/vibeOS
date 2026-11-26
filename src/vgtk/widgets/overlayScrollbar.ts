@@ -1,6 +1,7 @@
 // GTK gtkscrolledwindow.c overlay indicator lifetime and range allocation.
 // The actual GTK CSS slider/trough nodes supply their own size and paint.
 // Browser scrolling supplies the adjustment, not a second scroll model.
+import {scrollbarPlacementSide} from './scrollbar';
 const delay=2000,duration=1000;
 export class OverlayScrollbar {
 	readonly outer:HTMLDivElement;
@@ -18,7 +19,7 @@ export class OverlayScrollbar {
 		this.outer=doc.createElement('div');
 		this.outer.style.cssText='position:absolute;z-index:2;opacity:0;pointer-events:none;transition:opacity '+duration+'ms cubic-bezier(0.215,0.61,0.355,1)';
 		this.bar=doc.createElement('div');
-		this.bar.className='g-scrollbar overlay-indicator '+(vertical?'vertical right':'horizontal bottom');
+		this.bar.className='g-scrollbar overlay-indicator '+(vertical?'vertical':'horizontal')+' '+scrollbarPlacementSide(vertical?'vertical':'horizontal','top-left');
 		const contents=doc.createElement('div');
 		contents.className='g-contents';
 		const trough=doc.createElement('div');

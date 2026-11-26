@@ -82,12 +82,21 @@ try {
 	assert(scrollbar.slider.getBoundingClientRect().width===50&&scrollbar.slider.style.left==='0px','horizontal GtkScrollbar allocates same logical page fraction');
 	scrollbar.destroy();another.setValue(75);assert(another.getValue()===75,'GtkScrollbar does not dispose supplied adjustment');
 	adjustment.dispose();another.dispose();scrollbarTheme.remove();
-	const adwaita=document.createElement('style');adwaita.textContent='.g-scrollbar.right{background:#cecece;border-left:1px solid #cdc7c2}.g-scrollbar.right .g-slider{min-width:8px;min-height:40px;margin:-1px;border:4px solid transparent;border-radius:10px;background-clip:padding-box;background-color:#7e8182}';document.head.append(adwaita);
-	const full=new GtkAdjustment({lower:0,upper:24,'page-size':24});const themed=new GtkScrollbar({visible:true,orientation:'vertical',adjustment:full});themed.addCssClass('right');themed.element.style.height='458px';root.append(themed.element);
+	const adwaita=document.createElement('style');adwaita.textContent='.g-scrollbar{background:#cecece}.g-scrollbar.right{border-left:1px solid #cdc7c2}.g-scrollbar.left{border-right:1px solid #cdc7c2}.g-scrollbar .g-slider{min-width:8px;min-height:40px;margin:-1px;border:4px solid transparent;border-radius:10px;background-clip:padding-box;background-color:#7e8182}';document.head.append(adwaita);
+	const full=new GtkAdjustment({lower:0,upper:24,'page-size':24});const themed=new GtkScrollbar({visible:true,orientation:'vertical',adjustment:full});const scrollHost=new GtkBox({visible:true,orientation:'horizontal'});
+	Object.assign(scrollHost.element.style,{width:'813px',height:'458px',overflow:'hidden'});
+	const drawing=new GtkWidget({visible:true});drawing.element.style.minWidth='0';scrollHost.packStart(drawing,true,true);scrollHost.packStart(themed,false,true);root.append(scrollHost.element);
+	assert(themed.getPreferredWidth().natural===14&&!themed.element.classList.contains('right'),'standalone GtkScrollbar has no GtkScrolledWindow placement border');
+	themed.setPlacement('top-left');
 	assert(themed.getPreferredWidth().minimum===15&&themed.getPreferredWidth().natural===15,'Adwaita scrollbar synchronous requisition includes negative margin and side border');
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 	const thumb=themed.slider.querySelector('canvas');assert(thumb?.width===8*devicePixelRatio&&thumb?.height===452*devicePixelRatio,'Adwaita full-page scrollbar paint uses GTK inner padding box');
-	themed.destroy();full.dispose();adwaita.remove();
+	const outer=themed.element.getBoundingClientRect(),hostRect=scrollHost.element.getBoundingClientRect(),troughRect=themed.trough.getBoundingClientRect(),sliderRect=themed.slider.getBoundingClientRect();
+	assert(outer.x-hostRect.x===798&&outer.width===15&&troughRect.x-outer.x===1&&troughRect.width===14&&sliderRect.x===outer.x&&sliderRect.width===16,'GtkBox packed scrollbar includes the GTK placement border: '+[outer.x-hostRect.x,outer.width,troughRect.x-outer.x,troughRect.width,sliderRect.x-outer.x,sliderRect.width]);
+	themed.setPlacement('top-right');assert(themed.element.classList.contains('left')&&!themed.element.classList.contains('right')&&themed.getPreferredWidth().natural===15,'GtkScrollbar placement changes side and recomputes requisition');
+	themed.element.dir='rtl';themed.getPreferredWidth();assert(themed.element.classList.contains('right')&&!themed.element.classList.contains('left'),'GtkScrollbar logical placement flips in RTL');
+	themed.setPlacement(undefined);assert(!themed.element.classList.contains('right')&&themed.getPreferredWidth().natural===14,'clearing GtkScrollbar placement restores standalone requisition');
+	scrollHost.destroy();full.dispose();adwaita.remove();
 	}
 	{
 	const host=document.createElement('div');Object.assign(host.style,{width:'360px',height:'200px',font:'13px/17px sans-serif'});root.append(host);
