@@ -654,3 +654,40 @@ mode allocation fix da0cdad7 unparents inactive mode and distinguishes
 runtime diagnostics from dialog mode messages. The four-cell exact RGBA
 acceptance gate still requires a measured integrated matrix; TS Pango
 text metrics and rasterization remain with vgtk-text-stack.
+
+### 2026-11-26 16:05Z protected live matrix
+
+Private composition: kernel 28d1ae34, vgtk f0986494 (including
+47aa31e6, 39061d90, 766178bf), session da0cdad7, sessionActions fe0cda1f,
+block 84281da and bus c0fb3ed. Three-way composition preserved kernel
+CLI PID, PTY and window-picking RPC. Existing staged www and text
+rasterizer used; protected build and leak gate passed. Actual native
+manager PID 3 reports VibeosRuntime: js in guest procfs, no wasm manager.
+All four cells have equal actual viewport sizes (1280x800 at 1x,
+2560x1600 at 2x). Fresh frozen ref-aefc3ef, unmasked actual RGBA crops:
+
+| Cell | Reference | Candidate | Differing RGBA pixels |
+| --- | --- | --- | --- |
+| Chromium 1x | 346x187 | 348x180 | 22285 |
+| Chromium 2x | 692x374 | 696x360 | 84891 |
+| Firefox 1x | 346x187 | 348x180 | 20876 |
+| Firefox 2x | 692x374 | 696x360 | 80953 |
+
+No cell exact. No unexpected error label or mounted error box in any
+candidate. Primary buttons now match 102x93 and spacing 6 logical px.
+Remaining shared allocation: native primary row starts x15/y45 versus
+GTK x14/y46; native Cancel x257/y150 88x27 versus GTK x258/y151 86x34.
+The extra CSS border contribution gives +2 width and action-area button
+requisition gives -7 height; shared widget owner notified. Do not
+compensate with app CSS or font overrides. TS Pango work remains shared.
+
+Trusted Chromium 1x Escape creates no thumbnail on either build.
+Trusted confirmed logout creates the same guest cache file, exactly 255
+bytes and SHA256 59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861
+on both builds. Capture and save are DONE. Grab/daemon process lifecycle
+remain blocked on shared owners.
+
+Evidence: .parity/session-evidence/root-matrix-2026-11-26/
+contains all viewport and window PNGs, exact diffs, process/rect JSON,
+raw thumbnail files, both build logs, manifest input hashes and the
+private composition patch. Private build removed after the run.
