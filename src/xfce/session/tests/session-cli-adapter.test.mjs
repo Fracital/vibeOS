@@ -66,3 +66,24 @@ test('iceauth caught SIGINT, SIGHUP and SIGTERM abort edits and unlock without s
 		} finally { release(); }
 	}
 });
+test('logout error dialog is owned by the CLI invocation and waits for response',async()=>{
+	const io=invocation(['xfce4-session-logout']);
+	const messages=[];
+	let receive,wmClose,closed=0,finished=false;
+	const view={
+		open:async(options,handler,onClose)=>{assert.equal(options.kind,'window');receive=handler;wmClose=onClose;await receive({type:'ready'});},
+		send:(type,payload)=>messages.push({type,payload}),
+		close:async()=>{closed++;},
+	};
+	const services={bus:{call:async()=>{throw Error('No session manager');}},icons:{lookup:async name=>({url:name})}};
+	const result=sessionCli.run(io,services,view).then(value=>{finished=true;return value;});
+	while(!receive)await new Promise(resolve=>setImmediate(resolve));
+	assert.equal(finished,false);
+	assert.deepEqual(messages,[{type:'cli-error-model',payload:{message:'Received error while trying to log out',detail:'No session manager',icon:'dialog-error',closeIcon:'window-close-symbolic'}}]);
+	await receive({type:'cli-error-close'});
+	assert.deepEqual(await result,{code:1});assert.equal(closed,1);assert.deepEqual(io.errors,[]);
+	const again=sessionCli.run(invocation(['xfce4-session-logout']),services,view);
+	await new Promise(resolve=>setImmediate(resolve));
+	await wmClose();
+	assert.deepEqual(await again,{code:1});assert.equal(closed,2);
+});

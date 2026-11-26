@@ -102,7 +102,35 @@ export function createView(context: ViewContext): ViewProgram {
 	context.send('ready');
 	return {
 		receive(message) {
-			if (message.type === 'chooser-model') {
+			if (message.type === 'cli-error-model') {
+				chooser.dispose();
+				dialog?.destroy();
+				const model=message.payload as {message:string;detail:string;icon?:string;closeIcon?:string};
+				dialog=new GtkDialog({visible:true,title:'',modal:true,resizable:false});
+				const row=new GtkBox({visible:true,orientation:'horizontal',spacing:12});
+				row.element.style.padding='6px';
+				row.packStart(new GtkImage({visible:true,src:model.icon??'','pixel-size':48}),false,false,0);
+				const text=new GtkBox({visible:true,orientation:'vertical',spacing:6});
+				const primary=new GtkLabel({visible:true,label:model.message,wrap:true,xalign:0});
+				primary.element.style.fontWeight='bold';
+				primary.element.style.fontSize='1.2em';
+				text.packStart(primary,false,true,0);
+				text.packStart(new GtkLabel({visible:true,label:model.detail,wrap:true,xalign:0}),false,true,0);
+				row.packStart(text,true,true,0);
+				dialog.getContentArea().packStart(row,true,true,0);
+				const close=dialog.addButton('Close',-7);
+				if(model.closeIcon){
+					const content=new GtkBox({visible:true,orientation:'horizontal',spacing:6});
+					content.packStart(new GtkImage({visible:true,src:model.closeIcon,'pixel-size':16}),false,false,0);
+					content.packStart(new GtkLabel({visible:true,label:'Close'}),false,false,0);
+					close.add(content);
+				}
+				dialog.setDefaultResponse(-7);
+				dialog.connect('response',()=>context.send('cli-error-close'));
+				context.root.append(dialog.element);
+				dialog.present();
+				close.grabFocus();
+			} else if (message.type === 'chooser-model') {
 				dialog?.destroy();
 				dialog = undefined;
 				chooser.render(message.payload as unknown as ChooserViewModel);

@@ -1,6 +1,8 @@
 // Structural subset of vgtk/platform/cli.ts. The shared runtime supplies
 // an allocated kernel PID and actual per-process streams.
 import type { PlatformServices } from '../../vgtk/platform';
+import type { NativeViewOptions } from '../../vgtk/platform/nativePorts';
+import type { CloneValue, ProgramMessage } from '../../vgtk/shell';
 import type { CommandIO } from './cli.ts';
 import { createIceAuthGuestServices, type GuestAuthorityFs } from './iceauth-guest.ts';
 import { runIceAuth } from './iceauth.ts';
@@ -25,9 +27,37 @@ type SessionCliServices = Omit<PlatformServices, 'guestAuthorityFs'> & {
 	notifySessionCommandError?(pid:number,message:string,detail:string): Promise<void>;
 }
 
+// Structural copy of the shared one-view CLI host (1522231). The kernel
+// owns the invocation and its PID; closing the dialog resolves this command.
+export interface SessionCliViewHost {
+	open(options:NativeViewOptions,receive:(message:ProgramMessage)=>void|Promise<void>,onClose:()=>void|Promise<void>):Promise<void>;
+	send(type:string,payload?:CloneValue):void;
+	close():Promise<void>;
+}
+export async function notifyLogoutError(view:SessionCliViewHost, services:SessionCliServices, signal:AbortSignal, message:string,detail:string):Promise<void>{
+	if(signal.aborted)return;
+	const icon=await services.icons.lookup('dialog-error',48);
+	const closeIcon=await services.icons.lookup('window-close-symbolic',16);
+	if(signal.aborted)return;
+	let finish!:()=>void;
+	const done=new Promise<void>(resolve=>{finish=resolve;});
+	signal.addEventListener('abort',finish,{once:true});
+	try{
+		await view.open({title:'',kind:'window',modal:true,resizable:false}, received=>{
+			if(received.type==='ready')view.send('cli-error-model',{message,detail,icon:icon?.url,closeIcon:closeIcon?.url});
+			else if(received.type==='cli-error-close')finish();
+		},finish);
+		if(signal.aborted)finish();
+		await done;
+	}finally{
+		signal.removeEventListener('abort',finish);
+		await view.close();
+	}
+}
+
 export const sessionCli = {
 	names:sessionCommandNames,
-	async run(invocation:Invocation, services:SessionCliServices):Promise<{code:number}|{signal:number}> {
+	async run(invocation:Invocation, services:SessionCliServices, view?:SessionCliViewHost):Promise<{code:number}|{signal:number}> {
 		if (!Number.isSafeInteger(invocation.pid)||invocation.pid<=0) throw Error('Session CLI requires kernel PID');
 		let writes = Promise.resolve();
 		const enqueue = (fd:1|2,bytes:Uint8Array) => {
@@ -73,7 +103,7 @@ export const sessionCli = {
 			} else if(command==='xfce4-session-logout'){
 				code=await runLogoutCommand(io,{
 					bus:services.bus,
-					notifyError:services.notifySessionCommandError?
+					notifyError:view?(message,detail)=>notifyLogoutError(view,services,interrupted.signal,message,detail):services.notifySessionCommandError?
 						(message,detail)=>services.notifySessionCommandError!(invocation.pid,message,detail):undefined,
 				});
 			} else throw Error('Unknown native session CLI: '+command);
