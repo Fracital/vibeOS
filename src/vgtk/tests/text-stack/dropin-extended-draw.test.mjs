@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {fixture,configPath,metrics,sha} from './dropin-fixture.mjs';
 import {defaults,targetFor} from './corpus.mjs';
 const [compiled,root,oraclePath,group='decorations']=process.argv.slice(2);
-const {makeRasterizer,PangoTextRasterizer,fonts,configs}=await fixture(compiled,root);
+const {makeModule,makeRasterizer,PangoTextRasterizer,fonts,configs}=await fixture(compiled,root);
 const m=await (await import(pathToFileURL(resolve(oraclePath)).href)).default();
 console.log('oracle SHA-256',sha(readFileSync(oraclePath.replace(/\.mjs$/,'.wasm'))));
 Object.assign(m.ENV,{HOME:'/home/user',LANG:'en_US.UTF-8',XDG_DATA_DIRS:'/usr/local/share:/usr/share',XDG_CACHE_HOME:'/tmp/vgtk-extended-draw'});
@@ -16,7 +16,7 @@ for(const {file,bytes} of [...fonts,...configs.map(c=>({...c,bytes:encoder.encod
  m.FS.mkdirTree(dirname(file));m.FS.writeFile(file,bytes);
 }
 let rejected=0;
-const native=new PangoTextRasterizer(m,configPath),ts=makeRasterizer(),cases=[],errors=[],counts={1:{total:0,exact:0},2:{total:0,exact:0}};
+const tm=makeModule(),native=new PangoTextRasterizer(m,configPath),ts=new PangoTextRasterizer(tm,configPath),cases=[],errors=[],counts={1:{total:0,exact:0},2:{total:0,exact:0}};
 const add=(value,layout={},font={})=>cases.push({value,layout:{markup:true,...layout},font:{...defaults,...font}});
 if(group==='decorations'){
  for(const kind of ['single','double','low','error','single-line','double-line','error-line']){
@@ -69,13 +69,43 @@ if(group==='colors'){
  add('<span foreground="DarkSlateGray" underline="double" underline_color="gold" background="#ffcc3380">a <span background_alpha="33%" fgalpha="50%">bold</span></span>');
 }
 
+if(group==='ellipsize'){
+ for(const ellipsize of [1,2,3]){
+  for(const width of [0,18,51.5,90,180]){
+   add('office ffi long file-name.txt',{markup:false,width,ellipsize,singleParagraph:true});
+   add('short\nword character wrapping with a long word',{markup:false,width,ellipsize,height:34});
+  }
+  for(const height of [-3,-2,0,16,17,33,34,51,80]){
+   add('one two three four five six seven eight nine',{markup:false,width:65,height,ellipsize});
+  }
+  add('<b>long bold</b> <i>italic file-name</i> <small>suffix</small>',{width:79,ellipsize});
+  add('abc שלום xyz office ffi',{markup:false,width:75,ellipsize});
+  add('שלום abc xyz office ffi',{markup:false,width:75,ellipsize});
+  add('e\u0301cole office ffi long name',{markup:false,width:45,ellipsize});
+  add('first\nsecond long line\nthird',{markup:false,width:65,ellipsize});
+  add('first\nsecond long line\nthird',{markup:false,width:65,ellipsize,singleParagraph:true});
+ }
+}
+
 try{
  for(const [id,input] of cases.entries()){
   const a=native.createLayout(input.font),b=ts.createLayout(input.font);
   try{
    let want,got,ae,be;
-   try{want=metrics(a.measureUnits(input.value,input.layout));}catch(e){ae=e;}
-   try{got=metrics(b.measureUnits(input.value,input.layout));}catch(e){be=e;}
+   const measure=(module,layout)=>{
+    const opts=input.layout;
+    if((opts.height??-1)>=-1)return metrics(layout.measureUnits(input.value,opts));
+    // Existing wrapper intentionally rejects negative sizes below -1;
+    // exercise the native signed raw ABI for the per-paragraph line limit.
+    layout.measureUnits(input.value,{...opts,height:-1});
+    const out=module._malloc(40);
+    try{
+     assert(module.ccall('vgtk_text_layout_units','number',['number','string',...Array(8).fill('number')],[layout.handle,input.value,Number(!!opts.markup),Math.round(opts.width*1024),opts.height,opts.wrap??2,opts.ellipsize??0,Number(!!opts.singleParagraph),opts.alignment??0,out]));
+     return Array.from(module.HEAP32.subarray(out/4,out/4+10));
+    }finally{module._free(out);}
+   };
+   try{want=measure(m,a);}catch(e){ae=e;}
+   try{got=measure(tm,b);}catch(e){be=e;}
    if(ae||be){
     if(ae&&be&&group==='colors'){rejected++;console.log('Both rejected',id,input.value);continue;}
     errors.push({id,input,nativeError:String(ae),tsError:String(be)});continue;

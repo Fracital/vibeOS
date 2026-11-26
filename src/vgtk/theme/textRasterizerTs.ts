@@ -135,7 +135,7 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
    case 'vgtk_text_layout_units':{
     entry.ready=false;
     const out=n(args[9]);if(!this.valid(out,40)||out%4)return 0;
-    const opts:TextLayoutOptions={markup:!!n(args[2]),width:size(n(args[3])),height:size(n(args[4])),
+    const opts:TextLayoutOptions={markup:!!n(args[2]),width:size(n(args[3])),height:n(args[4])<0?n(args[4]):size(n(args[4])),
      wrap:n(args[5]),ellipsize:n(args[6]),singleParagraph:!!n(args[7]),alignment:n(args[8])};
     let value:TextLayoutMetrics;
     try{value=entry.layout.measureUnits(str(args[1]),opts);}

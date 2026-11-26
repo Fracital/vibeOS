@@ -968,3 +968,33 @@ but they are not claims of complete A1/LCD target compositing parity.
 ```sh
 $slot build node "$p/reference-antialias.test.mjs" "$root"
 ```
+
+### Renderer binding: optional strokePath
+
+Bind PangoGlyphCompositor.strokePath(target,paths,color,aa,lineWidth)
+to the existing Cairo fixed-path and strokeCoverage implementation.
+Paths and lineWidth use logical coordinates; convert each vertex to
+device fixed-point with target.scale exactly once. Close each contour.
+Use butt caps (0), miter joins (0), miter limit 2, no dashes, scale CTM,
+the full target bounds and the supplied antialias mode. Composite the
+coverage with OVER into the existing premultiplied BGRA backdrop,
+preserving stride. Do not substitute a pre-expanded winding fill:
+native stroke quantization differs for fractional positions.
+Executable reference: src/vgtk/tests/text-stack/dropin-fixture.mjs,
+compositor.strokePath and paintPath (lines 43-56).
+
+### Ellipsize START / MIDDLE / END
+
+Existing ellipsize.c port qualifies all three modes, with narrow and
+fractional widths, multi-paragraph limits, styled runs and bidi.
+Corrected signed negative raw height (-N lines per paragraph) and
+single-paragraph newline/paragraph-separator rendering using native
+bent-arrow polygon rather than a hex frame. The shared wrapper still
+rejects height < -1; the directed test exercises -2/-3 through the raw
+ABI. Renderer/terminal owner may expose negative line counts in its
+shared wrapper; ordinary END with width and default -1 works unchanged.
+
+75/75 geometry, 225/225 BGRA each scale (three backdrops), 4396/4396
+prior geometry/run checks, 174/174 unknown glyph draws, strict TS and
+raw contract pass. Reproduce with dropin-extended-draw.test.mjs group
+ellipsize and extended native oracle. No browser run.

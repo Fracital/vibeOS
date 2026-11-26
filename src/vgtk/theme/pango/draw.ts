@@ -102,6 +102,14 @@ export class PangoGlyphPainter {
  private unknown(layout:PangoLayout,font:PangoFont,cp:number,advance:number,x:number,y:number,target:TextTarget,color:PaintColor):void{
   if(cp===0x20)return;
   const h=hexbox(layout.map,font),p=h.pad;
+  // pangocairo-render.c draws paragraph separators as a bent arrow.
+  if(cp===10||cp===0x2028||cp===0x2029){
+   const offset=.2*advance,al=advance-2*offset,tl=Math.min(h.digitWidth,.75*al),ah=al-.5*tl,tw2=2.5*p,lw2=.5*p;
+   const a=x+offset,b=y-(h.height-al)/2;
+   if(!this.compositor.fillPath)throw Error('Pango separator requires Cairo fill seam');
+   this.compositor.fillPath(target,[[[a,b],[a+tl,b-tw2],[a+tl,b-lw2],[a+al-lw2,b-lw2],[a+al-lw2,b-ah],[a+al+lw2,b-ah],[a+al+lw2,b+lw2],[a+tl,b+lw2],[a+tl,b+tw2]]],color,0);
+   return;
+  }
   const digits=cp.toString(16).toUpperCase().padStart(cp>0xffff?6:4,'0');
   const cols=digits.length/2;
   const width=3*p+cols*(h.digitWidth+p);
