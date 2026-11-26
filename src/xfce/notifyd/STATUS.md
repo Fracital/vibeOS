@@ -324,3 +324,46 @@ maps the C1 client at exactly (147,99) 730x600. Registry tests 4/4;
 the remaining three cells were not rerun with the corrected hint.
 No shared source or frozen artifact edits. Evidence
 .parity/notifyd-a8e483fe-position-c1/comparison.json.
+
+## Shared GTK gravity and switch/dialog spacing (2026-11-26)
+
+Merged 7f063baa at d5f730d9 and 209ad61d at 1c140434. Owner c7d99647
+sets GtkDialog content-area spacing=2 exactly as dialog-vbox1 in
+upstream Glade. No scroller allocation override. Strict notifyd/DOM
+TypeScript and 42/42 Node tests pass.
+
+Fresh private site 648204277c31ef68, all reference and candidate
+arms recaptured against ref-aefc3ef. Initial site 538846e77cc4a0d5
+failed session startup because the staging script retained the old
+frozen rootfs.data.gz with a new raw rootfs.data/index; no candidate
+pixel count from that attempt. Restart authorized after recompressing
+only the private raw data and checking decompressed bytes/index.
+Raw rootfs 18973055 bytes, SHA256
+6454d3c0445cf6c6c52a8c175980da7d46cd76e96d156cb8d78e1d3b1700c856.
+Failed attempt retained in .parity/notifyd-209ad61d-failed-stage/.
+
+| Page | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| General | 44902 | 166794 | 26065 | 99700 |
+| Appearance | 92775 | 352351 | 81206 | 317618 |
+| Applications | 25678 | 93931 | 18193 | 67127 |
+| Log | 34127 | 121606 | 25177 | 92059 |
+
+All 16 capture pairs completed, no focus failures; exact gate failed
+0/16. Candidate client is (146,99) 732x600 in every cell; reference
+(147,99) 730x600. CENTER_ON_PARENT Y remains exact; width grew 2px
+and centered X moved -1px. The comparator counts missing geometry
+as differences, not clipped or resized. Apps scroller 692x443 (ref
+690x443) and Log 692x305 (ref 690x305): height fixed exactly by
+Glade spacing=2. General/Appearance switches 50x26 in all cells.
+Log switch 42.953125x26 Chromium, 42.916672x26 Firefox; shared
+grid/requisition squeeze (Log combo C1 516.046875, label 109,
+column gaps 2*12). General combos 340x34 rather than 339x34.
+Remaining shared blockers: 2px minimum width, Log switch horizontal
+allocation, combo/stack switcher/button box/spin/label paint and
+requisitions. Titlebar-local residual 800/3356/774/3314 includes
+width mismatch; do not treat as isolated frame paint.
+
+Evidence .parity/notifyd-209ad61d-settings/{summary,regions}.json
+and paired PNGs. No shared edits, no reference mutation, no local
+allocation workaround. Frozen popup startup issue remains separate.
