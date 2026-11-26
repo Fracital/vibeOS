@@ -267,6 +267,7 @@ export class ThemeEngine {
 					}
 					else if(key==='-GtkToolButton-icon-spacing'&&/^\d+$/.test(value)){key='--vgtk-toolbutton-icon-spacing';value+='px';}
 					else if(key==='-GtkToolbar-button-relief'&&['none','normal','half'].includes(value)){key='--vgtk-toolbar-button-relief';}
+					else if(key==='-GtkWidget-cursor-aspect-ratio')key='--vgtk-cursor-aspect-ratio';
 					else if(key==='-gtk-outline-radius')key='outline-radius';
 					else{unsupported.add(key);continue;}
 				}
@@ -288,6 +289,7 @@ export class ThemeEngine {
 				// HTML table cells ignore min-height. Preserve the CSS-node
 				// minimum for a tree header's in-flow content allocation.
 				if(key==='min-height')result.push('--vgtk-css-min-height:'+value);
+				if(key==='caret-color')result.push('--vgtk-caret-color:'+value);
 				result.push(key+':'+value);
 			}
 			return result.join(';');
