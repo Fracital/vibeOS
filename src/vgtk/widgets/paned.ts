@@ -55,14 +55,22 @@ export class GtkPaned extends GtkContainer {
 		const margins=vertical?[style.marginTop,style.marginBottom]:[style.marginLeft,style.marginRight];
 		return Math.max(0,Math.round((vertical?rect.height:rect.width)+margins.reduce((sum,value)=>sum+(parseFloat(value)||0),0)));
 	}
+	private axisEdges(element:HTMLElement):{margin:number;decoration:number}{
+		const style=getComputedStyle(element),vertical=this.vertical();
+		const sum=(names:string[])=>names.reduce((total,name)=>total+(parseFloat(style.getPropertyValue(name))||0),0);
+		const sides=vertical?['top','bottom']:['left','right'];
+		return {margin:sum(sides.map(side=>'margin-'+side)),decoration:sum(sides.flatMap(side=>['padding-'+side,'border-'+side+'-width']))};
+	}
 	private clamp(position: number): number {
-		const available = (this.vertical() ? this.element.clientHeight : this.element.clientWidth) - this.handleRequisition();
+		const style=getComputedStyle(this.element),vertical=this.vertical();
+		const padding=(parseFloat(vertical?style.paddingTop:style.paddingLeft)||0)+(parseFloat(vertical?style.paddingBottom:style.paddingRight)||0);
+		const available = (vertical ? this.element.clientHeight : this.element.clientWidth) - padding - this.handleRequisition();
 		return Math.max(0, Math.min(Math.max(0, available), Math.round(position)));
 	}
 	private position(): number {
 		const position = this.getProperty<number>('position');
 		if (position >= 0) return position;
-		return this.first ? (this.vertical() ? this.first.element.offsetHeight : this.first.element.offsetWidth) : 0;
+		return this.first ? (this.vertical() ? this.first.element.offsetHeight : this.first.element.offsetWidth)+this.axisEdges(this.first.element).margin : 0;
 	}
 	private layout(): void {
 		const vertical = this.vertical();
@@ -80,7 +88,14 @@ export class GtkPaned extends GtkContainer {
 		this.handle.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical');
 		if (this.first) {
 			const position = this.getProperty<number>('position');
-			this.first.element.style.flex = this.second && position >= 0 ? '0 0 ' + this.clamp(position) + 'px' : '1 1 0';
+			// GTK child1_size is the outer allocation, before GtkWidget margins
+			// and the child's CSS gadget border/padding are removed. CSS
+			// content-box flex-basis instead excludes those edges.
+			const child=this.first.element,edges=this.axisEdges(child);
+			const decoration=getComputedStyle(child).boxSizing==='border-box'?0:edges.decoration;
+			const basis=Math.max(0,this.clamp(position)-edges.margin-decoration);
+			const flex=this.second&&position>=0?'0 0 '+basis+'px':'1 1 0';
+			if(child.style.flex!==flex)child.style.flex=flex;
 			this.first.element.style.minWidth = '0';
 			this.first.element.style.minHeight = '0';
 			this.element.prepend(this.first.element);
@@ -99,7 +114,7 @@ export class GtkPaned extends GtkContainer {
 	}
 	pack1(child: GtkWidget, _resize = false, _shrink = true): void {
 		if (this.first) throw Error('GtkPaned first child already set');
-		super.add(child); this.first = child; this.layout();
+		super.add(child); this.first = child; this.observer.observe(child.element,{box:'border-box'}); this.layout();
 	}
 	pack2(child: GtkWidget, _resize = true, _shrink = true): void {
 		if (this.second) throw Error('GtkPaned second child already set');
@@ -108,7 +123,7 @@ export class GtkPaned extends GtkContainer {
 	override add(child: GtkWidget): void { if (this.first) this.pack2(child); else this.pack1(child); }
 	override remove(child: GtkWidget): void {
 		super.remove(child);
-		if (child === this.first) this.first = undefined;
+		if (child === this.first) {this.observer.unobserve(child.element);this.first = undefined;}
 		if (child === this.second) this.second = undefined;
 		this.layout();
 	}
