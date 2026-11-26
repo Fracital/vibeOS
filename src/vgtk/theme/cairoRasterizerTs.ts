@@ -152,8 +152,14 @@ export class TsCairoImageSurface{
 		let unboundedClip:Uint8Array|undefined;
 		const aligned=alignedBoxes(clip),whole=clip.length===1&&aligned&&!clipPaths.length;
 		const matrix=multiplyMatrix(ctm,this.device);
-		if(!whole&&!clipPaths.length&&aligned&&!boundedByMask(op)){
-			unboundedClip=rectangularScanConvert(clip,b);
+		if(!whole&&!boundedByMask(op)&&clipPaths.every(p=>p.aa===clipPaths[0]?.aa)){
+			const trapMask=(edges:readonly import('./cairo/cairoPolygon').FixedEdge[],fillRule:0|1,antialias:number)=>{
+				const traps=tessellateTrapezoids(clipPolygonEdges(edges,[]),fillRule);
+				return rasterizeTrapezoids(tessellateTrapezoids(traps.flatMap(t=>[t.left,t.right]),0),b,antialias===1);
+			};
+			const region=aligned&&!clipPaths.length;
+			const cp=clipPaths.length?clipPolygon(clipPaths,kind==='paint'?[boundsBox(b)]:clip):{edges:boxEdges(clip),rule:0 as const,aa:0};
+			unboundedClip=region?rectangularScanConvert(clip,b):trapMask(cp.edges,cp.rule,cp.aa);
 			const boxes=kind==='paint'?clip:kind==='fill'?rectilinearPathBoxes(this.path,b,rule,aa):strokeBoxes(this.path,style,matrix,dash,aa,b);
 			if(boxes){
 				const clipped=intersectBoxes(boxes,clip);
@@ -162,7 +168,10 @@ export class TsCairoImageSurface{
 					rasterizeTrapezoids(tessellateTrapezoids(clipPolygonEdges(boxEdges(clipped),[]),0),b,false);
 				// fixup_unbounded_boxes returns early if the bounded and
 				// unbounded dimensions match, leaving holes unchanged.
-				if(pixelAligned&&ext.width===b.width&&ext.height===b.height)unboundedClip=coverage;
+				if(kind==='paint'&&!clipPaths.length&&!region){
+					coverage=rectangularScanConvert(clip,b);
+					unboundedClip=undefined;
+				}else if(region&&pixelAligned&&ext.width===b.width&&ext.height===b.height)unboundedClip=coverage;
 			}
 			else{
 				const edges=kind==='fill'?this.path.fillEdges():dash.dashes.length?

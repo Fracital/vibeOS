@@ -243,3 +243,11 @@ stroke, operators and complete image-context/adapter remain open.
   and 2903040 exact pixels across Node and browser DPRs.
 - Fractional and path clip surfaces with unbounded operators, and mixed
   antialias clip stacks, remain unsupported.
+
+## Stage 1r: unbounded operators with fractional and path clips
+
+- Native clip surface from Cairo tessellation and Pixman trapezoid masks.
+  Paint's stolen clip boxes are not applied twice.
+- Expanded oracle: 720 cases per DPR cell, 4320 cases and 14515200
+  exact pixels across Node and browser DPRs (includes 1q regression).
+- Mixed-antialias clip stacks remain unsupported.
