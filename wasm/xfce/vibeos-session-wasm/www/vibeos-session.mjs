@@ -673,6 +673,16 @@ async function main() {
 	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
 		throw new Error('Native port host unavailable in this session');
 	await startBus(nativePortMetadata);
+	// The kernel owns the sole registry and providers. Do not create a
+	// second registry or advertise a system address before it is wired.
+	const systemContext = await nativeHost?.systemBusContext?.();
+	if (systemContext?.registry) {
+		const { createSystemBus, combineBusRouters, SYSTEM_ADDRESS } = await import('./dbus-system.mjs');
+		services.systemBus = createSystemBus(systemContext);
+		router = combineBusRouters(router, services.systemBus.router);
+		sessionEnv.DBUS_SYSTEM_BUS_ADDRESS = SYSTEM_ADDRESS;
+		window.addEventListener('pagehide', ()=>services.systemBus.close(), { once: true });
+	}
 
 	const kernelOptions = {
 		log,
