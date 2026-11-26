@@ -26,6 +26,16 @@ function installStructureStyles(document: Document): void {
 		.g-scrolledwindow > .g-treeview { flex: 1 0 auto; align-self: stretch; }
 		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
 		:where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }
+		:where([data-vgtk-toolitem-child]) {
+			--vgtk-css-margin-top: 0px; --vgtk-css-margin-right: 0px;
+			--vgtk-css-margin-bottom: 0px; --vgtk-css-margin-left: 0px;
+			--vgtk-css-margin-start: var(--vgtk-css-margin-left);
+			--vgtk-css-margin-end: var(--vgtk-css-margin-right);
+		}
+		:where([data-vgtk-toolitem-child]:dir(rtl)) {
+			--vgtk-css-margin-start: var(--vgtk-css-margin-right);
+			--vgtk-css-margin-end: var(--vgtk-css-margin-left);
+		}
 	`;
 	document.head.append(sheet);
 	styledDocuments.add(document);
@@ -91,6 +101,18 @@ export class GtkWidget extends GObject {
 		this.parent?.queueResize();
 	}
 
+	// GtkToolItem's direct child is allocated after both the widget
+	// margins and CSS gadget margins are removed (gtktoolitem.c:510-537).
+	// Keep the normal inline widget margin ABI outside that relationship.
+	setToolItemChildMargin(enabled:boolean):void{
+		this.element.toggleAttribute('data-vgtk-toolitem-child',enabled);
+		for(const name of ['margin-top','margin-bottom','margin-start','margin-end'])
+			this.applyWidgetProperty(name,this.getProperty(name));
+	}
+	private widgetMargin(side:string,value:unknown):string{
+		const widget=Number(value)+'px';
+		return this.element.hasAttribute('data-vgtk-toolitem-child')?'calc('+widget+' + var(--vgtk-css-margin-'+side+', 0px))':widget;
+	}
 	private applyWidgetProperty(name: string, value: unknown): void {
 		const element = this.element;
 		switch (name) {
@@ -108,10 +130,10 @@ export class GtkWidget extends GObject {
 			case 'valign': element.style.alignSelf = alignments[String(value)] ?? ''; break;
 			case 'width-request': element.style.minWidth = Number(value) < 0 ? '' : Number(value) + 'px'; break;
 			case 'height-request': element.style.minHeight = Number(value) < 0 ? '' : Number(value) + 'px'; break;
-			case 'margin-top': element.style.marginTop = Number(value) + 'px'; break;
-			case 'margin-bottom': element.style.marginBottom = Number(value) + 'px'; break;
-			case 'margin-start': element.style.marginInlineStart = Number(value) + 'px'; break;
-			case 'margin-end': element.style.marginInlineEnd = Number(value) + 'px'; break;
+			case 'margin-top': element.style.marginTop = this.widgetMargin('top',value); break;
+			case 'margin-bottom': element.style.marginBottom = this.widgetMargin('bottom',value); break;
+			case 'margin-start': element.style.marginInlineStart = this.widgetMargin('start',value); break;
+			case 'margin-end': element.style.marginInlineEnd = this.widgetMargin('end',value); break;
 		}
 	}
 

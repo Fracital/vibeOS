@@ -51,3 +51,10 @@ test('logical entry focus matches only a direct text input and outline retains b
  assert.equal(translateSelector('entry:focus-visible'),'.g-entry:is(:focus-visible,:has(> :where(input.g-entry-text):focus-visible))');
  assert.match(result.css,/:where\(:is\(:focus-visible,:has\(> :where\(input\.g-entry-text\):focus-visible\)\):not\(\.backdrop,\.backdrop \*\)\)/);
 });
+
+test('tool-item CSS margins preserve cascade, shorthand and physical directions',async()=>{
+ const engine=new ThemeEngine({readText:async()=> 'toolbar > * > * {margin:0 1px 2px 3px;} toolbar > * > button {margin-bottom:4px; margin-left:0;}',resolveUrl:async p=>p});
+ const result=await engine.compile('/toolbar.css');
+ assert.match(result.css,/\.g-toolbar > \* > \*:where\(\[data-vgtk-toolitem-child\]\)\{--vgtk-css-margin-top:0px;--vgtk-css-margin-right:1px;--vgtk-css-margin-bottom:2px;--vgtk-css-margin-left:3px\}/);
+ assert.match(result.css,/\.g-toolbar > \* > \.g-button:where\(\[data-vgtk-toolitem-child\]\)\{--vgtk-css-margin-bottom:4px;--vgtk-css-margin-left:0px\}/);
+});

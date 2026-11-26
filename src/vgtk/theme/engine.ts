@@ -24,6 +24,31 @@ function splitTop(text: string, delimiter: string): string[] {
 	return parts;
 }
 
+// GtkToolItem allocates its child using both GtkWidget margins and the
+// child's CSS gadget margins. Mirror the physical GTK CSS margin cascade
+// for marked tool-item children; the other widgets keep their existing
+// allocation semantics.
+function toolItemMargins(declarations:readonly string[]):string[]{
+	const result:string[]=[];
+	const sides=['top','right','bottom','left'];
+	const emit=(side:string,value:string,important:string)=>{
+		// CSS calc requires a length for a unitless zero.
+		const length=/^[+-]?0(?:\.0+)?$/.test(value)?'0px':value;
+		result.push('--vgtk-css-margin-'+side+':'+length+important);
+	};
+	for(const declaration of declarations){
+		const match=/^margin(?:-(top|right|bottom|left))?:(.*)$/.exec(declaration);
+		if(!match)continue;
+		const important=/\s*!important\s*$/.test(match[2])?'!important':'';
+		const value=match[2].replace(/\s*!important\s*$/,'').trim();
+		if(match[1]){emit(match[1],value,important);continue;}
+		const parts=splitTop(value.replace(/[\t\n\r]/g,' '),' ').filter(Boolean);
+		if(parts.length<1||parts.length>4)continue;
+		const [top,right=top,bottom=top,left=right]=parts;
+		for(const [i,part] of [top,right,bottom,left].entries())emit(sides[i],part,important);
+	}
+	return result;
+}
 function parseRules(text: string): Rule[] {
 	const rules: Rule[] = [];
 	let start=0, quote='', depth=0, block=-1, parens=0;
@@ -282,6 +307,11 @@ export class ThemeEngine {
 			const focus=compiled.filter(d=>/^outline(?:[-:]|$)/.test(d));
 			const normal=compiled.filter(d=>!/^outline(?:[-:]|$)/.test(d));
 			if(normal.length)output.push(selectors.join(',')+'{'+normal.join(';')+'}');
+			const margins=toolItemMargins(normal);
+			if(margins.length){
+				const marginSelectors=selectors.filter(selector=>!selector.includes('::')).map(selector=>selector+':where([data-vgtk-toolitem-child])');
+				if(marginSelectors.length)output.push(marginSelectors.join(',')+'{'+margins.join(';')+'}');
+			}
 			if(focus.length){
 				const gate=':where('+logicalFocusVisible+':not(.backdrop,.backdrop *))';
 				output.push(selectors.map(selector=>selector+gate).join(',')+'{'+focus.join(';')+'}');

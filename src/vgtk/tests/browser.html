@@ -490,6 +490,27 @@ try {
 	nativeToolbar.setStyle('text');assert(!tool.element.querySelector('img')&&tool.element.textContent==='Open','text-only toolbutton');
 	let toolClicks=0;tool.connect('clicked',()=>toolClicks++);tool.element.querySelector('button').click();assert(toolClicks===1,'toolbutton clicked signal');
 	nativeToolbar.destroy();
+	// Actual Adwaita toolbar CSS metrics and cascade from gtk-contained.css.
+	const toolbarTheme=await new ThemeEngine({readText:async()=>'toolbar {padding:4px 3px 3px 4px;} button {min-height:24px;min-width:24px;padding:4px 5px;border:1px solid transparent;} entry {min-height:32px;padding:0 8px;border:1px solid #cdc7c2;} toolbar:not(.inline-toolbar):not(.osd) > *:not(.toggle):not(.popup) > * {margin-right:1px;margin-bottom:1px;} toolbar.inline-toolbar > * > * {margin:0;}',resolveUrl:async p=>p}).compile('/toolbar.css','toolbar-fixture');
+	const toolbarStyle=document.createElement('style');toolbarStyle.textContent=toolbarTheme.css;document.head.append(toolbarStyle);
+	const exactToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons','icon-size':'large-toolbar'});exactToolbar.element.classList.add('toolbar-fixture');
+	exactToolbar.element.style.width='633px';root.append(exactToolbar.element);
+	const exactIcon=new GtkImage({visible:true,src:compositeModel.get(compositeModel.getRows()[0],2)});
+	const exactButton=new GtkToolButton(exactIcon,'Back');exactButton.show();exactToolbar.insert(exactButton,-1);
+	const exactItem=new GtkToolItem({visible:true,expand:true}),exactBox=new GtkBox({visible:true,'margin-start':5,'margin-end':5});
+	const exactEntry=new GtkEntry({visible:true});exactBox.packStart(exactEntry,true,true);exactItem.add(exactBox);exactToolbar.insert(exactItem,-1);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	const rect=w=>w.element.getBoundingClientRect(),buttonNode=exactButton.element.querySelector('button');
+	assert(rect(exactToolbar).height===42&&rect(exactButton).width===37&&rect(exactButton).height===35,'native toolbar 42px and 37x35 toolbutton requisition');
+	assert(getComputedStyle(buttonNode).marginRight==='1px'&&getComputedStyle(buttonNode).marginBottom==='1px','toolbutton child receives actual CSS margins');
+	assert(rect(exactEntry).height===34&&getComputedStyle(exactBox.element).marginLeft==='5px'&&getComputedStyle(exactBox.element).marginRight==='6px'&&getComputedStyle(exactBox.element).marginBottom==='1px','location widget margins add to GTK CSS margins');
+	exactBox.setProperty('margin-end',7);assert(getComputedStyle(exactBox.element).marginRight==='8px','toolitem child widget margin updates preserve theme margin');
+	exactBox.element.dir='rtl';assert(getComputedStyle(exactBox.element).marginLeft==='7px'&&getComputedStyle(exactBox.element).marginRight==='6px','toolitem logical widget margins combine with physical GTK margins in RTL');
+	exactBox.element.dir='ltr';exactBox.setProperty('margin-end',5);
+	exactToolbar.element.classList.add('inline-toolbar');await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(rect(exactToolbar).height===41&&getComputedStyle(exactBox.element).marginRight==='5px','theme state removes CSS margin but preserves widget margin');
+	exactItem.remove(exactBox);root.append(exactBox.element);assert(!exactBox.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(exactBox.element).marginRight==='5px','detached child restores ordinary widget margins');
+	exactBox.destroy();exactToolbar.destroy();toolbarStyle.remove();
 	const statusBar=new GtkStatusbar({visible:true,'margin-top':0,'margin-bottom':0});box.add(statusBar);
 	const statusA=statusBar.getContextId('Main text'),statusB=statusBar.getContextId('Menu tooltip');
 	assert(statusA===statusBar.getContextId('Main text')&&statusA!==statusB,'statusbar stable context IDs');

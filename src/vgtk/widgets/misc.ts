@@ -82,6 +82,11 @@ export class GtkToolItem extends GtkBin {
 	override add(child:GtkWidget):void{
 		super.add(child);
 		child.element.style.flex='1 1 auto';
+		child.setToolItemChildMargin(true);
+	}
+	override remove(child:GtkWidget):void{
+		if(child===this.getChild())child.setToolItemChildMargin(false);
+		super.remove(child);
 	}
 	setExpand(value:boolean):void{this.setProperty('expand',value);}
 	getExpand():boolean{return this.getProperty('expand');}
