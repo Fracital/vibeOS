@@ -236,3 +236,68 @@ under mcp-20261126T122713-d2f6f6.
   WM placement to xfwm-parity and runtime lstat to native-port-plan-2.
   Private build, captures, profiles and temporary worktree removed after
   recording results, per coordinator.
+
+### Integrated placement and document allocation, four-cell probe (2026-11-26)
+
+Private integration 1872fd1 composed 9388e75, c41f9a9 (including lstat),
+3011689, 8d195f7, 170041f and 0c92e90. The private types.ts conflict
+resolution retained both WindowApplicationIdentity and initial sizing.
+Matched c-kernel-005765 www/KFS and pinned Dusk were staged read-only;
+strict TS and Astro passed. Baseline session 108c631759994821, corrected
+session 419e9f678c71015a. Both used native-mousepad=0/1 and
+xfwm-frame-focus=1; default frozen placement, no upstream-placement override.
+Reference was the immutable aefc3ef site, fresh profiles, 1280x800 logical
+viewport and enabled RenderAtScreenResolution. No mask, normalization or
+alignment. Firefox uses isolated Xvfb/Xfwm4 and one conditional setViewport
+after navigation and settled browser focus, none after application focus;
+PNG dimensions asserted at capture. Both Firefox scales succeeded.
+Chromium 2x baseline failed the stable-frame gate; retry with 200ms polling
+plus (attempt mod 5)*31ms extra sampling delay (0/31/62/93/124ms) accepted
+two consecutive exactly equal unmasked frame crops. Three early C2 pairs
+differed by 60 pixels. No selection based on reference similarity.
+
+Owner change: mousepad_window_create_notebook packs with PADDING=2.
+mousepad_document_init constructs a GtkScrolledWindow with automatic
+policies and GTK_SHADOW_ETCHED_IN, containing GtkSourceView. Restored
+these allocations via actual vgtk widgets and the mousepad style class.
+Notebook page identity and destruction now refer to the document wrapper;
+text focus and edit ownership stay on the child view. The temporary flex
+allocation retains current GtkTextView DOM scrolling pending shared
+GtkScrollable adjustment binding. Statusbar remains hidden per schema.
+Strict isolated TS and 308/308 Node tests (slot mcp-20261126T133212-3d52ff);
+initial test runner failure was missing scratch CommonJS package marker,
+not a code regression. Full private strict TS and Astro build also passed.
+
+| Cell | Baseline client / frame | Corrected client | Corrected frame | Corrected viewport |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium 1x | 5393 / 5786 | 708 / 307200 | 1101 / 326400 | 1398 / 1024000 |
+| Chromium 2x | stable gate timeout | 2620 / 1228800 | 4066 / 1305600 | 5061 / 4096000 |
+| Firefox 1x | 5377 / 5753 | 682 / 307200 | 1058 / 326400 | 29406 / 1024000 |
+| Firefox 2x | 21480 / 22986 | 2680 / 1228800 | 4186 / 1305600 | 5240 / 4096000 |
+
+All four corrected captures: reference/candidate frame at (320,145),
+640x510 logical; client at (320,175), 640x480. The notebook allocation is
+(0,27) 640x451 in client coordinates, frame border 1px #cdc7c2,
+text viewport (1,28) 638x449. Exact client residual bands, logical rows:
+
+| Cell | y=24 divider | y=28..47 caret | y=450..479 bottom | Titlebar icon (frame minus client) |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium 1x | 640 | 17 | 51 | 393 |
+| Chromium 2x | 2560 | 8 | 52 | 1446 |
+| Firefox 1x | 640 | 17 | 25 | 376 |
+| Firefox 2x | 2560 | 68 | 52 | 1506 |
+
+Rows 0..23, 25..27 and 48..449 exact in all four. Divider reference
+RGB(222,221,220) vs candidate RGB(221,220,219); shared theme paint rounding.
+Caret reference RGB(13,13,13), 1px x17px at client (3,28) in C1;
+candidate browser caret blinks and is not GTK insertion-cursor rendering.
+Lower corner pixels and overlay indicator rounding remain in shared WM
+compositing/scrollbar path; no per-app color/clip hack. Titlebar icon is
+shared native host mapping, NativeViewOptions lacks an icon field.
+Full viewport differences outside frame also include live desktop/panel
+pixels; not claimed as editor differences.
+
+Build slots mcp-20261126T132840-3b75a0 and mcp-20261126T133521-d42951;
+browser slots mcp-20261126T133024-78985a and mcp-20261126T133610-764fff.
+Exact RGBA not achieved, keep flag off. No additional signal/behavior
+verification in this visual sweep. Shared renderer and icon requests sent.

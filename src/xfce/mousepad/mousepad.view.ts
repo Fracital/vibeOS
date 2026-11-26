@@ -6,6 +6,7 @@ import {GtkWindow} from '../../vgtk/widgets/window';
 import {GtkBox} from '../../vgtk/widgets/box';
 import {GtkMenu,GtkMenuItem} from '../../vgtk/widgets/menu';
 import {GtkNotebook} from '../../vgtk/widgets/misc';
+import {GtkScrolledWindow} from '../../vgtk/widgets/scrolledWindow';
 import {GtkLabel} from '../../vgtk/widgets/label';
 import {GtkDialog} from '../../vgtk/widgets/window';
 import {GtkFileChooserDialog} from '../../vgtk/widgets/chooser';
@@ -14,7 +15,7 @@ import type {ViewContext,ViewProgram,ProgramMessage} from '../../vgtk/shell';
 import type {GuestFileEntry} from '../../vgtk/platform/choosers';
 import {GtkSourceBuffer} from './gtksourceview/gtksourcebuffer';
 import type {DocumentState} from './mousepad-document';
-interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;label:GtkLabel;revision:number}
+interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number}
 const menus:Record<string,[string,string?][]>={
 	File:[['New','new'],['New Window'],['New From Template'],['Open...','open'],['Open Recent'],['Save','save'],['Save As...'],['Save All'],['Reload'],['Print...'],['Close Tab','close-tab'],['Close Window','quit'],['Quit','quit']],
 	Edit:[['Undo','undo'],['Redo','redo'],['Cut'],['Copy'],['Paste'],['Select All','select-all'],['Preferences']],
@@ -25,6 +26,7 @@ const menus:Record<string,[string,string?][]>={
 };
 export function createView(ctx:ViewContext):ViewProgram{
 	const window=new GtkWindow({title:'Mousepad',visible:true});
+	window.addCssClass('mousepad');
 	Object.assign(window.element.style,{width:'100%',height:'100%',minHeight:'0'});
 	const box=new GtkBox({orientation:'vertical',visible:true});
 	Object.assign(box.element.style,{height:'100%',minHeight:'0'});
@@ -32,7 +34,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const bar=new GtkBox({orientation:'horizontal',visible:true});
 	bar.element.classList.add('g-menubar');box.packStart(bar,false,true);
 	const notebook=new GtkNotebook({visible:true,'show-tabs':false,'show-border':false,scrollable:true});
-	box.packStart(notebook,true,true);
+	// mousepad_window_create_notebook: PADDING=2 on the vertical box.
+	box.packStart(notebook,true,true,2);
 	const pages=new Map<number,Page>(),popups:GtkMenu[]=[];
 	let active:number|null=null,home='/',sync=false,dead=false;
 	let chooser:GtkFileChooserDialog|undefined,dialog:GtkDialog|undefined,unmount:(()=>void)|undefined;
@@ -81,8 +84,16 @@ export function createView(ctx:ViewContext):ViewProgram{
 		buffer.beginNotUndoableAction();buffer.setText(state.text);buffer.endNotUndoableAction();buffer.setModified(state.modified);
 		buffer.placeCursor(buffer.getStartIter());
 		const view=new GtkTextView({buffer,visible:true,monospace:true,'wrap-mode':'none','left-margin':2,'right-margin':2});
+		// mousepad_document_init: the document is itself a GtkScrolledWindow.
+		const document=new GtkScrolledWindow({visible:true,'shadow-type':'etched-in','hscrollbar-policy':'automatic','vscrollbar-policy':'automatic'});
+		// GtkTextView currently owns its DOM scrolling; allocate its viewport
+		// within the scrolled-window frame until shared GtkScrollable binds
+		// the text view's adjustments to the parent.
+		Object.assign(document.element.style,{display:'flex',flexDirection:'column'});
+		Object.assign(view.element.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0'});
+		document.add(view);
 		const label=new GtkLabel({label:state.basename,visible:true});
-		const p:Page={state,buffer,view,label,revision:state.revision};pages.set(state.id,p);
+		const p:Page={state,buffer,view,document,label,revision:state.revision};pages.set(state.id,p);
 		const edit=()=>{
 			if(sync||dead)return;
 			p.revision++;
@@ -90,13 +101,13 @@ export function createView(ctx:ViewContext):ViewProgram{
 			label.setText((buffer.getModified()?'*':'')+p.state.basename);
 		};
 		buffer.connect('changed',edit,{after:true});buffer.connect('modified-changed',edit);
-		notebook.appendPage(view,label);notebook.setTabReorderable(view,true);
+		notebook.appendPage(document,label);notebook.setTabReorderable(document,true);
 	}
 	function removePage(id:number){
 		const p=pages.get(id);if(!p)return;
-		notebook.removePage(notebook.pageNum(p.view));p.view.destroy();p.buffer.dispose();pages.delete(id);
+		notebook.removePage(notebook.pageNum(p.document));p.document.destroy();p.buffer.dispose();pages.delete(id);
 	}
-	notebook.connect('switch-page',(_n,view:GtkTextView)=>{if(sync)return;for(const [id,p] of pages)if(p.view===view){active=id;ctx.send('select',{id});break;}});
+	notebook.connect('switch-page',(_n,document:GtkScrolledWindow)=>{if(sync)return;for(const [id,p] of pages)if(p.document===document){active=id;ctx.send('select',{id});break;}});
 	window.element.addEventListener('keydown',event=>{
 		if(!event.ctrlKey&&!event.metaKey)return;
 		const key=event.key.toLowerCase(),name=key==='z'?(event.shiftKey?'redo':'undo'):({n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all'} as Record<string,string>)[key];
@@ -112,7 +123,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 					for(const id of pages.keys())if(!state.documents.some(d=>d.id===id))removePage(id);
 					for(const doc of state.documents){if(!pages.has(doc.id))addPage(doc);else pages.get(doc.id)!.state=doc;}
 					active=state.active;home=state.home;notebook.setProperty('show-tabs',pages.size>1);
-					const p=current();if(p){notebook.setCurrentPage(notebook.pageNum(p.view));p.view.grabFocus();}
+					const p=current();if(p){notebook.setCurrentPage(notebook.pageNum(p.document));p.view.grabFocus();}
 				}finally{sync=false;}
 			}else if(message.type==='saved'){
 				const data=message.payload as {id:number;revision:number};const p=pages.get(data.id);
