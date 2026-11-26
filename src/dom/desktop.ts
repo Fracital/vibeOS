@@ -2,7 +2,7 @@ import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 import { resolveWindowApplication, type WindowApplicationIdentity } from './windowIdentity';
 import { openAppManager, registerApplications } from './apps';
 import { applicationEntries, entryIcon, installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
-import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
+import { browserErrorPage, launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { cachedSiteInfo, inspectSite, installSite } from './catalog';
@@ -1366,17 +1366,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						win.setIcon(saved.icon);
 						win.element.title = saved.description;
 					}
-					const status = create('div', 'vo-web-app-status', 'Connecting to web proxy...');
-					win.content.append(status);
 					void mountProxiedWebview(iframe, url, () => !closed).then(cleanup => {
 						detach = cleanup;
 						if(closed)cleanup();
-						else {
-							status.remove();
-							readMetadata();
-						}
+						else readMetadata();
 					}).catch(error => {
-						if(!closed)status.textContent = 'Could not load the page: ' + String(error instanceof Error ? error.message : error);
+						if(!closed){
+							iframe.hidden = true;
+							win.content.append(browserErrorPage(url, String(error instanceof Error ? error.message : error)));
+						}
 					});
 				}else{
 					iframe.src = new URL(assetUrl(url), document.baseURI).href;

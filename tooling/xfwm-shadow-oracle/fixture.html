@@ -1,0 +1,17 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body {margin:0;background:white;width:100%;height:100%;overflow:hidden;}
+#shadow {position:absolute;pointer-events:none;border:0 solid transparent;background-repeat:no-repeat;box-sizing:border-box;}
+#window {position:absolute;left:200px;top:180px;width:400px;height:240px;background:#808080;}
+</style></head><body><div id="shadow"></div><div id="window"></div>
+<script type="module">
+import {styleShadow,makeShadow} from '/src/dom/xfwmCompositor.ts';
+const delta={x:0,y:5,width:0,height:-2};
+window.drawOracle=()=>{
+ const shadow=document.getElementById('shadow');
+ styleShadow(shadow,200,180,400,240,{opacity:.4,delta,scale:devicePixelRatio});
+ return {dpr:devicePixelRatio,rect:shadow.getBoundingClientRect().toJSON(),style:shadow.style.cssText};
+};
+window.makeMask=()=>{const d=makeShadow(400*devicePixelRatio,240*devicePixelRatio,.4,delta);return {x:d.x,y:d.y,w:d.width,h:d.height,alpha:[...d.alpha.slice(0,d.width*2)]};};
+window.drawOracle();
+</script></body></html>

@@ -53,7 +53,7 @@ export class GtkScrolledWindow extends GtkBin {
 	private readonly themeChanged=()=>{if(this.logical){this.requisition();this.queueResize();}};
 	private readonly observer: ResizeObserver;
 	private syncing = false;
-	private readonly indicators:readonly OverlayScrollbar[];
+	private indicators:OverlayScrollbar[]=[];
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'shadow-type':'none','overlay-scrolling':true,'window-placement':'top-left', 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'propagate-natural-width':false,'propagate-natural-height':false,'min-content-width':-1,'min-content-height':-1,'max-content-width':-1,'max-content-height':-1,...properties }, 'scrolledwindow');
 		this.horizontal=properties.hadjustment instanceof GtkAdjustment?properties.hadjustment:new GtkAdjustment();
@@ -62,7 +62,6 @@ export class GtkScrolledWindow extends GtkBin {
 		this.element.style.contain = 'size';
 		this.updateShadow();
 		this.element.style.position='relative';
-		this.indicators=[new OverlayScrollbar(this.element,false),new OverlayScrollbar(this.element,true)];
 		this.listen('pointermove',event=>{if(this.getProperty('overlay-scrolling'))for(const i of this.indicators)i.pointer(event as PointerEvent);});
 		this.listen('pointerleave',()=>{for(const i of this.indicators)i.leave();});
 		this.element.style.minHeight = Math.max(0,this.getProperty<number>('height-request'))+'px';
@@ -158,6 +157,9 @@ export class GtkScrolledWindow extends GtkBin {
 		Object.assign(this.bars[1].element.style,{gridArea:overlay?'content':'vbar',justifySelf:overlay?(left?'start':'end'):'stretch',alignSelf:'stretch',zIndex:overlay?'1':''});
 	}
 	private policy(): void {
+		const enabled=!this.logical&&this.getProperty<boolean>('overlay-scrolling');
+		if(enabled&&!this.indicators.length)this.indicators=[new OverlayScrollbar(this.element,false),new OverlayScrollbar(this.element,true)];
+		if(!enabled&&this.indicators.length){for(const indicator of this.indicators)indicator.dispose();this.indicators=[];}
 		if(this.logical){this.element.style.scrollbarWidth='none';this.element.style.overflow='hidden';return;}
 		this.element.style.scrollbarWidth=this.getProperty('overlay-scrolling')?'none':'';
 		this.element.style.overflowX = overflow[this.getProperty<string>('hscrollbar-policy')] ?? 'auto';
@@ -192,7 +194,7 @@ export class GtkScrolledWindow extends GtkBin {
 	override getPreferredWidth():RequestedSize{if(this.logical)this.requisition();return super.getPreferredWidth();}
 	override getPreferredHeight():RequestedSize{if(this.logical)this.requisition();return super.getPreferredHeight();}
 	private sync(): void {
-		if(this.logical){for(const indicator of this.indicators)indicator.sync(false);return;}
+		if(this.logical)return;
 		this.syncing = true;
 		try {
 			for (const [index,[adjustment, total, page, value]] of ([

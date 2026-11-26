@@ -962,7 +962,15 @@ class GtkWmRuntime {
 			return;
 		}
 		if (this.unframed(surface)) {
-			const layer = this.registry.get(id)?.typeHint === hintDesktop ? this.underlay : this.overlay;
+			const hint = this.registry.get(id)?.typeHint;
+			const layer = hint === hintDesktop ? this.underlay : this.overlay;
+			// Broadway's temporary windows are override-redirect menus and
+			// tooltips. Desktop surfaces and external plugin plugs are not
+			// independent shadow-casting windows.
+			const program = this.identityOf(id)?.program ?? this.registry.get(id)?.appName;
+			surface.canvas.dataset.gtkCompositor = hint === hintDesktop || program === 'wrapper-2.0' || hint === 11
+				? 'none'
+				: hint === hintDock ? 'dock' : surface.isTemp ? 'popup' : 'frame';
 			this.overlays.add(id);
 			const shell = this.shellSurface(surface, true);
 			if (shell) {

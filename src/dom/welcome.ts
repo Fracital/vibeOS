@@ -26,6 +26,62 @@ const element = <K extends keyof HTMLElementTagNameMap>(
 	return node;
 };
 
+type BuildCommit = {hash: string; author: string; time: number; subject: string};
+declare const __VIBEOS_COMMITS__: readonly BuildCommit[] | undefined;
+const commits = typeof __VIBEOS_COMMITS__ === 'undefined' ? [] : __VIBEOS_COMMITS__;
+
+// Return the next instant at which the displayed text changes.
+export function relativeCommitTime(time: number, now = Date.now()): {text: string; next: number} {
+	const age = Math.max(0, now - time * 1000);
+	const seconds = Math.floor(age / 1000);
+	const boundary = (unit: number) => Math.max(1, time * 1000 + (Math.floor(age / unit) + 1) * unit - now);
+	if(seconds < 60) return {text: seconds === 0 ? 'just now' : seconds === 1 ? 'a second ago' : `${seconds} seconds ago`, next: boundary(1000)};
+	const minutes = Math.floor(seconds / 60);
+	if(minutes < 60) return {text: minutes === 1 ? 'a minute ago' : `${minutes} minutes ago`, next: boundary(60000)};
+	const hours = Math.floor(minutes / 60);
+	if(hours < 24) return {text: hours === 1 ? 'an hour ago' : `${hours} hours ago`, next: boundary(3600000)};
+	const days = Math.floor(hours / 24);
+	if(days < 30) return {text: days === 1 ? 'yesterday' : `${days} days ago`, next: boundary(86400000)};
+	return {text: new Date(time * 1000).toLocaleDateString('en-US', {month: 'short', day: 'numeric', year: 'numeric'}), next: Infinity};
+}
+
+function mountCommits(panel: HTMLElement, api: DesktopAPI): () => void {
+	if(!commits.length)return () => {};
+	const section = element('div', 'vo-welcome-commits');
+	section.append(element('h3', '', 'Last commits:'));
+	const list = element('ul');
+	const entries = commits.map(commit => {
+		const item = element('li');
+		item.title = new Date(commit.time * 1000).toLocaleString();
+		const link = element('a', '', commit.hash.slice(0, 7));
+		link.href = `https://github.com/Fracital/vibeOS/commit/${commit.hash}`;
+		link.addEventListener('click', event => {
+			event.preventDefault();
+			api.openBrowser(link.href);
+		});
+		const time = element('time');
+		time.dateTime = new Date(commit.time * 1000).toISOString();
+		item.append(link, document.createTextNode(`: ${commit.subject} (${commit.author}, `), time, document.createTextNode(')'));
+		list.append(item);
+		return {commit, time};
+	});
+	section.append(list);
+	panel.append(section);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const update = () => {
+		const now = Date.now();
+		let next = Infinity;
+		for(const {commit, time} of entries){
+			const relative = relativeCommitTime(commit.time, now);
+			if(time.textContent !== relative.text)time.textContent = relative.text;
+			next = Math.min(next, relative.next);
+		}
+		if(Number.isFinite(next))timer = setTimeout(update, Math.min(next, 2147483647));
+	};
+	update();
+	return () => clearTimeout(timer);
+}
+
 type WelcomeSection = 'start' | 'browse' | 'apps' | 'personalize';
 
 export const openWelcome = (api: DesktopAPI): void => {
@@ -103,7 +159,9 @@ export const openWelcome = (api: DesktopAPI): void => {
 			];
 			const buttons = new Map<WelcomeSection, HTMLButtonElement>();
 			let selected: WelcomeSection = 'start';
+			let stopCommits = () => {};
 			const renderTopic = () => {
+				stopCommits();
 				const topic = topics.find(item => item.id === selected) ?? topics[0];
 				for(const [key, button] of buttons){
 					button.classList.toggle('vo-welcome-selected', key === selected);
@@ -114,6 +172,7 @@ export const openWelcome = (api: DesktopAPI): void => {
 					element('p', '', topic.intro),
 					element('p', 'vo-welcome-tip', topic.tip),
 				);
+				if(topic.id === 'start')stopCommits = mountCommits(panel, api);
 				if(topic.action){
 					const action = element('button', 'vo-welcome-link', topic.action.label);
 					action.type = 'button';
@@ -135,6 +194,7 @@ export const openWelcome = (api: DesktopAPI): void => {
 			const onSettingChange = () => { startup.checked = readWelcomeOnBoot(); };
 			globalThis.window.addEventListener('vibeos:welcome-changed', onSettingChange);
 			return () => {
+				stopCommits();
 				globalThis.window.removeEventListener('vibeos:welcome-changed', onSettingChange);
 				if(openWindow === window)openWindow = null;
 			};

@@ -124,7 +124,7 @@ const state = `(()=>{
 		home:!panel?.querySelector('.vibe-browser-home')?.hidden,
 		visible:!!frame&&!frame.hidden,
 		src:frame?.getAttribute('src'),
-		notice:panel?.querySelector('.vibe-browser-message:not([hidden])')?.textContent||'',
+		notice:panel?.querySelector('.vibe-browser-error-page:not([hidden])')?.textContent||'',
 		loading:!!root?.querySelector('.vibe-browser-tab[aria-selected="true"].is-loading'),
 		ready:frame?.contentDocument?.readyState,
 		body:frame?.contentDocument?.body?.innerText,

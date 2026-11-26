@@ -1,0 +1,23 @@
+// Thunar 4.21.7 c5787ce8, thunar_application_load_css (thunar-application.c:761-779).
+// GTK_STYLE_PROVIDER_PRIORITY_APPLICATION outranks the guest theme. Scope the
+// literal declarations to Thunar and use important to preserve that priority
+// across the browser CSS cascade. GTK node names, symbolic colors and
+// :drop(active) use the existing vgtk CSS representation.
+export const thunarApplicationCss = `
+.thunar .location-button { margin-right: 0 !important; }
+.thunar .sidebar { border-top-style: solid !important; }
+.thunar .preview-pane { border-left-width: 0px !important; border-right-width: 0px !important; border-bottom-width: 0px !important; }
+.thunar .standard-view { border-left-width: 0px !important; border-right-width: 0px !important; }
+.thunar .standard-view.drop-active { border-width: 2px !important; }
+.thunar .split-view-inactive-pane .view { background-color: var(--vgtk-color-theme_unfocused_bg_color) !important; }
+.thunar .g-headerbar .g-toolbar { background: none !important; }
+.thunar #example { border-radius: 10px !important; }
+`;
+
+export function installThunarApplicationCss(document:Document):()=>void{
+	const style=document.createElement('style');
+	style.dataset.thunarApplicationCss='';
+	style.textContent=thunarApplicationCss;
+	document.head.append(style);
+	return ()=>style.remove();
+}

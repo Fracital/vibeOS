@@ -1,5 +1,6 @@
 // Page endpoint of the native shell. Only this endpoint constructs widgets
 // and uses the real desktop window manager. Worker models remain off-page.
+import {guestClipboardGetRevisioned,guestClipboardSet,guestClipboardClearIfOwned} from '../../dom/guestClipboard';
 import { getWmHost } from '../../dom/wmHost';
 import {dispatchSessionAction} from '../../dom/nativeLaunchRouting';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
@@ -480,6 +481,16 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	rpc.handle('guest.authority.page',(pid:number,op:string,path:string,data:unknown)=>authorityFor(pid).page(op,path,data));
 	rpc.handle('guest.authority.request',(pid:number,op:number,a:number,b:number,payload:Uint8Array)=>authorityFor(pid).request(pid,op,a,b,payload));
 	cleanups.push(()=>authority.clear());
+	rpc.handle('fileClipboard.get',()=>guestClipboardGetRevisioned());
+	rpc.handle('fileClipboard.set',(paths:string[],cut:boolean)=>{
+		if(!Array.isArray(paths)||!paths.length||!paths.every(path=>typeof path==='string'&&path.startsWith('/')&&!path.includes('\0'))||typeof cut!=='boolean')
+			throw Error('Invalid guest file clipboard selection');
+		guestClipboardSet({path:paths[0],paths,cut});
+	});
+	rpc.handle('fileClipboard.clearIfOwned',(revision:number|string)=>guestClipboardClearIfOwned(revision));
+	const fileClipboardChanged=()=>rpc.emit('fileClipboard.changed',[]);
+	window.addEventListener('vibeos:file-clipboard-changed',fileClipboardChanged);
+	cleanups.push(()=>window.removeEventListener('vibeos:file-clipboard-changed',fileClipboardChanged));
 	rpc.handle('guest.waitForExit',async(pid:number)=>{
 		const kernel=requireBridge().kernel as {waitForExit?(pid:number):Promise<number>};
 		if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid guest wait PID');

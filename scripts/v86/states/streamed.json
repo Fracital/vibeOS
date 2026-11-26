@@ -1,0 +1,23 @@
+{
+	"core": {
+		"libv86.js": "e257912c4a1129e36a86c1e2df69904ab969d87bffd24aa6676e84d6ddffc1c6",
+		"v86.wasm": "2f0c4150f266415b754a84a32e6f8e4c975a1d3abb94c78b047fa30027db1ef1",
+		"seabios.bin": "73e3f359102e3a9982c35fce98eb7cd08f18303ac7f1ba6ebfbe6cdc1c244d98",
+		"vgabios.bin": "a4bc0d80cc3ca028c73dafa8fee396b8d054ce87ebd8abfbd31b06b437607880"
+	},
+	"options": {
+		"memory_size": 67108864,
+		"vga_memory_size": 8388608
+	},
+	"machines": {
+		"windows95": {
+			"file": "windows95.bin.zst",
+			"bytes": 5054779,
+			"sha256": "5b5b215aed5df52558a1a9b99fb148994af342d465c00b455b3be708159891dc",
+			"integrity": "sha256-W1shWu1d9SVYoam5n7FImUrzQtRlwAtFWzvnCBWYkdw=",
+			"url": "https://i.copy.sh/windows95-v3/.img",
+			"size": 471859200,
+			"savedAt": 1795710121802
+		}
+	}
+}

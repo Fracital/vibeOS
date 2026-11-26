@@ -13,3 +13,7 @@ test('GTK position integer truncation, oversize and parent monitor clamping',()=
  assert.deepEqual(initialClientPosition('center-on-parent',400,400,[screen],'m',{x:1240,y:740,width:60,height:60}),{x:880,y:400});
  assert.deepEqual(initialClientPosition('center-on-parent',1401,901,[screen],'m',{x:160,y:115,width:640,height:480}),{x:-60,y:-50});
 });
+
+test('GTK dialog default centers against mapped desktop parent allocation in client coordinates',()=>{
+ assert.deepEqual(initialClientPosition('center-on-parent',300,140,[screen],'m',{x:0,y:0,width:1280,height:800}),{x:490,y:330});
+});

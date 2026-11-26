@@ -357,13 +357,20 @@ try {
 	assert.ok(vm.status?.includes('FreeDOS'), 'Emulator did not boot');
 	assert.equal(vm.overflow, 'hidden', 'VM viewport is still scrollable');
 	assert.ok(vm.width[0] <= vm.width[1] + 1 && vm.height[0] <= vm.height[1] + 1, 'VM canvas spills outside available window');
-		const emulatorMenus = await tab.eval('[...document.querySelectorAll(".vibe-emulator-menu > summary")].map(item => item.textContent)');
-		assert.deepEqual(emulatorMenus, ['VM', 'State', 'Systems', 'Online', 'Games'], 'Original-style emulator menus are missing');
-		await tab.eval(`(() => {
-			const games = [...document.querySelectorAll('.vibe-emulator-menu')].find(menu => menu.querySelector('summary')?.textContent === 'Games');
-			games.querySelector('summary').click();
-			[...games.querySelectorAll('button')].find(item => item.textContent === 'Floppy Bird').click();
+		const emulatorMenus = await tab.eval('[...document.querySelectorAll(".vibe-emulator-menubar .vo-gtk-menubar-item")].map(item => item.textContent)');
+		assert.deepEqual(emulatorMenus, ['Machine', 'State', 'View', 'Systems', 'Online', 'Games'], 'The emulator menubar is missing');
+		// a press on the menubar item, a move onto the menu item and a release, as GtkMenuShell takes them
+		const pickEmulatorMenu = (menu, item) => tab.eval(`(() => {
+			const head = [...document.querySelectorAll('.vibe-emulator-menubar .vo-gtk-menubar-item')].find(node => node.textContent === ${JSON.stringify(menu)});
+			const box = head.getBoundingClientRect();
+			head.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, clientX:box.left + 5, clientY:box.top + 5}));
+			const node = [...document.querySelectorAll('.vo-gtk-menubar-menu .vo-gtk-menuitem')].find(entry => entry.textContent === ${JSON.stringify(item)});
+			const rect = node.getBoundingClientRect();
+			node.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientX:rect.left + 20, clientY:rect.top + 5}));
+			node.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientX:rect.left + 20, clientY:rect.top + 5}));
+			return !document.querySelector('.vo-gtk-menubar-menu, .vo-gtk-menubar-grab');
 		})()`);
+		assert.ok(await pickEmulatorMenu('Games', 'Floppy Bird'), 'The Games menu stayed open after Floppy Bird');
 		await sleep(2500);
 		const vmGame = await tab.eval(`(() => {
 			const canvas = document.querySelector('.vibe-emulator-screen canvas');
@@ -371,22 +378,28 @@ try {
 			const outer = canvas.closest('.vo-window').getBoundingClientRect();
 			return {status:document.querySelector('.vibe-emulator-status')?.textContent,
 				canvas:[canvas.width,canvas.height], rendered:[rect.width,rect.height],
-				window:[outer.width,outer.height], titleStatus:document.querySelector('.vibe-emulator-player-status')?.getAttribute('src')};
+				window:[outer.width,outer.height],
+				buttons:[...outer.querySelectorAll('.vo-window-minimize, .vo-window-maximize, .vo-window-close')]
+					.filter(button => getComputedStyle(button).display !== 'none').map(button => button.className.match(/vo-window-(minimize|maximize|close)/)[1])};
 		})()`);
 		assert.ok(vmGame.status?.includes('Floppy Bird'), 'Emulator did not load Floppy Bird from the Games menu');
 		assert.deepEqual(vmGame.canvas, [320, 200], 'Floppy Bird framebuffer dimensions differ');
 		assert.deepEqual(vmGame.rendered, [640, 400], 'Floppy Bird should render at 2x pixel scale');
-		assert.ok(vmGame.titleStatus?.includes('player_pause.png'), 'Running VM icon does not show pause');
+		assert.equal(vmGame.status, 'Running Floppy Bird', 'The statusbar does not say the VM is running');
+		// xfwm4 drops maximize, and only maximize, from a window that cannot be resized
+		assert.deepEqual(vmGame.buttons, ['minimize', 'close'], 'The fixed-size Emulator should have minimize and close only');
+		await pickEmulatorMenu('Machine', 'Pause');
+		await sleep(300);
+		assert.equal(await tab.eval('document.querySelector(".vibe-emulator-status")?.textContent'), 'Floppy Bird paused', 'Machine > Pause does not show in the statusbar');
+		await pickEmulatorMenu('Machine', 'Run');
+		await sleep(300);
+		assert.equal(await tab.eval('document.querySelector(".vibe-emulator-status")?.textContent'), 'Running Floppy Bird', 'Machine > Run does not show in the statusbar');
 		if(process.argv.includes('--capture')) {
 			const image = await tab.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
 			await writeFile(join(shotDir, 'native-floppy-bird.png'), Buffer.from(image.data, 'base64'));
 		}
-		await tab.eval(`(() => {
-			const vm = [...document.querySelectorAll('.vibe-emulator-menu')].find(menu => menu.querySelector('summary')?.textContent === 'VM');
-			vm.querySelector('summary').click();
-			[...vm.querySelectorAll('button')].find(item => item.textContent === 'Keyboard Input...').click();
-		})()`);
-		assert.equal(await tab.eval('getComputedStyle(document.querySelector(".vibe-emulator-footer")).display'), 'flex', 'Keyboard input menu does not reveal advanced controls');
+		await pickEmulatorMenu('View', 'Keyboard Input');
+		assert.equal(await tab.eval('getComputedStyle(document.querySelector(".vibe-emulator-keybar")).display'), 'flex', 'View > Keyboard Input does not reveal the keyboard bar');
 	let remoteStomp;
 	if(process.argv.includes('--remote-stomp')) {
 		await open('Graphics', 'Chrome Canvas');
@@ -399,7 +412,7 @@ try {
 			return {
 				title:app?.getAttribute('aria-label'),
 				iframeSrc:frame?.src,
-				status:app?.querySelector('.vo-web-app-status')?.textContent || null,
+				status:app?.querySelector('.vibe-browser-error-page:not([hidden])')?.textContent || null,
 				extraToolbar:!!app?.querySelector('.vo-web-app-bar, .vo-open-external, .vo-web-app-address'),
 				topGap:frame && content ? Math.round(frame.getBoundingClientRect().top - content.getBoundingClientRect().top) : null,
 			};
