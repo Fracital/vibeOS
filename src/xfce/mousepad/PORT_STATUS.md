@@ -362,3 +362,50 @@ does not certify focused parity. Shared WM/vgtk focus and exact GTK
 insertion cursor are still needed; no owner-side pixel workaround.
 Raw evidence in .parity/identity-captures/report.json and paired PNGs.
 Flag remains off.
+
+### GtkTextView caret and passive dock hover retest (2026-11-26)
+
+Owner merged a8e483fe at 012c8a6f, no rebase or push. The integrated
+tip already includes 6c8868fb as d259414f. Private scratch merge
+f075e34c additionally takes 5b5c978a. Built the existing guest text
+rasterizer from scratch-tree source and staged the session privately
+from copied green program payloads and scratch-tree JS; regenerated
+manifest, worker and content-addressed site 19193f81e25a3dea.
+Strict TS/Astro and 308/308 Mousepad tests passed.
+Approved build mcp-20261126T175603-9c0ac3, browser
+mcp-20261126T175716-367535. All eight captures fresh, no BiDi timeout.
+Same shown dock geometry, trusted titlebar click and hover at
+(489,798), fixed 12500ms wait after the 1800ms hover settle for
+the default GTK blink timeout. No masks or screenshot-phase selection.
+
+| Cell | Client | Frame | Viewport | Outside frame |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium 1x | 51 / 307200 | 51 / 326400 | 185 / 1024000 | 134 |
+| Chromium 2x | 52 / 1228800 | 52 / 1305600 | 482 / 4096000 | 430 |
+| Firefox 1x | 25 / 307200 | 25 / 326400 | 66 / 1024000 | 41 |
+| Firefox 2x | 52 / 1228800 | 52 / 1305600 | 186 / 4096000 | 134 |
+
+| Cell | Caret before | Caret now | Lower corners before | Lower corners now |
+| --- | ---: | ---: | ---: | ---: |
+| C1 | 17 | 0 | 51 | 51 |
+| C2 | 68 | 0 | 94 | 52 |
+| F1 | 17 | 0 | 25 | 25 |
+| F2 | 68 | 0 | 52 | 52 |
+
+Reference and candidate both have precisely 17 opaque RGB(13,13,13)
+pixels at client x3,y28..44 (1x) and 68 at x6..7,y56..89 (2x).
+No titlebar, divider or other client differences. Frame geometry
+(320,145) 640x510, client 640x480, all cells exact. Remaining lower
+corners are renderer paint. Outside-frame differences remain with
+the shown dock/tooltip and top panel; full viewport is not exact.
+
+Passive dock hover focus PASS 4/4 on candidate and 4/4 reference.
+Before hover, after hover, and at capture, active focus owner
+vo-window-2 in every cell; native g-text, reference vo-gtk-holder.
+A trusted pointer move and real ungrabbed tooltip were observed in
+each capture. No owner escape in trace after trusted hover, with
+document.hasFocus() true. Candidate GTK caret rectangle at frame
+(3,58) 1x17 and CSS rgb(13,13,13), native browser caret suppressed.
+Relayed results to lil xan for xfwm-parity-2. Evidence raw PNGs,
+focus trace JSON and report in .parity/caret-captures/.
+Flag remains off by default; no push.
