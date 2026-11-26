@@ -653,6 +653,10 @@ const nativeCommand =
 		stdout(chunk: Uint8Array): Promise<void>; stderr(chunk: Uint8Array): Promise<void>;
 		pid?: number; callerPid?: number; argv0?: string;
 	}) => {
+		// jobControl exposes this intent only during manager.spawn(). Capture it
+		// synchronously in the host binary callback, before starting or awaiting
+		// the session; redirected/pipelined commands must still use pipes.
+		const toTerminal = callerPid !== undefined && kernel.jobs.startsToTerminal(callerPid);
 		const abort = new AbortController();
 		const exit = (async (): Promise<number> => {
 			let child: import('./nativeSession').GuestStream | import('./nativeSession').GuestPty | undefined;
@@ -662,7 +666,7 @@ const nativeCommand =
 				const session = await startNativeSession();
 				if (abort.signal.aborted) return 128 + SIGKILL;
 				const options = { executable: name, fixedPid: pid, callerPid, cwd, env: nativeEnv(env, cwd), signal: abort.signal };
-				const shell = callerPid && kernel.jobs.startsToTerminal(callerPid)
+				const shell = toTerminal
 					? [...bridges.values()].find(b => b.duskPid === callerPid && b.pty && !b.nativeEnded) : undefined;
 				if (shell) {
 					const size = await winsize(shell.proc, shell.pty);
