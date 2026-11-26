@@ -722,3 +722,112 @@ whole-scene RGBA parity or a production integration switch. The observed
 corpus uses grayscale masks and bold/size/foreground-alpha markup;
 arbitrary decorations, missing glyphs and component-alpha compositing
 are outside this test's scope.
+
+### Raw TypeScript bridge drop-in (2026-11-26)
+
+Opt-in `vgtk-text=js`; absent, different or explicitly wasm values
+retain the original backend. The existing renderer-owned
+`textRasterizer.ts` and `guestText.ts` are unchanged. New
+`src/vgtk/theme/textRasterizerTs.ts` implements TextRasterizerModule
+with the same numeric handle, ccall, aligned heap and raw output
+contract. It includes font-map and layout lifetime, raw/pixel layout,
+font widths, vertical context metrics, draw and raw cursor entry
+points. A failed layout invalidates draw readiness. Unsupported
+entries throw; no WASM fallback occurs when selected.
+
+Renderer integration contract (renderer owns the seam swap):
+
+```ts
+import {createTsGuestTextModule,tsTextEnabled} from './textRasterizerTs';
+import {cairoSolidArgb32} from './cairo/cairoColor';
+import {combine32,combineOverComponentAlpha,PixmanOperator} from './cairo/pixmanCombine32';
+
+const compositor={
+  solid:cairoSolidArgb32,
+  add:(d:number,s:number)=>combine32(PixmanOperator.ADD,d,s),
+  over:(d:number,s:number,a:number)=>combine32(PixmanOperator.OVER,d,s,a),
+  overComponentAlpha:combineOverComponentAlpha,
+};
+// Use tsTextEnabled(search) before allocating the selected module.
+const tsModule=createTsGuestTextModule(compositor,env);
+// Existing mirrorGuestFontTree(fs,tsModule.FS,guestFontRoots(env))
+// stages the guest font tree. Pass tsModule to the unchanged
+// PangoTextRasterizer constructor, with '/etc/fonts/fonts.conf'.
+// Do not route vgtk_cairo_* calls to the Pango module; the renderer
+// selects its separate TS Cairo surface factory for those operations.
+```
+
+Alternatively `selectTextRasterizerModule(search,native,()=>options)`
+returns native unchanged unless explicitly selected. The options
+provider supplies the already-staged font/config bytes for a config
+path plus the renderer compositor operations. The guest module factory
+supplies the structural FS/ENV staging interface for the actual
+mirror helper. Its active Fontconfig include/dir subset follows
+relative and XDG paths, symlinks and required/optional includes;
+unrecognized font formats fail explicitly. The five pinned static
+TrueType faces and all 29 staged font/config tree files were verified
+against the frozen manifest.
+
+The tests compile the unchanged 6921d4d5 wrapper (SHA-256
+99b6934b1a1a87bab2473ec5357a897def18f1379ffa7c0bdbbeac4216f2f555)
+and the renderer's existing Cairo/Pixman functions from 3ab5540c
+in private scratch. The wrapper's actual PangoTextLayout methods
+exercise the new module. The test-only guestText emitted JS import
+extensions are adjusted for Node, not the original TS source.
+
+| Gate | Exact / total |
+| --- | ---: |
+| Ordered live pixel layout calls | 68652/68652 |
+| Ordered raw layout calls | 2522/2522 |
+| Ordered context metrics | 16/16 |
+| Ordered font width metrics | 64/64 |
+| Ordered total | 71254/71254 |
+| Native BGRA target hashes at 1x | 926/926 |
+| Native BGRA target hashes at 2x | 926/926 |
+| Native cursor strong/weak rectangles | 1091/1091 |
+| Original layout/run geometry | 4396/4396 |
+| Original font width pairs | 4398/4398 |
+| Original single-run ink geometry | 3784/3784 |
+
+The new cursor implementation retains measured plain text, visual
+run extents and resolved line direction. Pango's strong/weak edge
+selection and proportional glyph-cluster fallback are exact for
+172 captured/directed layouts, including live Mousepad/Terminal,
+combining marks, Latin ligatures, Hebrew, Arabic, mixed bidi, wrap,
+newlines and ellipsis. Native private cursor oracle from port-vgtk's
+textview-caret stage has WASM SHA-256
+a3d772b8bdb6c25894323af0d14f1eacdd7e9802072729f32a55ef27e7195f0c.
+All pinned faces have empty GDEF LigCaretList records; actual GDEF
+ligature carets and complete Unicode grapheme conformance outside
+the tested corpus remain unported. The shipping C adapter's
+nonempty cursor result was undefined, not a native cursor oracle.
+
+The draw module uses the existing renderer color quantizer, ADD,
+OVER and component-alpha functions, supplied by the owner. It
+does not implement an independent Cairo path compositor. The
+observed 1852 targets all use grayscale and supported markup
+(bold, size, foreground alpha). The adapter handles A1 and
+component-alpha mask formats at the glyph boundary, but those
+draw modes are not validated by this live corpus. Background,
+underline/strike paths, unknown-glyph boxes and named foreground
+colors currently fail explicitly rather than falling back. This is
+an exact offline drop-in checkpoint for the observed live corpus,
+not proof of arbitrary Pango draw compatibility or whole-scene
+browser RGBA parity.
+
+Reproduce in the approved CPU-only coordinator slot:
+
+```sh
+p=src/vgtk/tests/text-stack
+slot=/home/dev/.cache/vibeos-coord/slot
+out=.parity/text-stack/dropin
+root=/home/dev/src/vibeos/.parity/ref-aefc3ef/native/v/0a2a5de8c9da0b53
+$slot build "$p/build-dropin-test.sh" "$out" ../vgtk-render
+$slot build node "$p/dropin-contract.test.mjs" "$out" "$root"
+$slot build node "$p/dropin-replay.test.mjs" "$out" "$root" "$p/live-traces"
+$slot build node "$p/dropin-draw.test.mjs" "$out" "$root" \
+  "$p/ui-live-inputs.json" "$p/ui-live-expected.json"
+$slot build node "$p/dropin-cursor.test.mjs" "$out" "$root" \
+  ../port-vgtk/.parity/textview-caret/text/native-text-rasterizer.mjs \
+  "$p/ui-live-inputs.json"
+```

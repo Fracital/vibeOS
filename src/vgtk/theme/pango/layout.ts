@@ -8,8 +8,8 @@ import {PangoFontMap,PangoFont,UNKNOWN,EMPTY,zeroRect,roundUnits,ceilUnits} from
 const encoder=new TextEncoder();
 type Character={cp:number;text:string;start:number;end:number;script:string;level:number;emoji:boolean;style?:MarkupStyle};
 export type PangoGlyph={id:number;cluster:number;width:number;xOffset:number;yOffset:number};
-export type PangoRun={start:number;length:number;level:number;flags:number;font:PangoFont;glyphs:PangoGlyph[];style?:MarkupStyle;rise?:number};
-export type PangoLine={start:number;length:number;baseline:number;ink:TextRectangle;logical:TextRectangle;runs:PangoRun[]};
+export type PangoRun={start:number;length:number;level:number;flags:number;font:PangoFont;glyphs:PangoGlyph[];style?:MarkupStyle;rise?:number;logical?:TextRectangle};
+export type PangoLine={start:number;length:number;baseline:number;direction:number;ink:TextRectangle;logical:TextRectangle;runs:PangoRun[]};
 const script=(s:string):string=>{
  for(const [name,re] of [['Latn',/\p{Script=Latin}/u],['Hebr',/\p{Script=Hebrew}/u],['Arab',/\p{Script=Arabic}/u],['Deva',/\p{Script=Devanagari}/u],['Hani',/\p{Script=Han}/u],['Grek',/\p{Script=Greek}/u],['Cyrl',/\p{Script=Cyrillic}/u]] as const)if(re.test(s))return name;
  return 'Zyyy';
@@ -115,6 +115,8 @@ export function pixelMetrics(metrics:TextLayoutMetrics):TextLayoutMetrics{
 }
 export class PangoLayout {
  lines:PangoLine[]=[];
+ private plainText='';
+ get text():string{return this.plainText;}
  private ready=false;
  private widthMetrics?:{approximateCharWidth:number;approximateDigitWidth:number};
  private lastMetrics?:TextLayoutMetrics;
@@ -173,7 +175,7 @@ export class PangoLayout {
     runInk=ri;
    }
    if(runInk&&runInk.width&&runInk.height)ink=union(ink,{...runInk,x:startX+runInk.x,y:runInk.y-rise});
-   if(runLogical)logical=union(logical,{...runLogical,y:runLogical.y-rise});
+   if(runLogical){r.logical={...runLogical,y:runLogical.y-rise};logical=union(logical,r.logical);}
   }
   if(!logical)logical={...baseFont.logical};
   const baseline=y-logical.y;
@@ -185,13 +187,14 @@ export class PangoLayout {
    if(align===1){offset=Math.trunc((width-x)/2);if(((width|x)&1023)===0)offset=roundUnits(offset);}
   }
   const rect=ink?{...ink,x:ink.x+offset,y:ink.y+baseline}:{x:offset,y:baseline,width:0,height:0};
-  return {start,length,baseline,ink:rect,logical:{x:offset,y,width:x,height:logical.height},runs};
+  return {start,length,baseline,direction:base,ink:rect,logical:{x:offset,y,width:x,height:logical.height},runs};
  }
  measureUnits(text:string,options:TextLayoutOptions={}):TextLayoutMetrics{
-  this.ready=false;this.lines=[];
+  this.ready=false;this.lines=[];this.plainText='';
   if(text.includes('\0'))throw Error('Embedded NUL in Pango input');
 
   let attrs:MarkupSpan[]=[];if(options.markup){const p=parseMarkup(text);text=p.text;attrs=p.attributes;}
+  this.plainText=text;
   let y=0,pos=0,ink:TextRectangle|null=null,logical:TextRectangle|null=null,missingGlyphs=0;
   const paragraphs=options.singleParagraph?[text]:text.split('\n');
   const width=Math.round((options.width??-1)*1024);
