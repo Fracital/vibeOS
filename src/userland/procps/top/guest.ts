@@ -20,6 +20,14 @@ export interface GuestRuntime {
 const encoder=new TextEncoder(),decoder=new TextDecoder();
 const signals:Record<string,number>={HUP:1,INT:2,QUIT:3,ILL:4,TRAP:5,ABRT:6,BUS:7,FPE:8,KILL:9,USR1:10,SEGV:11,USR2:12,PIPE:13,ALRM:14,TERM:15,STKFLT:16,CHLD:17,CONT:18,STOP:19,TSTP:20,TTIN:21,TTOU:22,URG:23,XCPU:24,XFSZ:25,VTALRM:26,PROF:27,WINCH:28,IO:29,PWR:30,SYS:31};
 const signalNumber=(s:string)=>/^\d+$/.test(s)&&Number(s)<=64?Number(s):signals[s.toUpperCase().replace(/^SIG/,'')]??null;
+// The native process-kernel wire uses WASI errno numbers, not Linux errno
+// numbers. top.c prints strerror(errno) for failed kill/setpriority calls.
+const procErrnos:Record<number,string>={2:'EACCES',28:'EINVAL',29:'EIO',52:'ENOSYS',63:'EPERM',71:'ESRCH'};
+const procErrors:Record<string,string>={EACCES:'Permission denied',EINVAL:'Invalid argument',EIO:'Input/output error',ENOSYS:'Function not implemented',EPERM:'Operation not permitted',ESRCH:'No such process'};
+export function guest_proc_error(value:string|number):string{
+	const code=typeof value==='number'?procErrnos[-value]:/^E[A-Z]+/.exec(value)?.[0];
+	return (code&&procErrors[code])||(typeof value==='number'?'errno '+(-value):value);
+}
 // Unicode terminal column widths. Wide East Asian blocks and combining
 // marks follow wcwidth semantics; the C locale still uses single bytes.
 export function guest_wcwidth(cp:number):number{
@@ -57,9 +65,10 @@ export async function run_guest(runtime:GuestRuntime):Promise<number>{
 	const terminal=new TopTerminal(endpoint,proc.env.TERM??'xterm-256color',guest_wcwidth);
 	const argv=proc.argv[1]?.endsWith('/top')?proc.argv.slice(1):proc.argv;
 	const kill=async(pid:number,signal:number)=>{
-		const result=call('vibe.proc.kill',{pid,signal});
+		let result:unknown;
+		try{result=call('vibe.proc.kill',{pid,signal});}catch(e){throw Error(guest_proc_error((e as Error).message));}
 		if(typeof result!=='number')throw Error('Invalid kill reply');
-		if(result<0)throw Error(({3:'No such process',1:'Operation not permitted',22:'Invalid argument'} as Record<number,string>)[-result]??'errno '+(-result));
+		if(result<0)throw Error(guest_proc_error(result));
 	};
 	const inspectRead=async(kind:'file'|'pipe',target:string):Promise<Uint8Array>=>{
 		if(kind==='file')return read(target);
@@ -91,7 +100,7 @@ export async function run_guest(runtime:GuestRuntime):Promise<number>{
 		showInspection:p=>terminal.showInspection(p),inspectRead,
 		waitInput:ms=>terminal.waitInput(ms),sleep:ms=>new Promise(r=>setTimeout(r,ms)),aborted:()=>false,
 		invalidate:()=>terminal.invalidate(),interruptInput:()=>terminal.interruptInput(),
-		kill,setpriority:async(pid,nice)=>{call('vibe.proc.setpriority',{pid,nice});},signalNumber,
+		kill,setpriority:async(pid,nice)=>{try{call('vibe.proc.setpriority',{pid,nice});}catch(e){throw Error(guest_proc_error((e as Error).message));}},signalNumber,
 		onSignal(receive){
 			const listeners:[string,()=>void][]=[];
 			for(const sig of ['HUP','INT','QUIT','PIPE','ALRM','TERM','USR1','USR2','TSTP','TTIN','TTOU','CONT','WINCH']){

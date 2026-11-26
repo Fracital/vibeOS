@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {run_guest} from './guest.ts';
+import {run_guest,guest_proc_error} from './guest.ts';
 const enc=new TextEncoder();
 test('guestSource uses caller-scoped proc IPC for version and batch',async()=>{
  const {ProcKernel}=await import('../../../../wasm/xfce/session-wasm/www/proc-kernel.mjs');
@@ -18,4 +18,12 @@ test('guestSource uses caller-scoped proc IPC for version and batch',async()=>{
   assert.ok(calls.some(m=>m.f==='vibe.proc.read'&&m.path==='/proc/uptime'));
   assert.ok(reads.every(p=>!p.startsWith('/proc')));
  }finally{kernel.unregisterPageProcess(pid);}
+});
+
+test('native proc IPC uses WASI errno and top reports C strerror text',()=>{
+ for(const [n,code,msg] of [[2,'EACCES','Permission denied'],[28,'EINVAL','Invalid argument'],[29,'EIO','Input/output error'],[52,'ENOSYS','Function not implemented'],[63,'EPERM','Operation not permitted'],[71,'ESRCH','No such process']]){
+  assert.equal(guest_proc_error(-n),msg);assert.equal(guest_proc_error(code),msg);
+ }
+ assert.equal(guest_proc_error('EINVAL: kill'),'Invalid argument');
+ assert.equal(guest_proc_error('unexpected provider failure'),'unexpected provider failure');
 });

@@ -5616,6 +5616,26 @@
 		SYS: 31
 	};
 	const signalNumber = (s) => /^\d+$/.test(s) && Number(s) <= 64 ? Number(s) : signals[s.toUpperCase().replace(/^SIG/, "")] ?? null;
+	const procErrnos = {
+		2: "EACCES",
+		28: "EINVAL",
+		29: "EIO",
+		52: "ENOSYS",
+		63: "EPERM",
+		71: "ESRCH"
+	};
+	const procErrors = {
+		EACCES: "Permission denied",
+		EINVAL: "Invalid argument",
+		EIO: "Input/output error",
+		ENOSYS: "Function not implemented",
+		EPERM: "Operation not permitted",
+		ESRCH: "No such process"
+	};
+	function guest_proc_error(value) {
+		const code = typeof value === "number" ? procErrnos[-value] : /^E[A-Z]+/.exec(value)?.[0];
+		return code && procErrors[code] || (typeof value === "number" ? "errno " + -value : value);
+	}
 	function guest_wcwidth(cp) {
 		if (cp === 0) return 0;
 		if (cp < 32 || cp >= 127 && cp < 160) return -1;
@@ -5678,16 +5698,17 @@
 		const terminal = new TopTerminal(endpoint, proc.env.TERM ?? "xterm-256color", guest_wcwidth);
 		const argv = proc.argv[1]?.endsWith("/top") ? proc.argv.slice(1) : proc.argv;
 		const kill = async (pid, signal) => {
-			const result = call("vibe.proc.kill", {
-				pid,
-				signal
-			});
+			let result;
+			try {
+				result = call("vibe.proc.kill", {
+					pid,
+					signal
+				});
+			} catch (e) {
+				throw Error(guest_proc_error(e.message));
+			}
 			if (typeof result !== "number") throw Error("Invalid kill reply");
-			if (result < 0) throw Error({
-				3: "No such process",
-				1: "Operation not permitted",
-				22: "Invalid argument"
-			}[-result] ?? "errno " + -result);
+			if (result < 0) throw Error(guest_proc_error(result));
 		};
 		const inspectRead = async (kind, target) => {
 			if (kind === "file") return read(target);
@@ -5787,10 +5808,14 @@
 			interruptInput: () => terminal.interruptInput(),
 			kill,
 			setpriority: async (pid, nice) => {
-				call("vibe.proc.setpriority", {
-					pid,
-					nice
-				});
+				try {
+					call("vibe.proc.setpriority", {
+						pid,
+						nice
+					});
+				} catch (e) {
+					throw Error(guest_proc_error(e.message));
+				}
 			},
 			signalNumber,
 			onSignal(receive) {
