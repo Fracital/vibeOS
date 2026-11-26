@@ -92,3 +92,9 @@ stroke, operators and complete image-context/adapter remain open.
   1792 masks per cell, 10752 masks and 46448640 exact pixel comparisons
   in Node, Chromium and Firefox at 1x and 2x.
 - Arbitrary clip stack, stroke paths and image compositing still open.
+
+### Stage 1f: pen and dash primitives
+
+- `cairoPen.ts`: Cairo pen vertex generation, matrix major axis and unity-scale checks, fixed slopes, active clockwise/counterclockwise vertex and fan bounds.
+- `cairoStrokeDash.ts`: native dash normalization and phase state, including odd counts, zero-length entries, and reflected or negative offsets.
+- Private guest Cairo oracle compares exact pen and dash outputs across Node, Chromium and Firefox at 1x/2x: 8,982 cases, 2,374,806 exact scalar comparisons. No runtime switch. Stroke outline generation and image compositing remain open.

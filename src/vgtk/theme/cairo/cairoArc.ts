@@ -2,6 +2,7 @@
 // Copyright 2002 University of Southern California.
 // LGPL-2.1-only OR MPL-1.1, see adjacent license files.
 import type {CairoMatrix} from './cairoPathFixed';
+import {circleMajorAxis} from './cairoPen';
 const errors=[0.0185185185185185036127,0.000272567143730179811158,
 	2.38647043651461047433e-05,4.2455377443222443279e-06,1.11281001494389081528e-06,
 	3.72662000942734705475e-07,1.47783685574284411325e-07,6.63240432022601149057e-08,
@@ -14,11 +15,6 @@ function maxAngle(tolerance:number):number{
 	do{angle=Math.PI/i++;error=2/27*Math.pow(Math.sin(angle/4),6)/Math.pow(Math.cos(angle/4),2);}
 	while(error>tolerance&&i<1000);
 	return angle;
-}
-// _cairo_matrix_transformed_circle_major_axis.
-function majorAxis(m:CairoMatrix,radius:number):number{
-	const i=m.xx*m.xx+m.yx*m.yx,j=m.xy*m.xy+m.yy*m.yy;
-	return radius*Math.sqrt(0.5*(i+j)+Math.hypot(0.5*(i-j),m.xx*m.xy+m.yx*m.yy));
 }
 interface ArcSink{lineTo(x:number,y:number):void;curveTo(x1:number,y1:number,x2:number,y2:number,x3:number,y3:number):void}
 
@@ -45,7 +41,7 @@ export function appendArc(sink:ArcSink,ctm:CairoMatrix,tolerance:number,x:number
 			if(forward){visit(min,mid);visit(mid,max);}
 			else{visit(mid,max);visit(min,mid);}
 		}else if(max!==min){
-			const count=Math.ceil(Math.abs(max-min)/maxAngle(tolerance/majorAxis(ctm,r)));
+			const count=Math.ceil(Math.abs(max-min)/maxAngle(tolerance/circleMajorAxis(ctm,r)));
 			let step=(max-min)/count;
 			if(!forward){[min,max]=[max,min];step=-step;}
 			line(min);
