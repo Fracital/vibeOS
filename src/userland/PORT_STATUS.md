@@ -190,3 +190,11 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   comparisons pass. Floating-point printf rounding/flags, size parser edge
   cases, color condition rendering and live seek/read providers still need
   completion. Not registered.
+- Rank 16 `digest.c`, `cksum.c` and lib digest algorithms: streaming scalar
+  BSD, SYSV, CRC, CRC32B, MD5, SHA1, SHA224, SHA256, SHA384, SHA512,
+  BLAKE2b and SM3; tagged/untagged printing, raw/base64 and check mode.
+  210 native digest byte comparisons and 247 native CLI comparisons pass.
+  Arbitrary non-UTF8 filename bytes, full quoting/overflow edge cases,
+  hardware-specific --debug output and live guest stream/handle parity
+  remain unverified. Scalar debug reports the scalar implementation.
+  Not registered pending live guest stream integration.
