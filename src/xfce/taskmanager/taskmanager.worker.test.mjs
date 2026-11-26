@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorker } from './taskmanager.worker.ts';
+import { toolbarIconUrl } from './toolbar-icons.ts';
 
 for (const identifyEnabled of [false, true]) test('shell worker collects virtual processes and validates signal intents (identify '+identifyEnabled+')', async () => {
 	const encoder = new TextEncoder();
@@ -17,6 +18,7 @@ for (const identifyEnabled of [false, true]) test('shell worker collects virtual
 	const signals = [];
 	const picks = [];
 	const lookups = [];
+	const lookupOptions = [];
 	let disconnected = false;
 	const channel = {
 		async prefetch() {},
@@ -46,8 +48,9 @@ for (const identifyEnabled of [false, true]) test('shell worker collects virtual
 					signal.addEventListener('abort', () => resolve(0), { once: true });
 				});
 			} },
-			icons: { async lookup(name, size, scale) {
+			icons: { async lookup(name, size, scale, options) {
 				lookups.push([name,size,scale]);
+				lookupOptions.push([name,scale,options]);
 				return {path:'/icons/'+name+'.png',url:'blob:'+name+'-'+scale,size,scale,symbolic:false};
 			}, subscribe() { return () => {}; } },
 			processes: {
@@ -60,7 +63,15 @@ for (const identifyEnabled of [false, true]) test('shell worker collects virtual
 		const snapshot = sent.at(-1).payload;
 		assert.equal(snapshot.info.cpu, 10);
 		assert.equal(snapshot.identifyEnabled, identifyEnabled);
-		assert.equal(lookups.some(([name])=>name==='xc_crosshair-symbolic'),identifyEnabled);
+		assert.deepEqual(lookups.filter(([name])=>name==='preferences-system-symbolic'),[['preferences-system-symbolic',16,1],['preferences-system-symbolic',16,2]]);
+		assert.deepEqual(lookupOptions.filter(([name])=>name==='preferences-system-symbolic'),[['preferences-system-symbolic',1,{symbolic:true}],['preferences-system-symbolic',2,{symbolic:true}]]);
+		assert.deepEqual(lookups.filter(([name])=>name==='xc_crosshair-symbolic'),identifyEnabled?[['xc_crosshair-symbolic',16,1],['xc_crosshair-symbolic',16,2]]:[]);
+		assert.deepEqual(snapshot.settingsIconUrls,['blob:preferences-system-symbolic-1','blob:preferences-system-symbolic-2']);
+		assert.deepEqual(snapshot.identifyIconUrls,identifyEnabled?['blob:xc_crosshair-symbolic-1','blob:xc_crosshair-symbolic-2']:[undefined,undefined]);
+		assert.deepEqual(structuredClone(snapshot.settingsIconUrls),snapshot.settingsIconUrls);
+		assert.deepEqual(structuredClone(snapshot.identifyIconUrls),snapshot.identifyIconUrls);
+		assert.equal(toolbarIconUrl(snapshot.settingsIconUrls,1),'blob:preferences-system-symbolic-1');
+		assert.equal(toolbarIconUrl(snapshot.settingsIconUrls,2),'blob:preferences-system-symbolic-2');
 		assert.deepEqual(lookups.filter(([name])=>name==='edit-clear'),[['edit-clear',16,1],['edit-clear',16,2]]);
 		assert.deepEqual(snapshot.filterClearIcons,[{url:'blob:edit-clear-1',symbolic:false},{url:'blob:edit-clear-2',symbolic:false}]);
 		assert.deepEqual(structuredClone(snapshot.filterClearIcons),snapshot.filterClearIcons);
@@ -115,4 +126,12 @@ test('worker rejects disk-only filesystem adapters without virtual proc', async 
 		async readDir() { throw Error('ENOENT'); },
 	};
 	await assert.rejects(createWorker({ id: 'taskmanager', services: { fs }, send() {} }), /ENOENT/);
+});
+
+test('toolbar icon selection prefers the device-scale source and falls back only when it is absent', () => {
+	assert.equal(toolbarIconUrl(['one','two'],1),'one');
+	assert.equal(toolbarIconUrl(['one','two'],2),'two');
+	assert.equal(toolbarIconUrl(['one',undefined],2),'one');
+	assert.equal(toolbarIconUrl(undefined,2),undefined);
+	assert.equal(toolbarIconUrl([undefined,undefined],2),undefined);
 });

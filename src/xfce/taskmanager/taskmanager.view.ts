@@ -17,6 +17,7 @@ import { type SystemInfo, type TaskRow, type TaskSignal, legendColorStarting, le
 import { columns, readColumnsPositions, saveColumnsPositions, processKeyAction, runtimeSuffix } from './process-tree-view.ts';
 import { XtmProcessMonitor, widgetIsDarkMode } from './process-monitor.ts';
 import { statusbarColors, statusbarLabels } from './process-statusbar.ts';
+import { toolbarIconUrl, type ToolbarIconUrls } from './toolbar-icons.ts';
 
 type WireNode = { id: number; children: WireNode[] };
 interface Snapshot {
@@ -24,9 +25,9 @@ interface Snapshot {
 	ownerUid: number;
 	info: SystemInfo | null;
 	sampleSequence: number;
-	settingsIconUrl?: string;
+	settingsIconUrls?: ToolbarIconUrls;
 	identifyEnabled?: boolean;
-	identifyIconUrl?: string;
+	identifyIconUrls?: ToolbarIconUrls;
 	filterClearIcons?: ({ url: string; symbolic: boolean } | undefined)[];
 	rows: TaskRow[];
 	tree: WireNode[] | null;
@@ -438,9 +439,11 @@ export function createView(context: ViewContext): ViewProgram {
 			updating = true;
 			try {
 				settings = snapshot.settings;
-				if (snapshot.settingsIconUrl) settingsIcon.setFromFile(snapshot.settingsIconUrl);
+				const settingsUrl = toolbarIconUrl(snapshot.settingsIconUrls, devicePixelRatio);
+				if (settingsUrl) settingsIcon.setFromFile(settingsUrl);
 				identifyButton.setProperty('visible', snapshot.identifyEnabled === true);
-				if (snapshot.identifyIconUrl) identifyIcon.setFromFile(snapshot.identifyIconUrl);
+				const identifyUrl = toolbarIconUrl(snapshot.identifyIconUrls, devicePixelRatio);
+				if (identifyUrl) identifyIcon.setFromFile(identifyUrl);
 				if (initialFilterIcon && snapshot.filterClearIcons) {
 					const clear = snapshot.filterClearIcons[devicePixelRatio >= 2 ? 1 : 0] ?? snapshot.filterClearIcons[0];
 					if (clear) filter.setIconFromUrl('secondary', clear.url, clear.symbolic);

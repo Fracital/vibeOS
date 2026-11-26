@@ -4,6 +4,7 @@
 // GApplication/GTK main loop and X11 status icon are replaced by shell lifecycle.
 // The task manager's timer, proc I/O and xfconf remain entirely in the shell worker.
 
+import type { ToolbarIconUrls } from './toolbar-icons.ts';
 import type { WindowList } from '../../vgtk/platform/types';
 import type { WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 import { TaskManagerLinux } from './task-manager-linux.ts';
@@ -54,8 +55,8 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 	let sampleSequence = 0;
 	let ready = false;
 	let currentRows: TaskRow[] = [];
-	let settingsIconUrl: string | undefined;
-	let identifyIconUrl: string | undefined;
+	let settingsIconUrls: ToolbarIconUrls = [undefined, undefined];
+	let identifyIconUrls: ToolbarIconUrls = [undefined, undefined];
 	let filterClearIcons: ({ url: string; symbolic: boolean } | undefined)[] = [];
 	let iconGeneration = 0;
 	let pendingPick: AbortController | undefined;
@@ -66,14 +67,17 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 	const loadIcon = async () => {
 		try {
 			const generation = ++iconGeneration;
-			const [icon, identify, clear1, clear2] = await Promise.all([
+			const [icon1, icon2, identify1, identify2, clear1, clear2] = await Promise.all([
 				icons.lookup('preferences-system-symbolic', 16, 1, { symbolic: true }),
+				icons.lookup('preferences-system-symbolic', 16, 2, { symbolic: true }),
 				identifyEnabled ? icons.lookup('xc_crosshair-symbolic', 16, 1, { symbolic: true }) : undefined,
+				identifyEnabled ? icons.lookup('xc_crosshair-symbolic', 16, 2, { symbolic: true }) : undefined,
 				icons.lookup('edit-clear', 16, 1),
 				icons.lookup('edit-clear', 16, 2),
 			]);
 			if (!disposed && generation === iconGeneration) {
-				settingsIconUrl = icon?.url; identifyIconUrl = identify?.url;
+				settingsIconUrls = [icon1?.url, icon2?.url];
+				identifyIconUrls = [identify1?.url, identify2?.url];
 				filterClearIcons = [clear1, clear2].map(clear => clear && ({ url: clear.url, symbolic: clear.symbolic }));
 				if (ready) publish();
 			}
@@ -95,7 +99,7 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 			settings: { ...snapshot },
 			ownerUid,
 			info: systemInfo ? { ...systemInfo } : null,
-			sampleSequence, settingsIconUrl, identifyEnabled, identifyIconUrl, filterClearIcons,
+			sampleSequence, settingsIconUrls, identifyEnabled, identifyIconUrls, filterClearIcons,
 			rows: currentRows.map(row => ({ ...row })),
 			// Stable IDs describe hierarchy without duplicating entire process rows.
 			tree: snapshot['process-tree'] ? createProcessTree(currentRows).map(serializeNode) : null,
