@@ -330,3 +330,16 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   genuine providers. sysctl writes go through actual guest FS permission
   checks; config globs and path traversal use a confined proc/sys tree.
   No synthetic kernel counters or host data shipped.
+- Rank 22 logger/script/scriptreplay: RFC3164/5424 message headers,
+  priority/structured-data parsing, no-act/stderr byte output; classic
+  and advanced binary timing replay, stream selection and CR conversion;
+  recording engine with actual native PTY provider adapter, log headers,
+  byte/event timing, flush, signal/resize routing and return status.
+  All three registered. Four focused native test groups pass (including
+  real PTY capture bytes, normalized dates, raw timing comparison).
+  logger actual socket/journald send requires guest transport, not
+  browser fetch; --no-act and file formatting work. script needs
+  held-14-15-v2 native session PTY plus caller tty IPC; non-tty pipe
+  recording and live resize/end/cancellation remain unverified.
+  scriptreplay reads actual guest files; interactive key controls,
+  streaming file reads and full error/locale edges not yet complete.

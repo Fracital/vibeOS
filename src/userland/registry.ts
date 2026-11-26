@@ -3,7 +3,7 @@ import type { FSBackend, ProcessManager } from '@nightnetwork/dusk';
 import { extendGuestIpc, type GuestVfs, type IpcTable } from '../dom/guestVfs';
 import type { FSCaller } from '../dom/guestFs';
 
-export type KernelCommand = "vibe.proc.available" | "vibe.proc.read" | "vibe.proc.getpriority" | "vibe.proc.setpriority" | "vibe.fs.statfs";
+export type KernelCommand = "vibe.proc.available" | "vibe.proc.read" | "vibe.proc.getpriority" | "vibe.proc.setpriority" | "vibe.fs.statfs" | "vibe.pty.read" | "vibe.pty.ioctl" | "tty.isatty" | "tty.setRawMode" | "tty.getWinSize";
 export interface CommandContext {
 	pid: number;
 	argv: string[];
