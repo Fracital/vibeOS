@@ -53,3 +53,5 @@ export type {Pixbuf} from './theme/pixbufPaint';
 export * from './widgets/windowPosition';
 
 export * from './theme/pixbufPng';
+
+export * from './widgets/scrollbar';
