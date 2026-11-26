@@ -28,5 +28,5 @@ test('registered session boot process has independent byte streams, SIGPIPE igno
 	]);
 	assert.equal(kernel.writePageProcess(pid,1,text),-71);
 	assert.equal(kernel.unregisterPageProcess(pid),false);
-	assert.equal(events.filter(e=>e.type==='exit'&&e.pid===pid).length,1);
+	assert.equal(events.filter(e=>e.kind==='exit'&&e.pid===pid).length,1);
 });
