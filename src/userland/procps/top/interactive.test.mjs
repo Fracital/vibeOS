@@ -32,7 +32,17 @@ with tempfile.TemporaryDirectory(prefix='vibeos-top-interactive-') as h:
  def send(s):os.write(m,s)
  try:
   wait(b'COMMAND')
-  if mode=='color':
+  if mode in ['help-screen','color-screen']:
+   time.sleep(.12)
+   while select.select([m],[],[],.01)[0]:os.read(m,65536)
+   send(b'h' if mode=='help-screen' else b'Z')
+   view=wait(b'\x1b[J')
+   sys.stdout.buffer.write(view)
+   if mode=='color-screen':
+    for k in [b'S',b'2']:
+     send(k);sys.stdout.buffer.write(wait(b'\x1b[J'))
+   send(b'q');wait(b'COMMAND')
+  elif mode=='color':
    send(b'Z');wait(b'Help for color mapping')
    for k in json.loads(sys.argv[2]):
     send(k.encode());time.sleep(.12)
@@ -175,4 +185,18 @@ test('inspection pipe is guest-only and preserves binary/control/search spans',a
  assert.deepEqual(calls,[['pipe','cat /guest/123']]);
  assert.deepEqual(insp_mkrow_raw(Uint8Array.of(65,0,27,66),0,20,Uint8Array.of(66)).map(s=>[s.text,s.kind]),[['A','normal'],['^@^[','control'],['B','match']]);
  assert.deepEqual(insp_mkrow_utf8(new TextEncoder().encode('é界'),0,3,new Uint8Array(),c=>c===0x754c?2:1).map(s=>s.text),['é界']);
+});
+
+test('help and Z screen output matches native terminal escape bytes',async()=>{
+ const {TopTerminal}=await import('./terminal-host.ts');
+ for(const [mode,key] of [['help-screen','h'],['color-screen','Z']]){
+  const state=make();state.rc.delay_time=10;
+  const output=[];
+  const terminal=new TopTerminal({size:async()=>({rows:40,columns:100}),write:async b=>{output.push(Buffer.from(b));return b.length;}},'xterm-256color',()=>1);
+  terminal.configureWindow(state.rc.win[0]);
+  const keys=key==='Z'?['S','2','q']:['q'];
+  await do_key(state,{colorCount:256,readKey:async()=>keys.shift()??null,showText:(t,m)=>terminal.showText(t,m),configureWindow:q=>terminal.configureWindow(q)},key);
+  const actual=Buffer.concat(output),reference=run(mode).toString().replace(/\r\n/g,'\n');
+  assert.equal(actual.toString(),reference,mode);
+ }
 });

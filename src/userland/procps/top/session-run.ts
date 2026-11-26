@@ -120,7 +120,7 @@ export async function run_top(host:TopRunHost):Promise<number>{
 		const table=Fieldstab.map(f=>({...f}));
 		const interactive:TopInteractive={rc,options:opts,table,topPid:null,message:'',quit:false};
 		const keyHost:TopKeyHost={
-			colorCount:host.terminfo?.colors??0,inspectWcwidth:host.wcwidth,inspectRead:host.inspectRead?(k,t)=>host.inspectRead!(k,t):undefined,showInspection:host.showInspection?p=>host.showInspection!(p):undefined,readKey:()=>host.readKey(),prompt:t=>host.prompt(t),showText:t=>host.showText(t),showFields:(t,c)=>host.showFields(t,c),
+			colorCount:host.terminfo?.colors??0,inspectWcwidth:host.wcwidth,inspectRead:host.inspectRead?(k,t)=>host.inspectRead!(k,t):undefined,showInspection:host.showInspection?p=>host.showInspection!(p):undefined,readKey:()=>host.readKey(),prompt:t=>host.prompt(t),showText:(t,m)=>host.showText(t,m),showFields:(t,c)=>host.showFields(t,c),
 			size:()=>host.size(),configureWindow:q=>host.configureWindow?.(q),getpwnam:n=>host.getpwnam(n),promptKey:host.promptKey?t=>host.promptKey!(t):undefined,kill:(p,s)=>host.kill(p,s),setpriority:(p,n)=>host.setpriority(p,n),signalNumber:n=>host.signalNumber(n),
 			saveRc:async text=>{if(!path)throw Error('No guest configuration directory');await host.writeConfig(path,text);return path;},
 		};

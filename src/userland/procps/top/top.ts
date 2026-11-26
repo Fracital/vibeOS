@@ -1382,7 +1382,7 @@ export interface TopInteractive {
 export interface TopKeyHost {
 	readKey():Promise<string|null>;
 	prompt(text:string):Promise<string|null>;
-	showText(text:string):Promise<void>;
+	showText(text:string,mode?:"help"|"color-first"|"color-next"):Promise<void>;
 	showFields(header:string,cells:ReturnType<typeof display_fields>):Promise<void>;
 	size():Promise<{columns:number;rows:number}>;
 	kill(pid:number,signal:number):Promise<void>;
@@ -1472,11 +1472,13 @@ export async function wins_colors(s:TopInteractive,host:TopKeyHost){
 	type Target=keyof typeof props;
 	let w=s.rc.win[s.rc.win_index],saved={...w},target:Target='T';
 	w.winflags|=0x800;
+	let first=true;
 	for(;;){
 		host.configureWindow?.(w);
 		await host.showText(fmtmk(Uniq_nlstab.COLOR_custom_fmt,groupName(s.rc),
 			switchWord(Boolean(w.winflags&8)),switchWord(Boolean(w.winflags&0x800)),switchWord(Boolean(w.winflags&0x400)),
-			target,max,w[props[target]],groupName(s.rc)));
+			target,max,w[props[target]],groupName(s.rc)),first?"color-first":"color-next");
+		first=false;
 		const k=await host.readKey();
 		if(k===null||k==='q'||k==='ESC'){
 			Object.assign(w,{winflags:saved.winflags,summclr:saved.summclr,msgsclr:saved.msgsclr,headclr:saved.headclr,taskclr:saved.taskclr});
@@ -1499,7 +1501,7 @@ export async function help_view(s:TopInteractive,host:TopKeyHost) {
 	for(;;) {
 		const w=s.rc.win[s.rc.win_index];
 		await host.showText(fmtmk(Uniq_nlstab.KEYS_helpbas_fmt,'procps-ng 4.0.4',groupName(s.rc),
-			switchWord(Boolean(w.winflags&0x40)),s.rc.delay_time,switchWord(s.options.secure),s.options.secure?'':Uniq_nlstab.KEYS_helpext_fmt));
+			switchWord(Boolean(w.winflags&0x40)),s.rc.delay_time,switchWord(s.options.secure),s.options.secure?'':Uniq_nlstab.KEYS_helpext_fmt),'help');
 		const key=await host.readKey();
 		if(key===null||key==='q'||key==='ESC')return;
 		if(!['h','H','?'].includes(key))continue;

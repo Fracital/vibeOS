@@ -154,9 +154,10 @@ export class TopTerminal {
 			await this.put(cup(beg,this.msgRow)+this.terminfo.clrEol+chars.join('')+cup(beg+this.width(chars.slice(0,cur).join('')),this.msgRow));
 		}
 	}
-	async showText(text:string){
+	async showText(text:string,mode?:"help"|"color-first"|"color-next"){
 		const {columns}=await this.size(),c=this.caps;
-		await this.put(clear+show_special(text,columns,this.wcwidth,c?.captab,c?.off,c?.endline)+clrEos);
+		const prefix=mode==="color-next"?home:mode==="color-first"?huge+clear+home:mode==="help"?huge+clear:clear;
+		await this.put(prefix+show_special(text,columns,this.wcwidth,c?.captab,c?.off,this.terminfo.clrEol)+clrEos);
 		this.invalidate();
 	}
 	async showInspection(page:import('./inspection.ts').InspectPage){
