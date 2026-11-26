@@ -8,6 +8,13 @@ export type ClientPaintLayer =
  | {kind:'solid';rect:ClientPaintRect;rgba:readonly [number,number,number,number];clip?:ClientPaintRect}
  | {kind:'raster';rect:ClientPaintRect;pixels:Uint8Array;stride:number;clip?:ClientPaintRect};
 
+// Producers publish only complete snapshots. Unsupported paint returns undefined
+// rather than a partially painted client. The WM owns frame-generation tokens.
+export interface CompleteClientPaintSnapshot {
+ readonly width:number;readonly height:number;readonly scale:number;
+ readonly layers:readonly ClientPaintLayer[];
+}
+
 function checkRect(r:ClientPaintRect):void {
  if(![r.x,r.y,r.width,r.height,r.x+r.width,r.y+r.height].every(Number.isSafeInteger)||r.width<0||r.height<0)
   throw new RangeError('Invalid client paint rectangle');
