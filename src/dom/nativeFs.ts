@@ -1018,7 +1018,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 					const source = op === 'copy' ? await layout.stat(path, DESKTOP_USER) : null;
 					if (source?.isDirectory) fail('EISDIR');
 					const bytes = source ? await layout.readFileBytes(path, DESKTOP_USER) : options.bytes ?? new Uint8Array();
-					if (!(bytes instanceof Uint8Array)) fail('EINVAL');
+					if (!(ArrayBuffer.isView(bytes) && Object.prototype.toString.call(bytes)==='[object Uint8Array]')) fail('EINVAL');
 					const mode = options.mode ?? (source && 'mode' in source ? Number(source.mode) & 0o777 : 0o644);
 					if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777) fail('EINVAL');
 					return await createExclusive(dest, bytes, mode);

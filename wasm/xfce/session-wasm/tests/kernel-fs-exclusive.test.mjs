@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {KernelFs,OP} from '../www/kernel-fs.mjs';
 
 test('exclusive create and copy publish only new regular files and preserve existing bytes',async()=>{
 	const fs=new KernelFs({quota:16});
 	await fs.start();
 	const create=(name,options={})=>fs.page('create','/tmp/'+name,{exclusive:true,...options});
-	assert.equal(create('source',{bytes:Uint8Array.of(0,255,1),mode:0o600}),0);
+	assert.equal(create('source',{bytes:runInNewContext('Uint8Array.of(0,255,1)'),mode:0o600}),0);
 	assert.equal(fs.page('stat','/tmp/source').mode&0o777,0o600);
 	assert.throws(()=>create('source',{bytes:Uint8Array.of(9)}),{errno:20,code:'EEXIST'});
 	assert.equal(fs.page('copy','/tmp/source',{destination:'/tmp/dest',overwrite:false}),0);

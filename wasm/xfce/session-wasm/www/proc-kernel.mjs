@@ -142,7 +142,7 @@ export function mergeNativeAppTree(root,tree) {
 	let size=root.buffer.byteLength;
 	for(const entry of appFiles) {
 		const {path,mode,bytes}=entry;
-		if(!allowed(path)||!Number.isInteger(mode)||(mode&0o170000)!==0o100000||!(bytes instanceof Uint8Array))throw Error('Invalid app file '+path);
+		if(!allowed(path)||!Number.isInteger(mode)||(mode&0o170000)!==0o100000||!(ArrayBuffer.isView(bytes) && Object.prototype.toString.call(bytes)==='[object Uint8Array]'))throw Error('Invalid app file '+path);
 		if(occupied(path))continue;
 		if(!dirs.has(path.slice(0,path.lastIndexOf('/'))))throw Error('App file parent absent '+path);
 		files.set(path,[path,mode&~0o222,size,size+bytes.length]);

@@ -755,7 +755,7 @@ export class KernelFs {
 				this.checkName(name);
 				if(dir.entries.has(name))fail(EEXIST);
 				const bytes=source?this.read(source,0,source.size):options.bytes===undefined?new Uint8Array():options.bytes;
-				if(!(bytes instanceof Uint8Array))fail(EINVAL);
+				if(!(ArrayBuffer.isView(bytes) && Object.prototype.toString.call(bytes)==='[object Uint8Array]'))fail(EINVAL);
 				const mode=options.mode??(source?source.mode&0o777:0o644);
 				if(!Number.isInteger(mode)||mode<0||mode>0o7777)fail(EINVAL);
 				if(bytes.length>fileMax)fail(EFBIG);
