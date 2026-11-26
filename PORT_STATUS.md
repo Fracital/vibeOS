@@ -696,3 +696,66 @@ Evidence .parity/takeover-strut/ (oracle.json, adjacent-revision
 traces, fixed-chromium.json, fixed-firefox.json, gate-*.log). The
 focused probes and gate verify geometry and lifecycle, not a new full
 application RGBA matrix. Integration owner runs the final release gate.
+
+## 2026-11-26 22:33Z - shell test -t and master integration
+
+True merge 03bbdd336ce7c447230d93eaad9415e27fa4ae10 has parents
+98ae3749b953077aa3d81bdee1fb326295b3c427 and
+02d36131a12616be3842126c521077d7ca93bb4f. Both PORT_STATUS texts retained.
+Preserved master shared kernel, terminal refresh and renderer changes and
+the owner Readline/foreground seam. Existing master native-feature gates
+remain in place. No push.
+
+Production commit c0d659e6777bcb108886fe3a3bb6dc3c483ba742 replaces the
+unconditional false test -t with caller tty.isatty IPC and a scoped overlay
+for virtual interpreter descriptors: pipeline ends, ordered redirections,
+dup/close, compound commands, subshells and command substitution. The
+explicit requested missing operand defaults to fd 1 (Bash 5.2's one-word
+test -t instead tests string truthiness; these differ on non-TTY stdout).
+The oracle exercises direct shell builtins, not a general proof of inherited
+or persistent exec redirections across independent command invocations.
+No claim that fastfetch's own native isatty or btop's PTY route is fixed by
+this shell builtin change alone.
+
+Native Bash 5.2.37 in an XFCE Terminal PTY: 32 descriptor tests, marker-
+delimited output 575 bytes, SHA256
+1c35b2f50496980ea553a5b0cdf381c5da6dcb26540f428034e04e710c55abe6.
+All four default WASM XFCE terminal cells exactly match those bytes,
+including bare fd 1 true and piped/redirected fd 1 false. Frozen reference
+returns false for the bare explicit-fd test. Harness-only 9714b205 waits
+for shell prompt restoration and removes unnecessary cleanup from the
+disposable guest; second full matrix also passes all bytes. Initial
+fixture's trailing rm returned EACCES rm '/' on 1x candidate, outside
+oracle markers, and 2x transcript capture preceded cleanup. Original
+evidence retained and observation routed to coordinator; no FS fix claimed.
+
+Final unmasked whole-window RGBA against .parity/ref-aefc3ef (number of
+differing pixels; candidate/reference dimensions identical):
+
+| Cell | Native bytes | Desktop RGBA | Baseline | Result |
+| --- | --- | --- | ---: | ---: |
+| C1 | 575/575 | exact | 5042 | 7210 |
+| C2 | 575/575 | exact | 18336 | 25000 |
+| F1 | 575/575 | exact | 5038 | 7206 |
+| F2 | 575/575 | exact | 18335 | 24999 |
+
+Whole-window RGBA remains non-exact, including pre-existing prompt/frame
+differences and changed descriptor results. No masked pixels or
+normalization. Recomputed all raw hashes and pixel counts independently.
+Evidence .parity/tty-test-02d36131/ (initial), retry/ (final),
+native.typescript/native.bytes, comparison.json, compressed raw RGBA
+and PNGs. Reproduce native oracle via private Xvfb and
+tooling/readline/capture-tty-oracle.sh; browser pairs via
+tooling/smoke-dsh-tty.mjs with TTY_ORACLE_BYTES, SCALE and
+VIBEOS_TERMINAL_SMOKE_OUT. Private build reused read-only 02d36131
+staged runtime assets; production src/dom/kernel.ts identical to commit.
+Private build removed; 825601548 bytes freed including compression,
+11816788 bytes retained.
+
+Strict DOM TypeScript 0 errors; 17/17 foreground/kernel regression
+tests (16 requested plus master metadata test); exact Readline PTY
+chunks 54/54; history expansion 30/30; patched Dusk shell smoke PASS,
+before and after production fix. Frozen /bin/stty is an executable
+#!vibeos-wasm busybox descriptor, CONFIG_STTY=y in reference BusyBox
+configuration. Route stty availability to BusyBox/native kernel owner,
+not GNU coreutils.
