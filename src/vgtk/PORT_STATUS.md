@@ -1,6 +1,6 @@
 # vgtk port status
 
-Branch claude/vgtk-hooks, 2026-11-25. The acceptance gate is exact RGBA
+Branch claude/port-vgtk, 2026-11-26. The acceptance gate is exact RGBA
 at 1x and 2x in Chromium and Firefox against the actual wasm program in
 a real session, and each upstream function translated in order. No
 function below is certified complete yet. A behavioral subset, unit
@@ -57,8 +57,20 @@ test, or isolated widget fixture is not upstream function completion.
   retained. GTK Pango layout, wrap spacing and exact glyph painting
   remain open.
 
-Verified behavioral scope: 67/67 unit tests, strict TypeScript,
-110/110 headless browser smoke checks each in Chromium and Firefox. These are not
+- 75d6cf2: scrolled window shadow types; 392c6e6, 74ae4d3: paned
+  allocation and observer scheduling; 8a03c36: tool item margins.
+- de93a31: visible tree column activation; e6007f8, 2362c29: text
+  mark ownership; 79bef7e: icon view focus; 316203c: GtkAlignment.
+- a7a54ec: GDK PNG premultiplication and integer OVER; isolated RGBA
+  fixture exact in Chromium and Firefox at both scales.
+- 7f58038: entry width and tool item border; 32b5d64: icon-only tool
+  button image allocation; 3cf97c1: hard black menubar inset shadow.
+  Menubar isolated Cairo-derived fixture differs by 0/16000, 0/64000,
+  0/16000, 0/64000 pixels (C1, C2, F1, F2); raw evidence in
+  .parity/menubar-takeover-browser.log.
+
+Verified behavioral scope at 3cf97c1: 92/92 unit tests, strict TypeScript,
+219/219 browser smoke checks each in Chromium and Firefox. These are not
 real-session exact-pixel passes.
 
 ## Verified results and blockers
