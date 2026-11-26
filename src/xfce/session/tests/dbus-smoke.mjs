@@ -60,6 +60,13 @@ try {
 	await peer.busCall('AddMatch', 's', ["type='signal',path='" + client + "'"]);
 	const signals = [];
 	peer.onSignal(signal => { signals.push(signal.member); });
+	await call('SetSmProperties','a{sv}',[[['Example',{signature:'s',value:'test'}]]],client,'org.xfce.Session.Client');
+	await call('DeleteSmProperties','as',[['Example']],client,'org.xfce.Session.Client');
+	await call('Terminate','',[],client,'org.xfce.Session.Client');
+	assert.equal(manager.runningClients[0].properties.get('Example'),undefined);
+	assert.ok(signals.includes('SmPropertyDeleted'));
+	assert.ok(signals.includes('Stop'));
+	assert.ok(!signals.includes('SmPropertyChanged'));
 	manager.saveYourselfGlobal({saveType:2,shutdown:true,interactStyle:2,fast:false}, 'logout', true);
 	await assert.rejects(call('Checkpoint','s',['busy']),{name:'org.xfce.SessionManager.Error.Failed',message:'Session manager must be in idle state when requesting a checkpoint'});
 	await assert.rejects(call('Terminate','',[],client,'org.xfce.Session.Client'),{name:'org.xfce.SessionManager.Error.Failed',message:'Unable to terminate client, error was: Can only terminate clients when in the idle state'});

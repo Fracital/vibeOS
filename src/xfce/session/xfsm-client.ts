@@ -13,7 +13,7 @@ export interface SaveRequest { saveType: number; shutdown: boolean; interactStyl
 export type ClientMessage =
 	| { type: 'register-client-reply'; id: string }
 	| ({ type: 'save-yourself' } & SaveRequest)
-	| { type: 'interact' | 'save-yourself-phase2' | 'save-complete' | 'shutdown-cancelled' | 'die' | 'save-state' }
+	| { type: 'interact' | 'save-yourself-phase2' | 'save-complete' | 'shutdown-cancelled' | 'die' | 'stop' | 'save-state' }
 	| { type: 'properties-reply'; props: SmProp[] };
 
 export interface ClientTransport {
@@ -78,6 +78,11 @@ export class XfsmClient {
 		this.appId = appId;
 		return true;
 	}
+
+	// XSMP termination uses SmsDie; D-Bus termination uses Stop.
+	terminate(): void { this.transport.send({type: this.sms ? 'die' : 'stop'}); }
+	endSession(): void { this.transport.send({type:'die'}); }
+	cancelShutdown(): void { this.transport.send({type:'shutdown-cancelled'}); }
 
 	canSaveState(): boolean { return this.sms || this.client2; }
 

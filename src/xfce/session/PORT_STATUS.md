@@ -39,7 +39,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 200 translated browser paths, 205 not done.
+Inventory: 405 functions, 207 translated browser paths, 198 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -140,9 +140,9 @@ xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps com
 - [x] `xfsm_client_set_app_id` (DONE)
 - [x] `xfsm_client_send_replaced` (DONE)
 - [x] `xfsm_client_send_save_state` (DONE)
-- [ ] `xfsm_client_terminate` (NOT DONE)
-- [ ] `xfsm_client_end_session` (NOT DONE)
-- [ ] `xfsm_client_cancel_shutdown` (NOT DONE)
+- [x] `xfsm_client_terminate` (DONE)
+- [x] `xfsm_client_end_session` (DONE)
+- [x] `xfsm_client_cancel_shutdown` (DONE)
 - [ ] `xfsm_client_dbus_class_init` (NOT DONE)
 - [ ] `xfsm_client_dbus_init` (NOT DONE)
 - [ ] `xfsm_client_iface_init` (NOT DONE)
@@ -153,9 +153,9 @@ xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps com
 - [x] `xfsm_client_properties_tree_foreach` (DONE)
 - [x] `xfsm_client_dbus_get_all_sm_properties` (DONE)
 - [x] `xfsm_client_dbus_get_sm_properties` (DONE)
-- [ ] `xfsm_client_dbus_set_sm_properties` (NOT DONE)
-- [ ] `xfsm_client_dbus_delete_sm_properties` (NOT DONE)
-- [ ] `xfsm_client_dbus_terminate` (NOT DONE)
+- [x] `xfsm_client_dbus_set_sm_properties` (DONE)
+- [x] `xfsm_client_dbus_delete_sm_properties` (DONE)
+- [x] `xfsm_client_dbus_terminate` (DONE)
 - [ ] `xfsm_client_dbus_end_session_response` (NOT DONE)
 - [ ] `xfsm_client2_dbus_state_saved` (NOT DONE)
 
@@ -329,7 +329,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [ ] `xfsm_manager_save_yourself_done` (NOT DONE)
 - [ ] `xfsm_manager_close_connection` (NOT DONE)
 - [ ] `xfsm_manager_close_connection_by_ice_conn` (NOT DONE)
-- [ ] `xfsm_manager_terminate_client` (NOT DONE)
+- [x] `xfsm_manager_terminate_client` (DONE)
 - [ ] `manager_quit_signal` (NOT DONE)
 - [ ] `xfsm_manager_perform_shutdown` (NOT DONE)
 - [ ] `xfsm_manager_check_clients_saving` (NOT DONE)

@@ -190,7 +190,7 @@ export class XfsmManager {
 		} else if (request.shutdown && !request.fast) {
 			// XFSM_SHUTDOWN_ASK: never silently turn a request into logout.
 			if (this.hooks.requestShutdown) this.hooks.requestShutdown(request);
-			else client.transport.send({ type: 'shutdown-cancelled' });
+			else client.cancelShutdown();
 		} else {
 			this.saveYourselfGlobal(request, 'logout', false);
 		}
@@ -252,6 +252,12 @@ export class XfsmManager {
 		}
 	}
 
+	terminateClient(client: XfsmClient): boolean {
+		if (this.state !== ManagerState.Idle || client.state !== ClientState.Idle) return false;
+		client.terminate();
+		return true;
+	}
+
 	performShutdown(): void {
 		this.setState(ManagerState.ShutdownPhase2);
 		if (this.runningClients.length === 0) {
@@ -259,7 +265,7 @@ export class XfsmManager {
 			return;
 		}
 		this.dieTimer = setTimeout(() => this.quit(), DIE_TIMEOUT);
-		for (const client of this.runningClients) client.transport.send({ type: 'die' });
+		for (const client of this.runningClients) client.endSession();
 	}
 
 	checkClientsSaving(): boolean {
@@ -298,7 +304,7 @@ export class XfsmManager {
 			this.hooks.storeFailed?.(error);
 			if (this.state === ManagerState.Shutdown) {
 				this.setState(ManagerState.Checkpoint);
-				for (const client of this.runningClients) client.transport.send({ type: 'shutdown-cancelled' });
+				for (const client of this.runningClients) client.cancelShutdown();
 				this.hooks.shutdownCancelled?.();
 			}
 			finish();

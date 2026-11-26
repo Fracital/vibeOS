@@ -106,6 +106,7 @@ export class XfsmDbus {
 			send: message => {
 				if (message.type === 'save-state') this.emit(client.objectPath, client2Interface, 'RequestSaveState');
 				else if (message.type === 'shutdown-cancelled') this.emit(client.objectPath, clientInterface, 'CancelEndSession');
+				else if (message.type === 'stop') this.emit(client.objectPath, clientInterface, 'Stop');
 				else if (message.type === 'die') this.emit(client.objectPath, clientInterface, 'EndSession', 'u', [1]);
 			},
 			close: () => this.owners.delete(client),
@@ -183,17 +184,15 @@ export class XfsmDbus {
 				for (const [name, value] of entries as [string, Variant][]) {
 					// xfsm_properties_set rejects unsupported GValue types;
 					// the D-Bus setter continues to the next property.
-					if (['s', 'as', 'y'].includes(value.signature) && props.set(name, value.value as PropertyValue))
-						this.propertyChanged(client, name, false);
+					// The D-Bus setter calls xfsm_properties_set directly, unlike XSMP merge.
+					if (['s', 'as', 'y'].includes(value.signature)) props.set(name, value.value as PropertyValue);
 				}
 				return [];
 			}],
 			DeleteSmProperties: ['as', '', ([names]) => { requireProperties(); client.deleteProperties(names as string[]); return []; }],
 			Terminate: ['', '', () => {
-				if (this.manager.state !== ManagerState.Idle || client.state !== ClientState.Idle)
+				if (!this.manager.terminateClient(client))
 					throwError(XfsmErrorCode.BadState, 'Unable to terminate client, error was: Can only terminate clients when in the idle state');
-				if (client.sms) client.transport.send({ type: 'die' });
-				else this.emit(client.objectPath, clientInterface, 'Stop');
 				return [];
 			}],
 			EndSessionResponse: ['bs', '', ([ok], sender) => {
