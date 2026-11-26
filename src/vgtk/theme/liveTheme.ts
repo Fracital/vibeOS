@@ -20,6 +20,13 @@ export const structureCss=`
 .vgtk-theme .g-check::after,.vgtk-theme .g-radio::after {content:'';position:absolute;inset:0;mask-image:var(--vgtk-indicator-mask);mask-position:center;mask-repeat:no-repeat;mask-size:contain;background-color:currentColor;pointer-events:none}
 .vgtk-theme .g-iconview .g-cell.selected,.vgtk-theme .g-treeview .g-row.selected {background-color:var(--vgtk-color-theme_selected_bg_color,transparent);color:var(--vgtk-color-theme_selected_fg_color,inherit)}
 .vgtk-theme .g-label {justify-content:center}
+/* gtk_window_get_preferred_size ignores the window node's CSS padding.
+ * gtk_dialog_update_spacings instead applies GtkDialog's style properties
+ * to the internal content box and action area. */
+.vgtk-theme .g-dialog[data-vgtk] {padding:0;margin:0}
+.vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:var(--vgtk-dialog-content-area-border,2px)}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area {padding:var(--vgtk-dialog-action-area-border,5px)}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}
 `;
 /** Read Fontconfig's ordered prefer lists, not host OS font defaults. */
 export function fontAliases(xml:string):Map<string,string[]>{

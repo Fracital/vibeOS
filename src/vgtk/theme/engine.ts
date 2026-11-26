@@ -190,6 +190,9 @@ export class ThemeEngine {
 					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-recolor\(url\([^)]*\)\)$/.test(value)){key='--vgtk-indicator-mask';value=value.slice(13,-1);}
 					else if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
 					else if(/^-GtkButtonBox-child-(?:min-(?:width|height)|internal-pad-[xy])$/.test(key))key='--vgtk-buttonbox-'+key.slice(14);
+					else if(/^-GtkDialog-(?:content-area-border|button-spacing|action-area-border)$/.test(key)&&/^\d+$/.test(value)){
+						key='--vgtk-dialog-'+key.slice(11);value+='px';
+					}
 					else if(key==='-gtk-outline-radius')key='outline-radius';
 					else{unsupported.add(key);continue;}
 				}
@@ -222,7 +225,9 @@ export class ThemeEngine {
 			if(rule.selector.startsWith('@')){unsupported.add(rule.selector);continue;}
 			const selectors=splitTop(rule.selector,',').map(s=>s.trim()).filter(Boolean).flatMap(s=>{
 				const translated=translateSelector(s);
-				return [':where(.'+scope+') '+translated,':where(.'+scope+')'+translated];
+				// A leading universal is redundant on the scoped root. Putting
+				// it after :where() is invalid CSS and drops the entire rule.
+				return [':where(.'+scope+') '+translated,':where(.'+scope+')'+translated.replace(/^\*/, '')];
 			});
 			output.push(selectors.join(',')+'{'+await declarations(rule.body,path,rule.selector)+'}');
 		}
