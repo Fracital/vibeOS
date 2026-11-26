@@ -108,7 +108,16 @@ export async function read_task(reader: ProcReader, pid: number, tid: number | n
 	};
 	const status_int = async (key: string, col = 0) => integer((await status(key)).split(/\s+/)[col], base + '/status', key);
 	const kv_int = async (file: string, key: string) => integer(parse_key_values(await read(file, key)).get(key)?.split(/\s+/)[0], base + '/' + file, key);
-	const statm = async (index: number) => integer((await read('statm', String(index))).trim().split(/\s+/)[index], base + '/statm', String(index)) * reader.pageBytes / 1024n;
+	const statm = async (index: number) => {
+		// libproc2's memory totals normally come from statm. The guest
+		// kernel publishes the equivalent vsize bytes and rss pages in
+		// stat, but not the unmeasured shared/code/data components.
+		if(await reader.available(base + '/statm', String(index)))
+			return integer((await read('statm', String(index))).trim().split(/\s+/)[index], base + '/statm', String(index)) * reader.pageBytes / 1024n;
+		if(index === 0) return await stat(23) / 1024n;
+		if(index === 1) return await stat(24) * reader.pageBytes / 1024n;
+		throw new ProcUnavailable(base + '/statm', String(index));
+	};
 	const scalar = async (file: string) => integer((await read(file, file)).trim(), base + '/' + file, file);
 	const link = async (name: string) => {
 		const path = base + '/' + name;

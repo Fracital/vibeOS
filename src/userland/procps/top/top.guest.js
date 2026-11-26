@@ -4472,7 +4472,12 @@
 		};
 		const status_int = async (key, col = 0) => integer((await status(key)).split(/\s+/)[col], base + "/status", key);
 		const kv_int = async (file, key) => integer(parse_key_values(await read(file, key)).get(key)?.split(/\s+/)[0], base + "/" + file, key);
-		const statm = async (index) => integer((await read("statm", String(index))).trim().split(/\s+/)[index], base + "/statm", String(index)) * reader.pageBytes / 1024n;
+		const statm = async (index) => {
+			if (await reader.available(base + "/statm", String(index))) return integer((await read("statm", String(index))).trim().split(/\s+/)[index], base + "/statm", String(index)) * reader.pageBytes / 1024n;
+			if (index === 0) return await stat(23) / 1024n;
+			if (index === 1) return await stat(24) * reader.pageBytes / 1024n;
+			throw new ProcUnavailable(base + "/statm", String(index));
+		};
 		const scalar = async (file) => integer((await read(file, file)).trim(), base + "/" + file, file);
 		const link = async (name) => {
 			const path = base + "/" + name;

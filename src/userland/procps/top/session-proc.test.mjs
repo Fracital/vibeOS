@@ -25,12 +25,14 @@ test('held session kernel identity survives unavailable task counters',async()=>
 	const p=rows.get(pid);
 	assert.equal(p.PIDS_ID_PID,BigInt(pid));
 	assert.equal(p.PIDS_CMD,'top');
-	for(const key of ['PIDS_STATE','PIDS_PRIORITY','PIDS_NICE','PIDS_MEM_RES','PIDS_MEM_VIRT','PIDS_TICS_ALL_DELTA','PIDS_TICS_ALL']) assert.equal(p[key],undefined,key);
+	for(const key of ['PIDS_STATE','PIDS_MEM_RES','PIDS_MEM_VIRT','PIDS_TICS_ALL_DELTA','PIDS_TICS_ALL']) assert.equal(p[key],undefined,key);
+	assert.equal(p.PIDS_PRIORITY,20n);
+	assert.equal(p.PIDS_NICE,0n);
 	assert.ok(checked.some(([path,field])=>path==='/proc/'+pid+'/stat'&&field==='3'));
 	const f={hertz:reader.hertz,Cpu_pmax,Frame_etscale:1,mem_TOT:null,Restrict_some:false,allowUnknown:true,zero_suppress:false,tics_scaled:0,autox:new Set(),wcwidth:()=>1};
 	const output=window_show(w,table,[p],f,false,20,20,{usrseltyp:'',usrselflg:true,usrseluid:null});
 	assert.match(output.text,/PID USER/);
-	assert.match(output.text,/\?\s+\?\s+\?\s+\?\s+\?\s+\?\s+\?\s+\?\s+\?\s+top$/);
+	assert.match(output.text,/20\s+0\s+\?\s+\?\s+\?\s+\?\s+\?\s+\?\s+\?\s+top$/);
 	await assert.rejects(session_tasks(reader,items,new Map(),[pid],true),/threads/);
 	kernel.unregisterPageProcess(pid);
 	assert.equal((await session_tasks(reader,items,new Map(),[pid])).rows.size,0);
@@ -71,7 +73,7 @@ test('run_top composes batch output from the held session provider, not host pro
 	assert.match(stdout,/top - 12:34:56 up/);
 	assert.match(stdout,/load average: \?, \?, \?/);
 	assert.match(stdout,/PID USER/);
-	assert.match(stdout,new RegExp('\\n\\s*'+pid+'\\s+\\d+\\s+\\?'));
+	assert.match(stdout,new RegExp('\\n\\s*'+pid+'\\s+\\d+\\s+20'));
 	assert.match(stdout,/top\n$/);
 	kernel.unregisterPageProcess(pid);
 });
@@ -163,4 +165,27 @@ test('child tty IPC adapter uses published byte layout and held kernel slave',as
 		assert.deepEqual(await job.tcgetattr(),original);
 		assert.ok(observed.every(m=>!('callerPid'in m)&&!('pid'in m)));
 	}finally{k.reap(p,0,0);await job.wait();await job.close();}
+});
+
+test('held-14-15 measured WASM counters and renice flow into top fields',async()=>{
+	const kernel=new ProcKernel({programs:{test:{}},log:()=>{},workerFactory:()=>({postMessage(){},terminate(){}})});
+	const pid=kernel.spawn({program:'test',path:'/bin/test',argv:['test'],cwd:'/'});
+	const proc=kernel.procs.get(pid);
+	proc.cpu=new BigUint64Array(new SharedArrayBuffer(8));proc.cpu[0]=120000n;
+	proc.systemMicros=30000;
+	proc.inbox={memory:new WebAssembly.Memory({initial:2,maximum:4,shared:true})};
+	proc.heapMax=262144;proc.livePthreads=new Set([1,2]);proc.started=kernel.procfs.bootTime+1000;
+	const reader=session_proc_reader(kernel,pid,{userName:async uid=>String(uid),groupName:async gid=>String(gid)});
+	const items=['PIDS_ID_PID','PIDS_PRIORITY','PIDS_NICE','PIDS_NLWP','PIDS_TICS_BEGAN','PIDS_TICS_ALL','PIDS_TICS_ALL_DELTA','PIDS_MEM_VIRT','PIDS_MEM_RES','PIDS_MEM_SHR','PIDS_STATE'];
+	const {rows}=await session_tasks(reader,items,new Map(),[pid]);
+	const row=rows.get(pid);
+	assert.equal(row.PIDS_PRIORITY,20n);assert.equal(row.PIDS_NICE,0n);
+	assert.equal(row.PIDS_NLWP,3n);assert.equal(row.PIDS_TICS_BEGAN,100n);
+	assert.equal(row.PIDS_TICS_ALL,15n);assert.equal(row.PIDS_MEM_VIRT,256n);assert.equal(row.PIDS_MEM_RES,128n);
+	assert.equal(row.PIDS_MEM_SHR,undefined);assert.equal(row.PIDS_STATE,undefined);
+	assert.equal(kernel.setPriority(pid,5,pid),0);
+	assert.equal(kernel.setPriority(pid,0,pid),-2);
+	proc.cpu[0]=170000n;
+	const next=(await session_tasks(reader,items,rows,[pid])).rows.get(pid);
+	assert.equal(next.PIDS_PRIORITY,25n);assert.equal(next.PIDS_NICE,5n);assert.equal(next.PIDS_TICS_ALL_DELTA,5n);
 });
