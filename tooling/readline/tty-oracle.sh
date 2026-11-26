@@ -34,7 +34,7 @@ if [[ -t 1 ]]; then printf 'conditional tty\n'; else printf 'conditional notty\n
 if [[ -t 1 ]] > tty-oracle-file; then printf 'conditional-file tty\n'; else printf 'conditional-file notty\n'; fi
 if command test -t 1 > tty-oracle-file; then printf 'command-builtin tty\n'; else printf 'command-builtin notty\n'; fi
 printf 'substitution %s\n' "$(if [ -t 1 ]; then printf tty; else printf notty; fi)"
-# Each test uses a disposable origin (or native temp HOME). Leave the
-# redirected file there, and restore the option before the final marker.
+# Each test uses a dedicated scratch cwd. Cleanup is part of the oracle.
+if ! rm -f tty-oracle-file; then printf 'tty-oracle-cleanup-failed\n'; fi
 set +o pipefail
 printf 'tty-oracle-end\n'

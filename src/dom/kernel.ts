@@ -341,7 +341,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'opts={cwd:dshCwdState,stdin,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=await bash.exec(script,opts),',
-		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
+		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,env:{...proc?.env??{},...positionalEnv,PWD:dshCwdState,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
 	],
 	[
 		'return{stdout:`-rw-r--r-- 1 user user ${sizeStr} ${dateStr} ${path2}${fileSuffix}\n`,stderr:"",exitCode:0}',

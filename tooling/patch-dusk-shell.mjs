@@ -15,7 +15,7 @@ import { BASH_HISTORY } from './readline/bash-history.mjs';
 import { BIND } from './readline/bind.mjs';
 import { BASH_BIND } from './readline/bash-bind.mjs';
 
-export const SHELL_PATCH_REVISION = 'dusk-line-editing-readline-v5';
+export const SHELL_PATCH_REVISION = 'dusk-line-editing-readline-v6-cwd';
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const once = (text, anchor, replacement, name) => {
 	if (text.split(anchor).length !== 2)
@@ -349,10 +349,13 @@ const patchShellBinary = (source) => {
           if(/^set -o (vi|emacs)$/.test(script)){rl_set_variable(readlineConfig,"editing-mode",script.slice(7));exitCode=0;continue;}
           if(script==="exit"||script==="quit")`,
 		'interactive dispatch');
-	// runOnce already tracks PWD. Retain the last shell environment for the
-	// next prompt, so USER/HOSTNAME and the history variables are not static.
+	// Bash.exec copies interpreter state for each invocation. Export the
+	// actual cwd separately from PWD: a user assignment to PWD does not chdir.
+	// runOnce must not replace the cwd with its initial process.env.PWD.
+	shell = once(shell, 'new Interpreter(interpreterOptions,execState).executeScript(ast);return metadata',
+		'new Interpreter(interpreterOptions,execState).executeScript(ast);execResult.vibeCwd=execState.cwd;execResult.vibePreviousDir=execState.previousDir;return metadata', 'actual interpreter cwd');
 	shell = once(shell, 'nextPwd=result2.env?.PWD;',
-		'nextPwd=result2.env?.PWD;globalThis.__dshPromptEnv=result2.env;', 'cwd and environment');
+		'nextPwd=result2.vibeCwd;globalThis.__dshPromptEnv=result2.env;if(typeof result2.vibePreviousDir==="string")bash.state.previousDir=result2.vibePreviousDir;', 'cwd and environment');
 	return source.slice(0, start) + JSON.stringify(shell) + source.slice(end);
 };
 

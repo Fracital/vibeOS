@@ -46,8 +46,8 @@ const run=async(i)=>{
  const desktop=await wait(`(async()=>{const c=document.querySelector('canvas[data-gtk-shell="desktop"]');if(!c)return null;const o=document.createElement('canvas');o.width=c.width;o.height=c.height;const ctx=o.getContext('2d');if(c.vibeosSnapshot){const b=await c.vibeosSnapshot(c.width,c.height);if(!b)return null;ctx.drawImage(b,0,0);b.close();}else ctx.drawImage(c,0,0);return {w:o.width,h:o.height,sha256:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',ctx.getImageData(0,0,o.width,o.height).data))).map(x=>x.toString(16).padStart(2,'0')).join('')};})()`,label+' desktop');
  const config='[Configuration]\nFontName=Inconsolata 10.5\nColorForeground=#e7e7e7\nColorBackground=#151515\nColorPalette=#181818;#cd0000;#80c891;#cdcd00;#82b5e5;#cd00cd;#79d1d2;#e5e5e5;#7f7f7f;#ff0000;#00ff00;#ffff00;#5c5cff;#ff00ff;#00ffff;#ffffff\nMiscCursorBlinks=FALSE\nMiscCursorShape=TERMINAL_CURSOR_SHAPE_BLOCK\n';
  await session(`await s.ready;await s.fs('write','/home/user/.config/xfce4/terminal/terminalrc',${JSON.stringify(config)});return true;`);
- await session(`await s.fs('write','/home/user/tty-oracle.sh',${JSON.stringify(fixture)});return true;`);
- const title='TTY oracle';const proc=await session(`await s.ready;return s.spawn(${JSON.stringify(['xfce4-terminal','--disable-server','--title='+title,'--geometry=80x24+80+100','--hold','--execute','/bin/dsh'])});`);assert.ok(proc?.pid>0,label+' native terminal spawned');
+ await session(`await s.fs('mkdir','/home/user/dsh-tty-oracle');await s.fs('write','/home/user/dsh-tty-oracle/tty-oracle.sh',${JSON.stringify(fixture)});return true;`);
+ const title='TTY oracle';const proc=await session(`await s.ready;return s.spawn(${JSON.stringify(['xfce4-terminal','--disable-server','--title='+title,'--geometry=80x24+80+100','--hold','--working-directory=/home/user/dsh-tty-oracle','--execute','/bin/dsh'])});`);assert.ok(proc?.pid>0,label+' native terminal spawned');
  const selector=await wait(`(()=>{const s=window.vibeosGtkWm.sessions().find(x=>x.appId==='native-session');const w=s?.windows.find(x=>x.appId==='native-terminal'&&x.title===${JSON.stringify(title)});if(!w)return null;const sel='.vo-window[data-gtk-surface="'+w.id+'"]';return document.querySelector(sel)?.querySelector('canvas')?sel:null;})()`,label+' terminal');
  const rect=()=>tab.eval(`(()=>{const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect(),h=el.querySelector('.vo-gtk-holder').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,fx:h.x+h.width/2,fy:h.y+h.height/2,active:el.classList.contains('vo-active'),documentFocus:document.hasFocus(),owner:document.activeElement?.closest('.vo-window')?.getAttribute('data-gtk-surface'),element:document.activeElement?.className,dpr:devicePixelRatio};})()`);
  const focus=async()=>{
@@ -82,7 +82,7 @@ const run=async(i)=>{
  assert.ok(t,'oracle markers in one terminal transcript');
  const start=t.output.indexOf('tty-oracle-start\r\n'),end=t.output.indexOf('tty-oracle-end\r\n',start)+'tty-oracle-end\r\n'.length;
  const bytes=Buffer.from(t.output.slice(start,end),'utf8');writeFileSync(out+'/'+label+'.bytes',bytes);
- report.nativeExact=bytes.equals(expected);report.bytes=bytes.length;report.sha256=hash(bytes);
+ report.cleanupAbsent=!(await session("return s.fs('exists','/home/user/dsh-tty-oracle/tty-oracle-file')"));report.nativeExact=bytes.equals(expected)&&report.cleanupAbsent;report.bytes=bytes.length;report.sha256=hash(bytes);
  shots.result=await capture('result');save();
  console.log(label,report.nativeExact?'BASH EXACT':'BASH DIFFERENT',bytes.toString());
  }catch(e){report.error=String(e);report.finalTranscript=await get();save();console.error(label,e);}
