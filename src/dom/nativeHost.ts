@@ -499,6 +499,15 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		const transport = new TerminalPtyPort({
 			write: bytes => master.masterWrite(bytes),
 			resize: dims => master.resize(dims.columns,dims.rows),
+			getWinsize: nativeKernelFeaturesWanted() ? async () => {
+				const reply = await hostCall(proc, { op: K.IOCTL, a: id, b: TIOCGWINSZ, c: 0 });
+				if (reply.value < 0 || !reply.bytes || reply.bytes.length < 4)
+					throw Error('terminal winsize ioctl failed: '+reply.value);
+				const view = new DataView(reply.bytes.buffer, reply.bytes.byteOffset, reply.bytes.byteLength);
+				const rows = view.getUint16(0,true), columns = view.getUint16(2,true);
+				if (!rows || !columns) throw Error('terminal winsize is unallocated');
+				return {rows,columns,pixelWidth:reply.bytes.length>=8?view.getUint16(4,true):0,pixelHeight:reply.bytes.length>=8?view.getUint16(6,true):0};
+			} : undefined,
 			output,
 			error: error => log('terminal transport: '+errorText(error)),
 		}, {columns:size.cols,rows:size.rows,pixelWidth:size.pixelWidth,pixelHeight:size.pixelHeight});
@@ -510,7 +519,8 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 			for (;;) {
 				const reply = await hostCall(proc, { op: K.READ, a: id, b: 65536, c: 0 });
 				if (reply.value > 0 && reply.bytes) {
-					transport.write(reply.bytes.slice(0, reply.value));
+					if (nativeKernelFeaturesWanted()) await transport.writeFromOuter(reply.bytes.slice(0, reply.value));
+					else transport.write(reply.bytes.slice(0, reply.value));
 					continue;
 				}
 				if (reply.value === -EINTR) continue;
@@ -582,6 +592,10 @@ const kernelHost: VibeosNativeHost['kernelHost'] = {
 		if(bridge.streamSignals){for(const listener of bridge.streamSignals){try{listener(signal);}catch(error){log(errorText(error));}}}
 		if (signal === SIGWINCH && bridge.pty && bridge.master) {
 			const master = bridge.master;
+			if(nativeKernelFeaturesWanted() && bridge.transport){
+				void bridge.transport.refreshWinsize().catch(error=>log('terminal winsize: '+errorText(error)));
+				return;
+			}
 			void winsize(proc, bridge.pty).then(({cols,rows,pixelWidth,pixelHeight}) => {
 				if (bridge.transport) bridge.transport.resize({columns:cols,rows,pixelWidth,pixelHeight});
 				else master.resize(cols,rows);
