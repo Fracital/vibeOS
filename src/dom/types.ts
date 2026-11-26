@@ -8,7 +8,7 @@ export interface DesktopWindow {
 	setIcon(icon: string): void;
 	// moves the window to another taskbar group (the application id)
 	setAppId(appId: string, identity?: WindowApplicationIdentity): void;
-	setSize(width: number, height: number): void;
+	setSize(width: number, height: number, options?: {initial?: boolean}): void;
 	focus(): void;
 	minimize(): void;
 	toggleMaximize(): void;

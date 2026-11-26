@@ -31,7 +31,7 @@ import {openXfceSettings} from './xfceSettings';
 import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
 import {createXfwmEngine} from './xfwmTheme';
-import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
+import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmPlaceFrozen, frozenPlacementEnabled, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
 import type {Rect, TileMode} from './xfwmBehavior';
 import {xfwmActionFor} from './xfwmShortcuts';
 import {commandShortcutFor, isDefaultCommandChord} from './xfceCommandShortcuts';
@@ -496,16 +496,25 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			nativeShellChanged();
 		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
-		// explicit app positions (including centered dialogs) are client hints;
-		// ordinary HTML windows without them use the same WM rules as GTK.
-		const area = workareaRect();
-		const placed = spec.position === 'center'
-			? { x: area.x + Math.max(0, Math.trunc((area.width - outerWidth) / 2)), y: area.y + Math.max(0, Math.trunc((area.height - outerHeight) / 2)) }
-			: spec.x != null || spec.y != null
-				? { x: spec.x ?? 50, y: spec.y ?? 50 }
-				: xfwmPlace(outerWidth, outerHeight, area, otherWindowRects(element), { left: 0, top: spec.chrome ? 0 : titlebarHeight() });
-		const initialX = spec.x ?? placed.x;
-		const initialY = spec.y ?? placed.y;
+		// Explicit coordinates and centered-dialog hints remain client hints.
+		// The opt-in frozen placement uses display-root coordinates; the
+		// real workarea still constrains the resulting frame.
+		const placeInitial = (width: number, height: number) => {
+			const frozen = frozenPlacementEnabled();
+			const area = frozen && (nativeShellPreparing || nativeShellActive)
+				? {x: 0, y: 0, width: window.innerWidth, height: window.innerHeight}
+				: workareaRect();
+			const round = frozen ? Math.round : Math.trunc;
+			const placed = spec.position === 'center'
+				? {x: area.x + Math.max(0, round((area.width - width) / 2)), y: area.y + Math.max(0, round((area.height - height) / 2))}
+				: spec.x != null || spec.y != null
+					? {x: spec.x ?? 50, y: spec.y ?? 50}
+					: frozen
+						? xfwmPlaceFrozen(width, height, area, otherWindowRects(element))
+						: xfwmPlace(width, height, area, otherWindowRects(element), {left: 0, top: spec.chrome ? 0 : titlebarHeight()});
+			return {x: spec.x ?? placed.x, y: spec.y ?? placed.y};
+		};
+		const {x: initialX, y: initialY} = placeInitial(outerWidth, outerHeight);
 
 		// a new window always opens fully inside the workarea (AGENTS.md); the
 		// partial off-screen allowance in positionInsideDesktop is for dragging
@@ -893,9 +902,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if(dockHandle)dockHandle.appId = value;
 				refreshApplication();
 			},
-			setSize(width, height) {
-				if(maximized)return;
-				positionInsideDesktop(element, width, height, element.offsetLeft, element.offsetTop, true);
+			setSize(width, height, options) {
+				if(maximized || closed)return;
+				const at = frozenPlacementEnabled() && options?.initial
+					? placeInitial(width, height) : {x: element.offsetLeft, y: element.offsetTop};
+				positionInsideDesktop(element, width, height, at.x, at.y, true);
 			},
 			setBounds(left, top, width, height) {
 				if(maximized || closed)return;
