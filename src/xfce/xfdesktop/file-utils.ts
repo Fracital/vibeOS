@@ -197,7 +197,7 @@ export function keyFileString(group: Map<string, string> | undefined, key: strin
 // descending (modifier=4, territory=2, codeset=1).
 export function keyFileLocaleString(group: Map<string, string> | undefined, key: string, locale: string): string | undefined {
 	const variants = new Set<string>();
-	for (const preferred of locale.split(':')) {
+	preferences: for (const preferred of locale.split(':')) {
 		const parts = /^([^_.@]+)(_[^.@]+)?(\.[^@]+)?(@.+)?$/.exec(preferred);
 		if (!parts) continue;
 		const [, language, territory = '', codeset = '', modifier = ''] = parts;
@@ -205,7 +205,8 @@ export function keyFileLocaleString(group: Map<string, string> | undefined, key:
 		for (let i = mask; i >= 0; i--) {
 			if (i & ~mask) continue;
 			const candidate = language + (i & 2 ? territory : '') + (i & 1 ? codeset : '') + (i & 4 ? modifier : '');
-			if (candidate !== 'C') variants.add(candidate);
+			if (candidate === 'C') break preferences;
+			variants.add(candidate);
 		}
 	}
 	for (const candidate of variants) {
@@ -217,12 +218,12 @@ export function keyFileLocaleString(group: Map<string, string> | undefined, key:
 
 export async function getDisplayName(
 	path: string, info: FileInfo & { displayName?: string },
-	readFile: (path: string) => Promise<Uint8Array>, locale: string,
+	readFile: (path: string) => Promise<Uint8Array>, locale: string, language?: string,
 ): Promise<string> {
 	if (isDesktopFile(info)) {
 		try {
 			const group = (await queryKeyFile(path, readFile)).get('Desktop Entry');
-			const name = keyFileLocaleString(group, 'Name', locale);
+			const name = keyFileLocaleString(group, 'Name', language || locale);
 			if (name) return name;
 		} catch { /* g_key_file load errors fall back to GFileInfo display name */ }
 	}

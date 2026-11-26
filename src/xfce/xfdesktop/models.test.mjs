@@ -895,6 +895,9 @@ test('desktop name lookup follows GLib key file errors, locale fallbacks and lit
 	assert.equal(keyFileString(parseKeyFile(new Uint8Array([...encoder.encode('[Desktop Entry]\nName='),255])).get('Desktop Entry'), 'Name'), undefined);
 	const info = { name:'a.desktop', mimeType:'application/x-desktop', displayName:'a' };
 	assert.equal(await getDisplayName('/a.desktop', info, async()=>bytes, 'fr_CA'), 'Français');
+	assert.equal(await getDisplayName('/a.desktop', info, async()=>bytes, 'C.UTF-8', 'zz:fr'), 'Français');
+	assert.equal(await getDisplayName('/a.desktop', info, async()=>bytes, 'C.UTF-8', 'zz:C:fr'), 'Base  ');
+	assert.equal(await getDisplayName('/a.desktop', info, async()=>bytes, 'fr_CA', ''), 'Français');
 	assert.equal(await getDisplayName('/a.desktop', info, async()=>encoder.encode('Name=x'), 'C'), 'a');
 	assert.equal(await getDisplayName('/a.desktop', {...info,mimeType:'text/plain'}, async()=>bytes, 'fr'), 'a');
 });
