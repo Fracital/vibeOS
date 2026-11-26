@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { tasklistHandleLength, tasklistHandleRects } from './plugins/tasklist/tasklist-handle.js';
 import { TasklistWidget } from './plugins/tasklist/tasklist-widget.js';
 
 const windowInfo = (id, extra = {}) => ({
@@ -40,4 +41,13 @@ test('tasklist activation and middle-click call the window manager', async () =>
 	await model.buttonActivate('min');
 	await model.buttonMiddleClick('active');
 	assert.deepEqual(calls, [['minimize','active'], ['activateWorkspace',2], ['activate','other'], ['activate','min'], ['close','active']]);
+});
+
+test('tasklist handle reserves eight logical pixels and draws the three upstream no-AA strokes', () => {
+	assert.equal(tasklistHandleLength(true), 8);
+	assert.equal(tasklistHandleLength(false), 0);
+	assert.deepEqual(tasklistHandleRects(8, 26, true, 1), [8,12,16].map(y=>({x:2,y,width:4,height:1})));
+	assert.deepEqual(tasklistHandleRects(8, 26, true, 2), [17,25,33].map(y=>({x:4,y,width:8,height:2})));
+	assert.deepEqual(tasklistHandleRects(26, 8, false, 1), [8,12,16].map(x=>({x,y:2,width:1,height:4})));
+	assert.deepEqual(tasklistHandleRects(26, 8, false, 2), [17,25,33].map(x=>({x,y:4,width:2,height:8})));
 });

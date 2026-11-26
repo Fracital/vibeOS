@@ -1,8 +1,9 @@
 // xfce4-panel e801d6e2, plugins/tasklist/tasklist-widget.c.
 // Actual GTK buttons, group menus and overflow arrow. Style metrics,
 // complete context menus, scrolling and DND are not yet parity verified.
-import { GtkContainer, GtkToggleButton, GtkButton, GtkBox, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, type MenuAnchor, type WidgetProperties } from '../../../../vgtk/index.ts';
+import { GtkContainer, GtkDrawingArea, GtkToggleButton, GtkButton, GtkBox, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, type MenuAnchor, type WidgetProperties } from '../../../../vgtk/index.ts';
 import type { TaskButton } from './tasklist-widget.ts';
+import { tasklistHandleLength, tasklistHandleRects } from './tasklist-handle.ts';
 
 class TasklistButton extends GtkToggleButton {
 	constructor(properties: WidgetProperties) {
@@ -16,13 +17,31 @@ export class TasklistView extends GtkContainer {
 	private widgets: GtkToggleButton[] = [];
 	private menus: GtkMenu[] = [];
 	private readonly arrow: GtkButton;
+	private readonly handle: GtkDrawingArea;
+	private readonly handleThemeChanged = () => this.handle.queueDraw();
 	private readonly overflowMenu = new GtkMenu();
 	private overflow: TaskButton[] = [];
 
-	constructor(private readonly size: number, private readonly nrows: number, private readonly mode: number, private readonly iconSize: number, private readonly labels: boolean, private readonly flat: boolean, private readonly tooltips: boolean, private readonly widgetAnchor: MenuAnchor, private readonly menuAnchor: MenuAnchor, private readonly send: (action: string, id: string) => void) {
+	constructor(private readonly size: number, private readonly nrows: number, private readonly mode: number, private readonly iconSize: number, private readonly labels: boolean, private readonly flat: boolean, private readonly tooltips: boolean, private readonly widgetAnchor: MenuAnchor, private readonly menuAnchor: MenuAnchor, private readonly send: (action: string, id: string) => void, private readonly showHandle = true) {
 		super({ visible: true }, 'box');
 		this.addCssClass('tasklist');
 		this.element.style.position = 'relative';
+		// tasklist_plugin_init: the handle is a separate leading 8x8 child.
+		this.handle = new GtkDrawingArea({ visible: this.showHandle });
+		this.handle.setSizeRequest(8, 8);
+		this.add(this.handle);
+		this.handle.connect('draw', (_, ctx: CanvasRenderingContext2D, width: number, height: number) => {
+			ctx.clearRect(0, 0, width, height);
+			const scale = ctx.getTransform().a;
+			ctx.save();
+			ctx.setTransform(1, 0, 0, 1, 0, 0);
+			ctx.fillStyle = getComputedStyle(this.handle.element).color;
+			ctx.globalAlpha = 0.5;
+			for (const rect of tasklistHandleRects(width, height, this.mode === 0, scale))
+				ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+			ctx.restore();
+		});
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed', this.handleThemeChanged);
 		this.arrow = new GtkButton({ visible: false, label: '\u25be' });
 		this.arrow.addCssClass('panel-arrow-button');
 		this.add(this.arrow);
@@ -79,7 +98,8 @@ export class TasklistView extends GtkContainer {
 
 	private length() {
 		const columns = Math.ceil(this.buttons.length / this.rows());
-		return { minimum: this.buttons.length ? 20 : 0, natural: columns * (this.labels && this.mode !== 2 ? 200 : Math.trunc(this.size / this.rows())) };
+		const handle = tasklistHandleLength(this.showHandle);
+		return { minimum: handle + (this.buttons.length ? 20 : 0), natural: handle + columns * (this.labels && this.mode !== 2 ? 200 : Math.trunc(this.size / this.rows())) };
 	}
 	override getPreferredWidth() { return this.mode === 0 ? this.length() : { minimum: this.size, natural: this.size }; }
 	override getPreferredHeight() { return this.mode === 0 ? { minimum: this.size, natural: this.size } : this.length(); }
@@ -89,6 +109,12 @@ export class TasklistView extends GtkContainer {
 		const horizontal = this.mode === 0;
 		let width = horizontal ? rect.width : rect.height;
 		const height = horizontal ? rect.height : rect.width;
+		const handleLength = Math.min(width, tasklistHandleLength(this.showHandle));
+		if (this.showHandle) {
+			this.handle.sizeAllocate(horizontal ? { x: 0, y: 0, width: handleLength, height } : { x: 0, y: 0, width: height, height: handleLength });
+			this.handle.queueDraw();
+		}
+		width -= handleLength;
 		const rows = this.rows();
 		const minLength = this.labels && this.mode !== 2 ? 50 : Math.max(1, Math.trunc(height / rows));
 		const overflow = Math.ceil(this.buttons.length / rows) * minLength > width;
@@ -96,7 +122,7 @@ export class TasklistView extends GtkContainer {
 		const hidden = new Set(this.buttons.map((button, i) => ({ button, i })).filter(v => v.button.windows.length === 1).sort((a, b) => a.button.lastFocused - b.button.lastFocused).slice(0, Math.max(0, this.buttons.length - target)).map(v => v.i));
 		this.overflow = this.buttons.filter((_, i) => hidden.has(i));
 		const arrow = this.overflow.length > 0;
-		const alloc = (x: number, y: number, w: number, h: number) => horizontal ? { x, y, width: w, height: h } : { x: y, y: x, width: h, height: w };
+		const alloc = (x: number, y: number, w: number, h: number) => horizontal ? { x: x + handleLength, y, width: w, height: h } : { x: y, y: x + handleLength, width: h, height: w };
 		this.arrow.setVisible(arrow);
 		if (arrow) {
 			width = Math.max(0, width - 20);
@@ -120,6 +146,7 @@ export class TasklistView extends GtkContainer {
 	}
 
 	override destroy(): void {
+		this.element.ownerDocument.removeEventListener('vgtk:theme-changed', this.handleThemeChanged);
 		for (const menu of [...this.menus, this.overflowMenu]) { menu.popdown(); menu.destroy(); }
 		super.destroy();
 	}

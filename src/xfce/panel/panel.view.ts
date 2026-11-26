@@ -233,7 +233,7 @@ export function createView(context: ViewContext): ViewProgram {
 					view.itembar.insert(plugin.id, widget, small ? ChildOption.Small : ChildOption.None);remotePopups.set(plugin.id,widget);
 				} else if (data.name === 'tasklist') {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
-					const widget = new TasklistView(metrics.getSize(), metrics.nrows, model.mode, metrics.getIconSize(), plugin.properties['show-labels'] !== false, plugin.properties['flat-buttons'] === true, plugin.properties['show-tooltips'] !== false, widgetAnchor, menuAnchor, send);
+					const widget = new TasklistView(metrics.getSize(), metrics.nrows, model.mode, metrics.getIconSize(), plugin.properties['show-labels'] !== false, plugin.properties['flat-buttons'] === true, plugin.properties['show-tooltips'] !== false, widgetAnchor, menuAnchor, send, plugin.properties['show-handle'] !== false);
 					widget.update(data.buttons);
 					view.itembar.insert(plugin.id, widget, ChildOption.Expand);
 					tasklists.set(plugin.id, { widget, panel: view });
