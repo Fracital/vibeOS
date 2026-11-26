@@ -7,7 +7,7 @@ const ff=process.env.VIBEOS_WM_BROWSER==='firefox';
 const engine=ff?'firefox':'chromium';
 const url=process.env.VIBEOS_TEST_URL??'http://127.0.0.1:4601/frame-focus-test/';
 const out=process.env.VIBEOS_FOCUS_OUT??'.parity/rebased-focus';
-const enabled=new URL(url).searchParams.get('xfwm-frame-focus')==='1';
+const enabled=new URL(url).searchParams.get('xfwm-upstream-frame-focus')!=='1';
 mkdirSync(out,{recursive:true});
 let browser,firefox,page;
 const wait=async(expr,label,timeout=90000)=>{const end=Date.now()+timeout;let v;while(Date.now()<end){try{v=await page.eval(expr);if(v)return v}catch(e){v=String(e)}await pause(100)}throw Error(label+': '+JSON.stringify(v))};
@@ -25,7 +25,16 @@ const switchAway=async()=>{
  await pause(400);
 };
 const closeAway=()=>page.eval('awayFixture.close()');
-const check=async(id,expected,label)=>{
+const check=async(id,expected,label,requireOwner=true)=>{
+ if(!requireOwner){
+  const o=await owner();
+  const active=await page.eval(`document.querySelector('[data-window-id="${id}"]')?.classList.contains('vo-active')`);
+  assert(active&&o.documentFocus,label+' legacy activation');
+  const trace=await page.eval('window.frameFocusTrace.slice(-16)');
+  assert(trace.some(e=>e.type==='pointerdown'&&e.trusted&&e.window===id),label+' trusted click');
+  console.log(JSON.stringify({engine,label,owner:o}));
+  return {owner:o,trace,active};
+ }
  const o=await owner();assert.equal(o.window,id,label+': '+JSON.stringify(o));assert(o.active&&o.documentFocus,label);
  if(expected)assert.equal(o.classes,expected,label);
  const trace=await page.eval('window.frameFocusTrace.slice(-16)');
@@ -46,20 +55,21 @@ try{
   await page.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
   await wait('window.vibeosNativeShell?.state()==="native"','native shell');
   if(ff)await firefox.focusContent();
+  assert.deepEqual(await page.eval('({w:innerWidth,h:innerHeight,d:devicePixelRatio})'),{w:1280,h:800,d:dpr});
   await page.eval(`(()=>{window.frameFocusTrace=[];for(const type of ['pointerdown','mousedown','pointerup','click','focusin','focusout'])document.addEventListener(type,e=>{const target=e.target;const owner=document.activeElement;frameFocusTrace.push({type,trusted:e.isTrusted,window:target.closest?.('.vo-window')?.dataset.windowId??null,target:target.className,focus:owner?.className,focusWindow:owner?.closest('.vo-window')?.dataset.windowId??null})},true)})()`);
   const results=[];
   const session="document.querySelector('iframe.vo-native-session-frame').contentWindow.vibeosSession";
   await page.eval(`(async()=>{const s=${session};await s.ready;const p='/'+'Vibeos/RenderAtScreenResolution';const q=await s.xfconfQuery(['-c','xsettings','-p',p]);await s.xfconfQuery(['-c','xsettings','-p',p,...(q.code===0?[]:['-n','-t','bool']),'-s','true'])})()`);
-  if(enabled)for(const [program,title] of [['xfce4-taskmanager','Task Manager'],['mousepad','Mousepad']]){
+  for(const [program,title] of [['xfce4-appfinder','Application Finder'],['xfce4-taskmanager','Task Manager'],['mousepad','Mousepad']]){
    await page.eval(`(async()=>await ${session}.spawn([${JSON.stringify(program)}]))()`);
    const id=await wait(`(()=>{const w=[...document.querySelectorAll('.vo-window')].find(w=>w.querySelector('.vo-window-title')?.textContent.includes(${JSON.stringify(title)}));const c=w?.querySelector('.vo-gtk-holder canvas');if(!c)return null;const r=c.getBoundingClientRect();return c.width===Math.round(r.width*devicePixelRatio)&&c.height===Math.round(r.height*devicePixelRatio)?w.dataset.windowId:null})()`,program+' DPR backing');
    const sel='[data-window-id="'+id+'"]';
    await pause(300);
    await click(sel+' .vo-titlebar .vo-window-title');
-   results.push({program,case:'active titlebar',...await check(id,'vo-gtk-holder',program+' '+dpr+'x active titlebar')});
+   results.push({program,case:'active titlebar',...await check(id,'vo-gtk-holder',program+' '+dpr+'x active titlebar',enabled)});
    await switchAway();
    await click(sel+' .vo-titlebar .vo-window-title');
-   results.push({program,case:'reactivate titlebar',...await check(id,'vo-gtk-holder',program+' '+dpr+'x reactivation')});
+   results.push({program,case:'reactivate titlebar',...await check(id,'vo-gtk-holder',program+' '+dpr+'x reactivation',enabled)});
    await closeAway();
    await page.eval(`document.querySelector(${JSON.stringify(sel+' .vo-window-close')}).click()`);
    await wait(`!document.querySelector(${JSON.stringify(sel)})`,'closed');
@@ -71,8 +81,8 @@ try{
   await switchAway();await click(sel+' .vo-window-title');
   if(enabled)results.push({case:'no remembered client',...await check(id,'vo-window-content','HTML '+dpr+'x fallback')});
   else{
-   assert.equal(await page.eval('focusFixture.content.hasAttribute("tabindex")'),false,'unflagged path does not assign client tabindex');
-   results.push({case:'unflagged title',owner:await owner()});
+   assert.equal(await page.eval('focusFixture.content.hasAttribute("tabindex")'),false,'upstream escape hatch does not assign client tabindex');
+   results.push({case:'upstream title',owner:await owner()});
   }
   await closeAway();
   await click('#first-client');assert.equal((await owner()).id,'first-client');
@@ -89,7 +99,7 @@ try{
   await click(sel+' .vo-window-maximize');
   assert(!await page.eval('focusFixture.isMaximized()'),'unmaximize click still works');
   if(enabled)assert.equal((await owner()).id,'second-client');
-  // Trusted left-edge resize: preserve remembered client in the activated frame.
+  // Trusted right-edge resize: preserve remembered client in the activated frame.
   await click('#second-client');
   const grip=await page.eval(`(()=>{const e=focusFixture.element.querySelector('.vo-resize-right'),r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2,width:focusFixture.element.offsetWidth}})()`);
   if(ff){await firefox.move(Math.round(grip.x),Math.round(grip.y));await firefox.press();await firefox.move(Math.round(grip.x+40),Math.round(grip.y));await firefox.release()}
@@ -103,6 +113,6 @@ try{
   assert.equal(await page.eval('fixedFixture.element.querySelectorAll(".vo-resize").length'),0,'fixed frame has no grips');
   await page.eval('fixedFixture.close()');
   writeFileSync(out+'/'+(enabled?'on':'off')+'-'+engine+'-'+dpr+'x.json',JSON.stringify({engine,dpr,enabled,results},null,2)+'\n');
-  console.log('PASS '+engine+' '+dpr+'x '+(enabled?'flagged native and HTML frame focus':'unflagged HTML controls'));
+  console.log('PASS '+engine+' '+dpr+'x '+(enabled?'default native and HTML frame focus':'upstream native and HTML controls'));
  }
 }finally{if(firefox)await firefox.stop();if(browser){await page?.close();await browser.close()}}

@@ -31,8 +31,10 @@ implementation is now the default, without changing the algorithms.
 
 ## Frame activation focus
 
-Default-off test flag: ?xfwm-frame-focus=1. Adapts a56efe3e onto
-9388e75 after 3011689. The frame activates the remembered client control,
+Frozen-reference client focus is the default (oracle decision, 13:35Z).
+Diagnostic old path: ?xfwm-upstream-frame-focus=1. Originally adapted
+a56efe3e onto 9388e75 after 3011689 in 8d195f7, then inverted the
+selector after direct reference proof. The frame activates the remembered client control,
 GTK holder, or programmatically focusable HTML client; suppresses only
 the compatibility mousedown default on decorations. Client presses
 remain natural. The existing immutable spec.resizable contract supplies
@@ -100,3 +102,36 @@ matched endpoint. Evidence: .parity/rebased-settled-fresh/unmasked-rgba-report.j
 The original hidden-only run was incomplete. Neither panel configuration
 nor production compositor code was modified. Actual native WASM apps
 were exercised, not the separate JS application-port candidates.
+
+## Default frame focus: frozen oracle and regression
+
+Read-only ref-aefc3ef, 1280x800 CSS viewport, real backing at DPR 1/2.
+Trusted active titlebar click and trusted reactivation from another
+real GTK window for Appfinder, Task Manager and Mousepad. All 24/24
+cases across Chromium and private headed Firefox passed. Focus owner
+was DIV.vo-gtk-holder inside the target window, active=true and
+documentFocus=true. The initial reactivation harness double-clicked
+the away titlebar and obscured the target; a delayed trusted drag
+corrected that test setup. No ref changes. Reproducible harness:
+tooling/smoke-reference-frame-focus.mjs.
+
+Default candidate: 24/24 native titlebar checks and 8/8 HTML client
+fallback/remembered input cases. Trusted natural client clicks,
+resize, maximize/restore and fixed-size grips pass in all four cells.
+The explicit upstream selector runs all three GTK apps and old HTML
+controls in all four cells. Native holders still retain focus on that
+path via the separate GTK handler; the HTML fallback tabindex is
+not manufactured. Strict TS, syntax checks and diff-check pass.
+
+Unflagged candidate vs previously settled frozen captures with the
+same 1280x800 viewport and shown dock endpoint: geometry and panel
+backings match 8/8, all eight window frame/client RGBA counts are zero.
+Unmasked full viewport counts (C1/C2/F1/F2):
+- Appfinder: 88/261/83/254.
+- Mousepad: 88/63554/83/254.
+Clock residuals only except the previously recorded 63293 C2 Mousepad
+pixels below the window, unchanged from f5ef545. No masks. Not a
+full-viewport parity claim or a JS port-specific parity certification.
+Actual staged native GTK apps and generic HTML toplevels exercised.
+Evidence .parity/default-frame-focus/reference-*.json,
+candidate/{on,off}-*.json and candidate/unmasked-rgba-report.json.
