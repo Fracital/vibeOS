@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
+import ts from 'typescript';
+const source=readFileSync(new URL('../src/dom/processSignalDisposition.ts',import.meta.url),'utf8');
+const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const {registerProcessSignal,dispatchProcessSignal,clearProcessSignals}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+test('per-manager and PID dispositions handle, ignore, default and release independently',()=>{
+	const a={},b={},calls=[];
+	const release=registerProcessSignal(a,12,2,()=>calls.push(12));
+	assert.equal(dispatchProcessSignal(a,12,2),true);
+	assert.equal(dispatchProcessSignal(a,13,2),false);
+	assert.equal(dispatchProcessSignal(b,12,2),false);
+	assert.deepEqual(calls,[12]);
+	const ignore=registerProcessSignal(a,12,2,'ignore');
+	release();assert.equal(dispatchProcessSignal(a,12,2),true);assert.deepEqual(calls,[12]);
+	const reset=registerProcessSignal(a,12,2,'default');
+	ignore();assert.equal(dispatchProcessSignal(a,12,2),false);
+	reset();assert.equal(dispatchProcessSignal(a,12,2),false);
+});
+test('uncatchable signals and stale unregister cannot affect a reused PID',()=>{
+	const m={},handler=()=>{};
+	assert.throws(()=>registerProcessSignal(m,1,9,handler),/EINVAL/);
+	assert.throws(()=>registerProcessSignal(m,1,19,'ignore'),/EINVAL/);
+	const old=registerProcessSignal(m,1,2,handler);
+	clearProcessSignals(m,1);
+	registerProcessSignal(m,1,2,handler);
+	old();assert.equal(dispatchProcessSignal(m,1,2),true);
+	clearProcessSignals(m,1);assert.equal(dispatchProcessSignal(m,1,2),false);
+});

@@ -37,9 +37,9 @@
 // ?bus=page runs the WASM bus on this page instead of in its own Worker
 // (the fallback when that Worker cannot start).
 import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.mjs';
-import { ProcKernel } from './proc-kernel.mjs';
+import { ProcKernel, rootProgramResolver, mergeNativeAppTree, foregroundPty, mergedPipe } from './proc-kernel.mjs';
 import { startKernelWorker } from './kernel-page.mjs';
-import { KernelFs } from './kernel-fs.mjs';
+import { KernelFs, rootImagePage } from './kernel-fs.mjs';
 
 const { record } = window.vibeosBroadway;
 const query = new URLSearchParams(location.search);
@@ -115,6 +115,7 @@ const earlyModules = new Map(['xfconfd.wasm', 'gtk-shell.wasm', 'xfconf-query.wa
 
 let programs = null;
 let rootfs = null;
+let rootResolver = null;
 let files = null;
 let kernel = null;
 // the session bus's router: the bus Worker's, or a page router when the
@@ -176,6 +177,10 @@ async function loadRootfs() {
 	if(data.byteLength !== index.size)throw new Error(`rootfs.data has ${data.byteLength} bytes, the index ${index.size}`);
 	const buffer = new SharedArrayBuffer(data.byteLength);
 	new Uint8Array(buffer).set(new Uint8Array(data));
+	// mtab follows the caller's live procfs, including mounted images.
+	index.files=index.files.filter(([path])=>path!=='/etc/mtab');
+	index.links=index.links.filter(([path])=>path!=='/etc/mtab');
+	index.links.push(['/etc/mtab','/proc/self/mounts']);
 	const byPath = new Map(index.files.map((f)=>[f[0], f]));
 	return { buffer, index, byPath };
 }
@@ -199,19 +204,16 @@ function skel() {
 // the program a path starts: the NAME of its "#!vibeos-wasm NAME"
 // descriptor in the root file system
 function resolveProgram(path) {
-	const bytes = rootfsBytes(path);
-	if(bytes == null)return null;
-	const head = new TextDecoder().decode(bytes.slice(0, Math.min(bytes.length, 256))).split('\n')[0];
-	const m = /^#!\s*vibeos-wasm\s+(\S+)/.exec(head);
-	return m ? m[1] : null;
+	return rootResolver?.(path)?.program ?? null;
 }
 
-// ARGV[0] as execvp () would find it: a path, or a name in PATH
-function findProgram(argv0, env) {
-	const candidates = argv0.includes('/') ? [argv0] : (env.PATH || sessionEnv.PATH).split(':').filter(Boolean).map((d)=>`${d}/${argv0}`);
+// ARGV[0] as execvp () would find it: a path, or a name in PATH.
+function findProgram(argv0, env, cwd=home) {
+	const absolute=path=>path.startsWith('/')?path:cwd+'/'+path;
+	const candidates = argv0.includes('/') ? [absolute(argv0)] : (env.PATH ?? sessionEnv.PATH).split(':').map(d=>absolute(d||'.')+'/'+argv0);
 	for(const path of candidates) {
-		const name = resolveProgram(path);
-		if(name && programs[name])return { path, name };
+		const found=rootResolver?.(path);
+		if(found && programs[found.program])return {path,name:found.program,prefix:found.prefix};
 	}
 	return null;
 }
@@ -235,7 +237,10 @@ function publishHostCommands(names) {
 		paths.forEach((path)=>{
 			const entry = rootfs.byPath.get(path);
 			if(entry && resolveProgram(path) === hostProgram)return;
-			if(entry == null && path.startsWith('/usr/bin/'))return;
+			if(entry == null && path.startsWith('/usr/bin/') && name !== 'env')return;
+			// Replacing a BusyBox symlink must remove its link entry too.
+			const link=rootfs.index.links.findIndex(([p])=>p===path);
+			if(link>=0)rootfs.index.links.splice(link,1);
 			const next = [path, 0o100755, blob[2], blob[3]];
 			if(entry) {
 				rootfs.index.files[rootfs.index.files.indexOf(entry)] = next;
@@ -288,18 +293,18 @@ const display = {
 // pipe (fd, bytes): stdout and stderr are pipes whose bytes go to pipe as
 // they are written, so isatty (1) is 0 (a dsh command in a pipeline, a
 // redirect or $(...))
-function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false, tty = null, pipe = null } = {}) {
+function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false, tty = null, pipe = null, desktopId = undefined } = {}) {
 	if(kernel == null)throw new Error('the session is not running yet');
 	if(!Array.isArray(argv) || argv.length === 0)throw new Error('spawn: argv must be a non-empty array');
 	const all = { ...sessionEnv, ...env };
-	const found = findProgram(String(argv[0]), all);
+	const found = findProgram(String(argv[0]), all, cwd);
 	if(found == null || (nativeOnly && found.name === hostProgram))throw new Error(`spawn: no program ${argv[0]}`);
 	if(programs[found.name]?.display && !noSettingsSync.has(found.name) && all.GTK_MODULES == null)all.GTK_MODULES = settingsSyncModule;
 	// The Worker creates and owns all tty and pipe endpoints. The page
 	// reserves the PID immediately, as the public spawn API requires.
 	if(kernel.spawnPage) {
 		const pid = kernel.spawnPage({
-			path: found.path, program: found.name, argv: argv.map(String), envp: envList(all), cwd, fixedPid, hostPpid
+			path: found.path, program: found.name, argv: found.prefix ? [...found.prefix,...argv.slice(1).map(String)] : argv.map(String), envp: envList(all), cwd, fixedPid, hostPpid, desktopId
 		}, {tty,pipe,onOutput});
 		if(pid < 0)throw new Error(`spawn ${argv[0]}: errno ${-pid}`);
 		return {pid};
@@ -307,7 +312,7 @@ function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0,
 	const terminal = tty ? openTerminal(tty) : null;
 	const pipes = !terminal && pipe ? [1, 2].map((fd)=>openOutput(fd, pipe)) : [];
 	const fds = terminal ? [0, 1, 2].map((fd)=>({ fd, id: terminal.slave, flags: O_RDWR })) : pipes.map((p, i)=>({ fd: i + 1, id: p.w, flags: O_WRONLY }));
-	const pid = kernel.spawn({ path: found.path, program: found.name, argv: argv.map(String), envp: envList(all), cwd, onOutput, fixedPid, hostPpid, fds });
+	const pid = kernel.spawn({ path: found.path, program: found.name, argv: found.prefix ? [...found.prefix,...argv.slice(1).map(String)] : argv.map(String), envp: envList(all), cwd, onOutput, fixedPid, hostPpid, desktopId, fds });
 	// the process holds the terminal (or the pipes' write ends) now; the
 	// page keeps only the master (the read ends)
 	if(terminal)kernel.pageClose(terminal.slave);
@@ -319,6 +324,47 @@ function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0,
 	}
 	return { pid };
 }
+
+// Capture uses kernel-owned pipes and waits for both EOFs, not just the
+// child's exit notification. No tty echo or newline transformation.
+async function spawnCapture(argv,{cwd=home,env={},signal}={}) {
+	if(!kernel || !Array.isArray(argv) || !argv.length)throw Error('spawnCapture: invalid argv or session');
+	const all={...sessionEnv,...env};
+	const found=findProgram(String(argv[0]),all,cwd);
+	if(!found)throw Object.assign(Error('spawnCapture: no program '+argv[0]),{code:'ENOENT',errno:44});
+	if(programs[found.name]?.display && !noSettingsSync.has(found.name) && all.GTK_MODULES==null)all.GTK_MODULES=settingsSyncModule;
+	return kernel.spawnCapture({path:found.path,program:found.name,argv:found.prefix?[...found.prefix,...argv.slice(1).map(String)]:argv.map(String),envp:envList(all),cwd},signal);
+}
+
+function foregroundSpec(argv,{executable,cwd=home,env={},callerPid=0,fixedPid=0}={}) {
+	if(!kernel || !Array.isArray(argv)||!argv.length)throw Error('invalid argv or session');
+	const all={...sessionEnv,...env};
+	const found=executable&&programs[executable]?{path:'/usr/bin/'+executable,name:executable}:findProgram(String(executable??argv[0]),all,cwd);
+	if(!found)throw Object.assign(Error('no program '+(executable??argv[0])),{errno:44,code:'ENOENT'});
+	return {path:found.path,program:found.name,argv:found.prefix?[...found.prefix,...argv.slice(1).map(String)]:argv.map(String),envp:envList(all),cwd,callerPid,fixedPid};
+}
+const pty={spawn:(argv,options,handlers)=>foregroundPty(kernel,foregroundSpec(argv,options),options,handlers)};
+const spawnMerged=(argv,options={})=>mergedPipe(kernel,foregroundSpec(argv,options),options.signal);
+async function spawnStream(argv,options={}) {
+	const spec=foregroundSpec(argv,options);
+	if(programs[spec.program]?.host)throw Object.assign(Error('native program required'),{code:'ENOEXEC',errno:45});
+	let release;
+	if(options.leasedDevice){
+		if(!nativeHost?.bindBlockLease)throw Object.assign(Error('block lease provider unavailable'),{code:'ENOSYS',errno:52});
+		spec.fixedPid ||= kernel.newPid();
+		release=await nativeHost.bindBlockLease(spec.fixedPid,options.leasedDevice);
+	}
+	try {
+		const child=await mergedPipe(kernel,spec,options.signal,true);
+		if(release){
+			const wait=child.wait;
+			const ended=wait().then(async status=>{await release();return status;});
+			child.wait=()=>ended;
+		}
+		return child;
+	}catch(error){await release?.();throw error;}
+}
+
 
 const O_WRONLY = 1, O_RDWR = 2, O_NOCTTY = 0o400, OPOST = 0o1;
 
@@ -381,6 +427,8 @@ function processes() {
 		pgid: p.pgid,
 		sid: p.sid,
 		name: p.name,
+		program: p.program,
+		desktopId: p.desktopId,
 		argv: [...(p.argv || [])],
 		display: !!p.displayClient,
 		host: !!p.host,
@@ -526,7 +574,7 @@ async function startApps() {
 	for(const entry of query.get('apps').split(',').filter(Boolean)) {
 		const argv = entry.split(':').filter((s, i)=>i === 0 || s !== '');
 		try {
-			if(nativePorts?.replaces(argv[0])) {
+			if(nativePorts?.route(argv)==='gui') {
 				const metadata = nativePortMetadata.find(port=>port.replaces.some(name=>name.split('/').pop() === argv[0].split('/').pop()));
 				if(metadata?.startup === 'on-demand')await nativePorts.launch(argv);
 				continue;
@@ -554,8 +602,10 @@ function systemFacts() {
 	return {
 		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
+		blockSnapshot:()=>nativeHost?.blockSnapshot?.(),
 		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,
-		hostSignal: nativeHost && typeof nativeHost.signal === 'function' ? (pid, sig)=>nativeHost.signal(pid, sig) : null
+		hostSignal: nativeHost && typeof nativeHost.signal === 'function' ? (pid, sig)=>nativeHost.signal(pid, sig) : null,
+		hostSetNice: (pid,nice)=>nativeHost?.setNice?.(pid,nice)??false
 	};
 }
 
@@ -578,7 +628,8 @@ async function main() {
 	Object.entries(table).forEach(([name, p])=>{
 		if(!p.alias)programs[name] = p;
 	});
-	rootfs = root;
+	rootfs = mergeNativeAppTree(root,null);
+	rootResolver=rootProgramResolver(rootfs);
 	log(`vibeos-session: root file system ${rootfs.index.files.length} files, ${rootfs.buffer.byteLength} bytes; ${Object.keys(programs).length} programs`);
 
 	if(nativeHost) {
@@ -587,11 +638,22 @@ async function main() {
 		files = await nativeHost.attachSession({ log, skel: skel(), home });
 		programs[hostProgram] = { host: true, runtimes: nativeHost.commandRuntimes?.() || {} };
 		publishHostCommands(nativeHost.commands());
+		rootfs=mergeNativeAppTree(rootfs,await nativeHost.appTree?.());
+		rootResolver=rootProgramResolver(rootfs);
 		log(`vibeos-session: on the vibeOS kernel: ${home} and /tmp are its files, the shell is dsh`);
 	} else {
 		files = new KernelFs({ log, db: dbName, home });
 		await files.start({ skel: skel() });
 	}
+	// A page caller sees the same packed root image as a native process.
+	// Keep the host server's identity/lifetime unchanged; the facade is local.
+	const backing=files;
+	const page=rootImagePage(rootfs,backing.page.bind(backing),home);
+	files=new Proxy(backing,{get(target,key){
+		if(key==='page')return page;
+		const value=Reflect.get(target,key,target);
+		return typeof value==='function'?value.bind(target):value;
+	}});
 	// the home directory is written to IndexedDB 150 ms after a change;
 	// leaving the page writes what is still pending
 	window.addEventListener('pagehide', ()=>{
@@ -611,15 +673,27 @@ async function main() {
 	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
 		throw new Error('Native port host unavailable in this session');
 	await startBus(nativePortMetadata);
+	// The kernel owns the sole registry and providers. Do not create a
+	// second registry or advertise a system address before it is wired.
+	const systemContext = await nativeHost?.systemBusContext?.();
+	if (systemContext?.registry) {
+		const { createSystemBus, combineBusRouters, SYSTEM_ADDRESS } = await import('./dbus-system.mjs');
+		services.systemBus = createSystemBus(systemContext);
+		router = combineBusRouters(router, services.systemBus.router);
+		sessionEnv.DBUS_SYSTEM_BUS_ADDRESS = SYSTEM_ADDRESS;
+		window.addEventListener('pagehide', ()=>services.systemBus.close(), { once: true });
+	}
 
 	const kernelOptions = {
 		log,
 		dbusRouter: router,
+		// Set by the system-bus owner only after real registry/providers exist.
+		systemBusFds: !!services.systemBus,
 		display,
 		programs,
 		fs: files,
 		rootfs: { buffer: rootfs.buffer, index: rootfs.index },
-		resolve: resolveProgram,
+		resolve: path=>rootResolver(path),
 		host: nativeHost ? nativeHost.kernelHost : null,
 		allocPid: nativeHost ? nativeHost.allocPid : null,
 		pthreadUrl: new URL('pthread-port.js', location.href).href,
@@ -644,7 +718,7 @@ async function main() {
 	}
 	// with ?wm=1 the window manager is vibeOS's xfwm4 port on the parent
 	// page (src/dom/gtkWm.ts): a process of the system without a program
-	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'], runtime:'js' });
+	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'], runtime:'js', started:Date.now() });
 	if(nativeHost)nativeHost.kernelStarted(kernel);
 	kernel.subscribe((e)=>{
 		if(e.kind !== 'exit')return;
@@ -666,7 +740,7 @@ async function main() {
 	if(nativePorts) {
 		const previousEnvironment = {};
 		await nativePorts.initialize({
-			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, kill,
+			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, spawnCapture, kill, pty,
 			async connectDBus() {
 				await router.whenBus('session');
 				const port = router.connect('session', { nativePort: true });
@@ -689,6 +763,7 @@ async function main() {
 				}
 			},
 		});
+		await kernel.setCliHost(nativePorts);
 	}
 	if(!nativePorts || !await nativePorts.startService('xfconfd')) {
 		const xfconfd = startXfconfd();
@@ -715,6 +790,24 @@ ready.catch((err)=>{
 const api = {
 	ready,
 	spawn,
+	spawnCapture,
+	windowIcon: async (theme,name)=>{
+		if(!programs['vibeos-window-icon'])throw Error('GTK window icon helper is not staged');
+		if(typeof theme!=='string'||typeof name!=='string'||!theme||!name||theme.includes('/')||theme.includes(String.fromCharCode(0))||name.includes(String.fromCharCode(0)))throw Error('Invalid icon request');
+		const result=await kernel.spawnCapture({
+			path:'/usr/bin/vibeos-window-icon',program:'vibeos-window-icon',
+			argv:['vibeos-window-icon',theme,name],envp:envList(sessionEnv),cwd:home
+		});
+		return result.status===0?result.stdout:null;
+	},
+	pty,
+	spawnMerged,
+	spawnStream,
+	procAvailable:(path,field,caller=0)=>kernel.procAvailable(path,field,caller),
+	setPriority:(pid,nice,caller=0,which=0)=>Promise.resolve(kernel.setPriority(pid,nice,caller,which)),
+	getPriority:(pid,caller=0,which=0)=>Promise.resolve(kernel.getPriority(pid,caller,which)),
+	readProc:(op,path,caller=0)=>kernel.readProc(op,path,caller),
+	killAcknowledged:(pid,sig)=>Promise.resolve(kernel.killAcknowledged?kernel.killAcknowledged(pid,sig):kernel.kill(pid,sig)),
 	run,
 	processes,
 	registerPageProcess: (spec,callbacks)=>Promise.resolve(kernel.registerPageProcess(spec,callbacks)),
@@ -722,7 +815,11 @@ const api = {
 	kill,
 	onExit,
 	programKind,
-	launchNative: async argv=>nativePorts?.replaces(argv[0]) ? await nativePorts.launch(argv) : false,
+	launchNative: async (argv,environment)=>{
+		const route=nativePorts?.route(argv);
+		if(route==='cli'){spawn(argv,{env:environment});return true;}
+		return route==='gui'?await nativePorts.launch(argv,environment):false;
+	},
 	replacesNative: argv0=>nativePorts?.replaces(argv0) ?? false,
 	disposeNative: ()=>nativePorts?.dispose() ?? Promise.resolve(),
 	// inside vibeOS the page's file access is asynchronous (a promise)

@@ -1,6 +1,6 @@
 // The process kernel lives here; the page services only the host-owned
 // filesystem, Dusk process bridge, display and Worker construction.
-import { ProcKernel } from './proc-kernel.mjs';
+import { ProcKernel, rootProgramResolver } from './proc-kernel.mjs';
 import { createKernelRpc } from './kernel-host-rpc.mjs';
 import { createKernelWorkerBroker } from './kernel-worker-broker.mjs';
 import { createKernelIceService } from './kernel-ice-rpc.mjs';
@@ -9,7 +9,7 @@ const O_WRONLY = 1, O_RDWR = 2, O_NOCTTY = 0o400, OPOST = 1;
 const summary = p=>({
 	pid: p.pid, ppid: p.ppid, hostPpid: p.hostPpid, name: p.name, argv: p.argv,
 	pgid: p.pgid, sid: p.sid, path: p.path, host: p.host, hostPath: p.hostPath,
-	displayClient: !!p.display, runtime:p.runtime, pageManaged:!!p.pageManaged, exited: p.exited, placeholder: p.placeholder, status: p.status
+	displayClient: !!p.display, runtime:p.runtime, program:p.program, desktopId:p.desktopId, pageManaged:!!p.pageManaged, exited: p.exited, placeholder: p.placeholder, status: p.status, nice:p.nice
 });
 
 export function createKernelWorkerRuntime(send, config) {
@@ -29,7 +29,17 @@ export function createKernelWorkerRuntime(send, config) {
 	};
 	const shellListeners = new Set();
 	let windows = [];
+	const pickViaPort = (method,args,signal)=>{
+		if(signal?.aborted)return Promise.resolve(0);
+		const {port1,port2}=new MessageChannel();
+		const cancel=()=>port1.postMessage('cancel');
+		signal?.addEventListener('abort',cancel,{once:true});
+		return rpc.call(method,[...args,port2],[port2],null).finally(()=>{
+			signal?.removeEventListener('abort',cancel);port1.close();
+		});
+	};
 	const shell = {
+		pickWindow: signal=>pickViaPort('shellPick',[],signal),
 		windows: ()=>windows,
 		subscribe(notify) {
 			shellListeners.add(notify);
@@ -45,13 +55,7 @@ export function createKernelWorkerRuntime(send, config) {
 		setMinimized: (id,value)=>fire('shellAction',['setMinimized',id,value]),
 		setMaximized: (id,value)=>fire('shellAction',['setMaximized',id,value])
 	};
-	const byPath = new Map(config.rootfs.index.files.map(f=>[f[0], f]));
-	const resolve = path=>{
-		const f = byPath.get(path);
-		if(!f)return null;
-		const head = new TextDecoder().decode(new Uint8Array(config.rootfs.buffer, f[2], Math.min(f[3]-f[2],256)).slice()).split('\n')[0];
-		return /^#!\s*vibeos-wasm\s+(\S+)/.exec(head)?.[1] ?? null;
-	};
+	const resolve = rootProgramResolver(config.rootfs);
 	class WorkerKernel extends ProcKernel {
 		onMessage(proc,msg) {
 			super.onMessage(proc,msg);
@@ -73,6 +77,12 @@ export function createKernelWorkerRuntime(send, config) {
 			},
 			onExit() {} // broker termination also removes the display client
 		},
+		dbusFdBroker: config.systemBusFds?{
+			open:pid=>rpc.call('dbusFdOpen',[pid],[],null),
+			mint:(pid,key,handles)=>rpc.call('dbusFdMint',[pid,key,handles],[],null),
+			discard:(pid,key,tokens)=>rpc.call('dbusFdDiscard',[pid,key,tokens]),
+			close:(pid,key)=>rpc.call('dbusFdClose',[pid,key]),
+		}:null,
 		dbusRouter: {
 			openAsync: bus=>rpc.call('dbusOpen',[bus]),
 			disconnect: key=>fire('dbusDisconnect',[key])
@@ -86,7 +96,9 @@ export function createKernelWorkerRuntime(send, config) {
 			...config.system,
 			display: ()=>rpc.sync('display'),
 			hostProcesses: config.host ? ()=>rpc.sync('hostProcesses') : null,
-			hostSignal: config.host ? (pid,sig)=>rpc.sync('hostSignal',[pid,sig]) : null
+			blockSnapshot:()=>rpc.sync('blockSnapshot'),
+			hostSignal: config.host ? (pid,sig)=>rpc.sync('hostSignal',[pid,sig]) : null,
+			hostSetNice:config.host?(pid,nice)=>rpc.sync('hostSetNice',[pid,nice]):null
 		},
 		shellApi: ()=>config.shell ? shell : null
 	});
@@ -136,14 +148,39 @@ export function createKernelWorkerRuntime(send, config) {
 			startCli:(init,port)=>rpc.call('cliStart',[init,port],[port],null)
 		}),
 		waitForExit:pid=>kernel.waitForExit(pid),
+		openForeground:(...args)=>kernel.openForeground(...args),
+		pageRead:(...args)=>kernel.pageRead(...args),
+		pageWrite:(...args)=>kernel.pageWrite(...args),
+		pageIoctl:(...args)=>kernel.pageIoctl(...args),
+		pageClose:(...args)=>kernel.pageClose(...args),
+		pageWaitWritable:(...args)=>kernel.pageWaitWritable(...args),
+		async spawnCapture(spec,port) {
+			const abort=new AbortController();
+			port.onmessage=()=>abort.abort();
+			try {
+				const result=await kernel.spawnCapture(spec,abort.signal);
+				return result;
+			} finally {port.close();}
+		},
+		async pickWindow(pid,port) {
+			const abort=new AbortController();
+			port.onmessage=()=>abort.abort();
+			try {return await kernel.pickWindow(pid,abort.signal);}
+			finally {port.close();}
+		},
 		kill: (pid,sig)=>kernel.kill(pid,sig),
+		setPriority:(...args)=>kernel.setPriority(...args),
+		getPriority:(...args)=>kernel.getPriority(...args),
 		procRead: (op,path,caller=0)=>kernel.procfs.readPage(op,path,caller),
+		procAvailable:(path,field,caller=0)=>kernel.procfs.procAvailable(path,field,caller),
 		addPageProcess: proc=>kernel.procfs.pageProcesses.push(proc),
 		registerPageProcess: spec=>kernel.registerPageProcess(spec,{onSignal:signal=>emit('page-process-signal',{pid:spec.fixedPid,signal})}),
+		writePageProcess:(pid,fd,bytes)=>kernel.writePageProcess(pid,fd,bytes),
+		setPageProcessSignalDisposition:(pid,signal,disposition)=>kernel.setPageProcessSignalDisposition(pid,signal,disposition),
 		unregisterPageProcess: (pid,code,signal)=>kernel.unregisterPageProcess(pid,code,signal),
 		seedModule: (url,module)=>{ if(!kernel.modules.has(url))kernel.modules.set(url,Promise.resolve(module)); },
 		hostCall: (pid,msg)=>kernel.hostCall(kernel.procs.get(pid) || {exited:true},msg),
-		hostExit: (pid,code,signal)=>kernel.hostExit(kernel.procs.get(pid),code,signal),
+		hostExit: (pid,code,signal,accounting)=>kernel.hostExit(kernel.procs.get(pid),code,signal,accounting),
 		hostOutput: (pid,fd,text)=>{ const p=kernel.procs.get(pid); if(p && !p.exited)kernel.output(p,fd,text); }
 	});
 	return {

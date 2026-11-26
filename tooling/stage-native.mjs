@@ -794,6 +794,7 @@ const runtimes = [
 		['xfconf-query', 'upstream xfconf-query 4.21.2, one process per command'],
 		['fastfetch', 'upstream fastfetch 2.71.0, a command of the shell'],
 		['btop', 'upstream btop 1.4.5, interactive terminal resource monitor'],
+		['vibeos-window-icon', 'GTK icon theme and GdkPixbuf window icon lookup'],
 		['xfwm4', 'the session\'s xfwm4 (wasm/xfce/vibeos-session-wasm/xfwm4.c): xfwm4 4.20.0\'s options and version, exits 0 because the HTML window manager manages the display'],
 	];
 	// one module for several programs (build-vibeos-session-wasm.sh shared,
@@ -813,7 +814,7 @@ const runtimes = [
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
 		build: [...union(parts.map((e) => e.build)), buildPanel, buildXfwm4Settings, buildTaskmanager, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildTaskmanager, 'wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/vibeos-session-wasm/gtk-settings-sync-loader.c', 'wasm/xfce/vibeos-session-wasm/xfwm4.c', 'wasm/xfce/vibeos-session-wasm/icon-data.mjs', 'wasm/xfce/vibeos-session-wasm/tango-sizes.mjs', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', 'wasm/xfce/dbus-wasm/dbus-wire.mjs', 'wasm/xfce/dbus-wasm/gdbus-daemon.mjs', 'wasm/xfce/dbus-wasm/dbus-js-client.mjs', 'wasm/xfce/dbus-wasm/dbus-activation.mjs', 'wasm/xfce/dbus-wasm/dbus-helpers.mjs', 'wasm/xfce/dbus-wasm/services/org.freedesktop.FileManager1.service', 'wasm/xfce/dbus-wasm/services/org.freedesktop.Notifications.service', 'wasm/xfce/dbus-wasm/services/org.xfce.FileManager.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Notifyd.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Thunar.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Xfconf.service', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/btop-wasm/build-btop-wasm.sh', 'wasm/xfce/btop-wasm/patches/btop-1.4.5-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildTaskmanager, 'wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/vibeos-session-wasm/gtk-settings-sync-loader.c', 'wasm/xfce/vibeos-session-wasm/xfwm4.c', 'wasm/xfce/vibeos-session-wasm/window-icon.c', 'wasm/xfce/vibeos-session-wasm/icon-data.mjs', 'wasm/xfce/vibeos-session-wasm/tango-sizes.mjs', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', 'wasm/xfce/dbus-wasm/dbus-wire.mjs', 'wasm/xfce/dbus-wasm/gdbus-daemon.mjs', 'wasm/xfce/dbus-wasm/dbus-js-client.mjs', 'wasm/xfce/dbus-wasm/dbus-activation.mjs', 'wasm/xfce/dbus-wasm/dbus-system.mjs', 'wasm/xfce/dbus-wasm/dbus-fd-grants.mjs', 'wasm/xfce/dbus-wasm/udisks2-service.mjs', 'wasm/xfce/dbus-wasm/dbus-helpers.mjs', 'wasm/xfce/dbus-wasm/services/org.freedesktop.FileManager1.service', 'wasm/xfce/dbus-wasm/services/org.freedesktop.Notifications.service', 'wasm/xfce/dbus-wasm/services/org.xfce.FileManager.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Notifyd.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Thunar.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Xfconf.service', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/btop-wasm/build-btop-wasm.sh', 'wasm/xfce/btop-wasm/patches/btop-1.4.5-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
 		components: union([...parts.map((e) => e.components), ['fastfetch', 'btop', 'xfwm4', 'xfce4-taskmanager', 'xfce4-settings', 'garcon', 'arc-theme', 'adwaita-icon-theme', 'thunar-volman-icons', 'tumbler-icons']]),
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
@@ -843,6 +844,9 @@ const runtimes = [
 			['gdbus-daemon.mjs', 'JavaScript port of GLib GDBusDaemon (LGPL-2.1-or-later)'],
 			['dbus-js-client.mjs', 'JavaScript D-Bus peer'],
 			['dbus-activation.mjs', 'Guest D-Bus service file parser'],
+			['dbus-system.mjs', 'Session-owned system bus and authenticated FD grants'],
+			['dbus-fd-grants.mjs', 'Sender-scoped guest open description leases'],
+			['udisks2-service.mjs', 'UDisks2 adapter for the session block registry'],
 			['dbus-helpers.mjs', 'JavaScript D-Bus-only helper programs with wasm fallback'],
 			['gdbus-wasm-bus.mjs', 'Emscripten loader for gdbus-wasm-bus.wasm'],
 			['gdbus-wasm-bus.wasm', 'GLib GDBusDaemon as the session bus (wasm:bus=session)'],
@@ -1025,6 +1029,18 @@ const stage = (spec) => {
 	const runtimePath = name => peerFiles.has(name) ? peerPath(name) : join(www, name);
 	const missingRuntime = [...spec.files.map(([name]) => runtimePath(name)), ...[...peerFiles.keys()].map(peerPath)].filter((path) => !existsSync(path) || statSync(path).size === 0);
 	if(missingRuntime.length)return busy(`missing ${missingRuntime.map(display).join(', ')}`);
+	// session processes link the file descriptor JS library into each factory.
+	// a page-only rebuild cannot update that ABI, even when its manifest lists
+	// the current library source. reject mixed pre-device-ABI binaries.
+	if(spec.id === 'session'){
+		const processModules = spec.modules.filter((name) => name !== 'broadwayd.wasm' && name !== 'gdbus-wasm-bus.wasm');
+		const stale = processModules.map((name) => name.replace(/\.wasm$/, '.js')).filter((name) =>
+			!readFileSync(join(www, name), 'utf8').includes('proc.kfs.devices'));
+		if(stale.length){
+			process.exitCode = 1;
+			return `stage-native: ERROR ${spec.label}: stale process device ABI in ${stale.join(', ')}. Relink with bash wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh --stage=3 before staging.`;
+		}
+	}
 	const components = spec.components.map((id) => ({ id, ...componentTable[id], ...spec.overrides?.[id] }));
 	const missingLicense = components.flatMap((e) => e.texts.map(([from]) => from)).filter((path) => !existsSync(path));
 	if(missingLicense.length)return skip(`license text not found: ${missingLicense.map(display).join(', ')}`);
@@ -1091,6 +1107,14 @@ const stage = (spec) => {
 			const sqliteNames = ['notifyd-sqlite.mjs','notifyd-sqlite.wasm'];
 			if(sqliteNames.every(name=>existsSync(join(sqliteDir,name))&&statSync(join(sqliteDir,name)).size>0)) {
 				for(const name of sqliteNames)portFiles.push({path:name,from:join(sqliteDir,name),role:'notifyd SQLite engine',builtBy:'src/xfce/notifyd/build-sqlite.sh',source:name});
+			}
+			// Link-only from the same guest Pango/Cairo/Fontconfig archives.
+			// Stage the loader and its exact module together, never a host font
+			// rasterizer or a partial pair.
+			const textDir=join(root,'.parity/vgtk-text');
+			const textNames=['native-text-rasterizer.mjs','native-text-rasterizer.wasm'];
+			if(textNames.every(name=>existsSync(join(textDir,name))&&statSync(join(textDir,name)).size>0)){
+				for(const name of textNames)portFiles.push({path:name,from:join(textDir,name),role:'guest Pango Cairo text rasterizer',builtBy:'src/vgtk/theme/buildTextRasterizer.sh',source:'src/vgtk/theme/textRasterizer.c'});
 			}
 			const collect = directory => {
 				if(!existsSync(directory))return;

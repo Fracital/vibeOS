@@ -5,23 +5,55 @@ import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
 import { GtkLabel } from './label';
-import { GtkMenu, type MenuAnchor } from './menu';
+import { GtkButton } from './button';
+import { GtkImage } from './image';
+import { GtkMenu, GtkMenuItem, type MenuAnchor } from './menu';
 
 export class GtkComboBoxText extends GtkWidget {
 	readonly select: HTMLSelectElement;
+	private readonly button: HTMLButtonElement;
+	private readonly cell: HTMLElement;
+	private popup?:GtkMenu;
 	constructor(properties: WidgetProperties = {}) {
-		super({active: -1, 'active-id': undefined, ...properties}, 'combobox', 'select');
-		this.select = this.element as HTMLSelectElement;
-		this.listen('change', () => this.setProperty('active', this.select.selectedIndex));
+		super({active: -1, 'active-id': undefined, ...properties}, 'combobox');
+		this.select = document.createElement('select');this.select.hidden=true;
+		this.button=document.createElement('button');this.button.type='button';this.button.className='g-button combo';
+		this.button.setAttribute('aria-haspopup','menu');this.button.setAttribute('aria-expanded','false');
+		Object.assign(this.button.style,{display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',boxSizing:'content-box'});
+		const box=document.createElement('span');box.className='g-box horizontal linked';box.style.display='flex';
+		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',alignItems:'center',gap:'4px'});
+		this.cell=document.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',flex:'1 1 auto',textAlign:'start'});
+		const arrow=document.createElement('span');arrow.className='g-arrow vgtk-sort-arrow';arrow.dataset.iconName='pan-down-symbolic';Object.assign(arrow.style,{display:'block',width:'16px',height:'16px',flex:'0 0 auto'});
+		inner.append(this.cell,arrow);this.button.append(inner);box.append(this.button);this.element.append(box,this.select);
+		this.listen('change', () => this.setProperty('active', this.select.selectedIndex),this.select);
+		this.listen('click',()=>this.openPopup(),this.button);
+		this.listen('keydown',event=>{const e=event as KeyboardEvent;if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;e.preventDefault();const direction=e.key==='ArrowDown'?1:-1;for(let i=this.select.selectedIndex+direction;i>=0&&i<this.select.options.length;i+=direction)if(!this.select.options[i].disabled){this.setProperty('active',i);break;}},this.button);
+		this.sync();
+	}
+	private sync():void{
+		this.cell.replaceChildren();
+		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden'});this.cell.append(label);}
+		this.button.disabled=!this.getProperty('sensitive');
+		this.button.setAttribute('aria-label',this.getActiveText()??'');
+	}
+	private openPopup():void{
+		if(!this.getProperty('sensitive')||!this.select.options.length)return;
+		if(this.popup?.getProperty('visible')){this.popup.popdown();return;}
+		this.popup?.destroy();const menu=new GtkMenu({'reserve-toggle-size':false});this.popup=menu;
+		for(const option of this.select.options){const row=new GtkMenuItem({label:option.text,visible:true,sensitive:!option.disabled});row.connect('activate',()=>this.setProperty('active',option.index));menu.append(row);}
+		menu.connect('deactivate',()=>this.button.setAttribute('aria-expanded','false'));
+		menu.element.style.minWidth=this.element.getBoundingClientRect().width+'px';this.button.setAttribute('aria-expanded','true');menu.popupAtWidget(this);
+		const active=menu.getChildren()[this.select.selectedIndex];if(active?.getProperty('sensitive'))active.grabFocus();
 	}
 	append(id: string, text: string): void {
 		const option = document.createElement('option');
 		option.value = id; option.textContent = text; this.select.append(option);
 		this.select.selectedIndex = this.getProperty<number>('active');
 		if (this.getProperty('active-id') === id) this.setProperty('active', option.index);
+		this.sync();
 	}
 	appendText(text: string): void { this.append(text, text); }
-	removeAll(): void { this.select.replaceChildren(); this.setProperty('active', -1); }
+	removeAll(): void { this.select.replaceChildren(); this.setProperty('active', -1);this.sync(); }
 	getActiveText(): string | undefined { return this.select.selectedOptions[0]?.textContent ?? undefined; }
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
@@ -29,12 +61,14 @@ export class GtkComboBoxText extends GtkWidget {
 			this.select.selectedIndex = Number(value);
 			const id = this.select.selectedOptions[0]?.value;
 			if (this.getProperty('active-id') !== id) super.setProperty('active-id', id);
-			this.emit('changed');
+			this.sync();this.emit('changed');
 		} else if (name === 'active-id') {
 			const index = [...this.select.options].findIndex(option => option.value === value);
 			if (index !== this.getProperty('active')) this.setProperty('active', index);
-		}
+		}else if(name==='sensitive')this.sync();
 	}
+	override grabFocus():void{this.button.focus({preventScroll:true});}
+	override destroy():void{this.popup?.popdown();this.popup?.destroy();super.destroy();}
 }
 export class GtkFrame extends GtkBin {
 	private readonly labelElement: HTMLElement;
@@ -73,15 +107,201 @@ export class GtkFrame extends GtkBin {
 	override dispose():void{this.labelWidget?.destroy();super.dispose();}
 	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name,value); if (name === 'label' || name === 'shadow-type' || name==='label-xalign') this.update(); }
 }
+export class GtkToolItem extends GtkBin {
+	constructor(properties:WidgetProperties={}){super({expand:false,homogeneous:false,'is-important':false,'border-width':0,...properties},'toolitem');this.element.style.display='flex';this.element.style.alignItems='stretch';this.updateBorderWidth();}
+	// gtk_tool_item_size_allocate gives its visible GtkBin child the
+	// full item allocation; GtkWidget's margins/alignment then apply.
+	override add(child:GtkWidget):void{
+		super.add(child);
+		child.element.style.flex='1 1 auto';
+		child.setToolItemChildMargin(true);
+	}
+	override remove(child:GtkWidget):void{
+		if(child===this.getChild())child.setToolItemChildMargin(false);
+		super.remove(child);
+	}
+	// GtkContainer handles border_width before gtk_tool_item_size_allocate.
+	private updateBorderWidth():void{this.element.style.padding=this.getBorderWidth()+'px';}
+	setBorderWidth(value:number):void{this.setProperty('border-width',Math.max(0,Math.trunc(value)||0));}
+	getBorderWidth():number{return Math.max(0,Math.trunc(this.getProperty<number>('border-width'))||0);}
+	setExpand(value:boolean):void{this.setProperty('expand',value);}
+	getExpand():boolean{return this.getProperty('expand');}
+	setHomogeneous(value:boolean):void{this.setProperty('homogeneous',value);}
+	getHomogeneous():boolean{return this.getProperty('homogeneous');}
+	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='border-width'){this.updateBorderWidth();this.queueResize();}if(['expand','homogeneous','is-important'].includes(name))this.emit('toolbar-reconfigured');}
+	reconfigure(_toolbar:GtkToolbar):void{}
+}
+export class GtkToolButton extends GtkToolItem {
+	private readonly button:GtkButton;
+	private readonly content:GtkBox;
+	private readonly defaultLabel:GtkLabel;
+	private icon?:GtkWidget;
+	private labelWidget?:GtkWidget;
+	private toolbar?:GtkToolbar;
+	private managedIcon?:GtkImage;
+	private directIcon?:GtkWidget;
+	private directStyle?:{flex:string;alignSelf:string;height:string};
+	constructor(icon?:GtkWidget,label?:string);
+	constructor(properties?:WidgetProperties);
+	constructor(arg:GtkWidget|WidgetProperties={},label=''){
+		const properties=arg instanceof GtkWidget?{label}:arg;
+		super({label:'',homogeneous:true,...properties});
+		this.element.classList.remove('g-toolitem');this.element.classList.add('g-toolbutton');
+		this.button=new GtkButton({visible:true,'focus-on-click':false});this.button.element.style.flex='1 1 auto';
+		this.content=new GtkBox({visible:true});this.content.element.style.gap='var(--vgtk-toolbutton-icon-spacing, 3px)';
+		this.defaultLabel=new GtkLabel({visible:true,label:String(this.getProperty('label'))});
+		this.button.add(this.content);super.add(this.button);
+		this.button.connect('clicked',()=>this.emit('clicked'));
+		if(arg instanceof GtkWidget)this.icon=arg;
+		if(this.icon instanceof GtkImage&&this.icon.getProperty<number>('pixel-size')<0)this.managedIcon=this.icon;
+		this.refresh();
+	}
+	setIconWidget(widget?:GtkWidget):void{if(widget?.parent&&widget!==this.icon)throw Error('Tool button icon already parented');this.unmountContents();this.icon=widget;this.managedIcon=widget instanceof GtkImage&&widget.getProperty<number>('pixel-size')<0?widget:undefined;this.refresh();}
+	getIconWidget():GtkWidget|undefined{return this.icon;}
+	setLabelWidget(widget?:GtkWidget):void{if(widget?.parent&&widget!==this.labelWidget)throw Error('Tool button label already parented');this.unmountContents();this.labelWidget=widget;this.refresh();}
+	setLabel(label:string):void{this.setProperty('label',label);}
+	getLabel():string{return String(this.getProperty('label')??'');}
+	override reconfigure(toolbar:GtkToolbar):void{this.toolbar=toolbar;this.refresh();}
+	private unmountContents():void{
+		if(this.directIcon&&this.directStyle)Object.assign(this.directIcon.element.style,this.directStyle);
+		this.directIcon=undefined;this.directStyle=undefined;
+		const child=this.button.getChild();if(child)this.button.remove(child);
+		for(const widget of this.content.getChildren())this.content.remove(widget);
+		this.button.element.style.display='';this.button.element.style.flexDirection='';this.button.element.style.alignItems='';this.content.element.style.justifyContent='';this.content.element.style.flex='';
+	}
+	private refresh():void{
+		if(!this.content)return;
+		this.unmountContents();
+		let style=this.toolbar?.getProperty<string>('toolbar-style')??'both';
+		const horizontal=this.toolbar?.getProperty('orientation')!=='vertical';
+		const label=this.labelWidget??this.defaultLabel;
+		this.defaultLabel.setText(this.getLabel());
+		const hasLabel=!!this.labelWidget||!!this.getLabel(),hasIcon=!!this.icon;
+		// gtk_tool_button_construct_contents: missing icon/text falls back
+		// to the available content. BOTH_HORIZ only shows important labels.
+		if(style!=='text'&&!hasIcon)style='text';
+		else if(style==='text'&&!hasLabel&&hasIcon)style='icons';
+		const showIcon=hasIcon&&style!=='text';
+		const showLabel=style==='text'||style==='both'||style==='both-horiz'&&(!horizontal||!!this.getProperty('is-important'));
+		this.content.setProperty('orientation',style==='both'?'vertical':'horizontal');
+		if(showIcon&&this.icon&&this.managedIcon===this.icon&&this.toolbar)this.icon.setProperty('pixel-size',this.toolbar.getIconSizePixels());
+		// gtk_tool_button_construct_contents: ICONS adds the image directly
+		// to GtkButton, centered in the cross axis and filling its height.
+		if(showIcon&&!showLabel&&this.icon){
+			const icon=this.icon;this.directIcon=icon;
+			const {flex,alignSelf,height}=icon.element.style;
+			this.directStyle={flex,alignSelf,height};
+			Object.assign(this.button.element.style,{display:'flex',flexDirection:'column',alignItems:'center'});
+			Object.assign(icon.element.style,{flex:'1 1 auto',alignSelf:'center'});
+			if(style==='both-horiz'){
+				// GTK uses a horizontal GtkBox even when no label is requested.
+				this.content.packStart(icon,false,true);this.content.element.style.justifyContent='center';
+				this.content.element.style.flex='1 1 auto';
+				Object.assign(icon.element.style,{flex:'0 0 auto',alignSelf:'stretch',height:'auto'});
+				this.button.add(this.content);
+			}else this.button.add(icon);
+			icon.show();
+		}else{
+			if(showIcon&&this.icon){this.content.packStart(this.icon,false,true);this.icon.show();}
+			if(showLabel){this.content.packStart(label,false,true);label.show();}
+			this.button.add(this.content);
+		}
+		this.content.element.style.gap='var(--vgtk-toolbutton-icon-spacing, 3px)';
+		this.button.element.classList.toggle('image-button',style!=='text');
+		this.button.element.classList.toggle('text-button',style!=='icons');
+		this.button.setProperty('relief',this.toolbar?.getReliefStyle()??'none');
+	}
+	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='label'||name==='is-important')this.refresh();}
+	override destroy():void{
+		const detached=[this.icon,this.labelWidget,this.defaultLabel,this.content].filter((w):w is GtkWidget=>!!w&&!w.parent);
+		for(const widget of detached)widget.destroy();super.destroy();
+	}
+}
 export class GtkToolbar extends GtkBox {
-	constructor(properties: WidgetProperties = {}) { super({orientation: 'horizontal', 'toolbar-style': 'both', ...properties}); this.element.classList.add('g-toolbar'); }
-	insert(child: GtkWidget, position: number): void { this.packStart(child, Boolean(child.getProperty('hexpand')), true); this.reorderChild(child, position); }
+	private readonly itemSignals=new Map<GtkToolItem,number>();
+	private observer?:ResizeObserver;
+	private readonly themeChanged=()=>{for(const item of this.getChildren())if(item instanceof GtkToolItem)this.configureItem(item);};
+	constructor(properties: WidgetProperties = {}) {
+		super({orientation:'horizontal','toolbar-style':'both','icon-size':'large-toolbar','button-relief':undefined,...properties});
+		// GtkToolbar's CSS node is toolbar, not a GtkBox node.
+		this.element.classList.remove('g-box');this.element.classList.add('g-toolbar');
+		this.observer=new ResizeObserver(()=>this.updateHomogeneous());this.observer.observe(this.element);this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
+	}
+	getIconSizePixels():number{
+		const size=this.getProperty<string|number>('icon-size');
+		if(typeof size==='number')return size>0?size:24;
+		return ({menu:16,'small-toolbar':16,'large-toolbar':24,button:16,dnd:32,dialog:48} as Record<string,number>)[size]??24;
+	}
+	getReliefStyle():string{return this.getProperty<string>('button-relief')??(getComputedStyle(this.element).getPropertyValue('--vgtk-toolbar-button-relief').trim()||'none');}
+	setStyle(style:'icons'|'text'|'both'|'both-horiz'):void{this.setProperty('toolbar-style',style);}
+	setIconSize(size:string|number):void{this.setProperty('icon-size',size);}
+	insert(child:GtkWidget,position:number):void{
+		this.packStart(child,child instanceof GtkToolItem?child.getExpand():Boolean(child.getProperty('hexpand')),true);this.reorderChild(child,position);
+		if(child instanceof GtkToolItem){this.itemSignals.set(child,child.connect('toolbar-reconfigured',()=>this.configureItem(child)));child.reconfigure(this);}
+		this.updateHomogeneous();
+	}
+	private configureItem(item:GtkToolItem):void{this.setChildPacking(item,item.getExpand(),true);item.reconfigure(this);this.updateHomogeneous();}
+	private updateHomogeneous():void{
+		if(!this.element.isConnected)return;
+		const vertical=this.getProperty('orientation')==='vertical',key=vertical?'minHeight':'minWidth';
+		const items=this.getChildren().filter((child):child is GtkToolItem=>child instanceof GtkToolItem&&child.getHomogeneous()&&child.getProperty('visible'));
+		let size=0;
+		for(const item of items){
+			const probe=item.element.cloneNode(true) as HTMLElement;
+			Object.assign(probe.style,{position:'absolute',visibility:'hidden',width:'max-content',height:'max-content',minWidth:'0',minHeight:'0',flex:'none'});this.element.append(probe);
+			const rect=probe.getBoundingClientRect();size=Math.max(size,Math.ceil(vertical?rect.height:rect.width));probe.remove();
+		}
+		for(const item of this.getChildren())if(item instanceof GtkToolItem){const value=items.includes(item)?size+'px':'';if(item.element.style[key]!==value)item.element.style[key]=value;}
+	}
+	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(['orientation','toolbar-style','icon-size','button-relief'].includes(name)){for(const item of this.getChildren())if(item instanceof GtkToolItem)this.configureItem(item);}}
+	override remove(child:GtkWidget):void{if(child instanceof GtkToolItem){const signal=this.itemSignals.get(child);if(signal!==undefined)child.disconnect(signal);this.itemSignals.delete(child);}super.remove(child);}
+	override dispose():void{this.observer?.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);super.dispose();}
+}
+// gtkstatusbar.c and gtk/ui/gtkstatusbar.ui.
+export class GtkStatusbar extends GtkBox {
+	private readonly contexts=new Map<string,number>();
+	private messages:{contextId:number;messageId:number;text:string}[]=[];
+	private nextContext=1;
+	private nextMessage=1;
+	private readonly messageArea:GtkBox;
+	private readonly label:GtkLabel;
+	constructor(properties:WidgetProperties={}){
+		super({orientation:'horizontal',spacing:2,'margin-start':10,'margin-end':10,'margin-top':6,'margin-bottom':6,...properties});
+		this.element.classList.remove('g-box');this.element.classList.add('g-statusbar');this.element.style.minWidth='0';
+		const frame=new GtkBin({visible:true},'frame');frame.element.style.minWidth='0';frame.element.classList.add('flat');
+		this.messageArea=new GtkBox({visible:true,spacing:4,'margin-start':4,'margin-end':4,'margin-top':4,'margin-bottom':4});
+		this.messageArea.element.style.minWidth='0';
+		this.label=new GtkLabel({visible:true,halign:'start',valign:'center',xalign:0,ellipsize:'end','single-line-mode':true});
+		this.messageArea.packStart(this.label,true,true);frame.add(this.messageArea);this.packStart(frame,true,true);
+	}
+	getMessageArea():GtkBox{return this.messageArea;}
+	getContextId(description:string):number{let id=this.contexts.get(description);if(id===undefined){id=this.nextContext++;this.contexts.set(description,id);}return id;}
+	push(contextId:number,text:string):number{const messageId=this.nextMessage++;this.messages.unshift({contextId,messageId,text});this.update('text-pushed');return messageId;}
+	pop(contextId:number):void{const i=this.messages.findIndex(msg=>msg.contextId===contextId);if(i>=0)this.messages.splice(i,1);this.update('text-popped');}
+	remove(contextId:number,messageId:number):void;
+	override remove(child:GtkWidget):void;
+	override remove(arg:GtkWidget|number,messageId?:number):void{
+		if(arg instanceof GtkWidget){super.remove(arg);return;}
+		const i=this.messages.findIndex(msg=>msg.contextId===arg&&msg.messageId===messageId);if(i===0)this.pop(arg);else if(i>0)this.messages.splice(i,1);
+	}
+	removeAll(contextId:number):void{const top=this.messages[0]?.contextId===contextId;this.messages=this.messages.filter(msg=>msg.contextId!==contextId);if(top)this.update('text-popped');}
+	private update(signal:string):void{const top=this.messages[0];this.label.setText(top?.text??'');this.emit(signal,top?.contextId??0,top?.text??'');}
+}
+// gtknotebook.c: insertion, page identity, reorder and real_remove.
+// Tab labels may contain interactive widgets; a tab is not an HTML button.
+interface NotebookTab {
+	child:GtkWidget; label:GtkWidget; element:HTMLElement;
+	reorderable:boolean; visibleSignal:number;
 }
 export class GtkNotebook extends GtkContainer {
 	private readonly tabs: HTMLElement;
 	private readonly tabStrip:HTMLElement;
 	private readonly pages: HTMLElement;
-	private readonly labels: GtkWidget[] = [];
+	private readonly records:NotebookTab[]=[];
+	private selected?:GtkWidget;
+	private syncingPage=false;
+	private destroying=false;
+	private drag?:{record:NotebookTab;pointer:number;startX:number;startY:number;active:boolean};
 	constructor(properties: WidgetProperties = {}) {
 		super({page: -1, 'show-tabs': true, ...properties}, 'notebook');
 		this.element.style.display='flex';this.element.style.flexDirection='column';
@@ -90,57 +310,174 @@ export class GtkNotebook extends GtkContainer {
 		this.tabStrip=document.createElement('div');this.tabStrip.className='g-tabs';this.tabStrip.style.display='flex';this.tabs.append(this.tabStrip);
 		this.tabs.style.flex='0 0 auto'; this.tabs.setAttribute('role','tablist');
 		this.pages = document.createElement('div'); this.pages.className = 'g-stack';
-		// gtk_notebook_measure_stack includes every visible page, even unmapped.
+		// gtk_notebook_measure_stack includes visible, unmapped pages.
 		this.pages.style.display = 'grid';
 		this.pages.style.gridTemplateAreas = '"page"';
 		this.pages.style.gridTemplateRows='minmax(0,1fr)';
 		this.pages.style.gridTemplateColumns='minmax(0,1fr)';
 		this.pages.style.flex='1 1 auto';this.pages.style.minHeight='0';this.pages.style.minWidth='0';
 		this.element.append(this.tabs,this.pages);
+		this.update();
 	}
 	protected override childHost(): HTMLElement { return this.pages; }
-	appendPage(child: GtkWidget, label: GtkWidget | string): number {
-		super.add(child);
-		const widget = typeof label === 'string' ? new GtkLabel({label, visible:true}) : label;
-		this.labels.push(widget);
-		const tab = document.createElement('button'); tab.type = 'button'; tab.className = 'g-tab'; tab.setAttribute('role','tab');
-		tab.append(widget.element); widget.showAll();
-		tab.onclick = () => this.setCurrentPage(this.labels.indexOf(widget));
-		this.tabStrip.append(tab);
-		if (this.getProperty<number>('page') < 0) this.setCurrentPage(0);
+	private record(child:GtkWidget):NotebookTab|undefined{return this.records.find(record=>record.child===child);}
+	private labelWidget(label:GtkWidget|string):GtkWidget{
+		const widget=typeof label==='string'?new GtkLabel({label,visible:true}):label;
+		if(widget.parent||widget===this)throw Error('Notebook tab label already has a parent');
+		return widget;
+	}
+	private interactive(event:Event,tab:HTMLElement):boolean{
+		const target=event.target;
+		return target instanceof Element&&target!==tab&&Boolean(target.closest('button,input,select,textarea,a,[role=button],[contenteditable=true]'));
+	}
+	private visible(child:GtkWidget):boolean{return child.getProperty<boolean>('visible');}
+	private nextVisible(index:number):GtkWidget|undefined{
+		return this.children.slice(index+1).find(child=>this.visible(child))??this.children.slice(0,index).reverse().find(child=>this.visible(child));
+	}
+	private select(child:GtkWidget|undefined):void{
+		const previous=this.selected;this.selected=child;
+		this.syncingPage=true;
+		try{this.setProperty('page',child?this.pageNum(child):-1);}finally{this.syncingPage=false;}
 		this.update();
-		return this.children.length - 1;
+		if(previous!==child&&child&&!this.destroying)this.emit('switch-page',child,this.pageNum(child));
 	}
-	setCurrentPage(index: number): void {
-		if (index < 0) index = this.children.length - 1;
-		if (index >= 0 && index < this.children.length) this.setProperty('page', index);
+	private makeTab(child:GtkWidget,label:GtkWidget):NotebookTab{
+		const tab=document.createElement('div');tab.className='g-tab';tab.setAttribute('role','tab');tab.tabIndex=-1;
+		label.parent=this;tab.append(label.element);label.showAll();
+		const record:NotebookTab={child,label,element:tab,reorderable:false,visibleSignal:0};
+		tab.addEventListener('click',event=>{
+			if(!this.interactive(event,tab)&&!this.drag?.active)this.setCurrentPage(this.pageNum(child));
+		});
+		tab.addEventListener('keydown',event=>{
+			if(event.target!==tab||this.interactive(event,tab))return;
+			const visible=this.records.filter(r=>this.visible(r.child));
+			let index=visible.indexOf(record);
+			if(event.key==='ArrowRight')index=(index+1)%visible.length;
+			else if(event.key==='ArrowLeft')index=(index+visible.length-1)%visible.length;
+			else if(event.key==='Home')index=0;
+			else if(event.key==='End')index=visible.length-1;
+			else if(event.key===' '||event.key==='Enter'){this.setCurrentPage(this.pageNum(child));event.preventDefault();return;}
+			else return;
+			if(visible[index]){this.setCurrentPage(this.pageNum(visible[index].child));visible[index].element.focus();event.preventDefault();}
+		});
+		tab.addEventListener('pointerdown',event=>{
+			if(event.button!==0||!record.reorderable||this.interactive(event,tab))return;
+			this.drag={record,pointer:event.pointerId,startX:event.clientX,startY:event.clientY,active:false};
+		});
+		tab.addEventListener('pointermove',event=>{
+			const drag=this.drag;
+			if(!drag||drag.record!==record||event.pointerId!==drag.pointer)return;
+			if(!drag.active){
+				if(Math.abs(event.clientX-drag.startX)+Math.abs(event.clientY-drag.startY)<8)return;
+				drag.active=true;tab.setPointerCapture(event.pointerId);this.setCurrentPage(this.pageNum(child));
+			}
+			const others=this.records.filter(r=>r!==record&&this.visible(r.child));
+			const target=others.find(r=>event.clientX<r.element.getBoundingClientRect().left+r.element.getBoundingClientRect().width/2);
+			let position=target?this.records.indexOf(target):this.records.length;
+			if(position>this.records.indexOf(record))position--;
+			this.reorderChild(child,position);event.preventDefault();
+		});
+		const finish=(event:PointerEvent)=>{
+			const drag=this.drag;if(drag?.record!==record||drag.pointer!==event.pointerId)return;
+			// Keep the active flag until the synthetic click from this pointerup.
+			if(drag.active){event.preventDefault();setTimeout(()=>{if(this.drag===drag)this.drag=undefined;},0);}
+			else this.drag=undefined;
+		};
+		tab.addEventListener('pointerup',finish);tab.addEventListener('pointercancel',finish);tab.addEventListener('lostpointercapture',finish);
+		record.visibleSignal=child.connect('notify::visible',()=>{
+			if(this.selected===child&&!this.visible(child))this.select(this.nextVisible(this.pageNum(child)));
+			else if(!this.selected&&this.visible(child))this.select(child);
+			else this.update();
+		});
+		return record;
 	}
-	private update(): void {
-		const index = this.getProperty<number>('page');
-		this.tabs.hidden = !this.getProperty('show-tabs');
-		for (const [i, child] of this.children.entries()) {
-			child.element.style.gridArea = 'page';
-			child.element.style.visibility = i === index ? '' : 'hidden';
-			child.element.toggleAttribute('inert', i !== index);
-			child.element.setAttribute('aria-hidden', String(i !== index));
-			this.tabStrip.children[i]?.classList.toggle('checked', i === index);
-			this.tabStrip.children[i]?.setAttribute('aria-selected', String(i === index));
+	appendPage(child: GtkWidget, label: GtkWidget | string): number {return this.insertPage(child,label,-1);}
+	insertPage(child:GtkWidget,label:GtkWidget|string,position:number):number{
+		const widget=this.labelWidget(label);
+		if(widget===child)throw Error('Notebook page cannot be its own tab label');
+		position=position<0||position>this.children.length?this.children.length:Math.trunc(position);
+		super.add(child);
+		this.children.splice(this.children.length-1,1);this.children.splice(position,0,child);
+		const record=this.makeTab(child,widget);
+		this.records.splice(position,0,record);
+		this.tabStrip.insertBefore(record.element,this.tabStrip.children[position]??null);
+		this.pages.insertBefore(child.element,this.pages.children[position]??null);
+		this.emit('page-added',child,position);
+		this.select(this.selected??(this.visible(child)?child:undefined));
+		return position;
+	}
+	getCurrentPage():number{return this.selected?this.pageNum(this.selected):-1;}
+	getNPages():number{return this.children.length;}
+	getNthPage(index:number):GtkWidget|undefined{return this.children[index<0?this.children.length-1:index];}
+	pageNum(child:GtkWidget):number{return this.children.indexOf(child);}
+	setCurrentPage(index:number):void {
+		const child=this.getNthPage(index);
+		if(child&&this.visible(child))this.select(child);
+	}
+	setTabReorderable(child:GtkWidget,reorderable:boolean):void{
+		const record=this.record(child);if(!record)return;
+		record.reorderable=Boolean(reorderable);record.element.toggleAttribute('data-reorderable',record.reorderable);
+	}
+	getTabReorderable(child:GtkWidget):boolean{return this.record(child)?.reorderable??false;}
+	getTabLabel(child:GtkWidget):GtkWidget|undefined{return this.record(child)?.label;}
+	setTabLabel(child:GtkWidget,label:GtkWidget|string):void{
+		const record=this.record(child);if(!record||record.label===label)return;
+		const widget=this.labelWidget(label);if(widget===child)throw Error('Notebook page cannot be its own tab label');
+		record.label.parent=undefined;record.label.element.remove();
+		record.label=widget;widget.parent=this;record.element.append(widget.element);widget.showAll();this.queueResize();
+	}
+	reorderChild(child:GtkWidget,position:number):void{
+		const index=this.pageNum(child);if(index<0)return;
+		position=position<0||position>=this.children.length?this.children.length-1:Math.trunc(position);
+		if(index===position)return;
+		const [record]=this.records.splice(index,1);this.records.splice(position,0,record);
+		this.children.splice(index,1);this.children.splice(position,0,child);
+		const next=this.records[position+1];
+		this.tabStrip.insertBefore(record.element,next?.element??null);
+		this.pages.insertBefore(child.element,next?.child.element??null);
+		this.select(this.selected);this.emit('page-reordered',child,position);this.queueResize();
+	}
+	private update():void{
+		this.tabs.hidden=!this.getProperty('show-tabs');
+		for(const record of this.records){
+			const {child,element:tab}=record,active=this.selected===child;
+			child.element.style.gridArea='page';
+			child.element.style.visibility=active?'':'hidden';
+			child.element.toggleAttribute('inert',!active||!child.getProperty('sensitive'));
+			child.element.setAttribute('aria-hidden',String(!active));
+			tab.hidden=!this.visible(child);
+			tab.classList.toggle('checked',active);tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;
 		}
 	}
-	protected override propertyChanged(name: string, value: unknown): void {
+	protected override propertyChanged(name:string,value:unknown):void{
 		super.propertyChanged(name,value);
-		if (name === 'page' || name === 'show-tabs') this.update();
-		if (name === 'page') this.emit('switch-page', this.children[Number(value)], Number(value));
+		if(name==='page'&&!this.syncingPage){
+			const child=this.getNthPage(Number(value));this.select(child&&this.visible(child)?child:this.selected);
+		}else if(name==='show-tabs')this.update();
 	}
-	override remove(child: GtkWidget): void {
-		const index = this.children.indexOf(child);
-		if (index < 0) return;
-		child.element.style.gridArea = ''; child.element.style.visibility = '';
-		child.element.removeAttribute('inert'); child.element.removeAttribute('aria-hidden');
-		this.labels[index]?.destroy(); this.labels.splice(index,1); this.tabStrip.children[index]?.remove();
+	removePage(position:number):void{const child=this.getNthPage(position);if(child)this.remove(child);}
+	override remove(child:GtkWidget):void{
+		const index=this.pageNum(child);
+		if(index<0){
+			const record=this.records.find(r=>r.label===child);
+			if(record)this.setTabLabel(record.child,'');
+			return;
+		}
+		const [record]=this.records.splice(index,1);
+		const selected=this.selected===child?(this.destroying?undefined:this.nextVisible(index)):this.selected;
+		child.disconnect(record.visibleSignal);
+		child.element.style.removeProperty('grid-area');child.element.style.removeProperty('visibility');
+		child.element.toggleAttribute('inert',!child.getProperty('sensitive'));child.element.removeAttribute('aria-hidden');
+		record.label.parent=undefined;record.label.element.remove();record.element.remove();
+		if(this.drag?.record===record)this.drag=undefined;
 		super.remove(child);
-		if (this.getProperty<number>('page') >= this.children.length) this.setProperty('page', this.children.length-1);
-		this.update();
+		this.select(selected);this.emit('page-removed',child,index);
+	}
+	override showAll():void{super.showAll();for(const {label} of this.records)label.showAll();}
+	override destroy():void{
+		this.destroying=true;
+		const labels=this.records.map(r=>r.label);super.destroy();
+		for(const label of labels)label.destroy();
 	}
 }
 export class GtkDrawingArea extends GtkWidget {

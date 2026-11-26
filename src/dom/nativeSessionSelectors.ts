@@ -1,0 +1,6 @@
+// Global renderer selectors are independent of individual port opt-ins.
+// Keep the default URL unchanged and allow only supported selector values.
+export function forwardGlobalNativeSelectors(pageQuery:URLSearchParams,sessionQuery:URLSearchParams):void{
+	const text=pageQuery.get('vgtk-text');
+	if(text==='js'||text==='wasm')sessionQuery.set('vgtk-text',text);
+}
