@@ -61,7 +61,7 @@ test('settings descriptor forwards upstream center and icon hints without changi
 	});
 	assert.deepEqual(options, [{
 		title: 'Notifications', iconName: 'org.xfce.notification',
-		position: 'center', width: 550, height: 600, resizable: true,
+		position: 'center-on-parent', width: 550, height: 600, resizable: true,
 	}]);
 	await worker.dispose();
 	assert.equal(disconnected, true);

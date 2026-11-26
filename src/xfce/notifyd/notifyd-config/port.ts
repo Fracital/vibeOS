@@ -13,9 +13,9 @@ export const port: NativePortDescriptor = {
 	async start(host, context) {
 		const worker = await createConfigWorker(context);
 		try {
-			// Upstream Glade: center-on-parent (center with no transient parent),
+			// Upstream Glade: center-on-parent (NONE with no mapped transient parent),
 			// org.xfce.notification icon, and the unmodified default size.
-			const options = { title: 'Notifications', iconName: 'org.xfce.notification', position: 'center', width: 550, height: 600, resizable: true } as const;
+			const options = { title: 'Notifications', iconName: 'org.xfce.notification', position: 'center-on-parent', width: 550, height: 600, resizable: true } as const;
 			await host.openView(options);
 			return { receive: message => worker.receive(message), dispose: async () => { await worker.dispose?.(); } };
 		} catch (error) {
