@@ -17,7 +17,7 @@ async function serve(root){
  await new Promise(r=>s.listen(0,'127.0.0.1',r));return {url:'http://127.0.0.1:'+s.address().port+'/',close:()=>s.close()};
 }
 async function freePort(){const s=netServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));if(p===9357||p===4321)return freePort();return p;}
-const ref=await serve('/home/dev/src/vibeos/.parity/ref-aefc3ef'),candidate=await serve(resolve('dist'));
+const ref=await serve('/home/dev/src/vibeos/.parity/ref-aefc3ef'),candidate=await serve(resolve(process.env.BLOCK_CANDIDATE_ROOT||'dist'));
 let browser,tab;
 const errors=[];
 const expr='document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")';
@@ -33,16 +33,21 @@ const capture=async(name,url)=>{
  const deadline=Date.now()+40000;let bounds;
  while(Date.now()<deadline){bounds=await tab.eval('(()=>{const w='+wexpr+';const c=w?.querySelector(".vo-gtk-holder");if(!c)return null;const r=w.querySelector(".vo-titlebar").getBoundingClientRect();const b=w.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,bounds:[b.x,b.y,b.width,b.height]};})()');if(bounds)break;await pause(250);}
  if(!bounds)throw Error('terminal missing');
- await tab.resize?.();await pause(400);await tab.focus?.();await tab.click(bounds.x,bounds.y);
+ await tab.resize?.();await pause(400);await tab.focus?.();await tab.click(bounds.x,bounds.y);await tab.resize?.();await pause(400);
  const since=Date.now();let shot,previous,stable=false,diagnostic;
  const cropEqual=(a,b)=>{if(!a||!b)return false;const x0=Math.round(bounds.bounds[0]*dpr),y0=Math.round(bounds.bounds[1]*dpr),x1=Math.round((bounds.bounds[0]+bounds.bounds[2])*dpr),y1=Math.round((bounds.bounds[1]+bounds.bounds[3])*dpr);if(a.width!==b.width||a.height!==b.height||x1>a.width||y1>a.height)return false;for(let y=y0;y<y1;y++)if(!a.data.subarray((y*a.width+x0)*4,(y*a.width+x1)*4).equals(b.data.subarray((y*b.width+x0)*4,(y*b.width+x1)*4)))return false;return true;};
  for(let i=0;i<20;i++){
   await pause(300);
   diagnostic=await tab.eval(`(()=>{const w=${wexpr};const f=document.querySelector("iframe.vo-native-session-frame");const e=document.activeElement;return {focus:e?.className,focusOwner:e?.closest(".vo-window")?.querySelector(".vo-window-title")?.textContent??null,ownerMatches:!!w?.contains(e),documentFocus:document.hasFocus(),active:w?.classList.contains("vo-active"),animations:document.getAnimations().length+(f?.contentDocument?.getAnimations().length??0),ratio:devicePixelRatio,viewport:[innerWidth,innerHeight]};})()`);
+  if(diagnostic.ratio!==dpr||diagnostic.viewport[0]!==width||diagnostic.viewport[1]!==height){
+   await tab.resize?.();previous=undefined;continue;
+  }
   shot=await tab.shot();const current=decodePng(shot);
+  if(current.width!==width*dpr||current.height!==height*dpr){await tab.resize?.();previous=undefined;continue;}
   if(!diagnostic.animations&&cropEqual(previous,current)){stable=true;break;}previous=current;
  }
- diagnostic.settleMs=Date.now()-since;diagnostic.stable=stable;diagnostic.strict=stable&&diagnostic.ownerMatches&&diagnostic.documentFocus&&diagnostic.active&&diagnostic.animations===0;
+ diagnostic.settleMs=Date.now()-since;diagnostic.stable=stable;diagnostic.strict=stable&&diagnostic.ratio===dpr&&diagnostic.viewport[0]===width&&diagnostic.viewport[1]===height&&diagnostic.ownerMatches&&diagnostic.documentFocus&&diagnostic.active&&diagnostic.animations===0;
+ if(!shot)throw Error('no screenshot with requested viewport');
  writeFileSync(join(dir,engine+'-'+dpr+'-'+name+'.png'),shot);
  console.log(name,JSON.stringify({bounds,diagnostic}));
  return {image:decodePng(shot),bounds:bounds.bounds,diagnostic};
@@ -61,9 +66,14 @@ try{
  const b=await capture('candidate',candidate.url);
  const result={engine,dpr,rgba:diff(a.image,b.image),refBounds:a.bounds,candidateBounds:b.bounds,refDiagnostic:a.diagnostic,candidateDiagnostic:b.diagnostic,errors};
  console.log('RGBA',JSON.stringify(result));writeFileSync(join(dir,engine+'-'+dpr+'.json'),JSON.stringify(result,null,2));
+ if(!result.rgba.exact||!a.diagnostic.strict||!b.diagnostic.strict)process.exitCode=1;
  }else{await boot(candidate.url);}
- if(dpr===1){
- const smoke=await tab.eval(`(async()=>{const s=${frame};const out=[];const run=async argv=>{try{const r=await s.spawnCapture(argv);const d=new TextDecoder();const result={argv,status:r.status,stdout:d.decode(r.stdout),stderr:d.decode(r.stderr)};out.push(result);return result;}catch(e){out.push({argv,error:String(e)});}};for(const name of ["lsblk","blkid","fdisk","sfdisk","losetup","mount","umount"])await run(["/usr/bin/"+name,"--version"]);await run(["/bin/node","-e",${JSON.stringify('require("node:fs").writeFileSync("/home/user/block-test.img",new Uint8Array(1048576))')}]);await run(["/usr/bin/losetup","-f","--show","/home/user/block-test.img"]);await run(["/usr/bin/lsblk","-b","-J"]);await run(["/bin/node","-e",${JSON.stringify('const f=require("node:fs");const fd=f.openSync("/dev/loop0","r+");f.writeSync(fd,Uint8Array.from([65,66,67,68]),0,4,0);f.fsyncSync(fd);f.closeSync(fd);console.log(Array.from(f.readFileSync("/home/user/block-test.img").slice(0,4)).join(","));')}]);await run(["/bin/busybox","head","-c","4","/dev/loop0"]);await run(["/bin/cat","/proc/partitions"]);await run(["/bin/cat","/sys/block/loop0/size"]);out.push({snapshot:window.vibeosNativeHost.blockSnapshot()});await run(["/usr/bin/losetup","-d","/dev/loop0"]);return out;})()`);
- console.log('SMOKE',JSON.stringify(smoke));console.log('SMOKE_STATUS',JSON.stringify(smoke.filter(x=>x.argv).map(x=>({argv:x.argv.slice(0,2),status:x.status,error:x.error,stdout:x.stdout?.slice(0,100)}))));writeFileSync(join(dir,engine+(process.env.BLOCK_SMOKE_ONLY==='1'?'-native-head':'')+'-smoke.json'),JSON.stringify(smoke,null,2));}
+ if(dpr===1&&process.env.BLOCK_SKIP_SMOKE!=='1'){
+ const smoke=await tab.eval(`(async()=>{const s=${frame};const out=[];const run=async argv=>{try{const r=await s.spawnCapture(argv);const d=new TextDecoder();const result={argv,status:r.status,stdout:d.decode(r.stdout),stderr:d.decode(r.stderr)};out.push(result);return result;}catch(e){out.push({argv,error:String(e)});}};for(const name of ["lsblk","blkid","fdisk","sfdisk","losetup","mount","umount"])await run(["/usr/bin/"+name,"--version"]);await run(["/bin/node","-e",${JSON.stringify('require("node:fs").writeFileSync("/home/user/block-test.img",new Uint8Array(1048576))')}]);await run(["/usr/bin/losetup","-f","--show","/home/user/block-test.img"]);await run(["/usr/bin/lsblk","-b","-J"]);await run(["/bin/node","-e",${JSON.stringify('const f=require("node:fs");const fd=f.openSync("/dev/loop0","r+");f.writeSync(fd,Uint8Array.from([65,66,67,68]),0,4,0);f.fsyncSync(fd);f.closeSync(fd);console.log(Array.from(f.readFileSync("/home/user/block-test.img").slice(0,4)).join(","));')}]);await run(["/bin/busybox","head","-c","4","/dev/loop0"]);await run(["/bin/busybox","stat","/dev/loop0"]);await run(["/bin/cat","/proc/partitions"]);await run(["/bin/cat","/sys/block/loop0/size"]);out.push({snapshot:window.vibeosNativeHost.blockSnapshot()});await run(["/usr/bin/losetup","-d","/dev/loop0"]);return out;})()`);
+ console.log('SMOKE',JSON.stringify(smoke));console.log('SMOKE_STATUS',JSON.stringify(smoke.filter(x=>x.argv).map(x=>({argv:x.argv.slice(0,2),status:x.status,error:x.error,stdout:x.stdout?.slice(0,100)}))));writeFileSync(join(dir,engine+(process.env.BLOCK_SMOKE_ONLY==='1'?'-native-head':'')+'-smoke.json'),JSON.stringify(smoke,null,2));
+ const head=smoke.find(r=>r.argv?.[0]==='/bin/busybox'&&r.argv?.[1]==='head');
+ const stat=smoke.find(r=>r.argv?.[0]==='/bin/busybox'&&r.argv?.[1]==='stat');
+ const checks={head:head?.status===0&&head.stdout==='ABCD',stat:stat?.status===0&&/block special file/i.test(stat.stdout)&&/Device type:\s*7[,:]0/i.test(stat.stdout),commands:smoke.filter(r=>r.argv).every(r=>r.status===0)};
+ console.log('ASSERTIONS',JSON.stringify(checks));if(!Object.values(checks).every(Boolean))process.exitCode=1;}
 }catch(e){console.error(e.stack);process.exitCode=1;try{if(tab)writeFileSync(join(dir,engine+'-'+dpr+'-failure.png'),await tab.shot());}catch{}}
 finally{await tab?.close();await (browser?.close?.()??browser?.stop?.());ref.close();candidate.close();}
