@@ -111,9 +111,12 @@ native-candidate-dialogs,matrix-14debcc-diffs}/.
 Window list consumes PlatformServices.windowState (8931eb7) when installed,
 including authoritative stacking index, skipPager, shaded, minimized and
 workspace; changes refresh both window icons and menu. The old WindowList
-remains the base identity/title/icon source. Workspace-group capabilities
-and add/remove operations, minimized icon saturation and live provider
-verification remain outstanding. windowlist_populate is still not done.
+remains the base identity/title/icon source. The group-aware menu, action
+validation, explicit workspace activation and removal confirmation are
+translated. The real group capability provider is not installed yet;
+Broadway's frozen Xfw dummy manager has no create/remove capabilities.
+Minimized icon saturation and live provider verification remain outstanding.
+windowlist_populate is still not done.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
 then backdrop manager/cycler, file utils and other definitions in the source
@@ -139,7 +142,7 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 64 | `windowlist_populate` | not done |  |
+| 64 | `windowlist_populate` | not done | windowlist.ts: group-aware population, last-workspace action validation and confirmation; shared group provider and minimized icon pixels pending |
 | 113 | `windowlist_show_setting_changed` | done | windowlist.ts: WindowListMenu.showSettingChanged |
 | 118 | `windowlist_init` | done | windowlist.ts: WindowListMenu.init |
 | 129 | `windowlist_cleanup` | done | windowlist.ts: WindowListMenu.cleanup |

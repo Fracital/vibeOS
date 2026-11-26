@@ -1,7 +1,7 @@
 // xfdesktop src/windowlist.c, 37729c47; libxfce4windowing 4.20.7,
 // libxfce4windowingui/xfw-window-list-menu.c, populate_window_list_menu.
 // SPDX-License-Identifier: GPL-2.0-or-later
-import type { WindowList, WindowInfo } from '../../vgtk/platform/types.ts';
+import type { WindowList, WindowInfo, WorkspaceInfo } from '../../vgtk/platform/types.ts';
 import type { XfconfChannel } from '../../vgtk/platform/index.ts';
 import { stackedWindows, type WindowStateProvider } from './window-state.ts';
 import type { MenuItem } from './messages.ts';
@@ -66,45 +66,136 @@ export function windowlistPopulate(menu: MenuItem[] | null, windows: MenuItem[],
 type Settings = ReturnType<typeof windowListSettings>;
 type WindowMetadata = WindowInfo & { skipPager?: boolean; shaded?: boolean };
 
-export function buildWindowListMenu(service: Pick<WindowList, 'list' | 'listWorkspaces' | 'getWorkspace'>, settings: Settings, provider?: WindowStateProvider): MenuItem[] {
+// Optional Xfw group capability seam. The Broadway reference has a dummy
+// manager with no create/remove capability. Never infer capability from a
+// workspace count or mutate the guest's xfconf behind the WM's back.
+export interface WorkspaceGroupInfo {
+	id: string;
+	workspaceIds: readonly number[];
+	activeWorkspace: number | null;
+	canCreate: boolean;
+	removableWorkspaceIds: readonly number[];
+}
+
+export interface WorkspaceGroupProvider {
+	listGroups(): readonly WorkspaceGroupInfo[];
+	createWorkspace(groupId: string): Promise<void>;
+	removeWorkspace(groupId: string, workspaceId: number): Promise<void>;
+	subscribe(callback: () => void): () => void;
+}
+
+export function workspaceGroupProvider(services: { windows: WindowList } & { workspaceGroups?: WorkspaceGroupProvider }): WorkspaceGroupProvider | undefined {
+	return services.workspaceGroups;
+}
+
+export interface WorkspaceRemoval {
+	title: string;
+	primary: string;
+	secondary?: string;
+}
+
+export function workspaceRemovalPrompt(workspace: WorkspaceInfo, active?: WorkspaceInfo): WorkspaceRemoval {
+	const name = (item: WorkspaceInfo) => item.name ? "'" + item.name + "'" : String(item.id);
+	return {
+		title: 'Remove Workspace',
+		primary: 'Do you really want to remove workspace ' + name(workspace) + '?',
+		secondary: active ? 'You are currently on workspace ' + name(active) + '.' : undefined,
+	};
+}
+
+export function workspaceActionTarget(groups: WorkspaceGroupProvider | undefined, action: string): { group: WorkspaceGroupInfo; workspaceId?: number } | undefined {
+	if (!groups) return undefined;
+	const parts = action.split(':');
+	if (parts.length !== 2 && parts.length !== 3) return undefined;
+	let id: string;
+	try { id = decodeURIComponent(parts[1]); } catch { return undefined; }
+	const group = groups.listGroups().find(group => group.id === id);
+	if (!group) return undefined;
+	if (parts[0] === 'workspace-add' && parts.length === 2 && group.canCreate) return { group };
+	if (parts[0] !== 'workspace-remove' || parts.length !== 3 || !/^\d+$/.test(parts[2])) return undefined;
+	const workspaceId = Number(parts[2]);
+	if (group.workspaceIds.length <= 1 || group.workspaceIds.at(-1) !== workspaceId
+		|| !group.removableWorkspaceIds.includes(workspaceId)) return undefined;
+	return { group, workspaceId };
+}
+
+export async function activateWindowListItem(service: Pick<WindowList, 'list' | 'activateWorkspace' | 'activate'>, id: string, provider?: WindowStateProvider): Promise<void> {
+	const window = stackedWindows(service.list(), provider).find(window => window.id === id);
+	if (!window) return;
+	if (!window.sticky && window.workspace >= 0) await service.activateWorkspace(window.workspace);
+	await service.activate(window.id);
+}
+
+export function buildWindowListMenu(
+	service: Pick<WindowList, 'list' | 'listWorkspaces' | 'getWorkspace'>,
+	settings: Settings,
+	provider?: WindowStateProvider,
+	groups?: WorkspaceGroupProvider,
+	icons?: { add?: string; remove?: string },
+): MenuItem[] {
 	if (!settings.show) return [];
 	const menu: MenuItem[] = [];
-	const active = service.getWorkspace();
+	const workspaces = service.listWorkspaces();
+	const groupList = groups?.listGroups() ?? [{
+		id: '', workspaceIds: workspaces.map(workspace => workspace.id), activeWorkspace: service.getWorkspace(),
+		canCreate: false, removableWorkspaceIds: [],
+	}];
 	const windows: readonly WindowMetadata[] = stackedWindows(service.list(), provider);
-	const urgent: MenuItem[] = [];
 	const windowItem = (win: WindowMetadata): MenuItem => {
 		const title = win.title || '(Unnamed window)';
 		const label = win.active ? title : win.shaded ? '=' + title + '=' : win.minimized ? '[' + title + ']' : title;
 		return { kind: 'item', label, action: 'window:' + win.id,
 			url: settings.icons ? win.icon : undefined, bold: win.active, italic: win.active };
 	};
-	// The current host exposes one workspace group. Workspace actions require
-	// real capabilities and create/remove operations from WindowList.
-	for (const workspace of service.listWorkspaces()) {
-		const visible = settings.all || workspace.id === active;
-		let target = menu;
-		if (visible && (settings.names || settings.submenus)) {
-			const header: MenuItem = { kind: settings.submenus ? 'submenu' : 'item',
-				label: workspace.name || 'Workspace ' + (workspace.id + 1),
-				bold: workspace.id === active, italic: workspace.id !== active };
-			if (settings.submenus) {
-				header.children = [];
-				target = header.children;
-			} else {
-				header.action = 'workspace:' + workspace.id;
-				header.center = true;
+	for (const group of groupList) {
+		const active = group.activeWorkspace;
+		const urgent: MenuItem[] = [];
+		const groupWorkspaces = group.workspaceIds.flatMap(id => {
+			const workspace = workspaces.find(workspace => workspace.id === id);
+			return workspace ? [workspace] : [];
+		});
+		for (const workspace of groupWorkspaces) {
+			const visible = settings.all || workspace.id === active;
+			let target = menu;
+			if (visible && (settings.names || settings.submenus)) {
+				const header: MenuItem = { kind: settings.submenus ? 'submenu' : 'item',
+					label: workspace.name || 'Group ' + (groupList.indexOf(group) + 1) + ', Workspace ' + (workspace.id + 1),
+					bold: workspace.id === active, italic: workspace.id !== active };
+				if (settings.submenus) {
+					header.children = [];
+					target = header.children;
+				} else {
+					header.action = 'workspace:' + workspace.id;
+					header.center = true;
+				}
+				menu.push(header);
 			}
-			menu.push(header);
+			for (const win of windows) {
+				if (win.skipTaskbar || win.skipPager) continue;
+				// Sticky windows belong to their group; unknown workspace (-1)
+				// is the shared WindowList's pinned sentinel.
+				if (win.workspace !== workspace.id && !(win.sticky
+					&& (win.workspace < 0 ? groupList.length === 1 : group.workspaceIds.includes(win.workspace))
+					&& (!settings.stickyOnce || workspace.id === active))) continue;
+				if (visible) target.push(windowItem(win));
+				if (settings.urgent && win.urgent && workspace.id !== active && !win.sticky) urgent.push(windowItem(win));
+			}
 		}
-		for (const win of windows) {
-			if (win.skipTaskbar || win.skipPager) continue;
-			if (win.workspace !== workspace.id && !(win.sticky && (!settings.stickyOnce || workspace.id === active))) continue;
-			if (visible) target.push(windowItem(win));
-			if (settings.urgent && win.urgent && workspace.id !== active && !win.sticky) urgent.push(windowItem(win));
+		if (urgent.length) menu.push({ kind: 'separator' }, { kind: 'item', label: 'Urgent Windows', sensitive: false, center: true }, ...urgent);
+		if (settings.workspaceActions) {
+			const last = groupWorkspaces.at(-1);
+			const canRemove = last !== undefined && group.removableWorkspaceIds.includes(last.id);
+			if (group.canCreate || canRemove) menu.push({ kind: 'separator' });
+			if (group.canCreate) menu.push({
+				kind: 'item', label: 'Add Workspace', action: 'workspace-add:' + encodeURIComponent(group.id),
+				url: settings.icons ? icons?.add : undefined,
+			});
+			if (canRemove && last) menu.push({
+				kind: 'item', label: last.name ? 'Remove Workspace "' + last.name + '"' : 'Remove Workspace ' + groupWorkspaces.length,
+				action: 'workspace-remove:' + encodeURIComponent(group.id) + ':' + last.id,
+				sensitive: groupWorkspaces.length > 1, url: settings.icons ? icons?.remove : undefined,
+			});
 		}
-	}
-	if (urgent.length) {
-		menu.push({ kind: 'separator' }, { kind: 'item', label: 'Urgent Windows', sensitive: false, center: true }, ...urgent);
 	}
 	return menu;
 }

@@ -749,7 +749,7 @@ test('desktop menu lifecycle matches show and icon setting resets and lazy Garco
 	assert.equal(disconnected, 1); assert.equal(unsubscribed, 1);
 });
 
-import { WindowListMenu, windowlistPopulate } from './windowlist.ts';
+import { WindowListMenu, windowlistPopulate, workspaceActionTarget, workspaceRemovalPrompt, activateWindowListItem } from './windowlist.ts';
 
 test('window list lifecycle resets visibility and disconnects only its own channel', () => {
 	let handler, disconnects = 0, updates = 0;
@@ -1109,4 +1109,27 @@ test('file enumeration failure preserves existing rows and thumbnail leases', as
 	assert.deepEqual(releases, []);
 	model.dispose();
 	assert.deepEqual(releases, [path]);
+});
+
+test('workspace actions use explicit group capabilities, last workspace and confirmation', async () => {
+	const workspaces = [{ id:0,name:'One' }, { id:1,name:'Two' }, { id:2,name:'Three' }];
+	const group = { id:'group:one', workspaceIds:[0,1], activeWorkspace:0, canCreate:true, removableWorkspaceIds:[1] };
+	const calls = [];
+	const groups = { listGroups: () => [group, { id:'second', workspaceIds:[2], activeWorkspace:2, canCreate:false, removableWorkspaceIds:[2] }],
+		createWorkspace: async id => calls.push(['create',id]), removeWorkspace: async (id,ws) => calls.push(['remove',id,ws]) };
+	const service = { list:()=>[], listWorkspaces:()=>workspaces, getWorkspace:()=>0 };
+	const settings = windowListSettings((_,fallback)=>fallback);
+	assert.equal(buildWindowListMenu(service,settings).some(item=>item.action?.startsWith('workspace-add:')),false);
+	const menu = buildWindowListMenu(service,settings,undefined,groups,{add:'add.png',remove:'remove.png'});
+	assert.equal(menu.find(item=>item.action==='workspace-add:group%3Aone').url,'add.png');
+	assert.equal(menu.find(item=>item.action==='workspace-remove:group%3Aone:1').label,'Remove Workspace "Two"');
+	assert.equal(menu.find(item=>item.action==='workspace-remove:second:2').sensitive,false);
+	assert.equal(workspaceActionTarget(groups,'workspace-remove:second:2'),undefined);
+	assert.equal(workspaceActionTarget(groups,'workspace-remove:group%3Aone:0'),undefined);
+	assert.equal(workspaceActionTarget(groups,'workspace-remove:group%3Aone:1').workspaceId,1);
+	assert.deepEqual(workspaceRemovalPrompt(workspaces[1],workspaces[0]),{title:'Remove Workspace',primary:"Do you really want to remove workspace 'Two'?",secondary:"You are currently on workspace 'One'."});
+	assert.equal(buildWindowListMenu(service,{...settings,workspaceActions:false},undefined,groups).some(item=>item.action?.startsWith('workspace-add:')),false);
+	const windows = { list:()=>[{id:'x',workspace:1,sticky:false},{id:'y',workspace:0,sticky:true}], activateWorkspace:async id=>calls.push(['workspace',id]),activate:async id=>calls.push(['window',id]) };
+	await activateWindowListItem(windows,'x'); await activateWindowListItem(windows,'y'); await activateWindowListItem(windows,'missing');
+	assert.deepEqual(calls,[['workspace',1],['window','x'],['window','y']]);
 });

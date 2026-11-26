@@ -556,6 +556,11 @@ export class XfdesktopView implements ViewProgram {
 				this.promptName(title, name, value => this.send('desktop-action', { ...intent, value }), icon);
 				break;
 			}
+			case 'desktop-confirm-workspace': {
+				const { intent, title, primary, secondary } = message.payload as unknown as { intent: ActionIntent; title: string; primary: string; secondary?: string };
+				this.confirmWorkspaceRemoval(title, primary, secondary, () => this.send('desktop-action', { ...intent, value: 'confirmed' }));
+				break;
+			}
 			case 'desktop-error': this.showError(message.payload as string | { title: string; primary: string; secondary: string; icon?: string }); break;
 		}
 	}
@@ -670,6 +675,29 @@ export class XfdesktopView implements ViewProgram {
 		entry.grabFocus();
 		const dot = prefill.lastIndexOf('.');
 		entry.input.setSelectionRange(0, dot > 0 ? dot : prefill.length);
+	}
+
+	// libxfce4windowingui remove_workspace: remove only on GTK_RESPONSE_ACCEPT.
+	private confirmWorkspaceRemoval(title: string, primary: string, secondary: string | undefined, onAccept: () => void): void {
+		const dialog = new GtkDialog({ title });
+		const box = dialog.getContentArea();
+		for (const edge of ['start', 'end', 'top', 'bottom']) box.setProperty('margin-' + edge, 8);
+		const label = new GtkLabel({ label: primary, visible: true });
+		label.element.style.fontWeight = 'bold';
+		box.add(label);
+		if (secondary !== undefined) box.add(new GtkLabel({ label: '\n' + secondary, visible: true }));
+		dialog.addButton('Remove', -3);
+		dialog.addButton('Cancel', -6);
+		dialog.connect('response', (_, response) => {
+			if (this.dialog === dialog) {
+				this.dialog = undefined;
+				this.dialogUnmount?.();
+				this.dialogUnmount = undefined;
+			}
+			dialog.destroy();
+			if (response === -3) onAccept();
+		});
+		this.mountDialog(dialog);
 	}
 
 	private showError(message: string | { title: string; primary: string; secondary: string; icon?: string }): void {

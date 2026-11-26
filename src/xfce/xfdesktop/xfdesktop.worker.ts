@@ -19,7 +19,7 @@ import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } f
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
 import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
-import { WindowListMenu } from './windowlist.ts';
+import { WindowListMenu, activateWindowListItem, workspaceGroupProvider, workspaceActionTarget, workspaceRemovalPrompt } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
 import { handleOption, parseRemoteOptions } from './options.ts';
 import type { Rgba } from './backdrop/types.ts';
@@ -166,6 +166,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.cleanups.push(this.services.display.subscribe(() => this.queueRefresh()));
 		const provider = windowStateProvider(this.services);
 		if (provider) this.cleanups.push(provider.subscribe(() => { this.queueMenu(); this.queueRefresh(); }));
+		const groups = workspaceGroupProvider(this.services);
+		if (groups) this.cleanups.push(groups.subscribe(() => this.queueMenu()));
 		this.cleanups.push(this.services.icons.subscribe(() => {
 			this.fileModel?.scheduleReload();
 			this.queueMenu();
@@ -477,13 +479,28 @@ export class XfdesktopWorker implements WorkerProgram {
 			if (entry) await this.services.launcher.launch(entry);
 			return;
 		}
+		if (intent.action.startsWith('workspace-add:') || intent.action.startsWith('workspace-remove:')) {
+			const groups = workspaceGroupProvider(this.services);
+			const target = workspaceActionTarget(groups, intent.action);
+			if (!groups || !target) return;
+			if (target.workspaceId === undefined) await groups.createWorkspace(target.group.id);
+			else if (intent.value === 'confirmed') await groups.removeWorkspace(target.group.id, target.workspaceId);
+			else {
+				const workspaces = this.services.windows.listWorkspaces();
+				const workspace = workspaces.find(item => item.id === target.workspaceId);
+				if (!workspace) return;
+				const active = workspaces.find(item => item.id === target.group.activeWorkspace);
+				this.context.send('desktop-confirm-workspace', message({ intent, ...workspaceRemovalPrompt(workspace, active) }));
+			}
+			return;
+		}
 		if (intent.action.startsWith('workspace:')) {
 			const id = Number(intent.action.slice('workspace:'.length));
 			if (this.services.windows.listWorkspaces().some(workspace => workspace.id === id)) await this.services.windows.activateWorkspace(id);
 			return;
 		}
 		if (intent.action.startsWith('window:')) {
-			await this.services.windows.activate(intent.action.slice('window:'.length));
+			await activateWindowListItem(this.services.windows, intent.action.slice('window:'.length), windowStateProvider(this.services));
 			return;
 		}
 		const state = this.states.get(intent.monitorId) ?? [...this.states.values()][0];

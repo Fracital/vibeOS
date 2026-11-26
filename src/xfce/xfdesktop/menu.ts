@@ -4,7 +4,7 @@
 // Root menus are prepared in the worker and displayed synchronously by the view.
 // Deferred: custom ThunarX providers, MIME app lists.
 import type { DesktopEntry, MenuNode, MenuTree, PlatformServices, Garcon, XfconfChannel } from '../../vgtk/platform/index.ts';
-import { buildWindowListMenu, windowListSettings, windowlistPopulate } from './windowlist.ts';
+import { buildWindowListMenu, windowListSettings, windowlistPopulate, workspaceGroupProvider } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
 import type { DesktopIcon, MenuCache, MenuItem } from './messages.ts';
 
@@ -86,6 +86,7 @@ const iconNames = {
 	'edit-launcher': 'gtk-edit', 'open-with': 'document-open',
 	cut: 'edit-cut', copy: 'edit-copy', trash: 'user-trash', delete: 'edit-delete',
 	properties: 'document-properties', 'empty-trash': 'user-trash',
+	'workspace-add': 'list-add', 'workspace-remove': 'list-remove',
 } as const;
 
 export async function buildMenuCache(
@@ -173,7 +174,7 @@ export async function buildMenuCache(
 	root.push(separator(), item('Desktop Settings...', 'settings', icons.settings));
 	menuPopulate(root, appItems, options.showApps, icons.applications);
 	const settings = options.windowList ?? windowListSettings((_, fallback) => fallback);
-	const windows = windowlistPopulate(null, buildWindowListMenu(services.windows, settings, windowStateProvider(services)), settings.show) ?? [];
+	const windows = windowlistPopulate(null, buildWindowListMenu(services.windows, settings, windowStateProvider(services), workspaceGroupProvider(services), { add: icons['workspace-add'], remove: icons['workspace-remove'] }), settings.show) ?? [];
 	return { cache: { root, applications: appItems, windows, icons, showApplications: options.showApps }, applications, templates };
 }
 
