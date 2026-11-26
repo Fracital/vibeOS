@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 59
-- Not done (in scope): 929
+- Done: 60
+- Not done (in scope): 928
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -666,7 +666,7 @@ No switch may suppress the wasm program before the real gates pass.
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
 | 108 | `xfdesktop_file_utils_is_desktop_file` | done | file-utils.ts: isDesktopFile |
-| 122 | `xfdesktop_file_utils_file_is_executable` | not done |  |
+| 122 | `xfdesktop_file_utils_file_is_executable` | done | guest MIME alias and subclass graph; 1876 GLib comparisons on frozen guest data, zero mismatches |
 | 153 | `xfdesktop_file_utils_format_time_for_display` | done | file-utils.ts: formatTimeForDisplay (C.UTF-8 guest) |
 | 204 | `xfdesktop_file_utils_query_key_file` | not done | queryKeyFile read-only name/icon/comment lookup; full GLib parser and comment retention pending |
 | 242 | `xfdesktop_file_utils_get_display_name` | not done | getDisplayName MIME + localized Name lookup; real GIO display name and UTF-8 edge cases pending |

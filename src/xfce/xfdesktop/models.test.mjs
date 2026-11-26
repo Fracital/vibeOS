@@ -167,7 +167,7 @@ test('position configs match monitor ID, then unique size, then exact geometry',
 	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
 });
 
-import { XfdesktopFileUtils, FileOperationError, createFileFromTemplate, createFolder, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, localFilePath, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
+import { XfdesktopFileUtils, ContentTypeHierarchy, FileOperationError, createFileFromTemplate, createFolder, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, localFilePath, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
 
 test('file names, MIME checks and transfer lists preserve upstream behavior', async () => {
 	assert.equal(isDesktopFile({ name: 'a.desktop', mimeType: 'application/x-desktop' }), true);
@@ -180,6 +180,22 @@ test('file names, MIME checks and transfer lists preserve upstream behavior', as
 	assert.deepEqual(fileListFromString('# comment\r\nfile:///a\r\n\r\nfile:///b'), ['/a', '/b']);
 	assert.deepEqual(buildTransferFileLists('copy', ['/d/a', null, '/d/b'], '/target'), { sourceFiles: ['/d/a', '/d/b'], destFiles: ['/target/a', '/target/b'] });
 	assert.deepEqual(buildTransferFileLists('move', ['/d/a', '/d/b'], '/target'), { sourceFiles: ['/d/a', '/d/b'], destFiles: ['/target'] });
+});
+
+test('guest MIME alias and subclass graph matches executable check including transitive parents', async () => {
+	const reads = [];
+	const hierarchy = await ContentTypeHierarchy.load(async path => {
+		reads.push(path);
+		const text = path.endsWith('/aliases') ? 'application/x-alias application/x-child\n' :
+			'application/x-child application/x-mid\napplication/x-mid application/x-executable\napplication/x-cycle application/x-cycle\n';
+		return new TextEncoder().encode(text);
+	});
+	assert.deepEqual(reads.sort(), ['/usr/share/mime/aliases', '/usr/share/mime/subclasses']);
+	assert.equal(hierarchy.isA('application/x-alias', 'application/x-executable'), true);
+	assert.equal(hierarchy.isA('application/x-cycle', 'application/x-executable'), false);
+	assert.equal(fileIsExecutable({name:'script', mimeType:'application/x-alias', executable:true}, (a,b) => hierarchy.isA(a,b)), true);
+	assert.equal(fileIsExecutable({name:'script', mimeType:'application/x-alias', executable:false}, (a,b) => hierarchy.isA(a,b)), false);
+	assert.equal(isDesktopFile({name:'x.directory',mimeType:'application/x-desktop'}), false);
 });
 
 test('file manager calls match upstream XML and fall back only for open folders', async () => {

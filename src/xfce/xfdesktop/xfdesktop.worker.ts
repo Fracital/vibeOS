@@ -17,7 +17,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore } from './icon-position-store.ts';
-import { buildTransferFileLists, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -97,6 +97,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	private home = '';
 	private revision = 0;
 	private nextBackdropToken = 0;
+	private mime = new ContentTypeHierarchy();
 	private disposed = false;
 	private ready = false;
 	private queue = Promise.resolve();
@@ -141,6 +142,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (!this.home?.startsWith('/')) throw Error('xfdesktop requires guest HOME');
 		const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
 		await this.channel.prefetch('/');
+		this.mime = await ContentTypeHierarchy.load(path => this.services.fs.readFile(path));
 		this.desktopMenu.init(this.channel);
 		this.windowListMenu.init(this.channel);
 		this.cleanups.push(() => this.desktopMenu.cleanup(this.channel), () => this.windowListMenu.cleanup(this.channel));
@@ -294,7 +296,7 @@ export class XfdesktopWorker implements WorkerProgram {
 						entries.push({
 							id: icon.id, path: icon.path, label: icon.label, url: icon.url, tooltip: icon.tooltip,
 							opacity: icon.opacity, kind: icon.kind, directory: icon.directory,
-							executable: !!icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable }, (a, b) => a === b),
+							executable: !!icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable }, (a, b) => this.mime.isA(a, b), type => this.mime.canonical(type)),
 							row: -1, col: -1, x: 0, y: 0,
 						});
 					}
@@ -396,7 +398,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (files.some(icon => icon.path === 'trash:///')) await this.fileUtils.displayTrash(time);
 		if (folders.length) await this.fileUtils.openFolders(folders, time);
 		for (const icon of files.filter(icon => !icon.directory)) {
-			if (icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable }, (a, b) => a === b)) {
+			if (icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable }, (a, b) => this.mime.isA(a, b), type => this.mime.canonical(type))) {
 				await this.fileUtils.execute(icon.path, this.folder, [], time);
 			} else await this.fileUtils.launch(icon.path, time);
 		}

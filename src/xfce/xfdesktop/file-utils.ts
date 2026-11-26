@@ -3,28 +3,84 @@
 // Copyright(c) 2010-2011 Jannis Pohlmann, <jannis@xfce.org>
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Partial port: file naming, URI lists, and file manager D-Bus method bodies.
-// Deferred: GIO MIME hierarchy adapter, UI dialogs, executable and template creation,
-// desktop-entry creation, async error presentation, and kernel mutation fallback.
+// Guest MIME database drives executable checks. File creation still needs an
+// exclusive-create/copy adapter and desktop-item editor stdout plumbing.
 export interface FileInfo {
 	name: string;
 	mimeType?: string;
 	executable?: boolean;
 }
 
-export function isDesktopFile(info: FileInfo): boolean {
-	return info.mimeType === 'application/x-desktop' && !info.name.endsWith('.directory');
+// Shared MIME Info database, read from the guest rather than from the host.
+// The two files are the same inputs GLib uses for alias and subclass lookups.
+export class ContentTypeHierarchy {
+	private readonly aliases = new Map<string, string>();
+	private readonly parents = new Map<string, string[]>();
+
+	constructor(aliases = '', subclasses = '') {
+		for (const line of aliases.split(/\r?\n/)) {
+			const [alias, canonical] = line.trim().split(/\s+/);
+			if (alias && canonical && !alias.startsWith('#')) this.aliases.set(alias, canonical);
+		}
+		for (const line of subclasses.split(/\r?\n/)) {
+			const [child, parent] = line.trim().split(/\s+/);
+			if (!child || !parent || child.startsWith('#')) continue;
+			const key = this.canonical(child);
+			const list = this.parents.get(key) ?? [];
+			list.push(this.canonical(parent));
+			this.parents.set(key, list);
+		}
+	}
+
+	static async load(readFile: (path: string) => Promise<Uint8Array>): Promise<ContentTypeHierarchy> {
+		const decoder = new TextDecoder();
+		const read = async (name: string) => {
+			try { return decoder.decode(await readFile('/usr/share/mime/' + name)); }
+			catch { return ''; }
+		};
+		const [aliases, subclasses] = await Promise.all([read('aliases'), read('subclasses')]);
+		return new ContentTypeHierarchy(aliases, subclasses);
+	}
+
+	canonical(type: string): string {
+		const seen = new Set<string>();
+		while (this.aliases.has(type) && !seen.has(type)) {
+			seen.add(type);
+			type = this.aliases.get(type)!;
+		}
+		return type;
+	}
+
+	isA(type: string, parent: string): boolean {
+		const wanted = this.canonical(parent);
+		const pending = [this.canonical(type)];
+		const seen = new Set<string>();
+		while (pending.length) {
+			const child = pending.pop()!;
+			if (child === wanted) return true;
+			if (seen.has(child)) continue;
+			seen.add(child);
+			pending.push(...(this.parents.get(child) ?? []));
+		}
+		return false;
+	}
+}
+
+export function isDesktopFile(info: FileInfo, canonical: (type: string) => string = type => type): boolean {
+	return info.mimeType !== undefined && canonical(info.mimeType) === 'application/x-desktop' && !info.name.endsWith('.directory');
 }
 
 export function fileIsExecutable(
 	info: FileInfo,
 	contentTypeIsA: (type: string, parent: string) => boolean,
+	canonical: (type: string) => string = type => type,
 ): boolean {
 	let canExecute = false;
 	if (info.executable && info.mimeType) {
 		canExecute = contentTypeIsA(info.mimeType, 'application/x-executable')
 			|| contentTypeIsA(info.mimeType, 'application/x-shellscript');
 	}
-	return canExecute || isDesktopFile(info);
+	return canExecute || isDesktopFile(info, canonical);
 }
 
 // format_time_for_display: local calendar days, not elapsed 24-hour

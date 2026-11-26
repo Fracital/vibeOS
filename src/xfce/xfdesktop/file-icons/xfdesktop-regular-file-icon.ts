@@ -9,7 +9,7 @@ export async function newRegularFileIcon(
 	path: string, info: FileInfo, services: PlatformServices, size: number, scale: number, showThumbnails: boolean,
 ): Promise<DesktopFileIcon> {
 	const name = path.slice(path.lastIndexOf('/') + 1);
-	const desktop = isDesktopFile({ name, mimeType: info.mimeType }) || name.endsWith('.desktop');
+	const desktop = isDesktopFile({ name, mimeType: info.mimeType });
 	const locale = services.env.LC_ALL || services.env.LC_MESSAGES || services.env.LANG || 'C';
 	const label = await getDisplayName(path, { name, mimeType: info.mimeType }, file => services.fs.readFile(file), locale);
 	let iconName = info.directory ? 'folder' : info.mimeType?.replace('/', '-') ?? 'text-x-generic';
