@@ -76,6 +76,15 @@ vgtk_text_free(VgtkText *text)
   g_free(text);
 }
 
+static PangoFontMetrics *
+vgtk_text_get_context_metrics(VgtkText *text)
+{
+  PangoContext *context = pango_layout_get_context(text->layout);
+  return pango_context_get_metrics(
+    context, pango_layout_get_font_description(text->layout),
+    pango_context_get_language(context));
+}
+
 /* GtkCellRendererText and GtkEntry use these metrics from the same
  * PangoContext and font description as the layout, not an SFNT average
  * or a browser's width of the digit zero. Values are Pango units. */
@@ -84,10 +93,7 @@ vgtk_text_font_metrics(VgtkText *text, int32_t *out)
 {
   if (!text || !out)
     return 0;
-  PangoContext *context = pango_layout_get_context(text->layout);
-  PangoFontMetrics *metrics = pango_context_get_metrics(
-    context, pango_layout_get_font_description(text->layout),
-    pango_context_get_language(context));
+  PangoFontMetrics *metrics = vgtk_text_get_context_metrics(text);
   if (!metrics)
     return 0;
   out[0] = pango_font_metrics_get_approximate_char_width(metrics);
@@ -96,14 +102,32 @@ vgtk_text_font_metrics(VgtkText *text, int32_t *out)
   return 1;
 }
 
-/* Width and height in Pango units (-1 for unconstrained). Results are
- * logical pixels: ink x/y/w/h, logical x/y/w/h, baseline, missing glyphs.
- * Pango handles markup, wrapping, ellipsizing, language and shaping.
+/* Context vertical metrics are raw Pango units, not layout extents.
+ * In particular height is the font's recommended line spacing; do not
+ * replace it with ascent + descent (the values can differ).
  */
 EMSCRIPTEN_KEEPALIVE int
-vgtk_text_layout(VgtkText *text, const char *value, int markup, int width,
-                 int height, int wrap, int ellipsize, int single_paragraph,
-                 int alignment, int32_t *out)
+vgtk_text_context_metrics(VgtkText *text, int32_t *out)
+{
+  if (!text || !out)
+    return 0;
+  PangoFontMetrics *metrics = vgtk_text_get_context_metrics(text);
+  if (!metrics)
+    return 0;
+  out[0] = pango_font_metrics_get_ascent(metrics);
+  out[1] = pango_font_metrics_get_descent(metrics);
+  out[2] = pango_font_metrics_get_height(metrics);
+  pango_font_metrics_unref(metrics);
+  return 1;
+}
+
+/* Both public entry points configure the identical layout for subsequent
+ * drawing. Width and height are Pango units (-1 for unconstrained).
+ */
+static int
+vgtk_text_measure(VgtkText *text, const char *value, int markup, int width,
+                  int height, int wrap, int ellipsize, int single_paragraph,
+                  int alignment, int32_t *out, gboolean raw_units)
 {
   if (!text || !value || !out)
     return 0;
@@ -131,14 +155,37 @@ vgtk_text_layout(VgtkText *text, const char *value, int markup, int width,
   pango_layout_set_single_paragraph_mode(layout, single_paragraph);
   pango_layout_set_alignment(layout, alignment);
   PangoRectangle ink, logical;
-  pango_layout_get_pixel_extents(layout, &ink, &logical);
+  if (raw_units)
+    pango_layout_get_extents(layout, &ink, &logical);
+  else
+    pango_layout_get_pixel_extents(layout, &ink, &logical);
   out[0] = ink.x; out[1] = ink.y;
   out[2] = ink.width; out[3] = ink.height;
   out[4] = logical.x; out[5] = logical.y;
   out[6] = logical.width; out[7] = logical.height;
-  out[8] = PANGO_PIXELS(pango_layout_get_baseline(layout));
+  int baseline = pango_layout_get_baseline(layout);
+  out[8] = raw_units ? baseline : PANGO_PIXELS(baseline);
   out[9] = pango_layout_get_unknown_glyphs_count(layout);
   return 1;
+}
+
+/* Preserve the existing pixel ABI; raw units use a separate export. */
+EMSCRIPTEN_KEEPALIVE int
+vgtk_text_layout(VgtkText *text, const char *value, int markup, int width,
+                 int height, int wrap, int ellipsize, int single_paragraph,
+                 int alignment, int32_t *out)
+{
+  return vgtk_text_measure(text, value, markup, width, height, wrap,
+                           ellipsize, single_paragraph, alignment, out, FALSE);
+}
+
+EMSCRIPTEN_KEEPALIVE int
+vgtk_text_layout_units(VgtkText *text, const char *value, int markup, int width,
+                       int height, int wrap, int ellipsize, int single_paragraph,
+                       int alignment, int32_t *out)
+{
+  return vgtk_text_measure(text, value, markup, width, height, wrap,
+                           ellipsize, single_paragraph, alignment, out, TRUE);
 }
 
 /* Draw the current layout into caller-provided premultiplied pixels.

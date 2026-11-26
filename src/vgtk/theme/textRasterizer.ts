@@ -36,6 +36,12 @@ export interface TextLayoutMetrics {
 	baseline: number;
 	missingGlyphs: number;
 }
+/** Font metrics in raw Pango units (PANGO_SCALE = 1024). */
+export interface TextContextMetrics {
+	ascent: number;
+	descent: number;
+	height: number;
+}
 export interface TextTarget {
 	// On wasm32 Cairo ARGB32 is little-endian premultiplied BGRA.
 	// Supply an actual backdrop for exact compositing, not a PNG snapshot.
@@ -96,13 +102,34 @@ export class PangoTextLayout {
 			return {approximateCharWidth,approximateDigitWidth};
 		}finally{this.module._free(out);}
 	}
+	/** Vertical font metrics from the layout's context, description and language. */
+	contextMetrics():TextContextMetrics {
+		if(!this.handle)throw Error('Disposed Pango layout');
+		const out=this.module._malloc(12);
+		if(!out)throw Error('Pango context metrics allocation failed');
+		try {
+			if(!this.module.ccall('vgtk_text_context_metrics',n,[n,n],[this.handle,out]))throw Error('Pango context metrics unavailable');
+			const [ascent,descent,height]=this.module.HEAP32.subarray(out/4,out/4+3);
+			return {ascent,descent,height};
+		}finally{this.module._free(out);}
+	}
+	/** Ink/logical extents and baseline in logical pixels. */
 	measure(text:string,options:TextLayoutOptions={}):TextLayoutMetrics {
+		return this.measureWith('vgtk_text_layout',text,options);
+	}
+	/** Raw Pango ink/logical extents and baseline; options still use logical pixels.
+	 * Like measure(), this sets the current layout for draw().
+	 */
+	measureUnits(text:string,options:TextLayoutOptions={}):TextLayoutMetrics {
+		return this.measureWith('vgtk_text_layout_units',text,options);
+	}
+	private measureWith(entry:'vgtk_text_layout'|'vgtk_text_layout_units',text:string,options:TextLayoutOptions):TextLayoutMetrics {
 		if(!this.handle)throw Error('Disposed Pango layout');
 		this.ready=false;
 		const out=this.module._malloc(40);
 		if(!out)throw Error('Pango metrics allocation failed');
 		try {
-			const ok=this.module.ccall('vgtk_text_layout',n,[n,s,n,n,n,n,n,n,n,n],[
+			const ok=this.module.ccall(entry,n,[n,s,n,n,n,n,n,n,n,n],[
 				this.handle,cString(text),Number(!!options.markup),units(options.width),units(options.height),
 				options.wrap??2,options.ellipsize??0,Number(!!options.singleParagraph),options.alignment??0,out,
 			]);
