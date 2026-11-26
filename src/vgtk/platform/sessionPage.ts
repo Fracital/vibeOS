@@ -17,6 +17,7 @@ import { measureNaturalClient } from '../widgets/requisition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { DisplayHost } from '../display';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
+import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
 import type {SessionAction,SessionActions} from './types';
 const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.page.ts') as Record<string,()=>Promise<{virtualSessionActions():SessionActions;attachSessionActions(invoke:(argv:readonly string[])=>Promise<void>):()=>void}>>;
 
@@ -182,6 +183,26 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		void rpc.call('view.closed',[id,geometry]).then(()=>disposeView(id),error=>{view.closing=false;console.error('Native view close failed',id,error);});
 	}
 	let themeStyle:HTMLStyleElement|undefined,themeGeneration=0;
+	let guestTextFs:GuestTextRead|undefined,textService:GuestPageText|undefined,textLoad:Promise<GuestPageText|undefined>|undefined;
+	let releaseText:(()=>void)|undefined;
+	const ensureText=(snapshot:LiveThemeSnapshot)=>{
+		if(!snapshot.textFontOptions||!guestTextFs||!bridge)return Promise.resolve(undefined);
+		if(!textLoad){
+			const options=snapshot.textFontOptions,fs=guestTextFs,env=bridge.env;
+			textLoad=(async()=>{
+				const url=new URL('native-text-rasterizer.mjs',base).href;
+				const asset=await fetch(url,{method:'HEAD'});
+				if(asset.status===404)return undefined; // old stages: renderer capability absent
+				if(!asset.ok)throw Error('Guest text rasterizer HTTP '+asset.status);
+				const {default:create}=await import(/* @vite-ignore */url) as {default:(options?:unknown)=>Promise<TextModule>};
+				const service=await prepareGuestPageText(await create(),fs,env,options);
+				if(dead){service.dispose();return undefined;}
+				textService=service;releaseText=installGuestPageText(service);return service;
+			})();
+		}
+		return textLoad;
+	};
+	cleanups.push(()=>{releaseText?.();textService?.dispose();});
 	rpc.handle('theme.install',async(snapshot:LiveThemeSnapshot)=>{
 		if(dead)throw Error('Native shell is closed');
 		const generation=++themeGeneration;
@@ -190,9 +211,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		next.textContent=snapshot.css;
 		document.head.append(next);
 		try{
-			await Promise.all(snapshot.fonts.map(font=>document.fonts.load(font)));
+			const [,text]=await Promise.all([Promise.all(snapshot.fonts.map(font=>document.fonts.load(font))),ensureText(snapshot)]);
 			if(dead)throw Error('Native shell is closed');
 			if(generation!==themeGeneration){next.remove();return;}
+			if(snapshot.textFontOptions)text?.setOptions(snapshot.textFontOptions);
 			themeStyle?.remove();themeStyle=next;
 			if(snapshot.unsupported.length)console.warn('GTK theme unsupported declarations',snapshot.theme,snapshot.unsupported);
 		}catch(error){next.remove();throw error;}
@@ -386,6 +408,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(load){actionsModule=await load();actions=actionsModule.virtualSessionActions();}
 			else if(descriptors.has('session'))throw Error('Native session page action adapter is missing');
 			const fs=createSessionFiles(value.rootfs,value.files,value.kernel,value.home);
+			guestTextFs=fs;
 			rpc.handle('guest.fs',(op,path,data,pid=0)=>{
 				if(pid!==0&&!cliPids.has(pid)&&![...processIds.values()].includes(pid))throw Error('Unknown native controller PID');
 				return fs(op,path,data,pid);

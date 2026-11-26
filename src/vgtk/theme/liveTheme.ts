@@ -2,11 +2,13 @@ import type { FileSystem, IconLookup } from '../platform/types';
 import type { FontService } from '../platform/choosers';
 import type { XfconfChannel } from '../platform/xfconfChannel';
 import type { ThemeEngine } from './engine';
+import {gtkTextFontOptions} from './guestText';
+import type {TextFontOptions} from './textRasterizer';
 import { parseFontDescription } from './fontDescription';
 import { pangoPixelMetrics, readSfntVerticalMetrics } from './fontMetrics';
 
-export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;}
-const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI'];
+export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;textFontOptions?:TextFontOptions;}
+const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI','/Xft/Antialias','/Xft/Hinting','/Xft/HintStyle','/Xft/RGBA'];
 export const structureCss=`
 .vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:content-box}
 .vgtk-theme input.g-entry-text {border:0;background:transparent;padding:0;outline:0}
@@ -45,7 +47,7 @@ export class LiveTheme {
 	private subscription?:number;
 	private disposed=false;
 	private fontUrls=new Map<string,{url:string;releaseId:string}>();
-	constructor(private readonly channel:XfconfChannel,private readonly fs:FileSystem,private readonly fonts:FontService,private readonly engine:ThemeEngine,private readonly install:(snapshot:LiveThemeSnapshot)=>Promise<void>,private readonly setIcons:(theme:string)=>void,private readonly icons?:IconLookup){}
+	constructor(private readonly channel:XfconfChannel,private readonly fs:FileSystem,private readonly fonts:FontService,private readonly engine:ThemeEngine,private readonly install:(snapshot:LiveThemeSnapshot)=>Promise<void>,private readonly setIcons:(theme:string)=>void,private readonly icons?:IconLookup,private readonly language=''){}
 	async ensure():Promise<void>{
 		if(this.disposed)throw Error('Disposed live GTK theme');
 		if(!this.subscription)this.subscription=this.channel.connect('property-changed',(_c,path)=>{if(paths.includes(path))void this.refresh().catch(console.error);});
@@ -60,9 +62,11 @@ export class LiveTheme {
 		return pending;
 	}
 	private async compile(generation:number):Promise<void>{
-		const [themeName,fontName,iconName,dpiValue]=await Promise.all([
+		const [themeName,fontName,iconName,dpiValue,antialias,hinting,hintStyle,rgba]=await Promise.all([
 			this.channel.getProperty<string>(paths[0],'Adwaita'),this.channel.getProperty<string>(paths[1],'Sans 10'),
 			this.channel.getProperty<string>(paths[2],'Tango'),this.channel.getProperty<number>(paths[3],96),
+			this.channel.getProperty<number>(paths[4],-1),this.channel.getProperty<number>(paths[5],-1),
+			this.channel.getProperty<string>(paths[6],''),this.channel.getProperty<string>(paths[7],''),
 		]);
 		const theme=themeName??'Adwaita',font=fontName??'Sans 10',dpi=typeof dpiValue==='number'&&dpiValue>0?dpiValue:96;
 		const description=parseFontDescription(font),catalog=await this.fonts.list();
@@ -113,7 +117,7 @@ export class LiveTheme {
 		}
 		if(this.disposed||generation!==this.generation)return;
 		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss+'\n.vgtk-theme{--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
-		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors});
+		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba)});
 	}
 	dispose():void{
 		this.disposed=true;this.generation++;
