@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 
-export const SHELL_PATCH_REVISION = 'dusk-line-editing-v1';
+export const SHELL_PATCH_REVISION = 'dusk-line-editing-completion-v2';
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const once = (text, anchor, replacement, name) => {
 	if (text.split(anchor).length !== 2)
@@ -26,6 +26,10 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
       this.escape = "";
       this.decoder = new TextDecoder();
       this.search = null;
+    }
+    if (this.completing) {
+      this.completionQueue.push(input);
+      return;
     }
     const echo = (text) => onEcho(new TextEncoder().encode(text));
     const back = (n) => (n > 0 ? "\x1b[" + n + "D" : "");
@@ -140,10 +144,76 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
       }
       echo("\x07");
     };
+    const renderMatches = (matches) => {
+      const names = matches.map(m => m.value.replace(/[\x00-\x1f\x7f]/g, ch => "^" + String.fromCharCode(ch.charCodeAt(0) ^ 64)));
+      const maxWidth = Math.max(...names.map(s => cols(Array.from(s)))) + 2;
+      const columns = Math.max(1, Math.floor((this.completionCols?.() || 80) / maxWidth));
+      const rows = Math.ceil(names.length / columns);
+      let output = "\r\n";
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < columns; c++) {
+          const name = names[c * rows + r];
+          if (name === undefined) break;
+          output += name;
+          if (names[(c + 1) * rows + r] !== undefined) output += " ".repeat(maxWidth - cols(Array.from(name)));
+        }
+        output += "\r\n";
+      }
+      echo(output + this.prompt + this.buffer + back(cols(chars().slice(this.cursor))));
+    };
+    const quoteWord = (word, quote, done) => {
+      if (quote === "'") return "'" + word.replaceAll("'", "'\\''") + (done ? "'" : "");
+      if (quote === '"') return '"' + word.replace(/[\\\"$\x60]/g, "\\$&") + (done ? '"' : "");
+      return word.replace(/[\s\\'"\x60$!#&;|()<>*?\[\]{}]/g, "\\$&");
+    };
+    const complete = () => {
+      if (!this.completion) { echo("\x07"); return; }
+      const before = this.buffer, cursor = this.cursor, prefix = chars().slice(0, cursor).join("");
+      const repeat = this.completionTab === prefix;
+      this.completing = true;
+      this.completionQueue = [];
+      Promise.resolve().then(() => this.completion(prefix)).then(result => {
+        if (!this.editing || this.buffer !== before || this.cursor !== cursor) return;
+        const matches = result.matches;
+        if (!matches.length) { echo("\x07"); this.completionTab = null; return; }
+        let common = matches[0].value;
+        for (const m of matches) while (!m.value.startsWith(common)) common = Array.from(common).slice(0,-1).join("");
+        const unique = matches.length === 1;
+        if (unique || common !== result.word) {
+          const done = unique && !matches[0].directory;
+          const part = Array.from(prefix).slice(0,result.start).join("") + quoteWord(common,result.quote,done) + (done ? " " : "");
+          const tail = chars().slice(cursor).join("");
+          replaceLine(part + tail);
+          moveTo(Array.from(part).length);
+          this.completionTab = unique ? null : part;
+        } else if (repeat) {
+          if (matches.length > 100) {
+            this.completionConfirm = matches;
+            echo("\r\nDisplay all " + matches.length + " possibilities? (y or n)");
+          } else renderMatches(matches);
+        } else { this.completionTab = prefix; echo("\x07"); }
+      }).catch(() => echo("\x07")).finally(() => {
+        const queued = this.completionQueue;
+        this.completing = false;
+        this.completionQueue = [];
+        for (const chunk of queued) this.processInput(chunk, raw, onEcho, onLine, onSignal);
+      });
+    };
     const bytes = input instanceof Uint8Array ? input : Uint8Array.from(input);
     const str = this.decoder.decode(bytes, { stream: true });
     for (const c of str) {
       const code = c.codePointAt(0);
+      if (this.completing) { this.completionQueue.push(new TextEncoder().encode(c)); continue; }
+      if (this.completionConfirm) {
+        const matches = this.completionConfirm;
+        if (c === "y" || c === "Y") { this.completionConfirm = null; renderMatches(matches); }
+        else if (c === "n" || c === "N" || code === 3) {
+          this.completionConfirm = null;
+          echo("\r\n" + this.prompt + this.buffer + back(cols(chars().slice(this.cursor))));
+        } else echo("\x07");
+        continue;
+      }
+      if (code !== 9) this.completionTab = null;
       // After Enter, pass any typeahead in the same chunk to cooked stdin.
       if (!this.editing) {
         this.processCookedInput(new TextEncoder().encode(c), false, onEcho, onLine, onSignal);
@@ -276,6 +346,7 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
         onLine(new TextEncoder().encode(line + "\n"));
         continue;
       }
+      if (code === 9) { complete(); continue; }
       if (code >= 32) insert(c);
     }
     // Escape prefixes may be split across PTY writes.
@@ -283,7 +354,7 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
 
 // The interpreter's history file is shared with other dsh processes.
 // The worker uses the existing guest FS, not browser or host storage.
-const HISTORY = String.raw`let historyFs=getFs2(),historyEnv=()=>({...(proc.env||{}),...(globalThis.__dshPromptEnv||{})}),historyPath=()=>historyEnv().HISTFILE||((historyEnv().HOME||"/home/user")+"/.dsh_history"),historySize=()=>{let n=Number(historyEnv().HISTSIZE||1000);return Number.isFinite(n)&&n>0?Math.min(Math.floor(n),100000):1000},historyLines=()=>{try{let s=historyFs.readFile(historyPath());return (typeof s==="string"?s:new TextDecoder().decode(s)).split("\n").filter(Boolean).slice(-historySize())}catch{return[]}},historySave=line=>{if(!line.trim())return;let a=historyLines();if(a.at(-1)===line)return;a.push(line);try{historyFs.writeFile(historyPath(),a.slice(-historySize()).join("\n")+"\n")}catch{}},historyBuiltin=script=>{if(!/^history(?:\s|$)/.test(script))return null;let arg=script.slice(7).trim();if(arg==="-c"){try{historyFs.writeFile(historyPath(),"");return 0}catch(e){stderr.write("history: "+String(e)+"\n");return 1}}if(arg&&!/^\d+$/.test(arg)){stderr.write("history: invalid argument: "+arg+"\n");return 2}let a=historyLines(),start=arg?Math.max(0,a.length-Number(arg)):0;for(let i=start;i<a.length;i++)stdout.write(String(i+1).padStart(5)+"  "+a[i]+"\n");return 0},prompt=()=>{let e=historyEnv(),h=e.HOME||"",c=dshCwdState||proc.cwd()||e.PWD||"/",d=h&&(c===h||c.startsWith(h+"/"))?"~"+c.slice(h.length):c,u=(e.USER||"user")+"@"+(e.HOSTNAME||"vibeos"),color=(e.TERM||"").includes("color"),p="\u2b22 "+(color?"\x1b[1;32m"+u+"\x1b[0m":u)+":"+(color?"\x1b[1;34m"+d+"\x1b[0m":d)+"$ ";try{ipc.send({f:"vibe.tty.prompt",prompt:p,history:historyLines(),size:historySize()})}catch{}stdout.write(p)};`;
+const HISTORY = String.raw`let historyFs=getFs2(),historyEnv=()=>({...(proc.env||{}),...(globalThis.__dshPromptEnv||{})}),historyPath=()=>historyEnv().HISTFILE||((historyEnv().HOME||"/home/user")+"/.dsh_history"),historySize=()=>{let n=Number(historyEnv().HISTSIZE||1000);return Number.isFinite(n)&&n>0?Math.min(Math.floor(n),100000):1000},historyLines=()=>{try{let s=historyFs.readFile(historyPath());return (typeof s==="string"?s:new TextDecoder().decode(s)).split("\n").filter(Boolean).slice(-historySize())}catch{return[]}},historySave=line=>{if(!line.trim())return;let a=historyLines();if(a.at(-1)===line)return;a.push(line);try{historyFs.writeFile(historyPath(),a.slice(-historySize()).join("\n")+"\n")}catch{}},historyBuiltin=script=>{if(!/^history(?:\s|$)/.test(script))return null;let arg=script.slice(7).trim();if(arg==="-c"){try{historyFs.writeFile(historyPath(),"");return 0}catch(e){stderr.write("history: "+String(e)+"\n");return 1}}if(arg&&!/^\d+$/.test(arg)){stderr.write("history: invalid argument: "+arg+"\n");return 2}let a=historyLines(),start=arg?Math.max(0,a.length-Number(arg)):0;for(let i=start;i<a.length;i++)stdout.write(String(i+1).padStart(5)+"  "+a[i]+"\n");return 0},prompt=()=>{let e=historyEnv(),h=e.HOME||"",c=dshCwdState||proc.cwd()||e.PWD||"/",d=h&&(c===h||c.startsWith(h+"/"))?"~"+c.slice(h.length):c,u=(e.USER||"user")+"@"+(e.HOSTNAME||"vibeos"),color=(e.TERM||"").includes("color"),p="\u2b22 "+(color?"\x1b[1;32m"+u+"\x1b[0m":u)+":"+(color?"\x1b[1;34m"+d+"\x1b[0m":d)+"$ ";try{ipc.send({f:"vibe.tty.prompt",prompt:p,history:historyLines(),size:historySize(),cwd:c,home:h,path:bash.state.env.get("PATH")||e.PATH||"/usr/bin:/bin",builtins:[...SHELL_BUILTINS,...bash.state.functions.keys(),...Array.from(bash.state.env.keys()).filter(k=>k.startsWith("BASH_ALIAS_")).map(k=>k.slice(11))],commands:[...bash.commands.keys()]})}catch{}stdout.write(p)};`;
 
 // A worker enters line editing only at its interactive prompt. The same
 // line discipline still handles foreground programs, with editing disabled.
@@ -323,8 +394,12 @@ export const patchDuskShell = (source) => {
 		`    setRawMode(raw) {
       rawMode = raw;
     },
-    setPrompt(prompt, history, size) {
+    setPrompt(prompt, history, size, complete) {
       discipline.prompt = prompt;
+      discipline.completion = complete;
+      discipline.completionCols = () => cols;
+      discipline.completionTab = null;
+      discipline.completionConfirm = null;
       discipline.history = history.slice(-size);
       discipline.historySize = size;
       discipline.histIndex = null;

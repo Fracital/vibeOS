@@ -3,7 +3,9 @@
 // emulation: a stopped process has its kernel IPC calls held until SIGCONT,
 // default fatal signals end the worker and report 128+n, and the terminal's
 // ^C, ^Z and ^\ are routed to the shell's foreground job.
-import type { ProcessManager } from '@nightnetwork/dusk';
+import type { ProcessManager, FSBackend } from '@nightnetwork/dusk';
+import { completeShell, type CompletionEnvironment, type CompletionResult } from './shellCompletion';
+import type { GuestVfs } from './guestVfs';
 import { extendGuestIpc, type IpcFunc, type IpcReply, type IpcTable, type ProcessState } from './guestVfs';
 
 export const SIGNALS: Readonly<Record<string, number>> = {
@@ -69,7 +71,7 @@ interface Internals {
 }
 interface ShellPty {
 	rawMode: boolean;
-	setPrompt(prompt: string, history: string[], size: number): void;
+	setPrompt(prompt: string, history: string[], size: number, complete?: (prefix: string) => Promise<CompletionResult>): void;
 	slaveWrite(bytes: Uint8Array): void;
 }
 interface Job {
@@ -117,7 +119,7 @@ const concat = (chunks: Uint8Array[]): Uint8Array => {
 const errnoError = (code: string, message: string): Error => Object.assign(new Error(code + ': ' + message), { code });
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-export const installJobControl = (manager: ProcessManager): JobControl => {
+export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: GuestVfs): JobControl => {
 	const internals = manager as unknown as Internals;
 	const stopped = new Set<number>();
 	const held = new Map<number, Array<() => void>>();
@@ -475,7 +477,13 @@ export const installJobControl = (manager: ProcessManager): JobControl => {
 			}
 			const size = Math.max(1, Math.min(100000, Math.floor(Number(m['size']) || 1000)));
 			const history = Array.isArray(m['history']) ? m['history'].filter((line): line is string => typeof line === 'string').slice(-size) : [];
-			pty.setPrompt(String(m['prompt'] ?? ''), history, size);
+			const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((s): s is string => typeof s === 'string') : [];
+			const env: CompletionEnvironment = {cwd: String(m['cwd'] ?? '/'), home: String(m['home'] ?? '/home/user'),
+				path: String(m['path'] ?? '/usr/bin:/bin'), builtins: strings(m['builtins']), commands: strings(m['commands'])};
+			pty.setPrompt(String(m['prompt'] ?? ''), history, size, async prefix => {
+				if (!alive(record) || (owner !== shell && !inForeground(shell, owner!))) return {start: 0, word: '', quote: '', matches: []};
+				return completeShell(prefix, env, {readdir: fs.readdir.bind(fs), stat: vfs.stat.bind(vfs)}, manager.listBinaries(), shell);
+			});
 			send({ value: true });
 		},
 		'vibe.tty.read': (m, send) => {

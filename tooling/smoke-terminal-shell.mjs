@@ -66,8 +66,8 @@ try{
  }else{
   browser=await launchBrowser(port,'terminal-shell');stop=()=>browser.close();tab=await openPage(browser.endpoint);
   await tab.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:scale,mobile:false});
-  const codes={Enter:13,ArrowUp:38,ArrowDown:40,ArrowLeft:37,ArrowRight:39,Home:36,End:35,Backspace:8};
-  tab.key=async(name,mods)=>{const punctuation={' ':['Space',32],'-':['Minus',189],'/':['Slash',191],'.':['Period',190]};const code=punctuation[name]?.[0]||(/^[a-z]$/i.test(name)?'Key'+name.toUpperCase():/^\d$/.test(name)?'Digit'+name:name);const n=punctuation[name]?.[1]||codes[name]||name.toUpperCase().charCodeAt(0);await tab.send('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods,...(name.length===1&&!mods?{text:name,unmodifiedText:name}:{})});await tab.send('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods});};
+  const codes={Tab:9,Enter:13,ArrowUp:38,ArrowDown:40,ArrowLeft:37,ArrowRight:39,Home:36,End:35,Backspace:8};
+  tab.key=async(name,mods)=>{const punctuation={' ':['Space',32],'-':['Minus',189],'/':['Slash',191],'.':['Period',190],"'":['Quote',222],'"':['Quote',222],'\\':['Backslash',220],'~':['Backquote',192]};const code=punctuation[name]?.[0]||(/^[a-z]$/i.test(name)?'Key'+name.toUpperCase():/^\d$/.test(name)?'Digit'+name:name);const n=punctuation[name]?.[1]||codes[name]||name.toUpperCase().charCodeAt(0);await tab.send('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods,...(name.length===1&&!mods?{text:name,unmodifiedText:name}:{})});await tab.send('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods});};
  }
  await tab.goto(url);
  if(!standalone){
@@ -101,7 +101,20 @@ try{
   await type('echo shouldnotexecute');await key('c',2);await pause(300);await command('echo interrupt-ready','interrupt-ready');
   await type('sleep 10');await key('Enter');await pause(700);await key('c',2);await pause(500);await command('echo foreground-ok','foreground-ok');
   await command('cd /tmp');await wait(output+'.replace(/\\x1b\\[[0-9;?]*[A-Za-z]/g,"").includes(":/tmp$")','cwd prompt');
-  await command('cd /home/user');await command('echo persistent-marker','persistent-marker');
+  await command('cd /home/user');
+  await command("mkdir -p tabprobe-directory");
+  await command("touch tabprobe-alpha tabprobe-beta 'tabspace name'");
+  const completed=async (prefix,want,tabs=1,suffix='')=>{
+   const previous=await getOutput();await type(prefix);for(let i=0;i<tabs;i++)await key('Tab');await type(suffix);await key('Enter');await checkLine(want,previous);
+  };
+  await completed('ech','completion-command',1,'completion-command');console.log('PASS Tab command');
+  const beforeAmbiguous=await getOutput();
+  await type('echo tabp');await key('Tab');await key('Tab');
+  await wait('('+output+').slice('+beforeAmbiguous.length+').includes("tabprobe-alpha") && ('+output+').slice('+beforeAmbiguous.length+').includes("tabprobe-beta")','Tab ambiguity listing',12000);
+  await key('Enter');await checkLine('tabprobe-',beforeAmbiguous);console.log('PASS Tab common prefix and listing');
+  await completed('echo tabprobe-d','tabprobe-directory/');console.log('PASS Tab directory');
+  await completed("echo 'tabsp",'tabspace name');console.log('PASS Tab quoted filename');
+  await command('echo persistent-marker','persistent-marker');
   await capture('before-exit');
   const pid=html?null:(await tab.eval(probe)).procs.find(p=>p.name==='dsh')?.pid;
   await key('d',2);

@@ -529,7 +529,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	const fs = (manager as unknown as { fs?: FSBackend }).fs;
 	if (!fs) throw Error('Dusk booted without a filesystem backend');
 	const vfs = installGuestVfs(manager, fs, persistent);
-	const jobs = installJobControl(manager);
+	const jobs = installJobControl(manager, fs, vfs);
 	installPythonStreaming(manager);
 	vfs.processState = jobs.state;
 	setProcessStateSource(jobs.state);
