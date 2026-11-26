@@ -251,3 +251,14 @@ stroke, operators and complete image-context/adapter remain open.
 - Expanded oracle: 720 cases per DPR cell, 4320 cases and 14515200
   exact pixels across Node and browser DPRs (includes 1q regression).
 - Mixed-antialias clip stacks remain unsupported.
+
+## Stage 1s: mixed antialias clip fallback
+
+- Shape-mask compositor uses an outward-rounded region for geometry,
+  then sequential clip coverage with native Pixman UN8 multiplication.
+- Aligned box compositor groups clip paths by its DEFAULT/NONE AA
+  rule; SOURCE uses the separate shape-mask path instead of masked
+  aligned-box compositing. SOURCE and CLEAR retain UN8 mask rounding.
+- Mixed AA clip and draw oracle: 1260 cases per cell, 7560 cases and
+  25401600 exact pixels across Node and all four browser DPRs.
+- Existing same-AA clip fixtures remain exact in both Node scales.

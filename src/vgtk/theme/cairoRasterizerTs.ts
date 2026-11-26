@@ -13,6 +13,7 @@ import {clipPolygonEdges,type FixedBox} from './cairo/cairoPolygon';
 import {clipPolygon,pathClipBounds,polygonBox,type ClipPath} from './cairo/cairoClipPolygon';
 import {rasterizeTrapezoids} from './cairo/pixmanTrapezoid';
 import {lerpArgb32} from './cairo/cairoImageComposite';
+import {mulUn8} from './cairo/pixmanCombine32';
 import {intersectPolygons,tessellateTrapezoids} from './cairo/cairoPolygonIntersect';
 import {torScanConvert} from './cairo/cairoTorScanConverter';
 import {tor22ScanConvert} from './cairo/cairoTor22ScanConverter';
@@ -152,11 +153,70 @@ export class TsCairoImageSurface{
 		let unboundedClip:Uint8Array|undefined;
 		const aligned=alignedBoxes(clip),whole=clip.length===1&&aligned&&!clipPaths.length;
 		const matrix=multiplyMatrix(ctm,this.device);
-		if(!whole&&!boundedByMask(op)&&clipPaths.every(p=>p.aa===clipPaths[0]?.aa)){
-			const trapMask=(edges:readonly import('./cairo/cairoPolygon').FixedEdge[],fillRule:0|1,antialias:number)=>{
+		const trapMask=(edges:readonly import('./cairo/cairoPolygon').FixedEdge[],fillRule:0|1,antialias:number)=>{
 				const traps=tessellateTrapezoids(clipPolygonEdges(edges,[]),fillRule);
 				return rasterizeTrapezoids(tessellateTrapezoids(traps.flatMap(t=>[t.left,t.right]),0),b,antialias===1);
 			};
+			const mixed=clipPaths.some(p=>p.aa!==clipPaths[0].aa);
+		const boxShape=kind==='paint'?clip:kind==='fill'?rectilinearPathBoxes(this.path,b,rule,aa):strokeBoxes(this.path,style,matrix,dash,aa,b);
+		const fallback=clipPaths.length&&(mixed||!boxShape&&clipPaths[0].aa!==aa);
+		let shapeMaskFallback=false;
+		if(fallback){
+			const clipBoxes=kind==='paint'?[boundsBox(b)]:clip;
+			const rounded=clipBoxes.map(box=>boundsBox(boxExtents([box])));
+			const shapeRegion=boundedByMask(op)?rounded:clip;
+			const clipMasks=(paths:readonly ClipPath[],boxes:readonly FixedBox[],initial?:Uint8Array)=>{
+				const cm=initial??rectangularScanConvert(boxes,b);
+				for(const p of paths){
+					const scan=p.aa===1?monoScanConvert:p.aa===4?tor22ScanConvert:torScanConvert;
+					const mask=scan(clipPolygonEdges(p.edges,[boundsBox(b)]),b,p.rule);
+					for(let i=0;i<cm.length;i++)cm[i]=mulUn8(cm[i],mask[i]);
+				}
+				return cm;
+			};
+			const boxes=boxShape?intersectBoxes(boxShape,shapeRegion):undefined;
+			if(boundedByMask(op)&&op!==1&&boxes&&alignedBoxes(boxes)&&alignedBoxes(boxShape!)){
+				// spans compositor get_clip_surface processes newest AA
+				// group followed by the complementary DEFAULT/NONE group.
+				const aa0=clipPaths[0].aa,aa1=aa0===0?1:0;
+				const cp=clipPolygon(clipPaths.filter(p=>p.aa===aa0),clipBoxes);
+				const scan=aa0===1?monoScanConvert:aa0===4?tor22ScanConvert:torScanConvert;
+				const cm=scan(cp.edges,b,cp.rule);
+				const other=clipPaths.filter(p=>p.aa===aa1);
+				if(other.length){
+					const p=clipPolygon(other,[boundsBox(b)]);
+					const m=(aa1===1?monoScanConvert:torScanConvert)(p.edges,b,p.rule);
+					for(let i=0;i<cm.length;i++)cm[i]=mulUn8(cm[i],m[i]);
+				}
+				coverage=rectangularScanConvert(boxes,b);
+				for(let i=0;i<cm.length;i++)coverage[i]=mulUn8(coverage[i],cm[i]);
+				shapeMaskFallback=true;
+			}else{
+				if(boxShape){
+					const raw=kind==='paint'?clip:kind==='fill'?rectilinearPathBoxes(this.path,b,rule,aa)!:strokeBoxes(this.path,style,matrix,dash,aa,b)!;
+					const rb=intersectBoxes(raw,shapeRegion);
+					coverage=boundedByMask(op)?rectangularScanConvert(rb,b):
+						alignedBoxes(rb)?rectangularScanConvert(rb,b):trapMask(boxEdges(rb),0,0);
+				}else{
+					const edges=kind==='fill'?this.path.fillEdges():dash.dashes.length?
+						strokeDashedPolygon(this.path,style,matrix,dash):strokePolygon(this.path,style,matrix);
+					const scan=aa===1?monoScanConvert:aa===4?tor22ScanConvert:torScanConvert;
+					const fr=kind==='fill'?rule:0;
+					const clipped=shapeRegion.length===1?clipPolygonEdges(edges,shapeRegion):
+						intersectPolygons(clipPolygonEdges(edges,[boundsBox(b)]),boxEdges(shapeRegion),fr,0);
+					coverage=boundedByMask(op)?scan(clipped,b,shapeRegion.length===1?fr:0):trapMask(clipPolygonEdges(edges,shapeRegion),fr,aa);
+				}
+				if(boundedByMask(op)){
+					const cm=rectangularScanConvert(clipBoxes,b);
+					for(let i=0;i<cm.length;i++)coverage[i]=mulUn8(coverage[i],cm[i]);
+					coverage=clipMasks(clipPaths,clipBoxes,coverage);
+					shapeMaskFallback=true;
+				}else if(mixed)unboundedClip=clipMasks(clipPaths,clipBoxes);
+				else{
+					const cp=clipPolygon(clipPaths,clipBoxes);unboundedClip=trapMask(cp.edges,cp.rule,cp.aa);
+				}
+			}
+		}else if(!whole&&!boundedByMask(op)){
 			const region=aligned&&!clipPaths.length;
 			const cp=clipPaths.length?clipPolygon(clipPaths,kind==='paint'?[boundsBox(b)]:clip):{edges:boxEdges(clip),rule:0 as const,aa:0};
 			unboundedClip=region?rectangularScanConvert(clip,b):trapMask(cp.edges,cp.rule,cp.aa);
@@ -239,7 +299,9 @@ export class TsCairoImageSurface{
 			source.image===this.image?{...source.image,pixels:source.image.pixels.slice()}:source.image,source.matrix,b,op);
 		const reduced=solidWithPaintAlpha(src,op,alpha);
 		const before=unboundedClip?target.slice():undefined;
-		compositeImage(target,reduced.source,effectiveOp,coverage,this.clear,reduced.alpha,b.width,aa===1,maskless);
+		if(shapeMaskFallback&&(effectiveOp===1||effectiveOp===0)&&coverage&&reduced.alpha===1){
+			for(let i=0;i<target.length;i++)target[i]=lerpArgb32(target[i],effectiveOp===0?0:reduced.source.word(i),coverage[i]);
+		}else compositeImage(target,reduced.source,effectiveOp,coverage,this.clear,reduced.alpha,b.width,aa===1,maskless);
 		if(before&&unboundedClip)for(let i=0;i<target.length;i++)target[i]=lerpArgb32(before[i],target[i],unboundedClip[i]);
 		if(!inPlace)for(let y=0;y<b.height;y++)pixels.set(target.subarray(y*b.width,(y+1)*b.width),(b.y+y)*this.pixelWidth+b.x);
 		this.clear=full&&whole&&kind==='paint'&&alpha===1&&(op===0||op===1&&'rgba' in source&&source.rgba[3]===0);
