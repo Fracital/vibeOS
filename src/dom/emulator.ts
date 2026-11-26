@@ -74,6 +74,10 @@ type StateManifest = {
 	options: { memory_size: number; vga_memory_size: number };
 	machines: Record<string, MachineState>;
 };
+// a streamed machine's state (scripts/v86/states/streamed.json, made by
+// tooling/make-v86-windows95-state.mjs): only the blocks the guest wrote, over the disk at URL
+type StreamedState = { file: string; integrity: string; url: string; size: number; savedAt: number };
+type StreamedManifest = Omit<StateManifest, 'machines'> & { machines: Record<string, StreamedState> };
 
 const v86Base = (): string => assetUrl('/scripts/v86/');
 const memorySize = 64 * 1024 * 1024;
@@ -90,7 +94,9 @@ const profiles: Record<string, Profile> = {
 	linux3: { name: 'Linux 3', category: 'Systems', cdrom: { image: 'linux3.iso', size: 8638464 } },
 	msdos622: { name: 'MS-DOS 6.22', category: 'Online', streamed: true, hda: { url: remote('msdos622/.img'), size: 67108864, async: true, fixed_chunk_size: 262144, use_parts: true } },
 	windows31: { name: 'Windows 3.1', category: 'Online', streamed: true, hda: { url: remote('win31.img'), size: 34463744, async: false } },
-	windows95: { name: 'Windows 95', category: 'Online', streamed: true, hda: { url: remote('windows95-v3/.img'), size: 471859200, async: true, fixed_chunk_size: 262144, use_parts: true } },
+	// opens from a state saved with "Automatically adjust clock for daylight saving changes" off
+	// (streamedState): a cold boot after a changeover stops at a "New clock settings" box
+	windows95: { name: 'Windows 95', category: 'Online', streamed: true, preserve_mac_from_state_image: true, hda: { url: remote('windows95-v3/.img'), size: 471859200, async: true, fixed_chunk_size: 262144, use_parts: true } },
 	windows98: { name: 'Windows 98', category: 'Online', streamed: true, preserve_mac_from_state_image: true, memory_size: 128 * 1024 * 1024, hda: { url: remote('windows98/.img'), size: 314572800, async: true, fixed_chunk_size: 262144, use_parts: true }, initial_state: { url: remote('windows98_state-v2.bin.zst') } },
 	windows2000: { name: 'Windows 2000', category: 'Online', streamed: true, preserve_mac_from_state_image: true, memory_size: 512 * 1024 * 1024, hda: { url: remote('windows2k-v2/.img'), size: 2147483648, async: true, fixed_chunk_size: 262144, use_parts: true }, initial_state: { url: remote('windows2k_state-v4.bin.zst') } },
 	floppybird: { name: 'Floppy Bird', category: 'Games', fda: { image: 'floppybird.img', size: 1474560 } },
@@ -232,6 +238,41 @@ async function machineState(key: string, item: Profile): Promise<{ entry: Machin
 		const response = await fetch(`${v86Base()}states/${entry.file}`, { integrity: entry.integrity });
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		return { entry, data: await response.arrayBuffer() };
+	} catch (error) {
+		console.warn(`v86: cannot fetch the saved state of ${item.name}, starting it cold`, error);
+		return null;
+	}
+}
+
+// the saved state of a streamed machine, when one was made with this core over this disk; null
+// (start it cold) otherwise. Like the local states, it is not pinned, so the embedded desktop
+// starts it cold
+let streamedManifest: Promise<StreamedManifest | null> | null = null;
+async function streamedState(key: string, item: Profile): Promise<ArrayBuffer | null> {
+	if (hostNetwork || !item.streamed) return null;
+	streamedManifest ??= fetch(`${v86Base()}states/streamed.json`)
+		.then((response) => (response.ok ? (response.json() as Promise<StreamedManifest>) : null))
+		.catch(() => null);
+	const manifest = await streamedManifest;
+	const entry = manifest?.machines[key];
+	if (!manifest || !entry) return null;
+	const matches =
+		manifest.core['libv86.js'] === v86Core.script.sha256 &&
+		manifest.core['v86.wasm'] === v86Core.wasm.sha256 &&
+		manifest.core['seabios.bin'] === v86Core.bios.sha256 &&
+		manifest.core['vgabios.bin'] === v86Core.vgaBios.sha256 &&
+		manifest.options.memory_size === (item.memory_size ?? memorySize) &&
+		manifest.options.vga_memory_size === vgaMemorySize &&
+		item.hda?.url === entry.url &&
+		item.hda.size === entry.size;
+	if (!matches) {
+		console.warn(`v86: the saved state of ${item.name} was made with other files, starting it cold`);
+		return null;
+	}
+	try {
+		const response = await fetch(`${v86Base()}states/${entry.file}`, { integrity: entry.integrity });
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		return await response.arrayBuffer();
 	} catch (error) {
 		console.warn(`v86: cannot fetch the saved state of ${item.name}, starting it cold`, error);
 		return null;
@@ -565,7 +606,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							installCopyShRelay();
 						}
 						if (hostNetwork) tell(`Fetching the emulator for ${item.name}...`);
-						const [Constructor, files, state] = await Promise.all([ensureV86(), machineFiles(item), cold ? null : machineState(selected, item)]);
+						const [Constructor, files, state, streamed] = await Promise.all([ensureV86(), machineFiles(item), cold ? null : machineState(selected, item), cold ? null : streamedState(selected, item)]);
 						if (closed || sequence !== generation) return;
 						resetScreen();
 							resizeToScreen();
@@ -584,7 +625,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							memory_size: memorySize,
 							vga_memory_size: vgaMemorySize,
 							...(relay && { network_relay_url: relay }),
-							autostart: !state,
+							autostart: !state && !streamed,
 							...(!item.streamed && { preserve_mac_from_state_image: true }),
 							...options,
 						});
@@ -595,8 +636,10 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							// a core that never instantiated sends neither event
 							setTimeout(resolve, 60000);
 						}));
-						if (state) {
-							let data: ArrayBuffer | null = state.data;
+						// a streamed machine's state holds the blocks its guest wrote and keeps
+						// the streamed disk under them
+						if (state || streamed) {
+							let data: ArrayBuffer | null = state?.data ?? streamed;
 							vm.add_listener('emulator-loaded', () => {
 								const saved = data;
 								data = null;
@@ -604,7 +647,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 								void (async () => {
 									try {
 										await vm.restore_state(saved);
-										correctClock(vm, state.entry);
+										if (state) correctClock(vm, state.entry);
 										vm.run();
 									} catch (error) {
 										console.warn(`v86: the saved state of ${item.name} did not load, starting it cold`, error);
