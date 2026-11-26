@@ -1,3 +1,6 @@
+/* The Emulator as a GTK 3 application window: GtkMenuBar (gtkMenubar.css), the guest screen,
+   and a GtkStatusbar, in the window colors and UI font of the GTK theme (Adwaita for every
+   theme without a palette, Arc where gtkTheme.ts sets one). Only the guest screen is black. */
 .vibe-emulator {
 	position: relative;
 	display: flex;
@@ -5,95 +8,8 @@
 	width: 100%;
 	height: 100%;
 	min-height: 0;
-	background: #080808;
-	color: white;
-	font: 12px 'Open Sans', sans-serif;
-}
-
-.vibe-emulator-toolbar, .vibe-emulator-footer {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 5px 8px;
-	background: #404040;
-	flex: 0 0 auto;
-	box-sizing: border-box;
-}
-
-.vibe-emulator-toolbar {
-	height: 25px;
-	min-height: 25px;
-	gap: 0;
-	padding: 0 5px;
-	flex-wrap: nowrap;
-	position: relative;
-	z-index: 4;
-}
-
-.vibe-emulator-profile[hidden] {
-	display: none;
-}
-
-.vibe-emulator-menu {
-	position: relative;
-	flex: 0 0 auto;
-	min-width: 0;
-	font-size: 13px;
-}
-
-.vibe-emulator-menu > summary {
-	display: flex;
-	align-items: center;
-	min-height: 25px;
-	padding: 0 9px;
-	list-style: none;
-	color: white;
-	cursor: var(--vo-cursor-pointer, pointer);
-}
-
-.vibe-emulator-menu > summary::-webkit-details-marker {
-	display: none;
-}
-
-.vibe-emulator-menu[open] > summary,
-.vibe-emulator-menu > summary:hover {
-	background: #575757;
-}
-
-.vibe-emulator-menu-popup {
-	position: absolute;
-	left: 0;
-	top: 25px;
-	width: max-content;
-	min-width: 143px;
-	max-width: min(250px, 65vw);
-	max-height: min(310px, 64vh);
-	overflow: auto;
-	padding: 2px;
-	border: 1px solid #767676;
-	background: #f1f1f1;
-	box-shadow: 2px 3px 7px rgb(0 0 0 / 30%);
-	z-index: 7;
-}
-
-.vibe-emulator .vibe-emulator-menu-item {
-	display: block;
-	width: 100%;
-	min-height: 25px;
-	padding: 4px 10px;
-	border: 0;
-	border-radius: 0;
-	background: transparent;
-	color: #222;
-	font-size: 12px;
-	text-align: left;
-	white-space: nowrap;
-}
-
-.vibe-emulator .vibe-emulator-menu-item:hover,
-.vibe-emulator .vibe-emulator-menu-item:focus-visible {
-	background: #236fc0;
-	color: white;
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
 }
 
 .vibe-emulator-player-status {
@@ -106,27 +22,32 @@
 	pointer-events: none;
 }
 
-.vibe-emulator button, .vibe-emulator select, .vibe-emulator input {
+/* GtkButton and GtkEntry of the keyboard bar: Adwaita's button and entry, or the Arc palette */
+.vibe-emulator-keybar button,
+.vibe-emulator-keybar input {
 	min-height: 24px;
 	font: inherit;
 }
 
-.vibe-emulator button {
-	border: 1px solid #888;
-	border-radius: 2px;
+.vibe-emulator-keybar button {
+	padding: 2px 10px;
+	border: 1px solid var(--gtk-button-border, #cdc7c2);
+	border-radius: 5px;
+	background: var(--gtk-button-bg, linear-gradient(to top, #edebe9 2px, #f6f5f4));
+	color: var(--gtk-fg, #2e3436);
+	cursor: var(--vo-cursor-default, default);
+}
+
+.vibe-emulator-keybar button:hover {
+	background: var(--gtk-base, #f8f8f7);
+}
+
+.vibe-emulator-keybar input {
 	padding: 2px 8px;
-	background: #eee;
-	color: #111;
-	cursor: var(--vo-cursor-pointer, pointer);
-}
-
-.vibe-emulator button:hover {
-	background: #d4e9ff;
-}
-
-.vibe-emulator-profile {
-	width: 145px;
-	max-width: 100%;
+	border: 1px solid var(--gtk-entry-border, #cdc7c2);
+	border-radius: 5px;
+	background: var(--gtk-entry-bg, #ffffff);
+	color: var(--gtk-text, #2e3436);
 }
 
 .vibe-emulator-viewport {
@@ -177,35 +98,47 @@
 	overflow: hidden;
 }
 
-.vibe-emulator-footer {
+/* View > Keyboard Input: a bar over the bottom of the guest screen, above the statusbar */
+.vibe-emulator-keybar {
 	position: absolute;
 	left: 0;
 	right: 0;
-	bottom: 0;
-	min-height: 35px;
-	padding: 5px 8px;
+	bottom: 27px;
 	z-index: 5;
 	display: none;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 8px;
+	border-top: 1px solid var(--gtk-borders, #cdc7c2);
+	background: var(--gtk-bg, #f6f5f4);
 }
 
-.vibe-emulator.vibe-emulator-keyboard-open .vibe-emulator-footer {
+.vibe-emulator.vibe-emulator-keyboard-open .vibe-emulator-keybar {
 	display: flex;
 }
 
+.vibe-emulator-text {
+	flex: 1 1 155px;
+	min-width: 90px;
+}
+
+/* GtkStatusbar under the view, as Thunar shows it: a 2 px $borders line over 25 px of window
+   background, the message 14 px in (GtkStatusbar's 10 px margin and its message area's 4) */
+.vibe-emulator-statusbar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	height: 27px;
+	padding: 0 14px;
+	border-top: 2px solid var(--gtk-borders, #cdc7c2);
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
+	line-height: 17px;
+}
+
 .vibe-emulator-status {
-	flex: 1 1 auto;
 	min-width: 0;
-	padding: 0 7px;
-	font-size: 13px;
-	text-align: right;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-}
-
-.vibe-emulator-text {
-	flex: 0 1 155px;
-	width: 90px;
-	padding: 2px 5px;
-	box-sizing: border-box;
 }

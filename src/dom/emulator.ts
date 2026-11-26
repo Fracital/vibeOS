@@ -5,6 +5,8 @@ import './emulator.css';
 import type { BrowserHost, DesktopAPI, DesktopWindow } from './types';
 import { assetUrl } from './types';
 import { stompFetch } from './browser';
+import { createGtkMenubar } from './gtkMenubar';
+import type { GtkMenuRow } from './gtkMenubar';
 import { pinnedFile, v86Core, v86Images } from './v86files';
 import type { HostFetch } from './v86files';
 
@@ -406,75 +408,44 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				win.element.querySelector('.vo-titlebar')?.append(statusIcon);
 				win.controls.querySelector<HTMLElement>('.vo-window-minimize')?.style.setProperty('display', 'none');
 				win.controls.querySelector<HTMLElement>('.vo-window-maximize')?.style.setProperty('display', 'none');
-			const toolbar = document.createElement('div');
-			toolbar.className = 'vibe-emulator-toolbar';
-			const selector = document.createElement('select');
-			selector.className = 'vibe-emulator-profile';
-			selector.setAttribute('aria-label', 'Operating system or game');
-			for (const category of ['Systems', 'Online', 'Games'] as const) {
-				const group = document.createElement('optgroup');
-				group.label = category;
-				for (const [key, item] of Object.entries(profiles)) {
-					if (item.category !== category) continue;
-					const option = document.createElement('option');
-					option.value = key;
-					option.textContent = item.name;
-					group.appendChild(option);
-				}
-				selector.appendChild(group);
-			}
-			selector.value = initial;
-			const run = labeledButton('Run');
-			const pause = labeledButton('Pause');
-			const reboot = labeledButton('Reboot');
-			const lock = labeledButton('Lock cursor');
-			const save = labeledButton('Save state');
-			const load = labeledButton('Load state');
-				const saveFile = labeledButton('Save File');
-				const loadFile = labeledButton('Load File');
-				const keyboard = labeledButton('Keyboard Input...');
+			// the running profile: the checked radio item of the Systems, Online and Games menus
+			let current = initial;
+			let savedState: ArrayBuffer | null = null;
 			const stateFile = document.createElement('input');
 			stateFile.type = 'file';
 			stateFile.accept = '.bin,application/octet-stream';
 			stateFile.hidden = true;
-				selector.hidden = true;
-				const menus: HTMLDetailsElement[] = [];
-				const createMenu = (name: string, actions: HTMLButtonElement[]): HTMLDetailsElement => {
-					const menu = document.createElement('details');
-					menu.className = 'vibe-emulator-menu';
-					const summary = document.createElement('summary');
-					summary.textContent = name;
-					const popup = document.createElement('div');
-					popup.className = 'vibe-emulator-menu-popup';
-					for(const action of actions){
-						action.classList.add('vibe-emulator-menu-item');
-						action.addEventListener('click', () => {menu.open = false;});
-						popup.append(action);
-					}
-					menu.append(summary, popup);
-					menu.addEventListener('toggle', () => {
-						if(menu.open)for(const other of menus)if(other !== menu)other.open = false;
-					});
-					menus.push(menu);
-					return menu;
-				};
-				const profileMenu = (category: Profile['category']): HTMLDetailsElement => {
-					const entries = Object.entries(profiles).filter(([, item]) => item.category === category);
-					return createMenu(category, entries.map(([key, item]) => {
-						const action = labeledButton(item.name);
-						action.addEventListener('click', () => loadProfile(key));
-						return action;
-					}));
-				};
-				toolbar.append(
-					selector,
-					createMenu('VM', [run, pause, reboot, lock, keyboard]),
-					createMenu('State', [save, load, saveFile, loadFile]),
-					profileMenu('Systems'),
-					profileMenu('Online'),
-					profileMenu('Games'),
-					stateFile,
-				);
+			const icon = (name: string): { icon: string; icon2x: string } => ({ icon: assetUrl(`/tango/actions/16/${name}.png`), icon2x: assetUrl(`/tango/actions/32/${name}.png`) });
+			const profileRows = (category: Profile['category']): GtkMenuRow[] =>
+				Object.entries(profiles)
+					.filter(([, item]) => item.category === category)
+					.map(([key, item]) => ({ label: item.name.replaceAll('_', '__'), kind: 'radio' as const, checked: key === current, activate: () => loadProfile(key) }));
+			// a GTK application's menubar: the machine's actions, its state, what is shown, and the
+			// systems to run, built when a menu opens so sensitivity and checks follow the machine
+			const menubar = createGtkMenubar([
+				{ label: '_Machine', rows: () => [
+					{ label: '_Run', ...icon('media-playback-start'), sensitive: !instance?.is_running(), activate: () => runMachine() },
+					{ label: '_Pause', ...icon('media-playback-pause'), sensitive: !!instance?.is_running(), activate: () => instance?.stop() },
+					{ label: 'Re_boot', ...icon('view-refresh'), sensitive: !!instance, activate: () => instance?.restart() },
+					'separator',
+					{ label: 'Send Ctrl+Alt+_Delete', sensitive: !!instance, activate: () => sendCtrlAltDel() },
+					{ label: '_Lock Cursor', sensitive: !!instance, activate: () => lockCursor() },
+				] },
+				{ label: '_State', rows: () => [
+					{ label: '_Save State', ...icon('document-save'), sensitive: !!instance, activate: () => void saveState() },
+					{ label: '_Restore State', sensitive: !!instance && !!savedState, activate: () => void restoreState() },
+					'separator',
+					{ label: 'Save to _File...', ...icon('document-save-as'), sensitive: !!instance, activate: () => void saveStateFile() },
+					{ label: '_Load from File...', ...icon('document-open'), sensitive: !!instance, activate: () => stateFile.click() },
+				] },
+				{ label: '_View', rows: () => [
+					{ label: '_Keyboard Input', kind: 'check', checked: root.classList.contains('vibe-emulator-keyboard-open'), activate: () => root.classList.toggle('vibe-emulator-keyboard-open') },
+				] },
+				{ label: 'S_ystems', rows: () => profileRows('Systems') },
+				{ label: '_Online', rows: () => profileRows('Online') },
+				{ label: '_Games', rows: () => profileRows('Games') },
+			], { label: 'Emulator', onClose: () => enableKeys() });
+			menubar.element.classList.add('vibe-emulator-menubar');
 			const viewport = document.createElement('div');
 			viewport.className = 'vibe-emulator-viewport';
 			const screen = document.createElement('div');
@@ -482,11 +453,9 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			screen.tabIndex = 0;
 			screen.setAttribute('aria-label', 'Emulator display. Click to type into the guest.');
 			viewport.appendChild(screen);
-			const footer = document.createElement('div');
-			footer.className = 'vibe-emulator-footer';
-			const status = document.createElement('span');
-			status.className = 'vibe-emulator-status';
-			status.setAttribute('role', 'status');
+			// View > Keyboard Input: text and keys the browser cannot type into the guest
+			const keybar = document.createElement('div');
+			keybar.className = 'vibe-emulator-keybar';
 			const keyText = document.createElement('input');
 			keyText.type = 'text';
 			keyText.className = 'vibe-emulator-text';
@@ -494,9 +463,15 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			keyText.setAttribute('aria-label', 'Text to send to emulator');
 			const send = labeledButton('Send');
 			const ctrlAltDel = labeledButton('Ctrl+Alt+Del');
-				footer.append(keyText, send, ctrlAltDel);
-				toolbar.append(status);
-			root.append(toolbar, viewport, footer);
+			keybar.append(keyText, send, ctrlAltDel);
+			// GtkStatusbar: what the machine is doing
+			const statusbar = document.createElement('div');
+			statusbar.className = 'vibe-emulator-statusbar';
+			const status = document.createElement('span');
+			status.className = 'vibe-emulator-status';
+			status.setAttribute('role', 'status');
+			statusbar.append(status);
+			root.append(menubar.element, viewport, keybar, statusbar, stateFile);
 			win.content.appendChild(root);
 
 			let instance: V86Instance | null = null;
@@ -527,16 +502,23 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 					const sw = canvas.width || 640;
 					const sh = canvas.height || 400;
 					const maxW = Math.max(1, window.innerWidth - 20);
-					const maxH = Math.max(1, window.innerHeight - 26 - 30 - 25 - 20);
+					// the menubar and statusbar as the GTK theme lays them out (52 px for Adwaita and
+					// for Arc at 1x), so a 640x400 text screen stays 1:1 under every theme
+					const bars = menubar.element.offsetHeight + statusbar.offsetHeight;
+					const maxH = Math.max(1, window.innerHeight - 26 - 30 - bars - 20);
 					const scale = Math.min(sw <= 400 && sh <= 300 ? 2 : 1, maxW / sw, maxH / sh);
 					const drawW = Math.max(1, Math.round(sw * scale));
 					const drawH = Math.max(1, Math.round(sh * scale));
-					win.setSize(Math.max(640, drawW), drawH + 25 + 10 + 20);
+					win.setSize(Math.max(640, drawW), drawH + bars + 10 + 20);
 				};
 				const screenObserver = new MutationObserver(resizeToScreen);
 				screenObserver.observe(screen, {attributes: true, attributeFilter: ['width', 'height'], childList: true, subtree: true});
 				const onViewportResize = () => resizeToScreen();
 				window.addEventListener('resize', onViewportResize);
+				// a theme, font or DPI change resizes the bars, and the window follows
+				const barsObserver = new ResizeObserver(() => resizeToScreen());
+				barsObserver.observe(menubar.element);
+				barsObserver.observe(statusbar);
 			// v86 builds a machine asynchronously: its wasm core first (until then
 			// destroy () throws a TypeError on the missing core), then the devices
 			// and disks, then emulator-loaded, and with autostart it runs. A machine
@@ -558,7 +540,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			const loadProfile = (selected: string, cold = false) => {
 				const item = profiles[selected];
 				if (!item) return;
-				selector.value = selected;
+				current = selected;
 				const sequence = ++generation;
 				operation = operation.catch(() => {}).then(async () => {
 					await destroy();
@@ -647,11 +629,8 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				});
 			};
 			active = { window: win, load: loadProfile };
-			selector.addEventListener('change', () => loadProfile(selector.value));
-			run.addEventListener('click', () => { if (instance) instance.run(); else loadProfile(selector.value); });
-			pause.addEventListener('click', () => { if (instance) instance.stop(); });
-			reboot.addEventListener('click', () => { if (instance) instance.restart(); });
-			lock.addEventListener('click', () => { if (instance) { instance.mouse_set_status(true); void instance.lock_mouse(); } });
+			const runMachine = () => { if (instance) instance.run(); else loadProfile(current); };
+			const lockCursor = () => { if (instance) { instance.mouse_set_status(true); void instance.lock_mouse(); } };
 			screen.addEventListener('pointerdown', () => { screen.focus(); enableKeys(); });
 			screen.addEventListener('focus', enableKeys);
 			screen.addEventListener('blur', () => { if (instance) instance.keyboard_set_status(false); });
@@ -661,18 +640,18 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			};
 			send.addEventListener('click', () => void sendText());
 			keyText.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); void sendText(); } });
-			ctrlAltDel.addEventListener('click', () => {
+			const sendCtrlAltDel = () => {
 				if (instance) void instance.keyboard_send_scancodes([0x1d, 0x38, 0x53, 0xd3, 0xb8, 0x9d]);
-			});
-			let savedState: ArrayBuffer | null = null;
-			save.addEventListener('click', async () => {
+			};
+			ctrlAltDel.addEventListener('click', sendCtrlAltDel);
+			const saveState = async () => {
 				if(!instance)return;
 				try{
 					savedState = await instance.save_state();
 					tell('Saved state (' + Math.round(savedState.byteLength / 1024) + ' KB)');
 				}catch(error){tell('Save failed: ' + String(error));}
-			});
-			load.addEventListener('click', async () => {
+			};
+			const restoreState = async () => {
 				if(!instance || !savedState){tell('Nothing saved yet');return;}
 				try{
 					await instance.stop();
@@ -680,8 +659,8 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 					instance.run();
 					tell('State restored');
 				}catch(error){tell('Restore failed: ' + String(error));}
-			});
-			saveFile.addEventListener('click', async () => {
+			};
+			const saveStateFile = async () => {
 				if (!instance) return;
 				try {
 					const data = await instance.save_state();
@@ -689,14 +668,12 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 					const objectURL = URL.createObjectURL(new Blob([data]));
 					const anchor = document.createElement('a');
 					anchor.href = objectURL;
-					anchor.download = `${selector.value}.v86state.bin`;
+					anchor.download = `${current}.v86state.bin`;
 					anchor.click();
 					URL.revokeObjectURL(objectURL);
 					tell('State saved');
 				} catch (error) { tell(`Save failed: ${String(error)}`); }
-			});
-			loadFile.addEventListener('click', () => stateFile.click());
-			keyboard.addEventListener('click', () => root.classList.toggle('vibe-emulator-keyboard-open'));
+			};
 			stateFile.addEventListener('change', async () => {
 					const file = stateFile.files?.[0];
 					stateFile.value = '';
@@ -717,6 +694,8 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			return () => {
 				closed = true;
 				screenObserver.disconnect();
+				barsObserver.disconnect();
+				menubar.dispose();
 				window.removeEventListener('resize', onViewportResize);
 				generation++;
 				if (active?.window === win) active = null;
