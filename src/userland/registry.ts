@@ -3,6 +3,7 @@ import type { FSBackend, ProcessManager } from '@nightnetwork/dusk';
 import { extendGuestIpc, type GuestVfs, type IpcTable } from '../dom/guestVfs';
 import type { FSCaller } from '../dom/guestFs';
 
+export type KernelCommand = "vibe.proc.available" | "vibe.proc.read" | "vibe.proc.getpriority" | "vibe.proc.setpriority" | "vibe.fs.statfs";
 export interface CommandContext {
 	pid: number;
 	argv: string[];
@@ -14,6 +15,7 @@ export interface CommandContext {
 	manager: ProcessManager;
 	signal: AbortSignal;
 	onSignal(callback: (signal: string) => void): () => void;
+	kernelCall(op: KernelCommand, args: Record<string, unknown>): Promise<unknown>;
 	read(size: number): Promise<Uint8Array>;
 	write(bytes: Uint8Array | string): Promise<void>;
 	error(bytes: Uint8Array | string): Promise<void>;
@@ -107,9 +109,11 @@ export class CommandRegistry {
 				if (canonical !== module.nativeProgram) throw Error('Native program mismatch for ' + name + ': ' + canonical);
 				source = '#!vibeos-wasm ' + canonical + '\n';
 			} else {
-				// Native program wins; never create a recursive JS wrapper.
-				if (Object.hasOwn(programs, name)) continue;
-				source = 'guestSource' in module ? '#!/usr/bin/env node\n' + module.guestSource : launcher(name, meta.signals ?? []);
+				// Native program wins, including the published file at /usr/bin.
+				if (Object.hasOwn(programs, name)) {
+					if (!canonical) continue;
+					source = '#!vibeos-wasm ' + canonical + '\n';
+				} else source = 'guestSource' in module ? '#!/usr/bin/env node\n' + module.guestSource : launcher(name, meta.signals ?? []);
 			}
 			files.push({path: '/usr/bin/' + name, mode: 0o100755, bytes: encoder.encode(source)});
 		}
@@ -161,6 +165,22 @@ export function installCommandIpc(reg: CommandRegistry, pid: number, table: IpcT
 		const ctx: CommandContext = {
 			pid, argv: [...message.argv], cwd: record.cwd, env: {...record.env}, fs, vfs, caller: {pid}, manager, signal: abort.signal,
 			onSignal(callback) { listeners.add(callback); return () => listeners.delete(callback); },
+			kernelCall(op, args) {
+				return new Promise((resolve, reject) => {
+					if (abort.signal.aborted) { reject(Error('Process exited')); return; }
+					const handler = table[op];
+					if (!handler) { reject(Object.assign(Error('Provider unavailable: ' + op), {code:'ENOSYS'})); return; }
+					const cancelled = () => reject(Error('Process exited'));
+					abort.signal.addEventListener('abort', cancelled, {once:true});
+					try {
+						handler({...args, f:op}, reply => {
+							abort.signal.removeEventListener('abort', cancelled);
+							if (reply.error) reject(Object.assign(Error(reply.error), {code:/^(E[A-Z]+)\b/.exec(reply.error)?.[1] ?? 'EIO'}));
+							else resolve(reply.value);
+						});
+					} catch(e) { abort.signal.removeEventListener('abort', cancelled); reject(e); }
+				});
+			},
 			read(size) {
 				if (!Number.isSafeInteger(size) || size < 1) return Promise.reject(Error('Invalid read size'));
 				return request({kind: 'read', size: Math.min(size, CHUNK)});

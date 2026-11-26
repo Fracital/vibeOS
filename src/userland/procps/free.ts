@@ -3,7 +3,7 @@
 // 2011-2012 Sami Kerola, 2004 Albert Cahalan, 2002-2003 Robert Love,
 // 1992 Brian Edmonds and Rafal Maszkowski.
 import type { CommandResult } from '../coreutils/common';
-export interface FreeIO { meminfo(): Promise<string>; sleep(microseconds: number): Promise<void>; write(text: string): Promise<void> }
+export interface FreeIO { meminfo(fields?: readonly string[]): Promise<string>; sleep(microseconds: number): Promise<void>; write(text: string): Promise<void> }
 interface Arguments { exponent: number; repeat_interval: number; repeat_counter: number }
 const FREE_HUMANREADABLE=1<<1, FREE_LOHI=1<<2, FREE_WIDE=1<<3, FREE_TOTAL=1<<4, FREE_SI=1<<5, FREE_REPEAT=1<<6, FREE_REPEATCOUNT=1<<7, FREE_COMMITTED=1<<8, FREE_LINE=1<<9;
 function usage(status=0, message=''):CommandResult{
@@ -120,12 +120,13 @@ export async function main(argv:readonly string[],io:FreeIO,env:Record<string,st
 		}
 	}
 	if(operands.length)return usage(1);
-	let text:string;try{text=await io.meminfo();}catch(e){return error((e as {code?:string}).code==='ENOENT'?'Memory information file /proc/meminfo does not exist':'Unable to create meminfo structure');}
+	const required=[...(flags&FREE_LOHI?['HighFree','HighTotal','LowFree','LowTotal']:[]),...(flags&FREE_COMMITTED?['CommitLimit','Committed_AS']:[])];
+	let text:string;try{text=await io.meminfo(required);}catch(e){return error((e as {code?:string}).code==='ENOENT'?'Memory information file /proc/meminfo does not exist':'Unable to create meminfo structure');}
 	for(;;){
 		await io.write(print_meminfo(meminfo_read(text),flags,args));
 		if(flags&FREE_REPEATCOUNT&&--args.repeat_counter<1)break;
 		if(!(flags&FREE_REPEAT))break;
-		await io.write('\n');await io.sleep(args.repeat_interval);text=await io.meminfo();
+		await io.write('\n');await io.sleep(args.repeat_interval);text=await io.meminfo(required);
 	}
 	return {status:0,stdout:'',stderr:''};
 }

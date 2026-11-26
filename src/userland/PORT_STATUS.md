@@ -226,3 +226,25 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   with mode, mkdir with mode, lstat, unlink, hard link, fcntl flag changes,
   fdatasync/fsync/syncfs/global sync and output flush failure semantics.
   Requests sent to coordinator. No pathname-check-then-create shortcut.
+
+### Accounting adapter checkpoint (05:18Z)
+- Manifest collision: valid native keys now win the registered /usr/bin
+  path with one native descriptor rather than dropping the path or
+  emitting a JS wrapper. Malformed/cyclic manifest keys remain omitted.
+- df, free, uptime, nproc registered using caller-scoped native provider
+  operations, with Dusk's actual mount table and guest sysfs CPU list.
+  df reads the held statfs byte counts, preserving unknown capacities
+  and inode counts as null (including totals). OPFS capacity is origin
+  scoped, not Linux disk capacity. --sync requires a real sync provider.
+- Verified held-13 patch SHA256
+  2e5f40cf3893a21e2d9328af37b952d82933167dbeaf6d2dc2c6296e3d1f9f8c.
+  Its procAvailable explicitly says false for /proc/meminfo and loadavg,
+  and setpriority is ENOSYS (newer live source has get/setPriority, not
+  present in this held patch). free refuses unavailable fields; uptime
+  -p/-s use measured uptime, default requires actual login and load
+  accounting. No estimated memory, idle time or load zero is substituted.
+  nproc counts guest online/possible CPU list, not host installed CPUs;
+  affinity provider still absent, GNU falls back to online.
+- New adapter tests use explicit fixtures, not live browser captures.
+  Prior native comparison suites still run unchanged. Exact browser
+  parity needs the separate held appfinder/kernel integration.

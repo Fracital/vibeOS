@@ -4,7 +4,7 @@
 // Mount and statfs providers are guest-kernel interfaces, not host APIs.
 import { ancillary, quote, reasons, version, type CommandResult } from './common';
 import { errorCode } from './canonicalize';
-export interface MountEntry { source: string; target: string; type: string; root?: string; dev: bigint; dummy: boolean; remote: boolean }
+export interface MountEntry { source: string; target: string; type: string; root?: string; dev: bigint | null; dummy: boolean; remote: boolean }
 export interface FsUsage { blocksize: bigint; blocks: bigint | null; bfree: bigint | null; bavail: bigint | null; files: bigint | null; ffree: bigint | null }
 export interface DfStat { dev: bigint; mode: number }
 export interface DfIO {
@@ -99,14 +99,14 @@ async function filter_mount_list(s: State, io: DfIO): Promise<MountEntry[]> {
 		if(!(me.remote&&s.local)&&!(me.dummy&&!s.all&&!s.listed)&&selected_fstype(s,me.type)&&!excluded_fstype(s,me.type)){
 			try{dev=(await io.stat(me.target)).dev;statted=true;}catch{/* retain mountinfo device */}
 		}
-		if(statted)prior=s.devlist.get(dev);
+		if(statted&&dev!==null)prior=s.devlist.get(dev);
 		if(prior&&(!me.remote||!prior.remote||s.total||prior.source===me.source)){
 			const nearer=prior.target.length>me.target.length;
 			const below=prior.root!==undefined&&me.root!==undefined&&prior.root.length<me.root.length;
 			if(me.source.includes('/')&&!prior.source.includes('/')||nearer&&!below||prior.source!==me.source&&prior.target===me.target){
-				ordered[ordered.lastIndexOf(prior)]=me;s.devlist.set(dev,me);
+				ordered[ordered.lastIndexOf(prior)]=me;if(dev!==null)s.devlist.set(dev,me);
 			}
-		}else{ordered.push(me);s.devlist.set(dev,me);}
+		}else{ordered.push(me);if(dev!==null)s.devlist.set(dev,me);}
 	}
 	return s.all?s.mounts:ordered;
 }
@@ -123,7 +123,7 @@ function get_field_values(fsu:FsUsage):[Values,Values]{
 	return [value(fsu.blocks,fsu.bavail,fsu.bfree,fsu.blocksize,false),value(fsu.files,fsu.ffree,fsu.ffree,1n,true)];
 }
 function add_to_grand_total(s:State,fsu:FsUsage):void{
-	for(const field of ['blocks','bfree','bavail','files','ffree'] as const){const v=fsu[field];if(v!==null)s.grand[field]=s.grand[field]!+v*(['files','ffree'].includes(field)?1n:fsu.blocksize);}
+	for(const field of ['blocks','bfree','bavail','files','ffree'] as const){const v=fsu[field];if(v===null)s.grand[field]=null;else if(s.grand[field]!==null)s.grand[field]=s.grand[field]!+v*(['files','ffree'].includes(field)?1n:fsu.blocksize);}
 }
 function percentage(v:Values):string{
 	if(v.used===null||v.available===null||v.used+v.available===0n)return '-';
@@ -286,7 +286,7 @@ export async function main(argv:readonly string[],io:DfIO,env:Record<string,stri
 	const stats:(DfStat|null)[]=[];
 	for(const path of operands){try{stats.push(await io.stat(path));}catch(error){stats.push(null);diagnostic(s,path,error);}}
 	try{s.mounts=await io.mounts();}catch(error){const code=errorCode(error);return failure('cannot read table of mounted file systems: '+(reasons[code]??code),false);}
-	if(require_sync)await io.sync();
+	if(require_sync){try{await io.sync();}catch(error){return failure('cannot sync: '+String((error as Error).message),false);}}
 	get_field_list(s);get_header(s);
 	if(operands.length){s.listed=true;for(let i=0;i<operands.length;i++)if(stats[i])await get_entry(s,io,operands[i],stats[i]!);}
 	else await get_all_entries(s,io);

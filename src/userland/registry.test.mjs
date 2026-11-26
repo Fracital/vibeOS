@@ -112,6 +112,7 @@ test('native descriptors use manifest canonical ids and never JS recursion', () 
 	const descriptor = {script:'mke2fs.js',factory:'createMke2fs'};
 	const programs = {mke2fs:descriptor,'mkfs.ext4':{alias:'mke2fs'},'mkfs.ext3':{alias:'mkfs.ext4'},existing:descriptor,cyclic:{alias:'cycle2'},cycle2:{alias:'cyclic'}};
 	assert.deepEqual(registry.files(programs).map(f=>[f.path,f.mode,new TextDecoder().decode(f.bytes)]), [
+		['/usr/bin/existing',0o100755,'#!vibeos-wasm existing\n'],
 		['/usr/bin/mke2fs',0o100755,'#!vibeos-wasm mke2fs\n'],
 		['/usr/bin/mkfs.ext3',0o100755,'#!vibeos-wasm mke2fs\n'],
 		['/usr/bin/mkfs.ext4',0o100755,'#!vibeos-wasm mke2fs\n'],
@@ -122,4 +123,31 @@ test('native descriptors use manifest canonical ids and never JS recursion', () 
 	const mismatch = new CommandRegistry();
 	mismatch.registerCommand('mkfs.ext4',{nativeProgram:'other'},meta);
 	assert.throws(()=>mismatch.files(programs),/Native program mismatch/);
+});
+
+test('run(ctx) uses caller-scoped existing provider, not a second kernel', async () => {
+ const registry = new CommandRegistry(), table = {}, pid = 47;
+ let finish;
+ const exit = new Promise(resolve => {finish=resolve;});
+ const seen=[];
+ registry.registerCommand('query',{async run(ctx) {
+  assert.equal(ctx.pid,pid);
+  assert.equal(await ctx.kernelCall('vibe.proc.available',{path:'/proc/uptime',field:'uptime'}),true);
+  await assert.rejects(ctx.kernelCall('vibe.proc.setpriority',{pid:0,nice:3}),{code:'ENOSYS'});
+  await assert.rejects(ctx.kernelCall('vibe.proc.getpriority',{pid:0}),{code:'EPERM'});
+  return 0;
+ }},meta);
+ const manager={getProcessRecord:()=>({cwd:'/',env:{}}),getProcess:()=>({exit})};
+ installCommandIpc(registry,pid,table,manager,{},{});
+ // Native provider installs its handlers after the registry's extender.
+ table['vibe.proc.available']=(m,send)=>{seen.push(m);send({value:true});};
+ table['vibe.proc.getpriority']=(_m,send)=>send({error:'EPERM: priority'});
+ let reply;
+ table['vibe.userland.start']({name:'query',argv:[]},r=>reply=r);
+ assert.equal(reply.value,true);
+ await new Promise(resolve=>setImmediate(resolve));
+ table['vibe.userland.poll']({},r=>reply=r);
+ assert.deepEqual(reply.value,{kind:'exit',status:0});
+ assert.deepEqual(seen,[{f:'vibe.proc.available',path:'/proc/uptime',field:'uptime'}]);
+ finish(0);
 });

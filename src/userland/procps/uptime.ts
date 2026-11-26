@@ -15,7 +15,7 @@ const clock=(tm:ReturnType<UptimeIO['localtime']>)=>pad(tm.hour)+':'+pad(tm.minu
 async function count_users(io:UptimeIO):Promise<number>{return io.users();}
 async function procps_uptime(io:UptimeIO):Promise<[number,number]>{
 	const fields=(await io.uptime()).trim().split(/\s+/);const up=Number(fields[0]),idle=Number(fields[1]);
-	if(fields.length<2||!Number.isFinite(up)||!Number.isFinite(idle))throw Error('Numerical result out of range');
+	if(!fields[0]||!Number.isFinite(up)||up<0)throw Error('Numerical result out of range');
 	return [up,idle];
 }
 async function procps_uptime_sprint(io:UptimeIO):Promise<string>{
