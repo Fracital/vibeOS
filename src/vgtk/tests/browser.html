@@ -372,6 +372,24 @@ try {
 	packedTree.selectPath([1]);assert(packedTree.getSelectedPaths()[0][0]===1,'sidebar item selection allowed');
 	let packedActivation;packedColumn.connect('renderer-activated',(_c,r,path)=>{packedActivation=[r,path];});packedNodes(packedRows[1]).at(-1).click();
 	assert(packedActivation?.[0]===eject&&packedActivation?.[1][0]===1,'activatable packed renderer reports row path');
+	// GTK tree requisition is the column sum, not the assigned bin width.
+	const sizeTree=new GtkTreeView({visible:true,'headers-visible':false});
+	const sizeA=new GtkTreeViewColumn({width:40,expand:true}),sizeB=new GtkTreeViewColumn({width:60});
+	sizeTree.appendColumn(sizeA);sizeTree.appendColumn(sizeB);
+	const sizeScroll=new GtkScrolledWindow({visible:true,'hscrollbar-policy':'never','vscrollbar-policy':'never'});
+	sizeScroll.add(sizeTree);
+	const sizeBox=new GtkBox({visible:true,orientation:'vertical'});sizeBox.packStart(sizeScroll,true,true,0);
+	sizeBox.element.style.width='320px';root.append(sizeBox.element);
+	await new Promise(r=>setTimeout(r,80));
+	const widthRequest=w=>w.getPreferredWidth().minimum;
+	assert(sizeTree.element.querySelector('table').getBoundingClientRect().width===320,'tree distributes surplus to expand column');
+	assert(widthRequest(sizeTree)===100&&sizeTree.getPreferredWidth().natural===100,'tree preferred width sums column requests after allocation');
+	assert(widthRequest(sizeScroll)===100&&widthRequest(sizeBox)===100,'never-policy scroller and ancestor exclude allocated table width');
+	sizeB.setProperty('visible',false);await new Promise(r=>setTimeout(r,50));
+	assert(widthRequest(sizeTree)===40&&widthRequest(sizeScroll)===40&&widthRequest(sizeBox)===40,'hidden column invalidates shared requisition');
+	sizeScroll.setProperty('hscrollbar-policy','automatic');
+	assert(widthRequest(sizeScroll)===0,'automatic policy does not propagate tree minimum');
+	sizeBox.destroy();
 	packedTree.destroy();packedModel.dispose();
 	const suffixModel=new GtkListStore();suffixModel.append(['Long command',' (WASM)']);suffixModel.append(['Other',' (JS)']);
 	const suffixTree=new GtkTreeView({model:suffixModel,visible:true});

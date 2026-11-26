@@ -16,6 +16,19 @@ export function prepareRequisitionClone(clone:HTMLElement,axis:'width'|'height')
 		else{node.style.marginTop=old.before;node.style.marginBottom=old.after;}
 		delete node.dataset.vgtkNonfillExpansion;
 	}
+	if(axis==='width'){
+		// A tree's bin window and allocated cells may be wider than its
+		// requisition. Substitute the published GTK column sum only in the
+		// offscreen measurement tree, including ancestor measurements.
+		const selector='[data-vgtk-tree-width-request]';
+		for(const tree of [...(clone.matches(selector)?[clone]:[]),...clone.querySelectorAll<HTMLElement>(selector)]){
+			const width=Number(tree.dataset.vgtkTreeWidthRequest);
+			tree.style.contain='inline-size';
+			tree.style.containIntrinsicWidth=width+'px';
+			tree.style.width='auto';
+			tree.style.minWidth=tree.style.minWidth||'0px';
+		}
+	}
 	for(const stack of [clone,...clone.querySelectorAll<HTMLElement>('.g-stack[data-vgtk]')]){
 		if(!stack.matches('.g-stack[data-vgtk]'))continue;
 		const homogeneous=stack.getAttribute(axis==='width'?'data-vgtk-hhomogeneous':'data-vgtk-vhomogeneous')!=='false';
