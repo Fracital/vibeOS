@@ -83,7 +83,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 343 translated browser paths, 46 excluded, 16 not done.
+Inventory: 405 functions, 352 translated browser paths, 46 excluded, 7 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -323,14 +323,14 @@ X11-only legacy session paths. Frozen build.ninja has no ENABLE_LEGACY_SESSION_M
 
 ### xfce4-session/xfsm-logout-dialog.c
 
-xfsm-logout-dialog.view.ts/worker.ts; real pixel parity not verified; screenshot and keyboard grab host contract incomplete.
+xfsm-logout-dialog.view.ts/worker.ts/lifecycle.ts; widget construction, mode, response ordering and disposal translated. Capture, ratio scaling target, cache path and grab retries implemented as session-side consumers with injected-host tests; actual shared GDK root, pixbuf PNG and keyboard grab providers not yet landed, so screenshot_new/save, grab_callback, run and logout remain NOT DONE. Actual frozen Chromium 1x logout probe: cancel creates no thumbnail; confirmation writes /home/user/.cache/sessions/thumbs-Broadway/Default.png, 256x160 RGBA, 255 bytes, all-zero decoded channels, SHA256 59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861. Default cache basename corrected to Broadway. This proves the backing is not composed desktop capture; no synthetic pixel replay. Evidence .parity/session-evidence/frozen-logout-thumbs.json. Host seams requested in vgtk-api-requests.md and relayed by coordinator. Real pixel parity not verified.
 
-- [ ] `xfsm_logout_dialog_class_init` (NOT DONE)
-- [ ] `xfsm_logout_dialog_init` (NOT DONE)
-- [ ] `xfsm_logout_dialog_finalize` (NOT DONE)
-- [ ] `xfsm_logout_dialog_set_mode` (NOT DONE)
-- [ ] `xfsm_logout_dialog_button_clicked` (NOT DONE)
-- [ ] `xfsm_logout_dialog_button` (NOT DONE)
+- [x] `xfsm_logout_dialog_class_init` (DONE)
+- [x] `xfsm_logout_dialog_init` (DONE)
+- [x] `xfsm_logout_dialog_finalize` (DONE)
+- [x] `xfsm_logout_dialog_set_mode` (DONE)
+- [x] `xfsm_logout_dialog_button_clicked` (DONE)
+- [x] `xfsm_logout_dialog_button` (DONE)
 - [ ] `xfsm_logout_dialog_screenshot_new` (NOT DONE)
 - [ ] `xfsm_logout_dialog_screenshot_save` (NOT DONE)
 - [ ] `xfsm_logout_dialog_grab_callback` (NOT DONE)
@@ -372,7 +372,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_save_yourself_phase2` (DONE)
 - [x] `xfsm_manager_save_yourself_done` (DONE)
 - [x] `xfsm_manager_close_connection` (DONE)
-- [ ] `xfsm_manager_close_connection_by_ice_conn` (NOT DONE)
+- [x] `xfsm_manager_close_connection_by_ice_conn` (DONE)
 - [x] `xfsm_manager_terminate_client` (DONE)
 - [x] `manager_quit_signal` (DONE)
 - [x] `xfsm_manager_perform_shutdown` (DONE)
@@ -561,10 +561,10 @@ xfsm-startup.ts and xfsm-startup-agents.ts: saved priority restart, failure owne
 
 ### xfce4-session-logout/main.c
 
-xfce4-session-logout.ts; all help variants tested, actual D-Bus logout -lf tested; full wasm error/version/exit comparisons pending.
+xfce4-session-logout.ts and session-cli-adapter.ts; all help variants tested, actual D-Bus logout -lf tested; process-owned CLI error view waits for response/WM close with injected shared host. Production descriptor routing and full wasm error/version/exit pixel comparisons pending.
 
-- [ ] `xfce_session_logout_notify_error` (NOT DONE)
-- [ ] `main` (NOT DONE)
+- [x] `xfce_session_logout_notify_error` (DONE)
+- [x] `main` (DONE)
 
 ### iceauth/iceauth.c
 
