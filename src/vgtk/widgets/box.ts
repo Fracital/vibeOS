@@ -66,6 +66,7 @@ export class GtkBox extends GtkContainer {
 		this.packing.set(child, { end, expand, fill, padding });
 		this.layout();
 	}
+	setChildPacking(child:GtkWidget,expand:boolean,fill:boolean,padding?:number):void{const pack=this.packing.get(child);if(!pack)return;this.packing.set(child,{...pack,expand,fill,padding:padding??pack.padding});this.layout();}
 	packStart(child: GtkWidget, expand = false, fill = true, padding = 0): void { this.pack(child, false, expand, fill, padding); }
 	packEnd(child: GtkWidget, expand = false, fill = true, padding = 0): void { this.pack(child, true, expand, fill, padding); }
 	override add(child: GtkWidget): void { this.packStart(child); }

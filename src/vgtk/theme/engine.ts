@@ -221,9 +221,11 @@ export class ThemeEngine {
 					else if(/^-GtkDialog-(?:content-area-border|button-spacing|action-area-border)$/.test(key)&&/^\d+$/.test(value)){
 						key='--vgtk-dialog-'+key.slice(11);value+='px';
 					}
-					else if(/^-GtkTreeView-(?:horizontal|vertical)-separator$/.test(key)&&/^\d+$/.test(value)){
+					else if(/^-GtkTreeView-(?:(?:horizontal|vertical)-separator|expander-size)$/.test(key)&&/^\d+$/.test(value)){
 						key='--vgtk-treeview-'+key.slice(13);value+='px';
 					}
+					else if(key==='-GtkToolButton-icon-spacing'&&/^\d+$/.test(value)){key='--vgtk-toolbutton-icon-spacing';value+='px';}
+					else if(key==='-GtkToolbar-button-relief'&&['none','normal','half'].includes(value)){key='--vgtk-toolbar-button-relief';}
 					else if(key==='-gtk-outline-radius')key='outline-radius';
 					else{unsupported.add(key);continue;}
 				}

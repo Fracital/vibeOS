@@ -5,6 +5,8 @@ import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
 import { GtkLabel } from './label';
+import { GtkButton } from './button';
+import { GtkImage } from './image';
 import { GtkMenu, type MenuAnchor } from './menu';
 
 export class GtkComboBoxText extends GtkWidget {
@@ -73,9 +75,142 @@ export class GtkFrame extends GtkBin {
 	override dispose():void{this.labelWidget?.destroy();super.dispose();}
 	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name,value); if (name === 'label' || name === 'shadow-type' || name==='label-xalign') this.update(); }
 }
+export class GtkToolItem extends GtkBin {
+	constructor(properties:WidgetProperties={}){super({expand:false,homogeneous:false,'is-important':false,...properties},'toolitem');this.element.style.display='flex';this.element.style.alignItems='stretch';}
+	setExpand(value:boolean):void{this.setProperty('expand',value);}
+	getExpand():boolean{return this.getProperty('expand');}
+	setHomogeneous(value:boolean):void{this.setProperty('homogeneous',value);}
+	getHomogeneous():boolean{return this.getProperty('homogeneous');}
+	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(['expand','homogeneous','is-important'].includes(name))this.emit('toolbar-reconfigured');}
+	reconfigure(_toolbar:GtkToolbar):void{}
+}
+export class GtkToolButton extends GtkToolItem {
+	private readonly button:GtkButton;
+	private readonly content:GtkBox;
+	private readonly defaultLabel:GtkLabel;
+	private icon?:GtkWidget;
+	private labelWidget?:GtkWidget;
+	private toolbar?:GtkToolbar;
+	private managedIcon?:GtkImage;
+	constructor(icon?:GtkWidget,label?:string);
+	constructor(properties?:WidgetProperties);
+	constructor(arg:GtkWidget|WidgetProperties={},label=''){
+		const properties=arg instanceof GtkWidget?{label}:arg;
+		super({label:'',homogeneous:true,...properties});
+		this.element.classList.remove('g-toolitem');this.element.classList.add('g-toolbutton');
+		this.button=new GtkButton({visible:true,'focus-on-click':false});this.button.element.style.flex='1 1 auto';
+		this.content=new GtkBox({visible:true});this.content.element.style.gap='var(--vgtk-toolbutton-icon-spacing, 3px)';
+		this.defaultLabel=new GtkLabel({visible:true,label:String(this.getProperty('label'))});
+		this.button.add(this.content);super.add(this.button);
+		this.button.connect('clicked',()=>this.emit('clicked'));
+		if(arg instanceof GtkWidget)this.icon=arg;
+		if(this.icon instanceof GtkImage&&this.icon.getProperty<number>('pixel-size')<0)this.managedIcon=this.icon;
+		this.refresh();
+	}
+	setIconWidget(widget?:GtkWidget):void{if(widget?.parent&&widget!==this.icon)throw Error('Tool button icon already parented');if(this.icon?.parent===this.content)this.content.remove(this.icon);this.icon=widget;this.managedIcon=widget instanceof GtkImage&&widget.getProperty<number>('pixel-size')<0?widget:undefined;this.refresh();}
+	getIconWidget():GtkWidget|undefined{return this.icon;}
+	setLabelWidget(widget?:GtkWidget):void{if(widget?.parent&&widget!==this.labelWidget)throw Error('Tool button label already parented');if(this.labelWidget?.parent===this.content)this.content.remove(this.labelWidget);this.labelWidget=widget;this.refresh();}
+	setLabel(label:string):void{this.setProperty('label',label);}
+	getLabel():string{return String(this.getProperty('label')??'');}
+	override reconfigure(toolbar:GtkToolbar):void{this.toolbar=toolbar;this.refresh();}
+	private refresh():void{
+		if(!this.content)return;
+		for(const child of this.content.getChildren())this.content.remove(child);
+		const style=this.toolbar?.getProperty<string>('toolbar-style')??'both';
+		const horizontal=this.toolbar?.getProperty('orientation')!=='vertical';
+		const label=this.labelWidget??this.defaultLabel;
+		this.defaultLabel.setText(this.getLabel());
+		const hasLabel=!!this.labelWidget||!!this.getLabel(),hasIcon=!!this.icon;
+		// gtk_tool_button_construct_contents: missing icon/text falls back
+		// to the available content. BOTH_HORIZ only shows important labels.
+		const showIcon=hasIcon&&(style!=='text'||!hasLabel);
+		const showLabel=hasLabel&&(style==='text'||style==='both'||style==='both-horiz'&&(!horizontal||!!this.getProperty('is-important'))||!hasIcon);
+		this.content.setProperty('orientation',style==='both'?'vertical':'horizontal');
+		if(showIcon&&this.icon){
+			if(this.managedIcon===this.icon&&this.toolbar)this.icon.setProperty('pixel-size',this.toolbar.getIconSizePixels());
+			this.content.packStart(this.icon,false,true);this.icon.show();
+		}
+		if(showLabel){this.content.packStart(label,false,true);label.show();}
+		this.content.element.style.gap='var(--vgtk-toolbutton-icon-spacing, 3px)';
+		this.button.element.classList.toggle('image-button',showIcon);
+		this.button.element.classList.toggle('text-button',showLabel);
+		this.button.setProperty('relief',this.toolbar?.getReliefStyle()??'none');
+	}
+	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='label'||name==='is-important')this.refresh();}
+	override destroy():void{
+		const detached=[this.icon,this.labelWidget,this.defaultLabel].filter((w):w is GtkWidget=>!!w&&!w.parent);
+		for(const widget of detached)widget.destroy();super.destroy();
+	}
+}
 export class GtkToolbar extends GtkBox {
-	constructor(properties: WidgetProperties = {}) { super({orientation: 'horizontal', 'toolbar-style': 'both', ...properties}); this.element.classList.add('g-toolbar'); }
-	insert(child: GtkWidget, position: number): void { this.packStart(child, Boolean(child.getProperty('hexpand')), true); this.reorderChild(child, position); }
+	private readonly itemSignals=new Map<GtkToolItem,number>();
+	private observer?:ResizeObserver;
+	private readonly themeChanged=()=>{for(const item of this.getChildren())if(item instanceof GtkToolItem)this.configureItem(item);};
+	constructor(properties: WidgetProperties = {}) {
+		super({orientation:'horizontal','toolbar-style':'both','icon-size':'large-toolbar','button-relief':undefined,...properties});
+		// GtkToolbar's CSS node is toolbar, not a GtkBox node.
+		this.element.classList.remove('g-box');this.element.classList.add('g-toolbar');
+		this.observer=new ResizeObserver(()=>this.updateHomogeneous());this.observer.observe(this.element);this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
+	}
+	getIconSizePixels():number{
+		const size=this.getProperty<string|number>('icon-size');
+		if(typeof size==='number')return size>0?size:24;
+		return ({menu:16,'small-toolbar':16,'large-toolbar':24,button:16,dnd:32,dialog:48} as Record<string,number>)[size]??24;
+	}
+	getReliefStyle():string{return this.getProperty<string>('button-relief')??(getComputedStyle(this.element).getPropertyValue('--vgtk-toolbar-button-relief').trim()||'none');}
+	setStyle(style:'icons'|'text'|'both'|'both-horiz'):void{this.setProperty('toolbar-style',style);}
+	setIconSize(size:string|number):void{this.setProperty('icon-size',size);}
+	insert(child:GtkWidget,position:number):void{
+		this.packStart(child,child instanceof GtkToolItem?child.getExpand():Boolean(child.getProperty('hexpand')),true);this.reorderChild(child,position);
+		if(child instanceof GtkToolItem){this.itemSignals.set(child,child.connect('toolbar-reconfigured',()=>this.configureItem(child)));child.reconfigure(this);}
+		this.updateHomogeneous();
+	}
+	private configureItem(item:GtkToolItem):void{this.setChildPacking(item,item.getExpand(),true);item.reconfigure(this);this.updateHomogeneous();}
+	private updateHomogeneous():void{
+		if(!this.element.isConnected)return;
+		const vertical=this.getProperty('orientation')==='vertical',key=vertical?'minHeight':'minWidth';
+		const items=this.getChildren().filter((child):child is GtkToolItem=>child instanceof GtkToolItem&&child.getHomogeneous()&&child.getProperty('visible'));
+		let size=0;
+		for(const item of items){
+			const probe=item.element.cloneNode(true) as HTMLElement;
+			Object.assign(probe.style,{position:'absolute',visibility:'hidden',width:'max-content',height:'max-content',minWidth:'0',minHeight:'0',flex:'none'});this.element.append(probe);
+			const rect=probe.getBoundingClientRect();size=Math.max(size,Math.ceil(vertical?rect.height:rect.width));probe.remove();
+		}
+		for(const item of this.getChildren())if(item instanceof GtkToolItem){const value=items.includes(item)?size+'px':'';if(item.element.style[key]!==value)item.element.style[key]=value;}
+	}
+	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(['orientation','toolbar-style','icon-size','button-relief'].includes(name)){for(const item of this.getChildren())if(item instanceof GtkToolItem)this.configureItem(item);}}
+	override remove(child:GtkWidget):void{if(child instanceof GtkToolItem){const signal=this.itemSignals.get(child);if(signal!==undefined)child.disconnect(signal);this.itemSignals.delete(child);}super.remove(child);}
+	override dispose():void{this.observer?.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);super.dispose();}
+}
+// gtkstatusbar.c and gtk/ui/gtkstatusbar.ui.
+export class GtkStatusbar extends GtkBox {
+	private readonly contexts=new Map<string,number>();
+	private messages:{contextId:number;messageId:number;text:string}[]=[];
+	private nextContext=1;
+	private nextMessage=1;
+	private readonly messageArea:GtkBox;
+	private readonly label:GtkLabel;
+	constructor(properties:WidgetProperties={}){
+		super({orientation:'horizontal',spacing:2,'margin-start':10,'margin-end':10,'margin-top':6,'margin-bottom':6,...properties});
+		this.element.classList.remove('g-box');this.element.classList.add('g-statusbar');this.element.style.minWidth='0';
+		const frame=new GtkBin({visible:true},'frame');frame.element.style.minWidth='0';frame.element.classList.add('flat');
+		this.messageArea=new GtkBox({visible:true,spacing:4,'margin-start':4,'margin-end':4,'margin-top':4,'margin-bottom':4});
+		this.messageArea.element.style.minWidth='0';
+		this.label=new GtkLabel({visible:true,halign:'start',valign:'center',xalign:0,ellipsize:'end','single-line-mode':true});
+		this.messageArea.packStart(this.label,true,true);frame.add(this.messageArea);this.packStart(frame,true,true);
+	}
+	getMessageArea():GtkBox{return this.messageArea;}
+	getContextId(description:string):number{let id=this.contexts.get(description);if(id===undefined){id=this.nextContext++;this.contexts.set(description,id);}return id;}
+	push(contextId:number,text:string):number{const messageId=this.nextMessage++;this.messages.unshift({contextId,messageId,text});this.update('text-pushed');return messageId;}
+	pop(contextId:number):void{const i=this.messages.findIndex(msg=>msg.contextId===contextId);if(i>=0)this.messages.splice(i,1);this.update('text-popped');}
+	remove(contextId:number,messageId:number):void;
+	override remove(child:GtkWidget):void;
+	override remove(arg:GtkWidget|number,messageId?:number):void{
+		if(arg instanceof GtkWidget){super.remove(arg);return;}
+		const i=this.messages.findIndex(msg=>msg.contextId===arg&&msg.messageId===messageId);if(i===0)this.pop(arg);else if(i>0)this.messages.splice(i,1);
+	}
+	removeAll(contextId:number):void{const top=this.messages[0]?.contextId===contextId;this.messages=this.messages.filter(msg=>msg.contextId!==contextId);if(top)this.update('text-popped');}
+	private update(signal:string):void{const top=this.messages[0];this.label.setText(top?.text??'');this.emit(signal,top?.contextId??0,top?.text??'');}
 }
 // gtknotebook.c: insertion, page identity, reorder and real_remove.
 // Tab labels may contain interactive widgets; a tab is not an HTML button.
