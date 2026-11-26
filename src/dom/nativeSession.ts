@@ -189,7 +189,7 @@ export interface VibeosSessionApi {
 	// runs xfconf-query ARGS to its end
 	xfconfQuery(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
 	services: { bus?: unknown; xfconfd?: number; notifyd?: number; nativePorts?: {id:string}[] };
-	launchNative?(argv: string[]): Promise<boolean>;
+	launchNative?(argv: string[], environment?:Record<string,string>): Promise<boolean>;
 	replacesNative?(argv0: string): boolean;
 	disposeNative?(): Promise<void>;
 }
@@ -790,8 +790,9 @@ export async function openNativeSessionApp(api: DesktopAPI, app: NativeSessionAp
 		return null;
 	}
 	try {
-		if (session.replacesNative?.(app.argv[0]) && await session.launchNative?.(app.argv)) return true;
-		const { pid } = session.spawn(app.argv, { env: { XDG_DATA_DIRS: nativeDataDirs }, desktopId: nativeKernelFeaturesWanted() ? app.identity.desktopId : undefined });
+		const environment={XDG_DATA_DIRS:nativeDataDirs};
+		if (session.replacesNative?.(app.argv[0]) && await session.launchNative?.(app.argv,environment)) return true;
+		const { pid } = session.spawn(app.argv, { env: environment, desktopId: nativeKernelFeaturesWanted() ? app.identity.desktopId : undefined });
 		// a program that fails at its start says so in a vibeOS window
 		const remove = session.onExit((exit) => {
 			if (exit.pid !== pid) return;
