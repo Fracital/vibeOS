@@ -172,7 +172,11 @@ export class PanelWorker implements WorkerProgram {
 					const action=new ActionsPlugin(this.ctx.services,plugin.properties,scale,metrics.getIconSize(),state=>this.ctx.send('action-confirmation',{id:plugin.id,state} as unknown as CloneValue),message=>this.ctx.send('error',message));
 					actions.set(plugin.id,action);data[plugin.id]={name:'actions',state:await action.snapshot()};
 				} else if (plugin.name === 'launcher') {
-					const launcher=new LauncherPlugin(this.ctx.services,plugin.id,plugin.properties,scale,metrics.getIconSize(),keys=>this.channel.setProperty('/plugins/plugin-'+plugin.id+'/items',keys));
+					const launcher=new LauncherPlugin(this.ctx.services,plugin.id,plugin.properties,scale,metrics.getIconSize(),async(keys,expected)=>{
+						const path='/plugins/plugin-'+plugin.id+'/items';
+						const current=await this.channel.getProperty(path);
+						if(JSON.stringify(current)===JSON.stringify(expected))await this.channel.setProperty(path,keys);
+					});
 					await launcher.itemsLoad();launchers.set(plugin.id,launcher);data[plugin.id]={name:'launcher',state:await launcher.snapshot()};
 				} else if (plugin.name === 'directorymenu') {
 					const directory=new DirectoryMenuPlugin(this.ctx.services,plugin.properties,scale,metrics.getIconSize());

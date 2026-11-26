@@ -18,3 +18,21 @@ test('launcher loads guest local desktop files and passes URI list',async()=>{
 	await plugin.itemExec('test.desktop',['file:///tmp/test']);
 	assert.deepEqual(calls,[['Test',{uris:['file:///tmp/test']}]]);
 });
+
+test('unresolved launcher IDs survive early scans and move-first',async()=>{
+	const saves=[],launches=[];
+	const missing='not-yet-mirrored.desktop';
+	const service={env:{HOME:'/home/user',LANG:'C'},fs:{
+		readFile:async path=>{
+			if(path.endsWith('/ready.desktop'))return new TextEncoder().encode('[Desktop Entry]\nType=Application\nName=Ready\nExec=ready\nIcon=ready\n');
+			if(path.endsWith('/second.desktop'))return new TextEncoder().encode('[Desktop Entry]\nType=Application\nName=Second\nExec=second\nIcon=second\n');
+			throw Error('ENOENT');
+		}
+	},garcon:{listApplications:async()=>[]},icons:{lookup:async name=>({url:name})},launcher:{launch:async e=>launches.push(e.name)}};
+	const plugin=new LauncherPlugin(service,2,{items:[missing,'ready.desktop','second.desktop'],'move-first':true},1,24,async(keys,expected)=>saves.push([keys,expected]));
+	await plugin.itemsLoad();await plugin.persistMigratedItems();
+	assert.deepEqual(saves,[]);
+	await plugin.itemExec('second.desktop');
+	assert.deepEqual(launches,['Second']);
+	assert.deepEqual(saves,[[['second.desktop',missing,'ready.desktop'],[missing,'ready.desktop','second.desktop']]]);
+});

@@ -23,9 +23,10 @@ export class LauncherPlugin {
 	private readonly dir:string;
 	private readonly locale:string;
 	private savedKeys:string[]|undefined;
+	private configuredKeys:string[]=[];
 	constructor(private readonly services:Pick<PlatformServices,'fs'|'garcon'|'icons'|'launcher'|'env'>,
 		private readonly id:number,private readonly properties:PanelProperties,private readonly scale:number,private readonly iconSize:number,
-		private readonly save:(keys:string[])=>Promise<void>){
+		private readonly save:(keys:string[],expected:string[])=>Promise<void>){
 		const env=services.env;
 		this.dir=(env.XDG_CONFIG_HOME||((env.HOME||'/home'+'/user')+'/.config'))+'/xfce4/panel/launcher-'+id;
 		this.locale=env.LC_ALL||env.LC_MESSAGES||env.LANG||'C';
@@ -63,30 +64,33 @@ export class LauncherPlugin {
 		const values=Array.isArray(this.properties.items)?this.properties.items:[];
 		let pool:DesktopEntry[]|undefined;
 		const entries:{key:string;entry:DesktopEntry}[]=[];
+		const retainedKeys:string[]=[];
+		this.configuredKeys=values.filter((value):value is string=>typeof value==='string');
 		for(const value of values){
-			if(typeof value!=='string'||!value.endsWith('.desktop'))continue;
+			if(typeof value!=='string')continue;
+			if(!value.endsWith('.desktop')){retainedKeys.push(value);continue;}
 			let path:string|undefined;
-			if(value.startsWith('file://')){try{path=decodeURIComponent(new URL(value).pathname);}catch{continue;}}
+			if(value.startsWith('file://')){try{path=decodeURIComponent(new URL(value).pathname);}catch{retainedKeys.push(value);continue;}}
 			else if(value.startsWith('/'))path=value;
 			else if(!value.includes('/'))path=this.dir+'/'+value;
-			if(!path)continue;
+			if(!path){retainedKeys.push(value);continue;}
 			const item=await this.readItem(path,value);
 			if(item){
-				if(path.startsWith(this.dir+'/'))entries.push({key:path.slice(this.dir.length+1),entry:item});
-				else entries.push(await this.duplicate(item));
+				const loaded=path.startsWith(this.dir+'/')?{key:path.slice(this.dir.length+1),entry:item}:await this.duplicate(item);
+				entries.push(loaded);retainedKeys.push(loaded.key);
 				continue;
 			}
-			if(value.includes('/'))continue;
+			if(value.includes('/')){retainedKeys.push(value);continue;}
 			pool??=await this.services.garcon.listApplications();
 			const global=pool.find(entry=>entry.id===value);
-			if(global)entries.push(await this.duplicate(global));
+			if(global){const loaded=await this.duplicate(global);entries.push(loaded);retainedKeys.push(loaded.key);}
+			else retainedKeys.push(value);
 		}
 		this.entries=entries;
-		const keys=entries.map(e=>e.key);
-		if(JSON.stringify(keys)!==JSON.stringify(values))this.savedKeys=keys;
+		if(JSON.stringify(retainedKeys)!==JSON.stringify(values))this.savedKeys=retainedKeys;
 	}
 	async persistMigratedItems():Promise<void>{
-		if(this.savedKeys){const keys=this.savedKeys;this.savedKeys=undefined;await this.save(keys);}
+		if(this.savedKeys){const keys=this.savedKeys;this.savedKeys=undefined;await this.save(keys,this.configuredKeys);this.configuredKeys=keys;}
 	}
 	private async icon(name:string,size:number):Promise<string>{
 		if(!name)return '';
@@ -106,7 +110,8 @@ export class LauncherPlugin {
 		await this.services.launcher.launch(item.entry,{uris});
 		if(this.properties['move-first']===true&&this.entries[0]!==item){
 			this.entries=[item,...this.entries.filter(e=>e!==item)];
-			await this.save(this.entries.map(e=>e.key));
+			const keys=[item.key,...this.configuredKeys.filter(key=>key!==item.key)];
+			await this.save(keys,this.configuredKeys);this.configuredKeys=keys;
 		}
 	}
 	dispose():void{for(const id of this.urls)this.services.fs.releaseUrl(id);this.urls=[];}
