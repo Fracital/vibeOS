@@ -69,6 +69,7 @@ const ERRNO_NAMES = {
 	32: 'ELOOP',
 	37: 'ENAMETOOLONG',
 	44: 'ENOENT',
+	51: 'ENOSPC',
 	52: 'ENOSYS',
 	54: 'ENOTDIR',
 	55: 'ENOTEMPTY',
@@ -81,6 +82,7 @@ class Errno extends Error {
 		const code = ERRNO_NAMES[-value] ?? 'E' + -value;
 		super(code + ': ' + what);
 		this.code = code;
+		this.errno = -value;
 	}
 }
 const must = (value, what) => {
@@ -303,6 +305,7 @@ const readInto = (n, fn) => {
 const O_RDONLY = 0;
 const O_WRONLY = 1;
 const O_CREAT = 0o100;
+const O_EXCL = 0o200;
 const O_TRUNC = 0o1000;
 const O_APPEND = 0o2000;
 const S_IFMT = 0o170000;
@@ -332,11 +335,15 @@ const readAll = (p) => {
 		path.close(fd);
 	}
 };
-const writeAll = (p, bytes, flags) => {
-	const fd = must(path.open(p, flags, 0o666).value, 'write ' + p);
+const writeAll = (p, bytes, flags, mode = 0o666) => {
+	const fd = must(path.open(p, flags, mode).value, 'write ' + p);
 	try {
 		let at = 0;
-		while (at < bytes.length) at += must(path.write(fd, bytes.subarray(at)).value, 'write ' + p);
+		while (at < bytes.length) {
+			const n = must(path.write(fd, bytes.subarray(at)).value, 'write ' + p);
+			if (!n) throw new Errno(-29, 'write ' + p);
+			at += n;
+		}
 	} finally {
 		path.close(fd);
 	}
@@ -354,6 +361,21 @@ const page = (op, p, data) => {
 			return readAll(p);
 		case 'text':
 			return decoder.decode(readAll(p));
+		case 'create':
+		case 'copy': {
+			const options = data ?? {};
+			if (op === 'create' && options.exclusive !== true || op === 'copy' && options.overwrite !== false) throw new Errno(-28, op);
+			const dest = op === 'copy' ? options.destination : p;
+			if (typeof dest !== 'string' || !dest.startsWith('/') || dest.includes('\0')) throw new Errno(-28, op);
+			const source = op === 'copy' ? path.stat(p) : null;
+			if (source) must(source.value, 'stat ' + p);
+			if (source && (source.attr.mode & S_IFMT) === S_IFDIR) throw new Errno(-31, p);
+			const bytes = source ? readAll(p) : options.bytes ?? new Uint8Array();
+			const mode = options.mode ?? (source ? source.attr.mode & 0o777 : 0o644);
+			if (!(bytes instanceof Uint8Array) || !Number.isInteger(mode) || mode < 0 || mode > 0o7777) throw new Errno(-28, op);
+			writeAll(dest, bytes, O_WRONLY | O_CREAT | O_EXCL, mode);
+			return 0;
+		}
 		case 'write':
 		case 'append': {
 			const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data ?? []);
@@ -456,6 +478,6 @@ self.onmessage = async ({ data }) => {
 		publish();
 		// an errno travels as its message ('ENOENT: read /x'), as the layout's do
 		const text = error?.code ? error.message : String(error && error.stack ? error.stack : error);
-		self.postMessage({ id, error: text, code: error?.code });
+		self.postMessage({ id, error: text, code: error?.code, errno: error?.errno });
 	}
 };
