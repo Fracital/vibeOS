@@ -7,6 +7,7 @@ import {PangoFontMap} from './pango/font.js';
 import {PangoLayout,pixelMetrics} from './pango/layout.js';
 import {PangoGlyphPainter,type PangoGlyphCompositor} from './pango/draw.js';
 import {cursorPositions,moveCursorVisually} from './pango/cursor.js';
+import type {PangoLayoutOptions} from './pango/layoutOptions.js';
 import {TsTextFontTree} from './pango/fontTree.js';
 
 export interface TsTextFontSources {
@@ -19,9 +20,9 @@ export interface TsTextModuleOptions {
  fontSources:TsTextFontSourceProvider;
  compositor:PangoGlyphCompositor;
 }
-type Entry={layout:PangoLayout;ready:boolean};
+type Entry={layout:PangoLayout;ready:boolean;extra?:PangoLayoutOptions};
 type Block={address:number;size:number};
-const bridgeEntries=new Set(['vgtk_text_font_map','vgtk_text_font_map_free','vgtk_text_new','vgtk_text_free','vgtk_text_font_metrics','vgtk_text_context_metrics','vgtk_text_layout','vgtk_text_layout_units','vgtk_text_cursor','vgtk_text_move_cursor','vgtk_text_draw']);
+const bridgeEntries=new Set(['vgtk_text_font_map','vgtk_text_font_map_free','vgtk_text_new','vgtk_text_free','vgtk_text_font_metrics','vgtk_text_context_metrics','vgtk_text_layout','vgtk_text_layout_units','vgtk_text_cursor','vgtk_text_move_cursor','vgtk_text_set_layout_options','vgtk_text_draw']);
 const limit=0x7ffffff8;
 const align=(bytes:number)=>Math.ceil(bytes/8)*8;
 const n=(v:number|string)=>Number(v);
@@ -50,6 +51,7 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
  /** Advertise the raw TS cursor implementation to the shared wrapper. */
  readonly _vgtk_text_cursor=true;
  readonly _vgtk_text_move_cursor=true;
+ readonly _vgtk_text_set_layout_options=true;
  constructor(private readonly options:TsTextModuleOptions){
   this.painter=new PangoGlyphPainter(options.compositor);
  }
@@ -121,6 +123,13 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
   const entry=this.layouts.get(id);
   if(!entry)return 0;
   switch(name){
+   case 'vgtk_text_set_layout_options':{
+    const [indent,spacing,justify,justifyLast,autoDir,address,count]=args.slice(1).map(n);
+    if(!Number.isSafeInteger(count)||count<0||count&&!this.valid(address,count*12))return 0;
+    entry.extra={indent:indent/1024,spacing:spacing/1024,justify:!!justify,justifyLastLine:!!justifyLast,autoDir:!!autoDir,
+     tabs:Array.from({length:count},(_,i)=>({position:this.HEAP32[address/4+i*3]/1024,alignment:this.HEAP32[address/4+i*3+1],decimal:this.HEAP32[address/4+i*3+2]}))};
+    entry.ready=false;return 1;
+   }
    case 'vgtk_text_font_metrics':{
     if(!this.valid(n(args[1]),8))return 0;
     const m=entry.layout.fontMetrics();
@@ -135,7 +144,7 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
    case 'vgtk_text_layout_units':{
     entry.ready=false;
     const out=n(args[9]);if(!this.valid(out,40)||out%4)return 0;
-    const opts:TextLayoutOptions={markup:!!n(args[2]),width:size(n(args[3])),height:n(args[4])<0?n(args[4]):size(n(args[4])),
+    const opts:PangoLayoutOptions={...entry.extra,markup:!!n(args[2]),width:size(n(args[3])),height:n(args[4])<0?n(args[4]):size(n(args[4])),
      wrap:n(args[5]),ellipsize:n(args[6]),singleParagraph:!!n(args[7]),alignment:n(args[8])};
     let value:TextLayoutMetrics;
     try{value=entry.layout.measureUnits(str(args[1]),opts);}

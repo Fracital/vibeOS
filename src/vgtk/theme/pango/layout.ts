@@ -4,6 +4,8 @@ import {paragraphLevels,visualOrder} from '../fribidi/bidi.js';
 import type {TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextRectangle} from '../textRasterizer.js';
 import {ttLoadGlyph} from '../freetype/ttgload.js';
 import {ftOutlineGetCBox} from '../freetype/ftoutln.js';
+import {breakOpportunities} from './breaks.js';
+import type {PangoLayoutOptions} from './layoutOptions.js';
 import {ellipsizeRuns} from './ellipsize.js';
 import {parseMarkup,styledDescription,type MarkupStyle,type MarkupSpan} from './markup.js';
 import {PangoFontMap,PangoFont,UNKNOWN,EMPTY,zeroRect,roundUnits,ceilUnits} from './font.js';
@@ -130,7 +132,9 @@ export class PangoLayout {
  private lastMetrics?:TextLayoutMetrics;
  readonly desc:PangoFontDescription;
  constructor(readonly map:PangoFontMap,readonly options:TextFontOptions){this.desc=parseFontDescription(options.description);}
- private line(list:Character[],start:number,length:number,y:number,base:number,options:TextLayoutOptions,wrapEnd=false,insertHyphen=false,ellipsize=false):PangoLine{
+ private line(list:Character[],start:number,length:number,y:number,base:number,options:PangoLayoutOptions,wrapEnd=false,insertHyphen=false,ellipsize=false,firstLine=true):PangoLine{
+  const indent=options.alignment===1?0:Math.round((firstLine?Math.max(0,options.indent??0):Math.max(0,-(options.indent??0)))*1024);
+  const fullWidth=Math.round((options.width??-1)*1024),lineWidth=fullWidth>=0?Math.max(0,fullWidth-indent):fullWidth;
   const baseFont=this.map.load(this.options,this.desc);
   let runs=itemize(this.map,this.options,this.desc,list);let x=0,ink:TextRectangle|null=null,logical:TextRectangle|null=null;
   const last=list.at(-1);
@@ -153,7 +157,7 @@ export class PangoLayout {
     if(g.id===EMPTY&&list.find(c=>c.start===g.cluster)?.cp===9)g.width=tab-advance%tab;
     advance+=g.width;
    }
-   runs=ellipsizeRuns(runs,Math.round((options.width??-1)*1024),options.ellipsize??0,byte=>{
+   runs=ellipsizeRuns(runs,lineWidth,options.ellipsize??0,byte=>{
     const c=list.find(c=>c.start===byte)!;
     const desc=c.style?styledDescription(this.desc,c.style):this.desc;
     const font=this.map.load(this.options,desc);
@@ -194,43 +198,48 @@ export class PangoLayout {
    if(align===2)offset=width-x;
    if(align===1){offset=Math.trunc((width-x)/2);if(((width|x)&1023)===0)offset=roundUnits(offset);}
   }
+  if(align!==1)offset+=align===2?-indent:indent;
   const rect=ink?{...ink,x:ink.x+offset,y:ink.y+baseline}:{x:offset,y:baseline,width:0,height:0};
   return {start,length,baseline,direction:base,ink:rect,logical:{x:offset,y,width:x,height:logical.height},runs};
  }
- measureUnits(text:string,options:TextLayoutOptions={}):TextLayoutMetrics{
+ measureUnits(text:string,options:PangoLayoutOptions={}):TextLayoutMetrics{
   this.ready=false;this.lines=[];this.plainText='';
   if(text.includes('\0'))throw Error('Embedded NUL in Pango input');
 
   let attrs:MarkupSpan[]=[];if(options.markup){const p=parseMarkup(text);text=p.text;attrs=p.attributes;}
   this.plainText=text;
   let y=0,pos=0,ink:TextRectangle|null=null,logical:TextRectangle|null=null,missingGlyphs=0;
-  const paragraphs=options.singleParagraph?[text]:text.split('\n');
+  const paragraphs=options.singleParagraph?[text]:text.split(/\r\n|[\n\r\u2029]/u);
+  const delimiters=options.singleParagraph?[]:[...text.matchAll(/\r\n|[\n\r\u2029]/gu)].map(m=>encoder.encode(m[0]).length);
   const width=Math.round((options.width??-1)*1024);
   const wrap=options.wrap??2;
   const height=options.height??-1;
   let lineHeight=this.map.load(this.options,this.desc).logical.height;
-  for(const paragraph of paragraphs){
+  for(const [paragraphIndex,paragraph] of paragraphs.entries()){
    if(this.lines.length&&height>=0&&(options.ellipsize?y+lineHeight>height*1024:y>height*1024))break;
    const {list,base}=chars(paragraph,pos,this.options),length=encoder.encode(paragraph).length;
    for(const c of list)c.style=attrs.find(a=>a.start<=c.start&&c.start<a.end)?.style;
+   const breaks=breakOpportunities(paragraph);
    let at=0,lineOfParagraph=1;
    do{
     const start=list[at]?.start??pos;
     let end=list.length;
-    const boundary=(e:number)=>e===list.length||/\s|[-\/\u2010]/u.test(list[e-1].text);
-    const hyphen=(e:number)=>e<list.length&&/^[\p{L}\p{N}\p{M}]$/u.test(list[e-1].text)&&/^[\p{L}\p{N}\p{M}]$/u.test(list[e].text);
-    const make=(e:number)=>this.line(list.slice(at,e),start,(list[e-1]?.end??start)-start,y,base,options,e<list.length,hyphen(e));
+    const boundary=(e:number)=>breaks[e]?.word;
+    const hyphen=(e:number)=>e<list.length&&breaks[e]?.hyphen;
+    const firstLine=lineOfParagraph===1,indent=options.alignment===1?0:Math.round((firstLine?Math.max(0,options.indent??0):Math.max(0,-(options.indent??0)))*1024);
+    const available=width>=0?Math.max(0,width-indent):width;
+    const make=(e:number)=>this.line(list.slice(at,e),start,(list[e-1]?.end??start)-start,y,base,options,e<list.length,hyphen(e),false,firstLine);
     const ellipsize=!!options.ellipsize&&width>=0&&(height<0?lineOfParagraph>=-height:lineHeight*2>height*1024-y);
-    let line=ellipsize?this.line(list.slice(at),start,(list.at(-1)?.end??start)-start,y,base,options,false,false,true):make(end);
-    if(!ellipsize&&width>=0&&line.logical.width>width&&at<end){
+    let line=ellipsize?this.line(list.slice(at),start,(list.at(-1)?.end??start)-start,y,base,options,false,false,true,firstLine):make(end);
+    if(!ellipsize&&width>=0&&line.logical.width>available&&at<end){
      const wordEnds:number[]=[],charEnds:number[]=[];
      for(let e=at+1;e<=list.length;e++){
       if(boundary(e))wordEnds.push(e);
-      if(e===list.length||!/^\p{M}$/u.test(list[e].text))charEnds.push(e);
+      if(breaks[e]?.char)charEnds.push(e);
      }
      const fitting=(ends:number[])=>{
       let best:number|undefined;
-      for(const e of ends){if(make(e).logical.width<=width)best=e;}
+      for(const e of ends){if(make(e).logical.width<=available)best=e;}
       return best;
      };
      if(wrap===0)end=fitting(wordEnds)??wordEnds[0];
@@ -239,17 +248,17 @@ export class PangoLayout {
      line=make(end);
     }
     for(const r of line.runs)fontDigitWidth(this.map,r.font,this.options.language);
-    this.lines.push(line);y+=line.logical.height;lineHeight=line.logical.height;lineOfParagraph++;
+    this.lines.push(line);y+=line.logical.height+Math.round((options.spacing??0)*1024);lineHeight=line.logical.height;lineOfParagraph++;
     ink=union(ink,line.ink);
     logical=union(logical,line.logical);
     for(const r of line.runs)for(const g of r.glyphs)if(g.id&UNKNOWN)missingGlyphs++;
     at=end;
    }while(at<list.length);
-   pos+=length+1;
+   pos+=length+(delimiters[paragraphIndex]??0);
   }
   const baseline=this.lines[0].baseline;this.lastMetrics={ink:ink??{...zeroRect(),y:baseline},logical:logical!,baseline,missingGlyphs};this.ready=true;return this.lastMetrics;
  }
- measure(text:string,options:TextLayoutOptions={}):TextLayoutMetrics{return pixelMetrics(this.measureUnits(text,options));}
+ measure(text:string,options:PangoLayoutOptions={}):TextLayoutMetrics{return pixelMetrics(this.measureUnits(text,options));}
  fontMetrics(){
   if(this.widthMetrics)return this.widthMetrics;
   const sample=languageSample(this.options.language),list=chars(sample,0,this.options).list;

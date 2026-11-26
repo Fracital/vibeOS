@@ -87,6 +87,20 @@ if(group==='ellipsize'){
  }
 }
 
+if(group==='wrap'){
+ for(const wrap of [0,1,2]){
+  for(const width of [35,70,105]){
+   for(const value of ['one two three four five','extraordinary file-name.txt','alpha/beta gamma-delta','e\u0301cole office ffi','a  b   c d','a\u00a0b c d','one (two) three, four','abc שלום xyz']){
+    add(value,{markup:false,width,wrap});
+   }
+  }
+  for(const indent of [-14,14])for(const spacing of [0,4.5]){
+   add('one two three four five\nsecond paragraph',{markup:false,width:85,wrap,indent,spacing});
+  }
+  add('one two three four five',{markup:false,width:75,wrap,indent:12,spacing:3,ellipsize:3,height:34});
+ }
+}
+
 try{
  for(const [id,input] of cases.entries()){
   const a=native.createLayout(input.font),b=ts.createLayout(input.font);
@@ -94,6 +108,13 @@ try{
    let want,got,ae,be;
    const measure=(module,layout)=>{
     const opts=input.layout;
+    if(group==='wrap'||group==='alignment'||group==='tabs'){
+     const tabs=opts.tabs??[],address=tabs.length?module._malloc(tabs.length*12):0;
+     try{
+      for(const [i,t] of tabs.entries())module.HEAP32.set([Math.round(t.position*1024),t.alignment??0,t.decimal??0],address/4+i*3);
+      assert(module.ccall('vgtk_text_set_layout_options','number',Array(8).fill('number'),[layout.handle,Math.round((opts.indent??0)*1024),Math.round((opts.spacing??0)*1024),Number(!!opts.justify),Number(!!opts.justifyLastLine),Number(opts.autoDir!==false),address,tabs.length]));
+     }finally{if(address)module._free(address);}
+    }
     if((opts.height??-1)>=-1)return metrics(layout.measureUnits(input.value,opts));
     // Existing wrapper intentionally rejects negative sizes below -1;
     // exercise the native signed raw ABI for the per-paragraph line limit.

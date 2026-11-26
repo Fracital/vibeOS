@@ -18,7 +18,7 @@ function hangul(cp:number):string{
  if(cp>=0xac00&&cp<=0xd7a3)return (cp-0xac00)%28?'LVT':'LV';
  return '';
 }
-function characters(text:string):{chars:Character[];length:number}{
+export function cursorCharacters(text:string):{chars:Character[];length:number}{
  const chars:Character[]=[];let byte=0,ri=0;
  for(const value of text){
   const c:Character={value,cp:value.codePointAt(0)!,byte,boundary:true},prev=chars.at(-1);
@@ -84,7 +84,7 @@ function indexToX(line:PangoLine,index:number,trailing:boolean,chars:Character[]
  return x;
 }
 export function cursorPositions(layout:PangoLayout,index:number):PangoCursorPositions|undefined{
- const {chars,length}=characters(layout.text);
+ const {chars,length}=cursorCharacters(layout.text);
  if(!Number.isSafeInteger(index)||index<0||index>length||index!==length&&!chars.some(c=>c.byte===index))return;
  const line=[...layout.lines].reverse().find(l=>l.start<=index);
  if(!line)return;
@@ -105,7 +105,7 @@ export interface VisualCursor {index:number;trailing:number}
 // pango_layout_line_get_cursors and pango_layout_move_cursor_visually.
 // Preserve UTF-8 byte index plus character trailing count at soft wraps.
 export function moveCursorVisually(layout:PangoLayout,strong:boolean,index:number,trailing:number,direction:number):VisualCursor|undefined{
- const {chars,length}=characters(layout.text),lines=layout.lines;
+ const {chars,length}=cursorCharacters(layout.text),lines=layout.lines;
  const boundaries=[...chars.map(c=>c.byte),length];
  const startChar=boundaries.indexOf(index);
  if(startChar<0||!Number.isSafeInteger(trailing)||trailing<0||startChar+trailing>=boundaries.length||!lines.length)return;

@@ -998,3 +998,32 @@ shared wrapper; ordinary END with width and default -1 works unchanged.
 prior geometry/run checks, 174/174 unknown glyph draws, strict TS and
 raw contract pass. Reproduce with dropin-extended-draw.test.mjs group
 ellipsize and extended native oracle. No browser run.
+
+### Wrap modes, indent, spacing and line breaks
+
+Ported word/character break selection to pinned GLib Unicode line-break
+property ranges and Pango break.c rule precedence. CHAR uses the
+grapheme cursor boundary; WORD uses line-break opportunities; WORD_CHAR
+falls back to character breaks when the word cannot fit. Positive
+first-line / negative hanging indentation changes available width,
+and spacing is between logical line rectangles. Paragraph delimiters
+preserve byte offsets for CR/LF, CRLF and U+2029.
+
+Raw optional vgtk_text_set_layout_options(handle, indentUnits,
+spacingUnits, justify, justifyLast, autoDir, tabsPointer, tabCount)
+sets persistent layout options (lengths in Pango units); tabs are triples
+of position, alignment, decimal codepoint. The legacy wrapper remains
+unchanged. Items 8/9 will consume the additional reserved fields.
+Direct TS PangoLayoutOptions uses logical pixels for length options.
+
+87/87 raw geometry, 261/261 BGRA at each scale (three backdrops),
+235/235 native line/char/mandatory boundary triples across 19 strings,
+4396/4396 previous geometry/runs, strict TS and contract pass.
+The native property table is generated with generate-linebreak-table.mjs
+from pinned GLib, not a browser line-break service. The rule port is
+qualified on the directed corpus, not every UAX14 tailoring, script,
+mandatory separator, or hyphen-removal case. Native oracle WASM SHA256
+da320720bd3b67c015930bccdf45bb279950348d46cfc3730d840e585fe8899d.
+
+Reproduce: dropin-extended-draw.test.mjs group wrap; pango-break.test.mjs
+with compiled ts directory and extended native module.
