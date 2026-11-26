@@ -25,6 +25,9 @@ export interface BlockInfo {
 	readonly parent?: string;
 	readonly partition?: number;
 	readonly offset: number;
+	readonly sizeLimit?: number;
+	readonly partscan?: boolean;
+	readonly reference?: string;
 }
 
 export interface BlockDevice {
@@ -154,7 +157,7 @@ export class BlockRegistry {
 		return this.conflicts(this.get(path).info, true);
 	}
 
-	attachLoop(backing: BlockBacking, options: { number?: number; offset?: number; size?: number; sectorSize?: number; readOnly?: boolean } = {}): BlockInfo {
+	attachLoop(backing: BlockBacking, options: { number?: number; offset?: number; size?: number; sectorSize?: number; readOnly?: boolean; partscan?: boolean; reference?: string } = {}): BlockInfo {
 		let number = options.number ?? 0;
 		if (options.number === undefined) while (this.devices.has('/dev/loop' + number)) number++;
 		// Linux loop disks use major 7; partition extended devts use major 259.
@@ -170,7 +173,7 @@ export class BlockRegistry {
 		const size = options.size ?? Math.floor((backing.size - offset) / sectorSize) * sectorSize;
 		bounded(offset, size, backing.size, path);
 		if (offset % sectorSize || size % sectorSize) throw fsError('EINVAL', 'loop alignment', path);
-		const info = Object.freeze({ path, name, major: 7, minor: number, size, sectorSize, readOnly: backing.readOnly || !!options.readOnly, backingName: backing.name, offset });
+		const info = Object.freeze({ path, name, major: 7, minor: number, size, sectorSize, readOnly: backing.readOnly || !!options.readOnly, backingName: backing.name, offset, sizeLimit: options.size ?? 0, partscan: !!options.partscan, reference: options.reference });
 		this.devices.set(path, this.view(info, backing, offset));
 		this.backings.set(path, backing);
 		this.changed();

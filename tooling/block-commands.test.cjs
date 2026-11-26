@@ -98,3 +98,14 @@ test('UDisks providers mutate actual partition table and reject combined format'
  assert.equal((await runSfdisk(registry,['/dev/loop0'],async()=>'' )).status,1);
  assert.deepEqual(bytes,before);
 });
+test('losetup list columns use actual registry geometry and flags',async()=>{
+ const registry=new BlockRegistry();const open=async()=>backing(new Uint8Array(8192));
+ assert.equal((await runLosetup(registry,[],open)).stdout,'');
+ assert.equal((await runLosetup(registry,['-f','--show','-r','-P','-o','512','--sizelimit','4096','--loop-ref','ref','/image.img'],open)).status,0);
+ const list=await runLosetup(registry,['-J','-O','NAME,OFFSET,SIZELIMIT,RO,PARTSCAN,REF,BACK-INO'],open);
+ assert.equal(list.status,0);assert.deepEqual(JSON.parse(list.stdout),{loopdevices:[{name:'/dev/loop0',offset:512,sizelimit:4096,ro:true,partscan:true,ref:'ref','back-ino':null}]});
+ assert.equal((await runLosetup(registry,['--raw','-n','-O','NAME,MAJ:MIN,OFFSET,RO'],open)).stdout,'/dev/loop0 7:0 512 1\n');
+ assert.equal((await runLosetup(registry,['-a'],open)).stdout,'/dev/loop0: []: (/image.img), offset 512, sizelimit 4096\n');
+ assert.equal((await runLosetup(registry,['-j','/image.img','-o','0'],open)).stdout,'');
+ assert.equal((await runLosetup(registry,['-J','--raw'],open)).status,1);
+});

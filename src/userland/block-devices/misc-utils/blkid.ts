@@ -5,6 +5,8 @@
 import type { BlockDevice, BlockRegistry } from '../blockRegistry';
 import { probeFilesystem, type ProbeTags } from '../filesystemProbe';
 import { probePartitionTable } from '../partitionProbe';
+import { parseSize } from '../commandTypes';
+import { fsError } from '../../../dom/guestFs';
 
 const BLKID_EXIT_NOTFOUND = 2;
 const BLKID_EXIT_OTHER = 4;
@@ -42,8 +44,29 @@ const print_tags = (ctl: Control, devname: string, values: ProbeTags): string =>
 	return devname + ':' + tags.map(([name,value]) => ' ' + name + '="' + safe_print(ctl,value,'"\\') + '"').join('') + '\n';
 };
 
-export const probeTags = async (device: BlockDevice, low: boolean): Promise<ProbeTags> => {
-	const tags = await probeFilesystem(device, low) ?? [];
+type ProbeFilter = { values: string[]; negate: boolean };
+const matches = (filter: ProbeFilter, value: string): boolean => filter.values.includes(value) !== filter.negate;
+const list_to_filter = (value: string): ProbeFilter => {
+	const negate = value.startsWith('no');
+	return {values: (negate ? value.slice(2) : value).split(','), negate};
+};
+
+// blkid_probe_set_device(): restrict all probe reads to the selected range.
+const probeRange = (device: BlockDevice, offset: number, size: number): BlockDevice | null => {
+	if (offset > device.info.size || size > device.info.size - offset) return null;
+	const length = size || device.info.size - offset;
+	return {
+		info: {...device.info, size:length, readOnly:true},
+		read: (at,count) => at >= length ? Promise.resolve(new Uint8Array()) : device.read(offset+at,Math.min(count,length-at)),
+		write: async () => { throw fsError('EROFS','probe',device.info.path); },
+		flush: async () => {},
+	};
+};
+
+export const probeTags = async (device: BlockDevice, low: boolean, types?: ProbeFilter, usage?: ProbeFilter): Promise<ProbeTags> => {
+	let tags = await probeFilesystem(device, low) ?? [];
+	if (types && !matches(types,tags.find(([k]) => k === 'TYPE')?.[1] ?? '')) tags = [];
+	if (usage && !matches(usage,tags.find(([k]) => k === 'USAGE')?.[1] ?? '')) tags = [];
 	const table = await probePartitionTable(device);
 	if (table) {
 		if (table.id) tags.push(['PTUUID',table.id]);
@@ -66,8 +89,9 @@ export const runBlkid = async (registry: BlockRegistry, argv: readonly string[])
 	const devices: string[] = [];
 	let search: [string,string] | undefined;
 	let lookup = false, evaluate = false;
-	let types: string[] | undefined;
-	let usage: string[] | undefined;
+	let types: ProbeFilter | undefined;
+	let usage: ProbeFilter | undefined;
+	let offset = 0, size = 0;
 	const argumentsRequired = 'cHosStOULunw';
 	const opts: [string,string][] = [];
 	for (let i = 0; i < argv.length; i++) {
@@ -110,24 +134,41 @@ export const runBlkid = async (registry: BlockRegistry, argv: readonly string[])
 			case 'o':
 				if (!['full','value','device','export','json'].includes(value)) return fail('unsupported output format ' + value);
 				ctl.output = value as Output; break;
-			case 'n': types = value.split(','); break;
-			case 'u': usage = value.split(','); break;
+			case 'n':
+				types = list_to_filter(value);
+				if (!types.values[0]) return fail('invalid argument: ' + value);
+				break;
+			case 'u': {
+				usage = list_to_filter(value);
+				const invalid = usage.values.find(v => !['filesystem','raid','crypto','other'].includes(v));
+				if (invalid !== undefined) return fail("unknown keyword in -u <list> argument: '" + invalid + "'");
+				break;
+			}
+			case 'O': case 'S': {
+				let bytes: number;
+				try { bytes = parseSize(value); } catch { return fail("invalid " + (opt === 'O' ? 'offset' : 'size') + " argument: '" + value + "': Invalid argument"); }
+				if (opt === 'O') offset = bytes; else size = bytes;
+				break;
+			}
 			case 'v': case 'V': stdout = 'blkid from util-linux 2.41.5  (libblkid 2.41.5, 16-Jun-2026)\n'; return result(0);
 			case 'w': break;
 			default: return fail('option not yet implemented: -' + opt);
 		}
 	}
-	if (types && usage) return fail('options --match-types and --usages are mutually exclusive');
+	if (types && usage) return fail('mutually exclusive arguments: --match-types --usages');
 	if (ctl.lowprobe && !devices.length) return fail('The low-level probing mode requires a device');
 	if (lookup && !search) return fail('The lookup option requires a search type specified using -t');
 	const known = new Set(registry.list().map(info => info.path));
 	const paths = devices.length ? devices.filter(path => known.has(path)) : [...known];
 	for (const path of paths) {
 		let values: ProbeTags;
-		try { values = await probeTags(registry.get(path),ctl.lowprobe); }
+		try {
+			const raw = registry.get(path);
+			const device = ctl.lowprobe ? probeRange(raw,offset,size) : raw;
+			if (!device) return result(BLKID_EXIT_NOTFOUND);
+			values = await probeTags(device,ctl.lowprobe,ctl.lowprobe ? types : undefined,ctl.lowprobe ? usage : undefined);
+		}
 		catch { if (ctl.lowprobe) return result(BLKID_EXIT_NOTFOUND); else continue; }
-		if (types && !types.includes(values.find(([k]) => k === 'TYPE')?.[1] ?? '')) values = [];
-		if (usage && !usage.includes(values.find(([k]) => k === 'USAGE')?.[1] ?? '')) values = [];
 		if (search && !values.some(([k,v]) => k === search![0] && v === search![1])) continue;
 		if (evaluate && values.length) { stdout += path + '\n'; return result(0); }
 		if (values.length) status = 0;

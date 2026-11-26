@@ -51,3 +51,33 @@ test('blkid exFAT label, UUID, geometry and boot checksum rejection',async()=>{
   }finally{await file.close();}
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('blkid FAT12/16/32 native label, serial and geometry',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'vibeos-fat-'));
+ try{
+  for(const [fat,size] of [[12,1440*1024],[16,32*1024*1024],[32,64*1024*1024]]){
+   const filename=path.join(root,'fat'+fat+'.img'),file=await fs.open(filename,'w+');
+   try{
+    await file.truncate(size);execFileSync('/usr/sbin/mkfs.fat',['-F',String(fat),'-n','TEST DISK','-i','1234abcd',filename],{stdio:'ignore'});
+    const registry=new BlockRegistry();registry.attachLoop({name:filename,size,readOnly:false,read:async(o,n)=>{const b=Buffer.alloc(n);const r=await file.read(b,0,n,o);return b.subarray(0,r.bytesRead);},write:async(o,b)=>{await file.write(b,0,b.length,o);},flush:async()=>file.sync()});
+    for(const args of [['-c','/dev/null'],['-p'],['-p','-o','export'],['-p','-o','json'],['-p','-s','UUID','-o','value']]){
+     const expected=spawnSync('/usr/sbin/blkid',[...args,filename],{encoding:'utf8',env:{...process.env,LC_ALL:'C'}});
+     assert.deepEqual(await runBlkid(registry,[...args,'/dev/loop0']),{stdout:expected.stdout.replaceAll(filename,'/dev/loop0'),stderr:expected.stderr,status:expected.status},'FAT'+fat+' '+args.join(' '));
+    }
+   }finally{await file.close();}
+  }
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('blkid low-level offset, size and inverted type/usage filters',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'vibeos-blkid-offset-'));
+ try{
+  const filename=path.join(root,'image'),file=await fs.open(filename,'w+'),size=16*1024*1024;
+  try{
+   await file.truncate(size);execFileSync('/usr/sbin/mke2fs',['-q','-F','-t','ext4','-E','offset=1048576','-L','PROBE',filename,'8192']);
+   const registry=new BlockRegistry();registry.attachLoop({name:filename,size,readOnly:false,read:async(o,n)=>{const b=Buffer.alloc(n);const r=await file.read(b,0,n,o);return b.subarray(0,r.bytesRead);},write:async()=>{throw Error('read only');},flush:async()=>{}});
+   for(const args of [['-p','-O','1M'],['-p','-O','1M','-S','8M'],['-p','-O','1M','-S','512'],['-p','-O','32M'],['-p','-O','1M','-n','ext4'],['-p','-O','1M','-n','noext4'],['-p','-O','1M','-u','filesystem'],['-p','-O','1M','-u','nofilesystem'],['-p','-O','1M','-u','bad'],['-p','-O','nonsense'],['-p','-O','1M','-n','no'],['-p','-O','1M','-n','ext4','-u','filesystem']]){
+    const expected=spawnSync('/usr/sbin/blkid',[...args,filename],{encoding:'utf8',env:{...process.env,LC_ALL:'C'}});
+    assert.deepEqual(await runBlkid(registry,[...args,'/dev/loop0']),{stdout:expected.stdout.replaceAll(filename,'/dev/loop0'),stderr:expected.stderr,status:expected.status},args.join(' '));
+   }
+  }finally{await file.close();}
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
