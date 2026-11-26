@@ -187,3 +187,45 @@ Revised oracle data:
 command above with VIBEOS_PROMPT_GUEST_FONTS=1 and pass a separate
 destination directory to the script. No renderer or production font change
 is made here.
+
+## 2026-11-26 13:03Z Lane B rebase and verification
+
+Rebased the full prerequisite chain onto exact origin/master
+`9388e75b8ddefa189daaf88f2863f2e65b136885`, including vgtk 7f58038
+and 32b5d64. No changes to src/vgtk relative to that master. The two
+proc-kernel conflicts in pick/capture were additive method insertions:
+retained both the master's D-Bus helper and the native pick/capture
+methods. Range-diff confirms the foreground seam, bare-node fix and
+previous evidence patches are unchanged.
+
+| Original | Rebased |
+| --- | --- |
+| 576fb93 | a7cf5255da011c5e1e139d8278557c27b32607c0 |
+| 3c1a474 | 4595f2c7b9e7ab95ef5d22bc2407ae392e5462d2 |
+| 695fcce | c5f25d0a8af50230dbc68a5654330d7fdfbf6861 |
+
+Coordinator GO mcp-20261126T130421-27d5a3 (2G disk, 4G RAM, 15 min).
+One private full Astro build passed. Test overlays pinned to repl-node
+949859c and repl-python a49d41d, preserving shellPatch.patched; same
+held-12 native stage as previous matrix, read-only source copies, with
+rebased session JS and the paired native-text-rasterizer assets from
+integration-native's existing stage. This is a private regression build,
+not a new native link or release manifest. No winsize or renderer fixes
+were introduced. DOM TypeScript check passed. All 16 foreground,
+guest-exec, kernel-foreground, pick and capture tests passed; patched
+shell smoke, exact byte oracle 54/54 and history 30/30 passed.
+
+Four serial browser pairs completed under the approved slot (headed
+Firefox in private Xvfb). All 28 candidate phases passed, including both
+real REPL banners, dsh child ownership, 1+2 result and Ctrl+D cleanup.
+All four desktop comparisons exact. Each of the 56 candidate/reference
+window RGBA hashes and all 28 raw differing-pixel counts are identical
+to the pre-rebase matrix above; independently recalculated every hash
+and pixel count. Full frozen-window exact remains 0/28, not a parity
+pass; the old reference behavior and prompt are unchanged. No masks or
+normalization. The 2x stale-wrap issue remains port-terminal's
+idle-refresh responsibility; renderer versions remain vgtk-render
+f05729c / Lane B. Evidence with compressed raw RGBA, hashes, process
+lists, transcripts, stage hashes and build log:
+`.parity/rebase-9388e75-evidence/`. Private build removed, 848729675
+bytes net freed. Local commits only, no push.
