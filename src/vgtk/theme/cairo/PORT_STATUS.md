@@ -62,3 +62,18 @@ stroke, operators and complete image-context/adapter remain open.
 - All seven public antialias modes now have independently tested polygon
   coverage implementations. Box dispatch and stroke/path conversion
   remain open. No production selection change.
+
+## Stage 1d: fixed paths, curves and arcs
+
+- cairo-path-fixed.c: deferred moves, degenerate lines, collinear slope
+  comparisons, implicit close/move and path interpretation.
+- cairo-spline.c: fixed midpoint de Casteljau, native squared tolerance,
+  emitted coordinates and tangents; flattening retains C command order.
+- cairo-arc.c: native tolerance-driven cubic segmentation and angle
+  normalization; default context point conversion and affine matrices.
+- Public Cairo copy_path and copy_path_flat oracle: 160 paths, three
+  tolerances, two copy modes, device scale 1 and 2, Node and four browser
+  cells. 5760 exact paths and 861072 exact command/coordinate words.
+- Fill edge generation closes open subpaths. Full path raster dispatch,
+  clip-dependent curve optimization, rectangle boxes, strokes and image
+  compositing are not yet complete. Production selection unchanged.
