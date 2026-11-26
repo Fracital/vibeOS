@@ -369,6 +369,67 @@ test('file creation never falls back to overwrite-capable legacy filesystem meth
 	await assert.rejects(createFolder(legacy,'/Desktop/dir'), error=>error.secondary.includes('exclusive mkdir'));
 });
 
+// Model the exclusive capability contract, including an intervening create
+// after the name dialog has already picked its destination.
+function exclusiveCreationFixture() {
+	const calls = [];
+	const files = new Map([['/Templates/letter.txt', new Uint8Array([7, 8])]]);
+	const exclusive = (path, data) => {
+		if (files.has(path)) throw Object.assign(Error('File exists'), {code:'EEXIST'});
+		files.set(path, data);
+	};
+	const fs = {
+		copyNoReplace: async (from, to) => { calls.push(['copyNoReplace', from, to]); exclusive(to, files.get(from).slice()); },
+		createExclusive: async (path, bytes) => { calls.push(['createExclusive', path, bytes]); exclusive(path, bytes); },
+		mkdirExclusive: async path => { calls.push(['mkdirExclusive', path]); exclusive(path, 'directory'); },
+		copy: async () => { assert.fail('overwriting copy must not run'); },
+		writeFile: async () => { assert.fail('overwriting write must not run'); },
+		mkdir: async () => { assert.fail('nonexclusive mkdir must not run'); },
+	};
+	return {fs, files, calls};
+}
+
+test('template creation uses no-replace copy and preserves an existing destination', async () => {
+	const {fs, files, calls} = exclusiveCreationFixture();
+	const dest = '/Desktop/letter.txt', source = '/Templates/letter.txt';
+	await createFileFromTemplate(fs, dest, source);
+	assert.deepEqual(calls, [['copyNoReplace', source, dest]]);
+	assert.deepEqual(files.get(dest), new Uint8Array([7, 8]));
+	files.set(dest, new Uint8Array([42]));
+	await assert.rejects(createFileFromTemplate(fs, dest, source),
+		error => error.title === 'Create File Error' && error.primary === 'Could not create a new file'
+			&& error.secondary === 'Unable to create new file "/Desktop/letter.txt" from template file "letter.txt": File exists');
+	assert.deepEqual(files.get(dest), new Uint8Array([42]));
+	await assert.rejects(createFileFromTemplate({...fs, copyNoReplace: undefined}, dest, source), /Guest exclusive copy is unavailable/);
+});
+
+test('empty file creation is exclusive and preserves an intervening file', async () => {
+	const {fs, files, calls} = exclusiveCreationFixture();
+	const dest = '/Desktop/empty';
+	await createFileFromTemplate(fs, dest);
+	assert.deepEqual(calls, [['createExclusive', dest, new Uint8Array()]]);
+	assert.deepEqual(files.get(dest), new Uint8Array());
+	files.set(dest, new Uint8Array([42]));
+	await assert.rejects(createFileFromTemplate(fs, dest),
+		error => error.title === 'Create File Error' && error.primary === 'Could not create a new file'
+			&& error.secondary === 'Unable to create new file "/Desktop/empty" from template file "empty": File exists');
+	assert.deepEqual(files.get(dest), new Uint8Array([42]));
+	await assert.rejects(createFileFromTemplate({...fs, createExclusive: undefined}, dest), /Guest exclusive create is unavailable/);
+});
+
+test('folder creation uses exclusive mkdir and reports an existing destination', async () => {
+	const {fs, files, calls} = exclusiveCreationFixture();
+	const dest = '/Desktop/folder';
+	await createFolder(fs, dest);
+	assert.deepEqual(calls, [['mkdirExclusive', dest]]);
+	assert.equal(files.get(dest), 'directory');
+	await assert.rejects(createFolder(fs, dest),
+		error => error.title === 'Create File Error' && error.primary === 'Could not create a new folder'
+			&& error.secondary === 'Unable to create new folder "folder": File exists');
+	assert.equal(files.get(dest), 'directory');
+	await assert.rejects(createFolder({...fs, mkdirExclusive: undefined}, dest), /Guest exclusive mkdir is unavailable/);
+});
+
 test('explicit execute cwd uses URI and its completion reports launch errors including timeouts', async () => {
 	const calls = [];
 	const bus = { call: async (...args) => { if (args[3] === 'GetNameOwner') return [':1.9']; if (args[3] === 'GetAll') return [[]]; calls.push(args); throw Error('D-Bus call timed out: Execute'); } };
