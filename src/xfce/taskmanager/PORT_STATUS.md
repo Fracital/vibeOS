@@ -2,6 +2,35 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: 943c7b70 tree requisition and owner-function release gate
+
+True owner merge 48960d483577b08ac521b67c8500a7577b057056 (parents 6b578439e7cd5af876e93769c97eaebd2482704b / 943c7b70087342ca88d1453f46c9b1cb34123695), tree 829bfc28d72d8c77824bc75a15c9120f29dbae77, no conflict or owner source change. Private retained guest Cairo composition e761cb49761b395093b09f777a10ec66df99f444 / ed29234a5b2a0db63eda27272b7fea489363b3b7, protected native base faa49e047226d964. Existing staged guest binaries and retained text rasterizer from the preceding 211dcf78 composition, no shared source edits beyond the true merge. Strict TS, protected build and 37/37 owner unit tests passed. Native default remains off. All four frozen cells attempted; C1/C2/F1 accepted, F2 failed the unchanged 15s settle gate, so only the failure screenshot is diagnostic. Unmasked RGBA, no tolerance/alignment, against retained same-protocol ref-aefc3ef captures in .parity/stack-0558/frozen-ref:
+
+| Region | C1 | C2 | F1 | F2 diagnostic |
+|---|---:|---:|---:|---:|
+| Toolbar | 17 | 0 | 17 | 68 |
+| Settings/Identify | 0 | 0 | 0 | 0 |
+| Search | 17 | 0 | 17 | 68 |
+| CPU graph | 3 | 70 | 3 | 88 |
+| Memory graph | 12 | 144 | 20 | 341 |
+| Status | 132 | 422 | 204 | 625 |
+| Header | 2437 | 8207 | 2437 | 8207 |
+| Rows | 17684 | 54871 | 17684 | 54828 |
+| Empty | 0 | 0 | 0 | 0 |
+| Legend/bottom corners | 35 | 41 | 20 | 33 |
+| Titlebar | 0 | 0 | 0 | 0 |
+| Titlebar icon | 0 | 0 | 0 | 0 |
+| Client/frame | 20320 | 63755 | 20385 | 64190 |
+| Full viewport | 48542 | 175460 | 48576 | 175815 |
+
+**427px table is matched upstream behavior, not a residual.** Same nine real rows extracted from accepted C1 DOM state, GtkTreeView host diagnostic with GTK 3.24.49 Adwaita at both GDK_SCALE=1 and 2; upstream column configuration, 400px viewport. Without bf457213 runtime suffix: requests/allocations 64/39/73/93/44/94 = 407px. With the requested non-expanding suffix renderer and xpad=0: 84/39/73/93/44/94 = 427px, exactly candidate six columns. Frozen header separators 63/102/175/268/312 match unlabelled GTK; last column extends 7px beyond viewport, not an 87px natural width. Suffix adds 20px solely in Task column. No app-local width or shared shrink workaround. Frozen wasm SHA256 c2500e3ca67c8a56269984460154eb012d53ab1d2b734ebd056d708e87591b54 has neither runtime suffix literal; the newer 8fc540a pinned labelled fixture separately confirms visible header edges. Host GTK 3.24.49 is a requisition diagnostic, not the pinned GTK 3.24.53 frozen pixel oracle. Reproduce via cc tree-column-oracle.c with pkg-config gtk+-3.0 and feed tree-column-oracle-rows.tsv under private Xvfb at each GDK scale with plain/suffix argv.
+
+All three accepted captures have 25px header, 400x600 client and 400x630 frame. Against retained labelled GTK fixture (not the frozen release comparison), row crops 0/0/0/220 (F2 diagnostic/live differing), header 1/1/1/1; the remaining accepted one-pixel header delta is x39,y161 ref fefefeff vs white at 1x, x78,y323 fcfcfcff vs white at 2x. No owner cell width or text residual shown. Runtime labels and real live process data differ from the old frozen reference; do not mask them. C1/C2 status labels exact vs labelled fixture, F1/F2 live values differ. Legend dot nominal 16x17 crops exact, C1 six extra edge pixels outside nominal crop and other tiny bottom-corner compositing changes belong to shared rounded paint/WM. No owner runtime code change justified by these measurements.
+
+Coordinator approved exactly one unchanged F2 retry with frame trace. Again failed, active/documentFocus/entry owner correct, no running animation. Retry diagnostic client/frame 64183, viewport175787, header8207, rows54828, toolbar0, status625, CPU102, memory388, legend33; empty/titlebar/icon/settings0. 11 ordered frames, 10 pairs; all pairs change CPU (34..80px, union frame-local device bbox [371,311,392,314]), memory (110..117px, union [775,299,796,314]), caret (68px, [374,88,375,121], hidden toggles each pair). Five pairs change live row CPU text (197..220px [617,736,631,755]). Frame intervals 884..2145ms exceed upstream 750ms collection cadence; worker schedule/collectData increments sampleSequence, view adds Cairo history; shared GTK caret blink toggles. No status/header/icon changes across pairs. Trace is observational, not a gate relaxation. No further retry or app timer alteration. Exact full frozen parity remains NOT DONE.
+
+Evidence: parity-widgets/tree-943c7b70-proof.json, tree-column-oracle.c and tree-column-oracle-rows.tsv. Raw PNGs, traces and allocations retained in .parity/taskmanager-pixels-943c7b70-frozen{,-F2-retry}; logs and host oracle in .parity/master-9388e75/.parity/943c7b70. Owner-only evidence commit follows; no push or deployment. Shared F2 settling and header paint relayed to lil xan.
+
 ## 2026-11-26: f524f209 entry compositor and 211dcf78 integer status packing
 
 Owner merge d0a7d71096dde663fd9354d919402ca900261dad (parents 8d0fb48d/f524f209), tree cb332b5ededfd7649726e10071a49fa8ed3b5988, clean true merge with no cherry-pick. Existing wasm picker patch/build and taskmanager owner files unchanged. Detached test composition 4d0075fbfbb6133ccba9048a3c832ffc68c62c9a / 8bb61f54c639786ad5baa2f4a4bb2951295a6ad5, private retained guest Cairo API/module required for TS as in prior green-tip runs. Site 9b3ed8849b3598af, strict TS/protected build pass. Real native Task Manager default Identify hidden; no changes to native opt-in or live wasm behavior. C1/C2/F1 accepted, F2 diagnostic only (same named consecutive-full-frame settling limit; active, documentFocus, entry owner, zero animations). Raw frozen RGBA counts, no masking, shifting or tolerance:
@@ -433,7 +462,7 @@ JS: process-tree-view.ts / taskmanager.view.ts
 | `xtm_process_tree_view_class_init` | BLOCKED (vgtk-3) | Owner columns/store/renderers wired. Need GtkTreeView column-header requisition, Pango end-ellipsize and packed cell allocation per 2026-11-25 22:05Z request (#82); runtime-label.test.mjs and tree-projection.test.cjs prove owner data/projection, not widget geometry. |
 | `xtm_process_tree_view_init` | BLOCKED (vgtk-3) | Owner columns/store/renderers wired. Need GtkTreeView column-header requisition, Pango end-ellipsize and packed cell allocation per 2026-11-25 22:05Z request (#82); runtime-label.test.mjs and tree-projection.test.cjs prove owner data/projection, not widget geometry. |
 | `xtm_process_tree_view_finalize` | DONE | createView dispose removes handlers and destroys popup/dialog/content; port.test.cjs close/dispose lifecycle; tree-projection.test.cjs store behavior. |
-| `column_task_pack_cells` | BLOCKED (vgtk-3) | Owner columns/store/renderers wired. Need GtkTreeView column-header requisition, Pango end-ellipsize and packed cell allocation per 2026-11-25 22:05Z request (#82); runtime-label.test.mjs and tree-projection.test.cjs prove owner data/projection, not widget geometry. |
+| `column_task_pack_cells` | DONE | Runtime suffix and ellipsized primary renderer match six upstream GTK column allocations at both scales; tree-943c7b70-proof.json and tree-column-oracle.c, accepted same-row labelled diagnostic crops 0/0/0 (F2 not accepted). Shared one-pixel header paint tracked separately. |
 | `columns_changed` | DONE | columns-changed/column-clicked settings intents, readColumnsPositions/saveColumnsPositions/columnClicked; settings.test.mjs order and sort round trip. |
 | `read_columns_positions` | DONE | columns-changed/column-clicked settings intents, readColumnsPositions/saveColumnsPositions/columnClicked; settings.test.mjs order and sort round trip. |
 | `save_columns_positions` | DONE | columns-changed/column-clicked settings intents, readColumnsPositions/saveColumnsPositions/columnClicked; settings.test.mjs order and sort round trip. |
