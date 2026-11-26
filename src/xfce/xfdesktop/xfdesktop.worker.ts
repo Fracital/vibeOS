@@ -17,7 +17,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore } from './icon-position-store.ts';
-import { buildTransferFileLists, fileIsExecutable, fileUri, localFilePath, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, FileOperationError, fileIsExecutable, fileUri, localFilePath, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -117,7 +117,13 @@ export class XfdesktopWorker implements WorkerProgram {
 	}
 
 	private reportError = (error: unknown): void => {
-		if (!this.disposed) this.context.send('desktop-error', error instanceof Error ? error.message : String(error));
+		if (this.disposed) return;
+		if (error instanceof FileOperationError) {
+			const payload = { title: error.title, primary: error.primary, secondary: error.secondary };
+			void this.services.icons.lookup('dialog-error', 48).catch(() => undefined).then(icon => {
+				if (!this.disposed) this.context.send('desktop-error', message({ ...payload, icon: icon?.url }));
+			});
+		} else this.context.send('desktop-error', error instanceof Error ? error.message : String(error));
 	};
 
 	private schedule(operation: () => Promise<void>): void {
@@ -496,9 +502,14 @@ export class XfdesktopWorker implements WorkerProgram {
 				break;
 			case 'next': await state?.backdrop?.cycle(); break;
 			case 'reload': this.fileModel?.scheduleReload(); this.queueRefresh(); break;
-			case 'rename':
-				if (paths.length === 1 && files[0].kind === 'regular') await this.fileUtils.renameFile(paths[0], time);
+			case 'rename': {
+				const renameable = files.filter(icon => icon.kind === 'regular');
+				if (renameable.length === 1) await this.fileUtils.renameFile(renameable[0].path, time);
+				else if (renameable.length > 1) await this.fileUtils.bulkRename();
+				else throw new FileOperationError('Rename Error', 'The files could not be renamed',
+					'None of the icons selected support being renamed.');
 				break;
+			}
 			case 'trash':
 				await this.fileUtils.trashFiles(files.filter(icon => icon.kind === 'regular').map(icon => icon.path), time);
 				break;

@@ -167,7 +167,7 @@ test('position configs match monitor ID, then unique size, then exact geometry',
 	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
 });
 
-import { XfdesktopFileUtils, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, localFilePath, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
+import { XfdesktopFileUtils, FileOperationError, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, localFilePath, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
 
 test('file names, MIME checks and transfer lists preserve upstream behavior', async () => {
 	assert.equal(isDesktopFile({ name: 'a.desktop', mimeType: 'application/x-desktop' }), true);
@@ -208,6 +208,25 @@ test('file manager calls match upstream XML and fall back only for open folders'
 		['org.xfce.FileManager', 'CopyTo', 'sasasss', ['', ['file:///Desktop/a'], ['file:///target/a'], '', '_TIME42']],
 		['org.xfce.FileManager', 'LinkInto', 'sassss', ['', ['file:///Desktop/a'], 'file:///target', '', '_TIME42']],
 	]);
+});
+
+test('file operation errors preserve upstream text and the disabled ThunarX branch', async () => {
+	const calls = [];
+	let failure = new Error('Permission denied');
+	const bus = { call: async (...args) => { calls.push(args); throw failure; } };
+	const utils = new XfdesktopFileUtils(bus, { openUri: async () => { throw new Error('fallback failed'); } }, '');
+	await assert.rejects(utils.renameFile('/Desktop/a', 1), error => error instanceof FileOperationError && error.title === 'Error'
+		&& error.primary === 'The requested operation could not be completed' && error.secondary === 'Permission denied');
+	failure = new Error('D-Bus call timed out: RenameFile');
+	await utils.renameFile('/Desktop/a', 1);
+	failure = Object.assign(new Error('No reply'), { name: 'org.freedesktop.DBus.Error.NoReply' });
+	await assert.rejects(utils.renameFile('/Desktop/a', 1), FileOperationError);
+	await assert.rejects(utils.openFolders(['/Desktop'], 1), error => error.title === 'Launch Error'
+		&& error.primary === 'The folder could not be opened' && error.secondary === 'No reply');
+	const count = calls.length;
+	await assert.rejects(utils.bulkRename(), error => error.title === 'Rename Error'
+		&& error.primary === 'The files could not be renamed' && error.secondary.includes('supplied by Thunar'));
+	assert.equal(calls.length, count);
 });
 
 import { BackdropRuntime } from './backdrop/runtime.ts';

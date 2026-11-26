@@ -202,7 +202,7 @@ export function fileContextMenu(
 		if (!multiple && first.directory) result.push(item('Paste Into Folder', 'paste-into', icons.paste, canPaste));
 		result.push(separator(), item('Move to Trash', 'trash', icons.trash));
 		if (showDelete) result.push(item('Delete', 'delete', icons.delete));
-		result.push(separator(), item('Rename...', 'rename', undefined, !multiple), separator());
+		result.push(separator(), item('Rename...', 'rename'), separator());
 	}
 	result.push(item('Properties...', 'properties', icons.properties));
 	menuPopulate(result, cache.applications, cache.showApplications ?? cache.applications.length > 0, icons.applications);

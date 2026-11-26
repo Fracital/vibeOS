@@ -225,6 +225,30 @@ const FDO_FILE_MANAGER_PATH = '/org/freedesktop/FileManager1';
 
 export type DragAction = 'move' | 'copy' | 'link';
 
+export class FileOperationError extends Error {
+	constructor(readonly title: string, readonly primary: string, readonly secondary: string) {
+		super(secondary);
+		this.name = 'FileOperationError';
+	}
+}
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+// GDBus locally expired calls map to G_IO_ERROR_TIMED_OUT, unlike remote
+// errors (including a remote org.freedesktop.DBus.Error.NoReply).
+export function asyncFileOperationError(error: unknown): FileOperationError | undefined {
+	if (error instanceof Error && error.name === 'Error' && /^D-Bus call timed out: /.test(error.message)) return undefined;
+	return new FileOperationError('Error', 'The requested operation could not be completed', errorMessage(error));
+}
+
+export function unsupportedBulkRename(): FileOperationError {
+	// The frozen wasm build has -Dthunarx=disabled: peek_thunar_proxy is NULL.
+	return new FileOperationError('Rename Error', 'The files could not be renamed',
+		'This feature requires a file manager service to be present (such as the one supplied by Thunar).');
+}
+
 export class XfdesktopFileUtils {
 	constructor(
 		private readonly bus: Bus,
@@ -237,11 +261,19 @@ export class XfdesktopFileUtils {
 	}
 
 	private async callFileManager(method: string, signature: string, args: unknown[]): Promise<void> {
-		await this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, method, signature, args);
+		await this.finishFileOperation(this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, method, signature, args));
 	}
 
 	private async callTrash(method: string, signature: string, args: unknown[]): Promise<void> {
-		await this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, TRASH, method, signature, args);
+		await this.finishFileOperation(this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, TRASH, method, signature, args));
+	}
+
+	private async finishFileOperation(result: Promise<unknown[]>): Promise<void> {
+		try { await result; }
+		catch (error) {
+			const dialog = asyncFileOperationError(error);
+			if (dialog) throw dialog;
+		}
 	}
 
 	private async openFoldersFallback(uris: string[]): Promise<void> {
@@ -265,9 +297,13 @@ export class XfdesktopFileUtils {
 			try {
 				await this.openFoldersFallback(uris);
 			} catch {
-				throw error;
+				throw new FileOperationError('Launch Error', 'The folder could not be opened', errorMessage(error));
 			}
 		}
+	}
+
+	async bulkRename(): Promise<void> {
+		throw unsupportedBulkRename();
 	}
 
 	async renameFile(file: string, eventTime: number): Promise<void> {

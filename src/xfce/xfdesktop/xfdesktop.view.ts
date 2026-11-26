@@ -551,7 +551,7 @@ export class XfdesktopView implements ViewProgram {
 				this.promptName(title, name, value => this.send('desktop-action', { ...intent, value }), icon);
 				break;
 			}
-			case 'desktop-error': this.showError(String(message.payload)); break;
+			case 'desktop-error': this.showError(message.payload as string | { title: string; primary: string; secondary: string; icon?: string }); break;
 		}
 	}
 
@@ -667,9 +667,20 @@ export class XfdesktopView implements ViewProgram {
 		entry.input.setSelectionRange(0, dot > 0 ? dot : prefill.length);
 	}
 
-	private showError(message: string): void {
-		const dialog = new GtkDialog({ title: 'Desktop Error', modal: true, 'default-width': 300 });
-		dialog.add(new GtkLabel({ label: message, wrap: true, visible: true }));
+	private showError(message: string | { title: string; primary: string; secondary: string; icon?: string }): void {
+		const dialog = new GtkDialog({ title: typeof message === 'string' ? 'Desktop Error' : message.title, modal: true, 'default-width': 300 });
+		if (typeof message === 'string') dialog.add(new GtkLabel({ label: message, wrap: true, visible: true }));
+		else {
+			const row = new GtkBox({ orientation: 'horizontal', spacing: 12, visible: true, 'margin-start': 12, 'margin-end': 12, 'margin-top': 12, 'margin-bottom': 12 });
+			if (message.icon) row.packStart(new GtkImage({ src: message.icon, 'pixel-size': 48, visible: true }), false, false);
+			const text = new GtkBox({ orientation: 'vertical', spacing: 6, visible: true });
+			const primary = new GtkLabel({ label: message.primary, wrap: true, xalign: 0, visible: true });
+			primary.element.style.fontWeight = 'bold';
+			text.packStart(primary);
+			text.packStart(new GtkLabel({ label: message.secondary, wrap: true, xalign: 0, visible: true }));
+			row.packStart(text, true, true);
+			dialog.add(row);
+		}
 		dialog.addButton('Close', -7);
 		dialog.setDefaultResponse(-7);
 		dialog.connect('response', () => {

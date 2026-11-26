@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 51
-- Not done (in scope): 937
+- Done: 54
+- Not done (in scope): 934
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -25,9 +25,17 @@ a C arithmetic oracle is evidence of full session parity.
 | --- | --- |
 | Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
-| GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0. Firefox failed before checks at real browser content focus assertion (line 693). Candidate d30bd9b. |
+| GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0 (d30bd9b). Headed Firefox 15/15, exit 0 (05eaee6, private Xvfb and trusted click before content focus assertion). |
 | Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/12 desktop/root-menu/Create New Folder pairs exact (14debcc). Other states pending. |
 | Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
+
+Headed Firefox production WM gate: private integration commit `05eaee6`
+(merged `67873d6`, `1af687d`, `006264d`; Dusk restaged).
+15 PASS lines, exit 0, including trusted click in a private 1600x1000
+Xvfb before `document.hasFocus()`. The earlier `87f2ee4` candidate
+lacked native process registration and timed out before focus. Logs and
+screenshots preserved in `.parity/xfdesktop-wm-firefox-05eaee6*`.
+This is a behavioral gate, not an RGBA comparison.
 
 ### First real capture matrix (2026-11-25)
 
@@ -673,15 +681,15 @@ No switch may suppress the wasm program before the real gates pass.
 | 479 | `xfdesktop_file_utils_unset_window_cursor` | not done |  |
 | 490 | `xfdesktop_file_utils_change_working_directory` | not done |  |
 | 527 | `xfdesktop_file_utils_app_info_launch` | not done |  |
-| 575 | `report_open_folders_error` | not done |  |
+| 575 | `report_open_folders_error` | done | FileOperationError with upstream launch title and text |
 | 587 | `xfdesktop_file_utils_open_folders_fallback` | not done |  |
 | 622 | `show_folders_finished` | not done |  |
 | 649 | `xfdesktop_file_utils_open_folders` | not done |  |
-| 689 | `xfdesktop_file_utils_async_handle_error` | not done |  |
+| 689 | `xfdesktop_file_utils_async_handle_error` | done | asyncFileOperationError; local D-Bus expiration only |
 | 708 | `rename_cb` | not done |  |
 | 716 | `xfdesktop_file_utils_rename_file` | not done |  |
 | 760 | `bulk_rename_cb` | not done |  |
-| 768 | `xfdesktop_file_utils_bulk_rename` | not done |  |
+| 768 | `xfdesktop_file_utils_bulk_rename` | done | bulkRename: reference build disables ThunarX; no call, upstream error dialog |
 | 824 | `unlink_files_cb` | not done |  |
 | 832 | `xfdesktop_file_utils_unlink_files` | not done |  |
 | 885 | `trash_files_cb` | not done |  |
