@@ -420,3 +420,23 @@ kernel, terminal or other owner files changed.
 
 Evidence .parity/btop-wasm/results/available-final and production
 artifacts .parity/btop-wasm/available-www. No push or deployment.
+
+All-available regression after the availability patch: separately linked
+test-only btop draw object with measured() returning true; reused the
+same snapshot-replay collector object. No production availability
+override. Replay wasm SHA256
+71d747ec28c148e23e2e2561f1e0e7e9d53b90c227b96ad30039b0e0d7a2e34a.
+C1/C2/F1/F2 raw client vs the original frozen private replay overlay:
+0/533862, 0/2135448, 0/533862, 0/2135448. All captures passed and
+contain empty terminal input transcripts. The native Linux oracle
+counts remain nonzero as documented above. Evidence
+.parity/btop-wasm/results/{replay-all-available,rgba-summary.json}.
+
+Additional C1 detail smoke at 99x39: Down/Enter opens actual upstream
+process details, status and IO/R N/A, measured elapsed, memory N/A,
+Enter closes, q/wait/EOF/PID release PASS (258ms); zero browser errors.
+Evidence .parity/btop-wasm/results/detail-availability and its harness.
+Cleanup removed the private overlays and build intermediates (about
+650 MiB); retained 64086016 allocated bytes of artifacts, snapshot/oracle,
+harnesses and evidence. Production artifact and both test-only replay
+binaries remain distinctly located. No frozen source permissions changed.
