@@ -168,3 +168,58 @@ test('search highlight tags and invalid regex error',()=>{
 		assert.ok(c.getRegexError());assert.equal(c.getOccurrencesCount(),0);
 	} finally { close(); }
 });
+
+test('mark-backed visible priority and incremental literal edits retain unrelated tags',()=>{
+	const {b,c,close}=fixture(Array.from({length:320},(_,i)=>'hit '+i+'\n').join(''),{'search-text':'hit'});
+	try{
+		assert.equal(c.getOccurrencesCount(),-1);
+		const target=b.getIterAtLine(250),unscanned=b.getIterAtLine(0);
+		c.updateHighlight(target,b.getIterAtLineOffset(250,3),true);
+		assert.equal(target.getTags().length,1);
+		assert.equal(unscanned.getTags().length,0);
+		assert.equal(c.getOccurrencesCount(),-1);
+		flush(b,c);
+		assert.equal(c.getOccurrencesCount(),320);
+		const tag=target.getTags()[0],removed=[];
+		b.connect('remove-tag',(_b,t,a,z)=>{if(t===tag)removed.push([a.getOffset(),z.getOffset()]);});
+		const where=b.getIterAtLine(150);
+		b.insert(where,'hit ');
+		assert.equal(b.getIterAtLine(250).getTags()[0],tag);
+		assert.equal(b.getStartIter().getTags()[0],tag);
+		assert.equal(c.getOccurrencesCount(),-1);
+		flush(b,c);
+		assert.equal(c.getOccurrencesCount(),321);
+		assert.ok(removed.length>0);
+		assert.ok(removed.every(([a,z])=>a>0&&z<b.getCharCount()));
+		assert.equal(c.getOccurrencePosition(b.getIterAtLine(250),b.getIterAtLineOffset(250,3)),252);
+	}finally{close();}
+});
+test('dirty regions merge and track insertions/deletions spanning line boundaries',()=>{
+	const {b,c,close}=fixture('aa\naa\naaaa\naa\n',{'search-text':'aa'});
+	try{
+		flush(b,c);assert.equal(c.getOccurrencesCount(),5);
+		b.delete(b.getIterAtOffset(2),b.getIterAtOffset(3));
+		b.insert(b.getIterAtOffset(4),'a\n');
+		b.delete(b.getIterAtOffset(0),b.getIterAtOffset(1));
+		flush(b,c);
+		const fresh=fixture(b.getText(),{'search-text':'aa'});
+		try{
+			flush(fresh.b,fresh.c);
+			assert.equal(c.getOccurrencesCount(),fresh.c.getOccurrencesCount());
+			for(let i=0;i<=b.getCharCount();i++)assert.deepEqual(tuple(c.forward(b.getIterAtOffset(i))),tuple(fresh.c.forward(fresh.b.getIterAtOffset(i))));
+		}finally{fresh.close();}
+		b.setText('');assert.equal(c.getOccurrencesCount(),0);
+	}finally{close();}
+});
+test('invisible and multiline matching fall back to ordered full-subject search',()=>{
+	const {b,s,c,close}=fixture('a\na',{'search-text':'aa'});
+	try{
+		flush(b,c);assert.equal(c.getOccurrencesCount(),0);
+		const hidden=b.createTag('hidden',{invisible:true});
+		b.applyTag(hidden,b.getIterAtOffset(1),b.getIterAtOffset(2));
+		flush(b,c);assert.equal(c.getOccurrencesCount(),1);
+		assert.deepEqual(tuple(c.forward(b.getStartIter())),[0,3,true,false]);
+		b.removeTag(hidden,...b.getBounds());
+		s.setSearchText('a\na');flush(b,c);assert.equal(c.getOccurrencesCount(),1);
+	}finally{close();}
+});

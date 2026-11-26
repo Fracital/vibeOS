@@ -165,3 +165,17 @@ under mcp-20261126T122713-d2f6f6.
   preferences, full GtkSourceView and exact renderer. Explicit API requests
   appended; partial UI not parity certified. Dirty close currently rejects
   host close RPC to keep the window alive pending explicit discard/save.
+
+### Region-driven literal scanning
+
+- Single-line visible literal searches now use GtkSourceRegion dirty ranges,
+  100-line idle batches, and visible-range priority. Insert/delete tracking
+  preserves untouched match tags and shifts suffix occurrence offsets; marks
+  carry invalidation through edits. Async navigation yields between batches.
+- Multiline, hidden text and regex remain conservative ordered full-subject
+  scans. Complete upstream adjust_subregion/PCRE partial-match and task-region
+  behavior, invisible property changes, exact Unicode folding, and very long
+  single-line scheduling remain pending. Synchronous navigation finishes scan.
+- Strict isolated compile and 308/308 tests under
+  mcp-20261126T123108-325fd7, including distant-range preservation, dirty
+  region edits and hidden/multiline fallbacks.
