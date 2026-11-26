@@ -27,3 +27,25 @@ These are distinct upstream paths, not approximations. Stage 1 is not
 complete; no production backend selection changes, no fallback from a
 claimed JS implementation to WASM. Stage 5 is pending the text decision
 in .handoff/vgtk-text-stack.md.
+
+## Stage 1b: TOR polygon scan conversion
+
+- cairo-polygon.c: single/multiple box edge clipping, integer intersection
+  arithmetic, preserve original line and restrict top/bottom, vertical
+  closure edges preserve winding.
+- cairo-tor-scan-converter.c: 256x15 grid, signed quotient/remainder
+  DDA, analytical full-row edge area, subrow spans when an edge
+  starts/ends or crosses, winding/even-odd, A8 coverage. JS Maps replace
+  C cell-pool allocation and per-row output replaces repeated-row spans.
+- 128 deterministic polygon fixtures (concave, crossing, nested,
+  offsurface, random), two rules, five TOR antialias modes (DEFAULT,
+  GRAY, SUBPIXEL, GOOD, BEST), DPR 1 and 2. Direct public guest Cairo A8
+  fill oracle: 1280 masks per cell, 2211840/8847360 pixels at 1x/2x,
+  all exact in Node, Chromium, Firefox. 33177600 exact pixel comparisons.
+- Initial offsurface fixture exposed the need for Cairo's edge clipper
+  (expected alpha 222, unclipped converter 213). Corrected by porting
+  upstream clipping, not changing coverage rounding.
+
+Still open: FAST uses the distinct TOR22 converter and NONE the mono
+converter; rectangle/box compositor dispatch and curve decomposition,
+stroke, operators and complete image-context/adapter remain open.
