@@ -449,7 +449,7 @@ static const char *layout_mount(const char *path) {
 	return "";
 }
 
-static int g_rename(const char *from, const char *to) {
+static int g_rename(const char *from, const char *to, int no_replace) {
 	char *source = 0, *destination = 0;
 	int r = resolve_entry(from, &source);
 	if (r == 0) r = resolve_entry(to, &destination);
@@ -470,7 +470,7 @@ static int g_rename(const char *from, const char *to) {
 		if (area_of(source) == A_PERSISTENT) {
 			char *a = backend_path(source);
 			char *b = backend_path(destination);
-			r = vk_gfs_rename(a, b);
+			r = vk_gfs_rename(a, b, no_replace);
 			free(a);
 			free(b);
 		} else {
@@ -1331,7 +1331,7 @@ int vk_vfs_rmdir(unsigned dir, const char *name) {
 	return r;
 }
 
-int vk_vfs_rename(unsigned odir, const char *oname, unsigned ndir, const char *nname) {
+int vk_vfs_rename(unsigned odir, const char *oname, unsigned ndir, const char *nname, int no_replace) {
 	char *from = 0, *to = 0;
 	VkStat source, target;
 	int found = 0, source_dir;
@@ -1340,7 +1340,8 @@ int vk_vfs_rename(unsigned odir, const char *oname, unsigned ndir, const char *n
 	if (r == 0 && strcmp(mount_of(from), mount_of(to)) != 0) r = -VIBE_EXDEV;
 	if (r == 0 && (strcmp(from, VIBE_HOME) == 0 || strcmp(from, VIBE_TMP) == 0)) r = -VIBE_EBUSY;
 	if (r == 0) r = g_lstat(from, &source);
-	if (r < 0 || strcmp(from, to) == 0) goto done;
+	if (r < 0) goto done;
+	if (strcmp(from,to)==0) { if(no_replace)r=-VIBE_EEXIST; goto done; }
 	source_dir = (source.mode & VIBE_S_IFMT) == VIBE_S_IFDIR;
 	if (source_dir && vk_under(to, from)) {
 		r = -VIBE_EINVAL;
@@ -1348,6 +1349,7 @@ int vk_vfs_rename(unsigned odir, const char *oname, unsigned ndir, const char *n
 	}
 	r = exists(to, &target, &found);
 	if (r == 0 && found) {
+		if(no_replace){r=-VIBE_EEXIST;goto done;}
 		int target_dir = (target.mode & VIBE_S_IFMT) == VIBE_S_IFDIR;
 		if (source_dir && !target_dir) r = -VIBE_ENOTDIR;
 		else if (!source_dir && target_dir) r = -VIBE_EISDIR;
@@ -1368,7 +1370,7 @@ int vk_vfs_rename(unsigned odir, const char *oname, unsigned ndir, const char *n
 	}
 	// the memory store replaces nothing on rename
 	if (found && strcmp(mount_of(to), VIBE_TMP) == 0) r = g_rm(to, 1);
-	if (r == 0) r = g_rename(from, to);
+	if (r == 0) r = g_rename(from, to, no_replace);
 	if (r == 0) {
 		move_inos(from, to);
 		move_files(from, to);
@@ -1511,6 +1513,33 @@ int vk_vfs_seek(int pid, int h, double offset, double whence, double *pos) {
 	hd->pos = p;
 	*pos = p;
 	return 0;
+}
+
+int vk_vfs_fsync(int pid,int h) {
+	VkHandle *hd;
+	int r=handle_of(h,pid,&hd);
+	if(r<0)return r;
+	return hd->file?flush_file(hd->file):0;
+}
+int vk_vfs_fallocate(int pid,int h,double mode,double offset,double length) {
+	VkHandle *hd;
+	VkFile *f;
+	size_t old;
+	double mtime,end=offset+length;
+	int r=handle_of(h,pid,&hd);
+	if(r<0)return r;
+	if(mode!=0||hd->dir)return -VIBE_ENOTSUP;
+	if((hd->flags & VIBE_O_ACCMODE)==VIBE_O_RDONLY)return -VIBE_EBADF;
+	if(!(offset>=0&&length>0&&end<=9007199254740991.0&&floor(offset)==offset&&floor(length)==length))return -VIBE_EINVAL;
+	r=ready_file(hd,&f);if(r<0)return r;
+	r=flush_file(f);if(r<0)return r;
+	if(end<=f->size)return 0;
+	old=f->size;mtime=f->mtime;
+	r=truncate_file(f,end);if(r<0)return r;
+	memset(f->data+old,0,f->size-old);
+	r=flush_file(f);
+	if(r<0){f->size=old;f->mtime=mtime;f->dirty=0;bump();}
+	return r;
 }
 
 int vk_vfs_hstat(int pid, int h, VibeAttr *out) {

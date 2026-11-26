@@ -241,7 +241,7 @@ addToLibrary({
 		OP: {
 			LOOKUP: 1, GETATTR: 2, SETATTR: 3, MKNOD: 4, SYMLINK: 5, READLINK: 6, UNLINK: 7, RMDIR: 8,
 			RENAME: 9, READDIR: 10, OPEN: 11, CLOSE: 12, READ: 13, WRITE: 14, SEEK: 15, HSTAT: 16,
-			HSETATTR: 17, ADOPT: 18, STATFS: 19
+			HSETATTR: 17, ADOPT: 18, STATFS: 19, IOCTL: 20, FSYNC: 21, FALLOCATE: 22
 		},
 		// the largest read or write one request carries (the reply must
 		// fit the inbox ring of vibeos-proc.c, 1 MiB)
@@ -274,6 +274,7 @@ addToLibrary({
 		// whether NODE's attributes are the server's: neither the counter
 		// for everything nor the node's own slot moved since they came
 		fresh(node) {
+			if(node.kattr?.v)return false;
 			if (node.kgen !== VKFILES.generation()) return false;
 			return VKFILES.slots === null || node.kslot === VKFILES.slot(node.kino);
 		},
@@ -390,7 +391,7 @@ addToLibrary({
 			}
 			if (old && !old.mounted) FS.hashRemoveNode(old);
 			if (!attr) return null;
-			const node = FS.createNode(parent, name, attr.mode, 0);
+			const node = FS.createNode(parent, name, attr.mode, attr.rdev || 0);
 			VKFILES.adoptAttr(node, attr);
 			node.kdir = attr.gd;
 			return node;
@@ -454,7 +455,7 @@ addToLibrary({
 		stat(attr) {
 			return {
 				dev: 0x5653, ino: attr.ino, mode: attr.mode, nlink: attr.nlink, uid: attr.uid, gid: attr.gid,
-				rdev: 0, size: attr.size, atime: new Date(attr.atime), mtime: new Date(attr.mtime),
+				rdev: attr.rdev || 0, size: attr.size, atime: new Date(attr.atime), mtime: new Date(attr.mtime),
 				ctime: new Date(attr.ctime), blksize: 4096, blocks: Math.ceil(attr.size / 512)
 			};
 		},
@@ -820,11 +821,12 @@ addToLibrary({
 		// MOUNTS; GEN is the kernel's change counter, SLOTS its per-inode
 		// counters (absent: GEN moves for every change)
 		// PROC: the kernel's /proc and /sys mounts (kernel-proc.mjs)
-		setup(mounts, gen, slots, proc = []) {
+		setup(mounts, gen, slots, proc = [], devices = null) {
 			VKFILES.gen = new Int32Array(gen);
 			VKFILES.slots = slots ? new Int32Array(slots) : null;
 			VKFILES.mounts = mounts.map(([path, ino])=>({ path, ino }));
 			VKFILES.mounts.forEach((m)=>{
+				if(m.path==='/dev')return; // preserve MEMFS character devices and devpts
 				FS.mkdirTree(m.path);
 				// what the program's own data package put under the mount
 				// point (a runtime without a root file system); it is copied
@@ -834,7 +836,23 @@ addToLibrary({
 				own.forEach(VKFILES.seed);
 			});
 			const lookupNode = FS.lookupNode;
-			FS.lookupNode = (parent, name)=>(parent.kino != null ? VKFILES.lookupNode(parent, name) : lookupNode(parent, name));
+			const dev=devices ? {path:devices[0],ino:devices[1]} : null;
+			FS.lookupNode = (parent, name)=>{
+				if(dev && FS.getPath(parent)==='/dev' && /^loop[0-9]+(?:p[0-9]+)?$/.test(name)){
+					const attr=VKFILES.ask(VKFILES.OP.LOOKUP,{dir:dev.ino,name});
+					return VKFILES.bind(parent,name,attr);
+				}
+				return parent.kino != null ? VKFILES.lookupNode(parent,name) : lookupNode(parent,name);
+			};
+			const readdir=FS.readdir;
+			FS.readdir=path=>{
+				const names=readdir(path);
+				if(dev&&path==='/dev'){
+					const entries=VKFILES.ask(VKFILES.OP.READDIR,{ino:dev.ino}).entries;
+					return [...new Set([...names,...entries.filter(([name])=>/^loop[0-9]+(?:p[0-9]+)?$/.test(name)).map(([name])=>name)])];
+				}
+				return names;
+			};
 			// after the lookup above, which asks again for names of /proc
 			proc.forEach(([path, ino])=>VKFILES.mountProc(path, ino));
 			// statvfs () of a mount of the kernel: its capacity is the
@@ -894,7 +912,7 @@ addToLibrary({
 		// the shared file system, then the working directory in it
 		if (proc && proc.kfs) {
 			Module.vibeosFiles = VKFILES;
-			VKFILES.setup(proc.kfs.mounts, proc.kfs.gen, proc.kfs.slots, proc.kfs.proc || []);
+			VKFILES.setup(proc.kfs.mounts, proc.kfs.gen, proc.kfs.slots, proc.kfs.proc || [], proc.kfs.devices);
 			if (proc.cwd) {
 				try {
 					FS.chdir(proc.cwd);
@@ -1026,5 +1044,32 @@ addToLibrary({
 		HEAP32[flags >> 2] = s.flags;
 		HEAP32[kh >> 2] = s.kh || 0;
 		return 1;
-	}
+	},
+	vibeos_kfd_js_block_ioctl__proxy: 'sync',
+	vibeos_kfd_js_block_ioctl__deps: ['$FS','$VKFILES'],
+	vibeos_kfd_js_block_ioctl: function (fd,req,arg) {
+		const s=FS.getStream(fd);
+		if(!s?.kh || (s.node.mode&0o170000)!==0o060000)return -52;
+		const range=req===0x1277||req===0x127f;
+		const n=range?16:((req>>>0)===0x80081272||(req>>>0)===0x80041272?8:4);
+		if(!arg||arg<0||arg+n>HEAPU8.length)return -21;
+		const r=VKFILES.call(VKFILES.OP.IOCTL,s.kh,req>>>0,{},range?HEAPU8.slice(arg,arg+16):null,range?0:8);
+		if(r.value>=0&&!range&&r.bytes?.length)HEAPU8.set(r.bytes,arg);
+		return r.value;
+	},
+	vibeos_kfd_js_shared_sync__proxy: 'sync',
+	vibeos_kfd_js_shared_sync__deps: ['$FS','$VKFILES'],
+	vibeos_kfd_js_shared_sync: function (fd) {
+		const s=FS.getStream(fd);
+		if(!s?.kh)return -52;
+		return VKFILES.call(VKFILES.OP.FSYNC,s.kh,0,{},null,0).value;
+	},
+	vibeos_kfd_js_allocate__proxy: 'sync',
+	vibeos_kfd_js_allocate__deps: ['$FS','$VKFILES'],
+	vibeos_kfd_js_allocate: function (fd,mode,offset,length) {
+		const s=FS.getStream(fd);
+		if(!s?.kh)return -52;
+		return VKFILES.call(VKFILES.OP.FALLOCATE,s.kh,0,{mode,offset,length},null,0).value;
+	},
+
 });

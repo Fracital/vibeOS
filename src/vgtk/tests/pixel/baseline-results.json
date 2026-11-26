@@ -1,0 +1,1510 @@
+[
+  {
+    "engine": "chromium",
+    "version": "Chrome/159.0.8154.6",
+    "dpr": 1,
+    "provenance": {
+      "nativeBase": "/native/v/9c58fd301bec9415/",
+      "originalManifestSha256": "0a73fd39673dfcda8a84446175ce498012974766d87c822d15a5e3e17a14f398",
+      "theme": "Arc",
+      "font": "DejaVu Sans 10",
+      "guestResourceHashes": {
+        "gtk.css": "4deea2804be6716aa8ba416ed13a8b5edca977c38f889833308a2a57ca4851b0",
+        "gtk.gresource": "48ae8884a16c43ac42822ad6a6f7c095b74bf91a8ae9c3f8339fcbf7cdb8da96",
+        "DejaVuSans.ttf": "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e",
+        "DejaVuSans-Bold.ttf": "a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890"
+      },
+      "referenceWasmSha256": "10b388c09ab6503dff9a0643409fbb578206c4d7fc87ffe6d98f39b8fc7cb970",
+      "baselineCommit": "d8f6bd597c353dcecd8a3940481fe8abaafefc5d"
+    },
+    "reference": {
+      "settings": {
+        "theme": "Arc",
+        "font": "DejaVu Sans 10",
+        "scale": 1
+      },
+      "bounds": {
+        "x": 37,
+        "y": 45,
+        "width": 320,
+        "height": 220,
+        "backingWidth": 320,
+        "backingHeight": 220
+      },
+      "allocations": {
+        "window": [
+          0,
+          0,
+          320,
+          220
+        ],
+        "button": [
+          12,
+          37,
+          296,
+          28
+        ],
+        "entry": [
+          12,
+          73,
+          296,
+          28
+        ],
+        "spin": [
+          12,
+          109,
+          296,
+          28
+        ],
+        "check": [
+          12,
+          145,
+          296,
+          21
+        ],
+        "label": [
+          12,
+          12,
+          296,
+          17
+        ]
+      },
+      "paintedPixels": 70400,
+      "colorCountAtLeast": 64,
+      "backingCheck": {
+        "identical": true,
+        "geometryEqual": true,
+        "reference": [
+          320,
+          220
+        ],
+        "candidate": [
+          320,
+          220
+        ],
+        "differingPixels": 0,
+        "totalPixels": 70400,
+        "maxChannelDelta": 0,
+        "diffBounds": null
+      }
+    },
+    "candidate": {
+      "bounds": {
+        "x": 37,
+        "y": 45,
+        "width": 320,
+        "height": 220
+      },
+      "allocations": {
+        "label": [
+          12,
+          12,
+          296,
+          15
+        ],
+        "button": [
+          12,
+          35,
+          296,
+          22
+        ],
+        "entry": [
+          12,
+          65,
+          296,
+          22
+        ],
+        "spin": [
+          12,
+          95,
+          296,
+          22
+        ],
+        "check": [
+          12,
+          125,
+          296,
+          20
+        ]
+      },
+      "theme": "Arc",
+      "font": "DejaVu Sans 10",
+      "scale": 1,
+      "unsupported": [
+        "-GtkArrow-arrow-scaling",
+        "-GtkDialog-action-area-border",
+        "-GtkDialog-button-spacing",
+        "-GtkScrollbar-has-backward-stepper",
+        "-GtkScrollbar-has-forward-stepper",
+        "-GtkScrolledWindow-scrollbar-spacing",
+        "-GtkTextView-error-underline-color",
+        "-GtkToolButton-icon-spacing",
+        "-GtkToolItemGroup-expander-size",
+        "-GtkTreeView-expander-size",
+        "-GtkTreeView-grid-line-pattern",
+        "-GtkTreeView-grid-line-width",
+        "-GtkTreeView-horizontal-separator",
+        "-GtkTreeView-tree-line-pattern",
+        "-GtkTreeView-tree-line-width",
+        "-GtkTreeView-vertical-separator",
+        "-GtkWidget-text-handle-height",
+        "-GtkWidget-text-handle-width",
+        "-GtkWidget-window-dragging",
+        "-gtk-icon-effect",
+        "-gtk-icon-shadow",
+        "-gtk-icon-source",
+        "-gtk-icon-style",
+        "-gtk-icon-transform",
+        "-gtk-outline-bottom-left-radius",
+        "-gtk-outline-bottom-right-radius",
+        "-gtk-outline-top-left-radius",
+        "-gtk-outline-top-right-radius",
+        "background-image: -gtk-gradient(radial, center bottom, 0, center bottom, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.01, to(#5294e2), to(transparent))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#5294e2), to(transparent))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#ffffff), to(transparent))",
+        "background-image: -gtk-gradient(radial, center top, 0, center top, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, left center, 0, left center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, right center, 0, right center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "color: color-mix(in srgb, currentColor 40%, transparent)",
+        "color: color-mix(in srgb, currentColor 55.00000000000001%, transparent)",
+        "missing resource: resource:///org/gnome/arc-theme/assets/thumbnail-frame.png",
+        "outline-color: color-mix(in srgb, currentColor 30%, transparent)"
+      ],
+      "sources": [
+        "/usr/share/themes/Arc/gtk-3.0/gtk.css",
+        "resource:///org/gnome/arc-theme/gtk-main.css"
+      ],
+      "fontLoaded": true
+    },
+    "whole": {
+      "identical": false,
+      "geometryEqual": true,
+      "reference": [
+        320,
+        220
+      ],
+      "candidate": [
+        320,
+        220
+      ],
+      "differingPixels": 21035,
+      "totalPixels": 70400,
+      "maxChannelDelta": 173,
+      "diffBounds": {
+        "x": 12,
+        "y": 13,
+        "width": 296,
+        "height": 149
+      }
+    },
+    "widgets": {
+      "button": {
+        "referenceAllocation": [
+          12,
+          37,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          35,
+          296,
+          22
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            296,
+            28
+          ],
+          "candidate": [
+            296,
+            22
+          ],
+          "differingPixels": 2416,
+          "totalPixels": 8288,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 296,
+            "height": 28
+          }
+        }
+      },
+      "entry": {
+        "referenceAllocation": [
+          12,
+          73,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          65,
+          296,
+          22
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            296,
+            28
+          ],
+          "candidate": [
+            296,
+            22
+          ],
+          "differingPixels": 2533,
+          "totalPixels": 8288,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 296,
+            "height": 28
+          }
+        }
+      },
+      "spin": {
+        "referenceAllocation": [
+          12,
+          109,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          95,
+          296,
+          22
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            296,
+            28
+          ],
+          "candidate": [
+            296,
+            22
+          ],
+          "differingPixels": 4379,
+          "totalPixels": 8288,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 296,
+            "height": 28
+          }
+        }
+      },
+      "check": {
+        "referenceAllocation": [
+          12,
+          145,
+          296,
+          21
+        ],
+        "candidateAllocation": [
+          12,
+          125,
+          296,
+          20
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            296,
+            21
+          ],
+          "candidate": [
+            296,
+            20
+          ],
+          "differingPixels": 645,
+          "totalPixels": 6216,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 3,
+            "width": 296,
+            "height": 18
+          }
+        }
+      },
+      "label": {
+        "referenceAllocation": [
+          12,
+          12,
+          296,
+          17
+        ],
+        "candidateAllocation": [
+          12,
+          12,
+          296,
+          15
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            296,
+            17
+          ],
+          "candidate": [
+            296,
+            15
+          ],
+          "differingPixels": 1282,
+          "totalPixels": 5032,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 1,
+            "width": 296,
+            "height": 16
+          }
+        }
+      }
+    }
+  },
+  {
+    "engine": "chromium",
+    "version": "Chrome/159.0.8154.6",
+    "dpr": 2,
+    "provenance": {
+      "nativeBase": "/native/v/9c58fd301bec9415/",
+      "originalManifestSha256": "0a73fd39673dfcda8a84446175ce498012974766d87c822d15a5e3e17a14f398",
+      "theme": "Arc",
+      "font": "DejaVu Sans 10",
+      "guestResourceHashes": {
+        "gtk.css": "4deea2804be6716aa8ba416ed13a8b5edca977c38f889833308a2a57ca4851b0",
+        "gtk.gresource": "48ae8884a16c43ac42822ad6a6f7c095b74bf91a8ae9c3f8339fcbf7cdb8da96",
+        "DejaVuSans.ttf": "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e",
+        "DejaVuSans-Bold.ttf": "a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890"
+      },
+      "referenceWasmSha256": "10b388c09ab6503dff9a0643409fbb578206c4d7fc87ffe6d98f39b8fc7cb970",
+      "baselineCommit": "d8f6bd597c353dcecd8a3940481fe8abaafefc5d"
+    },
+    "reference": {
+      "settings": {
+        "theme": "Arc",
+        "font": "DejaVu Sans 10",
+        "scale": 2
+      },
+      "bounds": {
+        "x": 37,
+        "y": 45,
+        "width": 320,
+        "height": 220,
+        "backingWidth": 640,
+        "backingHeight": 440
+      },
+      "allocations": {
+        "window": [
+          0,
+          0,
+          320,
+          220
+        ],
+        "button": [
+          12,
+          37,
+          296,
+          28
+        ],
+        "entry": [
+          12,
+          73,
+          296,
+          28
+        ],
+        "spin": [
+          12,
+          109,
+          296,
+          28
+        ],
+        "check": [
+          12,
+          145,
+          296,
+          21
+        ],
+        "label": [
+          12,
+          12,
+          296,
+          17
+        ]
+      },
+      "paintedPixels": 281600,
+      "colorCountAtLeast": 64,
+      "backingCheck": {
+        "identical": true,
+        "geometryEqual": true,
+        "reference": [
+          640,
+          440
+        ],
+        "candidate": [
+          640,
+          440
+        ],
+        "differingPixels": 0,
+        "totalPixels": 281600,
+        "maxChannelDelta": 0,
+        "diffBounds": null
+      }
+    },
+    "candidate": {
+      "bounds": {
+        "x": 37,
+        "y": 45,
+        "width": 320,
+        "height": 220
+      },
+      "allocations": {
+        "label": [
+          12,
+          12,
+          296,
+          15
+        ],
+        "button": [
+          12,
+          35,
+          296,
+          22
+        ],
+        "entry": [
+          12,
+          65,
+          296,
+          22
+        ],
+        "spin": [
+          12,
+          95,
+          296,
+          22
+        ],
+        "check": [
+          12,
+          125,
+          296,
+          20
+        ]
+      },
+      "theme": "Arc",
+      "font": "DejaVu Sans 10",
+      "scale": 2,
+      "unsupported": [
+        "-GtkArrow-arrow-scaling",
+        "-GtkDialog-action-area-border",
+        "-GtkDialog-button-spacing",
+        "-GtkScrollbar-has-backward-stepper",
+        "-GtkScrollbar-has-forward-stepper",
+        "-GtkScrolledWindow-scrollbar-spacing",
+        "-GtkTextView-error-underline-color",
+        "-GtkToolButton-icon-spacing",
+        "-GtkToolItemGroup-expander-size",
+        "-GtkTreeView-expander-size",
+        "-GtkTreeView-grid-line-pattern",
+        "-GtkTreeView-grid-line-width",
+        "-GtkTreeView-horizontal-separator",
+        "-GtkTreeView-tree-line-pattern",
+        "-GtkTreeView-tree-line-width",
+        "-GtkTreeView-vertical-separator",
+        "-GtkWidget-text-handle-height",
+        "-GtkWidget-text-handle-width",
+        "-GtkWidget-window-dragging",
+        "-gtk-icon-effect",
+        "-gtk-icon-shadow",
+        "-gtk-icon-source",
+        "-gtk-icon-style",
+        "-gtk-icon-transform",
+        "-gtk-outline-bottom-left-radius",
+        "-gtk-outline-bottom-right-radius",
+        "-gtk-outline-top-left-radius",
+        "-gtk-outline-top-right-radius",
+        "background-image: -gtk-gradient(radial, center bottom, 0, center bottom, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.01, to(#5294e2), to(transparent))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#5294e2), to(transparent))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#ffffff), to(transparent))",
+        "background-image: -gtk-gradient(radial, center top, 0, center top, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, left center, 0, left center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, right center, 0, right center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "color: color-mix(in srgb, currentColor 40%, transparent)",
+        "color: color-mix(in srgb, currentColor 55.00000000000001%, transparent)",
+        "missing resource: resource:///org/gnome/arc-theme/assets/thumbnail-frame.png",
+        "outline-color: color-mix(in srgb, currentColor 30%, transparent)"
+      ],
+      "sources": [
+        "/usr/share/themes/Arc/gtk-3.0/gtk.css",
+        "resource:///org/gnome/arc-theme/gtk-main.css"
+      ],
+      "fontLoaded": true
+    },
+    "whole": {
+      "identical": false,
+      "geometryEqual": true,
+      "reference": [
+        640,
+        440
+      ],
+      "candidate": [
+        640,
+        440
+      ],
+      "differingPixels": 82485,
+      "totalPixels": 281600,
+      "maxChannelDelta": 173,
+      "diffBounds": {
+        "x": 24,
+        "y": 28,
+        "width": 592,
+        "height": 296
+      }
+    },
+    "widgets": {
+      "button": {
+        "referenceAllocation": [
+          12,
+          37,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          35,
+          296,
+          22
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            592,
+            56
+          ],
+          "candidate": [
+            592,
+            44
+          ],
+          "differingPixels": 9344,
+          "totalPixels": 33152,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 592,
+            "height": 56
+          }
+        }
+      },
+      "entry": {
+        "referenceAllocation": [
+          12,
+          73,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          65,
+          296,
+          22
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            592,
+            56
+          ],
+          "candidate": [
+            592,
+            44
+          ],
+          "differingPixels": 9717,
+          "totalPixels": 33152,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 592,
+            "height": 56
+          }
+        }
+      },
+      "spin": {
+        "referenceAllocation": [
+          12,
+          109,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          95,
+          296,
+          22
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            592,
+            56
+          ],
+          "candidate": [
+            592,
+            44
+          ],
+          "differingPixels": 17373,
+          "totalPixels": 33152,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 592,
+            "height": 56
+          }
+        }
+      },
+      "check": {
+        "referenceAllocation": [
+          12,
+          145,
+          296,
+          21
+        ],
+        "candidateAllocation": [
+          12,
+          125,
+          296,
+          20
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            592,
+            42
+          ],
+          "candidate": [
+            592,
+            40
+          ],
+          "differingPixels": 2272,
+          "totalPixels": 24864,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 6,
+            "width": 592,
+            "height": 36
+          }
+        }
+      },
+      "label": {
+        "referenceAllocation": [
+          12,
+          12,
+          296,
+          17
+        ],
+        "candidateAllocation": [
+          12,
+          12,
+          296,
+          15
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            592,
+            34
+          ],
+          "candidate": [
+            592,
+            30
+          ],
+          "differingPixels": 4569,
+          "totalPixels": 20128,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 4,
+            "width": 592,
+            "height": 30
+          }
+        }
+      }
+    }
+  },
+  {
+    "engine": "firefox",
+    "version": "153.7.0",
+    "dpr": 1,
+    "provenance": {
+      "nativeBase": "/native/v/9c58fd301bec9415/",
+      "originalManifestSha256": "0a73fd39673dfcda8a84446175ce498012974766d87c822d15a5e3e17a14f398",
+      "theme": "Arc",
+      "font": "DejaVu Sans 10",
+      "guestResourceHashes": {
+        "gtk.css": "4deea2804be6716aa8ba416ed13a8b5edca977c38f889833308a2a57ca4851b0",
+        "gtk.gresource": "48ae8884a16c43ac42822ad6a6f7c095b74bf91a8ae9c3f8339fcbf7cdb8da96",
+        "DejaVuSans.ttf": "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e",
+        "DejaVuSans-Bold.ttf": "a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890"
+      },
+      "referenceWasmSha256": "10b388c09ab6503dff9a0643409fbb578206c4d7fc87ffe6d98f39b8fc7cb970",
+      "baselineCommit": "d8f6bd597c353dcecd8a3940481fe8abaafefc5d"
+    },
+    "reference": {
+      "settings": {
+        "theme": "Arc",
+        "font": "DejaVu Sans 10",
+        "scale": 1
+      },
+      "bounds": {
+        "x": 37,
+        "y": 45,
+        "width": 320,
+        "height": 220,
+        "backingWidth": 320,
+        "backingHeight": 220
+      },
+      "allocations": {
+        "window": [
+          0,
+          0,
+          320,
+          220
+        ],
+        "button": [
+          12,
+          37,
+          296,
+          28
+        ],
+        "entry": [
+          12,
+          73,
+          296,
+          28
+        ],
+        "spin": [
+          12,
+          109,
+          296,
+          28
+        ],
+        "check": [
+          12,
+          145,
+          296,
+          21
+        ],
+        "label": [
+          12,
+          12,
+          296,
+          17
+        ]
+      },
+      "paintedPixels": 70400,
+      "colorCountAtLeast": 64,
+      "backingCheck": {
+        "identical": true,
+        "geometryEqual": true,
+        "reference": [
+          320,
+          220
+        ],
+        "candidate": [
+          320,
+          220
+        ],
+        "differingPixels": 0,
+        "totalPixels": 70400,
+        "maxChannelDelta": 0,
+        "diffBounds": null
+      }
+    },
+    "candidate": {
+      "bounds": {
+        "x": 37,
+        "y": 45,
+        "width": 320,
+        "height": 220
+      },
+      "allocations": {
+        "label": [
+          12,
+          12,
+          296,
+          17
+        ],
+        "button": [
+          12,
+          37,
+          296,
+          23
+        ],
+        "entry": [
+          12,
+          68,
+          296,
+          23
+        ],
+        "spin": [
+          12,
+          99,
+          296,
+          23
+        ],
+        "check": [
+          12,
+          130,
+          296,
+          21
+        ]
+      },
+      "theme": "Arc",
+      "font": "DejaVu Sans 10",
+      "scale": 1,
+      "unsupported": [
+        "-GtkArrow-arrow-scaling",
+        "-GtkDialog-action-area-border",
+        "-GtkDialog-button-spacing",
+        "-GtkScrollbar-has-backward-stepper",
+        "-GtkScrollbar-has-forward-stepper",
+        "-GtkScrolledWindow-scrollbar-spacing",
+        "-GtkTextView-error-underline-color",
+        "-GtkToolButton-icon-spacing",
+        "-GtkToolItemGroup-expander-size",
+        "-GtkTreeView-expander-size",
+        "-GtkTreeView-grid-line-pattern",
+        "-GtkTreeView-grid-line-width",
+        "-GtkTreeView-horizontal-separator",
+        "-GtkTreeView-tree-line-pattern",
+        "-GtkTreeView-tree-line-width",
+        "-GtkTreeView-vertical-separator",
+        "-GtkWidget-text-handle-height",
+        "-GtkWidget-text-handle-width",
+        "-GtkWidget-window-dragging",
+        "-gtk-icon-effect",
+        "-gtk-icon-shadow",
+        "-gtk-icon-source",
+        "-gtk-icon-style",
+        "-gtk-icon-transform",
+        "-gtk-outline-bottom-left-radius",
+        "-gtk-outline-bottom-right-radius",
+        "-gtk-outline-top-left-radius",
+        "-gtk-outline-top-right-radius",
+        "background-image: -gtk-gradient(radial, center bottom, 0, center bottom, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.01, to(#5294e2), to(transparent))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#5294e2), to(transparent))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#ffffff), to(transparent))",
+        "background-image: -gtk-gradient(radial, center top, 0, center top, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, left center, 0, left center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, right center, 0, right center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "color: color-mix(in srgb, currentColor 40%, transparent)",
+        "color: color-mix(in srgb, currentColor 55.00000000000001%, transparent)",
+        "missing resource: resource:///org/gnome/arc-theme/assets/thumbnail-frame.png",
+        "outline-color: color-mix(in srgb, currentColor 30%, transparent)"
+      ],
+      "sources": [
+        "/usr/share/themes/Arc/gtk-3.0/gtk.css",
+        "resource:///org/gnome/arc-theme/gtk-main.css"
+      ],
+      "fontLoaded": true
+    },
+    "whole": {
+      "identical": false,
+      "geometryEqual": true,
+      "reference": [
+        320,
+        220
+      ],
+      "candidate": [
+        320,
+        220
+      ],
+      "differingPixels": 17150,
+      "totalPixels": 70400,
+      "maxChannelDelta": 173,
+      "diffBounds": {
+        "x": 12,
+        "y": 14,
+        "width": 296,
+        "height": 148
+      }
+    },
+    "widgets": {
+      "button": {
+        "referenceAllocation": [
+          12,
+          37,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          37,
+          296,
+          23
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            296,
+            28
+          ],
+          "candidate": [
+            296,
+            23
+          ],
+          "differingPixels": 2119,
+          "totalPixels": 8288,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 296,
+            "height": 28
+          }
+        }
+      },
+      "entry": {
+        "referenceAllocation": [
+          12,
+          73,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          68,
+          296,
+          23
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            296,
+            28
+          ],
+          "candidate": [
+            296,
+            23
+          ],
+          "differingPixels": 2235,
+          "totalPixels": 8288,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 296,
+            "height": 28
+          }
+        }
+      },
+      "spin": {
+        "referenceAllocation": [
+          12,
+          109,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          99,
+          296,
+          23
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            296,
+            28
+          ],
+          "candidate": [
+            296,
+            23
+          ],
+          "differingPixels": 3701,
+          "totalPixels": 8288,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 296,
+            "height": 28
+          }
+        }
+      },
+      "check": {
+        "referenceAllocation": [
+          12,
+          145,
+          296,
+          21
+        ],
+        "candidateAllocation": [
+          12,
+          130,
+          296,
+          21
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            296,
+            21
+          ],
+          "candidate": [
+            296,
+            21
+          ],
+          "differingPixels": 436,
+          "totalPixels": 6216,
+          "maxChannelDelta": 163,
+          "diffBounds": {
+            "x": 3,
+            "y": 3,
+            "width": 70,
+            "height": 15
+          }
+        }
+      },
+      "label": {
+        "referenceAllocation": [
+          12,
+          12,
+          296,
+          17
+        ],
+        "candidateAllocation": [
+          12,
+          12,
+          296,
+          17
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            296,
+            17
+          ],
+          "candidate": [
+            296,
+            17
+          ],
+          "differingPixels": 618,
+          "totalPixels": 5032,
+          "maxChannelDelta": 153,
+          "diffBounds": {
+            "x": 103,
+            "y": 2,
+            "width": 90,
+            "height": 14
+          }
+        }
+      }
+    }
+  },
+  {
+    "engine": "firefox",
+    "version": "153.7.0",
+    "dpr": 2,
+    "provenance": {
+      "nativeBase": "/native/v/9c58fd301bec9415/",
+      "originalManifestSha256": "0a73fd39673dfcda8a84446175ce498012974766d87c822d15a5e3e17a14f398",
+      "theme": "Arc",
+      "font": "DejaVu Sans 10",
+      "guestResourceHashes": {
+        "gtk.css": "4deea2804be6716aa8ba416ed13a8b5edca977c38f889833308a2a57ca4851b0",
+        "gtk.gresource": "48ae8884a16c43ac42822ad6a6f7c095b74bf91a8ae9c3f8339fcbf7cdb8da96",
+        "DejaVuSans.ttf": "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e",
+        "DejaVuSans-Bold.ttf": "a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890"
+      },
+      "referenceWasmSha256": "10b388c09ab6503dff9a0643409fbb578206c4d7fc87ffe6d98f39b8fc7cb970",
+      "baselineCommit": "d8f6bd597c353dcecd8a3940481fe8abaafefc5d"
+    },
+    "reference": {
+      "settings": {
+        "theme": "Arc",
+        "font": "DejaVu Sans 10",
+        "scale": 2
+      },
+      "bounds": {
+        "x": 37,
+        "y": 45,
+        "width": 320,
+        "height": 220,
+        "backingWidth": 640,
+        "backingHeight": 440
+      },
+      "allocations": {
+        "window": [
+          0,
+          0,
+          320,
+          220
+        ],
+        "button": [
+          12,
+          37,
+          296,
+          28
+        ],
+        "entry": [
+          12,
+          73,
+          296,
+          28
+        ],
+        "spin": [
+          12,
+          109,
+          296,
+          28
+        ],
+        "check": [
+          12,
+          145,
+          296,
+          21
+        ],
+        "label": [
+          12,
+          12,
+          296,
+          17
+        ]
+      },
+      "paintedPixels": 281600,
+      "colorCountAtLeast": 64,
+      "backingCheck": {
+        "identical": true,
+        "geometryEqual": true,
+        "reference": [
+          640,
+          440
+        ],
+        "candidate": [
+          640,
+          440
+        ],
+        "differingPixels": 0,
+        "totalPixels": 281600,
+        "maxChannelDelta": 0,
+        "diffBounds": null
+      }
+    },
+    "candidate": {
+      "bounds": {
+        "x": 37,
+        "y": 45,
+        "width": 320,
+        "height": 220
+      },
+      "allocations": {
+        "label": [
+          12,
+          12,
+          296,
+          17
+        ],
+        "button": [
+          12,
+          37,
+          296,
+          23
+        ],
+        "entry": [
+          12,
+          68,
+          296,
+          23
+        ],
+        "spin": [
+          12,
+          99,
+          296,
+          23
+        ],
+        "check": [
+          12,
+          130,
+          296,
+          21
+        ]
+      },
+      "theme": "Arc",
+      "font": "DejaVu Sans 10",
+      "scale": 2,
+      "unsupported": [
+        "-GtkArrow-arrow-scaling",
+        "-GtkDialog-action-area-border",
+        "-GtkDialog-button-spacing",
+        "-GtkScrollbar-has-backward-stepper",
+        "-GtkScrollbar-has-forward-stepper",
+        "-GtkScrolledWindow-scrollbar-spacing",
+        "-GtkTextView-error-underline-color",
+        "-GtkToolButton-icon-spacing",
+        "-GtkToolItemGroup-expander-size",
+        "-GtkTreeView-expander-size",
+        "-GtkTreeView-grid-line-pattern",
+        "-GtkTreeView-grid-line-width",
+        "-GtkTreeView-horizontal-separator",
+        "-GtkTreeView-tree-line-pattern",
+        "-GtkTreeView-tree-line-width",
+        "-GtkTreeView-vertical-separator",
+        "-GtkWidget-text-handle-height",
+        "-GtkWidget-text-handle-width",
+        "-GtkWidget-window-dragging",
+        "-gtk-icon-effect",
+        "-gtk-icon-shadow",
+        "-gtk-icon-source",
+        "-gtk-icon-style",
+        "-gtk-icon-transform",
+        "-gtk-outline-bottom-left-radius",
+        "-gtk-outline-bottom-right-radius",
+        "-gtk-outline-top-left-radius",
+        "-gtk-outline-top-right-radius",
+        "background-image: -gtk-gradient(radial, center bottom, 0, center bottom, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.01, to(#5294e2), to(transparent))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#5294e2), to(transparent))",
+        "background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(#ffffff), to(transparent))",
+        "background-image: -gtk-gradient(radial, center top, 0, center top, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, left center, 0, left center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "background-image: -gtk-gradient(radial, right center, 0, right center, 0.6, from(rgba(82, 148, 226, 0.2)), to(rgba(82, 148, 226, 0)))",
+        "color: color-mix(in srgb, currentColor 40%, transparent)",
+        "color: color-mix(in srgb, currentColor 55.00000000000001%, transparent)",
+        "missing resource: resource:///org/gnome/arc-theme/assets/thumbnail-frame.png",
+        "outline-color: color-mix(in srgb, currentColor 30%, transparent)"
+      ],
+      "sources": [
+        "/usr/share/themes/Arc/gtk-3.0/gtk.css",
+        "resource:///org/gnome/arc-theme/gtk-main.css"
+      ],
+      "fontLoaded": true
+    },
+    "whole": {
+      "identical": false,
+      "geometryEqual": true,
+      "reference": [
+        640,
+        440
+      ],
+      "candidate": [
+        640,
+        440
+      ],
+      "differingPixels": 66737,
+      "totalPixels": 281600,
+      "maxChannelDelta": 173,
+      "diffBounds": {
+        "x": 24,
+        "y": 30,
+        "width": 592,
+        "height": 294
+      }
+    },
+    "widgets": {
+      "button": {
+        "referenceAllocation": [
+          12,
+          37,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          37,
+          296,
+          23
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            592,
+            56
+          ],
+          "candidate": [
+            592,
+            46
+          ],
+          "differingPixels": 8166,
+          "totalPixels": 33152,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 592,
+            "height": 56
+          }
+        }
+      },
+      "entry": {
+        "referenceAllocation": [
+          12,
+          73,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          68,
+          296,
+          23
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            592,
+            56
+          ],
+          "candidate": [
+            592,
+            46
+          ],
+          "differingPixels": 8546,
+          "totalPixels": 33152,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 592,
+            "height": 56
+          }
+        }
+      },
+      "spin": {
+        "referenceAllocation": [
+          12,
+          109,
+          296,
+          28
+        ],
+        "candidateAllocation": [
+          12,
+          99,
+          296,
+          23
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": false,
+          "reference": [
+            592,
+            56
+          ],
+          "candidate": [
+            592,
+            46
+          ],
+          "differingPixels": 14719,
+          "totalPixels": 33152,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 0,
+            "y": 0,
+            "width": 592,
+            "height": 56
+          }
+        }
+      },
+      "check": {
+        "referenceAllocation": [
+          12,
+          145,
+          296,
+          21
+        ],
+        "candidateAllocation": [
+          12,
+          130,
+          296,
+          21
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            592,
+            42
+          ],
+          "candidate": [
+            592,
+            42
+          ],
+          "differingPixels": 1249,
+          "totalPixels": 24864,
+          "maxChannelDelta": 163,
+          "diffBounds": {
+            "x": 6,
+            "y": 6,
+            "width": 140,
+            "height": 29
+          }
+        }
+      },
+      "label": {
+        "referenceAllocation": [
+          12,
+          12,
+          296,
+          17
+        ],
+        "candidateAllocation": [
+          12,
+          12,
+          296,
+          17
+        ],
+        "exact": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            592,
+            34
+          ],
+          "candidate": [
+            592,
+            34
+          ],
+          "differingPixels": 1936,
+          "totalPixels": 20128,
+          "maxChannelDelta": 153,
+          "diffBounds": {
+            "x": 206,
+            "y": 6,
+            "width": 180,
+            "height": 26
+          }
+        }
+      }
+    }
+  }
+]

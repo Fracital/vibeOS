@@ -5,7 +5,25 @@
 // the window back. A page cannot warp the pointer to the window, so the window follows the
 // pointer's motion from where it was when the operation started.
 
+import {tryGrabKeyboard} from './xfwmKeyboardGrab';
+import {keyboardResizeIncrement} from './xfwmGeometry';
+
 export type MoveResizeHandle = 'bottom-right' | 'left' | 'right' | 'top' | 'bottom';
+export type ResizeEdge = MoveResizeHandle | 'top-left' | 'top-right' | 'bottom-left';
+
+// edgeGetPart() in xfwm4 events.c: corners occupy a third of each side
+// (at least 50 pixels); elsewhere use the nearest normalized side.
+export const easyResizeEdge = (width: number, height: number, x: number, y: number): ResizeEdge => {
+	const cx = Math.max(Math.trunc(width / 3), 50);
+	const cy = Math.max(Math.trunc(height / 3), 50);
+	const dx = Math.max(0, Math.min(x, width - x));
+	const dy = Math.max(0, Math.min(y, height - y));
+	const horizontal = x < width / 2 ? 'left' : 'right';
+	const vertical = y < height / 2 ? 'top' : 'bottom';
+	if(dx < cx && dy < cy)return `${vertical}-${horizontal}`;
+	return Math.trunc(dx / cx) < Math.trunc(dy / cy) ? horizontal : vertical;
+};
+
 
 export interface Bounds {
 	left: number;
@@ -20,12 +38,15 @@ export interface MoveResizeTarget {
 	apply(bounds: Bounds): void;
 	minWidth: number;
 	minHeight: number;
+	constrainWidth?(width: number): number;
+	constrainHeight?(height: number): number;
+	widthInc?: number;
+	heightInc?: number;
 	finish(): void;
 }
 
 // moveresize.c: key_move is 16, and a resize steps by 10 for windows without size increments.
 const moveStep = 16;
-const resizeStep = 10;
 const cursors: Record<MoveResizeHandle, string> = {
 	'bottom-right': 'se-resize',
 	left: 'w-resize',
@@ -44,6 +65,8 @@ let cancelCurrent: (() => void) | null = null;
 
 export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize'): void => {
 	cancelCurrent?.();
+	const unlock = tryGrabKeyboard('move-resize');
+	if(!unlock)return;
 	const original = target.bounds();
 	let handle: MoveResizeHandle = 'bottom-right';
 	let start = original;
@@ -58,15 +81,17 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 
 	const resized = (base: Bounds, dx: number, dy: number): Bounds => {
 		let { left, top, width, height } = base;
-		if (handle === 'bottom-right' || handle === 'right') width = Math.max(target.minWidth, width + dx);
-		if (handle === 'bottom-right' || handle === 'bottom') height = Math.max(target.minHeight, height + dy);
+		const cw = (size: number) => target.constrainWidth?.(size) ?? Math.max(target.minWidth,size);
+		const ch = (size: number) => target.constrainHeight?.(size) ?? Math.max(target.minHeight,size);
+		if (handle === 'bottom-right' || handle === 'right') width = cw(width + dx);
+		if (handle === 'bottom-right' || handle === 'bottom') height = ch(height + dy);
 		if (handle === 'left') {
-			const next = Math.max(target.minWidth, width - dx);
+			const next = cw(width - dx);
 			left += width - next;
 			width = next;
 		}
 		if (handle === 'top') {
-			const next = Math.max(target.minHeight, height - dy);
+			const next = ch(height - dy);
 			top += height - next;
 			height = next;
 		}
@@ -83,6 +108,7 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 	const end = (restore: boolean): void => {
 		if (cancelCurrent !== cancel) return;
 		cancelCurrent = null;
+		unlock();
 		shield.remove();
 		window.removeEventListener('keydown', keydown, true);
 		window.removeEventListener('keyup', swallow, true);
@@ -105,7 +131,7 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 				// moveresize.c: an arrow along the axis of the side being resized moves that side;
 				// any other arrow first switches the resize to the side it points to.
 				const sameAxis = x !== 0 ? handle === 'left' || handle === 'right' : handle === 'top' || handle === 'bottom';
-				if (sameAxis) target.apply(resized(now, x * resizeStep, y * resizeStep));
+				if (sameAxis) target.apply(resized(now, x * keyboardResizeIncrement(target.widthInc ?? 1), y * keyboardResizeIncrement(target.heightInc ?? 1)));
 				else {
 					handle = x < 0 ? 'left' : x > 0 ? 'right' : y < 0 ? 'top' : 'bottom';
 					shield.style.cursor = cursors[handle];

@@ -5,11 +5,12 @@ const { enabledNativePorts, NativePortRegistry, NativePortRuntime } = require('.
 const descriptor = (id, start, options = {}) => ({
 	id, replaces: [id], busNames: [], start, ...options,
 });
-function fixture(ports, search) {
+function fixture(ports, search,env) {
 	const events = [];
 	const xfconf = { channel() { throw Error('unexpected bus xfconf'); } };
 	const adapter = {
-		services: { xfconf },
+		services: { xfconf,env },
+		cliDisplayAvailable:true,
 		async openView(id, options) { events.push(['open', id, options]); },
 		async closeView(id) { events.push(['close', id]); },
 		send(id, message) { events.push(['send', id, message]); },
@@ -21,7 +22,7 @@ function fixture(ports, search) {
 test('default off, all switch, per-port override, missing build and collisions', () => {
 	assert.deepEqual(enabledNativePorts(''), []);
 	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel']);
-	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 11);
+	assert.deepEqual(enabledNativePorts('?native-all=1&native-panel=0'),enabledNativePorts('?native-all=1').filter(id=>id!=='panel'));
 	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['settings','xfwm4-settings']);
 	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
 	assert.equal(registry.program('xfce4-panel'), 'panel');
@@ -85,6 +86,34 @@ test('on-demand launch, repeat argv, view close stops handle and suppresses stal
 	assert.equal(stopped, 2);
 });
 
+test('native views forward explicit GTK identity with actual executable', async () => {
+	const { runtime, events } = fixture([descriptor('taskmanager',async host=>{
+		await host.openView({iconName:'org.xfce.taskmanager',desktopId:'xfce4-taskmanager'});
+		return {dispose(){}};
+	},{startup:'on-demand',replaces:['xfce4-taskmanager']})], '?native-taskmanager=1');
+	await runtime.launch(['/usr/bin/xfce4-taskmanager']);
+	assert.deepEqual(events.find(e=>e[0]==='open'),['open','taskmanager',{iconName:'org.xfce.taskmanager',desktopId:'xfce4-taskmanager',program:'/usr/bin/xfce4-taskmanager'}]);
+	await runtime.dispose();
+});
+
+test('isolated GTK settings receives the actual process environment', async()=>{
+	const {runtime,events}=fixture([descriptor('taskmanager',async host=>{
+		await host.openView({ignoreXsettings:true});return {dispose(){}};
+	},{startup:'on-demand'})],'?native-taskmanager=1',{HOME:'/home/guest'});
+	await runtime.launch(['taskmanager'],{XDG_CONFIG_HOME:'/tmp/private'});
+	assert.deepEqual(events.find(e=>e[0]==='open')[2],{ignoreXsettings:true,program:'taskmanager',settingsEnvironment:{HOME:'/home/guest',XDG_CONFIG_HOME:'/tmp/private'}});
+	await runtime.dispose();
+});
+
+test('native view forwards GtkWindowPosition center without inventing coordinates',async()=>{
+	const {runtime,events}=fixture([descriptor('appfinder',async host=>{
+		await host.openView({position:'center',width:580,height:108});return {dispose(){}};
+	},{startup:'on-demand'})],'?native-appfinder=1');
+	await runtime.launch(['appfinder']);
+	assert.deepEqual(events.find(e=>e[0]==='open')[2],{position:'center',width:580,height:108,program:'appfinder'});
+	await runtime.dispose();
+});
+
 test('failed boot rolls back previously started components and never reports readiness', async () => {
 	let stopped = 0;
 	const { runtime } = fixture([
@@ -128,4 +157,404 @@ test('persistent service remains alive after view closes', async () => {
 	await runtime.viewClosed('appfinder',{width:400,height:300,maximized:true,fullscreen:false});
 	assert.equal(closed,1); assert.equal(stopped,0); assert.equal(runtime.ready('appfinder'),true);
 	await runtime.dispose(); assert.equal(stopped,1);
+});
+
+test('phased startup is idempotent and never starts disabled services', async () => {
+	const order = [];
+	const { runtime } = fixture([
+		descriptor('notifyd', () => { order.push('notifyd'); return {dispose(){}}; }),
+		descriptor('session', () => { order.push('session'); return {dispose(){}}; }),
+	], '?native-notifyd=1');
+	assert.equal(await runtime.startService('session'), false);
+	assert.equal(await runtime.startService('notifyd'), true);
+	await runtime.startBoot();
+	assert.deepEqual(order,['notifyd']);
+	await runtime.dispose();
+});
+
+test('CLI invocations keep real child identity and never create GUI handles',async()=>{
+	const seen=[];
+	const {runtime,registry}=fixture([descriptor('fastfetch',()=>{throw Error('unexpected GUI startup')},{
+		startup:'on-demand',cli:{names:['fastfetch'],async run(io){
+			seen.push([io.pid,io.argv,io.cwd,io.env.LANG]);
+			await io.stdout(new Uint8Array([42]));return {code:7};
+		}},
+	})],'?native-fastfetch=1');
+	const bytes=[];
+	const invoke={pid:42,argv:['/usr/bin/fastfetch','--json'],cwd:'/tmp',env:{LANG:'C'},stdin:(async function*(){})(),stdout:async b=>bytes.push(...b),stderr:async()=>{},isatty:()=>false,terminalSize:()=>undefined,signal:new AbortController().signal,onSignal:()=>()=>{}};
+	assert.deepEqual(registry.metadata('?native-fastfetch=1')[0].cliNames,['fastfetch']);
+	assert.deepEqual(await runtime.runCli(invoke),{code:7});
+	assert.deepEqual(seen,[[42,invoke.argv,'/tmp','C']]);
+	assert.deepEqual(bytes,[42]);
+	assert.equal(runtime.ready('fastfetch'),false);
+	await assert.rejects(runtime.runCli({...invoke,pid:0}),/allocated kernel PID/);
+	await assert.rejects(runtime.launch(['fastfetch']),/kernel invocation/);
+	await runtime.dispose();
+});
+
+test('openView returns the adapter WM identity rather than the worker instance key',async()=>{
+	const ids=[];
+	const {runtime,adapter}=fixture([descriptor('xfdesktop-settings',async(host,ctx)=>{
+		ids.push([ctx.instanceId,await host.openView()]);
+		return {dispose(){}};
+	},{startup:'on-demand',instancePolicy:'per-launch'})],'?native-xfdesktop-settings=1');
+	let next=30;
+	adapter.openView=async()=> 'vo-window-'+(++next);
+	await runtime.launch(['xfdesktop-settings']);
+	await runtime.launch(['xfdesktop-settings']);
+	assert.deepEqual(ids,[['xfdesktop-settings:1','vo-window-31'],['xfdesktop-settings:2','vo-window-32']]);
+	await runtime.dispose();
+});
+
+test('session client launcher delegates actual guest PID and tracks native handle lifecycle',async()=>{
+	let launch,started=0,stopped=0;
+	const {runtime,adapter}=fixture([
+		descriptor('session',async host=>{
+			launch=host.launchSessionClient;
+			const native=await launch(['panel']);
+			assert.equal(native.kind,'native');await native.ready;
+			return {dispose(){}};
+		}),
+		descriptor('panel',async()=>{started++;return {dispose(){stopped++;}};}),
+	],'?native-session=1&native-panel=1');
+	adapter.spawnGuest=async(argv,options)=>{assert.deepEqual(argv,['xfsettingsd']);assert.deepEqual(options,{cwd:'/tmp',env:{}});return 91;};
+	await runtime.startService('session');
+	assert.deepEqual(await launch(['xfsettingsd'],{cwd:'/tmp'}),{kind:'guest',pid:91});
+	const client=await launch(['panel']);
+	await client.ready;
+	let exits=0;client.lifecycle.onExit(()=>exits++);
+	await client.lifecycle.stop();
+	assert.equal(exits,1);assert.equal(stopped,1);
+	await runtime.startBoot();assert.equal(started,1);
+	const next=await launch(['panel']);await next.ready;
+	await client.lifecycle.stop();assert.equal(stopped,1);
+	await next.lifecycle.stop();assert.equal(stopped,2);
+	await runtime.dispose();
+});
+test('boot modal ready and close bypass the service startup serial queue',async()=>{
+	const seen=[];
+	let runtime;
+	const setup=fixture([descriptor('session',async host=>{
+		let finish;
+		const chosen=new Promise(resolve=>finish=resolve);
+		const modal=await host.openBootModal({title:'Choose',modal:true,kind:'popup',resizable:false},{
+			receive(message){seen.push(message.type);if(message.type==='ready')finish();},
+			cancel(){seen.push('cancel');finish();},
+		});
+		await chosen;await modal.close();return {dispose(){}};
+	})],'?native-session=1');
+	runtime=setup.runtime;
+	setup.adapter.openView=async id=>{await runtime.receive(id,{type:'ready'});};
+	await runtime.startService('session');
+	assert.deepEqual(seen,['ready']);
+	assert.equal(runtime.ready('session'),true);
+	await runtime.dispose();
+});
+test('disposing startup cancels the pending modal before waiting on queues',async()=>{
+	let opened;const mounting=new Promise(resolve=>opened=resolve);
+	let cancelled=0;
+	const {runtime,adapter}=fixture([descriptor('session',async host=>{
+		let finish;const waiting=new Promise(resolve=>finish=resolve);
+		await host.openBootModal({title:'Choose',modal:true,kind:'popup',resizable:false},{
+			receive(){},cancel(){cancelled++;finish();},
+		});
+		await waiting;return {dispose(){}};
+	})],'?native-session=1');
+	adapter.openView=async()=>opened();
+	const start=runtime.startService('session');void start.catch(()=>{});
+	await mounting;await runtime.dispose();
+	await assert.rejects(start,/disposed/);
+	assert.equal(cancelled,1);
+});
+
+test('CLI predicates preserve ordinary GUI launch and disabled or nonmatching wasm routes',async()=>{
+	let launched=0;
+	const {registry,runtime}=fixture([
+		descriptor('xfwm4-settings',()=>{launched++;return {dispose(){}};},{
+			startup:'on-demand',view:()=>{},cli:{names:['xfwm4-settings'],matches:argv=>argv.includes('--version'),async run(){return {code:0};}},
+		}),
+		descriptor('fastfetch',()=>{throw Error('not a GUI');},{
+			startup:'on-demand',cli:{names:['fastfetch'],matches:argv=>argv.includes('--json'),async run(){return {code:0};}},
+		}),
+	],'?native-xfwm4-settings=1&native-fastfetch=1');
+	assert.equal(registry.route('?native-xfwm4-settings=1',['/usr/bin/xfwm4-settings','--version']),'cli');
+	assert.equal(registry.route('?native-xfwm4-settings=1',['xfwm4-settings']),'gui');
+	assert.equal(registry.route('', ['xfwm4-settings','--version']),'wasm');
+	assert.equal(registry.route('?native-fastfetch=1',['fastfetch']),'wasm');
+	assert.equal(await runtime.launch(['fastfetch']),false);
+	await runtime.launch(['xfwm4-settings']);assert.equal(launched,1);
+	await assert.rejects(runtime.launch(['xfwm4-settings','--version']),/kernel invocation/);
+	await runtime.dispose();
+});
+
+test('kernel registers each native controller once, not each view or relaunch',async()=>{
+	const seen=[];
+	const {runtime,adapter}=fixture([descriptor('taskmanager',async(host,ctx)=>{
+		seen.push(['start',ctx.pid,ctx.argv]);await host.openView();
+		return {launch(){seen.push(['launch']);},dispose(){seen.push(['dispose']);}};
+	},{startup:'on-demand',closePolicy:'keep-running',replaces:['xfce4-taskmanager']})],'?native-taskmanager=1');
+	adapter.registerProcess=async(id,argv)=>{seen.push(['register',id,argv]);return 101;};
+	adapter.unregisterProcess=async(...args)=>seen.push(['unregister',...args]);
+	await runtime.launch(['xfce4-taskmanager']);await runtime.viewClosed('taskmanager');await runtime.launch(['xfce4-taskmanager']);
+	assert.deepEqual(seen,[['register','taskmanager',['xfce4-taskmanager']],['start',101,['xfce4-taskmanager']],['launch']]);
+	await runtime.processExited('taskmanager',101,0,15);
+	assert.deepEqual(seen.at(-1),['dispose']);assert.equal(runtime.ready('taskmanager'),false);
+	await runtime.dispose();
+});
+test('kernel process registration unwinds on startup failure and normal exit',async()=>{
+	const released=[];
+	const {runtime,adapter}=fixture([
+		descriptor('panel',()=>{throw Error('failed');},{startup:'on-demand'}),
+		descriptor('taskmanager',()=>({dispose(){}}),{startup:'on-demand'})
+	],'?native-panel=1&native-taskmanager=1');
+	adapter.registerProcess=async id=>id==='panel'?102:103;
+	adapter.unregisterProcess=async(...args)=>released.push(args);
+	await assert.rejects(runtime.launch(['panel']),/failed/);
+	await runtime.launch(['taskmanager']);await runtime.viewClosed('taskmanager');await runtime.dispose();
+	assert.deepEqual(released,[['panel',102,1,0],['taskmanager',103,0,0]]);
+});
+
+test('native launch returns actual PID and scopes guest services until controller exit',async()=>{
+	const seen=[];
+	const {runtime,adapter}=fixture([descriptor('taskmanager',(_host,ctx)=>{
+		seen.push(['start',ctx.services.marker,ctx.pid]);return {dispose(){seen.push(['dispose']);}};
+	},{startup:'on-demand'})],'?native-taskmanager=1');
+	adapter.registerProcess=async()=>321;
+	adapter.scopeProcessServices=(pid,shared)=>({services:{...shared,marker:pid},dispose(){seen.push(['scope dispose']);}});
+	adapter.unregisterProcess=async()=>seen.push(['unregister']);
+	assert.deepEqual(await runtime.launchInstance(['taskmanager']),{instanceId:'taskmanager',pid:321});
+	await runtime.viewClosed('taskmanager');
+	assert.deepEqual(seen,[['start',321,321],['dispose'],['unregister'],['scope dispose']]);
+});
+
+test('native boot and per-launch environments use the actual desktop XDG order without global mutation',async()=>{
+	const seen=[],scopeReleases=[];
+	const {runtime,adapter}=fixture([
+		descriptor('panel',(_host,ctx)=>{seen.push(['panel',ctx.env,ctx.services.env]);return {dispose(){}};}),
+		descriptor('appfinder',(_host,ctx)=>{seen.push(['appfinder',ctx.env,ctx.services.env]);return {dispose(){}};},{startup:'on-demand',instancePolicy:'per-launch'}),
+	],'?native-panel=1&native-appfinder=1',{HOME:'/home/user',XDG_DATA_DIRS:'/usr/share',LANG:'C.UTF-8'});
+	adapter.desktopEnvironment={XDG_DATA_DIRS:'/home/user/.local/share/vibeos:/usr/local/share:/usr/share'};
+	let pid=100;
+	adapter.registerProcess=async()=>++pid;
+	adapter.scopeProcessServices=(pid,shared,env)=>{
+		assert.equal(Object.isFrozen(env),true);
+		return {services:{...shared,env},dispose(){scopeReleases.push(pid);}};
+	};
+	await runtime.startBoot();
+	await runtime.launch(['appfinder'],{LANG:'de_DE.UTF-8',XDG_DATA_DIRS:'/custom:/usr/share'});
+	await runtime.launch(['appfinder']);
+	assert.deepEqual(seen.map(([id,env])=>[id,env.LANG,env.XDG_DATA_DIRS]),[
+		['panel','C.UTF-8',adapter.desktopEnvironment.XDG_DATA_DIRS],
+		['appfinder','de_DE.UTF-8','/custom:/usr/share'],
+		['appfinder','C.UTF-8',adapter.desktopEnvironment.XDG_DATA_DIRS],
+	]);
+	assert(seen.every(([,env,servicesEnv])=>env===servicesEnv));
+	assert.equal(adapter.services.env.XDG_DATA_DIRS,'/usr/share');
+	await runtime.dispose();assert.deepEqual(scopeReleases,[103,102,101]);
+});
+test('session boot clients receive installed SM environment, inherited desktop directories and explicit overrides',async()=>{
+	let launch,release,guestOptions;const seen=[];
+	const {runtime,adapter}=fixture([
+		descriptor('session',async(host,ctx)=>{
+			launch=host.launchSessionClient;
+			release=await host.installSessionEnvironment({SESSION_MANAGER:'sm',ICEAUTHORITY:'/tmp/auth'});
+			const client=await launch(['panel'],{env:{LANG:'C'}});await client.ready;
+			return {dispose(){release();}};
+		}),
+		descriptor('panel',(_host,ctx)=>{seen.push(ctx.env);return {dispose(){}};}),
+	],'?native-session=1&native-panel=1');
+	adapter.desktopEnvironment={XDG_DATA_DIRS:'/mirror:/usr/local/share:/usr/share'};
+	let removed=0;adapter.installSessionEnvironment=async()=>()=>removed++;
+	adapter.spawnGuest=async(_argv,options)=>{guestOptions=options;return 90;};
+	await runtime.startService('session');
+	assert.deepEqual(seen[0],{XDG_DATA_DIRS:adapter.desktopEnvironment.XDG_DATA_DIRS,SESSION_MANAGER:'sm',ICEAUTHORITY:'/tmp/auth',LANG:'C'});
+	await launch(['xfsettingsd'],{cwd:'/tmp',env:{LANG:'C.UTF-8'}});
+	assert.deepEqual(guestOptions,{cwd:'/tmp',env:{XDG_DATA_DIRS:adapter.desktopEnvironment.XDG_DATA_DIRS,SESSION_MANAGER:'sm',ICEAUTHORITY:'/tmp/auth',LANG:'C.UTF-8'}});
+	await runtime.dispose();assert.equal(removed,1);
+});
+test('native CLI services retain only the actual invocation environment',async()=>{
+	const {runtime,adapter}=fixture([descriptor('fastfetch',()=>{throw Error('unexpected GUI');},{
+		startup:'on-demand',cli:{names:['fastfetch'],async run(io,services){
+			assert.deepEqual(services.env,{LANG:'C'});assert.equal(services.env.HOME,undefined);
+			assert.equal(services.env.XDG_DATA_DIRS,undefined);return {code:0};
+		}},
+	})],'?native-fastfetch=1');
+	adapter.desktopEnvironment={XDG_DATA_DIRS:'/mirror:/usr/share'};
+	let scoped;adapter.scopeProcessServices=(pid,shared,env)=>{scoped=env;return {services:shared,dispose(){}};};
+	const io={pid:42,argv:['fastfetch'],env:{LANG:'C'}};
+	assert.deepEqual(await runtime.runCli(io),{code:0});assert.deepEqual(scoped,io.env);await runtime.dispose();
+});
+
+test('native process dark preference forwarded by instance identity',async()=>{
+	const seen=[],hosts=[];
+	const {runtime,adapter}=fixture([descriptor('appfinder',async(host,ctx)=>{
+		hosts.push(host);await host.setPreferDark(true);await host.openView({preferDark:true});
+		return {dispose(){},receive:()=>host.setPreferDark(false)};
+	},{startup:'on-demand',instancePolicy:'per-launch'})],'?native-appfinder=1');
+	adapter.setPreferDark=async(id,value)=>{seen.push(['theme',id,value]);};
+	adapter.openView=async(id,options)=>{seen.push(['view',id,options.preferDark]);};
+	const first=await runtime.launchInstance(['appfinder']);const second=await runtime.launchInstance(['appfinder']);
+	await runtime.receive(first.instanceId,{type:'light'});
+	assert.deepEqual(seen,[['theme',first.instanceId,true],['view',first.instanceId,true],['theme',second.instanceId,true],['view',second.instanceId,true],['theme',first.instanceId,false]]);
+	await runtime.dispose();
+	await assert.rejects(hosts[0].setPreferDark(true),/Native port is stopped/);
+});
+
+const cliIo=(pid,signal=new AbortController().signal)=>({pid,argv:['taskmanager'],cwd:'/tmp',env:{LANG:'C'},signal,stdout:async()=>{},stderr:async()=>{}});
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+
+test('CLI GUI uses the allocated PID, independent instances, actual IO and one close callback',async()=>{
+	const open=new Map(),callbacks=[],scopes=[],sent=[];
+	const {runtime,adapter}=fixture([descriptor('taskmanager',()=>assert.fail('GUI registration'),{
+		startup:'on-demand',view:()=>{},cli:{names:['taskmanager'],async run(io,services,view){
+			assert.equal(services.pid,io.pid);
+			const done=deferred();open.set(io.pid,{done,view});
+			await view.open({title:'CLI '+io.pid},m=>{callbacks.push([io.pid,m.type]);view.send('reply',m.payload);},()=>{callbacks.push([io.pid,'closed']);done.resolve();});
+			await done.promise;
+			await io.stdout(Uint8Array.of(io.pid));return {code:0};
+		}}
+	})],'?native-taskmanager=1');
+	adapter.registerProcess=adapter.unregisterProcess=()=>assert.fail('second process');
+	adapter.scopeProcessServices=(pid,shared)=>({services:{...shared,pid},dispose(){scopes.push(pid);}});
+	const mounted=new Map(),ready=deferred();
+	adapter.openView=async(id,options,port,pid)=>{assert.equal(id,'cli:'+pid);assert.equal(port,'taskmanager');assert.equal(options.program,'taskmanager');mounted.set(id,pid);if(mounted.size===2)ready.resolve();};
+	adapter.closeView=async id=>{assert.ok(mounted.delete(id));};
+	adapter.send=(id,message)=>sent.push([id,message]);
+	const output=[];
+	const one=runtime.runCli({...cliIo(41),stdout:async b=>output.push(...b)});
+	const two=runtime.runCli({...cliIo(42),stdout:async b=>output.push(...b)});
+	await ready.promise;
+	await assert.rejects(runtime.runCli(cliIo(41)),/Duplicate/);
+	assert.deepEqual(runtime.instances('taskmanager'),[]);
+	await runtime.receive('cli:42',{type:'click',payload:2});
+	await runtime.receive('cli:41',{type:'key',payload:1});
+	await Promise.all([runtime.viewClosed('cli:42'),runtime.viewClosed('cli:42')]);
+	assert.deepEqual(await two,{code:0});
+	await runtime.receive('cli:42',{type:'stale'});
+	open.get(42).view.send('stale');
+	assert.equal(mounted.size,1);
+	await runtime.viewClosed('cli:41');
+	assert.deepEqual(await one,{code:0});
+	assert.deepEqual(callbacks,[[42,'click'],[41,'key'],[42,'closed'],[41,'closed']]);
+	assert.deepEqual(sent,[['cli:42',{type:'reply',payload:2}],['cli:41',{type:'reply',payload:1}]]);
+	assert.deepEqual(output,[42,41]);assert.deepEqual(scopes,[42,41]);
+	assert.equal(mounted.size,0);await runtime.dispose();
+});
+
+test('CLI GUI cleanup after return, failure, abort during mount and runtime disposal',async()=>{
+	for(const mode of ['return','error','open-error','abort','dispose']){
+		const entered=deferred(),releaseOpen=deferred(),controller=new AbortController();
+		let closes=0,disposed=0,notified=0,sends=0;
+		let host;
+		const {runtime,adapter}=fixture([descriptor('taskmanager',()=>assert.fail('GUI registration'),{
+			startup:'on-demand',view:()=>{},cli:{names:['taskmanager'],async run(_io,_services,view){
+				host=view;
+				await view.open({},()=>assert.fail('stale receive'),()=>{notified++;});
+				if(mode==='return'){await view.close();return {code:3};}
+				if(mode==='error')throw Error('command error');
+				await new Promise(()=>{});return {code:0};
+			}}
+		})],'?native-taskmanager=1');
+		adapter.scopeProcessServices=(_pid,services)=>({services,dispose(){disposed++;}});
+		adapter.openView=async()=>{entered.resolve();if(mode==='open-error')throw Error('mount error');if(mode==='abort')await releaseOpen.promise;};
+		adapter.closeView=async()=>{closes++;};
+		adapter.send=()=>{sends++;};
+		const running=runtime.runCli(cliIo(43,controller.signal));
+		const observed=running.then(value=>({value}),error=>({error}));
+		await entered.promise;
+		if(mode==='abort'){controller.abort(Error('kernel reaped'));releaseOpen.resolve();}
+		if(mode==='dispose')await runtime.dispose();
+		const result=await observed;
+		if(mode==='return')assert.deepEqual(result.value,{code:3});
+		else assert.match(String(result.error),/command error|mount error|kernel reaped|runtime is disposed/);
+		assert.equal(closes,1,mode);assert.equal(disposed,1,mode);
+		assert.equal(notified,0,mode);
+		await runtime.receive('cli:43',{type:'stale'});await runtime.viewClosed('cli:43');
+		host.send('stale');assert.equal(sends,0,mode);
+		await assert.rejects(host.open({},()=>{},()=>{}),/stopped/);
+		await runtime.dispose();
+	}
+});
+
+
+test('CLI without a real page display receives undefined view and preserves its result',async()=>{
+	const {runtime,adapter}=fixture([descriptor('taskmanager',()=>assert.fail('GUI registration'),{
+		startup:'on-demand',view:()=>{},cli:{names:['taskmanager'],async run(io,services,view){
+			assert.equal(view,undefined);assert.equal(io.pid,44);assert.equal(services.env.LANG,'C');
+			return {code:1};
+		}}
+	})],'?native-taskmanager=1');
+	adapter.cliDisplayAvailable=false;
+	adapter.openView=()=>assert.fail('no display');adapter.closeView=()=>assert.fail('no display');
+	adapter.registerProcess=()=>assert.fail('no second process');
+	assert.deepEqual(await runtime.runCli(cliIo(44)),{code:1});
+	await runtime.dispose();
+});
+
+test('only declared boolean opt-ins of enabled ports cross the session boundary',()=>{
+	const registry=new NativePortRegistry([
+		descriptor('taskmanager',()=>{},{optInKeys:['taskmanager-identify']}),
+		descriptor('terminal',()=>{},{optInKeys:['terminal-feature']}),
+	]);
+	const page=new URLSearchParams('taskmanager-identify=1&terminal-feature=1&taskmanager-other=1');
+	const enabled=new URLSearchParams('wm=1&native-taskmanager=1');
+	registry.forwardOptIns(page,enabled);
+	assert.equal(enabled.toString(),'wm=1&native-taskmanager=1&taskmanager-identify=1');
+	const disabled=new URLSearchParams('wm=1&native-taskmanager=0');
+	registry.forwardOptIns(page,disabled);
+	assert.equal(disabled.toString(),'wm=1&native-taskmanager=0');
+	const zero=new URLSearchParams('wm=1&native-taskmanager=1');
+	registry.forwardOptIns(new URLSearchParams('taskmanager-identify=0'),zero);
+	assert.equal(zero.toString(),'wm=1&native-taskmanager=1');
+	assert.throws(()=>new NativePortRegistry([descriptor('taskmanager',()=>{},{optInKeys:['native-all']})]),/opt-in/);
+	assert.throws(()=>new NativePortRegistry([descriptor('taskmanager',()=>{},{optInKeys:['taskmanager-identify','taskmanager-identify']})]),/opt-in/);
+});
+
+test('logout capabilities belong only to live session, release is idempotent and explicit hints forwarded',async()=>{
+ let host,other,grabCount=0,releases=0;
+ const pixels=Uint8Array.of(7,8,9,255);
+ const {runtime,adapter,events}=fixture([
+  descriptor('session',async h=>{host=h;return {dispose(){}};},{startup:'on-demand'}),
+  descriptor('taskmanager',async h=>{other=h;return {dispose(){}};},{startup:'on-demand'}),
+ ],'?native-session=1&native-taskmanager=1');
+ adapter.tryGrabLogoutKeyboard=async(id,target)=>{assert.equal(id,'session');assert.equal(target,'hidden');grabCount++;if(grabCount===1)return;return ()=>{releases++;};};
+ adapter.captureRootWindow=async id=>{assert.equal(id,'session');return {width:1,height:1,rgba:pixels,displayName:'Broadway'};};
+ await runtime.launch(['session']);await runtime.launch(['taskmanager']);
+ assert.equal(other.tryGrabLogoutKeyboard,undefined);assert.equal(other.captureRootWindow,undefined);assert.equal(other.encodeScaledRootPng,undefined);
+ assert.equal(await host.tryGrabLogoutKeyboard('hidden'),undefined);
+ const release=await host.tryGrabLogoutKeyboard('hidden');assert.ok(release);await release();await release();assert.equal(releases,1);
+ const shot=await host.captureRootWindow();assert.deepEqual(shot.rgba,pixels);
+ const png=await host.encodeScaledRootPng(shot,1,1);assert.deepEqual([...png.slice(0,8)],[137,80,78,71,13,10,26,10]);
+ await host.openView({kind:'window',decorated:false,keepAbove:true});assert.deepEqual(events.find(e=>e[0]==='open'),['open','session',{kind:'window',decorated:false,keepAbove:true,program:'session'}]);
+ await runtime.dispose();assert.equal(await host.tryGrabLogoutKeyboard('hidden'),undefined);assert.equal(await host.captureRootWindow(),undefined);
+ await assert.rejects(host.encodeScaledRootPng(shot,1,1),/stopped/);
+});
+
+test('setTitle delegates live native frame updates without creating a new view',async()=>{
+ let host;
+ const {runtime,adapter,events}=fixture([descriptor('terminal',async h=>{host=h;await h.openView({title:'Terminal'});return {dispose(){}};},{startup:'on-demand'})],'?native-terminal=1');
+ adapter.setTitle=async(id,title)=>events.push(['title',id,title]);
+ await runtime.launch(['terminal']);await host.setTitle('user@guest: ~');assert.deepEqual(events.filter(e=>e[0]==='title'),[['title','terminal','user@guest: ~']]);
+ assert.equal(events.filter(e=>e[0]==='open').length,1);await runtime.dispose();await assert.rejects(host.setTitle('stale'),/stopped/);
+});
+
+test('boot process capability belongs only to registered session and explicit manager invocation is separate',async()=>{
+	let boot,other,cli=0;
+	const {runtime,adapter}=fixture([
+		descriptor('session',async(_,ctx)=>{boot=ctx;return {dispose(){},launch(){assert.fail('manager CLI routed to singleton')}};},{
+			replaces:['xfce4-session','xfce4-session-logout'],bootArgv:['xfce4-session'],cli:{names:['xfce4-session'],async run(io){cli++;assert.equal(io.pid,77);return {code:0};}}
+		}),
+		descriptor('taskmanager',async(_,ctx)=>{other=ctx;return {dispose(){}};},{startup:'on-demand'}),
+	],'?native-session=1&native-taskmanager=1',{HOME:'/home/user'});
+	adapter.registerProcess=async id=>id==='session'?42:43;
+	const process={pid:42,async stdout(){},async stderr(){},async setSignalDisposition(){},async exit(){}};
+	adapter.bootProcess=(id,pid)=>{assert.deepEqual([id,pid],['session',42]);return process;};
+	await runtime.startService('session');
+	await runtime.launch(['taskmanager']);
+	assert.equal(boot.process,process);assert.equal(other.process,undefined);
+	assert.deepEqual(boot.argv,['xfce4-session']);
+	assert.deepEqual(await runtime.runCli({...cliIo(77),argv:['xfce4-session','--version']}),{code:0});
+	assert.equal(cli,1);
+	assert.equal(runtime.ready('session'),true);
+	await runtime.dispose();
 });

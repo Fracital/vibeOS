@@ -115,3 +115,52 @@ test('bus dictionary entries preserve paths and variants', async () => {
 	});
 	assert.deepEqual(await transport.getAll('panel', '/'), { '/size': variantFor(24, 'u'), '/items': variantFor(['one']) });
 });
+
+test('typed variant API retains integral double RGBA components and raw changes',async()=>{
+	const {channel,client,transport}=fixture();
+	transport.listChannels=async()=>['xsettings','xfdesktop'];
+	transport.isPropertyLocked=async(name,path)=>name==='xfce4-panel'&&path==='/locked';
+	const seen=[];
+	channel.connect('property-changed-variant',(_,path,value)=>seen.push([path,value]));
+	const rgba={signature:'av',value:[0,1,0.5,1].map(value=>({signature:'d',value}))};
+	await channel.setProperty('/rgba',[0,1,.5,1],'av','d');
+	assert.deepEqual(await channel.getPropertyVariant('/rgba'),rgba);
+	assert.deepEqual(seen,[['/rgba',rgba]]);
+	await channel.setPropertyVariant('/rgba',rgba);
+	assert.equal(seen.length,1);
+	assert.deepEqual(await channel.getProperty('/rgba'),[0,1,.5,1]);
+	assert.deepEqual((await channel.getPropertiesVariants('/'))['/rgba'],rgba);
+	assert.deepEqual(await client.listChannels(),['xsettings','xfdesktop']);
+	assert.equal(await channel.isPropertyLocked('/locked'),true);
+	assert.equal(await channel.isPropertyLocked('/rgba'),false);
+	assert.throws(()=>variantFor([1,2],'av',['d']),/count mismatch/);
+	assert.deepEqual(variantFor([1,2],'av',['u','d']),{signature:'av',value:[{signature:'u',value:1},{signature:'d',value:2}]});
+});
+
+test('process-scoped query bypasses stale shared cache and observes only transport signals', async () => {
+	const data = new Map([['/toggle',variantFor(true,'b')]]);
+	const listeners = new Set();
+	const delayed = [];
+	const transport = {
+		async get(_c,p) { return structuredClone(data.get(p)); },
+		async getAll() { return Object.fromEntries(data); },
+		async set(c,p,v) { data.set(p,v); delayed.push([c,p,v]); },
+		async reset(c,p) { data.delete(p); delayed.push([c,p,undefined]); },
+		subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+	};
+	const client = new XfconfClient(transport);
+	const shared = client.channel('test');
+	assert.equal(await shared.getProperty('/toggle'),true);
+	const first = client.openQueryChannel('test');
+	const seen = [];
+	first.channel.connect('property-changed-variant',(_,p,v)=>seen.push([p,v]));
+	await first.channel.setPropertyVariant('/toggle',variantFor(false,'b'));
+	assert.equal(seen.length,0);
+	for(const listener of listeners)listener('test','/toggle',variantFor(true,'b'));
+	const second = client.openQueryChannel('test');
+	assert.equal(await second.channel.getPropertyVariant('/toggle').then(v=>v.value),false);
+	assert.equal(await shared.getProperty('/toggle'),true);
+	for(const signal of delayed)for(const listener of listeners)listener(...signal);
+	assert.deepEqual(seen,[['/toggle',variantFor(true,'b')],['/toggle',variantFor(false,'b')]]);
+	first.close();second.close();client.dispose();assert.equal(listeners.size,0);
+});

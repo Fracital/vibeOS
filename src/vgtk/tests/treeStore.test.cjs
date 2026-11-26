@@ -26,3 +26,13 @@ test('list store rejects children and clears roots', () => {
 	model.clear();
 	assert.deepEqual(model.getRows(), []);
 });
+test('reorder and move preserve iterator identity and emit current permutation',()=>{
+	const model=new GtkListStore();
+	const a=model.append(['a']),b=model.append(['b']),c=model.append(['c']);
+	let changed;model.connect('rows-reordered',(_,path,parent,order)=>changed={path,parent,order});
+	model.reorder([2,0,1]);
+	assert.deepEqual(model.getRows(),[c,a,b]);assert.deepEqual(changed,{path:[],parent:null,order:[2,0,1]});
+	model.moveBefore(b,c);assert.deepEqual(model.getRows(),[b,c,a]);
+	model.moveAfter(a);assert.deepEqual(model.getRows(),[a,b,c]);
+	assert.throws(()=>model.reorder([0,0,1]),/permutation/);
+});

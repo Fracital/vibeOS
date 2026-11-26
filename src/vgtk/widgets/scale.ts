@@ -7,7 +7,7 @@ export class GtkScale extends GtkWidget {
 	readonly input: HTMLInputElement;
 	private readonly valueLabel: HTMLElement;
 	constructor(properties: WidgetProperties = {}) {
-		super({ orientation: 'horizontal', min: 0, max: 100, step: 1, value: 0, 'draw-value': true, ...properties }, 'scale');
+		super({ orientation: 'horizontal', min: 0, max: 100, step: 1, value: 0, 'draw-value': true, digits:1, ...properties }, 'scale');
 		this.input = document.createElement('input');
 		this.input.type = 'range';
 		this.input.className = 'g-trough';
@@ -26,17 +26,19 @@ export class GtkScale extends GtkWidget {
 		this.element.classList.toggle('vertical', vertical);
 		this.input.style.writingMode = vertical ? 'vertical-lr' : '';
 		this.valueLabel.hidden = !this.getProperty('draw-value');
-		this.valueLabel.textContent = String(this.getProperty('value'));
+		const value=this.getValue(),formatted=this.emit('format-value',value);
+		this.valueLabel.textContent = typeof formatted==='string'?formatted:value.toFixed(Math.max(0,Math.min(64,this.getProperty<number>('digits'))));
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['orientation', 'min', 'max', 'step', 'value', 'draw-value'].includes(name)) this.update();
+		if (['orientation', 'min', 'max', 'step', 'value', 'draw-value','digits'].includes(name)) this.update();
 		if (name === 'value') this.emit('value-changed');
 	}
 	override setProperty(name: string, value: unknown): void {
 		if (name === 'value') value = Math.max(this.getProperty<number>('min'), Math.min(this.getProperty<number>('max'), Number(value)));
 		super.setProperty(name, value);
 	}
+	refreshValue():void{this.update();}
 	setValue(value: number): void { this.setProperty('value', value); }
 	getValue(): number { return this.getProperty<number>('value'); }
 }

@@ -14,6 +14,7 @@ import pathlib
 import sys
 
 PINS = {
+    'gdk/broadway/broadway-output.c': 'c939cf97e01e0180734abc86b4104f564e5c5dc864935036a3031dc4c1defdfb',
     'gdk/broadway/gdkbroadway-server.c': 'dedccd213fdc4d570d7eb9466ff6c0c07825a835d4ae38c89520774aebe8e13c',
     'gdk/broadway/broadwayd.c': '64f6d777ea9e03b4d4fb70d9c8ca05a481bcb7a596f7fd14740d6e0cb849be1c',
     'gdk/broadway/broadway-server.c': 'fe9801055b16d80ab06e7351761bf55e8cd33951ac874ede79c562a3e2c6da76',
@@ -457,6 +458,46 @@ TOPLEVEL_SERVER = [
 ]
 
 TOPLEVEL_DAEMON = [
+    # Route window-specific events to their owner. The browser emits
+    # separate leave and enter messages, each with its own target.
+    ('  memcpy (&reply_event.msg, message, size);\n',
+     '  memcpy (&reply_event.msg, message, size);\n'
+     '#ifdef __EMSCRIPTEN__\n'
+     '  guint32 target = 0;\n'
+     '  if (client_id == -1)\n'
+     '    switch (message->base.type)\n'
+     '      {\n'
+     '      case BROADWAY_EVENT_ENTER:\n'
+     '      case BROADWAY_EVENT_LEAVE:\n'
+     '      case BROADWAY_EVENT_POINTER_MOVE:\n'
+     '      case BROADWAY_EVENT_BUTTON_PRESS:\n'
+     '      case BROADWAY_EVENT_BUTTON_RELEASE:\n'
+     '      case BROADWAY_EVENT_SCROLL:\n'
+     '        target = message->pointer.event_window_id;\n'
+     '        break;\n'
+     '      case BROADWAY_EVENT_TOUCH:\n'
+     '        target = message->touch.event_window_id;\n'
+     '        break;\n'
+     '      case BROADWAY_EVENT_KEY_PRESS:\n'
+     '      case BROADWAY_EVENT_KEY_RELEASE:\n'
+     '        target = message->key.window_id;\n'
+     '        break;\n'
+     '      case BROADWAY_EVENT_CONFIGURE_NOTIFY:\n'
+     '        target = message->configure_notify.id;\n'
+     '        break;\n'
+     '      case BROADWAY_EVENT_DELETE_NOTIFY:\n'
+     '        target = message->delete_notify.id;\n'
+     '        break;\n'
+     '      default:\n'
+     '        break;\n'
+     '      }\n'
+     '#endif\n'),
+    ('      if (client_id == -1 ||\n\t  client->id == client_id)\n',
+     '#ifdef __EMSCRIPTEN__\n'
+     '      if (target != 0 && !g_list_find (client->windows, GUINT_TO_POINTER (target)))\n'
+     '        continue;\n'
+     '#endif\n'
+     '      if (client_id == -1 ||\n\t  client->id == client_id)\n'),
     ('} BroadwayClient;\n',
      '} BroadwayClient;\n\n'
      '#define BROADWAY_TOPLEVELS_DAEMON 1\n'
@@ -675,6 +716,23 @@ TOPLEVEL_EVENTS = [
      '    break;\n\n'
      '  case BROADWAY_EVENT_FOCUS:\n'
      '    window = g_hash_table_lookup (display_broadway->id_ht, GINT_TO_POINTER (message->focus.old_id));\n'),
+
+    # The focus event also drives GtkWindow's is-active and the window state
+    # drives GTK's :backdrop styling. Use the keyboard device for focus.
+    ('\tevent->focus_change.in = FALSE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_pointer);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_pointer));\n',
+     '\tgdk_synthesize_window_state (window, GDK_WINDOW_STATE_FOCUSED, 0);\n'
+     '\tevent->focus_change.in = FALSE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_keyboard);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_keyboard));\n'),
+    ('\tevent->focus_change.in = TRUE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_pointer);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_pointer));\n',
+     '\tgdk_synthesize_window_state (window, 0, GDK_WINDOW_STATE_FOCUSED);\n'
+     '\tevent->focus_change.in = TRUE;\n'
+     '\tgdk_event_set_device (event, device_manager->core_keyboard);\n'
+     '\tgdk_event_set_seat (event, gdk_device_get_seat (device_manager->core_keyboard));\n'),
 ]
 
 
@@ -716,6 +774,73 @@ def apply(text, edits, label):
             sys.exit(f'{label}: anchor found {count} times, expected 1:\n{old[:120]!r}')
         text = text.replace(old, new)
     return text
+
+
+# Selection ownership and conversion are independent of the toplevel protocol.
+SELECTION_PINS = {
+    'gdk/broadway/gdkselection-broadway.c': 'faa741a407597fe8855acb0f322daab5b00d4951f7f2719601801918bfd15529',
+    'gdk/broadway/gdkproperty-broadway.c': '5cffc6d971299d866e4b393cb207734540ec49bf2721f26f97068a7303520e5f',
+    'gtk/gtkselection.c': 'd8d0e7da46c4bb8160eceee3c9b98de9b342222135789e15795ea64acdfe1fef',
+}
+
+
+def apply_selection(root, out):
+    sources = {}
+    for rel, pin in SELECTION_PINS.items():
+        data = (root / rel).read_bytes()
+        if hashlib.sha256(data).hexdigest() != pin:
+            sys.exit(f'{rel}: selection source does not match pin {pin}')
+        sources[rel] = data.decode('utf-8')
+    selection = sources['gdk/broadway/gdkselection-broadway.c']
+    start = selection.index('typedef struct _OwnerInfo OwnerInfo;')
+    end = selection.index('static gint\nmake_list', start)
+    (out / 'gdkselection-broadway.c').write_text(
+        selection[:start] + '#ifdef __EMSCRIPTEN__\n'
+        + pathlib.Path(__file__).with_name('gdkselection-local.inc.c').read_text()
+        + '#else\n' + selection[start:end] + '#endif\n\n' + selection[end:])
+
+    prop = apply(sources['gdk/broadway/gdkproperty-broadway.c'], [
+        ('#include <string.h>\n',
+         '#include <string.h>\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         'void vibeos_broadway_selection_change_property (GdkWindow *, GdkAtom, GdkAtom, gint, GdkPropMode, const guchar *, gint);\n'
+         'void vibeos_broadway_selection_delete_property (GdkWindow *, GdkAtom);\n'
+         '#endif\n'),
+        ('  g_return_if_fail (!window || GDK_WINDOW_IS_BROADWAY (window));\n}\n\nvoid\n_gdk_broadway_window_delete_property',
+         '  g_return_if_fail (!window || GDK_WINDOW_IS_BROADWAY (window));\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  if (window) vibeos_broadway_selection_change_property (window, property, type, format, mode, data, nelements);\n'
+         '#endif\n}\n\nvoid\n_gdk_broadway_window_delete_property'),
+        ('_gdk_broadway_window_delete_property (GdkWindow *window,\n\t\t\t\t      GdkAtom    property)\n{\n  g_return_if_fail (!window || GDK_WINDOW_IS_BROADWAY (window));\n}',
+         '_gdk_broadway_window_delete_property (GdkWindow *window,\n\t\t\t\t      GdkAtom    property)\n{\n'
+         '  g_return_if_fail (!window || GDK_WINDOW_IS_BROADWAY (window));\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  if (window) vibeos_broadway_selection_delete_property (window, property);\n'
+         '#endif\n}'),
+    ], 'gdkproperty-broadway.c (selection property)')
+    (out / 'gdkproperty-broadway.c').write_text(prop)
+
+    gtk = apply(sources['gtk/gtkselection.c'], [
+        ('#undef DEBUG_SELECTION\n',
+         '#undef DEBUG_SELECTION\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         'gboolean vibeos_broadway_selection_is_shared (GdkDisplay *, GdkAtom);\n'
+         '#endif\n'),
+        ('  owner_window = gdk_selection_owner_get_for_display (display, selection);\n',
+         '  owner_window = gdk_selection_owner_get_for_display (display, selection);\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  /* Route even local CLIPBOARD conversions through the shared host. */\n'
+         '  if (vibeos_broadway_selection_is_shared (display, selection))\n'
+         '    owner_window = NULL;\n'
+         '#endif\n'),
+        ('  if (GDK_IS_BROADWAY_DISPLAY (display))\n  {\n      g_debug("gtk_selection_convert: disabled for broadway backend");',
+         '  if (GDK_IS_BROADWAY_DISPLAY (display)\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '      && !vibeos_broadway_selection_is_shared (display, selection)\n'
+         '#endif\n'
+         '      )\n  {\n      g_debug("gtk_selection_convert: disabled for broadway backend");'),
+    ], 'gtkselection.c (enable shared Broadway conversions)')
+    (out / 'gtkselection.c').write_text(gtk)
 
 
 def main():
@@ -762,7 +887,36 @@ def main():
          '  managed = gtk_drag_is_managed (widget);'),
     ], 'gtkdnd.c (drag event lifetime)')
     (out / 'gtkdnd.c').write_text(gtk_dnd)
-    print(f'PASS patched upstream Broadway client, server, daemon and local drag into {out}')
+    apply_selection(root, out)
+    output = apply(sources['gdk/broadway/broadway-output.c'], [
+        ('void\nbroadway_output_put_buffer (',
+         '#ifdef __EMSCRIPTEN__\n'
+         '#include <emscripten/emscripten.h>\n'
+         'static gboolean vibeos_raw_buffers = FALSE;\n'
+         'EMSCRIPTEN_KEEPALIVE void broadway_wasm_raw_buffers (int enabled)\n'
+         '{ vibeos_raw_buffers = enabled != 0; }\n'
+         '#endif\n\n'
+         'void\nbroadway_output_put_buffer ('),
+        ('  write_header (output, BROADWAY_OP_PUT_BUFFER);',
+         '#ifdef __EMSCRIPTEN__\n'
+         '  write_header (output, vibeos_raw_buffers ? \'B\' : BROADWAY_OP_PUT_BUFFER);\n'
+         '#else\n'
+         '  write_header (output, BROADWAY_OP_PUT_BUFFER);\n'
+         '#endif'),
+        ('  compressor = g_zlib_compressor_new (G_ZLIB_COMPRESSOR_FORMAT_RAW, -1);',
+         '#ifdef __EMSCRIPTEN__\n'
+         '  if (vibeos_raw_buffers)\n'
+         '    {\n'
+         '      append_uint32 (output, encoded->len);\n'
+         '      g_string_append_len (output->buf, encoded->str, encoded->len);\n'
+         '      g_string_free (encoded, TRUE);\n'
+         '      return;\n'
+         '    }\n'
+         '#endif\n'
+         '  compressor = g_zlib_compressor_new (G_ZLIB_COMPRESSOR_FORMAT_RAW, -1);'),
+    ], 'broadway-output.c')
+    (out / 'broadway-output.c').write_text(output)
+    print(f'PASS patched upstream Broadway client, server, daemon, drag and selection into {out}')
 
 
 if __name__ == '__main__':

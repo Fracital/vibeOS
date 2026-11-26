@@ -250,7 +250,7 @@ const readFile = (path) => sessionEval(`return s.fs('text', ${JSON.stringify(pat
 const wm = async () => (await tab.eval('window.vibeosGtkWm.sessions()')).find((s) => s.appId === 'native-session');
 const windows = async () => (await wm())?.windows ?? [];
 const windowOf = (id) => `document.querySelector('.vo-window[data-gtk-surface="${id}"]')`;
-const domWindow = (id) => tab.eval(`(() => {
+const domWindow = (id) => tab.eval(`(async () => {
 	const w = ${windowOf(id)};
 	if(!w)return null;
 	const holder = w.querySelector('.vo-gtk-holder');
@@ -259,8 +259,21 @@ const domWindow = (id) => tab.eval(`(() => {
 	const h = holder.getBoundingClientRect();
 	let corners = null;
 	if(canvas){
-		const ctx = canvas.getContext('2d');
-		corners = [[0, 0], [canvas.width - 1, 0], [0, canvas.height - 1], [canvas.width - 1, canvas.height - 1]].map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3]);
+		let source = canvas;
+		if(canvas.vibeosSnapshot){
+			const bitmap = await canvas.vibeosSnapshot(canvas.width, canvas.height);
+			if(bitmap){
+				source = document.createElement('canvas');
+				source.width = bitmap.width;
+				source.height = bitmap.height;
+				source.getContext('2d').drawImage(bitmap, 0, 0);
+				bitmap.close();
+			}else source = null;
+		}
+		if(source){
+			const ctx = source.getContext('2d');
+			corners = [[0, 0], [source.width - 1, 0], [0, source.height - 1], [source.width - 1, source.height - 1]].map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3]);
+		}
 	}
 	return {
 		windowId: w.dataset.windowId,
@@ -442,8 +455,10 @@ try {
 	await openFromMenu('Terminal (native)');
 	const term = await waitWindow((w) => w.program === 'xfce4-terminal', 'the xfce4-terminal window');
 	await poll('the shell prompt', async () => (await transcript())?.output ?? '', (s) => /[$#] $/.test(s), T(60000));
-	const frames = await tab.eval(`(() => { const all = [...document.querySelectorAll('iframe')]; const daemons = all.filter(f => { try { return !!f.contentWindow.vibeosDaemon; } catch { return false; } }); const s = ${frame}; const r = s.getBoundingClientRect(); return {session: document.querySelectorAll('iframe.vo-native-session-frame').length, daemons: daemons.length, runtimeWindows: document.querySelectorAll('.vo-native-gtk').length, visibility: getComputedStyle(s).visibility, w: r.width, h: r.height, inWindow: !!s.closest('.vo-window'), src: new URL(s.src).pathname + new URL(s.src).search, broadwayScripts: s.contentDocument.querySelectorAll('script[src="broadway.js"]').length}; })()`);
-	assert.deepEqual(frames, {session: 1, daemons: 1, runtimeWindows: 0, visibility: 'hidden', w: 1, h: 1, inWindow: false, src: '/native/session/index.html?wm=1', broadwayScripts: 1}, 'one hidden session frame with the only broadwayd');
+	const frames = await tab.eval(`(() => { const all = [...document.querySelectorAll('iframe')]; const daemons = all.filter(f => { try { return !!(f.contentWindow.vibeosDisplay || f.contentWindow.vibeosDaemon); } catch { return false; } }); const s = ${frame}; const r = s.getBoundingClientRect(); return {session: document.querySelectorAll('iframe.vo-native-session-frame').length, daemons: daemons.length, runtimeWindows: document.querySelectorAll('.vo-native-gtk').length, visibility: getComputedStyle(s).visibility, w: r.width, h: r.height, inWindow: !!s.closest('.vo-window'), src: new URL(s.src).pathname + new URL(s.src).search, broadwayScripts: s.contentDocument.querySelectorAll('script[src="broadway.js"]').length}; })()`);
+	assert.match(frames.src, /^\/native\/(?:session|v\/[0-9a-f]{16})\/index\.html\?wm=1$/);
+	const sessionBase = new URL('.', new URL(frames.src, origin)).pathname;
+	assert.deepEqual(frames, {session: 1, daemons: 1, runtimeWindows: 0, visibility: 'hidden', w: 1, h: 1, inWindow: false, src: sessionBase + 'index.html?wm=1', broadwayScripts: 1}, 'one hidden session frame with the only broadwayd');
 	let procs = await processes();
 	for(const name of ['xfconfd', 'xfce4-notifyd', 'thunar', 'xfce4-terminal'])assert.equal(named(procs, name).length, 1, `one ${name}: ${JSON.stringify(procs)}`);
 	const thunarDom = await domWindow(thunar.id);
@@ -452,10 +467,10 @@ try {
 	assert.deepEqual([termDom.appId, termDom.program, termDom.pid], ['native-terminal', 'xfce4-terminal', named(procs, 'xfce4-terminal')[0].pid], 'the terminal window identity');
 	assert.deepEqual([(await dock('native-thunar'))?.count, (await dock('native-terminal'))?.count, await dock('native-session')], [1, 1, null], 'one taskbar group per program, none for the session');
 	const nativeWorkers = [...workers.values()].filter((e) => e.alive && e.url.includes('/native/'));
-	assert.ok(nativeWorkers.length > 0 && nativeWorkers.every((e) => e.url.includes('/native/session/')), `every native worker is the session's: ${JSON.stringify([...new Set(nativeWorkers.map((e) => e.url))])}`);
+	assert.ok(nativeWorkers.length > 0 && nativeWorkers.every((e) => new URL(e.url).pathname.startsWith(sessionBase)), `every native worker is the session's: ${JSON.stringify([...new Set(nativeWorkers.map((e) => e.url))])}`);
 	const bus = await sessionEval('return !!s.services.bus;');
 	assert.equal(bus, true, 'the session bus');
-	pass(`menu Demos > Thunar (native) and Terminal (native) (${Date.now() - started} ms) started thunar[${thunarDom.pid}] and xfce4-terminal[${termDom.pid}] in one session: one hidden 1x1 frame ${frames.src}, the only broadwayd and broadway.js, one bus, one xfconfd, one xfce4-notifyd, no runtime window; "${thunarDom.title}" is a vibeOS window in taskbar group native-thunar and "${termDom.title}" in native-terminal; ${nativeWorkers.length} native workers, all /native/session/; screenshot ${await tab.shot('01-thunar-terminal.png')}`);
+	pass(`menu Demos > Thunar (native) and Terminal (native) (${Date.now() - started} ms) started thunar[${thunarDom.pid}] and xfce4-terminal[${termDom.pid}] in one session: one hidden 1x1 frame ${frames.src}, the only broadwayd and broadway.js, one bus, one xfconfd, one xfce4-notifyd, no runtime window; "${thunarDom.title}" is a vibeOS window in taskbar group native-thunar and "${termDom.title}" in native-terminal; ${nativeWorkers.length} native workers, all ${sessionBase}; screenshot ${await tab.shot('01-thunar-terminal.png')}`);
 
 	// 2. from the terminal's shell: mousepad gets its own vibeOS window and
 	// taskbar entry with Mousepad's identity

@@ -15,7 +15,7 @@
 const wsMagic = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const log = [];
 
-window.vibeosGtkLog = log;
+globalThis.vibeosGtkLog = log;
 
 function record(line) {
 	log.push(line);
@@ -242,7 +242,7 @@ function loadScript(src) {
 async function startBroadwayJs(transport) {
 	window.WebSocket = createSocketClass(transport);
 	await loadScript('rawinflate.min.js');
-	await loadScript('broadway.js');
+	if(typeof window.cmdCreateSurface !== 'function')await loadScript('broadway.js');
 	window.connect();
 	// Upstream broadway.js reports the browser's size to broadwayd (and
 	// starts following resizes) only in start (), which handleCommands ()
@@ -264,8 +264,8 @@ async function startBroadwayJs(transport) {
 	};
 }
 
-window.addEventListener('error', (e)=>record(`vibeos-host: FAIL uncaught ${e.message}`));
-window.addEventListener('unhandledrejection', (e)=>record(`vibeos-host: FAIL rejection ${e.reason}`));
+globalThis.addEventListener('error', (e)=>record(`vibeos-host: FAIL uncaught ${e.message}`));
+globalThis.addEventListener('unhandledrejection', (e)=>record(`vibeos-host: FAIL rejection ${e.reason}`));
 
-window.vibeosBroadway = { record, heap, scratch, readAll, loadScript, startBroadwayJs };
+globalThis.vibeosBroadway = { record, heap, scratch, readAll, loadScript, startBroadwayJs, createSocketClass };
 })();

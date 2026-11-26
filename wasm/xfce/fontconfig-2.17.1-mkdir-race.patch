@@ -1,0 +1,36 @@
+--- a/src/fccompat.c
++++ b/src/fccompat.c
+@@ -240,6 +240,21 @@
+ #  define mkdir(path, mode) _mkdir (path)
+ #endif
+ 
++/* Another process can create a shared XDG cache directory between
++ * access() and mkdir().  Keep mkdir's normal errno semantics and accept
++ * EEXIST only if the path now resolves to a directory. */
++static FcBool
++FcMakeDirectoryOne (const FcChar8 *dir)
++{
++    struct stat st;
++
++    if (mkdir ((const char *)dir, 0755) == 0)
++	return chmod ((const char *)dir, 0755) == 0;
++    if (errno == EEXIST)
++	return stat ((const char *)dir, &st) == 0 && S_ISDIR (st.st_mode);
++    return FcFalse;
++}
++
+ FcBool
+ FcMakeDirectory (const FcChar8 *dir)
+ {
+@@ -253,9 +268,9 @@
+     if (!parent)
+ 	return FcFalse;
+     if (access ((char *)parent, F_OK) == 0)
+-	ret = mkdir ((char *)dir, 0755) == 0 && chmod ((char *)dir, 0755) == 0;
++	ret = FcMakeDirectoryOne (dir);
+     else if (access ((char *)parent, F_OK) == -1)
+-	ret = FcMakeDirectory (parent) && (mkdir ((char *)dir, 0755) == 0) && chmod ((char *)dir, 0755) == 0;
++	ret = FcMakeDirectory (parent) && FcMakeDirectoryOne (dir);
+     else
+ 	ret = FcFalse;
+     FcStrFree (parent);

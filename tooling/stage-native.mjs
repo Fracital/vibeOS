@@ -156,7 +156,7 @@ const componentTable = {
 		name: 'Mousepad (with the shortcuts plugin linked in)',
 		version: 'git e9b6bebf (mousepad-0.7.0)',
 		license: 'GPL-2.0-or-later',
-		modified: ['no source patch; wasm/xfce/mousepad-wasm/mousepad-dlfcn.c (new file: dlopen () of the plugin linked into the program)'],
+		modified: ['wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch (a use after free when a signal quits Mousepad, applied by wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh)', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c (new file: dlopen () of the plugin linked into the program)'],
 		url: 'https://gitlab.xfce.org/apps/mousepad (tag mousepad-0.7.0)',
 		// the commit the build exports with git archive (the checkout may be ahead)
 		commit: 'e9b6bebf91bfcf20a5c3a4d23a476471c98ee456',
@@ -253,7 +253,7 @@ const freetypeGpl = {
 const broadwayFiles = [
 	['broadway-socket.js', 'vibeOS WebSocket replacement for broadway.js'],
 	['broadway-split.js', 'vibeOS page host for broadwayd.wasm and the client workers'],
-	['broadway.js', 'upstream GTK 3.24.53 Broadway renderer, unmodified'],
+	['broadway.js', 'GTK 3.24.53 Broadway renderer (session uses the damage rectangle patch)'],
 	['rawinflate.min.js', 'upstream zlib.js inflate shipped with GTK Broadway, unmodified'],
 	['broadwayd.js', 'Emscripten loader for broadwayd.wasm'],
 	['broadwayd.wasm', 'upstream broadwayd (DAEMON role)'],
@@ -296,6 +296,7 @@ const demoChain = [
 const broadwayScripts = [
 	...demoChain,
 	'wasm/xfce/build-fontconfig-wasm.sh',
+	'wasm/xfce/fontconfig-2.17.1-mkdir-race.patch',
 	'wasm/xfce/build-harfbuzz-wasm.sh',
 	'wasm/xfce/build-fribidi-pango.sh',
 	'wasm/xfce/probe-atk-deps.sh',
@@ -304,6 +305,8 @@ const broadwayScripts = [
 	buildBroadway,
 	'wasm/xfce/broadway-wasm/patch-broadway-wasm.py',
 	'wasm/xfce/broadway-wasm/gdkdnd-local.inc.c',
+	'wasm/xfce/patches/gtk-3.24.53-broadway-damage.patch',
+	'wasm/xfce/broadway-wasm/gdkselection-local.inc.c',
 	'wasm/xfce/broadway-wasm/broadway-wasm-host.c',
 	'wasm/xfce/broadway-wasm/gtk-broadway-demo.c',
 ];
@@ -580,7 +583,7 @@ const runtimes = [
 		www: '.parity/mousepad-wasm/www',
 		docs: 'docs/MOUSEPAD_WASM.md',
 		build: [...appBuild, buildMousepad],
-		scripts: [...appScripts, buildMousepad, 'wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c', 'wasm/xfce/mousepad-wasm/samples/hello.c', 'wasm/xfce/mousepad-wasm/samples/hello.py', ...selfDlsym, gtkFrame],
+		scripts: [...appScripts, buildMousepad, 'wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch', 'wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c', 'wasm/xfce/mousepad-wasm/samples/hello.c', 'wasm/xfce/mousepad-wasm/samples/hello.py', ...selfDlsym, gtkFrame],
 		overrides: { ...freetypeGpl, ...glibDbus, 'shared-mime-info': { name: 'shared-mime-info database (in mousepad.data)' } },
 		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'libice', 'libsm', 'xtrans', 'libxml2', 'gtksourceview', 'mousepad', 'tango', 'hicolor', 'shared-mime-info'],
 		modules: ['broadwayd.wasm', 'mousepad.wasm', 'gdbus-wasm-bus.wasm'],
@@ -749,7 +752,7 @@ const runtimes = [
 	});
 	const union = (lists) => [...new Set(lists.flat())];
 	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c', 'vibeos-cpu.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
-	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
+	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js', 'kernel-worker.mjs', 'kernel-page.mjs', 'kernel-host-rpc.mjs', 'kernel-worker-broker.mjs', 'kernel-ice-rpc.mjs'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
 		['mousepad', 'upstream Mousepad with the shortcuts plugin (CLIENT role)'],
@@ -782,6 +785,7 @@ const runtimes = [
 		['xfconfd', 'upstream xfconfd 4.21.2 as a process (the user\'s channels in the shared home)'],
 		['xfconf-query', 'upstream xfconf-query 4.21.2, one process per command'],
 		['fastfetch', 'upstream fastfetch 2.71.0, a command of the shell'],
+		['vibeos-window-icon', 'GTK icon theme and GdkPixbuf window icon lookup'],
 		['xfwm4', 'the session\'s xfwm4 (wasm/xfce/vibeos-session-wasm/xfwm4.c): xfwm4 4.20.0\'s options and version, exits 0 because the HTML window manager manages the display'],
 	];
 	// one module for several programs (build-vibeos-session-wasm.sh shared,
@@ -801,12 +805,19 @@ const runtimes = [
 		www: '.parity/vibeos-session-wasm/www',
 		docs: 'docs/VIBEOS_SESSION.md',
 		build: [...union(parts.map((e) => e.build)), buildPanel, buildXfwm4Settings, buildTaskmanager, buildVibeosSession],
-		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildTaskmanager, 'wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/vibeos-session-wasm/gtk-settings-sync-loader.c', 'wasm/xfce/vibeos-session-wasm/xfwm4.c', 'wasm/xfce/vibeos-session-wasm/icon-data.mjs', 'wasm/xfce/vibeos-session-wasm/tango-sizes.mjs', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
+		scripts: union([...parts.map((e) => e.scripts.filter((path) => !path.startsWith('wasm/xfce/terminal-wasm/proc/'))), [buildPanel, buildXfwm4Settings, 'wasm/xfce/patches/xfwm4-4.20.0-broadway.patch', 'wasm/xfce/xfwm4-settings-wasm/meson.build', buildTaskmanager, 'wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch', buildVibeosSession, 'wasm/xfce/vibeos-session-wasm/relink.py', 'wasm/xfce/vibeos-session-wasm/multicall.py', 'wasm/xfce/vibeos-session-wasm/rootfs.py', 'wasm/xfce/vibeos-session-wasm/gdbus-no-fd-passing.c', 'wasm/xfce/vibeos-session-wasm/gio-dir-monitor.c', 'wasm/xfce/vibeos-session-wasm/xfconfd-ready.c', 'wasm/xfce/vibeos-session-wasm/gtk-settings-sync-loader.c', 'wasm/xfce/vibeos-session-wasm/xfwm4.c', 'wasm/xfce/vibeos-session-wasm/window-icon.c', 'wasm/xfce/vibeos-session-wasm/icon-data.mjs', 'wasm/xfce/vibeos-session-wasm/tango-sizes.mjs', 'wasm/xfce/patches/xfconf-4.21.2-cache-prefetched-misses.patch', 'wasm/xfce/dbus-wasm/dbus-wasm-bus-worker.mjs', 'wasm/xfce/dbus-wasm/dbus-wire.mjs', 'wasm/xfce/dbus-wasm/gdbus-daemon.mjs', 'wasm/xfce/dbus-wasm/dbus-js-client.mjs', 'wasm/xfce/dbus-wasm/dbus-activation.mjs', 'wasm/xfce/dbus-wasm/dbus-system.mjs', 'wasm/xfce/dbus-wasm/dbus-fd-grants.mjs', 'wasm/xfce/dbus-wasm/udisks2-service.mjs', 'wasm/xfce/dbus-wasm/dbus-helpers.mjs', 'wasm/xfce/dbus-wasm/services/org.freedesktop.FileManager1.service', 'wasm/xfce/dbus-wasm/services/org.freedesktop.Notifications.service', 'wasm/xfce/dbus-wasm/services/org.xfce.FileManager.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Notifyd.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Thunar.service', 'wasm/xfce/dbus-wasm/services/org.xfce.Xfconf.service', ...kernelProc, ...kernelWww, 'wasm/xfce/vibeos-session-wasm/rootfs/etc/passwd', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/group', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/profile', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/os-release', 'wasm/xfce/fastfetch-wasm/build-fastfetch-wasm.sh', 'wasm/xfce/fastfetch-wasm/patches/fastfetch-2.71.0-vibeos.patch', 'wasm/xfce/vibeos-session-wasm/rootfs/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml']]),
 		overrides: { ...freetypeGpl, ...glibSession, 'shared-mime-info': { name: 'shared-mime-info database (in rootfs.data)' } },
 		components: union([...parts.map((e) => e.components), ['fastfetch', 'xfwm4', 'xfce4-taskmanager', 'xfce4-settings', 'garcon', 'arc-theme', 'adwaita-icon-theme', 'thunar-volman-icons', 'tumbler-icons']]),
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
 		files: [
 			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
+			['broadway-display-page.js', 'DOM and input host for the Broadway display worker'],
+			['broadway-display-worker.js', 'Broadway daemon and OffscreenCanvas renderer in a dedicated worker'],
+			['kernel-worker.mjs', 'Worker-owned process kernel runtime'],
+			['kernel-page.mjs', 'Page facade and host services for the process kernel Worker'],
+			['kernel-host-rpc.mjs', 'Kernel and host control RPC'],
+			['kernel-worker-broker.mjs', 'Page-owned process and pthread Worker creation'],
+			['kernel-ice-rpc.mjs', 'Native session ICE listener RPC'],
 			['vibeos-session.mjs', 'vibeOS session page: the root file system, the kernel\'s file system (IndexedDB home), the bus, the kernel, xfconfd, xfce4-notifyd and window.vibeosSession'],
 			['programs.json', 'the program table of the kernel'],
 			['rootfs.data', 'the read-only root file system of every process: fonts, icons, themes, GSettings schemas, the programs\' data files, /etc and /etc/skel'],
@@ -820,6 +831,14 @@ const runtimes = [
 			...broadwayFiles,
 			['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus bus module (bus router, the bus Worker)'],
 			['dbus-wasm-bus-worker.mjs', 'vibeOS Worker that runs the session bus off the page'],
+			['dbus-wire.mjs', 'D-Bus wire codec for the JavaScript session bus'],
+			['gdbus-daemon.mjs', 'JavaScript port of GLib GDBusDaemon (LGPL-2.1-or-later)'],
+			['dbus-js-client.mjs', 'JavaScript D-Bus peer'],
+			['dbus-activation.mjs', 'Guest D-Bus service file parser'],
+			['dbus-system.mjs', 'Session-owned system bus and authenticated FD grants'],
+			['dbus-fd-grants.mjs', 'Sender-scoped guest open description leases'],
+			['udisks2-service.mjs', 'UDisks2 adapter for the session block registry'],
+			['dbus-helpers.mjs', 'JavaScript D-Bus-only helper programs with wasm fallback'],
 			['gdbus-wasm-bus.mjs', 'Emscripten loader for gdbus-wasm-bus.wasm'],
 			['gdbus-wasm-bus.wasm', 'GLib GDBusDaemon as the session bus (wasm:bus=session)'],
 			...shared.flatMap(([name, role]) => [[`${name}.js`, `Emscripten loader for ${name}.wasm`], [`${name}.wasm`, role]]),
@@ -990,20 +1009,42 @@ const stage = (spec) => {
 	if(!existsSync(www))return skip(`${spec.www} does not exist`);
 	// a build still in development publishes a document when it is done
 	if(spec.finished && !existsSync(join(root, spec.finished)))return skip(`in development, staged once ${spec.finished} exists`);
-	const missingRuntime = spec.files.map(([name]) => join(www, name)).filter((path) => !existsSync(path) || statSync(path).size === 0);
+	// Native port peers use these modules with either bus implementation.
+	// Stage from the tracked sources, at the same paths as the JS bus, so
+	// the shared client is available without rebuilding the session wasm.
+	const peerFiles = spec.id === 'session' ? new Map([
+		['dbus-js-client.mjs', 'JavaScript D-Bus peer'],
+		['dbus-wire.mjs', 'D-Bus wire codec'],
+	]) : new Map();
+	const peerPath = name => join(root, 'wasm/xfce/dbus-wasm', name);
+	const runtimePath = name => peerFiles.has(name) ? peerPath(name) : join(www, name);
+	const missingRuntime = [...spec.files.map(([name]) => runtimePath(name)), ...[...peerFiles.keys()].map(peerPath)].filter((path) => !existsSync(path) || statSync(path).size === 0);
 	if(missingRuntime.length)return busy(`missing ${missingRuntime.map(display).join(', ')}`);
+	// session processes link the file descriptor JS library into each factory.
+	// a page-only rebuild cannot update that ABI, even when its manifest lists
+	// the current library source. reject mixed pre-device-ABI binaries.
+	if(spec.id === 'session'){
+		const processModules = spec.modules.filter((name) => name !== 'broadwayd.wasm' && name !== 'gdbus-wasm-bus.wasm');
+		const stale = processModules.map((name) => name.replace(/\.wasm$/, '.js')).filter((name) =>
+			!readFileSync(join(www, name), 'utf8').includes('proc.kfs.devices'));
+		if(stale.length){
+			process.exitCode = 1;
+			return `stage-native: ERROR ${spec.label}: stale process device ABI in ${stale.join(', ')}. Relink with bash wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh --stage=3 before staging.`;
+		}
+	}
 	const components = spec.components.map((id) => ({ id, ...componentTable[id], ...spec.overrides?.[id] }));
 	const missingLicense = components.flatMap((e) => e.texts.map(([from]) => from)).filter((path) => !existsSync(path));
 	if(missingLicense.length)return skip(`license text not found: ${missingLicense.map(display).join(', ')}`);
 	// optional files are staged when the build has them (layouts in transition)
 	const present = (spec.optional ?? []).filter(([name]) => existsSync(join(www, name)) && statSync(join(www, name)).size > 0);
-	const files = [...spec.files, ...present];
-	const known = new Set([...files.map(([name]) => name), ...(spec.optional ?? []).map(([name]) => name), ...spec.ignore]);
+	const files = [...spec.files, ...present].filter(([name]) => !peerFiles.has(name));
+	const checkedFiles = [...files, ...peerFiles];
+	const known = new Set([...checkedFiles.map(([name]) => name), ...(spec.optional ?? []).map(([name]) => name), ...spec.ignore]);
 	// a staged module that imports a sibling the runtime does not stage loads
 	// nothing on the site (check-production assets.references): stop the build here
-	const staged = new Set(files.map(([name]) => name));
-	const unresolved = files.filter(([name]) => /\.m?js$/.test(name)).flatMap(([name]) =>
-		[...readFileSync(join(www, name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/([^'"?#]+)['"]/g)].map((m) => m[1]).filter((dep) => !staged.has(dep)).map((dep) => `${name} imports ./${dep}`));
+	const staged = new Set(checkedFiles.map(([name]) => name));
+	const unresolved = checkedFiles.filter(([name]) => /\.m?js$/.test(name)).flatMap(([name]) =>
+		[...readFileSync(runtimePath(name), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/([^'"?#]+)['"]/g)].map((m) => m[1]).filter((dep) => !staged.has(dep)).map((dep) => `${name} imports ./${dep}`));
 	if(unresolved.length){
 		process.exitCode = 1;
 		return `stage-native: ERROR ${spec.label}: ${[...new Set(unresolved)].join(', ')}, which the runtime does not stage. List it in the runtime's files in ${self}.`;
@@ -1011,11 +1052,82 @@ const stage = (spec) => {
 	const unlisted = readdirSync(www).filter((name) => !known.has(name));
 	if(unlisted.length)console.log(`stage-native: ${spec.www} has files the ${spec.id} runtime does not list, not staged: ${unlisted.join(', ')}`);
 
-	const chain = [...spec.scripts, self].map((path) => resolve(root, path));
+	// Native JS ports share one shell Worker. Bundle only the descriptors in
+	// this checkout, without pulling in another port's private worktree.
+	// Vite is already part of the Astro build; no added dependency.
+	const portFiles = [...peerFiles].map(([name, role]) => ({
+		path: name, from: peerPath(name), role, builtBy: self, source: display(peerPath(name)),
+	})), portSources = [];
+	if(spec.id === 'session' && existsSync(join(root, 'src/vgtk/platform/worker.ts'))) {
+		const workerOutput = join(root, '.parity/vgtk-stage/worker');
+		const bundle = `
+			import {build} from 'vite';
+			await build({configFile:false,publicDir:false,logLevel:'error',build:{
+				outDir:process.argv[1],emptyOutDir:true,copyPublicDir:false,target:'es2022',
+				lib:{entry:'src/vgtk/platform/worker.ts',formats:['es'],fileName:()=> 'native-port-worker.mjs'},
+				rollupOptions:{output:{inlineDynamicImports:true}},sourcemap:false,
+			}});
+		`;
+		try {
+			execFileSync(process.execPath, ['--input-type=module', '-e', bundle, workerOutput], {cwd:root,stdio:'inherit'});
+			if(!existsSync(join(workerOutput, 'native-port-worker.mjs')))throw Error('native port worker missing');
+			for(const name of readdirSync(workerOutput).sort()) {
+				const from = join(workerOutput, name);
+				if(!statSync(from).isFile())throw Error('Unexpected native port bundle directory: '+name);
+				portFiles.push({path:name,from,role:'native shell Worker bundle',builtBy:self,source:'src/vgtk/platform/worker.ts'});
+			}
+			// GTK registers this exact GStaticResource before loading a named
+			// theme. The on-disk Adwaita stylesheet is intentionally empty.
+			const gtkResourceC = join(gtkBuild, 'gtk-build/gtk/gtkresources.c');
+			if(existsSync(gtkResourceC)) {
+				const generated = readFileSync(gtkResourceC, 'utf8');
+				const match = /data\[(\d+)\][^\n]*_gtk_resource_data\s*=\s*\{([\s\S]*?)\s*\};/.exec(generated);
+				if(!match)throw Error('Unknown generated GTK resource format');
+				const octets = [...match[2].matchAll(/\\([0-7]{3})/g)].map(m=>parseInt(m[1],8));
+				if(octets.length!==Number(match[1])-1)throw Error('GTK resource size mismatch');
+				const archive=Buffer.from(octets);
+				if(archive.subarray(0,8).toString()!=='GVariant')throw Error('GTK resource header mismatch');
+				const from=join(workerOutput,'native-gtk.gresource');
+				writeFileSync(from,archive);
+				portFiles.push({path:'native-gtk.gresource',from,role:'GTK built-in resource archive',builtBy:self,source:'GTK 3.24.53 generated gtk/gtkresources.c sha256='+sha256(gtkResourceC)});
+			}
+			// This library is built from notifyd's pinned SQLite source by the
+			// integration owner. Stage both files or neither; an absent engine
+			// rejects the opt-in notifyd startup, not the default wasm session.
+			const sqliteDir = join(root, '.parity/notifyd-sqlite');
+			const sqliteNames = ['notifyd-sqlite.mjs','notifyd-sqlite.wasm'];
+			if(sqliteNames.every(name=>existsSync(join(sqliteDir,name))&&statSync(join(sqliteDir,name)).size>0)) {
+				for(const name of sqliteNames)portFiles.push({path:name,from:join(sqliteDir,name),role:'notifyd SQLite engine',builtBy:'src/xfce/notifyd/build-sqlite.sh',source:name});
+			}
+			// Link-only from the same guest Pango/Cairo/Fontconfig archives.
+			// Stage the loader and its exact module together, never a host font
+			// rasterizer or a partial pair.
+			const textDir=join(root,'.parity/vgtk-text');
+			const textNames=['native-text-rasterizer.mjs','native-text-rasterizer.wasm'];
+			if(textNames.every(name=>existsSync(join(textDir,name))&&statSync(join(textDir,name)).size>0)){
+				for(const name of textNames)portFiles.push({path:name,from:join(textDir,name),role:'guest Pango Cairo text rasterizer',builtBy:'src/vgtk/theme/buildTextRasterizer.sh',source:'src/vgtk/theme/textRasterizer.c'});
+			}
+			const collect = directory => {
+				if(!existsSync(directory))return;
+				for(const name of readdirSync(directory).sort()) {
+					const path=join(directory,name);
+					if(statSync(path).isDirectory()){if(name!=='tests')collect(path);}
+					else if(/\.(?:ts|mjs|mts|c|h|sh)$/.test(name)||/^(?:COPYING|LICENSE|.*\.LICENSE)$/.test(name))
+						portSources.push(relative(root,path));
+				}
+			};
+			collect(join(root,'src/vgtk'));
+			collect(join(root,'src/xfce'));
+		} catch(error) {
+			process.exitCode=1;
+			return `stage-native: ERROR native port worker: ${error.message}`;
+		}
+	}
+	const chain = [...new Set([...spec.scripts, ...[...peerFiles.keys()].map(peerPath), ...portSources, self].map((path) => resolve(root, path)))];
 	const missingScripts = chain.filter((path) => !existsSync(path));
 	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
 	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
-	const outputs = files.map(([name, role]) => ({ path: name, from: join(www, name), role, builtBy: spec.build[spec.build.length - 1], source: name }));
+	const outputs = [...files.map(([name, role]) => ({ path: name, from: join(www, name), role, builtBy: spec.build[spec.build.length - 1], source: name })), ...portFiles];
 	for(const component of components){
 		component.commit ??= gitCommit(component.git);
 		for(const [from, as] of component.texts){
