@@ -258,3 +258,40 @@ allocation or reference-coordinate override. Not an exact parity pass.
 Evidence: integration .parity/notifyd-58cdc75-centered/summary.json.
 See PORT_STATUS.md for the four-cell cold popup and native fallback
 anchor results, including the failed warmed reference restart.
+
+## Green integration base a8e483fe (2026-11-26)
+
+Owner merge c317b779 includes a8e483fe3d9b45070033b5d9318537b75e33ff51.
+Private site 212a31ccc78f012e was built from that checkout, with existing
+session binaries, scoped Pango and SQLite assets; no WASM build. Strict
+notifyd and DOM TypeScript pass; 42/42 notifyd Node tests.
+
+| Page | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| General | 49379 | 185624 | 35488 | 140159 |
+| Appearance | 89645 | 336097 | 77738 | 303112 |
+| Applications | 28883 | 104657 | 21059 | 77826 |
+| Log | 45397 | 169851 | 37739 | 143107 |
+
+All 16 fail exact, but all 16 improved over 5a8389e. The actual client
+is now 730x600 at (147,84) in every cell, versus frozen (147,99).
+No missing client geometry. Application scroller 690x445 (reference
+690x443), Log scroller 690x307 (reference 690x305). White viewport
+paint fixed. General combos 339x34, switches 46x24 (reference 50x26).
+Tabs are 532px wide vs 484px, action buttons 100px vs 85px.
+Frame-local titlebar residual 33/109/27/108. General label band
+6377/16820/5025/16657, Appearance 12076/34009/11558/35587; General
+combo band 20898/83320/15731/63585, Appearance 20218/79426/13199/57500;
+General switch band 3582/15051/4434/16710. The bands include allocation
+displacement, not pure text raster differences. All counts use exact
+RGBA pixel comparisons, with no tolerance, masks or scaling.
+Full evidence: .parity/notifyd-a8e483fe-settings/{summary,regions}.json
+and all pair crops/diffs/screenshots. Shared blockers relayed through
+lil xan: -15 Y (xfwm), switches, stack switcher, scroller height,
+button box, combo and text paint (vGTK). Popup cold reference remains
+the named offscreen oracle defect in PORT_STATUS.md; no popup recapture
+in this settings matrix.
+
+Owner a8f0c93b uses real GtkListBox placeholders, separate loading row
+and GtkToolButtons (GTK 3 default BOTH_HORIZ). Chromium 1x isolated
+fixture passes 36/36 checks. No local allocation patch.
