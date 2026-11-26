@@ -34,6 +34,16 @@ export function measureHomogeneousBoxes(clone:HTMLElement,axis:'width'|'height')
 		box.style[auto]='minmax('+Math.ceil(Math.max(0,...tracks))+'px,1fr)';
 	}
 }
+// gtk_window_compute_configure_request_size: explicit default/resize
+// size overrides the guessed size on each axis, then minimum constraints
+// are enforced. The descriptor is only a fallback when unspecified.
+export function measureInitialClient(element:HTMLElement,width=-1,height=-1):{width:number;height:number}{
+	const requested=(value:string|undefined,fallback:number)=>{
+		const n=Number(value);
+		return Number.isFinite(n)&&n>0?n:fallback;
+	};
+	return measureNaturalClient(element,requested(element.dataset.vgtkDefaultWidth,width),requested(element.dataset.vgtkDefaultHeight,height));
+}
 export function measureNaturalClient(element:HTMLElement,width=-1,height=-1):{width:number;height:number}{
 	syncDialogInsets(element);refreshPangoNaturalSize(element);
 	const clone=element.cloneNode(true) as HTMLElement;

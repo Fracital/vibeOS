@@ -15,7 +15,7 @@ window.addEventListener('unhandledrejection', event => {
 <script type="module">
 import {applyThemeScope} from '/compiled/theme/scope';
 import {
-	ThemeEngine, measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
+	ThemeEngine, measureNaturalClient, measureInitialClient, GtkWindow, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
 	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
@@ -602,6 +602,22 @@ try {
 	const naturalSize=measureNaturalClient(naturalDialog.element,300,-1);
 	assert(naturalSize.width===300&&naturalSize.height>0&&naturalSize.height<300,'natural transient client height measured');
 	naturalDialog.destroy();
+	const explicitWindow=new GtkWindow({visible:true,'default-width':813});
+	const explicitBox=new GtkBox({visible:true,orientation:'vertical'});
+	explicitBox.element.style.width='100%';explicitBox.element.style.height='100%';
+	explicitWindow.add(explicitBox);root.append(explicitWindow.element);
+	explicitWindow.element.style.width='100%';explicitWindow.element.style.height='100%';
+	let explicitSize=measureInitialClient(explicitWindow.element,300,175);
+	assert(explicitSize.width===813&&explicitSize.height===175,'initial default width overrides descriptor, unspecified height retains descriptor');
+	explicitWindow.resize(813,483);
+	explicitWindow.element.style.width='100%';explicitWindow.element.style.height='100%';
+	explicitSize=measureInitialClient(explicitWindow.element,300,175);
+	assert(explicitSize.width===813&&explicitSize.height===483,'pre-map resize survives host percentage allocation styles');
+	explicitWindow.setProperty('default-width',-1);explicitWindow.setProperty('default-height',-1);
+	explicitSize=measureInitialClient(explicitWindow.element,300,175);
+	assert(explicitSize.width===300&&explicitSize.height===175,'cleared default returns to descriptor');
+	explicitWindow.destroy();
+
 	const msgDialog=new GtkMessageDialog({text:'Question',buttons:'yes-no',modal:true,visible:true});
 	root.append(msgDialog.element);msgDialog.present();
 	assert(msgDialog.getMessageArea().getChildren()[1].getProperty('visible')===false,'message secondary initially hidden');

@@ -33,6 +33,12 @@ export class GtkWindow extends GtkBin {
 		const width = this.getProperty<number>('default-width'), height = this.getProperty<number>('default-height');
 		this.element.style.width = width >= 0 ? width + 'px' : '';
 		this.element.style.height = height >= 0 ? height + 'px' : '';
+		// Preserve GTK's explicit default client request even after the
+		// desktop host replaces the allocation styles with percentages.
+		for(const [key,value] of [['vgtkDefaultWidth',width],['vgtkDefaultHeight',height]] as const){
+			if(Number.isFinite(value)&&value>0)this.element.dataset[key]=String(value);
+			else delete this.element.dataset[key];
+		}
 		this.element.classList.toggle('csd', Boolean(this.getProperty('decorated')));
 		this.element.style.setProperty('--vgtk-window-border-width',this.getBorderWidth()+'px');
 		// An explicit widget property overrides the view's default position hint.

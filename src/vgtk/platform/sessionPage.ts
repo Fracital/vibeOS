@@ -15,7 +15,7 @@ import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
 import {floorCenteredPopup} from './popupPlacement';
-import { measureNaturalClient } from '../widgets/requisition';
+import { measureNaturalClient,measureInitialClient } from '../widgets/requisition';
 import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { DisplayHost } from '../display';
@@ -140,7 +140,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!request||!win)return;
 		const child=[...view.root.children].find((node):node is HTMLElement=>node instanceof HTMLElement&&node.matches('[data-vgtk]')&&!node.hidden);
 		if(!child)return;
-		const size=measureNaturalClient(child,request.width??-1,request.height??-1);
+		const size=measureInitialClient(child,request.width??-1,request.height??-1);
 		view.initialRequisition=undefined;
 		const position=(child.dataset.vgtkWindowPosition as GtkWindowPosition|undefined)??request.position;
 		resizeClient(win,size.width,size.height,true,mapPosition(position,size.width,size.height,request.parent));
