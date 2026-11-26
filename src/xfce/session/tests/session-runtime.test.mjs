@@ -33,7 +33,12 @@ async function setup() {
 		fs: {
 			async mkdir() {},
 			async readDir() { return []; },
-			async readFile(path) { return files.get(path); },
+			async readFile(path) {
+				if(files.has(path))return files.get(path);
+				if(path==='/etc/passwd')return new TextEncoder().encode('guest:x:1000:1000:Guest:/home/guest:/bin/sh\n');
+				if(path==='/etc/group')return new TextEncoder().encode('users:x:1000:\n');
+				throw Error('ENOENT');
+			},
 			async writeFileAtomic(path, bytes) { files.set(path, bytes); },
 			async unlink(path) { files.delete(path); kernel.page('unlink',path); },
 		},
@@ -114,4 +119,32 @@ test('init_display installs authority, listener, then environment and releases t
 		await assert.rejects(initDisplay({...host,installSessionEnvironment:async()=>{throw Error('environment failed');}},new SmLayer(manager),fs,options),/environment failed/);
 		assert.deepEqual(events,['write','listen','unlisten','unlink']);
 	}finally{manager.dispose();}
+});
+
+test('runtime honors guest kiosk SaveSession and PromptOnLogout', async()=>{
+	for(const denied of [true,false]){
+		const f=await setup();
+		f.settings.set('/general/PromptOnLogout',false);
+		f.settings.set('/general/SaveOnExit',true);
+		if(denied)f.files.set('/etc/xdg/xfce4/kiosk/kioskrc',new TextEncoder().encode('[xfce4-session]\nSaveSession=NONE\n'));
+		const handle=await startSession(f.host,f.ctx);
+		try{
+			await f.ctx.services.session.invoke('logout');
+			assert.ok(!f.calls.includes('open'));
+			assert.ok(f.calls.includes('logout'));
+			assert.equal([...f.files.keys()].some(p=>p.includes('/sessions/xfce4-session-')),!denied);
+		}finally{await handle.dispose();}
+	}
+});
+
+
+test('explicit unsupported guest restart completes manager cleanup and reports frozen fallback failure',async()=>{
+	const f=await setup();
+	const handle=await startSession(f.host,f.ctx);
+	try{
+		await assert.rejects(handle.launch(['/usr/bin/xfce4-session-logout','--reboot']),/Failed to restart/);
+		assert.ok(f.calls.includes('ReleaseName'));
+		assert.ok(!f.calls.includes('restart'));
+		assert.equal(f.env,undefined);
+	}finally{await handle.dispose();}
 });

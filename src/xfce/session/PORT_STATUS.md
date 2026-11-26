@@ -4,6 +4,8 @@ Upstream: xfce4-session f6e8535b, iceauth 1.0.11, libICE 1.1.2,
 libSM 1.2.6. This is the function inventory, not a release declaration.
 DONE means a concrete function translation exists for the browser path;
 NOT DONE means missing, incomplete, or a remaining upstream path.
+EXCLUDED means the frozen target omits a platform path at compile time or
+its backend is inactive in that guest; it is not counted as a translation.
 Even DONE functions require full real-session acceptance. No fixture is
 a pixel-parity result. C allocation, GObject and pointer operations may
 map to JS lifetime/value operations; compiled-out platform branches must
@@ -81,7 +83,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 293 translated browser paths, 112 not done.
+Inventory: 405 functions, 327 translated browser paths, 36 excluded, 42 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -208,8 +210,8 @@ Keyring lifetime-FD/output/PID algorithm translated and unit tested in xfsm-comp
 - [ ] `child_setup` (NOT DONE)
 - [ ] `gnome_keyring_daemon_startup` (NOT DONE)
 - [ ] `gnome_keyring_daemon_shutdown` (NOT DONE)
-- [ ] `xfsm_compat_gnome_smproxy_startup` (NOT DONE)
-- [ ] `xfsm_compat_gnome_smproxy_shutdown` (NOT DONE)
+- [x] `xfsm_compat_gnome_smproxy_startup` (EXCLUDED: compile-time)
+- [x] `xfsm_compat_gnome_smproxy_shutdown` (EXCLUDED: compile-time)
 - [ ] `xfsm_compat_gnome_startup` (NOT DONE)
 - [ ] `xfsm_compat_gnome_shutdown` (NOT DONE)
 
@@ -242,9 +244,9 @@ D-Bus error domain, enum and reply strings translated to JS; real bus tests cove
 
 X11-only code. Frozen build.ninja has ENABLE_BROADWAY/ENABLE_XSMP, no ENABLE_X11 and no xfsm-fadeout.c object. Not counted as translated.
 
-- [ ] `xfsm_x11_fadeout_new_window` (NOT DONE)
-- [ ] `xfsm_fadeout_new` (NOT DONE)
-- [ ] `xfsm_fadeout_destroy` (NOT DONE)
+- [x] `xfsm_x11_fadeout_new_window` (EXCLUDED: compile-time)
+- [x] `xfsm_fadeout_new` (EXCLUDED: compile-time)
+- [x] `xfsm_fadeout_destroy` (EXCLUDED: compile-time)
 
 ### xfce4-session/xfsm-global.c
 
@@ -303,21 +305,21 @@ xfsm-inhibitor.ts; one store per session shared with shutdown, verified unit tes
 
 X11-only legacy session paths. Frozen build.ninja has no ENABLE_LEGACY_SESSION_MANAGEMENT or xfsm-legacy.c object. Not counted as translated.
 
-- [ ] `sm_window_new` (NOT DONE)
-- [ ] `sm_window_free` (NOT DONE)
-- [ ] `sm_window_list_clear` (NOT DONE)
-- [ ] `sm_window_list_contains` (NOT DONE)
-- [ ] `wins_error_handler` (NOT DONE)
-- [ ] `has_xsmp_support` (NOT DONE)
-- [ ] `get_wmcommand` (NOT DONE)
-- [ ] `get_wmclientmachine` (NOT DONE)
-- [ ] `get_clientleader` (NOT DONE)
-- [ ] `xfsm_legacy_perform_session_save` (NOT DONE)
-- [ ] `xfsm_legacy_store_session` (NOT DONE)
-- [ ] `xfsm_legacy_load_session` (NOT DONE)
-- [ ] `xfsm_legacy_init` (NOT DONE)
-- [ ] `xfsm_legacy_startup` (NOT DONE)
-- [ ] `xfsm_legacy_shutdown` (NOT DONE)
+- [x] `sm_window_new` (EXCLUDED: compile-time)
+- [x] `sm_window_free` (EXCLUDED: compile-time)
+- [x] `sm_window_list_clear` (EXCLUDED: compile-time)
+- [x] `sm_window_list_contains` (EXCLUDED: compile-time)
+- [x] `wins_error_handler` (EXCLUDED: compile-time)
+- [x] `has_xsmp_support` (EXCLUDED: compile-time)
+- [x] `get_wmcommand` (EXCLUDED: compile-time)
+- [x] `get_wmclientmachine` (EXCLUDED: compile-time)
+- [x] `get_clientleader` (EXCLUDED: compile-time)
+- [x] `xfsm_legacy_perform_session_save` (EXCLUDED: compile-time)
+- [x] `xfsm_legacy_store_session` (EXCLUDED: compile-time)
+- [x] `xfsm_legacy_load_session` (EXCLUDED: compile-time)
+- [x] `xfsm_legacy_init` (EXCLUDED: compile-time)
+- [x] `xfsm_legacy_startup` (EXCLUDED: compile-time)
+- [x] `xfsm_legacy_shutdown` (EXCLUDED: compile-time)
 
 ### xfce4-session/xfsm-logout-dialog.c
 
@@ -365,7 +367,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_start_interact` (DONE)
 - [x] `xfsm_manager_interact` (DONE)
 - [x] `xfsm_manager_interact_done` (DONE)
-- [ ] `xfsm_manager_save_yourself_global` (NOT DONE)
+- [x] `xfsm_manager_save_yourself_global` (DONE)
 - [x] `xfsm_manager_save_yourself` (DONE)
 - [x] `xfsm_manager_save_yourself_phase2` (DONE)
 - [x] `xfsm_manager_save_yourself_done` (DONE)
@@ -380,7 +382,7 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_save_timeout` (DONE)
 - [x] `xfsm_manager_start_client_save_timeout` (DONE)
 - [x] `xfsm_manager_cancel_client_save_timeout` (DONE)
-- [ ] `xfsm_manager_store_session` (NOT DONE)
+- [x] `xfsm_manager_store_session` (DONE)
 - [x] `xfsm_manager_get_shutdown_type` (DONE)
 - [x] `xfsm_manager_get_state` (DONE)
 - [x] `xfsm_manager_get_queue` (DONE)
@@ -422,19 +424,37 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_dbus_register_client2` (DONE)
 - [x] `xfsm_manager_dbus_unregister_client` (DONE)
 
+### Frozen-target backend evidence
+
+The upstream oracle compile_commands.json at
+.parity/xfce-session-wasm/build/compile_commands.json contains ENABLE_BROADWAY
+and ENABLE_XSMP for xfsm-shutdown-fallback.c, but no HAVE_POLKIT or
+BACKEND_TYPE_* define. BSD and Linux-specific sleep probes are compiled out.
+ref-aefc3ef/native/session/rootfs.json has no /run/systemd/seats, no
+PackageKit/ConsoleKit/logind service provider, no pm-is-supported, and no
+kioskrc. libxfce4util 4.21.0 compile_commands.json has
+KIOSKDIR=/etc/xdg/xfce4/kiosk and KIOSKDEF=ALL. vibeos-user.c fixes the
+guest UID, GID, and sole supplementary group to 1000. The native helper
+reads guest passwd/group and kiosk configuration, checks inhibitors,
+executes guest screen lock when configured, and returns the exact
+compiled fallback errors; no host power action is executed. PackageKit
+and positive ConsoleKit/logind paths are runtime-inactive, not literally
+preprocessor-excluded; per the 2026-11-26 oracle decision they must not
+be added via the separate JS system bus.
+
 ### xfce4-session/xfsm-packagekit.c
 
 No PackageKit guest service; actual absence behavior and conditional code must be verified.
 
-- [ ] `xfsm_packagekit_class_init` (NOT DONE)
-- [ ] `xfsm_packagekit_init` (NOT DONE)
-- [ ] `xfsm_packagekit_finalize` (NOT DONE)
-- [ ] `xfsm_packagekit_get_bool_property` (NOT DONE)
-- [ ] `xfsm_packagekit_trigger_update_action` (NOT DONE)
-- [ ] `xfsm_packagekit_get` (NOT DONE)
-- [ ] `xfsm_packagekit_has_update_prepared` (NOT DONE)
-- [ ] `xfsm_packagekit_try_trigger_shutdown` (NOT DONE)
-- [ ] `xfsm_packagekit_try_trigger_restart` (NOT DONE)
+- [x] `xfsm_packagekit_class_init` (EXCLUDED: reference inactive)
+- [x] `xfsm_packagekit_init` (EXCLUDED: reference inactive)
+- [x] `xfsm_packagekit_finalize` (EXCLUDED: reference inactive)
+- [x] `xfsm_packagekit_get_bool_property` (EXCLUDED: reference inactive)
+- [x] `xfsm_packagekit_trigger_update_action` (EXCLUDED: reference inactive)
+- [x] `xfsm_packagekit_get` (EXCLUDED: reference inactive)
+- [x] `xfsm_packagekit_has_update_prepared` (EXCLUDED: reference inactive)
+- [x] `xfsm_packagekit_try_trigger_shutdown` (EXCLUDED: reference inactive)
+- [x] `xfsm_packagekit_try_trigger_restart` (EXCLUDED: reference inactive)
 
 ### xfce4-session/xfsm-properties.c
 
@@ -470,50 +490,50 @@ xfsm-properties.ts and xfsm-key-file.ts; direct field mappings, typed value free
 
 No host power or privileged fallback calls; guest capability equivalence to wasm not yet verified.
 
-- [ ] `get_string_sysctl` (NOT DONE)
-- [ ] `freebsd_supports_sleep_state` (NOT DONE)
-- [ ] `linux_supports_sleep_state` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_user_is_operator` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_bsd_check_auth` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_check_auth_polkit` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_try_action` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_can_suspend` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_can_hibernate` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_can_hybrid_sleep` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_auth_shutdown` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_auth_restart` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_auth_suspend` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_auth_hibernate` (NOT DONE)
-- [ ] `xfsm_shutdown_fallback_auth_hybrid_sleep` (NOT DONE)
+- [x] `get_string_sysctl` (EXCLUDED: compile-time)
+- [x] `freebsd_supports_sleep_state` (EXCLUDED: compile-time)
+- [x] `linux_supports_sleep_state` (EXCLUDED: compile-time)
+- [x] `xfsm_shutdown_fallback_user_is_operator` (EXCLUDED: compile-time)
+- [x] `xfsm_shutdown_fallback_bsd_check_auth` (EXCLUDED: compile-time)
+- [x] `xfsm_shutdown_fallback_check_auth_polkit` (DONE)
+- [x] `xfsm_shutdown_fallback_try_action` (DONE)
+- [x] `xfsm_shutdown_fallback_can_suspend` (DONE)
+- [x] `xfsm_shutdown_fallback_can_hibernate` (DONE)
+- [x] `xfsm_shutdown_fallback_can_hybrid_sleep` (DONE)
+- [x] `xfsm_shutdown_fallback_auth_shutdown` (DONE)
+- [x] `xfsm_shutdown_fallback_auth_restart` (DONE)
+- [x] `xfsm_shutdown_fallback_auth_suspend` (DONE)
+- [x] `xfsm_shutdown_fallback_auth_hibernate` (DONE)
+- [x] `xfsm_shutdown_fallback_auth_hybrid_sleep` (DONE)
 
 ### xfce4-session/xfsm-shutdown.c
 
-session-actions.ts, session-runtime.ts, xfsm-inhibitor.ts; actual virtual capability/filter path; backend parity not established.
+xfsm-shutdown.ts, xfsm-shutdown-fallback.ts, session-runtime.ts: frozen guest fallback and kiosk/inhibitor policy, guest lock-before-sleep, explicit failed power request cleanup. Positive backends intentionally excluded by the oracle decision above.
 
-- [ ] `xfsm_shutdown_class_init` (NOT DONE)
-- [ ] `xfsm_shutdown_init` (NOT DONE)
-- [ ] `xfsm_shutdown_finalize` (NOT DONE)
-- [ ] `xfsm_shutdown_kiosk_can_shutdown` (NOT DONE)
-- [ ] `xfsm_shutdown_get` (NOT DONE)
-- [ ] `xfsm_shutdown_try_restart` (NOT DONE)
-- [ ] `xfsm_shutdown_try_shutdown` (NOT DONE)
-- [ ] `try_systemd_sleep_method` (NOT DONE)
-- [ ] `try_consolekit_sleep_method` (NOT DONE)
-- [ ] `lock_screen` (NOT DONE)
-- [ ] `xfsm_shutdown_try_suspend` (NOT DONE)
-- [ ] `xfsm_shutdown_try_hibernate` (NOT DONE)
-- [ ] `xfsm_shutdown_try_hybrid_sleep` (NOT DONE)
-- [ ] `xfsm_shutdown_try_switch_user` (NOT DONE)
-- [ ] `xfsm_shutdown_try_type` (NOT DONE)
-- [ ] `xfsm_shutdown_can_restart` (NOT DONE)
-- [ ] `xfsm_shutdown_can_shutdown` (NOT DONE)
-- [ ] `xfsm_shutdown_can_suspend` (NOT DONE)
-- [ ] `xfsm_shutdown_can_hibernate` (NOT DONE)
-- [ ] `xfsm_shutdown_can_hybrid_sleep` (NOT DONE)
-- [ ] `xfsm_shutdown_can_switch_user` (NOT DONE)
-- [ ] `xfsm_shutdown_can_save_session` (NOT DONE)
-- [ ] `xfsm_shutdown_can_logout` (NOT DONE)
-- [ ] `xfsm_shutdown_has_update_prepared` (NOT DONE)
+- [x] `xfsm_shutdown_class_init` (DONE)
+- [x] `xfsm_shutdown_init` (DONE)
+- [x] `xfsm_shutdown_finalize` (DONE)
+- [x] `xfsm_shutdown_kiosk_can_shutdown` (DONE)
+- [x] `xfsm_shutdown_get` (DONE)
+- [x] `xfsm_shutdown_try_restart` (DONE)
+- [x] `xfsm_shutdown_try_shutdown` (DONE)
+- [x] `try_systemd_sleep_method` (EXCLUDED: reference inactive)
+- [x] `try_consolekit_sleep_method` (EXCLUDED: reference inactive)
+- [x] `lock_screen` (DONE)
+- [x] `xfsm_shutdown_try_suspend` (DONE)
+- [x] `xfsm_shutdown_try_hibernate` (DONE)
+- [x] `xfsm_shutdown_try_hybrid_sleep` (DONE)
+- [x] `xfsm_shutdown_try_switch_user` (DONE)
+- [x] `xfsm_shutdown_try_type` (DONE)
+- [x] `xfsm_shutdown_can_restart` (DONE)
+- [x] `xfsm_shutdown_can_shutdown` (DONE)
+- [x] `xfsm_shutdown_can_suspend` (DONE)
+- [x] `xfsm_shutdown_can_hibernate` (DONE)
+- [x] `xfsm_shutdown_can_hybrid_sleep` (DONE)
+- [x] `xfsm_shutdown_can_switch_user` (DONE)
+- [x] `xfsm_shutdown_can_save_session` (DONE)
+- [x] `xfsm_shutdown_can_logout` (DONE)
+- [x] `xfsm_shutdown_has_update_prepared` (DONE)
 
 ### xfce4-session/xfsm-startup.c
 
