@@ -18,8 +18,9 @@ interface Invocation {
 	isatty(fd: number): boolean;
 	readonly signal: AbortSignal;
 	onSignal(handler:(signal:number)=>void):()=>void;
+	setSignalDisposition?(signal:number,disposition:'default'|'ignore'|'catch'):Promise<void>;
 }
-interface SessionCliServices extends PlatformServices {
+type SessionCliServices = Omit<PlatformServices, 'guestAuthorityFs'> & {
 	guestAuthorityFs?(pid:number): GuestAuthorityFs | Promise<GuestAuthorityFs>;
 	notifySessionCommandError?(pid:number,message:string,detail:string): Promise<void>;
 }
@@ -65,6 +66,7 @@ export const sessionCli = {
 		let code:number;
 		try {
 			if(command==='iceauth'){
+				for(const signal of [1,2,15])await invocation.setSignalDisposition?.(signal,'catch');
 				if(!services.guestAuthorityFs)throw Error('Native iceauth requires the guest authority filesystem');
 				const fs=await services.guestAuthorityFs(invocation.pid);
 				code=await runIceAuth(io,createIceAuthGuestServices(fs,invocation.pid));

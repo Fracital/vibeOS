@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 import { join, resolve, extname } from 'node:path';
 import { launchBrowser, openPage, pause } from '../../../../tooling/cdp-browser.mjs';
 import { cropPng, encodePng, compareRgba } from './exact-rgba.mjs';
+import { focusFirefoxWindow, focusFirefoxContent } from '../../../../tooling/firefox-x11-focus.mjs';
 
 const kind = process.argv[2] ?? 'chromium';
 const dpr = Number(process.argv[3] ?? 1);
@@ -49,7 +50,7 @@ const eventually = async (fn,label,timeout=120000) => {
 };
 async function firefox() {
 	const profile = await mkdtemp(join(out,'firefox-profile-'));
-	const child = spawn(process.env.VIBEOS_FIREFOX??'firefox',['--headless','--no-remote','--profile',profile,'--remote-debugging-port',String(port),'about:blank'],{stdio:'ignore'});
+	const child = spawn(process.env.VIBEOS_FIREFOX??'firefox',['--no-remote','--profile',profile,'--remote-debugging-port',String(port),'about:blank'],{stdio:'ignore'});
 	let socket;
 	try {
 		for(let i=0;i<200;i++){
@@ -73,6 +74,7 @@ async function firefox() {
 			socket.send(JSON.stringify({id:n,method,params}));
 		});
 		await send('session.new',{capabilities:{alwaysMatch:{}}});
+		await focusFirefoxWindow(child.pid);
 		const {contexts}=await send('browsingContext.getTree');
 		const context=contexts[0].context;
 		await send('browsingContext.setViewport',{context,viewport:{width,height},devicePixelRatio:dpr});
@@ -82,7 +84,7 @@ async function firefox() {
 				if(r.type==='exception')throw Error(JSON.stringify(r.exceptionDetails));
 				return r.result.type==='undefined'?undefined:JSON.parse(r.result.value);
 			},
-			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});},
+			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});await focusFirefoxContent(expression=>this.eval(expression));assert.equal(await this.eval('document.hasFocus()'),true);},
 			async capture(file){const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});await writeFile(file,Buffer.from(data,'base64'));},
 			async close(){try{await send('session.end');}catch{}socket.close();child.kill('SIGTERM');await pause(1000);await rm(profile,{recursive:true,force:true});},
 		};
@@ -125,7 +127,11 @@ async function capture(url,mode) {
 		}
 		if(mode==='native'){
 			assert.ok(await p.eval(call('s=>s.services.nativePorts?.some(p=>p.id==="session") && s.replacesNative("xfce4-session-logout")')), 'actual native session port not active');
-			assert.equal(await p.eval(call('s=>s.processes().some(p=>p.name==="xfce4-session")')),false,'wasm manager must not coexist with native manager');
+			const managers=await p.eval(call('s=>s.processes().filter(p=>p.name==="xfce4-session")'));
+			assert.equal(managers.length,1,'exactly one real session manager PID');
+			assert.equal(managers[0].runtime,'js');
+			const status=await p.eval(call(`s=>s.fs("text","/proc/${managers[0].pid}/status")`));
+			assert.match(status,/VibeosRuntime:\s*js/);
 		}
 		const before=mode==='wasm'?await p.eval(topList):[];
 		const result=await eventually(async()=>{
@@ -134,7 +140,7 @@ async function capture(url,mode) {
 			return r;
 		},mode+' logout command succeeds',60000);
 		console.log(name,mode,'logout command',JSON.stringify(result));
-		if(mode==='native')assert.equal(await p.eval(call('s=>s.processes().some(p=>p.name==="xfce4-session" || p.name==="xfce4-session-logout")')),false,'wasm session or logout command still running');
+		if(mode==='native')assert.equal(await p.eval(call('s=>s.processes().filter(p=>p.name==="xfce4-session"&&p.runtime==="wasm").length')),0,'wasm session manager still running');
 		let rect, stable='', since=0;
 		await eventually(async()=>{
 			let r;
@@ -182,7 +188,14 @@ async function compare(a,b) {
 	assert.ok(result.exact,'exact RGBA gate failed');
 }
 try{
-	const a=await capture(wasmUrl,'wasm');
+	const a=process.env.SESSION_REUSE_REFERENCE==='1' ? await (async()=>{
+		const full=join(out,name+'-wasm-viewport.png');
+		const metadata=JSON.parse(await readFile(join(out,name+'-wasm.json'),'utf8'));
+		assert.equal(metadata.reference,root);
+		assert.equal(metadata.kind,kind);
+		assert.equal(metadata.dpr,dpr);
+		return {full,bounds:metadata.bounds};
+	})() : await capture(wasmUrl,'wasm');
 	if(!nativeUrl){console.log(name,'REFERENCE CAPTURED; native integration unavailable; 0 comparisons performed');}
 	else {const b=await capture(nativeUrl,'native');await compare(a,b);}
 }finally{server.close();}

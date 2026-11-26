@@ -44,6 +44,8 @@ test('iceauth caught SIGINT, SIGHUP and SIGTERM abort edits and unlock without s
 		const kernel=new KernelFs({home:'/home/user'});await kernel.start();
 		const io=invocation(['iceauth','-f','auth','-v'],[],true);
 		let notify, release, listening=true, received=false;
+		const dispositions=[];
+		io.setSignalDisposition=async (number,disposition)=>dispositions.push([number,disposition]);
 		io.onSignal=cb=>{notify=cb;return ()=>{listening=false;};};
 		io.stdin=(async function*(){
 			yield new TextEncoder().encode('add ICE "" net MIT-MAGIC-COOKIE-1 00ff\n');
@@ -56,6 +58,7 @@ test('iceauth caught SIGINT, SIGHUP and SIGTERM abort edits and unlock without s
 		try {
 			assert.deepEqual(await result,{code:0});
 			assert.equal(listening,false);
+			assert.deepEqual(dispositions,[[1,'catch'],[2,'catch'],[15,'catch']]);
 			assert.equal(kernel.page('exists','/tmp/auth'),false);
 			assert.equal(kernel.page('exists','/tmp/auth-c'),false);
 			assert.equal(kernel.page('exists','/tmp/auth-l'),false);
