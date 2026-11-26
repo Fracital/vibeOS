@@ -40,6 +40,11 @@ export class GtkTreeViewColumn extends GObject {
 		super({ title: '', textColumn: 0, visible: true, sortable: false, reorderable: false, expand: false, xalign: 0, headerAlignment: 0, xpad: 2, ypad: 2, iconXpad: 0, iconYpad: 0, ...properties });
 	}
 }
+// gtk_cell_renderer_text_get_size uses a gint y_offset (truncation),
+// relative to the integer cell area, not a fractional flex center.
+export function treeCellYOffset(areaHeight:number,rendererHeight:number,alignment=0.5):number{
+	return Math.max(0,Math.trunc((areaHeight-rendererHeight)*Math.max(0,Math.min(1,alignment))));
+}
 export class GtkTreeView extends GtkWidget {
 	private readonly table: HTMLTableElement;
 	private readonly head: HTMLTableSectionElement;
@@ -86,6 +91,7 @@ export class GtkTreeView extends GtkWidget {
 		this.allocationObserver.observe(this.head);
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
 		this.body = this.table.createTBody();
+		this.allocationObserver.observe(this.body);
 		this.element.append(this.table);
 		this.element.tabIndex = 0;
 		this.element.setAttribute('role', 'treegrid');
@@ -280,6 +286,7 @@ export class GtkTreeView extends GtkWidget {
 						}
 					}
 					const contents = document.createElement('div');
+					contents.dataset.vgtkTreeCellContents='';
 					contents.style.display = 'flex';
 					contents.style.alignItems = 'center';
 					contents.style.justifyContent = Number(column.getProperty('xalign')) >= 0.5 ? 'flex-end' : 'flex-start';
@@ -425,6 +432,7 @@ export class GtkTreeView extends GtkWidget {
 			if(r.visible===false||r.visibleColumn!==undefined&&!model.get(iter,r.visibleColumn))continue;
 			const node=document.createElement(r.kind==='pixbuf'?'img':'span');
 			node.dataset.vgtkRendererSlot=String(id);
+			node.dataset.vgtkCellYalign=String(r.yalign??0.5);
 			node.dataset.vgtkRendererExpand=String(expand);
 			node.style.boxSizing='content-box';node.style.flex=expand?'1 1 auto':'0 0 auto';node.style.minWidth='0';
 			const px=Math.max(0,r.xpad??(r.kind==='text'?2:0)),py=Math.max(0,r.ypad??(r.kind==='text'?2:0));
@@ -610,6 +618,7 @@ export class GtkTreeView extends GtkWidget {
 		const total=widths.reduce((sum,width)=>sum+width,0)+'px';
 		if(this.table.style.width!==total)this.table.style.width=total;
 		this.allocatePackedCells(widths);
+		this.allocateRowRenderers();
 		this.allocateHeaderLabels();
 	}
 	// gtk_tree_view_column_create_button packs GtkAlignment with
@@ -639,6 +648,32 @@ export class GtkTreeView extends GtkWidget {
 			if(label.style.height!==height)label.style.height=height;
 			const top=(Math.floor(contentTop+Math.max(0,available-natural)/2)-slot.getBoundingClientRect().top)+'px';
 			if(label.style.top!==top)label.style.top=top;
+		}
+	}
+	// GtkTreeView gives each renderer the row cell area minus the CSS
+	// separator. Align the renderer's padded requisition in that area.
+	// Relative positioning preserves the browser's intrinsic row sizing,
+	// while removing its fractional flex/table centering.
+	private allocateRowRenderers():void{
+		const changes:{node:HTMLElement;top:string}[]=[];
+		for(const row of this.body.rows)for(const cell of row.cells){
+			const contents=cell.querySelector<HTMLElement>(':scope > [data-vgtk-tree-cell-contents]');
+			if(!contents)continue;
+			const r=cell.getBoundingClientRect(),style=getComputedStyle(cell);
+			const leading=(parseFloat(style.paddingTop)||0)+(parseFloat(style.borderTopWidth)||0);
+			const trailing=(parseFloat(style.paddingBottom)||0)+(parseFloat(style.borderBottomWidth)||0);
+			const areaHeight=Math.max(0,Math.floor(r.height-leading-trailing));
+			for(const child of contents.children){
+				if(!(child instanceof HTMLElement))continue;
+				const rect=child.getBoundingClientRect();
+				const unshiftedTop=rect.top-(parseFloat(child.style.top)||0);
+				const target=r.top+leading+treeCellYOffset(areaHeight,Math.ceil(rect.height),Number(child.dataset.vgtkCellYalign??0.5));
+				changes.push({node:child,top:(target-unshiftedTop)+'px'});
+			}
+		}
+		for(const {node,top} of changes){
+			if(node.style.position!=='relative')node.style.position='relative';
+			if(node.style.top!==top)node.style.top=top;
 		}
 	}
 	private allocatePackedCells(widths:readonly number[]):void{
