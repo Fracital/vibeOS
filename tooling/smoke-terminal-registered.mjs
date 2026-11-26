@@ -30,7 +30,7 @@ const frame='document.querySelector("iframe.vo-native-session-frame")?.contentWi
 let tab,ff,chrome,phase='boot';
 const session=body=>tab.eval(`(async()=>{const w=${frame},s=w?.vibeosSession;if(!s)return null;${body}})()`);
 const wait=async(fn,label,ms=20000)=>{let last;const until=Date.now()+ms;while(Date.now()<until){try{last=await fn();if(last)return last;}catch(e){last=String(e);}await pause(100);}throw Error(label+': '+JSON.stringify(last));};
-const rect=()=>tab.eval(`(()=>{const e=document.querySelector('.vo-window[data-app-id="native-terminal"]');if(!e)return null;const r=e.getBoundingClientRect(),holder=e.querySelector('.vo-gtk-holder')??e.querySelector('.vo-window-content'),h=holder?.getBoundingClientRect(),c=e.querySelector('canvas'),g=c?.getBoundingClientRect(),a=document.activeElement;if(!h||!g)return null;return {x:r.x,y:r.y,w:r.width,h:r.height,cx:h.x,cy:h.y,cw:h.width,ch:h.height,gx:g.x,gy:g.y,gw:g.width,gh:g.height,bw:c.width,bh:c.height,dpr:devicePixelRatio,active:e.classList.contains('vo-active'),focus:document.hasFocus(),owner:e.contains(a),element:a?.className,registered:!!e.querySelector('[data-native-port="terminal"]')};})()`);
+const rect=()=>tab.eval(`(()=>{const e=document.querySelector('.vo-window[data-app-id="native-terminal"]');if(!e)return null;const r=e.getBoundingClientRect(),holder=e.querySelector('.vo-gtk-holder')??e.querySelector('.vo-window-content'),h=holder?.getBoundingClientRect(),c=e.querySelector('[data-native-port="terminal"] canvas.g-drawingarea')??e.querySelector('canvas'),g=c?.getBoundingClientRect(),a=document.activeElement;if(!h||!g)return null;return {x:r.x,y:r.y,w:r.width,h:r.height,cx:h.x,cy:h.y,cw:h.width,ch:h.height,gx:g.x,gy:g.y,gw:g.width,gh:g.height,bw:c.width,bh:c.height,dpr:devicePixelRatio,active:e.classList.contains('vo-active'),focus:document.hasFocus(),owner:e.contains(a),element:a?.className,registered:!!e.querySelector('[data-native-port="terminal"]')};})()`);
 const ptys=()=>session('return [...s.kernel.ptys.values()].map(p=>({index:p.index,fg:p.fg,winsize:p.winsize,transcript:s.kernel.transcriptText(p.transcript)}));');
 const key=async(k,mods=0)=>{await tab.key(k,mods||(/^[A-Z]$/.test(k)?8:0));await pause(45);};
 const type=async(s)=>{for(const c of s)await key(c);};
@@ -41,7 +41,7 @@ const save=async(name)=>{
 	for(let i=0;i<25;i++){
 		const r=await rect(),b=await shot(),png=decodePng(b);
 		assert.deepEqual([png.width,png.height],[1280*scale,850*scale]);assert.equal(r.dpr,scale);
-		const rawData=await tab.eval(`document.querySelector('.vo-window[data-app-id="native-terminal"] canvas').toDataURL('image/png')`);
+		const rawData=await tab.eval(`(document.querySelector('.vo-window[data-app-id="native-terminal"] [data-native-port="terminal"] canvas.g-drawingarea')??document.querySelector('.vo-window[data-app-id="native-terminal"] canvas')).toDataURL('image/png')`);
 		const raw=decodePng(Buffer.from(rawData.split(',')[1],'base64'));
 		const current={r,b,frame:crop(png,r.x,r.y,r.w,r.h),client:crop(png,r.cx,r.cy,r.cw,r.ch),raw:{w:raw.width,h:raw.height,data:raw.data}};
 		const animations=await tab.eval(`document.getAnimations().length+(${frame})?.document.getAnimations().length`);
@@ -90,7 +90,7 @@ try{
 	await wait(async()=>{const p=await read();return p?.transcript.input.includes('ls --color=always /');},'trusted typed bytes');
 	await save('typed');
 	phase='builtin ls';await key('Enter');
-	await wait(async()=>{const p=await read(),s=p?.transcript.output.slice(initial.transcript.output.length);return s?.endsWith('$ ')&&s.includes("ls: unrecognized option '--color=always'")&&s;},'frozen dsh ls rejection and returned prompt',20000);
+	await wait(async()=>{const p=await read(),s=p?.transcript.output.slice(initial.transcript.output.length);return s?.endsWith('$ ')&&s.includes('\r\n')&&s;},'builtin ls completion and returned prompt',20000);
 	await save('builtin-ls');
 	phase='colored ls';
 	const previous=(await read()).transcript.output;

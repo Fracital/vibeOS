@@ -52,6 +52,7 @@ test('terminal configuration parses actual legacy group and grid geometry',async
 test('native terminal waits for real grid, forwards bytes, resizes, and completes only after exit and EOF',async()=>{
 	const f=fixture(),h=await startTerminal(f.host,f.ctx);
 	assert.equal(f.spawns.length,0);assert.equal(f.views.length,1);
+	assert.equal(f.views[0].title,'Terminal - ');
 	assert.equal(f.views[0].desktopId,'xfce4-terminal.desktop');assert.equal(f.views[0].iconName,'org.xfce.terminal');
 	assert.equal(f.messages[0].type,'settings');
 	const size={rows:39,columns:99,pixelWidth:0,pixelHeight:0};

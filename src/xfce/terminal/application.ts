@@ -79,7 +79,9 @@ export async function prepareTerminal(services:PlatformServices,argv:readonly st
 				widthScale:num('cell-width-scale'),heightScale:num('cell-height-scale'),
 				menubar:visibility(w.menubar,bool('misc-menubar-default')),toolbar:visibility(w.toolbar,bool('misc-toolbar-default')),
 				scrollbar:visibility(w.scrollbar,num('scrolling-bar')!==0)?num('scrolling-bar')||2:0,overlay:bool('overlay-scrolling'),
-				hold:tab.hold,title:titleFor(null),maximized:w.maximize,fullscreen:w.fullscreen},
+				// VTE m_window_title is an initially empty std::string;
+				// vte_terminal_get_window_title returns its data(), not NULL.
+				hold:tab.hold,title:titleFor(''),maximized:w.maximize,fullscreen:w.fullscreen},
 		};
 	}finally{prefs.dispose();}
 }

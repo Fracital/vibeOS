@@ -664,3 +664,111 @@ still passes all four cells; new registered comparison verifies frozen
 capture hashes but returns exact=false for all four because candidate
 is missing and color is unavailable. Native terminal is not a default-on
 candidate. No push.
+
+### 2026-11-26 16:26Z registered application, real PTY RPC
+
+Private source composition from shared integration
+4a9f702a1812a851969f598af93208d95ad08f1e, includes real PTY RPC
+1073e8ad and shared clipboard 8c25dba9. Applied terminal owner files
+through 6bc7b64 and raw Pango 7af4b65 (existing diagnostic wasm pair,
+not shipping TS text path). Restored the previously approved frozen
+WM placement/focus deltas 3011689/8d195f7/170041f/79e7971 and dock
+focus 43b3b24 because the integration base did not include them;
+preserved the newer app identity and clientPosition contracts in
+the private three-way merge. Exact private tree:
+d890b268e9eae3b5ab8e88e516dde2e99850072d.
+
+Private corrections authorized by lil xan: missing NativeCliViewHost
+type import (shared fix 3f6dfb96 subsequently published), and
+nativeHost.ts openCommand.run now calls launchNative for a selected
+replacement before spawn (shared fix relayed to native-port-plan-2).
+The first boot omitted the bundled native-port-worker and C KFS
+artifacts, then the first normal launcher click bypassed the registry
+and started WASM; both failures retained. Rebuilt real Vite worker
+from composed source, staged actual provider session/KFS/GTK resource
+and previously hashed Pango pair. Strict desktop and Astro builds
+passed. Candidate uses real normal Applications > Terminal Emulator
+trusted clicks, native-terminal=1, kernel=c, no canvas swap, actual
+worker process and child PTY. Clipboard and live title RPC already
+exist in the integration base. Initial owner view's resize request was
+overwritten by sessionPage.initialRequisition to 300x175. The private
+matrix temporarily supplied natural VTE + measured menubar requisition
+using GtkWindow.setSizeRequest and released the minimum after map.
+This workaround is diagnostic-only at lil xan's direction; shared
+default-size rule remains with port-vgtk-2. No fake scrollbar or
+per-reference magic offsets.
+
+All four registered candidates completed real typing, the builtin
+ls rejection, BusyBox rejection, plain ls /, pointer resize and exit.
+All child PTYs and terminal processes released. Actual new dsh prompt
+is the colored U+2B22 user@vibeos prompt rather than frozen dsh$.
+No synthetic bytes or prompt override. Both old/new dsh reject
+ls --color=always / and /bin/busybox ls --color=always /.
+The full colored ls gate is unavailable on both sides, no pass claim.
+The harness now captures the actual drawingarea instead of the
+first menubar label canvas, records real command completion rather
+than requiring a particular rejection in the candidate, and checks
+focus, viewport, screenshot size, exit process and PTY cleanup.
+
+All candidate initial clients 802x483 @ (239,169), frame 802x513,
+grid80x24; frozen 813x483 @ (234,169), frame813x513, grid79x24.
+Candidate resize all898x551, frame898x581, grid89x27; frozen
+903x540, frame903x570, grid88x27 in C1/C2/F2, 883x521,
+frame883x551, grid86x26 in F1. Logical sizes, actual backing
+pixels at respective DPR. Dimensions do not match so exact
+same-size count is unavailable, not 0. Full unmasked local
+top-left rectangle union diagnostics below count all overlap
+differences plus every pixel present in only one rectangle.
+No resizing, mask, tolerance, or raw-grid-to-whole-client compare.
+
+| State | C1 client/frame | C2 client/frame | F1 client/frame | F2 client/frame |
+| --- | ---: | ---: | ---: | ---: |
+| prompt | 8563/10078 | 33577/39643 | 8562/10061 | 33576/39634 |
+| typed | 9654/11169 | 37016/43082 | 9653/11152 | 37015/43073 |
+| builtin-ls | 10687/12202 | 40476/46542 | 10686/12185 | 40475/46533 |
+| color-ls | 13654/15169 | 50014/56080 | 13653/15152 | 50013/56071 |
+| ls | 14838/16353 | 54022/60088 | 14837/16336 | 54021/60079 |
+| resize | 25399/26503 | 96275/100828 | 49865/51447 | 96275/100820 |
+
+Supported real lifecycle 4/4; registered exact parity 0/4.
+Older matched deterministic diagnostic remains 4/4 exact. Comparator
+now emits union diagnostics only for different dimensions and still
+rejects parity. Owner initial title correction after matrix: VTE
+m_window_title is an empty std::string; vte_terminal_get_window_title
+returns data(), not NULL (vtegtk.cc:6739); pass empty string to title
+format instead of null. Focused strict compilation and 52/52 owner
+tests pass including new initial title assertion. This title correction
+has not been recaptured in the browser matrix.
+
+Actual native default first-map trace: separate private copy with
+instrumented original terminal-screen.c, no ref edits, normal
+Applications menu, same unflagged WASM original. C1 exact reference
+geometry and grid, real lifecycle. Original trace:
+
+    GEOM_HINT grid=27x2 cell=10x19 vbox_req=291x71 vbox_alloc=291x71
+    toplevel_alloc=343x160 chrome=21x33 csd=52x89 base=73x122
+    inc=10x19 min=113x141 mapped=0
+    GEOM_REQUEST cols=80 rows=24 cell=10x19 terminal_req=272x40
+    vbox_req=291x71 pad=2x2 requested=821x489 mapped=0
+
+Existing owner constrainTerminalWindow produces 813x483 from
+821x489 with actual base/min/inc. Original pointer resize yields
+903x540/88x27. Missing shared explicit scrollbar adjustment, natural
+GTK default-size handling, WM geometry hints (base/min/inc) for
+first-map and interactive resize, and shell prompt oracle decision
+remain. Relayed actual trace and measured gaps to lil xan and
+.handoff/vgtk-api-requests.md. No artificial CSD offset. New TS text
+layout replaces diagnostic wasm when shared stage 4 is ready.
+
+Evidence .parity/registered-1626-evidence/ includes full source delta,
+stack hashes, stage hashes, manifest, capture RGBA (lossless gzip),
+screenshots, all failed attempts, comparator, matrix and trace,
+52-unit test log, and SHA256SUMS. Recheck:
+
+    node tooling/compare-terminal-matched.mjs --registered \
+      .parity/registered-1626-evidence/matrix/captures \
+      .parity/full-port-reference/final-captures
+
+Recheck JSON exactly matches matrix report (red gate). Both private
+scratch trees deleted at lil xan's direction after preserving evidence.
+No shared source modifications, no push. Native terminal default-off.

@@ -18,6 +18,20 @@ const count=(a,b)=>{
 	for(let i=0;i<a.length;i+=4)if(a.readUInt32LE(i)!==b.readUInt32LE(i))different++;
 	return different;
 };
+// Unmasked, local top-left union of both full rectangles. Every pixel
+// outside either extent but inside the other counts as different, even
+// if transparent. This is a size-mismatch diagnostic, never exact parity.
+function unionDifference(a,am,b,bm){
+	const w=Math.max(am.w,bm.w),h=Math.max(am.h,bm.h);
+	let overlapDifferent=0,extentDifferent=0;
+	for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+		const inA=x<am.w&&y<am.h,inB=x<bm.w&&y<bm.h;
+		if(inA!==inB)extentDifferent++;
+		else if(inA&&a.readUInt32LE((y*am.w+x)*4)!==b.readUInt32LE((y*bm.w+x)*4))overlapDifferent++;
+	}
+	return {width:w,height:h,overlapDifferent,extentDifferent,
+		different:overlapDifferent+extentDifferent,unionPixels:am.w*am.h+bm.w*bm.h-Math.min(am.w,bm.w)*Math.min(am.h,bm.h)};
+}
 // Registered GTK views have a DOM client containing a VTE canvas. The
 // reference's Broadway canvas contains the entire client. Compare complete
 // composited clients and frames, and only compare raw layers of equal scope.
@@ -76,7 +90,8 @@ function compareRegistered(){
 				if(layer==='raw'&&a.step.rawLayer!==b.step.rawLayer){result.layers.raw={comparable:false,candidate:a.step.rawLayer,reference:b.step.rawLayer};continue;}
 				const sameDimensions=am.w===bm.w&&am.h===bm.h;
 				const pixels=sameDimensions?count(a.data[layer],b.data[layer]):null;
-				result.layers[layer]={comparable:true,candidate:[am.w,am.h],reference:[bm.w,bm.h],pixels};
+				result.layers[layer]={comparable:true,candidate:[am.w,am.h],reference:[bm.w,bm.h],pixels,
+					...(!sameDimensions?{unionDiagnostic:unionDifference(a.data[layer],am,b.data[layer],bm)}:{})};
 				if(!sameDimensions||pixels!==0)result.exact=false;
 			}
 			result.exact&&=result.geometryExact&&result.transcriptExact;
