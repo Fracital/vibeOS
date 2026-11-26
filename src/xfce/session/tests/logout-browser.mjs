@@ -13,7 +13,6 @@ import { spawn } from 'node:child_process';
 import { join, resolve, extname } from 'node:path';
 import { launchBrowser, openPage, pause } from '../../../../tooling/cdp-browser.mjs';
 import { cropPng, encodePng, compareRgba } from './exact-rgba.mjs';
-import { focusFirefoxWindow, focusFirefoxContent } from '../../../../tooling/firefox-x11-focus.mjs';
 
 const kind = process.argv[2] ?? 'chromium';
 const dpr = Number(process.argv[3] ?? 1);
@@ -49,6 +48,7 @@ const eventually = async (fn,label,timeout=120000) => {
 	throw Error('timeout '+label+': '+JSON.stringify(last));
 };
 async function firefox() {
+	const {focusFirefoxWindow, focusFirefoxContent} = await import('../../../../tooling/firefox-x11-focus.mjs');
 	const profile = await mkdtemp(join(out,'firefox-profile-'));
 	const child = spawn(process.env.VIBEOS_FIREFOX??'firefox',['--no-remote','--profile',profile,'--remote-debugging-port',String(port),'about:blank'],{stdio:'ignore'});
 	let socket;
