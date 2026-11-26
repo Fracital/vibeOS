@@ -26,7 +26,7 @@ a C arithmetic oracle is evidence of full session parity.
 | Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
 | GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0 (d30bd9b). Headed Firefox 15/15, exit 0 (05eaee6, private Xvfb and trusted click before content focus assertion). |
-| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/8 settled desktop/selection pairs exact (3ec63248, identical tree to 2fb8116f, 2026-11-26). All 4 background regions exact. Menu/folder blocked by shared GtkImageMenuItem crash. |
+| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/16 settled desktop/selection/menu/folder pairs exact (0de18820, 2026-11-26). All background regions exact; menu/folder constructor and folder frame geometry gates now pass. |
 | Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
 
 Headed Firefox production WM gate: private integration commit `05eaee6`
@@ -270,6 +270,55 @@ cache. Exact C oracle unit check passes; live window menu pending shared
 constructor fix. Non-PNG window icon source remains a fallback.
 62/62 strict model tests including real guest opaque wallpaper oracle
 and pair nullable-mtime tests pass on the owner branch.
+
+### Shared menu constructor and dialog placement, 2026-11-26
+
+Owner merge `0de1882077df8af03f956d22efa308d6a49f2feb`, tree
+`4f6c3d450619947ce04acd1f0befdc83363ed62e`, from 4b8440d6 and
+171a7b2d via merge, no app-specific workaround. The private stage
+was rebuilt from the merged tree. Strict DOM TypeScript, production
+build and 62/62 strict models (including wallpaper oracle) passed.
+All four settled browser/DPR cells opened the actual root menu and
+Create New Folder via trusted input. All background regions exact,
+two consecutive identical initial desktop captures, exact PNG dimensions,
+no masks or pixel alignment.
+
+| Cell | Desktop | Selection | Root menu | Folder dialog | Menu region | Dialog client | WM frame | Dialog panel/dock |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 7775 | 8307 | 12845 | 13909 | 5070 | 5355 | 527 | 373 |
+| Chromium 2x | 31709 | 33983 | 55739 | 58167 | 24030 | 23774 | 1782 | 1323 |
+| Firefox 1x | 7802 | 8339 | 12836 | 28022 | 5034 | 14582 | 515 | 5244 |
+| Firefox 2x | 31718 | 33891 | 55717 | 114657 | 23999 | 60858 | 2026 | 20324 |
+
+0/16 exact. Full count and region attribution with commit/tree per
+state in `.parity/matrix-171a7b2d/regions-settled.json`.
+Folder frame geometry equals frozen reference (490,315,300,140)
+in all four cells. The previous placement regression and constructor
+exception are resolved. The native visible root menu body is
+(501,351,201,237), matching the reference painted body rather than
+the larger frozen canvas extent (495,346,213,249). Missing submenu
+arrows and the upstream insert-link/view-sort-ascending icons belong
+to port-vgtk-2. The guest contains these two names in HighContrast;
+do not invent fallback icons in xfdesktop. The native transient frame
+and panel use a missing-image icon instead of org.xfce.xfdesktop;
+identity resolution is native-port-plan-2's item. Entry text selection,
+dialog theme/focus rendering and text ink remain shared issues.
+Firefox initial reference dialog is backdrop/unfocused with selected
+text retained and dock hidden; native entry lacks selection and the
+dock is visible. Scored counts include this mismatch, not solely paint.
+Desktop icon geometry/selection: xfdesktop-icons; label text: TS
+text stack; panel/dock: port-panel. No default-switch change.
+
+Additional Firefox focus diagnostic (same merge/tree, separate from
+scored matrix): fresh frozen and candidate launches, private Xvfb,
+actual X11 window focus, trusted entry click and Ctrl+A in both.
+Document focus true in all four launches; native entry selection
+offsets 0..10 in both candidate cells, wasm focus on GTK holder.
+F1/F2 full dialog differences 10342/48120, dialog client 1944/14136,
+WM frame 422/1633, panel/dock 295/902, background zero in both.
+This reduces the initial state differences but does not establish
+exact parity; retained original scored counts above.
+Evidence: `.parity/matrix-171a7b2d/focused-diagnostic/regions-settled.json`.
 
 Window list consumes PlatformServices.windowState (8931eb7) when installed,
 including authoritative stacking index, skipPager, shaded, minimized and
