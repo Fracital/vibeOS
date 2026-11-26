@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 71
-- Not done (in scope): 917
+- Done: 109
+- Not done (in scope): 879
 - Not done (excluded by build/plan): 67
 
 ## Default-off production monitor initialization regression (2026-11-27)
@@ -991,9 +991,9 @@ No switch may suppress the wasm program before the real gates pass.
 | 356 | `xfdesktop_file_icon_model_set_property` | not done |  |
 | 387 | `xfdesktop_file_icon_model_get_property` | not done |  |
 | 418 | `xfdesktop_file_icon_model_finalize` | not done |  |
-| 464 | `xfdesktop_file_icon_model_get_value` | not done |  |
+| 464 | `xfdesktop_file_icon_model_get_value` | not done | file-icons/xfdesktop-file-icon-model.ts: getValue, getSortPriority tested; monitor position and image provider integration pending |
 | 572 | `xfdesktop_file_icon_model_item_free` | not done |  |
-| 582 | `check_create_desktop_folder` | not done |  |
+| 582 | `check_create_desktop_folder` | not done | Owner worker creates folder; upstream stat/error-dialog semantics require owner wiring |
 | 619 | `add_icon` | not done |  |
 | 646 | `remove_icon` | not done |  |
 | 677 | `add_special_file_icon` | not done |  |
@@ -1022,10 +1022,10 @@ No switch may suppress the wasm program before the real gates pass.
 | 1247 | `thumbnail_ready` | not done |  |
 | 1265 | `xfdesktop_file_icon_model_set_show_thumbnails` | not done |  |
 | 1287 | `xfdesktop_file_icon_model_new` | not done |  |
-| 1298 | `xfdesktop_file_icon_model_get_icon` | not done |  |
-| 1314 | `xfdesktop_file_icon_model_get_icon_for_file` | not done |  |
-| 1326 | `xfdesktop_file_icon_model_get_icon_iter` | not done |  |
-| 1338 | `xfdesktop_file_icon_model_reload` | not done |  |
+| 1298 | `xfdesktop_file_icon_model_get_icon` | done | file-icons/xfdesktop-file-icon-model.ts: getIcon (stable ID) |
+| 1314 | `xfdesktop_file_icon_model_get_icon_for_file` | done | file-icons/xfdesktop-file-icon-model.ts: getIconForFile (canonical URI index) |
+| 1326 | `xfdesktop_file_icon_model_get_icon_iter` | done | file-icons/xfdesktop-file-icon-model.ts: getIconIter (stable ID, canonical URI equality) |
+| 1338 | `xfdesktop_file_icon_model_reload` | not done | reload publishes complete snapshots, retains previous rows on enumeration/metadata errors and retires image leases; incremental GFileMonitor event semantics pending |
 
 ## src/xfdesktop-file-icon.c (23 functions)
 
@@ -1039,21 +1039,21 @@ No switch may suppress the wasm program before the real gates pass.
 | 140 | `xfdesktop_file_icon_get_identifier` | not done |  |
 | 155 | `xfdesktop_file_icon_activate` | not done |  |
 | 188 | `xfdesktop_file_icon_peek_file_info` | not done |  |
-| 203 | `xfdesktop_file_icon_peek_filesystem_info` | not done |  |
+| 203 | `xfdesktop_file_icon_peek_filesystem_info` | done | file-icons/xfdesktop-file-icon.ts: retained filesystemInfo from guest statfs; absent if unavailable |
 | 218 | `xfdesktop_file_icon_peek_file` | not done |  |
 | 233 | `xfdesktop_file_icon_update_file_info` | not done |  |
 | 247 | `xfdesktop_file_icon_can_rename_file` | not done |  |
 | 262 | `xfdesktop_file_icon_can_delete_file` | not done |  |
 | 277 | `xfdesktop_file_icon_is_hidden_file` | not done |  |
-| 289 | `xfdesktop_file_icon_add_emblems` | not done |  |
+| 289 | `xfdesktop_file_icon_add_emblems` | not done | Requires authoritative GFileInfo metadata::emblems/access attributes and shared exact compositing (port-vgtk-2) |
 | 331 | `xfdesktop_file_icon_invalidate_icon` | not done |  |
 | 340 | `xfdesktop_file_icon_has_gicon` | not done |  |
 | 347 | `xfdesktop_file_icon_get_gicon` | not done |  |
 | 362 | `xfdesktop_file_icon_get_opacity` | done | file-icons/xfdesktop-regular-file-icon.ts and xfdesktop-special-file-icon.ts: default 1.0, volume override out of scope |
-| 374 | `xfdesktop_file_icon_sort_key_for_file` | not done |  |
-| 381 | `xfdesktop_file_icon_peek_sort_key` | not done |  |
+| 374 | `xfdesktop_file_icon_sort_key_for_file` | done | file-icons/xfdesktop-file-icon-model.ts: canonical fileUri key (shared owner helper) |
+| 381 | `xfdesktop_file_icon_peek_sort_key` | done | file-icons/xfdesktop-file-icon-model.ts: URI index built on publication |
 | 409 | `xfdesktop_file_icon_hash` | not done |  |
-| 431 | `xfdesktop_file_icon_equal` | not done |  |
+| 431 | `xfdesktop_file_icon_equal` | done | file-icons/xfdesktop-file-icon-model.ts: canonical URI equality for lookup |
 
 ## src/xfdesktop-file-utils.c (78 functions)
 
@@ -1150,7 +1150,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 237 | `xfdesktop_icon_position_config_new_internal` | done | icon-positions.ts: newInternal |
 | 248 | `save_icons` | not done |  |
 | 504 | `save_icons_idled` | not done |  |
-| 518 | `schedule_save` | not done |  |
+| 518 | `schedule_save` | done | icon-position-store.ts: scheduleSave, one pending timer |
 | 525 | `scalar_equal` | not done |  |
 | 532 | `scalar_to_str` | not done |  |
 | 540 | `scalar_to_int` | not done |  |
@@ -1160,7 +1160,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 636 | `validate_monitor_config` | not done |  |
 | 653 | `validate_position` | not done |  |
 | 664 | `xfdesktop_icon_position_configs_new` | not done |  |
-| 675 | `xfdesktop_icon_position_configs_load` | not done |  |
+| 675 | `xfdesktop_icon_position_configs_load` | not done | icon-position-store.ts and icon-position-yaml.ts: protected invalid backups and fixture round trip tested; full libyaml scalar/event parity pending |
 | 1151 | `xfdesktop_icon_position_configs_lookup` | done | icon-positions.ts: lookup |
 | 1194 | `xfdesktop_icon_position_configs_remove_icon` | done | icon-positions.ts: removeIcon |
 | 1208 | `xfdesktop_icon_position_configs_remove_icon_from_all` | done | icon-positions.ts: removeIconFromAll |
@@ -1169,7 +1169,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 1349 | `xfdesktop_icon_position_configs_assign_monitor` | done | icon-positions.ts: assignMonitor |
 | 1374 | `xfdesktop_icon_position_configs_unassign_monitor` | done | icon-positions.ts: unassignMonitor |
 | 1391 | `xfdesktop_icon_position_configs_delete_config` | done | icon-positions.ts: deleteConfig |
-| 1404 | `xfdesktop_icon_position_configs_save` | not done |  |
+| 1404 | `xfdesktop_icon_position_configs_save` | done | icon-position-store.ts: save writes even clean; atomic replacement, unsigned unplaced sentinel round trip tested |
 | 1411 | `xfdesktop_icon_position_configs_free` | not done |  |
 | 1431 | `xfdesktop_icon_position_config_new` | done | icon-positions.ts: newPositionConfig |
 | 1437 | `_xfdesktop_icon_position_config_set_icon_position` | done | icon-positions.ts: setIconPosition (free function) |
@@ -1184,7 +1184,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 43 | `mark_migrated` | done | icon-position-store.ts: markMigrated |
 | 60 | `get_full_workarea_geom` | done | icon-position-store.ts: getFullWorkareaGeom |
 | 80 | `get_icon_view_geometry` | not done | gridGeometryForMetrics accepts style metrics; worker wiring pending |
-| 107 | `xfdesktop_icon_positions_try_migrate` | not done | icon-position-store.ts: tryMigrateIconPositions; worker call and guest RC locale cases pending |
+| 107 | `xfdesktop_icon_positions_try_migrate` | not done | icon-position-store.ts: null timestamp comparison, shared XfceRc parser, locale and integer edge cases tested; owner guest locale wiring pending |
 
 ## src/xfdesktop-icon-view-holder.c (14 functions)
 
@@ -1296,16 +1296,16 @@ No switch may suppress the wasm program before the real gates pass.
 | 1695 | `xfdesktop_icon_view_button_release` | not done |  |
 | 1759 | `xfdesktop_icon_view_cancel_keyboard_navigation` | not done |  |
 | 1774 | `keyboard_navigation_timeout` | not done |  |
-| 1782 | `xfdesktop_icon_view_keyboard_navigate` | not done |  |
+| 1782 | `xfdesktop_icon_view_keyboard_navigate` | not done | icon-selection.ts: sparse-grid navigation, search and invalid label handling tested; exact GLib collation and event parity pending |
 | 1856 | `xfdesktop_icon_view_key_press` | not done |  |
 | 1894 | `xfdesktop_icon_view_focus_in` | not done |  |
 | 1908 | `xfdesktop_icon_view_focus_out` | not done |  |
 | 1927 | `xfdesktop_icon_view_maybe_begin_drag` | not done |  |
 | 1968 | `xfdesktop_icon_view_show_tooltip` | not done |  |
 | 2049 | `xfdesktop_icon_view_xfconf_tooltip_icon_size_changed` | not done |  |
-| 2058 | `xfdesktop_icon_view_motion_notify` | not done |  |
+| 2058 | `xfdesktop_icon_view_motion_notify` | not done | icon-selection.ts: inclusive grow/shrink rubber band model tested; owner motion event and actual image/label rectangles pending |
 | 2178 | `xfdesktop_icon_view_leave_notify` | not done |  |
-| 2198 | `xfdesktop_icon_view_get_surface_for_item` | not done |  |
+| 2198 | `xfdesktop_icon_view_get_surface_for_item` | not done | Exact GdkPixbuf scaling/compositing and Pango geometry pending (port-vgtk-2 and shared TS Pango) |
 | 2309 | `xfdesktop_icon_view_drag_begin` | not done |  |
 | 2331 | `free_dragged_icons` | not done |  |
 | 2336 | `xfdesktop_icon_view_drag_data_get` | not done |  |
@@ -1313,7 +1313,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 2438 | `xfdesktop_icon_view_drag_leave` | not done |  |
 | 2445 | `grid_layout_bytes` | not done |  |
 | 2454 | `xfdesktop_icon_view_drag_drop` | not done |  |
-| 2502 | `xfdesktop_icon_view_drag_data_received` | not done |  |
+| 2502 | `xfdesktop_icon_view_drag_data_received` | not done | icon-view.ts: planIconDrop two-pass placement tested; owner drag event and action wiring pending (port-xfdesktop) |
 | 2632 | `xfdesktop_icon_view_sort_icons` | not done | `icon-view.ts` sortIcons: priority buckets, label ordering and placement tested; worker arrange wiring pending |
 | 2702 | `xfdesktop_icon_view_icon_theme_changed` | not done |  |
 | 2708 | `xfdesktop_icon_view_style_updated` | not done |  |
@@ -1321,16 +1321,16 @@ No switch may suppress the wasm program before the real gates pass.
 | 2786 | `xfdesktop_icon_view_size_allocate` | not done |  |
 | 2809 | `xfdesktop_icon_view_realize` | not done |  |
 | 2839 | `xfdesktop_icon_view_unrealize` | not done |  |
-| 2869 | `xfdesktop_icon_view_shift_to_slot_area` | not done |  |
+| 2869 | `xfdesktop_icon_view_shift_to_slot_area` | done | icon-view.ts: shiftToSlotArea, grid bounds and fractional coordinate truncation tested |
 | 2886 | `xfdesktop_icon_view_place_item` | not done |  |
 | 2920 | `xfdesktop_icon_view_place_item_in_grid_at` | not done |  |
 | 2935 | `xfdesktop_icon_view_place_item_at` | not done |  |
 | 2962 | `xfdesktop_icon_view_unplace_item` | not done |  |
 | 3006 | `xfdesktop_icon_view_set_cell_properties` | not done |  |
 | 3037 | `xfdesktop_icon_view_unset_cell_properties` | not done |  |
-| 3048 | `xfdesktop_icon_view_update_item_extents` | not done |  |
-| 3100 | `update_icon_surface_for_state` | not done |  |
-| 3175 | `xfdesktop_icon_view_draw_item_cell` | not done |  |
+| 3048 | `xfdesktop_icon_view_update_item_extents` | not done | Exact Pango metrics and rendered image extents pending |
+| 3100 | `update_icon_surface_for_state` | not done | Exact shared scalePixbuf and state compositing pending (port-vgtk-2) |
+| 3175 | `xfdesktop_icon_view_draw_item_cell` | not done | Exact Pango layout and scalePixbuf/state compositing pending |
 | 3232 | `xfdesktop_icon_view_draw_item` | not done |  |
 | 3299 | `xfdesktop_icon_view_draw` | not done |  |
 | 3397 | `xfdesktop_icon_view_select_between` | done | icon-selection.ts: selectBetween |
@@ -1342,7 +1342,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 3642 | `xfdesktop_icon_view_temp_unplace_items` | not done |  |
 | 3653 | `xfdesktop_icon_view_place_items` | not done |  |
 | 3686 | `_xfdesktop_icon_view_build_grid_params` | done | icon-view.ts: buildGridParams |
-| 3718 | `xfdesktop_icon_view_size_grid` | not done |  |
+| 3718 | `xfdesktop_icon_view_size_grid` | not done | icon-view.ts: sizeGrid tested for spacing, shrink and remapping; persistent view wiring pending (port-xfdesktop) |
 | 3791 | `xfdesktop_icon_view_queue_draw_item` | not done |  |
 | 3815 | `xfdesktop_icon_view_invalidate_item` | not done |  |
 | 3834 | `xfdesktop_icon_view_invalidate_item_text` | not done |  |
@@ -1392,8 +1392,8 @@ No switch may suppress the wasm program before the real gates pass.
 | 4611 | `xfdesktop_icon_view_widget_coords_to_item` | not done |  |
 | 4630 | `xfdesktop_icon_view_widget_coords_to_slot_coords` | done | icon-view.ts: widgetCoordsToSlotCoords |
 | 4654 | `xfdesktop_icon_view_slot_coords_to_widget_coords` | done | icon-view.ts: slotCoordsToWidgetCoords |
-| 4678 | `xfdesktop_icon_view_get_cursor` | not done |  |
-| 4702 | `xfdesktop_icon_view_get_selected_items` | not done |  |
+| 4678 | `xfdesktop_icon_view_get_cursor` | done | icon-selection.ts: getCursor |
+| 4702 | `xfdesktop_icon_view_get_selected_items` | done | icon-selection.ts: getSelectedItems, upstream newest-first order; owner event wiring pending |
 | 4720 | `xfdesktop_icon_view_find_item` | not done |  |
 | 4738 | `xfdesktop_icon_view_select_item` | not done |  |
 | 4754 | `xfdesktop_icon_view_toggle_cursor` | not done |  |
@@ -1478,21 +1478,21 @@ No switch may suppress the wasm program before the real gates pass.
 | 508 | `xfdesktop_regular_file_icon_tfi_init` | not done |  |
 | 524 | `xfdesktop_regular_file_icon_delete_thumbnail_file` | not done |  |
 | 541 | `xfdesktop_regular_file_icon_set_thumbnail_file` | not done |  |
-| 563 | `xfdesktop_check_file_is_valid` | not done |  |
+| 563 | `xfdesktop_check_file_is_valid` | not done | Requires GdkPixbuf image-header probe from shared provider (port-vgtk-2) |
 | 576 | `is_folder_icon` | not done |  |
-| 596 | `xfdesktop_load_icon_location_from_folder` | not done |  |
-| 617 | `xfdesktop_load_icon_from_desktop_file` | not done |  |
-| 729 | `xfdesktop_regular_file_icon_get_gicon` | not done |  |
+| 596 | `xfdesktop_load_icon_location_from_folder` | not done | Folder-cover precedence requires GdkPixbuf header probe and scalePixbuf (port-vgtk-2) |
+| 617 | `xfdesktop_load_icon_from_desktop_file` | not done | Absolute file, exact/suffix theme and pixmaps precedence tested; full GIcon provider and rendering parity pending |
+| 729 | `xfdesktop_regular_file_icon_get_gicon` | not done | Requires standard::icon, access/emblem metadata, folder-cover probe and shared scalePixbuf/compositing (port-vgtk-2) |
 | 835 | `xfdesktop_regular_file_icon_peek_label` | not done |  |
-| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done | regular icon tooltip, C-locale size, MIME descriptions and XfceRc locale lookup implemented; MIME aliases pending |
-| 921 | `xfdesktop_regular_file_can_write_parent` | not done |  |
+| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done | Null mtime Unknown, guest MIME aliases and descriptions, C-locale size and XfceRc locale lookup tested; translated strings and full GFileInfo provider pending |
+| 921 | `xfdesktop_regular_file_can_write_parent` | not done | Requires guest access::can-write metadata (port-vgtk-2) |
 | 953 | `xfdesktop_regular_file_icon_is_hidden_file` | done | file-icons/xfdesktop-regular-file-icon.ts: hidden field |
 | 958 | `xfdesktop_regular_file_icon_peek_file_info` | not done |  |
-| 965 | `xfdesktop_regular_file_icon_peek_filesystem_info` | not done |  |
+| 965 | `xfdesktop_regular_file_icon_peek_filesystem_info` | done | file-icons/xfdesktop-regular-file-icon.ts: retained guest statfs metadata |
 | 972 | `xfdesktop_regular_file_icon_peek_file` | not done |  |
 | 979 | `xfdesktop_regular_file_icon_update_file_info` | not done |  |
 | 1032 | `cb_folder_contents_changed` | not done |  |
-| 1085 | `is_desktop_file_hidden` | not done | file-icons/xfdesktop-regular-file-icon.ts: isDesktopFileHidden, readDesktopRc (XfceRc simple parser and locale matching; byte edge cases pending) |
+| 1085 | `is_desktop_file_hidden` | not done | file-icons/xfce-rc.ts shared parser, locale and desktop entry visibility tested; byte edge cases pending |
 | 1117 | `is_file_hidden` | not done | file-icons/xfdesktop-regular-file-icon.ts: isFileHidden (backup suffix, guest GFileInfo backup field pending) |
 | 1141 | `xfdesktop_regular_file_icon_new` | not done |  |
 
@@ -1507,12 +1507,12 @@ No switch may suppress the wasm program before the real gates pass.
 | 174 | `xfdesktop_special_file_icon_tfi_init` | not done |  |
 | 191 | `xfdesktop_special_file_icon_get_gicon` | not done |  |
 | 264 | `xfdesktop_special_file_icon_peek_label` | not done |  |
-| 280 | `xfdesktop_special_file_icon_peek_tooltip` | not done | home and filesystem metadata implemented; trash count pending |
+| 280 | `xfdesktop_special_file_icon_peek_tooltip` | not done | Home/filesystem null mtime Unknown and metadata tested; authoritative trash item count pending |
 | 336 | `xfdesktop_special_file_icon_trash_open` | not done |  |
 | 353 | `xfdesktop_special_file_icon_trash_empty` | not done |  |
 | 363 | `xfdesktop_special_file_icon_populate_context_menu` | not done |  |
 | 403 | `xfdesktop_special_file_icon_peek_file_info` | not done |  |
-| 410 | `xfdesktop_special_file_icon_peek_filesystem_info` | not done |  |
+| 410 | `xfdesktop_special_file_icon_peek_filesystem_info` | not done | Home and filesystem retain guest statfs; trash metadata provider pending |
 | 417 | `xfdesktop_special_file_icon_peek_file` | not done |  |
 | 424 | `xfdesktop_special_file_icon_changed` | not done |  |
 | 444 | `child_file_enumerator_close_done` | not done |  |

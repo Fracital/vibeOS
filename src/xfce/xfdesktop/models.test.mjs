@@ -548,7 +548,7 @@ test('backdrop runtime watches wallpaper and releases replaced URL after view ac
 	assert.deepEqual(errors, []);
 });
 
-import { XfdesktopFileIconModel } from './file-icons/xfdesktop-file-icon-model.ts';
+import { XfdesktopFileIconModel, FileIconColumn } from './file-icons/xfdesktop-file-icon-model.ts';
 import { XfdesktopWindowIconModel, WindowIconColumn } from './xfdesktop-window-icon-model.ts';
 import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 
@@ -582,6 +582,43 @@ test('desktop file enumeration resolves icons, monitors new files and retires th
 	model.dispose();
 	assert.equal(onWatch, undefined);
 	assert.deepEqual(releases, ['/home/dev/Desktop/picture.png', '/home/dev/Desktop/new.png']);
+});
+
+test('file model exposes upstream column priorities and canonical GFile lookup', async () => {
+	const folder = '/home/dev/Desktop';
+	const path = folder + '/f\u00f6 o.png';
+	let names = ['f\u00f6 o.png', 'folder'];
+	const model = new XfdesktopFileIconModel({
+		env: {}, bus: {call: async () => [false]},
+		fs: {readDir: async () => names, stat: async path => ({directory: path.endsWith('/folder'), mimeType: 'image/png', size: 5, mtime: null}), watch: () => () => {}},
+		icons: {lookup: async name => ({url: 'icon:' + name})},
+		thumbnails: {lookup: async path => ({url: path, releaseId: path}), release: () => {}},
+	}, folder, '/home/dev', () => {}, error => {throw error;});
+	await model.start();
+	const icon = model.getIcon(path);
+	assert.equal(model.getIconForFile('file:///home/dev/Desktop/f%C3%B6%20o.png'), icon);
+	assert.equal(model.getIconForFile(folder + '/other/../f\u00f6 o.png'), icon);
+	assert.equal(model.getIconForFile('trash:///'), model.getIcon('trash:///'));
+	assert.equal(model.getIconIter(icon), path);
+	assert.equal(model.getIconForFile(folder + '/missing'), undefined);
+	assert.equal(model.getValue(path, FileIconColumn.Image), icon.url);
+	assert.equal(model.getValue(path, FileIconColumn.TooltipImage), icon.url);
+	assert.equal(model.getValue(path, FileIconColumn.ImageOpacity), icon.opacity);
+	assert.equal(model.getValue(path, FileIconColumn.Label), icon.label);
+	assert.equal(model.getValue(path, FileIconColumn.Row), -1);
+	assert.equal(model.getValue(path, FileIconColumn.Row, {row: 2, col: 3}), 2);
+	assert.equal(model.getValue(path, FileIconColumn.Col, {row: 2, col: 3}), 3);
+	assert.equal(model.getValue(path, FileIconColumn.TooltipText), icon.tooltip);
+	assert.equal(model.getValue('trash:///', FileIconColumn.SortPriority), 0);
+	assert.equal(model.getValue(folder + '/folder', FileIconColumn.SortPriority), 2);
+	assert.equal(model.getValue(path, FileIconColumn.SortPriority), 3);
+	model.sortFoldersBeforeFiles = false;
+	assert.equal(model.getValue(path, FileIconColumn.SortPriority), 2);
+	names = [];
+	await model.reload();
+	assert.equal(model.getIconIter(icon), undefined);
+	model.dispose();
+	assert.equal(model.getIconForFile('trash:///'), undefined);
 });
 
 test('window icons reflect minimized windows, workspace and monitor, and restore on activation', async () => {

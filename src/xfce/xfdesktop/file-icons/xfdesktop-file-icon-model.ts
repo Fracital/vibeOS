@@ -7,9 +7,16 @@ import { iconMimeDataDirs, loadIconMimeHierarchy, type DesktopFileIcon } from '.
 import { newRegularFileIcon } from './xfdesktop-regular-file-icon.ts';
 import { newSpecialFileIcon } from './xfdesktop-special-file-icon.ts';
 import { compareIconLabels } from '../icon-view.ts';
+import { fileUri } from '../file-utils.ts';
+
+// GtkTreeModel column numbers from xfdesktop-icon-view-model.h.
+export enum FileIconColumn {
+	Image, ImageOpacity, Label, Row, Col, SortPriority, TooltipImage, TooltipText,
+}
 
 export class XfdesktopFileIconModel {
 	private icons = new Map<string, DesktopFileIcon>();
+	private iconsByUri = new Map<string, DesktopFileIcon>();
 	private retired: DesktopFileIcon[] = [];
 	private unwatch?: () => void;
 	private queue = Promise.resolve();
@@ -100,6 +107,7 @@ export class XfdesktopFileIconModel {
 			if (next.get(icon.id) !== icon) this.retired.push(icon);
 		}
 		this.icons = next;
+		this.iconsByUri = new Map([...next.values()].map(icon => [fileUri(icon.path), icon]));
 		this.changed();
 	}
 
@@ -107,10 +115,38 @@ export class XfdesktopFileIconModel {
 		return this.icons.get(id);
 	}
 
+	getIconForFile(file: string): DesktopFileIcon | undefined {
+		return this.iconsByUri.get(fileUri(file));
+	}
+
+	getIconIter(icon: DesktopFileIcon): string | undefined {
+		return this.getIconForFile(icon.path)?.id;
+	}
+
+	getSortPriority(icon: DesktopFileIcon): number {
+		return icon.kind === 'special' ? 0 : this.sortFoldersBeforeFiles && !icon.directory ? 3 : 2;
+	}
+
+	// The caller owns monitor positions; image columns carry the existing
+	// image URL lease until the shared GIcon compositing provider is available.
+	getValue(id: string, column: FileIconColumn, position?: {row: number; col: number}): string | number | undefined {
+		const icon = this.getIcon(id);
+		if (!icon) return undefined;
+		switch (column) {
+			case FileIconColumn.Image:
+			case FileIconColumn.TooltipImage: return icon.url;
+			case FileIconColumn.ImageOpacity: return icon.opacity;
+			case FileIconColumn.Label: return icon.label;
+			case FileIconColumn.Row: return position?.row ?? -1;
+			case FileIconColumn.Col: return position?.col ?? -1;
+			case FileIconColumn.SortPriority: return this.getSortPriority(icon);
+			case FileIconColumn.TooltipText: return icon.tooltip;
+		}
+	}
+
 	getIcons(sort = false): DesktopFileIcon[] {
 		if (!sort) return [...this.icons.values()];
-		const priority = (icon: DesktopFileIcon) => icon.kind === 'special' ? 0 : this.sortFoldersBeforeFiles && !icon.directory ? 3 : 2;
-		return [...this.icons.values()].sort((a, b) => priority(a) - priority(b) || compareIconLabels(a.label, b.label));
+		return [...this.icons.values()].sort((a, b) => this.getSortPriority(a) - this.getSortPriority(b) || compareIconLabels(a.label, b.label));
 	}
 
 	takeRetired(): DesktopFileIcon[] {
@@ -122,6 +158,7 @@ export class XfdesktopFileIconModel {
 		this.unwatch?.();
 		for (const icon of [...this.icons.values(), ...this.retired]) icon.release?.();
 		this.icons.clear();
+		this.iconsByUri.clear();
 		this.retired = [];
 	}
 }
