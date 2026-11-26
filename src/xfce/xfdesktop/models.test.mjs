@@ -1006,3 +1006,15 @@ test('file tooltip sizes match GLib SI rounding and MIME comments come from the 
 	}, 48, 1);
 	assert.match(icon.tooltip, /^Home\nSize: 1\.2\u00a0kB\nLast modified: /);
 });
+
+import { compareIconLabels } from './icon-view.ts';
+
+test('icon labels use guest GLib C.UTF-8 collation rather than browser locale', () => {
+	assert.ok(compareIconLabels('a', 'B') > 0);
+	assert.ok(compareIconLabels('A', 'a') < 0);
+	assert.ok(compareIconLabels('z', '\u00e4') < 0);
+	assert.equal(compareIconLabels('\u00e9', 'e\u0301'), 0);
+	assert.equal(compareIconLabels('\u2460', '1'), 0);
+	assert.equal(compareIconLabels('\ufb01', 'fi'), 0);
+	assert.ok(compareIconLabels('\u{1f600}', '\ue000') > 0);
+});

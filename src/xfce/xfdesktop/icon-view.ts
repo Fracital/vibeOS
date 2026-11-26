@@ -26,6 +26,17 @@ export interface ViewItem extends Slot {
 	placed: boolean;
 }
 
+// g_utf8_collate in the guest C.UTF-8 locale compares compatibility-normalized
+// Unicode code points, not the browser's language-sensitive localeCompare.
+export function compareIconLabels(a: string, b: string): number {
+	const left = Array.from(a.normalize('NFKC'), char => char.codePointAt(0)!);
+	const right = Array.from(b.normalize('NFKC'), char => char.codePointAt(0)!);
+	for (let i = 0; i < Math.min(left.length, right.length); i++) {
+		if (left[i] !== right[i]) return left[i] - right[i];
+	}
+	return left.length - right.length;
+}
+
 const MIN_MARGIN = 8;
 
 export function buildGridParams(width: number, height: number, slotSize: number): GridParams | null {

@@ -6,6 +6,7 @@ import type { PlatformServices } from '../../../vgtk/platform/index.ts';
 import type { DesktopFileIcon } from './xfdesktop-file-icon.ts';
 import { newRegularFileIcon } from './xfdesktop-regular-file-icon.ts';
 import { newSpecialFileIcon } from './xfdesktop-special-file-icon.ts';
+import { compareIconLabels } from '../icon-view.ts';
 
 export class XfdesktopFileIconModel {
 	private icons = new Map<string, DesktopFileIcon>();
@@ -91,7 +92,7 @@ export class XfdesktopFileIconModel {
 	getIcons(sort = false): DesktopFileIcon[] {
 		if (!sort) return [...this.icons.values()];
 		const priority = (icon: DesktopFileIcon) => icon.kind === 'special' ? 0 : this.sortFoldersBeforeFiles && !icon.directory ? 3 : 2;
-		return [...this.icons.values()].sort((a, b) => priority(a) - priority(b) || a.label.localeCompare(b.label));
+		return [...this.icons.values()].sort((a, b) => priority(a) - priority(b) || compareIconLabels(a.label, b.label));
 	}
 
 	takeRetired(): DesktopFileIcon[] {
