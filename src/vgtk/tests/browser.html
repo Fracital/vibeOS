@@ -20,6 +20,7 @@ import {
 	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
+import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
 import {LogoutKeyboardGrabs} from '/compiled/platform/logoutHost';
 import {encodeScaledRootPng} from '/compiled/theme/pixbufPng';
@@ -618,7 +619,9 @@ try {
 	.vgtk-theme .g-spinbutton{min-height:32px;border:1px solid black;padding:0}
 	.vgtk-theme .g-spinbutton input{min-height:32px;padding:0 8px;border:0}
 	.vgtk-theme .g-spinbutton .g-button{padding:0 8px;border:0;border-left:1px solid black}
-	.vgtk-theme .g-list{background:white}`;document.head.append(allocCss);
+	.vgtk-theme .g-list{background:white}
+	.vgtk-theme .g-dialog.test-painted-border{border:1px solid #e1dedb}
+	.vgtk-theme .g-buttonbox > .g-button{min-width:16px;min-height:24px;padding:4px 16px;border:1px solid black}`;document.head.append(allocCss);
 	const allocSwitch=new GtkSwitch({visible:true});allocationRoot.append(allocSwitch.element);
 	let r=allocSwitch.element.getBoundingClientRect();assert(r.width===50&&r.height===26,'GtkSwitch slider gadget requisition 50x26: '+r.width+'x'+r.height);
 	allocSwitch.setActive(true);assert(allocSwitch.slider.style.gridColumn==='2','GtkSwitch active slider allocation');
@@ -628,6 +631,31 @@ try {
 	const allocDialog=new GtkDialog({visible:true,'default-width':200,'default-height':100});allocationRoot.append(allocDialog.element);const innerBox=allocDialog.getChild().element;
 	let dialogRect=allocDialog.element.getBoundingClientRect(),innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===2,'GtkDialog theme border 2 from client edge');
 	allocDialog.getContentArea().setBorderWidth(7);innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===7&&innerBox.style.padding==='7px','GtkDialog explicit content border includes action area');
+	const undecorated=new GtkDialog({visible:true,decorated:false,'default-width':200,'default-height':100});
+	undecorated.addCssClass('test-painted-border');allocationRoot.append(undecorated.element);
+	const cancel=undecorated.addButton('Cancel',-6);const action=undecorated.getActionArea();
+	action.requisition();const firstHeight=cancel.element.getBoundingClientRect().height;action.requisition();action.requisition();
+	const natural=measureNaturalClient(undecorated.element,200,100);
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const u=undecorated.element.getBoundingClientRect(),c=undecorated.getContentArea().element.getBoundingClientRect();
+	assert(c.left-u.left===2&&c.top-u.top===2&&c.width===196&&natural.width===200,'undecorated GtkDialog CSS border paints but does not enlarge content inset: '+[c.left-u.left,c.top-u.top,c.width,natural.width]);
+	assert(firstHeight===34&&cancel.element.getBoundingClientRect().height===34,'GtkButtonBox repeated measurement preserves CSS content min-height + padding + border');
+	undecorated.getContentArea().setBorderWidth(7);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	assert(undecorated.getContentArea().element.getBoundingClientRect().left-u.left===7,'GtkDialog explicit content inset excludes CSS border');
+	action.remove(cancel);assert(cancel.element.style.boxSizing==='content-box'&&!cancel.element.style.minHeight,'GtkButtonBox removes only its own allocation constraints');
+	cancel.destroy();undecorated.destroy();
+	const shield=document.createElement('div'),popup=document.createElement('div');
+	Object.assign(shield.style,{width:'1280px',height:'800px',display:'flex',justifyContent:'center',alignItems:'center'});
+	Object.assign(popup.style,{width:'346px',height:'187px'});shield.append(popup);root.append(shield);
+	const release=floorCenteredPopup(shield,popup);
+	let sr=shield.getBoundingClientRect(),pr=popup.getBoundingClientRect();
+	assert(pr.left-sr.left===467&&pr.top-sr.top===306,'modal popup floor centers 346x187 at 467,306');
+	popup.style.width='345px';popup.style.height='188px';
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	pr=popup.getBoundingClientRect();assert(pr.left-sr.left===467&&pr.top-sr.top===306,'modal popup re-centers after allocation changes');
+	release();assert(popup.style.position===''&&popup.style.left===''&&popup.style.top==='','modal popup observer restores original styles');shield.remove();
+
+
 	const spinAlloc=new GtkSpinButton({visible:true,lower:0,upper:100});allocationRoot.append(spinAlloc.element);assert(spinAlloc.element.getBoundingClientRect().height===34&&spinAlloc.input.getBoundingClientRect().width>=30,'GtkSpinButton entry minimum and 34px allocation');
 	const viewport=new GtkViewport({visible:true});viewport.element.style.width='200px';viewport.element.style.height='100px';allocationRoot.style.height='100px';allocationRoot.append(viewport.element);
 	const emptyList=new GtkListBox({visible:true});viewport.add(emptyList);const placeholder=new GtkLabel({visible:true,label:'Empty'});emptyList.setPlaceholder(placeholder);

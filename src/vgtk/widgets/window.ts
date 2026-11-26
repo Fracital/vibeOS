@@ -1,5 +1,6 @@
 // GTK gtk/gtkwindow.c and gtk/gtkdialog.c.
 // Toplevel widgets are content only; the existing desktop WM owns frames.
+import {syncDialogInset} from './dialogInset';
 import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
 import { GtkButtonBox } from './buttonBox';
@@ -61,6 +62,8 @@ export class GtkDialog extends GtkWindow {
 	private readonly actions: GtkButtonBox;
 	private readonly buttons = new Map<number, GtkButton>();
 	private previousFocus?: HTMLElement;
+	private readonly insetObserver:ResizeObserver;
+	private readonly insetThemeChanged=()=>syncDialogInset(this.element);
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'default-response': -1, ...properties }, 'dialog');
 		const layout = new GtkBox({ orientation: 'vertical', visible: true });
@@ -77,6 +80,9 @@ export class GtkDialog extends GtkWindow {
 		this.content.connect('notify::border-width',()=>{layout.setBorderWidth(this.content.getBorderWidth());this.content.element.style.padding='0';});
 		layout.packEnd(this.actions, false, true);
 		super.add(layout);
+		this.insetObserver=new ResizeObserver(()=>syncDialogInset(this.element));
+		this.insetObserver.observe(this.element);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.insetThemeChanged);
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
 			if (key.key === 'Escape') { this.response(-6); key.preventDefault(); }
@@ -121,6 +127,11 @@ export class GtkDialog extends GtkWindow {
 		this.buttons.get(this.getProperty<number>('default-response'))?.grabFocus();
 	}
 	override close(): void { this.response(-4); super.close(); }
+	protected override propertyChanged(name:string,value:unknown):void{
+		super.propertyChanged(name,value);
+		if(name==='decorated'&&this.getChild())syncDialogInset(this.element);
+	}
+	override dispose():void{this.insetObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.insetThemeChanged);super.dispose();}
 	override destroy(): void {
 		super.destroy();
 		if (this.previousFocus?.isConnected) this.previousFocus.focus({preventScroll: true});

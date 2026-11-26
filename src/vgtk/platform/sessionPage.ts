@@ -17,6 +17,7 @@ import {validateCliInit,type NativeCliInit} from './cliWire';
 import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
+import {floorCenteredPopup} from './popupPlacement';
 import { measureNaturalClient } from '../widgets/requisition';
 import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
@@ -295,6 +296,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				shield.append(root);
 				const focus=document.activeElement as HTMLElement|null;
 				const unmount=wm.display.mountPopup(id,shield,monitor);
+				const releasePlacement=floorCenteredPopup(shield,root);
 				const guard=(event:FocusEvent)=>{
 					if(!root.contains(event.target as Node)){
 						const target=root.querySelector<HTMLElement>('button:not([disabled]),input:not([disabled]),[tabindex="0"]')??root;
@@ -303,7 +305,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				};
 				root.tabIndex=-1;root.focus({preventScroll:true});
 				document.addEventListener('focusin',guard,true);
-				view.unmount=()=>{document.removeEventListener('focusin',guard,true);unmount();if(focus?.isConnected)focus.focus({preventScroll:true});};
+				view.unmount=()=>{document.removeEventListener('focusin',guard,true);releasePlacement();unmount();if(focus?.isConnected)focus.focus({preventScroll:true});};
 			}else{
 				// Persistent desktop, dock and popup controllers mount their actual
 				// surfaces through DisplayHost. Do not add a competing full-screen root.
