@@ -112,9 +112,10 @@ activation and shares concurrent activation requests. It neither
 creates a second registry nor forwards traffic to a host system bus.
 The session bootstrap only publishes DBUS_SYSTEM_BUS_ADDRESS if
 nativeHost.systemBusContext() supplies the registry/providers. The
-production native host and process-worker FD seam are awaiting
-native-port-plan. Session WASM default, JS opt-in, and direct Worker
-transport remain unchanged.
+native host and process-worker FD seam landed in 597cbfdd and was
+verified in the private composition below. Production registry
+installation remains outside this branch. Session WASM default, JS
+opt-in, and direct Worker transport remain unchanged.
 
 An FD-bearing call has one complete wire message and an out-of-band
 array of one-use opaque grants. A trusted connection identity must
@@ -128,7 +129,7 @@ fdLease.backing, not reopen a pathname or interpret the handle index
 as a descriptor. Unsupported FD-bearing methods and FD returns to
 WASM clients are not implemented.
 
-dbus-fd-grants.mjs is the proposed kernel-side adapter. ADOPT checks
+dbus-fd-grants.mjs is the kernel-side grant adapter. ADOPT checks
 the authenticated sender's existing guest open description; hold uses
 a separate non-process holder, positional READ/WRITE preserve the
 description, and releaseAll drops the service holder. The caller must
@@ -182,8 +183,8 @@ the isolated probe does not alter its production binary.
   actual FD to a GUnixFDList, closes its original FD, calls LoopSetup,
   releases the list, and calls Loop.Delete. The test host retains a
   duplicate while the module is alive. The independent KernelFs test
-  verifies longer-lived service backing; production process-worker
-  retention is not yet wired.
+  verifies longer-lived service backing; the integrated process-worker
+  path is tested below.
 - Real GLib g_dbus_message_to_blob: exact 192 bytes each in LE and BE
   for LoopSetup with UNIX_FDS=1, signature ha{sv}, index 0 and serial
   37. The encoder now inserts the FD header after the signature,
@@ -198,10 +199,62 @@ the isolated probe does not alter its production binary.
   BLOCK_REGISTRY_TEST_MODULE points at the private source snapshot
   of blockRegistry.ts from 42e89bd (only import extension adjusted
   for Node); DBUS_FD_PROBE points at the private probe loader.
-- No new browser visual parity claim. The coordinator asked to run
-  the four exact RGBA gates only after the integrated system bus seam
-  lands. No default matrix rerun for this dormant path.
+- The four integrated desktop RGBA gates pass with the explicit
+  registry fixture below; this is not a default session-bus promotion.
 - Port-session's stale .parity/session-dbus fixture was relayed via
   lil xan to its owner for direct tracked-source imports. No other
   worktree was modified.
-- Local commits only; no promotion or deployment until integrated gates pass.
+- Local commits only; no promotion or deployment.
+
+### Integrated kernel FD transport (2026-11-26)
+
+Private composition of c0fb3ed and 597cbfdd (merge index tree
+70f013df95cb1a81037b1afeaaacca0f49db4665), with the actual block-device
+owner registry/providers from 84281da4 (registry tree
+dda06c33d02052528e8df3592578c41b46d2d43d). One staging-list conflict
+was resolved by preserving both the kernel and bus source lists. The
+coordinator approved a test-only installSessionBlockRegistry call before
+attachSession, plus an optional retain-and-exit mode for the C probe.
+Neither the pinned kernel nor the registry commit installs the registry
+in production. The fixture is not merged into this branch.
+
+| Kernel file at 597cbfdd | Verified seam |
+| --- | --- |
+| proc-worker.js:182-207 | Maps regular local guest descriptors to kernel handles, synchronizes offsets and waits for export ACK. |
+| proc-kernel.mjs:169-207 | Authenticated PID and connection scoped grant contexts. |
+| proc-kernel.mjs:2007-2080 | System-only ordered relay, mint and enqueue before ACK, cancellation and cleanup. |
+| kernel-page.mjs:55-62 | Page grant RPC. |
+| kernel-worker.mjs:80-85 | Worker grant RPC. |
+| nativeHost.ts:946 | Opt-in systemBusContext. |
+| nativeBlock.ts:56-100 | Actual registry/provider context and retained backing ownership. |
+
+The kernel FD suite passes 5/5 and the system suite 8/8 in the composed
+tree. The 178-frame ordering test, 102-frame exact wire differential,
+72-case semantic differential and activation/helper/Worker/real xfconfd
+regressions pass. Four headed browser cells run with the C filesystem
+backend (page process kernel at 1x, Worker process kernel at 2x). The
+session bus remains WASM; the system bus is JS. Each cell runs two
+actual GLib guest clients using GUnixFDList. All eight exit zero. Each
+client emits 192 exact bytes per endian, 3,072 bytes total. Lazy UDisks2
+ownership, attach/detach, and an 8,192-byte retained backing surviving
+sender exit, rename, unlink and pathname replacement are verified. The
+retained file accepts positional writes while the replacement is unchanged.
+
+| Desktop canvas vs ref-aefc3ef | Size | Complete raw RGBA SHA-256 |
+| --- | --- | --- |
+| Chromium 1x | 1280x800 | a0ed3859c3497ce893da4db3b93a0ae3d696f3e12f2818545efc1379dfc1f27c |
+| Chromium 2x | 2560x1600 | 0ab2eb5c242e6122a92e4cc4c5ecff55c53cae7c79db8747514b843c20762eda |
+| Firefox 1x | 1280x800 | a0ed3859c3497ce893da4db3b93a0ae3d696f3e12f2818545efc1379dfc1f27c |
+| Firefox 2x | 2560x1600 | 0ab2eb5c242e6122a92e4cc4c5ecff55c53cae7c79db8747514b843c20762eda |
+
+All four candidate hashes equal the frozen reference hashes, covering
+10,240,000 pixels / 40,960,000 raw RGBA bytes without normalization.
+This is the raw desktop canvas, not a claim of full screenshot equality
+or of GNOME Disks production binary integration. The initial private
+probe link omitted mainScriptUrlOrBlob from INCOMING_MODULE_JS_API;
+invalid launches were excluded, the private link corrected and all
+four cells rerun. The staged build passed protected checks. Logs,
+fixture.patch, stage-resolution.patch, build and browser recipes, input
+hashes, screenshots and summary.json are retained under
+.parity/dbus-system-integrated/ in the bus worktree. The private composed
+worktree and its 220.95 MiB session stage have been removed.
