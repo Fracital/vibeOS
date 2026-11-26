@@ -447,3 +447,64 @@ isolate; no font or pixel tolerance workaround. Previous frozen WASM
 plain/ANSI equivalent output all four cells exact; JS standalone full
 client and full application remain nonexact/unverified. No commits or
 production registration.
+
+### 2026-11-26 13:00Z rebase verification (commit hold lifted)
+
+Previously verified terminal source committed, then all 14 terminal-only
+commits rebased cleanly onto origin/master 9388e75b8ddefa189daaf88f2863f2e65b136885.
+Rebased source tip d1168f049bdf9a9beebb81d1151ae55936463b52.
+Strict TypeScript compiles for parser, ring, application modules, rebased
+GtkDrawingArea and the explicitly approved renderer dependency pass.
+All 49 terminal tests pass, including the measured GDK geometry regression
+using base54x91, rather than the earlier hypothetical base.
+
+Master does not yet include raw Pango measureUnits/contextMetrics.
+Coordinator approval 130129-365eb7: privately use f05729c textRasterizer.ts
+and existing verified matching native-text-rasterizer pair (no relink);
+compile actual vgtk widgets from 9388e75. No changes to production font
+selection or the missing Sans 10 path. Evidence .parity/rebase-9388e75/
+renderer.sha256, heads.txt, build-tests.log, area-results. All four cells
+100x40 -> 99x39 -> 100x40, all 40/39/40 rows have nonzero ink, CSS stays
+100%, one resize callback per logical allocation:
+
+    C1/F1: 802x682 -> 798x669 -> 802x682
+    ink totals: 17676 / 17224 / 17676
+    C2/F2: 1604x1364 -> 1596x1338 -> 1604x1364
+    ink totals: 55344 / 53939 / 55344
+
+Settled unmasked RGBA follow-up approval 130248-4a02cb. Replayed exact
+frozen equivalent-output reference PTY transcript in the rebased
+GtkDrawingArea using the same raw Pango dependency. Source captures in
+held13-grid/.parity/equivalent-output-results (F2 from
+equivalent-output-f2-retry); the frozen oracle has not been modified.
+Evidence .parity/rebase-9388e75/rgba-results:
+
+| Cell | Different pixels / total | Difference bounds (inclusive) |
+| --- | ---: | --- |
+| Chromium 1x | 83 / 533862 | x0..797 y658..668 |
+| Chromium 2x | 271 / 2135448 | x0..1595 y1316..1337 |
+| Firefox 1x | 80 / 533862 | x0..797 y658..668 |
+| Firefox 2x | 272 / 2135448 | x0..1595 y1316..1337 |
+
+Candidate raw hashes identical between engines per scale:
+1x 6bec6388a7187eedb8011e101a8ad01ce92b50431dddffecae8e1b8b2dcdf520;
+2x b651455f110314698ce9f40e1c950025426cb08a0e4b4e39785d180bf487c8ca.
+All residuals are at bottom corners; no text-area difference in this
+deterministic corpus. Do not mask, paint compensating corners, or declare
+full-app parity. This is a standalone GTK drawing-area client comparison;
+WM composition and full application are not yet verified. Existing WASM
+reference behavior remains unchanged.
+
+The native-port-plan-integrated c41f9a9 provider still lacks live outer
+winsize refresh. Prepared exact owner delta
+.parity/rebase-9388e75/provider-live-winsize.patch against that commit,
+SHA256 6b0695c2dd21b9d8bf3e84c250e56129e7be898deff329b228313fce005786e5.
+Apply check passes; 11/11 terminal-completion transport tests rerun.
+Adapter uses actual TIOCGWINSZ with invalid/unallocated results rejected
+instead of silently overwriting last known dimensions. The delta is
+not applied to another owner's worktree. Coordinator notified. Live
+verification of that final delta requires composing actual userland and
+provider branches, which are not on 9388e75. Do not mix their changes into
+the terminal-only commit stack. Flagged full-port testing remains blocked
+by shared font/provider integration, no local fallback. Production
+terminal activation remains off; no push.
