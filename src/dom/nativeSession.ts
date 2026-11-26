@@ -617,8 +617,9 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 			for (const key of ['native-all', ...nativePortIds.map(id => 'native-' + id)]) {
 				if (pageQuery.has(key)) sessionQuery.set(key, pageQuery.get(key)!);
 			}
-			if (enabledNativePorts(sessionQuery.toString()).includes('taskmanager') && pageQuery.get('taskmanager-identify') === '1') sessionQuery.set('taskmanager-identify', '1');
 			if (enabledNativePorts(sessionQuery.toString()).length) {
+				const {loadRegistry}=await import('../vgtk/platform/registry');
+				(await loadRegistry(sessionQuery.toString())).forwardOptIns(pageQuery,sessionQuery);
 				const { prepareSessionPorts } = await import('../vgtk/platform/sessionPage');
 				(iframe as HTMLIFrameElement & { vibeosNativePortFactory?: SessionPortFactory }).vibeosNativePortFactory =
 					async (search, base) => {

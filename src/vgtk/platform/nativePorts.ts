@@ -95,6 +95,8 @@ export interface NativePortHandle {
 }
 export interface NativePortDescriptor {
 	id: NativePortId;
+	/** Explicit per-port boolean query switches, never forwarded for a disabled port. */
+	optInKeys?: readonly string[];
 	replaces: readonly string[];
 	busNames: readonly string[];
 	startup?: 'boot' | 'on-demand';
@@ -118,9 +120,13 @@ export class NativePortRegistry {
 	private readonly ports = new Map<NativePortId, NativePortDescriptor>();
 	private readonly programs = new Map<string, NativePortId>();
 	constructor(descriptors: readonly NativePortDescriptor[]) {
-		const names = new Set<string>();
+		const names = new Set<string>(), optInKeys = new Set<string>();
 		for (const port of descriptors) {
 			if (!nativePortIds.includes(port.id) || this.ports.has(port.id)) throw Error('Invalid or duplicate native port: ' + port.id);
+			for (const key of port.optInKeys??[]) {
+				if(!key.startsWith(port.id+'-')||!/^[a-z][a-z0-9-]*$/.test(key)||key.startsWith('native-')||optInKeys.has(key))throw Error('Invalid or duplicate native port opt-in: '+key);
+				optInKeys.add(key);
+			}
 			if (port.instancePolicy === 'per-launch' && (port.startup !== 'on-demand' || port.busNames.length)) throw Error('Per-launch ports must be on-demand and own no bus names: ' + port.id);
 			if(port.cli){
 				const names=new Set(port.replaces.map(basename));
@@ -144,6 +150,9 @@ export class NativePortRegistry {
 			if (!port) throw Error('Native port is enabled but not built: ' + id);
 			return port;
 		});
+	}
+	forwardOptIns(pageQuery:URLSearchParams,sessionQuery:URLSearchParams):void {
+		for(const port of this.select(sessionQuery.toString()))for(const key of port.optInKeys??[])if(pageQuery.get(key)==='1')sessionQuery.set(key,'1');
 	}
 	metadata(search: string): NativePortMetadata[] {
 		return this.select(search).map(({id, replaces, busNames, startup,cli}) => ({

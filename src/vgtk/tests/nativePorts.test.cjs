@@ -472,3 +472,22 @@ test('CLI without a real page display receives undefined view and preserves its 
 	assert.deepEqual(await runtime.runCli(cliIo(44)),{code:1});
 	await runtime.dispose();
 });
+
+test('only declared boolean opt-ins of enabled ports cross the session boundary',()=>{
+	const registry=new NativePortRegistry([
+		descriptor('taskmanager',()=>{},{optInKeys:['taskmanager-identify']}),
+		descriptor('terminal',()=>{},{optInKeys:['terminal-feature']}),
+	]);
+	const page=new URLSearchParams('taskmanager-identify=1&terminal-feature=1&taskmanager-other=1');
+	const enabled=new URLSearchParams('wm=1&native-taskmanager=1');
+	registry.forwardOptIns(page,enabled);
+	assert.equal(enabled.toString(),'wm=1&native-taskmanager=1&taskmanager-identify=1');
+	const disabled=new URLSearchParams('wm=1&native-taskmanager=0');
+	registry.forwardOptIns(page,disabled);
+	assert.equal(disabled.toString(),'wm=1&native-taskmanager=0');
+	const zero=new URLSearchParams('wm=1&native-taskmanager=1');
+	registry.forwardOptIns(new URLSearchParams('taskmanager-identify=0'),zero);
+	assert.equal(zero.toString(),'wm=1&native-taskmanager=1');
+	assert.throws(()=>new NativePortRegistry([descriptor('taskmanager',()=>{},{optInKeys:['native-all']})]),/opt-in/);
+	assert.throws(()=>new NativePortRegistry([descriptor('taskmanager',()=>{},{optInKeys:['taskmanager-identify','taskmanager-identify']})]),/opt-in/);
+});
