@@ -295,3 +295,20 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   when native providers unavailable. Screenshots are smoke evidence,
   not exact ref-aefc3ef RGBA comparisons. Native/full reference test
   remains pending; coordinator delegated appfinder reference captures.
+- Rank 21: live lslocks/lscpu/lsmem/dmesg/sysctl blocked on genuine
+  lock inventory, CPU topology/architecture, memory block inventory,
+  kernel ring buffer, and /proc/sys enumeration/read/write. Held 14-15
+  does not publish these data; do not render host or placeholder values.
+- Rank 22: uuidgen.c and libuuid random/hash/time-v7 formatting. 50 native
+  deterministic invocations pass (hashes, errors, help, permutation);
+  random and v7 format/count and version/variant/timestamp checks pass.
+  Registered with Web Crypto random bytes and real clock. v1/v6 return
+  an explicit unavailable error pending persistent UUID clock provider.
+- Rank 22: cal.c calendar arithmetic, reform, day-of-year, week numbers,
+  horizontal/vertical layout, C-locale output, explicit color. Coordinator
+  approved native 2.41.5 cal oracle, privately built with configure and
+  make cal; 22 exact byte comparisons pass plus source-derived fixtures.
+  Registered with actual clock and ISO calendar dates; full native
+  timestamp grammar, locale and terminal-width/color auto detection
+  still require providers. Other rank 22 commands require real kernel
+  logging and terminal recording/playback with timed byte streams.

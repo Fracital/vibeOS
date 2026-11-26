@@ -9,10 +9,10 @@ export function int32(s:string,msg:string):number{
  const x=BigInt(s.trim());if(x< -2147483648n||x>2147483647n)throw new UsageError(msg+": '"+s+"': Numerical result out of range");return Number(x);
 }
 export interface Option {short:string;long:string;arg?:'required'|'optional'}
-export function* getopt(argv:readonly string[],specs:Option[]):Generator<{option:string;value:string;provided:boolean},string[]>{
+export function* getopt(argv:readonly string[],specs:Option[],permute=false):Generator<{option:string;value:string;provided:boolean},string[]>{
  const all=[...specs,{short:'h',long:'help'},{short:'V',long:'version'}];
- let i=0;for(;i<argv.length;i++){
-  const a=argv[i];if(a==='--'){i++;break;}if(a==='-'||!a.startsWith('-'))break;
+ const operands:string[]=[];let i=0;for(;i<argv.length;i++){
+  const a=argv[i];if(a==='--'){i++;break;}if(a==='-'||!a.startsWith('-')){if(!permute)break;operands.push(a);continue;}
   if(a.startsWith('--')){
    const eq=a.indexOf('='),name=a.slice(2,eq<0?undefined:eq),matches=all.filter(o=>o.long.startsWith(name)),o=matches.find(o=>o.long===name)??(matches.length===1?matches[0]:undefined);
    if(!o)throw new UsageError(matches.length?"option '"+a+"' is ambiguous; possibilities: "+matches.map(o=>"'--"+o.long+"'").join(' '):"unrecognized option '"+a+"'",true);
@@ -25,5 +25,5 @@ export function* getopt(argv:readonly string[],specs:Option[]):Generator<{option
    let value='',provided=false;if(o.arg){value=a.slice(j+1);provided=!!value||o.arg==='required';if(!value&&o.arg==='required'){if(++i>=argv.length)throw new UsageError("option requires an argument -- '"+o.short+"'",true);value=argv[i];}j=a.length;}
    yield {option:o.short,value,provided};
   }
- }return argv.slice(i);
+ }return [...operands,...argv.slice(i)];
 }
