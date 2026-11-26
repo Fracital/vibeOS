@@ -17,7 +17,7 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 const checks = [];
@@ -112,6 +112,18 @@ try {
 	column.connect('clicked', () => sort++);
 	tree.element.querySelector('th').click();
 	assert(sort === 1, 'column sort signal');
+	column.setProperty('sortOrder','ascending');column.setProperty('xalign',1);await Promise.resolve();
+	assert(tree.element.querySelector('.vgtk-sort-arrow').dataset.iconName==='pan-down-symbolic','GTK ascending arrow points down by default');
+	assert(getComputedStyle(tree.element.querySelector('th')).textAlign==='left','header alignment independent of cell renderer');
+	column.setProperty('headerAlignment',1);tree.setProperty('alternative-sort-arrows',true);await Promise.resolve();
+	assert(tree.element.querySelector('.vgtk-sort-arrow').dataset.iconName==='pan-up-symbolic'&&tree.element.querySelector('th .vgtk-sort-arrow')===tree.element.querySelector('th div').firstElementChild,'alternative sort arrow and right-aligned header');
+	const parentIndent=parseFloat(getComputedStyle(tree.element.querySelector('tbody td')).paddingLeft);
+	const rowsBeforeCollapse=tree.element.querySelectorAll('tbody tr');
+	const childIndent=parseFloat(getComputedStyle(rowsBeforeCollapse[2].cells[0]).paddingLeft);
+	assert(childIndent-parentIndent===15,'tree hierarchy reserves native expander pitch');
+	tree.setProperty('show-expanders',false);await Promise.resolve();
+	assert(parseFloat(getComputedStyle(tree.element.querySelector('tbody td')).paddingLeft)===1,'disabled expanders remove reserved hierarchy pitch');
+
 	tree.collapseAll();
 	assert(tree.element.querySelectorAll('tbody tr').length === 2, 'tree collapse');
 	const compositeModel = new GtkListStore();
@@ -127,6 +139,37 @@ try {
 	await Promise.resolve();
 	const paddedImage=compositeTree.element.querySelector('tbody img');
 	assert(paddedImage.getBoundingClientRect().height===34&&paddedImage.getBoundingClientRect().width===34,'tree icon renderer preferred size includes xpad and ypad');
+	const packedModel=new GtkListStore();
+	packedModel.append(['Devices',true,false,'','']);
+	packedModel.append(['Disk',false,true,compositeModel.get(compositeModel.getRows()[0],2),'E']);
+	packedModel.append(['Longer disk',false,true,compositeModel.get(compositeModel.getRows()[0],2),'Eject']);
+	const packedTree=new GtkTreeView({model:packedModel,visible:true,'headers-visible':false});
+	const packedColumn=new GtkTreeViewColumn({spacing:2,expand:true});
+	const heading={kind:'text',textColumn:0,visibleColumn:1,weight:700,xpad:6,ypad:4,ellipsize:'end'};
+	packedColumn.packEnd(heading);packedColumn.packStart({kind:'text',text:'',visibleColumn:2,xpad:6});
+	packedColumn.packStart({kind:'pixbuf',iconColumn:3,visibleColumn:2,size:24,xpad:1,ypad:1});
+	packedColumn.packStart({kind:'text',textColumn:0,visibleColumn:2,ellipsize:'end'},true);
+	const eject={kind:'text',textColumn:4,visibleColumn:2,xpad:0,activatable:true};packedColumn.packEnd(eject);
+	packedTree.appendColumn(packedColumn);packedTree.setSelectionFunc(path=>path[0]!==0);box.add(packedTree);
+	await Promise.resolve();
+	const packedRows=[...packedTree.element.querySelectorAll('tbody tr')];
+	const packedNodes=row=>[...row.querySelectorAll('[data-vgtk-renderer-slot]')];
+	assert(packedNodes(packedRows[0]).length===1&&packedNodes(packedRows[0])[0].textContent==='Devices','conditionally visible bold header renderer');
+	assert(getComputedStyle(packedNodes(packedRows[0])[0]).fontWeight==='700'&&getComputedStyle(packedNodes(packedRows[0])[0]).paddingTop==='4px','packed heading weight and independent padding');
+	assert(packedNodes(packedRows[1])[0].getBoundingClientRect().width===12,'empty text renderer supplies native sidebar indent');
+	assert(packedNodes(packedRows[1])[1].getBoundingClientRect().width===26,'packed image renderer padding');
+	assert(packedNodes(packedRows[1]).at(-1).getBoundingClientRect().width===packedNodes(packedRows[2]).at(-1).getBoundingClientRect().width,'fixed pack-end requisition shared across rows');
+	packedTree.selectPath([0]);assert(!packedTree.getSelectedPaths().length,'sidebar heading selection rejected');
+	packedTree.selectPath([1]);assert(packedTree.getSelectedPaths()[0][0]===1,'sidebar item selection allowed');
+	let packedActivation;packedColumn.connect('renderer-activated',(_c,r,path)=>{packedActivation=[r,path];});packedNodes(packedRows[1]).at(-1).click();
+	assert(packedActivation?.[0]===eject&&packedActivation?.[1][0]===1,'activatable packed renderer reports row path');
+	packedTree.destroy();packedModel.dispose();
+	const suffixModel=new GtkListStore();suffixModel.append(['Long command',' (WASM)']);suffixModel.append(['Other',' (JS)']);
+	const suffixTree=new GtkTreeView({model:suffixModel,visible:true});
+	suffixTree.appendColumn(new GtkTreeViewColumn({title:'Command',textColumn:0,suffixColumn:1,suffixXpad:0,ellipsize:'end',expand:true}));box.add(suffixTree);await Promise.resolve();
+	const fixedSuffixes=[...suffixTree.element.querySelectorAll('.g-cell-suffix')];
+	assert(fixedSuffixes.length===2&&fixedSuffixes[0].getBoundingClientRect().width===fixedSuffixes[1].getBoundingClientRect().width&&getComputedStyle(fixedSuffixes[0]).paddingLeft==='0px','legacy packed-end suffix uses fixed requisition and own padding');
+	suffixTree.destroy();suffixModel.dispose();
 	const pitchModel=new GtkListStore();pitchModel.append(['',compositeModel.get(compositeModel.getRows()[0],2)]);
 	pitchModel.append(['',compositeModel.get(compositeModel.getRows()[0],2)]);
 	const pitchTree=new GtkTreeView({model:pitchModel,visible:true,'headers-visible':false});
@@ -366,6 +409,33 @@ try {
 	toolbar.insert(frame,0);
 	box.add(toolbar);
 	assert(toolbar.getChildren()[0] === frame, 'toolbar insertion');
+	const nativeToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons','icon-size':'small-toolbar'});
+	const nativeIcon=new GtkImage({visible:true,src:compositeModel.get(compositeModel.getRows()[0],2)});
+	const tool=new GtkToolButton(nativeIcon,'Open');tool.show();nativeToolbar.insert(tool,0);
+	const tool2=new GtkToolButton({visible:true,label:'Wide text'});nativeToolbar.insert(tool2,-1);
+	const toolFill=new GtkToolItem({visible:true});const toolEntry=new GtkEntry({visible:true});toolFill.add(toolEntry);nativeToolbar.insert(toolFill,-1);toolFill.setExpand(true);
+	box.add(nativeToolbar);await new Promise(resolve=>requestAnimationFrame(resolve));
+	assert(tool.element.classList.contains('g-toolbutton')&&tool.element.querySelector('button').classList.contains('flat'),'GTK toolbutton node and relief');
+	assert(tool.element.querySelector('img')===nativeIcon.element&&nativeIcon.getProperty('pixel-size')===16&&!tool.element.textContent.includes('Open'),'icons-only toolbar');
+	assert(toolFill.element.style.flexGrow==='1','tool item expansion updates toolbar packing');
+	nativeToolbar.setStyle('both');nativeToolbar.setIconSize('large-toolbar');await new Promise(resolve=>requestAnimationFrame(resolve));
+	assert(tool.element.textContent==='Open'&&nativeIcon.getProperty('pixel-size')===24,'toolbar style and icon-size reconfigure existing toolbutton');
+	assert(tool.getHomogeneous()&&tool2.getHomogeneous()&&tool.element.style.minWidth===tool2.element.style.minWidth,'toolbutton homogeneous requisition');
+	nativeToolbar.setStyle('text');assert(!tool.element.querySelector('img')&&tool.element.textContent==='Open','text-only toolbutton');
+	let toolClicks=0;tool.connect('clicked',()=>toolClicks++);tool.element.querySelector('button').click();assert(toolClicks===1,'toolbutton clicked signal');
+	nativeToolbar.destroy();
+	const statusBar=new GtkStatusbar({visible:true,'margin-top':0,'margin-bottom':0});box.add(statusBar);
+	const statusA=statusBar.getContextId('Main text'),statusB=statusBar.getContextId('Menu tooltip');
+	assert(statusA===statusBar.getContextId('Main text')&&statusA!==statusB,'statusbar stable context IDs');
+	const statusMessage=statusBar.push(statusA,'Files');statusBar.push(statusB,'Tooltip');statusBar.push(statusA,'Updated');
+	statusBar.pop(statusB);assert(statusBar.element.textContent==='Updated','statusbar pop removes context-specific message');
+	statusBar.pop(statusA);assert(statusBar.element.textContent==='Files','statusbar restores prior message');
+	statusBar.remove(statusA,statusMessage);assert(statusBar.element.textContent==='','statusbar removes by message ID');
+	statusBar.push(statusA,'One');statusBar.push(statusB,'Two');statusBar.push(statusA,'Three');statusBar.removeAll(statusA);
+	assert(statusBar.element.textContent==='Two'&&getComputedStyle(statusBar.getMessageArea().element).marginLeft==='4px','statusbar remove-all and native message area margin');
+	assert(getComputedStyle(statusBar.element).marginLeft==='10px'&&getComputedStyle(statusBar.element).marginTop==='0px','statusbar GTK template and Thunar margin override');
+	statusBar.destroy();
+
 	const drawing = new GtkDrawingArea({visible:true});
 	drawing.canvas.style.width = '32px'; drawing.canvas.style.height = '24px';
 	box.add(drawing);
