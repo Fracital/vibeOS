@@ -1,3 +1,4 @@
+import {bidiTab} from './bidi-tab.mjs';
 // Real Chromium verification of the native XFCE shell. The full build's
 // first paint is the boot screen, not the legacy panels. It then checks
 // the native panel, xfdesktop, an HTML window in the native tasklist, menu
@@ -25,6 +26,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const useFirefox = process.env.VIBEOS_BROWSER === 'firefox';
 const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4484/';
 const liteOrigin = process.env.VIBEOS_LITE_URL ?? 'http://127.0.0.1:4485/';
 const port = process.env.VIBEOS_CDP_PORT ?? '9484';
@@ -33,7 +35,7 @@ const slow = Number(process.env.VIBEOS_SHELL_SLOW ?? '1') || 1;
 const scratch = process.env.VIBEOS_SHELL_SCRATCH ?? tmpdir();
 const baseline = process.argv.includes('--baseline');
 const cdpUrl = `http://127.0.0.1:${port}`;
-const shots = join(repo, '.parity/xfce-shell');
+const shots = join(repo, useFirefox ? '.parity/xfce-shell-firefox' : '.parity/xfce-shell');
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const T = (ms) => Math.round(ms * slow);
 const width = 1280;
@@ -843,6 +845,8 @@ const runNativeSuite = async () => {
 
 try {
 	await mkdir(shots, {recursive: true});
+	if(useFirefox)tab=await bidiTab({port,width,height,errors,shots,workers:targets});
+	else {
 	await startChromium();
 	const created = await fetch(cdpUrl + '/json/new?about:blank', {method: 'PUT'});
 	assert.ok(created.ok, 'Chromium CDP unavailable');
@@ -864,6 +868,7 @@ try {
 			}
 		}
 	});
+	}
 	await tab.send('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
 	await tab.send('Page.enable');
 	await tab.send('Runtime.enable');
@@ -872,6 +877,7 @@ try {
 	if(baseline)await runBaseline();
 	else await runNativeSuite();
 	await pause(500);
+	if(useFirefox)await tab.collectWorkers();
 	assert.deepEqual(errors, [], 'uncaught errors on the page or in workers');
 	pass(`no uncaught page or worker errors across ${targets.size} attached targets`);
 } catch(error) {
@@ -884,6 +890,6 @@ try {
 	try {console.error('native log tail:', (await nativeLog()).slice(-40).join('\n'));}catch {}
 	process.exitCode = 1;
 } finally {
-	await stopChromium();
+	if(useFirefox)await tab?.stop();else await stopChromium();
 	if(errors.length)console.error('uncaught errors:', errors);
 }
