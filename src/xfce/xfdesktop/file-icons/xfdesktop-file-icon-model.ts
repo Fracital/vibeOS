@@ -55,32 +55,49 @@ export class XfdesktopFileIconModel {
 
 	async reload(): Promise<void> {
 		const next = new Map<string, DesktopFileIcon>();
-		for (const type of ['home', 'filesystem', 'trash'] as const) {
-			const icon = await newSpecialFileIcon(type, this.home, this.services, this.size, this.scale);
-			next.set(icon.id, icon);
-		}
+		const releaseNew = () => {
+			for (const icon of next.values()) {
+				if (this.icons.get(icon.id) !== icon) icon.release?.();
+			}
+		};
 		try {
+			for (const type of ['home', 'filesystem', 'trash'] as const) {
+				const icon = await newSpecialFileIcon(type, this.home, this.services, this.size, this.scale);
+				next.set(icon.id, icon);
+			}
 			const names = await this.services.fs.readDir(this.folder);
 			for (const name of names) {
 				if (!name || name === '.' || name === '..' || name.includes('/')) continue;
 				const path = this.folder.replace(/\/$/, '') + '/' + name;
+				if (next.has(path)) continue;
 				try {
 					const info = await this.services.fs.stat(path);
-					// Refresh changed metadata and images, retain the old lease until view ack.
 					const icon = await newRegularFileIcon(path, info, this.services, this.size, this.scale, this.showThumbnails);
 					next.set(path, icon);
 				} catch (error) {
-					this.reportError(error);
+					// A file that vanished during enumeration is not a row.
+					// Keep the existing row on other transient metadata errors.
+					if ((error as {code?: string})?.code !== 'ENOENT') {
+						const old = this.icons.get(path);
+						if (old) next.set(path, old);
+						this.reportError(error);
+					}
 				}
 			}
 		} catch (error) {
+			// An enumeration failure is not an empty desktop. Keep the last
+			// published model and release only the unpublished leases.
+			releaseNew();
 			this.reportError(error);
-		}
-		if (this.disposed) {
-			for (const icon of next.values()) icon.release?.();
 			return;
 		}
-		this.retired.push(...this.icons.values());
+		if (this.disposed) {
+			releaseNew();
+			return;
+		}
+		for (const icon of this.icons.values()) {
+			if (next.get(icon.id) !== icon) this.retired.push(icon);
+		}
 		this.icons = next;
 		this.changed();
 	}

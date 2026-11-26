@@ -1037,3 +1037,41 @@ test('icon labels use guest GLib C.UTF-8 collation rather than browser locale', 
 	assert.equal(compareIconLabels('\ufb01', 'fi'), 0);
 	assert.ok(compareIconLabels('\u{1f600}', '\ue000') > 0);
 });
+
+test('file enumeration failure preserves existing rows and thumbnail leases', async () => {
+	let fail = false, statFail = false;
+	let changes = 0;
+	const errors = [], releases = [];
+	const model = new XfdesktopFileIconModel({
+		env: {},
+		bus: {call: async () => [false]},
+		fs: {
+			readDir: async () => { if (fail) throw Error('enumeration failed'); return ['image.png', 'image.png']; },
+			stat: async path => {
+				if (statFail && path.endsWith('.png')) throw Object.assign(Error('metadata unavailable'), {code:'EIO'});
+				return {directory:false,mimeType:'image/png',size:5,mtime:0};
+			},
+			readFile: async () => { throw Error('no MIME database'); },
+			watch: () => () => {},
+		},
+		icons: {lookup:async name => ({url:name})},
+		thumbnails: {lookup:async path => ({url:path,releaseId:path}), release:id => releases.push(id)},
+	}, '/home/dev/Desktop', '/home/dev', () => changes++, error => errors.push(error.message));
+	await model.start();
+	const path = '/home/dev/Desktop/image.png';
+	const icon = model.getIcon(path);
+	fail = true;
+	await model.reload();
+	assert.equal(model.getIcon(path), icon);
+	assert.equal(changes, 1);
+	assert.deepEqual(releases, []);
+	assert.deepEqual(errors, ['enumeration failed']);
+	fail = false;
+	statFail = true;
+	await model.reload();
+	assert.equal(model.getIcon(path), icon);
+	model.takeRetired().forEach(icon => icon.release?.());
+	assert.deepEqual(releases, []);
+	model.dispose();
+	assert.deepEqual(releases, [path]);
+});
