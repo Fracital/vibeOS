@@ -73,3 +73,16 @@ export function showSelectPatternDialog(context:ViewContext,iconUrl:string,respo
 	catch(error){close(undefined);throw error}
 	return()=>close(undefined);
 }
+
+// thunar_dialogs_show_error: the diagnostic survives statusbar state refresh.
+export function showErrorDialog(context:ViewContext,primary:string,secondary:string,finished:()=>void):()=>void{
+	if(!context.mountTransient){finished();return()=>{}}
+	const dialog=new GtkMessageDialog({title:'Error',modal:true,'message-type':'error',buttons:'close',text:primary,'secondary-text':secondary});
+	dialog.setDefaultResponse(-7);
+	let closed=false,release:()=>void=()=>{};
+	const close=()=>{if(closed)return;closed=true;release();dialog.destroy();finished()};
+	dialog.connect('response',close);
+	try{release=context.mountTransient(dialog);dialog.present()}
+	catch(error){close();throw error}
+	return close;
+}

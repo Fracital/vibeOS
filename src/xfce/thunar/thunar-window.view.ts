@@ -24,7 +24,7 @@ import { showHistoryMenu } from './thunar-history.view';
 import { ThunarDetailsView } from './thunar-details-view.view';
 import { ThunarPathEntryView } from './thunar-path-entry.view';
 import type { PathEntryResult } from './thunar-path-entry';
-import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog } from './thunar-dialogs.view';
+import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
 	File:[['New Tab'],['New Window'],['Create Folder...','request-create-folder'],['Create Document: Empty File','request-create-file'],['Open'],['Properties...'],['Close Window','close']],
@@ -223,6 +223,10 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'copy-conflict':{
 					const data=message.payload as unknown as {id:number;source:string;destination:string};
 					closeDialog?.();closeDialog=showCopyConflictDialog(context,data.source,data.destination,response=>{closeDialog=undefined;if(!disposed)context.send('copy-conflict-response',{id:data.id,response})});break;
+				}
+				case 'operation-error':{
+					if(context.mountTransient){closeDialog?.();closeDialog=showErrorDialog(context,'Error while processing file operation',String(message.payload),()=>{closeDialog=undefined})}
+					else status.setText(String(message.payload));break;
 				}
 				case 'error':status.setText(String(message.payload));break;
 			}

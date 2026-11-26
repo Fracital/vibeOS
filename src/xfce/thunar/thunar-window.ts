@@ -59,7 +59,7 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 		job=controller;void publishActions();
 		void (async()=>{
 			try{await operation(controller.signal,path=>created.push(path))}
-			catch(error){if(!disposed)context.send('error',error instanceof Error?error.message:String(error))}
+			catch(error){if(!disposed)context.send('operation-error',error instanceof Error?error.message:String(error))}
 			finally{
 				if(job===controller)job=undefined;
 				if(!disposed&&created.length&&view.getCurrentDirectory()?.path===directory){
