@@ -13,9 +13,9 @@ import type { ViewContext } from '../../vgtk/shell';
 import { filenameExtension } from './thunar-util';
 import type { ConflictResponse } from './thunar-transfer-job';
 
-export function showCreateFileDialog(context:ViewContext,name:string,iconUrl:string,respond:(name:string|undefined)=>void):()=>void {
+export function showCreateFileDialog(context:ViewContext,name:string,iconUrl:string,respond:(name:string|undefined)=>void,folder=false):()=>void {
 	if(!context.mountTransient){respond(undefined);return()=>{}}
-	const dialog=new GtkDialog({title:'New Empty File...',modal:true,resizable:false,'default-width':300});
+	const dialog=new GtkDialog({title:folder?'New Folder...':'New Empty File...',modal:true,resizable:false,'default-width':300});
 	const cancel=dialog.addButton('Cancel',-6);
 	const create=dialog.addButton('Create',-5);
 	dialog.setDefaultResponse(-5);
@@ -33,7 +33,7 @@ export function showCreateFileDialog(context:ViewContext,name:string,iconUrl:str
 		if(finished)return;finished=true;release();dialog.destroy();respond(result);
 	};
 	dialog.connect('response',(_sender,id:number)=>{if(id===-5){if(valid())close(entry.getText())}else close(undefined)});
-	try{release=context.mountTransient(dialog);dialog.present();entry.grabFocus();entry.input.setSelectionRange(0,name.length-filenameExtension(name).length)}
+	try{release=context.mountTransient(dialog);dialog.present();entry.grabFocus();entry.input.setSelectionRange(0,name.length-(folder?0:filenameExtension(name).length))}
 	catch(error){close(undefined);throw error}
 	void cancel;
 	return()=>close(undefined);

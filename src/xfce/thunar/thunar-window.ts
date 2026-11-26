@@ -5,7 +5,7 @@
 import { createStandardViewSession, isThunarViewType } from './thunar-standard-view';
 import { ThunarShortcutsModel } from './thunar-shortcuts-model';
 import { localLocation, GioError } from './thunar-file';
-import { createFiles, childPath } from './thunar-io-jobs';
+import { createFiles, childPath, makeDirectories, type ExclusiveTreeOperations } from './thunar-io-jobs';
 import { nextNewFileNameRaw } from './thunar-util';
 import { ThunarClipboardManager, type FileClipboard } from './thunar-clipboard-manager';
 import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
@@ -26,6 +26,7 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 	const session=await createStandardViewSession(context);
 	const {view,preferences:prefs,files,metadata,home,scale}=session;
 	const {services}=context;
+	const transferFS:typeof services.fs&ExclusiveTreeOperations=services.fs;
 	const pathEntry=new ThunarPathEntry(services.fs,files,services.env,async file=>{
 		if(file)return await metadata.icon(file,16,scale()).catch(()=>undefined)??'';
 		const symbolic=prefs.getProperty<boolean>('misc-symbolic-icons-in-toolbar');
@@ -38,15 +39,17 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 	let job:AbortController|undefined;
 	let conflict:{id:number;resolve:(response:ConflictResponse)=>void}|undefined;
 	let patternRequest:{id:number;directory:string|null}|undefined;
-	let requestId=0,createRequest:{id:number;directory:string}|undefined;
+	let requestId=0,createRequest:{id:number;directory:string;folder:boolean}|undefined;
 	let actionGeneration=0;
 	const publishActions=async()=>{
 		const id=++actionGeneration;
 		const dir=view.getCurrentDirectory();
 		const writable=dir?.path!==null&&dir?.isWritable()===true;
-		const canPaste=!!clipboard&&!!services.fs.copyNoReplace&&await clipboard.getCanPaste().catch(()=>false);
+		const canPaste=!!clipboard&&await clipboard.getCanPaste().catch(()=>false);
+		const canPasteAsLink=!!clipboard&&await clipboard.getCanPasteAsLink().catch(()=>false);
 		if(disposed||id!==actionGeneration)return;
-		context.send('file-actions',{create:!!services.fs.createExclusive&&writable&&!job,copy:!!clipboard&&view.getSelectedFiles().length>0&&!job,paste:writable&&canPaste&&!job});
+		const copy=!!clipboard&&view.getSelectedFiles().length>0&&!job;
+		context.send('file-actions',{create:!!services.fs.createExclusive&&writable&&!job,folder:!!transferFS.mkdirExclusive&&writable&&!job,copy,cut:copy&&!!transferFS.renameNoReplace,paste:writable&&canPaste&&!job,pasteLink:writable&&canPasteAsLink&&!job});
 	};
 	const stopClipboard=clipboard?.subscribe(()=>void publishActions());
 	view.connect('state-changed',()=>void publishActions());
@@ -133,35 +136,39 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 						context.send('location-reset',pathEntryText(directory));
 						context.send('focus-current-view');return;
 					}
+					case 'request-create-folder':
 					case 'request-create-file':{
+						const folder=message.type==='request-create-folder';
 						const dir=view.getCurrentDirectory();
-						if(job||!services.fs.createExclusive||!dir?.path||!dir.isWritable())return;
+						if(job||!(folder?transferFS.mkdirExclusive:services.fs.createExclusive)||!dir?.path||!dir.isWritable())return;
 						const directory=dir.path,id=++requestId;
 						const names=new Set(await services.fs.readDir(directory));
 						if(disposed||view.getCurrentDirectory()?.path!==directory)return;
-						const icon=await services.icons.lookup('text-x-generic',48,scale()).catch(()=>undefined);
+						const icon=await services.icons.lookup(folder?'folder':'text-x-generic',48,scale()).catch(()=>undefined);
 						if(disposed||view.getCurrentDirectory()?.path!==directory)return;
-						createRequest={id,directory};
-						context.send('create-file-dialog',{id,name:nextNewFileNameRaw(names,'New Empty File','new'),iconUrl:icon?.url??''});
+						createRequest={id,directory,folder};
+						context.send('create-file-dialog',{id,folder,name:nextNewFileNameRaw(names,folder?'New Folder':'New Empty File','new',folder),iconUrl:icon?.url??''});
 						return;
 					}
 					case 'create-file-response':{
 						const data=message.payload as {id?:number;name?:string}|undefined;
 						if(!createRequest||data?.id!==createRequest.id)return;
-						const {directory}=createRequest;createRequest=undefined;
+						const {directory,folder}=createRequest;createRequest=undefined;
 						if(typeof data?.name!=='string')return;
 						const path=childPath(directory,data.name);
-						startJob(directory,(signal,completed)=>createFiles(services.fs,[path],undefined,signal,completed));
+						startJob(directory,(signal,completed)=>folder?makeDirectories(transferFS,[path],signal,completed):createFiles(services.fs,[path],undefined,signal,completed));
 						return;
 					}
+					case 'cut-files':
 					case 'copy-files':
-						if(clipboard&&!job)await clipboard.copyFiles(view.getSelectedFiles());
+						if(clipboard&&!job&&(message.type!=='cut-files'||transferFS.renameNoReplace))await clipboard.copyFiles(view.getSelectedFiles(),message.type==='cut-files');
 						await publishActions();return;
+					case 'paste-link':
 					case 'paste-files':{
 						const dir=view.getCurrentDirectory();
 						if(!clipboard||!dir?.path||!dir.isWritable()||job)return;
 						const directory=dir.path;
-						startJob(directory,(signal,completed)=>clipboard.pasteFiles(directory,{signal,ask:askConflict,onCopied:(_source,path)=>completed(path)}));
+						startJob(directory,(signal,completed)=>clipboard.pasteFiles(directory,{signal,ask:askConflict,onCopied:(_source,path)=>completed(path)},message.type==='paste-link'));
 						return;
 					}
 					case 'copy-conflict-response':{

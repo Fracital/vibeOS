@@ -82,3 +82,70 @@ test('clipboard manager reads shared selection at paste time, never clears anoth
 	await assert.rejects(reader.pasteFiles('/tmp/dest'),{code:'NOT_SUPPORTED'});
 	assert.equal(selection.cut,true);
 });
+
+// Contract tests for the coordinator-approved tree-operation adapters.
+// Kernel-backed tests above cover create/copy; these deliberately do not
+// claim kernel coverage for not-yet-landed exclusive rename/mkdir/symlink.
+function treeContract(){
+	const nodes=new Map([['/',{directory:true,kind:'directory'}],['/src',{directory:true,kind:'directory'}],['/dst',{directory:true,kind:'directory'}]]);
+	const calls=[];
+	const error=(errno)=>Object.assign(Error('guest errno '+errno),{errno});
+	const reserve=(p,info)=>{if(nodes.has(p))throw error(20);nodes.set(p,info)};
+	const fs={
+		async lstat(p){const info=nodes.get(p);if(!info)throw error(44);return info},
+		async stat(p){return fs.lstat(p)},
+		async readDir(p){return [...nodes.keys()].filter(n=>n.startsWith(p+'/')&&!n.slice(p.length+1).includes('/')).map(n=>n.slice(p.length+1))},
+		async mkdirExclusive(p,mode){calls.push(['mkdir',p,mode]);reserve(p,{directory:true,kind:'directory',mode})},
+		async symlinkExclusive(target,p){calls.push(['symlink',target,p]);reserve(p,{directory:false,kind:'symbolic-link',symlink:true,symlinkTarget:target})},
+		async copyNoReplace(a,b,mode,nofollow){calls.push(['copy',a,b,mode,nofollow]);reserve(b,{...await fs.lstat(a)})},
+		async renameNoReplace(a,b){calls.push(['rename',a,b]);reserve(b,await fs.lstat(a));nodes.delete(a)},
+	};
+	return {fs,nodes,calls};
+}
+test('exclusive mkdir refuses existing destination and reports successful paths only',async()=>{
+	const {makeDirectories}=require('../thunar-io-jobs.ts'),{fs,nodes,calls}=treeContract();
+	const created=[];
+	await assert.rejects(makeDirectories(fs,['/dst/new','/dst'],undefined,p=>created.push(p)),{code:'EXISTS'});
+	assert.deepEqual(created,['/dst/new']);
+	assert.equal(nodes.get('/dst').directory,true);
+	assert.deepEqual(calls,[['mkdir','/dst/new',undefined],['mkdir','/dst',undefined]]);
+});
+test('recursive copy preserves link targets and directory contents, does not follow links or overwrite',async()=>{
+	const {fs,nodes,calls}=treeContract();
+	nodes.set('/src/folder',{directory:true,kind:'directory',mode:0o40750});
+	nodes.set('/src/folder/a',{directory:false,kind:'regular',mode:0o100600});
+	nodes.set('/src/folder/link',{directory:false,kind:'symbolic-link',symlink:true,symlinkTarget:'../missing'});
+	assert.deepEqual(await copyInto(fs,['/src/folder'],'/dst'),['/dst/folder']);
+	assert.deepEqual(calls,[['mkdir','/dst/folder',0o750],['copy','/src/folder/a','/dst/folder/a',undefined,true],['symlink','../missing','/dst/folder/link']]);
+	await assert.rejects(copyInto(fs,['/src/folder'],'/src/folder'),{code:'INVALID_ARGUMENT'});
+	await assert.rejects(copyInto(fs,['/src/folder'],'/dst'),{code:'EXISTS'});
+	assert.equal(nodes.get('/dst/folder/link').symlinkTarget,'../missing');
+});
+test('recursive child collision is not mistaken for root collision or replaced',async()=>{
+	const {fs,nodes}=treeContract();
+	nodes.set('/src/folder',{directory:true,kind:'directory'});
+	nodes.set('/src/folder/a',{directory:false,kind:'regular'});
+	const mkdir=fs.mkdirExclusive;
+	fs.mkdirExclusive=async(p,m)=>{await mkdir(p,m);nodes.set(p+'/a',{directory:false,kind:'regular',data:'competing write'})};
+	let asks=0;
+	await assert.rejects(copyInto(fs,['/src/folder'],'/dst',{ask:async()=>{asks++;return 'rename'}}),{code:'EXISTS'});
+	assert.equal(asks,0);assert.equal(nodes.get('/dst/folder/a').data,'competing write');
+	assert.equal(nodes.has('/dst/folder (copy 1)'),false);
+});
+test('cut/paste uses atomic rename only and revision-scoped clear; links use absolute target',async()=>{
+	const {moveInto,linkInto}=require('../thunar-transfer-job.ts'),{fs,nodes,calls}=treeContract();
+	nodes.set('/src/a',{directory:false,kind:'regular'});nodes.set('/dst/a',{directory:false,kind:'regular',data:'existing'});
+	assert.deepEqual(await moveInto(fs,['/src/a'],'/src'),[]);
+	assert.deepEqual(await moveInto(fs,['/src/a'],'/dst',{ask:async()=> 'rename'}),['/dst/a (copy 1)']);
+	assert.equal(nodes.has('/src/a'),false);assert.equal(nodes.get('/dst/a').data,'existing');
+	nodes.set('/src/b',{directory:false,kind:'regular'});
+	assert.deepEqual(await linkInto(fs,['/src/b'],'/src'),['/src/link to b']);
+	assert.equal(nodes.get('/src/link to b').symlinkTarget,'/src/b');
+	let selection,cleared;
+	const clipboard={async get(){return selection},async set(paths,cut){selection={paths:[...paths],cut,revision:7}},subscribe(){return()=>{}},async clearIfOwned(revision){cleared=revision;if(selection.revision===revision)selection=null}};
+	const manager=new ThunarClipboardManager(clipboard,fs);
+	await manager.copyFiles(['file:///src/b'],true);assert.equal(await manager.getCanPaste(),true);
+	assert.deepEqual(await manager.pasteFiles('/dst'),['/dst/b']);assert.equal(cleared,7);
+	assert.deepEqual(calls.at(-1),['rename','/src/b','/dst/b']);
+	assert.equal(selection,null);
+});

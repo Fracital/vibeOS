@@ -5,6 +5,13 @@
 // and upstream progress/error dialogs are not yet implemented.
 import type { FileSystem } from '../../vgtk/platform/types';
 import { GioError, localLocation, queryError } from './thunar-file';
+
+// Coordinator-approved vgtk adapter shapes, optional until port-vgtk lands them.
+export interface ExclusiveTreeOperations {
+	mkdirExclusive?(path:string,mode?:number):Promise<void>;
+	renameNoReplace?(from:string,to:string):Promise<void>;
+	symlinkExclusive?(target:string,path:string):Promise<void>;
+}
 export function childPath(directory:string,name:string):string{
 	if(!directory.startsWith('/')||directory.includes('\0')||!name||name==='.'||name==='..'||name.includes('/')||name.includes('\0'))
 		throw new GioError('INVALID_FILENAME','Invalid filename');
@@ -22,6 +29,20 @@ export async function createFiles(fs:Pick<FileSystem,'createExclusive'|'readFile
 		if(signal?.aborted)throw new GioError('CANCELLED','Operation was cancelled');
 		try{await fs.createExclusive(localLocation(path).path,bytes)}
 		catch(error){throw queryError(error,path)}
+		created.push(path);onCreated?.(path);
+	}
+	return created;
+}
+
+// _thunar_io_jobs_mkdir: no recursive mkdir or existence preflight.
+// The kernel's exclusive operation is the only authority on collisions.
+export async function makeDirectories(fs:ExclusiveTreeOperations,paths:readonly string[],signal?:AbortSignal,onCreated?:(path:string)=>void):Promise<string[]>{
+	if(!fs.mkdirExclusive)throw new GioError('NOT_SUPPORTED','Exclusive directory creation is not supported');
+	const created:string[]=[];
+	for(const input of paths){
+		if(signal?.aborted)throw new GioError('CANCELLED','Operation was cancelled');
+		const path=localLocation(input).path;
+		try{await fs.mkdirExclusive(path)}catch(error){throw queryError(error,path)}
 		created.push(path);onCreated?.(path);
 	}
 	return created;

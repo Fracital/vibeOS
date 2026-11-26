@@ -27,8 +27,8 @@ import type { PathEntryResult } from './thunar-path-entry';
 import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
-	File:[['New Tab'],['New Window'],['Create Folder...'],['Create Document: Empty File','request-create-file'],['Open'],['Properties...'],['Close Window','close']],
-	Edit:[['Undo'],['Redo'],['Cut'],['Copy','copy-files'],['Paste','paste-files'],['Select All','select-all'],['Unselect All','select-none'],['Select by Pattern...','request-select-pattern'],['Invert Selection','invert-selection'],['Preferences...']],
+	File:[['New Tab'],['New Window'],['Create Folder...','request-create-folder'],['Create Document: Empty File','request-create-file'],['Open'],['Properties...'],['Close Window','close']],
+	Edit:[['Undo'],['Redo'],['Cut','cut-files'],['Copy','copy-files'],['Paste','paste-files'],['Paste as Link','paste-link'],['Select All','select-all'],['Unselect All','select-none'],['Select by Pattern...','request-select-pattern'],['Invert Selection','invert-selection'],['Preferences...']],
 	View:[['Show Hidden Files','toggle-show-hidden'],['Show Menubar','toggle-menubar'],['Show Statusbar','toggle-statusbar'],['Reload','reload'],['Icon View','view-as-icons'],['Detailed List','view-as-detailed-list'],['Compact List','view-as-compact-list'],['Zoom In','zoom-in'],['Zoom Out','zoom-out'],['Normal Size','zoom-reset']],
 	Go:[['Back','back'],['Forward','forward'],['Open Parent','up'],['Home','home'],['File System','open-root'],['Open Location...','location']],
 	Bookmarks:[['Add Bookmark']],
@@ -73,8 +73,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	let store=new GtkListStore(),applying=false,disposed=false,popup:GtkMenu|undefined,toolbarSpec='';
 	let historyPointer:{clientX:number;clientY:number}|undefined;
 	let path='';
-	let fileActions={create:false,copy:false,paste:false},closeDialog:(()=>void)|undefined;
-	const actionSensitive=(action:string)=>action==='request-create-file'?fileActions.create&&!!context.mountTransient:action==='copy-files'?fileActions.copy:action==='paste-files'?fileActions.paste:action==='request-select-pattern'?!!context.mountTransient:true;
+	let fileActions={create:false,folder:false,copy:false,cut:false,paste:false,pasteLink:false},closeDialog:(()=>void)|undefined;
+	const actionSensitive=(action:string)=>action==='request-create-file'?fileActions.create&&!!context.mountTransient:action==='request-create-folder'?fileActions.folder&&!!context.mountTransient:action==='copy-files'?fileActions.copy:action==='cut-files'?fileActions.cut:action==='paste-files'?fileActions.paste:action==='paste-link'?fileActions.pasteLink:action==='request-select-pattern'?!!context.mountTransient:true;
 
 	const run=(action:string)=>{
 		if(!actionSensitive(action))return;
@@ -181,6 +181,9 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		else if(event.ctrlKey&&(event.key==='+'||event.key==='='))action='zoom-in';
 		else if(event.ctrlKey&&event.key==='-')action='zoom-out';
 		else if(event.ctrlKey&&event.key==='0')action='zoom-reset';
+		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='n')action='request-create-folder';
+		else if(event.ctrlKey&&event.key.toLowerCase()==='x'&&event.target!==location.input)action='cut-files';
+		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='v'&&event.target!==location.input)action='paste-link';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='c'&&event.target!==location.input)action='copy-files';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='v'&&event.target!==location.input)action='paste-files';
 		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='i'&&event.target!==location.input)action='invert-selection';
@@ -214,8 +217,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 					closeDialog?.();closeDialog=showSelectPatternDialog(context,data.iconUrl,result=>{closeDialog=undefined;if(!disposed)context.send('select-pattern-response',{id:data.id,...result})});break;
 				}
 				case 'create-file-dialog':{
-					const data=message.payload as unknown as {id:number;name:string;iconUrl:string};
-					closeDialog?.();closeDialog=showCreateFileDialog(context,data.name,data.iconUrl,name=>{closeDialog=undefined;if(!disposed)context.send('create-file-response',{id:data.id,name})});break;
+					const data=message.payload as unknown as {id:number;name:string;iconUrl:string;folder?:boolean};
+					closeDialog?.();closeDialog=showCreateFileDialog(context,data.name,data.iconUrl,name=>{closeDialog=undefined;if(!disposed)context.send('create-file-response',{id:data.id,name})},data.folder===true);break;
 				}
 				case 'copy-conflict':{
 					const data=message.payload as unknown as {id:number;source:string;destination:string};
