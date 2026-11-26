@@ -11,17 +11,73 @@ No command registered yet. Do not merge as a runnable top.
 
 ## Verification
 
-67 passing Node tests (CLI bytes and exit status, helper tests, field descriptors, current toprc file bytes after native W, c/W, S/W, and fractional delay). Strict standalone tsc passed. Default task header and row bytes match native top at widths 40, 80, 132 and 512 for a sleeping Linux child in an isolated test oracle. Session procfs adapter requires explicit field availability. No full batch frame, interactive screen, browser or RGBA parity claimed.
+76/76 Node tests passed in the private held-snapshot integration worktree.
+Standalone strict TypeScript checking passed. Native /usr/bin/top 4.0.4
+oracle compares CLI stdout/stderr/status and default task header/row
+bytes for a sleeping Linux child at widths 40, 80, 132 and 512.
+21 native PTY scripts compare saved toprc bytes: default, fractional delay,
+c, S, E, e, 1, t, m, V, H, graph cycling, field editing, case-insensitive
+and case-sensitive filters, and legacy Id a/f/g/h/i/j upgrade with W/y.
+Legacy files are read as bytes, not assumed UTF-8.
 
-## Dependencies requested through lil xan
+## Held snapshot integration
 
-Real session /proc/loadavg, task state, priority/nice, CPU/child ticks, faults, tty foreground pgid, per-CPU attribution, full status and statm, task directory, io, smaps_rollup, cgroup, environ, wchan, oom, autogroup, ns, system meminfo counters, passwd/group/utmp and pid_max/clock/page metadata. Acknowledged signals and setpriority. Explicit unavailable semantics for unobservable values. Native command launch and foreground tty lifecycle ABI.
+Private worktree: .claude/worktrees/port-procps-top-integration, detached
+dfa92d5, held native-port-plan patch verified and applied:
+7f9266d72a818e6cc5fd3ca9a3dcfe180eeb28972763592a1879210381c068d2.
+Only top-owned sources copied back to claude/port-procps-top; no provider
+files or held patch copied to that branch. No commit or push this turn.
+
+session-proc.ts uses the actual kernel procAvailable/readProc contract
+and caller identity. Missing values stay undefined/null and render '?'.
+Five integration tests exercise the held ProcKernel and actual foreground
+PTY slave: process identity and field availability, summary availability,
+batch run, interactive h/o/edit/W/q and exact termios restoration, and
+Dusk child IPC wire layout. These are Node provider tests, not a live
+Dusk worker, GUI, or browser test. session-run.ts owns the asynchronous
+invocation loop and guest config file interface; terminal-host.ts owns
+the child endpoint, cbreak, prompt input and xterm-256color capabilities.
+Other TERM values are not claimed. Native interactive transcript and
+full-screen pixel parity remain unverified.
+
+Reproduce in the private integration worktree:
+node --experimental-strip-types --test src/userland/procps/top/top.test.mjs src/userland/procps/top/session-proc.test.mjs
+
+## Blocking dependencies (relayed to lil xan at 02:39Z)
+
+- native-port-plan: caller-scoped Dusk worker procAvailable/readProc IPC
+  (or registry run(ctx) with authenticated caller and PTY access).
+  Actual cmdline/exe text exists but the held availability predicate
+  rejects it. Need acknowledged signal delivery for k, setpriority for r
+  (ENOSYS until implemented), guest user/group/utmp and PID metadata.
+- The held ABI explicitly leaves several task and summary counters
+  unavailable: PID state, thread enumeration, scheduler load, physical
+  memory/RSS, most CPU tick classes and JS CPU accounting. Do not fake
+  these. H reports unavailability rather than inventing threads.
+- port-coreutils: choose guestSource or extended registry run(ctx) for
+  top/watch, with real foreground endpoint. No top registry entry yet.
+- port-terminal/native-port-plan: native VTE fails to open its PTY on
+  the held desktop snapshot (02:55Z relay); HTML foreground Node works.
+- lil xan: build/browser permission request
+  mcp-20261126T023049-1a8e59 remains pending. No build or browser started.
+  Exact RGBA Chromium/Firefox at 1x/2x against ref-aefc3ef not measured.
+
+## Remaining implementation gaps
+
+The requested interactive handlers h, k, r, f, o, W, 1, t, m, c, V, H,
+E, e and additional window/task controls are present; k/r dispatch tested
+with injected host callbacks, not live acknowledged guest signals.
+Inspection config parsing is present, but Y inspection execution/viewer,
+color editor, bottom panels, full terminfo/locale coverage, signal
+suspend/resume lifecycle and native redraw optimization are not complete.
+The function list below tracks partial translations, not a claim that
+the full upstream top is complete or byte-exact.
 
 ## Source-order coverage
 
 top_nls.c: all four functions and all 290 assignments translated. Locale catalogs not wired.
 
-top.c: Fieldstab and classic RC defaults copied mechanically. Current k-format read/write only; filters and inspection tail preserved, not evaluated. Function statuses below are implementation coverage, not a parity claim.
+top.c: Fieldstab and classic RC defaults copied mechanically. Current and legacy format read/write, other filters evaluated, inspection entries parsed but execution not wired. Function statuses below are implementation coverage, not a parity claim.
 
 | Upstream end line | Function | Status |
 | ---: | --- | --- |
@@ -42,19 +98,19 @@ top.c: Fieldstab and classic RC defaults copied mechanically. Current k-format r
 | 753 | utf8_embody | ported; not independently exhaustive |
 | 768 | utf8_justify | ported; not independently exhaustive |
 | 788 | utf8_proper_col | ported; not independently exhaustive |
-| 873 | capsmk | not ported |
-| 899 | show_msg | not ported |
-| 926 | show_pmt | not ported |
+| 873 | capsmk | partial |
+| 899 | show_msg | partial |
+| 926 | show_pmt | partial |
 | 955 | show_scroll | not ported |
-| 1064 | show_special | not ported |
+| 1064 | show_special | partial |
 | 1080 | alloc_c | not ported |
 | 1090 | alloc_r | not ported |
 | 1095 | alloc_s | not ported |
 | 1121 | ioa | not ported |
 | 1153 | ioch | not ported |
-| 1257 | iokey | not ported |
-| 1276 | ioline | not ported |
-| 1457 | ioline | not ported |
+| 1257 | iokey | partial |
+| 1276 | ioline | partial |
+| 1457 | ioline | partial |
 | 1483 | mkfloat | partial |
 | 1512 | readfile | not ported |
 | 1536 | get_float | not ported |
@@ -70,16 +126,16 @@ top.c: Fieldstab and classic RC defaults copied mechanically. Current k-format r
 | 1744 | scale_num | ported; not independently exhaustive |
 | 1779 | scale_pcnt | ported; not independently exhaustive |
 | 1911 | scale_tics | ported; not independently exhaustive |
-| 2168 | adj_geometry | not ported |
+| 2168 | adj_geometry | partial |
 | 2282 | build_headers | partial |
 | 2375 | calibrate_fields | partial |
-| 2479 | display_fields | not ported |
-| 2568 | fields_utility | not ported |
+| 2479 | display_fields | partial |
+| 2568 | fields_utility | partial |
 | 2589 | widths_resize | ported; not independently exhaustive |
 | 2724 | zap_fieldstab | partial |
-| 2775 | cpus_refresh | not ported |
-| 2806 | memory_refresh | not ported |
-| 2865 | tasks_refresh | not ported |
+| 2775 | cpus_refresh | partial |
+| 2806 | memory_refresh | partial |
+| 2865 | tasks_refresh | partial |
 | 3005 | insp_cnt_nl | not ported |
 | 3019 | insp_do_demo | not ported |
 | 3037 | insp_do_file | not ported |
@@ -91,60 +147,60 @@ top.c: Fieldstab and classic RC defaults copied mechanically. Current k-format r
 | 3310 | insp_show_pgs | not ported |
 | 3422 | insp_view_choice | not ported |
 | 3504 | inspection_utility | not ported |
-| 3600 | osel_add | not ported |
-| 3617 | osel_clear | not ported |
-| 3649 | osel_matched | not ported |
-| 3762 | before | not ported |
-| 3855 | cfg_xform | not ported |
-| 3941 | config_insp | not ported |
-| 3987 | config_osel | not ported |
+| 3600 | osel_add | ported; not independently exhaustive |
+| 3617 | osel_clear | ported; not independently exhaustive |
+| 3649 | osel_matched | ported; not independently exhaustive |
+| 3762 | before | partial |
+| 3855 | cfg_xform | partial |
+| 3941 | config_insp | partial |
+| 3987 | config_osel | partial |
 | 4136 | configs_file | partial |
-| 4155 | configs_path | not ported |
-| 4248 | configs_reads | not ported |
+| 4155 | configs_path | partial |
+| 4248 | configs_reads | partial |
 | 4420 | parse_args | partial |
 | 4465 | signals_set | not ported |
-| 4520 | whack_terminal | not ported |
-| 4533 | win_names | not ported |
-| 4556 | win_reset | not ported |
-| 4585 | win_select | not ported |
-| 4604 | win_warn | not ported |
+| 4520 | whack_terminal | partial |
+| 4533 | win_names | partial |
+| 4556 | win_reset | partial |
+| 4585 | win_select | partial |
+| 4604 | win_warn | partial |
 | 4622 | wins_clrhlp | not ported |
 | 4724 | wins_colors | not ported |
-| 4753 | wins_reflag | not ported |
-| 4790 | wins_stage_1 | not ported |
-| 4829 | wins_stage_2 | not ported |
-| 4856 | wins_usrselect | not ported |
-| 4906 | forest_adds | not ported |
-| 4986 | forest_begin | not ported |
-| 5030 | forest_config | not ported |
-| 5082 | forest_display | not ported |
+| 4753 | wins_reflag | partial |
+| 4790 | wins_stage_1 | partial |
+| 4829 | wins_stage_2 | partial |
+| 4856 | wins_usrselect | ported; not independently exhaustive |
+| 4906 | forest_adds | partial |
+| 4986 | forest_begin | partial |
+| 5030 | forest_config | partial |
+| 5082 | forest_display | partial |
 | 5101 | bot_do | not ported |
 | 5151 | bot_focus_str | not ported |
 | 5202 | bot_focus_strv | not ported |
 | 5259 | bot_item_hlp | not ported |
 | 5285 | bot_item_show | not ported |
 | 5326 | bot_item_toggle | not ported |
-| 5348 | find_ofs | not ported |
-| 5387 | find_string | not ported |
-| 5439 | help_view | not ported |
-| 5485 | other_filters | not ported |
+| 5348 | find_ofs | partial |
+| 5387 | find_string | partial |
+| 5439 | help_view | partial |
+| 5485 | other_filters | partial |
 | 5561 | write_rcfile | partial |
-| 5766 | keys_global | not ported |
-| 5881 | keys_summary | not ported |
-| 6075 | keys_task | not ported |
-| 6220 | keys_window | not ported |
-| 6257 | keys_xtra | not ported |
-| 6320 | sum_rx | not ported |
-| 6347 | sum_see | not ported |
-| 6405 | sum_tics | not ported |
-| 6447 | sum_unify | not ported |
-| 6559 | do_cpus | not ported |
-| 6681 | do_memory | not ported |
-| 6771 | do_key | not ported |
-| 6835 | summary_show | not ported |
+| 5766 | keys_global | partial |
+| 5881 | keys_summary | partial |
+| 6075 | keys_task | partial |
+| 6220 | keys_window | partial |
+| 6257 | keys_xtra | partial |
+| 6320 | sum_rx | partial |
+| 6347 | sum_see | partial |
+| 6405 | sum_tics | partial |
+| 6447 | sum_unify | partial |
+| 6559 | do_cpus | partial |
+| 6681 | do_memory | partial |
+| 6771 | do_key | partial |
+| 6835 | summary_show | partial |
 | 7125 | task_show | partial |
-| 7183 | window_hlp | not ported |
-| 7244 | window_show | not ported |
-| 7269 | frame_hlp | not ported |
-| 7380 | frame_make | not ported |
-| 7425 | main | not ported |
+| 7183 | window_hlp | partial |
+| 7244 | window_show | partial |
+| 7269 | frame_hlp | ported; not independently exhaustive |
+| 7380 | frame_make | partial |
+| 7425 | main | partial |

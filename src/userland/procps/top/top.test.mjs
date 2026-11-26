@@ -115,13 +115,14 @@ test('absolute argv0 is retained only in getopt diagnostics', () => {
 });
 
 test('current toprc bytes match native W in a private PTY', async () => {
-	const { default_rc, configs_file, write_rcfile } = await import('./top.ts');
+	const { default_rc, configs_file, write_rcfile, do_key, Fieldstab } = await import('./top.ts');
 	const script = String.raw`
-import os,pty,subprocess,fcntl,termios,struct,select,time,tempfile,pathlib,sys
+import os,pty,subprocess,fcntl,termios,struct,select,time,tempfile,pathlib,sys,json
 with tempfile.TemporaryDirectory(prefix='vibeos-top-oracle-') as h:
  m,s=pty.openpty()
  fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack('HHHH',24,80,0,0))
  env=dict(os.environ,HOME=h,XDG_CONFIG_HOME=h,TERM='xterm',LC_ALL='C')
+ if len(sys.argv)>3: pathlib.Path(h,'.toprc').write_bytes(bytes.fromhex(sys.argv[3]))
  p=subprocess.Popen(['/usr/bin/top','-d',sys.argv[1]],stdin=s,stdout=s,stderr=s,env=env,start_new_session=True)
  os.close(s)
  def wait_for(marker):
@@ -133,31 +134,69 @@ with tempfile.TemporaryDirectory(prefix='vibeos-top-oracle-') as h:
     if marker in data: return
   raise RuntimeError('PTY marker missing: '+repr(marker))
  try:
-  wait_for(b'COMMAND')
+  wait_for(b'Tasks:' if len(sys.argv)>3 else b'COMMAND')
   if sys.argv[2]:
-   os.write(m,sys.argv[2].encode())
-   time.sleep(.2)
+   for key in json.loads(sys.argv[2]):
+    os.write(m,key.encode())
+    until=time.monotonic()+.2
+    while time.monotonic()<until:
+     if select.select([m],[],[],.01)[0]: os.read(m,65536)
   os.write(m,b'W')
+  if len(sys.argv)>3:
+   wait_for(b'save anyway?')
+   os.write(m,b'y')
   wait_for(b'Wrote configuration')
   os.write(m,b'q')
   p.wait(timeout=3)
-  sys.stdout.buffer.write(next(pathlib.Path(h).rglob('toprc')).read_bytes())
+  sys.stdout.buffer.write(pathlib.Path(h,'.toprc').read_bytes() if len(sys.argv)>3 else next(pathlib.Path(h).rglob('toprc')).read_bytes())
  finally:
   if p.poll() is None: p.kill();p.wait()
   os.close(m)
 `;
-	for(const [delay, keys] of [['3',''], ['1.234',''], ['3','c'], ['3','S']]) {
-		const ref = spawnSync('python3', ['-c', script, delay, keys], {timeout:18000});
+	const cases=[['3',''], ['1.234',''], ['3','c'], ['3','S'], ['3','E'], ['3','e'], ['3','1'], ['3','t'], ['3','m'], ['3','V'], ['3','H'], ['3','tttmmm']].map(([delay,keys])=>({delay,keys:[...keys],main:[...keys],editor:[],prompts:[]}));
+	cases.push({delay:'3',keys:['f','\x1bOH','d','s','\x1bOC','\x1bOB','\r','q'],main:['f'],editor:['HOME','d','s','RIGHT','DOWN','ENTER','q'],prompts:[]},
+		{delay:'3',keys:['o','COMMAND=top','\r'],main:['o'],editor:[],prompts:['COMMAND=top']},
+		{delay:'3',keys:['o','COMMAND=top','\r','O','!USER=root','\r'],main:['o','O'],editor:[],prompts:['COMMAND=top','!USER=root']});
+	for(const {delay,keys,main,editor,prompts} of cases) {
+		const ref = spawnSync('python3', ['-c', script, delay, JSON.stringify(keys)], {timeout:18000});
 		assert.ifError(ref.error);
 		assert.equal(ref.status, 0, ref.stderr.toString());
 		const rc = default_rc();
 		rc.delay_time = Math.fround(Number(delay));
-		if(keys) rc.win[0].winflags ^= keys === 'c' ? 0x80 : 0x40;
-		assert.deepEqual(Buffer.from(write_rcfile(rc, 'top')), ref.stdout);
+		const state={rc,options:fresh(),table:Fieldstab.map(f=>({...f})),topPid:null,message:'',quit:false};
+		const host={readKey:async()=>editor.shift()??null,prompt:async()=>prompts.shift()??null,showText:async()=>{},showFields:async()=>{},size:async()=>({columns:80,rows:24})};
+		for(const key of main) await do_key(state,host,key);
+		assert.equal(write_rcfile(rc, 'top'), ref.stdout.toString(),JSON.stringify(keys));
 		const read = configs_file(ref.stdout.toString(), 'toprc');
 		assert.equal(typeof read, 'object', String(read));
 		assert.deepEqual(Buffer.from(write_rcfile(read, 'top')), ref.stdout);
 	}
+	// Legacy field bytes are high-bit flagged Latin-1, not UTF-8 text.
+	// Compare upgrades of every recognized old Id against native W/y.
+	for(const id of ['a','f','g','h','i','j']){
+		const rc=default_rc();
+		const max=id==='a'?26:['f','g'].includes(id)?55:['h','i'].includes(id)?70:86;
+		const initial=write_rcfile(rc,'top').replace('Id:k','Id:'+id);
+		let w=0;
+		const source=Buffer.from(initial.replace(/fieldscur=[\d \n\t]+(?=winflags)/g,()=>{
+			const q=rc.win[w++];
+			const chars=id==='a'?'AbcdefghijklmnopqrstuvwxyZ':String.fromCharCode(...q.fieldscur.slice(0,max).map(f=>(f>>1)|((f&1)?128:0)));
+			return 'fieldscur='+chars+'\n\t';
+		}),'latin1');
+		const ref=spawnSync('python3',['-c',script,'3','[]',source.toString('hex')],{timeout:18000});
+		assert.ifError(ref.error);
+		assert.equal(ref.status,0,id+': '+ref.stderr.toString());
+		const parsed=configs_file(source,'toprc');
+		assert.equal(typeof parsed,'object',id+': '+String(parsed));
+		assert.equal(parsed.compatibility,true);
+		assert.equal(write_rcfile(parsed,'top'),ref.stdout.toString(),id);
+		const state={rc:parsed,options:fresh(),table:Fieldstab.map(f=>({...f})),topPid:null,message:'',quit:false};
+		let saved=false,answer='n';
+		const host={promptKey:async()=>answer,saveRc:async()=>{saved=true;return 'toprc';}};
+		await do_key(state,host,'W');assert.equal(saved,false);
+		answer='Y';await do_key(state,host,'W');assert.equal(saved,true);
+	}
+
 });
 
 test('proc stat parser handles closing parentheses in comm and rejects missing fields', async () => {
@@ -224,4 +263,104 @@ test('default columns and row bytes match real top for a sleeping child', async 
 		await once(child,'exit');
 		rmSync(home,{recursive:true,force:true});
 	}
+});
+
+test('summary text, graph delimiters, and clipping with deterministic inputs', async () => {
+	const {summary_show,default_rc,sum_rx,show_special} = await import('./top.ts');
+	const rc=default_rc();
+	const cpu={id:-1,coreType:0,tics:[10n,0n,5n,85n,0n,0n,0n,0n,0n,0n]};
+	const sample={clock:[12,34,56],uptime:90120,users:1,load:[.1,.2,.3],
+		tasks:{total:4,running:1,sleeping:2,other:0,stopped:0,zombied:1},
+		cpu,cpus:[],mem:{total:1024000n,free:512000n,available:768000n,cached:250000n,buffers:6000n,swapTotal:102400n,swapFree:102400n}};
+	const lines=[
+		'top - 12:34:56 up 1 day,  1:02,  1 user,  load average: 0.10, 0.20, 0.30',
+		'Tasks:   4 total,   1 running,   2 sleeping,   0 stopped,   1 zombie',
+		'%Cpu(s): 10.0 us,  5.0 sy,  0.0 ni, 85.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st ',
+		'MiB Mem :   1000.0 total,    500.0 free,    250.0 used,    250.0 buff/cache     ',
+		'MiB Swap:    100.0 total,    100.0 free,      0.0 used.    750.0 avail Mem '
+	];
+	for(const cols of [40,80,132]) {
+		const result=summary_show(sample,rc,rc.win[0],'top',false,cols,24,()=>1,false);
+		assert.deepEqual(result,{text:lines.map(l=>l.slice(0,cols)).join('\n')+'\n',rows:5});
+	}
+	assert.equal(sum_rx({total:100n,part1:20n,part2:30n,length:10,adjust:Math.fround(.1),style:1}).graph,'[~1||~7|||~8     ] ~1');
+	assert.equal(show_special('a~1bc~2d\n',3,()=>1,['','<1>','<2>'],'</>'),'<1>a</><2>bc</>\n');
+});
+
+test('window_show sorts real field descriptors, preserves ties, and selects UIDs', async () => {
+	const {Fieldstab,default_rc,window_show,wins_usrselect,frame_hlp} = await import('./top.ts');
+	const rc=default_rc(), table=Fieldstab.map(f=>({...f}));
+	const index=table.findIndex(f=>f.field==='EU_PID');
+	const q={rc:rc.win[0],winnum:1,begpflg:0,endpflg:0,pflgsall:[index],procflgs:[index],varcolsz:0,columnhdr:'PID ',usrseltyp:''};
+	q.rc.sortindx=index;
+	const a={PIDS_ID_PID:2n}, b={PIDS_ID_PID:9n}, c={PIDS_ID_PID:9n};
+	const rows=[a,b,c];
+	const f={hertz:100n,Cpu_pmax:100,Frame_etscale:1,mem_TOT:1n,Restrict_some:false,zero_suppress:false,tics_scaled:0,autox:new Set(),wcwidth:()=>1};
+	const selection={usrseltyp:'',usrselflg:true,usrseluid:null};
+	const result=window_show(q,table,rows,f,false,10,10,selection);
+	assert.deepEqual(rows,[b,c,a]);
+	assert.equal(result.rows,4);
+	q.rc.winflags^=4;
+	window_show(q,table,rows,f,false,10,10,selection);
+	assert.deepEqual(rows,[a,b,c]);
+	assert.equal(wins_usrselect({PIDS_ID_EUID:1000n},{usrseltyp:'u',usrselflg:true,usrseluid:1000}),true);
+	assert.equal(wins_usrselect({PIDS_ID_RUID:1000n},{usrseltyp:'U',usrselflg:false,usrseluid:1000}),false);
+	assert.equal(frame_hlp([q,q],0,12),5);
+});
+
+test('batch frame separator and geometry cache', async () => {
+	const {Fieldstab,default_rc,adj_geometry,frame_make,zap_fieldstab} = await import('./top.ts');
+	const rc=default_rc(), table=Fieldstab.map(f=>({...f}));
+	zap_fieldstab(table,false,7,1,1,rc,false);
+	const index=table.findIndex(f=>f.field==='EU_PID');
+	const q={rc:rc.win[0],winnum:1,begpflg:0,endpflg:0,pflgsall:[index],procflgs:[index],varcolsz:0,columnhdr:'PID ',usrseltyp:''};
+	q.rc.sortindx=index;
+	q.rc.winflags&=~(0x4000|0x2000|0x1000);
+	const state={w_set:false,w_cols:0,w_rows:0};
+	const geometry=adj_geometry(state,80,24,true,-1,{COLUMNS:'132',LINES:'20'},q.rc);
+	assert.equal(geometry.Screen_cols,132);
+	assert.equal(geometry.Screen_rows,20);
+	assert.equal(adj_geometry(state,80,24,true,-1,{COLUMNS:'90'},q.rc).Screen_cols,132);
+	const f={hertz:100n,Cpu_pmax:100,Frame_etscale:1,mem_TOT:1n,Restrict_some:false,zero_suppress:false,tics_scaled:0,autox:new Set(),wcwidth:()=>1};
+	const s={usrseltyp:'',usrselflg:true,usrseluid:null};
+	const sample={};
+	const p=[{PIDS_ID_PID:2n}];
+	const first=frame_make(sample,rc,[q],table,p,f,'top',false,80,24,true,s);
+	assert.equal(first,'\nPID\n'+String(2).padStart(table[index].width,' '));
+	assert.equal(frame_make(sample,rc,[q],table,p,f,'top',false,80,24,false,s),'\n\n'+first);
+});
+
+test('interactive dispatch, field management, filters and real rc bytes', async () => {
+	const {default_rc,Fieldstab,do_key,configs_file,write_rcfile,osel_matched,forest_begin,forest_display} = await import('./top.ts');
+	initialize_nls();
+	const rc=default_rc(), table=Fieldstab.map(f=>({...f})), s={rc,options:fresh(),table,topPid:123,message:'',quit:false};
+	let keys=[],prompts=[],saved='',shown=[],effects=[];
+	const host={readKey:async()=>keys.shift()??null,prompt:async text=>{shown.push(text);return prompts.shift()??null;},showText:async text=>shown.push(text),showFields:async (header,cells)=>{shown.push(header);assert.equal(cells.cells.length,78);},
+		size:async()=>({columns:132,rows:40}),kill:async(pid,sig)=>effects.push(['kill',pid,sig]),setpriority:async(pid,nice)=>{effects.push(['nice',pid,nice]);throw Error('Function not implemented');},
+		saveRc:async text=>{saved=text;return '/home/dev/.config/procps/toprc';},signalNumber:name=>name==='TERM'?15:null};
+	const w=rc.win[0];
+	keys=['q'];await do_key(s,host,'h');assert.match(shown.at(-1),/Help for Interactive Commands/);
+	const original=w.winflags;
+	await do_key(s,host,'c');assert.equal(w.winflags,original^0x80);
+	await do_key(s,host,'V');assert.ok(w.winflags&2);
+	await do_key(s,host,'H');assert.equal(s.options.thread_mode,true);
+	await do_key(s,host,'E');assert.equal(rc.summ_mscale,2);
+	await do_key(s,host,'e');assert.equal(rc.task_mscale,1);
+	await do_key(s,host,'1');assert.equal(Boolean(w.winflags&0x8000),false);
+	await do_key(s,host,'t');assert.equal(w.graph_cpus,1);
+	await do_key(s,host,'m');assert.equal(w.graph_mems,1);
+	keys=['HOME','d','s','RIGHT','DOWN','ENTER','q'];await do_key(s,host,'f');
+	assert.equal(w.sortindx,0);assert.equal(w.winflags&2,0);
+	prompts=['COMMAND=Sleep'];await do_key(s,host,'o');
+	assert.ok(osel_matched(w.filters,table.findIndex(f=>f.field==='EU_CMD'),'sleep'));
+	prompts=['','TERM'];await do_key(s,host,'k');
+	prompts=['','5'];await do_key(s,host,'r');
+	assert.deepEqual(effects,[['kill',123,15],['nice',123,5]]);
+	assert.match(s.message,/Failed renice of PID 123 to 5: Function not implemented/);
+	await do_key(s,host,'W');assert.match(saved,/type=111,\tfilter=COMMAND=Sleep/);
+	const loaded=configs_file(saved,'toprc');assert.equal(typeof loaded,'object');assert.equal(write_rcfile(loaded,'top'),saved);
+	const tree=forest_begin([{PIDS_ID_PID:1n,PIDS_ID_TGID:1n,PIDS_ID_PPID:0n,PIDS_TICS_BEGAN:1n},{PIDS_ID_PID:2n,PIDS_ID_TGID:2n,PIDS_ID_PPID:1n,PIDS_TICS_BEGAN:2n},{PIDS_ID_PID:3n,PIDS_ID_TGID:3n,PIDS_ID_PPID:0n,PIDS_TICS_BEGAN:3n}]);
+	assert.deepEqual(tree.map(p=>p.eu_TREE_LVL),[0,1,0]);
+	assert.equal(forest_display(tree[1],2,'child'),' `- child');
+	await do_key(s,host,'q');assert.ok(s.quit);
 });

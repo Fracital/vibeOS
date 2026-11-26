@@ -9,7 +9,7 @@ export interface ProcReader {
 	list(path: string): Promise<string[]>;
 	readlink(path: string): Promise<string>;
 	// The provider must confirm that counters are real, not placeholder zeros.
-	available(path: string, field: string): boolean;
+	available(path: string, field: string): boolean | Promise<boolean>;
 	hertz: bigint;
 	pageBytes: bigint;
 	userName(uid: bigint): Promise<string>;
@@ -84,15 +84,15 @@ export function parse_cpu_stat(text: string): Map<string, bigint[]> {
 }
 
 export async function read_task(reader: ProcReader, pid: number, tid: number | null, items: readonly string[],
-	previous: PidsStack | null, uptimeSeconds: number): Promise<PidsStack> {
+	previous: PidsStack | null, uptimeSeconds: number, tolerateUnavailable = false): Promise<PidsStack> {
 	const base = '/proc/' + pid + (tid === null ? '' : '/task/' + tid);
 	const files = new Map<string, Promise<string>>();
-	const assert = (path: string, field: string) => {
-		if(!reader.available(path, field)) throw new ProcUnavailable(path, field);
+	const assert = async (path: string, field: string) => {
+		if(!await reader.available(path, field)) throw new ProcUnavailable(path, field);
 	};
-	const read = (name: string, field: string): Promise<string> => {
+	const read = async (name: string, field: string): Promise<string> => {
 		const path = base + '/' + name;
-		assert(path, field);
+		await assert(path, field);
 		let val = files.get(path);
 		if(!val) {
 			val = reader.read(path).then(bytes => decoder.decode(bytes));
@@ -112,7 +112,7 @@ export async function read_task(reader: ProcReader, pid: number, tid: number | n
 	const scalar = async (file: string) => integer((await read(file, file)).trim(), base + '/' + file, file);
 	const link = async (name: string) => {
 		const path = base + '/' + name;
-		assert(path, 'readlink');
+		await assert(path, 'readlink');
 		return reader.readlink(path);
 	};
 	const result: Record<string, PidsValue> = {};
@@ -151,6 +151,7 @@ export async function read_task(reader: ProcReader, pid: number, tid: number | n
 	};
 	const nul = (value: string) => value.replace(/\0+$/, '').replace(/\0/g, ' ');
 	for(const item of new Set(items)) {
+		try {
 		if(item === 'PIDS_noop' || item === 'PIDS_extra') continue;
 		if(Object.hasOwn(statItems,item)) { result[item] = await stat(statItems[item]); continue; }
 		if(Object.hasOwn(memItems,item)) { result[item] = await statm(memItems[item]); continue; }
@@ -253,6 +254,10 @@ export async function read_task(reader: ProcReader, pid: number, tid: number | n
 				break;
 			}
 			default: throw new ProcUnavailable(base,item);
+		}
+		} catch(error) {
+			if(!tolerateUnavailable || !(error instanceof ProcUnavailable)) throw error;
+			delete result[item];
 		}
 	}
 	return result;

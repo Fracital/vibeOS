@@ -3,7 +3,7 @@
 // LGPL-2.0-or-later; see COPYING.LIB.
 // See PORT_STATUS.md for source-order coverage and outstanding functions.
 
-import { Head_nlstab, Norm_nlstab, initialize_nls } from './top_nls.ts';
+import { Head_nlstab, Desc_nlstab, Norm_nlstab, Uniq_nlstab, initialize_nls } from './top_nls.ts';
 
 const BIGBUFSIZ = 2048;
 const SMLBUFSIZ = 128;
@@ -209,8 +209,57 @@ export function utf8_proper_col(str: string, col: number, tophysical: boolean): 
 	return tophysical ? tlen : cnum;
 }
 
+// capsmk, top.c. Terminal capabilities are provided by the host, not
+// inferred from process counters or from the terminal renderer.
+export interface TopTerminfo {
+	norm:string; bold:string; reverse:string; origPair:string; clrEol:string;
+	setaf:(color:number)=>string; colors:number;
+}
+export interface TopCaps {
+	captab:string[]; off:string; endline:string; header:string; rownorm:string; rowhigh:string;
+	message:string; prompt:string;
+}
+export function capsmk(q:RCW,t:TopTerminfo):TopCaps {
+	const flags=q.winflags,bold=flags&8?t.norm:t.bold;
+	const off=t.norm+t.origPair,endline=off+t.clrEol;
+	const color=Boolean(flags&0x800)&&t.colors>0;
+	const sum=color?t.setaf(q.summclr):'';
+	const message=(color?t.setaf(q.msgsclr):'')+t.reverse;
+	const prompt=(color?t.setaf(q.msgsclr):'')+bold;
+	const header=(color?t.setaf(q.headclr):'')+t.reverse;
+	const rownorm=color?off+t.setaf(q.taskclr):t.norm;
+	const rowhigh=rownorm+(flags&0x400?bold:t.reverse);
+	return {captab:[t.norm,t.norm,bold,sum,message,prompt,header,rowhigh,rownorm],
+		off,endline,header,rownorm,rowhigh,message,prompt};
+}
+
 // Small I/O support, upstream lines 1458-1478. LC_NUMERIC=C, including the
 // comma fallback and float32 conversion of the integer and decimal results.
+// show_special, upstream 981-1060. Capabilities are supplied by terminfo.
+export function show_special(glob: string, Screen_cols: number, wcwidth: Wcwidth,
+	captab: readonly string[] = [], Caps_off = '', Caps_endline = ''): string {
+	let out = '';
+	let lin_end: number;
+	while((lin_end = glob.indexOf('\n')) >= 0) {
+		const lin = glob.slice(0, lin_end);
+		let room = Screen_cols, sub_beg = 0, row = '';
+		while(sub_beg < lin.length && room > 0) {
+			const m = /~([0-8])/.exec(lin.slice(sub_beg));
+			const sub_end = m ? sub_beg + m.index : lin.length;
+			const sub = lin.slice(sub_beg, sub_end);
+			const bytes = encoder.encode(sub);
+			const chunk = decoder.decode(bytes.subarray(0, utf8_embody(sub, room, wcwidth)));
+			row += (captab[m ? Number(m[1]) : 0] ?? '') + chunk + Caps_off;
+			room -= bytes.length - utf8_delta(sub, wcwidth);
+			sub_beg = sub_end + 2;
+		}
+		out += row + Caps_endline + '\n';
+		glob = glob.slice(lin_end + 1);
+	}
+	if(glob) out += decoder.decode(encoder.encode(glob).subarray(0, utf8_embody(glob, Screen_cols - 1, wcwidth)));
+	return out;
+}
+
 export function mkfloat(str: string, whole: boolean): number | null {
 	let num: number;
 	if(whole) {
@@ -499,10 +548,59 @@ export interface FieldWindow {
 	varcolsz: number;
 	columnhdr: string;
 	usrseltyp: string;
+	selection?:UserSelection;
+	begtask?:number;varcolbeg?:number;focus_pid?:number;winlines?:number;taskCount?:number;firstPid?:number|null;
+	findstr?:string;found?:boolean;lastRows?:{index:number;text:string}[];
+	idleSaved?:number;
 }
 
 const field_index = (f: FieldId) => Fieldstab.findIndex(entry => entry.field === f);
 const N_col = (f: number) => Head_nlstab[Fieldstab[f].field];
+
+// adj_geometry, upstream 2035-2160. Cache width override once per invocation.
+export interface GeometryState {w_set:boolean; w_cols:number; w_rows:number}
+export function adj_geometry(state: GeometryState, cols: number, rows: number, Batch: boolean,
+	Width_mode: number, env: Readonly<Record<string,string|undefined>>, q: RCW, Cap_avoid_eol=false) {
+	let Screen_cols=Math.max(3,Math.min(SCREENMAX,cols-(Cap_avoid_eol?1:0))), Screen_rows=rows;
+	if(!state.w_set) {
+		if(Width_mode>0) state.w_cols=Width_mode;
+		else if(Width_mode<0) {
+			const read=(s:string|undefined)=>{
+				if(!s||!/^\s*\+?(?:0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)$/.test(s)) return 0;
+				const value=s.trim().replace(/^\+/,'');
+				const n=/^0[xX]/.test(value)?Number.parseInt(value,16):value.startsWith('0')?Number.parseInt(value,8):Number(value);
+				return n>0&&n<=INT_MAX?n:0;
+			};
+			state.w_cols=Math.max(3,read(env.COLUMNS)||SCREENMAX);
+			state.w_rows=read(env.LINES);
+			if(state.w_rows) state.w_rows=Math.max(3,state.w_rows);
+		}
+		state.w_cols=Math.min(SCREENMAX,state.w_cols);
+		state.w_set=true;
+	}
+	if(Batch) {
+		if(state.w_cols) Screen_cols=state.w_cols;
+		Screen_rows=state.w_rows||INT_MAX;
+	} else {
+		if(state.w_cols&&state.w_cols<Screen_cols) Screen_cols=state.w_cols;
+		if(state.w_rows&&state.w_rows<Screen_rows) Screen_rows=state.w_rows;
+	}
+	const clamp=(n:number)=>Math.max(10,Math.min(100,Math.trunc(n)));
+	let cpuLen:number, memLen:number;
+	if(q.double_up) {
+		const num=q.double_up+1,pfx=q.double_up<2?25:12;
+		cpuLen=clamp((Screen_cols-2*q.double_up-num*(pfx+2))/num);
+		memLen=clamp((Screen_cols-2-2*(pfx+2))/2);
+		if(num>2) {
+			const cpuGRAPH=12+cpuLen+2,nxtGRAPH=cpuGRAPH+2;
+			let len=cpuGRAPH;
+			while(len+nxtGRAPH<=100) len+=nxtGRAPH;
+			memLen=len-14;
+		}
+	} else memLen=cpuLen=clamp(Screen_cols-27);
+	const graph=(length:number,style:number):GraphParms=>({length,style,adjust:Math.fround(length/100),total:0n,part1:0n,part2:0n});
+	return {Screen_cols,Screen_rows,cpuGraph:graph(cpuLen,q.graph_cpus),memGraph:graph(memLen,q.graph_mems)};
+}
 
 // build_headers, upstream 2166-2275: C-locale text and item selection.
 // Header/row terminfo capabilities are applied by the screen layer.
@@ -533,14 +631,17 @@ export function build_headers(table: FieldDesc[], windows: FieldWindow[], altscr
 		}
 		if(!(flags & 0x20)) ck('EU_CPU');
 		if(flags & 0x2) {
-			ck('EU_PPD'); ck('EU_TGD'); ck('EU_TM3'); ck('eu_TREE_HID'); ck('eu_TREE_LVL'); ck('eu_TREE_ADD');
+			ck('EU_CPU'); ck('EU_PPD'); ck('EU_TGD'); ck('EU_TM3'); ck('eu_TREE_HID'); ck('eu_TREE_LVL'); ck('eu_TREE_ADD');
 		}
 		if(w.usrseltyp) {
 			ck('EU_UED'); ck('EU_URD'); ck('EU_USD'); ck('eu_ID_FUID');
 		}
 		const f = w.rc.sortindx;
 		if(f === field_index('EU_CMD')) ckCMDS();
-		else ckITEM(f);
+		else {
+			ckITEM(f);
+			if(table[f].item === 'PIDS_TICS_ALL' && flags & 0x40) ck('eu_TICS_ALL_C');
+		}
 		for(const f of bot_items) ckITEM(f);
 	}
 	return Pids_itms;
@@ -595,6 +696,49 @@ export function calibrate_fields(table: FieldDesc[], windows: FieldWindow[], Scr
 }
 
 // widths_resize, upstream 2566-2581.
+// display_fields and fields_utility, upstream 2408-2557. The terminfo
+// cursor/attribute output is supplied by the interactive caller.
+export interface FieldEditor {focus:number; moving:boolean}
+export function display_fields(q: RCW, focus:number, extend:boolean, cols:number, rows:number) {
+	const rmax=rows-4, mxCOL=Math.max(1,Math.trunc(cols/11));
+	if(rmax<Math.ceil(EU_MAXPFLGS/mxCOL))return {error:Norm_nlstab.XTRA_winsize_txt,cells:[]};
+	const ncols=Math.ceil(EU_MAXPFLGS/rmax), xadd=ncols>1?1:0;
+	const cmax=Math.min(ncols>1?Math.trunc(cols/ncols):cols,32+xadd);
+	const smax=cmax-10-xadd;
+	if(smax<0)return {error:Norm_nlstab.XTRA_winsize_txt,cells:[]};
+	const cells=[];
+	for(let i=0;i<EU_MAXPFLGS;i++) {
+		const f=(q.fieldscur[i]>>1)-37, active=Boolean(q.fieldscur[i]&1);
+		const name=N_col(f), desc=Desc_nlstab[Fieldstab[f].field];
+		const label=name.slice(0,8).padEnd(8),suffix=('= '+desc.slice(0,Math.max(0,smax-2))).slice(0,smax).padEnd(smax);
+		cells.push({x:Math.trunc(i/rmax)*cmax,y:i%rmax+4,active,focused:i===focus,extended:i===focus&&extend,label,suffix,text:(active?'*':' ')+' '+label+' '+suffix});
+	}
+	return {error:null,cells};
+}
+export function fields_utility(rc: RCF, ed:FieldEditor, key:string):boolean {
+	let w=rc.win[rc.win_index];
+	const move=(next:number)=>{
+		if(next<0||next>=EU_MAXPFLGS)return;
+		if(ed.moving)[w.fieldscur[ed.focus],w.fieldscur[next]]=[w.fieldscur[next],w.fieldscur[ed.focus]];
+		ed.focus=next;
+	};
+	switch(key) {
+		case 'UP': move(ed.focus-1);break;
+		case 'DOWN': move(ed.focus+1);break;
+		case 'LEFT':case 'ENTER':ed.moving=false;break;
+		case 'RIGHT':ed.moving=true;break;
+		case 'HOME':case 'PGUP':if(!ed.moving)ed.focus=0;break;
+		case 'END':case 'PGDN':if(!ed.moving)ed.focus=EU_MAXPFLGS-1;break;
+		case ' ':case 'd':if(!ed.moving){w.fieldscur[ed.focus]^=1;w.winflags&=~0x200;}break;
+		case 's':if(!ed.moving){w.sortindx=(w.fieldscur[ed.focus]>>1)-37;w.winflags&=~(0x200|2);}break;
+		case 'a':case 'w':
+			rc.win_index=(rc.win_index+(key==='a'?1:3))%4;
+			w=rc.win[rc.win_index];ed.focus=Math.max(0,w.fieldscur.findIndex(x=>(x>>1)-37===w.sortindx));ed.moving=false;break;
+		case 'q':case 'ESC':return false;
+	}
+	return true;
+}
+
 export function widths_resize(table: FieldDesc[], autox: Set<number>): boolean {
 	let Autox_found = false;
 	for(let i = 0; i < EU_MAXPFLGS; i++) {
@@ -666,6 +810,37 @@ const USR_FIELDS = [
 	234, 236, 238, 240, 242, 244, 246, 248, 250, 252, 254, 256, 258, 260, 262, 264, 266, 268, 270, 272,
 ];
 
+// Other Filtering, upstream 3518-3649. Comparisons operate on the formatted
+// field, not the underlying numeric counter, as in procps-ng.
+export interface Osel {typ:'o'|'O';raw:string;val:string;ops:string;inc:boolean;enu:number}
+export function osel_add(filters:Osel[],ch:'o'|'O',glob:string,push:boolean,table:readonly FieldDesc[]):string|null {
+	const raw=glob.slice(0,255);
+	if(!raw)return null;
+	if(filters.some(f=>f.raw===raw))return Norm_nlstab.OSEL_errdups_txt;
+	const inc=glob[0]!=='!';
+	if(!inc)glob=glob.slice(1);
+	const i=glob.search(/[<=>]/);
+	if(i<0)return fmtmk(Norm_nlstab.OSEL_errdelm_fmt,Norm_nlstab[inc?'WORD_include_txt':'WORD_exclude_txt']);
+	const ops=glob[i], name=glob.slice(0,i), pval=glob.slice(i+1);
+	const enu=table.findIndex((_,n)=>n<EU_MAXPFLGS&&N_col(n)===name);
+	if(enu<0)return fmtmk(Norm_nlstab.XTRA_badflds_fmt,name);
+	if(!pval)return fmtmk(Norm_nlstab.OSEL_errvalu_fmt,Norm_nlstab[inc?'WORD_include_txt':'WORD_exclude_txt']);
+	const val=ops==='='?pval:justify_pad(pval,table[enu].width,Boolean(table[enu].align));
+	const f={typ:ch,raw,val,ops,inc,enu};
+	if(push)filters.unshift(f);else filters.push(f);
+	return null;
+}
+export function osel_clear(filters:Osel[]) {filters.length=0;}
+export function osel_matched(filters:readonly Osel[],enu:number,str:string):boolean {
+	for(const f of filters) {
+		if(f.enu!==enu)continue;
+		const a=f.typ==='o'?str.toLowerCase():str,b=f.typ==='o'?f.val.toLowerCase():f.val;
+		const match=f.ops==='<'?a<b:f.ops==='>'?a>b:a.includes(b);
+		if(match!==f.inc)return false;
+	}
+	return true;
+}
+
 // RCW_t and RCF_t from top.h, using devbox's ORIG_TOPDEFS build option.
 export interface RCW {
 	winname: string;
@@ -682,6 +857,7 @@ export interface RCW {
 	msgsclr: number;
 	headclr: number;
 	taskclr: number;
+	filters?: Osel[];
 }
 
 export interface RCF {
@@ -696,8 +872,11 @@ export interface RCF {
 	task_mscale: number;
 	zero_suppress: number;
 	tics_scaled: number;
-	// Retain the optional tail until config_osel and config_insp are ported.
+	// Inspection entries stay data until a guest file/pipe inspection host is provided.
 	tail: string;
+	inspect?: {type:string;name:string;fmts:string;farg:boolean}[];
+	questions?: boolean;
+	compatibility?: boolean;
 }
 
 export function default_rc(): RCF {
@@ -715,9 +894,87 @@ export function default_rc(): RCF {
 	};
 }
 
-// configs_file, upstream lines 3981-4124. Current k-format only.
-// cfg_xform, config_osel and config_insp are not implemented here.
-export function configs_file(text: string, name: string): RCF | string {
+// config_osel, upstream 3942-3987. Preserve the following inspection data.
+export function config_osel(tail:string,rc:RCF):string|null {
+	const start='begin: saved other filter data -------------------\n',end='end  : saved other filter data -------------------\n';
+	const body=tail.replace(/^\n+/,'');
+	if(!body.startsWith(start))return null;
+	const stop=body.indexOf(end,start.length);
+	if(stop<0)return null;
+	const lines=body.slice(start.length,stop).split('\n').filter(Boolean),tmp:Osel[][]=[[],[],[],[]];
+	const table=Fieldstab.map(f=>({...f}));
+	for(let i=0;i<lines.length;) {
+		const header=/^window #(\d+), osel_tot=(\d+)$/.exec(lines[i++]);
+		if(!header)return null;
+		const w=Number(header[1]),n=Number(header[2]);
+		if(w<0||w>=4||n>lines.length-i)return null;
+		for(let j=0;j<n;j++) {
+			const m=/^\ttype=(\d+),\tfilter=(.*)$/.exec(lines[i++]);
+			if(!m||!['111','79'].includes(m[1])||osel_add(tmp[w],m[1]==='111'?'o':'O',m[2],false,table))return null;
+		}
+	}
+	rc.win.forEach((w,i)=>{w.filters=tmp[i];});
+	return body.slice(stop+end.length);
+}
+
+// cfg_xform, upstream lines 3770-3855. The former fields are bytes, not UTF-8.
+const RCF_PLUS_H = "\\]^_`abcdefghij";
+const RCF_PLUS_J = "klmnopqrstuvwxyz";
+const CVT_FORMER = "%&*'(-0346789:;<=>?@ACDEFGML)+,./125BHIJKNOPQRSTUVWXYZ[" + RCF_PLUS_H + RCF_PLUS_J;
+export function cfg_xform(q:RCW,flds:string,id:string):boolean {
+	if(id==='a'){
+		let x=q.winflags;
+		q.winflags=0;
+		for(const [old,next] of [[1,8],[8,16],[16,4],[512,512],[65536,0]]){
+			if(x&old){x&=~old;q.winflags|=next;}
+		}
+		q.winflags|=x;
+		if(flds.length>=28)return false;
+		const p1=flds.indexOf('['),p2=flds.indexOf('\\');
+		flds=flds.replace('[','{').replace('\\','|');
+		const dst=Array.from(CVT_FORMER,c=>c.charCodeAt(0));
+		for(let i=0;i<flds.length;i++){
+			const c=flds[i],j=c.toLowerCase().charCodeAt(0)-97;
+			if(j<0||j>=28)return false;
+			dst[i]=CVT_FORMER.charCodeAt(j)|(/[A-Z]/.test(c)?128:0);
+		}
+		if(p1>=0)dst[p1]|=128;
+		if(p2>=0)dst[p2]|=128;
+		const oldSort='abcdefghijklmnopqrstuvwxyz'[q.sortindx];
+		q.sortindx=0;
+		if(oldSort){
+			let j=flds.indexOf(oldSort);
+			if(j<0)j=flds.indexOf(oldSort.toUpperCase());
+			if(j>=0)q.sortindx=(dst[j]&127)-37;
+		}
+		flds=String.fromCharCode(...dst);
+	}
+	if(flds.length<CVT_FORMER.length)return false;
+	for(let i=0;i<CVT_FORMER.length;i++){
+		const c=flds.charCodeAt(i);
+		q.fieldscur[i]=((c&127)<<1)|((c&128)?1:0);
+	}
+	return true;
+}
+
+// config_insp, upstream lines 3861-3929. Preserve raw config as upstream
+// does, but never execute configured commands outside the guest.
+export function config_insp(rc:RCF):void {
+	rc.inspect=[];
+	if(rc.tail&&!rc.tail.startsWith('\n'))rc.tail='\n'+rc.tail;
+	for(const raw of rc.tail.split('\n')){
+		if(!raw||raw.startsWith('#'))continue;
+		const line=raw.replace(/[\x00-\x08\x0b-\x1f]/g,()=>{rc.questions=true;return '.';});
+		const [type,name,fmts]=line.split(/\t+/).filter(Boolean);
+		if(!type||!name||!fmts||!/[FP]/i.test(type[0])){rc.questions=true;continue;}
+		rc.inspect.push({type,name,fmts,farg:fmts.includes('%d')});
+	}
+}
+
+// configs_file, upstream lines 3981-4124. Read legacy byte-oriented fields
+// as well as the current integer format.
+export function configs_file(input: string|Uint8Array, name: string): RCF | string {
+	const text=typeof input==='string'?input:Array.from(input,c=>String.fromCharCode(c)).join('');
 	initialize_nls();
 	const Rc = default_rc();
 	let pos = text.indexOf('\n') + 1;
@@ -728,7 +985,8 @@ export function configs_file(text: string, name: string): RCF | string {
 	};
 	const p = fmtmk(Norm_nlstab.RC_bad_files_fmt, name);
 	const m = take(/^Id:(.), Mode_altscr=([+-]?\d+), Mode_irixps=([+-]?\d+), Delay_time=([+-]?\d+)\.([+-]?\d+), Curwin=([+-]?\d+)\s*/);
-	if(!m || m[1] !== 'k') return p;
+	if(!m || !'afghijk'.includes(m[1])) return p;
+	Rc.id=m[1];Rc.compatibility=Rc.id!=='k';
 	const [altscr, irixps, whole, fract, i] = m.slice(2).map(Number);
 	if(altscr < 0 || altscr > 1 || irixps < 0 || irixps > 1 || whole < 0 || i < 0 || i >= 4) return p;
 	Rc.mode_altscr = altscr;
@@ -741,9 +999,13 @@ export function configs_file(text: string, name: string): RCF | string {
 		const title = take(/^([^\s]{1,3})\s+fieldscur=/);
 		if(!title) return p;
 		w.winname = title[1];
-		const fieldscur = take(/^(?:\s*[+-]?\d+)+\s*/);
+		const fieldscur = Rc.id==='k'?take(/^(?:[ \t\r\n]*[+-]?\d+)+[ \t\r\n]*/):take(/^[^ \t\r\n]+[ \t\r\n]*/);
 		if(!fieldscur) return p;
-		w.fieldscur = fieldscur[0].trim().split(/\s+/).map(Number);
+		let former='';
+		if(Rc.id==='k'){
+			const fields=fieldscur[0].trim().split(/\s+/).map(Number);
+			for(let j=0;j<fields.length;j++)w.fieldscur[j]=fields[j];
+		}else former=fieldscur[0].replace(/[ \t\r\n]+$/,'');
 		const flags = take(/^winflags=([+-]?\d+), sortindx=([+-]?\d+), maxtasks=([+-]?\d+)(?:, graph_cpus=([+-]?\d+), graph_mems=([+-]?\d+)(?:, double_up=([+-]?\d+)(?:, combine_cpus=([+-]?\d+)(?:, core_types=([+-]?\d+))?)?)?)?\s*/);
 		if(!flags) return p;
 		const keys = ['winflags','sortindx','maxtasks','graph_cpus','graph_mems','double_up','combine_cpus','core_types'] as const;
@@ -754,6 +1016,13 @@ export function configs_file(text: string, name: string): RCF | string {
 		const [summclr, msgsclr, headclr, taskclr] = colors.slice(1).map(Number);
 		if([summclr, msgsclr, headclr, taskclr].some(n => n < 0 || n > 255)) return p;
 		Object.assign(w, {summclr, msgsclr, headclr, taskclr});
+		switch(Rc.id){
+			case 'a':case 'f':w.winflags|=0x20000;
+			case 'g':if(Rc.id>'a')former+=RCF_PLUS_H;
+			case 'h':w.graph_cpus=w.graph_mems=0;Rc.summ_mscale=Rc.task_mscale=0;
+			case 'i':if(Rc.id>'a')former+=RCF_PLUS_J;w.double_up=w.combine_cpus=0;
+			case 'j':if(!cfg_xform(w,former,Rc.id))return p;Rc.tics_scaled=0;
+		}
 		if(w.fieldscur.length < EU_MAXPFLGS) return p;
 		for(let x = 0; x < EU_MAXPFLGS; x++) {
 			const f = (w.fieldscur[x] >> 1) - 37;
@@ -771,6 +1040,11 @@ export function configs_file(text: string, name: string): RCF | string {
 		});
 	}
 	Rc.tail = text.slice(pos);
+	if(typeof input!=='string')Rc.tail=new TextDecoder().decode(input.subarray(pos));
+	const parsed=config_osel(Rc.tail,Rc);
+	if(parsed!==null)Rc.tail=parsed;
+	else if(Rc.tail.includes('begin: saved other filter data'))Rc.questions=true;
+	config_insp(Rc);
 	return Rc;
 }
 
@@ -993,6 +1267,70 @@ export function parse_args(argv: readonly string[], options: TopOptions, callerP
 
 // write_rcfile, upstream lines 5472-5545. The file I/O and confirmation
 // prompts remain to be connected to the command host.
+// wins_usrselect, upstream 4840-4860.
+export function wins_usrselect(p: PidsStack, q: UserSelection): boolean {
+	if(!q.usrseltyp) return true;
+	if(q.usrseluid === null) throw new Error('Missing selected UID');
+	const uid = BigInt(q.usrseluid);
+	const match = (item: string) => {
+		const value = p[item];
+		if(value === undefined) throw new Error('Unavailable procps item: ' + item);
+		return BigInt(value) === uid;
+	};
+	const selected = (q.usrseltyp === 'U' && (match('PIDS_ID_RUID') || match('PIDS_ID_SUID') || match('PIDS_ID_FUID'))) || match('PIDS_ID_EUID');
+	return selected ? q.usrselflg : !q.usrselflg;
+}
+
+// Forest View support, upstream 4867-5060. Derived tree metadata is local,
+// not a pretend /proc observation. Unknown child ticks remain unknown.
+type TreeStack = Record<string,PidsValue|undefined>;
+function tree_value(p:PidsStack,key:string):bigint {
+	const v=p[key];if(v===undefined)throw new UnknownField(key);return BigInt(v);
+}
+export function forest_adds(seed:TreeStack[],tree:TreeStack[],self:number,level:number,visited:Set<number>) {
+	if(tree.length>=seed.length||visited.has(self))return;
+	visited.add(self);
+	const row=seed[self],pid=tree_value(row,'PIDS_ID_PID');
+	row.eu_TREE_LVL=Math.min(101,level);
+	tree.push(row);
+	for(let i=self+1;i<seed.length;i++) {
+		const child=seed[i],tgid=tree_value(child,'PIDS_ID_TGID'),ppid=tree_value(child,'PIDS_ID_PPID');
+		if(pid===tgid||(pid===ppid&&tree_value(child,'PIDS_ID_PID')===tgid))forest_adds(seed,tree,i,level+1,visited);
+	}
+}
+export function forest_begin(ppt:readonly PidsStack[],Hide_pid:number[]=[]):TreeStack[] {
+	const seed=ppt.map(p=>({...p,eu_TREE_LVL:0,eu_TREE_HID:'',eu_TREE_ADD:0n}) as TreeStack);
+	seed.sort((a,b)=>{const x=tree_value(a,'PIDS_TICS_BEGAN'),y=tree_value(b,'PIDS_TICS_BEGAN');return x<y?-1:x>y?1:0;});
+	const tree:TreeStack[]=[],visited=new Set<number>();
+	for(let i=0;i<seed.length;i++)if(!seed[i].eu_TREE_LVL)forest_adds(seed,tree,i,0,visited);
+	for(let i=0;i<Hide_pid.length;i++) {
+		if(Hide_pid[i]<=0)continue;
+		const at=tree.findIndex(p=>tree_value(p,'PIDS_ID_PID')===BigInt(Hide_pid[i]));
+		if(at<0){Hide_pid[i]=-Hide_pid[i];continue;}
+		const parent=tree[at],level=Number(parent.eu_TREE_LVL);
+		let children=0;
+		for(let j=at+1;j<tree.length&&Number(tree[j].eu_TREE_LVL)>level;j++) {
+			const child=tree[j];child.eu_TREE_HID='z';children++;
+			parent.eu_TREE_ADD=parent.eu_TREE_ADD===undefined||child.PIDS_TICS_ALL_DELTA===undefined?undefined:BigInt(parent.eu_TREE_ADD)+BigInt(child.PIDS_TICS_ALL_DELTA);
+		}
+		if(children)parent.eu_TREE_HID='x';
+	}
+	return tree;
+}
+export function forest_config(ppt:readonly PidsStack[],focus_pid:number,begtask:number) {
+	const i=ppt.findIndex(p=>tree_value(p,'PIDS_ID_PID')===BigInt(focus_pid));
+	if(i<0)return {focus_pid:0,begtask:0,focus_beg:0,focus_end:ppt.length};
+	let end=i+1;while(end<ppt.length&&Number(ppt[end].eu_TREE_LVL)>Number(ppt[i].eu_TREE_LVL))end++;
+	return {focus_pid,begtask:Math.max(begtask,i),focus_beg:i,focus_end:end};
+}
+export function forest_display(p:PidsStack,flags:number,which:string,focus_pid=0):string {
+	const level=Number(p.eu_TREE_LVL);
+	if(!(flags&2)||!level)return which;
+	if(p.eu_TREE_HID==='x')return fmtmk('+%*s%s',4*level-1,'`- ',which);
+	if(level>100)return fmtmk('%400s%s',' +  ',which);
+	return focus_pid?fmtmk('|%*s%s',4*level-1,'`- ',which):fmtmk('%*s%s',4*level,' `- ',which);
+}
+
 export function write_rcfile(Rc: RCF, Myname: string): string {
 	let out = Myname + "'s Config File (Linux processes with windows)\n";
 	const whole = Math.trunc(Rc.delay_time);
@@ -1010,19 +1348,556 @@ export function write_rcfile(Rc: RCF, Myname: string): string {
 		out += fmtmk('\tsummclr=%d, msgsclr=%d, headclr=%d, taskclr=%d\n', w.summclr, w.msgsclr, w.headclr, w.taskclr);
 	}
 	out += fmtmk('Fixed_widest=%d, Summ_mscale=%d, Task_mscale=%d, Zero_suppress=%d, Tics_scaled=%d\n', Rc.fixed_widest, Rc.summ_mscale, Rc.task_mscale, Rc.zero_suppress, Rc.tics_scaled);
+	if(Rc.win.some(w=>w.filters?.length)) {
+		out+='\nbegin: saved other filter data -------------------\n';
+		for(const [i,w] of Rc.win.entries()) if(w.filters?.length) {
+			out+=fmtmk('window #%d, osel_tot=%d\n',i,w.filters.length);
+			for(const f of w.filters)out+=fmtmk('\ttype=%d,\tfilter=%s\n',f.typ.charCodeAt(0),f.raw);
+		}
+		out+='end  : saved other filter data -------------------\n';
+	}
 	if(Rc.tail && Rc.tail !== '\n') out += Rc.tail;
 	return out;
 }
 
 // libproc2 result stack boundary. A missing item is never substituted with a
 // plausible counter. The kernel/provider must return a value or unavailable.
+// Interactive key support. Low-level ioline/iokey and terminfo capability
+// output belong to the authenticated foreground endpoint, not a page editor.
+export interface TopInteractive {
+	rc:RCF;
+	options:TopOptions;
+	table:FieldDesc[];
+	topPid:number|null;
+	message:string;
+	quit:boolean;
+	windows?:FieldWindow[];
+	cpuCount?:number|null;
+	hidePids?:number[];
+	hidden?:boolean;
+}
+export interface TopKeyHost {
+	readKey():Promise<string|null>;
+	prompt(text:string):Promise<string|null>;
+	showText(text:string):Promise<void>;
+	showFields(header:string,cells:ReturnType<typeof display_fields>):Promise<void>;
+	size():Promise<{columns:number;rows:number}>;
+	kill(pid:number,signal:number):Promise<void>;
+	setpriority(pid:number,nice:number):Promise<void>;
+	saveRc(text:string):Promise<string>;
+	signalNumber(name:string):number|null;
+	getpwnam?(name:string):number|null;
+	promptKey?(text:string):Promise<string|null>;
+	configureWindow?(q:RCW):void;
+}
+const groupName=(rc:RCF)=>String(rc.win_index+1)+':'+rc.win[rc.win_index].winname;
+const switchWord=(b:boolean)=>Norm_nlstab[b?'ON_word_only_txt':'OFF_one_word_txt'];
+function win_warn(s:TopInteractive,alt:boolean) {
+	s.message=alt?Norm_nlstab.DISABLED_cmd_txt:fmtmk(Norm_nlstab.DISABLED_win_fmt,groupName(s.rc));
+	return false;
+}
+function viz(s:TopInteractive){return !s.rc.mode_altscr||Boolean(s.rc.win[s.rc.win_index].winflags&0x10)||win_warn(s,false);}
+function alt(s:TopInteractive){return Boolean(s.rc.mode_altscr)||win_warn(s,true);}
+function win_select(s:TopInteractive,ch:string) {
+	if(ch==='a'||ch==='w')s.rc.win_index=(s.rc.win_index+(ch==='a'?1:3))%4;
+	else if(/^[1-4]$/.test(ch))s.rc.win_index=Number(ch)-1;
+}
+function win_reset(s:TopInteractive,i:number) {
+	const w=s.rc.win[i],q=s.windows?.[i];
+	w.winflags|=0x30;w.maxtasks=w.combine_cpus=w.core_types=0;
+	osel_clear(w.filters??(w.filters=[]));
+	if(q){q.usrseltyp='';q.selection={usrseltyp:'',usrselflg:true,usrseluid:null};q.begpflg=q.begtask=q.varcolbeg=q.focus_pid=0;q.findstr='';}
+	s.options.monpids.length=0;s.rc.tics_scaled=0;
+}
+
+
+// help_view, upstream 5374-5425.
+export async function help_view(s:TopInteractive,host:TopKeyHost) {
+	for(;;) {
+		const w=s.rc.win[s.rc.win_index];
+		await host.showText(fmtmk(Uniq_nlstab.KEYS_helpbas_fmt,'procps-ng 4.0.4',groupName(s.rc),
+			switchWord(Boolean(w.winflags&0x40)),s.rc.delay_time,switchWord(s.options.secure),s.options.secure?'':Uniq_nlstab.KEYS_helpext_fmt));
+		const key=await host.readKey();
+		if(key===null||key==='q'||key==='ESC')return;
+		if(!['h','H','?'].includes(key))continue;
+		for(;;) {
+			await host.showText(fmtmk(Uniq_nlstab.WINDOWS_help_fmt,groupName(s.rc),...s.rc.win.map(w=>w.winname)));
+			const k=await host.readKey();
+			if(k===null||['ENTER','ESC','q'].includes(k))return;
+			win_select(s,k);host.configureWindow?.(s.rc.win[s.rc.win_index]);
+		}
+	}
+}
+
+// other_filters, upstream 5428-5466.
+export async function other_filters(s:TopInteractive,host:TopKeyHost,ch:'o'|'O') {
+	const w=s.rc.win[s.rc.win_index],filters=w.filters??(w.filters=[]);
+	const glob=await host.prompt(fmtmk(Norm_nlstab.OSEL_prompts_fmt,filters.length+1,
+		Norm_nlstab[ch==='o'?'OSEL_casenot_txt':'OSEL_caseyes_txt']));
+	if(glob)s.message=osel_add(filters,ch,glob,true,s.table)??'';
+}
+
+// keys_global, upstream 5553-5750. Commands dependent on other upstream
+// utilities not yet translated report unsupported, rather than mutating state.
+export async function keys_global(s:TopInteractive,host:TopKeyHost,ch:string):Promise<boolean> {
+	const rc=s.rc,w=rc.win[rc.win_index];
+	const pidPrompt=async(fmt:string)=>{
+		if(s.topPid===null){s.message='No available PID';return null;}
+		const raw=await host.prompt(fmtmk(fmt,s.topPid));
+		if(raw===null)return null;
+		if(!raw)return s.topPid;
+		const n=mkfloat(raw,true);
+		if(n===null||!Number.isInteger(n)){s.message=Norm_nlstab.BAD_integers_txt;return null;}
+		return n;
+	};
+	switch(ch) {
+		case '?':case 'h':await help_view(s,host);break;
+		case 'B':w.winflags^=8;break;
+		case 'g':{const ch=await (host.promptKey??host.prompt).call(host,Norm_nlstab.CHOOSE_group_txt);if(ch)win_select(s,ch);break;}
+		case 'd':case 's': {
+			if(s.options.secure){s.message=Norm_nlstab.NOT_onsecure_txt;break;}
+			const raw=await host.prompt(fmtmk(Norm_nlstab.DELAY_change_fmt,rc.delay_time));
+			if(raw!==null&&raw!==''){const n=mkfloat(raw,false);if(n!==null&&n>=0)rc.delay_time=n;else s.message=Norm_nlstab.BAD_numfloat_txt;}
+			break;
+		}
+		case 'E':rc.summ_mscale=(rc.summ_mscale+1)%6;break;
+		case 'e':rc.task_mscale=(rc.task_mscale+1)%5;break;
+		case 'f': {
+			const ed={focus:Math.max(0,w.fieldscur.findIndex(x=>(x>>1)-37===w.sortindx)),moving:false};
+			for(;;) {
+				const q=rc.win[rc.win_index],size=await host.size();
+				await host.showFields(fmtmk(Uniq_nlstab.FIELD_header_fmt,groupName(rc),q.winflags&2?Norm_nlstab.FOREST_views_txt:N_col(q.sortindx)),display_fields(q,ed.focus,ed.moving,size.columns,size.rows));
+				const key=await host.readKey();
+				if(key===null)break;
+				const before=q.fieldscur.join(',')+':'+q.sortindx;
+				if(!fields_utility(rc,ed,key))break;
+				if(before!==q.fieldscur.join(',')+':'+q.sortindx){const win=s.windows?.[rc.win.indexOf(q)];if(win)win.begpflg=win.varcolbeg=0;}
+			}
+			break;
+		}
+		case 'H':s.options.thread_mode=!s.options.thread_mode;
+			for(const q of s.windows??[])q.begtask=q.focus_pid=0;
+			if(!(w.winflags&0x2000))s.message=fmtmk(Norm_nlstab.THREADS_show_fmt,switchWord(s.options.thread_mode));break;
+		case 'I':
+			if(s.cpuCount===null||s.cpuCount===undefined)s.message='CPU count unavailable';
+			else if(s.cpuCount>1){rc.mode_irixps=Number(!rc.mode_irixps);s.message=fmtmk(Norm_nlstab.IRIX_curmode_fmt,switchWord(Boolean(rc.mode_irixps)));}
+			else s.message=Norm_nlstab.NOT_smp_cpus_txt;
+			break;
+		case 'k': {
+			if(s.options.secure){s.message=Norm_nlstab.NOT_onsecure_txt;break;}
+			const pid=await pidPrompt(Norm_nlstab.GET_pid2kill_fmt);
+			if(pid===null)break;
+			const str=await host.prompt(fmtmk(Norm_nlstab.GET_sigs_num_fmt,pid,15));
+			if(str===null)break;
+			const num=str?host.signalNumber(str):15;
+			if(num===null||num<0){s.message=Norm_nlstab.BAD_signalid_txt;break;}
+			if(num>0)try {await host.kill(pid,num);}catch(error){s.message=fmtmk(Norm_nlstab.FAIL_signals_fmt,pid,num,String((error as Error).message));}
+			break;
+		}
+		case 'r': {
+			if(s.options.secure){s.message=Norm_nlstab.NOT_onsecure_txt;break;}
+			const pid=await pidPrompt(Norm_nlstab.GET_pid2nice_fmt);
+			if(pid===null)break;
+			const raw=await host.prompt(fmtmk(Norm_nlstab.GET_nice_num_fmt,pid));
+			if(raw===null||raw==='')break;
+			const n=mkfloat(raw,true);
+			if(n===null||!Number.isInteger(n)){s.message=Norm_nlstab.BAD_integers_txt;break;}
+			try {await host.setpriority(pid,n);}catch(error){s.message=fmtmk(Norm_nlstab.FAIL_re_nice_fmt,pid,n,String((error as Error).message));}
+			break;
+		}
+		case 'X':{
+			const raw=await host.prompt(fmtmk(Norm_nlstab.XTRA_fixwide_fmt,rc.fixed_widest));
+			if(raw!==null&&raw!==''){const n=mkfloat(raw,true);if(n!==null)rc.fixed_widest=n>=0&&n<=SCREENMAX?n:-1;}
+			break;
+		}
+		case 'Y':await host.prompt(Norm_nlstab.YINSP_noent1_txt);break;
+		case '0':rc.zero_suppress^=1;break;
+		case '\x05':rc.tics_scaled=(rc.tics_scaled+1)%7;break;
+		case 'ENTER':case ' ':break;
+		default:return false;
+	}
+	return true;
+}
+
+// keys_summary, upstream 5752-5865. Unknown CPU counters do not disable
+// the UI state transitions; the summary renderer labels their absence.
+export function keys_summary(s:TopInteractive,ch:string):boolean {
+	const w=s.rc.win[s.rc.win_index];
+	switch(ch) {
+		case '!':
+			if(w.winflags&(0x8000|0x400000))s.message=Norm_nlstab.XTRA_modebad_txt;
+			else if(s.cpuCount===null||s.cpuCount===undefined)s.message='CPU count unavailable';
+			else {w.combine_cpus=w.combine_cpus?w.combine_cpus*2:2;if(w.combine_cpus>=s.cpuCount)w.combine_cpus=0;w.core_types=0;}
+			break;
+		case '1':
+			if(w.winflags&0x400000)w.winflags&=~0x8000;else w.winflags^=0x8000;
+			w.winflags=(w.winflags&~0x400000)|0x2000;w.double_up=0;w.core_types=0;break;
+		case '2':case '3':s.message='NUMA topology unavailable';break;
+		case '4':
+			if(s.cpuCount===null||s.cpuCount===undefined){s.message='CPU count unavailable';break;}
+			if(++w.double_up>=8||w.double_up>=s.cpuCount||(w.double_up>1&&!w.graph_cpus))w.double_up=0;
+			w.winflags&=~(0x8000|0x400000);break;
+		case '5':s.message='CPU core types unavailable';break;
+		case 'C':if(viz(s))w.winflags^=0x80000;break;
+		case 'l':w.winflags^=0x4000;break;
+		case 'm':
+			if(!(w.winflags&0x1000))w.winflags|=0x1000;
+			else if(++w.graph_mems>2){w.graph_mems=0;w.winflags&=~0x1000;}
+			break;
+		case 't':
+			if(!(w.winflags&0x2000))w.winflags|=0x2000;
+			else if(++w.graph_cpus>2){w.graph_cpus=0;w.winflags&=~0x2000;}
+			if(w.double_up>1&&!w.graph_cpus)w.double_up=0;
+			break;
+		default:return false;
+	}
+	return true;
+}
+
+// keys_task, upstream 5867-6060, selected commands.
+export async function keys_task(s:TopInteractive,host:TopKeyHost,ch:string):Promise<boolean> {
+	const w=s.rc.win[s.rc.win_index],q=s.windows?.[s.rc.win_index];
+	const visible=()=>viz(s);
+	switch(ch) {
+		case '#':case 'n':if(visible()){
+			const raw=await host.prompt(fmtmk(Norm_nlstab.GET_max_task_fmt,w.maxtasks));
+			if(raw!==null&&raw!==''){const n=mkfloat(raw,true);if(n!==null&&n>=0)w.maxtasks=n;else s.message=Norm_nlstab.BAD_max_task_txt;}
+		}break;
+		case '<':case '>':if(visible()&&q){
+			const fields=q.procflgs.filter(f=>f<EU_MAXPFLGS),i=fields.indexOf(w.sortindx),next=fields[i+(ch==='<'?-1:1)];
+			if(i>=0&&next!==undefined){w.sortindx=next;w.winflags&=~2;}
+		}break;
+		case 'b':w.winflags^=0x400;break;
+		case 'c':if(visible())w.winflags^=0x80;break;
+		case 'F':if(visible()&&q&&(w.winflags&2)&&s.topPid!==null)q.focus_pid=q.focus_pid===s.topPid?0:s.topPid;break;
+		case 'V':if(visible()){w.winflags^=2;
+			if(!w.fieldscur.some(x=>(x&1)&&((x>>1)-37)===field_index('EU_CMD')))s.message=fmtmk(Norm_nlstab.FOREST_modes_fmt,switchWord(Boolean(w.winflags&2)));
+			if(q&&!(w.winflags&2))q.focus_pid=0;}break;
+		case 'v':if(visible()&&(w.winflags&2)&&s.topPid!==null){
+			const hide=s.hidePids??(s.hidePids=[]),pid=s.topPid,i=hide.findIndex(n=>Math.abs(n)===pid);
+			if(i<0)hide.push(pid);else hide[i]=-hide[i];if(!hide.some(n=>n>0))hide.length=0;
+		}break;
+		case 'o':case 'O':if(visible())await other_filters(s,host,ch);break;
+		case '\x0f':if(visible()){
+			const text=(w.filters??[]).slice().reverse().map(f=>"'"+f.raw+"'").join(' + ')||Norm_nlstab.WORD_noneone_txt;
+			await host.prompt(fmtmk(Norm_nlstab.OSEL_statlin_fmt,text));
+		}break;
+		case 'i':if(visible()){
+			if(q){if(w.winflags&0x20){q.idleSaved=q.begtask??0;q.begtask=0;}else{q.begtask=q.idleSaved??0;q.idleSaved=0;}}
+			w.winflags^=0x20;
+		}break;
+		case 'J':if(visible())w.winflags^=0x20000;break;
+		case 'j':if(visible())w.winflags^=0x40000;break;
+		case 'R':if(visible())w.winflags=(w.winflags^4)&~2;break;
+		case 'S':if(visible()){w.winflags^=0x40;s.message=fmtmk(Norm_nlstab.TIME_accumed_fmt,switchWord(Boolean(w.winflags&0x40)));}break;
+		case 'U':case 'u':if(visible()){
+			const str=await host.prompt(Norm_nlstab.GET_user_ids_txt);
+			if(str!==null){
+				const sel=q?(q.selection??(q.selection={usrseltyp:'',usrselflg:true,usrseluid:null})):s.options;
+				s.message=user_certify(sel,str,ch,s.options.monpids,host.getpwnam??(()=>null))??'';
+				if(q){q.usrseltyp=sel.usrseltyp;q.begtask=0;}
+			}
+		}break;
+		case 'x':if(visible()&&w.fieldscur.some(x=>(x&1)&&((x>>1)-37)===w.sortindx)){
+			w.winflags^=0x200;
+			if(q){const index=q.pflgsall.indexOf(w.sortindx);if(index>=0&&index<q.begpflg)q.begpflg=Math.max(0,q.begpflg+(w.winflags&0x200?2:-2));}
+		}break;
+		case 'y':if(visible())w.winflags^=0x100;break;
+		case 'z':if(visible())w.winflags^=0x800;break;
+		default:return false;
+	}
+	return true;
+}
+
+// keys_window, upstream 6078-6220. Window state stays invocation-local.
+export async function keys_window(s:TopInteractive,host:TopKeyHost,ch:string):Promise<boolean>{
+	const w=s.rc.win[s.rc.win_index],q=s.windows?.[s.rc.win_index];
+	const active=()=>viz(s);
+	const scroll=(n:number)=>{if(q)q.begtask=Math.max(0,Math.min(Math.max(0,(q.taskCount??0)-1),(q.begtask??0)+n));};
+	switch(ch){
+		case '+':if(alt(s))s.rc.win.forEach((_,i)=>win_reset(s,i));if(s.hidePids)s.hidePids.length=0;break;
+		case '-':if(alt(s))w.winflags^=0x10;break;
+		case '=':win_reset(s,s.rc.win_index);if(s.hidePids)s.hidePids.length=0;break;
+		case '_':if(alt(s))for(const r of s.rc.win)r.winflags^=0x10;break;
+		case 'A':s.rc.mode_altscr=Number(!s.rc.mode_altscr);break;
+		case 'a':case 'w':if(alt(s))win_select(s,ch);break;
+		case 'G':if(alt(s)){
+			const name=await host.prompt(fmtmk(Norm_nlstab.NAME_windows_fmt,w.winname));
+			if(name)w.winname=decoder.decode(encoder.encode(name).subarray(0,3));
+		}break;
+		case 'L':case '&':if(active()&&q){
+			if(ch==='L'){
+				const find=await host.prompt(Norm_nlstab.GET_find_str_txt);if(find===null)break;
+				q.findstr=find.slice(0,255);q.found=false;
+			}else if(!q.findstr){s.message=Norm_nlstab.FIND_no_next_txt;break;}
+			if(q.findstr){
+				const rows=q.lastRows??[];let found=false;
+				for(const row of rows){if(row.index<(q.begtask??0)||!row.text.includes(q.findstr))continue;
+					q.found=true;if(row.index===(q.begtask??0))continue;q.begtask=row.index;found=true;break;}
+				if(!found)s.message=fmtmk(Norm_nlstab.FIND_no_find_fmt,q.found?Norm_nlstab.WORD_another_txt:'',q.findstr);
+			}
+		}break;
+		case 'UP':if(active()&&(w.winflags&0x20))scroll(-1);break;
+		case 'DOWN':if(active()&&(w.winflags&0x20))scroll(1);break;
+		case 'PGUP':if(active()&&(w.winflags&0x20))scroll(-Math.max(1,(q?.winlines??0)-(s.rc.mode_altscr?1:2)));break;
+		case 'PGDN':if(active()&&(w.winflags&0x20))scroll(Math.max(1,(q?.winlines??0)-(s.rc.mode_altscr?1:2)));break;
+		case 'HOME':if(active()&&q&&(w.winflags&0x20))q.begtask=q.begpflg=q.varcolbeg=0;break;
+		case 'END':if(active()&&q&&(w.winflags&0x20)){scroll((q.taskCount??0)-(q.winlines??0)+1);q.begpflg=q.endpflg;q.varcolbeg=0;}break;
+		case 'LEFT':case 'RIGHT':if(active()&&q){
+			const fields=q.procflgs.filter(f=>f<EU_MAXPFLGS),varright=fields.length===1&&s.table[fields[0]].width===-1;
+			if(ch==='LEFT'){
+				if(varright&&(q.varcolbeg??0)>0)q.varcolbeg=Math.max(0,(q.varcolbeg??0)-8);
+				else if(q.begpflg>0){q.begpflg--;if(q.pflgsall[q.begpflg]>EU_MAXPFLGS)q.begpflg=Math.max(0,q.begpflg-2);}
+			}else if(varright)q.varcolbeg=(q.varcolbeg??0)+8;
+			else if(q.begpflg+1<q.pflgsall.length){
+				if(q.pflgsall[q.begpflg]>EU_MAXPFLGS){if(q.begpflg+3<q.pflgsall.length)q.begpflg+=3;}else q.begpflg++;
+			}
+		}break;
+		default:return false;
+	}
+	return true;
+}
+
+export function keys_xtra(s:TopInteractive,ch:string):boolean {
+	const id=({M:'EU_MEM',N:'EU_PID',P:'EU_CPU',T:'EU_TM2'} as Record<string,FieldId|undefined>)[ch];
+	if(!id)return false;
+	const w=s.rc.win[s.rc.win_index];w.sortindx=field_index(id);w.winflags&=~2;
+	return true;
+}
+
+// sum_rx, upstream 6258-6302.
+export interface GraphParms {
+	total: bigint;
+	part1: bigint;
+	part2: bigint;
+	length: number;
+	adjust: number;
+	style: number;
+}
+
+export function sum_rx(these: GraphParms) {
+	const scale = these.total > 0n ? Math.fround(100 / Number(these.total)) : 0;
+	const pcnt_one = Math.fround(scale * Math.fround(Number(these.part1)));
+	let pcnt_two = Math.fround(scale * Math.fround(Number(these.part2)));
+	if(Math.fround(pcnt_one + pcnt_two) > 100 || pcnt_two < 0) pcnt_two = 0;
+	const pcnt_tot = Math.fround(pcnt_one + pcnt_two);
+	let num1 = Math.trunc(Math.fround(pcnt_one * these.adjust) + .5);
+	let num2 = Math.trunc(Math.fround(pcnt_two * these.adjust) + .5);
+	if(num1 + num2 > these.length) {
+		if(num1 > these.length) num1 = these.length;
+		num2 = these.length - num1;
+	}
+	const style = these.style === 1 ? '|' : ' ';
+	let width = these.length, buf1 = '', buf2 = '';
+	if(num1 > 0) { buf1 = style.repeat(num1) + (these.style === 1 ? '~7' : '~4'); width += 2; }
+	if(num2 > 0) { buf2 = style.repeat(num2) + (these.style === 1 ? '~8' : '~6'); width += 2; }
+	return {pcnt_one, pcnt_two, pcnt_tot, graph: '[~1' + (buf1 + buf2).padEnd(width, ' ') + '] ~1'};
+}
+
+// sum_see, upstream 6309-6329. The static row/toggle are per frame.
+export interface SumState {row: string; tog: number; double_up: number; Adjoin_sp: string; output: string[]}
+export function sum_see(s: SumState, str: string, nobuf: boolean): number {
+	s.row += str;
+	if(str && s.double_up && !nobuf && ++s.tog <= s.double_up) {
+		s.row += s.Adjoin_sp;
+		return 0;
+	}
+	if(!s.row) return 0;
+	s.output.push(s.row + '\n');
+	s.row = '';
+	s.tog = 0;
+	return 1;
+}
+
+// sum_tics, upstream 6343-6394. Values are actual libproc2-style deltas,
+// in /proc/stat order, following libproc2 stat_derive_unique.
+export type CpuTicks = readonly [bigint,bigint,bigint,bigint,bigint,bigint,bigint,bigint,bigint,bigint];
+export function sum_tics(tics: CpuTicks, pfx: string, nobuf: boolean, state: SumState,
+	graph: GraphParms | null, coreType: number, coreFilter: number): number {
+	if((coreFilter === 2 && coreType !== 2) || (coreFilter === 3 && coreType !== 1)) return 0;
+	const [us, ni, sy, id, wa, hi, si, st, gu, gn] = tics;
+	let idl_frme = id, tot_frme = tics.reduce((a,b)=>a+b,0n);
+	if(tot_frme < 1n) idl_frme = tot_frme = 1n;
+	const scale = Math.fround(100 / Math.fround(Number(tot_frme)));
+	if(graph) {
+		const rx = sum_rx({...graph,total:tot_frme,part1:us+ni,part2:sy+hi+si+gu+gn});
+		return sum_see(state, state.double_up > 1
+			? fmtmk('%s~3%3.0f%s',pfx,rx.pcnt_tot,rx.graph)
+			: fmtmk('%s ~3%#5.1f~2/%-#5.1f~3 %3.0f%s',pfx,rx.pcnt_one,rx.pcnt_two,rx.pcnt_tot,rx.graph),nobuf);
+	}
+	const pct = (v: bigint) => Math.fround(Math.fround(Number(v))*scale);
+	return sum_see(state,fmtmk(Uniq_nlstab.STATE_lin2x7_fmt,pfx,...[us,sy+gu+gn,ni,idl_frme,wa,hi,si,st].map(pct)),nobuf);
+}
+
+// sum_unify, upstream 6402-6429.
+export interface CpuGroup {ix: number; beg: number; accum: CpuTicks}
+export function sum_unify(g: CpuGroup, tics: CpuTicks, id: number, nobuf: boolean,
+	combine_cpus: number, state: SumState, graph: GraphParms | null): number {
+	g.accum = g.accum.map((x,i)=>x+tics[i]) as unknown as CpuTicks;
+	if(!g.ix) g.beg=id;
+	if(nobuf || g.ix >= combine_cpus - 1) {
+		const n=sum_tics(g.accum,fmtmk('%-7.7s:',fmtmk('%d-%d',g.beg,id)),nobuf,state,graph,0,0);
+		g.accum=[0n,0n,0n,0n,0n,0n,0n,0n,0n,0n];
+		g.ix=0;
+		return n;
+	}
+	g.ix++;
+	return 0;
+}
+
+// do_cpus, upstream 6438-6550, summary, per-CPU and combined CPU paths.
+// NUMA selection requires actual topology and is not wired here.
+export interface CpuSample {id: number; coreType: number; tics: CpuTicks}
+export function do_cpus(summary: CpuSample, cpus: readonly CpuSample[], q: RCW, state: SumState,
+	graph: GraphParms | null, Msg_row: number, Screen_rows: number): number {
+	const start=Msg_row;
+	if(q.winflags & 0x8000) Msg_row+=sum_tics(summary.tics,Norm_nlstab.WORD_allcpus_txt,true,state,graph,summary.coreType,q.core_types);
+	else {
+		const g: CpuGroup={ix:0,beg:0,accum:[0n,0n,0n,0n,0n,0n,0n,0n,0n,0n]};
+		for(const [i,cpu] of cpus.entries()) {
+			const nobuf=i+1===cpus.length;
+			if(q.combine_cpus) Msg_row+=sum_unify(g,cpu.tics,cpu.id,nobuf,q.combine_cpus,state,graph);
+			else {
+				const chr=q.core_types ? ['u','e','p'][cpu.coreType] : 'u';
+				Msg_row+=sum_tics(cpu.tics,fmtmk(Norm_nlstab.WORD_eachcpu_fmt,chr,cpu.id),nobuf,state,graph,cpu.coreType,q.core_types);
+			}
+			if(Msg_row+1>=Screen_rows-1) break;
+		}
+	}
+	Msg_row+=sum_see(state,'',true);
+	return Msg_row-start;
+}
+
+// do_memory, upstream 6558-6657. Values are KiB from libproc2 meminfo.
+export interface MemSample {total: bigint; free: bigint; available: bigint; cached: bigint; buffers: bigint; swapTotal: bigint; swapFree: bigint}
+export function do_memory(m: MemSample, rc: RCF, q: RCW, state: SumState, graph: GraphParms | null): number {
+	const label = Norm_nlstab[['AMT_kilobyte_txt','AMT_megabyte_txt','AMT_gigabyte_txt','AMT_terabyte_txt','AMT_petabyte_txt','AMT_exxabyte_txt'][rc.summ_mscale]];
+	const mkM = (x: bigint) => Math.fround(Math.fround(Number(x)) / Math.pow(1024,rc.summ_mscale));
+	const prT = (x: bigint) => {
+		const str=fmtmk(rc.summ_mscale ? '%#.1f ' : '%.0f ',mkM(x));
+		return str.length>9 ? str.slice(0,8)+'+' : str;
+	};
+	const my_qued=m.buffers+m.cached, swp_USE=m.swapTotal-m.swapFree;
+	const mem=Norm_nlstab.WORD_abv_mem_txt, swp=Norm_nlstab.WORD_abv_swp_txt;
+	let n=0;
+	if(graph) {
+		const my_used=m.total-m.free-my_qued;
+		const my_misc=m.total-m.available-my_used;
+		const rx=sum_rx({...graph,total:m.total,part1:my_used,part2:my_misc});
+		const line=(name:string,pct:number,total:bigint,g:string) => q.double_up>1
+			? fmtmk('%s %s~3%3.0f%s',label,name,pct,g)
+			: fmtmk('%s %s:~3%#5.1f~2/%-9.9s~3%s',label,name,pct,prT(total),g);
+		n+=sum_see(state,line(mem,rx.pcnt_tot,m.total,rx.graph),false);
+		const sx=sum_rx({...graph,total:m.swapTotal,part1:0n,part2:swp_USE});
+		n+=sum_see(state,line(swp,sx.pcnt_two,m.swapTotal,sx.graph),true);
+	} else {
+		n+=sum_see(state,fmtmk(Uniq_nlstab.MEMORY_line1_fmt,label,mem,prT(m.total),prT(m.free),prT(m.total-m.available),prT(my_qued)),false);
+		n+=sum_see(state,fmtmk(Uniq_nlstab.MEMORY_line2_fmt,label,swp,prT(m.swapTotal),prT(m.swapFree),prT(swp_USE),prT(m.available),mem),true);
+	}
+	return n;
+}
+
+// libproc2 uptime.c procps_uptime_sprint adapter. Time and counters supplied
+// by session, never substituted from the browser or Linux host.
+export function procps_uptime_sprint(clock: readonly [number,number,number], uptime: number,
+	users: number | null, load: readonly [number,number,number] | null): string {
+	const secs=Math.trunc(uptime), days=Math.trunc(secs/86400), hours=Math.trunc(secs/3600)%24, mins=Math.trunc(secs/60)%60;
+	let out=fmtmk(' %02d:%02d:%02d up ',...clock);
+	if(days) out+=fmtmk('%d %s, ',days,days>1?'days':'day');
+	out+=hours ? fmtmk('%2d:%02d, ',hours,mins) : fmtmk('%d min, ',mins);
+	out+=users===null||users<0 ? ' ? ' : fmtmk('%2d ',users);
+	const label=users!==null&&users>1?'users':'user';
+	return out+(load ? fmtmk('%s,  load average: %.2f, %.2f, %.2f',label,...load) : label+',  load average: ?, ?, ?');
+}
+
+// do_key, upstream 6664-6749. Terminal output/rebuild scheduling is owned
+// by the invocation; unsupported keys retain the original diagnostic.
+export async function do_key(s:TopInteractive,host:TopKeyHost,ch:string) {
+	s.message='';
+	if(ch==='ESC'||!ch)return;
+	if(ch==='q'){s.quit=true;return;}
+	if(ch==='W'){
+		if(s.rc.questions){
+			if((await (host.promptKey??host.prompt).call(host,Norm_nlstab.XTRA_warncfg_txt))?.toLowerCase()!=='y')return;
+			s.rc.questions=false;
+		}
+		if(s.rc.compatibility){
+			if((await (host.promptKey??host.prompt).call(host,Norm_nlstab.XTRA_warnold_txt))?.toLowerCase()!=='y')return;
+			s.rc.compatibility=false;
+		}
+		try {const path=await host.saveRc(write_rcfile(s.rc,'top'));s.message=fmtmk(Norm_nlstab.WRITE_rcfile_fmt,path);}
+		catch(error){s.message=String((error as Error).message);}
+		return;
+	}
+	if(await keys_global(s,host,ch)||keys_summary(s,ch)||await keys_task(s,host,ch)||await keys_window(s,host,ch)||keys_xtra(s,ch))return;
+	s.message=Norm_nlstab.UNKNOWN_cmds_txt;
+}
+
+// summary_show, upstream 6764-6817. Graph geometry and topology are injected.
+export interface SummarySample {
+	clock: readonly [number,number,number];
+	uptime: number; users: number|null; load: readonly [number,number,number]|null;
+	tasks: {total:number; running:number|null; sleeping:number|null; other:number|null; stopped:number|null; zombied:number|null};
+	cpu: CpuSample|null; cpus: readonly CpuSample[]; mem: MemSample|null;
+}
+export function summary_show(sample: SummarySample, rc: RCF, q: RCW, Myname: string, Thread_mode: boolean,
+	Screen_cols: number, Screen_rows: number, wcwidth: Wcwidth, Restrict_some: boolean,
+	cpuGraph: GraphParms | null = null, memGraph: GraphParms | null = null, caps:TopCaps|null=null): {text:string;rows:number} {
+	initialize_nls();
+	const state: SumState={row:'',tog:0,double_up:q.double_up,Adjoin_sp:'  ',output:[]};
+	let Msg_row=0;
+	const isROOM=(flag:number,n:number)=>Boolean(q.winflags&flag)&&Msg_row+n<Screen_rows-1;
+	const taskLine=()=> {
+		const t=sample.tasks;
+		const sleeping=t.sleeping===null||t.other===null?null:t.sleeping+t.other;
+		const label=Thread_mode?Norm_nlstab.WORD_threads_txt:Norm_nlstab.WORD_process_txt;
+		const nums=[t.total,t.running,sleeping,t.stopped,t.zombied];
+		if(nums.some(n=>n===null)) return fmtmk(Uniq_nlstab.STATE_line_1_fmt.replace(/%3u/g,'%3s'),label,...nums.map(n=>n===null?'?':String(n)));
+		return fmtmk(Uniq_nlstab.STATE_line_1_fmt,label,...nums as number[]);
+	};
+	if(Restrict_some) {
+		if(isROOM(0x2000,1)) {state.output.push(taskLine());Msg_row++;}
+	} else {
+		if(isROOM(0x4000,1)) {
+			const name=rc.mode_altscr ? String(rc.win_index+1)+':'+q.winname : Myname;
+			state.output.push(fmtmk(rc.mode_altscr&&(q.winflags&0x10)?'%s~6 -%s\n':'%s -%s\n',name,procps_uptime_sprint(sample.clock,sample.uptime,sample.users,sample.load)));
+			Msg_row++;
+		}
+		if(isROOM(0x2000,2)) {
+			state.output.push(taskLine());Msg_row++;
+			if(q.winflags&0x400000) throw new Error('NUMA summary not yet wired');
+			if(q.graph_cpus&&!cpuGraph) throw new Error('Missing CPU graph geometry');
+			if(sample.cpu) Msg_row+=do_cpus(sample.cpu,sample.cpus,q,state,q.graph_cpus?cpuGraph:null,Msg_row,Screen_rows);
+			else {
+				const prefix=q.winflags&0x8000?Norm_nlstab.WORD_allcpus_txt:'%Cpu?:';
+				const unknown=q.graph_cpus?' ? (unavailable)': '    ? us,    ? sy,    ? ni,    ? id,    ? wa,    ? hi,    ? si,    ? st';
+				state.output.push(prefix+unknown+'\n'); Msg_row++;
+			}
+		}
+		if(isROOM(0x1000,2)) {
+			if(q.graph_mems&&!memGraph) throw new Error('Missing memory graph geometry');
+			if(sample.mem) Msg_row+=do_memory(sample.mem,rc,q,state,q.graph_mems?memGraph:null);
+			else {
+				const label=Norm_nlstab[['AMT_kilobyte_txt','AMT_megabyte_txt','AMT_gigabyte_txt','AMT_terabyte_txt','AMT_petabyte_txt','AMT_exxabyte_txt'][rc.summ_mscale]];
+				const unknown='        ?';
+				if(q.graph_mems) state.output.push(label+' Mem : ? (unavailable)\n',label+' Swap: ? (unavailable)\n');
+				else state.output.push(fmtmk(Uniq_nlstab.MEMORY_line1_fmt,label,Norm_nlstab.WORD_abv_mem_txt,unknown,unknown,unknown,unknown)+'\n',fmtmk(Uniq_nlstab.MEMORY_line2_fmt,label,Norm_nlstab.WORD_abv_swp_txt,unknown,unknown,unknown,unknown,Norm_nlstab.WORD_abv_mem_txt)+'\n');
+				Msg_row+=2;
+			}
+		}
+	}
+	return {text:show_special(state.output.join(''),Screen_cols,wcwidth,caps?.captab,caps?.off,caps?.endline),rows:Msg_row};
+}
+
 export type PidsValue = number | bigint | string;
 export type PidsStack = Readonly<Record<string, PidsValue | undefined>>;
+class UnknownField extends Error {}
 export interface TaskFormatting extends FormattingState {
 	hertz: bigint;
 	Cpu_pmax: number;
-	Frame_etscale: number;
-	mem_TOT: bigint;
+	Frame_etscale: number | null;
+	mem_TOT: bigint | null;
+	allowUnknown?: boolean;
 	Restrict_some: boolean;
 	wcwidth: Wcwidth;
 }
@@ -1037,7 +1912,7 @@ export function task_show(q: FieldWindow, table: FieldDesc[], p: PidsStack,
 	const flags = q.rc.winflags;
 	const rSv = (item: string): PidsValue => {
 		const value = p[item];
-		if(value === undefined) throw new Error('Unavailable procps item: ' + item);
+		if(value === undefined) throw new UnknownField(item);
 		return value;
 	};
 	const Js = Boolean(flags & 0x40000), Jn = Boolean(flags & 0x20000);
@@ -1046,7 +1921,7 @@ export function task_show(q: FieldWindow, table: FieldDesc[], p: PidsStack,
 	let rbuf = altscr ? ' ' : '';
 	for(const i of q.procflgs) {
 		if(i >= EU_MAXPFLGS) {
-			if(caps && !(flags & 0x10000) && !(rSv('PIDS_STATE') === 'R' && flags & 0x100))
+			if(caps && !(flags & 0x10000) && !(p.PIDS_STATE === 'R' && flags & 0x100))
 				rbuf += i === EU_MAXPFLGS ? caps.rowhigh : caps.rownorm;
 			continue;
 		}
@@ -1064,6 +1939,7 @@ export function task_show(q: FieldWindow, table: FieldDesc[], p: PidsStack,
 			return make_str_utf8(decoder.decode(encoder.encode(pv).subarray(physical)), q.varcolsz, Js, AUTOX_NO, rc, rc.wcwidth);
 		};
 		let cp: string;
+		try {
 		switch(field) {
 			case 'EU_STA':
 				cp = make_chr(str(), W, Js); break;
@@ -1080,7 +1956,7 @@ export function task_show(q: FieldWindow, table: FieldDesc[], p: PidsStack,
 				cp = num() < -99 || num() > 999 ? make_str('rt', W, Jn, AUTOX_NO, rc) : make_num(integer(), W, Jn, AUTOX_NO, false, rc);
 				break;
 			case 'EU_CPU': {
-				if(rc.Restrict_some) { cp = justify_pad('?', W, Jn); break; }
+				if(rc.Restrict_some || rc.Frame_etscale===null) { cp = justify_pad('?', W, Jn); break; }
 				let u = Math.fround(num());
 				const n = Number(rSv('PIDS_NLWP'));
 				if(flags & 2) u = Math.fround(u + Number(rSv('eu_TREE_ADD')));
@@ -1108,7 +1984,7 @@ export function task_show(q: FieldWindow, table: FieldDesc[], p: PidsStack,
 			case 'EU_FL1': case 'EU_FL2': case 'EU_IRB': case 'EU_IRO': case 'EU_IWB': case 'EU_IWO':
 				cp = scale_num(num(), W, Jn, rc); break;
 			case 'EU_MEM':
-				cp = rc.Restrict_some ? justify_pad('?', W, Jn) : scale_pcnt(Math.fround(Math.fround(Math.fround(num()) * 100) / Math.fround(Number(rc.mem_TOT))), W, Jn, false, rc);
+				cp = rc.Restrict_some || rc.mem_TOT === null ? justify_pad('?', W, Jn) : scale_pcnt(Math.fround(Math.fround(Math.fround(num()) * 100) / Math.fround(Number(rc.mem_TOT))), W, Jn, false, rc);
 				break;
 			case 'EU_FLG':
 				cp = make_str(hex_make(integer(), true), W, Js, AUTOX_NO, rc); break;
@@ -1131,8 +2007,108 @@ export function task_show(q: FieldWindow, table: FieldDesc[], p: PidsStack,
 			default:
 				continue;
 		}
+		} catch(error) {
+			if(!rc.allowUnknown || !(error instanceof UnknownField)) throw error;
+			if(q.rc.filters?.some(f=>f.enu===i))return '';
+			cp = justify_pad('?', W === -1 ? q.varcolsz : W, Boolean(table[i].align ? Jn : Js));
+		}
 		if(!osel_matched(i, cp)) return '';
 		rbuf += cp;
 	}
 	return rbuf;
+}
+
+// window_show, upstream 7169-7223: sort and render visible batch rows.
+// The interactive scrolling, forest focus and highlight layers are separate.
+export function window_show(q: FieldWindow, table: FieldDesc[], ppt: PidsStack[],
+	format: TaskFormatting, altscr: boolean, wmax: number, winlines: number,
+	selection: UserSelection, begtask = 0, varcolbeg = 0,
+	matches: (i: number, cp: string) => boolean = (i,cp) => osel_matched(q.rc.filters??[],i,cp),caps:TopCaps|null=null,hidePids:number[]=[]): {text: string; rows: number} {
+	const flags = q.rc.winflags;
+	if(flags & 2) ppt=forest_begin(ppt,hidePids);
+	let item = table[q.rc.sortindx].item;
+	if(item === 'PIDS_CMD' && flags & 0x80) item = 'PIDS_CMDLINE';
+	else if(item === 'PIDS_TICS_ALL' && flags & 0x40) item = 'PIDS_TICS_ALL_C';
+	const cmp = (a: PidsValue, b: PidsValue) => {
+		if(typeof a === 'string' && typeof b === 'string') {
+			const x = encoder.encode(a), y = encoder.encode(b);
+			for(let i=0;i<Math.min(x.length,y.length);i++) if(x[i]!==y[i]) return x[i]-y[i];
+			return x.length-y.length;
+		}
+		if(typeof a === 'string' || typeof b === 'string') throw new Error('Mismatched sort item types');
+		return a < b ? -1 : a > b ? 1 : 0;
+	};
+	if(!(flags&2)&&item !== 'PIDS_noop') ppt.sort((a,b) => {
+		const x=a[item], y=b[item];
+		if(x===undefined||y===undefined) {
+			if(!format.allowUnknown) throw new UnknownField(item);
+			return x===undefined ? (y===undefined?0:1) : -1;
+		}
+		return cmp(x,y)*(flags&4?-1:1);
+	});
+	q.taskCount=ppt.length;q.winlines=winlines;q.firstPid=null;
+	let endtask=ppt.length;
+	if((flags&2)&&q.focus_pid){const focused=forest_config(ppt,q.focus_pid,begtask);q.focus_pid=focused.focus_pid;begtask=focused.begtask;endtask=focused.focus_end;}
+	begtask=Math.max(0,Math.min(begtask,Math.max(0,endtask-1)));q.begtask=begtask;
+	q.lastRows=[];
+	const PUFF = (s: string) => s.replace(/ +$/,'');
+	let text='\n'+(caps?caps.header+q.columnhdr+caps.endline:PUFF(q.columnhdr)), lwin=1;
+	wmax=Math.min(wmax,winlines+1);
+	for(let i=0;i<endtask;i++) {
+		const p=ppt[i];
+		if(!(flags&0x20)) {
+			const busy=p.PIDS_TICS_ALL_DELTA;
+			if(busy===undefined && !format.allowUnknown) throw new UnknownField('PIDS_TICS_ALL_DELTA');
+			if(busy!==undefined && Number(busy)<=0) continue;
+		}
+		if(!wins_usrselect(p,selection)) continue;
+		const cmd=()=> {
+			const item=flags&0x80?'PIDS_CMDLINE':'PIDS_CMD';
+			const value=p[item];
+			if(typeof value!=='string') throw new UnknownField(item);
+			return forest_display(p,flags,value,q.focus_pid??0);
+		};
+		const row=task_show(q,table,p,format,altscr,varcolbeg,cmd,matches,caps);
+		if(row) {
+			q.lastRows.push({index:i,text:row});
+			if(i<begtask||lwin>=wmax)continue;
+			if(q.firstPid===null&&p.PIDS_ID_PID!==undefined)q.firstPid=Number(p.PIDS_ID_PID);
+			text+='\n'+(caps?((flags&0x100)&&p.PIDS_STATE==='R'?caps.rowhigh:caps.rownorm)+row+caps.endline:PUFF(row));lwin++;
+		}
+	}
+	return {text,rows:lwin};
+}
+
+// frame_hlp, upstream 7237-7255.
+export function frame_hlp(windows: readonly FieldWindow[], wix: number, max: number): number {
+	let wins=windows.slice(wix).filter(w=>w.rc.winflags&0x10).length;
+	if(!wins) wins=1;
+	return windows[wix].rc.maxtasks||Math.trunc((max-wins)/wins);
+}
+
+// frame_make, upstream 7266-7359. Batch composition only: the asynchronous
+// refresh/pump and interactive terminal capabilities belong to the caller.
+export function frame_make(sample: SummarySample, rc: RCF, windows: FieldWindow[],
+	table: FieldDesc[], ppt: PidsStack[], format: TaskFormatting, Myname: string,
+	Thread_mode: boolean, Screen_cols: number, Screen_rows: number, first: boolean,
+	selection: UserSelection, cpuGraph: GraphParms | null=null, memGraph: GraphParms | null=null,term:TopTerminfo|null=null,onSummary?:(rows:number)=>void,hidePids:number[]=[]): string {
+	const w=windows[rc.win_index];
+	const summary=summary_show(sample,rc,w.rc,Myname,Thread_mode,Screen_cols,Screen_rows,format.wcwidth,format.Restrict_some,cpuGraph,memGraph,term?capsmk(w.rc,term):null);
+	onSummary?.(summary.rows);
+	const Max_lines=Screen_rows-summary.rows-1;
+	let text=(first?'':'\n\n')+summary.text+(term?term.clrEol:'');
+	if(!rc.mode_altscr) {
+		const result=window_show(w,table,ppt,format,false,Max_lines,w.rc.maxtasks||Max_lines,w.selection??selection,w.begtask??0,w.varcolbeg??0,undefined,term?capsmk(w.rc,term):null,hidePids);
+		text+=result.text;
+	} else {
+		let scrlins=0;
+		for(const [i,q] of windows.entries()) {
+			if(q.rc.winflags&0x10) {
+				const result=window_show(q,table,ppt,format,true,Max_lines-scrlins,frame_hlp(windows,i,Max_lines-scrlins),q.selection??selection,q.begtask??0,q.varcolbeg??0,undefined,term?capsmk(q.rc,term):null,hidePids);
+				text+=result.text;scrlins+=result.rows;
+			}
+			if(Max_lines<=scrlins) break;
+		}
+	}
+	return text;
 }
