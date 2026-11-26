@@ -179,3 +179,60 @@ under mcp-20261126T122713-d2f6f6.
 - Strict isolated compile and 308/308 tests under
   mcp-20261126T123108-325fd7, including distant-range preservation, dirty
   region edits and hidden/multiline fallbacks.
+
+### First real-session RGBA probe (2026-11-26)
+
+- Reference: immutable `.parity/ref-aefc3ef`, session base
+  `0a2a5de8c9da0b53`; original wasm Mousepad, fresh profiles,
+  1280x800 logical viewport, RenderAtScreenResolution enabled.
+- Candidate: private detached integration of 41005ab with the published
+  native-port-plan held-17 patch on dfa92d5 (temporary snapshot b699aac).
+  The one nativeSession.ts merge conflict was resolved only in the private
+  stage, retaining both native routing and desktop identity. Matched held-17
+  www and KFS artifacts, shared native text rasterizer, pinned D-Bus JS
+  modules and restaged Dusk were used. Strict TypeScript and Astro passed.
+  Candidate session base 4205691bb29dbd83. No shared asset writes.
+- Earlier candidates failed boot on missing D-Bus modules, setCliHost or
+  setBinaryRuntime, then failed native window creation on missing lstat
+  (font enumeration reported No guest font matching Sans 10). Matched
+  held-17 resolves the latter. This was an integration dependency, not a
+  Mousepad font fallback.
+- Private browser approvals mcp-20261126T124212-9dcf79,
+  mcp-20261126T124646-cf0662 and mcp-20261126T125122-e26930. Fresh
+  Chromium profiles and headed Firefox on isolated Xvfb with xfwm4
+  compositor disabled. Real session launch, active WM frame, stable crops.
+  The native root is asserted inside the same WM frame used for reference
+  crops; its text drawing canvas is not mistaken for wasm GTK backing.
+- Raw RGBA differences (pixels, no translation, scaling or tolerance):
+
+| Browser / DPR | Client | Frame | Entire viewport |
+| --- | ---: | ---: | ---: |
+| Chromium 1x | 5417 / 307200 | 22051 / 326400 | 473134 / 1024000 |
+| Chromium 2x | 21616 / 1228800 | 86867 / 1305600 | 1886502 / 4096000 |
+| Firefox 1x | unavailable | unavailable | unavailable |
+| Firefox 2x | unavailable | unavailable | unavailable |
+
+- Both Chromium frame dimensions match (640x510 logical), client 640x480.
+  Reference origin (320,145), candidate (0,27); placement belongs to
+  xfwm-parity. Client first 24 logical rows are exact at both Chromium
+  scales; differences in rows [24,48), [48,450), [450,480) respectively
+  2617,804,1996 at 1x and 10468,3216,7932 at 2x. Client and frame max
+  channel delta 242. Viewport max delta 255. Further application/editor
+  rendering work is required; do not promote the flag.
+- Actual native PID 20 (runtime js) in Chromium on both scales; kernel
+  SIGTERM exit events code 0, signal 15. This validates first-launch
+  process-exit plumbing, not graceful pre-exit handling or dirty dialog
+  behavior. Frozen reference Chromium both scales and Firefox 1x timed
+  out waiting for SIGTERM exit; Firefox 2x reported code 0, signal 0.
+  An earlier reference Chromium 1x worker reported memory access out of
+  bounds with the mapped frame still visible; these are diagnostic frozen
+  reference pixels, not proof of a healthy reference launch.
+- Firefox reference both scales captured, including exact backing dimensions.
+  Native Firefox at both scales mounted Untitled 1 - Mousepad (vo-window-2, PID 20,
+  runtime js) but BiDi timed out after 90s in browsingContext.setViewport
+  after focus. No valid candidate crop, and no inferred pixel count.
+- Both Firefox candidate attempts have the same 90s BiDi timeout; stop
+  per coordinator. No four-cell RGBA certification. Coordinator assigned
+  WM placement to xfwm-parity and runtime lstat to native-port-plan-2.
+  Private build, captures, profiles and temporary worktree removed after
+  recording results, per coordinator.
