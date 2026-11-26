@@ -220,6 +220,16 @@ try {
 	assert(centeredImage.image.naturalWidth===32&&centeredImage.element.getBoundingClientRect().width===48&&centeredImage.element.getBoundingClientRect().height===48,'GtkImage density and allocation remain independent');
 	assert(centeredImage.image.style.objectFit==='none'&&centeredImage.image.style.objectPosition==='8px 8px','GtkImage centers a 32px pixbuf in 48px allocation');
 	centeredImage.destroy();
+	const urlMenu=new GtkMenu();
+	const urlItem=new GtkImageMenuItem({visible:true,label:'URL only',src:imageProbe.toDataURL(),'icon-name':undefined});
+	const emptyItem=new GtkImageMenuItem({visible:true,label:'Empty'});
+	urlMenu.append(urlItem);urlMenu.append(emptyItem);urlMenu.popupAtPointer({clientX:20,clientY:20});
+	const urlImage=urlItem.getImage();
+	for(let tries=0;urlImage.image.dataset.vgtkForceSize==='pending'&&tries<200;tries++)await new Promise(resolve=>setTimeout(resolve,10));
+	assert(urlImage.image.dataset.vgtkForceSize==='ready'&&urlImage.getProperty('icon-name')===''&&urlImage.image.dataset.iconName==='','URL-only GFileIcon menu item scales without icon-name');
+	assert(urlItem.toggleWidth()===21&&emptyItem.getImage()===undefined&&emptyItem.toggleWidth()===0,'image menu item reserves toggle only for installed image');
+	urlMenu.destroy();
+
 	const model = new GtkTreeStore(['string']);
 	const row = model.append(['parent']);
 	model.append(['child'], row);

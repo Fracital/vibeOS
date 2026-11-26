@@ -3,6 +3,7 @@
 import { GtkContainer, GtkBin } from './container';
 import { GtkLabel } from './label';
 import { GtkImage } from './image';
+import {imageSource} from './imageSource';
 import {applyThemeScope,themeScopeOf,defaultThemeScope} from '../theme/scope';
 import { GtkWidget, type WidgetProperties } from './widget';
 import {measureDecorationShadow} from './windowRequisition';
@@ -224,12 +225,29 @@ export class GtkMenuItem extends GtkBin {
 	override destroy(): void { this.submenu?.destroy(); super.destroy(); }
 }
 export class GtkImageMenuItem extends GtkMenuItem {
-	private readonly image: GtkImage;
+	private image?: GtkImage;
 	constructor(properties: WidgetProperties = {}) {
 		super(properties, 'menuitem');
-		this.image = new GtkImage({ visible: true, 'icon-name': properties['icon-name'], src: properties.src, 'pixel-size': properties['pixel-size'] ?? 16 });
-		this.toggleNode=this.image.element;
-		this.element.prepend(this.image.element);
+		const source=imageSource(properties['icon-name'],properties.src);
+		// gtk_image_menu_item_ensure_image creates an image only when
+		// needed; a GFileIcon has no ICON_NAME storage property.
+		if(source.kind!=='empty'){
+			const image=new GtkImage({visible:true,'no-show-all':true,'pixel-size':properties['pixel-size']??16,
+				...(source.kind==='icon-name'?{'icon-name':source.name}:{}),src:source.url});
+			this.setImage(image);
+		}
+	}
+	getImage():GtkImage|undefined{return this.image;}
+	setImage(image?:GtkImage):void{
+		if(this.image===image)return;
+		this.image?.element.remove();
+		this.image=image;
+		this.toggleNode=image?.element;
+		if(image){
+			image.setProperty('no-show-all',true);
+			this.element.prepend(image.element);
+		}
+		this.queueResize();
 	}
 	override toggleWidth():number{
 		const width=super.toggleWidth();
@@ -237,7 +255,7 @@ export class GtkImageMenuItem extends GtkMenuItem {
 		const spacing=parseFloat(getComputedStyle(this.element).getPropertyValue('--vgtk-menuitem-toggle-spacing'));
 		return width+(Number.isFinite(spacing)?Math.max(0,Math.trunc(spacing)):5);
 	}
-	override destroy(): void { this.image.destroy(); super.destroy(); }
+	override destroy(): void { this.image?.destroy(); super.destroy(); }
 }
 export class GtkCheckMenuItem extends GtkMenuItem {
 	private readonly indicator: HTMLElement;
