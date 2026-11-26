@@ -412,7 +412,7 @@ try {
 			return {
 				title:app?.getAttribute('aria-label'),
 				iframeSrc:frame?.src,
-				status:app?.querySelector('.vo-web-app-status')?.textContent || null,
+				status:app?.querySelector('.vibe-browser-error-page:not([hidden])')?.textContent || null,
 				extraToolbar:!!app?.querySelector('.vo-web-app-bar, .vo-open-external, .vo-web-app-address'),
 				topGap:frame && content ? Math.round(frame.getBoundingClientRect().top - content.getBoundingClientRect().top) : null,
 			};

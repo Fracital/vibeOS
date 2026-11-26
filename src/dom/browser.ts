@@ -295,7 +295,7 @@ interface BrowserTab {
 	panel: HTMLElement;
 	iframe: HTMLIFrameElement;
 	home: HTMLElement;
-	notice: HTMLElement;
+	errorPage: HTMLElement;
 	frame: StompFrame | null;
 	owner: StompControllerInstance | null;
 	connection: Promise<StompFrame | null> | null;
@@ -353,6 +353,22 @@ function browserButton(label: string, icon: string): HTMLButtonElement {
 	const button = toolButton(label, icon);
 	button.classList.add('vibe-browser-nav');
 	return button;
+}
+
+// A network failure replaces the failed tab content; it is not an overlay.
+export function browserErrorPage(url: string | null, message: string): HTMLElement {
+	const page = document.createElement('section');
+	page.className = 'vibe-browser-error-page';
+	const heading = document.createElement('h1');
+	heading.textContent = 'Could not load page';
+	const address = document.createElement('p');
+	address.className = 'vibe-browser-error-url';
+	address.textContent = url ?? '';
+	address.hidden = !url;
+	const detail = document.createElement('p');
+	detail.textContent = message;
+	page.append(heading, address, detail);
+	return page;
 }
 
 export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOptions = {}): DesktopWindow {
@@ -594,7 +610,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					menuStatus.textContent = '';
 				}
 			};
-			const tabUrl = (tab: BrowserTab): string | null => tab.host ? tab.host.url() || null : tab.frame?.url || tab.url;
+			const tabUrl = (tab: BrowserTab): string | null => tab.host ? tab.host.url() || null : !tab.errorPage.hidden || tab.button.classList.contains('is-loading') ? tab.url : tab.frame?.url || tab.url;
 			const activeUrl = (): string | null => active ? tabUrl(active) : null;
 			const bookmarkEntries = (): HTMLButtonElement[] => [...bookmarkItems.querySelectorAll<HTMLButtonElement>(':scope > .vibe-browser-bookmark')];
 			// Show every entry that fits whole; once one does not, the chevron
@@ -775,7 +791,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				} catch { /* transient frame navigation / cross-origin document */ }
 				back.disabled = !canBack;
 				forward.disabled = !canForward;
-				reload.disabled = !current || !(active.frame || host);
+				reload.disabled = !current || !(active.frame || host || !active.errorPage.hidden);
 				star.disabled = !current;
 				const saved = !!current && bookmarks.some(item => item.url === current);
 				star.textContent = saved ? '★' : '☆';
@@ -809,12 +825,24 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					// A failed metadata fetch must not interrupt navigation.
 				}
 			};
-			const setNotice = (tab: BrowserTab, message: string) => {
-				tab.notice.textContent = message;
-				tab.notice.hidden = !message;
+			const clearError = (tab: BrowserTab) => {
+				tab.errorPage.hidden = true;
+				tab.errorPage.replaceChildren();
+			};
+			const showError = (tab: BrowserTab, target: string | null, error: unknown) => {
+				tab.metadataRequest++;
+				tab.url = target;
+				tab.title = target ? new URL(target).hostname : 'New Tab';
+				tab.iframe.hidden = true;
+				tab.home.hidden = true;
+				const page = browserErrorPage(target, String(error instanceof Error ? error.message : error));
+				tab.errorPage.replaceWith(page);
+				tab.errorPage = page;
+				updateTab(tab);
+				if (tab === active) updateActive(true);
 			};
 			const syncFrame = (tab: BrowserTab, inspect = false) => {
-				if (closed || tab.closed) return;
+				if (closed || tab.closed || !tab.errorPage.hidden) return;
 				if (tab.host) {
 					const current = tab.host.url();
 					if (current) {
@@ -893,14 +921,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				tab.owner = controller;
 				frameOpeners.set(frame, target => createTab(target));
 				tab.frameNavigate = () => {
-					syncFrame(tab, true);
-					setNotice(tab, '');
+					if (tab.errorPage.hidden && !tab.button.classList.contains('is-loading')) syncFrame(tab, true);
 				};
 				frame.addEventListener('navigate', tab.frameNavigate);
 				tab.frameLoad = () => {
 					attachDocument(tab);
-					syncFrame(tab, true);
-					setNotice(tab, '');
+					if (tab.errorPage.hidden && !tab.button.classList.contains('is-loading')) syncFrame(tab, true);
 				};
 				tab.iframe.addEventListener('load', tab.frameLoad);
 				if (tab === active) updateActive();
@@ -988,8 +1014,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				tab.title = new URL(target).hostname || target;
 				tab.favicon = browserFallbackIcon();
 				tab.home.hidden = true;
-				tab.iframe.hidden = false;
-				setNotice(tab, '');
+				tab.iframe.hidden = !tab.errorPage.hidden;
+				clearError(tab);
 				updateTab(tab);
 				if (tab === active) updateActive(true);
 				try {
@@ -997,11 +1023,13 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					if (!frame || closed || tab.closed || request !== tab.request) return;
 					await frame.go(target);
 					if (closed || tab.closed || request !== tab.request) return;
+					clearError(tab);
+					tab.iframe.hidden = false;
+					tab.button.classList.remove('is-loading');
 					syncFrame(tab, true);
-					setNotice(tab, '');
 				} catch (error) {
 					if (!closed && !tab.closed && request === tab.request) {
-						setNotice(tab, 'Could not load page: ' + String(error instanceof Error ? error.message : error));
+						showError(tab, target, error);
 					}
 				} finally {
 					if(request === tab.request)tab.button.classList.remove('is-loading');
@@ -1087,7 +1115,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					win.close();
 					return;
 				}
-				const lastUrl = tab.frame?.url || tab.url;
+				const lastUrl = tabUrl(tab);
 				if(!transferring){
 					recentlyClosed.unshift({url: lastUrl && /^https?:\/\//i.test(lastUrl) ? lastUrl : null, title: tab.title, icon: tab.favicon});
 					recentlyClosed.splice(8);
@@ -1164,7 +1192,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						else void renderHome(tab);
 					}),
 					entry('Duplicate', () => {
-						const duplicate = createTab(tab.frame?.url || tab.url || undefined, true);
+						const duplicate = createTab(tabUrl(tab) || undefined, true);
 						if(!duplicate)return;
 						const from = chromeTabs.tabEls.indexOf(duplicate.button);
 						const after = tabs.indexOf(tab) + 1;
@@ -1326,13 +1354,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				iframe.hidden = true;
 				const home = document.createElement('div');
 				home.className = 'vibe-browser-home';
-				const notice = document.createElement('div');
-				notice.className = 'vibe-browser-message';
-				notice.setAttribute('role', 'status');
-				notice.hidden = true;
-				panel.append(iframe, home, notice);
+				const errorPage = browserErrorPage(null, '');
+				errorPage.hidden = true;
+				panel.append(iframe, home, errorPage);
 				const tab: BrowserTab = {
-					id, button, label, icon, close, panel, iframe, home, notice,
+					id, button, label, icon, close, panel, iframe, home, errorPage,
 					frame: null, owner: null, connection: null, frameNavigate: null, frameLoad: null, bridgeLoad: null,
 					innerDocument: null, url: null, title: 'New Tab',
 					favicon: browserFallbackIcon(), request: 0, metadataRequest: 0, closed: false,
@@ -1397,7 +1423,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					if(!tab.url && !tab.host)void renderHome(tab);
 				} else {
 					void connect(tab).catch((error: unknown) => {
-						if (!tab.closed && !target) setNotice(tab, 'Web proxy unavailable: ' + String(error instanceof Error ? error.message : error));
+						if (!closed && !tab.closed && !target && tab.request === 0) showError(tab, null, error);
 					});
 					if (target) {
 						const destination = resolveAddress(target);
@@ -1522,12 +1548,24 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					else tab.host[name]();
 					return;
 				}
-				if (!tab?.frame) return;
+				if (!tab) return;
+				if (name === 'reload' && !tab.errorPage.hidden && tab.url) {
+					await navigate(tab, tab.url);
+					return;
+				}
+				if (!tab.frame) return;
 				try {
-					await tab.frame[name]();
+					const moved = await tab.frame[name]();
+					if (moved && !tab.errorPage.hidden) {
+						clearError(tab);
+						tab.iframe.hidden = false;
+					}
 					syncFrame(tab, true);
 				} catch (error) {
-					if (!tab.closed) setNotice(tab, 'Navigation failed: ' + String(error instanceof Error ? error.message : error));
+					// A failed history or reload request must not obscure
+					// the page that remains loaded.
+					if (!tab.closed && !tab.frame.url) showError(tab, tab.url, error);
+					else console.warn('Navigation failed:', error);
 				}
 			};
 			const install = async (kind: 'stomp' | 'pwa') => {
@@ -1651,7 +1689,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			browserWindows.add(registration);
 			const snapshot = (tab: BrowserTab): DockTab => {
 				const item: DockTab = {
-					url: tab.frame?.url || tab.url,
+					url: tabUrl(tab),
 					title: tab.title,
 					favicon: tab.favicon,
 				};
@@ -1664,7 +1702,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						available: () => !closed && !tab.closed && tab.host === host && !host.closed(),
 						release: () => releaseTab(tab),
 					});
-				}else if(canMoveFrames() && !tab.closed){
+				}else if(canMoveFrames() && !tab.closed && tab.errorPage.hidden){
 					const iframe = tab.iframe;
 					liveTabs.set(item, {
 						iframe,

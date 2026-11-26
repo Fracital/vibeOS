@@ -1,6 +1,6 @@
 import { openAppManager, registerApplications } from './apps';
 import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
-import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
+import { browserErrorPage, launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { cachedSiteInfo, inspectSite, installSite } from './catalog';
@@ -1217,7 +1217,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						if(closed)cleanup();
 						else readMetadata();
 					}).catch(error => {
-						if(!closed)win.content.append(create('div', 'vo-web-app-status', 'Could not load the page: ' + String(error instanceof Error ? error.message : error)));
+						if(!closed){
+							iframe.hidden = true;
+							win.content.append(browserErrorPage(url, String(error instanceof Error ? error.message : error)));
+						}
 					});
 				}else{
 					iframe.src = new URL(assetUrl(url), document.baseURI).href;

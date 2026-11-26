@@ -596,17 +596,8 @@
 	background: #d6d6d6;
 }
 
-.vo-web-app-status {
-	position: absolute;
-	z-index: 1;
-	left: 0;
-	right: 0;
-	top: 0;
-	padding: 12px;
-	background: #fff;
-	color: #333;
-	font-size: 13px;
-	pointer-events: none;
+.vo-web-app-frame[hidden] {
+	display: none;
 }
 
 /* xfwm4 compositor options (xfwmBehavior.ts installXfwmEffects). Without
