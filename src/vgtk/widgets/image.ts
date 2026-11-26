@@ -81,8 +81,16 @@ export class GtkImage extends GtkWidget {
 			this.image.removeAttribute('srcset');this.image.src=this.scaledUrl;
 			this.updateDensity();
 			if(old)URL.revokeObjectURL(old);
-			await this.image.decode();
+			// Firefox can reject decode() while srcset's new width candidate
+			// replaces the request, even though that image subsequently loads.
+			// The PNG was already decoded and validated above. Wait for the
+			// actual scaled URL (not the former candidate) before painting.
+			const expected=this.scaledUrl;
+			try{await this.image.decode();}catch{/* responsive request may be superseded */}
+			for(let frame=0;generation===this.generation&&!(this.image.complete&&this.image.naturalWidth>0&&this.image.currentSrc===expected)&&frame<120;frame++)
+				await new Promise<void>(resolve=>this.element.ownerDocument.defaultView!.requestAnimationFrame(()=>resolve()));
 			if(generation!==this.generation)return;
+			if(!this.image.complete||!this.image.naturalWidth||this.image.currentSrc!==expected)throw Error('Scaled icon request did not settle');
 			this.place();paintScaledGtkImage(this.image,scaled,symbolic);this.image.dataset.vgtkForceSize='ready';
 		})().catch(()=>{if(generation===this.generation)this.image.dataset.vgtkForceSize='fallback';});
 	}
