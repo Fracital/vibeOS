@@ -44,6 +44,8 @@ export async function saveLogoutScreenshot(host:LogoutLifecycleHost,fs:Pick<File
 
 export class LogoutLifecycle {
 	private showing=false;
+	private closing=false;
+	private opening?:Promise<boolean>;
 	private generation=0;
 	private release?:()=>void|Promise<void>;
 	private screenshot?:RootScreenshot;
@@ -53,51 +55,69 @@ export class LogoutLifecycle {
 	constructor(host:LogoutLifecycleHost,warn:(message:string)=>void,sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms))){
 		this.host=host;this.warn=warn;this.sleep=sleep;
 	}
-	get active():boolean{return this.showing;}
+	get active():boolean{return this.showing||this.closing;}
 	async open(accessibility:boolean,showScreenshots:boolean):Promise<boolean>{
-		if(this.showing)return false;
+		if(this.active)return false;
 		this.showing=true;
 		const generation=++this.generation;
 		const current=()=>this.showing&&generation===this.generation;
-		try{
-			if(!accessibility){
-				if(!this.host.tryGrabLogoutKeyboard)this.warn('Native logout requires keyboard grab host');
-				else{
-					let grabbed=false;
-					for(let i=0;i<=40&&current();i++){
-						const release=await this.host.tryGrabLogoutKeyboard('hidden');
-						if(release){await release();grabbed=true;break;}
-						if(i<40)await this.sleep(50);
-					}
-					if(!grabbed&&current())this.warn('Failed to grab the keyboard for logout window');
-				}
-				if(!current())return false;
-				if(showScreenshots){
-					try{const shot=await captureLogoutScreenshot(this.host);if(current())this.screenshot=shot;}
-					catch(error){this.warn(String(error));}
-				}
-			}
-			if(!current())return false;
-			await this.host.openView({title:'Log Out',modal:true,resizable:false,kind:accessibility?'window':'popup',...(accessibility?{decorated:false,keepAbove:true}:{})});
-			if(!current())return false;
-			if(!accessibility&&this.host.tryGrabLogoutKeyboard){
-				const release=await this.host.tryGrabLogoutKeyboard('view');
-				if(!current()){await release?.();return false;}
-				this.release=release;
-				if(!release)this.warn('Failed to grab the keyboard for logout window');
-			}
-			return true;
-		}catch(error){
+		const opening=this.map(accessibility,showScreenshots,current);
+		this.opening=opening;
+		try{return await opening;}
+		catch(error){
 			if(current())await this.close(false);
 			throw error;
+		}finally{
+			if(this.opening===opening)this.opening=undefined;
 		}
 	}
+	// xfsm_logout_dialog_grab_callback: the page host maps the hidden
+	// probe or real view before attempting the WM keyboard grab.
+	private async map(accessibility:boolean,showScreenshots:boolean,current:()=>boolean):Promise<boolean>{
+		if(!accessibility){
+			if(!this.host.tryGrabLogoutKeyboard)this.warn('Native logout requires keyboard grab host');
+			else{
+				let grabbed=false;
+				// The C loop tries 41 times, with 40 sleeps of 50ms.
+				for(let i=0;i<=40&&current();i++){
+					const release=await this.host.tryGrabLogoutKeyboard('hidden');
+					if(release){await release();grabbed=true;break;}
+					if(i<40&&current())await this.sleep(50);
+				}
+				if(!grabbed&&current())this.warn('Failed to grab the keyboard for logout window');
+			}
+			if(!current())return false;
+			if(showScreenshots){
+				try{const shot=await captureLogoutScreenshot(this.host);if(current())this.screenshot=shot;}
+				catch(error){this.warn(String(error));}
+			}
+		}
+		if(!current())return false;
+		await this.host.openView({title:'Log Out',modal:true,resizable:false,kind:accessibility?'window':'popup',...(accessibility?{decorated:false,keepAbove:true}:{})});
+		if(!current())return false;
+		// xfsm_logout_dialog_run: acquire on the mapped view, warn and
+		// continue on contention, then release before the dialog is hidden.
+		if(!accessibility&&this.host.tryGrabLogoutKeyboard){
+			const release=await this.host.tryGrabLogoutKeyboard('view');
+			if(!current()){await release?.();return false;}
+			this.release=release;
+			if(!release)this.warn('Failed to grab the keyboard for logout window');
+		}
+		return true;
+	}
 	async close(confirmed:boolean,wmClosed=false):Promise<RootScreenshot|undefined>{
-		if(!this.showing)return;
+		if(!this.showing||this.closing)return;
+		this.closing=true;
 		this.showing=false;this.generation++;
-		const release=this.release,shot=this.screenshot;
-		this.release=undefined;this.screenshot=undefined;
-		try{await release?.();}finally{if(!wmClosed)await this.host.closeView();}
-		return confirmed?shot:undefined;
+		try{
+			// A close racing a mapped-view RPC must not leave a late grab
+			// or a newly mounted popup behind. Keep the singleton occupied
+			// until the opening operation has returned its token.
+			await this.opening?.catch(()=>{});
+			const release=this.release,shot=this.screenshot;
+			this.release=undefined;this.screenshot=undefined;
+			try{await release?.();}finally{if(!wmClosed)await this.host.closeView();}
+			return confirmed?shot:undefined;
+		}finally{this.closing=false;}
 	}
 }

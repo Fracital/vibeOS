@@ -68,8 +68,9 @@ export function createWorker(context: WorkerContext, lifecycle?:{
 				const action=message.type==='choose'?model.rows.flat().find(button=>button.action===message.payload&&button.enabled)?.action:undefined;
 				if(message.type==='choose'&&!action)return;
 				busy=true;model=undefined;generation++;
-				// gtk_dialog_run returns before the manager starts shutdown.
-				context.send('close');
+				// The persistent host releases its keyboard grab before hiding
+				// the view. The standalone widget adapter has no host grab.
+				if(!lifecycle)context.send('close');
 				try{
 					if(lifecycle)await lifecycle.respond(action);
 					else if(action)await services.session.invoke(action);

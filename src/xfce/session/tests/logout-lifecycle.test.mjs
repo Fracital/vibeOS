@@ -50,3 +50,56 @@ test('thumbnail save passes real RGBA to shared scaler and writes only guest cac
 	await assert.rejects(captureLogoutScreenshot({}),/root backing/);
 	await assert.rejects(saveLogoutScreenshot({},fs,{HOME:'/home/user'},'Default',image),/pixbuf scaling/);
 });
+
+test('contended keyboard warns after exactly 41 hidden attempts and one mapped attempt',async()=>{
+	const events=[];
+	const dialog=new LogoutLifecycle({
+		tryGrabLogoutKeyboard:async target=>{events.push(target);},
+		openView:async()=>events.push('map'),
+		closeView:async()=>events.push('unmap'),
+	},message=>events.push(message),async ms=>events.push(ms));
+	assert.equal(await dialog.open(false,false),true);
+	assert.equal(events.filter(x=>x==='hidden').length,41);
+	assert.equal(events.filter(x=>x===50).length,40);
+	assert.equal(events.filter(x=>x==='view').length,1);
+	assert.deepEqual(events.slice(-4),['Failed to grab the keyboard for logout window','map','view','Failed to grab the keyboard for logout window']);
+	await dialog.close(false);
+	assert.equal(events.at(-1),'unmap');
+});
+
+test('close racing view acquisition releases late grab before unmapping and rejects a second dialog',async()=>{
+	const events=[];
+	let resolveGrab,atGrab;
+	const grabbing=new Promise(resolve=>atGrab=resolve);
+	const dialog=new LogoutLifecycle({
+		tryGrabLogoutKeyboard:async target=>{
+			if(target==='hidden')return()=>events.push('release-hidden');
+			atGrab();return new Promise(resolve=>resolveGrab=resolve);
+		},
+		openView:async()=>events.push('map'),
+		closeView:async()=>events.push('unmap'),
+	},message=>assert.fail(message));
+	const opening=dialog.open(false,false);
+	await grabbing;
+	const closing=dialog.close(false);
+	assert.equal(dialog.active,true);
+	assert.equal(await dialog.open(false,false),false);
+	assert.deepEqual(events,['release-hidden','map']);
+	resolveGrab(()=>events.push('release-view'));
+	assert.equal(await opening,false);
+	await closing;
+	assert.equal(dialog.active,false);
+	assert.deepEqual(events,['release-hidden','map','release-view','unmap']);
+});
+
+test('failed open clears the singleton and unmaps any partial view',async()=>{
+	let closes=0;
+	const dialog=new LogoutLifecycle({
+		tryGrabLogoutKeyboard:async()=>()=>{},
+		openView:async()=>{throw Error('map failed');},
+		closeView:async()=>{closes++;},
+	},message=>assert.fail(message));
+	await assert.rejects(dialog.open(false,false),/map failed/);
+	assert.equal(dialog.active,false);
+	assert.equal(closes,1);
+});
