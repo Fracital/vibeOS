@@ -48,3 +48,58 @@ exact geometry/RGBA parity. Do not remove panel reservation or hide
 notifications to match a defective frozen reference. No local allocation
 patch. The X11 fallback is an anchor diagnostic, not a replacement
 frozen screenshot oracle.
+
+## Settings residual follow-ups (2026-11-26)
+
+Owner-only branch claude/port-notifyd-button-api from 1404a698:
+- d95e61bcf8c24d1d7e2c77a68a8be0cac1255c17: decorateButton uses
+  setLabel/setImage; integrate after cf98053d.
+- 3b614d54a2df0f8994ece8b7428884e86af2b514: Glade log_max_size
+  width-chars=5 and opacity value-pos=right; integrate after b518261b
+  (includes 78a293fb). np2 to merge this exact branch tip.
+
+Both builds used detached, uncommitted true merges of the specified
+shared commits, aborted after testing. No shared source or frozen
+reference edits. Both strict TS and 42/42 Node tests pass. All fresh
+reference/candidate captures completed using the read-only 4a2e1cca
+focus helper, no focus or capture failures.
+
+Button API scratch (cf98053d, site fb0d27f6e46c6d95):
+
+| Page | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| General | 40009 | 145171 | 19622 | 75010 |
+| Appearance | 87009 | 327657 | 73874 | 289253 |
+| Applications | 17602 | 63064 | 9119 | 33210 |
+| Log | 23969 | 82063 | 14809 | 51546 |
+
+All 16 improved relative to 1404a698; 0/16 exact. All 16 geometry
+assertions pass: client (147,99) 730x600, Help (2,564) 85x34,
+Close (643,564) 85x34, stack switcher (122,32) 485x34 with tab
+widths 121/121/121/122, General and Appearance combos 339x34.
+Titlebar region exact in all four cells. Evidence:
+.parity/notifyd-button-api-settings/{summary,regions,geometry}.json
+and composition.txt.
+
+Scale/spin scratch (b518261b, site 2a9b3d77c9dce92d):
+
+| Page | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| General | 40009 | 145171 | 19619 | 75010 |
+| Appearance | 57010 | 211774 | 32348 | 127719 |
+| Applications | 17602 | 63064 | 9116 | 33210 |
+| Log | 23497 | 80277 | 14333 | 49699 |
+
+All 16 captures valid, 0/16 exact. Client/titlebar/button/stack geometry
+unchanged and exact. Appearance row offsets 78/118/158/198/238/278/310/
+342/388, opacity 339x34, trough (383,213) 278x4, slider (622,205) 20x20,
+value (673,206) 37x17, Log spin (520,158) 128x34, all four cells.
+Appearance scale region 609/2256/459/1627; spin region
+3366/12376/3042/12296. The regional counts include neighboring paint
+and displacement. Evidence .parity/notifyd-scale-spin-settings/
+{summary,regions,geometry}.json and composition.txt.
+
+Both owner commits accepted and relayed to np2, residuals to vgtk-render.
+HOLD per lil xan: ClientPaintGroup gradient/shadow paint in next
+composition; no other assigned item unblocked. Generated stages
+removed, slots released. No push or deployment.
