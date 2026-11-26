@@ -100,3 +100,25 @@ test('history menu preserves display names, fallback icons and stable entry IDs'
 	await h.activateMenu('back',menu[2].id);assert.equal(h.getCurrentDirectory(),files[1]);
 	await h.activateMenu('back',menu[0].id);assert.equal(h.getCurrentDirectory(),files[1]);
 });
+
+test('GIO URI list extraction follows GLib comments, whitespace and order', () => {
+	assert.deepEqual(gio.extractUriList('# ignored\r\n  file:///a%20b  \r\nfile:///c\n\nhttps://host/d\n'),['file:///a%20b','file:///c','https://host/d']);
+	assert.deepEqual(gio.extractUriList('# only\n# comments'),[]);
+	assert.deepEqual(gio.fileListToStringv(gio.fileListNewFromString('file:///a%20b\r\nsftp://host/x\n')),['file:///a%20b','sftp://host/x']);
+});
+test('GIO parent collection and descendant checks use path boundaries', () => {
+	const list = gio.fileListNewFromString('file:///a/b\nfile:///a/c\nfile:///a/b/d\nfile:///\n');
+	assert.deepEqual(gio.fileListToStringv(gio.fileListGetParents(list)),['file:///a','file:///a/b']);
+	assert.equal(gio.isDescendant(list[2],list[0]),true);
+	assert.equal(gio.isDescendant(list[0],list[0]),true);
+	assert.equal(gio.isDescendant(list[1],list[0]),false);
+	assert.equal(gio.isRoot(list[3]),true);
+	assert.equal(gio.getLocation(list[0]),'/a/b');
+	assert.equal(gio.isTrash(gio.fileListNewFromString('trash:///')[0]),true);
+});
+test('FAT name rules use parent filesystem and preserve upstream reserved-name handling',async () => {
+	const file = gio.fileListNewFromString('file:///mnt/CON.txt')[0];
+	assert.equal(await gio.fsUsesFatNameScheme(file,{queryFilesystemInfo:async uri=>{assert.equal(uri,'file:///mnt');return {type:'vfat'}}}),true);
+	assert.equal(await gio.fsUsesFatNameScheme(file,{queryFilesystemInfo:async()=>null}),false);
+	for(const [a,b] of [['CON.txt','__CON.txt'],['com0','__com0'],['lpt9.','__lpt9.___'],['a:b?c ','a_b_c'],['test.','test.___'],['a\u0001b','a_b'],['com10','com10']]) assert.equal(gio.transformFatBasename(a),b);
+});
