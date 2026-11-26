@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Partial port: file naming, URI lists, and file manager D-Bus method bodies.
 // Guest MIME database drives executable checks. File creation uses the
-// kernel exclusive-create/copy adapter; desktop-item editor stdout remains pending.
+// kernel exclusive-create/copy adapter and captured desktop-item editor stdout.
 export interface FileInfo {
 	name: string;
 	mimeType?: string;
@@ -436,6 +436,27 @@ export function desktopItemEditorArguments(
 export async function launchDesktopItemEditor(launcher: Launcher, argv: string[]): Promise<number> {
 	try { return await launcher.spawn(argv); }
 	catch (error) {
+		throw new FileOperationError('Launch Error',
+			'Unable to launch "xfce-desktop-item-edit", which is required to create and edit launchers and links on the desktop.',
+			errorMessage(error));
+	}
+}
+
+// create_desktop_file_stdout_data_ready: collect until real pipe EOF,
+// remove only trailing LF bytes, and treat empty output as cancellation.
+// Exit status is not the upstream success criterion.
+export async function captureDesktopItemEditor(launcher: Pick<import('../../vgtk/platform/types.ts').Launcher, 'spawnCapture'>, argv: string[], signal?: AbortSignal): Promise<string | undefined> {
+	try {
+		const result = await launcher.spawnCapture(argv, { signal });
+		if (signal?.aborted) return undefined;
+		let end = result.stdout.length;
+		while (end && result.stdout[end - 1] === 10) end--;
+		if (!end) return undefined;
+		return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout.subarray(0, end));
+	} catch (error) {
+		const code = (error as { code?: string; gioName?: string; name?: string } | null);
+		if (signal?.aborted || code?.name === 'AbortError' || code?.gioName === 'G_IO_ERROR_CANCELLED'
+			|| code?.gioName === 'G_IO_ERROR_NOT_SUPPORTED' || code?.code === 'ENOTSUP') return undefined;
 		throw new FileOperationError('Launch Error',
 			'Unable to launch "xfce-desktop-item-edit", which is required to create and edit launchers and links on the desktop.',
 			errorMessage(error));

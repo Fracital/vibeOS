@@ -18,7 +18,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
-import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, captureDesktopItemEditor, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu, activateWindowListItem, workspaceGroupProvider, workspaceActionTarget, workspaceRemovalPrompt } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -100,6 +100,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	private nextBackdropToken = 0;
 	private mime = new ContentTypeHierarchy();
 	private disposed = false;
+	private readonly pendingDesktopEditors = new Map<AbortController, string>();
 	private ready = false;
 	private queue = Promise.resolve();
 	private refreshPending = false;
@@ -238,6 +239,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		const ids = new Set(monitors.map(monitor => monitor.id));
 		for (const [id, state] of this.states) {
 			if (!ids.has(id)) {
+				for (const [controller, monitorId] of this.pendingDesktopEditors) if (monitorId === id) controller.abort();
 				state.backdrop?.dispose();
 				this.windowManager.clearMonitorOverride(id);
 				this.positions?.configs.unassignMonitor(state.positionMonitor);
@@ -528,9 +530,25 @@ export class XfdesktopWorker implements WorkerProgram {
 				break;
 			case 'open-desktop': await this.fileUtils.openFolders([this.folder], time); break;
 			case 'create-launcher':
-			case 'create-link':
-				await launchDesktopItemEditor(this.services.launcher, desktopItemEditorArguments(this.folder, intent.action === 'create-link' ? 'Link' : 'Application'));
+			case 'create-link': {
+				const controller = new AbortController();
+				const monitorId = state?.monitor.id ?? intent.monitorId;
+				this.pendingDesktopEditors.set(controller, monitorId);
+				try {
+					const uri = await captureDesktopItemEditor(this.services.launcher, desktopItemEditorArguments(this.folder, intent.action === 'create-link' ? 'Link' : 'Application'), controller.signal);
+					if (!uri || this.disposed || controller.signal.aborted) break;
+					const path = localFilePath(uri);
+					const current = this.states.get(monitorId);
+					if (path && current && intent.row !== undefined && intent.col !== undefined && intent.row >= 0 && intent.col >= 0) {
+						this.positions!.configs.setIconPosition(current.positions, path, intent.row, intent.col, 0n);
+						this.publishIcons();
+					}
+					this.fileModel?.scheduleReload();
+				} finally {
+					this.pendingDesktopEditors.delete(controller);
+				}
 				break;
+			}
 			case 'edit-launcher':
 				if (paths[0]) await launchDesktopItemEditor(this.services.launcher, ['xfce-desktop-item-edit', fileUri(paths[0])]);
 				break;
@@ -688,6 +706,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	async dispose(): Promise<void> {
 		if (this.disposed) return;
 		this.disposed = true;
+		for (const controller of this.pendingDesktopEditors.keys()) controller.abort();
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		for (const cleanup of this.templateWatches.splice(0)) cleanup();
 		this.windowModel.finalize();

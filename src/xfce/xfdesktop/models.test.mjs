@@ -167,7 +167,7 @@ test('position configs match monitor ID, then unique size, then exact geometry',
 	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
 });
 
-import { XfdesktopFileUtils, ContentTypeHierarchy, FileOperationError, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, fileUri, localFilePath, fileListToUriArray, isDesktopFile, newEmptyFileName, nextNewFileName } from './file-utils.ts';
+import { XfdesktopFileUtils, ContentTypeHierarchy, FileOperationError, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, captureDesktopItemEditor, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, fileUri, localFilePath, fileListToUriArray, isDesktopFile, newEmptyFileName, nextNewFileName } from './file-utils.ts';
 
 test('file names, MIME checks and transfer lists preserve upstream behavior', async () => {
 	assert.equal(isDesktopFile({ name: 'a.desktop', mimeType: 'application/x-desktop' }), true);
@@ -294,6 +294,24 @@ test('file-manager absent proxy branches preserve operation-specific errors and 
 	await utils.openFolders(['/Desktop/a'], 1);
 	assert.deepEqual(opens, [['xfce-open', '--launch', 'FileManager', 'file:///Desktop/a']]);
 	await assert.rejects(utils.showPropertiesDialog(['/Desktop/a'], 1), e => e.title === 'File Properties Error');
+});
+
+test('captured desktop-item editor reads EOF, trims only trailing LF and handles cancellation', async () => {
+	const argv = desktopItemEditorArguments('/Desktop', 'Application');
+	const controller = new AbortController();
+	const capture = async (stdout, status = 0) => captureDesktopItemEditor({
+		spawnCapture: async (args, opts) => {
+			assert.deepEqual(args, argv); assert.equal(opts.signal, controller.signal);
+			return { stdout: new TextEncoder().encode(stdout), stderr: new Uint8Array(), status };
+		}
+	}, argv, controller.signal);
+	assert.equal(await capture('file:///Desktop/Saved.desktop\n\n', 7), 'file:///Desktop/Saved.desktop');
+	assert.equal(await capture('\n'), undefined);
+	assert.equal(await capture('file:///Desktop/A%20.desktop\r\n'), 'file:///Desktop/A%20.desktop\r');
+	assert.equal(await captureDesktopItemEditor({spawnCapture:async()=>{throw Object.assign(Error('cancelled'),{name:'AbortError'});}},argv), undefined);
+	await assert.rejects(captureDesktopItemEditor({spawnCapture:async()=>{throw Error('missing');}},argv), e=>e.title==='Launch Error'&&e.secondary==='missing');
+	controller.abort();
+	assert.equal(await capture('file:///Desktop/Saved.desktop'), undefined);
 });
 
 test('file-operation wait cursor wraps dispatch and clears before reply', async () => {
