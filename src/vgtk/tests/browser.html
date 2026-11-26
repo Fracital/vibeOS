@@ -185,8 +185,35 @@ try {
 
 	let compositeActivated = 0;
 	compositeTree.connect('row-activated',()=>compositeActivated++);
-	compositeTree.element.querySelector("tbody tr").click();
+	compositeTree.element.querySelector("tbody td").click();
 	assert(compositeActivated === 1,'tree single-click activation');
+	const activationModel=new GtkListStore();activationModel.append(['first','second','third']);activationModel.append(['more','cells','here']);
+	const activationTree=new GtkTreeView({visible:true,model:activationModel,'activate-on-single-click':true});
+	const activationFirst=new GtkTreeViewColumn({title:'First',textColumn:0}),activationSecond=new GtkTreeViewColumn({title:'Second',textColumn:1}),activationThird=new GtkTreeViewColumn({title:'Third',textColumn:2});
+	for(const col of [activationFirst,activationSecond,activationThird])activationTree.appendColumn(col);
+	box.add(activationTree);await Promise.resolve();
+	const activations=[];activationTree.connect('row-activated',(_sender,path,col)=>activations.push([path,col]));
+	const activationCells=()=>activationTree.element.querySelector('tbody tr').cells;
+	activationCells()[1].querySelector('span').click();
+	assert(activations.length===1&&activations[0][1]===activationSecond&&activations[0][0][0]===0,'nested cell click activates actual column');
+	activationTree.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+	assert(activations.length===2&&activations[1][1]===activationSecond,'keyboard activates clicked focus column');
+	activationCells()[0].dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true,detail:1}));
+	assert(activations.length===2,'selection modifier suppresses single click activation');
+	activationFirst.setProperty('visible',false);activationTree.moveColumnAfter(activationThird);await Promise.resolve();
+	activationCells()[0].click();
+	assert(activations.length===3&&activations[2][1]===activationThird,'click respects reordered and hidden columns');
+	activationTree.setProperty('activate-on-single-click',false);await Promise.resolve();
+	activationCells()[1].dispatchEvent(new MouseEvent('dblclick',{bubbles:true,detail:2}));
+	assert(activations.length===4&&activations[3][1]===activationSecond,'double click activates actual visible column');
+	activationTree.setCursor([1],activationThird);
+	activationTree.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+	assert(activations.length===5&&activations[4][1]===activationThird&&activations[4][0][0]===1,'programmatic cursor supplies keyboard activation column');
+	activationThird.setProperty('visible',false);await Promise.resolve();
+	activationTree.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+	assert(activations.length===6&&activations[5][1]===activationSecond,'keyboard uses visible focus fallback');
+	activationTree.destroy();activationModel.dispose();
+
 
 	const list = new GtkListStore();
 	list.append(['<b>item</b>']);

@@ -109,7 +109,8 @@ export class GtkTreeView extends GtkWidget {
 				const column = this.columns.find(col => col.getProperty('editable') || col.getProperty('editableColumn') !== undefined);
 				if (column) this.startEditing(this.model.getPath(rows[current]), column);
 			} else if (key.key === 'Enter' && current >= 0 && this.model) {
-				this.emit('row-activated', this.model.getPath(rows[current]), this.columns[0]);
+				const column=this.focusColumn?.getProperty('visible')?this.focusColumn:this.columns.find(col=>col.getProperty('visible'));
+				if(column)this.rowActivated(this.model.getPath(rows[current]),column);
 			}
 		});
 	}
@@ -148,6 +149,8 @@ export class GtkTreeView extends GtkWidget {
 		this.schedule();
 		this.emit('columns-changed');
 	}
+	// gtk_tree_view_row_activated emits the actual path/column pair.
+	rowActivated(path:TreePath,column:GtkTreeViewColumn):void{this.emit('row-activated',path,column);}
 	setSelectionFunc(callback?: (path:TreePath,currentSelected:boolean)=>boolean):void{this.selectionFunc=callback;}
 	setExpanderColumn(column?:GtkTreeViewColumn):void{this.setProperty('expander-column',column);}
 	setRowSeparatorFunc(callback: (model: GtkTreeStore, iter: TreeIter) => boolean): void { this.separator = callback; this.schedule(); }
@@ -375,14 +378,28 @@ export class GtkTreeView extends GtkWidget {
 					cell.append(contents);
 					cell.ondblclick = event => { if (this.startEditing(model.getPath(iter), column)) event.stopPropagation(); };
 				}
+				// gtk_tree_view_multipress_gesture_pressed locates the visible
+				// column containing the pointer, sets focus_column, then uses
+				// that column for double-click or single-click release.
+				const columnAtEvent=(event:MouseEvent):GtkTreeViewColumn|undefined=>{
+					const cell=event.target instanceof Element?event.target.closest('td'):null;
+					return cell instanceof HTMLTableCellElement&&cell.parentElement===row?columns[cell.cellIndex]:undefined;
+				};
 				row.onclick = event => {
-					this.cursor=iter;this.select(iter, event.ctrlKey || event.metaKey);
+					const column=columnAtEvent(event);
+					if(!column||this.model!==model||!model.has(iter))return;
+					this.focusColumn=column;this.cursor=iter;this.select(iter, event.ctrlKey || event.metaKey);
 					this.emit('cursor-changed');
-					if (this.getProperty('activate-on-single-click') && event.detail <= 1)
-						this.emit('row-activated', model.getPath(iter), columns[0]);
+					if(this.model===model&&model.has(iter)&&this.getProperty('activate-on-single-click')&&event.detail<=1&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)
+						this.rowActivated(model.getPath(iter),column);
 				};
 				row.oncontextmenu = () => { if (!this.selected.has(iter)) this.select(iter, false); };
-				row.ondblclick = () => { if (!this.getProperty('activate-on-single-click')) this.emit('row-activated', model.getPath(iter), columns[0]); };
+				row.ondblclick = event => {
+					const column=columnAtEvent(event);
+					if(!column||this.model!==model||!model.has(iter)||this.getProperty('activate-on-single-click'))return;
+					this.focusColumn=column;
+					this.rowActivated(model.getPath(iter),column);
+				};
 				if (this.expanded.has(iter)) visit(iter, depth + 1);
 			}
 		};
