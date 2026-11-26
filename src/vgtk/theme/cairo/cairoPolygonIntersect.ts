@@ -4,6 +4,7 @@
 // Bentley-Ottmann intersection sweep. Retain native edge endpoints,
 // rounded intersection ordinates and deferred trapezoid continuation.
 import {clipPolygonEdges,type FixedEdge,type FixedPoint} from './cairoPolygon';
+import type {Trapezoid} from './pixmanTrapezoid';
 
 interface Edge{
 	p1:FixedPoint;p2:FixedPoint;dir:number;top:number;bottom:number;group:0|1;
@@ -33,7 +34,7 @@ function round(n:bigint,d:bigint):[number,number]{
 	return [Number(q),sign(r)];
 }
 // intersect_lines and _cairo_bo_edge_contains_intersect_point.
-function crossing(a:Edge,b:Edge):{x:number;y:number;approx:number}|undefined{
+function crossing(a:Edge,b:Edge,traps=false):{x:number;y:number;approx:number}|undefined{
 	if(lineEqual(a,b)||slopeCompare(a,b)<=0)return;
 	const x1=-dx(a),y1=-dy(a),x2=-dx(b),y2=-dy(b);
 	const den=cross(x1,y1,x2,y2);
@@ -41,6 +42,24 @@ function crossing(a:Edge,b:Edge):{x:number;y:number;approx:number}|undefined{
 	if(den<=cross(x2,y2,b.p1.x-a.p1.x,b.p1.y-a.p1.y))return;
 	if(den<=cross(y1,x1,a.p1.y-b.p1.y,a.p1.x-b.p1.x))return;
 	const da=cross(a.p1.x,a.p1.y,a.p2.x,a.p2.y),db=cross(b.p1.x,b.p1.y,b.p2.x,b.p2.y);
+	if(traps){
+		// cairo-bentley-ottmann.c uses its older EXACT/INEXACT
+		// representation (including the sign-of-quotient rounding).
+		const ordinate=(n:bigint):[number,number]=>{
+			let q=n/den,r=n%den;if(r<0n)r=-r;
+			if(r*2n>=den){q+=q<0n?-1n:1n;r=0n;}
+			return [Number(q),r===0n?0:1];
+		};
+		const [x,ex]=ordinate(da*BigInt(x2)-db*BigInt(x1));
+		const [y,ey]=ordinate(da*BigInt(y2)-db*BigInt(y1));
+		const contains=(e:Edge)=>{
+			const t=y-e.top||ey,b=y-e.bottom||ey;
+			if(t<0||b>0)return false;
+			if(t>0&&b<0)return true;
+			return t===0?(x-Number(xAt(e,e.top))||ex)>0:(x-Number(xAt(e,e.bottom))||ex)<0;
+		};
+		return contains(a)&&contains(b)?{x,y,approx:0}:undefined;
+	}
 	const [x]=round(da*BigInt(x2)-db*BigInt(x1),den);
 	const [y,approx]=round(da*BigInt(y2)-db*BigInt(y1),den);
 	if(y>a.bottom||y===a.bottom&&approx>=0||y>b.bottom||y===b.bottom&&approx>=0)return;
@@ -57,8 +76,19 @@ export function intersectPolygons(a:readonly FixedEdge[],b:readonly FixedEdge[],
 	return sweep(a,b,false);
 }
 
-function sweep(a:readonly FixedEdge[],b:readonly FixedEdge[],reduce:boolean):FixedEdge[]{
-	const events:Event[]=[],active:Edge[]=[],out:FixedEdge[]=[];
+// cairo-bentley-ottmann.c uses a winding sweep with deferred stopped
+// edges, distinct from polygon intersection and even-odd reduction.
+export function tessellateTrapezoids(edges:readonly FixedEdge[],rule:0|1):Trapezoid[]{
+	const pairs=sweep(edges,[],true,rule);
+	const out:Trapezoid[]=[];
+	for(let i=0;i<pairs.length;i+=2){
+		const left=pairs[i],right=pairs[i+1];
+		out.push({left,right,top:left.top!,bottom:left.bottom!});
+	}
+	return out;
+}
+function sweep(a:readonly FixedEdge[],b:readonly FixedEdge[],reduce:boolean,trapRule?:0|1):FixedEdge[]{
+	const events:Event[]=[],active:Edge[]=[],out:FixedEdge[]=[],stopped:Edge[]=[];
 	let serial=0,y=-2147483648,cursor:Edge|undefined;
 	for(const group of [0,1] as const){
 		for(const e of clipPolygonEdges(group===0?a:b,[])){
@@ -91,6 +121,24 @@ function sweep(a:readonly FixedEdge[],b:readonly FixedEdge[],reduce:boolean):Fix
 	};
 	const isInside=(w:number[])=>!!w[0]&&!!w[1];
 	const emit=()=>{
+		if(trapRule!==undefined){
+			// _active_edges_to_traps: maintain a deferred pair across
+			// collinear transitions on either boundary.
+			let winding=0,left=active[0];
+			for(let i=0;i<active.length;i++){
+				const e=active[i];
+				if(e!==left&&e.other){
+					if(!left.other&&collinear(left,e)){
+						left.other=e.other;left.deferredTop=e.deferredTop;e.other=undefined;
+					}else end(e,y);
+				}
+				winding+=e.dir;
+				if(!(trapRule?winding&1:winding)&&(i===active.length-1||!collinear(e,active[i+1]))){
+					start(left,e,y);left=active[i+1];
+				}
+			}
+			return;
+		}
 		if(reduce){
 			// cairo-polygon-reduce.c _active_edges_to_polygon.
 			for(let i=0;i<active.length;){
@@ -136,7 +184,7 @@ function sweep(a:readonly FixedEdge[],b:readonly FixedEdge[],reduce:boolean):Fix
 	};
 	const enqueue=(left:Edge|undefined,right:Edge|undefined)=>{
 		if(!left||!right)return;
-		const p=crossing(left,right);
+		const p=crossing(left,right,trapRule!==undefined);
 		if(p)events.push({...p,type:0,id:serial++,e1:left,e2:right});
 	};
 	// sweep_line_insert uses a cursor and exact x/slope comparison.
@@ -144,7 +192,10 @@ function sweep(a:readonly FixedEdge[],b:readonly FixedEdge[],reduce:boolean):Fix
 	while(events.length){
 		events.sort(cmp);
 		const ev=events.shift()!;
-		if(ev.y!==y){emit();y=ev.y;}
+		if(ev.y!==y){
+			for(const e of stopped)if(e.other)end(e,e.bottom);stopped.length=0;
+			emit();y=ev.y;
+		}
 		const e=ev.e1;
 		if(ev.type===1){
 			let i=cursor?active.indexOf(cursor):-1;
@@ -156,12 +207,16 @@ function sweep(a:readonly FixedEdge[],b:readonly FixedEdge[],reduce:boolean):Fix
 				else i++;
 			}
 			active.splice(i,0,e);cursor=e;
+			if(trapRule!==undefined){
+				const j=stopped.findIndex(old=>e.top<=old.bottom&&collinear(e,old));
+				if(j>=0){const old=stopped.splice(j,1)[0];e.other=old.other;e.deferredTop=old.deferredTop;}
+			}
 			events.push({type:-1,x:Number(xAt(e,e.bottom)),y:e.bottom,approx:0,id:serial++,e1:e});
 			enqueue(active[i-1],e);enqueue(e,active[i+1]);
 		}else if(ev.type===-1){
 			const i=active.indexOf(e);
 			if(i<0)continue;
-			if(e.other)end(e,y);
+			if(e.other){if(trapRule!==undefined)stopped.unshift(e);else end(e,y);}
 			if(cursor===e)cursor=active[i-1]??active[i+1];
 			active.splice(i,1);enqueue(active[i-1],active[i]);
 		}else{
@@ -172,5 +227,6 @@ function sweep(a:readonly FixedEdge[],b:readonly FixedEdge[],reduce:boolean):Fix
 			enqueue(active[i-1],r);enqueue(e,active[i+2]);
 		}
 	}
+	for(const e of stopped)if(e.other)end(e,e.bottom);
 	return out;
 }

@@ -222,3 +222,14 @@ stroke, operators and complete image-context/adapter remain open.
 - Direct guest pixman_rasterize_trapezoid oracle: 264 cases per cell,
   1584 cases and 3294720 exact mask pixels across Node and browser DPRs.
 - The Cairo fallback dispatcher and clip masks are not switched yet.
+
+## Stage 1p: Cairo trapezoid tessellation
+
+- Bentley-Ottmann winding and even-odd tessellation with deferred
+  collinear stopped-edge continuation. The older trap-specific
+  intersection rounding and containment tests are separate from polygon
+  intersection's signed exactness flags.
+- Direct guest Cairo tessellation and retessellation followed by Pixman
+  A1/A8 rasterization: 528 cases per cell, 3168 cases and 9123840 exact
+  pixels across Node and browser DPRs, including self-crossing paths.
+- Remaining: connect fallback coverage/compositing to the context.
