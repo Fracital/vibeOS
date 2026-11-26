@@ -17,7 +17,7 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, measureInitialClient, GtkWindow, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
@@ -602,6 +602,18 @@ try {
 	assert(normalLabel.left===checkLabel.left,'menu shared toggle allocation');
 	assert(sizedMenuItem.accelWidth()>=sizedCheck.accelWidth(),'menu accelerator requisition');
 	sizedMenu.destroy();menuThemeTest.remove();
+	{
+	const popupStyle=await new ThemeEngine({readText:async()=>'.csd.popup decoration {box-shadow:0 1px 2px rgba(0,0,0,0.2),0 0 0 1px rgba(0,0,0,0.13);} menu {border:1px solid black;padding:4px 0;} .csd menu {border:none;} menuitem {padding:4px 6px;} menuitem {-GtkMenuItem-toggle-spacing:5;}',resolveUrl:async p=>p}).compile('/popup.css','popup-fixture');
+	const popupSheet=document.createElement('style');popupSheet.textContent=popupStyle.css;document.head.append(popupSheet);
+	const popup=new GtkMenu({'theme-scope':'popup-fixture'});
+	const imgItem=new GtkImageMenuItem({visible:true,label:'Image','icon-name':'folder','pixel-size':16});
+	const textItem=new GtkMenuItem({visible:true,label:'Text'});popup.append(imgItem);popup.append(textItem);
+	popup.popupAtPointer({clientX:100,clientY:100});
+	const popupRect=popup.element.getBoundingClientRect(),surfaceRect=popup.element.parentElement.getBoundingClientRect();
+	assert(surfaceRect.x===95&&surfaceRect.y===96&&surfaceRect.width===popupRect.width+12&&surfaceRect.height===popupRect.height+12&&popupRect.x===101&&popupRect.y===101,'popup CSD surface shadow extent and one-pixel pointer anchor');
+	assert(imgItem.toggleWidth()===21&&imgItem.getChild().element.getBoundingClientRect().x===textItem.getChild().element.getBoundingClientRect().x,'GtkImageMenuItem toggle spacing reserves matching columns');
+	popup.destroy();assert(!document.querySelector('.vgtk-menu-surface.popup-fixture'),'popup surface removed on destroy');popupSheet.remove();
+	}
 
 	const notebook = new GtkNotebook({visible:true});
 	const page1 = new GtkLabel({label:'first',visible:true}), page2 = new GtkLabel({label:'second',visible:true});

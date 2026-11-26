@@ -8463,3 +8463,9 @@ Total mechanically identified definitions: 7700. All not done.
 
 - GtkDialog inherits its GTK template's CENTER_ON_PARENT default. The transient mapper reads the property; the implicit default does not supersede an explicit top-level NativeViewOptions position hint. Explicit setPosition is published. Desktop mapped-parent rect still requires native session mount integration, routed to that owner.
 - Current-tip scoped staged Adwaita fixture confirms the previously repaired switch 50x26 and combo 339x34 in a 690px homogeneous grid in all four cells. The synthetic min-clamp test also verifies center is computed from measured final 734x604 rather than 550x600 fallback. This is a geometry check, not the notifyd full-window RGBA gate. 133/133 units, 304 smoke each browser, strict TS passed. Evidence .parity/dialog-notifyd/.
+
+### GtkPaned and popup surface (2026-11-26)
+
+- 96f5aa25 honors resize/shrink and the visible second child rule, allocating 387 of 388 logical pixels to the resizing first child with a one-pixel handle and an empty fixed second child. 134 units, 307 smoke each.
+- e93088d0 disposes DOM overlay gadgets when overlay scrolling is disabled or the child owns logical adjustments. Scoped GTK wildcard spacing regression passed; 309 smoke each.
+- GtkMenu uses a distinct CSD popup surface and decoration, theme-derived shadow extents and GtkImageMenuItem toggle-spacing. Pointer anchoring uses GTK's one-pixel rectangle. Four staged theme fixture cells agree on surface x495 y346 width213 height248 (frozen x495 y346 width213 height249). One-pixel height discrepancy and native Cairo shadow pixel parity remain open; this fixture measures allocation, not RGBA. 312 smoke checks each.
