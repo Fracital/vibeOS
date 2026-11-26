@@ -167,7 +167,7 @@ test('position configs match monitor ID, then unique size, then exact geometry',
 	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
 });
 
-import { XfdesktopFileUtils, ContentTypeHierarchy, FileOperationError, createFileFromTemplate, createFolder, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, localFilePath, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
+import { XfdesktopFileUtils, ContentTypeHierarchy, FileOperationError, createFileFromTemplate, createFolder, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, fileUri, localFilePath, fileListToUriArray, isDesktopFile, newEmptyFileName, nextNewFileName } from './file-utils.ts';
 
 test('file names, MIME checks and transfer lists preserve upstream behavior', async () => {
 	assert.equal(isDesktopFile({ name: 'a.desktop', mimeType: 'application/x-desktop' }), true);
@@ -180,6 +180,10 @@ test('file names, MIME checks and transfer lists preserve upstream behavior', as
 	assert.deepEqual(fileListFromString('# comment\r\nfile:///a\r\n\r\nfile:///b'), ['/a', '/b']);
 	assert.deepEqual(buildTransferFileLists('copy', ['/d/a', null, '/d/b'], '/target'), { sourceFiles: ['/d/a', '/d/b'], destFiles: ['/target/a', '/target/b'] });
 	assert.deepEqual(buildTransferFileLists('move', ['/d/a', '/d/b'], '/target'), { sourceFiles: ['/d/a', '/d/b'], destFiles: ['/target'] });
+	assert.equal(await newEmptyFileName('/d', async file => file === '/d/New Empty File'), '/d/New Empty File 1');
+	assert.deepEqual(buildTransferFileLists('copy', ['file:///d/a%20b', 'trash:///x%20y', null], '/target'), {
+		sourceFiles: ['file:///d/a%20b', 'trash:///x%20y'], destFiles: ['/target/a b', '/target/x y'],
+	});
 });
 
 test('guest MIME alias and subclass graph matches executable check including transitive parents', async () => {
@@ -202,10 +206,10 @@ test('file manager calls match upstream XML and fall back only for open folders'
 	const calls = [];
 	const opens = [];
 	const bus = { call: async (...args) => { calls.push(args); if (args[3] === 'ShowFolders') throw new Error('service unavailable'); return []; } };
-	const utils = new XfdesktopFileUtils(bus, { openUri: async (uri) => opens.push(uri) }, '');
+	const utils = new XfdesktopFileUtils(bus, { spawn: async argv => opens.push(argv) }, '');
 	await utils.openFolders(['/Desktop'], 42);
 	assert.deepEqual(calls[0], ['org.freedesktop.FileManager1', '/org/freedesktop/FileManager1', 'org.freedesktop.FileManager1', 'ShowFolders', 'ass', [['file:///Desktop'], '_TIME42']]);
-	assert.deepEqual(opens, ['file:///Desktop']);
+	assert.deepEqual(opens, [['xfce-open', '--launch', 'FileManager', 'file:///Desktop']]);
 	await utils.renameFile('/Desktop/a', 42);
 	await utils.unlinkFiles(['/Desktop/a'], 42);
 	await utils.trashFiles(['/Desktop/a'], 42);
@@ -230,7 +234,7 @@ test('file operation errors preserve upstream text and the disabled ThunarX bran
 	const calls = [];
 	let failure = new Error('Permission denied');
 	const bus = { call: async (...args) => { calls.push(args); throw failure; } };
-	const utils = new XfdesktopFileUtils(bus, { openUri: async () => { throw new Error('fallback failed'); } }, '');
+	const utils = new XfdesktopFileUtils(bus, { spawn: async () => { throw new Error('fallback failed'); } }, '');
 	await assert.rejects(utils.renameFile('/Desktop/a', 1), error => error instanceof FileOperationError && error.title === 'Error'
 		&& error.primary === 'The requested operation could not be completed' && error.secondary === 'Permission denied');
 	failure = new Error('D-Bus call timed out: RenameFile');
@@ -268,7 +272,7 @@ test('file creation callbacks preserve distinct folder and template errors', asy
 test('explicit execute cwd uses URI and its completion reports launch errors including timeouts', async () => {
 	const calls = [];
 	const bus = { call: async (...args) => { calls.push(args); throw Error('D-Bus call timed out: Execute'); } };
-	const utils = new XfdesktopFileUtils(bus, { openUri: async () => {} }, '');
+	const utils = new XfdesktopFileUtils(bus, { spawn: async () => 1 }, '');
 	await assert.rejects(utils.execute('/Desktop/test file', '/Desktop', ['/tmp/input'], 7), error => error.title === 'Launch Error'
 		&& error.primary === 'Failed to run "test%20file"' && error.secondary === 'D-Bus call timed out: Execute');
 	assert.deepEqual(calls[0], ['org.xfce.FileManager', '/org/xfce/FileManager', 'org.xfce.FileManager', 'Execute', 'ssasss',
@@ -811,6 +815,16 @@ test('URI list extraction and local file parse names follow GLib/GIO vectors', (
 	assert.equal(localFilePath('file:///a%FF'), undefined);
 	assert.equal(localFilePath('file://localhost/a%20b'), '/a b');
 	assert.equal(localFilePath('file:///a/../b'), '/b');
+	assert.equal(localFilePath('FILE:/foo'), '/foo');
+	assert.equal(localFilePath('file://server/share/path'), '/share/path');
+	assert.equal(localFilePath('file://user@server/foo'), undefined);
+	assert.equal(localFilePath('file:///a#fragment'), '/a');
+	assert.equal(localFilePath('file:///a?param'), '/a');
+	assert.equal(fileUri('/home/foo/../bar//x/'), 'file:///home/bar/x');
+	assert.equal(fileUri("//foo/bar"), 'file:////foo/bar');
+	assert.equal(fileUri("/a!$&'()*+,;=:@[]#%?"), "file:///a!$&'()*+,%3B=:@%5B%5D%23%25%3F");
+	assert.equal(fileListToString(['/abc\nline'], '', true), 'file:///abc%0Aline');
+	assert.equal(fileListToString(['/é😀'], '', true), '/é😀');
 	assert.equal(fileListToString(['file:///a%20b','trash:///abc%20def'], 'copy\n', true), 'copy\n/a b\ntrash:///abc%20def');
 	assert.deepEqual(fileIconListToFileList([{path:'/a'},{path:null},{path:''},{path:'trash:///'}]), ['/a','trash:///']);
 });

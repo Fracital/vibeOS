@@ -17,7 +17,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore } from './icon-position-store.ts';
-import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -428,10 +428,13 @@ export class XfdesktopWorker implements WorkerProgram {
 	// xfdesktop_file_utils_prompt_for_template_file_name.
 	private async promptCreate(intent: ActionIntent, directory: boolean, template?: string): Promise<void> {
 		const originalName = directory ? 'New Folder' : template ? template.slice(template.lastIndexOf('/') + 1) : 'New Empty File';
-		const suggested = await nextNewFileName(this.folder + '/' + originalName, async path => {
+		const exists = async (path: string) => {
 			try { await this.services.fs.stat(path); return true; }
 			catch (error) { if (isNotFound(error)) return false; throw error; }
-		});
+		};
+		const suggested = !directory && !template
+			? await newEmptyFileName(this.folder, exists)
+			: await nextNewFileName(this.folder + '/' + originalName, exists);
 		const name = suggested.slice(suggested.lastIndexOf('/') + 1);
 		const title = directory ? 'Create New Folder' : 'Create Document from template "' + name + '"';
 		let iconName = directory ? 'folder' : 'text-x-generic';

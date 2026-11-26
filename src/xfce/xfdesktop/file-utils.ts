@@ -219,23 +219,41 @@ export async function nextNewFileName(
 	}
 }
 
+export function newEmptyFileName(folder: string, exists: (path: string) => Promise<boolean>): Promise<string> {
+	return nextNewFileName(childPath(folder, 'New Empty File'), exists);
+}
+
 export function fileIconListToFileList(icons: readonly { path: string | null }[]): string[] {
 	return icons.flatMap(icon => icon.path ? [icon.path] : []);
 }
 
-// GIO only treats local file:// URIs with a valid decoded path as local
-// files. Encoded slashes and invalid UTF-8 remain opaque URIs.
+// g_canonicalize_filename preserves exactly two leading slashes on Unix.
+function canonicalAbsolutePath(path: string): string {
+	const root = path.startsWith('//') && !path.startsWith('///') ? '//' : '/';
+	const components: string[] = [];
+	for (const part of path.split('/')) {
+		if (part === '..') components.pop();
+		else if (part && part !== '.') components.push(part);
+	}
+	return root + components.join('/');
+}
+
+// GLocalFile accepts local file paths, including a valid URI hostname.
+// Invalid escaped slashes, NUL and non-UTF-8 paths cannot be passed to the
+// guest's string-only filesystem interface.
 export function localFilePath(uri: string): string | undefined {
-	const local = /^file:\/\/(?:localhost)?(\/[^?#]*)$/i.exec(uri);
-	if (!local || /%2f|%00/i.test(local[1])) return undefined;
-	try {
-		const components: string[] = [];
-		for (const part of decodeURIComponent(local[1]).split('/')) {
-			if (part === '..') components.pop();
-			else if (part && part !== '.') components.push(part);
-		}
-		return '/' + components.join('/');
-	} catch { return undefined; }
+	if (!/^file:/i.test(uri)) return undefined;
+	let path = uri.slice(5).split(/[?#]/, 1)[0];
+	if (path.startsWith('//')) {
+		const slash = path.indexOf('/', 2);
+		if (slash < 0) return undefined;
+		const hostname = path.slice(2, slash);
+		if (hostname && !/^[a-z0-9.-]+$/i.test(hostname)) return undefined;
+		path = path.slice(slash);
+	}
+	if (!path.startsWith('/') || /%2f|%00/i.test(path)) return undefined;
+	try { return canonicalAbsolutePath(decodeURIComponent(path)); }
+	catch { return undefined; }
 }
 
 export function fileListFromString(value: string): string[] {
@@ -250,14 +268,21 @@ export function fileUri(file: string): string {
 	if (!file.startsWith('/')) {
 		const local = localFilePath(file);
 		if (local !== undefined) return fileUri(local);
-		if (/^[a-z][a-z0-9+.-]*:/i.test(file)) return file;
-		throw new TypeError('Expected an absolute file path or URI');
+		// GFile made from an unsupported URI still preserves that URI.
+		return file;
 	}
-	return 'file://' + file.split('/').map((part) => encodeURIComponent(part).replace(/[!'()*]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase())).join('/');
+	// GLib's G_URI_RESERVED_CHARS_ALLOWED_IN_PATH excludes ';' here.
+	const allowed = /%24|%26|%2B|%2C|%3D|%3A|%40/g;
+	return 'file://' + canonicalAbsolutePath(file).split('/').map(part =>
+		encodeURIComponent(part).replace(allowed, escape => String.fromCharCode(parseInt(escape.slice(1), 16)))).join('/');
 }
 
 export function fileListToString(files: readonly string[], prefix = '', formatForText = false): string {
-	return prefix + files.map((file) => formatForText ? localFilePath(file) ?? file : fileUri(file)).join('\n');
+	return prefix + files.map(file => {
+		if (!formatForText) return fileUri(file);
+		const local = file.startsWith('/') ? canonicalAbsolutePath(file) : localFilePath(file);
+		return local === undefined ? file : /[\x00-\x1f\x7f]/.test(local) ? fileUri(local) : local;
+	}).join('\n');
 }
 
 export function fileListToUriArray(files: readonly string[]): string[] {
@@ -270,7 +295,7 @@ interface Bus {
 }
 
 interface Launcher {
-	openUri(uri: string): Promise<void>;
+	spawn(argv: string[]): Promise<number>;
 }
 
 const FILE_MANAGER = 'org.xfce.FileManager';
@@ -361,7 +386,7 @@ export class XfdesktopFileUtils {
 		let firstError: unknown;
 		for (const uri of uris) {
 			try {
-				await this.launcher.openUri(uri);
+				await this.launcher.spawn(['xfce-open', '--launch', 'FileManager', uri]);
 			} catch (error) {
 				if (firstError === undefined) firstError = error;
 			}
@@ -452,6 +477,24 @@ export class XfdesktopFileUtils {
 	}
 }
 
+function transferBasename(file: string): string | undefined {
+	const local = file.startsWith('/') ? canonicalAbsolutePath(file) : localFilePath(file);
+	if (local !== undefined) return basename(local) || '/';
+	const path = /^[a-z][a-z0-9+.-]*:(?:\/\/[^/]*)?([^?#]*)/i.exec(file)?.[1];
+	if (path === undefined) return undefined;
+	try {
+		const leaf = path.replace(/\/+$/, '').split('/').at(-1) || '/';
+		if (/%2f|%00/i.test(leaf)) return undefined;
+		return decodeURIComponent(leaf);
+	} catch { return undefined; }
+}
+
+function transferChild(folder: string, name: string): string {
+	const local = folder.startsWith('/') ? canonicalAbsolutePath(folder) : localFilePath(folder);
+	if (local !== undefined) return canonicalAbsolutePath(childPath(local, name));
+	return childPath(folder, encodeURIComponent(name));
+}
+
 export function buildTransferFileLists(
 	action: DragAction,
 	sourceIcons: readonly (string | null)[],
@@ -470,9 +513,9 @@ export function buildTransferFileLists(
 		case 'copy':
 			for (const sourceFile of sourceIcons) {
 				if (sourceFile !== null) {
-					const name = basename(sourceFile);
+					const name = transferBasename(sourceFile);
 					if (name) {
-						destFiles.push(childPath(destIcon, name));
+						destFiles.push(transferChild(destIcon, name));
 						sourceFiles.push(sourceFile);
 					}
 				}

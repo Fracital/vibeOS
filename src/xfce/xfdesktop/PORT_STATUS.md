@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 60
-- Not done (in scope): 928
+- Done: 71
+- Not done (in scope): 917
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -672,8 +672,8 @@ No switch may suppress the wasm program before the real gates pass.
 | 242 | `xfdesktop_file_utils_get_display_name` | not done | getDisplayName MIME + localized Name lookup; real GIO display name and UTF-8 edge cases pending |
 | 302 | `xfdesktop_file_utils_next_new_file_name` | done | file-utils.ts: nextNewFileName |
 | 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | done | file-utils.ts: fileIconListToFileList |
-| 351 | `xfdesktop_file_utils_file_list_from_string` | not done | fileListFromString: local paths, GLib extraction; other GIO backends unverified |
-| 368 | `xfdesktop_file_utils_file_list_to_string` | not done | fileListToString: parse names for local files; other GIO backends unverified |
+| 351 | `xfdesktop_file_utils_file_list_from_string` | not done | fileListFromString: local paths, GLib extraction and canonical URI semantics; non-UTF-8 bytes unsupported |
+| 368 | `xfdesktop_file_utils_file_list_to_string` | not done | fileListToString: canonical local parse names and control-byte escaping; nonlocal GIO backends unverified |
 | 393 | `xfdesktop_file_utils_file_list_to_uri_array` | done | file-utils.ts: fileListToUriArray |
 | 410 | `xfdesktop_file_utils_file_list_free` | not done |  |
 | 420 | `xfdesktop_file_utils_get_fallback_icon` | not done |  |
@@ -682,22 +682,22 @@ No switch may suppress the wasm program before the real gates pass.
 | 490 | `xfdesktop_file_utils_change_working_directory` | not done |  |
 | 527 | `xfdesktop_file_utils_app_info_launch` | not done |  |
 | 575 | `report_open_folders_error` | done | FileOperationError with upstream launch title and text |
-| 587 | `xfdesktop_file_utils_open_folders_fallback` | not done |  |
-| 622 | `show_folders_finished` | not done |  |
+| 587 | `xfdesktop_file_utils_open_folders_fallback` | done | file-utils.ts: spawn real xfce-open --launch FileManager for each URI; retain first failure |
+| 622 | `show_folders_finished` | done | file-utils.ts: openFolders: fallback on ShowFolders failure; report original failure only if fallback fails |
 | 649 | `xfdesktop_file_utils_open_folders` | not done |  |
 | 689 | `xfdesktop_file_utils_async_handle_error` | done | asyncFileOperationError; local D-Bus expiration only |
-| 708 | `rename_cb` | not done |  |
+| 708 | `rename_cb` | done | file-utils.ts: finishFileOperation from renameFile |
 | 716 | `xfdesktop_file_utils_rename_file` | not done |  |
 | 760 | `bulk_rename_cb` | not done |  |
 | 768 | `xfdesktop_file_utils_bulk_rename` | done | bulkRename: reference build disables ThunarX; no call, upstream error dialog |
-| 824 | `unlink_files_cb` | not done |  |
+| 824 | `unlink_files_cb` | done | file-utils.ts: finishFileOperation from unlinkFiles |
 | 832 | `xfdesktop_file_utils_unlink_files` | not done |  |
-| 885 | `trash_files_cb` | not done |  |
+| 885 | `trash_files_cb` | done | file-utils.ts: finishFileOperation from trashFiles |
 | 893 | `xfdesktop_file_utils_trash_files` | not done |  |
-| 946 | `empty_trash_cb` | not done |  |
+| 946 | `empty_trash_cb` | done | file-utils.ts: finishFileOperation from emptyTrash |
 | 954 | `xfdesktop_file_utils_empty_trash` | not done |  |
 | 994 | `show_template_creation_error` | done | file-utils.ts: templateCreationError |
-| 1015 | `new_empty_file_name` | not done |  |
+| 1015 | `new_empty_file_name` | done | file-utils.ts: newEmptyFileName, used in promptCreate |
 | 1023 | `template_create_done` | done | file-utils.ts: createFileFromTemplate completion (copy promise) |
 | 1039 | `empty_file_close_done` | not done |  |
 | 1057 | `empty_file_create_done` | not done |  |
@@ -707,16 +707,16 @@ No switch may suppress the wasm program before the real gates pass.
 | 1139 | `show_editable_file_create_dialog` | not done |  |
 | 1231 | `xfdesktop_file_utils_prompt_for_template_file_name` | not done |  |
 | 1293 | `xfdesktop_file_utils_prompt_for_new_folder_name` | not done |  |
-| 1324 | `show_properties_fdo_cb` | not done |  |
-| 1334 | `show_properties_cb` | not done |  |
+| 1324 | `show_properties_fdo_cb` | done | file-utils.ts: finishFileOperation from ShowItemProperties |
+| 1334 | `show_properties_cb` | done | file-utils.ts: finishFileOperation from DisplayFileProperties |
 | 1342 | `xfdesktop_file_utils_show_properties_dialog` | not done |  |
-| 1411 | `launch_cb` | not done |  |
+| 1411 | `launch_cb` | done | file-utils.ts: finishFileOperation from launch |
 | 1419 | `xfdesktop_file_utils_launch` | not done |  |
 | 1472 | `execute_finished_cb` | done | file-utils.ts: execute: launch error includes escaped URI basename |
 | 1506 | `xfdesktop_file_utils_execute` | not done |  |
-| 1615 | `display_chooser_cb` | not done |  |
+| 1615 | `display_chooser_cb` | done | file-utils.ts: finishFileOperation from displayAppChooserDialog |
 | 1623 | `xfdesktop_file_utils_display_app_chooser_dialog` | not done |  |
-| 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done |  |
+| 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done | buildTransferFileLists: decoded local/URI basenames and ordering; general nonlocal child semantics unverified |
 | 1721 | `transfer_files_cb` | done | file-utils.ts: transferFiles: error callback including timeout |
 | 1744 | `xfdesktop_file_utils_transfer_files` | not done |  |
 | 1812 | `create_desktop_file_data_free` | not done |  |
