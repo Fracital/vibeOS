@@ -31,13 +31,16 @@ test('logout model preserves upstream row order, capabilities and icon fallback'
 	assert.equal(model.rows[0][0].src, 'icon:system-log-out');
 });
 
-test('worker rejects disabled actions, reports errors and closes on successful action', async () => {
+test('worker rejects disabled actions, closes before action and requires a new dialog after failure', async () => {
 	const { context, calls, events } = setup();
 	const worker = createWorker(context);
 	await worker.receive({ type: 'ready' });
 	await worker.receive({ type: 'choose', payload: 'shutdown' });
 	await worker.receive({ type: 'choose', payload: 'restart' });
 	assert.equal(events.at(-1).type, 'error');
+	await worker.receive({ type: 'choose', payload: 'logout' });
+	assert.deepEqual(calls,['restart']);
+	await worker.receive({type:'ready'});
 	await worker.receive({ type: 'choose', payload: 'logout' });
 	assert.equal(events.at(-1).type, 'close');
 	assert.deepEqual(calls, ['restart', 'logout']);

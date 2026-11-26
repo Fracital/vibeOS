@@ -18,6 +18,7 @@ export function createView(context: ViewContext): ViewProgram {
 	let cancel: GtkButton | undefined;
 	let buttons: GtkButton[] = [];
 	let errorBox: GtkBox | undefined;
+	const setMode=(error:boolean)=>{buttonBox?.setVisible(!error);errorBox?.setVisible(error);cancel?.setVisible(!error);};
 	let buttonBox: GtkBox | undefined;
 	let busy = false;
 	let typeClicked: LogoutAction = 'logout';
@@ -37,6 +38,7 @@ export function createView(context: ViewContext): ViewProgram {
 		typeClicked = 'logout';
 		dialog = new GtkDialog({ visible: true, title: '', decorated: false, modal: true, resizable: false });
 		dialog.setDefaultResponse(CANCEL);
+		if(model.accessibility)dialog.element.setAttribute('role','alertdialog');
 		dialog.addCssClass('keycap');
 		dialog.addCssClass('xfsm-logout-dialog');
 		dialog.connect('response', (_dialog, id) => {
@@ -86,6 +88,19 @@ export function createView(context: ViewContext): ViewProgram {
 				if (spec.enabled && spec.action === 'logout') logout = button;
 			}
 		}
+		// xfsm_logout_dialog_init constructs both modes, then set_mode
+		// selects the buttons and hides the unused error content.
+		errorBox=new GtkBox({visible:false,orientation:'vertical',spacing:6});
+		const errorRow=new GtkBox({visible:true,orientation:'horizontal',spacing:12});
+		errorRow.packStart(new GtkImage({visible:true,src:model.errorIcon??'','pixel-size':48}),false,false,0);
+		const errorText=new GtkBox({visible:true,orientation:'vertical',spacing:6});
+		const errorTitle=new GtkLabel({visible:true,label:'An error occurred',xalign:0});
+		errorTitle.addCssClass('xfsm-logout-error-label');
+		errorText.packStart(errorTitle,false,false,0);
+		errorRow.packStart(errorText,true,true,0);
+		errorBox.packStart(errorRow,false,true,0);
+		main.packStart(errorBox,true,true,0);
+		setMode(false);
 		mnemonics.set('c', cancel);
 		dialog.connect('key-press-event', (_dialog, event) => {
 			const key = event as KeyboardEvent;
@@ -155,21 +170,10 @@ export function createView(context: ViewContext): ViewProgram {
 				buttons.forEach(button => button.setSensitive(false));
 				cancel?.setSensitive(false);
 			} else if (message.type === 'error' && main) {
+				// The C error mode is constructed but not entered by the
+				// frozen dialog's successful response path.
 				busy = false;
-				buttonBox?.hide();
-				cancel?.setSensitive(true);
-				errorBox?.destroy();
-				errorBox = new GtkBox({ visible: true, orientation: 'vertical', spacing: 6 });
-				const hbox = new GtkBox({ visible: true, orientation: 'horizontal', spacing: 12 });
-				errorBox.packStart(hbox, false, true, 0);
-				const vbox = new GtkBox({ visible: true, orientation: 'vertical', spacing: 6 });
-				hbox.packStart(vbox, true, true, 0);
-				const title = new GtkLabel({ visible: true, label: 'An error occurred', xalign: 0 });
-				title.addCssClass('xfsm-logout-error-label');
-				vbox.packStart(title, false, false, 0);
-				vbox.packStart(new GtkLabel({ visible: true, label: String(message.payload), wrap: true, xalign: 0 }), false, true, 0);
-				main.packStart(errorBox, true, true, 0);
-				cancel?.grabFocus();
+				setMode(true);
 			} else if (message.type === 'close') {
 				// The persistent session runtime owns closeView(). Do not stop
 				// the daemon via the on-demand view's requestClose lifecycle.

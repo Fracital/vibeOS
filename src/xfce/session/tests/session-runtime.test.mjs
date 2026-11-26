@@ -148,3 +148,20 @@ test('explicit unsupported guest restart completes manager cleanup and reports f
 		assert.equal(f.env,undefined);
 	}finally{await handle.dispose();}
 });
+
+test('logout cancel drops captured root; confirm saves Broadway thumbnail before shutdown',async()=>{
+	const f=await setup();
+	const rgba=Uint8Array.of(17,18,19,20);
+	f.host.tryGrabLogoutKeyboard=async target=>{f.calls.push('grab:'+target);return()=>f.calls.push('ungrab:'+target);};
+	f.host.captureRootWindow=async()=>{f.calls.push('capture');return {width:1,height:1,rgba,displayName:'Broadway'};};
+	f.host.encodeScaledRootPng=async (shot,w,h)=>{assert.deepEqual(shot.rgba,rgba);assert.deepEqual([w,h],[256,256]);f.calls.push('encode');return Uint8Array.of(7,8,9);};
+	const h=await startSession(f.host,f.ctx);
+	try{
+		await f.ctx.services.session.invoke('logout');await h.receive({type:'ready'});await h.receive({type:'cancel'});
+		assert.equal(f.files.has('/home/guest/.cache/sessions/thumbs-Broadway/Default.png'),false);
+		await f.ctx.services.session.invoke('logout');await h.receive({type:'ready'});await h.receive({type:'choose',payload:'logout'});
+		assert.deepEqual(f.files.get('/home/guest/.cache/sessions/thumbs-Broadway/Default.png'),Uint8Array.of(7,8,9));
+		assert.ok(f.calls.lastIndexOf('close')<f.calls.indexOf('encode'));
+		assert.ok(f.calls.indexOf('encode')<f.calls.indexOf('logout'));
+	}finally{await h.dispose();}
+});

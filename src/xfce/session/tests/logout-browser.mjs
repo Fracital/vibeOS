@@ -174,6 +174,53 @@ async function capture(url,mode) {
 		const crop=cropPng(await readFile(full),bounds);
 		await writeFile(join(out,name+'-'+mode+'.png'),encodePng(crop));
 		console.log(name,mode,'window',JSON.stringify(bounds));
+		if(mode==='wasm'&&process.env.SESSION_SCREENSHOT_PROBE==='1'){
+			assert.equal(kind,'chromium');
+			const thumbs=()=>p.eval(call(`async s=>{
+				const root='/home/user/.cache/sessions';
+				const walk=async (path,depth)=>{
+					if(!depth)return [];
+					let entries;try{entries=await s.fs('list',path);}catch{return [];}
+					const result=[];
+					for(const entry of entries){
+						const name=typeof entry==='string'?entry:entry.name;
+						const child=path+'/'+name;
+						if(name.endsWith('.png')){try{result.push({path:child,bytes:Array.from(await s.fs('read',child))});}catch{}}
+						else if(name.startsWith('thumbs-'))result.push(...await walk(child,depth-1));
+					}
+					return result;
+				};
+				return {files:await walk(root,3),root:await s.fs('list',root).catch(()=>[])};
+			}`));
+			const initial=await thumbs();
+			const press=async (key,code,vk)=>{
+				await p.send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk});
+				await p.send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk});
+			};
+			await press('Escape','Escape',27);
+			await eventually(async()=>!(await p.eval(topList)).some(t=>t.id===rect.id&&t.visible),'cancel hides popup');
+			const cancelled=await thumbs();
+			const reopen=await p.eval(call('s=>s.run(["xfce4-session-logout"])'));
+			assert.equal(reopen.code,0);
+			const next=await eventually(async()=>{
+				const t=visible(await p.eval(topList)).find(t=>t.temp&&t.modal&&t.focused&&t.width>200&&t.height>100);
+				return t||false;
+			},'reopened popup');
+			const nextRect=await p.eval(call(`(s,w)=>{const c=[...document.querySelectorAll('canvas'),...w.document.querySelectorAll('canvas')].find(c=>c.surface?.id===${next.id});const b=c?.getBoundingClientRect();if(!b)return null;const f=c.ownerDocument===document?null:w.frameElement?.getBoundingClientRect();return {x:b.x+(f?.x??0),y:b.y+(f?.y??0),width:b.width,height:b.height};}`));
+			assert.ok(nextRect);
+			// Real trusted pointer click on the first homogeneous button.
+			const x=nextRect.x+nextRect.width/6,y=nextRect.y+nextRect.height/2;
+			await p.send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
+			await p.send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
+			await p.send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
+			await eventually(async()=>!(await p.eval(topList)).some(t=>t.id===next.id&&t.visible),'confirm hides popup');
+			await pause(1000);
+			const confirmed=await thumbs();
+			const summary={initial,cancelled,confirmed,processes:await p.eval(call('s=>s.processes()'))};
+			await writeFile(join(out,'frozen-logout-thumbs.json'),JSON.stringify(summary,null,2));
+			for(const [i,file] of confirmed.files.entries())await writeFile(join(out,'frozen-logout-thumb-'+i+'.png'),Buffer.from(file.bytes));
+			console.log('THUMBS',JSON.stringify({initial:initial.files.map(f=>f.path),cancelled:cancelled.files.map(f=>f.path),confirmed:confirmed.files.map(f=>[f.path,f.bytes.length]),root:confirmed.root}));
+		}
 		return {full,bounds};
 	} finally {
 		await writeFile(join(out,name+'-'+mode+'-log.json'),JSON.stringify(await p.eval(call('(s,w)=>({lines:s?.lines,gtk:w.vibeosGtkLog})')).catch(e=>({error:String(e)})),null,2));

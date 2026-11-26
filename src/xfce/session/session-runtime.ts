@@ -18,10 +18,11 @@ import { launchDesktopFilesOnLogin, launchDesktopFilesOnShutdown } from './xfsm-
 import { KdeCompatibility } from './xfsm-compat-kde.ts';
 import { askDnsRetry, broadwayResolver, dnsCheck } from './xfsm-dns.ts';
 import { startupAgents, startAssistiveTechnologies } from './xfsm-startup-agents.ts';
-import { findProgramInPath, requireSessionBus } from './xfsm-main.ts';
+import { findProgramInPath, requireSessionBus, parseManagerOptions } from './xfsm-main.ts';
 import { XfsmVerbose } from './xfsm-global.ts';
 import type { SaveRequest } from './xfsm-client.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
+import { LogoutLifecycle, saveLogoutScreenshot, type LogoutLifecycleHost } from './xfsm-logout-lifecycle.ts';
 
 export function portStream(port: MessagePort): IceStream {
 	let closed = false;
@@ -114,11 +115,13 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const inhibitors = new XfsmInhibitor();
 	const channel = services.xfconf.channel('xfce4-session');
 	await startupAgents(channel,services,message=>ctx.send('error',message));
+	const options=parseManagerOptions(ctx.argv??['xfce4-session']);
+	if(options.kind==='exit')throw Error('Terminating xfce4-session options require the per-process CLI entry');
 	const lowLevel = new XfsmGuestShutdown(previousActions,inhibitors,await loadKioskSettings(services.fs),channel);
 	let sessionName = 'Default';
 	// The boot adapter can inject the upstream display basename. A single
 	// virtual display has a stable default rather than a physical host name.
-	const store = new XfsmSessionStore(services.fs, sessionFileName(services.env, services.env.VIBEOS_SESSION_DISPLAY_NAME || 'vibeos:0'));
+	const store = new XfsmSessionStore(services.fs, sessionFileName(services.env, services.env.VIBEOS_SESSION_DISPLAY_NAME || 'Broadway'));
 	const cookie = crypto.getRandomValues(new Uint8Array(16));
 	const xsmpCookie = crypto.getRandomValues(new Uint8Array(16));
 	const id = crypto.randomUUID();
@@ -126,7 +129,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const authority = '/tmp/.ICEauthority-' + id;
 	const networkId = 'wasm/emscripten:' + path;
 	let display: SessionDisplay | undefined;
-	let showing = false;
+	const logoutHost=host as NativePortHost & LogoutLifecycleHost;
+	const logoutLifecycle=new LogoutLifecycle(logoutHost,message=>ctx.send('error',message));
 	let disposed = false;
 	let released = false;
 	let dbus: XfsmDbus | undefined;
@@ -135,17 +139,12 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	let dialogAllowSave = true;
 	let dialogRequest = defaultRequest;
 	let settleShutdown: ((error?: unknown) => void) | undefined;
-	const closeDialog = async () => {
-		showing = false;
-		await host.closeView();
-	};
 	const showDialog = async (allowSave=true, request=defaultRequest) => {
-		if (showing || disposed) return;
+		const screenshots=await channel.getProperty('/general/ShowScreenshots',true)??true;
+		if (logoutLifecycle.active || disposed) return;
 		dialogAllowSave=allowSave;
 		dialogRequest=request;
-		showing = true;
-		try { await host.openView({ title: 'Log Out', modal: true, kind: 'popup' }); }
-		catch (error) { showing = false; throw error; }
+		await logoutLifecycle.open(manager.getStartAt(),screenshots);
 	};
 	const manager: XfsmManager = new XfsmManager({
 		pid,
@@ -210,8 +209,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			if(action==='lock')await lowLevel.invoke(action);
 			else if(action==='suspend'||action==='hibernate'||action==='switch-user')await transientAction(action);
 			else {
-				if(showing)await channel.setProperty('/general/SessionName',sessionName);
-				await shutdown(action,dialogAllowSave,dialogRequest);
+				await shutdown(action,true,defaultRequest);
 			}
 		},
 	};
@@ -226,10 +224,22 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	};
 	const dialog = createWorker({
 		...ctx, services: { ...services, session: direct },
-		send(type, payload) {
-			ctx.send(type, payload);
-			if (type === 'close') void closeDialog().catch(error => ctx.send('error', String(error)));
+		send(type, payload) { ctx.send(type,payload); },
+	},{
+		async respond(action){
+			if(!logoutLifecycle.active)return;
+			const request=dialogRequest,allowSave=dialogAllowSave;
+			const shot=await logoutLifecycle.close(action!==undefined);
+			if(action===undefined)return;
+			await channel.setProperty('/general/SessionName',sessionName);
+			if(shot){
+				try{await saveLogoutScreenshot(logoutHost,services.fs,services.env,sessionName,shot);}
+				catch(error){ctx.send('error','Failed to save session screenshot: '+String(error));}
+			}
+			if(action==='suspend'||action==='hibernate'||action==='switch-user')await transientAction(action);
+			else await shutdown(action,allowSave,request);
 		},
+		accessibility:()=>manager.getStartAt(),
 	});
 	// manager_quit_cb/name_lost: relinquish the bus name, close the
 	// ICE connections and restore the guest environment before logout.
@@ -243,6 +253,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		};
 		startup.dispose();
 		manager.dispose();
+		await cleanup(() => logoutLifecycle.close(false));
 		await cleanup(() => verbose.flush());
 		await cleanup(() => startup.stopNativeClients());
 		await cleanup(() => dbus?.dispose());
@@ -284,7 +295,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			report: error => ctx.send('error', String(error)),
 		}, inhibitors);
 		await dbus.start();
-		if (!(ctx.argv??[]).includes('--disable-tcp') && await channel.getProperty('/security/EnableTcp', false)){
+		if (!options.disableTcp && await channel.getProperty('/security/EnableTcp', false)){
 			await dnsCheck(broadwayResolver, message=>{
 				if(!extension.openBootModal)throw Error('Native session DNS warning requires the boot modal receiver');
 				return askDnsRetry({openBootModal:extension.openBootModal.bind(extension)},ctx,message);
@@ -319,7 +330,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		services.session = actions;
 		return {
 			receive: message => dialog.receive(message),
-			beforeClose: async () => { showing = false; },
+			beforeClose: async () => { dialog.reset(); await logoutLifecycle.close(false,true); },
 			async launch(argv) {
 				const allowSave = !argv.includes('--fast');
 				if (argv.includes('--halt')) await shutdown('shutdown',allowSave);

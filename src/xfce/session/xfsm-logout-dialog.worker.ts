@@ -7,7 +7,7 @@ import type { SessionAction } from '../../vgtk/platform/types';
 
 export type LogoutAction = Exclude<SessionAction, 'lock'>;
 export type LogoutButton = { action: LogoutAction; label: string; enabled: boolean; src?: string };
-export type LogoutModel = { title: string; focus: string; rows: LogoutButton[][] };
+export type LogoutModel = { title: string; focus: string; rows: LogoutButton[][]; accessibility?:boolean; errorIcon?:string };
 const primary = [
 	['logout', '_Log Out', 'xfsm-logout', 'system-log-out'],
 	['restart', '_Restart', 'xfsm-reboot', 'system-reboot'],
@@ -43,35 +43,42 @@ export async function logoutModel(services: WorkerContext['services']): Promise<
 		realName = (gecos ?? '').split(',')[0].replaceAll('&', login[0].toUpperCase() + login.slice(1));
 	} catch { /* g_get_real_name() falls back to the login name. */ }
 	const username = realName && realName !== 'Unknown' ? realName : login;
-	return { title: 'Log out ' + username, focus, rows };
+	return { title: 'Log out ' + username, focus, rows,errorIcon:(await services.icons.lookup('dialog-error',48))?.url };
 }
 
-export function createWorker(context: WorkerContext): WorkerProgram {
+export function createWorker(context: WorkerContext, lifecycle?:{
+	respond(action?:LogoutAction):Promise<void>;
+	accessibility():boolean;
+}): WorkerProgram & {reset():void} {
 	const { services } = context;
 	let model: LogoutModel | undefined;
 	let busy = false;
 	let disposed = false;
+	let generation=0;
 	return {
 		async receive(message) {
 			if (disposed) return;
 			if (message.type === 'ready') {
-				model = await logoutModel(services);
-				if (!disposed) context.send('model', model);
-			} else if (message.type === 'cancel' && !busy) {
+				const current=++generation;
+				const next=await logoutModel(services);
+				if(disposed||current!==generation)return;
+				model={...next,accessibility:lifecycle?.accessibility()??false};
+				context.send('model', model);
+			} else if (!busy&&model&&(message.type==='cancel'||message.type==='choose')) {
+				const action=message.type==='choose'?model.rows.flat().find(button=>button.action===message.payload&&button.enabled)?.action:undefined;
+				if(message.type==='choose'&&!action)return;
+				busy=true;model=undefined;generation++;
+				// gtk_dialog_run returns before the manager starts shutdown.
 				context.send('close');
-			} else if (message.type === 'choose' && !busy) {
-				const action = model?.rows.flat().find(button => button.action === message.payload && button.enabled)?.action;
-				if (!action) return;
-				busy = true;
-				context.send('busy');
-				try {
-					await services.session.invoke(action);
-					if (!disposed) context.send('close');
-				} catch (error) {
-					if (!disposed) context.send('error', error instanceof Error ? error.message : String(error));
-				} finally { busy = false; }
+				try{
+					if(lifecycle)await lifecycle.respond(action);
+					else if(action)await services.session.invoke(action);
+				}catch(error){
+					if(!disposed)context.send('error',error instanceof Error?error.message:String(error));
+				}finally{busy=false;}
 			}
 		},
-		dispose() { disposed = true; },
+		reset(){model=undefined;generation++;},
+		dispose() { disposed=true;model=undefined;generation++; },
 	};
 }
