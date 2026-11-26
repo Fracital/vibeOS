@@ -51,11 +51,18 @@ export class GtkImage extends GtkWidget {
 		if(this.scaledUrl){URL.revokeObjectURL(this.scaledUrl);this.scaledUrl=undefined;}
 		delete this.image.dataset.vgtkForceSize;
 	}
+	private symbolicSource():boolean{
+		// Preserve the worker's explicit metadata when available. The
+		// existing GtkImage icon-name also survives setFromFile(blob:...).
+		try{const flag=new URL(this.source,this.element.ownerDocument.baseURI).searchParams.get('symbolic');if(flag!==null)return flag==='true'||flag==='1';}catch{}
+		return this.getProperty<string>('icon-name').endsWith('-symbolic');
+	}
 	private forceSize():void{
 		const logical=this.getProperty<number>('pixel-size');
 		const scale=Math.max(1,Math.round(this.element.ownerDocument.defaultView?.devicePixelRatio??1));
 		if(!this.source||logical<=0||!this.getProperty('force-size'))return;
-		const key=JSON.stringify([this.source,logical,scale]);if(key===this.scaleKey)return;
+		const symbolic=this.symbolicSource();
+		const key=JSON.stringify([this.source,logical,scale,symbolic]);if(key===this.scaleKey)return;
 		this.scaleKey=key;clearPixbuf(this.image);
 		const generation=++this.generation,url=this.source;
 		let parsed:URL;try{parsed=new URL(url,this.element.ownerDocument.baseURI);}catch{return;}
@@ -76,7 +83,7 @@ export class GtkImage extends GtkWidget {
 			if(old)URL.revokeObjectURL(old);
 			await this.image.decode();
 			if(generation!==this.generation)return;
-			this.place();paintScaledGtkImage(this.image,scaled);this.image.dataset.vgtkForceSize='ready';
+			this.place();paintScaledGtkImage(this.image,scaled,symbolic);this.image.dataset.vgtkForceSize='ready';
 		})().catch(()=>{if(generation===this.generation)this.image.dataset.vgtkForceSize='fallback';});
 	}
 	private updateDensity():void{

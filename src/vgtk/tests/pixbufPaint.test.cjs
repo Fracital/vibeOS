@@ -17,3 +17,14 @@ test('Adam7 interlaced PNG reconstructs original straight RGBA',async()=>{
 	const interlaced=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAAEFsT2yAAAAHElEQVR4nGOYPmv2bwY9EzMxhv8MDP/////PAABLLghxaDEglQAAAABJRU5ErkJggg==','base64');
 	assert.deepEqual(await decodePixbufPng(interlaced),await decodePixbufPng(png));
 });
+
+test('symbolic PNG palette weights and alpha are applied after scaling',()=>{
+ const {colorSymbolicPixbuf}=require('../../../.parity/vgtk-tests/theme/pixbufPaint.js');
+ const palette={foreground:[46,52,54],success:[0,200,0],warning:[255,128,0],error:[200,0,0],alpha:255};
+ const p={width:4,height:1,data:Uint8Array.from([0,0,0,255,0,0,0,128,255,0,0,255,0,0,255,0])};
+ const out=colorSymbolicPixbuf(p,palette);
+ assert.deepEqual([...out.data],[46,52,54,255,46,52,54,128,0,200,0,255,0,0,0,0]);
+ assert.deepEqual([...compositePixbuf(out,[246,245,244])].slice(0,4),[46,52,54,255]);
+ assert.equal(colorSymbolicPixbuf(p,{...palette,alpha:127}).data[7],63);
+ assert.equal(p.data[0],0);
+});
