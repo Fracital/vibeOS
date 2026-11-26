@@ -35,6 +35,7 @@ registrations at base. Existing command names do not establish GNU parity.
 | 17 | numfmt, factor, tsort, pathchk | coreutils src/numfmt.c, factor.c, tsort.c, pathchk.c | pure computation / paths |
 | 18 | mktemp, link, unlink, sync | coreutils src/mktemp.c, link.c, unlink.c, sync.c | kernel operations |
 | 19 | logname, users, who, pinky, hostid | coreutils src/ | real user/session metadata |
+| 19a | xdg-user-dirs-update | xdg-user-dirs 0.18 | Thunar relay; safe exclusive mode create and rename required |
 | 20 | flock, taskset, ionice, prlimit, setsid | util-linux | kernel locks, scheduler, limits, sessions |
 | 21 | lslocks, lscpu, lsmem, dmesg, sysctl | util-linux/procps | kernel data |
 | 22 | logger, script, scriptreplay, uuidgen, cal | util-linux | tty, log service, random bytes |
@@ -267,3 +268,13 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   getpriority/setpriority, including actual guest passwd name lookup.
   Native diagnostic, private child priority and ABI permission tests pass.
   Live guest dispatch not yet exercised.
+- Rank 19a (Thunar relay): upstream xdg-user-dirs-update.c 0.18,
+  https://user-dirs.freedesktop.org/releases/xdg-user-dirs-0.18.tar.gz,
+  SHA256 ec6f06d7495cdba37a732039f9b5e1578bcb296576fde0da40edb2f52220df3c.
+  C-locale configuration parsing, --set, default/force updates and save
+  control flow tested against devbox 0.18 with 14 native invocations,
+  exact bytes, file modes and directory trees, plus save failure fixture.
+  Not yet registered: guest openHandle lacks atomic create mode 0600;
+  pathname chmod after creation is not equivalent. Locale/catalog and
+  byte encoding conversion require real providers. Thunar notified via
+  coordinator; save must complete before its cache reload.
