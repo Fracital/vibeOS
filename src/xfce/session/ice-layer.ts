@@ -295,9 +295,13 @@ export class IceConnection {
 		clearTimeout(this.timer);
 		this.offData();
 		this.offClose();
-		if (this.client) this.sm.manager.closeConnection(this.client);
-		if (closeStream) this.stream.close();
-		this.onClosed?.();
+		// This connection owns exactly one SmsConn, unlike the C queue scan.
+		// Always release the ICE transport even when client teardown fails.
+		try { if (this.client) this.sm.manager.closeConnection(this.client); }
+		finally {
+			try { if (closeStream) this.stream.close(); }
+			finally { this.onClosed?.(); }
+		}
 	}
 }
 
