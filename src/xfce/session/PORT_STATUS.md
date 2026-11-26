@@ -19,7 +19,7 @@ be documented and verified, not counted as implemented by assumption.
   Four actual manager/CLI captures: 346x187 at 1x, 692x374 at 2x.
   Private evidence .parity/session-evidence/{chromium,firefox}-{1,2}x-wasm.png
   and matching JSON/viewport/log. Exact comparator counts every RGBA pixel,
-  including missing pixels in differing allocations. No native comparison yet.
+  including missing pixels in differing allocations. First real comparison recorded below.
 - [x] Match observed guest account GECOS and guest capabilities (2c14444).
   Known wasm behavior: no logind or ConsoleKit, so Restart and Shut Down
   are disabled; independent virtual desktop actions remain available.
@@ -39,7 +39,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 207 translated browser paths, 198 not done.
+Inventory: 405 functions, 209 translated browser paths, 196 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -209,8 +209,8 @@ X11-only code; verify compiled Broadway behavior rather than emulate X11 fadeout
 Caller PID lookup and desktop autostart/run hook filtering translated; logging and environment remain. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
 
 - [ ] `xfsm_enable_verbose` (NOT DONE)
-- [ ] `xfsm_is_verbose_enabled` (NOT DONE)
-- [ ] `xfsm_verbose_real` (NOT DONE)
+- [x] `xfsm_is_verbose_enabled` (DONE)
+- [x] `xfsm_verbose_real` (DONE)
 - [ ] `xfsm_g_value_new` (NOT DONE)
 - [ ] `xfsm_g_value_free` (NOT DONE)
 - [x] `xfsm_check_valid_exec` (DONE)

@@ -15,6 +15,7 @@ import type { SessionHostExtension } from './session-launch-seam.ts';
 import { XfsmInhibitor, inhibitedSessionActions } from './xfsm-inhibitor.ts';
 import { wasmGuestSessionActions } from './session-actions.ts';
 import { launchDesktopFilesOnLogin, launchDesktopFilesOnShutdown } from './xfsm-run-hooks.ts';
+import { XfsmVerbose } from './xfsm-global.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
 export function portStream(port: MessagePort): IceStream {
@@ -57,6 +58,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	}).guestAuthorityFs;
 	if (!pid || !guestAuthority) throw Error('Native session requires a registered guest PID and private authority filesystem');
 	const authorityFs = createIceAuthGuestServices(await guestAuthority(pid), pid).fs;
+	const verbose = new XfsmVerbose(services.fs, services.env.HOME, message => ctx.send('error', message));
+	if (services.env.XFSM_VERBOSE !== undefined) verbose.enable();
 	// The shared host supplies the low-level guest actions. Keep that
 	// reference before publishing the native panel adapter.
 	const previousActions = services.session;
@@ -97,7 +100,12 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const manager = new XfsmManager({
 		pid,
 		clientRegistered: client => { if (client.properties) startup.registered(client.properties); dbus?.clientRegistered(client); },
-		stateChangedManager: (state, old) => dbus?.managerStateChanged(state, old),
+		stateChangedManager: (state, old) => {
+			const names = ['STARTUP', 'IDLE', 'CHECKPOINT', 'SHUTDOWN', 'SHUTDOWNPHASE2'];
+			verbose.trace('xfsm_manager_set_state', 'xfsm-manager.c', 271,
+				'\nstate is now ' + (names[state] ? 'XFSM_MANAGER_' + names[state] : 'unknown') + '\n');
+			dbus?.managerStateChanged(state, old);
+		},
 		stateChanged: (client, old, state) => dbus?.clientStateChanged(client, old, state),
 		propertyChanged: (client, name, deleted) => dbus?.propertyChanged(client, name, deleted),
 		failedProperties: properties => { void startup.failedProperties(properties); },
@@ -169,6 +177,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		};
 		startup.dispose();
 		manager.dispose();
+		await cleanup(() => verbose.flush());
 		await cleanup(() => startup.stopNativeClients());
 		await cleanup(() => dbus?.dispose());
 		if (services.session === actions) services.session = previousActions;
