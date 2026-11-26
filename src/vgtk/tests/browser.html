@@ -17,7 +17,7 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 const checks = [];
@@ -558,7 +558,15 @@ try {
 	exactToolbar.element.classList.add('inline-toolbar');await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	assert(rect(exactToolbar).height===41&&getComputedStyle(exactBox.element).marginRight==='5px','theme state removes CSS margin but preserves widget margin');
 	exactItem.remove(exactBox);root.append(exactBox.element);assert(!exactBox.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(exactBox.element).marginRight==='5px','detached child restores ordinary widget margins');
-	exactBox.destroy();exactToolbar.destroy();toolbarStyle.remove();
+	exactBox.destroy();exactToolbar.destroy();
+	const alignmentToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons'});alignmentToolbar.element.classList.add('toolbar-fixture');alignmentToolbar.element.style.width='300px';root.append(alignmentToolbar.element);
+	const alignmentItem=new GtkToolItem({visible:true,expand:true}),alignment=new GtkAlignment({visible:true,xalign:1,xscale:.4,yscale:1});
+	const alignmentChild=new GtkEntry({visible:true,'width-request':100});alignment.setPadding(2,2,2,2);alignment.add(alignmentChild);alignmentItem.add(alignment);alignmentToolbar.insert(alignmentItem,0);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+	assert(!alignment.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(alignment.element).marginBottom==='0px','GtkAlignment ignores CSS gadget margins');
+	assert(rect(alignmentToolbar).height===45&&rect(alignmentChild).height===34,'GtkAlignment padded toolbar is 45px');
+	assert(Math.abs(rect(alignmentChild).right-(rect(alignment).right-2))<.01,'GtkAlignment xalign=1 and padding');
+	alignmentToolbar.destroy();toolbarStyle.remove();
 	const statusBar=new GtkStatusbar({visible:true,'margin-top':0,'margin-bottom':0});box.add(statusBar);
 	const statusA=statusBar.getContextId('Main text'),statusB=statusBar.getContextId('Menu tooltip');
 	assert(statusA===statusBar.getContextId('Main text')&&statusA!==statusB,'statusbar stable context IDs');
