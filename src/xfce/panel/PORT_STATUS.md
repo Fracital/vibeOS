@@ -4,7 +4,7 @@ Source: patched xfce4-panel e801d6e2, local private extraction. Functions are li
 A checked entry means its algorithm is translated, not that RGBA parity has passed. Unchecked includes incomplete translation and platform-specific functions awaiting explicit review.
 
 No real-session pixel pair has passed. All ten default plugin types have worker and view implementations. The optional native switch is not registered or enabled.
-Inventory: 1317 functions, 12 algorithm translations marked done. This is a conservative audit; remaining entries require source-by-source verification.
+Inventory: 1317 functions, 13 algorithm translations marked done. This is a conservative audit; remaining entries require source-by-source verification.
 
 ## Integration parity gaps
 
@@ -816,7 +816,7 @@ Inventory: 1317 functions, 12 algorithm translations marked done. This is a cons
 - [ ] `tasklist_plugin_nrows_changed`
 - [ ] `tasklist_plugin_screen_position_changed`
 - [ ] `tasklist_plugin_configure_plugin`
-- [ ] `tasklist_plugin_handle_draw`
+- [x] `tasklist_plugin_handle_draw` - 00dd6638, tasklist handle geometry unit and exact C1/C2/F1/F2 region on 50a186b5
 
 ## plugins/separator/separator.c
 

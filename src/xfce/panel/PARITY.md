@@ -241,3 +241,56 @@ endpoint rounding remains vgtk-render.
 
 Evidence: .parity/panel-menu-fix/rgba.json, region-comparison.json,
 menu-rgba.json, capture JSONs and paired PNGs. No push or default enable.
+
+## Release 57e1711e composition and tasklist handle
+
+The release candidate has no native panel descriptor. Independent clone,
+archive source and copied native assets (166 manifest hashes checked);
+no symlinks into other trees. True private merge 2aa88465 of 57e1711e
+and 8fec6ef2 retained integration side in all 14 shared vGTK conflicts.
+Outside src/xfce/panel the resulting tree equals 57e1711e exactly.
+The exact release archive WASM baseline has zero differing top/bottom
+pixels in C1/C2/F1/F2. Open-popup viewport union differences 170/709/146/627
+are separate baseline compositor differences.
+
+The scoped XDG fix restores all six bottom dock icons (24/24 exact)
+and all ten visible Applications Menu entries in order. Pager name
+Workspace 0 and clock correct. The pre-handle composition top
+1631/4006/1519/4039, bottom 8/8/8/8. The missing tasklist handle is
+owner work: tasklist.c tasklist_plugin_init requests 8x8 and binds
+show-handle, tasklist_plugin_handle_draw strokes three 4px lines at
+alpha .5 and CAIRO_ANTIALIAS_NONE. Owner 00dd6638 implements the
+allocation and device-pixel stroke coverage. 55/55 tests. True private
+merge 50a186b5 verified all four cells, exact geometry, no mask or shift.
+
+| Region (different pixels) | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| Top total | 1619 | 3958 | 1507 | 3991 |
+| Applications icon | 165 | 345 | 0 | 345 |
+| Applications label | 430 | 1050 | 433 | 1050 |
+| Tasklist/expand | 0 | 0 | 0 | 0 |
+| Pager | 555 | 1421 | 603 | 1454 |
+| Actions | 469 | 1142 | 471 | 1142 |
+| Clock | 0 | 0 | 0 | 0 |
+| Bottom total | 8 | 8 | 8 | 8 |
+| Open menu viewport union | 3523 | 15946 | 2963 | 14753 |
+
+Top denominators 34560/138240/34560/138240, bottom
+14994/59976/14994/59976, menu 49046/196184/49046/196184.
+Menu content rect (0,26,173,261) vs frozen outer canvas
+(-6,21,185,274); union clipped to viewport. The menu has three
+separators instead of four: GuestGarcon.load consumes later explicit
+Filename elements at Merge type=all (xfce-applications.menu explicitly
+places About and Logout after that Merge and a Separator). Shared
+port-vgtk-4 owns Garcon, popup geometry/focus and button image
+allocation. Existing arrows visible. vgtk-render owns label baseline,
+pager checked-state compositing and eight separator AA endpoint pixels.
+Diagnostic translation of C2 top icon by one physical pixel reaches
+exactness, as do C2/F1/F2 Applications and actions glyph crops in the
+opposite direction; these are not shifted parity scores. No panel
+workaround for shared dependencies. No remaining identified panel-owned
+pixels in this matrix. Non-default configurations and full behavior
+gates remain unverified.
+
+Evidence .parity/panel-57e/{baseline,composed,handle}, merge-resolutions.txt,
+handle-provenance.txt; scratch removed. No push or default activation.
