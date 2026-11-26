@@ -33,3 +33,9 @@ Base: 0dea1dc. Owner: block-devices. No push. Native Linux oracle: util-linux 2.
 - Native sfdisk 2.41.5 creates only disposable regular 32 MiB images, no raw disks or kernel partition ioctls. Differential tests compare GPT and DOS type, disk ID, partition number, start, length, type and applicable flags/name/UUID; corrupt primary GPT recovers from backup, corrupt both reports PMBR. Node suite 5/5.
 - Not yet complete: nested DOS subtypes, full filesystem false-positive detection via libblkid superblock probes, non-DOS/GPT table types, partition table writes, exact command formatting. Defensive 16 MiB GPT entry array limit; block registry supports at most 255 partition numbers per loop. Extended container exposed as a small non-overlapping device; probe retains full size.
 - Scratch regular images and compile output removed (about 184 KiB allocated, plus sparse logical image size).
+
+### lsblk translation checkpoint
+
+- Source-derived column enum and metadata, C-locale size formatting, initial getopt and output paths from util-linux 2.41.5 misc-utils/lsblk.c; separate lib/strutils.ts helper. GPL notice/license retained.
+- Ten byte-for-byte native comparisons (table, raw, pairs, JSON, bytes, paths and selected columns) using read-only native loop metadata as fixture inputs, plus a separate partition and invalid-device test. No host block nodes opened.
+- Not yet complete: remaining column providers, libsmartcols features and formatting, complete options/help, filesystem probing and command registration. Unsupported options fail explicitly; not a full lsblk port.
