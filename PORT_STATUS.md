@@ -26,3 +26,45 @@ Real staged GTK full desktop, Chromium and headed Firefox 1x/2x:
 Evidence .parity/rebased-placement/{off,fixed}-{chromium,firefox}.json,
 logs and screenshots. This certifies placement, not full-screen RGBA.
 No push or default enablement.
+
+## Frame activation focus
+
+Default-off test flag: ?xfwm-frame-focus=1. Adapts a56efe3e onto
+9388e75 after 3011689. The frame activates the remembered client control,
+GTK holder, or programmatically focusable HTML client; suppresses only
+the compatibility mousedown default on decorations. Client presses
+remain natural. The existing immutable spec.resizable contract supplies
+the startResize guard; there is no mutable resizable variable on this base.
+
+All four browser/DPR cells pass: 16/16 trusted native Task Manager and
+Mousepad titlebar activation/reactivation cases, 8/8 HTML fallback and
+remembered input cases, and 4/4 each for trusted resize, maximize/restore
+and no grips on a fixed fixture. All four unflagged HTML regression cells
+pass (no manufactured tabindex, client controls, resize and fixed
+fixture). Evidence .parity/rebased-focus/{on,off}-{chromium,firefox}-*.json
+and logs. Strict TypeScript and diff-check pass. No full RGBA claim.
+
+## Thunar statusbar corners: oracle composition
+
+Read-only comparison of port-thunar-integration's
+thunar-ref-settled-aefc3ef/results/{engine}-{dpr}x-wasm-thunar.png
+(raw canvas copied with drawImage/toDataURL) against its OWN same-cell
+screen.png at the recorded (192,159,640,480) client rect yields
+84/273/80/273 mismatching RGBA pixels C1/C2/F1/F2. All differences
+are rounded bottom corners. Raw bottom-left white (255,255,255,255)
+versus actual frozen viewport blue (e.g. C1 42,101,209,255).
+The Thunar candidate was a composited screen crop, not raw backing.
+Both desktop.css and xfwmTheme.css are byte-identical in source
+aefc3ef and 9388e75; squaring corners would diverge from the frozen screen.
+
+Freshly recomputed tip32 candidate vs actual frozen viewport client crop
+14232/47301/13817/41167 (raw-oracle totals 14260/47516/13844/41268).
+In the specified bottom-corner region, actual visible-to-visible residual
+50/52/49/168, all where frozen raw differs from frozen screen. No opaque
+client-interior corner mismatch. Chromium outside-shadow/wallpaper
+samples match; remaining antialiasing involves native canvas vs
+multiple opaque DOM paint layers. Firefox wallpaper differs even well
+outside the window. No CSS change or comparison mask. Match backgrounds
+and compare like-for-like composited captures, keeping raw client
+backing evidence separately. Relayed to coordinator and vgtk/Thunar
+owners. Exact report .parity/rebased-placement/thunar-oracle-composition.json.

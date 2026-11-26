@@ -522,7 +522,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// the control that last had keyboard focus in this window, like a GTK window's focus widget.
 		let lastFocused: HTMLElement | null = null;
 		let pointerActivation = false;
-		const focus = (raise = true) => {
+		const frameFocusEnabled = new URLSearchParams(location.search).get('xfwm-frame-focus') === '1';
+		const isFrameTarget = (target: EventTarget | null): boolean =>
+			target instanceof Element && target.closest('.vo-titlebar, .vo-resize, .vo-xfwm-part, .vo-xfwm-side, .vo-window-controls') !== null;
+		const focus = (raise = true, frameActivation = false) => {
 			if(!element.isConnected)return;
 			if(showingDesktop)exitShowingDesktop();
 			unfocusedSince = null;
@@ -557,12 +560,27 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				return;
 			}
 			for(const node of windowsLayer.querySelectorAll('.vo-window'))node.classList.toggle('vo-active', node === element);
-			// keyboard activation (Alt+Tab, taskbar, workspace switch) moves keyboard focus with it,
-			// so keys never reach the window that was active before. A click lets the browser focus.
+			// Keep the shipped focus path unless the parity flag is enabled.
 			const current = document.activeElement;
-			if(!pointerActivation && !(current instanceof Node && element.contains(current))){
-				if(lastFocused?.isConnected && element.contains(lastFocused) && !element.hidden)lastFocused.focus({preventScroll: true});
-				else if(current instanceof HTMLElement && current.closest('.vo-window'))current.blur();
+			const inside = current instanceof Node && element.contains(current);
+			if(!frameFocusEnabled){
+				if(!pointerActivation && !inside){
+					if(lastFocused?.isConnected && element.contains(lastFocused) && !element.hidden)lastFocused.focus({preventScroll: true});
+					else if(current instanceof HTMLElement && current.closest('.vo-window'))current.blur();
+				}
+			}else if(!pointerActivation && (!inside || (frameActivation && isFrameTarget(current)))){
+				// Frame activation restores the client, never a decoration button.
+				if(lastFocused?.isConnected && element.contains(lastFocused) && !element.hidden)
+					lastFocused.focus({preventScroll: true});
+				const restored = document.activeElement;
+				if(!element.contains(restored) || isFrameTarget(restored)){
+					const holder = content.querySelector<HTMLElement>('.vo-gtk-holder');
+					if(holder)holder.focus({preventScroll: true});
+					else if(frameActivation){
+						content.tabIndex = -1;
+						content.focus({preventScroll: true});
+					}else if(current instanceof HTMLElement && current.closest('.vo-window'))current.blur();
+				}
 			}
 			docklike?.refreshAll();
 		};
@@ -773,8 +791,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			handle.addEventListener('pointercancel', stop);
 		};
 		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
-			if(closed || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
-			focus();
+			if(closed || spec.resizable === false || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
+			focus(true, frameFocusEnabled);
 			const {x: startX, y: startY} = point(event);
 			const left = element.offsetLeft;
 			const top = element.offsetTop;
@@ -958,10 +976,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// window raises with raise_on_click, and with a button other than the
 		// first only with raise_with_any_button (clientButtonPress ())
 		element.addEventListener('pointerdown', (event) => {
-			const onFrame = event.target instanceof Element && event.target.closest('.vo-titlebar, .vo-resize, .vo-xfwm-part, .vo-xfwm-side') !== null;
+			const onFrame = isFrameTarget(event.target);
 			const raise = onFrame || (xfwmOption('/general/raise_on_click') && (event.button === 0 || xfwmOption('/general/raise_with_any_button')));
-			pointerActivation = true;
-			try { focus(raise); } finally { pointerActivation = false; }
+			pointerActivation = !frameFocusEnabled || !onFrame;
+			try { focus(raise, frameFocusEnabled && onFrame); } finally { pointerActivation = false; }
+		});
+		// Prevent only the decoration's browser-default focus action.
+		// Client presses still use their natural browser focus.
+		if(frameFocusEnabled)element.addEventListener('mousedown', (event) => {
+			if(isFrameTarget(event.target))event.preventDefault();
 		});
 		// focus follows the pointer without click_to_focus, after focus_delay
 		// (clientEnterNotify (), the focus timeout in events.c)
@@ -1001,7 +1024,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// keyboard focus entering an inactive window activates and raises it. A click already
 		// activated the window on pointerdown, honoring raise_on_click, so it is left alone.
 		element.addEventListener('focusin', (event) => {
-			if(event.target instanceof HTMLElement && event.target !== element)lastFocused = event.target;
+			if(event.target instanceof HTMLElement && event.target !== element && (!frameFocusEnabled || !isFrameTarget(event.target)))lastFocused = event.target;
 			// an app focusing its own input while it opens must not take focus that
 			// focus_new kept on the active window, so keyboard focus goes back there.
 			if(unfocusedSince){
@@ -1098,8 +1121,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(event.timeStamp - lastTitlePress.time <= xfwmOption('/general/double_click_time') && near){
 				lastTitlePress = {time: -Infinity, x: 0, y: 0};
 				event.stopImmediatePropagation();
-				pointerActivation = true;
-				try { focus(); } finally { pointerActivation = false; }
+				if(frameFocusEnabled)focus(true, true);
+				else{
+					pointerActivation = true;
+					try { focus(); } finally { pointerActivation = false; }
+				}
 				switch(xfwmOption('/general/double_click_action')){
 					case 'maximize': toggleMaximize(); break;
 					case 'shade': toggleShade(); break;
