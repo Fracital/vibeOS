@@ -149,6 +149,8 @@ export type WindowEvent = { type: 'added' | 'changed'; window: WindowInfo } | { 
 	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] } |
 	{ type: 'showing-desktop-changed'; showing: boolean };
 export interface WindowList {
+	/** Process-owned WM picker; positive PID, zero on cancellation, negative guest errno. */
+	pickWindow?(signal?:AbortSignal):Promise<number>;
 	list(): readonly WindowInfo[];
 	subscribe(callback: (event: WindowEvent) => void): Unsubscribe;
 	activate(id: string): Promise<void>;

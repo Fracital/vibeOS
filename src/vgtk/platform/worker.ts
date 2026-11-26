@@ -160,6 +160,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		registerProcess:async(id,argv)=>{const pid=await rpc.call<number>('process.register',[id,argv]);processInstances.set(pid,id);return pid;},
 		scopeProcessServices(pid,shared,processEnv){
 			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
+			const pick=processInstances.get(pid)==='taskmanager'&&new URLSearchParams(search).get('taskmanager-identify')==='1'?wm.scopePicking(pid):undefined;
 			const garcon=new GuestGarcon(fs,processEnv);
 			const scopedSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...processEnv,...options?.env}});
 			const launcher:PlatformServices['launcher']={
@@ -171,7 +172,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 				},
 				async openUri(uri){await scopedSpawn(['xfce-open',uri]);},
 			};
-			return {services:{...shared,fs,env:processEnv,garcon,launcher,pty:ptys?.scoped(pid)},dispose:()=>{void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
+			return {services:{...shared,fs,env:processEnv,garcon,launcher,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
 		},
 		unregisterProcess:async(id,pid,code,signal)=>{try{await rpc.call<void>('process.unregister',[id,pid,code,signal]);}finally{await dropTheme(id);}},
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),
