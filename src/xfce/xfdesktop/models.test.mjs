@@ -854,7 +854,25 @@ test('window list defaults to flat workspace headings and honors live xfconf fla
 	assert.deepEqual(buildWindowListMenu(service, { ...settings, show: false }), []);
 });
 
-import { DesktopMenu, menuPopulate } from './menu.ts';
+import { DesktopMenu, menuPopulate, buildMenuCache, fileContextMenu } from './menu.ts';
+
+test('menu cache preserves lookup symbolic metadata for root, nested and file context menu icons', async () => {
+	const services = {
+		icons: {lookup: async name => ({url:'icon:'+name,symbolic:['insert-link','view-sort-ascending','folder','document-open'].includes(name)})},
+		garcon:{load:async()=>({children:[{kind:'menu',name:'Tools',icon:'folder',children:[{kind:'item',entry:{id:'test',name:'Test',icon:'insert-link'}}]}]})},
+		display:{monitors:()=>[],activeMonitor:()=>undefined},
+		windows:{list:()=>[],listWorkspaces:()=>[],getWorkspace:()=>0},
+	};
+	const {cache}=await buildMenuCache(services,{showApps:true,showAppIcons:true,canCycle:false,canPaste:false});
+	assert.equal(cache.root.find(entry=>entry.action==='create-link').symbolic,true);
+	assert.equal(cache.root.find(entry=>entry.action==='arrange').symbolic,true);
+	assert.equal(cache.root.find(entry=>entry.action==='create-folder').symbolic,false);
+	assert.equal(cache.applications[0].symbolic,true);
+	assert.equal(cache.applications[0].children[0].symbolic,true);
+	assert.equal(desktopRootMenu(cache,1,false).find(entry=>entry.action==='arrange').symbolic,true);
+	assert.equal(fileContextMenu([{kind:'regular',directory:true,path:'/Desktop/folder'}],cache,true,false).find(entry=>entry.action==='open').symbolic,true);
+	assert.equal(structuredClone(cache).icons['create-link'].symbolic,true);
+});
 
 test('desktop menu lifecycle matches show and icon setting resets and lazy Garcon loading', async () => {
 	let loads = 0, settingsChanged, garconChanged, disconnected = 0, unsubscribed = 0;

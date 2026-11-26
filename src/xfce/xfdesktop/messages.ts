@@ -20,11 +20,16 @@ export interface DesktopIcon {
 	x: number;
 	y: number;
 }
+export type MenuIcon = { url: string; symbolic: boolean };
+export function menuIconProperties(icon?: MenuIcon | string): { url?: string; symbolic?: boolean } {
+	return typeof icon === 'string' || !icon ? { url: icon } : { url: icon.url, symbolic: icon.symbolic };
+}
 export interface MenuItem {
 	kind: 'item' | 'separator' | 'submenu';
 	label?: string;
 	action?: string;
 	url?: string;
+	symbolic?: boolean;
 	windowIconSaturation?: number;
 	sensitive?: boolean;
 	bold?: boolean;
@@ -53,7 +58,7 @@ export interface MenuCache {
 	root: MenuItem[];
 	applications: MenuItem[];
 	windows: MenuItem[];
-	icons: Record<string, string>;
+	icons: Record<string, MenuIcon>;
 }
 export interface DesktopBackdrop {
 	monitorId: string;

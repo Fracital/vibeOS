@@ -6,11 +6,11 @@
 import type { DesktopEntry, MenuNode, MenuTree, PlatformServices, Garcon, XfconfChannel } from '../../vgtk/platform/index.ts';
 import { buildWindowListMenu, windowListSettings, windowlistPopulate, workspaceGroupProvider, prepareWindowListIcons } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
-import type { DesktopIcon, MenuCache, MenuItem } from './messages.ts';
+import { menuIconProperties, type DesktopIcon, type MenuCache, type MenuIcon, type MenuItem } from './messages.ts';
 
 export const separator = (): MenuItem => ({ kind: 'separator' });
-export const item = (label: string, action: string, url?: string, sensitive = true): MenuItem => ({ kind: 'item', label, action, url, sensitive });
-export const submenu = (label: string, children: MenuItem[], url?: string): MenuItem => ({ kind: 'submenu', label, children, url });
+export const item = (label: string, action: string, icon?: MenuIcon | string, sensitive = true): MenuItem => ({ kind: 'item', label, action, ...menuIconProperties(icon), sensitive });
+export const submenu = (label: string, children: MenuItem[], icon?: MenuIcon | string): MenuItem => ({ kind: 'submenu', label, children, ...menuIconProperties(icon) });
 
 // menu.c: the Garcon tree is lazily loaded, invalidated when hidden,
 // and released when the application is shut down.
@@ -69,7 +69,7 @@ export class DesktopMenu {
 	}
 }
 
-export function menuPopulate(menu: MenuItem[] | null, applications: MenuItem[], show: boolean, icon?: string): MenuItem[] | null {
+export function menuPopulate(menu: MenuItem[] | null, applications: MenuItem[], show: boolean, icon?: MenuIcon | string): MenuItem[] | null {
 	if (!show) return menu;
 	if (menu === null) return applications;
 	menu.push(separator(), submenu('Applications', applications, icon));
@@ -92,10 +92,10 @@ const iconNames = {
 export async function buildMenuCache(
 	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string; windowList?: ReturnType<typeof windowListSettings>; desktopMenu?: DesktopMenu },
 ): Promise<{ cache: MenuCache; applications: Map<string, DesktopEntry>; templates: Map<string, string> }> {
-	const icons: Record<string, string> = {};
+	const icons: Record<string, MenuIcon> = {};
 	await Promise.all(Object.entries(iconNames).map(async ([key, name]) => {
 		const icon = await services.icons.lookup(name, 16);
-		if (icon) icons[key] = icon.url;
+		if (icon) icons[key] = { url: icon.url, symbolic: icon.symbolic };
 	}));
 	const applications = new Map<string, DesktopEntry>();
 	const convert = async (nodes: MenuNode[]): Promise<MenuItem[]> => {
@@ -105,16 +105,16 @@ export async function buildMenuCache(
 				case 'separator': result.push(separator()); break;
 				case 'menu': {
 					const children = await convert(node.children);
-					const url = options.showAppIcons && node.icon ? (await services.icons.lookup(node.icon, 16))?.url : undefined;
-					if (children.length) result.push(submenu(node.name, children, url));
+					const icon = options.showAppIcons && node.icon ? await services.icons.lookup(node.icon, 16) : undefined;
+					if (children.length) result.push(submenu(node.name, children, icon));
 					break;
 				}
 				case 'item': {
 					const entry = node.entry;
 					const key = entry.id;
 					applications.set(key, entry);
-					const url = options.showAppIcons && entry.icon ? (await services.icons.lookup(entry.icon, 16))?.url : undefined;
-					result.push(item(entry.name, 'application:' + key, url));
+					const icon = options.showAppIcons && entry.icon ? await services.icons.lookup(entry.icon, 16) : undefined;
+					result.push(item(entry.name, 'application:' + key, icon));
 					break;
 				}
 			}
@@ -143,14 +143,14 @@ export async function buildMenuCache(
 			if (templates.size >= 1024) break;
 			const dot = file.name.lastIndexOf('.');
 			const label = dot > 0 ? file.name.slice(0, dot) : file.name;
-			const url = (await services.icons.lookup(file.info.directory ? 'folder' : file.info.mimeType?.replace('/', '-') ?? 'text-x-generic', 16))?.url;
+			const icon = await services.icons.lookup(file.info.directory ? 'folder' : file.info.mimeType?.replace('/', '-') ?? 'text-x-generic', 16);
 			if (file.info.directory) {
 				const children = await scanTemplates(file.path, depth + 1);
-				if (children.length) result.push(submenu(label, children, url));
+				if (children.length) result.push(submenu(label, children, icon));
 			} else {
 				const action = 'template:' + file.path;
 				templates.set(action, file.path);
-				result.push(item(label, action, url));
+				result.push(item(label, action, icon));
 			}
 		}
 		return result;

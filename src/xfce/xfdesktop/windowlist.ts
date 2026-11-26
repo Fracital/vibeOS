@@ -4,7 +4,7 @@
 import type { WindowList, WindowInfo, WorkspaceInfo, WorkspaceGroupInfo, WorkspaceGroups } from '../../vgtk/platform/types.ts';
 import type { PlatformServices, XfconfChannel } from '../../vgtk/platform/index.ts';
 import { stackedWindows, type WindowStateProvider } from './window-state.ts';
-import type { MenuItem } from './messages.ts';
+import { menuIconProperties, type MenuItem, type MenuIcon } from './messages.ts';
 import { decodePixbufPng } from '../../vgtk/theme/pixbufPaint.ts';
 import { scalePixbuf, saturateAndPixelate } from '../../vgtk/theme/pixops.ts';
 import { encodePixbufPng } from '../../vgtk/theme/pixbufPng.ts';
@@ -119,7 +119,7 @@ export function buildWindowListMenu(
 	settings: Settings,
 	provider?: WindowStateProvider,
 	groups?: WorkspaceGroups,
-	icons?: { add?: string; remove?: string },
+	icons?: { add?: MenuIcon | string; remove?: MenuIcon | string },
 ): MenuItem[] {
 	if (!settings.show) return [];
 	const menu: MenuItem[] = [];
@@ -176,12 +176,12 @@ export function buildWindowListMenu(
 			if (group.canCreate || canRemove) menu.push({ kind: 'separator' });
 			if (group.canCreate) menu.push({
 				kind: 'item', label: 'Add Workspace', action: 'workspace-add:' + encodeURIComponent(group.id),
-				url: settings.icons ? icons?.add : undefined,
+				...menuIconProperties(settings.icons ? icons?.add : undefined),
 			});
 			if (canRemove && last) menu.push({
 				kind: 'item', label: last.name ? 'Remove Workspace "' + last.name + '"' : 'Remove Workspace ' + groupWorkspaces.length,
 				action: 'workspace-remove:' + encodeURIComponent(group.id) + ':' + last.id,
-				sensitive: groupWorkspaces.length > 1, url: settings.icons ? icons?.remove : undefined,
+				sensitive: groupWorkspaces.length > 1, ...menuIconProperties(settings.icons ? icons?.remove : undefined),
 			});
 		}
 	}

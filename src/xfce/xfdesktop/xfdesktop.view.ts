@@ -589,7 +589,7 @@ export class XfdesktopView implements ViewProgram {
 					menu.append(new GtkSeparator({ visible: true }));
 					continue;
 				}
-				const properties = { label: entry.label ?? '', visible: true, sensitive: entry.sensitive !== false, src: entry.url };
+				const properties = { label: entry.label ?? '', visible: true, sensitive: entry.sensitive !== false, src: entry.url, symbolic: entry.symbolic };
 				const widget = entry.url ? new GtkImageMenuItem(properties) : new GtkMenuItem(properties);
 				const label = widget.getChild();
 				if (label) {
