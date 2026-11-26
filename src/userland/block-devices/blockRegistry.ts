@@ -71,7 +71,8 @@ export class BlockRegistry {
 	private readonly drivers = new Map<string, FilesystemDriver>();
 	private readonly mounts = new Map<string, MountInfo>();
 	private readonly pending = new Set<string>();
-	private readonly opens = new Map<string, number>();
+	private readonly opens = new Set<{ info: BlockInfo; exclusive: boolean }>();
+	private readonly mountOpens = new Map<string, number>();
 	private readonly listeners = new Set<() => void>();
 
 	subscribe(listener: () => void): () => void {
@@ -99,25 +100,55 @@ export class BlockRegistry {
 		return device;
 	}
 
-	acquire(path: string): { device: BlockDevice; release: () => void } {
-		const device = this.get(path);
-		if (this.pending.has(path)) throw fsError('EBUSY', 'open', path);
-		this.opens.set(path, (this.opens.get(path) ?? 0) + 1);
-		let released = false;
-		return {
-			device,
-			release: () => {
-				if (released) return;
-				released = true;
-				const count = this.opens.get(path)! - 1;
-				if (count) this.opens.set(path, count);
-				else this.opens.delete(path);
-			},
+	// Raw block opens and maintenance use leases, never a bare get() view.
+	// Exclusive maintenance reserves the entire byte interval, including
+	// overlapping parent/child views, while unrelated partitions remain usable.
+	acquire(path: string, options: { exclusive?: boolean; readOnly?: boolean } = {}): { device: BlockDevice; release: () => void } {
+		const raw = this.get(path);
+		const exclusive = !!options.exclusive;
+		if (this.conflicts(raw.info, exclusive)) throw fsError('EBUSY', 'open', path);
+		const lease = { info: raw.info, exclusive };
+		this.opens.add(lease);
+		const live = (): void => {
+			if (!this.opens.has(lease)) throw fsError('EBADF', 'block lease', path);
 		};
+		const readOnly = raw.info.readOnly || !!options.readOnly;
+		const device: BlockDevice = {
+			info: readOnly ? Object.freeze({ ...raw.info, readOnly: true }) : raw.info,
+			read: async (offset, length) => { live(); return raw.read(offset, length); },
+			write: async (offset, bytes) => {
+				live();
+				if (readOnly) throw fsError('EROFS', 'write', path);
+				return raw.write(offset, bytes);
+			},
+			flush: async () => { live(); return raw.flush(); },
+		};
+		return { device, release: () => { this.opens.delete(lease); } };
+	}
+
+	acquireExclusive(path: string, readOnly = false): ReturnType<BlockRegistry['acquire']> {
+		return this.acquire(path, { exclusive: true, readOnly });
+	}
+
+	private overlaps(a: BlockInfo, b: BlockInfo): boolean {
+		return (a.parent ?? a.path) === (b.parent ?? b.path) &&
+			(a.path === b.path || (a.offset < b.offset + b.size && b.offset < a.offset + a.size));
+	}
+
+	private conflicts(info: BlockInfo, exclusive: boolean): boolean {
+		for (const path of this.pending) {
+			const pending = this.devices.get(path);
+			if (pending && this.overlaps(info, pending.info)) return true;
+		}
+		for (const mount of this.mounts.values())
+			if (this.overlaps(info, this.get(mount.source).info)) return true;
+		for (const open of this.opens)
+			if ((exclusive || open.exclusive) && this.overlaps(info, open.info)) return true;
+		return false;
 	}
 
 	private busy(path: string): boolean {
-		return this.opens.has(path) || this.pending.has(path) || [...this.mounts.values()].some((mount) => mount.source === path);
+		return this.conflicts(this.get(path).info, true);
 	}
 
 	attachLoop(backing: BlockBacking, options: { number?: number; offset?: number; size?: number; sectorSize?: number; readOnly?: boolean } = {}): BlockInfo {
@@ -244,18 +275,43 @@ export class BlockRegistry {
 		}
 	}
 
+	// Resolve by longest mountpoint. The kernel must hold this lease for each
+	// in-flight path operation and until every mounted file handle is closed.
+	acquireMount(path: string): { mount: MountInfo; relativePath: string; release: () => void } | undefined {
+		path = normalizePath(path);
+		const mount = this.listMounts().filter((entry) => entry.target === '/' || path === entry.target ||
+			path.startsWith(entry.target + '/')).sort((a, b) => b.target.length - a.target.length)[0];
+		if (!mount) return undefined;
+		if (this.pending.has(mount.target)) throw fsError('EBUSY', 'mount lookup', path);
+		this.mountOpens.set(mount.target, (this.mountOpens.get(mount.target) ?? 0) + 1);
+		let released = false;
+		return {
+			mount,
+			relativePath: mount.target === '/' ? path : path.slice(mount.target.length) || '/',
+			release: () => {
+				if (released) return;
+				released = true;
+				const count = this.mountOpens.get(mount.target)! - 1;
+				if (count) this.mountOpens.set(mount.target, count);
+				else this.mountOpens.delete(mount.target);
+			},
+		};
+	}
+
 	async unmount(target: string): Promise<void> {
 		target = normalizePath(target);
 		const mount = this.mounts.get(target);
 		if (!mount) throw fsError('EINVAL', 'umount', target);
-		if (this.pending.has(target)) throw fsError('EBUSY', 'umount', target);
+		if (this.pending.has(target) || this.mountOpens.has(target) || this.listMounts().some((entry) =>
+			entry.target !== target && (target === '/' || entry.target.startsWith(target + '/'))))
+			throw fsError('EBUSY', 'umount', target);
 		this.pending.add(target);
 		this.pending.add(mount.source);
 		try {
 			await mount.filesystem.close();
-			await this.get(mount.source).flush();
 			this.mounts.delete(target);
 			this.changed();
+			await this.get(mount.source).flush();
 		} finally {
 			this.pending.delete(target);
 			this.pending.delete(mount.source);

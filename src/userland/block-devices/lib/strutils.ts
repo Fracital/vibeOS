@@ -1,5 +1,5 @@
 // util-linux 2.41.5 lib/strutils.c, get_exp and size_to_human_string.
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// Upstream public domain; authors Karel Zak and Davidlohr Bueso (2010).
 // C locale, SIZE_SUFFIX_1LETTER case used by lsblk.
 const get_exp = (n: bigint): number => {
 	let shft = 10;

@@ -8,8 +8,10 @@ export const probePartitionTable = async (device: BlockDevice): Promise<Partitio
 	await probe_gpt_pt(device) ?? await probe_dos_pt(device) ?? await probe_pmbr_pt(device);
 
 export const rescanPartitions = async (registry: BlockRegistry, path: string): Promise<PartitionTable | null> => {
-	const device = registry.get(path);
-	const table = await probePartitionTable(device);
+	const lease = registry.acquireExclusive(path, true);
+	const device = lease.device;
+	let table: PartitionTable | null;
+	try { table = await probePartitionTable(device); } finally { lease.release(); }
 	// Linux exposes an extended container as a tiny device, not a writable
 	// overlapping view of all logical partitions. Preserve full geometry in
 	// the probe table for sfdisk/fdisk.

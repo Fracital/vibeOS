@@ -74,3 +74,40 @@ test('pending detach blocks new opens', async () => {
 	complete();
 	await detach;
 });
+
+test('exclusive maintenance locks overlapping views, not independent partitions', async () => {
+	const registry = new BlockRegistry();
+	const disk = registry.attachLoop(image());
+	registry.setPartitions(disk.path, [{number:1,offset:512,size:1024},{number:2,offset:2048,size:1024}]);
+	const one = registry.acquireExclusive('/dev/loop0p1');
+	assert.throws(() => registry.acquire(disk.path), {code:'EBUSY'});
+	assert.throws(() => registry.acquire('/dev/loop0p1'), {code:'EBUSY'});
+	const two = registry.acquireExclusive('/dev/loop0p2', true);
+	await assert.rejects(two.device.write(0, Uint8Array.of(1)), {code:'EROFS'});
+	two.release();
+	one.release();
+	await assert.rejects(one.device.read(0, 1), {code:'EBADF'});
+	const raw = registry.acquire(disk.path);
+	assert.throws(() => registry.acquireExclusive('/dev/loop0p1'), {code:'EBUSY'});
+	raw.release();
+});
+
+test('mount locks overlapping device views and open mounted paths', async () => {
+	const registry = new BlockRegistry();
+	const disk = registry.attachLoop(image());
+	registry.setPartitions(disk.path, [{number:1,offset:512,size:1024},{number:2,offset:2048,size:1024}]);
+	registry.registerDriver({type:'test',mount:async () => ({close:async () => {}})});
+	await registry.mount('/dev/loop0p1','/mnt','test');
+	assert.throws(() => registry.acquire(disk.path), {code:'EBUSY'});
+	await assert.rejects(registry.mount(disk.path,'/other','test'), {code:'EBUSY'});
+	await registry.mount('/dev/loop0p2','/mnt/nested','test');
+	const open = registry.acquireMount('/mnt/nested/dir/file');
+	assert.equal(open.relativePath,'/dir/file');
+	assert.equal(open.mount.source,'/dev/loop0p2');
+	assert.equal(registry.acquireMount('/mnt2'),undefined);
+	await assert.rejects(registry.unmount('/mnt/nested'), {code:'EBUSY'});
+	await assert.rejects(registry.unmount('/mnt'), {code:'EBUSY'});
+	open.release();
+	await registry.unmount('/mnt/nested');
+	await registry.unmount('/mnt');
+});
