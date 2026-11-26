@@ -131,3 +131,14 @@ stroke, operators and complete image-context/adapter remain open.
 - First browser attempt timed out because the private fixture server
   omitted auxiliary test modules. Corrected the allowlist; all four
   browser cells passed on retry.
+
+## Stage 1i: remaining Cairo blend operators
+
+- Pixman float combiner port: SATURATE, COLOR_DODGE, COLOR_BURN,
+  SOFT_LIGHT, HSL_HUE, HSL_SATURATION, HSL_COLOR, HSL_LUMINOSITY.
+- Explicit binary32 evaluation and native UN8/UN16 conversion.
+- Public Pixman composite oracle: 16384 premultiplied source and
+  destination pairs, each operator with and without A8 masking.
+  Node and four browser DPR cells pass 1310720 exact pixel words.
+- This completes the Cairo-exposed scalar operator set. Image
+  compositor coverage, source filters and adapter remain separate.
