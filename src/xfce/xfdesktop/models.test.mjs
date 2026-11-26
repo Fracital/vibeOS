@@ -460,6 +460,7 @@ test('native desktop worker starts, updates files, routes actions and persists m
 	const monitor = { id: 'viewport', x: 0, y: 0, width: 1000, height: 700, scale: 1, primary: true, workarea: { x: 0, y: 28, width: 1000, height: 672 } };
 	const missing = path => Object.assign(Error('ENOENT: ' + path), { code: 'ENOENT' });
 	files.set(desktop + '/note.txt', new Uint8Array([1]));
+	files.set(desktop + '/launch.desktop', new TextEncoder().encode('[Desktop Entry]\nName=Launcher\nPath=/opt/test\n'));
 	files.set('/home/dev/Templates/letter.txt', new Uint8Array([9, 8, 7]));
 	let signal = 0;
 	const channel = {
@@ -472,7 +473,7 @@ test('native desktop worker starts, updates files, routes actions and persists m
 	const fs = {
 		readFile: async path => { if (!files.has(path)) throw missing(path); return files.get(path); },
 		readDir: async path => [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')).map(p => p.slice(path.length + 1)),
-		stat: async path => { if (!files.has(path)) throw missing(path); return { directory: false, size: files.get(path).length, mtime: 0, mimeType: 'text/plain' }; },
+		stat: async path => { if (!files.has(path)) throw missing(path); return { directory: false, size: files.get(path).length, mtime: 0, mimeType: path.endsWith('.desktop') ? 'application/x-desktop' : 'text/plain' }; },
 		mkdir: async () => {},
 		writeFile: async (path, bytes) => { files.set(path, bytes); watches.get(desktop)?.(); },
 		writeFileAtomic: async (path, bytes) => files.set(path, bytes),
@@ -514,6 +515,14 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'letter 1.txt');
 		await action('open', [desktop + '/note.txt']);
 		assert.ok(calls.some(call => call[3] === 'LaunchFiles'));
+		await action('open', [desktop + '/launch.desktop']);
+		assert.deepEqual(calls.findLast(call => call[3] === 'Execute')[5], ['/opt/test', 'file:///home/dev/Desktop/launch.desktop', [], 'Broadway', '_TIME42']);
+		await action('open-with', [desktop + '/note.txt']);
+		assert.deepEqual(calls.findLast(call => call[3] === 'DisplayApplicationChooserDialog')[5], ['file:///home/dev/Desktop/note.txt',true,false,'Broadway','_TIME42']);
+		await action('default-app', [desktop + '/note.txt']);
+		assert.deepEqual(calls.findLast(call => call[3] === 'DisplayApplicationChooserDialog')[5], ['file:///home/dev/Desktop/note.txt',true,true,'Broadway','_TIME42']);
+		await worker.receive({ type:'desktop-drop', payload:{ ids:[], uris:['file:///tmp/input.txt'], targetId:desktop+'/launch.desktop', monitorId:monitor.id, row:0,col:0, action:'copy',time:42 } });
+		assert.deepEqual(calls.findLast(call => call[3] === 'Execute')[5], ['file:///home/dev/Desktop','file:///home/dev/Desktop/launch.desktop',['file:///tmp/input.txt'],'Broadway','_TIME42']);
 		await action('open', ['trash:///']);
 		assert.ok(calls.some(call => call[3] === 'DisplayTrash'));
 		await action('application:terminal');

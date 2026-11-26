@@ -405,7 +405,7 @@ export class XfdesktopFileUtils {
 	) {}
 
 	private startupId(eventTime: number): string {
-		return '_TIME' + eventTime;
+		return '_TIME' + (Math.trunc(eventTime) | 0);
 	}
 
 	private async callFileManager(method: string, signature: string, args: unknown[]): Promise<void> {
@@ -480,11 +480,11 @@ export class XfdesktopFileUtils {
 		await this.callFileManager('LaunchFiles', 'sasss', [parentPath(file), [fileUri(file)], this.displayName, this.startupId(eventTime)]);
 	}
 
-	async execute(file: string, workingDirectory: string, files: readonly string[], eventTime: number): Promise<void> {
+	async execute(file: string, workingDirectory: string | null, files: readonly string[], eventTime: number, fallbackDirectory = ''): Promise<void> {
 		const uri = fileUri(file);
 		try {
 			await this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, 'Execute', 'ssasss',
-				[fileUri(workingDirectory), uri, fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
+				[workingDirectory === null ? fallbackDirectory : fileUri(workingDirectory), uri, fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
 		} catch (error) {
 			throw new FileOperationError('Launch Error', 'Failed to run "' + basename(uri) + '"', errorMessage(error));
 		}
@@ -498,8 +498,8 @@ export class XfdesktopFileUtils {
 		}
 	}
 
-	async displayAppChooserDialog(file: string, open: boolean, eventTime: number): Promise<void> {
-		await this.callFileManager('DisplayApplicationChooserDialog', 'sbbss', [fileUri(file), open, !open, this.displayName, this.startupId(eventTime)]);
+	async displayAppChooserDialog(file: string, open: boolean, eventTime: number, preselectDefault = false): Promise<void> {
+		await this.callFileManager('DisplayApplicationChooserDialog', 'sbbss', [fileUri(file), open, preselectDefault, this.displayName, this.startupId(eventTime)]);
 	}
 
 	async transferFiles(action: DragAction, sourceFiles: readonly string[], targetFiles: readonly string[], eventTime: number): Promise<void> {

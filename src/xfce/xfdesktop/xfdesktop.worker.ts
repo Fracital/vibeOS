@@ -12,12 +12,13 @@ import { buildPropertyPrefix } from './backdrop/xfdesktop-backdrop-manager.ts';
 import { XfdesktopFileIconModel } from './file-icons/xfdesktop-file-icon-model.ts';
 import { XfdesktopFileIconModelFilter, type FileIcon } from './file-icons/xfdesktop-file-icon-model-filter.ts';
 import type { DesktopFileIcon } from './file-icons/xfdesktop-file-icon.ts';
+import { readDesktopRc } from './file-icons/xfdesktop-regular-file-icon.ts';
 import { XfdesktopWindowIconModel } from './xfdesktop-window-icon-model.ts';
 import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
-import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu, activateWindowListItem, workspaceGroupProvider, workspaceActionTarget, workspaceRemovalPrompt } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -109,7 +110,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.channel = this.services.xfconf.channel('xfce4-desktop');
 		this.desktopMenu = new DesktopMenu(this.services.garcon, () => this.queueMenu());
 		this.windowListMenu = new WindowListMenu(() => this.queueMenu());
-		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, '');
+		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, 'Broadway');
 		this.windowModel = new XfdesktopWindowIconModel(this.services.windows, () => {
 			this.queueRefresh();
 			this.queueMenu();
@@ -408,14 +409,33 @@ export class XfdesktopWorker implements WorkerProgram {
 		});
 	}
 
+	private isExecutableIcon(icon: DesktopFileIcon): boolean {
+		return !!icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable },
+			(a, b) => this.mime.isA(a, b), type => this.mime.canonical(type));
+	}
+
+	private async executionFallback(icon: DesktopFileIcon): Promise<string> {
+		// xfdesktop_file_utils_execute(NULL, file, ...): a desktop entry's
+		// Path is a native path, not a URI. Otherwise use the guest desktop dir.
+		if (icon.info && isDesktopFile({name: icon.path, mimeType: icon.info.mimeType}, type => this.mime.canonical(type))) {
+			try {
+				const env = this.services.env;
+				const locale = env.LC_ALL || env.LC_MESSAGES || env.LANG || 'C';
+				const path = readDesktopRc(await this.services.fs.readFile(icon.path), locale, env.LANGUAGE).get('Path');
+				if (path) return path;
+			} catch { /* no readable Path; use the desktop directory */ }
+		}
+		return this.folder;
+	}
+
 	private async activate(ids: string[], time: number): Promise<void> {
 		const files = this.selectedFiles(ids);
 		const folders = files.filter(icon => icon.directory && icon.path !== 'trash:///').map(icon => icon.path);
 		if (files.some(icon => icon.path === 'trash:///')) await this.fileUtils.displayTrash(time);
 		if (folders.length) await this.fileUtils.openFolders(folders, time);
 		for (const icon of files.filter(icon => !icon.directory)) {
-			if (icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable }, (a, b) => this.mime.isA(a, b), type => this.mime.canonical(type))) {
-				await this.fileUtils.execute(icon.path, this.folder, [], time);
+			if (this.isExecutableIcon(icon)) {
+				await this.fileUtils.execute(icon.path, null, [], time, await this.executionFallback(icon));
 			} else await this.fileUtils.launch(icon.path, time);
 		}
 		for (const id of ids) if (this.windowModel.getWindow(id)) await this.windowManager.activate(id);
@@ -551,7 +571,7 @@ export class XfdesktopWorker implements WorkerProgram {
 			case 'properties': await this.fileUtils.showPropertiesDialog(paths, time); break;
 			case 'open-with':
 			case 'default-app':
-				if (paths[0]) await this.fileUtils.displayAppChooserDialog(paths[0], intent.action === 'open-with', time);
+				if (paths.length === 1) await this.fileUtils.displayAppChooserDialog(paths[0], true, time, intent.action === 'default-app');
 				break;
 			case 'cut':
 			case 'copy':
@@ -576,6 +596,13 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (target?.path === 'trash:///') {
 			await this.fileUtils.trashFiles(sources.length ? sources : external, intent.time);
 			return;
+		}
+		if (target && !target.directory && this.isExecutableIcon(target)) {
+			const droppedFiles = sources.length ? sources : external;
+			if (droppedFiles.length && !droppedFiles.includes(target.path)) {
+				await this.fileUtils.execute(target.path, this.folder, droppedFiles, intent.time);
+				return;
+			}
 		}
 		if (target?.directory && !sources.includes(target.path)) {
 			const transfer = buildTransferFileLists(intent.action, sources.length ? sources : external, target.path);
