@@ -66,6 +66,27 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 	const theme=new ThemeEngine(themeSource,guestThemeRoots(env));
 	const liveTheme=new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot]),name=>icons.setTheme(name),icons,(env.LC_ALL||env.LC_CTYPE||env.LANG||'').split('.')[0].replace(/_/g,'-'));
 	cleanups.push(()=>liveTheme.dispose());
+	// Keep a separate LiveTheme per controller, and do not replace the
+	// global stylesheet when one process changes its dark preference.
+	const processThemes=new Map<string,{scope:string;theme:LiveTheme}>();
+	const processPreferences=new Map<string,boolean>();
+	const processInstances=new Map<number,string>();
+	let nextTheme=1;
+	const processTheme=(id:string,preferDark=processPreferences.get(id)??false)=>{
+		let entry=processThemes.get(id);
+		if(!entry){
+			const scope='vgtk-process-'+nextTheme++;
+			entry={scope,theme:new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot,scope]),()=>{},icons,(env.LC_ALL||env.LC_CTYPE||env.LANG||'').split('.')[0].replace(/_/g,'-'),{scope,preferDark})};
+			processThemes.set(id,entry);
+		}
+		return entry;
+	};
+	const dropTheme=async(id:string)=>{
+		const entry=processThemes.get(id);if(!entry)return;
+		processThemes.delete(id);entry.theme.dispose();await rpc.call('theme.remove',[entry.scope]);
+	};
+	cleanups.push(()=>{for(const entry of processThemes.values())entry.theme.dispose();processThemes.clear();});
+
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
 		// A PID-returning guest launch requires the kernel registration seam.
@@ -128,7 +149,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 	};
 	runtime=new NativePortRuntime(registry,search,{
 		services,desktopEnvironment,connectDBus,readDBusBody:readBody,
-		registerProcess:(id,argv)=>rpc.call<number>('process.register',[id,argv]),
+		registerProcess:async(id,argv)=>{const pid=await rpc.call<number>('process.register',[id,argv]);processInstances.set(pid,id);return pid;},
 		scopeProcessServices(pid,shared,processEnv){
 			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
 			const garcon=new GuestGarcon(fs,processEnv);
@@ -142,9 +163,9 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 				},
 				async openUri(uri){await scopedSpawn(['xfce-open',uri]);},
 			};
-			return {services:{...shared,fs,env:processEnv,garcon,launcher},dispose:()=>{garcon.dispose();fs.dispose();}};
+			return {services:{...shared,fs,env:processEnv,garcon,launcher},dispose:()=>{garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
 		},
-		unregisterProcess:(id,pid,code,signal)=>rpc.call<void>('process.unregister',[id,pid,code,signal]),
+		unregisterProcess:async(id,pid,code,signal)=>{try{await rpc.call<void>('process.unregister',[id,pid,code,signal]);}finally{await dropTheme(id);}},
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),
 		async listenNativeIce(path,accept){
 			const {port1,port2}=new MessageChannel();
@@ -160,8 +181,16 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
 		},
-		async openView(id,options,portId){await liveTheme.ensure();return rpc.call<string|undefined>('view.open',[id,options,portId]);},
-		closeView:id=>rpc.call('view.close',[id]),
+		async openView(id,options,portId){
+			await liveTheme.ensure(); // global fallback and shared icon theme
+			if(options?.preferDark!==undefined)processPreferences.set(id,options.preferDark);
+			const entry=processTheme(id,options?.preferDark);
+			if(options?.preferDark!==undefined)await entry.theme.setPreferDark(options.preferDark);
+			else await entry.theme.ensure();
+			return rpc.call<string|undefined>('view.open',[id,options,portId,entry.scope]);
+		},
+		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();await processTheme(id,value).theme.setPreferDark(value);},
+		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{await dropTheme(id);}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});
 });

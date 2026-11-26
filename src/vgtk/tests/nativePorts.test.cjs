@@ -355,3 +355,18 @@ test('native CLI services retain only the actual invocation environment',async()
 	const io={pid:42,argv:['fastfetch'],env:{LANG:'C'}};
 	assert.deepEqual(await runtime.runCli(io),{code:0});assert.deepEqual(scoped,io.env);await runtime.dispose();
 });
+
+test('native process dark preference forwarded by instance identity',async()=>{
+	const seen=[],hosts=[];
+	const {runtime,adapter}=fixture([descriptor('appfinder',async(host,ctx)=>{
+		hosts.push(host);await host.setPreferDark(true);await host.openView({preferDark:true});
+		return {dispose(){},receive:()=>host.setPreferDark(false)};
+	},{startup:'on-demand',instancePolicy:'per-launch'})],'?native-appfinder=1');
+	adapter.setPreferDark=async(id,value)=>{seen.push(['theme',id,value]);};
+	adapter.openView=async(id,options)=>{seen.push(['view',id,options.preferDark]);};
+	const first=await runtime.launchInstance(['appfinder']);const second=await runtime.launchInstance(['appfinder']);
+	await runtime.receive(first.instanceId,{type:'light'});
+	assert.deepEqual(seen,[['theme',first.instanceId,true],['view',first.instanceId,true],['theme',second.instanceId,true],['view',second.instanceId,true],['theme',first.instanceId,false]]);
+	await runtime.dispose();
+	await assert.rejects(hosts[0].setPreferDark(true),/Native port is stopped/);
+});

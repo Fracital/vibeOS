@@ -18,6 +18,8 @@ interface Context {
 export interface WorkerContext extends Context { services: PlatformServices }
 export interface ViewContext extends Context {
 	root: HTMLElement;
+	/** Scope of the owning GTK process, for explicitly detached surfaces. */
+	themeScope?:string;
 	display?: DisplayHost;
 	keyboardGrab?: DesktopKeyboardGrab;
 	// Real WM child frame. A persistent parent remains mounted on child close.
