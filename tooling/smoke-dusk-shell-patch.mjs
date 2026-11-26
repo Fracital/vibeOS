@@ -2,10 +2,20 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
+import vm from 'node:vm';
 import {BIND} from './readline/bind.mjs';
 import {patchDuskShell} from './patch-dusk-shell.mjs';
 import {patchDuskBackend} from './patch-dusk-backend.mjs';
 const src = patchDuskShell(patchDuskBackend(readFileSync(new URL('../node_modules/@nightnetwork/dusk/lib/duskjs.js', import.meta.url), 'utf8')).patched).patched;
+// Check the staged executable's real interactive loop. A bare command
+// must reach runOnce, not the pre-dispatch legacy REPL interception.
+const shellMarker = 'const dshBinarySource = ';
+const shellStart = src.indexOf(shellMarker) + shellMarker.length;
+const shellEnd = src.indexOf(';\n', shellStart);
+const shell = vm.runInNewContext(src.slice(shellStart,shellEnd),Object.create(null));
+assert.ok(!shell.includes('if(script==="node")'));
+assert.ok(!shell.includes('await runNodeRepl(stdout,stderr,readLine)'));
+assert.ok(shell.includes('try{exitCode=await runOnce(bash,script,"")}'));
 const from = src.indexOf('class LineDiscipline {');
 const to = src.indexOf('const createPtyManager =', from);
 assert.ok(from >= 0 && to > from);

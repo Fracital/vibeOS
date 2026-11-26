@@ -15,7 +15,7 @@ import { BASH_HISTORY } from './readline/bash-history.mjs';
 import { BIND } from './readline/bind.mjs';
 import { BASH_BIND } from './readline/bash-bind.mjs';
 
-export const SHELL_PATCH_REVISION = 'dusk-line-editing-readline-v4';
+export const SHELL_PATCH_REVISION = 'dusk-line-editing-readline-v5';
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const once = (text, anchor, replacement, name) => {
 	if (text.split(anchor).length !== 2)
@@ -326,6 +326,11 @@ const patchShellBinary = (source) => {
 	let shell = vm.runInNewContext(literal, Object.create(null), { timeout: 1000 });
 	if (typeof shell !== 'string') throw Error('Dusk shell patch: not a string');
 	shell = once(shell, 'stdout.write("dsh$ ");', 'prompt();', 'prompt');
+	// Dusk's interactive loop intercepts a bare node line before runOnce,
+	// bypassing the PATH resolver and job-control IPC completely. Delete
+	// that legacy shortcut: all executable invocations use the same shell
+	// dispatcher, including aliases, functions and registered foregrounds.
+	shell = once(shell, 'if(script==="node"){try{await runNodeRepl(stdout,stderr,readLine)}catch(e){stderr.write("node: "+String(e)+`\n`)}continue}', '', 'legacy in-shell REPL shortcut');
 	shell = once(shell, '},exitCode=0;for(;;){prompt();',
 		'},exitCode=0;' + HISTORY_TOKENIZE + HISTORY_EXPAND + BIND + BASH_HISTORY + BASH_BIND + 'for(;;){prompt();', 'interactive loop');
 	shell = once(shell, 'if(script.length!==0){if(script==="exit"||script==="quit")',
