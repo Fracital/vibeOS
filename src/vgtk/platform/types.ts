@@ -117,6 +117,19 @@ export interface GuestPtyService {
 	spawn(argv:readonly string[],options:GuestPtyOptions,handlers:GuestPtyHandlers):Promise<GuestPty>;
 }
 export interface WorkspaceInfo { id: number; name: string }
+export interface WorkspaceGroupInfo {
+	readonly id:string;
+	readonly workspaceIds:readonly number[];
+	readonly activeWorkspace:number|null;
+	readonly canCreate:boolean;
+	readonly removableWorkspaceIds:readonly number[];
+}
+export interface WorkspaceGroups {
+	listGroups():readonly WorkspaceGroupInfo[];
+	createWorkspace(groupId:string):Promise<void>;
+	removeWorkspace(groupId:string,workspaceId:number):Promise<void>;
+	subscribe(callback:()=>void):Unsubscribe;
+}
 export type WindowEvent = { type: 'added' | 'changed'; window: WindowInfo } | { type: 'removed'; id: string } |
 	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] } |
 	{ type: 'showing-desktop-changed'; showing: boolean };
