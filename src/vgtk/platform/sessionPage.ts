@@ -2,7 +2,6 @@
 // and uses the real desktop window manager. Worker models remain off-page.
 import { getWmHost } from '../../dom/wmHost';
 import {dispatchSessionAction} from '../../dom/nativeLaunchRouting';
-import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
@@ -533,7 +532,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			const provider=getWindowStateProvider();
 			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
-			await rpc.call('initialize',[{...value.env},snapshot,{XDG_DATA_DIRS:nativeDataDirs},Boolean(wm&&getDesktop()),!!value.pty]);
+			await rpc.call('initialize',[{...value.env},snapshot,{},Boolean(wm&&getDesktop()),!!value.pty]);
 		},
 		async startService(id){
 			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);
