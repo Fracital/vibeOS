@@ -1,4 +1,5 @@
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
+import {launchPreferredApplication} from './nativeLaunchRouting';
 import { bindBlockLease, blockSnapshot, installSessionBlockRegistry, sessionSystemBusContext, type BlockDevice, type SessionBlockRegistry, type SessionSystemBusProviders } from './nativeBlock';
 import { cancelPythonProcess } from './pythonStream';
 import { clearProcessSignals, dispatchProcessSignal } from './processSignalDisposition';
@@ -753,7 +754,7 @@ const openCommand = (kernel: VibeKernel, name: string) => async ({ args, cwd }: 
 		try {
 			const session = await startNativeSession();
 			const dir = under(directory, NATIVE_HOME) || under(directory, NATIVE_TMP) ? directory : NATIVE_HOME;
-			session.spawn(argv, { cwd: dir, nativeOnly: true });
+			await launchPreferredApplication(session,argv,dir);
 			return null;
 		} catch (error) {
 			return name + ': ' + argv[0] + ': ' + errorText(error) + '\n';

@@ -1,6 +1,7 @@
 // Page endpoint of the native shell. Only this endpoint constructs widgets
 // and uses the real desktop window manager. Worker models remain off-page.
 import { getWmHost } from '../../dom/wmHost';
+import {dispatchSessionAction} from '../../dom/nativeLaunchRouting';
 import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
@@ -521,9 +522,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);
 			if(id==='session'&&started&&!detachActions){
 				if(!actionsModule)throw Error('Native session page action adapter is missing');
-				detachActions=actionsModule.attachSessionActions(async argv=>{
-					if(!await rpc.call<boolean>('launch',[[...argv]]))throw Error('Native session action dispatch failed');
-				});
+				detachActions=actionsModule.attachSessionActions(argv=>dispatchSessionAction(
+					argv,args=>registry.route(search,args),args=>requireBridge().spawn(args),
+					args=>rpc.call<boolean>('launch',[args]),
+				));
 			}
 			return started;
 		},
