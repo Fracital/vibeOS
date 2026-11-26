@@ -184,8 +184,10 @@ Full pixel parity is not achieved. Remaining diagnosed dependencies:
   comparison with the candidate displaced by one pixel gives zero
   differences in those glyph regions. Real scoring remains unshifted.
   Relayed to port-vgtk through lil xan.
-- Workspace naming: real WM supplies Workspace 1 while frozen supplies
-  Workspace 0. Do not rename it inside the pager. Relayed to xfwm-parity.
+- Workspace naming: the frozen Broadway backend installs the dummy workspace
+  manager, whose workspace 0 is named Workspace 0. The panel now projects
+  that default single-workspace name, retaining real WM IDs and custom
+  and multiple-workspace names. Browser verification pending.
 - Cairo endpoint coverage/rounding: source-derived separator rectangles
   match except four pixels per line, a one-step RGB difference on
   antialiased caps; this needs the shared Cairo raster path.

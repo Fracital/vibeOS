@@ -9,10 +9,21 @@ export interface PagerState {
 	rows: number;
 	numbering: boolean;
 }
+// libxfce4windowing 4.20.7 xfw-screen-broadway.c installs the dummy
+// workspace manager. Its single XfwWorkspaceDummy (id/number 0) supplies
+// "Workspace 0", not the pager's empty-name fallback "Workspace 1".
+// Keep real WM workspace IDs, activation, custom names and multi-workspace
+// support; project the default single Broadway workspace name at this seam.
+export function broadwayWorkspaceNames(workspaces:WorkspaceInfo[]):WorkspaceInfo[] {
+	const workspace=workspaces[0];
+	if(workspaces.length===1&&workspace.id===0&&(!workspace.name||workspace.name==='Workspace 1'))
+		return [{...workspace,name:'Workspace 0'}];
+	return workspaces;
+}
 export class PagerPlugin {
 	constructor(private readonly windows: WindowList, private readonly properties: PanelProperties) {}
 	snapshot(): PagerState {
-		return { workspaces: this.windows.listWorkspaces(), active: this.windows.getWorkspace(),
+		return { workspaces: broadwayWorkspaceNames(this.windows.listWorkspaces()), active: this.windows.getWorkspace(),
 			rows: Math.max(1, Math.min(50, Number(this.properties.rows ?? 1))),
 			numbering: this.properties.numbering === true };
 	}

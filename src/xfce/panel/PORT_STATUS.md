@@ -8,7 +8,7 @@ Inventory: 1317 functions, 12 algorithm translations marked done. This is a cons
 
 ## Integration parity gaps
 
-- Workspace naming (xfwm-parity): the frozen pager displays Workspace 0, while the native WM supplies Workspace 1. Preserve the WM-provided name in the panel; do not substitute a label. Relayed to xfwm-parity via lil xan.
+- Workspace naming: libxfce4windowing 4.20.7 Broadway creates one dummy workspace (xfw-screen-broadway.c:257, xfw-workspace-manager-dummy.c:86), whose name is Workspace 0 (xfw-workspace-dummy.c:150). The pager uses that name rather than its one-based empty-name fallback (pager-buttons.c:635). Project the default single workspace name at the panel seam, preserving real WM IDs, custom names and multiple-workspace behavior. Browser verification pending.
 
 ## panel/main.c
 

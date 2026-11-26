@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PagerPlugin } from './plugins/pager/pager.js';
+import { PagerPlugin, broadwayWorkspaceNames } from './plugins/pager/pager.js';
 import { rebuildIdle } from './plugins/pager/pager-buttons.js';
 test('pager buttons follow workspace names, numbering and transposed grid', () => {
 	const state = {workspaces:[{id:0,name:'One'},{id:1,name:''},{id:2,name:'Three'}],active:1,rows:2,numbering:true};
@@ -15,4 +15,17 @@ test('pager scroll uses WM workspace order, wrapping and disabled setting', asyn
 	await new PagerPlugin(wm,{'workspace-scrolling':false}).scrollEvent(1,0);
 	await new PagerPlugin(wm,{}).workspaceButtonToggled(4);
 	assert.deepEqual(calls,[8,4]);
+});
+
+test('Broadway dummy single workspace uses its upstream name without mutating the WM',()=>{
+	const original=[{id:0,name:'Workspace 1'}];
+	assert.deepEqual(broadwayWorkspaceNames(original),[{id:0,name:'Workspace 0'}]);
+	assert.equal(original[0].name,'Workspace 1');
+	assert.deepEqual(broadwayWorkspaceNames([{id:0,name:''}]),[{id:0,name:'Workspace 0'}]);
+	assert.deepEqual(broadwayWorkspaceNames([{id:0,name:'Development'}]),[{id:0,name:'Development'}]);
+	const multiple=[{id:0,name:'Workspace 1'},{id:1,name:'Workspace 2'}];
+	assert.deepEqual(broadwayWorkspaceNames(multiple),multiple);
+	const wm={listWorkspaces:()=>original,getWorkspace:()=>0};
+	const state=new PagerPlugin(wm,{numbering:true}).snapshot();
+	assert.deepEqual(rebuildIdle(state,false).map(b=>[b.id,b.label,b.active]),[[0,'1 - Workspace 0',true]]);
 });
