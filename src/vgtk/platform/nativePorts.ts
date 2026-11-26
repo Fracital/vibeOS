@@ -87,6 +87,7 @@ export interface NativePortHost {
 	encodeScaledRootPng?(image:RootScreenshot,width:number,height:number):Promise<Uint8Array>;
 	openView(options?: NativeViewOptions): Promise<string | undefined>;
 	setPreferDark?(value:boolean):Promise<void>;
+	setTitle?(title:string):Promise<void>;
 	closeView(): Promise<void>;
 }
 export interface NativePortContext extends WorkerContext {
@@ -185,6 +186,7 @@ export interface NativePortAdapter {
 	captureRootWindow?(instanceId:string):Promise<RootScreenshot|undefined>;
 	openView(instanceId: string, options?: NativeViewOpenOptions, portId?: NativePortId): Promise<string | undefined>;
 	setPreferDark?(instanceId:string,value:boolean):Promise<void>;
+	setTitle?(instanceId:string,title:string):Promise<void>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
 	registerProcess?(instanceId:string,argv:readonly string[]):Promise<number>;
@@ -238,6 +240,10 @@ export class NativePortRuntime {
 		const env=Object.freeze({...this.services.env,...this.adapter.desktopEnvironment,...this.sessionEnvironment,...environment});
 		let live = true;
 		const host: NativePortHost = {
+			setTitle:this.adapter.setTitle?async title=>{
+				if(!live||this.disposed)throw Error('Native port is stopped: '+port.id);
+				await this.adapter.setTitle!(instanceId,title);
+			}:undefined,
 			setPreferDark: this.adapter.setPreferDark ? value=>{if(!live||this.disposed)return Promise.reject(Error('Native port is stopped: '+port.id));return this.adapter.setPreferDark!(instanceId,value);}:undefined,
 			connectDBus: () => this.adapter.connectDBus(),
 			readDBusBody: message => this.adapter.readDBusBody(message),

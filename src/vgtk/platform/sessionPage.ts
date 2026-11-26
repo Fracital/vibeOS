@@ -23,6 +23,10 @@ import type {LiveThemeSnapshot} from '../theme/liveTheme';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
 import type {SessionAction,SessionActions} from './types';
 import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
+import {createViewClipboard,type SharedClipboardPage,type SharedClipboardStoreModule} from './textClipboard';
+// Optional only for older builds before the shared clipboard landed.
+const clipboardPages=import.meta.glob('../../dom/clipboardPage.ts',{eager:true}) as Record<string,{clipboardPage:SharedClipboardPage}>;
+const clipboardStores=import.meta.glob('../../dom/clipboardStore.ts',{eager:true}) as Record<string,SharedClipboardStoreModule>;
 const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.page.ts') as Record<string,()=>Promise<{virtualSessionActions():SessionActions;attachSessionActions(invoke:(argv:readonly string[])=>Promise<void>):()=>void}>>;
 
 interface View {
@@ -47,7 +51,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const rpc=new NativeRpc(worker);
 	const views=new Map<string,View>(),cleanups:(()=>void)[]=[];
 	const logoutGrabs=new LogoutKeyboardGrabs();cleanups.push(()=>logoutGrabs.dispose());
-	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false;
+	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false,nextClipboardOwner=1;
 	let actionsModule:Awaited<ReturnType<(typeof sessionActionModules)[string]>>|undefined,actions:SessionActions|undefined;
 	let detachActions:(()=>void)|undefined;
 	const shellMounts=new Set<{element:HTMLElement;portId:NativePortId;frame:number;dispose():void}>();
@@ -301,7 +305,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				root.hidden=true;document.body.append(root);view.unmount=()=>root.remove();
 			}
 			const keyboardGrab=wm as typeof wm & Partial<DesktopKeyboardGrab>;
-			view.program=factory({id,root,themeScope,display:portDisplay(wm.display,portId,view),
+			const clip=createViewClipboard(Object.values(clipboardPages)[0]?.clipboardPage,Object.values(clipboardStores)[0],'vgtk:'+id+':'+nextClipboardOwner++);
+			if(clip)(view.children??=new Set()).add(()=>clip.dispose());
+			view.program=factory({id,root,themeScope,display:portDisplay(wm.display,portId,view),clipboard:clip?.clipboard,
 				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
 				mountTransient:dialog=>mountTransient(view,dialog,portId),
 				requestClose:()=>requestClose(id),
@@ -313,6 +319,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		}catch(error){disposeView(id);throw error;}
 	});
 	rpc.handle('view.close',(id:string)=>disposeView(id));
+	rpc.handle('view.title',(id:string,title:string)=>{
+		const win=views.get(id)?.window;if(!win||dead)throw Error('Native toplevel unavailable: '+id);
+		if(typeof title!=='string')throw Error('Invalid native window title');
+		win.setTitle(title);
+	});
 	rpc.on('view.message',(id:string,message:ProgramMessage)=>{
 		const view=views.get(id);if(!view)return;
 		pending.push({id,message,view});

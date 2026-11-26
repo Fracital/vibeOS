@@ -418,3 +418,11 @@ test('logout capabilities belong only to live session, release is idempotent and
  await runtime.dispose();assert.equal(await host.tryGrabLogoutKeyboard('hidden'),undefined);assert.equal(await host.captureRootWindow(),undefined);
  await assert.rejects(host.encodeScaledRootPng(shot,1,1),/stopped/);
 });
+
+test('setTitle delegates live native frame updates without creating a new view',async()=>{
+ let host;
+ const {runtime,adapter,events}=fixture([descriptor('terminal',async h=>{host=h;await h.openView({title:'Terminal'});return {dispose(){}};},{startup:'on-demand'})],'?native-terminal=1');
+ adapter.setTitle=async(id,title)=>events.push(['title',id,title]);
+ await runtime.launch(['terminal']);await host.setTitle('user@guest: ~');assert.deepEqual(events.filter(e=>e[0]==='title'),[['title','terminal','user@guest: ~']]);
+ assert.equal(events.filter(e=>e[0]==='open').length,1);await runtime.dispose();await assert.rejects(host.setTitle('stale'),/stopped/);
+});

@@ -195,6 +195,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 			const {settingsEnvironment:_,...viewOptions}=options??{};
 			return rpc.call<string|undefined>('view.open',[id,viewOptions,portId,entry.scope]);
 		},
+		setTitle:(id,title)=>rpc.call<void>('view.title',[id,title]),
 		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();await processTheme(id,value).theme.setPreferDark(value);},
 		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{await dropTheme(id);}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
