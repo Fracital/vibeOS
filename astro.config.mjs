@@ -1,6 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
+import { buildCommits } from './tooling/build-commits.mjs';
 
 // Build variants (docs/BUILD_VARIANTS.md). VIBEOS_VARIANT=full (the default)
 // builds dist/ with the native wasm XFCE runtimes staged in public/native/.
@@ -57,6 +58,7 @@ export default defineConfig({
 		build: {rolldownOptions: {output: {codeSplitting: false}}},
 		define: {
 			__VIBEOS_NATIVE__: JSON.stringify(nativeEnabled),
+			__VIBEOS_COMMITS__: JSON.stringify(buildCommits()),
 			// the site is never the embedded desktop (src/dom/embed.ts, docs/EMBED.md)
 			__VIBEOS_EMBED__: 'false',
 		},

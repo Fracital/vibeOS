@@ -118,6 +118,31 @@
 	color: #555;
 }
 
+.vo-welcome-commits {
+	margin-top: 12px;
+}
+
+.vo-welcome-commits h3 {
+	margin: 0 0 4px;
+	font: bold 12px Tahoma, Arial, sans-serif;
+}
+
+.vo-welcome-commits ul {
+	margin: 0;
+	padding-left: 16px;
+	line-height: 1.3;
+	overflow-wrap: anywhere;
+}
+
+.vo-welcome-commits li {
+	margin: 0;
+}
+
+.vo-welcome-commits a {
+	color: inherit;
+	text-decoration: underline;
+}
+
 .vo-welcome-link {
 	padding: 5px 11px;
 	border: 1px solid #7c93b3;
