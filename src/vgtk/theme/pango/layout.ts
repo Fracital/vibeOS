@@ -221,7 +221,7 @@ export class PangoLayout {
     }
     for(const r of line.runs)fontDigitWidth(this.map,r.font,this.options.language);
     this.lines.push(line);y+=line.logical.height;lineHeight=line.logical.height;lineOfParagraph++;
-    if(line.ink.width&&line.ink.height)ink=union(ink,line.ink);
+    ink=union(ink,line.ink);
     logical=union(logical,line.logical);
     for(const r of line.runs)for(const g of r.glyphs)if(g.id&UNKNOWN)missingGlyphs++;
     at=end;

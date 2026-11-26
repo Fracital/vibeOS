@@ -462,3 +462,32 @@ default sample fallback; other languages, arbitrary markup attributes,
 and complete fontset lifetime behavior outside the tested sequence
 are not established. Stage 5 drawing/compositing and the four browser
 RGBA cells remain renderer-owned. The WASM backend is not retired.
+
+### Stage 4g: owner UI corpus inventory and first replay
+
+harvest-ui.mjs inventories pinned owner worktrees (source hashes, line
+numbers, capture hashes/JSON paths), literal widget text, static model
+strings, fonts, constraints and unresolved dynamic call sites. Captured
+widget rect widths and generated font/constraint combinations are marked
+as probes, not claimed to be actual Pango allocation traces. Appfinder
+source is from port-appfinder-parity (the port-appfinder tree is currently
+on apps-as-commands). The saved owner captures mostly expose metadata and
+screenshots, not complete Pango call records. In particular Thunar and
+panel captures do not expose all tree/menu text. Source-only markup
+fragments are negative parser probes, not complete app invocations.
+
+Native oracle is the already-built port-terminal raw Pango module
+(1a03cfd2f7e987d4cd26d48646a1bbaf1f13bafe3b0c1417a730aa6f50884d9b).
+Uses the identical stage-0 rootfs/font SHA checks. Raw and pixel metrics
+and BGRA hashes at 1x/2x are captured; TS replay asserts raw and font/context
+metrics, not yet the stage-5 draw hashes. Fixed Pango overall layout ink
+union to include zero-area line extents, as in pango-layout.c.
+2517/2517 raw/reject, width and context records exact (2452 valid, 65
+source-fragment rejects), 4904 native BGRA hashes. Original 4396 valid
+layouts still exact, including flags and runs.
+
+```sh
+$slot build node "$p/harvest-ui.mjs" /home/dev/src/vibeos/.claude/worktrees "$out/ui-inputs.json"
+$slot build node "$p/ui-oracle.mjs" /home/dev/src/vibeos/.claude/worktrees/port-terminal/.parity/raw-pango-stack/runtime/native-text-rasterizer.mjs "$root" "$out/ui-inputs.json" "$out/ui-expected.json"
+$slot build node "$p/ui-replay.test.mjs" "$out/pango-compiled" "$root" "$p/ui-inputs.json" "$p/ui-expected.json"
+```
