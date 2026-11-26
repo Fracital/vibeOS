@@ -12,7 +12,7 @@ import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
 
 export class GtkTreeViewColumn extends GObject {
 	constructor(properties: Record<string, unknown> = {}) {
-		super({ title: '', textColumn: 0, visible: true, sortable: false, reorderable: false, expand: false, xalign: 0, xpad: 2, ypad: 2, ...properties });
+		super({ title: '', textColumn: 0, visible: true, sortable: false, reorderable: false, expand: false, xalign: 0, xpad: 2, ypad: 2, iconXpad: 0, iconYpad: 0, ...properties });
 	}
 }
 export class GtkTreeView extends GtkWidget {
@@ -229,6 +229,10 @@ export class GtkTreeView extends GtkWidget {
 							image.style.height = size + 'px';
 							image.style.objectFit = 'contain';
 						}
+						// GtkCellRendererPixbuf padding contributes to its preferred size.
+						image.style.boxSizing='content-box';
+						image.style.paddingInline=Math.max(0,Number(column.getProperty('iconXpad'))||0)+'px';
+						image.style.paddingBlock=Math.max(0,Number(column.getProperty('iconYpad'))||0)+'px';
 						image.style.flexShrink = '0';
 						contents.append(image);
 					}
