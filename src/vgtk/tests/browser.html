@@ -651,6 +651,10 @@ try {
 	const popupRect=popup.element.getBoundingClientRect(),surfaceRect=popup.element.parentElement.getBoundingClientRect();
 	assert(surfaceRect.x===95&&surfaceRect.y===96&&surfaceRect.width===popupRect.width+12&&surfaceRect.height===popupRect.height+12&&popupRect.x===101&&popupRect.y===101,'popup CSD surface shadow extent and one-pixel pointer anchor');
 	assert(imgItem.toggleWidth()===21&&imgItem.getChild().element.getBoundingClientRect().x===textItem.getChild().element.getBoundingClientRect().x,'GtkImageMenuItem toggle spacing reserves matching columns');
+	popup.popdown();popup.popupAtPointer({clientX:0,clientY:100});
+	const edgeBody=popup.element.getBoundingClientRect(),edgeSurface=popup.element.parentElement.getBoundingClientRect();
+	assert(edgeBody.x===1&&edgeSurface.x===-5,'popup near left edge clamps visible content rather than decoration');
+
 	popup.destroy();assert(!document.querySelector('.vgtk-menu-surface.popup-fixture'),'popup surface removed on destroy');popupSheet.remove();
 	}
 
