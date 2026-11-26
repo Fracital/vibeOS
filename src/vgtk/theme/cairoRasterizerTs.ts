@@ -11,7 +11,9 @@ import {rectangularScanConvert,type CoverageBounds} from './cairo/cairoRectangul
 import {alignedBoxes,boundsBox,boxExtents,boxEdges,containsBox,intersectBoxes,rectilinearPathBoxes} from './cairo/cairoClipBoxes';
 import {clipPolygonEdges,type FixedBox} from './cairo/cairoPolygon';
 import {clipPolygon,pathClipBounds,polygonBox,type ClipPath} from './cairo/cairoClipPolygon';
-import {intersectPolygons} from './cairo/cairoPolygonIntersect';
+import {rasterizeTrapezoids} from './cairo/pixmanTrapezoid';
+import {lerpArgb32} from './cairo/cairoImageComposite';
+import {intersectPolygons,tessellateTrapezoids} from './cairo/cairoPolygonIntersect';
 import {torScanConvert} from './cairo/cairoTorScanConverter';
 import {tor22ScanConvert} from './cairo/cairoTor22ScanConverter';
 import {monoScanConvert} from './cairo/cairoMonoScanConverter';
@@ -147,9 +149,29 @@ export class TsCairoImageSurface{
 		const maskless=op===13?new Uint8Array(b.width*b.height):undefined;
 		let coverage:Uint8Array|undefined;
 		let effectiveOp=op;
+		let unboundedClip:Uint8Array|undefined;
 		const aligned=alignedBoxes(clip),whole=clip.length===1&&aligned&&!clipPaths.length;
 		const matrix=multiplyMatrix(ctm,this.device);
-		if(clipPaths.length){
+		if(!whole&&!clipPaths.length&&aligned&&!boundedByMask(op)){
+			unboundedClip=rectangularScanConvert(clip,b);
+			const boxes=kind==='paint'?clip:kind==='fill'?rectilinearPathBoxes(this.path,b,rule,aa):strokeBoxes(this.path,style,matrix,dash,aa,b);
+			if(boxes){
+				const clipped=intersectBoxes(boxes,clip);
+				const ext=boxExtents(clipped),pixelAligned=alignedBoxes(clipped);
+				coverage=pixelAligned?rectangularScanConvert(clipped,b):
+					rasterizeTrapezoids(tessellateTrapezoids(clipPolygonEdges(boxEdges(clipped),[]),0),b,false);
+				// fixup_unbounded_boxes returns early if the bounded and
+				// unbounded dimensions match, leaving holes unchanged.
+				if(pixelAligned&&ext.width===b.width&&ext.height===b.height)unboundedClip=coverage;
+			}
+			else{
+				const edges=kind==='fill'?this.path.fillEdges():dash.dashes.length?
+					strokeDashedPolygon(this.path,style,matrix,dash):strokePolygon(this.path,style,matrix);
+				const fillRule=kind==='fill'?rule:0;
+				const traps=tessellateTrapezoids(clipPolygonEdges(edges,clip),fillRule);
+				coverage=rasterizeTrapezoids(tessellateTrapezoids(traps.flatMap(t=>[t.left,t.right]),0),b,aa===1);
+			}
+		}else if(clipPaths.length){
 			if(!boundedByMask(op))throw Error('Cairo TypeScript complex clip with unbounded operator is not yet supported');
 			const boxes=kind==='paint'?clip:kind==='fill'?rectilinearPathBoxes(this.path,b,rule,aa):strokeBoxes(this.path,style,matrix,dash,aa,b);
 			if(boxes){
@@ -207,7 +229,9 @@ export class TsCairoImageSurface{
 		const src='rgba' in source?solidSource(source.rgba):imagePattern(
 			source.image===this.image?{...source.image,pixels:source.image.pixels.slice()}:source.image,source.matrix,b,op);
 		const reduced=solidWithPaintAlpha(src,op,alpha);
+		const before=unboundedClip?target.slice():undefined;
 		compositeImage(target,reduced.source,effectiveOp,coverage,this.clear,reduced.alpha,b.width,aa===1,maskless);
+		if(before&&unboundedClip)for(let i=0;i<target.length;i++)target[i]=lerpArgb32(before[i],target[i],unboundedClip[i]);
 		if(!inPlace)for(let y=0;y<b.height;y++)pixels.set(target.subarray(y*b.width,(y+1)*b.width),(b.y+y)*this.pixelWidth+b.x);
 		this.clear=full&&whole&&kind==='paint'&&alpha===1&&(op===0||op===1&&'rgba' in source&&source.rgba[3]===0);
 	}

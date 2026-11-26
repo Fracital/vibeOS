@@ -233,3 +233,13 @@ stroke, operators and complete image-context/adapter remain open.
   A1/A8 rasterization: 528 cases per cell, 3168 cases and 9123840 exact
   pixels across Node and browser DPRs, including self-crossing paths.
 - Remaining: connect fallback coverage/compositing to the context.
+
+## Stage 1q: integral disjoint clips with unbounded operators
+
+- Native trapezoid coverage for fractional shape edges within integral
+  clip regions, and aligned-box fixup's early return when bounded and
+  unbounded dimensions match.
+- Guest adapter oracle: 144 additional cases per DPR cell, 864 cases
+  and 2903040 exact pixels across Node and browser DPRs.
+- Fractional and path clip surfaces with unbounded operators, and mixed
+  antialias clip stacks, remain unsupported.

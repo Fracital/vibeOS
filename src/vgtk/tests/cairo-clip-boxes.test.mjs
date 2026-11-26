@@ -20,8 +20,8 @@ export function checkCairoClipBoxes(module,CairoRasterizer,TsCairoRasterizer,sca
 		];
 		for(let clip=0;clip<clips.length;clip++)for(let shape=0;shape<shapes.length;shape++)
 		for(const aa of [0,1,4])for(const op of [0,1,2,3,4,8,10,12,13,14,19,22,25,28]){
-			// The traps-compositor path for unbounded complex clips is a separate gate.
-			if([3,4,8,10].includes(op))continue;
+			// Fractional unbounded clip masks need the separate clip-surface gate.
+			if(clips[clip].fractional&&[3,4,8,10].includes(op))continue;
 			const a=native.createSurface(42,32,scale),b=ts.createSurface(42,32,scale);
 			try{
 				for(const c of [a,b]){
