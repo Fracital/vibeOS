@@ -491,18 +491,28 @@ export class XfdesktopFileUtils {
 		private readonly bus: Bus,
 		private readonly launcher: Launcher,
 		private readonly displayName: string,
+		private readonly cursor?: (monitorId: string, busy: boolean) => void,
 	) {}
 
 	private startupId(eventTime: number): string {
 		return '_TIME' + (Math.trunc(eventTime) | 0);
 	}
 
-	private async callFileManager(method: string, signature: string, args: unknown[]): Promise<void> {
-		await this.finishFileOperation(this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, method, signature, args));
+	// GDK_WATCH is installed around dispatch, not for the entire remote
+	// dialog lifetime. Clear it even if the transport throws synchronously.
+	private dispatch(call: () => Promise<unknown[]>, monitorId?: string): Promise<unknown[]> {
+		if (monitorId === undefined || !this.cursor) return call();
+		this.cursor(monitorId, true);
+		try { return call(); }
+		finally { this.cursor(monitorId, false); }
 	}
 
-	private async callTrash(method: string, signature: string, args: unknown[]): Promise<void> {
-		await this.finishFileOperation(this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, TRASH, method, signature, args));
+	private async callFileManager(method: string, signature: string, args: unknown[], monitorId?: string): Promise<void> {
+		await this.finishFileOperation(this.dispatch(() => this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, method, signature, args), monitorId));
+	}
+
+	private async callTrash(method: string, signature: string, args: unknown[], monitorId?: string): Promise<void> {
+		await this.finishFileOperation(this.dispatch(() => this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, TRASH, method, signature, args), monitorId));
 	}
 
 	private async finishFileOperation(result: Promise<unknown[]>): Promise<void> {
@@ -548,21 +558,21 @@ export class XfdesktopFileUtils {
 		throw unsupportedBulkRename();
 	}
 
-	async renameFile(file: string, eventTime: number): Promise<void> {
+	async renameFile(file: string, eventTime: number, monitorId?: string): Promise<void> {
 		this.requireProxy(FILE_MANAGER, 'Rename Error', 'The file could not be renamed');
-		await this.callFileManager('RenameFile', 'sss', [fileUri(file), this.displayName, this.startupId(eventTime)]);
+		await this.callFileManager('RenameFile', 'sss', [fileUri(file), this.displayName, this.startupId(eventTime)], monitorId);
 	}
 
-	async unlinkFiles(files: readonly string[], eventTime: number): Promise<void> {
+	async unlinkFiles(files: readonly string[], eventTime: number, monitorId?: string): Promise<void> {
 		if (!files.length) return;
 		this.requireProxy(FILE_MANAGER, 'Delete Error', 'The selected files could not be deleted');
-		await this.callFileManager('UnlinkFiles', 'sasss', ['', fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
+		await this.callFileManager('UnlinkFiles', 'sasss', ['', fileListToUriArray(files), this.displayName, this.startupId(eventTime)], monitorId);
 	}
 
-	async trashFiles(files: readonly string[], eventTime: number): Promise<void> {
+	async trashFiles(files: readonly string[], eventTime: number, monitorId?: string): Promise<void> {
 		if (!files.length) return;
 		this.requireProxy(TRASH, 'Trash Error', 'The selected files could not be moved to the trash');
-		await this.callTrash('MoveToTrash', 'asss', [fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
+		await this.callTrash('MoveToTrash', 'asss', [fileListToUriArray(files), this.displayName, this.startupId(eventTime)], monitorId);
 	}
 
 	async displayTrash(eventTime: number): Promise<void> {
@@ -570,14 +580,14 @@ export class XfdesktopFileUtils {
 		await this.callTrash('DisplayTrash', 'ss', [this.displayName, this.startupId(eventTime)]);
 	}
 
-	async emptyTrash(eventTime: number): Promise<void> {
+	async emptyTrash(eventTime: number, monitorId?: string): Promise<void> {
 		this.requireProxy(TRASH, 'Trash Error', 'Could not empty the trash');
-		await this.callTrash('EmptyTrash', 'ss', [this.displayName, this.startupId(eventTime)]);
+		await this.callTrash('EmptyTrash', 'ss', [this.displayName, this.startupId(eventTime)], monitorId);
 	}
 
-	async launch(file: string, eventTime: number): Promise<void> {
+	async launch(file: string, eventTime: number, monitorId?: string): Promise<void> {
 		this.requireProxy(FILE_MANAGER, 'Launch Error', 'The file could not be opened');
-		await this.callFileManager('LaunchFiles', 'sasss', [parentPath(file), [fileUri(file)], this.displayName, this.startupId(eventTime)]);
+		await this.callFileManager('LaunchFiles', 'sasss', [parentPath(file), [fileUri(file)], this.displayName, this.startupId(eventTime)], monitorId);
 	}
 
 	async execute(file: string, workingDirectory: string | null, files: readonly string[], eventTime: number, fallbackDirectory = ''): Promise<void> {
@@ -591,18 +601,18 @@ export class XfdesktopFileUtils {
 		}
 	}
 
-	async showPropertiesDialog(files: readonly string[], eventTime: number): Promise<void> {
+	async showPropertiesDialog(files: readonly string[], eventTime: number, monitorId?: string): Promise<void> {
 		if (!files.length) return;
 		if (files.length === 1 && this.peekProxy(FILE_MANAGER)) {
-			await this.callFileManager('DisplayFileProperties', 'sss', [fileUri(files[0]), this.displayName, this.startupId(eventTime)]);
+			await this.callFileManager('DisplayFileProperties', 'sss', [fileUri(files[0]), this.displayName, this.startupId(eventTime)], monitorId);
 		} else if (this.peekProxy(FDO_FILE_MANAGER)) {
-			await this.finishFileOperation(this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowItemProperties', 'ass', [fileListToUriArray(files), this.startupId(eventTime)]));
+			await this.finishFileOperation(this.dispatch(() => this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowItemProperties', 'ass', [fileListToUriArray(files), this.startupId(eventTime)]), monitorId));
 		} else throw missingService('File Properties Error', 'The file properties dialog could not be opened');
 	}
 
-	async displayAppChooserDialog(file: string, open: boolean, eventTime: number, preselectDefault = false): Promise<void> {
+	async displayAppChooserDialog(file: string, open: boolean, eventTime: number, preselectDefault = false, monitorId?: string): Promise<void> {
 		this.requireProxy(FILE_MANAGER, 'Launch Error', 'The application chooser could not be opened');
-		await this.callFileManager('DisplayApplicationChooserDialog', 'sbbss', [fileUri(file), open, preselectDefault, this.displayName, this.startupId(eventTime)]);
+		await this.callFileManager('DisplayApplicationChooserDialog', 'sbbss', [fileUri(file), open, preselectDefault, this.displayName, this.startupId(eventTime)], monitorId);
 	}
 
 	async transferFiles(action: DragAction, sourceFiles: readonly string[], targetFiles: readonly string[], eventTime: number): Promise<void> {

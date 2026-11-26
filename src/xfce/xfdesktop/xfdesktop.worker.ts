@@ -110,7 +110,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.channel = this.services.xfconf.channel('xfce4-desktop');
 		this.desktopMenu = new DesktopMenu(this.services.garcon, () => this.queueMenu());
 		this.windowListMenu = new WindowListMenu(() => this.queueMenu());
-		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, 'Broadway');
+		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, 'Broadway',
+			(monitorId, busy) => this.context.send('desktop-file-cursor', message({ monitorId, busy })));
 		this.windowModel = new XfdesktopWindowIconModel(this.services.windows, () => {
 			this.queueRefresh();
 			this.queueMenu();
@@ -430,7 +431,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		return this.folder;
 	}
 
-	private async activate(ids: string[], time: number): Promise<void> {
+	private async activate(ids: string[], time: number, monitorId?: string): Promise<void> {
 		const files = this.selectedFiles(ids);
 		const folders = files.filter(icon => icon.directory && icon.path !== 'trash:///').map(icon => icon.path);
 		if (files.some(icon => icon.path === 'trash:///')) await this.fileUtils.displayTrash(time);
@@ -438,7 +439,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		for (const icon of files.filter(icon => !icon.directory)) {
 			if (this.isExecutableIcon(icon)) {
 				await this.fileUtils.execute(icon.path, null, [], time, await this.executionFallback(icon));
-			} else await this.fileUtils.launch(icon.path, time);
+			} else await this.fileUtils.launch(icon.path, time, monitorId);
 		}
 		for (const id of ids) if (this.windowModel.getWindow(id)) await this.windowManager.activate(id);
 	}
@@ -527,7 +528,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		}
 		const state = this.states.get(intent.monitorId) ?? [...this.states.values()][0];
 		switch (intent.action) {
-			case 'open': await this.activate(intent.ids, time); break;
+			case 'open': await this.activate(intent.ids, time, intent.monitorId); break;
 			case 'close-window':
 				for (const id of intent.ids) if (this.windowModel.getWindow(id)) await this.services.windows.close(id);
 				break;
@@ -557,23 +558,23 @@ export class XfdesktopWorker implements WorkerProgram {
 			case 'reload': this.fileModel?.scheduleReload(); this.queueRefresh(); break;
 			case 'rename': {
 				const renameable = files.filter(icon => icon.kind === 'regular');
-				if (renameable.length === 1) await this.fileUtils.renameFile(renameable[0].path, time);
+				if (renameable.length === 1) await this.fileUtils.renameFile(renameable[0].path, time, intent.monitorId);
 				else if (renameable.length > 1) await this.fileUtils.bulkRename();
 				else throw new FileOperationError('Rename Error', 'The files could not be renamed',
 					'None of the icons selected support being renamed.');
 				break;
 			}
 			case 'trash':
-				await this.fileUtils.trashFiles(files.filter(icon => icon.kind === 'regular').map(icon => icon.path), time);
+				await this.fileUtils.trashFiles(files.filter(icon => icon.kind === 'regular').map(icon => icon.path), time, intent.monitorId);
 				break;
 			case 'delete':
-				await this.fileUtils.unlinkFiles(files.filter(icon => icon.kind === 'regular').map(icon => icon.path), time);
+				await this.fileUtils.unlinkFiles(files.filter(icon => icon.kind === 'regular').map(icon => icon.path), time, intent.monitorId);
 				break;
-			case 'empty-trash': await this.fileUtils.emptyTrash(time); break;
-			case 'properties': await this.fileUtils.showPropertiesDialog(paths, time); break;
+			case 'empty-trash': await this.fileUtils.emptyTrash(time, intent.monitorId); break;
+			case 'properties': await this.fileUtils.showPropertiesDialog(paths, time, intent.monitorId); break;
 			case 'open-with':
 			case 'default-app':
-				if (paths.length === 1) await this.fileUtils.displayAppChooserDialog(paths[0], true, time, intent.action === 'default-app');
+				if (paths.length === 1) await this.fileUtils.displayAppChooserDialog(paths[0], true, time, intent.action === 'default-app', intent.monitorId);
 				break;
 			case 'cut':
 			case 'copy':
@@ -596,7 +597,7 @@ export class XfdesktopWorker implements WorkerProgram {
 			return path === undefined ? [] : [path];
 		});
 		if (target?.path === 'trash:///') {
-			await this.fileUtils.trashFiles(sources.length ? sources : external, intent.time);
+			await this.fileUtils.trashFiles(sources.length ? sources : external, intent.time, intent.monitorId);
 			return;
 		}
 		if (target && !target.directory && this.isExecutableIcon(target)) {

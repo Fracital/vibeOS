@@ -296,6 +296,24 @@ test('file-manager absent proxy branches preserve operation-specific errors and 
 	await assert.rejects(utils.showPropertiesDialog(['/Desktop/a'], 1), e => e.title === 'File Properties Error');
 });
 
+test('file-operation wait cursor wraps dispatch and clears before reply', async () => {
+	const events = [];
+	let reply;
+	const bus = { call: async (...args) => {
+		if (args[3] === 'GetNameOwner') return [':1.9'];
+		if (args[3] === 'GetAll') return [[]];
+		events.push(['dispatch', args[3]]);
+		await new Promise(resolve => { reply = resolve; });
+		return [];
+	} };
+	const utils = new XfdesktopFileUtils(bus, { spawn: async () => 1 }, 'Broadway', (monitorId, busy) => events.push([monitorId, busy]));
+	await utils.init();
+	const pending = utils.renameFile('/Desktop/a', 42, 'monitor-2');
+	assert.deepEqual(events, [['monitor-2', true], ['dispatch', 'RenameFile'], ['monitor-2', false]]);
+	reply();
+	await pending;
+});
+
 test('desktop item editor uses upstream argument order and launch error', async () => {
 	const argv = desktopItemEditorArguments('/Desktop', 'Link', 'A B', 'https://example.org/?x=y');
 	assert.deepEqual(argv, ['xfce-desktop-item-edit', '--create-new', '--type', 'Link', '--name', 'A B', '--url', 'https://example.org/?x=y', '--print-saved-uri', 'file:///Desktop']);

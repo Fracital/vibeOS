@@ -41,6 +41,7 @@ function installStyles(root: HTMLElement): HTMLStyleElement {
 		.vgtk-xfdesktop .rubberband {border:1px solid Highlight;background:color-mix(in srgb,Highlight 20%,transparent)}
 		.vgtk-xfdesktop .xfdesktop-cell.selected .g-label > span {-webkit-line-clamp:unset}
 		.vgtk-xfdesktop .xfdesktop-cell.single-click {cursor:pointer}
+		.vgtk-xfdesktop-monitor.file-operation-busy, .vgtk-xfdesktop-monitor.file-operation-busy * {cursor:wait!important}
 		.vgtk-xfdesktop .xfdesktop-cell.underline-hover:hover .g-label {text-decoration:underline}
 		.vgtk-xfdesktop .xfdesktop-cell.cursor.keyboard-focus .g-label {outline:1px dotted currentColor;outline-offset:-1px}
 		.vgtk-xfdesktop .rubberband {position:absolute;pointer-events:none;box-sizing:border-box;z-index:2}
@@ -543,6 +544,11 @@ export class XfdesktopView implements ViewProgram {
 				this.mounts.get(id)?.();
 				this.mounts.delete(id);
 				this.monitors.delete(id);
+				break;
+			}
+			case 'desktop-file-cursor': {
+				const { monitorId, busy } = message.payload as unknown as { monitorId: string; busy: boolean };
+				this.monitors.get(monitorId)?.element.classList.toggle('file-operation-busy', busy);
 				break;
 			}
 			case 'desktop-menus': this.menus = message.payload as unknown as MenuCache; break;
