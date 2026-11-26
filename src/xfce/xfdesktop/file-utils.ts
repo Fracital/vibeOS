@@ -404,6 +404,30 @@ export async function createFolder(fs: { mkdir(path: string): Promise<void> }, d
 	catch (error) { throw folderCreationError(dest, error); }
 }
 
+// xfdesktop_file_utils_create_desktop_file constructs this argv even when
+// the caller does not request a saved-URI callback.
+export function desktopItemEditorArguments(
+	folder: string, type: 'Application' | 'Link', suggestedName?: string,
+	suggestedCommandOrUrl?: string, x11Display?: string,
+): string[] {
+	const argv = ['xfce-desktop-item-edit'];
+	if (x11Display !== undefined) argv.push('--display', x11Display);
+	argv.push('--create-new', '--type', type);
+	if (suggestedName !== undefined) argv.push('--name', suggestedName);
+	if (suggestedCommandOrUrl !== undefined) argv.push(type === 'Application' ? '--command' : '--url', suggestedCommandOrUrl);
+	argv.push('--print-saved-uri', fileUri(folder));
+	return argv;
+}
+
+export async function launchDesktopItemEditor(launcher: Launcher, argv: string[]): Promise<number> {
+	try { return await launcher.spawn(argv); }
+	catch (error) {
+		throw new FileOperationError('Launch Error',
+			'Unable to launch "xfce-desktop-item-edit", which is required to create and edit launchers and links on the desktop.',
+			errorMessage(error));
+	}
+}
+
 export function unsupportedBulkRename(): FileOperationError {
 	// The frozen wasm build has -Dthunarx=disabled: peek_thunar_proxy is NULL.
 	return new FileOperationError('Rename Error', 'The files could not be renamed',

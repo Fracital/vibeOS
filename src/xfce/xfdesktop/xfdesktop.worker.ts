@@ -18,7 +18,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
-import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu, activateWindowListItem, workspaceGroupProvider, workspaceActionTarget, workspaceRemovalPrompt } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -534,10 +534,10 @@ export class XfdesktopWorker implements WorkerProgram {
 			case 'open-desktop': await this.fileUtils.openFolders([this.folder], time); break;
 			case 'create-launcher':
 			case 'create-link':
-				await this.services.launcher.spawn(['xfce-desktop-item-edit', '--create-new', '--type', intent.action === 'create-link' ? 'Link' : 'Application', fileUri(this.folder)]);
+				await launchDesktopItemEditor(this.services.launcher, desktopItemEditorArguments(this.folder, intent.action === 'create-link' ? 'Link' : 'Application'));
 				break;
 			case 'edit-launcher':
-				if (paths[0]) await this.services.launcher.spawn(['xfce-desktop-item-edit', fileUri(paths[0])]);
+				if (paths[0]) await launchDesktopItemEditor(this.services.launcher, ['xfce-desktop-item-edit', fileUri(paths[0])]);
 				break;
 			case 'create-folder':
 			case 'create-empty': {

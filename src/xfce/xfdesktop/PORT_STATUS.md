@@ -678,8 +678,8 @@ No switch may suppress the wasm program before the real gates pass.
 | 351 | `xfdesktop_file_utils_file_list_from_string` | not done | fileListFromString: local paths, GLib extraction and canonical URI semantics; non-UTF-8 bytes unsupported |
 | 368 | `xfdesktop_file_utils_file_list_to_string` | not done | fileListToString: canonical local parse names and control-byte escaping; nonlocal GIO backends unverified |
 | 393 | `xfdesktop_file_utils_file_list_to_uri_array` | done | file-utils.ts: fileListToUriArray |
-| 410 | `xfdesktop_file_utils_file_list_free` | not done |  |
-| 420 | `xfdesktop_file_utils_get_fallback_icon` | not done |  |
+| 410 | `xfdesktop_file_utils_file_list_free` | not done | JS array of path strings owns no external GFile references |
+| 420 | `xfdesktop_file_utils_get_fallback_icon` | not done | requires exact GdkPixbuf decode/scale capability; no caller in frozen upstream source |
 | 463 | `xfdesktop_file_utils_set_window_cursor` | not done |  |
 | 479 | `xfdesktop_file_utils_unset_window_cursor` | not done |  |
 | 490 | `xfdesktop_file_utils_change_working_directory` | not done |  |
@@ -687,18 +687,18 @@ No switch may suppress the wasm program before the real gates pass.
 | 575 | `report_open_folders_error` | done | FileOperationError with upstream launch title and text |
 | 587 | `xfdesktop_file_utils_open_folders_fallback` | done | file-utils.ts: spawn real xfce-open --launch FileManager for each URI; retain first failure |
 | 622 | `show_folders_finished` | done | file-utils.ts: openFolders: fallback on ShowFolders failure; report original failure only if fallback fails |
-| 649 | `xfdesktop_file_utils_open_folders` | not done |  |
+| 649 | `xfdesktop_file_utils_open_folders` | not done | openFolders: absent proxy fallback, FDO dispatch and callback; multiple fallback-error dialogs not verified |
 | 689 | `xfdesktop_file_utils_async_handle_error` | done | asyncFileOperationError; local D-Bus expiration only |
 | 708 | `rename_cb` | done | file-utils.ts: finishFileOperation from renameFile |
-| 716 | `xfdesktop_file_utils_rename_file` | not done |  |
+| 716 | `xfdesktop_file_utils_rename_file` | not done | renameFile: upstream absent proxy branch and signature; dispatch cursor pending |
 | 760 | `bulk_rename_cb` | not done |  |
 | 768 | `xfdesktop_file_utils_bulk_rename` | done | bulkRename: reference build disables ThunarX; no call, upstream error dialog |
 | 824 | `unlink_files_cb` | done | file-utils.ts: finishFileOperation from unlinkFiles |
-| 832 | `xfdesktop_file_utils_unlink_files` | not done |  |
+| 832 | `xfdesktop_file_utils_unlink_files` | not done | unlinkFiles: upstream absent proxy branch and signature; dispatch cursor pending |
 | 885 | `trash_files_cb` | done | file-utils.ts: finishFileOperation from trashFiles |
-| 893 | `xfdesktop_file_utils_trash_files` | not done |  |
+| 893 | `xfdesktop_file_utils_trash_files` | not done | trashFiles: upstream absent proxy branch and signature; dispatch cursor pending |
 | 946 | `empty_trash_cb` | done | file-utils.ts: finishFileOperation from emptyTrash |
-| 954 | `xfdesktop_file_utils_empty_trash` | not done |  |
+| 954 | `xfdesktop_file_utils_empty_trash` | not done | emptyTrash: upstream absent proxy branch and signature; dispatch cursor pending |
 | 994 | `show_template_creation_error` | done | file-utils.ts: templateCreationError |
 | 1015 | `new_empty_file_name` | done | file-utils.ts: newEmptyFileName, used in promptCreate |
 | 1023 | `template_create_done` | done | file-utils.ts: createFileFromTemplate completion (copy promise) |
@@ -712,30 +712,30 @@ No switch may suppress the wasm program before the real gates pass.
 | 1293 | `xfdesktop_file_utils_prompt_for_new_folder_name` | not done |  |
 | 1324 | `show_properties_fdo_cb` | done | file-utils.ts: finishFileOperation from ShowItemProperties |
 | 1334 | `show_properties_cb` | done | file-utils.ts: finishFileOperation from DisplayFileProperties |
-| 1342 | `xfdesktop_file_utils_show_properties_dialog` | not done |  |
+| 1342 | `xfdesktop_file_utils_show_properties_dialog` | not done | showPropertiesDialog: single XFCE proxy or FDO fallback; dispatch cursor pending |
 | 1411 | `launch_cb` | done | file-utils.ts: finishFileOperation from launch |
-| 1419 | `xfdesktop_file_utils_launch` | not done |  |
+| 1419 | `xfdesktop_file_utils_launch` | not done | launch: upstream absent proxy branch and signature; dispatch cursor pending |
 | 1472 | `execute_finished_cb` | done | file-utils.ts: execute: launch error includes escaped URI basename |
-| 1506 | `xfdesktop_file_utils_execute` | not done |  |
+| 1506 | `xfdesktop_file_utils_execute` | not done | execute: raw fallback cwd, explicit URI cwd, URI arguments, absent proxy error; real service unverified |
 | 1615 | `display_chooser_cb` | done | file-utils.ts: finishFileOperation from displayAppChooserDialog |
-| 1623 | `xfdesktop_file_utils_display_app_chooser_dialog` | not done |  |
+| 1623 | `xfdesktop_file_utils_display_app_chooser_dialog` | not done | displayAppChooserDialog: both preselect modes and absent proxy error; dispatch cursor pending |
 | 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done | buildTransferFileLists: decoded local/URI basenames and ordering; general nonlocal child semantics unverified |
 | 1721 | `transfer_files_cb` | done | file-utils.ts: transferFiles: error callback including timeout |
-| 1744 | `xfdesktop_file_utils_transfer_files` | not done |  |
+| 1744 | `xfdesktop_file_utils_transfer_files` | not done | transferFiles: move/copy/link signatures and absent proxy error; real service unverified |
 | 1812 | `create_desktop_file_data_free` | not done |  |
 | 1821 | `create_desktop_file_stdout_data_ready` | not done |  |
-| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done |  |
-| 1972 | `xfdesktop_file_utils_dbus_init` | not done |  |
-| 2029 | `xfdesktop_file_utils_peek_trash_proxy` | not done |  |
-| 2035 | `xfdesktop_file_utils_peek_filemanager_proxy` | not done |  |
-| 2041 | `xfdesktop_file_utils_peek_filemanager_fdo_proxy` | not done |  |
+| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | real argv with --print-saved-uri, name/command/url/display branches and launch error; guest stdout pipe not exposed |
+| 1972 | `xfdesktop_file_utils_dbus_init` | not done | init: three asynchronously activated bus proxies; shared connection retained; real-session wire timing not verified |
+| 2029 | `xfdesktop_file_utils_peek_trash_proxy` | not done | peekProxy: Trash interface readiness, independent of name ownership |
+| 2035 | `xfdesktop_file_utils_peek_filemanager_proxy` | not done | peekProxy: FileManager interface readiness |
+| 2041 | `xfdesktop_file_utils_peek_filemanager_fdo_proxy` | not done | peekProxy: FileManager1 interface readiness |
 | 2048 | `xfdesktop_file_utils_peek_thunar_proxy` | not done |  |
-| 2054 | `xfdesktop_file_utils_peek_thunar_proxy` | not done |  |
-| 2061 | `xfdesktop_file_utils_trash_proxy_new_cb` | not done |  |
-| 2068 | `xfdesktop_file_utils_file_manager_proxy_new_cb` | not done |  |
-| 2075 | `xfdesktop_file_utils_file_manager_fdo_proxy_new_cb` | not done |  |
+| 2054 | `xfdesktop_file_utils_peek_thunar_proxy` | not done | frozen build has no ThunarX proxy; bulkRename reports upstream error |
+| 2061 | `xfdesktop_file_utils_trash_proxy_new_cb` | not done | init completion sets Trash readiness only for current generation |
+| 2068 | `xfdesktop_file_utils_file_manager_proxy_new_cb` | not done | init completion sets FileManager readiness only for current generation |
+| 2075 | `xfdesktop_file_utils_file_manager_fdo_proxy_new_cb` | not done | init completion sets FileManager1 readiness only for current generation |
 | 2084 | `xfdesktop_file_utils_thunar_proxy_new_cb` | not done |  |
-| 2093 | `xfdesktop_file_utils_dbus_cleanup` | not done |  |
+| 2093 | `xfdesktop_file_utils_dbus_cleanup` | not done | cleanup reference count and pending-generation invalidation; bus owned by host |
 | 2118 | `xfdesktop_thunarx_file_info_get_name` | not done |  |
 | 2127 | `xfdesktop_thunarx_file_info_get_uri` | not done |  |
 | 2136 | `xfdesktop_thunarx_file_info_get_parent_uri` | not done |  |

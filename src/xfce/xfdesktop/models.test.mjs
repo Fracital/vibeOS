@@ -167,7 +167,7 @@ test('position configs match monitor ID, then unique size, then exact geometry',
 	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
 });
 
-import { XfdesktopFileUtils, ContentTypeHierarchy, FileOperationError, createFileFromTemplate, createFolder, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, fileUri, localFilePath, fileListToUriArray, isDesktopFile, newEmptyFileName, nextNewFileName } from './file-utils.ts';
+import { XfdesktopFileUtils, ContentTypeHierarchy, FileOperationError, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, fileUri, localFilePath, fileListToUriArray, isDesktopFile, newEmptyFileName, nextNewFileName } from './file-utils.ts';
 
 test('file names, MIME checks and transfer lists preserve upstream behavior', async () => {
 	assert.equal(isDesktopFile({ name: 'a.desktop', mimeType: 'application/x-desktop' }), true);
@@ -294,6 +294,16 @@ test('file-manager absent proxy branches preserve operation-specific errors and 
 	await utils.openFolders(['/Desktop/a'], 1);
 	assert.deepEqual(opens, [['xfce-open', '--launch', 'FileManager', 'file:///Desktop/a']]);
 	await assert.rejects(utils.showPropertiesDialog(['/Desktop/a'], 1), e => e.title === 'File Properties Error');
+});
+
+test('desktop item editor uses upstream argument order and launch error', async () => {
+	const argv = desktopItemEditorArguments('/Desktop', 'Link', 'A B', 'https://example.org/?x=y');
+	assert.deepEqual(argv, ['xfce-desktop-item-edit', '--create-new', '--type', 'Link', '--name', 'A B', '--url', 'https://example.org/?x=y', '--print-saved-uri', 'file:///Desktop']);
+	assert.deepEqual(desktopItemEditorArguments('/Desktop', 'Application', undefined, 'xterm', ':0'),
+		['xfce-desktop-item-edit', '--display', ':0', '--create-new', '--type', 'Application', '--command', 'xterm', '--print-saved-uri', 'file:///Desktop']);
+	assert.equal(await launchDesktopItemEditor({ spawn: async args => { assert.deepEqual(args, argv); return 123; } }, argv), 123);
+	await assert.rejects(launchDesktopItemEditor({ spawn: async () => { throw Error('No such file'); } }, argv),
+		e => e.title === 'Launch Error' && e.primary.includes('xfce-desktop-item-edit') && e.secondary === 'No such file');
 });
 
 test('file creation callbacks preserve distinct folder and template errors', async () => {
