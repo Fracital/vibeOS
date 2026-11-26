@@ -101,3 +101,22 @@ EMSCRIPTEN_KEEPALIVE int ft_test_kern(FT_Face face, int left, int right)
 	if (FT_Get_Kerning(face, left, right, FT_KERNING_UNSCALED, &v)) return 0x7fffffff;
 	return v.x;
 }
+
+/* Direct no-hint bitmap at a nominal size and a 26.6 origin shift. */
+EMSCRIPTEN_KEEPALIVE int ft_test_bitmap(FT_Face face, int glyph, int size26,
+	int dx, int dy, int mode, int32_t *out)
+{
+	if (FT_Set_Char_Size(face, size26, size26, 72, 72)) return 1;
+	if (FT_Load_Glyph(face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)) return 2;
+	FT_GlyphSlot slot = face->glyph;
+	FT_Outline_Translate(&slot->outline, dx, dy);
+	if (FT_Render_Glyph(slot, (FT_Render_Mode)mode)) return 3;
+	out[0] = slot->bitmap.width;
+	out[1] = slot->bitmap.rows;
+	out[2] = slot->bitmap.pitch;
+	out[3] = slot->bitmap_left;
+	out[4] = slot->bitmap_top;
+	out[5] = slot->bitmap.pixel_mode;
+	out[6] = (intptr_t)slot->bitmap.buffer;
+	return 0;
+}

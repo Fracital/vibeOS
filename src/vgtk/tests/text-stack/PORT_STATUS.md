@@ -195,3 +195,23 @@ $slot build node_modules/.bin/tsc --target ES2022 --module ES2022 \
 $slot build node "$p/freetype-load.test.mjs" "$out/ft-runtime/freetype.mjs" \
   "$out/ft-compiled" "$root"
 ```
+
+### Stage 2b: unhinted smooth and Harmony LCD rasterization
+
+The TypeScript ftoutln/ftgrays/ftsmooth path ports the FreeType 2.13.3
+integer cell rasterizer, quadratic DDA and Harmony subpixel geometry.
+Direct guest FreeType comparison passes 16740/16740 bitmaps including
+metadata, pitch and every byte (465 glyphs, four sizes, three origins,
+three smooth modes). Cairo mask conversion additionally passes all
+3600 explicit no-hint non-monochrome regular DejaVu Sans records in
+stage 0, including phase, origin, stride, component alpha and SHA-256.
+Use the input nominal font description for the 26.6 size, not the
+rounded description reported by Pango (e.g. 9.999 for 10 pt).
+The direct oracle now includes ft_test_bitmap. Run the stage 2a
+reproduction and additionally:
+```sh
+$slot build node "$p/freetype-cairo.test.mjs" "$out/ft-compiled" "$root"
+```
+Packed A1 conversion is implemented at the mask boundary but the
+monochrome outline rasterizer and its corpus validation are still pending.
+No hinting, shaping, layout or browser parity is claimed.
