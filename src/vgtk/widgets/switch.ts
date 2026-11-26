@@ -9,8 +9,11 @@ export class GtkSwitch extends GtkWidget {
 		super({ active: false, state: properties.active ?? false, ...properties }, 'switch', 'button');
 		(this.element as HTMLButtonElement).type = 'button';
 		this.element.setAttribute('role', 'switch');
+		Object.assign(this.element.style,{display:'inline-grid',gridTemplateColumns:'repeat(2,1fr)',gridTemplateRows:'auto',appearance:'none',padding:'0'});
+		for(const [i,name] of ['on','off'].entries()){const icon=document.createElement('span');icon.className='g-image '+name;icon.setAttribute('aria-hidden','true');Object.assign(icon.style,{gridColumn:String(i+1),gridRow:'1',minWidth:'16px',minHeight:'16px',pointerEvents:'none'});this.element.append(icon);}
 		this.slider = document.createElement('span');
 		this.slider.className = 'g-slider';
+		Object.assign(this.slider.style,{gridRow:'1',display:'block',pointerEvents:'none'});
 		this.element.append(this.slider);
 		this.listen('click', () => this.setActive(!this.getActive()));
 		this.update();
@@ -18,6 +21,7 @@ export class GtkSwitch extends GtkWidget {
 	private update(): void {
 		this.element.classList.toggle('checked', this.getProperty<boolean>('state'));
 		this.element.setAttribute('aria-checked', String(this.getActive()));
+		this.slider.style.gridColumn=this.getActive()?'2':'1';
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);

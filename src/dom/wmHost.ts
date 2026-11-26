@@ -6,7 +6,7 @@ import type {WorkspaceManager} from './workspaces';
 import type {PanelInsets} from './xfceLayout';
 
 export interface WindowInfo {
-	id: string; title: string; appId?: string; icon?: string; pid?: number; workspace: number;
+	id: string; title: string; appId?: string; desktopId?: string; program?: string; icon?: string; pid?: number; workspace: number;
 	minimized: boolean; maximized: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
 	sticky: boolean; x: number; y: number; width: number; height: number;
 }
@@ -51,10 +51,12 @@ export const createWmHost = (options: Options) => {
 	const observed = new Map<HTMLElement, MutationObserver>();
 	const list = (): WindowInfo[] => options.listWindows().map(win => {
 		const node = win.element;
-		const pid = Number(node.dataset.gtkPid);
+		const pid = Number(node.dataset.processPid || node.dataset.gtkPid);
 		return {
 			id: node.dataset.windowId!, title: node.getAttribute('aria-label') ?? '',
 			appId: node.dataset.desktopId || node.dataset.appId || undefined,
+			desktopId: node.dataset.desktopId,
+			program: node.dataset.windowProgram,
 			icon: node.querySelector<HTMLImageElement>('.vo-title-icon')?.src || undefined,
 			pid: Number.isInteger(pid) && pid > 0 ? pid : undefined,
 			workspace: workspaces.workspaceOf(node),
@@ -110,7 +112,7 @@ export const createWmHost = (options: Options) => {
 		for(const [node, observer] of observed)if(!nodes.has(node)){observer.disconnect();observed.delete(node);}
 		for(const node of nodes)if(!observed.has(node)){
 			const observer = new MutationObserver(changed);
-			observer.observe(node,{attributes:true,attributeFilter:['class','style','hidden','aria-label','data-app-id','data-desktop-id','data-workspace','data-gtk-pid','data-gtk-urgent','data-gtk-skip-taskbar']});
+			observer.observe(node,{attributes:true,attributeFilter:['class','style','hidden','aria-label','data-app-id','data-desktop-id','data-window-program','data-workspace','data-process-pid','data-gtk-pid','data-gtk-urgent','data-gtk-skip-taskbar']});
 			const icon = node.querySelector('.vo-title-icon');
 			if(icon)observer.observe(icon,{attributes:true,attributeFilter:['src']});
 			observed.set(node,observer);

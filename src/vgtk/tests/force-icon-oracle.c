@@ -1,0 +1,3 @@
+#include <gtk/gtk.h>
+#include <stdio.h>
+int main(int argc,char**argv){gtk_init(&argc,&argv);GtkIconTheme*t=gtk_icon_theme_new();const char*paths[]={argv[1]};gtk_icon_theme_set_search_path(t,paths,1);gtk_icon_theme_set_custom_theme(t,"Tango");for(int s=1;s<=2;s++){GtkIconInfo*i=gtk_icon_theme_lookup_icon_for_scale(t,"org.xfce.webbrowser",44,s,GTK_ICON_LOOKUP_FORCE_SIZE);if(!i)return 1;GdkPixbuf*p=gtk_icon_info_load_icon(i,NULL);printf("%d %s %dx%d\n",s,gtk_icon_info_get_filename(i),gdk_pixbuf_get_width(p),gdk_pixbuf_get_height(p));char*file=g_strdup_printf("%s/icon-%d.png",argv[2],s);gdk_pixbuf_save(p,file,"png",NULL,NULL);g_free(file);g_object_unref(p);g_object_unref(i);}g_object_unref(t);}

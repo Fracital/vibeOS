@@ -5,6 +5,7 @@ import {GtkWidget,type WidgetProperties} from './widget';
 import {GtkTextBuffer,GtkTextIter,textParagraphs,type GtkTextTag} from './textBuffer';
 import {fontDescriptionStyle} from '../theme/fontDescription';
 import type {Allocation} from '../display';
+import {TextViewCaret,type TextViewCursorModel} from './textViewCaret';
 
 function tagStyle(tag:GtkTextTag):Partial<CSSStyleDeclaration>{
 	const style:Partial<CSSStyleDeclaration>={};
@@ -29,6 +30,8 @@ export class GtkTextView extends GtkWidget {
 	private composing=false;
 	private renderPending=false;
 	private dead=false;
+	private plainCursorLayout=true;
+	private readonly caret:TextViewCaret;
 	constructor(properties:WidgetProperties={}){
 		super({editable:true,'cursor-visible':true,'wrap-mode':'none','left-margin':0,'right-margin':0,'top-margin':0,'bottom-margin':0,monospace:false,...properties},'textview');
 		this.element.style.display='flex';
@@ -51,7 +54,17 @@ export class GtkTextView extends GtkWidget {
 			const value=(event as ClipboardEvent).clipboardData?.getData('text/plain');
 			if(value!==undefined){event.preventDefault();this.replaceSelection(value);}
 		},this.textElement);
+		this.caret=new TextViewCaret(this.element,this.textElement,()=>this.cursorModel());
 		this.render();
+	}
+	private cursorModel():TextViewCursorModel{
+		const text=this.buffer.getText(),insert=this.buffer.getInsert().offset,iter=this.buffer.getIterAtOffset(insert);
+		const editable=Boolean(this.getProperty('editable'));let insertEditable=editable;
+		for(const tag of iter.getTags())if(tag.getProperty('editable')!==undefined&&tag.getProperty('editable-set')!==false)insertEditable=Boolean(tag.getProperty('editable'));
+		// Font/paragraph tags require the full GtkTextLayout port. The
+		// plain editor path is independent of DOM line-height or Range.
+		const plainLayout=this.plainCursorLayout&&!Number(this.getProperty('indent')??0)&&!Number(this.getProperty('pixels-above-lines')??0)&&!Number(this.getProperty('pixels-below-lines')??0);
+		return {text,byteIndex:new TextEncoder().encode(Array.from(text).slice(0,insert).join('')).length,cursorVisible:Boolean(this.getProperty('cursor-visible')),editable,insertEditable,selected:insert!==this.buffer.getSelectionBound().offset,composing:this.composing,wrap:this.getProperty<string>('wrap-mode'),readonlyLeftMargin:editable?0:Number(this.getProperty('left-margin')),readonlyRightMargin:editable?0:Number(this.getProperty('right-margin')),plainLayout};
 	}
 	getBuffer():GtkTextBuffer{return this.buffer;}
 	setBuffer(buffer:GtkTextBuffer):void{
@@ -69,19 +82,20 @@ export class GtkTextView extends GtkWidget {
 	protected override propertyChanged(name:string,value:unknown):void{
 		super.propertyChanged(name,value);
 		if(name==='buffer'&&value instanceof GtkTextBuffer)this.setBuffer(value);
-		else if(this.textElement){if(name==='editable'||name==='wrap-mode'||name==='justification'||name==='indent'||name.includes('margin')||name.startsWith('pixels-'))this.render();else this.updateProperties();}
+		else if(this.textElement){if(name==='editable'||name==='wrap-mode'||name==='justification'||name==='indent'||name.includes('margin')||name.startsWith('pixels-'))this.render();else {this.updateProperties();this.caret.update();}}
 	}
 	private updateProperties():void{
 		const editable=Boolean(this.getProperty('editable'));
 		this.textElement.contentEditable=editable?'plaintext-only':'false';
 		this.textElement.setAttribute('aria-readonly',String(!editable));
 		const wrap=this.getProperty<string>('wrap-mode');
-		Object.assign(this.textElement.style,{whiteSpace:wrap==='none'?'pre':'pre-wrap',overflowWrap:wrap==='char'||wrap==='word-char'?'anywhere':'normal',caretColor:this.getProperty('cursor-visible')?'':'transparent',fontFamily:this.getProperty('monospace')?'var(--vgtk-monospace, monospace)':'inherit',paddingLeft:(editable?Number(this.getProperty('left-margin')):0)+'px',paddingRight:(editable?Number(this.getProperty('right-margin')):0)+'px',paddingTop:Number(this.getProperty('top-margin'))+'px',paddingBottom:Number(this.getProperty('bottom-margin'))+'px'});
+		Object.assign(this.textElement.style,{whiteSpace:wrap==='none'?'pre':'pre-wrap',overflowWrap:wrap==='char'||wrap==='word-char'?'anywhere':'normal',fontFamily:this.getProperty('monospace')?'var(--vgtk-monospace, monospace)':'inherit',paddingLeft:(editable?Number(this.getProperty('left-margin')):0)+'px',paddingRight:(editable?Number(this.getProperty('right-margin')):0)+'px',paddingTop:Number(this.getProperty('top-margin'))+'px',paddingBottom:Number(this.getProperty('bottom-margin'))+'px'});
 	}
 	private render():void{
 		if(this.composing||this.applying)return;
 		this.updateProperties();
 		const fragment=this.textElement.ownerDocument.createDocumentFragment();
+		this.plainCursorLayout=true;
 		const chars=Array.from(this.buffer.getText());
 		const renderRange=(target:Node,start:number,end:number,paragraph:boolean)=>{
 			let group:GtkTextTag[]=[];let content='';
@@ -89,6 +103,10 @@ export class GtkTextView extends GtkWidget {
 				if(!content)return;
 				const span=document.createElement('span');span.textContent=content;
 				for(const tag of group){
+					// The hidden paragraph delimiter is not a tag. Only
+					// genuine geometry-changing tags make this layout
+					// ineligible for the plain guest Pango cursor.
+					if(['family','font','size','weight','style','indent','left-margin','right-margin','pixels-above-lines','pixels-below-lines','invisible','wrap-mode','justification'].some(name=>tag.getProperty(name)!==undefined&&tag.getProperty(name+'-set')!==false))this.plainCursorLayout=false;
 					const style=tagStyle(tag);
 					if(paragraph){delete style.textIndent;delete style.marginLeft;delete style.marginRight;delete style.paddingTop;delete style.paddingBottom;}
 					Object.assign(span.style,style);
@@ -138,6 +156,7 @@ export class GtkTextView extends GtkWidget {
 		if(!fragment.childNodes.length)fragment.append(document.createTextNode(''));
 		this.textElement.replaceChildren(fragment);
 		this.restoreSelection();
+		this.caret.update();
 		this.emit('layout-changed');
 	}
 	private domOffset(node:Node,offset:number):number{
@@ -162,6 +181,7 @@ export class GtkTextView extends GtkWidget {
 		if(this.buffer.getInsert().offset===insert&&this.buffer.getSelectionBound().offset===bound)return;
 		this.applying=true;
 		try{this.buffer.selectRange(this.buffer.getIterAtOffset(insert),this.buffer.getIterAtOffset(bound));}finally{this.applying=false;}
+		this.caret.update();
 	}
 	private restoreSelection():void{
 		if(!this.textElement.contains(this.textElement.ownerDocument.activeElement))return;
@@ -219,5 +239,5 @@ export class GtkTextView extends GtkWidget {
 		return false;
 	}
 	override grabFocus():void{this.textElement.focus({preventScroll:true});this.restoreSelection();}
-	override dispose():void{this.dead=true;for(const id of this.handlers)this.buffer.disconnect(id);super.dispose();}
+	override dispose():void{this.dead=true;this.caret.dispose();for(const id of this.handlers)this.buffer.disconnect(id);super.dispose();}
 }

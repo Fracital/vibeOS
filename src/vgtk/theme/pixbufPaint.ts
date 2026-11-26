@@ -2,8 +2,9 @@
 // A native-size guest PNG can be composited against a known opaque CSS
 // backdrop before browser upload. This avoids a second, browser-specific
 // alpha rounding operation. No inferred colors or screen pixels are used.
-export interface Pixbuf {width:number;height:number;data:Uint8Array;}
+export interface Pixbuf {width:number;height:number;data:Uint8Array;hasAlpha?:boolean;}
 type RGB=readonly [number,number,number];
+type SymbolicPalette={foreground:RGB;success:RGB;warning:RGB;error:RGB;alpha:number};
 export function multiplyByte(c:number,a:number):number {
 	const t=c*a+0x80;return ((t>>8)+t)>>8;
 }
@@ -16,13 +17,25 @@ export function compositePixbuf(pixbuf:Pixbuf,backdrop:RGB,symbolic?:RGB):Uint8C
 	}
 	return out;
 }
+// gtk_icon_theme_color_symbolic_pixbuf: PNG channels are palette weights,
+ // not the rendered color. Apply after GTK_ICON_LOOKUP_FORCE_SIZE scaling.
+export function colorSymbolicPixbuf(p:Pixbuf,palette:SymbolicPalette):Pixbuf{
+	const data=new Uint8Array(p.data.length);
+	for(let i=0;i<data.length;i+=4){
+		const [r,g,b,a]=p.data.subarray(i,i+4);
+		data[i+3]=Math.trunc(a*palette.alpha/255);
+		if(!a)continue;
+		for(let k=0;k<3;k++)data[i+k]=Math.trunc((palette.foreground[k]*(255-r-g-b)+palette.success[k]*r+palette.warning[k]*g+palette.error[k]*b)/255);
+	}
+	return {...p,data,hasAlpha:true};
+}
 const limit=1024*1024;
 const paeth=(a:number,b:number,c:number)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;};
 // Decode the straight (not canvas-round-tripped) PNG channels. Only
 // eight-bit RGB/RGBA/indexed PNG (including Adam7) is admitted. Unsupported
 // formats and profiles retain the browser image path, without parity claims.
-export async function decodePixbufPng(bytes:Uint8Array):Promise<Pixbuf>{
-	if(bytes.length>limit||bytes.length<33||[137,80,78,71,13,10,26,10].some((b,i)=>bytes[i]!==b))throw Error('Unsupported pixbuf PNG');
+export async function decodePixbufPng(bytes:Uint8Array,options:{allowProfile?:boolean;maxPixels?:number;maxBytes?:number}={}):Promise<Pixbuf>{
+	if(bytes.length>(options.maxBytes??limit)||bytes.length<33||[137,80,78,71,13,10,26,10].some((b,i)=>bytes[i]!==b))throw Error('Unsupported pixbuf PNG');
 	const dv=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 	let width=0,height=0,type=-1,channels=0,interlace=0,ended=false,header=false,palette:Uint8Array|undefined,alpha:Uint8Array|undefined;
 	const parts:Uint8Array<ArrayBuffer>[]=[];
@@ -34,12 +47,12 @@ export async function decodePixbufPng(bytes:Uint8Array):Promise<Pixbuf>{
 		if(name==='IHDR'){
 			if(header||length!==13)throw Error('Invalid PNG header');
 			header=true;width=dv.getUint32(p+8);height=dv.getUint32(p+12);type=data[9];channels=type===6?4:type===2?3:type===3?1:0;interlace=data[12];
-			if(!width||!height||width*height>limit/4||data[8]!==8||!channels||data[10]||data[11]||interlace>1)throw Error('Unsupported PNG format');
+			if(!width||!height||width*height>(options.maxPixels??limit/4)||data[8]!==8||!channels||data[10]||data[11]||interlace>1)throw Error('Unsupported PNG format');
 		}else if(name==='IDAT')parts.push(new Uint8Array(data));
 		else if(name==='PLTE')palette=data;
 		else if(name==='tRNS')alpha=data;
 		else if(name==='IEND'){ended=true;break;}
-		else if(name==='iCCP'||name==='gAMA'||name==='cHRM'||name==='acTL'||!(name.charCodeAt(0)&32))throw Error('Unsupported PNG profile or chunk');
+		else if((!options.allowProfile&&(name==='iCCP'||name==='gAMA'||name==='cHRM'))||name==='acTL'||!(name.charCodeAt(0)&32))throw Error('Unsupported PNG profile or chunk');
 		p=end;
 	}
 	if(!ended||!parts.length||(type===3&&(!palette||palette.length%3||palette.length>768))||(type!==3&&alpha))throw Error('Unsupported PNG data');
@@ -67,9 +80,12 @@ export async function decodePixbufPng(bytes:Uint8Array):Promise<Pixbuf>{
 			prior.set(line);
 		}
 	}
-	return {width,height,data};
+	return {width,height,data,hasAlpha:type===6||!!alpha};
 }
 function rgb(value:string):{color:RGB;alpha:number}|undefined{
+	value=value.trim();
+	const hex=/^#([\da-f]{6}|[\da-f]{3})$/i.exec(value);
+	if(hex){const h=hex[1].length===3?hex[1].split('').map(c=>c+c).join(''):hex[1];return {color:[parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)],alpha:1};}
 	const m=/^rgba?\((.*)\)$/.exec(value);if(!m)return;
 	const a=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
 	if((a.length!==3&&a.length!==4)||a.some(v=>!Number.isFinite(v))||a.slice(0,3).some(v=>v<0||v>255||!Number.isInteger(v)))return;
@@ -91,7 +107,7 @@ function solidBackdrop(element:HTMLElement):RGB|undefined{
 	}
 	return color;
 }
-interface Entry{kind:'image'|'mask';url?:string;source?:Pixbuf;canvas?:HTMLCanvasElement;key?:string;loading?:boolean;failed?:boolean;maskStyle?:{maskImage:string;backgroundColor:string;position:string};}
+interface Entry{symbolic?:boolean;kind:'image'|'mask'|'gtk-image';url?:string;source?:Pixbuf;canvas?:HTMLCanvasElement;key?:string;loading?:boolean;failed?:boolean;maskStyle?:{maskImage:string;backgroundColor:string;position:string};}
 const entries=new WeakMap<HTMLElement,Entry>(),painters=new WeakMap<Document,PixbufPainter>();
 function restore(node:HTMLElement,e:Entry):void{
 	e.canvas?.remove();e.canvas=undefined;e.key=undefined;
@@ -109,7 +125,7 @@ class PixbufPainter{
 	private readonly cache=new Map<string,Promise<Pixbuf>>();
 	constructor(private readonly doc:Document){
 		new MutationObserver(()=>this.schedule()).observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','src','hidden','aria-selected','aria-disabled','data-icon-name']});
-		for(const event of ['resize','focusin','focusout','pointerover','pointerout','vgtk:theme-changed'])doc.defaultView?.addEventListener(event,()=>this.schedule(),true);
+		for(const event of ['resize','scroll','focusin','focusout','pointerover','pointerout','transitionend','vgtk:theme-changed'])doc.defaultView?.addEventListener(event,()=>this.schedule(),true);
 		doc.addEventListener('vgtk:theme-changed',()=>this.schedule());
 		doc.addEventListener('load',()=>this.schedule(),true);
 	}
@@ -141,6 +157,9 @@ class PixbufPainter{
 		const p=e.source,rect=node.getBoundingClientRect(),scale=this.doc.defaultView?.devicePixelRatio??1;
 		const bg=node.parentElement&&solidBackdrop(node.parentElement);
 		const color=symbolic?rgb(style.color):undefined;
+		if(e.kind==='gtk-image'){
+			this.paintGtkImage(node,e,p,bg??undefined,rect,scale,style);return;
+		}
 		// Only a one-to-one device-pixel allocation, with no scaling,
 		// padding, border, transforms or complex backdrop, is supported.
 		if(!p||!bg||!simple(style)||!node.getClientRects().length||style.visibility!=='visible'||p.width!==rect.width*scale||p.height!==rect.height*scale||!Number.isInteger(rect.x*scale)||!Number.isInteger(rect.y*scale)||
@@ -156,10 +175,43 @@ class PixbufPainter{
 		else node.after(canvas);
 		node.setAttribute('data-vgtk-pixbuf-painted','opaque');e.key=key;
 	}
+	// GtkImage retains its allocation and semantic image. For an actual
+	// opaque solid backdrop paint the device-size pixbuf with GDK's integer
+	// OVER instead of browser-specific alpha rounding. The sibling canvas
+	// occupies only the intrinsic image rectangle, not the widget allocation.
+	private paintGtkImage(node:HTMLElement,e:Entry,p:Pixbuf|undefined,bg:RGB|undefined,rect:DOMRect,scale:number,style:CSSStyleDeclaration):void{
+		const [x,y]=style.objectPosition.split(' ').map(v=>/^[-.0-9]+px$/.test(v)?parseFloat(v):NaN);
+		const w=p?p.width/scale:0,h=p?p.height/scale:0;
+		const fg=e.symbolic?rgb(style.color):undefined;
+		const palette=fg?{foreground:fg.color,alpha:Math.trunc(fg.alpha*255),
+			success:rgb(style.getPropertyValue('--vgtk-color-success_color'))?.color??[77,153,5] as RGB,
+			warning:rgb(style.getPropertyValue('--vgtk-color-warning_color'))?.color??[244,120,61] as RGB,
+			error:rgb(style.getPropertyValue('--vgtk-color-error_color'))?.color??[203,0,0] as RGB}:undefined;
+		const image=node as HTMLImageElement,px=(v:string)=>parseFloat(v)||0;
+		const left=rect.left+px(style.borderLeftWidth)+px(style.paddingLeft)+x,top=rect.top+px(style.borderTopWidth)+px(style.paddingTop)+y;
+		if(!p||(!bg&&!palette)||e.symbolic&&!palette||!simple(style)||style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||!Number.isInteger(left*scale)||!Number.isInteger(top*scale)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight){restore(node,e);return;}
+		const key=JSON.stringify([e.url,bg,palette,rect.x,rect.y,rect.width,rect.height,scale,x,y]);
+		if(e.key===key&&e.canvas?.isConnected&&e.canvas.parentElement===node.parentElement)return;
+		const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
+		canvas.width=p.width;canvas.height=p.height;
+		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:w+'px',height:h+'px',left:'0px',top:'0px',maxWidth:'none',maxHeight:'none',margin:'0',padding:'0',border:'0',zIndex:'0'});
+		if(canvas.parentElement!==node.parentElement)node.after(canvas);
+		const base=canvas.getBoundingClientRect();
+		canvas.style.left=(left-base.left)+'px';canvas.style.top=(top-base.top)+'px';
+		const colored=palette?colorSymbolicPixbuf(p,palette):p;
+		const context=canvas.getContext('2d',{alpha:true});if(!context){restore(node,e);return;}
+		context.putImageData(new ImageData(bg?compositePixbuf(colored,bg):new Uint8ClampedArray(colored.data),p.width,p.height),0,0);
+		node.setAttribute('data-vgtk-pixbuf-painted',bg?'opaque':'symbolic');e.key=key;
+	}
+
 }
-export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'='image'):void{
+export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'|'gtk-image'='image'):void{
 	if(entries.has(node))return;entries.set(node,{kind});node.setAttribute('data-vgtk-pixbuf','');
 	let painter=painters.get(node.ownerDocument);if(!painter){painter=new PixbufPainter(node.ownerDocument);painters.set(node.ownerDocument,painter);}
 	painter.schedule();
+}
+export function paintScaledGtkImage(node:HTMLImageElement,pixbuf:Pixbuf,symbolic=false):void{
+	clearPixbuf(node);paintPixbuf(node,'gtk-image');
+	const entry=entries.get(node)!;entry.source=pixbuf;entry.url=node.currentSrc;entry.symbolic=symbolic;
 }
 export function clearPixbuf(node:HTMLElement):void{const e=entries.get(node);if(e)restore(node,e);entries.delete(node);node.removeAttribute('data-vgtk-pixbuf');}

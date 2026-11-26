@@ -1,3 +1,4 @@
+import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 // The vibeOS native session (docs/VIBEOS_NATIVE_SESSION.md): one hidden
 // frame runs the session runtime (wasm/xfce/vibeos-session-wasm, staged as
 // /native/session/): one broadwayd, one D-Bus session bus, one xfconfd,
@@ -11,6 +12,7 @@
 // starts here too.
 import type { DesktopAPI } from './types';
 import type { SessionPortFactory } from '../vgtk/platform/sessionContract';
+import { BroadwayRootBacking } from './broadwayRootBacking';
 // the bridge to the vibeOS kernel (src/dom/nativeHost.ts), loaded with the
 // first session; a static import would keep both modules in builds whose
 // menus never start a session
@@ -19,7 +21,8 @@ declare const __VIBEOS_NATIVE__: boolean | undefined;
 declare const __VIBEOS_EMBED__: boolean | undefined;
 import { setGtkWmIdentity } from './gtkWm';
 import type { GtkWmIdentity, GtkWmOwner } from './gtkWm';
-import { nativeDataDirs } from './appRegistry';
+import { applicationEntries, nativeDataDirs } from './appRegistry';
+import { resolveWindowApplication } from './windowIdentity';
 import { xfconf } from './xfconf';
 import { watchNativeXsettings } from './nativeXsettings';
 import {
@@ -67,6 +70,8 @@ export interface SessionProcess {
 	pgid: number;
 	sid: number;
 	name: string;
+	program?: string;
+	desktopId?: string;
 	argv: string[];
 	display: boolean;
 	runtime: 'js' | 'wasm';
@@ -81,8 +86,71 @@ export interface SessionExit {
 	signal: number;
 }
 
+export interface GuestTermios {
+	iflag: number;
+	oflag: number;
+	cflag: number;
+	lflag: number;
+	line: number;
+	cc: Uint8Array;
+	ispeed: number;
+	ospeed: number;
+}
+export interface GuestWinsize {
+	rows: number;
+	columns: number;
+	pixelWidth: number;
+	pixelHeight: number;
+}
+export interface GuestSpawnOptions {
+	executable?: string;
+	cwd?: string;
+	env?: Record<string, string>;
+	callerPid?: number;
+	signal?: AbortSignal;
+}
+export interface GuestPtyOptions extends GuestSpawnOptions, GuestWinsize {
+	termios?: GuestTermios;
+}
+export interface GuestPtyHandlers {
+	onData(bytes: Uint8Array): void | Promise<void>;
+	onExit(status: number): void;
+	onEnd(): void;
+	onWritable(): void;
+}
+export interface GuestPty {
+	pid: number;
+	write(bytes: Uint8Array): Promise<number>;
+	resize(rows: number, columns: number, pixelWidth: number, pixelHeight: number): Promise<void>;
+	tcgetattr(): Promise<GuestTermios>;
+	tcsetattr(value: GuestTermios, when?: 'now' | 'drain' | 'flush'): Promise<void>;
+	getWinsize(): Promise<GuestWinsize>;
+	getEraseChar(): Promise<number>;
+	setReadEnabled(enabled: boolean): Promise<void>;
+	signal(signum: number): Promise<void>;
+	wait(): Promise<number>;
+	close(): Promise<void>;
+}
+export interface GuestMergedPipe {
+	waitWritable(): Promise<boolean>;
+	pid: number;
+	read(max?: number): Promise<Uint8Array | null>;
+	write(bytes: Uint8Array): Promise<number>;
+	closeInput(): Promise<void>;
+	closeOutput(): Promise<void>;
+	wait(): Promise<number>;
+	signal(signum: number): Promise<void>;
+	close(): Promise<void>;
+}
+
+export interface GuestStream extends GuestMergedPipe {
+	readError(max?: number): Promise<Uint8Array | null>;
+}
 export interface VibeosSessionApi {
 	ready: Promise<VibeosSessionApi>;
+	pty: { spawn(argv: readonly string[], options: GuestPtyOptions, handlers: GuestPtyHandlers): Promise<GuestPty> };
+	spawnMerged(argv: readonly string[], options?: GuestSpawnOptions): Promise<GuestMergedPipe>;
+	spawnStream(argv: readonly string[], options?: GuestSpawnOptions & {fixedPid?:number;leasedDevice?:unknown}): Promise<GuestStream>;
 	// pid: the pid to give the process (the pid of its record in the vibeOS
 	// kernel); ppid: the parent it reports; nativeOnly: refuse vibeOS commands
 	spawn(
@@ -94,12 +162,18 @@ export interface VibeosSessionApi {
 			pid?: number;
 			ppid?: number;
 			nativeOnly?: boolean;
+			desktopId?: string;
 			// a terminal for stdin, stdout and stderr: ROWS x COLS, its output to onData
 			tty?: { rows: number; cols: number; onData: (bytes: Uint8Array) => void };
 			// pipes for stdout and stderr (isatty () is 0), their bytes to pipe
 			pipe?: (fd: number, bytes: Uint8Array) => void;
 		}
 	): { pid: number };
+	windowIcon(theme:string,name:string):Promise<Uint8Array|null>;
+	spawnCapture(argv: string[], options?: {cwd?: string; env?: Record<string,string>; signal?: AbortSignal}): Promise<{stdout:Uint8Array;stderr:Uint8Array;status:number}>;
+	fs(op:string,path:string,data?:unknown):Promise<unknown>;
+	procAvailable(path: string, field?: string | null, caller?: number): boolean | Promise<boolean>;
+	readProc(op: string, path: string, caller?: number): unknown;
 	programKind(argv0: string): 'native' | 'host' | null;
 	processes(): SessionProcess[];
 	registerPageProcess(spec: { argv: string[]; runtime: 'js' | 'wasm'; path?: string }, callbacks?: {
@@ -108,11 +182,14 @@ export interface VibeosSessionApi {
 	}): Promise<number>;
 	unregisterPageProcess(pid: number, code?: number, signal?: number): Promise<boolean>;
 	kill(pid: number, signal?: number | string): number;
+	killAcknowledged(pid:number,signal:number):Promise<number>;
+	setPriority(pid:number,nice:number,caller?:number,which?:number):Promise<number>;
+	getPriority(pid:number,caller?:number,which?:number):Promise<number>;
 	onExit(cb: (exit: SessionExit) => void): () => void;
 	// runs xfconf-query ARGS to its end
 	xfconfQuery(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
 	services: { bus?: unknown; xfconfd?: number; notifyd?: number; nativePorts?: {id:string}[] };
-	launchNative?(argv: string[]): Promise<boolean>;
+	launchNative?(argv: string[], environment?:Record<string,string>): Promise<boolean>;
 	replacesNative?(argv0: string): boolean;
 	disposeNative?(): Promise<void>;
 }
@@ -191,6 +268,11 @@ const programIdentities: Record<string, GtkWmIdentity> = {
 	'xfce4-session-logout': identity('native-xfce-session-logout', 'Log Out', 'actions/16/system-log-out.png'),
 	'gtk-client': identity('native-gtk-client', 'GTK demo window', nativeGtkIcon),
 };
+
+// The same registered program icon is used by Broadway and page-native
+// windows when no desktop entry/explicit GtkIconTheme icon resolves.
+export const nativeProgramIcon = (program:string):string|undefined =>
+	programIdentities[program.slice(program.lastIndexOf('/')+1)]?.icon;
 
 export const nativeSessionApps = {
 	thunar: {
@@ -402,21 +484,34 @@ const frameWindow = (iframe: HTMLIFrameElement): SessionFrame | null => {
 const identify = (iframe: HTMLIFrameElement, owner: GtkWmOwner): GtkWmIdentity | null => {
 	const page = frameWindow(iframe);
 	let program = '';
+	let desktopId: string | undefined;
+	const extendedIdentity = nativeKernelFeaturesWanted();
 	let pid = 0;
 	try {
 		const proc = page?.vibeosSession?.processes().find((e) => e.pid === owner.pid);
 		if (proc && page?.vibeosClients?.has(`${proc.name}[${proc.pid}]`)) {
-			program = proc.name;
+			program = extendedIdentity ? proc.program || proc.name : proc.name;
+			desktopId = proc.desktopId;
 			pid = proc.pid;
 		}
 	} catch {
 		// the session is still starting
 	}
-	if (!program) program = owner.appName || owner.className.toLowerCase();
-	if (!program) return null;
-	const known = programIdentities[program];
-	const base = known ?? identity(`native-${program.replace(/[^a-z0-9._-]+/gi, '-')}`, program, nativeGtkIcon);
-	return { ...base, program, ...(pid ? { pid } : {}) };
+	if (!extendedIdentity) {
+		if (!program) program = owner.appName || owner.className.toLowerCase();
+		if (!program) return null;
+		const known = programIdentities[program];
+		const base = known ?? identity(`native-${program.replace(/[^a-z0-9._-]+/gi, '-')}`, program, nativeGtkIcon);
+		return { ...base, program, ...(pid ? { pid } : {}) };
+	}
+	// A GDK name is a provisional label, not evidence of an executable.
+	const label = program || owner.appName || owner.className;
+	if (!label) return null;
+	const name = label.slice(label.lastIndexOf('/') + 1);
+	const known = programIdentities[name];
+	const base = known ?? identity(`native-${name.replace(/[^a-z0-9._-]+/gi, '-')}`, name, nativeGtkIcon);
+	const canonical = resolveWindowApplication({desktopId, program: program || undefined}, '', applicationEntries());
+	return { ...base, desktopId: canonical.desktopId || undefined, program: program || undefined, ...(pid ? { pid } : {}) };
 };
 
 const readManifest = async (signal: AbortSignal): Promise<boolean> => {
@@ -523,9 +618,30 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 				if (pageQuery.has(key)) sessionQuery.set(key, pageQuery.get(key)!);
 			}
 			if (enabledNativePorts(sessionQuery.toString()).length) {
+				const {loadRegistry}=await import('../vgtk/platform/registry');
+				(await loadRegistry(sessionQuery.toString())).forwardOptIns(pageQuery,sessionQuery);
 				const { prepareSessionPorts } = await import('../vgtk/platform/sessionPage');
 				(iframe as HTMLIFrameElement & { vibeosNativePortFactory?: SessionPortFactory }).vibeosNativePortFactory =
-					(search, base) => prepareSessionPorts(search, base, () => nativeDesktop);
+					async (search, base) => {
+						const ports=await prepareSessionPorts(search,base,()=>nativeDesktop);
+						if(!ports.metadata.some(port=>port.id==='session'))return ports;
+						const root=new BroadwayRootBacking();
+						return {
+							...ports,
+							initialize(value){
+								return ports.initialize({...value,captureRootWindow(){
+									// The WM reports the actual logical Broadway root size,
+									// not the iframe's 1x1 embedding rectangle.
+									if(session.dead||!iframe.isConnected)return;
+									const screen=window.vibeosGtkWm?.sessions().find(value=>value.appId==='native-session')?.root;
+									const scale=xfconf.getProperty('xsettings','/Vibeos/RenderAtScreenResolution')
+										? Math.min(2,Math.max(1,Math.round(window.devicePixelRatio||1))) : 1;
+									return root.capture(screen?{...screen,scale}:undefined);
+								}});
+							},
+							async dispose(){try{await ports.dispose();}finally{root.dispose();}},
+						};
+					};
 			}
 		}
 		iframe.src = `${nativeSessionBase}${sessionEntry}?${sessionQuery}`;
@@ -636,7 +752,7 @@ export const runningNativeSession = (): VibeosSessionApi | null =>
 
 // A page program is registered once per actual window lifetime, also if
 // the shared session becomes ready after the window was opened.
-export const trackPageWindowProcess = (argv: string[], close: () => void): (() => void) => {
+export const trackPageWindowProcess = (argv: string[], close: () => void, onPid?: (pid: number) => void): (() => void) => {
 	let live = true;
 	let registration: { session: VibeosSessionApi; pid: number } | null = null;
 	const remove = onNativeSessionReady(async (session) => {
@@ -650,11 +766,13 @@ export const trackPageWindowProcess = (argv: string[], close: () => void): (() =
 				return;
 			}
 			registration = { session, pid };
+			onPid?.(pid);
 		} catch (error) { if (live) console.error('Page process registration failed', error); }
 	});
 	return () => {
 		if (!live) return;
 		live = false;
+		onPid?.(0);
 		remove();
 		if (registration) void registration.session.unregisterPageProcess(registration.pid).catch(console.error);
 	};
@@ -674,8 +792,11 @@ export async function openNativeSessionApp(api: DesktopAPI, app: NativeSessionAp
 		return null;
 	}
 	try {
+		const environment={XDG_DATA_DIRS:nativeDataDirs};
+		// The native port inherits the actual guest XDG environment. The
+		// extra vibeOS catalog directories belong to the legacy launcher only.
 		if (session.replacesNative?.(app.argv[0]) && await session.launchNative?.(app.argv)) return true;
-		const { pid } = session.spawn(app.argv, { env: { XDG_DATA_DIRS: nativeDataDirs } });
+		const { pid } = session.spawn(app.argv, { env: environment, desktopId: nativeKernelFeaturesWanted() ? app.identity.desktopId : undefined });
 		// a program that fails at its start says so in a vibeOS window
 		const remove = session.onExit((exit) => {
 			if (exit.pid !== pid) return;

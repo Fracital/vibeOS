@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { Script, runInNewContext } from 'node:vm';
 
-export const PATCH_REVISION = 'node-path-posix-join-v2+posix-metadata-signals-v3';
+export const PATCH_REVISION = 'node-path-posix-join-v2+posix-metadata-signals-stdin-v4';
 export const WORLD_CHUNK = 'world-BkznAZzk.js';
 const expectedSha256 = '9c6d6301de57a651397d32fb1364e58a60150b8e5482475eb7fa3e23d4450aed';
 const oldJoin = String.raw`join=(...paths)=>paths.filter(Boolean).map((p,i)=>i===0?p.replace(/\\/+$/,""):p.replace(/^\\/+|\\/+$/g,"")).join("/")`;
@@ -15,8 +15,19 @@ const replacement = String.raw`join=(...paths)=>{for(let p of paths)if(typeof p!
 // single-quoted string literal, so replacements contain no quote or backslash.
 const metadataPatches = [
 	[
+		'makeFallbackReadable=()=>{let stream=new EventEmitter;return stream.read=()=>{try{let v=__call3("proc.readStdin");return v===null?null:new Uint8Array(v)}catch{return null}},stream.resume=()=>stream,stream.pause=()=>stream,stream}',
+		'makeFallbackReadable=()=>{let stream=new ReadStream(0);stream.isTTY=!1;return stream}',
+	],
+	// Dusk ReadStream inherits an empty _read method: no stdin bytes
+	// ever enter it. Poll only while flowing or awaiting readable data.
+	[
+		'ReadStream=class extends Readable{isRaw=!1;isTTY=!0;columns=80;rows=24;constructor(_fd,opts)',
+		'ReadStream=class extends Readable{isRaw=!1;isTTY=!0;columns=80;rows=24;_inputTimer=null;_readingInput=!1;_read(size){if(this.destroyed||this._ended||this._readingInput||this._inputTimer!==null)return;this._readingInput=!0;try{let bytes=__call("proc.readStdin",{wait:!1,max:size??65536});if(bytes===null)this.push(null);else if(bytes.length)this.push(globalThis.Buffer.from(bytes))}catch(error){this.destroy(error)}finally{this._readingInput=!1}if(!this.destroyed&&!this._ended&&this.readableLength<this.readableHighWaterMark&&(this.readableFlowing===!0||this.listenerCount("readable")>0)){this._inputTimer=setTimeout(()=>{this._inputTimer=null;if(this.readableFlowing===!0||this.listenerCount("readable")>0)this._read(this.readableHighWaterMark)},10)}}constructor(_fd,opts)',
+	],
+
+	[
 		'this.blocks=Math.ceil(this.size/512)}isFile(){return this._isFile}isDirectory(){return this._isDirectory}isSymbolicLink(){return!1}isBlockDevice(){return!1}isCharacterDevice(){return!1}',
-		'this.blocks=raw.blocks??Math.ceil(this.size/512);for(let k of ["uid","gid","ino","dev","nlink","rdev"])raw[k]!==void 0&&(this[k]=raw[k])}isFile(){return(this.mode&61440)===32768}isDirectory(){return(this.mode&61440)===16384}isSymbolicLink(){return(this.mode&61440)===40960}isBlockDevice(){return!1}isCharacterDevice(){return(this.mode&61440)===8192}',
+		'this.blocks=raw.blocks??Math.ceil(this.size/512);for(let k of ["uid","gid","ino","dev","nlink","rdev"])raw[k]!==void 0&&(this[k]=raw[k])}isFile(){return(this.mode&61440)===32768}isDirectory(){return(this.mode&61440)===16384}isSymbolicLink(){return(this.mode&61440)===40960}isBlockDevice(){return(this.mode&61440)===24576}isCharacterDevice(){return(this.mode&61440)===8192}',
 	],
 	[
 		'chmodSync=(path,_mode)=>{normalizePath(path)}',

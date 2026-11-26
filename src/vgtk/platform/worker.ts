@@ -2,6 +2,8 @@
 // No component or guest service is loaded on the default wasm path.
 import {startCliWire,type NativeCliInit} from './cliWire';
 import { NativeRpc } from './rpc';
+import {guestPtyClient} from './ptyRpc';
+import {guestCaptureClient} from './captureRpc';
 import { loadRegistry } from './registry';
 import { NativePortRuntime, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
 import { NativeBus } from './bus';
@@ -18,8 +20,9 @@ import { ThemeEngine } from '../theme/engine';
 import { GuestThemeSource, guestThemeRoots } from '../theme/guestTheme';
 import {GResource} from '../theme/gresource';
 import {LiveTheme} from '../theme/liveTheme';
+import type {RootScreenshot} from './rootWindow';
 import type { PlatformServices } from './index';
-import type { NotificationEvent, SessionActions, ThumbnailService } from './types';
+import type { NotificationEvent, SessionActions, ThumbnailService, SpawnCaptureOptions } from './types';
 
 const endpoint=self as unknown as ConstructorParameters<typeof NativeRpc>[0];
 const rpc=new NativeRpc(endpoint);
@@ -32,7 +35,11 @@ rpc.handle('prepare',async(value:string)=>{
 	if(registry)throw Error('Native shell already prepared');
 	search=value;registry=await loadRegistry(search);return registry.metadata(search);
 });
-rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={})=>{
+rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false,ptyAvailable=false)=>{
+	// Every desktop service (including shared Garcon and icon/font lookup)
+	// sees the same launcher environment as the native GUI process.
+	// runCli still uses the actual invocation environment via its scope.
+	const env={...sessionEnv,...desktopEnvironment};
 	if(!registry||runtime||disposed)throw Error('Invalid native shell initialization');
 	const wm=createWmClient(rpc,snapshot);cleanups.push(()=>wm.dispose());
 	const base=globalThis.location.href;
@@ -72,7 +79,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 	const processPreferences=new Map<string,boolean>();
 	const processInstances=new Map<number,string>();
 	let nextTheme=1;
-	const processTheme=(id:string,preferDark=processPreferences.get(id)??false)=>{
+	const processTheme=(id:string,preferDark=processPreferences.get(id))=>{
 		let entry=processThemes.get(id);
 		if(!entry){
 			const scope='vgtk-process-'+nextTheme++;
@@ -87,6 +94,9 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 	};
 	cleanups.push(()=>{for(const entry of processThemes.values())entry.theme.dispose();processThemes.clear();});
 
+	const captures=guestCaptureClient(rpc);cleanups.push(()=>captures.dispose());
+	const ptys=ptyAvailable?guestPtyClient(rpc):undefined;
+	if(ptys)cleanups.push(()=>ptys.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
 		// A PID-returning guest launch requires the kernel registration seam.
@@ -97,6 +107,12 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 			return result.pid;
 		}
 		return rpc.call<number>('guest.spawn',[argv,options]);
+	};
+	const desktopSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...desktopEnvironment,...options?.env}});
+	const capture=(pid:number,processEnv:Readonly<Record<string,string>>)=>(argv:string[],options?:SpawnCaptureOptions)=>{
+		// A singleton GUI controller cannot supply kernel pipe output.
+		if(registry?.route(search,argv)==='gui')return Promise.reject(Error('Native GUI capture requires a CLI process'));
+		return captures.scoped(pid)(argv,{...options,env:{...processEnv,...options?.env}});
 	};
 	const statusIcons=new GuestStatusIcons(bus);
 	cleanups.push(()=>statusIcons.dispose());
@@ -121,14 +137,14 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 			};
 		},
 		launcher:{
-			spawn,
+			spawn:desktopSpawn,spawnCapture:capture(0,desktopEnvironment),
 			waitForExit:pid=>rpc.call<number>('guest.waitForExit',[pid],[],null),
 			async launch(entry,options){
 				let argv=desktopExec(entry,options);
 				if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
-				await spawn(argv,{cwd:entry.pathDirectory});
+				await desktopSpawn(argv,{cwd:entry.pathDirectory});
 			},
-			async openUri(uri){await spawn(['xfce-open',uri]);},
+			async openUri(uri){await desktopSpawn(['xfce-open',uri]);},
 		},
 		notifications:{
 			async notify(request){
@@ -148,14 +164,22 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 		},
 	};
 	runtime=new NativePortRuntime(registry,search,{
-		services,desktopEnvironment,connectDBus,readDBusBody:readBody,
+		services,desktopEnvironment,cliDisplayAvailable,connectDBus,readDBusBody:readBody,
 		registerProcess:async(id,argv)=>{const pid=await rpc.call<number>('process.register',[id,argv]);processInstances.set(pid,id);return pid;},
+		bootProcess:(id,pid)=>({
+			pid,
+			stdout:bytes=>rpc.call<void>('process.boot.write',[id,pid,1,bytes]),
+			stderr:bytes=>rpc.call<void>('process.boot.write',[id,pid,2,bytes]),
+			setSignalDisposition:(signal,disposition)=>rpc.call<void>('process.boot.sigaction',[id,pid,signal,disposition]),
+			exit:code=>rpc.call<void>('process.boot.exit',[id,pid,code]),
+		}),
 		scopeProcessServices(pid,shared,processEnv){
 			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
+			const pick=processInstances.get(pid)==='taskmanager'&&new URLSearchParams(search).get('taskmanager-identify')==='1'?wm.scopePicking(pid):undefined;
 			const garcon=new GuestGarcon(fs,processEnv);
 			const scopedSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...processEnv,...options?.env}});
 			const launcher:PlatformServices['launcher']={
-				spawn:scopedSpawn,waitForExit:shared.launcher.waitForExit,
+				spawn:scopedSpawn,spawnCapture:capture(pid,processEnv),waitForExit:shared.launcher.waitForExit,
 				async launch(entry,options){
 					let argv=desktopExec(entry,options);
 					if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
@@ -163,7 +187,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 				},
 				async openUri(uri){await scopedSpawn(['xfce-open',uri]);},
 			};
-			return {services:{...shared,fs,env:processEnv,garcon,launcher},dispose:()=>{garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
+			return {services:{...shared,fs,env:processEnv,garcon,launcher,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();captures.release(pid);void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
 		},
 		unregisterProcess:async(id,pid,code,signal)=>{try{await rpc.call<void>('process.unregister',[id,pid,code,signal]);}finally{await dropTheme(id);}},
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),
@@ -181,16 +205,22 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
 		},
-		async openView(id,options,portId){
+		captureRootWindow:id=>rpc.call<RootScreenshot|undefined>('session.root.capture',[id]),
+		async tryGrabLogoutKeyboard(id,target){
+			const token=await rpc.call<number|undefined>('session.keyboard.grab',[id,target]);if(token===undefined)return;
+			let held=true;return async()=>{if(!held)return;held=false;await rpc.call('session.keyboard.release',[id,token]);};
+		},
+		async openView(id,options,portId,cliPid){
 			await liveTheme.ensure(); // global fallback and shared icon theme
 			if(options?.preferDark!==undefined)processPreferences.set(id,options.preferDark);
 			const entry=processTheme(id,options?.preferDark);
-			if(options?.preferDark!==undefined)await entry.theme.setPreferDark(options.preferDark);
-			else await entry.theme.ensure();
-			return rpc.call<string|undefined>('view.open',[id,options,portId,entry.scope]);
+			await entry.theme.configure({preferDark:options?.preferDark,ignoreXsettings:options?.ignoreXsettings,environment:options?.settingsEnvironment??env});
+			const {settingsEnvironment:_,...viewOptions}=options??{};
+			return rpc.call<string|undefined>('view.open',[id,viewOptions,portId,entry.scope,cliPid]);
 		},
+		setTitle:(id,title)=>rpc.call<void>('view.title',[id,title]),
 		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();await processTheme(id,value).theme.setPreferDark(value);},
-		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{await dropTheme(id);}},
+		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{if(id.startsWith('cli:'))processPreferences.delete(id);await dropTheme(id);}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});
 });
@@ -199,7 +229,7 @@ rpc.handle('cli.start',(init:NativeCliInit,port:MessagePort)=>{
 	if(invocations.has(init.pid))throw Error('Duplicate native CLI invocation');
 	const cancel=startCliWire(init,port,io=>active.runCli(io),()=>{
 		invocations.delete(init.pid);rpc.emit('cli.finished',[init.pid]);
-	});
+	},error=>{console.error(error);rpc.emit('cli.error',[init.pid,error instanceof Error?error.message:String(error)]);});
 	invocations.set(init.pid,cancel);
 });
 rpc.on('process.exited',(id,pid,code,signal)=>requireRuntime().processExited(id,pid,code,signal));

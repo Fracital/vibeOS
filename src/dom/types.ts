@@ -1,3 +1,4 @@
+import type { WindowApplicationIdentity } from './windowIdentity';
 import type {ClientGeometryHints} from './xfwmGeometry';
 
 export interface DesktopWindow {
@@ -7,7 +8,7 @@ export interface DesktopWindow {
 	setTitle(title: string): void;
 	setIcon(icon: string): void;
 	// moves the window to another taskbar group (the application id)
-	setAppId(appId: string): void;
+	setAppId(appId: string, identity?: WindowApplicationIdentity): void;
 	// Initial configure may include an explicit viewport client position.
 	// Width and height are still outer frame dimensions.
 	setSize(width: number, height: number, options?: {initial?: boolean; clientPosition?: {x: number; y: number}}): void;
@@ -27,7 +28,7 @@ export interface DesktopWindow {
 	setModal(modal: boolean): void;
 }
 
-export interface WindowSpec {
+export interface WindowSpec extends WindowApplicationIdentity {
 	title: string;
 	appId?: string;
 	icon?: string;
@@ -50,6 +51,9 @@ export interface WindowSpec {
 export interface NativeShellWindow {
 	id: string;
 	appId: string;
+	desktopId?: string;
+	program?: string;
+	pid?: number;
 	title: string;
 	icon: string;
 	x: number;
@@ -64,6 +68,8 @@ export interface NativeShellWindow {
 
 export interface NativeShellApi {
 	version: 1;
+	resolveWindowIdentity?(request: import('./nativeWindowIdentity').NativeWindowIdentityRequest): Promise<import('./nativeWindowIdentity').NativeWindowIdentity>;
+	pickWindow?(signal?: AbortSignal): Promise<number>;
 	state(): 'legacy' | 'starting' | 'native';
 	windows(): NativeShellWindow[];
 	// the listener runs once at subscription, then after any list or state change
