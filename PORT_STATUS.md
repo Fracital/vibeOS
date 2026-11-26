@@ -294,3 +294,10 @@ reproducible geometry assertions to the reference trace smoke.
 Port-terminal should recapture the full lifecycle F1 oracle with
 the same trusted input and settled configure. No RGBA equivalence
 claim from this geometry-only trace.
+
+Merged-base lite WM fixture rerun: C1/C2/F1/F2 pass all geometry
+checks. Added the 1024x768 no-parent CENTER_ON_PARENT and explicit
+CENTER contrast: y99 versus y84 respectively in all four cells,
+same 730x600 dimensions. Owner correction landed e6ffcae0 on
+claude/port-notifyd; application-level recapture remains owner-side.
+Evidence .parity/wm-followup/geometry-fixture.log.

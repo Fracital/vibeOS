@@ -77,7 +77,24 @@ try {
 		assert.deepEqual(dimensions(updated),[813,483]);
 		const cleared=await page.eval('(()=>{w.setGeometryHints();return size(821,489)})()');
 		assert.deepEqual(dimensions(cleared),[821,489]);
-		const record={engine,dpr,initial,grown,shrunk,minimum,explicit,keyed,updated,cleared};
+		await page.eval('(()=>{w.close();return true})()');
+		await page.resize(1024,768,dpr);
+		await pause(150);
+		assert.deepEqual(await page.eval('[innerWidth,innerHeight,devicePixelRatio]'),[1024,768,dpr]);
+		const unparented=await page.eval(`(async()=>{
+			const {initialClientPosition}=await import('/src/vgtk/widgets/windowPosition.ts');
+			const display=fixtureWm.display;
+			const request=mode=>initialClientPosition(mode,730,600,display.monitors(),display.activeMonitor());
+			const normal=request('center-on-parent'),center=request('center');
+			window.w=fixtureApi.openWindow({title:'Unparented GTK position contract',width:550,height:600,render(){}});
+			const first=size(730,600,{initial:true,clientPosition:normal});
+			const centered=size(730,600,{initial:true,clientPosition:center});
+			w.close();return {first,centered};
+		})()`);
+		assert.deepEqual(unparented.first.frame,{x:147,y:69,width:730,height:630});
+		assert.deepEqual(unparented.first.client,{x:147,y:99,width:730,height:600});
+		assert.deepEqual(unparented.centered.client,{x:147,y:84,width:730,height:600});
+		const record={engine,dpr,initial,grown,shrunk,minimum,explicit,keyed,updated,cleared,unparented};
 		writeFileSync(out+'/'+engine+'-'+dpr+'x.json',JSON.stringify(record,null,2)+'\n');console.log(JSON.stringify(record));
 	}
 }finally{if(firefox)await firefox.stop();if(browser){await page?.close();await browser.close()}}
