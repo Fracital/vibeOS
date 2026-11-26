@@ -82,7 +82,8 @@ try {
 	assert(scrollbar.slider.getBoundingClientRect().width===50&&scrollbar.slider.style.left==='0px','horizontal GtkScrollbar allocates same logical page fraction');
 	scrollbar.destroy();another.setValue(75);assert(another.getValue()===75,'GtkScrollbar does not dispose supplied adjustment');
 	adjustment.dispose();another.dispose();scrollbarTheme.remove();
-	const adwaita=document.createElement('style');adwaita.textContent='.g-scrolledwindow{--vgtk-scrolledwindow-scrollbar-spacing:0px}.g-scrollbar{background:#cecece}.g-scrollbar.right{border-left:1px solid #cdc7c2}.g-scrollbar.left{border-right:1px solid #cdc7c2}.g-scrollbar .g-slider{min-width:8px;min-height:40px;margin:-1px;border:4px solid transparent;border-radius:10px;background-clip:padding-box;background-color:#7e8182}';document.head.append(adwaita);
+	const spacingTheme=await new ThemeEngine({readText:async()=>'* {-GtkScrolledWindow-scrollbar-spacing:0;}',resolveUrl:async p=>p}).compile('/scroll-spacing.css','scroll-spacing-fixture');
+	const adwaita=document.createElement('style');adwaita.textContent=spacingTheme.css+'.g-scrollbar{background:#cecece}.g-scrollbar.right{border-left:1px solid #cdc7c2}.g-scrollbar.left{border-right:1px solid #cdc7c2}.g-scrollbar .g-slider{min-width:8px;min-height:40px;margin:-1px;border:4px solid transparent;border-radius:10px;background-clip:padding-box;background-color:#7e8182}';document.head.append(adwaita);
 	const full=new GtkAdjustment({lower:0,upper:24,'page-size':24});
 	const standalone=new GtkScrollbar('vertical',full);standalone.show();root.append(standalone.element);
 	assert(standalone.getPreferredWidth().natural===14&&!standalone.element.classList.contains('right')&&!standalone.setPlacement,'standalone GtkScrollbar has no placement border or placement API');standalone.destroy();
@@ -91,9 +92,11 @@ try {
 		setHadjustment(a){this.h=a} setVadjustment(a){this.v=a}
 	}
 	const scrollHost=new GtkScrolledWindow({visible:true,'overlay-scrolling':false,'hscrollbar-policy':'never','vscrollbar-policy':'always','propagate-natural-width':true,'propagate-natural-height':true,vadjustment:full});
+	applyThemeScope(scrollHost.element,'scroll-spacing-fixture');
 	Object.assign(scrollHost.element.style,{width:'813px',height:'458px'});
 	const drawing=new LogicalChild({visible:true,'width-request':272,'height-request':40});scrollHost.add(drawing);root.append(scrollHost.element);
 	const themed=scrollHost.getVscrollbar();
+	assert(getComputedStyle(scrollHost.element).getPropertyValue('--vgtk-scrolledwindow-scrollbar-spacing').trim()==='0px'&&!scrollHost.element.querySelector('.overlay-indicator'),'scoped GTK wildcard spacing and no disabled overlay gadgets');
 	assert(drawing.getVadjustment()===full&&themed.getAdjustment()===full&&drawing.getHadjustment()===scrollHost.getHadjustment(),'GtkScrollable shares scrolled-window adjustments');
 	assert(scrollHost.getPreferredWidth().natural===287&&themed.getPreferredWidth().minimum===15,'scrolled-window requisition adds actual themed scrollbar width');
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
@@ -925,7 +928,8 @@ try {
 	assert(overlayTest.getVadjustment().getValue()===50,'overlay uses actual adjustment');
 	assert(overlayTest.element.querySelector('.g-scrollbar.vertical .g-slider')!==null,'overlay themed nodes');
 	overlayTest.setProperty('overlay-scrolling',false);
-	assert(overlayTest.element.style.scrollbarWidth===''&&overlayTest.element.querySelector('.g-scrollbar.vertical').parentElement.hidden,'overlay disabling restores standard scrolling');
+	assert(overlayTest.element.style.scrollbarWidth===''&&!overlayTest.element.querySelector('.g-scrollbar.vertical'),'overlay disabling restores standard scrolling');
+	overlayTest.setProperty('overlay-scrolling',true);assert(overlayTest.element.querySelector('.g-scrollbar.vertical .g-slider')!==null,'overlay reenable recreates indicators');
 	overlayTest.destroy();overlayTheme.remove();
 	const chooser=new GtkFileChooserDialog({visible:true,action:'select-folder'});
 	box.add(chooser);
