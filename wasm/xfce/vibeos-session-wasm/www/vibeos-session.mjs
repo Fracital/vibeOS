@@ -33,7 +33,8 @@
 // page attaches to window.parent.vibeosGtkWm before any program starts,
 // and every program gets VIBEOS_GTK_WM=1.
 // ?fresh=1 deletes the stored home directory first.
-// ?bus=page runs the D-Bus bus on this page instead of in its own Worker
+// ?bus=js opts into the experimental JavaScript bus; the WASM bus is the default.
+// ?bus=page runs the WASM bus on this page instead of in its own Worker
 // (the fallback when that Worker cannot start).
 import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.mjs';
 import { ProcKernel } from './proc-kernel.mjs';
@@ -445,10 +446,38 @@ async function waitForXfconfd({ pid, ready }) {
 // gets a port straight to it (ProcKernel dbusConnect ()), so D-Bus bytes
 // between processes never pass through this page. If that Worker cannot
 // start, or with ?bus=page, the bus runs on this page as before.
-async function startBus() {
+async function startBus(metadata) {
 	const onLine = (who, stream, text)=>log(`[${who}${stream === 'stderr' ? ' stderr' : ''}] ${text}`);
 	if(query.get('bus') !== 'page') {
+		const implementation = query.get('bus') === 'js' ? 'js' : 'wasm';
+		let activatable = [], dropOnNativeOwner = [];
+		if (implementation === 'js') {
+			const { loadServices, nativeActivationPolicy } = await import('./dbus-activation.mjs');
+			const decoder = new TextDecoder();
+			activatable = loadServices(
+				rootfs.index.files.map(([path])=>path),
+				path=>decoder.decode(rootfsBytes(path).slice()),
+				message=>log('vibeos-session: D-Bus service: ' + message)
+			);
+			const policy = nativeActivationPolicy(activatable, metadata);
+			activatable = policy.services;
+			dropOnNativeOwner = policy.dropOnNativeOwner;
+		}
+		// Several names can share one executable (Thunar and notifyd).
+		const launches = new Map();
 		const bus = startBusWorker({
+			implementation,
+			services: activatable,
+			dropOnNativeOwner,
+			onActivate: async (argv, name)=>{
+				const key = JSON.stringify(argv);
+				if(launches.has(key))return launches.get(key);
+				const { pid } = spawn(argv, { nativeOnly: true });
+				log(`vibeos-session: activating ${name} as pid ${pid}`);
+				const exited = kernel.exited(pid).then(status=>(status >> 8) || (status & 0x7f)).finally(()=>launches.delete(key));
+				launches.set(key, exited);
+				return exited;
+			},
 			bus: 'session',
 			name: 'gdbus-wasm-bus',
 			moduleUrl: new URL('gdbus-wasm-bus.mjs', location.href).href,
@@ -465,6 +494,8 @@ async function startBus() {
 			]);
 			services.bus = bus;
 			router = bus.router;
+			// Opt in until the full shell and notification regression passes.
+			router.jsHelpers = implementation === 'js' && query.get('helpers') === 'js';
 			log('vibeos-session: the session bus runs in its own Worker');
 			return;
 		} catch (err) {
@@ -579,7 +610,7 @@ async function main() {
 	const portIds = ['panel','xfdesktop','notifyd','taskmanager','appfinder','xfconfd','session','settings','xfwm4-settings','xfdesktop-settings','about','xfconf-query','notifyd-config','thunar','terminal','mousepad','fastfetch','busybox','screenshooter'];
 	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
 		throw new Error('Native port host unavailable in this session');
-	await startBus();
+	await startBus(nativePortMetadata);
 
 	const kernelOptions = {
 		log,

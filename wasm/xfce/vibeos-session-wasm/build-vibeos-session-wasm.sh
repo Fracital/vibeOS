@@ -376,6 +376,9 @@ stage2() {
 		rm -f -- "$root/usr/bin/${entry%%=*}"
 		printf '#!vibeos-wasm %s\n' "${entry#*=}" > "$root/usr/bin/${entry%%=*}"
 	done
+	# upstream session service files, with Exec paths for the guest rootfs
+	mkdir -p "$root/usr/share/dbus-1/services"
+	cp "$repo"/wasm/xfce/dbus-wasm/services/*.service "$root/usr/share/dbus-1/services/"
 	# a descriptor of a program this session does not have (notify-watch,
 	# the notifyd page's test client) goes
 	for f in $(grep -lr '^#!/usr/lib/vibeos/wasm-program' "$root/usr/bin" "$root/bin" || true); do
@@ -818,7 +821,7 @@ stage4() {
 	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm} "$www/"
 	# the bus runs in its own Worker (dbus-wasm-bus-worker.mjs); both files
 	# come from the source, the bus module from build-dbus-wasm.sh
-	cp "$repo"/wasm/xfce/dbus-wasm/{dbus-wasm-host.mjs,dbus-wasm-bus-worker.mjs} "$www/"
+	cp "$repo"/wasm/xfce/dbus-wasm/{dbus-wasm-host.mjs,dbus-wasm-bus-worker.mjs,dbus-wire.mjs,gdbus-daemon.mjs,dbus-activation.mjs,dbus-js-client.mjs,dbus-helpers.mjs} "$www/"
 	cp "$here"/www/{index.html,vibeos-session.mjs} "$www/"
 	rm -f -- "$www"/*.data.part
 	for f in "$www"/*.js "$www"/*.mjs; do
