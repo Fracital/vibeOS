@@ -142,7 +142,7 @@ export class XfsmManager {
 	}
 
 	registerClient(client: XfsmClient, hostname: string, previousId?: string, dbusClientId?: string): boolean {
-		if (client.properties || (this.state !== ManagerState.Startup && this.state !== ManagerState.Idle)) return false;
+		if (client.properties || this.stopped || (client.sms && this.state !== ManagerState.Startup && this.state !== ManagerState.Idle)) return false;
 		let properties: XfsmProperties | undefined;
 		if (previousId != null) {
 			properties = this.getPendingProperties(previousId);

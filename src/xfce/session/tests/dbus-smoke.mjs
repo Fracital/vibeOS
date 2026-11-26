@@ -39,12 +39,13 @@ const call = (member, signature = '', values = [], p = path, i = iface) => peer.
 const acquisition=[];
 let nameLost;
 const lost = new Promise(resolve=>{nameLost=resolve;});
+const checkpointCalls=[], shutdownCalls=[], transientCalls=[];
 let logoutCall;
 const logoutCalled = new Promise(resolve => { logoutCall = resolve; });
 const actions = { capabilities: async () => ({logout:true,lock:true,shutdown:false,restart:false,suspend:false,hibernate:false,'switch-user':false}), invoke: async action => { assert.equal(action,'lock'); } };
 daemon = new XfsmDbus(owner, manager, readBody, {
 	actions, env: () => ({ SESSION_MANAGER: 'wasm/emscripten:/tmp/test' }),
-	logout: async (prompt, save) => { logoutCall([prompt,save]); }, shutdown: async () => {}, checkpoint() {},
+	logout: async (prompt, save) => { logoutCall([prompt,save]); }, shutdown: async (type,allowSave) => { shutdownCalls.push([type,allowSave]); }, transientAction:async action=>{transientCalls.push(action);}, checkpoint(name) { checkpointCalls.push(name); },
 	report: error => { console.error(error); process.exitCode = 1; },
 	nameLost:()=>nameLost(),
 	busAcquired:name=>{assert.equal(name,service);acquisition.push('bus');},
@@ -70,6 +71,35 @@ try {
 	await call('UnregisterClient','o',[legacyPath]);
 	await assert.rejects(call('GetID','',[],legacyPath,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownObject'});
 	assert.deepEqual(await call('ListClients'), [[]]);
+	const [emptyPath]=await call('RegisterClient','ss',['','']);
+	assert.equal((await call('GetID','',[],emptyPath,'org.xfce.Session.Client'))[0],'');
+	await call('UnregisterClient','o',[emptyPath]);
+	const transient=await DBusClient.connect(router);
+	try{
+		const register=(id)=>transient.call({destination:service,path,interface:iface,member:'RegisterClient2',signature:'s',values:[id]});
+		const [,first]=await register('replace');
+		const [,second,resumed]=await register('replace');
+		assert.equal(resumed,true);
+		assert.notEqual(first,second);
+		await assert.rejects(call('GetID','',[],first,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownObject'});
+		await register('another');
+		assert.equal(manager.runningClients.length,2);
+	}finally{transient.close();}
+	for(let i=0;i<100 && manager.runningClients.length;i++)await new Promise(r=>setTimeout(r,5));
+	assert.equal(manager.runningClients.length,0,'owner loss removes all clients even when the queue shrinks');
+	await call('Checkpoint','s',['manual']);
+	for(let i=0;i<100 && !checkpointCalls.length;i++)await new Promise(r=>setTimeout(r,5));
+	assert.deepEqual(checkpointCalls,['manual']);
+	for(const [method,allowSave] of [['Shutdown',true],['Restart',false]]){
+		await call(method,'b',[allowSave]);
+		for(let i=0;i<100 && shutdownCalls.length===0;i++)await new Promise(r=>setTimeout(r,5));
+		assert.deepEqual(shutdownCalls.shift(),[method.toLowerCase(),allowSave]);
+	}
+	for(const [method,action] of [['Suspend','suspend'],['Hibernate','hibernate'],['HybridSleep','hybrid-sleep'],['SwitchUser','switch-user']]){
+		await call(method);
+		for(let i=0;i<100 && transientCalls.length===0;i++)await new Promise(r=>setTimeout(r,5));
+		assert.equal(transientCalls.shift(),action);
+	}
 	const status = await runLogoutCommand({
 		argv: ['/usr/bin/xfce4-session-logout','-lf'],env:{},cwd:'/home/user',
 		stdin: async()=>new Uint8Array(),stdout:()=>{},stderr:b=>{throw Error(new TextDecoder().decode(b));},isatty:()=>false,
@@ -101,6 +131,9 @@ try {
 	assert.ok(signals.includes('Stop'));
 	assert.ok(!signals.includes('SmPropertyChanged'));
 	manager.saveYourselfGlobal({saveType:2,shutdown:true,interactStyle:2,fast:false}, 'logout', true);
+	const [late]=await call('RegisterClient','ss',['late','']);
+	assert.ok((await call('ListClients'))[0].includes(late));
+	await call('UnregisterClient','o',[late]);
 	await assert.rejects(call('Checkpoint','s',['busy']),{name:'org.xfce.SessionManager.Error.Failed',message:'Session manager must be in idle state when requesting a checkpoint'});
 	await assert.rejects(call('Terminate','',[],client,'org.xfce.Session.Client'),{name:'org.xfce.SessionManager.Error.Failed',message:'Unable to terminate client, error was: Can only terminate clients when in the idle state'});
 	wireOrder.length=0;

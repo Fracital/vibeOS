@@ -197,11 +197,17 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		if (prompt && await channel.getProperty('/general/PromptOnLogout',true)) await showDialog(allowSave,request);
 		else await shutdown('logout',allowSave,request);
 	};
+	const transientAction = async (action:'suspend'|'hibernate'|'hybrid-sleep'|'switch-user') => {
+		await launchDesktopFilesOnShutdown(services,action);
+		if(action==='hybrid-sleep')throw Error('Hybrid sleep is unavailable');
+		await lowLevel.invoke(action);
+	};
 	const direct: SessionActions = {
 		capabilities: () => lowLevel.capabilities(),
 		async invoke(action) {
 			if (!(await lowLevel.capabilities())[action]) throw Error('Session action unavailable: ' + action);
-			if (action !== 'logout' && action !== 'restart' && action !== 'shutdown') await lowLevel.invoke(action);
+			if(action==='lock')await lowLevel.invoke(action);
+			else if(action==='suspend'||action==='hibernate'||action==='switch-user')await transientAction(action);
 			else {
 				if(showing)await channel.setProperty('/general/SessionName',sessionName);
 				await shutdown(action,dialogAllowSave,dialogRequest);
@@ -269,6 +275,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			env: () => Object.fromEntries(manager.sessionEnvironment),
 			logout: requestLogout,
 			shutdown,
+			transientAction,
 			checkpoint: name => {
 				checkpointName = name || undefined;
 				manager.saveYourselfGlobal({ saveType: 2, shutdown: false, interactStyle: 0, fast: false }, 'logout', true);

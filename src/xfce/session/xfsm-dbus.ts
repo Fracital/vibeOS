@@ -27,6 +27,7 @@ export interface SessionBusOptions {
 	logout(prompt: boolean, allowSave: boolean): Promise<void>;
 	shutdown(type: ShutdownType, allowSave: boolean): Promise<void>;
 	checkpoint(name: string): void;
+	transientAction?(action:'suspend'|'hibernate'|'hybrid-sleep'|'switch-user'):Promise<void>;
 	report(error: unknown): void;
 	nameLost?(): void | Promise<void>;
 	nameAcquired?(): void;
@@ -53,7 +54,8 @@ export class XfsmDbus {
 	private off?: () => void;
 	private offSignal?: () => void;
 	private owned = false;
-	private queued = false;
+	private saveIdle?: ReturnType<typeof setTimeout>;
+	private dispatchingSave = false;
 	private stopped = false;
 	private get busName(): string { return this.options.busName || service; }
 	readonly peer: DBusPeer;
@@ -97,22 +99,27 @@ export class XfsmDbus {
 		}
 	}
 	private schedule(operation: () => void | Promise<void>, request: string): void {
-		if (this.queued || this.manager.state !== ManagerState.Idle)
+		if (this.saveIdle !== undefined || this.dispatchingSave || this.manager.state !== ManagerState.Idle)
 			throwError(XfsmErrorCode.BadState, 'Session manager must be in idle state when requesting a ' + request);
-		this.queued = true;
-		setTimeout(() => {
+		this.saveIdle = setTimeout(() => {
+			this.saveIdle = undefined;
 			if (this.stopped) return;
-			void Promise.resolve().then(operation).catch(error => this.options.report(error)).finally(() => { this.queued = false; });
+			// Keep the asynchronous browser preflight serialized, as the C
+			// main loop is blocked during its synchronous preflight.
+			this.dispatchingSave = true;
+			void Promise.resolve().then(operation).catch(error => this.options.report(error)).finally(() => { this.dispatchingSave = false; });
 		}, 0);
 	}
 	private async register(sender: string, id: string, second: boolean, appId?: string): Promise<unknown[]> {
 		if (!sender.startsWith(':')) throw Error('Missing D-Bus sender');
-		if (!id) id = generateId(this.manager.hooks.pid);
+		if (second && !id) id = generateId(this.manager.hooks.pid);
 		const old = this.manager.runningClients.find(client => client.id === id);
 		if (old && !second) id = generateId(this.manager.hooks.pid);
 		let resumed = this.manager.pendingProperties.some(p => p.clientId === id) || this.manager.startingProperties.some(p => p.clientId === id);
 		let client: XfsmClient;
-		client = this.manager.newClient({
+		// Unlike the XSMP admission callback, the C D-Bus handlers
+		// construct the client directly, including during a checkpoint.
+		client = new XfsmClient({
 			send: message => {
 				if (message.type === 'save-state') this.emit(client.objectPath, client2Interface, 'RequestSaveState');
 				else if (message.type === 'shutdown-cancelled') this.emit(client.objectPath, clientInterface, 'CancelEndSession');
@@ -120,7 +127,7 @@ export class XfsmDbus {
 				else if (message.type === 'die') this.emit(client.objectPath, clientInterface, 'EndSession', 'u', [1]);
 			},
 			close: () => this.owners.delete(client),
-		}, false, second);
+		}, false, second, this.manager.hooks);
 		this.owners.set(client, sender);
 		if (old && second) {
 			if (old.client2) this.emit(old.objectPath, client2Interface, 'Replaced');
@@ -139,7 +146,14 @@ export class XfsmDbus {
 	private managerMethods(): Methods {
 		const actions = this.options.actions;
 		const can = (action: SessionAction): Method => ['', 'b', async () => [(await actions.capabilities())[action]]];
-		const invoke = (action: SessionAction): Method => ['', '', () => { this.schedule(() => actions.invoke(action), action === 'switch-user' ? 'user switch' : 'sleep'); return []; }];
+		const invoke = (action:'suspend'|'hibernate'|'hybrid-sleep'|'switch-user'): Method => ['', '', () => {
+			this.schedule(() => {
+				if(this.options.transientAction)return this.options.transientAction(action);
+				if(action==='hybrid-sleep')throw Error('Hybrid sleep is unavailable');
+				return actions.invoke(action);
+			}, action === 'switch-user' ? 'user switch' : 'sleep');
+			return [];
+		}];
 		return {
 			GetInfo: ['', 'sss', () => ['xfce4-session', '4.21.2-dev-0a38247', 'Xfce']],
 			GetEnvironment: ['', 'a{ss}', () => [Object.entries(this.options.env())]],
@@ -152,7 +166,7 @@ export class XfsmDbus {
 			CanShutdown: can('shutdown'), CanRestart: can('restart'), CanSuspend: can('suspend'), CanHibernate: can('hibernate'),
 			CanHybridSleep: ['', 'b', () => [false]],
 			Suspend: invoke('suspend'), Hibernate: invoke('hibernate'), SwitchUser: invoke('switch-user'),
-			HybridSleep: ['', '', () => { this.schedule(() => { throw Error('Hybrid sleep is unavailable'); }, 'sleep'); return []; }],
+			HybridSleep: invoke('hybrid-sleep'),
 			Lock: ['', 'b', async () => { try { await actions.invoke('lock'); return [true]; } catch { return [false]; } }],
 			RegisterClient: ['ss', 'o', ([app, id], sender) => this.register(sender, text(id) || text(app), false, text(app))],
 			RegisterClient2: ['s', 'sob', ([id], sender) => this.register(sender, text(id), true)],
@@ -260,9 +274,11 @@ export class XfsmDbus {
 				return;
 			}
 			if (signal.member !== 'NameOwnerChanged') return;
-			const [name, , owner] = signal.values ?? [];
-			if (owner || typeof name !== 'string' || !name.startsWith(':')) return;
-			for (const [client, sender] of this.owners) if (sender === name) this.manager.closeConnection(client, true);
+			const [, oldOwner, newOwner] = signal.values ?? [];
+			if (newOwner !== '' || typeof oldOwner !== 'string' || !oldOwner) return;
+			for (const client of [...this.manager.runningClients]) {
+				if (client.properties?.serviceName === oldOwner) this.manager.closeConnection(client);
+			}
 		});
 		try {
 			await this.peer.busCall('AddMatch', 's', ["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'"]);
@@ -276,6 +292,8 @@ export class XfsmDbus {
 	async dispose(): Promise<void> {
 		if (this.stopped) return;
 		this.stopped = true;
+		clearTimeout(this.saveIdle);
+		this.saveIdle = undefined;
 		this.off?.();
 		this.offSignal?.();
 		this.inhibitors.dispose();
