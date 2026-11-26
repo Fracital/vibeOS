@@ -192,3 +192,25 @@ test('registry binds final worker IPC table after Dusk spreads base funcs and na
  exit(7);
  const host={};await manager.engineFactory(0,host);assert.equal(host['vibe.userland.start'],undefined);
 });
+
+test('registered launcher reserves Dusk lifetime until async provider completion',async()=>{
+ let finish;
+ const f=fixture(async ctx=>{await new Promise(resolve=>finish=resolve);await ctx.write('after provider\n');return 7;});
+ const source=new TextDecoder().decode(f.registry.files()[0].bytes);
+ const lifecycle={},output=[];
+ let status;
+ const context=createContext({setTimeout,__process:lifecycle,ipc:{send(m){
+  if(m.f==='proc.write'){output.push(...m.data);return {};}
+  return f.call(m.f,m);
+ }},process:{argv:['/usr/bin/fixture'],on(){},exit(code){status=code;f.exit(code);},stderr:{write(s){throw Error(s);}}}});
+ new Script(source).runInContext(context);
+ assert.equal(lifecycle._exitReserved,true);
+ assert.equal(typeof lifecycle.__mainPromise?.then,'function');
+ await new Promise(resolve=>setTimeout(resolve,35));
+ assert.equal(status,undefined);
+ assert.equal(typeof finish,'function');
+ finish();
+ await lifecycle.__mainPromise;
+ assert.equal(status,7);
+ assert.equal(Buffer.from(output).toString(),'after provider\n');
+});

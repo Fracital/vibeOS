@@ -8,7 +8,7 @@ import {createServer} from 'node:http';
 import {createReadStream,statSync,existsSync,writeFileSync,mkdirSync} from 'node:fs';
 import {resolve,extname} from 'node:path';
 import {once} from 'node:events';
-import {launchBrowser,openPage,pause} from './cdp-browser.mjs';
+import {decodePng,launchBrowser,openPage,pause} from './cdp-browser.mjs';
 import {cropPng,encodePng} from '../src/vgtk/tests/pixel/diff.mjs';
 import {readFileSync} from 'node:fs';
 import {startFirefox} from './xfwm-firefox-bidi.mjs';
@@ -16,6 +16,7 @@ import {startFirefox} from './xfwm-firefox-bidi.mjs';
 const root=resolve(process.argv[2]||'dist'), browserName=process.argv[3]||'chrome';
 const kind='native';
 const mode=process.env.COREUTILS_MODE||'off';
+const landed=process.env.COREUTILS_LANDED==='1';
 assert.ok(['on','off','master','ref'].includes(mode));
 const scale=Number(process.env.SCALE||1), port=Number(process.env.DEBUG_PORT||9816);
 assert.ok(port!==9357&&port!==4321);
@@ -64,6 +65,33 @@ const focus=async()=>{
  assert.ok(await tab.eval('document.hasFocus()'),'document must have focus before real keyboard events');
 };
 const open=async()=>{await tab.eval('window.vibeosApps.open("terminal",["/home/user"])');await focus();};
+// Direct PTY API is used to isolate provider correctness from the shell's
+// foreground adapter. The outer PID and geometry are from the real terminal.
+// No synthetic process, provider substitution or kernel instrumentation.
+async function probeProviders(){
+ const direct='(async()=>{const s='+frame+'.vibeosSession,k=s.kernel,outer=[...k.ptys.values()].at(-1),callerPid=outer.fg,ws=outer.winsize;const cases=[["stty","size"],["dsh","-c","echo nested-check"],["dsh","-c","exit 7"],["script","-q","-e","-c","echo recorded","/tmp/direct-recorded"],["script","-q","-e","-c","exit 7","/tmp/direct-status"]],out=[];for(const argv of cases){const start=k.events.length;let text="",events=[],end;const ended=new Promise(r=>end=r);let job;try{job=await s.pty.spawn(argv,{callerPid,cwd:"/home/user",rows:ws.rows,columns:ws.cols,pixelWidth:ws.xpixel,pixelHeight:ws.ypixel},{onData(b){text+=new TextDecoder().decode(b);events.push("data:"+b.length)},onExit(status){events.push("exit:"+status)},onEnd(){events.push("end");end()},onWritable(){}});const status=await Promise.race([job.wait(),new Promise((_,r)=>setTimeout(()=>r(Error("wait timeout")),8000))]);await Promise.race([ended,new Promise((_,r)=>setTimeout(()=>r(Error("end timeout")),4000))]);out.push({argv,pid:job.pid,status,text,events,kernelEvents:k.events.slice(start).filter(e=>["spawn","exit","signal","openpt","hangup"].includes(e.kind))});}finally{await job?.close();}}return {callerPid,ws,out};})()';
+ const result=await tab.eval(direct);
+ console.log('DIRECT_PTY',JSON.stringify(result));
+ assert.ok(result.callerPid>0);
+ assert.deepEqual(result.out.map(x=>x.status),[0,0,7<<8,0,7<<8]);
+ assert.equal(result.out[0].text,result.ws.rows+' '+result.ws.cols+'\r\n');
+ assert.equal(result.out[1].text,'nested-check\r\n');
+ assert.equal(result.out[3].text,'recorded\r\n');
+ for(const entry of result.out.slice(3)){
+  const child=entry.kernelEvents.find(e=>e.kind==='spawn'&&e.ppid===entry.pid);
+  assert.ok(child,'nested process must exist');
+  const childExit=entry.kernelEvents.findIndex(e=>e.kind==='exit'&&e.pid===child.pid);
+  const parentExit=entry.kernelEvents.findIndex(e=>e.kind==='exit'&&e.pid===entry.pid);
+  assert.ok(childExit>=0&&parentExit>childExit,'nested child must exit before launcher');
+  assert.ok(!entry.kernelEvents.some(e=>e.kind==='signal'&&e.pid===child.pid&&e.signal===1),'no premature nested SIGHUP');
+ }
+ const logs=await tab.eval('(async()=>{const s='+frame+'.vibeosSession;return [await s.run(["cat","/tmp/direct-recorded"]),await s.run(["cat","/tmp/direct-status"])]})()');
+ console.log('DIRECT_LOGS',JSON.stringify(logs));
+ assert.deepEqual(logs.map(x=>x.code),[0,0]);
+ assert.match(logs[0].stdout,/recorded\r?\n/);
+ assert.match(logs[0].stdout,/COMMAND_EXIT_CODE="0"/);
+ assert.match(logs[1].stdout,/COMMAND_EXIT_CODE="7"/);
+}
 try{
  if(browserName==='firefox'){
   assert.equal(process.env.VIBEOS_FIREFOX_HEADED,'1','headed Firefox required');
@@ -81,6 +109,7 @@ try{
  await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
  await wait('!!('+frame+'?.vibeosSession?.kernel)','session ready');
  await open();
+ if(ff)await ff.send('browsingContext.setViewport',{context:ff.context,viewport:{width:1280,height:800},devicePixelRatio:scale});
  await wait(output+'.includes("$ ")','prompt',90000);
  await command('echo parity-ready','parity-ready');
  const locate='(()=>{const w=[...document.querySelectorAll(".vo-window")].filter(w=>!w.hidden&&w.querySelector(".vo-gtk-holder")).at(-1);if(!w)return null;const r=w.getBoundingClientRect(),active=document.activeElement;return {x:r.x,y:r.y,width:r.width,height:r.height,focus:document.hasFocus(),owner:active?.className,inside:w.contains(active),animations:document.getAnimations().filter(a=>a.playState==="running").length+(document.querySelector("iframe.vo-native-session-frame")?.contentDocument?.getAnimations().filter(a=>a.playState==="running").length||0)};})()';
@@ -90,6 +119,7 @@ try{
  for(let i=0;i<35;i++){
   const info=await tab.eval(locate);if(!info||!info.focus||!info.inside||info.animations){await pause(200);continue;}
   await capture('sample');const data=readFileSync(outDir+'/'+browserName+'-'+kind+'-'+scale+'-sample.png');
+  const png=decodePng(data);assert.deepEqual([png.width,png.height],[1280*scale,800*scale]);
   const crop=cropPng(data,info,scale);
   if(previous&&crop.width===previous.width&&crop.height===previous.height&&crop.data.equals(previous.data)){settled={data,crop,info};break;}
   previous=crop;await pause(200);
@@ -107,13 +137,21 @@ try{
    ['/bin/factor 105','105: 3 5 7'],
    ['numfmt --to=iec 2048','2.0K'],
    ['factor --not-a-real-option; echo factor-status:$?','factor-status:1'],
-   ['which factor','/bin/factor'],
+   ['which factor',landed?'/usr/bin/factor':'/bin/factor'],
    ['head -n 1 /usr/bin/factor','#!/usr/bin/env node'],
-   ["echo echo local-factor >/tmp/factor; chmod 755 /tmp/factor; /tmp/factor",'local-factor']
+   ["echo echo local-factor >/tmp/factor; chmod 755 /tmp/factor; /tmp/factor",'local-factor'],
+   ...(landed?[
+    ['PATH=/tmp:/bin factor','local-factor'],
+    ['nice','0'],
+    ['sysctl -n kernel.hostname','vibeos'],
+    ['df -P /home/user; echo df-status:$?','df-status:0'],
+    ['uptime -p; echo uptime-status:$?','uptime-status:0']
+   ]:[])
   ]){await command(line,expected);console.log('PASS',line,expected);}
   // Independent real native session execution, not an injected kernel function.
   const result=await tab.eval('(async()=>{const s='+frame+'.vibeosSession;return await s.run(["factor","99"]);})()');
   console.log('NATIVE',JSON.stringify(result));assert.equal(result.code,0);assert.match(result.stdout,/99: 3 3 11/);
+  if(landed)await probeProviders();
  }else if(mode==='off'||mode==='master'){
   await focus();
   await command('test -e /usr/bin/factor; echo file-status:$?','file-status:1');
