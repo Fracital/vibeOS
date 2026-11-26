@@ -87,7 +87,7 @@ async function port() {
 	const s=netServer();
 	await new Promise(resolve=>s.listen(0,'127.0.0.1',resolve));
 	const p=s.address().port;await new Promise(resolve=>s.close(resolve));
-	if([9357,4321,4601,9763,9764,4612].includes(p))return port();
+	if([9357,4321,4601,9763,9764,4612,4642,4643,4644].includes(p)||(p>=9610&&p<=9626))return port();
 	return p;
 }
 async function firefox(debugPort) {
@@ -510,6 +510,9 @@ async function collect(browser,engine,dpr){
 		const toolbar=await page.eval(`(()=>{const root=document.querySelector('[data-native-port="taskmanager"]'),t=root.querySelector('.g-toolbar'),entry=t.querySelector('.g-entry.search'),identify=t.querySelector('[title="Identify an open window by clicking on it."]'),button=t.querySelector('[title="Settings"]');const rect=e=>{const r=e?.getBoundingClientRect(),b=t.getBoundingClientRect();return r?[r.x-b.x,r.y-b.y,r.width,r.height]:null};return {toolbar:rect(t),entry:rect(entry),settings:rect(button),identifyVisible:!!identify?.getClientRects().length};})()`);
 		assert.equal(toolbar.identifyVisible,identifyOptIn,'Identify only with explicit opt-in');
 		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-toolbar-proof.json'),JSON.stringify(toolbar,null,2)+'\n');
+		const entryIcons=await page.eval(`(()=>{const root=document.querySelector('[data-native-port="taskmanager"]'),origin=root.getBoundingClientRect();return [...root.querySelectorAll('.vgtk-entry-icon')].map(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e),canvas=e.querySelector('canvas');return {name:e.dataset.iconName??null,hidden:e.hidden,rect:[r.x-origin.x,r.y-origin.y,r.width,r.height],painted:e.hasAttribute('data-vgtk-entry-icon-painted'),canvas:canvas?[canvas.width,canvas.height]:null,color:s.color,source:s.getPropertyValue('--vgtk-symbolic-png'),explicitSource:s.getPropertyValue('--vgtk-entry-png'),background:s.backgroundImage,mask:s.maskImage};})})()`);
+		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-entry-icon-proof.json'),JSON.stringify(entryIcons,null,2)+'\n');
+
 	}
 	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_CAIRO==='1'){
 		const graphs=await page.eval(`[...document.querySelectorAll('[data-native-port="taskmanager"] .g-drawingarea')].map(c=>({rasterizer:c.dataset.xtmRasterizer,backing:[c.width,c.height],logical:[c.clientWidth,c.clientHeight]}))`);

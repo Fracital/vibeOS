@@ -2,6 +2,23 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: f524f209 entry compositor and 211dcf78 integer status packing
+
+Owner merge d0a7d71096dde663fd9354d919402ca900261dad (parents 8d0fb48d/f524f209), tree cb332b5ededfd7649726e10071a49fa8ed3b5988, clean true merge with no cherry-pick. Existing wasm picker patch/build and taskmanager owner files unchanged. Detached test composition 4d0075fbfbb6133ccba9048a3c832ffc68c62c9a / 8bb61f54c639786ad5baa2f4a4bb2951295a6ad5, private retained guest Cairo API/module required for TS as in prior green-tip runs. Site 9b3ed8849b3598af, strict TS/protected build pass. Real native Task Manager default Identify hidden; no changes to native opt-in or live wasm behavior. C1/C2/F1 accepted, F2 diagnostic only (same named consecutive-full-frame settling limit; active, documentFocus, entry owner, zero animations). Raw frozen RGBA counts, no masking, shifting or tolerance:
+
+| Cell | Toolbar | Search entry | Primary icon | Secondary icon | Client/frame | Full viewport |
+|---|---:|---:|---:|---:|---:|---:|
+| C1 | 0 | 0 | 0/256 | 0/256 | 20804 | 48986 |
+| C2 | 0 | 0 | 0/1024 | 0/1024 | 64878 | 176500 |
+| F1 | 17 | 17 | 0/256 | 0/256 | 20888 | 49118 |
+| F2 diagnostic | 0 | 0 | 0/1024 | 0/1024 | 65527 | 177307 |
+
+All settings icon crops exact. Entry allocation [156,6,239,34], primary [165,15,16,16], explicit URL secondary [370,15,16,16]; accepted DOM proofs show painted compositor canvases 16/32 device px, computed theme RGB88,93,94. F1 all 17 toolbar residual pixels are caret phase, entry-local x31 y8..24: ref RGB46,52,54, candidate white; not an icon residual. Named blink-phase difference routed to port-vgtk-2 by coordinator. F2 capture from original failure screenshot, not a relaxed gate; coordinator confirmed no retry because full-frame live graph settling remains a named limit. Full frozen RGBA parity still 0/4.
+
+211dcf78 missing from d0a7d710, merged as ece85128941c2123ba33b1d3ab80f182826f875e (parents d0a7d710/211dcf78), tree 6103bdc6c6fa24dbfaa6a080f4314e90f074a316, exact shared box/requisition files. Detached b8a7cc21fad94613ddda568c05dad5ef2954887e / 689e8b99ab5dde64ede0cd2d8115a563056760fd, site 336d8dd4b4706bea, strict TS/protected build pass. Only status-label follow-up: same recorded /proc fixture and pinned 8fc540a WASM oracle as previous green-tip matrix, explicit unprotected kernel-proc fixture overlay, verified same fixture and shipping manifest hashes. Actual three labels CPU: 0%, Processes: 9, Memory: 3% (1.0 GiB / 32.0 GiB). Entire status bar (400x17 logical) RGBA 0/6800, 0/27200, 0/6800, 0/27200, C1/C2/F1/F2 respectively; CPU, Processes, Memory subcrops all 0. F2 again failed original full-frame settle (diagnostic only); no retry or gate weakening. Prior pinned status counts 501/1222/503/1222 (last diagnostic) now eliminated. Live frozen status has differing process/CPU/memory data and is not a same-data alignment oracle. Status follow-up did not rerun full frozen matrix.
+
+Evidence: parity-widgets/entry-status-proof.json and entry-status-comparison.mjs, original raw PNGs and traces in .parity/taskmanager-pixels-f524f209-frozen and .parity/taskmanager-pixels-211dcf78-status-fixture; logs .parity/master-9388e75/.parity/{f524f209,211dcf78}. Reserved integration/CDP ports excluded, private Xvfb only. No push/deploy.
+
 ## 2026-11-26: default wasm Identify Window restoration (handoff item 3)
 
 Owner commit 1f5c2596487e39d1cfc50259855beeb0727f7bb3, clean Lane B branch `claude/taskmanager-identify` commit 3dfa0af2f9ae0d2e0665656d8239b9791c6ccb4b directly on a8e483fe3d9b45070033b5d9318537b75e33ff51; only wasm patch and build script, byte-identical to owner files. Scratch c08dc565c3bfcf8e340651c8dffff30e4f93c65e, WM provider 76dc7622f2be7d34db8629386b6c7fb2ec00720e. `native-taskmanager=0`; no native-default change. Emscripten Broadway connects existing Identify GtkToolButton to `vibeos_pick_window()` (ABI 20); positive PID uses existing tree highlight, zero quietly preserves selection, negative retains original property-failure message. X11 body unchanged. Meson probe link only may leave session ABI unresolved; actual saved session link enforces `ERROR_ON_UNDEFINED_SYMBOLS=1`. One taskmanager Meson build, session relink passed. Nested scratch path exposed relink.py:51-52 first `/.parity/` regex rewrite bug; private saved-link prefix normalized, no shared edit. Lane B must use ordinary worktree link inputs.
