@@ -2,6 +2,23 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: default wasm Identify Window restoration (handoff item 3)
+
+Owner commit 1f5c2596487e39d1cfc50259855beeb0727f7bb3, clean Lane B branch `claude/taskmanager-identify` commit 3dfa0af2f9ae0d2e0665656d8239b9791c6ccb4b directly on a8e483fe3d9b45070033b5d9318537b75e33ff51; only wasm patch and build script, byte-identical to owner files. Scratch c08dc565c3bfcf8e340651c8dffff30e4f93c65e, WM provider 76dc7622f2be7d34db8629386b6c7fb2ec00720e. `native-taskmanager=0`; no native-default change. Emscripten Broadway connects existing Identify GtkToolButton to `vibeos_pick_window()` (ABI 20); positive PID uses existing tree highlight, zero quietly preserves selection, negative retains original property-failure message. X11 body unchanged. Meson probe link only may leave session ABI unresolved; actual saved session link enforces `ERROR_ON_UNDEFINED_SYMBOLS=1`. One taskmanager Meson build, session relink passed. Nested scratch path exposed relink.py:51-52 first `/.parity/` regex rewrite bug; private saved-link prefix normalized, no shared edit. Lane B must use ordinary worktree link inputs.
+
+Build encodes original upstream crosshair SVG as 16/32 symbolic PNG in hicolor actions; initial site 384f4ad1f886ec47 retained stale icon cache, causing missing-image glyph despite 4/4 functional passes. Canonical stage2 regenerates cache; private cache-corrected site 7c519104885b7f44 verified 13,614 of 13,615 existing rootfs paths byte/mode unchanged, only generated hicolor cache changed, two new PNGs. Same JS/WASM pair throughout; no second wasm rebuild. WASM SHA256 36bbf58f0afe3dcc212ab485477dfc330ffc6520252ca343ea770a270b06c7da, JS SHA256 8db24480561b3a66df8ecf734436b063e81626429d835cc11a741915b931acdd. Strict/protected build checks pass. Immediate-refocus icon difference 0/316/96/316 due to GTK 200ms backdrop tint transition; final 600ms wait in harness only yields exact oracle composition (active #2e3436 over #f6f5f4), no product timer modification.
+
+Final real-browser smoke exit 0; actual wasm Task Manager PID20, actual wasm terminal PID21, filtered real GTK row selected after trusted picker click, shield consumes target click; Escape releases shield and preserves selection. All four cells pass. Frozen reference predates Identify restoration and deliberately has no button; raw live-data diagnostic comparison unmasked, no alignment/tolerance, not full-frame parity acceptance:
+
+| Cell | Selected PID | Escape | Icon RGBA difference | Frozen toolbar | Frozen client/frame | Frozen viewport |
+|---|---:|---|---:|---:|---:|---:|
+| C1 | 21 | pass | 0/256 | 949 | 21381 | 21550 |
+| C2 | 21 | pass | 0/1024 | 3584 | 67789 | 68324 |
+| F1 | 21 | pass | 0/256 | 949 | 21308 | 21436 |
+| F2 | 21 | pass | 0/1024 | 3584 | 67489 | 68025 |
+
+Evidence `parity-widgets/wasm-identify-proof.json`, comparator `wasm-identify-comparison.mjs`, retained PNGs in `.parity/taskmanager-wasm-identify-{live,cache,settled}`; logs and rootfs proof `.parity/master-9388e75/.parity/wasm-identify`. New toolbar is a requested difference, not an assertion of full frozen RGBA equality. Existing native-port parity limits remain. Lane B integration/deployment pending; local commits only, no push.
+
 ## 2026-11-26: a8e483fe green integration, F2 settling and scale-aware icons
 
 Owner merge 7c446e88f9e8b4464a1411d2de314e4ba207ec3a, first parent 1154bf4a01d959fd5bf3f12501c6e8680ab08810, second parent a8e483fe3d9b45070033b5d9318537b75e33ff51, tree 17d70abcfc0ab9e574137abeea47073763f24aaa. All 32 shared add/add conflicts resolved with exact green tree, verified all paths outside src/xfce/taskmanager equal a8e483fe, all owner paths equal 1154bf4a. No rebase, no push. Existing whitespace in green upstream patches/license was retained. Green default-off baseline independently browser-green per native-port-plan-2; this is not a claim that the taskmanager port is green.

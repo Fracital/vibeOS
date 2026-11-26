@@ -126,6 +126,7 @@ async function firefox(debugPort) {
 			async scale(dpr){await send('browsingContext.setViewport',{context,viewport:{width:1280,height:800},devicePixelRatio:dpr});},
 			async screenshot(){const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});return Buffer.from(data,'base64');},
 			async wheel(x,y,deltaY){await send('input.performActions',{context,actions:[{type:'wheel',id:'wheel',actions:[{type:'scroll',x:Math.round(x),y:Math.round(y),deltaX:0,deltaY:Math.round(deltaY),duration:100,origin:'viewport'}]}]});},
+			async typeText(text){for(const value of text)await send('input.performActions',{context,actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value},{type:'keyUp',value}]}]});},
 			async key(key){const value={Tab:'\uE004',ArrowDown:'\uE015',ArrowUp:'\uE013',Enter:'\uE007',Escape:'\uE00C'}[key]??key;await send('input.performActions',{context,actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value},{type:'keyUp',value}]}]});},
 			async click(x,y){await send('input.performActions',{context,actions:[{type:'pointer',id:'mouse',parameters:{pointerType:'mouse'},actions:[{type:'pointerMove',x:Math.round(x),y:Math.round(y),duration:0,origin:'viewport'},{type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]});},
 		},close:async()=>{try{await send('session.end');}finally{await cleanup();}}};
@@ -143,6 +144,7 @@ async function chromium(debugPort){
 	};
 	page.escape=async()=>{await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});};
 	page.key=async key=>{const keyCode={ArrowDown:40,ArrowUp:38,Enter:13,Escape:27}[key]??0;await page.send('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:keyCode});await page.send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:keyCode});};
+	page.typeText=async text=>{for(const key of text){const code=key==='-'?'Minus':'Key'+key.toUpperCase(),windowsVirtualKeyCode=key==='-'?189:key.toUpperCase().charCodeAt(0);await page.send('Input.dispatchKeyEvent',{type:'keyDown',key,code,text:key,unmodifiedText:key,windowsVirtualKeyCode});await page.send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode});}};
 	page.scale=dpr=>page.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:dpr,mobile:false});
 	return {version:browser.version,page,close:async()=>{try{await page.close();}finally{await browser.close();}}};
 }
@@ -188,6 +190,123 @@ async function visiblePopup(page) {
 	const n=nodes.at(-1);if(!n)return null;const r=n.getBoundingClientRect();
 	return {x:r.x,y:r.y,width:r.width,height:r.height,text:n.innerText??null};
 	})()`);
+}
+// The actual GtkTreeView is inside a Broadway canvas. Filter by a unique
+// live command using real keys, then prove the sole visible row changes from
+// unselected to Adwaita selected. No injected GTK state or picker result.
+async function smokeWasmIdentify(page,engine,dpr,main,call) {
+	assert.ok(main.wasm&&!main.native&&main.pid>0,'real wasm Task Manager');
+	const tag=mode+'-'+engine+'-'+dpr+'x-wasm-identify';
+	const processes=()=>call('s=>s.processes()');
+	const own=(await processes()).find(p=>p.pid===main.pid);
+	assert.equal(own?.runtime,'wasm','actual taskmanager kernel runtime');
+	assert.equal(own?.program,'xfce4-taskmanager');
+	assert.ok(await page.eval('typeof window.vibeosGtkWm?.pickWindow==="function"'),'WM provider');
+	const terminal=await page.eval('window.vibeosApps.list().find(a=>a.exec?.split(/\\s+/)[0]==="xfce4-terminal")');
+	assert.ok(terminal,'actual terminal desktop entry');
+	assert.ok(await page.eval('window.vibeosApps.launch('+JSON.stringify(terminal.id)+')'),'launch terminal');
+	const target=await poll('real terminal mapped with PID',()=>page.eval(`(()=>{const e=[...document.querySelectorAll('.vo-window')].find(w=>!w.hidden&&w.dataset.gtkProgram==='xfce4-terminal');const c=e?.querySelector('.vo-gtk-holder canvas');return c&&c.width>0?{id:e.dataset.windowId,pid:Number(e.dataset.processPid||e.dataset.gtkPid),program:e.dataset.gtkProgram}:null;})()`),v=>v?.pid>0&&v.id,30000);
+	const terminalProcesses=(await processes()).filter(p=>p.program==='xfce4-terminal'||p.name==='xfce4-terminal');
+	assert.equal(terminalProcesses.length,1,'unique terminal process for real filter');
+	assert.equal(terminalProcesses[0].pid,target.pid);
+	assert.equal(terminalProcesses[0].runtime,'wasm');
+	const proc=await call(`async s=>({comm:new TextDecoder().decode(await s.kernel.readProc('read','/proc/${target.pid}/comm')).trim(),cmdline:new TextDecoder().decode(await s.kernel.readProc('read','/proc/${target.pid}/cmdline'))})`);
+	assert.equal(proc.comm,'xfce4-terminal');
+	await page.click(main.frame.x+main.frame.width/2,main.frame.y+15);
+	const front=await poll('taskmanager active after terminal launch',()=>state(page),v=>v?.pid===main.pid&&v.active&&v.visible,5000);
+	assert.ok(front.wasm);
+	const exposed=await page.eval(`(()=>{const w=document.querySelector('[data-window-id="'+${JSON.stringify(target.id)}+'"]');const c=w?.querySelector('.vo-gtk-holder canvas');if(!c)return null;const r=c.getBoundingClientRect();for(let y=Math.max(0,r.top+5);y<Math.min(innerHeight,r.bottom-5);y+=12)for(let x=Math.max(0,r.left+5);x<Math.min(innerWidth,r.right-5);x+=12)if(c.contains(document.elementFromPoint(x,y)))return {x,y};return null;})()`);
+	assert.ok(exposed,'exposed real terminal client point');
+	const rect=front.content;
+	const button={x:rect.x+63,y:rect.y+21};
+	const prefix=join(out,tag);
+	const crop=png=>cropPng(png,rect,dpr);
+	const save=async(name,png)=>{await writeFile(prefix+'-'+name+'-viewport.png',png);await writeFile(prefix+'-'+name+'.png',encodePng(crop(png)));};
+	const analyze=png=>{
+		const im=crop(png), ink=[], selected=[];
+		// Frozen GTK toolbar/graph/status/header allocations: rows start at 171.
+		// Use the task-name cell interior, excluding column separators.
+		for(let y=171*dpr;y<(rect.height-31)*dpr;y++){
+			let dark=0,blue=0;
+			for(let x=7*dpr;x<Math.min(135*dpr,im.width-12*dpr);x++){
+				const o=(y*im.width+x)*4,[r,g,b,a]=im.data.subarray(o,o+4);
+				if(a===255&&r<140&&g<140&&b<140)dark++;
+			}
+			for(let x=5*dpr;x<im.width-12*dpr;x++){
+				const o=(y*im.width+x)*4,[r,g,b,a]=im.data.subarray(o,o+4);
+				if(r===53&&g===132&&b===228&&a===255)blue++;
+			}
+			if(dark>=4*dpr)ink.push(y);
+			if(blue>=100*dpr)selected.push(y);
+		}
+		const bounds=a=>a.length?[a[0],a.at(-1)]:null;
+		return {ink:bounds(ink),inkScanlines:ink.length,selected:bounds(selected),selectedScanlines:selected.length};
+	};
+	// Capture the real toolbar before changing filter. The click target is
+	// the second GtkToolButton (settings occupies the first allocation).
+	// Host focus precedes the GTK 200ms backdrop color transition.
+	await pause(600);
+	const toolbarPng=await page.screenshot();
+	await save('toolbar',toolbarPng);
+	let iconProof=null;
+	const iconRoot=process.env.TASKMANAGER_WASM_PICKER_ICON_ROOT;
+	if(iconRoot){
+		const size=16*dpr,sourceBytes=await readFile(join(iconRoot,'usr/share/icons/hicolor/'+size+'x'+size+'/actions/xc_crosshair-symbolic.symbolic.png'));
+		const source=decodePng(sourceBytes);assert.deepEqual([source.width,source.height],[size,size]);
+		// gtk_icon_theme_color_symbolic_pixbuf, then GDK/Cairo integer OVER.
+		// This upstream symbolic icon has only foreground coverage, not
+		// success/warning/error weights. Compare device pixels without scaling.
+		const fg=[46,52,54],bg=[246,245,244],expected=Buffer.alloc(size*size*4);
+		const mul=(c,a)=>{const t=c*a+128;return ((t>>8)+t)>>8;};
+		for(let i=0;i<expected.length;i+=4){const a=source.data[i+3];if(a)assert.deepEqual([...source.data.subarray(i,i+3)],[0,0,0]);for(let c=0;c<3;c++)expected[i+c]=mul(fg[c],a)+mul(bg[c],255-a);expected[i+3]=255;}
+		const actual=cropPng(toolbarPng,{x:rect.x+60,y:rect.y+14,width:16,height:16},dpr);
+		const oracle={width:size,height:size,data:expected};
+		const diff=compareExact(oracle,actual);
+		iconProof={sourceSha256:hash(sourceBytes),logicalRect:[60,14,16,16],foreground:fg,background:bg,dimensions:[size,size],report:diff.report};
+		await writeFile(prefix+'-icon-expected.png',encodePng(oracle));
+		await writeFile(prefix+'-icon-actual.png',encodePng(actual));
+		await writeFile(prefix+'-icon-diff.png',encodePng(diff.image));
+		await writeFile(prefix+'-icon.json',JSON.stringify(iconProof,null,2)+'\n');
+	}
+
+	await page.click(rect.x+rect.width-100,rect.y+21);
+	await page.typeText('xfce4-terminal');
+	const before=await poll('one unselected rendered terminal row after real filter',async()=>{
+		const png=await page.screenshot();return {png,rows:analyze(png)};
+	},r=>r.rows.ink&&r.rows.ink[1]-r.rows.ink[0]<25*dpr&&r.rows.ink[0]>=171*dpr&&r.rows.ink[1]<200*dpr&&!r.rows.selected,15000);
+	await save('before',before.png);
+	await page.eval(`(()=>{window.__wasmIdentifyTargetEvents=[];const w=document.querySelector('[data-window-id="'+${JSON.stringify(target.id)}+'"]');for(const t of ['pointerdown','pointerup','mousedown','mouseup','click'])w.addEventListener(t,e=>window.__wasmIdentifyTargetEvents.push({type:t,trusted:e.isTrusted}),true);return true;})()`);
+	const shield=()=>page.eval(`(()=>{const e=document.querySelector('.vo-window-picker');return e?{cursor:getComputedStyle(e).cursor,focus:document.activeElement===e}:null;})()`);
+	const begin=async()=>{
+		await page.click(button.x,button.y);
+		const active=await poll('trusted wasm identify opens WM crosshair',shield,v=>v?.cursor==='crosshair'&&v.focus,7000);
+		assert.equal(await page.eval(`document.elementFromPoint(${exposed.x},${exposed.y}).className`),'vo-window-picker');
+		return active;
+	};
+	const firstShield=await begin();
+	await save('crosshair',await page.screenshot());
+	await page.click(exposed.x,exposed.y);
+	await poll('pick shield released',shield,v=>v===null,7000);
+	const picked=await poll('unique GTK terminal row selected by real pick',async()=>{
+		const png=await page.screenshot();return {png,rows:analyze(png)};
+	},r=>r.rows.selectedScanlines>=10*dpr&&r.rows.selected[0]>=171*dpr&&r.rows.selected[1]<200*dpr,15000);
+	await save('selected',picked.png);
+	assert.deepEqual(await page.eval('window.__wasmIdentifyTargetEvents'),[],'picking click did not reach terminal');
+	const secondShield=await begin();
+	await page.key('Escape');
+	await poll('Escape quietly releases crosshair',shield,v=>v===null,7000);
+	const canceled=await poll('Escape preserves selected terminal row',async()=>{
+		const png=await page.screenshot();return {png,rows:analyze(png)};
+	},r=>r.rows.selectedScanlines>=10*dpr&&JSON.stringify(r.rows.selected)===JSON.stringify(picked.rows.selected),15000);
+	await save('escape',canceled.png);
+	assert.equal((await state(page)).pid,main.pid,'no new dialog or window');
+	assert.deepEqual(await page.eval('window.__wasmIdentifyTargetEvents'),[],'Escape did not click terminal');
+	assert.equal((await processes()).filter(p=>p.program==='xfce4-terminal'||p.name==='xfce4-terminal').length,1,'terminal remains alive');
+	const result={provenance,engine,dpr,taskmanager:own,target:terminalProcesses[0],targetWindow:target,proc,button,exposed,firstShield,secondShield,before:before.rows,selected:picked.rows,afterEscape:canceled.rows,iconProof,selectedPid:target.pid,selectionProof:'unique terminal process and real filtered GTK row; selected-color scanlines',cancelled:true,consumedTargetClick:true};
+	await writeFile(prefix+'.json',JSON.stringify(result,null,2)+'\n');
+	console.log('PASS wasm identify '+engine+' '+dpr+'x PID '+target.pid+' selected, Escape preserved row');
+	if(iconProof)assert.ok(iconProof.report.identical,'upstream crosshair icon exact RGBA: '+JSON.stringify(iconProof.report));
+
 }
 async function captureSecondary(page,engine,dpr,main) {
 	assert.equal(engine,'chromium','secondary triage currently Chromium only');
@@ -478,6 +597,11 @@ async function collect(browser,engine,dpr){
 		await capture(page,engine,dpr,'identify-enosys',dialog.content);
 		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-identify-enosys.json'),JSON.stringify({provenance,pid:own.pid,result:-52,point,dialog},null,2)+'\n');
 		console.log('live identify ENOSYS',engine,dpr,mode,JSON.stringify(dialog));
+	}
+	if(process.env.TASKMANAGER_WASM_IDENTIFY==='1'){
+		assert.equal(mode,'reference','wasm picker smoke must not enable native Task Manager');
+		assert.equal(variant,'patched-wasm','explicit patched-wasm site');
+		await smokeWasmIdentify(page,engine,dpr,settled,call);
 	}
 	if(process.env.TASKMANAGER_IDENTIFY_LIVE==='1'){
 		assert.equal(mode,'candidate','native selection verification');
