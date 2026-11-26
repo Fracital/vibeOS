@@ -302,3 +302,25 @@ General 49379, Appearance 89645 unchanged; Applications 25085 (was
 28883), Log 37261 (was 45397). Client unchanged (147,84) 730x600.
 Fixture 36/36. Evidence .parity/notifyd-a8e483fe-owner-c1/comparison.json.
 This is not a new full matrix until C2/F1/F2 are measured.
+
+Completed owner-only a8f0c93b matrix against the saved matching frozen
+reference crops (same browser versions, scale and PNG dimensions):
+
+| Page | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| General | 49379 | 185624 | 35520 | 140159 |
+| Appearance | 89645 | 336097 | 77770 | 303112 |
+| Applications | 25085 | 90912 | 17293 | 64081 |
+| Log | 37261 | 133471 | 28778 | 106717 |
+
+All 16 still fail; F1 unchanged tabs varied by 32 pixels. Client
+(147,84) 730x600 in all four. Evidence .parity/notifyd-a8e483fe-owner-matrix.json
+and the per-cell capture directories.
+
+e6ffcae0 preserves the Glade CENTER_ON_PARENT hint, which upstream
+GTK treats as NONE in the absence of a mapped transient parent
+(xfwm-parity trace 8c828745). The new private site 39ecd1d22f32a927
+maps the C1 client at exactly (147,99) 730x600. Registry tests 4/4;
+the remaining three cells were not rerun with the corrected hint.
+No shared source or frozen artifact edits. Evidence
+.parity/notifyd-a8e483fe-position-c1/comparison.json.
