@@ -1,0 +1,239 @@
+# btop 1.4.5 WASM port
+
+Status: builds and renders live session processes; NOT release ready.
+
+## Provenance and build
+
+- Branch: claude/port-btop-wasm, base 0dea1dc.
+- Official tag archive: https://github.com/aristocratos/btop/archive/refs/tags/v1.4.5.tar.gz
+- Archive SHA256: 0ffe03d3e26a3e9bbfd5375adf34934137757994f297d6b699a46edd43c3fc02
+- Read-only source: /home/dev/src/vibeos/.claude/upstream-src/btop-1.4.5.
+- Upstream Linux C++ collector, UI, config, menus, themes, key and mouse
+  decoder; not a rewrite. All 10 translation units use Emscripten em++
+  7.0.1, C++20, pthreads, exceptions, upstream bundled fmt.
+- GPU_SUPPORT is off: no NVML/ROCm/Intel driver ABI in the browser.
+  Native comparison build also has GPU_SUPPORT=false.
+- build-btop-wasm.sh verifies the archive, extracts a private copy, applies
+  patches/btop-1.4.5-vibeos.patch, packages themes and license texts, then
+  links the real vibeOS process runtime. The session build supplies its
+  stage-1 objects through BTOP_RUNTIME_OBJECTS and outputs to its own www.
+  Standalone builds require those objects to exist first.
+- Patch: two Linux preprocessor guards select the Linux btop behavior on
+  Emscripten without telling libc++ it is Linux (which selects unresolved
+  native futex templates). Upstream bug fix: IfAddrsPtr initializes its
+  pointer and frees the result only on getifaddrs success. musl does not
+  write the output pointer on failure. No fake network interfaces.
+- Session descriptor: /usr/bin/btop, #!vibeos-wasm btop; factory createBtop.
+  Stage-native includes source offer, Apache-2.0 and bundled fmt MIT texts.
+- Final measured wasm: 2,395,748 bytes (first link 2,395,684).
+  SHA256: 1f456764ec3412e4fee5efd2a125881aaaa566b00fb637eecd5261b25f3c5dce
+- Loader: 257,013 bytes. Reported sizes to lil xan before staging or shipping.
+  Node WebAssembly.validate: true. bash -n, node --check, git diff --check
+  and --rootfs-only pass. No full session release build or staging run.
+
+## Validation (2026-11-26 UTC)
+
+Built native btop from the same tarball on devbox, GPU_SUPPORT=false, using
+the upstream Makefile. The Makefile picked the containing worktree's git
+revision for native --version (1.4.5+0dea1dc); WASM version reports 1.4.5
+with compiler and configure metadata. Native oracle PTY 80x24,
+TERM=xterm-256color, LANG=C.UTF-8, fresh config, keys m, Escape, q:
+start emitted 28,411 bytes, including alternate-screen and mouse enable;
+menu 9,548 bytes; Escape 14,958 bytes; quit 84 bytes including alternate
+screen disable, exit status 0. Counts are observations, not fixed expected
+values (live metrics and timing vary).
+
+Browser smoke used a private copy of .parity/ref-aefc3ef/native/session,
+with btop.js/wasm, programs.json entry and appended rootfs descriptor,
+upstream themes and licenses. The frozen reference is untouched. Serve
+with COOP same-origin, COEP credentialless, no-store. Launch
+?fresh=1&apps=xfce4-terminal, set 1400x900 CSS viewport at DPR 1 or 2,
+call vibeosSession.run(["btop","--version"]), focus the actual Terminal,
+type btop and Enter, wait for process rows, press q. Inspect session
+processes, kernel.transcriptText, and log; take a screenshot before q.
+Chromium headless; Firefox headed under isolated xvfb-run. No use of the
+shared desktop or debug port. The standalone native terminal is BusyBox
+sh; this is not a claim about the host Dusk terminal.
+
+Before IfAddrsPtr fix: both Chromium runs printed correct version and
+alternate-screen outline; runner trapped memory access out of bounds.
+Symbolized diagnostic (private generated loader only) identified:
+emscripten_builtin_free -> freeifaddrs -> Net::collect(bool) ->
+Runner::_runner. The guard removed the trap.
+
+After fix:
+| Browser | DPR | Version status | Interactive | Quit |
+| --- | --- | --- | --- | --- |
+| Chromium | 1 | 0 | Live session process rows, truecolor, no worker errors | Screen restored; PID still registered after 1.8s |
+| Chromium | 2 | 0 | Live session process rows, truecolor, no worker errors | Screen restored; PID still registered after 1.8s |
+| Firefox | 1 | 0 | Trusted content focus failed before typing | Not tested |
+| Firefox | 2 | 0 | Trusted content focus failed before typing | Not tested |
+
+Version checks: 4/4. Interactive launch and drawing: 2/2 Chromium.
+Process exit/reap: 0/2 Chromium. Firefox interaction: 0/2, blocked by
+trusted focus. Full key/mouse parity and exact RGBA not established.
+The frozen reference has no btop pixels; an approved comparable btop
+oracle and the same live data are required. Do not normalize or invent
+metrics to make screenshots match.
+
+## Exact outstanding ABI requests sent through lil xan
+
+- native-port-plan: /proc/filesystems (Linux nodev/type rows);
+  /proc/self/mountinfo and /proc/PID/mountinfo (actual mount IDs, parent,
+  major:minor, root, mount point, options, separator, type, source, super
+  options); /proc/PID/statm (pages of size/RSS at _SC_PAGESIZE and other
+  fields only if tracked); /proc/loadavg and getloadavg (actual session
+  runnable averages and counts). /sys/class/net/<iface>/address and
+  statistics/{rx_bytes,tx_bytes}, getifaddrs actual session interfaces
+  and addresses, flags and ownership semantics, no fake host metrics.
+- native-port-plan: pselect signal-mask semantics; common PTY pair for
+  foreground process, master write and resize, real termios raw/cbreak
+  and line discipline, foreground PGID Ctrl+C/Z, SIGWINCH, mouse bytes.
+  port-terminal owns frontend routing and suspending dsh line editing.
+  Consume common ABI, not a btop-specific keyboard bridge.
+- native-port-plan: quick_exit/_Exit process termination with
+  PROXY_TO_PTHREAD. quick_exit invokes _Exit -> __wasi_proc_exit;
+  generated _proc_exit sees runtimeKeepaliveCounter and skips onExit.
+  Unlike __wrap_exit, there is no explicit Module.vibeosProc.exiting
+  report. Preserve quick-exit handler semantics (no normal atexit),
+  actual exit status, shell wait4 release and vfork behavior.
+- Firefox interactive test focus needs repair (trusted click did not
+  acquire content focus, even with larger isolated Xvfb screen).
+- Once those land, rerun real Dusk terminal with mouse, menu, filter,
+  sort, signals, resize, quit, all upstream keys; compare against native
+  oracle at 1x and 2x in Chromium and headed Firefox, exact RGBA.
+
+No ship. Local commit held per lil xan's 01:52Z relay pending explicit
+maintainer authorization.
+
+Retained read-only archive: /home/dev/src/vibeos/.claude/upstream-src/btop-1.4.5.tar.gz (1,250,099 bytes). SHA256 reverified. Removed private scratch (244,183,040 bytes allocated, including overlay, both builds, logs and captures); no generated artifacts staged.
+
+## Held provider retest (2026-11-26 02:25Z onward)
+
+The earlier exit and Firefox focus results above are superseded by these
+tests, not by a shipping integration. Private test provenance:
+
+- Base source archive: dfa92d5, separate private Git root under
+  .parity/held-btop/tree, no changes to the port branch's provider code.
+- Applied native-port-plan-held.patch from
+  /home/dev/src/vibeos/.claude/worktrees/c-kernel-005765/.parity/
+  SHA256 7f9266d72a818e6cc5fd3ca9a3dcfe180eeb28972763592a1879210381c068d2.
+  Hash verified before applying, source presence of foregroundPty and
+  __wrap_quick_exit verified afterward.
+- Private compile workarounds: force include stddef.h for C because
+  vibeos-proc.h uses NULL before the definition; convert the three JS
+  library entries vibeos_kfd_js_block_ioctl, vibeos_kfd_js_shared_sync
+  and vibeos_kfd_js_allocate from arrows to ordinary functions because
+  Emscripten 7.0.1 rejects the arrows in modifyJSFunction. Same bodies.
+  Relink btop with the provider's quick_exit, fsync, fdatasync, fallocate
+  and posix_fallocate wraps. Both provider defects reported via lil xan.
+  These changes are NOT part of the port branch.
+- Recompiled all eight common C runtime objects used by btop, reused
+  existing musl passwd objects; upstream btop C++ objects rebuilt with
+  the existing port patch, no new application workaround for exit.
+- Private reference overlay: copied .parity/ref-aefc3ef/native/session,
+  replaced session and process-kernel JS files from that private tree,
+  added btop descriptor, themes and btop artifacts. Existing frozen GTK,
+  Broadway and BusyBox binary assets were not relinked. The reference
+  remains read-only. No full Dusk desktop build or release test.
+
+Held-provider artifact: btop.wasm 2,396,060 bytes, SHA256
+d72c8098619908e1c9be5254155bd27e5ec58141a65950a083cb1b95faee9d0d;
+btop.js 258,545 bytes, SHA256
+04e0468d2b3942c215c4de5b2afc176013424b3f75226fdf958d84da0961c2b4.
+Both reported to lil xan before shipping (no ship).
+Kept read-only for port-terminal private testing in
+.parity/held-btop/artifact/ by explicit coordinator request.
+
+### Functional verification
+
+Actual XFCE Terminal / BusyBox shell: launch by typing btop, Enter,
+capture truecolor fullscreen and live process list, type q. Chromium
+uses trusted CDP keyboard input, headed Firefox uses xdotool windowfocus,
+click, type and key within private Xvfb, VIBEOS_FIREFOX_HEADED=1.
+All four combinations passed: --version exit 0; live btop, q, alternate
+screen restored, shell prompt "~ $ " returned within 1.2s, child PID gone.
+No browser errors. Firefox earlier failure was the harness not launching
+truly headed Firefox and not establishing X11 focus, not a proven product
+keyboard bug.
+
+Direct foreground PTY test against the common session.pty.spawn API:
+TERM=xterm-256color, COLORTERM=truecolor, 80x24, 800x480. Wait for
+live process rows, then check each action's output after its input:
+m opens main menu (upstream box glyph sequence), Escape restores process
+header, SGR mouse click at column 13 row 1 opens main menu, Escape
+restores process header; resize to 100x30 and 1000x600, verify output
+cursor at column 100; single q, wait status 0, onExit 0, onEnd true,
+alternate screen restored and PID gone. The first exploratory sequence
+had an extra Escape which opened the main menu; q closes that menu
+rather than exits, per upstream mainMenu. The state-checked sequence
+passes all four cases.
+
+| Engine | DPR | Menu key/close | Mouse/close | Resize | Single q, wait, EOF, PID removal | Elapsed ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| Chromium | 1 | PASS | PASS | PASS | PASS | 259 |
+| Chromium | 2 | PASS | PASS | PASS | PASS | 257 |
+| Firefox headed | 1 | PASS | PASS | PASS | PASS | 300 |
+| Firefox headed | 2 | PASS | PASS | PASS | PASS | 297 |
+
+Elapsed includes a deliberate 100ms post-wait observation and RPC,
+not a precise process exit latency. Direct state assertion cases 4/4;
+actual terminal launch/quit 4/4. This is not a claim that all btop
+bindings, Dusk foreground editor handoff or mouse frontend routing have
+been checked. Reusable direct test: smoke-btop-pty.mjs, pointing at the
+private session overlay and private scratch output. Run with coordinator
+permission and slot browser, Firefox with xvfb-run and headed flag.
+The final wrapper differs from the tested scratch script only in paths,
+argument guards, assertions for the reported version and browser errors,
+and ASCII escapes; syntax checked.
+
+### Native oracle and RGBA
+
+Built official btop 1.4.5 on devbox with GPU_SUPPORT=false. Native
+xfce4-terminal 1.1.4, isolated Xvfb and dbus-run-session; verified
+stty reports 24 80 for both GDK_SCALE=1 and 2. DejaVu Sans Mono 12,
+Tango icons, DejaVu Sans 9 GTK settings, black/cccccc terminal colors,
+default upstream btop theme. Captured initial, m menu and q screens
+using real X11 input. Guest capture at 1400x900 CSS viewport, DPR 1/2.
+
+Could not establish a fixed identical process set: unshare -Urpf
+--mount-proc fails "Operation not permitted". Native host processes,
+CPU, memory, network and guest measurements differ. No fake process
+list or data, no resampling or pixel normalization. The approximate
+black terminal viewport bounds measured from screenshots are different:
+native 802x458 vs guest 806x464 at 1x; native 1604x916 vs guest
+1610x926 at 2x. Thus full exact RGBA equality fails immediately.
+Diagnostic raw RGBA comparison of unscaled native-sized intersection
+at respective black area origins:
+
+| Engine | DPR | Compared pixels | Different RGBA pixels |
+| --- | --- | --- | --- |
+| Chromium | 1 | 367316 | 42689 (11.622%) |
+| Firefox | 1 | 367316 | 42752 (11.639%) |
+| Chromium | 2 | 1469264 | 262093 (17.838%) |
+| Firefox | 2 | 1469264 | 263663 (17.945%) |
+
+These are diagnostic counts, not comparable fixed-workload parity.
+Frozen ref-aefc3ef has no btop-specific baseline. Exact RGBA remains
+unmet in every case. Terminal metrics/font rendering and a legitimate
+matched proc workload need verification with terminal and kernel owners.
+
+### Remaining blockers
+
+- Common provider fixes and release integration (no private workarounds
+  shipped). The held snapshot supplies JS procAvailable, but native C
+  btop needs a synchronous caller-scoped availability ABI to suppress
+  unsupported values. Test found /proc/stat user false, PID RSS false,
+  uptime true. Compatibility text still yields misleading placeholder
+  resource numbers in upstream btop; not release ready. Request sent
+  to native-port-plan. Network interface data still missing; no fake
+  network data. Other missing /proc fields remain as listed above.
+- Real Dusk foreground handoff, complete upstream key/mouse suite and
+  comparable exact RGBA remain unverified. PTY and quick_exit passed
+  the direct state assertions with the private provider and real XFCE
+  terminal. No app-specific input or exit implementation.
+- Commit authorization for this local branch confirmed in lil xan
+  relay 02:31Z. No provider snapshot committed because it is test-only.
+  No push, no staging of generated release assets.
+
+Retest cleanup: 337985536 bytes removed; 2666496 bytes retained (private test artifact allocation).

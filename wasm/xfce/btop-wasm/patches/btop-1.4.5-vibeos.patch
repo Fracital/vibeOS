@@ -1,0 +1,38 @@
+--- a/src/btop.cpp
++++ b/src/btop.cpp
+@@ -866,7 +866,7 @@
+ 	}
+ 
+ 	//? Try to find global btop theme path relative to binary path
+-#ifdef __linux__
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
+ 	{ 	std::error_code ec;
+ 		Global::self_path = fs::read_symlink("/proc/self/exe", ec).remove_filename();
+ 	}
+--- a/src/btop_menu.cpp
++++ b/src/btop_menu.cpp
+@@ -56,7 +56,7 @@
+ 
+    const array<string, 32> P_Signals = {
+ 	   "0",
+-#ifdef __linux__
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
+ #if defined(__hppa__)
+ 		"SIGHUP", "SIGINT", "SIGQUIT", "SIGILL",
+ 		"SIGTRAP", "SIGABRT", "SIGSTKFLT", "SIGFPE",
+--- a/src/btop_shared.hpp
++++ b/src/btop_shared.hpp
+@@ -318,11 +318,11 @@
+ 	};
+ 
+ 	class IfAddrsPtr {
+-		struct ifaddrs* ifaddr;
++		struct ifaddrs* ifaddr = nullptr;
+ 		int status;
+ 	public:
+ 		IfAddrsPtr() { status = getifaddrs(&ifaddr); }
+-		~IfAddrsPtr() noexcept { freeifaddrs(ifaddr); }
++		~IfAddrsPtr() noexcept { if (status == 0) freeifaddrs(ifaddr); }
+ 		IfAddrsPtr(const IfAddrsPtr &) = delete;
+ 		IfAddrsPtr& operator=(IfAddrsPtr& other) = delete;
+ 		IfAddrsPtr(IfAddrsPtr &&) = delete;
