@@ -80,6 +80,7 @@ export class GtkTreeView extends GtkWidget {
 		this.table.style.borderCollapse = 'separate';
 		this.table.style.borderSpacing='0';
 		this.head = this.table.createTHead();
+		this.allocationObserver.observe(this.head);
 		this.body = this.table.createTBody();
 		this.element.append(this.table);
 		this.element.tabIndex = 0;
@@ -187,13 +188,15 @@ export class GtkTreeView extends GtkWidget {
 			// distributing surplus around it according to headerAlignment.
 			const titleSlot=document.createElement('div');
 			titleSlot.style.display='grid';
+			titleSlot.style.alignSelf='stretch';
+			titleSlot.style.alignContent='center';
 			titleSlot.style.gridTemplateColumns=headerAlignment+'fr max-content '+(1-headerAlignment)+'fr';
 			titleSlot.style.flex='1 1 auto';
 			titleSlot.style.minWidth='0';
 			headerContents.style.minHeight = 'var(--vgtk-css-min-height, 0px)';
 			cell.append(headerContents);
 			const title=document.createElement('span');title.className='g-label';title.textContent=String(column.getProperty('title')??'');
-			title.style.gridColumn='2';title.style.display='block';title.dataset.pangoHeaderText='';titleSlot.append(title);headerContents.append(titleSlot);
+			title.style.gridColumn='2';title.style.display='block';title.style.position='relative';title.dataset.pangoHeaderText='';titleSlot.append(title);headerContents.append(titleSlot);
 			paintPangoText(title,{singleParagraph:true,naturalWidth:true});
 			cell.style.whiteSpace='nowrap';
 			if(order==='ascending'||order==='descending'||column.getProperty<number>('sortColumnId')>=0){
@@ -561,6 +564,36 @@ export class GtkTreeView extends GtkWidget {
 		const total=widths.reduce((sum,width)=>sum+width,0)+'px';
 		if(this.table.style.width!==total)this.table.style.width=total;
 		this.allocatePackedCells(widths);
+		this.allocateHeaderLabels();
+	}
+	// gtk_tree_view_column_create_button packs GtkAlignment with
+	// yalign=.5, yscale=0. gtk_alignment_size_allocate chooses the
+	// child's natural height and truncates the centered GdkAllocation
+	// to integer coordinates; GtkLabel then paints at its own baseline.
+	// Unlike flex centering of a CSS line box, this has no half-pixel
+	// origin and uses the actual Pango label height. Only headers use it.
+	private allocateHeaderLabels():void{
+		if(this.head.hidden)return;
+		for(const label of this.head.querySelectorAll<HTMLElement>('[data-pango-header-text]')){
+			const slot=label.parentElement,cell=label.closest('th');if(!slot||!cell)continue;
+			const metrics=measurePangoText(label.textContent??'',{singleParagraph:true,width:-1},label);
+			if(!metrics)continue;
+			if(slot.style.alignContent!=='start')slot.style.alignContent='start';
+			const css=getComputedStyle(label);
+			const edge=(name:string)=>parseFloat(css.getPropertyValue(name))||0;
+			const vertical=edge('padding-top')+edge('padding-bottom')+edge('border-top-width')+edge('border-bottom-width');
+			const natural=Math.ceil(metrics.logical.height+vertical);
+			const cellRect=cell.getBoundingClientRect(),cellCss=getComputedStyle(cell);
+			const edgeOf=(name:string)=>parseFloat(cellCss.getPropertyValue(name))||0;
+			const contentTop=cellRect.top+edgeOf('border-top-width')+edgeOf('padding-top');
+			const available=Math.floor(cellRect.height-edgeOf('border-top-width')-edgeOf('border-bottom-width')-edgeOf('padding-top')-edgeOf('padding-bottom'));
+			// Keep the label in flow for its natural requisition; relative
+			// placement does not feed back into the header/row heights.
+			const height=metrics.logical.height+'px';
+			if(label.style.height!==height)label.style.height=height;
+			const top=(Math.floor(contentTop+Math.max(0,available-natural)/2)-slot.getBoundingClientRect().top)+'px';
+			if(label.style.top!==top)label.style.top=top;
+		}
 	}
 	private allocatePackedCells(widths:readonly number[]):void{
 		for(const [i,column] of this.requestedColumns.entries()){
