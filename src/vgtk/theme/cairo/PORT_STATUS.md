@@ -214,3 +214,11 @@ stroke, operators and complete image-context/adapter remain open.
   exact pixels across Node and all four browser cells.
 - Remaining: mixed AA polygon clips and unbounded complex clips require
   the traps-compositor fallback. No production switch.
+
+## Stage 1o: Pixman trapezoid masks
+
+- Signed 16.16 edge walkers; native A1 north-west center tie rule and
+  A8 15-by-17 sample grid, saturating additive overlap, surface clipping.
+- Direct guest pixman_rasterize_trapezoid oracle: 264 cases per cell,
+  1584 cases and 3294720 exact mask pixels across Node and browser DPRs.
+- The Cairo fallback dispatcher and clip masks are not switched yet.
