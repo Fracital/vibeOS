@@ -943,3 +943,28 @@ $slot build node "$p/freetype-bidi-light.test.mjs" \
 $slot build node "$p/harfbuzz-shape.test.mjs" \
   .parity/text-stack/hb-runtime/harfbuzz.mjs "$out/ts" "$root"
 ```
+
+### Reference A1/LCD scope audit
+
+The frozen reference rootfs manifest matches the pinned oracle SHA-256.
+Fontconfig 10-yes-antialias.conf enables antialiasing and
+10-sub-pixel-none.conf selects rgba=none; XFCE xsettings.xml selects
+Antialias=-1 (default), RGBA=none. Default text AA thus uses grayscale,
+not monochrome or subpixel LCD. The installed default LCD filter config
+does not activate LCD rendering without subpixel AA.
+
+All ten existing browser trace files (C1/C2/F1/F2, supplemental four
+cells and two log1x cells) contain 173565 font-bearing events, each
+with AA=DEFAULT (0), subpixelOrder=0. All 926 unique captured text
+inputs across nine live app scopes have those options. The 2517 UI and
+707 UI-model probe inputs use GRAY (2), subpixelOrder=0, including the
+gtk-client probe. A1 scopes: 0. LCD scopes: 0.
+
+Per the conditional item-5 instruction, no new A1/LCD composited path
+is required for these reference scopes. This is an audit-only checkpoint.
+Existing synthetic Cairo glyph-mask/advance tests still exercise A1/LCD,
+but they are not claims of complete A1/LCD target compositing parity.
+
+```sh
+$slot build node "$p/reference-antialias.test.mjs" "$root"
+```
