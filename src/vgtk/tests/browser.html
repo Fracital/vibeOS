@@ -340,6 +340,14 @@ try {
 	compositeTree.appendColumn(packedMarkupColumn);await Promise.resolve();
 	const packedMarkup=compositeTree.element.querySelector('[data-vgtk-renderer-slot][data-pango-markup]');
 	assert(packedMarkup.textContent==='title\ndescription'&&packedMarkup.style.whiteSpace==='pre'&&packedMarkup.dataset.ellipsizedText==='3','packed markup preserves multiline layout');
+	const explicitSingle=new GtkTreeViewColumn({markupColumn:1,ellipsize:'end','single-line-mode':true,widthChars:3});
+	compositeTree.appendColumn(explicitSingle);await Promise.resolve();
+	const singleMarkup=[...compositeTree.element.querySelectorAll('[data-pango-markup]')].find(n=>n.hasAttribute('data-pango-single-paragraph'));
+	assert(singleMarkup?.style.whiteSpace==='nowrap'&&singleMarkup.dataset.widthChars==='3','explicit single-line markup renderer preserves Pango mode and width-chars');
+	const packedSingle=new GtkTreeViewColumn();packedSingle.packStart({kind:'text',markupColumn:1,ellipsize:'end',singleParagraphMode:true},true);
+	compositeTree.appendColumn(packedSingle);await Promise.resolve();
+	assert(compositeTree.element.querySelector('[data-vgtk-renderer-slot][data-pango-single-paragraph]')?.style.whiteSpace==='nowrap','packed single-paragraph markup is not multiline');
+	explicitSingle.setProperty('visible',false);packedSingle.setProperty('visible',false);
 	packedMarkupColumn.setProperty('visible',false);await Promise.resolve();
 	const iconRendererColumn=compositeTree.getColumns()[0];
 	iconRendererColumn.setProperty('iconXpad',1);iconRendererColumn.setProperty('iconYpad',1);

@@ -18,7 +18,7 @@ export interface TreeCellRenderer {
 	iconColumn?:number; iconUrl?:string; size?:number;
 	visibleColumn?:number; activeColumn?:number; visible?:boolean;
 	xpad?:number; ypad?:number; xalign?:number; yalign?:number;
-	weight?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number;
+	weight?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number; singleParagraphMode?:boolean;
 	activatable?:boolean;
 }
 interface PackedCell {renderer:TreeCellRenderer;expand:boolean;end:boolean;id:number}
@@ -356,7 +356,8 @@ export class GtkTreeView extends GtkWidget {
 					if (markup !== undefined && markup >= 0) {
 						label.dataset.pangoMarkup=String(model.get(iter,markup)??'');
 						label.append(pangoMarkup(label.dataset.pangoMarkup,document));
-						label.style.whiteSpace='pre';
+						label.style.whiteSpace=column.getProperty('single-line-mode')?'nowrap':'pre';
+						if(column.getProperty('single-line-mode'))label.dataset.pangoSingleParagraph='';
 					}
 					else if(Number(column.getProperty('textColumn'))>=0) {
 						label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
@@ -366,9 +367,9 @@ export class GtkTreeView extends GtkWidget {
 						padText(label);
 						contents.append(label);
 						if(label.hasAttribute('data-pango-plain-text'))paintPangoText(label,{singleParagraph:true,
-							ellipsize:mode,naturalWidth:mode===0,
+							ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,
 							xalign:Number(column.getProperty('xalign'))||0});
-						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:false,ellipsize:mode,naturalWidth:mode===0,xalign:Number(column.getProperty('xalign'))||0});
+						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:label.hasAttribute('data-pango-single-paragraph'),ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,xalign:Number(column.getProperty('xalign'))||0});
 					}
 					const suffixColumn=column.getProperty<number|undefined>('suffixColumn');
 					if(suffixColumn!==undefined&&suffixColumn>=0){
@@ -448,11 +449,11 @@ export class GtkTreeView extends GtkWidget {
 				const mode=r.ellipsize==='start'?1:r.ellipsize==='middle'?2:r.ellipsize==='end'?3:0;
 				node.style.whiteSpace='nowrap';node.style.textAlign=(r.xalign??0)>=0.5?'right':'left';
 				if(r.weight!==undefined)node.style.fontWeight=String(r.weight);
-				if(r.markupColumn!==undefined){node.dataset.pangoMarkup=String(model.get(iter,r.markupColumn)??'');node.append(pangoMarkup(node.dataset.pangoMarkup,document));node.style.whiteSpace='pre';}
+				if(r.markupColumn!==undefined){node.dataset.pangoMarkup=String(model.get(iter,r.markupColumn)??'');node.append(pangoMarkup(node.dataset.pangoMarkup,document));node.style.whiteSpace=r.singleParagraphMode?'nowrap':'pre';if(r.singleParagraphMode)node.dataset.pangoSingleParagraph='';}
 				else{node.textContent=String(r.textColumn!==undefined?model.get(iter,r.textColumn)??'':r.text??'');node.dataset.pangoPlainText='';}
 				if(mode){node.dataset.ellipsizedText=String(mode);node.dataset.widthChars=String(r.widthChars??-1);node.style.overflow='hidden';node.style.textOverflow='ellipsis';}
 				if(node.hasAttribute('data-pango-plain-text'))paintPangoText(node,{singleParagraph:true,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
-				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:false,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
+				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:!!r.singleParagraphMode,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
 			}
 			if(r.activatable){node.style.cursor='pointer';node.onclick=event=>{event.stopPropagation();column.emit('renderer-activated',r,model.getPath(iter));};}
 			contents.append(node);
@@ -478,15 +479,16 @@ export class GtkTreeView extends GtkWidget {
 		for(const label of rendererNodes){
 			const markup=label.dataset.pangoMarkup!==undefined;
 			const value=label.dataset.pangoMarkup??label.textContent??'';
+			const singleParagraph=!markup||label.hasAttribute('data-pango-single-paragraph');
 			const ellipsize=Number(label.dataset.ellipsizedText??0);
 			const style=getComputedStyle(label);
 			const widthChars=Number(label.dataset.widthChars??-1);
-			const key=JSON.stringify([value,markup,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
+			const key=JSON.stringify([value,markup,singleParagraph,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
 			let request=widths.get(key);
 			if(!request){
 				try{
-					const minimum=measurePangoText(value,{markup,singleParagraph:!markup,ellipsize,widthChars},label);
-					const natural=ellipsize||widthChars>0?measurePangoText(value,{markup,singleParagraph:!markup,width:-1},label):minimum;
+					const minimum=measurePangoText(value,{markup,singleParagraph,ellipsize,widthChars},label);
+					const natural=ellipsize||widthChars>0?measurePangoText(value,{markup,singleParagraph,width:-1},label):minimum;
 					if(minimum&&natural){request={minimum:minimum.logical.width,natural:Math.max(minimum.logical.width,natural.logical.width)};widths.set(key,request);}
 				}catch(error){if(!markup)throw error;/* Invalid markup retains semantic fallback. */}
 			}
