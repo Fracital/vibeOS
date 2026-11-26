@@ -75,7 +75,8 @@ export class GtkTreeView extends GtkWidget {
 			this.allocateColumns();
 		});
 		this.allocationObserver.observe(this.element);
-		this.table.style.borderCollapse = 'collapse';
+		this.table.style.borderCollapse = 'separate';
+		this.table.style.borderSpacing='0';
 		this.head = this.table.createTHead();
 		this.body = this.table.createTBody();
 		this.element.append(this.table);
