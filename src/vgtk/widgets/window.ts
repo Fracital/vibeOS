@@ -15,9 +15,11 @@ import {measurePangoText} from '../theme/paintText';
 
 export class GtkWindow extends GtkBin {
 	private readonly observer: ResizeObserver;
+	private positionExplicit:boolean;
 	constructor(properties: WidgetProperties = {}, node = 'window') {
 		super({ title: '', modal: false, decorated: true, resizable: true, 'default-width': -1, 'default-height': -1,
-			'keep-above': false, 'close-on-focus-out': false, 'window-position':'none', ...properties }, node);
+			'keep-above': false, 'close-on-focus-out': false, 'window-position':node==='dialog'?'center-on-parent':'none', ...properties }, node);
+		this.positionExplicit=Object.prototype.hasOwnProperty.call(properties,'window-position');
 		this.element.tabIndex = -1;
 		this.element.setAttribute('role', 'dialog');
 		this.observer = new ResizeObserver(() => {
@@ -109,11 +111,12 @@ export class GtkWindow extends GtkBin {
 		this.element.classList.toggle('csd', Boolean(this.getProperty('decorated')));
 		this.element.style.setProperty('--vgtk-window-border-width',this.getBorderWidth()+'px');
 		// An explicit widget property overrides the view's default position hint.
-		if(this.getProperty('window-position')!=='none')this.element.dataset.vgtkWindowPosition=this.getProperty<string>('window-position');
+		if(this.positionExplicit&&this.getProperty('window-position')!=='none')this.element.dataset.vgtkWindowPosition=this.getProperty<string>('window-position');
 		else delete this.element.dataset.vgtkWindowPosition;
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
+		if(name==='window-position')this.positionExplicit=true;
 		if (['title','modal','decorated','default-width','default-height','window-position','border-width'].includes(name)) this.update();
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
@@ -136,7 +139,7 @@ export class GtkWindow extends GtkBin {
 		const req=this.getProvisionalGeometry().windowRequisition;
 		return computeGtkWindowHints(hints,this.getProperty('resizable')?req.minimum:req.natural);
 	}
-	setPosition(position:GtkWindowPosition):void{this.setProperty('window-position',position);}
+	setPosition(position:GtkWindowPosition):void{this.positionExplicit=true;this.setProperty('window-position',position);this.update();}
 	setKeepAbove(value: boolean): void { this.setProperty('keep-above', value); }
 	setCloseOnFocusOut(value: boolean): void { this.setProperty('close-on-focus-out', value); }
 	override dispose(): void { this.observer.disconnect(); super.dispose(); }
@@ -150,6 +153,7 @@ export class GtkDialog extends GtkWindow {
 	private readonly insetObserver:ResizeObserver;
 	private readonly insetThemeChanged=()=>syncDialogInset(this.element);
 	constructor(properties: WidgetProperties = {}) {
+		// gtk/ui/gtkdialog.ui sets GTK_WIN_POS_CENTER_ON_PARENT.
 		super({ 'default-response': -1, ...properties }, 'dialog');
 		const layout = new GtkBox({ orientation: 'vertical', visible: true });
 		layout.element.style.height='100%';layout.element.style.minHeight='0';
