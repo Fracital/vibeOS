@@ -63,6 +63,8 @@ export interface Launcher {
 	launch(entry: DesktopEntry, options?: { files?: string[]; uris?: string[]; action?: string; terminal?: boolean }): Promise<void>;
 	spawn(argv: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<number>;
 	openUri(uri: string): Promise<void>;
+	/** Actual POSIX wait status, not an exit code or a spawn acknowledgement. */
+	waitForExit?(pid:number):Promise<number>;
 }
 export interface WindowInfo {
 	id: string; title: string; appId?: string; icon?: string; pid?: number; workspace: number;

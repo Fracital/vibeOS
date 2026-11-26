@@ -325,6 +325,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	rpc.handle('guest.authority.page',(pid:number,op:string,path:string,data:unknown)=>authorityFor(pid).page(op,path,data));
 	rpc.handle('guest.authority.request',(pid:number,op:number,a:number,b:number,payload:Uint8Array)=>authorityFor(pid).request(pid,op,a,b,payload));
 	cleanups.push(()=>authority.clear());
+	rpc.handle('guest.waitForExit',async(pid:number)=>{
+		const kernel=requireBridge().kernel as {waitForExit?(pid:number):Promise<number>};
+		if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid guest wait PID');
+		if(!kernel.waitForExit)throw Error('Native guest wait requires the kernel CLI provider');
+		return await kernel.waitForExit(pid);
+	});
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
 	rpc.handle('guest.kill',(pid:number,signal:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;return k.killAcknowledged?k.killAcknowledged(pid,signal):b.kill(pid,signal);});
 	rpc.handle('session.capabilities',()=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.capabilities();});

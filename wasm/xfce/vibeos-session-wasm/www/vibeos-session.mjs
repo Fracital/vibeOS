@@ -635,6 +635,7 @@ async function main() {
 				}
 			},
 		});
+		await kernel.setCliHost(nativePorts);
 	}
 	if(!nativePorts || !await nativePorts.startService('xfconfd')) {
 		const xfconfd = startXfconfd();

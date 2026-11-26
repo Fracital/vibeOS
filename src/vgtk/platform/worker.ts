@@ -106,6 +106,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 		},
 		launcher:{
 			spawn,
+			waitForExit:pid=>rpc.call<number>('guest.waitForExit',[pid],[],null),
 			async launch(entry,options){
 				let argv=desktopExec(entry,options);
 				if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
