@@ -1,6 +1,7 @@
 // GTK gtk/gtktreeview.c and gtk/gtktreeviewcolumn.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // DOM rows and headers replace GDK drawing; model identity persists across reordering.
 import { GObject } from '../object';
+import {allocateCellArea,type CellAreaRequest} from './cellAreaAllocation';
 import {measurePangoText,paintPangoText,clearPangoText} from '../theme/paintText';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkCellRendererToggle } from './cellRendererToggle';
@@ -43,6 +44,7 @@ export class GtkTreeView extends GtkWidget {
 	private readonly colgroup: HTMLTableColElement;
 	private readonly allocationObserver: ResizeObserver;
 	private requests: number[] = [];
+	private packedRequests=new Map<GtkTreeViewColumn,Map<number,{minimum:number;natural:number}>>();
 	private requestedColumns: GtkTreeViewColumn[] = [];
 	private readonly body: HTMLTableSectionElement;
 	private readonly columns: GtkTreeViewColumn[] = [];
@@ -161,7 +163,7 @@ export class GtkTreeView extends GtkWidget {
 		const model = this.model;
 		const columns = this.columns.filter(column => column.getProperty('visible'));
 		this.requestedColumns=columns;
-		this.requests=[];
+		this.requests=[];this.packedRequests.clear();
 		this.colgroup.replaceChildren(...columns.map(()=>document.createElement('col')));
 		this.table.style.tableLayout='fixed';
 		this.head.hidden = !this.getProperty('headers-visible');
@@ -429,24 +431,27 @@ export class GtkTreeView extends GtkWidget {
 		// GTK's requisition is content width + renderer padding, not a
 		// border-box width. Markup keeps its independent DOM fallback.
 		this.element.append(probe);
-		const widths=new Map<string,number>();
-		const measured=new WeakMap<HTMLElement,number>();
+		const widths=new Map<string,{minimum:number;natural:number}>();
+		const measured=new WeakMap<HTMLElement,{minimum:number;natural:number}>();
 		let usedPango=false;
+		try{
 		const rendererNodes=probe.querySelectorAll<HTMLElement>('[data-pango-plain-text],[data-pango-header-text]');
 		for(const label of rendererNodes){
 			const value=label.textContent??'';
 			const ellipsize=Number(label.dataset.ellipsizedText??0);
 			const style=getComputedStyle(label);
-			const key=JSON.stringify([value,ellipsize,label.dataset.widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
-			let width=widths.get(key);
-			if(width===undefined){
-				const metrics=measurePangoText(value,{singleParagraph:true,ellipsize,widthChars:Number(label.dataset.widthChars??-1)},label);
-				if(metrics){width=metrics.logical.width;widths.set(key,width);}
+			const widthChars=Number(label.dataset.widthChars??-1);
+			const key=JSON.stringify([value,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
+			let request=widths.get(key);
+			if(!request){
+				const minimum=measurePangoText(value,{singleParagraph:true,ellipsize,widthChars},label);
+				const natural=ellipsize||widthChars>0?measurePangoText(value,{singleParagraph:true,width:-1},label):minimum;
+				if(minimum&&natural){request={minimum:minimum.logical.width,natural:Math.max(minimum.logical.width,natural.logical.width)};widths.set(key,request);}
 			}
-			if(width!==undefined){
-				usedPango=true;measured.set(label,width);
+			if(request){
+				usedPango=true;measured.set(label,request);
 				label.style.boxSizing='content-box';
-				label.style.flex='none';label.style.width=width+'px';
+				label.style.flex='none';label.style.width=request.minimum+'px';
 				label.style.maxWidth='none';label.style.minWidth='0';
 			}else if(ellipsize){
 				label.style.flex='none';label.style.width='max-content';label.style.maxWidth='3ch';label.style.minWidth='0';
@@ -455,30 +460,58 @@ export class GtkTreeView extends GtkWidget {
 		for(const label of probe.querySelectorAll<HTMLElement>('[data-ellipsized-text]:not([data-pango-plain-text])')){
 			label.style.flex='none';label.style.width='max-content';label.style.maxWidth='3ch';label.style.minWidth='0';
 		}
-		// GtkCellLayout packs renderers with fixed=TRUE (gtkcellareabox.c).
-		// A packed-end renderer uses its column-wide requisition, not each
-		// row's text width. Otherwise short suffixes consume less of the
-		// allocation and the expanding command incorrectly displays more.
+		// Fixed GtkCellLayout groups retain both maxima across rows.
+		// Column minimum stays independent from natural cell allocation.
+		this.packedRequests.clear();
 		for(const [i,column] of this.requestedColumns.entries()){
-			const selectors=column.getPackedCells().map(cell=>'[data-vgtk-renderer-slot="'+cell.id+'"]');
-			if((column.getProperty<number|undefined>('suffixColumn')??-1)>=0)selectors.push('.g-cell-suffix');
-			for(const selector of selectors){
-				const renderers=Array.from(probe.tBodies[0]?.rows??[]).flatMap(row=>{
+			const groups=new Map<number,{minimum:number;natural:number}>();
+			const packed=column.getPackedCells();
+			for(const {id} of packed){
+				const selector='[data-vgtk-renderer-slot="'+id+'"]';
+				const nodes=Array.from(probe.tBodies[0]?.rows??[]).flatMap(row=>{
 					const node=row.cells[i]?.querySelector<HTMLElement>(selector);return node?[node]:[];
 				});
-				let maximum=0;
-				for(const node of renderers){
-					const width=measured.get(node);
-					if(width!==undefined){maximum=Math.max(maximum,width);continue;}
+				let minimum=0,natural=0;
+				for(const node of nodes){
 					const css=getComputedStyle(node),padding=(parseFloat(css.paddingLeft)||0)+(parseFloat(css.paddingRight)||0);
-					if(!(node instanceof HTMLImageElement)&&!node.classList.contains('g-spinner'))node.style.width='max-content';
-					maximum=Math.max(maximum,Math.ceil(node.getBoundingClientRect().width-padding));
+					let request=measured.get(node);
+					if(!request){
+						// Compatibility path when guest Pango is absent or markup
+						// cannot use it: measure minimum and natural separately.
+						if(!(node instanceof HTMLImageElement)&&!node.classList.contains('g-spinner')){
+							node.style.flex='none';node.style.width='max-content';
+							const min=Math.max(0,Math.ceil(node.getBoundingClientRect().width-padding));
+							node.style.maxWidth='none';
+							request={minimum:min,natural:Math.max(min,Math.ceil(node.getBoundingClientRect().width-padding))};
+						}else{
+							const width=Math.max(0,Math.ceil(node.getBoundingClientRect().width-padding));
+							request={minimum:width,natural:width};
+						}
+					}
+					minimum=Math.max(minimum,request.minimum+padding);natural=Math.max(natural,request.natural+padding);
 				}
-				for(const node of renderers){node.style.width=maximum+'px';node.style.flex='none';}
-				for(const row of this.body.rows){
-					const node=row.cells[i]?.querySelector<HTMLElement>(selector);
-					if(node){node.style.width=maximum+'px';if(node.dataset.vgtkRendererExpand==='true')node.style.flexBasis=maximum+'px';}
+				groups.set(id,{minimum,natural});
+				for(const node of nodes){
+					const css=getComputedStyle(node),pad=(parseFloat(css.paddingLeft)||0)+(parseFloat(css.paddingRight)||0);
+					node.style.width=Math.max(0,minimum-pad)+'px';node.style.flex='none';node.style.maxWidth='none';
 				}
+			}
+			if(packed.length)this.packedRequests.set(column,groups);
+			// Preserve the legacy task-manager suffix ABI and its fixed
+			// non-ellipsizing maximum; explicit packed renderers use both.
+			if((column.getProperty<number|undefined>('suffixColumn')??-1)>=0){
+				const suffixes=Array.from(probe.tBodies[0]?.rows??[]).flatMap(row=>{
+					const node=row.cells[i]?.querySelector<HTMLElement>('.g-cell-suffix');return node?[node]:[];
+				});
+				let maximum=0;
+				for(const node of suffixes){
+					const request=measured.get(node);
+					if(request){maximum=Math.max(maximum,request.natural);continue;}
+					const css=getComputedStyle(node),padding=(parseFloat(css.paddingLeft)||0)+(parseFloat(css.paddingRight)||0);
+					node.style.width='max-content';maximum=Math.max(maximum,Math.ceil(node.getBoundingClientRect().width-padding));
+				}
+				for(const node of suffixes){node.style.width=maximum+'px';node.style.flex='none';}
+				for(const row of this.body.rows){const node=row.cells[i]?.querySelector<HTMLElement>('.g-cell-suffix');if(node)node.style.width=maximum+'px';}
 			}
 		}
 		this.element.dataset.vgtkTextRequisition=usedPango?'pango':'browser-fallback';
@@ -494,7 +527,6 @@ export class GtkTreeView extends GtkWidget {
 				}
 			}
 		}
-		try{
 			const cells=probe.tHead?.rows[0]?.cells;
 			if(!cells)return;
 			this.requests=this.requestedColumns.map((column,i)=>{
@@ -528,6 +560,39 @@ export class GtkTreeView extends GtkWidget {
 		}
 		const total=widths.reduce((sum,width)=>sum+width,0)+'px';
 		if(this.table.style.width!==total)this.table.style.width=total;
+		this.allocatePackedCells(widths);
+	}
+	private allocatePackedCells(widths:readonly number[]):void{
+		for(const [i,column] of this.requestedColumns.entries()){
+			const requests=this.packedRequests.get(column);if(!requests)continue;
+			const packed=column.getPackedCells(),spacing=Math.max(0,Math.floor(Number(column.getProperty('spacing')??0)));
+			for(const row of this.body.rows){
+				const cell=row.cells[i];if(!cell)continue;
+				const nodes=new Map<number,HTMLElement>();
+				for(const node of cell.querySelectorAll<HTMLElement>('[data-vgtk-renderer-slot]'))nodes.set(Number(node.dataset.vgtkRendererSlot),node);
+				if(!nodes.size)continue;
+				const css=getComputedStyle(cell),padding=(parseFloat(css.paddingLeft)||0)+(parseFloat(css.paddingRight)||0)+(parseFloat(css.borderLeftWidth)||0)+(parseFloat(css.borderRightWidth)||0);
+				const available=Math.max(0,Math.floor(widths[i]-padding));
+				const groups:CellAreaRequest[]=packed.map(({id,expand})=>({...requests.get(id)!,expand,visible:nodes.has(id)}));
+				const allocations=allocateCellArea(groups,available,spacing);
+				let position=0;
+				const visible=packed.filter(({id})=>nodes.has(id));
+				for(const [j,{id}] of packed.entries()){
+					const node=nodes.get(id);if(!node)continue;
+					const style=getComputedStyle(node),pad=(parseFloat(style.paddingLeft)||0)+(parseFloat(style.paddingRight)||0);
+					let size=Math.min(allocations[j],Math.max(0,available-position));
+					// gtk_cell_area_box_foreach_alloc lets the last cell consume
+					// remaining area. A text renderer aligns its own ink within
+					// this rectangle; preserve intrinsic image dimensions.
+					if(id===visible.at(-1)?.id&&node.tagName!=='IMG'&&!node.classList.contains('g-spinner'))size=Math.max(0,available-position);
+					const width=Math.max(0,size-pad)+'px';
+					if(node.style.width!==width)node.style.width=width;
+					if(node.style.flex!=='0 0 auto')node.style.flex='0 0 auto';
+					position+=size+spacing;
+				}
+			}
+		}
+
 	}
 	startEditing(path: TreePath, column: GtkTreeViewColumn): boolean {
 		const model = this.model, iter = model?.getIter(path);
