@@ -7,6 +7,8 @@ import {pangoEllipsizedMinimum} from './fontMetrics';
 import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics} from './textRasterizer';
 
 export interface PangoPaintOptions extends TextLayoutOptions {
+	/** Original Pango markup; semantic DOM text remains available to accessibility. */
+	markupText?:string;
 	description?:string;
 	font?:Partial<TextFontOptions>;
 	// GTK width-chars minimum when measuring without an explicit width.
@@ -125,7 +127,7 @@ export function measurePangoFontWidths(node:HTMLElement){
 	try{return layout.fontMetrics();}finally{layout.dispose();}
 }
 function layoutOptions(options:PangoPaintOptions):TextLayoutOptions{
-	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,...layout}=options;
+	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,markupText:_______,...layout}=options;
 	return layout;
 }
 function measureLayout(layout:PangoTextLayout,text:string,options:PangoPaintOptions,allocation?:number):TextLayoutMetrics{
@@ -209,7 +211,7 @@ class TextPainter{
 	}
 	private paintNode(service:GuestPageText,layouts:Map<string,PangoTextLayout>,node:HTMLElement,entry:Registration):void{
 		if(!node.getClientRects().length)return;
-		const value=node.textContent??'';
+		const value=entry.options.markupText??node.textContent??'';
 		if(!value){restore(node,entry);return;}
 		const style=getComputedStyle(node);
 		const color=cssColor(style.color);

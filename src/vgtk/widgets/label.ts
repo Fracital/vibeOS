@@ -51,6 +51,11 @@ export function pangoMarkup(markup: string, document: Document, activateLink?: (
 			if (size !== null) span.style.fontSize = /^\d+$/.test(size) ? Number(size) / 1024 + 'pt' : size;
 			if (node.hasAttribute('underline')) span.style.textDecoration = node.getAttribute('underline') === 'none' ? 'none' : 'underline';
 			if (node.getAttribute('strikethrough') === 'true') span.style.textDecoration = 'line-through';
+			const alpha=node.getAttribute('alpha')??node.getAttribute('foreground_alpha');
+			if(alpha!==null&&/^\d+(?:\.\d+)?%?$/.test(alpha)){
+				const percent=Math.max(0,Math.min(100,parseFloat(alpha)*(alpha.endsWith('%')?1:100/65535)));
+				span.style.color=`color-mix(in srgb, ${span.style.color||'currentColor'} ${percent}%, transparent)`;
+			}
 		}
 		for (const child of node.childNodes) append(child, span);
 		target.appendChild(span);
@@ -96,9 +101,10 @@ export class GtkLabel extends GtkWidget {
 		const align = (value: number) => value <= 0 ? 'flex-start' : value >= 1 ? 'flex-end' : 'center';
 		this.element.style.justifyContent = align(this.getProperty<number>('xalign'));
 		this.element.style.alignItems = align(this.getProperty<number>('yalign'));
-		if(!this.getProperty('use-markup')&&!this.getProperty('selectable')&&!this.getProperty('angle')&&chars<0&&maxChars<0){
+		const markup=this.getProperty<boolean>('use-markup');
+		if(!this.content.querySelector('a')&&!this.getProperty('selectable')&&!this.getProperty('angle')&&chars<0&&maxChars<0){
 			const modes:Record<string,number>={none:0,start:1,middle:2,end:3};
-			paintPangoText(this.content,{description:font,singleParagraph:!wrap,ellipsize:modes[ellipsize]??0,
+			paintPangoText(this.content,{description:font,markup,markupText:markup?text:undefined,singleParagraph:!wrap&&!this.content.textContent?.includes('\n'),ellipsize:modes[ellipsize]??0,
 				naturalWidth:!wrap&&ellipsize==='none',xalign:this.getProperty<number>('xalign'),yalign:this.getProperty<number>('yalign')});
 		}
 	}
