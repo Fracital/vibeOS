@@ -18,7 +18,22 @@ export function createView(context: ViewContext): ViewProgram {
 	let cancel: GtkButton | undefined;
 	let buttons: GtkButton[] = [];
 	let errorBox: GtkBox | undefined;
-	const setMode=(error:boolean)=>{buttonBox?.setVisible(!error);errorBox?.setVisible(error);cancel?.setVisible(!error);};
+	// GTK's invisible mode contributes neither paint nor requisition.
+	// Keep both widget objects, but only parent the active content box.
+	const setMode=(error:boolean)=>{
+		const active=error?errorBox:buttonBox;
+		const inactive=error?buttonBox:errorBox;
+		if(inactive&&main&&inactive.parent===main)main.remove(inactive);
+		inactive?.hide();
+		if(active&&main&&!active.parent)main.packStart(active,true,true,0);
+		active?.show();
+		cancel?.setVisible(!error);
+	};
+	const destroyLogoutModes=()=>{
+		if(errorBox&&!errorBox.parent)errorBox.destroy();
+		if(buttonBox&&!buttonBox.parent)buttonBox.destroy();
+		errorBox=undefined;buttonBox=undefined;main=undefined;
+	};
 	let buttonBox: GtkBox | undefined;
 	let busy = false;
 	let typeClicked: LogoutAction = 'logout';
@@ -31,6 +46,7 @@ export function createView(context: ViewContext): ViewProgram {
 	context.root.append(style);
 	const render = (model: LogoutModel) => {
 		chooser.dispose();
+		destroyLogoutModes();
 		dialog?.destroy();
 		buttons = [];
 		errorBox = undefined;
@@ -99,7 +115,6 @@ export function createView(context: ViewContext): ViewProgram {
 		errorText.packStart(errorTitle,false,false,0);
 		errorRow.packStart(errorText,true,true,0);
 		errorBox.packStart(errorRow,false,true,0);
-		main.packStart(errorBox,true,true,0);
 		setMode(false);
 		mnemonics.set('c', cancel);
 		dialog.connect('key-press-event', (_dialog, event) => {
@@ -119,6 +134,7 @@ export function createView(context: ViewContext): ViewProgram {
 		receive(message) {
 			if (message.type === 'cli-error-model') {
 				chooser.dispose();
+				destroyLogoutModes();
 				dialog?.destroy();
 				const model=message.payload as {message:string;detail:string;icon?:string;closeIcon?:string};
 				dialog=new GtkDialog({visible:true,title:'',modal:true,resizable:false});
@@ -146,11 +162,13 @@ export function createView(context: ViewContext): ViewProgram {
 				dialog.present();
 				close.grabFocus();
 			} else if (message.type === 'chooser-model') {
+				destroyLogoutModes();
 				dialog?.destroy();
 				dialog = undefined;
 				chooser.render(message.payload as unknown as ChooserViewModel);
 			} else if (message.type === 'dns-model') {
 				chooser.dispose();
+				destroyLogoutModes();
 				dialog?.destroy();
 				dialog = new GtkDialog({visible:true, title:'', modal:true, resizable:false});
 				const content = new GtkBox({visible:true, orientation:'horizontal', spacing:12});
@@ -169,7 +187,7 @@ export function createView(context: ViewContext): ViewProgram {
 				busy = true;
 				buttons.forEach(button => button.setSensitive(false));
 				cancel?.setSensitive(false);
-			} else if (message.type === 'error' && main) {
+			} else if (message.type === 'logout-error-mode' && main) {
 				// The C error mode is constructed but not entered by the
 				// frozen dialog's successful response path.
 				busy = false;
@@ -182,6 +200,7 @@ export function createView(context: ViewContext): ViewProgram {
 		},
 		dispose() {
 			chooser.dispose();
+			destroyLogoutModes();
 			dialog?.destroy();
 			style.remove();
 		},

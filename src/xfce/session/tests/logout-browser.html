@@ -31,6 +31,7 @@ try {
 	assert(choice('Shut Down').disabled, 'unavailable action disabled');
 	assert(document.activeElement === choice('Restart'), 'configured initial focus');
 	assert(buttons().length === 4, 'three actions and Cancel');
+	assert(!dialog.textContent.includes('An error occurred'), 'inactive error mode is not mounted');
 	const first = buttons()[0], last = buttons().at(-1);
 	last.focus();
 	last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
@@ -46,10 +47,12 @@ try {
 	const count = events.length;
 	choice('Log Out').click();
 	assert(events.length === count, 'busy actions disabled');
-	view.receive({type: 'error', payload: 'Test error'});
-	assert(dialog.textContent.includes('An error occurred') && dialog.textContent.includes('Test error'), 'error view');
-	choice('Cancel').click();
-	assert(events.at(-1).type === 'cancel', 'error dismissible');
+	view.receive({type: 'error', payload: 'Failed to grab the keyboard for logout window'});
+	assert(!dialog.textContent.includes('An error occurred'), 'runtime warning does not change dialog mode');
+	assert(choice('Log Out') && choice('Cancel'), 'diagnostic preserves logout content');
+	view.receive({type: 'logout-error-mode'});
+	assert(dialog.textContent.includes('An error occurred'), 'explicit error mode mounts');
+	assert(!choice('Log Out') && choice('Cancel').hidden, 'inactive choices and cancel excluded');
 	view.receive({type: 'close'});
 	assert(dialog.hidden, 'close hides dialog');
 	view.receive({type: 'model', payload: model});
