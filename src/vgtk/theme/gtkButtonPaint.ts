@@ -10,6 +10,7 @@ import {clipPolygonEdges} from './cairo/cairoPolygon';
 import {compositeImage,solidSource} from './cairo/cairoImageComposite';
 import {cairoSolidArgb32} from './cairo/cairoColor';
 import {appendRoundedBox,type Corners,type Rgba} from './roundedLabelPaint';
+import {gtkBlurExtent,gtkOutsetShadowOver,type GtkOutsetShadow} from './gtkOutsetShadow';
 import {gtkLinearImageSource,type GtkLinearImage,type GtkImageRect} from './gtkLinearImage';
 
 type Quad<T>=readonly [T,T,T,T];
@@ -66,12 +67,13 @@ function sidePath(path:CairoFixedPath,outer:RoundedBox,inner:RoundedBox,side:num
  path.newSubPath();ellipse(path,outer,side,a,b,scale);ellipse(path,outer,j,b,c,scale);
  ellipse(path,inner,j,c,b,scale,true);ellipse(path,inner,side,b,a,scale,true);path.closePath();
 }
-export function gtkButtonCorePixels(width:number,height:number,scale:number,style:GtkButtonCoreStyle):Uint32Array{
+export function gtkButtonCorePixels(width:number,height:number,scale:number,style:GtkButtonCoreStyle,initial?:Uint32Array):Uint32Array{
  const w=Math.round(width*scale),h=Math.round(height*scale),bounds={x:0,y:0,width:w,height:h};
  if(w<=0||h<=0||w*h>16777216||style.borderWidths.some(v=>!Number.isFinite(v)||v<0))throw Error('Invalid GTK button box');
  const outer=clampBox({x:0,y:0,width,height,corners:style.corners}),inner=shrink(outer,style.borderWidths);
  if(inner.width<=0||inner.height<=0)throw Error('Invalid GTK padding box');
- const dest=new Uint32Array(w*h);dest.fill(cairoSolidArgb32(...style.backdrop));
+ if(initial&&initial.length!==w*h)throw Error('Invalid GTK button backdrop');
+ const dest=initial?initial.slice():new Uint32Array(w*h);if(!initial)dest.fill(cairoSolidArgb32(...style.backdrop));
  const draw=(path:CairoFixedPath,color:Rgba,rule:0|1=0)=>compositeImage(dest,solidSource(color),2,fillCoverage(path,bounds,rule,0),false,1,w);
  const clip=style.backgroundClip==='border-box'?outer:inner,origin=style.backgroundOrigin==='border-box'?outer:inner;
  draw(boxPath(clip,scale),style.background);
@@ -108,4 +110,23 @@ export function gtkButtonCorePixels(width:number,height:number,scale:number,styl
   }
  }
  return dest;
+}
+
+// GTK paints the outset shadow before the background and frame. Preserve
+// the shadow underneath the antialiased corner rather than blending a
+// separately flattened opaque button over it.
+export function gtkButtonBoxPixels(width:number,height:number,scale:number,style:GtkButtonCoreStyle,outset?:GtkOutsetShadow){
+ if(![width,height,scale].every(Number.isInteger)||width<=0||height<=0||scale<=0)throw Error('Invalid GTK button allocation');
+ if(outset&&(![outset.x,outset.y,outset.radius,outset.spread].every(Number.isFinite)||outset.radius<0))throw Error('Invalid GTK button shadow');
+ const margin=outset&&outset.color[3]>0?Math.max(0,Math.ceil(outset.spread+gtkBlurExtent(outset.radius)+Math.max(Math.abs(outset.x),Math.abs(outset.y)))):0;
+ const w=(width+2*margin)*scale,h=(height+2*margin)*scale,n=width*scale,m=height*scale,d=margin*scale;
+ if(!Number.isSafeInteger(w*h)||w*h>16777216)throw Error('Invalid GTK button surface');
+ const pixels=new Uint32Array(w*h);pixels.fill(cairoSolidArgb32(...style.backdrop));
+ const box=clampBox({x:margin,y:margin,width,height,corners:style.corners});
+ if(outset&&outset.color[3]>0)gtkOutsetShadowOver(pixels,w,h,scale,box,outset);
+ const under=new Uint32Array(n*m);
+ for(let y=0;y<m;y++)under.set(pixels.subarray((y+d)*w+d,(y+d)*w+d+n),y*n);
+ const core=gtkButtonCorePixels(width,height,scale,style,under);
+ for(let y=0;y<m;y++)pixels.set(core.subarray(y*n,(y+1)*n),(y+d)*w+d);
+ return {width:w,height:h,margin,pixels};
 }
