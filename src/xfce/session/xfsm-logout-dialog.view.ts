@@ -22,8 +22,11 @@ export function createView(context: ViewContext): ViewProgram {
 	let busy = false;
 	let typeClicked: LogoutAction = 'logout';
 	const style = context.root.ownerDocument.createElement('style');
-	// Upstream local CSS plus GtkContainer border widths and Pango attrs.
-	style.textContent = '.xfsm-logout-dialog{font-size:initial}.xfsm-logout-content{padding:12px}.xfsm-logout-label{font-size:1.2em;font-weight:bold;text-align:center}.xfsm-logout-button-content{padding:6px}.xfsm-logout-error-label{font-weight:bold}';
+	// GTK font-size:initial resolves to the default GtkSettings font size
+	// (gtk_css_font_size_get_default_px), not the browser medium keyword.
+	// The live vgtk-theme root supplies that guest font size.
+	// Preserve upstream GtkContainer border widths and Pango attributes.
+	style.textContent = '.xfsm-logout-dialog{font-size:inherit}.xfsm-logout-content{padding:12px}.xfsm-logout-label{font-size:1.2em;font-weight:bold;text-align:center}.xfsm-logout-button-content{padding:6px}.xfsm-logout-error-label{font-weight:bold}';
 	context.root.append(style);
 	const render = (model: LogoutModel) => {
 		chooser.dispose();
