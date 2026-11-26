@@ -120,7 +120,7 @@ int vk_gfs_read(const char *path, unsigned char **data, size_t *n);
 int vk_gfs_write(const char *path, const unsigned char *data, size_t n);
 int vk_gfs_mkdir(const char *path);
 int vk_gfs_rm(const char *path, int recursive);
-int vk_gfs_rename(const char *from, const char *to);
+int vk_gfs_rename(const char *from, const char *to, int no_replace);
 int vk_gfs_symlink(const char *target, const char *path);
 int vk_gfs_readlink(const char *path, char **target);
 int vk_gfs_chmod(const char *path, unsigned mode);
@@ -183,7 +183,9 @@ enum {
 	VK_OP_SEEK = 15,
 	VK_OP_HSTAT = 16,
 	VK_OP_HSETATTR = 17,
-	VK_OP_ADOPT = 18
+	VK_OP_ADOPT = 18,
+	VK_OP_FSYNC = 21,
+	VK_OP_FALLOCATE = 22
 };
 
 typedef struct VkSet {
@@ -217,7 +219,7 @@ int vk_vfs_symlink(unsigned dir, const char *name, const char *target, VibeAttr 
 int vk_vfs_readlink(unsigned ino, char **target);
 int vk_vfs_unlink(unsigned dir, const char *name);
 int vk_vfs_rmdir(unsigned dir, const char *name);
-int vk_vfs_rename(unsigned odir, const char *oname, unsigned ndir, const char *nname);
+int vk_vfs_rename(unsigned odir, const char *oname, unsigned ndir, const char *nname, int no_replace);
 int vk_vfs_readdir(unsigned ino, VkDirFn fn, void *user);
 int vk_vfs_open(int pid, unsigned ino, int flags);
 void vk_vfs_close(int pid, int h);
@@ -227,6 +229,8 @@ void vk_vfs_release_all(int pid);
 int vk_vfs_read(int pid, int h, int len, double pos, unsigned char **data, double *start);
 int vk_vfs_write(int pid, int h, const unsigned char *data, size_t n, double pos, double *start);
 int vk_vfs_seek(int pid, int h, double offset, double whence, double *pos);
+int vk_vfs_fsync(int pid,int h);
+int vk_vfs_fallocate(int pid,int h,double mode,double offset,double length);
 int vk_vfs_hstat(int pid, int h, VibeAttr *out);
 int vk_vfs_hsetattr(int pid, int h, const VkSet *set, VibeAttr *out);
 int vk_vfs_adopt(int pid, int h, VibeAttr *attr, char **path, int *flags, double *pos, const char **root);

@@ -1,3 +1,7 @@
+import type { WindowApplicationIdentity } from './windowIdentity';
+import type {ClientGeometryHints} from './xfwmGeometry';
+import type {ClientPaintHost} from './xfwmClientPaint';
+
 export interface DesktopWindow {
 	element: HTMLElement;
 	content: HTMLElement;
@@ -5,8 +9,13 @@ export interface DesktopWindow {
 	setTitle(title: string): void;
 	setIcon(icon: string): void;
 	// moves the window to another taskbar group (the application id)
-	setAppId(appId: string): void;
-	setSize(width: number, height: number): void;
+	setAppId(appId: string, identity?: WindowApplicationIdentity): void;
+	// Initial configure may include an explicit viewport client position.
+	// Width and height are still outer frame dimensions.
+	setSize(width: number, height: number, options?: {initial?: boolean; clientPosition?: {x: number; y: number}}): void;
+	setGeometryHints(hints?: ClientGeometryHints): void;
+	// Explicit opt-in for a complete renderer-owned client snapshot.
+	attachClientPaint(semanticRoot: HTMLElement): ClientPaintHost;
 	focus(): void;
 	minimize(): void;
 	toggleMaximize(): void;
@@ -22,7 +31,7 @@ export interface DesktopWindow {
 	setModal(modal: boolean): void;
 }
 
-export interface WindowSpec {
+export interface WindowSpec extends WindowApplicationIdentity {
 	title: string;
 	appId?: string;
 	icon?: string;
@@ -30,6 +39,7 @@ export interface WindowSpec {
 	height?: number;
 	minWidth?: number;
 	minHeight?: number;
+	geometryHints?: ClientGeometryHints;
 	position?: 'center';
 	x?: number;
 	y?: number;
@@ -44,6 +54,9 @@ export interface WindowSpec {
 export interface NativeShellWindow {
 	id: string;
 	appId: string;
+	desktopId?: string;
+	program?: string;
+	pid?: number;
 	title: string;
 	icon: string;
 	x: number;
@@ -58,6 +71,8 @@ export interface NativeShellWindow {
 
 export interface NativeShellApi {
 	version: 1;
+	resolveWindowIdentity?(request: import('./nativeWindowIdentity').NativeWindowIdentityRequest): Promise<import('./nativeWindowIdentity').NativeWindowIdentity>;
+	pickWindow?(signal?: AbortSignal): Promise<number>;
 	state(): 'legacy' | 'starting' | 'native';
 	windows(): NativeShellWindow[];
 	// the listener runs once at subscription, then after any list or state change

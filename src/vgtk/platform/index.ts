@@ -3,7 +3,7 @@ import type { ThemeEngine } from '../theme/engine';
 import type { FontService } from './choosers';
 import type { DisplayInfo } from '../display';
 import type { XfconfClient } from './xfconfChannel';
-import type { Bus, FileSystem, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList, WindowStateProvider, GuestPtyService, WorkspaceGroups } from './types';
+import type { Bus, FileSystem, FileClipboardService, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList, WindowStateProvider, GuestPtyService, WorkspaceGroups } from './types';
 
 export * from './types';
 export * from './xfconfCache';
@@ -23,6 +23,7 @@ export interface PlatformServices {
 	notifications: Notifications;
 	statusIcons: StatusIcons;
 	fs: FileSystem;
+	fileClipboard?:FileClipboardService;
 	bus: Bus;
 	processes: Processes;
 	session: SessionActions;

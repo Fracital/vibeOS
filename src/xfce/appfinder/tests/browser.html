@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Isolated appfinder view fixture (not GTK parity)</title>
+<style>
+html, body { margin: 0; }
+#root { width: 580px; height: 422px; }
+</style>
+<div id="root"></div>
+<script>
+window.addEventListener('error', event => fetch('/result',{method:'POST',body:JSON.stringify({error:event.message || 'module load failed',checks:[]})}));
+window.addEventListener('unhandledrejection', event => fetch('/result',{method:'POST',body:JSON.stringify({error:String(event.reason),checks:[]})}));
+</script>
+<script type="module">
+import { createView } from '/compiled/xfce/appfinder/appfinder.view.js';
+import { defaults } from '/compiled/xfce/appfinder/appfinder-preferences.js';
+const root = document.querySelector('#root');
+const sent = [];
+const checks = [];
+const assert = (condition, name) => { if (!condition) throw Error(name); checks.push(name); };
+const tick = () => Promise.resolve();
+const send = (type, payload) => sent.push({ type, payload });
+const view = createView({ root, id: 'appfinder-fixture', send, requestClose: () => send('request-close') });
+const settings = { ...defaults, '/hide-category-pane': false };
+const row = { id: 'desktop:mousepad.desktop', title: 'Mousepad', comment: 'Text Editor', command: 'mousepad', favorite: false, desktop: true, actions: [{id:'new',name:'New Window'}], iconName:'accessories-text-editor', local:true, canRevert:false };
+const state = {generation:1, expanded:true, text:'', selected:row.id, category:'all', canLaunch:true, settings, categories:[{id:'all',name:'All Applications'},{id:'favorites',name:'Favorites'},{id:'commands',name:'Commands History'},null,{id:'accessories',name:'Accessories'}], rows:[row],imageIcon:'edit-find-symbolic'};
+const preferences = {settings,actions:[{id:1,type:0,name:'Terminal command',pattern:'$',command:'xfce-open --launch TerminalEmulator %s',save:true}]};
+const receive = (type, payload) => view.receive({type,payload});
+const scene = new URLSearchParams(location.search).get('scene') ?? 'smoke';
+try {
+	receive('open', {expanded:true});
+	receive('state', state);
+	await tick();
+	const entry = root.querySelector('.g-entry-text');
+	const expand = root.querySelector('[data-icon-name="go-up-symbolic"]');
+	const launch = [...root.querySelectorAll('button')].find(node => node.textContent === 'Launch');
+	const prefs = [...root.querySelectorAll('button')].find(node => node.textContent === 'Preferences');
+	assert(entry && expand && launch && prefs, 'upstream controls constructed');
+	assert(root.querySelector('.g-paned:not([hidden])'), 'expanded pane shown');
+	assert(root.textContent.includes('Mousepad') && root.textContent.includes('Accessories'), 'expanded model rendered');
+	if (scene === 'menu' || scene === 'smoke') {
+		const mousepad = [...root.querySelectorAll('.g-row')].find(node => node.textContent.includes('Mousepad'));
+		mousepad.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100}));
+		assert(document.querySelector('.g-menu:not([hidden])')?.textContent.includes('Add to Favorites'), 'application context menu');
+		if (scene === 'smoke') document.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+		await tick();
+	}
+	if (scene === 'preferences' || scene === 'smoke') {
+		prefs.click();
+		assert(sent.at(-1).type === 'preferences', 'preferences intent');
+		receive('preferences',preferences);
+		await tick();
+		assert(root.textContent.includes('Behaviour') && root.textContent.includes('Clear Custom Command History'), 'preferences general tab');
+		const tab = [...root.querySelectorAll('.g-tab')].find(node => node.textContent === 'Custom Actions');
+		tab.click();
+		assert(root.textContent.includes('Terminal command'), 'custom actions tab');
+		if (scene === 'smoke') {
+			[...root.querySelectorAll('.g-dialog button')].find(node => node.textContent === 'Close').click();
+			assert(sent.at(-1).type === 'preferences-close','preferences closes');
+		}
+	}
+	if (scene === 'collapsed' || scene === 'smoke') {
+		expand.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));
+		assert(sent.at(-1).type === 'set-expanded' && sent.at(-1).payload.expanded === false, 'expand control switches mode');
+		receive('state', {...state, generation:2, expanded:false, selected:undefined, canLaunch:false, rows:[]});
+		assert(root.querySelector('.g-paned[hidden]'), 'collapsed pane hidden');
+		assert(root.querySelector('[data-icon-name="go-down-symbolic"]'), 'collapsed expand icon');
+		entry.value = 'echo test';
+		entry.dispatchEvent(new Event('input',{bubbles:true}));
+		assert(sent.at(-1).type === 'search' && sent.at(-1).payload.text === 'echo test', 'collapsed input intent');
+		receive('state',{...state,generation:3,expanded:false,text:'echo test',canLaunch:true,rows:[{...row,id:'command:echo test',command:'echo test',title:'echo test',desktop:false}]});
+		entry.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+		assert(sent.at(-1).type === 'activate' && sent.at(-1).payload.text === 'echo test','collapsed Enter launches command');
+	}
+	if (scene === 'smoke') view.dispose();
+	await fetch('/result', {method:'POST',body:JSON.stringify({scene,scale:devicePixelRatio,checks})});
+} catch (error) {
+	await fetch('/result',{method:'POST',body:JSON.stringify({scene,scale:devicePixelRatio,checks,error:String(error.stack ?? error)})});
+}
+</script>

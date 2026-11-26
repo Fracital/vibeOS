@@ -49,7 +49,11 @@ if tokens is None:
 # .parity entries lead to the main checkout) links that build, not the one
 # the saved link was made against.
 parity = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), '.parity') + '/'
-tokens = [re.sub(r'(?:/[^/\s,=:]+)+?/\.parity/', lambda m: parity, t) for t in tokens]
+# Match through the innermost .parity component of each absolute path.
+# A worktree itself can live under an outer .parity scratch directory.
+# Matching the first component and then the inner one duplicated the
+# scratch checkout in every saved input path.
+tokens = [re.sub(r'(?:/[^/\s,=:]+)+/\.parity/', lambda m: parity, t) for t in tokens]
 # Meson resolved the xfce4-session diagnostic's uninstalled .pc through the
 # diagnostic/ symlink, so a link names the timestamped run it was made
 # against; every xfce-deps run publishes a new one and prunes the old

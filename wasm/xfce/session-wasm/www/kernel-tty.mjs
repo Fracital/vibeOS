@@ -180,6 +180,7 @@ export class Pipe {
 	// returns { value, bytes } or null (would block)
 	read(ep, max, nonblock) {
 		if(ep !== this.r)return { value: -E.EBADF };
+		if(max===0)return {value:0,bytes:new Uint8Array()};
 		if(this.buf.length > 0) {
 			const bytes = this.buf.take(max);
 			return { value: bytes.length, bytes };
@@ -265,7 +266,7 @@ export class Pty {
 		if(ep === this.m) {
 			if(this.out.length > 0)m |= POLL.IN | POLL.RDNORM;
 			if(this.slaveClosed)m |= POLL.HUP | POLL.IN;
-			m |= POLL.OUT | POLL.WRNORM;
+			if(!this.slaveClosed && this.inputRoom()>0)m |= POLL.OUT | POLL.WRNORM;
 			return m;
 		}
 		if(this.slaveReadable())m |= POLL.IN | POLL.RDNORM;
@@ -432,6 +433,7 @@ export class Pty {
 	// ---- reads and writes ----
 
 	read(ep, max, nonblock) {
+		if(max===0)return {value:0,bytes:new Uint8Array()};
 		if(ep === this.m) {
 			const room = this.packet ? max - 1 : max;
 			if(this.out.length > 0 && room > 0) {
@@ -464,16 +466,35 @@ export class Pty {
 		return nonblock ? { value: -E.EAGAIN } : null;
 	}
 
+	inputRoom() {
+		const queued=this.raw.length+this.canon.length+this.lines.reduce((n,line)=>n+Math.max(1,line.length),0);
+		// Echo may expand a single control or erase byte. Leave room for
+		// echo and its line-ending conversion, with a bounded input queue.
+		const echo=(this.termios.lflag&(ECHO|ECHONL))?Math.floor((queueCap-this.out.length)/6):queueCap;
+		return Math.max(0,Math.min(queueCap-queued,echo));
+	}
+
 	write(ep, bytes, nonblock) {
 		if(ep === this.m) {
-			this.record('input', bytes);
-			this.input(bytes);
-			return { value: bytes.length };
+			if(this.slaveClosed)return {value:-E.EIO};
+			if(!bytes.length)return {value:0};
+			const n=Math.min(bytes.length,this.inputRoom());
+			if(!n)return nonblock?{value:-E.EAGAIN}:null;
+			const accepted=bytes.subarray(0,n);
+			this.record('input', accepted);
+			this.input(accepted);
+			return { value: n };
 		}
 		if(!this.masterOpen)return { value: -E.EIO };
 		const room = queueCap - this.out.length;
 		if(room <= 0)return nonblock ? { value: -E.EAGAIN } : null;
-		const n = Math.min(room, bytes.length);
+		let n=Math.min(room,bytes.length);
+		if((this.termios.oflag&(OPOST|ONLCR))===(OPOST|ONLCR)) {
+			let cost=0,i=0;
+			for(;i<n;i++){cost+=bytes[i]===10?2:1;if(cost>room)break;}
+			n=i;
+		}
+		if(!n&&bytes.length)return nonblock?{value:-E.EAGAIN}:null;
 		this.emit(bytes.subarray(0, n));
 		return { value: n };
 	}
@@ -601,6 +622,42 @@ export class Pty {
 			// hangup: the session hears SIGHUP, reads see end of file
 			this.hungUp = true;
 			this.kernel.hangup(this);
+		}
+	}
+}
+
+// Nice controls access to the cooperative kernel service queue, not the
+// browser scheduler. Default priority takes the fast path when uncontended.
+export class NiceScheduler {
+	constructor(schedule = run=>setTimeout(run,0)) {
+		this.schedule=schedule;
+		this.queues=new Map();
+		this.clock=0;
+		this.pending=false;
+	}
+	run(pid,nice,action) {
+		if(!this.pending && nice===0 && !this.queues.size)return action();
+		let queue=this.queues.get(pid);
+		if(!queue){queue={finish:this.clock,items:[]};this.queues.set(pid,queue);}
+		const finish=Math.max(queue.finish,this.clock)+Math.pow(1.25,nice);
+		queue.finish=finish;
+		queue.items.push({finish,action});
+		if(!this.pending){this.pending=true;this.schedule(()=>this.drain());}
+	}
+	drain() {
+		let best=null,finish=Infinity;
+		for(const [pid,q] of this.queues) {
+			const f=q.items[0].finish;
+			if(f<finish){finish=f;best=pid;}
+		}
+		if(best===null){this.pending=false;return;}
+		const q=this.queues.get(best),item=q.items.shift();
+		this.clock=finish;
+		if(!q.items.length)this.queues.delete(best);
+		try{item.action();}
+		finally{
+			if(this.queues.size)this.schedule(()=>this.drain());
+			else this.pending=false;
 		}
 	}
 }

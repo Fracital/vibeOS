@@ -158,6 +158,28 @@ export const createKernelNativeFs = async ({ layout, user, log, store = '', lock
 	// the session page's own file access: paths under the mounts go to the C
 	// kernel, others to the vibeOS layout, as nativeFs.ts's page () has them
 	const page = async (op, path, data) => {
+		if(op==='rename'){
+			const destination=typeof data==='string'?data:data?.destination;
+			if(mounted(path)!==mounted(destination))throw Object.assign(Error('EXDEV: '+path),{errno:75,code:'EXDEV'});
+		}
+		if(op==='copy'&&!mounted(path)&&mounted(data?.destination)){
+			if(data.overwrite!==false)throw Object.assign(Error('EINVAL: '+path),{errno:28,code:'EINVAL'});
+			const st=await (data.noFollowSource?layout.lstat(path,user):layout.stat(path,user));
+			const type=st.mode&0o170000;
+			if(type===0o120000)throw Object.assign(Error('ELOOP: '+path),{errno:32,code:'ELOOP'});
+			if(type!==0o100000)throw Object.assign(Error('EINVAL: '+path),{errno:28,code:'EINVAL'});
+			return kfs.call('page','create',data.destination,{exclusive:true,mode:data.mode??(st.mode&0o777),bytes:await layout.readFileBytes(path,user)});
+		}
+		if (op==='statfs'&&mounted(path)){
+			const attr=await kfs.call('page','stat',path,{follow:true});
+			const id=attr.filesystemId;
+			const unknown={type:id,filesystemId:id,totalBytes:null,freeBytes:null,availableBytes:null,maxNameLength:255};
+			if(id!=='opfs')return unknown;
+			const estimate=await navigator.storage.estimate();
+			if(typeof estimate.quota!=='number'||typeof estimate.usage!=='number')return unknown;
+			const free=Math.max(0,estimate.quota-estimate.usage);
+			return {...unknown,totalBytes:estimate.quota,freeBytes:free,availableBytes:free,usedBytes:estimate.usage,capacityScope:'origin'};
+		}
 		if (mounted(path)) return kfs.call('page', op, path, data instanceof Uint8Array ? data : (data ?? null));
 		const encoder = new TextEncoder();
 		switch (op) {
@@ -181,9 +203,9 @@ export const createKernelNativeFs = async ({ layout, user, log, store = '', lock
 				return (await layout.readdir(path, user)).sort();
 			case 'lstat':
 			case 'stat': {
-				const st = await layout.lstat(path, user);
+				const st = await (op==='stat'&&data?.follow===true?layout.stat(path,user):layout.lstat(path,user));
 				const type = st.mode & 0o170000;
-				return { ...st, type: type === 0o040000 ? 'dir' : type === 0o120000 ? 'link' : 'file' };
+				return { ...st, inode:st.ino, filesystemId:'rootfs', atime:st.atimeMs,mtime:st.mtimeMs,ctime:st.ctimeMs,type: type === 0o040000 ? 'dir' : type === 0o120000 ? 'link' : 'file' };
 			}
 			case 'exists':
 				return layout.exists(path, user);
@@ -230,5 +252,5 @@ export const createKernelNativeFs = async ({ layout, user, log, store = '', lock
 	};
 
 	log('native-fs: /home/user and /tmp are served by the C kernel (wasm/vibeos-kernel)');
-	return { genBuffer, mounts: () => mounts, request, hold, releaseAll, page, flush, applySkel, stats, terminate: kfs.terminate };
+	return { genBuffer, mounts: () => mounts, request, hold, releaseAll, page, flush, applySkel, stats, diagnostics: () => ({pending:kfs.pending(), state:Array.from(state)}), terminate: kfs.terminate };
 };

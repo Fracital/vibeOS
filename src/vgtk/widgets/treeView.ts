@@ -342,7 +342,11 @@ export class GtkTreeView extends GtkWidget {
 					if(mode){label.dataset.ellipsizedText=String(mode);label.dataset.widthChars=String(column.getProperty<number>('widthChars')??-1);}
 					if(mode){label.style.overflow='hidden';label.style.textOverflow='ellipsis';label.style.minWidth='0';contents.style.minWidth='0';cell.style.overflow='hidden';}
 					const markup = column.getProperty<number | undefined>('markupColumn');
-					if (markup !== undefined && markup >= 0) label.append(pangoMarkup(String(model.get(iter, markup) ?? ''), document));
+					if (markup !== undefined && markup >= 0) {
+						label.dataset.pangoMarkup=String(model.get(iter,markup)??'');
+						label.append(pangoMarkup(label.dataset.pangoMarkup,document));
+						label.style.whiteSpace='pre';
+					}
 					else if(Number(column.getProperty('textColumn'))>=0) {
 						label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
 						if(single||!label.textContent.includes('\n'))label.dataset.pangoPlainText='';
@@ -353,6 +357,7 @@ export class GtkTreeView extends GtkWidget {
 						if(label.hasAttribute('data-pango-plain-text'))paintPangoText(label,{singleParagraph:true,
 							ellipsize:mode,naturalWidth:mode===0,
 							xalign:Number(column.getProperty('xalign'))||0});
+						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:false,ellipsize:mode,naturalWidth:mode===0,xalign:Number(column.getProperty('xalign'))||0});
 					}
 					const suffixColumn=column.getProperty<number|undefined>('suffixColumn');
 					if(suffixColumn!==undefined&&suffixColumn>=0){
@@ -431,10 +436,11 @@ export class GtkTreeView extends GtkWidget {
 				const mode=r.ellipsize==='start'?1:r.ellipsize==='middle'?2:r.ellipsize==='end'?3:0;
 				node.style.whiteSpace='nowrap';node.style.textAlign=(r.xalign??0)>=0.5?'right':'left';
 				if(r.weight!==undefined)node.style.fontWeight=String(r.weight);
-				if(r.markupColumn!==undefined)node.append(pangoMarkup(String(model.get(iter,r.markupColumn)??''),document));
+				if(r.markupColumn!==undefined){node.dataset.pangoMarkup=String(model.get(iter,r.markupColumn)??'');node.append(pangoMarkup(node.dataset.pangoMarkup,document));node.style.whiteSpace='pre';}
 				else{node.textContent=String(r.textColumn!==undefined?model.get(iter,r.textColumn)??'':r.text??'');node.dataset.pangoPlainText='';}
 				if(mode){node.dataset.ellipsizedText=String(mode);node.dataset.widthChars=String(r.widthChars??-1);node.style.overflow='hidden';node.style.textOverflow='ellipsis';}
 				if(node.hasAttribute('data-pango-plain-text'))paintPangoText(node,{singleParagraph:true,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
+				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:false,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
 			}
 			if(r.activatable){node.style.cursor='pointer';node.onclick=event=>{event.stopPropagation();column.emit('renderer-activated',r,model.getPath(iter));};}
 			contents.append(node);
@@ -450,24 +456,27 @@ export class GtkTreeView extends GtkWidget {
 		Object.assign(probe.style,{position:'absolute',visibility:'hidden',pointerEvents:'none',left:'-100000px',top:'0',width:'min-content',tableLayout:'auto'});
 		// Pango and Cairo use the same computed font as the actual cell.
 		// GTK's requisition is content width + renderer padding, not a
-		// border-box width. Markup keeps its independent DOM fallback.
+		// border-box width. Markup uses its original Pango attributes.
 		this.element.append(probe);
 		const widths=new Map<string,{minimum:number;natural:number}>();
 		const measured=new WeakMap<HTMLElement,{minimum:number;natural:number}>();
 		let usedPango=false;
 		try{
-		const rendererNodes=probe.querySelectorAll<HTMLElement>('[data-pango-plain-text],[data-pango-header-text]');
+		const rendererNodes=probe.querySelectorAll<HTMLElement>('[data-pango-plain-text],[data-pango-header-text],[data-pango-markup]');
 		for(const label of rendererNodes){
-			const value=label.textContent??'';
+			const markup=label.dataset.pangoMarkup!==undefined;
+			const value=label.dataset.pangoMarkup??label.textContent??'';
 			const ellipsize=Number(label.dataset.ellipsizedText??0);
 			const style=getComputedStyle(label);
 			const widthChars=Number(label.dataset.widthChars??-1);
-			const key=JSON.stringify([value,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
+			const key=JSON.stringify([value,markup,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
 			let request=widths.get(key);
 			if(!request){
-				const minimum=measurePangoText(value,{singleParagraph:true,ellipsize,widthChars},label);
-				const natural=ellipsize||widthChars>0?measurePangoText(value,{singleParagraph:true,width:-1},label):minimum;
-				if(minimum&&natural){request={minimum:minimum.logical.width,natural:Math.max(minimum.logical.width,natural.logical.width)};widths.set(key,request);}
+				try{
+					const minimum=measurePangoText(value,{markup,singleParagraph:!markup,ellipsize,widthChars},label);
+					const natural=ellipsize||widthChars>0?measurePangoText(value,{markup,singleParagraph:!markup,width:-1},label):minimum;
+					if(minimum&&natural){request={minimum:minimum.logical.width,natural:Math.max(minimum.logical.width,natural.logical.width)};widths.set(key,request);}
+				}catch(error){if(!markup)throw error;/* Invalid markup retains semantic fallback. */}
 			}
 			if(request){
 				usedPango=true;measured.set(label,request);
@@ -478,7 +487,7 @@ export class GtkTreeView extends GtkWidget {
 				label.style.flex='none';label.style.width='max-content';label.style.maxWidth='3ch';label.style.minWidth='0';
 			}
 		}
-		for(const label of probe.querySelectorAll<HTMLElement>('[data-ellipsized-text]:not([data-pango-plain-text])')){
+		for(const label of probe.querySelectorAll<HTMLElement>('[data-ellipsized-text]:not([data-pango-plain-text]):not([data-pango-markup])')){
 			label.style.flex='none';label.style.width='max-content';label.style.maxWidth='3ch';label.style.minWidth='0';
 		}
 		// Fixed GtkCellLayout groups retain both maxima across rows.

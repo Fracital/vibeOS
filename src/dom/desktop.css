@@ -461,6 +461,24 @@
 	-webkit-user-select: text;
 }
 
+/* Complete native client pixels share the existing rounded content clip.
+   Opacity, unlike visibility/display/inert, preserves the semantic DOM's
+   layout, pointer targets, focus chain and accessibility tree. */
+.vo-window-content > .vo-client-paint-canvas {
+	position: absolute;
+	inset: 0;
+	display: block;
+	pointer-events: none;
+}
+
+.vo-window-content > .vo-client-paint-canvas[hidden] {
+	display: none;
+}
+
+.vo-window-content.vo-client-paint-ready > .vo-client-paint-semantic {
+	opacity: 0 !important;
+}
+
 .vo-window-error {
 	color: #9b2525;
 	white-space: pre-wrap;

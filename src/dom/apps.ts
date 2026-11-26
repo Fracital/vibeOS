@@ -1284,15 +1284,21 @@ function panelPluginSection(progress: HTMLElement): HTMLElement {
 		);
 		const actions = element('div', 'vo-app-catalog-actions');
 		actions.append(
-			button('Add to panel', () => {
+			button('Add to panel', async () => {
 				const session = runningNativeSession();
 				if (!session) {
 					progress.textContent =
 						'The XFCE desktop is not running, so ' + plugin.name + ' cannot be added now.';
 					return;
 				}
-				session.spawn(['xfce4-panel', '--add=' + plugin.module], { nativeOnly: true });
-				progress.textContent = 'Asked the panel to add ' + plugin.name + '.';
+				const argv=['xfce4-panel','--add='+plugin.module];
+				try {
+					if(!session.replacesNative?.(argv[0]) || !await session.launchNative?.(argv))
+						session.spawn(argv,{nativeOnly:true});
+					progress.textContent = 'Asked the panel to add ' + plugin.name + '.';
+				} catch(error) {
+					progress.textContent = 'Could not add '+plugin.name+': '+String(error);
+				}
 			})
 		);
 		append(card, picture, details, actions);
