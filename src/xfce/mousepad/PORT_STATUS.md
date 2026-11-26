@@ -301,3 +301,64 @@ Build slots mcp-20261126T132840-3b75a0 and mcp-20261126T133521-d42951;
 browser slots mcp-20261126T133024-78985a and mcp-20261126T133610-764fff.
 Exact RGBA not achieved, keep flag off. No additional signal/behavior
 verification in this visual sweep. Shared renderer and icon requests sent.
+
+### Identity, menubar and default frame focus retest (2026-11-26)
+
+Offline connected components of the earlier F1 viewport minus its exact
+frame rectangle: 28348 pixels outside (1058 inside), of which 28062
+were in the bottom dock at inclusive x458..821,y719..799, 252 in the
+top panel icon x114..129,y5..20 and 34 in the top-right panel region
+x1165..1170,y14..21. Reference dock was retracted and native expanded.
+This was not an editor-rendering difference.
+
+Owner e1fbc48 passes desktopId org.xfce.mousepad.desktop and iconName
+org.xfce.mousepad from the upstream org.xfce.mousepad.desktop.in to
+host.openView. The existing first-launch regression asserts identity
+and runtime-supplied argv[0]. Private 67f9446 composed c41f9a9 on
+9388e75, xfwm 79e7971 (including 3011689/8d195f7/170041f/f5ef545),
+vgtk 58cdc75 (including 6558280 and 3cf97c1), and 99404aa, plus
+the exact e1fbc48 owner diff. Private types.ts merge preserved both
+identity and initial-size options. Matched staged kernel, Dusk and
+text rasterizer; strict TS/Astro and 308/308 Node tests passed.
+Candidate site 312a47482d71abdc; reference unchanged 0a2a5de8c9da0b53.
+Only native-mousepad=0/1, no focus or placement override.
+
+First retracted dock gate rejected both Chromium reference attempts:
+the launcher stayed shown. Used f5ef545 real pointer move (489,798)
+and a shown endpoint instead, with both sides asserting actual panel
+geometry/backing and PNG dimensions. All final captures use the same
+top panel (0,0,1280,27) and dock (487,751,306,49), DPR-scaled backing.
+Raw exact comparisons, no mask, normalization, or aligned replay.
+Two consecutive exactly equal frame crops, varied sampling as before.
+Build and browser approval mcp-20261126T141040-833121; separate C1/C2
+reference retry mcp-20261126T141508-d58cf9. No BiDi timeout.
+
+| Cell | Client | Frame | Viewport | Outside frame |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium 1x | 68 / 307200 | 68 / 326400 | 115 / 1024000 | 47 |
+| Chromium 2x | 162 / 1228800 | 162 / 1305600 | 290 / 4096000 | 128 |
+| Firefox 1x | 42 / 307200 | 42 / 326400 | 90 / 1024000 | 48 |
+| Firefox 2x | 120 / 1228800 | 120 / 1305600 | 136 / 4096000 | 16 |
+
+All frames (320,145) 640x510 logical, clients 640x480.
+Titlebar/icon and menubar divider differences now zero in all four.
+Computed divider paint rgb(222,221,220), alpha byte 25. Residual:
+
+| Cell | Caret | Lower corners/edge | Other in frame |
+| --- | ---: | ---: | ---: |
+| Chromium 1x | 17 | 51 | 0 |
+| Chromium 2x | 68 | 94 | 0 |
+| Firefox 1x | 17 | 25 | 0 |
+| Firefox 2x | 68 | 52 | 0 |
+
+Firefox bottom differences lie entirely in outermost 12 logical
+columns, max channel delta 57 (F1: left13 right12; F2: left27 right25).
+79e7971 default did not remove them. All four native captures have
+document.hasFocus() true and active Mousepad frame but DOM focus
+on vo-gtk-surface outside the frame after pointer moves to dock;
+reference has vo-gtk-holder inside vo-window-2. This is a remaining
+focus gate failure, not evidence of exact client focus. The comparison
+does not certify focused parity. Shared WM/vgtk focus and exact GTK
+insertion cursor are still needed; no owner-side pixel workaround.
+Raw evidence in .parity/identity-captures/report.json and paired PNGs.
+Flag remains off.
