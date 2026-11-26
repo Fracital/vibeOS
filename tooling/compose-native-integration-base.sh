@@ -7,7 +7,7 @@ branch="${2:-claude/native-integration-base}"
 kernel=28d1ae34
 vgtk=f0986494
 merge=9654ba42
-canonical=65f0c1b8
+canonical=38f70206
 git -C "$repo" cat-file -e "$canonical^{commit}"
 test "$(git -C "$repo" rev-parse "$merge^1")" = "$(git -C "$repo" rev-parse "$kernel")"
 test "$(git -C "$repo" rev-parse "$merge^2")" = "$(git -C "$repo" rev-parse "$vgtk")"
