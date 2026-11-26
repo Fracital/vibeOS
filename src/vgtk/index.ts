@@ -55,3 +55,5 @@ export * from './widgets/windowPosition';
 export * from './theme/pixbufPng';
 
 export * from './widgets/scrollbar';
+
+export type {GtkWindowGeometryHints} from './widgets/windowGeometry';

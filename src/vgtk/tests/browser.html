@@ -20,6 +20,7 @@ import {
 	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
+import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
 import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
 import {LogoutKeyboardGrabs} from '/compiled/platform/logoutHost';
@@ -616,6 +617,15 @@ try {
 	explicitWindow.setProperty('default-width',-1);explicitWindow.setProperty('default-height',-1);
 	explicitSize=measureInitialClient(explicitWindow.element,300,175);
 	assert(explicitSize.width===300&&explicitSize.height===175,'cleared default returns to descriptor');
+	const hints={baseWidth:13,baseHeight:51,minWidth:53,minHeight:69,widthInc:10,heightInc:18};
+	let geometryEvent;
+	root.addEventListener('vgtk:geometry-hints-request',event=>{geometryEvent=event.detail;},{once:true});
+	explicitWindow.setGeometryHints(hints);
+	assert(geometryEvent.hints.widthInc===10&&windowGeometryRequest(explicitWindow.element).hints.heightInc===18,'GtkWindow propagates client geometry hints through mapped root');
+	hints.widthInc=20;
+	assert(windowGeometryRequest(explicitWindow.element).hints.widthInc===10,'GtkWindow geometry hint snapshot is independent of caller mutation');
+	explicitWindow.setGeometryHints();
+	assert(windowGeometryRequest(explicitWindow.element).hints===undefined,'GtkWindow clears geometry hints explicitly');
 	explicitWindow.destroy();
 
 	const msgDialog=new GtkMessageDialog({text:'Question',buttons:'yes-no',modal:true,visible:true});

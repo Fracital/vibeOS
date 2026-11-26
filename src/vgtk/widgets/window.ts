@@ -1,6 +1,7 @@
 // GTK gtk/gtkwindow.c and gtk/gtkdialog.c.
 // Toplevel widgets are content only; the existing desktop WM owns frames.
 import {syncDialogInset} from './dialogInset';
+import {setWindowGeometryHints,type GtkWindowGeometryHints} from './windowGeometry';
 import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
 import { GtkButtonBox } from './buttonBox';
@@ -57,6 +58,7 @@ export class GtkWindow extends GtkBin {
 		this.emit('resize-request', width, height);
 		this.element.dispatchEvent(new CustomEvent('vgtk:resize-request',{bubbles:true,detail:{width,height}}));
 	}
+	setGeometryHints(hints?:GtkWindowGeometryHints):void{setWindowGeometryHints(this.element,hints);}
 	setPosition(position:GtkWindowPosition):void{this.setProperty('window-position',position);}
 	setKeepAbove(value: boolean): void { this.setProperty('keep-above', value); }
 	setCloseOnFocusOut(value: boolean): void { this.setProperty('close-on-focus-out', value); }

@@ -14,6 +14,7 @@ import {validateCliInit,type NativeCliInit} from './cliWire';
 import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
+import {windowGeometryRequest,validateGeometryHints,type GtkWindowGeometryHints} from '../widgets/windowGeometry';
 import {floorCenteredPopup} from './popupPlacement';
 import { measureNaturalClient,measureInitialClient } from '../widgets/requisition';
 import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
@@ -110,7 +111,18 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		setSize(valid(width)?width+outer.width-client.width:outer.width,
 			valid(height)?height+outer.height-client.height:outer.height,initial?{initial:true,...(clientPosition?{clientPosition}:{})}:undefined);
 	}
+	function applyGeometryHints(win:DesktopWindow,hints?:GtkWindowGeometryHints):void{
+		// Older WM revisions omit this seam. No vgtk-side resize emulation:
+		// the owner WM handles frame extents, dragging, maximize and snap.
+		const provider=win as DesktopWindow&{setGeometryHints?(hints?:GtkWindowGeometryHints):void};
+		provider.setGeometryHints?.(hints===undefined?undefined:validateGeometryHints(hints));
+	}
 	function bindClientRequests(win:DesktopWindow,root:HTMLElement):void{
+		root.addEventListener('vgtk:geometry-hints-request',event=>{
+			if(!(event.target instanceof HTMLElement)||event.target.parentElement!==root)return;
+			const request=windowGeometryRequest(event.target);
+			if(request)applyGeometryHints(win,request.hints);
+		});
 		root.addEventListener('vgtk:resize-request',event=>{
 			const request=(event as CustomEvent<{width:number;height:number}>).detail;
 			if(!request)return;
@@ -140,6 +152,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!request||!win)return;
 		const child=[...view.root.children].find((node):node is HTMLElement=>node instanceof HTMLElement&&node.matches('[data-vgtk]')&&!node.hidden);
 		if(!child)return;
+		const geometryRequest=windowGeometryRequest(child);
+		if(geometryRequest)applyGeometryHints(win,geometryRequest.hints);
 		const size=measureInitialClient(child,request.width??-1,request.height??-1);
 		view.initialRequisition=undefined;
 		const position=(child.dataset.vgtkWindowPosition as GtkWindowPosition|undefined)??request.position;
@@ -182,6 +196,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				title:String(dialog.getProperty('title')),appId:'native-'+portId,
 				width:width>0?width:undefined,height:height>0?height:undefined,
 				resizable:Boolean(dialog.getProperty('resizable')),
+				...nativeWindowHints({geometryHints:windowGeometryRequest(dialog.element)?.hints}),
 				beforeClose(){if(!live)return true;dialog.close();return false;},
 				render(window){window.content.append(frame);},
 			});
