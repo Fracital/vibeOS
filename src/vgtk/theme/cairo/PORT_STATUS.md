@@ -98,3 +98,22 @@ stroke, operators and complete image-context/adapter remain open.
 - `cairoPen.ts`: Cairo pen vertex generation, matrix major axis and unity-scale checks, fixed slopes, active clockwise/counterclockwise vertex and fan bounds.
 - `cairoStrokeDash.ts`: native dash normalization and phase state, including odd counts, zero-length entries, and reflected or negative offsets.
 - Private guest Cairo oracle compares exact pen and dash outputs across Node, Chromium and Firefox at 1x/2x: 8,982 cases, 2,374,806 exact scalar comparisons. No runtime switch. Stroke outline generation and image compositing remain open.
+
+## Stage 1g: undashed generic stroke contours
+
+- cairo-path-stroke-polygon.c: device/user face vectors, miter limits,
+  bevel and round joins, square/butt/round caps, tangent-based spline
+  stroking and degenerate subpaths. Native contour edge directions and
+  emission order are retained.
+- The first 2x backtracking square-cap fixture found alpha 211 vs 212.
+  Private guest outline oracle confirmed all 17 edges (119 words)
+  exactly, isolating the discrepancy to TOR. The port now retains
+  native double-reversal bucket order, alternating merge tie order
+  and the original subrow/full-row traversal.
+- Public Cairo A8 oracle: 32 paths x 3 widths x 2 miter limits x 3 caps
+  x 3 joins x 7 antialias modes. Node and all four browser cells pass
+  72576 masks and 313528320 exact pixel comparisons. The outline
+  oracle requires the guest Cairo internal source and generated build
+  include directories, as the pen/dash oracle does.
+- Rectilinear stroke dispatch, generic dashed stroker, floating blends,
+  image compositing, and the adapter still require separate gates.
