@@ -329,8 +329,10 @@ export class ThemeEngine {
 
 			const margins=toolItemMargins(normal);
 			if(margins.length){
-				const marginSelectors=selectors.filter(selector=>!selector.includes('::')).map(selector=>selector+':where([data-vgtk-toolitem-child])');
-				if(marginSelectors.length)output.push(marginSelectors.join(',')+'{'+margins.join(';')+'}');
+				for(const attribute of ['data-vgtk-toolitem-child','data-vgtk-gadget-child']){
+					const marginSelectors=selectors.filter(selector=>!selector.includes('::')).map(selector=>selector+':where(['+attribute+'])');
+					if(marginSelectors.length)output.push(marginSelectors.join(',')+'{'+margins.join(';')+'}');
+				}
 			}
 			if(focus.length){
 				const gate=':where('+logicalFocusVisible+':not(.backdrop,.backdrop *))';

@@ -161,6 +161,16 @@ export class LiveTheme {
 				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
 			}
 		}
+		// gtk_css_image_icon_theme: resolve directional submenu arrows from
+		// the guest icon theme, not a CSS triangle or host icon.
+		if(this.icons)for(const [direction,name] of [['ltr','pan-end-symbolic'],['rtl','pan-start-symbolic']] as const){
+			for(const scale of [1,2]){
+				const icon=await this.icons.lookup(name,16,scale,{theme:iconName??'Tango'});
+				if(!icon)continue;
+				const url='url('+JSON.stringify(icon.url)+')',rule='.'+this.scope+' .vgtk-menu-arrow:dir('+direction+'){'+(icon.symbolic?'background-color:currentColor;mask:'+url+' center / 16px 16px no-repeat;--vgtk-symbolic-png:'+url:'background:'+url+' center / 16px 16px no-repeat;--vgtk-entry-png:'+url)+';}';
+				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
+			}
+		}
 		if(this.disposed||generation!==this.generation)return;
 		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss.replaceAll('.vgtk-theme','.'+this.scope)+'\n.'+this.scope+'{--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
 		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba)});

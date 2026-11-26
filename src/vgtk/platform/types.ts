@@ -70,7 +70,7 @@ export interface Garcon {
 }
 export interface IconResult { path: string; url: string; size: number; scale: number; symbolic: boolean }
 export interface IconLookup {
-	lookup(name: string, size: number, scale?: number, options?: { theme?: string; symbolic?: boolean; color?: string }): Promise<IconResult | undefined>;
+	lookup(name: string, size: number, scale?: number, options?: { theme?: string; symbolic?: boolean; color?: string; gicon?: boolean }): Promise<IconResult | undefined>;
 	setTheme(name: string): void;
 	subscribe(callback: () => void): Unsubscribe;
 }
