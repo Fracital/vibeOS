@@ -38,3 +38,70 @@ Private copy of integration-native's staged session (base origin/master `8fc540a
 | firefox 2x | 6718 | 8747 | yes | 23479 | 20174 | 22630 |
 
 All four native candidates passed the reverse-search and repeat/accept assertions; all four frozen references failed Ctrl+R in the same way. Desktop RGBA is exact in all four pairs, terminal window RGBA is not. The frozen baseline cannot serve as the correct Readline rendering oracle for the intentional behavior change. No screenshots or pixels were normalized. The direct Bash transcript oracle remains exact on all 54 recorded cases.
+
+## 2026-11-26 prompt / echo follow-up (port-procps-top top-1415)
+
+The 02:40Z coordinator handoff in .handoff/lilxan-relays-2026-11-25.md
+requires keeping the colored U+2B22 user@vibeos prompt and completion:
+compare unaffected content to ref-aefc3ef and changed prompt cells to
+native Bash in XFCE Terminal. A literal frozen-window pass is incompatible
+with the new prompt. The full raw counts are retained, not normalized.
+
+Read-only input: port-procps-top-integration/.parity/top-1415/results.
+The 17-cell current prompt shifts the typed echo and cursor by 12 cells
+relative to the 5-cell frozen prompt. The actual command output stays
+at the same coordinates. The independently compared cell regions below
+are not a substitute for the full-window pixel count.
+
+| Browser | Raw window diff | Outside prompt-bearing rows | Translated typed echo | Output line | Translated cursor | Title frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 2938 | 0 | 0 | 0 | 0 | 0 |
+| Chromium 2x | 10136 | 0 | 0 | 0 | 0 | 0 |
+| Firefox 1x | 2938 | 0 | 0 | 0 | 0 | 0 |
+| Firefox 2x | 10136 | 0 | 0 | 0 | 0 | 0 |
+
+Native Bash oracle: actual X11 typing, focused XFCE Terminal, stable two
+consecutive identical frames, Inconsolata 10.5 from the frozen reference
+font directory, matching 39x99 grid, configured palette verified through
+xfconf (and bright green #00ff00 in the captured pixels).
+Private HOME/XDG configuration is created before the private D-Bus session
+starts. The first capture used the default #55ff55 bright green and is
+diagnostic only; the corrected captures supersede it.
+
+| Scale | Native RGBA dimensions | Raw SHA256 |
+| --- | --- | --- |
+| 1x | 794x665 | 04addd02a47c81b7021f44b601ca0d26cab4a1589884d6298d85cf9e3216e2ba |
+| 2x | 1588x1330 | baeba2089a0ea351d172a9e94410bdf846844b5e51b95022ae04d97245adefcc |
+
+The browser clients are 798x669 and 1596x1338. Native cell regions can
+be compared without scaling, but the full clients cannot be equal.
+With both browser engines producing the same per-region counts:
+
+| Scale | First prompt | Typed echo | Output | Second prompt | Cursor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1x | 391 | 322 | 239 | 400 | 0 |
+| 2x | 1173 | 1195 | 811 | 1207 | 0 |
+
+The remaining native differences include ordinary uncolored text, not
+just the new prompt. Host XFCE Terminal 1.1.4 / VTE 0.80.1 / Pango 1.56.3
+differs from the frozen WASM XFCE Terminal 1.2.0 / VTE 0.76.6 / Pango 1.56.4.
+This is a renderer-oracle discrepancy, not evidence of a Dusk byte or
+cursor regression. Version differences are a lead, not a proven root cause.
+Matching the native rendering stack and the grid extent is required for the
+remaining exact native RGBA gate; coordinate with port-terminal and
+vgtk-render. Do not change the shell prompt or paint compensating pixels.
+
+Reproduce the native oracle in a coordinator-approved browser slot:
+```sh
+d=$(mktemp -d /tmp/dsh-prompt-oracle-XXXXXX)
+trap 'rm -rf -- "$d"' EXIT
+XDG_CONFIG_HOME="$d" XDG_CACHE_HOME="$d/cache" HOME="$d" \
+  xvfb-run -a -s '-screen 0 1800x1600x24' dbus-run-session -- \
+  node tooling/smoke-readline-prompt-oracle.mjs
+```
+Compare existing raw captures with:
+```sh
+python3 tooling/compare-readline-prompt-rgba.py \
+  /home/dev/src/vibeos/.claude/worktrees/port-procps-top-integration/.parity/top-1415/results \
+  .parity/prompt-parity
+```
