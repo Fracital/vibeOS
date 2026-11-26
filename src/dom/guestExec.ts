@@ -86,7 +86,7 @@ export const envInvocation = async (
 	return await nodeScript(fs, registry, command, tail, cwd, env) ?? { command, args: tail, env };
 };
 
-// Shell adapters implement the generated Dusk wrappers in-process. All
+// Shell adapters implement the unmodified Dusk stock commands in-process. All
 // other registered executables and supported scripts retain PATH priority.
 export const resolveShellExecutable = async (
 	fs: FSBackend, registry: BinaryRegistry & {isShellWrapper(path: string): boolean},

@@ -42,3 +42,45 @@ test('registered PATH executable wins for every name, generated wrappers fall ba
  assert.deepEqual(await resolveShellExecutable(fs,r,'node','/tmp',{PATH:'/bin:/usr/bin'}),{path:'/bin/node',command:'/bin/node',args:[]});
  assert.equal(await resolveShellExecutable(fs,r,'missing','/tmp',{PATH:'/usr/bin:/bin'}),null);
 });
+
+// Exercise the exact classifier added to the pinned Dusk ProcessManager.
+// The stock map contains both handwritten legacy binaries and generated
+// wrappers; a name alone cannot distinguish a real replacement.
+test('Dusk legacy rm/ls adapters win over stock stubs; genuine overrides win over adapters',async()=>{
+ const {patchDuskBackend}=await import('./patch-dusk-backend.mjs');
+ const vendor=readFileSync(new URL('../node_modules/@nightnetwork/dusk/lib/duskjs.js',import.meta.url),'utf8');
+ const patched=patchDuskBackend(vendor).patched;
+ const a=patched.indexOf('const BUILTIN_BINARIES = {');
+ const b=patched.indexOf('const createSocketRegistry =',a);
+ assert.ok(a>=0&&b>a);
+ const predicate=patched.match(/^  isShellWrapper\(name\) \{.*\}$/m)?.[0];
+ const elide=patched.slice(patched.indexOf('  maybeElideJshWrapper(cmd, args) {'),patched.indexOf('  resolveAlias(cmd, args) {'));
+ assert.ok(predicate&&elide);
+ const {stock,methods}=new Function(patched.slice(a,b)+'\nreturn {stock:BUILTIN_BINARIES,methods:{'+predicate+','+elide+'}};')();
+ const binaries=new Map(Object.entries(stock)),hostBinaries=new Map(),streamingHostBinaries=new Map(),aliases=new Map();
+ const manager={...methods,binaries,hostBinaries,streamingHostBinaries,aliases,
+  resolveAlias(name,args){const a=aliases.get(name);return a?{cmd:a,args}:{cmd:name,args}},
+  hasBinary(path){return binaries.has(path)||hostBinaries.has(path)||streamingHostBinaries.has(path)||aliases.has(path)}
+ };
+ const env={PATH:'/usr/bin:/bin'},cwd='/home/user/dsh-rm-probe';
+ for(const name of ['rm','ls','cat','touch','mkdir','grep','echo','pwd']){
+  assert.equal(manager.isShellWrapper('/bin/'+name),true,name);
+  assert.equal(await resolveShellExecutable(fs,manager,name,cwd,env),null,name);
+ }
+ assert.deepEqual(manager.maybeElideJshWrapper('/bin/grep',['x']),{cmd:'/bin/dsh',args:['-c',"grep 'x'"]});
+ // Confirm the actual old stub passed an unresolved relative name. No
+ // filesystem mutation: __fs is a recorder, not the real guest filesystem.
+ const operands=[];
+ new Function('process','__fs',stock['/bin/rm'])({argv:['rm','-f','name'],stderr:{write:()=>{}},exit:()=>assert.fail('unexpected exit')},{rm:p=>operands.push(p)});
+ assert.deepEqual(operands,['name']);
+ // A true registered replacement, even at the stock path, must still run.
+ binaries.set('/bin/rm','replacement');binaries.set('/bin/grep','replacement');
+ for(const name of ['rm','grep']){
+  const path='/bin/'+name;
+  assert.equal(manager.isShellWrapper(path),false);
+  assert.deepEqual(await resolveShellExecutable(fs,manager,name,cwd,env),{path,command:path,args:[]});
+ }
+ assert.deepEqual(manager.maybeElideJshWrapper('/bin/grep',['x']),{cmd:'/bin/grep',args:['x']});
+ streamingHostBinaries.set('/bin/ls',()=>{});assert.equal(manager.isShellWrapper('/bin/ls'),false);
+ hostBinaries.set('/usr/bin/rm',()=>{});assert.deepEqual(await resolveShellExecutable(fs,manager,'rm',cwd,env),{path:'/usr/bin/rm',command:'/usr/bin/rm',args:[]});
+});

@@ -239,6 +239,47 @@ globalThis.__vibeBackground=(ctx,node)=>{let text=typeof node.sourceText=="strin
 globalThis.__vibeWait=args=>{try{let r=vibeIpc("vibe.jobs.wait",{specs:args.filter(a=>!/^-/.test(a))});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:"dsh: wait: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeAfterExec=(r,sig,bash)=>{sig&&sig.dispose&&sig.dispose();let s=globalThis.__vibeInterrupted;if(!s)return bash&&bash.state&&(bash.state.lastExitCode=r.exitCode),r;globalThis.__vibeInterrupted=void 0;let n={SIGHUP:1,SIGINT:2,SIGQUIT:3,SIGUSR1:10,SIGUSR2:12,SIGPIPE:13,SIGALRM:14,SIGTERM:15}[s]||15;if(s!=="SIGINT"&&s!=="SIGQUIT"){let p=globalThis.process;r.stdout&&p?.stdout.write(r.stdout);r.stderr&&p?.stderr.write(r.stderr);p?.exit?.(128+n)}bash&&bash.state&&(bash.state.lastExitCode=128+n);return{...r,exitCode:128+n}};
 {let why=e=>{let m=String(e&&e.message||e),c=/^(E[A-Z]+)/.exec(m)?.[1],p=/'([^']*)'/.exec(m)?.[1]||"",t={ENOENT:"No such file or directory",EACCES:"Permission denied",EPERM:"Operation not permitted",ENOTDIR:"Not a directory",EISDIR:"Is a directory",ENOSPC:"No space left on device",EROFS:"Read-only file system",ELOOP:"Too many levels of symbolic links"}[c];return"bash: "+(p?p+": ":"")+(t||m)+"\n"},pre=preOpenOutputRedirects,apply=applyRedirections;preOpenOutputRedirects=async function(ctx,r){try{return await pre(ctx,r)}catch(e){return{stdout:"",stderr:why(e),exitCode:1}}};applyRedirections=async function(ctx,res,...rest){try{return await apply(ctx,res,...rest)}catch(e){return{...res,stdout:"",stderr:(res&&res.stderr||"")+why(e),exitCode:1}}}}
+// A builtin runs in the interpreter, not a spawned process. Its effective
+// fds are the real caller fds with the shell's virtual pipes and redirections
+// overlaid. Keep the overlay scoped to execution, not an output capture flag.
+globalThis.__vibeFd={
+number(value){let text=String(value);if(!/^\s*[+-]?\d+\s*$/.test(text))return -1;let n=Number(text);return Number.isSafeInteger(n)&&n>=0&&n<=2147483647?n:-1},
+base(fd){try{return vibeIpc("tty.isatty",{fd})===!0}catch{return !1}},
+isatty(ctx,operand="1"){let fd=this.number(operand);return fd>=0&&(ctx.state.vibeFds?.has(fd)?ctx.state.vibeFds.get(fd):this.base(fd))},
+async scope(ctx,changes,fn){let saved=ctx.state.vibeFds;ctx.state.vibeFds=new Map(saved);for(let [fd,tty] of changes)ctx.state.vibeFds.set(fd,tty);try{return await fn()}finally{ctx.state.vibeFds=saved}},
+async redirect(ctx,redirs,targets){
+ let table=ctx.state.vibeFds??(ctx.state.vibeFds=new Map);
+ for(let i=0;i<redirs.length;i++){
+  let r=redirs[i],op=r.operator,fd=r.fd??(op.startsWith("<")?0:1),target=targets?.get(i);
+  if(r.fdVariable){let allocated=this.number(ctx.state.env.get(r.fdVariable));if(allocated<0)continue;fd=allocated}
+  if(target===void 0&&r.target.type==="Word"&&(op===">&"||op==="<&"))target=await expandWord(ctx,r.target);
+  let duplicate=op===">&"||op==="<&",m=typeof target==="string"&&(/^\/dev\/fd\/(\d+)$/.exec(target)||({"/dev/stdin":["",0],"/dev/stdout":["",1],"/dev/stderr":["",2]}[target]));
+  let tty=!1;
+  if(duplicate&&target!=="-"){let source=this.number(String(target).replace(/-$/,""));if(source>=0){tty=this.isatty(ctx,source);if(String(target).endsWith("-"))table.set(source,!1)}}
+  else if(m)tty=this.isatty(ctx,m[1]);
+  table.set(fd,tty);
+  if(op==="&>"||op==="&>>"||(op===">&"&&r.fd==null&&target!=="-"&&this.number(target)<0))table.set(2,tty);
+ }
+},
+async command(ctx,redirs,targets,fn){
+ let pipeErr=ctx.state.vibePipeErr;
+ if(!redirs?.length&&!pipeErr)return fn();
+ let saved=ctx.state.vibeFds;
+ ctx.state.vibeFds=new Map(saved);ctx.state.vibePipeErr=!1;
+ try{await this.redirect(ctx,redirs??[],targets);if(pipeErr)ctx.state.vibeFds.set(2,this.isatty(ctx,1));return await fn()}
+ finally{ctx.state.vibeFds=saved;ctx.state.vibePipeErr=pipeErr}
+},
+async pipe(ctx,first,last,merge,fn){
+ if(first&&last)return fn();
+ let changes=[];if(!first)changes.push([0,!1]);if(!last)changes.push([1,!1]);
+ let saved=ctx.state.vibePipeErr;ctx.state.vibePipeErr=merge&&!last;
+ try{return await this.scope(ctx,changes,fn)}finally{ctx.state.vibePipeErr=saved}
+},
+async compound(ctx,node,fn){
+ if(node.type==="SimpleCommand"||node.type==="FunctionDef")return fn();
+ let run=async()=>{let reds=node.redirections??[],expanded=reds.length?await preExpandRedirectTargets(ctx,reds):{targets:new Map};if(expanded.error)return failure(expanded.error,1);return this.command(ctx,reds,expanded.targets,fn)};
+ return node.type==="Subshell"?this.scope(ctx,[],run):run()
+}};
 globalThis.__vibeTty={on:!1,buf:"",tty:!0,filters:new Set("cat tac head tail wc sort uniq grep egrep fgrep sed awk tr tee cut paste rev nl fold expand unexpand column base64 md5sum sha1sum sha256sum od strings xargs jq yq".split(" ")),
 run:async function(f){this.on=this.tty;try{return await f()}finally{this.on=!1}},
 poll(wait){if(this.buf){let b=this.buf;return this.buf="",b}let v;if(this.tty)try{v=vibeIpc("vibe.tty.read",{wait})}catch{this.tty=!1}if(!this.tty)try{v=vibeIpc("proc.readStdin")}catch{v=null}return v==null?null:vibeLatin(v)},
@@ -271,12 +312,37 @@ async wait(){for(;!stopped&&!failed&&!ctx?.signal?.aborted;){let w=wants();if(w)
 `;
 const shellPatches: Array<[string, string]> = [
 	[
+		'case"-t":return!1;case"-N":',
+		'case"-t":return globalThis.__vibeFd.isatty(ctx,operand);case"-N":',
+	],
+	[
+		'if(args.length===1)return testResult(!!args[0]);',
+		'if(args.length===1)return args[0]==="-t"?testResult(globalThis.__vibeFd.isatty(ctx,1)):testResult(!!args[0]);',
+	],
+	[
+		'let result2=await ctx.executeScript(part.body),exitCode=result2.exitCode;',
+		'let result2=await globalThis.__vibeFd.scope(ctx,[[1,!1]],()=>ctx.executeScript(part.body)),exitCode=result2.exitCode;',
+	],
+	[
+		'let cmdResult,controlFlowError=null;try{',
+		'let cmdResult,controlFlowError=null,vibeTargets;try{let expanded=await preExpandRedirectTargets(this.ctx,node.redirections);if(expanded.error)return failure(expanded.error,1);vibeTargets=expanded.targets;',
+	],
+	[
+		'cmdResult=await applyRedirections(this.ctx,cmdResult,node.redirections),controlFlowError',
+		'cmdResult=await applyRedirections(this.ctx,cmdResult,node.redirections,vibeTargets),controlFlowError',
+	],
+	[
+		'if(commandName==="exec"&&(args.length===0||args[0]==="--")){',
+		'if(commandName==="exec"&&(args.length===0||args[0]==="--")){let expanded=await preExpandRedirectTargets(this.ctx,node.redirections);if(expanded.error)return failure(expanded.error,1);await globalThis.__vibeFd.redirect(this.ctx,node.redirections,expanded.targets);',
+	],
+
+	[
 		'return this._pathsCache=out,this._pathsCacheAt=now,out}};',
 		'return this._pathsCache=out,this._pathsCacheAt=now,out}};' + shellPrelude,
 	],
 	[
 		'opts={cwd:dshCwdState,stdin,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=await bash.exec(script,opts),',
-		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
+		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,env:{...proc?.env??{},...positionalEnv,PWD:dshCwdState,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
 	],
 	[
 		'return{stdout:`-rw-r--r-- 1 user user ${sizeStr} ${dateStr} ${path2}${fileSuffix}\n`,stderr:"",exitCode:0}',
@@ -337,7 +403,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'cmdResult=await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd)',
-		'cmdResult=(globalThis.__vibeTty.here(this.ctx,node,stdin,commandName,args),await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd))',
+		'cmdResult=(globalThis.__vibeTty.here(this.ctx,node,stdin,commandName,args),await globalThis.__vibeFd.command(this.ctx,node.redirections,vibeTargets,()=>this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd)))',
 	],
 	[
 		'guardedCmdCtx=createDefenseAwareCommandContext(cmdCtx,commandName);',
@@ -476,15 +542,15 @@ const shellPatches: Array<[string, string]> = [
 	['let result2=await this.executePipeline(pipeline);', 'let result2=globalThis.__vibeOut.emit(this.ctx,await this.executePipeline(pipeline));'],
 	[
 		'try{result2=await executeCommand2(command,stdin)}catch(error){if(error instanceof BadSubstitutionError)',
-		'try{let savedTty=ctx.state.vibeTty,savedPipeline=ctx.state.vibePipeline;ctx.state.vibePipeline=!!savedPipeline||isMultiCommandPipeline;if(!isFirst)ctx.state.vibeTty=!1;try{result2=await(isLast?executeCommand2(command,stdin):globalThis.__vibeOut.off(ctx,()=>executeCommand2(command,stdin)))}finally{ctx.state.vibeTty=savedTty;ctx.state.vibePipeline=savedPipeline}}catch(error){if(error instanceof BadSubstitutionError)',
+		'try{let savedTty=ctx.state.vibeTty,savedPipeline=ctx.state.vibePipeline;ctx.state.vibePipeline=!!savedPipeline||isMultiCommandPipeline;if(!isFirst)ctx.state.vibeTty=!1;try{result2=await globalThis.__vibeFd.pipe(ctx,isFirst,isLast,node.pipeStderr?.[i],()=>isLast?executeCommand2(command,stdin):globalThis.__vibeOut.off(ctx,()=>executeCommand2(command,stdin)))}finally{ctx.state.vibeTty=savedTty;ctx.state.vibePipeline=savedPipeline}}catch(error){if(error instanceof BadSubstitutionError)',
 	],
 	[
 		'async executeCommand(node,stdin){switch(',
-		'async executeCommand(node,stdin){return globalThis.__vibeOut.hold(this.ctx,node.redirections,()=>this.vibeCommand(node,stdin))}async vibeCommand(node,stdin){switch(',
+		'async executeCommand(node,stdin){return globalThis.__vibeFd.compound(this.ctx,node,()=>globalThis.__vibeOut.hold(this.ctx,node.redirections,()=>this.vibeCommand(node,stdin)))}async vibeCommand(node,stdin){switch(',
 	],
 	[
 		'execResult=await ctx.executeCommand(func.body,effectiveStdin);',
-		'execResult=await globalThis.__vibeOut.hold(ctx,func.redirections,()=>ctx.executeCommand(func.body,effectiveStdin));',
+		'execResult=await globalThis.__vibeFd.command(ctx,func.redirections,preExpandedTargets,()=>globalThis.__vibeOut.hold(ctx,func.redirections,()=>ctx.executeCommand(func.body,effectiveStdin)));',
 	],
 ];
 const patchShellSource = (source: string, command: string): string => {
