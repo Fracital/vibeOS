@@ -641,6 +641,21 @@ try {
 	explicitWindow.setGeometryHints();
 	assert(windowGeometryRequest(explicitWindow.element).hints===undefined,'GtkWindow clears geometry hints explicitly');
 	explicitWindow.destroy();
+	const csdTheme=await new ThemeEngine({readText:async()=> 'decoration { margin:5px; padding:2px; border:1px solid black; box-shadow: 0 2px 3px 1px rgba(0,0,0,0.5); } headerbar.default-decoration { min-height:30px; padding:3px; border-bottom:1px solid black; }',resolveUrl:async p=>p}).compile('/csd.css','provisional-window-test');
+	const csdStyle=document.createElement('style');csdStyle.textContent=csdTheme.css;document.head.append(csdStyle);
+	const csdHost=document.createElement('div');csdHost.className='provisional-window-test';root.append(csdHost);
+	const csdWindow=new GtkWindow({visible:true,title:'Test',resizable:false});
+	const csdChild=new GtkWidget({visible:true,'width-request':300,'height-request':90});csdWindow.add(csdChild);csdHost.append(csdWindow.element);
+	const provisional=csdWindow.getProvisionalGeometry();
+	assert(provisional.csd.width===24&&provisional.csd.height===61,'GtkWindow themed shadow and header requisition: '+JSON.stringify(provisional));
+	assert(provisional.windowAllocation.width===324&&provisional.windowAllocation.height===151&&provisional.contentAllocation.width===300&&provisional.contentAllocation.height===90,'GtkWindow provisional GTK allocation from child requisition');
+	csdWindow.setDefaultSize(400,200);
+	const explicitCsd=csdWindow.getProvisionalGeometry();
+	assert(explicitCsd.windowAllocation.width===424&&explicitCsd.windowAllocation.height===261,'GTK default size includes CSD only in logical allocation');
+	assert(measureInitialClient(csdWindow.element).width===400&&measureInitialClient(csdWindow.element).height===200,'native host initial size remains content-only');
+	assert(!csdHost.querySelector('.g-decoration,.g-headerbar'),'GtkWindow provisional CSD does not mount another visible frame');
+	csdWindow.setProperty('decorated',false);assert(csdWindow.getProvisionalGeometry().csd.width===0&&csdWindow.getProvisionalGeometry().csd.height===0,'undecorated GtkWindow excludes CSD');csdWindow.destroy();csdHost.remove();csdStyle.remove();
+
 
 	const msgDialog=new GtkMessageDialog({text:'Question',buttons:'yes-no',modal:true,visible:true});
 	root.append(msgDialog.element);msgDialog.present();

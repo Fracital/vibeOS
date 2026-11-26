@@ -15,6 +15,13 @@ export function validateGeometryHints(hints:GtkWindowGeometryHints):GtkWindowGeo
 	}
 	return result;
 }
+// gtk_window_compute_hints: GTK 3.24's extra_width/height are zero;
+// an explicit base already contains any application-derived CSD.
+// Never add it twice. Keep the existing host client-coordinate ABI.
+export function computeGtkWindowHints(hints:GtkWindowGeometryHints,requisition:{width:number;height:number}):GtkWindowGeometryHints{
+	const validated=validateGeometryHints(hints);
+	return {...validated,minWidth:Math.max(validated.minWidth,requisition.width),minHeight:Math.max(validated.minHeight,requisition.height)};
+}
 type GeometryRequest={hints:GtkWindowGeometryHints|undefined};
 const requests=new WeakMap<HTMLElement,GeometryRequest>();
 export function windowGeometryRequest(element:HTMLElement):GeometryRequest|undefined{return requests.get(element);}

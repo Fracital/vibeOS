@@ -8401,3 +8401,8 @@ Source unavailable at pinned path: not done.
 
 
 Total mechanically identified definitions: 7700. All not done.
+
+### Provisional GtkWindow geometry (2026-11-26)
+
+- GTK pre-map geometry is queried from the actual child requisition and a temporary themed decoration/default-headerbar measurement tree. GtkWindow.getProvisionalGeometry() provides contentRequisition/contentAllocation/windowAllocation/csd/windowRequisition; GtkWindow.setDefaultSize() preserves the content-coordinate request and getComputedGeometryHints() exposes the GTK requisition clamp separately from the native WM ABI. No extra visible CSD frame is mounted. The existing WM owns actual mapped geometry.
+- Staged Adwaita resource and frozen guest Pango fixture: all four logical cells C1/C2/F1/F2 agree with the original terminal-screen trace: child 291x71, provisional GTK allocation 343x160, CSD 52x89; terminal client derivation base 73x122, inc 10x19, min 113x141, default request 821x489. GTK internal CSD-inclusive request 873x578 is not the host client request; the WM constrains 821x489 to 813x483. No terminal dimensions in the shared implementation. Unit 130/130, browser smoke 289/289 each, strict TS passed. Full terminal integration and RGBA gate remain owner work. Evidence .parity/window-csd/.
