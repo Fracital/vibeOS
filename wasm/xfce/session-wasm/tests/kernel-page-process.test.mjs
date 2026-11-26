@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {ProcKernel} from '../www/proc-kernel.mjs';
 
 test('registered session boot process has independent byte streams, SIGPIPE ignore and normal exit',()=>{
@@ -29,4 +30,19 @@ test('registered session boot process has independent byte streams, SIGPIPE igno
 	assert.equal(kernel.writePageProcess(pid,1,text),-71);
 	assert.equal(kernel.unregisterPageProcess(pid),false);
 	assert.equal(events.filter(e=>e.kind==='exit'&&e.pid===pid).length,1);
+});
+
+test('boot stdout accepts a parent-realm Uint8Array subview but not non-byte views',()=>{
+	const log=[];
+	const kernel=new ProcKernel({programs:{},log:line=>log.push(line)});
+	const pid=kernel.registerPageProcess({argv:['xfce4-session']});
+	const bytes=runInNewContext('Uint8Array.of(88,0xc3,0xa9,10,89).subarray(1,4)');
+	assert.equal(bytes instanceof Uint8Array,false);
+	assert.equal(ArrayBuffer.isView(bytes),true);
+	assert.equal(kernel.writePageProcess(pid,1,bytes),3);
+	assert.equal(kernel.writePageProcess(pid,2,runInNewContext('new Uint16Array([65])')),-28);
+	assert.equal(kernel.writePageProcess(pid,2,runInNewContext('new DataView(new ArrayBuffer(4))')),-28);
+	assert.equal(kernel.writePageProcess(pid,2,[65]),-28);
+	assert.deepEqual(log.filter(line=>line.startsWith('xfce4-session[')),['xfce4-session['+pid+']: é']);
+	kernel.unregisterPageProcess(pid);
 });

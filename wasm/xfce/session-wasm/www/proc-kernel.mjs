@@ -608,9 +608,12 @@ export class ProcKernel {
 	writePageProcess(pid,fd,bytes) {
 		const proc=this.procs.get(pid);
 		if(!proc?.pageManaged||proc.exited)return -E.ESRCH;
-		if((fd!==1&&fd!==2)||!(bytes instanceof Uint8Array))return -E.EINVAL;
-		this.pageProcessOutput(proc,fd,bytes);
-		return bytes.length;
+		// The page shell and iframe kernel can have different JS realms.
+		// Validate the actual view kind, then snapshot into this realm.
+		if((fd!==1&&fd!==2)||!ArrayBuffer.isView(bytes)||Object.prototype.toString.call(bytes)!=='[object Uint8Array]')return -E.EINVAL;
+		const owned=new Uint8Array(bytes);
+		this.pageProcessOutput(proc,fd,owned);
+		return owned.length;
 	}
 	pageProcessOutput(proc,fd,bytes,final=false) {
 		let line=proc.pageLines.get(fd);
