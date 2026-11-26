@@ -6,6 +6,7 @@
 // The window picker uses the process-owned kernel service; no X11 dependency.
 // The host manages toplevel lifecycle, geometry and transient frames.
 
+import { getGuestPageText } from '../../vgtk/theme/guestText';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell';
 import { GtkBox, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
 	GtkLabel, GtkScrolledWindow, GtkTreeView, GtkTreeStore, GtkTreeViewColumn, GtkMenu,
@@ -110,7 +111,17 @@ export function createView(context: ViewContext): ViewProgram {
 	for (const [graph, monitor] of [[cpuGraph, cpuMonitor], [memGraph, memMonitor]] as const) {
 		graph.connect('draw', (_widget, cr, width, height) => {
 			monitor.onNotifyThemeName(darkMode(content.element));
-			monitor.draw(cr as CanvasRenderingContext2D, Number(width), Number(height));
+			const context = cr as CanvasRenderingContext2D;
+			const text = getGuestPageText();
+			// The standalone widget smoke has no guest runtime; never use
+			// browser path rasterization as a substitute for Cairo.
+			if (!text) return;
+			const scale = context.canvas.width / Number(width);
+			const rgba = monitor.draw((w, h, dpr) => text.createCairoSurface(w, h, dpr), Number(width), Number(height), scale);
+			if (rgba) {
+				context.putImageData(new ImageData(rgba, context.canvas.width, context.canvas.height), 0, 0);
+				context.canvas.dataset.xtmRasterizer = 'cairo';
+			}
 		});
 	}
 

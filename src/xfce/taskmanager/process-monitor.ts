@@ -2,10 +2,14 @@
 // Release SHA-256: 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 // Copyright (c) 2010 Mike Massonnet.
 // GPL-2.0-or-later; see COPYING.
-// This is the upstream hand-drawn Cairo graph, translated to Canvas2D.
+// Upstream Cairo graph, using the shared guest Cairo surface/path bridge.
+// The canvas is only the destination for the completed opaque RGBA surface.
 // Omitted: GtkDrawingArea registration and GDK invalidation, handled by the view.
 
+import type { CairoImageSurface } from '../../vgtk/theme/cairoRasterizer';
+
 type Color = readonly [number, number, number];
+export type MonitorSurfaceFactory = (width: number, height: number, scale?: number) => CairoImageSurface;
 
 export class XtmProcessMonitor {
 	private stepSize = 1;
@@ -13,14 +17,13 @@ export class XtmProcessMonitor {
 	private history: number[] = [];
 	private historySwap: number[] = [];
 	private darkMode = false;
-	private surface?: HTMLCanvasElement;
 
 	onNotifyThemeName(darkMode: boolean): void {
 		this.darkMode = darkMode;
 	}
 
-	draw(cr: CanvasRenderingContext2D, width: number, height: number): void {
-		const minimumHistoryLength = Math.floor(width / this.stepSize);
+	draw(createSurface: MonitorSurfaceFactory, width: number, height: number, scale: number): Uint8ClampedArray<ArrayBuffer> | undefined {
+		const minimumHistoryLength = Math.floor(Math.fround(width / this.stepSize));
 		if (this.history.length < minimumHistoryLength) {
 			const size = minimumHistoryLength + 1;
 			while (this.history.length < size) this.history.push(0);
@@ -28,102 +31,101 @@ export class XtmProcessMonitor {
 				while (this.historySwap.length < size) this.historySwap.push(0);
 			}
 		}
-		this.paint(cr, width, height);
+		if (height < 3 || width < 1) return;
+		const cr = createSurface(width, height, scale);
+		try {
+			this.paint(cr, createSurface, width, height);
+			return cr.readRgba();
+		} finally {
+			cr.dispose();
+		}
 	}
 
-	private cairoSetSourceRgba(color: Color, alpha: number): string {
-		const [r, g, b] = color.map(value => (this.darkMode ? 1 - value : value) * 255);
-		return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+	private cairoSetSourceRgba(cr: CairoImageSurface, color: Color, alpha: number): void {
+		const [r, g, b] = color.map(value => this.darkMode ? 1 - value : value);
+		cr.setSourceRgba(r, g, b, alpha);
 	}
 
-	private graphSurfaceCreate(cr: CanvasRenderingContext2D, width: number, height: number): void {
-		if (this.history.length <= 1) return;
-		const stepSize = this.stepSize;
-		cr.lineWidth = 0.85;
-		cr.lineCap = 'round';
-		cr.lineJoin = 'round';
-
-		const drawSeries = (history: number[], color: Color): void => {
-			// cairo_translate(step_size, 0), then shift left for each sample.
-			cr.beginPath();
-			cr.moveTo(width + stepSize, height);
-			cr.lineTo(width + stepSize, (1 - (history[0] ?? 0)) * height);
-			let x = width + stepSize;
-			for (let i = 0; stepSize * (i - 1) <= width; i++) {
-				x -= stepSize;
-				cr.lineTo(x, (1 - (history[i] ?? 0)) * height);
+	private graphSurfaceCreate(createSurface: MonitorSurfaceFactory, width: number, height: number): CairoImageSurface | undefined {
+		if (this.history.length <= 1 || width < 1) return;
+		const cr = createSurface(width, height);
+		try {
+			const stepSize = this.stepSize;
+			cr.translate(stepSize, 0);
+			cr.setLineWidth(0.85);
+			cr.setLineCap(1); // CAIRO_LINE_CAP_ROUND
+			cr.setLineJoin(1); // CAIRO_LINE_JOIN_ROUND
+			cr.setAntialias(0); // CAIRO_ANTIALIAS_DEFAULT
+			const drawSeries = (history: number[], color: Color): number => {
+				cr.moveTo(width, height);
+				cr.lineTo(width, (1 - (history[0] ?? 0)) * height);
+				let i = 0;
+				for (; stepSize * (i - 1) <= width; i++) {
+					cr.translate(-stepSize, 0);
+					cr.lineTo(width, (1 - (history[i] ?? 0)) * height);
+				}
+				cr.lineTo(width, height);
+				this.cairoSetSourceRgba(cr, color, 0.3);
+				cr.fillPreserve();
+				this.cairoSetSourceRgba(cr, color, 1);
+				cr.stroke();
+				return i;
+			};
+			const i = drawSeries(this.history, this.type === 0 ? [1, 0.43, 0] : [0.67, 0.09, 0.32]);
+			if (this.type === 1) {
+				cr.translate(stepSize * i, 0);
+				drawSeries(this.historySwap, [0.33, 0.04, 0.16]);
 			}
-			cr.lineTo(x, height);
-			cr.fillStyle = this.cairoSetSourceRgba(color, 0.3);
-			cr.fill();
-			cr.strokeStyle = this.cairoSetSourceRgba(color, 1);
-			cr.stroke();
-		};
-
-		drawSeries(this.history, this.type === 0 ? [1, 0.43, 0] : [0.67, 0.09, 0.32]);
-		if (this.type === 1) drawSeries(this.historySwap, [0.33, 0.04, 0.16]);
+			return cr;
+		} catch (error) {
+			cr.dispose();
+			throw error;
+		}
 	}
 
-	private paint(cr: CanvasRenderingContext2D, width: number, height: number): void {
-		if (height < 3 || width < 2) return;
-		cr.save();
-		cr.clearRect(0, 0, width, height);
-		cr.fillStyle = this.cairoSetSourceRgba([0.96, 0.96, 0.96], 1);
-		cr.fillRect(0, 0, width, height);
-		cr.strokeStyle = this.cairoSetSourceRgba([0, 0, 0], 1);
-		cr.lineWidth = 0.75;
-		cr.strokeRect(0, 0, width, height);
+	private paint(cr: CairoImageSurface, createSurface: MonitorSurfaceFactory, width: number, height: number): void {
+		cr.rectangle(0, 0, width, height);
+		this.cairoSetSourceRgba(cr, [0.96, 0.96, 0.96], 1);
+		cr.fillPreserve();
+		this.cairoSetSourceRgba(cr, [0, 0, 0], 1);
+		cr.setLineWidth(0.75);
+		cr.stroke();
 
-		cr.strokeStyle = this.cairoSetSourceRgba([0, 0, 0], 0.3);
-		cr.lineWidth = 1;
-		cr.setLineDash([1.5]);
+		this.cairoSetSourceRgba(cr, [0, 0, 0], 0.3);
+		cr.setLineWidth(1);
+		cr.setDash([1.5]);
 		for (let i = 25; i <= 75; i += 25) {
-			cr.beginPath();
 			cr.moveTo(1.5, Math.floor(i * height / 100) + 0.5);
 			cr.lineTo(width - 0.5, Math.floor(i * height / 100) + 0.5);
 			cr.stroke();
 		}
-		cr.setLineDash([]);
 
-		// cairo_image_surface_create uses logical pixels, independent of
-		// the destination scale. Paint the graph there before compositing.
-		// A transparent one-pixel gutter preserves CAIRO_EXTEND_NONE when
-		// the source is sampled between pixels on a HiDPI destination.
-		const surface = this.surface ??= cr.canvas.ownerDocument.createElement('canvas');
-		const sw = width - 1, sh = height - 1;
-		if (surface.width !== sw + 2) surface.width = sw + 2;
-		if (surface.height !== sh + 2) surface.height = sh + 2;
-		const graph = surface.getContext('2d');
+		// Upstream makes the ARGB32 graph at logical scale 1, then Cairo
+		// samples it onto the device-scaled destination with EXTEND_NONE.
+		const graph = this.graphSurfaceCreate(createSurface, width - 1, height - 1);
 		if (graph) {
-			graph.setTransform(1, 0, 0, 1, 0, 0);
-			graph.clearRect(0, 0, surface.width, surface.height);
-			graph.save();
-			graph.translate(1, 1);
-			graph.beginPath();
-			graph.rect(0, 0, sw, sh);
-			graph.clip();
-			this.graphSurfaceCreate(graph, sw, sh);
-			graph.restore();
-			cr.imageSmoothingEnabled = true;
-			cr.imageSmoothingQuality = 'low';
-			cr.drawImage(surface, -1, -1);
+			try {
+				cr.setSourceSurface(graph, 0, 0);
+				cr.paint();
+			} finally {
+				graph.dispose();
+			}
 		}
-		cr.restore();
 	}
 
 	addPeak(peak: number, peakSwap = -1): void {
 		if (peak < 0 || peak > 1 || !Number.isFinite(peak)) return;
-		this.history.unshift(peak);
+		this.history.unshift(Math.fround(peak));
 		if (this.history.length > 1) this.history.pop();
 		if (this.type === 1) {
-			this.historySwap.unshift(peakSwap);
+			this.historySwap.unshift(Math.fround(peakSwap));
 			if (this.historySwap.length > 1) this.historySwap.pop();
 		}
 	}
 
 	setStepSize(stepSize: number): void {
 		// GtkParamSpecFloat lower bound is 0.1.
-		this.stepSize = Math.max(0.1, stepSize);
+		this.stepSize = Math.max(Math.fround(0.1), Math.fround(stepSize));
 	}
 
 	setType(type: number): void {

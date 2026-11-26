@@ -3,41 +3,37 @@ import assert from 'node:assert/strict';
 import { XtmProcessMonitor, widgetIsDarkMode } from './process-monitor.ts';
 import { statusbarLabels } from './process-statusbar.ts';
 
-test('manual graph renders upstream grid, memory and swap with dark theme inversion', () => {
+test('Cairo graph preserves upstream path and logical source surface with dark inversion', () => {
 	const calls = [];
-	const context = () => new Proxy({}, {
-		get(target, name) {
-			return target[name] ?? ((...args) => calls.push([name, ...args]));
-		},
-		set(target, name, value) {
-			calls.push([name, value]);
-			target[name] = value;
-			return true;
-		},
-	});
-	const cr = context();
-	const graph = context();
-	const surface = { width: 0, height: 0, getContext: () => graph };
-	cr.canvas = { ownerDocument: { createElement: tag => {
-		assert.equal(tag, 'canvas');
+	const surfaces = [];
+	const create = (width, height, scale = 1) => {
+		const id = surfaces.length;
+		const surface = new Proxy({ width, height, scale }, {
+			get(target, name) {
+				if (name === 'readRgba') return () => new Uint8ClampedArray(width * height * scale * scale * 4);
+				return target[name] ?? ((...args) => calls.push([id, name, ...args]));
+			},
+		});
+		surfaces.push(surface);
 		return surface;
-	} } };
+	};
 	const monitor = new XtmProcessMonitor();
 	monitor.setType(1);
 	monitor.setStepSize(0.75);
-	monitor.draw(cr, 100, 30);
+	monitor.draw(create, 100, 30, 2);
 	monitor.addPeak(0.5, 0.25);
 	monitor.onNotifyThemeName(true);
-	calls.length = 0;
-	monitor.draw(cr, 100, 30);
-	assert.ok(calls.some(c => c[0] === 'lineTo' && c[1] === 99 && c[2] === 14.5));
-	assert.ok(calls.some(c => c[0] === 'lineTo' && c[1] === 99 && c[2] === 21.75));
-	assert.ok(calls.some(c => c[0] === 'setLineDash' && c[1][0] === 1.5));
-	assert.equal(calls.filter(c => c[0] === 'fill').length, 2);
-	assert.deepEqual([surface.width, surface.height], [101,31]);
-	assert.ok(calls.some(c => c[0] === 'translate' && c[1] === 1 && c[2] === 1));
-	assert.ok(calls.some(c => c[0] === 'rect' && c[3] === 99 && c[4] === 29));
-	assert.ok(calls.some(c => c[0] === 'drawImage' && c[1] === surface && c[2] === -1 && c[3] === -1));
+	calls.length = surfaces.length = 0;
+	const pixels = monitor.draw(create, 100, 30, 2);
+	assert.equal(pixels.length, 100 * 30 * 4 * 4);
+	assert.deepEqual(surfaces.map(s => [s.width,s.height,s.scale]), [[100,30,2],[99,29,1]]);
+	assert.ok(calls.some(c => c[0] === 1 && c[1] === 'lineTo' && c[2] === 99 && c[3] === 14.5));
+	assert.ok(calls.some(c => c[0] === 1 && c[1] === 'lineTo' && c[2] === 99 && c[3] === 21.75));
+	assert.ok(calls.some(c => c[0] === 0 && c[1] === 'setDash' && c[2][0] === 1.5));
+	assert.equal(calls.filter(c => c[0] === 1 && c[1] === 'fillPreserve').length, 2);
+	assert.ok(calls.some(c => c[0] === 1 && c[1] === 'translate' && c[2] === 0.75 && c[3] === 0));
+	assert.ok(calls.some(c => c[0] === 0 && c[1] === 'setSourceSurface' && c[2] === surfaces[1] && c[3] === 0 && c[4] === 0));
+	assert.deepEqual(calls.filter(c => c[1] === 'dispose').map(c => c[0]), [1,0]);
 	assert.equal(widgetIsDarkMode(0.1, 0.1, 0.1), true);
 	assert.equal(widgetIsDarkMode(1, 1, 1), false);
 });
