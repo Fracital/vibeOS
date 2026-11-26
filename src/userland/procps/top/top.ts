@@ -1,3 +1,4 @@
+import {inspection_utility,type InspectPage} from './inspection.ts';
 // procps-ng 4.0.4, src/top/top.c.
 // Copyright (C) 2002-2023 Jim Warner <james.warner@comcast.net>
 // LGPL-2.0-or-later; see COPYING.LIB.
@@ -1375,6 +1376,8 @@ export interface TopInteractive {
 	cpuCount?:number|null;
 	hidePids?:number[];
 	hidden?:boolean;
+	bottom?:BottomState;messages?:string[];
+	tasks?:PidsStack[];inspectIndex?:number;inspectSearch?:Map<number,string>;
 }
 export interface TopKeyHost {
 	readKey():Promise<string|null>;
@@ -1389,6 +1392,10 @@ export interface TopKeyHost {
 	getpwnam?(name:string):number|null;
 	promptKey?(text:string):Promise<string|null>;
 	configureWindow?(q:RCW):void;
+	inspectRead?(kind:'file'|'pipe',target:string):Promise<Uint8Array>;
+	showInspection?(page:InspectPage):Promise<void>;
+	colorCount?:number;
+	inspectWcwidth?:Wcwidth;
 }
 const groupName=(rc:RCF)=>String(rc.win_index+1)+':'+rc.win[rc.win_index].winname;
 const switchWord=(b:boolean)=>Norm_nlstab[b?'ON_word_only_txt':'OFF_one_word_txt'];
@@ -1407,9 +1414,85 @@ function win_reset(s:TopInteractive,i:number) {
 	w.winflags|=0x30;w.maxtasks=w.combine_cpus=w.core_types=0;
 	osel_clear(w.filters??(w.filters=[]));
 	if(q){q.usrseltyp='';q.selection={usrseltyp:'',usrselflg:true,usrseluid:null};q.begpflg=q.begtask=q.varcolbeg=q.focus_pid=0;q.findstr='';}
-	s.options.monpids.length=0;s.rc.tics_scaled=0;
+	s.options.monpids.length=0;s.rc.tics_scaled=0;delete s.bottom;
 }
 
+
+// bot_item_toggle / bot_item_hlp / bot_focus_str(v), upstream 5083-5326.
+export type BottomKind='cgroup'|'cmdline'|'messages'|'environ'|'namespaces'|'groups';
+export interface BottomState {kind:BottomKind;pid:number;focus:number;count:number}
+export interface BottomPanel {header:string;parts:string[];separator:string;focus:number;reserved:number}
+const bottomNames=['cgroup','ipc','mnt','net','pid','time','user','uts'] as const;
+const bottomMap:Record<string,BottomKind>={'\x07':'cgroup','\x0b':'cmdline','\x0c':'messages','\x0e':'environ','\x10':'namespaces','\x15':'groups'};
+export function bottom_items(s:TopInteractive):number[]{
+	const fields:FieldId[]=s.bottom?.kind==='cgroup'?['EU_CGR']:s.bottom?.kind==='cmdline'?['eu_CMDLINE_V']:
+		s.bottom?.kind==='environ'?['eu_ENVIRON_V']:s.bottom?.kind==='groups'?['EU_SGN']:
+		s.bottom?.kind==='namespaces'?['EU_NS7','EU_NS1','EU_NS2','EU_NS3','EU_NS4','EU_NS8','EU_NS5','EU_NS6']:[];
+	return fields.map(field_index);
+}
+export function bot_item_toggle(s:TopInteractive,kind:BottomKind){
+	if(s.bottom?.kind===kind){delete s.bottom;return;}
+	if(s.topPid!==null)s.bottom={kind,pid:s.topPid,focus:-1,count:0};
+}
+export function bot_item_show(s:TopInteractive,cols:number,rows:number,wcwidth:Wcwidth):BottomPanel|null {
+	const b=s.bottom;if(!b)return null;
+	const p=s.tasks?.find(p=>Number(p.PIDS_ID_PID)===b.pid);if(!p)return null;
+	let header='',parts:string[]=[],separator=' ';
+	const command=String(p.PIDS_CMD??'?');
+	const label=(fmt:string)=>fmtmk(fmt,b.pid,command);
+	const single=(item:string,sep:string)=>{
+		separator=sep;const v=p[item];parts=v===undefined?['?']:String(v).split(sep);
+	};
+	switch(b.kind){
+		case 'messages':header=Norm_nlstab.X_BOT_msglog_txt;separator='; ';parts=[...(s.messages??[])].reverse();break;
+		case 'cgroup':header=label(Norm_nlstab.X_BOT_ctlgrp_fmt);single('PIDS_CGROUP','/');break;
+		case 'groups':header=label(Norm_nlstab.X_BOT_supgrp_fmt);single('PIDS_SUPGROUPS',',');break;
+		case 'cmdline':case 'environ':{
+			header=label(b.kind==='cmdline'?Norm_nlstab.X_BOT_cmdlin_fmt:Norm_nlstab.X_BOT_envirn_fmt);
+			const v=p[b.kind==='cmdline'?'PIDS_CMDLINE_V':'PIDS_ENVIRON_V'];
+			parts=v===undefined?['?']:String(v).split('\0');if(parts.at(-1)==='')parts.pop();break;
+		}
+		case 'namespaces':
+			header=label(Norm_nlstab.X_BOT_namesp_fmt);separator=', ';
+			parts=bottomNames.map(n=>n+': '+String(p['PIDS_NS_'+n.toUpperCase()]??'?').padEnd(10));break;
+	}
+	if(!parts.length||(parts.length===1&&['','-'].includes(parts[0])))parts=[Norm_nlstab.X_BOT_nodata_txt];
+	// No escape/control bytes from untrusted guest process data.
+	parts=parts.map(v=>v.replace(/[\x00-\x1f\x7f]/g,c=>'^'+String.fromCharCode(c.charCodeAt(0)^64)));
+	b.count=parts.length;if(b.focus>=b.count)b.focus=-1;
+	const text=parts.join(separator),n=encoder.encode(text).length-utf8_delta(text,wcwidth);
+	return {header,parts,separator,focus:b.focus,reserved:Math.min(rows-1,2+Math.floor(n/Math.max(1,cols)))};
+}
+
+// wins_clrhlp and wins_colors, top.c 4593-4724.
+export async function wins_colors(s:TopInteractive,host:TopKeyHost){
+	const max=host.colorCount??0;
+	if(max<=0){s.message=Norm_nlstab.COLORS_nomap_txt;return;}
+	const props={S:'summclr',M:'msgsclr',H:'headclr',T:'taskclr'} as const;
+	type Target=keyof typeof props;
+	let w=s.rc.win[s.rc.win_index],saved={...w},target:Target='T';
+	w.winflags|=0x800;
+	for(;;){
+		host.configureWindow?.(w);
+		await host.showText(fmtmk(Uniq_nlstab.COLOR_custom_fmt,groupName(s.rc),
+			switchWord(Boolean(w.winflags&8)),switchWord(Boolean(w.winflags&0x800)),switchWord(Boolean(w.winflags&0x400)),
+			target,max,w[props[target]],groupName(s.rc)));
+		const k=await host.readKey();
+		if(k===null||k==='q'||k==='ESC'){
+			Object.assign(w,{winflags:saved.winflags,summclr:saved.summclr,msgsclr:saved.msgsclr,headclr:saved.headclr,taskclr:saved.taskclr});
+			host.configureWindow?.(w);return;
+		}
+		if(k==='ENTER')return;
+		if(k in props)target=k as Target;
+		else if(/^[0-7]$/.test(k))w[props[target]]=Number(k);
+		else if(k==='UP')w[props[target]]=(w[props[target]]+1)%max;
+		else if(k==='DOWN')w[props[target]]=(w[props[target]]+max-1)%max;
+		else if(k==='B')w.winflags^=8;
+		else if(k==='b')w.winflags^=0x400;
+		else if(k==='z')w.winflags^=0x800;
+		else if(k==='a'||k==='w'){win_select(s,k);w=s.rc.win[s.rc.win_index];saved={...w};w.winflags|=0x800;target='T';}
+	}
+}
 
 // help_view, upstream 5374-5425.
 export async function help_view(s:TopInteractive,host:TopKeyHost) {
@@ -1441,6 +1524,11 @@ export async function other_filters(s:TopInteractive,host:TopKeyHost,ch:'o'|'O')
 // utilities not yet translated report unsupported, rather than mutating state.
 export async function keys_global(s:TopInteractive,host:TopKeyHost,ch:string):Promise<boolean> {
 	const rc=s.rc,w=rc.win[rc.win_index];
+	if(bottomMap[ch]){bot_item_toggle(s,bottomMap[ch]);return true;}
+	if(ch==='\t'||ch==='BTAB'){
+		const b=s.bottom;if(b)b.focus=ch==='\t'?(b.focus+1>=b.count?-1:b.focus+1):(b.focus<0?b.count-1:b.focus-1);
+		return true;
+	}
 	const pidPrompt=async(fmt:string)=>{
 		if(s.topPid===null){s.message='No available PID';return null;}
 		const raw=await host.prompt(fmtmk(fmt,s.topPid));
@@ -1510,7 +1598,11 @@ export async function keys_global(s:TopInteractive,host:TopKeyHost,ch:string):Pr
 			if(raw!==null&&raw!==''){const n=mkfloat(raw,true);if(n!==null)rc.fixed_widest=n>=0&&n<=SCREENMAX?n:-1;}
 			break;
 		}
-		case 'Y':await host.prompt(Norm_nlstab.YINSP_noent1_txt);break;
+		case 'Y':
+			if(!rc.inspect?.length)await host.prompt(Norm_nlstab.YINSP_noent1_txt);
+			else {const pid=await pidPrompt(Norm_nlstab.YINSP_pidsee_fmt);if(pid)await inspection_utility(s,host,pid);}
+			break;
+		case 'Z':await wins_colors(s,host);break;
 		case '0':rc.zero_suppress^=1;break;
 		case '\x05':rc.tics_scaled=(rc.tics_scaled+1)%7;break;
 		case 'ENTER':case ' ':break;

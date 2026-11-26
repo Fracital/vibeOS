@@ -185,6 +185,8 @@ export async function read_task(reader: ProcReader, pid: number, tid: number | n
 				result[item] = cmdline || '[' + parse_stat(await read('stat','2'),base+'/stat').comm + ']';
 				break;
 			}
+			case 'PIDS_CMDLINE_V': result[item] = await read('cmdline','cmdline'); break;
+			case 'PIDS_ENVIRON_V': result[item] = await read('environ','environ'); break;
 			case 'PIDS_ENVIRON': result[item] = nul(await read('environ','environ')) || '-'; break;
 			case 'PIDS_EXE': result[item] = await link('exe'); break;
 			case 'PIDS_TTY_NAME': result[item] = await reader.ttyName(await stat(7), tid ?? pid); break;

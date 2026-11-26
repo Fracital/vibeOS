@@ -1,6 +1,7 @@
+import {apply_signal,signal_action} from './signals.ts';
 // Session host adapter for procps-ng 4.0.4 top.c main/frame_make.
 // This file owns asynchronous I/O, not an additional terminal line discipline.
-import {adj_geometry,calibrate_fields,configs_file,default_rc,do_key,Fieldstab,frame_make,
+import {bottom_items,bot_item_show,type BottomPanel,adj_geometry,calibrate_fields,configs_file,default_rc,do_key,Fieldstab,frame_make,
 	parse_args,write_rcfile,zap_fieldstab, type FieldWindow,type PidsStack,type RCF,
 	type TaskFormatting,type TopTerminfo,type RCW,type TopInteractive,type TopKeyHost,type TopOptions,type Wcwidth} from './top.ts';
 import {initialize_nls,Norm_nlstab} from './top_nls.ts';
@@ -33,8 +34,13 @@ export interface TopRunHost extends TopKeyHost {
 	// Wait must distinguish timeout/resize (refresh) from actual EOF.
 	waitInput(ms:number):Promise<{kind:'key';key:string}|{kind:'refresh'}|{kind:'eof'}>;
 	sleep(ms:number):Promise<void>;
-	showFrame(text:string,summaryRows:number,header:string,message:string):Promise<void>;
+	showFrame(text:string,summaryRows:number,header:string,message:string,bottom?:BottomPanel|null):Promise<void>;
 	aborted():boolean;
+	// Authenticated guest signal delivery. Return an unsubscribe callback.
+	onSignal?(receive:(sig:number)=>void):()=>void;
+	interruptInput?():void;
+	invalidate?():void;
+	suspendSelf?():Promise<void>;
 }
 
 // configs_path / configs_reads (top.c). FS and identity are session-scoped.
@@ -96,13 +102,17 @@ function options_to_rc(options:TopOptions,rc:RCF){
 export async function run_top(host:TopRunHost):Promise<number>{
 	initialize_nls();
 	const name=host.argv[0].split('/').pop()||'top';
-	let entered=false;
+	let entered=false,unsubscribe:(()=>void)|undefined;
 	try{
 		const {rc,secure,path}=await configs_reads(host,name);
 		const opts=options_from_rc(rc,secure);
 		const exit=parse_args(host.argv,opts,host.pid,n=>host.getpwnam(n));
 		if(exit){if(exit.stdout)await host.write(exit.stdout);if(exit.stderr)await host.error(exit.stderr);return exit.status;}
 		options_to_rc(opts,rc);
+		const pending:number[]=[];let wakeSleep:(()=>void)|undefined;
+		unsubscribe=host.onSignal?.(sig=>{
+			if(signal_action(sig,opts.batch)!=='ignore'){pending.push(sig);wakeSleep?.();host.interruptInput?.();}
+		});
 		if(!opts.batch){
 			if(!await host.isatty())throw Error(Norm_nlstab.FAIL_tty_get_txt);
 			await host.enter();entered=true;
@@ -110,7 +120,7 @@ export async function run_top(host:TopRunHost):Promise<number>{
 		const table=Fieldstab.map(f=>({...f}));
 		const interactive:TopInteractive={rc,options:opts,table,topPid:null,message:'',quit:false};
 		const keyHost:TopKeyHost={
-			readKey:()=>host.readKey(),prompt:t=>host.prompt(t),showText:t=>host.showText(t),showFields:(t,c)=>host.showFields(t,c),
+			colorCount:host.terminfo?.colors??0,inspectWcwidth:host.wcwidth,inspectRead:host.inspectRead?(k,t)=>host.inspectRead!(k,t):undefined,showInspection:host.showInspection?p=>host.showInspection!(p):undefined,readKey:()=>host.readKey(),prompt:t=>host.prompt(t),showText:t=>host.showText(t),showFields:(t,c)=>host.showFields(t,c),
 			size:()=>host.size(),configureWindow:q=>host.configureWindow?.(q),getpwnam:n=>host.getpwnam(n),promptKey:host.promptKey?t=>host.promptKey!(t):undefined,kill:(p,s)=>host.kill(p,s),setpriority:(p,n)=>host.setpriority(p,n),signalNumber:n=>host.signalNumber(n),
 			saveRc:async text=>{if(!path)throw Error('No guest configuration directory');await host.writeConfig(path,text);return path;},
 		};
@@ -120,13 +130,18 @@ export async function run_top(host:TopRunHost):Promise<number>{
 		let previous=new Map<number,PidsStack>(),previousUptime:number|null=null,first=true,loops=opts.loops;
 		let threadMode=opts.thread_mode;
 		while(!interactive.quit&&!host.aborted()){
+			while(pending.length){
+				const result=await apply_signal(host,pending.shift()!,opts.batch);
+				if(result.exit!==null)return result.exit;
+				if(result.redraw)delete interactive.bottom;
+			}
 			const w=windows[rc.win_index];
 			for(const q of windows)q.usrseltyp=q.selection?.usrseltyp??'';
 			const size=await host.size(),g=adj_geometry(geometry,size.columns,size.rows,opts.batch,opts.width_mode,host.env,w.rc);
 			const cpuCount=await host.cpuCount();interactive.cpuCount=cpuCount;
 			const computedPmax=zap_fieldstab(table,false,await host.pidWidth(),cpuCount??1,0,rc,opts.thread_mode);
 			const Cpu_pmax=cpuCount===null?Infinity:computedPmax;
-			const items=calibrate_fields(table,rc.mode_altscr?windows:[w],g.Screen_cols,Boolean(rc.mode_altscr));
+			const items=calibrate_fields(table,rc.mode_altscr?windows:[w],g.Screen_cols,Boolean(rc.mode_altscr),bottom_items(interactive));
 			if(threadMode!==opts.thread_mode){previous=new Map();previousUptime=null;threadMode=opts.thread_mode;}
 			let refreshed;
 			try{refreshed=await session_tasks(host.reader,items,previous,opts.monpids,opts.thread_mode);}
@@ -143,20 +158,27 @@ export async function run_top(host:TopRunHost):Promise<number>{
 			const fmt:TaskFormatting={hertz:host.reader.hertz,Cpu_pmax,Frame_etscale:!rc.mode_irixps&&cpuCount===null?null:Math.fround(scale),
 				mem_TOT:sample.mem?.total??null,Restrict_some:false,allowUnknown:true,zero_suppress:Boolean(rc.zero_suppress),
 				tics_scaled:rc.tics_scaled,autox:new Set(),wcwidth:host.wcwidth};
-			const rows=[...refreshed.rows.values()];
+			const rows=[...refreshed.rows.values()];interactive.tasks=rows;
 			host.configureWindow?.(w.rc);
 			let summaryRows=0;
-			const frame=frame_make(sample,rc,windows,table,rows,fmt,name,opts.thread_mode,g.Screen_cols,g.Screen_rows,opts.batch?first:true,opts,g.cpuGraph,g.memGraph,opts.batch?null:host.terminfo??null,n=>summaryRows=n,interactive.hidePids);
+			const bottom=opts.batch?null:bot_item_show(interactive,g.Screen_cols,g.Screen_rows,host.wcwidth);
+			const frame=frame_make(sample,rc,windows,table,rows,fmt,name,opts.thread_mode,g.Screen_cols,g.Screen_rows-(bottom?.reserved??0),opts.batch?first:true,opts,g.cpuGraph,g.memGraph,opts.batch?null:host.terminfo??null,n=>summaryRows=n,interactive.hidePids);
 			interactive.topPid=w.firstPid??null;
 			if(opts.batch)await host.write(frame);
-			else await host.showFrame(frame,summaryRows,w.columnhdr,interactive.message);
+			else await host.showFrame(frame,summaryRows,w.columnhdr,interactive.message,bottom);
 			interactive.message='';previous=refreshed.rows;previousUptime=refreshed.uptime;first=false;
 			if(loops>0&&!--loops)break;
-			if(opts.batch)await host.sleep(rc.delay_time*1000);
+			if(opts.batch){
+				if(!pending.length)await Promise.race([host.sleep(rc.delay_time*1000),new Promise<void>(resolve=>wakeSleep=resolve)]);
+				wakeSleep=undefined;
+			}
 			else {
 				const event=await host.waitInput(rc.delay_time*1000);
-				if(event.kind==='eof')break;
-				if(event.kind==='key')await do_key(interactive,keyHost,event.key);
+				if(event.kind==='eof'&&!pending.length)break;
+				if(event.kind==='key'){
+					await do_key(interactive,keyHost,event.key);
+					if(interactive.message){const messages=interactive.messages??(interactive.messages=[]);if(messages.at(-1)!==interactive.message)messages.push(interactive.message);if(messages.length>10)messages.shift();}
+				}
 			}
 		}
 		if(opts.batch)await host.write('\n');
@@ -164,5 +186,5 @@ export async function run_top(host:TopRunHost):Promise<number>{
 	}catch(error){
 		await host.error(name+': '+String((error as Error).message)+'\n');
 		return 1;
-	}finally{if(entered)await host.restore();}
+	}finally{unsubscribe?.();if(entered)await host.restore();}
 }

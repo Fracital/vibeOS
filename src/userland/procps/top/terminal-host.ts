@@ -1,6 +1,6 @@
 // procps-ng 4.0.4 top.c foreground terminal boundary. No separate tty.
 // The byte transport is the authenticated child endpoint of GuestPty.
-import {capsmk,show_special,utf8_delta,utf8_embody,type RCW,type Wcwidth,type TopCaps,type TopTerminfo,type display_fields} from './top.ts';
+import {capsmk,show_special,utf8_delta,utf8_embody,type RCW,type Wcwidth,type TopCaps,type TopTerminfo,type BottomPanel,type display_fields} from './top.ts';
 
 export interface GuestTermios {
 	iflag:number;oflag:number;cflag:number;lflag:number;line:number;cc:Uint8Array;ispeed:number;ospeed:number;
@@ -49,6 +49,11 @@ export class TopTerminal {
 	private caps:TopCaps|null=null;
 	private msgRow=0;
 	private first=true;
+	private previousRows:string[]=[];
+	private previousSize='';
+	private interrupted=false;
+	invalidate(){this.first=true;this.previousRows=[];}
+	interruptInput(){this.interrupted=true;}
 	private savedKeys:string[]=[];
 	private readonly decoder=new TextDecoder();
 	private history:string[]=[];
@@ -74,7 +79,7 @@ export class TopTerminal {
 	async enter(){
 		if(this.original)throw Error('Terminal already entered');
 		this.original=clone(await this.endpoint.tcgetattr());
-		try{await this.endpoint.tcsetattr(whack_terminal(this.original),'flush');await this.put(keypad+hide);}
+		try{await this.endpoint.tcsetattr(whack_terminal(this.original),'flush');await this.put(keypad+hide);this.invalidate();}
 		catch(e){await this.restore();throw e;}
 	}
 	async restore(){
@@ -94,11 +99,12 @@ export class TopTerminal {
 		if(this.original&&tail===String.fromCharCode(this.original.cc[2]))return 'BKSP';
 		return keys[tail]??(text.startsWith(E)&&text.length>1?'':text[0]);
 	}
-	private async read(editing:boolean,ms:number):Promise<{kind:'key';key:string}|{kind:'refresh'}|{kind:'eof'}>{
+	private async read(editing:boolean,ms:number):Promise<{kind:'key';key:string}|{kind:'refresh'}|{kind:'eof'}|{kind:'interrupt'}>{
 		if(editing&&this.savedKeys.length)return {kind:'key',key:this.savedKeys.shift()!};
 		this.savedKeys=[];
 		const start=Date.now(),size=await this.size();
 		for(;;){
+			if(this.interrupted){this.interrupted=false;return {kind:'interrupt'};}
 			if(this.aborted())return {kind:'eof'};
 			const b=await this.endpoint.read(false,255);
 			if(b===null)return {kind:'eof'};
@@ -108,9 +114,9 @@ export class TopTerminal {
 			await new Promise<void>(r=>setTimeout(r,Math.min(16,Math.max(1,ms-(Date.now()-start)))));
 		}
 	}
-	waitInput(ms:number){return this.read(false,ms);}
+	async waitInput(ms:number){const r=await this.read(false,ms);return r.kind==='interrupt'?{kind:'refresh' as const}:r;}
 	async readKey():Promise<string|null>{
-		for(;;){const r=await this.read(false,Infinity);if(r.kind==='eof')return null;if(r.kind==='key')return r.key;}
+		for(;;){const r=await this.read(false,Infinity);if(r.kind==='eof'||r.kind==='interrupt')return null;if(r.kind==='key')return r.key;}
 	}
 	private width(s:string){return encoder.encode(s).length-utf8_delta(s,this.wcwidth);}
 	private clip(s:string,cols:number){return this.decoder.decode(encoder.encode(s).subarray(0,utf8_embody(s,Math.max(0,cols),this.wcwidth)));}
@@ -126,7 +132,7 @@ export class TopTerminal {
 		let chars:string[]=[],cur=0,h=-1;
 		for(;;){
 			const r=await this.read(true,Infinity);if(r.kind==='refresh')continue;
-			if(r.kind==='eof'||r.key==='ESC'){await this.put(hide);return null;}
+			if(r.kind==='eof'||r.kind==='interrupt'||r.key==='ESC'){await this.put(hide);return null;}
 			const key=r.key;
 			if(key==='ENTER'){
 				const val=chars.join('');
@@ -151,7 +157,17 @@ export class TopTerminal {
 	async showText(text:string){
 		const {columns}=await this.size(),c=this.caps;
 		await this.put(clear+show_special(text,columns,this.wcwidth,c?.captab,c?.off,c?.endline)+clrEos);
-		this.first=true;
+		this.invalidate();
+	}
+	async showInspection(page:import('./inspection.ts').InspectPage){
+		await this.showText(page.header);
+		const c=this.caps,{columns}=await this.size();
+		this.msgRow=3;
+		await this.put(cup(0,3)+(c?.header??'')+this.clip(page.status,columns).padEnd(columns)+(c?.off??'')+this.terminfo.clrEol);
+		for(const [i,line] of page.rows.entries()){
+			const spans=page.spans?.[i],rendered=spans?spans.map(v=>(v.kind==='control'?c?.message??'':v.kind==='match'?c?.header??'':this.terminfo.norm)+v.text+(c?.off??'')).join(''):line;
+			await this.put(cup(0,i+4)+rendered+this.terminfo.clrEol);
+		}
 	}
 	async showFields(header:string,view:ReturnType<typeof display_fields>){
 		await this.showText(header);
@@ -163,11 +179,30 @@ export class TopTerminal {
 		}
 		await this.put(c?.off??'');
 	}
-	async showFrame(text:string,summaryRows:number,_header:string,message:string){
+	async showFrame(text:string,summaryRows:number,_header:string,message:string,bottom?:BottomPanel|null){
 		this.msgRow=summaryRows;
 		const c=this.caps,{rows,columns}=await this.size();
-		await this.put((this.first?clear:home)+hide+text+((text.match(/\n/g)?.length??0)<rows-1?'\n'+clrEos:''));
+		const key=rows+'x'+columns+':'+(bottom?.reserved??0);
+		if(key!==this.previousSize){this.invalidate();this.previousSize=key;}
+		// PUFF: unchanged complete rows advance with newline only.
+		// Msg_row is never cached, as prompts/messages can overwrite it.
+		const lines=text.split('\n');
+		const limit=rows-(bottom?.reserved??0),visible=lines.slice(0,limit);
+		let output=(this.first?clear:home)+hide;
+		for(let i=0;i<visible.length;i++){
+			const line=visible[i];
+			if(this.first||i===summaryRows||this.previousRows[i]!==line)output+=line;
+			if(i<visible.length-1)output+='\n';
+		}
+		if(visible.length<limit)output+='\n'+clrEos;
+		await this.put(output);
+		this.previousRows=visible;
 		this.first=false;
+		if(bottom){
+			const y=Math.max(0,rows-bottom.reserved);
+			await this.put(cup(0,y)+(c?.header??'')+this.clip(bottom.header,columns).padEnd(columns)+(c?.off??'')+cup(0,y+1)+clrEos);
+			for(const [i,part] of bottom.parts.entries())await this.put((i?bottom.separator:'')+(i===bottom.focus?this.terminfo.reverse:this.terminfo.norm)+part+this.terminfo.norm);
+		}
 		if(message)await this.put(cup(0,this.msgRow)+(c?.message??'')+' '+this.clip(message,columns-2)+' '+(c?.off??'')+this.terminfo.clrEol);
 	}
 }
