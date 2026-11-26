@@ -378,12 +378,22 @@ try {
 			const outer = canvas.closest('.vo-window').getBoundingClientRect();
 			return {status:document.querySelector('.vibe-emulator-status')?.textContent,
 				canvas:[canvas.width,canvas.height], rendered:[rect.width,rect.height],
-				window:[outer.width,outer.height], titleStatus:document.querySelector('.vibe-emulator-player-status')?.getAttribute('src')};
+				window:[outer.width,outer.height],
+				buttons:[...outer.querySelectorAll('.vo-window-minimize, .vo-window-maximize, .vo-window-close')]
+					.filter(button => getComputedStyle(button).display !== 'none').map(button => button.className.match(/vo-window-(minimize|maximize|close)/)[1])};
 		})()`);
 		assert.ok(vmGame.status?.includes('Floppy Bird'), 'Emulator did not load Floppy Bird from the Games menu');
 		assert.deepEqual(vmGame.canvas, [320, 200], 'Floppy Bird framebuffer dimensions differ');
 		assert.deepEqual(vmGame.rendered, [640, 400], 'Floppy Bird should render at 2x pixel scale');
-		assert.ok(vmGame.titleStatus?.includes('player_pause.png'), 'Running VM icon does not show pause');
+		assert.equal(vmGame.status, 'Running Floppy Bird', 'The statusbar does not say the VM is running');
+		// xfwm4 drops maximize, and only maximize, from a window that cannot be resized
+		assert.deepEqual(vmGame.buttons, ['minimize', 'close'], 'The fixed-size Emulator should have minimize and close only');
+		await pickEmulatorMenu('Machine', 'Pause');
+		await sleep(300);
+		assert.equal(await tab.eval('document.querySelector(".vibe-emulator-status")?.textContent'), 'Floppy Bird paused', 'Machine > Pause does not show in the statusbar');
+		await pickEmulatorMenu('Machine', 'Run');
+		await sleep(300);
+		assert.equal(await tab.eval('document.querySelector(".vibe-emulator-status")?.textContent'), 'Running Floppy Bird', 'Machine > Run does not show in the statusbar');
 		if(process.argv.includes('--capture')) {
 			const image = await tab.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
 			await writeFile(join(shotDir, 'native-floppy-bird.png'), Buffer.from(image.data, 'base64'));

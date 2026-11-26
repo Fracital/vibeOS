@@ -12,16 +12,6 @@
 	color: var(--gtk-fg, #2e3436);
 }
 
-.vibe-emulator-player-status {
-	position: absolute;
-	top: 3px;
-	right: 43px;
-	width: 24px;
-	height: 24px;
-	object-fit: contain;
-	pointer-events: none;
-}
-
 /* GtkButton and GtkEntry of the keyboard bar: Adwaita's button and entry, or the Arc palette */
 .vibe-emulator-keybar button,
 .vibe-emulator-keybar input {

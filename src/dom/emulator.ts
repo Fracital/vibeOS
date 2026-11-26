@@ -400,14 +400,11 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 		render: (win) => {
 			const root = document.createElement('div');
 			root.className = 'vibe-emulator';
-				const statusIcon = document.createElement('img');
-				statusIcon.className = 'vibe-emulator-player-status';
-				statusIcon.src = assetUrl('/tango/actions/24/player_play.png');
-				statusIcon.alt = '';
-				statusIcon.setAttribute('aria-hidden', 'true');
-				win.element.querySelector('.vo-titlebar')?.append(statusIcon);
-				win.controls.querySelector<HTMLElement>('.vo-window-minimize')?.style.setProperty('display', 'none');
-				win.controls.querySelector<HTMLElement>('.vo-window-maximize')?.style.setProperty('display', 'none');
+			// xfwm4 lays out no maximize button for a window that cannot be resized (frame.c
+			// frameButtonOffset skips 'M' unless CLIENT_CAN_MAXIMIZE_WINDOW, which needs
+			// XFWM_FLAG_IS_RESIZABLE, cleared in client.c when min size equals max size), and
+			// keeps minimize; the Emulator sizes itself to the guest screen
+			win.controls.querySelector<HTMLElement>('.vo-window-maximize')?.style.setProperty('display', 'none');
 			// the running profile: the checked radio item of the Systems, Online and Games menus
 			let current = initial;
 			let savedState: ArrayBuffer | null = null;
@@ -478,12 +475,27 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			let closed = false;
 			let generation = 0;
 			let operation = Promise.resolve();
-				const tell = (text: string) => {
-					if(closed)return;
-					status.textContent = text;
-					statusIcon.src = text.startsWith('Running ') || instance?.is_running() ?
-						assetUrl('/tango/actions/24/player_pause.png') : assetUrl('/tango/actions/24/player_play.png');
-				};
+			// the statusbar holds the machine's state (Running X, X paused, a load or start
+			// failure); the result of an action shows over it for 4 s and then gives way to it,
+			// as an application pops the message it pushed on a GtkStatusbar
+			let state = '';
+			let noteTimer = 0;
+			const tell = (text: string) => {
+				if (closed) return;
+				window.clearTimeout(noteTimer);
+				noteTimer = 0;
+				state = text;
+				status.textContent = text;
+			};
+			const note = (text: string) => {
+				if (closed) return;
+				window.clearTimeout(noteTimer);
+				status.textContent = text;
+				noteTimer = window.setTimeout(() => {
+					noteTimer = 0;
+					if (!closed) status.textContent = state;
+				}, 4000);
+			};
 			const enableKeys = () => {
 				if (instance) instance.keyboard_set_status(document.activeElement === screen && instance.is_running());
 			};
@@ -622,7 +634,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 						vm.add_listener('download-error', (event) => { if (generation === sequence) tell(`Failed to download ${event.file_name ?? 'disk'}`); });
 						vm.add_listener('emulator-ready', () => { if (generation === sequence) tell(`${item.name} ready`); });
 						vm.add_listener('emulator-started', () => { if (generation === sequence) tell(`Running ${item.name}`); });
-						vm.add_listener('emulator-stopped', () => { if (generation === sequence) tell(`${item.name} stopped`); });
+						vm.add_listener('emulator-stopped', () => { if (generation === sequence) tell(`${item.name} paused`); });
 					} catch (error) {
 						if (generation === sequence && !closed) tell(`Cannot start ${item.name}: ${String(error instanceof Error ? error.message : error)}`);
 					}
@@ -636,7 +648,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			screen.addEventListener('blur', () => { if (instance) instance.keyboard_set_status(false); });
 			const sendText = async () => {
 				if (!instance || !keyText.value) return;
-				try { await instance.keyboard_send_text(keyText.value); keyText.value = ''; } catch (error) { tell(`Keyboard input failed: ${String(error)}`); }
+				try { await instance.keyboard_send_text(keyText.value); keyText.value = ''; } catch (error) { note(`Keyboard input failed: ${String(error)}`); }
 			};
 			send.addEventListener('click', () => void sendText());
 			keyText.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); void sendText(); } });
@@ -648,17 +660,17 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				if(!instance)return;
 				try{
 					savedState = await instance.save_state();
-					tell('Saved state (' + Math.round(savedState.byteLength / 1024) + ' KB)');
-				}catch(error){tell('Save failed: ' + String(error));}
+					note('Saved state (' + Math.round(savedState.byteLength / 1024) + ' KB)');
+				}catch(error){note('Save failed: ' + String(error));}
 			};
 			const restoreState = async () => {
-				if(!instance || !savedState){tell('Nothing saved yet');return;}
+				if(!instance || !savedState){note('Nothing saved yet');return;}
 				try{
 					await instance.stop();
 					await instance.restore_state(savedState);
 					instance.run();
-					tell('State restored');
-				}catch(error){tell('Restore failed: ' + String(error));}
+					note('State restored');
+				}catch(error){note('Restore failed: ' + String(error));}
 			};
 			const saveStateFile = async () => {
 				if (!instance) return;
@@ -671,8 +683,8 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 					anchor.download = `${current}.v86state.bin`;
 					anchor.click();
 					URL.revokeObjectURL(objectURL);
-					tell('State saved');
-				} catch (error) { tell(`Save failed: ${String(error)}`); }
+					note('State saved');
+				} catch (error) { note(`Save failed: ${String(error)}`); }
 			};
 			stateFile.addEventListener('change', async () => {
 					const file = stateFile.files?.[0];
@@ -685,14 +697,15 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 						await vm.stop();
 						await vm.restore_state(data);
 						vm.run();
-						tell('State restored');
-					} catch (error) { tell(`Restore failed: ${String(error)}`); }
+						note('State restored');
+					} catch (error) { note(`Restore failed: ${String(error)}`); }
 			});
 			resetScreen();
 			resizeToScreen();
 			loadProfile(initial);
 			return () => {
 				closed = true;
+				window.clearTimeout(noteTimer);
 				screenObserver.disconnect();
 				barsObserver.disconnect();
 				menubar.dispose();
