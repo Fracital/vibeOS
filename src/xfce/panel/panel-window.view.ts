@@ -160,7 +160,10 @@ export class PanelWindowView extends GtkContainer {
 		const borders = model.screenUpdateBorders();
 		for (const [name, bit] of [['left', PanelBorders.Left], ['right', PanelBorders.Right], ['top', PanelBorders.Top], ['bottom', PanelBorders.Bottom]] as const)
 			this.element.style.setProperty('border-' + name + '-width', borders & bit ? '1px' : '0px');
-		this.itembar.sizeAllocate(model.childAllocation());
+		// GTK child coordinates are relative to the outer allocation. CSS absolute
+		// positioning is relative to the padding box, after the border.
+		const child = model.childAllocation();
+		this.itembar.sizeAllocate({ ...child, x: child.x - (borders & PanelBorders.Left ? 1 : 0), y: child.y - (borders & PanelBorders.Top ? 1 : 0) });
 		this.drawHandles();
 		this.screenStrutsSet();
 		if(this.autohide)this.updateAutohide(this.autohide.state);

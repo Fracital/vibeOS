@@ -6,6 +6,10 @@ A checked entry means its algorithm is translated, not that RGBA parity has pass
 No real-session pixel pair has passed. All ten default plugin types have worker and view implementations. The optional native switch is not registered or enabled.
 Inventory: 1317 functions, 12 algorithm translations marked done. This is a conservative audit; remaining entries require source-by-source verification.
 
+## Integration parity gaps
+
+- Workspace naming (xfwm-parity): the frozen pager displays Workspace 0, while the native WM supplies Workspace 1. Preserve the WM-provided name in the panel; do not substitute a label. Relayed to xfwm-parity via lil xan.
+
 ## panel/main.c
 
 - [ ] `panel_callback_handler`
