@@ -156,6 +156,8 @@ try {
 	const packedNodes=row=>[...row.querySelectorAll('[data-vgtk-renderer-slot]')];
 	assert(packedNodes(packedRows[0]).length===1&&packedNodes(packedRows[0])[0].textContent==='Devices','conditionally visible bold header renderer');
 	assert(getComputedStyle(packedNodes(packedRows[0])[0]).fontWeight==='700'&&getComputedStyle(packedNodes(packedRows[0])[0]).paddingTop==='4px','packed heading weight and independent padding');
+	assert(packedNodes(packedRows[0])[0].clientWidth>=packedNodes(packedRows[0])[0].scrollWidth,'packed header natural width is not pinned to ellipsis minimum');
+
 	assert(packedNodes(packedRows[1])[0].getBoundingClientRect().width===12,'empty text renderer supplies native sidebar indent');
 	assert(packedNodes(packedRows[1])[1].getBoundingClientRect().width===26,'packed image renderer padding');
 	assert(packedNodes(packedRows[1]).at(-1).getBoundingClientRect().width===packedNodes(packedRows[2]).at(-1).getBoundingClientRect().width,'fixed pack-end requisition shared across rows');
@@ -418,6 +420,14 @@ try {
 	assert(tool.element.classList.contains('g-toolbutton')&&tool.element.querySelector('button').classList.contains('flat'),'GTK toolbutton node and relief');
 	assert(tool.element.querySelector('img')===nativeIcon.element&&nativeIcon.getProperty('pixel-size')===16&&!tool.element.textContent.includes('Open'),'icons-only toolbar');
 	assert(toolFill.element.style.flexGrow==='1','tool item expansion updates toolbar packing');
+	const fillProbe=new GtkToolItem({visible:true});fillProbe.element.style.width='453px';
+	const fillChild=new GtkBox({visible:true,'margin-start':5,'margin-end':5,'width-request':205});
+	fillProbe.add(fillChild);root.append(fillProbe.element);
+	assert(fillChild.element.getBoundingClientRect().width===443,'toolitem full child allocation minus widget margins');
+	fillProbe.element.style.width='250px';
+	assert(fillChild.element.getBoundingClientRect().width===240,'toolitem child resizes with allocation');
+	fillProbe.destroy();
+
 	nativeToolbar.setStyle('both');nativeToolbar.setIconSize('large-toolbar');await new Promise(resolve=>requestAnimationFrame(resolve));
 	assert(tool.element.textContent==='Open'&&nativeIcon.getProperty('pixel-size')===24,'toolbar style and icon-size reconfigure existing toolbutton');
 	assert(tool.getHomogeneous()&&tool2.getHomogeneous()&&tool.element.style.minWidth===tool2.element.style.minWidth,'toolbutton homogeneous requisition');
