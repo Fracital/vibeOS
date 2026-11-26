@@ -247,3 +247,17 @@ invalid program limits; arbitrary non-corpus font programs are unverified.
 $slot build node "$p/freetype-hint.test.mjs" "$out/ft-runtime/freetype.mjs" \
   "$out/ft-compiled" "$root"
 ```
+
+### Stage 2e: Cairo native and no-hint masks
+
+All 37652 persisted Cairo masks on the native and no-hint paths pass
+exact metadata and SHA-256 comparison across the full five-face corpus.
+This includes monochrome A1, phase, synthetic oblique (the pinned
+90-synthetic.conf matrix xy=0.2), run-specific font sizes, and both
+device scales. Default and slight non-monochrome hinting is excluded
+because it selects the LIGHT autofit driver in the pinned configuration:
+7200 masks remain, not covered by the native TrueType interpreter.
+
+```sh
+$slot build node "$p/freetype-cairo-native.test.mjs" "$out/ft-compiled" "$root"
+```
