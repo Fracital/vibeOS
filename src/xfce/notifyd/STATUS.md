@@ -367,3 +367,41 @@ width mismatch; do not treat as isolated frame paint.
 Evidence .parity/notifyd-209ad61d-settings/{summary,regions}.json
 and paired PNGs. No shared edits, no reference mutation, no local
 allocation workaround. Frozen popup startup issue remains separate.
+
+## Shared minimum/natural width fix 71798c04 (2026-11-26)
+
+Merged 71798c04 locally at 4bece824; no owner allocation override.
+Private site 26febe1e032315f4 includes the vgtk-text pair and the
+verified raw/index/gzip rootfs. Strict notifyd and DOM TypeScript and
+42/42 Node tests pass. Fresh ref-aefc3ef and candidate captures for
+all four cells; private read-only harness uses the exact 4a2e1cca
+Firefox X11 focus helper. No focus or capture failures.
+
+| Page | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| General | 43440 | 159781 | 23728 | 91107 |
+| Appearance | 90297 | 341898 | 78838 | 308436 |
+| Applications | 20753 | 76771 | 13176 | 49617 |
+| Log | 28999 | 101084 | 19840 | 69625 |
+
+All 16 improved relative to cd83aa5b, none exact. CENTER_ON_PARENT
+client rectangle (147,99) 730x600 matches reference in all four
+cells. Titlebar band 0/0/0/0. Applications scroller 690x443, Log
+scroller 690x305, General combo 339x34, Log combo 501x34, Log switch
+50x26, General/Appearance switches 50x26 in every cell. The three
+reported width issues are fixed. Appearance theme/position combos
+are 339x34 in Chromium but 341.666687x34 in Firefox, so a separate
+browser-specific allocation residual remains.
+
+Region diagnostics (C1/C2/F1/F2) General labels
+6067/15709/5872/15461, tabs 11798/45440/6360/26403, combos
+15317/58498/4506/19525, switches 3661/14466/3231/12547, actions
+5157/19948/2946/11495. Appearance labels 11295/31105/10839/32707,
+combos 19934/79299/13227/57646, spins 5085/18848/4693/19083,
+preview 13274/52658/13272/53086. Regions include displacement
+and neighboring paint, not isolated renderer errors. Shared
+widget/ink/row layout differences remain. All exact counts and
+allocations: .parity/notifyd-71798c04-settings/{summary,regions}.json.
+Private harness and helper retained at .parity/harness-71798c04/.
+No popup recapture; frozen cold-start oracle issue remains separately
+documented. No push, deployment, shared edits or reference mutation.
