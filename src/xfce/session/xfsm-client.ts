@@ -23,7 +23,7 @@ export interface ClientTransport {
 export interface ClientHooks {
 	stateChanged?(client: XfsmClient, oldState: ClientState, state: ClientState): void;
 	propertyChanged?(client: XfsmClient, name: string, deleted: boolean): void;
-	discardChanged?(properties: XfsmProperties, oldCommand: string[]): void;
+	discardChanged?(properties: XfsmProperties, oldCommand: string[]): void | Promise<void>;
 	finalized?(client:XfsmClient):void;
 }
 
@@ -105,7 +105,7 @@ export class XfsmClient {
 		this.objectPath='';
 	}
 
-	mergeProperties(props: SmProp[]): void {
+	async mergeProperties(props: SmProp[]): Promise<void> {
 		const properties = this.properties;
 		if (!properties) return;
 		for (const prop of props) {
@@ -114,7 +114,7 @@ export class XfsmClient {
 				if (oldDiscard) {
 					const next = properties.getStrv(prop.name);
 					if (!next || next.length !== oldDiscard.length || next.some((v, i) => v !== oldDiscard[i]))
-						this.hooks.discardChanged?.(properties, oldDiscard);
+						await this.hooks.discardChanged?.(properties, oldDiscard);
 				}
 				// Upstream xfsm_client_signal_prop_change builds and unrefs a
 				// GVariant but does not emit SmPropertyChanged in f6e8535b.

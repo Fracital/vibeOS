@@ -1,12 +1,13 @@
 // xfce4-session f6e8535b, xfsm-startup.c:524-765 and xfsm-manager.c:371-451.
 // The session owns the configured failsafe and saved client groups when
 // selected. The launcher and process table are the virtual kernel's.
-import type { Launcher, Processes } from '../../vgtk/platform/types';
+import { spawnWait, type GuestSyncLauncher } from './guest-spawn.ts';
+import type { Processes } from '../../vgtk/platform/types';
 import type { XfsmProperties } from './xfsm-properties.ts';
 import { XfsmManager, ManagerState } from './xfsm-manager.ts';
 import type { SessionClientLaunch, SessionClientLauncher, SessionClientLifecycle } from './session-launch-seam.ts';
 
-type StartupServices = { launcher: Pick<Launcher, 'spawn'>; processes: Pick<Processes, 'list'>; env: Readonly<Record<string, string>> };
+type StartupServices = { launcher: GuestSyncLauncher; processes: Pick<Processes, 'list'>; env: Readonly<Record<string, string>> };
 const STARTUP_TIMEOUT = 8000;
 const MAX_RESTART_ATTEMPTS = 5;
 const RESTART_RESET_TIMEOUT = 5 * 60 * 1000;
@@ -146,13 +147,14 @@ export class XfsmStartup {
 	}
 	// Saved discard and shutdown commands are not variable-expanded; they
 	// use the saved working directory and SM Environment vector.
-	async runCommand(properties: XfsmProperties, command: string[]): Promise<number> {
+	async runCommand(properties: XfsmProperties, command: string[], wait = false): Promise<number> {
 		const entries = properties.getStrv('Environment');
 		const env = entries ? Object.fromEntries(entries.flatMap(entry => {
 			const at = entry.indexOf('=');
 			return at > 0 ? [[entry.slice(0, at), entry.slice(at + 1)]] : [];
 		})) : undefined;
-		return this.services.launcher.spawn(command, {cwd:properties.getString('CurrentDirectory'),env});
+		const options={cwd:properties.getString('CurrentDirectory'),env};
+		return wait ? spawnWait(this.services.launcher,command,options) : this.services.launcher.spawn(command,options);
 	}
 
 	async failedProperties(properties: XfsmProperties): Promise<void> {

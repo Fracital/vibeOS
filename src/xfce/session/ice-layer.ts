@@ -118,6 +118,7 @@ export class IceConnection {
 	private little = true;
 	private buffer: Uint8Array = new Uint8Array();
 	private sequence = 0;
+	private processing = false;
 	private peerOpcode = 0;
 	private versionIndex = 0;
 	private client?: XfsmClient;
@@ -150,6 +151,7 @@ export class IceConnection {
 		try {
 			if (this.buffer.length + bytes.length > MAX_MESSAGE + 8) throw new Error('ICE message exceeds limit');
 			this.buffer = concat(this.buffer, bytes);
+			if(this.processing)return;
 			while (this.buffer.length >= 8) {
 				const head = this.buffer;
 				if (this.state === 'byte-order') {
@@ -162,13 +164,28 @@ export class IceConnection {
 				const message = head.subarray(0, 8 + length);
 				this.buffer = head.slice(message.length);
 				this.sequence++;
-				this.dispatch(message);
+				const pending=this.dispatch(message);
+				if(pending){
+					this.processing=true;
+					void pending.then(()=>{
+						this.processing=false;
+						this.receive(new Uint8Array());
+					},error=>{
+						this.processing=false;
+						this.fail(error);
+					});
+					return;
+				}
 				if ((this.state as State) === 'closed') break;
 			}
 		} catch (error) {
-			try { this.reportIOError?.('ICE I/O error on connection: ' + (error instanceof Error ? error.message : String(error))); }
-			finally { this.close(); }
+			this.fail(error);
 		}
+	}
+
+	private fail(error:unknown):void{
+		try { this.reportIOError?.('ICE I/O error on connection: ' + (error instanceof Error ? error.message : String(error))); }
+		finally { this.close(); }
 	}
 
 	private setup(message: Uint8Array, protocol: boolean): void {
@@ -213,7 +230,7 @@ export class IceConnection {
 		}
 	}
 
-	private dispatch(message: Uint8Array): void {
+	private dispatch(message: Uint8Array): void | Promise<void> {
 		const [major, minor, d0] = message;
 		const body = message.subarray(8);
 		if (major === 0) {
@@ -249,7 +266,7 @@ export class IceConnection {
 			case 7: fixed(0); if (d0 > 1) throw new Error('Invalid XSMP cancel flag'); this.sm.interactDone(client, !!d0); return;
 			case 8: fixed(0); if (d0 > 1) throw new Error('Invalid XSMP success flag'); this.sm.saveYourselfDone(client, !!d0); return;
 			case 11: reader.names(); this.sm.closeConnection(client); return;
-			case 12: this.sm.setProperties(client, reader.props()); return;
+			case 12: return this.sm.setProperties(client, reader.props());
 			case 13: this.sm.deleteProperties(client, reader.names()); return;
 			case 14: fixed(0); this.sm.getProperties(client); return;
 			case 16: fixed(0); this.sm.saveYourselfPhase2Request(client); return;

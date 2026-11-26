@@ -21,6 +21,24 @@ test('xfsm_client_finalize unexports before releasing properties and app ID exac
 	assert.equal(client.id,'');
 	assert.equal(client.objectPath,'');
 });
+test('xfsm_properties_discard_command_changed waits for changed old command before merging later properties',async()=>{
+	let resolve;
+	const events=[],wait=new Promise(done=>{resolve=done;});
+	const client=new XfsmClient({send(){},close(){}},true,false,{
+		discardChanged:(p,old)=>{events.push([p.getStrv('DiscardCommand'),old]);return wait;},
+		propertyChanged:(...args)=>events.push(args),
+	});
+	const props=new XfsmProperties('one','host');client.setInitialProperties(props);
+	props.setStrv('DiscardCommand',['old']);
+	await client.mergeProperties([prop('DiscardCommand','old')]);
+	assert.deepEqual(events,[]);
+	const result=client.mergeProperties([prop('DiscardCommand','new'),prop('RestartCommand','app')]);
+	assert.deepEqual(events,[[['new'],['old']]]);
+	assert.equal(props.get('RestartCommand'),undefined);
+	resolve();await result;
+	assert.deepEqual(props.getStrv('RestartCommand'),['app']);
+	assert.deepEqual(events,[[['new'],['old']]]);
+});
 test('xfsm_client_signal_prop_change upstream variant allocation emits no signal; deletion does',async()=>{
 	const events=[];
 	const c=new XfsmClient({send(){},close(){}},true,false,{propertyChanged:(_c,name,deleted)=>events.push([name,deleted])});

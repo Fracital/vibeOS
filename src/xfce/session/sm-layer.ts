@@ -23,7 +23,7 @@ export class SmLayer {
 	saveYourselfPhase2Request(client: XfsmClient): void { this.manager.saveYourselfPhase2(client); }
 	saveYourselfDone(client: XfsmClient, success: boolean): void { this.manager.saveYourselfDone(client, success); }
 	closeConnection(client: XfsmClient): void { this.manager.closeConnection(client, true); }
-	setProperties(client: XfsmClient, props: SmProp[]): void { client.mergeProperties(props); }
+	setProperties(client: XfsmClient, props: SmProp[]): Promise<void> { return client.mergeProperties(props); }
 	deleteProperties(client: XfsmClient, names: string[]): void { client.deleteProperties(names); }
 	getProperties(client: XfsmClient): void {
 		client.transport.send({ type: 'properties-reply', props: client.properties?.extract() ?? [] });
