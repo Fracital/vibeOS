@@ -16,12 +16,20 @@
 // VIBEOS_WM_CDP_PORT (default 9441) is the port of the Chromium it starts;
 // VIBEOS_CHROMIUM is that Chromium's binary. Screenshots go to
 // .parity/gtk-wm/.
+// VIBEOS_WM_BROWSER=firefox uses Firefox's WebDriver BiDi input instead.
+// With VIBEOS_FIREFOX_HEADED=1 run on an isolated Xvfb display.
+// VIBEOS_LIVE_TERMINAL=1 runs the desktop focus and interactive Ctrl+C
+// regression probe alone. VIBEOS_LIVE_BASELINE=1 records baseline results
+// without requiring the fixes (only for comparisons, not release checks).
+// VIBEOS_PANEL_DRAG=1 unlocks and drags the real panel across the desktop.
+// VIBEOS_PANEL_BASELINE=1 records the result without asserting the fix.
 import assert from 'node:assert/strict';
 import { startFirefox } from './xfwm-firefox-bidi.mjs';
 import { verifyEasyClick } from './smoke-xfwm-behavior.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { decodePng } from './cdp-browser.mjs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +43,9 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const width = 1280;
 const height = 800;
 const titlebar = 30;
+const dpr = Number(process.env.VIBEOS_WM_DPR ?? '1');
+const oldFullscreen = process.env.VIBEOS_WM_OLD_FULLSCREEN === '1';
+const seedOldFullscreen = `() => { if (location.origin === ${JSON.stringify(new URL(origin).origin)}) localStorage.setItem('vibeos.fullscreenMode', 'true'); }`;
 
 class Session {
 	constructor(socket) {
@@ -149,7 +160,7 @@ class Session {
 	// one keystroke as Chromium delivers it; MODS is a CDP modifier mask
 	// (1 Alt, 2 Ctrl, 8 Shift)
 	async key(key, mods = 0) {
-		const named = {F3: ['F3',114], Tab: ['Tab', 9], ArrowRight: ['ArrowRight', 39], ArrowLeft: ['ArrowLeft', 37], '`': ['Backquote', 192], '~': ['Backquote', 192], Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
+		const named = {F3: ['F3',114], Tab: ['Tab', 9], ArrowDown: ['ArrowDown', 40], ArrowRight: ['ArrowRight', 39], ArrowLeft: ['ArrowLeft', 37], '`': ['Backquote', 192], '~': ['Backquote', 192], Enter: ['Enter', 13, '\r'], Escape: ['Escape', 27], F2: ['F2', 113], F10: ['F10', 121], Home: ['Home', 36], End: ['End', 35]}[key];
 		const [code, keyCode, text] = named ?? [/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : /[0-9]/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : '', key.toUpperCase().charCodeAt(0), key];
 		const base = {key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, modifiers: mods};
 		const typed = text != null && !(mods & 3);
@@ -244,7 +255,7 @@ const sessionFrame = 'document.querySelector("iframe.vo-native-session-frame")';
 const sessionEval = (body) => tab.eval(`(() => { const f = ${sessionFrame}; const s = f && f.contentWindow.vibeosSession; if(!s)return null; ${body} })()`);
 const running = async (name) => ((await sessionEval('return s.processes();')) ?? []).filter((p) => p.name === name).length;
 const windowOf = (id) => `document.querySelector('.vo-window[data-gtk-surface="${id}"]')`;
-const domWindow = (id) => tab.eval(`(() => {
+const domWindow = (id) => tab.eval(`(async () => {
 	const w = ${windowOf(id)};
 	if(!w)return null;
 	const holder = w.querySelector('.vo-gtk-holder');
@@ -254,8 +265,21 @@ const domWindow = (id) => tab.eval(`(() => {
 	const c = canvas?.getBoundingClientRect();
 	let corners = null;
 	if(canvas){
-		const ctx = canvas.getContext('2d');
-		corners = [[0, 0], [canvas.width - 1, 0], [0, canvas.height - 1], [canvas.width - 1, canvas.height - 1]].map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3]);
+		let source = canvas;
+		if(canvas.vibeosSnapshot){
+			const bitmap = await canvas.vibeosSnapshot(canvas.width, canvas.height);
+			if(bitmap){
+				source = document.createElement('canvas');
+				source.width = bitmap.width;
+				source.height = bitmap.height;
+				source.getContext('2d').drawImage(bitmap, 0, 0);
+				bitmap.close();
+			}else source = null;
+		}
+		if(source){
+			const ctx = source.getContext('2d');
+			corners = [[0, 0], [source.width - 1, 0], [0, source.height - 1], [source.width - 1, source.height - 1]].map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3]);
+		}
 	}
 	return {
 		windowId: w.dataset.windowId,
@@ -337,7 +361,7 @@ const painted = (d) => d.corners?.every((alpha) => alpha === 255);
 const isMenu = (o) => o.visible && !o.shell && o.height > 100;
 // broadwayd's toplevel registry: the native panels (type hint 6, dock)
 // and xfdesktop (7) next to the programs' windows
-const nativeToplevels = async () => JSON.parse(await tab.eval(`(() => { const f = ${sessionFrame}.contentWindow; return f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json()); })()`));
+const nativeToplevels = async () => JSON.parse(await tab.eval(`(() => { const f = ${sessionFrame}.contentWindow; return f.vibeosDisplay ? f.vibeosDisplay.toplevels() : f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json()); })()`));
 // the height the native top panel reserves when its "Reserve space on
 // borders" is on (STATE_STRUTS, 1 << 9): maximized windows start below it
 const topStrut = async () => (await nativeToplevels())
@@ -349,9 +373,19 @@ const inside = (r, area) => r.x >= area.x - 0.5 && r.y >= area.y - 0.5 && r.x + 
 // VTE draws a filled block when the widget has focus and a hollow block
 // otherwise. A fixed cursor shape and distinctive color isolate that paint
 // from the terminal theme, font, titlebar and daemon's focus registry.
-const cursorPaint = (id) => tab.eval(`(() => {
-	const c = ${windowOf(id)}?.querySelector('.vo-gtk-holder canvas');
+const cursorPaint = (id) => tab.eval(`(async () => {
+	let c = ${windowOf(id)}?.querySelector('.vo-gtk-holder canvas');
 	if(!c)return null;
+	if(c.vibeosSnapshot){
+		const bitmap = await c.vibeosSnapshot(c.width, c.height);
+		if(!bitmap)return null;
+		try {
+			c = document.createElement('canvas');
+			c.width = bitmap.width;
+			c.height = bitmap.height;
+			c.getContext('2d').drawImage(bitmap, 0, 0);
+		} finally { bitmap.close(); }
+	}
 	const {width: w, height: h} = c;
 	const pixels = c.getContext('2d').getImageData(0, 0, w, h).data;
 	let count = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
@@ -413,6 +447,163 @@ const testCursorFocus = async () => {
 	await until('terminal command to exit after Ctrl+C', () => tab.eval(`!${windowOf(terminal.id)}`), (r) => r === true, 30000);
 };
 
+// Clicking the real native desktop (not a second GTK or HTML window) must
+// clear the terminal's client focus. Also exercise the interactive shell:
+// after an actual sleep starts, Ctrl+C must reach the PTY and restore the
+// prompt, not just close an application running a noninteractive command.
+const testLiveTerminal = async () => {
+	const baseline = process.env.VIBEOS_LIVE_BASELINE === '1';
+	const launch = async (title, extra = []) => {
+		const argv = ['xfce4-terminal', '--disable-server', '--title=' + title, '--geometry=40x10+20+100', ...extra];
+		const {pid} = await sessionEval(`return s.spawn(${JSON.stringify(argv)});`);
+		const terminal = await waitWindow('native-terminal', w => w.title === title, title);
+		await clickVisible(terminal.id, '.vo-gtk-holder');
+		return {pid, terminal};
+	};
+	const probe = await launch('Live focus probe', ['--execute', '/bin/sh', '-c',
+		"printf '\\033[2 q\\033]12;#ff00ff\\007\\033[2J\\033[H'; sleep 180"]);
+	const id = probe.terminal.id;
+	await until('magenta cursor', ()=>cursorPaint(id), p=>p.width>=4 && p.height>=8, 10000);
+	const initial = await cursorPaint(id);
+	const point = await tab.eval(`(() => {
+		for(const y of [innerHeight/2,innerHeight*.75,innerHeight*.25])
+			for(const x of [innerWidth-40,innerWidth*.75,innerWidth/2]){
+				const el=document.elementFromPoint(x,y);
+				if(el?.dataset?.gtkShell==='desktop')return {x,y};
+			}
+		return null;
+	})()`);
+	assert.ok(point,'visible native desktop');
+	await tab.click(point.x, point.y);
+	await pause(400);
+	const desktop = await cursorPaint(id);
+	const desktopFocus = await tab.eval(`({active:document.activeElement?.outerHTML.slice(0,180),frame:${windowOf(id)}?.className})`);
+	const desktopRegistry = await nativeToplevels();
+	await clickVisible(id, '.vo-gtk-holder');
+	await pause(300);
+	const refocus = await cursorPaint(id);
+	console.log('FOCUS',JSON.stringify({initial,desktop,refocus,desktopFocus,desktopRegistry:desktopRegistry.find(t=>t.id===id)}));
+	await sessionEval(`return s.kill(${probe.pid},9);`);
+	await until('focus probe closed', ()=>tab.eval(`!${windowOf(id)}`), r=>r===true, 10000);
+	const {pid, terminal} = await launch('Live terminal probe');
+	const transcript = () => sessionEval(`const k = s.kernel; return k.transcripts.map(t=>k.transcriptText(t)).reverse().find(t=>t.output.includes('dsh$ ')) ?? null;`);
+	await until('interactive shell prompt', transcript, t => t.output.endsWith('dsh$ '), 30000);
+	await tab.eval(`(() => {
+		const f = ${sessionFrame}.contentWindow;
+		window.__terminalProbe = {keys:[],wire:[],focus:[]};
+		const info = el => ({tag:el?.tagName,cls:String(el?.className || ''),shell:el?.dataset?.gtkShell});
+		for(const name of ['keydown','keyup','focusin','focusout'])document.addEventListener(name,e=>{
+			const entry={name,key:e.key,ctrl:e.ctrlKey,target:info(e.target),active:info(document.activeElement)};
+			window.__terminalProbe[name.startsWith('focus')?'focus':'keys'].push(entry);
+		},true);
+		const send = f.sendInput;
+		f.sendInput = function(cmd,args){if(cmd==='k'||cmd==='K')window.__terminalProbe.wire.push({cmd,args,active:info(document.activeElement)});return send.call(this,cmd,args);};
+	})()`);
+	await tab.type('sleep 100\n');
+	await until('sleep running', ()=>tab.eval(`[...(window.vibeosNativeHost?.processes() || []), ...(${sessionFrame}.contentWindow.vibeosSession.processes())]`), ps=>ps.some(p=>p.argv?.includes('100') && (p.name === 'sleep' || p.execPath?.endsWith('sleep') || p.argv.some(a=>a.includes('sleep')))), 15000).catch(async error=>{
+		console.log('SLEEP DIAGNOSTIC', JSON.stringify({transcript:await transcript(),events:await tab.eval('window.__terminalProbe')}));
+		throw error;
+	});
+	const before = await transcript();
+	const started = Date.now();
+	await tab.key('c',2);
+	let interrupted;
+	try {
+		interrupted = await until('prompt after Ctrl+C', transcript,t=>t.output.length>before.output.length && t.output.endsWith('dsh$ '), 2000);
+	} catch(error) { console.log('INTERRUPT TIMEOUT',error.message); }
+	const elapsed = Date.now()-started;
+	const after = await transcript();
+	const diagnostic = await tab.eval('window.__terminalProbe');
+	console.log('INTERRUPT',JSON.stringify({elapsed,prompt:!!interrupted,before:before.input.slice(-100),after:after?.input.slice(-100),output:after?.output.slice(-150),diagnostic,registry:(await nativeToplevels()).find(t=>t.id===terminal.id)}));
+	if(!baseline){
+		assert.ok(initial?.fill>.8 && desktop?.fill<.65 && refocus?.fill>.8,'cursor fills on focus, hollows on desktop click, fills on refocus');
+		assert.ok(interrupted && elapsed<=2000,'Ctrl+C restored prompt within 2 s');
+		assert.ok(after.input.slice(before.input.length).includes('\x03'),'VTE wrote ^C to PTY');
+		pass(`terminal desktop focus and Ctrl+C prompt in ${elapsed} ms`);
+	}
+	await sessionEval(`return s.kill(${pid},9);`);
+};
+
+// Real panel handle drag, with the native panel's own xfconf property
+// unlocked. Collect the wire and the process stderr even when the panel
+// disappears before button release.
+const testPanelDrag = async () => {
+	const baseline = process.env.VIBEOS_PANEL_BASELINE === '1';
+	const config = (args) => sessionEval(`return s.xfconfQuery(${JSON.stringify(['-c','xfce4-panel',...args])});`);
+	const key = '/panels/panel-1/position-locked';
+	const panel = async () => {
+		const info = (await nativeToplevels()).find(t=>t.type_hint===6 && t.visible && t.width>=width/2);
+		if(!info)return null;
+		const dom = await tab.eval(`(() => {
+			const c = [...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(c=>c.surface?.id===${info.id});
+			if(!c)return null;
+			const r=c.getBoundingClientRect(), ctx=c.getContext('2d');
+			const pixels=ctx.getImageData(0,0,c.width,c.height).data;
+			let opaque=0, hash=2166136261;
+			for(let i=0;i<pixels.length;i+=4){if(pixels[i+3]>0)opaque++;hash=Math.imul(hash^pixels[i]^pixels[i+1]<<8^pixels[i+2]<<16^pixels[i+3]<<24,16777619);}
+			return {x:r.x,y:r.y,w:r.width,h:r.height,opaque,hash,hit:document.elementFromPoint(r.x+7,r.y+r.height/2)===c};
+		})()`);
+		return {...info,dom};
+	};
+	const original = await until('native top panel',panel,p=>p.dom?.opaque>0 && p.y===0,30000);
+	const pid = (await sessionEval('return s.processes();')).find(p=>p.name==='xfce4-panel')?.pid;
+	assert.ok(pid,'native panel process exists');
+	const unlock = await config(['-p',key,'-n','-t','bool','-s','false']);
+	assert.equal(unlock?.code,0,'unlock native panel');
+	await pause(500);
+	const unlocked = await panel();
+	console.log('PANEL BEFORE',JSON.stringify({pid,original,unlocked,locked:await config(['-p',key])}));
+	assert.ok(unlocked.dom.hit,'unlocked panel handle is visible');
+	await tab.eval(`(() => {
+		const f=${sessionFrame}.contentWindow;
+		window.__panelDrag={wire:[],dom:[]};
+		const send=f.sendInput;
+		f.sendInput=function(cmd,args){
+			if(['m','b','B','e','l','w'].includes(cmd))window.__panelDrag.wire.push({cmd,args,grab:{...f.grab}});
+			return send.call(this,cmd,args);
+		};
+		for(const type of ['pointerdown','pointerup','pointermove','gotpointercapture','lostpointercapture'])document.addEventListener(type,e=>window.__panelDrag.dom.push({type,x:e.clientX,y:e.clientY,id:e.target?.surface?.id,buttons:e.buttons}),true);
+	})()`);
+	await tab.shot('panel-drag-before.png');
+	const from = {x:unlocked.dom.x+7,y:unlocked.dom.y+unlocked.dom.h/2};
+	const to = {x:from.x,y:height-1};
+	try {
+		await tab.move(from.x,from.y);
+		await tab.press(from.x,from.y);
+		await pause(500);
+		console.log('PANEL GRAB',JSON.stringify(await tab.eval(`({...(${sessionFrame}.contentWindow.grab)})`)));
+		for(let i=1;i<=20;i++){
+			await tab.move(from.x+(to.x-from.x)*i/20,from.y+(to.y-from.y)*i/20,1);
+			await pause(70);
+		}
+		await tab.release(to.x,to.y);
+		await pause(1200);
+	} finally {
+		const result = await panel().catch(()=>null);
+		const alive = (await sessionEval('return s.processes();')).some(p=>p.pid===pid);
+		const position = alive ? await config(['-p','/panels/panel-1/position']) : null;
+		const stderr = (await sessionEval('return s.lines;')).filter(l=>l.includes('xfce4-panel['+pid+']') || l.includes('kernel: xfce4-panel'));
+		const wire = await tab.eval('window.__panelDrag');
+		const workarea = await tab.eval(`Object.fromEntries(['top','right','bottom','left'].map(e=>[e,document.querySelector('#vibeos-root').style.getPropertyValue('--vo-workarea-'+e)]))`);
+		console.log('PANEL AFTER',JSON.stringify({result,alive,position,stderr,wire,workarea,errors}));
+		await tab.shot('panel-drag-after.png').catch(()=>{});
+		if(!baseline){
+			assert.ok(alive,'same panel process survives the drag');
+			assert.ok(result?.dom?.opaque>0 && result.y+result.height>=height-2,'panel painted at bottom edge');
+			assert.ok(result.id===original.id,'same panel surface moved');
+			assert.equal(position?.code,0,'panel stored its position');
+			assert.match(position.stdout,/^p=8;/,'panel snapped to south center');
+			assert.equal(workarea.top,'0px','old top strut released');
+			assert.equal(workarea.bottom,result.height+'px','new bottom strut reserved');
+			assert.ok(wire.wire.some(e=>e.cmd==='m' && e.args[1]===original.id && e.args[3]>height/2 && e.grab.window===original.id && !e.grab.implicit),'motion reaches the explicit panel grab');
+			assert.ok(wire.wire.some(e=>e.cmd==='B' && e.args[1]===original.id),'button release reaches panel');
+			assert.ok(!stderr.some(line=>/Bail out!|Gdk:ERROR|vibeos-proc: abort|exited with status/.test(line)),'no panel abort');
+			assert.equal(await tab.eval(`(${sessionFrame}.contentWindow.grab.window == null)`),true,'pointer grab released');
+			assert.deepEqual(errors,[],'no uncaught page errors');
+			pass('unlocked native panel survived handle drag, snapped to bottom and painted');
+		}
+	}
+};
 
 const testCommandShortcuts = async () => {
 	const query = args => sessionEval(`return s.xfconfQuery(${JSON.stringify(['-c','xfce4-keyboard-shortcuts',...args])});`);
@@ -448,21 +639,54 @@ const testCommandShortcuts = async () => {
 
 const testCycleFullscreen = async () => {
 	const fullscreen = 'document.fullscreenElement === document.documentElement';
-	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), null);
-	await tab.until(fullscreen, 'default fullscreen on first trusted click', 10000);
-	pass('fullscreen entered on the first trusted desktop interaction');
+	const key = 'vibeos.fullscreenMode.optIn';
+	const stored = () => tab.eval(`localStorage.getItem(${JSON.stringify(key)})`);
+	assert.equal(await stored(), null);
+	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), oldFullscreen ? 'true' : null);
+	await pause(500);
+	assert.equal(await tab.eval(fullscreen),false,'the first trusted click must not enter fullscreen');
+	assert.equal(await tab.eval('devicePixelRatio'),dpr);
+	pass('fullscreen remains off after the first trusted click' + (oldFullscreen ? ' even with old default-on preference' : ' in a fresh profile'));
+
+	// The first Escape from Firefox DOM fullscreen is reserved for the
+	// browser. The native menu must receive it in the default windowed mode.
+	await tab.click(50,13);
+	const menu = list => list.some(t=>t.temp && t.visible && t.x<60 && t.height>100);
+	await until('native Applications Menu open',nativeToplevels,menu,15000);
+	assert.equal(await tab.eval('document.hasFocus()'),true);
+	await tab.eval(`(()=>{window.wmEscapeTrace=[];for(const type of ['keydown','keyup'])document.addEventListener(type,e=>{if(e.key==='Escape')wmEscapeTrace.push({type:e.type,trusted:e.isTrusted,fullscreen:!!document.fullscreenElement})},true)})()`);
+	await tab.key('Escape');
+	await until('native Applications Menu closes on one Escape',nativeToplevels,list=>!menu(list),10000);
+	assert.deepEqual(await tab.eval('wmEscapeTrace'),[
+		{type:'keydown',trusted:true,fullscreen:false},
+		{type:'keyup',trusted:true,fullscreen:false},
+	]);
+	pass('native panel menu receives a single trusted Escape in windowed mode');
+
+	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
+	const settings = 'document.querySelector(".vo-window[data-app-id=settings]")';
+	await tab.until('!!'+settings, 'settings');
+	const checkbox = `[...${settings}.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode')).querySelector('input')`;
+	assert.equal(await tab.eval(checkbox+'.checked'),false);
+	const toggle = async () => {
+		const point = await tab.eval(`(()=>{const e=${checkbox};e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+		await tab.click(point.x,point.y);
+	};
+	await toggle();
+	await tab.until(`localStorage.getItem(${JSON.stringify(key)}) === 'true'`,'explicit opt-in');
+	await tab.click(60,100);
+	await tab.until(fullscreen, 'fullscreen after explicit opt-in', 10000);
+	pass('explicitly enabled fullscreen enters on a trusted desktop interaction');
 	await tab.eval('document.exitFullscreen()');
 	await tab.until('!document.fullscreenElement', 'exit fullscreen');
 	await tab.click(60, 100);
 	await tab.until(fullscreen, 'fullscreen reentry', 10000);
-	pass('fullscreen reentered on next trusted desktop click');
-	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
-	const settings = 'document.querySelector(".vo-window[data-app-id=settings]")';
-	await tab.until('!!'+settings, 'settings');
-	await tab.eval(`[...${settings}.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode')).querySelector('input').click()`);
+	pass('opted-in fullscreen reentered on next trusted desktop click');
+	await toggle();
 	await tab.until('!document.fullscreenElement', 'fullscreen mode disabled in settings');
-	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), 'false');
+	assert.equal(await stored(), 'false');
 	await tab.click(60,100);
+	await pause(500);
 	assert.equal(await tab.eval(fullscreen),false);
 	await tab.eval(`${settings}.querySelector('.vo-window-close').click()`);
 	pass('fullscreen setting persists and disabling it stops reentry');
@@ -641,6 +865,131 @@ const testWmHost = async () => {
 	pass('WM host: removed events and unknown window rejection');
 };
 
+// A shell canvas can own keyboard focus while its GTK menu is open.
+// Compare the device-pixel strip below the panel with the same scene
+// without a browser outline. This preserves the actual GTK buffer, dock
+// shadow, popup and window geometry, instead of hiding the panel.
+const testPanelLine = async () => {
+	const label = (firefox ? 'firefox' : 'chromium') + '-' + dpr;
+	const baseline = process.env.VIBEOS_PANEL_LINE_BASELINE === '1';
+	assert.equal(await tab.eval('devicePixelRatio'), dpr);
+	const geometry = async () => tab.eval(`(() => {
+		const p = [...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(c=>{const r=c.getBoundingClientRect();return r.top===0 && r.width>=innerWidth/2 && r.height>0;});
+		const d = document.querySelector('canvas[data-gtk-shell="desktop"]');
+		if(!p || !d)return null;
+		const r=p.getBoundingClientRect(), dr=d.getBoundingClientRect();
+		const check=c=>{
+			const im=c.surface?.imageData;
+			if(!im || !c.width || !c.height)return null;
+			const h=Math.min(im.height,c.height), w=Math.min(im.width,c.width);
+			const y=c===d ? Math.min(h-1,Math.round(r.bottom*c.height/dr.height)) : h-1;
+			const canvas=c.getContext('2d').getImageData(0,y,w,1).data;
+			const row=im.data.subarray(y*im.width*4,y*im.width*4+w*4);
+			let differences=0, opaque=0;
+			for(let i=0;i<w*4;i+=4){
+				if(row[i+3]!==255)continue;
+				opaque++;
+				if(canvas[i]!==row[i]||canvas[i+1]!==row[i+1]||canvas[i+2]!==row[i+2]||canvas[i+3]!==row[i+3])differences++;
+			}
+			return {width:c.width,height:c.height,decodedWidth:im.width,decodedHeight:im.height,y,opaque,differences};
+		};
+		const css=getComputedStyle(p);
+		return {panel:{id:p.surface?.id,x:r.x,y:r.y,w:r.width,h:r.height,shadow:css.boxShadow,outline:css.outline,outlineOffset:css.outlineOffset,focus:document.activeElement===p,focusVisible:p.matches(':focus-visible'),buffer:check(p)},desktop:{x:dr.x,y:dr.y,w:dr.width,h:dr.height,buffer:check(d)},scale:devicePixelRatio};
+	})()`);
+	const start=await until('top panel and desktop',geometry,g=>g?.panel?.buffer?.opaque>0 && g.desktop.w===width,30000);
+	console.log('PANEL GEOMETRY',JSON.stringify(start));
+	const results=[];
+	const frame=()=>tab.eval('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))');
+	const capture=async name=>{
+		const geo=await geometry();
+		assert.ok(geo?.panel.buffer?.opaque>0,'painted top panel');
+		const panel=geo.panel;
+		const prefix=(baseline?'ref-':'fixed-')+label+'-'+name;
+		const actualName=prefix+'.png';
+		const controlName=prefix+'-no-outline.png';
+		await tab.shot(actualName);
+		const previous=await tab.eval(`(()=>{const c=[...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(c=>c.surface?.id===${panel.id});const old=[c.style.getPropertyValue('outline'),c.style.getPropertyPriority('outline')];c.style.setProperty('outline','none','important');return old;})()`);
+		try {
+			await frame();
+			await tab.shot(controlName);
+		} finally {
+			await tab.eval(`(()=>{const c=[...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(c=>c.surface?.id===${panel.id});if(c)c.style.setProperty('outline',...${JSON.stringify(previous)});return true;})()`);
+			await frame();
+		}
+		const actual=decodePng(await readFile(join(shots,actualName)));
+		const control=decodePng(await readFile(join(shots,controlName)));
+		assert.equal(actual.width,control.width);
+		assert.equal(actual.height,control.height);
+		assert.equal(actual.width,Math.round(width*dpr),'screenshot device width');
+		const edge=(panel.y+panel.h)*dpr;
+		const left=Math.max(0,Math.ceil(panel.x*dpr)), right=Math.min(actual.width,Math.floor((panel.x+panel.w)*dpr));
+		const rows=[];
+		for(let y=Math.floor(edge);y<Math.ceil(edge+4*dpr);y++){
+			let changed=0, lighter=0, white=0, maxRun=0,run=0;
+			for(let x=left;x<right;x++){
+				const at=(y*actual.width+x)*4;
+				const pix=actual.data.subarray(at,at+4), ref=control.data.subarray(at,at+4);
+				if(!pix.equals(ref)){
+					changed++;
+					const delta=pix[0]+pix[1]+pix[2]-ref[0]-ref[1]-ref[2];
+					if(delta>0)lighter++;
+					if(pix[0]>=245&&pix[1]>=245&&pix[2]>=245&&delta>0){white++;run++;maxRun=Math.max(maxRun,run);}
+					else run=0;
+				}else run=0;
+			}
+			rows.push({y,changed,lighter,white,maxRun});
+		}
+		const result={name,rows,panel:panel.buffer,desktop:geo.desktop.buffer,outline:panel.outline,outlineOffset:panel.outlineOffset,focus:panel.focus,focusVisible:panel.focusVisible};
+		results.push(result);console.log('PANEL ROW',JSON.stringify(result));
+	};
+	await capture('idle');
+	for(const x of [30,100,240,640,1100,1250]){
+		await tab.move(x,start.panel.h/2);await pause(100);await tab.move(x,start.panel.h+70);await pause(100);
+	}
+	await capture('hover');
+	await tab.click(45,start.panel.h/2);await pause(350);
+	await capture('menu-open');
+	// The CSS rule must not change DOM focus or GTK's own keyboard input.
+	// The focused temporary menu is not in the daemon's toplevel registry,
+	// but the Broadway wire still carries its key events.
+	const menuState=()=>tab.eval(`(()=>{const f=${sessionFrame}.contentWindow;return Object.values(f.surfaces).filter(s=>s?.isTemp&&s.visible&&s.height>100).map(s=>s.id);})()`);
+	const menus=await menuState();
+	assert.ok(menus.length>0,'real GTK panel menu opened');
+	assert.equal((await geometry()).panel.focus,true,'panel canvas owns keyboard for its menu');
+	await tab.eval(`(()=>{const f=${sessionFrame}.contentWindow;window.__panelKeys=[];const send=f.sendInput;f.sendInput=function(cmd,args){if(cmd==='k'||cmd==='K')window.__panelKeys.push({cmd,args,focus:document.activeElement?.dataset?.gtkShell});return send.call(this,cmd,args);};return true;})()`);
+	await tab.key('Tab');
+	await tab.key('ArrowDown');
+	await tab.key('Escape');
+	const keys=await tab.eval('window.__panelKeys');
+	console.log('PANEL KEYBOARD',JSON.stringify({menus,after:await menuState(),keys}));
+	for(const keyval of [65289,65364,65307])for(const cmd of ['k','K']) {
+		assert.ok(keys.some(k=>k.cmd===cmd && k.args[0]===keyval && k.focus==='panel'),'panel forwarded '+cmd+' '+keyval);
+	}
+	await until('GTK panel menu closed by Escape',menuState,m=>m.length===0,5000);
+	await tab.click(width-50,height/2);await pause(250);
+	await capture('menu-closed');
+	const spawned=await sessionEval("return s.spawn(['thunar']);");
+	const win=await waitWindow('native-thunar',w=>w.title.includes('Thunar'),'Thunar for move',60000);
+	const dom=await domWindow(win.id);
+	const from={x:dom.outer.x+60,y:dom.outer.y+15};
+	await tab.drag(from,{x:from.x+140,y:start.panel.h+16});
+	await pause(300);await capture('window-moved');
+	await tab.key('F10',1);await pause(350);await capture('maximized');
+	await sessionEval(`return s.kill(${spawned.pid},9);`);
+	await pause(300);await capture('window-closed');
+	const changed=results.reduce((n,r)=>n+r.rows.reduce((sum,row)=>sum+row.changed,0),0);
+	console.log('PANEL SUMMARY',JSON.stringify({label,changed,results,errors,failures:await hostFailures()}));
+	assert.ok(results.every(r=>r.panel.differences===0 && r.desktop?.differences===0),'opaque backing buffer matches canvas at panel boundary');
+	assert.deepEqual(await hostFailures(),[]);
+	assert.deepEqual(errors,[]);
+	if(baseline){
+		console.log('BASELINE outline pixel differences',changed,label);
+		return;
+	}
+	assert.equal(changed,0,'no browser outline pixels below the panel (exact RGBA)');
+	pass('panel bottom strip '+label);
+};
+
 try {
 	await mkdir(shots, {recursive: true});
 	if(process.env.VIBEOS_WM_BROWSER === 'firefox'){
@@ -664,7 +1013,9 @@ try {
 				return firefox.send('browsingContext.setViewport', {context:firefox.context,viewport:{width:params.width,height:params.height},devicePixelRatio:1});
 			},
 		});
+		await firefox.send('browsingContext.setViewport', {context:firefox.context,viewport:{width,height},devicePixelRatio:dpr});
 		await firefox.send('browsingContext.activate', {context:firefox.context});
+		if(oldFullscreen)await firefox.send('script.addPreloadScript',{functionDeclaration:seedOldFullscreen});
 		await firefox.send('browsingContext.navigate', {context:firefox.context,url:origin,wait:'complete'});
 	}else{
 		await startChromium();
@@ -675,19 +1026,15 @@ try {
 			if(message.method === 'Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
 		});
 		await tab.send('Page.enable');
+		await tab.send('Page.bringToFront');
 		await tab.send('Runtime.enable');
-		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: dpr, mobile: false});
+		if(oldFullscreen)await tab.send('Page.addScriptToEvaluateOnNewDocument',{source:'('+seedOldFullscreen+')()'});
 		await tab.send('Page.navigate', {url: origin});
 	}
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")', 'native shell takeover and boot screen removal', 180000);
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
-	if(process.env.VIBEOS_CYCLE_ONLY !== '1'){
-		// The module has already loaded its preference; apply through the settings UI.
-		await tab.eval("window.vibeosApps.open('settings')");
-		await tab.until('!!document.querySelector(".vo-window[data-app-id=settings]")','fullscreen preference settings');
-		await tab.eval(`(()=>{const w=document.querySelector('.vo-window[data-app-id=settings]');const toggle=[...w.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode'))?.querySelector('input');if(toggle?.checked)toggle.click();w.querySelector('.vo-window-close').click();})()`);
-	}
 	if(firefox)await firefox.focusContent();
 	else await tab.click(width-30,height/2);
 	assert.equal(await tab.eval('document.hasFocus()'), true, 'browser content has real keyboard focus');
@@ -696,7 +1043,18 @@ try {
 	// fresh stores, so the run does not depend on an earlier one
 	for(const db of ['vibeos-session-home'])await tab.eval(`new Promise((resolve) => { const r = indexedDB.deleteDatabase(${JSON.stringify(db)}); r.onsuccess = r.onerror = r.onblocked = () => resolve(true); })`);
 
-	if(process.env.VIBEOS_PLACEMENT_ONLY === '1'){
+	if(process.env.VIBEOS_REQUIRE_DISPLAY_WORKER === '1') {
+		assert.equal(await sessionEval('return !!f.contentWindow.vibeosDisplay && !f.contentWindow.vibeosDaemon;'), true, 'the Worker renderer, not the page fallback');
+		assert.ok((await frameLog()).includes('vibeos-host: raw Broadway buffers enabled'), 'raw Broadway diff mode');
+	}
+
+	if(process.env.VIBEOS_PANEL_LINE === '1'){
+		await testPanelLine();
+	}else if(process.env.VIBEOS_PANEL_DRAG === '1'){
+		await testPanelDrag();
+	}else if(process.env.VIBEOS_LIVE_TERMINAL === '1'){
+		await testLiveTerminal();
+	}else if(process.env.VIBEOS_PLACEMENT_ONLY === '1'){
 		await testPlacement();
 		assert.deepEqual(await hostFailures(), [], 'session host failures');
 		assert.deepEqual(errors, [], 'uncaught errors on the page');
@@ -846,7 +1204,7 @@ try {
 	const taskbarItem = {x: panel.x + 200, y: panel.y + Math.round(panel.height / 2)};
 	await tab.click(taskbarItem.x, taskbarItem.y);
 	const restored = await until('the native tasklist to restore Thunar', () => domWindow(thunar.id), (d) => !d.hidden && d.active && d.focused, 10000);
-	const focusedInGtk = await tab.eval(`(() => { const f = document.querySelector('iframe.vo-native-session-frame').contentWindow; return JSON.parse(f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json())).find(t => t.id === ${thunar.id}).focused; })()`);
+	const focusedInGtk = (await nativeToplevels()).find(t => t.id === thunar.id).focused;
 	assert.equal(focusedInGtk, true, 'broadwayd focuses the restored window');
 	pass(`the vibeOS minimize button hid Thunar's window; its button in the native tasklist (page ${taskbarItem.x},${taskbarItem.y}) restored it at (${restored.outer.x},${restored.outer.y}), active, with the keyboard focus in vibeOS and in broadwayd`);
 

@@ -63,6 +63,7 @@ enum {
 	VIBE_ENOSYS = 52,
 	VIBE_ENOTDIR = 54,
 	VIBE_ENOTEMPTY = 55,
+	VIBE_ENOTSUP = 58,
 	VIBE_EPERM = 63,
 	VIBE_EROFS = 69,
 	VIBE_EXDEV = 75
@@ -139,6 +140,7 @@ VIBE_EXPORT int vibe_fs_pwrite(int fd, const void *buf, int n, int64_t offset);
 VIBE_EXPORT int64_t vibe_fs_lseek(int fd, int64_t offset, int whence);
 VIBE_EXPORT int vibe_fs_truncate(const char *path, int64_t length);
 VIBE_EXPORT int vibe_fs_ftruncate(int fd, int64_t length);
+VIBE_EXPORT int vibe_fs_stat_mount(const char *path, int follow, VibeAttr *out);
 VIBE_EXPORT int vibe_fs_stat(const char *path, VibeAttr *out);
 VIBE_EXPORT int vibe_fs_lstat(const char *path, VibeAttr *out);
 VIBE_EXPORT int vibe_fs_fstat(int fd, VibeAttr *out);
@@ -146,6 +148,7 @@ VIBE_EXPORT int vibe_fs_mkdir(const char *path, unsigned mode);
 VIBE_EXPORT int vibe_fs_rmdir(const char *path);
 VIBE_EXPORT int vibe_fs_unlink(const char *path);
 VIBE_EXPORT int vibe_fs_rename(const char *from, const char *to);
+VIBE_EXPORT int vibe_fs_rename_noreplace(const char *from,const char *to);
 VIBE_EXPORT int vibe_fs_symlink(const char *target, const char *path);
 VIBE_EXPORT int vibe_fs_chmod(const char *path, unsigned mode);
 

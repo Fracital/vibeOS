@@ -273,7 +273,7 @@ anything from these trees.
 
 | Path | Content |
 | --- | --- |
-| `/proc/PID/stat`, `cmdline`, `comm`, `status`, `exe`, `loginuid` | every process of the kernel and, inside vibeOS, every process of the vibeOS kernel (dsh, node, host commands; `window.vibeosNativeHost.processes ()`), in one pid space. With `?wm=1` the window manager on the vibeOS page is a process named `xfwm4` with a pid of its own and no `exe`. For a process of this kernel, `stat` has `utime` (the clock ticks its threads ran, see below), `vsize` (its heap limit) and `rss` (its wasm memory now, in 65536 byte pages, the page size wasm programs get from `getpagesize ()`), and `status` has `VmSize` and `VmRSS`; the other processes have zeros there. |
+| `/proc/PID/stat`, `cmdline`, `comm`, `status`, `exe`, `loginuid` | every session and Dusk process in one pid space. `stat` includes measured guest execution/service ticks, waited-child ticks, nice and priority, live assigned thread count, start ticks, and declared WASM heap limit and current memory where observable. Use `procAvailable` to distinguish unavailable browser metrics from real zero; see below. |
 | `/proc/stat` | the `cpu` line in clock ticks (100 a second): `user` is the CPU time of every process of this kernel, the ones that ended included, `idle` the rest of uptime times the processors; one `cpuN` line per processor with an equal share (a browser does not say which core ran a Worker); `btime`, `processes`, `procs_running` |
 | `/proc/self` | a link to the caller's pid; Emscripten's own `/proc/self/fd` (the descriptors only the process knows) is mounted again at `/proc/PID/fd` |
 | `/proc/uptime` | seconds since the vibeOS page loaded (the top window's `performance.timeOrigin`) |
@@ -285,19 +285,39 @@ anything from these trees.
 | `/sys/class/drm/card0/device/modalias` | the GPU: `of:NgpuTwebglC` and the browser's WebGL renderer (`RENDERER` in Firefox, `WEBGL_debug_renderer_info` in Chromium); empty without WebGL |
 | `/sys/devices/virtual/dmi/id/{product_name,product_version,sys_vendor}` | the browser, its version and vendor |
 
-The CPU time of a process is measured in the process
-(`proc/vibeos-cpu.c`): a browser has no CPU clock of a Worker, and every
-thread of a process blocks in `emscripten_futex_wait ()` (musl's mutexes
-and condition variables, `poll ()`, the kernel replies), so every link of
-the session wraps that function (`-Wl,--wrap=emscripten_futex_wait`) and
-adds each stretch a thread spends outside it to `vibeos_cpu_busy_us` in
-`vibeos-proc.c`. The inbox message tells the kernel where that counter is,
-and `ProcFs` reads it from the process's memory with `Atomics.load`. Not
-measured: a thread before its first wait, the process's runtime thread
-(the worker's own thread, which idles in the browser's event loop rather
-than in a futex wait, so its stretches would count idle time), the
-JavaScript of a process's worker, the page (broadwayd, the bus, the window manager) and the vibeOS
-kernel's processes, which count as idle.
+Process accounting uses 100 clock ticks per second. No browser API exposes
+a Worker's host OS CPU clock or private virtual address space. Native
+WASM user ticks measure time between completed futex waits on the
+application's threads, via `proc/vibeos-cpu.c`; they exclude the main
+runtime thread, time before the first wait, and the currently unfinished
+interval. Dusk user ticks measure synchronous worker task execution
+intervals, with synchronous IPC waits excluded. They do not include every
+async continuation. System ticks measure synchronous guest kernel service
+intervals, not host kernel-mode CPU time. All such measurements are
+elapsed-time proxies and may include browser scheduling delays.
+
+Native child ticks accumulate when the parent consumes a child status
+with waitpid; Dusk uses its child-exit accounting. Exec retains the
+previous image's accumulated user ticks. Thread counts refer to the
+runtime thread and assigned WASM pthreads, not unused worker pool slots.
+WASM vsize is the declared linear-memory limit, not a host virtual
+address space; RSS is current linear memory in 65536-byte pages. The
+browser does not provide per-process JS vsize/RSS. For unobservable
+fields, numeric stat slots remain zero for compatibility, but
+`procAvailable(path, field, callerPid)` is false; clients must not
+interpret those zero slots as measurements. Native callers use
+`vibeos_proc_available`, and Dusk uses `vibe.proc.available`.
+
+`setpriority` and `getpriority` are supported for guest process, process
+group and user selectors. Nice is inherited, clamped to [-20, 19], and
+an ordinary guest cannot decrease its nice value (EACCES). Nice weights
+queued cooperative guest kernel service requests; it cannot preempt a
+busy browser Worker or change host OS thread priorities. For Dusk IPC,
+`vibe.proc.setpriority` accepts `{pid, nice, which?}` and returns 0 or
+an errno error. `vibe.proc.getpriority` accepts `{pid, which?}` and
+returns the signed nice value. PID 0 selects the calling process.
+The session kernel's lower-level getPriority returns nice+20 to avoid
+ambiguity with negative errno values.
 
 `kill ()` of a pid that `/proc` lists as a vibeOS kernel process goes to
 that kernel (`system.hostSignal`, `window.vibeosNativeHost.signal ()`,
@@ -693,11 +713,19 @@ try was a new process with its own worker, pthread pool and compile of
 | `processes ()` | the live processes: `{ pid, ppid, pgid, sid, name, argv, display }` |
 | `kill (pid, signal)` | `signal` a number or a name (`'TERM'`, `'SIGINT'`); `pid < -1` a process group |
 | `onExit (cb)` | `cb ({ pid, name, code, signal })` for every process that ends; returns the remover. The same detail is the window event `vibeos-session-exit` |
-| `fs (op, path, data)` | the kernel file system: `read` (bytes), `text`, `write`, `append` (string or bytes, creates parent directories), `list`, `stat`, `exists`, `mkdir`, `unlink`, `rmdir`, `rename` (`data` is the new path) |
+| `fs (op, path, data)` | the kernel file system: `read` (bytes), `text`, `write`, `append` (string or bytes, creates parent directories), `list`, `lstat` (never follows the final symlink), `stat` (legacy no-follow unless `data.follow` is true), `exists`, `mkdir`, `unlink`, `rmdir`, `rename` (`data` is the new path) |
 | `xfconfQuery (args)` | runs `xfconf-query args` as a process; `{ code, stdout, stderr }` |
 | `kernel`, `services`, `lines` | the `ProcKernel`, the session's service pids, the log |
 
 Query parameters:
+
+The outer desktop's `?native-kernel=1` enables the extended native window
+identity and foreground command routing without selecting an application
+port. An explicit `native-*=1` port selection also enables these helpers;
+`native-kernel=0` overrides that selection for the helpers. No native
+application port is enabled by default. File and process ABI compatibility
+operations remain available to callers, and block devices only exist when
+an explicit registry supplies them.
 
 - `?apps=a,b:arg` starts programs once the session is up (arguments after
   `:`).

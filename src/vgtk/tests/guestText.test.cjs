@@ -1,6 +1,22 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {mirrorGuestFontTree,gtkTextFontOptions}=require('../../../.parity/vgtk-tests/theme/guestText.js');
+const {mirrorGuestFontTree,gtkTextFontOptions,GuestPageText}=require('../../../.parity/vgtk-tests/theme/guestText.js');
+
+test('Pango layout uses owning theme scope and leaves the global context unchanged',()=>{
+	const calls=[];const module={ccall(name,result,types,args){calls.push([name,args]);return 1;}};
+	const global=gtkTextFontOptions('Sans 10',96,'en',1,1,'hintslight','none');
+	const scoped=gtkTextFontOptions('DejaVu Sans 9',96,'en',-1,-1);
+	const service=new GuestPageText(module,global);
+	const parent={dataset:{vgtkThemeScope:'vgtk-process-1'},parentElement:null};
+	const node={dataset:{},classList:{contains:()=>false},parentElement:parent};
+	service.setScopeOptions('vgtk-process-1',scoped);
+	assert.deepEqual(service.fontOptions(node),scoped);
+	assert.deepEqual(service.fontOptions(),global);
+	service.createLayout({direction:1},node).dispose();
+	assert.deepEqual(calls.find(([name])=>name==='vgtk_text_new')[1].slice(1),['DejaVu Sans 9','en',1,96,0,0,2,0]);
+	service.removeScopeOptions('vgtk-process-1');assert.deepEqual(service.fontOptions(node),global);
+	service.dispose();
+});
 test('mirror actual guest font tree, preserve symlinks and omit missing optional roots',async()=>{
 	const dirs=new Set(),files=new Map(),links=new Map();
 	const entries={'/etc/fonts':{mode:0o40755},'/etc/fonts/fonts.conf':{mode:0o100644},'/etc/fonts/alias':{mode:0o120777,target:'fonts.conf'}};

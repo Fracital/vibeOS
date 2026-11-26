@@ -18,8 +18,9 @@ export class GtkSpinButton extends GtkWidget {
 		this.element.classList.add('horizontal');
 		this.input = document.createElement('input');
 		this.input.className = 'g-entry';
-		this.input.style.flex = '1 1 0px';
-		this.input.style.minWidth = '0';
+		this.input.style.flex = '1 1 auto';
+		this.input.style.appearance='none';
+		this.input.style.minWidth = '30px';
 		this.input.setAttribute('role', 'spinbutton');
 		this.input.inputMode = 'decimal';
 		this.down = this.makeButton('decrease', '-', 'step-backward');
@@ -83,6 +84,7 @@ export class GtkSpinButton extends GtkWidget {
 		const limit=(v:number)=>Math.max(-1e7,Math.min(1e7,v)).toFixed(digits).length;
 		this.input.size=Math.max(1,limit(lower),limit(upper));
 		this.input.style.width='max(30px,'+this.input.size+'ch)';
+		this.input.style.minWidth=this.input.style.width;
 		this.input.setAttribute('aria-valuenow', String(value));
 		this.input.setAttribute('aria-valuemin', String(lower));
 		this.input.setAttribute('aria-valuemax', String(upper));

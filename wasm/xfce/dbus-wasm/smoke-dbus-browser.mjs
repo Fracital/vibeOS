@@ -20,6 +20,7 @@ const work = resolve(here, '../../../.parity/dbus-wasm');
 const www = join(work, 'www');
 const chrome = process.env.VIBEOS_CHROME ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
 const cdpPort = Number(process.env.DBUS_CDP_PORT ?? 9413);
+const busMode = process.argv.includes('--wasm') ? 'wasm' : 'js';
 const keep = process.argv.includes('--keep');
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const types = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.wasm': 'application/wasm' };
@@ -82,7 +83,7 @@ class CDP {
 }
 
 async function runPhase(cdp, url, phase, printed) {
-	await cdp.send('Page.navigate', { url: `${url}?phase=${phase}` });
+	await cdp.send('Page.navigate', { url: `${url}?phase=${phase}&bus=${busMode}` });
 	const end = Date.now() + 180000;
 	for (;;) {
 		await pause(250);

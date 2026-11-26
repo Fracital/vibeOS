@@ -129,10 +129,13 @@ A native custom override with Ctrl+Alt+B bound to xfce-open --launch WebBrowser 
 | Alt+Tab | Host may intercept | Host may intercept | Chromium requests Keyboard Lock; Firefox has no API |
 | Alt+F4 | Host/browser may close window | Host/browser may close window | Chromium lock may help; Firefox cannot lock |
 | Ctrl+W, Ctrl+T, Ctrl+N, Ctrl+Tab | Browser-reserved | Browser-reserved | Chromium lock may help; Firefox cannot lock |
+| Escape | Delivered to the focused app | Delivered to the focused app | Firefox reserves Escape to exit DOM fullscreen before delivery; Keyboard Lock is unavailable |
 | F11 | Browser fullscreen control | Browser fullscreen control | DOM fullscreen is distinct |
 | Super chords | Host may intercept | Host may intercept | Keyboard Lock cannot guarantee interception of an OS grab |
 | Ctrl+Alt+Delete | OS-reserved on Windows | OS-reserved on Windows | Secure attention sequence cannot be captured |
 | Print / hardware XF86 keys | Host may intercept or omit event | Host may intercept or omit event | No guarantee; physical hardware not measured |
+
+Fullscreen desktop mode is opt-in (new preference key); the first interaction of a fresh or default-on legacy profile never enters it.
 
 Ctrl+Alt+Backtick is verified with trusted browser automation on Linux. Physical keyboard delivery on GNOME, KDE, Xfce, Windows and macOS remains to be tested.
 

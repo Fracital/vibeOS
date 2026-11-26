@@ -8,7 +8,7 @@
 // fail closed.
 import { createHash } from 'node:crypto';
 
-export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v1';
+export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v5-foreground-transport';
 const expectedSha256 = '20da7079d741ed990b736e0bc4fa5451b6e2af5aeced596a1788008d548020be';
 const original =
 	'  const persistent = ((options == null ? void 0 : options.fs) ?? "tfs") === "memory" ? createMemoryBackend() : await createTfsBackend();';
@@ -30,7 +30,52 @@ export const patchDuskBackend = (source) => {
 		!after.includes('const engineHolder = { engine: null };')
 	)
 		throw Error('Dusk bootRepl context changed; refusing to patch the persistent mount.');
-	const patched = source.slice(0, index) + replacement + source.slice(index + original.length);
+	let patched = source.slice(0, index) + replacement + source.slice(index + original.length);
+	// Dusk 1.0.1 resolves aliases and shell wrappers before allocating
+	// its process record. Record the declared executable runtime there,
+	// not from the name displayed by ps. SpiderMonkey's JS engine being
+	// wasm does not make a JavaScript guest command a wasm program.
+	const replace = (before, after, count = 1) => {
+		if(patched.split(before).length - 1 !== count)throw Error('Dusk process runtime anchor changed: ' + before);
+		patched = patched.split(before).join(after);
+	};
+	replace('    __publicField(this, "processes", /* @__PURE__ */ new Map());',
+		'    __publicField(this, "processes", /* @__PURE__ */ new Map());\n    this.binaryRuntimes = new Map();\n    this.spawnNice = new Map();\n    this.exitedAccounting = new Map();');
+	replace('  registerBinary(name, jsSource) {',
+		'  runtimeForBinary(name) {\n    return this.binaryRuntimes.get(this.resolveAlias(name, []).cmd) || "js";\n  }\n  setBinaryRuntime(name, runtime) {\n    if (runtime !== "js" && runtime !== "wasm") throw Error("invalid process runtime");\n    this.binaryRuntimes.set(name, runtime);\n  }\n  registerBinary(name, jsSource) {');
+	replace('  const lengthBuffer = new SharedArrayBuffer(4);', '  const lengthBuffer = new SharedArrayBuffer(4);\n  const accountingBuffer = nativeTransport ? new SharedArrayBuffer(24) : null;\n  const accountingWords = accountingBuffer ? new BigUint64Array(accountingBuffer) : null;\n  let accounted = 0, accountingEnded = false;\n  const accounting = () => {\n    if (!accountingWords) return undefined;\n    if(accountingEnded)return Math.floor(accounted);\n    for(let i=0;i<4;i++){const seq=Atomics.load(accountingWords,0);if(seq&1n)continue;const total=Number(Atomics.load(accountingWords,1)),start=Number(Atomics.load(accountingWords,2));if(seq!==Atomics.load(accountingWords,0))continue;accounted=Math.max(accounted,total+(start?Math.max(0,(performance.timeOrigin+performance.now())*1000-start):0));break;}\n    return Math.floor(accounted);\n  };');
+	replace('worker.postMessage({ lengthBuffer, valueBuffer, pid, ...init }, transfer);','worker.postMessage({ lengthBuffer, valueBuffer, pid, accountingBuffer, ...init }, transfer);');
+	replace('    worker.terminate();\n    exitResolve(exitCode);','    accounting();\n    accountingEnded=true;\n    worker.terminate();\n    exitResolve(exitCode);');
+	replace('    pid,\n    run: (js) => new Promise','    pid, accounting,\n    run: (js) => new Promise');
+	replace('  _emitChildExit(rec, code) {\n    const parent = this.processes.get(rec.ppid);','  _emitChildExit(rec, code) {\n    const parent = this.processes.get(rec.ppid);\n    const own={userMicros:rec.engine?.accounting?.(),systemMicros:rec.systemMicros??0,childUserMicros:rec.childUserMicros??0,childSystemMicros:rec.childSystemMicros??0,childUserUnknown:!!rec.childUserUnknown}; this.exitedAccounting.set(rec.pid,own); if(this.exitedAccounting.size>1024)this.exitedAccounting.delete(this.exitedAccounting.keys().next().value); if(parent){parent.childUserUnknown ||= own.userMicros==null || own.childUserUnknown; parent.childUserMicros=(parent.childUserMicros??0)+(own.userMicros??0)+own.childUserMicros;parent.childSystemMicros=(parent.childSystemMicros??0)+own.systemMicros+own.childSystemMicros; }');
+	replace('      execPath: r.execPath,','      execPath: r.execPath,\n      runtime: r.runtime, nice: r.nice ?? 0, threadCount: r.engine ? 1 : undefined, userMicros: r.engine?.accounting?.(), systemMicros: r.systemMicros, childUserMicros: r.childUserUnknown ? undefined : (r.childUserMicros ?? 0), childUserUnknown: !!r.childUserUnknown, childSystemMicros: r.childSystemMicros ?? 0,');
+	replace('const pid = this.nextPid++;\n    const stdinBytes', 'const pid = this.nextPid++;\n    const inheritedNice = this.spawnNice.get(pid); this.spawnNice.delete(pid);\n    const stdinBytes');
+	replace('ppid: parentPid2,\n        pgid:', 'ppid: parentPid2, nice: inheritedNice ?? this.processes.get(parentPid2)?.nice ?? 0,\n        pgid:');
+	replace('ppid: parentPid,\n      pgid:', 'ppid: parentPid, nice: this.spawnNice.get(pid) ?? this.processes.get(parentPid)?.nice ?? 0,\n      pgid:', 2);
+	// The regular spawn consumes its reservation before its first await.
+	replace('const record = {\n      pid,\n      ppid: parentPid, nice: this.spawnNice.get(pid)', 'const record = {\n      pid,\n      ppid: parentPid, nice: inheritedNice');
+	replace('ppid: parentPid,\n              pgid:', 'ppid: parentPid, nice: this.processes.get(parentPid)?.nice ?? 0,\n              pgid:');
+
+	replace('execPath: cmd,','execPath: cmd, runtime: this.runtimeForBinary(cmd),',3);
+	replace('execPath: "/bin/node",\n      env,','execPath: "/bin/node", runtime: "js",\n      env,');
+	replace('execPath: "/bin/node",\n              env,','execPath: "/bin/node", runtime: "js",\n              env,');
+	replace('    this.registerLazyBinary("/bin/python", loadPython);',
+		'    this.registerLazyBinary("/bin/python", loadPython);\n    this.setBinaryRuntime("/bin/python", "wasm");\n    this.setBinaryRuntime("/bin/python3", "wasm");');
+	replace('    for (const [name, src] of Object.entries(BUILTIN_BINARIES)) {',
+		'    for (const name of ["/bin/dpm", "/bin/npm", "/bin/pnpm", "/bin/npx", "/bin/dpx"]) this.setBinaryRuntime(name, "wasm");\n    for (const [name, src] of Object.entries(BUILTIN_BINARIES)) {');
+	// The memory backend's namespace is synchronous; check and rename in
+	// the same invocation, never across an await in the layout adapter.
+	replace('    rename: async (from, to) => {\n      vfs.rename(from, to);', '    renameNoReplace: async (from, to) => {\n      if (vfs.exists(to)) throw errWithCode("EEXIST: " + to, "EEXIST");\n      if (!vfs.stat(dirname(norm(to))).isDirectory) throw errWithCode("ENOTDIR: " + to, "ENOTDIR");\n      vfs.rename(from, to);\n      emit({ type: "rename", path: to, previousPath: from });\n    },\n    rename: async (from, to) => {\n      vfs.rename(from, to);');
+	replace('    mkdir: async (path, opts) => {\n      vfs.mkdir(path, opts);', '    mkdir: async (path, opts) => {\n      if (!opts?.recursive) {\n        if (vfs.exists(path)) throw errWithCode("EEXIST: " + path, "EEXIST");\n        if (!vfs.stat(dirname(norm(path))).isDirectory) throw errWithCode("ENOTDIR: " + path, "ENOTDIR");\n      }\n      vfs.mkdir(path, opts);');
+	replace('    async rename(from, to, caller) {\n      const f = norm(from);', '    async renameNoReplace(from, to, caller) {\n      const f = norm(from), t = norm(to);\n      const fm = pickMount(f), tm = pickMount(t);\n      if ((fm?.prefix ?? "") !== (tm?.prefix ?? "")) throw exdev(from, to);\n      if (fm) {\n        if (!fm.backend.renameNoReplace) throw errWithCode("ENOSYS: renameNoReplace", "ENOSYS");\n        return withPersistentEventMount(fm, () => fm.backend.renameNoReplace(pathForMount(f, fm), pathForMount(t, fm), caller));\n      }\n      return ephemeral.renameNoReplace(f, t, caller);\n    },\n    async rename(from, to, caller) {\n      const f = norm(from);');
+	replace('  async spawn(cmd, args = [], options = {}) {\n    var _a, _b;', '  async spawn(cmd, args = [], options = {}) {\n    var _a, _b;\n    const invokedArgv0 = options.argv0 ?? cmd;');
+	replace('streamingHostBinary({\n        args,', 'streamingHostBinary({\n        pid, callerPid: parentPid2, argv0: invokedArgv0,\n        args,');
+
+	replace('        stdin,\n        stdout: (chunk) => trackHostWrite(writeStdout(chunk)),\n        stderr: (chunk) => trackHostWrite(writeStderr(chunk))',
+		'        tty: options._vibeForeground?.tty,\n        stdin: options._vibeForeground?.stdin ?? stdin,\n        stdout: (chunk) => trackHostWrite(options._vibeForeground ? options._vibeForeground.stdout(chunk) : writeStdout(chunk)),\n        stderr: (chunk) => trackHostWrite(options._vibeForeground ? options._vibeForeground.stderr(chunk) : writeStderr(chunk))');
+
+	replace('      "proc.readStdin": (_m, send) => {\n        const chunk = stdinBuffer.shift();', '      "proc.readStdin": (_m, send) => {\n        if (_m.max === 0) return send({ value: [] });\n        const chunk = stdinBuffer.shift();', 2);
+
 	if (patched.length > 25 * 1024 * 1024 || patched === source)
 		throw Error('Patched Dusk bundle failed safety checks.');
 	return { patched, upstreamSha256: expectedSha256, patchedSha256: sha256(patched) };

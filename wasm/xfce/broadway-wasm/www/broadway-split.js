@@ -127,6 +127,18 @@ function closeStreams(client) {
 	});
 }
 
+// The hidden session frame and the HTML desktop share the page's store.
+function selectionConnection(client) {
+	if(client.selection)return client.selection;
+	try {
+		const host = window.parent.vibeosClipboardHost;
+		if(host)client.selection = host.connect((message)=>client.worker.postMessage(message));
+	} catch {
+		// Standalone demo pages have no desktop clipboard service.
+	}
+	return client.selection;
+}
+
 function onClientMessage(client, msg) {
 	switch(msg.type) {
 	case 'log':
@@ -163,7 +175,19 @@ function onClientMessage(client, msg) {
 	case 'shmforget':
 		if(surfaces.get(msg.name)?.client === client)surfaces.delete(msg.name);
 		break;
+	case 'selection-claim':
+	case 'selection-release':
+	case 'selection-convert':
+	case 'selection-reply': {
+		const selection = selectionConnection(client);
+		if(selection)selection.receive(msg);
+		else if(msg.type === 'selection-convert')client.worker.postMessage({
+			type: 'selection-result', request: msg.request, data: null
+		});
+		break;
+	}
 	case 'exit':
+		client.selection?.close();
 		record(`vibeos-host: client ${client.name} exited`);
 		closeStreams(client);
 		forgetClient(client);
@@ -193,7 +217,8 @@ function spawn(name, args, options = {}) {
 	const query = new URLSearchParams(location.search);
 	const env = {};
 	if(query.has('gdk_debug'))env.GDK_DEBUG = query.get('gdk_debug');
-	client.worker.postMessage(options.init ? { ...options.init, env: { ...env, ...options.init.env } } : { args: ['--name', name, ...args], env });
+	const init = options.init ? { ...options.init, env: { ...env, ...options.init.env } } : { args: ['--name', name, ...args], env };
+	client.worker.postMessage(init, init.kernelPort ? [init.kernelPort] : []);
 	return client;
 }
 

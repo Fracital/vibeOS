@@ -628,6 +628,18 @@ static int stat_path(const char *path, int follow, VibeAttr *out) {
 	return 0;
 }
 
+VIBE_EXPORT int vibe_fs_stat_mount(const char *path, int follow, VibeAttr *out) {
+	Node node;
+	int id, r;
+	lazy_start();
+	r = walk_path(path, follow, &node);
+	if (r < 0) return r;
+	id = vk_under(node.path, VIBE_HOME) ? 1 : vk_under(node.path, VIBE_TMP) ? 2 : 0;
+	*out = node.attr;
+	node_free(&node);
+	return id;
+}
+
 VIBE_EXPORT int vibe_fs_stat(const char *path, VibeAttr *out) { return stat_path(path, 1, out); }
 VIBE_EXPORT int vibe_fs_lstat(const char *path, VibeAttr *out) { return stat_path(path, 0, out); }
 
@@ -722,7 +734,7 @@ static int remove_entry(const char *path, int op) {
 VIBE_EXPORT int vibe_fs_unlink(const char *path) { return remove_entry(path, VK_OP_UNLINK); }
 VIBE_EXPORT int vibe_fs_rmdir(const char *path) { return remove_entry(path, VK_OP_RMDIR); }
 
-VIBE_EXPORT int vibe_fs_rename(const char *from, const char *to) {
+static int rename_path(const char *from, const char *to, int no_replace) {
 	Node odir, ndir;
 	char *oname = 0, *nname = 0;
 	VkBuf a = {0};
@@ -751,6 +763,7 @@ VIBE_EXPORT int vibe_fs_rename(const char *from, const char *to) {
 		arg_str(&a, "oname", oname);
 		arg_num(&a, "ndir", ndir.attr.ino);
 		arg_str(&a, "nname", nname);
+		arg_num(&a,"noReplace",no_replace);
 		args_end(&a);
 		r = send_json(VK_OP_RENAME, 0, 0, &a, &res);
 		vk_buf_free(&a);
@@ -762,6 +775,9 @@ VIBE_EXPORT int vibe_fs_rename(const char *from, const char *to) {
 	free(nname);
 	return r;
 }
+
+VIBE_EXPORT int vibe_fs_rename(const char *from,const char *to) {return rename_path(from,to,0);}
+VIBE_EXPORT int vibe_fs_rename_noreplace(const char *from,const char *to) {return rename_path(from,to,1);}
 
 VIBE_EXPORT int vibe_fs_readlink(const char *path, char *buf, int cap) {
 	Node node;
