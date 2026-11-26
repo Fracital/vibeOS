@@ -140,7 +140,7 @@ export class GtkToolButton extends GtkToolItem {
 	private toolbar?:GtkToolbar;
 	private managedIcon?:GtkImage;
 	private directIcon?:GtkWidget;
-	private directStyle?:{flex:string;alignSelf:string};
+	private directStyle?:{flex:string;alignSelf:string;height:string};
 	constructor(icon?:GtkWidget,label?:string);
 	constructor(properties?:WidgetProperties);
 	constructor(arg:GtkWidget|WidgetProperties={},label=''){
@@ -167,39 +167,48 @@ export class GtkToolButton extends GtkToolItem {
 		this.directIcon=undefined;this.directStyle=undefined;
 		const child=this.button.getChild();if(child)this.button.remove(child);
 		for(const widget of this.content.getChildren())this.content.remove(widget);
-		this.button.element.style.display='';this.button.element.style.flexDirection='';this.button.element.style.alignItems='';
+		this.button.element.style.display='';this.button.element.style.flexDirection='';this.button.element.style.alignItems='';this.content.element.style.justifyContent='';this.content.element.style.flex='';
 	}
 	private refresh():void{
 		if(!this.content)return;
 		this.unmountContents();
-		const style=this.toolbar?.getProperty<string>('toolbar-style')??'both';
+		let style=this.toolbar?.getProperty<string>('toolbar-style')??'both';
 		const horizontal=this.toolbar?.getProperty('orientation')!=='vertical';
 		const label=this.labelWidget??this.defaultLabel;
 		this.defaultLabel.setText(this.getLabel());
 		const hasLabel=!!this.labelWidget||!!this.getLabel(),hasIcon=!!this.icon;
 		// gtk_tool_button_construct_contents: missing icon/text falls back
 		// to the available content. BOTH_HORIZ only shows important labels.
-		const showIcon=hasIcon&&(style!=='text'||!hasLabel);
-		const showLabel=hasLabel&&(style==='text'||style==='both'||style==='both-horiz'&&(!horizontal||!!this.getProperty('is-important'))||!hasIcon);
+		if(style!=='text'&&!hasIcon)style='text';
+		else if(style==='text'&&!hasLabel&&hasIcon)style='icons';
+		const showIcon=hasIcon&&style!=='text';
+		const showLabel=style==='text'||style==='both'||style==='both-horiz'&&(!horizontal||!!this.getProperty('is-important'));
 		this.content.setProperty('orientation',style==='both'?'vertical':'horizontal');
 		if(showIcon&&this.icon&&this.managedIcon===this.icon&&this.toolbar)this.icon.setProperty('pixel-size',this.toolbar.getIconSizePixels());
 		// gtk_tool_button_construct_contents: ICONS adds the image directly
 		// to GtkButton, centered in the cross axis and filling its height.
 		if(showIcon&&!showLabel&&this.icon){
 			const icon=this.icon;this.directIcon=icon;
-			const {flex,alignSelf}=icon.element.style;
-			this.directStyle={flex,alignSelf};
+			const {flex,alignSelf,height}=icon.element.style;
+			this.directStyle={flex,alignSelf,height};
 			Object.assign(this.button.element.style,{display:'flex',flexDirection:'column',alignItems:'center'});
 			Object.assign(icon.element.style,{flex:'1 1 auto',alignSelf:'center'});
-			this.button.add(icon);icon.show();
+			if(style==='both-horiz'){
+				// GTK uses a horizontal GtkBox even when no label is requested.
+				this.content.packStart(icon,false,true);this.content.element.style.justifyContent='center';
+				this.content.element.style.flex='1 1 auto';
+				Object.assign(icon.element.style,{flex:'0 0 auto',alignSelf:'stretch',height:'auto'});
+				this.button.add(this.content);
+			}else this.button.add(icon);
+			icon.show();
 		}else{
 			if(showIcon&&this.icon){this.content.packStart(this.icon,false,true);this.icon.show();}
 			if(showLabel){this.content.packStart(label,false,true);label.show();}
 			this.button.add(this.content);
 		}
 		this.content.element.style.gap='var(--vgtk-toolbutton-icon-spacing, 3px)';
-		this.button.element.classList.toggle('image-button',showIcon);
-		this.button.element.classList.toggle('text-button',showLabel);
+		this.button.element.classList.toggle('image-button',style!=='text');
+		this.button.element.classList.toggle('text-button',style!=='icons');
 		this.button.setProperty('relief',this.toolbar?.getReliefStyle()??'none');
 	}
 	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='label'||name==='is-important')this.refresh();}

@@ -596,7 +596,7 @@ try {
 	let toolClicks=0;tool.connect('clicked',()=>toolClicks++);tool.element.querySelector('button').click();assert(toolClicks===1,'toolbutton clicked signal');
 	nativeToolbar.destroy();
 	// Actual Adwaita toolbar CSS metrics and cascade from gtk-contained.css.
-	const toolbarTheme=await new ThemeEngine({readText:async()=>'toolbar {padding:4px 3px 3px 4px;} button {min-height:24px;min-width:24px;padding:4px 5px;border:1px solid transparent;} entry {min-height:32px;padding:0 8px;border:1px solid #cdc7c2;} toolbar:not(.inline-toolbar):not(.osd) > *:not(.toggle):not(.popup) > * {margin-right:1px;margin-bottom:1px;} toolbar.inline-toolbar > * > * {margin:0;}',resolveUrl:async p=>p}).compile('/toolbar.css','toolbar-fixture');
+	const toolbarTheme=await new ThemeEngine({readText:async()=>'toolbar {padding:4px 3px 3px 4px;} button {min-height:24px;min-width:24px;padding:4px 5px;border:1px solid transparent;} button.image-button.text-button {padding-left:8px;padding-right:8px;} entry {min-height:32px;padding:0 8px;border:1px solid #cdc7c2;} toolbar:not(.inline-toolbar):not(.osd) > *:not(.toggle):not(.popup) > * {margin-right:1px;margin-bottom:1px;} toolbar.inline-toolbar > * > * {margin:0;}',resolveUrl:async p=>p}).compile('/toolbar.css','toolbar-fixture');
 	const toolbarStyle=document.createElement('style');toolbarStyle.textContent=toolbarTheme.css;document.head.append(toolbarStyle);
 	const exactToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons','icon-size':'large-toolbar'});exactToolbar.element.classList.add('toolbar-fixture');
 	exactToolbar.element.style.width='633px';root.append(exactToolbar.element);
@@ -633,6 +633,15 @@ try {
 	assert(alignmentChild.getPreferredWidth().natural===168&&alignmentChild.getPreferredWidth().minimum===168,'native search entry requisition 150+16+2');
 	assert(rect(alignment).width===347&&rect(alignment).height===34&&rect(alignmentChild).width===239,'native GtkToolItem border and scaled search allocation');
 	assert(Math.abs(rect(alignmentChild).right-rect(alignment).right)<.01,'GtkAlignment xalign=1');
+	// Frozen GTK toolbar allocation: BOTH_HORIZ, one visible icon button.
+	alignmentToolbar.setStyle('both-horiz');probeButtons[1].hide();
+	alignmentToolbar.element.style.width='400px';alignmentToolbar.element.style.boxSizing='border-box';
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+	const frozenButton=probeButtons[0].element.querySelector('button');
+	assert(frozenButton.classList.contains('image-button')&&frozenButton.classList.contains('text-button')&&!frozenButton.textContent,'BOTH_HORIZ has both style classes without an unimportant label');
+	assert(rect(probeButtons[0]).width===43&&rect(alignment).width===346&&rect(alignmentChild).width===239,'BOTH_HORIZ 400px toolbar matches traced GTK requisitions '+[rect(probeButtons[0]).width,rect(alignment).width,rect(alignmentChild).width]);
+	const frozenIcon=probeIcons[0].element.getBoundingClientRect(),frozenButtonRect=frozenButton.getBoundingClientRect();
+	assert(probeIcons[0].element.parentElement.classList.contains('g-box')&&frozenIcon.width===16&&frozenIcon.height===27&&frozenIcon.left-frozenButtonRect.left===13,'BOTH_HORIZ icon uses GTK box and centered 16x27 allocation');
 	alignmentChild.setText('long value that must not affect the entry request');assert(alignmentChild.getPreferredWidth().natural===168,'entry requisition independent of text');
 	alignmentChild.setSizeRequest(200,-1);assert(alignmentChild.getPreferredWidth().natural===200,'entry explicit outer minimum request');
 	alignmentToolbar.destroy();toolbarStyle.remove();
