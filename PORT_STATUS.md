@@ -70,3 +70,33 @@ outside the window. No CSS change or comparison mask. Match backgrounds
 and compare like-for-like composited captures, keeping raw client
 backing evidence separately. Relayed to coordinator and vgtk/Thunar
 owners. Exact report .parity/rebased-placement/thunar-oracle-composition.json.
+
+## Matched viewport and panel endpoint captures
+
+Firefox Thunar tip32 screen dimensions were 1162x931 and 2324x1862,
+where the frozen captures were 1024x768 and 2048x1536. Chromium
+dimensions matched. The Firefox wallpaper mismatch is therefore not a
+like-for-like comparison; no desktop wallpaper change is justified.
+The smoke records viewport before and after focus, reapplies the
+requested viewport if needed, checks physical PNG dimensions and backing
+sizes, and waits for two identical full viewport RGBA buffers one second
+apart at a stable dock endpoint. No masks or pixel tolerance.
+
+Frozen native dock autohide varies between runs: hidden geometry was
+(487,869,306,49) with a separate (487,797,306,3) reveal strip; fresh
+Firefox runs also remained shown at (487,751,306,49) after pointer leave.
+A trusted pointer hover at the dock edge matched the shown endpoint
+on both sides for the eight default-placement comparisons. Frozen
+and candidate window bounds and panel backing geometry matched 8/8.
+Full viewport RGBA mismatching pixel counts, C1/C2/F1/F2:
+- Appfinder: 0/137/44/0.
+- Mousepad: 37/63430/44/0.
+All window frame/client pixels match 8/8, including Firefox 2x.
+All differences except C2 Mousepad are clock pixels; that cell also
+has 63293 differing pixels below the window, not explained by panel
+rectangle differences. This is not full viewport parity in all cells.
+Earlier F1 Appfinder 20031 dock/shadow pixels no longer differ at the
+matched endpoint. Evidence: .parity/rebased-settled-fresh/unmasked-rgba-report.json.
+The original hidden-only run was incomplete. Neither panel configuration
+nor production compositor code was modified. Actual native WASM apps
+were exercised, not the separate JS application-port candidates.
