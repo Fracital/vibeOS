@@ -786,11 +786,11 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 34 | `already_migrated` | not done |  |
-| 43 | `mark_migrated` | not done |  |
-| 60 | `get_full_workarea_geom` | not done |  |
-| 80 | `get_icon_view_geometry` | not done |  |
-| 107 | `xfdesktop_icon_positions_try_migrate` | not done |  |
+| 34 | `already_migrated` | done | icon-position-store.ts: alreadyMigrated |
+| 43 | `mark_migrated` | done | icon-position-store.ts: markMigrated |
+| 60 | `get_full_workarea_geom` | done | icon-position-store.ts: getFullWorkareaGeom |
+| 80 | `get_icon_view_geometry` | not done | gridGeometryForMetrics accepts style metrics; worker wiring pending |
+| 107 | `xfdesktop_icon_positions_try_migrate` | not done | icon-position-store.ts: tryMigrateIconPositions; worker call and guest RC locale cases pending |
 
 ## src/xfdesktop-icon-view-holder.c (14 functions)
 
@@ -1027,8 +1027,8 @@ No switch may suppress the wasm program before the real gates pass.
 | 5191 | `xfdesktop_icon_view_set_gravity` | not done |  |
 | 5206 | `xfdesktop_icon_view_set_show_tooltips` | not done |  |
 | 5220 | `xfdesktop_icon_view_get_tooltip_icon_size` | not done |  |
-| 5236 | `find_slot_for_coords` | not done |  |
-| 5245 | `xfdesktop_icon_view_grid_geometry_for_metrics` | not done |  |
+| 5236 | `find_slot_for_coords` | done | icon-view.ts: findSlotForCoords |
+| 5245 | `xfdesktop_icon_view_grid_geometry_for_metrics` | not done | icon-view.ts: gridGeometryForMetrics; live style metrics pending |
 
 ## src/xfdesktop-icon.c (16 functions)
 

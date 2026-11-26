@@ -170,3 +170,31 @@ export class XfdesktopIconView {
 		};
 	}
 }
+
+// find_slot_for_coords and grid_geometry_for_metrics, used only for
+// migrating the pre-4.19 screen-wide position files.
+interface Workarea { x: number; y: number; width: number; height: number }
+
+function findSlotForCoords(grid: GridParams, x: number, y: number): Slot {
+	return {
+		row: Math.trunc((y - grid.ymargin) / (grid.slotSize + grid.yspacing)) || 0,
+		col: Math.trunc((x - grid.xmargin) / (grid.slotSize + grid.xspacing)) || 0,
+	};
+}
+
+export function gridGeometryForMetrics(total: Workarea, monitor: Workarea, slotSize: number): { first: Slot; last: Slot } | null {
+	const grid = buildGridParams(total.width, total.height, slotSize);
+	if (!grid) return null;
+	const xleftoff = monitor.x === total.x ? grid.xmargin : 0;
+	const ytopoff = monitor.y === total.y ? grid.ymargin : 0;
+	const first = findSlotForCoords(grid, monitor.x + xleftoff, monitor.y + ytopoff);
+	const xrightoff = monitor.x + monitor.width === total.x + total.width ? grid.xmargin : 0;
+	const ybottomoff = monitor.y + monitor.height === total.y + total.height ? grid.ymargin : 0;
+	const last = findSlotForCoords(grid,
+		Math.trunc(monitor.x + monitor.width - xrightoff - slotSize + 1),
+		Math.trunc(monitor.y + monitor.height - ybottomoff - slotSize + 1));
+	if (first.row < 0 || first.row >= grid.nrows || first.col < 0 || first.col >= grid.ncols
+		|| last.row < 0 || last.row >= grid.nrows || last.col < 0 || last.col >= grid.ncols
+		|| first.row > last.row || first.col > last.col) return null;
+	return { first, last };
+}

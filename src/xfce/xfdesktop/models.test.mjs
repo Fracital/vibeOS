@@ -6,7 +6,7 @@ import { ImageStyle, CyclePeriod, ColorStyle } from './backdrop/types.ts';
 import { XfdesktopBackdropCycler } from './backdrop/xfdesktop-backdrop-cycler.ts';
 import { createGradient, loaderClosed, loaderSizePrepared } from './backdrop/xfdesktop-backdrop-renderer.ts';
 import { buildPropertyPrefix, createBackdrop } from './backdrop/xfdesktop-backdrop-manager.ts';
-import { buildGridParams, Gravity, XfdesktopIconView } from './icon-view.ts';
+import { buildGridParams, gridGeometryForMetrics, Gravity, XfdesktopIconView } from './icon-view.ts';
 import { XfdesktopFileIconModelFilter } from './file-icons/xfdesktop-file-icon-model-filter.ts';
 
 test('backdrop prefix respects single workspace and first monitor spanning', () => {
@@ -391,7 +391,7 @@ test('window icons reflect minimized windows, workspace and monitor, and restore
 });
 
 import { loadIconPositions, saveIconPositions } from './icon-position-yaml.ts';
-import { IconPositionStore } from './icon-position-store.ts';
+import { IconPositionStore, getFullWorkareaGeom, tryMigrateIconPositions } from './icon-position-store.ts';
 import { readFileSync } from 'node:fs';
 
 test('upstream YAML fixture and emitted indentless sequence round trip', () => {
@@ -879,4 +879,44 @@ test('icon grid releases a slot without disturbing another occupant and can rest
 	assert.equal(b.placed, false);
 	view.placeItems([a, b]);
 	assert.deepEqual([a.row, a.col, b.row, b.col], [0, 0, 1, 1]);
+});
+
+test('legacy icon migration picks newer 4.18 filename and translates only its monitor slots', async () => {
+	const left = { x: 0, y: 0, width: 208, height: 216 };
+	const right = { x: 208, y: 0, width: 208, height: 216 };
+	const workareas = [left, right];
+	assert.deepEqual(getFullWorkareaGeom(workareas), { x: 0, y: 0, width: 416, height: 216 });
+	assert.equal(getFullWorkareaGeom([]), null);
+	assert.deepEqual(gridGeometryForMetrics(getFullWorkareaGeom(workareas), right, 100), { first: {row: 0, col: 2}, last: {row: 1, col: 3} });
+	const files = new Map([
+		['/config/xfce4/desktop/icons.screen0-416x216.rc', [5, '[older]\nrow=0\ncol=2\n']],
+		['/etc/xdg/xfce4/desktop/icons.screen0-400x200.rc', [6, '[left]\nrow=0\ncol=1\n[File [name]]\nrow=1\ncol=3\n[missing]\nrow=0\n']],
+	]);
+	let reads = 0;
+	const fs = {
+		stat: async path => {
+			const file = files.get(path);
+			if (!file) throw Object.assign(Error('missing'), { code: 'ENOENT' });
+			return { mtime: file[0], directory: false };
+		},
+		readFile: async path => { reads++; return new TextEncoder().encode(files.get(path)[1]); },
+	};
+	let migrated = [];
+	const channel = { getCached: () => migrated, setProperty: async (key, ids) => {
+		assert.equal(key, '/desktop-icons/file-icons/migrated-4.19');
+		migrated = ids;
+	} };
+	const dirs = ['/config', '/etc/xdg'];
+	const cfg = await tryMigrateIconPositions(fs, channel, dirs, 'right', right, workareas, PositionLevel.Secondary, 100);
+	assert.deepEqual([...cfg.iconPositions], [['File [name]', { row: 1, col: 1, lastSeen: 0n }]]);
+	assert.deepEqual(migrated, ['right']);
+	assert.equal(await tryMigrateIconPositions(fs, channel, dirs, 'right', right, workareas, PositionLevel.Secondary, 100), null);
+	assert.equal(reads, 1);
+	const cfgLeft = await tryMigrateIconPositions(fs, channel, dirs, 'left', left, workareas, PositionLevel.Primary, 100);
+	assert.deepEqual([...cfgLeft.iconPositions], [['left', { row: 0, col: 1, lastSeen: 0n }]]);
+	assert.deepEqual(migrated, ['right', 'left']);
+	files.clear();
+	files.set('/config/xfce4/desktop/icons.screen.latest.rc', [1, '[out]\nrow=9\ncol=9\n']);
+	assert.equal(await tryMigrateIconPositions(fs, channel, dirs, 'empty', left, workareas, PositionLevel.Primary, 100), null);
+	assert.deepEqual(migrated, ['right', 'left']);
 });
