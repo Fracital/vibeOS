@@ -389,3 +389,63 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   smoke harness continued after assertion failures; its exit 0 is not
   a pass. Relayed to coordinator for foreground shell/native PTY owners.
   No owner files changed, no provider bypass. Exact parity remains open.
+
+### 08:29Z foreground status and first-map follow-up
+- ac47f50: shared shellExitStatus decoder for final POSIX waitpid
+  statuses; WEXITSTATUS for normal termination, 128+WTERMSIG for signals.
+  Stops/continued and invalid statuses are rejected. Native PTY API
+  continues to return raw statuses. script's child wait now uses the
+  same decoder. All 256 normal values, signals and actual isolated Linux
+  waitpid results pass.
+- Shell owner delta (no owner worktree mutation):
+  .parity/held-shell-wait-status.patch
+  SHA256 73007c96c4a7ac4099c59ecde2522e63faabc87b771e427743d2a402c095e52c
+  applies to dsh-readline 285feba; copy src/dom/waitStatus.ts from
+  ac47f50. Decodes only launchForeground's raw result in runChild.
+  Ten real job-control IPC/transport test groups pass, including
+  exit 1/127/255, signals, and unchanged nonforeground fallback.
+  Coordinator notified for owner integration.
+- a2faf14: install userland IPC on final engineFactory worker table
+  rather than buildFuncs table copied by Dusk. The native foreground
+  wrapper attaches tty operations to the final object. Old captured
+  table caused ENOSYS despite provider installed. Regression test
+  exercises Dusk spread and native wrapper order, per-PID scope and
+  PID0 exclusion. a116e76: fix mktemp test's flaky regex, which could
+  match literal prefix when random suffix was all lowercase; normalize
+  only exact template X-run. Full suite 1167 pass, 0 fail, 2 optional
+  skips; DOM tsc, git diff --check pass.
+- Private approved full build: dfa92d51 + held14-15-v2 + appfinder
+  snapshot + dsh-readline 576fb93 + held shell wait fix + xfwm-parity
+  placement 52de0af0beebd18b98ff23ac223cabefda0421a118313b33bec55379fa4f2218
+  and focus a56efe3ebc0577753aa8239c0016847bfb365d3d78d961373f008df84d9b95cd.
+  Composed source/tooling only; reconciled types.ts setSize signature
+  and startResize focus hunk against held version, no behavioral changes
+  to placement algorithm. Full tsc/build pass. Sequential fresh-origin
+  real native terminal Chromium/Firefox at 1x/2x, exact same 1280x800
+  CSS viewport and echo parity-ready; trusted titlebar focus,
+  vo-gtk-holder, no running animations and two identical app crops.
+  All 4 geometries now EXACT: x234 y144 813x513 CSS px, before x0 y27.
+  Real foreground status assertions 16/16: nice 0, mkfifo 1, setpriv 127,
+  invalid shred option 1. stty still unavailable in this pre-a2faf14
+  build; status now 1 rather than 256.
+- Unmasked frozen ref-aefc3ef RGBA (zero pass threshold):
+  Chromium1/Firefox1 terminal 3476/417069; viewport 8137/1024000.
+  Chromium2/Firefox2 terminal 11789/1668276; viewport 28209/4096000.
+  Every comparison fails; max delta 255. At both scales all differences
+  in terminal confined to three text rows. Outside three rows zero.
+  Frozen prompt dsh$ differs from intentional colored U+2B22 prompt
+  (dsh-readline owner decision); do not change prompt for pixel pass.
+  Independent region diagnostics, not normalized parity: translated
+  typed echo 0/0, output row 0/36, translated cursor 0/7 at 1x/2x.
+  Outside terminal 4661/16420 pixels confined to dock launcher icons
+  (reference terminal, drawer, globe; candidate blue generic gears).
+  Coordinator relayed to panel/appfinder owners. No masking or hardcoded
+  coordinates, no source changes in owner worktrees.
+- Approved final Chromium1 private rebuild with a2faf14: tsc/build
+  pass; foreground 0/1/127/1 still passes. stty size outputs "24 79",
+  speed outputs "38400", both status 0. sysctl hostname status 0.
+  script -q -e -c "echo recorded" returns 0 but the expected echo is
+  absent from parent transcript; script -q -e -c "exit 7" returns 0,
+  not 7. PTY IPC is now present but nested shell output/exit behavior
+  is not verified. Do not mark script recording complete. Need native
+  session/dsh nested argv and status trace before changing the decoder.
