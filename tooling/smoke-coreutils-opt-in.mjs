@@ -17,6 +17,8 @@ const root=resolve(process.argv[2]||'dist'), browserName=process.argv[3]||'chrom
 const kind='native';
 const mode=process.env.COREUTILS_MODE||'off';
 const landed=process.env.COREUTILS_LANDED==='1';
+const matchedDock=process.env.COREUTILS_MATCH_DOCK;
+assert.ok(!matchedDock||['shown','hidden','either'].includes(matchedDock));
 assert.ok(['on','off','master','ref'].includes(mode));
 const scale=Number(process.env.SCALE||1), port=Number(process.env.DEBUG_PORT||9816);
 assert.ok(port!==9357&&port!==4321);
@@ -115,19 +117,45 @@ try{
  const locate='(()=>{const w=[...document.querySelectorAll(".vo-window")].filter(w=>!w.hidden&&w.querySelector(".vo-gtk-holder")).at(-1);if(!w)return null;const r=w.getBoundingClientRect(),active=document.activeElement;return {x:r.x,y:r.y,width:r.width,height:r.height,focus:document.hasFocus(),owner:active?.className,inside:w.contains(active),animations:document.getAnimations().filter(a=>a.playState==="running").length+(document.querySelector("iframe.vo-native-session-frame")?.contentDocument?.getAnimations().filter(a=>a.playState==="running").length||0)};})()';
  const bounds=await wait(locate,'terminal bounds',15000);
  await tab.click(bounds.x+bounds.width/2,bounds.y+12);await pause(300);
- const t=Date.now();let previous=null,settled=null;
+ // f5ef5453 endpoint rule: actual panel geometry and physical backing.
+ // A native GLib timer slide is not a DOM animation. Settle the entire
+ // viewport, not just the terminal, when comparing a matched dock state.
+ const move=(x,y)=>ff?ff.move(x,y):tab.send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
+ const panels=async()=>tab.eval(`[...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].map(c=>{const r=c.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,backing:[c.width,c.height]}})`);
+ const endpoint=p=>{
+  const dock=p.filter(r=>r.y>400&&r.width>100);
+  if(!dock.length||!p.some(r=>r.y===0&&r.width===1280)||!p.every(r=>r.backing[0]===Math.round(r.width*scale)&&r.backing[1]===Math.round(r.height*scale)))return null;
+  return dock.every(r=>r.y>=797)?'hidden':dock.some(r=>r.y===751&&r.height===49)?'shown':null;
+ };
+ if(matchedDock){
+  // Park at an ordinary desktop coordinate, away from the terminal/dock.
+  // If reference/candidate needs the shown endpoint, reveal with real
+  // edge motion, park again, and verify it remains naturally shown.
+  await move(100,100);await pause(1500);
+  if(matchedDock==='shown'&&endpoint(await panels())!=='shown'){
+   await move(489,798);await pause(1500);await move(100,100);await pause(1500);
+  }
+  console.log('PARKED_DOCK',JSON.stringify({pointer:[100,100],endpoint:endpoint(await panels()),panels:await panels()}));
+ }
+ const t=Date.now();let previous=null,previousPanel=null,settled=null;
  for(let i=0;i<35;i++){
   const info=await tab.eval(locate);if(!info||!info.focus||!info.inside||info.animations){await pause(200);continue;}
+  const panel=matchedDock?await panels():null;
+  const dock=panel?endpoint(panel):null;
+  if(matchedDock&&(!dock||(matchedDock!=='either'&&dock!==matchedDock))){previous=null;previousPanel=null;await pause(500);continue;}
   await capture('sample');const data=readFileSync(outDir+'/'+browserName+'-'+kind+'-'+scale+'-sample.png');
   const png=decodePng(data);assert.deepEqual([png.width,png.height],[1280*scale,800*scale]);
   const crop=cropPng(data,info,scale);
-  if(previous&&crop.width===previous.width&&crop.height===previous.height&&crop.data.equals(previous.data)){settled={data,crop,info};break;}
-  previous=crop;await pause(200);
+  const sample=matchedDock?png:crop,panelKey=JSON.stringify(panel);
+  // Recheck panel geometry after screenshot; do not accept a slide.
+  if(matchedDock&&panelKey!==JSON.stringify(await panels())){previous=null;previousPanel=null;await pause(500);continue;}
+  if(previous&&sample.width===previous.width&&sample.height===previous.height&&sample.data.equals(previous.data)&&previousPanel===panelKey){settled={data,crop,info,...(matchedDock?{panel,dock,pointer:[100,100]}:{})};break;}
+  previous=sample;previousPanel=panelKey;await pause(matchedDock?1000:200);
  }
  if(!settled){console.log('SETTLE BLOCKED',JSON.stringify(await tab.eval(locate)));throw Error('settled focused terminal crop unavailable');}
  const prefix=outDir+'/'+browserName+'-'+kind+'-'+scale;
  writeFileSync(prefix+'-viewport.png',settled.data);writeFileSync(prefix+'-terminal.png',encodePng(settled.crop));
- console.log('SETTLED',JSON.stringify({...settled.info,ms:Date.now()-t}));
+ console.log('SETTLED',JSON.stringify({...settled.info,ms:Date.now()-t,...(matchedDock?{panel:settled.panel,dock:settled.dock,pointer:settled.pointer,settling:'full-viewport'}:{})}));
  console.log('TRANSCRIPT',JSON.stringify(await tab.eval(probe)));
  if(mode==='on'){
   await focus();
