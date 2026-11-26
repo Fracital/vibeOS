@@ -22,6 +22,7 @@ import {createWorkspaces, deleteWorkspace, getWorkspaces, insertWorkspace, moveI
 import {createSessionController} from './sessionActions';
 import {installWmHost} from './wmHost';
 import {keyboardGrabOwner} from './xfwmKeyboardGrab';
+import {constrainClientAxis,copyGeometryHints,type ClientGeometryHints} from './xfwmGeometry';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
 import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
@@ -134,14 +135,20 @@ const create = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: strin
 	return element;
 };
 
+// Hinted clients have their own minimum, which may be below the legacy
+// HTML frame floor (e.g. a four-column terminal).
+const hintedFrames = new WeakSet<HTMLElement>();
 const positionInsideDesktop = (element: HTMLElement, width: number, height: number, x: number, y: number, fitInside = false) => {
 	const leftMargin = workarea.left;
 	const rightBoundary = window.innerWidth - workarea.right;
-	const desktopWidth = Math.max(120, rightBoundary - leftMargin);
+	const hinted = hintedFrames.has(element);
+	const minWidth = hinted ? 1 : 120;
+	const minHeight = hinted ? 1 : titlebarHeight();
+	const desktopWidth = Math.max(minWidth, rightBoundary - leftMargin);
 	const panelInset = workarea.top + workarea.bottom;
 	const desktopHeight = window.innerHeight;
-	const safeWidth = Math.min(Math.max(120, width), desktopWidth);
-	const safeHeight = Math.min(Math.max(titlebarHeight(), height), Math.max(titlebarHeight(), desktopHeight - panelInset));
+	const safeWidth = Math.min(Math.max(minWidth, width), desktopWidth);
+	const safeHeight = Math.min(Math.max(minHeight, height), Math.max(minHeight, desktopHeight - panelInset));
 	const topMargin = workarea.top;
 	const bottomBoundary = desktopHeight - workarea.bottom;
 	element.style.width = `${safeWidth}px`;
@@ -429,9 +436,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			.filter(node => node !== self && onCurrentWorkspace(node) && !node.classList.contains('vo-xfwm-fullscreen'))
 			.map(elementRect);
 	const openWindow = (spec: WindowSpec): DesktopWindow => {
-		const outerWidth = Math.max(spec.minWidth ?? 220, spec.width ?? 500);
+		const outerWidth = Math.max(spec.geometryHints ? 1 : spec.minWidth ?? 220, spec.width ?? 500);
 		// The original cwindow draws an extra 20px of frame beneath its height.
-		const outerHeight = Math.max((spec.minHeight ?? 100) + 20, (spec.height ?? 418) + 20);
+		const outerHeight = Math.max(spec.geometryHints ? 1 : (spec.minHeight ?? 100) + 20, (spec.height ?? 418) + 20);
 		const element = create('section', 'vo-window');
 		if(spec.chrome)element.classList.add('vo-window-chrome');
 		element.setAttribute('role', 'dialog');
@@ -498,11 +505,43 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						: xfwmPlace(width, height, area, otherWindowRects(element), {left: 0, top: spec.chrome ? 0 : titlebarHeight()});
 			return {x: spec.x ?? placed.x, y: spec.y ?? placed.y};
 		};
+		let geometryHints: ClientGeometryHints | undefined;
+		const setGeometryHints = (hints?: ClientGeometryHints): void => {
+			geometryHints = hints && copyGeometryHints(hints);
+			if(geometryHints)hintedFrames.add(element);
+			else hintedFrames.delete(element);
+			element.style.minWidth = geometryHints ? '1px' : '';
+			element.style.minHeight = geometryHints ? '1px' : '';
+		};
+		const frameExtents = () => ({
+			width: Math.max(0,element.offsetWidth - content.offsetWidth),
+			height: Math.max(0,element.offsetHeight - content.offsetHeight),
+		});
+		const constrainWidth = (width: number, limit = workareaRect().width): number => {
+			if(!geometryHints)return width;
+			const extents = frameExtents().width;
+			return constrainClientAxis(width - extents, geometryHints.baseWidth, geometryHints.minWidth,
+				geometryHints.widthInc, limit - extents) + extents;
+		};
+		const constrainHeight = (height: number, limit = workareaRect().height): number => {
+			if(!geometryHints)return height;
+			const extents = frameExtents().height;
+			return constrainClientAxis(height - extents, geometryHints.baseHeight, geometryHints.minHeight,
+				geometryHints.heightInc, limit - extents) + extents;
+		};
+		setGeometryHints(spec.geometryHints);
 		const {x: initialX, y: initialY} = placeInitial(outerWidth, outerHeight);
 
 		// a new window always opens fully inside the workarea (AGENTS.md); the
 		// partial off-screen allowance in positionInsideDesktop is for dragging
 		positionInsideDesktop(element, outerWidth, outerHeight, initialX, initialY, true);
+		if(geometryHints){
+			// The native host follows with the final initial requisition;
+			// constrain the provisional map too, using the actual frame extents.
+			const width = constrainWidth(outerWidth), height = constrainHeight(outerHeight);
+			const at = placeInitial(width,height);
+			positionInsideDesktop(element,width,height,at.x,at.y,true);
+		}
 		let maximized = false;
 		let minimized = false;
 		let alwaysOnTop = false;
@@ -726,6 +765,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const outline = (): HTMLElement => {
 			const box = create('div', 'vo-xfwm-outline');
 			box.setAttribute('aria-hidden', 'true');
+			if(geometryHints)hintedFrames.add(box);
 			Object.assign(box.style, {left: element.style.left, top: element.style.top, width: element.style.width, height: element.style.height});
 			windowsLayer.append(box);
 			return box;
@@ -820,8 +860,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				// border so the opposite edge stays put and the window keeps fitting the desktop.
 				const maxWidth = fromLeft ? left + width - workarea.left : fromRight ? window.innerWidth - workarea.right - left : window.innerWidth;
 				const maxHeight = fromTop ? top + height - workarea.top : window.innerHeight - workarea.bottom - top;
-				const newWidth = Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), Math.max(width, maxWidth));
-				const newHeight = Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), Math.max(height, maxHeight));
+				const newWidth = geometryHints
+					? (fromLeft || fromRight ? constrainWidth(desiredWidth,Math.max(width,maxWidth)) : width)
+					: Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), Math.max(width, maxWidth));
+				const newHeight = geometryHints
+					? (fromTop || fromBottom ? constrainHeight(desiredHeight,Math.max(height,maxHeight)) : height)
+					: Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), Math.max(height, maxHeight));
 				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, fromTop ? top + height - newHeight : top);
 			};
 			const stop = () => {
@@ -885,8 +929,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					docklike?.refreshWindow(dockHandle);
 				}
 			},
+			setGeometryHints,
 			setSize(width, height, options) {
 				if(maximized || closed)return;
+				width = constrainWidth(width);
+				height = constrainHeight(height);
 				// GTK's initial configure can include an explicit client position
 				// (PPosition), including CENTER and CENTER_ON_PARENT requests.
 				// Honor it before smart placement, using the actual decoration
@@ -907,6 +954,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			},
 			setBounds(left, top, width, height) {
 				if(maximized || closed)return;
+				if(width !== element.offsetWidth)width = constrainWidth(width);
+				if(height !== element.offsetHeight)height = constrainHeight(height);
 				positionInsideDesktop(element, width, height, left, top, true);
 			},
 			setTransientFor(parent) {
@@ -950,6 +999,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				apply: ({left, top, width, height}) => positionInsideDesktop(element, width, height, left, top),
 				minWidth: spec.minWidth ?? 220,
 				minHeight: (spec.minHeight ?? 100) + 20,
+				constrainWidth: geometryHints ? width => constrainWidth(width) : undefined,
+				constrainHeight: geometryHints ? height => constrainHeight(height) : undefined,
+				widthInc: geometryHints?.widthInc,
+				heightInc: geometryHints?.heightInc,
 				finish: () => focus(),
 			}, mode);
 		};
