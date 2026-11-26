@@ -1,4 +1,5 @@
 import { installThunarApplicationCss } from './thunar-application-css';
+import { packThunarSidepane } from './thunar-sidepane-layout';
 // Thunar 4.21.7 c5787ce8, thunar/thunar-window.c, thunar-location-entry.c,
 // thunar-shortcuts-view.c and thunar-statusbar.c. GPL-2.0-or-later.
 // Shared-resource multi-tab window. GTK packed shortcut renderers, toolbar
@@ -66,7 +67,9 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	col.packStart({kind:'text',textColumn:0,visibleColumn:3,ellipsize:'end'},true);
 	tree.appendColumn(col);
 	tree.setSelectionFunc(path=>shortcutRows[path[0]]?.uri!=null);
-	side.add(tree);pane.pack1(side,false,false);
+	side.add(tree);
+	const sidepaneBox=new GtkBox({orientation:'vertical',spacing:0,visible:true});
+	packThunarSidepane(pane,sidepaneBox,side);
 	const content=new GtkBox({orientation:'vertical',visible:true,hexpand:true,vexpand:true});
 	const notebook=new GtkNotebook({visible:true,hexpand:true,vexpand:true,'show-tabs':false});
 	let activeId:number|null=null,applyingTabs=false;
