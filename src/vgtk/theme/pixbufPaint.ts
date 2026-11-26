@@ -214,8 +214,13 @@ class PixbufPainter{
 			error:rgb(style.getPropertyValue('--vgtk-color-error_color'))?.color??[203,0,0] as RGB}:undefined;
 		const image=node as HTMLImageElement,px=(v:string)=>parseFloat(v)||0;
 		const left=rect.left+px(style.borderLeftWidth)+px(style.paddingLeft)+x,top=rect.top+px(style.borderTopWidth)+px(style.paddingTop)+y;
-		if(!p||(!bg&&!palette)||e.symbolic&&!palette||!simple(style)||style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||!Number.isInteger(left*scale)||!Number.isInteger(top*scale)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight){restore(node,e);return;}
-		const key=JSON.stringify([e.url,bg,palette,rect.x,rect.y,rect.width,rect.height,scale,x,y]);
+		const integral=Number.isInteger(left*scale)&&Number.isInteger(top*scale);
+		// gtk_icon_info_load_symbolic_for_context resolves the palette
+		// before rendering, even if a fractional browser allocation prevents
+		// an exact opaque OVER. Never display raw palette-weight RGB there.
+		const backing=integral?bg:undefined;
+		if(!p||(!backing&&!palette)||e.symbolic&&!palette||!simple(style)||style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight){restore(node,e);return;}
+		const key=JSON.stringify([e.url,backing,palette,rect.x,rect.y,rect.width,rect.height,scale,x,y]);
 		if(e.key===key&&e.canvas?.isConnected&&e.canvas.parentElement===node.parentElement)return;
 		const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
 		canvas.width=p.width;canvas.height=p.height;
@@ -225,8 +230,8 @@ class PixbufPainter{
 		canvas.style.left=(left-base.left)+'px';canvas.style.top=(top-base.top)+'px';
 		const colored=palette?colorSymbolicPixbuf(p,palette):p;
 		const context=canvas.getContext('2d',{alpha:true});if(!context){restore(node,e);return;}
-		context.putImageData(new ImageData(bg?compositePixbuf(colored,bg):new Uint8ClampedArray(colored.data),p.width,p.height),0,0);
-		node.setAttribute('data-vgtk-pixbuf-painted',bg?'opaque':'symbolic');e.key=key;
+		context.putImageData(new ImageData(backing?compositePixbuf(colored,backing):new Uint8ClampedArray(colored.data),p.width,p.height),0,0);
+		node.setAttribute('data-vgtk-pixbuf-painted',backing?'opaque':'symbolic');e.key=key;
 	}
 
 }

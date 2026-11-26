@@ -12,7 +12,7 @@ export class GtkStackSwitcher extends GtkBox{
 	private ids:number[]=[];
 	private switching=false;
 	constructor(properties:WidgetProperties={}){
-		super({orientation:'horizontal',...properties});this.element.classList.add('g-stackswitcher','linked');
+		super({orientation:'horizontal',...properties});this.element.classList.add('g-stackswitcher','stack-switcher','linked'); // gtk_stack_switcher_init style classes
 		if(properties.stack instanceof GtkStack)this.setStack(properties.stack);
 	}
 	setStack(stack?:GtkStack):void{

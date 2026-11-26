@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {scrollbarAllocation}=require('../../../.parity/vgtk-tests/widgets/scrollbar.js');
+const {scrollbarAllocation,scrollbarGadgetCrossAllocation}=require('../../../.parity/vgtk-tests/widgets/scrollbar.js');
 test('GtkRange allocation uses nonzero lower bound and integer page fraction',()=>{
  assert.deepEqual(scrollbarAllocation(10,110,20,30,200,24),{size:40,position:40});
  assert.deepEqual(scrollbarAllocation(10,110,20,90,200,24),{size:40,position:160});
@@ -21,4 +21,13 @@ test('GtkScrolledWindow content placement sets correct scrollbar side including 
   assert.equal(scrollbarPlacementSide('horizontal',corner),horizontal);
   assert.equal(scrollbarPlacementSide('horizontal',corner,true),horizontal);
  }
+});
+
+test('GTK slider margin-box travel is independent of transparent border overhang',()=>{
+ const top=scrollbarAllocation(0,41,24,0,458,46),bottom=scrollbarAllocation(0,41,24,17,458,46);
+ assert.deepEqual(top,{size:268,position:0});assert.deepEqual(bottom,{size:268,position:190});
+ // Adwaita: margin -1, transparent border 4 on either side.
+ assert.equal(top.size-2*(-1+4),262);
+ assert.deepEqual(scrollbarGadgetCrossAllocation(14,14),{size:14,position:0});
+ assert.deepEqual(scrollbarGadgetCrossAllocation(11,14),{size:14,position:-2});
 });

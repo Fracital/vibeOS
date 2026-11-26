@@ -54,3 +54,31 @@ test('directory listings and candidate checks coalesce across concurrent menu lo
  assert.equal(results.filter(Boolean).length,128);assert.ok([...paths.values()].every(n=>n===1));assert.ok(!paths.has('/icons/Tango/missing/apps'));assert.ok(stats<=68,`stats ${stats}`);assert.ok(reads<=5,`reads ${reads}`);
  lookup.dispose();
 });
+
+test('GThemedIcon names include the alternate symbolic form in GTK theme order',async()=>{
+ const files=new Map();
+ for(const theme of ['Tango','Adwaita','HighContrast'])files.set('/icons/'+theme+'/index.theme','[Icon Theme]\nDirectories=16x16/actions\n[16x16/actions]\nSize=16\nType=Fixed');
+ files.set('/icons/Tango/16x16/actions/regular-symbolic.symbolic.png','');
+ files.set('/icons/Adwaita/16x16/actions/regular.png','');
+ files.set('/icons/Adwaita/16x16/actions/insert-link-symbolic.symbolic.png','');
+ files.set('/icons/HighContrast/16x16/actions/insert-link.png','');
+ const icons=new GuestIconLookup({readDir:async p=>directory(files,p),readFile:async p=>{if(!files.has(p))throw Error('ENOENT');return new TextEncoder().encode(files.get(p));},stat:async p=>{if(!files.has(p))throw Error('ENOENT');return {directory:false};},openUrl:async p=>({url:p,releaseId:p}),releaseUrl:()=>{}},['/icons']);
+ assert.equal(await icons.lookup('insert-link',16),undefined);
+ const icon=await icons.lookup('insert-link',16,1,{gicon:true});assert.equal(icon.path,'/icons/Adwaita/16x16/actions/insert-link-symbolic.symbolic.png');assert.equal(icon.symbolic,true);
+ assert.equal((await icons.lookup('regular',16,1,{gicon:true})).path,'/icons/Tango/16x16/actions/regular-symbolic.symbolic.png');icons.dispose();
+});
+
+test('natural themed raster uses 1x directory size at 2x without FORCE_SIZE',async()=>{
+ const lookup=themeLookup([['48',48,'Fixed'],['22',22,'Threshold']]);
+ const a=await lookup.lookup('test',24,1,{natural:true});
+ const b=await lookup.lookup('test',24,2,{natural:true});
+ assert.deepEqual([a.path,a.surface,b.path,b.surface],['/icons/Tango/22/test.png',{scale:1,factor:1},'/icons/Tango/48/test.png',{scale:2,factor:44/48}]);
+ assert.equal((await lookup.lookup('test',24,2)).surface,undefined);
+ lookup.dispose();
+});
+test('natural scalable raster clamps to the directory size bounds',async()=>{
+ const lookup=themeLookup([['scalable',32,'Scalable',1,16,48]]);
+ assert.deepEqual((await lookup.lookup('test',24,1,{natural:true})).surface,{scale:1,factor:.75});
+ assert.deepEqual((await lookup.lookup('test',32,2,{natural:true})).surface,{scale:2,factor:1.5});
+ lookup.dispose();
+});

@@ -5,6 +5,7 @@ import { GObject } from '../object';
 import {allocateCellArea,type CellAreaRequest} from './cellAreaAllocation';
 import {measurePangoText,paintPangoText,clearPangoText} from '../theme/paintText';
 import { GtkWidget, type WidgetProperties } from './widget';
+import type {RequestedSize} from '../sizeRequest';
 import { GtkCellRendererToggle } from './cellRendererToggle';
 import { pangoMarkup } from './label';
 import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
@@ -17,7 +18,7 @@ export interface TreeCellRenderer {
 	iconColumn?:number; iconUrl?:string; size?:number;
 	visibleColumn?:number; activeColumn?:number; visible?:boolean;
 	xpad?:number; ypad?:number; xalign?:number; yalign?:number;
-	weight?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number;
+	weight?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number; singleParagraphMode?:boolean;
 	activatable?:boolean;
 }
 interface PackedCell {renderer:TreeCellRenderer;expand:boolean;end:boolean;id:number}
@@ -39,12 +40,18 @@ export class GtkTreeViewColumn extends GObject {
 		super({ title: '', textColumn: 0, visible: true, sortable: false, reorderable: false, expand: false, xalign: 0, headerAlignment: 0, xpad: 2, ypad: 2, iconXpad: 0, iconYpad: 0, ...properties });
 	}
 }
+// gtk_cell_renderer_text_get_size uses a gint y_offset (truncation),
+// relative to the integer cell area, not a fractional flex center.
+export function treeCellYOffset(areaHeight:number,rendererHeight:number,alignment=0.5):number{
+	return Math.max(0,Math.trunc((areaHeight-rendererHeight)*Math.max(0,Math.min(1,alignment))));
+}
 export class GtkTreeView extends GtkWidget {
 	private readonly table: HTMLTableElement;
 	private readonly head: HTMLTableSectionElement;
 	private readonly colgroup: HTMLTableColElement;
 	private readonly allocationObserver: ResizeObserver;
 	private requests: number[] = [];
+	private readonly themeChanged=()=>{this.measureColumns();this.allocateColumns();};
 	private packedRequests=new Map<GtkTreeViewColumn,Map<number,{minimum:number;natural:number}>>();
 	private requestedColumns: GtkTreeViewColumn[] = [];
 	private readonly body: HTMLTableSectionElement;
@@ -82,7 +89,9 @@ export class GtkTreeView extends GtkWidget {
 		this.table.style.borderSpacing='0';
 		this.head = this.table.createTHead();
 		this.allocationObserver.observe(this.head);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
 		this.body = this.table.createTBody();
+		this.allocationObserver.observe(this.body);
 		this.element.append(this.table);
 		this.element.tabIndex = 0;
 		this.element.setAttribute('role', 'treegrid');
@@ -158,7 +167,7 @@ export class GtkTreeView extends GtkWidget {
 	private schedule(): void {
 		if (this.queued || this.dead) return;
 		this.queued = true;
-		queueMicrotask(() => { this.queued = false; if (!this.dead) this.render(); });
+		queueMicrotask(() => { if(!this.queued)return;this.queued = false; if (!this.dead) this.render(); });
 	}
 	private render(): void {
 		if (this.editor) {
@@ -169,6 +178,7 @@ export class GtkTreeView extends GtkWidget {
 		const columns = this.columns.filter(column => column.getProperty('visible'));
 		this.requestedColumns=columns;
 		this.requests=[];this.packedRequests.clear();
+		if(!columns.length)this.publishWidthRequest();
 		this.colgroup.replaceChildren(...columns.map(()=>document.createElement('col')));
 		this.table.style.tableLayout='fixed';
 		this.head.hidden = !this.getProperty('headers-visible');
@@ -276,6 +286,7 @@ export class GtkTreeView extends GtkWidget {
 						}
 					}
 					const contents = document.createElement('div');
+					contents.dataset.vgtkTreeCellContents='';
 					contents.style.display = 'flex';
 					contents.style.alignItems = 'center';
 					contents.style.justifyContent = Number(column.getProperty('xalign')) >= 0.5 ? 'flex-end' : 'flex-start';
@@ -345,7 +356,8 @@ export class GtkTreeView extends GtkWidget {
 					if (markup !== undefined && markup >= 0) {
 						label.dataset.pangoMarkup=String(model.get(iter,markup)??'');
 						label.append(pangoMarkup(label.dataset.pangoMarkup,document));
-						label.style.whiteSpace='pre';
+						label.style.whiteSpace=column.getProperty('single-line-mode')?'nowrap':'pre';
+						if(column.getProperty('single-line-mode'))label.dataset.pangoSingleParagraph='';
 					}
 					else if(Number(column.getProperty('textColumn'))>=0) {
 						label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
@@ -355,9 +367,9 @@ export class GtkTreeView extends GtkWidget {
 						padText(label);
 						contents.append(label);
 						if(label.hasAttribute('data-pango-plain-text'))paintPangoText(label,{singleParagraph:true,
-							ellipsize:mode,naturalWidth:mode===0,
+							ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,
 							xalign:Number(column.getProperty('xalign'))||0});
-						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:false,ellipsize:mode,naturalWidth:mode===0,xalign:Number(column.getProperty('xalign'))||0});
+						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:label.hasAttribute('data-pango-single-paragraph'),ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,xalign:Number(column.getProperty('xalign'))||0});
 					}
 					const suffixColumn=column.getProperty<number|undefined>('suffixColumn');
 					if(suffixColumn!==undefined&&suffixColumn>=0){
@@ -421,6 +433,7 @@ export class GtkTreeView extends GtkWidget {
 			if(r.visible===false||r.visibleColumn!==undefined&&!model.get(iter,r.visibleColumn))continue;
 			const node=document.createElement(r.kind==='pixbuf'?'img':'span');
 			node.dataset.vgtkRendererSlot=String(id);
+			node.dataset.vgtkCellYalign=String(r.yalign??0.5);
 			node.dataset.vgtkRendererExpand=String(expand);
 			node.style.boxSizing='content-box';node.style.flex=expand?'1 1 auto':'0 0 auto';node.style.minWidth='0';
 			const px=Math.max(0,r.xpad??(r.kind==='text'?2:0)),py=Math.max(0,r.ypad??(r.kind==='text'?2:0));
@@ -436,11 +449,11 @@ export class GtkTreeView extends GtkWidget {
 				const mode=r.ellipsize==='start'?1:r.ellipsize==='middle'?2:r.ellipsize==='end'?3:0;
 				node.style.whiteSpace='nowrap';node.style.textAlign=(r.xalign??0)>=0.5?'right':'left';
 				if(r.weight!==undefined)node.style.fontWeight=String(r.weight);
-				if(r.markupColumn!==undefined){node.dataset.pangoMarkup=String(model.get(iter,r.markupColumn)??'');node.append(pangoMarkup(node.dataset.pangoMarkup,document));node.style.whiteSpace='pre';}
+				if(r.markupColumn!==undefined){node.dataset.pangoMarkup=String(model.get(iter,r.markupColumn)??'');node.append(pangoMarkup(node.dataset.pangoMarkup,document));node.style.whiteSpace=r.singleParagraphMode?'nowrap':'pre';if(r.singleParagraphMode)node.dataset.pangoSingleParagraph='';}
 				else{node.textContent=String(r.textColumn!==undefined?model.get(iter,r.textColumn)??'':r.text??'');node.dataset.pangoPlainText='';}
 				if(mode){node.dataset.ellipsizedText=String(mode);node.dataset.widthChars=String(r.widthChars??-1);node.style.overflow='hidden';node.style.textOverflow='ellipsis';}
 				if(node.hasAttribute('data-pango-plain-text'))paintPangoText(node,{singleParagraph:true,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
-				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:false,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
+				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:!!r.singleParagraphMode,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
 			}
 			if(r.activatable){node.style.cursor='pointer';node.onclick=event=>{event.stopPropagation();column.emit('renderer-activated',r,model.getPath(iter));};}
 			contents.append(node);
@@ -466,15 +479,16 @@ export class GtkTreeView extends GtkWidget {
 		for(const label of rendererNodes){
 			const markup=label.dataset.pangoMarkup!==undefined;
 			const value=label.dataset.pangoMarkup??label.textContent??'';
+			const singleParagraph=!markup||label.hasAttribute('data-pango-single-paragraph');
 			const ellipsize=Number(label.dataset.ellipsizedText??0);
 			const style=getComputedStyle(label);
 			const widthChars=Number(label.dataset.widthChars??-1);
-			const key=JSON.stringify([value,markup,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
+			const key=JSON.stringify([value,markup,singleParagraph,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
 			let request=widths.get(key);
 			if(!request){
 				try{
-					const minimum=measurePangoText(value,{markup,singleParagraph:!markup,ellipsize,widthChars},label);
-					const natural=ellipsize||widthChars>0?measurePangoText(value,{markup,singleParagraph:!markup,width:-1},label):minimum;
+					const minimum=measurePangoText(value,{markup,singleParagraph,ellipsize,widthChars},label);
+					const natural=ellipsize||widthChars>0?measurePangoText(value,{markup,singleParagraph,width:-1},label):minimum;
 					if(minimum&&natural){request={minimum:minimum.logical.width,natural:Math.max(minimum.logical.width,natural.logical.width)};widths.set(key,request);}
 				}catch(error){if(!markup)throw error;/* Invalid markup retains semantic fallback. */}
 			}
@@ -565,9 +579,24 @@ export class GtkTreeView extends GtkWidget {
 				let width=fixed>0?fixed:Math.ceil(cells[i].getBoundingClientRect().width);
 				if(min>=0)width=Math.max(width,min);
 				if(max>=0)width=Math.min(width,max);
-				return Math.max(1,width);
+				return Math.max(0,width);
 			});
 		}finally{probe.remove();}
+		this.publishWidthRequest();
+	}
+	// gtk_tree_view_get_preferred_width: both sizes are the sum of visible
+	// column requests, never the widths assigned by size_allocate_columns.
+	private publishWidthRequest():void{
+		const width=String(this.requests.reduce((sum,value)=>sum+value,0));
+		if(this.element.dataset.vgtkTreeWidthRequest!==width){
+			this.element.dataset.vgtkTreeWidthRequest=width;
+			this.queueResize();
+		}
+	}
+	override getPreferredWidth():RequestedSize{
+		if(this.queued&&!this.editor){this.queued=false;this.render();}
+		if(!this.requests.length&&this.requestedColumns.length)this.measureColumns();
+		return super.getPreferredWidth();
 	}
 	// gtk_tree_view_size_allocate_columns: expand columns share extra
 	// allocation; the last visible column gets the remainder. Requests
@@ -591,6 +620,7 @@ export class GtkTreeView extends GtkWidget {
 		const total=widths.reduce((sum,width)=>sum+width,0)+'px';
 		if(this.table.style.width!==total)this.table.style.width=total;
 		this.allocatePackedCells(widths);
+		this.allocateRowRenderers();
 		this.allocateHeaderLabels();
 	}
 	// gtk_tree_view_column_create_button packs GtkAlignment with
@@ -620,6 +650,32 @@ export class GtkTreeView extends GtkWidget {
 			if(label.style.height!==height)label.style.height=height;
 			const top=(Math.floor(contentTop+Math.max(0,available-natural)/2)-slot.getBoundingClientRect().top)+'px';
 			if(label.style.top!==top)label.style.top=top;
+		}
+	}
+	// GtkTreeView gives each renderer the row cell area minus the CSS
+	// separator. Align the renderer's padded requisition in that area.
+	// Relative positioning preserves the browser's intrinsic row sizing,
+	// while removing its fractional flex/table centering.
+	private allocateRowRenderers():void{
+		const changes:{node:HTMLElement;top:string}[]=[];
+		for(const row of this.body.rows)for(const cell of row.cells){
+			const contents=cell.querySelector<HTMLElement>(':scope > [data-vgtk-tree-cell-contents]');
+			if(!contents)continue;
+			const r=cell.getBoundingClientRect(),style=getComputedStyle(cell);
+			const leading=(parseFloat(style.paddingTop)||0)+(parseFloat(style.borderTopWidth)||0);
+			const trailing=(parseFloat(style.paddingBottom)||0)+(parseFloat(style.borderBottomWidth)||0);
+			const areaHeight=Math.max(0,Math.floor(r.height-leading-trailing));
+			for(const child of contents.children){
+				if(!(child instanceof HTMLElement))continue;
+				const rect=child.getBoundingClientRect();
+				const unshiftedTop=rect.top-(parseFloat(child.style.top)||0);
+				const target=r.top+leading+treeCellYOffset(areaHeight,Math.ceil(rect.height),Number(child.dataset.vgtkCellYalign??0.5));
+				changes.push({node:child,top:(target-unshiftedTop)+'px'});
+			}
+		}
+		for(const {node,top} of changes){
+			if(node.style.position!=='relative')node.style.position='relative';
+			if(node.style.top!==top)node.style.top=top;
 		}
 	}
 	private allocatePackedCells(widths:readonly number[]):void{
@@ -775,6 +831,7 @@ export class GtkTreeView extends GtkWidget {
 	override dispose(): void {
 		this.dead = true;
 		for(const label of this.table.querySelectorAll<HTMLElement>('[data-vgtk-pango-text]'))clearPangoText(label);
+		this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);
 		this.allocationObserver.disconnect();
 		this.scrollObserver.disconnect();
 		this.editor?.finish(false);

@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8">
+<style>
+body{margin:0;font:13px sans-serif}
+.g-scale{min-height:10px;padding:12px}
+.g-scale .g-trough{border:1px solid #888}
+.g-scale .g-slider{min-width:18px;min-height:18px;margin:-9px;border:1px solid #888;border-radius:10px}
+.g-scale.fine-tune .g-slider{margin:-6px}
+.g-scale.fine-tune.horizontal{padding-top:9px;padding-bottom:9px;min-height:16px}
+</style>
+<script type="module">
+import {GtkScale} from '/compiled/widgets/scale.js';
+const scale=new GtkScale({visible:true,min:0,max:100,step:1,'page-increment':10,value:25,digits:3,'value-pos':'right'});
+Object.assign(scale.element.style,{position:'absolute',left:'100px',top:'150px',width:'315px'});
+document.body.append(scale.element);scale.refreshValue();
+let events=[],popups=0;
+scale.connect('popup-menu',()=>{popups++;return true});
+for(const type of ['pointerdown','pointermove','pointerup','pointercancel','gotpointercapture','lostpointercapture','contextmenu','keydown','keyup'])document.addEventListener(type,e=>events.push({type,button:e.button,buttons:e.buttons,key:e.key,trusted:e.isTrusted,target:e.target.tagName}),true);
+window.probe={
+ read:()=>({value:scale.getValue(),thumb:scale.slider.getBoundingClientRect().toJSON(),trough:scale.trough.getBoundingClientRect().toJSON(),root:scale.element.getBoundingClientRect().toJSON(),classes:scale.element.className,popups,events:events.slice()}),
+ reset:value=>{scale.setValue(value);events=[];popups=0}
+};
+</script>
