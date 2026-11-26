@@ -93,3 +93,34 @@ These are not parity passes. Docklike click smoke and bundled demo
 eligibility are unverified; user WASM uninstall resolver was not yet
 present in appfinder's 9f3d524. Evidence is private
 .parity/uninstall-smoke/results and chromium.log/firefox.log.
+
+## Native startup retest (2026-11-26)
+
+Private candidate 9f38807 combines panel, vgtk StatusNotifier 8c1d957,
+CLI transport a0208ea, bus integration 006264d, and the unmodified real
+session actions adapter fb57e8c / 8d827b2. Native session port disabled.
+The first staging retry lacked the CLI host; the second lacked session
+actions. With both real dependencies staged, all four headed cases
+entered native state, identified xfce4-panel runtime as js, and passed
+CLI restart. TypeScript and 51 panel tests passed.
+
+Compared panel screenshots against the existing frozen aefc3ef crops:
+
+| Browser / scale | Top different RGBA pixels | Bottom actual / expected |
+| --- | --- | --- |
+| Chromium 1x | 34552 / 34560 | 402x49 / 306x49 |
+| Chromium 2x | 138203 / 138240 | 804x98 / 612x98 |
+| Firefox 1x | 34552 / 34560 | 410x49 / 306x49 |
+| Firefox 2x | 138190 / 138240 | 820x98 / 612x98 |
+
+These are screenshot differences, not a parity pass. Top uses light
+instead of dark GTK styling; bottom has incorrect requisition and icons.
+All four context-menu runs failed to consume outside pointer/mouse/click
+on desktop, HTML and GTK targets. The iframe target was not available.
+Evidence: private .parity/panel-context/results and rgba/summary.json.
+
+WASM restart fix 3c4810e on port-panel-defaults: Chromium baseline
+51/150 overlap samples and lost xfdesktop; post 0/147, same desktop PID,
+new panel PID and both correct geometry. Firefox post 0/143. The warm-menu
+installation smoke passed before and after e79ae63, so the monitor patch
+is not yet causally verified against the intermittent cold-install bug.
