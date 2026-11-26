@@ -392,7 +392,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// strut: the work area edge is the larger of the two (workspaceUpdateArea ())
 	let rawWorkarea: PanelInsets = {...workarea};
 	let dockInsets: PanelInsets = {top: 0, right: 0, bottom: 0, left: 0};
-	const applyWorkarea = (raw: PanelInsets): void => {
+	const applyWorkarea = (raw: PanelInsets, preserveHtmlWindows = false): void => {
 		rawWorkarea = {...raw};
 		const next: PanelInsets = {
 			top: Math.max(raw.top, dockInsets.top, xfwmOption('/general/margin_top')),
@@ -406,7 +406,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		workarea = {...next};
 		if(changed)for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')){
 			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
-			else positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
+			else if(!preserveHtmlWindows || element.hasAttribute('data-gtk-surface') ||
+				element.dataset.appId?.startsWith('native-') || element.querySelector('[data-native-port]'))
+				positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
 		}
 		if(changed){gtkWmLayoutChanged();wmHostChanged();}
 		schedulePanelOcclusion();
@@ -1492,7 +1494,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		root.dataset.nativeShell = 'native';
 		performance.mark('vibeos:shell-native');
 		window.dispatchEvent(new Event('vibeos:shell-native'));
-		applyWorkarea(nativePanelWorkarea());
+		// Exchanging the shell is not a move/resize request from an existing
+		// HTML client. Preserve its bounds, even if a newly reserved panel
+		// overlaps it. Maximized clients still follow the new workarea.
+		applyWorkarea(nativePanelWorkarea(),true);
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 	};
@@ -1600,7 +1605,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		nativeShellActive = false;
 		shellSurfaces.clear();
 		root.dataset.nativeShell = 'legacy';
-		applyWorkarea(legacyWorkarea);
+		applyWorkarea(legacyWorkarea,true);
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 		refreshApplicationMenu();
@@ -1629,7 +1634,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		bootFallback = true;
 		root.dataset.nativeShell = 'legacy';
 		performance.mark('vibeos:shell-fallback');
-		applyWorkarea(legacyWorkarea);
+		applyWorkarea(legacyWorkarea,true);
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 		refreshApplicationMenu();
@@ -2053,7 +2058,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const wmHost = installWmHost({root,windowsLayer,listWindows,workspaces,
 		workarea: () => workarea, setDockInsets(insets){
 			if(Object.keys(insets).every(edge => insets[edge as keyof PanelInsets] === dockInsets[edge as keyof PanelInsets]))return;
-			dockInsets = insets;applyWorkarea(rawWorkarea);
+			dockInsets = insets;applyWorkarea(rawWorkarea,nativeShellPreparing && !nativeShellActive);
 		}, getShowingDesktop: () => showingDesktop, setShowingDesktop,
 		unminimize: win => {if(win.element.hidden)restoreWindows.get(win.element)?.();},
 	});
