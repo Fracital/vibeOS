@@ -28,6 +28,7 @@ export class ActionsView extends GtkBox {
 			}
 		}else{
 			const button=new GtkToggleButton({visible:true,name:'actions-button',relief:'none'});
+			button.addCssClass('panel-arrow-button');
 			button.add(new GtkLabel({visible:true,label:state.title,angle:mode===1?270:0,ellipsize:mode===2?'end':'none'}));
 			this.add(button);
 			for(const item of state.items){

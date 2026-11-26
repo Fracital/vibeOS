@@ -16,6 +16,7 @@ export class SnPluginView extends GtkContainer {
 		super({visible:true},'box');
 		this.config=new SnConfig(properties,size,nrows,iconSize);
 		this.arrow=new GtkToggleButton({visible:false,relief:'none',label:horizontal?'\u25b8':'\u25be'});
+		this.arrow.addCssClass('panel-arrow-button');
 		this.add(this.arrow);
 		this.arrow.connect('toggled',()=>{
 			this.showHidden=this.arrow.getActive();

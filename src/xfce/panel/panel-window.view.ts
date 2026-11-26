@@ -8,15 +8,16 @@ import {PanelAutohide,AutohideState,hiddenAllocation} from './panel-autohide.ts'
 import { PanelItembar, ChildOption } from './panel-itembar.ts';
 
 // panel-base-window.c:PANEL_BASE_CSS, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION.
-// GTK's widget size request is a total requisition, not a CSS content minimum.
+// gtk_style_context_add_provider affects only the associated widget, not descendants.
+// The window provider therefore does not suppress the theme backgrounds on buttons.
+// Button providers are installed by the corresponding libxfce4panel constructors.
 const panelStyles = new WeakSet<Document>();
 function installPanelBaseCss(document: Document): void {
 	if (panelStyles.has(document)) return;
 	const style = document.createElement('style');
 	style.textContent = `
 .xfce4-panel.background[data-vgtk-theme-scope] { border-style: solid; }
-.xfce4-panel.background[data-vgtk-theme-scope] .g-button {
-	background: transparent;
+.xfce4-panel.background[data-vgtk-theme-scope] .g-button.panel-arrow-button {
 	padding: 0;
 }
 /* libxfce4panel/xfce-panel-convenience.c, widget-local application provider. */

@@ -24,6 +24,7 @@ export class TasklistView extends GtkContainer {
 		this.addCssClass('tasklist');
 		this.element.style.position = 'relative';
 		this.arrow = new GtkButton({ visible: false, label: '\u25be' });
+		this.arrow.addCssClass('panel-arrow-button');
 		this.add(this.arrow);
 		this.arrow.connect('clicked', () => this.popup(this.overflowMenu, this.arrow, this.overflow.flatMap(b => b.windows)));
 	}
@@ -46,6 +47,7 @@ export class TasklistView extends GtkContainer {
 		this.buttons = buttons;
 		for (const button of buttons) {
 			const widget = new TasklistButton({ visible: true, active: button.active, relief: this.flat ? 'none' : 'normal', 'tooltip-text': this.tooltips ? button.title : '' });
+			widget.addCssClass('panel-arrow-button');
 			widget.addCssClass('tasklist-button');
 			if (button.urgent) widget.addCssClass('needs-attention');
 			const box = new GtkBox({ visible: true, orientation: 'horizontal', spacing: 4 });

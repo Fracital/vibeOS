@@ -19,6 +19,7 @@ export class LauncherView extends GtkBox {
 		const inside=state.arrow===LauncherArrow.Internal&&state.items.length>1;
 		const hasArrow=state.items.length>1&&!inside;
 		const arrow=new GtkButton({visible:hasArrow,relief:'none',label:a.startsWith('north')?'\u25b4':a.startsWith('south')?'\u25be':a.includes('east')?'\u25b8':'\u25c2'});
+		arrow.addCssClass('panel-arrow-button');
 		if(hasArrow){
 			if(pos===LauncherArrow.East||pos===LauncherArrow.West)arrow.setSizeRequest(12,-1);else arrow.setSizeRequest(-1,12);
 			if(pos===LauncherArrow.West||pos===LauncherArrow.North){this.packStart(arrow,true,true);this.packStart(button);}
