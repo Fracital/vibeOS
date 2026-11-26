@@ -11,8 +11,8 @@
 # with one pinned patch (wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch:
 # libXmu only with X11, Linux backend for Emscripten, and display-only
 # runtime suffixes from the vibeOS process status field).
-# No X11 and no libwnck (both X11 only): the window picker and the window
-# names and icons of the tree are not built.
+# No X11 and no libwnck (both X11 only): the Broadway window picker uses
+# the session kernel; libwnck window names and icons of the tree are not built.
 #
 # The output is what build-vibeos-session-wasm.sh relinks (relink.py): the
 # Meson build, the saved browser link (browser-link.sh), the self dlsym
@@ -33,7 +33,7 @@ cross="$demo/tooling/emscripten.cross"
 tarball_url='https://archive.xfce.org/src/apps/xfce4-taskmanager/1.6/xfce4-taskmanager-1.6.0.tar.xz'
 tarball_sha='29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90'
 patch_file="$repo/wasm/xfce/patches/xfce4-taskmanager-1.6.0-vibeos.patch"
-patch_sha='5202011115849bdb6776cecc6be393847e483172fef77fa6de55bb18784bbc82'
+patch_sha='18f92b710b501ff548415a1f7a5b03594e35276942e671e9fc678dcfe5397141'
 parity="$repo/.parity"
 deps="$parity/xfce-deps"
 prefix="$deps/prefix"
@@ -44,6 +44,7 @@ broadway="$parity/broadway-wasm"
 dbus="$parity/dbus-wasm"
 session_obj="$parity/xfce-session-wasm/obj"
 self_dlsym="$repo/wasm/xfce/self-dlsym"
+proc_include="$repo/wasm/xfce/session-wasm/proc"
 work="$parity/taskmanager-wasm"
 jobs=4
 link_program=0
@@ -66,7 +67,7 @@ icon_sizes=(16 24 32 48 64 96 128)
 
 fail() { echo "FAIL $*" >&2; exit 1; }
 
-for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$patch_file" \
+for input in "$cross" "$demo/toolchains/emsdk/emsdk_env.sh" "$patch_file" "$proc_include/vibeos-proc.h" \
 	"$prefix/lib/pkgconfig/libxfce4ui-2.pc" "$prefix/lib/pkgconfig/libxfce4util-1.0.pc" \
 	"$prefix/lib/pkgconfig/libxfconf-0.pc" "$deps/gtk-stage/lib/pkgconfig/gtk+-3.0.pc" \
 	"$merged/pkgconfig/glib-2.0.pc" "$broadway/prefix/lib/pkgconfig/vibeos-broadway-wasm-client.pc" \
@@ -106,10 +107,12 @@ echo "PASS extracted xfce4-taskmanager-1.6.0 and applied $(basename "$patch_file
 # 2. configure and build with Meson: no X11, no libwnck; the program links
 # GTK (fpcast emulation, wider limit) and the vibeOS Broadway host in its
 # CLIENT role, as the other session programs do
-link_args="-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 --profiling-funcs"
+# The Meson probe link has no session process runtime. The saved browser
+# link below removes this exception and requires all symbols.
+link_args="-sERROR_ON_UNDEFINED_SYMBOLS=0 -pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 --profiling-funcs"
 meson setup "$work/build" "$src" \
 	--cross-file "$cross" --prefix=/usr --wrap-mode=nofallback \
-	-Ddefault_library=static -Dprefer_static=true -Dc_args=-pthread "-Dc_link_args=$link_args" \
+	-Ddefault_library=static -Dprefer_static=true "-Dc_args=-pthread -I$proc_include" "-Dc_link_args=$link_args" \
 	-Dx11=disabled -Dwnck=disabled \
 	> "$log/setup.log" 2>&1 || { tail -30 "$log/setup.log" >&2; fail 'xfce4-taskmanager meson setup'; }
 grep -q -- '-DHAVE_LIBX11\|-DHAVE_WNCK' "$work/build/build.ninja" && fail 'X11 or libwnck enabled'
@@ -124,8 +127,8 @@ echo "PASS built xfce4-taskmanager with Meson in $((SECONDS - begin)) s ($(grep 
 
 # 3. the root file system tree the session merges (rootfs.py union): the
 # .desktop file (Applications menu, System) and the PNG icons. The SVGs are
-# not staged: the wasm gdk-pixbuf has no SVG loader, and the crosshair icon
-# is the X11 window picker's.
+# not staged: the wasm gdk-pixbuf has no SVG loader. Encode the upstream
+# symbolic picker SVG at both supported device scales, as GTK does.
 root="$work/rootfs"
 inst="$work/destdir/usr/share"
 rm -rf -- "$root"
@@ -136,6 +139,12 @@ for size in "${icon_sizes[@]}"; do
 	d="usr/share/icons/hicolor/${size}x${size}/apps"
 	mkdir -p "$root/$d"
 	cp "$work/destdir/$d/org.xfce.taskmanager.png" "$root/$d/" || fail "icon ${size}x${size}"
+done
+for size in 16 32; do
+	d="$root/usr/share/icons/hicolor/${size}x${size}/actions"
+	mkdir -p "$d"
+	gtk-encode-symbolic-svg -o "$d" "$src/data/icons/scalable/xc_crosshair-symbolic.svg" "${size}x${size}"
+	[[ -s "$d/xc_crosshair-symbolic.symbolic.png" ]] || fail "picker icon ${size}x${size}"
 done
 cp "$src/COPYING" "$work/COPYING.xfce4-taskmanager"
 echo "PASS root file system tree: $(find "$root" -type f | wc -l) files"
@@ -161,6 +170,7 @@ for a in shlex.split(cmd):
 		args += shlex.split(open(os.path.join(build, a[1:])).read())
 	else:
 		args.append(a)
+args = [a for a in args if a != '-sERROR_ON_UNDEFINED_SYMBOLS=0']
 i = args.index('-o')
 args[i + 1] = out
 args[i + 2:i + 2] = objects
