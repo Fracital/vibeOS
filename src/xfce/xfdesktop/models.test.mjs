@@ -1530,3 +1530,60 @@ test('legacy migration reads XfceRc groups, locale entries and strtol semantics'
 	assert.equal(await tryMigrateIconPositions(unreadable,channel,['/config'],'other',workarea,[workarea],PositionLevel.Primary,100),null);
 	assert.deepEqual(migrated,['m']);
 });
+
+test('background press resets the cursor and range anchor while Control preserves selections', () => {
+	const selection = new IconSelection();
+	selection.setItems([{id:'a',label:'Alpha',row:0,col:0},{id:'b',label:'Bravo',row:0,col:1},{id:'c',label:'Charlie',row:0,col:2}]);
+	selection.click('a',false,false);
+	selection.pressBackground(true);
+	assert.equal(selection.getCursor(),undefined);
+	assert.deepEqual(selection.getSelectedItems(),['a']);
+	selection.press('c',false,true,false);
+	assert.deepEqual(selection.getSelectedItems(),['c']);
+	assert.deepEqual(selection.getCursor(),{id:'c',row:0,col:2});
+	selection.setItems([{id:'c',label:'Charlie',row:-1,col:-1}]);
+	assert.equal(selection.getCursor(),undefined);
+	assert.deepEqual(selection.getSelectedItems(),[]);
+});
+
+test('keyboard search ignores unplaced and malformed labels and traverses sparse slots', () => {
+	const selection = new IconSelection();
+	selection.setItems([{id:'unplaced',label:'Beta',row:-1,col:-1},{id:'invalid',label:'B\uD800',row:0,col:0},
+		{id:'a',label:'Alpha',row:0,col:2},{id:'b',label:'Bravo',row:2,col:1},{id:'c',label:'Charlie',row:1,col:2}]);
+	assert.equal(selection.keyboardNavigate('B'),true);
+	assert.equal(selection.cursor,'b');
+	selection.cancelKeyboardNavigation();
+	selection.moveCursor('down',false,false);
+	assert.equal(selection.cursor,'a');
+	selection.moveCursor('down',false,false);
+	assert.equal(selection.cursor,'c');
+	selection.moveCursor('first',false,false);
+	assert.equal(selection.cursor,'invalid');
+	selection.moveCursor('right',true,false,2);
+	assert.deepEqual(selection.getSelectedItems(),['c','a','invalid']);
+});
+
+test('rubber band grows and shrinks actual inclusive rectangles without toggling Control selections', () => {
+	const selection = new IconSelection();
+	selection.setItems([{id:'a',row:0,col:0},{id:'b',row:0,col:1},{id:'c',row:0,col:2},{id:'unplaced',row:-1,col:-1}]);
+	const regions = new Map([
+		['a',[{x:12,y:12,width:5,height:5}]],
+		['b',[{x:30,y:30,width:10,height:10}]],
+		['c',[{x:60,y:60,width:10,height:10}]],
+		['unplaced',[{x:12,y:12,width:5,height:5}]],
+	]);
+	selection.selectItem('a'); selection.selectItem('c');
+	assert.equal(selection.beginRubberBand(10.8,10.9,true),true);
+	assert.deepEqual(selection.updateRubberBand(40,40,regions),{x:10,y:10,width:31,height:31});
+	assert.deepEqual(selection.getSelectedItems(),['b','c','a']);
+	assert.deepEqual(selection.updateRubberBand(20,20,regions),{x:10,y:10,width:11,height:11});
+	assert.deepEqual(selection.getSelectedItems(),['c','a']);
+	selection.updateRubberBand(10,10,regions);
+	assert.deepEqual(selection.getSelectedItems(),['c']);
+	selection.endRubberBand();
+	assert.equal(selection.updateRubberBand(0,0,regions),null);
+	selection.setSelectionMode('single');
+	assert.equal(selection.beginRubberBand(0,0,true),false);
+	assert.equal(selection.selected.size,0);
+	assert.equal(rectangleIntersects({x:2,y:2,width:0,height:4},{x:0,y:0,width:10,height:10}),false);
+});
