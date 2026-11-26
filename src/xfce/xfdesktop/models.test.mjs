@@ -167,7 +167,7 @@ test('position configs match monitor ID, then unique size, then exact geometry',
 	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
 });
 
-import { XfdesktopFileUtils, FileOperationError, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, localFilePath, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
+import { XfdesktopFileUtils, FileOperationError, createFileFromTemplate, createFolder, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, localFilePath, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
 
 test('file names, MIME checks and transfer lists preserve upstream behavior', async () => {
 	assert.equal(isDesktopFile({ name: 'a.desktop', mimeType: 'application/x-desktop' }), true);
@@ -227,6 +227,38 @@ test('file operation errors preserve upstream text and the disabled ThunarX bran
 	await assert.rejects(utils.bulkRename(), error => error.title === 'Rename Error'
 		&& error.primary === 'The files could not be renamed' && error.secondary.includes('supplied by Thunar'));
 	assert.equal(calls.length, count);
+});
+
+test('file creation callbacks preserve distinct folder and template errors', async () => {
+	const calls = [];
+	const fs = {
+		copy: async (...args) => calls.push(['copy', ...args]),
+		writeFile: async (...args) => calls.push(['writeFile', ...args]),
+		mkdir: async (...args) => calls.push(['mkdir', ...args]),
+	};
+	await createFileFromTemplate(fs, '/Desktop/letter.txt', '/Templates/letter.txt');
+	await createFileFromTemplate(fs, '/Desktop/empty');
+	await createFolder(fs, '/Desktop/folder');
+	assert.deepEqual(calls, [['copy', '/Templates/letter.txt', '/Desktop/letter.txt'],
+		['writeFile', '/Desktop/empty', new Uint8Array()], ['mkdir', '/Desktop/folder']]);
+	const fail = async () => { throw Error('Permission denied'); };
+	await assert.rejects(createFileFromTemplate({ ...fs, copy: fail }, '/Desktop/letter.txt', '/Templates/letter.txt'),
+		error => error.title === 'Create File Error' && error.primary === 'Could not create a new file'
+			&& error.secondary === 'Unable to create new file "/Desktop/letter.txt" from template file "letter.txt": Permission denied');
+	await assert.rejects(createFolder({ mkdir: fail }, '/Desktop/folder'),
+		error => error.primary === 'Could not create a new folder' && error.secondary === 'Unable to create new folder "folder": Permission denied');
+});
+
+test('explicit execute cwd uses URI and its completion reports launch errors including timeouts', async () => {
+	const calls = [];
+	const bus = { call: async (...args) => { calls.push(args); throw Error('D-Bus call timed out: Execute'); } };
+	const utils = new XfdesktopFileUtils(bus, { openUri: async () => {} }, '');
+	await assert.rejects(utils.execute('/Desktop/test file', '/Desktop', ['/tmp/input'], 7), error => error.title === 'Launch Error'
+		&& error.primary === 'Failed to run "test%20file"' && error.secondary === 'D-Bus call timed out: Execute');
+	assert.deepEqual(calls[0], ['org.xfce.FileManager', '/org/xfce/FileManager', 'org.xfce.FileManager', 'Execute', 'ssasss',
+		['file:///Desktop', 'file:///Desktop/test%20file', ['file:///tmp/input'], '', '_TIME7']]);
+	await assert.rejects(utils.transferFiles('copy', ['/Desktop/test'], ['/tmp/test'], 8), error => error.title === 'Transfer Error'
+		&& error.primary === 'The file transfer could not be performed' && error.secondary === 'D-Bus call timed out: Execute');
 });
 
 import { BackdropRuntime } from './backdrop/runtime.ts';

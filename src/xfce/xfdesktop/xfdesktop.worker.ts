@@ -17,7 +17,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore } from './icon-position-store.ts';
-import { buildTransferFileLists, FileOperationError, fileIsExecutable, fileUri, localFilePath, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -411,11 +411,10 @@ export class XfdesktopWorker implements WorkerProgram {
 			await this.services.fs.stat(path);
 			throw Error('File already exists: ' + name);
 		} catch (error) {
-			if (!isNotFound(error)) throw error;
+			if (!isNotFound(error)) throw directory ? folderCreationError(path, error) : templateCreationError(path, template, error);
 		}
-		if (directory) await this.services.fs.mkdir(path);
-		else if (template) await this.services.fs.copy(template, path);
-		else await this.services.fs.writeFile(path, new Uint8Array());
+		if (directory) await createFolder(this.services.fs, path);
+		else await createFileFromTemplate(this.services.fs, path, template);
 		const state = this.states.get(intent.monitorId);
 		if (state && intent.row !== undefined && intent.col !== undefined && intent.row >= 0 && intent.col >= 0) {
 			this.positions!.configs.setIconPosition(state.positions, path, intent.row, intent.col, BigInt(Date.now()) * 1000n);

@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 54
-- Not done (in scope): 934
+- Done: 59
+- Not done (in scope): 929
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -696,13 +696,13 @@ No switch may suppress the wasm program before the real gates pass.
 | 893 | `xfdesktop_file_utils_trash_files` | not done |  |
 | 946 | `empty_trash_cb` | not done |  |
 | 954 | `xfdesktop_file_utils_empty_trash` | not done |  |
-| 994 | `show_template_creation_error` | not done |  |
+| 994 | `show_template_creation_error` | done | file-utils.ts: templateCreationError |
 | 1015 | `new_empty_file_name` | not done |  |
-| 1023 | `template_create_done` | not done |  |
+| 1023 | `template_create_done` | done | file-utils.ts: createFileFromTemplate completion (copy promise) |
 | 1039 | `empty_file_close_done` | not done |  |
 | 1057 | `empty_file_create_done` | not done |  |
-| 1076 | `xfdesktop_file_utils_create_file_from_template` | not done |  |
-| 1106 | `folder_create_done` | not done |  |
+| 1076 | `xfdesktop_file_utils_create_file_from_template` | not done | copy/write completion and error path ported; exclusive create/copy not available in FileSystem |
+| 1106 | `folder_create_done` | done | file-utils.ts: folderCreationError and createFolder completion |
 | 1134 | `xfdesktop_file_utils_create_folder` | not done |  |
 | 1139 | `show_editable_file_create_dialog` | not done |  |
 | 1231 | `xfdesktop_file_utils_prompt_for_template_file_name` | not done |  |
@@ -712,12 +712,12 @@ No switch may suppress the wasm program before the real gates pass.
 | 1342 | `xfdesktop_file_utils_show_properties_dialog` | not done |  |
 | 1411 | `launch_cb` | not done |  |
 | 1419 | `xfdesktop_file_utils_launch` | not done |  |
-| 1472 | `execute_finished_cb` | not done |  |
+| 1472 | `execute_finished_cb` | done | file-utils.ts: execute: launch error includes escaped URI basename |
 | 1506 | `xfdesktop_file_utils_execute` | not done |  |
 | 1615 | `display_chooser_cb` | not done |  |
 | 1623 | `xfdesktop_file_utils_display_app_chooser_dialog` | not done |  |
 | 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done |  |
-| 1721 | `transfer_files_cb` | not done |  |
+| 1721 | `transfer_files_cb` | done | file-utils.ts: transferFiles: error callback including timeout |
 | 1744 | `xfdesktop_file_utils_transfer_files` | not done |  |
 | 1812 | `create_desktop_file_data_free` | not done |  |
 | 1821 | `create_desktop_file_stdout_data_ready` | not done |  |

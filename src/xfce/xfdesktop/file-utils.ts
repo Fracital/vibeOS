@@ -243,6 +243,31 @@ export function asyncFileOperationError(error: unknown): FileOperationError | un
 	return new FileOperationError('Error', 'The requested operation could not be completed', errorMessage(error));
 }
 
+export function templateCreationError(dest: string, template: string | undefined, error: unknown): FileOperationError {
+	return new FileOperationError('Create File Error', 'Could not create a new file',
+		'Unable to create new file "' + dest + '" from template file "' + basename(template ?? dest) + '": ' + errorMessage(error));
+}
+
+export function folderCreationError(dest: string, error: unknown): FileOperationError {
+	return new FileOperationError('Create File Error', 'Could not create a new folder',
+		'Unable to create new folder "' + basename(dest) + '": ' + errorMessage(error));
+}
+
+export async function createFileFromTemplate(
+	fs: { copy(from: string, to: string): Promise<void>; writeFile(path: string, data: Uint8Array): Promise<void> },
+	dest: string, template?: string,
+): Promise<void> {
+	try {
+		if (template !== undefined) await fs.copy(template, dest);
+		else await fs.writeFile(dest, new Uint8Array());
+	} catch (error) { throw templateCreationError(dest, template, error); }
+}
+
+export async function createFolder(fs: { mkdir(path: string): Promise<void> }, dest: string): Promise<void> {
+	try { await fs.mkdir(dest); }
+	catch (error) { throw folderCreationError(dest, error); }
+}
+
 export function unsupportedBulkRename(): FileOperationError {
 	// The frozen wasm build has -Dthunarx=disabled: peek_thunar_proxy is NULL.
 	return new FileOperationError('Rename Error', 'The files could not be renamed',
@@ -333,14 +358,20 @@ export class XfdesktopFileUtils {
 	}
 
 	async execute(file: string, workingDirectory: string, files: readonly string[], eventTime: number): Promise<void> {
-		await this.callFileManager('Execute', 'ssasss', [workingDirectory, fileUri(file), fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
+		const uri = fileUri(file);
+		try {
+			await this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, 'Execute', 'ssasss',
+				[fileUri(workingDirectory), uri, fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
+		} catch (error) {
+			throw new FileOperationError('Launch Error', 'Failed to run "' + basename(uri) + '"', errorMessage(error));
+		}
 	}
 
 	async showPropertiesDialog(files: readonly string[], eventTime: number): Promise<void> {
 		if (files.length === 1) {
 			await this.callFileManager('DisplayFileProperties', 'sss', [fileUri(files[0]), this.displayName, this.startupId(eventTime)]);
 		} else if (files.length > 1) {
-			await this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowItemProperties', 'ass', [fileListToUriArray(files), this.startupId(eventTime)]);
+			await this.finishFileOperation(this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowItemProperties', 'ass', [fileListToUriArray(files), this.startupId(eventTime)]));
 		}
 	}
 
@@ -353,16 +384,14 @@ export class XfdesktopFileUtils {
 		const sourceUris = fileListToUriArray(sourceFiles);
 		const targetUris = fileListToUriArray(targetFiles);
 		const startupId = this.startupId(eventTime);
-		switch (action) {
-			case 'move':
-				await this.callFileManager('MoveInto', 'sassss', ['', sourceUris, targetUris[0], this.displayName, startupId]);
-				break;
-			case 'copy':
-				await this.callFileManager('CopyTo', 'sasasss', ['', sourceUris, targetUris, this.displayName, startupId]);
-				break;
-			case 'link':
-				await this.callFileManager('LinkInto', 'sassss', ['', sourceUris, targetUris[0], this.displayName, startupId]);
-				break;
+		try {
+			const method = action === 'move' ? 'MoveInto' : action === 'copy' ? 'CopyTo' : 'LinkInto';
+			await this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, method,
+				action === 'copy' ? 'sasasss' : 'sassss',
+				['', sourceUris, action === 'copy' ? targetUris : targetUris[0], this.displayName, startupId]);
+		} catch (error) {
+			throw new FileOperationError('Transfer Error', 'The file transfer could not be performed',
+				error == null ? 'Unknown' : errorMessage(error));
 		}
 	}
 }
