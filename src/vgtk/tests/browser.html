@@ -764,6 +764,7 @@ try {
 	// GTK CSS gadget dimensions, using the measured reference style metrics.
 	const allocationRoot=document.createElement('div');allocationRoot.className='vgtk-theme';root.append(allocationRoot);
 	const allocCss=document.createElement('style');allocCss.textContent=structureCss+`
+	:where(.vgtk-theme) * {box-sizing:border-box}
 	.vgtk-theme .g-switch{border:1px solid black;border-radius:14px}
 	.vgtk-theme .g-switch .g-slider{margin:-1px;min-width:24px;min-height:24px;border:1px solid black;border-radius:50%}
 	.vgtk-theme .g-combobox .combo{min-height:24px;padding:4px 8px;border:1px solid black}
@@ -781,6 +782,7 @@ try {
 	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
 	const allocDialog=new GtkDialog({visible:true,'default-width':200,'default-height':100});allocationRoot.append(allocDialog.element);const innerBox=allocDialog.getChild().element;
 	let dialogRect=allocDialog.element.getBoundingClientRect(),innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===2,'GtkDialog theme border 2 from client edge');
+	allocDialog.getContentArea().setProperty('spacing',2);assert(innerBox.style.gap==='2px','GtkDialog explicit content spacing applies between content and actions');
 	allocDialog.getContentArea().setBorderWidth(7);innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===7&&innerBox.style.padding==='7px','GtkDialog explicit content border includes action area');
 	const undecorated=new GtkDialog({visible:true,decorated:false,'default-width':200,'default-height':100});
 	undecorated.addCssClass('test-painted-border');allocationRoot.append(undecorated.element);
