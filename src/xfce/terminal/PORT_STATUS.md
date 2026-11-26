@@ -876,3 +876,71 @@ GtkScrollable APIs from the next integrated base; standalone 45c7398d
 does not expose them. Actual composition strict build passed. Raw Pango
 structural guard retained on owner branch. The pending 3px shared gap
 is not fixed or bypassed by this commit.
+
+## 2026-11-26: port-terminal-2 shared-base merge and live recapture
+
+C1 trusted slider trace against untouched ref-aefc3ef and the prior
+registered-1711 stage: .parity/slider-overhang-trace.json. Twenty real
+shell echo commands; candidate adjustment 17 -> 0 -> 17, identical
+restored backing hash and normal exit. Reference painted trough strip
+x1032 y224 15x458, thumb x1036 y227/417 8x262; candidate DOM trough
+x1033 y224 14x458, thumb x1032 y223/413 16x270. The latter overhangs
+by 1px at each end; logical travel 190px. At 4px pointer increments,
+188px not saturated, first sampled bound 192px in both directions.
+Reference pointer y546->354 and 358->550, candidate y548->356 and
+358->550. Reference bounds are inferred from rendered saturation,
+not direct GTK adjustment values. Earlier renderer observation
+816 at x232 vs 813 at x234 is recorded separately; this prior stage
+had client 813 at x234 on both sides. Initial harness CDP and pressed
+thumb color-detection failures retained; corrected trusted retry passed.
+Trace relayed to lil xan; no application workaround.
+
+True local merges 2fdfa3bd (a8e483fe) and 38214142 (5b5c978a).
+Coordinator explicitly approved retaining only the newer owner
+terminal.view.ts and PORT_STATUS.md on the first merge; second clean.
+Inherited session iceauth.LICENSE whitespace left untouched. Strict
+TS and owner tests 53/53 pass. Initial 38214142 browser matrix fails
+all four before PTY because shared PangoTextLayout lacked measureUnits
+and contextMetrics. Evidence .parity/merged-38214142/ (captures, logs,
+matrix-comparison.json). Coordinator approved true clean merge 6921d4d5
+of 7af4b658, restoring the raw Pango adapter (two shared renderer files,
+no edits). Strict TS and Astro pass. Private diagnostic stage rebuilt
+page and native worker and tracked session glue from 6921d4d5, reused
+pinned provider WASM/data and raw Pango pair from registered-1711;
+not a new native relink or production release. Exact stage hashes and
+recipe in .parity/merged-6921d4d5/. Firefox uses read-only private
+4a2e1cca focus helper and isolated Xvfb.
+
+Actual normal terminal lifecycle 4/4 passes; all first-map geometry
+exact, client 813x483, VTE 798x458, PTY 79x24. Resize 903x540 client,
+VTE 888x515, PTY 88x27. Shared 3px gap absent without terminal spacing
+changes. Fresh frozen F1 recapture with same trusted drag gives 903x540
+(88x27) vs old reference 883x521 (86x26); old capture kept unchanged.
+With fresh F1 reference, geometry exact 24/24 states. Unmasked full
+client/frame RGBA differing pixel counts (client equals frame in each):
+
+| State | C1 | C2 | F1 fresh | F2 |
+|---|---:|---:|---:|---:|
+| prompt | 1395 | 4886 | 1394 | 4885 |
+| typed | 2486 | 8325 | 2485 | 8324 |
+| builtin-ls | 3519 | 11785 | 3518 | 11784 |
+| color-ls | 6486 | 21323 | 6485 | 21322 |
+| ls | 7670 | 25331 | 7669 | 25330 |
+| resize | 7670 | 25331 | 7670 | 25330 |
+
+Prompt diagnostic region counts (menu/VTE/scrollbar): 0/1379/16,
+0/4856/30, 0/1379/15, 0/4855/30. Full parity 0/4, no normalization
+or masks. The actual colored user@vibeos dsh prompt differs from frozen
+dsh$; all actual transcripts differ, and both shells fail color-ls.
+Remaining shell output parity belongs to dsh owner; shared scrollbar
+corner/overhang evidence relayed to vgtk. No owner spacing change;
+HOLD remains in effect. Native terminal default-off; no push.
+
+Evidence .parity/merged-6921d4d5/{captures,matrix-comparison.json,
+f1-fresh-reference,f1-fresh-comparison.json,matrix-with-fresh-f1.json}.
+The matched-reference directory links unchanged original C1/C2/F2
+captures and separate fresh F1; combined comparison remains nonzero.
+Stage scripts, hashes, logs, raw RGBA captures and frozen reference
+files retained; temporary rebuilt dist, dusk and duplicate worker
+outputs removed after testing. Next: wait for dsh and shared renderer
+owners to resolve named residuals, then exact unmasked four-cell gate.
