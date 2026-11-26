@@ -1,0 +1,37 @@
+{
+  "theme": "Tango",
+  "roots": [
+    "/home/user/.icons",
+    "/home/user/.local/share/icons",
+    "/usr/local/share/icons",
+    "/usr/share/icons",
+    "/usr/share/pixmaps"
+  ],
+  "rootfsSha256": "e2873ca7a9139f891eba135af30e6b35adf9b31fc9c70a9b8bae75ef721dbcb9",
+  "results": [
+    {
+      "path": "/usr/share/icons/Adwaita/16x16/categories/preferences-system-symbolic.symbolic.png",
+      "url": "/usr/share/icons/Adwaita/16x16/categories/preferences-system-symbolic.symbolic.png",
+      "size": 16,
+      "scale": 1,
+      "symbolic": true,
+      "dimensions": [
+        16,
+        16
+      ],
+      "sha256": "32b6e36d82bc803d20c8ccd36446d471f66a90ad518d32d7ada622f32385517f"
+    },
+    {
+      "path": "/usr/share/icons/Adwaita/32x32/categories/preferences-system-symbolic.symbolic.png",
+      "url": "/usr/share/icons/Adwaita/32x32/categories/preferences-system-symbolic.symbolic.png",
+      "size": 16,
+      "scale": 2,
+      "symbolic": true,
+      "dimensions": [
+        32,
+        32
+      ],
+      "sha256": "b29fcf65d80f8278ab9723615123c41030de4c586a57e41d0bedb4a0769d14c6"
+    }
+  ]
+}

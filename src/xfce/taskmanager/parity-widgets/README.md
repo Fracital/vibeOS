@@ -83,3 +83,23 @@ The raw crops, PNG diffs and native oracle output are in
 .parity/stack-35fe7a2f/widget. The native entry source asserts real focused
 state (not backdrop) before drawing. Its first unfocused trial is not an
 accepted oracle. No masking or reference-pixel input.
+
+### a8e483fe integration diagnostics
+
+Green-tip widget comparison: `green-tip-widget-comparison.json` includes exact
+client-local device bounds and changed RGBA counts. F2 is a diagnostic image
+because its strict settle gate failed. The two `green-tip-f2-*-settle.json`
+files record consecutive frame indexes, exact changed-pixel counts and bounds,
+and read-only caret/icon observations. The original frame PNGs and metadata
+remain in `.parity/taskmanager-pixels-a8e483fe-trace-{fixture,frozen}/candidate-firefox-2x-settle-frames`.
+The latter is the candidate with live data, not a capture of the frozen ref.
+Run `TASKMANAGER_SETTLE_TRACE=1` with the usual strict harness to retain
+the actual gate frames, and `node src/xfce/taskmanager/parity-widgets/settle-trace.mjs <frame-directory>`
+to reproduce the per-pair report. This instrumentation does not change the
+gate, mask pixels, or change the app timer. Observations precede screenshots;
+the PNG differences are the authoritative timing evidence.
+
+`rootfs-icon-lookup.mjs` accepts the staged directory containing rootfs.json
+and rootfs.data, and the compiled GuestIconLookup CJS module. It reads the
+real guest data and checks that the 16 logical scale 1/2 requests resolve
+16x16 and 32x32 PNGs. `green-tip-icon-lookup.json` is its verified output.

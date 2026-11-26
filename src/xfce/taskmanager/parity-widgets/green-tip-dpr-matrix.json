@@ -1,0 +1,188 @@
+{
+  "privateCommit": "4cd7cb044c20baae8cbf9571b664738b9e9514cd",
+  "privateTree": "be9203d178c61ef124b161c2338fec04212b4025",
+  "site": "38f40d9b2672f40d",
+  "ownerCommit": "c47c0d19b030ec25f4e2516bd182097453effe96",
+  "matrix": {
+    "fixture": [
+      {
+        "engine": "chromium",
+        "dpr": 1,
+        "focusGate": true,
+        "client": 565,
+        "frame": 565,
+        "viewport": 28803,
+        "regions": {
+          "toolbar": 17,
+          "settings-identify": 0,
+          "search": 17,
+          "cpu-plot": 3,
+          "mem-plot": 8,
+          "status": 501,
+          "header": 1,
+          "rows": 0,
+          "empty": 0,
+          "legend": 35,
+          "titlebar": 0,
+          "titlebarIcon": 0
+        }
+      },
+      {
+        "engine": "chromium",
+        "dpr": 2,
+        "focusGate": true,
+        "client": 1346,
+        "frame": 1346,
+        "viewport": 113107,
+        "regions": {
+          "toolbar": 0,
+          "settings-identify": 0,
+          "search": 0,
+          "cpu-plot": 28,
+          "mem-plot": 54,
+          "status": 1222,
+          "header": 1,
+          "rows": 0,
+          "empty": 0,
+          "legend": 41,
+          "titlebar": 0,
+          "titlebarIcon": 0
+        }
+      },
+      {
+        "engine": "firefox",
+        "dpr": 1,
+        "focusGate": true,
+        "client": 658,
+        "frame": 658,
+        "viewport": 28888,
+        "regions": {
+          "toolbar": 123,
+          "settings-identify": 0,
+          "search": 123,
+          "cpu-plot": 3,
+          "mem-plot": 8,
+          "status": 503,
+          "header": 1,
+          "rows": 0,
+          "empty": 0,
+          "legend": 20,
+          "titlebar": 0,
+          "titlebarIcon": 0
+        }
+      },
+      {
+        "engine": "firefox",
+        "dpr": 2,
+        "focusGate": false,
+        "client": 1749,
+        "frame": 1749,
+        "viewport": 113469,
+        "regions": {
+          "toolbar": 189,
+          "settings-identify": 0,
+          "search": 189,
+          "cpu-plot": 52,
+          "mem-plot": 252,
+          "status": 1222,
+          "header": 1,
+          "rows": 0,
+          "empty": 0,
+          "legend": 33,
+          "titlebar": 0,
+          "titlebarIcon": 0
+        }
+      }
+    ],
+    "frozen": [
+      {
+        "engine": "chromium",
+        "dpr": 1,
+        "focusGate": true,
+        "client": 20804,
+        "frame": 20804,
+        "viewport": 48987,
+        "regions": {
+          "toolbar": 0,
+          "settings-identify": 0,
+          "search": 0,
+          "cpu-plot": 3,
+          "mem-plot": 12,
+          "status": 633,
+          "header": 2437,
+          "rows": 17684,
+          "empty": 0,
+          "legend": 35,
+          "titlebar": 0,
+          "titlebarIcon": 0
+        }
+      },
+      {
+        "engine": "chromium",
+        "dpr": 2,
+        "focusGate": true,
+        "client": 64887,
+        "frame": 64887,
+        "viewport": 176545,
+        "regions": {
+          "toolbar": 0,
+          "settings-identify": 0,
+          "search": 0,
+          "cpu-plot": 40,
+          "mem-plot": 84,
+          "status": 1644,
+          "header": 8207,
+          "rows": 54871,
+          "empty": 0,
+          "legend": 41,
+          "titlebar": 0,
+          "titlebarIcon": 0
+        }
+      },
+      {
+        "engine": "firefox",
+        "dpr": 1,
+        "focusGate": true,
+        "client": 20994,
+        "frame": 20994,
+        "viewport": 49216,
+        "regions": {
+          "toolbar": 123,
+          "settings-identify": 0,
+          "search": 123,
+          "cpu-plot": 3,
+          "mem-plot": 20,
+          "status": 707,
+          "header": 2437,
+          "rows": 17684,
+          "empty": 0,
+          "legend": 20,
+          "titlebar": 0,
+          "titlebarIcon": 0
+        }
+      },
+      {
+        "engine": "firefox",
+        "dpr": 2,
+        "focusGate": false,
+        "client": 65664,
+        "frame": 65664,
+        "viewport": 177425,
+        "regions": {
+          "toolbar": 257,
+          "settings-identify": 0,
+          "search": 257,
+          "cpu-plot": 88,
+          "mem-plot": 361,
+          "status": 1847,
+          "header": 8207,
+          "rows": 54871,
+          "empty": 0,
+          "legend": 33,
+          "titlebar": 0,
+          "titlebarIcon": 0
+        }
+      }
+    ]
+  }
+}

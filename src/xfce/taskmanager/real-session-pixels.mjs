@@ -332,20 +332,46 @@ async function collect(browser,engine,dpr){
 		const focus=()=>page.eval(`(()=>{const w=${winQuery};const d=document.activeElement;return {active:!!w?.classList.contains('vo-active'),documentFocus:document.hasFocus(),owner:d?.closest('.vo-window')?.querySelector('.vo-window-title')?.textContent??null,element:d?.className??null,animations:[...document.getAnimations(),...(document.querySelector('iframe.vo-native-session-frame')?.contentDocument?.getAnimations()??[])].filter(a=>a.playState==='running'||a.pending).length};})()`);
 		const valid=f=>f.active&&f.documentFocus&&f.owner==='Task Manager'&&f.animations===0;
 		let prev=null,previousFrame=null,attempts=0;
+		// Diagnostic only: retain the actual ordered gate screenshots and
+		// read-only DOM state. Never skip a region or change gate acceptance.
+		const traceSettle=process.env.TASKMANAGER_SETTLE_TRACE==='1';
+		const traceFrames=[];
+		const observe=()=>page.eval(`(()=>{const w=${winQuery},r=w?.querySelector('[data-native-port="taskmanager"]');if(!r)return null;
+			const geom=e=>{const b=e.getBoundingClientRect(),c=r.getBoundingClientRect();return [b.x-c.x,b.y-c.y,b.width,b.height];};
+			const caret=r.querySelector('.vgtk-entry-caret'),input=r.querySelector('.g-entry-text');
+			return {time:performance.now(),caret:caret?{hidden:caret.hidden,rect:geom(caret),color:getComputedStyle(caret).backgroundColor}:null,
+				input:input?{value:input.value,customCaret:input.hasAttribute('data-vgtk-empty-caret'),rect:geom(input)}:null,
+				icons:[...r.querySelectorAll('.g-toolbar img,.g-toolbar .vgtk-entry-icon')].map(e=>({name:e.dataset.iconName,rect:geom(e),hidden:e.hidden,src:e.currentSrc??null,complete:e.complete??null,force:e.dataset.vgtkForceSize??null,paint:e.dataset.vgtkPixbufPainted??null,color:getComputedStyle(e).color,mask:getComputedStyle(e).maskImage})),
+				graphs:[...r.querySelectorAll('.g-drawingarea')].map(e=>({rect:geom(e),width:e.width,height:e.height,title:e.title,paint:e.dataset.xtmRasterizer})),status:r.innerText.split(String.fromCharCode(10)).slice(0,4)};
+		})()`);
+
 		while(Date.now()-start<(diagnosticFocus?5000:15000)){
 			const f=await focus();
 			if(!valid(f)){prev=null;await pause(150);continue;}
 			const current=await state(page);
 			if(!current?.visible){prev=null;await pause(150);continue;}
+			const observation=traceSettle?await observe():null;
 			const shot=await page.screenshot(),crop=cropPng(shot,current.frame,dpr);
 			// Only live process rows are excluded from settling, not evidence.
 			const rowStart=Math.round((current.content.y-current.frame.y+170)*dpr),rowEnd=Math.round((current.content.y-current.frame.y+420)*dpr);
 			const bytes=fixtureMode?crop.data:Buffer.concat([crop.data.subarray(0,rowStart*crop.width*4),crop.data.subarray(rowEnd*crop.width*4)]);
 			attempts++;
+			if(traceSettle)traceFrames.push({index:attempts,elapsedMs:Date.now()-start,frame:current.frame,observation,focus:f,shot});
 			if(prev&&JSON.stringify(previousFrame)===JSON.stringify(current.frame)&&Buffer.compare(prev,bytes)===0&&valid(await focus())){
 				settled=current;png=shot;settle={focus:f,elapsedMs:Date.now()-start,attempts,identicalConsecutiveFrames:true,excludedFromSettle:fixtureMode?[]:['live process rows']};break;
 			}
 			prev=Buffer.from(bytes);previousFrame=current.frame;await pause(150);
+		}
+		if(traceSettle){
+			const dir=join(out,mode+'-'+engine+'-'+dpr+'x-settle-frames');
+			await mkdir(dir,{recursive:true});
+			const metadata=[];
+			for(const {shot,...frame} of traceFrames){
+				const name='frame-'+String(frame.index).padStart(3,'0')+'.png';
+				await writeFile(join(dir,name),encodePng(cropPng(shot,frame.frame,dpr)));
+				metadata.push({...frame,file:name});
+			}
+			await writeFile(join(dir,'frames.json'),JSON.stringify({provenance,engine,dpr,settle,frames:metadata},null,2)+'\n');
 		}
 		if(!settle){
 			const failed=await focus();
