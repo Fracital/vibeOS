@@ -248,6 +248,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(dead||views.get(id)!==view)throw Error('Native view closed during identity resolution');
 				const win=api.openWindow({
 					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
+					position:options.position==='center'?'center':undefined,
 					...identity,
 					resizable:options.resizable,
 					beforeClose(){if(view.approved)return true;requestClose(id);return false;},

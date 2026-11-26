@@ -38,11 +38,14 @@ export interface DBusPeer {
 	signal(options: DBusCall): void;
 	close(): void;
 }
+/** GtkWindowPosition hints currently supported by the native WM. */
+export type GtkWindowPosition='none'|'center';
 export interface NativeViewOptions {
 	title?: string;
 	/** GtkWindow icon name and explicit desktop entry identity. */
 	iconName?: string;
 	desktopId?: string;
+	position?: GtkWindowPosition;
 	/** Per-process GTK preference, applied to all of its detached surfaces. */
 	preferDark?:boolean;
 	/** Read this process's GTK settings files instead of XFCE xsettings. */

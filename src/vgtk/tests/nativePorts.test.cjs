@@ -104,6 +104,15 @@ test('isolated GTK settings receives the actual process environment', async()=>{
 	await runtime.dispose();
 });
 
+test('native view forwards GtkWindowPosition center without inventing coordinates',async()=>{
+	const {runtime,events}=fixture([descriptor('appfinder',async host=>{
+		await host.openView({position:'center',width:580,height:108});return {dispose(){}};
+	},{startup:'on-demand'})],'?native-appfinder=1');
+	await runtime.launch(['appfinder']);
+	assert.deepEqual(events.find(e=>e[0]==='open')[2],{position:'center',width:580,height:108,program:'appfinder'});
+	await runtime.dispose();
+});
+
 test('failed boot rolls back previously started components and never reports readiness', async () => {
 	let stopped = 0;
 	const { runtime } = fixture([
