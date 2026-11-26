@@ -1,6 +1,7 @@
 // Page-side WM authority for native vgtk views. Structural contracts match
 // src/vgtk/platform/types.ts and src/vgtk/display.ts without a runtime import.
 import type {DesktopWindow} from './types';
+import {tryGrabKeyboard,tryGrabLogoutKeyboard} from './xfwmKeyboardGrab';
 import type {WorkspaceManager} from './workspaces';
 import type {PanelInsets} from './xfceLayout';
 
@@ -213,7 +214,29 @@ export const createWmHost = (options: Options) => {
 		},
 		clearStrut,
 	};
-	return {windows,display,snapshot,changed,dispose(){
+	let releaseLogout: (() => void) | undefined;
+	return {windows,display,snapshot,changed,
+		tryGrabLogoutKeyboard(target: HTMLElement){
+			if(disposed || releaseLogout)return;
+			const release = tryGrabLogoutKeyboard(target);
+			if(!release)return;
+			const off = () => {
+				if(releaseLogout !== off)return;
+				releaseLogout = undefined;
+				window.removeEventListener('pagehide',off);
+				release();
+			};
+			releaseLogout = off;
+			window.addEventListener('pagehide',off);
+			return off;
+		},
+		grabKeyboard(){
+			const release = tryGrabKeyboard('shortcut');
+			if(!release)throw Error('Keyboard grab already active');
+			return release;
+		},
+		dispose(){
+		releaseLogout?.();
 		disposed = true;cancelAnimationFrame(frame);layerObserver.disconnect();resizeObserver.disconnect();
 		window.removeEventListener('resize',changed);unsubscribeWorkspace();
 		for(const observer of observed.values())observer.disconnect();

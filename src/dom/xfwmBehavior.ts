@@ -6,6 +6,7 @@
 // key. docs/XFWM4_SETTINGS.md lists every option and how far it is honored.
 import { xfconf, type XfwmChannel } from './xfconf';
 import { iconUrl } from './types';
+import {tryGrabKeyboard} from './xfwmKeyboardGrab';
 import { matchesXfwmAccelerator, xfwmAcceleratorsOf, xfwmModalActionFor, type XfwmAction } from './xfwmShortcuts';
 
 type Option = keyof XfwmChannel & string;
@@ -358,6 +359,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		// every modifier of the opening chord was seen going down
 		physical: boolean;
 		action: XfwmAction;
+		unlock(): void;
 	} | null = null;
 
 	const select = (kind: XfwmAction): CycleWindow[] => {
@@ -446,8 +448,9 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 
 	const close = (accept: boolean): void => {
 		if (!open) return;
-		const { list, index, popup, frame, stacking } = open;
+		const { list, index, popup, frame, stacking, unlock } = open;
 		open = null;
+		unlock();
 		popup.remove();
 		frame?.remove();
 		const chosen = list[index]?.element;
@@ -465,6 +468,8 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 	const start = (action: XfwmAction, event: KeyboardEvent, reverse: boolean): boolean => {
 		const list = select(action);
 		if (list.length < 1) return false;
+		const unlock = tryGrabKeyboard('cycle');
+		if (!unlock) return false;
 		const popup = document.createElement('div');
 		popup.className = 'vo-xfwm-tabwin';
 		popup.dataset.mode = xfwmOption('/general/cycle_tabwin_mode') === 1 ? 'list' : 'grid';
@@ -503,7 +508,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		const active = host.activeElement();
 		const first = list.findIndex((win) => win.element === active);
 		open = {
-			list, popup, frame, action,
+			list, popup, frame, action, unlock,
 			index: first >= 0 ? first : 0,
 			stacking: host.windows().map((win) => win.element),
 			modifiers: { alt: event.altKey, ctrl: event.ctrlKey, shift: event.shiftKey && !reverse, meta: event.metaKey },
