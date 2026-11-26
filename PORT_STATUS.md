@@ -428,3 +428,35 @@ failure and DPR event failure retained in separate logs. This is a
 presentation-seam test, not a registered app RGBA pass against
 ref-aefc3ef; complete renderer paint collection remains the external
 gate for actual Terminal/Mousepad parity.
+
+## Release shell gate: preserve HTML geometry during shell exchange
+
+Bisected on an uncommitted detached scratch worktree with identical
+staged runtime assets from the cead4fc1 integration. At 1280x800 C1,
+8bbb6503 places spicy! at (390,265), 500x270, before and after takeover.
+Its immediate successor 672e1111 puts the frame at (0,0) and the same
+pre-existing workarea clamp moves it to (0,27) on native takeover.
+The fresh frozen ref-aefc3ef opens spicy! at (50,50), 500x270, and
+keeps that frame when the real top strut changes from 0 to 27.
+Thus 672e1111 exposes the old clamp to the new initial position,
+rather than changing the clamp itself.
+
+Coordinator approved the shell-exchange rule (20261126T191454-3108531):
+keep current first-map placement, preserve ordinary existing HTML
+bounds when the native shell takes over, falls back or returns to the
+legacy shell; maximize still tracks workarea, GTK clients still clamp,
+and subsequent panel/margin changes and new window placement keep the
+ordinary workarea rules. Native JS dock struts arriving during startup
+use the same preservation path. No gate test changes.
+
+On cead4fc1 plus the WM patch, the focused actual shell lifecycle probe
+passes C1/C2/F1/F2: spicy! remains (0,0), 500x270 on takeover and death;
+new window at (504,27); maximize (0,27), 1280x773. Strict desktop TS
+passes. The unchanged tooling/smoke-xfce-shell.mjs passes 18/18 in
+Chromium and 18/18 in headed Firefox (4a2e1cca focus helper in scratch
+only), both exit 0. Gate SHA256 unchanged:
+a3c6415897869209d1459408ab6d5a45e7881e934f8fc756a1adbdfbd9ac9719.
+Evidence .parity/takeover-strut/ (oracle.json, adjacent-revision
+traces, fixed-chromium.json, fixed-firefox.json, gate-*.log). The
+focused probes and gate verify geometry and lifecycle, not a new full
+application RGBA matrix. Integration owner runs the final release gate.
