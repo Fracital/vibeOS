@@ -1,5 +1,5 @@
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
-import { bindBlockLease, blockSnapshot, sessionSystemBusContext, type BlockDevice } from './nativeBlock';
+import { bindBlockLease, blockSnapshot, installSessionBlockRegistry, sessionSystemBusContext, type BlockDevice, type SessionBlockRegistry, type SessionSystemBusProviders } from './nativeBlock';
 import { cancelPythonProcess } from './pythonStream';
 import { clearProcessSignals, dispatchProcessSignal } from './processSignalDisposition';
 import { envInvocation, type GuestExec } from './guestExec';
@@ -937,6 +937,20 @@ export const nativeSessionEnded = (): void => {
 	files = null;
 };
 
+// Both block commands and the system bus use the owner's singleton. The
+// modules are optional until their owner lands; a partial installation is
+// an integration error, never a replacement with a second registry.
+const registryModules=import.meta.glob('../userland/block-devices/sessionRegistry.ts') as Record<string,()=>Promise<{sessionBlockRegistry:SessionBlockRegistry}>>;
+const providerModules=import.meta.glob('../userland/block-devices/blockProviders.ts') as Record<string,()=>Promise<{createBlockProviders(registry:SessionBlockRegistry):SessionSystemBusProviders}>>;
+let blockRegistryInstall:Promise<void>|undefined;
+const installProductionBlockRegistry=()=>blockRegistryInstall??=(async()=>{
+	const registry=Object.values(registryModules)[0],providers=Object.values(providerModules)[0];
+	if(!registry&&!providers)return;
+	if(!registry||!providers)throw Error('Incomplete session block device provider');
+	const [{sessionBlockRegistry},{createBlockProviders}]=await Promise.all([registry(),providers()]);
+	installSessionBlockRegistry(sessionBlockRegistry,createBlockProviders(sessionBlockRegistry));
+})();
+
 let installed = false;
 export const installNativeHost = (): void => {
 	if (installed) return;
@@ -946,6 +960,7 @@ export const installNativeHost = (): void => {
 		systemBusContext:()=>nativeKernelFeaturesWanted()&&files?sessionSystemBusContext(()=>files?.drain?.()??Promise.resolve()):undefined,
 		bindBlockLease:(pid,device)=>{const release=bindBlockLease(pid,device);return async()=>{await files?.drain?.();release();};},
 		attachSession: async (options) => {
+			if(nativeKernelFeaturesWanted())await installProductionBlockRegistry();
 			const kernel = await getKernel();
 			vibe = kernel;
 			await installNativeCommands(kernel);
