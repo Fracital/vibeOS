@@ -7,6 +7,31 @@ export class IconSelection {
 	readonly selected = new Set<string>();
 	cursor?: string;
 	private firstClicked?: string;
+	private mode: 'single' | 'multiple' = 'multiple';
+
+	setSelectionMode(mode: 'single' | 'multiple'): void {
+		this.mode = mode;
+		if (mode === 'single' && this.selected.size > 1) {
+			const last = [...this.selected].at(-1)!;
+			this.selected.clear();
+			this.selected.add(last);
+		}
+	}
+
+	getSelectionMode(): 'single' | 'multiple' {
+		return this.mode;
+	}
+
+	selectItem(id: string): boolean {
+		if (this.selected.has(id) || !this.icons.some(icon => icon.id === id && icon.row >= 0 && icon.col >= 0)) return false;
+		if (this.mode === 'single') this.unselectAll();
+		this.selected.add(id);
+		return true;
+	}
+
+	unselectItem(id: string): boolean {
+		return this.selected.delete(id);
+	}
 	private icons: DesktopIcon[] = [];
 	private keyboardNavigation: string[] | null = null;
 	private keyboardTimer?: ReturnType<typeof setTimeout>;
@@ -31,7 +56,7 @@ export class IconSelection {
 	}
 
 	selectAll(): void {
-		for (const icon of this.icons) this.selected.add(icon.id);
+		if (this.mode === 'multiple') for (const icon of this.icons) this.selectItem(icon.id);
 	}
 
 	private ordered(rowMajor = true): DesktopIcon[] {
@@ -43,7 +68,8 @@ export class IconSelection {
 		const a = items.findIndex(icon => icon.id === start);
 		const b = items.findIndex(icon => icon.id === end);
 		if (a < 0 || b < 0) return;
-		for (const icon of items.slice(Math.min(a, b), Math.max(a, b) + 1)) this.selected.add(icon.id);
+		if (this.mode === 'single') this.selectItem(end);
+		else for (const icon of items.slice(Math.min(a, b), Math.max(a, b) + 1)) this.selectItem(icon.id);
 	}
 
 	click(id: string, control: boolean, shift: boolean, right = false): void {
@@ -59,7 +85,7 @@ export class IconSelection {
 		this.firstClicked ??= id;
 		if (shift) this.selectBetween(this.firstClicked, id);
 		else if (control && already) this.selected.delete(id);
-		else this.selected.add(id);
+		else this.selectItem(id);
 	}
 
 	// button_press keeps an existing selection, including shift-click on an
@@ -88,9 +114,9 @@ export class IconSelection {
 			this.cursor = target.id;
 			if (!old || (!control && !shift)) {
 				this.unselectAll();
-				this.selected.add(target.id);
+				this.selectItem(target.id);
 			} else if (shift) this.selectBetween(old, target.id);
-			else this.selected.add(target.id);
+			else this.selectItem(target.id);
 			return;
 		}
 		const step = direction === 'left' || direction === 'up' ? -1 : 1;
@@ -98,7 +124,7 @@ export class IconSelection {
 			const target = step < 0 ? rowMajor[rowMajor.length - 1] : rowMajor[0];
 			if (!control) this.unselectAll();
 			this.cursor = target.id;
-			this.selected.add(target.id);
+			this.selectItem(target.id);
 			return;
 		}
 		const ordered = this.ordered(direction === 'left' || direction === 'right');
@@ -109,13 +135,13 @@ export class IconSelection {
 		for (let i = index + step; i >= 0 && i < ordered.length && remaining > 0; i += step) {
 			const item = ordered[i];
 			this.cursor = item.id;
-			if (shift || control || remaining === 1) this.selected.add(item.id);
+			if (shift || control || remaining === 1) this.selectItem(item.id);
 			remaining--;
 		}
 		if (this.selected.size === 0) {
 			const target = step < 0 ? rowMajor[0] : rowMajor[rowMajor.length - 1];
 			this.cursor = target.id;
-			this.selected.add(target.id);
+			this.selectItem(target.id);
 		}
 	}
 
@@ -140,7 +166,7 @@ export class IconSelection {
 			if (this.keyboardNavigation.every((key, index) => key === [...(chars[index] ?? '').toLowerCase()][0])) {
 				this.unselectAll();
 				this.cursor = icon.id;
-				this.selected.add(icon.id);
+				this.selectItem(icon.id);
 				return true;
 			}
 		}
@@ -149,10 +175,11 @@ export class IconSelection {
 
 	toggleCursor(): void {
 		if (!this.cursor) return;
-		if (!this.selected.delete(this.cursor)) this.selected.add(this.cursor);
+		if (!this.unselectItem(this.cursor)) this.selectItem(this.cursor);
 	}
 
 	rubberBand(ids: string[], original: ReadonlySet<string>, control: boolean): void {
+		if (this.mode === 'single') return;
 		this.selected.clear();
 		if (control) for (const id of original) this.selected.add(id);
 		for (const id of ids) {

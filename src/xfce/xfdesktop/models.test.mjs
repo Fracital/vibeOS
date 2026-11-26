@@ -920,3 +920,42 @@ test('legacy icon migration picks newer 4.18 filename and translates only its mo
 	assert.equal(await tryMigrateIconPositions(fs, channel, dirs, 'empty', left, workareas, PositionLevel.Primary, 100), null);
 	assert.deepEqual(migrated, ['right', 'left']);
 });
+
+import { newRegularFileIcon, isFileHidden } from './file-icons/xfdesktop-regular-file-icon.ts';
+
+test('desktop visibility follows Xfce session restrictions and backup rules without dimming icons', async () => {
+	const info = { directory: false, size: 5, mtime: 0, mimeType: 'application/x-desktop' };
+	const services = {
+		env: { LANG: 'C.UTF-8' },
+		fs: { readFile: async () => new TextEncoder().encode('[Desktop Entry]\nName=Example\nHidden=yes\n') },
+		icons: { lookup: async name => ({ url: 'icon:' + name }) },
+	};
+	const icon = await newRegularFileIcon('/Desktop/app.desktop', info, services, 48, 1, true);
+	assert.equal(icon.label, 'Example');
+	assert.equal(icon.hidden, true);
+	assert.equal(icon.opacity, 1);
+	assert.equal(isFileHidden('file~', { ...info, mimeType: 'text/plain', hidden: false }), true);
+	assert.equal(isFileHidden('app.desktop', info, new Map([['OnlyShowIn', 'GNOME;XFCE;']])), false);
+	assert.equal(isFileHidden('app.desktop', info, new Map([['OnlyShowIn', 'GNOME;XFCE']])), true);
+	assert.equal(isFileHidden('app.desktop', info, new Map([['NotShowIn', 'XFCE;']])), true);
+	assert.equal(isFileHidden('app.desktop', info, new Map([['NotShowIn', 'NOTXFCE;']])), false);
+	assert.equal(isFileHidden('app.desktop', info, new Map([['Hidden', 'ON']])), true);
+});
+
+test('window icon single selection rejects select-all, rubberband and unplaced items', () => {
+	const selection = new IconSelection();
+	selection.setItems([{id:'a',row:0,col:0}, {id:'b',row:0,col:1}, {id:'c',row:-1,col:-1}]);
+	selection.selectAll();
+	assert.deepEqual([...selection.selected], ['a','b']);
+	selection.setSelectionMode('single');
+	assert.equal(selection.getSelectionMode(), 'single');
+	assert.deepEqual([...selection.selected], ['b']);
+	selection.selectAll();
+	selection.rubberBand(['a'], new Set(), false);
+	assert.deepEqual([...selection.selected], ['b']);
+	selection.click('a', true, false);
+	assert.deepEqual([...selection.selected], ['a']);
+	assert.equal(selection.selectItem('c'), false);
+	assert.equal(selection.unselectItem('a'), true);
+	assert.equal(selection.selected.size, 0);
+});

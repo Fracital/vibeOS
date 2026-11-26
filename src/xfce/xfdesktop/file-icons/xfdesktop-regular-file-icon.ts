@@ -3,7 +3,23 @@
 // GFileInfo and thumbnail operations through the worker platform.
 import type { FileInfo, PlatformServices } from '../../../vgtk/platform/index.ts';
 import type { DesktopFileIcon } from './xfdesktop-file-icon.ts';
-import { formatTimeForDisplay, getDisplayName, isDesktopFile, queryKeyFile, keyFileString } from '../file-utils.ts';
+import { formatTimeForDisplay, getDisplayName, isDesktopFile, queryKeyFile, keyFileString, keyFileLocaleString } from '../file-utils.ts';
+
+// is_desktop_file_hidden: Xfce session matching uses literal semicolon
+// boundaries, including the trailing semicolon.
+export function isDesktopFileHidden(fields: Map<string, string> | undefined): boolean {
+	const hidden = keyFileString(fields, 'Hidden');
+	if (hidden !== undefined && ['true', 'on', 'yes'].includes(hidden.toLowerCase())) return true;
+	const includesXfce = (value: string) => value.startsWith('XFCE;') || value.includes(';XFCE;');
+	const only = keyFileString(fields, 'OnlyShowIn');
+	const not = keyFileString(fields, 'NotShowIn');
+	return (only !== undefined && !includesXfce(only)) || (not !== undefined && includesXfce(not));
+}
+
+export function isFileHidden(name: string, info: FileInfo, fields?: Map<string, string>): boolean {
+	return (info.hidden ?? name.startsWith('.')) || name.endsWith('~')
+		|| ((info.mimeType === 'application/x-desktop' || name.endsWith('.desktop')) && isDesktopFileHidden(fields));
+}
 
 export async function newRegularFileIcon(
 	path: string, info: FileInfo, services: PlatformServices, size: number, scale: number, showThumbnails: boolean,
@@ -14,14 +30,15 @@ export async function newRegularFileIcon(
 	const label = await getDisplayName(path, { name, mimeType: info.mimeType }, file => services.fs.readFile(file), locale);
 	let iconName = info.directory ? 'folder' : info.mimeType?.replace('/', '-') ?? 'text-x-generic';
 	let comment = '';
+	let fields: Map<string, string> | undefined;
 	let url = '';
 	let release: (() => void) | undefined;
-	if (desktop) {
+	if (desktop || name.endsWith('.desktop')) {
 		try {
-			const fields = (await queryKeyFile(path, file => services.fs.readFile(file))).get('Desktop Entry');
-			iconName = keyFileString(fields, 'Icon') || iconName;
-			comment = keyFileString(fields, 'Comment') || '';
-			if (iconName.startsWith('/')) {
+			fields = (await queryKeyFile(path, file => services.fs.readFile(file))).get('Desktop Entry');
+			if (desktop) iconName = keyFileString(fields, 'Icon') || iconName;
+			comment = keyFileLocaleString(fields, 'Comment', locale) || '';
+			if (iconName.startsWith('/') && !(await services.fs.stat(iconName)).directory) {
 				const file = await services.fs.openUrl(iconName);
 				url = file.url;
 				release = () => services.fs.releaseUrl(file.releaseId);
@@ -48,15 +65,15 @@ export async function newRegularFileIcon(
 	}
 	if (!url) {
 		let icon = await services.icons.lookup(iconName, size, scale);
-		if (!icon && desktop) icon = await services.icons.lookup(iconName.replace(/\.(png|svg|xpm)$/i, ''), size, scale);
+		if (!icon && desktop) icon = await services.icons.lookup(iconName.replace(/\.(png|svg|xpm)$/, ''), size, scale);
 		if (!icon) icon = await services.icons.lookup(info.directory ? 'folder' : (info.mimeType?.split('/')[0] ?? 'text') + '-x-generic', size, scale);
 		if (!icon) icon = await services.icons.lookup('document', size, scale);
 		url = icon?.url ?? '';
 	}
-	const hidden = info.hidden ?? name.startsWith('.');
+	const hidden = isFileHidden(name, info, fields);
 	return {
 		id: path, path, label, iconName, url, release, hidden, directory: info.directory, kind: 'regular', info,
-		opacity: hidden ? 0.5 : 1,
+		opacity: 1,
 		tooltip: (comment ? comment + '\n' : '') + 'Name: ' + label + '\nType: ' + (info.mimeType ?? '') + '\nSize: ' + info.size + ' bytes\nLast modified: ' + formatTimeForDisplay(Math.trunc(info.mtime / 1000)),
 	};
 }

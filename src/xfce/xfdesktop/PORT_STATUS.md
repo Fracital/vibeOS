@@ -655,7 +655,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 331 | `xfdesktop_file_icon_invalidate_icon` | not done |  |
 | 340 | `xfdesktop_file_icon_has_gicon` | not done |  |
 | 347 | `xfdesktop_file_icon_get_gicon` | not done |  |
-| 362 | `xfdesktop_file_icon_get_opacity` | not done |  |
+| 362 | `xfdesktop_file_icon_get_opacity` | done | file-icons/xfdesktop-regular-file-icon.ts and xfdesktop-special-file-icon.ts: default 1.0, volume override out of scope |
 | 374 | `xfdesktop_file_icon_sort_key_for_file` | not done |  |
 | 381 | `xfdesktop_file_icon_peek_sort_key` | not done |  |
 | 409 | `xfdesktop_file_icon_hash` | not done |  |
@@ -952,8 +952,8 @@ No switch may suppress the wasm program before the real gates pass.
 | 3791 | `xfdesktop_icon_view_queue_draw_item` | not done |  |
 | 3815 | `xfdesktop_icon_view_invalidate_item` | not done |  |
 | 3834 | `xfdesktop_icon_view_invalidate_item_text` | not done |  |
-| 3849 | `xfdesktop_icon_view_select_item_internal` | not done |  |
-| 3874 | `xfdesktop_icon_view_unselect_item_internal` | not done |  |
+| 3849 | `xfdesktop_icon_view_select_item_internal` | done | icon-selection.ts: selectItem, placed item and single selection |
+| 3874 | `xfdesktop_icon_view_unselect_item_internal` | done | icon-selection.ts: unselectItem |
 | 3891 | `next_pos` | done | icon-view.ts: nextPos |
 | 3976 | `xfdesktop_icon_view_get_next_free_grid_position_for_grid` | done | icon-view.ts: getNextFreeGridPosition |
 | 4004 | `xfdesktop_icon_view_get_next_free_grid_position` | done | icon-view.ts: getNextFreeGridPosition |
@@ -985,8 +985,8 @@ No switch may suppress the wasm program before the real gates pass.
 | 4399 | `xfdesktop_icon_view_set_tooltip_text_column` | not done |  |
 | 4406 | `xfdesktop_icon_view_set_row_column` | not done |  |
 | 4413 | `xfdesktop_icon_view_set_col_column` | not done |  |
-| 4420 | `xfdesktop_icon_view_set_selection_mode` | not done |  |
-| 4464 | `xfdesktop_icon_view_get_selection_mode` | not done |  |
+| 4420 | `xfdesktop_icon_view_set_selection_mode` | not done | icon-selection.ts: setSelectionMode, window-mode view wiring pending |
+| 4464 | `xfdesktop_icon_view_get_selection_mode` | done | icon-selection.ts: getSelectionMode |
 | 4473 | `xfdesktop_icon_view_enable_drag_source` | not done |  |
 | 4498 | `xfdesktop_icon_view_enable_drag_dest` | not done |  |
 | 4522 | `xfdesktop_icon_view_unset_drag_source` | not done |  |
@@ -1003,9 +1003,9 @@ No switch may suppress the wasm program before the real gates pass.
 | 4720 | `xfdesktop_icon_view_find_item` | not done |  |
 | 4738 | `xfdesktop_icon_view_select_item` | not done |  |
 | 4754 | `xfdesktop_icon_view_toggle_cursor` | not done |  |
-| 4767 | `xfdesktop_icon_view_select_all` | not done |  |
+| 4767 | `xfdesktop_icon_view_select_all` | done | icon-selection.ts: selectAll |
 | 4786 | `xfdesktop_icon_view_unselect_item` | not done |  |
-| 4802 | `xfdesktop_icon_view_unselect_all` | not done |  |
+| 4802 | `xfdesktop_icon_view_unselect_all` | done | icon-selection.ts: unselectAll |
 | 4822 | `xfdesktop_icon_view_set_item_sensitive` | not done |  |
 | 4841 | `xfdesktop_icon_view_set_icon_size` | not done |  |
 | 4863 | `xfdesktop_icon_view_get_icon_size` | not done |  |
@@ -1092,14 +1092,14 @@ No switch may suppress the wasm program before the real gates pass.
 | 835 | `xfdesktop_regular_file_icon_peek_label` | not done |  |
 | 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done |  |
 | 921 | `xfdesktop_regular_file_can_write_parent` | not done |  |
-| 953 | `xfdesktop_regular_file_icon_is_hidden_file` | not done |  |
+| 953 | `xfdesktop_regular_file_icon_is_hidden_file` | done | file-icons/xfdesktop-regular-file-icon.ts: hidden field |
 | 958 | `xfdesktop_regular_file_icon_peek_file_info` | not done |  |
 | 965 | `xfdesktop_regular_file_icon_peek_filesystem_info` | not done |  |
 | 972 | `xfdesktop_regular_file_icon_peek_file` | not done |  |
 | 979 | `xfdesktop_regular_file_icon_update_file_info` | not done |  |
 | 1032 | `cb_folder_contents_changed` | not done |  |
-| 1085 | `is_desktop_file_hidden` | not done |  |
-| 1117 | `is_file_hidden` | not done |  |
+| 1085 | `is_desktop_file_hidden` | not done | file-icons/xfdesktop-regular-file-icon.ts: isDesktopFileHidden (GKeyFile-backed, XfceRc parsing differences pending) |
+| 1117 | `is_file_hidden` | not done | file-icons/xfdesktop-regular-file-icon.ts: isFileHidden (backup suffix, guest GFileInfo backup field pending) |
 | 1141 | `xfdesktop_regular_file_icon_new` | not done |  |
 
 ## src/xfdesktop-special-file-icon.c (25 functions)
