@@ -171,3 +171,41 @@ selection/cancellation checks, zero leaked client events (including
 sandbox iframe), restored focus and ordinary input after cleanup.
 Evidence .parity/pick-window/{chromium,firefox}-{1,2}x.json.
 Full kernel/CLI PID integration is owned by native-port-plan-2.
+
+## Initial GTK client position / centering
+
+Frozen C1/C2 Broadway trace at 1280x800: expanded Appfinder creates
+(100,100,580,422) and shows without a position request; WM places frame
+at (350,174). Collapsed creates 580x100/116, explicitly moves its
+client to (350,350/342), then maps; frame lands at (350,320/312).
+Moved Mousepad parent client at (160,115,640,480) sends Go To client
+position (336,293), size 288x124; frame lands at (336,263).
+Evidence .parity/center-hints/reference-chromium-{1,2}x-1280.json.
+
+DesktopWindow.setSize accepts {initial:true,clientPosition:{x,y}}
+in viewport client coordinates. The WM subtracts measured frame
+insets and windows-layer origin, bypasses smart placement, and
+constrains the frame. Without the position, initial placement uses
+the final frame size. Legacy frame-center hint remains supported.
+No new position enum or application-specific WM offsets.
+The vgtk owner computes CENTER / CENTER_ON_PARENT from requisition
+and mapped parent and forwards the explicit position when GTK moves.
+No move for unpositioned expanded Appfinder / Notifyd.
+
+Candidate geometry tests C1/C2/F1/F2 at 1280x800 match expanded,
+collapsed and moved-parent reference coordinates; clamp, undecorated
+window and subsequent resize checks pass. At 1024x768, all four cells
+match Notifyd owner reference client (147,99,730,600), after
+provisional client width 550. Boot candidate at 1280 then resize.
+Reference 1024 direct boot fails C1/F1 (native shell timeout even
+fresh browser); Firefox Go To dialog times out at both DPRs. Logs:
+.parity/center-hints/trace-{c,f}-1-1024.log and
+trace-f-{1,2}-1280.log. Fresh Notifyd trace unavailable; use
+port-notifyd-integration/.parity/notifyd-session-pixel/summary.json
+owner-recorded coordinates, as approved. These are geometry fixtures,
+not pixel parity of the JS ports; owner-side exact RGBA reruns needed.
+Candidate logs and records: .parity/center-hints/candidate-*.json.
+Explicit upstream-placement selector also passes all eight geometry
+cells. The unpositioned default oracle is not asserted for that
+selector; compatibility frame center uses its workarea. Evidence:
+.parity/center-hints/upstream/candidate-*.json.

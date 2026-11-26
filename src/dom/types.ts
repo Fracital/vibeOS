@@ -6,7 +6,9 @@ export interface DesktopWindow {
 	setIcon(icon: string): void;
 	// moves the window to another taskbar group (the application id)
 	setAppId(appId: string): void;
-	setSize(width: number, height: number, options?: {initial?: boolean}): void;
+	// Initial configure may include an explicit viewport client position.
+	// Width and height are still outer frame dimensions.
+	setSize(width: number, height: number, options?: {initial?: boolean; clientPosition?: {x: number; y: number}}): void;
 	focus(): void;
 	minimize(): void;
 	toggleMaximize(): void;
