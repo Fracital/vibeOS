@@ -9,6 +9,15 @@ export interface WindowModelItem {
 	col: number;
 }
 
+// GtkTreeModel column numbers from xfdesktop-icon-view-model.h.
+export enum WindowIconColumn {
+	Image, ImageOpacity, Label, Row, Col, SortPriority, TooltipImage, TooltipText,
+}
+
+function modelItemNew(window: WindowInfo): WindowModelItem {
+	return { window, row: -1, col: -1 };
+}
+
 export class XfdesktopWindowIconModel {
 	private readonly items = new Map<string, WindowModelItem>();
 	private unsubscribe?: () => void;
@@ -22,6 +31,7 @@ export class XfdesktopWindowIconModel {
 
 	finalize(): void {
 		this.unsubscribe?.();
+		this.unsubscribe = undefined;
 		this.items.clear();
 	}
 
@@ -48,16 +58,14 @@ export class XfdesktopWindowIconModel {
 	}
 
 	private windowOpened(window: WindowInfo): void {
-		if (!this.items.has(window.id)) this.items.set(window.id, { window, row: -1, col: -1 });
+		if (this.items.has(window.id)) return;
+		this.items.set(window.id, modelItemNew(window));
 		this.changedCallback();
 	}
 
 	changed(window: WindowInfo): void {
 		const item = this.items.get(window.id);
-		if (!item) {
-			this.windowOpened(window);
-			return;
-		}
+		if (!item) return;
 		item.window = window;
 		this.changedCallback();
 	}
@@ -72,6 +80,31 @@ export class XfdesktopWindowIconModel {
 
 	getWindow(id: string): WindowInfo | undefined {
 		return this.items.get(id)?.window;
+	}
+
+	getWindowIter(window: WindowInfo): string | undefined {
+		return this.items.has(window.id) ? window.id : undefined;
+	}
+
+	getValue(id: string, column: WindowIconColumn): string | number | undefined {
+		const item = this.items.get(id);
+		if (!item) return undefined;
+		switch (column) {
+			case WindowIconColumn.Image:
+			case WindowIconColumn.TooltipImage:
+				return item.window.icon;
+			case WindowIconColumn.ImageOpacity:
+				return 0.65;
+			case WindowIconColumn.Label:
+			case WindowIconColumn.TooltipText:
+				return item.window.title;
+			case WindowIconColumn.Row:
+				return item.row;
+			case WindowIconColumn.Col:
+				return item.col;
+			default:
+				return undefined;
+		}
 	}
 
 	getItems(): WindowModelItem[] {

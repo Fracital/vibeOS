@@ -577,10 +577,10 @@ No switch may suppress the wasm program before the real gates pass.
 | 234 | `xfdesktop_file_icon_model_filter_set_property` | not done |  |
 | 302 | `xfdesktop_file_icon_model_filter_get_property` | not done |  |
 | 361 | `xfdesktop_file_icon_model_filter_finalize` | not done |  |
-| 368 | `xfdesktop_file_icon_model_filter_visible` | not done |  |
-| 389 | `is_special_file_visible` | not done |  |
+| 368 | `xfdesktop_file_icon_model_filter_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: visible (parent visibility input) |
+| 389 | `is_special_file_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: isSpecialFileVisible |
 | 404 | `is_volume_visible` | not done |  |
-| 474 | `is_regular_file_visible` | not done |  |
+| 474 | `is_regular_file_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: isRegularFileVisible |
 | 479 | `xfdesktop_file_icon_model_filter_new` | not done |  |
 | 497 | `xfdesktop_file_icon_model_filter_get_icon` | not done |  |
 
@@ -753,7 +753,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 205 | `compare_configs_by_level` | done | icon-positions.ts: compareConfigsByLevel |
 | 213 | `compare_candidates` | done | icon-positions.ts: compareCandidates |
 | 229 | `xfdesktop_icon_position_monitor_free` | not done |  |
-| 237 | `xfdesktop_icon_position_config_new_internal` | not done |  |
+| 237 | `xfdesktop_icon_position_config_new_internal` | done | icon-positions.ts: newInternal |
 | 248 | `save_icons` | not done |  |
 | 504 | `save_icons_idled` | not done |  |
 | 518 | `schedule_save` | not done |  |
@@ -771,8 +771,8 @@ No switch may suppress the wasm program before the real gates pass.
 | 1194 | `xfdesktop_icon_position_configs_remove_icon` | done | icon-positions.ts: removeIcon |
 | 1208 | `xfdesktop_icon_position_configs_remove_icon_from_all` | done | icon-positions.ts: removeIconFromAll |
 | 1220 | `xfdesktop_icon_position_configs_set_icon_position` | done | icon-positions.ts: setIconPosition |
-| 1255 | `xfdesktop_icon_position_configs_add_monitor` | not done |  |
-| 1349 | `xfdesktop_icon_position_configs_assign_monitor` | not done |  |
+| 1255 | `xfdesktop_icon_position_configs_add_monitor` | done | icon-positions.ts: addMonitor |
+| 1349 | `xfdesktop_icon_position_configs_assign_monitor` | done | icon-positions.ts: assignMonitor |
 | 1374 | `xfdesktop_icon_position_configs_unassign_monitor` | done | icon-positions.ts: unassignMonitor |
 | 1391 | `xfdesktop_icon_position_configs_delete_config` | done | icon-positions.ts: deleteConfig |
 | 1404 | `xfdesktop_icon_position_configs_save` | not done |  |
@@ -947,7 +947,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 3602 | `xfdesktop_icon_view_move_cursor` | not done |  |
 | 3642 | `xfdesktop_icon_view_temp_unplace_items` | not done |  |
 | 3653 | `xfdesktop_icon_view_place_items` | not done |  |
-| 3686 | `_xfdesktop_icon_view_build_grid_params` | not done |  |
+| 3686 | `_xfdesktop_icon_view_build_grid_params` | done | icon-view.ts: buildGridParams |
 | 3718 | `xfdesktop_icon_view_size_grid` | not done |  |
 | 3791 | `xfdesktop_icon_view_queue_draw_item` | not done |  |
 | 3815 | `xfdesktop_icon_view_invalidate_item` | not done |  |
@@ -994,7 +994,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 4552 | `xfdesktop_icon_view_draw_highlight` | not done |  |
 | 4571 | `xfdesktop_icon_view_unset_highlight` | not done |  |
 | 4590 | `xfdesktop_icon_view_get_drag_dest_targets` | not done |  |
-| 4596 | `xfdesktop_icon_view_widget_coords_to_item_internal` | not done |  |
+| 4596 | `xfdesktop_icon_view_widget_coords_to_item_internal` | done | icon-view.ts: widgetCoordsToItem |
 | 4611 | `xfdesktop_icon_view_widget_coords_to_item` | not done |  |
 | 4630 | `xfdesktop_icon_view_widget_coords_to_slot_coords` | done | icon-view.ts: widgetCoordsToSlotCoords |
 | 4654 | `xfdesktop_icon_view_slot_coords_to_widget_coords` | done | icon-view.ts: slotCoordsToWidgetCoords |
@@ -1230,7 +1230,7 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 38 | `model_item_new` | not done |  |
+| 38 | `model_item_new` | done | xfdesktop-window-icon-model.ts: modelItemNew |
 | 53 | `model_item_free` | not done |  |
 | 111 | `xfdesktop_window_icon_model_class_init` | not done |  |
 | 135 | `xfdesktop_window_icon_model_init` | not done |  |
@@ -1239,17 +1239,17 @@ No switch may suppress the wasm program before the real gates pass.
 | 168 | `xfdesktop_window_icon_model_get_property` | not done |  |
 | 183 | `xfdesktop_window_icon_model_finalize` | not done |  |
 | 198 | `xfdesktop_window_icon_model_tree_model_init` | not done |  |
-| 204 | `xfdesktop_window_icon_model_get_value` | not done |  |
+| 204 | `xfdesktop_window_icon_model_get_value` | done | xfdesktop-window-icon-model.ts: getValue (WindowInfo values) |
 | 279 | `xfdesktop_window_icon_model_item_free` | not done |  |
 | 289 | `window_monitors_changed` | not done |  |
 | 294 | `window_state_changed` | not done |  |
-| 305 | `window_closed` | not done |  |
+| 305 | `window_closed` | done | xfdesktop-window-icon-model.ts: windowClosed |
 | 310 | `window_opened` | not done |  |
 | 332 | `xfdesktop_window_icon_model_new` | not done |  |
 | 340 | `xfdesktop_window_icon_model_changed` | not done |  |
-| 350 | `xfdesktop_window_icon_model_set_position` | not done |  |
+| 350 | `xfdesktop_window_icon_model_set_position` | done | xfdesktop-window-icon-model.ts: setPosition |
 | 369 | `xfdesktop_window_icon_model_get_window` | done | xfdesktop-window-icon-model.ts: getWindow |
-| 386 | `xfdesktop_window_icon_model_get_window_iter` | not done |  |
+| 386 | `xfdesktop_window_icon_model_get_window_iter` | done | xfdesktop-window-icon-model.ts: getWindowIter (stable window ID) |
 
 ## src/xfdesktop-x11.c (11 functions)
 

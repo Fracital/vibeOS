@@ -63,6 +63,33 @@ export class XfdesktopIconView {
 		return true;
 	}
 
+	// Model row and col are the initial requested position. The second
+	// placement pass can fall back to the first free slot in gravity order.
+	placeItem(item: ViewItem, honorModelPosition: boolean): boolean {
+		if (honorModelPosition && this.valid(item.row, item.col)) {
+			this.placeItemInGridAt(item, item.row, item.col);
+		}
+		if (!item.placed) {
+			const slot = this.getNextFreeGridPosition(-1, -1);
+			if (slot) this.placeItemInGridAt(item, slot.row, slot.col);
+		}
+		return item.placed;
+	}
+
+	unplaceItem(item: ViewItem): void {
+		if (!item.placed) return;
+		item.placed = false;
+		if (this.itemInGridSlot(item.row, item.col) === item) {
+			this.gridLayout[item.col * this.grid.nrows + item.row] = undefined;
+		}
+	}
+
+	tempUnplaceItems(items: readonly ViewItem[]): void {
+		for (const item of items) {
+			if (item.placed) this.unplaceItem(item);
+		}
+	}
+
 	placeItems(items: ViewItem[]): void {
 		// First try the positions already set, then place remaining items.
 		for (const item of items) {
@@ -72,10 +99,7 @@ export class XfdesktopIconView {
 			}
 		}
 		for (const item of items) {
-			if (!item.placed) {
-				const slot = this.getNextFreeGridPosition(-1, -1);
-				if (slot) this.placeItemInGridAt(item, slot.row, slot.col);
-			}
+			if (!item.placed) this.placeItem(item, true);
 		}
 	}
 
@@ -125,6 +149,11 @@ export class XfdesktopIconView {
 			if (item) item.placed = false;
 		}
 		this.gridLayout.fill(undefined);
+	}
+
+	widgetCoordsToItem(wx: number, wy: number): ViewItem | undefined {
+		const slot = this.widgetCoordsToSlotCoords(wx, wy);
+		return slot ? this.itemInGridSlot(slot.row, slot.col) : undefined;
 	}
 
 	widgetCoordsToSlotCoords(wx: number, wy: number): Slot | null {

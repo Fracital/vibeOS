@@ -325,7 +325,7 @@ test('backdrop runtime watches wallpaper and releases replaced URL after view ac
 });
 
 import { XfdesktopFileIconModel } from './file-icons/xfdesktop-file-icon-model.ts';
-import { XfdesktopWindowIconModel } from './xfdesktop-window-icon-model.ts';
+import { XfdesktopWindowIconModel, WindowIconColumn } from './xfdesktop-window-icon-model.ts';
 import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 
 test('desktop file enumeration resolves icons, monitors new files and retires thumbnails', async () => {
@@ -827,4 +827,56 @@ test('URI list extraction and local file parse names follow GLib/GIO vectors', (
 	assert.equal(fileListToString(['/é😀'], '', true), '/é😀');
 	assert.equal(fileListToString(['file:///a%20b','trash:///abc%20def'], 'copy\n', true), 'copy\n/a b\ntrash:///abc%20def');
 	assert.deepEqual(fileIconListToFileList([{path:'/a'},{path:null},{path:''},{path:'trash:///'}]), ['/a','trash:///']);
+});
+
+test('window icon model exposes upstream columns and preserves positions across changes', () => {
+	let callback;
+	let changes = 0;
+	const window = { id: 'w', title: 'Terminal', icon: 'terminal' };
+	const model = new XfdesktopWindowIconModel({
+		list: () => [window],
+		subscribe: fn => { callback = fn; return () => { callback = undefined; }; },
+	}, () => changes++);
+	model.constructed();
+	assert.equal(model.getWindowIter(window), 'w');
+	assert.equal(model.getValue('w', WindowIconColumn.Image), 'terminal');
+	assert.equal(model.getValue('w', WindowIconColumn.TooltipImage), 'terminal');
+	assert.equal(model.getValue('w', WindowIconColumn.ImageOpacity), 0.65);
+	assert.equal(model.getValue('w', WindowIconColumn.Row), -1);
+	assert.equal(model.getValue('w', WindowIconColumn.Col), -1);
+	assert.equal(model.getValue('w', WindowIconColumn.SortPriority), undefined);
+	model.setPosition('w', 2, 3);
+	model.setPosition('w', -2, 7);
+	callback({ type: 'changed', window: { ...window, title: 'Changed', icon: undefined } });
+	assert.equal(model.getValue('w', WindowIconColumn.Label), 'Changed');
+	assert.equal(model.getValue('w', WindowIconColumn.TooltipText), 'Changed');
+	assert.equal(model.getValue('w', WindowIconColumn.Image), undefined);
+	assert.equal(model.getValue('w', WindowIconColumn.Row), 2);
+	assert.equal(model.getValue('w', WindowIconColumn.Col), 3);
+	callback({ type: 'removed', id: 'w' });
+	assert.equal(model.getWindowIter(window), undefined);
+	assert.equal(model.getValue('w', WindowIconColumn.Label), undefined);
+	callback({ type: 'changed', window });
+	assert.equal(model.getWindow('w'), undefined);
+	assert.equal(changes, 3);
+	model.finalize();
+	assert.equal(callback, undefined);
+});
+
+test('icon grid releases a slot without disturbing another occupant and can restore positions', () => {
+	const view = new XfdesktopIconView(buildGridParams(216, 216, 100));
+	const a = { id: 'a', row: 0, col: 0, placed: false };
+	const b = { id: 'b', row: 1, col: 1, placed: false };
+	view.placeItems([a, b]);
+	assert.equal(view.widgetCoordsToItem(108, 108), b);
+	view.unplaceItem(a);
+	assert.equal(view.widgetCoordsToItem(8, 8), undefined);
+	assert.equal(view.widgetCoordsToItem(108, 108), b);
+	assert.deepEqual([a.row, a.col], [0, 0]);
+	assert.equal(view.placeItem(a, true), true);
+	view.tempUnplaceItems([a, b]);
+	assert.equal(a.placed, false);
+	assert.equal(b.placed, false);
+	view.placeItems([a, b]);
+	assert.deepEqual([a.row, a.col, b.row, b.col], [0, 0, 1, 1]);
 });
