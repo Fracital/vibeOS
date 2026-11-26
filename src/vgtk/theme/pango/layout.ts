@@ -46,7 +46,7 @@ function unknown(map:PangoFontMap,font:PangoFont,cp:number):{ink:TextRectangle;l
 }
 function shapeRun(map:PangoFontMap,font:PangoFont,list:Character[],raw=false):PangoGlyph[]{
  const text=list.map(c=>c.text).join(''),start=list[0].start;
- const shape=font.shaper.shape(text,{scale:font.scale,script:list[0].script,language:list[0].style?.language??font.options.language,rtl:!!(list[0].level&1)});
+ const shape=font.shaper.shape(text,{scale:raw?Math.round(font.pixelSize*1024):font.scale,script:list[0].script,language:list[0].style?.language??font.options.language,rtl:!!(list[0].level&1)});
  const glyphs:PangoGlyph[]=[];
  for(const g of shape){
   const cluster=start+g.cluster,cp=list.find(c=>c.start===cluster)?.cp??0;
@@ -76,9 +76,39 @@ function union(a:TextRectangle|null,b:TextRectangle):TextRectangle{
  if(!a)return {...b};const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y);
  return {x,y,width:Math.max(a.x+a.width,b.x+b.width)-x,height:Math.max(a.y+a.height,b.y+b.height)-y};
 }
+// pango_language_get_sample_string and _pango_cairo_font_get_metrics.
+function languageSample(language:string):string{
+ const samples:Record<string,string>={en:'The wizard quickly jinxed the gnomes before they vaporized.',he:'\u05d3\u05d2 \u05e1\u05e7\u05e8\u05df \u05e9\u05d8 \u05dc\u05d5 \u05d1\u05d9\u05dd \u05d6\u05da \u05d0\u05da \u05dc\u05e4\u05ea\u05e2 \u05e4\u05d2\u05e9 \u05d7\u05d1\u05d5\u05e8\u05d4 \u05e0\u05d7\u05de\u05d3\u05d4 \u05e9\u05e6\u05e6\u05d4 \u05db\u05da.',ar:'\u0646\u0635 \u062d\u0643\u064a\u0645 \u0644\u0647 \u0633\u0631 \u0642\u0627\u0637\u0639 \u0648\u0630\u0648 \u0634\u0623\u0646 \u0639\u0638\u064a\u0645 \u0645\u0643\u062a\u0648\u0628 \u0639\u0644\u0649 \u062b\u0648\u0628 \u0623\u062e\u0636\u0631 \u0648\u0645\u063a\u0644\u0641 \u0628\u062c\u0644\u062f \u0623\u0632\u0631\u0642.',hi:'\u0928\u0939\u0940\u0902 \u0928\u091c\u0930 \u0915\u093f\u0938\u0940 \u0915\u0940 \u092c\u0941\u0930\u0940 \u0928\u0939\u0940\u0902 \u0915\u093f\u0938\u0940 \u0915\u093e \u092e\u0941\u0901\u0939 \u0915\u093e\u0932\u093e \u091c\u094b \u0915\u0930\u0947 \u0938\u094b \u0909\u092a\u0930 \u0935\u093e\u0932\u093e'};
+ return samples[language.toLowerCase().split('-')[0]]??'The quick brown fox jumps over the lazy dog.';
+
+}
+function fontDigitWidth(map:PangoFontMap,font:PangoFont,language:string):number{
+ const sample=languageSample(language),key=map.metricFontKey(font);
+ let byLanguage=map.derivedMetrics.get(key);
+ if(!byLanguage){byLanguage=new Map();map.derivedMetrics.set(key,byLanguage);}
+ if(byLanguage.has(sample))return byLanguage.get(sample)!;
+ // Native inserts the base metrics before recursing into an absolute-size
+ // PangoLayout. Its nested context has font-map DPI (96 in the guest).
+ byLanguage.set(sample,0);
+ if(map.metricRecursion)return 0;
+ map.metricRecursion=true;
+ try{
+  const desc={...font.desc,families:font.match.font.families.slice(0,1),size:Math.round(font.pixelSize*1024)/1024,absolute:true,weight:font.match.font.weight};
+  const options={...font.options,dpi:96,language};
+  const shape=(text:string)=>{
+   const runs=itemize(map,options,desc,chars(text,0,options).list);
+   for(const r of runs)fontDigitWidth(map,r.font,language);
+   return runs.flatMap(r=>r.glyphs);
+  };
+  shape(sample);
+  const digit=Math.max(0,...shape('0123456789').map(g=>g.width));
+  byLanguage.set(sample,digit);return digit;
+ }finally{map.metricRecursion=false;}
+}
 export class PangoLayout {
  lines:PangoLine[]=[];
  private ready=false;
+ private widthMetrics?:{approximateCharWidth:number;approximateDigitWidth:number};
  private lastMetrics?:TextLayoutMetrics;
  readonly desc:PangoFontDescription;
  constructor(readonly map:PangoFontMap,readonly options:TextFontOptions){this.desc=parseFontDescription(options.description);}
@@ -189,6 +219,7 @@ export class PangoLayout {
      else end=fitting(wordEnds)??fitting(charEnds)??charEnds[0];
      line=make(end);
     }
+    for(const r of line.runs)fontDigitWidth(this.map,r.font,this.options.language);
     this.lines.push(line);y+=line.logical.height;lineHeight=line.logical.height;lineOfParagraph++;
     if(line.ink.width&&line.ink.height)ink=union(ink,line.ink);
     logical=union(logical,line.logical);
@@ -198,6 +229,17 @@ export class PangoLayout {
    pos+=length+1;
   }
   const baseline=this.lines[0].baseline;this.lastMetrics={ink:ink??{...zeroRect(),y:baseline},logical:logical!,baseline,missingGlyphs};this.ready=true;return this.lastMetrics;
+ }
+ fontMetrics(){
+  if(this.widthMetrics)return this.widthMetrics;
+  const sample=languageSample(this.options.language),list=chars(sample,0,this.options).list;
+  const base=this.map.load(this.options,this.desc);
+  const digitWidth=fontDigitWidth(this.map,base,this.options.language);
+  const runs=itemize(this.map,this.options,this.desc,list,true);
+  for(const r of runs)fontDigitWidth(this.map,r.font,this.options.language);
+  const sum=runs.flatMap(r=>r.glyphs).reduce((a,g)=>a+g.width,0);
+  const n=[...sample].reduce((sum,c)=>sum+(/^[\p{Mn}\p{Me}\p{Cf}]$/u.test(c)?0:1),0);
+  return this.widthMetrics={approximateCharWidth:Math.trunc(sum/n),approximateDigitWidth:digitWidth};
  }
  contextMetrics(){return this.map.load(this.options,this.desc).context;}
 }

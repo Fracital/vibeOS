@@ -62,9 +62,40 @@ export class PangoFont {
 }
 export class PangoFontMap {
  private readonly fonts=new Map<string,PangoFont>();
+ // PangoFcFontMap retains up to 256 fontsets; their referenced fonts
+ // own the language-specific metrics cache, including recursive entries.
+ private readonly fontsets=new Map<string,Set<string>>();
+ private readonly metricRefs=new Map<string,number>();
+ readonly derivedMetrics=new Map<string,Map<string,number>>();
+ metricRecursion=false;
+ private metricKey(options:TextFontOptions,desc:PangoFontDescription,match:FcMatch):string{
+  const size=Math.round((desc.absolute?desc.size:desc.size*options.dpi/72)*1024);
+  return JSON.stringify([match.font.file,match.font.index,match.syntheticOblique,match.syntheticBold,size,options.dpi,options.antialias,options.hintStyle,options.hintMetrics,options.subpixelOrder]);
+ }
+ metricFontKey(font:PangoFont):string{return this.metricKey(font.options,font.desc,font.match);}
+ private touchFontset(options:TextFontOptions,desc:PangoFontDescription,match:FcMatch){
+  const size=Math.round((desc.absolute?desc.size:desc.size*options.dpi/72)*1024);
+  const key=JSON.stringify([desc.families.map(x=>x.toLowerCase()),desc.weight,desc.style,desc.stretch,size,options.dpi,options.language.toLowerCase(),options.antialias,options.hintStyle,options.hintMetrics,options.subpixelOrder]);
+  let set=this.fontsets.get(key);
+  if(set)this.fontsets.delete(key);
+  else set=new Set();
+  this.fontsets.set(key,set);
+  const fontKey=this.metricKey(options,desc,match);
+  if(!set.has(fontKey)){set.add(fontKey);this.metricRefs.set(fontKey,(this.metricRefs.get(fontKey)??0)+1);}
+  if(this.fontsets.size>256){
+   const oldest=this.fontsets.keys().next().value!;
+   for(const f of this.fontsets.get(oldest)!){
+    const refs=this.metricRefs.get(f)!-1;
+    if(refs)this.metricRefs.set(f,refs);
+    else{this.metricRefs.delete(f);this.derivedMetrics.delete(f);}
+   }
+   this.fontsets.delete(oldest);
+  }
+ }
  constructor(readonly fc:FcFontSet){}
  load(options:TextFontOptions,desc=parseFontDescription(options.description),cps:readonly number[]=[]):PangoFont{
   const match=this.fc.match(desc,cps);
+  this.touchFontset(options,desc,match);
   const key=JSON.stringify([match.font.file,match.syntheticOblique,desc.size,desc.absolute,options.dpi,options.antialias,options.hintStyle,options.hintMetrics,options.subpixelOrder]);
   let f=this.fonts.get(key);
   if(!f){f=new PangoFont(match,desc,options);this.fonts.set(key,f);}

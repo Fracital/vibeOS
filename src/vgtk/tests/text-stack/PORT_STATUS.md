@@ -429,3 +429,36 @@ selection. All 4396 valid saved layouts pass raw metrics, per-line
 extents/baseline and run flags/geometry, including all 324 ellipsis
 cases. Both malformed markup records reject. The tests do not yet
 establish complete grapheme-boundary or complex-script conformance.
+
+### Stage 4f: raw font-width metrics and ordered fontset cache
+
+PangoLayout.fontMetrics() returns approximateCharWidth and
+approximateDigitWidth in Pango units, matching vgtk_text_font_metrics.
+Context char width uses unrounded shaping at the integer rounded
+Fontconfig pixel-size scale, divided by Pango's Unicode sample display
+width (not UTF-8 bytes or combining-mark count). Digit width comes from
+the font's derived absolute-size metrics in a context at the font-map
+DPI (96). The recursive entry is installed with zero digit width before
+the nested layout computes its own metrics. A 256-entry fontset LRU
+retains the derived metrics by resolved font/options/size/language and
+drops entries when their last fontset reference is evicted, matching
+pangofc-fontmap.c and pangocairo-font.c. No corpus values are used by
+runtime code.
+
+Ordered replay passes all 4398 font-width pairs, including 124 native
+zero digit widths, and all 4398 context-metric records. The replay also
+checks subsequent layout extents, including invalid markup rejection.
+Independent full layout regression: 4396/4396 valid records, per-line
+extents and flags, run geometry; 3784 single-run ink checks, all exact.
+Strict TS compilation and markup parser tests pass.
+
+```sh
+$slot build node "$p/pango-width.test.mjs" "$out/pango-compiled" "$root"
+```
+
+The three requested stage-4 gates (markup, ellipsis, width metrics) are
+now corpus-exact. The sample languages are en/he/ar/hi plus Pango's
+default sample fallback; other languages, arbitrary markup attributes,
+and complete fontset lifetime behavior outside the tested sequence
+are not established. Stage 5 drawing/compositing and the four browser
+RGBA cells remain renderer-owned. The WASM backend is not retired.
