@@ -207,3 +207,11 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   diagnostics remain unverified. Factor uses BigInt instead of GMP and
   unbounded input cost is cancellable but not benchmarked. Raw non-UTF8
   graph/path names and actual mount pathconf remain unverified.
+- Registry adapters now expose factor, numfmt, tsort, sha224sum, sha384sum,
+  sha512sum, b2sum, cksum and hexdump through run(ctx). 15 native
+  comparisons through caller-scoped handle/stream test adapters pass.
+  These do not replace the existing md5sum/sha1sum/sha256sum or native
+  BusyBox applets. Real guest execution and RGBA are still pending the
+  appfinder tree integration and approved kernel snapshot. Current JS
+  filesystem handles are whole-file snapshots, not a Linux fd; seek on
+  nonregular files remains unsupported. No claim of full live parity.
