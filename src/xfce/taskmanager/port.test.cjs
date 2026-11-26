@@ -67,6 +67,7 @@ test('real taskmanager descriptor is opt-in and starts only on demand', async ()
 		assert.equal(runtime.ready('taskmanager'), true);
 		assert.deepEqual(events.find(e => e[0] === 'open')[2], {
 			title: 'Task Manager', kind: 'window', width: 500, height: 650, maximized: true,
+			desktopId: 'xfce4-taskmanager.desktop', iconName: 'org.xfce.taskmanager', program: '/usr/bin/xfce4-taskmanager',
 		});
 		assert.equal(events.filter(e => e[0] === 'request').length, 1);
 		await runtime.launch(['xfce4-taskmanager']);

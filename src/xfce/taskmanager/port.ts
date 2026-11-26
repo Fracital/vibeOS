@@ -21,6 +21,7 @@ export const port: NativePortDescriptor = {
 		const maximized = await settings.getProperty<boolean>('/window-maximized', false);
 		const open = () => host.openView({
 			title: 'Task Manager', kind: 'window',
+			desktopId: 'xfce4-taskmanager.desktop', iconName: 'org.xfce.taskmanager',
 			width: width && width > 0 ? width : defaultWindowWidth,
 			height: height && height > 0 ? height : defaultWindowHeight,
 			maximized: maximized === true,
