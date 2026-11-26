@@ -4,7 +4,7 @@ import { SeparatorPlugin } from './separator.ts';
 
 export class SeparatorView extends GtkDrawingArea {
 	private readonly themeChanged = () => this.queueDraw();
-	constructor(readonly model: SeparatorPlugin, readonly horizontal: boolean, size: number) {
+	constructor(readonly model: SeparatorPlugin, readonly horizontal: boolean, private readonly size: number) {
 		super({ visible: true });
 		this.addCssClass('separator');
 		const request = model.sizeChanged(size, horizontal);
@@ -24,6 +24,9 @@ export class SeparatorView extends GtkDrawingArea {
 			ctx.globalAlpha = 1;
 		});
 	}
+	// GtkDrawingArea backing pixels must not become the widget requisition.
+	override getPreferredWidth() { const width = this.model.sizeChanged(this.size, this.horizontal).width; return { minimum: width, natural: width }; }
+	override getPreferredHeight() { const height = this.model.sizeChanged(this.size, this.horizontal).height; return { minimum: height, natural: height }; }
 	override sizeAllocate(rect: Allocation): void {
 		super.sizeAllocate(rect);
 		this.queueDraw();
