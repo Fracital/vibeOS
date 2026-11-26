@@ -65,7 +65,7 @@ be documented and verified, not counted as implemented by assumption.
 - [x] Read guest xfconf failsafe commands and launch in priority order with new-ID
   registration barriers for guest clients. Native replacement startup requires the
   shared launcher lifecycle seam, now present in port-vgtk 1af687d.
-- [ ] Finish the three logout functions awaiting the shared WM keyboard-grab provider.
+- [x] Finish the three logout functions using the actual WM keyboard-grab provider (bdcfe79e); all four live functional cells passed.
 - [x] Shared command routing: real manager PID and ICE transport, native CLI v1
   dispatch, launcher/modal receiver and process-owned error dialog are integrated.
   The real guest main and logout command I/O passed on 45c7398d; page-action
@@ -80,7 +80,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 356 translated browser paths, 46 excluded, 3 not done.
+Inventory: 405 functions, 359 translated browser paths, 46 excluded, 0 not done. Functional translation is complete for the frozen target; exact RGBA acceptance is not.
 
 ### xfce4-session/ice-layer.c
 
@@ -320,7 +320,7 @@ X11-only legacy session paths. Frozen build.ninja has no ENABLE_LEGACY_SESSION_M
 
 ### xfce4-session/xfsm-logout-dialog.c
 
-xfsm-logout-dialog.view.ts/worker.ts/lifecycle.ts; widget construction, mode, response ordering and disposal translated. Capture, ratio scaling target, cache path and grab retries implemented as session-side consumers with injected-host tests; actual shared GDK root and pixbuf PNG providers landed at 581a63f8, 39061d90 and 766178bf. np2 real native manager proof in c-kernel-005765/.parity/root-live-only.log writes the exact frozen PNG (255 bytes, same SHA-256). Keyboard grab_callback, run and overall logout remain NOT DONE. Actual frozen Chromium 1x logout probe: cancel creates no thumbnail; confirmation writes /home/user/.cache/sessions/thumbs-Broadway/Default.png, 256x160 RGBA, 255 bytes, all-zero decoded channels, SHA256 59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861. Default cache basename corrected to Broadway. This proves the backing is not composed desktop capture; no synthetic pixel replay. Evidence .parity/session-evidence/frozen-logout-thumbs.json. Host seams requested in vgtk-api-requests.md and relayed by coordinator. Real pixel parity not verified.
+xfsm-logout-dialog.view.ts/worker.ts/lifecycle.ts; widget construction, mode, response ordering and disposal translated. Capture, ratio scaling target, cache path and grab retries implemented as session-side consumers with injected-host tests; actual shared GDK root and pixbuf PNG providers landed at 581a63f8, 39061d90 and 766178bf. np2 real native manager proof in c-kernel-005765/.parity/root-live-only.log writes the exact frozen PNG (255 bytes, same SHA-256). Keyboard grab_callback, run and overall logout are DONE with the actual WM provider bdcfe79e on fa82d4a9; owner 05492564 serializes acquisition and teardown, releases before unmap, and reports warnings on real boot stderr. Live C1/C2/F1/F2 focus confinement, picker exclusion, duplicate request, trusted cancel/release/reopen, and exact screenshot save passed. Actual frozen Chromium 1x logout probe: cancel creates no thumbnail; confirmation writes /home/user/.cache/sessions/thumbs-Broadway/Default.png, 256x160 RGBA, 255 bytes, all-zero decoded channels, SHA256 59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861. Default cache basename corrected to Broadway. This proves the backing is not composed desktop capture; no synthetic pixel replay. Evidence .parity/session-evidence/frozen-logout-thumbs.json. Host seams requested in vgtk-api-requests.md and relayed by coordinator. Real pixel parity not verified.
 
 - [x] `xfsm_logout_dialog_class_init` (DONE)
 - [x] `xfsm_logout_dialog_init` (DONE)
@@ -330,9 +330,9 @@ xfsm-logout-dialog.view.ts/worker.ts/lifecycle.ts; widget construction, mode, re
 - [x] `xfsm_logout_dialog_button` (DONE)
 - [x] `xfsm_logout_dialog_screenshot_new` (DONE)
 - [x] `xfsm_logout_dialog_screenshot_save` (DONE)
-- [ ] `xfsm_logout_dialog_grab_callback` (NOT DONE)
-- [ ] `xfsm_logout_dialog_run` (NOT DONE)
-- [ ] `xfsm_logout_dialog` (NOT DONE)
+- [x] `xfsm_logout_dialog_grab_callback` (DONE)
+- [x] `xfsm_logout_dialog_run` (DONE)
+- [x] `xfsm_logout_dialog` (DONE)
 
 ### xfce4-session/xfsm-manager.c
 
@@ -631,25 +631,16 @@ iceauth-file.ts, iceauth-lock.ts, iceauth-guest.ts; actual KernelFs exclusive MK
 - [x] `write_counted_string` (DONE)
 
 
-### Remaining shared-owner blockers (coordinator confirmation, 2026-11-26)
+### Shared-owner acceptance gates (2026-11-26)
 
-Update 2026-11-26 15:56Z: the coordinator confirmed actual capture and
-PNG providers landed; screenshot_new/save now DONE. All session-side
-consumers and injected-host tests are committed. As of 17:00Z, main and
-xfsm_enable_verbose passed the real 45c7398d daemon/CLI gate. Three
-functions remain NOT DONE pending the actual WM adapter below.
-
-| Upstream function | Blocking owner | Required shared implementation |
-| --- | --- | --- |
-| xfsm_logout_dialog_grab_callback | xfwm-parity | Actual mapped hidden/view keyboard grab and release |
-| xfsm_logout_dialog_run | xfwm-parity | Actual modal keyboard ownership and response/release lifecycle |
-| xfsm_logout_dialog | xfwm-parity | Capture, grab, PNG save and accessibility window hints integrated |
-
-Shared GtkDialog border/action area fix landed at 47aa31e6. Owner
-mode allocation fix da0cdad7 unparents inactive mode and distinguishes
-runtime diagnostics from dialog mode messages. The four-cell exact RGBA
-acceptance gate still requires a measured integrated matrix; TS Pango
-text metrics and rasterization remain with vgtk-text-stack.
+The root capture and PNG providers landed in 581a63f8, 39061d90 and
+766178bf; main and verbose passed on 45c7398d. The remaining three
+logout functions passed the live functional gate with WM provider
+bdcfe79e (requires fa82d4a9). No untranslated functions remain in this
+inventory. The shared GtkDialog geometry fix 259f6300 is in the base.
+The remaining RGBA mismatch is shared renderer paint and text metrics;
+vgtk-render and vgtk-text-stack own those paths. No application-level
+paint, font, sizing or focus workaround is applied.
 
 ### 2026-11-26 16:05Z protected live matrix
 
@@ -770,3 +761,51 @@ BiDi activation and viewport without that separate RGBA gate's focus
 assertion. Both reruns passed. Evidence: .parity/session-evidence/main-daemon-45c7398d/.
 No new exact RGBA matrix is claimed; the three logout keyboard-grab
 functions still await xfwm-parity's provider.
+
+### 2026-11-26 17:19Z final functional logout gate
+
+Private composition: 45c7398d + fa82d4a9 + bdcfe79e + session
+294c0069/05492564. The placement commit's type conflict was resolved
+by retaining the base's newer setAppId identity parameter and adding
+clientPosition; root PORT_STATUS merge conflicts were resolved in
+favor of the base documentation. No shared code was edited on the
+owner branch. Protected build and strict TS passed; 129/129 owner
+unit tests passed.
+
+| Cell | Physical bounds x/y/w/h (both) | Real grab lifecycle | Exact thumbnail | Differing RGBA pixels |
+| --- | --- | --- | --- | --- |
+| C1 | 467/306/346/187 | pass | 255/255 bytes | 14645 |
+| C2 | 934/612/692/374 | pass | 255/255 bytes | 56794 |
+| F1 | 467/306/346/187 | pass | 255/255 bytes | 8830 |
+| F2 | 934/612/692/374 | pass | 255/255 bytes | 34310 |
+
+Geometry 4/4 exact, RGBA 0/4 exact. The actual WM picker rejected
+competing grabs, focus remained on the popup button after attempting
+desktop focus, the hidden probe was unmounted, duplicate logout
+requests did not make a second dialog, trusted Escape canceled and
+released the token (picker could mount), and trusted click on reopened
+Log Out saved the frozen 255-byte thumbnail on all four cells. No
+grab failure warnings. All captures assert physical viewport dimensions.
+The native daemon's exit 0 after confirmation was recorded in C1/C2/F1;
+F2 evidence ends at thumbnail save (daemon fast-logout exit was already
+verified in the previous four-cell daemon gate). Accessibility and
+41-attempt contention plus canceled in-flight acquisition are covered
+by owner unit tests, not claimed as separate live reference modes.
+
+Initial Chromium harness lacked an explicit browser focus activation:
+both initial grabs excluded the picker but programmatic desktop focus
+escaped in the inactive document. Page.bringToFront and real
+document.hasFocus assertion fixed the harness; initial raw counts
+14026/54271 are preserved, not the focused final counts. Recaptured
+both frozen Chromium references with the same activation: the window
+RGBA was identical to the initial frozen captures (0 differences).
+No paint normalization or relocation; compare uses the same absolute
+physical-pixel rectangle. Final region counts show primary/action
+button paint and smaller title, separator and other residuals.
+Evidence .parity/session-evidence/logout-grab-45c7398d/ includes all
+viewport PNGs, window PNGs, exact diffs, initial Chromium evidence,
+focused frozen recaptures, region-diagnostic.json, logs and thumbnails.
+
+All 405 inventory entries accounted for: 359 translated and 46
+coordinator-approved exclusions. No unimplemented owner function;
+exact visual parity is still blocked on shared paint/text paths.

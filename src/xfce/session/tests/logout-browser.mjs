@@ -85,7 +85,17 @@ async function firefox() {
 				if(r.type==='exception')throw Error(JSON.stringify(r.exceptionDetails));
 				return r.result.type==='undefined'?undefined:JSON.parse(r.result.value);
 			},
-			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});await focusFirefoxContent(expression=>this.eval(expression));assert.equal(await this.eval('document.hasFocus()'),true);await send('browsingContext.setViewport',{context,viewport:{width,height},devicePixelRatio:dpr});},
+			async goto(url){
+				await send('browsingContext.navigate',{context,url,wait:'interactive'});
+				await send('browsingContext.activate',{context});
+				await focusFirefoxWindow(child.pid);
+				await focusFirefoxContent(expression=>this.eval(expression));
+				assert.equal(await this.eval('document.hasFocus()'),true);
+				await send('browsingContext.setViewport',{context,viewport:{width,height},devicePixelRatio:dpr});
+			},
+			async keyA(){await send('input.performActions',{context,actions:[{type:'key',id:'logout-key',actions:[{type:'keyDown',value:'a'},{type:'keyUp',value:'a'}]}]});},
+			async escape(){await send('input.performActions',{context,actions:[{type:'key',id:'logout-key',actions:[{type:'keyDown',value:'\uE00C'},{type:'keyUp',value:'\uE00C'}]}]});},
+			async click(x,y){await send('input.performActions',{context,actions:[{type:'pointer',id:'logout-pointer',parameters:{pointerType:'mouse'},actions:[{type:'pointerMove',x:Math.round(x),y:Math.round(y),origin:'viewport',duration:0},{type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]});},
 			async capture(file){await send('browsingContext.setViewport',{context,viewport:{width,height},devicePixelRatio:dpr});const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});await writeFile(file,Buffer.from(data,'base64'));},
 			async close(){try{await send('session.end');}catch{}socket.close();child.kill('SIGTERM');await pause(1000);await rm(profile,{recursive:true,force:true});},
 		};
@@ -97,7 +107,12 @@ async function browserPage() {
 	try {
 		const p=await openPage(browser.endpoint,{width,height});
 		await p.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
-		return {...p,capture:file=>p.screenshot(file),async close(){try{await p.close();}finally{await browser.close();}}};
+		await p.send('Page.bringToFront');
+		return {...p,capture:file=>p.screenshot(file),
+			async keyA(){await p.send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,nativeVirtualKeyCode:65});await p.send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,nativeVirtualKeyCode:65});},
+			async escape(){await p.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});await p.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});},
+			async click(x,y){await p.send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});await p.send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});await p.send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});},
+			async close(){try{await p.close();}finally{await browser.close();}}};
 	} catch(e) {await browser.close();throw e;}
 }
 const getSession='(document.querySelector("iframe.vo-native-session-frame")?.contentWindow ?? window)';
@@ -110,6 +125,8 @@ async function capture(url,mode) {
 	const meta=join(out,name+'-'+mode+'.json');
 	try {
 		await p.goto(url);
+		if(kind==='chromium')await p.send('Page.bringToFront');
+		await eventually(()=>p.eval('document.hasFocus()'),'real browser content focus',10000);
 		// A production page has a welcome screen and hidden session iframe.
 		await eventually(()=>p.eval('document.querySelector("#vibeos-root")?.dataset.booted==="true" || !!window.vibeosSession'),'desktop or standalone session');
 		await p.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
@@ -185,8 +202,7 @@ async function capture(url,mode) {
 		const crop=cropPng(png,bounds);
 		await writeFile(join(out,name+'-'+mode+'.png'),encodePng(crop));
 		console.log(name,mode,'window',JSON.stringify(bounds));
-		if(kind==='chromium'&&dpr===1&&process.env.SESSION_SCREENSHOT_PROBE==='1'){
-			assert.equal(kind,'chromium');
+		if(process.env.SESSION_SCREENSHOT_PROBE==='1'){
 			const thumbs=()=>p.eval(call(`async s=>{
 				const root='/home/user/.cache/sessions';
 				const walk=async (path,depth)=>{
@@ -204,13 +220,54 @@ async function capture(url,mode) {
 				return {files:await walk(root,3),root:await s.fs('list',root).catch(()=>[])};
 			}`));
 			const initial=await thumbs();
-			const press=async (key,code,vk)=>{
-				await p.send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk});
-				await p.send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk});
+			let grabChecks;
+			const checkGrab=async()=>{
+				const checks=await p.eval(`(async()=>{
+					const dialog=document.querySelector('.xfsm-logout-dialog'),root=dialog?.closest('[data-native-port="session"]');
+					if(!root)throw Error('logout view absent');
+					const describe=e=>e?{tag:e.tagName,id:e.id,cls:String(e.className),text:e.textContent?.slice(0,40)}:null;
+					const focused=root.contains(document.activeElement),initial=describe(document.activeElement),events=[];
+					const focusEvent=e=>events.push({type:e.type,target:describe(e.target),active:describe(document.activeElement)});
+					for(const event of ['focusin','focusout'])window.addEventListener(event,focusEvent,true);
+					const desktop=document.querySelector('#vibeos-root');
+					desktop?.focus();
+					const immediate=describe(document.activeElement);
+					await new Promise(r=>requestAnimationFrame(r));
+					const guarded=root.contains(document.activeElement),afterFrame=describe(document.activeElement);
+					for(const event of ['focusin','focusout'])window.removeEventListener(event,focusEvent,true);
+					let pickerError;try{await window.vibeosGtkWm.pickWindow(AbortSignal.timeout(200));}catch(e){pickerError=String(e)}
+					return {focused,guarded,initial,immediate,afterFrame,events,documentFocused:document.hasFocus(),pickerError,hiddenProbeAbsent:!document.querySelector('[data-wm-mount="session-logout-keyboard-probe"]')};
+				})()`);
+				// If a programmatic focus attempt escaped, keep that failure
+				// visible. Test whether real key delivery is still confined;
+				// a harmless trusted key must restore focus, not cancel.
+				if(!checks.guarded){
+					await p.keyA();
+					checks.keyRestored=await p.eval("document.querySelector('[data-native-port=\"session\"]')?.contains(document.activeElement)");
+				}
+				return checks;
 			};
-			await press('Escape','Escape',27);
+			if(mode==='native'){
+				grabChecks=await checkGrab();
+				console.log(name,'mapped grab',JSON.stringify(grabChecks));
+				assert.equal(grabChecks.focused,true);
+				assert.match(grabChecks.pickerError??'',/Keyboard grab already active/);
+				assert.equal(grabChecks.hiddenProbeAbsent,true);
+				assert.ok(grabChecks.guarded||grabChecks.keyRestored,'keyboard delivery remains confined');
+			}
+			const duplicate=await p.eval(call('s=>s.run(["xfce4-session-logout"])'));
+			assert.equal(duplicate.code,0,'duplicate request still receives successful D-Bus reply');
+			if(mode==='native')assert.equal(await p.eval("document.querySelectorAll('.xfsm-logout-dialog').length"),1);
+			else assert.equal((await p.eval(topList)).filter(t=>t.temp&&t.modal&&t.visible&&t.width>200&&t.height>100).length,1);
+			await p.escape();
 			const hidden=()=>mode==='wasm'?p.eval(topList).then(ts=>!ts.some(t=>t.id===rect.id&&t.visible)):p.eval("!document.querySelector('.xfsm-logout-dialog')?.getClientRects().length");
 			await eventually(hidden,'cancel hides popup');
+			if(mode==='native'){
+				// The public window picker shares the same exclusive WM grab.
+				// A successful mount and cancellation proves the logout token was released.
+				grabChecks.released=await p.eval(`(async()=>{const controller=new AbortController();const pick=window.vibeosGtkWm.pickWindow(controller.signal);const mounted=!!document.querySelector('.vo-window-picker');controller.abort();return mounted&&(await pick)===null})()`);
+				assert.equal(grabChecks.released,true,'picker can grab after logout cancel');
+			}
 			const cancelled=await thumbs();
 			const reopen=await p.eval(call('s=>s.run(["xfce4-session-logout"])'));
 			assert.equal(reopen.code,0);
@@ -224,9 +281,11 @@ async function capture(url,mode) {
 			assert.ok(nextRect);
 			// Real trusted pointer click on the first homogeneous button.
 			const x=nextRect.x+nextRect.width/(mode==='native'?2:6),y=nextRect.y+nextRect.height/2;
-			await p.send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
-			await p.send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
-			await p.send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
+			if(mode==='native'){
+				grabChecks.reopened=await checkGrab();
+				assert.match(grabChecks.reopened.pickerError??'',/Keyboard grab already active/);
+			}
+			await p.click(x,y);
 			await eventually(()=>mode==='wasm'?p.eval(topList).then(ts=>!ts.some(t=>t.id===next.id&&t.visible)):hidden(),'confirm hides popup');
 			const confirmed=await eventually(async()=>{const r=await thumbs();return r.files.length?r:false;},'thumbnail written',25000);
 			assert.equal(initial.files.length,0);
@@ -234,11 +293,16 @@ async function capture(url,mode) {
 			assert.equal(confirmed.files.length,1);
 			assert.equal(confirmed.files[0].path,'/home/user/.cache/sessions/thumbs-Broadway/Default.png');
 			const hash=createHash('sha256').update(Buffer.from(confirmed.files[0].bytes)).digest('hex');
-			assert.equal(hash,'59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861');
+			if(dpr===1)assert.equal(hash,'59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861');
 			console.log(name,mode,'thumbnail exact',hash);
-			const summary={initial,cancelled,confirmed,processes:await p.eval(call('s=>s.processes()'))};
-			await writeFile(join(out,mode+'-logout-thumbs.json'),JSON.stringify(summary,null,2));
-			for(const [i,file] of confirmed.files.entries())await writeFile(join(out,mode+'-logout-thumb-'+i+'.png'),Buffer.from(file.bytes));
+			const summary={initial,cancelled,confirmed,hash,duplicate,grabChecks,processes:await p.eval(call('s=>s.processes()'))};
+			if(mode==='native'){
+				const lines=await p.eval(call('s=>s.lines'));
+				assert.ok(!lines.some(l=>l.includes('Failed to grab the keyboard for logout window')||l.includes('Native logout requires keyboard grab host')),'unexpected real grab failure warning');
+				console.log(name,'grab lifecycle',JSON.stringify(grabChecks),'focus guard exact',grabChecks.guarded&&grabChecks.reopened.guarded);
+			}
+			await writeFile(join(out,name+'-'+mode+'-logout-thumbs.json'),JSON.stringify(summary,null,2));
+			for(const [i,file] of confirmed.files.entries())await writeFile(join(out,name+'-'+mode+'-logout-thumb-'+i+'.png'),Buffer.from(file.bytes));
 			console.log('THUMBS',JSON.stringify({initial:initial.files.map(f=>f.path),cancelled:cancelled.files.map(f=>f.path),confirmed:confirmed.files.map(f=>[f.path,f.bytes.length]),root:confirmed.root}));
 		}
 		return {full,bounds};
@@ -248,13 +312,25 @@ async function capture(url,mode) {
 	}
 }
 async function compare(a,b) {
-	const A=cropPng(await readFile(a.full),a.bounds);
-	const B=cropPng(await readFile(b.full),b.bounds);
+	const geometryExact=JSON.stringify(a.bounds)===JSON.stringify(b.bounds);
+	const x=Math.min(a.bounds.x,b.bounds.x),y=Math.min(a.bounds.y,b.bounds.y);
+	const bounds={x,y,width:Math.max(a.bounds.x+a.bounds.width,b.bounds.x+b.bounds.width)-x,height:Math.max(a.bounds.y+a.bounds.height,b.bounds.y+b.bounds.height)-y};
+	// Use the same absolute physical-pixel region in both viewport captures,
+	// never translate either window to make a misplaced candidate look exact.
+	const A=cropPng(await readFile(a.full),bounds);
+	const B=cropPng(await readFile(b.full),bounds);
 	const {result,diff}=compareRgba(A,B);
+	const report={...result,referenceBounds:a.bounds,candidateBounds:b.bounds,geometryExact,comparisonBounds:bounds,exact:result.exact&&geometryExact};
 	await writeFile(join(out,name+'-diff.png'),encodePng(diff));
-	await writeFile(join(out,name+'-diff.json'),JSON.stringify(result,null,2)+'\n');
-	console.log(name,result.exact?'1 of 1 windows exact':'0 of 1 windows exact',result.pixelsDiffer+' pixels differ',JSON.stringify(result));
-	assert.ok(result.exact,'exact RGBA gate failed');
+	await writeFile(join(out,name+'-diff.json'),JSON.stringify(report,null,2)+'\n');
+	console.log(name,report.exact?'1 of 1 windows exact':'0 of 1 windows exact',report.pixelsDiffer+' pixels differ',JSON.stringify(report));
+	if(process.env.SESSION_SCREENSHOT_PROBE==='1'){
+		const reference=JSON.parse(await readFile(join(out,name+'-wasm-logout-thumbs.json'),'utf8'));
+		const native=JSON.parse(await readFile(join(out,name+'-native-logout-thumbs.json'),'utf8'));
+		assert.equal(native.hash,reference.hash,'exact guest thumbnail PNG');
+		assert.ok(native.grabChecks.guarded&&native.grabChecks.reopened.guarded,'actual WM focus guard failed');
+	}
+	assert.ok(report.exact,'exact RGBA gate failed');
 }
 try{
 	const a=process.env.SESSION_REUSE_REFERENCE==='1' ? await (async()=>{
