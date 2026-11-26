@@ -117,3 +117,17 @@ stroke, operators and complete image-context/adapter remain open.
   include directories, as the pen/dash oracle does.
 - Rectilinear stroke dispatch, generic dashed stroker, floating blends,
   image compositing, and the adapter still require separate gates.
+
+## Stage 1h: stroke coverage dispatch
+
+- Cairo rectilinear stroker, rectangle fast path, and generic dashed
+  external-edge stroker, including native tangent/join and dash phase.
+- Public A8 oracle: 16 paths, five dash patterns, three widths, three
+  cap styles, three join styles and all seven antialias modes.
+  Node, Chromium and Firefox at DPR 1 and 2 pass 90720 masks,
+  391910400 exact pixel comparisons.
+- TOR and fill coverage regression matrices remain exact (33177600
+  and 46448640 pixels respectively). No adapter switch.
+- First browser attempt timed out because the private fixture server
+  omitted auxiliary test modules. Corrected the allowlist; all four
+  browser cells passed on retry.
