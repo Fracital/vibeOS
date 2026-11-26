@@ -29,12 +29,14 @@ export interface FileSystem {
 	lstat?(path:string):Promise<FileInfo>;
 	readlink?(path:string):Promise<string>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
+	createExclusive?(path: string, bytes?: Uint8Array, mode?: number): Promise<void>;
 	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
 	sync?(path: string): Promise<void>;
 	mkdir(path: string, recursive?: boolean): Promise<void>;
 	rename(from: string, to: string): Promise<void>;
 	unlink(path: string): Promise<void>;
 	copy(from: string, to: string): Promise<void>;
+	copyNoReplace?(from: string, to: string, mode?: number): Promise<void>;
 	openUrl(path: string): Promise<FileUrl>;
 	releaseUrl(releaseId: string): void;
 	watch(path: string, callback: () => void): Unsubscribe;

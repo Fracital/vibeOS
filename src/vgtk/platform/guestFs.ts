@@ -53,6 +53,7 @@ export class GuestFileSystem implements FileSystem {
 	}
 
 	async writeFile(path:string,data:Uint8Array):Promise<void>{await this.call('write',guestPath(path),data);}
+	async createExclusive(path:string,bytes?:Uint8Array,mode?:number):Promise<void>{await this.call('create',guestPath(path),{exclusive:true,bytes,mode});}
 	async writeFileAtomic(path:string,data:Uint8Array):Promise<void>{
 		path=guestPath(path);
 		const tmp=path+'.vgtk-'+crypto.randomUUID()+'.new';
@@ -70,6 +71,7 @@ export class GuestFileSystem implements FileSystem {
 	async rename(from:string,to:string):Promise<void>{await this.call('rename',guestPath(from),guestPath(to));}
 	async unlink(path:string):Promise<void>{await this.call('unlink',guestPath(path));}
 	async copy(from:string,to:string):Promise<void>{await this.writeFile(to,await this.readFile(from));}
+	async copyNoReplace(from:string,to:string,mode?:number):Promise<void>{await this.call('copy',guestPath(from),{destination:guestPath(to),overwrite:false,mode});}
 	async openUrl(path:string):Promise<FileUrl>{
 		const data=await this.readFile(path);
 		const url=URL.createObjectURL(new Blob([new Uint8Array(data)],{type:types[path.split('.').at(-1)?.toLowerCase()??'']??'application/octet-stream'}));
