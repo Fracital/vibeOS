@@ -845,6 +845,10 @@ try {
 	reqGrid.destroy();reqSheet.remove();
 	const allocCombo=new GtkComboBoxText({visible:true});allocCombo.append('a','Short');allocCombo.append('b','Longer option');allocCombo.setProperty('active-id','a');allocationRoot.append(allocCombo.element);
 	assert(allocCombo.element.getBoundingClientRect().height===34,'GtkComboBoxText button gadget requisition 34');
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const comboButton=allocCombo.element.querySelector('.g-button.combo'),comboCell=allocCombo.element.querySelector('.g-cellview'),comboRow=comboCell.querySelector('.g-label'),comboArrow=allocCombo.element.querySelector('.g-arrow');
+	assert(getComputedStyle(comboRow).padding==='2px'&&comboRow.getBoundingClientRect().y-comboCell.getBoundingClientRect().y===Math.floor((comboCell.getBoundingClientRect().height-comboRow.getBoundingClientRect().height)/2),'GtkCellRendererText includes both axes padding and integer baseline allocation');
+	assert(comboArrow.getBoundingClientRect().y-comboButton.getBoundingClientRect().y===9&&comboArrow.hasAttribute('data-vgtk-pixbuf'),'GtkComboBox arrow uses shared theme pixbuf and integer center');
 	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
 	const allocDialog=new GtkDialog({visible:true,'default-width':200,'default-height':100});allocationRoot.append(allocDialog.element);const innerBox=allocDialog.getChild().element;
 	let dialogRect=allocDialog.element.getBoundingClientRect(),innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===2,'GtkDialog theme border 2 from client edge');
