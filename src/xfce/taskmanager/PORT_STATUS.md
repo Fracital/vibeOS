@@ -2,6 +2,38 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: Broadway toolbar + exact rounded legend dots
+
+Owner commit 6c4585e0: process-window.c:318-324 hides Identify without an X11 display. Broadway is not X11. Toolbar now uses BOTH_HORIZ and Identify is hidden by default. Native-only extension `?native-taskmanager=1&taskmanager-identify=1` opts in to the process-owned kernel picker; the worker receives the explicit flag through NativePortContext.search and guards the intent as well as the view. Default remains off. Worker tests verify both flag states, no picker invocation and no Identify icon lookup without the flag. The opt-in interaction is a named difference, never a parity cell.
+
+Private prior 4e13269 stack with owned 7a547959 plus six unmodified shared Cairo TS commits 00b2014c, dd1a820c, 6471f37f, 9187ea04, 5457a591, b56722fc, rounded label f1c9008a, BOTH_HORIZ tool button 35fe7a2f. No conflict. Private f5580f7e45dc848c682b68d69edfef536ab67f7c, tree f3b02e0c924a139262183ebdbf2cbb38b341818f, candidate d63e0e9f7ee3a2ce. Strict DOM TypeScript and 23/23 units. Toolbar geometry in every cell: 400x45, settings (4,4,43,38), alignment (49,6,346,34), entry (156,6,239,34), Identify hidden. This resolves the previous host 226 vs frozen 239 width mismatch: earlier isolated probe used ICONS and two buttons, not Broadway's actual toolbar. All 12 colored legend-dot crops exact with shared TS Cairo; entire legend residual 37/44/22/36 (C1/C2/F1/F2), outside the rounded dots.
+
+All eight strict prerequisites passed for f5580f7e/f3b02e0c. Unmasked RGBA differing pixels:
+
+| Cell | Private commit / tree | Pinned client/frame | Frozen client/frame | Pinned viewport | Frozen viewport |
+|---|---|---:|---:|---:|---:|
+| C1 | f5580f7e / f3b02e0c | 807 | 21048 | 28958 | 49236 |
+| C2 | f5580f7e / f3b02e0c | 2890 | 66431 | 114352 | 178047 |
+| F1 | f5580f7e / f3b02e0c | 831 | 21173 | 28967 | 49321 |
+| F2 | f5580f7e / f3b02e0c | 4085 | 67785 | 115614 | 179311 |
+
+Pinned toolbar 758/2763/808/2704, settings icon 255/1075/255/1075, focused entry 503/1688/553/1629, header 1/1/1/1, rows/empty/titlebar zero, status 0/0/0/1222, CPU plots 3/28/0/42, memory plots 8/54/0/80. Real GTK image in toolbar shrinks from expected allocation 16x27 to 16x16 after async setFromFile, because GtkImage.update resets style.height=16px despite BOTH_HORIZ height:auto. Relayed to vgtk owner; no app-specific style override. Search entry focus border difference dominates; standalone native GTK 3.24.49 with exact 239x34 upstream entry properties and true focus=1, flags=160, GDK_SCALE=1 and 2 gives 0/8126, 0/32504, 0/8126, 0/32504 against pinned reference. Candidate C2 border 1620, other 68, icons 0/0; F2 border 1372, other 68, primary 86, secondary 103. C1 icons both exact, F1 primary55/secondary68. Native focused oracle and exact crop evidence relayed to port-vgtk-2. Initial unfocused GTK draw and 2x destination with GDK_SCALE=1 are rejected/diagnostic only; neither used as the exact oracle. Evidence under .parity/stack-35fe7a2f/widget, source and compact JSON in parity-widgets; complete raw matrices .parity/taskmanager-pixels-35fe7a2f-{fixture,frozen}.
+
+Opt-in initial test on f5580f7e blocked at Identify visibility because src/dom/nativeSession.ts filtered the custom query key. Coordinator-approved temporary private 1b9b2841 forwarded exactly one query key and proved visible=true, entry (173,6,222,34), main capture and normal prerequisites, but missing shared WM crosshair provider prevented picker interaction. The private diagnostic commit was discarded and replaced by shared 6dfe3f9c; no owner shared-file edits. With xfwm 43b3b24b and 6c342a46 real crosshair provider, latest private 4bd5a0d3cc644d43704ac9ae14a7966575e6caed tree 07ae3ac9c99bf1c373095230412c320c3b3d3ee7, candidate 27dc9bd296470962, strict TS +23/23. Env commits 4b429649 and 11b5f3a0 deferred with coordinator approval: 4b429649 conflicts on worker initialize RPC signature (needs newer 15222312/1073e8ad), aborted without shared conflict edits. Static env audit: sessionPage.ts sends nativeDataDirs as desktopEnvironment; NativePortRuntime merges it into taskmanager ctx.env/services.env. However shared GuestIconLookup was constructed from initial sessionEnv XDG_DATA_DIRS=/usr/share and scopeProcessServices retains shared icons. Full frozen icon lookup search order not established on this private stack; 4b429649/11b5f3a0 are pending integration. Actual titlebar/clear icon captures pass, but that is not proof of identical icon search order.
+
+Latest default-off provider stack 4bd5a0d3 / 07ae3ac9: pinned and frozen browser runs each exit 0, strict capture prerequisites 8/8. Exact unmasked RGBA counts:
+
+| Cell | Private commit / tree | Pinned client/frame | Frozen client/frame | Pinned viewport | Frozen viewport |
+|---|---|---:|---:|---:|---:|
+| C1 | 4bd5a0d3 / 07ae3ac9 | 807 | 21063 | 28995 | 49202 |
+| C2 | 4bd5a0d3 / 07ae3ac9 | 3005 | 66412 | 114585 | 177898 |
+| F1 | 4bd5a0d3 / 07ae3ac9 | 831 | 21173 | 29004 | 49360 |
+| F2 | 4bd5a0d3 / 07ae3ac9 | 4085 | 67787 | 115686 | 179413 |
+
+Toolbar and legend region counts unchanged from f5580f7e; pinned C2 variation is recent graph samples, CPU 48/mem149 instead of 28/54. All four toolbar proofs exact allocations with Identify false. Frozen process data remain real and unmasked. Raw evidence .parity/taskmanager-pixels-35fe7a2f-provider-{fixture,frozen}, compare logs .parity/stack-35fe7a2f/{pinned,frozen}-provider-comparison.log. No exact full frozen cell.
+
+Separate opt-in C1 on 4bd5a0d3 / 07ae3ac9 with shared 6dfe3f9c and 6c342a46 proves Identify visible=true, entry (173,6,222,34), main capture and all regular prerequisites, target terminal launch and real PID row. Interaction fails timed out live crosshair; normal cursor remains. No claim of live identify pass. Native worker uses WindowList.pickWindow, which is absent in src/vgtk/platform/types.ts:151 and wmClient.ts:35, and scoped services share that windows object. Kernel facade and WM provider already exist, but no process-owned RPC binding from native worker to kernel picker. Native-port-plan-2 owns this bridge (coordinator relayed 15:37Z). It must validate registered caller PID and propagate cancellation; no fake PID or direct global WM bypass. Opt-in evidence .parity/taskmanager-pixels-35fe7a2f-provider-opt-in, retained error and raw main capture. Port-vgtk-2 owns GtkImage height reset after async setFromFile, search-entry border/focus ring and Firefox icon density. Shared env commits deferred as above. Coordinator confirmed no more shared corrections ready at 15:39Z. Exact parity NOT DONE. No push, default off.
+
 ## 2026-11-26: shared vgtk 58cdc75 + XFWM 79e7971 matrix
 
 Toolbar height first: **45px in C1/C2/F1/F2**, previously 42px. GtkSearchEntry now uses entry.search and is 226x34 at (169,6). Graph y45, scrolled/tree header y146 and process rows y171 are restored. Shared ce94bc16 fixes the 3px downstream shift. Strict DOM TypeScript and 22/22 taskmanager units pass.

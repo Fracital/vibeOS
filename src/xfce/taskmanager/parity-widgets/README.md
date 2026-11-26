@@ -45,3 +45,41 @@ request 16x16, border-radius 50%, three background colors. GTK
 gtklabel.c:4296 -> gtk_css_gadget_draw -> gtk_css_style_render_background ->
 _gtk_rounded_box_path -> cairo_fill. The actual dot bounding boxes are
 (13,577,16,17), (134,577,16,17), (265,577,16,17) in client coordinates.
+
+## Broadway toolbar and focused entry, 2026-11-26
+
+The earlier 226px host toolbar probe had incorrectly left Identify visible
+and used ICONS rather than BOTH_HORIZ. Upstream process-window.c:318-324
+hides Identify on Broadway; the production toolbar has one settings button.
+With shared 35fe7a2f and owned 6c4585e0, the actual 400x45 toolbar has
+settings (4,4,43,38), alignment (49,6,346,34), entry (156,6,239,34).
+All 12 rounded-dot crops match exactly after f1c9008a and its six
+unmodified shared TS Cairo dependencies.
+
+The native focused search entry test uses the upstream GtkSearchEntry
+properties, Adwaita/Tango/Sans 10, and real X focus, with the same 239x34
+allocation. Run only under a coordinator-approved private Xvfb:
+
+```sh
+out="$PWD/.parity/stack-35fe7a2f/widget"
+mkdir -p "$out/gdk2"
+cc -O2 src/xfce/taskmanager/parity-widgets/search-only.c \
+  -o "$out/search-only" $(pkg-config --cflags --libs gtk+-3.0)
+for scale in 1 2; do
+  dir="$out"; test "$scale" = 1 || dir="$out/gdk2"
+  GDK_SCALE="$scale" xvfb-run -a -s '-screen 0 1400x900x24' sh -c \
+    '"$1" "$2" & pid=$!; wid=$(xdotool search --sync --onlyvisible --name "Xtm focused search oracle" | head -1); xdotool windowfocus --sync "$wid"; wait "$pid"' \
+    sh "$out/search-only" "$dir"
+done
+```
+
+Use native-search-1x.png from GDK_SCALE=1 and gdk2/native-search-2x.png
+from GDK_SCALE=2 for exact comparison. Both match the respective reference
+entry crops byte-for-byte (0/8126 and 0/32504 in each browser). Drawing a
+GDK-scale-1 widget onto a 2x Cairo destination alone leaves 1405 icon-area
+pixels different; that diagnostic is not the correct 2x oracle.
+The full widget compare snapshots are from private f5580f7e/tree f3b02e0c.
+The raw crops, PNG diffs and native oracle output are in
+.parity/stack-35fe7a2f/widget. The native entry source asserts real focused
+state (not backdrop) before drawing. Its first unfocused trial is not an
+accepted oracle. No masking or reference-pixel input.
