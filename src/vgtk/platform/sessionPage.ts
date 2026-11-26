@@ -30,6 +30,7 @@ interface View {
 	geometry?:{width:number;height:number};
 	observer?:ResizeObserver;
 	children?:Set<()=>void>;
+	initialRequisition?:{width?:number;height?:number};
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
 export async function prepareSessionPorts(search:string,base:string,getDesktop:()=>DesktopAPI|null):Promise<SessionPortHost>{
@@ -110,6 +111,19 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const rect=win.element.getBoundingClientRect();
 			win.setBounds(request.x,request.y,rect.width,rect.height);
 		});
+	}
+	// The default client size is a request, not permission to allocate
+	// below the widget's minimum. GTK negotiates after the child tree is
+	// constructed; do it before the first rendered native frame.
+	function initialRequisition(view:View):void{
+		const request=view.initialRequisition,win=view.window;
+		if(!request||!win)return;
+		const child=[...view.root.children].find((node):node is HTMLElement=>node instanceof HTMLElement&&node.matches('[data-vgtk]')&&!node.hidden);
+		if(!child)return;
+		const size=measureNaturalClient(child,request.width??-1,request.height??-1);
+		view.initialRequisition=undefined;
+		resizeClient(win,size.width,size.height);
+		normalGeometry(view);
 	}
 	function normalGeometry(view:View):void{
 		const win=view.window;
@@ -204,6 +218,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
+				view.initialRequisition={width:options.width,height:options.height};
 				const pid=processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
@@ -245,7 +260,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				requestClose:()=>requestClose(id),
 				send(type:string,payload?:CloneValue){if(views.get(id)===view)void rpc.call('view.receive',[id,{type,payload}]).catch(console.error);},
 			});
-		return view.window?.element.dataset.windowId;
+			initialRequisition(view);
+			return view.window?.element.dataset.windowId;
 		}catch(error){disposeView(id);throw error;}
 	});
 	rpc.handle('view.close',(id:string)=>disposeView(id));
@@ -256,7 +272,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		frame=requestAnimationFrame(()=>{
 			frame=0;
 			for(const entry of pending.splice(0))if(views.get(entry.id)===entry.view)
-				try{void Promise.resolve(entry.view.program?.receive(entry.message)).catch(console.error);}catch(error){console.error(error);}
+				try{
+					const result=entry.view.program?.receive(entry.message);
+					initialRequisition(entry.view);
+					void Promise.resolve(result).then(()=>{if(views.get(entry.id)===entry.view)initialRequisition(entry.view);}).catch(console.error);
+				}catch(error){console.error(error);}
 		});
 	});
 	const requireBridge=()=>{if(!bridge||dead)throw Error('Native session bridge unavailable');return bridge;};
