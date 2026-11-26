@@ -393,3 +393,12 @@ $slot build node_modules/.bin/tsc --target ES2022 --module ES2022 --moduleResolu
 $slot build node "$p/pango-font.test.mjs" "$out/pango-compiled" "$root"
 $slot build node "$p/pango-layout.test.mjs" "$out/pango-compiled" "$root"
 ```
+
+### Stage 4c: constrained wrapping and alignment checkpoint
+
+Word, character and word-character wrapping, soft hyphen insertion at
+in-word breaks, collapsed trailing whitespace, single-paragraph newline
+handling, paragraph-height checks and base-direction alignment now pass
+the complete non-markup, non-ellipsis subset: 4064/4064 raw layouts and
+glyph run geometry. The line-break classifier covers the corpus paths,
+not the full UAX #14 conformance suite.
