@@ -772,3 +772,93 @@ screenshots, all failed attempts, comparator, matrix and trace,
 Recheck JSON exactly matches matrix report (red gate). Both private
 scratch trees deleted at lil xan's direction after preserving evidence.
 No shared source modifications, no push. Native terminal default-off.
+
+## 2026-11-26 17:36Z: native WM geometry, VTE adjustment, GtkScrollable
+
+Owner 03006758 + merged green shared 45c7398d (6bb73ab8),
+then owner 88279232 (VTE logical scrollbar adjustment and view binding).
+Private composition applied fa82d4a9, bdcfe79e, 705c6428, retaining
+window identity/position contracts, and raw Pango API 7af4b65 for the
+diagnostic renderer only. No reference changes. Strict TS/Astro pass,
+53/53 owner tests (including ring-trim/resize/disposal adjustment test).
+
+First-map with frozen measured native hints as diagnostic input only:
+all four cells client 813x483, frame 813x513 at (234,169), initial
+PTY 79x24 and title "Terminal -". Real title recaptured. Supported
+lifecycle 4/4. No temporary minimum-size workaround. Resize candidate
+903x540, frame903x570, PTY88x27 all four. Old F1 reference resize
+883x521 / PTY86x26 remains a different-size union diagnostic.
+
+a0d11f1b privately applied: actual themed provisional GTK requisitions,
+without captured dimensions, derive vbox291x71, toplevel343x160,
+CSD52x89, initial grid27x2, terminal req272x40, base73x122, inc10x19,
+min113x141 and default request821x489. All four map exactly as above.
+Theme gadget requisition must be queried before the parent measurement;
+live percentage sizes must not become intrinsic pre-map requests.
+Both incorrect provisional attempts retained. Dynamic and diagnostic
+geometry matrices have identical RGBA counts. No captured constants in
+the owner branch.
+
+e5ff1a9a private placement diagnostic: actual scrollbar consumes 15px,
+VTE798x458; all four supported lifecycles pass, initial geometry exact.
+C2 first attempt did not launch from the normal menu click; the single
+approved fresh retry passed. No simulated spawn, focus or terminal
+output. Latest full unmasked equal-size client/frame differences:
+
+| State | C1 client/frame | C2 client/frame | F1 client/frame | F2 client/frame |
+| --- | ---: | ---: | ---: | ---: |
+| prompt | 1399/1399 | 4892/4892 | 1398/1398 | 4891/4891 |
+| typed | 2490/2490 | 8331/8331 | 2489/2489 | 8330/8330 |
+| builtin-ls | 3523/3523 | 11791/11791 | 3522/3522 | 11790/11790 |
+| color-ls | 6490/6490 | 21329/21329 | 6489/6489 | 21328/21328 |
+| ls | 7674/7674 | 25337/25337 | 7673/7673 | 25336/25336 |
+| resize | 7674/7674 | 25337/25337 | 42687/44167 union | 25336/25336 |
+
+Full client/frame parity 0/4; all equal-size frame residuals equal
+client residuals. Prompt diagnostic region counts (menu, VTE, scrollbar
+strip): C1 (4,1379,16), C2 (6,4856,30), F1 (4,1379,15),
+F2 (6,4855,30). Scrollbar strip differences confined to composited
+bottom-right corner, physical bounds C1/F1 x804..812 y474..482;
+C2/F2 x1608..1625 y948..965. No interior scrollbar difference.
+Named prompt difference: actual current dsh colored user@vibeos prompt
+versus frozen dsh$. Both shells reject the actual color-ls commands.
+Not a successful color oracle. No normalization, crop mask or injected
+output. Menubar/WM owner coordinates reported to lil xan.
+
+Live logical scrollbar C1 trusted 20 echo commands and real thumb drag:
+17 -> 0 -> 17, same PTY, exact restored backing-buffer hash and normal
+exit. First attempt had insufficient drag travel for slider overhang;
+retry preserved in scroll-smoke-retry.
+
+850e40f4 privately applied, replacing standalone placement with
+GtkScrollable drawing area and GtkScrolledWindow (propagate natural
+width/height, placement from preference, actual adjustment ownership).
+Strict TS/Astro pass. First actual C1 exposed DOM minimum sizing leak;
+owner drawing now reports VTE minimum grid 2x1 and natural cell
+requisitions independently of current canvas CSS size. C1 actual
+normal lifecycle, 813x483 and PTY79x24, resize903x540 and PTY88x27.
+Shared theme spacing is incorrectly 3px, although native resource
+Adwaita gtk-contained.css wildcard specifies
+-GtkScrolledWindow-scrollbar-spacing: 0. VTE width795 instead of798,
+885 instead of888 after resize. Relayed to port-vgtk; no private
+shared theme override. First scroll smoke picked hidden indicator
+instead of the real range; read-only selector corrected to visible
+role scrollbar / aria-orientation vertical. Actual retry PASS:
+17 -> 0 -> 17, raw SHA256
+bbc54652d9daf5e2b71ab9820842ec0d380f3085f34b258257d36173e1f4d919
+restored exactly, same PTY and clean exit. The new wiring remains
+private pending green shared integration and full matrix.
+
+Evidence: .parity/registered-1711/.parity/ (captures, provisional-c1,
+placement-captures, placement-c2-first-failure, placement-comparison.json,
+scrollable-first-failure, scrollable-captures, scrollable-scroll-smoke-retry,
+diagnostic-source.patch, provisional-source.patch, scrollable-owner.patch,
+scrollable-composition.patch, owner-tests.log, build logs). All compared
+against unmodified .parity/full-port-reference/final-captures from
+ref-aefc3ef. Reproduce current full placement comparison from private
+composition with:
+
+    node tooling/compare-terminal-matched.mjs --registered \
+      .parity/placement-captures ../full-port-reference/final-captures
+
+Native terminal remains default-off; no push.
