@@ -4,6 +4,7 @@ import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
 import {paintPangoText,clearPangoText} from '../theme/paintText';
 import {fontDescriptionStyle} from '../theme/fontDescription';
+import {installRoundedLabelPaint} from '../theme/roundedLabelPaint';
 
 const styles: Record<string, Partial<CSSStyleDeclaration>> = {
 	b: { fontWeight: 'bold' }, big: { fontSize: 'larger' }, i: { fontStyle: 'italic' },
@@ -72,6 +73,7 @@ export class GtkLabel extends GtkWidget {
 		this.element.style.display = 'inline-flex';
 		if (this.getProperty<number>('width-request') < 0) this.element.style.minWidth = '0';
 		this.content = document.createElement('span');
+		installRoundedLabelPaint(this.element.ownerDocument);
 		this.element.append(this.content);
 		this.render();
 	}
@@ -82,6 +84,7 @@ export class GtkLabel extends GtkWidget {
 		Object.assign(this.element.style,font?fontDescriptionStyle(font):{fontFamily:'',fontSize:'',fontWeight:'',fontStyle:'',fontStretch:'',lineHeight:''});
 		if (this.getProperty<boolean>('use-markup')) this.content.replaceChildren(pangoMarkup(text, this.element.ownerDocument, href => { this.emit('activate-link', href); }));
 		else this.content.textContent = text;
+		this.updateEmptyAllocation();
 		const wrap = this.getProperty<boolean>('wrap');
 		const ellipsize = this.getProperty<string>('ellipsize');
 		this.content.style.whiteSpace = wrap ? 'pre-wrap' : 'pre';
@@ -108,8 +111,13 @@ export class GtkLabel extends GtkWidget {
 				naturalWidth:!wrap&&ellipsize==='none',xalign:this.getProperty<number>('xalign'),yalign:this.getProperty<number>('yalign')});
 		}
 	}
+	private updateEmptyAllocation():void{
+		const empty=!this.content.textContent;this.element.toggleAttribute('data-vgtk-empty-label',empty);
+		const h=this.getProperty<number>('height-request');this.element.style.minHeight=empty?`max(1lh, ${Math.max(0,h)}px)`:(h>=0?h+'px':'');
+	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
+		if(name==='height-request')this.updateEmptyAllocation();
 		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description','max-width-chars','width-chars','justify','selectable'].includes(name)) this.render();
 	}
 	setText(text: string): void {
