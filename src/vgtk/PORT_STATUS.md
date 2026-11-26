@@ -73,6 +73,37 @@ Verified behavioral scope at 3cf97c1: 92/92 unit tests, strict TypeScript,
 219/219 browser smoke checks each in Chromium and Firefox. These are not
 real-session exact-pixel passes.
 
+## 2026-11-26 port-vgtk-2 continuation
+
+- 6558280: forward GTK iconName and desktopId with the actual program to the
+  canonical native window identity resolver. Taskmanager is the only JS port
+  with a verified identity gate in the available owner logs: frozen and pinned
+  C1/C2/F1/F2 titlebar and icon differing pixels each 0/0/0/0 (8/8 identity
+  cells), desktopId xfce4-taskmanager, 64x64 source at 20x20 logical allocation.
+  Evidence: ../port-taskmanager/.parity/stack-held17-cairo/{frozen,pinned}-identity-comparison.log.
+  Other JS ports require their own identity measurements; no app-level claim.
+- 4095d7f: route simple and packed tree markup through existing label Pango
+  path (multiline, alpha, ellipsizing); 221/221 browser checks each.
+- a875ca8: center logical pixbuf independent of GtkImage allocation, including
+  density-qualified sources; 223/223 checks each. Appfinder must recapture its
+  header/list against frozen reference and set upstream end ellipsizing.
+- ce94bc16: GtkSearchEntry CSS node entry.search; toolbar fixture 45px,
+  search entry 34px, 224/224 browser checks each. Taskmanager real toolbar gate
+  remains with its owner (prior residual 9605/38468/9605/38468).
+- 8cbf031: process-local ignoreXsettings reads guest GTK settings.ini in GTK
+  precedence order. Frozen guest defaults Tango / DejaVu Sans 9. d642a24:
+  scope-specific Pango font options with global fallback, explicitly authorized
+  by lil xan; no rasterizer, metric or glyph algorithm change.
+- 4be6fd7: GtkWindowPosition none/center hint forwarded to WM; no app-specific
+  coordinates, initialRequisition or WM placement change.
+- Final unit suite 97/97; strict platform TypeScript and ESM compile pass.
+  Logs .parity/takeover-position-unit.log and .parity/searchentry-browser.log.
+  Native CLI integration must preserve cliPid and pass actual io.argv[0]/io.env
+  into the shared view options; see .handoff/vgtk-api-requests.md.
+- App-level markup/header/toolbar/GTK-client gates remain outstanding; the
+  appfinder initialRequisition issue is held by coordinator. No new default
+  activation, no upstream function marked complete.
+
 ## Verified results and blockers
 
 - Frozen real wasm reference: /home/dev/src/vibeos/.parity/ref-aefc3ef,
