@@ -8525,3 +8525,8 @@ Total mechanically identified definitions: 7700. All not done.
 - GtkComboBoxText cell renderer has GTK's xpad/ypad=2, centered with integer offset from full cell height rather than browser fractional flex center. Relative paint offsets do not feed back into size request. Arrow is integer-centered and registered with shared scale-aware pixbuf painter. Active model row, other row requisitions and popup behavior retained.
 - Owner copied view C1/C2/F1/F2: combo339x34, active row height21 and y+6 (text content y+8), arrow16x16 at x+313/y+9. Frozen General text/arrow foreground threshold bounding boxes match the isolated flat-background/no-shadow Pango/pixbuf fixture at both scales in both browsers. Actual Adwaita gradient/text-shadow still causes existing browser fallback; full RGBA needs vgtk-render ClientPaintGroup primitives. No duplicate gradient/Cairo implementation.
 - 340/340 C/F smoke, strict TS, .parity/combo-cell/{matrix.log,smoke.log,*-flat.png}. Renderer integration remains required.
+
+### GtkStackSwitcher allocation
+
+- gtk_stack_switcher_init sets both CSS classes stack-switcher and linked. vGTK had only linked and the node class; Adwaita's .stack-switcher > button.text-button override (10px sides, not generic 16px) was missing.
+- Actual copied notifyd view all four cells now group x122 y32 485x34, buttons [121,121,121,122], matching frozen client geometry. No button gradient/shadow claims. 341/341 C/F smoke, strict TS. Evidence .parity/stack-switcher/.

@@ -1131,6 +1131,13 @@ try {
 	assert(monthChanged===1&&calendar.getDate().year===2025&&calendar.getDayIsMarked(1)&&calendar.element.querySelector('.marked.selected').textContent==='1','calendar date and marks');
 	const switcher=new GtkStackSwitcher({stack,visible:true});box.add(switcher);switcher.element.querySelector('button').click();
 	assert(stack.getProperty('visible-child-name')==='a','stack switcher selects child');
+	const switcherTheme=await new ThemeEngine({readText:async()=> 'button.text-button {min-height:24px;min-width:100px;padding:4px 16px;border:1px solid black;} .stack-switcher > button.text-button {padding-left:10px;padding-right:10px;} .linked > button:not(:last-child) {border-right-style:none;}',resolveUrl:async p=>p}).compile('/switcher.css','switcher-probe');
+	const switcherSheet=document.createElement('style');switcherSheet.textContent=switcherTheme.css;document.head.append(switcherSheet);
+	const tabStack=new GtkStack({visible:true});for(const name of ['General','Appearance','Applications','Log'])tabStack.addTitled(new GtkLabel({visible:true,label:name}),name,name);
+	const tabSwitcher=new GtkStackSwitcher({stack:tabStack,visible:true});applyThemeScope(tabSwitcher.element,'switcher-probe');root.append(tabSwitcher.element);tabSwitcher.element.style.width='max-content';
+	assert(tabSwitcher.element.classList.contains('stack-switcher')&&tabSwitcher.element.classList.contains('linked')&&tabSwitcher.element.getBoundingClientRect().width===485,'GtkStackSwitcher uses upstream style class and theme linked button padding');
+	tabSwitcher.destroy();tabStack.destroy();switcherSheet.remove();
+
 	const revealer=new GtkRevealer({visible:true,'transition-type':'none'});box.add(revealer);
 	const revealed=new GtkLabel({label:'revealed',visible:true});revealer.add(revealed);
 	assert(getComputedStyle(revealed.element).display==='none','revealer hides child');
