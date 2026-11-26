@@ -83,7 +83,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 352 translated browser paths, 46 excluded, 7 not done.
+Inventory: 405 functions, 354 translated browser paths, 46 excluded, 5 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -323,7 +323,7 @@ X11-only legacy session paths. Frozen build.ninja has no ENABLE_LEGACY_SESSION_M
 
 ### xfce4-session/xfsm-logout-dialog.c
 
-xfsm-logout-dialog.view.ts/worker.ts/lifecycle.ts; widget construction, mode, response ordering and disposal translated. Capture, ratio scaling target, cache path and grab retries implemented as session-side consumers with injected-host tests; actual shared GDK root, pixbuf PNG and keyboard grab providers not yet landed, so screenshot_new/save, grab_callback, run and logout remain NOT DONE. Actual frozen Chromium 1x logout probe: cancel creates no thumbnail; confirmation writes /home/user/.cache/sessions/thumbs-Broadway/Default.png, 256x160 RGBA, 255 bytes, all-zero decoded channels, SHA256 59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861. Default cache basename corrected to Broadway. This proves the backing is not composed desktop capture; no synthetic pixel replay. Evidence .parity/session-evidence/frozen-logout-thumbs.json. Host seams requested in vgtk-api-requests.md and relayed by coordinator. Real pixel parity not verified.
+xfsm-logout-dialog.view.ts/worker.ts/lifecycle.ts; widget construction, mode, response ordering and disposal translated. Capture, ratio scaling target, cache path and grab retries implemented as session-side consumers with injected-host tests; actual shared GDK root and pixbuf PNG providers landed at 581a63f8, 39061d90 and 766178bf. np2 real native manager proof in c-kernel-005765/.parity/root-live-only.log writes the exact frozen PNG (255 bytes, same SHA-256). Keyboard grab_callback, run and overall logout remain NOT DONE. Actual frozen Chromium 1x logout probe: cancel creates no thumbnail; confirmation writes /home/user/.cache/sessions/thumbs-Broadway/Default.png, 256x160 RGBA, 255 bytes, all-zero decoded channels, SHA256 59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861. Default cache basename corrected to Broadway. This proves the backing is not composed desktop capture; no synthetic pixel replay. Evidence .parity/session-evidence/frozen-logout-thumbs.json. Host seams requested in vgtk-api-requests.md and relayed by coordinator. Real pixel parity not verified.
 
 - [x] `xfsm_logout_dialog_class_init` (DONE)
 - [x] `xfsm_logout_dialog_init` (DONE)
@@ -331,8 +331,8 @@ xfsm-logout-dialog.view.ts/worker.ts/lifecycle.ts; widget construction, mode, re
 - [x] `xfsm_logout_dialog_set_mode` (DONE)
 - [x] `xfsm_logout_dialog_button_clicked` (DONE)
 - [x] `xfsm_logout_dialog_button` (DONE)
-- [ ] `xfsm_logout_dialog_screenshot_new` (NOT DONE)
-- [ ] `xfsm_logout_dialog_screenshot_save` (NOT DONE)
+- [x] `xfsm_logout_dialog_screenshot_new` (DONE)
+- [x] `xfsm_logout_dialog_screenshot_save` (DONE)
 - [ ] `xfsm_logout_dialog_grab_callback` (NOT DONE)
 - [ ] `xfsm_logout_dialog_run` (NOT DONE)
 - [ ] `xfsm_logout_dialog` (NOT DONE)
@@ -636,21 +636,21 @@ iceauth-file.ts, iceauth-lock.ts, iceauth-guest.ts; actual KernelFs exclusive MK
 
 ### Remaining shared-owner blockers (coordinator confirmation, 2026-11-26)
 
-The coordinator confirmed that none of these interfaces has landed yet.
-All session-side consumers and injected-host tests are committed; the
-following seven functions remain NOT DONE until the actual adapters land.
+Update 2026-11-26 15:56Z: the coordinator confirmed actual capture and
+PNG providers landed; screenshot_new/save now DONE. All session-side
+consumers and injected-host tests are committed. Five functions remain
+NOT DONE pending the actual adapters below.
 
 | Upstream function | Blocking owner | Required shared implementation |
 | --- | --- | --- |
 | xfce4-session/main.c main | native-port-plan-2 | Boot PID stdout/stderr, SIGPIPE disposition and exit lifecycle; explicit command entry routed separately from boot |
 | xfsm_enable_verbose | native-port-plan-2 | Real boot process stdout stream |
-| xfsm_logout_dialog_screenshot_new | port-vgtk-2 | Actual GDK root backing capture, not composed desktop pixels |
-| xfsm_logout_dialog_screenshot_save | port-vgtk-2 | Shared scalePixbuf and encodeScaledRootPng with byte test against frozen thumbnail |
 | xfsm_logout_dialog_grab_callback | port-vgtk-2 | Actual mapped hidden/view keyboard grab and release |
 | xfsm_logout_dialog_run | port-vgtk-2 | Actual modal keyboard ownership and response/release lifecycle |
 | xfsm_logout_dialog | port-vgtk-2 | Capture, grab, PNG save and accessibility window hints integrated |
 
-The four-cell exact RGBA acceptance gate remains blocked on the shared
-GtkDialog border/action area fix (port-vgtk-2), TS Pango text metrics and
-rasterization (vgtk-text-stack), and integrated runtime. No fresh full
-candidate matrix is claimed from the isolated allocation/root probes.
+Shared GtkDialog border/action area fix landed at 47aa31e6. Owner
+mode allocation fix da0cdad7 unparents inactive mode and distinguishes
+runtime diagnostics from dialog mode messages. The four-cell exact RGBA
+acceptance gate still requires a measured integrated matrix; TS Pango
+text metrics and rasterization remain with vgtk-text-stack.
