@@ -41,7 +41,9 @@ export async function startKernelWorker(options, {
 		fsUsed: ()=>fs.used,
 		display: ()=>system.display?.() ?? null,
 		hostProcesses: ()=>system.hostProcesses?.() ?? [],
+		blockSnapshot:()=>system.blockSnapshot?.() ?? null,
 		hostSignal: (pid,sig)=>system.hostSignal?.(pid,sig) ?? false,
+		hostSetNice: (pid,nice)=>system.hostSetNice?.(pid,nice)??false,
 		dbusOpen(bus) {
 			const direct=dbusRouter?.connectDirect?.(bus);
 			if(direct)return rpcTransfer(direct,[direct.port]);
@@ -57,6 +59,12 @@ export async function startKernelWorker(options, {
 			if(!api)notify();
 		},
 		shellUnsubscribe() { shellOff?.();shellOff=null; },
+		async shellPick(port) {
+			const abort=new AbortController();
+			port.onmessage=()=>abort.abort();
+			try {return await (shellApi()?.pickWindow?.(abort.signal) ?? -52);}
+			finally {port.close();}
+		},
 		shellAction(name,...args) {
 			if(['activate','close','setMinimized','setMaximized'].includes(name))shellApi()?.[name](...args);
 		}
@@ -135,6 +143,30 @@ export async function startKernelWorker(options, {
 			await rpc.call('setCliNames',[host?.metadata?.flatMap(p=>p.cliNames || []) || []]);
 		},
 		waitForExit:pid=>rpc.call('waitForExit',[pid],[],null),
+		openForeground:(...args)=>rpc.call('openForeground',args,[],null),
+		pageRead:(...args)=>rpc.call('pageRead',args,[],null),
+		pageWrite:(...args)=>rpc.call('pageWrite',args),
+		pageIoctl:(...args)=>rpc.call('pageIoctl',args,[],null),
+		pageClose:(...args)=>rpc.call('pageClose',args),
+		pageWaitWritable:(...args)=>rpc.call('pageWaitWritable',args,[],null),
+		async spawnCapture(spec,signal) {
+			if(signal?.aborted)throw new DOMException('Capture aborted','AbortError');
+			const {port1,port2}=new MessageChannel();
+			const cancel=()=>port1.postMessage('cancel');
+			signal?.addEventListener('abort',cancel,{once:true});
+			try {return await rpc.call('spawnCapture',[spec,port2],[port2],null);}
+			catch(error){if(signal?.aborted)throw new DOMException('Capture aborted','AbortError');throw error;}
+			finally {signal?.removeEventListener('abort',cancel);port1.close();}
+		},
+		pickWindow(pid,signal) {
+			if(signal?.aborted)return Promise.resolve(0);
+			const {port1,port2}=new MessageChannel();
+			const cancel=()=>port1.postMessage('cancel');
+			signal?.addEventListener('abort',cancel,{once:true});
+			return rpc.call('pickWindow',[pid,port2],[port2],null).finally(()=>{
+				signal?.removeEventListener('abort',cancel);port1.close();
+			});
+		},
 		procfs:{pageProcesses:{push:proc=>{fire('addPageProcess',[proc]);}}},
 		async registerPageProcess(spec,callbacks={}) {
 			const pid=spec.fixedPid || newPid();
@@ -148,7 +180,10 @@ export async function startKernelWorker(options, {
 		subscribe(cb) { listeners.add(cb);return ()=>listeners.delete(cb); },
 		listenNativeIce: ice.listenNativeIce,
 		readProc: (op,path,caller=0)=>rpc.call('procRead',[op,path,caller]),
+		procAvailable:(path,field,caller=0)=>rpc.call('procAvailable',[path,field,caller]),
 		killAcknowledged: (pid,sig)=>rpc.call('kill',[pid,sig]),
+		setPriority:(pid,nice,caller=0,which=0)=>rpc.call('setPriority',[pid,nice,caller,which]),
+		getPriority:(pid,caller=0,which=0)=>rpc.call('getPriority',[pid,caller,which]),
 		spawnPage(spec,{tty=null,pipe=null,onOutput=null}={}) {
 			if(closed)throw new Error('kernel Worker is closed');
 			const pid=spec.fixedPid && !procs.has(spec.fixedPid) ? spec.fixedPid : newPid();
@@ -156,7 +191,7 @@ export async function startKernelWorker(options, {
 			if(!program) return -E.ENOENT;
 			const name=program.host ? spec.path.split('/').pop() : spec.program;
 			const cli=cliHost?.metadata?.some(p=>p.cliNames?.includes(spec.argv[0].split('/').pop())) && cliHost.route(spec.argv)==='cli';
-			updateProc({pid,ppid:0,hostPpid:spec.hostPpid,name,argv:spec.argv,pgid:pid,sid:pid,exited:false,host:!cli&&!!program.host,displayClient:!cli&&!!program.display,runtime:cli?'js':program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm')});
+			updateProc({pid,ppid:0,hostPpid:spec.hostPpid,name,argv:spec.argv,program:program.host?spec.path:spec.program,desktopId:spec.desktopId,pgid:pid,sid:pid,exited:false,host:!cli&&!!program.host,displayClient:!cli&&!!program.display,runtime:cli?'js':program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm')});
 			output.set(pid,{tty,pipe,onOutput});
 			void rpc.call('spawnPage',[{...spec,fixedPid:pid},{tty:tty && {rows:tty.rows,cols:tty.cols},pipe:!!pipe,output:!!onOutput}]).then(actual=>{
 				if(actual===pid)return;
@@ -186,7 +221,7 @@ export async function startKernelWorker(options, {
 			return 0;
 		},
 		hostCall: (proc,msg)=>rpc.call('hostCall',[proc.pid,msg],[],null),
-		hostExit: (proc,code,signal=0)=>fire('hostExit',[proc.pid,code,signal]),
+		hostExit: (proc,code,signal=0,accounting)=>fire('hostExit',[proc.pid,code,signal,accounting]),
 		output: (proc,fd,text)=>fire('hostOutput',[proc.pid,fd,text]),
 		close
 	};

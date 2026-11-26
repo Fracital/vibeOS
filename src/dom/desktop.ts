@@ -1,5 +1,7 @@
+import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
+import { resolveWindowApplication, type WindowApplicationIdentity } from './windowIdentity';
 import { openAppManager, registerApplications } from './apps';
-import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
+import { applicationEntries, entryIcon, installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
 import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
@@ -63,13 +65,13 @@ let xfwmEngine: XfwmEngine | null = null;
 const titlebarHeight = (): number => xfwmEngine?.frameTop() ?? 30;
 
 // Keep HTML process registration separate from window placement and focus.
-const trackHtmlWindowProcess = (spec: WindowSpec, close: () => void): (() => void) => {
+const trackHtmlWindowProcess = (spec: WindowSpec, element: HTMLElement, close: () => void): (() => void) => {
 	let live = true;
 	let release: (() => void) | undefined;
 	// vgtk service instances and native GTK frames have their own PIDs.
 	if(nativeEnabled && spec.appId && !spec.appId.startsWith('native-')) {
 		void import('./nativeSession').then(session => {
-			if(live)release = session.trackPageWindowProcess([spec.appId!],close);
+			if(live)release = session.trackPageWindowProcess([spec.appId!],close,pid=>{if(pid)element.dataset.processPid=String(pid);else delete element.dataset.processPid;});
 		}).catch(console.error);
 	}
 	return () => {live = false;release?.();};
@@ -437,12 +439,27 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		element.setAttribute('aria-label', spec.title);
 		element.dataset.appId = spec.appId ?? '';
 		element.dataset.windowId = `vo-window-${++serial}`;
-		const desktopId = windowDesktopId(spec.appId);
-		if(desktopId)element.dataset.desktopId = desktopId;
+		const extendedIdentity = nativeEnabled && nativeKernelFeaturesWanted();
+		let appIdentity: WindowApplicationIdentity = {desktopId: spec.desktopId, program: spec.program};
+		let launchId = windowDesktopId(spec.appId);
+		let explicitIcon = spec.icon !== undefined;
+		const application = () => resolveWindowApplication(appIdentity, launchId, applicationEntries());
+		const publishApplication = () => {
+			const desktopId = extendedIdentity ? application().desktopId : launchId;
+			if(desktopId)element.dataset.desktopId = desktopId;
+			else delete element.dataset.desktopId;
+			if(extendedIdentity && appIdentity.program)element.dataset.windowProgram = appIdentity.program;
+			else delete element.dataset.windowProgram;
+		};
+		publishApplication();
 		const titlebar = create('div', 'vo-titlebar');
 		const titleIcon = create('img', 'vo-title-icon');
 		titleIcon.alt = '';
-		titleIcon.src = iconUrl(spec.icon ?? 'status/24/image-missing.png');
+		const applicationIcon = () => {
+			const entry = extendedIdentity ? application().entry : undefined;
+			return entry?.icon ? entryIcon(entry.icon) : 'status/24/image-missing.png';
+		};
+		titleIcon.src = iconUrl(spec.icon ?? applicationIcon());
 		const title = create('span', 'vo-window-title', spec.title);
 		const controls = create('div', 'vo-window-controls');
 		const minButton = create('button', 'vo-window-minimize');
@@ -500,6 +517,20 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		let restoreBounds: {left: number; top: number; width: number; height: number} | null = null;
 		let dockHandle: DockWindowHandle | null = null;
 		let unregisterDock = () => {};
+		const refreshApplication = () => {
+			publishApplication();
+			if(!explicitIcon){
+				const src = iconUrl(applicationIcon());
+				if(titleIcon.getAttribute('src') !== src)titleIcon.src = src;
+			}
+			if(dockHandle){
+				dockHandle.icon = titleIcon.src;
+				docklike?.refreshWindow(dockHandle);
+			}
+			nativeShellChanged();
+			wmHostChanged();
+		};
+		const stopApplicationRefresh = extendedIdentity ? onApplicationsChanged(refreshApplication) : () => {};
 		const dragCleanups: Array<() => void> = [];
 		const restoreVisibility = () => {
 			if(!minimized)return;
@@ -587,6 +618,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				windowMenu?.dispose();
 				for(const cleanup of dragCleanups)cleanup();
 				unregisterDock();
+				stopApplicationRefresh();
 				windowHandles.delete(element);
 				transientParents.delete(element);
 				modalWindows.delete(element);
@@ -602,7 +634,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
 			docklike?.refreshAll();
 		};
-		const releaseProcess = trackHtmlWindowProcess(spec, () => close(true));
+		const releaseProcess = trackHtmlWindowProcess(spec, element, () => close(true));
 		const minimize = () => {
 			if(closed || minimized)return;
 			minimized = true;
@@ -841,6 +873,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if(dockHandle)docklike?.refreshWindow(dockHandle);
 			},
 			setIcon(value) {
+				explicitIcon = true;
 				titleIcon.src = iconUrl(value);
 				nativeShellChanged();
 				if(dockHandle){
@@ -848,13 +881,17 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					docklike?.refreshWindow(dockHandle);
 				}
 			},
-			setAppId(value) {
+			setAppId(value, identity) {
 				element.dataset.appId = value;
-				nativeShellChanged();
-				if(dockHandle){
-					dockHandle.appId = value;
-					docklike?.refreshWindow(dockHandle);
+				if (!extendedIdentity) {
+					nativeShellChanged();
+					if(dockHandle){dockHandle.appId = value;docklike?.refreshWindow(dockHandle);}
+					return;
 				}
+				appIdentity = identity ?? {};
+				launchId = windowDesktopId(value);
+				if(dockHandle)dockHandle.appId = value;
+				refreshApplication();
 			},
 			setSize(width, height) {
 				if(maximized)return;
@@ -1495,6 +1532,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		return [{
 			id: element.dataset.windowId ?? '',
 			appId: element.dataset.desktopId || (element.dataset.appId ?? ''),
+			desktopId: element.dataset.desktopId,
+			program: element.dataset.windowProgram,
+			pid: Number(element.dataset.processPid || element.dataset.gtkPid) || undefined,
 			title: element.querySelector('.vo-window-title')?.textContent ?? '',
 			icon: element.querySelector<HTMLImageElement>('.vo-title-icon')?.src ?? '',
 			x: Math.round(rect.x),
@@ -1508,6 +1548,22 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}];
 	});
 	window.vibeosNativeShell = {
+		...(nativeEnabled && nativeKernelFeaturesWanted() ? {resolveWindowIdentity: async (request: import('./nativeWindowIdentity').NativeWindowIdentityRequest) => (await import('./nativeWindowIdentity')).resolveNativeWindowIdentity(request)} : {}),
+		async pickWindow(signal) {
+			type Pick = {kind:'gtk';surfaceId:number;windowId?:string} | {kind:'html';windowId:string} | null;
+			const wm=window.vibeosGtkWm as (typeof window.vibeosGtkWm & {pickWindow?(signal?:AbortSignal):Promise<Pick>});
+			if(!wm?.pickWindow)return -52;
+			const picked=await wm.pickWindow(signal);
+			if(!picked || signal?.aborted)return 0;
+			const matches=[...windowHandles.values()].map(win=>win.element).filter(element=>{
+				if(!element.isConnected)return false;
+				if(picked.kind==='html')return element.dataset.windowId===picked.windowId&&!element.dataset.gtkSurface;
+				return Number(element.dataset.gtkSurface)===picked.surfaceId&&(!picked.windowId||element.dataset.windowId===picked.windowId);
+			});
+			if(matches.length!==1)return 0;
+			const pid=Number(matches[0].dataset.processPid||matches[0].dataset.gtkPid||0);
+			return Number.isSafeInteger(pid)&&pid>0?pid:0;
+		},
 		version: 1,
 		state: () => {
 			const value = root.dataset.nativeShell;

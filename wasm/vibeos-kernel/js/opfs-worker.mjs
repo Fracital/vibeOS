@@ -99,7 +99,11 @@ const writeFile = async (dir, name, data) => {
 	try {
 		access.truncate(0);
 		let done = 0;
-		while (done < data.length) done += access.write(data.subarray(done), { at: done });
+		while (done < data.length) {
+			const n = access.write(data.subarray(done), { at: done });
+			if (!Number.isSafeInteger(n) || n <= 0 || n > data.length - done) throw new Error('OPFS write made no progress');
+			done += n;
+		}
 		access.flush();
 	} finally {
 		access.close();
@@ -182,13 +186,15 @@ const ops = {
 	},
 	async lock(exclusive) {
 		if (release) return -errnos.EINVAL;
-		await new Promise((granted) => {
-			navigator.locks.request(lockName, { mode: exclusive ? 'exclusive' : 'shared' }, () => {
-				granted();
-				return new Promise((done) => {
+		await new Promise((granted, rejected) => {
+			// A failed Web Locks request must wake the C caller too. Grant
+			// only after installing release, not before.
+			navigator.locks.request(lockName, { mode: exclusive ? 'exclusive' : 'shared' }, () =>
+				new Promise((done) => {
 					release = done;
-				});
-			});
+					granted();
+				})
+			).catch(rejected);
 		});
 		return 0;
 	},

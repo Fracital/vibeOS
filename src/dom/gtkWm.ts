@@ -228,6 +228,7 @@ export interface GtkWmOwner {
 
 export interface GtkWmIdentity {
 	appId: string;
+	desktopId?: string;
 	title: string;
 	icon: string;
 	// the program and process that own the window, when known
@@ -639,7 +640,7 @@ class GtkWmRuntime {
 		const framed = this.framed.get(id);
 		if (framed == null) return;
 		// the owner was not known when the window opened
-		if (!framed.identified) {
+		if (!framed.identified || !framed.identity.pid) {
 			const identity = this.identityOf(id);
 			if (identity) this.applyIdentity(framed, identity);
 		}
@@ -688,8 +689,10 @@ class GtkWmRuntime {
 		framed.identity = identity;
 		element.dataset.gtkApp = identity.appId;
 		if (identity.program) element.dataset.gtkProgram = identity.program;
+		else delete element.dataset.gtkProgram;
 		if (identity.pid) element.dataset.gtkPid = String(identity.pid);
-		if (identity.appId !== previous.appId) framed.win.setAppId(identity.appId);
+		if (identity.appId !== previous.appId || identity.desktopId !== previous.desktopId || identity.program !== previous.program)
+			framed.win.setAppId(identity.appId, {desktopId: identity.desktopId, program: identity.program});
 		const entry = this.registry.get(framed.surface.id);
 		if (!entry?.title && identity.title !== previous.title) framed.win.setTitle(identity.title);
 		if (!entry?.icon && identity.icon !== previous.icon) framed.win.setIcon(identity.icon);
@@ -999,6 +1002,8 @@ class GtkWmRuntime {
 			chrome: clientDecorated,
 			title: entry?.title || identity.title,
 			appId: identity.appId,
+			desktopId: identity.desktopId,
+			program: identity.program,
 			icon: entry?.icon || identity.icon,
 			// provisional bounds until the holder gives us the actual frame extents
 			x: this.origin().x + surface.x,

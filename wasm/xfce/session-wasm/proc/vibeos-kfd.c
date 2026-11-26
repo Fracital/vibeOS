@@ -244,6 +244,8 @@ vibeos_kfd_new_fd (int id, int kind, int flags)
 EMSCRIPTEN_KEEPALIVE int
 vibeos_kfd_read (int id, uint8_t *buf, int len, int nonblock)
 {
+	if (len == 0)
+		return 0;
 	if (len > IO_CHUNK)
 		len = IO_CHUNK;
 	for (;;) {
@@ -395,6 +397,33 @@ __wrap_sigaction (int sig, const struct sigaction *sa, struct sigaction *old)
 /* ---- ioctl ----------------------------------------------------------- */
 
 int __real_ioctl (int fd, int req, ...);
+extern int vibeos_kfd_js_block_ioctl(int, int, void *);
+
+extern int vibeos_kfd_js_shared_sync(int);
+extern int vibeos_kfd_js_allocate(int,int,double,double);
+extern int __real_fsync(int);
+extern int __real_fdatasync(int);
+extern int __real_fallocate(int,int,off_t,off_t);
+extern int __real_posix_fallocate(int,off_t,off_t);
+int __wrap_fsync(int fd) {
+	int r=vibeos_kfd_js_shared_sync(fd);
+	if(r==-52)return __real_fsync(fd);
+	if(r<0){errno=-r;return -1;}return r;
+}
+int __wrap_fdatasync(int fd) {
+	int r=vibeos_kfd_js_shared_sync(fd);
+	if(r==-52)return __real_fdatasync(fd);
+	if(r<0){errno=-r;return -1;}return r;
+}
+int __wrap_fallocate(int fd,int mode,off_t off,off_t len) {
+	int r=vibeos_kfd_js_allocate(fd,mode,(double)off,(double)len);
+	if(r==-52)return __real_fallocate(fd,mode,off,len);
+	if(r<0){errno=-r;return -1;}return r;
+}
+int __wrap_posix_fallocate(int fd,off_t off,off_t len) {
+	int r=vibeos_kfd_js_allocate(fd,0,(double)off,(double)len);
+	return r==-52?__real_posix_fallocate(fd,off,len):-r;
+}
 
 static int
 ioctl_sizes (int req, int *in, int *out)
@@ -462,6 +491,11 @@ __wrap_ioctl (int fd, int req, ...)
 				return -1;
 			}
 			return __real_ioctl (e->real_fd, req, arg);
+		}
+		value = vibeos_kfd_js_block_ioctl(fd, req, arg);
+		if (value != -52) {
+			if (value < 0) { errno = -value; return -1; }
+			return value;
 		}
 		return __real_ioctl (fd, req, arg);
 	}
@@ -900,6 +934,20 @@ vibeos_vfork_exit (int status)
 	vfork_return ();
 }
 
+static void report_immediate_exit(int status)
+{
+	MAIN_THREAD_EM_ASM({
+		if (Module.vibeosProc && Module.vibeosProc.exiting)
+			Module.vibeosProc.exiting($0);
+	}, status);
+}
+void __real_quick_exit(int status) __attribute__((noreturn));
+void __wrap_quick_exit(int status)
+{
+	if (vibeos_vfork_active ()) vibeos_vfork_exit(status);
+	// musl runs registered quick-exit handlers before calling _Exit.
+	__real_quick_exit(status);
+}
 void __real__exit (int status) __attribute__ ((noreturn));
 void __real__Exit (int status) __attribute__ ((noreturn));
 
@@ -908,6 +956,7 @@ __wrap__exit (int status)
 {
 	if (vibeos_vfork_active ())
 		vibeos_vfork_exit (status);
+	report_immediate_exit(status);
 	__real__exit (status);
 }
 
@@ -916,6 +965,7 @@ __wrap__Exit (int status)
 {
 	if (vibeos_vfork_active ())
 		vibeos_vfork_exit (status);
+	report_immediate_exit(status);
 	__real__Exit (status);
 }
 

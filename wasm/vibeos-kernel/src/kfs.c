@@ -215,7 +215,7 @@ static int run(int pid, int op, int a, int b, const Args *args, Reply *r) {
 	case VK_OP_RENAME: {
 		char *oname = name_arg(args, "oname");
 		char *nname = name_arg(args, "nname");
-		value = vk_vfs_rename(ino_arg(args, "odir"), oname, ino_arg(args, "ndir"), nname);
+		value = vk_vfs_rename(ino_arg(args, "odir"), oname, ino_arg(args, "ndir"), nname, num(args,"noReplace")==1);
 		free(oname);
 		free(nname);
 		return value < 0 ? value : json_text(r, "{}");
@@ -274,6 +274,8 @@ static int run(int pid, int op, int a, int b, const Args *args, Reply *r) {
 		r->bytes = 1;
 		return 0;
 	}
+	case VK_OP_FSYNC: return vk_vfs_fsync(pid,a);
+	case VK_OP_FALLOCATE: return vk_vfs_fallocate(pid,a,num(args,"mode"),num(args,"offset"),num(args,"length"));
 	case VK_OP_HSTAT: return json_attr(r, vk_vfs_hstat(pid, a, &attr), &attr);
 	case VK_OP_HSETATTR:
 		set_from(args, &set);

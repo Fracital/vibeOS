@@ -47,7 +47,7 @@
 // Everything sent to a process goes into its inbox ring (frames below),
 // because a worker that sleeps in main () never runs its own event loop.
 // The page itself can hold endpoints as pid 0 (openpt (), pipe ()).
-import { E, SIG, KIND, Pipe, Pty } from './kernel-tty.mjs';
+import { E, SIG, KIND, Pipe, Pty, IOC, POLL, encodeTermios, decodeTermios, NiceScheduler } from './kernel-tty.mjs';
 import { KernelFs, OP as FS } from './kernel-fs.mjs';
 import { ProcFs } from './kernel-proc.mjs';
 
@@ -66,7 +66,7 @@ const SIGKILL = 9;
 const K = {
 	READ: 1, WRITE: 2, IOCTL: 3, OPENPT: 4, OPENPTS: 5, PIPE: 6, SETSID: 7, SETPGID: 8, GETPGID: 9,
 	GETSID: 10, VFORK: 11, EXEC: 12, CLOSE: 13, VEXIT: 14, KILL: 15, SIGDISP: 16, OPENTTY: 17, FS: 18,
-	UNAME: 19
+	UNAME: 19, PICK_WINDOW: 20, PROC_AVAILABLE: 21, SETPRIORITY: 22, GETPRIORITY: 23, WAITED: 24
 };
 const O_NOCTTY = 0o400;
 const O_NONBLOCK = 0o4000;
@@ -76,6 +76,91 @@ const terminate = new Set([1, 2, 9, 13, 14, 15, 10, 12, 26, 27, 29]);
 const core = new Set([3, 4, 5, 6, 7, 8, 11, 24, 25, 31]);
 
 const int32s = (...v)=>new Uint8Array(new Int32Array(v).buffer);
+
+// The page and Worker must resolve exactly the same packed root image.
+// Links are stored as [path,target], as rootfs.py and proc-worker agree.
+export function rootProgramResolver(rootfs) {
+	const files=new Map(rootfs.index.files.map(entry=>[entry[0],entry]));
+	const links=new Map(rootfs.index.links || []);
+	const normalize=path=>{
+		const parts=[];
+		for(const part of path.split('/')) {
+			if(part==='..')parts.pop();
+			else if(part && part!=='.')parts.push(part);
+		}
+		return '/'+parts.join('/');
+	};
+	const entryFor=path=>{
+		path=normalize(path);
+		for(let hops=0;hops<40;hops++){
+			const parts=path.split('/').filter(Boolean);
+			let changed=false;
+			for(let i=0;i<parts.length;i++){
+				const prefix='/'+parts.slice(0,i+1).join('/');
+				const link=links.get(prefix);
+				if(link===undefined)continue;
+				const base=link.startsWith('/')?link:prefix.slice(0,prefix.lastIndexOf('/'))+'/'+link;
+				path=normalize(base+'/'+parts.slice(i+1).join('/'));changed=true;break;
+			}
+			if(!changed)return files.get(path);
+		}
+		return null;
+	};
+	const header=path=>{
+		const f=entryFor(path);
+		if(!f || !(f[1]&0o111))return '';
+		return new TextDecoder().decode(new Uint8Array(rootfs.buffer,f[2],Math.min(f[3]-f[2],512)).slice()).split('\n')[0].trimEnd();
+	};
+	return path=>{
+		const head=header(path);
+		const descriptor=/^#![ \t]*vibeos-wasm[ \t]+(\S+)$/.exec(head);
+		if(descriptor)return {program:descriptor[1],path};
+		const script=/^#![ \t]*(\/[^ \t]+)(?:[ \t]+(.+))?$/.exec(head);
+		if(!script)return null;
+		const interpreter=/^#![ \t]*vibeos-wasm[ \t]+(\S+)$/.exec(header(script[1]));
+		if(!interpreter)return null;
+		return {program:interpreter[1],path,prefix:[script[1],...(script[2]?[script[2]]:[]),path]};
+	};
+}
+
+// The native app tree is packed once, never fetched from each GTK Worker.
+// Preserve real native descriptors on collisions; exclude arbitrary paths.
+export function mergeNativeAppTree(root,tree) {
+	const allowed=path=>typeof path==='string' && !path.includes('\0') &&
+		!path.split('/').some(part=>part==='.'||part==='..') &&
+		(path==='/opt'||path.startsWith('/opt/')||/^\/usr\/bin\/[^/]+$/.test(path)&&path!=='/usr/bin/env');
+	const dirs=new Map(root.index.dirs),files=new Map(root.index.files.map(f=>[f[0],f])),links=new Map(root.index.links || []);
+	const appDirs=tree?.dirs || [],appFiles=tree?.files || [],appLinks=tree?.links || [];
+	dirs.set('/opt',0o40555);
+	for(const [path,mode] of appDirs) {
+		if(path==='/usr'||path==='/usr/bin')continue;
+		if(!allowed(path)||!Number.isInteger(mode)||(mode&0o170000)!==0o40000)throw Error('Invalid app directory '+path);
+		if(!dirs.has(path)&&!files.has(path)&&!links.has(path))dirs.set(path,mode&~0o222);
+	}
+	const pending=[];
+	const occupied=path=>dirs.has(path)||files.has(path)||links.has(path);
+	let size=root.buffer.byteLength;
+	for(const entry of appFiles) {
+		const {path,mode,bytes}=entry;
+		if(!allowed(path)||!Number.isInteger(mode)||(mode&0o170000)!==0o100000||!(ArrayBuffer.isView(bytes) && Object.prototype.toString.call(bytes)==='[object Uint8Array]'))throw Error('Invalid app file '+path);
+		if(occupied(path))continue;
+		if(!dirs.has(path.slice(0,path.lastIndexOf('/'))))throw Error('App file parent absent '+path);
+		files.set(path,[path,mode&~0o222,size,size+bytes.length]);
+		pending.push([size,bytes]);size+=bytes.length;
+	}
+	for(const [path,target] of appLinks) {
+		if(!allowed(path)||typeof target!=='string'||!target.startsWith('/opt/')||!files.has(target))throw Error('Invalid app link '+path);
+		if(!occupied(path))links.set(path,target);
+	}
+	const buffer=size===root.buffer.byteLength?root.buffer:new SharedArrayBuffer(size);
+	if(buffer!==root.buffer) {
+		const view=new Uint8Array(buffer);
+		view.set(new Uint8Array(root.buffer));
+		for(const [offset,bytes] of pending)view.set(bytes,offset);
+	}
+	const index={...root.index,size,dirs:[...dirs].sort(([a],[b])=>a.localeCompare(b)),files:[...files.values()],links:[...links]};
+	return {buffer,index,byPath:files};
+}
 
 export class ProcKernel {
 	// programs: { name: { script, factory, display, entry } }, log (line) => void;
@@ -121,6 +206,8 @@ export class ProcKernel {
 		this.uname = { sysname: 'vibeOS', nodename: 'vibeos', release: '0.1.0', version: '#1 Browser Worker Userspace', machine: 'wasm32', ...(system.uname || {}) };
 		this.procfs = new ProcFs(this, { ...system, uname: this.uname });
 		this.hostSignal = typeof system.hostSignal === 'function' ? system.hostSignal : null;
+		this.hostSetNice = system.hostSetNice || null;
+		this.scheduler = new NiceScheduler();
 		this.host = host;
 		this.allocPid = allocPid;
 		this.listeners = new Set();
@@ -129,6 +216,7 @@ export class ProcKernel {
 		this.workerUrl = workerUrl;
 		this.workerFactory = workerFactory;
 		this.setCliHost(null);
+		this.activePick = null;
 		this.shellApi = shellApi;
 		this.pthreadUrl = pthreadUrl;
 		// url => Promise<WebAssembly.Module>: each wasm file is fetched and
@@ -187,6 +275,42 @@ export class ProcKernel {
 		return ()=>this.listeners.delete(cb);
 	}
 
+	procAvailable(path,field,caller=0) {return this.procfs.procAvailable(path,field,caller);}
+	readProc(op,path,caller=0) {return this.procfs.readPage(op,path,caller);}
+
+	// All ordinary processes in this guest run as uid 1000. Linux allows
+	// an unprivileged owner to lower its scheduling priority, not raise it.
+	priorityTargets(who,caller,which) {
+		if(![0,1,2].includes(which)||!Number.isSafeInteger(who)||who<0)return -E.EINVAL;
+		const list=this.procfs.processes(),self=list.get(caller);
+		if(caller!==0&&!self)return -E.ESRCH;
+		if(which===0){const p=list.get(who||caller);return p?[p]:-E.ESRCH;}
+		if(which===1){const group=who||self?.pgid;if(!group)return -E.ESRCH;const matches=[...list.values()].filter(p=>p.pgid===group);return matches.length?matches:-E.ESRCH;}
+		if(who!==0&&who!==1000)return -E.ESRCH;
+		return list.size?[...list.values()]:-E.ESRCH;
+	}
+	setPriority(who,nice,caller=0,which=0) {
+		if(!Number.isSafeInteger(nice))return -E.EINVAL;
+		nice=Math.min(19,Math.max(-20,nice));
+		const targets=this.priorityTargets(who,caller,which);
+		if(typeof targets==='number')return targets;
+		if(targets.some(p=>nice<(p.nice??0)))return -E.EACCES;
+		for(const info of targets){
+			if(info.proc){
+				info.proc.nice=nice;
+				if(info.proc.host)this.hostSetNice?.(info.pid,nice);
+			}else if(info.pageRecord)info.pageRecord.nice=nice;
+			else if(!this.hostSetNice?.(info.pid,nice))return -E.ESRCH;
+			this.event('priority',{pid:info.pid,nice});
+		}
+		return 0;
+	}
+	// Nonnegative transport encoding avoids colliding with negative errno.
+	getPriority(who,caller=0,which=0) {
+		const targets=this.priorityTargets(who,caller,which);
+		return typeof targets==='number'?targets:Math.min(...targets.map(p=>p.nice??0))+20;
+	}
+
 	newPid() {
 		return this.allocPid ? this.allocPid() : this.nextPid++;
 	}
@@ -198,7 +322,9 @@ export class ProcKernel {
 			queue: [],
 			retry: 0,
 			exited: false,
+			stopRequested:false, stopped:false, stoppedCalls:[], stoppedReplies:[],
 			signaled: 0,
+			nice: 0, systemMicros: 0, childUserMicros: 0, childSystemMicros: 0, cpuOffset: 0,
 			dbus: new Map(),
 			dbusDirect: new Set(),
 			broadway: null,
@@ -218,8 +344,9 @@ export class ProcKernel {
 	programFor(programName, path, envp) {
 		if(programName && this.programs[programName])return { program: programName, path };
 		const fromFile = (file) => {
-			const name = this.resolve ? this.resolve(file) : null;
-			return name && this.programs[name] ? { program: name, path: file } : null;
+			const resolved = this.resolve ? this.resolve(file) : null;
+			const name = typeof resolved==='string'?resolved:resolved?.program;
+			return name && this.programs[name] ? { program: name, path: file, prefix:resolved?.prefix } : null;
 		};
 		if(path.includes('/')) {
 			const file = fromFile(path);
@@ -260,7 +387,7 @@ export class ProcKernel {
 	// fixedPid: the pid a new process gets (a pid the host kernel gave a
 	// process of its own that this one becomes, so both kernels name it
 	// alike); hostPpid: the parent it reports, a process of the host kernel.
-	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null, onOutput = null, fixedPid = 0, hostPpid = 0 }) {
+	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null, onOutput = null, fixedPid = 0, hostPpid = 0, foreground = false, jobGroup = false, desktopId = undefined }) {
 		const found = this.programFor(programName, path, envp);
 		if(!found) {
 			this.event('spawn-failed', { name: programName || path, ppid });
@@ -271,31 +398,42 @@ export class ProcKernel {
 		const program = this.programs[programKey];
 		// a host program is named by its command, not by the descriptor
 		const name = program.host ? commandPath.slice(commandPath.lastIndexOf('/') + 1) || programKey : programKey;
-		const args = argv && argv.length ? argv.map(String) : [name];
+		const originalArgs = argv && argv.length ? argv.map(String) : [name];
+		const args = found.prefix ? [...found.prefix,...originalArgs.slice(1)] : originalArgs;
 		let cli = false;
 		try { cli = this.cliNames.has(args[0].split('/').pop()) && this.cliHost.route(args) === 'cli'; }
 		catch(error) { this.log('kernel: FAIL CLI route '+error.message);return -E.EIO; }
 		const runtime = cli ? 'js' : program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm');
 		const parent = ppid ? this.procs.get(ppid) : this.page;
+		if(!parent || parent.exited)return -E.ESRCH;
 		let proc;
 		if(pid) {
 			// a vfork () child becomes the program
 			proc = this.procs.get(pid);
 			Object.assign(proc, { name, detached, stdoutFd, stderrFd, placeholder: false });
 		} else {
-			pid = fixedPid && !this.procs.has(fixedPid) ? fixedPid : this.newPid();
+			if(fixedPid && this.procs.has(fixedPid))return -10;
+			pid = fixedPid || this.newPid();
 			proc = this.newProc({
 				pid, ppid, name, detached, stdoutFd, stderrFd,
-				pgid: ppid ? parent.pgid : pid,
-				sid: ppid ? parent.sid : pid,
-				ctty: ppid ? parent.ctty : null,
+				pgid: ppid && !jobGroup ? parent.pgid : pid,
+				sid: ppid && !jobGroup ? parent.sid : pid,
+				ctty: ppid && !jobGroup ? parent.ctty : null,
 				onOutput,
-				hostPpid
+				hostPpid, nice: parent.nice ?? ((fixedPid||hostPpid) ? this.procfs.processes().get(fixedPid||hostPpid)?.nice : 0) ?? 0
 			});
 			this.procs.set(pid, proc);
 		}
 		proc.argv = args;
 		proc.path = commandPath;
+		// Explicit launch metadata wins. GIO publishes its exact desktop file
+		// path when launching through a native launcher.
+		const launched=(envp||[]).find(value=>value.startsWith('GIO_LAUNCHED_DESKTOP_FILE='))?.slice('GIO_LAUNCHED_DESKTOP_FILE='.length);
+		const normalizeId=id=>typeof id==='string' && id && !/[/\\\u0000-\u001f\u007f]/.test(id) && id!=='.desktop' ? (id.endsWith('.desktop')?id:id+'.desktop') : undefined;
+		const gioId=launched && launched!==parent.launchDesktopFile ? launched.match(/^\/(?:usr(?:\/local)?\/share|home\/[^/]+\/\.local\/share(?:\/vibeos)?)\/applications\/([^/]+\.desktop)$/)?.[1] : undefined;
+		proc.launchDesktopFile=launched;
+		proc.desktopId=normalizeId(desktopId) ?? normalizeId(gioId);
+		proc.program=program.host ? commandPath : programKey;
 		proc.runtime = runtime;
 		proc.host = false;
 		// a vfork () child that execs keeps the time it started
@@ -329,6 +467,10 @@ export class ProcKernel {
 			if(!wanted.has(id))this.release(proc, id);
 		});
 		wanted.forEach((id)=>this.hold(proc, id));
+		if(foreground) {
+			const slave=this.endpoints.get(initFds.find(d=>d.fd===0)?.id);
+			if(slave?.kind===KIND.PTS)this.acquireCtty(proc,slave.obj);
+		}
 
 		const env = {};
 		(envp || []).forEach((e)=>{
@@ -352,17 +494,18 @@ export class ProcKernel {
 			// getppid () of a command the host kernel runs is its shell
 			ppid: ppid || proc.hostPpid || 0,
 			pgid: proc.pgid,
-			sid: proc.sid,
+			sid: proc.sid, nice: proc.nice,
 			argv: proc.argv,
 			env,
 			cwd: cwd || env.HOME || '/',
 			// proc: the /proc and /sys mounts (kernel-proc.mjs), apart from
 			// MOUNTS so a runtime built before them keeps Emscripten's /proc
-			kfs: { mounts: this.fs.mounts(), proc: this.procfs.mounts(), gen: this.fs.genBuffer, slots: this.fs.slotBuffer ?? null },
+			kfs: { mounts: this.fs.mounts().filter(([path])=>path!=='/dev'), devices: this.fs.mounts().find(([path])=>path==='/dev') ?? null, proc: this.procfs.mounts(), gen: this.fs.genBuffer, slots: this.fs.slotBuffer ?? null },
 			rootfs: this.rootfs,
 			fds: initFds,
 			sigign: sigign.filter((s)=>s > 0),
-			pthreadUrl: this.pthreadUrl
+			pthreadUrl: this.pthreadUrl,
+			foreground
 		};
 		if(cli)return this.spawnCli(proc,init);
 		if(program.host)return this.spawnHost(proc, init, commandPath);
@@ -390,14 +533,14 @@ export class ProcKernel {
 
 	// Page/JS service instances have actual kernel PIDs and wait status.
 	// Their controller owns the implementation, not a second process table.
-	registerPageProcess({argv, runtime = 'js', fixedPid = 0, path = null}, callbacks = {}) {
+	registerPageProcess({argv, runtime = 'js', fixedPid = 0, path = null, desktopId = undefined}, callbacks = {}) {
 		if(!Array.isArray(argv) || !argv.length || !argv[0] || !['js','wasm'].includes(runtime))
 			throw new Error('invalid page process');
 		const pid = fixedPid || this.newPid();
 		if(this.procs.has(pid))throw new Error('page process PID already used');
 		const name = String(argv[0]).split('/').pop();
 		const proc = this.newProc({pid, ppid:0, pgid:pid, sid:pid, name, argv:argv.map(String),
-			path:path || null, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks});
+			path:path || null, program:path || argv[0], desktopId, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks});
 		this.procs.set(pid, proc);
 		this.event('spawn', {pid,ppid:0,pgid:pid,sid:pid,name,argv:proc.argv,runtime});
 		return pid;
@@ -598,6 +741,96 @@ export class ProcKernel {
 		return true;
 	}
 
+	// Capture raw output from the real child pipes. Exit and pipe EOF are
+	// independent: descendants may retain inherited write descriptors.
+	async spawnCapture(spec, signal) {
+		if(signal?.aborted)throw new DOMException('Capture aborted','AbortError');
+		const buffers=[[],[]],lengths=[0,0],pipes=[];
+		let pid=0,aborted=false,overflow=false;
+		let stop;
+		const interrupted=new Promise(resolve=>stop=resolve);
+		const cancel=()=>{
+			aborted=true;
+			if(pid>0)this.killpg(pid,9);
+			stop();
+		};
+		const eofs=[0,1].map(i=>new Promise(resolve=>{
+			const ids=this.openPipe({
+				onData:bytes=>{
+					lengths[i]+=bytes.length;
+					if(lengths[i]>64*1024*1024) {
+						overflow=true;
+						queueMicrotask(cancel);
+						return;
+					}
+					buffers[i].push(bytes);
+				},
+				onEnd:resolve
+			});
+			pipes.push(ids);
+		}));
+		// Real stdin pipe with its writer closed: EOF, never the parent's
+		// terminal or a synthetic line-based output callback.
+		const stdin=this.openPipe();
+		signal?.addEventListener('abort',cancel,{once:true});
+		try {
+			pid=this.spawn({...spec,ppid:0,detached:false,onOutput:null,
+				fds:[{fd:0,id:stdin.r,flags:0},...pipes.map((p,i)=>({fd:i+1,id:p.w,flags:1}))]});
+			this.pageClose(stdin.r);this.pageClose(stdin.w);
+			for(const pipe of pipes)this.pageClose(pipe.w);
+			if(pid<0)throw Object.assign(Error('spawn errno '+(-pid)),{errno:-pid});
+			if(signal?.aborted)cancel();
+			const result=await Promise.race([
+				Promise.all([this.exited(pid),...eofs]),
+				interrupted.then(()=>null)
+			]);
+			if(aborted) {
+				await this.exited(pid);
+				if(overflow)throw Object.assign(Error('Capture exceeds 64 MiB per stream'),{code:'EFBIG',errno:22});
+				throw new DOMException('Capture aborted','AbortError');
+			}
+			const join=i=>{
+				const bytes=new Uint8Array(lengths[i]);let at=0;
+				for(const part of buffers[i]){bytes.set(part,at);at+=part.length;}
+				return bytes;
+			};
+			return {stdout:join(0),stderr:join(1),status:result[0]};
+		} finally {
+			signal?.removeEventListener('abort',cancel);
+			this.pageClose(stdin.r);this.pageClose(stdin.w);
+			for(const pipe of pipes){this.pageClose(pipe.r);this.pageClose(pipe.w);}
+		}
+	}
+
+
+	// Only the WM consumes pointer events; the kernel owns the caller
+	// lifetime and validates the returned PID.
+	async pickWindow(pid, signal) {
+		const proc=this.procs.get(pid);
+		if(!proc || proc.exited || proc.placeholder)return -E.ESRCH;
+		if(signal?.aborted)return 0;
+		if(this.activePick)return -10; // EBUSY
+		const api=this.shellApi();
+		if(!api?.pickWindow)return -E.ENOSYS;
+		const abort=new AbortController(),pick={proc,abort};
+		this.activePick=pick;
+		const cancel=()=>abort.abort();
+		signal?.addEventListener('abort',cancel,{once:true});
+		try {
+			const target=await api.pickWindow(abort.signal);
+			if(abort.signal.aborted)return 0;
+			if(Number.isInteger(target)&&target<0)return target;
+			const p=this.procs.get(target);
+			return p&&!p.exited&&!p.placeholder?target:0;
+		} catch(error) {
+			return abort.signal.aborted?0:-E.EIO;
+		} finally {
+			signal?.removeEventListener('abort',cancel);
+			if(this.activePick===pick)this.activePick=null;
+		}
+	}
+
+
 	// ---- host processes ----
 
 	// PROC runs PATH in the host kernel; INIT is what a worker would get
@@ -639,8 +872,11 @@ export class ProcKernel {
 	}
 
 	// the host process PROC ended with exit CODE or by SIGNAL
-	hostExit(proc, code, signal = 0) {
-		if(proc && !proc.exited)this.reap(proc, code, signal);
+	hostExit(proc, code, signal = 0, accounting) {
+		if(proc && !proc.exited){
+			proc.hostFinal=accounting;
+			this.reap(proc, code, signal);
+		}
 	}
 
 	// what the kernel sends a host process: replies and signals
@@ -727,6 +963,11 @@ export class ProcKernel {
 
 	reply(proc, token, value, bytes) {
 		if(!token)return;
+		if(proc.stopRequested&&!proc.exited){
+			proc.stopped=true;
+			proc.stoppedReplies.push([token,value,bytes]);
+			return;
+		}
 		this.frame(proc, FRAME_REPLY, token, value, bytes);
 	}
 
@@ -737,6 +978,26 @@ export class ProcKernel {
 		if(proc == null || proc.exited || proc.page)return -E.ESRCH;
 		this.event('signal', { pid: proc.pid, signal: sig });
 		if(sig === 0)return 0;
+		const stopSignal=sig===19||([20,21,22].includes(sig)&&proc.disp[sig]===0);
+		if(stopSignal){
+			// Browser Workers have no preemptive suspend. Gate actual kernel
+			// calls/replies; expose T only after a syscall boundary is reached.
+			if(proc.pageManaged||proc.placeholder)return -E.ENOSYS;
+			proc.stopRequested=true;
+			if(proc.host){
+				this.frame(proc,FRAME_SIGNAL,sig,0);
+				proc.stopped=true;
+			}
+			return 0;
+		}
+		if(sig===SIG.CONT){
+			proc.stopRequested=false;proc.stopped=false;
+			const replies=proc.stoppedReplies.splice(0),calls=proc.stoppedCalls.splice(0);
+			for(const [token,value,bytes] of replies)this.reply(proc,token,value,bytes);
+			if(proc.host)this.frame(proc,FRAME_SIGNAL,sig,0);
+			for(const msg of calls)this.kcall(proc,msg);
+			if(proc.host)return 0;
+		}
 		if(proc.pageManaged) {
 			if(sig === SIGKILL || terminate.has(sig) || core.has(sig))this.reap(proc,0,sig);
 			else proc.pageCallbacks?.onSignal?.(sig);
@@ -752,6 +1013,9 @@ export class ProcKernel {
 		if(disp === 2) {
 			proc.signaled = sig;
 			this.frame(proc, FRAME_SIGNAL, sig, 0);
+			if(proc.host&&(sig===SIG.INT||sig===SIG.QUIT||sig===SIG.TSTP||sig===SIG.WINCH)){
+				for(const ep of this.endpoints.values())for(const r of [...ep.readers])if(r.proc===proc)this.cancel(proc,r.token);
+			}
 			return 0;
 		}
 		if(disp === 1)return 0;
@@ -881,6 +1145,7 @@ export class ProcKernel {
 					replies.push([w.proc, w.token, w.done > 0 ? w.done : res.value]);
 					continue;
 				}
+				if(res.value===0&&w.done<w.bytes.length)break;
 				w.done += res.value;
 				if(w.done < w.bytes.length)continue;
 				ep.writers.shift();
@@ -896,16 +1161,35 @@ export class ProcKernel {
 		replies.forEach(([p, token, value, bytes])=>this.reply(p, token, value, bytes));
 		// the page reads its endpoints as soon as there is data
 		obj.endpoints().forEach((ep)=>{
+			const pending=ep.pageRead;
+			if(pending && ep.holders.has(0)) {
+				const r=obj.read(ep,pending.max,true);
+				if(r.value!==-E.EAGAIN) {
+					ep.pageRead=null;
+					if(r.value>0) {
+						pending.resolve(r.bytes);
+						queueMicrotask(()=>this.changed(obj));
+					} else if(r.value===0||r.value===-E.EIO)pending.resolve(null);
+					else pending.reject(Object.assign(Error('read errno '+(-r.value)),{errno:-r.value}));
+				}
+			}
+			if(ep.pageWritable && (obj.mask(ep)&(POLL.OUT|POLL.HUP|POLL.ERR))) {
+				const resolve=ep.pageWritable;
+				ep.pageWritable=null;
+				resolve(!!(obj.mask(ep)&POLL.OUT));
+			}
 			const cb = this.pageEndpoints.get(ep.id);
 			if(cb && cb.onData && ep.holders.has(0)) {
+				let drained=false;
 				for(;;) {
 					const res = obj.read(ep, 65536, true);
-					if(res.value > 0)cb.onData(res.bytes);
+					if(res.value > 0){drained=true;cb.onData(res.bytes);}
 					else {
 						if(res.value === -E.EIO || res.value === 0)cb.onEnd && cb.onEnd(res.value);
 						break;
 					}
 				}
+				if(drained && obj.endpoints().some(e=>e.writers.length))queueMicrotask(()=>this.changed(obj));
 			}
 		});
 	}
@@ -961,6 +1245,70 @@ export class ProcKernel {
 		if(pty.fg && pty.fg !== pty.session)this.killpg(pty.fg, SIG.HUP);
 	}
 
+	// Page-owned foreground jobs use the same endpoints as native dup2.
+	// No callback drain here: the consumer pulls one bounded chunk at a time.
+	openForeground(spec, options, merged=false) {
+		const held=[],fds=[];
+		let input,output,stderr,pty;
+		try {
+			if(merged) {
+				const stdin=this.openPipe(),out=this.openPipe();
+				input=stdin.w;output=out.r;
+				held.push(stdin.r,stdin.w,out.r,out.w);
+				fds.push({fd:0,id:stdin.r,flags:0},{fd:1,id:out.w,flags:1});
+				if(merged==='split'){
+					const err=this.openPipe();
+					stderr=err.r;held.push(err.r,err.w);
+					fds.push({fd:2,id:err.w,flags:1});
+				}else fds.push({fd:2,id:out.w,flags:1});
+			} else {
+				pty=this.openpt();
+				input=output=pty.m.id;
+				held.push(input);
+				const slave=this.openSlave(this.page,pty,2|O_NOCTTY);
+				if(slave<0)throw Object.assign(Error('open slave'),{errno:-slave});
+				held.push(slave);
+				if(options.termios)pty.setTermios(decodeTermios(encodeTermios(options.termios)));
+				const dims=[options.rows,options.columns,options.pixelWidth,options.pixelHeight];
+				if(dims.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('invalid tty dimensions');
+				pty.winsize={rows:dims[0],cols:dims[1],xpixel:dims[2],ypixel:dims[3]};
+				for(const fd of [0,1,2])fds.push({fd,id:slave,flags:2});
+			}
+			const owner=spec.callerPid||0;
+			const ppid=this.procs.has(owner)&&!this.procs.get(owner).exited?owner:0;
+			const pid=this.spawn({...spec,ppid,hostPpid:ppid?0:owner,jobGroup:true,foreground:!merged,fds});
+			if(pid<0)throw Object.assign(Error('spawn errno '+(-pid)),{errno:-pid});
+			for(const id of held)if(id!==input&&id!==output&&id!==stderr)this.pageClose(id);
+			return {pid,input,output,stderr};
+		} catch(error) {
+			for(const id of held)this.pageClose(id);
+			throw error;
+		}
+	}
+
+	// Single pending pull per reader. A wait is awakened by a real kernel
+	// change, including EOF, rather than a page polling timer.
+	pageRead(id,max=65536) {
+		const ep=this.endpoints.get(id);
+		if(!ep?.holders.has(0))return Promise.resolve(null);
+		if(!Number.isSafeInteger(max)||max<0)return Promise.reject(Object.assign(Error('EINVAL'),{errno:E.EINVAL}));
+		if(max===0)return Promise.resolve(new Uint8Array());
+		max=Math.min(65536,max);
+		if(ep.pageRead)throw Error('concurrent page read');
+		const r=ep.obj.read(ep,max,true);
+		if(r.value>0){this.changed(ep.obj);return Promise.resolve(r.bytes);}
+		if(r.value===0||r.value===-E.EIO)return Promise.resolve(null);
+		if(r.value!==-E.EAGAIN)return Promise.reject(Object.assign(Error('read errno '+(-r.value)),{errno:-r.value}));
+		return new Promise((resolve,reject)=>{ep.pageRead={max,resolve,reject};});
+	}
+	pageWaitWritable(id) {
+		const ep=this.endpoints.get(id);
+		if(!ep?.holders.has(0))return Promise.resolve(false);
+		if(ep.obj.mask(ep)&POLL.OUT)return Promise.resolve(true);
+		if(ep.pageWritable)throw Error('concurrent writable wait');
+		return new Promise(resolve=>{ep.pageWritable=resolve;});
+	}
+
 	// the page as a terminal emulator: a pty whose master the page holds.
 	// onData (bytes), onEnd () when the slave side is gone
 	openpt({ onData, onEnd, onState } = {}) {
@@ -993,7 +1341,7 @@ export class ProcKernel {
 
 	pageIoctl(id, req, arg = 0, bytes = null) {
 		const ep = this.endpoints.get(id);
-		if(ep == null)return { value: -E.EBADF };
+		if(ep == null || !ep.holders.has(0))return { value: -E.EBADF };
 		const res = ep.obj.ioctl(ep, this.page, req, arg, bytes);
 		this.changed(ep.obj);
 		return res;
@@ -1001,6 +1349,10 @@ export class ProcKernel {
 
 	pageClose(id) {
 		this.pageEndpoints.delete(id);
+		const ep=this.endpoints.get(id);
+		ep?.pageRead?.resolve(null);
+		ep?.pageWritable?.(false);
+		if(ep){ep.pageRead=null;ep.pageWritable=null;}
 		this.release(this.page, id);
 	}
 
@@ -1015,6 +1367,22 @@ export class ProcKernel {
 	}
 
 	kcall(proc, msg) {
+		if(proc.exited)return;
+		this.scheduler.run(proc.pid,proc.nice??0,()=>{
+			if(proc.exited)return;
+			const start=performance.now();
+			try{this.kcallNow(proc,msg);}
+			finally{proc.systemMicros=(proc.systemMicros??0)+(performance.now()-start)*1000;}
+		});
+	}
+
+	kcallNow(proc, msg) {
+		if(proc.exited)return;
+		if(proc.stopRequested && msg.op!=='cancel'){
+			proc.stopped=true;
+			proc.stoppedCalls.push(msg);
+			return;
+		}
 		if(msg.op === 'cancel') {
 			this.cancel(proc, msg.token);
 			return;
@@ -1029,6 +1397,8 @@ export class ProcKernel {
 		case K.READ: {
 			const ep = endpoint();
 			if(ep == null)return reply(-E.EBADF);
+			if(!Number.isSafeInteger(msg.b)||msg.b<0)return reply(-E.EINVAL);
+			if(msg.b===0)return reply(0,new Uint8Array());
 			const res = ep.obj.read(ep, msg.b, !!msg.c);
 			if(res == null) {
 				ep.readers.push({ proc, token: msg.token, max: msg.b });
@@ -1135,7 +1505,7 @@ export class ProcKernel {
 			const pid = this.newPid();
 			const child = this.newProc({
 				pid, ppid: proc.pid, name: `${proc.name} (vfork)`, detached: false, stdoutFd: -1, stderrFd: -1,
-				pgid: proc.pgid, sid: proc.sid, ctty: proc.ctty, placeholder: true, argv: []
+				pgid: proc.pgid, sid: proc.sid, ctty: proc.ctty, placeholder: true, argv: [], nice:proc.nice, started:Date.now()
 			});
 			child.disp = Int8Array.from(proc.disp);
 			this.procs.set(pid, child);
@@ -1190,6 +1560,35 @@ export class ProcKernel {
 			}
 			return reply(res.value, res.bytes);
 		}
+		case K.PICK_WINDOW: {
+			const abort=new AbortController();
+			const requests=proc.pickRequests ??= new Map();
+			requests.set(msg.token,abort);
+			void this.pickWindow(who.pid,abort.signal).then(value=>{
+				if(requests.delete(msg.token))reply(value);
+			});
+			return;
+		}
+		case K.SETPRIORITY:
+			return reply(this.setPriority(msg.b,msg.c,who.pid,msg.a));
+		case K.GETPRIORITY:
+			return reply(this.getPriority(msg.b,who.pid,msg.a));
+		case K.WAITED: {
+			const child=this.procs.get(msg.a);
+			if(!child||!child.exited||child.ppid!==who.pid||child.waitAccounted)return reply(-E.ESRCH);
+			child.waitAccounted=true;
+			who.childUserUnknown ||= child.finalUserMicros==null || !!child.childUserUnknown;
+			who.childUserMicros+=(child.finalUserMicros??0)+(child.childUserMicros??0);
+			who.childSystemMicros+=(child.systemMicros??0)+(child.childSystemMicros??0);
+			return reply(0);
+		}
+		case K.PROC_AVAILABLE: {
+			try {
+				const [path,field]=new TextDecoder().decode(msg.bytes).split('\0');
+				if(!path.startsWith('/proc/')&&!path.startsWith('/sys/'))return reply(-E.EINVAL);
+				return reply(this.procfs.procAvailable(path,field||null,who.pid)?1:0);
+			}catch{return reply(-E.EINVAL);}
+		}
 		case K.UNAME: {
 			// struct utsname, field by field (vibeos-uname.c)
 			const u = this.uname;
@@ -1203,6 +1602,8 @@ export class ProcKernel {
 	}
 
 	cancel(proc, token) {
+		const pick=proc.pickRequests?.get(token);
+		if(pick) { proc.pickRequests.delete(token);pick.abort();this.reply(proc,token,-E.EINTR);return; }
 		for(const ep of this.endpoints.values()) {
 			const r = ep.readers.findIndex((x)=>x.proc === proc && x.token === token);
 			if(r >= 0) {
@@ -1224,6 +1625,8 @@ export class ProcKernel {
 	// execve () of a running process: the same pid, a new program
 	execSelf(proc, image) {
 		const old = proc.worker;
+		proc.cpuOffset=this.procfs.cpuOf(proc);
+		proc.cpu=null;proc.heapMax=0;
 		this.closeCli(proc);
 		if(proc.retry)clearTimeout(proc.retry);
 		proc.inbox = null;
@@ -1342,7 +1745,12 @@ export class ProcKernel {
 			proc.threads.set(msg.id, thread);
 			break;
 		}
+		case 'pthread-active':
+			if(!proc.livePthreads)proc.livePthreads=new Set();
+			if(msg.active)proc.livePthreads.add(msg.id);else proc.livePthreads.delete(msg.id);
+			break;
 		case 'pthread-terminate': {
+			proc.livePthreads?.delete(msg.id);
 			const thread = proc.threads?.get(msg.id);
 			if(thread) {
 				thread.terminate();
@@ -1597,6 +2005,7 @@ export class ProcKernel {
 		if(proc.threads == null)return;
 		proc.threads.forEach((thread)=>thread.terminate());
 		proc.threads = null;
+		proc.livePthreads?.clear();
 	}
 
 	// SIGNAL: the low 7 bits are the signal, 0x80 a core dump
@@ -1606,7 +2015,18 @@ export class ProcKernel {
 		// exit code 128 + signal; report that as the signal, as a kernel would
 		if(!proc.cli && signal === 0 && proc.signaled && code === 128 + proc.signaled)signal = proc.signaled;
 		this.closeCli(proc,signal);
+		if(this.activePick?.proc===proc)this.activePick.abort.abort();
+		proc.pickRequests?.forEach(abort=>abort.abort());
+		proc.pickRequests?.clear();
+		proc.finalUserMicros=proc.host ? proc.hostFinal?.userMicros : proc.cpu ? this.procfs.cpuOf(proc) : undefined;
+		if(proc.host){
+			proc.systemMicros+=(proc.hostFinal?.systemMicros??0);
+			proc.childUserMicros+=(proc.hostFinal?.childUserMicros??0);
+			proc.childSystemMicros+=(proc.hostFinal?.childSystemMicros??0);
+			proc.childUserUnknown ||= !!proc.hostFinal?.childUserUnknown;
+		}
 		proc.exited = true;
+		proc.stoppedCalls.length=0;proc.stoppedReplies.length=0;
 		proc.status = signal ? signal & 0xff : (code & 0xff) << 8;
 		this.event('exit', { pid: proc.pid, name: proc.name, code, signal });
 		if(proc.pageManaged) {
@@ -1685,4 +2105,83 @@ export class ProcKernel {
 		(this.exitWaiters.get(proc.pid) || []).forEach((resolve)=>resolve(proc.status));
 		this.exitWaiters.delete(proc.pid);
 	}
+}
+
+// The only output in flight is one pull, acknowledged by awaiting onData.
+// pause can retain at most that one chunk; the kernel queue stays bounded.
+export async function foregroundPty(kernel,spec,options,handlers) {
+	const {pid,input,output}=await kernel.openForeground(spec,options,false);
+	let closed=false,enabled=true,resume=null,waitingWritable=false;
+	const wait=()=>kernel.waitForExit(pid);
+	const ioctl=async(req,bytes=null)=>{
+		const r=await kernel.pageIoctl(input,req,0,bytes);
+		if(r.value<0)throw Object.assign(Error('ioctl errno '+(-r.value)),{errno:-r.value});
+		return r.bytes;
+	};
+	const checked=async value=>{
+		const n=await value;
+		if(n<0)throw Object.assign(Error('tty errno '+(-n)),{errno:-n});
+		return n;
+	};
+	const tcgetattr=async()=>decodeTermios(await ioctl(IOC.TCGETS));
+	const close=async()=>{
+		if(closed)return;
+		closed=true;resume?.();await kernel.pageClose(input);
+	};
+	const job={
+		pid,wait,close,tcgetattr,
+		async tcsetattr(t,when='now') {
+			await ioctl(when==='flush'?IOC.TCSETSF:when==='drain'?IOC.TCSETSW:IOC.TCSETS,encodeTermios(t));
+		},
+		async getWinsize() {
+			const b=await ioctl(IOC.TIOCGWINSZ),v=new DataView(b.buffer,b.byteOffset,b.byteLength);
+			return {rows:v.getUint16(0,true),columns:v.getUint16(2,true),pixelWidth:v.getUint16(4,true),pixelHeight:v.getUint16(6,true)};
+		},
+		async resize(rows,columns,pixelWidth,pixelHeight) {
+			const dims=[rows,columns,pixelWidth,pixelHeight];
+			if(dims.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('invalid tty dimensions');
+			await ioctl(IOC.TIOCSWINSZ,new Uint8Array(Uint16Array.from(dims).buffer));
+		},
+		async getEraseChar(){return (await tcgetattr()).cc[2];},
+		async setReadEnabled(value){enabled=!!value;if(enabled)resume?.();},
+		async signal(sig){await checked(kernel.killAcknowledged?kernel.killAcknowledged(-pid,sig):kernel.kill(-pid,sig));},
+		async write(bytes) {
+			const n=await kernel.pageWrite(input,bytes);
+			if((n===-E.EAGAIN||n>=0&&n<bytes.length)&&!waitingWritable){
+				waitingWritable=true;
+				void Promise.resolve(kernel.pageWaitWritable(input)).then(ready=>{waitingWritable=false;if(ready&&!closed)handlers.onWritable?.();});
+			}
+			return checked(n);
+		}
+	};
+	void wait().then(status=>handlers.onExit?.(status));
+	void (async()=>{
+		try {
+			for(;;) {
+				if(!enabled&&!closed)await new Promise(resolve=>{resume=resolve;});
+				if(closed)break;
+				const bytes=await kernel.pageRead(output);
+				if(bytes===null)break;
+				if(!enabled&&!closed)await new Promise(resolve=>{resume=resolve;});
+				if(closed)break;
+				await handlers.onData?.(bytes);
+			}
+		} finally {await close();handlers.onEnd?.();}
+	})().catch(error=>kernel.log?.('kernel: foreground output '+error.message));
+	return job;
+}
+
+export async function mergedPipe(kernel,spec,signal,split=false) {
+	if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+	const {pid,input,output,stderr}=await kernel.openForeground(spec,{},split?'split':true);
+	const checked=async result=>{const n=await result;if(n<0)throw Object.assign(Error('pipe errno '+(-n)),{errno:-n});return n;};
+	const sendSignal=sig=>checked(kernel.killAcknowledged?kernel.killAcknowledged(-pid,sig):kernel.kill(-pid,sig));
+	const closeInput=()=>kernel.pageClose(input),closeOutput=()=>kernel.pageClose(output);
+	const close=async()=>{await closeInput();await closeOutput();if(stderr!==undefined)await kernel.pageClose(stderr);};
+	const abort=()=>{void sendSignal(9).catch(()=>undefined).finally(close);};
+	signal?.addEventListener('abort',abort,{once:true});
+	if(signal?.aborted)abort();
+	const wait=()=>kernel.waitForExit(pid);
+	void wait().finally(()=>signal?.removeEventListener('abort',abort));
+	return {pid,waitWritable:()=>Promise.resolve(kernel.pageWaitWritable(input)),read:max=>kernel.pageRead(output,max),...(split?{readError:max=>kernel.pageRead(stderr,max)}:{}),write:bytes=>checked(kernel.pageWrite(input,bytes)),closeInput,closeOutput,close,wait,signal:sendSignal};
 }
