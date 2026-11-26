@@ -3,7 +3,7 @@
 // environment where dbus-launch exists; never invoke the host shell.
 import type { FileSystem } from '../../vgtk/platform/types';
 import { guestPath,encode,type CommandIO } from './cli.ts';
-import { gtkOptionHelp } from './xfce4-session-logout.ts';
+
 
 export async function requireSessionBus(
 	env:Readonly<Record<string,string>>, argv:readonly string[],
@@ -42,6 +42,20 @@ const managerEntries=[
 	['version','V','Print version information and exit'],
 ] as const;
 export type ManagerOptions={kind:'start';disableTcp:boolean}|{kind:'exit';code:0|1;stdout?:string;stderr?:string};
+// The standalone daemon is linked against the debug-enabled GTK option
+// group. Unlike the multicall logout binary its help alias is -h.
+export function managerHelp(program:string,topic:string):string{
+	const line=(option:string,description:string)=>'  '+option.padEnd(25)+description+'\n';
+	let result='Usage:\n  '+program.split('/').at(-1)+' [OPTION\u2026]\n\n';
+	if(topic!=='help-gtk')result+='Help Options:\n'+line('-h, --help','Show help options')+line('--help-all','Show all help options')+line('--help-gtk','Show GTK+ Options')+'\n';
+	if(topic!=='help')result+='GTK+ Options\n'+line('--class=CLASS','Program class as used by the window manager')+line('--name=NAME','Program name as used by the window manager')+
+		(topic==='help-gtk'?line('--display=DISPLAY','X display to use'):'')+
+		line('--gdk-debug=FLAGS','GDK debugging flags to set')+line('--gdk-no-debug=FLAGS','GDK debugging flags to unset')+
+		line('--gtk-module=MODULES','Load additional GTK+ modules')+line('--g-fatal-warnings','Make all warnings fatal')+
+		line('--gtk-debug=FLAGS','GTK+ debugging flags to set')+line('--gtk-no-debug=FLAGS','GTK+ debugging flags to unset')+'\n';
+	if(topic!=='help-gtk')result+='Application Options:\n'+managerEntries.map(([long,short,desc])=>line(short?'-'+short+', --'+long:'--'+long,desc)).join('')+line('--display=DISPLAY','X display to use')+'\n';
+	return result;
+}
 export function parseManagerOptions(argv:readonly string[]):ManagerOptions{
 	let disableTcp=false,version=false;
 	const program=argv[0]??'xfce4-session';
@@ -49,30 +63,59 @@ export function parseManagerOptions(argv:readonly string[]):ManagerOptions{
 	for(let i=1;i<argv.length;i++){
 		const arg=argv[i];
 		if(arg==='--')break;
-		if(['--help','-?','--help-all','--help-gtk'].includes(arg))return {kind:'exit',code:0,stdout:gtkOptionHelp(program,arg==='-?'?'help':arg.slice(2),managerEntries)};
+		if(['--help','-h','-?','--help-all','--help-gtk'].includes(arg))return {kind:'exit',code:0,stdout:managerHelp(program,arg.startsWith('--')?arg.slice(2):'help')};
 		if(arg==='--disable-tcp')disableTcp=true;
 		else if(arg==='--version'||arg==='-V')version=true;
-		else if(['--display','--class','--name','--gtk-module'].includes(arg)){
+		else if(['--display','--class','--name','--gtk-module','--gdk-debug','--gdk-no-debug','--gtk-debug','--gtk-no-debug'].includes(arg)){
 			if(i+1===argv.length)return invalid('Missing argument for '+arg);
 			i++;
-		}else if(/^--(display|class|name|gtk-module)=/.test(arg)||arg==='--g-fatal-warnings')continue;
+		}else if(/^--(display|class|name|gtk-module|gdk-debug|gdk-no-debug|gtk-debug|gtk-no-debug)=/.test(arg)||arg==='--g-fatal-warnings')continue;
 		else if(arg.startsWith('-')&&arg.length>1)return invalid('Unknown option '+arg);
 	}
-	if(version)return {kind:'exit',code:0,stdout:'xfce4-session 4.21.2-dev-0a38247 (Xfce 4.21)\n\nCopyright (c) 2003-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfce4-session>.\n'};
+	if(version)return {kind:'exit',code:0,stdout:'xfce4-session 4.21.2-dev-0a38247 (Xfce 4.21)\n\nCopyright (c) 2003-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfce4-session/-/issues>.\n'};
 	return {kind:'start',disableTcp};
 }
-export async function runManagerCommand(io:CommandIO,services:{fs:Pick<FileSystem,'stat'>;initialize():Promise<void>;start(disableTcp:boolean):Promise<number>;ignoreSigpipe():Promise<void>}):Promise<number>{
-	const critical=(message:string)=>io.stderr(encode(message+'\n'));
-	if(!await requireSessionBus(io.env,io.argv,services.fs,critical))return 0;
+// Exact structural subset of ce9c85dc NativeBootProcess, kept here so
+// owner unit tests can run against the pre-integration vgtk tree.
+export interface SessionBootProcess {
+	readonly pid:number;
+	stdout(bytes:Uint8Array):Promise<void>;
+	stderr(bytes:Uint8Array):Promise<void>;
+	setSignalDisposition(signal:number,disposition:'default'|'ignore'):Promise<void>;
+	exit(code:number):Promise<void>;
+}
+export type ManagerLog=(level:'WARNING'|'CRITICAL',message:string)=>void;
+export function managerLogLine(pid:number,level:'WARNING'|'CRITICAL',message:string,color:boolean,now=new Date(),program='process'):string{
+	const pad=(n:number,w=2)=>String(n).padStart(w,'0');
+	const time=pad(now.getHours())+':'+pad(now.getMinutes())+':'+pad(now.getSeconds())+'.'+pad(now.getMilliseconds(),3);
+	const reset='\x1b[0m';
+	return '\n('+program+':'+pid+'): xfce4-session-'+(color?'\x1b[1;'+(level==='WARNING'?'33':'35')+'m'+level+reset:level)+' **: '+(color?'\x1b[34m'+time+reset:time)+': '+message+'\n';
+}
+type MainIO=Pick<CommandIO,'argv'|'env'|'stdout'|'stderr'|'flush'>;
+export interface ManagerMainServices{
+	fs:Pick<FileSystem,'stat'>;
+	initialize():Promise<void>;
+	ignoreSigpipe():Promise<void>;
+	log?:ManagerLog;
+}
+export async function prepareManagerMain(io:MainIO,services:ManagerMainServices):Promise<ManagerOptions>{
+	const log:ManagerLog=services.log??((_level,message)=>io.stderr(encode(message+'\n')));
+	if(!await requireSessionBus(io.env,io.argv,services.fs,message=>log('CRITICAL',message)))return {kind:'exit',code:0};
 	await services.ignoreSigpipe();
-	if(io.env.SESSION_MANAGER){critical('Another session manager is already running');return 1;}
-	try{await services.initialize();}catch(error){critical('Unable to contact settings server: '+String(error));return 1;}
+	if(io.env.SESSION_MANAGER){log('WARNING','Another session manager is already running');return {kind:'exit',code:1};}
+	try{await services.initialize();}catch(error){
+		log('CRITICAL','Unable to contact settings server: '+(error instanceof Error?error.message:String(error)));
+		return {kind:'exit',code:1};
+	}
 	const options=parseManagerOptions(io.argv);
 	if(options.kind==='exit'){
 		if(options.stdout)io.stdout(encode(options.stdout));
 		if(options.stderr)io.stderr(encode(options.stderr));
-		await io.flush?.();
-		return options.code;
 	}
-	return services.start(options.disableTcp);
+	return options;
+}
+export async function runManagerCommand(io:MainIO,services:ManagerMainServices&{start(disableTcp:boolean):Promise<number>}):Promise<number>{
+	const options=await prepareManagerMain(io,services);
+	await io.flush?.();
+	return options.kind==='exit'?options.code:services.start(options.disableTcp);
 }

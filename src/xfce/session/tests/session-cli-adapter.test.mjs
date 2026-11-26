@@ -87,3 +87,30 @@ test('logout error dialog is owned by the CLI invocation and waits for response'
 	await wmClose();
 	assert.deepEqual(await again,{code:1});assert.equal(closed,2);
 });
+
+test('explicit manager command has real invocation signal disposition and no second daemon',async()=>{
+	const make=(args,env)=>{const io=invocation(['xfce4-session',...args],[],true);io.env={DBUS_SESSION_BUS_ADDRESS:'wasm:bus=session',...env};io.signals=[];io.setSignalDisposition=async(...v)=>io.signals.push(v);return io;};
+	const calls=[];
+	const services={
+		fs:{stat:async()=>{throw Error('ENOENT');}},
+		xfconf:{channel:()=>({getProperty:async(_key,fallback)=>fallback})},
+		bus:{call:async(...args)=>{calls.push(args);return [true];}}
+	};
+	const duplicate=make(['--help'],{SESSION_MANAGER:'existing'});
+	assert.deepEqual(await sessionCli.run(duplicate,services),{code:1});
+	assert.deepEqual(duplicate.signals,[[13,'ignore']]);
+	assert.match(new TextDecoder().decode(Uint8Array.from(duplicate.errors)),/Another session manager is already running/);
+	assert.equal(duplicate.bytes.length,0);
+	const version=make(['-V'],{SESSION_MANAGER:'',XFSM_VERBOSE:'1'});
+	assert.deepEqual(await sessionCli.run(version,services),{code:0});
+	assert.match(new TextDecoder().decode(Uint8Array.from(version.bytes)),/xfce4-session\/-\/issues/);
+	assert.doesNotMatch(new TextDecoder().decode(Uint8Array.from(version.bytes)),/verbose mode/);
+	assert.match(new TextDecoder().decode(Uint8Array.from(version.errors)),/No GPG agent found[\s\S]*No SSH authentication agent found/);
+	assert.deepEqual(calls,[]);
+	const start=make([], {SESSION_MANAGER:''});
+	assert.deepEqual(await sessionCli.run(start,services),{code:0});
+	assert.deepEqual(calls[0],['org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus','NameHasOwner','s',['org.xfce.SessionManager']]);
+	const noBus=make(['-V'],{DBUS_SESSION_BUS_ADDRESS:'',SESSION_MANAGER:''});
+	assert.deepEqual(await sessionCli.run(noBus,services),{code:1});
+	assert.match(new TextDecoder().decode(Uint8Array.from(noBus.errors)),/Unable to contact settings server: The given address is empty/);
+});

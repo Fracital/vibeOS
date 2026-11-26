@@ -32,6 +32,9 @@ async function setup() {
 		}) },
 		fs: {
 			async mkdir() {},
+			async stat(path){if(files.has(path))return {size:files.get(path).length};throw Error('ENOENT');},
+			async rename(a,b){files.set(b,files.get(a));files.delete(a);},
+			async writeFile(path,bytes){files.set(path,bytes);},
 			async readDir() { return []; },
 			async readFile(path) {
 				if(files.has(path))return files.get(path);
@@ -53,7 +56,14 @@ async function setup() {
 		async openView() { calls.push('open'); },
 		async closeView() { calls.push('close'); },
 	};
-	return { ctx: { pid: 123, services, send: (type, payload) => messages.push({ type, payload }) }, host, actions, calls, messages, files, kernel, settings, get env() { return env; }, get accept() { return accept; } };
+	const process={
+		pid:123,
+		stdout:async bytes=>calls.push('stdout:'+new TextDecoder().decode(bytes)),
+		stderr:async bytes=>calls.push('stderr:'+new TextDecoder().decode(bytes)),
+		setSignalDisposition:async (n,d)=>calls.push('signal:'+n+':'+d),
+		exit:async code=>calls.push('exit:'+code),
+	};
+	return { ctx: { pid: 123, process, argv:['xfce4-session'], services, send: (type, payload) => messages.push({ type, payload }) }, host, actions, calls, messages, files, kernel, settings, get env() { return env; }, get accept() { return accept; } };
 }
 
 test('runtime fails before replacing fallback when native host seam is missing', async () => {
@@ -92,8 +102,11 @@ test('runtime installs private authority, exposes panel actions, and cleans up o
 test('existing SESSION_MANAGER refuses boot before authority or bus ownership', async () => {
 	const f=await setup();
 	f.ctx.services.env.SESSION_MANAGER='wasm/emscripten:/tmp/existing';
-	await assert.rejects(startSession(f.host,f.ctx),/Another session manager is already running/);
-	assert.equal(f.calls.length,0);
+	await startSession(f.host,f.ctx);
+	assert.equal(f.calls[0],'signal:13:ignore');
+	assert.match(f.calls[1],/Another session manager is already running/);
+	assert.equal(f.calls[2],'exit:1');
+	assert.equal(f.calls.length,3);
 });
 
 test('init_display installs authority, listener, then environment and releases them once',async()=>{
@@ -164,4 +177,27 @@ test('logout cancel drops captured root; confirm saves Broadway thumbnail before
 		assert.ok(f.calls.lastIndexOf('close')<f.calls.indexOf('encode'));
 		assert.ok(f.calls.indexOf('encode')<f.calls.indexOf('logout'));
 	}finally{await h.dispose();}
+});
+
+test('registered boot PID ignores SIGPIPE, announces verbose once after name acquisition and exits after cleanup',async()=>{
+	const f=await setup();
+	f.ctx.services.env.XFSM_VERBOSE='';
+	const h=await startSession(f.host,f.ctx);
+	try {
+		assert.equal(f.calls[0],'signal:13:ignore');
+		const line='stdout:xfce4-session: Session Manager running in verbose mode.\n';
+		assert.equal(f.calls.filter(c=>c===line).length,1);
+		assert.ok(f.calls.indexOf(line)<f.calls.indexOf('spawn:xfce4-panel'));
+		f.settings.set('/general/PromptOnLogout',false);
+		await f.ctx.services.session.invoke('logout');
+		for(let i=0;i<20&&!f.calls.includes('exit:0');i++)await new Promise(resolve=>setImmediate(resolve));
+		assert.ok(f.calls.indexOf('ReleaseName')<f.calls.indexOf('exit:0'));
+		assert.equal(f.calls.filter(c=>c==='exit:0').length,1);
+		assert.equal(f.env,undefined);
+	} finally {await h.dispose();}
+});
+test('boot process identity is mandatory, not synthesized',async()=>{
+	const f=await setup();delete f.ctx.process;
+	await assert.rejects(startSession(f.host,f.ctx),/registered boot process/);
+	assert.equal(f.calls.length,0);
 });

@@ -44,3 +44,16 @@ test('manager process entry installs signal policy and rejects duplicate before 
 	assert.equal(await runManagerCommand(make(['--disable-tcp']),services),0);
 	assert.deepEqual(events.slice(-3),['ignore','init',true]);
 });
+
+test('standalone daemon GOption help and GLib log prefix match frozen build',async()=>{
+	const {parseManagerOptions,managerLogLine}=await import('../xfsm-main.ts');
+	const version=parseManagerOptions(['xfce4-session','-V']).stdout;
+	assert.ok(version.endsWith('xfce4-session/-/issues>.\n'));
+	const help=parseManagerOptions(['xfce4-session','-h']).stdout;
+	assert.match(help,/-h, --help +Show help options/);
+	assert.match(parseManagerOptions(['xfce4-session','--help-all']).stdout,/--gdk-debug=FLAGS +GDK debugging flags to set/);
+	assert.match(parseManagerOptions(['xfce4-session','--help-gtk']).stdout,/--gtk-no-debug=FLAGS +GTK\+ debugging flags to unset/);
+	const t=new Date(2026,10,26,11,31,25,1);
+	assert.equal(managerLogLine(42,'WARNING','No GPG agent found',true,t),'\n(process:42): xfce4-session-\x1b[1;33mWARNING\x1b[0m **: \x1b[34m11:31:25.001\x1b[0m: No GPG agent found\n');
+	assert.equal(managerLogLine(42,'CRITICAL','The given address is empty',false,t),'\n(process:42): xfce4-session-CRITICAL **: 11:31:25.001: The given address is empty\n');
+});

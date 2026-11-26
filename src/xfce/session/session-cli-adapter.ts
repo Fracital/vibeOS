@@ -3,10 +3,12 @@
 import type { PlatformServices } from '../../vgtk/platform';
 import type { NativeViewOptions } from '../../vgtk/platform/nativePorts';
 import type { CloneValue, ProgramMessage } from '../../vgtk/shell';
-import type { CommandIO } from './cli.ts';
+import { encode, type CommandIO } from './cli.ts';
 import { createIceAuthGuestServices, type GuestAuthorityFs } from './iceauth-guest.ts';
 import { runIceAuth } from './iceauth.ts';
 import { runLogoutCommand } from './xfce4-session-logout.ts';
+import { runManagerCommand, managerLogLine } from './xfsm-main.ts';
+import { startupAgents } from './xfsm-startup-agents.ts';
 import { sessionCommandNames } from './session-commands.ts';
 
 interface Invocation {
@@ -95,7 +97,31 @@ export const sessionCli = {
 		};
 		let code:number;
 		try {
-			if(command==='iceauth'){
+			if(command==='xfce4-session'){
+				const log=(level:'WARNING'|'CRITICAL',message:string)=>io.stderr(encode(managerLogLine(invocation.pid,level,message,invocation.isatty(2))));
+				code=await runManagerCommand(io,{
+					fs:services.fs,log,
+					ignoreSigpipe:async()=>{if(!invocation.setSignalDisposition)throw Error('Session CLI requires SIGPIPE disposition');await invocation.setSignalDisposition(13,'ignore');},
+					initialize:async()=>{
+						if(io.env.DBUS_SESSION_BUS_ADDRESS==='')throw Error('The given address is empty');
+						const channel=services.xfconf.channel('xfce4-session');
+						// The first read validates the connection, before option parsing.
+						await channel.getProperty('/compat/LaunchGNOME',false);
+						await startupAgents(channel,{...services,env:io.env},message=>log('WARNING',message));
+					},
+					start:async()=>{
+						// Explicit commands are distinct kernel invocations. Only
+						// the boot descriptor may acquire ICE and session ownership.
+						// On the frozen running desktop a competing default name
+						// is lost; do not create a second singleton.
+						const name=io.env.XFCE4_SESSION_DBUS_BUS_NAME||'org.xfce.SessionManager';
+						const [owned]=await services.bus.call('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus','NameHasOwner','s',[name]);
+						if(owned)return 0;
+						log('CRITICAL','Session manager boot controller is not running');
+						return 1;
+					},
+				});
+			} else if(command==='iceauth'){
 				for(const signal of [1,2,15])await invocation.setSignalDisposition?.(signal,'catch');
 				if(!services.guestAuthorityFs)throw Error('Native iceauth requires the guest authority filesystem');
 				const fs=await services.guestAuthorityFs(invocation.pid);

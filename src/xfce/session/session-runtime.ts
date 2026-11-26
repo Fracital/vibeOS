@@ -18,7 +18,8 @@ import { launchDesktopFilesOnLogin, launchDesktopFilesOnShutdown } from './xfsm-
 import { KdeCompatibility } from './xfsm-compat-kde.ts';
 import { askDnsRetry, broadwayResolver, dnsCheck } from './xfsm-dns.ts';
 import { startupAgents, startAssistiveTechnologies } from './xfsm-startup-agents.ts';
-import { findProgramInPath, requireSessionBus, parseManagerOptions } from './xfsm-main.ts';
+import { findProgramInPath, prepareManagerMain, managerLogLine, type SessionBootProcess } from './xfsm-main.ts';
+import { encode } from './cli.ts';
 import { XfsmVerbose } from './xfsm-global.ts';
 import type { SaveRequest } from './xfsm-client.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
@@ -98,25 +99,47 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const extension = host as NativePortHost & Partial<SessionHostExtension>;
 	if (!extension.launchSessionClient) throw Error('Native session requires the shared session client launcher');
 	const services = ctx.services;
-	if (!await requireSessionBus(services.env, ctx.argv ?? ['xfce4-session'], services.fs, message => ctx.send('error',message)))
-		throw Error('Session bus exec replacement did not return a manager');
-	if (services.env.SESSION_MANAGER) throw Error('Another session manager is already running');
-	const pid = (ctx as NativePortContext & {pid?: number}).pid;
+	const process = (ctx as NativePortContext & {process?:SessionBootProcess}).process;
+	const pid=(ctx as NativePortContext & {pid?:number}).pid;
+	if(!process||!pid||process.pid!==pid)throw Error('Native session requires its registered boot process');
+	// Serialize stdout/stderr against the real boot PID. This includes the
+	// final partial line before exit; the kernel owns the line sink.
+	let writes=Promise.resolve(),exiting:Promise<void>|undefined;
+	const output=(fd:1|2,bytes:Uint8Array)=>{
+		const copy=bytes.slice();
+		writes=writes.then(()=>fd===1?process.stdout(copy):process.stderr(copy));
+		void writes.catch(()=>{});
+	};
+	const log=(level:'WARNING'|'CRITICAL',message:string,program='process')=>output(2,encode(managerLogLine(pid,level,message,true,new Date(),program)));
+	const warn=(message:string)=>log('WARNING',message,'xfce4-session');
+	const exit=(code:number)=>exiting??=(async()=>{try{await writes;}finally{await process.exit(code);}})();
+	const channel=services.xfconf.channel('xfce4-session');
+	const options=await prepareManagerMain({
+		argv:ctx.argv??['xfce4-session'],env:services.env,
+		stdout:bytes=>output(1,bytes),stderr:bytes=>output(2,bytes),flush:()=>writes,
+	},{
+		fs:services.fs,log,
+		ignoreSigpipe:()=>process.setSignalDisposition(13,'ignore'),
+		initialize:async()=>{
+			if(services.env.DBUS_SESSION_BUS_ADDRESS==='')throw Error('The given address is empty');
+			await channel.getProperty('/compat/LaunchGNOME',false);
+			await startupAgents(channel,services,message=>log('WARNING',message));
+		},
+	});
+	if(options.kind==='exit'){
+		await exit(options.code);
+		return {dispose(){}};
+	}
 	const guestAuthority = (services as typeof services & {
 		guestAuthorityFs?(pid: number): GuestAuthorityFs | Promise<GuestAuthorityFs>;
 	}).guestAuthorityFs;
-	if (!pid || !guestAuthority) throw Error('Native session requires a registered guest PID and private authority filesystem');
+	if (!guestAuthority) throw Error('Native session requires a registered guest PID and private authority filesystem');
 	const authorityFs = createIceAuthGuestServices(await guestAuthority(pid), pid).fs;
-	const verbose = new XfsmVerbose(services.fs, services.env.HOME, message => ctx.send('error', message));
-	if (services.env.XFSM_VERBOSE !== undefined) verbose.enable();
+	const verbose = new XfsmVerbose(services.fs, services.env.HOME, warn, message => output(1,encode(message)));
 	// The shared host supplies the low-level guest actions. Keep that
 	// reference before publishing the native panel adapter.
 	const previousActions = services.session;
 	const inhibitors = new XfsmInhibitor();
-	const channel = services.xfconf.channel('xfce4-session');
-	await startupAgents(channel,services,message=>ctx.send('error',message));
-	const options=parseManagerOptions(ctx.argv??['xfce4-session']);
-	if(options.kind==='exit')throw Error('Terminating xfce4-session options require the per-process CLI entry');
 	const lowLevel = new XfsmGuestShutdown(previousActions,inhibitors,await loadKioskSettings(services.fs),channel);
 	let sessionName = 'Default';
 	// The boot adapter can inject the upstream display basename. A single
@@ -148,7 +171,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	};
 	const manager: XfsmManager = new XfsmManager({
 		pid,
-		warn:message=>ctx.send('error',message),
+		warn,
 		clientRegistered: client => { if (client.properties) startup.registered(client.properties); dbus?.clientRegistered(client); },
 		stateChangedManager: (state, old) => {
 			const names = ['STARTUP', 'IDLE', 'CHECKPOINT', 'SHUTDOWN', 'SHUTDOWNPHASE2'];
@@ -173,9 +196,14 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		shutdownCancelled: () => { dbus?.shutdownCancelled(); settleShutdown?.(new Error('Session shutdown cancelled')); },
 		requestShutdown: request => { void requestLogout(!request.fast,true,request).catch(error => ctx.send('error',String(error))); },
 		quit: type => {
-			void finishManager().then(() => type==='logout' ? previousActions.invoke('logout') : lowLevel.tryType(type))
-				.then(() => settleShutdown?.(), error => settleShutdown?.(error))
-				.finally(()=>lowLevel.dispose());
+			void finishManager().then(async () => {
+				// The C main loop returns success after name loss, even if
+				// the requested power operation fails. Log the failure
+				// before the boot process exits.
+				try { await (type==='logout' ? previousActions.invoke('logout') : lowLevel.tryType(type)); settleShutdown?.(); }
+				catch(error){warn(String(error));settleShutdown?.(error);}
+			},error=>{warn(String(error));settleShutdown?.(error);})
+				.finally(async()=>{lowLevel.dispose();await exit(0);}).catch(error=>ctx.send('error',String(error)));
 		},
 	});
 	const startup = new XfsmStartup(manager, services, extension.launchSessionClient.bind(extension));
@@ -272,6 +300,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		dbus = new XfsmDbus(await host.connectDBus(), manager, message => host.readDBusBody(message), {
 			busAcquired: async name => {
 				verbose.trace('bus_acquired','main.c',155,'bus_acquired '+name+'\n');
+				if (services.env.XFSM_VERBOSE !== undefined) verbose.enable();
 				display=await initDisplay(host,sm,authorityFs,{
 					path,authority,networkId,cookie,xsmpCookie,
 					unlink:()=>services.fs.unlink(authority),report:message=>ctx.send('error',message),
@@ -280,7 +309,11 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			},
 			actions: lowLevel,
 			busName: services.env.XFCE4_SESSION_DBUS_BUS_NAME,
-			nameLost: dispose,
+			nameLost: async()=>{
+				verbose.trace('name_lost','main.c',212,'name_lost\n');
+				verbose.trace('name_lost','main.c',226,'Disconnected from D-Bus');
+				try{await dispose();}finally{await exit(0);}
+			},
 			nameAcquired: () => verbose.trace('name_acquired','main.c',199,'name_acquired\n'),
 			callerServices: services,
 			// Upstream exports manager-set variables, not the entire process environment.
@@ -307,8 +340,10 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				return chooseSession({openBootModal:extension.openBootModal.bind(extension)},ctx,sessions);
 			},message=>ctx.send('error',message));
 		if(loaded.kind==='logout'){
-			await lowLevel.invoke('logout');
-			throw Error('Session login cancelled');
+			await dispose();
+			await previousActions.invoke('logout');
+			await exit(0);
+			return {dispose(){}};
 		}
 		sessionName=loaded.settings.name;
 		manager.configure(loaded.settings,loaded.failsafe);
@@ -346,7 +381,9 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			dispose,
 		};
 	} catch (error) {
-		try { await dispose(); } catch (cleanupError) { ctx.send('error', String(cleanupError)); }
-		throw error;
+		try { await dispose(); } catch (cleanupError) { warn(String(cleanupError)); }
+		log('CRITICAL',error instanceof Error?error.message:String(error),'xfce4-session');
+		await exit(1);
+		return {dispose(){}};
 	}
 }
