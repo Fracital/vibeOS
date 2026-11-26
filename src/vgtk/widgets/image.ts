@@ -53,6 +53,7 @@ export class GtkImage extends GtkWidget {
 		delete this.image.dataset.vgtkForceSize;
 	}
 	private symbolicSource():boolean{
+		const explicit=this.getProperty<boolean|undefined>('symbolic');if(explicit!==undefined)return explicit;
 		return isSymbolicImage(imageSource(this.getProperty('icon-name'),this.source),this.element.ownerDocument.baseURI);
 	}
 	private forceSize():void{
@@ -140,7 +141,7 @@ export class GtkImage extends GtkWidget {
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['icon-name', 'pixel-size', 'src','force-size'].includes(name)) this.update();
+		if (['icon-name', 'pixel-size', 'src','force-size','symbolic'].includes(name)) this.update();
 	}
 	setFromIconName(name: string, size?: number): void {
 		this.freezeNotify();

@@ -140,8 +140,7 @@ export class GuestIconLookup implements IconLookup{
 		}
 		return pending;
 	}
-	private async find(name:string,theme:string,size:number,scale:number,seen:Set<string>):Promise<string|undefined>{
-		if(seen.has(theme))return;seen.add(theme);
+	private async findInTheme(name:string,theme:string,size:number,scale:number):Promise<string|undefined>{
 		const index=await this.load(theme);
 		let best:Directory|undefined,bestDifference=0,bestPath:string|undefined;
 		for(const d of index.directories){
@@ -154,31 +153,42 @@ export class GuestIconLookup implements IconLookup{
 				if(await this.fileExists(path)){best=d;bestDifference=difference;bestPath=path;break;}
 			}
 		}
-		if(bestPath)return bestPath;
-		for(const parent of index.inherits){if(!safeName(parent))continue;const path=await this.find(name,parent,size,scale,seen);if(path)return path;}
+		return bestPath;
 	}
-	async lookup(name:string,size:number,scale=1,options:{theme?:string;symbolic?:boolean;color?:string}={}):Promise<IconResult|undefined>{
+	private async *themeOrder(theme:string,seen:Set<string>):AsyncGenerator<string>{
+		if(seen.has(theme)||!safeName(theme))return;seen.add(theme);
+		yield theme;
+		for(const parent of (await this.load(theme)).inherits)yield* this.themeOrder(parent,seen);
+	}
+	async lookup(name:string,size:number,scale=1,options:{theme?:string;symbolic?:boolean;color?:string;gicon?:boolean}={}):Promise<IconResult|undefined>{
 		await this.ensureCurrent();
-		const theme=options.theme??this.theme,key=JSON.stringify([name,size,scale,theme,options.symbolic,options.color]);
+		const theme=options.theme??this.theme,key=JSON.stringify([name,size,scale,theme,options.symbolic,options.color,options.gicon]);
 		if(this.leases.has(key))return this.leases.get(key);
 		let path:string|undefined;
 		if(name.startsWith('/')){try{if(!(await this.fs.stat(name)).directory)path=name;}catch{}}
 		else if(safeName(name)){
-			for(const candidate of options.symbolic&&!name.endsWith('-symbolic')?[name+'-symbolic',name]:[name]){
-				const seen=new Set<string>();
-				// gtk_icon_theme_load_themes: selected theme/inheritance, then
-				// Adwaita, gnome and hicolor. Do not jump directly to hicolor.
+			const regular=name.endsWith('-symbolic')?name.slice(0,-9):name;
+			// GThemedIcon includes the alternate symbolic/regular name even
+			// without generic fallback. GTK chooses within each theme first,
+			// except that leading symbolic names are searched across themes.
+			const candidates=options.symbolic?[regular+'-symbolic',regular]:options.gicon?[name,name.endsWith('-symbolic')?regular:regular+'-symbolic']:[name];
+						const symbolic=candidates[0].endsWith('-symbolic')?[candidates[0]]:[];
+			for(const names of [symbolic,candidates]){
+				if(!names.length)continue;const seen=new Set<string>();
 				for(const fallback of [theme,'Adwaita','gnome','hicolor']){
-					path=await this.find(candidate,fallback,size,scale,seen);
+					for await(const t of this.themeOrder(fallback,seen)){for(const candidate of names){path=await this.findInTheme(candidate,t,size,scale);if(path)break;}if(path)break;}
 					if(path)break;
 				}
 				if(path)break;
+			}
+			if(!path)for(const candidate of candidates){
 				for(const root of this.roots){
 					for(const ext of (candidate.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){const filename=candidate+'.'+ext;if(!(await this.contents(root)).has(filename))continue;const direct=root+'/'+filename;if(await this.fileExists(direct)){path=direct;break;}}
 					if(path)break;
 				}
 				if(path)break;
 			}
+
 		}
 		if(!path)return;
 		const opened=await this.fs.openUrl(path),result={path,url:opened.url,size,scale,symbolic:path.includes('-symbolic.')};

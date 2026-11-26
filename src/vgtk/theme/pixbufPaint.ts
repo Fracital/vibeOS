@@ -107,11 +107,13 @@ function solidBackdrop(element:HTMLElement):RGB|undefined{
 	}
 	return color;
 }
-interface Entry{symbolic?:boolean;kind:'image'|'mask'|'gtk-image';url?:string;source?:Pixbuf;canvas?:HTMLCanvasElement;key?:string;loading?:boolean;failed?:boolean;maskStyle?:{maskImage:string;backgroundColor:string;position:string};}
+interface Entry{symbolic?:boolean;kind:'image'|'mask'|'gtk-image'|'entry-icon';url?:string;source?:Pixbuf;canvas?:HTMLCanvasElement;key?:string;loading?:boolean;failed?:boolean;maskStyle?:{maskImage:string;backgroundColor:string;position:string};entryPosition?:string;}
 const entries=new WeakMap<HTMLElement,Entry>(),painters=new WeakMap<Document,PixbufPainter>();
 function restore(node:HTMLElement,e:Entry):void{
 	e.canvas?.remove();e.canvas=undefined;e.key=undefined;
 	if(e.maskStyle){Object.assign(node.style,e.maskStyle);e.maskStyle=undefined;}
+	if(e.entryPosition!==undefined){node.style.position=e.entryPosition;e.entryPosition=undefined;}
+	node.removeAttribute('data-vgtk-entry-icon-painted');
 	node.removeAttribute('data-vgtk-pixbuf-painted');
 }
 function safeSource(url:string,doc:Document):boolean{
@@ -149,14 +151,16 @@ class PixbufPainter{
 		}
 	}
 	private paintNode(node:HTMLElement,e:Entry):void{
-		const style=getComputedStyle(node),symbolic=e.kind==='mask';
-		const source=symbolic?/^url\(["']?(.*?)["']?\)$/.exec(style.getPropertyValue('--vgtk-symbolic-png').trim())?.[1]:(node as HTMLImageElement).currentSrc;
+		const style=getComputedStyle(node),entry=e.kind==='entry-icon';
+		const symbolic=e.kind==='mask'||entry&&!!style.getPropertyValue('--vgtk-symbolic-png').trim()&&style.getPropertyValue('--vgtk-symbolic-png').trim()!=='none';
+		const source=entry&&!symbolic?/^url\(["']?(.*?)["']?\)$/.exec(style.getPropertyValue('--vgtk-entry-png').trim())?.[1]:symbolic?/^url\(["']?(.*?)["']?\)$/.exec(style.getPropertyValue('--vgtk-symbolic-png').trim())?.[1]:(node as HTMLImageElement).currentSrc;
 		if(!source||!safeSource(source,this.doc)){restore(node,e);return;}
 		if(e.url!==source){restore(node,e);e.url=source;e.source=undefined;e.loading=false;e.failed=false;}
 		if(!e.source&&!e.loading&&!e.failed){e.loading=true;void this.fetch(source).then(p=>{if(e.url===source){e.source=p;e.loading=false;this.schedule();}},()=>{if(e.url===source){e.failed=true;e.loading=false;}});}
 		const p=e.source,rect=node.getBoundingClientRect(),scale=this.doc.defaultView?.devicePixelRatio??1;
 		const bg=node.parentElement&&solidBackdrop(node.parentElement);
 		const color=symbolic?rgb(style.color):undefined;
+		if(entry){this.paintEntryIcon(node,e,p,bg??undefined,rect,scale,style,symbolic);return;}
 		if(e.kind==='gtk-image'){
 			this.paintGtkImage(node,e,p,bg??undefined,rect,scale,style);return;
 		}
@@ -175,6 +179,27 @@ class PixbufPainter{
 		else node.after(canvas);
 		node.setAttribute('data-vgtk-pixbuf-painted','opaque');e.key=key;
 	}
+	// GtkEntry icons are CSS image/mask gadgets, not img elements.
+	// Resolve the same guest PNG as the theme, then composite directly
+	// on the opaque entry interior (rather than a browser alpha blend).
+	private paintEntryIcon(node:HTMLElement,e:Entry,p:Pixbuf|undefined,bg:RGB|undefined,rect:DOMRect,scale:number,style:CSSStyleDeclaration,symbolic:boolean):void{
+		const fg=symbolic?rgb(style.color):undefined;
+		if(!p||!bg||!node.getClientRects().length||style.visibility!=='visible'||style.opacity!=='1'||style.filter!=='none'||style.mixBlendMode!=='normal'||style.transform!=='none'||
+			p.width!==rect.width*scale||p.height!==rect.height*scale||!Number.isInteger(rect.x*scale)||!Number.isInteger(rect.y*scale)||
+			[style.paddingLeft,style.paddingRight,style.paddingTop,style.paddingBottom,style.borderLeftWidth,style.borderRightWidth,style.borderTopWidth,style.borderBottomWidth].some(v=>parseFloat(v)!==0)||symbolic&&(!fg||fg.alpha!==1)){
+			restore(node,e);return;
+		}
+		const key=JSON.stringify([e.url,symbolic,bg,fg?.color,rect.width,rect.height,scale]);
+		if(e.key===key&&e.canvas?.isConnected)return;
+		const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
+		canvas.width=p.width;canvas.height=p.height;
+		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:rect.width+'px',height:rect.height+'px',left:'0px',top:'0px',maxWidth:'none',maxHeight:'none',margin:'0',padding:'0',border:'0'});
+		const context=canvas.getContext('2d',{alpha:false});if(!context)throw Error('Entry icon canvas unavailable');
+		context.putImageData(new ImageData(compositePixbuf(p,bg,fg?.color),p.width,p.height),0,0);
+		e.entryPosition??=node.style.position;if(style.position==='static')node.style.position='relative';
+		node.append(canvas);node.setAttribute('data-vgtk-entry-icon-painted','');e.key=key;
+	}
+
 	// GtkImage retains its allocation and semantic image. For an actual
 	// opaque solid backdrop paint the device-size pixbuf with GDK's integer
 	// OVER instead of browser-specific alpha rounding. The sibling canvas
@@ -205,7 +230,7 @@ class PixbufPainter{
 	}
 
 }
-export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'|'gtk-image'='image'):void{
+export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'|'gtk-image'|'entry-icon'='image'):void{
 	if(entries.has(node))return;entries.set(node,{kind});node.setAttribute('data-vgtk-pixbuf','');
 	let painter=painters.get(node.ownerDocument);if(!painter){painter=new PixbufPainter(node.ownerDocument);painters.set(node.ownerDocument,painter);}
 	painter.schedule();

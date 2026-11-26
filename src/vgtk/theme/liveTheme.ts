@@ -157,7 +157,17 @@ export class LiveTheme {
 				if(!icon)continue;
 				const selector='.'+this.scope+' :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
 				const url='url('+JSON.stringify(icon.url)+')';
-				const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url+';--vgtk-symbolic-png:'+url:'background-image:'+url)+';}';
+				const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url+';--vgtk-symbolic-png:'+url:'background-image:'+url+';--vgtk-entry-png:'+url)+';}';
+				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
+			}
+		}
+		// gtk_css_image_icon_theme: resolve directional submenu arrows from
+		// the guest icon theme, not a CSS triangle or host icon.
+		if(this.icons)for(const [direction,name] of [['ltr','pan-end-symbolic'],['rtl','pan-start-symbolic']] as const){
+			for(const scale of [1,2]){
+				const icon=await this.icons.lookup(name,16,scale,{theme:iconName??'Tango'});
+				if(!icon)continue;
+				const url='url('+JSON.stringify(icon.url)+')',rule='.'+this.scope+' .vgtk-menu-arrow:dir('+direction+'){'+(icon.symbolic?'background-color:currentColor;mask:'+url+' center / 16px 16px no-repeat;--vgtk-symbolic-png:'+url:'background:'+url+' center / 16px 16px no-repeat;--vgtk-entry-png:'+url)+';}';
 				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
 			}
 		}

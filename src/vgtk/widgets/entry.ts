@@ -3,6 +3,7 @@
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
 import {measurePangoFontWidths} from '../theme/paintText';
+import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
 import {installEntryBorderPaint} from '../theme/entryBorderPaint';
 import {EmptyEntryCaret} from './entryCaret';
 import {pangoEntryCharPixels} from '../theme/fontMetrics';
@@ -74,6 +75,7 @@ export class GtkEntry extends GtkWidget {
 		button.style.padding='0';button.style.border='0';
 		button.style.backgroundSize='16px 16px';button.style.backgroundRepeat='no-repeat';button.style.backgroundPosition='center';
 		button.style.maskSize='16px 16px';button.style.maskRepeat='no-repeat';button.style.maskPosition='center';
+		paintPixbuf(button,'entry-icon');
 		this.listen('pointerdown', event => {if(this.getIconActivatable(position)&&this.getIconSensitive(position))this.emit('icon-press', position, event);}, button);
 		this.listen('pointerup', event => {if(this.getIconActivatable(position)&&this.getIconSensitive(position))this.emit('icon-release', position, event);}, button);
 		return button;
@@ -121,7 +123,8 @@ export class GtkEntry extends GtkWidget {
 	setCompletion(completion?: GtkEntryCompletion): void { this.completion?.attach(); this.completion = completion; completion?.attach(this); }
 	setIconFromIconName(position: IconPosition, name: string): void {
 		const button = this.icons[position];
-		button.dataset.iconName = name;
+		clearPixbuf(button);button.dataset.iconName = name;
+		button.style.removeProperty('--vgtk-symbolic-png');button.style.removeProperty('--vgtk-entry-png');paintPixbuf(button,'entry-icon');
 		button.style.removeProperty('background-image');
 		button.style.removeProperty('mask-image');
 		button.style.removeProperty('background-color');
@@ -131,7 +134,9 @@ export class GtkEntry extends GtkWidget {
 	}
 	setIconFromUrl(position:IconPosition,url:string,symbolic=false):void {
 		const button=this.icons[position];
-		delete button.dataset.iconName;
+		clearPixbuf(button);delete button.dataset.iconName;
+		button.style.setProperty('--vgtk-symbolic-png',symbolic&&url?'url('+JSON.stringify(url)+')':'none');
+		button.style.setProperty('--vgtk-entry-png',!symbolic&&url?'url('+JSON.stringify(url)+')':'none');paintPixbuf(button,'entry-icon');
 		button.hidden=!url;
 		button.style.backgroundImage=symbolic?'none':'url('+JSON.stringify(url)+')';
 		button.style.maskImage=symbolic?'url('+JSON.stringify(url)+')':'none';
@@ -160,7 +165,7 @@ export class GtkEntry extends GtkWidget {
 		}
 		this.popup.hidden = !matches.length;
 	}
-	override dispose(): void { this.caret.dispose(); this.completion?.attach(); super.dispose(); }
+	override dispose(): void { for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
 }
 export class GtkSearchEntry extends GtkEntry {
 	private timer?: ReturnType<typeof setTimeout>;

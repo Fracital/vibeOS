@@ -8,6 +8,7 @@ import {applyThemeScope,themeScopeOf,defaultThemeScope} from '../theme/scope';
 import { GtkWidget, type WidgetProperties } from './widget';
 import {measureDecorationShadow} from './windowRequisition';
 import {refreshPangoNaturalSize} from '../theme/paintText';
+import {paintPixbuf} from '../theme/pixbufPaint';
 
 export type MenuAnchor = 'north-west' | 'north-east' | 'south-west' | 'south-east' | 'north' | 'south' | 'west' | 'east' | 'center';
 function anchor(rect: DOMRect, name: MenuAnchor): [number, number] {
@@ -80,8 +81,8 @@ export class GtkMenu extends GtkContainer {
 		const [ax, ay] = anchor(new DOMRect(0, 0, rect.width, rect.height), menuAnchor);
 		const view = document.defaultView!,surface=this.surface??this.element;
 		const bounds=surface.getBoundingClientRect();
-		surface.style.left = Math.max(0, Math.min(x - ax - (rect.left-bounds.left), view.innerWidth - bounds.width)) + 'px';
-		surface.style.top = Math.max(0, Math.min(y - ay - (rect.top-bounds.top), view.innerHeight - bounds.height)) + 'px';
+		surface.style.left = (Math.max(0, Math.min(x - ax, view.innerWidth - rect.width)) - (rect.left-bounds.left)) + 'px';
+		surface.style.top = (Math.max(0, Math.min(y - ay, view.innerHeight - rect.height)) - (rect.top-bounds.top)) + 'px';
 		this.popupListeners?.abort();
 		this.popupListeners = new AbortController();
 		document.addEventListener('pointerdown', event => {
@@ -146,6 +147,7 @@ export class GtkMenuItem extends GtkBin {
 	private readonly trailing:HTMLElement;
 	private readonly accelerator:HTMLElement;
 	private arrow?:HTMLElement;
+	private arrowResize?:ResizeObserver;
 	private submenu?: GtkMenu;
 	constructor(properties: WidgetProperties = {}, node = 'menuitem') {
 		super({ label: '', accelerator:'', ...properties }, node);
@@ -210,10 +212,23 @@ export class GtkMenuItem extends GtkBin {
 		this.submenu = menu; this.element.setAttribute('aria-haspopup', 'menu');
 		if(!this.arrow){
 			this.arrow=document.createElement('span');
-			this.arrow.className='g-arrow right';
+			this.arrow.className='g-arrow right vgtk-menu-arrow';
+			this.arrow.style.boxSizing='content-box';
+			paintPixbuf(this.arrow,'entry-icon');
 			this.arrow.style.flex='0 0 auto';
-			this.element.insertBefore(this.arrow,this.trailing);
+			this.element.append(this.arrow);
+			this.arrowResize=new ResizeObserver(()=>this.alignArrow());
+			this.arrowResize.observe(this.element);this.arrowResize.observe(this.arrow);
 		}
+	}
+	private alignArrow():void{
+		if(!this.arrow)return;
+		const row=getComputedStyle(this.element),arrow=getComputedStyle(this.arrow);
+		const num=(value:string)=>parseFloat(value)||0;
+		const inner=this.element.getBoundingClientRect().height-num(row.paddingTop)-num(row.paddingBottom)-num(row.borderTopWidth)-num(row.borderBottomWidth);
+		const height=this.arrow.getBoundingClientRect().height;
+		const top=Math.max(0,Math.floor((inner-height)/2));
+		this.arrow.style.alignSelf='flex-start';this.arrow.style.marginTop=top+'px';
 	}
 	openSubmenu(): void { if (this.submenu && this.parent instanceof GtkMenu) this.parent.openSubmenu(this, this.submenu); }
 	activate(): void {
@@ -222,7 +237,7 @@ export class GtkMenuItem extends GtkBin {
 		this.emit('activate');
 		if (this.parent instanceof GtkMenu) this.parent.popdownChain();
 	}
-	override destroy(): void { this.submenu?.destroy(); super.destroy(); }
+	override destroy(): void { this.arrowResize?.disconnect();this.submenu?.destroy(); super.destroy(); }
 }
 export class GtkImageMenuItem extends GtkMenuItem {
 	private image?: GtkImage;
@@ -233,7 +248,7 @@ export class GtkImageMenuItem extends GtkMenuItem {
 		// needed; a GFileIcon has no ICON_NAME storage property.
 		if(source.kind!=='empty'){
 			const image=new GtkImage({visible:true,'no-show-all':true,'pixel-size':properties['pixel-size']??16,
-				...(source.kind==='icon-name'?{'icon-name':source.name}:{}),src:source.url});
+				...(source.kind==='icon-name'?{'icon-name':source.name}:{}),src:source.url,symbolic:properties.symbolic});
 			this.setImage(image);
 		}
 	}

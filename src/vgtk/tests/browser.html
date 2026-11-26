@@ -20,12 +20,14 @@ import {
 	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
+import {takeWindowMove} from '/compiled/widgets/windowPosition';
 import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
 import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
 import {LogoutKeyboardGrabs} from '/compiled/platform/logoutHost';
 import {encodeScaledRootPng} from '/compiled/theme/pixbufPng';
 import {decodePixbufPng} from '/compiled/theme/pixbufPaint';
+import {createClientPaintProducer,publishClientRaster} from '/compiled/theme/clientPaintProducer';
 const checks = [];
 const assert = (condition, name) => {
 	if (!condition) throw Error(name);
@@ -33,6 +35,22 @@ const assert = (condition, name) => {
 };
 const root = document.getElementById('root');
 try {
+	{
+	const client=document.createElement('div');Object.assign(client.style,{width:'80px',height:'60px',backgroundColor:'rgb(10,20,30)',position:'relative'});root.append(client);
+	const producer=createClientPaintProducer(client);let changed=0;const off=producer.subscribe(()=>changed++);
+	const solid=document.createElement('div');Object.assign(solid.style,{width:'40px',height:'20px',backgroundColor:'rgb(50,60,70)'});client.append(solid);
+	const canvas=document.createElement('canvas');canvas.width=8*devicePixelRatio;canvas.height=4*devicePixelRatio;Object.assign(canvas.style,{width:'8px',height:'4px',display:'block'});client.append(canvas);
+	assert(producer.snapshot()===undefined,'unknown canvas prevents complete client paint');
+	const pixels=new Uint8Array(canvas.width*canvas.height*4);for(let i=0;i<pixels.length;i+=4)pixels.set([10,20,30,255],i);
+	publishClientRaster(canvas,canvas.width,canvas.height,pixels);
+	const snapshot=producer.snapshot();assert(snapshot?.width===80*devicePixelRatio&&snapshot.height===60*devicePixelRatio&&snapshot.layers.length===3,'complete solid and raw raster layers');
+	pixels[0]=255;assert(snapshot.layers[2].pixels[0]===10&&producer.snapshot().layers[2].pixels[0]===10,'producer snapshots isolate raw raster bytes');
+	const unsupported=document.createElement('input');client.append(unsupported);assert(producer.snapshot()===undefined,'native control makes client snapshot incomplete');unsupported.remove();
+	solid.style.borderRadius='2px';assert(producer.snapshot()===undefined,'unported CSS shape makes client snapshot incomplete');solid.style.borderRadius='';
+	await Promise.resolve();assert(changed>0,'client paint change notification');
+	off();producer.dispose();assert(producer.snapshot()===undefined,'disposed paint producer cannot publish');client.remove();
+	}
+
 	{
 	const grabs=new LogoutKeyboardGrabs();
 	let mounted=0,released=0,attempted=0;
@@ -133,9 +151,9 @@ try {
 	const expanding=new GtkBox({visible:true,orientation:'horizontal',spacing:16});expanding.element.style.width='192px';host.append(expanding.element);
 	const first=new GtkWidget({visible:true,'width-request':56}),second=new GtkWidget({visible:true,'width-request':81});first.element.style.width='56px';second.element.style.width='81px';expanding.packStart(first,true,false);expanding.packStart(second,true,false);
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===100,'GtkBox distributes odd integer expansion remainder to first child: '+[first.element.getBoundingClientRect().width,second.element.getBoundingClientRect().width]);
+	const eRect=expanding.element.getBoundingClientRect();assert(first.element.getBoundingClientRect().width===56&&second.element.getBoundingClientRect().width===81&&first.element.getBoundingClientRect().left-eRect.left===10&&second.element.getBoundingClientRect().left-eRect.left===101,'GtkBox fill=false allocates natural widths centered in integer slots');
 	expanding.element.style.width='193px';await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===101,'GtkBox resets expansion weights after resize');expanding.destroy();
+	assert(first.element.getBoundingClientRect().width===56&&second.element.getBoundingClientRect().width===81&&second.element.getBoundingClientRect().left-expanding.element.getBoundingClientRect().left===102,'GtkBox recomputes nonfill integer allocation after resize');expanding.destroy();
 	label.setProperty('valign','fill');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 	assert(label.element.getBoundingClientRect().height===26&&label.element.firstElementChild.getBoundingClientRect().top-label.element.getBoundingClientRect().top===4,'GtkLabel content centers with integer floor inside FILL allocation');
 	borderBox.setBorderWidth(6);assert(entry.element.getBoundingClientRect().width===348,'GtkContainer dynamic border width');
@@ -220,6 +238,17 @@ try {
 	assert(centeredImage.image.naturalWidth===32&&centeredImage.element.getBoundingClientRect().width===48&&centeredImage.element.getBoundingClientRect().height===48,'GtkImage density and allocation remain independent');
 	assert(centeredImage.image.style.objectFit==='none'&&centeredImage.image.style.objectPosition==='8px 8px','GtkImage centers a 32px pixbuf in 48px allocation');
 	centeredImage.destroy();
+	{
+	const png=document.createElement('canvas');png.width=png.height=16*devicePixelRatio;const ctx=png.getContext('2d');ctx.fillStyle='rgba(120,72,0,.23)';ctx.fillRect(0,0,png.width,png.height);
+	const entry=new GtkSearchEntry({visible:true});entry.element.style.backgroundColor='white';entry.element.style.width='221px';
+	const theme=document.createElement('style');theme.textContent='.g-entry .vgtk-entry-icon{background-color:transparent;color:rgb(88,93,94)} .g-entry .vgtk-entry-icon[data-icon-name="edit-find-symbolic"]{background-color:currentColor;mask-image:url('+JSON.stringify(png.toDataURL())+');--vgtk-symbolic-png:url('+JSON.stringify(png.toDataURL())+')}';document.head.append(theme);
+	entry.setIconFromIconName('primary','edit-find-symbolic');entry.setIconFromUrl('secondary',png.toDataURL());root.append(entry.element);
+	for(let i=0;i<100&&entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length!==2;i++)await new Promise(r=>setTimeout(r,20));
+	assert(entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length===2,'entry named mask and URL image use opaque GDK paint');
+	entry.setIconFromUrl('secondary','');assert(!entry.element.querySelector('.vgtk-entry-icon.right canvas'),'cleared entry URL removes old raster');
+	entry.destroy();theme.remove();
+	}
+
 	const urlMenu=new GtkMenu();
 	const urlItem=new GtkImageMenuItem({visible:true,label:'URL only',src:imageProbe.toDataURL(),'icon-name':undefined});
 	const emptyItem=new GtkImageMenuItem({visible:true,label:'Empty'});
@@ -708,6 +737,10 @@ try {
 	const csdWindow=new GtkWindow({visible:true,title:'Test',resizable:false});
 	const csdChild=new GtkWidget({visible:true,'width-request':300,'height-request':90});csdWindow.add(csdChild);csdHost.append(csdWindow.element);
 	const provisional=csdWindow.getProvisionalGeometry();
+	csdWindow.move(40,40);csdWindow.move(200,200);
+	const move=takeWindowMove(csdWindow.element);
+	assert(move.x===188&&move.y===190&&takeWindowMove(csdWindow.element)===undefined,'GtkWindow last explicit move excludes measured themed NW shadow: '+JSON.stringify(move));
+
 	assert(provisional.csd.width===24&&provisional.csd.height===61,'GtkWindow themed shadow and header requisition: '+JSON.stringify(provisional));
 	assert(provisional.windowAllocation.width===324&&provisional.windowAllocation.height===151&&provisional.contentAllocation.width===300&&provisional.contentAllocation.height===90,'GtkWindow provisional GTK allocation from child requisition');
 	csdWindow.setDefaultSize(400,200);
@@ -731,6 +764,7 @@ try {
 	// GTK CSS gadget dimensions, using the measured reference style metrics.
 	const allocationRoot=document.createElement('div');allocationRoot.className='vgtk-theme';root.append(allocationRoot);
 	const allocCss=document.createElement('style');allocCss.textContent=structureCss+`
+	:where(.vgtk-theme) * {box-sizing:border-box}
 	.vgtk-theme .g-switch{border:1px solid black;border-radius:14px}
 	.vgtk-theme .g-switch .g-slider{margin:-1px;min-width:24px;min-height:24px;border:1px solid black;border-radius:50%}
 	.vgtk-theme .g-combobox .combo{min-height:24px;padding:4px 8px;border:1px solid black}
@@ -748,6 +782,7 @@ try {
 	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
 	const allocDialog=new GtkDialog({visible:true,'default-width':200,'default-height':100});allocationRoot.append(allocDialog.element);const innerBox=allocDialog.getChild().element;
 	let dialogRect=allocDialog.element.getBoundingClientRect(),innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===2,'GtkDialog theme border 2 from client edge');
+	allocDialog.getContentArea().setProperty('spacing',2);assert(innerBox.style.gap==='2px','GtkDialog explicit content spacing applies between content and actions');
 	allocDialog.getContentArea().setBorderWidth(7);innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===7&&innerBox.style.padding==='7px','GtkDialog explicit content border includes action area');
 	const undecorated=new GtkDialog({visible:true,decorated:false,'default-width':200,'default-height':100});
 	undecorated.addCssClass('test-painted-border');allocationRoot.append(undecorated.element);
