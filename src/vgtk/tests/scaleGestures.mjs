@@ -65,13 +65,39 @@ async function secondary(p){
  await reset(50);s=await read();await p.move(...center(s.thumb));await p.down(2);await pause(120);await p.up(2);const menu=await read();assert.equal(menu.value,50);assert.equal(menu.popups,1);
  return {slow:slow.value,fast:fast.value,stopped:end.value,backward:back.value,popups:menu.popups,trusted:true};
 }
+async function fineTune(p){
+ const read=()=>p.eval('probe.read()'),reset=v=>p.eval('probe.reset('+v+')');
+ const fine=s=>s.classes.split(' ').includes('fine-tune');
+ await reset(25);let s=await read(),[x,y]=center(s.thumb);
+ await p.move(x,y);await p.down();await pause(1100);
+ const held=await read();assert(fine(held),JSON.stringify(held));assert.equal(held.value,25);
+ await p.move(x+40,y);const moved=await read();
+ assert(moved.value>26&&moved.value<31,JSON.stringify(moved));
+ await p.up();const released=await read();assert(!fine(released)&&!released.classes.includes('dragging'));assert(released.events.every(e=>e.trusted));
+ await reset(25);s=await read();[x,y]=center(s.thumb);
+ await p.move(x,y);await p.down();await p.move(x+20,y);await pause(1100);
+ const cancelled=await read();assert(!fine(cancelled)&&cancelled.value>29,JSON.stringify(cancelled));await p.up();
+ await reset(50);s=await read();[x,y]=center(s.thumb);
+ await p.move(x,y);await p.down();await p.move(x+10,y);await p.shift(true);await p.shift(false);
+ const shifted=await read();assert(fine(shifted),JSON.stringify(shifted));
+ await p.move(shifted.root.x+5,y);await pause(240);const left=await read();
+ assert(left.value<shifted.value&&left.value>shifted.value-4,JSON.stringify(left));
+ await p.move(x,y);const centerValue=await read();await pause(160);assert.equal((await read()).value,centerValue.value);
+ await p.move(shifted.root.right-5,y);await pause(240);const right=await read();
+ assert(right.value>centerValue.value&&right.value<centerValue.value+4,JSON.stringify(right));
+ await p.up();const stopped=await read();await pause(180);assert.equal((await read()).value,stopped.value);
+ assert(!fine(stopped)&&!stopped.classes.includes('dragging'));assert(stopped.events.every(e=>e.trusted));assert(stopped.events.some(e=>e.type==='keydown'&&e.key==='Shift'));
+ await reset(50);s=await read();[x,y]=center(s.thumb);await p.move(x,y);await p.shift(true);await p.down();await p.shift(false);
+ const shiftClick=await read();assert(fine(shiftClick),JSON.stringify(shiftClick));await p.move(x+20,y);await p.shift(true);await p.shift(false);const toggled=await read();assert(!fine(toggled),JSON.stringify(toggled));await p.up();
+ return {held:held.value,moved:moved.value,cancelled:cancelled.value,shifted:shifted.value,left:left.value,center:centerValue.value,right:right.value,stopped:stopped.value,shiftClick:true,toggled:true,trusted:true};
+}
 try{
  for(const [engine,launch] of [['Chromium',chromium],['Firefox',firefox]]){
   const p=await launch();try{
    for(const dpr of [1,2]){
     await p.load(dpr);for(let i=0;i<100;i++){if(await p.eval('!!window.probe'))break;await pause(100)}
     assert.equal(await p.eval('devicePixelRatio'),dpr);
-    console.log(JSON.stringify({engine,dpr,secondary:await secondary(p)}));
+    console.log(JSON.stringify({engine,dpr,secondary:await secondary(p),fineTune:await fineTune(p)}));
    }
   }finally{await p.close()}
  }

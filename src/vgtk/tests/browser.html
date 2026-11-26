@@ -367,6 +367,11 @@ try {
 
 	assert(packedNodes(packedRows[1])[0].getBoundingClientRect().width===12,'empty text renderer supplies native sidebar indent');
 	assert(packedNodes(packedRows[1])[1].getBoundingClientRect().width===26,'packed image renderer padding');
+	const packedCell=packedRows[1].cells[0],packedLabel=packedNodes(packedRows[1])[2];
+	const packedRect=packedCell.getBoundingClientRect(),packedStyle=getComputedStyle(packedCell),packedLabelRect=packedLabel.getBoundingClientRect();
+	const packedTop=parseFloat(packedStyle.paddingTop)+parseFloat(packedStyle.borderTopWidth);
+	const packedBottom=parseFloat(packedStyle.paddingBottom)+parseFloat(packedStyle.borderBottomWidth);
+	assert(packedLabelRect.top-packedRect.top===packedTop+Math.floor((packedRect.height-packedTop-packedBottom-Math.ceil(packedLabelRect.height))/2),'packed renderer uses integer GTK cell y offset');
 	assert(packedNodes(packedRows[1]).at(-1).getBoundingClientRect().width===packedNodes(packedRows[2]).at(-1).getBoundingClientRect().width,'fixed pack-end requisition shared across rows');
 	packedTree.selectPath([0]);assert(!packedTree.getSelectedPaths().length,'sidebar heading selection rejected');
 	packedTree.selectPath([1]);assert(packedTree.getSelectedPaths()[0][0]===1,'sidebar item selection allowed');
