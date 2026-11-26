@@ -296,6 +296,11 @@ export interface GtkWmSession {
 	root: { width: number; height: number };
 }
 
+export type GtkWmPick =
+	| { kind: 'gtk'; surfaceId: number; windowId: string }
+	| { kind: 'html'; windowId: string }
+	| null;
+
 // window.vibeosGtkWm, what a runtime page in a frame calls
 export interface GtkWindowManager {
 	version: 1;
@@ -305,6 +310,8 @@ export interface GtkWindowManager {
 	// attached page; false when there is none
 	activate(appId: string): boolean;
 	sessions(): GtkWmSession[];
+	// A single crosshair selection, without activating the selected client.
+	pickWindow(signal?: AbortSignal): Promise<GtkWmPick>;
 }
 
 declare global {
@@ -1629,6 +1636,93 @@ export function installGtkWm(host: GtkWmHost): { layoutChanged(): void } {
 		for (let i = runtimes.length - 1; i >= 0; i--) if (runtimes[i].isDetached()) runtimes.splice(i, 1);
 		return runtimes;
 	};
+	// One WM-wide grab, including embedded iframe clients. The overlay stays
+	// mounted through the click, so neither the press nor release reaches
+	// the underlying client. Return handles, never guessed process IDs.
+	let picking = false;
+	const pickWindow = (signal?: AbortSignal): Promise<GtkWmPick> => {
+		if (signal?.aborted) return Promise.resolve(null);
+		if (picking) return Promise.reject(new Error('Window pick already active'));
+		picking = true;
+		return new Promise(resolve => {
+			const previous = document.activeElement;
+			const shield = document.createElement('div');
+			shield.className = 'vo-window-picker';
+			shield.tabIndex = -1;
+			shield.setAttribute('aria-label', 'Pick a window; Escape cancels');
+			Object.assign(shield.style, {
+				position: 'fixed', inset: '0', zIndex: '2147483647',
+				cursor: 'crosshair', pointerEvents: 'auto', outline: 'none',
+				touchAction: 'none', userSelect: 'none',
+			});
+			let finished = false;
+			const swallow = (event: Event): void => {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+			};
+			const consume = ['pointerdown', 'pointerup', 'pointermove', 'mousedown', 'mouseup', 'mousemove', 'dblclick', 'contextmenu', 'wheel'] as const;
+			const finish = (result: GtkWmPick): void => {
+				if (finished) return;
+				finished = true;
+				const restore = document.activeElement === shield;
+				for (const type of consume) window.removeEventListener(type, swallow, true);
+				window.removeEventListener('click', click, true);
+				window.removeEventListener('auxclick', cancelClick, true);
+				window.removeEventListener('keydown', keydown, true);
+				window.removeEventListener('keyup', swallow, true);
+				window.removeEventListener('blur', cancel);
+				window.removeEventListener('pagehide', cancel);
+				signal?.removeEventListener('abort', cancel);
+				shield.remove();
+				picking = false;
+				if (restore && previous instanceof HTMLElement && previous.isConnected)
+					previous.focus({ preventScroll: true });
+				resolve(result);
+			};
+			const cancel = (): void => finish(null);
+			const keydown = (event: KeyboardEvent): void => {
+				swallow(event);
+				if (event.key === 'Escape' && event.isTrusted) cancel();
+			};
+			const cancelClick = (event: MouseEvent): void => {
+				swallow(event);
+				if (event.isTrusted) cancel();
+			};
+			const click = (event: MouseEvent): void => {
+				swallow(event);
+				if (!event.isTrusted || event.button !== 0) return;
+				// The first element beneath the shield is the actual hit.
+				// Do not scan through a panel, popup or desktop to a covered window.
+				const hit = document.elementsFromPoint(event.clientX, event.clientY)
+					.find(node => node !== shield && !shield.contains(node));
+				const frame = hit?.closest<HTMLElement>('.vo-window[data-window-id]');
+				const windowId = frame?.dataset.windowId;
+				if (!frame || !windowId || !host.windowsLayer.contains(frame) ||
+					frame.hidden || frame.classList.contains('vo-workspace-hidden')) {
+					finish(null);
+					return;
+				}
+				if (frame.dataset.gtkSurface != null) {
+					const surfaceId = Number(frame.dataset.gtkSurface);
+					const entry = live().flatMap(runtime => runtime.session().windows)
+						.find(entry => entry.id === surfaceId && entry.windowId === windowId && !entry.minimized);
+					finish(entry ? { kind: 'gtk', surfaceId, windowId } : null);
+				} else finish({ kind: 'html', windowId });
+			};
+			for (const type of consume) window.addEventListener(type, swallow, { capture: true, passive: false });
+			window.addEventListener('click', click, true);
+			window.addEventListener('auxclick', cancelClick, true);
+			window.addEventListener('keydown', keydown, true);
+			window.addEventListener('keyup', swallow, true);
+			window.addEventListener('blur', cancel);
+			window.addEventListener('pagehide', cancel);
+			signal?.addEventListener('abort', cancel, { once: true });
+			// Body-level menus and iframe clients must be below this shield.
+			(document.fullscreenElement ?? document.body).append(shield);
+			shield.focus({ preventScroll: true });
+			if (signal?.aborted) cancel();
+		});
+	};
 	window.vibeosGtkWm = {
 		version: 1,
 		attach(page, options) {
@@ -1657,6 +1751,7 @@ export function installGtkWm(host: GtkWmHost): { layoutChanged(): void } {
 			return top != null;
 		},
 		sessions: () => live().map((runtime) => runtime.session()),
+		pickWindow,
 	};
 	return {
 		layoutChanged: () => {

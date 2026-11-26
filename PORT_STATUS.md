@@ -155,3 +155,19 @@ and trusted Escape releases it in all four cells. Restoring HTML
 focus after an intentional panel menu closes is not changed here.
 Evidence .parity/dock-focus/{reference,baseline,baseline-html,fixed}-*.json.
 The actual JS Mousepad port must rerun its owner-side caret matrix.
+
+## WM window picker
+
+window.vibeosGtkWm.pickWindow(signal?: AbortSignal) returns the agreed
+GtkWmPick union (GTK surfaceId plus actual unique windowId, HTML
+windowId, or null). Kernel owner resolves the PID against its live
+registry. One crosshair shield covers GTK, HTML and sandboxed iframe
+clients, consumes selection input without raising the target, and
+restores the prior focus when done. Desktop/panel/no owner return null.
+Escape, abort, pre-abort and document loss cancel; concurrent requests
+reject. No guest PID inference or new dependencies.
+Trusted smoke-pick-window.mjs: all four C1/C2/F1/F2 cells, 40/40
+selection/cancellation checks, zero leaked client events (including
+sandbox iframe), restored focus and ordinary input after cleanup.
+Evidence .parity/pick-window/{chromium,firefox}-{1,2}x.json.
+Full kernel/CLI PID integration is owned by native-port-plan-2.
