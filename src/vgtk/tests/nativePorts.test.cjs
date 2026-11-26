@@ -398,3 +398,23 @@ test('native process dark preference forwarded by instance identity',async()=>{
 	await runtime.dispose();
 	await assert.rejects(hosts[0].setPreferDark(true),/Native port is stopped/);
 });
+
+test('logout capabilities belong only to live session, release is idempotent and explicit hints forwarded',async()=>{
+ let host,other,grabCount=0,releases=0;
+ const pixels=Uint8Array.of(7,8,9,255);
+ const {runtime,adapter,events}=fixture([
+  descriptor('session',async h=>{host=h;return {dispose(){}};},{startup:'on-demand'}),
+  descriptor('taskmanager',async h=>{other=h;return {dispose(){}};},{startup:'on-demand'}),
+ ],'?native-session=1&native-taskmanager=1');
+ adapter.tryGrabLogoutKeyboard=async(id,target)=>{assert.equal(id,'session');assert.equal(target,'hidden');grabCount++;if(grabCount===1)return;return ()=>{releases++;};};
+ adapter.captureRootWindow=async id=>{assert.equal(id,'session');return {width:1,height:1,rgba:pixels,displayName:'Broadway'};};
+ await runtime.launch(['session']);await runtime.launch(['taskmanager']);
+ assert.equal(other.tryGrabLogoutKeyboard,undefined);assert.equal(other.captureRootWindow,undefined);assert.equal(other.encodeScaledRootPng,undefined);
+ assert.equal(await host.tryGrabLogoutKeyboard('hidden'),undefined);
+ const release=await host.tryGrabLogoutKeyboard('hidden');assert.ok(release);await release();await release();assert.equal(releases,1);
+ const shot=await host.captureRootWindow();assert.deepEqual(shot.rgba,pixels);
+ const png=await host.encodeScaledRootPng(shot,1,1);assert.deepEqual([...png.slice(0,8)],[137,80,78,71,13,10,26,10]);
+ await host.openView({kind:'window',decorated:false,keepAbove:true});assert.deepEqual(events.find(e=>e[0]==='open'),['open','session',{kind:'window',decorated:false,keepAbove:true,program:'session'}]);
+ await runtime.dispose();assert.equal(await host.tryGrabLogoutKeyboard('hidden'),undefined);assert.equal(await host.captureRootWindow(),undefined);
+ await assert.rejects(host.encodeScaledRootPng(shot,1,1),/stopped/);
+});

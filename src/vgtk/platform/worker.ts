@@ -18,6 +18,7 @@ import { ThemeEngine } from '../theme/engine';
 import { GuestThemeSource, guestThemeRoots } from '../theme/guestTheme';
 import {GResource} from '../theme/gresource';
 import {LiveTheme} from '../theme/liveTheme';
+import type {RootScreenshot} from '../theme/pixbufPng';
 import type { PlatformServices } from './index';
 import type { NotificationEvent, SessionActions, ThumbnailService } from './types';
 
@@ -180,6 +181,11 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 		async installSessionEnvironment(environment){
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
+		},
+		captureRootWindow:id=>rpc.call<RootScreenshot|undefined>('session.root.capture',[id]),
+		async tryGrabLogoutKeyboard(id,target){
+			const token=await rpc.call<number|undefined>('session.keyboard.grab',[id,target]);if(token===undefined)return;
+			let held=true;return async()=>{if(!held)return;held=false;await rpc.call('session.keyboard.release',[id,token]);};
 		},
 		async openView(id,options,portId){
 			await liveTheme.ensure(); // global fallback and shared icon theme

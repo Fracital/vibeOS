@@ -22,6 +22,7 @@ import {applyThemeScope,defaultThemeScope} from '../theme/scope';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
 import type {SessionAction,SessionActions} from './types';
+import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
 const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.page.ts') as Record<string,()=>Promise<{virtualSessionActions():SessionActions;attachSessionActions(invoke:(argv:readonly string[])=>Promise<void>):()=>void}>>;
 
 interface View {
@@ -45,6 +46,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const worker=new Worker(new URL('native-port-worker.mjs',base),{type:'module',name:'vibeos-native-shell'});
 	const rpc=new NativeRpc(worker);
 	const views=new Map<string,View>(),cleanups:(()=>void)[]=[];
+	const logoutGrabs=new LogoutKeyboardGrabs();cleanups.push(()=>logoutGrabs.dispose());
 	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false;
 	let actionsModule:Awaited<ReturnType<(typeof sessionActionModules)[string]>>|undefined,actions:SessionActions|undefined;
 	let detachActions:(()=>void)|undefined;
@@ -87,6 +89,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			mountPopup:(id,element,monitor)=>{applyThemeScope(element,view.themeScope);return display.mountPopup(id,element,monitor);}};
 	}
 	function disposeView(id:string):void{
+		logoutGrabs.release(id);
 		const view=views.get(id);if(!view)return;views.delete(id);
 		view.approved=true;view.observer?.disconnect();
 		for(const close of [...(view.children??[])])close();
@@ -256,6 +259,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				const win=api.openWindow({
 					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
 					...identity,
+					...nativeWindowHints(options),
 					resizable:options.resizable,
 					beforeClose(){if(view.approved)return true;requestClose(id);return false;},
 					render(win){win.content.append(root);},
@@ -356,7 +360,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0])},{
 			onExit:(code,signal)=>{
 				if(registeredPid===undefined){earlyExit={code,signal};return;}
-				if(processIds.get(id)===registeredPid){processIds.delete(id);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
+				if(processIds.get(id)===registeredPid){logoutGrabs.release(id);processIds.delete(id);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
 			},
 		});
 		registeredPid=pid;
@@ -367,7 +371,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	rpc.handle('process.unregister',async(id:string,pid:number,code:number,signal:number)=>{
 		if(processIds.get(id)!==pid)return;
-		processIds.delete(id);
+		logoutGrabs.release(id);processIds.delete(id);
 		const kernel=requireBridge().kernel as ProcessKernel;
 		if(!kernel.unregisterPageProcess)throw Error('Native process unregister unavailable');
 		await kernel.unregisterPageProcess(pid,code,signal);
@@ -397,6 +401,19 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
 	rpc.handle('guest.kill',(pid:number,signal:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;return k.killAcknowledged?k.killAcknowledged(pid,signal):b.kill(pid,signal);});
+	const liveSession=(id:string)=>!dead&&id==='session'&&descriptors.has('session')&&processIds.has(id);
+	rpc.handle('session.root.capture',async(id:string)=>{
+		if(!liveSession(id))return;
+		const shot=await captureRootBacking(requireBridge());
+		if(!shot||!liveSession(id))return;
+		return new RpcTransfer(shot,[shot.rgba.buffer as ArrayBuffer]);
+	});
+	rpc.handle('session.keyboard.grab',(id:string,target:LogoutGrabTarget)=>{
+		if(!liveSession(id))return;
+		const wm=getWmHost();if(!wm)return;
+		return logoutGrabs.acquire(id,target,wm as typeof wm&Partial<LogoutKeyboardProvider>,wm.display,views.get(id)?.root);
+	});
+	rpc.handle('session.keyboard.release',(id:string,token:number)=>logoutGrabs.release(id,token));
 	rpc.handle('session.capabilities',()=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.capabilities();});
 	rpc.handle('session.action',(action:SessionAction)=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.invoke(action);});
 	cleanups.push(()=>detachActions?.());

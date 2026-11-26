@@ -21,6 +21,9 @@ import {
 } from '/compiled/index.js';
 
 import {structureCss} from '/compiled/theme/liveTheme';
+import {LogoutKeyboardGrabs} from '/compiled/platform/logoutHost';
+import {encodeScaledRootPng} from '/compiled/theme/pixbufPng';
+import {decodePixbufPng} from '/compiled/theme/pixbufPaint';
 const checks = [];
 const assert = (condition, name) => {
 	if (!condition) throw Error(name);
@@ -28,6 +31,33 @@ const assert = (condition, name) => {
 };
 const root = document.getElementById('root');
 try {
+	{
+	const grabs=new LogoutKeyboardGrabs();
+	let mounted=0,released=0,attempted=0;
+	const display={activeMonitor:()=> 'test-monitor',mountPopup:(id,element,monitor)=>{mounted++;root.append(element);return()=>{mounted--;element.remove();};}};
+	const provider={tryGrabLogoutKeyboard(element){attempted++;assert(element.isConnected&&element.getClientRects().length>0,'logout grab provider receives mapped owner');if(attempted===1)return;return()=>{released++;};}};
+	assert(grabs.acquire('session','hidden',provider,display)===undefined&&mounted===0,'busy hidden grab removes probe');
+	const hiddenToken=grabs.acquire('session','hidden',provider,display);
+	assert(hiddenToken!==undefined&&mounted===1,'invisible mapped probe retained during grab');
+	assert(grabs.acquire('session','hidden',provider,display)===undefined,'exclusive logout grab');
+	grabs.release('other',hiddenToken);assert(mounted===1,'another controller cannot release grab');
+	grabs.release('session',hiddenToken);grabs.release('session',hiddenToken);
+	assert(mounted===0&&released===1,'hidden grab release idempotently unmounts probe');
+	const dialog=new GtkButton({label:'Cancel',visible:true});root.append(dialog.element);
+	const viewToken=grabs.acquire('session','view',provider,display,dialog.element);
+	let keyEvents=0;dialog.element.addEventListener('keydown',()=>keyEvents++);
+	dialog.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+	assert(viewToken!==undefined&&keyEvents===1,'logout grab preserves GTK dialog keyboard delivery');
+	grabs.release('session',hiddenToken);assert(released===1,'stale grab token cannot release new grab');
+	grabs.dispose();assert(released===2&&dialog.element.isConnected,'logout grab dispose releases actual view without removing it');
+	dialog.destroy();
+	assert(grabs.acquire('session','hidden',{},display)===undefined&&mounted===0,'absent WM provider never fabricates grab');
+	const rootPng=await encodeScaledRootPng({width:1280,height:800,rgba:new Uint8Array(1280*800*4),displayName:'Broadway'},256,160);
+	const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',rootPng)),b=>b.toString(16).padStart(2,'0')).join('');
+	assert(rootPng.length===255&&digest==='59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861','root PNG byte-identical frozen thumbnail');
+	const rootPixels=await decodePixbufPng(rootPng);
+	assert(rootPixels.width===256&&rootPixels.height===160&&rootPixels.data.every(v=>v===0),'root PNG transparent pixels roundtrip');
+	}
 	const box = new GtkBox({ orientation: 'vertical', spacing: 4 });
 	root.append(box.element);
 	const label = new GtkLabel({ label: 'example', visible: true });

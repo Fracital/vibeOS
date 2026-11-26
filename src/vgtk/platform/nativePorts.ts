@@ -3,6 +3,8 @@ import type { PlatformServices } from './index';
 import type { XfconfTransport } from './xfconfCache';
 import { XfconfClient } from './xfconfChannel';
 import type { Variant, Unsubscribe } from './types';
+import {encodeScaledRootPng,type RootScreenshot} from '../theme/pixbufPng';
+import type {LogoutGrabTarget,NativeWindowHints} from './logoutHost';
 import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult} from './cli';
 
 export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'] as const;
@@ -40,7 +42,7 @@ export interface DBusPeer {
 }
 /** GtkWindowPosition hints currently supported by the native WM. */
 export type GtkWindowPosition='none'|'center'|'center-on-parent';
-export interface NativeViewOptions {
+export interface NativeViewOptions extends NativeWindowHints {
 	title?: string;
 	/** GtkWindow icon name and explicit desktop entry identity. */
 	iconName?: string;
@@ -79,6 +81,10 @@ export interface NativePortHost {
 	installSessionEnvironment(env: NativeSessionEnvironment): Promise<Unsubscribe>;
 	launchSessionClient(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):Promise<SessionClientLaunch>;
 	openBootModal(options:SessionBootModalOptions,receiver:SessionBootReceiver):Promise<SessionBootModal>;
+	/** Session-only capabilities; absent provider yields undefined. */
+	tryGrabLogoutKeyboard?(target:LogoutGrabTarget):Promise<(()=>void|Promise<void>)|undefined>;
+	captureRootWindow?():Promise<RootScreenshot|undefined>;
+	encodeScaledRootPng?(image:RootScreenshot,width:number,height:number):Promise<Uint8Array>;
 	openView(options?: NativeViewOptions): Promise<string | undefined>;
 	setPreferDark?(value:boolean):Promise<void>;
 	closeView(): Promise<void>;
@@ -175,6 +181,8 @@ export interface NativePortAdapter {
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment?(env: NativeSessionEnvironment): Promise<Unsubscribe>;
+	tryGrabLogoutKeyboard?(instanceId:string,target:LogoutGrabTarget):Promise<(()=>void|Promise<void>)|undefined>;
+	captureRootWindow?(instanceId:string):Promise<RootScreenshot|undefined>;
 	openView(instanceId: string, options?: NativeViewOpenOptions, portId?: NativePortId): Promise<string | undefined>;
 	setPreferDark?(instanceId:string,value:boolean):Promise<void>;
 	closeView(instanceId: string): Promise<void>;
@@ -252,6 +260,22 @@ export class NativePortRuntime {
 				if(port.id!=='session'||!live||this.disposed)return Promise.reject(Error('Native boot modal unavailable'));
 				return this.openBootModal(instanceId,options,receiver);
 			},
+			tryGrabLogoutKeyboard:port.id==='session'&&this.adapter.tryGrabLogoutKeyboard?async target=>{
+				if(!live||this.disposed)return;
+				const release=await this.adapter.tryGrabLogoutKeyboard!(instanceId,target);
+				if(!release)return;
+				if(!live||this.disposed){await release();return;}
+				let held=true;return async()=>{if(held){held=false;await release();}};
+			}:undefined,
+			captureRootWindow:port.id==='session'&&this.adapter.captureRootWindow?async()=>{
+				if(!live||this.disposed)return;
+				const image=await this.adapter.captureRootWindow!(instanceId);
+				return live&&!this.disposed?image:undefined;
+			}:undefined,
+			encodeScaledRootPng:port.id==='session'?async(image,width,height)=>{
+				if(!live||this.disposed)throw Error('Native session is stopped');
+				return encodeScaledRootPng(image,width,height);
+			}:undefined,
 			openView: options => {
 				if (!live || this.disposed) return Promise.reject(Error('Native port is stopped: ' + port.id));
 				return this.adapter.openView(instanceId, {...options,program:argv[0],...(options?.ignoreXsettings?{settingsEnvironment:env}:{})}, port.id);

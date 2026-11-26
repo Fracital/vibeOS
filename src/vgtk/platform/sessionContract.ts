@@ -1,8 +1,9 @@
 import type {NativeCliInit} from './cliWire';
 import type {NativePortMetadata, NativePortId} from './nativePorts';
 import type {FileInfo} from './types';
+import type {RootWindowProvider} from './logoutHost';
 // Actual session bridge (created by vibeos-session.mjs after its kernel exists).
-export interface SessionBridge {
+export interface SessionBridge extends RootWindowProvider {
 	env: Readonly<Record<string,string>>;
 	rootfs:unknown;
 	files:unknown;
