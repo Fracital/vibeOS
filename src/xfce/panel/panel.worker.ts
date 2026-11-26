@@ -58,7 +58,7 @@ export class PanelWorker implements WorkerProgram {
 	private traySubscription?:()=>void;
 	private queue: Promise<void> = Promise.resolve();
 
-	constructor(private readonly ctx: WorkerContext) {
+	constructor(private readonly ctx: WorkerContext,private readonly applyDarkMode?:(dark:boolean)=>Promise<void>) {
 		this.channel = ctx.services.xfconf.channel('xfce4-panel');
 	}
 
@@ -66,6 +66,8 @@ export class PanelWorker implements WorkerProgram {
 		const window=this.ctx.services.windows.list().find(window=>window.active&&!window.minimized);
 		this.ctx.send('active-window',window?{x:window.x,y:window.y,width:window.width,height:window.height}:null);
 	}
+	get darkMode():boolean{return this.config.darkMode;}
+
 	private sendSnapshot(): void {
 		if (this.disposed) return;
 		this.ctx.send('snapshot', { config: this.config, data: this.data } as unknown as CloneValue);
@@ -220,6 +222,7 @@ export class PanelWorker implements WorkerProgram {
 		for(const directory of this.directories.values())directory.dispose();
 		this.directories.clear();for(const [id,directory] of directories)this.directories.set(id,directory);
 		this.data = data;
+		if(this.config.panels.length&&this.config.darkMode!==config.darkMode)await this.applyDarkMode?.(config.darkMode);
 		this.config = config;
 		this.sendSnapshot();
 		for (const clock of this.clocks.values()) clock.start();
@@ -425,8 +428,8 @@ export class PanelWorker implements WorkerProgram {
 	}
 }
 
-export async function createWorker(context: WorkerContext): Promise<PanelWorker> {
-	const worker = new PanelWorker(context);
+export async function createWorker(context: WorkerContext,applyDarkMode?:(dark:boolean)=>Promise<void>): Promise<PanelWorker> {
+	const worker = new PanelWorker(context,applyDarkMode);
 	try {
 		await worker.start();
 		return worker;

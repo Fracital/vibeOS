@@ -33,7 +33,7 @@ export class DirectoryMenuView extends GtkToggleButton {
 			}else mi.connect('activate',()=>this.send('directory-action',JSON.stringify([item.action,item.path])));
 			menu.append(mi);
 		}
-		if(root){if(this.pointer)menu.popupAtPointer(this.pointer);else menu.popupAtWidget(this,this.a,this.b);this.pointer=undefined;}
+		if(root){if(this.pointer)menu.popupAtPointer(this.pointer,this);else menu.popupAtWidget(this,this.a,this.b);this.pointer=undefined;}
 		else menu.popupAtWidget(child!.item,'north-east','north-west');
 	}
 	override destroy():void{this.menu?.popdown();this.menu?.destroy();super.destroy();}

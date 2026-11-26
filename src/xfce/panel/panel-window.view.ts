@@ -14,16 +14,16 @@ function installPanelBaseCss(document: Document): void {
 	if (panelStyles.has(document)) return;
 	const style = document.createElement('style');
 	style.textContent = `
-.vgtk-theme.xfce4-panel.background { border-style: solid; }
-.vgtk-theme.xfce4-panel.background .g-button {
+.xfce4-panel.background[data-vgtk-theme-scope] { border-style: solid; }
+.xfce4-panel.background[data-vgtk-theme-scope] .g-button {
 	background: transparent;
 	padding: 0;
 }
-.vgtk-theme.xfce4-panel.background .g-button.panel-square-button {
+.xfce4-panel.background[data-vgtk-theme-scope] .g-button.panel-square-button {
 	box-sizing: border-box;
 }
-.vgtk-theme.xfce4-panel.background.marching-ants-dashed { border: 1px dashed #ff0000; }
-.vgtk-theme.xfce4-panel.background.marching-ants-dotted { border: 1px dotted #ff0000; }
+.xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dashed { border: 1px dashed #ff0000; }
+.xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dotted { border: 1px dotted #ff0000; }
 `;
 	document.head.append(style);
 	panelStyles.add(document);

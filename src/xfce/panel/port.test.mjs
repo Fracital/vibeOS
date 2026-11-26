@@ -11,18 +11,22 @@ test('panel plugin-event parser preserves GVariant signature and values',()=>{
 });
 test('native descriptor exports real panel bus contract and cleans up its view and name',async()=>{
 	const trace=[],messages=[];
-	let handlers,showing=false;
-	const config={'/panels':[1],'/panels/panel-1/plugin-ids':[2],'/plugins/plugin-2':'showdesktop'};
+	let handlers,changed,showing=false;
+	const themes=[];
+	const config={'/panels/dark-mode':true,'/panels':[1],'/panels/panel-1/plugin-ids':[2],'/plugins/plugin-2':'showdesktop'};
 	const services={
 		bus:{exportObject(path,name,fn,opts){assert.equal(path,'/org/xfce/Panel');assert.equal(name,'org.xfce.Panel');assert.deepEqual(opts.methods,methods);handlers=fn;return()=>trace.push('unexport');},requestName:async name=>trace.push('own:'+name),releaseName:async name=>trace.push('release:'+name)},
-		xfconf:{channel:()=>({getProperties:async()=>config,connect:()=>1,disconnect:()=>{}})},
+		xfconf:{channel:()=>({getProperties:async()=>config,connect:(_signal,fn)=>{changed=fn;return 1;},disconnect:()=>{}})},
 		icons:{lookup:async()=>({url:''}),subscribe:()=>()=>{}},garcon:{subscribe:()=>()=>{}},
 		display:{monitors:()=>[{primary:true,scale:1}]},
 		windows:{list:()=>[],getShowingDesktop:()=>showing,showDesktop:async value=>{showing=value;},subscribe:()=>()=>{}},
 	};
-	const host={openView:async opts=>trace.push(opts.kind),closeView:async()=>trace.push('close')};
+	const host={openView:async opts=>{trace.push(opts.kind);themes.push(opts.preferDark);},setPreferDark:async value=>themes.push(value),closeView:async()=>trace.push('close')};
 	const handle=await start(host,{argv:['xfce4-panel'],id:'panel',services,send:(type,payload)=>messages.push({type,payload})});
 	assert.deepEqual(trace,['own:org.xfce.Panel','dock']);
+	assert.deepEqual(themes,[true]);
+	config['/panels/dark-mode']=false;changed();await new Promise(resolve=>setTimeout(resolve,0));
+	assert.deepEqual(themes,[true,false]);
 	assert.equal(messages.find(m=>m.type==='snapshot').payload.config.panels[0].id,1);
 	await handlers.DisplayPreferencesDialog([1,0]);assert.equal(messages.at(-1).type,'open-preferences');
 	assert.deepEqual(await handlers.PluginEvent(['showdesktop-2','show',{signature:'b',value:true}]),[true]);assert.equal(showing,true);

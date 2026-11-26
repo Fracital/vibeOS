@@ -33,8 +33,8 @@ export async function start(host:NativePortHost,context:NativePortContext){
 	};
 	const ensureWorker=async()=>{
 		if(worker)return worker;
-		worker=await createWorker(context);
-		await host.openView({kind:'dock'});
+		worker=await createWorker(context,host.setPreferDark?.bind(host));
+		await host.openView({kind:'dock',preferDark:worker.darkMode});
 		await worker.receive({type:'ready'});
 		return worker;
 	};

@@ -131,7 +131,7 @@ export function createView(context: ViewContext): ViewProgram {
 		dialog.connect('destroy',()=>{preferences=undefined;});presentTransient(dialog);
 	}
 	function pluginMenu(panelId:number,plugin:ConfiguredPlugin|undefined,event:MouseEvent) {
-		const menu=new GtkMenu();
+		const menu=new GtkMenu({'theme-scope':context.themeScope});
 		if(plugin){
 			const title=new GtkMenuItem({label:pluginTitles[plugin.name??'']??plugin.name,visible:true,sensitive:false});
 			menu.append(title);

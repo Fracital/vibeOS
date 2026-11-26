@@ -15,7 +15,7 @@ export function sortDirectoryEntries(entries: { name: string; info: FileInfo }[]
 	const hidden = (e: {name:string;info:FileInfo}) => e.info.hidden || e.name.startsWith('.');
 	return entries.sort((a,b) => Number(b.info.directory)-Number(a.info.directory)
 		|| Number(Boolean(hidden(b)))-Number(Boolean(hidden(a)))
-		|| (reversed ? -1 : 1) * (modified && a.info.mtime !== b.info.mtime ? b.info.mtime-a.info.mtime : a.name.localeCompare(b.name,undefined,{numeric:true})));
+		|| (reversed ? -1 : 1) * (modified && a.info.mtime!==null && b.info.mtime!==null && a.info.mtime !== b.info.mtime ? b.info.mtime-a.info.mtime : a.name.localeCompare(b.name,undefined,{numeric:true})));
 }
 export class DirectoryMenuPlugin {
 	private readonly path: string;

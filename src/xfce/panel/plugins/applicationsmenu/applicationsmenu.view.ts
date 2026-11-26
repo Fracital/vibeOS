@@ -34,7 +34,7 @@ export class ApplicationsMenuView extends GtkToggleButton {
 			if (this.menu.getProperty<boolean>('visible')) return;
 			this.setActiveInternal(true);
 			blockAutohide(true);
-			if(pointer)this.menu.popupAtPointer(pointer);
+			if(pointer)this.menu.popupAtPointer(pointer,this);
 			else this.menu.popupAtWidget(this, options.widgetAnchor, options.menuAnchor);
 		};
 		this.setDefaultHandler('clicked', () => {}, 'first');
