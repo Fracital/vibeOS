@@ -153,7 +153,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	}
 	root.packStart(menubar);root.packStart(toolbar);root.packStart(pane,true,true);
 	context.root.append(root.element);
-	const pathEntry=new ThunarPathEntryView((type,payload)=>context.send(type,payload));
+	const pathEntry=new ThunarPathEntryView((type,payload)=>context.send(type,payload),()=>endTemporaryEntry());
 	const location=pathEntry.entry;
 	const locationBar=new GtkBox({orientation:'horizontal',visible:true,hexpand:true,'margin-start':5,'margin-end':5});
 	const locationItem=new GtkToolItem({visible:true,expand:true});locationItem.add(locationBar);

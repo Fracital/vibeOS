@@ -36,6 +36,7 @@ test('path completion uses guest names, directory-first, hidden prefix, common p
 		const all=await entry.changed('/home/user/',null);
 		assert.deepEqual(all.matches.map(x=>x.name),['Documents','Downloads','Folder','Document.txt']);
 		assert.equal(all.completedText,null);
+		assert.deepEqual(all.matches[0],{name:'Documents',displayName:'Documents',text:'/home/user/Documents/',directory:true,iconUrl:'file:///home/user/Documents'});
 		const docs=await entry.changed('/home/user/doc',null);
 		assert.deepEqual(docs.matches.map(x=>x.name),['Documents','Document.txt']);
 		assert.equal(docs.completedText,'/home/user/Document');
