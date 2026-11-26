@@ -1,5 +1,6 @@
 import type { WindowApplicationIdentity } from './windowIdentity';
 import type {ClientGeometryHints} from './xfwmGeometry';
+import type {ClientPaintHost} from './xfwmClientPaint';
 
 export interface DesktopWindow {
 	element: HTMLElement;
@@ -13,6 +14,8 @@ export interface DesktopWindow {
 	// Width and height are still outer frame dimensions.
 	setSize(width: number, height: number, options?: {initial?: boolean; clientPosition?: {x: number; y: number}}): void;
 	setGeometryHints(hints?: ClientGeometryHints): void;
+	// Explicit opt-in for a complete renderer-owned client snapshot.
+	attachClientPaint(semanticRoot: HTMLElement): ClientPaintHost;
 	focus(): void;
 	minimize(): void;
 	toggleMaximize(): void;
@@ -196,6 +199,10 @@ export interface StompControllerInstance {
 	frames: StompFrame[];
 	wait(): Promise<void>;
 	createFrame(element: HTMLIFrameElement): StompFrame;
+	// the controller's transport (epoxy over wisp): the origin's answer, not a proxied one
+	transport: {
+		request(remote: URL, method: string, body: BodyInit | null, headers: [string, string][], signal?: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> | null; headers: HeadersInit; status: number; statusText: string }>;
+	};
 }
 
 // a tab of the page that hosts the desktop: its live frame element and what it shows. The

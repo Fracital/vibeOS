@@ -16,3 +16,15 @@ the states must be made again whenever any of them is replaced:
 
 src/dom/emulator.ts restores a state only when states.json names the core and
 image it is about to use, and starts the machine from its disk otherwise.
+
+windows95.bin.zst and streamed.json are the Emulator's Windows 95, which
+streams copy.sh's windows95-v3 disk (https://i.copy.sh/windows95-v3/.img),
+saved at its desktop with "Automatically adjust clock for daylight saving
+changes" turned off, so a restore shows no "New clock settings" box. The
+state holds the guest's memory and the disk blocks it wrote, which are
+Microsoft Windows 95 as copy.sh distributes it. It is made by
+
+  node tooling/make-v86-windows95-state.mjs
+
+whenever the core, the BIOS files or the disk URL change; streamed.json
+records them, and src/dom/emulator.ts boots Windows 95 cold when they differ.

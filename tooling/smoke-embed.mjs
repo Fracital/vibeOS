@@ -14,6 +14,7 @@
 // Vite's library build, which the repository has. VIBEOS_SCREENSHOT_DIR (default the OS temp
 // dir's vibeos-smoke-shots) gets embed-*.png.
 import assert from 'node:assert/strict';
+import { buildCommits } from './build-commits.mjs';
 import { spawn } from 'node:child_process';
 import { createReadStream, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises';
@@ -99,7 +100,7 @@ async function bundle() {
 			target: 'es2022',
 			minify: true,
 			outdir: out,
-			define: { __VIBEOS_EMBED__: 'true' },
+			define: { __VIBEOS_EMBED__: 'true', __VIBEOS_COMMITS__: JSON.stringify(buildCommits(repo)) },
 			tsconfigRaw: {},
 			plugins: [rebased],
 			logLevel: 'warning',
@@ -113,7 +114,7 @@ async function bundle() {
 			publicDir: false,
 			logLevel: 'error',
 			mode: 'production',
-			define: { __VIBEOS_EMBED__: 'true' },
+			define: { __VIBEOS_EMBED__: 'true', __VIBEOS_COMMITS__: JSON.stringify(buildCommits(repo)) },
 			build: {
 				outDir: out,
 				emptyOutDir: true,

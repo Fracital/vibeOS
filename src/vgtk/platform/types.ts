@@ -30,6 +30,12 @@ export interface GuestStatFs {
 export interface ExclusiveCreateOptions {exclusive:true;mode?:number;bytes?:Uint8Array}
 export interface CopyOptions {overwrite:false;mode?:number;noFollowSource?:boolean}
 export interface RenameOptions {overwrite:false}
+export interface FileClipboardService {
+	get():Promise<{paths:string[];cut:boolean;revision:number|string}|null>;
+	set(paths:readonly string[],cut:boolean):Promise<void>;
+	subscribe(callback:()=>void):Unsubscribe;
+	clearIfOwned(revision:number|string):Promise<void>;
+}
 export interface FileSystem {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;

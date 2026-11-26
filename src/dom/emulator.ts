@@ -4,6 +4,9 @@
 import './emulator.css';
 import type { BrowserHost, DesktopAPI, DesktopWindow } from './types';
 import { assetUrl } from './types';
+import { stompFetch } from './browser';
+import { createGtkMenubar } from './gtkMenubar';
+import type { GtkMenuRow } from './gtkMenubar';
 import { pinnedFile, v86Core, v86Images } from './v86files';
 import type { HostFetch } from './v86files';
 
@@ -52,11 +55,6 @@ interface V86Instance {
 }
 
 type V86Constructor = new (options: V86Options) => V86Instance;
-type CurlTransport = {
-	load_wasm(path: string): Promise<void>;
-	set_websocket(url: string): void;
-	fetch(url: string, options?: RequestInit): Promise<Response>;
-};
 
 // a state image (scripts/v86/states/, made by tooling/make-v86-states.mjs): a local machine saved
 // at its prompt or desktop, with its disk, and the memory words that hold the guest's clock
@@ -76,6 +74,10 @@ type StateManifest = {
 	options: { memory_size: number; vga_memory_size: number };
 	machines: Record<string, MachineState>;
 };
+// a streamed machine's state (scripts/v86/states/streamed.json, made by
+// tooling/make-v86-windows95-state.mjs): only the blocks the guest wrote, over the disk at URL
+type StreamedState = { file: string; integrity: string; url: string; size: number; savedAt: number };
+type StreamedManifest = Omit<StateManifest, 'machines'> & { machines: Record<string, StreamedState> };
 
 const v86Base = (): string => assetUrl('/scripts/v86/');
 const memorySize = 64 * 1024 * 1024;
@@ -92,7 +94,9 @@ const profiles: Record<string, Profile> = {
 	linux3: { name: 'Linux 3', category: 'Systems', cdrom: { image: 'linux3.iso', size: 8638464 } },
 	msdos622: { name: 'MS-DOS 6.22', category: 'Online', streamed: true, hda: { url: remote('msdos622/.img'), size: 67108864, async: true, fixed_chunk_size: 262144, use_parts: true } },
 	windows31: { name: 'Windows 3.1', category: 'Online', streamed: true, hda: { url: remote('win31.img'), size: 34463744, async: false } },
-	windows95: { name: 'Windows 95', category: 'Online', streamed: true, hda: { url: remote('windows95-v3/.img'), size: 471859200, async: true, fixed_chunk_size: 262144, use_parts: true } },
+	// opens from a state saved with "Automatically adjust clock for daylight saving changes" off
+	// (streamedState): a cold boot after a changeover stops at a "New clock settings" box
+	windows95: { name: 'Windows 95', category: 'Online', streamed: true, preserve_mac_from_state_image: true, hda: { url: remote('windows95-v3/.img'), size: 471859200, async: true, fixed_chunk_size: 262144, use_parts: true } },
 	windows98: { name: 'Windows 98', category: 'Online', streamed: true, preserve_mac_from_state_image: true, memory_size: 128 * 1024 * 1024, hda: { url: remote('windows98/.img'), size: 314572800, async: true, fixed_chunk_size: 262144, use_parts: true }, initial_state: { url: remote('windows98_state-v2.bin.zst') } },
 	windows2000: { name: 'Windows 2000', category: 'Online', streamed: true, preserve_mac_from_state_image: true, memory_size: 512 * 1024 * 1024, hda: { url: remote('windows2k-v2/.img'), size: 2147483648, async: true, fixed_chunk_size: 262144, use_parts: true }, initial_state: { url: remote('windows2k_state-v4.bin.zst') } },
 	floppybird: { name: 'Floppy Bird', category: 'Games', fda: { image: 'floppybird.img', size: 1474560 } },
@@ -107,8 +111,6 @@ const profiles: Record<string, Profile> = {
 
 let active: { window: DesktopWindow; load(profile: string): void } | null = null;
 let v86ScriptPromise: Promise<void> | null = null;
-let curlScriptPromise: Promise<void> | null = null;
-let curlPromise: Promise<CurlTransport> | null = null;
 let relayInstalled = false;
 
 const quietAudio = new WeakSet<AudioContext>();
@@ -125,10 +127,6 @@ export const setEmulatorHost = (host: BrowserHost): void => {
 
 function getV86(): V86Constructor | undefined {
 	return (window as Window & { V86?: V86Constructor }).V86;
-}
-
-function getCurl(): CurlTransport | undefined {
-	return (window as Window & { libcurl?: CurlTransport }).libcurl;
 }
 
 function appendScript(url: string): Promise<void> {
@@ -165,7 +163,8 @@ async function ensureV86(): Promise<V86Constructor> {
 	return constructor;
 }
 
-// what fetches a streamed disk: the host's proxy, else libcurl over the public relay
+// what fetches a streamed disk or state: the host's proxy, else the transport of the page's Stomp
+// controller (the one vibeBrowser's tabs use)
 async function remoteFetch(): Promise<(url: string, init: RequestInit) => Promise<Response>> {
 	const network = hostNetwork;
 	if (network) {
@@ -175,8 +174,12 @@ async function remoteFetch(): Promise<(url: string, init: RequestInit) => Promis
 			signal: init.signal ?? undefined,
 		});
 	}
-	const curl = await ensureCurl();
-	return (url, init) => curl.fetch(url, init);
+	return (url, init) => stompFetch(url, {
+		method: init.method,
+		headers: init.headers as Record<string, string> | undefined,
+		body: init.body,
+		signal: init.signal ?? undefined,
+	});
 }
 
 // the core, BIOS and image options of a launch: the site's own files, or the pinned ones
@@ -241,6 +244,41 @@ async function machineState(key: string, item: Profile): Promise<{ entry: Machin
 	}
 }
 
+// the saved state of a streamed machine, when one was made with this core over this disk; null
+// (start it cold) otherwise. Like the local states, it is not pinned, so the embedded desktop
+// starts it cold
+let streamedManifest: Promise<StreamedManifest | null> | null = null;
+async function streamedState(key: string, item: Profile): Promise<ArrayBuffer | null> {
+	if (hostNetwork || !item.streamed) return null;
+	streamedManifest ??= fetch(`${v86Base()}states/streamed.json`)
+		.then((response) => (response.ok ? (response.json() as Promise<StreamedManifest>) : null))
+		.catch(() => null);
+	const manifest = await streamedManifest;
+	const entry = manifest?.machines[key];
+	if (!manifest || !entry) return null;
+	const matches =
+		manifest.core['libv86.js'] === v86Core.script.sha256 &&
+		manifest.core['v86.wasm'] === v86Core.wasm.sha256 &&
+		manifest.core['seabios.bin'] === v86Core.bios.sha256 &&
+		manifest.core['vgabios.bin'] === v86Core.vgaBios.sha256 &&
+		manifest.options.memory_size === (item.memory_size ?? memorySize) &&
+		manifest.options.vga_memory_size === vgaMemorySize &&
+		item.hda?.url === entry.url &&
+		item.hda.size === entry.size;
+	if (!matches) {
+		console.warn(`v86: the saved state of ${item.name} was made with other files, starting it cold`);
+		return null;
+	}
+	try {
+		const response = await fetch(`${v86Base()}states/${entry.file}`, { integrity: entry.integrity });
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		return await response.arrayBuffer();
+	} catch (error) {
+		console.warn(`v86: cannot fetch the saved state of ${item.name}, starting it cold`, error);
+		return null;
+	}
+}
+
 // a restored guest still has the clock of the moment its state was saved: move its clock words
 // forward by the state's age, and give a DOS its BIOS tick count (the time of day, UTC like the
 // real time clock v86 emulates). The real time clock itself catches up by itself
@@ -269,28 +307,6 @@ const guestRelay = (): string | undefined => {
 	const relay = hostNetwork ? hostRelay : wispEndpoint;
 	return relay && /^wss?:/i.test(relay) ? relay.replace(/^wss:/i, 'wisps:').replace(/^ws:/i, 'wisp:') : undefined;
 };
-
-async function ensureCurl(): Promise<CurlTransport> {
-	if (curlPromise) return curlPromise;
-	curlPromise = (async () => {
-		if (!getCurl()) {
-			curlScriptPromise ??= appendScript(assetUrl('/scripts/net/libcurl.js')).catch((error: unknown) => {
-				curlScriptPromise = null;
-				throw error;
-			});
-			await curlScriptPromise;
-		}
-		const curl = getCurl();
-		if (!curl) throw new Error('libcurl transport is missing');
-		await curl.load_wasm(assetUrl('/scripts/net/libcurl.wasm'));
-		curl.set_websocket(wispEndpoint);
-		return curl;
-	})().catch((error: unknown) => {
-		curlPromise = null;
-		throw error;
-	});
-	return curlPromise;
-}
 
 function installCopyShRelay(): void {
 	if (relayInstalled) return;
@@ -425,83 +441,49 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 		render: (win) => {
 			const root = document.createElement('div');
 			root.className = 'vibe-emulator';
-				const statusIcon = document.createElement('img');
-				statusIcon.className = 'vibe-emulator-player-status';
-				statusIcon.src = assetUrl('/tango/actions/24/player_play.png');
-				statusIcon.alt = '';
-				statusIcon.setAttribute('aria-hidden', 'true');
-				win.element.querySelector('.vo-titlebar')?.append(statusIcon);
-				win.controls.querySelector<HTMLElement>('.vo-window-minimize')?.style.setProperty('display', 'none');
-				win.controls.querySelector<HTMLElement>('.vo-window-maximize')?.style.setProperty('display', 'none');
-			const toolbar = document.createElement('div');
-			toolbar.className = 'vibe-emulator-toolbar';
-			const selector = document.createElement('select');
-			selector.className = 'vibe-emulator-profile';
-			selector.setAttribute('aria-label', 'Operating system or game');
-			for (const category of ['Systems', 'Online', 'Games'] as const) {
-				const group = document.createElement('optgroup');
-				group.label = category;
-				for (const [key, item] of Object.entries(profiles)) {
-					if (item.category !== category) continue;
-					const option = document.createElement('option');
-					option.value = key;
-					option.textContent = item.name;
-					group.appendChild(option);
-				}
-				selector.appendChild(group);
-			}
-			selector.value = initial;
-			const run = labeledButton('Run');
-			const pause = labeledButton('Pause');
-			const reboot = labeledButton('Reboot');
-			const lock = labeledButton('Lock cursor');
-			const save = labeledButton('Save state');
-			const load = labeledButton('Load state');
-				const saveFile = labeledButton('Save File');
-				const loadFile = labeledButton('Load File');
-				const keyboard = labeledButton('Keyboard Input...');
+			// xfwm4 lays out no maximize button for a window that cannot be resized (frame.c
+			// frameButtonOffset skips 'M' unless CLIENT_CAN_MAXIMIZE_WINDOW, which needs
+			// XFWM_FLAG_IS_RESIZABLE, cleared in client.c when min size equals max size), and
+			// keeps minimize; the Emulator sizes itself to the guest screen
+			win.controls.querySelector<HTMLElement>('.vo-window-maximize')?.style.setProperty('display', 'none');
+			// the running profile: the checked radio item of the Systems, Online and Games menus
+			let current = initial;
+			let savedState: ArrayBuffer | null = null;
 			const stateFile = document.createElement('input');
 			stateFile.type = 'file';
 			stateFile.accept = '.bin,application/octet-stream';
 			stateFile.hidden = true;
-				selector.hidden = true;
-				const menus: HTMLDetailsElement[] = [];
-				const createMenu = (name: string, actions: HTMLButtonElement[]): HTMLDetailsElement => {
-					const menu = document.createElement('details');
-					menu.className = 'vibe-emulator-menu';
-					const summary = document.createElement('summary');
-					summary.textContent = name;
-					const popup = document.createElement('div');
-					popup.className = 'vibe-emulator-menu-popup';
-					for(const action of actions){
-						action.classList.add('vibe-emulator-menu-item');
-						action.addEventListener('click', () => {menu.open = false;});
-						popup.append(action);
-					}
-					menu.append(summary, popup);
-					menu.addEventListener('toggle', () => {
-						if(menu.open)for(const other of menus)if(other !== menu)other.open = false;
-					});
-					menus.push(menu);
-					return menu;
-				};
-				const profileMenu = (category: Profile['category']): HTMLDetailsElement => {
-					const entries = Object.entries(profiles).filter(([, item]) => item.category === category);
-					return createMenu(category, entries.map(([key, item]) => {
-						const action = labeledButton(item.name);
-						action.addEventListener('click', () => loadProfile(key));
-						return action;
-					}));
-				};
-				toolbar.append(
-					selector,
-					createMenu('VM', [run, pause, reboot, lock, keyboard]),
-					createMenu('State', [save, load, saveFile, loadFile]),
-					profileMenu('Systems'),
-					profileMenu('Online'),
-					profileMenu('Games'),
-					stateFile,
-				);
+			const icon = (name: string): { icon: string; icon2x: string } => ({ icon: assetUrl(`/tango/actions/16/${name}.png`), icon2x: assetUrl(`/tango/actions/32/${name}.png`) });
+			const profileRows = (category: Profile['category']): GtkMenuRow[] =>
+				Object.entries(profiles)
+					.filter(([, item]) => item.category === category)
+					.map(([key, item]) => ({ label: item.name.replaceAll('_', '__'), kind: 'radio' as const, checked: key === current, activate: () => loadProfile(key) }));
+			// a GTK application's menubar: the machine's actions, its state, what is shown, and the
+			// systems to run, built when a menu opens so sensitivity and checks follow the machine
+			const menubar = createGtkMenubar([
+				{ label: '_Machine', rows: () => [
+					{ label: '_Run', ...icon('media-playback-start'), sensitive: !instance?.is_running(), activate: () => runMachine() },
+					{ label: '_Pause', ...icon('media-playback-pause'), sensitive: !!instance?.is_running(), activate: () => instance?.stop() },
+					{ label: 'Re_boot', ...icon('view-refresh'), sensitive: !!instance, activate: () => instance?.restart() },
+					'separator',
+					{ label: 'Send Ctrl+Alt+_Delete', sensitive: !!instance, activate: () => sendCtrlAltDel() },
+					{ label: '_Lock Cursor', sensitive: !!instance, activate: () => lockCursor() },
+				] },
+				{ label: '_State', rows: () => [
+					{ label: '_Save State', ...icon('document-save'), sensitive: !!instance, activate: () => void saveState() },
+					{ label: '_Restore State', sensitive: !!instance && !!savedState, activate: () => void restoreState() },
+					'separator',
+					{ label: 'Save to _File...', ...icon('document-save-as'), sensitive: !!instance, activate: () => void saveStateFile() },
+					{ label: '_Load from File...', ...icon('document-open'), sensitive: !!instance, activate: () => stateFile.click() },
+				] },
+				{ label: '_View', rows: () => [
+					{ label: '_Keyboard Input', kind: 'check', checked: root.classList.contains('vibe-emulator-keyboard-open'), activate: () => root.classList.toggle('vibe-emulator-keyboard-open') },
+				] },
+				{ label: 'S_ystems', rows: () => profileRows('Systems') },
+				{ label: '_Online', rows: () => profileRows('Online') },
+				{ label: '_Games', rows: () => profileRows('Games') },
+			], { label: 'Emulator', onClose: () => enableKeys() });
+			menubar.element.classList.add('vibe-emulator-menubar');
 			const viewport = document.createElement('div');
 			viewport.className = 'vibe-emulator-viewport';
 			const screen = document.createElement('div');
@@ -509,11 +491,9 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			screen.tabIndex = 0;
 			screen.setAttribute('aria-label', 'Emulator display. Click to type into the guest.');
 			viewport.appendChild(screen);
-			const footer = document.createElement('div');
-			footer.className = 'vibe-emulator-footer';
-			const status = document.createElement('span');
-			status.className = 'vibe-emulator-status';
-			status.setAttribute('role', 'status');
+			// View > Keyboard Input: text and keys the browser cannot type into the guest
+			const keybar = document.createElement('div');
+			keybar.className = 'vibe-emulator-keybar';
 			const keyText = document.createElement('input');
 			keyText.type = 'text';
 			keyText.className = 'vibe-emulator-text';
@@ -521,21 +501,42 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			keyText.setAttribute('aria-label', 'Text to send to emulator');
 			const send = labeledButton('Send');
 			const ctrlAltDel = labeledButton('Ctrl+Alt+Del');
-				footer.append(keyText, send, ctrlAltDel);
-				toolbar.append(status);
-			root.append(toolbar, viewport, footer);
+			keybar.append(keyText, send, ctrlAltDel);
+			// GtkStatusbar: what the machine is doing
+			const statusbar = document.createElement('div');
+			statusbar.className = 'vibe-emulator-statusbar';
+			const status = document.createElement('span');
+			status.className = 'vibe-emulator-status';
+			status.setAttribute('role', 'status');
+			statusbar.append(status);
+			root.append(menubar.element, viewport, keybar, statusbar, stateFile);
 			win.content.appendChild(root);
 
 			let instance: V86Instance | null = null;
 			let closed = false;
 			let generation = 0;
 			let operation = Promise.resolve();
-				const tell = (text: string) => {
-					if(closed)return;
-					status.textContent = text;
-					statusIcon.src = text.startsWith('Running ') || instance?.is_running() ?
-						assetUrl('/tango/actions/24/player_pause.png') : assetUrl('/tango/actions/24/player_play.png');
-				};
+			// the statusbar holds the machine's state (Running X, X paused, a load or start
+			// failure); the result of an action shows over it for 4 s and then gives way to it,
+			// as an application pops the message it pushed on a GtkStatusbar
+			let state = '';
+			let noteTimer = 0;
+			const tell = (text: string) => {
+				if (closed) return;
+				window.clearTimeout(noteTimer);
+				noteTimer = 0;
+				state = text;
+				status.textContent = text;
+			};
+			const note = (text: string) => {
+				if (closed) return;
+				window.clearTimeout(noteTimer);
+				status.textContent = text;
+				noteTimer = window.setTimeout(() => {
+					noteTimer = 0;
+					if (!closed) status.textContent = state;
+				}, 4000);
+			};
 			const enableKeys = () => {
 				if (instance) instance.keyboard_set_status(document.activeElement === screen && instance.is_running());
 			};
@@ -554,16 +555,23 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 					const sw = canvas.width || 640;
 					const sh = canvas.height || 400;
 					const maxW = Math.max(1, window.innerWidth - 20);
-					const maxH = Math.max(1, window.innerHeight - 26 - 30 - 25 - 20);
+					// the menubar and statusbar as the GTK theme lays them out (52 px for Adwaita and
+					// for Arc at 1x), so a 640x400 text screen stays 1:1 under every theme
+					const bars = menubar.element.offsetHeight + statusbar.offsetHeight;
+					const maxH = Math.max(1, window.innerHeight - 26 - 30 - bars - 20);
 					const scale = Math.min(sw <= 400 && sh <= 300 ? 2 : 1, maxW / sw, maxH / sh);
 					const drawW = Math.max(1, Math.round(sw * scale));
 					const drawH = Math.max(1, Math.round(sh * scale));
-					win.setSize(Math.max(640, drawW), drawH + 25 + 10 + 20);
+					win.setSize(Math.max(640, drawW), drawH + bars + 10 + 20);
 				};
 				const screenObserver = new MutationObserver(resizeToScreen);
 				screenObserver.observe(screen, {attributes: true, attributeFilter: ['width', 'height'], childList: true, subtree: true});
 				const onViewportResize = () => resizeToScreen();
 				window.addEventListener('resize', onViewportResize);
+				// a theme, font or DPI change resizes the bars, and the window follows
+				const barsObserver = new ResizeObserver(() => resizeToScreen());
+				barsObserver.observe(menubar.element);
+				barsObserver.observe(statusbar);
 			// v86 builds a machine asynchronously: its wasm core first (until then
 			// destroy () throws a TypeError on the missing core), then the devices
 			// and disks, then emulator-loaded, and with autostart it runs. A machine
@@ -585,7 +593,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			const loadProfile = (selected: string, cold = false) => {
 				const item = profiles[selected];
 				if (!item) return;
-				selector.value = selected;
+				current = selected;
 				const sequence = ++generation;
 				operation = operation.catch(() => {}).then(async () => {
 					await destroy();
@@ -598,7 +606,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							installCopyShRelay();
 						}
 						if (hostNetwork) tell(`Fetching the emulator for ${item.name}...`);
-						const [Constructor, files, state] = await Promise.all([ensureV86(), machineFiles(item), cold ? null : machineState(selected, item)]);
+						const [Constructor, files, state, streamed] = await Promise.all([ensureV86(), machineFiles(item), cold ? null : machineState(selected, item), cold ? null : streamedState(selected, item)]);
 						if (closed || sequence !== generation) return;
 						resetScreen();
 							resizeToScreen();
@@ -617,7 +625,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							memory_size: memorySize,
 							vga_memory_size: vgaMemorySize,
 							...(relay && { network_relay_url: relay }),
-							autostart: !state,
+							autostart: !state && !streamed,
 							...(!item.streamed && { preserve_mac_from_state_image: true }),
 							...options,
 						});
@@ -628,8 +636,10 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 							// a core that never instantiated sends neither event
 							setTimeout(resolve, 60000);
 						}));
-						if (state) {
-							let data: ArrayBuffer | null = state.data;
+						// a streamed machine's state holds the blocks its guest wrote and keeps
+						// the streamed disk under them
+						if (state || streamed) {
+							let data: ArrayBuffer | null = state?.data ?? streamed;
 							vm.add_listener('emulator-loaded', () => {
 								const saved = data;
 								data = null;
@@ -637,7 +647,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 								void (async () => {
 									try {
 										await vm.restore_state(saved);
-										correctClock(vm, state.entry);
+										if (state) correctClock(vm, state.entry);
 										vm.run();
 									} catch (error) {
 										console.warn(`v86: the saved state of ${item.name} did not load, starting it cold`, error);
@@ -667,48 +677,45 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 						vm.add_listener('download-error', (event) => { if (generation === sequence) tell(`Failed to download ${event.file_name ?? 'disk'}`); });
 						vm.add_listener('emulator-ready', () => { if (generation === sequence) tell(`${item.name} ready`); });
 						vm.add_listener('emulator-started', () => { if (generation === sequence) tell(`Running ${item.name}`); });
-						vm.add_listener('emulator-stopped', () => { if (generation === sequence) tell(`${item.name} stopped`); });
+						vm.add_listener('emulator-stopped', () => { if (generation === sequence) tell(`${item.name} paused`); });
 					} catch (error) {
 						if (generation === sequence && !closed) tell(`Cannot start ${item.name}: ${String(error instanceof Error ? error.message : error)}`);
 					}
 				});
 			};
 			active = { window: win, load: loadProfile };
-			selector.addEventListener('change', () => loadProfile(selector.value));
-			run.addEventListener('click', () => { if (instance) instance.run(); else loadProfile(selector.value); });
-			pause.addEventListener('click', () => { if (instance) instance.stop(); });
-			reboot.addEventListener('click', () => { if (instance) instance.restart(); });
-			lock.addEventListener('click', () => { if (instance) { instance.mouse_set_status(true); void instance.lock_mouse(); } });
+			const runMachine = () => { if (instance) instance.run(); else loadProfile(current); };
+			const lockCursor = () => { if (instance) { instance.mouse_set_status(true); void instance.lock_mouse(); } };
 			screen.addEventListener('pointerdown', () => { screen.focus(); enableKeys(); });
 			screen.addEventListener('focus', enableKeys);
 			screen.addEventListener('blur', () => { if (instance) instance.keyboard_set_status(false); });
 			const sendText = async () => {
 				if (!instance || !keyText.value) return;
-				try { await instance.keyboard_send_text(keyText.value); keyText.value = ''; } catch (error) { tell(`Keyboard input failed: ${String(error)}`); }
+				try { await instance.keyboard_send_text(keyText.value); keyText.value = ''; } catch (error) { note(`Keyboard input failed: ${String(error)}`); }
 			};
 			send.addEventListener('click', () => void sendText());
 			keyText.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); void sendText(); } });
-			ctrlAltDel.addEventListener('click', () => {
+			const sendCtrlAltDel = () => {
 				if (instance) void instance.keyboard_send_scancodes([0x1d, 0x38, 0x53, 0xd3, 0xb8, 0x9d]);
-			});
-			let savedState: ArrayBuffer | null = null;
-			save.addEventListener('click', async () => {
+			};
+			ctrlAltDel.addEventListener('click', sendCtrlAltDel);
+			const saveState = async () => {
 				if(!instance)return;
 				try{
 					savedState = await instance.save_state();
-					tell('Saved state (' + Math.round(savedState.byteLength / 1024) + ' KB)');
-				}catch(error){tell('Save failed: ' + String(error));}
-			});
-			load.addEventListener('click', async () => {
-				if(!instance || !savedState){tell('Nothing saved yet');return;}
+					note('Saved state (' + Math.round(savedState.byteLength / 1024) + ' KB)');
+				}catch(error){note('Save failed: ' + String(error));}
+			};
+			const restoreState = async () => {
+				if(!instance || !savedState){note('Nothing saved yet');return;}
 				try{
 					await instance.stop();
 					await instance.restore_state(savedState);
 					instance.run();
-					tell('State restored');
-				}catch(error){tell('Restore failed: ' + String(error));}
-			});
-			saveFile.addEventListener('click', async () => {
+					note('State restored');
+				}catch(error){note('Restore failed: ' + String(error));}
+			};
+			const saveStateFile = async () => {
 				if (!instance) return;
 				try {
 					const data = await instance.save_state();
@@ -716,14 +723,12 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 					const objectURL = URL.createObjectURL(new Blob([data]));
 					const anchor = document.createElement('a');
 					anchor.href = objectURL;
-					anchor.download = `${selector.value}.v86state.bin`;
+					anchor.download = `${current}.v86state.bin`;
 					anchor.click();
 					URL.revokeObjectURL(objectURL);
-					tell('State saved');
-				} catch (error) { tell(`Save failed: ${String(error)}`); }
-			});
-			loadFile.addEventListener('click', () => stateFile.click());
-			keyboard.addEventListener('click', () => root.classList.toggle('vibe-emulator-keyboard-open'));
+					note('State saved');
+				} catch (error) { note(`Save failed: ${String(error)}`); }
+			};
 			stateFile.addEventListener('change', async () => {
 					const file = stateFile.files?.[0];
 					stateFile.value = '';
@@ -735,15 +740,18 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 						await vm.stop();
 						await vm.restore_state(data);
 						vm.run();
-						tell('State restored');
-					} catch (error) { tell(`Restore failed: ${String(error)}`); }
+						note('State restored');
+					} catch (error) { note(`Restore failed: ${String(error)}`); }
 			});
 			resetScreen();
 			resizeToScreen();
 			loadProfile(initial);
 			return () => {
 				closed = true;
+				window.clearTimeout(noteTimer);
 				screenObserver.disconnect();
+				barsObserver.disconnect();
+				menubar.dispose();
 				window.removeEventListener('resize', onViewportResize);
 				generation++;
 				if (active?.window === win) active = null;
