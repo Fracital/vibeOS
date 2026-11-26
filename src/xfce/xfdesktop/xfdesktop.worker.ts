@@ -17,7 +17,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore } from './icon-position-store.ts';
-import { buildTransferFileLists, fileIsExecutable, fileUri, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, fileIsExecutable, fileUri, localFilePath, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -528,12 +528,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		const files = this.selectedFiles(intent.ids);
 		const sources = files.filter(icon => icon.kind === 'regular').map(icon => icon.path);
 		const external = intent.uris.flatMap(uri => {
-			try {
-				const url = new URL(uri);
-				if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost')) return [];
-				const path = decodeURIComponent(url.pathname);
-				return path.includes('\0') ? [] : [path];
-			} catch { return []; }
+			const path = localFilePath(uri);
+			return path === undefined ? [] : [path];
 		});
 		if (target?.path === 'trash:///') {
 			await this.fileUtils.trashFiles(sources.length ? sources : external, intent.time);

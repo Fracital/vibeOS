@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 49
-- Not done (in scope): 939
+- Done: 51
+- Not done (in scope): 937
 - Not done (excluded by build/plan): 67
 
 ## Real-session gates
@@ -662,10 +662,10 @@ No switch may suppress the wasm program before the real gates pass.
 | 153 | `xfdesktop_file_utils_format_time_for_display` | done | file-utils.ts: formatTimeForDisplay (C.UTF-8 guest) |
 | 204 | `xfdesktop_file_utils_query_key_file` | not done | queryKeyFile read-only name/icon/comment lookup; full GLib parser and comment retention pending |
 | 242 | `xfdesktop_file_utils_get_display_name` | not done | getDisplayName MIME + localized Name lookup; real GIO display name and UTF-8 edge cases pending |
-| 302 | `xfdesktop_file_utils_next_new_file_name` | not done |  |
-| 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | not done |  |
-| 351 | `xfdesktop_file_utils_file_list_from_string` | not done |  |
-| 368 | `xfdesktop_file_utils_file_list_to_string` | not done |  |
+| 302 | `xfdesktop_file_utils_next_new_file_name` | done | file-utils.ts: nextNewFileName |
+| 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | done | file-utils.ts: fileIconListToFileList |
+| 351 | `xfdesktop_file_utils_file_list_from_string` | not done | fileListFromString: local paths, GLib extraction; other GIO backends unverified |
+| 368 | `xfdesktop_file_utils_file_list_to_string` | not done | fileListToString: parse names for local files; other GIO backends unverified |
 | 393 | `xfdesktop_file_utils_file_list_to_uri_array` | done | file-utils.ts: fileListToUriArray |
 | 410 | `xfdesktop_file_utils_file_list_free` | not done |  |
 | 420 | `xfdesktop_file_utils_get_fallback_icon` | not done |  |

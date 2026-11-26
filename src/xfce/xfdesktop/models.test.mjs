@@ -167,7 +167,7 @@ test('position configs match monitor ID, then unique size, then exact geometry',
 	assert.deepEqual(configs.addMonitor(ambiguous, PositionLevel.Primary), { config: null, candidates: [a, b] });
 });
 
-import { XfdesktopFileUtils, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
+import { XfdesktopFileUtils, buildTransferFileLists, fileIsExecutable, fileListFromString, fileListToString, fileIconListToFileList, localFilePath, fileListToUriArray, isDesktopFile, nextNewFileName } from './file-utils.ts';
 
 test('file names, MIME checks and transfer lists preserve upstream behavior', async () => {
 	assert.equal(isDesktopFile({ name: 'a.desktop', mimeType: 'application/x-desktop' }), true);
@@ -177,7 +177,7 @@ test('file names, MIME checks and transfer lists preserve upstream behavior', as
 	assert.equal(await nextNewFileName('/d/a.tar.gz', async (file) => ['/d/a.tar.gz', '/d/a.tar 1.gz'].includes(file)), '/d/a.tar 2.gz');
 	assert.equal(await nextNewFileName('/d/.hidden', async (file) => file === '/d/.hidden'), '/d/.hidden 1');
 	assert.deepEqual(fileListToUriArray(['/Desktop/a b#?.txt', 'trash:///']), ['file:///Desktop/a%20b%23%3F.txt', 'trash:///']);
-	assert.deepEqual(fileListFromString('# comment\r\nfile:///a\r\n\r\nfile:///b'), ['file:///a', 'file:///b']);
+	assert.deepEqual(fileListFromString('# comment\r\nfile:///a\r\n\r\nfile:///b'), ['/a', '/b']);
 	assert.deepEqual(buildTransferFileLists('copy', ['/d/a', null, '/d/b'], '/target'), { sourceFiles: ['/d/a', '/d/b'], destFiles: ['/target/a', '/target/b'] });
 	assert.deepEqual(buildTransferFileLists('move', ['/d/a', '/d/b'], '/target'), { sourceFiles: ['/d/a', '/d/b'], destFiles: ['/target'] });
 });
@@ -736,4 +736,14 @@ test('desktop name lookup follows GLib key file errors, locale fallbacks and lit
 	assert.equal(await getDisplayName('/a.desktop', info, async()=>bytes, 'fr_CA'), 'Français');
 	assert.equal(await getDisplayName('/a.desktop', info, async()=>encoder.encode('Name=x'), 'C'), 'a');
 	assert.equal(await getDisplayName('/a.desktop', {...info,mimeType:'text/plain'}, async()=>bytes, 'fr'), 'a');
+});
+
+test('URI list extraction and local file parse names follow GLib/GIO vectors', () => {
+	assert.deepEqual(fileListFromString(' # indented\n# comment\r\n file:///a \t\r\nfile:///b\rfile:///c\nfoo\n\t\nfile:///a%20b\n'), ['# indented','/a','/b','foo','/a b']);
+	assert.equal(localFilePath('file:///a%2Fb'), undefined);
+	assert.equal(localFilePath('file:///a%FF'), undefined);
+	assert.equal(localFilePath('file://localhost/a%20b'), '/a b');
+	assert.equal(localFilePath('file:///a/../b'), '/b');
+	assert.equal(fileListToString(['file:///a%20b','trash:///abc%20def'], 'copy\n', true), 'copy\n/a b\ntrash:///abc%20def');
+	assert.deepEqual(fileIconListToFileList([{path:'/a'},{path:null},{path:''},{path:'trash:///'}]), ['/a','trash:///']);
 });

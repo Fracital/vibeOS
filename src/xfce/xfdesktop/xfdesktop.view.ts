@@ -13,7 +13,7 @@ import { IconSelection } from './icon-selection.ts';
 import { XfdesktopIconLabel } from './icon-label.ts';
 import { defaultIconCellStyle, rectangleContains, rectangleIntersects } from './icon-label-geometry.ts';
 import { desktopRootMenu, fileContextMenu } from './menu.ts';
-import { fileListToUriArray } from './file-utils.ts';
+import { fileIconListToFileList, fileListFromString, fileListToUriArray } from './file-utils.ts';
 import { checkFilename } from './filename-input.ts';
 
 const INTERNAL_DND = 'application/x-vibeos-xfdesktop-icon-list';
@@ -359,7 +359,7 @@ class XfdesktopMonitorView {
 		const ids = [cell.icon.id, ...selected.filter(icon => icon.id !== cell.icon.id).map(icon => icon.id)];
 		event.dataTransfer.effectAllowed = 'all';
 		event.dataTransfer.setData(INTERNAL_DND, JSON.stringify(ids));
-		const uris = fileListToUriArray(selected.filter(icon => icon.path).map(icon => icon.path));
+		const uris = fileListToUriArray(fileIconListToFileList(selected));
 		if (uris.length) event.dataTransfer.setData('text/uri-list', uris.join('\r\n'));
 		this.drag = true;
 		this.updateSelection();
@@ -400,7 +400,7 @@ class XfdesktopMonitorView {
 		} catch {
 			// External file drags carry URIs, not internal view IDs.
 		}
-		const uris = event.dataTransfer.getData('text/uri-list').split(/\r?\n/).filter(line => line.startsWith('file://'));
+		const uris = fileListFromString(event.dataTransfer.getData('text/uri-list')).filter(path => path.startsWith('/')).map(path => fileListToUriArray([path])[0]);
 		if (!ids.length && !uris.length) return;
 		const target = this.cellFromTarget(event.target, event);
 		const slot = this.slot(event.clientX, event.clientY);

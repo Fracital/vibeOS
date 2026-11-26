@@ -163,12 +163,37 @@ export async function nextNewFileName(
 	}
 }
 
+export function fileIconListToFileList(icons: readonly { path: string | null }[]): string[] {
+	return icons.flatMap(icon => icon.path ? [icon.path] : []);
+}
+
+// GIO only treats local file:// URIs with a valid decoded path as local
+// files. Encoded slashes and invalid UTF-8 remain opaque URIs.
+export function localFilePath(uri: string): string | undefined {
+	const local = /^file:\/\/(?:localhost)?(\/[^?#]*)$/i.exec(uri);
+	if (!local || /%2f|%00/i.test(local[1])) return undefined;
+	try {
+		const components: string[] = [];
+		for (const part of decodeURIComponent(local[1]).split('/')) {
+			if (part === '..') components.pop();
+			else if (part && part !== '.') components.push(part);
+		}
+		return '/' + components.join('/');
+	} catch { return undefined; }
+}
+
 export function fileListFromString(value: string): string[] {
-	return value.split(/\r?\n/).filter((line) => !line.startsWith('#')).map((line) => line.trim()).filter(Boolean);
+	// g_uri_list_extract_uris tests comments before stripping ASCII whitespace,
+	// and skips to the next LF after reading up to CR.
+	return value.split('\n').filter(line => !line.startsWith('#'))
+		.map(line => line.split('\r', 1)[0].replace(/^[ \t\v\f]+|[ \t\v\f]+$/g, ''))
+		.filter(Boolean).map(uri => localFilePath(uri) ?? uri);
 }
 
 export function fileUri(file: string): string {
 	if (!file.startsWith('/')) {
+		const local = localFilePath(file);
+		if (local !== undefined) return fileUri(local);
 		if (/^[a-z][a-z0-9+.-]*:/i.test(file)) return file;
 		throw new TypeError('Expected an absolute file path or URI');
 	}
@@ -176,7 +201,7 @@ export function fileUri(file: string): string {
 }
 
 export function fileListToString(files: readonly string[], prefix = '', formatForText = false): string {
-	return prefix + files.map((file) => formatForText ? file : fileUri(file)).join('\n');
+	return prefix + files.map((file) => formatForText ? localFilePath(file) ?? file : fileUri(file)).join('\n');
 }
 
 export function fileListToUriArray(files: readonly string[]): string[] {
