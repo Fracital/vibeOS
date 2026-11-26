@@ -127,6 +127,15 @@ function parseColor(text:string):Color|undefined {
 	if(text==='black')return [0,0,0,1];
 }
 function cssColor(color:Color):string {return 'rgba('+color.slice(0,3).map(v=>Math.round(clamp(v)*255)).join(',')+','+clamp(color[3])+')';}
+// Single, unblurred black inset line. Keep its actual theme alpha in
+// the CSS cascade, for opaque composition by the menubar painter.
+function menubarShadow(value:string):{alpha:number;shadow:string}|undefined{
+	const m=/^(inset\s+0(?:px)?\s+-1px(?:\s+0(?:px)?){0,2}\s+)(rgba?\([^)]*\)|#[0-9a-f]{3,8}|black)$/i.exec(value.trim());
+	if(!m)return;
+	const color=parseColor(m[2]);if(!color||color.slice(0,3).some(channel=>channel!==0))return;
+	// cairo-color.c:_cairo_color_double_to_short, then Pixman ARGB32.
+	return {alpha:Math.round(color[3]*65535)>>>8,shadow:m[1]+'var(--vgtk-menubar-shadow-paint, '+m[2]+')'};
+}
 function shade(color:Color,factor:number):Color {
 	const [r,g,b,a]=color, max=Math.max(r,g,b),min=Math.min(r,g,b);
 	let h=0,s=0,l=(max+min)/2;
@@ -307,6 +316,13 @@ export class ThemeEngine {
 			const focus=compiled.filter(d=>/^outline(?:[-:]|$)/.test(d));
 			const normal=compiled.filter(d=>!/^outline(?:[-:]|$)/.test(d));
 			if(normal.length)output.push(selectors.join(',')+'{'+normal.join(';')+'}');
+			const shadow=normal.find(d=>d.startsWith('box-shadow:'));
+			if(shadow){
+				const menuSelectors=selectors.filter(selector=>/(?:^|[\s>])(?:\.g-menubar|\.menubar)(?::[^ >]+)?$/.test(selector));
+				const line=menubarShadow(shadow.slice('box-shadow:'.length));
+				if(menuSelectors.length&&line)output.push(menuSelectors.join(',')+'{--vgtk-menubar-shadow-alpha:'+line.alpha+';box-shadow:'+line.shadow+'}');
+			}
+
 			const margins=toolItemMargins(normal);
 			if(margins.length){
 				const marginSelectors=selectors.filter(selector=>!selector.includes('::')).map(selector=>selector+':where([data-vgtk-toolitem-child])');

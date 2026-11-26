@@ -65,3 +65,10 @@ test('icon view focus declarations target cursor text rather than viewport',asyn
  assert.match(result.css,/\.g-iconview[^{}]*:where\(:not\(\.g-iconview,\.g-iconview > \.g-cell\)\)/);
  assert.match(result.css,/\.g-iconview:where\(\.g-iconview\[data-vgtk-icon-keyfocus\]:focus-within:not\(\.backdrop,\.backdrop \*\)\) > :where\(\.g-cell\[data-vgtk-icon-cursor\]\) > :where\(\[data-vgtk-icon-focus\]\)/);
 });
+
+test('Cairo high byte alpha for hard black inset shadow, not blurred or colored shadows',async()=>{
+ const engine=new ThemeEngine({readText:async()=> 'menubar {box-shadow:inset 0 -1px rgba(0, 0, 0, 0.1);} button {box-shadow:inset 0 -1px 3px rgba(0,0,0,.1), inset 0 -1px rgba(255,0,0,.1);}',resolveUrl:async p=>p});
+ const result=await engine.compile('/shadow.css');
+ assert.ok(result.css.includes('--vgtk-menubar-shadow-alpha:25;box-shadow:inset 0 -1px var(--vgtk-menubar-shadow-paint, rgba(0, 0, 0, 0.1))'));
+ assert.ok(result.css.includes('box-shadow:inset 0 -1px 3px rgba(0,0,0,.1), inset 0 -1px rgba(255,0,0,.1)'));
+});
