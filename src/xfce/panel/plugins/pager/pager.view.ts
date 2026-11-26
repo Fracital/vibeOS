@@ -6,7 +6,8 @@ import type { PagerState } from './pager.ts';
 
 class WorkspaceButton extends GtkToggleButton {
 	constructor(active: boolean) {
-		super({ visible: true, active });
+		super({ visible: true, active, relief: 'none' });
+		this.addCssClass('panel-convenience-button');
 		this.setDefaultHandler('clicked', () => {}, 'first');
 	}
 	updateActiveState(active: boolean): void { this.setActiveInternal(active); }

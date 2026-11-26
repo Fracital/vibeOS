@@ -7,6 +7,7 @@ export class DirectoryMenuView extends GtkToggleButton {
 	private readonly submenus=new Map<string,{menu:GtkMenu;item:GtkImageMenuItem}>();
 	constructor(private readonly state:DirectoryState,size:number,iconSize:number,private readonly a:MenuAnchor,private readonly b:MenuAnchor,private readonly send:(event:string,value:string)=>void){
 		super({visible:true,relief:'none','tooltip-text':state.path,name:'directorymenu-button'});
+		this.addCssClass('panel-convenience-button');
 		this.add(new GtkImage({visible:true,src:state.icon,'pixel-size':iconSize}));
 		this.connect('toggled',()=>{
 			if(this.getActive())this.send('directory-load',state.path);

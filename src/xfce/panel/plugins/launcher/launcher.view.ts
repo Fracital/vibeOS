@@ -13,6 +13,7 @@ export class LauncherView extends GtkBox {
 		super({visible:true,orientation:pos===LauncherArrow.West||pos===LauncherArrow.East?'horizontal':'vertical'});
 		const first=state.items[0];
 		const button=new GtkButton({visible:true,relief:'none',name:'launcher-button','tooltip-text':state.disableTooltips?'':first?[first.name,first.comment].filter(Boolean).join('\n'):''});
+		button.addCssClass('panel-convenience-button');
 		if(state.showLabel)button.add(new GtkLabel({visible:true,label:first?.name??'No items',angle:mode===1?270:0}));
 		else button.add(new GtkImage({visible:true,src:first?.icon??state.fallbackIcon,'pixel-size':iconSize}));
 		const inside=state.arrow===LauncherArrow.Internal&&state.items.length>1;

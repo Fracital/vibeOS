@@ -16,6 +16,7 @@ export class ActionsView extends GtkBox {
 				if(item.name==='separator')widget=new GtkSeparator({visible:true,orientation:mode===0?'horizontal':'vertical'});
 				else{
 					const button=new GtkButton({visible:true,relief:'none',sensitive:item.allowed,'tooltip-text':item.label});
+					button.addCssClass('panel-convenience-button');
 					button.setSizeRequest(Math.trunc(size/nrows),Math.trunc(size/nrows));
 					button.add(new GtkImage({visible:true,src:item.icon,'pixel-size':iconSize}));
 					button.connect('clicked',()=>activate(item.name));widget=button;

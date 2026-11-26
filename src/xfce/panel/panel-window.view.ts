@@ -19,6 +19,12 @@ function installPanelBaseCss(document: Document): void {
 	background: transparent;
 	padding: 0;
 }
+/* libxfce4panel/xfce-panel-convenience.c, widget-local application provider. */
+.xfce4-panel.background[data-vgtk-theme-scope] .g-button.panel-convenience-button {
+	padding: 1px;
+	min-width: 16px;
+	min-height: 16px;
+}
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dashed { border: 1px dashed #ff0000; }
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dotted { border: 1px dotted #ff0000; }
 `;
@@ -71,6 +77,11 @@ export class PanelWindowView extends GtkContainer {
 	private autohide?:PanelAutohide;
 	private readonly hiddenWindow=new GtkWidget({visible:false,name:'XfcePanelWindowHidden'},'window');
 	private unmountHidden?:()=>void;
+	private readonly refreshBorder = () => {
+		// panel_base_window_reset_background_css: shade the actual GTK background.
+		const background = getComputedStyle(this.element).backgroundColor;
+		this.element.style.borderColor = `hsl(from ${background} h calc(s * 0.7) calc(l * 0.7) / alpha)`;
+	};
 	private enterOpacity=100;
 	private leaveOpacity=100;
 	private hiddenOffset?:{x:number;y:number};
@@ -86,6 +97,7 @@ export class PanelWindowView extends GtkContainer {
 		this.addCssClass('xfce4-panel');
 		this.addCssClass('panel');
 		this.addCssClass('background');
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed', this.refreshBorder);
 		this.add(this.itembar);
 		this.model.area = monitor;
 		for (let i = 0; i < 2; i++) {
@@ -162,6 +174,7 @@ export class PanelWindowView extends GtkContainer {
 			this.element.style.setProperty('border-' + name + '-width', borders & bit ? '1px' : '0px');
 		// GTK child coordinates are relative to the outer allocation. CSS absolute
 		// positioning is relative to the padding box, after the border.
+		this.refreshBorder();
 		const child = model.childAllocation();
 		this.itembar.sizeAllocate({ ...child, x: child.x - (borders & PanelBorders.Left ? 1 : 0), y: child.y - (borders & PanelBorders.Top ? 1 : 0) });
 		this.drawHandles();
@@ -245,6 +258,7 @@ export class PanelWindowView extends GtkContainer {
 	}
 
 	override destroy(): void {
+		this.element.ownerDocument.removeEventListener('vgtk:theme-changed', this.refreshBorder);
 		this.autohide?.dispose();this.unmountHidden?.();this.hiddenWindow.destroy();
 		this.display.clearStrut(this.id);
 		this.unmount?.();

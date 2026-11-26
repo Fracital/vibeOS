@@ -7,6 +7,7 @@ export class ApplicationsMenuView extends GtkToggleButton {
 	private readonly popup: (pointer?:{clientX:number;clientY:number})=>void;
 	constructor(options: { title: string; showTitle: boolean; iconName: string; iconUrl: string; iconSize: number; mode: number; nodes: ApplicationsMenuNode[]; widgetAnchor: MenuAnchor; menuAnchor: MenuAnchor }, activate: (id: string) => void, blockAutohide: (block: boolean) => void) {
 		super({ visible: true, relief: 'none', name: 'applicationmenu-button', 'tooltip-text': 'Applications' });
+		this.addCssClass('panel-convenience-button');
 		const box = new GtkBox({ visible: true, orientation: options.mode === 0 ? 'horizontal' : 'vertical', spacing: 2 });
 		box.packStart(new GtkImage({ visible: true, 'icon-name': options.iconName, src: options.iconUrl, 'pixel-size': options.iconSize }), !options.showTitle, !options.showTitle);
 		box.packStart(new GtkLabel({ visible: options.showTitle, label: options.title, angle: options.mode === 1 ? 270 : 0 }));

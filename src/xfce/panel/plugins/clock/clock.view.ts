@@ -11,6 +11,7 @@ export class ClockView extends GtkToggleButton {
 	private graphicMode?:ClockMode;
 	constructor(private readonly angle: number, private readonly changed: () => void,private readonly size=24,private readonly horizontal=true) {
 		super({ visible: true, relief: 'none', name: 'clock-button' });
+		this.addCssClass('panel-convenience-button');
 		this.add(this.box);
 		this.element.setAttribute('aria-label','Clock');
 	}
