@@ -144,7 +144,9 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 		// Collecting the native model eagerly must not select its first row.
 		if (firstWindow) window.selected = undefined;
 		firstWindow = false;
-		context.send('open', { expanded, position: preferences.values['/always-center'] ? 'center' : 'none', width: preferences.values['/last/window-width'], height: expanded ? preferences.values['/last/window-height'] : 80 });
+		// Broadway's initial expanded map has no explicit client move;
+		// the collapsed map sends the GTK_WIN_POS_CENTER configure.
+		context.send('open', { expanded, position: !expanded && preferences.values['/always-center'] ? 'center' : 'none', width: preferences.values['/last/window-width'], height: expanded ? preferences.values['/last/window-height'] : 80 });
 		refresh();
 	}
 

@@ -224,6 +224,7 @@ test('descriptor registers service and mounts collapsed xfrun4 before sending st
 	});
 	const index = events.findIndex(event => event.open);
 	assert.equal(events[index].open.height, 80);
+	assert.equal(events[index].open.position, 'center');
 	assert.ok(events.indexOf('own:org.xfce.Appfinder') < index);
 	assert.ok(events.findIndex(event => event.type === 'state') > index);
 	assert.equal(events.find(event => event.type === 'state').payload.expanded, false);
@@ -231,11 +232,14 @@ test('descriptor registers service and mounts collapsed xfrun4 before sending st
 	assert.equal(events.at(-1), 'close');
 	await handlers.OpenWindow([true,'']);
 	assert.equal(events.filter(event => event.open).at(-1).open.height, 422);
+	assert.equal(events.filter(event => event.open).at(-1).open.position, 'none');
 	await handle.beforeClose({width:600,height:430,maximized:false,fullscreen:false});
 	assert.equal(f.channel.values.get('/last/window-height'), 430);
+	await f.channel.setProperty('/always-center', false);
 	await handle.launch(['xfrun4']);
 	assert.equal(events.filter(event => event.open).at(-1).open.width, 600);
 	assert.equal(events.filter(event => event.open).at(-1).open.height, 80);
+	assert.equal(events.filter(event => event.open).at(-1).open.position, 'none');
 	await handle.dispose();
 	assert.ok(events.includes('unexport'));
 	assert.equal(events.at(-1), 'release:org.xfce.Appfinder');
