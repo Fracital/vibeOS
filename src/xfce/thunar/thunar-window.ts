@@ -1,32 +1,84 @@
 // Thunar 4.21.7 c5787ce8, thunar/thunar-window.c (init, location bar,
 // history, pane and preference binding). GPL-2.0-or-later; see THUNAR.LICENSE.
-// Diagnostic single details window. Tabs, split view, search, job actions,
+// Shared resource pool and per-tab views. Split view, search, job actions,
 // device monitor, application ownership and window placement remain pending.
-import { createStandardViewSession, isThunarViewType } from './thunar-standard-view';
+import { createStandardViewResources, createStandardViewSession, isThunarViewType, type ThunarViewType, type StandardViewSession, type StandardViewState } from './thunar-standard-view';
 import { ThunarShortcutsModel } from './thunar-shortcuts-model';
-import { localLocation, GioError } from './thunar-file';
-import { createFiles, childPath, makeDirectories, type ExclusiveTreeOperations } from './thunar-io-jobs';
+import { localLocation, GioError, type ThunarFile } from './thunar-file';
+import { createFiles, childPath, makeDirectories, renameFile, type ExclusiveTreeOperations } from './thunar-io-jobs';
 import { nextNewFileNameRaw } from './thunar-util';
-import { ThunarClipboardManager, type FileClipboard } from './thunar-clipboard-manager';
+import {associationSource,fileListGetApplications,type AppInfo} from './thunar-file-applications';
+import { updateUserSpecialDir } from './thunar-special-dirs';
+import { ThunarClipboardManager } from './thunar-clipboard-manager';
 import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
 import { activateLocation } from './thunar-location-entry';
 import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-location-buttons';
 import type { ConflictResponse } from './thunar-transfer-job';
+import { ThunarWindowTabs, tabTitle, type TabTitle, type TabBehavior } from './thunar-window-tabs';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
+export interface WindowTabsState {pages:{id:number;title:TabTitle}[];activeId:number|null;showTabs:boolean}
 export interface WindowSettings {
 	menubar:boolean;statusbar:boolean;showHidden:boolean;separator:number;
-	toolbar:string;smallIcons:boolean;icons:Record<string,string>;locationIcon:string;locationStyle:string;locationButtons:LocationButtonRow[];
+	toolbar:string;smallIcons:boolean;shortcutIconSize:number;icons:Record<string,string>;locationIcon:string;locationStyle:string;locationButtons:LocationButtonRow[];
 }
 const toolbarIcons:Record<string,string>={
-	'path-left':'pan-start','path-right':'pan-end','path-edit':'document-edit',
+	'close-tab':'window-close-symbolic','path-left':'pan-start','path-right':'pan-end','path-edit':'document-edit',
 	back:'go-previous',forward:'go-next','open-parent':'go-up','open-home':'go-home',
 	search:'system-search',reload:'view-refresh','new-tab':'tab-new','new-window':'window-new',
 	'zoom-out':'zoom-out','zoom-in':'zoom-in','zoom-reset':'zoom-original',
 	'show-hidden':'view-hidden','view-as-icons':'view-grid','view-as-detailed-list':'view-list',
 };
+// thunar_window_view_type_for_directory: a valid directory metadata
+// value wins only when enabled; otherwise the persisted last view wins.
+export function viewTypeForDirectory(directory:Pick<ThunarFile,'getMetadataSetting'>|null,directorySpecific:boolean,lastView:unknown):ThunarViewType{
+	const saved=directorySpecific?directory?.getMetadataSetting('thunar-view-type'):null;
+	return isThunarViewType(saved)?saved:isThunarViewType(lastView)?lastView:'ThunarIconView';
+}
 export async function createThunarWindowWorker(context:WorkerContext):Promise<WorkerProgram>{
-	const session=await createStandardViewSession(context);
-	const {view,preferences:prefs,files,metadata,home,scale}=session;
+	const resources=await createStandardViewResources(context);
+	const {preferences:prefs,files,metadata,home,scale}=resources;
+	type TabSession={session:StandardViewSession;snapshot:()=>StandardViewState;getCurrentDirectory:StandardViewSession['view']['getCurrentDirectory'];dispose:()=>void};
+	let session:StandardViewSession,view:StandardViewSession['view'];
+	let sessionSerial=0;
+	const tabs=new ThunarWindowTabs<TabSession>(current=>{
+		if(!current){context.send('close-window');return}
+		session=current.session;view=session.view;
+		pathGeneration++;visiblePathButtons=undefined;patternRequest=undefined;createRequest=undefined;
+		clearRenameRequest();
+		publishTabs();const id=activeId();if(id!==null)sendState(id,view.snapshot());context.send('focus-current-view');void publish();void publishActions();
+	});
+	const activeId=()=>tabs.getPages()[tabs.getCurrentPage()]?.id??null;
+	const tabIsOpen=(candidate:StandardViewSession['view'])=>tabs.getPages().some(page=>page.view.session.view===candidate);
+	const publishTabs=()=>{
+		const full=prefs.getProperty<boolean>('misc-full-path-in-tab-title');
+		const payload:WindowTabsState={pages:tabs.getPages().map(page=>({id:page.id,title:tabTitle(page.view.snapshot(),full)})),activeId:activeId(),showTabs:tabs.showTabs(prefs.getProperty('misc-always-show-tabs'))};
+		context.send('tabs',payload as unknown as CloneValue);
+	};
+	const sendState=(id:number,state:StandardViewState)=>context.send('tab-state',{id,state} as unknown as CloneValue);
+	const addTab=async(uri:string,behavior:TabBehavior)=>{
+		const previous=tabs.getActiveView()?.session.view;
+		let id:number|undefined;
+		const child=await createStandardViewSession({...context,id:context.id+':tab:'+ ++sessionSerial,send(type,payload){
+			if(disposed||id===undefined||!tabs.getPages().some(page=>page.id===id))return;
+			if(type==='state'){publishTabs();sendState(id,payload as unknown as StandardViewState);if(id===activeId())void publishActions()}
+			else if(id===activeId())context.send(type,payload);
+		}},resources);
+		const target=child.view;
+		try{
+			if(previous)target.history.inherit(previous.history);
+			target.setViewType(viewTypeForDirectory(null,false,prefs.getProperty('last-view')));
+			target.connect('notify::current-directory',()=>{
+				const dir=target.getCurrentDirectory();
+				if(dir)target.setViewType(viewTypeForDirectory(dir,prefs.getProperty<boolean>('misc-directory-specific-settings'),prefs.getProperty('last-view')));
+				if(id===activeId())void publish();
+			});
+			await target.navigate(uri);
+			if(disposed||!target.getCurrentDirectory()?.isDirectory()){child.dispose();return}
+			const page=tabs.insertAfterCurrent({session:child,snapshot:()=>target.snapshot(),getCurrentDirectory:()=>target.getCurrentDirectory(),dispose:()=>child.dispose()},behavior,prefs.getProperty('misc-switch-to-new-tab'));
+			id=page.id;publishTabs();sendState(id,target.snapshot());
+			if(id===activeId()){void publish();void publishActions();context.send('focus-current-view')}
+		}catch(error){child.dispose();throw error}
+	};
 	const {services}=context;
 	const transferFS:typeof services.fs&ExclusiveTreeOperations=services.fs;
 	const pathEntry=new ThunarPathEntry(services.fs,files,services.env,async file=>{
@@ -34,7 +86,7 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 		const symbolic=prefs.getProperty<boolean>('misc-symbolic-icons-in-toolbar');
 		return (await services.icons.lookup(symbolic?'dialog-error-symbolic':'dialog-error',16,scale()).catch(()=>undefined))?.url??'';
 	});
-	const desktop=(await metadata.getSpecialDirs()).get('DESKTOP')??null;
+	let desktop=(await metadata.getSpecialDirs()).get('DESKTOP')??null;
 	const pathButtons=new ThunarLocationButtonsModel(files,home,async file=>{
 		const name=file.path==='/'?'drive-harddisk':file.isHome(home)?'user-home':desktop!==null&&file.isDesktop(desktop)?'user-desktop':null;
 		if(name&&prefs.getProperty<boolean>('misc-symbolic-icons-in-toolbar')){
@@ -46,37 +98,42 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 	let visiblePathButtons:ReadonlySet<string>|undefined;
 	let pathGeneration=0;
 	let generation=0,disposed=false;
-	const sharedClipboard=(services as typeof services & {fileClipboard?:FileClipboard}).fileClipboard;
+	const sharedClipboard=services.fileClipboard;
 	const clipboard=sharedClipboard?new ThunarClipboardManager(sharedClipboard,services.fs):undefined;
 	let job:AbortController|undefined;
 	let conflict:{id:number;resolve:(response:ConflictResponse)=>void}|undefined;
 	let patternRequest:{id:number;directory:string|null}|undefined;
+	let renameRequest:{id:number;directory:string;file:ThunarFile;uri:string;destroySignal:number}|undefined;
+	const clearRenameRequest=()=>{const current=renameRequest;renameRequest=undefined;if(current)current.file.disconnect(current.destroySignal);return current};
+	let openWithRequest:{id:number;tab:number|null;uris:string[];apps:AppInfo[]}|undefined;
 	let requestId=0,createRequest:{id:number;directory:string;folder:boolean}|undefined;
 	let actionGeneration=0;
 	const publishActions=async()=>{
 		const id=++actionGeneration;
-		const dir=view.getCurrentDirectory();
+		const dir=view?.getCurrentDirectory();
+		if(!view||disposed)return;
 		const writable=dir?.path!==null&&dir?.isWritable()===true;
 		const canPaste=!!clipboard&&await clipboard.getCanPaste().catch(()=>false);
 		const canPasteAsLink=!!clipboard&&await clipboard.getCanPasteAsLink().catch(()=>false);
 		if(disposed||id!==actionGeneration)return;
-		const copy=!!clipboard&&view.getSelectedFiles().length>0&&!job;
-		context.send('file-actions',{create:!!services.fs.createExclusive&&writable&&!job,folder:!!transferFS.mkdirExclusive&&writable&&!job,copy,cut:copy&&!!transferFS.renameNoReplace,paste:writable&&canPaste&&!job,pasteLink:writable&&canPasteAsLink&&!job});
+		const selected=view.getSelectedFiles();
+		const copy=!!clipboard&&selected.length>0&&!job;
+		const rename=!!transferFS.renameNoReplace&&writable&&!job&&selected.length===1&&view.model.getFiles().some(file=>file.uri===selected[0]&&file.path!==null&&file.getInfo()?.canRename!==false);
+		context.send('file-actions',{create:!!services.fs.createExclusive&&writable&&!job,folder:!!transferFS.mkdirExclusive&&writable&&!job,rename,copy,cut:copy&&!!transferFS.renameNoReplace,paste:writable&&canPaste&&!job,pasteLink:writable&&canPasteAsLink&&!job});
 	};
 	const stopClipboard=clipboard?.subscribe(()=>void publishActions());
-	view.connect('state-changed',()=>void publishActions());
 	const startJob=(directory:string,operation:(signal:AbortSignal,completed:(path:string)=>void)=>Promise<unknown>)=>{
 		if(job||disposed)return;
-		const controller=new AbortController(),created:string[]=[];
+		const origin=view,controller=new AbortController(),created:string[]=[];
 		job=controller;void publishActions();
 		void (async()=>{
 			try{await operation(controller.signal,path=>created.push(path))}
 			catch(error){if(!disposed)context.send('operation-error',error instanceof Error?error.message:String(error))}
 			finally{
 				if(job===controller)job=undefined;
-				if(!disposed&&created.length&&view.getCurrentDirectory()?.path===directory){
-					await view.reload();
-					if(!disposed&&view.getCurrentDirectory()?.path===directory)view.setSelectedFiles(created.map(path=>localLocation(path).uri));
+				if(!disposed&&created.length&&tabIsOpen(origin)&&origin.getCurrentDirectory()?.path===directory){
+					await origin.reload();
+					if(!disposed&&tabIsOpen(origin)&&origin.getCurrentDirectory()?.path===directory)origin.setSelectedFiles(created.map(path=>localLocation(path).uri));
 				}
 				if(!disposed)void publishActions();
 			}
@@ -96,35 +153,84 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 		const symbolic=prefs.getProperty<boolean>('misc-symbolic-icons-in-toolbar');
 		const icons:Record<string,string>={};
 		await Promise.all(Object.entries(toolbarIcons).map(async([action,name])=>{
-			const result=await services.icons.lookup(symbolic?name+'-symbolic':name,smallIcons?16:24,scale(),{symbolic}).catch(()=>undefined)
-				??await services.icons.lookup(name,smallIcons?16:24,scale()).catch(()=>undefined);
+			const result=await services.icons.lookup(action==='close-tab'?name:symbolic?name+'-symbolic':name,action==='close-tab'?16:smallIcons?16:24,scale(),{symbolic:action==='close-tab'||symbolic}).catch(()=>undefined)
+				??await services.icons.lookup(name,action==='close-tab'?16:smallIcons?16:24,scale()).catch(()=>undefined);
 			icons[action]=result?.url??'';
 		}));
-		const directory=view.getCurrentDirectory(),locationIcon=directory?await metadata.icon(directory,16,scale()).catch(()=>undefined):undefined;
+		const directory=view?.getCurrentDirectory()??null,locationIcon=directory?await metadata.icon(directory,16,scale()).catch(()=>undefined):undefined;
 		const locationStyle=prefs.getProperty<string>('last-location-bar');
 		const locationButtons=locationStyle==='ThunarLocationButtons'?await pathButtons.setCurrentDirectory(directory,visiblePathButtons):[];
 		if(disposed||id!==generation)return;
-		const state:WindowSettings={menubar:prefs.getProperty('last-menubar-visible'),statusbar:prefs.getProperty('last-statusbar-visible'),showHidden:prefs.getProperty('last-show-hidden'),separator:prefs.getProperty('last-separator-position'),toolbar:prefs.getProperty('last-toolbar-items'),smallIcons,icons,locationIcon:locationIcon??'',locationStyle,locationButtons};
+		const state:WindowSettings={menubar:prefs.getProperty('last-menubar-visible'),statusbar:prefs.getProperty('last-statusbar-visible'),showHidden:prefs.getProperty('last-show-hidden'),separator:prefs.getProperty('last-separator-position'),toolbar:prefs.getProperty('last-toolbar-items'),smallIcons,shortcutIconSize:Number(prefs.getProperty<string>('shortcuts-icon-size').split('_').pop())||24,icons,locationIcon:locationIcon??'',locationStyle,locationButtons};
 		context.send('window-settings',state as unknown as CloneValue);
 	};
-	const prefSignals=['last-menubar-visible','last-statusbar-visible','last-show-hidden','last-separator-position','last-toolbar-items','last-location-bar','misc-small-toolbar-icons','misc-symbolic-icons-in-toolbar'].map(name=>prefs.connect('notify::'+name,()=>void publish()));
-	view.connect('notify::current-directory',()=>void publish());
+	const prefSignals=['last-menubar-visible','last-statusbar-visible','last-show-hidden','last-separator-position','last-toolbar-items','last-location-bar','misc-small-toolbar-icons','misc-symbolic-icons-in-toolbar','shortcuts-icon-size'].map(name=>prefs.connect('notify::'+name,()=>void publish()));
+	const tabPrefSignals=['misc-always-show-tabs','misc-full-path-in-tab-title'].map(name=>prefs.connect('notify::'+name,publishTabs));
 	const stopIcons=services.icons.subscribe(()=>{void publish();void shortcuts.reload()});
 	const stopScale=services.display.subscribe(()=>{void publish();void shortcuts.reload()});
 	let started=false;
 	return {
 		async receive(message:ProgramMessage){
 			try{
+				if(message.type!=='window-init'&&!tabs.getActiveView())return;
 				switch(message.type){
 					case 'window-init':
 						if(started)return;
 						started=true;shortcuts.start();
 						{
 							const preferred=prefs.getProperty<string>('default-view'),last=prefs.getProperty<string>('last-view');
-							view.setViewType(isThunarViewType(preferred)?preferred:isThunarViewType(last)?last:'ThunarIconView');
+							if(isThunarViewType(preferred)&&preferred!==last)await prefs.set('last-view',preferred);
 						}
-						await view.navigate(typeof message.payload==='string'&&message.payload?message.payload:home);
+						await addTab(typeof message.payload==='string'&&message.payload?message.payload:home,'switch');
 						await publish();await publishActions();return;
+					case 'new-tab':{
+						const directory=view?.getCurrentDirectory();
+						if(directory?.isDirectory())await addTab(directory.uri,'switch');
+						return;
+					}
+					case 'switch-tab':{
+						const index=tabs.getPages().findIndex(page=>page.id===message.payload);
+						if(index>=0){tabs.setCurrentPage(index);publishTabs();const active=tabs.getPages()[tabs.getCurrentPage()];if(active)sendState(active.id,active.view.snapshot())}
+						return;
+					}
+					case 'close-tab':{
+						const id=typeof message.payload==='number'?message.payload:activeId();
+						if(id!==null&&tabs.remove(id)){publishTabs();const active=tabs.getPages()[tabs.getCurrentPage()];if(active)sendState(active.id,active.view.snapshot())}
+						return;
+					}
+					case 'reorder-tab':{
+						const data=message.payload as {id?:number;position?:number}|undefined;
+						if(typeof data?.id==='number'&&typeof data.position==='number'&&tabs.reorder(data.id,data.position))publishTabs();
+						return;
+					}
+					case 'next-tab':case 'previous-tab':{
+						if(message.type==='next-tab')tabs.next();else tabs.previous();
+						publishTabs();const active=tabs.getPages()[tabs.getCurrentPage()];if(active)sendState(active.id,active.view.snapshot());return;
+					}
+					case 'tab-event':{
+						const data=message.payload as {id?:number;type?:string;payload?:CloneValue}|undefined;
+						const page=tabs.getPages().find(page=>page.id===data?.id);
+						if(page&&typeof data?.type==='string'&&['open','back','forward','up','reload','activate','selection','select-all','select-none','invert-selection','select-by-pattern','visible-range','scroll-to-file','sort','column-order','show-hidden','history-menu','history-activate'].includes(data.type))
+							await page.view.session.receive({type:data.type,payload:data.payload});
+						return;
+					}
+					case 'open-selected':{
+						const current=view;for(const uri of current.getSelectedFiles()){if(!tabIsOpen(current))break;await current.activate(uri)}return;
+					}
+					case 'request-open-with':{
+						const service=services.appInfo,id=Number(message.payload),tab=activeId(),current=view,uris=current.getSelectedFiles();
+						const selected=current.model.getFiles().filter(f=>uris.includes(f.uri));
+						const apps=service&&selected.length&&selected.every(f=>!f.isDirectory())?await fileListGetApplications(selected,associationSource(service),{contentType:f=>metadata.contentType(f),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)}):[];
+						if(disposed||activeId()!==tab||current.getSelectedFiles().join('\0')!==uris.join('\0'))return;
+						openWithRequest={id,tab,uris,apps};context.send('open-with-applications',{id,apps:apps.map(app=>({id:app.id,label:app.displayName}))} as unknown as CloneValue);return;
+					}
+					case 'open-with-app':{
+						const data=message.payload as {id:number;appId:string},request=openWithRequest;openWithRequest=undefined;
+						if(!request||request.id!==data.id||request.tab!==activeId()||request.uris.join('\0')!==view.getSelectedFiles().join('\0')||!services.appInfo)return;
+						const app=request.apps.find(app=>app.id===data.appId);
+						if(app&&!await services.appInfo.launchAppInfo(app,request.uris))throw new GioError('FAILED','Failed to open selection with '+app.displayName);
+						return;
+					}
 					case 'home':await view.navigate(home);return;
 					case 'view-type':
 						if(isThunarViewType(message.payload)){view.setViewType(message.payload);await prefs.set('last-view',message.payload)}
@@ -156,6 +262,39 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 						const directory=view.getCurrentDirectory();
 						context.send('location-reset',pathEntryText(directory));
 						context.send('focus-current-view');return;
+					}
+					case 'request-rename':{
+						const dir=view.getCurrentDirectory(),selected=view.getSelectedFiles();
+						if(job||!transferFS.renameNoReplace||!dir?.path||!dir.isWritable()||selected.length!==1)return;
+						const file=view.model.getFiles().find(item=>item.uri===selected[0]);
+						if(!file?.path||file.getInfo()?.canRename===false)return;
+						const id=++requestId,uri=file.uri,directory=dir.path;
+						const icon=await metadata.icon(file,48,scale()).catch(()=>undefined);
+						if(disposed||file.uri!==uri||view.getCurrentDirectory()?.path!==directory)return;
+						clearRenameRequest();
+						const destroySignal=file.connect('destroy',()=>{if(renameRequest?.id===id){clearRenameRequest();context.send('rename-dismiss',id)}});
+						renameRequest={id,directory,file,uri,destroySignal};
+						context.send('rename-dialog',{id,name:file.getBasename(),directory:file.isDirectory(),iconUrl:icon??''});return;
+					}
+					case 'rename-response':{
+						const data=message.payload as {id?:number;name?:string}|undefined;
+						if(!renameRequest||data?.id!==renameRequest.id)return;
+						const request=clearRenameRequest()!;
+						if(typeof data.name!=='string'||request.file.uri!==request.uri||request.file.getBasename()===data.name)return;
+						const name=data.name;childPath(request.directory,name);
+						startJob(request.directory,async(signal,completed)=>{
+							const xdgName=request.file.isDirectory()?metadata.getXdgName(request.file):undefined;
+							await renameFile(files,request.file,name,signal,undefined,xdgName?async(_oldPath,newPath)=>{
+								await updateUserSpecialDir(services.launcher,xdgName,newPath,async()=>{
+									desktop=(await metadata.reloadSpecialDirs()).get('DESKTOP')??null;
+									pathButtons.setDesktop(desktop);
+								},message=>console.warn(message));
+							}:undefined);
+							// Refresh views only after the file cache has replaced the old
+							// GFile identity, as thunar_file_rename does.
+							if(xdgName){await shortcuts.reload();for(const page of tabs.getPages())page.view.session.view.requestMetadata();await publish()}
+							if(request.file.path!==null)completed(request.file.path);
+						});return;
 					}
 					case 'request-create-folder':
 					case 'request-create-file':{
@@ -218,8 +357,7 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 						if(!patternRequest||data?.id!==patternRequest.id)return;
 						const request=patternRequest;patternRequest=undefined;
 						if(typeof data.pattern!=='string'||request.directory!==(view.getCurrentDirectory()?.uri??null))return;
-						const pattern=/[*?]/.test(data.pattern)?data.pattern:'*'+data.pattern+'*';
-						view.setSelectionFromView(view.model.getPathsForPattern(pattern,data.caseSensitive===true,data.matchDiacritics===true));
+						view.selectByPattern(data.pattern,data.caseSensitive===true,data.matchDiacritics===true);
 						context.send('focus-current-view');return;
 					}
 					case 'open-root':await view.navigate(localLocation('/').uri);return;
@@ -227,6 +365,6 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();for(const id of prefSignals)prefs.disconnect(id);session.dispose()},
+		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
 	};
 }

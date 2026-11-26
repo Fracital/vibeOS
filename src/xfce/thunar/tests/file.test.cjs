@@ -249,3 +249,21 @@ test('cached display name does not query guest storage and uses GIO fallback',as
 	assert.equal(calls,1);
 	file.dispose();cache.dispose();
 });
+
+test('rename job keeps identity and emits change only for successful actual rename',async()=>{
+	const {renameFile}=require('../thunar-io-jobs.ts');
+	const entries=new Map([['/old',meta()],['/exists',meta()]]);
+	const calls=[],notifies=[];
+	const cache=new ThunarFileCache({stat:async p=>{if(!entries.has(p))throw missing();return entries.get(p)},renameNoReplace:async(a,b)=>{calls.push([a,b]);if(entries.has(b))throw Object.assign(Error('exists'),{errno:20});entries.set(b,entries.get(a));entries.delete(a)}});
+	try{
+		const file=await cache.getForUri('/old');let changed=0;file.connect('changed',()=>changed++);
+		const controller=new AbortController();controller.abort();
+		await assert.rejects(renameFile(cache,file,'new',controller.signal),{code:'CANCELLED'});
+		await renameFile(cache,file,'old');assert.equal(calls.length,0);
+		await assert.rejects(renameFile(cache,file,'exists'),{code:'EXISTS'});assert.equal(file.path,'/old');assert.equal(changed,0);
+		await renameFile(cache,file,'new',undefined,(a,b)=>notifies.push([a,b]));
+		assert.equal(changed,1);assert.deepEqual(notifies,[['file:///old','file:///new']]);
+		assert.equal(await cache.getForUri('/new'),file);
+		file.dispose();
+	}finally{cache.dispose()}
+});

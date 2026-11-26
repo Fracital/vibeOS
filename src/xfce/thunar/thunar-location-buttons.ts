@@ -12,8 +12,9 @@ export class ThunarLocationButtonsModel {
 	private readonly cache:ThunarFileCache;
 	private readonly home:string;
 	private readonly icon:(file:ThunarFile)=>Promise<string>;
-	private readonly desktop:string|null;
+	private desktop:string|null;
 	constructor(cache:ThunarFileCache,home:string,icon:(file:ThunarFile)=>Promise<string>,desktop:string|null=null){this.cache=cache;this.home=home;this.icon=icon;this.desktop=desktop}
+	setDesktop(path:string|null):void{this.desktop=path;}
 	async setCurrentDirectory(directory:ThunarFile|null,visible?:ReadonlySet<string>):Promise<LocationButtonRow[]>{
 		const generation=++this.generation;
 		if(directory!==this.current){

@@ -121,3 +121,26 @@ export function nextNewFileNameRaw(names:ReadonlySet<string>,name:string,mode:'n
 	}
 	return candidate;
 }
+
+// thunar_util_get_search_prefix / is_a_search_query; the caller supplies
+// the localized "Search:" string, matching gettext in the C reference.
+export function getSearchPrefix(localized='Search:'):string{return localized+' '}
+export function isSearchQuery(text:string,localized='Search:'):boolean{return text.startsWith(getSearchPrefix(localized))}
+
+// g_regex_split("\\s+") uses PCRE2_UCP in GLib 2.86, including NEL and
+// Unicode separator characters, but not the JS-specific BOM whitespace.
+export function splitSearchQuery(normalized:string):string[]{return normalized.split(/\p{White_Space}+/u)}
+export function searchTermsMatch(terms:readonly string[],normalized:string):boolean{return terms.every(term=>normalized.includes(term))}
+
+// thunar_util_strjoin_list skips both NULL and empty strings.
+export function strjoinList(values:readonly (string|null|undefined)[],separator:string|null):string{
+	return values.filter((value):value is string=>typeof value==='string'&&value!=='').join(separator??'');
+}
+
+// thunar_util_accel_path_to_id: return the suffix after the last slash.
+// Malformed paths with no slash are rejected rather than dereferencing NULL.
+export function accelPathToId(path:string|null):string|null{
+	if(path===null)return null;
+	const slash=path.lastIndexOf('/');
+	return slash<0?null:path.slice(slash+1);
+}

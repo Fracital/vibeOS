@@ -122,3 +122,26 @@ test('FAT name rules use parent filesystem and preserve upstream reserved-name h
 	assert.equal(await gio.fsUsesFatNameScheme(file,{queryFilesystemInfo:async()=>null}),false);
 	for(const [a,b] of [['CON.txt','__CON.txt'],['com0','__com0'],['lpt9.','__lpt9.___'],['a:b?c ','a_b_c'],['test.','test.___'],['a\u0001b','a_b'],['com10','com10']]) assert.equal(gio.transformFatBasename(a),b);
 });
+
+test('filesystem space retains missing attributes and reserved space semantics',async()=>{
+	const source=info=>({queryFilesystemInfo:async()=>info});
+	assert.deepEqual(await gio.getFsSpace('file:///mnt',source(null)),{});
+	assert.deepEqual(await gio.getFsSpace('file:///mnt',source({totalBytes:1000,freeBytes:250,usedBytes:500})),{total:1000n,free:250n,used:500n,usable:750n});
+	assert.equal(gio.getFreeSpaceString(await gio.getFsSpace('file:///mnt',source({totalBytes:1000,freeBytes:250,usedBytes:500})),false),'500 bytes used (67%)  |  250 bytes free (33%)');
+	assert.deepEqual(await gio.getFsSpace('file:///mnt',source({totalBytes:1000,freeBytes:250})),{total:1000n,free:250n,used:750n,usable:1000n});
+	assert.equal(gio.getFreeSpaceString(await gio.getFsSpace('file:///mnt',source({totalBytes:100,freeBytes:150})),true),null);
+	assert.equal(gio.getFreeSpaceString(await gio.getFsSpace('file:///mnt',source({totalBytes:0,freeBytes:0})),false),null);
+	assert.deepEqual(await gio.getFsSpace('file:///mnt',source({totalBytes:2n**63n,freeBytes:2n**62n})),{total:2n**63n,free:2n**62n,used:2n**62n,usable:2n**63n});
+});
+test('device names follow ordered icon patterns, URI schemes are case-sensitive',()=>{
+	for(const [name,type] of [['drive-harddisk-solidstate','Solid State Drive'],['drive-harddisk-usb','USB Drive'],['drive-harddisk-other','Harddisk'],['phone-apple-iphone','iPhone'],['phone-android','Phone'],['unknown',null],[null,null]])assert.equal(gio.guessDeviceTypeFromIconName(name),type);
+	assert.equal(gio.vfsIsUriSchemeSupported('file',['file']),true);
+	assert.equal(gio.vfsIsUriSchemeSupported('FILE',['file']),false);
+	assert.equal(gio.vfsIsUriSchemeSupported('trash',null),false);
+});
+test('component wrappers preserve navigator selected-file dispatch and optional methods',()=>{
+	const c=require('../thunar-component.ts'),f=fixture();
+	assert.equal(c.getSelectedFiles(f.history),null);c.setSelectedFiles(f.history,['file:///a']);
+	let selected=[];const component={getSelectedFiles:()=>selected,setSelectedFiles:files=>{selected=[...files]}};
+	c.setSelectedFiles(component,['file:///a']);assert.deepEqual(c.getSelectedFiles(component),['file:///a']);
+});

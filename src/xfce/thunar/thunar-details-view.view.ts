@@ -10,9 +10,16 @@ import type { CloneValue, ProgramMessage, ViewContext, ViewProgram } from '../..
 import { columns, columnNames, type ThunarColumn } from './thunar-enum-types';
 import type { StandardViewState } from './thunar-standard-view';
 import type { FileRow } from './thunar-tree-view-model';
-import { syncFileRows } from './thunar-list-store';
+import { syncFileRows, syncFileSelection, ThunarViewportSync } from './thunar-list-store';
 const iconColumn=columns.length, uriColumn=columns.length+1;
 type Send=(type:string,payload?:CloneValue)=>void;
+// Shared vgtk API is being ported separately. Until that held patch is
+// present, do not synthesize cursor positions or visible rows in Thunar.
+type TreeScrolling = {
+	getVisibleRange?():{start:TreePath;end:TreePath}|undefined;
+	setCursor?(path:TreePath,column:GtkTreeViewColumn|undefined,startEditing:boolean):void;
+	scrollToCell?(path:TreePath,column:GtkTreeViewColumn|undefined,useAlign:boolean,rowAlign:number,colAlign:number):void;
+};
 
 export class ThunarDetailsView {
 	readonly scrolledWindow:GtkScrolledWindow;
@@ -23,18 +30,45 @@ export class ThunarDetailsView {
 	private applying=false;
 	private directory:string|null=null;
 	private disposed=false;
+	private readonly viewport:ThunarViewportSync;
+	private readonly viewportObserver:ResizeObserver;
 	constructor(send:Send){
 		this.send=send;
 		this.scrolledWindow=new GtkScrolledWindow({'hscrollbar-policy':'automatic','vscrollbar-policy':'automatic',hexpand:true,vexpand:true});
+		this.scrolledWindow.setShadowType('in');
+		this.scrolledWindow.addCssClass('standard-view');
 		this.treeView=new GtkTreeView({'selection-mode':'multiple','headers-visible':true,model:this.store,hexpand:true,vexpand:true});
 		this.scrolledWindow.add(this.treeView);
+		const scrolling:GtkTreeView&TreeScrolling=this.treeView;
+		this.viewport=new ThunarViewportSync(this.store,uriColumn,{
+			mapped:()=>this.treeView.element.isConnected&&this.treeView.element.getClientRects().length>0,
+			getVisibleRange:()=>scrolling.getVisibleRange?.(),
+			setCursor:(path,selected)=>{
+				if(!scrolling.setCursor)return false;
+				this.applying=true;
+				try{
+					scrolling.setCursor(path,this.treeView.getColumns()[0],false);
+					syncFileSelection(this.store,this.treeView,selected,uriColumn);
+				}finally{this.applying=false}
+				return true;
+			},
+			scrollToPath:(path,request)=>{
+				if(!scrolling.scrollToCell)return false;
+				scrolling.scrollToCell(path,this.treeView.getColumns()[0],request.useAlign,request.rowAlign,request.colAlign);
+				return true;
+			},
+		},send);
+		for(const adjustment of [this.scrolledWindow.getHadjustment(),this.scrolledWindow.getVadjustment()])
+			adjustment.connect('value-changed',()=>{if(!this.applying)this.viewport.report()});
+		this.viewportObserver=new ResizeObserver(()=>this.viewport.queue());
+		this.viewportObserver.observe(this.scrolledWindow.element);
 		for(const [index,column] of columns.entries()){
 			const isName=column==='THUNAR_COLUMN_NAME';
 			const right=column==='THUNAR_COLUMN_SIZE'||column==='THUNAR_COLUMN_SIZE_IN_BYTES';
 			const widget=new GtkTreeViewColumn({
-				title:columnNames[column],textColumn:index,xalign:right?1:0,sortable:true,reorderable:true,minWidth:50,
-				visible:isName,expand:isName,
-				...(isName?{iconColumn,iconSize:24,spacing:2}:{}),
+				title:columnNames[column],sortColumnId:index,textColumn:index,xalign:right?1:0,sortable:true,reorderable:true,minWidth:50,
+				visible:isName,expand:isName,resizable:true,
+				...(isName?{iconColumn,iconSize:24,iconXpad:1,iconYpad:1,spacing:2,ellipsize:'middle',widthChars:60}:{}),
 			});
 			widget.connect('clicked',()=>this.send('sort',column));
 			this.columnWidgets.set(column,widget);this.treeView.appendColumn(widget);
@@ -70,7 +104,8 @@ export class ThunarDetailsView {
 			const isName=entry.column==='THUNAR_COLUMN_NAME';
 			column.setProperty('visible',entry.visible);
 			column.setProperty('sortOrder',entry.column===state.sortColumn?state.sortOrder:undefined);
-			column.setProperty('width',state.fixedColumns?Math.max(50,entry.width):undefined);
+			column.setProperty('width',state.fixedColumns?Math.max(1,entry.width):undefined);
+			column.setProperty('sizing',state.fixedColumns?'fixed':'grow-only');
 			column.setProperty('expand',isName&&!state.fixedColumns);
 			if(isName)column.setProperty('iconSize',state.iconSize);
 			const index=this.treeView.getColumns().indexOf(column);
@@ -91,10 +126,12 @@ export class ThunarDetailsView {
 			this.treeView.setProperty('activate-on-single-click',state.singleClick);
 			this.columnsChanged(state);
 			this.syncRows(state.rows,state.selected);
+			this.viewport.update(state);
 		}finally{this.applying=false}
 	}
 	dispose():void{
 		if(this.disposed)return;this.disposed=true;
+		this.viewportObserver.disconnect();this.viewport.dispose();
 		this.applying=true;this.scrolledWindow.destroy();this.store.dispose();
 		for(const column of this.columnWidgets.values())column.dispose();
 		this.columnWidgets.clear();

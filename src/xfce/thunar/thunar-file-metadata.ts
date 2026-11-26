@@ -1,6 +1,7 @@
 // Thunar 4.21.7 c5787ce8: thunar-file.c (info reload, icon lookup),
 // thunar-user.c and thunar-icon-factory.c worker adapter. Guest shared-mime-info and passwd/group
 // are authoritative. Magic sniffing, thumbnails and emblem composition pending.
+import {parseMimeAliases} from '../../vgtk/platform/guestMime';
 import type { FileSystem, IconLookup } from '../../vgtk/platform/types';
 import { localLocation, type ThunarFile } from './thunar-file';
 import type { FileRowMetadata } from './thunar-tree-view-model';
@@ -19,7 +20,7 @@ export function parseUserDirs(text:string, home:string):Map<string,string> {
 		const m=/^\s*XDG_([A-Z]+)_DIR\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/.exec(line);
 		if(!m)continue;
 		let path=m[2];
-		if(path.startsWith('$HOME/'))path=home+path.slice(5);
+		if(path==='$HOME'||path.startsWith('$HOME/'))path=home+path.slice(5);
 		else if(!path.startsWith('/'))continue;
 		path=path.replace(/\\(.)/g,'$1');
 		paths.set(m[1],localLocation(path).path);
@@ -70,6 +71,7 @@ export class ThunarFileMetadata {
 	private userDirs=new Map<string,string>();
 	private index?:Promise<void>;
 	private globs:Glob[]=[];
+	private aliases=new Map<string,string>();
 	private genericIcons=new Map<string,string>();
 	private namedIcons=new Map<string,string>();
 	private users=new Map<number,{name:string;real:string}>();
@@ -89,6 +91,7 @@ export class ThunarFileMetadata {
 		if (!this.index) this.index=(async()=>{
 			this.userDirs=parseUserDirs(await this.text(this.configHome+'/user-dirs.dirs'),this.home);
 			for (const root of this.roots) {
+				for(const [from,to] of parseMimeAliases(await this.text(root+'/aliases')))if(!this.aliases.has(from))this.aliases.set(from,to);
 				for (const line of (await this.text(root+'/globs2')).split('\n')) {
 					const match=/^(\d+):([^:]+):(.+?)(:cs)?$/.exec(line);
 					if (!match) continue;
@@ -111,6 +114,10 @@ export class ThunarFileMetadata {
 			}
 		})();
 		await this.index;
+	}
+	contentTypeEquals(a:string,b:string):boolean{
+		const canonical=(type:string)=>{const seen=new Set<string>();while(this.aliases.has(type)&&!seen.has(type)){seen.add(type);type=this.aliases.get(type)!}return type};
+		return canonical(a)===canonical(b);
 	}
 	async contentType(file:ThunarFile):Promise<string> {
 		await this.load();
@@ -139,6 +146,11 @@ export class ThunarFileMetadata {
 		return undefined;
 	}
 	async getSpecialDirs():Promise<ReadonlyMap<string,string>> { await this.load();return new Map(this.userDirs); }
+	async reloadSpecialDirs():Promise<ReadonlyMap<string,string>> {
+		await this.load();
+		this.userDirs=parseUserDirs(await this.text(this.configHome+'/user-dirs.dirs'),this.home);
+		return new Map(this.userDirs);
+	}
 	async icon(file:ThunarFile,size:number,scale:number,state:'default'|'drop'|'open'='default'):Promise<string|undefined> {
 		const mime=await this.contentType(file);
 		const names:string[]=[];

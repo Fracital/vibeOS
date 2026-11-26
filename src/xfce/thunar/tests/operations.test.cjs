@@ -149,3 +149,19 @@ test('cut/paste uses atomic rename only and revision-scoped clear; links use abs
 	assert.deepEqual(calls.at(-1),['rename','/src/b','/dst/b']);
 	assert.equal(selection,null);
 });
+test('directory identities distinguish equal inode numbers on different mounts',async()=>{
+	const {fs,nodes}=treeContract();
+	nodes.set('/src/folder',{directory:true,kind:'directory',inode:42,filesystemId:'packed'});
+	nodes.set('/dst',{directory:true,kind:'directory',inode:42,filesystemId:'opfs'});
+	assert.deepEqual(await copyInto(fs,['/src/folder'],'/dst'),['/dst/folder']);
+	nodes.set('/dst',{directory:true,kind:'directory',inode:42,filesystemId:'packed'});
+	await assert.rejects(copyInto(fs,['/src/folder'],'/dst'),{code:'INVALID_ARGUMENT'});
+});
+test('source replacement on a different mount is rejected even with unchanged inode',async()=>{
+	const {fs,nodes,calls}=treeContract();
+	nodes.set('/src/a',{directory:false,kind:'regular',inode:1,filesystemId:'packed'});
+	const lstat=fs.lstat;let observed=0;
+	fs.lstat=async p=>{const info=await lstat(p);if(p==='/src/a'&&++observed>1)return {...info,filesystemId:'opfs'};return info};
+	await assert.rejects(copyInto(fs,['/src/a'],'/dst'),{code:'FAILED'});
+	assert.deepEqual(calls,[]);
+});

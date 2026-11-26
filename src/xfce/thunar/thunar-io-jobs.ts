@@ -4,7 +4,7 @@
 // Existing-file replacement, job history, cancellation of in-flight kernel IO
 // and upstream progress/error dialogs are not yet implemented.
 import type { FileSystem } from '../../vgtk/platform/types';
-import { GioError, localLocation, queryError } from './thunar-file';
+import { GioError, localLocation, queryError, type ThunarFile, type ThunarFileCache } from './thunar-file';
 
 // Coordinator-approved vgtk adapter shapes, optional until port-vgtk lands them.
 export interface ExclusiveTreeOperations {
@@ -46,4 +46,16 @@ export async function makeDirectories(fs:ExclusiveTreeOperations,paths:readonly 
 		created.push(path);onCreated?.(path);
 	}
 	return created;
+}
+
+// _thunar_io_jobs_rename and _thunar_io_jobs_rename_notify.
+// Job history is intentionally not recorded until the actual history owner
+// exists; this is the real GIO no-replace operation and notification slice.
+export async function renameFile(files:ThunarFileCache,file:ThunarFile,name:string,signal?:AbortSignal,notify?:(oldUri:string,newUri:string)=>void,updateSpecialDir?:(oldPath:string,newPath:string)=>Promise<void>):Promise<void>{
+	if(signal?.aborted)throw new GioError('CANCELLED','Operation was cancelled');
+	if(file.getBasename()===name)return;
+	const oldUri=file.uri;
+	await files.rename(file,name,true,updateSpecialDir);
+	file.changed();
+	notify?.(oldUri,file.uri);
 }

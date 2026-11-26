@@ -5,6 +5,8 @@
 // permissions, compare and other functions not yet translated.
 // GFile is represented by its URI here; guest paths must not use browser storage.
 import { fileLocation, localLocation, parentLocation, type FileLocation } from './thunar-file';
+import { formatSize } from './thunar-util';
+import { patternMatch } from './thunar-gobject-extensions';
 function pathUri(path: string): string {
 	if (!path.startsWith('/')) throw Error('Expected absolute guest path');
 	return 'file://' + path.split('/').map(encodeURIComponent).join('/');
@@ -21,7 +23,7 @@ export function newForBookmarks(configDir: string): string {
 }
 
 export interface FileSystemInfoSource {
-	queryFilesystemInfo(uri: string): Promise<{ type?: string } | null>;
+	queryFilesystemInfo(uri: string): Promise<FilesystemInfo | null>;
 }
 
 export async function getFsType(file: string, source: FileSystemInfoSource): Promise<string | null> {
@@ -107,4 +109,65 @@ export function transformFatBasename(basename: string): string {
 	if (/^(?:COM[0-9]|LPT[0-9]|CON|PRN|AUX|NUL)(?:\..*)?$/i.test(name)) name = '__'+name;
 	if (name.endsWith('.')) name += '___';
 	return name;
+}
+
+// thunar_g_file_get_fs_space (757-815). Missing attributes remain absent,
+// unlike zero; do not use browser storage quota as filesystem information.
+export interface FilesystemInfo {
+	type?:string;
+	totalBytes?:number|bigint;
+	freeBytes?:number|bigint;
+	usedBytes?:number|bigint;
+	availableBytes?:number|bigint;
+	filesystemId?:string;
+	maxNameLength?:number;
+}
+export interface FilesystemSpace {
+	total?:bigint;
+	free?:bigint;
+	used?:bigint;
+	usable?:bigint;
+}
+function unsignedBytes(value:number|bigint|undefined):bigint|undefined {
+	if(typeof value==='bigint')return value>=0n?value:undefined;
+	if(typeof value==='number'&&Number.isSafeInteger(value)&&value>=0)return BigInt(value);
+	return undefined;
+}
+export async function getFsSpace(uri:string,source:FileSystemInfoSource):Promise<FilesystemSpace>{
+	const info=await source.queryFilesystemInfo(uri).catch(()=>null);
+	if(!info)return {};
+	const total=unsignedBytes(info.totalBytes),free=unsignedBytes(info.freeBytes);
+	let used=unsignedBytes(info.usedBytes),usable:bigint|undefined;
+	if(used===undefined&&total!==undefined&&free!==undefined&&total>=free)used=total-free;
+	if(free!==undefined){
+		if(used!==undefined)usable=free+used;
+		else if(total!==undefined)usable=total;
+	}
+	return {total,free,used,usable};
+}
+// thunar_g_file_get_free_space_string (828-849).
+export function getFreeSpaceString(space:FilesystemSpace,binary:boolean):string|null{
+	const {usable,free,used}=space;
+	if(usable===undefined||usable===0n||free===undefined||used===undefined)return null;
+	const percent=(bytes:bigint)=>{const numerator=bytes*100n,whole=numerator/usable,remainder=numerator%usable;return String(whole+(remainder*2n>usable||remainder*2n===usable&&whole%2n===1n?1n:0n))};
+	return formatSize(Number(used),binary)+' used ('+percent(used)+'%)  |  '+formatSize(Number(free),binary)+' free ('+percent(free)+'%)';
+}
+
+// Device icon precedence is upstream's ordered table, not a guessed drive
+// type based on a path. Only a real themed-icon name can produce a result.
+const deviceIconNames:readonly (readonly [string,string])[]=[
+	['multimedia-player-apple-ipod-touch','iPod touch'],['computer-apple-ipad','iPad'],
+	['phone-apple-iphone','iPhone'],['drive-harddisk-solidstate','Solid State Drive'],
+	['drive-harddisk-system','System Drive'],['drive-harddisk-usb','USB Drive'],
+	['drive-removable-media-usb','USB Drive'],['camera-photo*','Camera'],
+	['drive-harddisk*','Harddisk'],['drive-optical*','Optical Drive'],
+	['drive-removable-media*','Removable Drive'],['media-flash*','Flash Drive'],
+	['media-floppy*','Floppy'],['media-optical*','Optical Media'],['media-tape*','Tape'],
+	['multimedia-player*','Multimedia Player'],['pda*','PDA'],['phone*','Phone'],
+];
+export function guessDeviceTypeFromIconName(name:string|null):string|null{
+	return name===null?null:deviceIconNames.find(([pattern])=>patternMatch(pattern,name))?.[1]??null;
+}
+export function vfsIsUriSchemeSupported(scheme:string,supported:readonly string[]|null):boolean{
+	return !!scheme&&supported!==null&&supported.includes(scheme);
 }

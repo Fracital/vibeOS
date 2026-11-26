@@ -2,7 +2,8 @@
 // move_file and move_file_with_rename); thunar-io-jobs.c (link_file).
 // GPL-2.0-or-later; see THUNAR.LICENSE.
 // Exclusive destinations. Replace, merge, cross-filesystem move fallback,
-// progress/undo, and fully atomic source nofollow semantics remain pending.
+// progress/undo, and recursive directory race safety remain pending.
+// Regular copies use the kernel noFollowSource operation.
 import type { FileSystem, FileInfo } from '../../vgtk/platform/types';
 import { GioError, localLocation, queryError } from './thunar-file';
 import { childPath, isExists, type ExclusiveTreeOperations } from './thunar-io-jobs';
@@ -41,9 +42,10 @@ async function collectNode(fs:TransferFileSystem,source:string,info:FileInfo,opt
 async function copyNode(fs:TransferFileSystem,node:TransferNode,destination:string,options:TransferOptions,rootCreated:()=>void):Promise<void>{
 	check(options);
 	// Verify source type again, but do not turn a link into a dereferenced
-	// copy. Kernel-level atomic nofollow is still required to close the race.
+	// copy. Regular files are additionally checked atomically by the kernel.
 	const current=await fs.lstat!(node.source);
 	if(symlink(current)!==symlink(node.info)||current.directory!==node.info.directory||
+		(node.info.filesystemId!==undefined&&current.filesystemId!==undefined&&node.info.filesystemId!==current.filesystemId)||
 		(node.info.inode!==undefined&&current.inode!==undefined&&node.info.inode!==current.inode))
 		throw new GioError('FAILED','Source changed during transfer');
 	if(symlink(node.info)){
@@ -77,7 +79,9 @@ async function transferInto(fs:TransferFileSystem,sources:readonly string[],dire
 			if(info.inode!==undefined){
 				for(let p=target;;p=p.slice(0,p.lastIndexOf('/'))||'/'){
 					const ancestor=await fs.stat(p);
-					if(ancestor.inode===info.inode)throw new GioError('INVALID_ARGUMENT','Cannot transfer a folder into itself');
+					if(ancestor.inode===info.inode&&
+						(ancestor.filesystemId===undefined||info.filesystemId===undefined||ancestor.filesystemId===info.filesystemId))
+						throw new GioError('INVALID_ARGUMENT','Cannot transfer a folder into itself');
 					if(p==='/')break;
 				}
 			}

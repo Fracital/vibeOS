@@ -129,9 +129,9 @@ test('icon view upstream wrap widths and compact layout parameters',()=>{
 	const {iconViewWrapWidth,iconViewLayout}=require('../thunar-icon-view.ts');
 	const {compactViewLayout}=require('../thunar-compact-view.ts');
 	assert.deepEqual([25,38,50,75,100,1600].map(n=>iconViewWrapWidth('THUNAR_ZOOM_LEVEL_'+n+'_PERCENT')),[48,64,72,112,128,128]);
-	assert.deepEqual(iconViewLayout('THUNAR_ZOOM_LEVEL_150_PERCENT',true),{orientation:'horizontal',width:-1,margin:5,layout:'rows',wrapWidth:128,maxChars:0,iconPadding:1});
-	assert.deepEqual(iconViewLayout('THUNAR_ZOOM_LEVEL_25_PERCENT',false,5,6),{orientation:'vertical',width:52,margin:3,layout:'rows',wrapWidth:48,maxChars:0,iconPadding:1});
-	assert.deepEqual(compactViewLayout(100),{orientation:'horizontal',width:-1,margin:3,layout:'columns',wrapWidth:-1,maxChars:100,iconPadding:2});
+	assert.deepEqual(iconViewLayout('THUNAR_ZOOM_LEVEL_150_PERCENT',true),{orientation:'horizontal',width:-1,margin:5,layout:'rows',wrapWidth:128,maxChars:0,iconPadding:1,rowSpacing:6,columnSpacing:6,textXalign:0,textYalign:0.5,textAlignment:'left',textEllipsize:'none',textWrapMode:'word-char'});
+	assert.deepEqual(iconViewLayout('THUNAR_ZOOM_LEVEL_25_PERCENT',false,5,6),{orientation:'vertical',width:52,margin:3,layout:'rows',wrapWidth:48,maxChars:0,iconPadding:1,rowSpacing:6,columnSpacing:6,textXalign:0.5,textYalign:0,textAlignment:'center',textEllipsize:'none',textWrapMode:'word-char'});
+	assert.deepEqual(compactViewLayout(100),{orientation:'horizontal',width:-1,margin:3,layout:'columns',wrapWidth:-1,maxChars:100,iconPadding:2,rowSpacing:0,columnSpacing:6,textXalign:0,textYalign:0.5,textAlignment:'center',textEllipsize:'middle',textWrapMode:'none'});
 	assert.equal(compactViewLayout(-1).maxChars,0);
 });
 
@@ -158,5 +158,106 @@ test('selection actions apply to visible rows and replace selection',async()=>{
 		v.setSelectionFromView(['file:///home/xfce/file2','file:///home/xfce/.hidden']);
 		v.invertSelection();assert.deepEqual(v.getSelectedFiles(),['file:///home/xfce/Folder','file:///home/xfce/file10']);
 		v.unselectAllFiles();assert.deepEqual(v.getSelectedFiles(),[]);
+	}finally{f.dispose()}
+});
+
+test('shared sessions own independent tab state and retain one pool until the last close',async()=>{
+	const {createStandardViewResources,createStandardViewSession}=require('../thunar-standard-view.ts');
+	const children={'/home/xfce':['Folder','file'],'/home/xfce/Folder':['inner']};
+	const entries=new Set(Object.entries(children).flatMap(([dir,names])=>names.map(name=>dir+'/'+name)));
+	const values=new Map([['/last-view','ThunarDetailsView']]),listeners=new Map();
+	let nextId=0;
+	const channel={
+		async hasProperty(key){return values.has(key)},getCached(key){return values.get(key)},
+		async getProperty(key){return values.get(key)},async prefetch(){},
+		async setProperty(key,value){values.set(key,value);for(const fn of listeners.values())fn(channel,key,value)},
+		connect(_signal,fn){listeners.set(++nextId,fn);return nextId},disconnect(id){listeners.delete(id)},
+	};
+	const displaySubscribers=new Set(),iconSubscribers=new Set();
+	const subscribe=(set,fn)=>{set.add(fn);return()=>set.delete(fn)};
+	const services={
+		env:{HOME:'/home/xfce'},
+		fs:{async stat(path){if(!children[path]&&!entries.has(path))throw Object.assign(Error('missing'),{code:'ENOENT'});return {directory:!!children[path],size:42,mtime:1}},async readDir(path){if(!children[path])throw Error('not directory');return children[path]},async readFile(){throw Error('missing')}},
+		xfconf:{channel:()=>channel},
+		display:{monitors:()=>[{id:'m',scale:2}],activeMonitor:()=>'m',subscribe:fn=>subscribe(displaySubscribers,fn)},
+		icons:{lookup:async()=>undefined,subscribe:fn=>subscribe(iconSubscribers,fn)},
+		launcher:{openUri:async()=>{}}
+	};
+	const contexts=['a','b'].map(id=>({id,services,messages:[],send(type,payload){this.messages.push({type,payload})}}));
+	const pool=await createStandardViewResources(contexts[0]);
+	const a=await createStandardViewSession(contexts[0],pool),b=await createStandardViewSession(contexts[1],pool);
+	try{
+		assert.equal(listeners.size,1);
+		for(const key of ['files','folders','preferences','metadata','resources'])assert.equal(a[key],b[key]);
+		assert.notEqual(a.view,b.view);assert.notEqual(a.view.history,b.view.history);assert.notEqual(a.view.model,b.view.model);
+		assert.equal(a.view.columnModel,b.view.columnModel);
+		await a.receive({type:'open',payload:'/home/xfce'});await b.receive({type:'open',payload:'/home/xfce'});await tick();
+		assert.equal(a.view.getCurrentDirectory(),b.view.getCurrentDirectory());
+		assert.equal(a.view.model.getFolder(),b.view.model.getFolder());
+		await a.receive({type:'selection',payload:['file:///home/xfce/file']});await tick();
+		assert.deepEqual(a.view.getSelectedFiles(),['file:///home/xfce/file']);assert.deepEqual(b.view.getSelectedFiles(),[]);
+		await a.receive({type:'activate',payload:'file:///home/xfce/Folder'});await tick();
+		assert.equal(a.view.snapshot().canBack,true);assert.equal(b.view.snapshot().canBack,false);
+		assert.equal(b.view.snapshot().directory,'file:///home/xfce');
+		assert.equal(contexts[1].messages.some(m=>m.type==='state'&&m.payload.directory==='file:///home/xfce/Folder'),false);
+		a.dispose();a.dispose();
+		assert.equal(displaySubscribers.size,1);assert.equal(iconSubscribers.size,1);assert.equal(listeners.size,1);
+		pool.dispose();
+		await assert.rejects(createStandardViewSession(contexts[0],pool),/closed/);
+		await b.receive({type:'select-all'});await tick();assert.equal(b.view.getSelectedFiles().length,2);
+		b.dispose();b.dispose();
+		assert.equal(displaySubscribers.size,0);assert.equal(iconSubscribers.size,0);assert.equal(listeners.size,0);
+		const privateSession=await createStandardViewSession(contexts[0]);assert.equal(listeners.size,1);
+		privateSession.dispose();assert.equal(listeners.size,0);
+	}finally{a.dispose();b.dispose();pool.dispose()}
+});
+
+test('details restores the first visible URI only on return to a parent',async()=>{
+	const f=fixture(),v=f.view;
+	try{
+		await v.navigate('/home/xfce');await tick();
+		const directory='file:///home/xfce',child=directory+'/Folder',first=directory+'/file2';
+		v.recordVisibleRange(directory,first,'ThunarDetailsView');
+		// Reports from the wrong directory/view or missing rows cannot overwrite it.
+		v.recordVisibleRange(directory,directory+'/missing','ThunarDetailsView');
+		v.recordVisibleRange(directory,child,'ThunarIconView');
+		await v.navigate(child);await tick();
+		await v.back();await tick();
+		assert.deepEqual(v.getSelectedFiles(),[child]);
+		assert.equal(v.snapshot().cursorRequest.uri,child);
+		assert.deepEqual({...v.snapshot().scrollRequest,serial:0},{serial:0,uri:first,useAlign:true,rowAlign:0,colAlign:0});
+		await v.navigate('/home');await tick();
+		await v.navigate(directory);await tick();
+		assert.equal(v.snapshot().scrollRequest,undefined);
+	}finally{f.dispose()}
+});
+test('scroll-to-file defers until loading, with most recent explicit target winning',async()=>{
+	let unblock,hold=false;
+	const gate=new Promise(resolve=>{unblock=resolve});
+	const f=fixture(path=>hold&&path.endsWith('/file2')?gate:Promise.resolve()),v=f.view;
+	try{
+		hold=true;
+		await v.navigate('/home/xfce');
+		assert.equal(v.getLoading(),true);
+		v.scrollToFile('file:///home/xfce/file10',true,true,0.25,0.5);
+		v.scrollToFile('file:///home/xfce/file2',true,true,0.75,0.25);
+		assert.equal(v.snapshot().scrollRequest,undefined);
+		unblock();await tick();await tick();
+		assert.equal(v.getLoading(),false);
+		assert.deepEqual(v.getSelectedFiles(),['file:///home/xfce/file2']);
+		assert.deepEqual({...v.snapshot().scrollRequest,serial:0},{serial:0,uri:'file:///home/xfce/file2',useAlign:true,rowAlign:0.75,colAlign:0.25});
+	}finally{unblock();f.dispose()}
+});
+test('pattern selection places cursor on the first displayed match',async()=>{
+	const f=fixture(),v=f.view;
+	try{
+		await v.navigate('/home/xfce');await tick();
+		v.selectByPattern('file');
+		assert.deepEqual(v.getSelectedFiles(),['file:///home/xfce/file2','file:///home/xfce/file10']);
+		assert.equal(v.snapshot().cursorRequest.uri,'file:///home/xfce/file2');
+		assert.equal(v.snapshot().scrollRequest.uri,'file:///home/xfce/file2');
+		v.selectByPattern('no-match');
+		assert.deepEqual(v.getSelectedFiles(),[]);
+		assert.equal(v.snapshot().cursorRequest,undefined);
 	}finally{f.dispose()}
 });

@@ -186,12 +186,17 @@ export class ThunarHistory extends GObject implements ThunarNavigator {
 		else await this.actionForwardNth(file);
 	}
 
+	// New views retain their own signal wiring and service lifetime, but
+	// inherit the navigation lists and current GFile from the source view.
+	inherit(source:ThunarHistory):void {
+		if(this.historyDisposed)throw Error('History disposed');
+		this.currentDirectory=source.currentDirectory;
+		this.backList=[...source.backList];
+		this.forwardList=[...source.forwardList];
+		this.emit('history-changed',this);
+	}
 	copy(): ThunarHistory {
-		const copy = new ThunarHistory(this.services);
-		copy.currentDirectory = this.currentDirectory;
-		copy.backList = [...this.backList];
-		copy.forwardList = [...this.forwardList];
-		return copy;
+		const copy=new ThunarHistory(this.services);copy.inherit(this);return copy;
 	}
 
 	hasBack(): boolean { return this.backList.length !== 0; }

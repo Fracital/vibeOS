@@ -15,7 +15,7 @@ export interface FileLocation { path: string | null; uri: string }
 export interface LocalLocation extends FileLocation { path: string }
 export type FileKind = 'unknown' | 'regular' | 'directory' | 'symbolic-link' | 'special' | 'shortcut' | 'mountable';
 export interface ThunarFileInfo extends FileInfo {
-	kind?: FileKind; mode?: number; atime?: number; ctime?: number; birthtime?: number; inode?: number;
+	kind?: FileKind; mode?: number; atime?: number|null; ctime?: number|null; birthtime?: number; inode?: number;
 	symlink?: boolean; symlinkTarget?: string; displayName?: string; backup?: boolean;
 	targetUri?: string; mountpoint?: boolean; canMount?: boolean; mounted?: boolean;
 	readable?: boolean; writable?: boolean; canRename?: boolean; canTrash?: boolean;
@@ -215,8 +215,8 @@ export class ThunarFile extends GObject implements NavigatorFile {
 	getParentLocation(): FileLocation | null { return parentLocation(this.location); }
 	getDate(kind: 'created'|'accessed'|'modified'|'deleted'|'recency'): number | undefined {
 		if (kind === 'created') return this.info?.birthtime;
-		if (kind === 'accessed') return this.info?.atime;
-		if (kind === 'modified') return this.info?.mtime;
+		if (kind === 'accessed') return this.info?.atime??undefined;
+		if (kind === 'modified') return this.info?.mtime??undefined;
 		const raw = kind === 'deleted' ? this.info?.trashDeletionDate : this.info?.recentModified;
 		return raw ? Date.parse(raw) : undefined;
 	}
@@ -312,11 +312,11 @@ export class ThunarFile extends GObject implements NavigatorFile {
 		const path = this.path;
 		if (this.countPending) return this.countPending;
 		const task = (async () => {
-			let modified: number;
-			try { modified = fs.stat ? (await fs.stat(path)).mtime : this.info?.mtime ?? 0; }
+			let modified: number|null;
+			try { modified = fs.stat ? (await fs.stat(path)).mtime : this.info?.mtime ?? null; }
 			catch { return -1; }
 			if (this.path !== path) return -1;
-			if (modified < this.fileCountTimestamp) return this.fileCount;
+			if (modified!==null && modified < this.fileCountTimestamp) return this.fileCount;
 			this.fileCountTimestamp = now();
 			try {
 				const count = (await fs.readDir(path)).length;

@@ -11,6 +11,7 @@ import { ThunarFolderCache, type ThunarFolder } from './thunar-folder';
 import { ThunarHistory, type HistoryMenuServices } from './thunar-history';
 import { ThunarTreeViewModel, type FileRow, type FileRowMetadata } from './thunar-tree-view-model';
 import { ThunarColumnModel } from './thunar-column-model';
+import {launchDefaultHandler} from './thunar-file-applications';
 import { ThunarFileMetadata } from './thunar-file-metadata';
 import { ThunarPreferences, readLegacyConfiguration } from './thunar-preferences';
 import { columns, zoomLevelToIconSize, zoomLevels, type ThunarColumn } from './thunar-enum-types';
@@ -20,6 +21,10 @@ import type { NavigatorFile, ThunarNavigator } from './thunar-navigator';
 export type ThunarViewType='ThunarDetailsView'|'ThunarIconView'|'ThunarCompactView';
 export const isThunarViewType=(value:unknown):value is ThunarViewType=>value==='ThunarDetailsView'||value==='ThunarIconView'||value==='ThunarCompactView';
 export interface DetailsColumnState { column:ThunarColumn; visible:boolean; width:number }
+export interface ViewScrollRequest {
+	serial:number; uri:string; useAlign:boolean; rowAlign:number; colAlign:number;
+}
+export interface ViewCursorRequest {serial:number;uri:string}
 export interface StandardViewState {
 	directory:string|null;
 	displayName:string;
@@ -40,6 +45,8 @@ export interface StandardViewState {
 	zoomLevel:string;
 	textBesideIcons:boolean;
 	compactMaxChars:number;
+	scrollRequest?:ViewScrollRequest;
+	cursorRequest?:ViewCursorRequest;
 }
 interface StandardViewServices {
 	files:ThunarFileCache;
@@ -66,6 +73,15 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	private prefSignals:number[]=[];
 	private selectedFiles:string[]=[];
 	private filesToSelect:string[]|null=null;
+	// thunar_standard_view_scroll_position_save: GFile directory -> first visible GFile.
+	private readonly scrollToFiles=new Map<string,string>();
+	private scrollSerial=0;
+	private scrollRequest?:ViewScrollRequest;
+	private cursorRequest?:ViewCursorRequest;
+	private deferredScroll?:{uri:string;select:boolean;useAlign:boolean;rowAlign:number;colAlign:number};
+	private historyReadyGeneration=-1;
+	private previousHistoryFile:NavigatorFile|null=null;
+	private restoreAfterLoad=false;
 	private metadataGeneration=0;
 	private directoryGeneration=0;
 	private navigationIntent=0;
@@ -144,6 +160,8 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		const generation=++this.directoryGeneration;
 		this.metadataGeneration++;
 		this.filesToSelect=null;
+		this.scrollRequest=undefined;this.cursorRequest=undefined;this.deferredScroll=undefined;
+		this.historyReadyGeneration=-1;this.previousHistoryFile=null;this.restoreAfterLoad=true;
 		this.disconnectDirectory();
 		this.selectedFiles=[];
 		this.currentDirectory=directory;this.freeBytes=undefined;this.refreshFreeSpace();
@@ -164,15 +182,60 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.emit('directory-changed',directory);
 		await this.restoreSelectionFromHistory(directory,generation);
 		if(this.viewDisposed||generation!==this.directoryGeneration)return;
+		this.historyReadyGeneration=generation;
+		this.finishScrollRestore();
 		this.requestMetadata();this.publish();
 	}
 	private async restoreSelectionFromHistory(directory:ThunarFile,generation:number):Promise<void> {
-		for(const peek of [()=>this.history.peekForward(),()=>this.history.peekBack()]){
-			const file=await peek();
-			if(this.viewDisposed||generation!==this.directoryGeneration)return;
-			if(file instanceof ThunarFile&&directory.isParent(file)){this.setSelectedFiles([file.uri]);return}
-		}
+		const forward=await this.history.peekForward();
+		if(this.viewDisposed||generation!==this.directoryGeneration)return;
+		const forwardIsChild=forward instanceof ThunarFile&&directory.isParent(forward);
+		// Selection tries back if forward is not a child. Scroll restoration
+		// uses forward whenever it exists, even if it is not a child.
+		const back=forwardIsChild?null:await this.history.peekBack();
+		if(this.viewDisposed||generation!==this.directoryGeneration)return;
+		this.previousHistoryFile=forward??back;
+		const selected=forwardIsChild?forward:back;
+		if(selected instanceof ThunarFile&&directory.isParent(selected))this.setSelectedFiles([selected.uri]);
 	}
+	// A visible range report comes from the actual active tree/icon widget.
+	recordVisibleRange(directory:string,firstUri:string,viewType:ThunarViewType):void{
+		if(this.viewDisposed||directory!==this.currentDirectory?.uri||viewType!==this.viewType)return;
+		if(this.model.getFiles().some(file=>file.uri===firstUri))this.scrollToFiles.set(directory,firstUri);
+	}
+	private requestScroll(uri:string,useAlign:boolean,rowAlign:number,colAlign:number):void{
+		this.scrollRequest={serial:++this.scrollSerial,uri,useAlign,rowAlign,colAlign};
+		this.publish();
+	}
+	private requestCursor(uri:string):void{
+		this.cursorRequest={serial:++this.scrollSerial,uri};
+		this.publish();
+	}
+	// thunar_standard_view_scroll_to_file: defer while loading, replace the
+	// previous request, locate the file by URI, optionally replace selection.
+	scrollToFile(uri:string,select=false,useAlign=false,rowAlign=0,colAlign=0):void{
+		this.deferredScroll=undefined;
+		if(this.loading){this.deferredScroll={uri,select,useAlign,rowAlign,colAlign};return}
+		if(!this.model.getFiles().some(file=>file.uri===uri))return;
+		if(select)this.setSelectionFromView([uri]);
+		this.requestScroll(uri,useAlign,rowAlign,colAlign);
+	}
+	private finishScrollRestore():void{
+		if(this.loading||!this.restoreAfterLoad||this.historyReadyGeneration!==this.directoryGeneration)return;
+		this.restoreAfterLoad=false;
+		const pending=this.deferredScroll;this.deferredScroll=undefined;
+		if(pending){
+			this.scrollToFile(pending.uri,pending.select,pending.useAlign,pending.rowAlign,pending.colAlign);
+			return;
+		}
+		// thunar_standard_view_set_loading restores the saved anchor only in
+		// details view, and only when navigating to a parent of the history file.
+		const directory=this.currentDirectory,previous=this.previousHistoryFile;
+		if(this.viewType!=='ThunarDetailsView'||!directory||!(previous instanceof ThunarFile)||!directory.isParent(previous))return;
+		const firstUri=this.scrollToFiles.get(directory.uri);
+		if(firstUri&&this.services.files.cacheLookup(fileLocation(firstUri)))this.scrollToFile(firstUri,false,true,0,0);
+	}
+
 	private async loadFallbackDirectory(previous:ThunarFile):Promise<void> {
 		if(this.currentDirectory!==previous||this.viewDisposed)return;
 		let parent=previous.getParentLocation();
@@ -187,14 +250,27 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	private setLoading(loading:boolean):void {
 		if(this.loading===loading)return;
 		this.loading=loading;
+		if(loading)this.restoreAfterLoad=true;
 		if(!loading&&this.filesToSelect){
 			const files=this.filesToSelect;this.filesToSelect=null;this.setSelectedFiles(files);
 		}
+		if(!loading)this.finishScrollRestore();
 		this.notify('loading');this.publish();
 	}
 	setSelectedFiles(uris:readonly string[]):void {
 		if(this.loading){this.filesToSelect=[...new Set(uris)];return}
 		this.setSelectionFromView(uris);
+		const first=this.selectedFiles[0];
+		if(first){this.requestCursor(first);this.requestScroll(first,false,0,0)}
+	}
+	// Pattern results are in reverse tree traversal order. Upstream positions
+	// the cursor at the last path (the first displayed match) before selection.
+	selectByPattern(pattern:string,caseSensitive=false,matchDiacritics=false):void{
+		const extended=/[*?]/.test(pattern)?pattern:'*'+pattern+'*';
+		const matches=this.model.getPathsForPattern(extended,caseSensitive,matchDiacritics);
+		this.setSelectionFromView(matches);
+		const first=matches.at(-1);
+		if(first){this.requestCursor(first);this.requestScroll(first,false,0,0)}
 	}
 	// The widget actions affect currently available rows, not a later folder load.
 	setSelectionFromView(uris:readonly string[]):void{
@@ -202,6 +278,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		const requested=new Set(uris);
 		const next=this.model.getFiles().filter(file=>requested.has(file.uri)).map(file=>file.uri);
 		if(next.length===this.selectedFiles.length&&next.every((uri,i)=>uri===this.selectedFiles[i]))return;
+		this.scrollRequest=undefined;this.cursorRequest=undefined;
 		this.selectedFiles=next;this.notify('selected-files');this.publish();
 	}
 	selectAllFiles():void{this.setSelectionFromView(this.model.getFiles().map(file=>file.uri))}
@@ -255,7 +332,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	getViewType():ThunarViewType{return this.viewType}
 	setViewType(type:ThunarViewType):void{
 		if(this.viewType===type)return;
-		this.viewType=type;this.requestMetadata();this.publish();
+		this.viewType=type;this.scrollRequest=undefined;this.cursorRequest=undefined;this.requestMetadata();this.publish();
 	}
 	private zoomProperty():'last-details-view-zoom-level'|'last-icon-view-zoom-level'|'last-compact-view-zoom-level'{
 		return this.viewType==='ThunarIconView'?'last-icon-view-zoom-level':this.viewType==='ThunarCompactView'?'last-compact-view-zoom-level':'last-details-view-zoom-level';
@@ -302,6 +379,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 			singleClick:this.services.preferences.getProperty('misc-single-click'),
 			canBack:this.history.hasBack(),canForward:this.history.hasForward(),statusbarText:this.statusbarText(),viewType:this.viewType,zoomLevel:this.zoomLevel(),
 			textBesideIcons:this.services.preferences.getProperty('misc-text-beside-icons'),compactMaxChars:this.services.preferences.getProperty('misc-compact-view-max-chars'),
+			scrollRequest:this.scrollRequest?{...this.scrollRequest}:undefined,cursorRequest:this.cursorRequest?{...this.cursorRequest}:undefined,
 		};
 	}
 	private publish():void {
@@ -311,26 +389,72 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	override dispose():void {
 		if(this.viewDisposed)return;
 		this.viewDisposed=true;this.metadataGeneration++;this.directoryGeneration++;
+		this.scrollToFiles.clear();this.deferredScroll=undefined;
 		this.disconnectDirectory();
 		for(const id of this.prefSignals)this.services.preferences.disconnect(id);
 		this.model.dispose();this.columnModel.disconnect(this.columnSignal);this.releaseColumnModel();this.history.dispose();super.dispose();
 	}
 }
 
-// Isolated worker factory, also used by the eventual persistent window owner.
-// No registration/activation suppression until the entire port passes.
-export async function createStandardViewSession(context:WorkerContext){
+// The window owner shares the upstream file/folder caches and preferences
+// across its views; each session owns its navigation and selection state.
+export interface StandardViewResources {
+	readonly files:ThunarFileCache;
+	readonly folders:ThunarFolderCache;
+	readonly preferences:ThunarPreferences;
+	readonly metadata:ThunarFileMetadata;
+	readonly home:string;
+	readonly scale:()=>number;
+	dispose():void;
+}
+export interface StandardViewSession extends WorkerProgram {
+	readonly view:ThunarStandardView;
+	readonly resources:StandardViewResources;
+	readonly files:ThunarFileCache;
+	readonly folders:ThunarFolderCache;
+	readonly preferences:ThunarPreferences;
+	readonly metadata:ThunarFileMetadata;
+	readonly home:string;
+	readonly scale:()=>number;
+	receive(message:ProgramMessage):Promise<void>;
+	dispose():void;
+}
+interface PoolLifetime {services:WorkerContext['services']; refs:number; closed:boolean; finalize:()=>void}
+const resourceLifetimes=new WeakMap<StandardViewResources,PoolLifetime>();
+export async function createStandardViewResources(context:WorkerContext):Promise<StandardViewResources>{
 	const {services}=context;
 	const home=services.env.HOME??'/home/user';
 	const preferences=new ThunarPreferences(services.xfconf.channel('thunar'),{trash:false,metadata:false});
-	await preferences.init(()=>readLegacyConfiguration(services.fs,[services.env.XDG_CONFIG_HOME??home+'/.config',...(services.env.XDG_CONFIG_DIRS??'/etc/xdg').split(':')]));
+	try{
+		await preferences.init(()=>readLegacyConfiguration(services.fs,[services.env.XDG_CONFIG_HOME??home+'/.config',...(services.env.XDG_CONFIG_DIRS??'/etc/xdg').split(':')]));
+	}catch(error){preferences.dispose();throw error}
 	const files=new ThunarFileCache(services.fs),folders=new ThunarFolderCache(services.fs,files);
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
-	const error=(error:unknown)=>context.send('error',error instanceof Error?error.message:String(error));
 	const scale=()=>services.display.monitors().find(m=>m.id===services.display.activeMonitor())?.scale??1;
-	const statfs=(services.fs as typeof services.fs & {statfs?(path:string):Promise<{freeBytes:number|bigint}>}).statfs;
-	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:uri=>services.launcher.openUri(uri),error,freeSpace:statfs?async path=>Number((await statfs.call(services.fs,path)).freeBytes):undefined});
-	view.connect('state-changed',(_sender,state:StandardViewState)=>context.send('state',state as unknown as CloneValue));
+	const lifetime:PoolLifetime={services,refs:0,closed:false,finalize:()=>{folders.dispose();files.dispose();preferences.dispose()}};
+	const resources:StandardViewResources={files,folders,preferences,metadata,home,scale,dispose(){
+		if(lifetime.closed)return;
+		lifetime.closed=true;
+		if(!lifetime.refs)lifetime.finalize();
+	}};
+	resourceLifetimes.set(resources,lifetime);
+	return resources;
+}
+
+// One-argument callers retain the isolated worker behavior.
+export async function createStandardViewSession(context:WorkerContext,shared?:StandardViewResources):Promise<StandardViewSession>{
+	const {services}=context;
+	const resources=shared??await createStandardViewResources(context);
+	const lifetime=resourceLifetimes.get(resources);
+	if(!lifetime||lifetime.closed||lifetime.services!==services)throw Error('Invalid or closed Thunar view resources');
+	lifetime.refs++;
+	const {files,folders,preferences,metadata,home,scale}=resources;
+	let disposed=false;
+	const send=(type:string,payload?:CloneValue)=>{if(!disposed)context.send(type,payload)};
+	const error=(error:unknown)=>send('error',error instanceof Error?error.message:String(error));
+	const statfs=services.fs.statfs;
+	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:async uri=>{if(services.appInfo){const file=await files.getForUri(uri);await launchDefaultHandler(file,services.appInfo,{contentType:async f=>f.getContentType(),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)})}else await services.launcher.openUri(uri)},error,freeSpace:statfs?async path=>{const value=(await statfs.call(services.fs,path)).freeBytes;return value===null?undefined:value}:undefined});
+	view.connect('state-changed',(_sender,state:StandardViewState)=>send('state',state as unknown as CloneValue));
 	const stopScale=services.display.subscribe(()=>view.requestMetadata());
 	const stopIcons=services.icons.subscribe(()=>view.requestMetadata());
 	const menus:HistoryMenuServices={
@@ -342,8 +466,9 @@ export async function createStandardViewSession(context:WorkerContext){
 		lookupIcon:async(name,size,scale)=>(await services.icons.lookup(name,size,scale))?.url,
 	};
 	return {
-		view,preferences,files,metadata,home,scale,
+		view,resources,preferences,files,folders,metadata,home,scale,
 		async receive(message:ProgramMessage){
+			if(disposed)return;
 			try{
 				const payload=message.payload;
 				switch(message.type){
@@ -357,10 +482,28 @@ export async function createStandardViewSession(context:WorkerContext){
 					case 'select-all':view.selectAllFiles();break;
 					case 'select-none':view.unselectAllFiles();break;
 					case 'invert-selection':view.invertSelection();break;
+					case 'select-by-pattern':{
+						const data=payload as {pattern?:unknown;caseSensitive?:unknown;matchDiacritics?:unknown}|undefined;
+						if(typeof data?.pattern==='string')view.selectByPattern(data.pattern,data.caseSensitive===true,data.matchDiacritics===true);
+						break;
+					}
+					case 'visible-range':{
+						const data=payload as {directory?:unknown;firstUri?:unknown;viewType?:unknown}|undefined;
+						if(typeof data?.directory==='string'&&typeof data.firstUri==='string'&&isThunarViewType(data.viewType))view.recordVisibleRange(data.directory,data.firstUri,data.viewType);
+						break;
+					}
+					case 'scroll-to-file':{
+						const data=payload as {uri?:unknown;select?:unknown;useAlign?:unknown;rowAlign?:unknown;colAlign?:unknown}|undefined;
+						if(typeof data?.uri==='string'){
+							const align=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,Math.min(1,v)):0;
+							view.scrollToFile(data.uri,data.select===true,data.useAlign===true,align(data.rowAlign),align(data.colAlign));
+						}
+						break;
+					}
 					case 'sort':if(typeof payload==='string'&&columns.includes(payload as ThunarColumn))await view.sort(payload as ThunarColumn);break;
 					case 'column-order':if(Array.isArray(payload)&&payload.every(x=>typeof x==='string'))await view.columnModel.saveColumnOrder(payload as ThunarColumn[]);break;
 					case 'show-hidden':if(typeof payload==='boolean')await preferences.set('last-show-hidden',payload);break;
-					case 'history-menu':if(payload==='back'||payload==='forward')context.send('history-menu',{type:payload,entries:await view.history.prepareMenu(payload,scale(),menus)} as unknown as CloneValue);break;
+					case 'history-menu':if(payload==='back'||payload==='forward')send('history-menu',{type:payload,entries:await view.history.prepareMenu(payload,scale(),menus)} as unknown as CloneValue);break;
 					case 'history-activate':{
 						const data=payload as {type?:unknown;id?:unknown}|undefined;
 						if(data&&(data.type==='back'||data.type==='forward')&&typeof data.id==='number')await view.history.activateMenu(data.type,data.id);
@@ -369,7 +512,13 @@ export async function createStandardViewSession(context:WorkerContext){
 				}
 			}catch(err){error(err)}
 		},
-		dispose(){stopScale();stopIcons();view.dispose();folders.dispose();files.dispose();preferences.dispose()},
+		dispose(){
+			if(disposed)return;
+			disposed=true;
+			stopScale();stopIcons();view.dispose();
+			if(!shared)resources.dispose();
+			if(--lifetime.refs===0&&lifetime.closed)lifetime.finalize();
+		},
 	};
 }
 

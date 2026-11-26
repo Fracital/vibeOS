@@ -15,5 +15,5 @@ export function iconViewWrapWidth(zoom:string):number{
 }
 export function iconViewLayout(zoom:string,textBeside:boolean,xpad=2,columnSpacing=6):IconViewLayout{
 	const width=textBeside?128:iconViewWrapWidth(zoom);
-	return {orientation:textBeside?'horizontal':'vertical',width:textBeside?-1:width+Math.max(0,xpad*2-columnSpacing),margin:zoomLevelToViewMargin(zoom),layout:'rows',wrapWidth:width,maxChars:0,iconPadding:1};
+	return {orientation:textBeside?'horizontal':'vertical',width:textBeside?-1:width+Math.max(0,xpad*2-columnSpacing),margin:zoomLevelToViewMargin(zoom),layout:'rows',wrapWidth:width,maxChars:0,iconPadding:1,rowSpacing:6,columnSpacing,textXalign:textBeside?0:0.5,textYalign:textBeside?0.5:0,textAlignment:textBeside?'left':'center',textEllipsize:'none',textWrapMode:'word-char'};
 }
