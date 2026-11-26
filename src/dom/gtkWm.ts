@@ -695,16 +695,16 @@ class GtkWmRuntime {
 		if (!entry?.icon && identity.icon !== previous.icon) framed.win.setIcon(identity.icon);
 	}
 
-	// the panel or desktop canvas, which carries the keyboard for that program
-	// a panel menu or popup is a temp surface, and the registry never lists
-	// those, so a visible temp surface while the panel is up is the only
-	// signal the page gets that the panel owns the keyboard
+	// A passive temporary surface (e.g. a dock tooltip) does not own keys.
+	// Broadway explicit grabs identify interactive GTK menus. In particular
+	// a JS client has no focused Broadway toplevel, so active=0 by itself
+	// cannot distinguish an open panel menu from a hovered tooltip.
 	private panelPopupOpen(): boolean {
+		const grab = this.page.grab;
+		if (grab.window == null || grab.implicit) return false;
 		const panelUp = [...this.overlays].some((id) => this.page.surfaces[id]?.canvas.dataset.gtkShell === 'panel');
 		if (!panelUp) return false;
-		const temps = Object.values(this.page.surfaces).filter((surface): surface is BroadwaySurface => surface != null && surface.isTemp);
-		const open = temps.some((surface) => surface.visible);
-		return open;
+		return Object.values(this.page.surfaces).some((surface) => surface?.isTemp && surface.visible);
 	}
 
 	private focusShell(kind: 'panel' | 'desktop', claim: boolean): void {
