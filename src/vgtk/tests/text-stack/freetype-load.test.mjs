@@ -12,6 +12,7 @@ const {SfntFace} = await load('ttload.js');
 const {TrueTypeCmap} = await load('ttcmap.js');
 const {ttLoadGlyph, ttNominalScale} = await load('ttgload.js');
 const {TrueTypeKern} = await load('ttkern.js');
+const {ftMonoRender} = await load('ftraster.js');
 const {ftSmoothRender} = await load('ftsmooth.js');
 const {ftMulFix, ftDivFix} = await load('ftcalc.js');
 const expected = JSON.parse(readFileSync(new URL('./expected.json', import.meta.url)));
@@ -77,10 +78,10 @@ try {
 				}
 				for (const size26 of [512,853,1707,4096]) {
 					const outline = ttLoadGlyph(sfnt, id, ttNominalScale(sfnt, size26));
-					for (const [dx,dy] of [[0,0],[16,-32],[48,-16]]) for (const [mode, render] of [[0,'gray'],[3,'lcd'],[4,'lcd-v']]) {
+					for (const [dx,dy] of [[0,0],[16,-32],[48,-16]]) for (const [mode, render] of [[0,'gray'],[3,'lcd'],[4,'lcd-v'],[2,'mono']]) {
 						assert.equal(call('bitmap', face, id, size26, dx, dy, mode, out), 0, 'native mask');
 						const native = Array.from(m.HEAP32.subarray(out / 4, out / 4 + 7));
-						const actual = ftSmoothRender(outline, render, dx, dy);
+						const actual = render === 'mono' ? ftMonoRender(outline, Math.round(size26/64)<24, dx, dy) : ftSmoothRender(outline, render, dx, dy);
 						const label = path + ' glyph ' + id + ' size26 ' + size26 + ' ' + render + ' shift ' + dx + ',' + dy;
 						assert.deepEqual([actual.width,actual.rows,actual.pitch,actual.left,actual.top,actual.pixelMode], native.slice(0,6), label + ' bitmap metadata');
 						assert.deepEqual(actual.bytes, m.HEAPU8.slice(native[6],native[6]+native[1]*native[2]), label + ' bitmap bytes');
@@ -104,7 +105,7 @@ try {
 		assert.equal(ftDivFix(a,b),call('divfix',a,b),'FT_DivFix ' + a + ',' + b);
 		arithmetic += 2;
 	}
-	console.log(outlines + ' exact outlines, ' + scaled + ' scaled outlines, ' + kerning + ' kerning pairs, ' + mappings + ' cmap mappings, ' + arithmetic + ' arithmetic comparisons, ' + masks + ' smooth masks; interpreter v40');
+	console.log(outlines + ' exact outlines, ' + scaled + ' scaled outlines, ' + kerning + ' kerning pairs, ' + mappings + ' cmap mappings, ' + arithmetic + ' arithmetic comparisons, ' + masks + ' masks; interpreter v40');
 } finally {
 	if (out) m._free(out);
 	closeSync(fd);

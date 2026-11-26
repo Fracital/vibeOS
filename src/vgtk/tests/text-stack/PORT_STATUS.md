@@ -215,3 +215,15 @@ $slot build node "$p/freetype-cairo.test.mjs" "$out/ft-compiled" "$root"
 Packed A1 conversion is implemented at the mask boundary but the
 monochrome outline rasterizer and its corpus validation are still pending.
 No hinting, shaping, layout or browser parity is claimed.
+
+### Stage 2c: unhinted monochrome raster1 and packed A1
+
+Ported the ftraster.c profile construction, integer Bezier subdivision,
+vertical and horizontal sweeps, and dropout rules. The direct FreeType
+comparison now passes 22320/22320 bitmaps (5580 monochrome plus 16740
+smooth). The persisted Cairo mask test passes 4200/4200 records, including
+600 packed A1 masks with native stride, origin, component-alpha metadata
+and padding bytes. Both device scales are covered. A1 stays packed at
+the seam; no A8 expansion is necessary for exact native mask bytes.
+TrueType scan-mode tags and dropout mode are accepted by the rasterizer,
+but hinted outlines and hint-derived scan modes still need verification.

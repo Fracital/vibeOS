@@ -3,6 +3,7 @@
 // This is the FreeType output boundary, not the Pixman compositor.
 import {ftOutlineGetCBox} from './ftoutln.js';
 import {ftSmoothRender, type FtBitmap} from './ftsmooth.js';
+import {ftMonoRender} from './ftraster.js';
 import type {FtOutline} from './ttgload.js';
 
 export interface CairoGlyphMask {
@@ -43,7 +44,7 @@ export function expandCairoA1(mask: CairoGlyphMask): CairoGlyphMask {
 }
 
 export function cairoSmoothMask(outline: FtOutline, antialias: number, subpixelOrder: number,
-	phaseX: number, phaseY: number): CairoGlyphMask {
+	phaseX: number, phaseY: number, highPrecision = false, dropMode = 1): CairoGlyphMask {
 	if (![0,1,2,3].includes(phaseX) || ![0,1,2,3].includes(phaseY))
 		throw Error('Invalid glyph phase');
 	const dx = phaseX * 16, dy = -phaseY * 16;
@@ -57,7 +58,7 @@ export function cairoSmoothMask(outline: FtOutline, antialias: number, subpixelO
 	const height = ((bbox.yMax + 63) >> 6) - (bbox.yMin >> 6);
 	if (!width || !height) return {format: antialias === 1 ? 3 : lcd ? 0 : 2,
 		componentAlpha: true, width: 0, height: 0, stride: 0, originX: 0, originY: 0, bytes: new Uint8Array()};
-	if (antialias === 1) throw Error('Monochrome outline renderer not implemented');
+	if (antialias === 1) return packCairoMono(ftMonoRender(outline, highPrecision, dx, dy, dropMode));
 	const ft = ftSmoothRender(outline, lcd ? vertical ? 'lcd-v' : 'lcd' : 'gray', dx, dy);
 	const w = lcd && !vertical ? ft.width / 3 : ft.width;
 	const h = lcd && vertical ? ft.rows / 3 : ft.rows;

@@ -1,5 +1,5 @@
 // Stage-0 persisted Cairo cache masks, restricted to explicit no-hint
-// regular DejaVu Sans, non-mono (raster1 is a separate stage).
+// regular DejaVu Sans, all antialias modes including packed A1.
 import assert from 'node:assert/strict';
 import {readFileSync,openSync,readSync,closeSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -28,14 +28,14 @@ const groups=new Map();
 for (const {id,details:detail} of details) {
 	const {input}=expected.records[id];
 	const f=input.font;
-	if (!detail || f.hintStyle!==1 || f.antialias===1) continue;
+	if (!detail || f.hintStyle!==1) continue;
 	for (const l of detail.lines) for (const r of l.runs) {
 		assert.equal(r.file,path);
 		const size=Number(f.description.split(' ').at(-1));
 		const size26=Math.round(size*f.dpi/72*input.scale*64);
 		for (const g of r.glyphs) {
 			if (!g[9]) continue;
-			const mask=cairoSmoothMask(ttLoadGlyph(face,g[0],ttNominalScale(face,size26)),f.antialias,f.subpixelOrder,g[7],g[8]);
+			const mask=cairoSmoothMask(ttLoadGlyph(face,g[0],ttNominalScale(face,size26)),f.antialias,f.subpixelOrder,g[7],g[8],Math.round(size26/64)<24);
 			const actual=[mask.format,Number(mask.componentAlpha),mask.width,mask.height,mask.stride,mask.originX,mask.originY];
 			const wanted=g[9];
 			const key=[f.antialias,f.subpixelOrder,f.hintMetrics,input.scale,f.dpi].join('/');
