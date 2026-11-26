@@ -10,6 +10,7 @@ import type {StrokeStyle} from './cairo/cairoStrokePolygon';
 import {rectangularScanConvert,type CoverageBounds} from './cairo/cairoRectangularScanConverter';
 import {alignedBoxes,boundsBox,boxExtents,boxEdges,containsBox,intersectBoxes,rectilinearPathBoxes} from './cairo/cairoClipBoxes';
 import {clipPolygonEdges,type FixedBox} from './cairo/cairoPolygon';
+import {clipPolygon,pathClipBounds,polygonBox,type ClipPath} from './cairo/cairoClipPolygon';
 import {intersectPolygons} from './cairo/cairoPolygonIntersect';
 import {torScanConvert} from './cairo/cairoTorScanConverter';
 import {tor22ScanConvert} from './cairo/cairoTor22ScanConverter';
@@ -32,7 +33,7 @@ const unit=(value:number)=>{
 };
 type Source={rgba:SolidRgba}|{image:ImagePixels;matrix:CairoMatrix};
 interface State{
-	ctm:CairoMatrix;source:Source;clip:readonly FixedBox[];style:StrokeStyle;
+	ctm:CairoMatrix;source:Source;clip:readonly FixedBox[];clipPaths:readonly ClipPath[];style:StrokeStyle;
 	dash:DashPattern;aa:number;rule:0|1;op:number;
 }
 const translation=(x0:number,y0:number):CairoMatrix=>({...identityMatrix(),x0,y0});
@@ -71,7 +72,7 @@ export class TsCairoImageSurface{
 		this.image={width:pixelWidth,height:pixelHeight,pixels:new Uint32Array(pixelWidth*pixelHeight)};
 		this.device=scaling(deviceScale,deviceScale);
 		this.state={ctm:identityMatrix(),source:{rgba:[0,0,0,1]},clip:[boundsBox({x:0,y:0,width:pixelWidth,height:pixelHeight})],
-			style:{width:2,cap:0,join:0,miterLimit:10},dash:{dashes:[],offset:0},aa:0,rule:0,op:2};
+			clipPaths:[],style:{width:2,cap:0,join:0,miterLimit:10},dash:{dashes:[],offset:0},aa:0,rule:0,op:2};
 	}
 	private check(...args:number[]):void{
 		if(this.disposed)throw Error('Disposed Cairo image');finite(args);
@@ -105,8 +106,11 @@ export class TsCairoImageSurface{
 	clip():void{
 		this.check();
 		const b=boxExtents(this.state.clip),boxes=rectilinearPathBoxes(this.path,b,this.state.rule,this.state.aa);
-		if(!boxes)throw Error('Cairo TypeScript clip requires a rectilinear path');
-		this.state.clip=intersectBoxes(this.state.clip,boxes);
+		if(boxes)this.state.clip=intersectBoxes(this.state.clip,boxes);
+		else{
+			this.state.clip=intersectBoxes(this.state.clip,pathClipBounds(this.path));
+			this.state.clipPaths=[{edges:this.path.fillEdges(),rule:this.state.rule,aa:this.state.aa},...this.state.clipPaths];
+		}
 		this.path.clear();
 	}
 	setSourceRgb(r:number,g:number,b:number):void{this.setSourceRgba(r,g,b,1);}
@@ -137,15 +141,35 @@ export class TsCairoImageSurface{
 	}
 	private draw(kind:'paint'|'fill'|'stroke',alpha=1):void{
 		this.check();
-		const {clip,style,ctm,dash,aa,op,rule,source}=this.state;
+		const {clip,clipPaths,style,ctm,dash,aa,op,rule,source}=this.state;
 		const b=boxExtents(clip);
 		if(!b.width||!b.height||op===6)return;
 		const maskless=op===13?new Uint8Array(b.width*b.height):undefined;
 		let coverage:Uint8Array|undefined;
 		let effectiveOp=op;
-		const aligned=alignedBoxes(clip),whole=clip.length===1&&aligned;
+		const aligned=alignedBoxes(clip),whole=clip.length===1&&aligned&&!clipPaths.length;
 		const matrix=multiplyMatrix(ctm,this.device);
-		if(whole){
+		if(clipPaths.length){
+			if(!boundedByMask(op))throw Error('Cairo TypeScript complex clip with unbounded operator is not yet supported');
+			const boxes=kind==='paint'?clip:kind==='fill'?rectilinearPathBoxes(this.path,b,rule,aa):strokeBoxes(this.path,style,matrix,dash,aa,b);
+			if(boxes){
+				const result=clipPolygon(clipPaths,kind==='paint'?boxes:intersectBoxes(boxes,clip));
+				const scan=result.aa===1?monoScanConvert:result.aa===4?tor22ScanConvert:torScanConvert;
+				coverage=scan(result.edges,b,result.rule,maskless);
+			}else{
+				const edges=kind==='fill'?this.path.fillEdges():dash.dashes.length?
+					strokeDashedPolygon(this.path,style,matrix,dash):strokePolygon(this.path,style,matrix);
+				const fillRule=kind==='fill'?rule:0;
+				const clipped=clip.length===1?clipPolygonEdges(edges,clip):
+					intersectPolygons(clipPolygonEdges(edges,[boundsBox(b)]),boxEdges(clip),fillRule,0);
+				// _cairo_clip_copy_path drops boxes already applied to the shape.
+				const result=clipPolygon(clipPaths,polygonBox(clipped));
+				if(result.aa!==aa)throw Error('Cairo TypeScript mixed-antialias drawing with path clip is not yet supported');
+				const combined=intersectPolygons(clipped,result.edges,clip.length===1?fillRule:0,result.rule);
+				const scan=aa===1?monoScanConvert:aa===4?tor22ScanConvert:torScanConvert;
+				coverage=scan(combined,b,0,maskless);
+			}
+		}else if(whole){
 			if(kind==='stroke'&&op===0&&'rgba' in source){
 				const boxes=strokeBoxes(this.path,style,matrix,dash,aa,b);
 				// cairo-image-compositor.c fill_boxes retains the stroke source for CLEAR.

@@ -48,10 +48,16 @@ function crossing(a:Edge,b:Edge):{x:number;y:number;approx:number}|undefined{
 }
 function cmp(a:Event,b:Event):number{return a.y-b.y||a.approx-b.approx||a.x-b.x||a.type-b.type||a.id-b.id;}
 
-// _cairo_polygon_intersect. The same sweep also handles the winding
-// selection for even-odd inputs; test both fill rules independently.
+// _cairo_polygon_intersect first reduces even-odd inputs via
+// cairo-polygon-reduce.c, then intersects winding edges.
 // An array-backed active list replaces native doubly-linked nodes.
 export function intersectPolygons(a:readonly FixedEdge[],b:readonly FixedEdge[],ruleA:0|1=0,ruleB:0|1=0):FixedEdge[]{
+	if(ruleA)a=sweep(a,[],true);
+	if(ruleB)b=sweep(b,[],true);
+	return sweep(a,b,false);
+}
+
+function sweep(a:readonly FixedEdge[],b:readonly FixedEdge[],reduce:boolean):FixedEdge[]{
 	const events:Event[]=[],active:Edge[]=[],out:FixedEdge[]=[];
 	let serial=0,y=-2147483648,cursor:Edge|undefined;
 	for(const group of [0,1] as const){
@@ -73,16 +79,41 @@ export function intersectPolygons(a:readonly FixedEdge[],b:readonly FixedEdge[],
 		if(left.other){
 			if(collinear(left.other,right)){
 				const old=left.other;
-				if(old.p1.y<right.p1.y)right.p1=old.p1;
-				if(old.p2.y>right.p2.y)right.p2=old.p2;
+				if(!reduce){
+					if(old.p1.y<right.p1.y)right.p1=old.p1;
+					if(old.p2.y>right.p2.y)right.p2=old.p2;
+				}
 				left.other=right;return;
 			}
 			end(left,top);
 		}
 		if(!collinear(left,right)){left.deferredTop=top;left.other=right;}
 	};
-	const isInside=(w:number[])=>!!(ruleA?w[0]&1:w[0])&&!!(ruleB?w[1]&1:w[1]);
+	const isInside=(w:number[])=>!!w[0]&&!!w[1];
 	const emit=()=>{
+		if(reduce){
+			// cairo-polygon-reduce.c _active_edges_to_polygon.
+			for(let i=0;i<active.length;){
+				const left=active[i];let winding=left.dir;
+				if(!left.other){
+					let k=i+1;
+					while(k<active.length&&!active[k].other)k++;
+					if(k<active.length&&collinear(left,active[k])){
+						left.other=active[k].other;left.deferredTop=active[k].deferredTop;active[k].other=undefined;
+					}
+				}
+				let j=i+1;
+				for(;j<active.length;j++){
+					const right=active[j];if(right.other)end(right,y);
+					winding+=right.dir;
+					if(!(winding&1)&&(j===active.length-1||!collinear(right,active[j+1])))break;
+				}
+				if(j<active.length)start(left,active[j],y);
+				else if(left.other)end(left,y);
+				i=j+1;
+			}
+			return;
+		}
 		const w=[0,0];
 		let i=0;
 		while(i<active.length){
@@ -136,7 +167,7 @@ export function intersectPolygons(a:readonly FixedEdge[],b:readonly FixedEdge[],
 		}else{
 			const i=active.indexOf(e),r=ev.e2!;
 			if(i<0||active[i+1]!==r)continue;
-			if(e.other)end(e,y);if(r.other)end(r,y);
+			if(!reduce){if(e.other)end(e,y);if(r.other)end(r,y);}
 			active[i]=r;active[i+1]=e;
 			enqueue(active[i-1],r);enqueue(e,active[i+2]);
 		}

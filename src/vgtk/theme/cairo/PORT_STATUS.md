@@ -198,3 +198,19 @@ stroke, operators and complete image-context/adapter remain open.
   exact pixels across Node and four browser cells.
 - Complex clip with unbounded operators is explicitly rejected pending
   the native traps fallback. Arbitrary polygon clip paths remain open.
+
+## Stage 1n: same-antialias path clips, bounded operators
+
+- Clip path snapshots survive save/restore. The newest path is combined
+  with the fixed box region before older paths in native order.
+- Bounded box draws use the clip polygon AA; bounded polygon draws with
+  matching AA intersect the shape with the path-only clip after applying
+  the original boxes to the shape.
+- Even-odd input is reduced to winding edges in a separate sweep before
+  polygon intersection, matching the native reduction order.
+- Differential matrix: five path clip configurations (triangle, circle,
+  nested paths, disjoint fractional boxes, even-odd ring), six draw
+  shapes, three AA modes, ten bounded operators; 5400 cases, 18144000
+  exact pixels across Node and all four browser cells.
+- Remaining: mixed AA polygon clips and unbounded complex clips require
+  the traps-compositor fallback. No production switch.
