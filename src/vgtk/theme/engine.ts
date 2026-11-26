@@ -56,12 +56,19 @@ function resolvePath(base:string,path:string):string {
 	return prefix+'/'+result.join('/');
 }
 const selectorTokens = /(^|[\s>+~,(])([a-zA-Z][\w-]*)(?=[.#:\s>+~,)\[]|$)/g;
+const logicalFocus=':is(:focus,:has(> :where(input.g-entry-text):focus))';
+const logicalFocusVisible=':is(:focus-visible,:has(> :where(input.g-entry-text):focus-visible))';
 export function translateSelector(selector:string):string {
 	// GTK node names are CSS classes in vgtk. Keep class/id and attribute selectors.
 	return selector.replace(selectorTokens,(_m,lead,name)=>lead+'.g-'+name)
 		.replace(/:selected\b/g,'.selected')
 		.replace(/:checked\b/g,'.checked')
 		.replace(/:indeterminate\b/g,'.inconsistent')
+		// GtkEntry's CSS node is the wrapper; its actual keyboard owner
+		// is the nested native input. Match only that direct child, not
+		// arbitrary focus-within ancestors or an entry's icon buttons.
+		.replace(/:focus-visible\b/g,logicalFocusVisible)
+		.replace(/:focus(?![-\w])/g,logicalFocus)
 		// GTK propagates GTK_STATE_FLAG_INSENSITIVE to descendant CSS nodes.
 		// Browser :disabled only matches form controls, not their CSS nodes.
 		.replace(/:(?:insensitive|disabled)\b/g,':is(:disabled,[aria-disabled="true"],[aria-disabled="true"] *)')
@@ -276,7 +283,7 @@ export class ThemeEngine {
 			const normal=compiled.filter(d=>!/^outline(?:[-:]|$)/.test(d));
 			if(normal.length)output.push(selectors.join(',')+'{'+normal.join(';')+'}');
 			if(focus.length){
-				const gate=':where(:focus-visible:not(.backdrop,.backdrop *))';
+				const gate=':where('+logicalFocusVisible+':not(.backdrop,.backdrop *))';
 				output.push(selectors.map(selector=>selector+gate).join(',')+'{'+focus.join(';')+'}');
 			}
 		}
