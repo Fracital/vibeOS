@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {scaleRangeAllocation,scaleCoordValue,scaleTroughAction}=require('../../../.parity/vgtk-tests/widgets/scale.js');
+const {scaleRangeAllocation,scaleCoordValue,scaleTroughAction,scaleAutoscrollIncrement}=require('../../../.parity/vgtk-tests/widgets/scale.js');
 test('GTK range allocation reserves value border and centers cross-axis gadget',()=>{
  const min={width:4,height:4},value={width:37,height:17};
  assert.deepEqual(scaleRangeAllocation({width:315,height:10},min,value,'right',false),{x:0,y:3,width:278,height:4});
@@ -21,4 +21,14 @@ test('GTK scale trough mapping and primary warp preference',()=>{
  assert.equal(scaleTroughAction(0,true,false),'warp');
  assert.equal(scaleTroughAction(1,false,false),'warp');
  assert.equal(scaleTroughAction(0,false,false,true),'warp');
+});
+
+test('GtkRange frame autoscroll uses step and perpendicular acceleration',()=>{
+ assert.equal(scaleAutoscrollIncrement(1,10,'end',0),.05);
+ assert.equal(scaleAutoscrollIncrement(1,10,'start',20),-.05);
+ assert.equal(scaleAutoscrollIncrement(1,10,'end',120),.5);
+ assert.equal(scaleAutoscrollIncrement(1,10,'start',-220),-.95);
+ assert.equal(scaleAutoscrollIncrement(1,10,'end',900),.95);
+ assert.equal(scaleAutoscrollIncrement(1,10,'step-forward',220),.05);
+ assert.equal(scaleAutoscrollIncrement(1,10,'page-backward',220),-.5);
 });

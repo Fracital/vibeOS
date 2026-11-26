@@ -54,19 +54,33 @@ export function scaleTroughAction(button:number,shift:boolean,primaryWarps:boole
 	return 'none';
 }
 
+type AutoMode='start'|'end'|'step-forward'|'step-backward'|'page-forward'|'page-backward';
+// GtkRange autoscroll_cb: one twentieth of the increment per frame;
+// perpendicular distance accelerates trough autoscroll after 20px.
+export function scaleAutoscrollIncrement(step:number,page:number,mode:AutoMode,distance:number):number{
+	const t=Math.max(0,Math.min(200,Math.abs(distance)-20))/100;
+	const amount=mode==='start'||mode==='end'?(1-t)*step+t*page:mode.startsWith('page')?page:step;
+	return (mode==='start'||mode.endsWith('backward')?-amount:amount)/20;
+}
+
 export class GtkScale extends GtkWidget {
 	readonly input: HTMLInputElement;
 	readonly contents:HTMLElement;
 	readonly trough:HTMLElement;
 	readonly slider:HTMLElement;
+	private readonly hit:HTMLElement;
 	private readonly highlight:HTMLElement;
 	private readonly sizer:HTMLElement;
 	private readonly valueLabel: HTMLElement;
 	private readonly observer:ResizeObserver;
 	private drag?:{id:number;start:number;sliderStart:number;zoom:number};
 	private pointerId?:number;
+	private grabListeners?:AbortController;
+	private grabButton=0;
 	private pageTimer?:ReturnType<typeof setTimeout>;
 	private pageDirection=0;
+	private autoScroll?:{mode:AutoMode;originCross:number;distance:number};
+	private autoFrame?:number;
 	private readonly themeChanged=()=>this.layout();
 	constructor(properties: WidgetProperties = {}) {
 		super({ orientation: 'horizontal', min: 0, max: 100, step: 1, value: 0, 'draw-value': true, 'value-pos':'top', digits:1, ...properties }, 'scale');
@@ -78,8 +92,11 @@ export class GtkScale extends GtkWidget {
 		this.input = document.createElement('input');
 		this.input.type = 'range';
 		this.input.className = 'vgtk-scale-input';
-		Object.assign(this.input.style,{position:'absolute',opacity:'0',pointerEvents:'auto',touchAction:'none',boxSizing:'border-box',padding:'0',margin:'0',border:'0',minWidth:'0',minHeight:'0',inset:'0'});
-		this.contents.append(this.input);
+		Object.assign(this.input.style,{position:'absolute',opacity:'0',pointerEvents:'none',touchAction:'none',boxSizing:'border-box',padding:'0',margin:'0',border:'0',minWidth:'0',minHeight:'0',inset:'0'});
+		this.hit=document.createElement('div');
+		this.hit.setAttribute('aria-hidden','true');
+		Object.assign(this.hit.style,{position:'absolute',pointerEvents:'auto',touchAction:'none',boxSizing:'border-box'});
+		this.contents.append(this.input,this.hit);
 		this.valueLabel = document.createElement('span');
 		this.valueLabel.className = 'g-value';
 		Object.assign(this.valueLabel.style,{position:'absolute',boxSizing:'content-box',whiteSpace:'nowrap',pointerEvents:'none'});
@@ -87,9 +104,15 @@ export class GtkScale extends GtkWidget {
 		this.observer=new ResizeObserver(this.themeChanged);this.observer.observe(this.element);
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
 		this.listen('input', () => {if(this.pointerId===undefined)this.setValue(this.input.valueAsNumber);else this.input.value=String(this.getValue());}, this.input);
-		this.listen('pointerdown',e=>this.press(e as PointerEvent),this.input);
-		this.listen('pointermove',e=>this.move(e as PointerEvent),this.input);
-		for(const type of ['pointerup','pointercancel','lostpointercapture'])this.listen(type,e=>{if((e as PointerEvent).pointerId===this.pointerId)this.release();},this.input);
+		this.listen('contextmenu',e=>{e.preventDefault();e.stopPropagation();},this.contents);
+		this.listen('pointerdown',e=>this.press(e as PointerEvent),this.contents);
+		this.listen('lostpointercapture',e=>{
+			const p=e as PointerEvent;
+			// Chromium can drop secondary capture after contextmenu even
+			// when its default action is canceled. Preserve the document
+			// grab until the held button is actually released.
+			if(p.pointerId===this.pointerId&&!(this.grabButton===2&&(p.buttons&2)))this.release();
+		},this.contents);
 		this.listen('keydown',e=>this.key(e as KeyboardEvent),this.input);
 		this.update();
 	}
@@ -119,19 +142,44 @@ export class GtkScale extends GtkWidget {
 		return page?(this.getProperty<number|undefined>('page-increment')??10*this.getProperty<number>('step')):this.getProperty<number>('step');
 	}
 	private page():void{this.changeValue(this.getValue()+this.pageDirection*this.increment(true));}
+	private crossCoordinate(e:PointerEvent):number{return this.vertical?e.clientX:e.clientY;}
+	private startAutoscroll(mode:AutoMode,originCross:number):void{
+		this.stopAutoscroll();
+		this.autoScroll={mode,originCross,distance:0};
+		const tick=()=>{
+			const a=this.autoScroll;if(!a||this.pointerId===undefined)return;
+			this.changeValue(this.getValue()+scaleAutoscrollIncrement(this.increment(false),this.increment(true),a.mode,a.distance));
+			if(this.autoScroll===a)this.autoFrame=requestAnimationFrame(tick);
+		};
+		this.autoFrame=requestAnimationFrame(tick);
+	}
+	private stopAutoscroll():void{
+		if(this.autoFrame!==undefined)cancelAnimationFrame(this.autoFrame);
+		this.autoFrame=undefined;this.autoScroll=undefined;
+	}
 	private press(e:PointerEvent):void{
-		if(!this.getProperty('sensitive')||this.pointerId!==undefined||e.button>1)return;
+		if(!this.getProperty('sensitive')||this.pointerId!==undefined||e.button>2)return;
 		const thumb=this.slider.getBoundingClientRect(),g=this.axisGeometry(),coord=this.coordinate(e);
 		const onThumb=e.clientX>=thumb.left&&e.clientX<thumb.right&&e.clientY>=thumb.top&&e.clientY<thumb.bottom;
 		const scoped=getComputedStyle(this.element).getPropertyValue('--vgtk-primary-button-warps-slider').trim();
 		const primaryWarps=scoped?scoped==='1':GtkSettings.getDefault().getProperty<boolean>('gtk-primary-button-warps-slider');
 		const trough=this.trough.getBoundingClientRect();
 		if(!onThumb&&(e.clientX<Math.min(thumb.left,trough.left)||e.clientX>=Math.max(thumb.right,trough.right)||e.clientY<Math.min(thumb.top,trough.top)||e.clientY>=Math.max(thumb.bottom,trough.bottom))) {e.preventDefault();return;}
-		const action=onThumb?'drag':scaleTroughAction(e.button,e.shiftKey,primaryWarps,e.pointerType==='touch');
+		if(onThumb&&e.button===2){e.preventDefault();this.grabFocus();this.emit('popup-menu');return;}
+		const action=onThumb?'drag':e.button===2?'auto':scaleTroughAction(e.button,e.shiftKey,primaryWarps,e.pointerType==='touch');
 		if(action==='none')return;
 		e.preventDefault();this.input.focus({preventScroll:true});
-		this.pointerId=e.pointerId;
-		try{this.input.setPointerCapture(e.pointerId);}catch{/* synthetic events have no active pointer */}
+		this.pointerId=e.pointerId;this.grabButton=e.button;this.element.classList.add('dragging');
+		this.grabListeners=new AbortController();
+		const options={capture:true,signal:this.grabListeners.signal};
+		const doc=this.element.ownerDocument;
+		doc.addEventListener('pointermove',p=>this.move(p),options);
+		for(const type of ['pointerup','pointercancel'] as const)doc.addEventListener(type,p=>{if(p.pointerId===this.pointerId)this.release();},options);
+		doc.defaultView?.addEventListener('blur',()=>this.release(),options);
+		try{this.hit.setPointerCapture(e.pointerId);}catch{/* synthetic events have no active pointer */}
+		if(action==='auto'){
+			this.startAutoscroll(this.coordValue(coord)>this.getValue()?'end':'start',this.crossCoordinate(e));return;
+		}
 		if(action==='page'){
 			this.pageDirection=this.coordValue(coord)>this.getValue()?1:-1;
 			this.page();
@@ -154,13 +202,15 @@ export class GtkScale extends GtkWidget {
 		if(action==='warp')this.changeValue(this.coordValue(sliderStart));
 	}
 	private move(e:PointerEvent):void{
+		if(e.pointerId===this.pointerId&&e.isTrusted&&!e.buttons&&e.pointerType!=='touch'){this.release();return;}
+		if(this.autoScroll&&this.pointerId===e.pointerId){e.preventDefault();this.autoScroll.distance=this.crossCoordinate(e)-this.autoScroll.originCross;return;}
 		const d=this.drag;if(!d||d.id!==e.pointerId)return;
 		e.preventDefault();this.changeValue(this.coordValue(d.sliderStart+d.zoom*(this.coordinate(e)-d.start)));
 	}
 	private release():void{
-		const id=this.pointerId;this.pointerId=undefined;this.drag=undefined;
+		const id=this.pointerId;this.pointerId=undefined;this.grabListeners?.abort();this.grabListeners=undefined;this.drag=undefined;this.stopAutoscroll();this.element.classList.remove('dragging');
 		if(this.pageTimer!==undefined){clearTimeout(this.pageTimer);this.pageTimer=undefined;}
-		if(id!==undefined&&this.input.hasPointerCapture(id))this.input.releasePointerCapture(id);
+		if(id!==undefined&&this.hit.hasPointerCapture(id))this.hit.releasePointerCapture(id);
 	}
 	private key(e:KeyboardEvent):void{
 		if(e.key==='Escape'&&this.pointerId!==undefined){this.release();e.preventDefault();return;}
@@ -234,8 +284,7 @@ export class GtkScale extends GtkWidget {
 		const sliderRect=this.slider.getBoundingClientRect();
 		const hitW=vertical?Math.max(trackW,Math.ceil(sliderRect.width)):trackW+Math.ceil(sliderRect.width);
 		const hitH=vertical?trackH+Math.ceil(sliderRect.height):Math.max(trackH,Math.ceil(sliderRect.height));
-		set(this.input,'left',Math.floor((trackW-hitW)/2)+'px');set(this.input,'top',Math.floor((trackH-hitH)/2)+'px');
-		set(this.input,'width',hitW+'px');set(this.input,'height',hitH+'px');
+		for(const node of [this.input,this.hit]){set(node,'left',Math.floor((trackW-hitW)/2)+'px');set(node,'top',Math.floor((trackH-hitH)/2)+'px');set(node,'width',hitW+'px');set(node,'height',hitH+'px');}
 		const clamp=(v:number,max:number)=>Math.max(0,Math.min(Math.max(0,max),v));
 		const centerX=track.x+tw.leading+sliderX+Math.floor(sliderW/2),centerY=track.y+th.leading+sliderY+Math.floor(sliderH/2);
 		let vx=pos==='left'?0:pos==='right'?width-value.width:vertical?Math.floor((width-value.width)/2):centerX-Math.floor(value.width/2);
@@ -262,6 +311,7 @@ export class GtkScale extends GtkWidget {
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (['orientation', 'min', 'max', 'step', 'value', 'draw-value','digits','value-pos','sensitive'].includes(name)) {this.update();this.queueResize();}
+		if(name==='sensitive'&&!value)this.release();
 		if (name === 'value') this.emit('value-changed');
 	}
 	override setProperty(name: string, value: unknown): void {
