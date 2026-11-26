@@ -7,6 +7,7 @@ import { GtkBox } from './box';
 import { GtkLabel } from './label';
 import { GtkButton } from './button';
 import { GtkImage } from './image';
+import {paintPangoText,clearPangoText} from '../theme/paintText';
 import { GtkMenu, GtkMenuItem, type MenuAnchor } from './menu';
 
 export class GtkComboBoxText extends GtkWidget {
@@ -21,7 +22,7 @@ export class GtkComboBoxText extends GtkWidget {
 		this.button.setAttribute('aria-haspopup','menu');this.button.setAttribute('aria-expanded','false');
 		Object.assign(this.button.style,{display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',boxSizing:'content-box'});
 		const box=document.createElement('span');box.className='g-box horizontal linked';box.style.display='flex';
-		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',alignItems:'center',gap:'4px'});
+		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',alignItems:'center',gap:'0px'});
 		this.cell=document.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',flex:'1 1 auto',textAlign:'start'});
 		const arrow=document.createElement('span');arrow.className='g-arrow vgtk-sort-arrow';arrow.dataset.iconName='pan-down-symbolic';Object.assign(arrow.style,{display:'block',width:'16px',height:'16px',flex:'0 0 auto'});
 		inner.append(this.cell,arrow);this.button.append(inner);box.append(this.button);this.element.append(box,this.select);
@@ -31,10 +32,15 @@ export class GtkComboBoxText extends GtkWidget {
 		this.sync();
 	}
 	private sync():void{
+		for(const label of this.cell.children)clearPangoText(label as HTMLElement);
 		this.cell.replaceChildren();
-		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden'});this.cell.append(label);}
+		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden',boxSizing:'content-box',paddingInline:'2px'});this.cell.append(label);
+			// GtkCellView fits the largest row's GtkCellRendererText requisition.
+			// Renderer xpad=2 on each side, no box spacing in gtkcombobox.ui.
+			paintPangoText(label,{singleParagraph:true,naturalWidth:true,naturalHeight:true,xalign:0,yalign:0.5});}
 		this.button.disabled=!this.getProperty('sensitive');
 		this.button.setAttribute('aria-label',this.getActiveText()??'');
+		this.queueResize();
 	}
 	private openPopup():void{
 		if(!this.getProperty('sensitive')||!this.select.options.length)return;
@@ -68,7 +74,7 @@ export class GtkComboBoxText extends GtkWidget {
 		}else if(name==='sensitive')this.sync();
 	}
 	override grabFocus():void{this.button.focus({preventScroll:true});}
-	override destroy():void{this.popup?.popdown();this.popup?.destroy();super.destroy();}
+	override destroy():void{for(const label of this.cell.children)clearPangoText(label as HTMLElement);this.popup?.popdown();this.popup?.destroy();super.destroy();}
 }
 export class GtkFrame extends GtkBin {
 	private readonly labelElement: HTMLElement;

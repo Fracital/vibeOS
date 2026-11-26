@@ -781,6 +781,23 @@ try {
 	const allocSwitch=new GtkSwitch({visible:true});allocationRoot.append(allocSwitch.element);
 	let r=allocSwitch.element.getBoundingClientRect();assert(r.width===50&&r.height===26,'GtkSwitch slider gadget requisition 50x26: '+r.width+'x'+r.height);
 	allocSwitch.setActive(true);assert(allocSwitch.slider.style.gridColumn==='2','GtkSwitch active slider allocation');
+	const reqSwitch=allocSwitch.getPreferredWidth();
+	assert(reqSwitch.minimum===50&&reqSwitch.natural===50,'GtkSwitch symmetric halves have equal minimum and natural width');
+	const gridSwitch=new GtkGrid({visible:true,'column-spacing':12});gridSwitch.element.style.width='180px';
+	const leftGridChild=new GtkWidget({visible:true,'width-request':118});
+	const endSwitch=new GtkSwitch({visible:true,halign:'end',valign:'center'});
+	gridSwitch.attach(leftGridChild,0,0);gridSwitch.attach(endSwitch,1,0);allocationRoot.append(gridSwitch.element);
+	assert(endSwitch.element.getBoundingClientRect().width===50,'GtkGrid constrained switch retains full gadget minimum');
+	gridSwitch.destroy();
+	const checkTheme=await new ThemeEngine({readText:async()=> 'checkbutton.text-button {padding:2px 0;} checkbutton.text-button label:not(:only-child):last-child {margin-right:4px;} check {margin:0 4px;min-width:14px;min-height:14px;border:1px solid;} ',resolveUrl:async p=>p}).compile('/checks.css','vgtk-theme');
+	const checkSheet=document.createElement('style');checkSheet.textContent=checkTheme.css;document.head.append(checkSheet);
+	const checkProbe=new GtkCheckButton({visible:true,label:'Measure'});
+	allocationRoot.append(checkProbe.element);
+	const checkGadget=checkProbe.element.querySelector('.g-check'),checkProbeLabel=checkProbe.getChild().element;
+	assert(checkGadget.getBoundingClientRect().width===16&&getComputedStyle(checkProbeLabel).marginRight==='4px','GtkCheckButton CSS content-box indicator and label gadget margin');
+	checkProbe.getChild().setProperty('margin-end',3);assert(getComputedStyle(checkProbeLabel).marginRight==='7px','GtkCheckButton widget margin adds to CSS gadget margin');
+	checkProbe.destroy();checkSheet.remove();
+
 	const allocCombo=new GtkComboBoxText({visible:true});allocCombo.append('a','Short');allocCombo.append('b','Longer option');allocCombo.setProperty('active-id','a');allocationRoot.append(allocCombo.element);
 	assert(allocCombo.element.getBoundingClientRect().height===34,'GtkComboBoxText button gadget requisition 34');
 	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
