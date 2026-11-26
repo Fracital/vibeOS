@@ -71,7 +71,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const notebook=new GtkNotebook({visible:true,hexpand:true,vexpand:true,'show-tabs':false});
 	let activeId:number|null=null,applyingTabs=false;
 	const pages=new Map<number,{
-		page:GtkBox;labelBox:GtkBox;label:GtkLabel;close:GtkButton;closeIcon:GtkImage;
+		page:GtkPaned;labelBox:GtkBox;label:GtkLabel;close:GtkButton;closeIcon:GtkImage;
 		details:ThunarDetailsView;icons:ThunarIconView;compact:ThunarCompactView;widget:GtkWidget;state?:StandardViewState;
 	}>();
 	const createPage=(id:number)=>{
@@ -83,8 +83,14 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 			context.send('tab-event',{id,type,payload});
 		};
 		const details=new ThunarDetailsView(send),icons=new ThunarIconView(send),compact=new ThunarCompactView(send);
-		const page=new GtkBox({orientation:'vertical',hexpand:true,vexpand:true,visible:true});
-		page.packStart(details.scrolledWindow,true,true);
+		// thunar-window.c:3106-3142, built without VTE: every tab has a
+		// vertical paned with a non-resizing empty placeholder. showAll()
+		// deliberately shows the placeholder again, as in the frozen build.
+		const page=new GtkPaned({orientation:'vertical'});
+		page.pack1(details.scrolledWindow,true,true);
+		const placeholder=new GtkBox({orientation:'horizontal',spacing:0});
+		page.pack2(placeholder,false,true);
+		placeholder.hide();
 		const labelBox=new GtkBox({orientation:'horizontal',spacing:0,visible:true});
 		const label=new GtkLabel({xalign:0,hexpand:true,'single-line-mode':true,'margin-start':3,'margin-end':3,'margin-top':3,'margin-bottom':3,visible:true});
 		const close=new GtkButton({relief:'none','tooltip-text':'Close tab','focus-on-click':false,visible:true});
@@ -121,7 +127,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 			for(const id of pages.keys())if(!desired.has(id))disposePage(id);
 			for(const [index,entry] of next.pages.entries()){
 				let p=pages.get(entry.id);
-				if(!p){p=createPage(entry.id);notebook.insertPage(p.page,p.labelBox,index);notebook.setTabReorderable(p.page,true)}
+				if(!p){p=createPage(entry.id);notebook.insertPage(p.page,p.labelBox,index);notebook.setTabReorderable(p.page,true);p.page.showAll()}
 				else if(notebook.pageNum(p.page)!==index)notebook.reorderChild(p.page,index);
 				p.label.setText(entry.title.label);p.label.setProperty('tooltip-text',entry.title.tooltip);
 				p.label.setProperty('ellipsize',entry.title.ellipsize);
@@ -139,7 +145,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		p.state=next;
 		if(id!==activeId)return;
 		const selected=next.viewType==='ThunarIconView'?p.icons:next.viewType==='ThunarCompactView'?p.compact:p.details;
-		if(selected.scrolledWindow!==p.widget){p.page.remove(p.widget);p.widget=selected.scrolledWindow;p.page.packStart(p.widget,true,true);p.widget.showAll()}
+		if(selected.scrolledWindow!==p.widget){p.page.remove(p.widget);p.widget=selected.scrolledWindow;p.page.pack1(p.widget,true,true);p.widget.showAll()}
 		selected.applyState(next);
 	}
 	root.packStart(menubar);root.packStart(toolbar);root.packStart(pane,true,true);
