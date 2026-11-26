@@ -850,6 +850,23 @@ try {
 	assert(getComputedStyle(comboRow).padding==='2px'&&comboRow.getBoundingClientRect().y-comboCell.getBoundingClientRect().y===Math.floor((comboCell.getBoundingClientRect().height-comboRow.getBoundingClientRect().height)/2),'GtkCellRendererText includes both axes padding and integer baseline allocation');
 	assert(comboArrow.getBoundingClientRect().y-comboButton.getBoundingClientRect().y===9&&comboArrow.hasAttribute('data-vgtk-pixbuf'),'GtkComboBox arrow uses shared theme pixbuf and integer center');
 	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
+	const imageTheme=await new ThemeEngine({readText:async()=> 'button {-GtkButton-image-spacing: 7; padding:4px 9px;} button.text-button {padding:4px 16px;}',resolveUrl:async p=>p}).compile('/button.css','image-probe');
+	const imageSheet=document.createElement('style');imageSheet.textContent=imageTheme.css;document.head.append(imageSheet);
+	const imageProbeRoot=document.createElement('div');imageProbeRoot.className='image-probe';root.append(imageProbeRoot);
+	const imageProbeButton=new GtkButton({visible:true,label:'Help'}),probeIcon=new GtkImage({'pixel-size':16,visible:true});
+	imageProbeRoot.append(imageProbeButton.element);imageProbeButton.setImage(probeIcon);
+	assert(!probeIcon.getProperty('visible')&&!imageProbeButton.element.matches('.text-button,.image-button'),'GtkButton mixed content respects disabled button-images setting and ordinary class');
+	GtkSettings.getDefault().setProperty('gtk-button-images',true);
+	assert(probeIcon.getProperty('visible')&&getComputedStyle(imageProbeButton.getChild().element).gap==='7px','GtkButton image setting and theme spacing');
+	imageProbeButton.setImagePosition('right');assert(imageProbeButton.getChild().getChildren().at(-1)===probeIcon,'GtkButton right image position');
+	imageProbeButton.setLabel('Close');assert(imageProbeButton.getImage()===probeIcon&&imageProbeButton.element.textContent==='Close','GtkButton label update preserves image');
+	GtkSettings.getDefault().setProperty('gtk-button-images',false);
+	imageProbeButton.setAlwaysShowImage(true);assert(probeIcon.getProperty('visible'),'GtkButton always-show-image overrides settings');
+	imageProbeButton.setLabel('');assert(imageProbeButton.element.classList.contains('image-button'),'GtkButton image-only style class');
+	imageProbeButton.setLabel('Help');imageProbeButton.setImage(undefined);
+	assert(!probeIcon.parent&&imageProbeButton.element.classList.contains('text-button')&&imageProbeButton.getImage()===undefined,'GtkButton removing image restores label and unparents image');
+	imageProbeButton.destroy();probeIcon.destroy();imageProbeRoot.remove();imageSheet.remove();
+
 	const allocDialog=new GtkDialog({visible:true,'default-width':200,'default-height':100});allocationRoot.append(allocDialog.element);const innerBox=allocDialog.getChild().element;
 	let dialogRect=allocDialog.element.getBoundingClientRect(),innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===2,'GtkDialog theme border 2 from client edge');
 	allocDialog.getContentArea().setProperty('spacing',2);assert(innerBox.style.gap==='2px','GtkDialog explicit content spacing applies between content and actions');

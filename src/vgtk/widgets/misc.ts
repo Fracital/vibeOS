@@ -547,8 +547,4 @@ export class GtkTooltip extends GObject {
 	setText(text: string): void { this.setProperty('text',text); this.setProperty('markup',''); }
 	setMarkup(markup: string): void { this.setProperty('markup',markup); }
 }
-export class GtkSettings extends GObject {
-	private static instance?:GtkSettings;
-	static getDefault():GtkSettings{return this.instance??=new GtkSettings();}
-	constructor(properties: Record<string,unknown> = {}) { super({'gtk-theme-name':'Arc','gtk-icon-theme-name':'Adwaita','gtk-font-name':'Sans 10','gtk-alternative-button-order':false,...properties}); }
-}
+export { GtkSettings } from './settings';

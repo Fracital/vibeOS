@@ -267,6 +267,7 @@ export class ThemeEngine {
 					}
 					else if(key==='-GtkMenuItem-toggle-spacing'&&/^\d+$/.test(value)){key='--vgtk-menuitem-toggle-spacing';value+='px';}
 					else if(key==='-GtkScrolledWindow-scrollbar-spacing'&&/^\d+$/.test(value)){key='--vgtk-scrolledwindow-scrollbar-spacing';value+='px';}
+					else if(key==='-GtkButton-image-spacing'&&/^\d+$/.test(value)){key='--vgtk-button-image-spacing';value+='px';}
 					else if(key==='-GtkToolButton-icon-spacing'&&/^\d+$/.test(value)){key='--vgtk-toolbutton-icon-spacing';value+='px';}
 					else if(key==='-GtkToolbar-button-relief'&&['none','normal','half'].includes(value)){key='--vgtk-toolbar-button-relief';}
 					else if(key==='-GtkWidget-cursor-aspect-ratio')key='--vgtk-cursor-aspect-ratio';
