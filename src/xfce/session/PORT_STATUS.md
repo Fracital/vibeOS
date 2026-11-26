@@ -19,23 +19,37 @@ be documented and verified, not counted as implemented by assumption.
   Four actual manager/CLI captures: 346x187 at 1x, 692x374 at 2x.
   Private evidence .parity/session-evidence/{chromium,firefox}-{1,2}x-wasm.png
   and matching JSON/viewport/log. Exact comparator counts every RGBA pixel,
-  including missing pixels in differing allocations. First real comparison recorded below.
+  including missing pixels in differing allocations. Real native comparisons recorded below.
 - [x] Match observed guest account GECOS and guest capabilities (2c14444).
   Known wasm behavior: no logind or ConsoleKit, so Restart and Shut Down
   are disabled; independent virtual desktop actions remain available.
-- [ ] Compare native real-session logout exact RGBA against frozen reference;
-  record exact windows and differing pixels. No native comparison yet.
+- [ ] Real native logout compared against frozen ref-aefc3ef, exact gate FAILED.
+  Integration ec4f998 booted the actual native manager in all four browser/scale
+  combinations; guest busybox cat /proc/3/status returned VibeosRuntime: js.
+  Real wasm xfce4-session-logout opened the JS manager's dialog. This is not
+  acceptance of a JS CLI route. Protected build and Dusk restage passed.
+  Before font correction: Chromium 1x 26080 / 2x 105425 differing pixels;
+  Firefox 1x 26430 / 2x 110808. Reference 346x187 / 692x374, native
+  354x180 / 708x358.
+  After b13217b (GTK initial font value): Chromium 1x 31570 / 2x 127467;
+  Firefox 1x 31791 / 2x 131351. Native 320x180 / 638x358.
+  Both runs: 0/4 exact. Evidence .parity/session-evidence/integration-matrix*.log
+  and matching native, diff, viewport PNGs and JSON. Shared vgtk dialog
+  allocation, disabled icon dim effect and text rasterization remain.
+  Font semantic correction is not a pixel improvement.
 - [x] Read guest xfconf failsafe commands and launch in priority order with new-ID
   registration barriers for guest clients. Native replacement startup requires the
-  shared launcher lifecycle seam; not an integration acceptance.
+  shared launcher lifecycle seam, now present in port-vgtk 1af687d.
 - [ ] Translate remaining functions listed below, including errors, caller
   metadata, failsafe/chooser/autostart/run hooks, saved-workspace restore,
   capability parity and screenshot lifecycle.
-- [ ] Shared host/boot/command routing with actual kernel Worker ICE RPC:
-  port-vgtk and native-port-plan own those files. No fallback suppression
-  until real startup and process I/O are connected.
+- [ ] Shared command routing: 0e ICE Worker transport and real manager PID
+  are integrated (99ae75b + 67873d6). Port-vgtk owns launcher/modal receiver
+  (present in 1af687d), page routing and process-owned error dialog; native-port-plan
+  owns remaining kernel-side CLI v1 dispatch. Do not advertise native CLI
+  replacement until actual guest command process I/O is connected.
 - [ ] Full shell 18/18, session 12/12 and GTK WM smoke in both browsers,
-  pre-approved after integration. Pixel gate must also pass.
+  pending native CLI dispatch and exact pixel fixes. Pixel gate must also pass.
 
 ## Function inventory (upstream source order within each file)
 
@@ -43,7 +57,7 @@ Inventory: 405 functions, 217 translated browser paths, 188 not done.
 
 ### xfce4-session/ice-layer.c
 
-ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host authentication, registered PID and mode 0600 authority via guest MKNOD; real C libSM smoke. 0e Worker transport exists on claude/native-port-plan-integrated; real integration pending. ice_system still needs upstream child wait semantics.
+ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host authentication, registered PID and mode 0600 authority via guest MKNOD; real C libSM smoke. 0e Worker transport integrated, actual manager procfs PID/runtime and real logout opening verified. ice_system still needs upstream child wait semantics.
 
 - [ ] `ice_system` (NOT DONE)
 - [x] `ice_auth_proc` (DONE)
