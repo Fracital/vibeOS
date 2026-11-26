@@ -37,6 +37,7 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 	const clipboard=sharedClipboard?new ThunarClipboardManager(sharedClipboard,services.fs):undefined;
 	let job:AbortController|undefined;
 	let conflict:{id:number;resolve:(response:ConflictResponse)=>void}|undefined;
+	let patternRequest:{id:number;directory:string|null}|undefined;
 	let requestId=0,createRequest:{id:number;directory:string}|undefined;
 	let actionGeneration=0;
 	const publishActions=async()=>{
@@ -175,13 +176,29 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 					case 'toggle-menubar':await prefs.set('last-menubar-visible',!prefs.getProperty('last-menubar-visible'));return;
 					case 'toggle-statusbar':await prefs.set('last-statusbar-visible',!prefs.getProperty('last-statusbar-visible'));return;
 					case 'paned-position':if(typeof message.payload==='number')await prefs.set('last-separator-position',Math.max(0,Math.round(message.payload)));return;
-					case 'select-all':view.setSelectedFiles(view.model.getFiles().map(file=>file.uri));return;
-					case 'select-none':view.setSelectedFiles([]);return;
+					case 'select-all':view.selectAllFiles();return;
+					case 'select-none':view.unselectAllFiles();return;
+					case 'invert-selection':view.invertSelection();context.send('focus-current-view');return;
+					case 'request-select-pattern':{
+						const directory=view.getCurrentDirectory()?.uri??null,id=++requestId;
+						const icon=await services.icons.lookup('dialog-information',16,scale()).catch(()=>undefined);
+						if(disposed||directory!==(view.getCurrentDirectory()?.uri??null))return;
+						patternRequest={id,directory};context.send('select-pattern-dialog',{id,iconUrl:icon?.url??''});return;
+					}
+					case 'select-pattern-response':{
+						const data=message.payload as {id?:number;pattern?:string;caseSensitive?:boolean;matchDiacritics?:boolean}|undefined;
+						if(!patternRequest||data?.id!==patternRequest.id)return;
+						const request=patternRequest;patternRequest=undefined;
+						if(typeof data.pattern!=='string'||request.directory!==(view.getCurrentDirectory()?.uri??null))return;
+						const pattern=/[*?]/.test(data.pattern)?data.pattern:'*'+data.pattern+'*';
+						view.setSelectionFromView(view.model.getPathsForPattern(pattern,data.caseSensitive===true,data.matchDiacritics===true));
+						context.send('focus-current-view');return;
+					}
 					case 'open-root':await view.navigate(localLocation('/').uri);return;
 					default:await session.receive(message);
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();for(const id of prefSignals)prefs.disconnect(id);session.dispose()},
+		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();for(const id of prefSignals)prefs.disconnect(id);session.dispose()},
 	};
 }

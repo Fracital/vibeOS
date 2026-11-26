@@ -2,7 +2,8 @@
 // common_prefix_lookup/append and match_selected), thunar-util.c expand_filename.
 // GPL-2.0-or-later; see THUNAR.LICENSE.
 // Worker-side path resolution, guest directory completion and icon selection.
-// Search, remote VFS and exact full GLib casefold remain pending.
+// Search and remote VFS remain pending.
+import { casefoldUnicode as casefold, normalizeUnicode } from './thunar-unicode';
 import type { FileSystem } from '../../vgtk/platform/types';
 import { GioError, ThunarFileCache, type FileLocation, localLocation, fileLocation, parentLocation, compareByName, type ThunarFile } from './thunar-file';
 
@@ -45,8 +46,7 @@ export async function parsePathEntry(text:string,workingDirectory:string|null,en
 	const file=localLocation(expanded,home);
 	return {file,folder:expanded.endsWith('/')?file:parentLocation(file)};
 }
-const casefold=(s:string)=>s.toLowerCase().replaceAll('ß','ss').replaceAll('ς','σ');
-const matchesPrefix=(name:string,prefix:string)=>casefold(name.normalize('NFKD')).startsWith(casefold(prefix.normalize('NFKD')));
+const matchesPrefix=(name:string,prefix:string)=>casefold(normalizeUnicode(name,'NFKD')).startsWith(casefold(normalizeUnicode(prefix,'NFKD')));
 export function commonPrefix(names:readonly string[]):string|null{
 	if(!names.length)return null;
 	const prefix=[...names[0]];

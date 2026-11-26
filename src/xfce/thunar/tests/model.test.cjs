@@ -41,3 +41,18 @@ test('model filters hidden and sorts directory first with numeric name ordering;
 	assert.equal(rows[1].uri,'file:///home/file2');
 	model.dispose();folder.dispose();cache.dispose();prefs.dispose();
 });
+test('pattern selection uses visible names and returns reverse tree traversal order',async()=>{
+	const entries=['Résumé.txt','resume.txt','Straße.txt','.hidden','😀.txt','[x].txt'];
+	const fs={async readDir(){return entries},async stat(path){return {directory:path==='/home',size:1,mtime:1}}};
+	const cache=new ThunarFileCache(fs),dir=await cache.getForUri('/home'),folder=new ThunarFolder(dir,fs,cache),prefs=defaults(),model=new ThunarTreeViewModel(prefs);
+	model.setFolder(folder);await folder.reload(false);
+	const matching=model.getFiles().filter(f=>['Résumé.txt','resume.txt'].includes(f.displayName)).map(f=>f.uri).reverse();
+	assert.deepEqual(model.getPathsForPattern('resume*',false,false),matching);
+	assert.deepEqual(model.getPathsForPattern('Résumé*',true,true),[localLocation('/home/Résumé.txt').uri]);
+	assert.deepEqual(model.getPathsForPattern('STRASSE*',false,true),[localLocation('/home/Straße.txt').uri]);
+	assert.deepEqual(model.getPathsForPattern('?.txt',true,true),[localLocation('/home/😀.txt').uri]);
+	assert.deepEqual(model.getPathsForPattern('[x].txt',false,false),[localLocation('/home/[x].txt').uri]);
+	assert.deepEqual(model.getPathsForPattern('.hidden',true,true),[]);
+	assert.deepEqual(model.getPathsForPattern('\ud800',true,true),[]);
+	model.dispose();folder.dispose();cache.dispose();prefs.dispose();
+});

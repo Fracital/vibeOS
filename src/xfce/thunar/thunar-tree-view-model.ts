@@ -2,6 +2,7 @@
 // GPL-2.0-or-later; see THUNAR.LICENSE.
 // Flat directory root, sort/filter and value dispatch. Expansion nodes,
 // dummy rows, incremental GTK reorder signals and search roots remain pending.
+import { utf8NormalizeForSearch, patternMatch } from './thunar-gobject-extensions';
 import { GObject } from '../../vgtk/object';
 import { ThunarFile, compareByName, compareUtf8 } from './thunar-file';
 import type { ThunarFolder } from './thunar-folder';
@@ -64,6 +65,17 @@ export class ThunarTreeViewModel extends GObject {
 	getFolder(): ThunarFolder | null { return this.folder; }
 	getLoading(): boolean { return this.folder?.getLoading() ?? false; }
 	getFiles(): readonly ThunarFile[] { return this.files; }
+	// Upstream prepends each matching path during tree-model traversal.
+	getPathsForPattern(pattern:string,caseSensitive:boolean,matchDiacritics:boolean):string[]{
+		const normalized=utf8NormalizeForSearch(pattern,!matchDiacritics,!caseSensitive);
+		if(normalized===null)return [];
+		const matches:string[]=[];
+		for(const file of this.files){
+			const name=utf8NormalizeForSearch(file.displayName,!matchDiacritics,!caseSensitive);
+			if(name!==null&&patternMatch(normalized,name))matches.push(file.uri);
+		}
+		return matches.reverse();
+	}
 	getAllFiles(): readonly ThunarFile[] { return [...(this.folder?.getFiles() ?? [])]; }
 	getSortColumn(): ThunarColumn {
 		const value = this.preferences.getProperty<ThunarColumn>('last-sort-column');

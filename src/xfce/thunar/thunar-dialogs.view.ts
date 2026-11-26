@@ -3,6 +3,8 @@
 // Filename input, real transient and response mapping. XfceFilenameInput
 // warning text/locale and the full overwrite dialog remain to be ported.
 import { GtkDialog, GtkMessageDialog } from '../../vgtk/widgets/window';
+import { GtkGrid } from '../../vgtk/widgets/grid';
+import { GtkCheckButton } from '../../vgtk/widgets/checkButton';
 import { GtkBox } from '../../vgtk/widgets/box';
 import { GtkEntry } from '../../vgtk/widgets/entry';
 import { GtkImage } from '../../vgtk/widgets/image';
@@ -47,4 +49,27 @@ export function showCopyConflictDialog(context:ViewContext,source:string,destina
 	try{release=context.mountTransient(dialog);dialog.present()}
 	catch(error){close('cancel');throw error}
 	return()=>close('cancel');
+}
+
+export interface SelectPattern { pattern:string;caseSensitive:boolean;matchDiacritics:boolean }
+export function showSelectPatternDialog(context:ViewContext,iconUrl:string,respond:(result:SelectPattern|undefined)=>void):()=>void{
+	if(!context.mountTransient){respond(undefined);return()=>{}}
+	const dialog=new GtkDialog({title:'Select by Pattern',modal:true,'default-width':290});
+	dialog.addButton('Cancel',-6);dialog.addButton('Select',-5);dialog.setDefaultResponse(-5);
+	const grid=new GtkGrid({'column-spacing':10,'row-spacing':10,'margin-start':6,'margin-end':6,'margin-top':16,'margin-bottom':16});
+	const label=new GtkLabel({label:'Pattern:','tooltip-text':'Files whose name matches the wildcard pattern you enter will be selected in the main window.'});
+	const entry=new GtkEntry({hexpand:true,'width-chars':25});
+	const info=new GtkImage({src:iconUrl,'pixel-size':16,'tooltip-text':'? matches exactly one character,\n* matches any number of characters, including zero.\n\nFor example: *.txt, file??.png, pict\n\nWithout any * or ? wildcards, the pattern will match anywhere in a name. With wildcards, the pattern must match at both the start and the end of a name.'});
+	const sensitive=new GtkCheckButton({label:'Case sensitive',active:false,'tooltip-text':'If enabled, letter case must match the pattern.\nExamp* would match Example.txt and not example.txt'});
+	const diacritics=new GtkCheckButton({label:'Match diacritics',active:false,'tooltip-text':'If enabled, require accents to match the pattern.\nRés* would match Résumé.txt and not Resume.txt'});
+	grid.attach(label,0,0);grid.attach(entry,1,0);grid.attach(info,2,0);grid.attach(sensitive,1,1);grid.attach(diacritics,1,2);
+	dialog.getContentArea().packStart(grid,true,true);
+	let finished=false,release:()=>void=()=>{};
+	const close=(result:SelectPattern|undefined)=>{if(finished)return;finished=true;release();dialog.destroy();respond(result)};
+	const select=()=>close({pattern:entry.getText(),caseSensitive:sensitive.getActive(),matchDiacritics:diacritics.getActive()});
+	dialog.connect('response',(_sender,id:number)=>{if(id===-5)select();else close(undefined)});
+	entry.connect('activate',select);
+	try{release=context.mountTransient(dialog);dialog.present();entry.grabFocus()}
+	catch(error){close(undefined);throw error}
+	return()=>close(undefined);
 }
