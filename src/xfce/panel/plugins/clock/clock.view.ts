@@ -35,6 +35,12 @@ export class ClockView extends GtkToggleButton {
 				return label;
 			});
 		}
+		// The digital clock GtkBox is centered inside its button. GTK divides
+		// the constrained content height between homogeneous rows, even when
+		// their labels retain a larger natural height. Do not let CSS auto
+		// minimum grid tracks push the second row below the button.
+		this.box.element.style.maxHeight = state.labels.length > 1 ? '100%' : '';
+		this.box.element.style.gridAutoRows = state.labels.length > 1 ? 'minmax(0,1fr)' : '1fr';
 		state.labels.forEach((item, index) => {
 			const label = this.labels[index];
 			// clock-digital.c installs the Pango font description before
