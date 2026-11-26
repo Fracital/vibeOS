@@ -44,6 +44,13 @@ const secondary=process.env.TASKMANAGER_SECONDARY==='1';
 const settingsTrace=process.env.TASKMANAGER_SETTINGS_TRACE==='1';
 await mkdir(out,{recursive:true});
 const provenance={captureProtocol:diagnosticFocus?'focus BODY, not gated':settledFocus?'trusted-titlebar-settled':'diagnostic',frameFocus,identifyOptIn,reference:fixtureMode?'8fc540a WASM task manager and recorded proc fixture; private shared shell':'ref-aefc3ef',variant,site,mode,fixtureSha256:fixtureBytes?hash(fixtureBytes):null,shippingManifestSha256:shippingManifest?hash(shippingManifest):null,nativeBase:mode==='compare'?null:JSON.parse(await readFile(join(site,'native/session.json'),'utf8')).base};
+// Explicit fixture-only source for protected builds. The overlay is validated
+// before serving, and its input hash is recorded independently of the site.
+const fixtureSourcePath=process.env.TASKMANAGER_FIXTURE_KERNEL_SOURCE;
+assert.ok(!fixtureSourcePath||fixtureMode,'fixture source is test-only');
+const fixtureKernelInput=fixtureMode?await readFile(fixtureSourcePath?resolve(fixtureSourcePath):join(site,provenance.nativeBase.replace(/^\//,''),'kernel-proc.mjs')):null;
+const fixtureKernelBody=fixtureMode?Buffer.from(fixtureSource(fixtureKernelInput.toString('utf8'),fixture)):null;
+if(fixtureMode)Object.assign(provenance,{fixtureKernelSource:fixtureSourcePath?resolve(fixtureSourcePath):'served kernel-proc.mjs',fixtureKernelSourceSha256:hash(fixtureKernelInput),fixtureKernelOverlaySha256:hash(fixtureKernelBody)});
 const matrix=['chromium','firefox'].flatMap(engine=>[1,2].map(dpr=>({engine,dpr})))
 	.filter(({engine,dpr})=>(!process.env.TASKMANAGER_BROWSER||engine===process.env.TASKMANAGER_BROWSER.toLowerCase())&&(!process.env.TASKMANAGER_DPR||dpr===Number(process.env.TASKMANAGER_DPR)));
 
@@ -64,7 +71,7 @@ const server=createServer(async(req,res)=>{
 		if(!found)throw Error('not found '+path);
 		res.setHeader('Content-Type',mime[extname(found)]??'application/octet-stream');
 		if(fixtureMode&&basename(found)==='kernel-proc.mjs'){
-			const body=Buffer.from(fixtureSource(await readFile(found,'utf8'),fixture));
+			const body=fixtureKernelBody;
 			res.setHeader('Content-Length',body.length);res.end(body);return;
 		}
 		if(fixtureMode&&mode==='reference'&&shippingFiles.has(basename(found))){

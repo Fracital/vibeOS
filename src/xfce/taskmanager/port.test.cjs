@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { port } = require('../../../.parity/taskmanager-tests/xfce/taskmanager/port.js');
-const { NativePortRegistry, NativePortRuntime } = require('../../../.parity/taskmanager-tests/vgtk/platform/nativePorts.js');
+const { NativePortRegistry, NativePortRuntime, nativePortIds } = require('../../../.parity/taskmanager-tests/vgtk/platform/nativePorts.js');
 
 function fixture(search) {
 	const values = new Map([['/window-width', 500], ['/window-height', 650], ['/window-maximized', true]]);
@@ -100,4 +100,19 @@ test('maximized close does not replace stored normal window size', async () => {
 		assert.equal(values.get('/window-height'), 650);
 		assert.equal(events.filter(e => e[0] === 'setting').length, 1);
 	} finally { await runtime.dispose(); }
+});
+
+test('Identify opt-in is forwarded only for enabled native Task Manager', () => {
+	const registry = new NativePortRegistry([port]);
+	const page = new URLSearchParams('taskmanager-identify=1&unrelated=1');
+	const allWithOthersDisabled = 'native-all=1&' + nativePortIds.filter(id => id !== 'taskmanager').map(id => 'native-' + id + '=0').join('&');
+	for (const [search,expected] of [['native-taskmanager=1','1'],[allWithOthersDisabled,'1'],['native-taskmanager=0',null],['',null]]) {
+		const session = new URLSearchParams(search);
+		registry.forwardOptIns(page,session);
+		assert.equal(session.get('taskmanager-identify'),expected);
+		assert.equal(session.has('unrelated'),false);
+	}
+	const session = new URLSearchParams('native-taskmanager=1');
+	registry.forwardOptIns(new URLSearchParams('taskmanager-identify=0'),session);
+	assert.equal(session.has('taskmanager-identify'),false);
 });

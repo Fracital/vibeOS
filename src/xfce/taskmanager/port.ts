@@ -9,6 +9,7 @@ const busName = 'xfce.taskmanager';
 
 export const port: NativePortDescriptor = {
 	id: 'taskmanager',
+	optInKeys: ['taskmanager-identify'],
 	replaces: ['xfce4-taskmanager'],
 	busNames: [busName],
 	startup: 'on-demand',
