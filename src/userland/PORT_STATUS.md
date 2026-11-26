@@ -449,3 +449,104 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   not 7. PTY IPC is now present but nested shell output/exit behavior
   is not verified. Do not mark script recording complete. Need native
   session/dsh nested argv and status trace before changing the decoder.
+
+### 12:00Z dsh v5 and idle winsize recheck
+- GO mcp-20261126T120115-337c49: 4 GiB disk, 5 GiB RAM, eight
+  minutes, sequential browser slots. Private source base dfa92d51,
+  held14-15-v2 f55982b6, appfinder tree, dsh-readline 3c1a4744
+  (includes 576fb93 and 7d8a428), prior shell wait decoder, and
+  first-map/focus patches 52de0af0/a56efe3e. Used the older staged
+  native binaries from port-terminal/.parity/top-owner-sync/dist,
+  not the now-held17 stage. Terminal WASM SHA256
+  95a2c12662c81584c7fa3e4cc75dc5ba4bd6120fd44824aa3c6613bbd0577675.
+  Restaged the composed held14-15 JS modules and v5 Dusk bundle.
+  Dusk stage hash b0fe2d7422c818b3d708ffde51ba74b328cb59eab9ea61bef571d50a8a410d69.
+  Kept held scheduler/stop handling and added owner completion
+  IPC; prior two placement context conflicts resolved as before.
+  No owner source changes or kernel rebuild. Native stage provenance
+  differs from the discarded earlier private snapshot; counts are
+  measurements of this composed candidate, not a one-variable A/B.
+- port-terminal/.parity/held13-grid/.parity/nativeHost-live-winsize-idle.diff
+  SHA256 2288327f11e367f66da8646671ae212336b953172ecddbadb07ee52d9cccecca.
+  Applied both nativeHost hunks and the companion terminalPty.ts
+  (SHA256 9764f8cef80fe0b88bb0a5a56391094963b943db9e2289413f4d2766ba66d3c3).
+  Full DOM tsc, stage-dusk, full Astro build pass. Actual staged Dusk
+  shell test passes (Readline, Tab, inputrc/vi, legacy bare Node
+  shortcut removed); PTY transport tests 9/9 (idle input refresh,
+  foreground refresh, newer resize wins); foreground IPC tests 2/2
+  with raw wait code fixture and held scheduler stand-in.
+  Userland tests 1167 pass, 0 fail, 2 optional skips.
+- Trusted titlebar click, real native terminal, echo parity-ready,
+  1280x800 CSS px, actual browser DPR 1/2. Every captured geometry
+  x234 y144 813x513, focus owner vo-gtk-holder, no running page or
+  frame animation, two byte-identical consecutive terminal crops.
+  No synthetic app focus, no prompt change, no pixel masks.
+- Corrected the earlier diagnostic row attribution: at 2x the actual
+  union ink spans of first, output and last rows are y116..148,
+  y156..186, y188..225 in physical terminal-crop pixels. Nominal
+  y148..185 "output" region counted 36 changed pixels on the LAST
+  scanline of the first row; nominal y186..227 cursor region
+  included the last scanline of actual output. The 36/7 apparent
+  residuals are not output or cursor raster mismatches. With complete
+  actual ink spans, translated typed echo and cursor are EXACT, and
+  raw actual output region is EXACT in Chromium2/Firefox2.
+  First/last row raw counts 6963/4826, all 11789 differing pixels.
+  Chromium1 actual spans y58..73, y78..92, y94..112, first/last
+  2112/1364, output/translated echo/cursor/outside zero.
+  This is a correction to diagnostic classification, not a newly
+  eliminated raw RGBA difference, nor a claim about all native glyphs.
+  tooling/compare-coreutils-rgba.mjs retains both nominal and actual
+  diagnostics and checks region accounting against raw RGBA.
+- Exact unmasked RGBA and owner split (physical pixels). All four
+  terminal and viewport gates FAIL; all four geometry gates PASS.
+  Each row accounts for every changed pixel, including live clock.
+  | Engine/DPR | Terminal | Viewport | dsh-readline prompt | port-terminal/vgtk-render actual output/echo/cursor | panel/appfinder dock | clock |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Chromium 1x | 3476/417069 | 31537/1024000 | 3476 | 0 | 28061 | 0 |
+  | Chromium 2x | 11789/1668276 | 123121/4096000 | 11789 | 0 | 111195 | 137 |
+  | Firefox 1x | 3476/417069 | 8137/1024000 | 3476 | 0 | 4661 | 0 |
+  | Firefox 2x | 11789/1668276 | 28209/4096000 | 11789 | 0 | 16420 | 0 |
+
+  * dsh-readline / coordinator: frozen dsh$ versus deliberate U+2B22
+    colored user@vibeos prompt; all terminal raw differences confined
+    to prompt-bearing lines. Preserve approved prompt; exact full
+    frozen comparison remains failed. No further coreutils pixel
+    action on these lines. Both actual command output and independently
+    translated echo/cursor byte-identical in all four cells.
+  * port-terminal / vgtk-render: zero residual actual output, echo,
+    cursor or other terminal pixels in this specific frozen cell;
+    old 36/7 counts were region-boundary error. Not a resolution of
+    separate native Linux font/grid oracle or other VTE cells.
+  * panel / appfinder: Chromium reference dock was auto-hidden while
+    candidate visible at both scales, so the 28061/111195 counts
+    include dock visibility/geometry and are NOT icon-only counts.
+    Firefox dock visible in both; 4661/16420 pixels isolate three
+    launcher icons (terminal, file-manager/drawer, web browser/globe)
+    replaced by generic blue gears. Investigate helper .desktop Icon
+    and native mirror/icon-theme lookup, not compensating artwork.
+    Chrome dock bounds x458 y719 364x81 at 1x; x917 y1439 726x161
+    at 2x. Firefox icon bounds x547 y756 137x40 at 1x; x1097 y1509
+    274x86 at 2x. Full viewport included even when dock not settled
+    to equivalent state. Firefox is the matching-visible-dock diagnostic.
+  * panel clock/live timing: Chrome 2x 137 at x2331 y28 12x16
+    (different captured minutes); counted, never masked.
+  * xfwm-parity: x234 y144 813x513 exact, no residual frame pixels.
+- Runtime checks after captures: nice, mkfifo expected ENOSYS,
+  setpriv expected ENOSYS, stty size/speed and sysctl hostname
+  statuses 0/1/127/0/0/0 all pass in all four cells (24/24).
+  All four script -e exit 7 checks fail (outer status 0).
+  The zero-status echo recording check was insufficient: no child
+  output appeared. Additional Firefox1 diagnostic after capture:
+  direct dsh -c "echo nested-check" emits nested-check and exits 0;
+  direct dsh -c "exit 7" returns 7. Actual cat of script log shows
+  COMMAND="echo recorded", TERM="xterm-256color", COLUMNS="79",
+  LINES="24", empty output, COMMAND_EXIT_CODE="129" (SIGHUP).
+  Thus nested PTY lifecycle/return status remains a distinct blocker
+  for native-port-plan and script adapter; bare shell dispatch is
+  not the failing path. Need actual PTY close/hangup and wait trace;
+  no speculative wait decoder changes. Candidate smoke exit 1 in
+  each cell is intentional reporting of failure, not a pass.
+- Comparator source validated on this entire real matrix (default
+  exit 1, --report-only emits all four reports) and identical-reference
+  positive control (4/4 exact); diagnostics never mask raw comparison.
+  All capture artifacts/private stage removed per coordinator.
