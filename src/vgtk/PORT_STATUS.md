@@ -185,6 +185,13 @@ real-session exact-pixel passes.
 - GtkBox integer surplus regression: taskmanager pinned process-count status fixture natural widths 56/81, parent width 192, spacing16. GTK 39px surplus allocation 20/19, candidate fractional 19.5/19.5 before; after correction child slots 76/100, process text origin x101, C1 dark glyph bounds x102–181 match reference (previous x101–180). Generic equal-minimum/natural expanding non-filling case, no app CSS. Text region still non-exact C1 501/1649 C2 1222/6596 F1 503/1649 F2 1222/6596; full taskmanager owner recapture pending. Browser smoke 283/283 each. Evidence `.parity/status-box-fixture/`.
 
 
+
+## Symbolic FORCE_SIZE and TextView caret (2026-11-26, 17:08Z)
+
+- `06f28b05` applies GtkIconTheme's symbolic palette weights and alpha after FORCE_SIZE scaling, with current theme color in the composition cache key. `ae196d5f` waits for the actual scaled responsive image candidate after Firefox's decode-request race. Frozen Settings icon (16x27 logical allocation), C1/F1 0/432, C2/F2 0/1728; dynamic tint verified. The 2x fixture uses the actual 32px guest icon; the worker's DPR-appropriate source lookup remains an app-owner integration gate. Existing non-symbolic FORCE_SIZE raw and composited oracles remain exact: C1/F1 0/1936, C2/F2 0/7744. Evidence `.parity/symbolic-force/`.
+- `6c8868fb` uses the guest text node's actual font, Pango cursor rectangles, GTK insertion stem and TextView-specific blink phases, CSS caret color/aspect ratio, settings and focus/selection/composition gates. Frozen Mousepad empty editor region x1 y28 w32 h24: C1/F1 0/768, C2/F2 0/3072 with both the private raw cursor oracle and unchanged shipping Pango artifact. Cursor at x3 y28 1x17 logical, RGB13,13,13; read-only key navigation, selection, focus loss, nonempty UTF-8 insertion with raw oracle pass. The existing shipped bridge has measured empty-layout support only; nonempty editing retains native caret pending the TypeScript Pango cursor provider. Conditional VGTK_TEXT_CURSOR_ORACLE export is test-only, not a shipped WASM surface expansion. Styled-paragraph and split-cursor layout remain incomplete; full Mousepad capture and WM focus holder remain owner integrations. Evidence `.parity/textview-caret/`.
+- 127/127 unit tests, strict CJS/ESM/platform TypeScript, 283/283 Chromium and Firefox smoke. No app-side edits or push.
+
 ## Verified results and blockers
 
 - Frozen real wasm reference: /home/dev/src/vibeos/.parity/ref-aefc3ef,
