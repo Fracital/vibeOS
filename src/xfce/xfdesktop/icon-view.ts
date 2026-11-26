@@ -25,6 +25,14 @@ export interface ViewItem extends Slot {
 	id: string;
 	placed: boolean;
 }
+interface SlotRectangle { x: number; y: number; width: number; height: number }
+export interface GridResizeHooks {
+	invalidateAll?(): void;
+	startGridResize?(rows: number, cols: number): void;
+	endGridResize?(): void;
+	resizeEvent?(): void;
+}
+type ReadModelPosition = (item: ViewItem) => Slot | null;
 
 // g_utf8_collate in the guest C.UTF-8 locale compares compatibility-normalized
 // Unicode code points, not the browser's language-sensitive localeCompare.
@@ -55,10 +63,14 @@ export function buildGridParams(width: number, height: number, slotSize: number)
 
 export class XfdesktopIconView {
 	private gridLayout: Array<ViewItem | undefined>;
+	private params: GridParams;
 
-	constructor(readonly grid: GridParams, public gravity = 0) {
+	constructor(grid: GridParams, public gravity = 0) {
+		this.params = grid;
 		this.gridLayout = new Array(grid.nrows * grid.ncols);
 	}
+
+	get grid(): GridParams { return this.params; }
 
 	private valid(row: number, col: number): boolean {
 		return Number.isInteger(row) && Number.isInteger(col)
@@ -76,9 +88,10 @@ export class XfdesktopIconView {
 
 	// Model row and col are the initial requested position. The second
 	// placement pass can fall back to the first free slot in gravity order.
-	placeItem(item: ViewItem, honorModelPosition: boolean): boolean {
-		if (honorModelPosition && this.valid(item.row, item.col)) {
-			this.placeItemInGridAt(item, item.row, item.col);
+	placeItem(item: ViewItem, honorModelPosition: boolean, readModelPosition?: ReadModelPosition): boolean {
+		if (honorModelPosition) {
+			const position = readModelPosition ? readModelPosition(item) : item;
+			if (position && this.valid(position.row, position.col)) this.placeItemInGridAt(item, position.row, position.col);
 		}
 		if (!item.placed) {
 			const slot = this.getNextFreeGridPosition(-1, -1);
@@ -101,7 +114,7 @@ export class XfdesktopIconView {
 		}
 	}
 
-	placeItems(items: ViewItem[]): void {
+	placeItems(items: readonly ViewItem[], readModelPosition?: ReadModelPosition): void {
 		// First try the positions already set, then place remaining items.
 		for (const item of items) {
 			if (!item.placed && !this.placeItemInGridAt(item, item.row, item.col)) {
@@ -110,7 +123,7 @@ export class XfdesktopIconView {
 			}
 		}
 		for (const item of items) {
-			if (!item.placed) this.placeItem(item, true);
+			if (!item.placed) this.placeItem(item, true, readModelPosition);
 		}
 	}
 
@@ -134,6 +147,30 @@ export class XfdesktopIconView {
 			bucket.sort((a, b) => (descending ? compareIconLabels(b.label, a.label) : compareIconLabels(a.label, b.label)) || b.index - a.index);
 			for (const { item } of bucket) this.placeItem(item, false);
 		}
+	}
+
+	// xfdesktop_icon_view_size_grid: the grid allocation only changes after
+	// a valid allocation, and a spacing-only change never unplaces items.
+	sizeGrid(width: number, height: number, slotSize: number, items: readonly ViewItem[],
+		hooks: GridResizeHooks = {}, readModelPosition?: ReadModelPosition): boolean {
+		const next = buildGridParams(width, height, slotSize);
+		if (!next) return false;
+		const old = this.params;
+		const changed = old.nrows !== next.nrows || old.ncols !== next.ncols;
+		if (changed || old.xmargin !== next.xmargin || old.ymargin !== next.ymargin
+			|| old.xspacing !== next.xspacing || old.yspacing !== next.yspacing) hooks.invalidateAll?.();
+		if (changed) {
+			hooks.startGridResize?.(next.nrows, next.ncols);
+			this.tempUnplaceItems(items);
+			this.gridLayout = new Array(next.nrows * next.ncols);
+		}
+		this.params = next;
+		if (changed) {
+			hooks.endGridResize?.();
+			this.placeItems(items, readModelPosition);
+		}
+		hooks.resizeEvent?.();
+		return true;
 	}
 
 	nextPos(row: number, col: number): Slot | null {
@@ -195,12 +232,22 @@ export class XfdesktopIconView {
 		return this.valid(row, col) ? { row: row || 0, col: col || 0 } : null;
 	}
 
-	slotCoordsToWidgetCoords(row: number, col: number): { x: number; y: number } | null {
+	// xfdesktop_icon_view_shift_to_slot_area, including truncation only
+	// after the entire expression with the fractional SLOT_SIZE is evaluated.
+	shiftToSlotArea(item: Slot, rect: SlotRectangle): SlotRectangle | null {
+		const {row, col} = item;
 		if (!this.valid(row, col)) return null;
 		return {
-			x: Math.trunc(this.grid.xmargin + col * this.grid.slotSize + col * this.grid.xspacing),
-			y: Math.trunc(this.grid.ymargin + row * this.grid.slotSize + row * this.grid.yspacing),
+			x: Math.trunc(this.grid.xmargin + col * this.grid.slotSize + col * this.grid.xspacing + rect.x),
+			y: Math.trunc(this.grid.ymargin + row * this.grid.slotSize + row * this.grid.yspacing + rect.y),
+			width: rect.width,
+			height: rect.height,
 		};
+	}
+
+	slotCoordsToWidgetCoords(row: number, col: number): { x: number; y: number } | null {
+		const rect = this.shiftToSlotArea({row, col}, {x:0, y:0, width:0, height:0});
+		return rect ? {x:rect.x, y:rect.y} : null;
 	}
 }
 

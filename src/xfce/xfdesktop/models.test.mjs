@@ -98,6 +98,44 @@ test('grid preserves positions and assigns collisions to next free column-major 
 	assert.equal(buildGridParams(10, 10, 100), null);
 });
 
+test('grid resize preserves placed items on spacing change and restores model positions after a dimension change', () => {
+	const view = new XfdesktopIconView(buildGridParams(316, 216, 100));
+	const a = {id:'a', row:1, col:2, placed:false};
+	const b = {id:'b', row:0, col:0, placed:false};
+	const c = {id:'c', row:1, col:1, placed:false};
+	const items = [a,b,c];
+	view.placeItems(items);
+	const events = [];
+	const hooks = {
+		invalidateAll: () => events.push('invalidate'),
+		startGridResize: (rows, cols) => { assert.equal(a.placed, true); events.push(['start',rows,cols]); },
+		endGridResize: () => { assert.equal(a.placed, false); assert.equal(view.grid.ncols, 2); events.push('end'); },
+		resizeEvent: () => events.push('resize'),
+	};
+	assert.equal(view.sizeGrid(326, 226, 100, items, hooks), true);
+	assert.deepEqual(events, ['invalidate','resize']);
+	assert.equal(view.itemInGridSlot(1,2), a);
+	events.length = 0;
+	assert.equal(view.sizeGrid(216,216,100,items,hooks,item => item===a ? {row:0,col:1} : null), true);
+	assert.deepEqual(events, ['invalidate',['start',2,2],'end','resize']);
+	assert.deepEqual([a.row,a.col,b.row,b.col,c.row,c.col], [0,1,0,0,1,1]);
+	assert.equal(view.itemInGridSlot(0,1), a);
+	events.length = 0;
+	assert.equal(view.sizeGrid(10,10,100,items,hooks), false);
+	assert.deepEqual(events, []);
+	assert.equal(view.itemInGridSlot(0,1), a);
+});
+
+test('slot rectangle shifts match fractional upstream slot arithmetic and reject invalid slots', () => {
+	const view = new XfdesktopIconView(buildGridParams(400,400,103.2));
+	const rect = {x:6,y:54,width:48,height:20};
+	assert.deepEqual(view.shiftToSlotArea({row:2,col:2},rect),
+		{x:Math.trunc(view.grid.xmargin+2*103.2+2*view.grid.xspacing+6),
+			y:Math.trunc(view.grid.ymargin+2*103.2+2*view.grid.yspacing+54),width:48,height:20});
+	assert.equal(view.shiftToSlotArea({row:-1,col:0},rect),null);
+	assert.equal(view.shiftToSlotArea({row:3,col:0},rect),null);
+});
+
 test('every gravity visits all slots exactly once', () => {
 	const grid = buildGridParams(216, 316, 100);
 	for (let gravity = 0; gravity < 8; gravity++) {
