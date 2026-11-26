@@ -69,6 +69,7 @@ export interface SessionProcess {
 	name: string;
 	argv: string[];
 	display: boolean;
+	runtime: 'js' | 'wasm';
 	// a process of the vibeOS kernel (dsh in a native terminal, ...)
 	host: boolean;
 }
@@ -101,6 +102,11 @@ export interface VibeosSessionApi {
 	): { pid: number };
 	programKind(argv0: string): 'native' | 'host' | null;
 	processes(): SessionProcess[];
+	registerPageProcess(spec: { argv: string[]; runtime: 'js' | 'wasm'; path?: string }, callbacks?: {
+		onSignal?(signal: number): void;
+		onExit?(code: number, signal: number): void;
+	}): Promise<number>;
+	unregisterPageProcess(pid: number, code?: number, signal?: number): Promise<boolean>;
 	kill(pid: number, signal?: number | string): number;
 	onExit(cb: (exit: SessionExit) => void): () => void;
 	// runs xfconf-query ARGS to its end
@@ -627,6 +633,33 @@ export const onNativeSessionReady = (listener: (session: VibeosSessionApi) => vo
 };
 export const runningNativeSession = (): VibeosSessionApi | null =>
 	current != null && !current.dead && current.iframe.isConnected ? readyApi : null;
+
+// A page program is registered once per actual window lifetime, also if
+// the shared session becomes ready after the window was opened.
+export const trackPageWindowProcess = (argv: string[], close: () => void): (() => void) => {
+	let live = true;
+	let registration: { session: VibeosSessionApi; pid: number } | null = null;
+	const remove = onNativeSessionReady(async (session) => {
+		if (!live || registration?.session === session) return;
+		try {
+			const pid = await session.registerPageProcess({ argv, runtime: 'js' }, {
+				onExit: (_code, signal) => { if (live && signal && runningNativeSession() === session) close(); },
+			});
+			if (!live || runningNativeSession() !== session) {
+				await session.unregisterPageProcess(pid);
+				return;
+			}
+			registration = { session, pid };
+		} catch (error) { if (live) console.error('Page process registration failed', error); }
+	});
+	return () => {
+		if (!live) return;
+		live = false;
+		remove();
+		if (registration) void registration.session.unregisterPageProcess(registration.pid).catch(console.error);
+	};
+};
+
 
 // starts APP's program in the shared session (the session starts first when
 // it is not running). A GtkApplication that already runs handles the launch

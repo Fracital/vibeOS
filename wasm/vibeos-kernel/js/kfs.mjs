@@ -41,7 +41,7 @@ export const startKernelFs = async ({ module, wasm = null, state = null, persist
 			const task = waiting.get(data.id);
 			if (!task) return;
 			waiting.delete(data.id);
-			if ('error' in data) task.reject(Object.assign(new Error(data.error), data.code ? { code: data.code } : {}));
+			if ('error' in data) task.reject(Object.assign(new Error(data.error), data.code ? { code: data.code, errno: data.errno } : {}));
 			else task.resolve(data.result);
 		};
 	});

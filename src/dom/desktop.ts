@@ -24,6 +24,7 @@ import {installWmHost} from './wmHost';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
 import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
+import {installClipboardPage} from './clipboardPage';
 import {openXfceSettings} from './xfceSettings';
 import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
@@ -60,6 +61,20 @@ const fillWorkarea = (element: HTMLElement): void => {
 // The Default theme title bar is 30px; xfwm4 pixmap themes use their title-3 image height.
 let xfwmEngine: XfwmEngine | null = null;
 const titlebarHeight = (): number => xfwmEngine?.frameTop() ?? 30;
+
+// Keep HTML process registration separate from window placement and focus.
+const trackHtmlWindowProcess = (spec: WindowSpec, close: () => void): (() => void) => {
+	let live = true;
+	let release: (() => void) | undefined;
+	// vgtk service instances and native GTK frames have their own PIDs.
+	if(nativeEnabled && spec.appId && !spec.appId.startsWith('native-')) {
+		void import('./nativeSession').then(session => {
+			if(live)release = session.trackPageWindowProcess([spec.appId!],close);
+		}).catch(console.error);
+	}
+	return () => {live = false;release?.();};
+};
+
 const defaultWallpaper = 'wallpapers/a.png';
 const wallpaperKey = 'vibeos.wallpaper';
 const webLaunchersKey = 'vibeos.docklike.webapps.v1';
@@ -167,6 +182,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	if(!root)throw new Error('Missing desktop root');
 	if(root.dataset.booted === 'true')return null;
 	root.dataset.booted = 'true';
+	installClipboardPage();
 	performance.mark('vibeos:desktop-boot');
 	// the full build does not present the HTML panels. They stay in the page
 	// for a failed native start, hidden until that failure.
@@ -562,9 +578,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		window.addEventListener('blur', onHostBlur);
 		let onDestroy: void | (() => void);
 		let closed = false;
-		const close = () => {
-			if(closed || (spec.beforeClose && spec.beforeClose() === false))return;
+		const close = (force = false) => {
+			if(closed || (!force && spec.beforeClose && spec.beforeClose() === false))return;
 			closed = true;
+			releaseProcess();
 			try { onDestroy?.(); } finally {
 				windowGeometryObserver.disconnect();
 				windowMenu?.dispose();
@@ -585,6 +602,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
 			docklike?.refreshAll();
 		};
+		const releaseProcess = trackHtmlWindowProcess(spec, () => close(true));
 		const minimize = () => {
 			if(closed || minimized)return;
 			minimized = true;
@@ -1356,6 +1374,26 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				const canvas = record.surface.canvas;
 				if(canvas.width < 1 || canvas.height < 1)continue;
 				try {
+					const snapshot = (canvas as HTMLCanvasElement & { vibeosSnapshot?: (w: number, h: number, sample: boolean) => Promise<ImageBitmap | null> }).vibeosSnapshot;
+					if(snapshot){
+						const bitmap = await snapshot(4, 1, true);
+						if(!bitmap)continue;
+						try {
+							if(shellSurfaces.get(key) !== record || !canvas.isConnected)return;
+							const sample = document.createElement('canvas');
+							sample.width = 4;
+							sample.height = 1;
+							const ctx = sample.getContext('2d');
+							if(!ctx)continue;
+							ctx.drawImage(bitmap, 0, 0);
+							const pixels = ctx.getImageData(0, 0, 4, 1).data;
+							if(!pixels[3] && !pixels[7] && !pixels[11] && !pixels[15])continue;
+							performance.mark('vibeos:shell-painted-' + record.surface.kind);
+							record.painted = true;
+							maybeTakeOver();
+							return;
+						} finally { bitmap.close(); }
+					}
 					const context = canvas.getContext('2d');
 					if(!context){
 						unreadable();

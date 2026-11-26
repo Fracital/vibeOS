@@ -239,6 +239,7 @@ export class Pty {
 		list.push(bytes.slice());
 		t[key] += bytes.length;
 		while(t[key] > transcriptCap && list.length > 1)t[key] -= list.shift().length;
+		this.kernel.onTranscript?.(t, dir, list[list.length - 1]);
 	}
 
 	endpoints() {

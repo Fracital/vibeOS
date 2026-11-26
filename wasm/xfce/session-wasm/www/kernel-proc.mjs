@@ -102,10 +102,10 @@ export class ProcFs {
 	//  bootTime: when the system started (ms since the epoch);
 	//  uname: { sysname, nodename, release, version, machine };
 	//  display () => { width, height } in CSS pixels, or null;
-	//  hostProcesses () => [{ pid, ppid, pgid, argv, execPath, startTime }]:
+	//  hostProcesses () => [{ pid, ppid, pgid, argv, execPath, startTime, runtime }]:
 	//    the processes of the host kernel (the vibeOS kernel's dsh, node,
 	//    commands) that have no process here;
-	//  pageProcesses: [{ pid, name, argv }] parts of the system that run on
+	//  pageProcesses: [{ pid, name, argv, runtime }] parts of the system that run on
 	//    the page itself, not as programs (the window manager)
 	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [] } = {}) {
 		this.kernel = kernel;
@@ -385,7 +385,7 @@ export class ProcFs {
 			if(p.exited || p.placeholder)continue;
 			out.set(p.pid, {
 				pid: p.pid, ppid: p.ppid || p.hostPpid || 0, pgid: p.pgid, sid: p.sid,
-				name: p.name, argv: p.argv || [p.name], exe: exeOf(p.path, p.name),
+				name: p.name, argv: p.argv || [p.name], exe: p.pageManaged && !p.path ? null : exeOf(p.path, p.name), runtime: p.runtime,
 				start: p.started || this.bootTime, tty: p.ctty && p.ctty.index != null ? p.ctty.index : -1, proc: p
 			});
 		}
@@ -402,12 +402,12 @@ export class ProcFs {
 				out.set(h.pid, {
 					pid: h.pid, ppid: h.ppid || 0, pgid: h.pgid || h.pid, sid: h.pgid || h.pid,
 					name: exe.slice(exe.lastIndexOf('/') + 1) || 'host', argv: h.argv && h.argv.length ? h.argv : [exe],
-					exe, start: h.startTime || this.bootTime, tty: -1
+					exe, runtime: h.runtime, start: h.startTime || this.bootTime, tty: -1
 				});
 			}
 		}
 		for(const p of this.pageProcesses) {
-			if(!out.has(p.pid))out.set(p.pid, { pid: p.pid, ppid: 0, pgid: p.pid, sid: p.pid, name: p.name, argv: p.argv || [p.name], exe: null, start: this.bootTime, tty: -1 });
+			if(!out.has(p.pid))out.set(p.pid, { pid: p.pid, ppid: 0, pgid: p.pid, sid: p.pid, name: p.name, argv: p.argv || [p.name], exe: null, runtime: p.runtime, start: p.started || this.bootTime, tty: -1 });
 		}
 		return out;
 	}
@@ -454,13 +454,27 @@ export class ProcFs {
 			const m = this.memoryOf(info.proc);
 			const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
 			const mem = info.proc ? `VmSize:\t${kb(m.vsize)}\nVmRSS:\t${kb(m.rss)}\n` : '';
-			return `Name:\t${info.name.slice(0, 15)}\nState:\t${info.pid === caller ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\n${mem}Threads:\t1\n`;
+			return `Name:\t${info.name.slice(0, 15)}\nState:\t${info.pid === caller ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\n${mem}Threads:\t1\n${['js','wasm'].includes(info.runtime) ? 'VibeosRuntime:\t'+info.runtime+'\n' : ''}`;
 		}
 		case 'loginuid':
 			return `${uid}`;
 		default:
 			return '';
 		}
+	}
+
+	// Native clients use the same procfs nodes and explicit caller PID.
+	readPage(op,path,caller=0) {
+		if(path.startsWith('/proc/self/'))path='/proc/'+caller+path.slice('/proc/self'.length);
+		const mount=this.mounts().find(([base])=>path===base||path.startsWith(base+'/'));
+		if(!mount)fail(ENOENT);
+		let node=this.node(mount[1],caller);
+		for(const part of path.slice(mount[0].length).split('/').filter(Boolean))node=this.lookup(node,part,caller);
+		if(op==='stat')return this.attr(node,caller);
+		if(op==='list' && node.kind==='dir')return node.entries().map(([name])=>name);
+		if(op==='read' && node.kind==='file')return encoder.encode(node.text(caller));
+		if(op==='readlink' && node.kind==='link')return node.link(caller);
+		throw new Error('Unsupported procfs operation: '+op+' '+path);
 	}
 
 	// ---- nodes ----

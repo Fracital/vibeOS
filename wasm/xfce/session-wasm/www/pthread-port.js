@@ -86,7 +86,15 @@ if(self.name === 'em-pthread') {
 		self.Worker = PageWorker;
 		return (msg)=>{
 			const worker = threads.get(msg.id);
-			if(worker && worker.onerror)worker.onerror({ message: msg.message, filename: msg.filename, lineno: msg.lineno });
+			if(!worker || !worker.onerror)return;
+			// Emscripten's handler logs the event and throws it again. A plain
+			// object reached the console as "uncaught exception: [object
+			// Object]" (Firefox) when a pthread failed; an Error keeps the
+			// pthread's message (a RuntimeError of the wasm) and its stack.
+			const error = new Error(msg.message || 'a pthread of this process failed');
+			error.filename = msg.filename;
+			error.lineno = msg.lineno;
+			worker.onerror(error);
 		};
 	};
 }

@@ -47,6 +47,7 @@ const MAX_LINK_HOPS = 40;
 const DEFAULT_UMASK = 0o022;
 const O_ACCMODE = 3;
 const O_CREAT = 64;
+const O_EXCL = 128;
 const O_TRUNC = 512;
 const O_APPEND = 1024;
 
@@ -914,7 +915,8 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		if (areaOf(source) === 'memory') moveMemory(source, destination);
 	};
 	layout.openHandle = async (path, flags, caller) => {
-		const target = resolve(path, true, caller, 'open');
+		const exclusive = (flags & (O_CREAT | O_EXCL)) === (O_CREAT | O_EXCL);
+		const target = exclusive ? resolveEntry(path, caller, 'open') : resolve(path, true, caller, 'open');
 		const writing = (flags & O_ACCMODE) !== 0 || (flags & (O_CREAT | O_TRUNC | O_APPEND)) !== 0;
 		const area = areaOf(target);
 		if (area === 'proc' || area === 'sys' || area === 'dev') {
@@ -932,7 +934,11 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			return { handle, size: bytes.length, appendOnly: false };
 		}
 		let fresh = false;
-		if (writing) {
+		if (exclusive) {
+			if (await existsAt(target, caller)) throw fsError('EEXIST', 'open', target);
+			demandParent(target, caller, 'open');
+			fresh = true;
+		} else if (writing) {
 			fresh = await prepareWrite(target, caller, 'open');
 			if (fresh && !(flags & O_CREAT)) throw fsError('ENOENT', 'open', target);
 		}

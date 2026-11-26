@@ -348,12 +348,28 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 	const preview = (win: CycleWindow): HTMLElement => {
 		// cycle_preview: a GTK window's canvas, scaled; an HTML window has no
 		// pixels a page can copy, so it keeps its icon
-		const canvas = win.element.querySelector<HTMLCanvasElement>('canvas.vo-gtk-surface');
+		const canvas = win.element.querySelector<HTMLCanvasElement & { vibeosSnapshot?: (w: number, h: number) => Promise<ImageBitmap | null> }>('canvas.vo-gtk-surface');
 		if (xfwmOption('/general/cycle_preview') && xfwmOption('/general/use_compositing') && canvas && canvas.width > 0) {
 			const copy = document.createElement('canvas');
 			const scale = Math.min(1, 128 / Math.max(canvas.width, canvas.height));
 			copy.width = Math.max(1, Math.round(canvas.width * scale));
 			copy.height = Math.max(1, Math.round(canvas.height * scale));
+			if (canvas.vibeosSnapshot) {
+				const placeholder = document.createElement('img');
+				placeholder.className = 'vo-xfwm-tabwin-icon';
+				placeholder.alt = '';
+				placeholder.src = win.icon.includes(':') || win.icon.startsWith('/') ? win.icon : iconUrl(win.icon);
+				void canvas.vibeosSnapshot(copy.width, copy.height).then((bitmap) => {
+					if (!bitmap) return;
+					try {
+						if (!placeholder.isConnected) return;
+						copy.getContext('2d')?.drawImage(bitmap, 0, 0, copy.width, copy.height);
+						copy.className = 'vo-xfwm-tabwin-preview';
+						placeholder.replaceWith(copy);
+					} finally { bitmap.close(); }
+				}).catch(() => { /* retain the icon */ });
+				return placeholder;
+			}
 			try {
 				copy.getContext('2d')?.drawImage(canvas, 0, 0, copy.width, copy.height);
 				copy.className = 'vo-xfwm-tabwin-preview';

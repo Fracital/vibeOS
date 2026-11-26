@@ -16,6 +16,11 @@ declare const __VIBEOS_NATIVE__: boolean | undefined;
 declare const __VIBEOS_EMBED__: boolean | undefined;
 type DuskProcessHandle = Awaited<ReturnType<BootReplResult['processManager']['spawn']>>;
 type SpawnOptions = NonNullable<Parameters<BootReplResult['processManager']['spawn']>[2]>;
+type RuntimeManager = BootReplResult['processManager'] & {
+	runtimeForBinary(name: string): ProcessRuntime;
+	setBinaryRuntime(name: string, runtime: ProcessRuntime): void;
+};
+export const runtimeManager = (manager: BootReplResult['processManager']): RuntimeManager => manager as RuntimeManager;
 
 export const KERNEL_HOME = '/home/user';
 export const KERNEL_WORKSPACE = '/home/user/workspace';
@@ -59,12 +64,14 @@ export interface ExecResult {
 	stderr: string;
 	exitCode: number;
 }
+export type ProcessRuntime = 'js' | 'wasm';
 export interface GuestProcessInfo {
 	pid: number;
 	ppid: number;
 	pgid: number;
 	argv: string[];
 	execPath: string;
+	runtime: ProcessRuntime;
 	cwd: string;
 	startTime: number;
 }
@@ -570,6 +577,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		},
 		getHostKeyPolicy: () => (knownHosts.length ? { knownHosts: [...knownHosts] } : { trustOnFirstUse: true }),
 	});
+	runtimeManager(manager).setBinaryRuntime('ssh', 'wasm');
 	registerGitCommand(manager);
 	registerProcessTools(manager);
 	// dsh asks whether a command it has no adapter for is a streaming host
@@ -966,6 +974,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 					pgid: record.pgid,
 					argv: [...record.argv],
 					execPath: record.execPath,
+					runtime: (record as typeof record & { runtime: ProcessRuntime }).runtime,
 					cwd: record.cwd,
 					startTime: record.startTime,
 				})),

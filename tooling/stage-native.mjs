@@ -156,7 +156,7 @@ const componentTable = {
 		name: 'Mousepad (with the shortcuts plugin linked in)',
 		version: 'git e9b6bebf (mousepad-0.7.0)',
 		license: 'GPL-2.0-or-later',
-		modified: ['no source patch; wasm/xfce/mousepad-wasm/mousepad-dlfcn.c (new file: dlopen () of the plugin linked into the program)'],
+		modified: ['wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch (a use after free when a signal quits Mousepad, applied by wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh)', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c (new file: dlopen () of the plugin linked into the program)'],
 		url: 'https://gitlab.xfce.org/apps/mousepad (tag mousepad-0.7.0)',
 		// the commit the build exports with git archive (the checkout may be ahead)
 		commit: 'e9b6bebf91bfcf20a5c3a4d23a476471c98ee456',
@@ -305,6 +305,7 @@ const broadwayScripts = [
 	'wasm/xfce/broadway-wasm/patch-broadway-wasm.py',
 	'wasm/xfce/broadway-wasm/gdkdnd-local.inc.c',
 	'wasm/xfce/patches/gtk-3.24.53-broadway-damage.patch',
+	'wasm/xfce/broadway-wasm/gdkselection-local.inc.c',
 	'wasm/xfce/broadway-wasm/broadway-wasm-host.c',
 	'wasm/xfce/broadway-wasm/gtk-broadway-demo.c',
 ];
@@ -581,7 +582,7 @@ const runtimes = [
 		www: '.parity/mousepad-wasm/www',
 		docs: 'docs/MOUSEPAD_WASM.md',
 		build: [...appBuild, buildMousepad],
-		scripts: [...appScripts, buildMousepad, 'wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c', 'wasm/xfce/mousepad-wasm/samples/hello.c', 'wasm/xfce/mousepad-wasm/samples/hello.py', ...selfDlsym, gtkFrame],
+		scripts: [...appScripts, buildMousepad, 'wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch', 'wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch', 'wasm/xfce/mousepad-wasm/mousepad-dlfcn.c', 'wasm/xfce/mousepad-wasm/samples/hello.c', 'wasm/xfce/mousepad-wasm/samples/hello.py', ...selfDlsym, gtkFrame],
 		overrides: { ...freetypeGpl, ...glibDbus, 'shared-mime-info': { name: 'shared-mime-info database (in mousepad.data)' } },
 		components: [...gtkStack, 'libxfce4util', 'xfconf', 'libxfce4ui', 'libice', 'libsm', 'xtrans', 'libxml2', 'gtksourceview', 'mousepad', 'tango', 'hicolor', 'shared-mime-info'],
 		modules: ['broadwayd.wasm', 'mousepad.wasm', 'gdbus-wasm-bus.wasm'],
@@ -750,7 +751,7 @@ const runtimes = [
 	});
 	const union = (lists) => [...new Set(lists.flat())];
 	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c', 'vibeos-cpu.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
-	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
+	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js', 'kernel-worker.mjs', 'kernel-page.mjs', 'kernel-host-rpc.mjs', 'kernel-worker-broker.mjs', 'kernel-ice-rpc.mjs'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
 		['mousepad', 'upstream Mousepad with the shortcuts plugin (CLIENT role)'],
@@ -808,6 +809,13 @@ const runtimes = [
 		modules: ['broadwayd.wasm', 'gdbus-wasm-bus.wasm', ...shared.map(([name]) => `${name}.wasm`), ...own.map(([name]) => `${name}.wasm`)],
 		files: [
 			['index.html', 'page: broadwayd, the D-Bus bus and the process kernel on the page, every program a process in its own worker'],
+			['broadway-display-page.js', 'DOM and input host for the Broadway display worker'],
+			['broadway-display-worker.js', 'Broadway daemon and OffscreenCanvas renderer in a dedicated worker'],
+			['kernel-worker.mjs', 'Worker-owned process kernel runtime'],
+			['kernel-page.mjs', 'Page facade and host services for the process kernel Worker'],
+			['kernel-host-rpc.mjs', 'Kernel and host control RPC'],
+			['kernel-worker-broker.mjs', 'Page-owned process and pthread Worker creation'],
+			['kernel-ice-rpc.mjs', 'Native session ICE listener RPC'],
 			['vibeos-session.mjs', 'vibeOS session page: the root file system, the kernel\'s file system (IndexedDB home), the bus, the kernel, xfconfd, xfce4-notifyd and window.vibeosSession'],
 			['programs.json', 'the program table of the kernel'],
 			['rootfs.data', 'the read-only root file system of every process: fonts, icons, themes, GSettings schemas, the programs\' data files, /etc and /etc/skel'],

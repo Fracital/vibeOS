@@ -307,10 +307,11 @@ const shellState = () => tab.eval(`({
 	state: window.vibeosNativeShell?.state() ?? 'missing',
 	windows: window.vibeosNativeShell?.windows() ?? [],
 })`);
-const nativeToplevels = () => tab.eval(`(() => {
+const nativeToplevels = () => tab.eval(`(async () => {
 	for(const frame of document.querySelectorAll('iframe')){
 		try {
 			const daemon = frame.contentWindow.vibeosDaemon;
+			if(frame.contentWindow.vibeosSession && frame.contentWindow.vibeosDisplay)return await frame.contentWindow.vibeosDisplay.toplevels();
 			if(frame.contentWindow.vibeosSession && daemon)
 				return daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json());
 		}catch{}

@@ -814,18 +814,19 @@ const runChromium = async (origin) => {
 		}
 		else try {
 			const started = Date.now();
-			const shell = await tab.until(`(() => {
+			const shell = await tab.until(`(async () => {
 				const api = window.vibeosNativeShell;
 				if(api?.state() !== 'native')return null;
 				for(const frame of document.querySelectorAll('iframe')){
 					try {
 						const session = frame.contentWindow.vibeosSession;
 						const daemon = frame.contentWindow.vibeosDaemon;
-						if(!session || !daemon)return null;
+						const display = frame.contentWindow.vibeosDisplay;
+						if(!session || (!daemon && !display))return null;
 						return {
 							base: new URL('.', frame.src).pathname,
 							processes: session.processes().map(proc => proc.name),
-							tops: JSON.parse(daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json())),
+							tops: JSON.parse(display ? await display.toplevels() : daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json())),
 						};
 					}catch{}
 				}

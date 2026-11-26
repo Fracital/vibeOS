@@ -1,9 +1,10 @@
 --- a/gdk/broadway/broadway.js
 +++ b/gdk/broadway/broadway.js
-@@ -566,6 +566,130 @@
+@@ -566,22 +566,152 @@
      return imageData;
  }
 
+-function cmdPutBuffer(id, w, h, compressed)
 +// Decode into the existing frame. Block references address the previous
 +// frame, not the partially decoded one, so save only the referenced blocks
 +// before the first write. Resizes still allocate a fresh, clipped frame.
@@ -128,14 +129,17 @@
 +    };
 +}
 +
- function cmdPutBuffer(id, w, h, compressed)
++function cmdPutBuffer(id, w, h, compressed, raw)
  {
      var surface = surfaces[id];
-@@ -574,14 +698,21 @@
-     var inflate = new Zlib.RawInflate(compressed);
-     var data = inflate.decompress();
+     var context = surface.canvas.getContext("2d");
 
+-    var inflate = new Zlib.RawInflate(compressed);
+-    var data = inflate.decompress();
+-
 -    var imageData = decodeBuffer (context, surface.imageData, w, h, data, debugDecoding);
++    var data = raw ? compressed : new Zlib.RawInflate(compressed).decompress();
++
      context.imageSmoothingEnabled = false;
 -    context.putImageData(imageData, 0, 0);
 -
