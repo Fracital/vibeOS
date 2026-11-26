@@ -268,6 +268,11 @@ const programIdentities: Record<string, GtkWmIdentity> = {
 	'gtk-client': identity('native-gtk-client', 'GTK demo window', nativeGtkIcon),
 };
 
+// The same registered program icon is used by Broadway and page-native
+// windows when no desktop entry/explicit GtkIconTheme icon resolves.
+export const nativeProgramIcon = (program:string):string|undefined =>
+	programIdentities[program.slice(program.lastIndexOf('/')+1)]?.icon;
+
 export const nativeSessionApps = {
 	thunar: {
 		title: 'Thunar',

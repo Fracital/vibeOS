@@ -2,7 +2,7 @@
 // owns XDG precedence and the WM owns the legacy appId grouping key.
 // The native session's GtkIconTheme owns icon selection and pixel decoding.
 import { applicationEntries } from './appRegistry';
-import { runningNativeSession, type VibeosSessionApi } from './nativeSession';
+import { runningNativeSession, nativeProgramIcon, type VibeosSessionApi } from './nativeSession';
 import { resolveWindowApplication, type WindowApplicationIdentity } from './windowIdentity';
 
 export interface NativeWindowIdentityRequest extends WindowApplicationIdentity {
@@ -70,6 +70,7 @@ export async function resolveNativeWindowIdentity(
 	const result: NativeWindowIdentity = {
 		program: request.program,
 		desktopId: match.desktopId || undefined,
+		icon: nativeProgramIcon(request.program),
 	};
 	const name = request.iconName ?? match.entry?.icon;
 	if (!session || !name || /[\u0000-\u001f\u007f]/.test(name)) return result;

@@ -3,7 +3,7 @@
 import { getWmHost } from '../../dom/wmHost';
 import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
-import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOptions, NativeCloseGeometry } from './nativePorts';
+import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
 import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
 import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
@@ -228,7 +228,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		themeStyles.get(scope)?.remove();themeStyles.delete(scope);
 	});
 	cleanups.push(()=>{for(const style of themeStyles.values())style.remove();themeStyles.clear();});
-	rpc.handle('view.open',async(id:string,options:NativeViewOptions={},portId:NativePortId,themeScope=defaultThemeScope,cliPid?:number)=>{
+	rpc.handle('view.open',async(id:string,options:NativeViewOpenOptions={},portId:NativePortId,themeScope=defaultThemeScope,cliPid?:number)=>{
 		if(dead)throw Error('Native shell is closed');
 		if(cliPid!==undefined){
 			if(id!=='cli:'+cliPid||cliPids.get(cliPid)!==portId)throw Error('Unknown native CLI view PID');
@@ -244,8 +244,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		try{
 			if(!options.kind||options.kind==='window'){
 				const api=getDesktop();if(!api)throw Error('Native toplevel requires the desktop API');
+				// Resolve the actual executable supplied by the kernel/controller.
+				const identity=options.program?await window.vibeosNativeShell?.resolveWindowIdentity?.({program:options.program,desktopId:options.desktopId,iconName:options.iconName}):undefined;
+				if(dead||views.get(id)!==view||(cliPid!==undefined&&cliPids.get(cliPid)!==portId))throw Error('Native view closed during identity resolution');
 				const win=api.openWindow({
 					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
+					...identity,
 					resizable:options.resizable,
 					beforeClose(){if(view.approved)return true;requestClose(id);return false;},
 					render(win){win.content.append(root);},
