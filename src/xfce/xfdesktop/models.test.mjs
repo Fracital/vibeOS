@@ -327,9 +327,9 @@ test('desktop item editor uses upstream argument order and launch error', async 
 test('file creation callbacks preserve distinct folder and template errors', async () => {
 	const calls = [];
 	const fs = {
-		copy: async (...args) => calls.push(['copy', ...args]),
-		writeFile: async (...args) => calls.push(['writeFile', ...args]),
-		mkdir: async (...args) => calls.push(['mkdir', ...args]),
+		copyNoReplace: async (...args) => calls.push(['copy', ...args]),
+		createExclusive: async (...args) => calls.push(['writeFile', ...args]),
+		mkdirExclusive: async (...args) => calls.push(['mkdir', ...args]),
 	};
 	await createFileFromTemplate(fs, '/Desktop/letter.txt', '/Templates/letter.txt');
 	await createFileFromTemplate(fs, '/Desktop/empty');
@@ -337,11 +337,18 @@ test('file creation callbacks preserve distinct folder and template errors', asy
 	assert.deepEqual(calls, [['copy', '/Templates/letter.txt', '/Desktop/letter.txt'],
 		['writeFile', '/Desktop/empty', new Uint8Array()], ['mkdir', '/Desktop/folder']]);
 	const fail = async () => { throw Error('Permission denied'); };
-	await assert.rejects(createFileFromTemplate({ ...fs, copy: fail }, '/Desktop/letter.txt', '/Templates/letter.txt'),
+	await assert.rejects(createFileFromTemplate({ ...fs, copyNoReplace: fail }, '/Desktop/letter.txt', '/Templates/letter.txt'),
 		error => error.title === 'Create File Error' && error.primary === 'Could not create a new file'
 			&& error.secondary === 'Unable to create new file "/Desktop/letter.txt" from template file "letter.txt": Permission denied');
-	await assert.rejects(createFolder({ mkdir: fail }, '/Desktop/folder'),
+	await assert.rejects(createFolder({ mkdirExclusive: fail }, '/Desktop/folder'),
 		error => error.primary === 'Could not create a new folder' && error.secondary === 'Unable to create new folder "folder": Permission denied');
+});
+
+test('file creation never falls back to overwrite-capable legacy filesystem methods', async () => {
+	const legacy = {copy:async()=>assert.fail('unsafe copy'),writeFile:async()=>assert.fail('unsafe write'),mkdir:async()=>assert.fail('unsafe mkdir')};
+	await assert.rejects(createFileFromTemplate(legacy,'/Desktop/dest','/Templates/src'), error=>error.secondary.includes('exclusive copy'));
+	await assert.rejects(createFileFromTemplate(legacy,'/Desktop/dest'), error=>error.secondary.includes('exclusive create'));
+	await assert.rejects(createFolder(legacy,'/Desktop/dir'), error=>error.secondary.includes('exclusive mkdir'));
 });
 
 test('explicit execute cwd uses URI and its completion reports launch errors including timeouts', async () => {
@@ -554,6 +561,9 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		writeFile: async (path, bytes) => { files.set(path, bytes); watches.get(desktop)?.(); },
 		writeFileAtomic: async (path, bytes) => files.set(path, bytes),
 		copy: async (from, to) => { files.set(to, files.get(from).slice()); watches.get(desktop)?.(); },
+		createExclusive: async (path, bytes) => { if (files.has(path)) throw Object.assign(Error('File exists'), {code:'EEXIST'}); files.set(path, bytes); watches.get(desktop)?.(); },
+		copyNoReplace: async (from, to) => { if (files.has(to)) throw Object.assign(Error('File exists'), {code:'EEXIST'}); files.set(to, files.get(from).slice()); watches.get(desktop)?.(); },
+		mkdirExclusive: async path => { if (files.has(path)) throw Object.assign(Error('File exists'), {code:'EEXIST'}); files.set(path,new Uint8Array()); watches.get(desktop)?.(); },
 		watch: (path, callback) => { watches.set(path, callback); return () => watches.delete(path); },
 		openUrl: async path => ({ url: 'blob:' + path, releaseId: path }),
 		releaseUrl: () => {},

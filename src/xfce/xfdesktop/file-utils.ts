@@ -3,8 +3,8 @@
 // Copyright(c) 2010-2011 Jannis Pohlmann, <jannis@xfce.org>
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Partial port: file naming, URI lists, and file manager D-Bus method bodies.
-// Guest MIME database drives executable checks. File creation still needs an
-// exclusive-create/copy adapter and desktop-item editor stdout plumbing.
+// Guest MIME database drives executable checks. File creation uses the
+// kernel exclusive-create/copy adapter; desktop-item editor stdout remains pending.
 export interface FileInfo {
 	name: string;
 	mimeType?: string;
@@ -391,17 +391,30 @@ export function folderCreationError(dest: string, error: unknown): FileOperation
 }
 
 export async function createFileFromTemplate(
-	fs: { copy(from: string, to: string): Promise<void>; writeFile(path: string, data: Uint8Array): Promise<void> },
+	fs: {
+		copy?(from: string, to: string): Promise<void>;
+		writeFile?(path: string, bytes: Uint8Array): Promise<void>;
+		copyNoReplace?(from: string, to: string): Promise<void>;
+		createExclusive?(path: string, bytes?: Uint8Array): Promise<void>;
+	},
 	dest: string, template?: string,
 ): Promise<void> {
 	try {
-		if (template !== undefined) await fs.copy(template, dest);
-		else await fs.writeFile(dest, new Uint8Array());
+		if (template !== undefined) {
+			if (!fs.copyNoReplace) throw Error('Guest exclusive copy is unavailable');
+			await fs.copyNoReplace(template, dest);
+		} else {
+			if (!fs.createExclusive) throw Error('Guest exclusive create is unavailable');
+			await fs.createExclusive(dest, new Uint8Array());
+		}
 	} catch (error) { throw templateCreationError(dest, template, error); }
 }
 
-export async function createFolder(fs: { mkdir(path: string): Promise<void> }, dest: string): Promise<void> {
-	try { await fs.mkdir(dest); }
+export async function createFolder(fs: { mkdir?(path: string): Promise<void>; mkdirExclusive?(path: string): Promise<void> }, dest: string): Promise<void> {
+	try {
+		if (!fs.mkdirExclusive) throw Error('Guest exclusive mkdir is unavailable');
+		await fs.mkdirExclusive(dest);
+	}
 	catch (error) { throw folderCreationError(dest, error); }
 }
 

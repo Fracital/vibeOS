@@ -18,7 +18,7 @@ import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
-import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
+import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu, activateWindowListItem, workspaceGroupProvider, workspaceActionTarget, workspaceRemovalPrompt } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
@@ -448,12 +448,6 @@ export class XfdesktopWorker implements WorkerProgram {
 		const name = intent.value;
 		if (!name || name === '.' || name === '..' || /[\/\0]/.test(name)) throw Error('Invalid file name');
 		const path = this.folder.replace(/\/$/, '') + '/' + name;
-		try {
-			await this.services.fs.stat(path);
-			throw Error('File already exists: ' + name);
-		} catch (error) {
-			if (!isNotFound(error)) throw directory ? folderCreationError(path, error) : templateCreationError(path, template, error);
-		}
 		if (directory) await createFolder(this.services.fs, path);
 		else await createFileFromTemplate(this.services.fs, path, template);
 		const state = this.states.get(intent.monitorId);
