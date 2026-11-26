@@ -65,6 +65,22 @@ export class GtkWidget extends GObject {
 
 	protected override propertyChanged(name: string, value: unknown): void {
 		this.applyWidgetProperty(name, value);
+		if(['visible','hexpand','vexpand','hexpand-set','vexpand-set','width-request','height-request','halign','valign','margin-start','margin-end','margin-top','margin-bottom'].includes(name))this.queueResize();
+	}
+
+	// GTK compute_expand recurses through containers unless an explicit
+	// expand-set flag overrides the result; unmapped but visible pages
+	// remain in requisitions, invisible widgets do not expand.
+	computeExpand(axis: 'horizontal'|'vertical'):boolean {
+		if(!this.getProperty('visible'))return false;
+		const key=axis==='horizontal'?'hexpand':'vexpand';
+		if(this.getProperty(key+'-set')===true||this.getProperty(key))return Boolean(this.getProperty(key));
+		return this.computeChildExpand(axis);
+	}
+	protected computeChildExpand(_axis:'horizontal'|'vertical'):boolean{return false;}
+	queueResize():void{
+		this.emit('queue-resize');
+		this.parent?.queueResize();
 	}
 
 	private applyWidgetProperty(name: string, value: unknown): void {
