@@ -12,7 +12,9 @@ export class GtkImage extends GtkWidget {
 		this.image = this.element as HTMLImageElement;
 		this.image.alt = '';
 		this.image.draggable = false;
-		this.image.style.objectFit='scale-down';
+		// GtkImage paints the pixbuf at its logical size, not at the size of
+		// the allocation. Chromium's scale-down ignores srcset density at 2x.
+		this.image.style.objectFit='none';
 		this.image.style.alignSelf='center';
 		this.image.style.flexShrink='0';
 		this.listen('load',()=>{
@@ -48,9 +50,8 @@ export class GtkImage extends GtkWidget {
 		const scale=source&&size>0?size/Math.max(source.width,source.height):1;
 		const iw=source?source.width*scale:size,ih=source?source.height*scale:size;
 		if(iw<=0||ih<=0||width<=0||height<=0)return;
-		const fit=Math.min(1,width/iw,height/ih);
 		// gtk_image_render_contents floors the GtkMisc alignment offset.
-		const position=`${Math.floor((width-iw*fit)/2)}px ${Math.floor((height-ih*fit)/2)}px`;
+		const position=`${Math.floor((width-iw)/2)}px ${Math.floor((height-ih)/2)}px`;
 		if(this.image.style.objectPosition!==position)this.image.style.objectPosition=position;
 	}
 	private update(): void {
