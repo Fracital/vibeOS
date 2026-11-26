@@ -550,3 +550,88 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   exit 1, --report-only emits all four reports) and identical-reference
   positive control (4/4 exact); diagnostics never mask raw comparison.
   All capture artifacts/private stage removed per coordinator.
+
+### 12:55Z production opt-in and launcher publication (Lane B)
+- Lane B merged 1beca48 on master 9388e75 as eeddaf3. Previous
+  private parity stacks had appfinder and held kernel/PTY providers;
+  the production tree had neither a flag nor a caller of
+  userlandCommandFiles(). This delta deliberately uses the master
+  process manager and filesystem, not those overlays.
+- native-coreutils=1 or native-all=1 enables the port; an explicit
+  native-coreutils=0 overrides native-all. Default off. The coreutils
+  port is not a window/service descriptor in NativePortRegistry.
+  Kernel bootstrap dynamically imports the registry only on enable,
+  consumes userlandCommandFiles(staged programs.json), installs IPC on
+  final worker tables, then publishes root:root 0755 launchers in the
+  ephemeral /usr/bin directory and /bin manager aliases. Native WASM
+  collisions remain with the existing native manifest/command installer.
+  No writes, registry initialization, or shell resolver patch when off.
+  Refuse pre-existing files/symlinks and unsafe launcher directories;
+  no user or persistent filesystem takeover.
+- The existing Dusk child IPC is the actual execution route. Direct
+  registered executable argv is [executable,...args], whereas the Node
+  shebang argv is [node,script,...args]; launcher handles both. Shell
+  resolution retains PATH and mode checks; the final refinement uses a
+  per-lookup command map so /tmp/factor is not captured by an earlier
+  coreutils dispatch. No new kernel, fake output, or provider stubs.
+- Unit gate/publication tests, native collision and unsafe-directory
+  tests, per-lookup resolver and both argv shapes pass. Full userland
+  suite 1172 pass, 0 fail, 2 optional native-oracle skips. DOM tsc
+  passes on detached eeddaf3 + final delta + pending 37eb4bd lstat.
+- GO mcp-20261126T125714-9ebbca (5 GiB disk, 5 GiB RAM, ten minutes)
+  and extension mcp-20261126T130212-a0c609. Baseline source exact
+  9388e75; detached candidate eeddaf3 plus this delta and 37eb4bd.
+  Both builds use identical read-only copies of integration-native
+  staged native assets (3cc01b5, with pending lstat); restage Dusk and
+  build full Astro, no appfinder, held scheduler, placement, focus or
+  terminal overlay. Real native terminal, trusted titlebar focus,
+  no running animations, two equal consecutive app crops, fresh
+  browser origins, 1280x800 CSS px. Frozen ref-aefc3ef recaptured.
+  Flags-off baseline comparison is distinct from frozen parity.
+- Initial gate/publication build: all 16 settled captures (master,
+  flag-off, flag-on, frozen; four cells each). Both master and off
+  have no /usr/bin/factor and factor returns 127, 8/8 checks per
+  configuration across four cells. Enabled actual keyboard smokes:
+  factor 42 -> 42: 2 3 7; /usr/bin/factor 84 -> 84: 2 2 3 7;
+  /bin/factor 105 -> 105: 3 5 7; numfmt --to=iec 2048 -> 2.0K;
+  invalid factor option exit 1; which factor -> /bin/factor; actual
+  /usr/bin/factor shebang. Each native session s.run(["factor","99"])
+  returned PID24, code0, signal0, stdout "99: 3 3 11", stderr empty.
+  Eight live assertions per cell, 32/32; real output from existing
+  worker/process manager, not mocks.
+- Raw RGBA counts, no masking, physical pixels. Terminal dimensions
+  813x513 at 1x, 1626x1026 at 2x. Viewport 1280x800/2560x1600.
+  | Browser/DPR | master/off terminal | master/off viewport | master/on terminal | master/on viewport | frozen/master terminal | frozen/off terminal | frozen/on terminal |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Chromium 1x | 0 | 0 | 0 | 44 | 24681 | 24681 | 24681 |
+  | Chromium 2x | 0 | 138 | 0 | 138 | 94835 | 94835 | 94835 |
+  | Firefox 1x | 0 | 0 | 0 | 37 | 24648 | 24648 | 24648 |
+  | Firefox 2x | 0 | 153 | 0 | 153 | 94838 | 94838 | 94838 |
+  | Browser/DPR | frozen/master viewport | frozen/off viewport | frozen/on viewport |
+  | --- | ---: | ---: | ---: |
+  | Chromium 1x | 470675 | 470675 | 470687 |
+  | Chromium 2x | 1877097 | 1877080 | 1877080 |
+  | Firefox 1x | 470704 | 470704 | 470667 |
+  | Firefox 2x | 1877072 | 1877094 | 1877094 |
+
+  Master/off/on all x0 y27, ref x234 y144, geometry 813x513 CSS.
+  Both flag-on and flag-off terminal crops identical to master in
+  all four cells; raw off viewport 2/4 exact, remaining differences
+  solely live clock x2331 y28 w12 h16 at 2x (different minutes).
+  Flag-on viewport differences also clock only (1x x1165 y14).
+  Frozen master itself fails 4/4; no new terminal differences from
+  this port. Placement and intentional prompt remain existing owner
+  issues, not fixed by this isolated production gate delta. Exact
+  frozen RGBA 0/4 remains, not a pass. Do not claim missing provider
+  operations work on master merely because the launchers publish.
+- Final scoped-resolver refinement (6a375a1), rebuilt under extension
+  mcp-20261126T130811-556954: Chromium 1x and Firefox 2x flag-on
+  both 9/9 live checks, including execution of unrelated /tmp/factor
+  after invoking registered factor. Native session output remains
+  correct. Firefox 1x with no query string: both disabled checks pass.
+  Final master-relative terminal pixels: 0 in all three retests;
+  viewport 45, 150, 45 respectively, confined to live clock digits.
+  No query means genuinely disabled, not just explicit =0.
+- Production change 6a375a1 sent to Lane B. Full initial four-cell
+  matrix and final refinement retests are distinct. Detached build
+  scratch 1398512 KiB removed, no push or changes to owner worktrees.
