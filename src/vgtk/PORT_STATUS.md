@@ -84,9 +84,14 @@ real-session exact-pixel passes.
   Other JS ports require their own identity measurements; no app-level claim.
 - 4095d7f: route simple and packed tree markup through existing label Pango
   path (multiline, alpha, ellipsizing); 221/221 browser checks each.
-- a875ca8: center logical pixbuf independent of GtkImage allocation, including
-  density-qualified sources; 223/223 checks each. Appfinder must recapture its
-  header/list against frozen reference and set upstream end ellipsizing.
+- a875ca8 + 84caaf2: center logical pixbuf independent of GtkImage allocation,
+  including density-qualified sources. Chromium 2x scale-down residual
+  3681/9216 eliminated by intrinsic-size object-fit:none. Isolated image
+  C1/C2/F1/F2 0/2304, 0/9216, 0/2304, 0/9216. Simple and packed markup
+  each 0/3720, 0/14880, 0/3720, 0/14880, against direct Pango with actual
+  frozen guest fonts. Evidence .parity/takeover-image-none.log and
+  .parity/takeover-widget-fixture.log. Appfinder must recapture its header/list
+  against frozen reference and set upstream end ellipsizing.
 - ce94bc16: GtkSearchEntry CSS node entry.search; toolbar fixture 45px,
   search entry 34px, 224/224 browser checks each. Taskmanager real toolbar gate
   remains with its owner (prior residual 9605/38468/9605/38468).
@@ -97,7 +102,8 @@ real-session exact-pixel passes.
 - 4be6fd7: GtkWindowPosition none/center hint forwarded to WM; no app-specific
   coordinates, initialRequisition or WM placement change.
 - Final unit suite 97/97; strict platform TypeScript and ESM compile pass.
-  Logs .parity/takeover-position-unit.log and .parity/searchentry-browser.log.
+  Final browser smoke 224/224 each. Logs .parity/takeover-final-unit.log
+  and .parity/takeover-final-browser.log.
   Native CLI integration must preserve cliPid and pass actual io.argv[0]/io.env
   into the shared view options; see .handoff/vgtk-api-requests.md.
 - App-level markup/header/toolbar/GTK-client gates remain outstanding; the
