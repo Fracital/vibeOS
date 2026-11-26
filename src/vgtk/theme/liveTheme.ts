@@ -9,7 +9,7 @@ import { pangoPixelMetrics, readSfntVerticalMetrics } from './fontMetrics';
 import {ini} from '../platform/guestIcons';
 
 export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;textFontOptions?:TextFontOptions;}
-const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI','/Xft/Antialias','/Xft/Hinting','/Xft/HintStyle','/Xft/RGBA','/Net/CursorBlink','/Net/CursorBlinkTime'];
+const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI','/Xft/Antialias','/Xft/Hinting','/Xft/HintStyle','/Xft/RGBA','/Net/CursorBlink','/Net/CursorBlinkTime','/Gtk/KeynavUseCaret','/Gtk/CursorBlinkTimeout'];
 export const structureCss=`
 .vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:content-box}
 .vgtk-theme input.g-entry-text {border:0;background:transparent;padding:0;outline:0}
@@ -65,7 +65,7 @@ export async function readDefaultGtkSettings(fs:Pick<FileSystem,'readFile'>,env:
 	const preferDark=themeOverride?variant>=0&&themeOverride.slice(variant+1)==='dark':/^(true|1)$/i.test(settings.get('gtk-application-prefer-dark-theme')??'');
 	const dpi=numeric('gtk-xft-dpi',-1);
 	return {theme,font:settings.get('gtk-font-name')||'Sans 10',icon:settings.get('gtk-icon-theme-name')||'Adwaita',dpi:dpi>0?dpi/1024:96,
-		antialias:numeric('gtk-xft-antialias',-1),hinting:numeric('gtk-xft-hinting',-1),hintStyle:settings.get('gtk-xft-hintstyle')||'',rgba:settings.get('gtk-xft-rgba')||'',preferDark,themeOverride:!!themeOverride,cursorBlink:!/^(false|0)$/i.test(settings.get('gtk-cursor-blink')??''),cursorBlinkTime:numeric('gtk-cursor-blink-time',1200),cursorBlinkTimeout:numeric('gtk-cursor-blink-timeout',10)};
+		antialias:numeric('gtk-xft-antialias',-1),hinting:numeric('gtk-xft-hinting',-1),hintStyle:settings.get('gtk-xft-hintstyle')||'',rgba:settings.get('gtk-xft-rgba')||'',preferDark,themeOverride:!!themeOverride,cursorBlink:!/^(false|0)$/i.test(settings.get('gtk-cursor-blink')??''),cursorBlinkTime:numeric('gtk-cursor-blink-time',1200),cursorBlinkTimeout:numeric('gtk-cursor-blink-timeout',10),keynavUseCaret:/^(true|1)$/i.test(settings.get('gtk-keynav-use-caret')??'')};
 }
 export class LiveTheme {
 	private generation=0;
@@ -108,11 +108,11 @@ export class LiveTheme {
 	}
 	private async compile(generation:number):Promise<void>{
 		const defaults=this.ignoreXsettings?await readDefaultGtkSettings(this.fs,this.environment):undefined;
-		const [themeName,fontName,iconName,dpiValue,antialias,hinting,hintStyle,rgba,cursorBlink,cursorBlinkTime]=defaults?[defaults.theme,defaults.font,defaults.icon,defaults.dpi,defaults.antialias,defaults.hinting,defaults.hintStyle,defaults.rgba,defaults.cursorBlink,defaults.cursorBlinkTime]:await Promise.all([
+		const [themeName,fontName,iconName,dpiValue,antialias,hinting,hintStyle,rgba,cursorBlink,cursorBlinkTime,keynavUseCaret,cursorBlinkTimeout]=defaults?[defaults.theme,defaults.font,defaults.icon,defaults.dpi,defaults.antialias,defaults.hinting,defaults.hintStyle,defaults.rgba,defaults.cursorBlink,defaults.cursorBlinkTime,defaults.keynavUseCaret,defaults.cursorBlinkTimeout]:await Promise.all([
 			this.channel.getProperty<string>(paths[0],'Adwaita'),this.channel.getProperty<string>(paths[1],'Sans 10'),
 			this.channel.getProperty<string>(paths[2],'Tango'),this.channel.getProperty<number>(paths[3],96),
 			this.channel.getProperty<number>(paths[4],-1),this.channel.getProperty<number>(paths[5],-1),
-			this.channel.getProperty<string>(paths[6],''),this.channel.getProperty<string>(paths[7],''),this.channel.getProperty<boolean>(paths[8],true),this.channel.getProperty<number>(paths[9],1200),
+			this.channel.getProperty<string>(paths[6],''),this.channel.getProperty<string>(paths[7],''),this.channel.getProperty<boolean>(paths[8],true),this.channel.getProperty<number>(paths[9],1200),this.channel.getProperty<boolean>(paths[10],false),this.channel.getProperty<number>(paths[11],10),
 		]);
 		const theme=themeName??'Adwaita',font=fontName??'Sans 10',dpi=typeof dpiValue==='number'&&dpiValue>0?dpiValue:96;
 		const description=parseFontDescription(font),catalog=await this.fonts.list();
@@ -162,7 +162,7 @@ export class LiveTheme {
 			}
 		}
 		if(this.disposed||generation!==this.generation)return;
-		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss.replaceAll('.vgtk-theme','.'+this.scope)+'\n.'+this.scope+'{--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(defaults?.cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
+		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss.replaceAll('.vgtk-theme','.'+this.scope)+'\n.'+this.scope+'{--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
 		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba)});
 	}
 	dispose():void{

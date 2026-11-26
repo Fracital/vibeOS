@@ -4,7 +4,7 @@
 import {getGuestPageText,type GuestPageText} from './guestText';
 import {parseFontDescription} from './fontDescription';
 import {pangoEllipsizedMinimum} from './fontMetrics';
-import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics} from './textRasterizer';
+import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextCursorPositions} from './textRasterizer';
 
 export interface PangoPaintOptions extends TextLayoutOptions {
 	/** Original Pango markup; semantic DOM text remains available to accessibility. */
@@ -102,7 +102,7 @@ function solidBackdrop(node:HTMLElement):TextColor|undefined{
 		return color;
 	}
 }
-function fontOptions(service:GuestPageText,node:HTMLElement,style:CSSStyleDeclaration,override?:string):Partial<TextFontOptions>{
+function fontOptions(service:GuestPageText,node:HTMLElement,style:CSSStyleDeclaration,override?:string,explicitFamily=false):Partial<TextFontOptions>{
 	const defaults=service.fontOptions(node);
 	if(override)return {description:override,direction:style.direction==='rtl'?1:0};
 	const base=parseFontDescription(defaults.description);
@@ -111,11 +111,12 @@ function fontOptions(service:GuestPageText,node:HTMLElement,style:CSSStyleDeclar
 	const direction=style.direction==='rtl'?1:0;
 	// Preserve the guest font description at its real point size (CSS
 	// computed sizes may be truncated by the browser).
-	if(Math.abs(size-expected)<0.02&&weight===base.weight&&style.fontStyle===base.style)return {direction};
+	if(!explicitFamily&&Math.abs(size-expected)<0.02&&weight===base.weight&&style.fontStyle===base.style)return {direction};
 	const family=style.fontFamily.split(',').map(value=>value.trim().replace(/^["']|["']$/g,'')).join(', ');
 	const weights:Record<number,string>={100:'Thin',200:'Ultra-Light',300:'Light',350:'Semi-Light',380:'Book',400:'',500:'Medium',600:'Semi-Bold',700:'Bold',800:'Ultra-Bold',900:'Heavy',1000:'Ultra-Heavy'};
 	const fontStyle=style.fontStyle==='italic'?'Italic':style.fontStyle.startsWith('oblique')?'Oblique':'';
-	return {description:family+', '+[weights[weight]??'weight='+weight,fontStyle,size+'px'].filter(Boolean).join(' '),direction};
+	const fontSize=explicitFamily&&Math.abs(size-expected)<0.02&&!base.absolute?String(base.size):size+'px';
+	return {description:family+', '+[weights[weight]??'weight='+weight,fontStyle,fontSize].filter(Boolean).join(' '),direction};
 }
 // The layout consumer and painter resolve exactly the same guest font
 // options and Pango layout width. Padding is owned by the cell allocator.
@@ -133,6 +134,16 @@ export function measurePangoEntryHeight(node:HTMLElement):number|undefined{
  const service=getGuestPageText();if(!service)return;
  const layout=service.createLayout(resolvedFont(service,{},node),node);
  try{return layout.measure('',{singleParagraph:true,width:-1}).logical.height;}finally{layout.dispose();}
+}
+// TextView uses the actual text CSS node, not the outer widget's Sans
+// default. Its monospace family may differ even at the same point size.
+export function measurePangoTextCursor(node:HTMLElement,text:string,byteIndex:number,options:TextLayoutOptions):{cursor:TextCursorPositions;metrics:TextLayoutMetrics}|undefined{
+	const service=getGuestPageText();if(!service)return;
+	const layout=service.createLayout(fontOptions(service,node,getComputedStyle(node),undefined,true),node);
+	try{
+		const metrics=layout.measure(text,options),cursor=layout.cursorPosition(byteIndex);
+		return cursor?{cursor,metrics}:undefined;
+	}finally{layout.dispose();}
 }
 function layoutOptions(options:PangoPaintOptions):TextLayoutOptions{
 	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,naturalHeight:________,markupText:_______,...layout}=options;
