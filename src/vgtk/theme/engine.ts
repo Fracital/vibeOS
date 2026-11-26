@@ -62,7 +62,9 @@ export function translateSelector(selector:string):string {
 		.replace(/:selected\b/g,'.selected')
 		.replace(/:checked\b/g,'.checked')
 		.replace(/:indeterminate\b/g,'.inconsistent')
-		.replace(/:insensitive\b/g,':disabled')
+		// GTK propagates GTK_STATE_FLAG_INSENSITIVE to descendant CSS nodes.
+		// Browser :disabled only matches form controls, not their CSS nodes.
+		.replace(/:(?:insensitive|disabled)\b/g,':is(:disabled,[aria-disabled="true"],[aria-disabled="true"] *)')
 		.replace(/:backdrop\b/g,'.backdrop')
 		.replace(/:drop\(active\)/g,'.drop-active');
 }
@@ -186,7 +188,14 @@ export class ThemeEngine {
 				let key=declaration.slice(0,i).trim(),value=declaration.slice(i+1).trim();
 				if(!key||!value)continue;
 				if(key.startsWith('-Gtk')||key.startsWith('-gtk-')){
-					if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&value==='none'){key='--vgtk-indicator-mask';value='none';}
+					// gtk_css_icon_effect_apply: DIM paints transparent SOURCE
+					// at alpha 0.5. The property is inherited, but applies to
+					// the icon surface only, not the widget background or text.
+					if((key==='-gtk-icon-effect'||key==='-gtk-image-effect')&&['none','dim','inherit','initial','unset'].includes(value)){
+						key='--vgtk-icon-opacity';
+						value=value==='dim'?'0.5':value==='none'||value==='initial'?'1':value;
+					}
+					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&value==='none'){key='--vgtk-indicator-mask';value='none';}
 					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-recolor\(url\([^)]*\)\)$/.test(value)){key='--vgtk-indicator-mask';value=value.slice(13,-1);}
 					else if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
 					else if(/^-GtkButtonBox-child-(?:min-(?:width|height)|internal-pad-[xy])$/.test(key))key='--vgtk-buttonbox-'+key.slice(14);

@@ -27,6 +27,8 @@ export const structureCss=`
 .vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:var(--vgtk-dialog-content-area-border,2px)}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area {padding:var(--vgtk-dialog-action-area-border,5px)}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}
+.vgtk-theme {--vgtk-icon-opacity:1}
+.vgtk-theme img.g-image:not([data-icon-name$="-symbolic"]) {opacity:var(--vgtk-icon-opacity)}
 `;
 /** Read Fontconfig's ordered prefer lists, not host OS font defaults. */
 export function fontAliases(xml:string):Map<string,string[]>{
