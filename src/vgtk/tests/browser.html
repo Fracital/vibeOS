@@ -25,7 +25,7 @@ import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
 import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
 import {LogoutKeyboardGrabs} from '/compiled/platform/logoutHost';
-import {encodeScaledRootPng} from '/compiled/theme/pixbufPng';
+import {encodeScaledRootPng,encodePixbufPng} from '/compiled/theme/pixbufPng';
 import {decodePixbufPng} from '/compiled/theme/pixbufPaint';
 import {createClientPaintProducer,publishClientRaster} from '/compiled/theme/clientPaintProducer';
 const checks = [];
@@ -957,6 +957,23 @@ try {
 	nativeToolbar.setStyle('text');assert(!tool.element.querySelector('img')&&tool.element.textContent==='Open','text-only toolbutton');
 	let toolClicks=0;tool.connect('clicked',()=>toolClicks++);tool.element.querySelector('button').click();assert(toolClicks===1,'toolbutton clicked signal');
 	nativeToolbar.destroy();
+	// GtkIconSize is a lookup request, not GtkImage:pixel-size. Native
+	// fixed theme directories can return a different natural surface.
+	{
+	 const scale=devicePixelRatio,raw=await encodePixbufPng({width:22*scale,height:22*scale,data:new Uint8Array(22*scale*22*scale*4).fill(255),hasAlpha:true});
+	 const url=URL.createObjectURL(new Blob([raw],{type:'image/png'}));
+	 const toolbar=new GtkToolbar({visible:true,'toolbar-style':'icons','icon-size':'large-toolbar'});
+	 const natural=new GtkImage({visible:true,src:url,'icon-size':24,'icon-surface':{scale,factor:1}});
+	 const tool=new GtkToolButton(natural,'Natural');tool.show();toolbar.insert(tool,-1);root.append(toolbar.element);
+	 for(let i=0;i<120&&natural.image.dataset.vgtkForceSize!=='ready';i++)await new Promise(r=>requestAnimationFrame(r));
+	 assert(natural.getProperty('pixel-size')===-1&&natural.getProperty('icon-size')===24&&natural.image.naturalWidth===22&&natural.image.dataset.vgtkForceSize==='ready','natural GtkImage uses returned theme surface not forced 24px');
+	 toolbar.setIconSize('small-toolbar');assert(natural.getProperty('icon-size')===16&&natural.getProperty('pixel-size')===-1,'GtkToolButton reconfigures icon-size without forcing pixel-size');
+	 natural.setProperty('pixel-size',24);
+	 for(let i=0;i<120&&natural.image.dataset.vgtkForceSize!=='ready';i++)await new Promise(r=>requestAnimationFrame(r));
+	 assert(natural.image.naturalWidth===24&&natural.image.dataset.vgtkForceSize==='ready','explicit GtkImage pixel-size overrides natural theme surface');
+	 toolbar.destroy();URL.revokeObjectURL(url);
+	}
+
 	// Actual Adwaita toolbar CSS metrics and cascade from gtk-contained.css.
 	const toolbarTheme=await new ThemeEngine({readText:async()=>'toolbar {padding:4px 3px 3px 4px;} button {min-height:24px;min-width:24px;padding:4px 5px;border:1px solid transparent;} button.image-button.text-button {padding-left:8px;padding-right:8px;} entry {min-height:32px;padding:0 8px;border:1px solid #cdc7c2;} toolbar:not(.inline-toolbar):not(.osd) > *:not(.toggle):not(.popup) > * {margin-right:1px;margin-bottom:1px;} toolbar.inline-toolbar > * > * {margin:0;}',resolveUrl:async p=>p}).compile('/toolbar.css','toolbar-fixture');
 	const toolbarStyle=document.createElement('style');toolbarStyle.textContent=toolbarTheme.css;document.head.append(toolbarStyle);

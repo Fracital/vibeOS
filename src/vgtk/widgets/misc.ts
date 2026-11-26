@@ -207,7 +207,7 @@ export class GtkToolButton extends GtkToolItem {
 		const showIcon=hasIcon&&style!=='text';
 		const showLabel=style==='text'||style==='both'||style==='both-horiz'&&(!horizontal||!!this.getProperty('is-important'));
 		this.content.setProperty('orientation',style==='both'?'vertical':'horizontal');
-		if(showIcon&&this.icon&&this.managedIcon===this.icon&&this.toolbar)this.icon.setProperty('pixel-size',this.toolbar.getIconSizePixels());
+		if(showIcon&&this.icon&&this.managedIcon===this.icon&&this.toolbar)this.icon.setProperty(this.icon.getProperty('icon-size')!==undefined?'icon-size':'pixel-size',this.toolbar.getIconSizePixels());
 		// gtk_tool_button_construct_contents: ICONS adds the image directly
 		// to GtkButton, centered in the cross axis and filling its height.
 		if(showIcon&&!showLabel&&this.icon){
