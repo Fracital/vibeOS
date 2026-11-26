@@ -23,19 +23,89 @@ test, or isolated widget fixture is not upstream function completion.
 - Calendar and settings control behavioral subsets. Calendar locale
   uses Intl; not an exact guest LC_TIME implementation.
 
+## Shared API changes after the 22:23Z relay
+
+- 16f75fc: native openView returns actual WM window id.
+- 181594e, 7243f47: styled natural transient height, client geometry,
+  secondary Help and alternative button order, constrained notebook and
+  scrolled-window requisition. DOM allocation is not GTK size negotiation.
+- 0f1a893: native DBus connection flag.
+- 4bbabb4, cf9b2e7: real session launch and boot-modal receiver, restricted
+  PID-bound authority FS with exclusive MKNOD, RPC errno.
+- 4213d98, 091bc4e, 651e395: CLI argv routing, screenshooter id, session
+  actions adapter, release-key shortcut capture and validation/rearm.
+- a7b5ca9, 78711eb, c982881, 48bf5ab, f291b1a: color/toggle controls,
+  image and entry icon slots, actual guest metadata/MIME globs, named
+  theme colors, tree/icon selection and column layout. MIME magic,
+  complete GIO metadata, DPR-specific resampling and full renderer open.
+- bfd5a03, 3ec0000, 479b7b4: button box requisitions, menu shared
+  toggle/accelerator allocations, GtkMessageDialog, overlay scrollbar
+  indicator nodes, fade, adjustment and dragging subset. Exact GTK
+  menu positioning, range allocation, paragraph and font metrics open.
+- 8931eb7, cde0cf2: per-controller real kernel PID registration/lifetime,
+  PID-bound procfs, window-state interface/provider slot, PTY interface.
+  The actual WM window-state and kernel PTY providers are separate.
+- bc8a7ee, 42a1f56: CLI wire v1 worker endpoint and optional fd operations,
+  argv/cwd/env, cancellation, signal disposition and reaping; actual
+  kernel CLI dispatch must be integrated by its owner. Tree cell suffix
+  packed at end independently of primary ellipsizing.
+- 433ab89: process-local uncached xfconf query channel from a374c99.
+- d750fb4: PTY read enable/disable, VERASE and distinct executable
+  interface; actual kernel provider remains unimplemented here.
+- 1af687d: CR/LF/CRLF/U+2029 paragraph delimiters, first-segment
+  paragraph-wide tags in readonly TextView. Editable/IME DOM shape
+  retained. GTK Pango layout, wrap spacing and exact glyph painting
+  remain open.
+
+Verified behavioral scope: 67/67 unit tests, strict TypeScript,
+110/110 headless browser smoke checks each in Chromium and Firefox. These are not
+real-session exact-pixel passes.
+
 ## Verified results and blockers
 
 - Frozen real wasm reference: /home/dev/src/vibeos/.parity/ref-aefc3ef,
   native base /native/v/0a2a5de8c9da0b53/.
 - Default-off private integration build, Chromium native session:
   18/18 pass; shell smoke: 6 pass then unmaximize restores y=104
-  instead of 103.5. Reported to WM owner; no tolerance.
+  instead of 103.5. Coordinator's isolation traced the Chromium and
+  Firefox shell failures to xfwm-parity b08538c and 6078c8b; source review
+  of vgtk 03db6b2 found only native-flag routing changes. No tolerance.
 - Isolated d8f6bd5 GTK widget harness: all five allocations exactly
   match; 4224, 15045, 3587, 12301 differing pixels for Chromium 1x/2x
   and Firefox 1x/2x respectively. 0/4 exact, 39 unsupported declarations.
-  See tests/pixel/PIXEL_HARNESS.md and private .parity/vgtk-pixel/results.
+  Follow-up 5c1af0c fixture: 2034, 6283, 2019, 5956 differing
+  pixels respectively, still 0/4 exact. See tests/pixel/PIXEL_HARNESS.md
+  and private .parity/vgtk-pixel/results.
+- Actual Task Manager paired capture, private
+  claude/port-vgtk-taskmanager-pair d94af6d (vgtk through cde0cf2,
+  runtime provider 67873d6, taskmanager 3bb8158). Native base
+  /native/v/f3b89bd3337ca2c1/. Initial candidate boot failed because
+  private build copied frozen Dusk missing setBinaryRuntime; corrected
+  by staging the candidate Dusk from pinned node_modules. Frozen
+  ref-aefc3ef never modified. Real candidate lists its own registered
+  JS PID and WASM peers. Chromium 1x main: 191811/240000 pixels differ;
+  2x main: 758733/960000. Both client sizes 400x600 logical; absolute
+  window placement differs. Runtime suffix and live resource data
+  also differ from frozen reference; no masking or normalization.
+  Frozen reference settings dialog timed out both Chromium scales,
+  so secondary gate incomplete. Evidence in private integration
+  .parity/taskmanager-frozen-pair/ and vgtk-runtime-exact.json.
+  First headed Firefox attempt opened on shared display; coordinator
+  stopped it. Harness guard 6d8e14d on private branch now refuses
+  that display; repeat Firefox under private Xvfb only.
 - Built-in Adwaita compile still has 44 unsupported declarations.
   CSS translation and browser font painting are not Cairo/Pango rasterization.
+- Previous real Task Manager main-window frozen matrix: private candidate
+  d94af6d with Dusk restaged, frame content 400x600 logical at both
+  scales. Real self label (JS) and WASM peers verified. Exact RGBA
+  differences: Chromium 1x 191811/240000, 2x 758733/960000; Firefox
+  1x 59211/240000, 2x 204794/960000. 0/4 exact. Firefox captures used
+  private Xvfb after a prior erroneous shared-display run was stopped;
+  harness guard 6d8e14d, no evidence from the shared display counted.
+  Reference secondary settings dialog timed out at both Chromium
+  scales; secondary matrix not complete. Evidence under private pair
+  worktree .parity/taskmanager-frozen-pair and
+  .parity/taskmanager-frozen-pair-xvfb/vgtk-runtime-exact.json.
 - Real opt-in six-port session tests need the merged descriptor trees,
   the actual JS bus integration, kernel ICE/CLI, and WM grab/lifecycle.
   Do not suppress wasm for incomplete descriptors.
