@@ -77,6 +77,12 @@ export class GtkFrame extends GtkBin {
 }
 export class GtkToolItem extends GtkBin {
 	constructor(properties:WidgetProperties={}){super({expand:false,homogeneous:false,'is-important':false,...properties},'toolitem');this.element.style.display='flex';this.element.style.alignItems='stretch';}
+	// gtk_tool_item_size_allocate gives its visible GtkBin child the
+	// full item allocation; GtkWidget's margins/alignment then apply.
+	override add(child:GtkWidget):void{
+		super.add(child);
+		child.element.style.flex='1 1 auto';
+	}
 	setExpand(value:boolean):void{this.setProperty('expand',value);}
 	getExpand():boolean{return this.getProperty('expand');}
 	setHomogeneous(value:boolean):void{this.setProperty('homogeneous',value);}
