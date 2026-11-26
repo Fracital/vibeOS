@@ -15,11 +15,12 @@ export class GtkIconView extends GtkWidget {
 	private queued = false;
 	private dead = false;
 	private cursor?:TreeIter;
+	private drawKeyFocus=true;
 	private pendingScroll?:{iter:TreeIter;align:boolean;row:number;col:number};
 	private readonly scrollObserver:ResizeObserver;
 	private viewport?:HTMLElement;
 	private layout?:IconLayout;
-	private readonly cellNodes=new Map<TreeIter,{item:HTMLElement;label:HTMLElement;image?:HTMLImageElement;text:string;markup:boolean;request?:{cells:CellRequest[]}}>();
+	private readonly cellNodes=new Map<TreeIter,{item:HTMLElement;label:HTMLElement;focus:HTMLElement;image?:HTMLImageElement;text:string;markup:boolean;request?:{cells:CellRequest[]}}>();
 	private readonly remeasure=()=>this.schedule();
 	private readonly fontChange=()=>this.schedule();
 	constructor(properties: WidgetProperties = {}) {
@@ -28,6 +29,19 @@ export class GtkIconView extends GtkWidget {
 		this.element.style.display='block';
 		this.element.style.position='relative';
 		this.element.tabIndex = 0;
+		this.updateCursorFocus();
+		// XfceIconView button_press clears DRAW_KEYFOCUS. Keyboard
+		// navigation/focus restores it without treating viewport focus
+		// itself as a cursor item.
+		this.listen('pointerdown',()=>{this.drawKeyFocus=false;this.updateCursorFocus();});
+		this.listen('keydown',event=>{
+			const key=event as KeyboardEvent;
+			if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown','Tab'].includes(key.key)){
+				this.drawKeyFocus=true;this.updateCursorFocus();
+			}
+			if(event.target===this.element&&key.key==='Enter'&&this.cursor&&this.model?.has(this.cursor))
+				this.emit('item-activated',this.model.getPath(this.cursor));
+		});
 		this.scrollObserver=new ResizeObserver(()=>{this.allocateItems();this.flushScroll();});
 		this.scrollObserver.observe(this.element);
 		this.element.ownerDocument.fonts?.addEventListener('loadingdone',this.fontChange);
@@ -39,7 +53,7 @@ export class GtkIconView extends GtkWidget {
 		for (const id of this.signals) this.model?.disconnect(id);
 		this.signals = [];
 		this.model = model;
-		this.cursor=undefined;this.pendingScroll=undefined;
+		this.cursor=undefined;this.pendingScroll=undefined;this.updateCursorFocus();
 		this.selected.clear();
 		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed', 'rows-reordered']) this.signals.push(model.connect(name, () => this.schedule()));
 		if (this.getProperty('model') !== model) super.setProperty('model', model);
@@ -61,6 +75,7 @@ export class GtkIconView extends GtkWidget {
 		this.element.replaceChildren();
 		this.nodes.clear();
 		if (!this.model) return;
+		if(this.cursor&&!this.model.has(this.cursor))this.cursor=undefined;
 		const model = this.model;
 		let changed = false;
 		for (const iter of this.selected) if (!model.has(iter)) { this.selected.delete(iter); changed = true; }
@@ -95,21 +110,33 @@ export class GtkIconView extends GtkWidget {
 			label.style.overflowWrap = 'anywhere';
 			label.style.position='absolute';
 			label.style.boxSizing='content-box';
-			item.append(label);
-			this.cellNodes.set(iter,{item,label,image:iconNode,text,markup:markupColumn>=0});
+			// This is the renderer's gtk_render_focus target, not another
+			// focusable DOM control. Paint beneath the label and use its
+			// own aligned text area, never the icon or full allocation.
+			const focus=document.createElement('div');
+			focus.dataset.vgtkIconFocus='';focus.setAttribute('aria-hidden','true');
+			Object.assign(focus.style,{position:'absolute',pointerEvents:'none',boxSizing:'border-box'});
+			item.append(focus,label);
+			this.cellNodes.set(iter,{item,label,focus,image:iconNode,text,markup:markupColumn>=0});
 			if(markupColumn<0)paintPangoText(label,this.textOptions());
 			const tooltip=this.getProperty<number>('tooltip-column');
 			if(tooltip>=0)item.title=String(model.get(iter,tooltip)??'');
-			item.onclick = event => {this.cursor=iter;this.select(iter, event.ctrlKey || event.metaKey);if(this.getProperty('single-click-activate')&&event.detail<=1)this.emit('item-activated',model.getPath(iter));};
+			item.onclick = event => {this.cursor=iter;this.drawKeyFocus=false;this.updateCursorFocus();this.select(iter, event.ctrlKey || event.metaKey);if(this.getProperty('single-click-activate')&&event.detail<=1)this.emit('item-activated',model.getPath(iter));};
 			item.ondblclick = () => {if(!this.getProperty('single-click-activate'))this.emit('item-activated', model.getPath(iter));};
+			item.onfocus=()=>{if(item.matches(':focus-visible')){this.cursor=iter;this.drawKeyFocus=true;this.updateCursorFocus();}};
 			item.onkeydown = event => { if (event.key === 'Enter') this.emit('item-activated', model.getPath(iter)); };
 			this.nodes.set(iter, item);
 			this.element.append(item);
 		}
 		this.allocateItems();
+		this.updateCursorFocus();
 		this.updateSelection();
 		this.flushScroll();
 		if (changed) this.emit('selection-changed');
+	}
+	private updateCursorFocus():void{
+		this.element.toggleAttribute('data-vgtk-icon-keyfocus',this.drawKeyFocus);
+		for(const [iter,item] of this.nodes)item.toggleAttribute('data-vgtk-icon-cursor',iter===this.cursor);
 	}
 	private textOptions(){
 		return iconCellTextOptions({
@@ -176,6 +203,12 @@ export class GtkIconView extends GtkWidget {
 			}
 			const r=a.cells[i],c=req[i];
 			Object.assign(cell.label.style,{left:pad+r.x+'px',top:pad+r.y+'px',width:Math.max(0,r.width-2*c.xpad)+'px',height:Math.max(0,r.height-2*c.ypad)+'px',padding:c.ypad+'px '+c.xpad+'px',overflow:'hidden',textAlign:this.getProperty('text-alignment')});
+			// GtkCellRendererText.get_aligned_area/get_size clamps the
+			// logical extents to the cell, includes renderer padding and
+			// truncates aligned offsets. The allocation itself is unchanged.
+			const w=Math.max(0,Math.min(c.width,r.width)),h=Math.max(0,Math.min(c.height,r.height));
+			const xalign=getComputedStyle(this.element).direction==='rtl'?1-c.xalign:c.xalign;
+			Object.assign(cell.focus.style,{left:pad+r.x+Math.trunc((r.width-w)*xalign)+'px',top:pad+r.y+Math.trunc((r.height-h)*c.yalign)+'px',width:w+'px',height:h+'px'});
 		}
 	}
 	getVisibleRange():{start:TreePath;end:TreePath}|undefined {
@@ -189,7 +222,7 @@ export class GtkIconView extends GtkWidget {
 		if(path.length!==1)return;
 		const iter=this.model?.getIter(path);
 		if(!iter)return;
-		this.cursor=iter;
+		this.cursor=iter;this.updateCursorFocus();
 		this.scrollToPath(path);
 		// GTK's cursor item is independent of selection; this port has no
 		// editable icon renderer, so editing is not started.

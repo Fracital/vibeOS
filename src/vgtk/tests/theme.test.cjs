@@ -58,3 +58,10 @@ test('tool-item CSS margins preserve cascade, shorthand and physical directions'
  assert.match(result.css,/\.g-toolbar > \* > \*:where\(\[data-vgtk-toolitem-child\]\)\{--vgtk-css-margin-top:0px;--vgtk-css-margin-right:1px;--vgtk-css-margin-bottom:2px;--vgtk-css-margin-left:3px\}/);
  assert.match(result.css,/\.g-toolbar > \* > \.g-button:where\(\[data-vgtk-toolitem-child\]\)\{--vgtk-css-margin-bottom:4px;--vgtk-css-margin-left:0px\}/);
 });
+
+test('icon view focus declarations target cursor text rather than viewport',async()=>{
+ const engine=new ThemeEngine({readText:async()=> 'iconview {outline:1px dashed red;} button {outline:2px solid blue;}',resolveUrl:async p=>p});
+ const result=await engine.compile('/focus.css');
+ assert.match(result.css,/\.g-iconview[^{}]*:where\(:not\(\.g-iconview,\.g-iconview > \.g-cell\)\)/);
+ assert.match(result.css,/\.g-iconview:where\(\.g-iconview\[data-vgtk-icon-keyfocus\]:focus-within:not\(\.backdrop,\.backdrop \*\)\) > :where\(\.g-cell\[data-vgtk-icon-cursor\]\) > :where\(\[data-vgtk-icon-focus\]\)/);
+});

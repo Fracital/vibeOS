@@ -223,6 +223,27 @@ try {
 	assert(icons.element.textContent === 'item', 'icon markup');
 	icons.selectPath([0]);
 	assert(icons.getSelectedPaths()[0][0] === 0, 'icon selection');
+	const iconFocusTheme=await new ThemeEngine({readText:async()=>'iconview {outline:1px dashed rgb(255,0,0);outline-offset:-2px;}',resolveUrl:async p=>p}).compile('/icon-focus.css','icon-focus-fixture');
+	const iconFocusStyle=document.createElement('style');iconFocusStyle.textContent=iconFocusTheme.css;document.head.append(iconFocusStyle);
+	const iconFocusModel=new GtkListStore();iconFocusModel.append(['short']);iconFocusModel.append(['a long file name']);
+	const iconFocusView=new GtkIconView({visible:true,model:iconFocusModel,'item-width':150,'text-xpad':2,'text-ypad':2});
+	iconFocusView.element.classList.add('icon-focus-fixture');root.append(iconFocusView.element);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	iconFocusView.grabFocus();
+	const focusCells=()=>[...iconFocusView.element.querySelectorAll('[data-vgtk-icon-focus]')];
+	const visibleOutline=()=>focusCells().map(node=>getComputedStyle(node).outlineStyle);
+	assert(getComputedStyle(iconFocusView.element).outlineStyle==='none'&&visibleOutline().every(v=>v==='none'),'icon viewport focus without cursor paints no outline');
+	iconFocusView.setCursor([0]);assert(getComputedStyle(iconFocusView.element).outlineStyle==='none'&&visibleOutline()[0]==='dashed'&&visibleOutline()[1]==='none','cursor paints only focused text area');
+	assert(focusCells()[0].getBoundingClientRect().width<focusCells()[0].parentElement.getBoundingClientRect().width,'focus aligned rectangle is not whole item');
+	iconFocusView.setCursor([1]);assert(visibleOutline()[0]==='none'&&visibleOutline()[1]==='dashed','focus follows cursor independently of selection');
+	iconFocusView.element.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+	assert(visibleOutline().every(v=>v==='none'),'pointer focus clears draw-keyfocus');
+	iconFocusView.element.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'ArrowDown'}));
+	assert(visibleOutline()[1]==='dashed','keyboard navigation restores draw-keyfocus');
+	iconFocusView.element.classList.add('backdrop');assert(visibleOutline().every(v=>v==='none'),'backdrop suppresses icon cursor focus');iconFocusView.element.classList.remove('backdrop');
+	iconFocusModel.remove(iconFocusModel.getRows()[1]);await Promise.resolve();assert(visibleOutline().every(v=>v==='none'),'deleted cursor clears focus paint');
+	iconFocusView.destroy();iconFocusModel.dispose();iconFocusStyle.remove();
+
 	const scrollModel = new GtkListStore();
 	for(let i=0;i<30;i++)scrollModel.append(['entry '+i]);
 	const rangeTree=new GtkTreeView({model:scrollModel,visible:true});
