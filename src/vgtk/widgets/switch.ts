@@ -13,7 +13,7 @@ export class GtkSwitch extends GtkWidget {
 		for(const [i,name] of ['on','off'].entries()){const icon=document.createElement('span');icon.className='g-image '+name;icon.setAttribute('aria-hidden','true');Object.assign(icon.style,{gridColumn:String(i+1),gridRow:'1',minWidth:'16px',minHeight:'16px',pointerEvents:'none'});this.element.append(icon);}
 		this.slider = document.createElement('span');
 		this.slider.className = 'g-slider';
-		Object.assign(this.slider.style,{gridRow:'1',display:'block',pointerEvents:'none'});
+		Object.assign(this.slider.style,{gridRow:'1',display:'block',boxSizing:'content-box',pointerEvents:'none'});
 		this.element.append(this.slider);
 		this.listen('click', () => this.setActive(!this.getActive()));
 		this.update();

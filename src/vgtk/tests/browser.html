@@ -151,9 +151,9 @@ try {
 	const expanding=new GtkBox({visible:true,orientation:'horizontal',spacing:16});expanding.element.style.width='192px';host.append(expanding.element);
 	const first=new GtkWidget({visible:true,'width-request':56}),second=new GtkWidget({visible:true,'width-request':81});first.element.style.width='56px';second.element.style.width='81px';expanding.packStart(first,true,false);expanding.packStart(second,true,false);
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===100,'GtkBox distributes odd integer expansion remainder to first child: '+[first.element.getBoundingClientRect().width,second.element.getBoundingClientRect().width]);
+	const eRect=expanding.element.getBoundingClientRect();assert(first.element.getBoundingClientRect().width===56&&second.element.getBoundingClientRect().width===81&&first.element.getBoundingClientRect().left-eRect.left===10&&second.element.getBoundingClientRect().left-eRect.left===101,'GtkBox fill=false allocates natural widths centered in integer slots');
 	expanding.element.style.width='193px';await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===101,'GtkBox resets expansion weights after resize');expanding.destroy();
+	assert(first.element.getBoundingClientRect().width===56&&second.element.getBoundingClientRect().width===81&&second.element.getBoundingClientRect().left-expanding.element.getBoundingClientRect().left===102,'GtkBox recomputes nonfill integer allocation after resize');expanding.destroy();
 	label.setProperty('valign','fill');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 	assert(label.element.getBoundingClientRect().height===26&&label.element.firstElementChild.getBoundingClientRect().top-label.element.getBoundingClientRect().top===4,'GtkLabel content centers with integer floor inside FILL allocation');
 	borderBox.setBorderWidth(6);assert(entry.element.getBoundingClientRect().width===348,'GtkContainer dynamic border width');
@@ -238,6 +238,17 @@ try {
 	assert(centeredImage.image.naturalWidth===32&&centeredImage.element.getBoundingClientRect().width===48&&centeredImage.element.getBoundingClientRect().height===48,'GtkImage density and allocation remain independent');
 	assert(centeredImage.image.style.objectFit==='none'&&centeredImage.image.style.objectPosition==='8px 8px','GtkImage centers a 32px pixbuf in 48px allocation');
 	centeredImage.destroy();
+	{
+	const png=document.createElement('canvas');png.width=png.height=16*devicePixelRatio;const ctx=png.getContext('2d');ctx.fillStyle='rgba(120,72,0,.23)';ctx.fillRect(0,0,png.width,png.height);
+	const entry=new GtkSearchEntry({visible:true});entry.element.style.backgroundColor='white';entry.element.style.width='221px';
+	const theme=document.createElement('style');theme.textContent='.g-entry .vgtk-entry-icon{background-color:transparent;color:rgb(88,93,94)} .g-entry .vgtk-entry-icon[data-icon-name="edit-find-symbolic"]{background-color:currentColor;mask-image:url('+JSON.stringify(png.toDataURL())+');--vgtk-symbolic-png:url('+JSON.stringify(png.toDataURL())+')}';document.head.append(theme);
+	entry.setIconFromIconName('primary','edit-find-symbolic');entry.setIconFromUrl('secondary',png.toDataURL());root.append(entry.element);
+	for(let i=0;i<100&&entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length!==2;i++)await new Promise(r=>setTimeout(r,20));
+	assert(entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length===2,'entry named mask and URL image use opaque GDK paint');
+	entry.setIconFromUrl('secondary','');assert(!entry.element.querySelector('.vgtk-entry-icon.right canvas'),'cleared entry URL removes old raster');
+	entry.destroy();theme.remove();
+	}
+
 	const urlMenu=new GtkMenu();
 	const urlItem=new GtkImageMenuItem({visible:true,label:'URL only',src:imageProbe.toDataURL(),'icon-name':undefined});
 	const emptyItem=new GtkImageMenuItem({visible:true,label:'Empty'});
@@ -753,6 +764,7 @@ try {
 	// GTK CSS gadget dimensions, using the measured reference style metrics.
 	const allocationRoot=document.createElement('div');allocationRoot.className='vgtk-theme';root.append(allocationRoot);
 	const allocCss=document.createElement('style');allocCss.textContent=structureCss+`
+	:where(.vgtk-theme) * {box-sizing:border-box}
 	.vgtk-theme .g-switch{border:1px solid black;border-radius:14px}
 	.vgtk-theme .g-switch .g-slider{margin:-1px;min-width:24px;min-height:24px;border:1px solid black;border-radius:50%}
 	.vgtk-theme .g-combobox .combo{min-height:24px;padding:4px 8px;border:1px solid black}
@@ -770,6 +782,7 @@ try {
 	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
 	const allocDialog=new GtkDialog({visible:true,'default-width':200,'default-height':100});allocationRoot.append(allocDialog.element);const innerBox=allocDialog.getChild().element;
 	let dialogRect=allocDialog.element.getBoundingClientRect(),innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===2,'GtkDialog theme border 2 from client edge');
+	allocDialog.getContentArea().setProperty('spacing',2);assert(innerBox.style.gap==='2px','GtkDialog explicit content spacing applies between content and actions');
 	allocDialog.getContentArea().setBorderWidth(7);innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===7&&innerBox.style.padding==='7px','GtkDialog explicit content border includes action area');
 	const undecorated=new GtkDialog({visible:true,decorated:false,'default-width':200,'default-height':100});
 	undecorated.addCssClass('test-painted-border');allocationRoot.append(undecorated.element);

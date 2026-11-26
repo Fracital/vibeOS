@@ -169,6 +169,9 @@ export class GtkDialog extends GtkWindow {
 		// GTK's content vbox owns the action area as well. Preserve the public
 		// content packing API while routing its border-width to the outer vbox.
 		this.content.connect('notify::border-width',()=>{layout.setBorderWidth(this.content.getBorderWidth());this.content.element.style.padding='0';});
+		// gtk_dialog_get_content_area() is the vbox containing action_area.
+		// Expose its explicit spacing to both the content and action packing.
+		this.content.connect('notify::spacing',()=>layout.setProperty('spacing',this.content.getProperty('spacing')));
 		layout.packEnd(this.actions, false, true);
 		super.add(layout);
 		this.insetObserver=new ResizeObserver(()=>syncDialogInset(this.element));
