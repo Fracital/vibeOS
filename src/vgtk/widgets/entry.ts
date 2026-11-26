@@ -41,6 +41,8 @@ export class GtkEntry extends GtkWidget {
 	private readonly popup: HTMLElement;
 	private completion?: GtkEntryCompletion;
 	private readonly caret:EmptyEntryCaret;
+	private readonly requestObserver:ResizeObserver;
+	private readonly requestThemeChanged=()=>this.refreshTextRequest();
 	constructor(properties: WidgetProperties = {}, node = 'entry') {
 		super({ text: '', 'placeholder-text': '', editable: true, visibility: true, 'width-chars':-1, 'max-width-chars':-1, ...properties }, node);
 		this.element.style.display = 'inline-flex';
@@ -50,6 +52,9 @@ export class GtkEntry extends GtkWidget {
 		this.input.className = 'g-entry-text';
 		this.input.style.flex = '1 1 auto';
 		this.input.style.minWidth = '0';
+		// gtk_entry_measure: an ordinary entry requests 150 content pixels,
+		// not the browser's UA-dependent default input size (20ch).
+		this.input.style.width='150px';
 		this.icons = { primary: this.icon('primary'), secondary: this.icon('secondary') };
 		this.popup = document.createElement('div');
 		this.popup.className = 'g-menu';
@@ -57,6 +62,9 @@ export class GtkEntry extends GtkWidget {
 		Object.assign(this.popup.style, { position: 'absolute', top: '100%', left: '0', right: '0', zIndex: '1' });
 		this.element.append(this.icons.primary, this.input, this.icons.secondary, this.popup);
 		this.caret=new EmptyEntryCaret(this.element,this.input);
+		this.requestObserver=new ResizeObserver(()=>this.refreshTextRequest());
+		for(const node of [this.element,...Object.values(this.icons)])this.requestObserver.observe(node);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.requestThemeChanged);
 		this.listen('input', () => this.setText(this.input.value), this.input);
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
@@ -88,33 +96,47 @@ export class GtkEntry extends GtkWidget {
 		this.input.type = this.getProperty('visibility') ? 'text' : 'password';
 		this.input.disabled = !this.getProperty('sensitive');
 		for(const position of ['primary','secondary'] as const)this.icons[position].disabled=!this.getProperty('sensitive')||!this.getIconSensitive(position);
-		this.caret.reset();
+		this.caret.reset();this.refreshTextRequest();
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (['text','placeholder-text','editable','visibility','sensitive'].includes(name)) this.update();
 		if (name === 'text') { this.emit('changed'); this.completion?.complete(); }
-		if(name==='width-chars'||name==='max-width-chars')this.queueResize();
+		if(name==='width-chars'||name==='max-width-chars'){this.refreshTextRequest();this.queueResize();}
 	}
-	// gtk_entry_measure(): MIN_ENTRY_WIDTH is 150 content pixels, not
-	// an HTML input's intrinsic width. Character requests use Pango's
-	// rounded-up approximate char/digit widths; CSS gadget adds its edges.
-	override getPreferredWidth():{minimum:number;natural:number}{
+	// gtk_entry_measure requests the greater of the Pango text width
+	// and the sum of icon gadget widths; icons do not add to that request.
+	private contentWidthRequest():{minimum:number;natural:number;icons:number}|undefined{
 		const chars=this.getProperty<number>('width-chars'),maxChars=this.getProperty<number>('max-width-chars');
 		const metrics=chars>=0||maxChars>=0?measurePangoFontWidths(this.element):undefined;
-		if((chars>=0||maxChars>=0)&&!metrics)return super.getPreferredWidth();
-		const charPixels=metrics?pangoEntryCharPixels(metrics):0;
-		const style=getComputedStyle(this.element),px=(v:string)=>parseFloat(v)||0;
-		const edges=px(style.paddingLeft)+px(style.paddingRight)+px(style.borderLeftWidth)+px(style.borderRightWidth);
+		if((chars>=0||maxChars>=0)&&!metrics)return;
+		const charPixels=metrics?pangoEntryCharPixels(metrics):0,px=(v:string)=>parseFloat(v)||0;
 		const icons=Object.values(this.icons).filter(icon=>!icon.hidden).reduce((sum,icon)=>{
 			const css=getComputedStyle(icon);
 			const extra=css.boxSizing==='border-box'?0:px(css.paddingLeft)+px(css.paddingRight)+px(css.borderLeftWidth)+px(css.borderRightWidth);
 			return sum+Math.max(px(css.width),px(css.minWidth))+extra+px(css.marginLeft)+px(css.marginRight);
 		},0);
+		const minimum=Math.max(chars<0?150:chars*charPixels,icons);
+		return {minimum,natural:Math.max(minimum,maxChars<0?minimum:maxChars*charPixels),icons};
+	}
+	private refreshTextRequest():void{
+		const req=this.contentWidthRequest();
+		if(!req)return;
+		const width=Math.max(0,req.natural-req.icons)+'px';
+		if(this.input.style.width!==width)this.input.style.width=width;
+	}
+	// CSS gadget edges and explicit GtkWidget requests are separate from
+	// the entry content width; match the live DOM request to this ABI.
+	override getPreferredWidth():{minimum:number;natural:number}{
+		const request=this.contentWidthRequest();
+		if(!request)return super.getPreferredWidth();
+		this.refreshTextRequest();
+		const style=getComputedStyle(this.element),px=(v:string)=>parseFloat(v)||0;
+		const edges=px(style.paddingLeft)+px(style.paddingRight)+px(style.borderLeftWidth)+px(style.borderRightWidth);
 		const explicit=this.getProperty<number>('width-request');
 		const cssMin=explicit>=0?0:Math.max(0,px(style.minWidth)-(style.boxSizing==='border-box'?edges:0));
-		const minimum=Math.max(chars<0?150:chars*charPixels,icons,cssMin);
-		const natural=Math.max(minimum,maxChars<0?minimum:maxChars*charPixels);
+		const minimum=Math.max(request.minimum,cssMin);
+		const natural=Math.max(minimum,request.natural);
 		return {minimum:Math.ceil(Math.max(explicit,minimum+edges)),natural:Math.ceil(Math.max(explicit,natural+edges))};
 	}
 	setText(text: string): void { this.setProperty('text', text); }
@@ -130,7 +152,7 @@ export class GtkEntry extends GtkWidget {
 		button.style.removeProperty('background-color');
 		button.hidden = !name;
 		button.setAttribute('aria-label', name);
-		this.queueResize();
+		this.refreshTextRequest();this.queueResize();
 	}
 	setIconFromUrl(position:IconPosition,url:string,symbolic=false):void {
 		const button=this.icons[position];
@@ -141,7 +163,7 @@ export class GtkEntry extends GtkWidget {
 		button.style.backgroundImage=symbolic?'none':'url('+JSON.stringify(url)+')';
 		button.style.maskImage=symbolic?'url('+JSON.stringify(url)+')':'none';
 		button.style.backgroundColor=symbolic?'currentColor':'transparent';
-		this.queueResize();
+		this.refreshTextRequest();this.queueResize();
 	}
 	setIconSensitive(position:IconPosition,value:boolean):void {
 		this.setProperty(position+'-icon-sensitive',value);
@@ -165,7 +187,7 @@ export class GtkEntry extends GtkWidget {
 		}
 		this.popup.hidden = !matches.length;
 	}
-	override dispose(): void { for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
+	override dispose(): void { this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
 }
 export class GtkSearchEntry extends GtkEntry {
 	private timer?: ReturnType<typeof setTimeout>;

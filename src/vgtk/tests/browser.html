@@ -831,6 +831,18 @@ try {
 	checkProbe.getChild().setProperty('margin-end',3);assert(getComputedStyle(checkProbeLabel).marginRight==='7px','GtkCheckButton widget margin adds to CSS gadget margin');
 	checkProbe.destroy();checkSheet.remove();
 
+	// GtkEntry's live CSS requisition must agree with gtk_entry_measure,
+	// not the engine-specific intrinsic size of an HTML input.
+	const reqSheet=document.createElement('style');reqSheet.textContent='.vgtk-theme .g-entry[data-vgtk]{padding:0 8px;border:1px solid black;min-height:32px}';document.head.append(reqSheet);
+	const reqGrid=new GtkGrid({visible:true,'column-homogeneous':true,'column-spacing':12});
+	reqGrid.element.style.width='690px';const reqCombo=new GtkComboBoxText({visible:true});
+	reqCombo.appendText('Short');reqCombo.setProperty('active',0);reqGrid.attach(reqCombo,0,0);
+	const reqBox=new GtkBox({visible:true,spacing:6}),reqEntry=new GtkEntry({visible:true});
+	const reqLabel=new GtkWidget({visible:true,'width-request':135});reqBox.packStart(reqLabel);reqBox.packStart(reqEntry,true,true);reqGrid.attach(reqBox,1,0);
+	allocationRoot.append(reqGrid.element);
+	assert(reqEntry.getPreferredWidth().minimum===168&&reqEntry.input.style.width==='150px','GtkEntry default live and API requisition use GTK 150 content pixels');
+	assert(reqCombo.element.getBoundingClientRect().width===339&&reqBox.element.getBoundingClientRect().width===339,'homogeneous grid columns are equal after native entry width request');
+	reqGrid.destroy();reqSheet.remove();
 	const allocCombo=new GtkComboBoxText({visible:true});allocCombo.append('a','Short');allocCombo.append('b','Longer option');allocCombo.setProperty('active-id','a');allocationRoot.append(allocCombo.element);
 	assert(allocCombo.element.getBoundingClientRect().height===34,'GtkComboBoxText button gadget requisition 34');
 	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
