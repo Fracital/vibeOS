@@ -27,6 +27,110 @@ export function fileIsExecutable(
 	return canExecute || isDesktopFile(info);
 }
 
+// format_time_for_display: local calendar days, not elapsed 24-hour
+// intervals. The guest currently runs in C.UTF-8; formatters are the C locale.
+export function formatTimeForDisplay(fileTime: number, now = new Date()): string {
+	if (fileTime === 0) return 'Unknown';
+	const file = new Date(fileTime * 1000);
+	if (!Number.isFinite(file.getTime())) return 'Unknown';
+	const julian = (d: Date) => {
+		const day = new Date(0);
+		day.setUTCFullYear(d.getFullYear(), d.getMonth(), d.getDate());
+		day.setUTCHours(0, 0, 0, 0);
+		return day.getTime() / 86400000;
+	};
+	const difference = julian(now) - julian(file);
+	const pad = (n: number) => String(n).padStart(2, '0');
+	const time = [file.getHours(), file.getMinutes(), file.getSeconds()].map(pad).join(':');
+	let date: string;
+	if (difference === 0) date = 'Today';
+	else if (difference === 1) date = 'Yesterday';
+	else if (difference > 1 && difference < 7) date = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][file.getDay()];
+	else date = pad(file.getMonth() + 1) + '/' + pad(file.getDate()) + '/' + pad(file.getFullYear() % 100);
+	return date + ' at ' + time;
+}
+
+// Read-only GKeyFile data used by the desktop icon. Keep the raw values
+// because GLib validates and unescapes individual values at lookup time.
+export type KeyFile = Map<string, Map<string, string>>;
+
+export function parseKeyFile(contents: Uint8Array): KeyFile {
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+	const groups: KeyFile = new Map();
+	let current: Map<string, string> | undefined;
+	for (let start = 0; start < contents.length;) {
+		const newline = contents.indexOf(10, start);
+		const end = newline < 0 ? contents.length : newline;
+		let bytes = contents.subarray(start, end);
+		start = end + 1;
+		const nul = bytes.indexOf(0);
+		if (nul >= 0) bytes = bytes.subarray(0, nul);
+		if (bytes.at(-1) === 13) bytes = bytes.subarray(0, -1);
+		let offset = 0;
+		while ([9, 11, 12, 13, 32].includes(bytes[offset])) offset++;
+		bytes = bytes.subarray(offset);
+		if (!bytes.length || bytes[0] === 35) continue;
+		const equalByte = bytes.indexOf(61);
+		const line = decoder.decode(equalByte >= 0 ? bytes.subarray(0, equalByte + 1) : bytes);
+		if (!line || line.startsWith('#')) continue;
+		const group = /^\[([^\[\]\u0000-\u001f]+)\][ \t]*$/.exec(line);
+		if (group) {
+			current = groups.get(group[1]) ?? new Map();
+			groups.set(group[1], current);
+			continue;
+		}
+		const equals = line.indexOf('=');
+		const key = equals < 0 ? '' : line.slice(0, equals).replace(/[ \t]+$/, '');
+		if (!current || !key || !/^[^\[\]\u0000-\u001f]+(?:\[[^\[\]\u0000-\u001f]+\])?$/.test(key)) throw Error('Invalid key file line: ' + line);
+		try { current.set(key, decoder.decode(bytes.subarray(equalByte + 1)).replace(/^[ \t\v\f\r]+/, '')); }
+		catch { current.delete(key); }
+	}
+	return groups;
+}
+
+export async function queryKeyFile(path: string, readFile: (path: string) => Promise<Uint8Array>): Promise<KeyFile> {
+	return parseKeyFile(await readFile(path));
+}
+
+export function keyFileString(group: Map<string, string> | undefined, key: string): string | undefined {
+	const raw = group?.get(key);
+	if (raw === undefined) return undefined;
+	const escapes: Record<string, string> = { s: ' ', n: '\n', t: '\t', r: '\r', '\\': '\\' };
+	let result = '';
+	for (let i = 0; i < raw.length; i++) {
+		if (raw[i] !== '\\') result += raw[i];
+		else if (Object.hasOwn(escapes, raw[++i])) result += escapes[raw[i]];
+		else return undefined;
+	}
+	return result;
+}
+
+export function keyFileLocaleString(group: Map<string, string> | undefined, key: string, locale: string): string | undefined {
+	const normalized = locale.replace(/\.[^@]+/, '');
+	const [base, modifier] = normalized.split('@');
+	const language = base.split('_')[0];
+	const candidates = normalized === 'C' || normalized === 'POSIX' ? [] : [normalized, ...(modifier ? [language + '@' + modifier] : []), base, language];
+	for (const candidate of new Set(candidates)) {
+		const value = keyFileString(group, key + '[' + candidate + ']');
+		if (value !== undefined) return value;
+	}
+	return keyFileString(group, key);
+}
+
+export async function getDisplayName(
+	path: string, info: FileInfo & { displayName?: string },
+	readFile: (path: string) => Promise<Uint8Array>, locale: string,
+): Promise<string> {
+	if (isDesktopFile(info)) {
+		try {
+			const group = (await queryKeyFile(path, readFile)).get('Desktop Entry');
+			const name = keyFileLocaleString(group, 'Name', locale);
+			if (name) return name;
+		} catch { /* g_key_file load errors fall back to GFileInfo display name */ }
+	}
+	return info.displayName ?? info.name;
+}
+
 function basename(path: string): string {
 	return path.slice(path.lastIndexOf('/') + 1);
 }

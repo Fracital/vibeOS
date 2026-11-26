@@ -434,13 +434,13 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		assert.ok(template);
 		const action = (action, ids = [], extra = {}) => worker.receive({ type: 'desktop-action', payload: { action, ids, monitorId: monitor.id, time: 42, ...extra } });
 		await action(template.action);
-		assert.equal(messages.at(-1).payload.name, 'letter.txt');
-		assert.equal(messages.at(-1).payload.title, 'Create Document from template "letter.txt"');
-		assert.equal(messages.at(-1).payload.icon, 'icon:text-plain');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'letter.txt');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.title, 'Create Document from template "letter.txt"');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.icon, 'icon:text-plain');
 		await action(template.action, [], { value: 'letter.txt' });
 		assert.deepEqual(files.get(desktop + '/letter.txt'), new Uint8Array([9, 8, 7]));
 		await action(template.action);
-		assert.equal(messages.at(-1).payload.name, 'letter 1.txt');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'letter 1.txt');
 		await action('open', [desktop + '/note.txt']);
 		assert.ok(calls.some(call => call[3] === 'LaunchFiles'));
 		await action('open', ['trash:///']);
@@ -448,14 +448,14 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		await action('application:terminal');
 		assert.ok(calls.some(call => call[0] === 'launch' && call[1] === 'terminal'));
 		await action('create-folder');
-		assert.equal(messages.at(-1).payload.name, 'New Folder');
-		assert.equal(messages.at(-1).payload.title, 'Create New Folder');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'New Folder');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.title, 'Create New Folder');
 		files.set(desktop + '/New Folder', new Uint8Array());
 		await action('create-folder');
-		assert.equal(messages.at(-1).payload.name, 'New Folder 1');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'New Folder 1');
 		await action('create-empty');
-		assert.equal(messages.at(-1).payload.name, 'New Empty File');
-		assert.equal(messages.at(-1).payload.title, 'Create Document from template "New Empty File"');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'New Empty File');
+		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.title, 'Create Document from template "New Empty File"');
 		await action('create-empty', [], { value: 'created.txt', row: 2, col: 3 });
 		await new Promise(resolve => setTimeout(resolve, 100));
 		assert.ok(files.has(desktop + '/created.txt'));
@@ -703,4 +703,37 @@ test('authoritative window state overrides stale window list and sorts by actual
 	const provider = {get: id => states.get(id), list: () => [...states.values()], subscribe: () => () => {}};
 	const list = {list: () => windows, listWorkspaces: () => [{id:0,name:'One'}], getWorkspace: () => 0};
 	assert.deepEqual(buildWindowListMenu(list, windowListSettings((_, fallback) => fallback), provider).map(i=>i.label), ['One','B','=A=']);
+});
+
+import { formatTimeForDisplay, parseKeyFile, keyFileString, keyFileLocaleString, getDisplayName } from './file-utils.ts';
+
+test('file time uses upstream local calendar day branches in C locale', () => {
+	const seconds = (year, month, day) => new Date(year, month, day, 12, 34, 56).getTime() / 1000;
+	const now = new Date(2026, 10, 25, 1, 0, 0);
+	assert.equal(formatTimeForDisplay(0, now), 'Unknown');
+	assert.equal(formatTimeForDisplay(seconds(2026,10,25), now), 'Today at 12:34:56');
+	assert.equal(formatTimeForDisplay(seconds(2026,10,24), now), 'Yesterday at 12:34:56');
+	assert.equal(formatTimeForDisplay(seconds(2026,10,23), now), 'Monday at 12:34:56');
+	assert.equal(formatTimeForDisplay(seconds(2026,10,18), now), '11/18/26 at 12:34:56');
+	assert.equal(formatTimeForDisplay(seconds(2026,10,26), now), '11/26/26 at 12:34:56');
+});
+
+test('desktop name lookup follows GLib key file errors, locale fallbacks and literal whitespace', async () => {
+	const encoder = new TextEncoder();
+	const bytes = encoder.encode('[Desktop Entry]\n Name =   Base  \nName[sr@latin]=Latin\nName[sr_RS]=Serbian\nName[fr]=Français\nIcon=x\\q\n');
+	const group = parseKeyFile(bytes).get('Desktop Entry');
+	assert.equal(keyFileString(group, 'Name'), 'Base  ');
+	assert.equal(keyFileString(group, 'Icon'), undefined);
+	assert.equal(keyFileLocaleString(group, 'Name', 'sr_RS.UTF-8@latin'), 'Latin');
+	assert.equal(keyFileLocaleString(group, 'Name', 'sr_ME.UTF-8@latin'), 'Latin');
+	assert.equal(keyFileLocaleString(group, 'Name', 'fr_CA.UTF-8'), 'Français');
+	assert.throws(() => parseKeyFile(encoder.encode('Name=x\n')));
+	assert.throws(() => parseKeyFile(encoder.encode('[Desktop Entry] # hi\nName=x\n')));
+	assert.equal(parseKeyFile(new Uint8Array()).size, 0);
+	assert.equal(keyFileString(parseKeyFile(encoder.encode('[Desktop Entry]\nName=\uFFFD')).get('Desktop Entry'), 'Name'), '\uFFFD');
+	assert.equal(keyFileString(parseKeyFile(new Uint8Array([...encoder.encode('[Desktop Entry]\nName='),255])).get('Desktop Entry'), 'Name'), undefined);
+	const info = { name:'a.desktop', mimeType:'application/x-desktop', displayName:'a' };
+	assert.equal(await getDisplayName('/a.desktop', info, async()=>bytes, 'fr_CA'), 'Français');
+	assert.equal(await getDisplayName('/a.desktop', info, async()=>encoder.encode('Name=x'), 'C'), 'a');
+	assert.equal(await getDisplayName('/a.desktop', {...info,mimeType:'text/plain'}, async()=>bytes, 'fr'), 'a');
 });

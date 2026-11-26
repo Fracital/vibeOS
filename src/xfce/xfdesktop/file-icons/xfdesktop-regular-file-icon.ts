@@ -3,37 +3,24 @@
 // GFileInfo and thumbnail operations through the worker platform.
 import type { FileInfo, PlatformServices } from '../../../vgtk/platform/index.ts';
 import type { DesktopFileIcon } from './xfdesktop-file-icon.ts';
-import { isDesktopFile } from '../file-utils.ts';
-
-function desktopEntry(contents: string): Map<string, string> {
-	const fields = new Map<string, string>();
-	let active = false;
-	for (const line of contents.split(/\r?\n/)) {
-		if (line.startsWith('[')) active = line === '[Desktop Entry]';
-		if (!active || line.startsWith('#')) continue;
-		const i = line.indexOf('=');
-		if (i !== -1) fields.set(line.slice(0, i), line.slice(i + 1).replace(/\\([sntr\\])/g, (_, c: string) => ({ s: ' ', n: '\n', t: '\t', r: '\r', '\\': '\\' })[c] ?? c));
-	}
-	return fields;
-}
+import { formatTimeForDisplay, getDisplayName, isDesktopFile, queryKeyFile, keyFileString } from '../file-utils.ts';
 
 export async function newRegularFileIcon(
 	path: string, info: FileInfo, services: PlatformServices, size: number, scale: number, showThumbnails: boolean,
 ): Promise<DesktopFileIcon> {
 	const name = path.slice(path.lastIndexOf('/') + 1);
 	const desktop = isDesktopFile({ name, mimeType: info.mimeType }) || name.endsWith('.desktop');
-	let label = name;
+	const locale = services.env.LC_ALL || services.env.LC_MESSAGES || services.env.LANG || 'C';
+	const label = await getDisplayName(path, { name, mimeType: info.mimeType }, file => services.fs.readFile(file), locale);
 	let iconName = info.directory ? 'folder' : info.mimeType?.replace('/', '-') ?? 'text-x-generic';
 	let comment = '';
 	let url = '';
 	let release: (() => void) | undefined;
 	if (desktop) {
 		try {
-			const fields = desktopEntry(new TextDecoder().decode(await services.fs.readFile(path)));
-			const locale = (services.env.LC_MESSAGES || services.env.LANG || '').split('.')[0];
-			label = fields.get('Name[' + locale + ']') || fields.get('Name[' + locale.split('_')[0] + ']') || fields.get('Name') || name;
-			iconName = fields.get('Icon') || iconName;
-			comment = fields.get('Comment') || '';
+			const fields = (await queryKeyFile(path, file => services.fs.readFile(file))).get('Desktop Entry');
+			iconName = keyFileString(fields, 'Icon') || iconName;
+			comment = keyFileString(fields, 'Comment') || '';
 			if (iconName.startsWith('/')) {
 				const file = await services.fs.openUrl(iconName);
 				url = file.url;
@@ -70,6 +57,6 @@ export async function newRegularFileIcon(
 	return {
 		id: path, path, label, iconName, url, release, hidden, directory: info.directory, kind: 'regular', info,
 		opacity: hidden ? 0.5 : 1,
-		tooltip: (comment ? comment + '\n' : '') + 'Name: ' + label + '\nType: ' + (info.mimeType ?? '') + '\nSize: ' + info.size + ' bytes',
+		tooltip: (comment ? comment + '\n' : '') + 'Name: ' + label + '\nType: ' + (info.mimeType ?? '') + '\nSize: ' + info.size + ' bytes\nLast modified: ' + formatTimeForDisplay(Math.trunc(info.mtime / 1000)),
 	};
 }
