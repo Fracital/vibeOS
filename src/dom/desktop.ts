@@ -25,6 +25,7 @@ import {createSessionController} from './sessionActions';
 import {installWmHost} from './wmHost';
 import {keyboardGrabOwner} from './xfwmKeyboardGrab';
 import {constrainClientAxis,copyGeometryHints,type ClientGeometryHints} from './xfwmGeometry';
+import {attachClientPaint,type ClientPaintHost} from './xfwmClientPaint';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
 import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
@@ -677,9 +678,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		window.addEventListener('blur', onHostBlur);
 		let onDestroy: void | (() => void);
 		let closed = false;
+		let clientPaint: ClientPaintHost | undefined;
 		const close = (force = false) => {
 			if(closed || (!force && spec.beforeClose && spec.beforeClose() === false))return;
 			closed = true;
+			clientPaint?.dispose();
 			releaseProcess();
 			try { onDestroy?.(); } finally {
 				windowGeometryObserver.disconnect();
@@ -967,6 +970,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				refreshApplication();
 			},
 			setGeometryHints,
+			attachClientPaint(semanticRoot) {
+				if(closed)throw Error('Cannot attach client paint to a closed window');
+				clientPaint?.dispose();
+				clientPaint = attachClientPaint(content,semanticRoot);
+				return clientPaint;
+			},
 			setSize(width, height, options) {
 				if(maximized || closed)return;
 				width = constrainWidth(width);

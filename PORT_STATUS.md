@@ -256,3 +256,175 @@ dynamic hints and clearing pass. Provisional legacy openWindow dimensions
 are not the final client request; the host completes initial configure
 via setSize before paint. Evidence .parity/geometry-hints/{chromium,firefox}-{1,2}x.json.
 These are geometry fixtures, not a registered-terminal RGBA rerun.
+
+## 2026-11-26 follow-up: Notifyd first map
+
+Merged a8e483fe locally at e506a903 (retained the shared identity and
+geometry contracts and the stricter local settled-dock smoke).
+Read-only C1 trace at 1024x768, after boot at 1280x850, against
+ref-aefc3ef: surface 5 created (100,100,730,600,false), then shown
+without a position or transient-parent request. Frame (147,69,730,630),
+client (147,99,730,600). Evidence .parity/wm-followup/notifyd-frozen-trace.json,
+tooling/smoke-wm-frozen-trace.mjs.
+
+Upstream xfce4-notifyd-config.glade specifies CENTER_ON_PARENT.
+GTK3 gtk/gtkwindow.c get_effective_position (9541-9551 in the frozen
+source) converts CENTER_ON_PARENT without a mapped transient parent
+to NONE. The Notifyd owner's port.ts instead requests CENTER, which
+centers the client itself at (147,84). Existing WM correctly centers
+the decorated frame when no explicit client position is supplied.
+Mapped parent centering continues to use the parent's client bounds.
+No application-name or 15px WM offset is correct. Notifyd source is
+not yet in this integration base. Owner correction: preserve the
+Glade position 'center-on-parent' in the port descriptor and test
+expectation. Relayed to lil xan for port-notifyd.
+
+## Follow-up: Firefox 1x terminal resize oracle
+
+Fresh headed Firefox 1x, unmodified frozen site, normal Applications
+menu launch, viewport 1280x850, same ten trusted moves used by
+port-terminal (96px right, 68px down). Initial client 813x483, final
+903x540, frame 903x570 at (234,169). This matches C1/C2/F2 and the
+current native WM. The older F1 capture 883x521 is not a stable
+size rule. Trace shows asynchronous intermediate GTK configure
+echoes: raw pointer requested frame 909x581, echo 893x570 before
+pointerup, later final 903x570. No Firefox-specific grid adjustment.
+Evidence .parity/wm-followup/terminal-frozen-trace.json. Added
+reproducible geometry assertions to the reference trace smoke.
+Port-terminal should recapture the full lifecycle F1 oracle with
+the same trusted input and settled configure. No RGBA equivalence
+claim from this geometry-only trace.
+
+Merged-base lite WM fixture rerun: C1/C2/F1/F2 pass all geometry
+checks. Added the 1024x768 no-parent CENTER_ON_PARENT and explicit
+CENTER contrast: y99 versus y84 respectively in all four cells,
+same 730x600 dimensions. Owner correction landed e6ffcae0 on
+claude/port-notifyd; application-level recapture remains owner-side.
+Evidence .parity/wm-followup/geometry-fixture.log.
+
+## Follow-up: terminal and Mousepad rounded client corners
+
+Read-only registered Terminal stage (port-terminal/.parity/registered-1711/dist)
+vs frozen prompt frame captures; 1280x850, frame 813x513 at (234,169).
+The two 12-logical-pixel corner boxes have the following raw RGBA mismatch
+counts, not normalized or shifted:
+
+| variant | C1 L/R | C2 L/R | F1 L/R | F2 L/R |
+| --- | --- | --- | --- | --- |
+| baseline | 15/16 | 30/30 | 15/15 | 29/30 |
+| root identity opacity filter | 0/0 | 0/0 | 0/0 | 0/0 |
+| root identity mask | 0/0 | 0/0 | 15/15 | 29/30 |
+| root translateZ / will-change:opacity | 15/0 | 30/0 | 15/15 | 29/30 |
+| rounded clip-path, holder, isolation, outer hidden | 15/16 | 30/30 | 15/15 | 29/30 |
+
+The root filter changes menu-bar mismatches from 4/6/4/6 to
+1297/4185/1687/4833 against the same frozen capture. It cannot ship.
+The original reference is one GTK canvas clipped by the rounded content
+boundary; native DOM paints multiple opaque backgrounds/descendants
+through that boundary. The identity filter proves grouping all client
+paint before applying the parent antialiased clip makes the corner exact
+in both engines, but introduces a different text antialiasing path.
+The mask/layer variants are engine-dependent and not solutions. Removing
+root/window backgrounds, clipping the root, and grouping only the stack,
+notebook, scrolledwindow or outer content do not solve the corner.
+No per-app color or geometry compensation and no production CSS change.
+
+Full frame mismatch counts baseline 2773/10388/2772/10387 and filter
+4035/14507/4425/15155; this stage has additional independent content
+differences and is not the merged-base production parity matrix.
+The lite WM fixture also reproduces a difference with a nested opaque
+HTML tree vs a single canvas. Reproducers:
+tooling/smoke-wm-corner-paint.mjs and tooling/smoke-wm-corner-fixture.mjs.
+Raw artifacts .parity/wm-followup/corner and corner-targeted; fixture
+artifacts .parity/wm-followup/corner-fixture. The rendering owner must
+provide one grouped client paint/clip without changing glyph AA, for
+Terminal and Mousepad alike.
+
+## Follow-up: GTK-client explicit pre-map move (coordinator request)
+
+Fresh read-only Chromium 1x reference and a8e483fe GTK-client staged
+candidate, same Arc theme/font and explicit --x/--y probes:
+
+| request | frozen Broadway move | frozen frame | native frame |
+| --- | --- | --- | --- |
+| (40,40) | (14,17) | (14,27) | (0,27) |
+| (200,200) | (174,177) | (174,147) | (0,27) |
+| (0,0) | (-26,-23) | (0,27) | (0,27) |
+
+All client sizes 360x200, frame sizes 360x230. Frozen sends create,
+explicit move/resize, show in that order. GTK gtkwindow.c
+gtk_window_move calls gtk_window_translate_csd_pos with EXCLUDE_CSD_SIZE,
+which subtracts the themed CSD shadow left/top for default NORTH_WEST
+gravity, then stores initial_x/y until configure. WM subtracts actual
+frame insets and clamps to workarea, already correct.
+
+Candidate event trace: vgtk:move-request arrives with raw x/y and
+hidden=true, the page host temporarily sets frame left/top to raw x/y,
+then initialRequisition smart placement overwrites it to (0,27).
+The (200,200) probe rules out a hardcoded 14px shift. GTK-client owner
+already calls window.move before show; the fix is shared vgtk semantics:
+retain last unmapped move request, translate via measured CSD shadow
+and gravity, prioritize it over ordinary CENTER/CENTER_ON_PARENT on
+initial configure (CENTER_ALWAYS constraint if supported), forward
+clientPosition to existing WM seam. Do not substitute a fixed Arc
+shadow or a GTK-client-specific placement. For mapped move use the
+same translated client-coordinate conversion without re-running
+initial placement. Existing provisionalDecoration measures the shadow;
+coordinate shared changes with vgtk owner.
+
+Evidence .parity/wm-followup/gtk-client-{frozen,candidate}-trace.json,
+tooling/smoke-wm-frozen-trace.mjs WM_TRACE_GTK_CLIENT=1 and
+WM_TRACE_CANDIDATE=1. This is geometry diagnosis only, not RGBA parity.
+
+## Follow-up: opt-in ClientPaintGroup WM host
+
+Contract reviewed against vgtk-render's clientPaintGroup.ts (fd75d1b3).
+The WM structurally accepts readonly width/height in device pixels and
+synchronous present(canvas,scale). Explicit completion is indispensable:
+compose([]) or a valid allocation alone does not certify a complete
+client. Relayed contract via lilxan-ask 20261126T181722-2776422; GO
+received and renderer/vgtk owners notified.
+
+DesktopWindow.attachClientPaint(semanticRoot) is explicit opt-in. The
+root must be the sole direct client element; the WM inserts one hidden
+canvas under the existing rounded content clip. No default callers or
+renderer/widget edits. beginFrame returns a one-shot allocation token
+(width,height,scale), invalidates older content and restores DOM paint.
+presentComplete validates token identity, current allocation/DPR, group
+dimensions and resulting backing dimensions; only after successful
+synchronous present does the canvas become visible and semantic root
+opacity become zero. DOM hit tests, focus and accessibility remain
+intact. Canvas is pointer-events:none and aria-hidden. Resize, root
+replacement, outer client scroll, DPR change and explicit invalidation
+restore fallback; close/dispose or reattach releases observers and
+backing. Renderer must invalidate on paint-state changes and only submit
+complete snapshots; no automatic DOM capture or inference. DPR-only CDP
+emulation did not dispatch the resolution-media event in the first run;
+fixed with a shared per-page rAF scale check while snapshots exist,
+without per-client layout reads at stable scale.
+
+Strict desktop TS and diff-check PASS. Real lite WM stub smoke, 1280x850,
+813x513 frame at (234,169), 813x483 client at 1x / 1626x966 at 2x.
+Compare grouped presentation to the same WM's single Broadway-style
+canvas with identical synthetic pixel backing (opaque corners and
+translucent band); exact RGBA:
+
+| cell | full frame different pixels | lower left | lower right |
+| --- | ---: | ---: | ---: |
+| C1 | 0 / 417069 | 0 / 144 | 0 / 144 |
+| C2 | 0 / 1668276 | 0 / 576 | 0 / 576 |
+| F1 | 0 / 417069 | 0 / 144 | 0 / 144 |
+| F2 | 0 / 1668276 | 0 / 576 | 0 / 576 |
+
+All four cells also passed trusted button click, Tab and text entry,
+DOM fallback until completion, stale/duplicate token rejection,
+invalid dimensions, throwing presenter, size and DPR-only invalidation,
+reattach single canvas, close cleanup and late publish rejection.
+Chromium AX tree confirms nonignored semantic button/textbox. Firefox
+semantic DOM focus/input tested; no Firefox platform AX-tree query.
+Evidence .parity/client-paint-host/{chromium,firefox}-{1,2}x.{json,png}
+(reference/grouped PNG suffixes), run.log. Harness-only initial naming
+failure and DPR event failure retained in separate logs. This is a
+presentation-seam test, not a registered app RGBA pass against
+ref-aefc3ef; complete renderer paint collection remains the external
+gate for actual Terminal/Mousepad parity.
