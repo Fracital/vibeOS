@@ -223,6 +223,22 @@ try {
 	assert(page1.element.hasAttribute('inert') && !page2.element.hasAttribute('inert'), 'notebook switching');
 	page1.setSizeRequest(400,180);
 	assert(notebook.element.getBoundingClientRect().height>=180,'notebook measures inactive visible page');
+	const thirdPage=new GtkBox({visible:true}), closeTabLabel=new GtkBox({visible:true});
+	const closeTabButton=new GtkButton({visible:true,label:'Close'});closeTabLabel.add(new GtkLabel({visible:true,label:'Third'}));closeTabLabel.add(closeTabButton);
+	let tabClicks=0,tabSwitches=0;notebook.connect('switch-page',()=>tabSwitches++);
+	closeTabButton.connect('clicked',()=>tabClicks++);
+	assert(notebook.insertPage(thirdPage,closeTabLabel,0)===0&&notebook.getNthPage(0)===thirdPage&&notebook.getCurrentPage()===2&&tabSwitches===0,'notebook insertion retains current identity');
+	assert(!closeTabButton.element.closest('button button')&&closeTabLabel.parent===notebook,'notebook label box supports close button without nested buttons');
+	closeTabButton.element.click();
+	assert(tabClicks===1&&notebook.getNthPage(notebook.getCurrentPage())===page2,'tab close control does not select another page');
+	notebook.setTabReorderable(thirdPage,true);notebook.reorderChild(thirdPage,-1);
+	assert(notebook.getTabReorderable(thirdPage)&&notebook.getNthPage(-1)===thirdPage&&notebook.getCurrentPage()===1&&tabSwitches===0,'notebook reorder preserves current child');
+	notebook.removePage(1);
+	assert(notebook.getNthPage(notebook.getCurrentPage())===thirdPage&&tabSwitches===1,'notebook remove current selects next visible child');
+	notebook.removePage(-1);
+	assert(notebook.getNthPage(notebook.getCurrentPage())===page1&&closeTabLabel.parent===undefined&&tabSwitches===2,'notebook remove last selects previous and unparents label');
+	closeTabLabel.destroy();
+
 	const combo = new GtkComboBoxText({visible:true});
 	combo.append('a','One'); combo.append('b','Two'); combo.setProperty('active-id','b');
 	box.add(combo);
