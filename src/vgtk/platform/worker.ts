@@ -159,6 +159,13 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	runtime=new NativePortRuntime(registry,search,{
 		services,desktopEnvironment,cliDisplayAvailable,connectDBus,readDBusBody:readBody,
 		registerProcess:async(id,argv)=>{const pid=await rpc.call<number>('process.register',[id,argv]);processInstances.set(pid,id);return pid;},
+		bootProcess:(id,pid)=>({
+			pid,
+			stdout:bytes=>rpc.call<void>('process.boot.write',[id,pid,1,bytes]),
+			stderr:bytes=>rpc.call<void>('process.boot.write',[id,pid,2,bytes]),
+			setSignalDisposition:(signal,disposition)=>rpc.call<void>('process.boot.sigaction',[id,pid,signal,disposition]),
+			exit:code=>rpc.call<void>('process.boot.exit',[id,pid,code]),
+		}),
 		scopeProcessServices(pid,shared,processEnv){
 			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
 			const pick=processInstances.get(pid)==='taskmanager'&&new URLSearchParams(search).get('taskmanager-identify')==='1'?wm.scopePicking(pid):undefined;

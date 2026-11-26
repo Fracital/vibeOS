@@ -574,7 +574,7 @@ async function startApps() {
 	for(const entry of query.get('apps').split(',').filter(Boolean)) {
 		const argv = entry.split(':').filter((s, i)=>i === 0 || s !== '');
 		try {
-			if(nativePorts?.replaces(argv[0])) {
+			if(nativePorts?.route(argv)==='gui') {
 				const metadata = nativePortMetadata.find(port=>port.replaces.some(name=>name.split('/').pop() === argv[0].split('/').pop()));
 				if(metadata?.startup === 'on-demand')await nativePorts.launch(argv);
 				continue;
@@ -805,7 +805,11 @@ const api = {
 	kill,
 	onExit,
 	programKind,
-	launchNative: async (argv,environment)=>nativePorts?.replaces(argv[0]) ? await nativePorts.launch(argv,environment) : false,
+	launchNative: async (argv,environment)=>{
+		const route=nativePorts?.route(argv);
+		if(route==='cli'){spawn(argv,{env:environment});return true;}
+		return route==='gui'?await nativePorts.launch(argv,environment):false;
+	},
 	replacesNative: argv0=>nativePorts?.replaces(argv0) ?? false,
 	disposeNative: ()=>nativePorts?.dispose() ?? Promise.resolve(),
 	// inside vibeOS the page's file access is asynchronous (a promise)

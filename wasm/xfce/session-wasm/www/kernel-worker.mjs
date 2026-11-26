@@ -175,6 +175,8 @@ export function createKernelWorkerRuntime(send, config) {
 		procAvailable:(path,field,caller=0)=>kernel.procfs.procAvailable(path,field,caller),
 		addPageProcess: proc=>kernel.procfs.pageProcesses.push(proc),
 		registerPageProcess: spec=>kernel.registerPageProcess(spec,{onSignal:signal=>emit('page-process-signal',{pid:spec.fixedPid,signal})}),
+		writePageProcess:(pid,fd,bytes)=>kernel.writePageProcess(pid,fd,bytes),
+		setPageProcessSignalDisposition:(pid,signal,disposition)=>kernel.setPageProcessSignalDisposition(pid,signal,disposition),
 		unregisterPageProcess: (pid,code,signal)=>kernel.unregisterPageProcess(pid,code,signal),
 		seedModule: (url,module)=>{ if(!kernel.modules.has(url))kernel.modules.set(url,Promise.resolve(module)); },
 		hostCall: (pid,msg)=>kernel.hostCall(kernel.procs.get(pid) || {exited:true},msg),

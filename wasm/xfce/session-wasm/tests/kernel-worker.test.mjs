@@ -96,6 +96,10 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 		assert.match(await read('/proc/'+task+'/stat'),/^\d+ \(xfce4-taskmanag\)/);
 		assert.equal(await facade.readProc('readlink','/proc/'+task+'/exe'),'/usr/bin/xfce4-taskmanager');
 		assert.match(await read('/proc/88/status'),/^VibeosRuntime:\tjs$/m);
+		assert.equal(await facade.setPageProcessSignalDisposition(task,13,'ignore'),0);
+		assert.equal(await facade.killAcknowledged(task,13),0);
+		assert.equal(await facade.writePageProcess(task,1,new TextEncoder().encode('boot stream\n')),12);
+		await until(()=>logs.includes('xfce4-taskmanager['+task+']: boot stream'));
 		assert.equal(await facade.killAcknowledged(task,15),0);
 		assert.equal(await facade.exited(task),15);
 		assert.deepEqual(exited,[[0,15]]);

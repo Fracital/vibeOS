@@ -91,6 +91,15 @@ export interface NativePortHost {
 	setTitle?(title:string):Promise<void>;
 	closeView(): Promise<void>;
 }
+// Boot service IO is bound to its registered process and never reuses
+// the command invocation's separate fd table.
+export interface NativeBootProcess {
+	readonly pid:number;
+	stdout(bytes:Uint8Array):Promise<void>;
+	stderr(bytes:Uint8Array):Promise<void>;
+	setSignalDisposition(signal:number,disposition:'default'|'ignore'):Promise<void>;
+	exit(code:number):Promise<void>;
+}
 export interface NativePortContext extends WorkerContext {
 	search: string;
 	portId: NativePortId;
@@ -98,6 +107,7 @@ export interface NativePortContext extends WorkerContext {
 	argv: readonly string[];
 	env: Readonly<Record<string,string>>;
 	pid?:number;
+	process?:NativeBootProcess;
 }
 export interface NativePortHandle {
 	receive?(message: ProgramMessage): void | Promise<void>;
@@ -202,6 +212,7 @@ export interface NativePortAdapter {
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
 	registerProcess?(instanceId:string,argv:readonly string[]):Promise<number>;
+	bootProcess?(instanceId:string,pid:number):NativeBootProcess;
 	scopeProcessServices?(pid:number,services:PlatformServices,env:Readonly<Record<string,string>>):{services:PlatformServices;dispose():void};
 	unregisterProcess?(instanceId:string,pid:number,code:number,signal:number):Promise<void>;
 	spawnGuest?(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):Promise<number>;
@@ -317,6 +328,7 @@ export class NativePortRuntime {
 			if(pid!==undefined)scope=this.adapter.scopeProcessServices?.(pid,this.services,env);
 			handle = await port.start(host, {
 				id: instanceId, instanceId, portId: port.id, services: {...(scope?.services??this.services),env}, search: this.search, argv: [...argv],env,pid,
+				process:port.id==='session'&&instanceId==='session'&&pid!==undefined?this.adapter.bootProcess?.(instanceId,pid):undefined,
 				send: (type: string, payload?: CloneValue) => {
 					if (live && !this.disposed) this.adapter.send(instanceId, structuredClone({type, payload}));
 				},

@@ -596,10 +596,36 @@ export class ProcKernel {
 		if(this.procs.has(pid))throw new Error('page process PID already used');
 		const name = String(argv[0]).split('/').pop();
 		const proc = this.newProc({pid, ppid:0, pgid:pid, sid:pid, name, argv:argv.map(String),
-			path:path || null, program:path || argv[0], desktopId, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks});
+			path:path || null, program:path || argv[0], desktopId, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks, stdoutFd:-1, stderrFd:-1, pageLines:new Map()});
 		this.procs.set(pid, proc);
 		this.event('spawn', {pid,ppid:0,pgid:pid,sid:pid,name,argv:proc.argv,runtime});
 		return pid;
+	}
+
+	// A boot controller has the same page stdout/stderr sinks as a
+	// top-level wasm process. Keep byte decoding per descriptor and flush
+	// the final partial line on reap, not through a fabricated CLI PID.
+	writePageProcess(pid,fd,bytes) {
+		const proc=this.procs.get(pid);
+		if(!proc?.pageManaged||proc.exited)return -E.ESRCH;
+		if((fd!==1&&fd!==2)||!(bytes instanceof Uint8Array))return -E.EINVAL;
+		this.pageProcessOutput(proc,fd,bytes);
+		return bytes.length;
+	}
+	pageProcessOutput(proc,fd,bytes,final=false) {
+		let line=proc.pageLines.get(fd);
+		if(!line){line={decoder:new TextDecoder(),pending:''};proc.pageLines.set(fd,line);}
+		line.pending+=line.decoder.decode(bytes,{stream:!final});
+		const parts=line.pending.split('\n');line.pending=parts.pop();
+		for(const text of parts)this.output(proc,fd,text);
+		if(final&&line.pending){this.output(proc,fd,line.pending);line.pending='';}
+	}
+	setPageProcessSignalDisposition(pid,signal,disposition) {
+		const proc=this.procs.get(pid);
+		if(!proc?.pageManaged||proc.exited)return -E.ESRCH;
+		const disp=['default','ignore'].indexOf(disposition);
+		if(!Number.isInteger(signal)||signal<1||signal>64||disp<0||([9,19].includes(signal)&&disp!==0))return -E.EINVAL;
+		proc.disp[signal]=disp;return 0;
 	}
 
 	unregisterPageProcess(pid, code = 0, signal = 0) {
@@ -1055,6 +1081,7 @@ export class ProcKernel {
 			if(proc.host)return 0;
 		}
 		if(proc.pageManaged) {
+			if(sig!==SIGKILL&&proc.disp[sig]===1)return 0;
 			if(sig === SIGKILL || terminate.has(sig) || core.has(sig))this.reap(proc,0,sig);
 			else proc.pageCallbacks?.onSignal?.(sig);
 			return 0;
@@ -2150,6 +2177,7 @@ export class ProcKernel {
 		// exit code 128 + signal; report that as the signal, as a kernel would
 		if(!proc.cli && signal === 0 && proc.signaled && code === 128 + proc.signaled)signal = proc.signaled;
 		this.closeCli(proc,signal);
+		if(proc.pageLines){for(const fd of proc.pageLines.keys())this.pageProcessOutput(proc,fd,new Uint8Array(),true);proc.pageLines.clear();}
 		if(this.activePick?.proc===proc)this.activePick.abort.abort();
 		proc.pickRequests?.forEach(abort=>abort.abort());
 		proc.pickRequests?.clear();

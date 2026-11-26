@@ -375,6 +375,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		unregisterPageProcess?(pid:number,code:number,signal:number):Promise<boolean>;
 		killAcknowledged?(pid:number,signal:number):Promise<number>;
 		pickWindow?(pid:number,signal?:AbortSignal):Promise<number>;
+		writePageProcess?(pid:number,fd:number,bytes:Uint8Array):Promise<number>|number;
+		setPageProcessSignalDisposition?(pid:number,signal:number,disposition:string):Promise<number>|number;
 	};
 	rpc.handle('process.register',async(id:string,argv:string[])=>{
 		if(processIds.has(id))throw Error('Duplicate native process instance: '+id);
@@ -393,6 +395,31 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		processIds.set(id,pid);
 		return pid;
 	});
+	const sessionBootKernel=(id:string,pid:number)=>{
+		if(dead||id!=='session'||!descriptors.has('session')||processIds.get(id)!==pid)throw Object.assign(Error('Unknown session boot process'),{errno:71});
+		return requireBridge().kernel as ProcessKernel;
+	};
+	rpc.handle('process.boot.write',async(id:string,pid:number,fd:number,bytes:Uint8Array)=>{
+		const kernel=sessionBootKernel(id,pid);
+		if(!kernel.writePageProcess)throw Error('Session boot stdio unavailable');
+		if((fd!==1&&fd!==2)||!(bytes instanceof Uint8Array))throw Error('Invalid session boot output');
+		const n=await kernel.writePageProcess(pid,fd,bytes);
+		if(n!==bytes.length)throw Object.assign(Error('Session boot write failed'),{errno:n<0?-n:29});
+	});
+	rpc.handle('process.boot.sigaction',async(id:string,pid:number,signal:number,disposition:string)=>{
+		const kernel=sessionBootKernel(id,pid);
+		if(!kernel.setPageProcessSignalDisposition)throw Error('Session boot signal disposition unavailable');
+		const n=await kernel.setPageProcessSignalDisposition(pid,signal,disposition);
+		if(n!==0)throw Object.assign(Error('Session boot sigaction failed'),{errno:-n});
+	});
+	rpc.handle('process.boot.exit',async(id:string,pid:number,code:number)=>{
+		const kernel=sessionBootKernel(id,pid);
+		if(!Number.isInteger(code)||code<0||code>255||!kernel.unregisterPageProcess)throw Error('Invalid session boot exit');
+		// Leave registration intact until onExit: the runtime receives
+		// the real kernel exit event and releases its handle exactly once.
+		if(!await kernel.unregisterPageProcess(pid,code,0))throw Error('Session boot already exited');
+	});
+
 	rpc.handle('process.unregister',async(id:string,pid:number,code:number,signal:number)=>{
 		if(processIds.get(id)!==pid)return;
 		logoutGrabs.release(id);

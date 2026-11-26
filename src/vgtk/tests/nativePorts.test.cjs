@@ -537,3 +537,24 @@ test('setTitle delegates live native frame updates without creating a new view',
  await runtime.launch(['terminal']);await host.setTitle('user@guest: ~');assert.deepEqual(events.filter(e=>e[0]==='title'),[['title','terminal','user@guest: ~']]);
  assert.equal(events.filter(e=>e[0]==='open').length,1);await runtime.dispose();await assert.rejects(host.setTitle('stale'),/stopped/);
 });
+
+test('boot process capability belongs only to registered session and explicit manager invocation is separate',async()=>{
+	let boot,other,cli=0;
+	const {runtime,adapter}=fixture([
+		descriptor('session',async(_,ctx)=>{boot=ctx;return {dispose(){},launch(){assert.fail('manager CLI routed to singleton')}};},{
+			replaces:['xfce4-session','xfce4-session-logout'],bootArgv:['xfce4-session'],cli:{names:['xfce4-session'],async run(io){cli++;assert.equal(io.pid,77);return {code:0};}}
+		}),
+		descriptor('taskmanager',async(_,ctx)=>{other=ctx;return {dispose(){}};},{startup:'on-demand'}),
+	],'?native-session=1&native-taskmanager=1',{HOME:'/home/user'});
+	adapter.registerProcess=async id=>id==='session'?42:43;
+	const process={pid:42,async stdout(){},async stderr(){},async setSignalDisposition(){},async exit(){}};
+	adapter.bootProcess=(id,pid)=>{assert.deepEqual([id,pid],['session',42]);return process;};
+	await runtime.startService('session');
+	await runtime.launch(['taskmanager']);
+	assert.equal(boot.process,process);assert.equal(other.process,undefined);
+	assert.deepEqual(boot.argv,['xfce4-session']);
+	assert.deepEqual(await runtime.runCli({...cliIo(77),argv:['xfce4-session','--version']}),{code:0});
+	assert.equal(cli,1);
+	assert.equal(runtime.ready('session'),true);
+	await runtime.dispose();
+});

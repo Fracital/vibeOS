@@ -186,6 +186,8 @@ export async function startKernelWorker(options, {
 				return await rpc.call('registerPageProcess',[{...spec,fixedPid:pid}]);
 			} catch(error) {pageCallbacks.delete(pid);throw error;}
 		},
+		writePageProcess:(pid,fd,bytes)=>rpc.call('writePageProcess',[pid,fd,bytes]),
+		setPageProcessSignalDisposition:(pid,signal,disposition)=>rpc.call('setPageProcessSignalDisposition',[pid,signal,disposition]),
 		unregisterPageProcess: (pid,code=0,signal=0)=>rpc.call('unregisterPageProcess',[pid,code,signal]),
 		subscribe(cb) { listeners.add(cb);return ()=>listeners.delete(cb); },
 		listenNativeIce: ice.listenNativeIce,
