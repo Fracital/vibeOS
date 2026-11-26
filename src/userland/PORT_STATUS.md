@@ -144,3 +144,11 @@ browser slots used; no RGBA parity claimed. All temporary test directories
 removed by teardown; no retained capture/build output. The remaining ranked
 source ports and live integration are not complete. Work remains uncommitted
 under the coordinator's hold.
+
+### Registry ABI checkpoint (03:24Z)
+
+Native descriptors are manifest-validated and never use JS launchers.
+Full-screen commands use guestSource with the common foreground PTY ABI.
+Appfinder must pass the staged manifest to userlandCommandFiles; native
+exec dispatch remains native-port-plan's responsibility. Four registry
+unit tests pass. No live PTY or browser parity claimed by this branch.

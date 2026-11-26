@@ -18,10 +18,26 @@ export interface CommandContext {
 	write(bytes: Uint8Array | string): Promise<void>;
 	error(bytes: Uint8Array | string): Promise<void>;
 }
-export type CommandModule = { run(ctx: CommandContext): Promise<number> | number } | { guestSource: string };
+export type CommandModule = { run(ctx: CommandContext): Promise<number> | number } | { guestSource: string } | { nativeProgram: string };
 export interface CommandMeta { upstream: string; description?: string; signals?: string[] }
 export type RegisterCommand = (name: string, module: CommandModule, meta: CommandMeta) => void;
 export interface CommandFile { path: string; mode: number; bytes: Uint8Array }
+// The staged programs.json is the sole authority for native names and aliases.
+export type NativeProgramTable = Readonly<Record<string, { alias?: string; script?: string; factory?: string }>>;
+const commandName = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+export function canonicalNativeProgram(name: string, programs: NativeProgramTable): string | undefined {
+	const seen = new Set<string>();
+	while (commandName.test(name) && Object.hasOwn(programs, name) && !seen.has(name)) {
+		seen.add(name);
+		const entry = programs[name];
+		if (!entry || typeof entry !== 'object') return undefined;
+		if (entry.alias !== undefined) {
+			if (typeof entry.alias !== 'string') return undefined;
+			name = entry.alias;
+		} else return typeof entry.script === 'string' && !!entry.script && typeof entry.factory === 'string' && !!entry.factory ? name : undefined;
+	}
+	return undefined;
+}
 interface Definition { module: CommandModule; meta: CommandMeta }
 interface Registration { registerCommands(register: RegisterCommand): void }
 const encoder = new TextEncoder();
@@ -71,19 +87,33 @@ main().then(status => process.exit(status), error => {
 export class CommandRegistry {
 	private definitions = new Map<string, Definition>();
 	registerCommand: RegisterCommand = (name, module, meta) => {
-		if (!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(name)) throw Error('Invalid userland command name: ' + name);
+		if (!commandName.test(name)) throw Error('Invalid userland command name: ' + name);
 		if (this.definitions.has(name)) throw Error('Duplicate userland command: ' + name);
 		if (!meta.upstream) throw Error('Missing upstream: ' + name);
+		if ('nativeProgram' in module && !commandName.test(module.nativeProgram)) throw Error('Invalid native program: ' + name);
 		if ('guestSource' in module && module.guestSource.startsWith('#!')) throw Error('Registry supplies the shebang: ' + name);
 		if (meta.signals?.some(signal => !/^SIG[A-Z0-9]+$/.test(signal) || ['SIGKILL', 'SIGSTOP'].includes(signal))) throw Error('Invalid command signal: ' + name);
 		this.definitions.set(name, {module, meta: {...meta, signals: [...(meta.signals ?? [])]}});
 	};
 	get(name: string): Definition | undefined { return this.definitions.get(name); }
-	files(): CommandFile[] {
-		return [...this.definitions].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, {module, meta}]) => ({
-			path: '/usr/bin/' + name, mode: 0o100755,
-			bytes: encoder.encode('guestSource' in module ? '#!/usr/bin/env node\n' + module.guestSource : launcher(name, meta.signals ?? [])),
-		}));
+	files(programs: NativeProgramTable = {}): CommandFile[] {
+		const files: CommandFile[] = [];
+		for (const [name, {module, meta}] of [...this.definitions].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+			const canonical = canonicalNativeProgram(name, programs);
+			let source: string;
+			if ('nativeProgram' in module) {
+				// Missing or unstaged programs are not executable guest files.
+				if (!canonical) continue;
+				if (canonical !== module.nativeProgram) throw Error('Native program mismatch for ' + name + ': ' + canonical);
+				source = '#!vibeos-wasm ' + canonical + '\n';
+			} else {
+				// Native program wins; never create a recursive JS wrapper.
+				if (Object.hasOwn(programs, name)) continue;
+				source = 'guestSource' in module ? '#!/usr/bin/env node\n' + module.guestSource : launcher(name, meta.signals ?? []);
+			}
+			files.push({path: '/usr/bin/' + name, mode: 0o100755, bytes: encoder.encode(source)});
+		}
+		return files;
 	}
 }
 const registry = new CommandRegistry();
@@ -94,7 +124,7 @@ function loadDefinitions(): void {
 	for (const definition of Object.values(import.meta.glob<Registration>('./**/*.command.ts', {eager: true}))) definition.registerCommands(registerCommand);
 	loaded = true;
 }
-export function userlandCommandFiles(): CommandFile[] { loadDefinitions(); return registry.files(); }
+export function userlandCommandFiles(programs?: NativeProgramTable): CommandFile[] { loadDefinitions(); return registry.files(programs); }
 
 type Action = {kind: 'read'; size: number} | {kind: 'write'; fd: number; data: number[]};
 interface Pending { id: number; action: Action; resolve(value: Uint8Array): void; reject(error: Error): void }

@@ -99,3 +99,27 @@ test('pending requests reject when caller exits and stale acknowledgements fail'
 	assert.equal(caught, 'Process exited');
 	assert.equal(f.call('vibe.userland.poll').value.kind, 'exit');
 });
+
+test('native descriptors use manifest canonical ids and never JS recursion', () => {
+	const registry = new CommandRegistry();
+	registry.registerCommand('mke2fs', {nativeProgram:'mke2fs'}, meta);
+	registry.registerCommand('mkfs.ext4', {nativeProgram:'mke2fs'}, meta);
+	registry.registerCommand('mkfs.ext3', {nativeProgram:'mke2fs'}, meta);
+	registry.registerCommand('missing', {nativeProgram:'missing'}, meta);
+	registry.registerCommand('cyclic', {nativeProgram:'cyclic'}, meta);
+	registry.registerCommand('existing', {guestSource:'throw Error("must not run")'}, meta);
+	registry.registerCommand('top', {guestSource:'process.exit(0);'}, meta);
+	const descriptor = {script:'mke2fs.js',factory:'createMke2fs'};
+	const programs = {mke2fs:descriptor,'mkfs.ext4':{alias:'mke2fs'},'mkfs.ext3':{alias:'mkfs.ext4'},existing:descriptor,cyclic:{alias:'cycle2'},cycle2:{alias:'cyclic'}};
+	assert.deepEqual(registry.files(programs).map(f=>[f.path,f.mode,new TextDecoder().decode(f.bytes)]), [
+		['/usr/bin/mke2fs',0o100755,'#!vibeos-wasm mke2fs\n'],
+		['/usr/bin/mkfs.ext3',0o100755,'#!vibeos-wasm mke2fs\n'],
+		['/usr/bin/mkfs.ext4',0o100755,'#!vibeos-wasm mke2fs\n'],
+		['/usr/bin/top',0o100755,'#!/usr/bin/env node\nprocess.exit(0);'],
+	]);
+	assert.deepEqual(registry.files().map(f=>f.path),['/usr/bin/existing','/usr/bin/top']);
+	assert.throws(()=>registry.registerCommand('inject',{nativeProgram:'bad\nname'},meta),/Invalid native program/);
+	const mismatch = new CommandRegistry();
+	mismatch.registerCommand('mkfs.ext4',{nativeProgram:'other'},meta);
+	assert.throws(()=>mismatch.files(programs),/Native program mismatch/);
+});
