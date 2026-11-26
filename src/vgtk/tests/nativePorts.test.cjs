@@ -95,6 +95,15 @@ test('native views forward explicit GTK identity with actual executable', async 
 	await runtime.dispose();
 });
 
+test('isolated GTK settings receives the actual process environment', async()=>{
+	const {runtime,events}=fixture([descriptor('taskmanager',async host=>{
+		await host.openView({ignoreXsettings:true});return {dispose(){}};
+	},{startup:'on-demand'})],'?native-taskmanager=1',{HOME:'/home/guest'});
+	await runtime.launch(['taskmanager'],{XDG_CONFIG_HOME:'/tmp/private'});
+	assert.deepEqual(events.find(e=>e[0]==='open')[2],{ignoreXsettings:true,program:'taskmanager',settingsEnvironment:{HOME:'/home/guest',XDG_CONFIG_HOME:'/tmp/private'}});
+	await runtime.dispose();
+});
+
 test('failed boot rolls back previously started components and never reports readiness', async () => {
 	let stopped = 0;
 	const { runtime } = fixture([

@@ -6,6 +6,7 @@ import {gtkTextFontOptions} from './guestText';
 import type {TextFontOptions} from './textRasterizer';
 import { parseFontDescription } from './fontDescription';
 import { pangoPixelMetrics, readSfntVerticalMetrics } from './fontMetrics';
+import {ini} from '../platform/guestIcons';
 
 export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;textFontOptions?:TextFontOptions;}
 const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI','/Xft/Antialias','/Xft/Hinting','/Xft/HintStyle','/Xft/RGBA'];
@@ -45,27 +46,56 @@ export function fontAliases(xml:string):Map<string,string[]>{
 // class on every dock, window, menu and transient. The caller owns
 // mounting/unmounting that scope; do not add the global vgtk-theme
 // class to those roots or its unrelated rules would also match.
-export interface LiveThemeScope {scope:string;preferDark?:boolean;}
+export interface LiveThemeScope {scope:string;preferDark?:boolean;ignoreXsettings?:boolean;environment?:Readonly<Record<string,string>>;}
+// gtk_settings_init loads settings.ini files in this order. The installed
+// guest can override GParamSpec defaults even without an xsettings manager.
+export async function readDefaultGtkSettings(fs:Pick<FileSystem,'readFile'>,env:Readonly<Record<string,string>>={}){
+	const files=['/usr/share/gtk-3.0/settings.ini','/etc/gtk-3.0/settings.ini',
+		...(env.XDG_CONFIG_DIRS||'/etc/xdg').split(':').filter(p=>p.startsWith('/')).map(p=>p+'/gtk-3.0/settings.ini')];
+	const home=env.XDG_CONFIG_HOME?.startsWith('/')?env.XDG_CONFIG_HOME:env.HOME?env.HOME+'/.config':undefined;
+	if(home)files.push(home+'/gtk-3.0/settings.ini');
+	const settings=new Map<string,string>();
+	for(const file of files){
+		try{for(const [key,value] of ini(new TextDecoder().decode(await fs.readFile(file))).get('Settings')??[])settings.set(key,value);}catch{/* optional file */}
+	}
+	const numeric=(key:string,otherwise:number)=>{const value=settings.get(key);return value!==undefined&&/^-?\d+$/.test(value)?Number(value):otherwise;};
+	const themeOverride=env.GTK_THEME||undefined;
+	const variant=themeOverride?.lastIndexOf(':')??-1;
+	const theme=themeOverride?(variant>=0?themeOverride.slice(0,variant):themeOverride):settings.get('gtk-theme-name')||'Adwaita';
+	const preferDark=themeOverride?variant>=0&&themeOverride.slice(variant+1)==='dark':/^(true|1)$/i.test(settings.get('gtk-application-prefer-dark-theme')??'');
+	const dpi=numeric('gtk-xft-dpi',-1);
+	return {theme,font:settings.get('gtk-font-name')||'Sans 10',icon:settings.get('gtk-icon-theme-name')||'Adwaita',dpi:dpi>0?dpi/1024:96,
+		antialias:numeric('gtk-xft-antialias',-1),hinting:numeric('gtk-xft-hinting',-1),hintStyle:settings.get('gtk-xft-hintstyle')||'',rgba:settings.get('gtk-xft-rgba')||'',preferDark,themeOverride:!!themeOverride};
+}
 export class LiveTheme {
 	private generation=0;
 	private current?:Promise<void>;
 	private subscription?:number;
 	private disposed=false;
 	private readonly scope:string;
-	private preferDark:boolean;
+	private preferDark?:boolean;
+	private ignoreXsettings:boolean;
+	private environment:Readonly<Record<string,string>>;
 	private fontUrls=new Map<string,{url:string;releaseId:string}>();
 	constructor(private readonly channel:XfconfChannel,private readonly fs:FileSystem,private readonly fonts:FontService,private readonly engine:ThemeEngine,private readonly install:(snapshot:LiveThemeSnapshot)=>Promise<void>,private readonly setIcons:(theme:string)=>void,private readonly icons?:IconLookup,private readonly language='',options:LiveThemeScope={scope:'vgtk-theme'}){
 		if(!/^[a-zA-Z_][\w-]*$/.test(options.scope))throw Error('Invalid live theme scope');
-		this.scope=options.scope;this.preferDark=!!options.preferDark;
+		this.scope=options.scope;this.preferDark=options.preferDark;this.ignoreXsettings=!!options.ignoreXsettings;this.environment=options.environment??{};
 	}
 	async setPreferDark(value:boolean):Promise<void>{
+		await this.configure({preferDark:value});
+	}
+	async configure(options:Omit<LiveThemeScope,'scope'>):Promise<void>{
 		if(this.disposed)throw Error('Disposed live GTK theme');
-		if(this.preferDark!==value){this.preferDark=value;if(this.current)this.refresh();}
+		const dark=options.preferDark??this.preferDark,ignore=options.ignoreXsettings??this.ignoreXsettings,env=options.environment??this.environment;
+		const changed=dark!==this.preferDark||ignore!==this.ignoreXsettings||ignore&&env!==this.environment;
+		this.preferDark=dark;this.ignoreXsettings=ignore;this.environment=env;
+		if(ignore&&this.subscription!==undefined){this.channel.disconnect(this.subscription);this.subscription=undefined;}
+		if(changed&&this.current)this.refresh();
 		await this.ensure();
 	}
 	async ensure():Promise<void>{
 		if(this.disposed)throw Error('Disposed live GTK theme');
-		if(!this.subscription)this.subscription=this.channel.connect('property-changed',(_c,path)=>{if(paths.includes(path))void this.refresh().catch(console.error);});
+		if(!this.ignoreXsettings&&this.subscription===undefined)this.subscription=this.channel.connect('property-changed',(_c,path)=>{if(paths.includes(path))void this.refresh().catch(console.error);});
 		if(!this.current)this.refresh();
 		for(;;){const current=this.current!;await current;if(current===this.current)return;}
 	}
@@ -77,7 +107,8 @@ export class LiveTheme {
 		return pending;
 	}
 	private async compile(generation:number):Promise<void>{
-		const [themeName,fontName,iconName,dpiValue,antialias,hinting,hintStyle,rgba]=await Promise.all([
+		const defaults=this.ignoreXsettings?await readDefaultGtkSettings(this.fs,this.environment):undefined;
+		const [themeName,fontName,iconName,dpiValue,antialias,hinting,hintStyle,rgba]=defaults?[defaults.theme,defaults.font,defaults.icon,defaults.dpi,defaults.antialias,defaults.hinting,defaults.hintStyle,defaults.rgba]:await Promise.all([
 			this.channel.getProperty<string>(paths[0],'Adwaita'),this.channel.getProperty<string>(paths[1],'Sans 10'),
 			this.channel.getProperty<string>(paths[2],'Tango'),this.channel.getProperty<number>(paths[3],96),
 			this.channel.getProperty<number>(paths[4],-1),this.channel.getProperty<number>(paths[5],-1),
@@ -106,14 +137,14 @@ export class LiveTheme {
 			}
 			declarations.push('@font-face{font-family:'+JSON.stringify(family.name)+';src:url('+JSON.stringify(lease.url)+');font-weight:'+f.weight+';font-style:'+(/italic/i.test(f.style)?'italic':/oblique/i.test(f.style)?'oblique':'normal')+'}');
 		}
-		const result=await this.engine.load(theme,this.scope,this.preferDark);
+		const result=await this.engine.load(theme,this.scope,defaults?.themeOverride?defaults.preferDark:this.preferDark??defaults?.preferDark??false);
 		if(this.disposed||generation!==this.generation)return;
 		this.setIcons(iconName??'Tango');
 		const iconCss:string[]=[];
 		if(this.icons)for(const [direction,names] of [['down',['value-decrease-symbolic','list-remove-symbolic']],['up',['value-increase-symbolic','list-add-symbolic']]] as const){
 			for(const scale of [1,2]){
 				let icon;
-				for(const name of names){icon=await this.icons.lookup(name,16,scale);if(icon)break;}
+				for(const name of names){icon=await this.icons.lookup(name,16,scale,{theme:iconName??'Tango'});if(icon)break;}
 				if(icon?.symbolic){
 					const rule='.'+this.scope+' .g-spinbutton .'+direction+' .vgtk-spin-symbol{font-size:0;background-color:currentColor;mask:url('+JSON.stringify(icon.url)+') center / 16px 16px no-repeat;}';
 					iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
@@ -122,7 +153,7 @@ export class LiveTheme {
 		}
 		if(this.icons)for(const name of ['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic','pan-up-symbolic','pan-down-symbolic']){
 			for(const scale of [1,2]){
-				const icon=await this.icons.lookup(name,16,scale);
+				const icon=await this.icons.lookup(name,16,scale,{theme:iconName??'Tango'});
 				if(!icon)continue;
 				const selector='.'+this.scope+' :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
 				const url='url('+JSON.stringify(icon.url)+')';
@@ -136,7 +167,7 @@ export class LiveTheme {
 	}
 	dispose():void{
 		this.disposed=true;this.generation++;
-		if(this.subscription)this.channel.disconnect(this.subscription);
+		if(this.subscription!==undefined)this.channel.disconnect(this.subscription);
 		for(const lease of this.fontUrls.values())this.fs.releaseUrl(lease.releaseId);
 		this.fontUrls.clear();
 	}

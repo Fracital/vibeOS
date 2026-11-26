@@ -1,6 +1,22 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {ThemeEngine,translateSelector}=require('../../../.parity/vgtk-tests/theme/engine.js');
+const {readDefaultGtkSettings,LiveTheme}=require('../../../.parity/vgtk-tests/theme/liveTheme.js');
+
+test('GTK defaults use installed settings.ini and process configuration in GTK order',async()=>{
+	const files={'/etc/gtk-3.0/settings.ini':'[Settings]\ngtk-icon-theme-name=Tango\ngtk-font-name=DejaVu Sans 9',
+		'/custom/gtk-3.0/settings.ini':'[Settings]\ngtk-font-name=Sans 11\ngtk-xft-dpi=122880',
+		'/home/test/.config/gtk-3.0/settings.ini':'[Settings]\ngtk-font-name=Sans 12\ngtk-xft-hinting=0'};
+	const reads=[];
+	const fs={readFile:async path=>{reads.push(path);if(!(path in files))throw Error('missing');return new TextEncoder().encode(files[path]);}};
+	const env={HOME:'/home/test',XDG_CONFIG_DIRS:'/custom',GTK_THEME:'Adwaita:dark'};
+	assert.deepEqual(await readDefaultGtkSettings(fs,env),{theme:'Adwaita',font:'Sans 12',icon:'Tango',dpi:120,antialias:-1,hinting:0,hintStyle:'',rgba:'',preferDark:true,themeOverride:true});
+	assert.deepEqual(reads,['/usr/share/gtk-3.0/settings.ini','/etc/gtk-3.0/settings.ini','/custom/gtk-3.0/settings.ini','/home/test/.config/gtk-3.0/settings.ini']);
+	const channel={connect(){throw Error('unexpected xsettings subscription');},getProperty(){throw Error('unexpected xsettings read');}};
+	const theme=new LiveTheme(channel,fs,{list:async()=>[]},{},()=>{},()=>{},undefined,'',{scope:'isolated',ignoreXsettings:true,environment:env});
+	await assert.rejects(theme.ensure(),/No guest font matching Sans 12/);
+	theme.dispose();
+});
 
 test('theme source imports, symbolic colors and state selectors stay scoped',async()=>{
 	const files={
