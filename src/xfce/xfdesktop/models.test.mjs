@@ -536,6 +536,11 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		await worker.receive({ type: 'desktop-drop', payload: { ids: [desktop + '/note.txt'], uris: [], monitorId: monitor.id, row: 1, col: 4, action: 'move', time: 42 } });
 		const moved = frame().icons.find(icon => icon.label === 'note.txt');
 		assert.deepEqual([moved.row, moved.col], [1, 4]);
+		await action('arrange');
+		const arranged = frame().icons.find(icon => icon.label === 'note.txt');
+		assert.notDeepEqual([arranged.row, arranged.col], [1, 4]);
+		const slotOrder = [...frame().icons].sort((a,b) => a.col-b.col || a.row-b.row);
+		assert.ok(slotOrder.findIndex(icon => icon.label === 'created.txt') < slotOrder.findIndex(icon => icon.label === 'note.txt'));
 		await worker.receive({ type: 'desktop-drop', payload: { ids: [], uris: ['file:///tmp/a%20b.txt'], monitorId: monitor.id, row: 1, col: 4, action: 'copy', time: 42 } });
 		const transfer = calls.findLast(call => call[3] === 'CopyTo');
 		assert.ok(transfer);

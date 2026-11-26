@@ -14,7 +14,7 @@ import { XfdesktopFileIconModelFilter, type FileIcon } from './file-icons/xfdesk
 import type { DesktopFileIcon } from './file-icons/xfdesktop-file-icon.ts';
 import { XfdesktopWindowIconModel } from './xfdesktop-window-icon-model.ts';
 import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
-import { buildGridParams, compareIconLabels, XfdesktopIconView, type ViewItem } from './icon-view.ts';
+import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
 import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
@@ -293,7 +293,7 @@ export class XfdesktopWorker implements WorkerProgram {
 					filter.showSpecialFilesystem = this.setting('/desktop-icons/file-icons/show-filesystem', true);
 					filter.showSpecialTrash = this.setting('/desktop-icons/file-icons/show-trash', true);
 					filter.showHiddenFiles = this.setting('/desktop-icons/show-hidden-files', false);
-					for (const icon of this.fileModel.getIcons(sortMonitor === monitor.id)) {
+					for (const icon of this.fileModel.getIcons()) {
 						const filtered: FileIcon = icon.kind === 'special'
 							? { id: icon.id, kind: 'special', iconType: icon.iconType! }
 							: { id: icon.id, kind: 'regular', hidden: icon.hidden };
@@ -308,9 +308,7 @@ export class XfdesktopWorker implements WorkerProgram {
 						});
 					}
 				} else if (style === 1) {
-					const visible = this.windowManager.getVisibleItems(monitor);
-					if (sortMonitor === monitor.id) visible.sort((a, b) => compareIconLabels(a.window.title, b.window.title));
-					for (const item of visible) {
+					for (const item of this.windowManager.getVisibleItems(monitor)) {
 						const window = item.window;
 						items.push({ id: window.id, row: sortMonitor === monitor.id ? -1 : item.row, col: sortMonitor === monitor.id ? -1 : item.col, placed: false });
 						entries.push({
@@ -320,7 +318,14 @@ export class XfdesktopWorker implements WorkerProgram {
 					}
 				}
 				const view = new XfdesktopIconView(grid, this.setting('/desktop-icons/gravity', 0));
-				view.placeItems(items);
+				if (sortMonitor === monitor.id) {
+					const models = new Map(entries.map(entry => [entry.id, {
+						label: entry.label,
+						priority: entry.kind === 'window' ? 0 : entry.kind === 'special' ? 0
+							: this.fileModel?.sortFoldersBeforeFiles && !entry.directory ? 3 : 2,
+					}]));
+					view.sortIcons(items, item => models.get(item.id) ?? null);
+				} else view.placeItems(items);
 				for (let i = items.length - 1; i >= 0; i--) {
 					const item = items[i];
 					const entry = entries[i];
@@ -506,10 +511,6 @@ export class XfdesktopWorker implements WorkerProgram {
 			case 'settings': await this.services.launcher.spawn(['xfdesktop-settings']); break;
 			case 'arrange':
 				if (state) {
-					for (const icon of state.frame?.icons ?? []) {
-						if (icon.kind === 'window') this.windowModel.setPosition(icon.id, -1, -1);
-						else this.positions!.configs.removeIcon(state.positions, icon.id);
-					}
 					this.publishIcons(state.monitor.id);
 				}
 				break;
