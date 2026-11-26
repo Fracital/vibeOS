@@ -39,7 +39,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 194 translated browser paths, 211 not done.
+Inventory: 405 functions, 200 translated browser paths, 205 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -104,7 +104,7 @@ Guest key-file session list, thumbnail resolution and chooser response model in 
 
 ### xfce4-session/xfsm-client.c
 
-xfsm-client.ts and xfsm-dbus.ts; caller metadata partly translated; old discard spawn is wired, but synchronous exit wait remains; registration and shutdown edge cases incomplete.
+xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps comm fallback, immutable application ID and desktop file lookup; old discard spawn is wired, but synchronous exit wait remains; registration and shutdown edge cases incomplete.
 
 - [ ] `xfsm_client_class_init` (NOT DONE)
 - [x] `xfsm_client_init` (DONE)
@@ -119,7 +119,7 @@ xfsm-client.ts and xfsm-dbus.ts; caller metadata partly translated; old discard 
 - [x] `get_client_id` (DONE)
 - [x] `xfsm_client_set_state` (DONE)
 - [x] `xfsm_client_get_id` (DONE)
-- [ ] `xfsm_client_get_app_id` (NOT DONE)
+- [x] `xfsm_client_get_app_id` (DONE)
 - [x] `xfsm_client_get_sms_connection` (DONE)
 - [x] `xfsm_client_can_save_state` (DONE)
 - [x] `xfsm_client_get_dbus_save_requested` (DONE)
@@ -131,13 +131,13 @@ xfsm-client.ts and xfsm-dbus.ts; caller metadata partly translated; old discard 
 - [x] `xfsm_client_get_object_path` (DONE)
 - [x] `xfsm_client_set_service_name` (DONE)
 - [x] `xfsm_client_get_service_name` (DONE)
-- [ ] `xfsm_client_get_prgname_from_proc` (NOT DONE)
-- [ ] `xfsm_client_get_prgname_from_ps` (NOT DONE)
-- [ ] `xfsm_client_save_program_name` (NOT DONE)
-- [ ] `xfsm_client_save_desktop_file` (NOT DONE)
+- [x] `xfsm_client_get_prgname_from_proc` (DONE)
+- [x] `xfsm_client_get_prgname_from_ps` (DONE)
+- [x] `xfsm_client_save_program_name` (DONE)
+- [x] `xfsm_client_save_desktop_file` (DONE)
 - [x] `xfsm_client_get_pid` (DONE)
 - [x] `xfsm_client_set_pid` (DONE)
-- [ ] `xfsm_client_set_app_id` (NOT DONE)
+- [x] `xfsm_client_set_app_id` (DONE)
 - [x] `xfsm_client_send_replaced` (DONE)
 - [x] `xfsm_client_send_save_state` (DONE)
 - [ ] `xfsm_client_terminate` (NOT DONE)

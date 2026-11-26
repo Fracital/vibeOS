@@ -13,19 +13,26 @@ export async function dbusGetCallerInfo(peer: Pick<DBusPeer, 'busCall'>, sender:
 }
 
 export interface CallerServices {
-	fs: Pick<FileSystem, 'stat'>;
+	fs: Pick<FileSystem, 'stat'> & {readlink?(path: string): Promise<string>};
 	processes: Pick<Processes, 'list'>;
 	garcon: Pick<Garcon, 'listApplications'>;
 }
 
-// Guest /proc command names supply the ps fallback without launching a
-// second process. The platform does not yet expose readlink(/proc/PID/exe).
+// Prefer the basename of the actual guest /proc/PID/exe link. The guest
+// process table supplies the ps comm fallback without a second process.
 export async function saveCallerProgram(client: XfsmClient, pid: number, services?: CallerServices): Promise<void> {
 	const properties = client.properties;
 	if (!properties) return;
 	properties.pid = pid;
 	properties.setString('ProcessID', String(pid));
 	if (!pid || !services) return;
+	try {
+		const path = await services.fs.readlink?.('/proc/' + pid + '/exe');
+		if (path) {
+			properties.setString('Program', path.replace(/\/+$/, '').split('/').pop() || '/');
+			return;
+		}
+	} catch { /* use the guest ps comm fallback */ }
 	try {
 		const proc = (await services.processes.list()).find(p => p.pid === pid);
 		if (proc?.name) properties.setString('Program', proc.name);
@@ -34,7 +41,7 @@ export async function saveCallerProgram(client: XfsmClient, pid: number, service
 
 export async function saveCallerDesktop(client: XfsmClient, appId: string, services?: CallerServices): Promise<void> {
 	const props = client.properties;
-	if (!props || !appId || !services) return;
+	if (!props || !client.setAppId(appId) || !services) return;
 	const saved = props.getString('_GSM_DesktopFile');
 	if (saved) {
 		try { if (!(await services.fs.stat(saved)).directory) return; }

@@ -41,6 +41,7 @@ export function generateId(pid: number, now = Date.now()): string {
 export class XfsmClient {
 	state: ClientState = ClientState.Idle;
 	id = '';
+	private appId?: string;
 	objectPath = '';
 	properties?: XfsmProperties;
 	dbusSaveRequested = false;
@@ -68,6 +69,14 @@ export class XfsmClient {
 		const oldState = this.state;
 		this.state = state;
 		this.hooks.stateChanged?.(this, oldState, state);
+	}
+
+	getAppId(): string | undefined { return this.appId; }
+	// The first nonempty app id is immutable for the client lifetime.
+	setAppId(appId: string): boolean {
+		if (this.appId !== undefined || !appId) return false;
+		this.appId = appId;
+		return true;
 	}
 
 	canSaveState(): boolean { return this.sms || this.client2; }
