@@ -312,3 +312,21 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   timestamp grammar, locale and terminal-width/color auto detection
   still require providers. Other rank 22 commands require real kernel
   logging and terminal recording/playback with timed byte streams.
+
+### Rank 21-25 checkpoint (06:33Z)
+- Rank 21: lslocks, lscpu, lsmem, dmesg and sysctl models with a
+  shared C-locale non-tty smartcols formatter. All five registered.
+  Six native test groups (58 individual command comparisons, plus
+  fixtures): read-only sysctl and private config/glob/symlink tests;
+  lsmem private sysroot blocks; lscpu real CPU online/present lists;
+  lslocks isolated open-description lock; dmesg private syslog/kmsg
+  files and level/facility/time filters. No host setting or ring
+  mutation. Caller-scoped guest filesystem adapter only.
+  Live /proc/locks and /sys/devices/system/memory remain absent;
+  explicit file/sysroot input works. lscpu uses guest CPU lists and
+  available cpuinfo/sysfs fields; physical architecture/cache topology,
+  full summary/hierarchical output and full smartcols parity remain
+  incomplete. dmesg live ring/control and absolute timestamps require
+  genuine providers. sysctl writes go through actual guest FS permission
+  checks; config globs and path traversal use a confined proc/sys tree.
+  No synthetic kernel counters or host data shipped.
