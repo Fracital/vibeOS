@@ -26,6 +26,7 @@ import {structureCss} from '/compiled/theme/liveTheme';
 import {LogoutKeyboardGrabs} from '/compiled/platform/logoutHost';
 import {encodeScaledRootPng} from '/compiled/theme/pixbufPng';
 import {decodePixbufPng} from '/compiled/theme/pixbufPaint';
+import {createClientPaintProducer,publishClientRaster} from '/compiled/theme/clientPaintProducer';
 const checks = [];
 const assert = (condition, name) => {
 	if (!condition) throw Error(name);
@@ -33,6 +34,22 @@ const assert = (condition, name) => {
 };
 const root = document.getElementById('root');
 try {
+	{
+	const client=document.createElement('div');Object.assign(client.style,{width:'80px',height:'60px',backgroundColor:'rgb(10,20,30)',position:'relative'});root.append(client);
+	const producer=createClientPaintProducer(client);let changed=0;const off=producer.subscribe(()=>changed++);
+	const solid=document.createElement('div');Object.assign(solid.style,{width:'40px',height:'20px',backgroundColor:'rgb(50,60,70)'});client.append(solid);
+	const canvas=document.createElement('canvas');canvas.width=8*devicePixelRatio;canvas.height=4*devicePixelRatio;Object.assign(canvas.style,{width:'8px',height:'4px',display:'block'});client.append(canvas);
+	assert(producer.snapshot()===undefined,'unknown canvas prevents complete client paint');
+	const pixels=new Uint8Array(canvas.width*canvas.height*4);for(let i=0;i<pixels.length;i+=4)pixels.set([10,20,30,255],i);
+	publishClientRaster(canvas,canvas.width,canvas.height,pixels);
+	const snapshot=producer.snapshot();assert(snapshot?.width===80*devicePixelRatio&&snapshot.height===60*devicePixelRatio&&snapshot.layers.length===3,'complete solid and raw raster layers');
+	pixels[0]=255;assert(snapshot.layers[2].pixels[0]===10&&producer.snapshot().layers[2].pixels[0]===10,'producer snapshots isolate raw raster bytes');
+	const unsupported=document.createElement('input');client.append(unsupported);assert(producer.snapshot()===undefined,'native control makes client snapshot incomplete');unsupported.remove();
+	solid.style.borderRadius='2px';assert(producer.snapshot()===undefined,'unported CSS shape makes client snapshot incomplete');solid.style.borderRadius='';
+	await Promise.resolve();assert(changed>0,'client paint change notification');
+	off();producer.dispose();assert(producer.snapshot()===undefined,'disposed paint producer cannot publish');client.remove();
+	}
+
 	{
 	const grabs=new LogoutKeyboardGrabs();
 	let mounted=0,released=0,attempted=0;

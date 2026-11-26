@@ -30,6 +30,33 @@ import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestT
 import type {SessionAction,SessionActions} from './types';
 import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
 import {createViewClipboard,type SharedClipboardPage,type SharedClipboardStoreModule} from './textClipboard';
+import {createClientPaintProducer} from '../theme/clientPaintProducer';
+type ClientSnapshot=NonNullable<ReturnType<ReturnType<typeof createClientPaintProducer>['snapshot']>>;
+type PaintGroup={width:number;height:number;compose(layers:ClientSnapshot['layers']):void;present(canvas:HTMLCanvasElement,scale:number):void};
+type PaintFrame={width:number;height:number;scale:number};
+type PaintHost={beginFrame():PaintFrame|undefined;presentComplete(frame:PaintFrame,group:PaintGroup):boolean;invalidate():void;dispose():void};
+const clientPaintModules=import.meta.glob('../theme/clientPaintGroup.ts',{eager:true}) as Record<string,{ClientPaintGroup:new(width:number,height:number)=>PaintGroup}>;
+function attachOptInClientPaint(win:DesktopWindow,root:HTMLElement):(()=>void)|undefined{
+ const provider=win as DesktopWindow&{attachClientPaint?:(root:HTMLElement)=>PaintHost};
+ const renderer=Object.values(clientPaintModules)[0];
+ if(!renderer||!provider.attachClientPaint)return;
+ const host=provider.attachClientPaint(root),producer=createClientPaintProducer(root);
+ let frame=0,dead=false;
+ const schedule=()=>{
+  if(dead)return;
+  host.invalidate();if(frame)return;
+  frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(()=>{
+   frame=0;if(dead)return;
+   const token=host.beginFrame(),snapshot=producer.snapshot();
+   if(!token||!snapshot||token.width!==snapshot.width||token.height!==snapshot.height||token.scale!==snapshot.scale){host.invalidate();return;}
+   try{const group=new renderer.ClientPaintGroup(snapshot.width,snapshot.height);group.compose(snapshot.layers);host.presentComplete(token,group);}
+   catch{host.invalidate();}
+  });});
+ };
+ const off=producer.subscribe(schedule);schedule();
+ return()=>{dead=true;cancelAnimationFrame(frame);off();producer.dispose();host.dispose();};
+}
+
 // Optional only for older builds before the shared clipboard landed.
 const clipboardPages=import.meta.glob('../../dom/clipboardPage.ts',{eager:true}) as Record<string,{clipboardPage:SharedClipboardPage}>;
 const clipboardStores=import.meta.glob('../../dom/clipboardStore.ts',{eager:true}) as Record<string,SharedClipboardStoreModule>;
@@ -340,6 +367,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const keyboardGrab=wm as typeof wm & Partial<DesktopKeyboardGrab>;
 			const clip=createViewClipboard(Object.values(clipboardPages)[0]?.clipboardPage,Object.values(clipboardStores)[0],'vgtk:'+id+':'+nextClipboardOwner++);
 			if(clip)(view.children??=new Set()).add(()=>clip.dispose());
+			if(view.window&&new URLSearchParams(search).get('native-client-paint')==='1'){const release=attachOptInClientPaint(view.window,root);if(release)(view.children??=new Set()).add(release);}
 			view.program=factory({id,root,themeScope,display:portDisplay(wm.display,portId,view),clipboard:clip?.clipboard,
 				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
 				mountTransient:dialog=>mountTransient(view,dialog,portId),
