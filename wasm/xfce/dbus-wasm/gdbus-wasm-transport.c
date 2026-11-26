@@ -56,6 +56,97 @@ gdbus_wasm_stream_new (int read_fd,
 	return stream;
 }
 
+/* The system bus's FD-capable stream uses one ordered output path for
+ * authentication, ordinary bytes and FD-bearing messages. Sending an
+ * ancillary frame beside the old pipe pump could overtake BEGIN or a call.
+ * Input is still a pipe: this port accepts FD calls at the JS service and
+ * does not send FD lists back to WASM peers. */
+typedef struct {
+	GOutputStream parent;
+	int id;
+} GDBusWasmSystemOutput;
+typedef GOutputStreamClass GDBusWasmSystemOutputClass;
+G_DEFINE_TYPE (GDBusWasmSystemOutput, gdbus_wasm_system_output, G_TYPE_OUTPUT_STREAM)
+
+static gssize
+system_output_write (GOutputStream *out, const void *buffer, gsize count,
+                     GCancellable *cancellable, GError **error)
+{
+	GDBusWasmSystemOutput *self = (GDBusWasmSystemOutput *)out;
+	if (g_cancellable_set_error_if_cancelled (cancellable, error))
+		return -1;
+	MAIN_THREAD_EM_ASM ({
+		Module.dbusWasm.output($0, HEAPU8.slice($1, $1 + $2));
+	}, self->id, buffer, count);
+	return count;
+}
+
+static gboolean
+system_output_close (GOutputStream *out, GCancellable *cancellable, GError **error)
+{
+	GDBusWasmSystemOutput *self = (GDBusWasmSystemOutput *)out;
+	(void)cancellable;
+	(void)error;
+	MAIN_THREAD_EM_ASM ({
+		Module.dbusWasm.eof($0);
+	}, self->id);
+	return TRUE;
+}
+
+static void
+gdbus_wasm_system_output_class_init (GDBusWasmSystemOutputClass *klass)
+{
+	klass->write_fn = system_output_write;
+	klass->close_fn = system_output_close;
+}
+
+static void
+gdbus_wasm_system_output_init (GDBusWasmSystemOutput *self)
+{
+	self->id = 0;
+}
+
+static GIOStream *
+system_stream_new (int read_fd, int id)
+{
+	GInputStream *in = g_unix_input_stream_new (read_fd, TRUE);
+	GDBusWasmSystemOutput *out = g_object_new (gdbus_wasm_system_output_get_type (), NULL);
+	GIOStream *stream;
+	out->id = id;
+	stream = g_simple_io_stream_new (in, G_OUTPUT_STREAM (out));
+	g_object_set_data (G_OBJECT (stream), "vibeos-system-fd", GINT_TO_POINTER (id));
+	g_object_unref (in);
+	g_object_unref (out);
+	return stream;
+}
+
+/* Called by the pinned GLib writer while the GUnixFDList still owns the
+ * local duplicated descriptors. The trusted process bridge must retain
+ * the actual guest open descriptions before this callback returns. */
+gboolean
+_g_dbus_wasm_send_fds (GIOStream *stream, const guchar *bytes, gsize length,
+                       const gint *fds, gint count, GError **error)
+{
+	int id = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (stream), "vibeos-system-fd"));
+	int rc;
+	if (id == 0 || count <= 0 || count > 16) {
+		g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		                     "Invalid wasm D-Bus FD list");
+		return FALSE;
+	}
+	rc = MAIN_THREAD_EM_ASM_INT ({
+		return Module.dbusWasm.outputWithFds(
+			$0, HEAPU8.slice($1, $1 + $2),
+			Array.from(HEAP32.subarray($3 >> 2, ($3 >> 2) + $4)));
+	}, id, bytes, length, fds, count);
+	if (rc != 0) {
+		g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		                     "Guest FD export rejected");
+		return FALSE;
+	}
+	return TRUE;
+}
+
 static void
 pump_deliver (int id,
               const guint8 *buf,
@@ -237,6 +328,13 @@ _g_dbus_wasm_transport_connect (const gchar *bus,
 		g_set_error (error, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED,
 		             "No wasm D-Bus bus named “%s” is running", bus);
 		return NULL;
+	}
+	if (g_strcmp0 (bus, "system") == 0 && MAIN_THREAD_EM_ASM_INT ({
+		return typeof Module.dbusWasm.outputWithFds === 'function';
+	})) {
+		close (to_bus[0]);
+		close (to_bus[1]);
+		return system_stream_new (from_bus[0], id);
 	}
 	gdbus_wasm_pump_add (id, to_bus[0]);
 	return gdbus_wasm_stream_new (from_bus[0], to_bus[1]);
