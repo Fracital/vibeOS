@@ -1,5 +1,7 @@
+import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
+import { resolveWindowApplication, type WindowApplicationIdentity } from './windowIdentity';
 import { openAppManager, registerApplications } from './apps';
-import { installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
+import { applicationEntries, entryIcon, installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
 import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
@@ -29,7 +31,7 @@ import {openXfceSettings} from './xfceSettings';
 import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
 import {createXfwmEngine} from './xfwmTheme';
-import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
+import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmPlaceFrozen, frozenPlacementEnabled, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
 import type {Rect, TileMode} from './xfwmBehavior';
 import {xfwmActionFor} from './xfwmShortcuts';
 import {commandShortcutFor, isDefaultCommandChord} from './xfceCommandShortcuts';
@@ -63,13 +65,13 @@ let xfwmEngine: XfwmEngine | null = null;
 const titlebarHeight = (): number => xfwmEngine?.frameTop() ?? 30;
 
 // Keep HTML process registration separate from window placement and focus.
-const trackHtmlWindowProcess = (spec: WindowSpec, close: () => void): (() => void) => {
+const trackHtmlWindowProcess = (spec: WindowSpec, element: HTMLElement, close: () => void): (() => void) => {
 	let live = true;
 	let release: (() => void) | undefined;
 	// vgtk service instances and native GTK frames have their own PIDs.
 	if(nativeEnabled && spec.appId && !spec.appId.startsWith('native-')) {
 		void import('./nativeSession').then(session => {
-			if(live)release = session.trackPageWindowProcess([spec.appId!],close);
+			if(live)release = session.trackPageWindowProcess([spec.appId!],close,pid=>{if(pid)element.dataset.processPid=String(pid);else delete element.dataset.processPid;});
 		}).catch(console.error);
 	}
 	return () => {live = false;release?.();};
@@ -437,12 +439,27 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		element.setAttribute('aria-label', spec.title);
 		element.dataset.appId = spec.appId ?? '';
 		element.dataset.windowId = `vo-window-${++serial}`;
-		const desktopId = windowDesktopId(spec.appId);
-		if(desktopId)element.dataset.desktopId = desktopId;
+		const extendedIdentity = nativeEnabled && nativeKernelFeaturesWanted();
+		let appIdentity: WindowApplicationIdentity = {desktopId: spec.desktopId, program: spec.program};
+		let launchId = windowDesktopId(spec.appId);
+		let explicitIcon = spec.icon !== undefined;
+		const application = () => resolveWindowApplication(appIdentity, launchId, applicationEntries());
+		const publishApplication = () => {
+			const desktopId = extendedIdentity ? application().desktopId : launchId;
+			if(desktopId)element.dataset.desktopId = desktopId;
+			else delete element.dataset.desktopId;
+			if(extendedIdentity && appIdentity.program)element.dataset.windowProgram = appIdentity.program;
+			else delete element.dataset.windowProgram;
+		};
+		publishApplication();
 		const titlebar = create('div', 'vo-titlebar');
 		const titleIcon = create('img', 'vo-title-icon');
 		titleIcon.alt = '';
-		titleIcon.src = iconUrl(spec.icon ?? 'status/24/image-missing.png');
+		const applicationIcon = () => {
+			const entry = extendedIdentity ? application().entry : undefined;
+			return entry?.icon ? entryIcon(entry.icon) : 'status/24/image-missing.png';
+		};
+		titleIcon.src = iconUrl(spec.icon ?? applicationIcon());
 		const title = create('span', 'vo-window-title', spec.title);
 		const controls = create('div', 'vo-window-controls');
 		const minButton = create('button', 'vo-window-minimize');
@@ -479,16 +496,25 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			nativeShellChanged();
 		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
-		// explicit app positions (including centered dialogs) are client hints;
-		// ordinary HTML windows without them use the same WM rules as GTK.
-		const area = workareaRect();
-		const placed = spec.position === 'center'
-			? { x: area.x + Math.max(0, Math.trunc((area.width - outerWidth) / 2)), y: area.y + Math.max(0, Math.trunc((area.height - outerHeight) / 2)) }
-			: spec.x != null || spec.y != null
-				? { x: spec.x ?? 50, y: spec.y ?? 50 }
-				: xfwmPlace(outerWidth, outerHeight, area, otherWindowRects(element), { left: 0, top: spec.chrome ? 0 : titlebarHeight() });
-		const initialX = spec.x ?? placed.x;
-		const initialY = spec.y ?? placed.y;
+		// Explicit coordinates and centered-dialog hints remain client hints.
+		// The opt-in frozen placement uses display-root coordinates; the
+		// real workarea still constrains the resulting frame.
+		const placeInitial = (width: number, height: number) => {
+			const frozen = frozenPlacementEnabled();
+			const area = frozen && (nativeShellPreparing || nativeShellActive)
+				? {x: 0, y: 0, width: window.innerWidth, height: window.innerHeight}
+				: workareaRect();
+			const round = frozen ? Math.round : Math.trunc;
+			const placed = spec.position === 'center'
+				? {x: area.x + Math.max(0, round((area.width - width) / 2)), y: area.y + Math.max(0, round((area.height - height) / 2))}
+				: spec.x != null || spec.y != null
+					? {x: spec.x ?? 50, y: spec.y ?? 50}
+					: frozen
+						? xfwmPlaceFrozen(width, height, area, otherWindowRects(element))
+						: xfwmPlace(width, height, area, otherWindowRects(element), {left: 0, top: spec.chrome ? 0 : titlebarHeight()});
+			return {x: spec.x ?? placed.x, y: spec.y ?? placed.y};
+		};
+		const {x: initialX, y: initialY} = placeInitial(outerWidth, outerHeight);
 
 		// a new window always opens fully inside the workarea (AGENTS.md); the
 		// partial off-screen allowance in positionInsideDesktop is for dragging
@@ -500,6 +526,20 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		let restoreBounds: {left: number; top: number; width: number; height: number} | null = null;
 		let dockHandle: DockWindowHandle | null = null;
 		let unregisterDock = () => {};
+		const refreshApplication = () => {
+			publishApplication();
+			if(!explicitIcon){
+				const src = iconUrl(applicationIcon());
+				if(titleIcon.getAttribute('src') !== src)titleIcon.src = src;
+			}
+			if(dockHandle){
+				dockHandle.icon = titleIcon.src;
+				docklike?.refreshWindow(dockHandle);
+			}
+			nativeShellChanged();
+			wmHostChanged();
+		};
+		const stopApplicationRefresh = extendedIdentity ? onApplicationsChanged(refreshApplication) : () => {};
 		const dragCleanups: Array<() => void> = [];
 		const restoreVisibility = () => {
 			if(!minimized)return;
@@ -513,7 +553,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// the control that last had keyboard focus in this window, like a GTK window's focus widget.
 		let lastFocused: HTMLElement | null = null;
 		let pointerActivation = false;
-		const focus = (raise = true) => {
+		// Frozen reference client focus is the default; retain the old path for diagnostics.
+		const frameFocusEnabled = new URLSearchParams(location.search).get('xfwm-upstream-frame-focus') !== '1';
+		const isFrameTarget = (target: EventTarget | null): boolean =>
+			target instanceof Element && target.closest('.vo-titlebar, .vo-resize, .vo-xfwm-part, .vo-xfwm-side, .vo-window-controls') !== null;
+		const focus = (raise = true, frameActivation = false) => {
 			if(!element.isConnected)return;
 			if(showingDesktop)exitShowingDesktop();
 			unfocusedSince = null;
@@ -548,12 +592,27 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				return;
 			}
 			for(const node of windowsLayer.querySelectorAll('.vo-window'))node.classList.toggle('vo-active', node === element);
-			// keyboard activation (Alt+Tab, taskbar, workspace switch) moves keyboard focus with it,
-			// so keys never reach the window that was active before. A click lets the browser focus.
+			// Keep the old focus path only when explicitly requested.
 			const current = document.activeElement;
-			if(!pointerActivation && !(current instanceof Node && element.contains(current))){
-				if(lastFocused?.isConnected && element.contains(lastFocused) && !element.hidden)lastFocused.focus({preventScroll: true});
-				else if(current instanceof HTMLElement && current.closest('.vo-window'))current.blur();
+			const inside = current instanceof Node && element.contains(current);
+			if(!frameFocusEnabled){
+				if(!pointerActivation && !inside){
+					if(lastFocused?.isConnected && element.contains(lastFocused) && !element.hidden)lastFocused.focus({preventScroll: true});
+					else if(current instanceof HTMLElement && current.closest('.vo-window'))current.blur();
+				}
+			}else if(!pointerActivation && (!inside || (frameActivation && isFrameTarget(current)))){
+				// Frame activation restores the client, never a decoration button.
+				if(lastFocused?.isConnected && element.contains(lastFocused) && !element.hidden)
+					lastFocused.focus({preventScroll: true});
+				const restored = document.activeElement;
+				if(!element.contains(restored) || isFrameTarget(restored)){
+					const holder = content.querySelector<HTMLElement>('.vo-gtk-holder');
+					if(holder)holder.focus({preventScroll: true});
+					else if(frameActivation){
+						content.tabIndex = -1;
+						content.focus({preventScroll: true});
+					}else if(current instanceof HTMLElement && current.closest('.vo-window'))current.blur();
+				}
 			}
 			docklike?.refreshAll();
 		};
@@ -587,6 +646,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				windowMenu?.dispose();
 				for(const cleanup of dragCleanups)cleanup();
 				unregisterDock();
+				stopApplicationRefresh();
 				windowHandles.delete(element);
 				transientParents.delete(element);
 				modalWindows.delete(element);
@@ -602,7 +662,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
 			docklike?.refreshAll();
 		};
-		const releaseProcess = trackHtmlWindowProcess(spec, () => close(true));
+		const releaseProcess = trackHtmlWindowProcess(spec, element, () => close(true));
 		const minimize = () => {
 			if(closed || minimized)return;
 			minimized = true;
@@ -764,8 +824,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			handle.addEventListener('pointercancel', stop);
 		};
 		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
-			if(closed || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
-			focus();
+			if(closed || spec.resizable === false || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
+			focus(true, frameFocusEnabled);
 			const {x: startX, y: startY} = point(event);
 			const left = element.offsetLeft;
 			const top = element.offsetTop;
@@ -841,6 +901,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if(dockHandle)docklike?.refreshWindow(dockHandle);
 			},
 			setIcon(value) {
+				explicitIcon = true;
 				titleIcon.src = iconUrl(value);
 				nativeShellChanged();
 				if(dockHandle){
@@ -848,17 +909,23 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					docklike?.refreshWindow(dockHandle);
 				}
 			},
-			setAppId(value) {
+			setAppId(value, identity) {
 				element.dataset.appId = value;
-				nativeShellChanged();
-				if(dockHandle){
-					dockHandle.appId = value;
-					docklike?.refreshWindow(dockHandle);
+				if (!extendedIdentity) {
+					nativeShellChanged();
+					if(dockHandle){dockHandle.appId = value;docklike?.refreshWindow(dockHandle);}
+					return;
 				}
+				appIdentity = identity ?? {};
+				launchId = windowDesktopId(value);
+				if(dockHandle)dockHandle.appId = value;
+				refreshApplication();
 			},
-			setSize(width, height) {
-				if(maximized)return;
-				positionInsideDesktop(element, width, height, element.offsetLeft, element.offsetTop, true);
+			setSize(width, height, options) {
+				if(maximized || closed)return;
+				const at = frozenPlacementEnabled() && options?.initial
+					? placeInitial(width, height) : {x: element.offsetLeft, y: element.offsetTop};
+				positionInsideDesktop(element, width, height, at.x, at.y, true);
 			},
 			setBounds(left, top, width, height) {
 				if(maximized || closed)return;
@@ -947,10 +1014,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// window raises with raise_on_click, and with a button other than the
 		// first only with raise_with_any_button (clientButtonPress ())
 		element.addEventListener('pointerdown', (event) => {
-			const onFrame = event.target instanceof Element && event.target.closest('.vo-titlebar, .vo-resize, .vo-xfwm-part, .vo-xfwm-side') !== null;
+			const onFrame = isFrameTarget(event.target);
 			const raise = onFrame || (xfwmOption('/general/raise_on_click') && (event.button === 0 || xfwmOption('/general/raise_with_any_button')));
-			pointerActivation = true;
-			try { focus(raise); } finally { pointerActivation = false; }
+			pointerActivation = !frameFocusEnabled || !onFrame;
+			try { focus(raise, frameFocusEnabled && onFrame); } finally { pointerActivation = false; }
+		});
+		// Prevent only the decoration's browser-default focus action.
+		// Client presses still use their natural browser focus.
+		if(frameFocusEnabled)element.addEventListener('mousedown', (event) => {
+			if(isFrameTarget(event.target))event.preventDefault();
 		});
 		// focus follows the pointer without click_to_focus, after focus_delay
 		// (clientEnterNotify (), the focus timeout in events.c)
@@ -990,7 +1062,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// keyboard focus entering an inactive window activates and raises it. A click already
 		// activated the window on pointerdown, honoring raise_on_click, so it is left alone.
 		element.addEventListener('focusin', (event) => {
-			if(event.target instanceof HTMLElement && event.target !== element)lastFocused = event.target;
+			if(event.target instanceof HTMLElement && event.target !== element && (!frameFocusEnabled || !isFrameTarget(event.target)))lastFocused = event.target;
 			// an app focusing its own input while it opens must not take focus that
 			// focus_new kept on the active window, so keyboard focus goes back there.
 			if(unfocusedSince){
@@ -1087,8 +1159,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(event.timeStamp - lastTitlePress.time <= xfwmOption('/general/double_click_time') && near){
 				lastTitlePress = {time: -Infinity, x: 0, y: 0};
 				event.stopImmediatePropagation();
-				pointerActivation = true;
-				try { focus(); } finally { pointerActivation = false; }
+				if(frameFocusEnabled)focus(true, true);
+				else{
+					pointerActivation = true;
+					try { focus(); } finally { pointerActivation = false; }
+				}
 				switch(xfwmOption('/general/double_click_action')){
 					case 'maximize': toggleMaximize(); break;
 					case 'shade': toggleShade(); break;
@@ -1495,6 +1570,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		return [{
 			id: element.dataset.windowId ?? '',
 			appId: element.dataset.desktopId || (element.dataset.appId ?? ''),
+			desktopId: element.dataset.desktopId,
+			program: element.dataset.windowProgram,
+			pid: Number(element.dataset.processPid || element.dataset.gtkPid) || undefined,
 			title: element.querySelector('.vo-window-title')?.textContent ?? '',
 			icon: element.querySelector<HTMLImageElement>('.vo-title-icon')?.src ?? '',
 			x: Math.round(rect.x),
@@ -1508,6 +1586,21 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}];
 	});
 	window.vibeosNativeShell = {
+		...(nativeEnabled && nativeKernelFeaturesWanted() ? {resolveWindowIdentity: async (request: import('./nativeWindowIdentity').NativeWindowIdentityRequest) => (await import('./nativeWindowIdentity')).resolveNativeWindowIdentity(request)} : {}),
+		async pickWindow(signal) {
+			const wm=window.vibeosGtkWm;
+			if(!wm?.pickWindow)return -52;
+			const picked=await wm.pickWindow(signal);
+			if(!picked || signal?.aborted)return 0;
+			const matches=[...windowHandles.values()].map(win=>win.element).filter(element=>{
+				if(!element.isConnected)return false;
+				if(picked.kind==='html')return element.dataset.windowId===picked.windowId&&!element.dataset.gtkSurface;
+				return Number(element.dataset.gtkSurface)===picked.surfaceId&&element.dataset.windowId===picked.windowId;
+			});
+			if(matches.length!==1)return 0;
+			const pid=Number(matches[0].dataset.processPid||matches[0].dataset.gtkPid||0);
+			return Number.isSafeInteger(pid)&&pid>0?pid:0;
+		},
 		version: 1,
 		state: () => {
 			const value = root.dataset.nativeShell;

@@ -1,3 +1,5 @@
+import type { WindowApplicationIdentity } from './windowIdentity';
+
 export interface DesktopWindow {
 	element: HTMLElement;
 	content: HTMLElement;
@@ -5,8 +7,8 @@ export interface DesktopWindow {
 	setTitle(title: string): void;
 	setIcon(icon: string): void;
 	// moves the window to another taskbar group (the application id)
-	setAppId(appId: string): void;
-	setSize(width: number, height: number): void;
+	setAppId(appId: string, identity?: WindowApplicationIdentity): void;
+	setSize(width: number, height: number, options?: {initial?: boolean}): void;
 	focus(): void;
 	minimize(): void;
 	toggleMaximize(): void;
@@ -22,7 +24,7 @@ export interface DesktopWindow {
 	setModal(modal: boolean): void;
 }
 
-export interface WindowSpec {
+export interface WindowSpec extends WindowApplicationIdentity {
 	title: string;
 	appId?: string;
 	icon?: string;
@@ -44,6 +46,9 @@ export interface WindowSpec {
 export interface NativeShellWindow {
 	id: string;
 	appId: string;
+	desktopId?: string;
+	program?: string;
+	pid?: number;
 	title: string;
 	icon: string;
 	x: number;
@@ -58,6 +63,8 @@ export interface NativeShellWindow {
 
 export interface NativeShellApi {
 	version: 1;
+	resolveWindowIdentity?(request: import('./nativeWindowIdentity').NativeWindowIdentityRequest): Promise<import('./nativeWindowIdentity').NativeWindowIdentity>;
+	pickWindow?(signal?: AbortSignal): Promise<number>;
 	state(): 'legacy' | 'starting' | 'native';
 	windows(): NativeShellWindow[];
 	// the listener runs once at subscription, then after any list or state change

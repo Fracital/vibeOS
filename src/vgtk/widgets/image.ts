@@ -2,31 +2,131 @@
 // Icon lookup is done in the shell Worker; the view receives a resolved URL.
 import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
+import {decodePixbufPng,paintScaledGtkImage,clearPixbuf} from '../theme/pixbufPaint';
+import {forceIconSize} from '../theme/pixops';
+import {encodePixbufPng} from '../theme/pixbufPng';
 export class GtkImage extends GtkWidget {
 	readonly image: HTMLImageElement;
+	private source='';
+	private scaledUrl?:string;
+	private generation=0;
+	private scaleKey='';
+	private scaleMedia?:MediaQueryList;
+	private readonly scaleChanged=()=>{this.watchScale();this.forceSize();};
+	private intrinsicCssSize?:string;
+	private sourceSize?:{width:number;height:number};
+	private readonly allocationObserver:ResizeObserver;
 	constructor(properties: WidgetProperties = {}) {
-		super({ 'icon-name': '', 'pixel-size': -1, src: '', ...properties }, 'image', 'img');
+		super({ 'icon-name': '', 'pixel-size': -1, 'force-size':true, src: '', ...properties }, 'image', 'img');
 		this.image = this.element as HTMLImageElement;
 		this.image.alt = '';
 		this.image.draggable = false;
-		this.image.style.objectFit='contain';
+		// GtkImage paints the pixbuf at its logical size, not at the size of
+		// the allocation. Chromium's scale-down ignores srcset density at 2x.
+		this.image.style.objectFit='none';
 		this.image.style.alignSelf='center';
 		this.image.style.flexShrink='0';
-		this.update();
+		this.listen('load',()=>{
+			if(!this.scaledUrl&&!this.image.srcset&&this.image.naturalWidth&&this.image.naturalHeight){
+				this.sourceSize={width:this.image.naturalWidth,height:this.image.naturalHeight};
+				this.updateDensity();
+			}
+			this.place();
+		});
+		this.allocationObserver=new ResizeObserver(()=>this.place());
+		this.allocationObserver.observe(this.image);
+		this.watchScale();this.update();
+	}
+	// A GTK icon's logical size is independent of its source pixel density.
+	// A single density-qualified candidate retains the original pixbuf and
+	// gives the replaced element its correct intrinsic CSS dimensions.
+	private watchScale():void{
+		this.scaleMedia?.removeEventListener('change',this.scaleChanged);
+		const view=this.element.ownerDocument.defaultView;
+		this.scaleMedia=view?.matchMedia('(resolution: '+view.devicePixelRatio+'dppx)');
+		this.scaleMedia?.addEventListener('change',this.scaleChanged);
+	}
+	private resetScaled():void{
+		this.generation++;this.scaleKey='';clearPixbuf(this.image);
+		if(this.scaledUrl){URL.revokeObjectURL(this.scaledUrl);this.scaledUrl=undefined;}
+		delete this.image.dataset.vgtkForceSize;
+	}
+	private forceSize():void{
+		const logical=this.getProperty<number>('pixel-size');
+		const scale=Math.max(1,Math.round(this.element.ownerDocument.defaultView?.devicePixelRatio??1));
+		if(!this.source||logical<=0||!this.getProperty('force-size'))return;
+		const key=JSON.stringify([this.source,logical,scale]);if(key===this.scaleKey)return;
+		this.scaleKey=key;clearPixbuf(this.image);
+		const generation=++this.generation,url=this.source;
+		let parsed:URL;try{parsed=new URL(url,this.element.ownerDocument.baseURI);}catch{return;}
+		if(!url.startsWith('data:image/png;')&&!(parsed.origin===this.element.ownerDocument.location.origin&&['blob:','http:','https:'].includes(parsed.protocol)))return;
+		this.image.dataset.vgtkForceSize='pending';
+		void (async()=>{
+			const response=await fetch(url);if(!response.ok)throw Error('Icon unavailable');
+			const bytes=new Uint8Array(await response.arrayBuffer());
+			const source=await decodePixbufPng(bytes,{allowProfile:true});
+			const scaled=forceIconSize(source,logical,scale);
+			const png=await encodePixbufPng(scaled);
+			if(generation!==this.generation)return;
+			const old=this.scaledUrl;
+			this.scaledUrl=URL.createObjectURL(new Blob([png],{type:'image/png'}));
+			this.sourceSize={width:scaled.width,height:scaled.height};
+			this.image.removeAttribute('srcset');this.image.src=this.scaledUrl;
+			this.updateDensity();
+			if(old)URL.revokeObjectURL(old);
+			await this.image.decode();
+			if(generation!==this.generation)return;
+			this.place();paintScaledGtkImage(this.image,scaled);this.image.dataset.vgtkForceSize='ready';
+		})().catch(()=>{if(generation===this.generation)this.image.dataset.vgtkForceSize='fallback';});
+	}
+	private updateDensity():void{
+		const size=this.getProperty<number>('pixel-size'),source=this.sourceSize;
+		const density=size>0&&source?Math.max(source.width,source.height)/size:1;
+		// Width descriptors ignore the implicit 1x src candidate; otherwise
+		// Firefox may choose that candidate instead of the requested density.
+		const candidate=(density!==1||!!this.scaledUrl)&&source&&!/\s/.test(this.image.src)?`${this.image.src} ${source.width}w`:'';
+		const sizes=candidate&&source?`${source.width/density}px`:'';
+		if(this.image.sizes!==sizes)this.image.sizes=sizes;
+		if(this.image.srcset!==candidate)this.image.srcset=candidate;
+	}
+	private place():void{
+		if(!this.image.isConnected)return;
+		const css=getComputedStyle(this.image),px=(v:string)=>parseFloat(v)||0;
+		const width=this.image.clientWidth-px(css.paddingLeft)-px(css.paddingRight);
+		const height=this.image.clientHeight-px(css.paddingTop)-px(css.paddingBottom);
+		const size=this.getProperty<number>('pixel-size'),source=this.sourceSize;
+		const scale=source&&size>0?size/Math.max(source.width,source.height):1;
+		const iw=source?source.width*scale:size,ih=source?source.height*scale:size;
+		if(iw<=0||ih<=0||width<=0||height<=0)return;
+		// gtk_image_render_contents floors the GtkMisc alignment offset.
+		const position=`${Math.floor((width-iw)/2)}px ${Math.floor((height-ih)/2)}px`;
+		if(this.image.style.objectPosition!==position)this.image.style.objectPosition=position;
 	}
 	private update(): void {
 		const size = this.getProperty<number>('pixel-size');
 		const source = this.getProperty<string>('src');
-		if (source) this.image.src = source;
-		else this.image.removeAttribute('src');
-		this.image.style.width = size > 0 ? size + 'px' : '';
-		this.image.style.height = size > 0 ? size + 'px' : '';
-		this.image.style.objectFit = size > 0 ? 'contain' : 'scale-down';
+		if(source!==this.source){
+			this.resetScaled();this.source=source;this.sourceSize=undefined;this.image.removeAttribute('srcset');
+			if(source)this.image.src=source;else this.image.removeAttribute('src');
+		}
+		const intrinsic=size>0?size+'px':'';
+		// Only replace our own intrinsic defaults. A parent's allocated
+		// dimensions (including BOTH_HORIZ height:auto) survive async src.
+		if(intrinsic!==this.intrinsicCssSize){
+			for(const axis of ['width','height'] as const){
+				if(this.intrinsicCssSize===undefined||this.image.style[axis]===this.intrinsicCssSize)this.image.style[axis]=intrinsic;
+			}
+			this.intrinsicCssSize=intrinsic;
+		}
+		if(!this.getProperty('force-size')||size<=0){
+			if(this.scaleKey){const wasScaled=!!this.scaledUrl;this.resetScaled();if(wasScaled){this.sourceSize=undefined;this.image.removeAttribute('srcset');this.image.src=this.source;}}
+		}
+		this.updateDensity();this.place();this.forceSize();
 		this.image.dataset.iconName = this.getProperty<string>('icon-name');
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['icon-name', 'pixel-size', 'src'].includes(name)) this.update();
+		if (['icon-name', 'pixel-size', 'src','force-size'].includes(name)) this.update();
 	}
 	setFromIconName(name: string, size?: number): void {
 		this.freezeNotify();
@@ -35,4 +135,5 @@ export class GtkImage extends GtkWidget {
 		this.thawNotify();
 	}
 	setFromFile(url: string): void { this.setProperty('src', url); }
+	override dispose():void{this.resetScaled();this.scaleMedia?.removeEventListener('change',this.scaleChanged);this.allocationObserver.disconnect();super.dispose();}
 }

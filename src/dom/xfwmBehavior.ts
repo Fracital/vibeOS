@@ -98,6 +98,45 @@ export const xfwmPlace = (
 	return clamp(best.x, best.y);
 };
 
+// Match the frozen desktop by default; upstream placement is diagnostic.
+export const frozenPlacementEnabled = (): boolean =>
+	typeof location === 'undefined' || new URLSearchParams(location.search).get('xfwm-upstream-placement') !== '1';
+
+// Frozen desktop aefc3ef placement policy (src/dom/xfwmBehavior.ts).
+// It deliberately inverts XFWM 4.20 placement.c:849-935: small frames
+// and ratio >= 100 use its 8px smart scan, larger frames use center/mouse.
+// Use the display area for the preferred location, then let the WM fit
+// the frame into the real workarea. See PORT_STATUS.md for the conflict.
+export const xfwmPlaceFrozen = (width: number, height: number, area: Rect, others: readonly Rect[]): { x: number; y: number } => {
+	const ratio = xfwmOption('/general/placement_ratio');
+	const clamp = (x: number, y: number) => ({
+		x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
+		y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))),
+	});
+	if (ratio >= 100 || 100 * width * height < ratio * area.width * area.height) {
+		let best = { x: area.x, y: area.y };
+		let bestOverlap = Infinity;
+		const xmax = area.x + area.width - width;
+		const ymax = area.y + area.height - height;
+		scan: for (let y = area.y; y <= Math.max(area.y, ymax); y += 8) {
+			for (let x = area.x; x <= Math.max(area.x, xmax); x += 8) {
+				const candidate = { x, y, width, height };
+				let total = 0;
+				for (const other of others) total += overlap(candidate, other);
+				if (total < bestOverlap) {
+					bestOverlap = total;
+					best = { x, y };
+					if (total === 0) break scan;
+				}
+			}
+		}
+		return clamp(best.x, best.y);
+	}
+	if (xfwmOption('/general/placement_mode') === 'mouse')
+		return clamp(pointer.x - width / 2, pointer.y - height / 2);
+	return clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
+};
+
 // clientSnapPosition () (moveresize.c) with snap_to_border and
 // snap_to_windows: an edge within snap_width of a work area border, or of
 // the facing edge of another window, sticks to it. With snap_resist the

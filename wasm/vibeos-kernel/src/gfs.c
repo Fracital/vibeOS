@@ -569,7 +569,7 @@ int vk_gfs_rm(const char *path, int recursive) {
 	return end(r);
 }
 
-int vk_gfs_rename(const char *from, const char *to) {
+int vk_gfs_rename(const char *from, const char *to, int no_replace) {
 	Entry source, existing, placed;
 	VkStat kept;
 	int changed, r = begin(1);
@@ -582,11 +582,12 @@ int vk_gfs_rename(const char *from, const char *to) {
 	r = guard(from);
 	if (r == 0) r = guard(to);
 	if (r < 0) return end(r);
-	if (strcmp(from, to) == 0) return end(0);
+	if (strcmp(from, to) == 0) return end(no_replace ? -VIBE_EEXIST : 0);
 	if (source.kind == VK_DIR && vk_under(to, from)) return end(-VIBE_EINVAL);
 	r = lookup(to, &existing);
 	if (r < 0) return end(r);
 	if (existing.kind != VK_NONE) {
+		if (no_replace) return end(-VIBE_EEXIST);
 		if (source.kind == VK_DIR && existing.kind != VK_DIR) return end(-VIBE_ENOTDIR);
 		if (source.kind != VK_DIR && existing.kind == VK_DIR) return end(-VIBE_EISDIR);
 		if (existing.kind == VK_DIR) {

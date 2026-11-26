@@ -59,6 +59,7 @@ if(self.name === 'em-pthread') {
 				this.id = ++nextId;
 				this.port = channel.port1;
 				this.onerror = null;
+				this.pthread=0;
 				threads.set(this.id, this);
 				post({
 					type: 'pthread-worker',
@@ -72,9 +73,19 @@ if(self.name === 'em-pthread') {
 				return this.port.onmessage;
 			}
 			set onmessage(handler) {
-				this.port.onmessage = handler;
+				this.port.onmessage = event=>{
+					const msg=event.data;
+					// Emscripten 7.0.1: CMD_CLEANUP_THREAD=6 and CMD_MARK_AS_FINISHED=7.
+					if((msg?.cmd===6||msg?.cmd===7)&&msg.thread){
+						for(const t of threads.values())if(t.pthread===msg.thread){
+							t.pthread=0;post({type:'pthread-active',id:t.id,active:false});break;
+						}
+					}
+					handler?.(event);
+				};
 			}
 			postMessage(msg, transfer) {
+				if(msg?.cmd===2&&msg.pthread_ptr){this.pthread=msg.pthread_ptr;post({type:'pthread-active',id:this.id,active:true});}
 				this.port.postMessage(msg, Array.isArray(transfer) ? transfer : transfer?.transfer || []);
 			}
 			terminate() {

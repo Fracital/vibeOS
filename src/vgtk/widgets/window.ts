@@ -1,5 +1,7 @@
 // GTK gtk/gtkwindow.c and gtk/gtkdialog.c.
 // Toplevel widgets are content only; the existing desktop WM owns frames.
+import {syncDialogInset} from './dialogInset';
+import {setWindowGeometryHints,type GtkWindowGeometryHints} from './windowGeometry';
 import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
 import { GtkButtonBox } from './buttonBox';
@@ -7,12 +9,13 @@ import { GtkButton } from './button';
 import { GtkLabel } from './label';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkSettings } from './misc';
+import type {GtkWindowPosition} from '../platform/nativePorts';
 
 export class GtkWindow extends GtkBin {
 	private readonly observer: ResizeObserver;
 	constructor(properties: WidgetProperties = {}, node = 'window') {
 		super({ title: '', modal: false, decorated: true, resizable: true, 'default-width': -1, 'default-height': -1,
-			'keep-above': false, 'close-on-focus-out': false, ...properties }, node);
+			'keep-above': false, 'close-on-focus-out': false, 'window-position':'none', ...properties }, node);
 		this.element.tabIndex = -1;
 		this.element.setAttribute('role', 'dialog');
 		this.observer = new ResizeObserver(() => {
@@ -31,11 +34,21 @@ export class GtkWindow extends GtkBin {
 		const width = this.getProperty<number>('default-width'), height = this.getProperty<number>('default-height');
 		this.element.style.width = width >= 0 ? width + 'px' : '';
 		this.element.style.height = height >= 0 ? height + 'px' : '';
+		// Preserve GTK's explicit default client request even after the
+		// desktop host replaces the allocation styles with percentages.
+		for(const [key,value] of [['vgtkDefaultWidth',width],['vgtkDefaultHeight',height]] as const){
+			if(Number.isFinite(value)&&value>0)this.element.dataset[key]=String(value);
+			else delete this.element.dataset[key];
+		}
 		this.element.classList.toggle('csd', Boolean(this.getProperty('decorated')));
+		this.element.style.setProperty('--vgtk-window-border-width',this.getBorderWidth()+'px');
+		// An explicit widget property overrides the view's default position hint.
+		if(this.getProperty('window-position')!=='none')this.element.dataset.vgtkWindowPosition=this.getProperty<string>('window-position');
+		else delete this.element.dataset.vgtkWindowPosition;
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['title','modal','decorated','default-width','default-height'].includes(name)) this.update();
+		if (['title','modal','decorated','default-width','default-height','window-position','border-width'].includes(name)) this.update();
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
 	close(): void { if (this.emit('delete-event') !== true) { this.hide(); this.emit('closed'); } }
@@ -45,6 +58,8 @@ export class GtkWindow extends GtkBin {
 		this.emit('resize-request', width, height);
 		this.element.dispatchEvent(new CustomEvent('vgtk:resize-request',{bubbles:true,detail:{width,height}}));
 	}
+	setGeometryHints(hints?:GtkWindowGeometryHints):void{setWindowGeometryHints(this.element,hints);}
+	setPosition(position:GtkWindowPosition):void{this.setProperty('window-position',position);}
 	setKeepAbove(value: boolean): void { this.setProperty('keep-above', value); }
 	setCloseOnFocusOut(value: boolean): void { this.setProperty('close-on-focus-out', value); }
 	override dispose(): void { this.observer.disconnect(); super.dispose(); }
@@ -55,6 +70,8 @@ export class GtkDialog extends GtkWindow {
 	private readonly actions: GtkButtonBox;
 	private readonly buttons = new Map<number, GtkButton>();
 	private previousFocus?: HTMLElement;
+	private readonly insetObserver:ResizeObserver;
+	private readonly insetThemeChanged=()=>syncDialogInset(this.element);
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'default-response': -1, ...properties }, 'dialog');
 		const layout = new GtkBox({ orientation: 'vertical', visible: true });
@@ -66,8 +83,14 @@ export class GtkDialog extends GtkWindow {
 		this.actions.element.style.justifyContent = 'flex-end';
 		this.actions.element.classList.add('dialog-action-area');
 		layout.packStart(this.content, true, true);
+		// GTK's content vbox owns the action area as well. Preserve the public
+		// content packing API while routing its border-width to the outer vbox.
+		this.content.connect('notify::border-width',()=>{layout.setBorderWidth(this.content.getBorderWidth());this.content.element.style.padding='0';});
 		layout.packEnd(this.actions, false, true);
 		super.add(layout);
+		this.insetObserver=new ResizeObserver(()=>syncDialogInset(this.element));
+		this.insetObserver.observe(this.element);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.insetThemeChanged);
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
 			if (key.key === 'Escape') { this.response(-6); key.preventDefault(); }
@@ -112,6 +135,11 @@ export class GtkDialog extends GtkWindow {
 		this.buttons.get(this.getProperty<number>('default-response'))?.grabFocus();
 	}
 	override close(): void { this.response(-4); super.close(); }
+	protected override propertyChanged(name:string,value:unknown):void{
+		super.propertyChanged(name,value);
+		if(name==='decorated'&&this.getChild())syncDialogInset(this.element);
+	}
+	override dispose():void{this.insetObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.insetThemeChanged);super.dispose();}
 	override destroy(): void {
 		super.destroy();
 		if (this.previousFocus?.isConnected) this.previousFocus.focus({preventScroll: true});

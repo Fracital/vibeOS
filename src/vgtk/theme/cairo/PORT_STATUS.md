@@ -1,0 +1,100 @@
+# Cairo and pixman TypeScript port
+
+Pinned cairo 1.18.7 (guest source checkout 07adef44b00a9765e9bdb92c4e6f3772debc83c2),
+pixman 0.44.2 (release sources in cairo/subprojects/pixman-0.44.2).
+Source locations and license selection follow tooling/stage-native.mjs.
+Oracle is the existing guest Cairo/pixman archives, linked separately
+from the production module. No Canvas path drawing or new dependencies.
+
+## Stage 1a: arithmetic primitives
+
+- cairo-fixed-private.h: fixed24.8 conversions and integer parts.
+- cairo-color.c and pixman-solid-fill.c: 16-bit premultiplied colors.
+- pixman-combine32.c/.h: all unified-alpha integer combine32 operators
+  (CLEAR through ADD, MULTIPLY, SCREEN, OVERLAY, DARKEN, LIGHTEN,
+  HARD_LIGHT, DIFFERENCE, EXCLUSION), component-alpha OVER.
+- pixman-inlines.h: wasm32 7-bit bilinear interpolation weights.
+- cairo-primitives-oracle.c and cairo-primitives.test.mjs use the actual
+  guest public APIs. 196652 exact assertions per environment (Node,
+  Chromium 1x and 2x, Firefox 1x and 2x). 983260 checks in total.
+
+Not yet implemented: pixman floating combiners (SATURATE, color dodge,
+color burn, soft light, HSL operators), component-alpha operators other
+than OVER, source-transform/filter selection and clipping, Cairo
+coverage interpolation for SOURCE/CLEAR, scan converters, path/spline
+construction, stroking/dashes, image surface/context integration.
+These are distinct upstream paths, not approximations. Stage 1 is not
+complete; no production backend selection changes, no fallback from a
+claimed JS implementation to WASM. Stage 5 is pending the text decision
+in .handoff/vgtk-text-stack.md.
+
+## Stage 1b: TOR polygon scan conversion
+
+- cairo-polygon.c: single/multiple box edge clipping, integer intersection
+  arithmetic, preserve original line and restrict top/bottom, vertical
+  closure edges preserve winding.
+- cairo-tor-scan-converter.c: 256x15 grid, signed quotient/remainder
+  DDA, analytical full-row edge area, subrow spans when an edge
+  starts/ends or crosses, winding/even-odd, A8 coverage. JS Maps replace
+  C cell-pool allocation and per-row output replaces repeated-row spans.
+- 128 deterministic polygon fixtures (concave, crossing, nested,
+  offsurface, random), two rules, five TOR antialias modes (DEFAULT,
+  GRAY, SUBPIXEL, GOOD, BEST), DPR 1 and 2. Direct public guest Cairo A8
+  fill oracle: 1280 masks per cell, 2211840/8847360 pixels at 1x/2x,
+  all exact in Node, Chromium, Firefox. 33177600 exact pixel comparisons.
+- Initial offsurface fixture exposed the need for Cairo's edge clipper
+  (expected alpha 222, unclipped converter 213). Corrected by porting
+  upstream clipping, not changing coverage rounding.
+
+Still open: FAST uses the distinct TOR22 converter and NONE the mono
+converter; rectangle/box compositor dispatch and curve decomposition,
+stroke, operators and complete image-context/adapter remain open.
+
+## Stage 1c: NONE and FAST scan conversion
+
+- cairo-mono-scan-converter.c: pixel-center samples, half-down fixed
+  conversion, winding spans and native one-pixel-gap coalescing.
+- cairo-tor22-scan-converter.c: independent 4x4 grid, floor-quantized
+  edges and TOR22 coverage conversion (not downsampled TOR).
+- Same 128 polygon fixtures, two fill rules, two antialias modes, 512
+  masks per cell. Node, Chromium and Firefox at DPR 1 and 2: 884736 and
+  3538944 pixels per DPR respectively, 13271040 exact pixel comparisons.
+- All seven public antialias modes now have independently tested polygon
+  coverage implementations. Box dispatch and stroke/path conversion
+  remain open. No production selection change.
+
+## Stage 1d: fixed paths, curves and arcs
+
+- cairo-path-fixed.c: deferred moves, degenerate lines, collinear slope
+  comparisons, implicit close/move and path interpretation.
+- cairo-spline.c: fixed midpoint de Casteljau, native squared tolerance,
+  emitted coordinates and tangents; flattening retains C command order.
+- cairo-arc.c: native tolerance-driven cubic segmentation and angle
+  normalization; default context point conversion and affine matrices.
+- Public Cairo copy_path and copy_path_flat oracle: 160 paths, three
+  tolerances, two copy modes, device scale 1 and 2, Node and four browser
+  cells. 5760 exact paths and 861072 exact command/coordinate words.
+- Fill edge generation closes open subpaths. Full path raster dispatch,
+  clip-dependent curve optimization, rectangle boxes, strokes and image
+  compositing are not yet complete. Production selection unchanged.
+
+## Stage 1e: fill coverage dispatch
+
+- cairo-path-fill.c box extraction and the rectangular and rectilinear
+  tessellation paths; Cairo's original fixed-area span quantization.
+- Preserve the rectangular tessellator's ordered edge merge, stop queue,
+  continuation and update logic. An initial AA_NONE shared-edge fixture
+  exposed native continuation behavior that differs from ideal winding
+  coverage; the C sweep logic, not a special case, resolves it.
+- No-extra-clip path fill dispatcher: box coverage versus clipped
+  polygon TOR, mono or TOR22 coverage.
+- 128 public Cairo A8 path fixtures, two fill rules and seven AA modes.
+  1792 masks per cell, 10752 masks and 46448640 exact pixel comparisons
+  in Node, Chromium and Firefox at 1x and 2x.
+- Arbitrary clip stack, stroke paths and image compositing still open.
+
+### Stage 1f: pen and dash primitives
+
+- `cairoPen.ts`: Cairo pen vertex generation, matrix major axis and unity-scale checks, fixed slopes, active clockwise/counterclockwise vertex and fan bounds.
+- `cairoStrokeDash.ts`: native dash normalization and phase state, including odd counts, zero-length entries, and reflected or negative offsets.
+- Private guest Cairo oracle compares exact pen and dash outputs across Node, Chromium and Firefox at 1x/2x: 8,982 cases, 2,374,806 exact scalar comparisons. No runtime switch. Stroke outline generation and image compositing remain open.

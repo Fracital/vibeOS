@@ -1,8 +1,11 @@
 // GTK gtk/gtkwidget.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // GDK realization, surfaces and event masks are replaced by DOM nodes and events.
 import { GObject } from '../object';
+import {installMenubarPaint} from '../theme/menubarPaint';
 import type { Allocation } from '../display';
 import type { RequestedSize } from '../sizeRequest';
+import {syncDialogInsets} from './dialogInset';
+import {refreshPangoNaturalSize} from '../theme/paintText';
 import { prepareRequisitionClone, measureHomogeneousBoxes } from './requisition';
 
 export type WidgetProperties = Record<string, unknown>;
@@ -22,6 +25,9 @@ function installStructureStyles(document: Document): void {
 	// while longer models extend the scrollable content.
 	sheet.textContent = `
 		[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }
+		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
+		.g-entry > input[data-vgtk-empty-caret] {caret-color:transparent!important}
+		.g-entry > .vgtk-entry-caret[hidden],.g-entry:not(:has(> input:focus)) > .vgtk-entry-caret,.backdrop .g-entry > .vgtk-entry-caret {display:none!important}
 		.g-scrolledwindow:has(> .g-treeview) { display: flex; flex-direction: column; align-items: stretch; }
 		.g-scrolledwindow > .g-treeview { flex: 1 0 auto; align-self: stretch; }
 		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
@@ -40,6 +46,7 @@ function installStructureStyles(document: Document): void {
 	`;
 	document.head.append(sheet);
 	styledDocuments.add(document);
+	installMenubarPaint(document);
 }
 
 const alignments: Record<string, string> = { fill: 'stretch', start: 'start', end: 'end', center: 'center', baseline: 'baseline' };
@@ -165,6 +172,7 @@ export class GtkWidget extends GObject {
 
 	// explicit size requests use browser intrinsic sizes in the current theme.
 	private measure(axis: 'width' | 'height'): RequestedSize {
+		syncDialogInsets(this.element);refreshPangoNaturalSize(this.element);
 		const clone = this.element.cloneNode(true) as HTMLElement;
 		const root = this.element.parentElement ?? document.body;
 		if (!root) return { minimum: 0, natural: 0 };

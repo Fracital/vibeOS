@@ -7,6 +7,8 @@ import {pangoEllipsizedMinimum} from './fontMetrics';
 import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics} from './textRasterizer';
 
 export interface PangoPaintOptions extends TextLayoutOptions {
+	/** Original Pango markup; semantic DOM text remains available to accessibility. */
+	markupText?:string;
 	description?:string;
 	font?:Partial<TextFontOptions>;
 	// GTK width-chars minimum when measuring without an explicit width.
@@ -17,6 +19,8 @@ export interface PangoPaintOptions extends TextLayoutOptions {
 	// For a single-line renderer, reserve its natural Pango width rather
 	// than the browser's text width. Its existing CSS padding is retained.
 	naturalWidth?:boolean;
+	// GtkLabel requests the actual logical layout height, not inherited CSS line-height.
+	naturalHeight?:boolean;
 }
 // One conversion of the GtkCellRendererText properties is shared by the
 // Xfce icon-view allocator and its paint hook. No DOM width is inferred here.
@@ -98,8 +102,8 @@ function solidBackdrop(node:HTMLElement):TextColor|undefined{
 		return color;
 	}
 }
-function fontOptions(service:GuestPageText,style:CSSStyleDeclaration,override?:string):Partial<TextFontOptions>{
-	const defaults=service.fontOptions();
+function fontOptions(service:GuestPageText,node:HTMLElement,style:CSSStyleDeclaration,override?:string):Partial<TextFontOptions>{
+	const defaults=service.fontOptions(node);
 	if(override)return {description:override,direction:style.direction==='rtl'?1:0};
 	const base=parseFontDescription(defaults.description);
 	const size=parseFloat(style.fontSize),expected=base.absolute?base.size:base.size*defaults.dpi/72;
@@ -116,16 +120,22 @@ function fontOptions(service:GuestPageText,style:CSSStyleDeclaration,override?:s
 // The layout consumer and painter resolve exactly the same guest font
 // options and Pango layout width. Padding is owned by the cell allocator.
 function resolvedFont(service:GuestPageText,options:PangoPaintOptions,node?:HTMLElement):Partial<TextFontOptions>{
-	return {...(node?fontOptions(service,getComputedStyle(node),options.description):options.description?{description:options.description}:{}),...options.font};
+	return {...(node?fontOptions(service,node,getComputedStyle(node),options.description):options.description?{description:options.description}:{}),...options.font};
 }
 // GTK entry requisition consumes the same guest font metrics as text painting.
 export function measurePangoFontWidths(node:HTMLElement){
 	const service=getGuestPageText();if(!service)return;
-	const layout=service.createLayout(resolvedFont(service,{},node));
+	const layout=service.createLayout(resolvedFont(service,{},node),node);
 	try{return layout.fontMetrics();}finally{layout.dispose();}
 }
+// Empty GtkEntry cursor uses the guest Pango single-line logical extent.
+export function measurePangoEntryHeight(node:HTMLElement):number|undefined{
+ const service=getGuestPageText();if(!service)return;
+ const layout=service.createLayout(resolvedFont(service,{},node),node);
+ try{return layout.measure('',{singleParagraph:true,width:-1}).logical.height;}finally{layout.dispose();}
+}
 function layoutOptions(options:PangoPaintOptions):TextLayoutOptions{
-	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,...layout}=options;
+	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,naturalHeight:________,markupText:_______,...layout}=options;
 	return layout;
 }
 function measureLayout(layout:PangoTextLayout,text:string,options:PangoPaintOptions,allocation?:number):TextLayoutMetrics{
@@ -153,7 +163,7 @@ function measureLayout(layout:PangoTextLayout,text:string,options:PangoPaintOpti
 export function measurePangoText(text:string,options:PangoPaintOptions={},node?:HTMLElement):TextLayoutMetrics|undefined{
 	const service=getGuestPageText();
 	if(!service)return;
-	const layout=service.createLayout(resolvedFont(service,options,node));
+	const layout=service.createLayout(resolvedFont(service,options,node),node);
 	try{return measureLayout(layout,text,options);}
 	finally{layout.dispose();}
 }
@@ -209,7 +219,7 @@ class TextPainter{
 	}
 	private paintNode(service:GuestPageText,layouts:Map<string,PangoTextLayout>,node:HTMLElement,entry:Registration):void{
 		if(!node.getClientRects().length)return;
-		const value=node.textContent??'';
+		const value=entry.options.markupText??node.textContent??'';
 		if(!value){restore(node,entry);return;}
 		const style=getComputedStyle(node);
 		const color=cssColor(style.color);
@@ -217,20 +227,17 @@ class TextPainter{
 		// inherit user-select:text from the desktop window content; that
 		// is not GtkLabel:selectable or a selectable GtkCellRendererText.
 		// Interactive markup and rotated text remain native DOM.
-		if(!color||style.textShadow!=='none'||style.transform!=='none'){
-			restore(node,entry);if(node.dataset.vgtkPangoPaint!=='fallback')node.dataset.vgtkPangoPaint='fallback';return;
-		}
 		const options=resolvedFont(service,entry.options,node);
-		const fontKey=JSON.stringify([service.fontOptions(),options]);
+		const fontKey=JSON.stringify([service.fontOptions(node),options]);
 		let layout=layouts.get(fontKey);
-		if(!layout){layout=service.createLayout(options);layouts.set(fontKey,layout);}
-		const {naturalWidth,xalign=0,yalign=0.5}=entry.options;
+		if(!layout){layout=service.createLayout(options,node);layouts.set(fontKey,layout);}
+		const {xalign=0,yalign=0.5}=entry.options;
 		const px=(name:string)=>parseFloat(style.getPropertyValue(name))||0;
 		const horizontal=px('padding-left')+px('padding-right');
 		const vertical=px('padding-top')+px('padding-bottom');
-		if(naturalWidth){
-			const requested=measureLayout(layout,value,{...entry.options,width:-1}).logical.width+'px';
-			if(node.style.width!==requested)node.style.width=requested;
+		applyNaturalSize(node,entry,layout,value);
+		if(!color||style.textShadow!=='none'||style.transform!=='none'){
+			restore(node,entry,true);if(node.dataset.vgtkPangoPaint!=='fallback')node.dataset.vgtkPangoPaint='fallback';return;
 		}
 		// Use the actual allocation. GtkLabel and GtkCellRendererText
 		// both pass a constrained width to Pango when ellipsizing.
@@ -268,11 +275,32 @@ class TextPainter{
 		entry.key=key;
 	}
 }
-function restore(node:HTMLElement,entry:Registration):void{
+function applyNaturalSize(node:HTMLElement,entry:Registration,layout:PangoTextLayout,value:string):void{
+	const {naturalWidth,naturalHeight}=entry.options;
+	if(!naturalWidth&&!naturalHeight)return;
+	const logical=measureLayout(layout,value,{...entry.options,width:-1}).logical;
+	if(naturalWidth&&node.style.width!==logical.width+'px')node.style.width=logical.width+'px';
+	if(naturalHeight&&node.style.height!==logical.height+'px')node.style.height=logical.height+'px';
+}
+// Refresh live registered text before cloning an intrinsic requisition.
+// A styled button can need Pango metrics even when its text-shadow
+// requires a browser paint fallback. Never measure an unregistered clone.
+export function refreshPangoNaturalSize(root:HTMLElement):void{
+	const service=getGuestPageText();if(!service||!root.isConnected)return;
+	for(const node of [root,...root.querySelectorAll<HTMLElement>('[data-vgtk-pango-text]')]){
+		const entry=entries.get(node);if(!entry||(!entry.options.naturalWidth&&!entry.options.naturalHeight))continue;
+		const value=entry.options.markupText??node.textContent??'';if(!value)continue;
+		try{
+			const layout=service.createLayout(resolvedFont(service,entry.options,node),node);
+			try{applyNaturalSize(node,entry,layout,value);}finally{layout.dispose();}
+		}catch{/* Keep semantic DOM requisition if guest metrics are unavailable. */}
+	}
+}
+function restore(node:HTMLElement,entry:Registration,preserveRequisition=false):void{
 	entry.canvas?.remove();entry.canvas=undefined;entry.key=undefined;
-	if(entry.sourceWidth!==undefined&&node.style.width!==entry.sourceWidth)node.style.width=entry.sourceWidth;
+	if(!preserveRequisition&&entry.sourceWidth!==undefined&&node.style.width!==entry.sourceWidth)node.style.width=entry.sourceWidth;
 	if(entry.sourcePosition!==undefined&&node.style.position!==entry.sourcePosition)node.style.position=entry.sourcePosition;
-	if(entry.sourceHeight!==undefined&&node.style.height!==entry.sourceHeight)node.style.height=entry.sourceHeight;
+	if(!preserveRequisition&&entry.sourceHeight!==undefined&&node.style.height!==entry.sourceHeight)node.style.height=entry.sourceHeight;
 	if(entry.sourceUserSelect!==undefined&&node.style.userSelect!==entry.sourceUserSelect)node.style.userSelect=entry.sourceUserSelect;
 	if(node.style.getPropertyValue('-webkit-text-fill-color')!==(entry.sourceTextFill??'')){
 		if(entry.sourceTextFill)node.style.setProperty('-webkit-text-fill-color',entry.sourceTextFill);
