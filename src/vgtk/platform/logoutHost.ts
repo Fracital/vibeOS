@@ -2,6 +2,7 @@
 // suppresses its own shortcuts while leaving normal GTK events alone.
 import type {DisplayHost} from '../display';
 import type {Unsubscribe} from './types';
+import {validateGeometryHints,type GtkWindowGeometryHints} from '../widgets/windowGeometry';
 import {validateRootScreenshot} from '../theme/pixbufPng';
 import type {RootScreenshot,RootWindowProvider} from './rootWindow';
 export type {RootScreenshot,RootWindowProvider} from './rootWindow';
@@ -13,13 +14,14 @@ export interface LogoutKeyboardProvider {
 export interface NativeWindowHints {
 	decorated?:boolean;
 	keepAbove?:boolean;
+	geometryHints?:GtkWindowGeometryHints;
 }
 export async function captureRootBacking(provider:RootWindowProvider):Promise<RootScreenshot|undefined>{
 	const image=await provider.captureRootWindow?.();if(!image)return;
 	validateRootScreenshot(image);return {...image,rgba:new Uint8Array(image.rgba)};
 }
 export function nativeWindowHints(options:NativeWindowHints):NativeWindowHints{
-	return {...(options.decorated!==undefined?{decorated:options.decorated}:{}),...(options.keepAbove!==undefined?{keepAbove:options.keepAbove}:{})};
+	return {...(options.decorated!==undefined?{decorated:options.decorated}:{}),...(options.keepAbove!==undefined?{keepAbove:options.keepAbove}:{}),...(options.geometryHints!==undefined?{geometryHints:validateGeometryHints(options.geometryHints)}:{})};
 }
 export class LogoutKeyboardGrabs {
 	private active?:{owner:string;token:number;release:Unsubscribe};
