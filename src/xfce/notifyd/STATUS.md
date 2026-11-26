@@ -245,3 +245,16 @@ and chromium-bubble.png, firefox-bubble.png. Approved invocation:
   startup; no shared error handling was altered.
 
 No dependencies added, no master push, no deployment.
+
+## Center hint follow-up
+
+Owner descriptor 6428b0b now live-tested in private integration 72a92cc8,
+site 0a220d204f3a49b0. C1 candidate-only capture of all four pages passes
+capture/viewport checks. Client is 675x600 at (237,117), versus baseline
+(0,57) and frozen GTK (147,99). This is consistent with centering the
+requested 550px width before growing to 675px, rather than recentering
+after minimum requisition. Report to the shared frame owner; no local
+allocation or reference-coordinate override. Not an exact parity pass.
+Evidence: integration .parity/notifyd-58cdc75-centered/summary.json.
+See PORT_STATUS.md for the four-cell cold popup and native fallback
+anchor results, including the failed warmed reference restart.
