@@ -635,3 +635,119 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
 - Production change 6a375a1 sent to Lane B. Full initial four-cell
   matrix and final refinement retests are distinct. Detached build
   scratch 1398512 KiB removed, no push or changes to owner worktrees.
+
+### 13:54Z landed-provider and WM decomposition
+- GO mcp-20261126T135531-7738d7: 4 GiB disk, 5 GiB RAM, 15 min,
+  sequential slots, one private dist. Detached c41f9a9 (parent
+  37eb4bd on 9388e75), applied the Lane B eeddaf3 net merge of
+  1beca48 and 1beca48..1bb1892. Reused read-only copied stage from
+  integration-native 4b2edc8; six staged kernel JS modules match
+  c41f9a9 source byte for byte. proc-kernel.mjs SHA256
+  f6cd0668c3820bd77d750a79548602688430b2d32bef8b0b8562c4acba5091be.
+  No appfinder, dsh-readline, port-terminal or other private held
+  provider overlay. Restaged Dusk once, built full Astro for each
+  successive stage, DOM tsc passed.
+- Stage A c41f9a9; stage B adds 044a486; stage C adds 79e7971.
+  Resolved only types.ts independent interface conflict in private
+  tree: keep setAppId(appId, identity?) and setSize(width,height,
+  options?: {initial?: boolean}). No changes to owner branches.
+  All 16 settled screenshots (A/B/C/ref, four each), real native
+  terminal, echo parity-ready, trusted frame click, document and
+  client focus, no running animations, two identical consecutive
+  crops. Firefox viewport reapplied after focus; asserted exact PNG
+  sizes 1280x800 / 2560x1600. Terminal crop 813x513 / 1626x1026.
+- Raw RGBA differences vs frozen ref-aefc3ef, no masks. Master values
+  from prior 12:55Z matrix, same short fixture. No claim that the
+  independent live clock or dock state is constant across captures.
+  | Cell | master crop | A crop | B crop | C crop | A removed | B removed | C removed |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | C1 | 24681 | 24681 | 24681 | 3476 | 0 | 0 | 21205 |
+  | C2 | 94835 | 94835 | 94835 | 11789 | 0 | 0 | 83046 |
+  | F1 | 24648 | 24648 | 24648 | 3476 | 0 | 0 | 21172 |
+  | F2 | 94838 | 94838 | 94838 | 11789 | 0 | 0 | 83049 |
+
+  | Cell | A viewport | B viewport | C viewport | prompt | dock | clock |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | C1 | 470685 | 498832 | 31670 | 3476 | 28062 | 132 |
+  | C2 | 1988309 | 1988555 | 123414 | 11789 | 111217 | 408 |
+  | F1 | 470713 | 470798 | 3610 | 3476 | 0 | 134 |
+  | F2 | 1877083 | 1877326 | 12197 | 11789 | 0 | 408 |
+
+  A/B x0 y27 vs ref x234 y144; C exact x234 y144 in all four
+  cells. c41f9a9 and 044a486 do not change this legacy short-output
+  fixture's crop, not evidence their font/lstat/geometry fixes are
+  ineffective elsewhere. 044a486 focused winsize tests 5/5 pass.
+  XFWM removes 86-88% of master's terminal differences.
+- Owner split, exhaustive raw pixel accounting in C:
+  * dsh-readline/coordinator: deliberate colored U+2B22 user@vibeos
+    prompt vs frozen dsh$. Actual first/last ink rows 2112/1364 at
+    1x and 6963/4826 at 2x. Output, translated echo and cursor, and
+    outside-ink regions all zero in every cell. Do not alter approved
+    prompt or mask pixels to claim a pass.
+  * XFWM / terminal / vgtk-render: geometry, frame, actual output and
+    translated echo/cursor exact in this fixture. No pixel work
+    remains for coreutils. Not a claim about other VTE/native GTK
+    cells.
+  * panel: Chrome ref dock hidden, candidate visible; screenshot
+    inspected, differences x458 y719 364x81 at 1x and x917 y1439
+    726x161 at 2x. Firefox matching visible/hidden dock state has
+    zero residual pixels outside prompt and clock; no fallback-icon
+    mismatch here (prior appfinder private overlay not included).
+    Clock 132/408/134/408, region x1147 y14 w25 h8 at 1x,
+    x2295 y28 w48 h16 at 2x. All counted, never masked.
+  * raw frozen exact gate remains 0/4 because of prompt and live
+    panel state. No synthetic focus or comparator compensation.
+- Integration compatibility: newer c41f9a9 shell resolves via
+  vibe.commands.resolve with caller cwd/PATH. Existing legacy
+  patchUserlandShellResolver called __vibeHostCommand without its
+  now-required context. Bare factor 42 pre-fix F2 still returned
+  correct output and status0 through shell/shebang fallback. The
+  owned delta restores registered direct launch routing, not a claim
+  bare factor previously failed: modern helper passes actual name,
+  context and PATH override, extends only the authoritative null
+  result for actual registered launchers selected on the caller
+  PATH, leaves existing results/errors and unrelated executables
+  intact. Legacy master path remains supported and flags-off source
+  unchanged. Tests 1173 passed, 0 failed, 2 optional skips.
+- Owned fixes 2476961 and 462d2ae: modern resolver also bypasses the
+  stale shell command hash for a selected registered name when a
+  caller PATH override is present. Actual PATH=/tmp:/bin factor
+  runs the unrelated local script, not the registered launcher.
+  Tested C1/F2, including /tmp/factor, /bin/factor, /usr/bin/factor,
+  factor 99, numfmt, and invalid-option status 1.
+- Direct authenticated native PTY probes isolated a second owned
+  fault: script's detached async launcher exited 0 before its
+  nested child completed, causing a premature PTY hangup and
+  SIGHUP. The Dusk registered worker now reserves its main promise
+  through provider completion; legacy Node shebang route is not
+  changed. Delayed-provider regression test plus actual C1/F2 live
+  probes pass: stty size returns 24 79, nested dsh output arrives,
+  script echo recorded emits and records recorded CRLF with status
+  0, script -e exit 7 returns raw wait status 1792, actual log
+  footer COMMAND_EXIT_CODE=7. Kernel events prove child exit before
+  parent exit, no premature SIGHUP. COREUTILS_LANDED=1 smoke mode
+  asserts output, statuses, recording files and process ordering.
+- Remaining functional owners: typed shell stty/script need the
+  dsh-readline foreground dispatch seam (3c1a4744 not in requested
+  stack); direct PTY launches now work. free fails closed with
+  status 1, "Unable to create meminfo structure", because native
+  proc meminfo is unavailable (native-port-plan provider). nice=0,
+  sysctl kernel.hostname, df -P /home/user and uptime -p pass live.
+  No fake memory or PTY data.
+- Final full stack plus both owned fixes, recaptured all four cells:
+  | Cell | terminal | dock | clock | viewport |
+  | --- | ---: | ---: | ---: | ---: |
+  | C1 | 3476 | 0 | 131 | 3607 |
+  | C2 | 11789 | 111217 | 409 | 123415 |
+  | F1 | 3476 | 0 | 87 | 3563 |
+  | F2 | 11789 | 0 | 409 | 12198 |
+
+  Same exact frame geometry and output/echo/cursor accounting as C.
+  C1 dock matched on recapture; C2 still differs in visibility.
+  These are live panel state changes, not attributed to coreutils.
+  All counts unmasked; exact frozen RGBA remains 0/4. No owned pixel
+  residual. Final userland tests 1174 passed, 0 failed, 2 optional
+  skips; DOM tsc, Astro builds and 5/5 winsize tests passed. No new
+  full flags-off matrix this turn; legacy/default-off invariant
+  covered by regression tests and the prior baseline matrix.
+- Private stage/capture scratch: 732876 KiB removed after verification.
