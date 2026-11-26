@@ -427,35 +427,14 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			);
 		},
 		stat: (pid, caller) => {
-			const record = manager.getProcessRecord(pid)!;
-			const ticks = Math.floor((record.startTime - bootTime) / 10);
-			const fields = [
-				pid,
-				'(' + processName(pid) + ')',
-				state(pid, caller),
-				record.ppid,
-				record.pgid,
-				record.pgid,
-				0,
-				-1,
-				0,
-				0,
-				0,
-				0,
-				0,
-				0,
-				0,
-				0,
-				0,
-				20,
-				0,
-				1,
-				0,
-				ticks,
-				0,
-				0,
-			];
-			return fields.join(' ') + '\n';
+			const record = manager.getProcessRecord(pid)! as ReturnType<ProcessManager['getProcessRecord']> & {
+				nice?:number;threadCount?:number;userMicros?:number;systemMicros?:number;childUserMicros?:number;childSystemMicros?:number;
+			};
+			const ticks=Math.max(0,Math.floor((record!.startTime-bootTime)/10)),nice=record!.nice??0;
+			const clock=(us?:number)=>Math.floor((us??0)/10000);
+			return [pid,'('+processName(pid)+')',state(pid,caller),record!.ppid,record!.pgid,record!.pgid,
+				0,-1,0,0,0,0,0,clock(record!.userMicros),clock(record!.systemMicros),
+				clock(record!.childUserMicros),clock(record!.childSystemMicros),20+nice,nice,record!.threadCount??0,0,ticks,0,0].join(' ')+'\n';
 		},
 		status: (pid, caller) => {
 			const record = manager.getProcessRecord(pid)!;

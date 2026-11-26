@@ -625,3 +625,39 @@ export class Pty {
 		}
 	}
 }
+
+// Nice controls access to the cooperative kernel service queue, not the
+// browser scheduler. Default priority takes the fast path when uncontended.
+export class NiceScheduler {
+	constructor(schedule = run=>setTimeout(run,0)) {
+		this.schedule=schedule;
+		this.queues=new Map();
+		this.clock=0;
+		this.pending=false;
+	}
+	run(pid,nice,action) {
+		if(!this.pending && nice===0 && !this.queues.size)return action();
+		let queue=this.queues.get(pid);
+		if(!queue){queue={finish:this.clock,items:[]};this.queues.set(pid,queue);}
+		const finish=Math.max(queue.finish,this.clock)+Math.pow(1.25,nice);
+		queue.finish=finish;
+		queue.items.push({finish,action});
+		if(!this.pending){this.pending=true;this.schedule(()=>this.drain());}
+	}
+	drain() {
+		let best=null,finish=Infinity;
+		for(const [pid,q] of this.queues) {
+			const f=q.items[0].finish;
+			if(f<finish){finish=f;best=pid;}
+		}
+		if(best===null){this.pending=false;return;}
+		const q=this.queues.get(best),item=q.items.shift();
+		this.clock=finish;
+		if(!q.items.length)this.queues.delete(best);
+		try{item.action();}
+		finally{
+			if(this.queues.size)this.schedule(()=>this.drain());
+			else this.pending=false;
+		}
+	}
+}

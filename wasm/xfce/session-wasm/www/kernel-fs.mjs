@@ -28,7 +28,7 @@
 // values, Linux mode bits and open flags.
 
 const ENOENT = 44, EEXIST = 20, ENOTDIR = 54, EISDIR = 31, ENOTEMPTY = 55, EINVAL = 28, EBADF = 8,
-	EXDEV = 75, ENAMETOOLONG = 37, EFBIG = 22, ENOSPC = 51, EPERM = 63, ELOOP = 32, EROFS = 69;
+	EIO = 29, EOPNOTSUPP = 58, EXDEV = 75, ENAMETOOLONG = 37, EFBIG = 22, ENOSPC = 51, EPERM = 63, ELOOP = 32, EROFS = 69;
 const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
 const O_ACCMODE = 3, O_RDONLY = 0, O_WRONLY = 1, O_APPEND = 0o2000;
 const nameMax = 255;
@@ -40,14 +40,14 @@ export const OP = {
 	RENAME: 9, READDIR: 10, OPEN: 11, CLOSE: 12, READ: 13, WRITE: 14, SEEK: 15, HSTAT: 16,
 	HSETATTR: 17, ADOPT: 18,
 	// answered by kernel-proc.mjs for every tree (the browser's storage)
-	STATFS: 19
+	STATFS: 19, IOCTL: 20, FSYNC: 21, FALLOCATE: 22
 };
 
 class FsError extends Error {
 	constructor(errno) {
 		super(`errno ${errno}`);
 		this.errno = errno;
-		this.code = ({44:"ENOENT",20:"EEXIST",54:"ENOTDIR",31:"EISDIR",55:"ENOTEMPTY",28:"EINVAL",8:"EBADF",75:"EXDEV",37:"ENAMETOOLONG",22:"EFBIG",51:"ENOSPC",63:"EPERM",32:"ELOOP",69:"EROFS"})[errno];
+		this.code = ({44:"ENOENT",20:"EEXIST",54:"ENOTDIR",31:"EISDIR",55:"ENOTEMPTY",28:"EINVAL",8:"EBADF",29:"EIO",58:"EOPNOTSUPP",75:"EXDEV",37:"ENAMETOOLONG",22:"EFBIG",51:"ENOSPC",63:"EPERM",32:"ELOOP",69:"EROFS"})[errno];
 	}
 }
 
@@ -434,7 +434,7 @@ export class KernelFs {
 	// IndexedDB transaction has committed
 	async flush() {
 		if(!this.persistent)return;
-		if(this.flushing)await this.flushing;
+		while(this.flushing)await this.flushing;
 		if(this.dirty.size === 0 && this.removed.size === 0)return;
 		const dirty = [...this.dirty];
 		const removed = [...this.removed];
@@ -679,6 +679,33 @@ export class KernelFs {
 			if(args.size != null && (handle.flags & O_ACCMODE) === O_RDONLY)fail(EINVAL);
 			this.setAttrs(node, args);
 			return json(this.attr(node));
+		}
+		case OP.FSYNC: {
+			const [, node] = this.handleOf(a, pid);
+			// /tmp is memory-only. For the persistent home, acknowledge only
+			// after all writes already accepted by the kernel have committed.
+			if(!node.persist || !this.persistent)return { value: 0 };
+			return this.flush().then(()=>({ value: 0 }), (err)=>{
+				this.log(`kernel-fs: FAIL fsync: ${err && err.message ? err.message : err}`);
+				return { value: -EIO };
+			});
+		}
+		case OP.FALLOCATE: {
+			const [handle, node] = this.handleOf(a, pid);
+			if(!isFile(node.mode) || args.mode !== 0)fail(EOPNOTSUPP);
+			if((handle.flags & O_ACCMODE) === O_RDONLY)fail(EBADF);
+			const {offset,length} = args;
+			const end = offset + length;
+			if(!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || !Number.isSafeInteger(end) || offset < 0 || length <= 0)fail(EINVAL);
+			// Reserve the extension against the standalone kernel's real
+			// quota, without moving the open description's offset or
+			// overwriting already allocated bytes. resize zero-fills growth.
+			if(end > node.size) {
+				this.resize(node,end);
+				node.mtime = node.ctime = this.now();
+				this.changed(node);
+			}
+			return { value: 0 };
 		}
 		case OP.ADOPT: {
 			const [handle, node] = this.handleOf(a, pid);

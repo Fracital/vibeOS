@@ -110,7 +110,7 @@ async function testDom(cdp, name) {
 	scenarios.push({
 		entry: 'Proxied DuckDuckGo webview',
 		...await readWindows(),
-		status: await cdp.evaluate('document.querySelector(".vo-web-app-status")?.textContent ?? null'),
+		status: await cdp.evaluate('document.querySelector(".vibe-browser-error-page:not([hidden])")?.textContent ?? null'),
 	});
 	await shot('webview');
 	await closeWindows();

@@ -1,4 +1,6 @@
-import { bindBlockLease, blockSnapshot, type BlockDevice } from './nativeBlock';
+import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
+import {launchPreferredApplication} from './nativeLaunchRouting';
+import { bindBlockLease, blockSnapshot, installSessionBlockRegistry, sessionSystemBusContext, type BlockDevice, type SessionBlockRegistry, type SessionSystemBusProviders } from './nativeBlock';
 import { cancelPythonProcess } from './pythonStream';
 import { clearProcessSignals, dispatchProcessSignal } from './processSignalDisposition';
 import { envInvocation, type GuestExec } from './guestExec';
@@ -75,6 +77,7 @@ interface NativeInit {
 	cwd: string;
 	fds: NativeFd[];
 	foreground?: boolean;
+	nice?: number;
 }
 interface NativeProc {
 	pid: number;
@@ -83,17 +86,21 @@ interface NativeProc {
 	exited: boolean;
 	host?: boolean;
 	hostPath?: string;
+	nice?: number;
 }
 interface NativeReply {
 	value: number;
 	bytes: Uint8Array | null;
+}
+interface ExitAccounting {
+	userMicros?:number; systemMicros?:number; childUserMicros?:number; childSystemMicros?:number; childUserUnknown?:boolean;
 }
 interface NativeKernel {
 	hostCall(
 		proc: NativeProc,
 		msg: { op: number; a?: number; b?: number; c?: number; bytes?: Uint8Array | null }
 	): Promise<NativeReply>;
-	hostExit(proc: NativeProc, code: number, signal?: number): void;
+	hostExit(proc: NativeProc, code: number, signal?: number, accounting?:ExitAccounting): void;
 	output(proc: NativeProc, fd: number, text: string): void;
 }
 interface DuskHandle {
@@ -135,6 +142,7 @@ interface NativeAppTree {
 export interface VibeosNativeHost {
 	bindBlockLease(pid:number,device:BlockDevice):()=>Promise<void>;
 	blockSnapshot: typeof blockSnapshot;
+	systemBusContext():ReturnType<typeof sessionSystemBusContext>;
 	attachSession(options: { log: (line: string) => void; skel: NativeSkel; home: string }): Promise<NativeFsServer>;
 	commands(): string[];
 	commandRuntimes(): Record<string, ProcessRuntime>;
@@ -147,10 +155,11 @@ export interface VibeosNativeHost {
 	allocPid(): number;
 	kernelStarted(kernel: NativeKernel): void;
 	// the vibeOS kernel's processes, for the session's /proc (kernel-proc.mjs)
-	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number; runtime: ProcessRuntime; state?: string }>;
+	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number; runtime: ProcessRuntime; state?: string; nice: number; threadCount?:number; userMicros?:number; systemMicros?:number; childUserMicros?:number; childSystemMicros?:number }>;
 	// a signal to one of those processes (kill () in the session of a pid
 	// that /proc lists, xfce4-taskmanager's End and Kill); false if none
 	signal(pid: number, signal: number): boolean;
+	setNice(pid:number,nice:number):boolean;
 }
 
 const encoder = /* @__PURE__ */ new TextEncoder();
@@ -174,15 +183,18 @@ const counterOf = (kernel: VibeKernel): { nextPid: number } => kernel.manager as
 // a Dusk spawn that gives the new process PID, a pid this counter handed to
 // the native kernel: Dusk numbers a process synchronously, before its spawn
 // () first awaits, so the counter is set around that call alone
-const spawnWithPid = (kernel: VibeKernel, pid: number, spawn: () => Promise<DuskHandle>): Promise<DuskHandle> => {
+const spawnWithPid = (kernel: VibeKernel, pid: number, spawn: () => Promise<DuskHandle>, nice = 0): Promise<DuskHandle> => {
 	const counter = counterOf(kernel);
 	const saved = counter.nextPid;
 	if (pid <= 0 || pid >= saved || kernel.manager.getProcessRecord(pid)) return spawn();
 	counter.nextPid = pid;
+	const reservations=(kernel.manager as unknown as {spawnNice:Map<number,number>}).spawnNice;
+	reservations.set(pid,nice);
 	try {
 		return spawn();
 	} finally {
 		counter.nextPid = Math.max(saved, counter.nextPid);
+		reservations.delete(pid);
 	}
 };
 
@@ -379,7 +391,10 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		clearProcessSignals(manager,bridge.duskPid || proc.pid);
 		bridge.releaseTransport?.();
 		bridges.delete(proc);
-		if (!bridge.nativeEnded) nativeKernel?.hostExit(proc, code & 0xff);
+		const exits=(manager as unknown as {exitedAccounting?:Map<number,ExitAccounting>}).exitedAccounting;
+		const accounting=exits?.get(bridge.duskPid);
+		exits?.delete(bridge.duskPid);
+		if (!bridge.nativeEnded) nativeKernel?.hostExit(proc, code & 0xff,0,accounting);
 	};
 
 	if (terminal?.id != null && init.foreground) {
@@ -432,7 +447,7 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 				}
 			};
 			try{
-				const child=await spawnWithPid(kernel,proc.pid,()=>manager.spawn(command,args,{cwd,env,_parentPid:proc.ppid,_vibeForeground:{tty,stdin,stdout:sink(1),stderr:sink(2)}} as never) as unknown as Promise<DuskHandle>);
+				const child=await spawnWithPid(kernel,proc.pid,()=>manager.spawn(command,args,{cwd,env,_parentPid:proc.ppid,_vibeForeground:{tty,stdin,stdout:sink(1),stderr:sink(2)}} as never) as unknown as Promise<DuskHandle>,proc.nice ?? init.nice ?? 0);
 				bridge.duskPid=child.pid;
 				if(bridge.nativeEnded)child.kill();
 				if(child.pid!==proc.pid)throw Error('foreground Dusk PID mismatch');
@@ -443,7 +458,7 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		installDirectTty(manager);
 		directTtys.set(proc.pid,{proc,init});
 		try {
-			const child=await spawnWithPid(kernel,proc.pid,()=>manager.spawn(command,args,{cwd,env,_parentPid:proc.ppid} as never) as unknown as Promise<DuskHandle>);
+			const child=await spawnWithPid(kernel,proc.pid,()=>manager.spawn(command,args,{cwd,env,_parentPid:proc.ppid} as never) as unknown as Promise<DuskHandle>,proc.nice ?? init.nice ?? 0);
 			bridge.duskPid=child.pid;
 			if(bridge.nativeEnded)child.kill();
 			if(child.pid!==proc.pid)throw Error('foreground Dusk PID mismatch');
@@ -458,7 +473,7 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		const size = await winsize(proc, id);
 		await makeRaw(proc, id);
 		const child = await spawnWithPid(kernel, proc.pid, () =>
-			manager.spawn(command, args, { cwd, env, pty: size, _parentPid: proc.ppid } as never) as unknown as Promise<DuskHandle>
+			manager.spawn(command, args, { cwd, env, pty: size, _parentPid: proc.ppid } as never) as unknown as Promise<DuskHandle>,proc.nice ?? init.nice ?? 0
 		);
 		bridge.duskPid = child.pid;
 		if (child.pid !== proc.pid) log('native-host: ' + name + ' is pid ' + proc.pid + ' in the session and ' + child.pid + ' in the vibeOS kernel');
@@ -486,6 +501,15 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		const transport = new TerminalPtyPort({
 			write: bytes => master.masterWrite(bytes),
 			resize: dims => master.resize(dims.columns,dims.rows),
+			getWinsize: nativeKernelFeaturesWanted() ? async () => {
+				const reply = await hostCall(proc, { op: K.IOCTL, a: id, b: TIOCGWINSZ, c: 0 });
+				if (reply.value < 0 || !reply.bytes || reply.bytes.length < 4)
+					throw Error('terminal winsize ioctl failed: '+reply.value);
+				const view = new DataView(reply.bytes.buffer, reply.bytes.byteOffset, reply.bytes.byteLength);
+				const rows = view.getUint16(0,true), columns = view.getUint16(2,true);
+				if (!rows || !columns) throw Error('terminal winsize is unallocated');
+				return {rows,columns,pixelWidth:reply.bytes.length>=8?view.getUint16(4,true):0,pixelHeight:reply.bytes.length>=8?view.getUint16(6,true):0};
+			} : undefined,
 			output,
 			error: error => log('terminal transport: '+errorText(error)),
 		}, {columns:size.cols,rows:size.rows,pixelWidth:size.pixelWidth,pixelHeight:size.pixelHeight});
@@ -497,7 +521,8 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 			for (;;) {
 				const reply = await hostCall(proc, { op: K.READ, a: id, b: 65536, c: 0 });
 				if (reply.value > 0 && reply.bytes) {
-					transport.write(reply.bytes.slice(0, reply.value));
+					if (nativeKernelFeaturesWanted()) await transport.writeFromOuter(reply.bytes.slice(0, reply.value));
+					else transport.write(reply.bytes.slice(0, reply.value));
 					continue;
 				}
 				if (reply.value === -EINTR) continue;
@@ -522,7 +547,7 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 	}
 
 	const child = await spawnWithPid(kernel, proc.pid, () =>
-		manager.spawn(command, args, { cwd, env, _parentPid: proc.ppid } as never) as unknown as Promise<DuskHandle>
+		manager.spawn(command, args, { cwd, env, _parentPid: proc.ppid } as never) as unknown as Promise<DuskHandle>,proc.nice ?? init.nice ?? 0
 	);
 	bridge.duskPid = child.pid;
 	if (bridge.nativeEnded) child.kill();
@@ -565,10 +590,14 @@ const kernelHost: VibeosNativeHost['kernelHost'] = {
 		const bridge = bridges.get(proc);
 		if (!bridge || !vibe || bridge.duskEnded) return;
 		const kernel = vibe;
-		if(dispatchProcessSignal(kernel.manager,bridge.duskPid || proc.pid,signal))return;
+		if(signal!==18 && dispatchProcessSignal(kernel.manager,bridge.duskPid || proc.pid,signal))return;
 		if(bridge.streamSignals){for(const listener of bridge.streamSignals){try{listener(signal);}catch(error){log(errorText(error));}}}
 		if (signal === SIGWINCH && bridge.pty && bridge.master) {
 			const master = bridge.master;
+			if(nativeKernelFeaturesWanted() && bridge.transport){
+				void bridge.transport.refreshWinsize().catch(error=>log('terminal winsize: '+errorText(error)));
+				return;
+			}
 			void winsize(proc, bridge.pty).then(({cols,rows,pixelWidth,pixelHeight}) => {
 				if (bridge.transport) bridge.transport.resize({columns:cols,rows,pixelWidth,pixelHeight});
 				else master.resize(cols,rows);
@@ -725,7 +754,7 @@ const openCommand = (kernel: VibeKernel, name: string) => async ({ args, cwd }: 
 		try {
 			const session = await startNativeSession();
 			const dir = under(directory, NATIVE_HOME) || under(directory, NATIVE_TMP) ? directory : NATIVE_HOME;
-			session.spawn(argv, { cwd: dir, nativeOnly: true });
+			await launchPreferredApplication(session,argv,dir);
 			return null;
 		} catch (error) {
 			return name + ': ' + argv[0] + ': ' + errorText(error) + '\n';
@@ -788,7 +817,7 @@ let commandsInstalled: Promise<void> | null = null;
 export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 	commandsInstalled ??= (async () => {
 		vibe = kernel;
-		setForegroundLauncher((callerPid, command, args, options, onStart) => {
+		if (nativeKernelFeaturesWanted()) setForegroundLauncher((callerPid, command, args, options, onStart) => {
 			const port = terminalPort(callerPid), session = runningNativeSession();
 			if (!port || !session || !kernel.manager.getProcessRecord(callerPid)) return undefined;
 			const name = command.split('/').pop() || command;
@@ -801,11 +830,7 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			const registered = manager.hasBinary(command);
 			const kind = native ? 'native' : registered ? 'host' : session.programKind(command);
 			if (!kind) return undefined;
-			// Streaming host binaries receive the same foreground fd transport.
-			// Non-streaming callbacks have no live I/O contract.
-			if (kind === 'host') {
-				if (manager.hostBinaries.has(target) && !manager.streamingHostBinaries.has(target)) return undefined;
-			}
+			if (kind === 'host' && manager.hostBinaries.has(target) && !manager.streamingHostBinaries.has(target)) return undefined;
 			const cwd=options.cwd ?? KERNEL_HOME;
 			return port.run(session.pty.spawn.bind(session.pty), [command,...args], {
 				executable:native?name:kind==='host'&&registered?'vibeos-host':command, callerPid, cwd,
@@ -846,7 +871,18 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 				if(!Number.isSafeInteger(target)||target<=0||!Number.isInteger(sig)||sig<0||sig>64)throw Error('EINVAL: kill');
 				return session.killAcknowledged(target,sig);
 			});
-			funcs['vibe.proc.setpriority']=(_m,send)=>send({error:'ENOSYS: setpriority'});
+			funcs['vibe.proc.setpriority']=(m,send)=>reply(send,async()=>{
+				const session=await startNativeSession();
+				const result=await session.setPriority(Number(m['pid']??0),Number(m['nice']),pid,Number(m['which']??0));
+				if(result<0)throw Error(({2:'EACCES',28:'EINVAL',71:'ESRCH',63:'EPERM',52:'ENOSYS'} as Record<number,string>)[-result]??'EIO');
+				return result;
+			});
+			funcs['vibe.proc.getpriority']=(m,send)=>reply(send,async()=>{
+				const session=await startNativeSession();
+				const result=await session.getPriority(Number(m['pid']??0),pid,Number(m['which']??0));
+				if(result<0)throw Error(({28:'EINVAL',71:'ESRCH'} as Record<number,string>)[-result]??'EIO');
+				return result-20;
+			});
 		});
 		for (const name of Object.keys(table)) {
 			if (notCommands.has(name) || !/^[a-z0-9][a-z0-9._+-]*$/i.test(name)) continue;
@@ -899,14 +935,30 @@ export const nativeSessionEnded = (): void => {
 	files = null;
 };
 
+// Both block commands and the system bus use the owner's singleton. The
+// modules are optional until their owner lands; a partial installation is
+// an integration error, never a replacement with a second registry.
+const registryModules=import.meta.glob('../userland/block-devices/sessionRegistry.ts') as Record<string,()=>Promise<{sessionBlockRegistry:SessionBlockRegistry}>>;
+const providerModules=import.meta.glob('../userland/block-devices/blockProviders.ts') as Record<string,()=>Promise<{createBlockProviders(registry:SessionBlockRegistry):SessionSystemBusProviders}>>;
+let blockRegistryInstall:Promise<void>|undefined;
+const installProductionBlockRegistry=()=>blockRegistryInstall??=(async()=>{
+	const registry=Object.values(registryModules)[0],providers=Object.values(providerModules)[0];
+	if(!registry&&!providers)return;
+	if(!registry||!providers)throw Error('Incomplete session block device provider');
+	const [{sessionBlockRegistry},{createBlockProviders}]=await Promise.all([registry(),providers()]);
+	installSessionBlockRegistry(sessionBlockRegistry,createBlockProviders(sessionBlockRegistry));
+})();
+
 let installed = false;
 export const installNativeHost = (): void => {
 	if (installed) return;
 	installed = true;
 	const host: VibeosNativeHost = {
 		blockSnapshot,
+		systemBusContext:()=>nativeKernelFeaturesWanted()&&files?sessionSystemBusContext(()=>files?.drain?.()??Promise.resolve()):undefined,
 		bindBlockLease:(pid,device)=>{const release=bindBlockLease(pid,device);return async()=>{await files?.drain?.();release();};},
 		attachSession: async (options) => {
+			if(nativeKernelFeaturesWanted())await installProductionBlockRegistry();
 			const kernel = await getKernel();
 			vibe = kernel;
 			await installNativeCommands(kernel);
@@ -933,11 +985,11 @@ export const installNativeHost = (): void => {
 			nativeKernel = kernel;
 		},
 		processes: () =>
-			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime, runtime: p.runtime, state:vibe!.jobs.state(p.pid) })) : [],
+			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime, runtime: p.runtime, state:vibe!.jobs.state(p.pid), nice:p.nice,threadCount:p.threadCount,userMicros:p.userMicros,systemMicros:p.systemMicros,childUserMicros:p.childUserMicros,childSystemMicros:p.childSystemMicros })) : [],
+		setNice:(pid,nice)=>vibe?.jobs.setNice(pid,nice)??false,
 		signal: (pid, signal) => {
 			if (!vibe || !vibe.processes().some((p) => p.pid === pid)) return false;
 			if (signal === 0) return true;
-			if(dispatchProcessSignal(vibe.manager,pid,signal))return true;
 			const name = signalName(signal);
 			if (!name) return false;
 			try {

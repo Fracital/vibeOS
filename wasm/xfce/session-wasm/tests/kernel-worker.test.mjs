@@ -32,6 +32,7 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 		return wrapper;
 	};
 	let pid=100;
+	let pick;
 	const facade=await startKernelWorker({
 		programs:{test:{script:'test.js',factory:'Test'},gui:{script:'test.js',factory:'Test',display:true},host:{host:true,runtimes:{host:'wasm'}}},
 		log:text=>logs.push(text),
@@ -47,7 +48,12 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 		host:{spawn(proc,init){hostProcs.push({proc,init});},signal(){},reaped(){}},
 		allocPid:()=>++pid,
 		pthreadUrl:'pthread-port.js'
-	},{workerFactory,spawnDisplay(name,init,relay){
+	},{workerFactory,shellApi:()=>({pickWindow(signal){
+		return new Promise(resolve=>{
+			pick={signal,resolve};
+			signal.addEventListener('abort',()=>resolve(0),{once:true});
+		});
+	}}),spawnDisplay(name,init,relay){
 		const p=fake();
 		p.onmessage=({data})=>{if(data.type==='exit')p.terminate();else relay(data);};
 		p.postMessage(init,[init.kernelPort]);
@@ -68,12 +74,32 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 		const task=await facade.registerPageProcess({argv:['xfce4-taskmanager'],path:'/usr/bin/xfce4-taskmanager',runtime:'js'},{onExit:(code,signal)=>exited.push([code,signal])});
 		assert.ok(task > 100);
 		assert.equal(facade.procs.get(task).runtime,'js');
+		const picked=facade.pickWindow(task);
+		await until(()=>pick);
+		pick.resolve(task);
+		assert.equal(await picked,task);
+		pick=undefined;
+		const cancel=new AbortController();
+		const pending=facade.pickWindow(task,cancel.signal);
+		await until(()=>pick);
+		cancel.abort();
+		assert.equal(await pending,0);
+		assert.equal(pick.signal.aborted,true);
+		pick=undefined;
+		assert.equal(await facade.setPriority(task,5,task),0);
+		assert.equal(await facade.getPriority(task,task),25);
+		assert.equal(await facade.setPriority(task,0,task),-2);
+		assert.equal(facade.procs.get(task).nice,5);
 		assert.match(await read('/proc/self/status',task),/^VibeosRuntime:\tjs$/m);
 		assert.equal(await read('/proc/'+task+'/comm'),'xfce4-taskmanag\n');
 		assert.equal(await read('/proc/'+task+'/cmdline'),'xfce4-taskmanager\0');
 		assert.match(await read('/proc/'+task+'/stat'),/^\d+ \(xfce4-taskmanag\)/);
 		assert.equal(await facade.readProc('readlink','/proc/'+task+'/exe'),'/usr/bin/xfce4-taskmanager');
 		assert.match(await read('/proc/88/status'),/^VibeosRuntime:\tjs$/m);
+		assert.equal(await facade.setPageProcessSignalDisposition(task,13,'ignore'),0);
+		assert.equal(await facade.killAcknowledged(task,13),0);
+		assert.equal(await facade.writePageProcess(task,1,new TextEncoder().encode('boot stream\n')),12);
+		await until(()=>logs.includes('xfce4-taskmanager['+task+']: boot stream'));
 		assert.equal(await facade.killAcknowledged(task,15),0);
 		assert.equal(await facade.exited(task),15);
 		assert.deepEqual(exited,[[0,15]]);

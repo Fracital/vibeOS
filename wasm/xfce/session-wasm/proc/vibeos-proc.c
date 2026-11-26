@@ -668,9 +668,16 @@ vibeos_proc_available(const char *path, const char *field)
 
 int __wrap_setpriority(int which,id_t who,int priority)
 {
-	(void)which;(void)who;(void)priority;
-	errno=ENOSYS;
-	return -1;
+	int r=vibeos_k_call(VIBEOS_K_SETPRIORITY,vibeos_proc_as(),which,who,priority,NULL,0,NULL,0,NULL,0);
+	if(r<0){errno=-r;return -1;}
+	return 0;
+}
+
+int __wrap_getpriority(int which,id_t who)
+{
+	int r=vibeos_k_call(VIBEOS_K_GETPRIORITY,vibeos_proc_as(),which,who,0,NULL,0,NULL,0,NULL,0);
+	if(r<0){errno=-r;return -1;}
+	return r-20;
 }
 
 void
@@ -803,6 +810,7 @@ __syscall_wait4 (pid_t pid, int *wstatus, int options, struct rusage *rusage)
 					*wstatus = children[i].status;
 				children[i].state = 0;
 				pthread_mutex_unlock (&lock);
+				vibeos_k_post(VIBEOS_K_WAITED,vibeos_proc_as(),found,0,0);
 				return found;
 			}
 		}

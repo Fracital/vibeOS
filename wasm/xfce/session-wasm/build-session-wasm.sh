@@ -204,7 +204,7 @@ www="$out/www"
 # the libc entry points the kernel's C side wraps (vibeos-kfd.c,
 # vibeos-proc.c), and its JS library: every process links them
 # (docs/VIBEOS_SESSION.md)
-kfd_wraps=(-Wl,--wrap=_exit -Wl,--wrap=_Exit -Wl,--wrap=quick_exit -Wl,--wrap=setpriority -Wl,--wrap=fsync -Wl,--wrap=fdatasync -Wl,--wrap=fallocate -Wl,--wrap=posix_fallocate -Wl,--wrap=ioctl -Wl,--wrap=fcntl -Wl,--wrap=dup -Wl,--wrap=dup2 -Wl,--wrap=dup3
+kfd_wraps=(-Wl,--wrap=_exit -Wl,--wrap=_Exit -Wl,--wrap=quick_exit -Wl,--wrap=setpriority -Wl,--wrap=getpriority -Wl,--wrap=fsync -Wl,--wrap=fdatasync -Wl,--wrap=fallocate -Wl,--wrap=posix_fallocate -Wl,--wrap=ioctl -Wl,--wrap=fcntl -Wl,--wrap=dup -Wl,--wrap=dup2 -Wl,--wrap=dup3
 	-Wl,--wrap=close -Wl,--wrap=open -Wl,--wrap=chdir -Wl,--wrap=__sigaction -Wl,--wrap=sigaction -Wl,--wrap=__ptsname_r -Wl,--wrap=ptsname_r
 	--js-library "$here/proc/vibeos-kfd.js")
 # common link flags of every process (one module per Web Worker)

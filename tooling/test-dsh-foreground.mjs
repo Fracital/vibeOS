@@ -13,6 +13,7 @@ const transport=compile('terminalPty');
 const {TerminalPtyPort,setForegroundLauncher,registerTerminalPort,terminalPort}=await import(transport);
 const {installJobControl}=await import(compile('jobControl',{
  './terminalPty':transport,
+ '../../wasm/xfce/session-wasm/www/kernel-tty.mjs':new URL('../wasm/xfce/session-wasm/www/kernel-tty.mjs',import.meta.url).href,
  './processSignalDisposition':compile('processSignalDisposition'),
  './shellCompletion':url('export const completeShell=()=>{}'),
  './guestVfs':url('export const extendGuestIpc=(manager,fn)=>manager.install=fn')

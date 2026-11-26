@@ -47,7 +47,7 @@
 // Everything sent to a process goes into its inbox ring (frames below),
 // because a worker that sleeps in main () never runs its own event loop.
 // The page itself can hold endpoints as pid 0 (openpt (), pipe ()).
-import { E, SIG, KIND, Pipe, Pty, IOC, POLL, encodeTermios, decodeTermios } from './kernel-tty.mjs';
+import { E, SIG, KIND, Pipe, Pty, IOC, POLL, encodeTermios, decodeTermios, NiceScheduler } from './kernel-tty.mjs';
 import { KernelFs, OP as FS } from './kernel-fs.mjs';
 import { ProcFs } from './kernel-proc.mjs';
 
@@ -66,7 +66,7 @@ const SIGKILL = 9;
 const K = {
 	READ: 1, WRITE: 2, IOCTL: 3, OPENPT: 4, OPENPTS: 5, PIPE: 6, SETSID: 7, SETPGID: 8, GETPGID: 9,
 	GETSID: 10, VFORK: 11, EXEC: 12, CLOSE: 13, VEXIT: 14, KILL: 15, SIGDISP: 16, OPENTTY: 17, FS: 18,
-	UNAME: 19, PICK_WINDOW: 20, PROC_AVAILABLE: 21
+	UNAME: 19, PICK_WINDOW: 20, PROC_AVAILABLE: 21, SETPRIORITY: 22, GETPRIORITY: 23, WAITED: 24
 };
 const O_NOCTTY = 0o400;
 const O_NONBLOCK = 0o4000;
@@ -162,6 +162,57 @@ export function mergeNativeAppTree(root,tree) {
 	return {buffer,index,byPath:files};
 }
 
+// Page-owned grant contexts. The authenticated PID comes from the
+// kernel's process record, never a message from a guest. Only the system
+// relay gets a grant key; ordinary session traffic keeps its direct port.
+// The bus owner provides ADOPT/hold-based leases and consumes one-use tokens.
+export function createKernelDbusFdBroker(fs,router,loadGrants=async()=>(await import('./dbus-fd-grants.mjs')).createGuestFdGrants) {
+	const entries=new Map();
+	let next=0,closed=false;
+	const entry=(pid,key)=>{
+		const value=entries.get(key);
+		if(!value||value.pid!==pid)throw Error('Unknown system D-Bus grant connection');
+		return value;
+	};
+	return {
+		async open(pid) {
+			if(closed)throw Error('System D-Bus grant broker closed');
+			if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid system D-Bus sender');
+			const create=await loadGrants();
+			if(closed)throw Error('System D-Bus grant broker closed');
+			const grants=create(fs,pid);
+			let port;
+			try {
+				port=router?.connect?.('system',{guestIdentity:grants.identity});
+				if(!port)throw Error('System D-Bus unavailable');
+				const key=++next;entries.set(key,{pid,grants});
+				return {port,key};
+			} catch(error){grants.close();port?.close();throw error;}
+		},
+		async mint(pid,key,handles){return entry(pid,key).grants.mint(handles);},
+		discard(pid,key,tokens){
+			const value=entries.get(key);
+			if(value?.pid!==pid)return;
+			for(const token of tokens){try{value.grants.identity.claimGrant(token).release();}catch{/* consumed/expired */}}
+		},
+		close(pid,key){
+			const value=entries.get(key);
+			if(value?.pid!==pid)return;
+			entries.delete(key);value.grants.close();
+		},
+		closeAll(){
+			closed=true;for(const value of entries.values())value.grants.close();entries.clear();
+		}
+	};
+}
+
+// A dedicated process worker can wait while the kernel and page asynchronously
+// retain descriptors. The acknowledgement is success only after the frame is
+// queued. The COMMITTING state prevents a timeout from racing the send.
+const FD_PENDING=0,FD_COMMITTING=1,FD_SENT=2,FD_FAILED=-1;
+const fdAck=(state,value)=>{Atomics.store(state,0,value);Atomics.notify(state,0);};
+const failFdAck=state=>{if(Atomics.compareExchange(state,0,FD_PENDING,FD_FAILED)===FD_PENDING)Atomics.notify(state,0);};
+
 export class ProcKernel {
 	// programs: { name: { script, factory, display, entry } }, log (line) => void;
 	// entry: the program's name in a module that holds several programs
@@ -192,7 +243,7 @@ export class ProcKernel {
 	// workerFactory: the page's worker broker when this kernel itself runs
 	// in a Worker. shellApi: the page's native-shell service, looked up on
 	// demand so the desktop need not have installed it during construction.
-	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {}, workerFactory = (url, options)=>new Worker(url, options), shellApi = ()=>globalThis.window?.parent?.vibeosNativeShell }) {
+	constructor({ programs, log, dbusRouter = null, systemBusFds=false, dbusFdBroker=null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {}, workerFactory = (url, options)=>new Worker(url, options), shellApi = ()=>globalThis.window?.parent?.vibeosNativeShell }) {
 		this.programs = programs;
 		this.log = log;
 		this.rootfs = rootfs;
@@ -206,10 +257,13 @@ export class ProcKernel {
 		this.uname = { sysname: 'vibeOS', nodename: 'vibeos', release: '0.1.0', version: '#1 Browser Worker Userspace', machine: 'wasm32', ...(system.uname || {}) };
 		this.procfs = new ProcFs(this, { ...system, uname: this.uname });
 		this.hostSignal = typeof system.hostSignal === 'function' ? system.hostSignal : null;
+		this.hostSetNice = system.hostSetNice || null;
+		this.scheduler = new NiceScheduler();
 		this.host = host;
 		this.allocPid = allocPid;
 		this.listeners = new Set();
 		this.dbusRouter = dbusRouter;
+		this.dbusFdBroker=dbusFdBroker??(systemBusFds?createKernelDbusFdBroker(fs,dbusRouter):null);
 		this.display = display;
 		this.workerUrl = workerUrl;
 		this.workerFactory = workerFactory;
@@ -276,6 +330,39 @@ export class ProcKernel {
 	procAvailable(path,field,caller=0) {return this.procfs.procAvailable(path,field,caller);}
 	readProc(op,path,caller=0) {return this.procfs.readPage(op,path,caller);}
 
+	// All ordinary processes in this guest run as uid 1000. Linux allows
+	// an unprivileged owner to lower its scheduling priority, not raise it.
+	priorityTargets(who,caller,which) {
+		if(![0,1,2].includes(which)||!Number.isSafeInteger(who)||who<0)return -E.EINVAL;
+		const list=this.procfs.processes(),self=list.get(caller);
+		if(caller!==0&&!self)return -E.ESRCH;
+		if(which===0){const p=list.get(who||caller);return p?[p]:-E.ESRCH;}
+		if(which===1){const group=who||self?.pgid;if(!group)return -E.ESRCH;const matches=[...list.values()].filter(p=>p.pgid===group);return matches.length?matches:-E.ESRCH;}
+		if(who!==0&&who!==1000)return -E.ESRCH;
+		return list.size?[...list.values()]:-E.ESRCH;
+	}
+	setPriority(who,nice,caller=0,which=0) {
+		if(!Number.isSafeInteger(nice))return -E.EINVAL;
+		nice=Math.min(19,Math.max(-20,nice));
+		const targets=this.priorityTargets(who,caller,which);
+		if(typeof targets==='number')return targets;
+		if(targets.some(p=>nice<(p.nice??0)))return -E.EACCES;
+		for(const info of targets){
+			if(info.proc){
+				info.proc.nice=nice;
+				if(info.proc.host)this.hostSetNice?.(info.pid,nice);
+			}else if(info.pageRecord)info.pageRecord.nice=nice;
+			else if(!this.hostSetNice?.(info.pid,nice))return -E.ESRCH;
+			this.event('priority',{pid:info.pid,nice});
+		}
+		return 0;
+	}
+	// Nonnegative transport encoding avoids colliding with negative errno.
+	getPriority(who,caller=0,which=0) {
+		const targets=this.priorityTargets(who,caller,which);
+		return typeof targets==='number'?targets:Math.min(...targets.map(p=>p.nice??0))+20;
+	}
+
 	newPid() {
 		return this.allocPid ? this.allocPid() : this.nextPid++;
 	}
@@ -289,8 +376,10 @@ export class ProcKernel {
 			exited: false,
 			stopRequested:false, stopped:false, stoppedCalls:[], stoppedReplies:[],
 			signaled: 0,
+			nice: 0, systemMicros: 0, childUserMicros: 0, childSystemMicros: 0, cpuOffset: 0,
 			dbus: new Map(),
 			dbusDirect: new Set(),
+			dbusFds: new Map(),
 			broadway: null,
 			holds: new Set(),
 			disp: new Int8Array(65),
@@ -351,7 +440,7 @@ export class ProcKernel {
 	// fixedPid: the pid a new process gets (a pid the host kernel gave a
 	// process of its own that this one becomes, so both kernels name it
 	// alike); hostPpid: the parent it reports, a process of the host kernel.
-	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null, onOutput = null, fixedPid = 0, hostPpid = 0, foreground = false, jobGroup = false }) {
+	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null, onOutput = null, fixedPid = 0, hostPpid = 0, foreground = false, jobGroup = false, desktopId = undefined }) {
 		const found = this.programFor(programName, path, envp);
 		if(!found) {
 			this.event('spawn-failed', { name: programName || path, ppid });
@@ -384,12 +473,20 @@ export class ProcKernel {
 				sid: ppid && !jobGroup ? parent.sid : pid,
 				ctty: ppid && !jobGroup ? parent.ctty : null,
 				onOutput,
-				hostPpid
+				hostPpid, nice: parent.nice ?? ((fixedPid||hostPpid) ? this.procfs.processes().get(fixedPid||hostPpid)?.nice : 0) ?? 0
 			});
 			this.procs.set(pid, proc);
 		}
 		proc.argv = args;
 		proc.path = commandPath;
+		// Explicit launch metadata wins. GIO publishes its exact desktop file
+		// path when launching through a native launcher.
+		const launched=(envp||[]).find(value=>value.startsWith('GIO_LAUNCHED_DESKTOP_FILE='))?.slice('GIO_LAUNCHED_DESKTOP_FILE='.length);
+		const normalizeId=id=>typeof id==='string' && id && !/[/\\\u0000-\u001f\u007f]/.test(id) && id!=='.desktop' ? (id.endsWith('.desktop')?id:id+'.desktop') : undefined;
+		const gioId=launched && launched!==parent.launchDesktopFile ? launched.match(/^\/(?:usr(?:\/local)?\/share|home\/[^/]+\/\.local\/share(?:\/vibeos)?)\/applications\/([^/]+\.desktop)$/)?.[1] : undefined;
+		proc.launchDesktopFile=launched;
+		proc.desktopId=normalizeId(desktopId) ?? normalizeId(gioId);
+		proc.program=program.host ? commandPath : programKey;
 		proc.runtime = runtime;
 		proc.host = false;
 		// a vfork () child that execs keeps the time it started
@@ -436,7 +533,9 @@ export class ProcKernel {
 		if(program.entry && !cli)env.VIBEOS_PROGRAM = program.entry;
 		this.event('spawn', { pid, ppid, name, argv: proc.argv, pgid: proc.pgid, sid: proc.sid, runtime });
 		this.log(`kernel: spawn ${name} pid ${pid} (parent ${ppid}) argv ${JSON.stringify(proc.argv)}`);
+		const image=Symbol();proc.workerImage=image;
 		const onMessage = (msg)=>{
+			if(this.dbusFdBroker&&(proc.workerImage!==image||proc.exited))return;
 			try {
 				this.onMessage(proc, msg);
 			} catch (err) {
@@ -450,7 +549,7 @@ export class ProcKernel {
 			// getppid () of a command the host kernel runs is its shell
 			ppid: ppid || proc.hostPpid || 0,
 			pgid: proc.pgid,
-			sid: proc.sid,
+			sid: proc.sid, nice: proc.nice,
 			argv: proc.argv,
 			env,
 			cwd: cwd || env.HOME || '/',
@@ -461,6 +560,7 @@ export class ProcKernel {
 			fds: initFds,
 			sigign: sigign.filter((s)=>s > 0),
 			pthreadUrl: this.pthreadUrl,
+			systemBusFds:!!this.dbusFdBroker,
 			foreground
 		};
 		if(cli)return this.spawnCli(proc,init);
@@ -489,17 +589,46 @@ export class ProcKernel {
 
 	// Page/JS service instances have actual kernel PIDs and wait status.
 	// Their controller owns the implementation, not a second process table.
-	registerPageProcess({argv, runtime = 'js', fixedPid = 0, path = null}, callbacks = {}) {
+	registerPageProcess({argv, runtime = 'js', fixedPid = 0, path = null, desktopId = undefined}, callbacks = {}) {
 		if(!Array.isArray(argv) || !argv.length || !argv[0] || !['js','wasm'].includes(runtime))
 			throw new Error('invalid page process');
 		const pid = fixedPid || this.newPid();
 		if(this.procs.has(pid))throw new Error('page process PID already used');
 		const name = String(argv[0]).split('/').pop();
 		const proc = this.newProc({pid, ppid:0, pgid:pid, sid:pid, name, argv:argv.map(String),
-			path:path || null, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks});
+			path:path || null, program:path || argv[0], desktopId, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks, stdoutFd:-1, stderrFd:-1, pageLines:new Map()});
 		this.procs.set(pid, proc);
 		this.event('spawn', {pid,ppid:0,pgid:pid,sid:pid,name,argv:proc.argv,runtime});
 		return pid;
+	}
+
+	// A boot controller has the same page stdout/stderr sinks as a
+	// top-level wasm process. Keep byte decoding per descriptor and flush
+	// the final partial line on reap, not through a fabricated CLI PID.
+	writePageProcess(pid,fd,bytes) {
+		const proc=this.procs.get(pid);
+		if(!proc?.pageManaged||proc.exited)return -E.ESRCH;
+		// The page shell and iframe kernel can have different JS realms.
+		// Validate the actual view kind, then snapshot into this realm.
+		if((fd!==1&&fd!==2)||!ArrayBuffer.isView(bytes)||Object.prototype.toString.call(bytes)!=='[object Uint8Array]')return -E.EINVAL;
+		const owned=new Uint8Array(bytes);
+		this.pageProcessOutput(proc,fd,owned);
+		return owned.length;
+	}
+	pageProcessOutput(proc,fd,bytes,final=false) {
+		let line=proc.pageLines.get(fd);
+		if(!line){line={decoder:new TextDecoder(),pending:''};proc.pageLines.set(fd,line);}
+		line.pending+=line.decoder.decode(bytes,{stream:!final});
+		const parts=line.pending.split('\n');line.pending=parts.pop();
+		for(const text of parts)this.output(proc,fd,text);
+		if(final&&line.pending){this.output(proc,fd,line.pending);line.pending='';}
+	}
+	setPageProcessSignalDisposition(pid,signal,disposition) {
+		const proc=this.procs.get(pid);
+		if(!proc?.pageManaged||proc.exited)return -E.ESRCH;
+		const disp=['default','ignore'].indexOf(disposition);
+		if(!Number.isInteger(signal)||signal<1||signal>64||disp<0||([9,19].includes(signal)&&disp!==0))return -E.EINVAL;
+		proc.disp[signal]=disp;return 0;
 	}
 
 	unregisterPageProcess(pid, code = 0, signal = 0) {
@@ -828,8 +957,11 @@ export class ProcKernel {
 	}
 
 	// the host process PROC ended with exit CODE or by SIGNAL
-	hostExit(proc, code, signal = 0) {
-		if(proc && !proc.exited)this.reap(proc, code, signal);
+	hostExit(proc, code, signal = 0, accounting) {
+		if(proc && !proc.exited){
+			proc.hostFinal=accounting;
+			this.reap(proc, code, signal);
+		}
 	}
 
 	// what the kernel sends a host process: replies and signals
@@ -952,6 +1084,7 @@ export class ProcKernel {
 			if(proc.host)return 0;
 		}
 		if(proc.pageManaged) {
+			if(sig!==SIGKILL&&proc.disp[sig]===1)return 0;
 			if(sig === SIGKILL || terminate.has(sig) || core.has(sig))this.reap(proc,0,sig);
 			else proc.pageCallbacks?.onSignal?.(sig);
 			return 0;
@@ -1321,6 +1454,16 @@ export class ProcKernel {
 
 	kcall(proc, msg) {
 		if(proc.exited)return;
+		this.scheduler.run(proc.pid,proc.nice??0,()=>{
+			if(proc.exited)return;
+			const start=performance.now();
+			try{this.kcallNow(proc,msg);}
+			finally{proc.systemMicros=(proc.systemMicros??0)+(performance.now()-start)*1000;}
+		});
+	}
+
+	kcallNow(proc, msg) {
+		if(proc.exited)return;
 		if(proc.stopRequested && msg.op!=='cancel'){
 			proc.stopped=true;
 			proc.stoppedCalls.push(msg);
@@ -1448,7 +1591,7 @@ export class ProcKernel {
 			const pid = this.newPid();
 			const child = this.newProc({
 				pid, ppid: proc.pid, name: `${proc.name} (vfork)`, detached: false, stdoutFd: -1, stderrFd: -1,
-				pgid: proc.pgid, sid: proc.sid, ctty: proc.ctty, placeholder: true, argv: []
+				pgid: proc.pgid, sid: proc.sid, ctty: proc.ctty, placeholder: true, argv: [], nice:proc.nice, started:Date.now()
 			});
 			child.disp = Int8Array.from(proc.disp);
 			this.procs.set(pid, child);
@@ -1512,6 +1655,19 @@ export class ProcKernel {
 			});
 			return;
 		}
+		case K.SETPRIORITY:
+			return reply(this.setPriority(msg.b,msg.c,who.pid,msg.a));
+		case K.GETPRIORITY:
+			return reply(this.getPriority(msg.b,who.pid,msg.a));
+		case K.WAITED: {
+			const child=this.procs.get(msg.a);
+			if(!child||!child.exited||child.ppid!==who.pid||child.waitAccounted)return reply(-E.ESRCH);
+			child.waitAccounted=true;
+			who.childUserUnknown ||= child.finalUserMicros==null || !!child.childUserUnknown;
+			who.childUserMicros+=(child.finalUserMicros??0)+(child.childUserMicros??0);
+			who.childSystemMicros+=(child.systemMicros??0)+(child.childSystemMicros??0);
+			return reply(0);
+		}
 		case K.PROC_AVAILABLE: {
 			try {
 				const [path,field]=new TextDecoder().decode(msg.bytes).split('\0');
@@ -1555,7 +1711,11 @@ export class ProcKernel {
 	// execve () of a running process: the same pid, a new program
 	execSelf(proc, image) {
 		const old = proc.worker;
+		proc.cpuOffset=this.procfs.cpuOf(proc);
+		proc.cpu=null;proc.heapMax=0;
 		this.closeCli(proc);
+		this.closeSystemDbusAll(proc);
+		proc.workerImage=null;
 		if(proc.retry)clearTimeout(proc.retry);
 		proc.inbox = null;
 		proc.queue = [];
@@ -1673,7 +1833,12 @@ export class ProcKernel {
 			proc.threads.set(msg.id, thread);
 			break;
 		}
+		case 'pthread-active':
+			if(!proc.livePthreads)proc.livePthreads=new Set();
+			if(msg.active)proc.livePthreads.add(msg.id);else proc.livePthreads.delete(msg.id);
+			break;
 		case 'pthread-terminate': {
+			proc.livePthreads?.delete(msg.id);
 			const thread = proc.threads?.get(msg.id);
 			if(thread) {
 				thread.terminate();
@@ -1714,12 +1879,16 @@ export class ProcKernel {
 			this.dbusConnect(proc, msg);
 			break;
 		case 'dbus-output': {
-			const port = proc.dbus.get(msg.id);
+			const port = proc.dbusFds.get(msg.id)?.port ?? proc.dbus.get(msg.id);
 			// the bus side takes raw stream bytes as ArrayBuffers
 			if(port)port.postMessage(msg.bytes.buffer, [msg.bytes.buffer]);
 			break;
 		}
+		case 'dbus-output-with-fds':
+			void this.dbusOutputWithFds(proc,msg);
+			break;
 		case 'dbus-eof': {
+			if(proc.dbusFds.has(msg.id)){this.closeSystemDbus(proc,msg.id);break;}
 			const port = proc.dbus.get(msg.id);
 			if(port)port.postMessage('eof');
 			break;
@@ -1865,7 +2034,80 @@ export class ProcKernel {
 	// worker, so the connection's bytes never pass through this page. A bus
 	// on this page keeps the relay: the worker posts dbus-output, and the
 	// bytes for the process come back through its inbox.
+	connectSystemDbus(proc,msg) {
+		const worker=proc.worker,broker=this.dbusFdBroker;
+		if(!worker||proc.exited||!Number.isSafeInteger(msg.id)||proc.dbusFds.has(msg.id)||proc.dbus.has(msg.id))return;
+		const entry={worker,fd:msg.fd,port:null,key:null};
+		proc.dbusFds.set(msg.id,entry);
+		const live=()=>!proc.exited&&proc.worker===worker&&proc.dbusFds.get(msg.id)===entry;
+		void broker.open(proc.pid).then(({port,key})=>{
+			if(!live()){
+				port.postMessage('eof');port.close();
+				return broker.close(proc.pid,key);
+			}
+			entry.port=port;entry.key=key;
+			port.onmessage=({data})=>{
+				if(!live())return;
+				if(data==='eof'){
+					this.frame(proc,FRAME_CLOSE,msg.fd,0);
+					this.closeSystemDbus(proc,msg.id,false);
+				}else if(data instanceof ArrayBuffer)this.frame(proc,FRAME_DATA,msg.fd,0,new Uint8Array(data));
+				else {this.frame(proc,FRAME_CLOSE,msg.fd,0);this.closeSystemDbus(proc,msg.id);}
+			};
+			worker.postMessage({type:'dbus-relay',id:msg.id});
+		}).catch(error=>{
+			if(!live())return;
+			this.log('kernel: FAIL system D-Bus connection: '+error.message);
+			this.closeSystemDbus(proc,msg.id);
+			worker.postMessage({type:'dbus-relay',id:msg.id});
+			this.frame(proc,FRAME_CLOSE,msg.fd,0);
+		});
+	}
+
+	closeSystemDbus(proc,id,sendEof=true) {
+		const entry=proc.dbusFds.get(id);
+		if(!entry)return;
+		proc.dbusFds.delete(id);
+		if(entry.port){
+			try{if(sendEof)entry.port.postMessage('eof');}catch{/* port already closed */}finally{entry.port.close();}
+		}
+		if(entry.key!==null)Promise.resolve(this.dbusFdBroker.close(proc.pid,entry.key)).catch(error=>this.log('kernel: FAIL D-Bus grant close: '+error.message));
+	}
+	closeSystemDbusAll(proc){for(const id of proc.dbusFds.keys())this.closeSystemDbus(proc,id);}
+
+	async dbusOutputWithFds(proc,msg) {
+		if(!(msg.ack instanceof SharedArrayBuffer)||msg.ack.byteLength!==4)return;
+		const state=new Int32Array(msg.ack);
+		if(Atomics.load(state,0)!==FD_PENDING)return;
+		const entry=proc.dbusFds.get(msg.id),broker=this.dbusFdBroker;
+		const live=()=>!!entry?.port&&entry.key!==null&&!proc.exited&&proc.worker===entry.worker&&proc.dbusFds.get(msg.id)===entry;
+		if(!broker||!live()||!(msg.bytes instanceof Uint8Array)||!msg.bytes.length||msg.bytes.length>128*1024*1024||
+			!Array.isArray(msg.handles)||!msg.handles.length||msg.handles.length>16||msg.handles.some(h=>!Number.isSafeInteger(h)||h<=0)){
+			failFdAck(state);return;
+		}
+		let grants;
+		try{
+			grants=await broker.mint(proc.pid,entry.key,msg.handles);
+			if(!Array.isArray(grants)||grants.length!==msg.handles.length||new Set(grants).size!==grants.length||grants.some(token=>typeof token!=='string'||!token))throw Error('Invalid retained FD grants');
+			if(!live()||Atomics.compareExchange(state,0,FD_PENDING,FD_COMMITTING)!==FD_PENDING){
+				await broker.discard(proc.pid,entry.key,grants);
+				failFdAck(state);return;
+			}
+			// The frame and ordinary bytes share the same port. The process
+			// cannot close its GUnixFDList or issue the next write before ACK.
+			const bytes=msg.bytes.byteOffset===0&&msg.bytes.byteLength===msg.bytes.buffer.byteLength?msg.bytes:msg.bytes.slice();
+			entry.port.postMessage({bytes:bytes.buffer,grants},[bytes.buffer]);
+			fdAck(state,FD_SENT);
+		}catch(error){
+			if(Atomics.load(state,0)===FD_COMMITTING)fdAck(state,FD_FAILED);
+			else failFdAck(state);
+			if(grants)try{await broker.discard(proc.pid,entry.key,grants);}catch{/* connection already closed */}
+			this.log('kernel: D-Bus FD export rejected: '+error.message);
+		}
+	}
+
 	dbusConnect(proc, msg) {
+		if(msg.bus==='system'&&this.dbusFdBroker){this.connectSystemDbus(proc,msg);return;}
 		if(this.dbusRouter?.openAsync) {
 			const worker = proc.worker;
 			this.dbusRouter.openAsync(msg.bus).then((direct)=>{
@@ -1928,6 +2170,7 @@ export class ProcKernel {
 		if(proc.threads == null)return;
 		proc.threads.forEach((thread)=>thread.terminate());
 		proc.threads = null;
+		proc.livePthreads?.clear();
 	}
 
 	// SIGNAL: the low 7 bits are the signal, 0x80 a core dump
@@ -1937,9 +2180,17 @@ export class ProcKernel {
 		// exit code 128 + signal; report that as the signal, as a kernel would
 		if(!proc.cli && signal === 0 && proc.signaled && code === 128 + proc.signaled)signal = proc.signaled;
 		this.closeCli(proc,signal);
+		if(proc.pageLines){for(const fd of proc.pageLines.keys())this.pageProcessOutput(proc,fd,new Uint8Array(),true);proc.pageLines.clear();}
 		if(this.activePick?.proc===proc)this.activePick.abort.abort();
 		proc.pickRequests?.forEach(abort=>abort.abort());
 		proc.pickRequests?.clear();
+		proc.finalUserMicros=proc.host ? proc.hostFinal?.userMicros : proc.cpu ? this.procfs.cpuOf(proc) : undefined;
+		if(proc.host){
+			proc.systemMicros+=(proc.hostFinal?.systemMicros??0);
+			proc.childUserMicros+=(proc.hostFinal?.childUserMicros??0);
+			proc.childSystemMicros+=(proc.hostFinal?.childSystemMicros??0);
+			proc.childUserUnknown ||= !!proc.hostFinal?.childUserUnknown;
+		}
 		proc.exited = true;
 		proc.stoppedCalls.length=0;proc.stoppedReplies.length=0;
 		proc.status = signal ? signal & 0xff : (code & 0xff) << 8;
@@ -1970,6 +2221,7 @@ export class ProcKernel {
 		}
 
 		// its endpoints, open files and pending requests
+		this.closeSystemDbusAll(proc);
 		[...proc.holds].forEach((id)=>this.release(proc, id));
 		this.fs.releaseAll(proc.pid);
 		this.procfs.releaseAll(proc.pid);

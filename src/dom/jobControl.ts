@@ -1,3 +1,4 @@
+import { NiceScheduler } from '../../wasm/xfce/session-wasm/www/kernel-tty.mjs';
 import { dispatchProcessSignal } from './processSignalDisposition';
 // Signal dispositions and shell job control for Dusk guest processes.
 // Workers cannot be paused or preempted by the browser, so this is an
@@ -53,6 +54,8 @@ const shellPaths = new Set(['/bin/dsh', '/bin/sh', '/bin/jsh', 'dsh', 'sh', 'jsh
 const GRACE_MS = 1000;
 
 interface Record_ {
+	nice?: number;
+	systemMicros?: number;
 	pid: number;
 	ppid: number;
 	pgid: number;
@@ -102,6 +105,7 @@ export interface JobControl {
 	exitCode(pid: number, code: number): number;
 	markInteractive(pid: number): void;
 	state(pid: number): ProcessState;
+	setNice(pid: number, nice: number): boolean;
 	// a process of another kernel behind this pid (a native program started
 	// from dsh, src/dom/nativeHost.ts): signals go to it, not to Dusk
 	setForeign(pid: number, deliver: ((signal: string) => void) | null): void;
@@ -127,6 +131,7 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: GuestVfs): JobControl => {
 	const internals = manager as unknown as Internals;
 	const stopped = new Set<number>();
+	const scheduler = new NiceScheduler();
 	const held = new Map<number, Array<() => void>>();
 	const pendingWhileStopped = new Map<number, string[]>();
 	const killedBy = new Map<number, string>();
@@ -231,7 +236,8 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 			// a nested interactive shell passes ^Z on to its own foreground
 			// job and is not stopped itself, like bash
 			if (child && interactive.has(child.pid)) return routeTerminal(child, signal);
-			for (const record of child ? [child, ...descendants(child.pid)] : []) stop(record);
+			for (const record of child ? [child, ...descendants(child.pid)] : []) deliverOne(record, signal);
+			if (!child || !stopped.has(child.pid)) return;
 			job.state = 'Stopped';
 			foreground.delete(shell.pid);
 			addJob(job);
@@ -257,12 +263,10 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 			return;
 		}
 		if (signal === 'SIGKILL') return terminate(record, signal);
-		if (interactive.has(record.pid) && (signal === 'SIGINT' || signal === 'SIGQUIT' || signal === 'SIGTSTP'))
-			return routeTerminal(record, signal);
-		if (stopSignals.has(signal)) return stop(record);
+		if (signal === 'SIGSTOP') return stop(record);
 		if (signal === 'SIGCONT') {
 			resume(record);
-			if (!isShell(record)) dispatch(record, signal);
+			if (!dispatchProcessSignal(manager, record.pid, SIGNALS[signal]) && !isShell(record)) dispatch(record, signal);
 			return;
 		}
 		if (stopped.has(record.pid)) {
@@ -272,6 +276,12 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 			return;
 		}
 		if (dispatchProcessSignal(manager,record.pid,SIGNALS[signal])) return;
+		if (interactive.has(record.pid) && (signal === 'SIGINT' || signal === 'SIGQUIT' || signal === 'SIGTSTP'))
+			return routeTerminal(record, signal);
+		if (stopSignals.has(signal)) {
+			if (listening.get(record.pid)?.has(signal)) return dispatch(record, signal);
+			return stop(record);
+		}
 		if (isShell(record)) {
 			// Interactive shells ignore SIGTERM, like bash.
 			if (interactive.has(record.pid) && signal === 'SIGTERM') return;
@@ -836,9 +846,23 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 	const gate = (pid: number, table: IpcTable): void => {
 		for (const [name, call] of Object.entries(table)) {
 			table[name] = ((message, send) => {
-				if (!stopped.has(pid)) return call(message, send);
+				const run = () => {
+					const record = internals.processes.get(pid);
+					// buildFuncs can run during spawn, before the record is published.
+					scheduler.run(pid, record?.nice ?? 0, () => {
+						if (record && !alive(record)) return;
+						if (stopped.has(pid)) {
+							const queue = held.get(pid) ?? [];
+							queue.push(run); held.set(pid, queue); return;
+						}
+						const start = performance.now();
+						try { call(message, send); }
+						finally { if (record) record.systemMicros = (record.systemMicros ?? 0) + (performance.now() - start) * 1000; }
+					});
+				};
+				if (!stopped.has(pid)) return run();
 				const queue = held.get(pid) ?? [];
-				queue.push(() => call(message, send));
+				queue.push(run);
 				held.set(pid, queue);
 			}) satisfies IpcFunc;
 		}
@@ -887,6 +911,12 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 			interactive.add(pid);
 		},
 		state: (pid) => (stopped.has(pid) ? 'T' : 'S'),
+		setNice: (pid, nice) => {
+			const record = internals.processes.get(pid);
+			if (!record) return false;
+			record.nice = nice;
+			return true;
+		},
 		setForeign: (pid, target) => {
 			if (target) foreign.set(pid, target);
 			else foreign.delete(pid);

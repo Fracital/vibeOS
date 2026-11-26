@@ -1,5 +1,7 @@
 // Native CLI invocations are owned by the guest kernel, not GUI service handles.
 import type { PlatformServices } from './index';
+import type { NativeViewOptions } from './nativePorts';
+import type { CloneValue, ProgramMessage } from '../shell';
 export interface NativeCliInvocation {
 	readonly pid:number;
 	readonly ppid?:number;
@@ -24,11 +26,19 @@ export interface NativeCliInvocation {
 	onSignal(handler:(signal:number)=>void):()=>void;
 }
 export type NativeCliResult={code:number}|{signal:number};
+// A CLI view belongs to its already-allocated kernel process. The descriptor
+// owns its command completion (including signal handling); user close notifies
+// it once, while explicit close, abort and exit only tear down the view.
+export interface NativeCliViewHost {
+	open(options:NativeViewOptions,receive:(message:ProgramMessage)=>void|Promise<void>,onClose:()=>void|Promise<void>):Promise<void>;
+	send(type:string,payload?:CloneValue):void;
+	close():Promise<void>;
+}
 export interface NativeCliDescriptor {
 	readonly names:readonly string[];
 	// Synchronous, pure predicate evaluated before kernel allocation.
 	matches?(argv:readonly string[]):boolean;
-	run(io:NativeCliInvocation,services:PlatformServices):Promise<NativeCliResult>;
+	run(io:NativeCliInvocation,services:PlatformServices,view?:NativeCliViewHost):Promise<NativeCliResult>;
 }
 export function validateCliResult(result:NativeCliResult):NativeCliResult{
 	if('code' in result&&!('signal' in result)&&Number.isInteger(result.code)&&result.code>=0&&result.code<=255)return {code:result.code};

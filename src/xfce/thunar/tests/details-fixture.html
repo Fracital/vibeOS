@@ -1,0 +1,56 @@
+<!doctype html><meta charset="utf-8"><title>Thunar details diagnostic</title>
+<style>html,body{margin:0}#fixture{width:640px;height:420px;display:flex;flex-direction:column}#fixture>.g-scrolledwindow{flex:1}</style>
+<div id="fixture"></div>
+<script type="module">
+import {ThunarDetailsView} from '/compiled/xfce/thunar/thunar-details-view.view';
+import {ThunarPreferences} from '/compiled/xfce/thunar/thunar-preferences';
+import {ThunarFileCache} from '/compiled/xfce/thunar/thunar-file';
+import {ThunarFolderCache} from '/compiled/xfce/thunar/thunar-folder';
+import {ThunarStandardView} from '/compiled/xfce/thunar/thunar-standard-view';
+const prefData=new Map(),callbacks=new Map();let cbId=0;
+const channel={
+ async getProperty(p){return prefData.get(p)},getCached(p){return prefData.get(p)},
+ async setProperty(p,v){prefData.set(p,v);for(const fn of callbacks.values())fn(channel,p,v)},
+ async resetProperty(p){prefData.delete(p);for(const fn of callbacks.values())fn(channel,p,undefined)},
+ async hasProperty(p){return prefData.has(p)},async prefetch(){},
+ connect(_s,fn){callbacks.set(++cbId,fn);return cbId},disconnect(id){callbacks.delete(id)}
+};
+const fs={
+ async readDir(p){if(p==='/home')return ['Documents','file10.txt','file2.txt','.hidden'];if(p==='/home/Documents')return ['inner'];throw Error('not directory')},
+ async stat(p){return {directory:p==='/home'||p==='/home/Documents',size:1536,mtime:Date.now(),mimeType:p.endsWith('.txt')?'text/plain':undefined}}
+};
+const checks=[],messages=[];
+function check(ok,label){if(!ok)throw Error(label);checks.push(label)}
+const turn=()=>new Promise(resolve=>setTimeout(resolve,25));
+try{
+ const preferences=new ThunarPreferences(channel,{trash:false,metadata:false});await preferences.init();
+ const files=new ThunarFileCache(fs),folders=new ThunarFolderCache(fs,files);
+ const view=new ThunarStandardView({files,folders,preferences,metadata:{async describe(file){return {description:file.isDirectory()?'folder':'plain text document'}},async icon(){}},home:'/home',scale:()=>devicePixelRatio,launch:async uri=>messages.push(['launch',uri]),error:e=>{throw e}});
+ let queue=Promise.resolve();
+ const details=new ThunarDetailsView((type,payload)=>{
+  messages.push([type,payload]);
+  queue=queue.then(async()=>{if(type==='selection')view.setSelectedFiles(payload);if(type==='sort')await view.sort(payload);if(type==='activate')await view.activate(payload);if(type==='column-order')await view.columnModel.saveColumnOrder(payload)});
+ });
+ document.querySelector('#fixture').append(details.scrolledWindow.element);
+ view.connect('state-changed',(_sender,state)=>details.applyState(state));
+ await view.navigate('/home');await turn();
+ const rows=()=>[...document.querySelectorAll('#fixture tbody tr')];
+ check(rows().length===3,'visible files and folders');
+ check(rows()[0].cells[0].textContent==='Documents'&&rows()[1].cells[0].textContent==='file2.txt','directory-first numeric sort');
+ const headers=()=>[...document.querySelectorAll('#fixture thead th')];
+ check(headers().map(e=>e.textContent.replace(/ [\^v]$/,'')).join('|')==='Name|Size|Type|Date Modified','upstream columns');
+ rows()[1].dispatchEvent(new MouseEvent('click',{bubbles:true}));await queue;await turn();
+ check(view.getSelectedFiles()[0]==='file:///home/file2.txt'&&rows()[1].classList.contains('selected'),'row selection worker roundtrip');
+ rows()[2].dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true}));await queue;await turn();
+ check(view.getSelectedFiles().length===2,'multiple selection');
+ headers()[0].click();await queue;await turn();
+ check(rows()[1].cells[0].textContent==='file10.txt'&&view.getSelectedFiles().length===2,'sort header preserves URI selection');
+ rows()[0].dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await queue;await turn();
+ check(view.getCurrentDirectory().path==='/home/Documents'&&rows().length===1,'row activation navigates');
+ await view.back();await turn();
+ check(rows().length===3&&details.getSelectedFiles()[0]==='file:///home/Documents','history restores child selection: '+JSON.stringify({rows:rows().map(r=>r.cells[0].textContent),worker:view.getSelectedFiles(),view:details.getSelectedFiles(),messages}));
+ await preferences.set('last-show-hidden',true);await turn();
+ check(rows().length===4,'live hidden preference');
+ window.fixtureResult={checks,dpr:devicePixelRatio};
+}catch(error){window.fixtureResult={checks,error:String(error.message??error)+"\n"+String(error.stack??error),dpr:devicePixelRatio}}
+</script>

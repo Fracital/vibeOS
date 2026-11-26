@@ -6,6 +6,9 @@ export type PtySpawn = (argv: readonly string[], options: GuestPtyOptions, handl
 export interface TerminalTransport {
 	write(bytes: Uint8Array): void | Promise<void>;
 	resize(size: GuestWinsize): void | Promise<void>;
+	// Read the actual outer PTY before input and foreground handoff; initial GTK allocation
+	// may have been provisional and SIGWINCH may have raced registration.
+	getWinsize?(): Promise<GuestWinsize>;
 	output(bytes: Uint8Array): void | Promise<void>;
 	error(error: unknown): void;
 }
@@ -33,6 +36,10 @@ const isAgain = (error: unknown): boolean =>
 export class TerminalPtyPort {
 	private active?: Foreground;
 	private closed = false;
+	private sizeRevision = 0;
+	private queryRevision = 0;
+	private appliedQuery = 0;
+	private idleResize?: Promise<void>;
 	constructor(private readonly idle: TerminalTransport, private size: GuestWinsize) {}
 	get ownsForeground(): boolean { return !!this.active; }
 	get winsize(): GuestWinsize { return {...this.size}; }
@@ -50,10 +57,56 @@ export class TerminalPtyPort {
 	}
 	resize(size: GuestWinsize): void {
 		if (this.closed) return;
+		this.sizeRevision++;
+		this.applySize(size);
+	}
+
+	private applySize(size:GuestWinsize):void {
 		this.size = {...size};
 		// The shell also needs current geometry when it gets the port back.
-		void Promise.resolve(this.idle.resize(size)).catch(this.idle.error);
+		// Keep the native Dusk master's synchronous resize synchronous. If
+		// an adapter is asynchronous, serialize updates and await the latest
+		// one before sending idle input to its line discipline.
+		const apply = () => this.idle.resize(size);
+		try {
+			const result = this.idleResize ? this.idleResize.then(apply) : apply();
+			if (result) {
+				const settled = Promise.resolve(result).catch(this.idle.error);
+				this.idleResize = settled;
+				void settled.then(() => { if (this.idleResize === settled) this.idleResize = undefined; });
+			}
+		} catch (error) { this.idle.error(error); }
 		if (this.active?.job) this.resizeJob(this.active, size);
+	}
+
+	// A first allocation can happen before the shell owns the controlling
+	// PTY group, so SIGWINCH is not sufficient to seed the editor. Query
+	// before dispatching native input and again before spawning. The
+	// caller serializes outer reads; a newer notification wins.
+	async refreshWinsize(): Promise<void> {
+		if (this.closed) return;
+		if (this.idle.getWinsize) {
+			const revision = this.sizeRevision,query=++this.queryRevision;
+			const current = await this.idle.getWinsize();
+			if (this.closed) return;
+			if (revision === this.sizeRevision && query>this.appliedQuery) {
+				this.appliedQuery=query;
+				if(Object.keys(current).some(key => current[key as keyof GuestWinsize] !== this.size[key as keyof GuestWinsize]))this.applySize(current);
+			}
+		}
+		while (this.idleResize && !this.closed) await this.idleResize;
+	}
+
+	async writeFromOuter(bytes: Uint8Array): Promise<void> {
+		if (!this.active) {
+			try { await this.refreshWinsize(); }
+			catch (error) {
+				// A transient query failure must not strand the read pump.
+				// Retain the last size and deliver the bytes in input order.
+				this.idle.error(error);
+			}
+		}
+		this.write(bytes);
 	}
 
 	private resizeJob(f: Foreground, size: GuestWinsize): void {
@@ -118,6 +171,11 @@ export class TerminalPtyPort {
 		options.signal?.addEventListener('abort', abort, {once:true});
 		try {
 			if (options.signal?.aborted) throw new DOMException('Aborted','AbortError');
+			// Reserve above before awaiting any ioctl, so fast keys cannot reach
+			// the shell. A concurrent resize notification wins over an older
+			// query reply. For HTML, the viewport already supplies geometry.
+			if (this.idle.getWinsize) await this.refreshWinsize();
+			if (this.closed || options.signal?.aborted) throw new DOMException('Aborted','AbortError');
 			const initial = this.winsize;
 			f.job = await spawn(argv, {...options,...initial}, {
 				onData: bytes => {

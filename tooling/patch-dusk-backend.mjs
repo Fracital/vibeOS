@@ -40,10 +40,22 @@ export const patchDuskBackend = (source) => {
 		patched = patched.split(before).join(after);
 	};
 	replace('    __publicField(this, "processes", /* @__PURE__ */ new Map());',
-		'    __publicField(this, "processes", /* @__PURE__ */ new Map());\n    this.binaryRuntimes = new Map();');
+		'    __publicField(this, "processes", /* @__PURE__ */ new Map());\n    this.binaryRuntimes = new Map();\n    this.spawnNice = new Map();\n    this.exitedAccounting = new Map();');
 	replace('  registerBinary(name, jsSource) {',
 		'  runtimeForBinary(name) {\n    return this.binaryRuntimes.get(this.resolveAlias(name, []).cmd) || "js";\n  }\n  setBinaryRuntime(name, runtime) {\n    if (runtime !== "js" && runtime !== "wasm") throw Error("invalid process runtime");\n    this.binaryRuntimes.set(name, runtime);\n  }\n  registerBinary(name, jsSource) {');
-	replace('      execPath: r.execPath,','      execPath: r.execPath,\n      runtime: r.runtime,');
+	replace('  const lengthBuffer = new SharedArrayBuffer(4);', '  const lengthBuffer = new SharedArrayBuffer(4);\n  const accountingBuffer = nativeTransport ? new SharedArrayBuffer(24) : null;\n  const accountingWords = accountingBuffer ? new BigUint64Array(accountingBuffer) : null;\n  let accounted = 0, accountingEnded = false;\n  const accounting = () => {\n    if (!accountingWords) return undefined;\n    if(accountingEnded)return Math.floor(accounted);\n    for(let i=0;i<4;i++){const seq=Atomics.load(accountingWords,0);if(seq&1n)continue;const total=Number(Atomics.load(accountingWords,1)),start=Number(Atomics.load(accountingWords,2));if(seq!==Atomics.load(accountingWords,0))continue;accounted=Math.max(accounted,total+(start?Math.max(0,(performance.timeOrigin+performance.now())*1000-start):0));break;}\n    return Math.floor(accounted);\n  };');
+	replace('worker.postMessage({ lengthBuffer, valueBuffer, pid, ...init }, transfer);','worker.postMessage({ lengthBuffer, valueBuffer, pid, accountingBuffer, ...init }, transfer);');
+	replace('    worker.terminate();\n    exitResolve(exitCode);','    accounting();\n    accountingEnded=true;\n    worker.terminate();\n    exitResolve(exitCode);');
+	replace('    pid,\n    run: (js) => new Promise','    pid, accounting,\n    run: (js) => new Promise');
+	replace('  _emitChildExit(rec, code) {\n    const parent = this.processes.get(rec.ppid);','  _emitChildExit(rec, code) {\n    const parent = this.processes.get(rec.ppid);\n    const own={userMicros:rec.engine?.accounting?.(),systemMicros:rec.systemMicros??0,childUserMicros:rec.childUserMicros??0,childSystemMicros:rec.childSystemMicros??0,childUserUnknown:!!rec.childUserUnknown}; this.exitedAccounting.set(rec.pid,own); if(this.exitedAccounting.size>1024)this.exitedAccounting.delete(this.exitedAccounting.keys().next().value); if(parent){parent.childUserUnknown ||= own.userMicros==null || own.childUserUnknown; parent.childUserMicros=(parent.childUserMicros??0)+(own.userMicros??0)+own.childUserMicros;parent.childSystemMicros=(parent.childSystemMicros??0)+own.systemMicros+own.childSystemMicros; }');
+	replace('      execPath: r.execPath,','      execPath: r.execPath,\n      runtime: r.runtime, nice: r.nice ?? 0, threadCount: r.engine ? 1 : undefined, userMicros: r.engine?.accounting?.(), systemMicros: r.systemMicros, childUserMicros: r.childUserUnknown ? undefined : (r.childUserMicros ?? 0), childUserUnknown: !!r.childUserUnknown, childSystemMicros: r.childSystemMicros ?? 0,');
+	replace('const pid = this.nextPid++;\n    const stdinBytes', 'const pid = this.nextPid++;\n    const inheritedNice = this.spawnNice.get(pid); this.spawnNice.delete(pid);\n    const stdinBytes');
+	replace('ppid: parentPid2,\n        pgid:', 'ppid: parentPid2, nice: inheritedNice ?? this.processes.get(parentPid2)?.nice ?? 0,\n        pgid:');
+	replace('ppid: parentPid,\n      pgid:', 'ppid: parentPid, nice: this.spawnNice.get(pid) ?? this.processes.get(parentPid)?.nice ?? 0,\n      pgid:', 2);
+	// The regular spawn consumes its reservation before its first await.
+	replace('const record = {\n      pid,\n      ppid: parentPid, nice: this.spawnNice.get(pid)', 'const record = {\n      pid,\n      ppid: parentPid, nice: inheritedNice');
+	replace('ppid: parentPid,\n              pgid:', 'ppid: parentPid, nice: this.processes.get(parentPid)?.nice ?? 0,\n              pgid:');
+
 	replace('execPath: cmd,','execPath: cmd, runtime: this.runtimeForBinary(cmd),',3);
 	replace('execPath: "/bin/node",\n      env,','execPath: "/bin/node", runtime: "js",\n      env,');
 	replace('execPath: "/bin/node",\n              env,','execPath: "/bin/node", runtime: "js",\n              env,');

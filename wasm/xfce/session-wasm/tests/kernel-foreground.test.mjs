@@ -158,3 +158,16 @@ test('zero-count reads neither block nor consume canonical input, EOF, raw input
 	assert.deepEqual(await k.pageRead(input.obj.r.id,0),null);
 	await pipe.close();k.reap(q,0);
 });
+
+test('desktop launch metadata is explicit or fresh, never inherited from an unrelated parent',()=>{
+	const {k,spec}=fixture();
+	const envp=['GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/parent.desktop'];
+	const parent=k.spawn({...spec,program:'test',envp});
+	assert.equal(k.procs.get(parent).desktopId,'parent.desktop');
+	const child=k.spawn({...spec,program:'test',ppid:parent,envp});
+	assert.equal(k.procs.get(child).desktopId,undefined);
+	const explicit=k.spawn({...spec,program:'test',ppid:parent,envp,desktopId:'actual'});
+	assert.equal(k.procs.get(explicit).desktopId,'actual.desktop');
+	const fresh=k.spawn({...spec,program:'test',ppid:parent,envp:['GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/new.desktop']});
+	assert.equal(k.procs.get(fresh).desktopId,'new.desktop');
+});

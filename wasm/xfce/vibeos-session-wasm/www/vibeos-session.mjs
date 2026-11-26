@@ -237,7 +237,7 @@ function publishHostCommands(names) {
 		paths.forEach((path)=>{
 			const entry = rootfs.byPath.get(path);
 			if(entry && resolveProgram(path) === hostProgram)return;
-			// Registered host commands are discoverable through both standard PATH directories.
+			// Registered host commands are discoverable through both PATH directories.
 			// Replacing a BusyBox symlink must remove its link entry too.
 			const link=rootfs.index.links.findIndex(([p])=>p===path);
 			if(link>=0)rootfs.index.links.splice(link,1);
@@ -293,7 +293,7 @@ const display = {
 // pipe (fd, bytes): stdout and stderr are pipes whose bytes go to pipe as
 // they are written, so isatty (1) is 0 (a dsh command in a pipeline, a
 // redirect or $(...))
-function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false, tty = null, pipe = null } = {}) {
+function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0, ppid: hostPpid = 0, nativeOnly = false, tty = null, pipe = null, desktopId = undefined } = {}) {
 	if(kernel == null)throw new Error('the session is not running yet');
 	if(!Array.isArray(argv) || argv.length === 0)throw new Error('spawn: argv must be a non-empty array');
 	const all = { ...sessionEnv, ...env };
@@ -304,7 +304,7 @@ function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0,
 	// reserves the PID immediately, as the public spawn API requires.
 	if(kernel.spawnPage) {
 		const pid = kernel.spawnPage({
-			path: found.path, program: found.name, argv: found.prefix ? [...found.prefix,...argv.slice(1).map(String)] : argv.map(String), envp: envList(all), cwd, fixedPid, hostPpid
+			path: found.path, program: found.name, argv: found.prefix ? [...found.prefix,...argv.slice(1).map(String)] : argv.map(String), envp: envList(all), cwd, fixedPid, hostPpid, desktopId
 		}, {tty,pipe,onOutput});
 		if(pid < 0)throw new Error(`spawn ${argv[0]}: errno ${-pid}`);
 		return {pid};
@@ -312,7 +312,7 @@ function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0,
 	const terminal = tty ? openTerminal(tty) : null;
 	const pipes = !terminal && pipe ? [1, 2].map((fd)=>openOutput(fd, pipe)) : [];
 	const fds = terminal ? [0, 1, 2].map((fd)=>({ fd, id: terminal.slave, flags: O_RDWR })) : pipes.map((p, i)=>({ fd: i + 1, id: p.w, flags: O_WRONLY }));
-	const pid = kernel.spawn({ path: found.path, program: found.name, argv: found.prefix ? [...found.prefix,...argv.slice(1).map(String)] : argv.map(String), envp: envList(all), cwd, onOutput, fixedPid, hostPpid, fds });
+	const pid = kernel.spawn({ path: found.path, program: found.name, argv: found.prefix ? [...found.prefix,...argv.slice(1).map(String)] : argv.map(String), envp: envList(all), cwd, onOutput, fixedPid, hostPpid, desktopId, fds });
 	// the process holds the terminal (or the pipes' write ends) now; the
 	// page keeps only the master (the read ends)
 	if(terminal)kernel.pageClose(terminal.slave);
@@ -427,6 +427,8 @@ function processes() {
 		pgid: p.pgid,
 		sid: p.sid,
 		name: p.name,
+		program: p.program,
+		desktopId: p.desktopId,
 		argv: [...(p.argv || [])],
 		display: !!p.displayClient,
 		host: !!p.host,
@@ -572,7 +574,7 @@ async function startApps() {
 	for(const entry of query.get('apps').split(',').filter(Boolean)) {
 		const argv = entry.split(':').filter((s, i)=>i === 0 || s !== '');
 		try {
-			if(nativePorts?.replaces(argv[0])) {
+			if(nativePorts?.route(argv)==='gui') {
 				const metadata = nativePortMetadata.find(port=>port.replaces.some(name=>name.split('/').pop() === argv[0].split('/').pop()));
 				if(metadata?.startup === 'on-demand')await nativePorts.launch(argv);
 				continue;
@@ -602,7 +604,8 @@ function systemFacts() {
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
 		blockSnapshot:()=>nativeHost?.blockSnapshot?.(),
 		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,
-		hostSignal: nativeHost && typeof nativeHost.signal === 'function' ? (pid, sig)=>nativeHost.signal(pid, sig) : null
+		hostSignal: nativeHost && typeof nativeHost.signal === 'function' ? (pid, sig)=>nativeHost.signal(pid, sig) : null,
+		hostSetNice: (pid,nice)=>nativeHost?.setNice?.(pid,nice)??false
 	};
 }
 
@@ -670,10 +673,22 @@ async function main() {
 	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
 		throw new Error('Native port host unavailable in this session');
 	await startBus(nativePortMetadata);
+	// The kernel owns the sole registry and providers. Do not create a
+	// second registry or advertise a system address before it is wired.
+	const systemContext = await nativeHost?.systemBusContext?.();
+	if (systemContext?.registry) {
+		const { createSystemBus, combineBusRouters, SYSTEM_ADDRESS } = await import('./dbus-system.mjs');
+		services.systemBus = createSystemBus(systemContext);
+		router = combineBusRouters(router, services.systemBus.router);
+		sessionEnv.DBUS_SYSTEM_BUS_ADDRESS = SYSTEM_ADDRESS;
+		window.addEventListener('pagehide', ()=>services.systemBus.close(), { once: true });
+	}
 
 	const kernelOptions = {
 		log,
 		dbusRouter: router,
+		// Set by the system-bus owner only after real registry/providers exist.
+		systemBusFds: !!services.systemBus,
 		display,
 		programs,
 		fs: files,
@@ -703,7 +718,7 @@ async function main() {
 	}
 	// with ?wm=1 the window manager is vibeOS's xfwm4 port on the parent
 	// page (src/dom/gtkWm.ts): a process of the system without a program
-	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'], runtime:'js' });
+	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'], runtime:'js', started:Date.now() });
 	if(nativeHost)nativeHost.kernelStarted(kernel);
 	kernel.subscribe((e)=>{
 		if(e.kind !== 'exit')return;
@@ -725,7 +740,7 @@ async function main() {
 	if(nativePorts) {
 		const previousEnvironment = {};
 		await nativePorts.initialize({
-			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, kill,
+			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, spawnCapture, kill, pty,
 			async connectDBus() {
 				await router.whenBus('session');
 				const port = router.connect('session', { nativePort: true });
@@ -776,10 +791,21 @@ const api = {
 	ready,
 	spawn,
 	spawnCapture,
+	windowIcon: async (theme,name)=>{
+		if(!programs['vibeos-window-icon'])throw Error('GTK window icon helper is not staged');
+		if(typeof theme!=='string'||typeof name!=='string'||!theme||!name||theme.includes('/')||theme.includes(String.fromCharCode(0))||name.includes(String.fromCharCode(0)))throw Error('Invalid icon request');
+		const result=await kernel.spawnCapture({
+			path:'/usr/bin/vibeos-window-icon',program:'vibeos-window-icon',
+			argv:['vibeos-window-icon',theme,name],envp:envList(sessionEnv),cwd:home
+		});
+		return result.status===0?result.stdout:null;
+	},
 	pty,
 	spawnMerged,
 	spawnStream,
 	procAvailable:(path,field,caller=0)=>kernel.procAvailable(path,field,caller),
+	setPriority:(pid,nice,caller=0,which=0)=>Promise.resolve(kernel.setPriority(pid,nice,caller,which)),
+	getPriority:(pid,caller=0,which=0)=>Promise.resolve(kernel.getPriority(pid,caller,which)),
 	readProc:(op,path,caller=0)=>kernel.readProc(op,path,caller),
 	killAcknowledged:(pid,sig)=>Promise.resolve(kernel.killAcknowledged?kernel.killAcknowledged(pid,sig):kernel.kill(pid,sig)),
 	run,
@@ -789,7 +815,11 @@ const api = {
 	kill,
 	onExit,
 	programKind,
-	launchNative: async (argv,environment)=>nativePorts?.replaces(argv[0]) ? await nativePorts.launch(argv,environment) : false,
+	launchNative: async (argv,environment)=>{
+		const route=nativePorts?.route(argv);
+		if(route==='cli'){spawn(argv,{env:environment});return true;}
+		return route==='gui'?await nativePorts.launch(argv,environment):false;
+	},
 	replacesNative: argv0=>nativePorts?.replaces(argv0) ?? false,
 	disposeNative: ()=>nativePorts?.dispose() ?? Promise.resolve(),
 	// inside vibeOS the page's file access is asynchronous (a promise)

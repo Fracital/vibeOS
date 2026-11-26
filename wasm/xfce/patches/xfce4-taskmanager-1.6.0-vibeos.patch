@@ -182,3 +182,58 @@ diff -ruN a/src/settings-dialog.c b/src/settings-dialog.c
  
  	dialog = xtm_settings_dialog_new (builder, parent_window);
  
+diff -ruN a/src/process-window.c b/src/process-window.c
+--- a/src/process-window.c
++++ b/src/process-window.c
+@@ -28,6 +28,11 @@
+ #include <X11/Xutil.h>
+ #include <X11/cursorfont.h>
+ #include <gdk/gdkx.h>
++#endif
++
++#ifdef __EMSCRIPTEN__
++#include <gdk/gdkbroadway.h>
++#include "vibeos-proc.h"
+ #endif
+ 
+ #include <gdk/gdkkeysyms.h>
+@@ -188,6 +193,28 @@
+ 		g_free (prop);
+ 	}
+ }
++#elif defined(__EMSCRIPTEN__)
++static void
++xwininfo_clicked_cb (GtkButton *button __unused, gpointer user_data)
++{
++	XtmProcessWindow *window = (XtmProcessWindow *)user_data;
++	GPid pid = vibeos_pick_window ();
++
++	/* The desktop owns the grab. Escape or a window without an owner
++	 * returns zero; leave the selection unchanged in either case. */
++	if (pid == 0)
++		return;
++
++	if (pid < 0)
++	{
++		XTM_SHOW_MESSAGE (GTK_MESSAGE_ERROR,
++			_("XGetWindowProperty failed"), _("XGetWindowProperty failed!"));
++	}
++	else
++	{
++		xtm_process_tree_view_highlight_pid (XTM_PROCESS_TREE_VIEW (window->treeview), pid);
++	}
++}
+ #endif
+ 
+ static void
+@@ -318,6 +345,10 @@
+ 	button = GTK_WIDGET (gtk_builder_get_object (window->builder, "button-identify"));
+ #ifdef HAVE_LIBX11
+ 	if (GDK_IS_X11_DISPLAY (gdk_display_get_default ()))
++		g_signal_connect (G_OBJECT (button), "clicked", G_CALLBACK (xwininfo_clicked_cb), window);
++	else
++#elif defined(__EMSCRIPTEN__)
++	if (GDK_IS_BROADWAY_DISPLAY (gdk_display_get_default ()))
+ 		g_signal_connect (G_OBJECT (button), "clicked", G_CALLBACK (xwininfo_clicked_cb), window);
+ 	else
+ #endif

@@ -3,6 +3,8 @@
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
 import {measurePangoFontWidths} from '../theme/paintText';
+import {installEntryBorderPaint} from '../theme/entryBorderPaint';
+import {EmptyEntryCaret} from './entryCaret';
 import {pangoEntryCharPixels} from '../theme/fontMetrics';
 import type { GtkTreeStore, TreeIter } from './treeStore';
 type IconPosition = 'primary' | 'secondary';
@@ -37,10 +39,12 @@ export class GtkEntry extends GtkWidget {
 	private readonly icons: Record<IconPosition, HTMLButtonElement>;
 	private readonly popup: HTMLElement;
 	private completion?: GtkEntryCompletion;
+	private readonly caret:EmptyEntryCaret;
 	constructor(properties: WidgetProperties = {}, node = 'entry') {
 		super({ text: '', 'placeholder-text': '', editable: true, visibility: true, 'width-chars':-1, 'max-width-chars':-1, ...properties }, node);
 		this.element.style.display = 'inline-flex';
 		this.element.style.position = 'relative';
+		installEntryBorderPaint(this.element.ownerDocument);
 		this.input = document.createElement('input');
 		this.input.className = 'g-entry-text';
 		this.input.style.flex = '1 1 auto';
@@ -51,6 +55,7 @@ export class GtkEntry extends GtkWidget {
 		this.popup.hidden = true;
 		Object.assign(this.popup.style, { position: 'absolute', top: '100%', left: '0', right: '0', zIndex: '1' });
 		this.element.append(this.icons.primary, this.input, this.icons.secondary, this.popup);
+		this.caret=new EmptyEntryCaret(this.element,this.input);
 		this.listen('input', () => this.setText(this.input.value), this.input);
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
@@ -62,7 +67,7 @@ export class GtkEntry extends GtkWidget {
 	}
 	private icon(position: IconPosition): HTMLButtonElement {
 		const button = document.createElement('button');
-		button.type = 'button'; button.className = 'g-image vgtk-entry-icon'; button.hidden = true;
+		button.type = 'button'; button.className = 'g-image vgtk-entry-icon '+(position==='primary'?'left':'right'); button.hidden = true;
 		button.tabIndex=-1;
 		button.style.flexShrink='0';
 		button.style.width='16px';button.style.height='16px';
@@ -81,6 +86,7 @@ export class GtkEntry extends GtkWidget {
 		this.input.type = this.getProperty('visibility') ? 'text' : 'password';
 		this.input.disabled = !this.getProperty('sensitive');
 		for(const position of ['primary','secondary'] as const)this.icons[position].disabled=!this.getProperty('sensitive')||!this.getIconSensitive(position);
+		this.caret.reset();
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
@@ -154,11 +160,12 @@ export class GtkEntry extends GtkWidget {
 		}
 		this.popup.hidden = !matches.length;
 	}
-	override dispose(): void { this.completion?.attach(); super.dispose(); }
+	override dispose(): void { this.caret.dispose(); this.completion?.attach(); super.dispose(); }
 }
 export class GtkSearchEntry extends GtkEntry {
 	private timer?: ReturnType<typeof setTimeout>;
-	constructor(properties: WidgetProperties = {}) { super(properties, 'searchentry'); }
+	// gtk_search_entry_init adds GTK_STYLE_CLASS_SEARCH to GtkEntry's node.
+	constructor(properties: WidgetProperties = {}) { super(properties);this.addCssClass('search'); }
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (name === 'text') {

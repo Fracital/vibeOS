@@ -1,3 +1,4 @@
+import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 // Browser process and filesystem runtime backed by the independently maintained
 // Dusk engine. Each guest JS process runs in its own Web Worker.
 import type { BootReplResult } from '@nightnetwork/dusk';
@@ -75,6 +76,12 @@ export interface GuestProcessInfo {
 	runtime: ProcessRuntime;
 	cwd: string;
 	startTime: number;
+	nice: number;
+	threadCount?: number;
+	userMicros?: number;
+	systemMicros?: number;
+	childUserMicros?: number;
+	childSystemMicros?: number;
 }
 
 let phase: KernelStatus = { phase: 'idle', message: '' };
@@ -1033,6 +1040,12 @@ const bootstrap = async (): Promise<VibeKernel> => {
 					runtime: (record as typeof record & { runtime: ProcessRuntime }).runtime,
 					cwd: record.cwd,
 					startTime: record.startTime,
+					nice: (record as typeof record & {nice?:number}).nice ?? 0,
+					threadCount: (record as typeof record & GuestProcessInfo).threadCount,
+					userMicros: (record as typeof record & GuestProcessInfo).userMicros,
+					systemMicros: (record as typeof record & GuestProcessInfo).systemMicros,
+					childUserMicros: (record as typeof record & GuestProcessInfo).childUserMicros,
+					childSystemMicros: (record as typeof record & GuestProcessInfo).childSystemMicros,
 				})),
 	};
 	// the full build: the native session's programs are commands here
