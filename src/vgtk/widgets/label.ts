@@ -1,9 +1,11 @@
 // GTK gtk/gtklabel.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // Plain labels use guest Pango; interactive markup remains parsed DOM text.
 import { GtkWidget } from './widget';
+import {IntegerAlignment} from './integerAlignment';
 import type { WidgetProperties } from './widget';
 import {paintPangoText,clearPangoText} from '../theme/paintText';
 import {fontDescriptionStyle} from '../theme/fontDescription';
+import {installRoundedLabelPaint} from '../theme/roundedLabelPaint';
 
 const styles: Record<string, Partial<CSSStyleDeclaration>> = {
 	b: { fontWeight: 'bold' }, big: { fontSize: 'larger' }, i: { fontStyle: 'italic' },
@@ -51,6 +53,11 @@ export function pangoMarkup(markup: string, document: Document, activateLink?: (
 			if (size !== null) span.style.fontSize = /^\d+$/.test(size) ? Number(size) / 1024 + 'pt' : size;
 			if (node.hasAttribute('underline')) span.style.textDecoration = node.getAttribute('underline') === 'none' ? 'none' : 'underline';
 			if (node.getAttribute('strikethrough') === 'true') span.style.textDecoration = 'line-through';
+			const alpha=node.getAttribute('alpha')??node.getAttribute('foreground_alpha');
+			if(alpha!==null&&/^\d+(?:\.\d+)?%?$/.test(alpha)){
+				const percent=Math.max(0,Math.min(100,parseFloat(alpha)*(alpha.endsWith('%')?1:100/65535)));
+				span.style.color=`color-mix(in srgb, ${span.style.color||'currentColor'} ${percent}%, transparent)`;
+			}
 		}
 		for (const child of node.childNodes) append(child, span);
 		target.appendChild(span);
@@ -61,13 +68,16 @@ export function pangoMarkup(markup: string, document: Document, activateLink?: (
 
 export class GtkLabel extends GtkWidget {
 	private readonly content: HTMLSpanElement;
+	private readonly integerAlignment:IntegerAlignment;
 
 	constructor(properties: WidgetProperties = {}) {
 		super({ label: '', 'use-markup': false, wrap: false, ellipsize: 'none', xalign: 0.5, yalign: 0.5, angle: 0, ...properties }, 'label', 'span');
 		this.element.style.display = 'inline-flex';
 		if (this.getProperty<number>('width-request') < 0) this.element.style.minWidth = '0';
 		this.content = document.createElement('span');
+		installRoundedLabelPaint(this.element.ownerDocument);
 		this.element.append(this.content);
+		this.integerAlignment=new IntegerAlignment(this.element);
 		this.render();
 	}
 	private render(): void {
@@ -77,6 +87,7 @@ export class GtkLabel extends GtkWidget {
 		Object.assign(this.element.style,font?fontDescriptionStyle(font):{fontFamily:'',fontSize:'',fontWeight:'',fontStyle:'',fontStretch:'',lineHeight:''});
 		if (this.getProperty<boolean>('use-markup')) this.content.replaceChildren(pangoMarkup(text, this.element.ownerDocument, href => { this.emit('activate-link', href); }));
 		else this.content.textContent = text;
+		this.updateEmptyAllocation();
 		const wrap = this.getProperty<boolean>('wrap');
 		const ellipsize = this.getProperty<string>('ellipsize');
 		this.content.style.whiteSpace = wrap ? 'pre-wrap' : 'pre';
@@ -96,16 +107,24 @@ export class GtkLabel extends GtkWidget {
 		const align = (value: number) => value <= 0 ? 'flex-start' : value >= 1 ? 'flex-end' : 'center';
 		this.element.style.justifyContent = align(this.getProperty<number>('xalign'));
 		this.element.style.alignItems = align(this.getProperty<number>('yalign'));
-		if(!this.getProperty('use-markup')&&!this.getProperty('selectable')&&!this.getProperty('angle')&&chars<0&&maxChars<0){
+		this.integerAlignment.set(this.content,this.getProperty<number>('xalign')===0.5,this.getProperty<number>('yalign')===0.5);
+		const markup=this.getProperty<boolean>('use-markup');
+		if(!this.content.querySelector('a')&&!this.getProperty('selectable')&&!this.getProperty('angle')&&chars<0&&maxChars<0){
 			const modes:Record<string,number>={none:0,start:1,middle:2,end:3};
-			paintPangoText(this.content,{description:font,singleParagraph:!wrap,ellipsize:modes[ellipsize]??0,
-				naturalWidth:!wrap&&ellipsize==='none',xalign:this.getProperty<number>('xalign'),yalign:this.getProperty<number>('yalign')});
+			paintPangoText(this.content,{description:font,markup,markupText:markup?text:undefined,singleParagraph:!wrap&&!this.content.textContent?.includes('\n'),ellipsize:modes[ellipsize]??0,
+				inkOverhang:true,naturalWidth:!wrap&&ellipsize==='none',naturalHeight:!wrap&&ellipsize==='none',xalign:this.getProperty<number>('xalign'),yalign:this.getProperty<number>('yalign')});
 		}
+	}
+	private updateEmptyAllocation():void{
+		const empty=!this.content.textContent;this.element.toggleAttribute('data-vgtk-empty-label',empty);
+		const h=this.getProperty<number>('height-request');this.element.style.minHeight=empty?`max(1lh, ${Math.max(0,h)}px)`:(h>=0?h+'px':'');
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
+		if(name==='height-request')this.updateEmptyAllocation();
 		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description','max-width-chars','width-chars','justify','selectable'].includes(name)) this.render();
 	}
+	override dispose():void{this.integerAlignment.dispose();super.dispose();}
 	setText(text: string): void {
 		this.freezeNotify();
 		this.setProperty('use-markup', false);

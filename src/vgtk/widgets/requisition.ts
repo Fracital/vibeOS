@@ -1,3 +1,5 @@
+import {syncDialogInsets} from './dialogInset';
+import {refreshPangoNaturalSize} from '../theme/paintText';
 // Measure a realized GTK content root at a requested width (height-for-width).
 // The browser measures actual styled content; no WM fallback size is used.
 // This is not yet a complete port of GtkWidget's size request cache.
@@ -32,7 +34,18 @@ export function measureHomogeneousBoxes(clone:HTMLElement,axis:'width'|'height')
 		box.style[auto]='minmax('+Math.ceil(Math.max(0,...tracks))+'px,1fr)';
 	}
 }
+// gtk_window_compute_configure_request_size: explicit default/resize
+// size overrides the guessed size on each axis, then minimum constraints
+// are enforced. The descriptor is only a fallback when unspecified.
+export function measureInitialClient(element:HTMLElement,width=-1,height=-1):{width:number;height:number}{
+	const requested=(value:string|undefined,fallback:number)=>{
+		const n=Number(value);
+		return Number.isFinite(n)&&n>0?n:fallback;
+	};
+	return measureNaturalClient(element,requested(element.dataset.vgtkDefaultWidth,width),requested(element.dataset.vgtkDefaultHeight,height));
+}
 export function measureNaturalClient(element:HTMLElement,width=-1,height=-1):{width:number;height:number}{
+	syncDialogInsets(element);refreshPangoNaturalSize(element);
 	const clone=element.cloneNode(true) as HTMLElement;
 	const host=element.parentElement;
 	if(!host)throw Error('Natural client measurement requires a themed host');

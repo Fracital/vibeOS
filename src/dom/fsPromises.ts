@@ -436,15 +436,15 @@ export interface StatFs {
 	files: number;
 	ffree: number;
 }
-// Capacity comes from the browser storage estimate for this origin, which
-// is shared by every vibeOS store, not a dedicated block device.
+// Use the caller's actual mount provider. Do not report OPFS capacity for memory.
 export const statfs = async (path: string | URL): Promise<StatFs> => {
-	await (await vfs()).stat(resolvePath(path));
-	const estimate = await navigator.storage.estimate();
+	const st = await (await vfs()).statfs(resolvePath(path));
+	if (st.totalBytes === null || st.freeBytes === null || st.availableBytes === null)
+		return unsupported('statfs capacity for ' + st.type);
 	const bsize = 4096;
-	const blocks = Math.floor((estimate.quota ?? 0) / bsize);
-	const free = Math.max(0, blocks - Math.ceil((estimate.usage ?? 0) / bsize));
-	return { type: 0x4f504653, bsize, blocks, bfree: free, bavail: free, files: 0, ffree: 0 };
+	const magic: Record<string, number> = {opfs:0x4f504653,tmpfs:0x01021994,proc:0x9fa0,sysfs:0x62656572,devtmpfs:0x01021994};
+	return {type:magic[st.type] ?? 0,bsize,blocks:Math.floor(st.totalBytes/bsize),
+		bfree:Math.floor(st.freeBytes/bsize),bavail:Math.floor(st.availableBytes/bsize),files:0,ffree:0};
 };
 export const truncate = async (path: string | URL, length = 0): Promise<void> => {
 	if (!Number.isSafeInteger(length) || length < 0) throw new RangeError('Invalid file length');

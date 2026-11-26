@@ -2,6 +2,7 @@
 // come exclusively from the running guest filesystem, never host fonts.
 import {PangoTextRasterizer,type TextRasterizerModule,type TextFontOptions,type PangoTextLayout} from './textRasterizer';
 import {CairoRasterizer,type CairoImageSurface} from './cairoRasterizer';
+import {defaultThemeScope,themeScopeOf} from './scope';
 export interface TextModule extends TextRasterizerModule {
 	FS:{mkdirTree(path:string):void;writeFile(path:string,bytes:Uint8Array):void;symlink(target:string,path:string):void};
 	ENV?:Record<string,string>;
@@ -61,20 +62,27 @@ export class GuestPageText {
 	private rasterizer:PangoTextRasterizer;
 	private readonly cairo:CairoRasterizer;
 	private options:TextFontOptions;
+	private readonly scopedOptions=new Map<string,TextFontOptions>();
 	constructor(private readonly module:TextModule,options:TextFontOptions){
 		this.options={...options};
 		this.rasterizer=new PangoTextRasterizer(module,'/etc/fonts/fonts.conf');
 		this.cairo=new CairoRasterizer(module);
 	}
 	setOptions(options:TextFontOptions):void{this.options={...options};}
-	fontOptions():TextFontOptions{return {...this.options};}
-	createLayout(overrides:Partial<TextFontOptions>={}):PangoTextLayout{
-		return this.rasterizer.createLayout({...this.options,...overrides});
+	setScopeOptions(scope:string,options:TextFontOptions):void{
+		if(scope===defaultThemeScope)this.setOptions(options);else this.scopedOptions.set(scope,{...options});
+	}
+	removeScopeOptions(scope:string):void{this.scopedOptions.delete(scope);}
+	fontOptions(node?:Element):TextFontOptions{
+		const scope=themeScopeOf(node);return {...(scope?this.scopedOptions.get(scope)??this.options:this.options)};
+	}
+	createLayout(overrides:Partial<TextFontOptions>={},node?:Element):PangoTextLayout{
+		return this.rasterizer.createLayout({...this.fontOptions(node),...overrides});
 	}
 	createCairoSurface(width:number,height:number,deviceScale=1):CairoImageSurface{
 		return this.cairo.createSurface(width,height,deviceScale);
 	}
-	dispose():void{this.cairo.dispose();this.rasterizer.dispose();this.module.PThread?.terminateAllThreads();}
+	dispose():void{this.cairo.dispose();this.scopedOptions.clear();this.rasterizer.dispose();this.module.PThread?.terminateAllThreads();}
 }
 export async function prepareGuestPageText(module:TextModule,fs:GuestTextRead,env:Readonly<Record<string,string>>,options:TextFontOptions):Promise<GuestPageText>{
 	try{

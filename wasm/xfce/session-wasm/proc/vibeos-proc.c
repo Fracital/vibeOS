@@ -653,6 +653,33 @@ vibeos_k_call (int op, pid_t as, int a, int b, int c, const void *in, int in_len
 	return reply_wait (slot, interruptible, out, out_cap, out_len);
 }
 
+int
+vibeos_proc_available(const char *path, const char *field)
+{
+	size_t a,b;
+	char buf[4096];
+	if(!path)return -EINVAL;
+	if(!field)field="";
+	a=strlen(path)+1;b=strlen(field)+1;
+	if(a>sizeof buf||b>sizeof buf-a)return -EINVAL;
+	memcpy(buf,path,a);memcpy(buf+a,field,b);
+	return vibeos_k_call(VIBEOS_K_PROC_AVAILABLE,0,0,0,0,buf,(int)(a+b),NULL,0,NULL,0);
+}
+
+int __wrap_setpriority(int which,id_t who,int priority)
+{
+	int r=vibeos_k_call(VIBEOS_K_SETPRIORITY,vibeos_proc_as(),which,who,priority,NULL,0,NULL,0,NULL,0);
+	if(r<0){errno=-r;return -1;}
+	return 0;
+}
+
+int __wrap_getpriority(int which,id_t who)
+{
+	int r=vibeos_k_call(VIBEOS_K_GETPRIORITY,vibeos_proc_as(),which,who,0,NULL,0,NULL,0,NULL,0);
+	if(r<0){errno=-r;return -1;}
+	return r-20;
+}
+
 void
 vibeos_k_post (int op, pid_t as, int a, int b, int c)
 {
@@ -783,6 +810,7 @@ __syscall_wait4 (pid_t pid, int *wstatus, int options, struct rusage *rusage)
 					*wstatus = children[i].status;
 				children[i].state = 0;
 				pthread_mutex_unlock (&lock);
+				vibeos_k_post(VIBEOS_K_WAITED,vibeos_proc_as(),found,0,0);
 				return found;
 			}
 		}

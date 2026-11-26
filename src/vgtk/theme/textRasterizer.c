@@ -8,6 +8,7 @@
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef struct {
   PangoLayout *layout;
@@ -357,3 +358,22 @@ vgtk_cairo_set_source_surface(VgtkImage *image, VgtkImage *source,
   cairo_set_source_surface(image->cr, source->surface, x, y);
   return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS;
 }
+
+/* Private parity oracle only. The shipped text module is not extended;
+ * the TypeScript Pango port implements the same raw cursor contract. */
+#ifdef VGTK_TEXT_CURSOR_ORACLE
+EMSCRIPTEN_KEEPALIVE int
+vgtk_text_cursor(VgtkText *text, int byte_index, int32_t *out)
+{
+  if (!text || !out || byte_index < 0 ||
+      (size_t) byte_index > strlen(pango_layout_get_text(text->layout)))
+    return 0;
+  PangoRectangle strong, weak;
+  pango_layout_get_cursor_pos(text->layout, byte_index, &strong, &weak);
+  out[0] = strong.x; out[1] = strong.y;
+  out[2] = strong.width; out[3] = strong.height;
+  out[4] = weak.x; out[5] = weak.y;
+  out[6] = weak.width; out[7] = weak.height;
+  return 1;
+}
+#endif

@@ -10,19 +10,98 @@ export function ini(text:string):Map<string,Map<string,string>>{
 	}
 	return result;
 }
-interface Directory {path:string;size:number;scale:number;minimum:number;maximum:number}
+type DirectoryKind='Fixed'|'Scalable'|'Threshold';
+interface Directory {path:string;size:number;scale:number;minimum:number;maximum:number;kind:DirectoryKind}
+// gtkicontheme.c: theme_dir_size_difference and compare_dir_matches.
+// Keep the upstream logical-size check for the Scalable upper bound.
+function sizeDifference(d:Directory,size:number,scale:number):number{
+ const wanted=size*scale,low=d.minimum*d.scale,high=d.maximum*d.scale;
+ if(d.kind==='Fixed')return Math.abs(wanted-d.size*d.scale);
+ if(wanted<low)return low-wanted;
+ if((d.kind==='Scalable'?size:wanted)>high)return wanted-high;
+ return 0;
+}
+function betterDirectory(a:Directory,da:number,b:Directory,db:number,size:number,scale:number):boolean{
+ if(da===0){if(db!==0)return true;}
+ else{
+  if(a.size>=size&&b.size<size)return true;
+  if(a.size<size&&b.size>=size)return false;
+  if(da<db)return true;
+  if(da>db)return false;
+ }
+ if(a.scale===scale&&b.scale!==scale)return true;
+ if(a.scale!==scale&&b.scale===scale)return false;
+ if(a.kind!=='Scalable'&&b.kind==='Scalable')return true;
+ if(a.kind==='Scalable'&&b.kind!=='Scalable')return false;
+ return Math.abs(size*scale-a.size*a.scale)<=Math.abs(size*scale-b.size*b.scale);
+}
 interface Theme {directories:Directory[];inherits:string[]}
 const comma=(value:string|undefined)=>(value??'').split(',').map(v=>v.trim()).filter(Boolean);
 const safeName=(name:string)=>!!name&&!/[\/\\\0]/.test(name)&&name!=='.'&&name!=='..';
 export class GuestIconLookup implements IconLookup{
 	private theme='Tango';
 	private readonly themes=new Map<string,Promise<Theme>>();
+	private readonly directoryEntries=new Map<string,Promise<Set<string>>>();
+	private readonly fileChecks=new Map<string,Promise<boolean>>();
+	private readonly mtimes=new Map<string,string>();
+	private lastRescan=0;
+	private rescan?:Promise<void>;
 	private readonly leases=new Map<string,IconResult>();
-	private readonly releases=new Map<string,string>();
+	private readonly releases=new Set<string>();
 	private readonly listeners=new Set<()=>void>();
 	constructor(private readonly fs:FileSystem,private readonly roots:readonly string[]){}
-	setTheme(name:string):void{if(!safeName(name))throw Error('Invalid icon theme');if(name===this.theme)return;this.theme=name;for(const listener of this.listeners)listener();}
+	setTheme(name:string):void{if(!safeName(name))throw Error('Invalid icon theme');if(name===this.theme)return;this.theme=name;this.clearIndex();for(const listener of this.listeners)listener();}
 	subscribe(callback:()=>void):()=>void{this.listeners.add(callback);return()=>this.listeners.delete(callback);}
+	// GTK loads directories once, including negative/missing paths. Share
+	// in-flight reads across concurrent menu lookups. Parent listings avoid
+	// even issuing a guest RPC for nonexistent theme subdirectories.
+	private contents(path:string):Promise<Set<string>>{
+		let pending=this.directoryEntries.get(path);
+		if(!pending){
+			pending=(async()=>{
+				const root=this.roots.find(r=>path===r||path.startsWith(r+'/'));
+				if(root&&path!==root){
+					const i=path.lastIndexOf('/');
+					if(!(await this.contents(path.slice(0,i))).has(path.slice(i+1)))return new Set<string>();
+				}
+				try{return new Set(await this.fs.readDir(path));}catch{return new Set<string>();}
+			})();
+			this.directoryEntries.set(path,pending);
+		}
+		return pending;
+	}
+	private fileExists(path:string):Promise<boolean>{
+		let pending=this.fileChecks.get(path);
+		if(!pending){
+			pending=this.fs.stat(path).then(info=>!info.directory,()=>false);
+			this.fileChecks.set(path,pending);
+		}
+		return pending;
+	}
+	private async stamp(path:string):Promise<string>{
+		try{const info=await this.fs.stat(path);return info.directory?String(info.mtime):'missing';}catch{return 'missing';}
+	}
+	private async trackDirectory(path:string):Promise<void>{
+		if(!this.mtimes.has(path))this.mtimes.set(path,await this.stamp(path));
+	}
+	private clearIndex():void{
+		this.themes.clear();this.directoryEntries.clear();this.fileChecks.clear();this.mtimes.clear();this.leases.clear();
+		// Retain existing URL leases until dispose; mapped icons may still
+		// use them. New lookups resolve against the fresh index.
+	}
+	// gtk_icon_theme_rescan_if_needed checks root/theme directory mtimes
+	// after five seconds, not individual candidate files on each lookup.
+	private async ensureCurrent():Promise<void>{
+		if(this.rescan)return this.rescan;
+		const now=Date.now();if(now-this.lastRescan<5000)return;
+		this.lastRescan=now;
+		const snapshot=[...this.mtimes];
+		this.rescan=(async()=>{
+			const stamps=await Promise.all(snapshot.map(async([path,old])=>({path,old,stamp:await this.stamp(path)})));
+			if(stamps.some(x=>x.stamp!==x.old))this.clearIndex();
+		})();
+		try{await this.rescan;}finally{this.rescan=undefined;}
+	}
 	private async load(name:string):Promise<Theme>{
 		if(!safeName(name))throw Error('Invalid icon theme');
 		let pending=this.themes.get(name);
@@ -30,24 +109,32 @@ export class GuestIconLookup implements IconLookup{
 			pending=(async()=>{
 				let first:Map<string,Map<string,string>>|undefined;
 				const directories:Directory[]=[];
+				await Promise.all(this.roots.flatMap(root=>[this.trackDirectory(root),this.trackDirectory(root+'/'+name)]));
+				// insert_theme reads the first available index, then loads each
+				// subdirectory across the search paths in reverse order. The
+				// final list reversal preserves index order and gives the
+				// first search path priority on an otherwise identical tie.
 				for(const root of this.roots){
-					let sections;
-					try{sections=ini(new TextDecoder().decode(await this.fs.readFile(root+'/'+name+'/index.theme')));}catch{continue;}
-					first??=sections;
-					const header=sections.get('Icon Theme');
-					const names=[...new Set([...comma(header?.get('Directories')),...comma(header?.get('ScaledDirectories'))])];
-					for(const sub of names){
-						if(sub.startsWith('/')||sub.split('/').some(p=>!safeName(p)))continue;
-						const sec=sections.get(sub);if(!sec)continue;
-						const size=Number(sec.get('Size')),scale=Number(sec.get('Scale')??1),kind=sec.get('Type')??'Threshold';
-						if(!Number.isFinite(size)||size<=0||scale<=0)continue;
-						const threshold=Number(sec.get('Threshold')??2);
-						const min=kind==='Fixed'?size:kind==='Scalable'?Number(sec.get('MinSize')??size):size-threshold;
-						const max=kind==='Fixed'?size:kind==='Scalable'?Number(sec.get('MaxSize')??size):size+threshold;
-						directories.push({path:root+'/'+name+'/'+sub,size,scale,minimum:min,maximum:max});
-					}
+					if(!(await this.contents(root+'/'+name)).has('index.theme'))continue;
+					try{first=ini(new TextDecoder().decode(await this.fs.readFile(root+'/'+name+'/index.theme')));break;}catch{}
 				}
-				return {directories,inherits:comma(first?.get('Icon Theme')?.get('Inherits'))};
+				const header=first?.get('Icon Theme');
+				const names=[...comma(header?.get('Directories')),...comma(header?.get('ScaledDirectories'))];
+				for(const sub of names){
+					if(sub.startsWith('/')||sub.split('/').some(p=>!safeName(p)))continue;
+					const sec=first?.get(sub);if(!sec)continue;
+					const size=Number(sec.get('Size')),scale=Number(sec.get('Scale')??1),type=sec.get('Type');
+					const kind:DirectoryKind=type==='Fixed'||type==='Scalable'?type:'Threshold';
+					if(!Number.isInteger(size)||size<=0||!Number.isInteger(scale)||scale<=0)continue;
+					const threshold=Number(sec.get('Threshold')??2);
+					const min=kind==='Fixed'?size:kind==='Scalable'?Number(sec.get('MinSize')??size):size-threshold;
+					const max=kind==='Fixed'?size:kind==='Scalable'?Number(sec.get('MaxSize')??size):size+threshold;
+					for(const root of [...this.roots].reverse())directories.push({path:root+'/'+name+'/'+sub,size,scale,minimum:min,maximum:max,kind});
+				}
+				// Preserve list order for exact tie replacement; directory reads
+				// are coalesced by contents and do not probe each icon suffix.
+				const present=await Promise.all(directories.map(async d=>({d,names:await this.contents(d.path)})));
+				return {directories:present.filter(x=>x.names.size>0).map(x=>x.d),inherits:comma(first?.get('Icon Theme')?.get('Inherits'))};
 			})();
 			this.themes.set(name,pending);
 		}
@@ -55,22 +142,23 @@ export class GuestIconLookup implements IconLookup{
 	}
 	private async find(name:string,theme:string,size:number,scale:number,seen:Set<string>):Promise<string|undefined>{
 		if(seen.has(theme))return;seen.add(theme);
-		const index=await this.load(theme),wanted=size*scale;
-		const rank=(d:Directory)=>{
-			const low=d.minimum*d.scale,high=d.maximum*d.scale;
-			const distance=wanted<low?low-wanted:wanted>high?wanted-high:0;
-			return (d.scale===scale&&size>=d.minimum&&size<=d.maximum?0:100000)+distance;
-		};
-		const directories=[...index.directories].sort((a,b)=>rank(a)-rank(b));
-		for(const d of directories){
+		const index=await this.load(theme);
+		let best:Directory|undefined,bestDifference=0,bestPath:string|undefined;
+		for(const d of index.directories){
+			const difference=sizeDifference(d,size,scale);
+			if(best&&!betterDirectory(d,difference,best,bestDifference,size,scale))continue;
 			for(const suffix of (name.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){
-				const path=d.path+'/'+name+'.'+suffix;
-				try{if(!(await this.fs.stat(path)).directory)return path;}catch{}
+				const filename=name+'.'+suffix;
+				if(!(await this.contents(d.path)).has(filename))continue;
+				const path=d.path+'/'+filename;
+				if(await this.fileExists(path)){best=d;bestDifference=difference;bestPath=path;break;}
 			}
 		}
+		if(bestPath)return bestPath;
 		for(const parent of index.inherits){if(!safeName(parent))continue;const path=await this.find(name,parent,size,scale,seen);if(path)return path;}
 	}
 	async lookup(name:string,size:number,scale=1,options:{theme?:string;symbolic?:boolean;color?:string}={}):Promise<IconResult|undefined>{
+		await this.ensureCurrent();
 		const theme=options.theme??this.theme,key=JSON.stringify([name,size,scale,theme,options.symbolic,options.color]);
 		if(this.leases.has(key))return this.leases.get(key);
 		let path:string|undefined;
@@ -86,7 +174,7 @@ export class GuestIconLookup implements IconLookup{
 				}
 				if(path)break;
 				for(const root of this.roots){
-					for(const ext of (candidate.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){const direct=root+'/'+candidate+'.'+ext;try{if(!(await this.fs.stat(direct)).directory){path=direct;break;}}catch{}}
+					for(const ext of (candidate.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){const filename=candidate+'.'+ext;if(!(await this.contents(root)).has(filename))continue;const direct=root+'/'+filename;if(await this.fileExists(direct)){path=direct;break;}}
 					if(path)break;
 				}
 				if(path)break;
@@ -94,7 +182,7 @@ export class GuestIconLookup implements IconLookup{
 		}
 		if(!path)return;
 		const opened=await this.fs.openUrl(path),result={path,url:opened.url,size,scale,symbolic:path.includes('-symbolic.')};
-		this.leases.set(key,result);this.releases.set(key,opened.releaseId);return result;
+		this.leases.set(key,result);this.releases.add(opened.releaseId);return result;
 	}
-	dispose():void{for(const id of this.releases.values())this.fs.releaseUrl(id);this.releases.clear();this.leases.clear();this.listeners.clear();}
+	dispose():void{for(const id of this.releases.values())this.fs.releaseUrl(id);this.releases.clear();this.clearIndex();this.listeners.clear();}
 }
