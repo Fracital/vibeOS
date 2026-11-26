@@ -317,3 +317,106 @@ native-port-plan-2 owns kernel measurement availability, /proc/statm,
 other absent procfs nodes, plus real session network interfaces and
 statistics (/sys/class/net and getifaddrs). The existing upstream
 getifaddrs failure cleanup guard does not create interfaces.
+
+### Matched frozen-workload RGBA replay (2026-11-26 22:13Z)
+
+The frozen aefc3ef session has no btop descriptor or btop screenshot.
+Both the master and frozen session received private overlays; neither
+deployed assets nor the immutable reference were modified. Captured 19
+files from real guest procfs at 22:06:54Z with processes 100 xfconfd,
+101 xfce4-notifyd, 103 btop. Snapshot manifest SHA256:
+a2ecc00e6cc1d75ba445d41bcc5786c4d2379a170bbdb58cac9eb33183ed7b1a.
+The same byte hashes were verified in native directory and guest rootfs.
+The TEST-ONLY replay collector redirects procPath to this snapshot.
+No fake production counters and no production replay flag. Both use
+btop 1.4.5, proc-only view, PID ordering, no clock/battery/uptime, and
+identical configuration. Native Linux page size (4 KiB) vs WASM (64 KiB)
+and uid name dev vs user are not normalized.
+
+Matched 99x39 grid, 798x669 (1x) and 1596x1338 (2x) raw client RGBA,
+frozen font bytes, Inconsolata 10.5 fallback to DejaVu Sans Mono,
+same terminal palette. No click/selection differences: both master
+and frozen harnesses show empty input transcript in their captures.
+
+cell | master vs frozen overlay | master vs native Linux
+C1   | 0 / 533862               | 4806 / 533862
+C2   | 0 / 2135448              | 17549 / 2135448
+F1   | 0 / 533862               | 4806 / 533862
+F2   | 0 / 2135448              | 17549 / 2135448
+
+The four guest-vs-guest cells are exact. Native Linux RGBA is NOT
+exact. The native oracle still reflects platform accounting and
+rendering differences. Static/no-boxes comparisons native vs master
+were 2011 pixels at 1x and 7900 at 2x in both engines; separate help
+capture was not green (Firefox desktop key harness failed). Direct
+PTY input passes independently. The first clicked proc replay was
+discarded for mismatched selection state.
+
+Evidence .parity/btop-wasm/results/{proc-snapshot,master-replay-noclick,
+frozen-replay-noclick,native-1-snapshot-proc.rgba,native-2-snapshot-proc.rgba}.
+Test-only replay binary SHA256
+7a710102111598d5506db13cc578ef1d249fad65e76c3ad8780b70083f3ba898.
+Do not stage the replay binary.
+
+### Availability-aware live rendering (named native difference)
+
+On top of dbaa0f24, the existing btop draw paths now consult
+vibeos_proc_available(path, field) == 1. Negative errno and false are
+unavailable. The collector and input paths remain upstream; numeric
+compatibility fields are not exposed as physical/aggregate measures.
+Unknown metrics use N/A in the existing boxes, meters/graphs are omitted,
+and unavailable per-process values do not drive row colors. Preserve
+known uptime, process identity, controls, and thread count when backed.
+No new standalone UI, no new guest data provider. As backing becomes
+available these guards allow the corresponding upstream display.
+Current field contract and upstream 1.4.5 collector read sites:
+
+- /proc/stat:user,nice,system,idle,iowait,irq,softirq,steal (aggregate
+  CPU and process CPU denominator, btop_collect.cpp:944-1057,2849-2856);
+  per-core cpuN row availability is a proposed explicit key. CPU graph
+  needs aggregate plus per-core rows; aggregate number alone may be
+  shown once aggregate fields exist. CPU freq /proc/cpuinfo:cpu MHz
+  (555-589); loadavg:load1,load5,load15 (937). All unavailable today.
+- /proc/meminfo:MemTotal (1899-1909), MemAvailable,MemFree,Cached,
+  SwapTotal,SwapFree (1943-1985). Total and independently backed
+  byte fields use the normal memory slots; derived used/percent and
+  graphs require the corresponding complete input set. Swap uses
+  the upstream absent-swap path until both swap fields are backed.
+- /proc/self/mountinfo and /proc/filesystems (2029-2150), actual
+  statvfs (2182-2199). Disk pane and toggles remain in upstream
+  layout, with N/A while discovery is missing. I/O requires actual
+  per-device stats; current provider has no discovered devices.
+- getifaddrs (2473-2528) and
+  /sys/class/net/<iface>/statistics/{rx_bytes,tx_bytes} (2538);
+  net box remains present, N/A until selected interface and both
+  counters exist. Network provider owned by native-port-plan-2.
+- /proc/PID/stat:utime,stime (2970-2976) plus aggregate CPU
+  denominator; rss (2993), plus proposed physical_rss semantic key.
+  rss alone is WASM heap pages, not physical Linux RSS; physical_rss
+  is intentionally unavailable on current provider. statm fallback
+  (3015), smaps RSS (2713-2737) not presently provided.
+- /proc/PID/stat:num_threads,nice,starttime,state (2977-2999 and
+  process state parsing); detail status, elapsed and thread/nice
+  display guarded. /proc/PID/io:read_bytes,write_bytes (2750-2766).
+  Unavailable process CPU/RSS and other fields render N/A. Existing
+  collector sort preferences still operate on compatibility records;
+  metric ordering is not a measured ranking until counters exist.
+- /proc/uptime:uptime (3142) is available and still shown. All
+  provider counter/semantic-key work is assigned to native-port-plan-2;
+  btop owns only its consumption. The test-only snapshot replay
+  remains separate from live missing-data presentation.
+
+Final availability-aware wasm SHA256
+976ad30e087c88e1fa120d48a505921a8a7c6a5af530c61b23804b8d32a50d01,
+2420481 bytes; loader SHA256
+3f7f0da6f992f13ceee4a1bcd3ca93dfd65463d0554b609b8e787ad129051107,
+258924 bytes. Supersedes the earlier production binary on dbaa0f24.
+The direct smoke includes assertions for CPU N/A, MemTotal N/A, per-
+process CPU/RSS N/A and measured uptime. C1/C2/F1/F2 all PASS with no
+browser errors; q/wait/EOF/PID release observation 260/258/298/297ms.
+Network N/A and memory field N/A also visible in the recorded ANSI.
+Live Dusk handoff remains a separate provider gate; no shared registry,
+kernel, terminal or other owner files changed.
+
+Evidence .parity/btop-wasm/results/available-final and production
+artifacts .parity/btop-wasm/available-www. No push or deployment.

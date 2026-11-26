@@ -49,7 +49,7 @@ try{
  const S=window.vibeosSession, dec=new TextDecoder();window.btopProbe={text:'',exit:null,ended:false};
  const P=window.btopProbe;
  const job=await S.pty.spawn(['btop'],{rows:24,columns:80,pixelWidth:800,pixelHeight:480,env:{TERM:'xterm-256color',COLORTERM:'truecolor'}},{onData:b=>{P.text+=dec.decode(b,{stream:true})},onExit:s=>P.exit=s,onEnd:()=>P.ended=true});
- P.job=job;return {pid:job.pid,size:await job.getWinsize(),available:{cpu:await S.procAvailable('/proc/stat','user'),rss:await S.procAvailable('/proc/'+job.pid+'/stat','rss',job.pid),uptime:await S.procAvailable('/proc/uptime','uptime')}};
+ P.job=job;return {pid:job.pid,size:await job.getWinsize(),available:{cpu:await S.procAvailable('/proc/stat','user'),rss:await S.procAvailable('/proc/'+job.pid+'/stat','physical_rss',job.pid),memory:await S.procAvailable('/proc/meminfo','MemTotal'),uptime:await S.procAvailable('/proc/uptime','uptime')}};
  })()`);
  console.log('PTY',JSON.stringify(r));
  const text=()=>page.eval('window.btopProbe.text');
@@ -62,6 +62,16 @@ try{
    console.log('PASS',name,'accepted',n,'bytes',delta.length);
  };
  await poll(text,v=>v.includes('btop')&&v.includes('Pid:'),15000);
+ // Inspect the terminal stream, not compatibility records. Unknown data
+ // must not be rendered as a measured zero or as WASM heap/host RAM.
+ const strip=v=>v.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
+ const initial=strip(await text());
+ if(!r.available.cpu&&!initial.includes('CPU N/A'))throw Error('aggregate CPU is not marked unavailable');
+ if(!r.available.memory&&!/Total:\s*N\/A/.test(initial))throw Error('physical memory is not marked unavailable');
+ if(!r.available.rss&&!r.available.cpu&&!new RegExp(String(r.pid)+'\\s+btop\\s+[^ ]+\\s+N/A\\s+N/A').test(initial))throw Error('process RSS/CPU are not marked unavailable');
+ if(r.available.uptime&&!/up \d{2}:\d{2}:\d{2}/.test(initial))throw Error('measured uptime is missing');
+ console.log('PASS availability markers',JSON.stringify(r.available));
+
  console.log('termios',await page.eval('window.btopProbe.job.tcgetattr().then(t=>({iflag:t.iflag,oflag:t.oflag,lflag:t.lflag}))'));
  await step('m opens main menu','m',menu);
  await step('Escape closes menu','\x1b','Pid:');
