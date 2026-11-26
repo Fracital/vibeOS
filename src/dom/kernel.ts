@@ -8,6 +8,7 @@ import { registerProcessTools, setProcessStateSource } from './processTools';
 import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
+import { initializeUserland } from '../userland/registry';
 import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
@@ -530,6 +531,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	if (!fs) throw Error('Dusk booted without a filesystem backend');
 	const vfs = installGuestVfs(manager, fs, persistent);
 	const jobs = installJobControl(manager);
+	initializeUserland(manager, fs, vfs);
 	installPythonStreaming(manager);
 	vfs.processState = jobs.state;
 	setProcessStateSource(jobs.state);

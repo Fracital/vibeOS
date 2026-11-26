@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {registerHooks} from 'node:module';
+import {Script, createContext} from 'node:vm';
+registerHooks({resolve(specifier, context, next) {
+	if (specifier === '../dom/guestVfs') return next('../dom/guestVfs.ts', context);
+	if (specifier === './guestFs') return next('./guestFs.ts', context);
+	return next(specifier, context);
+}});
+const {CommandRegistry, installCommandIpc} = await import('./registry.ts');
+
+const meta = {upstream: 'test fixture'};
+function fixture(run, signals = []) {
+	const registry = new CommandRegistry();
+	registry.registerCommand('fixture', {run}, {...meta, signals});
+	const table = {}, pid = 42;
+	let exit;
+	const handle = {exit: new Promise(resolve => {exit = resolve;})};
+	const record = {cwd: '/home/user', env: {TEST: 'value'}};
+	const manager = {getProcessRecord: p => p === pid ? record : undefined, getProcess: p => p === pid ? handle : undefined};
+	const fs = {}, vfs = {};
+	installCommandIpc(registry, pid, table, manager, fs, vfs);
+	function call(f, args = {}) {
+		let result;
+		table[f]({f, ...args}, reply => {result = reply;});
+		return result;
+	}
+	return {registry, call, exit, fs, vfs};
+}
+
+test('registry produces sorted executable files and rejects duplicates', () => {
+	const registry = new CommandRegistry();
+	registry.registerCommand('z', {guestSource: 'process.exit(0);'}, meta);
+	registry.registerCommand('a', {run: () => 0}, meta);
+	const files = registry.files();
+	assert.deepEqual(files.map(f => [f.path, f.mode]), [['/usr/bin/a', 0o100755], ['/usr/bin/z', 0o100755]]);
+	assert.equal(new TextDecoder().decode(files[1].bytes), '#!/usr/bin/env node\nprocess.exit(0);');
+	assert.throws(() => registry.registerCommand('a', {run: () => 0}, meta), /Duplicate/);
+	assert.throws(() => registry.registerCommand('../escape', {run: () => 0}, meta), /Invalid/);
+	assert.throws(() => registry.registerCommand('kill', {run: () => 0}, {...meta, signals:['SIGKILL']}), /Invalid/);
+});
+
+test('launcher round trips argv, caller, byte input/output and status', async () => {
+	const input = [0, 255, 128, 13, 10, 42];
+	const output = [], errors = [];
+	const f = fixture(async ctx => {
+		assert.equal(ctx.pid, 42);
+		assert.deepEqual(ctx.caller, {pid:42});
+		assert.equal(ctx.cwd, '/home/user');
+		assert.equal(ctx.env.TEST, 'value');
+		assert.equal(ctx.fs, f.fs);
+		assert.equal(ctx.vfs, f.vfs);
+		assert.deepEqual(ctx.argv, ['one two', '', '--']);
+		assert.deepEqual([...await ctx.read(3)], input.slice(0,3));
+		assert.deepEqual([...await ctx.read(50)], input.slice(3));
+		assert.equal((await ctx.read(50)).length, 0);
+		await ctx.write(Uint8Array.from({length:17000}, (_,i) => i%256));
+		await ctx.error('warning\n');
+		return 7;
+	});
+	const chunks = [[], input, null];
+	const script = new Script(new TextDecoder().decode(f.registry.files()[0].bytes));
+	const status = await new Promise((resolve, reject) => {
+		const timer = setTimeout(() => reject(Error('launcher timed out')), 3000);
+		script.runInContext(createContext({setTimeout, ipc: {send(message) {
+			if (message.f === 'proc.readStdin') return {value: chunks.shift()};
+			if (message.f === 'proc.write') {
+				assert.ok(message.data.length <= 8192);
+				(message.fd === 1 ? output : errors).push(...message.data);
+				return {};
+			}
+			return f.call(message.f, message);
+		}}, process: {argv: ['node','/usr/bin/fixture','one two','','--'], on() {},
+			exit(status) {clearTimeout(timer); f.exit(status); resolve(status);}, stderr: {write(s) {reject(Error(s));}}}}));
+	});
+	assert.equal(status, 7);
+	assert.deepEqual(output, Array.from({length:17000}, (_,i) => i%256));
+	assert.equal(Buffer.from(errors).toString(), 'warning\n');
+});
+
+test('pending requests reject when caller exits and stale acknowledgements fail', async () => {
+	let signal, caught;
+	const f = fixture(async ctx => {
+		ctx.onSignal(s => {signal = s;});
+		try {await ctx.read(1);} catch (e) {caught = e.message;}
+		assert.equal(ctx.signal.aborted, true);
+		return 0;
+	}, ['SIGUSR1']);
+	assert.equal(f.call('vibe.userland.start', {name:'fixture',argv:[]}).value, true);
+	await new Promise(resolve => setImmediate(resolve));
+	const action = f.call('vibe.userland.poll').value;
+	assert.equal(action.kind, 'read');
+	assert.equal(f.call('vibe.userland.ack', {id:action.id+1}).error, 'Invalid userland acknowledgement');
+	assert.equal(f.call('vibe.userland.signal', {signal:'SIGUSR2'}).error, 'Invalid userland signal');
+	assert.equal(f.call('vibe.userland.signal', {signal:'SIGUSR1'}).value, true);
+	assert.equal(signal, 'SIGUSR1');
+	f.exit(1);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(caught, 'Process exited');
+	assert.equal(f.call('vibe.userland.poll').value.kind, 'exit');
+});

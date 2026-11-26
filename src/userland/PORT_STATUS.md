@@ -1,0 +1,146 @@
+# GNU and Linux dsh userland ports
+
+Base: 0dea1dc, 2026-11-26. Scope is GNU/Linux dsh, not the native BusyBox
+applets. du, dd, yes belong to port-coreutils-du; top to port-procps-top;
+block commands to block-devices; env to native-port-plan. No push.
+
+Source: https://ftp.gnu.org/gnu/coreutils/coreutils-9.7.tar.xz
+SHA256: e8bb26ad0293f9b5a1fc43fb42ba970e312c66ce92c1b0b16713d7500db251bf
+Reused read-only .claude/upstream-src/coreutils-9.7. Devbox GNU version 9.7.
+
+## Ranked missing commands
+
+Rank is estimated interactive Linux usage, not measured telemetry. Inventory
+from Dusk 1.0.1 bundled command names, builtin-binaries and vibeOS host
+registrations at base. Existing command names do not establish GNU parity.
+
+| Rank | Command | Upstream | State / dependency |
+| --- | --- | --- | --- |
+| 1 | df | coreutils src/df.c | mount-specific statfs and mount metadata needed; current fsPromises.statfs returns same origin quota for every mount |
+| 2 | free | procps src/free.c | real memory counters; current guest meminfo has estimated/fallback values and lacks fields |
+| 3 | uptime | procps src/uptime.c | guest uptime exists; real load and login accounting missing |
+| 4 | realpath | coreutils src/realpath.c | missing in dsh; BusyBox native applet stays BusyBox |
+| 5 | nproc | coreutils src/nproc.c | installed vs effective processor counts and OMP handling |
+| 6 | watch | procps src/watch.c | live child pipes, tty, signals, resize |
+| 7 | install | coreutils src/install.c | file metadata and ownership |
+| 8 | truncate | coreutils src/truncate.c | sparse files, truncate and stat |
+| 9 | shuf | coreutils src/shuf.c | random input and byte streams |
+| 10 | chown, chgrp | coreutils src/chown.c, chown-core.c | real ownership permissions |
+| 11 | vmstat | procps src/vmstat.c | proc counters |
+| 12 | pkill, pidof | procps src/pgrep.c | process matching and real signals |
+| 13 | whereis | util-linux misc-utils/whereis.c | guest search paths |
+| 14 | more | util-linux text-utils/more.c | tty and signals |
+| 15 | hexdump | util-linux text-utils/hexdump.c | byte streams; BusyBox native applet stays BusyBox |
+| 16 | sha224sum, sha384sum, sha512sum, b2sum, cksum | coreutils src/digest.c, cksum.c | byte streams |
+| 17 | numfmt, factor, tsort, pathchk | coreutils src/numfmt.c, factor.c, tsort.c, pathchk.c | pure computation / paths |
+| 18 | mktemp, link, unlink, sync | coreutils src/mktemp.c, link.c, unlink.c, sync.c | kernel operations |
+| 19 | logname, users, who, pinky, hostid | coreutils src/ | real user/session metadata |
+| 20 | flock, taskset, ionice, prlimit, setsid | util-linux | kernel locks, scheduler, limits, sessions |
+| 21 | lslocks, lscpu, lsmem, dmesg, sysctl | util-linux/procps | kernel data |
+| 22 | logger, script, scriptreplay, uuidgen, cal | util-linux | tty, log service, random bytes |
+| 23 | nice, renice, nohup, stdbuf | coreutils/util-linux | process signals, priorities, I/O |
+| 24 | shred, mkfifo, mknod, stty | coreutils | real device and FIFO semantics; no fake devices |
+| 25 | runcon, chcon, chroot, unshare, nsenter, setpriv | coreutils/util-linux | kernel capabilities; do not pretend supported |
+
+Existing dsh commands needing GNU option/behavior audit after missing commands:
+head, tail (especially -f), sort, uniq, wc, cut, tr, tee, xargs (findutils),
+find (findutils), stat, seq, timeout, whoami, id, uname, base64, comm, split,
+fold, paste, nl, tac, join, readlink, chmod, cp, mv, rm, ln, mkdir, touch,
+printenv, date, sleep, od, expand, unexpand, basename, dirname, md5sum,
+sha1sum, sha256sum, expr. GNU coreutils is distinct from BusyBox native
+applets. Existing shell commands must not be silently replaced before parity.
+
+## Function coverage
+
+No completed commands yet. Source-specific coverage, exact oracle invocations,
+and unresolved differences will be added here per step. Browser RGBA against
+ref-aefc3ef is pending integration and coordinator approval. Commands absent
+from the reference require comparison to real Linux output separately.
+
+## 2026-11-26 checkpoint
+
+- `realpath.c`: usage, realpath_canon, path_prefix, isdir, process_path,
+  main translated in source order. `lib/canonicalize.c` POSIX functions
+  and `src/relpath.c` functions translated. C allocation/fallback and non-POSIX
+  branches excluded. 52 named C-locale invocations pass, including links,
+  loops, all option forms, missing and non-directory operands, relative paths,
+  help, version and NUL output. Absolute argv[0] diagnostics, arbitrary
+  non-ASCII byte filenames and C quoting still need full audit. Real guest
+  caller/PID integration and browser parity not yet verified.
+- `nproc.c`: usage/main and `lib/nproc.c` Linux query/OMP functions translated;
+  non-Linux platform branches excluded. 68 recorded invocations pass using
+  real devbox getconf/affinity, including OMP overrides, overflow and all CLI
+  options. Awaiting guest effective/online/configured CPU ABI for registration.
+- Registry ownership assigned by lil xan at 01:44Z. Shared PORT_STATUS moved
+  to src/userland/PORT_STATUS.md to avoid port-coreutils-du's status file.
+- `df.c`: option parsing, mount filtering, field selection, usage accounting,
+  formatting and totals ported. 47 native invocations compare bytes/status
+  using devbox mountinfo and statfs. Full locale/tty behavior, mount-table
+  failure fallback and exhaustive human-readable rounding are not yet proven.
+- `free.c` and `library/meminfo.c`: options, derived counters and output
+  scaling ported. 26 native comparisons plus a counter fixture pass. Full
+  live guest memory accounting is blocked.
+- `uptime.c` and `library/uptime.c`: regular, pretty and since output plus
+  CLI parsing ported. 17 native comparisons and one fixture pass. Real
+  guest load averages and login accounting are blocked.
+- `watch.c`: usage, option parsing and main loop scheduling ported; 13 native
+  noninteractive invocations and two scheduling fixtures pass. Child pipe,
+  curses rendering, terminal restoration and resize handling remain pending
+  the shared foreground PTY ABI. Not registered.
+- Procps source: https://sourceforge.net/projects/procps-ng/files/Production/procps-ng-4.0.4.tar.xz/download
+  SHA256 22870d6feb2478adb617ce4f09a787addaf2d260c5a8aa7b17d889a962c5e42e.
+  Reused the read-only source from port-procps-top.
+- Shared userland registry: executable files, IPC caller context, byte I/O,
+  status and abort lifecycle. Three VM tests pass; actual guest process and
+  pipe behavior not yet verified. `realpath.command.ts` is the first adapter.
+  Appfinder tree hook and guest exec precedence still pending. The other
+  commands remain unregistered per lil xan's 01:51Z relay.
+- `install.c`: first three functions, have_same_content, extra_mode and
+  need_copy, translated in order. Five native install -C cases pass;
+  comparison uses real file descriptors and file metadata. Full install
+  still needs copy.c, modechange, backupfile, directory creation, fd-relative
+  metadata updates and real strip child process semantics. Not registered.
+- `truncate.c`: usage, do_ftruncate and main translated with 64-bit sizes.
+  45 native invocations match stdout, stderr, status and resulting file
+  contents. The base guest backend uses dense Uint8Array buffers and defers
+  writes until close; it also accepts device ftruncate without EINVAL.
+  Real sparse storage, block size, seek and descriptor identity are pending.
+  Not registered.
+- `shuf.c`, `lib/randint.c` and `lib/randperm.c`: byte lines, reservoir
+  sampling, cached-entropy rejection, sparse permutations, repeat and
+  ranges implemented. 36 deterministic native cases pass, including NUL,
+  non-UTF-8 input and source exhaustion. Default randread/ISAAC64, exact
+  close and write failure behavior, guest stream/FD integration and large
+  file memory limits are not complete. Not registered.
+- `chown.c`, `chown-core.c`, `lib/userspec.c`: shared chown/chgrp CLI,
+  account parsing, diagnostics, restricted descriptor-based ownership
+  checks and post-order traversal. Native tests compare 34 deterministic
+  invocations; dangling referent with -v checks stderr/status and a stable
+  diagnostic rather than the upstream uninitialized stat buffer's random
+  old UID. Debian 9.7-3 uses group-oriented diagnostics for :GROUP.
+  One extra fixture verifies inode replacement never results in fchown.
+  Full gnulib FTS and race-safe fd-relative traversal, guest user/group
+  databases, fchown and real ownership enforcement remain pending.
+- Ranks 11 and 12: vmstat needs real guest /proc/stat, vmstat, diskstats,
+  slabinfo, meminfo and uptime counters. pkill/pidof need guest process
+  credentials, command line, executable identity, PGID/SID/TTY, namespaces
+  and real signal dispatch. Provider requirements sent to lil xan.
+- util-linux 2.41.5 source: https://www.kernel.org/pub/linux/utils/util-linux/v2.41/util-linux-2.41.5.tar.xz
+  SHA256 f586e35d320ff537aab3ffeca37e9ecd482ccbe013590db4429a414d8aa6a728.
+  Reused shared read-only upstream tree.
+- `misc-utils/whereis.c`: static and environment lookup paths, inode
+  deduplication, wildcard subdirectories, user-specified paths, unusual
+  matches, glob hook, filename matching, lookup masks and CLI ported.
+  28 native byte comparisons pass; the test adapter obtains actual devbox
+  directory entry order. Guest POSIX fnmatch, directory metadata and live
+  command integration remain pending. Not registered.
+
+### Validation checkpoint
+
+391/391 Node tests pass (including nested suites and fixtures). DOM tsc
+and git diff --check pass. 37 new files, 247933 bytes before this checkpoint,
+plus two kernel.ts lines. All new TS/MJS/MD source is ASCII. No build or
+browser slots used; no RGBA parity claimed. All temporary test directories
+removed by teardown; no retained capture/build output. The remaining ranked
+source ports and live integration are not complete. Work remains uncommitted
+under the coordinator's hold.
