@@ -182,6 +182,8 @@ real-session exact-pixel passes.
   with owners. Local commits only.
 
 - Panel label and terminal scrollbar: generic GtkButton child allocation floors half-pixel placement, both panel titles y4.5 to y4 in C1/C2/F1/F2 isolated guest-Pango fixture; text RGBA still non-exact (Applications C1 430/1760, C2 1050/7040, F1 433/1760, F2 1050/7040; action C1 683/1920, C2 2006/7680, F1 638/1920, F2 2006/7680). No title-specific offsets. GtkScrollbar synchronous GTK requisition 15px with Adwaita right class, Cairo solid padding-box rounded thumb: unoccluded frozen terminal scrollbar x798 y25 w15 h447 exact C1/F1 0/6705, C2/F2 0/26820. The terminal resize grip overlaps y472 onward and is not part of the standalone scrollbar comparison. Explicit live adjustment and grip are terminal-owner integration. 122/122 units, 281/281 browser smoke on final implementation; evidence `.parity/panel-label-fixture/`.
+- GtkBox integer surplus regression: taskmanager pinned process-count status fixture natural widths 56/81, parent width 192, spacing16. GTK 39px surplus allocation 20/19, candidate fractional 19.5/19.5 before; after correction child slots 76/100, process text origin x101, C1 dark glyph bounds x102–181 match reference (previous x101–180). Generic equal-minimum/natural expanding non-filling case, no app CSS. Text region still non-exact C1 501/1649 C2 1222/6596 F1 503/1649 F2 1222/6596; full taskmanager owner recapture pending. Browser smoke 283/283 each. Evidence `.parity/status-box-fixture/`.
+
 
 ## Verified results and blockers
 
