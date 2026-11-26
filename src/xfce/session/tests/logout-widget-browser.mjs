@@ -47,7 +47,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const url = 'http://127.0.0.1:' + server.address().port;
 const browsers = [
 	['Chromium', process.env.CHROMIUM ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'), profile => ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-proxy-server', '--no-first-run', '--user-data-dir=' + profile]],
-	['Firefox', process.env.FIREFOX ?? 'firefox', profile => ['--headless', '--no-remote', '--profile', profile]],
+	['Firefox', process.env.FIREFOX ?? 'firefox', profile => ['--no-remote', '--profile', profile]],
 ];
 try {
 	for (const [name, command, args] of browsers) {

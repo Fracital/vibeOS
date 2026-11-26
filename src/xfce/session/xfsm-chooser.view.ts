@@ -40,7 +40,7 @@ export class XfsmChooserView {
 		dialog.addCssClass('keycap');
 		dialog.addCssClass('xfsm-session-chooser');
 		dialog.element.style.padding = model.mode === 'new' ? '12px' : '6px';
-		dialog.element.style.cursor = 'default';
+		dialog.connect('present',()=>{dialog.element.style.cursor='default';});
 		this.context.root.append(dialog.element);
 		if (model.mode === 'new') {
 			const area = dialog.getContentArea();
@@ -60,7 +60,8 @@ export class XfsmChooserView {
 			return;
 		}
 		dialog.addCssClass('xfsm-chooser-dialog');
-		dialog.element.style.fontSize='initial';
+		// GTK initial font resolves to the configured guest default, not CSS 16px.
+		dialog.element.style.fontSize='inherit';
 		const box = new GtkBox({visible:true,orientation:'vertical'});
 		box.element.style.padding='9px';
 		dialog.getContentArea().packStart(box,true,true);
@@ -83,7 +84,7 @@ export class XfsmChooserView {
 			const iter = path && list.getIter(path);
 			return iter ? list.get<string>(iter,1) : undefined;
 		};
-		tree.connect('row-activated',()=>{const name=selected();if(name!==undefined)this.context.send('chooser-load',name);});
+		tree.connect('row-activated',()=>dialog.response(LOAD));
 		const toolbar = new GtkBox({visible:true,orientation:'horizontal','margin-bottom':12});
 		toolbar.addCssClass('inline-toolbar');
 		box.packStart(toolbar,true,false);
@@ -96,7 +97,15 @@ export class XfsmChooserView {
 		};
 		iconButton(model.addIcon,'Create a new session.',()=>this.context.send('chooser-new'));
 		iconButton(model.removeIcon,'Delete a saved session.',()=>{const name=selected();if(name!==undefined)this.context.send('chooser-delete',name);});
-		const logout = dialog.addButton('Log Out',CANCEL);
+		// xfsm_chooser_init uses a separate horizontal GtkButtonBox with
+		// GTK_BUTTONBOX_EDGE, packed inside the content vbox.
+		const actions=new GtkBox({visible:true,orientation:'horizontal'});
+		actions.addCssClass('xfsm-chooser-actions');
+		box.packStart(actions,true,false);
+		actions.element.style.alignSelf='stretch';
+		const logout=new GtkButton({visible:true,label:'Log Out'});
+		logout.connect('clicked',()=>dialog.response(CANCEL));
+		actions.packStart(logout,false,false);
 		if(model.logoutIcon){
 			const content=new GtkBox({visible:true,spacing:6});
 			content.add(new GtkImage({visible:true,src:model.logoutIcon,'pixel-size':16}));
@@ -104,10 +113,19 @@ export class XfsmChooserView {
 			logout.add(content);
 		}
 		logout.setProperty('tooltip-text','Cancel the login attempt and return to the login screen.');
-		const start = dialog.addButton('Start',LOAD);
+		const start=new GtkButton({visible:true,label:'Start'});
+		start.connect('clicked',()=>dialog.response(LOAD));
+		actions.packEnd(start,false,false);
 		start.addCssClass('suggested-action');
 		start.setProperty('tooltip-text','Start an existing session.');
 		dialog.setDefaultResponse(LOAD);
+		dialog.connect('key-press-event',(_widget,event)=>{
+			const key=event as KeyboardEvent;
+			if(key.key==='Enter'&&key.target===dialog.element){
+				dialog.response(LOAD);return true;
+			}
+			return false;
+		});
 		dialog.connect('response',(_dialog,id)=>{
 			if(id===LOAD){const name=selected();if(name!==undefined)this.context.send('chooser-load',name);}
 			else if(id===CANCEL||id===DELETE)this.context.send('chooser-cancel');
@@ -118,6 +136,7 @@ export class XfsmChooserView {
 			if(index>=0)tree.selectPath([index]);
 		}
 		dialog.present();
+		start.grabFocus();
 	}
 	dispose(): void { this.dialog?.destroy(); this.dialog=undefined; }
 }
