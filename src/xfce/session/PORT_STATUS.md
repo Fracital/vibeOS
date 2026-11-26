@@ -65,16 +65,13 @@ be documented and verified, not counted as implemented by assumption.
 - [x] Read guest xfconf failsafe commands and launch in priority order with new-ID
   registration barriers for guest clients. Native replacement startup requires the
   shared launcher lifecycle seam, now present in port-vgtk 1af687d.
-- [ ] Translate remaining functions listed below, including errors, caller
-  metadata, failsafe/chooser/autostart/run hooks, saved-workspace restore,
-  capability parity and screenshot lifecycle.
-- [ ] Shared command routing: 0e ICE Worker transport and real manager PID
-  are integrated (99ae75b + 67873d6). Port-vgtk owns launcher/modal receiver
-  (present in 1af687d), page routing and process-owned error dialog; native-port-plan
-  owns remaining kernel-side CLI v1 dispatch. Do not advertise native CLI
-  replacement until actual guest command process I/O is connected.
+- [ ] Finish the three logout functions awaiting the shared WM keyboard-grab provider.
+- [x] Shared command routing: real manager PID and ICE transport, native CLI v1
+  dispatch, launcher/modal receiver and process-owned error dialog are integrated.
+  The real guest main and logout command I/O passed on 45c7398d; page-action
+  CLI dispatch is supplied by ad53b7e9.
 - [ ] Full shell 18/18, session 12/12 and GTK WM smoke in both browsers,
-  pending native CLI dispatch and exact pixel fixes. Pixel gate must also pass.
+  pending full integrated parity and exact pixel fixes. Pixel gate must also pass.
 
 - [x] D-Bus smoke imports tracked modules directly; SESSION_DBUS_SOURCE
   points to the js-dbus-bus integration source before branch integration.
@@ -83,7 +80,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 354 translated browser paths, 46 excluded, 5 not done.
+Inventory: 405 functions, 356 translated browser paths, 46 excluded, 3 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -103,7 +100,7 @@ ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host auth
 
 ### xfce4-session/main.c
 
-session-runtime.ts; registered guest PID, authority setup, duplicate-manager guard, service name ownership/release and NameLost cleanup. Actual bus/name acquired callbacks, display setup rollback, frozen guest DBUS_SESSION_BUS_ADDRESS and absent dbus-launch branch verified; optional exec replacement is injectable but not available in the shared browser adapter. Owner implementation 72b002a7 consumes the boot-process contract and declares the explicit xfce4-session CLI. Live protected integration b755887c + owner code verified PID 3, SIGPIPE ignore, explicit version/help output, inherited-manager refusal and actual logout/daemon exit 0. Main remains NOT DONE at the live acceptance boundary: shared boot stdio rejects cross-realm bytes, and direct-console CLI isatty differs from frozen Emscripten. The frozen wasm-only GModule assertion messages are an intentional non-emulation per coordinator decision; they are not native GLib diagnostics. Explicit alternate-bus-name second daemon is outside the frozen target per coordinator decision.
+session-runtime.ts; registered guest PID, authority setup, duplicate-manager guard, service name ownership/release and NameLost cleanup. Actual bus/name acquired callbacks, display setup rollback, frozen guest DBUS_SESSION_BUS_ADDRESS and absent dbus-launch branch verified; optional exec replacement is injectable but not available in the shared browser adapter. Owner implementation 72b002a7 consumes the boot-process contract and declares the explicit xfce4-session CLI. Live protected integration b755887c + owner code verified PID 3, SIGPIPE ignore, explicit version/help output, inherited-manager refusal and actual logout/daemon exit 0. Main is DONE on 45c7398d: 656816d9 fixes cross-realm boot stdio; ad53b7e9 routes session page actions to the kernel CLI. Live C1/C2/F1/F2 native and frozen managers each announced verbose once, survived SIGPIPE, and exited 0 after the actual logout CLI. All eight explicit main CLI stdout and exit status pairs matched in each cell (32/32). Direct-console CLI isatty differs from frozen Emscripten; the actual kernel descriptor controls color, per coordinator decision. The frozen wasm-only GModule assertion messages are an intentional non-emulation per coordinator decision; they are not native GLib diagnostics. Explicit alternate-bus-name second daemon is outside the frozen target per coordinator decision.
 
 - [x] `setup_environment` (DONE)
 - [x] `init_display` (DONE)
@@ -113,7 +110,7 @@ session-runtime.ts; registered guest PID, authority setup, duplicate-manager gua
 - [x] `name_lost` (DONE)
 - [x] `xfsm_dbus_init` (DONE)
 - [x] `xfsm_dbus_require_session` (DONE)
-- [ ] `main` (NOT DONE)
+- [x] `main` (DONE)
 
 ### xfce4-session/sm-layer.c
 
@@ -250,9 +247,9 @@ X11-only code. Frozen build.ninja has ENABLE_BROADWAY/ENABLE_XSMP, no ENABLE_X11
 
 ### xfce4-session/xfsm-global.c
 
-Caller PID lookup, parent-PID authorization, typed GValue initialization/free integrated into property tree, and desktop autostart/run hook filtering translated. Verbose prints once via the registered boot process (72b002a7). Live diagnostic-only XFSM_VERBOSE environment produced the expected log file and name-acquired/IDLE trace, but no stdout announcement. Same-iframe Uint8Array write returned 21 and emitted the line; parent-realm Uint8Array returned -28 (EINVAL) from the shared proc-kernel instanceof check. enable_verbose remains NOT DONE pending the realm-safe shared sink fix. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
+Caller PID lookup, parent-PID authorization, typed GValue initialization/free integrated into property tree, and desktop autostart/run hook filtering translated. Verbose prints once via the registered boot process (72b002a7). Live diagnostic-only XFSM_VERBOSE environment on 45c7398d produced the expected log file and name-acquired/IDLE trace, and exactly one stdout announcement through the actual registered boot PID. The frozen C1/C2/F1/F2 managers produced the identical announcement. The previously observed parent-realm EINVAL is fixed by 656816d9. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
 
-- [ ] `xfsm_enable_verbose` (NOT DONE)
+- [x] `xfsm_enable_verbose` (DONE)
 - [x] `xfsm_is_verbose_enabled` (DONE)
 - [x] `xfsm_verbose_real` (DONE)
 - [x] `xfsm_g_value_new` (DONE)
@@ -638,16 +635,15 @@ iceauth-file.ts, iceauth-lock.ts, iceauth-guest.ts; actual KernelFs exclusive MK
 
 Update 2026-11-26 15:56Z: the coordinator confirmed actual capture and
 PNG providers landed; screenshot_new/save now DONE. All session-side
-consumers and injected-host tests are committed. Five functions remain
-NOT DONE pending the actual adapters below.
+consumers and injected-host tests are committed. As of 17:00Z, main and
+xfsm_enable_verbose passed the real 45c7398d daemon/CLI gate. Three
+functions remain NOT DONE pending the actual WM adapter below.
 
 | Upstream function | Blocking owner | Required shared implementation |
 | --- | --- | --- |
-| xfce4-session/main.c main | native-port-plan-2 | Boot stdio cross-realm EINVAL; direct-console CLI isatty parity; page action CLI dispatch. Signal and exit lifecycle verified live. |
-| xfsm_enable_verbose | native-port-plan-2 | Realm-safe boot stdout stream, then verify actual verbose announcement |
-| xfsm_logout_dialog_grab_callback | port-vgtk-2 | Actual mapped hidden/view keyboard grab and release |
-| xfsm_logout_dialog_run | port-vgtk-2 | Actual modal keyboard ownership and response/release lifecycle |
-| xfsm_logout_dialog | port-vgtk-2 | Capture, grab, PNG save and accessibility window hints integrated |
+| xfsm_logout_dialog_grab_callback | xfwm-parity | Actual mapped hidden/view keyboard grab and release |
+| xfsm_logout_dialog_run | xfwm-parity | Actual modal keyboard ownership and response/release lifecycle |
+| xfsm_logout_dialog | xfwm-parity | Capture, grab, PNG save and accessibility window hints integrated |
 
 Shared GtkDialog border/action area fix landed at 47aa31e6. Owner
 mode allocation fix da0cdad7 unparents inactive mode and distinguishes
@@ -741,3 +737,36 @@ size (1251746551 apparent bytes); no change to the original reference.
 ### 2026-11-26 16:40Z daemon integration
 
 Owner commit 72b002a7; protected private build on native-integration-base b755887c. 126 unit tests and strict TypeScript passed. Real Chromium reference and native CLI captures, build log and boot lifecycle are in .parity/session-evidence/main-daemon/. The boot verbose environment was enabled only in private staged runtime for diagnosis; no production environment override committed. PID 3 accepted SIGPIPE ignore and exited 0 after actual xfce4-session-logout CLI. Same-iframe boot diagnostic write succeeded (21 bytes), parent-realm write returned -28; native verbose log exists but stdout announcement was absent. The owner forwarded both cross-realm and direct-console isatty defects to native-port-plan-2. No fresh logout RGBA matrix claimed.
+
+### 2026-11-26 17:04Z daemon integration after realm fix
+
+Private composition: 45c7398d + session owner 627c39ae, including
+656816d9 (realm-safe boot stdout) and ad53b7e9 (page action CLI
+routing). Protected build and 126/126 owner unit tests passed; strict
+TypeScript passed. The new main-browser.mjs runs real kernel
+invocations on the frozen production reference and protected candidate.
+The diagnostic-only XFSM_VERBOSE boot environment was set in private
+staging, never committed as a production default.
+
+| Cell | Verbose stdout once | SIGPIPE survived | Logout CLI / daemon exit | Exact CLI stdout + status |
+| --- | --- | --- | --- | --- |
+| C1 | yes | yes | 0 / 0 | 8/8 |
+| C2 | yes | yes | 0 / 0 | 8/8 |
+| F1 | yes | yes | 0 / 0 | 8/8 |
+| F2 | yes | yes | 0 / 0 | 8/8 |
+
+The native daemon is the actual registered JS PID 3 in all four cells.
+The reference was started as the actual C/WASM daemon PID 16, with
+XFSM_VERBOSE=1. Both produced the exact announcement once through
+their real process streams, and the native PID survived SIGPIPE and
+exited successfully after the real logout CLI. The 32 comparisons are
+stdout and exit status, not stderr byte equality: GLib timestamps/PIDs
+are dynamic, native top-level direct stdout/stderr uses the actual
+non-TTY descriptor (coordinator-approved), and WASM-only GModule
+assertions are deliberately not fabricated. Initial Firefox harness
+failures were missing shared focus helper and a headed focus assertion;
+this CLI-only probe requires no trusted keyboard/pointer input, so uses
+BiDi activation and viewport without that separate RGBA gate's focus
+assertion. Both reruns passed. Evidence: .parity/session-evidence/main-daemon-45c7398d/.
+No new exact RGBA matrix is claimed; the three logout keyboard-grab
+functions still await xfwm-parity's provider.
