@@ -229,3 +229,30 @@ Chromium required Page.bringToFront; the initial background-page fixture
 failed focus event delivery. Firefox's BiDi expression needed an IIFE.
 Evidence .parity/native-wm-contracts/{chromium,firefox}-{1,2}x.json.
 These are WM contract tests, not logout-dialog RGBA captures.
+
+## GTK client geometry hints
+
+DesktopWindow.setGeometryHints and WindowSpec.geometryHints implement the
+d001b285 structural provider. Snap requested logical client dimensions to
+base + integral increments, then enforce minimum; subtract actual frame
+extents before constraining and add them back before placement. Workarea
+fit takes precedence if a minimum cannot fit. Initial size is constrained
+before the frozen placement decision; explicit clientPosition remains
+authoritative (fa82d4a9). Native host must compute centered explicit
+positions from the constrained client size if that size changes. Pointer
+resize preserves the opposite edge and uses the grid; keyboard resize
+uses an integral number of increments per xfwm4 moveresize.c. Maximize
+and tile keep their existing workarea sizing.
+
+Unit tests 3/3; strict TS and diff-check pass. Real WM geometry fixture
+(tooling/smoke-wm-geometry-hints.mjs, lite server, starting-native-shell
+state event to exercise display-root placement, viewport 1280x850) passes
+C1/C2/F1/F2. All four: base 73x122, min 113x141, inc 10x19, final initial
+request 821x489 -> client 813x483, frame 813x513 at (234,169), matching
+the frozen terminal recorded geometry. Trusted corner drag -> 903x540,
+left-edge drag -> 113x540 with right edge unchanged, min 113x141,
+explicit client position (100,150), trusted keyboard resize -> 823x502,
+dynamic hints and clearing pass. Provisional legacy openWindow dimensions
+are not the final client request; the host completes initial configure
+via setSize before paint. Evidence .parity/geometry-hints/{chromium,firefox}-{1,2}x.json.
+These are geometry fixtures, not a registered-terminal RGBA rerun.
