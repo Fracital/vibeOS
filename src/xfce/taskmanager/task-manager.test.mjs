@@ -41,3 +41,18 @@ test('command formatting retains raw path only when requested', () => {
 	assert.equal(prettyCmdline('  /usr/bin/test arg  ', 'test', false), 'test arg');
 	assert.equal(prettyCmdline('  /usr/bin/test arg  ', 'test', true), '/usr/bin/test arg');
 });
+
+test('system info, swap, task list and lifetime reflect backend',async()=>{
+ const m=new XtmTaskManager({
+  async getTaskList(){return [task(1,0),task(2,1)];},
+  async getMemoryUsage(){return {memoryTotal:4096,memoryAvailable:1024,swapTotal:1024,swapFree:512};},
+  async getCpuUsage(){return {cpuUser:2,cpuSystem:1};}
+ },()=> 'user');
+ assert.equal((await m.getSystemInfo()).numProcesses,0);
+ assert.equal((await m.getTaskList()).length,2);
+ assert.deepEqual(await m.getSystemInfo(),{numProcesses:2,cpu:3,memoryUsed:3072,memoryTotal:4096,swapUsed:512,swapTotal:1024});
+ assert.deepEqual(m.getSwapUsage(),{swapFree:512,swapTotal:1024});m.dispose();assert.deepEqual(m.getRows(),[]);
+});
+
+import {taskListFindForPid, currentTimestamp, getUidName, taskPidCompareFn} from './task-manager.ts';
+test('PID lookup, timestamp, UID fallback and ordering',()=>{const rows=[task(2,0),task(9,2)];assert.equal(taskListFindForPid(rows,9),1);assert.equal(taskListFindForPid(rows,5),-1);assert.equal(currentTimestamp(123456),123);assert.equal(getUidName(1000,'user:x:1000:1000::/home/user:/bin/sh'), 'user');assert.equal(getUidName(77,''),'nobody');assert.ok(taskPidCompareFn(rows[0],rows[1])<0);});

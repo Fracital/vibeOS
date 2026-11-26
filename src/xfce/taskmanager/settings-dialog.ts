@@ -6,27 +6,15 @@
 import type { Settings, SettingKey } from './settings.ts';
 import { GtkDialog, GtkBox, GtkNotebook, GtkLabel, GtkFrame, GtkCheckButton, GtkComboBoxText } from '../../vgtk/index';
 
-export const refreshRates = [500, 750, 1000, 2000, 5000, 10000];
-const interfaceOptions = [
-	['show-all-processes', 'Show all processes'],
-	['full-command-line', 'Show full command lines'],
-	['process-tree', 'Show processes as tree'],
-	['show-legend', 'Show legend'],
-	['more-precision', 'Show values with more precision'],
-] as const;
-const columnOptions = [
-	['column-pid', 'PID'], ['column-ppid', 'PPID'], ['column-state', 'State'],
-	['column-vsz', 'Virtual Bytes'], ['column-group-vsz', 'Group Virtual Bytes'],
-	['column-rss', 'Resident Bytes'], ['column-group-rss', 'Group Resident Bytes'],
-	['column-uid', 'UID'], ['column-cpu', 'CPU'], ['column-group-cpu', 'Group CPU'],
-	['column-priority', 'Priority'],
-] as const;
+import {refreshRates,interfaceOptions,columnOptions,settingsActions,aboutInfo,refreshRateId,refreshRateValue} from './settings-ui.ts';
+export {refreshRates} from './settings-ui.ts';
 
 export class XtmSettingsDialog {
 	dialog: GtkDialog;
 	private toggles = new Map<SettingKey, GtkCheckButton>();
 	private refreshRate: GtkComboBoxText;
 	private updating = false;
+	private aboutDialog?:GtkDialog;
 
 	constructor(
 		root: HTMLElement,
@@ -40,9 +28,10 @@ export class XtmSettingsDialog {
 		const content = this.dialog.getContentArea();
 		const notebook = new GtkNotebook();
 		content.packStart(notebook, true, true, 0);
-		const general = new GtkBox({ orientation: 'vertical', spacing: 6, 'margin-top': 6, 'margin-bottom': 6, 'margin-start': 6, 'margin-end': 6 });
-		const interfaceFrame = new GtkFrame({ label: 'Interface' });
-		const interfaceBox = new GtkBox({ orientation: 'vertical', spacing: 6 });
+		const general = new GtkBox({ orientation:'vertical',spacing:12,'border-width':12 });
+		const interfaceFrame = new GtkFrame({ 'shadow-type':'none','label-xalign':0 });
+		interfaceFrame.setLabelWidget(new GtkLabel({label:'<b>Interface</b>','use-markup':true}));
+		const interfaceBox = new GtkBox({orientation:'vertical',spacing:6,'margin-start':12,'margin-top':6});
 		interfaceFrame.add(interfaceBox);
 		general.packStart(interfaceFrame, false, true, 0);
 
@@ -59,27 +48,26 @@ export class XtmSettingsDialog {
 		rateBox.packStart(new GtkLabel({ label: 'Refresh rate (ms):' }), false, false, 0);
 		this.refreshRate = new GtkComboBoxText();
 		for (const rate of refreshRates) this.refreshRate.append(String(rate), String(rate));
-		this.refreshRate.setProperty('active-id', String(settings['refresh-rate']));
+		this.refreshRate.setProperty('active-id', refreshRateId(settings['refresh-rate']) ?? '');
 		this.refreshRate.connect('changed', () => {
-			const rate = Number(this.refreshRate.getActiveText());
-			if (!this.updating && refreshRates.includes(rate)) setting('refresh-rate', rate);
+			const rate = refreshRateValue(this.refreshRate.getActiveText());
+			if (!this.updating && rate!==undefined) setting('refresh-rate', rate);
 		});
 		rateBox.packStart(this.refreshRate, false, false, 0);
-		interfaceBox.packStart(rateBox, false, true, 0);
+		interfaceBox.packStart(rateBox, false, false, 0);
 
-		const miscFrame = new GtkFrame({ label: 'Miscellaneous' });
-		const miscBox = new GtkBox({ orientation: 'vertical', spacing: 6 });
+		const miscFrame = new GtkFrame({'shadow-type':'none','label-xalign':0});
+		miscFrame.setLabelWidget(new GtkLabel({label:'<b>Miscellaneous</b>','use-markup':true}));
+		const miscBox = new GtkBox({orientation:'vertical',spacing:6,'margin-start':12,'margin-top':6});
 		miscFrame.add(miscBox);
 		bindToggle(miscBox, 'prompt-terminate-task', 'Prompt for terminating tasks');
 		general.packStart(miscFrame, false, true, 0);
 		notebook.appendPage(general, new GtkLabel({ label: 'General' }));
-		const columnBox = new GtkBox({ orientation: 'vertical', spacing: 6, 'margin-top': 6, 'margin-bottom': 6, 'margin-start': 6, 'margin-end': 6 });
+		const columnBox = new GtkBox({orientation:'vertical','border-width':12});
 		for (const [key, label] of columnOptions) bindToggle(columnBox, key, label);
 		notebook.appendPage(columnBox, new GtkLabel({ label: 'Columns' }));
 
-		this.dialog.addButton('Help', 1);
-		this.dialog.addButton('About', 2);
-		this.dialog.addButton('Close', 0);
+		for(const action of settingsActions)this.dialog.addButton(action.label,action.response);
 		this.dialog.connect('response', (_dialog, response) => {
 			if (response === 1) help();
 			else if (response === 2) this.showAboutDialog(root);
@@ -92,13 +80,15 @@ export class XtmSettingsDialog {
 	}
 
 	private showAboutDialog(root: HTMLElement): void {
+		if(this.aboutDialog){this.aboutDialog.present();return;}
 		const dialog = new GtkDialog({ title: 'About Task Manager', modal: true });
+		this.aboutDialog=dialog;
 		dialog.getContentArea().packStart(new GtkLabel({
-			label: 'Task Manager 1.6.0\nEasy to use task manager\nCopyright 2005-2026 The Xfce development team\nGPL-2.0-or-later',
+			label: [aboutInfo.name+' '+aboutInfo.version,aboutInfo.comments,aboutInfo.copyright,aboutInfo.license,aboutInfo.authors.join('\n'),aboutInfo.website].join('\n'),
 			wrap: true,
 		}), true, true, 0);
 		dialog.addButton('Close', 0);
-		dialog.connect('response', () => dialog.destroy());
+		dialog.connect('response', () => {this.aboutDialog=undefined;dialog.destroy();});
 		if (this.mountTransient) this.mountTransient(dialog);
 		else root.append(dialog.element);
 		dialog.present();
@@ -108,11 +98,11 @@ export class XtmSettingsDialog {
 		this.updating = true;
 		try {
 			for (const [key, button] of this.toggles) button.setActive(settings[key] === true);
-			this.refreshRate.setProperty('active-id', String(settings['refresh-rate']));
+			this.refreshRate.setProperty('active-id', refreshRateId(settings['refresh-rate']) ?? '');
 		} finally {
 			this.updating = false;
 		}
 	}
 
-	dispose(): void { this.dialog.destroy(); }
+	dispose(): void { this.aboutDialog?.destroy();this.aboutDialog=undefined;this.dialog.destroy(); }
 }

@@ -11,9 +11,10 @@ import { TaskManagerLinux } from './task-manager-linux.ts';
 import { XtmTaskManager, getUidName, taskSignals, type TaskSignal, type SystemInfo, type TaskRow } from './task-manager.ts';
 import { XtmSettings, channelName, type SettingKey, defaults, type Settings } from './settings.ts';
 import { columnClicked, sortRows, visibleFunc, readColumnsPositions } from './process-tree-view.ts';
-import { createProcessTree } from './process-tree-model.ts';
+import { ProcessTreeModel, type ProcessNode } from './process-tree-model.ts';
 
-const priorityValues = [15, 5, 0, -5, -15];
+import { helpUri } from './settings-ui.ts';
+import { priorityItems, signalIntentAllowed } from './process-actions.ts';
 const decoder = new TextDecoder();
 
 export async function createWorker(context: WorkerContext & { pid?: number; search?: string }): Promise<WorkerProgram> {
@@ -55,6 +56,7 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 	let sampleSequence = 0;
 	let ready = false;
 	let currentRows: TaskRow[] = [];
+	const processTree = new ProcessTreeModel();
 	let settingsIconUrls: ToolbarIconUrls = [undefined, undefined];
 	let identifyIconUrls: ToolbarIconUrls = [undefined, undefined];
 	let filterClearIcons: ({ url: string; symbolic: boolean } | undefined)[] = [];
@@ -95,6 +97,7 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 		const snapshot = settings.snapshot();
 		currentRows = sortRows(manager.getRows().filter(row =>
 			visibleFunc(row, filter, snapshot['show-all-processes'], ownerUid)), snapshot);
+		processTree.sync(currentRows);
 		context.send('snapshot', {
 			settings: { ...snapshot },
 			ownerUid,
@@ -102,7 +105,7 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 			sampleSequence, settingsIconUrls, identifyEnabled, identifyIconUrls, filterClearIcons,
 			rows: currentRows.map(row => ({ ...row })),
 			// Stable IDs describe hierarchy without duplicating entire process rows.
-			tree: snapshot['process-tree'] ? createProcessTree(currentRows).map(serializeNode) : null,
+			tree: snapshot['process-tree'] ? processTree.roots.map(serializeNode) : null,
 		});
 	};
 
@@ -135,7 +138,8 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 		manager.settingChanged(settings.getProperty('more-precision'), settings.getProperty('full-command-line'));
 		if (!ready || disposed) return;
 		if (key === 'refresh-rate') schedule();
-		publish();
+		if(key==='more-precision'||key==='full-command-line')void collectData();
+		else publish();
 	});
 	await settings.bindXfconf();
 	if (readColumnsPositions(settings.getProperty('columns-positions')) === null) {
@@ -187,14 +191,16 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 					if (!row) return;
 					if (message.type === 'signal' && typeof payload.signal === 'string' && Object.hasOwn(taskSignals, payload.signal)) {
 						const signal = payload.signal as TaskSignal;
-						if ((signal === 'kill' || (signal === 'terminate' && settings.getProperty('prompt-terminate-task'))) &&
-							payload.confirmed !== true) return;
-						try { await processes.signal(row.pid, taskSignals[signal]); }
+						if (!signalIntentAllowed(signal,settings.getProperty('prompt-terminate-task'),payload.confirmed)) return;
+						try {
+							await processes.signal(row.pid, taskSignals[signal]);
+							if (!disposed) context.send('signal-result', { id: row.id, signal, fromMenu: payload.fromMenu === true });
+						}
 						catch (error) {
-							if (!disposed) context.send('operation-error', { kind: 'signal', pid: row.pid, error: String(error) });
+							if (!disposed) context.send('operation-error', { kind: 'signal', pid: row.pid, error: String(error), id: row.id, signal, fromMenu: payload.fromMenu === true });
 						}
 					} else if (message.type === 'priority' && typeof payload.priority === 'number') {
-						const nice = priorityValues[payload.priority];
+						const nice = Number.isInteger(payload.priority) ? priorityItems[payload.priority]?.nice : undefined;
 						if (nice !== undefined) {
 							try { await processes.setPriority(row.pid, nice); }
 							catch (error) {
@@ -202,10 +208,13 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 							}
 						}
 					}
+				} else if (message.type === 'menu-state' && isRecord(payload) && typeof payload.request === 'number') {
+					const row=currentRows.find(r=>r.id===payload.id && r.cpuStr!=='-');
+					if(row){const stopped=await backend.pidIsSleeping(row.pid);if(!disposed&&currentRows.some(r=>r.id===row.id&&r.cpuStr!=='-'))context.send('menu-state',{id:row.id,request:payload.request,stopped});}
 				} else if (message.type === 'identify-window') {
 					if (identifyEnabled) void identifyWindow();
 				} else if (message.type === 'help') {
-					await context.services.launcher.openUri('https://docs.xfce.org/apps/xfce4-taskmanager/start');
+					await context.services.launcher.openUri(helpUri);
 				} else if (message.type === 'refresh') {
 					await collectData();
 				}
@@ -218,6 +227,8 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 			pendingPick?.abort();
 			if (timer !== undefined) clearTimeout(timer);
 			settings.dispose();
+			processTree.dispose();
+			manager.dispose();
 			iconUnsubscribe?.();
 		},
 	};
@@ -228,6 +239,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 type WireNode = { id: number; children: WireNode[] };
-function serializeNode(node: ReturnType<typeof createProcessTree>[number]): WireNode {
+function serializeNode(node: ProcessNode): WireNode {
 	return { id: node.row.id, children: node.children.map(serializeNode) };
 }

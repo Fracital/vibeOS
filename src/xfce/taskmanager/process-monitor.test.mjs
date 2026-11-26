@@ -45,3 +45,9 @@ test('statusbar uses the upstream precise CPU and whole memory percentages', () 
 	assert.equal(labels.memory, 'Memory: 50% (512 bytes / 1.0 KiB)');
 	assert.equal(labels.showSwap, false);
 });
+
+test('monitor construction, property access, clear and dispose retain no graph history',()=>{
+ const m=new XtmProcessMonitor();assert.equal(m.getType(),0);assert.equal(m.getStepSize(),1);
+ m.setStepSize(0);assert.equal(m.getStepSize(),Math.fround(.1));m.setType(1);assert.equal(m.getType(),1);
+ m.addPeak(.5,.2);m.clear();m.dispose();assert.equal(m.draw(()=>{throw Error('must not allocate')},0,0,1),undefined);
+});

@@ -46,6 +46,8 @@ export class XtmProcessMonitor {
 		cr.setSourceRgba(r, g, b, alpha);
 	}
 
+	private cairoSetSourceRgb(cr:CairoImageSurface,color:Color):void{this.cairoSetSourceRgba(cr,color,1);}
+
 	private graphSurfaceCreate(createSurface: MonitorSurfaceFactory, width: number, height: number): CairoImageSurface | undefined {
 		if (this.history.length <= 1 || width < 1) return;
 		const cr = createSurface(width, height);
@@ -85,9 +87,9 @@ export class XtmProcessMonitor {
 
 	private paint(cr: CairoImageSurface, createSurface: MonitorSurfaceFactory, width: number, height: number): void {
 		cr.rectangle(0, 0, width, height);
-		this.cairoSetSourceRgba(cr, [0.96, 0.96, 0.96], 1);
+		this.cairoSetSourceRgb(cr, [0.96, 0.96, 0.96]);
 		cr.fillPreserve();
-		this.cairoSetSourceRgba(cr, [0, 0, 0], 1);
+		this.cairoSetSourceRgb(cr, [0, 0, 0]);
 		cr.setLineWidth(0.75);
 		cr.stroke();
 
@@ -129,8 +131,12 @@ export class XtmProcessMonitor {
 	}
 
 	setType(type: number): void {
-		this.type = type;
+		this.type = Math.max(0, Math.trunc(type));
 	}
+
+	getStepSize():number{return this.stepSize;}
+	getType():number{return this.type;}
+	dispose():void{this.clear();}
 
 	clear(): void {
 		this.history.length = 0;

@@ -35,7 +35,7 @@ let view;
 try {
 	const scale = Number(new URLSearchParams(location.search).get('scale'));
 	check(Math.abs(devicePixelRatio - scale) < 0.05, 'requested device pixel ratio');
-	view = createView({ id: 'taskmanager', root, requestClose() { closes++; }, send(type, payload) { messages.push({ type, payload }); } });
+	view = createView({ id: 'taskmanager', root, requestClose() { closes++; }, send(type, payload) { messages.push({ type, payload }); if(type==='menu-state')queueMicrotask(()=>view.receive({type:'menu-state',payload:{...payload,stopped:false}})); } });
 	view.receive({ type: 'snapshot', payload: snapshot });
 	await nextFrame();
 	const window = root.querySelector('.xtm-process-window');

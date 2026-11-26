@@ -290,26 +290,43 @@ Native settings change/close and extended proc checks PASS Chromium and headed F
 
 Window picker: agreed surface result and requested PID host bridge in taskmanager-toolbar.md; native-port-plan must name actual wasm entry point and JS host RPC. GTK tree cursor/scroll-to-cell methods requested in vgtk-api-requests.md. No fake picker or fabricated process ID.
 
+
+## 2026-11-26 owner function audit (offline, coordinator 22:25Z)
+
+All 208 upstream function rows individually classified: **133 DONE**, **50 N/A**, **25 blocked by named owner**, **0 NOT DONE**. DONE denotes audited owner behavior, not a new visual parity result. N/A is a build/configuration exclusion, not a missing port. The app-manager compilation unit is excluded by the pinned build; the X11 status icon is unavailable in Broadway. JS typed object lifecycle and snapshots/incremental model updates replace GObject registration and signal plumbing. Where a toolkit callback still lacks a shared API, the row is BLOCKED even if its owner policy is tested.
+
+### Context menu and kill-confirmation ownership split
+
+Taskmanager-owned: upstream menu ordering and text (Stop/Continue based on actual proc state; Terminate; Kill; Priority submenu with five entries; Copy command line with Ctrl+C), fresh row-correlated menu requests, stable process selection, exact signal mapping, kill always asks confirmation, terminate follows its setting, only GTK_RESPONSE_YES authorizes, errors retain upstream titles/text; selection clearing follows upstream menu callback. The message dialog requests GTK question/yes-no or error/close, not app-defined button geometry. Settings uses upstream settings-dialog.ui spacing, border, frame captions, margins, option order, column labels and refresh list. Help/About/Close metadata, image names, mnemonics, response codes and upstream About metadata are explicit in settings-ui.ts. Owner behavior regression: owner-behavior.test.mjs, taskmanager.worker.test.mjs, settings.test.mjs, process-key.test.mjs.
+
+Shared vgtk-3: GtkMenu/AccelLabel requisition, indicator/accelerator/submenu allocation/paint and keyboard bin-window popupAtRect; GtkMessageDialog natural/minimum sizing, response controls, GTK_WIN_POS_MOUSE, focus, nested transient parent; XfceTitledDialog, GtkAboutDialog, libxfce4ui help, button image/mnemonic support, GtkTreeView header requisition and Pango end-ellipsize. Requests in .handoff/vgtk-api-requests.md 2026-11-25 22:05Z/22:08Z (#82/#83), plus precise 2026-11-26 22:33Z follow-ups routed via lil xan. Previously measured menu 250x145 reference vs 147x135 candidate; confirmation 447x112 reference vs 500x92 client and 500x438 frame. These are historical measurements, not new captures. No owner hardcoded pixel width/height to conceal these shared gaps. Tree callbacks additionally need getCursor, expandRow(path,false), typeahead setSearchEqualFunc, query-tooltip context/setTooltipRow, and GtkScrolledWindow adjustment correction and scrollbar events.
+
+Shared np2: real STOP/CONT result and /proc T state, setpriority errno/nice; NativePortRuntime per-argv singleton bypass, no-window hidden completion, idempotent present/hide and live geometry callbacks with modal guard. Requests #44/#46/#81 (2026-11-25) and #45 follow-up. Owner only issues real kernel requests and propagates rejection.
+
+### Offline verification
+
+Strict TypeScript compile and **37/37 Node tests pass**, in the private scratch composition with the existing guest Cairo surface bridge (7af4b65/98b5ebb dependency, not committed to the owner branch). Model regression exercises stable iterators, child promotion/reparenting, row signals, permutations, and actual incremental GtkTreeStore updates; no bulk tree reset for ordinary snapshots. Command-line normalization generated from pinned guest GLib 2.86.0 / Unicode 16.0.0 (libglib archive SHA256 d305dc3e50f3660859603a268d6b909fda4784731b7f7394a4ddcfaccf390df4; generated table SHA256 d5baf1c6e5fe62e4fcecf6aee73c0b1fa555f97e580ae051620cb98d8cbc9ebb); parity-widgets/cmdline-oracle.c and JSON record 519 exact byte cases. No browser run, no current 1x/2x RGBA claim. Prior frozen results and named F1/F2 limitations above remain historical; full parity still NOT DONE.
+
 ## app-manager.c
 
 JS: not implemented; Wnck application mapping excluded by Broadway configuration
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `xtm_app_manager_class_init` | NOT DONE | No audited counterpart |
-| `xtm_app_manager_init` | NOT DONE | No audited counterpart |
-| `xtm_app_manager_finalize` | NOT DONE | No audited counterpart |
-| `app_get_pid` | NOT DONE | No audited counterpart |
-| `app_pid_compare_fn` | NOT DONE | No audited counterpart |
-| `apps_add_application` | NOT DONE | No audited counterpart |
-| `apps_remove_application` | NOT DONE | No audited counterpart |
-| `apps_lookup_pid` | NOT DONE | No audited counterpart |
-| `apps_lookup_app` | NOT DONE | No audited counterpart |
-| `application_opened` | NOT DONE | No audited counterpart |
-| `application_closed` | NOT DONE | No audited counterpart |
-| `scale_factor_changed` | NOT DONE | No audited counterpart |
-| `xtm_app_manager_new` | NOT DONE | No audited counterpart |
-| `xtm_app_manager_get_app_from_pid` | NOT DONE | No audited counterpart |
+| `xtm_app_manager_class_init` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `xtm_app_manager_init` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `xtm_app_manager_finalize` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `app_get_pid` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `app_pid_compare_fn` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `apps_add_application` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `apps_remove_application` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `apps_lookup_pid` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `apps_lookup_app` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `application_opened` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `application_closed` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `scale_factor_changed` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `xtm_app_manager_new` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
+| `xtm_app_manager_get_app_from_pid` | N/A | Wnck-only compilation unit (src/meson.build, libwnck.found()); pinned Broadway build disables X11/Wnck. No fake application mapping. |
 
 ## main.c
 
@@ -317,18 +334,18 @@ JS: taskmanager.worker.ts / port.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `status_icon_activated` | NOT DONE | No audited counterpart |
-| `status_icon_popup_menu` | NOT DONE | No audited counterpart |
-| `create_status_icon` | NOT DONE | No audited counterpart |
-| `status_icon_get_visible` | NOT DONE | No audited counterpart |
-| `show_hide_status_icon` | NOT DONE | No audited counterpart |
-| `destroy_window` | NOT DONE | Implemented: dispose |
-| `delete_window` | NOT DONE | Implemented: beforeClose / dispose |
-| `collect_data` | NOT DONE | Implemented: collectData |
-| `init_timeout_cb` | NOT DONE | Implemented: schedule / collectData |
-| `init_timeout` | NOT DONE | Implemented: schedule |
-| `refresh_rate_changed` | NOT DONE | Implemented: settings callback |
-| `main` | NOT DONE | Implemented: NativePortDescriptor.start (standalone / hidden incomplete) |
+| `status_icon_activated` | N/A | Tray path unreachable in pinned Broadway configuration: settings.c binds show-status-icon only for GDK_IS_X11_DISPLAY; default false. No X11 tray instance. |
+| `status_icon_popup_menu` | N/A | Tray path unreachable in pinned Broadway configuration: settings.c binds show-status-icon only for GDK_IS_X11_DISPLAY; default false. No X11 tray instance. |
+| `create_status_icon` | N/A | Tray path unreachable in pinned Broadway configuration: settings.c binds show-status-icon only for GDK_IS_X11_DISPLAY; default false. No X11 tray instance. |
+| `status_icon_get_visible` | N/A | Tray path unreachable in pinned Broadway configuration: settings.c binds show-status-icon only for GDK_IS_X11_DISPLAY; default false. No X11 tray instance. |
+| `show_hide_status_icon` | N/A | Tray path unreachable in pinned Broadway configuration: settings.c binds show-status-icon only for GDK_IS_X11_DISPLAY; default false. No X11 tray instance. |
+| `destroy_window` | DONE | port.ts dispose/beforeClose, worker dispose; port.test.cjs verifies close, geometry persistence, unregister/reopen; taskmanager.worker.test.mjs verifies disconnect/cancel. |
+| `delete_window` | DONE | port.ts dispose/beforeClose, worker dispose; port.test.cjs verifies close, geometry persistence, unregister/reopen; taskmanager.worker.test.mjs verifies disconnect/cancel. |
+| `collect_data` | DONE | worker collectData: system info before model refresh, sequence and snapshot; taskmanager.worker.test.mjs initial real proc fixture and filtering; task-manager.test.mjs totals. |
+| `init_timeout_cb` | DONE | worker schedule/collectData and refresh-rate setting callback (one pending timeout, reschedule after collection, clear on disposal); taskmanager.worker.test.mjs worker creation/disposal; settings.test.mjs refresh binding. No new timer/render timing measurement. |
+| `init_timeout` | DONE | worker schedule/collectData and refresh-rate setting callback (one pending timeout, reschedule after collection, clear on disposal); taskmanager.worker.test.mjs worker creation/disposal; settings.test.mjs refresh binding. No new timer/render timing measurement. |
+| `refresh_rate_changed` | DONE | worker schedule/collectData and refresh-rate setting callback (one pending timeout, reschedule after collection, clear on disposal); taskmanager.worker.test.mjs worker creation/disposal; settings.test.mjs refresh binding. No new timer/render timing measurement. |
+| `main` | BLOCKED (np2) | port.ts ordinary singleton activation and cleanup proven in port.test.cjs; NativePortRuntime per-argv singleton bypass for --standalone and successful initial --start-hidden without window, .handoff/vgtk-api-requests.md #44 (2026-11-25). |
 
 ## process-monitor.c
 
@@ -336,22 +353,22 @@ JS: process-monitor.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `xtm_process_monitor_class_init` | NOT DONE | No audited counterpart |
-| `xtm_process_monitor_on_notify_theme_name` | NOT DONE | Implemented: onNotifyThemeName |
-| `xtm_process_monitor_init` | NOT DONE | Implemented: class initialization |
-| `xtm_process_monitor_finalize` | NOT DONE | No audited counterpart |
-| `xtm_process_monitor_get_property` | NOT DONE | No audited counterpart |
-| `xtm_process_monitor_set_property` | NOT DONE | No audited counterpart |
-| `xtm_process_monitor_draw` | NOT DONE | Implemented: draw |
-| `xtm_process_monitor_cairo_set_source_rgba` | NOT DONE | Implemented: cairoSetSourceRgba |
-| `xtm_process_monitor_cairo_set_source_rgb` | NOT DONE | No audited counterpart |
-| `xtm_process_monitor_graph_surface_create` | NOT DONE | Implemented: graphSurfaceCreate |
-| `xtm_process_monitor_paint` | NOT DONE | Implemented: paint |
-| `xtm_process_monitor_new` | NOT DONE | Implemented: constructor |
-| `xtm_process_monitor_add_peak` | NOT DONE | Implemented: addPeak |
-| `xtm_process_monitor_set_step_size` | NOT DONE | Implemented: setStepSize |
-| `xtm_process_monitor_set_type` | NOT DONE | Implemented: setType |
-| `xtm_process_monitor_clear` | NOT DONE | Implemented: clear |
+| `xtm_process_monitor_class_init` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
+| `xtm_process_monitor_on_notify_theme_name` | DONE | XtmProcessMonitor draw/history/Cairo bridge and dark inversion; process-monitor.test.mjs path, logical source, inversion, compositing and disposal. Prior 24-case Cairo oracle documented above; shared Cairo bridge required. |
+| `xtm_process_monitor_init` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
+| `xtm_process_monitor_finalize` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
+| `xtm_process_monitor_get_property` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
+| `xtm_process_monitor_set_property` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
+| `xtm_process_monitor_draw` | DONE | XtmProcessMonitor draw/history/Cairo bridge and dark inversion; process-monitor.test.mjs path, logical source, inversion, compositing and disposal. Prior 24-case Cairo oracle documented above; shared Cairo bridge required. |
+| `xtm_process_monitor_cairo_set_source_rgba` | DONE | XtmProcessMonitor draw/history/Cairo bridge and dark inversion; process-monitor.test.mjs path, logical source, inversion, compositing and disposal. Prior 24-case Cairo oracle documented above; shared Cairo bridge required. |
+| `xtm_process_monitor_cairo_set_source_rgb` | DONE | XtmProcessMonitor draw/history/Cairo bridge and dark inversion; process-monitor.test.mjs path, logical source, inversion, compositing and disposal. Prior 24-case Cairo oracle documented above; shared Cairo bridge required. |
+| `xtm_process_monitor_graph_surface_create` | DONE | XtmProcessMonitor draw/history/Cairo bridge and dark inversion; process-monitor.test.mjs path, logical source, inversion, compositing and disposal. Prior 24-case Cairo oracle documented above; shared Cairo bridge required. |
+| `xtm_process_monitor_paint` | DONE | XtmProcessMonitor draw/history/Cairo bridge and dark inversion; process-monitor.test.mjs path, logical source, inversion, compositing and disposal. Prior 24-case Cairo oracle documented above; shared Cairo bridge required. |
+| `xtm_process_monitor_new` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
+| `xtm_process_monitor_add_peak` | DONE | XtmProcessMonitor draw/history/Cairo bridge and dark inversion; process-monitor.test.mjs path, logical source, inversion, compositing and disposal. Prior 24-case Cairo oracle documented above; shared Cairo bridge required. |
+| `xtm_process_monitor_set_step_size` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
+| `xtm_process_monitor_set_type` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
+| `xtm_process_monitor_clear` | DONE | XtmProcessMonitor typed construction, accessors, clamp, clear/dispose; process-monitor.test.mjs construction/property/lifetime test (JS lifetime replaces GObject). |
 
 ## process-statusbar.c
 
@@ -359,14 +376,14 @@ JS: process-statusbar.ts / taskmanager.view.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `xtm_process_statusbar_class_init` | NOT DONE | No audited counterpart |
-| `xtm_process_statusbar_set_label_style` | NOT DONE | No audited counterpart |
-| `xtm_process_statusbar_on_notify_theme_name` | NOT DONE | No audited counterpart |
-| `xtm_process_statusbar_init` | NOT DONE | No audited counterpart |
-| `xtm_process_statusbar_finalize` | NOT DONE | No audited counterpart |
-| `rounded_float_value` | NOT DONE | Implemented: statusbarLabels |
-| `xtm_process_statusbar_set_property` | NOT DONE | Implemented: statusbarLabels |
-| `xtm_process_statusbar_new` | NOT DONE | Implemented: view labels |
+| `xtm_process_statusbar_class_init` | DONE | createView owns label construction/disposal and typed statusbarLabels; process-monitor.test.mjs label formatting/swap visibility; prior status-row oracle above (not a new pixel run). |
+| `xtm_process_statusbar_set_label_style` | DONE | statusbarColors and snapshot theme selection in createView; process-monitor.test.mjs dark-mode predicate; prior status-row oracle above; theme repaint remains shared rendering gate. |
+| `xtm_process_statusbar_on_notify_theme_name` | DONE | statusbarColors and snapshot theme selection in createView; process-monitor.test.mjs dark-mode predicate; prior status-row oracle above; theme repaint remains shared rendering gate. |
+| `xtm_process_statusbar_init` | DONE | createView owns label construction/disposal and typed statusbarLabels; process-monitor.test.mjs label formatting/swap visibility; prior status-row oracle above (not a new pixel run). |
+| `xtm_process_statusbar_finalize` | DONE | createView owns label construction/disposal and typed statusbarLabels; process-monitor.test.mjs label formatting/swap visibility; prior status-row oracle above (not a new pixel run). |
+| `rounded_float_value` | DONE | roundedFloat, floatPercent and statusbarLabels; owner-behavior.test.mjs gfloat ties/precision; process-monitor.test.mjs CPU/memory/swap formatting. |
+| `xtm_process_statusbar_set_property` | DONE | roundedFloat, floatPercent and statusbarLabels; owner-behavior.test.mjs gfloat ties/precision; process-monitor.test.mjs CPU/memory/swap formatting. |
+| `xtm_process_statusbar_new` | DONE | createView owns label construction/disposal and typed statusbarLabels; process-monitor.test.mjs label formatting/swap visibility; prior status-row oracle above (not a new pixel run). |
 
 ## process-tree-model.c
 
@@ -374,38 +391,38 @@ JS: process-tree-model.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `xtm_cross_link_new` | NOT DONE | No audited counterpart |
-| `xtm_cross_link_free` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_class_init` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_iface_init` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_init` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_finalize` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_set_property` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_get_property` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_get_flags` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_get_n_columns` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_get_column_type` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_get_iter` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_get_path` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_get_value` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_iter_next` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_iter_children` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_iter_has_child` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_iter_n_children` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_iter_nth_child` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_iter_parent` | NOT DONE | No audited counterpart |
-| `find_node` | NOT DONE | No audited counterpart |
-| `signal_insert` | NOT DONE | No audited counterpart |
-| `signal_children` | NOT DONE | No audited counterpart |
-| `find_sibling` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_row_changed` | NOT DONE | No audited counterpart |
-| `do_path` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_row_inserted` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_row_deleted` | NOT DONE | No audited counterpart |
-| `reorder_children` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_rows_reordered` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_model_set_model` | NOT DONE | Implemented: createProcessTree snapshot; incremental notifications not implemented |
-| `xtm_process_tree_model_new` | NOT DONE | Implemented: createProcessTree snapshot |
+| `xtm_cross_link_new` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_cross_link_free` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_class_init` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_iface_init` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_init` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_finalize` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_set_property` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_get_property` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_get_flags` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_get_n_columns` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_get_column_type` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_get_iter` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_get_path` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_get_value` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_iter_next` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_iter_children` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_iter_has_child` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_iter_n_children` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_iter_nth_child` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `xtm_process_tree_model_iter_parent` | DONE | ProcessTreeModel stable JS links/parents, column schema, flags, path/iterator/accessor methods and disposal; process-tree-model.test.mjs persistent-model test (typed sync/property replaces GObject). |
+| `find_node` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `signal_insert` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `signal_children` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `find_sibling` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `xtm_process_tree_model_row_changed` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `do_path` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `xtm_process_tree_model_row_inserted` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `xtm_process_tree_model_row_deleted` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `reorder_children` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `xtm_process_tree_model_rows_reordered` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `xtm_process_tree_model_set_model` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
+| `xtm_process_tree_model_new` | DONE | ProcessTreeModel sync, insert/change/delete/reparent/reorder and notifications, TreeProjection incremental GtkTreeStore ops; process-tree-model.test.mjs orphans/cycles/persistent iterators/signals/order; tree-projection.test.cjs real store stable IDs and path changes. |
 
 ## process-tree-view.c
 
@@ -413,30 +430,30 @@ JS: process-tree-view.ts / taskmanager.view.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `xtm_process_tree_view_class_init` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_view_init` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_view_finalize` | NOT DONE | No audited counterpart |
-| `column_task_pack_cells` | NOT DONE | No audited counterpart |
-| `columns_changed` | NOT DONE | Implemented: columns-changed signal |
-| `read_columns_positions` | NOT DONE | Implemented: readColumnsPositions |
-| `save_columns_positions` | NOT DONE | Implemented: saveColumnsPositions |
-| `cb_send_signal` | NOT DONE | Implemented: sendSignal |
-| `cb_set_priority` | NOT DONE | Implemented: priority intent |
-| `cb_copy_command_line` | NOT DONE | Implemented: copyCommandLine |
-| `build_context_menu` | NOT DONE | Implemented: openContextMenu |
-| `create_popup_menu` | NOT DONE | Implemented: openContextMenu |
-| `treeview_clicked` | NOT DONE | Implemented: onContextMenu |
-| `treeview_key_pressed` | NOT DONE | Implemented: onKey |
-| `column_clicked` | NOT DONE | Implemented: columnClicked |
-| `xtm_process_tree_view_set_filter` | NOT DONE | Implemented: filter intent |
-| `visible_func` | NOT DONE | Implemented: visibleFunc |
-| `search_func` | NOT DONE | No audited counterpart |
-| `settings_changed` | NOT DONE | Implemented: snapshot rendering |
-| `expand_row` | NOT DONE | Implemented: expandAll |
-| `xtm_process_tree_view_new` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_view_get_model` | NOT DONE | No audited counterpart |
-| `xtm_process_tree_view_highlight_pid` | NOT DONE | No audited counterpart |
-| `treeview_query_tooltip` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_view_class_init` | BLOCKED (vgtk-3) | Owner columns/store/renderers wired. Need GtkTreeView column-header requisition, Pango end-ellipsize and packed cell allocation per 2026-11-25 22:05Z request (#82); runtime-label.test.mjs and tree-projection.test.cjs prove owner data/projection, not widget geometry. |
+| `xtm_process_tree_view_init` | BLOCKED (vgtk-3) | Owner columns/store/renderers wired. Need GtkTreeView column-header requisition, Pango end-ellipsize and packed cell allocation per 2026-11-25 22:05Z request (#82); runtime-label.test.mjs and tree-projection.test.cjs prove owner data/projection, not widget geometry. |
+| `xtm_process_tree_view_finalize` | DONE | createView dispose removes handlers and destroys popup/dialog/content; port.test.cjs close/dispose lifecycle; tree-projection.test.cjs store behavior. |
+| `column_task_pack_cells` | BLOCKED (vgtk-3) | Owner columns/store/renderers wired. Need GtkTreeView column-header requisition, Pango end-ellipsize and packed cell allocation per 2026-11-25 22:05Z request (#82); runtime-label.test.mjs and tree-projection.test.cjs prove owner data/projection, not widget geometry. |
+| `columns_changed` | DONE | columns-changed/column-clicked settings intents, readColumnsPositions/saveColumnsPositions/columnClicked; settings.test.mjs order and sort round trip. |
+| `read_columns_positions` | DONE | columns-changed/column-clicked settings intents, readColumnsPositions/saveColumnsPositions/columnClicked; settings.test.mjs order and sort round trip. |
+| `save_columns_positions` | DONE | columns-changed/column-clicked settings intents, readColumnsPositions/saveColumnsPositions/columnClicked; settings.test.mjs order and sort round trip. |
+| `cb_send_signal` | BLOCKED (np2 + vgtk-3) | Owner confirmation, priority map, error texts, selection clearing and signal intents tested in owner-behavior.test.mjs and taskmanager.worker.test.mjs. np2 actual STOP/CONT and setpriority errno/nice (#46/#81); vgtk-3 GtkMessageDialog requisition/paint, GTK_WIN_POS_MOUSE and response/focus (#82/#83, 22:05Z/22:08Z). |
+| `cb_set_priority` | BLOCKED (np2 + vgtk-3) | Owner confirmation, priority map, error texts, selection clearing and signal intents tested in owner-behavior.test.mjs and taskmanager.worker.test.mjs. np2 actual STOP/CONT and setpriority errno/nice (#46/#81); vgtk-3 GtkMessageDialog requisition/paint, GTK_WIN_POS_MOUSE and response/focus (#82/#83, 22:05Z/22:08Z). |
+| `cb_copy_command_line` | DONE | liveCommandLine/copyCommandLine, shared clipboard; owner-behavior.test.mjs raw command and missing/terminated row. Stable ID avoids targeting reused PID; string clipboard cannot retain invalid UTF-8 bytes. |
+| `build_context_menu` | DONE | contextMenuItems/openContextMenu: upstream order, stop/continue from worker status, five priorities and Ctrl+C; owner-behavior.test.mjs and taskmanager.worker.test.mjs menu-state/stale row. Shared menu dimensions separately blocked below. |
+| `create_popup_menu` | BLOCKED (vgtk-3) | Owner replaces/destroys popup, correlates menu-state request to row; shared GtkMenu/GtkAccelLabel submenu/toggle/accelerator requisition/paint and keyboard popupAtRect bin-window NW/NW anchor (#82/#83). Prior measured menu 250x145 vs 147x135. No hardcoded width. |
+| `treeview_clicked` | DONE | onContextMenu selects live row and requests its menu; tree-projection.test.cjs path identity and taskmanager.worker.test.mjs menu-state validation; GTK popup requisition separately blocked. |
+| `treeview_key_pressed` | DONE | onKey/processKeyAction; process-key.test.mjs exact modifiers, selection, copy/kill/terminate/menu policy; popup geometry separately blocked. |
+| `column_clicked` | DONE | columns-changed/column-clicked settings intents, readColumnsPositions/saveColumnsPositions/columnClicked; settings.test.mjs order and sort round trip. |
+| `xtm_process_tree_view_set_filter` | DONE | worker filter/publish + visibleFunc, settings.test.mjs ASCII filter/UID/sort and taskmanager.worker.test.mjs filter intent. |
+| `visible_func` | DONE | worker filter/publish + visibleFunc, settings.test.mjs ASCII filter/UID/sort and taskmanager.worker.test.mjs filter intent. |
+| `search_func` | BLOCKED (vgtk-3) | searchEqual implements GTK false-on-match predicate, owner-behavior.test.mjs; need GtkTreeView setSearchEqualFunc and typeahead using actual model rows (22:05Z #82 follow-up). |
+| `settings_changed` | DONE | worker setting callback/view snapshot; settings.test.mjs binding/filter/sort, taskmanager.worker.test.mjs snapshot; toolkit column geometry separate. |
+| `expand_row` | BLOCKED (vgtk-3) | TreeProjection tracks parents gaining children; tree-projection.test.cjs; current expandAll fallback needs GtkTreeView.expandRow(path,false) for row-has-child-toggled without opening unrelated branches (22:05Z #82 follow-up). |
+| `xtm_process_tree_view_new` | BLOCKED (vgtk-3) | Owner columns/store/renderers wired. Need GtkTreeView column-header requisition, Pango end-ellipsize and packed cell allocation per 2026-11-25 22:05Z request (#82); runtime-label.test.mjs and tree-projection.test.cjs prove owner data/projection, not widget geometry. |
+| `xtm_process_tree_view_get_model` | DONE | TreeProjection maps actual GtkTreeStore and ProcessTreeModel sync; tree-projection.test.cjs stable iter/path behavior. |
+| `xtm_process_tree_view_highlight_pid` | DONE | findProcessPath then selectPath/setCursor/scrollToCell; owner-behavior.test.mjs filtered path selection, taskmanager.worker.test.mjs picker/cancel; prior picker bridge verified. Shared cursor event gap tracked under unstick callback. |
+| `treeview_query_tooltip` | BLOCKED (vgtk-3) | Need GtkTreeView query-tooltip context/path and setTooltipRow using actual row hit/keyboard tooltip, #82 22:05Z and follow-up. No fabricated hover geometry. |
 
 ## process-window.c
 
@@ -444,29 +461,29 @@ JS: taskmanager.view.ts / port.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `filter_entry_icon_pressed_cb` | NOT DONE | Implemented: icon-press |
-| `Select_Window` | NOT DONE | No audited counterpart |
-| `xwininfo_clicked_cb` | NOT DONE | No audited counterpart |
-| `filter_entry_keyrelease_handler` | NOT DONE | Implemented: changed |
-| `xtm_process_window_class_init` | NOT DONE | No audited counterpart |
-| `xtm_process_window_size_allocate` | NOT DONE | Implemented: beforeClose WM geometry |
-| `show_settings_dialog` | NOT DONE | Implemented: settings button |
-| `xtm_process_window_stick_view` | NOT DONE | No audited counterpart |
-| `xtm_process_window_unstick_view_event` | NOT DONE | No audited counterpart |
-| `xtm_process_window_unstick_view_cursor` | NOT DONE | No audited counterpart |
-| `xtm_process_window_init` | NOT DONE | Implemented: createView |
-| `xtm_process_window_finalize` | NOT DONE | Implemented: dispose |
-| `xtm_process_window_store_size` | NOT DONE | Implemented: saveGeometry |
-| `emit_delete_event_signal` | NOT DONE | No audited counterpart |
-| `emit_destroy_signal` | NOT DONE | No audited counterpart |
-| `xtm_process_window_key_pressed` | NOT DONE | Implemented: onKey |
-| `monitor_update_step_size` | NOT DONE | Implemented: setStepSize |
-| `xtm_process_window_new` | NOT DONE | Implemented: createView |
-| `xtm_process_window_show` | NOT DONE | Implemented: host.openView |
-| `xtm_process_window_hide` | NOT DONE | No audited counterpart |
-| `xtm_process_window_get_model` | NOT DONE | No audited counterpart |
-| `xtm_process_window_set_system_info` | NOT DONE | Implemented: snapshot rendering |
-| `xtm_process_window_show_swap_usage` | NOT DONE | Implemented: snapshot rendering |
+| `filter_entry_icon_pressed_cb` | DONE | icon-press/changed filter intent; process-key.test.mjs clear/focus policy, taskmanager.worker.test.mjs filter; prior entry icon oracle above. |
+| `Select_Window` | N/A | Original X11 pointer/server-grab implementation excluded with X11 disabled; opt-in JS picker delegates to guest ABI20, no X11 emulation. |
+| `xwininfo_clicked_cb` | DONE | opt-in identify-window delegates to kernel window picker, PID/error/cancel; kernel-pick.test.mjs, taskmanager.worker.test.mjs and port.test.cjs opt-in. |
+| `filter_entry_keyrelease_handler` | DONE | icon-press/changed filter intent; process-key.test.mjs clear/focus policy, taskmanager.worker.test.mjs filter; prior entry icon oracle above. |
+| `xtm_process_window_class_init` | DONE | typed createView/NativePortDescriptor and construction; port.test.cjs launch and lifecycle, process-monitor.test.mjs labels and graphs. Shared sizing tracked separately. |
+| `xtm_process_window_size_allocate` | BLOCKED (np2) | Owner beforeClose receives WM size (port.test.cjs); need live size-allocation notification including normal vs maximized state and settings-modal guard, NativePortHost/WM request #44/#45 follow-up. |
+| `show_settings_dialog` | BLOCKED (vgtk-3 + np2) | Owner settings button and settings model; owner-behavior.test.mjs settings metadata. vgtk-3 XfceTitledDialog and actual nested transient parent/mnemonic/image buttons (#82/#83); np2 host size-notify guard while modal open (#44/#45 follow-up). |
+| `xtm_process_window_stick_view` | BLOCKED (vgtk-3) | ScrollStick policy tested in owner-behavior.test.mjs, real adjustment/wheel wired. Need nonlogical GtkScrolledWindow.sync to honor corrected value during syncing and real vertical scrollbar press/scroll events (22:05Z #82 follow-up). |
+| `xtm_process_window_unstick_view_event` | BLOCKED (vgtk-3) | ScrollStick policy tested in owner-behavior.test.mjs, real adjustment/wheel wired. Need nonlogical GtkScrolledWindow.sync to honor corrected value during syncing and real vertical scrollbar press/scroll events (22:05Z #82 follow-up). |
+| `xtm_process_window_unstick_view_cursor` | BLOCKED (vgtk-3) | ScrollStick.cursorChanged comparison tested; need GtkTreeView.getCursor():TreePath or undefined and cursor-changed with visibleRange.end (22:05Z #82 follow-up, #130 cursor/scroll). |
+| `xtm_process_window_init` | DONE | typed createView/NativePortDescriptor and construction; port.test.cjs launch and lifecycle, process-monitor.test.mjs labels and graphs. Shared sizing tracked separately. |
+| `xtm_process_window_finalize` | DONE | createView.dispose, requestClose, port.ts saveGeometry and dispose; port.test.cjs actual runtime closure, normal/maximized geometry, release bus and reopen. |
+| `xtm_process_window_store_size` | DONE | createView.dispose, requestClose, port.ts saveGeometry and dispose; port.test.cjs actual runtime closure, normal/maximized geometry, release bus and reopen. |
+| `emit_delete_event_signal` | DONE | createView.dispose, requestClose, port.ts saveGeometry and dispose; port.test.cjs actual runtime closure, normal/maximized geometry, release bus and reopen. |
+| `emit_destroy_signal` | DONE | createView.dispose, requestClose, port.ts saveGeometry and dispose; port.test.cjs actual runtime closure, normal/maximized geometry, release bus and reopen. |
+| `xtm_process_window_key_pressed` | DONE | onKey/processKeyAction; process-key.test.mjs Escape/close/Ctrl+F/Ctrl+Q and modifiers. |
+| `monitor_update_step_size` | DONE | snapshot refresh-rate/1000 -> both monitors setStepSize; process-monitor.test.mjs clamp/property and graph path; settings.test.mjs refresh binding. |
+| `xtm_process_window_new` | DONE | typed createView/NativePortDescriptor and construction; port.test.cjs launch and lifecycle, process-monitor.test.mjs labels and graphs. Shared sizing tracked separately. |
+| `xtm_process_window_show` | BLOCKED (np2) | Owner host.openView on launch and Activate (port.test.cjs); require idempotent openView presenting existing frame without resetting geometry, #44 (2026-11-25). |
+| `xtm_process_window_hide` | BLOCKED (np2) | Tray path unavailable in pinned Broadway; initial --start-hidden successful no-window lifecycle and native host hide/present preserving frame position, #44. No guessed window geometry. |
+| `xtm_process_window_get_model` | DONE | ProcessTreeModel/TreeProjection actual store, tree-projection.test.cjs. |
+| `xtm_process_window_set_system_info` | DONE | snapshot statusbarLabels, tooltips, history by sequence and swap visibility; process-monitor.test.mjs graph and status formatting, taskmanager.worker.test.mjs snapshot totals. |
+| `xtm_process_window_show_swap_usage` | DONE | snapshot statusbarLabels, tooltips, history by sequence and swap visibility; process-monitor.test.mjs graph and status formatting, taskmanager.worker.test.mjs snapshot totals. |
 
 ## settings-dialog.c
 
@@ -474,16 +491,16 @@ JS: settings-dialog.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `button_toggled` | NOT DONE | Implemented: toggled |
-| `builder_bind_toggle_button` | NOT DONE | Implemented: bindToggle |
-| `combobox_changed` | NOT DONE | Implemented: changed |
-| `combobox_foreach` | NOT DONE | Implemented: refreshRates |
-| `builder_bind_combobox` | NOT DONE | Implemented: GtkComboBoxText bindings |
-| `show_about_dialog` | NOT DONE | Implemented: showAboutDialog (incomplete content) |
-| `show_help` | NOT DONE | Implemented: help intent |
-| `dialog_close` | NOT DONE | Implemented: response / dispose |
-| `xtm_settings_dialog_new` | NOT DONE | Implemented: constructor |
-| `xtm_settings_dialog_run` | NOT DONE | Implemented: constructor / present |
+| `button_toggled` | DONE | bindToggle, refreshRateId/Value and rate list; owner-behavior.test.mjs settings options/actions/refresh binding and settings.test.mjs property round trip. |
+| `builder_bind_toggle_button` | DONE | bindToggle, refreshRateId/Value and rate list; owner-behavior.test.mjs settings options/actions/refresh binding and settings.test.mjs property round trip. |
+| `combobox_changed` | DONE | bindToggle, refreshRateId/Value and rate list; owner-behavior.test.mjs settings options/actions/refresh binding and settings.test.mjs property round trip. |
+| `combobox_foreach` | DONE | bindToggle, refreshRateId/Value and rate list; owner-behavior.test.mjs settings options/actions/refresh binding and settings.test.mjs property round trip. |
+| `builder_bind_combobox` | DONE | bindToggle, refreshRateId/Value and rate list; owner-behavior.test.mjs settings options/actions/refresh binding and settings.test.mjs property round trip. |
+| `show_about_dialog` | BLOCKED (vgtk-3) | Owner aboutInfo populated from upstream metadata (owner-behavior.test.mjs); need actual GtkAboutDialog metadata/authors/license/translator tabs and nested transient parent (#82 22:05Z). Current fallback not equivalent. |
+| `show_help` | BLOCKED (vgtk-3) | Owner helpUri and host URI launch; need libxfce4ui xfce_dialog_show_help_with_version confirmation/preference behavior (#82 follow-up). |
+| `dialog_close` | DONE | XtmSettingsDialog response/dispose; owner-behavior.test.mjs Close response -7; port.test.cjs close lifecycle. |
+| `xtm_settings_dialog_new` | BLOCKED (vgtk-3) | Owner layout and labels from pinned settings-dialog.ui, owner-behavior.test.mjs metadata/rate tests; need actual XfceTitledDialog, mnemonic/image buttons, nested transient geometry and GTK dialog run behavior (#82/#83). |
+| `xtm_settings_dialog_run` | BLOCKED (vgtk-3) | Owner layout and labels from pinned settings-dialog.ui, owner-behavior.test.mjs metadata/rate tests; need actual XfceTitledDialog, mnemonic/image buttons, nested transient geometry and GTK dialog run behavior (#82/#83). |
 
 ## settings.c
 
@@ -491,13 +508,13 @@ JS: settings.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `xtm_settings_class_init` | NOT DONE | No audited counterpart |
-| `xtm_settings_init` | NOT DONE | Implemented: defaults |
-| `xtm_settings_get_property` | NOT DONE | Implemented: getProperty |
-| `xtm_settings_set_property` | NOT DONE | Implemented: setProperty |
-| `xtm_settings_finalize` | NOT DONE | Implemented: dispose |
-| `xtm_settings_bind_xfconf` | NOT DONE | Implemented: bindXfconf |
-| `xtm_settings_get_default` | NOT DONE | Implemented: XtmSettings constructor |
+| `xtm_settings_class_init` | DONE | XtmSettings typed defaults/constructor/property access/xfconf bind/reset/disconnect; settings.test.mjs binding, reset, typed property writes and dispose; port.test.cjs lifecycle. |
+| `xtm_settings_init` | DONE | XtmSettings typed defaults/constructor/property access/xfconf bind/reset/disconnect; settings.test.mjs binding, reset, typed property writes and dispose; port.test.cjs lifecycle. |
+| `xtm_settings_get_property` | DONE | XtmSettings typed defaults/constructor/property access/xfconf bind/reset/disconnect; settings.test.mjs binding, reset, typed property writes and dispose; port.test.cjs lifecycle. |
+| `xtm_settings_set_property` | DONE | XtmSettings typed defaults/constructor/property access/xfconf bind/reset/disconnect; settings.test.mjs binding, reset, typed property writes and dispose; port.test.cjs lifecycle. |
+| `xtm_settings_finalize` | DONE | XtmSettings typed defaults/constructor/property access/xfconf bind/reset/disconnect; settings.test.mjs binding, reset, typed property writes and dispose; port.test.cjs lifecycle. |
+| `xtm_settings_bind_xfconf` | DONE | XtmSettings typed defaults/constructor/property access/xfconf bind/reset/disconnect; settings.test.mjs binding, reset, typed property writes and dispose; port.test.cjs lifecycle. |
+| `xtm_settings_get_default` | DONE | XtmSettings typed defaults/constructor/property access/xfconf bind/reset/disconnect; settings.test.mjs binding, reset, typed property writes and dispose; port.test.cjs lifecycle. |
 
 ## task-manager-bsd.c
 
@@ -505,10 +522,10 @@ JS: Non-Linux backend; outside pinned wasm configuration
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `get_task_list` | N/A | Not compiled |
-| `pid_is_sleeping` | N/A | Not compiled |
-| `get_cpu_usage` | N/A | Not compiled |
-| `get_memory_usage` | N/A | Not compiled |
+| `get_task_list` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `pid_is_sleeping` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_cpu_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_memory_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
 
 ## task-manager-darwin.c
 
@@ -516,13 +533,13 @@ JS: Non-Linux backend; outside pinned wasm configuration
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `mach_state_order` | N/A | Not compiled |
-| `mach_time_nsec` | N/A | Not compiled |
-| `get_cpu_percent` | N/A | Not compiled |
-| `get_task_list` | N/A | Not compiled |
-| `pid_is_sleeping` | N/A | Not compiled |
-| `get_cpu_usage` | N/A | Not compiled |
-| `get_memory_usage` | N/A | Not compiled |
+| `mach_state_order` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `mach_time_nsec` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_cpu_percent` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_task_list` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `pid_is_sleeping` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_cpu_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_memory_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
 
 ## task-manager-freebsd.c
 
@@ -530,13 +547,13 @@ JS: Non-Linux backend; outside pinned wasm configuration
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `get_mem_by_bytes` | N/A | Not compiled |
-| `get_mem_by_pages` | N/A | Not compiled |
-| `get_memory_usage` | N/A | Not compiled |
-| `get_cpu_usage` | N/A | Not compiled |
-| `get_task_details` | N/A | Not compiled |
-| `get_task_list` | N/A | Not compiled |
-| `pid_is_sleeping` | N/A | Not compiled |
+| `get_mem_by_bytes` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_mem_by_pages` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_memory_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_cpu_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_task_details` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_task_list` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `pid_is_sleeping` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
 
 ## task-manager-linux.c
 
@@ -544,14 +561,14 @@ JS: task-manager-linux.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `get_memory_usage` | NOT DONE | Implemented: getMemoryUsage |
-| `get_cpu_usage` | NOT DONE | Implemented: getCpuUsage |
-| `get_pagesize` | NOT DONE | Implemented: 65536-byte kernel pages (inline) |
-| `get_task_cmdline` | NOT DONE | Implemented: getTaskCmdline |
-| `get_cpu_percent` | NOT DONE | Implemented: getCpuPercent |
-| `get_task_details` | NOT DONE | Implemented: getTaskDetails |
-| `get_task_list` | NOT DONE | Implemented: getTaskList |
-| `pid_is_sleeping` | NOT DONE | Implemented: pidIsSleeping; kernel never reports T currently |
+| `get_memory_usage` | DONE | TaskManagerLinux /proc parsing, 65536-byte guest page ABI, cmdline bytes/NUL handling, gfloat deltas, sorted process scan; task-manager-linux.test.mjs memory fallback, deltas, UID, parentheses, RSS and disappeared processes; kernel-proc.test.mjs and runtime-label.test.mjs integration fixtures. |
+| `get_cpu_usage` | DONE | TaskManagerLinux /proc parsing, 65536-byte guest page ABI, cmdline bytes/NUL handling, gfloat deltas, sorted process scan; task-manager-linux.test.mjs memory fallback, deltas, UID, parentheses, RSS and disappeared processes; kernel-proc.test.mjs and runtime-label.test.mjs integration fixtures. |
+| `get_pagesize` | DONE | TaskManagerLinux /proc parsing, 65536-byte guest page ABI, cmdline bytes/NUL handling, gfloat deltas, sorted process scan; task-manager-linux.test.mjs memory fallback, deltas, UID, parentheses, RSS and disappeared processes; kernel-proc.test.mjs and runtime-label.test.mjs integration fixtures. |
+| `get_task_cmdline` | DONE | TaskManagerLinux /proc parsing, 65536-byte guest page ABI, cmdline bytes/NUL handling, gfloat deltas, sorted process scan; task-manager-linux.test.mjs memory fallback, deltas, UID, parentheses, RSS and disappeared processes; kernel-proc.test.mjs and runtime-label.test.mjs integration fixtures. |
+| `get_cpu_percent` | DONE | TaskManagerLinux /proc parsing, 65536-byte guest page ABI, cmdline bytes/NUL handling, gfloat deltas, sorted process scan; task-manager-linux.test.mjs memory fallback, deltas, UID, parentheses, RSS and disappeared processes; kernel-proc.test.mjs and runtime-label.test.mjs integration fixtures. |
+| `get_task_details` | DONE | TaskManagerLinux /proc parsing, 65536-byte guest page ABI, cmdline bytes/NUL handling, gfloat deltas, sorted process scan; task-manager-linux.test.mjs memory fallback, deltas, UID, parentheses, RSS and disappeared processes; kernel-proc.test.mjs and runtime-label.test.mjs integration fixtures. |
+| `get_task_list` | DONE | TaskManagerLinux /proc parsing, 65536-byte guest page ABI, cmdline bytes/NUL handling, gfloat deltas, sorted process scan; task-manager-linux.test.mjs memory fallback, deltas, UID, parentheses, RSS and disappeared processes; kernel-proc.test.mjs and runtime-label.test.mjs integration fixtures. |
+| `pid_is_sleeping` | BLOCKED (np2) | Owner /proc status State:T reader tested in task-manager-linux.test.mjs and taskmanager.worker.test.mjs menu-state; actual STOP/CONT acknowledgment and /proc T transition on kernel Worker (#46/#81). |
 
 ## task-manager-skel.c
 
@@ -559,11 +576,11 @@ JS: Non-Linux backend; outside pinned wasm configuration
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `get_memory_usage` | N/A | Not compiled |
-| `get_cpu_usage` | N/A | Not compiled |
-| `get_task_details` | N/A | Not compiled |
-| `get_task_list` | N/A | Not compiled |
-| `pid_is_sleeping` | N/A | Not compiled |
+| `get_memory_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_cpu_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_task_details` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_task_list` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `pid_is_sleeping` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
 
 ## task-manager-solaris.c
 
@@ -571,13 +588,13 @@ JS: Non-Linux backend; outside pinned wasm configuration
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `init_stats` | N/A | Not compiled |
-| `get_memory_usage` | N/A | Not compiled |
-| `get_cpu_percent` | N/A | Not compiled |
-| `get_cpu_usage` | N/A | Not compiled |
-| `get_task_details` | N/A | Not compiled |
-| `get_task_list` | N/A | Not compiled |
-| `pid_is_sleeping` | N/A | Not compiled |
+| `init_stats` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_memory_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_cpu_percent` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_cpu_usage` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_task_details` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `get_task_list` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
+| `pid_is_sleeping` | N/A | Non-Linux/skeleton backend; not compiled in pinned Broadway Linux build. |
 
 ## task-manager.c
 
@@ -585,27 +602,27 @@ JS: task-manager.ts / taskmanager.worker.ts
 
 | Upstream function | Release status | Counterpart or gap |
 |---|---|---|
-| `xtm_task_manager_class_init` | NOT DONE | No audited counterpart |
-| `xtm_task_manager_init` | NOT DONE | No audited counterpart |
-| `xtm_task_manager_finalize` | NOT DONE | No audited counterpart |
-| `setting_changed` | NOT DONE | Implemented: settingChanged |
-| `pretty_cmdline` | NOT DONE | Implemented: prettyCmdline |
-| `_xtm_task_manager_set_model` | NOT DONE | No audited counterpart |
-| `model_add_task` | NOT DONE | Implemented: modelAddTask |
-| `model_mark_tree_iter_as_removed` | NOT DONE | Implemented: modelMarkTreeIterAsRemoved |
-| `model_remove_tree_iter` | NOT DONE | Implemented: modelRemoveTreeIter |
-| `model_update_tree_iter` | NOT DONE | Implemented: modelUpdateTreeIter |
-| `task_list_find_for_pid` | NOT DONE | No audited counterpart |
-| `__current_timestamp` | NOT DONE | No audited counterpart |
-| `xtm_task_manager_new` | NOT DONE | Implemented: XtmTaskManager constructor |
-| `xtm_task_manager_get_system_info` | NOT DONE | Implemented: getSystemInfo |
-| `xtm_task_manager_get_swap_usage` | NOT DONE | Implemented: getSwapUsage |
-| `xtm_task_manager_get_task_list` | NOT DONE | Implemented: getTaskList |
-| `xtm_task_manager_task_aggregate_children` | NOT DONE | Implemented: taskAggregateChildren |
-| `xtm_task_manager_aggregate_children` | NOT DONE | Implemented: aggregateChildren |
-| `xtm_task_manager_update_model` | NOT DONE | Implemented: updateModel |
-| `get_uid_name` | NOT DONE | Implemented: getUidName |
-| `send_signal_to_pid` | NOT DONE | Implemented: worker signal intent; STOP/CONT blocked |
-| `set_priority_to_pid` | NOT DONE | Implemented: worker priority intent; kernel missing setpriority |
-| `task_pid_compare_fn` | NOT DONE | Implemented: taskPidCompareFn |
-| `xtm_gtk_widget_is_dark_mode` | NOT DONE | Implemented: widgetIsDarkMode |
+| `xtm_task_manager_class_init` | DONE | XtmTaskManager typed backend/model construction/dispose; task-manager.test.mjs model lifetime and tree-projection.test.cjs actual store. |
+| `xtm_task_manager_init` | DONE | XtmTaskManager typed backend/model construction/dispose; task-manager.test.mjs model lifetime and tree-projection.test.cjs actual store. |
+| `xtm_task_manager_finalize` | DONE | XtmTaskManager typed backend/model construction/dispose; task-manager.test.mjs model lifetime and tree-projection.test.cjs actual store. |
+| `setting_changed` | DONE | XtmTaskManager settingChanged/updateModel, stable row IDs, state colors, descendant aggregation and timed removal; task-manager.test.mjs lifecycle/aggregation/precision/command mode. |
+| `pretty_cmdline` | DONE | cmdline.ts + generated pinned GLib 2.86.0 predicate table; owner-behavior.test.mjs matches all 519 byte-oracle cases including malformed UTF-8; task-manager.test.mjs short/full path mode. |
+| `_xtm_task_manager_set_model` | DONE | XtmTaskManager typed backend/model construction/dispose; task-manager.test.mjs model lifetime and tree-projection.test.cjs actual store. |
+| `model_add_task` | DONE | XtmTaskManager settingChanged/updateModel, stable row IDs, state colors, descendant aggregation and timed removal; task-manager.test.mjs lifecycle/aggregation/precision/command mode. |
+| `model_mark_tree_iter_as_removed` | DONE | XtmTaskManager settingChanged/updateModel, stable row IDs, state colors, descendant aggregation and timed removal; task-manager.test.mjs lifecycle/aggregation/precision/command mode. |
+| `model_remove_tree_iter` | DONE | XtmTaskManager settingChanged/updateModel, stable row IDs, state colors, descendant aggregation and timed removal; task-manager.test.mjs lifecycle/aggregation/precision/command mode. |
+| `model_update_tree_iter` | DONE | XtmTaskManager settingChanged/updateModel, stable row IDs, state colors, descendant aggregation and timed removal; task-manager.test.mjs lifecycle/aggregation/precision/command mode. |
+| `task_list_find_for_pid` | DONE | taskListFindForPid/currentTimestamp/getUidName/taskPidCompareFn; task-manager.test.mjs lookup/time/UID fallback/order. |
+| `__current_timestamp` | DONE | taskListFindForPid/currentTimestamp/getUidName/taskPidCompareFn; task-manager.test.mjs lookup/time/UID fallback/order. |
+| `xtm_task_manager_new` | DONE | XtmTaskManager typed backend/model construction/dispose; task-manager.test.mjs model lifetime and tree-projection.test.cjs actual store. |
+| `xtm_task_manager_get_system_info` | DONE | getSystemInfo/getSwapUsage/getTaskList; task-manager.test.mjs totals/swap/list/lifetime and taskmanager.worker.test.mjs snapshot. |
+| `xtm_task_manager_get_swap_usage` | DONE | getSystemInfo/getSwapUsage/getTaskList; task-manager.test.mjs totals/swap/list/lifetime and taskmanager.worker.test.mjs snapshot. |
+| `xtm_task_manager_get_task_list` | DONE | getSystemInfo/getSwapUsage/getTaskList; task-manager.test.mjs totals/swap/list/lifetime and taskmanager.worker.test.mjs snapshot. |
+| `xtm_task_manager_task_aggregate_children` | DONE | XtmTaskManager settingChanged/updateModel, stable row IDs, state colors, descendant aggregation and timed removal; task-manager.test.mjs lifecycle/aggregation/precision/command mode. |
+| `xtm_task_manager_aggregate_children` | DONE | XtmTaskManager settingChanged/updateModel, stable row IDs, state colors, descendant aggregation and timed removal; task-manager.test.mjs lifecycle/aggregation/precision/command mode. |
+| `xtm_task_manager_update_model` | DONE | XtmTaskManager settingChanged/updateModel, stable row IDs, state colors, descendant aggregation and timed removal; task-manager.test.mjs lifecycle/aggregation/precision/command mode. |
+| `get_uid_name` | DONE | taskListFindForPid/currentTimestamp/getUidName/taskPidCompareFn; task-manager.test.mjs lookup/time/UID fallback/order. |
+| `send_signal_to_pid` | BLOCKED (np2) | Owner dispatch maps TERM/STOP/CONT/KILL to 15/19/18/9, validates live stable row and confirmation; taskmanager.worker.test.mjs confirms KILL dispatch, stale ID rejection; need actual STOP/CONT acknowledgment and /proc state (#46/#81). |
+| `set_priority_to_pid` | BLOCKED (np2) | Owner five nice values and actual service request/error reporting; owner-behavior.test.mjs values and taskmanager.worker.test.mjs unsupported priority error. Need actual setpriority result/errno and stat nice (#46/#81); no fake success. |
+| `task_pid_compare_fn` | DONE | taskListFindForPid/currentTimestamp/getUidName/taskPidCompareFn; task-manager.test.mjs lookup/time/UID fallback/order. |
+| `xtm_gtk_widget_is_dark_mode` | DONE | widgetIsDarkMode RGB luminance predicate, process-monitor.test.mjs light/dark inversion. |

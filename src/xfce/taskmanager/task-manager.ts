@@ -39,16 +39,9 @@ export interface SystemInfo {
 	swapTotal: number;
 }
 
-export function prettyCmdline(cmdline: string, comm: string, fullCmdline: boolean): string {
-	// GLib drops control, mark, titlecase, wide and zero-width characters.
-	// Unicode width tables are approximated by these ranges until a GLib table is available.
-	let text = cmdline.trim().replace(/\uFFFD/g, ' ').replace(/[\p{C}\p{M}\p{Lt}\p{Z}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/gu, c => c === ' ' || c === '\t' ? c : '');
-	if (!fullCmdline && text.length > 3 && (/^\//.test(text) || /^[A-Z]:\\/.test(text))) {
-		const p = text.indexOf(comm);
-		if (p !== -1) text = text.slice(p);
-	}
-	return text;
-}
+export { prettyCmdline } from './cmdline.ts';
+import { roundedFloat } from './float-format.ts';
+import { prettyCmdline } from './cmdline.ts';
 
 export function formatSize(bytes: number): string {
 	const units = ['bytes', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
@@ -61,7 +54,7 @@ export function formatSize(bytes: number): string {
 	return unit === 0 ? `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}` : `${value.toFixed(1)} ${units[unit]}`;
 }
 
-function taskListFindForPid(tasks: Task[], pid: number): number {
+export function taskListFindForPid(tasks: readonly Task[], pid: number): number {
 	let lo = 0;
 	let hi = tasks.length - 1;
 	while (lo <= hi) {
@@ -88,6 +81,7 @@ export class XtmTaskManager {
 		memoryBuffers: 0, swapTotal: 0, swapFree: 0,
 	};
 	private cpu = 0;
+	private disposed=false;
 
 	constructor(backend: TaskManagerLinux, uidName: (uid: number) => string) {
 		this.backend = backend;
@@ -129,15 +123,15 @@ export class XtmTaskManager {
 		const rssStr = formatSize(task.rss);
 		const groupVszStr = formatSize(task.groupVsz);
 		const groupRssStr = formatSize(task.groupRss);
-		const cpu = task.cpuUser + task.cpuSystem;
-		const groupCpu = task.groupCpuUser + task.groupCpuSystem;
-		const cpuStr = cpu.toFixed(this.morePrecision ? 2 : 0) + '%';
-		const groupCpuStr = groupCpu.toFixed(this.morePrecision ? 2 : 0) + '%';
+		const cpu = Math.fround(task.cpuUser + task.cpuSystem);
+		const groupCpu = Math.fround(task.groupCpuUser + task.groupCpuSystem);
+		const cpuStr = roundedFloat(cpu,this.morePrecision) + '%';
+		const groupCpuStr = roundedFloat(groupCpu,this.morePrecision) + '%';
 		let oldTimestamp = row.timestamp;
 		let background = row.background;
 		let foreground = row.foreground;
 
-		if (updateCmdLine) row.command = prettyCmdline(task.cmdline, task.name, this.fullCmdline);
+		if (updateCmdLine) row.command = prettyCmdline(task.cmdlineBytes ? Uint8Array.from(task.cmdlineBytes) : task.cmdline, task.name, this.fullCmdline);
 		if (task.state !== row.state && background === null) {
 			background = legendColorChanging;
 			foreground = legendColorNone;
@@ -161,7 +155,7 @@ export class XtmTaskManager {
 		const memory = await this.backend.getMemoryUsage();
 		if (memory) this.memory = memory;
 		const cpu = await this.backend.getCpuUsage();
-		if (cpu) this.cpu = cpu.cpuUser + cpu.cpuSystem;
+		if (cpu) this.cpu = Math.fround(cpu.cpuUser + cpu.cpuSystem);
 		return {
 			numProcesses, cpu: this.cpu,
 			memoryUsed: this.memory.memoryTotal - this.memory.memoryAvailable,
@@ -189,8 +183,8 @@ export class XtmTaskManager {
 		for (const childTask of taskList) {
 			if (childTask.ppid !== task.pid) continue;
 			this.taskAggregateChildren(childTask, taskList);
-			task.groupCpuSystem += childTask.groupCpuSystem;
-			task.groupCpuUser += childTask.groupCpuUser;
+			task.groupCpuSystem = Math.fround(task.groupCpuSystem + childTask.groupCpuSystem);
+			task.groupCpuUser = Math.fround(task.groupCpuUser + childTask.groupCpuUser);
 			task.groupVsz += childTask.groupVsz;
 			task.groupRss += childTask.groupRss;
 		}
@@ -206,11 +200,11 @@ export class XtmTaskManager {
 		for (const task of taskList) this.taskAggregateChildren(task, taskList);
 	}
 
-	async updateModel(now = Math.floor(Date.now() / 1000)): Promise<void> {
+	async updateModel(now = currentTimestamp()): Promise<void> {
 		const timestamp = this.tasks.length === 0 ? 0 : now;
 		const array = await this.backend.getTaskList();
 		// A failed readdir is not a process exit.
-		if (!array) return;
+		if (!array || this.disposed) return;
 		this.aggregateChildren(array);
 		for (const row of [...this.rows]) {
 			const pid = row.pid;
@@ -233,7 +227,7 @@ export class XtmTaskManager {
 			let updateCmdLine = false;
 			if (this.modelUpdateForced || JSON.stringify(task) !== JSON.stringify(taskNew)) {
 				needUpdate = true;
-				updateCmdLine = this.modelUpdateForced || task.cmdline !== taskNew.cmdline;
+				updateCmdLine = this.modelUpdateForced || task.cmdline !== taskNew.cmdline || JSON.stringify(task.cmdlineBytes) !== JSON.stringify(taskNew.cmdlineBytes);
 				Object.assign(task, taskNew);
 			} else if (row.background !== null && timestamp - oldTimestamp > timestampDelta) {
 				needUpdate = true;
@@ -249,10 +243,14 @@ export class XtmTaskManager {
 		this.modelUpdateForced = false;
 	}
 
+	dispose():void{this.disposed=true;this.rows=[];this.tasks=[];this.backend.dispose?.();}
+
 	getRows(): TaskRow[] {
 		return this.rows.map(row => ({ ...row }));
 	}
 }
+
+export function currentTimestamp(now=Date.now()):number{return Math.trunc(now/1000);}
 
 export function getUidName(uid: number, passwd: string): string {
 	for (const line of passwd.split('\n')) {

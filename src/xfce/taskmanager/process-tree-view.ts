@@ -93,3 +93,16 @@ export function runtimeSuffix(runtime: ProcessRuntime | null | undefined): strin
 export function displayCommand(row: Pick<TaskRow, 'command' | 'runtime'>): string {
 	return row.command + runtimeSuffix(row.runtime);
 }
+
+// GTK search-equal callback: FALSE means match, ASCII case folding only.
+export function searchEqual(row:Pick<TaskRow,'command'>,key:string):boolean{
+    return !asciiDown(row.command).includes(asciiDown(key));
+}
+// GtkTreeModel foreach order, rather than insertion order of the cache.
+export function findProcessPath(rows:ReadonlyMap<number,TaskRow>,paths:ReadonlyMap<string,number>,pid:number):number[]|undefined{
+    if(pid<=0)return;
+    const matches=[...paths].filter(([,id])=>{const row=rows.get(id);return row?.pid===pid&&row.cpuStr!=='-';});
+    const parsed=matches.map(([path])=>path.split('.').map(Number));
+    parsed.sort((a,b)=>{for(let i=0;i<Math.min(a.length,b.length);i++)if(a[i]!==b[i])return a[i]-b[i];return a.length-b.length;});
+    return parsed[0];
+}

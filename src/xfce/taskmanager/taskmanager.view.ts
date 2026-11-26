@@ -10,16 +10,18 @@ import { getGuestPageText } from '../../vgtk/theme/guestText';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell';
 import { GtkBox, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
 	GtkLabel, GtkScrolledWindow, GtkTreeView, GtkTreeStore, GtkTreeViewColumn, GtkMenu,
-	GtkMenuItem, GtkDialog, GtkImage, type TreeIter } from '../../vgtk/index';
+	GtkMenuItem, GtkDialog, GtkMessageDialog, GtkImage } from '../../vgtk/index';
 import { XtmSettingsDialog } from './settings-dialog.ts';
 import { defaults, type Settings, type SettingKey } from './settings.ts';
 import { type SystemInfo, type TaskRow, type TaskSignal, legendColorStarting, legendColorChanging, legendColorTerminating } from './task-manager.ts';
-import { columns, readColumnsPositions, saveColumnsPositions, processKeyAction, runtimeSuffix } from './process-tree-view.ts';
+import { columns, readColumnsPositions, saveColumnsPositions, processKeyAction, runtimeSuffix, findProcessPath } from './process-tree-view.ts';
 import { XtmProcessMonitor, widgetIsDarkMode } from './process-monitor.ts';
 import { statusbarColors, statusbarLabels } from './process-statusbar.ts';
 import { toolbarIconUrl, type ToolbarIconUrls } from './toolbar-icons.ts';
 
-type WireNode = { id: number; children: WireNode[] };
+import { ScrollStick } from './scroll-stick.ts';
+import { TreeProjection, type WireNode } from './tree-projection.ts';
+import { contextMenuItems, signalConfirmation, yesResponse, clearsSelection, operationFailure, liveCommandLine } from './process-actions.ts';
 interface Snapshot {
 	settings: Settings;
 	ownerUid: number;
@@ -59,10 +61,10 @@ export function createView(context: ViewContext): ViewProgram {
 	let updating = false;
 	let settingsDialog: XtmSettingsDialog | undefined;
 	let popup: GtkMenu | undefined;
+	let menuRequest = 0;
+	let pendingMenu: { id:number; request:number; point:{clientX:number;clientY:number} } | undefined;
 	const dialogs = new Set<GtkDialog>();
-	const paths = new Map<string, number>();
-	const iters = new Map<number, { iter: TreeIter; values: unknown[]; path: number[] }>();
-	let lastStructure = '';
+	let treeMode = false;
 	let disposed = false;
 
 	const sendSetting = (key: SettingKey, value: Settings[SettingKey]): void => {
@@ -146,6 +148,8 @@ export function createView(context: ViewContext): ViewProgram {
 	const main = new GtkBox({ orientation: 'vertical', spacing: 6, vexpand: true });
 	const scroll = new GtkScrolledWindow({ vexpand: true, hexpand: true });
 	const store = new GtkTreeStore(Array(columns.length + 3).fill('string'));
+	const projection = new TreeProjection(store);
+	const {paths,iters}=projection;
 	const tree = new GtkTreeView({ model: store, 'selection-mode': 'single', 'headers-visible': true, 'show-expanders': false, vexpand: true, hexpand: true });
 	const viewColumns: GtkTreeViewColumn[] = columns.map((column, i) => {
 		const widget = new GtkTreeViewColumn({
@@ -168,6 +172,19 @@ export function createView(context: ViewContext): ViewProgram {
 		if (positions.every(position => position >= 0)) sendSetting('columns-positions', saveColumnsPositions(positions));
 	});
 	scroll.add(tree);
+    const stick=new ScrollStick();
+    const adjustment=scroll.getVadjustment();
+    const adjustmentId=adjustment.connect('value-changed',()=>{
+        const value=adjustment.getValue();
+        const target=stick.adjustmentChanged(value);
+        if(target!==value)adjustment.setValue(target);
+    });
+    const unstickWheel=(event:WheelEvent)=>stick.input(event.deltaY);
+    const unstickBar=()=>stick.input();
+    scroll.element.addEventListener('wheel',unstickWheel,{capture:true});
+    const bar=scroll.getVscrollbar();
+    bar?.element.addEventListener('pointerdown',unstickBar,{capture:true});
+    // getCursor and native scrollbar event forwarding are shared API gaps.
 	main.packStart(scroll, true, true, 0);
 
 	const legend = new GtkBox({ orientation: 'horizontal', spacing: 18, halign: 'end', 'margin-end': 6, 'margin-bottom': 6 });
@@ -243,63 +260,64 @@ export function createView(context: ViewContext): ViewProgram {
 		const path = tree.getSelectedPaths()[0];
 		return path ? paths.get(path.join('.')) : undefined;
 	};
-	const messageDialog = (title: string, text: string, confirm?: () => void): void => {
-		const dialog = new GtkDialog({ title: 'Task Manager', modal: true });
+	const messageDialog = (title: string, text: string, confirm?: () => void, onDismiss?:()=>void): void => {
+		// Upstream gtk_message_dialog_new: question/yes-no or error/close.
+		// Pointer-position and exact GtkMessageDialog requisitions are shared
+		// toolkit/WM work, not application-specific pixel offsets.
+		const dialog = new GtkMessageDialog({ title:'Task Manager', modal:true,
+			'message-type':confirm?'question':'error', buttons:confirm?'yes-no':'close',
+			text:title, 'secondary-text':text });
 		dialogs.add(dialog);
-		const box = dialog.getContentArea();
-		box.packStart(new GtkLabel({ label: title, wrap: true }), false, true, 6);
-		box.packStart(new GtkLabel({ label: text, wrap: true }), false, true, 6);
-		dialog.addButton(confirm ? 'No' : 'Close', 0);
-		if (confirm) dialog.addButton('Yes', 1);
-		dialog.connect('response', (_widget, response) => {
-			dialogs.delete(dialog);
-			dialog.destroy();
-			if (response === 1) confirm?.();
-		});
-		if (context.mountTransient) context.mountTransient(dialog);
+		let closed=false;
+		const response=(id:number)=>{
+			if(closed)return;
+			closed=true;dialogs.delete(dialog);dialog.destroy();
+			if(id===yesResponse)confirm?.();
+			onDismiss?.();
+		};
+		dialog.connect('response',(_widget,id)=>response(Number(id)));
+		dialog.connect('delete-event',()=>{response(-4);return true;});
+		if(context.mountTransient)context.mountTransient(dialog);
 		else context.root.append(dialog.element);
 		dialog.present();
 	};
-	const sendSignal = (row: TaskRow, signal: TaskSignal): void => {
-		const needsPrompt = signal === 'kill' || (signal === 'terminate' && settings['prompt-terminate-task']);
-		if (needsPrompt) {
-			messageDialog(signal === 'kill' ? 'Kill task' : 'Terminate task',
-				`Are you sure you want to send the ${signal} signal to the PID ${row.pid}?`,
-				() => context.send('signal', { id: row.id, signal, confirmed: true }));
-		} else context.send('signal', { id: row.id, signal });
+	const sendSignal = (row: TaskRow, signal: TaskSignal, fromMenu=false): void => {
+		const prompt=signalConfirmation(row.pid,signal,settings['prompt-terminate-task']);
+		const send=(confirmed=false)=>context.send('signal',{id:row.id,signal,fromMenu,confirmed});
+		if(prompt)messageDialog(prompt.title,prompt.text,()=>send(true));
+		else send();
 	};
 	const copyCommandLine = (id: number): void => {
-		const row = rows.get(id);
-		if (row && row.cpuStr !== '-') {
-			void navigator.clipboard.writeText(row.cmdline).catch(error =>
-				messageDialog('Error copying command line', String(error)));
-		}
+		const text=liveCommandLine(rows,id);
+		if(text===undefined)return;
+		if(!context.clipboard){messageDialog('Error copying command line','Session clipboard is unavailable');return;}
+		void context.clipboard.writeText('clipboard',text).catch(error=>
+			messageDialog('Error copying command line',String(error)));
 	};
-	const openContextMenu = (row: TaskRow, event: { clientX: number; clientY: number }): void => {
+	const openContextMenu = (row: TaskRow, event: { clientX: number; clientY: number }, stopped:boolean): void => {
 		popup?.destroy();
-		const menu = new GtkMenu();
-		popup = menu;
-		const appendItem = (target: GtkMenu, label: string, cb: () => void) => {
-			const item = new GtkMenuItem({ label, visible: true });
-			item.connect('activate', cb);
-			target.append(item);
-			return item;
+		const menu = new GtkMenu();popup=menu;
+		const appendItem = (target:GtkMenu,label:string,cb:()=>void,accelerator='')=>{
+			const item=new GtkMenuItem({label,visible:true,accelerator});
+			item.connect('activate',cb);target.append(item);return item;
 		};
-		const stopped = row.state === 'T';
-		appendItem(menu, stopped ? 'Continue' : 'Stop', () => sendSignal(row, stopped ? 'continue' : 'stop'));
-		appendItem(menu, 'Terminate', () => sendSignal(row, 'terminate'));
-		appendItem(menu, 'Kill', () => sendSignal(row, 'kill'));
-		const priority = new GtkMenu();
-		['Very low', 'Low', 'Normal', 'High', 'Very high'].forEach((label, i) => {
-			appendItem(priority, label, () => context.send('priority', { id: row.id, priority: i }));
-		});
-		const item = new GtkMenuItem({ label: 'Priority', visible: true });
-		item.setSubmenu(priority);
-		menu.append(item);
-		appendItem(menu, 'Copy command line', () => copyCommandLine(row.id));
-		menu.popupAtPointer(event);
+		for(const entry of contextMenuItems(stopped)){
+			if(entry.kind==='signal')appendItem(menu,entry.label,()=>sendSignal(row,entry.signal,true));
+			else if(entry.kind==='copy')appendItem(menu,entry.label,()=>copyCommandLine(row.id),entry.accelerator);
+			else{
+				const submenu=new GtkMenu();
+				entry.children.forEach((item,i)=>appendItem(submenu,item.label,()=>context.send('priority',{id:row.id,priority:i})));
+				const item=new GtkMenuItem({label:entry.label,visible:true});
+				item.setSubmenu(submenu);menu.append(item);
+			}
+		}
+		menu.popupAtPointer(event,tree);
 	};
-
+	const requestContextMenu=(row:TaskRow,point:{clientX:number;clientY:number})=>{
+		popup?.destroy();popup=undefined;
+		pendingMenu={id:row.id,point,request:++menuRequest};
+		context.send('menu-state',{id:row.id,request:menuRequest});
+	};
 	const onContextMenu = (event: MouseEvent): void => {
 		const bounds = tree.element.getBoundingClientRect();
 		const path = tree.getPathAtPos(event.clientX - bounds.left, event.clientY - bounds.top);
@@ -308,10 +326,11 @@ export function createView(context: ViewContext): ViewProgram {
 		if (!path || !row || row.cpuStr === '-') return;
 		event.preventDefault();
 		tree.selectPath(path);
-		openContextMenu(row, event);
+		requestContextMenu(row, {clientX:event.clientX,clientY:event.clientY});
 	};
 	tree.element.addEventListener('contextmenu', onContextMenu);
 	const onKey = (event: KeyboardEvent): void => {
+		if(settingsDialog||dialogs.size)return;
 		const id = tree.element.contains(document.activeElement) ? selectedId() : undefined;
 		const row = id === undefined ? undefined : rows.get(id);
 		const action = processKeyAction(event, filter.element.contains(document.activeElement),
@@ -327,8 +346,8 @@ export function createView(context: ViewContext): ViewProgram {
 			case 'close': context.requestClose(); break;
 			case 'copy': if (id !== undefined) copyCommandLine(id); break;
 			case 'menu': {
-				const bounds = tree.element.getBoundingClientRect();
-				if (row) openContextMenu(row, { clientX: bounds.left + 5, clientY: bounds.top + 5 });
+				const bounds = (tree.element.querySelector('tbody')??tree.element).getBoundingClientRect();
+				if (row) requestContextMenu(row, { clientX: bounds.left + 5, clientY: bounds.top + 5 });
 				break;
 			}
 			case 'terminate': case 'kill': if (row) sendSignal(row, action); break;
@@ -355,57 +374,36 @@ export function createView(context: ViewContext): ViewProgram {
 		rows = new Map(snapshot.rows.map(row => [row.id, row]));
 		tree.setProperty('show-expanders', snapshot.tree !== null);
 		const nodes = snapshot.tree ?? snapshot.rows.map(row => ({ id: row.id, children: [] }));
-		const structure = JSON.stringify([snapshot.tree !== null, nodes]);
-		if (structure !== lastStructure) {
-			lastStructure = structure;
-			store.clear();
-			paths.clear();
-			iters.clear();
-			const append = (node: WireNode, path: number[], parent?: TreeIter): void => {
-				const row = rows.get(node.id);
-				if (!row) return;
-				const values = rowValues(row);
-				const iter = store.append(values, parent);
-				paths.set(path.join('.'), row.id);
-				iters.set(row.id, { iter, values, path });
-				node.children.forEach((child, index) => append(child, [...path, index], iter));
-			};
-			nodes.forEach((node, index) => append(node, [index]));
-			if (snapshot.tree) tree.expandAll();
-			const selection = previousSelection === undefined ? undefined : iters.get(previousSelection);
-			if (selection) tree.selectPath(selection.path);
-		} else {
-			for (const [id, cached] of iters) {
-				const row = rows.get(id);
-				if (!row) continue;
-				const values = rowValues(row);
-				values.forEach((value, index) => {
-					if (value !== cached.values[index]) store.set(cached.iter, index, value);
-				});
-				cached.values = values;
-			}
-		}
+		const changed = projection.sync(nodes,id=>rowValues(rows.get(id)!));
+		// Shared GtkTreeView exposes expandAll but not yet expandRow. Retain
+		// collapse state on value changes and sorting; on a newly gained
+		// child expand the tree until the shared row-specific API lands.
+		if (snapshot.tree && (!treeMode || changed.parentsGainingChildren.length)) tree.expandAll();
+		treeMode = snapshot.tree !== null;
+		const selection = previousSelection === undefined ? undefined : iters.get(previousSelection);
+		if (selection) tree.selectPath(selection.path);
 	}
 
 	// Upstream xtm_process_tree_view_highlight_pid traverses the active
 	// filtered model, selects the PID, sets cursor, then scrolls to it.
 	function highlightPid(pid: number): void {
-		for (const [id, cached] of iters) {
-			const row = rows.get(id);
-			if (row?.pid !== pid || row.cpuStr === '-') continue;
-			tree.selectPath(cached.path);
-			const cursorTree = tree as GtkTreeView & {
-				setCursor?(path: number[], column?: GtkTreeViewColumn, startEditing?: boolean): void;
-				scrollToCell?(path: number[], column?: GtkTreeViewColumn, useAlign?: boolean, rowAlign?: number, colAlign?: number): void;
-			};
-			cursorTree.setCursor?.(cached.path, undefined, false);
-			cursorTree.scrollToCell?.(cached.path, undefined, true, 0.5, 0);
-			break;
-		}
+        const path=findProcessPath(rows,paths,pid);
+        if(path){
+            stick.input();
+            tree.selectPath(path);
+            tree.setCursor(path,undefined,false);
+            tree.scrollToCell(path,undefined,true,0.5,0);
+        }
 	}
 
 	return {
 		receive(message: ProgramMessage): void {
+			if(message.type==='menu-state'){
+				const result=message.payload as {id:number;request:number;stopped:boolean};
+				if(pendingMenu?.request===result.request&&pendingMenu.id===result.id){const row=rows.get(result.id),point=pendingMenu.point;pendingMenu=undefined;if(row&&row.cpuStr!=='-')openContextMenu(row,point,result.stopped);}
+				return;
+			}
+			if(message.type==='signal-result'){const result=message.payload as {signal:TaskSignal;fromMenu:boolean};if(clearsSelection(result.signal,result.fromMenu))tree.unselectAll();return;}
 			if (message.type === 'pick-result' || message.type === 'pick-error') {
 				identifyButton.setSensitive(true);
 				if (message.type === 'pick-error') {
@@ -423,11 +421,10 @@ export function createView(context: ViewContext): ViewProgram {
 				return;
 			}
 			if (message.type === 'operation-error') {
-				const failure = message.payload as { kind: 'signal' | 'priority'; pid: number; error: string };
-				console.warn('Task Manager:', failure.error);
-				const action = failure.kind === 'signal' ? 'sending a signal' : 'setting a priority';
-				messageDialog(failure.kind === 'signal' ? 'Error sending signal' : 'Error setting priority',
-					`An error was encountered by ${action} to the PID ${failure.pid}. It is likely you don't have the required privileges.`);
+				const failure=message.payload as {kind:'signal'|'priority';pid:number;error:string;signal?:TaskSignal;fromMenu?:boolean};
+				console.warn('Task Manager:',failure.error);
+				const text=operationFailure(failure.kind,failure.pid);
+				messageDialog(text.title,text.text,undefined,()=>{if(failure.signal&&clearsSelection(failure.signal,failure.fromMenu===true))tree.unselectAll();});
 				return;
 			}
 			if (message.type === 'error') {
@@ -463,7 +460,7 @@ export function createView(context: ViewContext): ViewProgram {
 					memoryLabel.setText(labels.memory);
 					swapLabel.setText(labels.swap);
 					swapLabel.setVisible(labels.showSwap);
-					cpuGraph.setProperty('tooltip-text', labels.cpu);
+					cpuGraph.setProperty('tooltip-text', labels.cpuTooltip);
 					memGraph.setProperty('tooltip-text', labels.memory);
 					memoryLabel.setProperty('tooltip-text', labels.memory);
 					swapLabel.setProperty('tooltip-text', labels.swap);
@@ -485,10 +482,14 @@ export function createView(context: ViewContext): ViewProgram {
 		},
 		dispose(): void {
 			disposed = true;
-			tree.element.removeEventListener('contextmenu', onContextMenu);
+			adjustment.disconnect(adjustmentId);
+            scroll.element.removeEventListener('wheel',unstickWheel,{capture:true});
+            bar?.element.removeEventListener('pointerdown',unstickBar,{capture:true});
+            tree.element.removeEventListener('contextmenu', onContextMenu);
 			content.element.removeEventListener('keydown', onKey);
 			popup?.destroy();
 			settingsDialog?.dispose();
+			cpuMonitor.dispose();memMonitor.dispose();
 			for (const dialog of dialogs) dialog.destroy();
 			dialogs.clear();
 			content.destroy();

@@ -4,6 +4,8 @@
 // GPL-2.0-or-later; see COPYING.
 // get_pagesize uses the vibeOS /proc ABI (65536 bytes, as in Emscripten).
 
+import { floatPercent } from './float-format.ts';
+
 export interface ProcFs {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;
@@ -17,6 +19,7 @@ export interface Task {
 	name: string;
 	runtime: ProcessRuntime | null;
 	cmdline: string;
+	cmdlineBytes?: number[];
 	state: string;
 	cpuUser: number;
 	cpuSystem: number;
@@ -45,7 +48,9 @@ export interface CpuUsage {
 	cpuSystem: number;
 }
 
-const decoder = new TextDecoder();
+const decoder = new TextDecoder('utf-8',{ignoreBOM:true});
+// The guest sysconf(_SC_PAGESIZE) ABI is 64 KiB, not host page size.
+export const guestPageSize=65536;
 
 // Confirmed /proc status ABI (native-ports.md, Process runtime ABI); unknown or older
 // kernels have no suffix, rather than guessing from a process name.
@@ -125,16 +130,25 @@ export class TaskManagerLinux {
 		let cpuSystem = 0;
 		if (this.jiffiesTotal > jiffiesTotalOld) {
 			this.jiffiesTotalDelta = this.jiffiesTotal - jiffiesTotalOld;
-			cpuUser = (this.jiffiesUser - jiffiesUserOld) * 100 / this.jiffiesTotalDelta;
-			cpuSystem = (this.jiffiesSystem - jiffiesSystemOld) * 100 / this.jiffiesTotalDelta;
+			cpuUser = floatPercent(this.jiffiesUser - jiffiesUserOld, this.jiffiesTotalDelta);
+			cpuSystem = floatPercent(this.jiffiesSystem - jiffiesSystemOld, this.jiffiesTotalDelta);
 		}
 		return { cpuCount: this.cpuCount, cpuUser, cpuSystem };
 	}
 
+	dispose():void{this.hashCpuUser.clear();this.hashCpuSystem.clear();}
+
 	private async getTaskCmdline(task: Task): Promise<boolean> {
 		try {
 			const bytes = (await this.fs.readFile(`/proc/${task.pid}/cmdline`)).subarray(0, 1023);
-			task.cmdline = decoder.decode(bytes).replace(/\0/g, ' ').replace(/ $/, '');
+			const raw=Uint8Array.from(bytes,b=>b===0?32:b);
+            const length=raw.at(-1)===32?raw.length-1:raw.length;
+            const cmd=raw.subarray(0,length);
+            task.cmdline = decoder.decode(cmd);
+            // Only retain a byte copy for invalid UTF-8 (including an
+            // incomplete final sequence). Valid commands use the string.
+            try {new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(cmd);}
+            catch {task.cmdlineBytes=Array.from(cmd);}
 			if (bytes.length === 0) task.cmdline = `[${task.name}]`;
 			return true;
 		} catch {
@@ -150,8 +164,8 @@ export class TaskManagerLinux {
 		if (jiffiesUser < jiffiesUserOld || jiffiesSystem < jiffiesSystemOld) return [0, 0];
 		if (this.cpuCount > 0 && this.jiffiesTotalDelta > 0) {
 			return [
-				(jiffiesUser - jiffiesUserOld) * 100 / this.jiffiesTotalDelta,
-				(jiffiesSystem - jiffiesSystemOld) * 100 / this.jiffiesTotalDelta,
+				floatPercent(jiffiesUser - jiffiesUserOld, this.jiffiesTotalDelta),
+				floatPercent(jiffiesSystem - jiffiesSystemOld, this.jiffiesTotalDelta),
 			];
 		}
 		return [0, 0];
@@ -171,7 +185,7 @@ export class TaskManagerLinux {
 			const [cpuUser, cpuSystem] = this.getCpuPercent(pid, jiffiesUser, jiffiesSystem);
 			const task: Task = {
 				pid, ppid, name: buffer.slice(p1 + 1, p2), runtime: null, cmdline: '', state: fields[0],
-				uid: 0, cpuUser, cpuSystem, vsz, rss: pages * 65536, prio,
+				uid: 0, cpuUser, cpuSystem, vsz, rss: pages * guestPageSize, prio,
 				groupCpuUser: 0, groupCpuSystem: 0, groupVsz: 0, groupRss: 0,
 			};
 			const status = decoder.decode(await this.fs.readFile(`/proc/${pid}/status`));

@@ -80,6 +80,12 @@ for (const identifyEnabled of [false, true]) test('shell worker collects virtual
 		assert.equal(snapshot.rows[0].uidName, 'user');
 		assert.equal(snapshot.rows[0].rss, 65536);
 		const id = snapshot.rows[0].id;
+        files.set('/proc/11/status','Uid: 1000 1000 1000 1000\nState:\tT (stopped)\nVibeosRuntime:\tjs\n');
+        await worker.receive({type:'menu-state',payload:{id,request:42}});
+        assert.deepEqual(sent.at(-1),{type:'menu-state',payload:{id,request:42,stopped:true}});
+        await worker.receive({type:'menu-state',payload:{id:999,request:43}});
+        assert.equal(sent.at(-1).payload.request,42);
+
 		if (identifyEnabled) {
 			await worker.receive({ type: 'identify-window' });
 			await worker.receive({ type: 'identify-window' });

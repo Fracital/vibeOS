@@ -3,15 +3,17 @@
 // GPL-2.0-or-later; see COPYING.
 // Pure formatting and colors for the view-side GtkLabel widgets.
 
+import { floatPercent, roundedFloat } from './float-format.ts';
 import { formatSize, type SystemInfo } from './task-manager.ts';
 
 export function statusbarLabels(info: SystemInfo, precision: boolean) {
-	const memoryPercent = info.memoryTotal !== 0 ? info.memoryUsed * 100 / info.memoryTotal : 0;
-	const swapPercent = info.swapTotal !== 0 ? info.swapUsed * 100 / info.swapTotal : 0;
-	const memoryInfo = `${memoryPercent.toFixed(0)}% (${formatSize(info.memoryUsed)} / ${formatSize(info.memoryTotal)})`;
-	const swapInfo = `${swapPercent.toFixed(0)}% (${formatSize(info.swapUsed)} / ${formatSize(info.swapTotal)})`;
+	const memoryPercent = floatPercent(info.memoryUsed,info.memoryTotal);
+	const swapPercent = floatPercent(info.swapUsed,info.swapTotal);
+	const memoryInfo = `${roundedFloat(memoryPercent,false)}% (${formatSize(info.memoryUsed)} / ${formatSize(info.memoryTotal)})`;
+	const swapInfo = `${roundedFloat(swapPercent,false)}% (${formatSize(info.swapUsed)} / ${formatSize(info.swapTotal)})`;
 	return {
-		cpu: `CPU: ${info.cpu.toFixed(precision ? 2 : 0)}%`,
+		cpu: `CPU: ${roundedFloat(info.cpu,precision)}%`,
+		cpuTooltip: `CPU: ${roundedFloat(info.cpu,false)}%`,
 		processes: `Processes: ${info.numProcesses}`,
 		memory: `Memory: ${memoryInfo}`,
 		swap: `Swap: ${swapInfo}`,
