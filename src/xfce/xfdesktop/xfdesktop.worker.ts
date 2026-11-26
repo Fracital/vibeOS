@@ -14,9 +14,9 @@ import { XfdesktopFileIconModelFilter, type FileIcon } from './file-icons/xfdesk
 import type { DesktopFileIcon } from './file-icons/xfdesktop-file-icon.ts';
 import { XfdesktopWindowIconModel } from './xfdesktop-window-icon-model.ts';
 import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
-import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
+import { buildGridParams, compareIconLabels, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
-import { IconPositionStore } from './icon-position-store.ts';
+import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
 import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, folderCreationError, templateCreationError, FileOperationError, fileIsExecutable, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, DesktopMenu } from './menu.ts';
 import { WindowListMenu } from './windowlist.ts';
@@ -233,6 +233,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		for (const [id, state] of this.states) {
 			if (!ids.has(id)) {
 				state.backdrop?.dispose();
+				this.windowManager.clearMonitorOverride(id);
 				this.positions?.configs.unassignMonitor(state.positionMonitor);
 				this.states.delete(id);
 				this.context.send('desktop-remove', id);
@@ -244,7 +245,13 @@ export class XfdesktopWorker implements WorkerProgram {
 				const positionMonitor = monitorForPosition(monitor);
 				const level = monitor.primary ? PositionLevel.Primary : PositionLevel.Secondary;
 				const match = this.positions!.configs.addMonitor(positionMonitor, level);
-				const positions = match.config ?? newPositionConfig(level);
+				const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
+				const migrated = !match.config && !match.candidates.length
+					? await tryMigrateIconPositions(this.services.fs, this.channel,
+						[configHome, ...(this.services.env.XDG_CONFIG_DIRS || '/etc/xdg').split(':')],
+						monitor.id, monitor.workarea, monitors.map(m => m.workarea), level, this.iconSize() * 1.9 + 12)
+					: null;
+				const positions = match.config ?? migrated ?? newPositionConfig(level);
 				if (!match.config) this.positions!.configs.assignMonitor(positions, positionMonitor);
 				state = { monitor, positionMonitor, positions };
 				this.states.set(monitor.id, state);
@@ -292,7 +299,7 @@ export class XfdesktopWorker implements WorkerProgram {
 							: { id: icon.id, kind: 'regular', hidden: icon.hidden };
 						if (!filter.visible(filtered)) continue;
 						const position = this.positions!.configs.lookup(icon.id);
-						items.push({ id: icon.id, row: position?.row ?? -1, col: position?.col ?? -1, placed: false });
+						items.push({ id: icon.id, row: sortMonitor === monitor.id ? -1 : position?.row ?? -1, col: sortMonitor === monitor.id ? -1 : position?.col ?? -1, placed: false });
 						entries.push({
 							id: icon.id, path: icon.path, label: icon.label, url: icon.url, tooltip: icon.tooltip,
 							opacity: icon.opacity, kind: icon.kind, directory: icon.directory,
@@ -301,9 +308,11 @@ export class XfdesktopWorker implements WorkerProgram {
 						});
 					}
 				} else if (style === 1) {
-					for (const item of this.windowManager.getVisibleItems(monitor)) {
+					const visible = this.windowManager.getVisibleItems(monitor);
+					if (sortMonitor === monitor.id) visible.sort((a, b) => compareIconLabels(a.window.title, b.window.title));
+					for (const item of visible) {
 						const window = item.window;
-						items.push({ id: window.id, row: item.row, col: item.col, placed: false });
+						items.push({ id: window.id, row: sortMonitor === monitor.id ? -1 : item.row, col: sortMonitor === monitor.id ? -1 : item.col, placed: false });
 						entries.push({
 							id: window.id, path: '', label: window.title, url: window.icon ?? '', tooltip: window.title, opacity: 0.65,
 							kind: 'window', directory: false, executable: false, row: -1, col: -1, x: 0, y: 0,
@@ -567,7 +576,12 @@ export class XfdesktopWorker implements WorkerProgram {
 		const selected = new Set(intent.ids);
 		const existing = state.frame.icons.filter(icon => !selected.has(icon.id));
 		view.placeItems(existing.map(icon => ({ id: icon.id, row: icon.row, col: icon.col, placed: false })));
-		const moving = [...this.states.values()].flatMap(other => other.frame?.icons ?? []).filter(icon => selected.has(icon.id));
+		const sourceMonitors = new Map<string, string>();
+		const moving = [...this.states.values()].flatMap(other =>
+			(other.frame?.icons ?? []).filter(icon => selected.has(icon.id)).map(icon => {
+				sourceMonitors.set(icon.id, other.monitor.id);
+				return icon;
+			}));
 		const origin = moving.find(icon => icon.id === intent.ids[0]) ?? moving[0];
 		if (!origin) return;
 		for (const icon of [origin, ...moving.filter(icon => icon !== origin)]) {
@@ -581,7 +595,7 @@ export class XfdesktopWorker implements WorkerProgram {
 				col = slot.col;
 				view.placeItemInGridAt(item, row, col);
 			}
-			if (icon.kind === 'window') this.windowManager.moveIcon(icon.id, state.monitor.id, row, col);
+			if (icon.kind === 'window') this.windowManager.moveIcon(icon.id, state.monitor, row, col, sourceMonitors.get(icon.id));
 			else this.positions!.configs.setIconPosition(state.positions, icon.id, row, col, BigInt(Date.now()) * 1000n);
 		}
 		this.publishIcons();

@@ -135,6 +135,11 @@ class XfdesktopMonitorView {
 			width: monitor.workarea.width + 'px', height: monitor.workarea.height + 'px',
 		});
 		this.applyBackdrop();
+		this.selection.setSelectionMode(frame.iconStyle === 1 ? 'single' : 'multiple');
+		if (frame.iconStyle === 1 && this.band) {
+			this.band.node.remove();
+			this.band = undefined;
+		}
 		this.selection.setItems(frame.icons);
 		const ids = new Set(frame.icons.map(icon => icon.id));
 		for (const [id, cell] of this.cells) {
@@ -246,7 +251,7 @@ class XfdesktopMonitorView {
 			this.pressed = undefined;
 			const original = new Set(this.selection.selected);
 			if (!event.ctrlKey) this.selection.clear();
-			if (event.button === 0 && !event.shiftKey) {
+			if (event.button === 0 && !event.shiftKey && this.selection.getSelectionMode() === 'multiple') {
 				const rect = this.iconView.element.getBoundingClientRect();
 				const node = document.createElement('div');
 				node.className = 'rubberband g-rubberband';
