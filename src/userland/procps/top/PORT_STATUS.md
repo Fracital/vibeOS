@@ -7,7 +7,9 @@ SHA256: 22870d6feb2478adb617ce4f09a787addaf2d260c5a8aa7b17d889a962c5e42e
 
 Base: 0dea1dc. Devbox oracle: /usr/bin/top 4.0.4, C locale, ORIG_TOPDEFS.
 
-No command registered yet. Do not merge as a runnable top.
+Registers a generated guestSource through the port-coreutils registry ABI.
+The registry and app-tree install seam must be integrated before release.
+Do not claim complete native RGBA parity.
 
 ## Verification
 
@@ -48,7 +50,7 @@ full-screen native pixel parity remains unmet.
 Reproduce in the private integration worktree:
 node --experimental-strip-types --test src/userland/procps/top/top.test.mjs src/userland/procps/top/session-proc.test.mjs src/userland/procps/top/interactive.test.mjs
 
-## Blocking dependencies (relayed to lil xan at 02:39Z)
+## Earlier blocking dependencies (02:39Z, superseded below)
 
 - native-port-plan: caller-scoped Dusk worker procAvailable/readProc IPC
   (or registry run(ctx) with authenticated caller and PTY access).
@@ -68,6 +70,58 @@ node --experimental-strip-types --test src/userland/procps/top/top.test.mjs src/
 - port-terminal: xterm/VTE cell geometry differs even at equal 100x40
   grid size and the reference Inconsolata font. Terminal RGBA cannot
   match until the renderer/geometry dependency is resolved.
+
+## Held-12 integration (2026-11-26 04:40Z)
+
+- Verified cumulative patch SHA256
+  955ab1c3f7d7795b00906a8e297be728c340ccc6ba2a6c994a0091db15523cfb.
+  Used the already-integrated held-12 commit 9536175 in detached dsh
+  576fb93, rather than applying the cumulative patch a second time.
+  Diff stats: held-12 integration 46 files +2301/-330; dsh seam
+  9 files +174/-35. Read-only archive of c341de1 src/userland added
+  registry and commands. A temporary cached-apply check against the
+  earlier base did not apply cleanly; relied on the verified integration
+  commit and matching provider sources instead.
+- Private registry install bootstrap wrote the real generated guestSource
+  to /usr/bin/top via userlandCommandFiles(programs). Existing HTML
+  terminal selected explicitly through a test-only hook. Neither hook nor
+  provider files belong to the top commit.
+- Real Dusk node argv /bin/node /usr/bin/top, caller-scoped proc IPC,
+  acknowledged PTY ioctl/read/write and kill. Guest FS handles passwd,
+  group, toprc and inspection. Dusk node waits for active handles; a
+  synchronous timer handle keeps the async top main alive until exit.
+- 84/84 tests on the held-12 stack (tests-held12.log); strict TS check,
+  bundle reproducibility check. Help and Z (initial and two edits) escape
+  bytes identical to native top 4.0.4 at 100x40, C locale.
+- Registration implementation: c2e7702; no push. Bundle generation:
+  node src/userland/procps/top/bundle-guest.mjs [--check].
+- Provider still reports ENOSYS for setpriority, unknown CPU/memory/load
+  counters, and mostly unavailable process State. SIGSTOP is observable
+  as T; after SIGCONT compatibility stat reports R (not an assertion of
+  scheduler accounting). Catchable stop handling is not the same as
+  native top suspending and restoring termios before stop, because
+  jobControl handles stop signals before caught-signal dispatch.
+- Real HTML foreground browser results: .parity/top-live/results/html-results.json
+  in the private integration worktree. Chromium 1x/2x and Firefox 1x
+  completed h, Z, f, o, 1, W, r (ENOSYS), k, STOP/CONT/TERM, WINCH
+  and q. STOP T, CONT compatibility R, TERM removes child, WINCH ack 0,
+  q returns shell; reference desktop hash exact in all three. Firefox
+  2x first attempt stalled at k; fresh profile retry completed all
+  keys/signals (firefox2-key-results.json), desktop compare separate.
+- Matching held-12 terminal runtime sources (kfd.c/js, proc.c/h, kpipe.c)
+  were checked byte-for-byte against repl-python staging. Copied its
+  read-only xfce4-terminal.js/wasm to private build, SHA prefixes
+  3665beb5/a2516224, after local relink failed to map a surface. Actual
+  native VTE dsh then launched top. Native Chromium and Firefox 1x
+  h/Z/q completed; focused stable client RGBA 798x669 (two consecutive
+  equal captures), reference desktop hash exact. Prior devbox terminal
+  oracle at 100x40 is 802x682; dimensions differ, no RGBA pass. Native
+  Chromium 2x header truncates to PID USER PR, failed COMMAND wait;
+  Firefox 2x native window mapped but matrix timed out before result.
+  Native evidence: results/native-results.json and native-matrix.log.
+  Client-only crops are diagnostic, not full window parity.
+- Private Astro JS build succeeded; full protected build check lacks
+  staged C kernel artifacts. Prior overlay results are not live dsh tests.
 
 ## Remaining implementation gaps
 
