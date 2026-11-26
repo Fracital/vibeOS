@@ -74,9 +74,13 @@ export interface IconLookup {
 	setTheme(name: string): void;
 	subscribe(callback: () => void): Unsubscribe;
 }
+export interface SpawnCaptureOptions {cwd?:string;env?:Record<string,string>;signal?:AbortSignal}
+export interface SpawnCaptureResult {stdout:Uint8Array;stderr:Uint8Array;status:number}
 export interface Launcher {
 	launch(entry: DesktopEntry, options?: { files?: string[]; uris?: string[]; action?: string; terminal?: boolean }): Promise<void>;
 	spawn(argv: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<number>;
+	/** Kernel-owned byte streams and raw POSIX wait status, after both EOFs. */
+	spawnCapture(argv:string[],options?:SpawnCaptureOptions):Promise<SpawnCaptureResult>;
 	openUri(uri: string): Promise<void>;
 	/** Actual POSIX wait status, not an exit code or a spawn acknowledgement. */
 	waitForExit?(pid:number):Promise<number>;

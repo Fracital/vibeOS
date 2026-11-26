@@ -740,7 +740,7 @@ async function main() {
 	if(nativePorts) {
 		const previousEnvironment = {};
 		await nativePorts.initialize({
-			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, kill, pty,
+			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, spawnCapture, kill, pty,
 			async connectDBus() {
 				await router.whenBus('session');
 				const port = router.connect('session', { nativePort: true });
