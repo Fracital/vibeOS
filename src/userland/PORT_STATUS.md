@@ -183,3 +183,10 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   byte comparisons pass. Full-screen terminfo, startup BRE search with tty
   input, job control, key commands, prompt and line folding are pending.
   Not registered.
+- Rank 15 `hexdump.c`, `hexdump-parse.c`, `hexdump-display.c` and
+  `hexdump-conv.c`: built-in format rules, integer/custom format units,
+  final addresses, repeated-block suppression, partial blocks, multi-file
+  skip/length and format-file handling. 52 exact C-locale native byte
+  comparisons pass. Floating-point printf rounding/flags, size parser edge
+  cases, color condition rendering and live seek/read providers still need
+  completion. Not registered.
