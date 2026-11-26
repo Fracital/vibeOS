@@ -84,9 +84,23 @@ export class GtkEntry extends GtkWidget {
 		button.style.backgroundSize='16px 16px';button.style.backgroundRepeat='no-repeat';button.style.backgroundPosition='center';
 		button.style.maskSize='16px 16px';button.style.maskRepeat='no-repeat';button.style.maskPosition='center';
 		paintPixbuf(button,'entry-icon');
-		this.listen('pointerdown', event => {if(this.getIconActivatable(position)&&this.getIconSensitive(position))this.emit('icon-press', position, event);}, button);
-		this.listen('pointerup', event => {if(this.getIconActivatable(position)&&this.getIconSensitive(position))this.emit('icon-release', position, event);}, button);
+		// The GtkEntry icon gadget is not a focusable child. Prevent the
+		// browser button's default focus transfer, including when an
+		// icon-press handler removes the icon and focuses the text input.
+		this.listen('pointerdown', event => {event.preventDefault();if(this.canActivateIcon(position))this.emit('icon-press', position, event);}, button);
+		this.listen('pointerup', event => {if(this.canActivateIcon(position))this.emit('icon-release', position, event);}, button);
 		return button;
+	}
+	// gtk_entry_set_icon_sensitive/activatable update the icon gadget state,
+	// including property writes; insensitive widgets cannot emit icon events.
+	private updateIconState(position:IconPosition):void {
+		const icon=this.icons[position];
+		icon.disabled=!this.getProperty('sensitive')||!this.getIconSensitive(position);
+		icon.style.cursor=!icon.disabled&&this.getIconActivatable(position)?'pointer':'default';
+	}
+	private canActivateIcon(position:IconPosition):boolean {
+		const icon=this.icons[position];
+		return !icon.hidden&&!icon.disabled&&this.getIconActivatable(position);
 	}
 	private update(): void {
 		const text = this.getProperty<string>('text');
@@ -95,12 +109,13 @@ export class GtkEntry extends GtkWidget {
 		this.input.readOnly = !this.getProperty('editable');
 		this.input.type = this.getProperty('visibility') ? 'text' : 'password';
 		this.input.disabled = !this.getProperty('sensitive');
-		for(const position of ['primary','secondary'] as const)this.icons[position].disabled=!this.getProperty('sensitive')||!this.getIconSensitive(position);
+		for(const position of ['primary','secondary'] as const)this.updateIconState(position);
 		this.caret.reset();this.refreshTextRequest();
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (['text','placeholder-text','editable','visibility','sensitive'].includes(name)) this.update();
+		for(const position of ['primary','secondary'] as const)if(name===position+'-icon-sensitive'||name===position+'-icon-activatable')this.updateIconState(position);
 		if (name === 'text') { this.emit('changed'); this.completion?.complete(); }
 		if(name==='width-chars'||name==='max-width-chars'){this.refreshTextRequest();this.queueResize();}
 	}
@@ -167,12 +182,10 @@ export class GtkEntry extends GtkWidget {
 	}
 	setIconSensitive(position:IconPosition,value:boolean):void {
 		this.setProperty(position+'-icon-sensitive',value);
-		this.update();
 	}
 	getIconSensitive(position:IconPosition):boolean{return this.getProperty(position+'-icon-sensitive')!==false;}
 	setIconActivatable(position:IconPosition,value:boolean):void {
 		this.setProperty(position+'-icon-activatable',value);
-		this.icons[position].style.cursor=value?'pointer':'default';
 	}
 	getIconActivatable(position:IconPosition):boolean{return this.getProperty(position+'-icon-activatable')!==false;}
 	setIconTooltipText(position: IconPosition, text: string): void { this.icons[position].title = text; }
