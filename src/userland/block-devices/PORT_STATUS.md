@@ -105,3 +105,53 @@ Ten native sfdisk geometry/type comparisons across GPT and DOS match on
 TypeScript and 23/23 regression tests pass. Relative resize/reposition,
 nonstandard geometry, other size syntaxes and extended/logical writes still
 need upstream paths. Not in the held17 browser build at 1f6c84d.
+
+### Held-17 native ABI relink verification (2026-11-26)
+
+Private candidate at lane 1f6c84d, detached kernel dfa92d5 + cumulative
+held-17-device-abi SHA256 a73e3610d31af0da35d2d27992feb8fe16c11ae6af56628baf9325d82415e5ec,
+coreutils 03596eb and app-tree bootstrap as above. Both freshly relinked
+BusyBox files from c-kernel-005765/.parity/vibeos-session-wasm/www were
+staged together. Raw SHA256:
+- busybox.js ccf8060476e35c18f9219458459a70e66d9c59f530e747b6e63cc3eb75358cc3
+- busybox.wasm 7c63caa7404ad3794217c4df085f055f62fa5f2ab3ab31d0244cc017c9fba2b0
+
+Full tsc, Astro, build, protection, immutable/native manifest gates PASS.
+Separate private C probe linked against the held17 runtime objects, added to
+the test-only native manifest/program table, and protected using the
+generated Emscripten literal-pool policy; full gates also PASS. Probe was
+not deployed or committed. NativeBlock and device glue unit tests 3/3.
+
+Actual live Chromium/Firefox 1x, all seven /usr/bin --version commands,
+losetup, lsblk, proc/sys and Dusk FD roundtrip PASS. Native BusyBox
+head -c 4 /dev/loop0 returns ABCD; plain stat reports block special file,
+Device type 7,0, mode 0660. Private C executable via kernel.spawnCapture
+returns stat mode=60660 rdev=1792 size=0, BLKGETSIZE64=1048576,
+BLKSSZGET=512, BLKROGET=0. C read/seek/write/fsync/close PASS,
+Dusk readback WXYZ at offset 512, detach PASS. All assertions true and
+exit 0 in both browsers. Initial harness incorrectly requested stat -c
+(unconfigured BusyBox option) and page resolver lacked probe descriptor;
+corrected invocation uses plain stat and actual kernel capture. Relay
+mcp-20261126T120634-837fed confirmed by lil xan to native-port-plan-2.
+Old native ENOENT is resolved. Native mounted filesystem routing is still
+absent; no mount success claim.
+
+Evidence: ignored .parity/block-held17-20261126. Original four-cell
+unmasked viewport comparison of the non-probe protected candidate:
+Chromium 1x 178834/1024000 and 2x 695627/4096000, strict gates pass;
+Firefox 1x 155529/1024000 and 2x 599188/4096000, document focus false
+on ref/candidate so diagnostic. Terminal geometry [0,47,413,247] equal.
+No exact RGBA match. Latest sfdisk commit 58c82bb unit-tested, not in
+this candidate. Full utility and mounted-filesystem parity remain open.
+
+Isolated Firefox focus retries: initial xfwm4/Xvfb runs obtained document
+focus but reset the viewport, invalidating both comparisons. Reapplying
+viewport and enforcing requested dimensions/DPR produced strict reference
+settle at both scales, but candidate 1x timed out (124) and 2x was stopped
+at the approved resource deadline (143). No new valid Firefox comparison;
+original diagnostic counts retained. Logs in focus-retry/. The committed
+harness rejects nonexact RGBA or failed focus/viewport gates and checks
+native head/stat. Private builds and test-only probe removed after testing
+(1085087744 bytes measured in the detached integration worktree); evidence
+retained only. Full utility ports, mount routing and exact visual parity
+remain incomplete.
