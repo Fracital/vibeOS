@@ -6,7 +6,7 @@ import type { Variant, Unsubscribe } from './types';
 import {encodeScaledRootPng} from '../theme/pixbufPng';
 import type {RootScreenshot} from './rootWindow';
 import type {LogoutGrabTarget,NativeWindowHints} from './logoutHost';
-import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult} from './cli';
+import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult,type NativeCliViewHost} from './cli';
 
 export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'] as const;
 export type NativePortId = typeof nativePortIds[number];
