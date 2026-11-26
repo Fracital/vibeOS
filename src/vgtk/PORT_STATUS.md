@@ -215,6 +215,15 @@ real-session exact-pixel passes.
   vgtk-final-unit,vgtk-final-browser}.log. No session rebuild/push; app
   owner real-session recaptures remain the parity gate.
 
+## Logout dialog and subsequent shared regressions (2026-11-26, 16:43Z)
+
+- `259f6300`: restore GTK button-box CSS minimum measurement, paint the undecorated dialog border without adding to its child allocation, use natural guest Pango label sizes, and floor centered modal popup placement. Private frozen session comparison: all four bounds x467 y306, 346x187 logical; primary buttons x14/122/230 y46 102x93, Cancel x258 y151 86x34. RGBA differences: C1 14026/64702, C2 53177/258808, F1 8830/64702, F2 34318/258808. Exact geometry only, not pixel parity. Remaining paint/text/gradient/border/shadow/separator differences reported to renderer owners. C1 thumbnail exact. Evidence `.parity/logout-allocation/`. Private integration worktree removed; frozen reference unmodified.
+- `f4a787e2`: upstream GtkIconTheme sequential directory comparator and tie order, all 16 frozen panel launcher source paths exact (ID 16 selects 128px at 2x). `0ae58a3c`: cache actual directory listings, candidate existence and root/theme mtime rescan; actual frozen GuestGarcon 28 menu icons, 56 requests at both DPRs, stat calls 140882 -> 91, 171 directory reads, index reads 17 -> 3, unchanged resolved paths and 16/16 trace. This is a filesystem call-count experiment, not live panel takeover timing. Port-panel owns the live recapture.
+- `091267a3`: empty entry caret with actual Pango height and GTK timing, theme color and CSS icon margins; isolated frozen focused-entry text region C1/F1 0/4956, C2/F2 0/19824, stem x31 y8 1x17 logical #2e3436. Nonempty editing/IME remains native input. Not full taskmanager parity. Prior image-center, simple/packed markup 12/12 exact. Rounded labels, FORCE_SIZE and CSS entry border oracles rerun exact after logout allocation.
+- `1cf6954b`: explicit first-map GtkWindow resize/default sizes override descriptor per axis, then minimum clamp; smoke covers 813x483 and percentage host allocation. Terminal owner must recapture registered app.
+- `d001b285`: shared client-coordinate geometry hints (base/min/increments) validated and forwarded by NativeWindowHints and GtkWindow.setGeometryHints. Initial and mapped requests; explicit clear. WM setter/field names pending xfwm owner confirmation; no vgtk-side constraint emulation.
+- Strict CJS/ESM/platform TypeScript passed; 122/122 unit including real frozen wallpaper and icons; 278/278 isolated browser smoke in both Chromium and Firefox. Logs `.parity/caret-fixture/`. Taskmanager settings-icon run B and WM integration remain external gates. No app source edits or push.
+
 ## Verified results and blockers
 
 - Frozen real wasm reference: /home/dev/src/vibeos/.parity/ref-aefc3ef,
