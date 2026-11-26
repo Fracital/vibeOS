@@ -3,7 +3,7 @@
 import { getWmHost } from '../../dom/wmHost';
 import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
-import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry } from './nativePorts';
+import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
 import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
 import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
@@ -17,12 +17,18 @@ import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
 import { measureNaturalClient } from '../widgets/requisition';
+import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { DisplayHost } from '../display';
 import {applyThemeScope,defaultThemeScope} from '../theme/scope';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
 import type {SessionAction,SessionActions} from './types';
+import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
+import {createViewClipboard,type SharedClipboardPage,type SharedClipboardStoreModule} from './textClipboard';
+// Optional only for older builds before the shared clipboard landed.
+const clipboardPages=import.meta.glob('../../dom/clipboardPage.ts',{eager:true}) as Record<string,{clipboardPage:SharedClipboardPage}>;
+const clipboardStores=import.meta.glob('../../dom/clipboardStore.ts',{eager:true}) as Record<string,SharedClipboardStoreModule>;
 const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.page.ts') as Record<string,()=>Promise<{virtualSessionActions():SessionActions;attachSessionActions(invoke:(argv:readonly string[])=>Promise<void>):()=>void}>>;
 
 interface View {
@@ -36,7 +42,7 @@ interface View {
 	geometry?:{width:number;height:number};
 	observer?:ResizeObserver;
 	children?:Set<()=>void>;
-	initialRequisition?:{width?:number;height?:number};
+	initialRequisition?:{width?:number;height?:number;position?:GtkWindowPosition;parent?:DesktopWindow};
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
 export async function prepareSessionPorts(search:string,base:string,getDesktop:()=>DesktopAPI|null):Promise<SessionPortHost>{
@@ -46,7 +52,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const worker=new Worker(new URL('native-port-worker.mjs',base),{type:'module',name:'vibeos-native-shell'});
 	const rpc=new NativeRpc(worker);
 	const views=new Map<string,View>(),cleanups:(()=>void)[]=[];
-	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false;
+	const logoutGrabs=new LogoutKeyboardGrabs();cleanups.push(()=>logoutGrabs.dispose());
+	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false,nextClipboardOwner=1;
 	let actionsModule:Awaited<ReturnType<(typeof sessionActionModules)[string]>>|undefined,actions:SessionActions|undefined;
 	let detachActions:(()=>void)|undefined;
 	const shellMounts=new Set<{element:HTMLElement;portId:NativePortId;frame:number;dispose():void}>();
@@ -88,20 +95,21 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			mountPopup:(id,element,monitor)=>{applyThemeScope(element,view.themeScope);return display.mountPopup(id,element,monitor);}};
 	}
 	function disposeView(id:string):void{
+		logoutGrabs.release(id);
 		const view=views.get(id);if(!view)return;views.delete(id);
 		view.approved=true;view.observer?.disconnect();
 		for(const close of [...(view.children??[])])close();
 		try{view.program?.dispose?.();}finally{view.unmount?.();view.window?.close();view.root.remove();}
 	}
 	// GtkWindow requests client dimensions. The desktop API sizes the frame.
-	function resizeClient(win:DesktopWindow,width?:number,height?:number,initial=false):void{
+	function resizeClient(win:DesktopWindow,width?:number,height?:number,initial=false,clientPosition?:ClientPosition):void{
 		if(win.isMaximized()||win.element.classList.contains('vo-xfwm-fullscreen'))return;
 		const outer=win.element.getBoundingClientRect(),client=win.content.getBoundingClientRect();
 		const valid=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;
 		// The WM owner extends setSize with the optional initial placement hint.
-		const setSize:(width:number,height:number,options?:{initial:boolean})=>void=win.setSize.bind(win);
+		const setSize:(width:number,height:number,options?:{initial:boolean;clientPosition?:ClientPosition})=>void=win.setSize.bind(win);
 		setSize(valid(width)?width+outer.width-client.width:outer.width,
-			valid(height)?height+outer.height-client.height:outer.height,initial?{initial:true}:undefined);
+			valid(height)?height+outer.height-client.height:outer.height,initial?{initial:true,...(clientPosition?{clientPosition}:{})}:undefined);
 	}
 	function bindClientRequests(win:DesktopWindow,root:HTMLElement):void{
 		root.addEventListener('vgtk:resize-request',event=>{
@@ -123,6 +131,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	// The default client size is a request, not permission to allocate
 	// below the widget's minimum. GTK negotiates after the child tree is
 	// constructed; do it before the first rendered native frame.
+	function mapPosition(position:GtkWindowPosition|undefined,width:number,height:number,parent?:DesktopWindow):ClientPosition|undefined{
+		const display=getWmHost()?.display;if(!display)return;
+		const mapped=parent&&!parent.element.hidden&&!parent.element.classList.contains('vo-workspace-hidden')&&parent.content.getClientRects().length?parent.content.getBoundingClientRect():undefined;
+		return initialClientPosition(position,width,height,display.monitors(),display.activeMonitor(),mapped&&mapped.width>0&&mapped.height>0?mapped:undefined);
+	}
 	function initialRequisition(view:View):void{
 		const request=view.initialRequisition,win=view.window;
 		if(!request||!win)return;
@@ -130,7 +143,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!child)return;
 		const size=measureNaturalClient(child,request.width??-1,request.height??-1);
 		view.initialRequisition=undefined;
-		resizeClient(win,size.width,size.height,true);
+		const position=(child.dataset.vgtkWindowPosition as GtkWindowPosition|undefined)??request.position;
+		resizeClient(win,size.width,size.height,true,mapPosition(position,size.width,size.height,request.parent));
 		normalGeometry(view);
 	}
 	function normalGeometry(view:View):void{
@@ -168,12 +182,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			win=api.openWindow({
 				title:String(dialog.getProperty('title')),appId:'native-'+portId,
 				width:width>0?width:undefined,height:height>0?height:undefined,
-				resizable:Boolean(dialog.getProperty('resizable')),position:'center',
+				resizable:Boolean(dialog.getProperty('resizable')),
 				beforeClose(){if(!live)return true;dialog.close();return false;},
 				render(window){window.content.append(frame);},
 			});
-			resizeClient(win,width,height,true);bindClientRequests(win,frame);
 			if(view.window)win.setTransientFor(view.window);
+			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window));bindClientRequests(win,frame);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
 		}catch(error){release();throw error;}
@@ -219,7 +233,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const [,text]=await Promise.all([Promise.all(snapshot.fonts.map(font=>document.fonts.load(font))),ensureText(snapshot)]);
 			if(dead)throw Error('Native shell is closed');
 			if(generation!==themeGenerations.get(scope)){next.remove();return;}
-			if(snapshot.textFontOptions)text?.setOptions(snapshot.textFontOptions);
+			if(snapshot.textFontOptions)text?.setScopeOptions(scope,snapshot.textFontOptions);
 			themeStyles.get(scope)?.remove();themeStyles.set(scope,next);
 			document.dispatchEvent(new Event('vgtk:theme-changed'));
 			if(snapshot.unsupported.length)console.warn('GTK theme unsupported declarations',snapshot.theme,snapshot.unsupported);
@@ -227,6 +241,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	rpc.handle('theme.remove',(scope:string)=>{
 		themeGenerations.set(scope,(themeGenerations.get(scope)??0)+1);
+		textService?.removeScopeOptions(scope);
 		themeStyles.get(scope)?.remove();themeStyles.delete(scope);
 	});
 	cleanups.push(()=>{for(const style of themeStyles.values())style.remove();themeStyles.clear();});
@@ -252,19 +267,20 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				const win=api.openWindow({
 					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
 					...identity,
+					...nativeWindowHints(options),
 					resizable:options.resizable,
 					beforeClose(){if(view.approved)return true;requestClose(id);return false;},
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
-				view.initialRequisition={width:options.width,height:options.height};
+				view.initialRequisition={width:options.width,height:options.height,position:options.position};
 				const pid=cliPid??processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
 				normalGeometry(view);
 				view.observer=new ResizeObserver(()=>normalGeometry(view));view.observer.observe(win.content);
-				if(options.transientFor){const parent=views.get(options.transientFor)?.window;if(!parent)throw Error('Unknown native transient parent');win.setTransientFor(parent);}
+				if(options.transientFor){const parent=views.get(options.transientFor)?.window;if(!parent)throw Error('Unknown native transient parent');win.setTransientFor(parent);view.initialRequisition.parent=parent;}
 				if(options.modal)win.setModal(true);
 				if(options.maximized&&!win.isMaximized())win.toggleMaximize();
 				if(options.fullscreen)throw Error('Native fullscreen request requires the WM fullscreen API');
@@ -293,7 +309,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				root.hidden=true;document.body.append(root);view.unmount=()=>root.remove();
 			}
 			const keyboardGrab=wm as typeof wm & Partial<DesktopKeyboardGrab>;
-			view.program=factory({id,root,themeScope,display:portDisplay(wm.display,portId,view),
+			const clip=createViewClipboard(Object.values(clipboardPages)[0]?.clipboardPage,Object.values(clipboardStores)[0],'vgtk:'+id+':'+nextClipboardOwner++);
+			if(clip)(view.children??=new Set()).add(()=>clip.dispose());
+			view.program=factory({id,root,themeScope,display:portDisplay(wm.display,portId,view),clipboard:clip?.clipboard,
 				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
 				mountTransient:dialog=>mountTransient(view,dialog,portId),
 				requestClose:()=>requestClose(id),
@@ -305,6 +323,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		}catch(error){disposeView(id);throw error;}
 	});
 	rpc.handle('view.close',(id:string)=>disposeView(id));
+	rpc.handle('view.title',(id:string,title:string)=>{
+		const win=views.get(id)?.window;if(!win||dead)throw Error('Native toplevel unavailable: '+id);
+		if(typeof title!=='string')throw Error('Invalid native window title');
+		win.setTitle(title);
+	});
 	rpc.on('view.message',(id:string,message:ProgramMessage)=>{
 		const view=views.get(id);if(!view)return;
 		pending.push({id,message,view});
@@ -361,7 +384,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0])},{
 			onExit:(code,signal)=>{
 				if(registeredPid===undefined){earlyExit={code,signal};return;}
-				if(processIds.get(id)===registeredPid){processIds.delete(id);picking.release(registeredPid);void ptys.release(registeredPid).catch(console.error);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
+				if(processIds.get(id)===registeredPid){logoutGrabs.release(id);processIds.delete(id);picking.release(registeredPid);void ptys.release(registeredPid).catch(console.error);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
 			},
 		});
 		registeredPid=pid;
@@ -372,6 +395,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	rpc.handle('process.unregister',async(id:string,pid:number,code:number,signal:number)=>{
 		if(processIds.get(id)!==pid)return;
+		logoutGrabs.release(id);
 		processIds.delete(id);
 		picking.release(pid);
 		await ptys.release(pid);
@@ -404,6 +428,19 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
 	rpc.handle('guest.kill',(pid:number,signal:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;return k.killAcknowledged?k.killAcknowledged(pid,signal):b.kill(pid,signal);});
+	const liveSession=(id:string)=>!dead&&id==='session'&&descriptors.has('session')&&processIds.has(id);
+	rpc.handle('session.root.capture',async(id:string)=>{
+		if(!liveSession(id))return;
+		const shot=await captureRootBacking(requireBridge());
+		if(!shot||!liveSession(id))return;
+		return new RpcTransfer(shot,[shot.rgba.buffer as ArrayBuffer]);
+	});
+	rpc.handle('session.keyboard.grab',(id:string,target:LogoutGrabTarget)=>{
+		if(!liveSession(id))return;
+		const wm=getWmHost();if(!wm)return;
+		return logoutGrabs.acquire(id,target,wm as typeof wm&Partial<LogoutKeyboardProvider>,wm.display,views.get(id)?.root);
+	});
+	rpc.handle('session.keyboard.release',(id:string,token:number)=>logoutGrabs.release(id,token));
 	rpc.handle('session.capabilities',()=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.capabilities();});
 	rpc.handle('session.action',(action:SessionAction)=>{if(!actions)throw Error('Virtual session actions unavailable');return actions.invoke(action);});
 	cleanups.push(()=>detachActions?.());

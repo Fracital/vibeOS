@@ -1,6 +1,7 @@
 // Page-side guest Pango/Fontconfig service. Font bytes and configuration
 // come exclusively from the running guest filesystem, never host fonts.
 import {PangoTextRasterizer,type TextRasterizerModule,type TextFontOptions,type PangoTextLayout} from './textRasterizer';
+import {defaultThemeScope,themeScopeOf} from './scope';
 export interface TextModule extends TextRasterizerModule {
 	FS:{mkdirTree(path:string):void;writeFile(path:string,bytes:Uint8Array):void;symlink(target:string,path:string):void};
 	ENV?:Record<string,string>;
@@ -59,16 +60,23 @@ export function gtkTextFontOptions(description:string,dpi:number,language:string
 export class GuestPageText {
 	private rasterizer:PangoTextRasterizer;
 	private options:TextFontOptions;
+	private readonly scopedOptions=new Map<string,TextFontOptions>();
 	constructor(private readonly module:TextModule,options:TextFontOptions){
 		this.options={...options};
 		this.rasterizer=new PangoTextRasterizer(module,'/etc/fonts/fonts.conf');
 	}
 	setOptions(options:TextFontOptions):void{this.options={...options};}
-	fontOptions():TextFontOptions{return {...this.options};}
-	createLayout(overrides:Partial<TextFontOptions>={}):PangoTextLayout{
-		return this.rasterizer.createLayout({...this.options,...overrides});
+	setScopeOptions(scope:string,options:TextFontOptions):void{
+		if(scope===defaultThemeScope)this.setOptions(options);else this.scopedOptions.set(scope,{...options});
 	}
-	dispose():void{this.rasterizer.dispose();this.module.PThread?.terminateAllThreads();}
+	removeScopeOptions(scope:string):void{this.scopedOptions.delete(scope);}
+	fontOptions(node?:Element):TextFontOptions{
+		const scope=themeScopeOf(node);return {...(scope?this.scopedOptions.get(scope)??this.options:this.options)};
+	}
+	createLayout(overrides:Partial<TextFontOptions>={},node?:Element):PangoTextLayout{
+		return this.rasterizer.createLayout({...this.fontOptions(node),...overrides});
+	}
+	dispose():void{this.scopedOptions.clear();this.rasterizer.dispose();this.module.PThread?.terminateAllThreads();}
 }
 export async function prepareGuestPageText(module:TextModule,fs:GuestTextRead,env:Readonly<Record<string,string>>,options:TextFontOptions):Promise<GuestPageText>{
 	try{

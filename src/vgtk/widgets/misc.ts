@@ -7,23 +7,53 @@ import { GtkBox } from './box';
 import { GtkLabel } from './label';
 import { GtkButton } from './button';
 import { GtkImage } from './image';
-import { GtkMenu, type MenuAnchor } from './menu';
+import { GtkMenu, GtkMenuItem, type MenuAnchor } from './menu';
 
 export class GtkComboBoxText extends GtkWidget {
 	readonly select: HTMLSelectElement;
+	private readonly button: HTMLButtonElement;
+	private readonly cell: HTMLElement;
+	private popup?:GtkMenu;
 	constructor(properties: WidgetProperties = {}) {
-		super({active: -1, 'active-id': undefined, ...properties}, 'combobox', 'select');
-		this.select = this.element as HTMLSelectElement;
-		this.listen('change', () => this.setProperty('active', this.select.selectedIndex));
+		super({active: -1, 'active-id': undefined, ...properties}, 'combobox');
+		this.select = document.createElement('select');this.select.hidden=true;
+		this.button=document.createElement('button');this.button.type='button';this.button.className='g-button combo';
+		this.button.setAttribute('aria-haspopup','menu');this.button.setAttribute('aria-expanded','false');
+		Object.assign(this.button.style,{display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',boxSizing:'content-box'});
+		const box=document.createElement('span');box.className='g-box horizontal linked';box.style.display='flex';
+		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',alignItems:'center',gap:'4px'});
+		this.cell=document.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',flex:'1 1 auto',textAlign:'start'});
+		const arrow=document.createElement('span');arrow.className='g-arrow vgtk-sort-arrow';arrow.dataset.iconName='pan-down-symbolic';Object.assign(arrow.style,{display:'block',width:'16px',height:'16px',flex:'0 0 auto'});
+		inner.append(this.cell,arrow);this.button.append(inner);box.append(this.button);this.element.append(box,this.select);
+		this.listen('change', () => this.setProperty('active', this.select.selectedIndex),this.select);
+		this.listen('click',()=>this.openPopup(),this.button);
+		this.listen('keydown',event=>{const e=event as KeyboardEvent;if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;e.preventDefault();const direction=e.key==='ArrowDown'?1:-1;for(let i=this.select.selectedIndex+direction;i>=0&&i<this.select.options.length;i+=direction)if(!this.select.options[i].disabled){this.setProperty('active',i);break;}},this.button);
+		this.sync();
+	}
+	private sync():void{
+		this.cell.replaceChildren();
+		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden'});this.cell.append(label);}
+		this.button.disabled=!this.getProperty('sensitive');
+		this.button.setAttribute('aria-label',this.getActiveText()??'');
+	}
+	private openPopup():void{
+		if(!this.getProperty('sensitive')||!this.select.options.length)return;
+		if(this.popup?.getProperty('visible')){this.popup.popdown();return;}
+		this.popup?.destroy();const menu=new GtkMenu({'reserve-toggle-size':false});this.popup=menu;
+		for(const option of this.select.options){const row=new GtkMenuItem({label:option.text,visible:true,sensitive:!option.disabled});row.connect('activate',()=>this.setProperty('active',option.index));menu.append(row);}
+		menu.connect('deactivate',()=>this.button.setAttribute('aria-expanded','false'));
+		menu.element.style.minWidth=this.element.getBoundingClientRect().width+'px';this.button.setAttribute('aria-expanded','true');menu.popupAtWidget(this);
+		const active=menu.getChildren()[this.select.selectedIndex];if(active?.getProperty('sensitive'))active.grabFocus();
 	}
 	append(id: string, text: string): void {
 		const option = document.createElement('option');
 		option.value = id; option.textContent = text; this.select.append(option);
 		this.select.selectedIndex = this.getProperty<number>('active');
 		if (this.getProperty('active-id') === id) this.setProperty('active', option.index);
+		this.sync();
 	}
 	appendText(text: string): void { this.append(text, text); }
-	removeAll(): void { this.select.replaceChildren(); this.setProperty('active', -1); }
+	removeAll(): void { this.select.replaceChildren(); this.setProperty('active', -1);this.sync(); }
 	getActiveText(): string | undefined { return this.select.selectedOptions[0]?.textContent ?? undefined; }
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
@@ -31,12 +61,14 @@ export class GtkComboBoxText extends GtkWidget {
 			this.select.selectedIndex = Number(value);
 			const id = this.select.selectedOptions[0]?.value;
 			if (this.getProperty('active-id') !== id) super.setProperty('active-id', id);
-			this.emit('changed');
+			this.sync();this.emit('changed');
 		} else if (name === 'active-id') {
 			const index = [...this.select.options].findIndex(option => option.value === value);
 			if (index !== this.getProperty('active')) this.setProperty('active', index);
-		}
+		}else if(name==='sensitive')this.sync();
 	}
+	override grabFocus():void{this.button.focus({preventScroll:true});}
+	override destroy():void{this.popup?.popdown();this.popup?.destroy();super.destroy();}
 }
 export class GtkFrame extends GtkBin {
 	private readonly labelElement: HTMLElement;
@@ -108,8 +140,7 @@ export class GtkToolButton extends GtkToolItem {
 	private toolbar?:GtkToolbar;
 	private managedIcon?:GtkImage;
 	private directIcon?:GtkWidget;
-	private directStyle?:{flex:string;alignSelf:string;objectPosition:string};
-	private directObserver?:ResizeObserver;
+	private directStyle?:{flex:string;alignSelf:string;height:string};
 	constructor(icon?:GtkWidget,label?:string);
 	constructor(properties?:WidgetProperties);
 	constructor(arg:GtkWidget|WidgetProperties={},label=''){
@@ -132,59 +163,56 @@ export class GtkToolButton extends GtkToolItem {
 	getLabel():string{return String(this.getProperty('label')??'');}
 	override reconfigure(toolbar:GtkToolbar):void{this.toolbar=toolbar;this.refresh();}
 	private unmountContents():void{
-		this.directObserver?.disconnect();this.directObserver=undefined;
 		if(this.directIcon&&this.directStyle)Object.assign(this.directIcon.element.style,this.directStyle);
 		this.directIcon=undefined;this.directStyle=undefined;
 		const child=this.button.getChild();if(child)this.button.remove(child);
 		for(const widget of this.content.getChildren())this.content.remove(widget);
-		this.button.element.style.display='';this.button.element.style.flexDirection='';this.button.element.style.alignItems='';
+		this.button.element.style.display='';this.button.element.style.flexDirection='';this.button.element.style.alignItems='';this.content.element.style.justifyContent='';this.content.element.style.flex='';
 	}
 	private refresh():void{
 		if(!this.content)return;
 		this.unmountContents();
-		const style=this.toolbar?.getProperty<string>('toolbar-style')??'both';
+		let style=this.toolbar?.getProperty<string>('toolbar-style')??'both';
 		const horizontal=this.toolbar?.getProperty('orientation')!=='vertical';
 		const label=this.labelWidget??this.defaultLabel;
 		this.defaultLabel.setText(this.getLabel());
 		const hasLabel=!!this.labelWidget||!!this.getLabel(),hasIcon=!!this.icon;
 		// gtk_tool_button_construct_contents: missing icon/text falls back
 		// to the available content. BOTH_HORIZ only shows important labels.
-		const showIcon=hasIcon&&(style!=='text'||!hasLabel);
-		const showLabel=hasLabel&&(style==='text'||style==='both'||style==='both-horiz'&&(!horizontal||!!this.getProperty('is-important'))||!hasIcon);
+		if(style!=='text'&&!hasIcon)style='text';
+		else if(style==='text'&&!hasLabel&&hasIcon)style='icons';
+		const showIcon=hasIcon&&style!=='text';
+		const showLabel=style==='text'||style==='both'||style==='both-horiz'&&(!horizontal||!!this.getProperty('is-important'));
 		this.content.setProperty('orientation',style==='both'?'vertical':'horizontal');
 		if(showIcon&&this.icon&&this.managedIcon===this.icon&&this.toolbar)this.icon.setProperty('pixel-size',this.toolbar.getIconSizePixels());
 		// gtk_tool_button_construct_contents: ICONS adds the image directly
 		// to GtkButton, centered in the cross axis and filling its height.
 		if(showIcon&&!showLabel&&this.icon){
 			const icon=this.icon;this.directIcon=icon;
-			const {flex,alignSelf,objectPosition}=icon.element.style;
-			this.directStyle={flex,alignSelf,objectPosition};
+			const {flex,alignSelf,height}=icon.element.style;
+			this.directStyle={flex,alignSelf,height};
 			Object.assign(this.button.element.style,{display:'flex',flexDirection:'column',alignItems:'center'});
 			Object.assign(icon.element.style,{flex:'1 1 auto',alignSelf:'center'});
-			this.button.add(icon);icon.show();
-			if(icon instanceof GtkImage){
-				const place=()=>{
-					const size=icon.getProperty<number>('pixel-size');if(size<=0)return;
-					// GtkImage draws at floor((allocation.height - image.height)*.5).
-					const offset=Math.max(0,Math.floor((icon.element.clientHeight-size)/2));
-					const pos='50% '+offset+'px';
-					if(icon.element.style.objectPosition!==pos)icon.element.style.objectPosition=pos;
-				};
-				this.directObserver=new ResizeObserver(place);this.directObserver.observe(icon.element);place();
-			}
+			if(style==='both-horiz'){
+				// GTK uses a horizontal GtkBox even when no label is requested.
+				this.content.packStart(icon,false,true);this.content.element.style.justifyContent='center';
+				this.content.element.style.flex='1 1 auto';
+				Object.assign(icon.element.style,{flex:'0 0 auto',alignSelf:'stretch',height:'auto'});
+				this.button.add(this.content);
+			}else this.button.add(icon);
+			icon.show();
 		}else{
 			if(showIcon&&this.icon){this.content.packStart(this.icon,false,true);this.icon.show();}
 			if(showLabel){this.content.packStart(label,false,true);label.show();}
 			this.button.add(this.content);
 		}
 		this.content.element.style.gap='var(--vgtk-toolbutton-icon-spacing, 3px)';
-		this.button.element.classList.toggle('image-button',showIcon);
-		this.button.element.classList.toggle('text-button',showLabel);
+		this.button.element.classList.toggle('image-button',style!=='text');
+		this.button.element.classList.toggle('text-button',style!=='icons');
 		this.button.setProperty('relief',this.toolbar?.getReliefStyle()??'none');
 	}
 	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='label'||name==='is-important')this.refresh();}
 	override destroy():void{
-		this.directObserver?.disconnect();
 		const detached=[this.icon,this.labelWidget,this.defaultLabel,this.content].filter((w):w is GtkWidget=>!!w&&!w.parent);
 		for(const widget of detached)widget.destroy();super.destroy();
 	}

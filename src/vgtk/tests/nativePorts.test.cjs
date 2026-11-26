@@ -96,6 +96,24 @@ test('native views forward explicit GTK identity with actual executable', async 
 	await runtime.dispose();
 });
 
+test('isolated GTK settings receives the actual process environment', async()=>{
+	const {runtime,events}=fixture([descriptor('taskmanager',async host=>{
+		await host.openView({ignoreXsettings:true});return {dispose(){}};
+	},{startup:'on-demand'})],'?native-taskmanager=1',{HOME:'/home/guest'});
+	await runtime.launch(['taskmanager'],{XDG_CONFIG_HOME:'/tmp/private'});
+	assert.deepEqual(events.find(e=>e[0]==='open')[2],{ignoreXsettings:true,program:'taskmanager',settingsEnvironment:{HOME:'/home/guest',XDG_CONFIG_HOME:'/tmp/private'}});
+	await runtime.dispose();
+});
+
+test('native view forwards GtkWindowPosition center without inventing coordinates',async()=>{
+	const {runtime,events}=fixture([descriptor('appfinder',async host=>{
+		await host.openView({position:'center',width:580,height:108});return {dispose(){}};
+	},{startup:'on-demand'})],'?native-appfinder=1');
+	await runtime.launch(['appfinder']);
+	assert.deepEqual(events.find(e=>e[0]==='open')[2],{position:'center',width:580,height:108,program:'appfinder'});
+	await runtime.dispose();
+});
+
 test('failed boot rolls back previously started components and never reports readiness', async () => {
 	let stopped = 0;
 	const { runtime } = fixture([
@@ -490,4 +508,32 @@ test('only declared boolean opt-ins of enabled ports cross the session boundary'
 	assert.equal(zero.toString(),'wm=1&native-taskmanager=1');
 	assert.throws(()=>new NativePortRegistry([descriptor('taskmanager',()=>{},{optInKeys:['native-all']})]),/opt-in/);
 	assert.throws(()=>new NativePortRegistry([descriptor('taskmanager',()=>{},{optInKeys:['taskmanager-identify','taskmanager-identify']})]),/opt-in/);
+});
+
+test('logout capabilities belong only to live session, release is idempotent and explicit hints forwarded',async()=>{
+ let host,other,grabCount=0,releases=0;
+ const pixels=Uint8Array.of(7,8,9,255);
+ const {runtime,adapter,events}=fixture([
+  descriptor('session',async h=>{host=h;return {dispose(){}};},{startup:'on-demand'}),
+  descriptor('taskmanager',async h=>{other=h;return {dispose(){}};},{startup:'on-demand'}),
+ ],'?native-session=1&native-taskmanager=1');
+ adapter.tryGrabLogoutKeyboard=async(id,target)=>{assert.equal(id,'session');assert.equal(target,'hidden');grabCount++;if(grabCount===1)return;return ()=>{releases++;};};
+ adapter.captureRootWindow=async id=>{assert.equal(id,'session');return {width:1,height:1,rgba:pixels,displayName:'Broadway'};};
+ await runtime.launch(['session']);await runtime.launch(['taskmanager']);
+ assert.equal(other.tryGrabLogoutKeyboard,undefined);assert.equal(other.captureRootWindow,undefined);assert.equal(other.encodeScaledRootPng,undefined);
+ assert.equal(await host.tryGrabLogoutKeyboard('hidden'),undefined);
+ const release=await host.tryGrabLogoutKeyboard('hidden');assert.ok(release);await release();await release();assert.equal(releases,1);
+ const shot=await host.captureRootWindow();assert.deepEqual(shot.rgba,pixels);
+ const png=await host.encodeScaledRootPng(shot,1,1);assert.deepEqual([...png.slice(0,8)],[137,80,78,71,13,10,26,10]);
+ await host.openView({kind:'window',decorated:false,keepAbove:true});assert.deepEqual(events.find(e=>e[0]==='open'),['open','session',{kind:'window',decorated:false,keepAbove:true,program:'session'}]);
+ await runtime.dispose();assert.equal(await host.tryGrabLogoutKeyboard('hidden'),undefined);assert.equal(await host.captureRootWindow(),undefined);
+ await assert.rejects(host.encodeScaledRootPng(shot,1,1),/stopped/);
+});
+
+test('setTitle delegates live native frame updates without creating a new view',async()=>{
+ let host;
+ const {runtime,adapter,events}=fixture([descriptor('terminal',async h=>{host=h;await h.openView({title:'Terminal'});return {dispose(){}};},{startup:'on-demand'})],'?native-terminal=1');
+ adapter.setTitle=async(id,title)=>events.push(['title',id,title]);
+ await runtime.launch(['terminal']);await host.setTitle('user@guest: ~');assert.deepEqual(events.filter(e=>e[0]==='title'),[['title','terminal','user@guest: ~']]);
+ assert.equal(events.filter(e=>e[0]==='open').length,1);await runtime.dispose();await assert.rejects(host.setTitle('stale'),/stopped/);
 });

@@ -19,6 +19,7 @@ import { ThemeEngine } from '../theme/engine';
 import { GuestThemeSource, guestThemeRoots } from '../theme/guestTheme';
 import {GResource} from '../theme/gresource';
 import {LiveTheme} from '../theme/liveTheme';
+import type {RootScreenshot} from '../theme/pixbufPng';
 import type { PlatformServices } from './index';
 import type { NotificationEvent, SessionActions, ThumbnailService } from './types';
 
@@ -77,7 +78,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	const processPreferences=new Map<string,boolean>();
 	const processInstances=new Map<number,string>();
 	let nextTheme=1;
-	const processTheme=(id:string,preferDark=processPreferences.get(id)??false)=>{
+	const processTheme=(id:string,preferDark=processPreferences.get(id))=>{
 		let entry=processThemes.get(id);
 		if(!entry){
 			const scope='vgtk-process-'+nextTheme++;
@@ -190,14 +191,20 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
 		},
+		captureRootWindow:id=>rpc.call<RootScreenshot|undefined>('session.root.capture',[id]),
+		async tryGrabLogoutKeyboard(id,target){
+			const token=await rpc.call<number|undefined>('session.keyboard.grab',[id,target]);if(token===undefined)return;
+			let held=true;return async()=>{if(!held)return;held=false;await rpc.call('session.keyboard.release',[id,token]);};
+		},
 		async openView(id,options,portId,cliPid){
 			await liveTheme.ensure(); // global fallback and shared icon theme
 			if(options?.preferDark!==undefined)processPreferences.set(id,options.preferDark);
 			const entry=processTheme(id,options?.preferDark);
-			if(options?.preferDark!==undefined)await entry.theme.setPreferDark(options.preferDark);
-			else await entry.theme.ensure();
-			return rpc.call<string|undefined>('view.open',[id,options,portId,entry.scope,cliPid]);
+			await entry.theme.configure({preferDark:options?.preferDark,ignoreXsettings:options?.ignoreXsettings,environment:options?.settingsEnvironment??env});
+			const {settingsEnvironment:_,...viewOptions}=options??{};
+			return rpc.call<string|undefined>('view.open',[id,viewOptions,portId,entry.scope,cliPid]);
 		},
+		setTitle:(id,title)=>rpc.call<void>('view.title',[id,title]),
 		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();await processTheme(id,value).theme.setPreferDark(value);},
 		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{if(id.startsWith('cli:'))processPreferences.delete(id);await dropTheme(id);}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),

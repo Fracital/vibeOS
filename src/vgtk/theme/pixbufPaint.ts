@@ -2,7 +2,7 @@
 // A native-size guest PNG can be composited against a known opaque CSS
 // backdrop before browser upload. This avoids a second, browser-specific
 // alpha rounding operation. No inferred colors or screen pixels are used.
-export interface Pixbuf {width:number;height:number;data:Uint8Array;}
+export interface Pixbuf {width:number;height:number;data:Uint8Array;hasAlpha?:boolean;}
 type RGB=readonly [number,number,number];
 export function multiplyByte(c:number,a:number):number {
 	const t=c*a+0x80;return ((t>>8)+t)>>8;
@@ -21,8 +21,8 @@ const paeth=(a:number,b:number,c:number)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Mat
 // Decode the straight (not canvas-round-tripped) PNG channels. Only
 // eight-bit RGB/RGBA/indexed PNG (including Adam7) is admitted. Unsupported
 // formats and profiles retain the browser image path, without parity claims.
-export async function decodePixbufPng(bytes:Uint8Array):Promise<Pixbuf>{
-	if(bytes.length>limit||bytes.length<33||[137,80,78,71,13,10,26,10].some((b,i)=>bytes[i]!==b))throw Error('Unsupported pixbuf PNG');
+export async function decodePixbufPng(bytes:Uint8Array,options:{allowProfile?:boolean;maxPixels?:number;maxBytes?:number}={}):Promise<Pixbuf>{
+	if(bytes.length>(options.maxBytes??limit)||bytes.length<33||[137,80,78,71,13,10,26,10].some((b,i)=>bytes[i]!==b))throw Error('Unsupported pixbuf PNG');
 	const dv=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 	let width=0,height=0,type=-1,channels=0,interlace=0,ended=false,header=false,palette:Uint8Array|undefined,alpha:Uint8Array|undefined;
 	const parts:Uint8Array<ArrayBuffer>[]=[];
@@ -34,12 +34,12 @@ export async function decodePixbufPng(bytes:Uint8Array):Promise<Pixbuf>{
 		if(name==='IHDR'){
 			if(header||length!==13)throw Error('Invalid PNG header');
 			header=true;width=dv.getUint32(p+8);height=dv.getUint32(p+12);type=data[9];channels=type===6?4:type===2?3:type===3?1:0;interlace=data[12];
-			if(!width||!height||width*height>limit/4||data[8]!==8||!channels||data[10]||data[11]||interlace>1)throw Error('Unsupported PNG format');
+			if(!width||!height||width*height>(options.maxPixels??limit/4)||data[8]!==8||!channels||data[10]||data[11]||interlace>1)throw Error('Unsupported PNG format');
 		}else if(name==='IDAT')parts.push(new Uint8Array(data));
 		else if(name==='PLTE')palette=data;
 		else if(name==='tRNS')alpha=data;
 		else if(name==='IEND'){ended=true;break;}
-		else if(name==='iCCP'||name==='gAMA'||name==='cHRM'||name==='acTL'||!(name.charCodeAt(0)&32))throw Error('Unsupported PNG profile or chunk');
+		else if((!options.allowProfile&&(name==='iCCP'||name==='gAMA'||name==='cHRM'))||name==='acTL'||!(name.charCodeAt(0)&32))throw Error('Unsupported PNG profile or chunk');
 		p=end;
 	}
 	if(!ended||!parts.length||(type===3&&(!palette||palette.length%3||palette.length>768))||(type!==3&&alpha))throw Error('Unsupported PNG data');
@@ -67,7 +67,7 @@ export async function decodePixbufPng(bytes:Uint8Array):Promise<Pixbuf>{
 			prior.set(line);
 		}
 	}
-	return {width,height,data};
+	return {width,height,data,hasAlpha:type===6||!!alpha};
 }
 function rgb(value:string):{color:RGB;alpha:number}|undefined{
 	const m=/^rgba?\((.*)\)$/.exec(value);if(!m)return;

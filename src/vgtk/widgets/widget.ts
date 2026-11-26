@@ -1,6 +1,7 @@
 // GTK gtk/gtkwidget.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // GDK realization, surfaces and event masks are replaced by DOM nodes and events.
 import { GObject } from '../object';
+import {installMenubarPaint} from '../theme/menubarPaint';
 import type { Allocation } from '../display';
 import type { RequestedSize } from '../sizeRequest';
 import { prepareRequisitionClone, measureHomogeneousBoxes } from './requisition';
@@ -40,6 +41,7 @@ function installStructureStyles(document: Document): void {
 	`;
 	document.head.append(sheet);
 	styledDocuments.add(document);
+	installMenubarPaint(document);
 }
 
 const alignments: Record<string, string> = { fill: 'stretch', start: 'start', end: 'end', center: 'center', baseline: 'baseline' };

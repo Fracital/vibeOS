@@ -1,14 +1,18 @@
 // GTK gtk/gtkbox.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // Common layout uses flexbox; exact size allocation beyond natural sizes is pending.
 import { GtkContainer } from './container';
+import {IntegerAlignment} from './integerAlignment';
 import type { GtkWidget, WidgetProperties, Orientation } from './widget';
 
 interface Packing { end: boolean; expand: boolean; fill: boolean; padding: number }
 export class GtkBox extends GtkContainer {
 	private readonly packing = new Map<GtkWidget, Packing>();
+	private readonly integerAlignment:IntegerAlignment;
+	private readonly alignSignals=new Map<GtkWidget,number[]>();
 
 	constructor(properties: WidgetProperties = {}) {
 		super({ orientation: 'horizontal', spacing: 0, homogeneous: false, ...properties }, 'box');
+		this.integerAlignment=new IntegerAlignment(this.element);
 		this.element.style.display = 'flex';
 		this.layout();
 	}
@@ -41,7 +45,9 @@ export class GtkBox extends GtkContainer {
 			style.flexBasis = homogeneous ? '0px' : 'auto';
 			const alignment = (axis: 'halign'|'valign') => {
 				const align = child.getProperty<string>(axis);
-				return align === 'fill' ? (pack.fill ? 'stretch' : 'center') : align;
+				// pack.fill affects only the packing (main) axis.
+				const main=vertical?axis==='valign':axis==='halign';
+				return align === 'fill' ? (main&&!pack.fill&&homogeneous?'center':'stretch') : align;
 			};
 			style.alignSelf = alignment(vertical && !homogeneous ? 'halign' : 'valign');
 			if(homogeneous)style.justifySelf = alignment('halign');
@@ -51,6 +57,7 @@ export class GtkBox extends GtkContainer {
 			style.marginTop = child.getProperty<number>('margin-top') + (vertical ? pack.padding : 0) + 'px';
 			style.marginBottom = child.getProperty<number>('margin-bottom') + (vertical ? pack.padding : 0) + 'px';
 			this.element.append(child.element);
+			this.integerAlignment.set(child.element,vertical?alignment('halign')==='center':homogeneous&&alignment('halign')==='center',!vertical?alignment('valign')==='center':homogeneous&&alignment('valign')==='center');
 		}
 		if (end.length && !homogeneous && !ordered.some(child => this.packing.get(child)?.expand)) {
 			if (vertical) end[0].element.style.marginTop = 'auto';
@@ -64,13 +71,15 @@ export class GtkBox extends GtkContainer {
 	private pack(child: GtkWidget, end: boolean, expand: boolean, fill: boolean, padding: number): void {
 		super.add(child);
 		this.packing.set(child, { end, expand, fill, padding });
+		this.alignSignals.set(child,['halign','valign'].map(axis=>child.connect('notify::'+axis,()=>this.layout())));
 		this.layout();
 	}
 	setChildPacking(child:GtkWidget,expand:boolean,fill:boolean,padding?:number):void{const pack=this.packing.get(child);if(!pack)return;this.packing.set(child,{...pack,expand,fill,padding:padding??pack.padding});this.layout();}
 	packStart(child: GtkWidget, expand = false, fill = true, padding = 0): void { this.pack(child, false, expand, fill, padding); }
 	packEnd(child: GtkWidget, expand = false, fill = true, padding = 0): void { this.pack(child, true, expand, fill, padding); }
 	override add(child: GtkWidget): void { this.packStart(child); }
-	override remove(child: GtkWidget): void { super.remove(child); this.packing.delete(child); this.layout(); }
+	override remove(child: GtkWidget): void { this.integerAlignment.remove(child.element);for(const id of this.alignSignals.get(child)??[])child.disconnect(id);this.alignSignals.delete(child);super.remove(child); this.packing.delete(child); this.layout(); }
+	override dispose():void{this.integerAlignment.dispose();super.dispose();}
 	reorderChild(child: GtkWidget, position: number): void {
 		const index = this.children.indexOf(child);
 		if (index < 0) return;

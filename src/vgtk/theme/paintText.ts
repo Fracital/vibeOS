@@ -7,6 +7,8 @@ import {pangoEllipsizedMinimum} from './fontMetrics';
 import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics} from './textRasterizer';
 
 export interface PangoPaintOptions extends TextLayoutOptions {
+	/** Original Pango markup; semantic DOM text remains available to accessibility. */
+	markupText?:string;
 	description?:string;
 	font?:Partial<TextFontOptions>;
 	// GTK width-chars minimum when measuring without an explicit width.
@@ -98,8 +100,8 @@ function solidBackdrop(node:HTMLElement):TextColor|undefined{
 		return color;
 	}
 }
-function fontOptions(service:GuestPageText,style:CSSStyleDeclaration,override?:string):Partial<TextFontOptions>{
-	const defaults=service.fontOptions();
+function fontOptions(service:GuestPageText,node:HTMLElement,style:CSSStyleDeclaration,override?:string):Partial<TextFontOptions>{
+	const defaults=service.fontOptions(node);
 	if(override)return {description:override,direction:style.direction==='rtl'?1:0};
 	const base=parseFontDescription(defaults.description);
 	const size=parseFloat(style.fontSize),expected=base.absolute?base.size:base.size*defaults.dpi/72;
@@ -116,16 +118,16 @@ function fontOptions(service:GuestPageText,style:CSSStyleDeclaration,override?:s
 // The layout consumer and painter resolve exactly the same guest font
 // options and Pango layout width. Padding is owned by the cell allocator.
 function resolvedFont(service:GuestPageText,options:PangoPaintOptions,node?:HTMLElement):Partial<TextFontOptions>{
-	return {...(node?fontOptions(service,getComputedStyle(node),options.description):options.description?{description:options.description}:{}),...options.font};
+	return {...(node?fontOptions(service,node,getComputedStyle(node),options.description):options.description?{description:options.description}:{}),...options.font};
 }
 // GTK entry requisition consumes the same guest font metrics as text painting.
 export function measurePangoFontWidths(node:HTMLElement){
 	const service=getGuestPageText();if(!service)return;
-	const layout=service.createLayout(resolvedFont(service,{},node));
+	const layout=service.createLayout(resolvedFont(service,{},node),node);
 	try{return layout.fontMetrics();}finally{layout.dispose();}
 }
 function layoutOptions(options:PangoPaintOptions):TextLayoutOptions{
-	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,...layout}=options;
+	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,markupText:_______,...layout}=options;
 	return layout;
 }
 function measureLayout(layout:PangoTextLayout,text:string,options:PangoPaintOptions,allocation?:number):TextLayoutMetrics{
@@ -153,7 +155,7 @@ function measureLayout(layout:PangoTextLayout,text:string,options:PangoPaintOpti
 export function measurePangoText(text:string,options:PangoPaintOptions={},node?:HTMLElement):TextLayoutMetrics|undefined{
 	const service=getGuestPageText();
 	if(!service)return;
-	const layout=service.createLayout(resolvedFont(service,options,node));
+	const layout=service.createLayout(resolvedFont(service,options,node),node);
 	try{return measureLayout(layout,text,options);}
 	finally{layout.dispose();}
 }
@@ -209,7 +211,7 @@ class TextPainter{
 	}
 	private paintNode(service:GuestPageText,layouts:Map<string,PangoTextLayout>,node:HTMLElement,entry:Registration):void{
 		if(!node.getClientRects().length)return;
-		const value=node.textContent??'';
+		const value=entry.options.markupText??node.textContent??'';
 		if(!value){restore(node,entry);return;}
 		const style=getComputedStyle(node);
 		const color=cssColor(style.color);
@@ -221,9 +223,9 @@ class TextPainter{
 			restore(node,entry);if(node.dataset.vgtkPangoPaint!=='fallback')node.dataset.vgtkPangoPaint='fallback';return;
 		}
 		const options=resolvedFont(service,entry.options,node);
-		const fontKey=JSON.stringify([service.fontOptions(),options]);
+		const fontKey=JSON.stringify([service.fontOptions(node),options]);
 		let layout=layouts.get(fontKey);
-		if(!layout){layout=service.createLayout(options);layouts.set(fontKey,layout);}
+		if(!layout){layout=service.createLayout(options,node);layouts.set(fontKey,layout);}
 		const {naturalWidth,xalign=0,yalign=0.5}=entry.options;
 		const px=(name:string)=>parseFloat(style.getPropertyValue(name))||0;
 		const horizontal=px('padding-left')+px('padding-right');
