@@ -8,13 +8,17 @@ import { gridGeometryForMetrics } from './icon-view.ts';
 import { loadIconPositions, saveIconPositions } from './icon-position-yaml.ts';
 import { readXfceRc } from './file-icons/xfce-rc.ts';
 
+type PositionStoreFileSystem = FileSystem & {
+	renameNoReplace?(from: string, to: string): Promise<void>;
+};
+
 export class IconPositionStore {
 	readonly configs = new XfdesktopIconPositionConfigs(() => this.scheduleSave());
 	private scheduledSave?: ReturnType<typeof setTimeout>;
 	private queue = Promise.resolve();
 	private dirty = false;
 
-	constructor(private readonly fs: FileSystem, readonly path: string, private readonly reportError: (error: unknown) => void) {}
+	constructor(private readonly fs: PositionStoreFileSystem, readonly path: string, private readonly reportError: (error: unknown) => void) {}
 
 	async load(): Promise<void> {
 		let source: Uint8Array;
@@ -29,10 +33,14 @@ export class IconPositionStore {
 		try {
 			this.configs.load(loadIconPositions(new TextDecoder().decode(source)));
 		} catch (error) {
+			this.configs.load([]);
 			this.reportError(error);
 			const stamp = new Date().toISOString();
 			const backup = this.path.replace(/\.yaml$/, '.invalid-' + stamp + '.yaml');
-			await this.fs.rename(this.path, backup);
+			// The upstream manager moves the invalid file with G_FILE_COPY_NONE.
+			// Do not fall back to a rename that could replace an existing backup.
+			if (!this.fs.renameNoReplace) throw Error('Guest exclusive rename is unavailable');
+			await this.fs.renameNoReplace(this.path, backup);
 		}
 	}
 
@@ -45,8 +53,8 @@ export class IconPositionStore {
 		}, 1000);
 	}
 
+	// xfdesktop_icon_position_configs_save calls save_icons unconditionally.
 	async save(): Promise<void> {
-		if (!this.dirty) return this.queue;
 		this.dirty = false;
 		const data = new TextEncoder().encode(saveIconPositions(this.configs.getConfigs()));
 		const operation = this.queue.catch(() => {}).then(async () => {
@@ -63,9 +71,13 @@ export class IconPositionStore {
 	}
 
 	async dispose(): Promise<void> {
+		const pending = this.scheduledSave !== undefined;
 		clearTimeout(this.scheduledSave);
 		this.scheduledSave = undefined;
-		await this.save();
+		// configs_free flushes a pending save. Await any in-flight guest write
+		// too, so disposal cannot race the atomic replacement.
+		if (pending || this.dirty) await this.save();
+		else await this.queue;
 	}
 }
 

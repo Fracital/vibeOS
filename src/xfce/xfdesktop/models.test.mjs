@@ -635,7 +635,8 @@ test('icon position store persists guest format atomically and backs up invalid 
 	const operations = [];
 	const fs = {
 		readFile: async () => new TextEncoder().encode(file),
-		rename: async (from, to) => operations.push(['rename', from, to]),
+		renameNoReplace: async (from, to) => operations.push(['rename', from, to]),
+		rename: async () => assert.fail('unsafe rename'),
 		mkdir: async (...args) => operations.push(['mkdir', ...args]),
 		writeFileAtomic: async (path, data) => { file = new TextDecoder().decode(data); operations.push(['write', path]); },
 	};
@@ -648,6 +649,39 @@ test('icon position store persists guest format atomically and backs up invalid 
 	await store.dispose();
 	assert.deepEqual(operations.slice(1).map(op => op[0]), ['mkdir', 'write']);
 	assert.equal(loadIconPositions(file)[0].iconPositions.get('/file').lastSeen, 5n);
+});
+
+test('position store explicitly saves a clean configuration, and dispose does not rewrite it', async () => {
+	const operations = [];
+	const store = new IconPositionStore({
+		mkdir: async (...args) => operations.push(['mkdir', ...args]),
+		writeFileAtomic: async (path, data) => operations.push(['write', path, new TextDecoder().decode(data)]),
+	}, '/config/icons.yaml', () => {});
+	await store.save();
+	assert.equal(operations.length, 2);
+	assert.deepEqual(loadIconPositions(operations[1][2]), []);
+	await store.dispose();
+	assert.equal(operations.length, 2);
+});
+
+test('invalid position reload clears old configs and never replaces an existing backup', async () => {
+	const source = 'configs: *bad';
+	const operations = [];
+	const store = new IconPositionStore({
+		readFile: async () => new TextEncoder().encode(source),
+		renameNoReplace: async (from, to) => {
+			operations.push([from, to]);
+			throw Object.assign(Error('File exists'), {code:'EEXIST'});
+		},
+		rename: async () => assert.fail('unsafe rename'),
+	}, '/config/icons.yaml', () => {});
+	store.configs.load([newPositionConfig(PositionLevel.Primary)]);
+	await assert.rejects(store.load(), {code:'EEXIST'});
+	assert.equal(store.configs.getConfigs().length, 0);
+	assert.equal(operations.length, 1);
+	assert.equal(operations[0][0], '/config/icons.yaml');
+	assert.match(operations[0][1], /^\/config\/icons\.invalid-.*\.yaml$/);
+	await store.dispose();
 });
 
 import { createWorker } from './xfdesktop.worker.ts';
