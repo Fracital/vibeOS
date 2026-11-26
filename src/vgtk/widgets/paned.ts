@@ -8,6 +8,7 @@ export class GtkPaned extends GtkContainer {
 	private second?: GtkWidget;
 	private readonly handle: HTMLElement;
 	private readonly observer: ResizeObserver;
+	private allocationFrame=0;
 	private dragging?: { pointer: number; coordinate: number; position: number };
 	constructor(properties: WidgetProperties = {}) {
 		super({ orientation: 'horizontal', position: -1, 'wide-handle': false, ...properties }, 'paned');
@@ -42,7 +43,12 @@ export class GtkPaned extends GtkContainer {
 			const delta = key.key === 'ArrowLeft' || key.key === 'ArrowUp' ? -1 : key.key === 'ArrowRight' || key.key === 'ArrowDown' ? 1 : 0;
 			if (delta) { this.setProperty('position', this.clamp(this.position() + delta * (key.shiftKey ? 10 : 1))); key.preventDefault(); }
 		}, this.handle);
-		this.observer = new ResizeObserver(() => this.layout());
+		// Allocation may change an observed child in response to its border
+		// change. Defer to the next frame rather than re-entering the
+		// ResizeObserver delivery phase.
+		this.observer = new ResizeObserver(() => {
+			if(!this.allocationFrame)this.allocationFrame=requestAnimationFrame(()=>{this.allocationFrame=0;this.layout();});
+		});
 		this.observer.observe(this.element);
 		this.observer.observe(this.handle);
 		this.layout();
@@ -98,14 +104,14 @@ export class GtkPaned extends GtkContainer {
 			if(child.style.flex!==flex)child.style.flex=flex;
 			this.first.element.style.minWidth = '0';
 			this.first.element.style.minHeight = '0';
-			this.element.prepend(this.first.element);
+			if(this.element.firstElementChild!==this.first.element)this.element.prepend(this.first.element);
 		}
-		this.element.append(this.handle);
+		if(this.handle.previousElementSibling!==(this.first?.element??null))this.element.insertBefore(this.handle,this.second?.element??null);
 		if (this.second) {
 			this.second.element.style.flex = '1 1 0';
 			this.second.element.style.minWidth = '0';
 			this.second.element.style.minHeight = '0';
-			this.element.append(this.second.element);
+			if(this.element.lastElementChild!==this.second.element)this.element.append(this.second.element);
 		}
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
@@ -127,5 +133,5 @@ export class GtkPaned extends GtkContainer {
 		if (child === this.second) this.second = undefined;
 		this.layout();
 	}
-	override dispose(): void { this.observer.disconnect(); super.dispose(); }
+	override dispose(): void { this.observer.disconnect();if(this.allocationFrame)cancelAnimationFrame(this.allocationFrame);super.dispose(); }
 }
