@@ -677,6 +677,8 @@ async function main() {
 	const kernelOptions = {
 		log,
 		dbusRouter: router,
+		// Set by the system-bus owner only after real registry/providers exist.
+		systemBusFds: !!services.systemBus,
 		display,
 		programs,
 		fs: files,

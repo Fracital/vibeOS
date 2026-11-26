@@ -1,5 +1,5 @@
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
-import { bindBlockLease, blockSnapshot, type BlockDevice } from './nativeBlock';
+import { bindBlockLease, blockSnapshot, sessionSystemBusContext, type BlockDevice } from './nativeBlock';
 import { cancelPythonProcess } from './pythonStream';
 import { clearProcessSignals, dispatchProcessSignal } from './processSignalDisposition';
 import { envInvocation, type GuestExec } from './guestExec';
@@ -141,6 +141,7 @@ interface NativeAppTree {
 export interface VibeosNativeHost {
 	bindBlockLease(pid:number,device:BlockDevice):()=>Promise<void>;
 	blockSnapshot: typeof blockSnapshot;
+	systemBusContext():ReturnType<typeof sessionSystemBusContext>;
 	attachSession(options: { log: (line: string) => void; skel: NativeSkel; home: string }): Promise<NativeFsServer>;
 	commands(): string[];
 	commandRuntimes(): Record<string, ProcessRuntime>;
@@ -942,6 +943,7 @@ export const installNativeHost = (): void => {
 	installed = true;
 	const host: VibeosNativeHost = {
 		blockSnapshot,
+		systemBusContext:()=>nativeKernelFeaturesWanted()&&files?sessionSystemBusContext(()=>files?.drain?.()??Promise.resolve()):undefined,
 		bindBlockLease:(pid,device)=>{const release=bindBlockLease(pid,device);return async()=>{await files?.drain?.();release();};},
 		attachSession: async (options) => {
 			const kernel = await getKernel();

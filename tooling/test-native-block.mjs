@@ -50,3 +50,35 @@ test('range ioctls modify only aligned blocks and reject readonly, short and out
  await assert.rejects(blockRangeIoctl(device,0x1277,2,new Uint8Array(8)),{code:'EINVAL'});
  assert.equal(flushed,3);
 });
+
+test('system bus uses exactly the installed registry and retained backing until detach',async()=>{
+ const {installSessionBlockRegistry,sessionSystemBusContext}=await import(url(source.replace("'./guestFs'",JSON.stringify(stub))+'\n// system bus isolated module'));
+ assert.equal(sessionSystemBusContext(),undefined);
+ let attached,closed=0,drained=0,scanned=[];
+ const info={path:'/dev/loop0',name:'loop0',major:7,minor:0,size:4096,sectorSize:512,readOnly:false,backingName:'retained',offset:0};
+ const registry={list:()=>attached?[info]:[],acquire:()=>assert.fail('unexpected acquire'),procPartitions:()=>'',procMounts:()=>'',sysBlock:()=>({}),subscribe:()=>()=>{},
+  attachLoop(backing,options){attached={backing,options};return info;},
+  async detachLoop(path){assert.equal(path,info.path);await attached.backing.close();await attached.backing.close();attached=undefined;}
+ };
+ const data=new Uint8Array(8192).fill(7);
+ const lease={backing:{name:'retained',size:data.length,readOnly:false,read:async(o,n)=>data.slice(o,o+n),write:async(o,b)=>data.set(b,o),flush:async()=>{}},release(){closed++;}};
+ const inspect=async()=>({filesystem:undefined});
+ installSessionBlockRegistry(registry,{inspect});
+ const initial=sessionSystemBusContext(async()=>{drained++;});
+ assert.equal(initial.registry,registry);assert.equal(initial.providers.inspect,inspect);
+ await assert.rejects(initial.providers.loopSetup({fdLease:lease,options:[]}),{code:'ENOSYS'});
+ assert.equal(attached,undefined);assert.equal(closed,0);
+ installSessionBlockRegistry(registry,{rescan:async path=>scanned.push(path)});
+ const context=sessionSystemBusContext(async()=>{drained++;});
+ assert.equal(context.registry,registry);assert.equal(context.providers.inspect,inspect);
+ await assert.rejects(context.providers.loopSetup({fdLease:lease,options:[['offset',{signature:'t',value:2n**60n}]]}),{code:'EINVAL'});
+ await assert.rejects(context.providers.loopSetup({fdLease:lease,options:[['invented',{signature:'b',value:true}]]}),{code:'EOPNOTSUPP'});
+ assert.equal(await context.providers.loopSetup({fdLease:lease,options:[['offset',{signature:'t',value:512n}],['size',{signature:'t',value:4096n}],['read-only',{signature:'b',value:true}]]}),info);
+ assert.deepEqual(attached.options,{offset:512,size:4096,readOnly:true,partscan:true});
+ assert.deepEqual(scanned,[info.path]);
+ assert.deepEqual(await attached.backing.read(0,4),Uint8Array.of(7,7,7,7));
+ assert.equal(closed,0);
+ await registry.detachLoop(info.path);
+ assert.equal(closed,1);assert.equal(drained,1);
+ assert.throws(()=>installSessionBlockRegistry({...registry}),/already installed/);
+});

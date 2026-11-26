@@ -162,6 +162,57 @@ export function mergeNativeAppTree(root,tree) {
 	return {buffer,index,byPath:files};
 }
 
+// Page-owned grant contexts. The authenticated PID comes from the
+// kernel's process record, never a message from a guest. Only the system
+// relay gets a grant key; ordinary session traffic keeps its direct port.
+// The bus owner provides ADOPT/hold-based leases and consumes one-use tokens.
+export function createKernelDbusFdBroker(fs,router,loadGrants=async()=>(await import('./dbus-fd-grants.mjs')).createGuestFdGrants) {
+	const entries=new Map();
+	let next=0,closed=false;
+	const entry=(pid,key)=>{
+		const value=entries.get(key);
+		if(!value||value.pid!==pid)throw Error('Unknown system D-Bus grant connection');
+		return value;
+	};
+	return {
+		async open(pid) {
+			if(closed)throw Error('System D-Bus grant broker closed');
+			if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid system D-Bus sender');
+			const create=await loadGrants();
+			if(closed)throw Error('System D-Bus grant broker closed');
+			const grants=create(fs,pid);
+			let port;
+			try {
+				port=router?.connect?.('system',{guestIdentity:grants.identity});
+				if(!port)throw Error('System D-Bus unavailable');
+				const key=++next;entries.set(key,{pid,grants});
+				return {port,key};
+			} catch(error){grants.close();port?.close();throw error;}
+		},
+		async mint(pid,key,handles){return entry(pid,key).grants.mint(handles);},
+		discard(pid,key,tokens){
+			const value=entries.get(key);
+			if(value?.pid!==pid)return;
+			for(const token of tokens){try{value.grants.identity.claimGrant(token).release();}catch{/* consumed/expired */}}
+		},
+		close(pid,key){
+			const value=entries.get(key);
+			if(value?.pid!==pid)return;
+			entries.delete(key);value.grants.close();
+		},
+		closeAll(){
+			closed=true;for(const value of entries.values())value.grants.close();entries.clear();
+		}
+	};
+}
+
+// A dedicated process worker can wait while the kernel and page asynchronously
+// retain descriptors. The acknowledgement is success only after the frame is
+// queued. The COMMITTING state prevents a timeout from racing the send.
+const FD_PENDING=0,FD_COMMITTING=1,FD_SENT=2,FD_FAILED=-1;
+const fdAck=(state,value)=>{Atomics.store(state,0,value);Atomics.notify(state,0);};
+const failFdAck=state=>{if(Atomics.compareExchange(state,0,FD_PENDING,FD_FAILED)===FD_PENDING)Atomics.notify(state,0);};
+
 export class ProcKernel {
 	// programs: { name: { script, factory, display, entry } }, log (line) => void;
 	// entry: the program's name in a module that holds several programs
@@ -192,7 +243,7 @@ export class ProcKernel {
 	// workerFactory: the page's worker broker when this kernel itself runs
 	// in a Worker. shellApi: the page's native-shell service, looked up on
 	// demand so the desktop need not have installed it during construction.
-	constructor({ programs, log, dbusRouter = null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {}, workerFactory = (url, options)=>new Worker(url, options), shellApi = ()=>globalThis.window?.parent?.vibeosNativeShell }) {
+	constructor({ programs, log, dbusRouter = null, systemBusFds=false, dbusFdBroker=null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {}, workerFactory = (url, options)=>new Worker(url, options), shellApi = ()=>globalThis.window?.parent?.vibeosNativeShell }) {
 		this.programs = programs;
 		this.log = log;
 		this.rootfs = rootfs;
@@ -212,6 +263,7 @@ export class ProcKernel {
 		this.allocPid = allocPid;
 		this.listeners = new Set();
 		this.dbusRouter = dbusRouter;
+		this.dbusFdBroker=dbusFdBroker??(systemBusFds?createKernelDbusFdBroker(fs,dbusRouter):null);
 		this.display = display;
 		this.workerUrl = workerUrl;
 		this.workerFactory = workerFactory;
@@ -327,6 +379,7 @@ export class ProcKernel {
 			nice: 0, systemMicros: 0, childUserMicros: 0, childSystemMicros: 0, cpuOffset: 0,
 			dbus: new Map(),
 			dbusDirect: new Set(),
+			dbusFds: new Map(),
 			broadway: null,
 			holds: new Set(),
 			disp: new Int8Array(65),
@@ -480,7 +533,9 @@ export class ProcKernel {
 		if(program.entry && !cli)env.VIBEOS_PROGRAM = program.entry;
 		this.event('spawn', { pid, ppid, name, argv: proc.argv, pgid: proc.pgid, sid: proc.sid, runtime });
 		this.log(`kernel: spawn ${name} pid ${pid} (parent ${ppid}) argv ${JSON.stringify(proc.argv)}`);
+		const image=Symbol();proc.workerImage=image;
 		const onMessage = (msg)=>{
+			if(this.dbusFdBroker&&(proc.workerImage!==image||proc.exited))return;
 			try {
 				this.onMessage(proc, msg);
 			} catch (err) {
@@ -505,6 +560,7 @@ export class ProcKernel {
 			fds: initFds,
 			sigign: sigign.filter((s)=>s > 0),
 			pthreadUrl: this.pthreadUrl,
+			systemBusFds:!!this.dbusFdBroker,
 			foreground
 		};
 		if(cli)return this.spawnCli(proc,init);
@@ -1628,6 +1684,8 @@ export class ProcKernel {
 		proc.cpuOffset=this.procfs.cpuOf(proc);
 		proc.cpu=null;proc.heapMax=0;
 		this.closeCli(proc);
+		this.closeSystemDbusAll(proc);
+		proc.workerImage=null;
 		if(proc.retry)clearTimeout(proc.retry);
 		proc.inbox = null;
 		proc.queue = [];
@@ -1791,12 +1849,16 @@ export class ProcKernel {
 			this.dbusConnect(proc, msg);
 			break;
 		case 'dbus-output': {
-			const port = proc.dbus.get(msg.id);
+			const port = proc.dbusFds.get(msg.id)?.port ?? proc.dbus.get(msg.id);
 			// the bus side takes raw stream bytes as ArrayBuffers
 			if(port)port.postMessage(msg.bytes.buffer, [msg.bytes.buffer]);
 			break;
 		}
+		case 'dbus-output-with-fds':
+			void this.dbusOutputWithFds(proc,msg);
+			break;
 		case 'dbus-eof': {
+			if(proc.dbusFds.has(msg.id)){this.closeSystemDbus(proc,msg.id);break;}
 			const port = proc.dbus.get(msg.id);
 			if(port)port.postMessage('eof');
 			break;
@@ -1942,7 +2004,80 @@ export class ProcKernel {
 	// worker, so the connection's bytes never pass through this page. A bus
 	// on this page keeps the relay: the worker posts dbus-output, and the
 	// bytes for the process come back through its inbox.
+	connectSystemDbus(proc,msg) {
+		const worker=proc.worker,broker=this.dbusFdBroker;
+		if(!worker||proc.exited||!Number.isSafeInteger(msg.id)||proc.dbusFds.has(msg.id)||proc.dbus.has(msg.id))return;
+		const entry={worker,fd:msg.fd,port:null,key:null};
+		proc.dbusFds.set(msg.id,entry);
+		const live=()=>!proc.exited&&proc.worker===worker&&proc.dbusFds.get(msg.id)===entry;
+		void broker.open(proc.pid).then(({port,key})=>{
+			if(!live()){
+				port.postMessage('eof');port.close();
+				return broker.close(proc.pid,key);
+			}
+			entry.port=port;entry.key=key;
+			port.onmessage=({data})=>{
+				if(!live())return;
+				if(data==='eof'){
+					this.frame(proc,FRAME_CLOSE,msg.fd,0);
+					this.closeSystemDbus(proc,msg.id,false);
+				}else if(data instanceof ArrayBuffer)this.frame(proc,FRAME_DATA,msg.fd,0,new Uint8Array(data));
+				else {this.frame(proc,FRAME_CLOSE,msg.fd,0);this.closeSystemDbus(proc,msg.id);}
+			};
+			worker.postMessage({type:'dbus-relay',id:msg.id});
+		}).catch(error=>{
+			if(!live())return;
+			this.log('kernel: FAIL system D-Bus connection: '+error.message);
+			this.closeSystemDbus(proc,msg.id);
+			worker.postMessage({type:'dbus-relay',id:msg.id});
+			this.frame(proc,FRAME_CLOSE,msg.fd,0);
+		});
+	}
+
+	closeSystemDbus(proc,id,sendEof=true) {
+		const entry=proc.dbusFds.get(id);
+		if(!entry)return;
+		proc.dbusFds.delete(id);
+		if(entry.port){
+			try{if(sendEof)entry.port.postMessage('eof');}catch{/* port already closed */}finally{entry.port.close();}
+		}
+		if(entry.key!==null)Promise.resolve(this.dbusFdBroker.close(proc.pid,entry.key)).catch(error=>this.log('kernel: FAIL D-Bus grant close: '+error.message));
+	}
+	closeSystemDbusAll(proc){for(const id of proc.dbusFds.keys())this.closeSystemDbus(proc,id);}
+
+	async dbusOutputWithFds(proc,msg) {
+		if(!(msg.ack instanceof SharedArrayBuffer)||msg.ack.byteLength!==4)return;
+		const state=new Int32Array(msg.ack);
+		if(Atomics.load(state,0)!==FD_PENDING)return;
+		const entry=proc.dbusFds.get(msg.id),broker=this.dbusFdBroker;
+		const live=()=>!!entry?.port&&entry.key!==null&&!proc.exited&&proc.worker===entry.worker&&proc.dbusFds.get(msg.id)===entry;
+		if(!broker||!live()||!(msg.bytes instanceof Uint8Array)||!msg.bytes.length||msg.bytes.length>128*1024*1024||
+			!Array.isArray(msg.handles)||!msg.handles.length||msg.handles.length>16||msg.handles.some(h=>!Number.isSafeInteger(h)||h<=0)){
+			failFdAck(state);return;
+		}
+		let grants;
+		try{
+			grants=await broker.mint(proc.pid,entry.key,msg.handles);
+			if(!Array.isArray(grants)||grants.length!==msg.handles.length||new Set(grants).size!==grants.length||grants.some(token=>typeof token!=='string'||!token))throw Error('Invalid retained FD grants');
+			if(!live()||Atomics.compareExchange(state,0,FD_PENDING,FD_COMMITTING)!==FD_PENDING){
+				await broker.discard(proc.pid,entry.key,grants);
+				failFdAck(state);return;
+			}
+			// The frame and ordinary bytes share the same port. The process
+			// cannot close its GUnixFDList or issue the next write before ACK.
+			const bytes=msg.bytes.byteOffset===0&&msg.bytes.byteLength===msg.bytes.buffer.byteLength?msg.bytes:msg.bytes.slice();
+			entry.port.postMessage({bytes:bytes.buffer,grants},[bytes.buffer]);
+			fdAck(state,FD_SENT);
+		}catch(error){
+			if(Atomics.load(state,0)===FD_COMMITTING)fdAck(state,FD_FAILED);
+			else failFdAck(state);
+			if(grants)try{await broker.discard(proc.pid,entry.key,grants);}catch{/* connection already closed */}
+			this.log('kernel: D-Bus FD export rejected: '+error.message);
+		}
+	}
+
 	dbusConnect(proc, msg) {
+		if(msg.bus==='system'&&this.dbusFdBroker){this.connectSystemDbus(proc,msg);return;}
 		if(this.dbusRouter?.openAsync) {
 			const worker = proc.worker;
 			this.dbusRouter.openAsync(msg.bus).then((direct)=>{
@@ -2055,6 +2190,7 @@ export class ProcKernel {
 		}
 
 		// its endpoints, open files and pending requests
+		this.closeSystemDbusAll(proc);
 		[...proc.holds].forEach((id)=>this.release(proc, id));
 		this.fs.releaseAll(proc.pid);
 		this.procfs.releaseAll(proc.pid);

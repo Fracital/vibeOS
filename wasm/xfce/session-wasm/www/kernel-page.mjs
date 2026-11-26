@@ -1,7 +1,7 @@
 // The page keeps its synchronous session API and owns the bridges to the
 // desktop. Process state and pty diagnostics are read-only mirrors; the
 // kernel Worker is the sole owner of signals, descriptors and ICE streams.
-import { ProcKernel } from './proc-kernel.mjs';
+import { ProcKernel, createKernelDbusFdBroker } from './proc-kernel.mjs';
 import { E, transcriptCap } from './kernel-tty.mjs';
 import { createKernelRpc, rpcTransfer } from './kernel-host-rpc.mjs';
 import { createPageWorkerBroker } from './kernel-worker-broker.mjs';
@@ -14,6 +14,7 @@ export async function startKernelWorker(options, {
 	const { programs, log, fs, rootfs, host, allocPid, dbusRouter, system, pthreadUrl } = options;
 	const workerUrl = options.workerUrl || 'proc-worker.js';
 	const worker = workerFactory(options.kernelUrl || 'kernel-worker.mjs', {type:'module',name:'vibeos-kernel'});
+	const fdBroker=options.systemBusFds?createKernelDbusFdBroker(fs,dbusRouter,options.loadFdGrants):null;
 	let nextPid = 100;
 	let closed = false;
 	const newPid = allocPid || (()=>nextPid++);
@@ -51,6 +52,14 @@ export async function startKernelWorker(options, {
 			return port ? rpcTransfer({relay:true,port},[port]) : null;
 		},
 		dbusDisconnect: key=>dbusRouter?.disconnect?.(key),
+		async dbusFdOpen(pid){
+			if(!fdBroker)throw Error('System D-Bus FD broker unavailable');
+			const value=await fdBroker.open(pid);
+			return rpcTransfer(value,[value.port]);
+		},
+		dbusFdMint:(pid,key,handles)=>fdBroker.mint(pid,key,handles),
+		dbusFdDiscard:(pid,key,tokens)=>fdBroker?.discard(pid,key,tokens),
+		dbusFdClose:(pid,key)=>fdBroker?.close(pid,key),
 		shellSubscribe() {
 			shellOff?.();
 			const api=shellApi();
@@ -128,6 +137,7 @@ export async function startKernelWorker(options, {
 		if(closed)return;
 		closed=true;
 		ice.close();
+		fdBroker?.closeAll();
 		shellOff?.();
 		shellOff=null;
 		broker.close();
@@ -266,7 +276,7 @@ export async function startKernelWorker(options, {
 	};
 	worker.onerror=error=>{error.preventDefault?.();fail(new Error(error.message || 'kernel Worker error'));};
 	worker.postMessage({type:'init',config:{
-		programs,rootfs,workerUrl,pthreadUrl,host:!!host,shell:true,
+		programs,rootfs,workerUrl,pthreadUrl,host:!!host,shell:true,systemBusFds:!!fdBroker,
 		fs:{genBuffer:fs.genBuffer,slotBuffer:fs.slotBuffer,mounts:fs.mounts(),quota:fs.quota},
 		system:{bootTime:system.bootTime,uname:system.uname}
 	}});

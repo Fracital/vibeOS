@@ -77,6 +77,12 @@ export function createKernelWorkerRuntime(send, config) {
 			},
 			onExit() {} // broker termination also removes the display client
 		},
+		dbusFdBroker: config.systemBusFds?{
+			open:pid=>rpc.call('dbusFdOpen',[pid],[],null),
+			mint:(pid,key,handles)=>rpc.call('dbusFdMint',[pid,key,handles],[],null),
+			discard:(pid,key,tokens)=>rpc.call('dbusFdDiscard',[pid,key,tokens]),
+			close:(pid,key)=>rpc.call('dbusFdClose',[pid,key]),
+		}:null,
 		dbusRouter: {
 			openAsync: bus=>rpc.call('dbusOpen',[bus]),
 			disconnect: key=>fire('dbusDisconnect',[key])
