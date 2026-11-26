@@ -8,7 +8,7 @@
 
 import type { IconResult } from '../../vgtk/platform/types';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell';
-import { GtkBox, GtkToolbar, GtkToolItem, GtkToolButton, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
+import { GtkBox, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
 	GtkLabel, GtkScrolledWindow, GtkTreeView, GtkTreeStore, GtkTreeViewColumn, GtkMenu,
 	GtkMenuItem, GtkDialog, GtkImage, type TreeIter } from '../../vgtk/index';
 import { XtmSettingsDialog } from './settings-dialog.ts';
@@ -81,10 +81,12 @@ export function createView(context: ViewContext): ViewProgram {
 		identifyButton.setSensitive(false);
 		context.send('identify-window');
 	});
-	const filter = new GtkSearchEntry({ 'tooltip-text': 'Filter on process name', halign: 'end', hexpand: true });
-	// GtkAlignment in process-window.ui takes 40% of the extra space.
-	const filterSlot = new GtkBox({ orientation: 'horizontal', hexpand: true });
-	filterSlot.packEnd(filter, false, true, 0);
+	const filter = new GtkSearchEntry({ 'tooltip-text': 'Filter on process name' });
+	// process-window.ui: GtkToolItem border_width=2, GtkAlignment xalign=1, xscale=.4.
+	const filterSlot = new GtkAlignment({ xalign: 1, xscale: 0.4 });
+	// Until GtkToolItem exposes border-width, represent its inset in the alignment.
+	filterSlot.setPadding(2, 2, 2, 2);
+	filterSlot.add(filter);
 	const filterItem = new GtkToolItem({ expand: true });
 	filterItem.add(filterSlot);
 	toolbar.insert(filterItem, 2);
@@ -194,11 +196,6 @@ export function createView(context: ViewContext): ViewProgram {
 	Object.assign(scroll.element.style, { flex: '1 1 0px', minHeight: '0', minWidth: '0' });
 	for (const box of [status, cpuStatus, memStatus]) box.element.style.minWidth = '0';
 	legend.element.style.alignSelf = 'flex-end';
-	// GtkAlignment natural width plus 40% of available surplus.
-	Object.assign(filterSlot.element.style, { minWidth: '0', justifyContent: 'flex-end', padding: '2px' });
-	// GtkAlignment xscale=.4 allocates natural width plus 40% of the
-	// surplus; a fractional flex grow distributes the same free space.
-	Object.assign(filter.element.style, { flex: '0.4 1 auto', minWidth: '0', marginInlineStart: '0' });
 
 	paned.connect('notify::position', () => {
 		sendSetting('handle-position', paned.getProperty<number>('position'));

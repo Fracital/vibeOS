@@ -2,6 +2,29 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: held-22 through held-24 takeover
+
+Owned work committed locally as 13ed0fd on claude/port-taskmanager. The existing worktree is on the private integration branch, so an alternate index was used to commit only owned taskmanager files without disturbing the shared integration overlay. The supplied historical 769097cf is absent from the local object store; the existing held-21 evidence and source overlay were retained. The port remains default-off. No push.
+
+Shared vgtk stack applied privately: 75d6cf2 (scrolled shadow), 392c6e6 (paned allocation), 74ae4d3 (mandatory deferred observer), 8a03c36 (additive toolbar margins). The production shared files match the owner commits; earlier local browser tests were preserved while applying the test hunks. Held-24 verification: vgtk browser 209/209 in both engines, vgtk Node 85/85, taskmanager Node 20/20.
+
+Two invalid staging attempts are preserved in .parity/stack-held24 and .parity/taskmanager-pixels-held24-invalid-staging. The first lacked the window identity helper; the second staged an obsolete text rasterizer without vgtk_text_font_metrics and aborted tree measurement. Neither is valid visual parity evidence. The corrected staging recipe .parity/stack-held24/build-pinned.sh verifies the prior rasterizer pair (mjs SHA256 9302a36a00f53d01ca927f7937d9328b9124a11b3aa9826685d9f04b10241c81; wasm SHA256 536d457fcca2d7fed6dbfb8918f494a036ee7e97f234eaa43e59ff39bfd43e7a) and identity helper inputs. Capture harness now logs allocation and browser exceptions, including Firefox BiDi exceptions, and rejects rasterizer ABI aborts under the strict Pango gate.
+
+Correct rasterizer site c84cbaea3d32bbe9, held-24 without GtkAlignment: all eight strict capture cells completed. Exact RGBA differing pixels:
+
+| Cell | Pinned client | Frozen client | Pinned viewport | Frozen viewport |
+|---|---:|---:|---:|---:|
+| Chromium 1x | 21848 | 30284 | 50032 | 58466 |
+| Chromium 2x | 69883 | 98689 | 181600 | 210325 |
+| Firefox 1x | 21754 | 30171 | 49975 | 58400 |
+| Firefox 2x | 69633 | 98419 | 181253 | 210184 |
+
+Pinned fixture is diagnostic only; frozen ref-aefc3ef is the release comparison. Exact titlebar and empty viewport remain zero differences; tree widths restored to 84/39/73/93/44/94. The held-24 margin on the GtkBox approximation of GtkAlignment increases toolbar height from 45px to 46px, shifting downstream content one pixel. Host GTK 3.24.49 probe using upstream process-window.ui (.parity/stack-held24/toolbar-gtk.c and log) confirms GtkAlignment ignores CSS gadget margins; native toolbar height is 45px. The probe also shows native GtkToolButton centers its image horizontally while the vgtk inner GtkBox left-aligns it. Both observations were sent to lil xan for port-vgtk.
+
+Owner GtkAlignment commit 316203c applied privately. Taskmanager now uses xalign=1 and xscale=.4 from process-window.ui; the upstream GtkToolItem border_width=2 inset is represented by alignment padding until a generic toolitem border-width API exists. vgtk Node 86/86, taskmanager Node 22/22, vgtk browser 212/212 in both engines. Private build b5f72974554b65f1 passes four strict fixture captures. Toolbar height 45px restored. Pinned client 5280/21759/5286/22806, toolbar 3682/14463/3687/14319, header 1/1/16/42, process rows/titlebar/empty viewport 0/0/0/0 (C1/C2/F1/F2); pinned full viewport 33500/133493/33507/134590. Frozen client 25533/85211/25601/86497; frozen full viewport 53727/196874/53826/198270. All eight strict capture prerequisites passed; 0/4 exact frozen cells. Evidence .parity/taskmanager-pixels-held24-alignment-{fixture,frozen}, including unscaled RGBA diffs, allocations, browser exceptions and viewport reports.
+
+Remaining toolbar blocker: GtkWidget.measure replaces the GtkSearchEntry width=150px with max-content when querying the natural requisition, so GtkAlignment allocates search width 156px, x239 rather than GTK's natural 168px plus scaled surplus. Native GtkToolButton image centering also differs. Both are reported to the shared vgtk owner. Graphs still need exact Cairo path rasterization rather than Canvas2D; requested generic Cairo surface/path operations from vgtk-render through lil xan. Legend C1 residual 249 pixels comprises 218 rounded-dot edge pixels, 29 outer frame corner pixels, 2 label pixels. F2 status labels differ 1222 pixels; not exact. No fixture masking, coordinate adjustment, or screenshot replay. Exact parity remains NOT DONE.
+
 Status of every C function in source order. Implemented means an identified JS counterpart exists; it does not assert line-by-line or exact visual equivalence. Until individually audited, implemented counterparts remain NOT DONE for the release gate. Non-Linux backends are not compiled by the pinned wasm target.
 
 Parity is NOT DONE. Real-session main-window captures completed against frozen ref-aefc3ef (native base 0a2a5de8c9da0b53). All exact gates failed. No native default takeover.

@@ -102,14 +102,16 @@ async function firefox(debugPort) {
 			}catch{await pause(150);}
 		}
 		assert.ok(socket,'Firefox BiDi connection');
-		let id=0;const pending=new Map();
-		socket.addEventListener('message',({data})=>{const m=JSON.parse(data),p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);if(m.type==='error')p.reject(Error(JSON.stringify(m)));else p.resolve(m.result);});
+		let id=0;const pending=new Map(), logs=[], errors=[];
+		socket.addEventListener('message',({data})=>{const m=JSON.parse(data),p=pending.get(m.id);if(m.method==='log.entryAdded'){const entry=m.params;logs.push(entry);if(entry.type==='javascript'&&entry.level==='error')errors.push(entry);}if(!p)return;pending.delete(m.id);clearTimeout(p.timer);if(m.type==='error')p.reject(Error(JSON.stringify(m)));else p.resolve(m.result);});
 		const send=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject,timer:setTimeout(()=>{pending.delete(n);reject(Error('BiDi timeout '+method));},90000)});socket.send(JSON.stringify({id:n,method,params}));});
 		const session=await send('session.new',{capabilities:{alwaysMatch:{}}});
+		await send('session.subscribe',{events:['log.entryAdded']});
 		const {contexts}=await send('browsingContext.getTree');const context=contexts[0].context;
 		const {focusFirefoxWindow,focusFirefoxContent}=await import('/home/dev/src/vibeos/tooling/firefox-x11-focus.mjs');
 		await focusFirefoxWindow(child.pid);
 		return {version:session.capabilities?.browserVersion??'unknown',page:{
+			console:logs,errors,
 			async eval(expression){const r=await send('script.evaluate',{expression:'(async()=>JSON.stringify(await ('+expression+')))()',target:{context},awaitPromise:true});if(r.type==='exception')throw Error(JSON.stringify(r.exceptionDetails));return r.result.type==='undefined'?undefined:JSON.parse(r.result.value);},
 			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});await focusFirefoxContent(expression=>this.eval(expression));},
 			async scale(dpr){await send('browsingContext.setViewport',{context,viewport:{width:1280,height:800},devicePixelRatio:dpr});},
@@ -346,7 +348,10 @@ async function collect(browser,engine,dpr){
 			}else assert.fail('trusted titlebar focus and two identical consecutive window frames did not settle: '+JSON.stringify(failed));
 		}
 	}
-	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_PANGO==='1')assert.equal(settled.textRequisition,'pango','guest Pango requisition, not browser fallback');
+	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_PANGO==='1'){
+		assert.equal(settled.textRequisition,'pango','guest Pango requisition, not browser fallback');
+		assert.ok(!(page.errors??[]).some(e=>/vgtk_text_font_metrics|Cannot call unknown function/.test(JSON.stringify(e))),'guest Pango rasterizer ABI must not abort');
+	}
 	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_IDENTITY==='1'){
 		const i=settled.windowIdentity;
 		assert.equal(i.desktopId,'xfce4-taskmanager','canonical desktop identity');
@@ -395,6 +400,11 @@ async function collect(browser,engine,dpr){
 		if(mode==='candidate')assert.ok(await page.eval(`[...document.querySelectorAll('[data-native-port="taskmanager"] tbody tr')].some(r=>r.firstElementChild.textContent==='xfce4-taskmanager (JS)')`),'native own label visible in real tree');
 	}
 	await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-main.json'),JSON.stringify({provenance,engine,dpr,settings,state:settled,settle},null,2)+'\n');
+	if(mode==='candidate'){
+		const allocation=await page.eval(`(()=>{const root=document.querySelector('[data-native-port="taskmanager"]');return [...root.querySelectorAll('.g-toolbar,.g-toolbar *,.g-treeview table,.g-treeview colgroup col')].map(e=>{const r=e.getBoundingClientRect(),c=getComputedStyle(e);return {class:e.className?.baseVal??e.className,tag:e.tagName,rect:[r.x,r.y,r.width,r.height],margin:[c.marginTop,c.marginRight,c.marginBottom,c.marginLeft],padding:[c.paddingTop,c.paddingRight,c.paddingBottom,c.paddingLeft],cssWidth:c.width,inlineWidth:e.style?.width,flex:c.flex,align:c.alignSelf}})})()`);
+		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-allocation.json'),JSON.stringify({allocation,console:page.console??[],exceptions:page.errors??[]},null,2)+'\n');
+	}
+
 	console.log(mode,engine,dpr,JSON.stringify(settled));
 	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_CLEAR_ICON==='1'){
 		const icon=()=>page.eval(`(()=>{const entry=document.querySelector('[data-native-port="taskmanager"] .g-entry.search');const el=entry?.querySelectorAll('.vgtk-entry-icon')[1];if(!el)return null;const r=el.getBoundingClientRect(),s=getComputedStyle(el);return {hidden:el.hidden,iconName:el.dataset.iconName??null,background:s.backgroundImage,mask:s.maskImage,x:r.x+r.width/2,y:r.y+r.height/2,text:entry.querySelector('input').value};})()`);
