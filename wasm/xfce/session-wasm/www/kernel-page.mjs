@@ -141,6 +141,15 @@ export async function startKernelWorker(options, {
 			await rpc.call('setCliNames',[host?.metadata?.flatMap(p=>p.cliNames || []) || []]);
 		},
 		waitForExit:pid=>rpc.call('waitForExit',[pid],[],null),
+		async spawnCapture(spec,signal) {
+			if(signal?.aborted)throw new DOMException('Capture aborted','AbortError');
+			const {port1,port2}=new MessageChannel();
+			const cancel=()=>port1.postMessage('cancel');
+			signal?.addEventListener('abort',cancel,{once:true});
+			try {return await rpc.call('spawnCapture',[spec,port2],[port2],null);}
+			catch(error){if(signal?.aborted)throw new DOMException('Capture aborted','AbortError');throw error;}
+			finally {signal?.removeEventListener('abort',cancel);port1.close();}
+		},
 		pickWindow(pid,signal) {
 			if(signal?.aborted)return Promise.resolve(0);
 			const {port1,port2}=new MessageChannel();

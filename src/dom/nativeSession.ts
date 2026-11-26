@@ -100,6 +100,7 @@ export interface VibeosSessionApi {
 			pipe?: (fd: number, bytes: Uint8Array) => void;
 		}
 	): { pid: number };
+	spawnCapture(argv: string[], options?: {cwd?: string; env?: Record<string,string>; signal?: AbortSignal}): Promise<{stdout:Uint8Array;stderr:Uint8Array;status:number}>;
 	programKind(argv0: string): 'native' | 'host' | null;
 	processes(): SessionProcess[];
 	registerPageProcess(spec: { argv: string[]; runtime: 'js' | 'wasm'; path?: string }, callbacks?: {

@@ -320,6 +320,17 @@ function spawn(argv, { cwd = home, env = {}, onOutput = null, pid: fixedPid = 0,
 	return { pid };
 }
 
+// Capture uses kernel-owned pipes and waits for both EOFs, not just the
+// child's exit notification. No tty echo or newline transformation.
+async function spawnCapture(argv,{cwd=home,env={},signal}={}) {
+	if(!kernel || !Array.isArray(argv) || !argv.length)throw Error('spawnCapture: invalid argv or session');
+	const all={...sessionEnv,...env};
+	const found=findProgram(String(argv[0]),all);
+	if(!found)throw Object.assign(Error('spawnCapture: no program '+argv[0]),{code:'ENOENT',errno:44});
+	if(programs[found.name]?.display && !noSettingsSync.has(found.name) && all.GTK_MODULES==null)all.GTK_MODULES=settingsSyncModule;
+	return kernel.spawnCapture({path:found.path,program:found.name,argv:argv.map(String),envp:envList(all),cwd},signal);
+}
+
 const O_WRONLY = 1, O_RDWR = 2, O_NOCTTY = 0o400, OPOST = 0o1;
 
 // a pipe for spawn ()'s pipe option: { r, w } endpoint ids
@@ -716,6 +727,7 @@ ready.catch((err)=>{
 const api = {
 	ready,
 	spawn,
+	spawnCapture,
 	run,
 	processes,
 	registerPageProcess: (spec,callbacks)=>Promise.resolve(kernel.registerPageProcess(spec,callbacks)),

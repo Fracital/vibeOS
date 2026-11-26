@@ -144,6 +144,8 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 		assert.deepEqual(cliLines,['abc']);
 		assert.equal(facade.procs.get(cliPid).runtime,'js');
 		assert.ok(!spawned.some(p=>p.init.pid===cliPid));
+		const captured=await facade.spawnCapture({...spec('test'),argv:['test','--cli']});
+		assert.deepEqual(captured,{stdout:new Uint8Array([97,98,99,10]),stderr:new Uint8Array(),status:5<<8});
 		assert.equal(facade.kill(9999,9),-71);
 		assert.ok(logs.every(l=>!l.includes('FAIL')),logs.join('\n'));
 	} finally {

@@ -599,6 +599,68 @@ export class ProcKernel {
 		return true;
 	}
 
+	// Capture raw output from the real child pipes. Exit and pipe EOF are
+	// independent: descendants may retain inherited write descriptors.
+	async spawnCapture(spec, signal) {
+		if(signal?.aborted)throw new DOMException('Capture aborted','AbortError');
+		const buffers=[[],[]],lengths=[0,0],pipes=[];
+		let pid=0,aborted=false,overflow=false;
+		let stop;
+		const interrupted=new Promise(resolve=>stop=resolve);
+		const cancel=()=>{
+			aborted=true;
+			if(pid>0)this.killpg(pid,9);
+			stop();
+		};
+		const eofs=[0,1].map(i=>new Promise(resolve=>{
+			const ids=this.openPipe({
+				onData:bytes=>{
+					lengths[i]+=bytes.length;
+					if(lengths[i]>64*1024*1024) {
+						overflow=true;
+						queueMicrotask(cancel);
+						return;
+					}
+					buffers[i].push(bytes);
+				},
+				onEnd:resolve
+			});
+			pipes.push(ids);
+		}));
+		// Real stdin pipe with its writer closed: EOF, never the parent's
+		// terminal or a synthetic line-based output callback.
+		const stdin=this.openPipe();
+		signal?.addEventListener('abort',cancel,{once:true});
+		try {
+			pid=this.spawn({...spec,ppid:0,detached:false,onOutput:null,
+				fds:[{fd:0,id:stdin.r,flags:0},...pipes.map((p,i)=>({fd:i+1,id:p.w,flags:1}))]});
+			this.pageClose(stdin.r);this.pageClose(stdin.w);
+			for(const pipe of pipes)this.pageClose(pipe.w);
+			if(pid<0)throw Object.assign(Error('spawn errno '+(-pid)),{errno:-pid});
+			if(signal?.aborted)cancel();
+			const result=await Promise.race([
+				Promise.all([this.exited(pid),...eofs]),
+				interrupted.then(()=>null)
+			]);
+			if(aborted) {
+				await this.exited(pid);
+				if(overflow)throw Object.assign(Error('Capture exceeds 64 MiB per stream'),{code:'EFBIG',errno:22});
+				throw new DOMException('Capture aborted','AbortError');
+			}
+			const join=i=>{
+				const bytes=new Uint8Array(lengths[i]);let at=0;
+				for(const part of buffers[i]){bytes.set(part,at);at+=part.length;}
+				return bytes;
+			};
+			return {stdout:join(0),stderr:join(1),status:result[0]};
+		} finally {
+			signal?.removeEventListener('abort',cancel);
+			this.pageClose(stdin.r);this.pageClose(stdin.w);
+			for(const pipe of pipes){this.pageClose(pipe.r);this.pageClose(pipe.w);}
+		}
+	}
+
+
 	// Only the WM consumes pointer events; the kernel owns the caller
 	// lifetime and validates the returned PID.
 	async pickWindow(pid, signal) {
@@ -927,14 +989,16 @@ export class ProcKernel {
 		obj.endpoints().forEach((ep)=>{
 			const cb = this.pageEndpoints.get(ep.id);
 			if(cb && cb.onData && ep.holders.has(0)) {
+				let drained=false;
 				for(;;) {
 					const res = obj.read(ep, 65536, true);
-					if(res.value > 0)cb.onData(res.bytes);
+					if(res.value > 0){drained=true;cb.onData(res.bytes);}
 					else {
 						if(res.value === -E.EIO || res.value === 0)cb.onEnd && cb.onEnd(res.value);
 						break;
 					}
 				}
+				if(drained && obj.endpoints().some(e=>e.writers.length))queueMicrotask(()=>this.changed(obj));
 			}
 		});
 	}

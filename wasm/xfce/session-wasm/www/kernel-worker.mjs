@@ -146,6 +146,14 @@ export function createKernelWorkerRuntime(send, config) {
 			startCli:(init,port)=>rpc.call('cliStart',[init,port],[port],null)
 		}),
 		waitForExit:pid=>kernel.waitForExit(pid),
+		async spawnCapture(spec,port) {
+			const abort=new AbortController();
+			port.onmessage=()=>abort.abort();
+			try {
+				const result=await kernel.spawnCapture(spec,abort.signal);
+				return result;
+			} finally {port.close();}
+		},
 		async pickWindow(pid,port) {
 			const abort=new AbortController();
 			port.onmessage=()=>abort.abort();
