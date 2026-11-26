@@ -497,7 +497,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
 		// Explicit coordinates and centered-dialog hints remain client hints.
-		// The opt-in frozen placement uses display-root coordinates; the
+		// The frozen placement uses display-root coordinates; the
 		// real workarea still constrains the resulting frame.
 		const placeInitial = (width: number, height: number) => {
 			const frozen = frozenPlacementEnabled();
@@ -923,8 +923,22 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			},
 			setSize(width, height, options) {
 				if(maximized || closed)return;
-				const at = frozenPlacementEnabled() && options?.initial
-					? placeInitial(width, height) : {x: element.offsetLeft, y: element.offsetTop};
+				// GTK's initial configure can include an explicit client position
+				// (PPosition), including CENTER and CENTER_ON_PARENT requests.
+				// Honor it before smart placement, using the actual decoration
+				// insets rather than a guessed titlebar height.
+				const position = options?.initial ? options.clientPosition : undefined;
+				const at = position && Number.isFinite(position.x) && Number.isFinite(position.y)
+					? (() => {
+						const frame = element.getBoundingClientRect();
+						const client = content.getBoundingClientRect();
+						const layer = windowsLayer.getBoundingClientRect();
+						return {x: position.x - (client.left - frame.left) - layer.left,
+							y: position.y - (client.top - frame.top) - layer.top};
+					})()
+					: options?.initial && (frozenPlacementEnabled() || spec.position === 'center')
+						? placeInitial(width, height)
+						: {x: element.offsetLeft, y: element.offsetTop};
 				positionInsideDesktop(element, width, height, at.x, at.y, true);
 			},
 			setBounds(left, top, width, height) {
