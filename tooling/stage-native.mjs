@@ -1073,7 +1073,7 @@ const stage = (spec) => {
 				if(archive.subarray(0,8).toString()!=='GVariant')throw Error('GTK resource header mismatch');
 				const from=join(workerOutput,'native-gtk.gresource');
 				writeFileSync(from,archive);
-				portFiles.push({path:'native-gtk.gresource',from,role:'GTK built-in resource archive',builtBy:self,source:display(gtkResourceC)+' sha256='+sha256(gtkResourceC)});
+				portFiles.push({path:'native-gtk.gresource',from,role:'GTK built-in resource archive',builtBy:self,source:'GTK 3.24.53 generated gtk/gtkresources.c sha256='+sha256(gtkResourceC)});
 			}
 			// This library is built from notifyd's pinned SQLite source by the
 			// integration owner. Stage both files or neither; an absent engine
