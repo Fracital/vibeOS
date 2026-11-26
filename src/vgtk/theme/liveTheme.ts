@@ -26,7 +26,7 @@ export const structureCss=`
 /* gtk_window_get_preferred_size ignores the window node's CSS padding.
  * gtk_dialog_update_spacings instead applies GtkDialog's style properties
  * to the internal content box and action area. */
-.vgtk-theme .g-dialog[data-vgtk] {padding:0;margin:0}
+.vgtk-theme .g-dialog[data-vgtk] {padding:var(--vgtk-window-border-width,0px);margin:0;box-sizing:border-box!important}
 .vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:var(--vgtk-dialog-content-area-border,2px)}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area {padding:var(--vgtk-dialog-action-area-border,5px)}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}

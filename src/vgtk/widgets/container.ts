@@ -7,9 +7,11 @@ export class GtkContainer extends GtkWidget {
 	protected readonly children: GtkWidget[] = [];
 
 	constructor(properties: WidgetProperties = {}, node = 'container', tag = 'div') {
-		super(properties, node, tag);
+		super({'border-width':0,...properties}, node, tag);
 	}
 
+	setBorderWidth(value:number):void{this.setProperty('border-width',Math.max(0,Math.trunc(value)||0));}
+	getBorderWidth():number{return Math.max(0,Math.trunc(this.getProperty<number>('border-width'))||0);}
 	protected childHost(): HTMLElement { return this.element; }
 	add(child: GtkWidget): void {
 		if (child === this || child.parent) throw new Error('Widget already has a parent');

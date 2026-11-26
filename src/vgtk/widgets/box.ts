@@ -11,7 +11,9 @@ export class GtkBox extends GtkContainer {
 		super({ orientation: 'horizontal', spacing: 0, homogeneous: false, ...properties }, 'box');
 		this.element.style.display = 'flex';
 		this.layout();
+		if(properties['border-width']!==undefined)this.applyBorderWidth();
 	}
+	private applyBorderWidth():void{this.element.style.padding=this.getBorderWidth()+'px';this.queueResize();}
 	private layout(): void {
 		const vertical = this.getProperty<Orientation>('orientation') === 'vertical';
 		const homogeneous = this.getProperty<boolean>('homogeneous');
@@ -60,6 +62,7 @@ export class GtkBox extends GtkContainer {
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (['orientation', 'spacing', 'homogeneous'].includes(name)) this.layout();
+		if(name==='border-width')this.applyBorderWidth();
 	}
 	private pack(child: GtkWidget, end: boolean, expand: boolean, fill: boolean, padding: number): void {
 		super.add(child);

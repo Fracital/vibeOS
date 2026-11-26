@@ -33,13 +33,14 @@ export class GtkWindow extends GtkBin {
 		this.element.style.width = width >= 0 ? width + 'px' : '';
 		this.element.style.height = height >= 0 ? height + 'px' : '';
 		this.element.classList.toggle('csd', Boolean(this.getProperty('decorated')));
+		this.element.style.setProperty('--vgtk-window-border-width',this.getBorderWidth()+'px');
 		// An explicit widget property overrides the view's default position hint.
 		if(this.getProperty('window-position')!=='none')this.element.dataset.vgtkWindowPosition=this.getProperty<string>('window-position');
 		else delete this.element.dataset.vgtkWindowPosition;
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['title','modal','decorated','default-width','default-height','window-position'].includes(name)) this.update();
+		if (['title','modal','decorated','default-width','default-height','window-position','border-width'].includes(name)) this.update();
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
 	close(): void { if (this.emit('delete-event') !== true) { this.hide(); this.emit('closed'); } }
@@ -71,6 +72,9 @@ export class GtkDialog extends GtkWindow {
 		this.actions.element.style.justifyContent = 'flex-end';
 		this.actions.element.classList.add('dialog-action-area');
 		layout.packStart(this.content, true, true);
+		// GTK's content vbox owns the action area as well. Preserve the public
+		// content packing API while routing its border-width to the outer vbox.
+		this.content.connect('notify::border-width',()=>{layout.setBorderWidth(this.content.getBorderWidth());this.content.element.style.padding='0';});
 		layout.packEnd(this.actions, false, true);
 		super.add(layout);
 		this.listen('keydown', event => {

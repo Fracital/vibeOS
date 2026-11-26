@@ -7,23 +7,53 @@ import { GtkBox } from './box';
 import { GtkLabel } from './label';
 import { GtkButton } from './button';
 import { GtkImage } from './image';
-import { GtkMenu, type MenuAnchor } from './menu';
+import { GtkMenu, GtkMenuItem, type MenuAnchor } from './menu';
 
 export class GtkComboBoxText extends GtkWidget {
 	readonly select: HTMLSelectElement;
+	private readonly button: HTMLButtonElement;
+	private readonly cell: HTMLElement;
+	private popup?:GtkMenu;
 	constructor(properties: WidgetProperties = {}) {
-		super({active: -1, 'active-id': undefined, ...properties}, 'combobox', 'select');
-		this.select = this.element as HTMLSelectElement;
-		this.listen('change', () => this.setProperty('active', this.select.selectedIndex));
+		super({active: -1, 'active-id': undefined, ...properties}, 'combobox');
+		this.select = document.createElement('select');this.select.hidden=true;
+		this.button=document.createElement('button');this.button.type='button';this.button.className='g-button combo';
+		this.button.setAttribute('aria-haspopup','menu');this.button.setAttribute('aria-expanded','false');
+		Object.assign(this.button.style,{display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',boxSizing:'content-box'});
+		const box=document.createElement('span');box.className='g-box horizontal linked';box.style.display='flex';
+		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',alignItems:'center',gap:'4px'});
+		this.cell=document.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',flex:'1 1 auto',textAlign:'start'});
+		const arrow=document.createElement('span');arrow.className='g-arrow vgtk-sort-arrow';arrow.dataset.iconName='pan-down-symbolic';Object.assign(arrow.style,{display:'block',width:'16px',height:'16px',flex:'0 0 auto'});
+		inner.append(this.cell,arrow);this.button.append(inner);box.append(this.button);this.element.append(box,this.select);
+		this.listen('change', () => this.setProperty('active', this.select.selectedIndex),this.select);
+		this.listen('click',()=>this.openPopup(),this.button);
+		this.listen('keydown',event=>{const e=event as KeyboardEvent;if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;e.preventDefault();const direction=e.key==='ArrowDown'?1:-1;for(let i=this.select.selectedIndex+direction;i>=0&&i<this.select.options.length;i+=direction)if(!this.select.options[i].disabled){this.setProperty('active',i);break;}},this.button);
+		this.sync();
+	}
+	private sync():void{
+		this.cell.replaceChildren();
+		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden'});this.cell.append(label);}
+		this.button.disabled=!this.getProperty('sensitive');
+		this.button.setAttribute('aria-label',this.getActiveText()??'');
+	}
+	private openPopup():void{
+		if(!this.getProperty('sensitive')||!this.select.options.length)return;
+		if(this.popup?.getProperty('visible')){this.popup.popdown();return;}
+		this.popup?.destroy();const menu=new GtkMenu({'reserve-toggle-size':false});this.popup=menu;
+		for(const option of this.select.options){const row=new GtkMenuItem({label:option.text,visible:true,sensitive:!option.disabled});row.connect('activate',()=>this.setProperty('active',option.index));menu.append(row);}
+		menu.connect('deactivate',()=>this.button.setAttribute('aria-expanded','false'));
+		menu.element.style.minWidth=this.element.getBoundingClientRect().width+'px';this.button.setAttribute('aria-expanded','true');menu.popupAtWidget(this);
+		const active=menu.getChildren()[this.select.selectedIndex];if(active?.getProperty('sensitive'))active.grabFocus();
 	}
 	append(id: string, text: string): void {
 		const option = document.createElement('option');
 		option.value = id; option.textContent = text; this.select.append(option);
 		this.select.selectedIndex = this.getProperty<number>('active');
 		if (this.getProperty('active-id') === id) this.setProperty('active', option.index);
+		this.sync();
 	}
 	appendText(text: string): void { this.append(text, text); }
-	removeAll(): void { this.select.replaceChildren(); this.setProperty('active', -1); }
+	removeAll(): void { this.select.replaceChildren(); this.setProperty('active', -1);this.sync(); }
 	getActiveText(): string | undefined { return this.select.selectedOptions[0]?.textContent ?? undefined; }
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
@@ -31,12 +61,14 @@ export class GtkComboBoxText extends GtkWidget {
 			this.select.selectedIndex = Number(value);
 			const id = this.select.selectedOptions[0]?.value;
 			if (this.getProperty('active-id') !== id) super.setProperty('active-id', id);
-			this.emit('changed');
+			this.sync();this.emit('changed');
 		} else if (name === 'active-id') {
 			const index = [...this.select.options].findIndex(option => option.value === value);
 			if (index !== this.getProperty('active')) this.setProperty('active', index);
-		}
+		}else if(name==='sensitive')this.sync();
 	}
+	override grabFocus():void{this.button.focus({preventScroll:true});}
+	override destroy():void{this.popup?.popdown();this.popup?.destroy();super.destroy();}
 }
 export class GtkFrame extends GtkBin {
 	private readonly labelElement: HTMLElement;

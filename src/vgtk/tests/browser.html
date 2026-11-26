@@ -17,9 +17,10 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
+import {structureCss} from '/compiled/theme/liveTheme';
 const checks = [];
 const assert = (condition, name) => {
 	if (!condition) throw Error(name);
@@ -536,6 +537,32 @@ try {
 	assert([...msgDialog.getActionArea().element.querySelectorAll('button')].map(b=>b.textContent).join(',')==='No,Yes','message dialog response order');
 	msgDialog.destroy();
 
+
+	// GTK CSS gadget dimensions, using the measured reference style metrics.
+	const allocationRoot=document.createElement('div');allocationRoot.className='vgtk-theme';root.append(allocationRoot);
+	const allocCss=document.createElement('style');allocCss.textContent=structureCss+`
+	.vgtk-theme .g-switch{border:1px solid black;border-radius:14px}
+	.vgtk-theme .g-switch .g-slider{margin:-1px;min-width:24px;min-height:24px;border:1px solid black;border-radius:50%}
+	.vgtk-theme .g-combobox .combo{min-height:24px;padding:4px 8px;border:1px solid black}
+	.vgtk-theme .g-spinbutton{min-height:32px;border:1px solid black;padding:0}
+	.vgtk-theme .g-spinbutton input{min-height:32px;padding:0 8px;border:0}
+	.vgtk-theme .g-spinbutton .g-button{padding:0 8px;border:0;border-left:1px solid black}
+	.vgtk-theme .g-list{background:white}`;document.head.append(allocCss);
+	const allocSwitch=new GtkSwitch({visible:true});allocationRoot.append(allocSwitch.element);
+	let r=allocSwitch.element.getBoundingClientRect();assert(r.width===50&&r.height===26,'GtkSwitch slider gadget requisition 50x26: '+r.width+'x'+r.height);
+	allocSwitch.setActive(true);assert(allocSwitch.slider.style.gridColumn==='2','GtkSwitch active slider allocation');
+	const allocCombo=new GtkComboBoxText({visible:true});allocCombo.append('a','Short');allocCombo.append('b','Longer option');allocCombo.setProperty('active-id','a');allocationRoot.append(allocCombo.element);
+	assert(allocCombo.element.getBoundingClientRect().height===34,'GtkComboBoxText button gadget requisition 34');
+	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
+	const allocDialog=new GtkDialog({visible:true,'default-width':200,'default-height':100});allocationRoot.append(allocDialog.element);const innerBox=allocDialog.getChild().element;
+	let dialogRect=allocDialog.element.getBoundingClientRect(),innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===2,'GtkDialog theme border 2 from client edge');
+	allocDialog.getContentArea().setBorderWidth(7);innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===7&&innerBox.style.padding==='7px','GtkDialog explicit content border includes action area');
+	const spinAlloc=new GtkSpinButton({visible:true,lower:0,upper:100});allocationRoot.append(spinAlloc.element);assert(spinAlloc.element.getBoundingClientRect().height===34&&spinAlloc.input.getBoundingClientRect().width>=30,'GtkSpinButton entry minimum and 34px allocation');
+	const viewport=new GtkViewport({visible:true});viewport.element.style.width='200px';viewport.element.style.height='100px';allocationRoot.style.height='100px';allocationRoot.append(viewport.element);
+	const emptyList=new GtkListBox({visible:true});viewport.add(emptyList);const placeholder=new GtkLabel({visible:true,label:'Empty'});emptyList.setPlaceholder(placeholder);
+	assert(emptyList.element.getBoundingClientRect().height>=100&&placeholder.element.getBoundingClientRect().height===emptyList.element.getBoundingClientRect().height,'GtkViewport fills background and GtkListBox placeholder allocation');
+	const rowWidget=new GtkLabel({visible:true,label:'Row'});emptyList.add(rowWidget);assert(getComputedStyle(placeholder.element).display==='none','GtkListBox hides placeholder for visible rows');emptyList.getRowAtIndex(0).hide();assert(getComputedStyle(placeholder.element).display!=='none','GtkListBox placeholder restored when row hidden');
+	for(const w of [allocSwitch,allocCombo,allocDialog,spinAlloc,viewport])w.destroy();allocCss.remove();allocationRoot.remove();
 
 	const toolbar = new GtkToolbar({visible:true});
 	const frame = new GtkFrame({label:'Frame',visible:true});

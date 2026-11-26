@@ -20,7 +20,8 @@ export function scrollChildRequest(child:RequestedSize,policy:string,propagate:b
 }
 const overflow: Record<string, string> = { automatic: 'auto', always: 'scroll', never: 'hidden', external: 'hidden' };
 export class GtkViewport extends GtkBin {
-	constructor(properties: WidgetProperties = {}) { super(properties, 'viewport'); }
+	constructor(properties: WidgetProperties = {}) { super(properties, 'viewport');Object.assign(this.element.style,{display:'flex',flexDirection:'column',minHeight:'100%',minWidth:'100%'}); }
+	override add(child:GtkWidget):void{super.add(child);child.element.style.flex='1 0 auto';}
 }
 export type GtkShadowType='none'|'in'|'out'|'etched-in'|'etched-out';
 export class GtkScrolledWindow extends GtkBin {
@@ -93,7 +94,7 @@ export class GtkScrolledWindow extends GtkBin {
 		}
 	}
 	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name, value); if(name==='shadow-type'){this.updateShadow();this.queueResize();} if (name.endsWith('scrollbar-policy')||name==='overlay-scrolling'){this.policy();if(this.indicators)this.sync();} if(this.observer && (/scrollbar-policy$|^(propagate-natural-|min-content-|max-content-)|-request$/.test(name)))this.requisition(); }
-	override add(child: GtkWidget): void { super.add(child); this.observer.observe(child.element); this.requisition(); this.sync(); }
+	override add(child: GtkWidget): void { super.add(child);if(child.element.classList.contains('g-list')){child.element.style.minHeight='100%';child.element.style.minWidth='100%';} this.observer.observe(child.element); this.requisition(); this.sync(); }
 	override remove(child: GtkWidget): void { this.observer.unobserve(child.element); super.remove(child); this.requisition(); this.sync(); }
 	getHadjustment(): GtkAdjustment { return this.horizontal; }
 	getVadjustment(): GtkAdjustment { return this.vertical; }
