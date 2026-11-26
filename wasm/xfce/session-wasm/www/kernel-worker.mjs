@@ -130,6 +130,12 @@ export function createKernelWorkerRuntime(send, config) {
 	}
 	Object.assign(handlers, ice.handlers, {
 		spawnPage,
+		setCliNames: names=>kernel.setCliHost({
+			metadata:[{cliNames:names}],
+			route:argv=>rpc.sync('cliRoute',[argv]),
+			startCli:(init,port)=>rpc.call('cliStart',[init,port],[port],null)
+		}),
+		waitForExit:pid=>kernel.waitForExit(pid),
 		kill: (pid,sig)=>kernel.kill(pid,sig),
 		procRead: (op,path,caller=0)=>kernel.procfs.readPage(op,path,caller),
 		addPageProcess: proc=>kernel.procfs.pageProcesses.push(proc),
@@ -148,7 +154,7 @@ export function createKernelWorkerRuntime(send, config) {
 				for(const notify of shellListeners)notify();
 			} else broker.receive(msg);
 		},
-		close() { ice.close(); broker.close(); rpc.close(); }
+		close() { for(const proc of kernel.procs.values())if(proc.cli&&!proc.exited)kernel.reap(proc,0,9);ice.close();broker.close();rpc.close(); }
 	};
 }
 

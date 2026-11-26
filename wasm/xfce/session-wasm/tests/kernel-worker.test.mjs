@@ -129,6 +129,21 @@ test('Worker kernel facade runs real ProcKernel and preserves page and host spaw
 		assert.deepEqual((await facade.hostCall(entry.proc,{op:19})).value,0);
 		facade.hostExit(entry.proc,0);
 		assert.equal(await facade.exited(hp),0);
+		await facade.setCliHost({metadata:[{cliNames:['test']}],route:argv=>argv.includes('--cli')?'cli':'wasm',startCli(init,port){
+			assert.equal(facade.procs.get(init.pid).runtime,'js');
+			assert.equal(init.version,1);
+			port.onmessage=({data})=>{
+				if(data.type==='reply'){assert.equal(data.value,4);port.postMessage({type:'exit',code:5});}
+				if(data.type==='reaped')port.close();
+			};
+			port.postMessage({type:'request',id:1,op:'write',fd:1,bytes:new Uint8Array([97,98,99,10])});
+		}});
+		const cliLines=[];
+		const cliPid=facade.spawnPage({...spec('test'),argv:['test','--cli']},{onOutput:(fd,text)=>cliLines.push(text)});
+		assert.equal(await facade.waitForExit(cliPid),5<<8);
+		assert.deepEqual(cliLines,['abc']);
+		assert.equal(facade.procs.get(cliPid).runtime,'js');
+		assert.ok(!spawned.some(p=>p.init.pid===cliPid));
 		assert.equal(facade.kill(9999,9),-71);
 		assert.ok(logs.every(l=>!l.includes('FAIL')),logs.join('\n'));
 	} finally {

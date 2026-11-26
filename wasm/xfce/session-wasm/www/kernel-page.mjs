@@ -28,10 +28,13 @@ export async function startKernelWorker(options, {
 	const transcriptById = new Map();
 	const modules = new Map();
 	let shellOff = null;
+	let cliHost = null;
 	let readyResolve, readyReject;
 	const ready = new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
 	const rpc = createKernelRpc(send, {
 		allocPid: newPid,
+		cliRoute:argv=>cliHost?.route(argv) || 'wasm',
+		cliStart:(init,port)=>{if(!cliHost){port.close();throw Error('CLI host unavailable');}updateProc({pid:init.pid,ppid:init.ppid,pgid:init.pgid,sid:init.sid,argv:init.argv,name:procs.get(init.pid)?.name || init.argv[0].split('/').pop(),runtime:'js',host:false,exited:false});return cliHost.startCli(init,port);},
 		fsHold: (...args)=>fs.hold(...args),
 		fsReleaseAll: (...args)=>fs.releaseAll(...args),
 		fsRequest: (...args)=>fs.request(...args),
@@ -127,6 +130,11 @@ export async function startKernelWorker(options, {
 	const facade={
 		procs,events,transcripts,modules,newPid,
 		transcriptText: ProcKernel.prototype.transcriptText,
+		async setCliHost(host) {
+			cliHost=host;
+			await rpc.call('setCliNames',[host?.metadata?.flatMap(p=>p.cliNames || []) || []]);
+		},
+		waitForExit:pid=>rpc.call('waitForExit',[pid],[],null),
 		procfs:{pageProcesses:{push:proc=>{fire('addPageProcess',[proc]);}}},
 		async registerPageProcess(spec,callbacks={}) {
 			const pid=spec.fixedPid || newPid();
@@ -147,7 +155,8 @@ export async function startKernelWorker(options, {
 			const program=programs[spec.program];
 			if(!program) return -E.ENOENT;
 			const name=program.host ? spec.path.split('/').pop() : spec.program;
-			updateProc({pid,ppid:0,hostPpid:spec.hostPpid,name,argv:spec.argv,pgid:pid,sid:pid,exited:false,host:!!program.host,displayClient:!!program.display,runtime:program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm')});
+			const cli=cliHost?.metadata?.some(p=>p.cliNames?.includes(spec.argv[0].split('/').pop())) && cliHost.route(spec.argv)==='cli';
+			updateProc({pid,ppid:0,hostPpid:spec.hostPpid,name,argv:spec.argv,pgid:pid,sid:pid,exited:false,host:!cli&&!!program.host,displayClient:!cli&&!!program.display,runtime:cli?'js':program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm')});
 			output.set(pid,{tty,pipe,onOutput});
 			void rpc.call('spawnPage',[{...spec,fixedPid:pid},{tty:tty && {rows:tty.rows,cols:tty.cols},pipe:!!pipe,output:!!onOutput}]).then(actual=>{
 				if(actual===pid)return;

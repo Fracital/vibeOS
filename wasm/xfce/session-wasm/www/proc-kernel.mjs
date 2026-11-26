@@ -48,7 +48,7 @@
 // because a worker that sleeps in main () never runs its own event loop.
 // The page itself can hold endpoints as pid 0 (openpt (), pipe ()).
 import { E, SIG, KIND, Pipe, Pty } from './kernel-tty.mjs';
-import { KernelFs } from './kernel-fs.mjs';
+import { KernelFs, OP as FS } from './kernel-fs.mjs';
 import { ProcFs } from './kernel-proc.mjs';
 
 const FRAME_DATA = 1;
@@ -128,6 +128,7 @@ export class ProcKernel {
 		this.display = display;
 		this.workerUrl = workerUrl;
 		this.workerFactory = workerFactory;
+		this.setCliHost(null);
 		this.shellApi = shellApi;
 		this.pthreadUrl = pthreadUrl;
 		// url => Promise<WebAssembly.Module>: each wasm file is fetched and
@@ -242,6 +243,13 @@ export class ProcKernel {
 		return null;
 	}
 
+	// Only declared, enabled CLI names participate in routing. The full
+	// argv predicate is evaluated by the port registry, not by the kernel.
+	setCliHost(host) {
+		this.cliHost = host;
+		this.cliNames = new Set(host?.metadata?.flatMap(p=>p.cliNames || []) || []);
+	}
+
 	// returns the pid, or -errno. fds: [{ fd, id, flags }] endpoints the
 	// child gets at those numbers (spawn by a process: its inheritable
 	// kernel descriptors; spawn by the page: endpoints the page holds).
@@ -263,7 +271,11 @@ export class ProcKernel {
 		const program = this.programs[programKey];
 		// a host program is named by its command, not by the descriptor
 		const name = program.host ? commandPath.slice(commandPath.lastIndexOf('/') + 1) || programKey : programKey;
-		const runtime = program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm');
+		const args = argv && argv.length ? argv.map(String) : [name];
+		let cli = false;
+		try { cli = this.cliNames.has(args[0].split('/').pop()) && this.cliHost.route(args) === 'cli'; }
+		catch(error) { this.log('kernel: FAIL CLI route '+error.message);return -E.EIO; }
+		const runtime = cli ? 'js' : program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm');
 		const parent = ppid ? this.procs.get(ppid) : this.page;
 		let proc;
 		if(pid) {
@@ -282,7 +294,7 @@ export class ProcKernel {
 			});
 			this.procs.set(pid, proc);
 		}
-		proc.argv = argv && argv.length ? argv : [name];
+		proc.argv = args;
 		proc.path = commandPath;
 		proc.runtime = runtime;
 		proc.host = false;
@@ -323,7 +335,7 @@ export class ProcKernel {
 			const at = e.indexOf('=');
 			if(at > 0)env[e.slice(0, at)] = e.slice(at + 1);
 		});
-		if(program.entry)env.VIBEOS_PROGRAM = program.entry;
+		if(program.entry && !cli)env.VIBEOS_PROGRAM = program.entry;
 		this.event('spawn', { pid, ppid, name, argv: proc.argv, pgid: proc.pgid, sid: proc.sid, runtime });
 		this.log(`kernel: spawn ${name} pid ${pid} (parent ${ppid}) argv ${JSON.stringify(proc.argv)}`);
 		const onMessage = (msg)=>{
@@ -352,6 +364,7 @@ export class ProcKernel {
 			sigign: sigign.filter((s)=>s > 0),
 			pthreadUrl: this.pthreadUrl
 		};
+		if(cli)return this.spawnCli(proc,init);
 		if(program.host)return this.spawnHost(proc, init, commandPath);
 		// the readiness of each endpoint, ahead of everything else
 		wanted.forEach((id)=>this.sendState(this.endpoints.get(id), proc, true));
@@ -395,6 +408,152 @@ export class ProcKernel {
 		this.reap(proc, code, signal);
 		return true;
 	}
+
+	// CLI v1: descriptors and wait status belong to this process, not the
+	// controller. Reuse the same endpoint queue and FS request machinery.
+	spawnCli(proc, init) {
+		const {port1,port2}=new MessageChannel();
+		const fds=new Map(init.fds.map(d=>[d.fd,d]));
+		for(const fd of [0,1,2])if(!fds.has(fd))fds.set(fd,{fd,stdio:true,flags:fd===0?0:1});
+		const cli={port:port1,fds,pending:new Map(),last:0,lines:new Map(),closed:false};
+		proc.cli=cli;
+		const size=d=>{
+			const ep=this.endpoints.get(d.id);
+			return ep?.obj instanceof Pty ? {rows:ep.obj.winsize.rows,columns:ep.obj.winsize.cols} : undefined;
+		};
+		cli.sizes=()=>[...fds.values()].flatMap(d=>{const t=size(d);return t?[{fd:d.fd,...t}]:[];});
+		const reply=(id,value,bytes)=>{
+			if(proc.cli!==cli || cli.closed || !cli.pending.delete(id))return;
+			const copy=bytes?.length ? new Uint8Array(bytes) : undefined;
+			cli.port.postMessage({type:'reply',id,value,...(copy?{bytes:copy}:{})},copy?[copy.buffer]:[]);
+		};
+		cli.reply=reply;
+		const fail=error=>{
+			if(proc.cli!==cli || proc.exited)return;
+			this.log('kernel: FAIL CLI '+proc.name+'['+proc.pid+']: '+error.message);
+			this.reap(proc,127,0);
+		};
+		cli.writeOutput=(fd,bytes,final=false)=>{
+			const target=fd===1?proc.stdoutFd:proc.stderrFd;
+			if(target===-2)return;
+			const parent=this.procs.get(proc.ppid);
+			if(target>=0 && parent && !parent.exited) {
+				if(bytes.length)this.frame(parent,FRAME_DATA,target,0,bytes);
+				return;
+			}
+			let line=cli.lines.get(fd);
+			if(!line){line={decoder:new TextDecoder(),pending:''};cli.lines.set(fd,line);}
+			line.pending+=line.decoder.decode(bytes,{stream:!final});
+			const parts=line.pending.split('\n');
+			line.pending=parts.pop();
+			for(const text of parts)this.output(proc,fd,text);
+			if(final && line.pending){this.output(proc,fd,line.pending);line.pending='';}
+		};
+		const fsCall=async(d,op,max,bytes)=>{
+			const payload=new Uint8Array(4+(bytes?.length || 0));
+			if(bytes)payload.set(bytes,4);
+			const r=await (this.procfs.request(proc.pid,op,d.kh,max,payload) ?? this.fs.request(proc.pid,op,d.kh,max,payload));
+			return r;
+		};
+		const request=async m=>{
+			const id=m.id;
+			if(!Number.isSafeInteger(id)||id<=cli.last)throw Error('Invalid CLI request ID');
+			cli.last=id;
+			cli.pending.set(id,m);
+			if(m.op==='sigaction') {
+				const signal=m.signal,disp=['default','ignore','catch'].indexOf(m.disposition);
+				if(!Number.isInteger(signal)||signal<1||signal>64||disp<0||([9,19].includes(signal)&&disp!==0))return reply(id,-E.EINVAL);
+				proc.disp[signal]=disp;
+				return reply(id,0);
+			}
+			const d=fds.get(m.fd);
+			if(!d)return reply(id,-E.EBADF);
+			const ep=this.endpoints.get(d.id);
+			if(m.op==='close') {
+				fds.delete(m.fd);
+				for(const [token,pending] of cli.pending)if(token!==id && pending.fd===m.fd) {
+					this.cancel(proc,token);reply(token,-E.EINTR);
+				}
+				if(ep && ![...fds.values()].some(other=>other.id===d.id))this.release(proc,d.id);
+				if(d.kh!=null && ![...fds.values()].some(other=>other.kh===d.kh))await fsCall(d,FS.CLOSE,0);
+				if(d.stdio && m.fd!==0)cli.writeOutput(m.fd,new Uint8Array(),true);
+				return reply(id,0);
+			}
+			if(m.op==='ioctl') {
+				if(!ep)return reply(id,-E.ENOTTY);
+				if(!Number.isInteger(m.request)||!Number.isInteger(m.arg)||m.bytes!=null&&!(m.bytes instanceof Uint8Array))return reply(id,-E.EINVAL);
+				this.kcall(proc,{op:K.IOCTL,a:d.id,b:m.request,c:m.arg,bytes:m.bytes,token:id});
+				return;
+			}
+			const reading=m.op==='read',writing=m.op==='write';
+			if(!reading&&!writing)return reply(id,-E.ENOSYS);
+			if(reading && (d.flags&3)===1 || writing && (d.flags&3)===0)return reply(id,-E.EBADF);
+			if(reading&&(!Number.isSafeInteger(m.max)||m.max<0)||writing&&!(m.bytes instanceof Uint8Array))return reply(id,-E.EINVAL);
+			const n=reading?Math.min(m.max,maxChunk):Math.min(m.bytes.length,maxChunk);
+			if(n===0)return reply(id,0);
+			const bytes=writing?m.bytes.subarray(0,n):undefined;
+			if(ep) {
+				this.kcall(proc,{op:reading?K.READ:K.WRITE,a:d.id,b:n,c:m.nonblock||d.flags&O_NONBLOCK?1:0,bytes,token:id});
+				return;
+			}
+			if(d.kh!=null) {
+				const r=await fsCall(d,reading?FS.READ:FS.WRITE,reading?n:0,bytes);
+				return reply(id,r.value,reading&&r.value>0?r.bytes.subarray(8,8+r.value):undefined);
+			}
+			if(d.stdio) {
+				if(reading)return reply(id,0);
+				cli.writeOutput(m.fd,bytes);
+				return reply(id,n);
+			}
+			// Local immutable MEMFS descriptors can be read from the exact
+			// root image. Do not invent mutable local file contents.
+			if(d.path==='/dev/null')return reply(id,reading?0:n);
+			if(reading && d.path && this.rootfs) {
+				const entry=this.rootfs.index.files.find(f=>f[0]===d.path);
+				if(entry) {
+					const pos=Math.min(d.pos||0,entry[3]-entry[2]);
+					const value=Math.min(n,entry[3]-entry[2]-pos);
+					d.pos=pos+value;
+					return reply(id,value,new Uint8Array(this.rootfs.buffer,entry[2]+pos,value));
+				}
+			}
+			return reply(id,-E.ENOSYS);
+		};
+		port1.onmessage=({data:m})=>{
+			if(proc.exited || proc.cli!==cli || !m || typeof m!=='object')return;
+			if(m.type==='request')void request(m).catch(fail);
+			else if(m.type==='cancel' && cli.pending.has(m.id))this.cancel(proc,m.id);
+			else if(m.type==='exit') {
+				const code=Number.isInteger(m.code)&&m.code>=0&&m.code<=255&&m.signal===undefined;
+				const signal=Number.isInteger(m.signal)&&m.signal>0&&m.signal<=64&&m.code===undefined;
+				if(!code&&!signal)return fail(Error('Invalid CLI exit status'));
+				this.reap(proc,code?m.code:0,signal?m.signal:0);
+			}
+		};
+		port1.onmessageerror=()=>fail(Error('CLI message error'));
+		port1.start();
+		// A CLI process can have no WASM inbox. Only its invocation port
+		// receives replies and caught signals.
+		proc.queue=[];
+		const spec={version:1,pid:proc.pid,ppid:init.ppid,pgid:proc.pgid,sid:proc.sid,
+			argv:init.argv,cwd:init.cwd,env:init.env,fds:[...fds.values()].map(d=>{
+				const terminalSize=size(d);return {fd:d.fd,isatty:!!terminalSize,...(terminalSize?{terminalSize}:{})};
+			})};
+		try { Promise.resolve(this.cliHost.startCli(spec,port2)).catch(fail); }
+		catch(error) {port2.close();fail(error);}
+		return proc.pid;
+	}
+
+	closeCli(proc,signal=0) {
+		const cli=proc.cli;
+		if(!cli)return;
+		for(const fd of cli.lines.keys())cli.writeOutput(fd,new Uint8Array(),true);
+		for(const id of cli.pending.keys())cli.reply(id,-E.EINTR);
+		cli.port.postMessage(signal?{type:'abort',signal,reason:'Kernel signal '+signal}:{type:'reaped'});
+		cli.closed=true;cli.port.onmessage=null;cli.port.close();proc.cli=null;
+	}
+
+	waitForExit(pid) { return this.exited(pid); }
 
 	// ---- host processes ----
 
@@ -472,6 +631,11 @@ export class ProcKernel {
 	// advances head, the process's pump thread only tail
 	frame(proc, type, a, b, payload) {
 		if(proc == null || proc.exited || proc.page)return;
+		if(proc.cli) {
+			if(type===FRAME_REPLY)proc.cli.reply(a,b,payload);
+			else if(type===FRAME_SIGNAL)proc.cli.port.postMessage({type:'signal',signal:a,...(a===SIG.WINCH?{terminalSizes:proc.cli.sizes()}:{})});
+			return;
+		}
 		if(proc.host) {
 			this.hostFrame(proc, type, a, b, payload);
 			return;
@@ -1017,6 +1181,7 @@ export class ProcKernel {
 	// execve () of a running process: the same pid, a new program
 	execSelf(proc, image) {
 		const old = proc.worker;
+		this.closeCli(proc);
 		if(proc.retry)clearTimeout(proc.retry);
 		proc.inbox = null;
 		proc.queue = [];
@@ -1396,7 +1561,8 @@ export class ProcKernel {
 		if(proc.exited)return;
 		// Emscripten ends a process killed by a signal's default action with
 		// exit code 128 + signal; report that as the signal, as a kernel would
-		if(signal === 0 && proc.signaled && code === 128 + proc.signaled)signal = proc.signaled;
+		if(!proc.cli && signal === 0 && proc.signaled && code === 128 + proc.signaled)signal = proc.signaled;
+		this.closeCli(proc,signal);
 		proc.exited = true;
 		proc.status = signal ? signal & 0xff : (code & 0xff) << 8;
 		this.event('exit', { pid: proc.pid, name: proc.name, code, signal });
