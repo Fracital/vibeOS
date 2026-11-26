@@ -529,3 +529,97 @@ invocation traces, so dynamic text/font/constraint tuples cannot all
 be recovered read-only. Full trace collection from the WASM layout
 bridge in owner scenes is needed to close that coverage gap. No new
 browser runs or stage-5 TS draw comparisons were performed.
+
+### Stage 4 live Pango invocation corpus (2026-11-26)
+
+The live application corpus is now `ui-live-inputs.json` plus
+`ui-live-expected.json`. Every constraint in it comes from an actual bridge
+invocation (including -1, which is the real unconstrained request). The
+earlier `ui-inputs.json` and `ui-model-inputs.json` remain synthetic/source
+regression fixtures, not the authoritative live UI corpus. The extractor
+records the legacy probe mapping: 178 of 1,144 prior probe rows have a
+matching app/string in the live traces and are superseded by its recorded
+tuples; 966 have no observed matching app/string. These include source
+fragments, generated alternatives, other settings and unvisited states.
+They are not represented as recorded constraints. No widths are inferred
+or copied into the live corpus.
+
+Private stage composition: main 02d36131, owner app directories panel
+8fec6ef2, xfdesktop bfbb8eb4, notifyd 1404a698, mousepad 7df2e860,
+taskmanager 6c11b069. Existing image/menu dependency 171a7b2d applied only
+in the private stage. Raw adapter from terminal 6921d4d5, with native
+Pango bridge WASM SHA-256
+1a03cfd2f7e987d4cd26d48646a1bbaf1f13bafe3b0c1417a730aa6f50884d9b.
+The staged rootfs is not byte-identical to the frozen rootfs as a whole;
+all 29 files in the frozen font/config tree are byte-identical. Native
+oracle replay uses the frozen ref-aefc3ef rootfs directly.
+
+`trace-bridge.ts` is test-only instrumentation copied into the private
+stage by `stage-trace.sh`. It wraps the existing module and layout entry
+points, retaining original call order, map/handle lifetimes, raw markup,
+font options, both raw and pixel geometry results, DPR and draw target
+scale. The private browser runner captures the live port UI via trusted
+input. No owner worktrees or shared runtime are modified. The original
+four browser cells ran serially in C1, F1, C2, F2 order, each with fresh
+profile/private Xvfb and disjoint allowed HTTP/CDP ports.
+
+| Cell | Scene checks | Trace events | Pixel layout | Raw layout | Context | Width | Draw |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| C1 | 10/10 | 24038 | 8932 | 622 | 4 | 16 | 455 |
+| F1 | 10/10 | 23755 | 8722 | 622 | 4 | 16 | 462 |
+| C2 | 10/10 | 25214 | 9515 | 622 | 4 | 16 | 448 |
+| F2 | 10/10 | 23392 | 8473 | 656 | 4 | 16 | 489 |
+| Total | 40/40 | 96399 | 35642 | 2522 | 16 | 64 | 1854 |
+
+All 38,244 ordered layout/context/width results match TS exactly. All
+782 deduplicated tuples match raw, pixel, width and context metrics of
+the independent native Pango oracle; 398 app/string pairs, 198 new
+relative to the two earlier fixtures. There are 1,564 native BGRA target
+hashes for stage 5 (two DPRs per tuple). This is not a claim of browser
+RGBA parity or draw replay; recorded draw calls retain target parameters,
+not output pixel bytes. Firefox reported one guest write errno 29 in
+each cell, without failing any scene or Pango comparison.
+
+The new terminal symbol exposed a one-pixel ink extent discrepancy from
+the Latin-only LIGHT hinter. `afcjkSimple.ts` implements the one-stem
+CJK LIGHT fallback path, using the pinned upstream non-Hani script
+ranges, contour-derived segments, light stem shift, strong and weak
+interpolation. It is not a full CJK hinter. The direct native FreeType
+test exhausts applicable mapped glyphs in the five pinned faces at
+five sizes (105/105 outlines including advances, tags and flags).
+Existing 4,396 layout, 4,398 font-width and prior UI regression cases
+remain unchanged.
+
+Reproduction (from this branch; use the coordinator slot and an
+approved resource window for the private browser runs):
+
+```sh
+p=src/vgtk/tests/text-stack
+slot=/home/dev/.cache/vibeos-coord/slot
+stage="$PWD/.parity/ui-live-stage"
+traces="$PWD/.parity/ui-live-traces"
+$slot build "$p/stage-trace.sh" /home/dev/src/vibeos "$stage"
+for pair in 'chromium 1' 'firefox 1' 'chromium 2' 'firefox 2'; do
+  set -- $pair
+  $slot browser xvfb-run -a -s '-screen 0 1600x1000x24' \
+    node "$p/trace-live.mjs" "$stage" "$traces" "$1" "$2"
+done
+$slot build node "$p/trace-corpus.mjs" "$traces" "$p/ui-live-inputs.json"
+$slot build node "$p/ui-oracle.mjs" \
+  "$stage/dist/native/session/native-text-rasterizer.mjs" "$root" \
+  "$p/ui-live-inputs.json" "$p/ui-live-expected.json"
+$slot build node "$p/ui-replay.test.mjs" "$out/pango-compiled" "$root" \
+  "$p/ui-live-inputs.json" "$p/ui-live-expected.json"
+$slot build node "$p/trace-replay.test.mjs" "$out/pango-compiled" "$root" "$p/live-traces"
+$slot build node "$p/freetype-cjk-simple.test.mjs" \
+  "$out/ft-runtime/freetype.mjs" "$out/pango-compiled" "$root"
+```
+
+The compressed JSONL files in `live-traces/` retain every recorded call
+and are verified by SHA-256 and monotonically contiguous per-realm
+sequence numbers. The corresponding reports contain stage provenance and
+scene outcomes. Live corpus extraction from these checked-in files is
+deterministic. The captured states include default windows, typed
+terminal/editor inputs, menu scenes, expanded/collapsed Appfinder and
+notifyd settings tabs, not every possible application setting or future
+user input.

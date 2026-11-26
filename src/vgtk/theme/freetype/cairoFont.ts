@@ -5,6 +5,7 @@ import {ttLoadGlyph,ttLoadHintedGlyph,ttNominalScale,type FtOutline} from './ttg
 import {TTInterpreter} from './ttinterp.js';
 import {afLatinMetrics,afLoadLightGlyph,type AfLatinMetrics} from './aflatin.js';
 import {ftMulFix} from './ftcalc.js';
+import {afCjkSimpleLight} from './afcjkSimple.js';
 import {cairoSmoothMask,type CairoGlyphMask} from './cairoMask.js';
 
 export interface CairoFtOptions {
@@ -32,7 +33,7 @@ export class CairoFtFont {
   }
  }
  outline(glyph:number):FtOutline{
-  const o=this.light?afLoadLightGlyph(this.face,glyph,this.light):this.vm?ttLoadHintedGlyph(this.face,glyph,this.vm):ttLoadGlyph(this.face,glyph,this.scale);
+  const o=this.light?(afCjkSimpleLight(this.face,glyph,this.size26)??afLoadLightGlyph(this.face,glyph,this.light)):this.vm?ttLoadHintedGlyph(this.face,glyph,this.vm):ttLoadGlyph(this.face,glyph,this.scale);
   if(this.options.syntheticOblique)for(const p of o.points)p.x+=ftMulFix(p.y,13107);
   return o;
  }

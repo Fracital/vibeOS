@@ -26,6 +26,21 @@ export class TrueTypeCmap {
 		this.table = best;
 		this.format = bestFormat;
 	}
+	/** Enumerate the selected Unicode cmap, not alternate encodings. */
+	*entries():IterableIterator<[number,number]> {
+		const t=this.table;
+		if(this.format===12){
+			for(let i=0;i<t.u32(12);i++){
+				const p=16+i*12,start=t.u32(p),end=t.u32(p+4);
+				for(let cp=start;cp<=end;cp++){const id=this.charIndex(cp);if(id)yield [cp,id];}
+			}
+		}else{
+			const count=t.u16(2)>>>1,ends=14,starts=ends+2*count+2;
+			for(let i=0;i<count;i++)for(let cp=t.u16(starts+2*i);cp<=t.u16(ends+2*i);cp++){
+				const id=this.charIndex(cp);if(id)yield [cp,id];
+			}
+		}
+	}
 	charIndex(code: number): number {
 		if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return 0;
 		const t = this.table;

@@ -34,6 +34,10 @@ try{
    const ok=call('vgtk_text_layout_units',args,types),raw=ok?read(10):null;
    const pixel=call('vgtk_text_layout',args,types)?read(10):null;
    assert.equal(!!raw,!!pixel);
+   if(input.observed){
+    if('raw' in input.observed)assert.deepEqual(raw,input.observed.raw,'live native raw '+input.id);
+    if('pixel' in input.observed)assert.deepEqual(pixel,input.observed.pixel,'live native pixel '+input.id);
+   }
    const hashes=[];
    if(raw)for(const scale of [1,2]){
     const t=targetFor({scale,backdrop:0}),addr=m._malloc(t.pixels.length);assert(addr);
