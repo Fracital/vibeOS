@@ -8,8 +8,24 @@ export class GtkContainer extends GtkWidget {
 
 	constructor(properties: WidgetProperties = {}, node = 'container', tag = 'div') {
 		super({'border-width':0,...properties}, node, tag);
+		// These containers opt into gtk_container_class_handle_border_width.
+		// Specialized gadgets (dialog, toolitem, etc.) retain their own handler.
+		if(['container','box','grid'].includes(node))this.applyContainerBorderWidth();
 	}
 
+	private applyContainerBorderWidth():void{
+		const width=this.getBorderWidth();
+		if(width||this.element.dataset.vgtkContainerBorder!==undefined){
+			this.element.dataset.vgtkContainerBorder='';
+			this.element.style.padding=width+'px';
+		}
+	}
+	protected override propertyChanged(name:string,value:unknown):void{
+		super.propertyChanged(name,value);
+		if(name==='border-width'&&['g-container','g-box','g-grid'].some(c=>this.element.classList.contains(c))){
+			this.applyContainerBorderWidth();this.queueResize();
+		}
+	}
 	setBorderWidth(value:number):void{this.setProperty('border-width',Math.max(0,Math.trunc(value)||0));}
 	getBorderWidth():number{return Math.max(0,Math.trunc(this.getProperty<number>('border-width'))||0);}
 	protected childHost(): HTMLElement { return this.element; }

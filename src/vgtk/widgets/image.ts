@@ -5,6 +5,7 @@ import type { WidgetProperties } from './widget';
 export class GtkImage extends GtkWidget {
 	readonly image: HTMLImageElement;
 	private source='';
+	private intrinsicCssSize?:string;
 	private sourceSize?:{width:number;height:number};
 	private readonly allocationObserver:ResizeObserver;
 	constructor(properties: WidgetProperties = {}) {
@@ -61,8 +62,15 @@ export class GtkImage extends GtkWidget {
 			this.source=source;this.sourceSize=undefined;this.image.removeAttribute('srcset');
 			if(source)this.image.src=source;else this.image.removeAttribute('src');
 		}
-		this.image.style.width = size > 0 ? size + 'px' : '';
-		this.image.style.height = size > 0 ? size + 'px' : '';
+		const intrinsic=size>0?size+'px':'';
+		// Only replace our own intrinsic defaults. A parent's allocated
+		// dimensions (including BOTH_HORIZ height:auto) survive async src.
+		if(intrinsic!==this.intrinsicCssSize){
+			for(const axis of ['width','height'] as const){
+				if(this.intrinsicCssSize===undefined||this.image.style[axis]===this.intrinsicCssSize)this.image.style[axis]=intrinsic;
+			}
+			this.intrinsicCssSize=intrinsic;
+		}
 		this.updateDensity();this.place();
 		this.image.dataset.iconName = this.getProperty<string>('icon-name');
 	}

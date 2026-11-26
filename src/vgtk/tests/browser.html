@@ -81,6 +81,24 @@ try {
 	scrollbar.destroy();another.setValue(75);assert(another.getValue()===75,'GtkScrollbar does not dispose supplied adjustment');
 	adjustment.dispose();another.dispose();scrollbarTheme.remove();
 	}
+	{
+	const host=document.createElement('div');Object.assign(host.style,{width:'360px',height:'200px',font:'13px/17px sans-serif'});root.append(host);
+	const borderBox=new GtkBox({orientation:'vertical',spacing:8,'border-width':12,visible:true});Object.assign(borderBox.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});host.append(borderBox.element);
+	const entry=new GtkEntry({visible:true});entry.element.style.height='34px';entry.element.style.boxSizing='border-box';
+	const button=new GtkButton({visible:true,label:'Click me'});button.element.style.height='34px';button.element.style.boxSizing='border-box';
+	borderBox.packStart(entry,false,false);borderBox.packStart(button,false,false);
+	const panel=new GtkBox({visible:true,orientation:'horizontal','height-request':26});borderBox.packStart(panel,false,false);
+	const label=new GtkLabel({visible:true,label:'Label',valign:'center'});panel.packStart(label,false,false);
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+	const origin=host.getBoundingClientRect(),r1=entry.element.getBoundingClientRect(),r2=button.element.getBoundingClientRect(),p=panel.element.getBoundingClientRect(),l=label.element.getBoundingClientRect();
+	assert(r1.left-origin.left===12&&r1.top-origin.top===12&&r1.width===336&&r2.left-origin.left===12&&r2.width===336,'GtkContainer 12px border and pack false false cross FILL: '+[r1.left-origin.left,r1.top-origin.top,r1.width,r2.left-origin.left,r2.width]);
+	assert(l.top-p.top===4&&l.height===17,'GtkBox centered cross-axis allocation floors 4.5 to 4: '+[l.top-p.top,l.height]);
+	label.setProperty('valign','fill');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	assert(label.element.getBoundingClientRect().height===26&&label.element.firstElementChild.getBoundingClientRect().top-label.element.getBoundingClientRect().top===4,'GtkLabel content centers with integer floor inside FILL allocation');
+	borderBox.setBorderWidth(6);assert(entry.element.getBoundingClientRect().width===348,'GtkContainer dynamic border width');
+	const grid=new GtkGrid({visible:true,'border-width':12});host.append(grid.element);const item=new GtkLabel({visible:true,label:'grid'});grid.attach(item,0,0);assert(item.element.getBoundingClientRect().left-grid.element.getBoundingClientRect().left===12,'GtkGrid container border applies to children');
+	grid.destroy();borderBox.destroy();host.remove();
+	}
 	const box = new GtkBox({ orientation: 'vertical', spacing: 4 });
 	root.append(box.element);
 	const label = new GtkLabel({ label: 'example', visible: true });
@@ -695,6 +713,13 @@ try {
 	assert(rect(probeButtons[0]).width===43&&rect(alignment).width===346&&rect(alignmentChild).width===239,'BOTH_HORIZ 400px toolbar matches traced GTK requisitions '+[rect(probeButtons[0]).width,rect(alignment).width,rect(alignmentChild).width]);
 	const frozenIcon=probeIcons[0].element.getBoundingClientRect(),frozenButtonRect=frozenButton.getBoundingClientRect();
 	assert(probeIcons[0].element.parentElement.classList.contains('g-box')&&frozenIcon.width===16&&frozenIcon.height===27&&frozenIcon.left-frozenButtonRect.left===13,'BOTH_HORIZ icon uses GTK box and centered 16x27 allocation');
+	const sourceReplacement=document.createElement('canvas');sourceReplacement.width=16;sourceReplacement.height=16;
+	sourceReplacement.getContext('2d').fillRect(0,0,16,16);
+	probeIcons[0].setFromFile(sourceReplacement.toDataURL());
+	await probeIcons[0].image.decode();
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(rect(probeIcons[0]).width===16&&rect(probeIcons[0]).height===27&&probeIcons[0].image.style.objectPosition==='0px 5px','BOTH_HORIZ async GtkImage source preserves 16x27 allocation');
+
 	alignmentChild.setText('long value that must not affect the entry request');assert(alignmentChild.getPreferredWidth().natural===168,'entry requisition independent of text');
 	alignmentChild.setSizeRequest(200,-1);assert(alignmentChild.getPreferredWidth().natural===200,'entry explicit outer minimum request');
 	alignmentToolbar.destroy();toolbarStyle.remove();

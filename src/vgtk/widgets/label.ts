@@ -1,6 +1,7 @@
 // GTK gtk/gtklabel.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // Plain labels use guest Pango; interactive markup remains parsed DOM text.
 import { GtkWidget } from './widget';
+import {IntegerAlignment} from './integerAlignment';
 import type { WidgetProperties } from './widget';
 import {paintPangoText,clearPangoText} from '../theme/paintText';
 import {fontDescriptionStyle} from '../theme/fontDescription';
@@ -67,6 +68,7 @@ export function pangoMarkup(markup: string, document: Document, activateLink?: (
 
 export class GtkLabel extends GtkWidget {
 	private readonly content: HTMLSpanElement;
+	private readonly integerAlignment:IntegerAlignment;
 
 	constructor(properties: WidgetProperties = {}) {
 		super({ label: '', 'use-markup': false, wrap: false, ellipsize: 'none', xalign: 0.5, yalign: 0.5, angle: 0, ...properties }, 'label', 'span');
@@ -75,6 +77,7 @@ export class GtkLabel extends GtkWidget {
 		this.content = document.createElement('span');
 		installRoundedLabelPaint(this.element.ownerDocument);
 		this.element.append(this.content);
+		this.integerAlignment=new IntegerAlignment(this.element);
 		this.render();
 	}
 	private render(): void {
@@ -104,6 +107,7 @@ export class GtkLabel extends GtkWidget {
 		const align = (value: number) => value <= 0 ? 'flex-start' : value >= 1 ? 'flex-end' : 'center';
 		this.element.style.justifyContent = align(this.getProperty<number>('xalign'));
 		this.element.style.alignItems = align(this.getProperty<number>('yalign'));
+		this.integerAlignment.set(this.content,this.getProperty<number>('xalign')===0.5,this.getProperty<number>('yalign')===0.5);
 		const markup=this.getProperty<boolean>('use-markup');
 		if(!this.content.querySelector('a')&&!this.getProperty('selectable')&&!this.getProperty('angle')&&chars<0&&maxChars<0){
 			const modes:Record<string,number>={none:0,start:1,middle:2,end:3};
@@ -120,6 +124,7 @@ export class GtkLabel extends GtkWidget {
 		if(name==='height-request')this.updateEmptyAllocation();
 		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description','max-width-chars','width-chars','justify','selectable'].includes(name)) this.render();
 	}
+	override dispose():void{this.integerAlignment.dispose();super.dispose();}
 	setText(text: string): void {
 		this.freezeNotify();
 		this.setProperty('use-markup', false);
