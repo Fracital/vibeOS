@@ -93,3 +93,15 @@ interactive/option parity (expert commands, readline, full help and menu
 formatting, extended partitions, conversion, signature wiping and complete
 allocation behavior are not ported). This checkpoint has not been rebuilt
 or browser-smoked; the recorded comparison candidate is still 677d35d.
+
+### sfdisk default allocation checkpoint
+
+Source-derived alignment and free-range paths from libfdisk/src/alignment.c,
+gpt.c and dos.c now accept common comma-separated scripts and named fields
+with omitted start/size, binary K/M/G suffixes and size=+. GPT chooses its
+largest free range, DOS searches in sector order for a suitable range.
+Ten native sfdisk geometry/type comparisons across GPT and DOS match on
+32 MiB disposable images (random UUIDs deliberately excluded). Strict
+TypeScript and 23/23 regression tests pass. Relative resize/reposition,
+nonstandard geometry, other size syntaxes and extended/logical writes still
+need upstream paths. Not in the held17 browser build at 1f6c84d.

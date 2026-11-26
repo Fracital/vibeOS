@@ -5,6 +5,7 @@ import type { BlockInfo } from '../blockRegistry';
 import type { PartitionTable, ProbedPartition } from '../libblkid/partitions/types';
 import type { WritePartitionTable } from '../partitionWrite';
 import { fsError } from '../../../dom/guestFs';
+import { parseSize } from '../commandTypes';
 
 export const partitionName = (device: string, number: number): string => device + (/\d$/.test(device) ? 'p' : '') + number;
 export const diskId = (table: PartitionTable): string => table.type === 'dos' ? '0x'+(table.id??'00000000') : (table.id??'').toUpperCase();
@@ -68,8 +69,35 @@ const number=(s:string):number=>{
 	if(!/^\d+$/.test(s)||!Number.isSafeInteger(Number(s)))throw fsError('EINVAL','script sector count',s);
 	return Number(s);
 };
-// Strict subset of the upstream named-fields parser. Reject unsupported
-// implicit allocation, size suffixes and field combinations before writing.
+// libfdisk/src/alignment.c, fdisk_align_lba_in_range; zero alignment offset
+// and 1 MiB grain for session image devices.
+const alignInRange=(lba:number,start:number,stop:number,grain:number):number=>{
+ if(start+grain<=stop){start=Math.ceil(start/grain)*grain;stop=Math.floor(stop/grain)*grain;}
+ if(start+grain>stop)return lba;
+ return Math.max(start,Math.min(stop,Math.floor((lba+grain/2)/grain)*grain));
+};
+// gpt.c find_first_available/find_last_free/find_first_in_largest and
+// dos.c find_first_free_sector_in_range. GPT chooses largest free space;
+// DOS tries free regions in order and skips those too small for a size.
+const freeRanges=(parts:readonly ProbedPartition[],sector:number,first:number,last:number):[number,number][]=>{
+ const ranges:[number,number][]=[];
+ let cursor=first;
+ for(const part of [...parts].sort((a,b)=>a.offset-b.offset)){
+  const start=part.offset/sector,end=start+part.size/sector-1;
+  if(cursor<start)ranges.push([cursor,start-1]);
+  cursor=Math.max(cursor,end+1);
+ }
+ if(cursor<=last)ranges.push([cursor,last]);
+ return ranges;
+};
+const isDefault=(value:string|undefined)=>value===undefined||value===''||value==='-';
+const parseSectorValue=(value:string,sector:number):{count:number;explicit:boolean}=>{
+ if(/^\d+$/.test(value))return {count:number(value),explicit:true};
+ if(!/^\d+[KMGTPE](?:i?B)?$/i.test(value))throw fsError('ENOSYS','relative or unsupported size',value);
+ return {count:Math.floor(parseSize(value)/sector),explicit:false};
+};
+// Named and comma-separated script fields. Relative resize/reposition,
+// nonstandard geometry and extended partition writes remain unsupported.
 export function read_script(device:BlockInfo,input:string,previous?:PartitionTable|null):WritePartitionTable {
 	const headers=new Map<string,string>(), lines:string[]=[];
 	for(const raw of input.split(/\r?\n/)){
@@ -93,8 +121,9 @@ export function read_script(device:BlockInfo,input:string,previous?:PartitionTab
 		throw fsError('ENOSYS','script header',key);
 	}
 	const parts:ProbedPartition[]=[];
+	let dosFirst=Math.min(aligned,total-1);
 	for(let line of lines){
-		let partNumber=parts.length+1;
+		let partNumber=1;while(parts.some(p=>p.number===partNumber))partNumber++;
 		const prefix=/^([^=,]+):\s*(.*)$/.exec(line);
 		if(prefix){
 			const explicit=/^(?:.*[^0-9])?(\d+)$/.exec(prefix[1].trim());
@@ -102,6 +131,13 @@ export function read_script(device:BlockInfo,input:string,previous?:PartitionTab
 			partNumber=number(explicit[1]);line=prefix[2];
 		}
 		const values=new Map<string,string>();
+		if(!line.includes('=') && !line.startsWith('bootable')){
+			const fields=line.split(/[,;]/).map(x=>x.trim());
+			if(fields.length>4)throw fsError('ENOSYS','unnamed script fields',line);
+			for(const [i,key] of ['start','size','type'].entries())if(fields[i]!==undefined&&!isDefault(fields[i]))values.set(key,fields[i]);
+			if(fields[3]==='*'||fields[3]==='+')values.set('bootable','');
+			else if(!isDefault(fields[3]))throw fsError('EINVAL','bootable script field',fields[3]);
+		}else{
 		const tokens=line.match(/(?:[^,"\\]|"(?:\\.|[^"\\])*"|\\.)+/g)??[];
 		for(const raw of tokens){
 			const field=raw.trim(), equal=field.indexOf('=');
@@ -111,10 +147,41 @@ export function read_script(device:BlockInfo,input:string,previous?:PartitionTab
 			if(values.has(key)||!['start','size','type','uuid','name','bootable'].includes(key))throw fsError('ENOSYS','script field',key);
 			values.set(key,value);
 		}
-		if(!values.has('start')||!values.has('size'))throw fsError('ENOSYS','implicit partition allocation',device.path);
+		}
 		if(type==='dos'&&(values.has('uuid')||values.has('name')))throw fsError('EINVAL','DOS partition metadata',device.path);
 		if(type==='gpt'&&values.has('bootable'))throw fsError('ENOSYS','GPT bootable attribute',device.path);
-		const offset=number(values.get('start')!)*sector,size=number(values.get('size')!)*sector;
+		const startText=values.get('start'),sizeText=values.get('size');
+		const requestedStart=isDefault(startText)?undefined:parseSectorValue(startText!,sector).count;
+		const requestedSize=isDefault(sizeText)||sizeText==='+'?undefined:parseSectorValue(sizeText!,sector);
+		if(requestedSize&&requestedSize.count<=0)throw fsError('EINVAL','partition size',device.path);
+		if(type==='dos'&&requestedStart!==undefined&&requestedStart>=1&&requestedStart<dosFirst)dosFirst=1;
+		const low=type==='gpt'?first:dosFirst,high=type==='gpt'?last:Math.min(total-1,0xffffffff);
+		let ranges=freeRanges(parts,sector,low,high);
+		if(type==='gpt'&&requestedStart===undefined)ranges=ranges.sort((a,b)=>(b[1]-b[0])-(a[1]-a[0]));
+		let start:number|undefined,stop:number|undefined;
+		for(const [lo,hi] of ranges){
+			if(requestedStart!==undefined&&(requestedStart<lo||requestedStart>hi))continue;
+			if(type==='gpt'&&requestedStart===undefined&&hi-lo+1<aligned)break;
+			const candidate=requestedStart??alignInRange(lo,lo,hi,aligned);
+			if(requestedSize&&requestedSize.count>hi-candidate+1){if(type==='gpt'||requestedStart!==undefined)break;continue;}
+			start=candidate;stop=hi;break;
+		}
+		if(start===undefined||stop===undefined)throw fsError('ENOSPC','partition geometry',device.path);
+		let end=stop;
+		if(!requestedSize&&type==='gpt'&&stop===last)end=alignInRange(stop,start,stop,aligned)-1;
+		else if(requestedSize){
+			end=start+requestedSize.count-1;
+			if(!requestedSize.explicit){
+				if(type==='gpt'&&end-start>aligned)end=alignInRange(end,start,stop===last?alignInRange(stop,start,stop,aligned)-1:stop,aligned)-1;
+				if(type==='dos'){
+					const rawEnd=start+requestedSize.count;
+					if(rawEnd<stop&&rawEnd-start>=aligned)end=alignInRange(rawEnd,start,stop,aligned)-1;
+					else if(rawEnd<stop)end=rawEnd;
+				}
+			}
+		}
+		if(end<start||end>stop)throw fsError('EINVAL','partition geometry',device.path);
+		const offset=start*sector,size=(end-start+1)*sector;
 		if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size))throw fsError('EINVAL','partition geometry',device.path);
 		parts.push({number:partNumber,offset,size,type:parsePartType(type,values.get('type')??'linux'),uuid:type==='gpt'?(values.get('uuid')??crypto.randomUUID()):undefined,name:values.get('name'),flags:values.has('bootable')?128n:0n});
 	}

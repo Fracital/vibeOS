@@ -137,3 +137,26 @@ test('fdisk interactive deletion and explicit write, quit and EOF preserve disk'
   assert.throws(()=>registry.get('/dev/loop0p2'));
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('sfdisk implicit and comma-separated allocations match native GPT and DOS geometry',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'vibeos-sfdisk-default-'));
+ try{
+  for(const label of ['gpt','dos'])for(const lines of [
+   'size=2M\nsize=3M\nsize=+\n',
+   ',2M,L\n,3M,S\n,\n',
+   'start=4096,size=3000\nsize=2M\nsize=+\n',
+   'start=2M,size=2500K\nsize=4M\n',
+   'start=2048,size=1M\nstart=8192,size=1M\nsize=1M\n',
+  ]){
+   const file=path.join(root,'disk.img'),fd=await fs.open(file,'w');await fd.truncate(size);await fd.close();
+   const input='label: '+label+'\n'+lines;
+   execFileSync('/usr/sbin/sfdisk',['--quiet','--no-reread','--no-tell-kernel',file],{input});
+   const expected=JSON.parse(native('sfdisk',['--json',file])).partitiontable;
+   const bytes=new Uint8Array(size),registry=new BlockRegistry();registry.attachLoop(backing(bytes));
+   const result=await runSfdisk(registry,['-q','/dev/loop0'],async()=>input);
+   assert.equal(result.status,0,label+' '+lines+' '+result.stderr);
+   const actual=JSON.parse((await runSfdisk(registry,['--json','/dev/loop0'],async()=>'' )).stdout).partitiontable;
+   const geometry=table=>table.partitions.map(({start,size,type,bootable})=>({start,size,type,bootable}));
+   assert.deepEqual(geometry(actual),geometry(expected),label+' '+lines);
+  }
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
