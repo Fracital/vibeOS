@@ -295,3 +295,10 @@ in this settings matrix.
 Owner a8f0c93b uses real GtkListBox placeholders, separate loading row
 and GtkToolButtons (GTK 3 default BOTH_HORIZ). Chromium 1x isolated
 fixture passes 36/36 checks. No local allocation patch.
+
+Owner follow-up a8f0c93b, site de40047eee2379eb: C1 candidate-only
+strict capture against the saved matching frozen reference crops.
+General 49379, Appearance 89645 unchanged; Applications 25085 (was
+28883), Log 37261 (was 45397). Client unchanged (147,84) 730x600.
+Fixture 36/36. Evidence .parity/notifyd-a8e483fe-owner-c1/comparison.json.
+This is not a new full matrix until C2/F1/F2 are measured.
