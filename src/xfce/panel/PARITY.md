@@ -124,3 +124,70 @@ WASM restart fix 3c4810e on port-panel-defaults: Chromium baseline
 new panel PID and both correct geometry. Firefox post 0/143. The warm-menu
 installation smoke passed before and after e79ae63, so the monitor patch
 is not yet causally verified against the intermittent cold-install bug.
+
+## Scoped theme, guest environment and settled requisitions (2026-11-26)
+
+Owner code through e8f4805d is byte-identical in src/xfce/panel to the
+verified private candidate claude/port-panel-candidate-current at 0141a9b4
+(before this evidence-only documentation). The candidate starts from
+9388e75, includes vgtk scoped theme and widget fixes through 58cdc75,
+kernel c41f9a9, dock focus fix 43b3b24 (cherry-pick 9b1590d5), and real
+session action adapters fb57e8c and 8d827b2. Native session remains off.
+The strict TypeScript and panel unit suite passed 53/53 in that tree.
+
+The test-only self-environment oracle used an instrumented private copy
+of aefc3ef (WASM panel process preRun) and 8495079d (panel worker context).
+Eight compared variables match exactly: GTK_PATH, LANG, XDG_CACHE_HOME,
+XDG_CONFIG_DIRS, XDG_CONFIG_HOME, XDG_CURRENT_DESKTOP, XDG_DATA_DIRS and
+XDG_DATA_HOME. The guest's GTK_MODULES=xfsettingsd-gtk-settings-sync is
+specific to its GTK C implementation; the native panel consumes scoped
+settings. The reference itself was not modified. No guest /proc access
+or permission bypass was used. Diagnostic hooks were removed from the
+candidate and the instrumented reference copy was deleted. Evidence:
+.parity/panel-current/env-compare.json and .parity/panel-env-reference.
+
+The final capture paired native and frozen sessions in headed private
+Xvfb, same minute, pointer at (640,400). All PNG dimensions were asserted:
+1280x800 at 1x, 2560x1600 at 2x. No masking, shifts or pixel substitutions.
+Both panel rectangles match in 4/4 cells (top 0,0,1280,27; bottom
+487,751,306,49, logical pixels). Counts are unmasked exact RGBA, candidate
+claude/port-panel-candidate-current 0141a9b4 vs immutable aefc3ef:
+
+| Case | Top different / total | Bottom different / total | Clock region different / total |
+| --- | ---: | ---: | ---: |
+| Chromium 1x | 1532 / 34560 | 2789 / 14994 | 0 / 2376 |
+| Chromium 2x | 4659 / 138240 | 8738 / 59976 | 0 / 9504 |
+| Firefox 1x | 1605 / 34560 | 5921 / 14994 | 0 / 2376 |
+| Firefox 2x | 3914 / 138240 | 15324 / 59976 | 0 / 9504 |
+
+Clock glyph rows match y3..10 and y14..21 at 1x, doubled physical rows
+at 2x. The whole clock region is exact in 4/4 cells. The fix uses guest
+local timezone, GTK font descriptions, constrained homogeneous rows and
+realized-content resize notifications; no guessed clock coordinates.
+The separator requisition is independent of its canvas backing size.
+An earlier canvas regression (5e2ea7b3, 482px dock) was corrected by
+17c50437. Evidence for final counts: .parity/panel-requisition/rgba.json,
+paired PNGs, capture JSONs and region diagnostic images.
+
+Full pixel parity is not achieved. Remaining diagnosed dependencies:
+
+- Shared GtkImage: the selected guest icon assets are scaled by the
+  browser instead of GDK's fixed-point pixops; source size, target size
+  and browser-specific discrepancies are recorded in the capture JSONs.
+  Both dock side borders are exact, each line separator has only four
+  endpoint pixels differing by one color-channel step, and nearly all
+  remaining dock differences are in the six icon cells. Integrate the
+  shared GDK scaling/compositing implementation rather than substituting
+  panel-specific bitmaps. Relayed to port-vgtk through lil xan.
+- Shared GtkLabel/GtkBox integer alignment: in Chromium 1x the Applications
+  and actions title glyphs differ by one vertical pixel; diagnostic
+  comparison with the candidate displaced by one pixel gives zero
+  differences in those glyph regions. Real scoring remains unshifted.
+  Relayed to port-vgtk through lil xan.
+- Workspace naming: real WM supplies Workspace 1 while frozen supplies
+  Workspace 0. Do not rename it inside the pager. Relayed to xfwm-parity.
+- Cairo endpoint coverage/rounding: source-derived separator rectangles
+  match except four pixels per line, a one-step RGB difference on
+  antialiased caps; this needs the shared Cairo raster path.
+
+No activation of native-panel by default and no push.
