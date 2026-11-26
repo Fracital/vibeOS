@@ -278,3 +278,19 @@ No application-name or 15px WM offset is correct. Notifyd source is
 not yet in this integration base. Owner correction: preserve the
 Glade position 'center-on-parent' in the port descriptor and test
 expectation. Relayed to lil xan for port-notifyd.
+
+## Follow-up: Firefox 1x terminal resize oracle
+
+Fresh headed Firefox 1x, unmodified frozen site, normal Applications
+menu launch, viewport 1280x850, same ten trusted moves used by
+port-terminal (96px right, 68px down). Initial client 813x483, final
+903x540, frame 903x570 at (234,169). This matches C1/C2/F2 and the
+current native WM. The older F1 capture 883x521 is not a stable
+size rule. Trace shows asynchronous intermediate GTK configure
+echoes: raw pointer requested frame 909x581, echo 893x570 before
+pointerup, later final 903x570. No Firefox-specific grid adjustment.
+Evidence .parity/wm-followup/terminal-frozen-trace.json. Added
+reproducible geometry assertions to the reference trace smoke.
+Port-terminal should recapture the full lifecycle F1 oracle with
+the same trusted input and settled configure. No RGBA equivalence
+claim from this geometry-only trace.

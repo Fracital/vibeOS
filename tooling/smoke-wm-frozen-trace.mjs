@@ -46,6 +46,15 @@ try{
   await firefox.move(x,y);await firefox.press();for(let i=1;i<=10;i++)await firefox.move(x+96*i/10,y+68*i/10);await firefox.release();
   const resized=await settled('Terminal');
   const result={engine,initial,resized,drag:await page.eval('dragTrace'),trace:await page.eval(`${framePage}.wmTrace`)};
+  assert.deepEqual(initial.frame,{x:234,y:169,width:813,height:513});
+  assert.deepEqual(initial.client,{x:234,y:199,width:813,height:483});
+  assert.deepEqual(resized.frame,{x:234,y:169,width:903,height:570});
+  assert.deepEqual(resized.client,{x:234,y:199,width:903,height:540});
+  const press=result.drag.find(row=>row.n==='pointerdown');
+  const release=result.drag.find(row=>row.n==='pointerup');
+  assert.ok(press&&release);
+  assert.deepEqual([release.x-press.x,release.y-press.y],[96,68]);
+  assert.ok(press.target.includes('vo-resize-bottom-right'));
   writeFileSync(out+'/terminal-frozen-trace.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));
  }
 }finally{if(firefox)await firefox.stop();if(browser){await page?.close();await browser.close()}}
