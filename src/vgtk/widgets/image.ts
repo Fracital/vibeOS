@@ -9,6 +9,9 @@ export class GtkImage extends GtkWidget {
 		this.image = this.element as HTMLImageElement;
 		this.image.alt = '';
 		this.image.draggable = false;
+		this.image.style.objectFit='contain';
+		this.image.style.alignSelf='center';
+		this.image.style.flexShrink='0';
 		this.update();
 	}
 	private update(): void {
@@ -18,6 +21,7 @@ export class GtkImage extends GtkWidget {
 		else this.image.removeAttribute('src');
 		this.image.style.width = size > 0 ? size + 'px' : '';
 		this.image.style.height = size > 0 ? size + 'px' : '';
+		this.image.style.objectFit = size > 0 ? 'contain' : 'scale-down';
 		this.image.dataset.iconName = this.getProperty<string>('icon-name');
 	}
 	protected override propertyChanged(name: string, value: unknown): void {

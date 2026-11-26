@@ -1,7 +1,7 @@
 import type { DisplayInfo, MonitorInfo } from '../display';
-import type { WindowList, WindowInfo, WindowEvent, WorkspaceInfo } from './types';
+import type { WindowList, WindowInfo, WindowEvent, WorkspaceInfo, WindowState, WindowStateEvent, WindowStateProvider } from './types';
 import type { NativeRpc } from './rpc';
-export interface WmSnapshot {windows:WindowInfo[];workspaces:WorkspaceInfo[];workspace:number;showingDesktop:boolean;monitors:MonitorInfo[];activeMonitor?:string}
+export interface WmSnapshot {windows:WindowInfo[];workspaces:WorkspaceInfo[];workspace:number;showingDesktop:boolean;monitors:MonitorInfo[];activeMonitor?:string;windowStates?:readonly WindowState[]}
 export function createWmClient(rpc:NativeRpc,snapshot:WmSnapshot){
 	let state=structuredClone(snapshot);
 	const windowListeners=new Set<(event:WindowEvent)=>void>(),displayListeners=new Set<(monitors:MonitorInfo[])=>void>();
@@ -19,6 +19,18 @@ export function createWmClient(rpc:NativeRpc,snapshot:WmSnapshot){
 		state.monitors=monitors;state.activeMonitor=active;
 		for(const listener of [...displayListeners])listener(structuredClone(monitors));
 	});
+	const stateListeners=new Set<(event:WindowStateEvent)=>void>();
+	const states=state.windowStates===undefined?undefined:new Map(state.windowStates.map(value=>[value.id,value]));
+	const offState=rpc.on('wm.state',(event:WindowStateEvent)=>{
+		if(!states)return;
+		if(event.type==='removed')states.delete(event.id);else states.set(event.state.id,structuredClone(event.state));
+		for(const listener of [...stateListeners])listener(structuredClone(event));
+	});
+	const windowState:WindowStateProvider|undefined=states?{
+		get:id=>structuredClone(states.get(id)),
+		list:()=>structuredClone([...states.values()]),
+		subscribe(callback){stateListeners.add(callback);return()=>stateListeners.delete(callback);}
+	}:undefined;
 	const action=(method:string)=>(...args:unknown[])=>rpc.call<void>('wm.action',[method,...args]);
 	const windows:WindowList={
 		list:()=>structuredClone(state.windows),subscribe(callback){windowListeners.add(callback);return()=>windowListeners.delete(callback);},
@@ -28,5 +40,5 @@ export function createWmClient(rpc:NativeRpc,snapshot:WmSnapshot){
 		getWorkspace:()=>state.workspace,listWorkspaces:()=>structuredClone(state.workspaces),getShowingDesktop:()=>state.showingDesktop,
 	};
 	const display:DisplayInfo={monitors:()=>structuredClone(state.monitors),activeMonitor:()=>state.activeMonitor,subscribe(callback){displayListeners.add(callback);return()=>displayListeners.delete(callback);}};
-	return {windows,display,dispose(){offWindow();offDisplay();windowListeners.clear();displayListeners.clear();}};
+	return {windows,display,windowState,dispose(){offWindow();offDisplay();offState();windowListeners.clear();displayListeners.clear();stateListeners.clear();}};
 }

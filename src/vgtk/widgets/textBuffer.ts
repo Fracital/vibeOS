@@ -20,13 +20,33 @@ export class GtkTextTagTable extends GObject {
 	getSize():number{return this.tags.length;}
 	priority(tag:GtkTextTag):number{return this.tags.indexOf(tag);}
 }
+// The GTK mark segment holds a non-owning reference to its text tree.
+// Keep ownership private to GtkTextBuffer; an externally retained mark
+// must not keep a finalized buffer alive.
+const markBuffers=new WeakMap<GtkTextMark,WeakRef<GtkTextBuffer>>();
+const markBuffer=(mark:GtkTextMark):GtkTextBuffer|null=>markBuffers.get(mark)?.deref()??null;
 export class GtkTextMark extends GObject {
-	deleted=true;
+	get deleted():boolean{return markBuffer(this)===null;}
 	offset=0;
 	constructor(readonly name:string|null=null,readonly leftGravity=false){super({visible:false});}
 	getName():string|null{return this.name;}
 	getLeftGravity():boolean{return this.leftGravity;}
 	getDeleted():boolean{return this.deleted;}
+	getBuffer():GtkTextBuffer|null{return markBuffer(this);}
+}
+/** Pango paragraph boundaries used by GtkTextBTree: CRLF is one delimiter. */
+export interface TextParagraph {start:number;end:number;next:number}
+export function textParagraphs(chars:readonly string[]):TextParagraph[]{
+	const result:TextParagraph[]=[];
+	let start=0;
+	for(let i=0;i<chars.length;i++){
+		const ch=chars[i];
+		if(ch!=='\r'&&ch!=='\n'&&ch!=='\u2029')continue;
+		const next=i+(ch==='\r'&&chars[i+1]==='\n'?2:1);
+		result.push({start,end:i,next});start=next;i=next-1;
+	}
+	result.push({start,end:chars.length,next:chars.length});
+	return result;
 }
 export class GtkTextIter {
 	constructor(readonly buffer:GtkTextBuffer,private offset:number,private stamp=buffer.revision){}
@@ -59,6 +79,7 @@ interface TagRange {tag:GtkTextTag;start:number;end:number}
 export class GtkTextBuffer extends GObject {
 	private text:string[]=[];
 	private marks=new Set<GtkTextMark>();
+	private marksDisposed=false;
 	private named=new Map<string,GtkTextMark>();
 	private ranges:TagRange[]=[];
 	private table:GtkTextTagTable;
@@ -73,7 +94,7 @@ export class GtkTextBuffer extends GObject {
 		this.tagRemoved=this.table.connect('tag-removed',(_table,tag:GtkTextTag)=>{this.ranges=this.ranges.filter(r=>r.tag!==tag);this.emit('tags-changed');});
 		this.insertMark=new GtkTextMark('insert',false);
 		this.selectionMark=new GtkTextMark('selection_bound',false);
-		for(const mark of [this.insertMark,this.selectionMark]){mark.deleted=false;this.marks.add(mark);this.named.set(mark.name!,mark);}
+		for(const mark of [this.insertMark,this.selectionMark]){markBuffers.set(mark,new WeakRef(this));this.marks.add(mark);this.named.set(mark.name!,mark);}
 		this.setDefaultHandler('changed',()=>{this.setModified(true);this.notify('text');});
 		this.setDefaultHandler('mark-set',(_b,_iter,mark:GtkTextMark)=>{if(mark===this.insertMark||mark===this.selectionMark)this.updateSelection();});
 		this.setDefaultHandler('insert-text',(_b,iter:GtkTextIter,text:string)=>this.realInsert(iter,text));
@@ -84,19 +105,17 @@ export class GtkTextBuffer extends GObject {
 	}
 	getTagTable():GtkTextTagTable{return this.table;}
 	getCharCount():number{return this.text.length;}
-	getLineCount():number{return this.text.filter(c=>c==='\n').length+1;}
+	getLineCount():number{return textParagraphs(this.text).length;}
 	charAt(offset:number):string{return this.text[offset]??'\0';}
-	lineForOffset(offset:number):number{return this.text.slice(0,offset).filter(c=>c==='\n').length;}
+	lineForOffset(offset:number):number{const paragraphs=textParagraphs(this.text);let line=0;while(line+1<paragraphs.length&&paragraphs[line+1].start<=offset)line++;return line;}
 	getIterAtOffset(offset:number):GtkTextIter{return new GtkTextIter(this,offset<0?this.text.length:Math.min(this.text.length,Math.max(0,Math.trunc(offset))));}
 	getIterAtLine(line:number):GtkTextIter{
-		if(line<=0)return this.getStartIter();
-		let remaining=Math.trunc(line);
-		for(let i=0;i<this.text.length;i++)if(this.text[i]==='\n'&&--remaining===0)return this.getIterAtOffset(i+1);
-		return this.getEndIter();
+		const paragraphs=textParagraphs(this.text);
+		return this.getIterAtOffset(paragraphs[Math.max(0,Math.trunc(line))]?.start??this.text.length);
 	}
 	getIterAtLineOffset(line:number,offset:number):GtkTextIter{
-		const start=this.getIterAtLine(line).getOffset(),end=this.text.indexOf('\n',start);
-		return this.getIterAtOffset(Math.min(start+Math.max(0,offset),end<0?this.text.length:end));
+		const paragraph=textParagraphs(this.text)[Math.max(0,Math.trunc(line))];
+		return this.getIterAtOffset(paragraph?Math.min(paragraph.start+Math.max(0,offset),paragraph.end):this.text.length);
 	}
 	getStartIter():GtkTextIter{return this.getIterAtOffset(0);}
 	getEndIter():GtkTextIter{return this.getIterAtOffset(-1);}
@@ -148,8 +167,9 @@ export class GtkTextBuffer extends GObject {
 		const mark=new GtkTextMark(name,leftGravity);this.addMark(mark,iter);return mark;
 	}
 	addMark(mark:GtkTextMark,iter:GtkTextIter):void{
-		if(!mark.deleted||mark.name!==null&&this.named.has(mark.name))throw Error('GtkTextMark already exists');
-		mark.offset=this.offset(iter);mark.deleted=false;this.marks.add(mark);
+		if(this.marksDisposed)throw Error('GtkTextBuffer is disposed');
+		if(markBuffer(mark)!==null||mark.name!==null&&this.named.has(mark.name))throw Error('GtkTextMark already exists');
+		mark.offset=this.offset(iter);markBuffers.set(mark,new WeakRef(this));this.marks.add(mark);
 		if(mark.name!==null)this.named.set(mark.name,mark);
 		this.emit('mark-set',iter.copy(),mark);
 	}
@@ -163,7 +183,7 @@ export class GtkTextBuffer extends GObject {
 	}
 	deleteMark(mark:GtkTextMark):void{
 		if(!this.marks.has(mark)||mark===this.insertMark||mark===this.selectionMark)return;
-		this.marks.delete(mark);if(mark.name!==null)this.named.delete(mark.name);mark.deleted=true;this.emit('mark-deleted',mark);
+		this.marks.delete(mark);if(mark.name!==null)this.named.delete(mark.name);markBuffers.delete(mark);this.emit('mark-deleted',mark);
 	}
 	private updateSelection():void{
 		this.setProperty('cursor-position',this.insertMark.offset);
@@ -208,5 +228,13 @@ export class GtkTextBuffer extends GObject {
 	tagsAt(iter:GtkTextIter):GtkTextTag[]{
 		const at=this.offset(iter);return [...new Set(this.ranges.filter(r=>r.start<=at&&at<r.end).map(r=>r.tag))].sort((a,b)=>this.table.priority(a)-this.table.priority(b));
 	}
-	override dispose():void{this.table.disconnect(this.tagRemoved);for(const mark of this.marks)mark.deleted=true;this.marks.clear();this.named.clear();super.dispose();}
+	override dispose():void{
+		if(this.marksDisposed)return;
+		this.marksDisposed=true;
+		this.table.disconnect(this.tagRemoved);
+		// gtk_text_buffer_finalize releases the BTree and all mark segments.
+		// Detach retained marks without emitting mark-deleted on finalization.
+		for(const mark of this.marks)markBuffers.delete(mark);
+		this.marks.clear();this.named.clear();super.dispose();
+	}
 }

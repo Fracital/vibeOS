@@ -84,11 +84,14 @@ export class XfconfChannel {
 	private readonly handlers = new Map<number, { signal: string; callback: ChangeHandler | VariantChangeHandler }>();
 	private nextId = 1;
 
-	constructor(readonly name: string, private readonly transport: XfconfTransport) {
+	constructor(readonly name: string, private readonly transport: XfconfTransport, private readonly uncached = false) {
 		this.cache = new XfconfCache(name, transport, (path, value) => this.propertyChanged(path, value));
 	}
 
-	receive(path: string, value: Variant | undefined): void { this.cache.receive(path, value); }
+	receive(path: string, value: Variant | undefined): void {
+		if (this.uncached) this.propertyChanged(path, value);
+		else this.cache.receive(path, value);
+	}
 	private propertyChanged(path: string, value: Variant | undefined): void {
 		for (const [id, handler] of [...this.handlers]) {
 			if(!this.handlers.has(id))continue;
@@ -107,28 +110,28 @@ export class XfconfChannel {
 	}
 	disconnect(id: number): void { this.handlers.delete(id); }
 	async getProperty<T = XfconfValue>(path: string, fallback?: T): Promise<T | undefined> {
-		return (unwrap(await this.cache.lookup(path)) as T | undefined) ?? fallback;
+		return (unwrap(await this.getPropertyVariant(path)) as T | undefined) ?? fallback;
 	}
 	getCached<T = XfconfValue>(path: string, fallback?: T): T | undefined {
 		return (unwrap(this.cache.cached(path)) as T | undefined) ?? fallback;
 	}
 	async setProperty(path: string, value: XfconfValue, signature?: string,elementSignature?:string|readonly string[]): Promise<void> {
-		await this.cache.set(path, variantFor(value, signature,elementSignature));
+		await this.setPropertyVariant(path, variantFor(value, signature,elementSignature));
 	}
-	getPropertyVariant(path:string):Promise<Variant|undefined>{return this.cache.lookup(path);}
-	getPropertiesVariants(base='/'):Promise<Record<string,Variant>>{return this.cache.prefetch(base);}
-	setPropertyVariant(path:string,value:Variant):Promise<void>{return this.cache.set(path,structuredClone(value));}
+	getPropertyVariant(path:string):Promise<Variant|undefined>{return this.uncached?this.transport.get(this.name,path):this.cache.lookup(path);}
+	getPropertiesVariants(base='/'):Promise<Record<string,Variant>>{return this.uncached?this.transport.getAll(this.name,base):this.cache.prefetch(base);}
+	setPropertyVariant(path:string,value:Variant):Promise<void>{return this.uncached?this.transport.set(this.name,path,structuredClone(value)):this.cache.set(path,structuredClone(value));}
 	async isPropertyLocked(path:string):Promise<boolean>{
 		if(!this.transport.isPropertyLocked)throw Error('Xfconf lock inspection is unavailable');
 		return this.transport.isPropertyLocked(this.name,path);
 	}
-	async resetProperty(path: string, recursive = false): Promise<void> { await this.cache.reset(path, recursive); }
-	async hasProperty(path: string): Promise<boolean> { return (await this.cache.lookup(path)) !== undefined; }
+	async resetProperty(path: string, recursive = false): Promise<void> { if(this.uncached)await this.transport.reset(this.name,path,recursive);else await this.cache.reset(path,recursive); }
+	async hasProperty(path: string): Promise<boolean> { return (await this.getPropertyVariant(path)) !== undefined; }
 	async getProperties(base = '/'): Promise<Record<string, XfconfValue>> {
-		const entries = Object.entries(await this.cache.prefetch(base));
+		const entries = Object.entries(await this.getPropertiesVariants(base));
 		return Object.fromEntries(entries.map(([path, value]) => [path, unwrap(value)!]));
 	}
-	async prefetch(base = '/'): Promise<void> { await this.cache.prefetch(base); }
+	async prefetch(base = '/'): Promise<void> { await this.getPropertiesVariants(base); }
 }
 
 export class XfconfClient {
@@ -148,6 +151,15 @@ export class XfconfClient {
 			this.channels.set(name, channel);
 		}
 		return channel;
+	}
+	// xfconf-query is a distinct guest process per invocation. Do not inherit
+	// the shell's optimistic writes, completed snapshots or delayed echoes.
+	openQueryChannel(name: string): {channel: XfconfChannel; close(): void} {
+		const channel = new XfconfChannel(name, this.transport, true);
+		const off = this.transport.subscribe((source,path,value) => {
+			if(source === name) channel.receive(path,value);
+		});
+		return {channel,close:off};
 	}
 	dispose(): void { this.unsubscribe(); this.channels.clear(); }
 }

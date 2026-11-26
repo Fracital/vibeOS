@@ -565,7 +565,7 @@ async function main() {
 	}
 	// A standalone session cannot silently ignore a requested port. Keep
 	// these ids in sync with src/vgtk/platform/nativePorts.ts.
-	const portIds = ['panel','xfdesktop','notifyd','taskmanager','appfinder','xfconfd','session','settings','xfwm4-settings','xfdesktop-settings','about','xfconf-query','notifyd-config','thunar','terminal','mousepad','fastfetch','busybox'];
+	const portIds = ['panel','xfdesktop','notifyd','taskmanager','appfinder','xfconfd','session','settings','xfwm4-settings','xfdesktop-settings','about','xfconf-query','notifyd-config','thunar','terminal','mousepad','fastfetch','busybox','screenshooter'];
 	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
 		throw new Error('Native port host unavailable in this session');
 	await startBus();
@@ -615,7 +615,7 @@ async function main() {
 			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, kill,
 			async connectDBus() {
 				await router.whenBus('session');
-				const port = router.connect('session');
+				const port = router.connect('session', { nativePort: true });
 				if(!port)throw new Error('Session bus unavailable');
 				return port;
 			},
@@ -635,6 +635,7 @@ async function main() {
 				}
 			},
 		});
+		await kernel.setCliHost(nativePorts);
 	}
 	if(!nativePorts || !await nativePorts.startService('xfconfd')) {
 		const xfconfd = startXfconfd();
@@ -666,7 +667,7 @@ const api = {
 	kill,
 	onExit,
 	programKind,
-	launchNative: async argv=>nativePorts?.replaces(argv[0]) ? await nativePorts.launch(argv) : false,
+	launchNative: async (argv,environment)=>nativePorts?.replaces(argv[0]) ? await nativePorts.launch(argv,environment) : false,
 	replacesNative: argv0=>nativePorts?.replaces(argv0) ?? false,
 	disposeNative: ()=>nativePorts?.dispose() ?? Promise.resolve(),
 	// inside vibeOS the page's file access is asynchronous (a promise)

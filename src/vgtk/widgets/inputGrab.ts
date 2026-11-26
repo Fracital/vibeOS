@@ -26,6 +26,9 @@ export interface DesktopKeyboardGrab {
 }
 export interface ShortcutCaptureOptions {
 	accept(accelerator:string):void;
+	preview?(accelerator:string|undefined):void;
+	validate?(accelerator:string):boolean|Promise<boolean>;
+	validationError?(error:unknown):void;
 	cancel():void;
 }
 // Restrict to one grab per document. Never claim OS/global keyboard grab.
@@ -38,6 +41,8 @@ export function captureShortcut(widget:GtkWidget,host:DesktopKeyboardGrab,option
 	const view=document.defaultView;
 	const previous=document.activeElement as HTMLElement|null;
 	let live=true;
+	let candidate:{name:string;key:string;code?:string}|undefined;
+	let validating=false;
 	let destroyId:number|undefined;
 	const release=()=>{
 		if(!live)return;
@@ -47,17 +52,38 @@ export function captureShortcut(widget:GtkWidget,host:DesktopKeyboardGrab,option
 	};
 	active.set(document,release);
 	const cancel=()=>{release();options.cancel();};
+	const swallow=(event:KeyboardEvent)=>{event.preventDefault();event.stopImmediatePropagation();};
 	const onKey=(event:KeyboardEvent)=>{
-		event.preventDefault();event.stopImmediatePropagation();
+		swallow(event);
 		if(event.repeat)return;
 		if(event.key==='Escape'&&!event.ctrlKey&&!event.altKey&&!event.shiftKey&&!event.metaKey){cancel();return;}
+		if(validating||candidate)return;
 		const name=acceleratorName(event);if(!name)return;
-		release();options.accept(name);
+		candidate={name,key:event.key,code:event.code||undefined};
+		options.preview?.(name);
 	};
+	const onRelease=(event:KeyboardEvent)=>{
+		swallow(event);
+		const pressed=candidate;
+		if(!pressed||validating||(pressed.code?pressed.code!==event.code:pressed.key!==event.key))return;
+		candidate=undefined;
+		if(!options.validate){release();options.accept(pressed.name);return;}
+		validating=true;
+		void Promise.resolve().then(()=>options.validate!(pressed.name)).then(valid=>{
+			if(!live)return;
+			validating=false;
+			if(valid){release();options.accept(pressed.name);}
+			else options.preview?.(undefined);
+		},error=>{
+			if(!live)return;
+			validating=false;options.preview?.(undefined);options.validationError?.(error);
+		});
+	};
+
 	try{
 		destroyId=widget.connect('destroy',()=>release());
 		view?.addEventListener('keydown',onKey,{capture:true,signal:abort.signal});
-		view?.addEventListener('keyup',event=>{event.preventDefault();event.stopImmediatePropagation();},{capture:true,signal:abort.signal});
+		view?.addEventListener('keyup',onRelease,{capture:true,signal:abort.signal});
 		view?.addEventListener('blur',cancel,{signal:abort.signal});
 		widget.grabFocus();
 	}catch(error){release();throw error;}

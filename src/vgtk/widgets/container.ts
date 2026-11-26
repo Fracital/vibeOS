@@ -20,6 +20,7 @@ export class GtkContainer extends GtkWidget {
 		this.children.push(child);
 		this.childHost().append(child.element);
 		this.emit('add', child);
+		this.queueResize();
 	}
 
 	remove(child: GtkWidget): void {
@@ -29,8 +30,10 @@ export class GtkContainer extends GtkWidget {
 		child.parent = undefined;
 		child.element.remove();
 		this.emit('remove', child);
+		this.queueResize();
 	}
 
+	protected override computeChildExpand(axis:'horizontal'|'vertical'):boolean{return this.children.some(child=>child.computeExpand(axis));}
 	getChildren(): GtkWidget[] { return [...this.children]; }
 	override showAll(): void {
 		if (this.getProperty<boolean>('no-show-all')) return;

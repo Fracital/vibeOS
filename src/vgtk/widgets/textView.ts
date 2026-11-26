@@ -2,7 +2,7 @@
 // DOM is the input surface; this does not yet implement GtkTextLayout,
 // GtkTextWindow, Pango cursor clusters, or the exact GTK layout renderer.
 import {GtkWidget,type WidgetProperties} from './widget';
-import {GtkTextBuffer,GtkTextIter,type GtkTextTag} from './textBuffer';
+import {GtkTextBuffer,GtkTextIter,textParagraphs,type GtkTextTag} from './textBuffer';
 import {fontDescriptionStyle} from '../theme/fontDescription';
 import type {Allocation} from '../display';
 
@@ -69,33 +69,72 @@ export class GtkTextView extends GtkWidget {
 	protected override propertyChanged(name:string,value:unknown):void{
 		super.propertyChanged(name,value);
 		if(name==='buffer'&&value instanceof GtkTextBuffer)this.setBuffer(value);
-		else if(this.textElement)this.updateProperties();
+		else if(this.textElement){if(name==='editable'||name==='wrap-mode'||name==='justification'||name==='indent'||name.includes('margin')||name.startsWith('pixels-'))this.render();else this.updateProperties();}
 	}
 	private updateProperties():void{
 		const editable=Boolean(this.getProperty('editable'));
 		this.textElement.contentEditable=editable?'plaintext-only':'false';
 		this.textElement.setAttribute('aria-readonly',String(!editable));
 		const wrap=this.getProperty<string>('wrap-mode');
-		Object.assign(this.textElement.style,{whiteSpace:wrap==='none'?'pre':'pre-wrap',overflowWrap:wrap==='char'||wrap==='word-char'?'anywhere':'normal',caretColor:this.getProperty('cursor-visible')?'':'transparent',fontFamily:this.getProperty('monospace')?'var(--vgtk-monospace, monospace)':'inherit',paddingLeft:Number(this.getProperty('left-margin'))+'px',paddingRight:Number(this.getProperty('right-margin'))+'px',paddingTop:Number(this.getProperty('top-margin'))+'px',paddingBottom:Number(this.getProperty('bottom-margin'))+'px'});
+		Object.assign(this.textElement.style,{whiteSpace:wrap==='none'?'pre':'pre-wrap',overflowWrap:wrap==='char'||wrap==='word-char'?'anywhere':'normal',caretColor:this.getProperty('cursor-visible')?'':'transparent',fontFamily:this.getProperty('monospace')?'var(--vgtk-monospace, monospace)':'inherit',paddingLeft:(editable?Number(this.getProperty('left-margin')):0)+'px',paddingRight:(editable?Number(this.getProperty('right-margin')):0)+'px',paddingTop:Number(this.getProperty('top-margin'))+'px',paddingBottom:Number(this.getProperty('bottom-margin'))+'px'});
 	}
 	private render():void{
 		if(this.composing||this.applying)return;
 		this.updateProperties();
 		const fragment=this.textElement.ownerDocument.createDocumentFragment();
-		let group:GtkTextTag[]=[];let content='';
-		const flush=()=>{
-			if(!content)return;
-			const span=document.createElement('span');span.textContent=content;
-			for(const tag of group)Object.assign(span.style,tagStyle(tag));
-			fragment.append(span);content='';
-		};
 		const chars=Array.from(this.buffer.getText());
-		for(let i=0;i<chars.length;i++){
-			const tags=this.buffer.tagsAt(this.buffer.getIterAtOffset(i));
-			if(tags.length!==group.length||tags.some((t,n)=>t!==group[n])){flush();group=tags;}
-			content+=chars[i];
+		const renderRange=(target:Node,start:number,end:number,paragraph:boolean)=>{
+			let group:GtkTextTag[]=[];let content='';
+			const flush=()=>{
+				if(!content)return;
+				const span=document.createElement('span');span.textContent=content;
+				for(const tag of group){
+					const style=tagStyle(tag);
+					if(paragraph){delete style.textIndent;delete style.marginLeft;delete style.marginRight;delete style.paddingTop;delete style.paddingBottom;}
+					Object.assign(span.style,style);
+				}
+				target.appendChild(span);content='';
+			};
+			for(let i=start;i<end;i++){
+				const tags=this.buffer.tagsAt(this.buffer.getIterAtOffset(i));
+				if(tags.length!==group.length||tags.some((t,n)=>t!==group[n])){flush();group=tags;}
+				content+=chars[i];
+			}
+			flush();
+		};
+		if(this.getProperty('editable')){
+			// Keep the editing/IME DOM shape until GtkTextLayout is ported.
+			renderRange(fragment,0,chars.length,false);
+		}else{
+			// gtktextlayout.c:set_para_values uses the first segment's tags.
+			// The delimiter remains in DOM text for scalar-offset selection.
+			for(const para of textParagraphs(chars)){
+				const block=document.createElement('div');block.className='g-text-paragraph';
+				const tags=this.buffer.tagsAt(this.buffer.getIterAtOffset(para.start));
+				const value=(name:string,defaultValue:unknown)=>{
+					let result=this.getProperty(name)??defaultValue;
+					for(const tag of tags){const next=tag.getProperty(name);if(next!==undefined&&tag.getProperty(name+'-set')!==false)result=next;}
+					return result;
+				};
+				const px=(name:string)=>Number(value(name,0))+'px';
+				const justify=String(value('justification','left'));
+				const wrap=String(value('wrap-mode','none'));
+				Object.assign(block.style,{
+					marginLeft:px('left-margin'),marginRight:px('right-margin'),
+					paddingTop:px('pixels-above-lines'),paddingBottom:px('pixels-below-lines'),
+					textIndent:px('indent'),minHeight:'1lh',
+					textAlign:justify==='fill'?'justify':justify,
+					whiteSpace:wrap==='none'?'pre':'pre-wrap',
+					overflowWrap:wrap==='char'||wrap==='word-char'?'anywhere':'normal',
+				});
+				renderRange(block,para.start,para.end,true);
+				if(para.next>para.end){
+					const delimiter=document.createElement('span');delimiter.style.display='none';
+					delimiter.textContent=chars.slice(para.end,para.next).join('');block.append(delimiter);
+				}
+				fragment.append(block);
+			}
 		}
-		flush();
 		if(!fragment.childNodes.length)fragment.append(document.createTextNode(''));
 		this.textElement.replaceChildren(fragment);
 		this.restoreSelection();

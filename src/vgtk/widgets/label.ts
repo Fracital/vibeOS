@@ -1,7 +1,8 @@
 // GTK gtk/gtklabel.c, f90db0289333c52b86b08060d6c5ee49742adb28.
-// Pango layout is browser text; markup is parsed, not inserted as HTML.
+// Plain labels use guest Pango; interactive markup remains parsed DOM text.
 import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
+import {paintPangoText,clearPangoText} from '../theme/paintText';
 import {fontDescriptionStyle} from '../theme/fontDescription';
 
 const styles: Record<string, Partial<CSSStyleDeclaration>> = {
@@ -70,6 +71,7 @@ export class GtkLabel extends GtkWidget {
 		this.render();
 	}
 	private render(): void {
+		clearPangoText(this.content);
 		const text = this.getProperty<string>('label') ?? '';
 		const font=this.getProperty<string>('font-description');
 		Object.assign(this.element.style,font?fontDescriptionStyle(font):{fontFamily:'',fontSize:'',fontWeight:'',fontStyle:'',fontStretch:'',lineHeight:''});
@@ -81,14 +83,28 @@ export class GtkLabel extends GtkWidget {
 		this.content.style.overflow = ellipsize === 'none' ? '' : 'hidden';
 		this.content.style.textOverflow = ellipsize === 'none' ? '' : 'ellipsis';
 		this.content.style.minWidth = '0';
+		const maxChars=this.getProperty<number>('max-width-chars')??-1;
+		const chars=this.getProperty<number>('width-chars')??-1;
+		this.content.style.maxWidth=maxChars>=0?maxChars+'ch':'';
+		this.content.style.minWidth=chars>=0?chars+'ch':'0';
+		const justify=this.getProperty<string>('justify')??'left';
+		this.content.style.textAlign=justify==='fill'?'justify':justify;
+		this.content.style.userSelect=this.getProperty('selectable')?'text':'';
+		this.content.style.overflowWrap=wrap?'break-word':'';
+
 		this.content.style.transform = this.getProperty<number>('angle') ? 'rotate(' + -this.getProperty<number>('angle') + 'deg)' : '';
 		const align = (value: number) => value <= 0 ? 'flex-start' : value >= 1 ? 'flex-end' : 'center';
 		this.element.style.justifyContent = align(this.getProperty<number>('xalign'));
 		this.element.style.alignItems = align(this.getProperty<number>('yalign'));
+		if(!this.getProperty('use-markup')&&!this.getProperty('selectable')&&!this.getProperty('angle')&&chars<0&&maxChars<0){
+			const modes:Record<string,number>={none:0,start:1,middle:2,end:3};
+			paintPangoText(this.content,{description:font,singleParagraph:!wrap,ellipsize:modes[ellipsize]??0,
+				naturalWidth:!wrap&&ellipsize==='none',xalign:this.getProperty<number>('xalign'),yalign:this.getProperty<number>('yalign')});
+		}
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description'].includes(name)) this.render();
+		if (['label', 'use-markup', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description','max-width-chars','width-chars','justify','selectable'].includes(name)) this.render();
 	}
 	setText(text: string): void {
 		this.freezeNotify();
