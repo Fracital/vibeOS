@@ -759,3 +759,71 @@ before and after production fix. Frozen /bin/stty is an executable
 #!vibeos-wasm busybox descriptor, CONFIG_STTY=y in reference BusyBox
 configuration. Route stty availability to BusyBox/native kernel owner,
 not GNU coreutils.
+
+## 2026-11-26 22:44Z relative rm regression (coordinator GO)
+
+Reproduced in the actual default WASM xfce4-terminal on deployed
+02d36131 (immutable-manifest SHA256
+13dfda8c8d35eb29fb5f177af79d3671328be9128d47123b5131753895f3d480),
+07112a10 private build, and frozen ref-aefc3ef. Every cell C1/C2/F1/F2
+has complete PTY transcripts, commands, filesystem existence checks,
+and stable raw terminal RGBA. All removal operands are a unique filename
+in the isolated scratch cwd /home/user/dsh-rm-probe-07112a10 or its
+nested subdirectory; a root namesake was verified absent before testing.
+
+All four master and frozen cells remove the two scratch files, exit 0.
+All four 07112a10 cells retain both files, exit 1, ENOTDIR /name on ls,
+EACCES rm '/' on removal. All three old versions independently reproduce
+the inherited stale PWD bug: cd nested succeeds, one pwd prints nested,
+then the next pwd reverts. The first C1 run stopped before the second
+rm when the exact scratch file was absent. Reruns guard the nested
+compound command with the intended PWD and file existence.
+
+Root cause is shell resolver ownership, not BusyBox, coreutils, or native
+kernel: a7cf5255 recognized untouched handwritten Dusk stock executable
+stubs as real registered commands. The /bin/rm stub passes the raw name
+to __fs.rm; guestVfs resolves it root-relative as /name and checks the
+parent '/', generating the EACCES diagnostic. It did not resolve the
+actual deletion target to '/' or remove any other file. /bin/ls exhibits
+the same path bypass. The normal in-shell adapter resolves against cwd.
+86fd8024 classifies unmodified stock sources as fallback adapters while
+preserving actual JS/host registrations, including at stock paths, and
+prevents wrapper elision for replacements. It also carries the interpreter
+cwd and previousDir separately from the inherited process environment,
+rather than interpreting mutable PWD as the actual cwd. The existing raw
+standalone __fs stubs are a separate Dusk bridge concern (reported to
+coordinator); no shared VFS/native kernel change is made here.
+
+Restored relative rm cleanup inside tty-oracle.sh with failure marker,
+browser fixture moved into a dedicated scratch cwd and verifies absence.
+Resolver regression 3/3, combined focused tests 18/18, actual staged and
+runtime-patched runOnce cwd test PASS (repeat pwd, relative ls/rm, cd -,
+subshell, PWD assignment), strict DOM TS PASS, Readline bytes 54/54 and
+history 30/30. Harness committed 9436951b; pre-fix harness copies and
+first interrupted C1 transcript retained under
+.parity/rm-relative-07112a10/. Fixed browser matrix below.
+
+Fixed browser results (all actual WASM XFCE terminal, separate interactive
+commands after cd and compound reproduction; 12/12 removal cases):
+
+| Cell | Master vs ref | 07112a10 vs ref | 86fd8024 vs ref | Fixed rm | TTY | Desktop RGBA |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| C1 | 42931 | 56208 | 49808 | 3/3 | 575/575 | exact |
+| C2 | 144299 | 186466 | 166050 | 3/3 | 575/575 | exact |
+| F1 | 42839 | 56190 | 49719 | 3/3 | 575/575 | exact |
+| F2 | 144624 | 148138 | 140512 | 3/3 | 575/575 | exact |
+
+Every fixed cell persists cwd across successive prompts, ls reports
+the expected scratch file, rm returns 0 and the file is absent.
+All four TTY oracle bytes exactly match native Bash, including restored
+cleanup inside markers; the tty-oracle-file is independently absent.
+Counts are unmasked whole-terminal RGBA differences with frozen
+ref-aefc3ef from the matching pre-fix cell (655x462 or 1310x924);
+frozen retains stale cwd and old prompt, ls includes live timestamps.
+Exact whole-terminal RGBA not achieved, not claimed. All raw hashes
+and counts independently recomputed. Desktop RGBA exact 4/4.
+Evidence .parity/rm-relative-07112a10/ (old/fixed JSON transcripts,
+PNG, losslessly compressed RGBA, native oracle bytes and logs).
+No main checkout or shared runtime mutations, no push. Private build
+removed; 297542668 bytes freed including compression, 11998604
+bytes retained. Final verification 22:56:14Z, within authorized GO.
