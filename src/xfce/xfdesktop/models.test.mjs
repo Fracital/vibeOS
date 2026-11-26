@@ -1659,3 +1659,18 @@ test('desktop icon name and tooltip honor guest LANGUAGE fallbacks and the C ter
 	assert.equal(base.label,'Base');
 	assert.match(base.tooltip,/^Base comment\nName: Base\n/);
 });
+
+test('position YAML preserves the upstream guint-to-gint unplaced sentinel', () => {
+	const configs = new XfdesktopIconPositionConfigs(() => {});
+	const config = newPositionConfig(PositionLevel.Primary);
+	const monitor = {id:'m',displayName:'Monitor',geometry:{x:0,y:0,width:640,height:480}};
+	configs.assignMonitor(config,monitor);
+	configs.setIconPosition(config,'/unplaced',-1,-1,0n);
+	const yaml = saveIconPositions(configs.getConfigs());
+	assert.match(yaml,/row: 4294967295\n      col: 4294967295/);
+	const restored = new XfdesktopIconPositionConfigs(() => {});
+	restored.load(loadIconPositions(yaml));
+	restored.addMonitor(monitor,PositionLevel.Primary);
+	assert.deepEqual(restored.lookup('/unplaced'),{monitor,row:-1,col:-1});
+	assert.throws(() => loadIconPositions(yaml.replace('row: 4294967295','row: 2147483647')));
+});

@@ -140,8 +140,11 @@ export function loadIconPositions(source: string): PositionConfig[] {
 		}
 		for (const [id, rawPosition] of map(config.get('icons') ?? new Map())) {
 			const position = map(rawPosition, ['row', 'col', 'last_seen']);
-			const row = Number(int(position.get('row'), 0n, 4294967295n));
-			const col = Number(int(position.get('col'), 0n, 4294967295n));
+			// The C file stores guint but lookup returns gint. In particular,
+			// UINT_MAX is the serialized form of an unplaced coordinate (-1).
+			const row = Number(BigInt.asIntN(32, int(position.get('row'), 0n, 4294967295n)));
+			const col = Number(BigInt.asIntN(32, int(position.get('col'), 0n, 4294967295n)));
+			if (row === 2147483647 || col === 2147483647) throw Error('Missing row or col in icon position');
 			const lastSeen = position.has('last_seen') ? int(position.get('last_seen'), 0n, 18446744073709551615n) : 0n;
 			parsed.iconPositions.set(id, { row, col, lastSeen });
 		}
@@ -163,7 +166,7 @@ export function saveIconPositions(configs: readonly PositionConfig[]): string {
 		}
 		lines.push(config.iconPositions.size ? '  icons:' : '  icons: {}');
 		for (const [id, position] of config.iconPositions) {
-			lines.push('    ' + JSON.stringify(id) + ':', '      row: ' + position.row, '      col: ' + position.col);
+			lines.push('    ' + JSON.stringify(id) + ':', '      row: ' + (position.row >>> 0), '      col: ' + (position.col >>> 0));
 			if (position.lastSeen !== 0n) lines.push('      last_seen: ' + position.lastSeen);
 		}
 	}
