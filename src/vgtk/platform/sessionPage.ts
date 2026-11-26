@@ -217,9 +217,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const [,text]=await Promise.all([Promise.all(snapshot.fonts.map(font=>document.fonts.load(font))),ensureText(snapshot)]);
 			if(dead)throw Error('Native shell is closed');
 			if(generation!==themeGenerations.get(scope)){next.remove();return;}
-			// Only the global settings own the shared Pango context until its
-			// process-scoped font options API is available.
-			if(scope===defaultThemeScope&&snapshot.textFontOptions)text?.setOptions(snapshot.textFontOptions);
+			if(snapshot.textFontOptions)text?.setScopeOptions(scope,snapshot.textFontOptions);
 			themeStyles.get(scope)?.remove();themeStyles.set(scope,next);
 			document.dispatchEvent(new Event('vgtk:theme-changed'));
 			if(snapshot.unsupported.length)console.warn('GTK theme unsupported declarations',snapshot.theme,snapshot.unsupported);
@@ -227,6 +225,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	rpc.handle('theme.remove',(scope:string)=>{
 		themeGenerations.set(scope,(themeGenerations.get(scope)??0)+1);
+		textService?.removeScopeOptions(scope);
 		themeStyles.get(scope)?.remove();themeStyles.delete(scope);
 	});
 	cleanups.push(()=>{for(const style of themeStyles.values())style.remove();themeStyles.clear();});
