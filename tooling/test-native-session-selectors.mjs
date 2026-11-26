@@ -19,3 +19,11 @@ test('actual iframe query forwards global selector before port registry gating',
  const iframe=source.indexOf('iframe.src = `${nativeSessionBase}${sessionEntry}?${sessionQuery}`');
  assert.ok(call>=0&&call<gate&&gate<iframe);
 });
+
+test('button paint is explicit opt-in and leaves other selectors unchanged',()=>{
+ for(const [page,expected] of [['','wm=1'],['?native-button-paint=0','wm=1'],['?native-button-paint=true','wm=1'],['?native-button-paint=1','wm=1&native-button-paint=1'],['?native-terminal=1&native-button-paint=1&vgtk-text=js','wm=1&vgtk-text=js&native-button-paint=1']]){
+  const query=new URLSearchParams('wm=1');
+  forward(new URLSearchParams(page),query);
+  assert.equal(query.toString(),expected);
+ }
+});

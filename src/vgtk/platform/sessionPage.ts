@@ -253,7 +253,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(!module)return undefined;
 				const service=await prepareGuestPageText(module,fs,env,options,cairoBackendFromSearch(search));
 				if(dead){service.dispose();return undefined;}
-				textService=service;releaseText=installGuestPageText(service);return service;
+				textService=service;releaseText=installGuestPageText(service);
+				if(new URLSearchParams(search).get('native-button-paint')==='1'){
+					const {installGtkButtonDomPaint}=await import('../theme/gtkButtonDomPaint');
+					if(!dead)cleanups.push(installGtkButtonDomPaint(document));
+				}
+				return service;
 			})();
 		}
 		return textLoad;
