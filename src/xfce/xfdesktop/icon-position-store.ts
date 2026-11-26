@@ -6,6 +6,7 @@ import type { FileSystem } from '../../vgtk/platform/index.ts';
 import { XfdesktopIconPositionConfigs, newPositionConfig, setIconPosition, type Geometry, type PositionConfig, type PositionLevel } from './icon-positions.ts';
 import { gridGeometryForMetrics } from './icon-view.ts';
 import { loadIconPositions, saveIconPositions } from './icon-position-yaml.ts';
+import { readXfceRc } from './file-icons/xfce-rc.ts';
 
 export class IconPositionStore {
 	readonly configs = new XfdesktopIconPositionConfigs(() => this.scheduleSave());
@@ -105,37 +106,24 @@ export function getFullWorkareaGeom(workareas: readonly Geometry[]): Geometry | 
 	return total;
 }
 
-// XfceRc simple parser's subset used by the unlocalized row/col entries
-// written by xfdesktop through 4.18. Section names may contain brackets.
-function readLegacyPositions(contents: string): Map<string, { row: number; col: number }> {
-	const groups = new Map<string, { row: number; col: number }>();
-	let group: { row: number; col: number } | undefined;
-	for (const original of contents.split('\n')) {
-		const line = original.trimStart();
-		if (!line || line.startsWith('#')) continue;
-		if (line.startsWith('[')) {
-			const end = line.lastIndexOf(']');
-			if (end <= 0) continue;
-			const name = line.slice(1, end);
-			group = groups.get(name) ?? { row: -1, col: -1 };
-			groups.set(name, group);
-			continue;
-		}
-		const pair = /^(row|col)[ 	]*=[ 	]*(.*)$/.exec(line);
-		if (!group || !pair) continue;
-		// XfceRc uses strtol without checking endptr, then casts to gint.
-		const prefix = /^[+-]?\d+/.exec(pair[2]);
-		const value = prefix ? BigInt(prefix[0]) : 0n;
-		group[pair[1] as 'row' | 'col'] = value < -9223372036854775808n || value > 9223372036854775807n
-			? -1 : Number(BigInt.asIntN(32, value));
-	}
-	return groups;
+// xfce_rc_read_int_entry uses strtol with base 10, ignores endptr,
+// falls back on ERANGE, and returns a gint (32-bit signed).
+function rcInt(value: string | undefined): number {
+	if (value === undefined) return -1;
+	const prefix = /^[ \t\n\r\v\f]*([+-]?\d+)/.exec(value);
+	const n = prefix ? BigInt(prefix[1]) : 0n;
+	return n < -9223372036854775808n || n > 9223372036854775807n ? -1 : Number(BigInt.asIntN(32, n));
+}
+
+function readLegacyPositions(contents: Uint8Array, locale: string, language?: string): Map<string, { row: number; col: number }> {
+	return new Map([...readXfceRc(contents, locale, language)].map(([id, fields]) =>
+		[id, {row:rcInt(fields.get('row')), col:rcInt(fields.get('col'))}]));
 }
 
 export async function tryMigrateIconPositions(
 	fs: Pick<FileSystem, 'stat' | 'readFile'>, channel: MigrationChannel,
 	configDirs: readonly string[], monitorId: string, workarea: Geometry,
-	workareas: readonly Geometry[], level: PositionLevel, slotSize: number,
+	workareas: readonly Geometry[], level: PositionLevel, slotSize: number, locale = 'C', language?: string,
 ): Promise<PositionConfig | null> {
 	if (alreadyMigrated(channel, monitorId)) return null;
 	const total = getFullWorkareaGeom(workareas);
@@ -151,8 +139,9 @@ export async function tryMigrateIconPositions(
 			try {
 				const info = await fs.stat(path);
 				if (!info.directory) return { path, mtime: info.mtime };
-			} catch (error) {
-				if (!isNotFound(error)) throw error;
+			} catch {
+				// xfce_resource_lookup uses g_file_test: inaccessible paths
+				// do not stop the search of the remaining resource dirs.
 			}
 		}
 		return null;
@@ -167,9 +156,11 @@ export async function tryMigrateIconPositions(
 	file ??= await lookup('.latest');
 	if (!file) return null;
 
-	const contents = new TextDecoder().decode(await fs.readFile(file.path));
+	let contents: Uint8Array;
+	try { contents = await fs.readFile(file.path); }
+	catch { return null; } // xfce_rc_simple_open failed; do not mark migrated.
 	const config = newPositionConfig(level);
-	for (const [id, { row, col }] of readLegacyPositions(contents)) {
+	for (const [id, { row, col }] of readLegacyPositions(contents, locale, language)) {
 		if (row >= first.row && row <= last.row && col >= first.col && col <= last.col) {
 			setIconPosition(config, id, row - first.row, col - first.col);
 		}

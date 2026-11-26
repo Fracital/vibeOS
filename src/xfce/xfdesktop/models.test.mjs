@@ -1473,3 +1473,26 @@ test('migration compares missing modification timestamps explicitly, preserving 
 		assert.deepEqual([...config.iconPositions.keys()], [expected], JSON.stringify([modern, legacy]));
 	}
 });
+
+test('legacy migration reads XfceRc groups, locale entries and strtol semantics', async () => {
+	const workarea = {x:0,y:0,width:216,height:216};
+	const file = new TextEncoder().encode('row=1\ncol=0\n[localized]\nrow=0\ncol=0\nrow[fr]=1\ncol[fr_CA]=1\n[escaped]\nrow=\\ 1tail\ncol=not-a-number\n[duplicate]\nrow=0\n[duplicate]\ncol=1\n[overflow]\nrow=9223372036854775808\ncol=0\n[wrap]\nrow=4294967296\ncol=1\n[no-col]\nrow=1\n');
+	const fs = {
+		stat: async path => {
+			if (path.startsWith('/denied/')) throw Object.assign(Error('denied'), {code:'EACCES'});
+			if (!path.endsWith('icons.screen0.rc')) throw Object.assign(Error('missing'), {code:'ENOENT'});
+			return {directory:false,mtime:1};
+		},
+		readFile: async () => file,
+	};
+	let migrated = [];
+	const channel = {getCached: () => migrated, setProperty: async (_,ids) => {migrated=ids;}};
+	const config = await tryMigrateIconPositions(fs,channel,['/denied','/config'],'m',workarea,[workarea],PositionLevel.Primary,100,'fr_CA.UTF-8');
+	assert.deepEqual([...config.iconPositions].map(([id,p])=>[id,p.row,p.col]),[
+		['[NULL]',1,0], ['localized',1,1], ['escaped',1,0], ['duplicate',0,1], ['wrap',0,1],
+	]);
+	assert.deepEqual(migrated,['m']);
+	const unreadable = {...fs,readFile:async()=>{throw Object.assign(Error('denied'),{code:'EACCES'});}};
+	assert.equal(await tryMigrateIconPositions(unreadable,channel,['/config'],'other',workarea,[workarea],PositionLevel.Primary,100),null);
+	assert.deepEqual(migrated,['m']);
+});
