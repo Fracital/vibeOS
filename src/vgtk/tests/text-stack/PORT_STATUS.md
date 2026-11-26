@@ -287,3 +287,22 @@ $slot build node "$p/freetype-light.test.mjs" "$out/ft-runtime/freetype.mjs" \
   "$out/ft-compiled" "$root"
 $slot build node "$p/freetype-cairo-light.test.mjs" "$out/ft-compiled" "$root"
 ```
+
+### Stage 2g: unified sized-font seam
+
+CairoFtFont(face: SfntFace, options: CairoFtOptions) in cairoFont.ts
+selects native/no-hint/LIGHT glyph loading, applies synthetic oblique,
+and exposes outline(glyph), mask(glyph, phaseX, phaseY) and
+deviceAdvance(glyph). pixelSize is the nominal device size, before
+26.6 rounding; layout logical units and DPR must be supplied by the
+caller. The mask result preserves the native packed A1 / A8 / ARGB32
+format, component alpha, stride and device transform origins.
+All 44852 saved non-null masks now pass through this one API with exact
+xAdvance and yAdvance as well as metadata and bytes. The current LIGHT
+implementation is the Latin default style; other autofit styles need
+script/style classification and their own tests. Empty/unknown Pango
+sentinels remain the responsibility of layout and the renderer.
+
+```sh
+$slot build node "$p/freetype-cairo-font.test.mjs" "$out/ft-compiled" "$root"
+```
