@@ -2,6 +2,16 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: master 9388e75 compatibility
+
+Detached master 9388e75 plus the 29 taskmanager-owned files from Lane B 4f1b451, with owned fix 1c7753c. NativeViewOptions on master lacks desktopId and iconName; removed both rather than cast or modify shared interfaces. Filter icon wire values are plain {url,symbolic} objects (including structured-clone test). GtkToolItem border-width=2 replaces the temporary GtkAlignment padding now that 7f58038 is on master. Master also contains 316203c and 32b5d64. No shared source edits, no push, native flag remains default-off.
+
+Strict DOM compile with --allowImportingTsExtensions: PASS, zero errors. Fresh CJS unit build and tests: 21/22 pass; kernel-pick.test.mjs fails because master facade.pickWindow is absent (shared API not merged). All other units pass. Private site d69edf5665773424 built from detached source with Lane B staged native binary assets; manifest and rasterizer input hashes recorded in .parity/stack-master-9388e75/input-sha256.txt. No private held-17 identity shim or unmerged Cairo b7e0871.
+
+All eight candidate cells (pinned and frozen, Chromium/Firefox 1x/2x) were attempted. Each fails before rendering the taskmanager: "No guest font matching Sans 10". There are no valid candidate client images and no new differing-pixel counts. Identity prerequisite was explicitly unavailable on master; no claim of passing strict visual gates. Failure PNGs and JSON preserved in .parity/taskmanager-pixels-master-9388e75-{fixture,frozen}; browser logs in .parity/stack-master-9388e75.
+
+Root cause: GuestFileSystem.metadata calls lstat unconditionally (9b4fc38), createSessionFiles forwards normal paths to files.page, but both master nativeFs.ts and kernel-fs.mjs lack lstat. GuestFontService.list skips failed stat entries, leaving an empty font catalog even though the staged rootfs contains real DejaVuSans.ttf and Fontconfig aliases. Direct master KernelFs probe: list and stat succeed, lstat throws "unknown fs operation lstat". Reported to lil xan. Do not substitute host fonts, fake metadata, patch shared files in this port, or mask failed cells. Await the owner filesystem contract fix and picker/identity integration. Cairo bridge b7e0871 is still not merged. Exact parity NOT DONE.
+
 ## 2026-11-26: held-22 through held-24 takeover
 
 Owned work committed locally as 13ed0fd on claude/port-taskmanager. The existing worktree is on the private integration branch, so an alternate index was used to commit only owned taskmanager files without disturbing the shared integration overlay. The supplied historical 769097cf is absent from the local object store; the existing held-21 evidence and source overlay were retained. The port remains default-off. No push.
