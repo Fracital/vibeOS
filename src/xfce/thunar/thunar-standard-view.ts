@@ -8,7 +8,7 @@ import { GObject } from '../../vgtk/object';
 import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '../../vgtk/shell';
 import { ThunarFile, ThunarFileCache, GioError, fileLocation, localLocation } from './thunar-file';
 import { ThunarFolderCache, type ThunarFolder } from './thunar-folder';
-import { ThunarHistory, type HistoryMenuServices } from './thunar-history';
+import { ThunarHistory, isHistoryMenuRequest, sameHistoryMenuRequest, type HistoryMenuRequest, type HistoryMenuServices } from './thunar-history';
 import { ThunarTreeViewModel, type FileRow, type FileRowMetadata } from './thunar-tree-view-model';
 import { ThunarColumnModel } from './thunar-column-model';
 import {launchDefaultHandler} from './thunar-file-applications';
@@ -303,6 +303,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	}
 	async back():Promise<void>{await this.history.actionBack();await this.navigation;this.publish()}
 	async forward():Promise<void>{await this.history.actionForward();await this.navigation;this.publish()}
+	async activateHistoryMenu(type:'back'|'forward',id:number):Promise<void>{await this.history.activateMenu(type,id);await this.navigation;this.publish()}
 	async up():Promise<void>{
 		const parent=this.currentDirectory?.getParentLocation();if(parent)await this.navigate(parent.uri);
 	}
@@ -457,6 +458,8 @@ export async function createStandardViewSession(context:WorkerContext,shared?:St
 	view.connect('state-changed',(_sender,state:StandardViewState)=>send('state',state as unknown as CloneValue));
 	const stopScale=services.display.subscribe(()=>view.requestMetadata());
 	const stopIcons=services.icons.subscribe(()=>view.requestMetadata());
+	let historyMenuGeneration=0,pendingHistory:{request:HistoryMenuRequest;ids:Set<number>}|undefined;
+	view.connect('notify::current-directory',()=>{historyMenuGeneration++;pendingHistory=undefined});
 	const menus:HistoryMenuServices={
 		homeUri:localLocation(home).uri,
 		parseName:uri=>{try{return fileLocation(uri).path??uri}catch{return uri}},
@@ -503,11 +506,18 @@ export async function createStandardViewSession(context:WorkerContext,shared?:St
 					case 'sort':if(typeof payload==='string'&&columns.includes(payload as ThunarColumn))await view.sort(payload as ThunarColumn);break;
 					case 'column-order':if(Array.isArray(payload)&&payload.every(x=>typeof x==='string'))await view.columnModel.saveColumnOrder(payload as ThunarColumn[]);break;
 					case 'show-hidden':if(typeof payload==='boolean')await preferences.set('last-show-hidden',payload);break;
-					case 'history-menu':if(payload==='back'||payload==='forward')send('history-menu',{type:payload,entries:await view.history.prepareMenu(payload,scale(),menus)} as unknown as CloneValue);break;
+					case 'history-menu':{
+						if(!isHistoryMenuRequest(payload)||payload.directory!==view.getCurrentDirectory()?.uri)break;
+						const generation=++historyMenuGeneration;pendingHistory=undefined;
+						const entries=await view.history.prepareMenu(payload.type,scale(),menus);
+						if(disposed||generation!==historyMenuGeneration||payload.directory!==view.getCurrentDirectory()?.uri)break;
+						pendingHistory={request:payload,ids:new Set(entries.map(entry=>entry.id))};
+						send('history-menu',{...payload,entries} as unknown as CloneValue);break;
+					}
 					case 'history-activate':{
-						const data=payload as {type?:unknown;id?:unknown}|undefined;
-						if(data&&(data.type==='back'||data.type==='forward')&&typeof data.id==='number')await view.history.activateMenu(data.type,data.id);
-						break;
+						const data=payload as {request?:unknown;id?:unknown}|undefined;
+						if(!isHistoryMenuRequest(data?.request)||!pendingHistory||!sameHistoryMenuRequest(pendingHistory.request,data.request)||data.request.directory!==view.getCurrentDirectory()?.uri||typeof data.id!=='number'||!pendingHistory.ids.has(data.id))break;
+						pendingHistory=undefined;historyMenuGeneration++;await view.activateHistoryMenu(data.request.type,data.id);break;
 					}
 				}
 			}catch(err){error(err)}

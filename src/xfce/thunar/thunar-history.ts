@@ -11,6 +11,15 @@ import { changeDirectory, type NavigatorFile, type ThunarNavigator } from './thu
 
 export interface HistoryFile { readonly uri: string; readonly displayName: string }
 export interface HistoryMenuEntry { id: number; uri: string; displayName: string; parseName: string; iconName: string; iconUrl?: string }
+export interface HistoryMenuRequest { requestId:number; tab:number; directory:string; type:'back'|'forward' }
+export function isHistoryMenuRequest(value:unknown):value is HistoryMenuRequest{
+	const r=value as Partial<HistoryMenuRequest>|null;
+	return !!r&&Number.isSafeInteger(r.requestId)&&Number.isSafeInteger(r.tab)&&typeof r.directory==='string'&&(r.type==='back'||r.type==='forward');
+}
+export function sameHistoryMenuRequest(a:HistoryMenuRequest|undefined,b:HistoryMenuRequest):boolean{
+	return !!a&&a.requestId===b.requestId&&a.tab===b.tab&&a.directory===b.directory&&a.type===b.type;
+}
+
 export interface HistoryMenuServices {
 	homeUri: string;
 	parseName(uri: string): string;

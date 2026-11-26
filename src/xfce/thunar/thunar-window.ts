@@ -11,6 +11,7 @@ import {associationSource,fileListGetApplications,type AppInfo} from './thunar-f
 import { updateUserSpecialDir } from './thunar-special-dirs';
 import { ThunarClipboardManager } from './thunar-clipboard-manager';
 import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
+import { isHistoryMenuRequest } from './thunar-history';
 import { activateLocation } from './thunar-location-entry';
 import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-location-buttons';
 import type { ConflictResponse } from './thunar-transfer-job';
@@ -210,8 +211,13 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 					case 'tab-event':{
 						const data=message.payload as {id?:number;type?:string;payload?:CloneValue}|undefined;
 						const page=tabs.getPages().find(page=>page.id===data?.id);
-						if(page&&typeof data?.type==='string'&&['open','back','forward','up','reload','activate','selection','select-all','select-none','invert-selection','select-by-pattern','visible-range','scroll-to-file','sort','column-order','show-hidden','history-menu','history-activate'].includes(data.type))
+						if(page&&typeof data?.type==='string'&&['open','back','forward','up','reload','activate','selection','select-all','select-none','invert-selection','select-by-pattern','visible-range','scroll-to-file','sort','column-order','show-hidden'].includes(data.type))
 							await page.view.session.receive({type:data.type,payload:data.payload});
+						return;
+					}
+					case 'history-menu':case 'history-activate':{
+						const request=message.type==='history-menu'?message.payload:(message.payload as {request?:unknown}|undefined)?.request;
+						if(isHistoryMenuRequest(request)&&request.tab===activeId()&&request.directory===view.getCurrentDirectory()?.uri)await session.receive(message);
 						return;
 					}
 					case 'open-selected':{

@@ -98,6 +98,18 @@ test('live window worker routes tagged scroll/pattern/navigation to the correct 
 		await receive('switch-tab',a);assert.equal(lastTabs().activeId,a);assert.deepEqual(state(a).selected,['file:///home/xfce/file2']);
 		await route(a,'activate','file:///home/xfce/Folder');await route(a,'back');
 		assert.equal(state(a).scrollRequest.uri,'file:///home/xfce/file2');
+		const request={requestId:1,tab:a,directory:'file:///home/xfce',type:'forward'};
+		const menus=()=>messages.filter(m=>m.type==='history-menu');
+		await receive('history-menu',{...request,tab:b});assert.equal(menus().length,0);
+		await receive('history-menu',request);assert.equal(menus().length,1);
+		const reply=menus()[0].payload;assert.equal(reply.requestId,1);assert.equal(reply.tab,a);assert.equal(reply.entries.length,1);assert.equal(reply.entries[0].uri,'file:///home/xfce/Folder');
+		const id=reply.entries[0].id;
+		await receive('history-activate',{request:{...request,requestId:2},id});assert.equal(state(a).directory,request.directory);
+		await receive('history-activate',{request,id:id+100});assert.equal(state(a).directory,request.directory);
+		await receive('switch-tab',b);await receive('history-activate',{request,id});assert.equal(state(a).directory,request.directory);await receive('switch-tab',a);
+		await receive('history-activate',{request,id});assert.equal(state(a).directory,'file:///home/xfce/Folder');
+		await receive('history-activate',{request,id});assert.equal(state(a).directory,'file:///home/xfce/Folder');
+		await route(a,'back');assert.equal(state(a).directory,request.directory);
 		await receive('reorder-tab',{id:b,position:0});assert.deepEqual(lastTabs().pages.map(p=>p.id),[b,a]);assert.equal(lastTabs().activeId,a);
 		await receive('close-tab',b);assert.equal(lastTabs().pages.length,1);assert.equal(lastTabs().activeId,a);assert.equal(listeners.size,1);
 		await route(b,'open','/home/xfce/Folder');assert.equal(lastTabs().pages.length,1);
