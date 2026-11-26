@@ -751,3 +751,57 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   full flags-off matrix this turn; legacy/default-off invariant
   covered by regression tests and the prior baseline matrix.
 - Private stage/capture scratch: 732876 KiB removed after verification.
+
+### 17:22Z matched dock endpoint follow-up (Lane B)
+- Recovered the 15:25Z private trace before cleanup. Exact previous
+  stack 9388e75 + c41f9a9 + 044a486 + 79e7971 + 97b4d3b.
+  Actual Chromium2 reference/on/off captures all had the same shown
+  dock x487 y751 306x49 CSS, backing 612x98. Ref/on raw terminal
+  11789, viewport11943 (154 clock); ref/off terminal11789,
+  viewport11929 (140 clock). Dock zero for both. After actual pointer
+  reveal and departure, all three remained shown for 11 seconds.
+  The legacy native xfce4-panel uses intelligent autohide (value1);
+  frozen/candidate panel XML identical SHA256
+  54dbf7527908ddced49ff4f0121a1f140d4ad18e624237152cc4cda0a14e0e9f.
+  Upstream e801d6e2 panel-window.c uses GLib timeout and window
+  geometry callbacks, not DOM animations. Earlier 111217 C2 pixels
+  were mismatched live visibility states, not icon or paint changes.
+  Frozen reference itself can show either state across runs.
+  Owner: port-panel, legacy native panel autohide/shared Broadway
+  window state; no coreutils ownership. Coordinator classified
+  visibility nondeterminism as named panel difference, not a
+  coreutils blocker when comparing matching endpoints.
+- GO mcp-20261126T172340-bbb704: 0.3 GiB additional disk, 4 GiB
+  RAM, 8 min, eight sequential isolated Xvfb browser runs, no rebuild.
+  Reused exact prior private dist. COREUTILS_MATCH_DOCK capture mode
+  follows xfwm-parity f5ef5453 geometry/backing endpoint rule; real
+  pointer parked (100,100) away from dock, reference endpoint chosen
+  first, candidate must match; two byte-identical FULL viewport
+  frames 1s apart, recheck panel rects after capture. No setting
+  change, synthetic focus, crop normalization or pixel masking.
+  All eight settled with shown dock, rect x487 y751 306x49 and
+  backing 306x49 / 612x98. Top panel x0 y0 1280x27 and correct
+  backing, terminal x234 y144 813x513, holder focus, no running DOM
+  animations. Comparator checks matching panel metadata independently
+  of raw RGBA gate.
+- Final fresh matched-state raw RGBA counts, physical pixels:
+  | Cell | Coreutils-owned | Prompt/terminal | Dock | Clock | Full viewport |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | C1 | 0 | 3476/417069 | 0 | 0 | 3476/1024000 |
+  | C2 | 0 | 11789/1668276 | 0 | 138 | 11927/4096000 |
+  | F1 | 0 | 3476/417069 | 0 | 0 | 3476/1024000 |
+  | F2 | 0 | 11789/1668276 | 0 | 0 | 11789/4096000 |
+
+  In every cell actual output, translated echo, translated cursor,
+  outside-ink terminal, window frame and dock are byte-identical.
+  Prompt first/last 2112/1364 at 1x, 6963/4826 at 2x. C2 clock
+  only outside-terminal difference, x2331 y28 w12 h16.
+  Matched capture precondition 4/4; owned residual zero 4/4.
+  Full raw frozen RGBA exact still 0/4 because intentional prompt
+  and C2 live clock, not silently passed. Lane B release decision
+  belongs to coordinator. No new production changes. Comparator
+  exact gate fails real matrix, passes identical-reference control
+  4/4, rejects mismatched endpoint metadata even on identical
+  images. Prior provider tests remain unchanged; no new provider
+  run or full build requested.
+- Removed previous private build, traces, and all matched captures: 728124 KiB.

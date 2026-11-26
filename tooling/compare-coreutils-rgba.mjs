@@ -75,6 +75,17 @@ for(const browser of ['chrome','firefox'])for(const scale of [1,2]){
  const terminal=compareExact(a,b).report,viewport=compareExact(v,w).report;
  const geometry=['x','y','width','height'].every(k=>r[k]===c[k]);
  const result={browser,scale,ref:r,candidate:c,geometry,terminal,viewport};
+ if(r.settling==='full-viewport'||c.settling==='full-viewport'){
+  // Matched state is a capture precondition, not a pixel mask. Keep the
+  // raw report even on a mismatched capture, but fail its gate.
+  const matched=r.settling==='full-viewport'&&c.settling==='full-viewport'&&
+   ['shown','hidden'].includes(r.dock)&&r.dock===c.dock&&
+   JSON.stringify(r.pointer)===JSON.stringify([100,100])&&
+   JSON.stringify(c.pointer)===JSON.stringify([100,100])&&
+   JSON.stringify(r.panel)===JSON.stringify(c.panel);
+  result.matchedDock=matched;
+  if(!matched)failed=true;
+ }
  if(!geometry||!terminal.identical||!viewport.identical)failed=true;
  // This exact terminal fixture is 813x513 CSS px, client begins at
  // y=55, VTE cell height 19 and width 10. Ref's 5-cell dsh$ prompt
