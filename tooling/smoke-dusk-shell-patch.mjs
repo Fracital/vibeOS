@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
+import {BIND} from './readline/bind.mjs';
 import {patchDuskShell} from './patch-dusk-shell.mjs';
 import {patchDuskBackend} from './patch-dusk-backend.mjs';
 const src = patchDuskShell(patchDuskBackend(readFileSync(new URL('../node_modules/@nightnetwork/dusk/lib/duskjs.js', import.meta.url), 'utf8')).patched).patched;
@@ -26,7 +27,29 @@ line('ab\x1b[H'+'x\x1b[Fy\r','xaby');
 line('abc\x01\x0b'+'x\x05y\r','xy');
 line('foo bar\x17\x15baz\r','baz');
 line('\x12two\r','echo two',['echo one','echo two','echo three']);
+const searchHistory=['echo alpha','echo beta alpha','echo gamma'];
+prompt(searchHistory);output='';write('draft\x12');
+assert.ok(output.includes("(reverse-i-search)\x60': draft"));
+write('alpha');assert.ok(output.includes("(reverse-i-search)\x60alpha': echo beta \x1b[7malpha\x1b[27m"));
+write('\x12');assert.ok(output.includes("(reverse-i-search)\x60alpha': echo \x1b[7malpha\x1b[27m"));
+write('\x12');assert.ok(output.includes("(failed reverse-i-search)\x60alpha': echo alpha"));
+write('\x13');assert.ok(output.includes("(i-search)\x60alpha': echo \x1b[7malpha\x1b[27m"));
+write('\x07\r');assert.equal(lines.pop(),'draft\n');
+line('\x12beta\x1b[D!\r','echo! beta alpha',searchHistory);
+line('\x12alpha\x12\r','echo alpha',searchHistory);
+line('\x12alpha\x05!\r','echo beta alpha!',searchHistory);
+line('\x12alpha\x12\x12\x7f\r','echo alpha',searchHistory);
+line('\x12\x12\r','echo beta alpha',searchHistory);
+prompt(searchHistory);write('\x12beta\x1b');
+await new Promise(resolve=>setTimeout(resolve,120));
+write('!\r');assert.equal(lines.pop(),'echo !beta alpha\n');
 line('abc\x1b[D\x1b[3~\r','ab');
+prompt(['echo first','echo second']);write('\x10\x10\x0f');
+assert.equal(lines.pop(),'echo first\n');
+prompt(['echo first','echo second','echo first']);pty.slaveWrite(enc.encode('user@vibeos:~$ '));
+write('\r');assert.equal(lines.pop(),'echo second\n');
+prompt();write('echo to-edit\x18\x05');assert.equal(lines.pop(),'echo to-edit\n');
+assert.equal(pty.takeEditRequest(),'echo to-edit');assert.equal(pty.takeEditRequest(),null);
 prompt();const utf=enc.encode('echo caf\u00e9 \u4e16\u754c');for(const byte of utf)write(Uint8Array.of(byte));write('\r');assert.equal(lines.pop(),'echo caf\u00e9 \u4e16\u754c\n');
 prompt();write('discard me\x03');assert.equal(lines.pop(),'\n');assert.equal(signals.pop(),'SIGINT');assert.ok(output.includes('^C\r\n'));
 prompt();write('\x04');assert.equal(lines.pop(),'');
@@ -81,3 +104,22 @@ setup();output='';write('echo many\t\t');await settle();assert.match(output,/Dis
 write('n\r');assert.equal(lines.pop(),'echo many\n');assert.doesNotMatch(output,/many100/);
 assert.equal(lines.length,0);
 console.log('PASS Dusk Tab: guest PATH and live registry, builtins/aliases, cwd and home, quotes, common prefix/listing, confirmation, foreground input');
+
+const {rl_new_config,rl_parse_and_bind,rl_read_init_file}=new Function(BIND+'return {rl_new_config,rl_parse_and_bind,rl_read_init_file}')();
+const config=rl_new_config();
+assert.ok(rl_parse_and_bind(config, String.raw`"\C-xq": "echo macro"`));
+assert.ok(rl_parse_and_bind(config, String.raw`"jj": beginning-of-line`));
+assert.ok(rl_read_init_file(config,'/etc/inputrc',()=>String.raw`$if Bash
+set bell-style none
+$else
+set bell-style audible
+$endif
+"\C-xz": end-of-line
+`,{application:'Bash'}));
+assert.equal(config.variables['bell-style'],'none');
+pty.setPrompt('P> ',[],1000,undefined,config);write('\x18q\r');assert.equal(lines.pop(),'echo macro\n');
+pty.setPrompt('P> ',[],1000,undefined,config);write('abcjjX\r');assert.equal(lines.pop(),'Xabc\n');
+assert.ok(rl_parse_and_bind(config,'set editing-mode vi'));
+pty.setPrompt('P> ',[],1000,undefined,config);write('echo ac\x1bhli\x1bA!\r');assert.equal(lines.pop(),'echo ac!\n');
+pty.setPrompt('P> ',[],1000,undefined,config);write('abc def\x1b0dwA!\r');assert.equal(lines.pop(),'def!\n');
+console.log('PASS inputrc conditionals, custom macro and multikey binding, initial vi command-mode editing');

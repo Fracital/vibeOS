@@ -1013,6 +1013,10 @@ const createTerminalWindow = (
 	const handleShortcut = (event: KeyboardEvent): boolean => {
 		if (disposed || (event.target instanceof Element && event.target.closest('.vo-terminal-preferences')))
 			return false;
+		// Readline owns these chords when the shell itself has focus. Keep
+		// the window's search controls and tab shortcuts outside the PTY.
+		const shellInput = current()?.session.kind === 'shell' &&
+			event.target instanceof Element && event.target.closest('.xterm') !== null;
 		if (event.key === 'Escape') {
 			if (popup) {
 				hideMenu();
@@ -1059,6 +1063,7 @@ const createTerminalWindow = (
 			return true;
 		}
 		if (event.altKey && !event.ctrlKey && /^[1-9]$/.test(event.key)) {
+			if (shellInput) return false;
 			const view = order[Number(event.key) - 1];
 			if (view) focusTab(view.session.id);
 			return !!view;
@@ -1130,6 +1135,7 @@ const createTerminalWindow = (
 				return true;
 			}
 			if (lower === 'g') {
+				if (shellInput) return false;
 				find();
 				return true;
 			}

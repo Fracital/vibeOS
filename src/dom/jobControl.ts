@@ -71,8 +71,9 @@ interface Internals {
 }
 interface ShellPty {
 	rawMode: boolean;
-	setPrompt(prompt: string, history: string[], size: number, complete?: (prefix: string) => Promise<CompletionResult>): void;
+	setPrompt(prompt: string, history: string[], size: number, complete?: (prefix: string) => Promise<CompletionResult>, readline?: unknown): void;
 	slaveWrite(bytes: Uint8Array): void;
+	takeEditRequest(): string | null;
 }
 interface Job {
 	id: number;
@@ -483,8 +484,18 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 			pty.setPrompt(String(m['prompt'] ?? ''), history, size, async prefix => {
 				if (!alive(record) || (owner !== shell && !inForeground(shell, owner!))) return {start: 0, word: '', quote: '', matches: []};
 				return completeShell(prefix, env, {readdir: fs.readdir.bind(fs), stat: vfs.stat.bind(vfs)}, manager.listBinaries(), shell);
-			});
+			}, m["readline"]);
 			send({ value: true });
+		},
+		'vibe.tty.takeEdit': (_m, send) => {
+			const record = internals.processes.get(shell);
+			const owner = terminalOf(shell);
+			const pty = owner === undefined ? undefined : ptys.get(owner);
+			if (!record || !isShell(record) || !pty || (owner !== shell && !inForeground(shell, owner!))) {
+				send({error: 'ENOTTY: not a foreground shell'});
+				return;
+			}
+			send({value: pty.takeEditRequest()});
 		},
 		'vibe.tty.read': (m, send) => {
 			const record = internals.processes.get(shell);

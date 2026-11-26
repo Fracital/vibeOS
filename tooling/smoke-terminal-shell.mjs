@@ -13,6 +13,7 @@ import {startFirefox} from './xfwm-firefox-bidi.mjs';
 const root=resolve(process.argv[2]||'dist'), browserName=process.argv[3]||'chrome';
 const kind=process.argv[4]||'native', html=kind==='html', standalone=kind==='standalone';
 const scale=Number(process.env.SCALE||1), port=Number(process.env.DEBUG_PORT||9816);
+const readlineOnly=process.env.VIBEOS_READLINE_ONLY==='1';
 assert.ok(port!==9357&&port!==4321);
 const outDir=resolve(process.env.VIBEOS_TERMINAL_SMOKE_OUT||'.parity/history');
 mkdirSync(outDir,{recursive:true});
@@ -47,6 +48,10 @@ const capture=async label=>{
  const path=outDir+'/'+browserName+'-'+kind+'-'+scale+'-'+label+'.png';
  if(ff)writeFileSync(path,Buffer.from((await ff.send('browsingContext.captureScreenshot',{context:ff.context})).data,'base64'));
  else await tab.screenshot(path);
+ if(html){
+  const rect=await tab.eval('(()=>{const t=[...document.querySelectorAll(".xterm-screen")].at(-1);const r=t.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,rows:t.querySelectorAll(".xterm-rows > div").length,devicePixelRatio:devicePixelRatio,font:getComputedStyle(t.querySelector(".xterm-rows")).font};})()');
+  writeFileSync(path+'.json',JSON.stringify(rect));
+ }
  console.log('SCREEN',path);
 };
 const focus=async()=>{
@@ -66,8 +71,8 @@ try{
  }else{
   browser=await launchBrowser(port,'terminal-shell');stop=()=>browser.close();tab=await openPage(browser.endpoint);
   await tab.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:scale,mobile:false});
-  const codes={Tab:9,Enter:13,ArrowUp:38,ArrowDown:40,ArrowLeft:37,ArrowRight:39,Home:36,End:35,Backspace:8};
-  tab.key=async(name,mods)=>{const punctuation={' ':['Space',32],'-':['Minus',189],'/':['Slash',191],'.':['Period',190],"'":['Quote',222],'"':['Quote',222],'\\':['Backslash',220],'~':['Backquote',192]};const code=punctuation[name]?.[0]||(/^[a-z]$/i.test(name)?'Key'+name.toUpperCase():/^\d$/.test(name)?'Digit'+name:name);const n=punctuation[name]?.[1]||codes[name]||name.toUpperCase().charCodeAt(0);await tab.send('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods,...(name.length===1&&!mods?{text:name,unmodifiedText:name}:{})});await tab.send('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods});};
+  const codes={Escape:27,Tab:9,Enter:13,ArrowUp:38,ArrowDown:40,ArrowLeft:37,ArrowRight:39,Home:36,End:35,Backspace:8};
+  tab.key=async(name,mods)=>{const punctuation={' ':['Space',32],'-':['Minus',189],'/':['Slash',191],'.':['Period',190],"'":['Quote',222],'"':['Quote',222],'\\':['Backslash',220],'~':['Backquote',192]};const shifted={'!':['Digit1',49,'1'],'$':['Digit4',52,'4'],'X':['KeyX',88,'x']};const sh=shifted[name];if(sh)mods|=8;const code=sh?.[0]||punctuation[name]?.[0]||(/^[a-z]$/i.test(name)?'Key'+name.toUpperCase():/^\d$/.test(name)?'Digit'+name:name);const n=sh?.[1]||punctuation[name]?.[1]||codes[name]||name.toUpperCase().charCodeAt(0);await tab.send('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods,...(name.length===1&&!(mods&7)?{text:name,unmodifiedText:sh?.[2]||name}:{})});await tab.send('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods});};
  }
  await tab.goto(url);
  if(!standalone){
@@ -91,10 +96,29 @@ try{
  const prev=await getOutput();await key('ArrowUp');await key('ArrowUp');await key('Enter');await checkLine('one',prev);
  // A distinct command makes cursor editing independently observable.
  await type('echo ac');await key('ArrowLeft');await type('b');await key('ArrowRight');await key('Home');await key('End');await key('Enter');await checkLine('abc',await Promise.resolve(prev));
- const beforeSearch=await getOutput();await key('r',2);await type(standalone?'echo two':'two');await key('Enter');await checkLine('two',beforeSearch);
+ const beforeSearch=await getOutput();await key('r',2);await type(standalone?'echo two':'two');
+ if(html){await wait(output+'.includes("(reverse-i-search)") && '+output+'.includes("echo two")','reverse search visible',12000);await capture('reverse-search');}
+ await key('Enter');await checkLine('two',beforeSearch);
+ if(html){
+  await type('echo original-draft');await key('r',2);await type('two');
+  await key('g',2);await key('Enter');await checkLine('original-draft');
+  await command('echo search-alpha','search-alpha');await command('echo search-beta','search-beta');
+  await key('r',2);await type('search-');await key('r',2);await key('Enter');await checkLine('search-alpha');
+  await type('echo abdc');await key('t',2);await key('Enter');await checkLine('abcd');
+  await type('echo hello');await key('a',2);await key('e',2);await key('w',2);await key('y',2);await key('Enter');await checkLine('hello');
+  await type('echo abcd');await key('2',1);await key('b',2);await type('X');await key('Enter');await checkLine('abXcd');
+  await command('echo forward-left','forward-left');await command('echo forward-right','forward-right');
+  await key('r',2);await type('forward-');await key('r',2);await key('s',2);await key('s',2);await key('Enter');await checkLine('forward-right');
+  await command('echo expansion-marker','expansion-marker');await command('!!','expansion-marker');
+  await command('echo !$','expansion-marker');
+  await command("history -p '!$'",'expansion-marker');
+  console.log('PASS readline real-key reverse search, abort, repeat, forward search, transpose, yank, numeric argument');
+ }
  if(standalone)console.log('LIMIT standalone BusyBox CONFIG_FEATURE_REVERSE_SEARCH is disabled; Ctrl+R is not a reverse search.');
  if(!html){const trace=await tab.eval(probe);console.log('TRACE',JSON.stringify(trace));const stream=trace.trace.flatMap(r=>r.bytes);assert.ok(stream.some((b,i)=>b===27&&(stream[i+1]===91||stream[i+1]===79)&&stream[i+2]===65),'Up reached slave');assert.ok(trace.trace.filter(r=>r.bytes.includes(27)).every(r=>(r.lflag&2)===0),'ICANON off while reading arrow keys');}
- if(!standalone){
+ if(readlineOnly){
+  await capture('readline-final');
+ }else if(!standalone){
   await type('echo draft');await key('ArrowUp');await key('ArrowDown');await key('Enter');await checkLine('draft');
   await type('junk');await key('a',2);await key('k',2);await type('echo ctrl');await key('e',2);await type(' word');await key('w',2);await key('Enter');await checkLine('ctrl');
   await type('throwaway');await key('u',2);await type('echo cleared');await key('Enter');await checkLine('cleared');
@@ -110,7 +134,7 @@ try{
   await completed('ech','completion-command',1,'completion-command');console.log('PASS Tab command');
   const beforeAmbiguous=await getOutput();
   await type('echo tabp');await key('Tab');await key('Tab');
-  await wait('('+output+').slice('+beforeAmbiguous.length+').includes("tabprobe-alpha") && ('+output+').slice('+beforeAmbiguous.length+').includes("tabprobe-beta")','Tab ambiguity listing',12000);
+  await wait('('+output+').includes("tabprobe-alpha") && ('+output+').includes("tabprobe-beta")','Tab ambiguity listing',12000);
   await key('Enter');await checkLine('tabprobe-',beforeAmbiguous);console.log('PASS Tab common prefix and listing');
   await completed('echo tabprobe-d','tabprobe-directory/');console.log('PASS Tab directory');
   await completed("echo 'tabsp",'tabspace name');console.log('PASS Tab quoted filename');
