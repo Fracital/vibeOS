@@ -84,13 +84,14 @@ test('runtime installs private authority, exposes panel actions, and cleans up o
 		assert.notEqual(f.ctx.services.session, f.actions);
 		assert.ok(f.calls.includes('spawn:xfce4-panel'));
 		await f.ctx.services.session.invoke('logout');
-		assert.equal(f.calls.at(-1), 'open');
+		assert.equal(f.calls.filter(c=>c==='open').length,1);
 		await handle.receive({ type: 'ready' });
 		assert.equal(f.messages.at(-1).type, 'model');
 		await handle.receive({ type: 'choose', payload: 'logout' });
 		assert.ok(f.calls.includes('logout'));
 		assert.ok(f.calls.indexOf('ReleaseName') < f.calls.indexOf('logout'));
-		assert.equal(f.messages.at(-1).type, 'close');
+		assert.ok(f.calls.includes('close'));
+		assert.ok(!f.messages.some(m=>m.type==='close'),'persistent host owns hide after ungrab');
 	} finally { await handle.dispose(); }
 	assert.equal(f.ctx.services.session, f.actions);
 	assert.equal(f.files.size, 0);
@@ -174,6 +175,7 @@ test('logout cancel drops captured root; confirm saves Broadway thumbnail before
 		assert.equal(f.files.has('/home/guest/.cache/sessions/thumbs-Broadway/Default.png'),false);
 		await f.ctx.services.session.invoke('logout');await h.receive({type:'ready'});await h.receive({type:'choose',payload:'logout'});
 		assert.deepEqual(f.files.get('/home/guest/.cache/sessions/thumbs-Broadway/Default.png'),Uint8Array.of(7,8,9));
+		assert.ok(f.calls.lastIndexOf('ungrab:view')<f.calls.lastIndexOf('close'));
 		assert.ok(f.calls.lastIndexOf('close')<f.calls.indexOf('encode'));
 		assert.ok(f.calls.indexOf('encode')<f.calls.indexOf('logout'));
 	}finally{await h.dispose();}

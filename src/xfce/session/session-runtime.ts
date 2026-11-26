@@ -153,7 +153,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const networkId = 'wasm/emscripten:' + path;
 	let display: SessionDisplay | undefined;
 	const logoutHost=host as NativePortHost & LogoutLifecycleHost;
-	const logoutLifecycle=new LogoutLifecycle(logoutHost,message=>ctx.send('error',message));
+	const logoutLifecycle=new LogoutLifecycle(logoutHost,warn);
 	let disposed = false;
 	let released = false;
 	let dbus: XfsmDbus | undefined;
@@ -161,10 +161,11 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const defaultRequest:SaveRequest = {saveType:2, shutdown:true, interactStyle:2, fast:false};
 	let dialogAllowSave = true;
 	let dialogRequest = defaultRequest;
+	let completingDialog = false;
 	let settleShutdown: ((error?: unknown) => void) | undefined;
 	const showDialog = async (allowSave=true, request=defaultRequest) => {
 		const screenshots=await channel.getProperty('/general/ShowScreenshots',true)??true;
-		if (logoutLifecycle.active || disposed) return;
+		if (logoutLifecycle.active || completingDialog || disposed) return;
 		dialogAllowSave=allowSave;
 		dialogRequest=request;
 		await logoutLifecycle.open(manager.getStartAt(),screenshots);
@@ -255,17 +256,20 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		send(type, payload) { ctx.send(type,payload); },
 	},{
 		async respond(action){
-			if(!logoutLifecycle.active)return;
+			if(!logoutLifecycle.active||completingDialog)return;
 			const request=dialogRequest,allowSave=dialogAllowSave;
-			const shot=await logoutLifecycle.close(action!==undefined);
-			if(action===undefined)return;
-			await channel.setProperty('/general/SessionName',sessionName);
-			if(shot){
-				try{await saveLogoutScreenshot(logoutHost,services.fs,services.env,sessionName,shot);}
-				catch(error){ctx.send('error','Failed to save session screenshot: '+String(error));}
-			}
-			if(action==='suspend'||action==='hibernate'||action==='switch-user')await transientAction(action);
-			else await shutdown(action,allowSave,request);
+			completingDialog=true;
+			try{
+				const shot=await logoutLifecycle.close(action!==undefined);
+				if(action===undefined)return;
+				await channel.setProperty('/general/SessionName',sessionName);
+				if(shot){
+					try{await saveLogoutScreenshot(logoutHost,services.fs,services.env,sessionName,shot);}
+					catch(error){warn('Failed to save session screenshot: '+String(error));}
+				}
+				if(action==='suspend'||action==='hibernate'||action==='switch-user')await transientAction(action);
+				else await shutdown(action,allowSave,request);
+			}finally{completingDialog=false;}
 		},
 		accessibility:()=>manager.getStartAt(),
 	});
