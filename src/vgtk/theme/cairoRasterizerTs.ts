@@ -1,6 +1,7 @@
 // TypeScript Cairo image surface adapter. The guest C adapter remains
 // the oracle until the complete context/clip gate passes.
 import type {TextRasterizerModule} from './textRasterizer';
+import type {CairoSurface} from './cairoRasterizer';
 import {CairoFixedPath,backendPoint,identityMatrix,multiplyMatrix,type CairoMatrix} from './cairo/cairoPathFixed';
 import {appendArc} from './cairo/cairoArc';
 import {fillCoverage} from './cairo/cairoFillCoverage';
@@ -136,8 +137,10 @@ export class TsCairoImageSurface{
 		if(dashes.some(v=>v<0)||dashes.length&&!dashes.some(v=>v>0)||dashes.length>65536)throw RangeError('Invalid Cairo dash pattern');
 		this.state.dash=normalizeDash(dashes,offset);
 	}
-	setSourceSurface(source:TsCairoImageSurface,x=0,y=0):void{
-		this.check(x,y);source.check();
+	setSourceSurface(source:CairoSurface,x=0,y=0):void{
+		this.check(x,y);
+		if(!(source instanceof TsCairoImageSurface))throw Error('Cairo source belongs to a different backend');
+		source.check();
 		if(source.owner!==this.owner)throw Error('Cairo source belongs to a different module');
 		const m=multiplyMatrix(multiplyMatrix(inverseMatrix(multiplyMatrix(this.state.ctm,this.device)),translation(-x,-y)),source.device);
 		this.state.source={image:source.image,matrix:m};

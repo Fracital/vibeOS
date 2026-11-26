@@ -262,3 +262,16 @@ stroke, operators and complete image-context/adapter remain open.
 - Mixed AA clip and draw oracle: 1260 cases per cell, 7560 cases and
   25401600 exact pixels across Node and all four browser DPRs.
 - Existing same-AA clip fixtures remain exact in both Node scales.
+
+## Stage 1 final adapter
+
+- Shared CairoSurface/CairoSurfaceFactory interface and explicit
+  vgtk-text=js page selection. WASM remains the default; no JS-to-WASM
+  fallback. Pango stays on the existing backend until the separate
+  text-stack integration.
+- Merged browser-green a8e483fe locally. Preserved later Cairo scan
+  converter deltas, scoped font options, and guarded cursor oracle.
+- Full combined direct-oracle suite passed at DPR 1 and 2 in Node,
+  Chromium and headed Firefox. Both factory selections passed the
+  unchanged direct Cairo surface contract and all prior stages passed.
+- Actual desktop and frozen-reference gate is separate.

@@ -1,6 +1,22 @@
 // Guest Cairo image surfaces, using the same Cairo/pixman archive as GTK.
 // No browser path rasterization or bitmap replay is involved.
 import type {TextRasterizerModule} from './textRasterizer';
+import {TsCairoRasterizer} from './cairoRasterizerTs';
+
+export type CairoBackend='wasm'|'js';
+export interface CairoSurface extends Omit<CairoImageSurface,'setSourceSurface'>{
+	setSourceSurface(source:CairoSurface,x?:number,y?:number):void;
+}
+export interface CairoSurfaceFactory{
+	createSurface(width:number,height:number,deviceScale?:number):CairoSurface;
+	dispose():void;
+}
+export function cairoBackendFromSearch(search:string):CairoBackend{
+	return new URLSearchParams(search).get('vgtk-text')==='js'?'js':'wasm';
+}
+export function createCairoRasterizer(module:TextRasterizerModule,backend:CairoBackend='wasm'):CairoSurfaceFactory{
+	return backend==='js'?new TsCairoRasterizer(module):new CairoRasterizer(module);
+}
 
 const n='number' as const;
 const maxPixels=16777216;
@@ -109,8 +125,8 @@ export class CairoImageSurface {
 	fillPreserve():void{this.call('fill_preserve');}
 	stroke():void{this.call('stroke');}
 	strokePreserve():void{this.call('stroke_preserve');}
-	setSourceSurface(source:CairoImageSurface,x=0,y=0):void{
-		if(source.module!==this.module)throw Error('Cairo source belongs to a different module');
+	setSourceSurface(source:CairoSurface,x=0,y=0):void{
+		if(!(source instanceof CairoImageSurface)||source.module!==this.module)throw Error('Cairo source belongs to a different module');
 		// Cairo's pattern holds its own reference after this call. The
 		// caller can dispose the source handle before painting.
 		this.call('set_source_surface',source.address(),x,y);

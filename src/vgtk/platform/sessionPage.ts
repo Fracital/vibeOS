@@ -26,6 +26,7 @@ import type { Allocation, DisplayHost } from '../display';
 import {desktopParentAllocation} from './transientPlacement';
 import {applyThemeScope,defaultThemeScope} from '../theme/scope';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
+import {cairoBackendFromSearch} from '../theme/cairoRasterizer';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
 import type {SessionAction,SessionActions} from './types';
 import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
@@ -242,7 +243,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(asset.status===404)return undefined; // old stages: renderer capability absent
 				if(!asset.ok)throw Error('Guest text rasterizer HTTP '+asset.status);
 				const {default:create}=await import(/* @vite-ignore */url) as {default:(options?:unknown)=>Promise<TextModule>};
-				const service=await prepareGuestPageText(await create(),fs,env,options);
+				const service=await prepareGuestPageText(await create(),fs,env,options,cairoBackendFromSearch(search));
 				if(dead){service.dispose();return undefined;}
 				textService=service;releaseText=installGuestPageText(service);return service;
 			})();
