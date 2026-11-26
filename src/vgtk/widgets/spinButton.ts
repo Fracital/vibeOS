@@ -2,18 +2,30 @@
 // gtk_spin_button_real_spin, gtk_spin_button_update and adjustment notification.
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkAdjustment } from './adjustment';
+import {measurePangoText,measurePangoFontWidths} from '../theme/paintText';
+import {pangoEntryCharPixels} from '../theme/fontMetrics';
 
 export type SpinDirection = 'step-forward' | 'step-backward' | 'page-forward' | 'page-backward' | 'home' | 'end' | 'user-defined';
 const epsilon = 1e-10;
+export function spinTextRequest(lower:number,upper:number,digits:number,widthChars:number,maxWidthChars:number,charPixels:number|undefined,measure:(text:string)=>number|undefined):{minimum:number;natural:number}|undefined{
+	const format=(v:number)=>{const text=Math.max(-1e7,Math.min(1e7,v)).toFixed(digits);return Number(text)===0?text.replace(/^-/,''):text;};
+	const bounds=[lower,upper].map(format);
+	const measured=bounds.map(measure);
+	const minimum=widthChars>=0&&charPixels!==undefined?widthChars*charPixels:measured.every(v=>v!==undefined)?Math.max(30,...measured as number[]):undefined;
+	if(minimum===undefined)return;
+	return {minimum,natural:Math.max(minimum,maxWidthChars>=0&&charPixels!==undefined?maxWidthChars*charPixels:minimum)};
+}
 export class GtkSpinButton extends GtkWidget {
 	readonly input: HTMLInputElement;
 	private readonly down: HTMLButtonElement;
 	private readonly up: HTMLButtonElement;
 	private adjustment: GtkAdjustment;
 	private handlers: number[] = [];
+	private readonly requestObserver:ResizeObserver;
+	private readonly requestThemeChanged=()=>this.refreshTextRequest();
 	constructor(properties: WidgetProperties = {}) {
 		super({ value: 0, lower: 0, upper: 100, step: 1, digits: 0, numeric: false, wrap: false,
-			'update-policy': 'always', 'snap-to-ticks': false, 'climb-rate': 0, ...properties }, 'spinbutton');
+			'update-policy': 'always', 'snap-to-ticks': false, 'climb-rate': 0, 'width-chars':-1, 'max-width-chars':-1, ...properties }, 'spinbutton');
 		this.element.style.display = 'inline-flex';
 		this.element.classList.add('horizontal');
 		this.input = document.createElement('input');
@@ -31,6 +43,8 @@ export class GtkSpinButton extends GtkWidget {
 				value: this.getProperty('value'), 'step-increment': this.getProperty('step'),
 				'page-increment': this.getProperty<number>('step') * 10});
 		this.bindAdjustment();
+		this.requestObserver=new ResizeObserver(this.requestThemeChanged);this.requestObserver.observe(this.element);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.requestThemeChanged);
 		this.listen('change', () => this.update(), this.input);
 		this.listen('blur', () => this.update(), this.input);
 		this.listen('keydown', event => {
@@ -78,13 +92,7 @@ export class GtkSpinButton extends GtkWidget {
 		const value = this.adjustment.getValue();
 		const lower = this.adjustment.getProperty<number>('lower'), upper = this.adjustment.getProperty<number>('upper');
 		this.input.value = value.toFixed(digits);
-		// gtk_spin_button_get_text_width: max of 30px and the formatted
-		// adjustment bounds, clamped to +/-1e7. Browser ch metrics are a
-		// provisional substitute for Pango's measured string widths.
-		const limit=(v:number)=>Math.max(-1e7,Math.min(1e7,v)).toFixed(digits).length;
-		this.input.size=Math.max(1,limit(lower),limit(upper));
-		this.input.style.width='max(30px,'+this.input.size+'ch)';
-		this.input.style.minWidth=this.input.style.width;
+		this.refreshTextRequest();
 		this.input.setAttribute('aria-valuenow', String(value));
 		this.input.setAttribute('aria-valuemin', String(lower));
 		this.input.setAttribute('aria-valuemax', String(upper));
@@ -92,6 +100,24 @@ export class GtkSpinButton extends GtkWidget {
 		this.up.disabled = !this.getProperty('sensitive') || (!this.getProperty('wrap') && value >= upper);
 		this.input.disabled = !this.getProperty('sensitive');
 	}
+	// gtk_entry_measure dispatches to gtk_spin_button_get_text_width for
+	// unset width-chars. The latter measures both formatted bounds with
+	// Pango, clamped to +/-1e7, and has a minimum of 30 logical pixels.
+	private refreshTextRequest():void{
+		const digits=Math.max(0,Math.min(20,Math.trunc(this.getProperty<number>('digits'))));
+		const lower=this.adjustment.getProperty<number>('lower'),upper=this.adjustment.getProperty<number>('upper');
+		const chars=this.getProperty<number>('width-chars'),maxChars=this.getProperty<number>('max-width-chars');
+		const metrics=chars>=0||maxChars>=0?measurePangoFontWidths(this.input):undefined;
+		const req=spinTextRequest(lower,upper,digits,chars,maxChars,metrics?pangoEntryCharPixels(metrics):undefined,text=>measurePangoText(text,{singleParagraph:true,width:-1},this.input)?.logical.width);
+		// Preserve usable controls on the standalone DOM path without a
+		// guest Pango service; this path is not claimed pixel-identical.
+		const fallback='max(30px,'+Math.max(String(Math.max(-1e7,Math.min(1e7,lower)).toFixed(digits)).length,String(Math.max(-1e7,Math.min(1e7,upper)).toFixed(digits)).length)+'ch)';
+		const min=req?req.minimum+'px':chars>=0?chars+'ch':fallback;
+		const natural=req?req.natural+'px':maxChars>=0&&chars>=0?Math.max(chars,maxChars)+'ch':min;
+		if(this.input.style.minWidth!==min)this.input.style.minWidth=min;
+		if(this.input.style.width!==natural)this.input.style.width=natural;
+	}
+	override getPreferredWidth(){this.refreshTextRequest();return super.getPreferredWidth();}
 	override setProperty(name: string, value: unknown): void {
 		if (name === 'value') { this.setValue(Number(value)); return; }
 		if (name === 'adjustment') {
@@ -105,6 +131,7 @@ export class GtkSpinButton extends GtkWidget {
 		super.propertyChanged(name, value);
 		if (['lower','upper','step'].includes(name)) this.adjustment?.setProperty(name === 'step' ? 'step-increment' : name, value);
 		if (['digits','wrap','sensitive'].includes(name)) this.sync();
+		if(name==='width-chars'||name==='max-width-chars'){this.refreshTextRequest();this.queueResize();}
 	}
 	getAdjustment(): GtkAdjustment { return this.adjustment; }
 	getValue(): number { return this.adjustment.getValue(); }
@@ -140,5 +167,5 @@ export class GtkSpinButton extends GtkWidget {
 		if (wrapped) this.emit('wrapped');
 	}
 	override grabFocus(): void { this.input.focus({preventScroll:true}); }
-	override dispose(): void { for (const id of this.handlers) this.adjustment.disconnect(id); super.dispose(); }
+	override dispose(): void { this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for (const id of this.handlers) this.adjustment.disconnect(id); super.dispose(); }
 }
