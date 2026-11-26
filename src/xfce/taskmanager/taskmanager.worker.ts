@@ -4,7 +4,7 @@
 // GApplication/GTK main loop and X11 status icon are replaced by shell lifecycle.
 // The task manager's timer, proc I/O and xfconf remain entirely in the shell worker.
 
-import type { IconResult, WindowList } from '../../vgtk/platform/types';
+import type { WindowList } from '../../vgtk/platform/types';
 import type { WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 import { TaskManagerLinux } from './task-manager-linux.ts';
 import { XtmTaskManager, getUidName, taskSignals, type TaskSignal, type SystemInfo, type TaskRow } from './task-manager.ts';
@@ -54,7 +54,7 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 	let currentRows: TaskRow[] = [];
 	let settingsIconUrl: string | undefined;
 	let identifyIconUrl: string | undefined;
-	let filterClearIcons: (IconResult | undefined)[] = [];
+	let filterClearIcons: ({ url: string; symbolic: boolean } | undefined)[] = [];
 	let iconGeneration = 0;
 	let pendingPick: AbortController | undefined;
 	// The agreed service is process-scoped by the shared native adapter.
@@ -72,7 +72,7 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 			]);
 			if (!disposed && generation === iconGeneration) {
 				settingsIconUrl = icon?.url; identifyIconUrl = identify?.url;
-				filterClearIcons = [clear1, clear2];
+				filterClearIcons = [clear1, clear2].map(clear => clear && ({ url: clear.url, symbolic: clear.symbolic }));
 				if (ready) publish();
 			}
 		} catch (error) {

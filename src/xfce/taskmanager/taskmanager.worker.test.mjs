@@ -59,7 +59,8 @@ test('shell worker collects virtual processes and validates signal intents', asy
 		const snapshot = sent.at(-1).payload;
 		assert.equal(snapshot.info.cpu, 10);
 		assert.deepEqual(lookups.filter(([name])=>name==='edit-clear'),[['edit-clear',16,1],['edit-clear',16,2]]);
-		assert.deepEqual(snapshot.filterClearIcons.map(icon=>icon.url),['blob:edit-clear-1','blob:edit-clear-2']);
+		assert.deepEqual(snapshot.filterClearIcons,[{url:'blob:edit-clear-1',symbolic:false},{url:'blob:edit-clear-2',symbolic:false}]);
+		assert.deepEqual(structuredClone(snapshot.filterClearIcons),snapshot.filterClearIcons);
 		assert.equal(snapshot.ownerUid, 1000);
 		assert.equal(snapshot.rows[0].runtime, 'js');
 		assert.equal(snapshot.rows[0].uidName, 'user');

@@ -6,7 +6,6 @@
 // The window picker uses the process-owned kernel service; no X11 dependency.
 // The host manages toplevel lifecycle, geometry and transient frames.
 
-import type { IconResult } from '../../vgtk/platform/types';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell';
 import { GtkBox, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
 	GtkLabel, GtkScrolledWindow, GtkTreeView, GtkTreeStore, GtkTreeViewColumn, GtkMenu,
@@ -26,7 +25,7 @@ interface Snapshot {
 	sampleSequence: number;
 	settingsIconUrl?: string;
 	identifyIconUrl?: string;
-	filterClearIcons?: (IconResult | undefined)[];
+	filterClearIcons?: ({ url: string; symbolic: boolean } | undefined)[];
 	rows: TaskRow[];
 	tree: WireNode[] | null;
 }
@@ -84,10 +83,8 @@ export function createView(context: ViewContext): ViewProgram {
 	const filter = new GtkSearchEntry({ 'tooltip-text': 'Filter on process name' });
 	// process-window.ui: GtkToolItem border_width=2, GtkAlignment xalign=1, xscale=.4.
 	const filterSlot = new GtkAlignment({ xalign: 1, xscale: 0.4 });
-	// Until GtkToolItem exposes border-width, represent its inset in the alignment.
-	filterSlot.setPadding(2, 2, 2, 2);
 	filterSlot.add(filter);
-	const filterItem = new GtkToolItem({ expand: true });
+	const filterItem = new GtkToolItem({ expand: true, 'border-width': 2 });
 	filterItem.add(filterSlot);
 	toolbar.insert(filterItem, 2);
 	content.packStart(toolbar, false, true, 0);
