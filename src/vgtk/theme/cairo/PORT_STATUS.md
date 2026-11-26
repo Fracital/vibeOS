@@ -49,3 +49,16 @@ in .handoff/vgtk-text-stack.md.
 Still open: FAST uses the distinct TOR22 converter and NONE the mono
 converter; rectangle/box compositor dispatch and curve decomposition,
 stroke, operators and complete image-context/adapter remain open.
+
+## Stage 1c: NONE and FAST scan conversion
+
+- cairo-mono-scan-converter.c: pixel-center samples, half-down fixed
+  conversion, winding spans and native one-pixel-gap coalescing.
+- cairo-tor22-scan-converter.c: independent 4x4 grid, floor-quantized
+  edges and TOR22 coverage conversion (not downsampled TOR).
+- Same 128 polygon fixtures, two fill rules, two antialias modes, 512
+  masks per cell. Node, Chromium and Firefox at DPR 1 and 2: 884736 and
+  3538944 pixels per DPR respectively, 13271040 exact pixel comparisons.
+- All seven public antialias modes now have independently tested polygon
+  coverage implementations. Box dispatch and stroke/path conversion
+  remain open. No production selection change.
