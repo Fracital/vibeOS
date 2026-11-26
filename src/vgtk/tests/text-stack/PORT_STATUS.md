@@ -491,3 +491,41 @@ $slot build node "$p/harvest-ui.mjs" /home/dev/src/vibeos/.claude/worktrees "$ou
 $slot build node "$p/ui-oracle.mjs" /home/dev/src/vibeos/.claude/worktrees/port-terminal/.parity/raw-pango-stack/runtime/native-text-rasterizer.mjs "$root" "$out/ui-inputs.json" "$out/ui-expected.json"
 $slot build node "$p/ui-replay.test.mjs" "$out/pango-compiled" "$root" "$p/ui-inputs.json" "$p/ui-expected.json"
 ```
+
+### Stage 4h: complete owner model values and pixel extents
+
+Harvest actual menu desktop entries and Appfinder abstracts/tooltips by
+executing the owner model functions, including alpha markup; captured
+Task Manager text and measured part content widths; Thunar fixture and
+frozen guest names; panel menu and clock strings; logout labels and
+bold heading; Mousepad monospace smoke/empty-document inputs; and
+gtk-client reference entry, click and tick states. The inventory records
+source/capture hashes and distinguishes allocation probes from traces.
+The notifyd GTK-only anchor probe is rejected by native Pango and TS;
+GtkLabel handles links outside its Pango rendering path. No unsupported
+attribute was found in the valid complete owner markup harvested here.
+
+Two Appfinder tooltip mismatches were fixed by allowing slash as a word
+break opportunity (Pango/UAX14 SY break for ordinary paths). This is not
+a claim of complete Unicode line breaking. Added PangoLayout.measure()
+and shared inclusive rectangle rounding per pango_extents_to_pixels;
+the replay checks raw and pixel extents independently.
+
+707/707 model cases exact in raw/pixel metrics (706 valid, 1 reject),
+font width and context metrics. First UI inventory 2517/2517 still
+exact, including pixel extents. Total 3224/3224 UI replay records
+(3158 valid, 66 expected rejects) and 6316 native BGRA hashes ready
+for stage 5. Original 4396/4396 valid layout and run geometry checks,
+4398/4398 ordered width checks and strict TS compilation pass.
+
+```sh
+UI_ROOTFS="$root/rootfs.json" $slot build node "$p/harvest-ui-models.mjs" /home/dev/src/vibeos/.claude/worktrees "$out/ui-model-inputs.json"
+$slot build node "$p/ui-oracle.mjs" /home/dev/src/vibeos/.claude/worktrees/port-terminal/.parity/raw-pango-stack/runtime/native-text-rasterizer.mjs "$root" "$out/ui-model-inputs.json" "$out/ui-model-expected.json"
+$slot build node "$p/ui-replay.test.mjs" "$out/pango-compiled" "$root" "$p/ui-model-inputs.json" "$p/ui-model-expected.json"
+```
+
+Coverage limit: existing owner captures are not exhaustive bridge
+invocation traces, so dynamic text/font/constraint tuples cannot all
+be recovered read-only. Full trace collection from the WASM layout
+bridge in owner scenes is needed to close that coverage gap. No new
+browser runs or stage-5 TS draw comparisons were performed.

@@ -105,6 +105,14 @@ function fontDigitWidth(map:PangoFontMap,font:PangoFont,language:string):number{
   byLanguage.set(sample,digit);return digit;
  }finally{map.metricRecursion=false;}
 }
+// pango_extents_to_pixels: inclusive rectangle rounding, nearest baseline.
+export function pixelMetrics(metrics:TextLayoutMetrics):TextLayoutMetrics{
+ const rect=(r:TextRectangle):TextRectangle=>{
+  const x=Math.floor(r.x/1024),y=Math.floor(r.y/1024);
+  return {x,y,width:Math.ceil((r.x+r.width)/1024)-x,height:Math.ceil((r.y+r.height)/1024)-y};
+ };
+ return {ink:rect(metrics.ink),logical:rect(metrics.logical),baseline:roundUnits(metrics.baseline)/1024,missingGlyphs:metrics.missingGlyphs};
+}
 export class PangoLayout {
  lines:PangoLine[]=[];
  private ready=false;
@@ -198,7 +206,7 @@ export class PangoLayout {
    do{
     const start=list[at]?.start??pos;
     let end=list.length;
-    const boundary=(e:number)=>e===list.length||/\s|[-\u2010]/u.test(list[e-1].text);
+    const boundary=(e:number)=>e===list.length||/\s|[-\/\u2010]/u.test(list[e-1].text);
     const hyphen=(e:number)=>e<list.length&&/^[\p{L}\p{N}\p{M}]$/u.test(list[e-1].text)&&/^[\p{L}\p{N}\p{M}]$/u.test(list[e].text);
     const make=(e:number)=>this.line(list.slice(at,e),start,(list[e-1]?.end??start)-start,y,base,options,e<list.length,hyphen(e));
     const ellipsize=!!options.ellipsize&&width>=0&&(height<0?lineOfParagraph>=-height:lineHeight*2>height*1024-y);
@@ -230,6 +238,7 @@ export class PangoLayout {
   }
   const baseline=this.lines[0].baseline;this.lastMetrics={ink:ink??{...zeroRect(),y:baseline},logical:logical!,baseline,missingGlyphs};this.ready=true;return this.lastMetrics;
  }
+ measure(text:string,options:TextLayoutOptions={}):TextLayoutMetrics{return pixelMetrics(this.measureUnits(text,options));}
  fontMetrics(){
   if(this.widthMetrics)return this.widthMetrics;
   const sample=languageSample(this.options.language),list=chars(sample,0,this.options).list;
