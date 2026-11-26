@@ -633,3 +633,24 @@ iceauth-file.ts, iceauth-lock.ts, iceauth-guest.ts; actual KernelFs exclusive MK
 - [x] `write_string` (DONE)
 - [x] `write_counted_string` (DONE)
 
+
+### Remaining shared-owner blockers (coordinator confirmation, 2026-11-26)
+
+The coordinator confirmed that none of these interfaces has landed yet.
+All session-side consumers and injected-host tests are committed; the
+following seven functions remain NOT DONE until the actual adapters land.
+
+| Upstream function | Blocking owner | Required shared implementation |
+| --- | --- | --- |
+| xfce4-session/main.c main | native-port-plan-2 | Boot PID stdout/stderr, SIGPIPE disposition and exit lifecycle; explicit command entry routed separately from boot |
+| xfsm_enable_verbose | native-port-plan-2 | Real boot process stdout stream |
+| xfsm_logout_dialog_screenshot_new | port-vgtk-2 | Actual GDK root backing capture, not composed desktop pixels |
+| xfsm_logout_dialog_screenshot_save | port-vgtk-2 | Shared scalePixbuf and encodeScaledRootPng with byte test against frozen thumbnail |
+| xfsm_logout_dialog_grab_callback | port-vgtk-2 | Actual mapped hidden/view keyboard grab and release |
+| xfsm_logout_dialog_run | port-vgtk-2 | Actual modal keyboard ownership and response/release lifecycle |
+| xfsm_logout_dialog | port-vgtk-2 | Capture, grab, PNG save and accessibility window hints integrated |
+
+The four-cell exact RGBA acceptance gate remains blocked on the shared
+GtkDialog border/action area fix (port-vgtk-2), TS Pango text metrics and
+rasterization (vgtk-text-stack), and integrated runtime. No fresh full
+candidate matrix is claimed from the isolated allocation/root probes.
