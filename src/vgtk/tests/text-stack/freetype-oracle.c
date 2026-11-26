@@ -175,3 +175,31 @@ EMSCRIPTEN_KEEPALIVE int ft_test_hinted(FT_Face face, int glyph, int size26, int
 	for (int i=0; i<o->n_contours; i++) *out++ = o->contours[i];
 	return n;
 }
+
+/* Autofit diagnostic: native style metrics, not shipped data. */
+#include "afglobal.h"
+#include "aflatin.h"
+EMSCRIPTEN_KEEPALIVE int ft_test_autofit(FT_Face face, int glyph, int size26, int32_t *out, int capacity)
+{
+	if (FT_Set_Char_Size(face, size26, size26, 72, 72)) return -1;
+	if (FT_Load_Glyph(face, glyph, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LIGHT)) return -2;
+	AF_FaceGlobals globals = (AF_FaceGlobals)face->autohint.data;
+	if (!globals) return -3;
+	AF_StyleMetrics style = globals->metrics[globals->glyph_styles[glyph] & AF_STYLE_MASK];
+	if (!style || style->style_class->writing_system != AF_WRITING_SYSTEM_LATIN) return -4;
+	AF_LatinMetrics metrics = (AF_LatinMetrics)style;
+	AF_LatinAxis axis = &metrics->axis[AF_DIMENSION_VERT];
+	int n = 5 + axis->width_count + axis->blue_count*7;
+	if (n > capacity) return -9;
+	*out++ = globals->glyph_styles[glyph];
+	*out++ = metrics->axis[0].scale;
+	*out++ = axis->scale;
+	*out++ = axis->width_count;
+	*out++ = axis->blue_count;
+	for(unsigned i=0;i<axis->width_count;i++)*out++=axis->widths[i].org;
+	for(unsigned i=0;i<axis->blue_count;i++){
+		AF_LatinBlue b=&axis->blues[i];*out++=b->ref.org;*out++=b->shoot.org;*out++=b->ascender;*out++=b->descender;
+		*out++=b->flags;*out++=b->ref.fit;*out++=b->shoot.fit;
+	}
+	return n;
+}

@@ -185,7 +185,7 @@ out=.parity/text-stack
 root=/home/dev/src/vibeos/.parity/ref-aefc3ef/native/v/0a2a5de8c9da0b53
 mkdir -p "$out/ft-runtime"
 ft=/home/dev/src/vibeos/.parity/xfce-gtk3-build/fontconfig-chain/freetype/freetype-2.13.3
-$slot build emcc "$p/freetype-oracle.c" -I"$ft/include" -I"$ft/src/truetype" -o "$out/ft-runtime/freetype.mjs" \
+$slot build emcc "$p/freetype-oracle.c" -I"$ft/include" -I"$ft/src/truetype" -I"$ft/src/autofit" -o "$out/ft-runtime/freetype.mjs" \
   --no-entry -O0 -pthread -sPTHREAD_POOL_SIZE=1 -sALLOW_MEMORY_GROWTH=1 \
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=node \
   -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8,HEAP32,PThread \
@@ -260,4 +260,30 @@ because it selects the LIGHT autofit driver in the pinned configuration:
 
 ```sh
 $slot build node "$p/freetype-cairo-native.test.mjs" "$out/ft-compiled" "$root"
+```
+
+
+### Stage 2f: LIGHT Latin autofit
+
+Ported the FreeType 2.13.3 autofit Latin blue-zone metrics, outline
+topology, segment/stem/edge analysis, vertical grid fitting, and strong
+and weak point interpolation. The pinned build does not use stem
+darkening. Direct native LIGHT checks on all five faces and seven sizes
+pass 2730 outline and style-metric comparisons for the Latin default
+base-character style (including digits). The 525 other-style or
+non-base cases are explicitly excluded, not claimed exact. The
+test-only oracle reads private native style metrics after FT_Load_Glyph;
+it does not change the guest archive or call its private symbols.
+
+All remaining 7200 saved stage-0 default/slight non-mono masks pass
+metadata and SHA-256, so the complete 44852 non-null saved mask corpus
+is exact, including packed A1, DPR 1/2, and every saved phase.
+This is a glyph-mask gate, not full text compositing or browser RGBA
+parity. Non-Latin autofit styles, script assignment and arbitrary fonts
+are not validated here.
+
+```sh
+$slot build node "$p/freetype-light.test.mjs" "$out/ft-runtime/freetype.mjs" \
+  "$out/ft-compiled" "$root"
+$slot build node "$p/freetype-cairo-light.test.mjs" "$out/ft-compiled" "$root"
 ```
