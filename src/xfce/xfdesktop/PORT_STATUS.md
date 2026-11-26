@@ -26,7 +26,7 @@ a C arithmetic oracle is evidence of full session parity.
 | Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
 | GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0 (d30bd9b). Headed Firefox 15/15, exit 0 (05eaee6, private Xvfb and trusted click before content focus assertion). |
-| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/16 settled desktop/selection/root-menu/Create New Folder pairs exact (601d1819, green base 45c7398d, 2026-11-26). Other states pending. |
+| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/8 settled desktop/selection pairs exact (3ec63248, identical tree to 2fb8116f, 2026-11-26). All 4 background regions exact. Menu/folder blocked by shared GtkImageMenuItem crash. |
 | Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
 
 Headed Firefox production WM gate: private integration commit `05eaee6`
@@ -198,6 +198,79 @@ Menu remains (500,350,193,239) versus frozen (495,346,213,249).
 Folder dialog totals increased 61412/251265/56171/243473.
 No native-switch change. The private generated build/staging was removed.
 
+### Integration tip a8e483fe, 2026-11-26
+
+Local owner merge `f62892bc2d2e0ef6149e41c3d12e2e33b232db67`,
+tree `1b9a9997113dda3db740a8b07ef3b7fc49d91237`, parents 0cefea9e
+and a8e483fe. Strict DOM TS, production build and the previously failing
+Launcher/SessionBridge capture contract passed. Private stage copied
+from np2; frozen guest rootfs index/data hashes unchanged.
+
+The initial full capture aborted at C1 menu construction:
+GtkImageMenuItem passes an undefined icon-name to GtkImage.symbolicSource,
+which calls endsWith. Evidence `.parity/matrix-a8e483fe/capture.log`
+and `menu-failure.log`; shared vGTK blocker relayed to port-vgtk-2.
+No owner-side workaround. A separate settled desktop/selection-only
+capture on the unchanged tree succeeded in all four cells.
+
+| Cell | Desktop different | Background | Icons | Labels | Panel/dock | Selection total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 53919 | 44952 | 5310 | 2908 | 749 | 54415 |
+| Chromium 2x | 139180 | 104567 | 21052 | 11745 | 1816 | 141343 |
+| Firefox 1x | 147686 | 135966 | 5762 | 3783 | 2175 | 148099 |
+| Firefox 2x | 312076 | 272461 | 22086 | 13079 | 4450 | 314011 |
+
+0/8 exact, menu/dialog unmeasured. Background, icons, labels unchanged
+from 45c7398d matrix. Panel/dock deltas -12/-31/+4/+94 include unmasked
+clock. Full identifiers and disjoint per-state counts:
+`.parity/matrix-a8e483fe/regions-settled.json`.
+
+### Owner pixops adoption, 2026-11-26
+
+Measured commit `3ec63248e0224d03a78e018b5f79691ccccdf4d0`, tree
+`81718cecc8cd299d4f8ec9e9b8d31487f9e4bec1`. Owner branch rebuilt
+with real merge of pair bc1c465d (af69f30c) on 63bfd6ca, reapplied
+backdrop patch at `2fb8116f8a5c3a4719b90a8ac65df34af0be680f`;
+the tree hash and file content are identical to the measured commit.
+Both a8e483fe and bc1c465d are ancestors. The measured commit is
+retained on a private comparison branch.
+
+The live wallpaper now decodes the actual guest PNG, scales via
+shared GdkPixbuf pixops using loader_size_prepared sizing, crops
+with integer loader_closed placement, and paints at physical monitor
+size. Abort/stale generation checks prevent retired wallpaper requests
+from replacing a later revision; acknowledge only after render.
+Opaque PNG raster matches the independent GdkPixbuf oracle with
+0 differing pixels of 1024000 and 4096000 at 1x and 2x. Non-PNG and
+translucent source composition retain the explicitly non-exact browser
+fallback. Captures required backdropRaster=pixops, actual panel workarea,
+two identical consecutive desktop PNGs, and exact physical dimensions.
+
+| Cell | Desktop different | Background | Icons | Labels | Panel/dock | Selection total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 7766 | 0 | 5110 | 2544 | 112 | 8298 |
+| Chromium 2x | 31640 | 0 | 20541 | 10747 | 352 | 33914 |
+| Firefox 1x | 7793 | 0 | 5118 | 2563 | 112 | 8330 |
+| Firefox 2x | 31801 | 0 | 20779 | 10670 | 352 | 33974 |
+
+0/8 full exact; all four background regions exact. Full identifiers
+and disjoint counts in `.parity/matrix-3ec63248/regions-settled.json`.
+Remaining desktop icon geometry/selection: xfdesktop-icons; label
+rasterization: TS text stack; panel/dock: port-panel (clock unmasked).
+Menu/dialog pending shared constructor fix. No default-switch change.
+
+63bfd6ca consumes the actual Launcher.spawnCapture RPC; stdout EOF
+strips only trailing LF, empty output cancels, monitor removal/disposal
+abort the pending capture, and the saved URI determines icon placement.
+The kernel capture contract is no longer a blocker; actual desktop-item
+editor binary invocation and visual placement remain unverified.
+53a6bb9b routes window-list PNG icon scaling and default 50% minimized/
+shaded saturation+pixelation through shared pixops in the worker's menu
+cache. Exact C oracle unit check passes; live window menu pending shared
+constructor fix. Non-PNG window icon source remains a fallback.
+62/62 strict model tests including real guest opaque wallpaper oracle
+and pair nullable-mtime tests pass on the owner branch.
+
 Window list consumes PlatformServices.windowState (8931eb7) when installed,
 including authoritative stacking index, skipPager, shaded, minimized and
 workspace; changes refresh both window icons and menu. The old WindowList
@@ -205,7 +278,7 @@ remains the base identity/title/icon source. The group-aware menu, action
 validation, explicit workspace activation and removal confirmation are
 translated. The frozen Broadway Xfw dummy manager has no create/remove capabilities.
 This is a named backend difference from X11/Wayland, not a parity blocker.
-Minimized icon saturation and live window-list verification remain outstanding.
+Minimized/shaded PNG saturation and pixelation now use shared pixops (53a6bb9b); live window-list verification and non-PNG source decoding remain outstanding.
 windowlist_populate is still not done.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
@@ -232,7 +305,7 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 64 | `windowlist_populate` | not done | windowlist.ts: group-aware population, last-workspace action validation and confirmation; frozen Broadway does not advertise create/remove (named backend difference); minimized icon pixels pending |
+| 64 | `windowlist_populate` | not done | windowlist.ts: group-aware population, last-workspace action validation and confirmation; frozen Broadway does not advertise create/remove (named backend difference); minimized PNG icon scaling/saturation implemented; live menu pending shared GtkImageMenuItem fix |
 | 113 | `windowlist_show_setting_changed` | done | windowlist.ts: WindowListMenu.showSettingChanged |
 | 118 | `windowlist_init` | done | windowlist.ts: WindowListMenu.init |
 | 129 | `windowlist_cleanup` | done | windowlist.ts: WindowListMenu.cleanup |
@@ -814,7 +887,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 1744 | `xfdesktop_file_utils_transfer_files` | not done | transferFiles: move/copy/link signatures and absent proxy error; real service unverified |
 | 1812 | `create_desktop_file_data_free` | not done |  |
 | 1821 | `create_desktop_file_stdout_data_ready` | not done |  |
-| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | real argv with --print-saved-uri, name/command/url/display branches and launch error; kernel spawnCapture present and tested; Launcher/SessionBridge capture RPC absent (TS2339 contract regression) |
+| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | real argv with --print-saved-uri, name/command/url/display branches and launch error; actual shared Launcher.spawnCapture consumer, cancellation and saved-URI placement implemented (63bfd6ca); live editor invocation unverified |
 | 1972 | `xfdesktop_file_utils_dbus_init` | not done | init: three asynchronously activated bus proxies; shared connection retained; real-session wire timing not verified |
 | 2029 | `xfdesktop_file_utils_peek_trash_proxy` | not done | peekProxy: Trash interface readiness, independent of name ownership |
 | 2035 | `xfdesktop_file_utils_peek_filemanager_proxy` | not done | peekProxy: FileManager interface readiness |
