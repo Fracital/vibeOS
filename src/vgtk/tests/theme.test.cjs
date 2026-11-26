@@ -1,0 +1,44 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {ThemeEngine,translateSelector}=require('../../../.parity/vgtk-tests/theme/engine.js');
+
+test('theme source imports, symbolic colors and state selectors stay scoped',async()=>{
+	const files={
+		'/themes/Arc/gtk-3.0/gtk.css':'@import url("resource:///arc/main.css"); @define-color selected #ff0000;',
+		'resource:///arc/main.css':'@define-color base #112233; button:hover, treeview row:selected {color:@base; background:alpha(@selected,0.5); -gtk-icon-source:url("assets/icon.png"); -GtkWidget-focus-line-width:1;}',
+	};
+	const engine=new ThemeEngine({readText:async path=>{assert.ok(path in files,path);return files[path];},resolveUrl:async path=>{assert.equal(path,'resource:///arc/assets/icon.png');return '/guest/icon.png';}},'/themes');
+	const result=await engine.load('Arc');
+	assert.match(result.css,/\.g-button:hover/);
+	assert.match(result.css,/\.g-treeview \.g-row.selected/);
+	assert.match(result.css,/color:#112233/);
+	assert.match(result.css,/rgba\(255,0,0,0.5\)/);
+	assert.match(result.css,/background-image:url\("\/guest\/icon.png"\)/);
+	assert.deepEqual(result.unsupported,['-GtkWidget-focus-line-width']);
+	assert.equal(result.sources.length,2);
+});
+test('cycle is explicit and unsupported GTK functions are recorded',async()=>{
+	const engine=new ThemeEngine({readText:async()=> '@import "gtk.css";',resolveUrl:async p=>p},'/themes');
+	await assert.rejects(engine.load('Arc'),/cycle/);
+	assert.equal(translateSelector('button:not(.flat):checked > label'),'.g-button:not(.flat).checked > .g-label');
+});
+
+test('missing theme resource is reported and omitted rather than faked',async()=>{
+	const engine=new ThemeEngine({readText:async()=> 'button { background-image: url("missing.png"); color: #123456; }',resolveUrl:async()=>undefined},'/themes');
+	const result=await engine.load('Arc');
+	assert.deepEqual(result.unsupported,['missing resource: /themes/Arc/gtk-3.0/missing.png']);
+	assert.doesNotMatch(result.css,/background-image/);
+	assert.match(result.css,/color:#123456/);
+});
+
+test('named selected colors and symbolic indicator mask are translated from theme source',async()=>{
+	const engine=new ThemeEngine({readText:async()=> '@define-color theme_selected_bg_color #3584e4; @define-color theme_selected_fg_color #fff; check { -gtk-icon-source:none; } check:checked { background-image: image(@theme_selected_bg_color); -gtk-icon-source: -gtk-recolor(url("check.png")); }',resolveUrl:async p=>'/guest/check.png'},'/themes');
+	const result=await engine.load('Arc');
+	assert.equal(result.namedColors.theme_selected_bg_color,'#3584e4');
+	assert.equal(result.namedColors.theme_selected_fg_color,'#fff');
+	assert.match(result.css,/--vgtk-color-theme_selected_bg_color:#3584e4/);
+	assert.match(result.css,/--vgtk-indicator-mask:none/);
+	assert.match(result.css,/--vgtk-indicator-mask:url\("\/guest\/check.png"\)/);
+	assert.match(result.css,/background-image:linear-gradient\(#3584e4,#3584e4\)/);
+	assert.deepEqual(result.unsupported,[]);
+});

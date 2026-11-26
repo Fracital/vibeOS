@@ -121,6 +121,10 @@ let kernel = null;
 let router = null;
 const exitCallbacks = new Set();
 const services = {};
+let nativePorts = null;
+// Read by startBus's activation filter once the JS bus owner lands it.
+// Both registries are validated before any native name is reserved.
+let nativePortMetadata = [];
 
 // rootfs.data's bytes. Inside vibeOS the page has them already: it read the
 // .desktop files and icons from them (src/dom/nativeApplications.ts) and
@@ -486,17 +490,22 @@ async function busFactory() {
 	return mod.default;
 }
 
-function startApps() {
+async function startApps() {
 	if(!query.has('apps'))return;
-	query.get('apps').split(',').filter(Boolean).forEach((entry)=>{
+	for(const entry of query.get('apps').split(',').filter(Boolean)) {
 		const argv = entry.split(':').filter((s, i)=>i === 0 || s !== '');
 		try {
+			if(nativePorts?.replaces(argv[0])) {
+				const metadata = nativePortMetadata.find(port=>port.replaces.some(name=>name.split('/').pop() === argv[0].split('/').pop()));
+				if(metadata?.startup === 'on-demand')await nativePorts.launch(argv);
+				continue;
+			}
 			const { pid } = spawn(argv);
 			log(`vibeos-session: started ${argv.join(' ')} as pid ${pid} (?apps=)`);
 		} catch (err) {
 			log(`vibeos-session: FAIL ?apps= ${entry}: ${err.message}`);
 		}
-	});
+	}
 }
 
 // what /proc and /sys report (kernel-proc.mjs): the system started with the
@@ -558,6 +567,18 @@ async function main() {
 		files.flush().catch((err)=>log(`vibeos-session: FAIL flush on pagehide: ${err && err.message ? err.message : err}`));
 	});
 
+	// No native code or worker startup on the default wasm path. The parent
+	// attaches the factory only for explicit native UI switches.
+	const factory = window.frameElement?.vibeosNativePortFactory;
+	if(factory) {
+		nativePorts = await factory(location.search, new URL('.', location.href).href);
+		nativePortMetadata = nativePorts.metadata;
+	}
+	// A standalone session cannot silently ignore a requested port. Keep
+	// these ids in sync with src/vgtk/platform/nativePorts.ts.
+	const portIds = ['panel','xfdesktop','notifyd','taskmanager','appfinder','xfconfd','session','settings','xfwm4-settings','xfdesktop-settings','about','xfconf-query','notifyd-config','thunar','terminal','mousepad','fastfetch','busybox','screenshooter'];
+	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
+		throw new Error('Native port host unavailable in this session');
 	await startBus();
 
 	const kernelOptions = {
@@ -611,18 +632,54 @@ async function main() {
 	// (the configuration store, the user's channels in ~/.config/xfce4/xfconf),
 	// then xfce4-notifyd (org.freedesktop.Notifications). xfsettingsd is not
 	// part of this runtime (docs/VIBEOS_SESSION.md).
-	const xfconfd = startXfconfd();
-	services.xfconfd = xfconfd.pid;
-	await waitForXfconfd(xfconfd);
-	services.notifyd = spawn(['/usr/bin/xfce4-notifyd']).pid;
-	log(`vibeos-session: ready (xfconfd pid ${services.xfconfd}, xfce4-notifyd pid ${services.notifyd})`);
+	if(nativePorts) {
+		const previousEnvironment = {};
+		await nativePorts.initialize({
+			env: {...sessionEnv}, rootfs, files, kernel, home, spawn, kill,
+			async connectDBus() {
+				await router.whenBus('session');
+				const port = router.connect('session', { nativePort: true });
+				if(!port)throw new Error('Session bus unavailable');
+				return port;
+			},
+			installEnvironment(env) {
+				for(const key of ['SESSION_MANAGER','ICEAUTHORITY']) {
+					if(typeof env[key] !== 'string' || !env[key])throw new Error('Missing session environment '+key);
+				}
+				for(const key of ['SESSION_MANAGER','ICEAUTHORITY']) {
+					previousEnvironment[key] = sessionEnv[key];
+					sessionEnv[key] = env[key];
+				}
+			},
+			removeEnvironment() {
+				for(const key of ['SESSION_MANAGER','ICEAUTHORITY']) {
+					if(previousEnvironment[key] === undefined)delete sessionEnv[key];
+					else sessionEnv[key] = previousEnvironment[key];
+				}
+			},
+		});
+	}
+	if(!nativePorts || !await nativePorts.startService('xfconfd')) {
+		const xfconfd = startXfconfd();
+		services.xfconfd = xfconfd.pid;
+		await waitForXfconfd(xfconfd);
+	}
+	if(nativePorts)await nativePorts.startService('session');
+	if(!nativePorts || !await nativePorts.startService('notifyd'))
+		services.notifyd = spawn(['/usr/bin/xfce4-notifyd']).pid;
+	if(nativePorts)await nativePorts.startBoot();
+	if(nativePorts)services.nativePorts = nativePortMetadata;
+	log(`vibeos-session: ready (xfconfd ${services.xfconfd === undefined ? 'native' : 'pid '+services.xfconfd}, xfce4-notifyd ${services.notifyd === undefined ? 'native' : 'pid '+services.notifyd})`);
 }
 
-const ready = main().then(()=>{
-	startApps();
+const ready = main().then(async()=>{
+	await startApps();
 	return api;
 });
-ready.catch((err)=>log(`vibeos-session: FAIL ${err && err.stack ? err.stack : err}`));
+ready.catch((err)=>{
+	log(`vibeos-session: FAIL ${err && err.stack ? err.stack : err}`);
+	void nativePorts?.dispose().catch(console.error);
+});
 
 const api = {
 	ready,
@@ -634,6 +691,9 @@ const api = {
 	kill,
 	onExit,
 	programKind,
+	launchNative: async argv=>nativePorts?.replaces(argv[0]) ? await nativePorts.launch(argv) : false,
+	replacesNative: argv0=>nativePorts?.replaces(argv0) ?? false,
+	disposeNative: ()=>nativePorts?.dispose() ?? Promise.resolve(),
 	// inside vibeOS the page's file access is asynchronous (a promise)
 	fs: (op, path, data)=>files.page(op, path, data),
 	xfconfQuery,

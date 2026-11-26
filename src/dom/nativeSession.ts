@@ -10,6 +10,7 @@
 // system, one pid space, dsh as the shell, and a native program typed in dsh
 // starts here too.
 import type { DesktopAPI } from './types';
+import type { SessionPortFactory } from '../vgtk/platform/sessionContract';
 // the bridge to the vibeOS kernel (src/dom/nativeHost.ts), loaded with the
 // first session; a static import would keep both modules in builds whose
 // menus never start a session
@@ -110,7 +111,10 @@ export interface VibeosSessionApi {
 	onExit(cb: (exit: SessionExit) => void): () => void;
 	// runs xfconf-query ARGS to its end
 	xfconfQuery(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
-	services: { bus?: unknown; xfconfd?: number; notifyd?: number };
+	services: { bus?: unknown; xfconfd?: number; notifyd?: number; nativePorts?: {id:string}[] };
+	launchNative?(argv: string[]): Promise<boolean>;
+	replacesNative?(argv0: string): boolean;
+	disposeNative?(): Promise<void>;
 }
 
 interface SessionKernel {
@@ -251,6 +255,7 @@ interface RunningSession {
 }
 
 let current: RunningSession | null = null;
+let nativeDesktop: DesktopAPI | null = null;
 
 // The pointer is vibeOS's own (the page's cursors), set in the page's xfconf
 // store. The session's xfconfd gets the same values, so a program that reads
@@ -435,6 +440,7 @@ const teardown = (session: RunningSession) => {
 	const child = frameWindow(session.iframe);
 	try {
 		if (child) window.vibeosGtkWm?.detach(child);
+		void child?.vibeosSession?.disposeNative?.().catch(console.error);
 		child?.vibeosSession?.kernel?.procs?.forEach((e) => e.worker?.terminate());
 		child?.vibeosClients?.forEach((e) => {
 			if (e.retry) child.clearTimeout(e.retry);
@@ -456,6 +462,7 @@ const teardown = (session: RunningSession) => {
 // the running session, started on the first call. Rejects with a message
 // for the user when the session cannot start or died while starting.
 const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Promise<VibeosSessionApi> => {
+	if (api) nativeDesktop = api;
 	if (current != null && !current.dead && current.iframe.isConnected) return current.ready;
 	const iframe = document.createElement('iframe');
 	iframe.className = 'vo-native-gtk-wm-frame vo-native-session-frame';
@@ -507,7 +514,21 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		)
 			nativeHost ??= await import('./nativeHost');
 		nativeHost?.installNativeHost();
-		iframe.src = `${nativeSessionBase}${sessionEntry}?wm=1`;
+		const sessionQuery = new URLSearchParams({ wm: '1' });
+		const pageQuery = new URLSearchParams(location.search);
+		// Keep the default path independent of the native shell code and worker.
+		if (pageQuery.has('native-all') || [...pageQuery.keys()].some(key => key.startsWith('native-'))) {
+			const { enabledNativePorts, nativePortIds } = await import('../vgtk/platform/nativePorts');
+			for (const key of ['native-all', ...nativePortIds.map(id => 'native-' + id)]) {
+				if (pageQuery.has(key)) sessionQuery.set(key, pageQuery.get(key)!);
+			}
+			if (enabledNativePorts(sessionQuery.toString()).length) {
+				const { prepareSessionPorts } = await import('../vgtk/platform/sessionPage');
+				(iframe as HTMLIFrameElement & { vibeosNativePortFactory?: SessionPortFactory }).vibeosNativePortFactory =
+					(search, base) => prepareSessionPorts(search, base, () => nativeDesktop);
+			}
+		}
+		iframe.src = `${nativeSessionBase}${sessionEntry}?${sessionQuery}`;
 		document.body.append(iframe);
 		// the page defines window.vibeosSession synchronously in its module
 		const started = Date.now();
@@ -585,6 +606,7 @@ export const startNativeShell = (api: DesktopAPI): Promise<void> => {
 		});
 		try {
 			for (const program of ['xfdesktop', 'xfce4-panel']) {
+				if (session.services.nativePorts?.some(port => port.id === 'session') || session.replacesNative?.(program)) continue;
 				const { pid } = session.spawn([program], { env: { XDG_DATA_DIRS: nativeDataDirs }, nativeOnly: true });
 				run.pids.set(pid, program);
 			}
@@ -643,7 +665,7 @@ export const trackPageWindowProcess = (argv: string[], close: () => void): (() =
 // it is not running). A GtkApplication that already runs handles the launch
 // itself over D-Bus, as on XFCE: Thunar and Mousepad open a new window in the
 // running instance, the settings manager presents its window.
-export async function openNativeSessionApp(api: DesktopAPI, app: NativeSessionApp): Promise<number | null> {
+export async function openNativeSessionApp(api: DesktopAPI, app: NativeSessionApp): Promise<number | true | null> {
 	let session: VibeosSessionApi;
 	try {
 		session = await ensureSession(api, app);
@@ -652,6 +674,7 @@ export async function openNativeSessionApp(api: DesktopAPI, app: NativeSessionAp
 		return null;
 	}
 	try {
+		if (session.replacesNative?.(app.argv[0]) && await session.launchNative?.(app.argv)) return true;
 		const { pid } = session.spawn(app.argv, { env: { XDG_DATA_DIRS: nativeDataDirs } });
 		// a program that fails at its start says so in a vibeOS window
 		const remove = session.onExit((exit) => {

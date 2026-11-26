@@ -1,0 +1,131 @@
+// Desktop Entry and Garcon guest menu data, based on the actual XDG files.
+// All parsing runs in the shell worker. Locale fallbacks are deterministic.
+import {ini} from './guestIcons';
+import type {DesktopEntry,DesktopAction,Garcon,FileSystem,MenuTree,MenuNode} from './types';
+const unescape=(text:string|undefined)=>text?.replace(/\\([sntr\\;])/g,(_,c:string)=>({s:' ',n:'\n',t:'\t',r:'\r','\\':'\\',';':';'}[c]!));
+const list=(text:string|undefined)=>text?.split(/(?<!\\);/).filter(Boolean).map(s=>unescape(s)!)??[];
+const boolean=(text:string|undefined)=>text==='true';
+function localized(group:Map<string,string>,key:string,locale:string):string|undefined{
+	const normalized=locale.replace(/\.[^@]+/,'');
+	const lang=normalized.split(/[_@]/)[0];
+	for(const l of [...new Set([normalized,normalized.split('@')[0],lang])]){const value=group.get(key+'['+l+']');if(value!==undefined)return unescape(value);}
+	return unescape(group.get(key));
+}
+export function parseDesktopEntry(id:string,path:string,text:string,locale:string):DesktopEntry|undefined{
+	const groups=ini(text),g=groups.get('Desktop Entry');
+	if(!g||g.get('Type')!=='Application')return;
+	const name=localized(g,'Name',locale);
+	if(!name&&!boolean(g.get('Hidden')))return;
+	const actions:DesktopAction[]=[];
+	for(const actionId of list(g.get('Actions'))){const a=groups.get('Desktop Action '+actionId),exec=a?.get('Exec');if(a&&exec)actions.push({id:actionId,name:localized(a,'Name',locale)??actionId,exec:unescape(exec)!,icon:unescape(a.get('Icon'))});}
+	return {id,path,name:name??id,genericName:localized(g,'GenericName',locale),comment:localized(g,'Comment',locale),icon:unescape(g.get('Icon')),exec:unescape(g.get('Exec')),tryExec:unescape(g.get('TryExec')),terminal:boolean(g.get('Terminal')),pathDirectory:unescape(g.get('Path')),categories:list(g.get('Categories')),keywords:list(localized(g,'Keywords',locale)),hidden:boolean(g.get('Hidden')),noDisplay:boolean(g.get('NoDisplay')),onlyShowIn:list(g.get('OnlyShowIn')),notShowIn:list(g.get('NotShowIn')),startupNotify:boolean(g.get('StartupNotify')),actions};
+}
+interface Xml {name:string;attrs:Record<string,string>;children:Xml[];text:string}
+function xml(text:string):Xml{
+	const root:Xml={name:'root',attrs:{},children:[],text:''},stack=[root];
+	const decode=(s:string)=>s.replace(/&(amp|lt|gt|quot|apos);/g,(_,entity:string)=>({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"}[entity]!));
+	for(const token of text.match(/<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<\?[^>]*\?>|<[^>]*>|[^<]+/g)??[]){
+		if(token.startsWith('<!')||token.startsWith('<?'))continue;
+		if(token.startsWith('</')){if(stack.pop()?.name!==token.slice(2,-1).trim())throw Error('Invalid Garcon menu XML');continue;}
+		if(token.startsWith('<')){
+			const match=/^<([\w-]+)([\s\S]*?)(\/?)>$/.exec(token);if(!match)throw Error('Invalid Garcon menu XML tag');
+			const attrs=Object.fromEntries([...match[2].matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map(a=>[a[1],decode(a[2]??a[3])]));
+			const node={name:match[1],attrs,children:[],text:''};stack.at(-1)!.children.push(node);if(!match[3])stack.push(node);
+		}else stack.at(-1)!.text+=decode(token);
+	}
+	if(stack.length!==1)throw Error('Unclosed Garcon menu XML');
+	return root.children.find(n=>n.name==='Menu')??root;
+}
+const child=(node:Xml,name:string)=>node.children.find(n=>n.name===name);
+const rule=(node:Xml,entry:DesktopEntry):boolean=>{
+	switch(node.name){
+	case 'All':return true;
+	case 'Filename':return node.text.trim()===entry.id;
+	case 'Category':return entry.categories.includes(node.text.trim());
+	case 'And':return node.children.every(n=>rule(n,entry));
+	case 'Not':return !node.children.some(n=>rule(n,entry));
+	case 'Include':case 'Exclude':case 'Or':return node.children.some(n=>rule(n,entry));
+	default:return false;
+	}
+};
+export class GuestGarcon implements Garcon{
+	private readonly dirs:string[];
+	private readonly configDirs:string[];
+	private readonly locale:string;
+	private readonly listeners=new Set<()=>void>();
+	private readonly watches:(()=>void)[]=[];
+	constructor(private readonly fs:FileSystem,private readonly env:Readonly<Record<string,string>>){
+		this.dirs=[env.XDG_DATA_HOME||env.HOME+'/.local/share',...(env.XDG_DATA_DIRS||'/usr/local/share:/usr/share').split(':')];
+		this.configDirs=[env.XDG_CONFIG_HOME||env.HOME+'/.config',...(env.XDG_CONFIG_DIRS||'/etc/xdg').split(':')];
+		this.locale=env.LC_MESSAGES||env.LC_ALL||env.LANG||'C';
+	}
+	private async text(path:string):Promise<string>{return new TextDecoder().decode(await this.fs.readFile(path));}
+	private async scan(path:string,prefix:string,entries:Map<string,DesktopEntry>):Promise<void>{
+		let names:string[];
+		try{names=await this.fs.readDir(path);}catch{return;}
+		for(const name of names){
+			if(name.includes('/')||name==='.'||name==='..')continue;
+			const file=path+'/'+name;
+			try{
+				const info=await this.fs.stat(file);
+				if(info.directory){await this.scan(file,prefix+name+'-',entries);continue;}
+				if(!name.endsWith('.desktop'))continue;
+				const id=prefix+name;if(entries.has(id))continue;
+				const entry=parseDesktopEntry(id,file,await this.text(file),this.locale);
+				if(entry)entries.set(id,entry);
+			}catch{/* disappeared or invalid */}
+		}
+	}
+	async listApplications():Promise<DesktopEntry[]>{
+		const entries=new Map<string,DesktopEntry>();
+		for(const root of this.dirs)await this.scan(root+'/applications','',entries);
+		return [...entries.values()].filter(e=>!e.hidden);
+	}
+	private async readMenu(path?:string):Promise<Xml>{
+		if(path)return xml(await this.text(path));
+		for(const root of this.configDirs){try{return xml(await this.text(root+'/menus/xfce-applications.menu'));}catch{}}
+		throw Error('Guest Xfce applications menu not found');
+	}
+	private async directory(name:string):Promise<{name?:string;icon?:string;hidden?:boolean}>{
+		for(const root of this.dirs){
+			try{const g=ini(await this.text(root+'/desktop-directories/'+name)).get('Desktop Entry');if(g)return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden'))};}catch{}
+		}
+		return {};
+	}
+	async load(menuPath?:string):Promise<MenuTree>{
+		const xmlRoot=await this.readMenu(menuPath),desktop=(this.env.XDG_CURRENT_DESKTOP||'XFCE').split(':');
+		const entries=(await this.listApplications()).filter(e=>!e.noDisplay&&(!e.onlyShowIn?.length||e.onlyShowIn.some(d=>desktop.includes(d)))&&!e.notShowIn?.some(d=>desktop.includes(d)));
+		const allocated=new Set<string>();
+		const build=async(node:Xml,parent:string):Promise<MenuTree>=>{
+			const id=child(node,'Name')?.text.trim()??'',dir=child(node,'Directory')?.text.trim();
+			const info=dir?await this.directory(dir):{};
+			const included=node.children.filter(n=>n.name==='Include'),excluded=node.children.filter(n=>n.name==='Exclude');
+			const items=entries.filter(e=>(!child(node,'OnlyUnallocated')||!allocated.has(e.id))&&included.some(n=>rule(n,e))&&!excluded.some(n=>rule(n,e)));
+			for(const e of items)allocated.add(e.id);
+			const menus:MenuTree[]=[];
+			for(const menu of node.children.filter(n=>n.name==='Menu')){const tree=await build(menu,parent+'/'+id);if(tree.children.length)menus.push(tree);}
+			const children:MenuNode[]=[],remainingItems=new Map(items.map(e=>[e.id,e])),remainingMenus=new Map(menus.map(m=>[m.id.split('/').at(-1)!,m]));
+			const appendItems=()=>{for(const e of [...remainingItems.values()].sort((a,b)=>a.name.localeCompare(b.name)))children.push({kind:'item',entry:e});remainingItems.clear();};
+			const appendMenus=()=>{for(const m of [...remainingMenus.values()].sort((a,b)=>a.name.localeCompare(b.name)))children.push({kind:'menu',...m});remainingMenus.clear();};
+			const layout=child(node,'Layout')??child(node,'DefaultLayout');
+			if(layout){for(const n of layout.children){
+				const name=n.text.trim();
+				if(n.name==='Filename'){const e=remainingItems.get(name);if(e){children.push({kind:'item',entry:e});remainingItems.delete(name);}}
+				else if(n.name==='Menuname'){const m=remainingMenus.get(name);if(m){children.push({kind:'menu',...m});remainingMenus.delete(name);}}
+				else if(n.name==='Separator')children.push({kind:'separator'});
+				else if(n.name==='Merge'){if(n.attrs.type!=='files')appendMenus();if(n.attrs.type!=='menus')appendItems();}
+			}}else{appendMenus();appendItems();}
+			const cleaned=children.filter((n,i)=>n.kind!=='separator'||i>0&&children[i-1].kind!=='separator'&&children.slice(i+1).some(m=>m.kind!=='separator'));
+			return {id:parent+'/'+id,name:info.name??id,icon:info.icon,children:info.hidden?[]:cleaned};
+		};
+		return build(xmlRoot,'');
+	}
+	subscribe(callback:()=>void):()=>void{
+		if(!this.listeners.size){
+			for(const path of [...this.dirs.map(p=>p+'/applications'),...this.configDirs.map(p=>p+'/menus')])
+				this.watches.push(this.fs.watch(path,()=>{for(const listener of [...this.listeners])listener();}));
+		}
+		this.listeners.add(callback);return()=>{this.listeners.delete(callback);if(!this.listeners.size)for(const stop of this.watches.splice(0))stop();};
+	}
+	dispose():void{for(const stop of this.watches.splice(0))stop();this.listeners.clear();}
+}

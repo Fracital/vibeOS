@@ -1316,8 +1316,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const maybeTakeOver = (): void => {
 		if(nativeShellActive || !nativeShellPreparing)return;
 		const surfaces = [...shellSurfaces.values()];
-		if(!surfaces.some(record => record.painted && record.surface.kind === 'desktop'))return;
-		if(!surfaces.some(record => record.painted && record.surface.kind === 'panel'))return;
+		const paintedNative = (port: 'panel'|'xfdesktop'): boolean => {
+			const search = new URLSearchParams(window.location.search);
+			if((search.get('native-' + port) ?? search.get('native-all')) !== '1')return false;
+			const kind = port === 'panel' ? 'dock' : 'desktop';
+			return [...root.querySelectorAll<HTMLElement>('[data-wm-kind="' + kind + '"] [data-vgtk-shell-painted="' + port + '"]')]
+				.some(element => element.isConnected && element.getBoundingClientRect().width > 0 && element.getBoundingClientRect().height > 0);
+		};
+		if(!paintedNative('xfdesktop') && !surfaces.some(record => record.painted && record.surface.kind === 'desktop'))return;
+		if(!paintedNative('panel') && !surfaces.some(record => record.painted && record.surface.kind === 'panel'))return;
 		if(!companionWaited && surfaces.some(record => !record.painted)){
 			companionTimer ||= window.setTimeout(() => {
 				companionWaited = true;
@@ -1337,6 +1344,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 	};
+	window.addEventListener('vibeos:native-shell-painted', maybeTakeOver);
 	// the next frame, or a short timeout where frames do not come (a hidden or
 	// throttled page), so a check never waits on rendering alone
 	const nextFrame = (): Promise<void> => new Promise(resolve => {
@@ -2044,8 +2052,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// (check-build fails when lite bundles /native/session/).
 	const runNative = (argv: string[]): void => {
 		if(!nativeEnabled)return;
-		void import('./nativeSession').then(nativeSession =>
-			nativeSession.runningNativeSession()?.spawn(argv, {nativeOnly: true}));
+		void import('./nativeSession').then(async nativeSession => {
+			const running = nativeSession.runningNativeSession();
+			if(!running)return;
+			if(running.replacesNative?.(argv[0])){
+				if(!await running.launchNative?.(argv))throw Error('Native shortcut launch failed: ' + argv[0]);
+				return;
+			}
+			running.spawn(argv, {nativeOnly: true});
+		}).catch(error => console.error('Native shortcut failed', error));
 	};
 	const runXfceCommand = (argv: string[]): void => {
 		switch(argv[0]){
