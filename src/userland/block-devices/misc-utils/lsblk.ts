@@ -23,6 +23,7 @@
 import type { BlockInfo, BlockRegistry } from '../blockRegistry';
 import { size_to_human_string } from '../lib/strutils';
 import { probePartitionTable } from '../partitionProbe';
+import { probeFilesystem, type ProbeTags } from '../filesystemProbe';
 import type { PartitionTable } from '../libblkid/partitions/types';
 
 const LSBLK_EXIT_SOMEOK = 64;
@@ -239,11 +240,13 @@ const device_get_data = (
 	parent: BlockInfo | undefined,
 	id: ColumnId,
 	opts: Options,
-	tables: ReadonlyMap<string, PartitionTable | null>
+	tables: ReadonlyMap<string, PartitionTable | null>,
+	filesystems: ReadonlyMap<string, ProbeTags | null>
 ): Cell => {
 	const mounts = registry.listMounts().filter((m) => m.source === dev.path);
 	const pt = tables.get(dev.parent ?? dev.path);
 	const part = pt?.partitions.find((p) => p.number === dev.partition);
+	const tag = (key: string) => filesystems.get(dev.path)?.find(([name]) => name === key)?.[1] ?? null;
 	switch (id) {
 		case ColumnId.COL_NAME:
 		case ColumnId.COL_KNAME: return mk_name(dev, opts.paths);
@@ -255,7 +258,10 @@ const device_get_data = (
 				: String(dev.major).padStart(3) + ':' + String(dev.minor).padEnd(3);
 		case ColumnId.COL_MAJ: return String(dev.major);
 		case ColumnId.COL_MIN: return String(dev.minor);
-		case ColumnId.COL_FSTYPE: return mounts[0]?.type ?? null;
+		case ColumnId.COL_FSTYPE: return tag('TYPE') ?? mounts[0]?.type ?? null;
+		case ColumnId.COL_FSVERSION: return tag('VERSION');
+		case ColumnId.COL_LABEL: return tag('LABEL');
+		case ColumnId.COL_UUID: return tag('UUID');
 		case ColumnId.COL_TARGET: return mounts.at(-1)?.target ?? null;
 		case ColumnId.COL_TARGETS: return mounts.map((m) => m.target);
 		case ColumnId.COL_FSROOTS: return mounts.map(() => '/');
@@ -457,15 +463,19 @@ export const runLsblk = async (registry: BlockRegistry, argv: readonly string[])
 		if (is_maj_excluded(opts.excludes,disk.major) || !is_maj_included(opts.includes,disk.major)) return false;
 		return dev.size || (!opts.noempty && opts.all);
 	});
+	const filesystems = new Map<string, ProbeTags | null>();
+	const filesystemCols = new Set([ColumnId.COL_FSTYPE,ColumnId.COL_FSVERSION,ColumnId.COL_LABEL,ColumnId.COL_UUID]);
+	if (opts.columns.some((id) => filesystemCols.has(id)) || filesystemCols.has(opts.sort))
+		for (const dev of visible) filesystems.set(dev.path, await probeFilesystem(registry.get(dev.path)));
 	const rows = visible.map((dev): Row => {
 		const parent = dev.parent ? byPath.get(dev.parent) : undefined;
-		return {dev,parent,children:[],cells:opts.columns.map((id) => device_get_data(registry,dev,parent,id,opts,table))};
+		return {dev,parent,children:[],cells:opts.columns.map((id) => device_get_data(registry,dev,parent,id,opts,table,filesystems))};
 	});
 	const compare = (a: Row,b: Row): number => {
 		if (opts.sort === ColumnId.COL_MAJMIN) return a.dev.major-b.dev.major || a.dev.minor-b.dev.minor;
 		if (opts.sort === ColumnId.COL_SIZE) return a.dev.size-b.dev.size;
-		const av = device_get_data(registry,a.dev,a.parent,opts.sort,opts,table);
-		const bv = device_get_data(registry,b.dev,b.parent,opts.sort,opts,table);
+		const av = device_get_data(registry,a.dev,a.parent,opts.sort,opts,table,filesystems);
+		const bv = device_get_data(registry,b.dev,b.parent,opts.sort,opts,table,filesystems);
 		if (typeof av === 'number' && typeof bv === 'number') return av-bv;
 		return asText(av).localeCompare(asText(bv),'en');
 	};
