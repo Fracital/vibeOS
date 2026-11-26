@@ -4,6 +4,7 @@
 import {getGuestPageText,type GuestPageText} from './guestText';
 import {parseFontDescription} from './fontDescription';
 import {pangoEllipsizedMinimum} from './fontMetrics';
+import {publishClientRaster,needsClientRaster} from './clientPaintProducer';
 import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextCursorPositions} from './textRasterizer';
 
 export interface PangoPaintOptions extends TextLayoutOptions {
@@ -62,7 +63,7 @@ export interface PangoTextSurface {
 }
 const clamp=(value:number)=>Math.max(0,Math.min(1,value));
 const bytes=(color:TextColor)=>[Math.round(color.blue*color.alpha*255),Math.round(color.green*color.alpha*255),Math.round(color.red*color.alpha*255),Math.round(color.alpha*255)];
-export function rasterizePangoText(layout:PangoTextLayout,surface:PangoTextSurface):ImageData{
+export function rasterizePangoText(layout:PangoTextLayout,surface:PangoTextSurface,raw?:(pixels:Uint8Array)=>void):ImageData{
 	const {width,height,scale,x,y,color,backdrop}=surface;
 	const w=Math.round(width*scale),h=Math.round(height*scale);
 	if(w<=0||h<=0||!Number.isSafeInteger(w*h)||w*h>16777216)throw RangeError('Invalid Pango text surface');
@@ -72,6 +73,7 @@ export function rasterizePangoText(layout:PangoTextLayout,surface:PangoTextSurfa
 		for(let i=0;i<pixels.length;i+=4)pixels.set(bg,i);
 	}
 	layout.draw({pixels,width:w,height:h,stride:w*4,scale},x,y,color);
+	raw?.(pixels);
 	// Cairo ARGB32 on wasm32 is premultiplied BGRA. ImageData accepts
 	// straight RGBA. For opaque surfaces no unpremultiplication occurs.
 	const rgba=new Uint8ClampedArray(pixels.length);
@@ -283,7 +285,8 @@ class TextPainter{
 		const background=solidBackdrop(node,expanded?{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height}:undefined);
 		const key=JSON.stringify([value,fontKey,entry.options,width,height,scale,color,background,xalign,yalign,bounds,left,top]);
 		if(entry.key===key&&entry.canvas?.parentElement===node)return;
-		const image=rasterizePangoText(layout,{width:bounds.width,height:bounds.height,scale,x:x-bounds.left,y:y-bounds.top,color,backdrop:background});
+		let raw:Uint8Array|undefined;
+		const image=rasterizePangoText(layout,{width:bounds.width,height:bounds.height,scale,x:x-bounds.left,y:y-bounds.top,color,backdrop:background},needsClientRaster(node)?pixels=>{raw=pixels;}:undefined);
 		let canvas=entry.canvas;
 		if(!canvas){
 			canvas=this.doc.createElement('canvas');
@@ -297,6 +300,7 @@ class TextPainter{
 		const context=canvas.getContext('2d',{alpha:true});
 		if(!context)throw Error('Cairo text surface canvas unavailable');
 		context.putImageData(image,0,0);
+		if(raw)publishClientRaster(canvas,image.width,image.height,raw);
 		if(style.position==='static')node.style.position='relative';
 		node.style.setProperty('-webkit-text-fill-color','transparent');
 		node.style.userSelect='none';

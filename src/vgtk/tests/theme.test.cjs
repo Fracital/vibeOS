@@ -88,3 +88,11 @@ test('Cairo high byte alpha for hard black inset shadow, not blurred or colored 
  assert.ok(result.css.includes('--vgtk-menubar-shadow-alpha:25;box-shadow:inset 0 -1px var(--vgtk-menubar-shadow-paint, rgba(0, 0, 0, 0.1))'));
  assert.ok(result.css.includes('box-shadow:inset 0 -1px 3px rgba(0,0,0,.1), inset 0 -1px rgba(255,0,0,.1)'));
 });
+
+test('GTK wildcard scrollbar spacing survives compilation into a process scope',async()=>{
+ const engine=new ThemeEngine({readText:async()=>'* {-GtkScrolledWindow-scrollbar-spacing:0;} scrolledwindow.special {-GtkScrolledWindow-scrollbar-spacing:7;}',resolveUrl:async p=>p});
+ const result=await engine.compile('/gtk-contained.css','vgtk-process-1');
+ assert.match(result.css,/:where\(\.vgtk-process-1\) \*[^{}]*\{--vgtk-scrolledwindow-scrollbar-spacing:0px/);
+ assert.match(result.css,/\.g-scrolledwindow\.special[^{}]*\{--vgtk-scrolledwindow-scrollbar-spacing:7px/);
+ assert.ok(!result.unsupported.includes('-GtkScrolledWindow-scrollbar-spacing'));
+});
