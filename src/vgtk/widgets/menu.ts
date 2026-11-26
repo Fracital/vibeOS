@@ -1,7 +1,7 @@
 // GTK gtk/gtkmenu.c, gtk/gtkmenuitem.c, gtk/gtkcheckmenuitem.c, gtk/gtkradiomenuitem.c.
 // DOM overlay replaces GTK popup surfaces; the view owns menu input.
 import { GtkContainer, GtkBin } from './container';
-import { GtkLabel } from './label';
+import { GtkAccelLabel } from './accelLabel';
 import { GtkImage } from './image';
 import {imageSource} from './imageSource';
 import {applyThemeScope,themeScopeOf,defaultThemeScope} from '../theme/scope';
@@ -141,7 +141,7 @@ export class GtkMenu extends GtkContainer {
 }
 
 export class GtkMenuItem extends GtkBin {
-	private labelWidget?: GtkLabel;
+	private labelWidget?: GtkAccelLabel;
 	protected toggleNode?: HTMLElement;
 	private readonly leading:HTMLElement;
 	private readonly trailing:HTMLElement;
@@ -169,19 +169,28 @@ export class GtkMenuItem extends GtkBin {
 	setLabel(label: string): void {
 		if (this.getProperty('label') !== label) this.setProperty('label', label);
 		if (!this.labelWidget && !this.getChild()) {
-			this.labelWidget = new GtkLabel({label, visible: true, xalign: 0});
+			this.labelWidget = new GtkAccelLabel({label, visible: true, xalign: 0, accelerator:this.getProperty('accelerator')});
 			super.add(this.labelWidget);this.placeContent();
 		} else this.labelWidget?.setText(label);
 	}
 	override add(child: GtkWidget): void { this.labelWidget?.destroy(); this.labelWidget = undefined; super.add(child);this.placeContent(); }
+	override remove(child:GtkWidget):void{
+		if(child instanceof GtkAccelLabel&&child===this.getChild())child.setAccelHost();
+		super.remove(child);
+		if(child===this.labelWidget)this.labelWidget=undefined;
+		this.updateAccelerator();
+	}
 	private placeContent():void{
 		const child=this.getChild();
 		if(child){child.element.style.flex='1 1 auto';this.element.insertBefore(child.element,this.accelerator);}
+		if(child instanceof GtkAccelLabel){this.accelerator.className='vgtk-menu-accel-slot';this.accelerator.replaceChildren();this.accelerator.style.paddingInlineStart='0';child.setAccelHost(this.accelerator);}
+		else this.updateAccelerator();
 	}
 	private updateAccelerator():void{
 		if(!this.accelerator)return;
 		const text=String(this.getProperty('accelerator')??'');
-		this.accelerator.textContent=text;
+		const label=this.getChild();if(label instanceof GtkAccelLabel){label.setProperty('accelerator',text);return;}
+		this.accelerator.className='g-accelerator';this.accelerator.textContent=text;
 		this.accelerator.style.paddingInlineStart=text?'3px':'0';
 		this.accelerator.style.whiteSpace='nowrap';
 		this.accelerator.style.textAlign='end';
@@ -194,7 +203,7 @@ export class GtkMenuItem extends GtkBin {
 	toggleWidth():number{return this.outerWidth(this.toggleNode);}
 	accelWidth():number{
 		this.accelerator.style.minWidth='';
-		return this.outerWidth(this.accelerator);
+		const label=this.getChild();return label instanceof GtkAccelLabel?label.getAccelWidth():this.outerWidth(this.accelerator);
 	}
 	allocateColumns(toggle:number,accel:number):void{
 		this.leading.style.width=Math.max(0,toggle-this.outerWidth(this.toggleNode))+'px';
