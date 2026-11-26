@@ -21,7 +21,8 @@ import {floorCenteredPopup} from './popupPlacement';
 import { measureNaturalClient,measureInitialClient } from '../widgets/requisition';
 import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
-import type { DisplayHost } from '../display';
+import type { Allocation, DisplayHost } from '../display';
+import {desktopParentAllocation} from './transientPlacement';
 import {applyThemeScope,defaultThemeScope} from '../theme/scope';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
@@ -44,6 +45,7 @@ interface View {
 	geometry?:{width:number;height:number};
 	observer?:ResizeObserver;
 	children?:Set<()=>void>;
+	desktopParents?:Map<string,HTMLElement>;
 	initialRequisition?:{width?:number;height?:number;position?:GtkWindowPosition;parent?:DesktopWindow};
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
@@ -67,14 +69,18 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const mount=(kind:'dock'|'desktop',id:string,element:HTMLElement,monitor:string)=>{
 			applyThemeScope(element,view.themeScope);
 			const unmount=kind==='dock'?display.mountDock(id,element,monitor):display.mountDesktop(id,element,monitor);
-			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return unmount;
+			// A desktop controller has no DesktopWindow; its mounted holder
+			// is full-monitor geometry while the controller root is hidden.
+			if(kind==='desktop'&&element.parentElement)(view.desktopParents??=new Map()).set(monitor,element.parentElement);
+			const remove=()=>{if(kind==='desktop'&&view.desktopParents?.get(monitor)===element.parentElement)view.desktopParents.delete(monitor);unmount();};
+			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return remove;
 			const children=view.children??=new Set();
 			const entry={element,portId,frame:0,dispose(){
 				if(!shellMounts.delete(entry))return;
 				cancelAnimationFrame(entry.frame);
 				delete element.dataset.vgtkShellPainted;
 				children.delete(entry.dispose);
-				unmount();
+				remove();
 			}};
 			shellMounts.add(entry);children.add(entry.dispose);
 			// Only a mounted, laid-out surface after successful service startup
@@ -144,10 +150,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	// The default client size is a request, not permission to allocate
 	// below the widget's minimum. GTK negotiates after the child tree is
 	// constructed; do it before the first rendered native frame.
-	function mapPosition(position:GtkWindowPosition|undefined,width:number,height:number,parent?:DesktopWindow):ClientPosition|undefined{
+	function mapPosition(position:GtkWindowPosition|undefined,width:number,height:number,parent?:DesktopWindow,desktopParent?:Allocation):ClientPosition|undefined{
 		const display=getWmHost()?.display;if(!display)return;
 		const mapped=parent&&!parent.element.hidden&&!parent.element.classList.contains('vo-workspace-hidden')&&parent.content.getClientRects().length?parent.content.getBoundingClientRect():undefined;
-		return initialClientPosition(position,width,height,display.monitors(),display.activeMonitor(),mapped&&mapped.width>0&&mapped.height>0?mapped:undefined);
+		return initialClientPosition(position,width,height,display.monitors(),display.activeMonitor(),mapped&&mapped.width>0&&mapped.height>0?mapped:desktopParent);
 	}
 	function initialRequisition(view:View):void{
 		const request=view.initialRequisition,win=view.window;
@@ -203,7 +209,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				render(window){window.content.append(frame);},
 			});
 			if(view.window)win.setTransientFor(view.window);
-			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window));bindClientRequests(win,frame);
+			const display=getWmHost()?.display;
+			const active=display?.activeMonitor();
+			const desktopParent=!view.window&&display?desktopParentAllocation(
+				view.root,view.desktopParents,display.monitors(),active,
+			):undefined;
+			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window,desktopParent));bindClientRequests(win,frame);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
 		}catch(error){release();throw error;}
