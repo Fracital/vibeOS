@@ -173,3 +173,13 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   and four shared-subset native comparisons pass. Devbox /usr/bin/pidof
   is SysV killall5, so a true procps 4.0.4 oracle is still needed for all
   options and help. Real guest process and symlink providers pending.
+- Procps pidof 4.0.4 native oracle built out of tree under coordinator's
+  0.1G/0.5G/2min build approval, using the shared read-only source. Twenty
+  additional exact comparisons pass on a private child and CLI diagnostics.
+  Optional PIDOF_PROCPS_ORACLE test takes the matching executable. Build
+  scratch removed (4812 KiB allocated at last measurement).
+- Rank 14 `more.c`: CLI options, noninteractive file/stdin display, file
+  banners, no-libmagic signature detection and diagnostic paths. 22 native
+  byte comparisons pass. Full-screen terminfo, startup BRE search with tty
+  input, job control, key commands, prompt and line folding are pending.
+  Not registered.
