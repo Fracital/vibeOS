@@ -23,3 +23,162 @@ diff -ruN a/meson.build b/meson.build
      os_implementation = 'linux'
      headers += [
        'sys/resource.h',
+diff -ruN a/src/task-manager.h b/src/task-manager.h
+--- a/src/task-manager.h
++++ b/src/task-manager.h
+@@ -34,6 +34,8 @@
+ 	gchar name[256];
+ 	gchar cmdline[1024];
+ 	gchar state[16];
++	/* Display-only suffix from the vibeOS /proc status runtime field. */
++	gchar runtime_suffix[8];
+ 	gfloat cpu_user;
+ 	gfloat cpu_system;
+ 	guint64 vsz;
+diff -ruN a/src/task-manager-linux.c b/src/task-manager-linux.c
+--- a/src/task-manager-linux.c
++++ b/src/task-manager-linux.c
+@@ -288,7 +288,7 @@
+ 		get_cpu_percent (task->pid, jiffies_user, &task->cpu_user, jiffies_system, &task->cpu_system);
+ 	}
+ 
+-	/* Parse the status file: it contains the UIDs */
++	/* Parse UIDs and the vibeOS runtime field without modifying comm or cmdline. */
+ 	{
+ 		guint dummy;
+ 
+@@ -298,8 +298,18 @@
+ 
+ 		while (fgets (buffer, sizeof (buffer), file) != NULL)
+ 		{
+-			if (sscanf (buffer, "Uid:\t%u\t%u\t%u\t%u", &dummy, &task->uid, &dummy, &dummy) == 1) // UIDs in order: real, effective, saved set, and filesystem
+-				break;
++			if (sscanf (buffer, "Uid:\t%u\t%u\t%u\t%u", &dummy, &task->uid, &dummy, &dummy) >= 2)
++				continue;
++			if (g_str_has_prefix (buffer, "VibeosRuntime:"))
++			{
++				const gchar *runtime = g_strstrip (buffer + strlen ("VibeosRuntime:"));
++				if (g_strcmp0 (runtime, "js") == 0)
++					g_strlcpy (task->runtime_suffix, " (JS)", sizeof (task->runtime_suffix));
++				else if (g_strcmp0 (runtime, "wasm") == 0)
++					g_strlcpy (task->runtime_suffix, " (WASM)", sizeof (task->runtime_suffix));
++				else
++					task->runtime_suffix[0] = '\0';
++			}
+ 		}
+ 		fclose (file);
+ 	}
+diff -ruN a/src/process-tree-view.h b/src/process-tree-view.h
+--- a/src/process-tree-view.h
++++ b/src/process-tree-view.h
+@@ -43,6 +43,7 @@
+ 	XTM_PTV_COLUMN_BACKGROUND,
+ 	XTM_PTV_COLUMN_FOREGROUND,
+ 	XTM_PTV_COLUMN_TIMESTAMP,
++	XTM_PTV_COLUMN_RUNTIME_SUFFIX,
+ 	XTM_PTV_N_COLUMNS,
+ };
+ 
+diff -ruN a/src/task-manager.c b/src/task-manager.c
+--- a/src/task-manager.c
++++ b/src/task-manager.c
+@@ -320,6 +320,7 @@
+ 
+ 	gtk_list_store_set (GTK_LIST_STORE (model), iter,
+ 		XTM_PTV_COLUMN_COMMAND_RAW, task->cmdline,
++		XTM_PTV_COLUMN_RUNTIME_SUFFIX, task->runtime_suffix,
+ 		XTM_PTV_COLUMN_PPID, task->ppid,
+ 		XTM_PTV_COLUMN_STATE, task->state,
+ 		XTM_PTV_COLUMN_VSZ, task->vsz,
+diff -ruN a/src/process-tree-view.c b/src/process-tree-view.c
+--- a/src/process-tree-view.c
++++ b/src/process-tree-view.c
+@@ -125,7 +125,8 @@
+ 		G_TYPE_INT, /* XTM_PTV_COLUMN_PRIORITY */
+ 		G_TYPE_STRING, /* XTM_PTV_COLUMN_BACKGROUND */
+ 		G_TYPE_STRING, /* XTM_PTV_COLUMN_FOREGROUND */
+-		G_TYPE_LONG /* XTM_PTV_COLUMN_TIMESTAMP */
++		G_TYPE_LONG, /* XTM_PTV_COLUMN_TIMESTAMP */
++		G_TYPE_STRING /* XTM_PTV_COLUMN_RUNTIME_SUFFIX */
+ 	);
+ 
+ 	treeview->model_filter = gtk_tree_model_filter_new (GTK_TREE_MODEL (treeview->model), NULL);
+@@ -317,7 +318,7 @@
+ static void
+ column_task_pack_cells (XtmProcessTreeView *treeview, GtkTreeViewColumn *column)
+ {
+-	GtkCellRenderer *cell_cmdline;
++	GtkCellRenderer *cell_cmdline, *cell_runtime;
+ 	gboolean show_application_icons;
+ 
+ 	g_object_get (treeview->settings, "show-application-icons", &show_application_icons, NULL);
+@@ -334,6 +335,13 @@
+ 	g_object_set (cell_cmdline, "ellipsize", PANGO_ELLIPSIZE_END, NULL);
+ 	gtk_tree_view_column_pack_start (GTK_TREE_VIEW_COLUMN (column), cell_cmdline, TRUE);
+ 	gtk_tree_view_column_set_attributes (GTK_TREE_VIEW_COLUMN (column), cell_cmdline, "text", XTM_PTV_COLUMN_COMMAND, "cell-background", XTM_PTV_COLUMN_BACKGROUND, "foreground", XTM_PTV_COLUMN_FOREGROUND, NULL);
++
++	/* Keep the suffix visible when the command renderer is ellipsized.
++	 * Neither filtering, sorting, clipboard nor signals use this column. */
++	cell_runtime = gtk_cell_renderer_text_new ();
++	g_object_set (cell_runtime, "xpad", 0, NULL);
++	gtk_tree_view_column_pack_end (GTK_TREE_VIEW_COLUMN (column), cell_runtime, FALSE);
++	gtk_tree_view_column_set_attributes (GTK_TREE_VIEW_COLUMN (column), cell_runtime, "text", XTM_PTV_COLUMN_RUNTIME_SUFFIX, "cell-background", XTM_PTV_COLUMN_BACKGROUND, "foreground", XTM_PTV_COLUMN_FOREGROUND, NULL);
+ }
+ 
+ static void
+diff -ruN a/src/meson.build b/src/meson.build
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -35,6 +35,15 @@
+ ]
+ endif
+ 
++# The Broadway archive needs GTK/GLib symbols; link it only into the
++# Emscripten application, not Meson's compiler sanity probes.
++taskmanager_link_args = []
++if host_machine.system() == 'emscripten'
++  taskmanager_link_args = run_command(find_program('pkg-config'),
++    '--libs', '--maximum-traverse-depth=2', 'vibeos-broadway-wasm-client',
++    check: true).stdout().strip().split()
++endif
++
+ taskmanager = executable(
+   'xfce4-taskmanager',
+   taskmanager_sources,
+@@ -53,6 +62,7 @@
+     libx11,
+     libwnck,
+   ],
++  link_args: taskmanager_link_args,
+   install: true,
+   install_dir: get_option('prefix') / get_option('bindir'),
+ )
+diff -ruN a/src/settings-dialog.c b/src/settings-dialog.c
+--- a/src/settings-dialog.c
++++ b/src/settings-dialog.c
+@@ -236,12 +236,20 @@
+ {
+ 	GtkBuilder *builder;
+ 	GtkWidget *dialog;
+-
++	GError *error = NULL;
++
++	/* GtkBuilder needs the libxfce4ui type in static wasm links too.
++	 * A reference to its get_type also prevents the linker discarding it. */
++	g_type_ensure (XFCE_TYPE_TITLED_DIALOG);
+ 	builder = gtk_builder_new ();
+-	gtk_builder_add_from_resource (GTK_BUILDER (builder),
+-		"/org/xfce/taskmanager/settings-dialog/settings-dialog.ui",
+-		NULL);
+-	g_return_if_fail (GTK_IS_BUILDER (builder));
++	if (!gtk_builder_add_from_resource (GTK_BUILDER (builder),
++		"/org/xfce/taskmanager/settings-dialog/settings-dialog.ui", &error))
++	{
++		g_warning ("Unable to load Task Manager Settings: %s", error ? error->message : "unknown error");
++		g_clear_error (&error);
++		g_object_unref (builder);
++		return;
++	}
+ 
+ 	dialog = xtm_settings_dialog_new (builder, parent_window);
+ 

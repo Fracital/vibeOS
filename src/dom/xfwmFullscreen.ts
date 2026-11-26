@@ -1,9 +1,11 @@
 // The desktop owns the whole browser viewport. Fullscreen requires a user
 // gesture; Keyboard Lock is optional and never prevents the browser's escape.
-const preference = 'vibeos.fullscreenMode';
+// The former key came from a default-on release, so even a stored true
+// does not establish explicit consent to enter fullscreen.
+const preference = 'vibeos.fullscreenMode.optIn';
 export const fullscreenModeEnabled = (): boolean => {
-	try {return localStorage.getItem(preference) !== 'false';}
-	catch {return true;}
+	try {return localStorage.getItem(preference) === 'true';}
+	catch {return false;}
 };
 let enabled = fullscreenModeEnabled();
 let installed = false;
@@ -30,7 +32,11 @@ export const fullscreenGesture = (event: Event): void => {
 	if(!event.isTrusted || !enabled || pending || document.fullscreenElement || !document.fullscreenEnabled)return;
 	if(event.type === 'keydown' && ['Escape', 'Alt', 'Control', 'Meta', 'Shift'].includes((event as KeyboardEvent).key))return;
 	pending = true;
-	void document.documentElement.requestFullscreen().catch(() => {
+	void document.documentElement.requestFullscreen().then(() => {
+		// The setting may have been disabled while the request was pending.
+		if(!enabled && document.fullscreenElement === document.documentElement)
+			void document.exitFullscreen().catch(() => {});
+	}).catch(() => {
 		// A browser may reject a particular gesture. The next one can retry.
 	}).finally(() => {pending = false;});
 };

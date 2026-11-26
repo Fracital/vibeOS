@@ -1,6 +1,7 @@
 import type { DisplayInfo, MonitorInfo } from '../display';
 import type { WindowList, WindowInfo, WindowEvent, WorkspaceInfo, WindowState, WindowStateEvent, WindowStateProvider } from './types';
 import type { NativeRpc } from './rpc';
+import {scopeWindowPicking} from './windowPickRpc';
 export interface WmSnapshot {windows:WindowInfo[];workspaces:WorkspaceInfo[];workspace:number;showingDesktop:boolean;monitors:MonitorInfo[];activeMonitor?:string;windowStates?:readonly WindowState[]}
 export function createWmClient(rpc:NativeRpc,snapshot:WmSnapshot){
 	let state=structuredClone(snapshot);
@@ -40,5 +41,5 @@ export function createWmClient(rpc:NativeRpc,snapshot:WmSnapshot){
 		getWorkspace:()=>state.workspace,listWorkspaces:()=>structuredClone(state.workspaces),getShowingDesktop:()=>state.showingDesktop,
 	};
 	const display:DisplayInfo={monitors:()=>structuredClone(state.monitors),activeMonitor:()=>state.activeMonitor,subscribe(callback){displayListeners.add(callback);return()=>displayListeners.delete(callback);}};
-	return {windows,display,windowState,dispose(){offWindow();offDisplay();offState();windowListeners.clear();displayListeners.clear();stateListeners.clear();}};
+	return {windows,display,windowState,scopePicking:(pid:number)=>scopeWindowPicking(rpc,windows,pid),dispose(){offWindow();offDisplay();offState();windowListeners.clear();displayListeners.clear();stateListeners.clear();}};
 }

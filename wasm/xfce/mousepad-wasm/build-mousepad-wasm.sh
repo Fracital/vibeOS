@@ -52,6 +52,8 @@ gsv_url='https://download.gnome.org/sources/gtksourceview/4.8/gtksourceview-4.8.
 gsv_sha='7ec9d18fb283d1f84a3a3eff3b7a72b09a10c9c006597b3fbabbb5958420a87d'
 gsv_patch="$repo/wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch"
 gsv_patch_sha='fa7109128d1d5858dc92b76cc8a2aa0c2018de626eee7dc7084acdb43c2c2f41'
+mp_patch="$repo/wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch"
+mp_patch_sha='7b71be0421218a3b1aee4c9dec0aca5c2921db5bdff38270f63002a73970935b'
 deps="$repo/.parity/xfce-deps"
 prefix="$deps/prefix"
 gtk_stage="$deps/gtk-stage"
@@ -111,7 +113,8 @@ git -C "$mp_checkout" cat-file -e "$mp_commit^{commit}" || fail "mousepad commit
 for pin in "$broadway_js_pin  $gtk_src/gdk/broadway/broadway.js" "$rawinflate_pin  $gtk_src/gdk/broadway/rawinflate.min.js"; do
 	printf '%s\n' "$pin" | sha256sum --check --status || fail "pin mismatch: ${pin#*  }"
 done
-echo "PASS pinned inputs: mousepad $mp_commit (mousepad-0.7.0)"
+printf '%s  %s\n' "$mp_patch_sha" "$mp_patch" | sha256sum --check --status || fail "pin mismatch: $mp_patch"
+echo "PASS pinned inputs: mousepad $mp_commit (mousepad-0.7.0), patch $(basename "$mp_patch") $mp_patch_sha"
 
 mkdir -p "$work/logs" "$work/sources" "$work/src"
 log="$work/logs"
@@ -181,14 +184,16 @@ broadway_libs="$(pkg-config --libs --maximum-traverse-depth=2 vibeos-broadway-wa
 
 # 3. export the pinned commit, configure and build with Meson. Mousepad has
 # no X11 or Wayland specific code apart from one GDK_WINDOWING_X11 block in
-# the preferences dialog, so no source patch is needed. The plugins are
+# the preferences dialog, so no port patch is needed; the one source patch
+# fixes a use after free on SIGTERM (see its header). The plugins are
 # Meson shared_module ()s, which wasm-ld cannot link: only their objects
 # are built here (step 5 links them into the program).
 src="$work/src/mousepad-${mp_commit:0:8}"
 rm -rf -- "$src" "$work/build"
 mkdir -p "$src"
 git -C "$mp_checkout" archive "$mp_commit" | tar -x -C "$src"
-echo "PASS exported mousepad ${mp_commit:0:8}"
+(cd "$src" && patch -p1 --forward --quiet) < "$mp_patch" || fail "apply $mp_patch"
+echo "PASS exported mousepad ${mp_commit:0:8} and applied $(basename "$mp_patch")"
 # --profiling-funcs keeps the function names that gen-self-symbols.py reads
 link_args="-pthread -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 --profiling-funcs $broadway_libs"
 meson setup "$work/build" "$src" \

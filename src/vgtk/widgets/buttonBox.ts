@@ -14,6 +14,7 @@ export function buttonBoxChildRequisition(children:readonly ButtonRequisition[],
 }
 export class GtkButtonBox extends GtkBox {
 	private secondary=new Set<GtkWidget>();
+	private assigned=new Map<GtkWidget,{boxSizing:string;minWidth:string;minHeight:string;width:string;height:string}>();
 	private nonHomogeneous=new Set<GtkWidget>();
 	private observer:ResizeObserver;
 	private queued=false;
@@ -51,11 +52,14 @@ export class GtkButtonBox extends GtkBox {
 	override reorderChild(child:GtkWidget,position:number):void{super.reorderChild(child,position);this.arrange();this.queueRequisition();}
 	override remove(child:GtkWidget):void{
 		this.secondary.delete(child);this.nonHomogeneous.delete(child);
-		child.element.style.removeProperty('min-width');child.element.style.removeProperty('min-height');
+		this.restoreRequisition(child);
 		super.remove(child);this.arrange();this.queueRequisition();
 	}
 	private arrange():void{
 		if(!this.secondary)return;
+		// GtkButtonBox allocates its independently measured primary and
+		// secondary groups, even when its GtkBox homogeneous flag is set.
+		this.element.style.display='flex';
 		const layout=this.getProperty<string>('layout-style'),vertical=this.getProperty('orientation')==='vertical';
 		const primary=this.children.filter(c=>!this.secondary.has(c)),secondary=this.children.filter(c=>this.secondary.has(c));
 		const ordered=layout==='end'||layout==='center'?[...secondary,...primary]:[...primary,...secondary];
@@ -77,23 +81,35 @@ export class GtkButtonBox extends GtkBox {
 		this.element.classList.toggle('linked',layout==='expand');
 		this.element.style.gap=layout==='expand'?'0':this.getProperty<number>('spacing')+'px';
 	}
+	// Restore the GTK CSS content-box minima before measuring again.
+	// Otherwise the previous allocation's border-box changes the meaning
+	// of theme min-width/min-height and feeds the allocation back into
+	// the next requisition. Preserve a caller's intervening inline edits.
+	private restoreRequisition(child:GtkWidget):void{
+		const old=this.assigned.get(child);if(!old)return;
+		const style=child.element.style;
+		if(style.boxSizing==='border-box')style.boxSizing=old.boxSizing;
+		if(style.minWidth===old.width)style.minWidth=old.minWidth;
+		if(style.minHeight===old.height)style.minHeight=old.minHeight;
+		this.assigned.delete(child);
+	}
 	// Called before initial transient size measurement and when fonts/layout change.
 	requisition():void{
-		if(!this.element.isConnected||this.getProperty('layout-style')==='expand')return;
+		if(!this.element.isConnected)return;
+		for(const child of this.children)this.restoreRequisition(child);
+		if(this.getProperty('layout-style')==='expand')return;
 		const children=this.children.filter(child=>child.getProperty<boolean>('visible'));
 		const style=getComputedStyle(this.element);
 		const number=(name:string,fallback:number)=>{const v=parseFloat(style.getPropertyValue('--vgtk-buttonbox-'+name));return Number.isFinite(v)?v:fallback;};
 		const specs=children.map(child=>{
-			const element=child.element;
-			element.style.minWidth='';element.style.minHeight='';
 			const w=child.getPreferredWidth().minimum,h=child.getPreferredHeight().minimum;
 			return {width:Math.max(w,child.getProperty<number>('width-request')),height:Math.max(h,child.getProperty<number>('height-request')),nonHomogeneous:this.nonHomogeneous.has(child)};
 		});
 		const sizes=buttonBoxChildRequisition(specs,{minWidth:number('child-min-width',85),minHeight:number('child-min-height',27),padX:number('child-internal-pad-x',4),padY:number('child-internal-pad-y',0)},this.getProperty('homogeneous'));
 		for(const [i,child] of children.entries()){
-			child.element.style.boxSizing='border-box';
-			child.element.style.minWidth=sizes[i].width+'px';
-			child.element.style.minHeight=sizes[i].height+'px';
+			const style=child.element.style,width=sizes[i].width+'px',height=sizes[i].height+'px';
+			this.assigned.set(child,{boxSizing:style.boxSizing,minWidth:style.minWidth,minHeight:style.minHeight,width,height});
+			style.boxSizing='border-box';style.minWidth=width;style.minHeight=height;
 		}
 	}
 	protected override propertyChanged(name:string,value:unknown):void{

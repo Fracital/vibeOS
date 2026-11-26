@@ -3,7 +3,10 @@ import type { PlatformServices } from './index';
 import type { XfconfTransport } from './xfconfCache';
 import { XfconfClient } from './xfconfChannel';
 import type { Variant, Unsubscribe } from './types';
-import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult} from './cli';
+import {encodeScaledRootPng} from '../theme/pixbufPng';
+import type {RootScreenshot} from './rootWindow';
+import type {LogoutGrabTarget,NativeWindowHints} from './logoutHost';
+import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult,type NativeCliViewHost} from './cli';
 
 export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'] as const;
 export type NativePortId = typeof nativePortIds[number];
@@ -38,8 +41,18 @@ export interface DBusPeer {
 	signal(options: DBusCall): void;
 	close(): void;
 }
-export interface NativeViewOptions {
+/** GtkWindowPosition hints currently supported by the native WM. */
+export type GtkWindowPosition='none'|'center'|'center-on-parent';
+export interface NativeViewOptions extends NativeWindowHints {
 	title?: string;
+	/** GtkWindow icon name and explicit desktop entry identity. */
+	iconName?: string;
+	desktopId?: string;
+	position?: GtkWindowPosition;
+	/** Per-process GTK preference, applied to all of its detached surfaces. */
+	preferDark?:boolean;
+	/** Read this process's GTK settings files instead of XFCE xsettings. */
+	ignoreXsettings?:boolean;
 	width?: number;
 	height?: number;
 	modal?: boolean;
@@ -49,6 +62,8 @@ export interface NativeViewOptions {
 	transientFor?: string;
 	kind?: 'window' | 'dock' | 'desktop' | 'popup';
 }
+/** Runtime supplies the registered process's argv[0], not the view caller. */
+export interface NativeViewOpenOptions extends NativeViewOptions { program?: string; settingsEnvironment?:Readonly<Record<string,string>> }
 export interface NativeCloseGeometry { width: number; height: number; maximized: boolean; fullscreen: boolean }
 export interface NativeIceConnection { id: number; pid: number; hostname: string; port: MessagePort }
 export interface NativeSessionEnvironment { SESSION_MANAGER: string; ICEAUTHORITY: string }
@@ -67,15 +82,32 @@ export interface NativePortHost {
 	installSessionEnvironment(env: NativeSessionEnvironment): Promise<Unsubscribe>;
 	launchSessionClient(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):Promise<SessionClientLaunch>;
 	openBootModal(options:SessionBootModalOptions,receiver:SessionBootReceiver):Promise<SessionBootModal>;
+	/** Session-only capabilities; absent provider yields undefined. */
+	tryGrabLogoutKeyboard?(target:LogoutGrabTarget):Promise<(()=>void|Promise<void>)|undefined>;
+	captureRootWindow?():Promise<RootScreenshot|undefined>;
+	encodeScaledRootPng?(image:RootScreenshot,width:number,height:number):Promise<Uint8Array>;
 	openView(options?: NativeViewOptions): Promise<string | undefined>;
+	setPreferDark?(value:boolean):Promise<void>;
+	setTitle?(title:string):Promise<void>;
 	closeView(): Promise<void>;
+}
+// Boot service IO is bound to its registered process and never reuses
+// the command invocation's separate fd table.
+export interface NativeBootProcess {
+	readonly pid:number;
+	stdout(bytes:Uint8Array):Promise<void>;
+	stderr(bytes:Uint8Array):Promise<void>;
+	setSignalDisposition(signal:number,disposition:'default'|'ignore'):Promise<void>;
+	exit(code:number):Promise<void>;
 }
 export interface NativePortContext extends WorkerContext {
 	search: string;
 	portId: NativePortId;
 	instanceId: string;
 	argv: readonly string[];
+	env: Readonly<Record<string,string>>;
 	pid?:number;
+	process?:NativeBootProcess;
 }
 export interface NativePortHandle {
 	receive?(message: ProgramMessage): void | Promise<void>;
@@ -86,6 +118,8 @@ export interface NativePortHandle {
 }
 export interface NativePortDescriptor {
 	id: NativePortId;
+	/** Explicit per-port boolean query switches, never forwarded for a disabled port. */
+	optInKeys?: readonly string[];
 	replaces: readonly string[];
 	busNames: readonly string[];
 	startup?: 'boot' | 'on-demand';
@@ -109,9 +143,13 @@ export class NativePortRegistry {
 	private readonly ports = new Map<NativePortId, NativePortDescriptor>();
 	private readonly programs = new Map<string, NativePortId>();
 	constructor(descriptors: readonly NativePortDescriptor[]) {
-		const names = new Set<string>();
+		const names = new Set<string>(), optInKeys = new Set<string>();
 		for (const port of descriptors) {
 			if (!nativePortIds.includes(port.id) || this.ports.has(port.id)) throw Error('Invalid or duplicate native port: ' + port.id);
+			for (const key of port.optInKeys??[]) {
+				if(!key.startsWith(port.id+'-')||!/^[a-z][a-z0-9-]*$/.test(key)||key.startsWith('native-')||optInKeys.has(key))throw Error('Invalid or duplicate native port opt-in: '+key);
+				optInKeys.add(key);
+			}
 			if (port.instancePolicy === 'per-launch' && (port.startup !== 'on-demand' || port.busNames.length)) throw Error('Per-launch ports must be on-demand and own no bus names: ' + port.id);
 			if(port.cli){
 				const names=new Set(port.replaces.map(basename));
@@ -136,6 +174,9 @@ export class NativePortRegistry {
 			return port;
 		});
 	}
+	forwardOptIns(pageQuery:URLSearchParams,sessionQuery:URLSearchParams):void {
+		for(const port of this.select(sessionQuery.toString()))for(const key of port.optInKeys??[])if(pageQuery.get(key)==='1')sessionQuery.set(key,'1');
+	}
 	metadata(search: string): NativePortMetadata[] {
 		return this.select(search).map(({id, replaces, busNames, startup,cli}) => ({
 			id, replaces: [...replaces], busNames: [...busNames], startup: startup ?? 'boot', ...(cli?{cliNames:[...cli.names]}:{}),
@@ -155,17 +196,31 @@ export class NativePortRegistry {
 
 export interface NativePortAdapter {
 	services: PlatformServices;
+	/** The actual desktop session launch environment, supplied by the page. */
+	desktopEnvironment?:Readonly<Record<string,string>>;
+	/** Actual page WM/desktop capability, not host DISPLAY or process guesses. */
+	cliDisplayAvailable?:boolean;
 	connectDBus(): Promise<DBusPeer>;
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment?(env: NativeSessionEnvironment): Promise<Unsubscribe>;
-	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<string | undefined>;
+	tryGrabLogoutKeyboard?(instanceId:string,target:LogoutGrabTarget):Promise<(()=>void|Promise<void>)|undefined>;
+	captureRootWindow?(instanceId:string):Promise<RootScreenshot|undefined>;
+	openView(instanceId: string, options?: NativeViewOpenOptions, portId?: NativePortId, cliPid?:number): Promise<string | undefined>;
+	setPreferDark?(instanceId:string,value:boolean):Promise<void>;
+	setTitle?(instanceId:string,title:string):Promise<void>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
 	registerProcess?(instanceId:string,argv:readonly string[]):Promise<number>;
-	scopeProcessServices?(pid:number,services:PlatformServices):{services:PlatformServices;dispose():void};
+	bootProcess?(instanceId:string,pid:number):NativeBootProcess;
+	scopeProcessServices?(pid:number,services:PlatformServices,env:Readonly<Record<string,string>>):{services:PlatformServices;dispose():void};
 	unregisterProcess?(instanceId:string,pid:number,code:number,signal:number):Promise<void>;
 	spawnGuest?(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):Promise<number>;
+}
+interface CliView {
+	receive(message:ProgramMessage):Promise<void>;
+	userClose():Promise<void>;
+	shutdown():Promise<void>;
 }
 interface ActivePort {
 	port: NativePortDescriptor;
@@ -180,6 +235,7 @@ interface ActivePort {
 export class NativePortRuntime {
 	private readonly selected = new Map<NativePortId, NativePortDescriptor>();
 	private readonly handles = new Map<string, ActivePort>();
+	private readonly cliViews = new Map<string,CliView>();
 	private readonly queues = new Map<string, Promise<unknown>>();
 	private nextInstance = 1;
 	private readonly delegatedBoot=new Set<NativePortId>();
@@ -187,6 +243,7 @@ export class NativePortRuntime {
 	private readonly bootModals=new Map<string,{receiver:SessionBootReceiver;close():Promise<void>;cancel():Promise<void>}>();
 	private readonly services: PlatformServices;
 	private directXfconf?: XfconfClient;
+	private sessionEnvironment?: NativeSessionEnvironment;
 	private disposed = false;
 	constructor(private readonly registry: NativePortRegistry, private readonly search: string, private readonly adapter: NativePortAdapter) {
 		for (const port of registry.select(search)) this.selected.set(port.id, port);
@@ -199,7 +256,7 @@ export class NativePortRuntime {
 		void next.finally(() => { if (this.queues.get(id) === next) this.queues.delete(id); }).catch(() => {});
 		return next;
 	}
-	private async start(port: NativePortDescriptor, argv: readonly string[], instanceId = String(port.id)): Promise<void> {
+	private async start(port: NativePortDescriptor, argv: readonly string[], instanceId = String(port.id), environment?:Readonly<Record<string,string>>): Promise<void> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		const existing = this.handles.get(instanceId);
 		if (existing) {
@@ -207,29 +264,56 @@ export class NativePortRuntime {
 			await existing.handle.launch(argv);
 			return;
 		}
+		// One environment rule for all native GUI processes, including the
+		// desktop boot services. CLI invocations instead retain io.env exactly.
+		const env=Object.freeze({...this.services.env,...this.adapter.desktopEnvironment,...this.sessionEnvironment,...environment});
 		let live = true;
 		const host: NativePortHost = {
+			setTitle:this.adapter.setTitle?async title=>{
+				if(!live||this.disposed)throw Error('Native port is stopped: '+port.id);
+				await this.adapter.setTitle!(instanceId,title);
+			}:undefined,
+			setPreferDark: this.adapter.setPreferDark ? value=>{if(!live||this.disposed)return Promise.reject(Error('Native port is stopped: '+port.id));return this.adapter.setPreferDark!(instanceId,value);}:undefined,
 			connectDBus: () => this.adapter.connectDBus(),
 			readDBusBody: message => this.adapter.readDBusBody(message),
 			listenNativeIce: (path, accept) => {
 				if (port.id !== 'session' || !this.adapter.listenNativeIce) return Promise.reject(Error('Native ICE listener is unavailable'));
 				return this.adapter.listenNativeIce(path, accept);
 			},
-			installSessionEnvironment: env => {
-				if (port.id !== 'session' || !this.adapter.installSessionEnvironment) return Promise.reject(Error('Native session environment is unavailable'));
-				return this.adapter.installSessionEnvironment(env);
+			installSessionEnvironment: async value => {
+				if (port.id !== 'session' || !this.adapter.installSessionEnvironment) throw Error('Native session environment is unavailable');
+				if(this.sessionEnvironment)throw Error('Native session environment already installed');
+				const release=await this.adapter.installSessionEnvironment(value);
+				const installed={...value};this.sessionEnvironment=installed;
+				return ()=>{if(this.sessionEnvironment!==installed)return;this.sessionEnvironment=undefined;release();};
 			},
 			launchSessionClient: (argv,options)=>{
 				if(port.id!=='session'||!live||this.disposed)return Promise.reject(Error('Native session client launcher unavailable'));
-				return this.launchSessionClient(argv,options);
+				return this.launchSessionClient(argv,{...options,env:{...env,...this.sessionEnvironment,...options?.env}});
 			},
 			openBootModal:(options,receiver)=>{
 				if(port.id!=='session'||!live||this.disposed)return Promise.reject(Error('Native boot modal unavailable'));
 				return this.openBootModal(instanceId,options,receiver);
 			},
+			tryGrabLogoutKeyboard:port.id==='session'&&this.adapter.tryGrabLogoutKeyboard?async target=>{
+				if(!live||this.disposed)return;
+				const release=await this.adapter.tryGrabLogoutKeyboard!(instanceId,target);
+				if(!release)return;
+				if(!live||this.disposed){await release();return;}
+				let held=true;return async()=>{if(held){held=false;await release();}};
+			}:undefined,
+			captureRootWindow:port.id==='session'&&this.adapter.captureRootWindow?async()=>{
+				if(!live||this.disposed)return;
+				const image=await this.adapter.captureRootWindow!(instanceId);
+				return live&&!this.disposed?image:undefined;
+			}:undefined,
+			encodeScaledRootPng:port.id==='session'?async(image,width,height)=>{
+				if(!live||this.disposed)throw Error('Native session is stopped');
+				return encodeScaledRootPng(image,width,height);
+			}:undefined,
 			openView: options => {
 				if (!live || this.disposed) return Promise.reject(Error('Native port is stopped: ' + port.id));
-				return this.adapter.openView(instanceId, options, port.id);
+				return this.adapter.openView(instanceId, {...options,program:argv[0],...(options?.ignoreXsettings?{settingsEnvironment:env}:{})}, port.id);
 			},
 			closeView: () => this.adapter.closeView(instanceId),
 		};
@@ -241,9 +325,10 @@ export class NativePortRuntime {
 				pid=await this.adapter.registerProcess(instanceId,argv);
 				if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid native process identity');
 			}
-			if(pid!==undefined)scope=this.adapter.scopeProcessServices?.(pid,this.services);
+			if(pid!==undefined)scope=this.adapter.scopeProcessServices?.(pid,this.services,env);
 			handle = await port.start(host, {
-				id: instanceId, instanceId, portId: port.id, services: scope?.services??this.services, search: this.search, argv: [...argv],pid,
+				id: instanceId, instanceId, portId: port.id, services: {...(scope?.services??this.services),env}, search: this.search, argv: [...argv],env,pid,
+				process:port.id==='session'&&instanceId==='session'&&pid!==undefined?this.adapter.bootProcess?.(instanceId,pid):undefined,
 				send: (type: string, payload?: CloneValue) => {
 					if (live && !this.disposed) this.adapter.send(instanceId, structuredClone({type, payload}));
 				},
@@ -296,20 +381,88 @@ export class NativePortRuntime {
 		const name=basename(io.argv[0]??''),id=this.registry.program(name),port=id&&this.selected.get(id);
 		if(!port||!port.cli||this.registry.route(this.search,io.argv)!=='cli')throw Error('No enabled native CLI descriptor: '+name);
 		if(!Number.isSafeInteger(io.pid)||io.pid<=0)throw Error('Native CLI requires an allocated kernel PID');
-		const scope=this.adapter.scopeProcessServices?.(io.pid,this.services);
-		try{return validateCliResult(await port.cli.run(io,scope?.services??this.services));}finally{scope?.dispose();}
+		const instanceId='cli:'+io.pid;
+		if(this.cliViews.has(instanceId))throw Error('Duplicate native CLI view: '+instanceId);
+		const env=Object.freeze({...io.env});
+		const scope=this.adapter.scopeProcessServices?.(io.pid,this.services,env);
+		const services={...(scope?.services??this.services),env};
+		if(!port.view||!this.adapter.cliDisplayAvailable){
+			try{return validateCliResult(await port.cli.run(io,services));}finally{scope?.dispose();}
+		}
+		// A view is one-shot for this invocation. Register before opening so
+		// even a synchronous first message can reach the command.
+		let opening:Promise<unknown>|undefined,closing:Promise<void>|undefined;
+		let receive:((message:ProgramMessage)=>void|Promise<void>)|undefined;
+		let onClose:(()=>void|Promise<void>)|undefined;
+		let stopped=false,userClosing=false;
+		let messages=Promise.resolve();
+		let interrupt!:(reason:unknown)=>void;
+		const close=():Promise<void>=>{
+			if(closing)return closing;
+			stopped=true;receive=undefined;onClose=undefined;
+			closing=(async()=>{
+				if(opening){try{await opening;}catch{/* adapter may have partially opened */}await this.adapter.closeView(instanceId);}
+			})();
+			return closing;
+		};
+		const entry:CliView={
+			receive:message=>{
+				const next=messages.catch(()=>{}).then(async()=>{if(!stopped&&!userClosing)await receive?.(message);});
+				messages=next;return next;
+			},
+			async userClose(){
+				if(stopped||userClosing)return;
+				userClosing=true;
+				try{await onClose?.();}finally{await close();}
+			},
+			shutdown(){interrupt(Error('Native port runtime is disposed'));return close();},
+		};
+		const view:NativeCliViewHost={
+			open:async(options,handler,closed)=>{
+				if(stopped||this.disposed||io.signal.aborted)throw Error('Native CLI view is stopped');
+				if(opening)throw Error('Native CLI view already opened');
+				receive=handler;onClose=closed;
+				opening=Promise.resolve().then(()=>this.adapter.openView(instanceId,{...options,program:io.argv[0],...(options?.ignoreXsettings?{settingsEnvironment:env}:{})},port.id,io.pid));
+				await opening;
+				if(io.signal.aborted||this.disposed)throw Error('Native CLI view is stopped');
+			},
+			send:(type,payload)=>{if(opening&&!stopped&&!this.disposed&&!io.signal.aborted)this.adapter.send(instanceId,structuredClone({type,payload}));},
+			close,
+		};
+		this.cliViews.set(instanceId,entry);
+		let abort!:()=>void;
+		const aborted=new Promise<never>((_,reject)=>{
+			interrupt=reject;
+			abort=()=>interrupt(io.signal.reason??Error('Native CLI aborted'));
+			if(io.signal.aborted)abort();
+			else io.signal.addEventListener('abort',abort,{once:true});
+		});
+		try{
+			const command=Promise.resolve().then(()=>{
+				if(this.disposed)throw Error('Native port runtime is disposed');
+				if(io.signal.aborted)throw io.signal.reason??Error('Native CLI aborted');
+				return port.cli!.run(io,services,view);
+			});
+			return validateCliResult(await Promise.race([command,aborted]));
+		}finally{
+			io.signal.removeEventListener('abort',abort);
+			try{await close();}finally{
+				if(this.cliViews.get(instanceId)===entry)this.cliViews.delete(instanceId);
+				scope?.dispose();
+			}
+		}
 	}
-	async launchInstance(argv:readonly string[]):Promise<{instanceId:string;pid?:number}|undefined>{
+	async launchInstance(argv:readonly string[],environment?:Readonly<Record<string,string>>):Promise<{instanceId:string;pid?:number}|undefined>{
 		const id=this.registry.program(argv[0]??''),port=id&&this.selected.get(id);
 		if(!port||this.registry.route(this.search,argv)==='wasm')return undefined;
 		if(this.registry.route(this.search,argv)==='cli')throw Error('Native CLI requires kernel invocation: '+argv[0]);
 		const instanceId=port.instancePolicy==='per-launch'?port.id+':'+this.nextInstance++:port.id;
 		return this.serial(instanceId,async()=>{
-			await this.start(port,argv,instanceId);
+			await this.start(port,argv,instanceId,environment);
 			return {instanceId,pid:this.handles.get(instanceId)?.pid};
 		});
 	}
-	async launch(argv:readonly string[]):Promise<boolean>{return (await this.launchInstance(argv))!==undefined;}
+	async launch(argv:readonly string[],environment?:Readonly<Record<string,string>>):Promise<boolean>{return (await this.launchInstance(argv,environment))!==undefined;}
 	private emitExit(id:string):void{
 		const listeners=this.exits.get(id);this.exits.delete(id);
 		for(const callback of listeners??[])try{callback();}catch(error){console.error('Native client exit callback',error);}
@@ -329,7 +482,7 @@ export class NativePortRuntime {
 		if(!listeners)this.exits.set(key,listeners=new Set());
 		const identity=listeners;
 		const ready=this.serial(key,async()=>{
-			if(!this.handles.has(key)||port.startup==='on-demand')await this.start(port,argv,key);
+			if(!this.handles.has(key)||port.startup==='on-demand')await this.start(port,argv,key,options?.env);
 		});
 		void ready.catch(()=>{if(this.exits.get(key)===identity)this.emitExit(key);});
 		const lifecycle:SessionClientLifecycle={
@@ -357,6 +510,8 @@ export class NativePortRuntime {
 		return {close};
 	}
 	receive(id: string, message: ProgramMessage): Promise<void> {
+		const cli=this.cliViews.get(id);
+		if(cli)return cli.receive(message);
 		const modal=this.bootModals.get(id);
 		if(modal)return Promise.resolve().then(()=>modal.receiver.receive(message));
 		return this.serial(id, async () => { await this.handles.get(id)?.handle.receive?.(message); });
@@ -375,6 +530,7 @@ export class NativePortRuntime {
 		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{entry.releaseServices?.();this.emitExit(id);} } }
 	}
 	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<void> {
+		const cli=this.cliViews.get(id);if(cli){await cli.userClose();return;}
 		const modal=this.bootModals.get(id);if(modal){await modal.cancel();return;}
 		await this.serial(id, async () => {
 			const entry = this.handles.get(id);
@@ -392,6 +548,7 @@ export class NativePortRuntime {
 		if (this.disposed) return;
 		this.disposed = true;
 		await Promise.allSettled([...this.bootModals.values()].map(modal=>modal.cancel()));
+		await Promise.allSettled([...this.cliViews.values()].map(view=>view.shutdown()));
 		await Promise.allSettled([...this.queues.values()]);
 		const errors: unknown[] = [];
 		for (const id of [...this.handles.keys()].reverse()) {

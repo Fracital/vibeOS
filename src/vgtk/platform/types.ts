@@ -12,9 +12,9 @@ export interface Bus {
 	releaseName(name: string): Promise<void>;
 }
 export interface FileInfo {
-	size: number; mtime: number; directory: boolean;
+	size: number; mtime: number|null; directory: boolean;
 	mimeType?: string; executable?: boolean; hidden?: boolean; readonly?: boolean; uid?: number; gid?: number;
-	mode?:number; atime?:number; ctime?:number; inode?:number; nlink?:number; symlink?:boolean; symlinkTarget?:string;
+	mode?:number; atime?:number|null; ctime?:number|null; inode?:number; nlink?:number; filesystemId?:string; symlink?:boolean; symlinkTarget?:string;
 	kind?:'unknown'|'regular'|'directory'|'symbolic-link'|'special'|'shortcut'|'mountable';
 }
 export interface FileUrl { url: string; releaseId: string }
@@ -22,19 +22,34 @@ export interface ThumbnailService {
 	lookup(path: string, size: number, scale?: number): Promise<FileUrl | undefined>;
 	release(releaseId: string): void;
 }
+export interface GuestStatFs {
+	type:string; filesystemId:string;
+	totalBytes:number|null; freeBytes:number|null; availableBytes:number|null;
+	usedBytes?:number; maxNameLength?:number; capacityScope?:'origin'|'mount'|'shared-kernel';
+}
+export interface ExclusiveCreateOptions {exclusive:true;mode?:number;bytes?:Uint8Array}
+export interface CopyOptions {overwrite:false;mode?:number;noFollowSource?:boolean}
+export interface RenameOptions {overwrite:false}
 export interface FileSystem {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;
 	stat(path: string): Promise<FileInfo>;
 	lstat?(path:string):Promise<FileInfo>;
+	statfs?(path:string):Promise<GuestStatFs>;
+	create?(path:string,options:ExclusiveCreateOptions):Promise<void>;
+	createExclusive?(path:string,bytes?:Uint8Array,mode?:number):Promise<void>;
+	mkdirExclusive?(path:string,mode?:number):Promise<void>;
+	symlinkExclusive?(target:string,path:string):Promise<void>;
+	copyNoReplace?(from:string,to:string,mode?:number,noFollowSource?:boolean):Promise<void>;
+	renameNoReplace?(from:string,to:string):Promise<void>;
 	readlink?(path:string):Promise<string>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
 	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
 	sync?(path: string): Promise<void>;
 	mkdir(path: string, recursive?: boolean): Promise<void>;
-	rename(from: string, to: string): Promise<void>;
+	rename(from: string, to: string,options?:RenameOptions): Promise<void>;
 	unlink(path: string): Promise<void>;
-	copy(from: string, to: string): Promise<void>;
+	copy(from: string, to: string,options?:CopyOptions): Promise<void>;
 	openUrl(path: string): Promise<FileUrl>;
 	releaseUrl(releaseId: string): void;
 	watch(path: string, callback: () => void): Unsubscribe;
@@ -59,10 +74,16 @@ export interface IconLookup {
 	setTheme(name: string): void;
 	subscribe(callback: () => void): Unsubscribe;
 }
+export interface SpawnCaptureOptions {cwd?:string;env?:Record<string,string>;signal?:AbortSignal}
+export interface SpawnCaptureResult {stdout:Uint8Array;stderr:Uint8Array;status:number}
 export interface Launcher {
 	launch(entry: DesktopEntry, options?: { files?: string[]; uris?: string[]; action?: string; terminal?: boolean }): Promise<void>;
 	spawn(argv: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<number>;
+	/** Kernel-owned byte streams and raw POSIX wait status, after both EOFs. */
+	spawnCapture(argv:string[],options?:SpawnCaptureOptions):Promise<SpawnCaptureResult>;
 	openUri(uri: string): Promise<void>;
+	/** Actual POSIX wait status, not an exit code or a spawn acknowledgement. */
+	waitForExit?(pid:number):Promise<number>;
 }
 export interface WindowInfo {
 	id: string; title: string; appId?: string; icon?: string; pid?: number; workspace: number;
@@ -92,11 +113,11 @@ export interface WindowStateProvider {
 export interface GuestPtyOptions {
 	/** Executable separate from argv[0], for G_SPAWN_FILE_AND_ARGV_ZERO. */
 	executable?:string;
-	cwd?:string; env?:Record<string,string>;
+	cwd?:string; env?:Record<string,string>; callerPid?:number;
 	rows:number; columns:number; pixelWidth:number; pixelHeight:number;
 }
 export interface GuestPtyHandlers {
-	onData(bytes:Uint8Array):void;
+	onData(bytes:Uint8Array):void|Promise<void>;
 	onExit(status:number):void;
 	onEnd():void;
 	onWritable():void;
@@ -115,10 +136,25 @@ export interface GuestPtyService {
 	spawn(argv:readonly string[],options:GuestPtyOptions,handlers:GuestPtyHandlers):Promise<GuestPty>;
 }
 export interface WorkspaceInfo { id: number; name: string }
+export interface WorkspaceGroupInfo {
+	readonly id:string;
+	readonly workspaceIds:readonly number[];
+	readonly activeWorkspace:number|null;
+	readonly canCreate:boolean;
+	readonly removableWorkspaceIds:readonly number[];
+}
+export interface WorkspaceGroups {
+	listGroups():readonly WorkspaceGroupInfo[];
+	createWorkspace(groupId:string):Promise<void>;
+	removeWorkspace(groupId:string,workspaceId:number):Promise<void>;
+	subscribe(callback:()=>void):Unsubscribe;
+}
 export type WindowEvent = { type: 'added' | 'changed'; window: WindowInfo } | { type: 'removed'; id: string } |
 	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] } |
 	{ type: 'showing-desktop-changed'; showing: boolean };
 export interface WindowList {
+	/** Process-owned WM picker; positive PID, zero on cancellation, negative guest errno. */
+	pickWindow?(signal?:AbortSignal):Promise<number>;
 	list(): readonly WindowInfo[];
 	subscribe(callback: (event: WindowEvent) => void): Unsubscribe;
 	activate(id: string): Promise<void>;

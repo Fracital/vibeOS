@@ -1,5 +1,6 @@
 // WebDriver BiDi transport for the WM smokes. No page-synthesized input.
-import {spawn, execFileSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
+import {focusFirefoxWindow, focusFirefoxContent} from './firefox-x11-focus.mjs';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createConnection} from 'node:net';
@@ -66,16 +67,7 @@ export const startFirefox = async ({port, width, height, onError}) => {
 		await send('session.subscribe', {events:['log.entryAdded']});
 		const {contexts} = await send('browsingContext.getTree');
 		const context = contexts[0].context;
-		if(headed){
-			// Use only this process's window on the isolated Xvfb display.
-			let windowId;
-			for(let i = 0; i < 50 && !windowId; i++){
-				try {windowId = execFileSync('xdotool',['search','--onlyvisible','--pid',String(browser.pid)],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim().split('\n')[0];} catch {}
-				if(!windowId)await pause(200);
-			}
-			if(!windowId)throw Error('Firefox window not found on isolated display');
-			execFileSync('xdotool',['windowfocus','--sync',windowId]);
-		}
+		if(headed)await focusFirefoxWindow(browser.pid);
 		await send('browsingContext.setViewport', {context, viewport:{width,height}, devicePixelRatio:1});
 		const evaluate = async expression => {
 			const r = await send('script.evaluate', {expression:`(async()=>JSON.stringify(await (${expression})))()`,target:{context},awaitPromise:true,resultOwnership:'none'});
@@ -87,9 +79,7 @@ export const startFirefox = async ({port, width, height, onError}) => {
 		return {stop, context, send, evaluate, pointer, keys,
 			focusContent: async () => {
 				if(!headed)return;
-				const {x,y} = await evaluate('({x: Math.round(window.mozInnerScreenX+innerWidth-30), y: Math.round(window.mozInnerScreenY+innerHeight/2)})');
-				execFileSync('xdotool',['mousemove','--sync',String(x),String(y),'click','1']);
-				await pause(250);
+				await focusFirefoxContent(evaluate);
 			},
 			move:(x,y)=>pointer([{type:'pointerMove',x:Math.round(x),y:Math.round(y),origin:'viewport',duration:0}]),
 			press:()=>pointer([{type:'pointerDown',button:0}]),

@@ -1,0 +1,38 @@
+<!doctype html><meta charset=utf-8><style>body{margin:0}#root{display:inline-block;position:absolute;left:0;top:0}</style>
+<div id="root" class="vgtk-theme g-window background"></div>
+<script type=module>
+try {
+const ver=new URLSearchParams(location.search).get('ver');
+const prefix='/'+ver+'/compiled/';
+const {createView}=await import(prefix+'xfce/session/xfsm-logout-dialog.view.js');
+const {ThemeEngine}=await import(prefix+'vgtk/theme/engine.js');
+const {structureCss}=await import(prefix+'vgtk/theme/liveTheme.js');
+const {measureNaturalClient}=await import(prefix+'vgtk/widgets/requisition.js');
+const sourcePath=path=>'/theme/'+path.split('/Adwaita/').at(-1);
+const engine=new ThemeEngine({readText:async path=>{const r=await fetch(sourcePath(path));if(!r.ok)throw Error(path);return r.text();},resolveUrl:async path=>sourcePath(path)});
+const theme=await engine.compile('resource:///org/gtk/libgtk/theme/Adwaita/gtk.css');
+const css=document.createElement('style');css.textContent='@font-face{font-family:Guest;src:url(/assets/DejaVuSans.ttf)}@font-face{font-family:Guest;src:url(/assets/DejaVuSans-Bold.ttf);font-weight:700}'+structureCss+'.vgtk-theme{font-family:Guest;font-size:13.333333px;line-height:17px}'+theme.css;
+document.head.append(css);
+await document.fonts.load('13.333333px Guest');await document.fonts.load('700 16px Guest');
+const root=document.getElementById('root');
+const view=createView({root,id:'session',send(){},requestClose(){}});
+view.receive({type:'model',payload:{title:'Log out vibeOS User',focus:'logout',rows:[[{action:'logout',label:'_Log Out',enabled:true},{action:'restart',label:'_Restart',enabled:false},{action:'shutdown',label:'Shut _Down',enabled:false}]]}});
+await new Promise(r=>setTimeout(r,200));
+const dialog=root.querySelector('.xfsm-logout-dialog');
+const row=dialog.querySelector('.xfsm-logout-buttons > .g-box');
+const measure=e=>{
+ const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+ const clone=e.cloneNode(true); Object.assign(clone.style,{position:'absolute',left:'-10000px',visibility:'hidden',width:'max-content',height:'max-content',flex:'none'});e.parentElement.append(clone);
+ const natural=clone.getBoundingClientRect().width;clone.remove();
+ return {rect:[r.x,r.y,r.width,r.height],natural,padding:[s.paddingLeft,s.paddingRight,s.paddingTop,s.paddingBottom],border:[s.borderLeftWidth,s.borderRightWidth,s.borderTopWidth,s.borderBottomWidth],display:s.display,gap:s.gap,font:s.fontSize,grid:s.gridTemplateColumns}
+};
+const trace=()=>({natural:measureNaturalClient(dialog),dialog:measure(dialog),title:measure(dialog.querySelector('.xfsm-logout-label')),main:measure(dialog.querySelector('.xfsm-logout-content')),row:measure(row),buttons:[...row.children].map(measure),labels:[...row.querySelectorAll('.g-label')].map(measure),cancel:measure(dialog.querySelector('.dialog-action-area button'))});
+const before=trace();
+const variants={};
+if(ver==='old'){
+ const prev=row.style.display;row.style.display='grid';row.style.gridAutoFlow='column';row.style.gridAutoColumns='1fr';variants.grid=trace();row.style.display=prev;row.style.gridAutoFlow='';row.style.gridAutoColumns='';
+}
+dialog.style.padding='1px';variants.containerPadding=trace();
+window.result={before,variants,dpr:devicePixelRatio};
+} catch(e){window.result={error:String(e),stack:e.stack};}
+</script>

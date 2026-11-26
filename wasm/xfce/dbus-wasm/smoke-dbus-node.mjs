@@ -13,6 +13,7 @@ const work = resolve(here, '../../../.parity/dbus-wasm');
 const www = resolve(work, 'www');
 const state = resolve(work, 'node-state');
 const logFile = resolve(work, 'node-log.txt');
+const busMode = process.argv.includes('--wasm') ? 'wasm' : 'js';
 const verbose = process.argv.includes('--verbose');
 
 rmSync(state, { recursive: true, force: true });
@@ -35,9 +36,9 @@ const onLine = (name, stream, text) => {
 const started = Date.now();
 try {
 	report('INFO', 'phase 1: empty config, bus + xfconfd + clients');
-	await runScenario({ base, persist, phase: 'first', report, onLine });
+	await runScenario({ base, persist, phase: 'first', report, onLine, busMode });
 	report('INFO', 'phase 2: new router, bus and xfconfd over the same NODEFS directory');
-	await runScenario({ base, persist, phase: 'second', report, onLine });
+	await runScenario({ base, persist, phase: 'second', report, onLine, busMode });
 
 	const local = new Session({ base, persist: null, onLine });
 	const selfBus = await local.start('gdbus-wasm-bus', ['selftest', '--self-test']);

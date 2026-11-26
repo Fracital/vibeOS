@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { patchDuskBackend } from './patch-dusk-backend.mjs';
+import { patchDuskShell } from './patch-dusk-shell.mjs';
 
 const original = readFileSync('node_modules/@nightnetwork/dusk/lib/duskjs.js', 'utf8');
 const staged = readFileSync('public/dusk/duskjs.js', 'utf8');
 const expected = patchDuskBackend(original);
-assert.equal(staged, expected.patched, 'Staged Dusk differs from the pinned, verified backend patch');
+assert.equal(staged, patchDuskShell(expected.patched).patched, 'Staged Dusk differs from the pinned backend and shell patches');
 assert.notEqual(expected.upstreamSha256, expected.patchedSha256);
-console.log('PASS staged duskjs.js matches the pinned backend patch');
+console.log('PASS staged duskjs.js matches the pinned backend and shell patches');
 
 const syntax = spawnSync(process.execPath, ['--check', 'public/dusk/duskjs.js'], { encoding: 'utf8' });
 assert.equal(syntax.status, 0, 'Staged Dusk entry module syntax is invalid: ' + syntax.stderr);
