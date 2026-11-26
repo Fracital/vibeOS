@@ -198,3 +198,12 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   hardware-specific --debug output and live guest stream/handle parity
   remain unverified. Scalar debug reports the scalar implementation.
   Not registered pending live guest stream integration.
+- Rank 17 `numfmt.c`, `factor.c`, `tsort.c` and `pathchk.c`: number
+  conversion/rounding/formatting, trial division and arbitrary-precision
+  primality proof/Pollard rho, graph ordering/cycle removal, and POSIX
+  portability/length checks. 62, 11, 85 and 98 native invocations pass.
+  Numfmt uses exact rational arithmetic (not x87 long double); locale,
+  long-double boundary behavior, developer --debug, and complete field
+  diagnostics remain unverified. Factor uses BigInt instead of GMP and
+  unbounded input cost is cancellable but not benchmarked. Raw non-UTF8
+  graph/path names and actual mount pathconf remain unverified.
