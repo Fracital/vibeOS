@@ -2,6 +2,8 @@
 // DOM rows and headers replace GDK drawing; model identity persists across reordering.
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
+import { GtkCellRendererToggle } from './cellRendererToggle';
+import { pangoMarkup } from './label';
 import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
 
 export class GtkTreeViewColumn extends GObject {
@@ -36,6 +38,8 @@ export class GtkTreeView extends GtkWidget {
 		this.element.append(this.table);
 		this.element.tabIndex = 0;
 		this.element.setAttribute('role', 'treegrid');
+		this.element.classList.add('view');
+		this.head.classList.add('g-header');
 		this.setModel(this.getProperty<GtkTreeStore | undefined>('model'));
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
@@ -61,7 +65,7 @@ export class GtkTreeView extends GtkWidget {
 		this.model = model;
 		this.selected.clear();
 		this.expanded.clear();
-		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed']) {
+		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed', 'rows-reordered']) {
 			this.modelSignals.push(model.connect(name, () => this.schedule()));
 		}
 		if (this.getProperty('model') !== model) super.setProperty('model', model);
@@ -101,6 +105,7 @@ export class GtkTreeView extends GtkWidget {
 		}
 		const model = this.model;
 		const columns = this.columns.filter(column => column.getProperty('visible'));
+		this.table.style.tableLayout=columns.some(column=>column.getProperty('ellipsize')==='end'||column.getProperty('single-line-mode'))?'fixed':'auto';
 		this.head.hidden = !this.getProperty('headers-visible');
 		this.head.replaceChildren();
 		const header = this.head.insertRow();
@@ -108,10 +113,22 @@ export class GtkTreeView extends GtkWidget {
 			const cell = document.createElement('th');
 			const order = column.getProperty<string | undefined>('sortOrder');
 			cell.className = 'g-button';
-			cell.textContent = String(column.getProperty('title') ?? '') + (order === 'ascending' ? ' ^' : order === 'descending' ? ' v' : '');
+			const title=document.createElement('span');title.className='g-label';title.textContent=String(column.getProperty('title')??'');
+			cell.append(title);
+			cell.style.whiteSpace='nowrap';
+			if(order==='ascending'||order==='descending'){
+				const arrow=document.createElement('span');arrow.className='g-image vgtk-sort-arrow';
+				arrow.dataset.iconName=order==='ascending'?'pan-up-symbolic':'pan-down-symbolic';
+				arrow.style.display='inline-block';arrow.style.width='16px';arrow.style.height='16px';arrow.style.verticalAlign='middle';
+				cell.append(arrow);cell.setAttribute('aria-sort',order);
+			}
 			cell.style.textAlign = Number(column.getProperty('xalign')) >= 0.5 ? 'right' : 'left';
 			const width = column.getProperty<number>('width');
-			if (width > 0) cell.style.width = width + 'px';
+			if(width>0)cell.style.width=width+'px';
+			else if(!column.getProperty('expand')&&this.table.style.tableLayout==='fixed')cell.style.width='max-content';
+			const min=column.getProperty<number>('minWidth'),max=column.getProperty<number>('maxWidth');
+			if(min>=0)cell.style.minWidth=min+'px';
+			if(max>=0)cell.style.maxWidth=max+'px';
 			if (column.getProperty('sortable')) {
 				cell.tabIndex = 0;
 				cell.onclick = () => column.emit('clicked');
@@ -162,19 +179,80 @@ export class GtkTreeView extends GtkWidget {
 						};
 						cell.append(expander);
 					}
+					const contents = document.createElement('div');
+					contents.style.display = 'flex';
+					contents.style.alignItems = 'center';
+					contents.style.justifyContent = Number(column.getProperty('xalign')) >= 0.5 ? 'flex-end' : 'flex-start';
+					contents.style.gap = Math.max(0, Number(column.getProperty('spacing') ?? 0)) + 'px';
 					const icon = column.getProperty<number | undefined>('iconColumn');
 					if (icon !== undefined && model.get(iter, icon)) {
 						const image = document.createElement('img');
 						image.src = String(model.get(iter, icon));
 						image.alt = '';
-						cell.append(image);
+						const size = Number(column.getProperty('iconSize'));
+						if (Number.isFinite(size) && size > 0) {
+							image.style.width = size + 'px';
+							image.style.height = size + 'px';
+							image.style.objectFit = 'contain';
+						}
+						image.style.flexShrink = '0';
+						contents.append(image);
 					}
-					cell.append(document.createTextNode(String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '')));
+					const toggleColumn=column.getProperty<number|undefined>('toggleColumn');
+					const renderer=column.getProperty<GtkCellRendererToggle|undefined>('toggleRenderer');
+					if(toggleColumn!==undefined||renderer) {
+						const toggle=document.createElement('button');
+						toggle.type='button';
+						toggle.className=renderer?.getProperty('radio')?'g-radio':'g-check';
+						const active=toggleColumn!==undefined?Boolean(model.get(iter,toggleColumn)):Boolean(renderer?.getProperty('active'));
+						const sensitiveColumn=column.getProperty<number|undefined>('toggleSensitiveColumn');
+						const sensitive=sensitiveColumn===undefined||Boolean(model.get(iter,sensitiveColumn));
+						toggle.disabled=!sensitive||renderer?.getProperty('activatable')===false||renderer?.getProperty('sensitive')===false;
+						toggle.classList.toggle('checked',active);
+						toggle.classList.toggle('inconsistent',Boolean(renderer?.getProperty('inconsistent')));
+						toggle.setAttribute('role',renderer?.getProperty('radio')?'radio':'checkbox');
+						toggle.setAttribute('aria-checked',String(active));
+						toggle.onclick=event=>{
+							event.stopPropagation();
+							if(toggle.disabled||!model.has(iter))return;
+							const path=model.getPath(iter);
+							renderer?.activate(path.join(':'));
+							column.emit('toggled',path);
+						};
+						contents.append(toggle);
+					}
+					const label = document.createElement('span');
+					const ellipsize=column.getProperty('ellipsize');
+					const single=Boolean(column.getProperty('single-line-mode'))||ellipsize==='end';
+					label.style.whiteSpace=single?'nowrap':'pre-wrap';
+					if(ellipsize==='end'){label.style.overflow='hidden';label.style.textOverflow='ellipsis';label.style.minWidth='0';contents.style.minWidth='0';cell.style.overflow='hidden';}
+					const markup = column.getProperty<number | undefined>('markupColumn');
+					if (markup !== undefined && markup >= 0) label.append(pangoMarkup(String(model.get(iter, markup) ?? ''), document));
+					else if(Number(column.getProperty('textColumn'))>=0) label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
+					contents.append(label);
+					const suffixColumn=column.getProperty<number|undefined>('suffixColumn');
+					if(suffixColumn!==undefined&&suffixColumn>=0){
+						// gtk_tree_view_column_pack_end: the non-expanding trailing
+						// renderer retains its own requisition before the main text.
+						label.style.flex='1 1 auto';
+						label.style.minWidth='0';
+						const suffix=document.createElement('span');
+						suffix.className='g-cell-suffix';
+						suffix.style.flex='0 0 auto';
+						suffix.style.whiteSpace='pre';
+						suffix.textContent=String(model.get(iter,suffixColumn)??'');
+						contents.append(suffix);
+					}
+					cell.append(contents);
 					cell.ondblclick = event => { if (this.startEditing(model.getPath(iter), column)) event.stopPropagation(); };
 				}
-				row.onclick = event => this.select(iter, event.ctrlKey || event.metaKey);
+				row.onclick = event => {
+					this.select(iter, event.ctrlKey || event.metaKey);
+					if (this.getProperty('activate-on-single-click') && event.detail <= 1)
+						this.emit('row-activated', model.getPath(iter), columns[0]);
+				};
 				row.oncontextmenu = () => { if (!this.selected.has(iter)) this.select(iter, false); };
-				row.ondblclick = () => this.emit('row-activated', model.getPath(iter), columns[0]);
+				row.ondblclick = () => { if (!this.getProperty('activate-on-single-click')) this.emit('row-activated', model.getPath(iter), columns[0]); };
 				if (this.expanded.has(iter)) visit(iter, depth + 1);
 			}
 		};
@@ -230,6 +308,20 @@ export class GtkTreeView extends GtkWidget {
 	selectPath(path: TreePath): void {
 		const iter = this.model?.getIter(path);
 		if (iter && !this.selected.has(iter)) this.select(iter, this.getProperty('selection-mode') === 'multiple');
+	}
+	unselectAll():void{
+		if(!this.selected.size)return;
+		this.selected.clear();this.updateSelection();this.emit('selection-changed');
+	}
+	selectAll():void{
+		if(this.getProperty('selection-mode')!=='multiple'||!this.model)return;
+		const before=this.selected.size;
+		for(const iter of this.rowNodes.keys())if(!this.separator?.(this.model,iter))this.selected.add(iter);
+		this.updateSelection();if(this.selected.size!==before)this.emit('selection-changed');
+	}
+	unselectPath(path:TreePath):void{
+		const iter=this.model?.getIter(path);
+		if(iter&&this.selected.delete(iter)){this.updateSelection();this.emit('selection-changed');}
 	}
 	getSelectedPaths(): TreePath[] {
 		return this.model ? [...this.selected].filter(iter => this.model!.has(iter)).map(iter => this.model!.getPath(iter)) : [];

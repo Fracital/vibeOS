@@ -14,6 +14,8 @@ export interface Bus {
 export interface FileInfo {
 	size: number; mtime: number; directory: boolean;
 	mimeType?: string; executable?: boolean; hidden?: boolean; readonly?: boolean; uid?: number; gid?: number;
+	mode?:number; atime?:number; ctime?:number; inode?:number; nlink?:number; symlink?:boolean; symlinkTarget?:string;
+	kind?:'unknown'|'regular'|'directory'|'symbolic-link'|'special'|'shortcut'|'mountable';
 }
 export interface FileUrl { url: string; releaseId: string }
 export interface ThumbnailService {
@@ -24,6 +26,8 @@ export interface FileSystem {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;
 	stat(path: string): Promise<FileInfo>;
+	lstat?(path:string):Promise<FileInfo>;
+	readlink?(path:string):Promise<string>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
 	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
 	sync?(path: string): Promise<void>;
@@ -59,13 +63,73 @@ export interface Launcher {
 	launch(entry: DesktopEntry, options?: { files?: string[]; uris?: string[]; action?: string; terminal?: boolean }): Promise<void>;
 	spawn(argv: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<number>;
 	openUri(uri: string): Promise<void>;
+	/** Actual POSIX wait status, not an exit code or a spawn acknowledgement. */
+	waitForExit?(pid:number):Promise<number>;
 }
 export interface WindowInfo {
 	id: string; title: string; appId?: string; icon?: string; pid?: number; workspace: number;
 	minimized: boolean; maximized: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
 	sticky: boolean; x: number; y: number; width: number; height: number;
 }
+// The WM provider owns every field; absence is not a fabricated state.
+export interface WindowState {
+	readonly id: string;
+	readonly group: string | null;
+	readonly capabilities: readonly string[];
+	readonly stackingIndex: number;
+	readonly skipPager: boolean;
+	readonly skipTaskbar: boolean;
+	readonly shaded: boolean;
+	readonly minimized: boolean;
+	readonly maximized: boolean;
+	readonly fullscreen: boolean;
+	readonly workspace: number;
+}
+export type WindowStateEvent = {type:'changed';state:WindowState}|{type:'removed';id:string};
+export interface WindowStateProvider {
+	get(id:string):WindowState|undefined;
+	list():readonly WindowState[];
+	subscribe(callback:(event:WindowStateEvent)=>void):Unsubscribe;
+}
+export interface GuestPtyOptions {
+	/** Executable separate from argv[0], for G_SPAWN_FILE_AND_ARGV_ZERO. */
+	executable?:string;
+	cwd?:string; env?:Record<string,string>;
+	rows:number; columns:number; pixelWidth:number; pixelHeight:number;
+}
+export interface GuestPtyHandlers {
+	onData(bytes:Uint8Array):void;
+	onExit(status:number):void;
+	onEnd():void;
+	onWritable():void;
+}
+export interface GuestPty {
+	readonly pid:number;
+	write(bytes:Uint8Array):Promise<number>;
+	/** Pause the real master drain, keeping bounded kernel backpressure. */
+	setReadEnabled(enabled:boolean):Promise<void>;
+	/** Slave termios TCGETS c_cc[VERASE], if available. */
+	getEraseChar():Promise<number|undefined>;
+	resize(rows:number,columns:number,pixelWidth:number,pixelHeight:number):Promise<void>;
+	close():Promise<void>;
+}
+export interface GuestPtyService {
+	spawn(argv:readonly string[],options:GuestPtyOptions,handlers:GuestPtyHandlers):Promise<GuestPty>;
+}
 export interface WorkspaceInfo { id: number; name: string }
+export interface WorkspaceGroupInfo {
+	readonly id:string;
+	readonly workspaceIds:readonly number[];
+	readonly activeWorkspace:number|null;
+	readonly canCreate:boolean;
+	readonly removableWorkspaceIds:readonly number[];
+}
+export interface WorkspaceGroups {
+	listGroups():readonly WorkspaceGroupInfo[];
+	createWorkspace(groupId:string):Promise<void>;
+	removeWorkspace(groupId:string,workspaceId:number):Promise<void>;
+	subscribe(callback:()=>void):Unsubscribe;
+}
 export type WindowEvent = { type: 'added' | 'changed'; window: WindowInfo } | { type: 'removed'; id: string } |
 	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] } |
 	{ type: 'showing-desktop-changed'; showing: boolean };
@@ -111,7 +175,7 @@ export interface StatusIcons {
 }
 export interface ProcessInfo {
 	pid: number; ppid: number; name: string; argv: string[]; state: string; threads: number;
-	cpuTime: number; rss: number;
+	cpuTime: number; rss: number; runtime?: 'js'|'wasm';
 }
 export interface ProcessSample {
 	processes: ProcessInfo[]; cpuTotal: number; cpuIdle: number; memoryTotal: number; memoryFree: number; timestamp: number;

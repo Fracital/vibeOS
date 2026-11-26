@@ -1,0 +1,47 @@
+// GTK gtk/gtkcolorbutton.c: boxed color, use-alpha and dialog response semantics.
+// Dialog presentation is delegated to the owning view, like GtkFontButton.
+import { GtkButton } from './button';
+import { GtkWidget, type WidgetProperties } from './widget';
+
+export interface GdkRGBA { red:number; green:number; blue:number; alpha:number }
+function copyColor(color:GdkRGBA):GdkRGBA {
+	const {red,green,blue,alpha}=color;
+	if (![red,green,blue,alpha].every(v=>Number.isFinite(v)&&v>=0&&v<=1)) throw RangeError('RGBA outside [0,1]');
+	return {red,green,blue,alpha};
+}
+export class GtkColorButton extends GtkButton {
+	private readonly swatch:GtkWidget;
+	constructor(properties:WidgetProperties={}) {
+		super({title:'Pick a Color','use-alpha':false,'show-editor':false,...properties,
+			rgba:copyColor((properties.rgba as GdkRGBA|undefined)??{red:0,green:0,blue:0,alpha:1})});
+		this.element.classList.add('color','g-colorbutton');
+		this.swatch=new GtkWidget({visible:true},'colorswatch');
+		// Upstream measures the current font's "Black" layout.
+		this.swatch.element.textContent='Black';
+		this.swatch.element.style.color='transparent';
+		this.add(this.swatch);
+		this.connect('clicked',()=>this.emit('choose-color',this.getRgba(),this.getUseAlpha()));
+		this.paint();
+	}
+	private paint():void {
+		if (!this.swatch) return;
+		const {red,green,blue,alpha}=this.getRgba();
+		this.swatch.element.style.backgroundColor='rgba('+[red*255,green*255,blue*255,this.getUseAlpha()?alpha:1].join(',')+')';
+	}
+	override setProperty(name:string,value:unknown):void {
+		super.setProperty(name,name==='rgba'?copyColor(value as GdkRGBA):value);
+	}
+	protected override propertyChanged(name:string,value:unknown):void {
+		super.propertyChanged(name,value);
+		if(name==='rgba'||name==='use-alpha') this.paint();
+	}
+	getRgba():GdkRGBA { return copyColor(this.getProperty('rgba')); }
+	setRgba(color:GdkRGBA):void { this.setProperty('rgba',color); }
+	getUseAlpha():boolean { return this.getProperty('use-alpha'); }
+	setUseAlpha(value:boolean):void { this.setProperty('use-alpha',value); }
+	chooseRgba(color:GdkRGBA):void {
+		this.freezeNotify();
+		try { this.setRgba(color); this.emit('color-set'); }
+		finally { this.thawNotify(); }
+	}
+}

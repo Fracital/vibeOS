@@ -59,9 +59,13 @@ const actionMinimize = 3;
 const actionUnminimize = 4;
 const actionUnmaximize = 6;
 const actionMoveResize = 9;
+const actionClearFocus = 12;
 const stateMinimized = 1 << 1;
 const stateMaximized = 1 << 2;
 const stateModal = 1 << 18;
+const stateSkipTaskbar = 1 << 4;
+const stateSkipPager = 1 << 5;
+const stateUrgent = 1 << 6;
 // the program made the window undecorated (vibeos-gtk-frame.c publishes it):
 // the clock plugin's calendar and the other panel plugin popups
 // (xfce_panel_plugin_popup_window, a UTILITY window), the drop-down terminal
@@ -113,6 +117,7 @@ interface BroadwaySurface {
 	transientParent: number;
 	visible: boolean;
 	imageData: ImageData | null;
+	bufferNeedsFullPaint?: boolean;
 	canvas: SurfaceCanvas;
 	toplevelElement: HTMLElement;
 }
@@ -367,6 +372,7 @@ class GtkWmRuntime {
 	private replyBuffer = new Uint8Array(0);
 	private serial = 0;
 	private focusedId = -1;
+	private focusSyncQueued = false;
 	private drainQueued = false;
 	private flushQueued = false;
 	private rootSize = { width: 0, height: 0 };
@@ -591,7 +597,7 @@ class GtkWmRuntime {
 				// (broadway_server_toplevel_focused). The key still has to be
 				// typed into a GTK canvas, and the DOM focus may be on an HTML
 				// window; broadwayd then delivers it to the menu.
-				if (active === 0) this.focusShell('panel', false);
+				if (active === 0 && this.panelPopupOpen()) this.focusShell('panel', false);
 				break;
 			}
 			default:
@@ -612,6 +618,7 @@ class GtkWmRuntime {
 			const identity = this.identityOf(id);
 			if (identity) this.applyIdentity(framed, identity);
 		}
+		this.applyWindowMetadata(framed.win.element, entry);
 		if (entry.title && entry.title !== previous?.title) framed.win.setTitle(entry.title);
 		framed.win.setModal((entry.state & stateModal) !== 0);
 		// the application maximized or unmaximized its window
@@ -620,6 +627,15 @@ class GtkWmRuntime {
 		if (maximized !== wasMaximized && maximized !== framed.win.isMaximized()) framed.win.toggleMaximize();
 		const parent = this.framed.get(entry.transientFor);
 		if (parent) framed.win.setTransientFor(parent.win);
+	}
+
+	private applyWindowMetadata(element: HTMLElement, entry: RegistryEntry): void {
+		element.dataset.gtkMinimized = String((entry.state & stateMinimized) !== 0);
+		element.dataset.gtkSkipTaskbar = String((entry.state & stateSkipTaskbar) !== 0);
+		element.dataset.gtkSkipPager = String((entry.state & stateSkipPager) !== 0);
+		element.dataset.gtkUrgent = String((entry.state & stateUrgent) !== 0);
+		if (entry.pid > 0) element.dataset.gtkPid = String(entry.pid);
+		else delete element.dataset.gtkPid;
 	}
 
 	// the identity of the program that owns toplevel ID; null until the
@@ -686,6 +702,10 @@ class GtkWmRuntime {
 	// window too: without that, Mousepad's tasklist button did nothing while
 	// vibeBrowser was active, and the next click minimized Mousepad.
 	private followFocus(id: number, requested = false): void {
+		if (!document.hasFocus()) {
+			this.scheduleFocusSync();
+			return;
+		}
 		const target = this.framed.get(id);
 		if (target == null) return;
 		if (target.win.element.classList.contains('vo-active')) {
@@ -761,10 +781,12 @@ class GtkWmRuntime {
 		// window's logical size.
 		const originalPutBuffer = page.cmdPutBuffer;
 		this.replace('cmdPutBuffer', (id, width, height, compressed) => {
-			const canvas = page.surfaces[id]?.canvas;
-			if (canvas != null && (canvas.width !== width || canvas.height !== height)) {
+			const surface = page.surfaces[id];
+			const canvas = surface?.canvas;
+			if (surface != null && canvas != null && (canvas.width !== width || canvas.height !== height)) {
 				canvas.width = width;
 				canvas.height = height;
+				surface.bufferNeedsFullPaint = true;
 			}
 			originalPutBuffer(id, width, height, compressed);
 		});
@@ -955,6 +977,9 @@ class GtkWmRuntime {
 			title: entry?.title || identity.title,
 			appId: identity.appId,
 			icon: entry?.icon || identity.icon,
+			// provisional bounds until the holder gives us the actual frame extents
+			x: this.origin().x + surface.x,
+			y: this.origin().y + surface.y,
 			width: surface.width,
 			height: Math.max(0, surface.height - 20),
 			minWidth: 120,
@@ -1050,6 +1075,7 @@ class GtkWmRuntime {
 			const maximized = element.classList.contains('vo-maximized');
 			if (active && !hidden && (!wasActive || wasHidden)) this.activated(current);
 			else if (hidden !== wasHidden) this.syncMinimized(current, hidden);
+			if (wasActive && !active) this.scheduleFocusSync();
 			// vibeOS restored a window the application had maximized
 			if (wasMaximized && !maximized && (this.registry.get(id)?.state ?? 0) & stateMaximized)
 				this.action(id, actionUnmaximize);
@@ -1060,6 +1086,7 @@ class GtkWmRuntime {
 		styleObserver.observe(element, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
 
 		if (entry) {
+			this.applyWindowMetadata(element, entry);
 			win.setModal((entry.state & stateModal) !== 0);
 			if (entry.state & stateMaximized && !win.isMaximized()) win.toggleMaximize();
 		}
@@ -1070,7 +1097,10 @@ class GtkWmRuntime {
 		// or places a window GTK gave no position by xfwm4's rules
 		// (xfwmBehavior.ts xfwmPlace ()); syncNow then tells GTK
 		const unplaced =
-			parent == null && !surface.positioned && surface.x === broadwaydDefault && surface.y === broadwaydDefault;
+			parentId === 0 && !surface.positioned && (
+				(surface.x === 0 && surface.y === 0) ||
+				(surface.x === broadwaydDefault && surface.y === broadwaydDefault)
+			);
 		this.placeFrame(current, unplaced ? this.xfwmPosition(current) : undefined);
 		this.syncNow(current);
 		if (element.classList.contains('vo-active')) this.activated(current);
@@ -1084,9 +1114,33 @@ class GtkWmRuntime {
 	// (not to a titlebar button the window remembered) and broadwayd's focus
 	// to its surface
 	private activated(entry: FramedSurface): void {
+		if (!document.hasFocus()) {
+			this.scheduleFocusSync();
+			return;
+		}
 		if (document.activeElement !== entry.holder) entry.holder.focus({ preventScroll: true });
 		const minimized = ((this.registry.get(entry.surface.id)?.state ?? 0) & stateMinimized) !== 0;
 		if (this.focusedId !== entry.surface.id || minimized) this.action(entry.surface.id, actionActivate);
+	}
+
+	// Reconcile after the WM has changed all frame classes, not between
+	// the focus-out of one frame and focus-in of the next.
+	private scheduleFocusSync(): void {
+		if (this.focusSyncQueued || this.detached) return;
+		this.focusSyncQueued = true;
+		queueMicrotask(() => {
+			this.focusSyncQueued = false;
+			if (this.detached) return;
+			const active = [...this.framed.values()].find(({ win }) =>
+				win.element.classList.contains('vo-active') && !win.element.hidden
+			);
+			if (document.hasFocus() && active) {
+				// Preserve the temporary keyboard target while a GTK menu is open.
+				if (this.focusedId !== 0 || !this.panelPopupOpen()) this.activated(active);
+			} else if (this.focusedId > 0 && this.framed.has(this.focusedId)) {
+				this.action(this.focusedId, actionClearFocus);
+			}
+		});
 	}
 
 	// The page minimized or restored the frame (its minimize button, Show
@@ -1122,16 +1176,22 @@ class GtkWmRuntime {
 	private xfwmPosition(entry: FramedSurface): { x: number; y: number } {
 		const metrics = this.frameMetrics(entry);
 		const origin = this.origin();
-		const size = this.screen();
+		// the Broadway root includes native panels; placement must instead use
+		// the actual WM workarea after struts, in viewport coordinates.
+		const area = this.host.workarea();
 		const width = entry.surface.width + metrics.extraWidth;
 		const height = entry.surface.height + metrics.extraHeight;
-		const others = [...document.querySelectorAll<HTMLElement>('.vo-windows > .vo-window')]
+		const others = [...this.host.windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window')]
 			.filter((node) => node !== entry.win.element && !node.hidden && !node.classList.contains('vo-workspace-hidden'))
 			.map((node) => {
 				const rect = node.getBoundingClientRect();
 				return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
 			});
-		const placed = xfwmPlace(width, height, { x: origin.x, y: origin.y, width: size.width, height: size.height }, others);
+		const placed = xfwmPlace(width, height, {
+			x: area.left, y: area.top,
+			width: Math.max(1, window.innerWidth - area.left - area.right),
+			height: Math.max(1, window.innerHeight - area.top - area.bottom),
+		}, others, metrics);
 		return { x: placed.x - origin.x + metrics.left, y: placed.y - origin.y + metrics.top };
 	}
 
@@ -1428,12 +1488,17 @@ class GtkWmRuntime {
 		document.addEventListener('mouseup', mouseUp, true);
 		document.addEventListener('mousemove', mouseMove, true);
 		window.addEventListener('resize', onResize);
+		const onFocusChange = () => this.scheduleFocusSync();
+		window.addEventListener('focus', onFocusChange);
+		window.addEventListener('blur', onFocusChange);
 		this.restores.push(() => {
 			document.removeEventListener('pointerdown', pointerDown, true);
 			document.removeEventListener('mousedown', mouseDown, true);
 			document.removeEventListener('mouseup', mouseUp, true);
 			document.removeEventListener('mousemove', mouseMove, true);
 			window.removeEventListener('resize', onResize);
+			window.removeEventListener('focus', onFocusChange);
+			window.removeEventListener('blur', onFocusChange);
 			resolution?.removeEventListener('change', onResolution);
 			stopSettings();
 		});

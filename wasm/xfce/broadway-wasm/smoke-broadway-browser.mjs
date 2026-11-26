@@ -322,6 +322,25 @@ async function split(cdp, browserCdp, url) {
 	await cdp.shot('11-split-initial.png');
 	pass(`split: one broadway.js page shows both clients' toplevels ${JSON.stringify(both)}`);
 
+	// inspect the wire, not just GDK's eventual event filtering: the ring
+	// head advances synchronously only for the target client.
+	const routed = await cdp.eval(`(() => {
+		const head = name => [...window.vibeosClients.get(name).streams.values()]
+			.reduce((n, stream) => n + (Atomics.load(stream.header, 1) >>> 0), 0);
+		const [a, b] = Object.values(window.surfaces)
+			.filter(s => s.canvas.width >= 200 && s.canvas.height >= 100)
+			.sort((a, b) => a.x - b.x);
+		const move = surface => {
+			const before = [head('A'), head('B')];
+			window.sendInput('m', [surface.id, surface.id, surface.x + 10, surface.y + 10, 10, 10, 0]);
+			return [head('A') - before[0], head('B') - before[1]];
+		};
+		return {a: move(a), b: move(b)};
+	})()`);
+	assert.ok(routed.a[0] > 0 && routed.a[1] === 0, 'motion A must not wake B: ' + JSON.stringify(routed));
+	assert.ok(routed.b[1] > 0 && routed.b[0] === 0, 'motion B must not wake A: ' + JSON.stringify(routed));
+	pass(`split wire routing: A motion ${routed.a.join('/')} bytes to A/B, B motion ${routed.b.join('/')} bytes to A/B`);
+
 	// window A at (40,40) as in phase 1, window B at (470,80)
 	const dx = 430, dy = 40;
 	await cdp.click(220, 131);

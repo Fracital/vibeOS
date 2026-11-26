@@ -3,6 +3,7 @@
 import { GObject } from '../object';
 import type { Allocation } from '../display';
 import type { RequestedSize } from '../sizeRequest';
+import { prepareRequisitionClone, measureHomogeneousBoxes } from './requisition';
 
 export type WidgetProperties = Record<string, unknown>;
 export type Orientation = 'horizontal' | 'vertical';
@@ -42,7 +43,8 @@ export class GtkWidget extends GObject {
 		this.element.classList.add('g-' + node);
 		this.element.setAttribute('data-vgtk', '');
 		installStructureStyles(this.element.ownerDocument);
-		this.element.style.boxSizing = 'border-box';
+		// GTK CSS minima describe the content area (gtk_css_gadget_get_preferred_size).
+		this.element.style.boxSizing = 'content-box';
 		for (const key of [...Object.keys(defaults), 'tooltip-text', 'name']) {
 			this.applyWidgetProperty(key, this.getProperty(key));
 		}
@@ -63,6 +65,22 @@ export class GtkWidget extends GObject {
 
 	protected override propertyChanged(name: string, value: unknown): void {
 		this.applyWidgetProperty(name, value);
+		if(['visible','hexpand','vexpand','hexpand-set','vexpand-set','width-request','height-request','halign','valign','margin-start','margin-end','margin-top','margin-bottom'].includes(name))this.queueResize();
+	}
+
+	// GTK compute_expand recurses through containers unless an explicit
+	// expand-set flag overrides the result; unmapped but visible pages
+	// remain in requisitions, invisible widgets do not expand.
+	computeExpand(axis: 'horizontal'|'vertical'):boolean {
+		if(!this.getProperty('visible'))return false;
+		const key=axis==='horizontal'?'hexpand':'vexpand';
+		if(this.getProperty(key+'-set')===true||this.getProperty(key))return Boolean(this.getProperty(key));
+		return this.computeChildExpand(axis);
+	}
+	protected computeChildExpand(_axis:'horizontal'|'vertical'):boolean{return false;}
+	queueResize():void{
+		this.emit('queue-resize');
+		this.parent?.queueResize();
 	}
 
 	private applyWidgetProperty(name: string, value: unknown): void {
@@ -123,9 +141,11 @@ export class GtkWidget extends GObject {
 		for (const child of clone.querySelectorAll('[id]')) child.removeAttribute('id');
 		clone.hidden = false;
 		clone.removeAttribute('data-vgtk-inactive');
+		prepareRequisitionClone(clone,axis);
 		Object.assign(clone.style, { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', inset: 'auto', left: '-100000px', top: '0', flex: 'none' });
 		root.append(clone);
 		try {
+			measureHomogeneousBoxes(clone,axis);
 			clone.style[axis] = 'min-content';
 			const minimum = Math.ceil(clone.getBoundingClientRect()[axis]);
 			clone.style[axis] = 'max-content';
@@ -141,7 +161,7 @@ export class GtkWidget extends GObject {
 
 	sizeAllocate(allocation: Allocation): void {
 		Object.assign(this.element.style, {
-			position: 'absolute', left: allocation.x + 'px', top: allocation.y + 'px',
+			position: 'absolute', boxSizing: 'border-box', left: allocation.x + 'px', top: allocation.y + 'px',
 			width: Math.max(0, allocation.width) + 'px', height: Math.max(0, allocation.height) + 'px',
 		});
 		this.emit('size-allocate', allocation);

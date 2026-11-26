@@ -15,6 +15,14 @@ export class GtkBox extends GtkContainer {
 	private layout(): void {
 		const vertical = this.getProperty<Orientation>('orientation') === 'vertical';
 		const homogeneous = this.getProperty<boolean>('homogeneous');
+		// gtk_box_get_size: a homogeneous box requests the largest child
+		// requisition times the number of visible children. Fractional grid
+		// tracks implement this intrinsic sizing as well as equal allocation.
+		this.element.style.display = homogeneous ? 'grid' : 'flex';
+		this.element.classList.toggle('g-homogeneous',homogeneous);
+		this.element.style.gridAutoFlow = homogeneous ? (vertical ? 'row' : 'column') : '';
+		this.element.style.gridAutoRows = homogeneous && vertical ? '1fr' : '';
+		this.element.style.gridAutoColumns = homogeneous && !vertical ? '1fr' : '';
 		this.element.style.flexDirection = vertical ? 'column' : 'row';
 		this.element.style.gap = this.getProperty<number>('spacing') + 'px';
 		this.element.classList.toggle('vertical', vertical);
@@ -26,9 +34,18 @@ export class GtkBox extends GtkContainer {
 			const pack = this.packing.get(child) ?? { end: false, expand: false, fill: true, padding: 0 };
 			const style = child.element.style;
 			style.flexGrow = homogeneous || pack.expand ? '1' : '0';
-			style.flexShrink = '0';
+			// GTK distributes below-natural allocations down to the children's
+			// minima before giving any extra space to expand children. Preserve
+			// the explicit minima of paned/scrolled children in constrained boxes.
+			style.flexShrink = pack.expand || homogeneous ? '1' : '0';
 			style.flexBasis = homogeneous ? '0px' : 'auto';
-			style.alignSelf = pack.fill ? 'stretch' : 'center';
+			const alignment = (axis: 'halign'|'valign') => {
+				const align = child.getProperty<string>(axis);
+				return align === 'fill' ? (pack.fill ? 'stretch' : 'center') : align;
+			};
+			style.alignSelf = alignment(vertical && !homogeneous ? 'halign' : 'valign');
+			if(homogeneous)style.justifySelf = alignment('halign');
+			else style.justifySelf = child.getProperty<string>('halign') === 'fill' ? 'stretch' : child.getProperty<string>('halign');
 			style.marginInlineStart = child.getProperty<number>('margin-start') + (vertical ? 0 : pack.padding) + 'px';
 			style.marginInlineEnd = child.getProperty<number>('margin-end') + (vertical ? 0 : pack.padding) + 'px';
 			style.marginTop = child.getProperty<number>('margin-top') + (vertical ? pack.padding : 0) + 'px';

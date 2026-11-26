@@ -186,6 +186,9 @@ done
 # (libxfce4kbd-private/meson.build) and whose /xfwm4/default tree the
 # Keyboard tab resets to
 cp "$libxfce4ui_src/libxfce4kbd-private/xfce4-keyboard-shortcuts.xml" "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/"
+# A second default cycle chord for hosts which reserve Alt+Tab. Keep it
+# in xfconfd as well as xfwmShortcuts.ts so Keyboard settings can edit it.
+sed -i '/value="cycle_reverse_windows_key"\/>/a\      <property name="\&lt;Primary\&gt;\&lt;Alt\&gt;grave" type="string" value="cycle_windows_key"/>\n      <property name="\&lt;Primary\&gt;\&lt;Alt\&gt;\&lt;Shift\&gt;grave" type="string" value="cycle_reverse_windows_key"/>' "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
 # The system xfwm4 channel. On X11 xfwm4 writes every default of its
 # defaults file into the channel at its start (loadXfconfData ()); no xfwm4
 # runs here, so without this file the dialogs would show their GtkBuilder

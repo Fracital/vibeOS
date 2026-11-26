@@ -578,6 +578,12 @@ fetches and compiles each `.wasm` once (`compiled ()`) and posts the
 `instantiateWasm` was in its `INCOMING_MODULE_JS_API` (relink.py,
 `proc_link`) compiles its own copy as before.
 
+The session page (`vibeos-session.mjs`) starts the compiles of the boot
+programs at its first line: `xfconfd.wasm`, `gtk-shell.wasm` (xfdesktop,
+xfce4-panel and xfce4-notifyd) and `xfconf-query.wasm`. It hands the
+pending modules to the kernel once the kernel exists, so the first process
+of each waits 1 to 30 ms for its module instead of 160 to 430 ms.
+
 The session links also drop `-Wl,--export-dynamic` (Meson links
 xfce4-panel with it for its plugins' shared objects): a session process
 loads no other module and finds its own functions through the self-dlsym

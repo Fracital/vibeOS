@@ -71,6 +71,11 @@ export const vmExemptions = async (configPath = join(root, 'estrogen.toml')) => 
 
 // The VM inventory of a protected build (check 2): what each served script
 // and inline HTML script carries, and every way that breaks the VM rule.
+// tooling/version-native.mjs serves the session from a content-addressed copy,
+// native/v/<16 hex>/, made after protection: a script there stands for its
+// listed native/session/ original only while it has the same bytes
+const versionedCopy = /^native\/v\/[0-9a-f]{16}\/(.+)$/;
+
 export const vmInventory = async (dir, exempt, verbatim = []) => {
 	const files = (await listFiles(dir)).filter((path) => !configFiles.has(path));
 	const inventory = {vm: [], exempt: [], verbatim: [], literals: [], unprotected: [], inlineScripts: 0, inlineVm: 0};
@@ -90,7 +95,13 @@ export const vmInventory = async (dir, exempt, verbatim = []) => {
 			const code = await readFile(join(dir, path), 'utf8');
 			const vm = code.startsWith(header) && code.includes(vmSignature);
 			const pool = code.startsWith(header) && !vm && code.includes(poolSignature);
-			if(exemptSet.has(path)){
+			const copied = versionedCopy.exec(path);
+			const original = copied ? `native/session/${copied[1]}` : null;
+			if(original && exemptSet.has(original)){
+				const same = await readFile(join(dir, original)).then(async (bytes) => bytes.equals(await readFile(join(dir, path))), () => false);
+				if(same)inventory.exempt.push(path);
+				else failures.push(`${path}: a copy of ${original} with other bytes`);
+			}else if(exemptSet.has(path)){
 				if(pool)inventory.exempt.push(path);
 				else failures.push(`${path}: in no_vm_globs, but ${vm ? 'a VM chunk (drop it from the list)' : 'without estrogen\'s literal pool'}`);
 			}else if(vm)inventory.vm.push(path);

@@ -1,5 +1,7 @@
 import type { PlatformServices } from './platform';
 import type { DisplayHost } from './display';
+import type { DesktopKeyboardGrab } from './widgets/inputGrab';
+import type { GtkDialog } from './widgets/window';
 
 export type CloneValue = null | undefined | string | boolean | number | bigint | ArrayBuffer | ArrayBufferView |
 	Date | CloneValue[] | { [key: string]: CloneValue } | Map<CloneValue, CloneValue> | Set<CloneValue>;
@@ -14,7 +16,14 @@ interface Context {
 	send(type: string, payload?: CloneValue): void;
 }
 export interface WorkerContext extends Context { services: PlatformServices }
-export interface ViewContext extends Context { root: HTMLElement; display?: DisplayHost; requestClose(): void }
+export interface ViewContext extends Context {
+	root: HTMLElement;
+	display?: DisplayHost;
+	keyboardGrab?: DesktopKeyboardGrab;
+	// Real WM child frame. A persistent parent remains mounted on child close.
+	mountTransient?(dialog: GtkDialog): () => void;
+	requestClose(): void;
+}
 export interface WorkerProgram {
 	receive(message: ProgramMessage): void | Promise<void>;
 	dispose?(): void | Promise<void>;
