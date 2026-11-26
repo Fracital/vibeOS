@@ -77,3 +77,18 @@ stroke, operators and complete image-context/adapter remain open.
 - Fill edge generation closes open subpaths. Full path raster dispatch,
   clip-dependent curve optimization, rectangle boxes, strokes and image
   compositing are not yet complete. Production selection unchanged.
+
+## Stage 1e: fill coverage dispatch
+
+- cairo-path-fill.c box extraction and the rectangular and rectilinear
+  tessellation paths; Cairo's original fixed-area span quantization.
+- Preserve the rectangular tessellator's ordered edge merge, stop queue,
+  continuation and update logic. An initial AA_NONE shared-edge fixture
+  exposed native continuation behavior that differs from ideal winding
+  coverage; the C sweep logic, not a special case, resolves it.
+- No-extra-clip path fill dispatcher: box coverage versus clipped
+  polygon TOR, mono or TOR22 coverage.
+- 128 public Cairo A8 path fixtures, two fill rules and seven AA modes.
+  1792 masks per cell, 10752 masks and 46448640 exact pixel comparisons
+  in Node, Chromium and Firefox at 1x and 2x.
+- Arbitrary clip stack, stroke paths and image compositing still open.
