@@ -35,6 +35,7 @@ const manager = new XfsmManager({
 const path = '/org/xfce/SessionManager';
 const iface = 'org.xfce.Session.Manager';
 const call = (member, signature = '', values = [], p = path, i = iface) => peer.call({ destination: service, path: p, interface: i, member, signature, values });
+const acquisition=[];
 let nameLost;
 const lost = new Promise(resolve=>{nameLost=resolve;});
 let logoutCall;
@@ -45,9 +46,12 @@ daemon = new XfsmDbus(owner, manager, readBody, {
 	logout: async (prompt, save) => { logoutCall([prompt,save]); }, shutdown: async () => {}, checkpoint() {},
 	report: error => { console.error(error); process.exitCode = 1; },
 	nameLost:()=>nameLost(),
+	busAcquired:name=>{assert.equal(name,service);acquisition.push('bus');},
+	nameAcquired:()=>acquisition.push('name'),
 });
 try {
 	await daemon.start();
+	assert.deepEqual(acquisition,['bus','name']);
 	manager.signalStartupDone();
 	assert.deepEqual(await peer.busCall('NameHasOwner', 's', [service]), [true]);
 	assert.deepEqual(await call('GetEnvironment'), [[['SESSION_MANAGER','wasm/emscripten:/tmp/test']]]);

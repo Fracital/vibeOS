@@ -29,6 +29,8 @@ export interface SessionBusOptions {
 	checkpoint(name: string): void;
 	report(error: unknown): void;
 	nameLost?(): void | Promise<void>;
+	nameAcquired?(): void;
+	busAcquired?(name:string):void | Promise<void>;
 	busName?: string;
 }
 const variant = (value: PropertyValue): Variant => ({ signature: typeof value === 'string' ? 's' : typeof value === 'number' ? 'y' : 'as', value });
@@ -258,9 +260,11 @@ export class XfsmDbus {
 		});
 		try {
 			await this.peer.busCall('AddMatch', 's', ["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'"]);
+			await this.options.busAcquired?.(this.busName);
 			const [result] = await this.peer.busCall('RequestName', 'su', [this.busName, 4]);
 			if (result !== 1 && result !== 4) throw Error('Session bus name is already owned');
 			this.owned = true;
+			this.options.nameAcquired?.();
 		} catch (error) { await this.dispose(); throw error; }
 	}
 	async dispose(): Promise<void> {

@@ -90,3 +90,28 @@ test('existing SESSION_MANAGER refuses boot before authority or bus ownership', 
 	await assert.rejects(startSession(f.host,f.ctx),/Another session manager is already running/);
 	assert.equal(f.calls.length,0);
 });
+
+test('init_display installs authority, listener, then environment and releases them once',async()=>{
+	const {initDisplay}=await import('../session-runtime.ts');
+	const {SmLayer}=await import('../sm-layer.ts');
+	const {XfsmManager}=await import('../xfsm-manager.ts');
+	const {readAuthEntries}=await import('../iceauth-file.ts');
+	const events=[];
+	const manager=new XfsmManager({pid:1});
+	const host={
+		listenNativeIce:async(path,accept)=>{assert.equal(path,'/tmp/listener');events.push('listen');return ()=>events.push('unlisten');},
+		installSessionEnvironment:async env=>{assert.deepEqual(env,{SESSION_MANAGER:'wasm/emscripten:/tmp/listener',ICEAUTHORITY:'/tmp/authority'});events.push('env');return ()=>events.push('unset');}
+	};
+	const options={path:'/tmp/listener',authority:'/tmp/authority',networkId:'wasm/emscripten:/tmp/listener',cookie:new Uint8Array(16),xsmpCookie:new Uint8Array(16).fill(1),
+		unlink:async()=>{events.push('unlink');},report:assert.fail};
+	const fs={writeFileAtomic:async(path,bytes)=>{assert.equal(path,options.authority);assert.deepEqual(readAuthEntries(bytes).map(x=>x.protocolName),['ICE','XSMP']);events.push('write');}};
+	try{
+		const display=await initDisplay(host,new SmLayer(manager),fs,options);
+		assert.deepEqual(events,['write','listen','env']);
+		await display.close();await display.close();
+		assert.deepEqual(events,['write','listen','env','unset','unlisten','unlink']);
+		events.length=0;
+		await assert.rejects(initDisplay({...host,installSessionEnvironment:async()=>{throw Error('environment failed');}},new SmLayer(manager),fs,options),/environment failed/);
+		assert.deepEqual(events,['write','listen','unlisten','unlink']);
+	}finally{manager.dispose();}
+});

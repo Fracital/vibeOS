@@ -45,6 +45,47 @@ export function portStream(port: MessagePort): IceStream {
 	};
 }
 
+// main.c:init_display and sm_init. The Broadway guest has no X11 flush
+// or TCP listener; the transferred virtual ICE streams are its display
+// transport. Own the authority file and subscriptions until shutdown.
+export interface SessionDisplay { close(): Promise<void> }
+export async function initDisplay(
+	host: Pick<NativePortHost,'listenNativeIce'|'installSessionEnvironment'>,
+	sm: SmLayer, fs: {writeFileAtomic(path:string,bytes:Uint8Array):Promise<void>},
+	options: {path:string;authority:string;networkId:string;cookie:Uint8Array;xsmpCookie:Uint8Array;
+		unlink():Promise<void>;report(message:string):void}
+):Promise<SessionDisplay>{
+	const connections=new Set<IceConnection>();
+	let unlisten:(()=>void)|undefined,unsetEnv:(()=>void)|undefined;
+	let written=false,closed=false;
+	const close=async()=>{
+		if(closed)return;
+		closed=true;
+		const errors:unknown[]=[];
+		const cleanup=async(fn:()=>unknown)=>{try{await fn();}catch(error){errors.push(error);}};
+		await cleanup(()=>unsetEnv?.());
+		await cleanup(()=>unlisten?.());
+		for(const connection of connections)await cleanup(()=>connection.close());
+		connections.clear();
+		if(written)await cleanup(options.unlink);
+		if(errors.length)throw new AggregateError(errors,'Session display cleanup failed');
+	};
+	try{
+		await fs.writeFileAtomic(options.authority,iceAuthority(options.networkId,options.cookie,options.xsmpCookie));
+		written=true;
+		unlisten=await host.listenNativeIce(options.path,info=>{
+			if(closed){info.port.close();return;}
+			const conn=new IceConnection(portStream(info.port),sm,info.hostname,options.cookie,()=>connections.delete(conn),options.report);
+			connections.add(conn);
+		});
+		unsetEnv=await host.installSessionEnvironment({SESSION_MANAGER:options.networkId,ICEAUTHORITY:options.authority});
+		return {close};
+	}catch(error){
+		try{await close();}catch(cleanup){throw new AggregateError([error,cleanup],'Session display initialization failed');}
+		throw error;
+	}
+}
+
 export async function startSession(host: NativePortHost, ctx: NativePortContext): Promise<NativePortHandle> {
 	if (!host.listenNativeIce || !host.installSessionEnvironment)
 		throw new Error('Native session requires the ICE and virtual session boot adapters');
@@ -76,10 +117,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const path = '/tmp/.ICE-wasm/' + id;
 	const authority = '/tmp/.ICEauthority-' + id;
 	const networkId = 'wasm/emscripten:' + path;
-	const connections = new Set<IceConnection>();
-	let unlisten: (() => void) | undefined;
-	let unsetEnv: (() => void) | undefined;
-	let authorityWritten = false;
+	let display: SessionDisplay | undefined;
 	let showing = false;
 	let disposed = false;
 	let released = false;
@@ -181,11 +219,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		await cleanup(() => startup.stopNativeClients());
 		await cleanup(() => dbus?.dispose());
 		if (services.session === actions) services.session = previousActions;
-		await cleanup(() => unsetEnv?.());
-		await cleanup(() => unlisten?.());
-		for (const connection of connections) await cleanup(() => connection.close());
-		connections.clear();
-		if (authorityWritten) await cleanup(() => services.fs.unlink(authority));
+		await cleanup(() => display?.close());
 		if (errors.length) throw new AggregateError(errors, 'Session manager cleanup failed');
 	};
 	const dispose = async () => {
@@ -196,18 +230,18 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		await finishManager();
 	};
 	try {
-		await authorityFs.writeFileAtomic(authority, iceAuthority(networkId, cookie, xsmpCookie));
-		authorityWritten = true;
-		unlisten = await host.listenNativeIce(path, info => {
-			const conn = new IceConnection(portStream(info.port), sm, info.hostname, cookie, () => connections.delete(conn), message => ctx.send('error', message));
-			connections.add(conn);
-		});
-		const sessionEnv = { SESSION_MANAGER: networkId, ICEAUTHORITY: authority };
-		unsetEnv = await host.installSessionEnvironment(sessionEnv);
 		dbus = new XfsmDbus(await host.connectDBus(), manager, message => host.readDBusBody(message), {
+			busAcquired: async name => {
+				verbose.trace('bus_acquired','main.c',155,'bus_acquired '+name+'\n');
+				display=await initDisplay(host,sm,authorityFs,{
+					path,authority,networkId,cookie,xsmpCookie,
+					unlink:()=>services.fs.unlink(authority),report:message=>ctx.send('error',message),
+				});
+			},
 			actions: lowLevel,
 			busName: services.env.XFCE4_SESSION_DBUS_BUS_NAME,
 			nameLost: dispose,
+			nameAcquired: () => verbose.trace('name_acquired','main.c',199,'name_acquired\n'),
 			callerServices: services,
 			// Upstream exports manager-set variables, not the entire process environment.
 			env: () => ({ SESSION_MANAGER: networkId }),
