@@ -854,7 +854,7 @@ test('window list defaults to flat workspace headings and honors live xfconf fla
 	assert.deepEqual(buildWindowListMenu(service, { ...settings, show: false }), []);
 });
 
-import { DesktopMenu, menuPopulate, buildMenuCache, fileContextMenu } from './menu.ts';
+import { DesktopMenu, menuPopulate, buildMenuCache, fileContextMenu, menuWidgetScale } from './menu.ts';
 
 test('menu cache preserves lookup symbolic metadata for root, nested and file context menu icons', async () => {
 	const services = {
@@ -875,6 +875,30 @@ test('menu cache preserves lookup symbolic metadata for root, nested and file co
 	assert.equal(desktopRootMenu(cache,1,false).find(entry=>entry.action==='arrange').symbolic,true);
 	assert.equal(fileContextMenu([{kind:'regular',directory:true,path:'/Desktop/folder'}],cache,true,false).find(entry=>entry.action==='open').symbolic,true);
 	assert.equal(structuredClone(cache).icons['create-link'].symbolic,true);
+});
+
+test('desktop menu requests physical-density icons on the active monitor', async () => {
+	const requests = [];
+	let active = 'hidpi';
+	const display = {monitors:()=>[{id:'normal',scale:1},{id:'hidpi',scale:2}],activeMonitor:()=>active};
+	const services = {
+		display,
+		icons:{lookup:async(name,size,scale,options)=>{requests.push({name,size,scale,gicon:options?.gicon});return {url:name+'@'+scale,symbolic:true};}},
+		garcon:{load:async()=>({children:[{kind:'menu',name:'Tools',icon:'folder',children:[{kind:'item',entry:{id:'test',name:'Test',icon:'test-icon'}}]}]})},
+		windows:{list:()=>[],listWorkspaces:()=>[],getWorkspace:()=>0},
+	};
+	const options = {showApps:true,showAppIcons:true,canCycle:false,canPaste:false};
+	assert.equal(menuWidgetScale(display),2);
+	const hi = (await buildMenuCache(services,options)).cache;
+	assert.equal(hi.root.find(entry=>entry.action==='create-link').url,'insert-link@2');
+	assert.ok(requests.every(request=>request.size===16&&request.scale===2));
+	assert.deepEqual(requests.find(request=>request.name==='insert-link'),{name:'insert-link',size:16,scale:2,gicon:true});
+	assert.equal(hi.applications[0].children[0].url,'test-icon@2');
+	active='normal'; requests.length=0;
+	const lo = (await buildMenuCache(services,options)).cache;
+	assert.equal(lo.root.find(entry=>entry.action==='arrange').url,'view-sort-ascending@1');
+	assert.ok(requests.every(request=>request.scale===1));
+	assert.equal(menuWidgetScale({monitors:()=>[],activeMonitor:()=>undefined}),1);
 });
 
 test('desktop menu lifecycle matches show and icon setting resets and lazy Garcon loading', async () => {

@@ -89,13 +89,22 @@ const iconNames = {
 	'workspace-add': 'list-add', 'workspace-remove': 'list-remove',
 } as const;
 
+// The mounted desktop and popup use the active display monitor's GTK
+// scale factor. Request the native-density asset, not a scaled-up 1x icon.
+export function menuWidgetScale(display: PlatformServices['display']): number {
+	const monitors = display.monitors();
+	const active = monitors.find(monitor => monitor.id === display.activeMonitor()) ?? monitors[0];
+	return Math.max(1, Math.round(active?.scale ?? 1));
+}
+
 export async function buildMenuCache(
 	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string; windowList?: ReturnType<typeof windowListSettings>; desktopMenu?: DesktopMenu },
 ): Promise<{ cache: MenuCache; applications: Map<string, DesktopEntry>; templates: Map<string, string> }> {
+	const scale = menuWidgetScale(services.display);
 	const icons: Record<string, MenuIcon> = {};
 	await Promise.all(Object.entries(iconNames).map(async ([key, name]) => {
 		// xfdesktop_file_icon_manager: add_menu_item receives a GThemedIcon.
-		const icon = await services.icons.lookup(name, 16, 1, { gicon: true });
+		const icon = await services.icons.lookup(name, 16, scale, { gicon: true });
 		if (icon) icons[key] = { url: icon.url, symbolic: icon.symbolic };
 	}));
 	const applications = new Map<string, DesktopEntry>();
@@ -106,7 +115,7 @@ export async function buildMenuCache(
 				case 'separator': result.push(separator()); break;
 				case 'menu': {
 					const children = await convert(node.children);
-					const icon = options.showAppIcons && node.icon ? await services.icons.lookup(node.icon, 16) : undefined;
+					const icon = options.showAppIcons && node.icon ? await services.icons.lookup(node.icon, 16, scale) : undefined;
 					if (children.length) result.push(submenu(node.name, children, icon));
 					break;
 				}
@@ -114,7 +123,7 @@ export async function buildMenuCache(
 					const entry = node.entry;
 					const key = entry.id;
 					applications.set(key, entry);
-					const icon = options.showAppIcons && entry.icon ? await services.icons.lookup(entry.icon, 16) : undefined;
+					const icon = options.showAppIcons && entry.icon ? await services.icons.lookup(entry.icon, 16, scale) : undefined;
 					result.push(item(entry.name, 'application:' + key, icon));
 					break;
 				}
@@ -144,7 +153,7 @@ export async function buildMenuCache(
 			if (templates.size >= 1024) break;
 			const dot = file.name.lastIndexOf('.');
 			const label = dot > 0 ? file.name.slice(0, dot) : file.name;
-			const icon = await services.icons.lookup(file.info.directory ? 'folder' : file.info.mimeType?.replace('/', '-') ?? 'text-x-generic', 16);
+			const icon = await services.icons.lookup(file.info.directory ? 'folder' : file.info.mimeType?.replace('/', '-') ?? 'text-x-generic', 16, scale);
 			if (file.info.directory) {
 				const children = await scanTemplates(file.path, depth + 1);
 				if (children.length) result.push(submenu(label, children, icon));
@@ -176,9 +185,7 @@ export async function buildMenuCache(
 	menuPopulate(root, appItems, options.showApps, icons.applications);
 	const settings = options.windowList ?? windowListSettings((_, fallback) => fallback);
 	const windows = windowlistPopulate(null, buildWindowListMenu(services.windows, settings, windowStateProvider(services), workspaceGroupProvider(services), { add: icons['workspace-add'], remove: icons['workspace-remove'] }), settings.show) ?? [];
-	const monitors = services.display.monitors();
-	const active = monitors.find(monitor => monitor.id === services.display.activeMonitor()) ?? monitors[0];
-	await prepareWindowListIcons(windows, active?.scale ?? 1);
+	await prepareWindowListIcons(windows, scale);
 	return { cache: { root, applications: appItems, windows, icons, showApplications: options.showApps }, applications, templates };
 }
 

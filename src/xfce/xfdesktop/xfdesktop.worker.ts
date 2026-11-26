@@ -19,7 +19,7 @@ import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.t
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
 import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, captureDesktopItemEditor, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
-import { buildMenuCache, DesktopMenu } from './menu.ts';
+import { buildMenuCache, menuWidgetScale, DesktopMenu } from './menu.ts';
 import { WindowListMenu, activateWindowListItem, workspaceGroupProvider, workspaceActionTarget, workspaceRemovalPrompt } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
 import { handleOption, parseRemoteOptions } from './options.ts';
@@ -92,6 +92,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	private templatesDir = '';
 	private templateWatches: (() => void)[] = [];
 	private menuCache?: MenuCache;
+	private menuScale?: number;
 	private readonly desktopMenu: DesktopMenu;
 	private readonly windowListMenu: WindowListMenu;
 	private folder = '';
@@ -168,7 +169,10 @@ export class XfdesktopWorker implements WorkerProgram {
 			}
 		});
 		this.cleanups.push(() => this.channel.disconnect(signal));
-		this.cleanups.push(this.services.display.subscribe(() => this.queueRefresh()));
+		this.cleanups.push(this.services.display.subscribe(() => {
+			this.queueRefresh();
+			if (menuWidgetScale(this.services.display) !== this.menuScale) this.queueMenu();
+		}));
 		const provider = windowStateProvider(this.services);
 		if (provider) this.cleanups.push(provider.subscribe(() => { this.queueMenu(); this.queueRefresh(); }));
 		const groups = workspaceGroupProvider(this.services);
@@ -379,6 +383,7 @@ export class XfdesktopWorker implements WorkerProgram {
 
 	private async refreshMenus(): Promise<void> {
 		const canCycle = [...this.states.values()].some(state => this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false));
+		const scale = menuWidgetScale(this.services.display);
 		const result = await buildMenuCache(this.services, {
 			showApps: this.desktopMenu.show, showAppIcons: this.desktopMenu.showIcons, desktopMenu: this.desktopMenu,
 			windowList: this.windowListMenu.settings(),
@@ -395,6 +400,7 @@ export class XfdesktopWorker implements WorkerProgram {
 			}
 		}
 		this.menuCache = result.cache;
+		this.menuScale = scale;
 		this.context.send('desktop-menus', message(result.cache));
 	}
 
