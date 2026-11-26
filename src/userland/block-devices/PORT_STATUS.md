@@ -1,0 +1,28 @@
+# Block devices port status
+
+Base: 0dea1dc. Owner: block-devices. No push. Native Linux oracle: util-linux 2.41.5 (devbox).
+
+## Plan and resource estimates
+
+1. Session-owned block registry, fixed-size byte-addressed image backing (OPFS or user-selected file), bounded partition views, read-only enforcement, mount lifecycle and generated /sys/block, /proc/partitions and /proc/mounts. Small Node tests and tsc: <0.1 G disk, <1 G RAM, 1 minute. No actual host disk writes.
+2. Kernel seam: block stat/open/pread/pwrite/fsync/close, dynamic pseudo-files, mounted filesystem routing and command IPC. Native-port-plan owns kernel/worker hooks. Publish exact API and errno conventions before integrating. Filesystem and udisks2 consumers use the same registry, not independent mock devices.
+3. Fetch util-linux 2.41.5 official release, verify checksum and preserve read-only source. Estimate 0.2 G disk, 0.2 G RAM, 2 minutes. Translate in order: misc-utils/lsblk.c, misc-utils/blkid.c, disk-utils/fdisk.c, disk-utils/sfdisk.c, sys-utils/losetup.c, sys-utils/mount.c, sys-utils/umount.c, then required libsmartcols/libblkid/libfdisk/libmount helpers as separate source modules. Register /usr/bin files via shared exec ABI. Compare stdout/stderr/status/terminal interaction to native C locale oracle on disposable images only. Estimate 0.5 G disk, 2 G RAM, 20+ minutes across incremental tests; no claim of parity until tested.
+4. Browser capability measurement in isolated localhost origin, Chromium and Firefox, no USB bypass or raw host writes. Estimate 0.1 G disk, 3 G RAM, 3 minutes; ask coordinator before slot browser. File-picker UI requires user gesture; real hardware tests require explicitly selected hardware and cannot be inferred from feature detection. WebUSB protected mass-storage interface class 0x08 cannot be claimed. OPFS and user-approved ordinary disk images are the supported route.
+5. Integration and exact RGBA at 1x/2x against private reference, both engines. Estimate 3 G disk, 5 G RAM, 10 minutes; ask coordinator before slot build/browser. Filesystem drivers and GNOME Disks/udisks2 are separately owned by linux-filesystems and port-gnome-disks.
+
+## Progress
+
+- Worktree created. No implementation or parity claimed yet.
+
+### Registry and browser probe
+
+- Upstream util-linux 2.41.5: https://www.kernel.org/pub/linux/utils/util-linux/v2.41/util-linux-2.41.5.tar.xz
+- SHA256 f586e35d320ff537aab3ffeca37e9ecd482ccbe013590db4429a414d8aa6a728, matched kernel.org sha256sums.asc listing. Shared read-only extracted source 90 MiB; archive 9.1 MiB. Seven command source files total 10,714 lines, excluding supporting libraries.
+- Implemented BlockRegistry, bounded block and partition views, exclusive attach/detach/partition lifecycle, open leases, mount driver registration, mount records, change notification, /sys/block and /proc text generation, FileSystemFileHandle and read-only Blob image adapters. Kernel injection not yet wired; no command registered or filesystem driver shipped.
+- Linux devt scheme uses loop major 7, minor loop index, and partition major 259 with deterministic session-local minor; not claiming exact host allocation.
+- Browser probe 2026-11-26, localhost fresh profiles (coordinator go mcp-20261126T014521-fd876a):
+  - Headless Chromium 159.0.0.0: secure context, open/save picker APIs, navigator.usb, OPFS write/read pass, zero previously authorized USB devices.
+  - Headless Firefox 153.0: secure context, OPFS write/read pass, no open/save picker API and no navigator.usb. Read-only File input is an alternative for selected image files.
+  - No USB chooser called, no permission prompt accepted, no physical devices accessed. Actual mass-storage claim behavior not experimentally tested because no authorized test hardware. Chromium protects USB class 0x08; never bypass.
+- Strict isolated tsc passed; Node tests passed 3/3 (offset/EOF/partition bounds, read-only/mount lifecycle, detach/open race). Browser probe script retained for repeatability. Scratch profiles removed by script; 120 KiB of compiled test scratch freed.
+- Next: agree kernel provider/driver routing ABI with native-port-plan; implement the partition table probe and lsblk source translation, then remaining commands. No RGBA or Linux command parity claimed.
