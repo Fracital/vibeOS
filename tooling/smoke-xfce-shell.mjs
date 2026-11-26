@@ -735,9 +735,19 @@ const runNativeSuite = async () => {
 	assert.ok(thunarTop && (thunarTop.state & (1 << 8)) !== 0 && (thunarTop.state & 16) === 0, `Thunar publishes STATE_CLIENT_DECORATED and stays in the tasklist: ${JSON.stringify(thunarTop)}`);
 	await pause(T(3000));
 	const csdShot = await tab.shot('09d-csd-thunar.png');
-	// The header bar's empty middle, away from its window buttons
-	await drag(thunar.rect[0] + thunar.rect[2] - 122, thunar.rect[1] + 22, 120, 60);
-	const moved = await poll('the header bar drag to move Thunar', async () => (await gtkFrames()).find((frame) => frame.surface === thunar.surface), (value) => value?.rect[0] === thunar.rect[0] + 120 && value?.rect[1] === thunar.rect[1] + 60, T(10000));
+	// The header bar's empty middle, away from its window buttons. Smart
+	// placement may put Thunar against the right or bottom workarea edge.
+	// Drag inward instead of testing edge clamping/tiling as a plain move.
+	const area = await workarea();
+	const inward = thunar.rect[0] + thunar.rect[2] + 120 > width - area.right ||
+		thunar.rect[1] + thunar.rect[3] + 60 > height - area.bottom;
+	const dx = inward ? -120 : 120;
+	const dy = inward ? -60 : 60;
+	assert.ok(thunar.rect[0] + dx >= area.left && thunar.rect[1] + dy >= area.top &&
+		thunar.rect[0] + thunar.rect[2] + dx <= width - area.right &&
+		thunar.rect[1] + thunar.rect[3] + dy <= height - area.bottom, 'CSD drag must stay inside workarea');
+	await drag(thunar.rect[0] + thunar.rect[2] - 122, thunar.rect[1] + 22, dx, dy);
+	const moved = await poll('the header bar drag to move Thunar', async () => (await gtkFrames()).find((frame) => frame.surface === thunar.surface), (value) => value?.rect[0] === thunar.rect[0] + dx && value?.rect[1] === thunar.rect[1] + dy, T(10000));
 	await tab.click(moved.rect[0] + moved.rect[2] - 23, moved.rect[1] + 22);
 	await poll('the header bar close button to close Thunar', gtkFrames, (list) => !list.some((frame) => frame.surface === thunar.surface), T(15000));
 	assert.equal((await sessionCall(`(session) => session.xfconfQuery(['-c', 'thunar', '-p', '/misc-use-csd', '-s', 'false'])`))?.code, 0, 'xfconf-query resets thunar misc-use-csd');
