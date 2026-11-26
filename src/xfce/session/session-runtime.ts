@@ -19,6 +19,7 @@ import { KdeCompatibility } from './xfsm-compat-kde.ts';
 import { askDnsRetry, broadwayResolver, dnsCheck } from './xfsm-dns.ts';
 import { requireSessionBus } from './xfsm-main.ts';
 import { XfsmVerbose } from './xfsm-global.ts';
+import type { SaveRequest } from './xfsm-client.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
 export function portStream(port: MessagePort): IceStream {
@@ -128,14 +129,18 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	let released = false;
 	let dbus: XfsmDbus | undefined;
 	let checkpointName: string | undefined;
+	const defaultRequest:SaveRequest = {saveType:2, shutdown:true, interactStyle:2, fast:false};
 	let dialogAllowSave = true;
+	let dialogRequest = defaultRequest;
 	let settleShutdown: ((error?: unknown) => void) | undefined;
 	const closeDialog = async () => {
 		showing = false;
 		await host.closeView();
 	};
-	const showDialog = async () => {
+	const showDialog = async (allowSave=true, request=defaultRequest) => {
 		if (showing || disposed) return;
+		dialogAllowSave=allowSave;
+		dialogRequest=request;
 		showing = true;
 		try { await host.openView({ title: 'Log Out', modal: true, kind: 'popup' }); }
 		catch (error) { showing = false; throw error; }
@@ -162,9 +167,10 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			checkpointName = undefined;
 			return store.storeSession(name, props, [services.windows.getWorkspace()]);
 		},
-		storeFailed: error => { settleShutdown?.(error); },
+		storeFailed: error => { ctx.send('error', String(error)); },
+		shutdownCommand: async (properties,command) => { await startup.runCommand(properties,command,true); },
 		shutdownCancelled: () => { dbus?.shutdownCancelled(); settleShutdown?.(new Error('Session shutdown cancelled')); },
-		requestShutdown: () => { void showDialog().catch(error => ctx.send('error', String(error))); },
+		requestShutdown: request => { void requestLogout(!request.fast,true,request).catch(error => ctx.send('error',String(error))); },
 		quit: type => {
 			void finishManager().then(() => lowLevel.invoke(type))
 				.then(() => settleShutdown?.(), error => settleShutdown?.(error));
@@ -172,11 +178,10 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	});
 	const startup = new XfsmStartup(manager, services, extension.launchSessionClient.bind(extension));
 	const sm = new SmLayer(manager);
-	const shutdown = async (action: ShutdownType, allowSave: boolean) => {
+	const shutdown = async (action: ShutdownType, allowSave: boolean, request=defaultRequest) => {
 		if (!(await lowLevel.capabilities())[action]) throw Error('Session action unavailable: ' + action);
 		if (manager.state !== ManagerState.Idle || settleShutdown) throw Error('Session manager is busy');
 		const save = allowSave && (await channel.getProperty('/general/SaveOnExit', false) ?? false);
-		await channel.setProperty('/general/SessionName', sessionName);
 		if (manager.state !== ManagerState.Idle || settleShutdown) throw Error('Session manager is busy');
 		await new Promise<void>((resolve, reject) => {
 			settleShutdown = error => {
@@ -184,24 +189,31 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				if (error) reject(error); else resolve();
 			};
 			void launchDesktopFilesOnShutdown(services, action).then(() => {
-				if (!disposed) manager.saveYourselfGlobal({ saveType: 2, shutdown: true, interactStyle: 2, fast: false }, action, save);
+				if (!disposed) manager.saveYourselfGlobal(request, action, save);
 			}).catch(error => settleShutdown?.(error));
 		});
+	};
+	const requestLogout = async (prompt:boolean,allowSave:boolean,request=defaultRequest) => {
+		if (prompt && await channel.getProperty('/general/PromptOnLogout',true)) await showDialog(allowSave,request);
+		else await shutdown('logout',allowSave,request);
 	};
 	const direct: SessionActions = {
 		capabilities: () => lowLevel.capabilities(),
 		async invoke(action) {
 			if (!(await lowLevel.capabilities())[action]) throw Error('Session action unavailable: ' + action);
 			if (action !== 'logout' && action !== 'restart' && action !== 'shutdown') await lowLevel.invoke(action);
-			else await shutdown(action, dialogAllowSave);
+			else {
+				if(showing)await channel.setProperty('/general/SessionName',sessionName);
+				await shutdown(action,dialogAllowSave,dialogRequest);
+			}
 		},
 	};
 
 	const actions: SessionActions = {
 		capabilities: direct.capabilities,
 		async invoke(action) {
-			if (action === 'logout' && await channel.getProperty('/general/PromptOnLogout', true)) { dialogAllowSave = true; await showDialog(); }
-			else if (action === 'logout' || action === 'restart' || action === 'shutdown') await shutdown(action, true);
+			if (action === 'logout') await requestLogout(true,true);
+			else if (action === 'restart' || action === 'shutdown') await shutdown(action, true);
 			else await direct.invoke(action);
 		},
 	};
@@ -255,10 +267,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			callerServices: services,
 			// Upstream exports manager-set variables, not the entire process environment.
 			env: () => Object.fromEntries(manager.sessionEnvironment),
-			logout: async (prompt, allowSave) => {
-				if (prompt && await channel.getProperty('/general/PromptOnLogout', true)) { dialogAllowSave = allowSave; await showDialog(); }
-				else await shutdown('logout', allowSave);
-			},
+			logout: requestLogout,
 			shutdown,
 			checkpoint: name => {
 				checkpointName = name || undefined;
@@ -302,7 +311,9 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			receive: message => dialog.receive(message),
 			beforeClose: async () => { showing = false; },
 			async launch(argv) {
-				dialogAllowSave = !argv.includes('--fast');
+				const allowSave = !argv.includes('--fast');
+				dialogAllowSave = allowSave;
+				dialogRequest = defaultRequest;
 				if (argv.includes('--halt')) await direct.invoke('shutdown');
 				else if (argv.includes('--reboot')) await direct.invoke('restart');
 				else if (argv.includes('--logout')) await direct.invoke('logout');
@@ -310,7 +321,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				else if (argv.includes('--hibernate')) await direct.invoke('hibernate');
 				else if (argv.includes('--lock')) await direct.invoke('lock');
 				else if (argv.includes('--switch-user')) await direct.invoke('switch-user');
-				else if (argv.length === 1) await showDialog();
+				else if (argv.length === 1) await showDialog(allowSave);
 				else throw new Error('Unsupported session logout arguments');
 			},
 			dispose,

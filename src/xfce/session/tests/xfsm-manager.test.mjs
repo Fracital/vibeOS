@@ -100,3 +100,108 @@ test('non-fast global client logout requires a confirmation handler', () => {
 		assert.equal(manager.state, ManagerState.Idle);
 	} finally { manager.dispose(); }
 });
+
+test('fast global XSMP request preserves save policy and original arguments',()=>{
+	const requests=[];
+	const m=new XfsmManager({pid:1,requestShutdown:r=>requests.push(r)});
+	try{
+		m.signalStartupDone();
+		const {client}=connect(m);
+		const request={saveType:1,shutdown:true,interactStyle:0,fast:true};
+		m.saveYourself(client,request,true);
+		assert.deepEqual(requests,[request]);
+		assert.equal(m.state,ManagerState.Idle);
+	}finally{m.dispose();}
+});
+
+test('local save ignores shutdown; local phase two sends the local completion',()=>{
+	const m=new XfsmManager({pid:1});
+	try{
+		m.signalStartupDone();
+		const {client,messages}=connect(m);
+		m.saveYourself(client,{saveType:2,shutdown:true,interactStyle:1,fast:true},false);
+		assert.deepEqual(messages.at(-1),{type:'save-yourself',saveType:2,shutdown:false,interactStyle:1,fast:true});
+		m.saveYourselfPhase2(client);
+		assert.equal(messages.at(-1).type,'save-yourself-phase2');
+		m.saveYourselfDone(client,true);
+		assert.equal(messages.at(-1).type,'save-complete');
+		assert.equal(client.state,ClientState.Idle);
+	}finally{m.dispose();}
+});
+
+test('global save skips xterm and downgrades SaveBoth when not saving',()=>{
+	const m=new XfsmManager({pid:1});
+	try{
+		m.signalStartupDone();
+		const a=connect(m),b=connect(m);
+		b.client.properties.setString('Program','XTerm');
+		m.saveYourselfGlobal({saveType:2,shutdown:true,interactStyle:0,fast:false},'logout',false);
+		assert.equal(a.messages.at(-1).saveType,0);
+		assert.equal(b.messages.at(-1).type,'save-complete');
+		assert.equal(m.checkClientsSaving(),true);
+		m.saveYourselfDone(a.client,true);
+		assert.equal(m.checkClientsSaving(),false);
+		assert.equal(b.messages.at(-1).type,'die');
+	}finally{m.dispose();}
+});
+
+test('RestartAnyway shutdown commands finish in order before quit, even on early disconnect',async()=>{
+	const {XfsmProperties}=await import('../xfsm-properties.ts');
+	const events=[];
+	let release;
+	const m=new XfsmManager({pid:1,quit:t=>events.push(t),shutdownCommand:async(p,command)=>{
+		events.push(command[0]);
+		if(command[0]==='first')await new Promise(r=>release=r);
+	}});
+	try{
+		m.signalStartupDone();
+		const {client}=connect(m);
+		for(const [id,hint] of [['first',1],['skip',0],['second',1]]){
+			const p=new XfsmProperties(id,'guest');p.setUchar('RestartStyleHint',hint);p.setStrv('ShutdownCommand',[id]);m.restartProperties.push(p);
+		}
+		m.saveYourselfGlobal({saveType:2,shutdown:true,interactStyle:0,fast:false},'logout',false);
+		m.saveYourselfDone(client,true);m.closeConnection(client);
+		assert.deepEqual(events,['first']);
+		release();await new Promise(r=>setImmediate(r));
+		assert.deepEqual(events,['first','second','logout']);
+	}finally{m.dispose();}
+});
+
+test('save failure is reported but does not cancel upstream shutdown',async()=>{
+	const events=[];
+	const m=new XfsmManager({pid:1,storeSession:async()=>{throw Error('write failed')},storeFailed:e=>events.push(e.message),quit:t=>events.push(t)});
+	try{
+		m.signalStartupDone();
+		m.saveYourselfGlobal({saveType:2,shutdown:true,interactStyle:0,fast:false},'logout',true);
+		await new Promise(r=>setImmediate(r));
+		assert.deepEqual(events,['write failed','logout']);
+	}finally{m.dispose();}
+});
+
+test('save timeout forcibly closes the client; die timeout quits once',t=>{
+	t.mock.timers.enable({apis:['setTimeout']});
+	const quits=[];
+	const m=new XfsmManager({pid:1,quit:type=>quits.push(type)});
+	try{
+		m.signalStartupDone();
+		const a=connect(m),b=connect(m);
+		m.saveYourselfGlobal({saveType:2,shutdown:true,interactStyle:0,fast:false},'logout',false);
+		m.saveYourselfDone(b.client,true);
+		t.mock.timers.tick(60000);
+		assert.equal(a.client.state,ClientState.Disconnected);
+		assert.equal(m.state,ManagerState.ShutdownPhase2);
+		t.mock.timers.tick(7000);
+		assert.deepEqual(quits,['logout']);
+		m.closeConnection(b.client);assert.deepEqual(quits,['logout']);
+	}finally{m.dispose();}
+});
+
+test('dispose keeps property ownership through synchronous ICE close callbacks',()=>{
+	const freed=[];
+	const m=new XfsmManager({pid:1,freeProperties:p=>freed.push(p.clientId)});
+	m.signalStartupDone();
+	const c=m.newClient({send(){},close(){m.closeConnection(c)}});
+	m.registerClient(c,'guest');const id=c.id;
+	m.dispose();
+	assert.deepEqual(freed,[id]);
+});

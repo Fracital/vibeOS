@@ -81,7 +81,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 263 translated browser paths, 142 not done.
+Inventory: 405 functions, 273 translated browser paths, 132 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -366,18 +366,18 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_interact` (DONE)
 - [x] `xfsm_manager_interact_done` (DONE)
 - [ ] `xfsm_manager_save_yourself_global` (NOT DONE)
-- [ ] `xfsm_manager_save_yourself` (NOT DONE)
-- [ ] `xfsm_manager_save_yourself_phase2` (NOT DONE)
-- [ ] `xfsm_manager_save_yourself_done` (NOT DONE)
-- [ ] `xfsm_manager_close_connection` (NOT DONE)
+- [x] `xfsm_manager_save_yourself` (DONE)
+- [x] `xfsm_manager_save_yourself_phase2` (DONE)
+- [x] `xfsm_manager_save_yourself_done` (DONE)
+- [x] `xfsm_manager_close_connection` (DONE)
 - [ ] `xfsm_manager_close_connection_by_ice_conn` (NOT DONE)
 - [x] `xfsm_manager_terminate_client` (DONE)
-- [ ] `manager_quit_signal` (NOT DONE)
-- [ ] `xfsm_manager_perform_shutdown` (NOT DONE)
-- [ ] `xfsm_manager_check_clients_saving` (NOT DONE)
-- [ ] `xfsm_manager_maybe_enter_phase2` (NOT DONE)
-- [ ] `xfsm_manager_complete_saveyourself` (NOT DONE)
-- [ ] `xfsm_manager_save_timeout` (NOT DONE)
+- [x] `manager_quit_signal` (DONE)
+- [x] `xfsm_manager_perform_shutdown` (DONE)
+- [x] `xfsm_manager_check_clients_saving` (DONE)
+- [x] `xfsm_manager_maybe_enter_phase2` (DONE)
+- [x] `xfsm_manager_complete_saveyourself` (DONE)
+- [x] `xfsm_manager_save_timeout` (DONE)
 - [x] `xfsm_manager_start_client_save_timeout` (DONE)
 - [x] `xfsm_manager_cancel_client_save_timeout` (DONE)
 - [ ] `xfsm_manager_store_session` (NOT DONE)
