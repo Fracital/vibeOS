@@ -3,6 +3,7 @@
 // Dusk's job delivery remains owned by vibeOS installJobControl.
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
+import { DISPLAY } from './readline/display.mjs';
 import { ISEARCH } from './readline/isearch.mjs';
 import { TEXT } from './readline/text.mjs';
 import { UNDO } from './readline/undo.mjs';
@@ -73,32 +74,20 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
       return result;
     };
     const insertText = (text) => {
-      const cs = chars();
-      const tail = cs.slice(this.cursor);
-      const tailText = tail.join("");
-      const start = columnAt(this.cursor);
-      const length = Array.from(text).length;
-      this.buffer = cs.slice(0, this.cursor).join("") + text + tailText;
-      if (this.mark > this.cursor) this.mark += length;
-      this.cursor += length;
-      const inserted = visible(text,start);
-      const tailColumn = start + cols(Array.from(text),start);
-      echo((this.highlightPaste ? "\x1b[7m"+inserted+"\x1b[27m" : inserted) + visible(tailText,tailColumn) + back(cols(tail,tailColumn)));
+      const cs = chars(), start=this.cursor, length=Array.from(text).length;
+      this.buffer=cs.slice(0,start).join("")+text+cs.slice(start).join("");
+      if(this.mark>start)this.mark+=length;
+      this.cursor+=length;
+      if(this.highlightPaste)this.displayRegion=[start,this.cursor];
     };
-    const moveTo = (position) => {
-      const cs = chars();
-      const target = Math.max(0, Math.min(cs.length, position));
-      const span = Math.abs(columnAt(target)-columnAt(this.cursor));
-      echo(target > this.cursor ? forward(span) : back(span));
-      this.cursor = target;
+    const moveTo = position => {
+      this.cursor=Math.max(0,Math.min(chars().length,position));
     };
-    const replaceLine = (text) => {
-      const cs = chars();
-      const shown = cols(cs);
-      echo(forward(remainingCols()) + back(shown) + " ".repeat(shown) + back(shown) + visible(text));
-      this.buffer = text;
-      this.cursor = Array.from(text).length;
+    const replaceLine = text => {
+      this.buffer=text;
+      this.cursor=Array.from(text).length;
     };
+` + DISPLAY + String.raw`
     const recall = (older) => {
       const oldIndex = this.histIndex;
       if (older) {
@@ -139,6 +128,7 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
         output += "\r\n";
       }
       echo(output + this.prompt + visible(this.buffer) + back(remainingCols()));
+      resetDisplay();
     };
     const quoteWord = (word, quote, done) => {
       if (quote === "'") return "'" + word.replaceAll("'", "'\\''") + (done ? "'" : "");
@@ -165,6 +155,7 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
           rl_add_undo();
           replaceLine(part + tail);
           moveTo(Array.from(part).length);
+          rl_redisplay();
           this.completionTab = unique ? null : part;
         } else if (repeat) {
           if (matches.length > 100) {
@@ -183,6 +174,7 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
       const line = this.buffer;
       disablePaste();
       moveTo(chars().length);
+      rl_redisplay();
       this.buffer = "";
       this.cursor = 0;
       this.histIndex = null;
@@ -207,6 +199,7 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
         else if (c === "n" || c === "N" || code === 3) {
           this.completionConfirm = null;
           echo("\r\n" + this.prompt + visible(this.buffer) + back(remainingCols()));
+          resetDisplay();
         } else echo("\x07");
         continue;
       }
@@ -223,21 +216,24 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
           this.paste = null;
           this.highlightPaste = true;
           try { rl_insert(paste, 1, "edit"); } finally { this.highlightPaste = false; }
+          rl_redisplay(this.prompt,this.displayRegion);
           this.pasteHighlighted = true;
           this.lastCommand = "paste";
         }
         continue;
       }
-      if (this.pasteHighlighted) { this.pasteHighlighted=false; rl_redraw(); }
+      if (this.pasteHighlighted) { this.pasteHighlighted=false; this.displayRegion=null; }
       if (this.quoted !== null) {
         rl_insert(c, this.quoted, "edit");
         this.quoted = null;
         this.lastCommand = "quoted-insert";
+        rl_redisplay();
         continue;
       }
       if (this.charSearch !== null) {
         rl_char_search(c, this.charSearch);
         this.charSearch = null;
+        rl_redisplay();
         continue;
       }
       const searchEscape = this.search && code === 27;
@@ -303,7 +299,7 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
         // A standalone ESC terminates isearch. Readline waits briefly
         // for an arrow or Meta sequence before consuming its prefix.
         if (searchEscape || viEnabled && code === 27) this.searchEscapeTimer = setTimeout(() => {
-          if (this.escape === "\x1b") { this.escape = ""; if (viEnabled && !this.viCommandMode) rl_vi_movement_mode(); }
+          if (this.escape === "\x1b") { this.escape = ""; if (viEnabled && !this.viCommandMode) { rl_vi_movement_mode(); rl_redisplay(); } }
           this.searchEscapeTimer = undefined;
         }, 100);
         continue;
@@ -416,6 +412,8 @@ export const patchDuskShell = (source) => {
       discipline.charSearch = null;
       discipline.paste = null;
       discipline.pasteHighlighted = false;
+      discipline.displayState = null;
+      discipline.displayRegion = null;
       discipline.mark = 0;
       discipline.decoder ||= new TextDecoder();
       discipline.editing = true;

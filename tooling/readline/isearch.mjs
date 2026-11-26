@@ -6,16 +6,8 @@ export const ISEARCH = String.raw`
       const s = this.search;
       const label = "(" + (s.failed ? "failed " : "") + (s.direction < 0 ? "reverse-" : "") + "i-search)\x60";
       const prefix = label + visible(s.query,label.length) + "': ";
-      const cs = chars();
       const end = s.failed ? this.cursor : this.cursor + Array.from(s.query).length;
-      const marked = !s.failed && end > this.cursor;
-      const start=cols(Array.from(prefix),0);
-      const point=start+cols(cs.slice(0,this.cursor),start);
-      const after=point+cols(cs.slice(this.cursor,end),point);
-      echo("\r" + prefix + visible(cs.slice(0, this.cursor).join(""),start) +
-        (marked ? "\x1b[7m" : "") + visible(cs.slice(this.cursor, end).join(""),point) +
-        (marked ? "\x1b[27m" : "") + visible(cs.slice(end).join(""),after) +
-        "\x1b[K" + back(cols(cs.slice(this.cursor),point)));
+      rl_redisplay(prefix, end>this.cursor?[this.cursor,end]:null, this.cursor, !s.query);
     };
     const _rl_isearch_init = (direction) => {
       const index = this.histIndex ?? this.history.length;
@@ -40,7 +32,7 @@ export const ISEARCH = String.raw`
           this.undo = [];
         }
       }
-      echo("\r" + this.prompt + visible(this.buffer) + "\x1b[K" + back(remainingCols()));
+      rl_redisplay();
     };
     const _rl_isearch_dispatch = (c, code) => {
       const s = this.search;

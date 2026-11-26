@@ -3,10 +3,14 @@ import { EMACS_KEYMAP } from './emacs_keymap.mjs';
 // Include Bash 5.2's terminal aliases from bind -p.
 export const KEYMAPS = "const RL_EMACS_KEYMAP = " + JSON.stringify(EMACS_KEYMAP) + ";\n" + String.raw`
     const rl_redraw = (prompt = this.prompt) => {
-      echo("\r" + prompt + visible(this.buffer) + "\x1b[K" + back(remainingCols()));
+      rl_redisplay(prompt);
     };
     const rl_digit_argument = (ch, meta) => {
       const arg = this.numericArg;
+      if(meta){
+        if(arg!==null)rl_redraw();
+        rl_redraw("(arg: "+(arg===null?"1":arg==="-"?"-1":arg)+") ");
+      }
       if (ch === "-") this.numericArg = arg === null ? "-" : arg.startsWith("-") ? arg.slice(1) : "-" + arg;
       else this.numericArg = (arg === "-" && meta ? "-1" : arg ?? "") + ch;
       rl_redraw("(arg: " + (this.numericArg === "-" ? "-1" : this.numericArg) + ") ");
@@ -21,7 +25,7 @@ export const KEYMAPS = "const RL_EMACS_KEYMAP = " + JSON.stringify(EMACS_KEYMAP)
       finally { this.macroDepth--; }
     };
     const rl_dispatch = (key) => {
-      if (rl_vi_dispatch(key)) return;
+      if (rl_vi_dispatch(key)) { if(this.editing)rl_redisplay(); return; }
       if (!Object.hasOwn(keymap,key) && (/^[\x1b][A-Z]$/.test(key) || /^[\x18][A-Z]$/.test(key))) key = key.toLowerCase();
       if (/^\x1b[-0-9]$/.test(key) || (this.numericArg !== null && /^[0-9]$/.test(key))) {
         rl_digit_argument(key.at(-1), key.length > 1);
@@ -34,6 +38,7 @@ export const KEYMAPS = "const RL_EMACS_KEYMAP = " + JSON.stringify(EMACS_KEYMAP)
       if (!Object.hasOwn(keymap,key) && Array.from(key).length === 1 && key.codePointAt(0) >= 32 && key !== "\x7f") command = "insert";
       if (command && typeof command === "object" && typeof command.macro === "string") { dispatchMacro(command); return; }
       if (this.recordingMacro && command !== "end-kbd-macro") this.macro.push(key);
+      if(command!=="exchange-point-and-mark")this.displayRegion=null;
       switch (command) {
         case "beginning-of-line": moveTo(0); break;
         case "end-of-line": moveTo(chars().length); break;
@@ -75,11 +80,11 @@ export const KEYMAPS = "const RL_EMACS_KEYMAP = " + JSON.stringify(EMACS_KEYMAP)
         case "undo": rl_undo_command(count); break;
         case "revert-line": rl_revert_line(); break;
         case "quoted-insert": this.quoted = count; break;
-        case "clear-screen": echo("\x1b[2J\x1b[H" + this.prompt + visible(this.buffer) + back(remainingCols())); break;
-        case "clear-display": echo("\x1b[3J\x1b[2J\x1b[H" + this.prompt + visible(this.buffer) + back(remainingCols())); break;
+        case "clear-screen": echo("\x1b[H\x1b[2J" + this.prompt + visible(this.buffer) + back(remainingCols())); resetDisplay(); break;
+        case "clear-display": echo("\x1b[H\x1b[2J\x1b[3J" + this.prompt + visible(this.buffer) + back(remainingCols())); resetDisplay(); break;
         case "set-mark": this.mark = this.cursor; break;
         case "exchange-point-and-mark": {
-          const point = this.cursor; moveTo(this.mark || 0); this.mark = point; break;
+          const point = this.cursor; moveTo(this.mark || 0); this.mark = point; this.displayRegion=[Math.min(point,this.cursor),Math.max(point,this.cursor)]; break;
         }
         case "character-search": this.charSearch = count; break;
         case "character-search-backward": this.charSearch = -count; break;
@@ -121,6 +126,7 @@ export const KEYMAPS = "const RL_EMACS_KEYMAP = " + JSON.stringify(EMACS_KEYMAP)
         case "insert-comment": moveTo(0); rl_insert("#", 1, "edit"); submit(); break;
         case "interrupt":
           moveTo(chars().length);
+          rl_redisplay();
           this.buffer = ""; this.cursor = 0; this.histIndex = null;
           this.search = null; this.escape = ""; this.editing = false;
           disablePaste(); echo("^C\r\n"); onSignal("SIGINT"); onLine(new Uint8Array([10])); break;
@@ -130,5 +136,6 @@ export const KEYMAPS = "const RL_EMACS_KEYMAP = " + JSON.stringify(EMACS_KEYMAP)
         default: echo("\x07"); break;
       }
       this.lastCommand = command || null;
+      if(this.editing&&!this.search)rl_redisplay(this.prompt,this.displayRegion);
     };
 `;

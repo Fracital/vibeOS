@@ -33,7 +33,9 @@ for (const entry of fixture.cases) {
   const bytes = JSON.stringify(screens) === JSON.stringify(entry.screen);
   stateMatches += Number(state); byteMatches += Number(bytes);
   if (!state) console.error(entry.name, 'actual', JSON.stringify(actual), 'expected', JSON.stringify(expected));
+  if (!bytes) console.error(entry.name, 'PTY byte mismatch');
 }
 console.log('Bash oracle: final buffer/point ' + stateMatches + '/' + fixture.cases.length + ', exact PTY chunks ' + byteMatches + '/' + fixture.cases.length);
 if (process.argv[2]) writeFileSync(process.argv[2],JSON.stringify(transcripts));
 assert.equal(stateMatches, fixture.cases.length);
+assert.equal(byteMatches, fixture.cases.length);
