@@ -880,7 +880,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 222 | `view_item_get_path` | not done |  |
 | 235 | `view_item_free` | not done |  |
 | 255 | `sort_item_new` | not done |  |
-| 268 | `sort_item_compare` | not done |  |
+| 268 | `sort_item_compare` | done | `icon-view.ts` compareIconLabels (guest C.UTF-8) |
 | 284 | `sort_item_free` | not done |  |
 | 293 | `int_compare` | not done |  |
 | 620 | `xfdesktop_icon_view_class_init` | not done |  |
@@ -920,7 +920,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 2445 | `grid_layout_bytes` | not done |  |
 | 2454 | `xfdesktop_icon_view_drag_drop` | not done |  |
 | 2502 | `xfdesktop_icon_view_drag_data_received` | not done |  |
-| 2632 | `xfdesktop_icon_view_sort_icons` | not done |  |
+| 2632 | `xfdesktop_icon_view_sort_icons` | not done | `icon-view.ts` sortIcons: priority buckets, label ordering and placement tested; worker arrange wiring pending |
 | 2702 | `xfdesktop_icon_view_icon_theme_changed` | not done |  |
 | 2708 | `xfdesktop_icon_view_style_updated` | not done |  |
 | 2775 | `scale_factor_changed_cb` | not done |  |

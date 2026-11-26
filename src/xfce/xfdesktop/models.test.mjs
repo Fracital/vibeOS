@@ -1038,6 +1038,27 @@ test('icon labels use guest GLib C.UTF-8 collation rather than browser locale', 
 	assert.ok(compareIconLabels('\u{1f600}', '\ue000') > 0);
 });
 
+test('arrange grid uses ascending priorities, descending labels and reverse equal-label insertion', () => {
+	const view = new XfdesktopIconView(buildGridParams(316, 216, 100));
+	const items = ['a', 'b', 'c', 'd', 'e'].map(id => ({id, row: -1, col: -1, placed: false}));
+	const model = new Map([
+		['a', {label: 'a', priority: 1}],
+		['b', {label: 'z', priority: 0}],
+		['c', {label: 'a', priority: 1}],
+		['d', {label: null, priority: 0}],
+	]);
+	view.placeItems(items);
+	view.sortIcons(items, item => model.get(item.id) ?? null, true);
+	assert.equal(view.itemInGridSlot(0, 0).id, 'b');
+	assert.equal(view.itemInGridSlot(1, 0).id, 'd');
+	assert.equal(view.itemInGridSlot(0, 1).id, 'c');
+	assert.equal(view.itemInGridSlot(1, 1).id, 'a');
+	assert.deepEqual([items[4].row, items[4].col, items[4].placed], [-1, -1, false]);
+	view.sortIcons(items, item => model.get(item.id) ?? null);
+	assert.equal(view.itemInGridSlot(0, 0).id, 'd');
+	assert.equal(view.itemInGridSlot(1, 0).id, 'b');
+});
+
 test('file enumeration failure preserves existing rows and thumbnail leases', async () => {
 	let fail = false, statFail = false;
 	let changes = 0;

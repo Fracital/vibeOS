@@ -114,6 +114,28 @@ export class XfdesktopIconView {
 		}
 	}
 
+	// Priority buckets always sort ascending, even for descending labels.
+	// GLib inserts a new equal label ahead of the existing equal entries.
+	sortIcons(items: readonly ViewItem[], readModel: (item: ViewItem) => { label: string | null; priority: number } | null, descending = false): void {
+		const buckets = new Map<number, Array<{ item: ViewItem; label: string; index: number }>>();
+		for (const [index, item] of items.entries()) {
+			this.unplaceItem(item);
+			item.row = -1;
+			item.col = -1;
+			const row = readModel(item);
+			if (!row) continue;
+			const bucket = buckets.get(row.priority) ?? [];
+			bucket.push({ item, label: row.label ?? '', index });
+			buckets.set(row.priority, bucket);
+		}
+		this.clearGridLayout();
+		for (const priority of [...buckets.keys()].sort((a, b) => a - b)) {
+			const bucket = buckets.get(priority)!;
+			bucket.sort((a, b) => (descending ? compareIconLabels(b.label, a.label) : compareIconLabels(a.label, b.label)) || b.index - a.index);
+			for (const { item } of bucket) this.placeItem(item, false);
+		}
+	}
+
 	nextPos(row: number, col: number): Slot | null {
 		if ((row === -1) !== (col === -1)) return null;
 		const { nrows, ncols } = this.grid;
