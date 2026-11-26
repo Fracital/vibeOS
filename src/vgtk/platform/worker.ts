@@ -5,6 +5,7 @@ import { NativeRpc } from './rpc';
 import { loadRegistry } from './registry';
 import { NativePortRuntime, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
 import { NativeBus } from './bus';
+import { GuestStatusIcons } from './statusIcons';
 import { GuestFileSystem } from './guestFs';
 import { GuestProcesses } from './guestProcesses';
 import { GuestIconLookup } from './guestIcons';
@@ -18,7 +19,7 @@ import { GuestThemeSource, guestThemeRoots } from '../theme/guestTheme';
 import {GResource} from '../theme/gresource';
 import {LiveTheme} from '../theme/liveTheme';
 import type { PlatformServices } from './index';
-import type { NotificationEvent, StatusIcons, SessionActions, ThumbnailService } from './types';
+import type { NotificationEvent, SessionActions, ThumbnailService } from './types';
 
 const endpoint=self as unknown as ConstructorParameters<typeof NativeRpc>[0];
 const rpc=new NativeRpc(endpoint);
@@ -76,14 +77,8 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot)=>{
 		}
 		return rpc.call<number>('guest.spawn',[argv,options]);
 	};
-	const statusIcons:StatusIcons={
-		list(){throw Error('StatusNotifier host has not been implemented');},
-		subscribe(){throw Error('StatusNotifier host has not been implemented');},
-		async activate(){throw Error('StatusNotifier host has not been implemented');},
-		async secondaryActivate(){throw Error('StatusNotifier host has not been implemented');},
-		async contextMenu(){throw Error('StatusNotifier host has not been implemented');},
-		async scroll(){throw Error('StatusNotifier host has not been implemented');},
-	};
+	const statusIcons=new GuestStatusIcons(bus);
+	cleanups.push(()=>statusIcons.dispose());
 	const session:SessionActions={
 		capabilities:()=>rpc.call('session.capabilities'),
 		invoke:action=>rpc.call('session.action',[action]),
