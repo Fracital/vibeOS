@@ -27,6 +27,7 @@ function installStructureStyles(document: Document): void {
 		[data-vgtk][hidden], [data-vgtk-inactive], [data-vgtk-pane-collapsed] { display: none !important; }
 		[data-vgtk-paned-child] { min-width:0!important; min-height:0!important; }
 		img[data-vgtk-pixbuf-painted="symbolic"] {clip-path:inset(100%);}
+		[data-vgtk-entry-icon-painted] {background-image:none!important;mask-image:none!important;background-color:transparent!important;}
 		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
 		.g-text[data-vgtk-textview-caret-suppressed] {caret-color:transparent!important}
 		.g-textview > .vgtk-textview-caret[hidden] {display:none!important}

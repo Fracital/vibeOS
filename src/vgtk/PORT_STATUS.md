@@ -8484,3 +8484,7 @@ Total mechanically identified definitions: 7700. All not done.
 ### Explicit GTK window moves
 
 - GtkWindow.move retains the last raw unmapped move until the first configure, translating from gravity-dependent GTK coordinates through actual themed CSD shadow/title requisition. The native session's explicit initial clientPosition takes precedence over ordinary center placement; mapped moves use the same translation and actual frame offset. Unit 4/4 window position tests; staged guest Adwaita C1/C2/F1/F2 all (40,40)->(14,17), (200,200)->(174,177), (0,0)->(-26,-23); mapped outer conversion (174,147), undecorated unchanged. 322/322 smoke each, strict TS. Full GTK-client WM capture remains owner verification. Evidence .parity/window-move/.
+
+### GtkEntry icon alpha composition
+
+- Entry icons use the shared GDK opaque pixbuf compositor for exact native-size PNGs with a known opaque entry background. Named LiveTheme and explicit URL sources retain CSS metadata independently of the browser mask/background fallback; clear or replace removes the old paint. Uses actual computed symbolic color, no app-specific color. Staged Adwaita + frozen Adwaita edit-find-symbolic/Tango edit-clear assets compare to taskmanager frozen icon crops: primary and secondary each C1/F1 0/256, C2/F2 0/1024. Strict TS, 3/3 Pixbuf tests, 324/324 smoke each. Full taskmanager recapture remains owner gate. Evidence .parity/entry-icon-paint/.

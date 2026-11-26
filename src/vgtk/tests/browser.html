@@ -238,6 +238,17 @@ try {
 	assert(centeredImage.image.naturalWidth===32&&centeredImage.element.getBoundingClientRect().width===48&&centeredImage.element.getBoundingClientRect().height===48,'GtkImage density and allocation remain independent');
 	assert(centeredImage.image.style.objectFit==='none'&&centeredImage.image.style.objectPosition==='8px 8px','GtkImage centers a 32px pixbuf in 48px allocation');
 	centeredImage.destroy();
+	{
+	const png=document.createElement('canvas');png.width=png.height=16*devicePixelRatio;const ctx=png.getContext('2d');ctx.fillStyle='rgba(120,72,0,.23)';ctx.fillRect(0,0,png.width,png.height);
+	const entry=new GtkSearchEntry({visible:true});entry.element.style.backgroundColor='white';entry.element.style.width='221px';
+	const theme=document.createElement('style');theme.textContent='.g-entry .vgtk-entry-icon{background-color:transparent;color:rgb(88,93,94)} .g-entry .vgtk-entry-icon[data-icon-name="edit-find-symbolic"]{background-color:currentColor;mask-image:url('+JSON.stringify(png.toDataURL())+');--vgtk-symbolic-png:url('+JSON.stringify(png.toDataURL())+')}';document.head.append(theme);
+	entry.setIconFromIconName('primary','edit-find-symbolic');entry.setIconFromUrl('secondary',png.toDataURL());root.append(entry.element);
+	for(let i=0;i<100&&entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length!==2;i++)await new Promise(r=>setTimeout(r,20));
+	assert(entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length===2,'entry named mask and URL image use opaque GDK paint');
+	entry.setIconFromUrl('secondary','');assert(!entry.element.querySelector('.vgtk-entry-icon.right canvas'),'cleared entry URL removes old raster');
+	entry.destroy();theme.remove();
+	}
+
 	const urlMenu=new GtkMenu();
 	const urlItem=new GtkImageMenuItem({visible:true,label:'URL only',src:imageProbe.toDataURL(),'icon-name':undefined});
 	const emptyItem=new GtkImageMenuItem({visible:true,label:'Empty'});
