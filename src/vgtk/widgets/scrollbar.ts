@@ -3,6 +3,7 @@
 // gadget sizes, margins, borders and paint.
 import {GtkWidget,type WidgetProperties,type Orientation} from './widget';
 import {GtkAdjustment} from './adjustment';
+import {ScrollbarThumbPaint} from '../theme/scrollbarPaint';
 
 export function scrollbarAllocation(lower:number,upper:number,page:number,value:number,length:number,minimum:number):{size:number;position:number}{
 	const total=Math.max(0,upper-lower),range=Math.max(0,total-page);
@@ -30,6 +31,7 @@ export class GtkScrollbar extends GtkWidget {
 	private observer:ResizeObserver;
 	private drag?:{id:number;at:number;value:number};
 	private travel=0;
+	private readonly thumbPaint:ScrollbarThumbPaint;
 	private readonly themeChanged=()=>this.layout();
 	constructor(orientation:Orientation,adjustment?:GtkAdjustment);
 	constructor(properties?:WidgetProperties);
@@ -41,6 +43,7 @@ export class GtkScrollbar extends GtkWidget {
 		this.slider=document.createElement('div');this.slider.className='g-slider';
 		for(const node of [this.element,this.contents,this.trough])Object.assign(node.style,{display:'flex',position:'relative',boxSizing:'content-box'});
 		Object.assign(this.slider.style,{position:'absolute',boxSizing:'content-box',touchAction:'none'});
+		this.thumbPaint=new ScrollbarThumbPaint(this.slider);
 		this.trough.append(this.slider);this.contents.append(this.trough);this.element.append(this.contents);
 		this.element.setAttribute('role','scrollbar');this.element.tabIndex=0;
 		const supplied=props.adjustment instanceof GtkAdjustment?props.adjustment:undefined;
@@ -72,6 +75,7 @@ export class GtkScrollbar extends GtkWidget {
 				default:return;
 			}event.preventDefault();
 		});
+		for(const event of ['pointerenter','pointerleave','pointerdown','pointerup','transitionend'])this.listen(event,()=>this.thumbPaint.schedule(),this.slider);
 		this.layout();
 	}
 	private get vertical():boolean{return this.getProperty('orientation')==='vertical';}
@@ -106,7 +110,10 @@ export class GtkScrollbar extends GtkWidget {
 		this.slider.style[axis]=px(allocation.size-main.edge);this.slider.style[cross]=px(Math.min(availCross,other.minimum)-other.edge);
 		this.slider.style[vertical?'top':'left']=px(padding(vertical?'top':'left')+allocation.position);
 		this.slider.style[vertical?'left':'top']=px(padding(vertical?'left':'top')+Math.floor((availCross-other.minimum)/2));
+		this.thumbPaint.schedule();
 	}
+	override getPreferredWidth(){this.layout();return super.getPreferredWidth();}
+	override getPreferredHeight(){this.layout();return super.getPreferredHeight();}
 	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(!this.slider)return;if(name==='adjustment'&&value instanceof GtkAdjustment)this.setAdjustment(value);else if(name==='orientation'||name.endsWith('-request'))this.layout();}
-	override dispose():void{this.observer.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);this.unbind();super.dispose();}
+	override dispose():void{this.thumbPaint.dispose();this.observer.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);this.unbind();super.dispose();}
 }

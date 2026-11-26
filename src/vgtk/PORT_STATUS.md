@@ -223,6 +223,8 @@ real-session exact-pixel passes.
 - `1cf6954b`: explicit first-map GtkWindow resize/default sizes override descriptor per axis, then minimum clamp; smoke covers 813x483 and percentage host allocation. Terminal owner must recapture registered app.
 - `d001b285`: shared client-coordinate geometry hints (base/min/increments) validated and forwarded by NativeWindowHints and GtkWindow.setGeometryHints. Initial and mapped requests; explicit clear. WM setter/field names pending xfwm owner confirmation; no vgtk-side constraint emulation.
 - Strict CJS/ESM/platform TypeScript passed; 122/122 unit including real frozen wallpaper and icons; 278/278 isolated browser smoke in both Chromium and Firefox. Logs `.parity/caret-fixture/`. Taskmanager settings-icon run B and WM integration remain external gates. No app source edits or push.
+- Panel label and terminal scrollbar: generic GtkButton child allocation floors half-pixel placement, both panel titles y4.5 to y4 in C1/C2/F1/F2 isolated guest-Pango fixture; text RGBA still non-exact (Applications C1 430/1760, C2 1050/7040, F1 433/1760, F2 1050/7040; action C1 683/1920, C2 2006/7680, F1 638/1920, F2 2006/7680). No title-specific offsets. GtkScrollbar synchronous GTK requisition 15px with Adwaita right class, Cairo solid padding-box rounded thumb: unoccluded frozen terminal scrollbar x798 y25 w15 h447 exact C1/F1 0/6705, C2/F2 0/26820. The terminal resize grip overlaps y472 onward and is not part of the standalone scrollbar comparison. Explicit live adjustment and grip are terminal-owner integration. 122/122 units, 281/281 browser smoke on final implementation; evidence `.parity/panel-label-fixture/`.
+
 
 ## Verified results and blockers
 
