@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Native logout dialog isolated smoke</title>
+<div id="root"></div>
+<script>
+window.addEventListener('error', event => fetch('/result', {method: 'POST', body: JSON.stringify({checks: [], error: event.message || 'module load failure', dpr: devicePixelRatio})}), true);
+window.addEventListener('unhandledrejection', event => fetch('/result', {method: 'POST', body: JSON.stringify({checks: [], error: String(event.reason), dpr: devicePixelRatio})}));
+</script>
+<script type="module">
+import { createView } from '/compiled/xfce/session/xfsm-logout-dialog.view.js';
+const checks = [];
+const assert = (ok, label) => { if (!ok) throw Error(label); checks.push(label); };
+const events = [];
+const root = document.getElementById('root');
+const model = { title: 'Log out user', focus: 'restart', rows: [[
+	{ action: 'logout', label: '_Log Out', enabled: true },
+	{ action: 'restart', label: '_Restart', enabled: true },
+	{ action: 'shutdown', label: 'Shut _Down', enabled: false },
+]] };
+const report = error => fetch('/result', { method: 'POST', body: JSON.stringify({ checks, error, dpr: devicePixelRatio }) });
+try {
+	const view = createView({ id: 'session', root, send: (type, payload) => events.push({type, payload}), requestClose() {} });
+	assert(events.at(-1).type === 'ready', 'view ready');
+	view.receive({type: 'model', payload: model});
+	let dialog = root.querySelector('.g-dialog');
+	const buttons = () => [...dialog.querySelectorAll('button')];
+	const choice = text => buttons().find(button => button.textContent === text);
+	assert(dialog.getAttribute('aria-modal') === 'true', 'modal GtkDialog');
+	assert(dialog.textContent.includes('Log out user'), 'upstream title');
+	assert(choice('Shut Down').disabled, 'unavailable action disabled');
+	assert(document.activeElement === choice('Restart'), 'configured initial focus');
+	assert(buttons().length === 4, 'three actions and Cancel');
+	assert(!dialog.textContent.includes('An error occurred'), 'inactive error mode is not mounted');
+	const first = buttons()[0], last = buttons().at(-1);
+	last.focus();
+	last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+	assert(document.activeElement === first, 'modal Tab wrap');
+	first.focus();
+	first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+	assert(document.activeElement === last, 'modal Shift-Tab wrap');
+	last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+	assert(events.at(-1).type === 'cancel', 'Escape is cancel');
+	choice('Restart').click();
+	assert(events.at(-1).type === 'choose' && events.at(-1).payload === 'restart', 'restart response');
+	view.receive({type: 'busy'});
+	const count = events.length;
+	choice('Log Out').click();
+	assert(events.length === count, 'busy actions disabled');
+	view.receive({type: 'error', payload: 'Failed to grab the keyboard for logout window'});
+	assert(!dialog.textContent.includes('An error occurred'), 'runtime warning does not change dialog mode');
+	assert(choice('Log Out') && choice('Cancel'), 'diagnostic preserves logout content');
+	view.receive({type: 'logout-error-mode'});
+	assert(dialog.textContent.includes('An error occurred'), 'explicit error mode mounts');
+	assert(!choice('Log Out') && choice('Cancel').hidden, 'inactive choices and cancel excluded');
+	view.receive({type: 'close'});
+	assert(dialog.hidden, 'close hides dialog');
+	view.receive({type: 'model', payload: model});
+	dialog = root.querySelector('.g-dialog');
+	assert(!dialog.hidden && document.activeElement === choice('Restart'), 'persistent session view reopens');
+	view.receive({type:'chooser-model',payload:{mode:'choose',rows:[{name:'Saved',atime:1,preview:''}],selected:'Saved'}});
+	await Promise.resolve();
+	dialog=root.querySelector('.g-dialog');
+	assert(dialog.textContent.includes('Session Manager'),'chooser init title');
+	assert(dialog.querySelector('.g-treeview').style.minHeight==='150px','chooser tree size request');
+	assert(dialog.querySelector('.xfsm-chooser-actions').textContent==='Log OutStart','chooser edge action order');
+	assert(dialog.style.cursor==='default','chooser realized left pointer');
+	assert(document.activeElement===choice('Start'),'chooser default response focus');
+	choice('Start').click();
+	assert(events.at(-1).type==='chooser-load'&&events.at(-1).payload==='Saved','chooser start selection');
+	dialog.querySelector('.g-treeview tbody tr').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+	assert(events.at(-1).type==='chooser-load'&&events.at(-1).payload==='Saved','chooser row-activated response');
+	dialog.focus();
+	dialog.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+	assert(events.at(-1).type==='chooser-load','chooser default response');
+	dialog.querySelector('[aria-label="Create a new session."]').click();
+	assert(events.at(-1).type==='chooser-new','chooser new button');
+	choice('Log Out').click();
+	assert(events.at(-1).type==='chooser-cancel','chooser logout button');
+	view.receive({type:'chooser-model',payload:{mode:'new',rows:[]}});
+	dialog=root.querySelector('.g-dialog');
+	assert(dialog.textContent.includes('Name for the new session'),'chooser new name mode');
+	const entry=dialog.querySelector('input');
+	entry.value='New session';entry.dispatchEvent(new Event('input',{bubbles:true}));
+	choice('OK').click();
+	assert(events.at(-1).type==='chooser-name'&&events.at(-1).payload==='New session','chooser new name response');
+	view.dispose();
+	assert(!root.querySelector('.g-dialog'), 'disposal removes dialog');
+	await report();
+} catch (error) { await report(String(error.stack ?? error)); }
+</script>
