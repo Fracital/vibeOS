@@ -4,6 +4,7 @@ import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkCellRendererToggle } from './cellRendererToggle';
 import { pangoMarkup } from './label';
+import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
 import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
 
 export class GtkTreeViewColumn extends GObject {
@@ -26,6 +27,10 @@ export class GtkTreeView extends GtkWidget {
 	private queued = false;
 	private dead = false;
 	private dragged?: GtkTreeViewColumn;
+	private cursor?:TreeIter;
+	private focusColumn?:GtkTreeViewColumn;
+	private pendingScroll?:{iter?:TreeIter;column?:GtkTreeViewColumn;align:boolean;row:number;col:number};
+	private readonly scrollObserver:ResizeObserver;
 	private editor?: {iter:TreeIter;column:GtkTreeViewColumn;input:HTMLInputElement;finish:(commit:boolean)=>void};
 
 	constructor(properties: WidgetProperties = {}) {
@@ -40,15 +45,17 @@ export class GtkTreeView extends GtkWidget {
 		this.element.setAttribute('role', 'treegrid');
 		this.element.classList.add('view');
 		this.head.classList.add('g-header');
+		this.scrollObserver=new ResizeObserver(()=>this.flushScroll());
+		this.scrollObserver.observe(this.element);
 		this.setModel(this.getProperty<GtkTreeStore | undefined>('model'));
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
 			if (this.editor) return;
 			const rows = [...this.rowNodes.keys()].filter(iter => !this.separator?.(this.model!, iter));
-			const current = rows.findIndex(iter => this.selected.has(iter));
+			const current = rows.findIndex(iter => iter===this.cursor);
 			if (key.key === 'ArrowDown' || key.key === 'ArrowUp') {
 				const next = rows[Math.max(0, Math.min(rows.length - 1, current + (key.key === 'ArrowDown' ? 1 : -1)))];
-				if (next && this.model) this.selectPath(this.model.getPath(next));
+				if (next && this.model) this.setCursor(this.model.getPath(next),this.focusColumn);
 				key.preventDefault();
 			} else if (key.key === 'F2' && current >= 0 && this.model) {
 				const column = this.columns.find(col => col.getProperty('editable') || col.getProperty('editableColumn') !== undefined);
@@ -63,6 +70,7 @@ export class GtkTreeView extends GtkWidget {
 		for (const id of this.modelSignals) this.model?.disconnect(id);
 		this.modelSignals = [];
 		this.model = model;
+		this.cursor=undefined;this.pendingScroll=undefined;
 		this.selected.clear();
 		this.expanded.clear();
 		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed', 'rows-reordered']) {
@@ -247,7 +255,8 @@ export class GtkTreeView extends GtkWidget {
 					cell.ondblclick = event => { if (this.startEditing(model.getPath(iter), column)) event.stopPropagation(); };
 				}
 				row.onclick = event => {
-					this.select(iter, event.ctrlKey || event.metaKey);
+					this.cursor=iter;this.select(iter, event.ctrlKey || event.metaKey);
+					this.emit('cursor-changed');
 					if (this.getProperty('activate-on-single-click') && event.detail <= 1)
 						this.emit('row-activated', model.getPath(iter), columns[0]);
 				};
@@ -258,6 +267,8 @@ export class GtkTreeView extends GtkWidget {
 		};
 		visit(undefined, 0);
 		this.updateSelection();
+		if(this.cursor&&!this.rowNodes.has(this.cursor)){this.cursor=undefined;this.emit('cursor-changed');}
+		this.flushScroll();
 		if (changed) this.emit('selection-changed');
 	}
 	startEditing(path: TreePath, column: GtkTreeViewColumn): boolean {
@@ -326,6 +337,45 @@ export class GtkTreeView extends GtkWidget {
 	getSelectedPaths(): TreePath[] {
 		return this.model ? [...this.selected].filter(iter => this.model!.has(iter)).map(iter => this.model!.getPath(iter)) : [];
 	}
+	// gtk_tree_view_get_visible_range: only rows intersecting the bin
+	// window (the column header is not part of its vertical page).
+	getVisibleRange():{start:TreePath;end:TreePath}|undefined {
+		const view=viewportRect(this.element,this.head);
+		if(!view||!this.model)return;
+		const visible=[...this.rowNodes].filter(([,node])=>{const rect=node.getBoundingClientRect();return rect.height>0&&rect.bottom>view.top&&rect.top<view.bottom;});
+		if(visible.length)return {start:this.model.getPath(visible[0][0]),end:this.model.getPath(visible[visible.length-1][0])};
+	}
+	setCursor(path:TreePath,column?:GtkTreeViewColumn,startEditing=false):void {
+		this.editor?.finish(false);
+		if(this.queued)this.render();
+		const iter=this.model?.getIter(path);
+		this.cursor=iter&&this.rowNodes.has(iter)&&!this.separator?.(this.model!,iter)?iter:undefined;
+		if(this.cursor){this.select(this.cursor,false);this.scrollToCell(path,undefined);}
+		this.emit('cursor-changed');
+		if(column&&this.columns.includes(column)&&column.getProperty('visible')){
+			this.focusColumn=column;
+			if(this.cursor&&startEditing)this.startEditing(path,column);
+		}
+	}
+	scrollToCell(path:TreePath|undefined,column?:GtkTreeViewColumn,useAlign=false,rowAlign=0,colAlign=0):void {
+		if(!this.model||(!path&&!column)||!validAlign(rowAlign,colAlign))return;
+		const iter=path?this.model.getIter(path):undefined;
+		if(path&&!iter)return;
+		if(column&&(!this.columns.includes(column)||!column.getProperty('visible')))return;
+		this.pendingScroll={iter,column,align:useAlign,row:rowAlign,col:colAlign};
+		if(!this.queued)this.flushScroll();
+	}
+	private flushScroll():void {
+		const request=this.pendingScroll,viewport=scrollViewport(this.element),view=viewportRect(this.element,this.head);
+		if(!request||!viewport||!view)return;
+		const row=request.iter?this.rowNodes.get(request.iter):undefined;
+		if(request.iter&&!row){if(!this.model?.has(request.iter))this.pendingScroll=undefined;return;}
+		const index=request.column?this.columns.filter(c=>c.getProperty('visible')).indexOf(request.column):-1;
+		const cell=index>=0?(row?.cells[index]??this.head.rows[0]?.cells[index]):undefined;
+		this.pendingScroll=undefined;
+		if(cell){const rect=cell.getBoundingClientRect();viewport.scrollLeft+=scrollDelta(rect.left,rect.right,view.left,view.right,request.align,request.col);}
+		if(row){const rect=row.getBoundingClientRect();viewport.scrollTop+=scrollDelta(rect.top,rect.bottom,view.top,view.bottom,request.align,request.row);}
+	}
 	getPathAtPos(x: number, y: number): TreePath | undefined {
 		const rect = this.element.getBoundingClientRect();
 		for (const [iter, row] of this.rowNodes) {
@@ -341,6 +391,7 @@ export class GtkTreeView extends GtkWidget {
 	collapseAll(): void { this.expanded.clear(); this.render(); }
 	override dispose(): void {
 		this.dead = true;
+		this.scrollObserver.disconnect();
 		this.editor?.finish(false);
 		for (const id of this.modelSignals) this.model?.disconnect(id);
 		for (const [column, id] of this.columnSignals) column.disconnect(id);

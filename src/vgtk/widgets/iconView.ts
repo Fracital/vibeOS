@@ -1,5 +1,6 @@
 // GTK gtk/gtkiconview.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // CSS grid replaces cell area layout; selection uses stable model iterators.
+import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
 import { pangoMarkup } from './label';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
@@ -11,12 +12,17 @@ export class GtkIconView extends GtkWidget {
 	private readonly nodes = new Map<TreeIter, HTMLElement>();
 	private queued = false;
 	private dead = false;
+	private cursor?:TreeIter;
+	private pendingScroll?:{iter:TreeIter;align:boolean;row:number;col:number};
+	private readonly scrollObserver:ResizeObserver;
 	constructor(properties: WidgetProperties = {}) {
-		super({ 'selection-mode': 'single', 'item-width': 96, 'item-orientation': 'vertical', columns: -1,
+		super({ 'selection-mode': 'single', 'item-width': 96, 'item-orientation': 'vertical', 'layout-mode':'rows', columns: -1,
 			'pixbuf-size': -1, 'item-padding': 6, margin: 6, 'tooltip-column': -1, 'single-click-activate': false, 'text-column': 0, 'markup-column': -1, 'pixbuf-column': -1, spacing: 0, 'row-spacing': 6, 'column-spacing': 6, ...properties }, 'iconview');
 		this.element.style.display = 'grid';
 		this.element.style.alignContent = 'start';
 		this.element.tabIndex = 0;
+		this.scrollObserver=new ResizeObserver(()=>{this.layoutColumns();this.flushScroll();});
+		this.scrollObserver.observe(this.element);
 		this.setModel(this.getProperty<GtkTreeStore>('model'));
 	}
 	setModel(model?: GtkTreeStore): void {
@@ -24,6 +30,7 @@ export class GtkIconView extends GtkWidget {
 		for (const id of this.signals) this.model?.disconnect(id);
 		this.signals = [];
 		this.model = model;
+		this.cursor=undefined;this.pendingScroll=undefined;
 		this.selected.clear();
 		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed', 'rows-reordered']) this.signals.push(model.connect(name, () => this.schedule()));
 		if (this.getProperty('model') !== model) super.setProperty('model', model);
@@ -43,6 +50,9 @@ export class GtkIconView extends GtkWidget {
 		const width = this.getProperty<number>('item-width');
 		const columns = this.getProperty<number>('columns');
 		const track = width > 0 ? 'minmax(0, ' + width + 'px)' : 'minmax(0, 1fr)';
+		this.element.style.gridAutoFlow='row';
+		this.element.style.gridTemplateRows='';
+		this.element.style.gridAutoColumns='';
 		this.element.style.gridTemplateColumns = 'repeat(' + (columns > 0 ? columns : 'auto-fill') + ', ' + track + ')';
 		this.element.style.padding = this.getProperty('margin') + 'px';
 		this.element.style.rowGap = this.getProperty('row-spacing') + 'px';
@@ -85,14 +95,63 @@ export class GtkIconView extends GtkWidget {
 			item.append(label);
 			const tooltip=this.getProperty<number>('tooltip-column');
 			if(tooltip>=0)item.title=String(model.get(iter,tooltip)??'');
-			item.onclick = event => {this.select(iter, event.ctrlKey || event.metaKey);if(this.getProperty('single-click-activate')&&event.detail<=1)this.emit('item-activated',model.getPath(iter));};
+			item.onclick = event => {this.cursor=iter;this.select(iter, event.ctrlKey || event.metaKey);if(this.getProperty('single-click-activate')&&event.detail<=1)this.emit('item-activated',model.getPath(iter));};
 			item.ondblclick = () => {if(!this.getProperty('single-click-activate'))this.emit('item-activated', model.getPath(iter));};
 			item.onkeydown = event => { if (event.key === 'Enter') this.emit('item-activated', model.getPath(iter)); };
 			this.nodes.set(iter, item);
 			this.element.append(item);
 		}
+		this.layoutColumns();
 		this.updateSelection();
+		this.flushScroll();
 		if (changed) this.emit('selection-changed');
+	}
+	// XfceIconView layout_cols: the tallest item fixes the row height;
+	// fill one column before advancing horizontally.
+	private layoutColumns():void {
+		if(this.getProperty('layout-mode')!=='columns'||!this.nodes.size)return;
+		const viewport=scrollViewport(this.element);
+		if(!viewport||!viewport.clientHeight)return;
+		const margin=Number(this.getProperty('margin')),gap=Number(this.getProperty('row-spacing'));
+		const height=Math.max(1,...[...this.nodes.values()].map(node=>Math.ceil(node.getBoundingClientRect().height)));
+		const rows=Math.max(1,Math.min(this.nodes.size,Math.floor((viewport.clientHeight-2*margin+gap)/(height+gap))));
+		const width=Number(this.getProperty('item-width'));
+		this.element.style.gridAutoFlow='column';
+		this.element.style.gridTemplateRows='repeat('+rows+', '+height+'px)';
+		this.element.style.gridTemplateColumns='';
+		this.element.style.gridAutoColumns=width>0?width+'px':'max-content';
+	}
+	getVisibleRange():{start:TreePath;end:TreePath}|undefined {
+		const view=viewportRect(this.element);
+		if(!view||!this.model)return;
+		const padding=Number(this.getProperty('item-padding'));
+		const visible=[...this.nodes].filter(([,node])=>{const r=node.getBoundingClientRect();return r.width>0&&r.height>0&&r.right-padding>=view.left&&r.bottom-padding>=view.top&&r.left+padding<=view.right&&r.top+padding<=view.bottom;});
+		if(visible.length)return {start:this.model.getPath(visible[0][0]),end:this.model.getPath(visible[visible.length-1][0])};
+	}
+	setCursor(path:TreePath,_cell?:undefined,_startEditing=false):void {
+		if(path.length!==1)return;
+		const iter=this.model?.getIter(path);
+		if(!iter)return;
+		this.cursor=iter;
+		this.scrollToPath(path);
+		// GTK's cursor item is independent of selection; this port has no
+		// editable icon renderer, so editing is not started.
+	}
+	scrollToPath(path:TreePath,useAlign=false,rowAlign=0,colAlign=0):void {
+		const iter=this.model?.getIter(path);
+		if(!iter||!validAlign(rowAlign,colAlign))return;
+		this.pendingScroll={iter,align:useAlign,row:rowAlign,col:colAlign};
+		if(!this.queued)this.flushScroll();
+	}
+	private flushScroll():void {
+		const request=this.pendingScroll,viewport=scrollViewport(this.element),view=viewportRect(this.element);
+		if(!request||!viewport||!view)return;
+		const node=this.nodes.get(request.iter);
+		if(!node){if(!this.model?.has(request.iter))this.pendingScroll=undefined;return;}
+		this.pendingScroll=undefined;
+		const r=node.getBoundingClientRect();
+		viewport.scrollLeft+=scrollDelta(r.left,r.right,view.left,view.right,request.align,request.col,true);
+		viewport.scrollTop+=scrollDelta(r.top,r.bottom,view.top,view.bottom,request.align,request.row,true);
 	}
 	private updateSelection(): void {
 		for (const [iter, item] of this.nodes) {
@@ -132,6 +191,7 @@ export class GtkIconView extends GtkWidget {
 	}
 	override dispose(): void {
 		this.dead = true;
+		this.scrollObserver.disconnect();
 		for (const id of this.signals) this.model?.disconnect(id);
 		super.dispose();
 	}
