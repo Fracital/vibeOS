@@ -5,7 +5,7 @@ import { statusbarLabels } from './process-statusbar.ts';
 
 test('manual graph renders upstream grid, memory and swap with dark theme inversion', () => {
 	const calls = [];
-	const cr = new Proxy({}, {
+	const context = () => new Proxy({}, {
 		get(target, name) {
 			return target[name] ?? ((...args) => calls.push([name, ...args]));
 		},
@@ -15,6 +15,13 @@ test('manual graph renders upstream grid, memory and swap with dark theme invers
 			return true;
 		},
 	});
+	const cr = context();
+	const graph = context();
+	const surface = { width: 0, height: 0, getContext: () => graph };
+	cr.canvas = { ownerDocument: { createElement: tag => {
+		assert.equal(tag, 'canvas');
+		return surface;
+	} } };
 	const monitor = new XtmProcessMonitor();
 	monitor.setType(1);
 	monitor.setStepSize(0.75);
@@ -27,6 +34,10 @@ test('manual graph renders upstream grid, memory and swap with dark theme invers
 	assert.ok(calls.some(c => c[0] === 'lineTo' && c[1] === 99 && c[2] === 21.75));
 	assert.ok(calls.some(c => c[0] === 'setLineDash' && c[1][0] === 1.5));
 	assert.equal(calls.filter(c => c[0] === 'fill').length, 2);
+	assert.deepEqual([surface.width, surface.height], [101,31]);
+	assert.ok(calls.some(c => c[0] === 'translate' && c[1] === 1 && c[2] === 1));
+	assert.ok(calls.some(c => c[0] === 'rect' && c[3] === 99 && c[4] === 29));
+	assert.ok(calls.some(c => c[0] === 'drawImage' && c[1] === surface && c[2] === -1 && c[3] === -1));
 	assert.equal(widgetIsDarkMode(0.1, 0.1, 0.1), true);
 	assert.equal(widgetIsDarkMode(1, 1, 1), false);
 });

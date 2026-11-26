@@ -4,6 +4,7 @@
 // GApplication/GTK main loop and X11 status icon are replaced by shell lifecycle.
 // The task manager's timer, proc I/O and xfconf remain entirely in the shell worker.
 
+import type { IconResult, WindowList } from '../../vgtk/platform/types';
 import type { WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 import { TaskManagerLinux } from './task-manager-linux.ts';
 import { XtmTaskManager, getUidName, taskSignals, type TaskSignal, type SystemInfo, type TaskRow } from './task-manager.ts';
@@ -52,11 +53,28 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 	let ready = false;
 	let currentRows: TaskRow[] = [];
 	let settingsIconUrl: string | undefined;
+	let identifyIconUrl: string | undefined;
+	let filterClearIcons: (IconResult | undefined)[] = [];
+	let iconGeneration = 0;
+	let pendingPick: AbortController | undefined;
+	// The agreed service is process-scoped by the shared native adapter.
+	// Older adapters cannot pick; do not guess a PID from window names.
+	const windows = context.services.windows as (WindowList & { pickWindow?(signal?: AbortSignal): Promise<number> }) | undefined;
 	let iconUnsubscribe: (() => void) | undefined;
 	const loadIcon = async () => {
 		try {
-			const icon = await icons.lookup('preferences-system-symbolic', 16, 1, { symbolic: true });
-			if (!disposed) { settingsIconUrl = icon?.url; if (ready) publish(); }
+			const generation = ++iconGeneration;
+			const [icon, identify, clear1, clear2] = await Promise.all([
+				icons.lookup('preferences-system-symbolic', 16, 1, { symbolic: true }),
+				icons.lookup('xc_crosshair-symbolic', 16, 1, { symbolic: true }),
+				icons.lookup('edit-clear', 16, 1),
+				icons.lookup('edit-clear', 16, 2),
+			]);
+			if (!disposed && generation === iconGeneration) {
+				settingsIconUrl = icon?.url; identifyIconUrl = identify?.url;
+				filterClearIcons = [clear1, clear2];
+				if (ready) publish();
+			}
 		} catch (error) {
 			reportError(error);
 		}
@@ -75,7 +93,7 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 			settings: { ...snapshot },
 			ownerUid,
 			info: systemInfo ? { ...systemInfo } : null,
-			sampleSequence, settingsIconUrl,
+			sampleSequence, settingsIconUrl, identifyIconUrl, filterClearIcons,
 			rows: currentRows.map(row => ({ ...row })),
 			// Stable IDs describe hierarchy without duplicating entire process rows.
 			tree: snapshot['process-tree'] ? createProcessTree(currentRows).map(serializeNode) : null,
@@ -123,6 +141,24 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 	manager.settingChanged(settings.getProperty('more-precision'), settings.getProperty('full-command-line'));
 	await collectData();
 
+	// Keep the worker message queue responsive while the WM awaits a click.
+	async function identifyWindow(): Promise<void> {
+		if (disposed || pendingPick) return;
+		const controller = new AbortController();
+		pendingPick = controller;
+		try {
+			const pid = windows?.pickWindow ? await windows.pickWindow(controller.signal) : -52;
+			if (disposed || controller.signal.aborted) return;
+			context.send('pick-result', pid);
+		} catch (error) {
+			if (!disposed && !controller.signal.aborted) {
+				context.send('pick-error', String(error));
+			}
+		} finally {
+			if (pendingPick === controller) pendingPick = undefined;
+		}
+	}
+
 	return {
 		async receive(message: ProgramMessage): Promise<void> {
 			if (disposed) return;
@@ -147,11 +183,21 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 						const signal = payload.signal as TaskSignal;
 						if ((signal === 'kill' || (signal === 'terminate' && settings.getProperty('prompt-terminate-task'))) &&
 							payload.confirmed !== true) return;
-						await processes.signal(row.pid, taskSignals[signal]);
+						try { await processes.signal(row.pid, taskSignals[signal]); }
+						catch (error) {
+							if (!disposed) context.send('operation-error', { kind: 'signal', pid: row.pid, error: String(error) });
+						}
 					} else if (message.type === 'priority' && typeof payload.priority === 'number') {
 						const nice = priorityValues[payload.priority];
-						if (nice !== undefined) await processes.setPriority(row.pid, nice);
+						if (nice !== undefined) {
+							try { await processes.setPriority(row.pid, nice); }
+							catch (error) {
+								if (!disposed) context.send('operation-error', { kind: 'priority', pid: row.pid, error: String(error) });
+							}
+						}
 					}
+				} else if (message.type === 'identify-window') {
+					void identifyWindow();
 				} else if (message.type === 'help') {
 					await context.services.launcher.openUri('https://docs.xfce.org/apps/xfce4-taskmanager/start');
 				} else if (message.type === 'refresh') {
@@ -163,6 +209,7 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 		},
 		dispose(): void {
 			disposed = true;
+			pendingPick?.abort();
 			if (timer !== undefined) clearTimeout(timer);
 			settings.dispose();
 			iconUnsubscribe?.();

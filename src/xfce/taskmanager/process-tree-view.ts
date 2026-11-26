@@ -67,6 +67,23 @@ export function sortRows(rows: readonly TaskRow[], settings: Settings): TaskRow[
 	});
 }
 
+// treeview_key_pressed and xtm_process_window_key_pressed use the
+// GTK default accelerator modifier mask (Shift, Ctrl, Alt, Super).
+export type ProcessKeyAction = 'clear-filter' | 'focus-filter' | 'close' |
+	'copy' | 'menu' | 'terminate' | 'kill';
+export function processKeyAction(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey'>,
+	filterFocused: boolean, showFilter: boolean, rowSelected: boolean): ProcessKeyAction | undefined {
+	const key = event.key.toLowerCase();
+	if (rowSelected) {
+		if (key === 'contextmenu') return 'menu';
+		if (key === 'delete') return event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey ? 'kill' : 'terminate';
+		if (key === 'c' && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) return 'copy';
+	}
+	if (key === 'escape') return filterFocused && showFilter ? 'clear-filter' : 'close';
+	if (event.ctrlKey && key === 'q') return 'close';
+	if (event.ctrlKey && key === 'f') return 'focus-filter';
+}
+
 // The display renderer alone consumes this suffix. The plain command remains
 // the model's filter/sort key; raw cmdline and PID remain action operands.
 export function runtimeSuffix(runtime: ProcessRuntime | null | undefined): string {

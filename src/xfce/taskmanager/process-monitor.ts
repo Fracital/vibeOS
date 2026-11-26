@@ -13,6 +13,7 @@ export class XtmProcessMonitor {
 	private history: number[] = [];
 	private historySwap: number[] = [];
 	private darkMode = false;
+	private surface?: HTMLCanvasElement;
 
 	onNotifyThemeName(darkMode: boolean): void {
 		this.darkMode = darkMode;
@@ -84,11 +85,29 @@ export class XtmProcessMonitor {
 		}
 		cr.setLineDash([]);
 
-		// The upstream intermediate image surface is one pixel smaller.
-		cr.beginPath();
-		cr.rect(0, 0, width - 1, height - 1);
-		cr.clip();
-		this.graphSurfaceCreate(cr, width - 1, height - 1);
+		// cairo_image_surface_create uses logical pixels, independent of
+		// the destination scale. Paint the graph there before compositing.
+		// A transparent one-pixel gutter preserves CAIRO_EXTEND_NONE when
+		// the source is sampled between pixels on a HiDPI destination.
+		const surface = this.surface ??= cr.canvas.ownerDocument.createElement('canvas');
+		const sw = width - 1, sh = height - 1;
+		if (surface.width !== sw + 2) surface.width = sw + 2;
+		if (surface.height !== sh + 2) surface.height = sh + 2;
+		const graph = surface.getContext('2d');
+		if (graph) {
+			graph.setTransform(1, 0, 0, 1, 0, 0);
+			graph.clearRect(0, 0, surface.width, surface.height);
+			graph.save();
+			graph.translate(1, 1);
+			graph.beginPath();
+			graph.rect(0, 0, sw, sh);
+			graph.clip();
+			this.graphSurfaceCreate(graph, sw, sh);
+			graph.restore();
+			cr.imageSmoothingEnabled = true;
+			cr.imageSmoothingQuality = 'low';
+			cr.drawImage(surface, -1, -1);
+		}
 		cr.restore();
 	}
 

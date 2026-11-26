@@ -15,6 +15,8 @@ test('shell worker collects virtual processes and validates signal intents', asy
 	]);
 	const sent = [];
 	const signals = [];
+	const picks = [];
+	const lookups = [];
 	let disconnected = false;
 	const channel = {
 		async prefetch() {},
@@ -37,7 +39,16 @@ test('shell worker collects virtual processes and validates signal intents', asy
 				async readDir() { return ['11']; },
 			},
 			xfconf: { channel: () => channel },
-			icons: { async lookup() {}, subscribe() { return () => {}; } },
+			windows: { pickWindow(signal) {
+				return new Promise(resolve => {
+					picks.push({ signal, resolve });
+					signal.addEventListener('abort', () => resolve(0), { once: true });
+				});
+			} },
+			icons: { async lookup(name, size, scale) {
+				lookups.push([name,size,scale]);
+				return {path:'/icons/'+name+'.png',url:'blob:'+name+'-'+scale,size,scale,symbolic:false};
+			}, subscribe() { return () => {}; } },
 			processes: {
 				async signal(...args) { signals.push(args); },
 				async setPriority() { throw Error('unsupported'); },
@@ -47,11 +58,27 @@ test('shell worker collects virtual processes and validates signal intents', asy
 	try {
 		const snapshot = sent.at(-1).payload;
 		assert.equal(snapshot.info.cpu, 10);
+		assert.deepEqual(lookups.filter(([name])=>name==='edit-clear'),[['edit-clear',16,1],['edit-clear',16,2]]);
+		assert.deepEqual(snapshot.filterClearIcons.map(icon=>icon.url),['blob:edit-clear-1','blob:edit-clear-2']);
 		assert.equal(snapshot.ownerUid, 1000);
 		assert.equal(snapshot.rows[0].runtime, 'js');
 		assert.equal(snapshot.rows[0].uidName, 'user');
 		assert.equal(snapshot.rows[0].rss, 65536);
 		const id = snapshot.rows[0].id;
+		await worker.receive({ type: 'identify-window' });
+		await worker.receive({ type: 'identify-window' });
+		assert.equal(picks.length, 1, 'do not overlap picks');
+		picks[0].resolve(11);
+		await Promise.resolve();
+		assert.deepEqual(sent.at(-1), { type: 'pick-result', payload: 11 });
+		await worker.receive({ type: 'identify-window' });
+		picks[1].resolve(-10);
+		await Promise.resolve();
+		assert.deepEqual(sent.at(-1), { type: 'pick-result', payload: -10 });
+		await worker.receive({ type: 'identify-window' });
+		picks[2].resolve(0);
+		await Promise.resolve();
+		assert.deepEqual(sent.at(-1), { type: 'pick-result', payload: 0 });
 		await worker.receive({ type: 'signal', payload: { id, signal: 'kill' } });
 		assert.deepEqual(signals, []);
 		await worker.receive({ type: 'signal', payload: { id, signal: 'kill', confirmed: true } });
@@ -59,13 +86,16 @@ test('shell worker collects virtual processes and validates signal intents', asy
 		await worker.receive({ type: 'signal', payload: { id: 999, signal: 'stop' } });
 		assert.equal(signals.length, 1);
 		await worker.receive({ type: 'priority', payload: { id, priority: 0 } });
-		assert.equal(sent.at(-1).type, 'error');
+		assert.deepEqual(sent.at(-1), { type: 'operation-error', payload: { kind: 'priority', pid: 11, error: 'Error: unsupported' } });
 		await worker.receive({ type: 'filter', payload: 'nomatch' });
 		assert.deepEqual(sent.at(-1).payload.rows, []);
+		await worker.receive({ type: 'identify-window' });
+		assert.equal(picks[3].signal.aborted, false);
 	} finally {
 		worker.dispose();
 	}
 	assert.equal(disconnected, true);
+	assert.equal(picks[3].signal.aborted, true);
 });
 
 test('worker rejects disk-only filesystem adapters without virtual proc', async () => {

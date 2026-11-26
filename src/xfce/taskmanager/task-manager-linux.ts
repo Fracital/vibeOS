@@ -47,7 +47,7 @@ export interface CpuUsage {
 
 const decoder = new TextDecoder();
 
-// Proposed /proc status ABI in the runtime-label handoff; unknown or older
+// Confirmed /proc status ABI (native-ports.md, Process runtime ABI); unknown or older
 // kernels have no suffix, rather than guessing from a process name.
 export function readProcessRuntime(status: string): ProcessRuntime | null {
 	let runtime: ProcessRuntime | null = null;

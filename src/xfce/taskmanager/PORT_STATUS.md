@@ -1,0 +1,386 @@
+# Task manager port status
+
+Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
+
+Status of every C function in source order. Implemented means an identified JS counterpart exists; it does not assert line-by-line or exact visual equivalence. Until individually audited, implemented counterparts remain NOT DONE for the release gate. Non-Linux backends are not compiled by the pinned wasm target.
+
+Parity is NOT DONE. Real-session main-window captures completed against frozen ref-aefc3ef (native base 0a2a5de8c9da0b53). All exact gates failed. No native default takeover.
+
+Private integration only: 01e5b8e (kernel Worker) and claude/vgtk-hooks at 21582d9, merge 3360c2b. 59cc191 bridges real ProcFs read/list/stat and acknowledged kill RPC; 5b3f1c1 verifies them against the actual kernel Worker. STOP/CONT and nice priority remain unsupported by the kernel; native process identity is absent from ProcFs. No synthetic accounting or host PID substitution.
+
+### Exact RGBA main-window results
+
+Both candidate sites used the frozen reference's wasm binaries and real session data, with native-taskmanager=1 and kernel=worker. Each comparison is an unscaled client crop at the selected DPR, not a fixture. All dimensions match (400x600 CSS pixels). Dynamic process data is not masked, so the missing native PID and real live samples contribute to the measured difference.
+
+| Engine | DPR | Pixels | Baseline 2a07d42599336d0e | Allocation fix 60950f0dd5e836fb |
+|---|---:|---:|---:|---:|
+| Chromium | 1 | 240000 | 196669 | 191832 |
+| Chromium | 2 | 960000 | 780665 | 758637 |
+| Firefox | 1 | 240000 | 197021 | 191108 |
+| Firefox | 2 | 960000 | 781141 | 755553 |
+
+Baseline and revised PNGs, viewport captures, JSON provenance and exact diff images: .parity/taskmanager-pixels and .parity/taskmanager-pixels-layout, respectively. The revised site includes a5a2521 (client allocation, transient mounting); 65fbdd0 (keyboard shortcuts and signal/priority error wording) is source-tested but not included in those captures.
+
+Concrete residuals: native 8 processes vs reference 9 (including wasm taskmanager); 1.0 GiB vs 1.3 GiB guest accounting. Native WM starts at (0,27), reference centers. Native toolbar 41px vs GTK 45px, missing search icons; native header 43px vs GTK 25px, wrapped cells vs single-line ellipsized GTK rows, theme backgrounds and header sort icon differ. Request shared GTK allocation/rendering and kernel process identity rather than hard-coded screenshot dimensions. Full smoke gates remain incomplete.
+
+### Chromium 1x secondary-surface triage
+
+First reference captured real context menu (250x145) and kill confirmation (447x112). Candidate menu is 147x135 rounded raster bounds, with 20728/36250 differing pixels; confirmation content is 500x92 within a 500x438 outer frame, vs reference 447x142 outer frame. The confirmation content crop is not the full native client (blank host client below the dialog); do not count it as a complete exact comparison. Both attempts opened the candidate settings dialog (500x377 widget in 500x438 outer frame) and all candidate actions completed, including explicit No in attempt 2. Reference settings discovery timed out twice. First reference Escape also closed the parent; second attempt therefore did settings first and explicit No, but failed reference settings and subsequent menu discovery. No kill was confirmed. Evidence: .parity/taskmanager-secondary and .parity/taskmanager-secondary-r2. Harness now records actual managed client and widget rect separately and focuses the main title before settings; these last harness changes are syntax checked, not browser rerun. Settings and remaining secondary exact gates are NOT DONE. Shared natural-size transient and message dialog/button order/packing, GtkAccelLabel and focus semantics remain blockers.
+
+## Runtime labels (vida, 2026-11-25)
+
+The kernel owner confirmed the field in native-ports.md: /proc/PID/status contains VibeosRuntime followed by a tab and js or wasm. The patched C reader stores a display-only suffix, separate from the plain command/comm/PID, and a trailing non-expanding GtkCellRendererText preserves the suffix when the command is ellipsized. The JS port reads the same status line and appends it only in rowValues; unknown/missing metadata remains unlabeled. No ps/pgrep or process identity changes in this port. The JS suffix-cell API for narrow allocations is requested from port-vgtk.
+
+Owned branch commits: 1f8f9df independent Meson archive link fix, bf45721 wasm patch, a39d519 JS reader/renderer, cac3e75 actual patched C reader fixture, f468ecb native fixture browser smoke. App-only taskmanager-wasm --link passed (17758369 bytes); real session app-only relink --stage=3 --only=xfce4-taskmanager passed (13565898 bytes). Actual patched C reader compiled against the private source; checks cover both labels, unknown/missing field, same PID runtime switch, plain name/cmdline. JS tests 13/13 on owned branch, 15/15 on integrated branch. Isolated real vgtk view smoke: 23 checks per Chromium/Firefox 1x/2x. All fixture evidence, not live kernel runtime labels.
+
+Real frozen comparison on c157257138073503 (integration 7bbe2c8, vgtk f291b1a and 48bf5ab) uses unchanged ref-aefc3ef, live process data, no fixture labels:
+
+| Engine | DPR | Pixels | Differing pixels |
+|---|---:|---:|---:|
+| Chromium | 1 | 240000 | 191819 |
+| Chromium | 2 | 960000 | 758788 |
+| Firefox | 1 | 240000 | 67745 |
+| Firefox | 2 | 960000 | 240290 |
+
+All client geometries match, exact FAIL 0/4. .parity/taskmanager-pixels-runtime-baseline retains raw captures/diffs/provenance. New real relinked wasm launch passed Chromium 1x and headed Firefox 1x on the private site (native-taskmanager=0, kernel=worker); no kernel metadata injected. Captures .parity/taskmanager-pixels-patched-wasm. These are compatibility checks, not labelled screenshots.
+
+Historical pre-integration blocker (resolved by the 2026-11-26 integration below): native-port-plan must land actual runtime/status metadata and page-process registration in 0e; The generic native controller register/unregister RPC and ctx.pid landed in vgtk 8931eb7 (private merge 14289a5). The task manager reads /proc/<registered-pid>/status for its owner UID (owned ff78c06, integrated 394aa58), without assuming the shell worker identity. The unit fixture supplies a different /proc/self UID and verifies the registered process runtime and filter. Kernel registration and metadata remain missing on 01e5b8e; the new vgtk registration cannot launch against that kernel. The trailing-cell renderer remains requested from port-vgtk. No synthetic self row. The labelled-variant real-session harness requires actual own and panel proc metadata, records every live process's runtime and checks the native self label. Variant captures are separate from ref-aefc3ef, not a replacement for the exact frozen comparison. Since self runtime intentionally differs, do not mask it to claim exact parity.
+
+## Runtime integration and settings trace (2026-11-26)
+
+Private merges 8abdc2b, cb6b87e, b183521 contain kernel 67873d6, vgtk 1af687d (trailing cell 42a1f56), D-Bus 006264d, with conflicts in the shared kernel/staging files resolved from port-xfdesktop's tested 05eaee6; Dusk restaged with tooling/stage-dusk.mjs. Task column now uses separate suffixColumn and ellipsized primary text, single-line cells (integration 1647b36, owned be9965c). Private site 322acf939e36039d produced 8/8 real main captures, 9 real records per session, every record explicitly JS or WASM. The actual taskmanager PID 20 is JS in native and WASM in wasm; no synthetic row. Native self row textContent verified at both scales/browsers. Linux comm truncates to 15 characters; full executable is read from cmdline. The labelled pair comparison is NOT the frozen release reference.
+
+| Browser | DPR | Frozen ref differing | Labelled pair differing | Total |
+|---|---:|---:|---:|---:|
+| Chromium | 1 | 191817 | 191801 | 240000 |
+| Chromium | 2 | 758748 | 758667 | 960000 |
+| Firefox | 1 | 138137 | 138736 | 240000 |
+| Firefox | 2 | 526170 | 527813 | 960000 |
+
+All geometries equal; exact 0/4 in both comparisons. No masking or normalization. Evidence .parity/taskmanager-pixels-labelled and .parity/taskmanager-pixels-live-frozen. At the upstream default 400px client, the suffix is visible but the primary task name is heavily ellipsized; shared column requisition still needs work. Do not claim complete visual parity.
+
+Settings: native dialog opened all four browser/scale cells. Real wasm toolbar click in focused Firefox at 1x/2x failed to open dialog. Actual generated GResource extracted and settings-dialog.ui byte-compared against upstream, identical. Diagnostic build site a28839be1f63ff32 (private temporary C instrumentation, restored afterwards) proved identical failure in Chromium and headed Firefox 1x: settings button sensitive=1; GDK event 10,4,7; clicked emitted; gtk_builder_add_from_resource returns 0 with .:48:1 Invalid object type 'XfceTitledDialog'; dialog null; gtk_dialog_run returns -1. This is a missing static type registration, not pointer routing, absent resource or nested event-loop failure. Evidence .parity/taskmanager-settings-diagnostic/*.json. Patch explicitly ensures XFCE_TYPE_TITLED_DIALOG before builder loading, checks result/GError, retains original modal loop. Rebuilt with 840 self symbols (was 839), xfce_titled_dialog_get_type now present. Fixed site 5bfd67a1510a8987: real wasm dialog opens, saves legend=false, restores legend, saves refresh-rate=1000, closes without closing parent, PASS Chromium and headed Firefox at both DPR 1 and 2. Chromium 1 initial optional dropdown restore timed out; clean-profile rerun without unnecessary restore passed. Evidence .parity/taskmanager-settings-actions and .parity/taskmanager-settings-actions-rerun. Settings fix 73f5c29; no nested-loop replacement.
+
+Native settings change/close and extended proc checks PASS Chromium and headed Firefox 1x. Firefox's first popup-driven refresh selection failed to persist; trusted Tab from the preceding checkbox, then ArrowDown on the focused closed select, passed on rerun. Both browsers saved legend=false, restored legend, saved refresh-rate=1000 and closed with parent intact. Both launched real xfce4-terminal (WASM), settings HTML app (JS), and dsh (JS), observed actual kernel PIDs, and confirmed ps -o pid,args contains plain names and pgrep xfce4-panel returns its actual PID 5. Evidence .parity/taskmanager-native-settings and .parity/taskmanager-native-settings-rerun. No script-injected selection or metadata. Integrated Node tests 15/15 and DOM TypeScript check passed.
+
+Window picker: agreed surface result and requested PID host bridge in taskmanager-toolbar.md; native-port-plan must name actual wasm entry point and JS host RPC. GTK tree cursor/scroll-to-cell methods requested in vgtk-api-requests.md. No fake picker or fabricated process ID.
+
+## app-manager.c
+
+JS: not implemented; Wnck application mapping excluded by Broadway configuration
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `xtm_app_manager_class_init` | NOT DONE | No audited counterpart |
+| `xtm_app_manager_init` | NOT DONE | No audited counterpart |
+| `xtm_app_manager_finalize` | NOT DONE | No audited counterpart |
+| `app_get_pid` | NOT DONE | No audited counterpart |
+| `app_pid_compare_fn` | NOT DONE | No audited counterpart |
+| `apps_add_application` | NOT DONE | No audited counterpart |
+| `apps_remove_application` | NOT DONE | No audited counterpart |
+| `apps_lookup_pid` | NOT DONE | No audited counterpart |
+| `apps_lookup_app` | NOT DONE | No audited counterpart |
+| `application_opened` | NOT DONE | No audited counterpart |
+| `application_closed` | NOT DONE | No audited counterpart |
+| `scale_factor_changed` | NOT DONE | No audited counterpart |
+| `xtm_app_manager_new` | NOT DONE | No audited counterpart |
+| `xtm_app_manager_get_app_from_pid` | NOT DONE | No audited counterpart |
+
+## main.c
+
+JS: taskmanager.worker.ts / port.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `status_icon_activated` | NOT DONE | No audited counterpart |
+| `status_icon_popup_menu` | NOT DONE | No audited counterpart |
+| `create_status_icon` | NOT DONE | No audited counterpart |
+| `status_icon_get_visible` | NOT DONE | No audited counterpart |
+| `show_hide_status_icon` | NOT DONE | No audited counterpart |
+| `destroy_window` | NOT DONE | Implemented: dispose |
+| `delete_window` | NOT DONE | Implemented: beforeClose / dispose |
+| `collect_data` | NOT DONE | Implemented: collectData |
+| `init_timeout_cb` | NOT DONE | Implemented: schedule / collectData |
+| `init_timeout` | NOT DONE | Implemented: schedule |
+| `refresh_rate_changed` | NOT DONE | Implemented: settings callback |
+| `main` | NOT DONE | Implemented: NativePortDescriptor.start (standalone / hidden incomplete) |
+
+## process-monitor.c
+
+JS: process-monitor.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `xtm_process_monitor_class_init` | NOT DONE | No audited counterpart |
+| `xtm_process_monitor_on_notify_theme_name` | NOT DONE | Implemented: onNotifyThemeName |
+| `xtm_process_monitor_init` | NOT DONE | Implemented: class initialization |
+| `xtm_process_monitor_finalize` | NOT DONE | No audited counterpart |
+| `xtm_process_monitor_get_property` | NOT DONE | No audited counterpart |
+| `xtm_process_monitor_set_property` | NOT DONE | No audited counterpart |
+| `xtm_process_monitor_draw` | NOT DONE | Implemented: draw |
+| `xtm_process_monitor_cairo_set_source_rgba` | NOT DONE | Implemented: cairoSetSourceRgba |
+| `xtm_process_monitor_cairo_set_source_rgb` | NOT DONE | No audited counterpart |
+| `xtm_process_monitor_graph_surface_create` | NOT DONE | Implemented: graphSurfaceCreate |
+| `xtm_process_monitor_paint` | NOT DONE | Implemented: paint |
+| `xtm_process_monitor_new` | NOT DONE | Implemented: constructor |
+| `xtm_process_monitor_add_peak` | NOT DONE | Implemented: addPeak |
+| `xtm_process_monitor_set_step_size` | NOT DONE | Implemented: setStepSize |
+| `xtm_process_monitor_set_type` | NOT DONE | Implemented: setType |
+| `xtm_process_monitor_clear` | NOT DONE | Implemented: clear |
+
+## process-statusbar.c
+
+JS: process-statusbar.ts / taskmanager.view.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `xtm_process_statusbar_class_init` | NOT DONE | No audited counterpart |
+| `xtm_process_statusbar_set_label_style` | NOT DONE | No audited counterpart |
+| `xtm_process_statusbar_on_notify_theme_name` | NOT DONE | No audited counterpart |
+| `xtm_process_statusbar_init` | NOT DONE | No audited counterpart |
+| `xtm_process_statusbar_finalize` | NOT DONE | No audited counterpart |
+| `rounded_float_value` | NOT DONE | Implemented: statusbarLabels |
+| `xtm_process_statusbar_set_property` | NOT DONE | Implemented: statusbarLabels |
+| `xtm_process_statusbar_new` | NOT DONE | Implemented: view labels |
+
+## process-tree-model.c
+
+JS: process-tree-model.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `xtm_cross_link_new` | NOT DONE | No audited counterpart |
+| `xtm_cross_link_free` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_class_init` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_iface_init` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_init` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_finalize` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_set_property` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_get_property` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_get_flags` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_get_n_columns` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_get_column_type` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_get_iter` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_get_path` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_get_value` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_iter_next` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_iter_children` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_iter_has_child` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_iter_n_children` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_iter_nth_child` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_iter_parent` | NOT DONE | No audited counterpart |
+| `find_node` | NOT DONE | No audited counterpart |
+| `signal_insert` | NOT DONE | No audited counterpart |
+| `signal_children` | NOT DONE | No audited counterpart |
+| `find_sibling` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_row_changed` | NOT DONE | No audited counterpart |
+| `do_path` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_row_inserted` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_row_deleted` | NOT DONE | No audited counterpart |
+| `reorder_children` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_rows_reordered` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_model_set_model` | NOT DONE | Implemented: createProcessTree snapshot; incremental notifications not implemented |
+| `xtm_process_tree_model_new` | NOT DONE | Implemented: createProcessTree snapshot |
+
+## process-tree-view.c
+
+JS: process-tree-view.ts / taskmanager.view.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `xtm_process_tree_view_class_init` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_view_init` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_view_finalize` | NOT DONE | No audited counterpart |
+| `column_task_pack_cells` | NOT DONE | No audited counterpart |
+| `columns_changed` | NOT DONE | Implemented: columns-changed signal |
+| `read_columns_positions` | NOT DONE | Implemented: readColumnsPositions |
+| `save_columns_positions` | NOT DONE | Implemented: saveColumnsPositions |
+| `cb_send_signal` | NOT DONE | Implemented: sendSignal |
+| `cb_set_priority` | NOT DONE | Implemented: priority intent |
+| `cb_copy_command_line` | NOT DONE | Implemented: copyCommandLine |
+| `build_context_menu` | NOT DONE | Implemented: openContextMenu |
+| `create_popup_menu` | NOT DONE | Implemented: openContextMenu |
+| `treeview_clicked` | NOT DONE | Implemented: onContextMenu |
+| `treeview_key_pressed` | NOT DONE | Implemented: onKey |
+| `column_clicked` | NOT DONE | Implemented: columnClicked |
+| `xtm_process_tree_view_set_filter` | NOT DONE | Implemented: filter intent |
+| `visible_func` | NOT DONE | Implemented: visibleFunc |
+| `search_func` | NOT DONE | No audited counterpart |
+| `settings_changed` | NOT DONE | Implemented: snapshot rendering |
+| `expand_row` | NOT DONE | Implemented: expandAll |
+| `xtm_process_tree_view_new` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_view_get_model` | NOT DONE | No audited counterpart |
+| `xtm_process_tree_view_highlight_pid` | NOT DONE | No audited counterpart |
+| `treeview_query_tooltip` | NOT DONE | No audited counterpart |
+
+## process-window.c
+
+JS: taskmanager.view.ts / port.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `filter_entry_icon_pressed_cb` | NOT DONE | Implemented: icon-press |
+| `Select_Window` | NOT DONE | No audited counterpart |
+| `xwininfo_clicked_cb` | NOT DONE | No audited counterpart |
+| `filter_entry_keyrelease_handler` | NOT DONE | Implemented: changed |
+| `xtm_process_window_class_init` | NOT DONE | No audited counterpart |
+| `xtm_process_window_size_allocate` | NOT DONE | Implemented: beforeClose WM geometry |
+| `show_settings_dialog` | NOT DONE | Implemented: settings button |
+| `xtm_process_window_stick_view` | NOT DONE | No audited counterpart |
+| `xtm_process_window_unstick_view_event` | NOT DONE | No audited counterpart |
+| `xtm_process_window_unstick_view_cursor` | NOT DONE | No audited counterpart |
+| `xtm_process_window_init` | NOT DONE | Implemented: createView |
+| `xtm_process_window_finalize` | NOT DONE | Implemented: dispose |
+| `xtm_process_window_store_size` | NOT DONE | Implemented: saveGeometry |
+| `emit_delete_event_signal` | NOT DONE | No audited counterpart |
+| `emit_destroy_signal` | NOT DONE | No audited counterpart |
+| `xtm_process_window_key_pressed` | NOT DONE | Implemented: onKey |
+| `monitor_update_step_size` | NOT DONE | Implemented: setStepSize |
+| `xtm_process_window_new` | NOT DONE | Implemented: createView |
+| `xtm_process_window_show` | NOT DONE | Implemented: host.openView |
+| `xtm_process_window_hide` | NOT DONE | No audited counterpart |
+| `xtm_process_window_get_model` | NOT DONE | No audited counterpart |
+| `xtm_process_window_set_system_info` | NOT DONE | Implemented: snapshot rendering |
+| `xtm_process_window_show_swap_usage` | NOT DONE | Implemented: snapshot rendering |
+
+## settings-dialog.c
+
+JS: settings-dialog.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `button_toggled` | NOT DONE | Implemented: toggled |
+| `builder_bind_toggle_button` | NOT DONE | Implemented: bindToggle |
+| `combobox_changed` | NOT DONE | Implemented: changed |
+| `combobox_foreach` | NOT DONE | Implemented: refreshRates |
+| `builder_bind_combobox` | NOT DONE | Implemented: GtkComboBoxText bindings |
+| `show_about_dialog` | NOT DONE | Implemented: showAboutDialog (incomplete content) |
+| `show_help` | NOT DONE | Implemented: help intent |
+| `dialog_close` | NOT DONE | Implemented: response / dispose |
+| `xtm_settings_dialog_new` | NOT DONE | Implemented: constructor |
+| `xtm_settings_dialog_run` | NOT DONE | Implemented: constructor / present |
+
+## settings.c
+
+JS: settings.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `xtm_settings_class_init` | NOT DONE | No audited counterpart |
+| `xtm_settings_init` | NOT DONE | Implemented: defaults |
+| `xtm_settings_get_property` | NOT DONE | Implemented: getProperty |
+| `xtm_settings_set_property` | NOT DONE | Implemented: setProperty |
+| `xtm_settings_finalize` | NOT DONE | Implemented: dispose |
+| `xtm_settings_bind_xfconf` | NOT DONE | Implemented: bindXfconf |
+| `xtm_settings_get_default` | NOT DONE | Implemented: XtmSettings constructor |
+
+## task-manager-bsd.c
+
+JS: Non-Linux backend; outside pinned wasm configuration
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `get_task_list` | N/A | Not compiled |
+| `pid_is_sleeping` | N/A | Not compiled |
+| `get_cpu_usage` | N/A | Not compiled |
+| `get_memory_usage` | N/A | Not compiled |
+
+## task-manager-darwin.c
+
+JS: Non-Linux backend; outside pinned wasm configuration
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `mach_state_order` | N/A | Not compiled |
+| `mach_time_nsec` | N/A | Not compiled |
+| `get_cpu_percent` | N/A | Not compiled |
+| `get_task_list` | N/A | Not compiled |
+| `pid_is_sleeping` | N/A | Not compiled |
+| `get_cpu_usage` | N/A | Not compiled |
+| `get_memory_usage` | N/A | Not compiled |
+
+## task-manager-freebsd.c
+
+JS: Non-Linux backend; outside pinned wasm configuration
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `get_mem_by_bytes` | N/A | Not compiled |
+| `get_mem_by_pages` | N/A | Not compiled |
+| `get_memory_usage` | N/A | Not compiled |
+| `get_cpu_usage` | N/A | Not compiled |
+| `get_task_details` | N/A | Not compiled |
+| `get_task_list` | N/A | Not compiled |
+| `pid_is_sleeping` | N/A | Not compiled |
+
+## task-manager-linux.c
+
+JS: task-manager-linux.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `get_memory_usage` | NOT DONE | Implemented: getMemoryUsage |
+| `get_cpu_usage` | NOT DONE | Implemented: getCpuUsage |
+| `get_pagesize` | NOT DONE | Implemented: 65536-byte kernel pages (inline) |
+| `get_task_cmdline` | NOT DONE | Implemented: getTaskCmdline |
+| `get_cpu_percent` | NOT DONE | Implemented: getCpuPercent |
+| `get_task_details` | NOT DONE | Implemented: getTaskDetails |
+| `get_task_list` | NOT DONE | Implemented: getTaskList |
+| `pid_is_sleeping` | NOT DONE | Implemented: pidIsSleeping; kernel never reports T currently |
+
+## task-manager-skel.c
+
+JS: Non-Linux backend; outside pinned wasm configuration
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `get_memory_usage` | N/A | Not compiled |
+| `get_cpu_usage` | N/A | Not compiled |
+| `get_task_details` | N/A | Not compiled |
+| `get_task_list` | N/A | Not compiled |
+| `pid_is_sleeping` | N/A | Not compiled |
+
+## task-manager-solaris.c
+
+JS: Non-Linux backend; outside pinned wasm configuration
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `init_stats` | N/A | Not compiled |
+| `get_memory_usage` | N/A | Not compiled |
+| `get_cpu_percent` | N/A | Not compiled |
+| `get_cpu_usage` | N/A | Not compiled |
+| `get_task_details` | N/A | Not compiled |
+| `get_task_list` | N/A | Not compiled |
+| `pid_is_sleeping` | N/A | Not compiled |
+
+## task-manager.c
+
+JS: task-manager.ts / taskmanager.worker.ts
+
+| Upstream function | Release status | Counterpart or gap |
+|---|---|---|
+| `xtm_task_manager_class_init` | NOT DONE | No audited counterpart |
+| `xtm_task_manager_init` | NOT DONE | No audited counterpart |
+| `xtm_task_manager_finalize` | NOT DONE | No audited counterpart |
+| `setting_changed` | NOT DONE | Implemented: settingChanged |
+| `pretty_cmdline` | NOT DONE | Implemented: prettyCmdline |
+| `_xtm_task_manager_set_model` | NOT DONE | No audited counterpart |
+| `model_add_task` | NOT DONE | Implemented: modelAddTask |
+| `model_mark_tree_iter_as_removed` | NOT DONE | Implemented: modelMarkTreeIterAsRemoved |
+| `model_remove_tree_iter` | NOT DONE | Implemented: modelRemoveTreeIter |
+| `model_update_tree_iter` | NOT DONE | Implemented: modelUpdateTreeIter |
+| `task_list_find_for_pid` | NOT DONE | No audited counterpart |
+| `__current_timestamp` | NOT DONE | No audited counterpart |
+| `xtm_task_manager_new` | NOT DONE | Implemented: XtmTaskManager constructor |
+| `xtm_task_manager_get_system_info` | NOT DONE | Implemented: getSystemInfo |
+| `xtm_task_manager_get_swap_usage` | NOT DONE | Implemented: getSwapUsage |
+| `xtm_task_manager_get_task_list` | NOT DONE | Implemented: getTaskList |
+| `xtm_task_manager_task_aggregate_children` | NOT DONE | Implemented: taskAggregateChildren |
+| `xtm_task_manager_aggregate_children` | NOT DONE | Implemented: aggregateChildren |
+| `xtm_task_manager_update_model` | NOT DONE | Implemented: updateModel |
+| `get_uid_name` | NOT DONE | Implemented: getUidName |
+| `send_signal_to_pid` | NOT DONE | Implemented: worker signal intent; STOP/CONT blocked |
+| `set_priority_to_pid` | NOT DONE | Implemented: worker priority intent; kernel missing setpriority |
+| `task_pid_compare_fn` | NOT DONE | Implemented: taskPidCompareFn |
+| `xtm_gtk_widget_is_dark_mode` | NOT DONE | Implemented: widgetIsDarkMode |

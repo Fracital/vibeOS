@@ -3,17 +3,18 @@
 // Release SHA-256: 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 // GPL-2.0-or-later; see COPYING.
 // The view owns widget state, selection, menus, confirmation and graph drawing.
-// X11 window picker and status icon are omitted as in the wasm build.
-// Native toplevel lifecycle and geometry are pending the shared host split.
+// The window picker uses the process-owned kernel service; no X11 dependency.
+// The host manages toplevel lifecycle, geometry and transient frames.
 
+import type { IconResult } from '../../vgtk/platform/types';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell';
-import { GtkBox, GtkToolbar, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
+import { GtkBox, GtkToolbar, GtkToolItem, GtkToolButton, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkDrawingArea,
 	GtkLabel, GtkScrolledWindow, GtkTreeView, GtkTreeStore, GtkTreeViewColumn, GtkMenu,
 	GtkMenuItem, GtkDialog, GtkImage, type TreeIter } from '../../vgtk/index';
 import { XtmSettingsDialog } from './settings-dialog.ts';
 import { defaults, type Settings, type SettingKey } from './settings.ts';
 import { type SystemInfo, type TaskRow, type TaskSignal, legendColorStarting, legendColorChanging, legendColorTerminating } from './task-manager.ts';
-import { columns, readColumnsPositions, saveColumnsPositions, runtimeSuffix } from './process-tree-view.ts';
+import { columns, readColumnsPositions, saveColumnsPositions, processKeyAction, runtimeSuffix } from './process-tree-view.ts';
 import { XtmProcessMonitor, widgetIsDarkMode } from './process-monitor.ts';
 import { statusbarColors, statusbarLabels } from './process-statusbar.ts';
 
@@ -24,6 +25,8 @@ interface Snapshot {
 	info: SystemInfo | null;
 	sampleSequence: number;
 	settingsIconUrl?: string;
+	identifyIconUrl?: string;
+	filterClearIcons?: (IconResult | undefined)[];
 	rows: TaskRow[];
 	tree: WireNode[] | null;
 }
@@ -65,13 +68,26 @@ export function createView(context: ViewContext): ViewProgram {
 	};
 	const content = new GtkBox({ orientation: 'vertical', vexpand: true, hexpand: true });
 	content.addCssClass('xtm-process-window');
-	const toolbar = new GtkToolbar({ orientation: 'horizontal', 'toolbar-style': 'icons' });
-	const settingsButton = new GtkButton({ 'tooltip-text': 'Settings', relief: 'none' });
+	const toolbar = new GtkToolbar({ orientation: 'horizontal', 'toolbar-style': 'icons', 'icon-size': 'small-toolbar' });
+	const settingsButton = new GtkToolButton({ 'tooltip-text': 'Settings' });
 	const settingsIcon = new GtkImage({ 'icon-name': 'preferences-system-symbolic', 'pixel-size': 16 });
-	settingsButton.add(settingsIcon);
+	settingsButton.setIconWidget(settingsIcon);
 	toolbar.insert(settingsButton, 0);
+	const identifyButton = new GtkToolButton({ 'tooltip-text': 'Identify an open window by clicking on it.' });
+	const identifyIcon = new GtkImage({ 'icon-name': 'xc_crosshair-symbolic', 'pixel-size': 16 });
+	identifyButton.setIconWidget(identifyIcon);
+	toolbar.insert(identifyButton, 1);
+	identifyButton.connect('clicked', () => {
+		identifyButton.setSensitive(false);
+		context.send('identify-window');
+	});
 	const filter = new GtkSearchEntry({ 'tooltip-text': 'Filter on process name', halign: 'end', hexpand: true });
-	toolbar.insert(filter, 1);
+	// GtkAlignment in process-window.ui takes 40% of the extra space.
+	const filterSlot = new GtkBox({ orientation: 'horizontal', hexpand: true });
+	filterSlot.packEnd(filter, false, true, 0);
+	const filterItem = new GtkToolItem({ expand: true });
+	filterItem.add(filterSlot);
+	toolbar.insert(filterItem, 2);
 	content.packStart(toolbar, false, true, 0);
 
 	const rootWarning = new GtkLabel({ label: 'You are using the root account, you may harm your system.', wrap: true, visible: false });
@@ -118,15 +134,15 @@ export function createView(context: ViewContext): ViewProgram {
 	const main = new GtkBox({ orientation: 'vertical', spacing: 6, vexpand: true });
 	const scroll = new GtkScrolledWindow({ vexpand: true, hexpand: true });
 	const store = new GtkTreeStore(Array(columns.length + 3).fill('string'));
-	const tree = new GtkTreeView({ model: store, 'selection-mode': 'single', 'headers-visible': true, vexpand: true, hexpand: true });
+	const tree = new GtkTreeView({ model: store, 'selection-mode': 'single', 'headers-visible': true, 'show-expanders': false, vexpand: true, hexpand: true });
 	const viewColumns: GtkTreeViewColumn[] = columns.map((column, i) => {
 		const widget = new GtkTreeViewColumn({
 			id: String(i), title: column.title, textColumn: i, sortable: true, sortColumn: i,
 			expand: i === 0, reorderable: true, visible: !column.property || settings[column.property],
-			xalign: [0, 3, 8].includes(i) ? 0 : 1,
+			xalign: [0, 3, 8].includes(i) ? 0 : 1, headerAlignment: 0,
 			foregroundColumn, backgroundColumn,
 			'single-line-mode': true,
-			...(i === 0 ? { suffixColumn, ellipsize: 'end' } : {}),
+			...(i === 0 ? { suffixColumn, suffixXpad: 0, ellipsize: 'end' } : {}),
 		});
 		widget.connect('clicked', () => { if (!updating) context.send('sort', i); });
 		tree.appendColumn(widget);
@@ -162,11 +178,42 @@ export function createView(context: ViewContext): ViewProgram {
 	rootWarning.hide();
 	swapLabel.hide();
 	context.root.append(content.element);
+	// Map GTK's allocated size to the DOM containing block. Without a definite
+	// height, the paned second child receives zero space (flex-basis: 0).
+	Object.assign(content.element.style, { width: '100%', height: '100%', boxSizing: 'border-box', minHeight: '0', minWidth: '0' });
+	Object.assign(paned.element.style, { flex: '1 1 0px', minHeight: '0', minWidth: '0' });
+	Object.assign(graphRow.element.style, { flex: '1 1 0px', minHeight: '0', minWidth: '0' });
+	for (const frame of [cpuFrame, memFrame]) {
+		// GtkFrame with GTK_SHADOW_NONE has no fieldset border or UA padding.
+		Object.assign(frame.element.style, { display: 'flex', padding: '0', margin: '0', border: '0', minWidth: '0', minHeight: '0' });
+	}
+	for (const graph of [cpuGraph, memGraph]) {
+		Object.assign(graph.element.style, { flex: '1 1 0px', minWidth: '0', minHeight: '0' });
+	}
+	Object.assign(main.element.style, { minHeight: '0', minWidth: '0' });
+	Object.assign(scroll.element.style, { flex: '1 1 0px', minHeight: '0', minWidth: '0' });
+	for (const box of [status, cpuStatus, memStatus]) box.element.style.minWidth = '0';
+	legend.element.style.alignSelf = 'flex-end';
+	// GtkAlignment natural width plus 40% of available surplus.
+	Object.assign(filterSlot.element.style, { minWidth: '0', justifyContent: 'flex-end', padding: '2px' });
+	// GtkAlignment xscale=.4 allocates natural width plus 40% of the
+	// surplus; a fractional flex grow distributes the same free space.
+	Object.assign(filter.element.style, { flex: '0.4 1 auto', minWidth: '0', marginInlineStart: '0' });
 
 	paned.connect('notify::position', () => {
 		sendSetting('handle-position', paned.getProperty<number>('position'));
 	});
-	filter.connect('changed', () => context.send('filter', filter.getText()));
+	// GtkSearchEntry changed handler replaces the initial Glade edit-clear
+	// icon with edit-clear-symbolic while typing, and removes it on clear.
+	let initialFilterIcon = true;
+	filter.connect('changed', () => {
+		initialFilterIcon = false;
+		const hasText = Boolean(filter.getText());
+		filter.setIconFromIconName('secondary', hasText ? 'edit-clear-symbolic' : '');
+		filter.setIconSensitive('secondary', hasText);
+		filter.setIconActivatable('secondary', hasText);
+		context.send('filter', filter.getText());
+	});
 	settingsButton.connect('clicked', () => {
 		if (settingsDialog) { settingsDialog.dialog.present(); return; }
 		settingsDialog = new XtmSettingsDialog(context.root, settings, sendSetting,
@@ -174,11 +221,13 @@ export function createView(context: ViewContext): ViewProgram {
 				const dialog = settingsDialog;
 				settingsDialog = undefined;
 				dialog?.dispose();
-			});
+			}, context.mountTransient);
 	});
 	filter.setIconFromIconName('primary', 'edit-find-symbolic');
+	filter.setIconActivatable('primary', false);
+	filter.setIconSensitive('primary', false);
 	filter.setIconFromIconName('secondary', 'edit-clear');
-	filter.connect('icon-press', (_entry, position) => { if (position === 'secondary') filter.setText(''); });
+	filter.connect('icon-press', (_entry, position) => { if (position === 'secondary' && filter.getText()) { filter.setText(''); filter.grabFocus(); } });
 	filter.grabFocus();
 
 	const selectedId = (): number | undefined => {
@@ -198,7 +247,8 @@ export function createView(context: ViewContext): ViewProgram {
 			dialog.destroy();
 			if (response === 1) confirm?.();
 		});
-		context.root.append(dialog.element);
+		if (context.mountTransient) context.mountTransient(dialog);
+		else context.root.append(dialog.element);
 		dialog.present();
 	};
 	const sendSignal = (row: TaskRow, signal: TaskSignal): void => {
@@ -253,18 +303,26 @@ export function createView(context: ViewContext): ViewProgram {
 	};
 	tree.element.addEventListener('contextmenu', onContextMenu);
 	const onKey = (event: KeyboardEvent): void => {
-		const key = event.key.toLowerCase();
-		if (event.ctrlKey && key === 'f') {
-			event.preventDefault();
-			filter.grabFocus();
-			sendSetting('show-filter', true);
-		} else if (event.ctrlKey && key === 'c' && tree.element.contains(document.activeElement)) {
-			const id = selectedId();
-			if (id !== undefined) { event.preventDefault(); copyCommandLine(id); }
-		} else if (event.key === 'Escape' && filter.element.contains(document.activeElement) && filter.getText()) {
-			filter.setText('');
-		} else if (event.key === 'Escape' || (event.ctrlKey && key === 'q')) {
-			event.preventDefault(); context.requestClose();
+		const id = tree.element.contains(document.activeElement) ? selectedId() : undefined;
+		const row = id === undefined ? undefined : rows.get(id);
+		const action = processKeyAction(event, filter.element.contains(document.activeElement),
+			settings['show-filter'], Boolean(row && row.cpuStr !== '-'));
+		if (!action) return;
+		event.preventDefault();
+		switch (action) {
+			case 'focus-filter':
+				filter.grabFocus();
+				sendSetting('show-filter', true);
+				break;
+			case 'clear-filter': filter.setText(''); break;
+			case 'close': context.requestClose(); break;
+			case 'copy': if (id !== undefined) copyCommandLine(id); break;
+			case 'menu': {
+				const bounds = tree.element.getBoundingClientRect();
+				if (row) openContextMenu(row, { clientX: bounds.left + 5, clientY: bounds.top + 5 });
+				break;
+			}
+			case 'terminate': case 'kill': if (row) sendSignal(row, action); break;
 		}
 	};
 	content.element.addEventListener('keydown', onKey);
@@ -286,8 +344,9 @@ export function createView(context: ViewContext): ViewProgram {
 	function updateRows(snapshot: Snapshot): void {
 		const previousSelection = selectedId();
 		rows = new Map(snapshot.rows.map(row => [row.id, row]));
+		tree.setProperty('show-expanders', snapshot.tree !== null);
 		const nodes = snapshot.tree ?? snapshot.rows.map(row => ({ id: row.id, children: [] }));
-		const structure = JSON.stringify(nodes);
+		const structure = JSON.stringify([snapshot.tree !== null, nodes]);
 		if (structure !== lastStructure) {
 			lastStructure = structure;
 			store.clear();
@@ -319,8 +378,49 @@ export function createView(context: ViewContext): ViewProgram {
 		}
 	}
 
+	// Upstream xtm_process_tree_view_highlight_pid traverses the active
+	// filtered model, selects the PID, sets cursor, then scrolls to it.
+	function highlightPid(pid: number): void {
+		for (const [id, cached] of iters) {
+			const row = rows.get(id);
+			if (row?.pid !== pid || row.cpuStr === '-') continue;
+			tree.selectPath(cached.path);
+			const cursorTree = tree as GtkTreeView & {
+				setCursor?(path: number[], column?: GtkTreeViewColumn, startEditing?: boolean): void;
+				scrollToCell?(path: number[], column?: GtkTreeViewColumn, useAlign?: boolean, rowAlign?: number, colAlign?: number): void;
+			};
+			cursorTree.setCursor?.(cached.path, undefined, false);
+			cursorTree.scrollToCell?.(cached.path, undefined, true, 0.5, 0);
+			break;
+		}
+	}
+
 	return {
 		receive(message: ProgramMessage): void {
+			if (message.type === 'pick-result' || message.type === 'pick-error') {
+				identifyButton.setSensitive(true);
+				if (message.type === 'pick-error') {
+					messageDialog('Window identification failed', String(message.payload));
+				} else if (typeof message.payload === 'number') {
+					const pid = message.payload;
+					if (pid > 0) highlightPid(pid);
+					else if (pid < 0 && pid !== -27) {
+						const errors: Record<number, string> = {
+							10: 'Device or resource busy', 52: 'Function not implemented', 71: 'No such process',
+						};
+						messageDialog('Window identification failed', errors[-pid] ?? 'Kernel error ' + (-pid));
+					}
+				}
+				return;
+			}
+			if (message.type === 'operation-error') {
+				const failure = message.payload as { kind: 'signal' | 'priority'; pid: number; error: string };
+				console.warn('Task Manager:', failure.error);
+				const action = failure.kind === 'signal' ? 'sending a signal' : 'setting a priority';
+				messageDialog(failure.kind === 'signal' ? 'Error sending signal' : 'Error setting priority',
+					`An error was encountered by ${action} to the PID ${failure.pid}. It is likely you don't have the required privileges.`);
+				return;
+			}
 			if (message.type === 'error') {
 				messageDialog('Task Manager error', String(message.payload));
 				return;
@@ -331,6 +431,11 @@ export function createView(context: ViewContext): ViewProgram {
 			try {
 				settings = snapshot.settings;
 				if (snapshot.settingsIconUrl) settingsIcon.setFromFile(snapshot.settingsIconUrl);
+				if (snapshot.identifyIconUrl) identifyIcon.setFromFile(snapshot.identifyIconUrl);
+				if (initialFilterIcon && snapshot.filterClearIcons) {
+					const clear = snapshot.filterClearIcons[devicePixelRatio >= 2 ? 1 : 0] ?? snapshot.filterClearIcons[0];
+					if (clear) filter.setIconFromUrl('secondary', clear.url, clear.symbolic);
+				}
 				updateColumns();
 				updateRows(snapshot);
 				legend.setVisible(settings['show-legend']);

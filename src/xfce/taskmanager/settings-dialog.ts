@@ -34,6 +34,7 @@ export class XtmSettingsDialog {
 		setting: (key: SettingKey, value: boolean | number) => void,
 		help: () => void,
 		onClose: () => void,
+		private readonly mountTransient?: (dialog: GtkDialog) => () => void,
 	) {
 		this.dialog = new GtkDialog({ title: 'Task Manager Settings', modal: true });
 		const content = this.dialog.getContentArea();
@@ -85,7 +86,8 @@ export class XtmSettingsDialog {
 			else onClose();
 		});
 		this.dialog.connect('delete-event', () => { onClose(); return true; });
-		root.append(this.dialog.element);
+		if (this.mountTransient) this.mountTransient(this.dialog);
+		else root.append(this.dialog.element);
 		this.dialog.present();
 	}
 
@@ -97,7 +99,8 @@ export class XtmSettingsDialog {
 		}), true, true, 0);
 		dialog.addButton('Close', 0);
 		dialog.connect('response', () => dialog.destroy());
-		root.append(dialog.element);
+		if (this.mountTransient) this.mountTransient(dialog);
+		else root.append(dialog.element);
 		dialog.present();
 	}
 
