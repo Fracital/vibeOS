@@ -1251,6 +1251,26 @@ test('file enumeration failure preserves existing rows and thumbnail leases', as
 	assert.deepEqual(releases, [path]);
 });
 
+test('window-list icon raster uses exact device dimensions and minimized pixelation', async () => {
+	const {renderWindowListIcon, prepareWindowListIcons} = await import('./windowlist.js');
+	const {encodePixbufPng} = await import('../../vgtk/theme/pixbufPng.js');
+	const {decodePixbufPng} = await import('../../vgtk/theme/pixbufPaint.js');
+	const source = {width:2,height:1,hasAlpha:true,data:Uint8Array.of(200,100,50,255,200,100,50,255)};
+	const png = await encodePixbufPng(source);
+	const normal = await decodePixbufPng(await renderWindowListIcon(png,2,100));
+	assert.deepEqual([normal.width,normal.height],[32,32]);
+	assert.deepEqual([...normal.data.slice(0,4)],[200,100,50,255]);
+	const faded = await decodePixbufPng(await renderWindowListIcon(png,2,50));
+	assert.deepEqual([...faded.data.slice(0,4)],[189,189,189,255]);
+	assert.deepEqual([...faded.data.slice(4,8)],[113,78,60,255]);
+	const url = 'data:image/png;base64,' + Buffer.from(png).toString('base64');
+	const items = [{kind:'item',url,windowIconSaturation:50}];
+	await prepareWindowListIcons(items,1);
+	const result = await decodePixbufPng(Buffer.from(items[0].url.split(',')[1],'base64'));
+	assert.deepEqual([result.width,result.height],[16,16]);
+	assert.deepEqual([...result.data.slice(0,4)],[189,189,189,255]);
+});
+
 test('workspace actions use explicit group capabilities, last workspace and confirmation', async () => {
 	const workspaces = [{ id:0,name:'One' }, { id:1,name:'Two' }, { id:2,name:'Three' }];
 	const group = { id:'group:one', workspaceIds:[0,1], activeWorkspace:0, canCreate:true, removableWorkspaceIds:[1] };

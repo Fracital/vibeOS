@@ -25,6 +25,7 @@ export interface MenuItem {
 	label?: string;
 	action?: string;
 	url?: string;
+	windowIconSaturation?: number;
 	sensitive?: boolean;
 	bold?: boolean;
 	italic?: boolean;

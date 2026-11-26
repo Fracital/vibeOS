@@ -4,7 +4,7 @@
 // Root menus are prepared in the worker and displayed synchronously by the view.
 // Deferred: custom ThunarX providers, MIME app lists.
 import type { DesktopEntry, MenuNode, MenuTree, PlatformServices, Garcon, XfconfChannel } from '../../vgtk/platform/index.ts';
-import { buildWindowListMenu, windowListSettings, windowlistPopulate, workspaceGroupProvider } from './windowlist.ts';
+import { buildWindowListMenu, windowListSettings, windowlistPopulate, workspaceGroupProvider, prepareWindowListIcons } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
 import type { DesktopIcon, MenuCache, MenuItem } from './messages.ts';
 
@@ -175,6 +175,9 @@ export async function buildMenuCache(
 	menuPopulate(root, appItems, options.showApps, icons.applications);
 	const settings = options.windowList ?? windowListSettings((_, fallback) => fallback);
 	const windows = windowlistPopulate(null, buildWindowListMenu(services.windows, settings, windowStateProvider(services), workspaceGroupProvider(services), { add: icons['workspace-add'], remove: icons['workspace-remove'] }), settings.show) ?? [];
+	const monitors = services.display.monitors();
+	const active = monitors.find(monitor => monitor.id === services.display.activeMonitor()) ?? monitors[0];
+	await prepareWindowListIcons(windows, active?.scale ?? 1);
 	return { cache: { root, applications: appItems, windows, icons, showApplications: options.showApps }, applications, templates };
 }
 

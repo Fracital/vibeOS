@@ -5,6 +5,9 @@ import type { WindowList, WindowInfo, WorkspaceInfo, WorkspaceGroupInfo, Workspa
 import type { PlatformServices, XfconfChannel } from '../../vgtk/platform/index.ts';
 import { stackedWindows, type WindowStateProvider } from './window-state.ts';
 import type { MenuItem } from './messages.ts';
+import { decodePixbufPng } from '../../vgtk/theme/pixbufPaint.ts';
+import { scalePixbuf, saturateAndPixelate } from '../../vgtk/theme/pixops.ts';
+import { encodePixbufPng } from '../../vgtk/theme/pixbufPng.ts';
 
 export function windowListSettings(get: (path: string, fallback: boolean) => boolean) {
 	const prop = (name: string, fallback: boolean) => get('/windowlist-menu/' + name, fallback);
@@ -130,7 +133,7 @@ export function buildWindowListMenu(
 		const title = win.title || '(Unnamed window)';
 		const label = win.active ? title : win.shaded ? '=' + title + '=' : win.minimized ? '[' + title + ']' : title;
 		return { kind: 'item', label, action: 'window:' + win.id,
-			url: settings.icons ? win.icon : undefined, bold: win.active, italic: win.active };
+			url: settings.icons ? win.icon : undefined, windowIconSaturation: win.minimized || win.shaded ? 50 : 100, bold: win.active, italic: win.active };
 	};
 	for (const group of groupList) {
 		const active = group.activeWorkspace;
@@ -183,4 +186,38 @@ export function buildWindowListMenu(
 		}
 	}
 	return menu;
+}
+
+// xfw-window-list-menu.c:677-704 requests GTK_ICON_SIZE_MENU at the
+// menu scale, scales to both device dimensions, then fades minimized
+// and shaded icons with the default 50% saturation and pixelate=TRUE.
+export async function renderWindowListIcon(bytes: Uint8Array, scale: number, saturation: number): Promise<Uint8Array> {
+	const source = await decodePixbufPng(bytes, {allowProfile:true});
+	const extent = 16 * Math.max(1, Math.round(scale));
+	const scaled = scalePixbuf(source, extent, extent, 'bilinear');
+	return encodePixbufPng(saturation < 100 ? saturateAndPixelate(scaled, saturation / 100, true) : scaled);
+}
+
+export async function prepareWindowListIcons(items: MenuItem[], scale: number): Promise<void> {
+	const cache = new Map<string, Promise<string>>();
+	const visit = async (item: MenuItem): Promise<void> => {
+		if (item.children) await Promise.all(item.children.map(visit));
+		if (!item.url || item.windowIconSaturation === undefined) return;
+		const url = item.url, saturation = item.windowIconSaturation;
+		const key = JSON.stringify([url, scale, saturation]);
+		let prepared = cache.get(key);
+		if (!prepared) {
+			prepared = (async () => {
+				const response = await fetch(url);
+				if (!response.ok) throw Error('Window icon unavailable');
+				const png = await renderWindowListIcon(new Uint8Array(await response.arrayBuffer()), scale, saturation);
+				let binary = '';
+				for (const byte of png) binary += String.fromCharCode(byte);
+				return 'data:image/png;base64,' + btoa(binary);
+			})().catch(() => url); // non-PNG/unsupported source is a named difference
+			cache.set(key, prepared);
+		}
+		item.url = await prepared;
+	};
+	await Promise.all(items.map(visit));
 }
