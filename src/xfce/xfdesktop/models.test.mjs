@@ -858,7 +858,10 @@ import { DesktopMenu, menuPopulate, buildMenuCache, fileContextMenu } from './me
 
 test('menu cache preserves lookup symbolic metadata for root, nested and file context menu icons', async () => {
 	const services = {
-		icons: {lookup: async name => ({url:'icon:'+name,symbolic:['insert-link','view-sort-ascending','folder','document-open'].includes(name)})},
+		icons: {lookup: async (name,size,scale,options) => {
+			if (name==='view-sort-ascending') assert.equal(options?.gicon,true);
+			return {url:'icon:'+name,symbolic:['insert-link','view-sort-ascending','folder','document-open'].includes(name)};
+		}},
 		garcon:{load:async()=>({children:[{kind:'menu',name:'Tools',icon:'folder',children:[{kind:'item',entry:{id:'test',name:'Test',icon:'insert-link'}}]}]})},
 		display:{monitors:()=>[],activeMonitor:()=>undefined},
 		windows:{list:()=>[],listWorkspaces:()=>[],getWorkspace:()=>0},

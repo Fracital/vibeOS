@@ -94,7 +94,8 @@ export async function buildMenuCache(
 ): Promise<{ cache: MenuCache; applications: Map<string, DesktopEntry>; templates: Map<string, string> }> {
 	const icons: Record<string, MenuIcon> = {};
 	await Promise.all(Object.entries(iconNames).map(async ([key, name]) => {
-		const icon = await services.icons.lookup(name, 16);
+		// xfdesktop_file_icon_manager: add_menu_item receives a GThemedIcon.
+		const icon = await services.icons.lookup(name, 16, 1, { gicon: true });
 		if (icon) icons[key] = { url: icon.url, symbolic: icon.symbolic };
 	}));
 	const applications = new Map<string, DesktopEntry>();
