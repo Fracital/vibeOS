@@ -1,8 +1,12 @@
 // GTK gtk/gtkwidget.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // GDK realization, surfaces and event masks are replaced by DOM nodes and events.
 import { GObject } from '../object';
+import {installMenubarPaint} from '../theme/menubarPaint';
 import type { Allocation } from '../display';
 import type { RequestedSize } from '../sizeRequest';
+import {syncDialogInsets} from './dialogInset';
+import {refreshPangoNaturalSize} from '../theme/paintText';
+import { prepareRequisitionClone, measureHomogeneousBoxes } from './requisition';
 
 export type WidgetProperties = Record<string, unknown>;
 export type Orientation = 'horizontal' | 'vertical';
@@ -17,9 +21,35 @@ const styledDocuments = new WeakSet<Document>();
 function installStructureStyles(document: Document): void {
 	if (styledDocuments.has(document)) return;
 	const sheet = document.createElement('style');
-	sheet.textContent = '[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }';
+	// GtkTreeView allocates its bin window to at least the visible viewport,
+	// while longer models extend the scrollable content.
+	sheet.textContent = `
+		[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }
+		img[data-vgtk-pixbuf-painted="symbolic"] {clip-path:inset(100%);}
+		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
+		.g-text[data-vgtk-textview-caret-suppressed] {caret-color:transparent!important}
+		.g-textview > .vgtk-textview-caret[hidden] {display:none!important}
+		.g-entry > input[data-vgtk-empty-caret] {caret-color:transparent!important}
+		.g-entry > .vgtk-entry-caret[hidden],.g-entry:not(:has(> input:focus)) > .vgtk-entry-caret,.backdrop .g-entry > .vgtk-entry-caret {display:none!important}
+		.g-scrolledwindow:has(> .g-treeview) { display: flex; flex-direction: column; align-items: stretch; }
+		.g-scrolledwindow > .g-treeview { flex: 1 0 auto; align-self: stretch; }
+		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
+		:where(.g-iconview,.g-iconview > .g-cell) { outline: none; }
+		:where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }
+		:where([data-vgtk-toolitem-child]) {
+			--vgtk-css-margin-top: 0px; --vgtk-css-margin-right: 0px;
+			--vgtk-css-margin-bottom: 0px; --vgtk-css-margin-left: 0px;
+			--vgtk-css-margin-start: var(--vgtk-css-margin-left);
+			--vgtk-css-margin-end: var(--vgtk-css-margin-right);
+		}
+		:where([data-vgtk-toolitem-child]:dir(rtl)) {
+			--vgtk-css-margin-start: var(--vgtk-css-margin-right);
+			--vgtk-css-margin-end: var(--vgtk-css-margin-left);
+		}
+	`;
 	document.head.append(sheet);
 	styledDocuments.add(document);
+	installMenubarPaint(document);
 }
 
 const alignments: Record<string, string> = { fill: 'stretch', start: 'start', end: 'end', center: 'center', baseline: 'baseline' };
@@ -42,7 +72,8 @@ export class GtkWidget extends GObject {
 		this.element.classList.add('g-' + node);
 		this.element.setAttribute('data-vgtk', '');
 		installStructureStyles(this.element.ownerDocument);
-		this.element.style.boxSizing = 'border-box';
+		// GTK CSS minima describe the content area (gtk_css_gadget_get_preferred_size).
+		this.element.style.boxSizing = 'content-box';
 		for (const key of [...Object.keys(defaults), 'tooltip-text', 'name']) {
 			this.applyWidgetProperty(key, this.getProperty(key));
 		}
@@ -63,8 +94,36 @@ export class GtkWidget extends GObject {
 
 	protected override propertyChanged(name: string, value: unknown): void {
 		this.applyWidgetProperty(name, value);
+		if(['visible','hexpand','vexpand','hexpand-set','vexpand-set','width-request','height-request','halign','valign','margin-start','margin-end','margin-top','margin-bottom'].includes(name))this.queueResize();
 	}
 
+	// GTK compute_expand recurses through containers unless an explicit
+	// expand-set flag overrides the result; unmapped but visible pages
+	// remain in requisitions, invisible widgets do not expand.
+	computeExpand(axis: 'horizontal'|'vertical'):boolean {
+		if(!this.getProperty('visible'))return false;
+		const key=axis==='horizontal'?'hexpand':'vexpand';
+		if(this.getProperty(key+'-set')===true||this.getProperty(key))return Boolean(this.getProperty(key));
+		return this.computeChildExpand(axis);
+	}
+	protected computeChildExpand(_axis:'horizontal'|'vertical'):boolean{return false;}
+	queueResize():void{
+		this.emit('queue-resize');
+		this.parent?.queueResize();
+	}
+
+	// GtkToolItem's direct child is allocated after both the widget
+	// margins and CSS gadget margins are removed (gtktoolitem.c:510-537).
+	// Keep the normal inline widget margin ABI outside that relationship.
+	setToolItemChildMargin(enabled:boolean):void{
+		this.element.toggleAttribute('data-vgtk-toolitem-child',enabled);
+		for(const name of ['margin-top','margin-bottom','margin-start','margin-end'])
+			this.applyWidgetProperty(name,this.getProperty(name));
+	}
+	private widgetMargin(side:string,value:unknown):string{
+		const widget=Number(value)+'px';
+		return this.element.hasAttribute('data-vgtk-toolitem-child')?'calc('+widget+' + var(--vgtk-css-margin-'+side+', 0px))':widget;
+	}
 	private applyWidgetProperty(name: string, value: unknown): void {
 		const element = this.element;
 		switch (name) {
@@ -82,10 +141,10 @@ export class GtkWidget extends GObject {
 			case 'valign': element.style.alignSelf = alignments[String(value)] ?? ''; break;
 			case 'width-request': element.style.minWidth = Number(value) < 0 ? '' : Number(value) + 'px'; break;
 			case 'height-request': element.style.minHeight = Number(value) < 0 ? '' : Number(value) + 'px'; break;
-			case 'margin-top': element.style.marginTop = Number(value) + 'px'; break;
-			case 'margin-bottom': element.style.marginBottom = Number(value) + 'px'; break;
-			case 'margin-start': element.style.marginInlineStart = Number(value) + 'px'; break;
-			case 'margin-end': element.style.marginInlineEnd = Number(value) + 'px'; break;
+			case 'margin-top': element.style.marginTop = this.widgetMargin('top',value); break;
+			case 'margin-bottom': element.style.marginBottom = this.widgetMargin('bottom',value); break;
+			case 'margin-start': element.style.marginInlineStart = this.widgetMargin('start',value); break;
+			case 'margin-end': element.style.marginInlineEnd = this.widgetMargin('end',value); break;
 		}
 	}
 
@@ -116,6 +175,7 @@ export class GtkWidget extends GObject {
 
 	// explicit size requests use browser intrinsic sizes in the current theme.
 	private measure(axis: 'width' | 'height'): RequestedSize {
+		syncDialogInsets(this.element);refreshPangoNaturalSize(this.element);
 		const clone = this.element.cloneNode(true) as HTMLElement;
 		const root = this.element.parentElement ?? document.body;
 		if (!root) return { minimum: 0, natural: 0 };
@@ -123,9 +183,11 @@ export class GtkWidget extends GObject {
 		for (const child of clone.querySelectorAll('[id]')) child.removeAttribute('id');
 		clone.hidden = false;
 		clone.removeAttribute('data-vgtk-inactive');
+		prepareRequisitionClone(clone,axis);
 		Object.assign(clone.style, { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', inset: 'auto', left: '-100000px', top: '0', flex: 'none' });
 		root.append(clone);
 		try {
+			measureHomogeneousBoxes(clone,axis);
 			clone.style[axis] = 'min-content';
 			const minimum = Math.ceil(clone.getBoundingClientRect()[axis]);
 			clone.style[axis] = 'max-content';
@@ -141,7 +203,7 @@ export class GtkWidget extends GObject {
 
 	sizeAllocate(allocation: Allocation): void {
 		Object.assign(this.element.style, {
-			position: 'absolute', left: allocation.x + 'px', top: allocation.y + 'px',
+			position: 'absolute', boxSizing: 'border-box', left: allocation.x + 'px', top: allocation.y + 'px',
 			width: Math.max(0, allocation.width) + 'px', height: Math.max(0, allocation.height) + 'px',
 		});
 		this.emit('size-allocate', allocation);

@@ -51,6 +51,7 @@ try {
 		base: new URL('./', location.href),
 		persist: { mount, idb: true },
 		phase,
+		busMode: params.get('bus') === 'wasm' ? 'wasm' : 'js',
 		report: (status, text) => show(`${status} ${text}`),
 		onLine: (name, stream, text) => window.dbusLog.push(`[${name} ${stream}] ${text}`),
 	});

@@ -29,7 +29,7 @@ APIs.
 | Input | Pin |
 | --- | --- |
 | xfce4-panel | `e801d6e2c99fb599a882041fe1f10dc2a52097c8` (`xfce-demo/upstream/xfce4-panel`, exported with `git archive`) |
-| `wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch` | sha256 `7db01166bed871af29e35fdb439314021b013b2a6de206fc1cc891c3937eebe4` |
+| `wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch` | sha256 `e9439aca5eeb41275849575b64bf47490c903e03f43ea3fc1bb5bee3f93cb7dd` |
 | `xfce-demo/patches/glib-wasm-pthread-getaffinity-link.patch` | sha256 `d82f92c0222264edd6bead5b4c2f8eab346fa6ecee1a1bcfdb47a222e478b79c` (applied by `xfce-demo/tooling/build-native-deps.sh`) |
 | upstream `gdk/broadway/broadway.js` | sha256 `736e9237b8f2a1b3cdc1d2b0d9ff11433f6d452a78ddd6e452acda17477f1064` |
 | upstream `gdk/broadway/rawinflate.min.js` | sha256 `eecc22badfd43885c141c4b906ef9cd60bfe56044ffd657e816f1e891fc1bc82` |

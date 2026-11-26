@@ -26,7 +26,8 @@ not go through xfconfd.
 Everything is upstream code: two pinned release tarballs, one patch to
 GtkSourceView's Meson file (static library), the shared Broadway GTK build
 (which carries the keymap fix below for every vibeOS program), and the
-vibeOS Broadway, D-Bus and dlopen hosts. Mousepad itself is not patched.
+vibeOS Broadway, D-Bus and dlopen hosts. Mousepad itself has one patch,
+an upstream use after free fixed below.
 No empty `.pc` files, no stub symbols, no no-op APIs.
 
 ## Source pins
@@ -37,6 +38,7 @@ No empty `.pc` files, no stub symbols, no no-op APIs.
 | libxml2 2.13.9 | https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.9.tar.xz, sha256 `a2c9ae7b770da34860050c309f903221c67830c86e4a7e760692b803df95143a`; MIT |
 | GtkSourceView 4.8.4 | https://download.gnome.org/sources/gtksourceview/4.8/gtksourceview-4.8.4.tar.xz, sha256 `7ec9d18fb283d1f84a3a3eff3b7a72b09a10c9c006597b3fbabbb5958420a87d`; LGPL-2.1-or-later |
 | `wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch` | sha256 `fa7109128d1d5858dc92b76cc8a2aa0c2018de626eee7dc7084acdb43c2c2f41` |
+| `wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch` | sha256 `7b71be0421218a3b1aee4c9dec0aca5c2921db5bdff38270f63002a73970935b` |
 | GTK 3.24.53 (with `wasm/xfce/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch`, sha256 `77b03f4e39af89fbcb8137e62c846dcca6eaaceee2da95ab6a9a40c6e4ad1c21`, in the shared build), GLib, libffi (shared, with `libffi-3.8.1-wasm-fpcast-emu.patch`), libxfce4ui, libxfce4kbd-private, fontconfig, epoxy | read only from `.parity/xfce-gtk3-build/merged-prefix`, `.parity/xfce-deps/prefix` and `.parity/xfce-session-wasm` (libSM, libICE); not rebuilt |
 | broadwayd, `broadway-socket.js`, `broadway-split.js`, upstream `broadway.js`, `rawinflate.min.js` | copied from `.parity/broadway-wasm` and the GTK checkout |
 | `gdbus-wasm-bus`, `dbus-wasm-host.mjs` | copied from `.parity/dbus-wasm` |
@@ -52,6 +54,21 @@ before they are applied.
 with `shared_library (`, which `wasm-ld` cannot produce ("does not support
 shared libraries"). The patch changes it to `library (`, so
 `-Ddefault_library=static` applies. Nothing else changes.
+
+**Quit on a signal.** Mousepad quits on SIGHUP, SIGINT and SIGTERM
+(`mousepad/mousepad-history.c` activates `app.quit`).
+`mousepad_application_action_quit ()` activates each window's
+`file.close-window` and then reads that action's state. When the window's
+last document closes, the window is destroyed, and its action group with
+the action, so the state read is a use after free. On wasm32 it trapped in
+`g_action_get_state ()` (`gio/gaction.c:216`) with "RuntimeError: index
+out of bounds" and the process Worker failed: `kill` of a Mousepad in the
+vibeOS session never let it exit. The patch holds a reference to the
+action across the activation and the read, and the build applies it after
+the export. `tooling/smoke-mousepad-first.mjs` (Chromium, or Firefox with
+`--firefox`) starts Mousepad as the first program of a fresh boot of the
+native session, sends it SIGTERM and fails on any worker error or an exit
+status other than 0; without the patch it fails at that SIGTERM.
 
 **GTK Broadway keymap (fixed in the shared GTK build).**
 `gdk_broadway_keymap_translate_keyboard_state ()` set keyval, group and
@@ -306,6 +323,9 @@ unchanged from a copy, against the objects of the previous full build. The link 
 - `wasm/xfce/mousepad-wasm/www/index.html`, `www/mousepad-page.js`,
   `www/mousepad-worker.js`: the page and the persistent worker.
 - `wasm/xfce/patches/mousepad-gtksourceview-4.8.4-static.patch`.
+- `wasm/xfce/patches/mousepad-e9b6bebf-quit-close-window-ref.patch`.
+- `tooling/smoke-mousepad-first.mjs`: the first-launch and SIGTERM check
+  in the native session.
 - Output under `.parity/mousepad-wasm/`: `prefix/` (libxml2 and
   GtkSourceView, static), `src/`, `build/`, `obj/`, `rootfs/`, `www/`,
   `logs/`, `screenshots/`, `build-output.txt`, `smoke.txt`.

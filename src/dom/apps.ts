@@ -1,9 +1,12 @@
 import type { DesktopAPI, DesktopWindow } from './types';
+import { clipboardPage } from './clipboardPage';
+import { clipboardStore } from './clipboardStore';
 import { openNodeTerminal, openShellTerminal } from './terminal';
 import { openXfceSettings } from './xfceSettings';
 import { openFileManager } from './fileManager';
 import { nativeEnabled } from './variant';
 import { xfconf } from './xfconf';
+import { fullscreenModeEnabled, setFullscreenMode } from './xfwmFullscreen';
 import {
 	builtinWasmApps,
 	openWasmAppManager,
@@ -195,6 +198,16 @@ function openSettings(api: DesktopAPI): void {
 						resolutionSection.append(resolutionLabel);
 						content.append(resolutionSection);
 					}
+					const fullscreenSection = element('div', 'vo-app-welcome-setting');
+					const fullscreenLabel = element('label', 'vo-app-welcome-toggle');
+					const fullscreenToggle = element('input');
+					fullscreenToggle.type = 'checkbox';
+					fullscreenToggle.checked = fullscreenModeEnabled();
+					fullscreenToggle.addEventListener('change', () => setFullscreenMode(fullscreenToggle.checked));
+					fullscreenLabel.title = 'Enter fullscreen on interaction and capture desktop keyboard shortcuts where the browser permits it. Hold Escape to leave fullscreen.';
+					fullscreenLabel.append(fullscreenToggle, element('span', '', 'Fullscreen desktop mode'));
+					fullscreenSection.append(fullscreenLabel);
+					content.append(fullscreenSection);
 					const welcomeSection = element('div', 'vo-app-welcome-setting');
 					const welcomeLabel = element('label', 'vo-app-welcome-toggle');
 					const welcomeToggle = element('input');
@@ -521,8 +534,8 @@ function openTextEditor(api: DesktopAPI): void {
 			const contextClipboard = async (kind: 'copy' | 'cut' | 'paste', from: number, to: number): Promise<void> => {
 				if (kind === 'paste') {
 					try {
-						const value = await navigator.clipboard.readText();
-						if (value && text.isConnected) editSelection(value, from, to);
+						const value = await clipboardPage.pasteText();
+						if (value !== null && text.isConnected) editSelection(value, from, to);
 					} catch {
 						mode.textContent = 'Use Ctrl+V to paste';
 					}
@@ -536,7 +549,7 @@ function openTextEditor(api: DesktopAPI): void {
 					return;
 				}
 				try {
-					await navigator.clipboard.writeText(text.value.slice(from, to));
+					await clipboardPage.copyText(text.value.slice(from, to));
 					if (kind === 'cut' && text.isConnected) editSelection('', from, to);
 				} catch {
 					mode.textContent = 'Clipboard permission required';
@@ -599,14 +612,8 @@ function openTextEditor(api: DesktopAPI): void {
 				menu.style.left = Math.max(0, Math.min(bounds.width - size.width, anchorX - bounds.left)) + 'px';
 				menu.style.top = Math.max(0, Math.min(bounds.height - size.height, anchorY - bounds.top)) + 'px';
 				if (event instanceof KeyboardEvent) menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-				if (navigator.clipboard?.readText) {
-					const pasteItem = menu.querySelector<HTMLButtonElement>('[data-action="Paste"]');
-					void navigator.clipboard.readText().then((value) => {
-						if (contextMenu === menu && pasteItem) pasteItem.disabled = !value;
-					}).catch(() => {
-						if (contextMenu === menu && pasteItem) pasteItem.disabled = true;
-					});
-				}
+				const pasteItem = menu.querySelector<HTMLButtonElement>('[data-action="Paste"]');
+				if (pasteItem) pasteItem.disabled = !navigator.clipboard && !clipboardStore.current('CLIPBOARD');
 			};
 			const onContextOutside = (event: PointerEvent): void => {
 				if (contextMenu && event.target instanceof Node && !contextMenu.contains(event.target)) dismissContextMenu();
@@ -733,7 +740,8 @@ function openTextEditor(api: DesktopAPI): void {
 							'Paste',
 							async () => {
 								try {
-									insert(await navigator.clipboard.readText());
+									const value = await clipboardPage.pasteText();
+									if (value !== null) insert(value);
 								} catch {
 									mode.textContent = 'Use Ctrl+V to paste';
 								}
@@ -1276,15 +1284,21 @@ function panelPluginSection(progress: HTMLElement): HTMLElement {
 		);
 		const actions = element('div', 'vo-app-catalog-actions');
 		actions.append(
-			button('Add to panel', () => {
+			button('Add to panel', async () => {
 				const session = runningNativeSession();
 				if (!session) {
 					progress.textContent =
 						'The XFCE desktop is not running, so ' + plugin.name + ' cannot be added now.';
 					return;
 				}
-				session.spawn(['xfce4-panel', '--add=' + plugin.module], { nativeOnly: true });
-				progress.textContent = 'Asked the panel to add ' + plugin.name + '.';
+				const argv=['xfce4-panel','--add='+plugin.module];
+				try {
+					if(!session.replacesNative?.(argv[0]) || !await session.launchNative?.(argv))
+						session.spawn(argv,{nativeOnly:true});
+					progress.textContent = 'Asked the panel to add ' + plugin.name + '.';
+				} catch(error) {
+					progress.textContent = 'Could not add '+plugin.name+': '+String(error);
+				}
 			})
 		);
 		append(card, picture, details, actions);

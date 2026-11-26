@@ -235,8 +235,9 @@ async function testExtraLists() {
 	const favorites='/plugins/plugin-'+newId+'/favorites';
 	await config(['-p',favorites,'-n','-a','-t','string','-s','xfce4-terminal-emulator.desktop','-t','string','-s','xfce4-file-manager.desktop']);
 	await config(['-p','/plugins/plugin-'+newId+'/view-mode','-n','-t','int','-s','1']);
-	await page.click(1267,12);
-	await pause(1200);
+	// Open the native plugin through its popup command, not a fixed panel
+	// coordinate that can toggle the menu during the panel's relayout.
+	await launch(['xfce4-popup-whiskermenu']);
 	const menu=await poll('Whisker menu',async()=> (await tops())?.find(t=>t.visible && t.title === 'Whisker Menu'));
 	console.log('whisker menu',menu,'favorites',await config(['-p',favorites]));
 	await screenshot('whisker-favorites');

@@ -14,6 +14,13 @@
 # files. Requires the core archives from wasm/xfce/build-gtk3-broadway.sh.
 # Output: .parity/broadway-wasm/www and .parity/broadway-wasm/prefix
 set -euo pipefail
+daemon_only=0
+if [[ "${1:-}" == --daemon-only && "$#" == 1 ]]; then
+	daemon_only=1
+elif [[ "$#" != 0 ]]; then
+	echo 'Usage: build-broadway-wasm.sh [--daemon-only]' >&2
+	exit 2
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -101,11 +108,15 @@ compile "$out/src/gdkbroadway-server.c" gdkbroadway-server.o "${gdk[@]}"
 compile "$out/src/gdkwindow-broadway.c" gdkwindow-broadway.o "${gdk[@]}"
 compile "$out/src/gdkeventsource.c" gdkeventsource.o "${gdk[@]}"
 compile "$out/src/gdkdnd-broadway.c" gdkdnd-broadway.o "${gdk[@]}"
+compile "$out/src/gdkselection-broadway.c" gdkselection-broadway.o "${gdk[@]}"
+compile "$out/src/gdkproperty-broadway.c" gdkproperty-broadway.o "${gdk[@]}"
+compile "$out/src/gtkselection.c" gtkselection.o -DGTK_COMPILATION '-DG_LOG_DOMAIN="Gtk"' \
+	-DG_ENABLE_DEBUG -I"$gtk_build/gtk/libgtk-3.a.p"
 compile "$out/src/gtkdnd.c" gtkdnd.o -DGTK_COMPILATION '-DG_LOG_DOMAIN="Gtk"' \
 	-DG_ENABLE_DEBUG -I"$gtk_build/gtk/libgtk-3.a.p"
 compile "$out/src/broadway-server.c" broadway-server.o "${gdk[@]}"
 compile "$out/src/broadwayd.c" broadwayd.o "${gdk[@]}"
-compile "$gtk_src/gdk/broadway/broadway-output.c" broadway-output.o "${gdk[@]}"
+compile "$out/src/broadway-output.c" broadway-output.o "${gdk[@]}"
 compile "$gtk_src/gdk/broadway/broadway-buffer.c" broadway-buffer.o "${gdk[@]}"
 compile "$here/broadway-wasm-host.c" host-all.o -DBROADWAY_WASM_ROLE=0
 compile "$here/broadway-wasm-host.c" host-client.o -DBROADWAY_WASM_ROLE=1
@@ -135,7 +146,7 @@ passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
 
 obj="$out/obj"
 daemon_objs=("$obj/broadway-server.o" "$obj/broadwayd.o" "$obj/broadway-output.o" "$obj/broadway-buffer.o")
-gdk_objs=("$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkeventsource.o" "$obj/gdkdnd-broadway.o" "$obj/gtkdnd.o")
+gdk_objs=("$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkeventsource.o" "$obj/gdkdnd-broadway.o" "$obj/gtkdnd.o" "$obj/gdkselection-broadway.o" "$obj/gdkproperty-broadway.o" "$obj/gtkselection.o")
 
 # Installable archives. The GDK members are full patched copies of upstream
 # gdkbroadway-server.c, gdkwindow-broadway.c, gdkeventsource.c and
@@ -246,6 +257,7 @@ link() {
 	echo "PASS linked $label in $((SECONDS - begin)) s, $linked bytes, ${post_opt[*]:-unoptimized} $(stat -c %s "$wasm") bytes"
 }
 
+if [[ "$daemon_only" == 0 ]]; then
 # 1. single module: GDK client, broadwayd and the demo, on the browser main
 # thread. gtk_main () sleeps through Asyncify, instrumenting only the call
 # chain from main () down to the GLib poll function (JSPI is not usable:
@@ -284,6 +296,8 @@ link 'client module gtk-client.wasm (GDK client, one per worker)' link-client.lo
 	-sEXPORTED_FUNCTIONS="_main,_broadway_wasm_poll_calls,_broadway_wasm_poll_sleeps,_broadway_wasm_client_deliver" \
 	"${fonts[@]}"
 
+fi
+
 # 3. broadwayd alone, on the page next to broadway.js
 # shellcheck disable=SC2086
 link 'daemon module broadwayd.wasm (upstream broadwayd, no GTK)' link-daemon.log "$www/broadwayd.wasm" \
@@ -296,8 +310,13 @@ link 'daemon module broadwayd.wasm (upstream broadwayd, no GTK)' link-daemon.log
 	-sEXPORTED_FUNCTIONS="_malloc,_free,_broadway_wasm_init,_broadway_wasm_pump_daemon$browser_exports,_broadway_wasm_daemon_client_open,_broadway_wasm_daemon_client_write,_broadway_wasm_daemon_client_read,_broadway_wasm_daemon_client_close,_broadway_wasm_toplevels_json,_broadway_wasm_toplevels_take_activation"
 
 cp "$gtk_src/gdk/broadway/broadway.js" "$www/broadway.js"
+patch --batch --forward "$www/broadway.js" "$here/../patches/gtk-3.24.53-broadway-damage.patch"
 cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/rawinflate.min.js"
 cp "$gtk_src/COPYING" "$www/COPYING.gtk"
 cp "$here"/www/*.html "$here"/www/*.js "$www/"
 ls -l "$www" > "$out/www-files.txt"
-echo "PASS linked upstream GTK 3.24.53 client and broadwayd into $www (single, client and daemon modules)"
+if [[ "$daemon_only" == 1 ]]; then
+	echo "PASS linked upstream GTK 3.24.53 broadwayd into $www (daemon only)"
+else
+	echo "PASS linked upstream GTK 3.24.53 client and broadwayd into $www (single, client and daemon modules)"
+fi

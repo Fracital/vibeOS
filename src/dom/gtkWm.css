@@ -29,6 +29,10 @@
 
 /* the native shell replaces the legacy one only after its surfaces paint */
 #vibeos-root .vo-gtk-surface[data-gtk-shell] {
+	/* GTK draws its own focus feedback. The canvas only carries the
+	   keyboard, just like the window holder; a browser focus ring paints
+	   outside the panel as a white line. */
+	outline: none;
 	visibility: hidden !important;
 }
 

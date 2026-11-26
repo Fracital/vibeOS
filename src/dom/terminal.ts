@@ -9,6 +9,7 @@ import type { DesktopAPI, DesktopWindow } from './types';
 import { iconUrl } from './types';
 import { getKernel, KERNEL_SHELL, KERNEL_WORKSPACE } from './kernel';
 import type { KernelProcess } from './kernel';
+import { clipboardPage } from './clipboardPage';
 import './terminal.css';
 
 type TerminalKind = 'shell' | 'node' | 'ssh';
@@ -155,8 +156,8 @@ const launchSession = async (kind: TerminalKind, args: string[] = [], cwd = KERN
 				writeInput(value);
 				return;
 			}
-			// Dusk's Node REPL accepts a pipe while xterm supplies terminal
-			// line editing. Echo belongs to the terminal, not the Node worker.
+			// Only the Node REPL pipe needs page editing. Shell PTYs above
+			// send every byte to the shared Dusk line discipline.
 			const submit = (): void => {
 				const line = editLine;
 				record('\r\n');
@@ -537,15 +538,14 @@ const createTerminalWindow = (
 	};
 	const copy = (): void => {
 		const terminal = activeTerminal();
-		if (terminal?.hasSelection()) void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {});
+		if (terminal?.hasSelection()) void clipboardPage.copyText(terminal.getSelection());
 	};
 	const paste = (): void => {
 		const view = current();
 		if (!view || view.session.readOnly) return;
-		void navigator.clipboard
-			.readText()
-			.then((value) => view.session.write(value))
-			.catch(() => {});
+		void clipboardPage.pasteText().then((value) => {
+			if (value !== null) view.session.write(value);
+		});
 	};
 	const showSearch = (): void => {
 		searchBar.hidden = false;

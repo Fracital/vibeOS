@@ -6,6 +6,7 @@
 // key. docs/XFWM4_SETTINGS.md lists every option and how far it is honored.
 import { xfconf, type XfwmChannel } from './xfconf';
 import { iconUrl } from './types';
+import {tryGrabKeyboard} from './xfwmKeyboardGrab';
 import { matchesXfwmAccelerator, xfwmAcceleratorsOf, xfwmModalActionFor, type XfwmAction } from './xfwmShortcuts';
 
 type Option = keyof XfwmChannel & string;
@@ -47,11 +48,67 @@ const overlap = (a: Rect, b: Rect): number =>
 	Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
 	Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 
-// clientInitPosition () (placement.c): a window smaller than placement_ratio
-// percent of the work area goes where it overlaps the other windows least,
-// scanning from the top left in 8 px steps (smartPlacement ()); a larger one
-// is centered, or centered under the pointer with placement_mode "mouse"
-export const xfwmPlace = (width: number, height: number, area: Rect, others: readonly Rect[]): { x: number; y: number } => {
+// xfwm4 4.20 placement.c: clientInitPosition (849-935) selects
+// center/mouse for small windows, smartPlacement (638-818) for larger ones.
+// coordinates here are outer frames; the insets translate the upstream
+// client-coordinate boundary steps to frame coordinates.
+export const xfwmPlace = (
+	width: number, height: number, area: Rect, others: readonly Rect[],
+	insets = { left: 0, top: 0 },
+): { x: number; y: number } => {
+	const ratio = xfwmOption('/general/placement_ratio');
+	const xmax = Math.max(area.x, area.x + area.width - width);
+	const ymax = Math.max(area.y, area.y + area.height - height);
+	const clamp = (x: number, y: number) => ({
+		x: Math.floor(Math.max(area.x, Math.min(x, xmax))),
+		y: Math.floor(Math.max(area.y, Math.min(y, ymax))),
+	});
+	const center = () => clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
+	if (ratio >= 100 || 100 * width * height < ratio * area.width * area.height) {
+		if (xfwmOption('/general/placement_mode') === 'mouse')
+			return clamp(pointer.x - width / 2, pointer.y - height / 2);
+		return center();
+	}
+	if (width >= area.width && height >= area.height) return center();
+
+	// only visible frames intersecting this monitor take part in smart placement
+	const visible = others.filter(other => overlap(area, other) > 0);
+	const advance = (at: number, max: number, axis: 'x' | 'y', span: 'width' | 'height', inset: number): number => {
+		let next = Infinity;
+		for (const other of visible) {
+			const edge = at + inset > other[axis] ? other[axis] + other[span] : other[axis];
+			const target = Math.min(edge, max + inset);
+			if (target > at + inset) next = Math.min(next, target);
+		}
+		return next === Infinity || at >= max ? at + 1 : Math.min(max, next);
+	};
+	let best = { x: area.x, y: area.y };
+	let bestOverlap = Infinity;
+	for (let y = area.y; y <= ymax; y = advance(y, ymax, 'y', 'height', insets.top)) {
+		for (let x = area.x; x <= xmax; x = advance(x, xmax, 'x', 'width', insets.left)) {
+			const candidate = { x, y, width, height };
+			let total = 0;
+			for (const other of visible) total += overlap(candidate, other);
+			if (total < bestOverlap) {
+				bestOverlap = total;
+				best = { x, y };
+				if (total === 0) return clamp(x, y);
+			}
+		}
+	}
+	return clamp(best.x, best.y);
+};
+
+// Match the frozen desktop by default; upstream placement is diagnostic.
+export const frozenPlacementEnabled = (): boolean =>
+	typeof location === 'undefined' || new URLSearchParams(location.search).get('xfwm-upstream-placement') !== '1';
+
+// Frozen desktop aefc3ef placement policy (src/dom/xfwmBehavior.ts).
+// It deliberately inverts XFWM 4.20 placement.c:849-935: small frames
+// and ratio >= 100 use its 8px smart scan, larger frames use center/mouse.
+// Use the display area for the preferred location, then let the WM fit
+// the frame into the real workarea. See PORT_STATUS.md for the conflict.
+export const xfwmPlaceFrozen = (width: number, height: number, area: Rect, others: readonly Rect[]): { x: number; y: number } => {
 	const ratio = xfwmOption('/general/placement_ratio');
 	const clamp = (x: number, y: number) => ({
 		x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
@@ -262,6 +319,9 @@ export interface CycleWindow {
 	appId: string;
 	minimized: boolean;
 	workspace: number;
+	sticky: boolean;
+	skipTaskbar: boolean;
+	skipPager: boolean;
 }
 export interface CycleHost {
 	// every window, topmost first
@@ -289,8 +349,6 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 	const release = (event: KeyboardEvent): void => {
 		held.delete(event.key === 'OS' ? 'Meta' : event.key);
 	};
-	document.addEventListener('keydown', press, { capture: true, passive: true });
-	document.addEventListener('keyup', release, { capture: true, passive: true });
 	let open: {
 		list: CycleWindow[];
 		index: number;
@@ -301,6 +359,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		// every modifier of the opening chord was seen going down
 		physical: boolean;
 		action: XfwmAction;
+		unlock(): void;
 	} | null = null;
 
 	const select = (kind: XfwmAction): CycleWindow[] => {
@@ -308,7 +367,8 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		const workspace = host.activeWorkspace();
 		const active = host.activeElement();
 		let list = all.filter((win) => {
-			if (!xfwmOption('/general/cycle_workspaces') && win.workspace !== workspace) return false;
+			if (!xfwmOption('/general/cycle_workspaces') && !win.sticky && win.workspace !== workspace) return false;
+			if (xfwmOption('/general/cycle_minimum') && (win.skipTaskbar || win.skipPager)) return false;
 			if (win.minimized && !xfwmOption('/general/cycle_hidden')) return false;
 			return true;
 		});
@@ -329,12 +389,28 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 	const preview = (win: CycleWindow): HTMLElement => {
 		// cycle_preview: a GTK window's canvas, scaled; an HTML window has no
 		// pixels a page can copy, so it keeps its icon
-		const canvas = win.element.querySelector<HTMLCanvasElement>('canvas.vo-gtk-surface');
+		const canvas = win.element.querySelector<HTMLCanvasElement & { vibeosSnapshot?: (w: number, h: number) => Promise<ImageBitmap | null> }>('canvas.vo-gtk-surface');
 		if (xfwmOption('/general/cycle_preview') && xfwmOption('/general/use_compositing') && canvas && canvas.width > 0) {
 			const copy = document.createElement('canvas');
 			const scale = Math.min(1, 128 / Math.max(canvas.width, canvas.height));
 			copy.width = Math.max(1, Math.round(canvas.width * scale));
 			copy.height = Math.max(1, Math.round(canvas.height * scale));
+			if (canvas.vibeosSnapshot) {
+				const placeholder = document.createElement('img');
+				placeholder.className = 'vo-xfwm-tabwin-icon';
+				placeholder.alt = '';
+				placeholder.src = win.icon.includes(':') || win.icon.startsWith('/') ? win.icon : iconUrl(win.icon);
+				void canvas.vibeosSnapshot(copy.width, copy.height).then((bitmap) => {
+					if (!bitmap) return;
+					try {
+						if (!placeholder.isConnected) return;
+						copy.getContext('2d')?.drawImage(bitmap, 0, 0, copy.width, copy.height);
+						copy.className = 'vo-xfwm-tabwin-preview';
+						placeholder.replaceWith(copy);
+					} finally { bitmap.close(); }
+				}).catch(() => { /* retain the icon */ });
+				return placeholder;
+			}
 			try {
 				copy.getContext('2d')?.drawImage(canvas, 0, 0, copy.width, copy.height);
 				copy.className = 'vo-xfwm-tabwin-preview';
@@ -372,8 +448,9 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 
 	const close = (accept: boolean): void => {
 		if (!open) return;
-		const { list, index, popup, frame, stacking } = open;
+		const { list, index, popup, frame, stacking, unlock } = open;
 		open = null;
+		unlock();
 		popup.remove();
 		frame?.remove();
 		const chosen = list[index]?.element;
@@ -391,6 +468,8 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 	const start = (action: XfwmAction, event: KeyboardEvent, reverse: boolean): boolean => {
 		const list = select(action);
 		if (list.length < 1) return false;
+		const unlock = tryGrabKeyboard('cycle');
+		if (!unlock) return false;
 		const popup = document.createElement('div');
 		popup.className = 'vo-xfwm-tabwin';
 		popup.dataset.mode = xfwmOption('/general/cycle_tabwin_mode') === 1 ? 'list' : 'grid';
@@ -429,7 +508,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		const active = host.activeElement();
 		const first = list.findIndex((win) => win.element === active);
 		open = {
-			list, popup, frame, action,
+			list, popup, frame, action, unlock,
 			index: first >= 0 ? first : 0,
 			stacking: host.windows().map((win) => win.element),
 			modifiers: { alt: event.altKey, ctrl: event.ctrlKey, shift: event.shiftKey && !reverse, meta: event.metaKey },
@@ -451,7 +530,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		if (backward || (event.key === 'Tab' && event.shiftKey)) step(-1);
 		else if (forward || event.key === 'Tab') step(1);
 		else {
-			const nav = xfwmModalActionFor(event);
+			const nav = xfwmModalActionFor(event, open.modifiers);
 			if (nav === 'cancel_key') close(false);
 			else if (nav === 'left_key' || nav === 'up_key') step(-1);
 			else if (nav === 'right_key' || nav === 'down_key') step(1);
@@ -469,18 +548,18 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		else if (!open.physical && !['Alt', 'Control', 'Shift', 'Meta', 'OS'].includes(event.key)) close(true);
 		return true;
 	};
-	const blur = (): void => close(false);
+	const blur = (): void => {held.clear(); close(false);};
 	window.addEventListener('blur', blur);
 	return {
 		isOpen: (): boolean => open != null,
 		start,
+		press,
+		release,
 		keydown,
 		keyup,
 		cancel: (): void => close(false),
 		dispose: (): void => {
 			window.removeEventListener('blur', blur);
-			document.removeEventListener('keydown', press, { capture: true });
-			document.removeEventListener('keyup', release, { capture: true });
 			close(false);
 		},
 	};
