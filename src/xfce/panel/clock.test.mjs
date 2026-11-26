@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ClockTime, intervalFromFormat } from './plugins/clock/clock-time.js';
+import { ClockTime, intervalFromFormat, guestLocalTimezone } from './plugins/clock/clock-time.js';
 import { ClockPlugin } from './plugins/clock/clock.js';
 import { DigitalClock, DigitalLayout } from './plugins/clock/clock-digital.js';
 
@@ -47,4 +47,12 @@ test('graphic clock modes use upstream angles, bit geometry, LCD digit sequence'
 		assert.equal(clock.snapshot().graphic.time.hour,13);
 		assert.equal(clock.snapshot().graphic.seconds,true);
 	}
+});
+
+test('guest clock local zone comes from guest TZ or localtime and not browser locale',async()=>{
+	assert.equal(await guestLocalTimezone({},{}),'UTC');
+	assert.equal(await guestLocalTimezone({TZ:'America/New_York'},{}),'America/New_York');
+	assert.equal(await guestLocalTimezone({}, {readlink:async()=> '../usr/share/zoneinfo/Europe/Paris'}),'Europe/Paris');
+	assert.equal(await guestLocalTimezone({TZ:'not-a-zone'},{}),'UTC');
+	assert.equal(await guestLocalTimezone({}, {readlink:async()=>{throw Error('ENOENT')}}),'UTC');
 });

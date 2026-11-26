@@ -12,6 +12,7 @@ import { implementedPluginNames } from './panel-module.ts';
 import { ShowDesktopPlugin } from './plugins/showdesktop/showdesktop.ts';
 import { ApplicationsMenuPlugin, type ApplicationsMenuNode } from './plugins/applicationsmenu/applicationsmenu.ts';
 import { ClockPlugin, type ClockState } from './plugins/clock/clock.ts';
+import { guestLocalTimezone } from './plugins/clock/clock-time.ts';
 import { TasklistWidget, type TaskButton } from './plugins/tasklist/tasklist-widget.ts';
 import { PagerPlugin, type PagerState } from './plugins/pager/pager.ts';
 import { SnPlugin, type SnState } from './plugins/systray/sn-plugin.ts';
@@ -189,7 +190,8 @@ export class PanelWorker implements WorkerProgram {
 					let locale = rawLocale.split('.')[0].split('@')[0].replace('_', '-');
 					if (locale === 'C' || locale === 'POSIX') locale = 'en-US';
 					try { new Intl.DateTimeFormat(locale); } catch { locale = 'en-US'; }
-					const clock = new ClockPlugin(plugin.properties, locale, state => {
+					const timezone=String(plugin.properties.timezone||await guestLocalTimezone(env,this.ctx.services.fs));
+					const clock = new ClockPlugin({...plugin.properties,timezone}, locale, state => {
 						this.sendPlugin(plugin.id, { name: 'clock', state });
 					});
 					clocks.set(plugin.id, clock);

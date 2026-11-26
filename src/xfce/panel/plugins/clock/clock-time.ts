@@ -5,6 +5,22 @@
 // remaining GLib format modifiers, locale era and wake-from-sleep D-Bus
 // monitor are pending. Unknown formats return null, not fabricated text.
 
+// GLib's local timezone comes from the process and guest filesystem,
+// never the outer browser. The shipped guest has neither TZ nor localtime;
+// g_time_zone_new_local consequently resolves UTC.
+export async function guestLocalTimezone(env:Readonly<Record<string,string>>,fs:{readlink?:(path:string)=>Promise<string>}):Promise<string>{
+	const valid=(zone:string)=>{try{new Intl.DateTimeFormat('en-US',{timeZone:zone});return zone;}catch{return undefined;}};
+	if(env.TZ!==undefined)return valid(env.TZ.replace(/^:/,''))??'UTC';
+	try{
+		const target=await fs.readlink?.('/etc/localtime');
+		const marker='zoneinfo/';
+		if(target?.includes(marker))return valid(target.slice(target.indexOf(marker)+marker.length))??'UTC';
+	}catch{/* missing localtime in the shipped guest */}
+	// A custom binary TZif localtime without an IANA identifier needs the
+	// guest TZif reader; do not silently substitute the host browser zone.
+	return 'UTC';
+}
+
 export interface ClockDateFields {
 	year: number;
 	month: number;
