@@ -38,7 +38,7 @@
 // resolved by the frame's identity callback (setGtkWmIdentity) when there is
 // one.
 import type { DesktopAPI, DesktopWindow } from './types';
-import { xfwmPlace } from './xfwmBehavior';
+import { xfwmPlace, xfwmPlaceFrozen, frozenPlacementEnabled } from './xfwmBehavior';
 import type { PanelInsets } from './xfceLayout';
 import { xfconf } from './xfconf';
 import { gtkClipboardKeys } from './clipboardPage';
@@ -1207,7 +1207,10 @@ class GtkWmRuntime {
 				const rect = node.getBoundingClientRect();
 				return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
 			});
-		const placed = xfwmPlace(width, height, {
+		const size = this.screen();
+		const placed = frozenPlacementEnabled()
+			? xfwmPlaceFrozen(width, height, {x: origin.x, y: origin.y, width: size.width, height: size.height}, others)
+			: xfwmPlace(width, height, {
 			x: area.left, y: area.top,
 			width: Math.max(1, window.innerWidth - area.left - area.right),
 			height: Math.max(1, window.innerHeight - area.top - area.bottom),
