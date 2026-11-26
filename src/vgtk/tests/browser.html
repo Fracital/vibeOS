@@ -103,6 +103,12 @@ try {
 	assert(l.top-p.top===4&&l.height===17,'GtkBox centered cross-axis allocation floors 4.5 to 4: '+[l.top-p.top,l.height]);
 	const centeredButton=new GtkButton({visible:true,label:'Title'});Object.assign(centeredButton.element.style,{position:'absolute',top:'0',height:'24px',padding:'0',border:'1px solid transparent',font:'13px/17px sans-serif'});host.append(centeredButton.element);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 	assert(centeredButton.element.firstElementChild.getBoundingClientRect().top-centeredButton.element.getBoundingClientRect().top===4,'GtkButton centers odd label in integer allocation');centeredButton.destroy();
+	const expanding=new GtkBox({visible:true,orientation:'horizontal',spacing:16});expanding.element.style.width='192px';host.append(expanding.element);
+	const first=new GtkWidget({visible:true,'width-request':56}),second=new GtkWidget({visible:true,'width-request':81});first.element.style.width='56px';second.element.style.width='81px';expanding.packStart(first,true,false);expanding.packStart(second,true,false);
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===100,'GtkBox distributes odd integer expansion remainder to first child: '+[first.element.getBoundingClientRect().width,second.element.getBoundingClientRect().width]);
+	expanding.element.style.width='193px';await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===101,'GtkBox resets expansion weights after resize');expanding.destroy();
 	label.setProperty('valign','fill');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 	assert(label.element.getBoundingClientRect().height===26&&label.element.firstElementChild.getBoundingClientRect().top-label.element.getBoundingClientRect().top===4,'GtkLabel content centers with integer floor inside FILL allocation');
 	borderBox.setBorderWidth(6);assert(entry.element.getBoundingClientRect().width===348,'GtkContainer dynamic border width');
