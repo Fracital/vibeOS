@@ -40,7 +40,7 @@ test('registry produces sorted executable files and rejects duplicates', () => {
 	assert.throws(() => registry.registerCommand('kill', {run: () => 0}, {...meta, signals:['SIGKILL']}), /Invalid/);
 });
 
-test('launcher round trips argv, caller, byte input/output and status', async () => {
+for (const argv0 of [['node','/usr/bin/fixture'],['/usr/bin/fixture']]) test('launcher round trips argv, caller, byte input/output and status: '+argv0[0], async () => {
 	const input = [0, 255, 128, 13, 10, 42];
 	const output = [], errors = [];
 	const f = fixture(async ctx => {
@@ -70,7 +70,7 @@ test('launcher round trips argv, caller, byte input/output and status', async ()
 				return {};
 			}
 			return f.call(message.f, message);
-		}}, process: {argv: ['node','/usr/bin/fixture','one two','','--'], on() {},
+		}}, process: {argv: [...argv0,'one two','','--'], on() {},
 			exit(status) {clearTimeout(timer); f.exit(status); resolve(status);}, stderr: {write(s) {reject(Error(s));}}}}));
 	});
 	assert.equal(status, 7);

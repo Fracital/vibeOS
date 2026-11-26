@@ -8,7 +8,7 @@ import { registerProcessTools, setProcessStateSource } from './processTools';
 import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
-import { initializeUserland } from '../userland/registry';
+import { nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
 import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
@@ -531,7 +531,6 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	if (!fs) throw Error('Dusk booted without a filesystem backend');
 	const vfs = installGuestVfs(manager, fs, persistent);
 	const jobs = installJobControl(manager);
-	initializeUserland(manager, fs, vfs);
 	installPythonStreaming(manager);
 	vfs.processState = jobs.state;
 	setProcessStateSource(jobs.state);
@@ -582,6 +581,22 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	runtimeManager(manager).setBinaryRuntime('ssh', 'wasm');
 	registerGitCommand(manager);
 	registerProcessTools(manager);
+	// No eager command module load, registry IPC, or filesystem changes when
+	// disabled. Use the staged native program manifest for collision priority.
+	let userlandNames: ReadonlySet<string> = new Set();
+	if (nativeCoreutilsEnabled(location.search)) {
+		const { initializeUserland, userlandCommandFiles } = await import('../userland/registry');
+		let programs = {};
+		if (typeof __VIBEOS_NATIVE__ !== 'undefined' && __VIBEOS_NATIVE__ &&
+		    !(typeof __VIBEOS_EMBED__ !== 'undefined' && __VIBEOS_EMBED__)) {
+			const response = await fetch(assetUrl('/native/session/programs.json'), {cache:'no-cache'});
+			if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json'))
+				throw Error('Coreutils native program manifest unavailable');
+			programs = await response.json();
+		}
+		initializeUserland(manager, fs, vfs);
+		userlandNames = await publishUserlandFiles(userlandCommandFiles(programs), manager, fs, vfs);
+	}
 	// dsh asks whether a command it has no adapter for is a streaming host
 	// binary of the process manager (registered now or later)
 	const binaries = manager as unknown as {
@@ -592,7 +607,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		table['vibe.commands.host'] = (message, send) => {
 			const name = String(message['name']);
 			const target = binaries.aliases.get('/bin/' + name)?.target ?? name;
-			send({ value: /^[A-Za-z0-9._+-]+$/.test(name) && binaries.streamingHostBinaries.has(target) });
+			send({ value: /^[A-Za-z0-9._+-]+$/.test(name) && (binaries.streamingHostBinaries.has(target) || userlandNames.has(name)) });
 		};
 	});
 	// The POSIX shell searches /bin. Host commands are registered with bare
@@ -629,7 +644,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		const original = manager.getBinarySource(command);
 		if (!original?.includes(dshMarker) || !original.includes('sleepCommand={name:"sleep",'))
 			throw Error('Dusk shell command ABI changed: ' + command);
-		const source = patchShellSource(original, command);
+		const source = patchUserlandShellResolver(patchShellSource(original, command), userlandNames);
 		manager.registerBinary(
 			command,
 			source.replace(

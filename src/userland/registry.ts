@@ -56,7 +56,10 @@ async function main() {
  const delay = () => new Promise(resolve => setTimeout(resolve, 10));
  let buffered = [], eof = false;
  for (const signal of ${JSON.stringify(signals)}) process.on(signal, () => call('vibe.userland.signal', {signal}));
- call('vibe.userland.start', {name: ${JSON.stringify(name)}, argv: process.argv.slice(2)});
+ // A registered Dusk binary receives [executable, ...args]; a Node
+ // script invoked through the shebang receives [node, script, ...args].
+ const direct = process.argv[0] === ${JSON.stringify('/usr/bin/'+name)};
+ call('vibe.userland.start', {name: ${JSON.stringify(name)}, argv: process.argv.slice(direct ? 1 : 2)});
  for (;;) {
   const action = call('vibe.userland.poll');
   if (action.kind === 'exit') return action.status;
