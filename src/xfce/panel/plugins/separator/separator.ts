@@ -11,6 +11,7 @@ export interface SeparatorMark {
 	width: number;
 	height: number;
 	round?: boolean;
+	alpha?: number;
 }
 
 export class SeparatorPlugin {
@@ -29,9 +30,12 @@ export class SeparatorPlugin {
 			case SeparatorStyle.Wrap:
 				break;
 			case SeparatorStyle.Separator:
+				// gtk_do_render_line replaces the half-alpha source with the
+				// full theme foreground and strokes a 1px square-capped line
+				// from (x0+0.5,y0+0.5) to (x1+0.5,y1+0.5).
 				marks.push(horizontal
-					? { x: (width - 1) / 2, y: height * 0.15, width: 1, height: height * 0.7 }
-					: { x: width * 0.15, y: (height - 1) / 2, width: width * 0.7, height: 1 });
+					? { x: (width - 1) / 2, y: height * 0.15, width: 1, height: height * 0.7 + 1, alpha: 1 }
+					: { x: width * 0.15, y: (height - 1) / 2, width: width * 0.7 + 1, height: 1, alpha: 1 });
 				break;
 			case SeparatorStyle.Handle: {
 				const x = (width - 4) / 2;
