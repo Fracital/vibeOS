@@ -1,5 +1,6 @@
 import type { WindowApplicationIdentity } from './windowIdentity';
 import type {ClientGeometryHints} from './xfwmGeometry';
+import type {ClientPaintHost} from './xfwmClientPaint';
 
 export interface DesktopWindow {
 	element: HTMLElement;
@@ -13,6 +14,8 @@ export interface DesktopWindow {
 	// Width and height are still outer frame dimensions.
 	setSize(width: number, height: number, options?: {initial?: boolean; clientPosition?: {x: number; y: number}}): void;
 	setGeometryHints(hints?: ClientGeometryHints): void;
+	// Explicit opt-in for a complete renderer-owned client snapshot.
+	attachClientPaint(semanticRoot: HTMLElement): ClientPaintHost;
 	focus(): void;
 	minimize(): void;
 	toggleMaximize(): void;

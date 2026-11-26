@@ -375,3 +375,56 @@ coordinate shared changes with vgtk owner.
 Evidence .parity/wm-followup/gtk-client-{frozen,candidate}-trace.json,
 tooling/smoke-wm-frozen-trace.mjs WM_TRACE_GTK_CLIENT=1 and
 WM_TRACE_CANDIDATE=1. This is geometry diagnosis only, not RGBA parity.
+
+## Follow-up: opt-in ClientPaintGroup WM host
+
+Contract reviewed against vgtk-render's clientPaintGroup.ts (fd75d1b3).
+The WM structurally accepts readonly width/height in device pixels and
+synchronous present(canvas,scale). Explicit completion is indispensable:
+compose([]) or a valid allocation alone does not certify a complete
+client. Relayed contract via lilxan-ask 20261126T181722-2776422; GO
+received and renderer/vgtk owners notified.
+
+DesktopWindow.attachClientPaint(semanticRoot) is explicit opt-in. The
+root must be the sole direct client element; the WM inserts one hidden
+canvas under the existing rounded content clip. No default callers or
+renderer/widget edits. beginFrame returns a one-shot allocation token
+(width,height,scale), invalidates older content and restores DOM paint.
+presentComplete validates token identity, current allocation/DPR, group
+dimensions and resulting backing dimensions; only after successful
+synchronous present does the canvas become visible and semantic root
+opacity become zero. DOM hit tests, focus and accessibility remain
+intact. Canvas is pointer-events:none and aria-hidden. Resize, root
+replacement, outer client scroll, DPR change and explicit invalidation
+restore fallback; close/dispose or reattach releases observers and
+backing. Renderer must invalidate on paint-state changes and only submit
+complete snapshots; no automatic DOM capture or inference. DPR-only CDP
+emulation did not dispatch the resolution-media event in the first run;
+fixed with a shared per-page rAF scale check while snapshots exist,
+without per-client layout reads at stable scale.
+
+Strict desktop TS and diff-check PASS. Real lite WM stub smoke, 1280x850,
+813x513 frame at (234,169), 813x483 client at 1x / 1626x966 at 2x.
+Compare grouped presentation to the same WM's single Broadway-style
+canvas with identical synthetic pixel backing (opaque corners and
+translucent band); exact RGBA:
+
+| cell | full frame different pixels | lower left | lower right |
+| --- | ---: | ---: | ---: |
+| C1 | 0 / 417069 | 0 / 144 | 0 / 144 |
+| C2 | 0 / 1668276 | 0 / 576 | 0 / 576 |
+| F1 | 0 / 417069 | 0 / 144 | 0 / 144 |
+| F2 | 0 / 1668276 | 0 / 576 | 0 / 576 |
+
+All four cells also passed trusted button click, Tab and text entry,
+DOM fallback until completion, stale/duplicate token rejection,
+invalid dimensions, throwing presenter, size and DPR-only invalidation,
+reattach single canvas, close cleanup and late publish rejection.
+Chromium AX tree confirms nonignored semantic button/textbox. Firefox
+semantic DOM focus/input tested; no Firefox platform AX-tree query.
+Evidence .parity/client-paint-host/{chromium,firefox}-{1,2}x.{json,png}
+(reference/grouped PNG suffixes), run.log. Harness-only initial naming
+failure and DPR event failure retained in separate logs. This is a
+presentation-seam test, not a registered app RGBA pass against
+ref-aefc3ef; complete renderer paint collection remains the external
+gate for actual Terminal/Mousepad parity.
