@@ -138,6 +138,7 @@ export class GtkImage extends GtkWidget {
 		}
 		this.updateDensity();this.place();this.forceSize();
 		this.image.dataset.iconName=storage.kind==='icon-name'?storage.name:'';
+		this.image.toggleAttribute('data-vgtk-symbolic-source',this.symbolicSource());
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);

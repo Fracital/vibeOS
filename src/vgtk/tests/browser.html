@@ -267,6 +267,30 @@ try {
 	assert(urlImage.image.dataset.vgtkForceSize==='ready'&&urlImage.getProperty('icon-name')===''&&urlImage.image.dataset.iconName==='','URL-only GFileIcon menu item scales without icon-name');
 	assert(urlItem.toggleWidth()===21&&emptyItem.getImage()===undefined&&emptyItem.toggleWidth()===0,'image menu item reserves toggle only for installed image');
 	urlMenu.destroy();
+	{
+	const sheet=document.createElement('style');sheet.textContent=structureCss.replaceAll('.vgtk-theme','.symbolic-menu-test')+'.symbolic-menu-test.g-menu {background:white;color:rgb(46,52,54);--vgtk-icon-opacity:.5} .symbolic-menu-test .g-menuitem {height:17px;padding:4px 6px;color:inherit}';
+	document.head.append(sheet);
+	const png=document.createElement('canvas');png.width=png.height=16*devicePixelRatio;png.getContext('2d').fillRect(0,0,png.width,png.height);
+	const popup=new GtkMenu({'theme-scope':'symbolic-menu-test'});
+	const item=new GtkImageMenuItem({visible:true,label:'Symbolic file',src:png.toDataURL(),symbolic:true});
+	popup.append(item);popup.popupAtPointer({clientX:20,clientY:20});
+	const icon=item.getImage().image;
+	for(let i=0;i<200&&icon.dataset.vgtkPixbufPainted!=='opaque';i++)await new Promise(r=>setTimeout(r,10));
+	const r=item.element.getBoundingClientRect(),ir=icon.getBoundingClientRect();
+	assert(ir.y-r.y===4&&ir.height===16&&icon.hasAttribute('data-vgtk-symbolic-source')&&getComputedStyle(icon).opacity==='1','GtkImageMenuItem integer row centering and explicit symbolic metadata');
+	const painted=icon.nextElementSibling;
+	assert(icon.dataset.vgtkPixbufPainted==='opaque'&&painted?.tagName==='CANVAS'&&Array.from(painted.getContext('2d').getImageData(0,0,1,1).data).join(',')==='46,52,54,255','URL-only symbolic menu icon paints computed GTK context foreground');
+	item.element.style.color='rgb(20,60,100)';
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	assert(Array.from(painted.getContext('2d').getImageData(0,0,1,1).data).join(',')==='20,60,100,255','symbolic palette follows live menu state');
+	popup.destroy();sheet.remove();
+	const fractional=new GtkImage({visible:true,'pixel-size':16,src:png.toDataURL(),symbolic:true});
+	const fractionalHost=document.createElement('div');Object.assign(fractionalHost.style,{position:'absolute',top:'10.5px',left:'10.5px',color:'rgb(20,60,100)',background:'white'});root.append(fractionalHost);fractionalHost.append(fractional.element);
+	for(let i=0;i<200&&!fractional.image.dataset.vgtkPixbufPainted;i++)await new Promise(r=>setTimeout(r,10));
+	assert(!!fractional.image.dataset.vgtkPixbufPainted&&Array.from(fractional.image.nextElementSibling.getContext('2d').getImageData(0,0,1,1).data).join(',')==='20,60,100,255','fractional symbolic source still uses theme color instead of raw mask RGB');
+	fractional.destroy();fractionalHost.remove();
+	}
+
 
 	const model = new GtkTreeStore(['string']);
 	const row = model.append(['parent']);

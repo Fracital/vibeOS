@@ -241,8 +241,12 @@ export class GtkMenuItem extends GtkBin {
 }
 export class GtkImageMenuItem extends GtkMenuItem {
 	private image?: GtkImage;
+	private readonly imageResize:ResizeObserver;
+	private imageStyle?:{alignSelf:string;marginTop:string};
 	constructor(properties: WidgetProperties = {}) {
 		super(properties, 'menuitem');
+		this.imageResize=new ResizeObserver(()=>this.alignImage());
+		this.imageResize.observe(this.element);
 		const source=imageSource(properties['icon-name'],properties.src);
 		// gtk_image_menu_item_ensure_image creates an image only when
 		// needed; a GFileIcon has no ICON_NAME storage property.
@@ -255,14 +259,37 @@ export class GtkImageMenuItem extends GtkMenuItem {
 	getImage():GtkImage|undefined{return this.image;}
 	setImage(image?:GtkImage):void{
 		if(this.image===image)return;
-		this.image?.element.remove();
+		if(this.image){
+			this.imageResize.unobserve(this.image.element);
+			if(this.imageStyle)Object.assign(this.image.element.style,this.imageStyle);
+			this.image.element.remove();
+		}
+		this.imageStyle=undefined;
 		this.image=image;
 		this.toggleNode=image?.element;
 		if(image){
 			image.setProperty('no-show-all',true);
+			this.imageStyle={alignSelf:image.element.style.alignSelf,marginTop:image.element.style.marginTop};
 			this.element.prepend(image.element);
+			this.imageResize.observe(image.element);
+			this.alignImage();
 		}
 		this.queueResize();
+	}
+	// gtk_image_menu_item_size_allocate centers the image in the full
+	// row allocation with integer division, not a fractional flex origin.
+	private alignImage():void{
+		const image=this.image;if(!image||!this.element.getClientRects().length)return;
+		const row=this.element.getBoundingClientRect(),r=image.element.getBoundingClientRect();
+		const css=getComputedStyle(this.element),px=(v:string)=>parseFloat(v)||0;
+		const before=image.getProperty<number>('margin-top'),after=image.getProperty<number>('margin-bottom');
+		const y=Math.max(0,Math.trunc((row.height-r.height-before-after)/2))+before;
+		const top=y-px(css.paddingTop)-px(css.borderTopWidth);
+		image.element.style.alignSelf='flex-start';
+		if(image.element.style.marginTop!==top+'px')image.element.style.marginTop=top+'px';
+	}
+	override allocateColumns(toggle:number,accel:number):void{
+		super.allocateColumns(toggle,accel);this.alignImage();
 	}
 	override toggleWidth():number{
 		const width=super.toggleWidth();
@@ -270,7 +297,7 @@ export class GtkImageMenuItem extends GtkMenuItem {
 		const spacing=parseFloat(getComputedStyle(this.element).getPropertyValue('--vgtk-menuitem-toggle-spacing'));
 		return width+(Number.isFinite(spacing)?Math.max(0,Math.trunc(spacing)):5);
 	}
-	override destroy(): void { this.image?.destroy(); super.destroy(); }
+	override destroy(): void { this.imageResize.disconnect();this.image?.destroy(); super.destroy(); }
 }
 export class GtkCheckMenuItem extends GtkMenuItem {
 	private readonly indicator: HTMLElement;
