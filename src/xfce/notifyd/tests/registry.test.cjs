@@ -32,6 +32,42 @@ test('settings dialog is independently opt-in, on-demand and per-launch', async 
 	assert.deepEqual(registry.metadata('?native-notifyd=0&native-notifyd-config=0'), []);
 });
 
+test('settings descriptor forwards upstream center and icon hints without changing Glade size', async () => {
+	const options = [], subscriptions = new Set();
+	let disconnected = false;
+	const subscribe = () => {
+		const token = {};
+		subscriptions.add(token);
+		return () => subscriptions.delete(token);
+	};
+	const channel = {
+		hasProperty: async () => false,
+		getProperty: async (_key, fallback) => fallback,
+		setProperty: async () => {},
+		resetProperty: async () => {},
+		prefetch: async () => {},
+		connect: () => 1,
+		disconnect: () => { disconnected = true; },
+	};
+	const worker = await configPort.start({
+		openView: async value => { options.push(value); },
+	}, {
+		id: 'notifyd-config:1', send: () => {},
+		services: {
+			xfconf: { channel: () => channel },
+			bus: { subscribe }, garcon: { subscribe },
+			fs: {}, env: {}, icons: {}, launcher: {},
+		},
+	});
+	assert.deepEqual(options, [{
+		title: 'Notifications', iconName: 'org.xfce.notification',
+		position: 'center', width: 550, height: 600, resizable: true,
+	}]);
+	await worker.dispose();
+	assert.equal(disconnected, true);
+	assert.equal(subscriptions.size, 0);
+});
+
 test('native port runtime owns names on startup, releases names on stop and retains SQLite history across restarts', async () => {
 	const source = name => import(pathToFileURL(resolve(parity, 'notifyd-dbus/wasm/xfce/dbus-wasm', name)).href);
 	const { GDBusDaemon } = await source('gdbus-daemon.mjs');
