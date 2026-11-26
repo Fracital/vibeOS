@@ -1,0 +1,51 @@
+// Mousepad 0.7.0 e9b6bebf, mousepad/mousepad-window.c.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Document/tab lifecycle and close-window action. Remaining window actions,
+// session history, settings and multiple WM windows are not yet ported.
+import {MousepadDocument} from './mousepad-document';
+export type CloseDocument=(document:MousepadDocument)=>Promise<boolean>;
+export class CloseWindowAction{
+	// Retained by caller across activation; window destruction drops its own
+	// reference, not this object's result. 231192f lifetime ordering.
+	private state=false;
+	constructor(private activateClose:()=>Promise<boolean>){}
+	async activate():Promise<void>{this.state=true;this.state=await this.activateClose();}
+	getState():boolean{return this.state;}
+}
+export class MousepadWindow{
+	readonly documents:MousepadDocument[]=[];
+	active:number|null=null;
+	private closeAction:CloseWindowAction|null;
+	private destroyed=false;
+	constructor(private readonly closeDocument:CloseDocument,private readonly onDestroy:()=>void){
+		this.closeAction=new CloseWindowAction(()=>this.actionCloseWindow());
+	}
+	lookupCloseAction():CloseWindowAction|null{return this.closeAction;}
+	addDocument(document:MousepadDocument):void{
+		if(this.destroyed)throw Error('Mousepad window destroyed');
+		const active=this.documents.findIndex(d=>d.id===this.active);
+		this.documents.splice(active+1,0,document);this.active=document.id;
+	}
+	getActive():MousepadDocument|undefined{return this.documents.find(d=>d.id===this.active);}
+	select(id:number):void{if(this.documents.some(d=>d.id===id))this.active=id;}
+	getTitle():string{
+		const doc=this.getActive();
+		return doc?(doc.modified?'*':'')+(doc.path??doc.getBasename())+' - Mousepad':'Mousepad';
+	}
+	async removeDocument(document:MousepadDocument):Promise<boolean>{
+		if(!await this.closeDocument(document))return false;
+		const i=this.documents.indexOf(document);if(i<0)return true;
+		this.documents.splice(i,1);
+		if(this.active===document.id)this.active=(this.documents[i]??this.documents[i-1])?.id??null;
+		if(!this.documents.length)this.destroy();
+		return true;
+	}
+	private async actionCloseWindow():Promise<boolean>{
+		for(const doc of [...this.documents].reverse())if(!await this.removeDocument(doc))return false;
+		this.destroy();return true;
+	}
+	destroy():void{
+		if(this.destroyed)return;
+		this.destroyed=true;this.closeAction=null;this.documents.length=0;this.active=null;this.onDestroy();
+	}
+}

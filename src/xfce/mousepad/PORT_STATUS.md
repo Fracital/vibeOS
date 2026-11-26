@@ -144,3 +144,24 @@ GtkSourceMark owner field/override, use inherited weak getBuffer. Region
 disposal checks inherited mark ownership. Cross-buffer attach, disposal,
 reattach regression passes; strict isolated build and 301/301 Node tests
 under mcp-20261126T122713-d2f6f6.
+
+### Application integration slice (2026-11-26)
+
+- Opt-in port.ts with actual native runtime, worker-side app/window/document
+  models and guest UTF-8 file IO; page-side vgtk notebook, GtkSourceBuffer,
+  GtkTextView and menu/dialog adapters. Flag default off. Per-launch one
+  WM window pending GApplication unique remote activation/multi-window API.
+- 231192f translated: retain close action across activation and window
+  destruction, inspect retained result, restore session handler on cancel.
+  Tests cover last-window destruction, multi-window model cancellation,
+  first native runtime launch and post-SIGTERM processExited notification,
+  repeat launch, dirty close rejection and guest save. This is a Node
+  lifecycle test, NOT a delivered kernel signal or browser regression.
+- Strict isolated compile including view and descriptor, 305/305 Node
+  tests under mcp-20261126T122937-1da43f. No browser test yet.
+- Gaps: GtkMenuBar and WM title setter, graceful pre-exit SIGTERM callback,
+  cancellable WM close result, multi-window host, GSettings persistence,
+  encoding/BOM/newline conversion, Save As, remaining menus/dialogs/actions,
+  preferences, full GtkSourceView and exact renderer. Explicit API requests
+  appended; partial UI not parity certified. Dirty close currently rejects
+  host close RPC to keep the window alive pending explicit discard/save.
