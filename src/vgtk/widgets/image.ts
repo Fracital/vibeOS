@@ -3,7 +3,8 @@
 import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
 import {decodePixbufPng,paintScaledGtkImage,clearPixbuf} from '../theme/pixbufPaint';
-import {forceIconSize} from '../theme/pixops';
+import {forceIconSize,scalePixbuf} from '../theme/pixops';
+import type {IconSurfaceSpec} from '../platform/types';
 import {encodePixbufPng} from '../theme/pixbufPng';
 import {imageSource,isSymbolicImage} from './imageSource';
 export class GtkImage extends GtkWidget {
@@ -56,12 +57,19 @@ export class GtkImage extends GtkWidget {
 		const explicit=this.getProperty<boolean|undefined>('symbolic');if(explicit!==undefined)return explicit;
 		return isSymbolicImage(imageSource(this.getProperty('icon-name'),this.source),this.element.ownerDocument.baseURI);
 	}
+	// GtkIconHelper's explicit pixel-size is different from its icon-size
+	// request. The worker supplies the natural themed surface scaling plan
+	// from the chosen GTK icon theme directory (no guessed pixel dimensions).
+	private naturalSurface():IconSurfaceSpec|undefined{
+		return this.getProperty<number>('pixel-size')<0?this.getProperty<IconSurfaceSpec|undefined>('icon-surface'):undefined;
+	}
 	private forceSize():void{
 		const logical=this.getProperty<number>('pixel-size');
 		const scale=Math.max(1,Math.round(this.element.ownerDocument.defaultView?.devicePixelRatio??1));
-		if(!this.source||logical<=0||!this.getProperty('force-size'))return;
+		const surface=this.naturalSurface();
+		if(!this.source||!surface&&(logical<=0||!this.getProperty('force-size')))return;
 		const symbolic=this.symbolicSource();
-		const key=JSON.stringify([this.source,logical,scale,symbolic]);if(key===this.scaleKey)return;
+		const key=JSON.stringify([this.source,logical,scale,symbolic,surface]);if(key===this.scaleKey)return;
 		this.scaleKey=key;clearPixbuf(this.image);
 		const generation=++this.generation,url=this.source;
 		let parsed:URL;try{parsed=new URL(url,this.element.ownerDocument.baseURI);}catch{return;}
@@ -71,7 +79,8 @@ export class GtkImage extends GtkWidget {
 			const response=await fetch(url);if(!response.ok)throw Error('Icon unavailable');
 			const bytes=new Uint8Array(await response.arrayBuffer());
 			const source=await decodePixbufPng(bytes,{allowProfile:true});
-			const scaled=forceIconSize(source,logical,scale);
+			const factor=surface?(surface.factor??Math.min(1,(surface.limit??Infinity)/Math.max(source.width,source.height))):1;
+			const scaled=surface?scalePixbuf(source,Math.max(1,Math.floor(.5+source.width*factor)),Math.max(1,Math.floor(.5+source.height*factor)),'bilinear'):forceIconSize(source,logical,scale);
 			const png=await encodePixbufPng(scaled);
 			if(generation!==this.generation)return;
 			const old=this.scaledUrl;
@@ -95,7 +104,7 @@ export class GtkImage extends GtkWidget {
 	}
 	private updateDensity():void{
 		const size=this.getProperty<number>('pixel-size'),source=this.sourceSize;
-		const density=size>0&&source?Math.max(source.width,source.height)/size:1;
+		const density=this.naturalSurface()?.scale??(size>0&&source?Math.max(source.width,source.height)/size:1);
 		// Width descriptors ignore the implicit 1x src candidate; otherwise
 		// Firefox may choose that candidate instead of the requested density.
 		const candidate=(density!==1||!!this.scaledUrl)&&source&&!/\s/.test(this.image.src)?`${this.image.src} ${source.width}w`:'';
@@ -109,7 +118,8 @@ export class GtkImage extends GtkWidget {
 		const width=this.image.clientWidth-px(css.paddingLeft)-px(css.paddingRight);
 		const height=this.image.clientHeight-px(css.paddingTop)-px(css.paddingBottom);
 		const size=this.getProperty<number>('pixel-size'),source=this.sourceSize;
-		const scale=source&&size>0?size/Math.max(source.width,source.height):1;
+		const natural=this.naturalSurface();
+		const scale=natural?1/natural.scale:source&&size>0?size/Math.max(source.width,source.height):1;
 		const iw=source?source.width*scale:size,ih=source?source.height*scale:size;
 		if(iw<=0||ih<=0||width<=0||height<=0)return;
 		// gtk_image_render_contents floors the GtkMisc alignment offset.
@@ -133,7 +143,7 @@ export class GtkImage extends GtkWidget {
 			}
 			this.intrinsicCssSize=intrinsic;
 		}
-		if(!this.getProperty('force-size')||size<=0){
+		if(!this.naturalSurface()&&(!this.getProperty('force-size')||size<=0)){
 			if(this.scaleKey){const wasScaled=!!this.scaledUrl;this.resetScaled();if(wasScaled){this.sourceSize=undefined;this.image.removeAttribute('srcset');this.image.src=this.source;}}
 		}
 		this.updateDensity();this.place();this.forceSize();
@@ -142,7 +152,7 @@ export class GtkImage extends GtkWidget {
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['icon-name', 'pixel-size', 'src','force-size','symbolic'].includes(name)) this.update();
+		if (['icon-name', 'pixel-size', 'src','force-size','symbolic','icon-surface','icon-size'].includes(name)) this.update();
 	}
 	setFromIconName(name: string, size?: number): void {
 		this.freezeNotify();
