@@ -21,6 +21,8 @@ export interface PangoPaintOptions extends TextLayoutOptions {
 	naturalWidth?:boolean;
 	// GtkLabel requests the actual logical layout height, not inherited CSS line-height.
 	naturalHeight?:boolean;
+	// GtkLabel clip includes ink extending outside its logical allocation.
+	inkOverhang?:boolean;
 }
 // One conversion of the GtkCellRendererText properties is shared by the
 // Xfce icon-view allocator and its paint hook. No DOM width is inferred here.
@@ -82,6 +84,13 @@ export function rasterizePangoText(layout:PangoTextLayout,surface:PangoTextSurfa
 	}
 	return new ImageData(rgba,w,h);
 }
+// gtk_label_size_allocate unions its gadget clip with the translated
+// Pango ink rectangle. This changes paint bounds, never requisition.
+export function pangoInkSurface(width:number,height:number,x:number,y:number,ink:TextLayoutMetrics['ink']){
+	if(ink.width<=0||ink.height<=0)return {left:0,top:0,width,height};
+	const left=Math.min(0,x+ink.x),top=Math.min(0,y+ink.y);
+	return {left,top,width:Math.max(width,x+ink.x+ink.width)-left,height:Math.max(height,y+ink.y+ink.height)-top};
+}
 function cssColor(value:string):TextColor|undefined{
 	const match=/^rgba?\((.*)\)$/.exec(value);
 	if(!match)return;
@@ -92,13 +101,17 @@ function cssColor(value:string):TextColor|undefined{
 	if(![...rgb,alpha].every(Number.isFinite))return;
 	return {red:clamp(rgb[0]),green:clamp(rgb[1]),blue:clamp(rgb[2]),alpha:clamp(alpha)};
 }
-function solidBackdrop(node:HTMLElement):TextColor|undefined{
+function solidBackdrop(node:HTMLElement,region?:{left:number;top:number;right:number;bottom:number}):TextColor|undefined{
 	for(let current:HTMLElement|null=node;current;current=current.parentElement){
 		const style=getComputedStyle(current);
 		if(style.backgroundImage!=='none'||style.mixBlendMode!=='normal'||style.filter!=='none')return;
 		const color=cssColor(style.backgroundColor);
 		if(!color||color.alpha===0)continue;
 		if(color.alpha!==1)return;
+		if(region){
+			const rect=current.getBoundingClientRect();
+			if(region.left<rect.left||region.top<rect.top||region.right>rect.right||region.bottom>rect.bottom)return;
+		}
 		return color;
 	}
 }
@@ -146,7 +159,7 @@ export function measurePangoTextCursor(node:HTMLElement,text:string,byteIndex:nu
 	}finally{layout.dispose();}
 }
 function layoutOptions(options:PangoPaintOptions):TextLayoutOptions{
-	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,naturalHeight:________,markupText:_______,...layout}=options;
+	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,naturalHeight:________,markupText:_______,inkOverhang:_________,...layout}=options;
 	return layout;
 }
 function measureLayout(layout:PangoTextLayout,text:string,options:PangoPaintOptions,allocation?:number):TextLayoutMetrics{
@@ -257,15 +270,20 @@ class TextPainter{
 		if(!width||!height)return;
 		const metrics=measureLayout(layout,value,entry.options,width);
 		const scale=this.doc.defaultView?.devicePixelRatio??1;
-		const background=solidBackdrop(node);
-		// An opaque canvas is valid only within the known solid text
-		// content allocation. Transparent mode retains the real backdrop
-		// for gradients, images and other non-solid theme nodes.
-		const key=JSON.stringify([value,fontKey,entry.options,width,height,scale,color,background,xalign,yalign,px('padding-left'),px('padding-top')]);
-		if(entry.key===key&&entry.canvas?.parentElement===node)return;
 		const x=Math.floor(Math.max(0,width-metrics.logical.width)*clamp(options.direction===1?1-xalign:xalign))-metrics.logical.x;
 		const y=Math.floor(Math.max(0,height-metrics.logical.height)*clamp(yalign))-metrics.logical.y;
-		const image=rasterizePangoText(layout,{width,height,scale,x,y,color,backdrop:background});
+		const bounds=entry.options.inkOverhang&&style.overflowX==='visible'&&style.overflowY==='visible'
+			?pangoInkSurface(width,height,x,y,metrics.ink):{left:0,top:0,width,height};
+		const expanded=bounds.left!==0||bounds.top!==0||bounds.width!==width||bounds.height!==height;
+		const left=px('padding-left')+bounds.left,top=px('padding-top')+bounds.top;
+		const rect=node.getBoundingClientRect();
+		const screenLeft=rect.left+px('border-left-width')+left,screenTop=rect.top+px('border-top-width')+top;
+		// Keep opaque Cairo composition only if the expanded ink lies
+		// entirely within the solid backdrop's rectangle.
+		const background=solidBackdrop(node,expanded?{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height}:undefined);
+		const key=JSON.stringify([value,fontKey,entry.options,width,height,scale,color,background,xalign,yalign,bounds,left,top]);
+		if(entry.key===key&&entry.canvas?.parentElement===node)return;
+		const image=rasterizePangoText(layout,{width:bounds.width,height:bounds.height,scale,x:x-bounds.left,y:y-bounds.top,color,backdrop:background});
 		let canvas=entry.canvas;
 		if(!canvas){
 			canvas=this.doc.createElement('canvas');
@@ -275,7 +293,7 @@ class TextPainter{
 		}
 		if(canvas.parentElement!==node)node.append(canvas);
 		canvas.width=image.width;canvas.height=image.height;
-		Object.assign(canvas.style,{width:width+'px',height:height+'px',left:px('padding-left')+'px',top:px('padding-top')+'px'});
+		Object.assign(canvas.style,{width:bounds.width+'px',height:bounds.height+'px',left:left+'px',top:top+'px'});
 		const context=canvas.getContext('2d',{alpha:true});
 		if(!context)throw Error('Cairo text surface canvas unavailable');
 		context.putImageData(image,0,0);
