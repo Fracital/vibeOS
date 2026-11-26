@@ -1171,6 +1171,20 @@ try {
 	const formattedScale=new GtkScale({visible:true,value:5});box.add(formattedScale);
 	formattedScale.connect('format-value',(_,v)=>v+' seconds');formattedScale.setValue(7);
 	assert(formattedScale.element.querySelector('.g-value').textContent==='7 seconds','scale format-value');
+	const scaleTheme=await new ThemeEngine({readText:async()=> 'scale {min-height:10px;min-width:10px;padding:12px;} scale trough {border:1px solid #cdc7c2;} scale highlight {margin:-1px;border:1px solid #185fb4;} scale slider {min-height:18px;min-width:18px;margin:-9px;border:1px solid #b8b0a8;}',resolveUrl:async p=>p}).compile('/scale.css','scale-probe');
+	const scaleSheet=document.createElement('style');scaleSheet.textContent=scaleTheme.css;document.head.append(scaleSheet);
+	const scaleProbe=new GtkScale({visible:true,min:0,max:1,step:.01,value:.9,'value-pos':'right'});
+	applyThemeScope(scaleProbe.element,'scale-probe');scaleProbe.connect('format-value',(_,v)=>Math.round(v*100)+'%');scaleProbe.element.style.width='315px';root.append(scaleProbe.element);scaleProbe.refreshValue();
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const scaleRect=scaleProbe.element.getBoundingClientRect(),trackRect=scaleProbe.trough.getBoundingClientRect(),scaleValueRect=scaleProbe.element.querySelector('.g-value').getBoundingClientRect();
+	assert(scaleRect.width===339&&scaleRect.height===34&&trackRect.height===4&&trackRect.y-scaleRect.y===15,'GtkScale side value and CSS gadget requisition do not include UA range intrinsic height');
+	assert(scaleValueRect.right===scaleRect.right&&trackRect.right<=scaleValueRect.left,'GtkScale right value allocation reserves the measured value width');
+	assert(scaleProbe.input.getBoundingClientRect().height>=scaleProbe.slider.getBoundingClientRect().height,'GtkScale native input covers visible slider hit area');
+	scaleProbe.input.value='.25';scaleProbe.input.dispatchEvent(new Event('input',{bubbles:true}));
+	assert(scaleProbe.getValue()===.25&&scaleProbe.element.querySelector('.g-value').textContent==='25%','GtkScale keeps native input bridge and value format');
+	scaleProbe.setValuePos('top');assert(scaleProbe.element.querySelector('.g-value').classList.contains('top')&&scaleProbe.getPreferredHeight().natural>34,'GtkScale top value adds range border requisition');
+	scaleProbe.destroy();scaleSheet.remove();
+
 	const constrained=new GtkBox({orientation:'vertical',visible:true});constrained.element.style.height='100px';document.body.append(constrained.element);
  const constrainedHeader=new GtkLabel({label:'Header',visible:true,'height-request':20});
  const constrainedFooter=new GtkLabel({label:'Footer',visible:true,'height-request':20});
