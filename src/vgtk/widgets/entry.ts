@@ -158,7 +158,8 @@ export class GtkEntry extends GtkWidget {
 }
 export class GtkSearchEntry extends GtkEntry {
 	private timer?: ReturnType<typeof setTimeout>;
-	constructor(properties: WidgetProperties = {}) { super(properties, 'searchentry'); }
+	// gtk_search_entry_init adds GTK_STYLE_CLASS_SEARCH to GtkEntry's node.
+	constructor(properties: WidgetProperties = {}) { super(properties);this.addCssClass('search'); }
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (name === 'text') {
