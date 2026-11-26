@@ -9,6 +9,9 @@ import { resolve, join, sep } from 'node:path';
 import { launchBrowser, openPage, pause } from '../../../../tooling/cdp-browser.mjs';
 
 import { cropPng, savePair } from '../../../vgtk/tests/pixel/diff.mjs';
+const warmReference=process.argv.includes('--warm-reference');
+const candidateOnly=process.argv.includes('--candidate-only');
+const popupOnly=warmReference||process.argv.includes('--popup-pair');
 const probeOnly=process.argv.includes('--daemon-probe');
 const allPages=process.argv.includes('--all-pages');
 const engineFilter=process.argv.find(arg=>arg.startsWith('--engine='))?.slice(9);
@@ -97,8 +100,9 @@ async function poll(label,fn,accept=Boolean,timeout=120000){
 
 const session='document.querySelector("iframe.vo-native-session-frame")?.contentWindow.vibeosSession';
 async function capture(page,engine,dpr,native){
- const url=origins[native?1:0]+(native?'?native-notifyd-config=1&kernel=worker'+(probeOnly?'&native-notifyd=1':''):'');
+ const url=origins[native?1:0]+(native?'?native-notifyd-config=1&kernel=worker'+(probeOnly||popupOnly?'&native-notifyd=1':''):'');
  await page.goto(url);
+ if(engine==='firefox'){await pause(350);await page.scale(dpr);}
  await poll('desktop boot',()=>page.eval('document.querySelector("#vibeos-root")?.dataset.booted'),v=>v==='true',90000);
  await page.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
  await poll('loader gone',()=>page.eval('!document.querySelector("#vo-loader")'),Boolean,90000);
@@ -107,8 +111,10 @@ async function capture(page,engine,dpr,native){
   const {x,y}=await page.eval('({x:Math.round(window.mozInnerScreenX+innerWidth-30),y:Math.round(window.mozInnerScreenY+innerHeight/2)})');
   execFileSync('xdotool',['mousemove','--sync',String(x),String(y),'click','1']);
   await pause(250);assert.equal(await page.eval('document.hasFocus()'),true);
+  if(await page.eval('innerWidth!==1024||innerHeight!==768||devicePixelRatio!=='+dpr))await page.scale(dpr);
  }
- assert.equal(await page.eval('devicePixelRatio'),dpr);
+ assert.deepEqual(await page.eval('({w:innerWidth,h:innerHeight,dpr:devicePixelRatio})'),{w:1024,h:768,dpr});
+ const checkedShot=async()=>{const png=await page.screenshot();assert.equal(png.readUInt32BE(16),1024*dpr,'PNG width');assert.equal(png.readUInt32BE(20),768*dpr,'PNG height');return png;};
  if(probeOnly){
   const report=await page.eval(`(async()=>{const s=${session};const procs=s.processes().filter(p=>p.name==='xfce4-notifyd'||p.argv[0]?.endsWith('/xfce4-notifyd'));const status=await Promise.all(procs.map(p=>s.kernel.readProc('read','/proc/'+p.pid+'/status',p.pid).then(bytes=>new TextDecoder().decode(bytes)))).catch(()=>null);return {procs,status,services:s.services,replaces:s.replacesNative('xfce4-notifyd')};})()`);
   console.log(engine,'daemon startup',JSON.stringify(report));
@@ -130,6 +136,38 @@ async function capture(page,engine,dpr,native){
   return {report,sent,bubble,history};
  }
  const setting=await page.eval(`(async()=>{const s=${session};const p='/'+'Vibeos/RenderAtScreenResolution';const current=await s.xfconfQuery(['-c','xsettings','-p',p]);return await s.xfconfQuery(['-c','xsettings','-p',p,...(current.code===0?[]:['-n','-t','bool']),'-s','true']);})()`);
+ if(popupOnly){
+  const surfaces=async()=>page.eval(`[...document.querySelectorAll('canvas.vo-gtk-surface,.xfce-notifyd-bubble')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible').map(e=>{const r=e.getBoundingClientRect();return {id:e.surface?.id??e.parentElement?.dataset.wmMount??e.id,cls:e.className,gtkTemp:e.dataset.gtkTemp??null,x:r.x,y:r.y,width:r.width,height:r.height,backingWidth:e.width??null,backingHeight:e.height??null,opacity:getComputedStyle(e).opacity,left:e.style.left,top:e.style.top};})`);
+  let restart=null;
+  if(warmReference&&!native){
+   const procs=()=>page.eval(`(${session}).processes().filter(p=>p.name==='xfce4-notifyd'||p.argv[0]?.endsWith('/xfce4-notifyd'))`);
+   const old=await procs();assert.equal(old.length,1,'restart only the reference notifyd');
+   await page.eval(`(${session}).kill(${old[0].pid},15)`);
+   await poll('old notifyd exit',procs,p=>p.length===0,15000);
+   const pid=await page.eval(`(${session}).spawn(['/usr/bin/xfce4-notifyd']).pid`);
+   await poll('replacement notifyd',procs,p=>p.length===1&&p[0].pid===pid,15000);
+   restart={oldPid:old[0].pid,newPid:pid};
+   await pause(1500);
+  }
+  await pause(750);
+  const before=await surfaces();
+  const sent=await page.eval(`(async()=>{const s=${session};return await s.run(['notify-send','-t','0','Placement probe','Same body']);})()`);
+  assert.equal(sent.code,0,JSON.stringify(sent));
+  const findNew=async()=>{const current=await surfaces();return current.filter(e=>e.width>30&&e.height>20&&!before.some(b=>b.id===e.id&&b.cls===e.cls));};
+  const first=await poll('new notification surface',findNew,v=>v.length>0,15000);
+  await pause(1200);
+  const settled=await findNew();
+  const shot=await checkedShot();
+  await writeFile(join(out,engine+'-'+dpr+'-'+(native?'candidate':'reference')+'-popup-desktop.png'),shot);
+  assert.equal(settled.length,1,JSON.stringify({before,first,settled}));
+  const bounds=settled[0];
+  const visibleRect={x:Math.max(0,bounds.x),y:Math.max(0,bounds.y),width:Math.max(0,Math.min(1024,bounds.x+bounds.width)-Math.max(0,bounds.x)),height:Math.max(0,Math.min(768,bounds.y+bounds.height)-Math.max(0,bounds.y))};
+  const fits=bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=1024&&bounds.y+bounds.height<=768;
+  const geometry={bounds,first,settled,restart,visibleRect,fits,rightGap:1024-(bounds.x+bounds.width),topGap:bounds.y};
+  await writeFile(join(out,engine+'-'+dpr+'-'+(native?'candidate':'reference')+'-placement.json'),JSON.stringify(geometry,null,2)+'\n');
+  console.log(engine,dpr,native?'candidate':'reference','placement',JSON.stringify(geometry));
+  return {bounds,images:fits?{popup:cropPng(shot,bounds,dpr)}:{},launch:sent,first,settled,geometry};
+ }
  console.log(engine,dpr,native?'candidate':'reference','ready',JSON.stringify(setting));
  await pause(1500);
  const launch=await page.eval(`(async()=>{const s=${session};return ${native?'await s.launchNative(["xfce4-notifyd-config"])':'s.spawn(["xfce4-notifyd-config"]).pid'};})()`);
@@ -138,28 +176,21 @@ async function capture(page,engine,dpr,native){
  const bounds=await poll('settings bounds',()=>page.eval(boundsExpression),r=>r&&r.width>100&&r.height>100,45000);
  if(!native){assert.equal(bounds.backingWidth,Math.round(bounds.width*dpr),'reference backing width');assert.equal(bounds.backingHeight,Math.round(bounds.height*dpr),'reference backing height');}
  await page.click(bounds.x+bounds.width/2,bounds.y-14);await pause(500);await poll('loader gone',()=>page.eval('!document.querySelector("#vo-loader")'));
- const screenshot=await page.screenshot();
- await writeFile(join(out,engine+'-'+dpr+'-'+(native?'candidate':'reference')+'-desktop.png'),screenshot);
- const images={general:cropPng(screenshot,bounds,dpr)};
- if(allPages){
-  for(const [name,offset] of [['Appearance',-61],['Applications',60],['Log',181]]){
-   let point;
-   if(native){
-    point=await page.eval(`(()=>{const b=[...document.querySelectorAll('.xfce-notifyd-config #stack_switcher button')].find(e=>e.textContent.trim()===${JSON.stringify(name)});if(!b)return null;const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
-   }else{
-    // Reference tab centers measured in the unmodified frozen General
-    // screenshot, relative to its client center, not candidate CSS.
-    point={x:bounds.x+bounds.width/2+offset,y:bounds.y+49};
-   }
+ const images={}, allocations={};
+ const pages=allPages?[['Applications',60],['Log',181],['General',-181],['Appearance',-61]]:[['General',-181]];
+ for(const [name,offset] of pages){
+   const point=native?await page.eval(`(()=>{const b=[...document.querySelectorAll('.xfce-notifyd-config #stack_switcher button')].find(e=>e.textContent.trim()===${JSON.stringify(name)});if(!b)return null;const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`):{x:bounds.x+bounds.width/2+offset,y:bounds.y+49};
    assert.ok(point,'tab '+name);await page.click(point.x,point.y);
-   await pause(700);
-   if(native)await poll('visible '+name,()=>page.eval(`(()=>{const e=document.querySelector('.xfce-notifyd-config #${name.toLowerCase()}');return !!e&&!e.hasAttribute('data-vgtk-inactive');})()`));
-   const shot=await page.screenshot();
+   await pause(750);
+   if(native){
+    await poll('visible '+name,()=>page.eval(`(()=>{const e=document.querySelector('.xfce-notifyd-config #${name.toLowerCase()}');return !!e&&!e.hasAttribute('data-vgtk-inactive');})()`));
+    allocations[name.toLowerCase()]=await page.eval(`(()=>{const page=document.querySelector('.xfce-notifyd-config #${name.toLowerCase()}');return [page,...page.querySelectorAll('.g-scrolledwindow,.g-label,.g-switch,.g-spinbutton,.g-combobox,.g-scale,.g-button,#log_viewer_box')].map(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {id:e.id,cls:e.className,text:e.textContent.slice(0,100),x:r.x,y:r.y,width:r.width,height:r.height,display:s.display,gridArea:s.gridArea};});})()`);
+   }
+   const shot=await checkedShot();
    await writeFile(join(out,engine+'-'+dpr+'-'+(native?'candidate':'reference')+'-'+name.toLowerCase()+'-desktop.png'),shot);
    images[name.toLowerCase()]=cropPng(shot,bounds,dpr);
-  }
  }
- return {bounds,images,launch};
+ return {bounds,images,launch,allocations};
 }
 const reports=[];
 try{
@@ -178,11 +209,11 @@ try{
     }
     const report={engine,dpr,version:browser.version};reports.push(report);
     const images=[];
-    for(const native of [false,true]){
-     try{const r=await capture(browser.page,engine,dpr,native);images.push(r.images);report[native?'candidate':'reference']={bounds:r.bounds,launch:r.launch};}
+    for(const native of warmReference?[false]:candidateOnly?[true]:[false,true]){
+     try{const r=await capture(browser.page,engine,dpr,native);images.push(r.images);report[native?'candidate':'reference']={bounds:r.bounds,launch:r.launch,allocations:r.allocations,first:r.first,settled:r.settled,geometry:r.geometry};}
      catch(error){images.push(null);report[native?'candidateError':'referenceError']=String(error.stack??error);console.error(engine,dpr,native,error);if(browser.page.console)console.error(browser.page.console.slice(-30).join('\n'));try{await writeFile(join(out,engine+'-'+dpr+'-'+(native?'candidate':'reference')+'-error.png'),await browser.page.screenshot());}catch{}}
     }
-    if(images.every(Boolean))for(const name of Object.keys(images[0]))report[name]=await savePair(join(out,engine+'-'+dpr+'-'+name),images[0][name],images[1][name]);
+    if(images.length===2&&images.every(Boolean))for(const name of Object.keys(images[0]).filter(name=>images[1][name]))report[name]=await savePair(join(out,engine+'-'+dpr+'-'+name),images[0][name],images[1][name]);
     console.log(JSON.stringify(report));
     await writeFile(join(out,'summary.json'),JSON.stringify(reports,null,2));
    }finally{await browser.close();}
@@ -190,5 +221,7 @@ try{
  }
 
 }finally{for(const server of servers)server.close();await writeFile(join(out,'summary.json'),JSON.stringify(reports,null,2));}
-if(probeOnly)assert.ok(reports.length===(engineFilter?1:2)&&reports.every(r=>!r.error),'daemon probe incomplete or failed');
-else assert.ok(reports.length===(engineFilter?1:2)*(dprFilter?1:2)&&reports.every(r=>(allPages?['general','appearance','applications','log']:['general']).every(name=>r[name]?.identical)&&r.reference.bounds.x===r.candidate.bounds.x&&r.reference.bounds.y===r.candidate.bounds.y),'exact settings gate incomplete or failed');
+if(warmReference)assert.ok(reports.length===(engineFilter?1:2)*(dprFilter?1:2)&&reports.every(r=>r.reference?.geometry?.fits),'warmed reference popup absent or outside viewport');
+else if(candidateOnly)assert.ok(reports.length===(engineFilter?1:2)*(dprFilter?1:2)&&reports.every(r=>r.candidate&&!r.candidateError),'candidate capture incomplete');
+else if(probeOnly)assert.ok(reports.length===(engineFilter?1:2)&&reports.every(r=>!r.error),'daemon probe incomplete or failed');
+else assert.ok(reports.length===(engineFilter?1:2)*(dprFilter?1:2)&&reports.every(r=>(popupOnly?['popup']:allPages?['general','appearance','applications','log']:['general']).every(name=>r[name]?.identical)&&r.reference.bounds.x===r.candidate.bounds.x&&r.reference.bounds.y===r.candidate.bounds.y),'exact settings gate incomplete or failed');
