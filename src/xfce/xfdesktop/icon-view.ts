@@ -251,6 +251,38 @@ export class XfdesktopIconView {
 	}
 }
 
+export interface DraggedIcon extends Slot { id: string }
+
+// xfdesktop_icon_view_drag_data_received: compute destinations against a
+// temporary grid, without mutating either view or emitting move signals.
+export function planIconDrop(grid: GridParams, gravity: number, occupants: readonly DraggedIcon[],
+	dragged: readonly DraggedIcon[], target: Slot, sameView: boolean, cursor?: Slot): DraggedIcon[] | null {
+	const view = new XfdesktopIconView(grid, gravity);
+	if (!view.slotCoordsToWidgetCoords(target.row, target.col) || dragged.length === 0) return null;
+	if (occupants.some(item => item.row === target.row && item.col === target.col)) return null;
+	const moved = new Set(dragged.map(item => item.id));
+	for (const item of occupants) {
+		if (sameView && moved.has(item.id)) continue;
+		view.placeItemInGridAt({ ...item, placed: false }, item.row, item.col);
+	}
+	const anchor = cursor ?? dragged[0];
+	const rowOffset = target.row - anchor.row;
+	// Preserve the upstream cursorless branch, which uses the drop row
+	// rather than the drop column for its column offset.
+	const colOffset = (cursor ? target.col : target.row) - anchor.col;
+	const candidates = dragged.map(item => ({
+		item: { id: item.id, row: -1, col: -1, placed: false },
+		row: item.row + rowOffset, col: item.col + colOffset,
+	}));
+	for (const {item, row, col} of candidates) view.placeItemInGridAt(item, row, col);
+	for (const {item, row, col} of candidates) {
+		if (item.placed) continue;
+		const slot = view.getNextFreeGridPosition(row, col);
+		if (slot) view.placeItemInGridAt(item, slot.row, slot.col);
+	}
+	return candidates.map(({item: {id, row, col}}) => ({id, row, col}));
+}
+
 // find_slot_for_coords and grid_geometry_for_metrics, used only for
 // migrating the pre-4.19 screen-wide position files.
 interface Workarea { x: number; y: number; width: number; height: number }

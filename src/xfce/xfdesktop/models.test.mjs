@@ -6,7 +6,7 @@ import { ImageStyle, CyclePeriod, ColorStyle } from './backdrop/types.ts';
 import { XfdesktopBackdropCycler } from './backdrop/xfdesktop-backdrop-cycler.ts';
 import { createGradient, loaderClosed, loaderSizePrepared, rasterizeOpaqueBackdrop } from './backdrop/xfdesktop-backdrop-renderer.ts';
 import { buildPropertyPrefix, createBackdrop } from './backdrop/xfdesktop-backdrop-manager.ts';
-import { buildGridParams, gridGeometryForMetrics, Gravity, XfdesktopIconView } from './icon-view.ts';
+import { buildGridParams, gridGeometryForMetrics, Gravity, XfdesktopIconView, planIconDrop } from './icon-view.ts';
 import { XfdesktopFileIconModelFilter } from './file-icons/xfdesktop-file-icon-model-filter.ts';
 
 test('backdrop prefix respects single workspace and first monitor spanning', () => {
@@ -1586,4 +1586,31 @@ test('rubber band grows and shrinks actual inclusive rectangles without toggling
 	assert.equal(selection.beginRubberBand(0,0,true),false);
 	assert.equal(selection.selected.size,0);
 	assert.equal(rectangleIntersects({x:2,y:2,width:0,height:4},{x:0,y:0,width:10,height:10}),false);
+});
+
+test('icon drop reserves exact relative slots before searching for fallbacks', () => {
+	const grid = buildGridParams(416, 416, 100);
+	const dragged = [{id:'a',row:0,col:0},{id:'b',row:1,col:0},{id:'c',row:2,col:0}];
+	const occupants = [...dragged, {id:'fixed',row:1,col:1}];
+	const before = structuredClone(occupants);
+	assert.deepEqual(planIconDrop(grid,0,occupants,dragged,{row:0,col:1},true,dragged[0]), [
+		{id:'a',row:0,col:1},{id:'b',row:3,col:1},{id:'c',row:2,col:1},
+	]);
+	assert.deepEqual(occupants,before);
+	assert.equal(planIconDrop(grid,0,occupants,dragged,{row:1,col:0},true,dragged[0]),null);
+	assert.equal(planIconDrop(grid,0,occupants,dragged,{row:4,col:0},true,dragged[0]),null);
+	assert.equal(planIconDrop(grid,0,occupants,[],{row:0,col:1},true),null);
+});
+
+test('icon drop preserves cross-view occupancy, gravity, and upstream unplaced destinations', () => {
+	const grid = buildGridParams(316,316,100);
+	const dragged = [{id:'a',row:0,col:0},{id:'b',row:0,col:1},{id:'c',row:0,col:2}];
+	const occupants = [{id:'fixed',row:1,col:1},{id:'a',row:2,col:0}];
+	assert.deepEqual(planIconDrop(grid,Gravity.Horizontal,occupants,dragged,{row:1,col:0},false,dragged[0]), [
+		{id:'a',row:1,col:0},{id:'b',row:2,col:1},{id:'c',row:1,col:2},
+	]);
+	assert.deepEqual(planIconDrop(grid,0,[],dragged,{row:2,col:2},false,dragged[0]), [
+		{id:'a',row:2,col:2},{id:'b',row:-1,col:-1},{id:'c',row:-1,col:-1},
+	]);
+	assert.deepEqual(planIconDrop(grid,0,[],[dragged[0]],{row:1,col:2},false), [{id:'a',row:1,col:1}]);
 });
