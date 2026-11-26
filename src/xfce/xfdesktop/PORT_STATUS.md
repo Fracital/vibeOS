@@ -26,7 +26,7 @@ a C arithmetic oracle is evidence of full session parity.
 | Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
 | GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0 (d30bd9b). Headed Firefox 15/15, exit 0 (05eaee6, private Xvfb and trusted click before content focus assertion). |
-| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/16 settled desktop/selection/menu/folder pairs exact (0de18820, 2026-11-26). All background regions exact; menu/folder constructor and folder frame geometry gates now pass. |
+| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/16 settled desktop/selection/menu/folder pairs exact (31cb0150, 2026-11-26). All background regions and both submenu arrow crops exact; actual document focus in all four cells. Folder frame geometry exact; remaining shared paint/identity and icon geometry. |
 | Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
 
 Headed Firefox production WM gate: private integration commit `05eaee6`
@@ -319,6 +319,72 @@ WM frame 422/1633, panel/dock 295/902, background zero in both.
 This reduces the initial state differences but does not establish
 exact parity; retained original scored counts above.
 Evidence: `.parity/matrix-171a7b2d/focused-diagnostic/regions-settled.json`.
+
+### Shared menu lookup, arrows and focus helper, 2026-11-26
+
+Merged 65211da6 (cafebd4f ancestor) into owner 8e3cf786 via
+bab86df9. Owner commit d9e7647764801f5b88ee06b87ff1a93c015c4106
+(tree e5b2bbf9798a494d5a3ea42d51a2b799359cf1ba) preserves
+IconResult.symbolic through menu cache, root/context/nested item
+construction and GtkImageMenuItem. 63/63 strict tests including
+metadata regression and wallpaper oracle, strict DOM TS and
+production build passed. Copied np2 stage read-only; rootfs differs
+from frozen by added xc_crosshair-symbolic assets at 16x16/32x32
+and hicolor icon-theme.cache only among file contents. Private
+kernel-fs.mjs staged from exact merged source. Full rootfs delta
+and staged manifest retained in .parity/matrix-65211da6.
+
+| Cell | Desktop | Selection | Root menu | Folder dialog | Menu region | Dialog client |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 7779 | 8311 | 12765 | 13913 | 4986 | 5355 |
+| Chromium 2x | 31716 | 33990 | 55494 | 58174 | 23778 | 23774 |
+| Firefox 1x | 7805 | 8342 | 12755 | 28025 | 4950 | 14582 |
+| Firefox 2x | 31874 | 34047 | 55621 | 114813 | 23747 | 60858 |
+
+Raw 0/16 exact, Firefox document.hasFocus false in F1/F2,
+Chromium true, native selection offsets 0..10 all cells. Both submenu
+arrows are exact in all four 16x16 logical crops (0/256, 0/1024).
+Root menu region improves 84/252/84/252 pixels from 0de18820.
+The two missing action icons remained absent: cafebd4f's alternate
+name search requires gicon:true, and upstream constructs actual
+GThemedIcons, not plain icon-name storage.
+
+Owner commit 31cb0150fd4e161eec1ee751029b42548fb571b2,
+tree f79106b86ea7f4ebdffd11933a3ebaf0f57b24c4, passes gicon:true
+for the upstream desktop menu action lookups. 63/63 strict tests
+including option contract, strict DOM TS/build passed. Incremental
+restage and separate capture used read-only copy of 4a2e1cca
+Firefox X11 focus helper, approved by lil xan. Document focus true
+in all four cells, entry selection 0..10. All 16 captures completed.
+Unmasked counts against the original frozen screenshots:
+
+| Cell | Desktop | Selection | Root menu | Folder dialog | Menu region | Dialog client |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 7770 | 8302 | 12822 | 13904 | 5052 | 5355 |
+| Chromium 2x | 31665 | 33939 | 55679 | 58123 | 24014 | 23774 |
+| Firefox 1x | 7794 | 8331 | 12810 | 27344 | 5016 | 13912 |
+| Firefox 2x | 31839 | 34012 | 55822 | 111621 | 23983 | 57701 |
+
+0/16 exact. Background zero in every state, folder frame geometry
+(490,315,300,140) exact. Original raw Firefox reference folder was
+unfocused. Separate comparison against the previously captured
+focused frozen Firefox folders: F1/F2 totals 10378/48361, dialog
+client 1944/14136 (unchanged from previous matched-focus diagnostic),
+frame 422/1633, panel/dock 331/1143, background zero.
+Both menu arrow crops remain exact. The actual insert-link and
+view-sort-ascending symbolic icon shapes now appear, but dominant
+foreground is black (0,0,0) instead of GTK (46,52,54), with
+48/70 solid ink pixels respectively in C1. C1 crop differences
+114/122 of 256; C2 440/448 of 1024. Shared GTK symbolic theme
+paint, not owner lookup fallback; relayed to port-vgtk-2.
+Other remaining owners: GTK client and TS text, xfdesktop-icons
+grid/selection, native-port-plan-2 transient app identity,
+port-panel panel/dock. No default switch or push.
+
+Evidence .parity/matrix-65211da6/regions-settled.json (raw),
+.parity/matrix-gicon/regions-settled.json (new),
+.parity/matrix-gicon/regions-focused-reference.json (diagnostic)
+and .parity/matrix-gicon/icon-arrow-crops.json.
 
 Window list consumes PlatformServices.windowState (8931eb7) when installed,
 including authoritative stacking index, skipPager, shaded, minimized and
