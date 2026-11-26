@@ -508,3 +508,63 @@ provider branches, which are not on 9388e75. Do not mix their changes into
 the terminal-only commit stack. Flagged full-port testing remains blocked
 by shared font/provider integration, no local fallback. Production
 terminal activation remains off; no push.
+
+### 2026-11-26 13:56Z matched raw and composited capture verification
+
+Private stack: ce38a49 on 9388e75, cumulative provider delta through
+c41f9a9 + 044a486 (including prerequisite 37eb4bd), xfwm-parity
+through 79e7971, and approved raw Pango 7af4b65. Three-way combination
+kept provider window identity and xfwm initial-placement setSize
+arguments together in the private DesktopWindow type. No shared
+source or frozen reference modifications. Strict desktop build,
+Astro build, and six provider winsize/flag tests passed. Candidate
+uses ?kernel=c&native-kernel=1; reference is unflagged. The approved
+raw Pango pair was reused without relink; TS wrapper matches 7af4b65
+byte-for-byte. Session staging used the read-only provider
+c-kernel-005765/.parity/vibeos-session-wasm/www. First C1 startup
+failed because that build directory lacks a staged runtime manifest.
+Generated a private runtime manifest and file hashes from those bytes
+and staged the approved renderer pair. Clean C1 retry passed; failure
+log retained. Stage and renderer provenance is in the evidence folder.
+
+The preceding ce38a49 client comparison used an undecorated standalone
+JS canvas screenshot on one side and the frozen composited holder
+crop on the other. That was not a like-for-like comparison. The
+frozen raw canvas and its own composited client differ by precisely
+the former residual counts. In the fresh private stack, the real
+native terminal emits the same deterministic PTY transcript as the
+frozen reference. Both sides have identical frame and holder geometry
+(798x699 frame, 798x669 holder logical), trusted titlebar focus,
+asserted screenshot size and DPR, no animations and two consecutive
+identical frame and raw captures. For an additional diagnostic, the
+actual translated Terminal + WidgetGrid renders that transcript into
+a fresh canvas replacing only the candidate client canvas inside the
+same WM holder. No reference pixels are copied, no corner masking or
+tolerance is used; the window frame and its composition stay under
+the actual WM. This verifies the JS renderer on this deterministic
+corpus, not the complete native JS terminal application or real
+interactive lifecycle.
+
+| Cell | Client pixels | Frame pixels | WASM raw/client/frame differences | JS raw/client/frame differences | Raw vs composed self difference, all three |
+| --- | ---: | ---: | --- | --- | ---: |
+| C1 | 533862 | 557802 | 0/0/0 | 0/0/0 | 83 |
+| C2 | 2135448 | 2231208 | 0/0/0 | 0/0/0 | 271 |
+| F1 | 533862 | 557802 | 0/0/0 | 0/0/0 | 80 |
+| F2 | 2135448 | 2231208 | 0/0/0 | 0/0/0 | 272 |
+
+The residual is entirely a capture-layer mismatch, confirmed by
+matching raw-to-raw and composited-to-composited unmasked RGBA for
+all four cells. No remaining corner rendering differences to send
+for native XFWM comparison. The exact old standalone JS C1 buffer
+also equals the newly captured frozen raw canvas. The previous
+prompt-specific native Bash comparison and full JavaScript application
+activation are distinct, not claimed exact by this experiment.
+
+Evidence .parity/terminal-matched-1356-evidence/ contains all raw
+and composed buffers, screenshots, metadata, SHA256 inventory, exact
+harness and fixture source, logs, and stack hashes. Recheck with
+node tooling/compare-terminal-matched.mjs .parity/terminal-matched-1356-evidence/captures
+which independently validates focus/geometry/transcript/hash metadata
+and recomputes every RGBA difference with no mask. Private integration
+tree removed after preserving evidence. No production terminal
+registration or font workaround, no push.
