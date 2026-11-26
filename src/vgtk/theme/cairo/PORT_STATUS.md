@@ -142,3 +142,18 @@ stroke, operators and complete image-context/adapter remain open.
   Node and four browser DPR cells pass 1310720 exact pixel words.
 - This completes the Cairo-exposed scalar operator set. Image
   compositor coverage, source filters and adapter remain separate.
+
+## Stage 1j: solid-source image compositing
+
+- Native Cairo operator mapping, mask-bounded and unbounded semantics,
+  SOURCE and CLEAR span interpolation, solid paint-alpha reduction,
+  and Pixman solid UN16 input for float blend operators.
+- SATURATE's opaque-source optimization depends on whether the native
+  span renderer actually omits the mask. TOR and TOR22 now optionally
+  emit maskless span flags using unquantized grid-area changes, not
+  merged coverage bytes.
+- Public Cairo ARGB32 paint and fill oracle across all 29 operators,
+  six color pairs, solid opacity masks, rectangles and triangles.
+  Node and all four browser DPR cells pass 13572 cases and 7600320
+  exact premultiplied pixel words.
+- Additional clip paths and image sampling remain separate gates.
