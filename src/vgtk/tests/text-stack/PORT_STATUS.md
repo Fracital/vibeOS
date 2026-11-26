@@ -122,5 +122,76 @@ even for alpha-only masks, stride, origin, and empty/unknown sentinels.
 Native mask hashes include row padding. This is a diagnostic oracle, not a
 replacement for the final PangoCairo drawing/pixman exact output gate.
 
-The stage 2/3/4 start is held by lil xan pending vida's text rendering
-decision. The WASM adapter remains the default and unchanged.
+## Stage 2 onward (released 2026-11-26)
+
+The selected path is the TypeScript text stack painting to canvas via
+pixel buffers, not DOM text. Stage 2 is split into checked static SFNT
+loading, fixed-point scaling, TrueType bytecode v40, autofit, and
+smooth/monochrome/LCD mask rasterization. Stage 3 shapes glyph runs;
+stage 4 resolves fonts, bidi, markup and Pango layout. Stage 5/7 are
+renderer-owned. The WASM adapter remains the default and unchanged.
+
+Port-terminal 6bc7b64c consumes these exact TS layout methods (stage 4/6):
+- `PangoTextLayout.measureUnits(text, options): TextLayoutMetrics` is
+  the TS equivalent of vgtk_text_layout_units: signed raw Pango units
+  (1024 per logical pixel) for ink/logical rectangles and baseline,
+  missingGlyphs as an integer count. Width/height options remain
+  logical pixels and the call installs the layout for draw.
+- `PangoTextLayout.contextMetrics(): TextContextMetrics` is the TS
+  equivalent of vgtk_text_context_metrics: raw ascent, descent, height
+  (recommended line spacing, not necessarily ascent + descent).
+- `PangoTextLayout.fontMetrics(): PangoFontWidthMetrics` retains raw
+  approximateCharWidth and approximateDigitWidth. `measure` remains
+  the pixel-extents method, not a substitute for measureUnits.
+- `GuestPageText.createLayout(overrides, node)` must retain scoped
+  font options from the approved port-vgtk-2 change. The terminal
+  cannot fall back to browser text measurement.
+
+### Stage 2a: static TrueType load and unhinted scale
+
+Source: FreeType 2.13.3 in the guest build's
+fontconfig-chain/freetype/freetype-2.13.3 directory. Modules are under
+src/vgtk/theme/freetype and name the upstream source and entry points.
+The built ftmodule.h enables the TrueType driver, SFNT and autofit,
+smooth and raster1 renderers. ftoption.h enables the bytecode interpreter
+and minimal subpixel hinting but not FT_CONFIG_OPTION_SUBPIXEL_RENDERING;
+the direct FT_Property_Get probe returned interpreter version 40.
+
+The direct C oracle links the same guest archive (not host FreeType).
+The following checks all passed on the five pinned rootfs fonts:
+- 5 face metadata records (10 fields each).
+- 465 distinct stage-0 glyph outlines, including component flattening,
+  tags, contour endpoints, unscaled advance and origin.
+- 3255 unhinted scaled outlines at seven nominal 26.6 sizes.
+- 635 cmap lookups from the stage-0 strings.
+- 43681 legacy unscaled kern pairs among corpus glyph IDs.
+- 512 FT_MulFix / FT_DivFix signed boundary operations.
+
+Limitations: only valid static glyf/loca TrueType is supported. Format 4
+and 12 Unicode cmap and format 0 horizontal kern are implemented; CFF,
+variation data, other font formats, malformed-font recovery, and
+FT_Hypot-dependent scaled component offsets are not implemented.
+The frozen font tree has no CFF or variable font. No hinted outlines or
+bitmap parity are claimed by this checkpoint.
+
+Reproduction (coordinator slot, private output; obtain approval):
+```sh
+source /home/dev/emsdk/emsdk_env.sh
+slot=/home/dev/.cache/vibeos-coord/slot
+export PKG_CONFIG_LIBDIR=/home/dev/src/vibeos/.parity/xfce-gtk3-build/merged-prefix/lib/pkgconfig
+export PKG_CONFIG_PATH=''
+p=src/vgtk/tests/text-stack
+out=.parity/text-stack
+root=/home/dev/src/vibeos/.parity/ref-aefc3ef/native/v/0a2a5de8c9da0b53
+mkdir -p "$out/ft-runtime"
+$slot build emcc "$p/freetype-oracle.c" -o "$out/ft-runtime/freetype.mjs" \
+  --no-entry -O0 -pthread -sPTHREAD_POOL_SIZE=1 -sALLOW_MEMORY_GROWTH=1 \
+  -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=node \
+  -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8,HEAP32,PThread \
+  -sEXPORTED_FUNCTIONS=_malloc,_free $(pkg-config --cflags --static --libs freetype2)
+$slot build node_modules/.bin/tsc --target ES2022 --module ES2022 \
+  --moduleResolution bundler --strict --skipLibCheck --outDir "$out/ft-compiled" \
+  src/vgtk/theme/freetype/*.ts
+$slot build node "$p/freetype-load.test.mjs" "$out/ft-runtime/freetype.mjs" \
+  "$out/ft-compiled" "$root"
+```
