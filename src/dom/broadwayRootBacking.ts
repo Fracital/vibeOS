@@ -6,12 +6,8 @@
 // CAIRO_FORMAT_ARGB32. Toplevels have independent surfaces and no draw
 // path targets this root. A native session controller owns this root
 // just as the original xfce4-session process owns its GdkWindow.
-export interface RootScreenshot {
-	width:number;
-	height:number;
-	rgba:Uint8Array;
-	displayName:string;
-}
+import type {RootScreenshot} from '../vgtk/platform/rootWindow';
+export type {RootScreenshot,RootWindowProvider} from '../vgtk/platform/rootWindow';
 type Geometry={width:number;height:number;scale:number};
 
 export class BroadwayRootBacking {

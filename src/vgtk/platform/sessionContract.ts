@@ -1,7 +1,8 @@
 import type {NativeCliInit} from './cliWire';
 import type {NativePortMetadata, NativePortId} from './nativePorts';
 import type {GuestPtyService,FileInfo} from './types';
-import type {RootWindowProvider} from './logoutHost';
+import type {RootWindowProvider} from './rootWindow';
+export type {RootWindowProvider,RootScreenshot} from './rootWindow';
 // Actual session bridge (created by vibeos-session.mjs after its kernel exists).
 export interface SessionBridge extends RootWindowProvider {
 	env: Readonly<Record<string,string>>;
@@ -10,7 +11,6 @@ export interface SessionBridge extends RootWindowProvider {
 	kernel:unknown;
 	home:string;
 	pty?:GuestPtyService;
-	captureRootWindow?():RootScreenshot|undefined|Promise<RootScreenshot|undefined>;
 	connectDBus():Promise<MessagePort>;
 	spawn(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):{pid:number};
 	kill(pid:number,signal:number):number;
