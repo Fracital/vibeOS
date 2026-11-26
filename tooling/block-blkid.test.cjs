@@ -34,3 +34,20 @@ test('blkid ext2/3/4 native output and CRC rejection', async () => {
 		}
 	} finally { await fs.rm(root,{recursive:true,force:true}); }
 });
+test('blkid exFAT label, UUID, geometry and boot checksum rejection',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'vibeos-exfat-'));
+ try{
+  const filename=path.join(root,'exfat.img'),file=await fs.open(filename,'w+'),size=32*1024*1024;
+  try{
+   await file.truncate(size);execFileSync('/usr/sbin/mkfs.exfat',['-L','TEST DISK',filename],{stdio:'ignore'});
+   const registry=new BlockRegistry();
+   registry.attachLoop({name:filename,size,readOnly:false,read:async(o,n)=>{const b=Buffer.alloc(n);const r=await file.read(b,0,n,o);return b.subarray(0,r.bytesRead);},write:async(o,b)=>{await file.write(b,0,b.length,o);},flush:async()=>file.sync()});
+   for(const args of [['-c','/dev/null'],['-p'],['-p','-o','export'],['-p','-o','json'],['-p','-s','UUID','-o','value']]){
+    const expected=spawnSync('/usr/sbin/blkid',[...args,filename],{encoding:'utf8',env:{...process.env,LC_ALL:'C'}});
+    assert.deepEqual(await runBlkid(registry,[...args,'/dev/loop0']),{stdout:expected.stdout.replaceAll(filename,'/dev/loop0'),stderr:expected.stderr,status:expected.status},args.join(' '));
+   }
+   await file.write(Buffer.from([0x12]),0,1,120);
+   assert.equal((await runBlkid(registry,['-p','/dev/loop0'])).status,2);
+  }finally{await file.close();}
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});

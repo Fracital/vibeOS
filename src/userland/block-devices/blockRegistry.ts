@@ -9,6 +9,8 @@ export interface BlockBacking {
 	read(offset: number, length: number): Promise<Uint8Array>;
 	write(offset: number, bytes: Uint8Array): Promise<void>;
 	flush(): Promise<void>;
+	close?(): Promise<void>;
+	readonly identity?: string;
 }
 
 export interface BlockInfo {
@@ -68,6 +70,7 @@ const escapeMount = (value: string): string =>
 
 export class BlockRegistry {
 	private readonly devices = new Map<string, BlockDevice>();
+	private readonly backings = new Map<string, BlockBacking>();
 	private readonly drivers = new Map<string, FilesystemDriver>();
 	private readonly mounts = new Map<string, MountInfo>();
 	private readonly pending = new Set<string>();
@@ -159,6 +162,8 @@ export class BlockRegistry {
 		const name = 'loop' + number;
 		const path = '/dev/' + name;
 		if (this.devices.has(path)) throw fsError('EBUSY', 'attach', path);
+		if (backing.identity && [...this.backings.values()].some(value => value.identity === backing.identity))
+			throw fsError('EBUSY', 'image already attached', backing.name);
 		const offset = options.offset ?? 0;
 		const sectorSize = options.sectorSize ?? 512;
 		if (![512, 1024, 2048, 4096].includes(sectorSize)) throw fsError('EINVAL', 'sector size', path);
@@ -167,6 +172,7 @@ export class BlockRegistry {
 		if (offset % sectorSize || size % sectorSize) throw fsError('EINVAL', 'loop alignment', path);
 		const info = Object.freeze({ path, name, major: 7, minor: number, size, sectorSize, readOnly: backing.readOnly || !!options.readOnly, backingName: backing.name, offset });
 		this.devices.set(path, this.view(info, backing, offset));
+		this.backings.set(path, backing);
 		this.changed();
 		return info;
 	}
@@ -231,6 +237,8 @@ export class BlockRegistry {
 		for (const child of children) this.pending.add(child.path);
 		try {
 			await device.flush();
+			await this.backings.get(path)?.close?.();
+			this.backings.delete(path);
 			for (const child of children) this.devices.delete(child.path);
 			this.devices.delete(path);
 		} finally {

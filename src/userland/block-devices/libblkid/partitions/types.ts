@@ -11,6 +11,9 @@ export interface ProbedPartition extends PartitionSpec {
 export interface PartitionTable {
 	type: 'gpt' | 'dos' | 'PMBR';
 	id?: string;
+	firstLba?: number;
+	lastLba?: number;
+	tableLength?: number;
 	partitions: ProbedPartition[];
 }
 

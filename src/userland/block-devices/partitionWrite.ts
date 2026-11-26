@@ -14,7 +14,7 @@ export interface WritePartitionTable {
 	partitions: readonly ProbedPartition[];
 }
 
-export const writePartitionTable = async (registry: BlockRegistry, path: string, table: WritePartitionTable): Promise<PartitionTable | null> => {
+export const writePartitionTable = async (registry: BlockRegistry, path: string, input: WritePartitionTable | ((previous: PartitionTable | null) => WritePartitionTable), dryRun = false): Promise<PartitionTable | null> => {
 	const lease = registry.acquireExclusive(path);
 	let attempted = false;
 	try {
@@ -25,6 +25,8 @@ export const writePartitionTable = async (registry: BlockRegistry, path: string,
 		if (device.info.parent) throw fsError('EINVAL','partition table on partition',path);
 		if (device.info.readOnly) throw fsError('EROFS','partition table',path);
 		const previous = await probePartitionTable(device);
+		const table = typeof input === 'function' ? input(previous) : input;
+		const target = dryRun ? { ...device, write: async () => {}, flush: async () => {} } : device;
 		// Label conversion and EBR rewriting require more libfdisk paths.
 		if (previous && (previous.type !== table.type || previous.partitions.some(part=>part.extended)))
 			throw fsError('ENOSYS','partition table conversion or extended mutation',path);
@@ -40,9 +42,10 @@ export const writePartitionTable = async (registry: BlockRegistry, path: string,
 				h.getBigUint64(72,true) !== 2n || h.getBigUint64(32,true) !== BigInt(total-1))
 				throw fsError('ENOSYS','nonstandard GPT layout mutation',path);
 		}
-		if (table.type === 'gpt') await gpt_write_disklabel(device,table.id,table.partitions);
-		else if (table.type === 'dos') await dos_write_disklabel(device,table.id,table.partitions);
+		if (table.type === 'gpt') await gpt_write_disklabel(target,table.id,table.partitions);
+		else if (table.type === 'dos') await dos_write_disklabel(target,table.id,table.partitions);
 		else throw fsError('EINVAL','partition table type',path);
+		if (dryRun) return previous;
 	} catch (error) {
 		lease.release();
 		// Partial writes can leave a valid backup but stale primary. Do not
