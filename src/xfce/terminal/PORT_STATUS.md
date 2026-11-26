@@ -862,3 +862,17 @@ composition with:
       .parity/placement-captures ../full-port-reference/final-captures
 
 Native terminal remains default-off; no push.
+
+Read-only C1 live spacing trace: .parity/registered-1711/.parity/spacing-trace/
+chromium-1-candidate.json, state.spacingTrace at prompt and resize:
+both custom and original GTK spacing property empty, no matching
+CSSOM rules, computed gap "0px 3px". Includes full outerHTML and computed
+descendants (role-less zero-area overlay indicators, hidden horizontal
+range, actual vertical range 15px). Normal menu, resize and exit pass.
+Relayed exact path to vgtk owner. Coordinator authorized local owner
+GtkScrollable + dynamic geometry commit before merging green shared
+base. This owner commit requires the shared provisional geometry and
+GtkScrollable APIs from the next integrated base; standalone 45c7398d
+does not expose them. Actual composition strict build passed. Raw Pango
+structural guard retained on owner branch. The pending 3px shared gap
+is not fixed or bypassed by this commit.
