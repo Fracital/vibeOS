@@ -107,6 +107,9 @@ export class GtkToolButton extends GtkToolItem {
 	private labelWidget?:GtkWidget;
 	private toolbar?:GtkToolbar;
 	private managedIcon?:GtkImage;
+	private directIcon?:GtkWidget;
+	private directStyle?:{flex:string;alignSelf:string;objectPosition:string};
+	private directObserver?:ResizeObserver;
 	constructor(icon?:GtkWidget,label?:string);
 	constructor(properties?:WidgetProperties);
 	constructor(arg:GtkWidget|WidgetProperties={},label=''){
@@ -122,15 +125,23 @@ export class GtkToolButton extends GtkToolItem {
 		if(this.icon instanceof GtkImage&&this.icon.getProperty<number>('pixel-size')<0)this.managedIcon=this.icon;
 		this.refresh();
 	}
-	setIconWidget(widget?:GtkWidget):void{if(widget?.parent&&widget!==this.icon)throw Error('Tool button icon already parented');if(this.icon?.parent===this.content)this.content.remove(this.icon);this.icon=widget;this.managedIcon=widget instanceof GtkImage&&widget.getProperty<number>('pixel-size')<0?widget:undefined;this.refresh();}
+	setIconWidget(widget?:GtkWidget):void{if(widget?.parent&&widget!==this.icon)throw Error('Tool button icon already parented');this.unmountContents();this.icon=widget;this.managedIcon=widget instanceof GtkImage&&widget.getProperty<number>('pixel-size')<0?widget:undefined;this.refresh();}
 	getIconWidget():GtkWidget|undefined{return this.icon;}
-	setLabelWidget(widget?:GtkWidget):void{if(widget?.parent&&widget!==this.labelWidget)throw Error('Tool button label already parented');if(this.labelWidget?.parent===this.content)this.content.remove(this.labelWidget);this.labelWidget=widget;this.refresh();}
+	setLabelWidget(widget?:GtkWidget):void{if(widget?.parent&&widget!==this.labelWidget)throw Error('Tool button label already parented');this.unmountContents();this.labelWidget=widget;this.refresh();}
 	setLabel(label:string):void{this.setProperty('label',label);}
 	getLabel():string{return String(this.getProperty('label')??'');}
 	override reconfigure(toolbar:GtkToolbar):void{this.toolbar=toolbar;this.refresh();}
+	private unmountContents():void{
+		this.directObserver?.disconnect();this.directObserver=undefined;
+		if(this.directIcon&&this.directStyle)Object.assign(this.directIcon.element.style,this.directStyle);
+		this.directIcon=undefined;this.directStyle=undefined;
+		const child=this.button.getChild();if(child)this.button.remove(child);
+		for(const widget of this.content.getChildren())this.content.remove(widget);
+		this.button.element.style.display='';this.button.element.style.flexDirection='';this.button.element.style.alignItems='';
+	}
 	private refresh():void{
 		if(!this.content)return;
-		for(const child of this.content.getChildren())this.content.remove(child);
+		this.unmountContents();
 		const style=this.toolbar?.getProperty<string>('toolbar-style')??'both';
 		const horizontal=this.toolbar?.getProperty('orientation')!=='vertical';
 		const label=this.labelWidget??this.defaultLabel;
@@ -141,11 +152,31 @@ export class GtkToolButton extends GtkToolItem {
 		const showIcon=hasIcon&&(style!=='text'||!hasLabel);
 		const showLabel=hasLabel&&(style==='text'||style==='both'||style==='both-horiz'&&(!horizontal||!!this.getProperty('is-important'))||!hasIcon);
 		this.content.setProperty('orientation',style==='both'?'vertical':'horizontal');
-		if(showIcon&&this.icon){
-			if(this.managedIcon===this.icon&&this.toolbar)this.icon.setProperty('pixel-size',this.toolbar.getIconSizePixels());
-			this.content.packStart(this.icon,false,true);this.icon.show();
+		if(showIcon&&this.icon&&this.managedIcon===this.icon&&this.toolbar)this.icon.setProperty('pixel-size',this.toolbar.getIconSizePixels());
+		// gtk_tool_button_construct_contents: ICONS adds the image directly
+		// to GtkButton, centered in the cross axis and filling its height.
+		if(showIcon&&!showLabel&&this.icon){
+			const icon=this.icon;this.directIcon=icon;
+			const {flex,alignSelf,objectPosition}=icon.element.style;
+			this.directStyle={flex,alignSelf,objectPosition};
+			Object.assign(this.button.element.style,{display:'flex',flexDirection:'column',alignItems:'center'});
+			Object.assign(icon.element.style,{flex:'1 1 auto',alignSelf:'center'});
+			this.button.add(icon);icon.show();
+			if(icon instanceof GtkImage){
+				const place=()=>{
+					const size=icon.getProperty<number>('pixel-size');if(size<=0)return;
+					// GtkImage draws at floor((allocation.height - image.height)*.5).
+					const offset=Math.max(0,Math.floor((icon.element.clientHeight-size)/2));
+					const pos='50% '+offset+'px';
+					if(icon.element.style.objectPosition!==pos)icon.element.style.objectPosition=pos;
+				};
+				this.directObserver=new ResizeObserver(place);this.directObserver.observe(icon.element);place();
+			}
+		}else{
+			if(showIcon&&this.icon){this.content.packStart(this.icon,false,true);this.icon.show();}
+			if(showLabel){this.content.packStart(label,false,true);label.show();}
+			this.button.add(this.content);
 		}
-		if(showLabel){this.content.packStart(label,false,true);label.show();}
 		this.content.element.style.gap='var(--vgtk-toolbutton-icon-spacing, 3px)';
 		this.button.element.classList.toggle('image-button',showIcon);
 		this.button.element.classList.toggle('text-button',showLabel);
@@ -153,7 +184,8 @@ export class GtkToolButton extends GtkToolItem {
 	}
 	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='label'||name==='is-important')this.refresh();}
 	override destroy():void{
-		const detached=[this.icon,this.labelWidget,this.defaultLabel].filter((w):w is GtkWidget=>!!w&&!w.parent);
+		this.directObserver?.disconnect();
+		const detached=[this.icon,this.labelWidget,this.defaultLabel,this.content].filter((w):w is GtkWidget=>!!w&&!w.parent);
 		for(const widget of detached)widget.destroy();super.destroy();
 	}
 }

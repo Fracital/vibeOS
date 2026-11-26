@@ -571,12 +571,20 @@ try {
 	assert(rect(exactToolbar).height===41&&getComputedStyle(exactBox.element).marginRight==='5px','theme state removes CSS margin but preserves widget margin');
 	exactItem.remove(exactBox);root.append(exactBox.element);assert(!exactBox.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(exactBox.element).marginRight==='5px','detached child restores ordinary widget margins');
 	exactBox.destroy();exactToolbar.destroy();
-	const alignmentToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons'});alignmentToolbar.element.classList.add('toolbar-fixture');alignmentToolbar.element.style.width='351px';root.append(alignmentToolbar.element);
+	const alignmentToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons'});alignmentToolbar.element.classList.add('toolbar-fixture');alignmentToolbar.element.style.width='425px';root.append(alignmentToolbar.element);
+	const probeIcons=[0,1].map(()=>new GtkImage({visible:true,'pixel-size':16,src:compositeModel.get(compositeModel.getRows()[0],2)}));
+	const probeButtons=probeIcons.map(icon=>new GtkToolButton(icon,'Probe'));
+	for(const tool of probeButtons){tool.show();alignmentToolbar.insert(tool,-1);}
 	const alignmentItem=new GtkToolItem({visible:true,expand:true,'border-width':2}),alignment=new GtkAlignment({visible:true,xalign:1,xscale:.4,yscale:1});
-	const alignmentChild=new GtkSearchEntry({visible:true});alignment.add(alignmentChild);alignmentItem.add(alignment);alignmentToolbar.insert(alignmentItem,0);
+	const alignmentChild=new GtkSearchEntry({visible:true});alignment.add(alignmentChild);alignmentItem.add(alignment);alignmentToolbar.insert(alignmentItem,-1);
 	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 	assert(!alignment.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(alignment.element).marginBottom==='0px','GtkAlignment ignores CSS gadget margins');
 	assert(rect(alignmentToolbar).height===45&&rect(alignmentChild).height===34,'GtkAlignment padded toolbar is 45px');
+	for(let i=0;i<probeButtons.length;i++){
+		const button=probeButtons[i].element.querySelector('button'),image=probeIcons[i].element,b=button.getBoundingClientRect(),r=image.getBoundingClientRect();
+		assert(image.parentElement===button&&r.width===16&&r.height===27&&r.left-b.left===10&&r.top-b.top===5,'native icons-only toolbutton image allocation');
+		assert(image.style.objectPosition==='50% 5px','GtkImage floors vertical paint offset');
+	}
 	assert(alignmentChild.getPreferredWidth().natural===168&&alignmentChild.getPreferredWidth().minimum===168,'native search entry requisition 150+16+2');
 	assert(rect(alignment).width===347&&rect(alignment).height===34&&rect(alignmentChild).width===239,'native GtkToolItem border and scaled search allocation');
 	assert(Math.abs(rect(alignmentChild).right-rect(alignment).right)<.01,'GtkAlignment xalign=1');
