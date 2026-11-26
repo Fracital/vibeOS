@@ -989,13 +989,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				tab.favicon = browserFallbackIcon();
 				tab.home.hidden = true;
 				tab.iframe.hidden = false;
-				setNotice(tab, 'Connecting to the web proxy...');
+				setNotice(tab, '');
 				updateTab(tab);
 				if (tab === active) updateActive(true);
 				try {
 					const frame = await connect(tab);
 					if (!frame || closed || tab.closed || request !== tab.request) return;
-					setNotice(tab, 'Loading page...');
 					await frame.go(target);
 					if (closed || tab.closed || request !== tab.request) return;
 					syncFrame(tab, true);

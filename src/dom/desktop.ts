@@ -1212,17 +1212,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						win.setIcon(saved.icon);
 						win.element.title = saved.description;
 					}
-					const status = create('div', 'vo-web-app-status', 'Connecting to web proxy...');
-					win.content.append(status);
 					void mountProxiedWebview(iframe, url, () => !closed).then(cleanup => {
 						detach = cleanup;
 						if(closed)cleanup();
-						else {
-							status.remove();
-							readMetadata();
-						}
+						else readMetadata();
 					}).catch(error => {
-						if(!closed)status.textContent = 'Could not load the page: ' + String(error instanceof Error ? error.message : error);
+						if(!closed)win.content.append(create('div', 'vo-web-app-status', 'Could not load the page: ' + String(error instanceof Error ? error.message : error)));
 					});
 				}else{
 					iframe.src = new URL(assetUrl(url), document.baseURI).href;
