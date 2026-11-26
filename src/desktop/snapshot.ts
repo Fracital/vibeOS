@@ -373,7 +373,7 @@ var snapshotBlank = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAAL
 			if(twin != null)snapshotDom.style(twin, 'position:relative!important;top:' + shift + 'px!important');
 		});
 	},
-	pageSnapshot = async (doc, canvas)=>{
+	pageSnapshot = async (doc, canvas, options = null)=>{
 		var dom = snapshotDom,
 			view = doc.defaultView,
 			live = doc.documentElement,
@@ -441,7 +441,7 @@ var snapshotBlank = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAAL
 
 			// only what is in or near the view is worth encoding, the rest just keeps its place
 
-			if(near)data = snapshotPixels(el, tag, Math.max(box.width, box.height));
+			if(near)data = options != null && options.pixels != null ? options.pixels(el, tag, Math.max(box.width, box.height)) : snapshotPixels(el, tag, Math.max(box.width, box.height));
 
 			if(tag === 'img'){
 				dom.set(twin, 'src', data || snapshotBlank);
@@ -456,6 +456,8 @@ var snapshotBlank = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAAL
 
 			if(box.width > 0 && box.height > 0)dom.style(twin, 'width:' + box.width + 'px!important;height:' + box.height + 'px!important');
 		});
+
+		if(options != null && options.prepareClone != null)await options.prepareClone(live, copy);
 
 		// nothing in here can run or load, and all the style rules go in as one sheet below
 
@@ -495,7 +497,11 @@ var snapshotBlank = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAAL
 
 		markup = markup.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '');
 
-		svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + wide + '" height="' + tall + '">'
+		var pixelWide = options == null ? wide : Math.max(1, Math.round(wide * (options.scale || 1))),
+			pixelTall = options == null ? tall : Math.max(1, Math.round(tall * (options.scale || 1)));
+
+		svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + pixelWide + '" height="' + pixelTall + '"'
+			+ (options == null ? '' : ' viewBox="0 0 ' + wide + ' ' + tall + '"') + '>'
 			+ '<foreignObject x="0" y="0" width="' + wide + '" height="' + tall + '">'
 			+ '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' + wide + 'px;height:' + tall + 'px;overflow:hidden;background:' + ground + '">'
 			+ markup
@@ -516,9 +522,12 @@ var snapshotBlank = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAAL
 
 		// kept as plain pixels, so drawing it every frame costs nothing no matter how complex the page is
 
-		canvas.width = wide;
-		canvas.height = tall;
+		canvas.width = pixelWide;
+		canvas.height = pixelTall;
 		canvas.getContext('2d').drawImage(image, 0, 0);
 
 		return {image: canvas, x: left, y: top, width: wide, height: tall, taken: started, cost: Date.now() - started};
 	};
+
+// The DOM desktop loads this script as a side-effect module; legacy callers remain unchanged.
+globalThis.vibeosSnapshot = {pageSnapshot, snapshotGather};
