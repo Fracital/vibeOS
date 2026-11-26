@@ -76,7 +76,7 @@ export class GtkFrame extends GtkBin {
 	protected override propertyChanged(name: string, value: unknown): void { super.propertyChanged(name,value); if (name === 'label' || name === 'shadow-type' || name==='label-xalign') this.update(); }
 }
 export class GtkToolItem extends GtkBin {
-	constructor(properties:WidgetProperties={}){super({expand:false,homogeneous:false,'is-important':false,...properties},'toolitem');this.element.style.display='flex';this.element.style.alignItems='stretch';}
+	constructor(properties:WidgetProperties={}){super({expand:false,homogeneous:false,'is-important':false,'border-width':0,...properties},'toolitem');this.element.style.display='flex';this.element.style.alignItems='stretch';this.updateBorderWidth();}
 	// gtk_tool_item_size_allocate gives its visible GtkBin child the
 	// full item allocation; GtkWidget's margins/alignment then apply.
 	override add(child:GtkWidget):void{
@@ -88,11 +88,15 @@ export class GtkToolItem extends GtkBin {
 		if(child===this.getChild())child.setToolItemChildMargin(false);
 		super.remove(child);
 	}
+	// GtkContainer handles border_width before gtk_tool_item_size_allocate.
+	private updateBorderWidth():void{this.element.style.padding=this.getBorderWidth()+'px';}
+	setBorderWidth(value:number):void{this.setProperty('border-width',Math.max(0,Math.trunc(value)||0));}
+	getBorderWidth():number{return Math.max(0,Math.trunc(this.getProperty<number>('border-width'))||0);}
 	setExpand(value:boolean):void{this.setProperty('expand',value);}
 	getExpand():boolean{return this.getProperty('expand');}
 	setHomogeneous(value:boolean):void{this.setProperty('homogeneous',value);}
 	getHomogeneous():boolean{return this.getProperty('homogeneous');}
-	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(['expand','homogeneous','is-important'].includes(name))this.emit('toolbar-reconfigured');}
+	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='border-width'){this.updateBorderWidth();this.queueResize();}if(['expand','homogeneous','is-important'].includes(name))this.emit('toolbar-reconfigured');}
 	reconfigure(_toolbar:GtkToolbar):void{}
 }
 export class GtkToolButton extends GtkToolItem {

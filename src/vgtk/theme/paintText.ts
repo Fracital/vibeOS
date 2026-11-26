@@ -118,6 +118,12 @@ function fontOptions(service:GuestPageText,style:CSSStyleDeclaration,override?:s
 function resolvedFont(service:GuestPageText,options:PangoPaintOptions,node?:HTMLElement):Partial<TextFontOptions>{
 	return {...(node?fontOptions(service,getComputedStyle(node),options.description):options.description?{description:options.description}:{}),...options.font};
 }
+// GTK entry requisition consumes the same guest font metrics as text painting.
+export function measurePangoFontWidths(node:HTMLElement){
+	const service=getGuestPageText();if(!service)return;
+	const layout=service.createLayout(resolvedFont(service,{},node));
+	try{return layout.fontMetrics();}finally{layout.dispose();}
+}
 function layoutOptions(options:PangoPaintOptions):TextLayoutOptions{
 	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,...layout}=options;
 	return layout;

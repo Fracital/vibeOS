@@ -551,7 +551,7 @@ try {
 	let toolClicks=0;tool.connect('clicked',()=>toolClicks++);tool.element.querySelector('button').click();assert(toolClicks===1,'toolbutton clicked signal');
 	nativeToolbar.destroy();
 	// Actual Adwaita toolbar CSS metrics and cascade from gtk-contained.css.
-	const toolbarTheme=await new ThemeEngine({readText:async()=>'toolbar {padding:4px 3px 3px 4px;} button {min-height:24px;min-width:24px;padding:4px 5px;border:1px solid transparent;} entry {min-height:32px;padding:0 8px;border:1px solid #cdc7c2;} toolbar:not(.inline-toolbar):not(.osd) > *:not(.toggle):not(.popup) > * {margin-right:1px;margin-bottom:1px;} toolbar.inline-toolbar > * > * {margin:0;}',resolveUrl:async p=>p}).compile('/toolbar.css','toolbar-fixture');
+	const toolbarTheme=await new ThemeEngine({readText:async()=>'toolbar {padding:4px 3px 3px 4px;} button {min-height:24px;min-width:24px;padding:4px 5px;border:1px solid transparent;} entry, searchentry {min-height:32px;padding:0 8px;border:1px solid #cdc7c2;} toolbar:not(.inline-toolbar):not(.osd) > *:not(.toggle):not(.popup) > * {margin-right:1px;margin-bottom:1px;} toolbar.inline-toolbar > * > * {margin:0;}',resolveUrl:async p=>p}).compile('/toolbar.css','toolbar-fixture');
 	const toolbarStyle=document.createElement('style');toolbarStyle.textContent=toolbarTheme.css;document.head.append(toolbarStyle);
 	const exactToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons','icon-size':'large-toolbar'});exactToolbar.element.classList.add('toolbar-fixture');
 	exactToolbar.element.style.width='633px';root.append(exactToolbar.element);
@@ -571,13 +571,17 @@ try {
 	assert(rect(exactToolbar).height===41&&getComputedStyle(exactBox.element).marginRight==='5px','theme state removes CSS margin but preserves widget margin');
 	exactItem.remove(exactBox);root.append(exactBox.element);assert(!exactBox.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(exactBox.element).marginRight==='5px','detached child restores ordinary widget margins');
 	exactBox.destroy();exactToolbar.destroy();
-	const alignmentToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons'});alignmentToolbar.element.classList.add('toolbar-fixture');alignmentToolbar.element.style.width='300px';root.append(alignmentToolbar.element);
-	const alignmentItem=new GtkToolItem({visible:true,expand:true}),alignment=new GtkAlignment({visible:true,xalign:1,xscale:.4,yscale:1});
-	const alignmentChild=new GtkEntry({visible:true,'width-request':100});alignment.setPadding(2,2,2,2);alignment.add(alignmentChild);alignmentItem.add(alignment);alignmentToolbar.insert(alignmentItem,0);
+	const alignmentToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons'});alignmentToolbar.element.classList.add('toolbar-fixture');alignmentToolbar.element.style.width='351px';root.append(alignmentToolbar.element);
+	const alignmentItem=new GtkToolItem({visible:true,expand:true,'border-width':2}),alignment=new GtkAlignment({visible:true,xalign:1,xscale:.4,yscale:1});
+	const alignmentChild=new GtkSearchEntry({visible:true});alignment.add(alignmentChild);alignmentItem.add(alignment);alignmentToolbar.insert(alignmentItem,0);
 	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 	assert(!alignment.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(alignment.element).marginBottom==='0px','GtkAlignment ignores CSS gadget margins');
 	assert(rect(alignmentToolbar).height===45&&rect(alignmentChild).height===34,'GtkAlignment padded toolbar is 45px');
-	assert(Math.abs(rect(alignmentChild).right-(rect(alignment).right-2))<.01,'GtkAlignment xalign=1 and padding');
+	assert(alignmentChild.getPreferredWidth().natural===168&&alignmentChild.getPreferredWidth().minimum===168,'native search entry requisition 150+16+2');
+	assert(rect(alignment).width===347&&rect(alignment).height===34&&rect(alignmentChild).width===239,'native GtkToolItem border and scaled search allocation');
+	assert(Math.abs(rect(alignmentChild).right-rect(alignment).right)<.01,'GtkAlignment xalign=1');
+	alignmentChild.setText('long value that must not affect the entry request');assert(alignmentChild.getPreferredWidth().natural===168,'entry requisition independent of text');
+	alignmentChild.setSizeRequest(200,-1);assert(alignmentChild.getPreferredWidth().natural===200,'entry explicit outer minimum request');
 	alignmentToolbar.destroy();toolbarStyle.remove();
 	const statusBar=new GtkStatusbar({visible:true,'margin-top':0,'margin-bottom':0});box.add(statusBar);
 	const statusA=statusBar.getContextId('Main text'),statusB=statusBar.getContextId('Menu tooltip');
