@@ -10,7 +10,7 @@ export class GtkBox extends GtkContainer {
 	private readonly integerAlignment:IntegerAlignment;
 	private readonly alignSignals=new Map<GtkWidget,number[]>();
 	private readonly expansionObserver:ResizeObserver;
-	private readonly expansionWeights=new Map<GtkWidget,string>();
+	private readonly expansionMargins=new Map<GtkWidget,{before:string;after:string;grow:string;shrink:string;axis:'horizontal'|'vertical'}>();
 	private expansionFrame=0;
 	private readonly expansionThemeChanged=()=>this.scheduleExpansion();
 
@@ -24,37 +24,53 @@ export class GtkBox extends GtkContainer {
 		this.element.style.display = 'flex';
 		this.layout();
 	}
-	// GTK distributes integer surplus in packing order. In the common
-	// equal-minimum/natural expanded non-filling case, keep intrinsic flex
-	// bases, but weight the positive surplus so odd pixels go to the first
-	// children rather than splitting them into fractional allocations.
+	// gtk_box_size_allocate: distribute integer surplus in packing order;
+	// fill=false allocates the child's natural requisition centered in
+	// its slot. Use actual layout margins, not a fractional translated
+	// child paint. The latter can be snapped before browser compositing.
 	private scheduleExpansion():void{if(!this.expansionFrame)this.expansionFrame=requestAnimationFrame(()=>{this.expansionFrame=0;this.allocateExpansion();});}
 	private resetExpansion():void{
-		for(const [child,weight] of this.expansionWeights)if(child.element.style.flexGrow===weight)child.element.style.flexGrow='1';
-		this.expansionWeights.clear();
+		for(const [child,old] of this.expansionMargins){
+			const style=child.element.style;
+			style.flexGrow=old.grow;style.flexShrink=old.shrink;
+			if(old.axis==='horizontal'){style.marginInlineStart=old.before;style.marginInlineEnd=old.after;}
+			else{style.marginTop=old.before;style.marginBottom=old.after;}
+			delete child.element.dataset.vgtkNonfillExpansion;
+		}
+		this.expansionMargins.clear();
 	}
 	private allocateExpansion():void{
 		const visible=this.children.filter(c=>c.getProperty('visible'));
-		if(!this.element.isConnected||!this.element.getClientRects().length||this.getProperty('homogeneous')||visible.length<2||!visible.every(c=>{const p=this.packing.get(c);const st=c.element.style;return p?.expand&&!p.fill&&(st.flexGrow==='1'||st.flexGrow===this.expansionWeights.get(c))&&st.flexBasis==='auto'&&st.flexShrink==='1';})){this.resetExpansion();return;}
+		if([...this.expansionMargins.keys()].some(c=>!visible.includes(c)))this.resetExpansion();
+		if(!this.element.isConnected||!this.element.getClientRects().length||this.getProperty('homogeneous')||visible.length<2||!visible.every(c=>{const p=this.packing.get(c),st=c.element.style;return p?.expand&&!p.fill&&(st.flexGrow==='1'||this.expansionMargins.has(c))&&st.flexBasis==='auto';})){this.resetExpansion();return;}
 		const vertical=this.getProperty('orientation')==='vertical',axis=vertical?'height':'width';
 		const rect=this.element.getBoundingClientRect(),style=getComputedStyle(this.element),sides=vertical?['top','bottom']:['left','right'];
 		const px=(st:CSSStyleDeclaration,key:string)=>parseFloat(st.getPropertyValue(key))||0;
 		const available=rect[axis]-sides.reduce((sum,side)=>sum+px(style,'padding-'+side)+px(style,'border-'+side+'-width'),0)-Number(this.getProperty('spacing'))*(visible.length-1);
 		if(!Number.isInteger(available)||available<=0){this.resetExpansion();return;}
-		// Avoid offscreen requisitions for already integral equal expansions.
-		if(!this.expansionWeights.size&&visible.every(c=>Number.isInteger(c.element.getBoundingClientRect()[axis])))return;
 		const requests=visible.map(c=>vertical?c.getPreferredHeight():c.getPreferredWidth());
 		if(requests.some(r=>r.minimum!==r.natural)){this.resetExpansion();return;}
-		const surplus=available-visible.reduce((sum,c,i)=>sum+requests[i].natural+sides.reduce((total,side)=>total+px(getComputedStyle(c.element),'margin-'+side),0),0);
-		if(!Number.isInteger(surplus)||surplus<=0||surplus%visible.length===0){this.resetExpansion();return;}
+		const margins=visible.map(c=>{
+			const p=this.packing.get(c)!;
+			return {before:c.getProperty<number>(vertical?'margin-top':'margin-start')+p.padding,after:c.getProperty<number>(vertical?'margin-bottom':'margin-end')+p.padding};
+		});
+		const surplus=available-visible.reduce((sum,c,i)=>sum+requests[i].natural+margins[i].before+margins[i].after,0);
+		if(!Number.isInteger(surplus)||surplus<0){this.resetExpansion();return;}
 		const quotient=Math.floor(surplus/visible.length),remainder=surplus%visible.length;
 		const order=[...visible.filter(c=>!this.packing.get(c)?.end),...visible.filter(c=>this.packing.get(c)?.end)];
 		for(let i=0;i<order.length;i++){
-			const child=order[i],weight=String(quotient+(i<remainder?1:0));
-			if(child.element.style.flexGrow!==weight)child.element.style.flexGrow=weight;
-			this.expansionWeights.set(child,weight);
+			const child=order[i],st=child.element.style,extra=quotient+(i<remainder?1:0);
+			const m=margins[visible.indexOf(child)],before=m.before+Math.floor(extra/2),after=m.after+Math.ceil(extra/2);
+			if(!this.expansionMargins.has(child)){
+				const old={before:vertical?st.marginTop:st.marginInlineStart,after:vertical?st.marginBottom:st.marginInlineEnd,grow:st.flexGrow,shrink:st.flexShrink,axis:vertical?'vertical' as const:'horizontal' as const};
+				this.expansionMargins.set(child,old);child.element.dataset.vgtkNonfillExpansion=JSON.stringify(old);
+			}
+			if(st.flexGrow!=='0')st.flexGrow='0';if(st.flexShrink!=='0')st.flexShrink='0';
+			if(vertical){if(st.marginTop!==before+'px')st.marginTop=before+'px';if(st.marginBottom!==after+'px')st.marginBottom=after+'px';}
+			else{if(st.marginInlineStart!==before+'px')st.marginInlineStart=before+'px';if(st.marginInlineEnd!==after+'px')st.marginInlineEnd=after+'px';}
 		}
 	}
+
 	private layout(): void {
 		this.resetExpansion();
 		const vertical = this.getProperty<Orientation>('orientation') === 'vertical';

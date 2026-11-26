@@ -27,6 +27,7 @@ function installStructureStyles(document: Document): void {
 		[data-vgtk][hidden], [data-vgtk-inactive], [data-vgtk-pane-collapsed] { display: none !important; }
 		[data-vgtk-paned-child] { min-width:0!important; min-height:0!important; }
 		img[data-vgtk-pixbuf-painted="symbolic"] {clip-path:inset(100%);}
+		[data-vgtk-entry-icon-painted] {background-image:none!important;mask-image:none!important;background-color:transparent!important;}
 		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
 		.g-text[data-vgtk-textview-caret-suppressed] {caret-color:transparent!important}
 		.g-textview > .vgtk-textview-caret[hidden] {display:none!important}
@@ -37,13 +38,13 @@ function installStructureStyles(document: Document): void {
 		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
 		:where(.g-iconview,.g-iconview > .g-cell) { outline: none; }
 		:where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }
-		:where([data-vgtk-toolitem-child]) {
+		:where([data-vgtk-toolitem-child],[data-vgtk-gadget-child]) {
 			--vgtk-css-margin-top: 0px; --vgtk-css-margin-right: 0px;
 			--vgtk-css-margin-bottom: 0px; --vgtk-css-margin-left: 0px;
 			--vgtk-css-margin-start: var(--vgtk-css-margin-left);
 			--vgtk-css-margin-end: var(--vgtk-css-margin-right);
 		}
-		:where([data-vgtk-toolitem-child]:dir(rtl)) {
+		:where(:is([data-vgtk-toolitem-child],[data-vgtk-gadget-child]):dir(rtl)) {
 			--vgtk-css-margin-start: var(--vgtk-css-margin-right);
 			--vgtk-css-margin-end: var(--vgtk-css-margin-left);
 		}
@@ -121,9 +122,13 @@ export class GtkWidget extends GObject {
 		for(const name of ['margin-top','margin-bottom','margin-start','margin-end'])
 			this.applyWidgetProperty(name,this.getProperty(name));
 	}
+	setCssGadgetChildMargin(enabled:boolean):void{
+		this.element.toggleAttribute('data-vgtk-gadget-child',enabled);
+		for(const name of ['margin-top','margin-bottom','margin-start','margin-end'])this.applyWidgetProperty(name,this.getProperty(name));
+	}
 	private widgetMargin(side:string,value:unknown):string{
 		const widget=Number(value)+'px';
-		return this.element.hasAttribute('data-vgtk-toolitem-child')?'calc('+widget+' + var(--vgtk-css-margin-'+side+', 0px))':widget;
+		return this.element.matches('[data-vgtk-toolitem-child],[data-vgtk-gadget-child]')?'calc('+widget+' + var(--vgtk-css-margin-'+side+', 0px))':widget;
 	}
 	private applyWidgetProperty(name: string, value: unknown): void {
 		const element = this.element;

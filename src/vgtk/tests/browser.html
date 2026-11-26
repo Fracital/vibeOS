@@ -20,6 +20,7 @@ import {
 	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
+import {takeWindowMove} from '/compiled/widgets/windowPosition';
 import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
 import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
@@ -121,6 +122,15 @@ try {
 	const thumb=themed.slider.querySelector('canvas');assert(thumb?.width===8*devicePixelRatio&&thumb?.height===452*devicePixelRatio,'Adwaita full-page scrollbar paint uses GTK inner padding box');
 	const outer=themed.element.getBoundingClientRect(),hostRect=scrollHost.element.getBoundingClientRect(),troughRect=themed.trough.getBoundingClientRect(),sliderRect=themed.slider.getBoundingClientRect();
 	assert(outer.x-hostRect.x===798&&outer.width===15&&troughRect.x-outer.x===1&&troughRect.width===14&&sliderRect.x===outer.x&&sliderRect.width===16,'GtkScrolledWindow includes the GTK placement border: '+[outer.x-hostRect.x,outer.width,troughRect.x-outer.x,troughRect.width,sliderRect.x-outer.x,sliderRect.width]);
+	full.setProperty('upper',41);full.setValue(0);
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const topThumb=themed.slider.getBoundingClientRect(),topPaint=themed.slider.querySelector('canvas').getBoundingClientRect();
+	assert(topThumb.y===outer.y-1&&topThumb.height===270&&topPaint.y===outer.y+3&&topPaint.width===8&&topPaint.height===262,'GTK negative slider margin extends only the transparent border box at zero');
+	full.setValue(17);
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const bottomThumb=themed.slider.getBoundingClientRect(),bottomPaint=themed.slider.querySelector('canvas').getBoundingClientRect();
+	assert(bottomThumb.bottom===outer.bottom+1&&bottomPaint.bottom===outer.bottom-3&&bottomPaint.y-topPaint.y===190,'GTK slider travel is 190 logical pixels, without paint overhang');
+	full.setValue(0);full.setProperty('upper',24);
 	scrollHost.setPlacement('top-right');assert(themed.element.classList.contains('left')&&!themed.element.classList.contains('right')&&themed.element.getBoundingClientRect().x===hostRect.x,'GtkScrolledWindow placement changes side and allocation');
 	scrollHost.element.dir='rtl';scrollHost.getPreferredWidth();assert(themed.element.classList.contains('right')&&!themed.element.classList.contains('left')&&themed.element.getBoundingClientRect().right===hostRect.right,'GtkScrolledWindow placement flips in RTL');
 	scrollHost.element.dir='ltr';scrollHost.unsetPlacement();scrollHost.setProperty('vscrollbar-policy','automatic');
@@ -150,9 +160,9 @@ try {
 	const expanding=new GtkBox({visible:true,orientation:'horizontal',spacing:16});expanding.element.style.width='192px';host.append(expanding.element);
 	const first=new GtkWidget({visible:true,'width-request':56}),second=new GtkWidget({visible:true,'width-request':81});first.element.style.width='56px';second.element.style.width='81px';expanding.packStart(first,true,false);expanding.packStart(second,true,false);
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===100,'GtkBox distributes odd integer expansion remainder to first child: '+[first.element.getBoundingClientRect().width,second.element.getBoundingClientRect().width]);
+	const eRect=expanding.element.getBoundingClientRect();assert(first.element.getBoundingClientRect().width===56&&second.element.getBoundingClientRect().width===81&&first.element.getBoundingClientRect().left-eRect.left===10&&second.element.getBoundingClientRect().left-eRect.left===101,'GtkBox fill=false allocates natural widths centered in integer slots');
 	expanding.element.style.width='193px';await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-	assert(first.element.getBoundingClientRect().width===76&&second.element.getBoundingClientRect().width===101,'GtkBox resets expansion weights after resize');expanding.destroy();
+	assert(first.element.getBoundingClientRect().width===56&&second.element.getBoundingClientRect().width===81&&second.element.getBoundingClientRect().left-expanding.element.getBoundingClientRect().left===102,'GtkBox recomputes nonfill integer allocation after resize');expanding.destroy();
 	label.setProperty('valign','fill');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 	assert(label.element.getBoundingClientRect().height===26&&label.element.firstElementChild.getBoundingClientRect().top-label.element.getBoundingClientRect().top===4,'GtkLabel content centers with integer floor inside FILL allocation');
 	borderBox.setBorderWidth(6);assert(entry.element.getBoundingClientRect().width===348,'GtkContainer dynamic border width');
@@ -237,6 +247,17 @@ try {
 	assert(centeredImage.image.naturalWidth===32&&centeredImage.element.getBoundingClientRect().width===48&&centeredImage.element.getBoundingClientRect().height===48,'GtkImage density and allocation remain independent');
 	assert(centeredImage.image.style.objectFit==='none'&&centeredImage.image.style.objectPosition==='8px 8px','GtkImage centers a 32px pixbuf in 48px allocation');
 	centeredImage.destroy();
+	{
+	const png=document.createElement('canvas');png.width=png.height=16*devicePixelRatio;const ctx=png.getContext('2d');ctx.fillStyle='rgba(120,72,0,.23)';ctx.fillRect(0,0,png.width,png.height);
+	const entry=new GtkSearchEntry({visible:true});entry.element.style.backgroundColor='white';entry.element.style.width='221px';
+	const theme=document.createElement('style');theme.textContent='.g-entry .vgtk-entry-icon{background-color:transparent;color:rgb(88,93,94)} .g-entry .vgtk-entry-icon[data-icon-name="edit-find-symbolic"]{background-color:currentColor;mask-image:url('+JSON.stringify(png.toDataURL())+');--vgtk-symbolic-png:url('+JSON.stringify(png.toDataURL())+')}';document.head.append(theme);
+	entry.setIconFromIconName('primary','edit-find-symbolic');entry.setIconFromUrl('secondary',png.toDataURL());root.append(entry.element);
+	for(let i=0;i<100&&entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length!==2;i++)await new Promise(r=>setTimeout(r,20));
+	assert(entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length===2,'entry named mask and URL image use opaque GDK paint');
+	entry.setIconFromUrl('secondary','');assert(!entry.element.querySelector('.vgtk-entry-icon.right canvas'),'cleared entry URL removes old raster');
+	entry.destroy();theme.remove();
+	}
+
 	const urlMenu=new GtkMenu();
 	const urlItem=new GtkImageMenuItem({visible:true,label:'URL only',src:imageProbe.toDataURL(),'icon-name':undefined});
 	const emptyItem=new GtkImageMenuItem({visible:true,label:'Empty'});
@@ -246,6 +267,30 @@ try {
 	assert(urlImage.image.dataset.vgtkForceSize==='ready'&&urlImage.getProperty('icon-name')===''&&urlImage.image.dataset.iconName==='','URL-only GFileIcon menu item scales without icon-name');
 	assert(urlItem.toggleWidth()===21&&emptyItem.getImage()===undefined&&emptyItem.toggleWidth()===0,'image menu item reserves toggle only for installed image');
 	urlMenu.destroy();
+	{
+	const sheet=document.createElement('style');sheet.textContent=structureCss.replaceAll('.vgtk-theme','.symbolic-menu-test')+'.symbolic-menu-test.g-menu {background:white;color:rgb(46,52,54);--vgtk-icon-opacity:.5} .symbolic-menu-test .g-menuitem {height:17px;padding:4px 6px;color:inherit}';
+	document.head.append(sheet);
+	const png=document.createElement('canvas');png.width=png.height=16*devicePixelRatio;png.getContext('2d').fillRect(0,0,png.width,png.height);
+	const popup=new GtkMenu({'theme-scope':'symbolic-menu-test'});
+	const item=new GtkImageMenuItem({visible:true,label:'Symbolic file',src:png.toDataURL(),symbolic:true});
+	popup.append(item);popup.popupAtPointer({clientX:20,clientY:20});
+	const icon=item.getImage().image;
+	for(let i=0;i<200&&icon.dataset.vgtkPixbufPainted!=='opaque';i++)await new Promise(r=>setTimeout(r,10));
+	const r=item.element.getBoundingClientRect(),ir=icon.getBoundingClientRect();
+	assert(ir.y-r.y===4&&ir.height===16&&icon.hasAttribute('data-vgtk-symbolic-source')&&getComputedStyle(icon).opacity==='1','GtkImageMenuItem integer row centering and explicit symbolic metadata');
+	const painted=icon.nextElementSibling;
+	assert(icon.dataset.vgtkPixbufPainted==='opaque'&&painted?.tagName==='CANVAS'&&Array.from(painted.getContext('2d').getImageData(0,0,1,1).data).join(',')==='46,52,54,255','URL-only symbolic menu icon paints computed GTK context foreground');
+	item.element.style.color='rgb(20,60,100)';
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	assert(Array.from(painted.getContext('2d').getImageData(0,0,1,1).data).join(',')==='20,60,100,255','symbolic palette follows live menu state');
+	popup.destroy();sheet.remove();
+	const fractional=new GtkImage({visible:true,'pixel-size':16,src:png.toDataURL(),symbolic:true});
+	const fractionalHost=document.createElement('div');Object.assign(fractionalHost.style,{position:'absolute',top:'10.5px',left:'10.5px',color:'rgb(20,60,100)',background:'white'});root.append(fractionalHost);fractionalHost.append(fractional.element);
+	for(let i=0;i<200&&!fractional.image.dataset.vgtkPixbufPainted;i++)await new Promise(r=>setTimeout(r,10));
+	assert(!!fractional.image.dataset.vgtkPixbufPainted&&Array.from(fractional.image.nextElementSibling.getContext('2d').getImageData(0,0,1,1).data).join(',')==='20,60,100,255','fractional symbolic source still uses theme color instead of raw mask RGB');
+	fractional.destroy();fractionalHost.remove();
+	}
+
 
 	const model = new GtkTreeStore(['string']);
 	const row = model.append(['parent']);
@@ -639,6 +684,10 @@ try {
 	const popupRect=popup.element.getBoundingClientRect(),surfaceRect=popup.element.parentElement.getBoundingClientRect();
 	assert(surfaceRect.x===95&&surfaceRect.y===96&&surfaceRect.width===popupRect.width+12&&surfaceRect.height===popupRect.height+12&&popupRect.x===101&&popupRect.y===101,'popup CSD surface shadow extent and one-pixel pointer anchor');
 	assert(imgItem.toggleWidth()===21&&imgItem.getChild().element.getBoundingClientRect().x===textItem.getChild().element.getBoundingClientRect().x,'GtkImageMenuItem toggle spacing reserves matching columns');
+	popup.popdown();popup.popupAtPointer({clientX:0,clientY:100});
+	const edgeBody=popup.element.getBoundingClientRect(),edgeSurface=popup.element.parentElement.getBoundingClientRect();
+	assert(edgeBody.x===1&&edgeSurface.x===-5,'popup near left edge clamps visible content rather than decoration');
+
 	popup.destroy();assert(!document.querySelector('.vgtk-menu-surface.popup-fixture'),'popup surface removed on destroy');popupSheet.remove();
 	}
 
@@ -725,6 +774,10 @@ try {
 	const csdWindow=new GtkWindow({visible:true,title:'Test',resizable:false});
 	const csdChild=new GtkWidget({visible:true,'width-request':300,'height-request':90});csdWindow.add(csdChild);csdHost.append(csdWindow.element);
 	const provisional=csdWindow.getProvisionalGeometry();
+	csdWindow.move(40,40);csdWindow.move(200,200);
+	const move=takeWindowMove(csdWindow.element);
+	assert(move.x===188&&move.y===190&&takeWindowMove(csdWindow.element)===undefined,'GtkWindow last explicit move excludes measured themed NW shadow: '+JSON.stringify(move));
+
 	assert(provisional.csd.width===24&&provisional.csd.height===61,'GtkWindow themed shadow and header requisition: '+JSON.stringify(provisional));
 	assert(provisional.windowAllocation.width===324&&provisional.windowAllocation.height===151&&provisional.contentAllocation.width===300&&provisional.contentAllocation.height===90,'GtkWindow provisional GTK allocation from child requisition');
 	csdWindow.setDefaultSize(400,200);
@@ -748,6 +801,7 @@ try {
 	// GTK CSS gadget dimensions, using the measured reference style metrics.
 	const allocationRoot=document.createElement('div');allocationRoot.className='vgtk-theme';root.append(allocationRoot);
 	const allocCss=document.createElement('style');allocCss.textContent=structureCss+`
+	:where(.vgtk-theme) * {box-sizing:border-box}
 	.vgtk-theme .g-switch{border:1px solid black;border-radius:14px}
 	.vgtk-theme .g-switch .g-slider{margin:-1px;min-width:24px;min-height:24px;border:1px solid black;border-radius:50%}
 	.vgtk-theme .g-combobox .combo{min-height:24px;padding:4px 8px;border:1px solid black}
@@ -760,11 +814,62 @@ try {
 	const allocSwitch=new GtkSwitch({visible:true});allocationRoot.append(allocSwitch.element);
 	let r=allocSwitch.element.getBoundingClientRect();assert(r.width===50&&r.height===26,'GtkSwitch slider gadget requisition 50x26: '+r.width+'x'+r.height);
 	allocSwitch.setActive(true);assert(allocSwitch.slider.style.gridColumn==='2','GtkSwitch active slider allocation');
+	const reqSwitch=allocSwitch.getPreferredWidth();
+	assert(reqSwitch.minimum===50&&reqSwitch.natural===50,'GtkSwitch symmetric halves have equal minimum and natural width');
+	const gridSwitch=new GtkGrid({visible:true,'column-spacing':12});gridSwitch.element.style.width='180px';
+	const leftGridChild=new GtkWidget({visible:true,'width-request':118});
+	const endSwitch=new GtkSwitch({visible:true,halign:'end',valign:'center'});
+	gridSwitch.attach(leftGridChild,0,0);gridSwitch.attach(endSwitch,1,0);allocationRoot.append(gridSwitch.element);
+	assert(endSwitch.element.getBoundingClientRect().width===50,'GtkGrid constrained switch retains full gadget minimum');
+	gridSwitch.destroy();
+	const checkTheme=await new ThemeEngine({readText:async()=> 'checkbutton.text-button {padding:2px 0;} checkbutton.text-button label:not(:only-child):last-child {margin-right:4px;} check {margin:0 4px;min-width:14px;min-height:14px;border:1px solid;} ',resolveUrl:async p=>p}).compile('/checks.css','vgtk-theme');
+	const checkSheet=document.createElement('style');checkSheet.textContent=checkTheme.css;document.head.append(checkSheet);
+	const checkProbe=new GtkCheckButton({visible:true,label:'Measure'});
+	allocationRoot.append(checkProbe.element);
+	const checkGadget=checkProbe.element.querySelector('.g-check'),checkProbeLabel=checkProbe.getChild().element;
+	assert(checkGadget.getBoundingClientRect().width===16&&getComputedStyle(checkProbeLabel).marginRight==='4px','GtkCheckButton CSS content-box indicator and label gadget margin');
+	checkProbe.getChild().setProperty('margin-end',3);assert(getComputedStyle(checkProbeLabel).marginRight==='7px','GtkCheckButton widget margin adds to CSS gadget margin');
+	checkProbe.destroy();checkSheet.remove();
+
+	// GtkEntry's live CSS requisition must agree with gtk_entry_measure,
+	// not the engine-specific intrinsic size of an HTML input.
+	const reqSheet=document.createElement('style');reqSheet.textContent='.vgtk-theme .g-entry[data-vgtk]{padding:0 8px;border:1px solid black;min-height:32px}';document.head.append(reqSheet);
+	const reqGrid=new GtkGrid({visible:true,'column-homogeneous':true,'column-spacing':12});
+	reqGrid.element.style.width='690px';const reqCombo=new GtkComboBoxText({visible:true});
+	reqCombo.appendText('Short');reqCombo.setProperty('active',0);reqGrid.attach(reqCombo,0,0);
+	const reqBox=new GtkBox({visible:true,spacing:6}),reqEntry=new GtkEntry({visible:true});
+	const reqLabel=new GtkWidget({visible:true,'width-request':135});reqBox.packStart(reqLabel);reqBox.packStart(reqEntry,true,true);reqGrid.attach(reqBox,1,0);
+	allocationRoot.append(reqGrid.element);
+	assert(reqEntry.getPreferredWidth().minimum===168&&reqEntry.input.style.width==='150px','GtkEntry default live and API requisition use GTK 150 content pixels');
+	assert(reqCombo.element.getBoundingClientRect().width===339&&reqBox.element.getBoundingClientRect().width===339,'homogeneous grid columns are equal after native entry width request');
+	reqGrid.destroy();reqSheet.remove();
 	const allocCombo=new GtkComboBoxText({visible:true});allocCombo.append('a','Short');allocCombo.append('b','Longer option');allocCombo.setProperty('active-id','a');allocationRoot.append(allocCombo.element);
 	assert(allocCombo.element.getBoundingClientRect().height===34,'GtkComboBoxText button gadget requisition 34');
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const comboButton=allocCombo.element.querySelector('.g-button.combo'),comboCell=allocCombo.element.querySelector('.g-cellview'),comboRow=comboCell.querySelector('.g-label'),comboArrow=allocCombo.element.querySelector('.g-arrow');
+	assert(getComputedStyle(comboRow).padding==='2px'&&comboRow.getBoundingClientRect().y-comboCell.getBoundingClientRect().y===Math.floor((comboCell.getBoundingClientRect().height-comboRow.getBoundingClientRect().height)/2),'GtkCellRendererText includes both axes padding and integer baseline allocation');
+	assert(comboArrow.getBoundingClientRect().y-comboButton.getBoundingClientRect().y===9&&comboArrow.hasAttribute('data-vgtk-pixbuf'),'GtkComboBox arrow uses shared theme pixbuf and integer center');
 	const comboWidth=allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width;allocCombo.setProperty('active-id','b');assert(allocCombo.element.querySelector('.g-cellview').getBoundingClientRect().width===comboWidth,'GtkComboBoxText model-wide requisition');
+	const imageTheme=await new ThemeEngine({readText:async()=> 'button {-GtkButton-image-spacing: 7; padding:4px 9px;} button.text-button {padding:4px 16px;}',resolveUrl:async p=>p}).compile('/button.css','image-probe');
+	const imageSheet=document.createElement('style');imageSheet.textContent=imageTheme.css;document.head.append(imageSheet);
+	const imageProbeRoot=document.createElement('div');imageProbeRoot.className='image-probe';root.append(imageProbeRoot);
+	const imageProbeButton=new GtkButton({visible:true,label:'Help'}),probeIcon=new GtkImage({'pixel-size':16,visible:true});
+	imageProbeRoot.append(imageProbeButton.element);imageProbeButton.setImage(probeIcon);
+	assert(!probeIcon.getProperty('visible')&&!imageProbeButton.element.matches('.text-button,.image-button'),'GtkButton mixed content respects disabled button-images setting and ordinary class');
+	GtkSettings.getDefault().setProperty('gtk-button-images',true);
+	assert(probeIcon.getProperty('visible')&&getComputedStyle(imageProbeButton.getChild().element).gap==='7px','GtkButton image setting and theme spacing');
+	imageProbeButton.setImagePosition('right');assert(imageProbeButton.getChild().getChildren().at(-1)===probeIcon,'GtkButton right image position');
+	imageProbeButton.setLabel('Close');assert(imageProbeButton.getImage()===probeIcon&&imageProbeButton.element.textContent==='Close','GtkButton label update preserves image');
+	GtkSettings.getDefault().setProperty('gtk-button-images',false);
+	imageProbeButton.setAlwaysShowImage(true);assert(probeIcon.getProperty('visible'),'GtkButton always-show-image overrides settings');
+	imageProbeButton.setLabel('');assert(imageProbeButton.element.classList.contains('image-button'),'GtkButton image-only style class');
+	imageProbeButton.setLabel('Help');imageProbeButton.setImage(undefined);
+	assert(!probeIcon.parent&&imageProbeButton.element.classList.contains('text-button')&&imageProbeButton.getImage()===undefined,'GtkButton removing image restores label and unparents image');
+	imageProbeButton.destroy();probeIcon.destroy();imageProbeRoot.remove();imageSheet.remove();
+
 	const allocDialog=new GtkDialog({visible:true,'default-width':200,'default-height':100});allocationRoot.append(allocDialog.element);const innerBox=allocDialog.getChild().element;
 	let dialogRect=allocDialog.element.getBoundingClientRect(),innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===2,'GtkDialog theme border 2 from client edge');
+	allocDialog.getContentArea().setProperty('spacing',2);assert(innerBox.style.gap==='2px','GtkDialog explicit content spacing applies between content and actions');
 	allocDialog.getContentArea().setBorderWidth(7);innerRect=allocDialog.getContentArea().element.getBoundingClientRect();assert(innerRect.left-dialogRect.left===7&&innerBox.style.padding==='7px','GtkDialog explicit content border includes action area');
 	const undecorated=new GtkDialog({visible:true,decorated:false,'default-width':200,'default-height':100});
 	undecorated.addCssClass('test-painted-border');allocationRoot.append(undecorated.element);
@@ -1043,6 +1148,13 @@ try {
 	assert(monthChanged===1&&calendar.getDate().year===2025&&calendar.getDayIsMarked(1)&&calendar.element.querySelector('.marked.selected').textContent==='1','calendar date and marks');
 	const switcher=new GtkStackSwitcher({stack,visible:true});box.add(switcher);switcher.element.querySelector('button').click();
 	assert(stack.getProperty('visible-child-name')==='a','stack switcher selects child');
+	const switcherTheme=await new ThemeEngine({readText:async()=> 'button.text-button {min-height:24px;min-width:100px;padding:4px 16px;border:1px solid black;} .stack-switcher > button.text-button {padding-left:10px;padding-right:10px;} .linked > button:not(:last-child) {border-right-style:none;}',resolveUrl:async p=>p}).compile('/switcher.css','switcher-probe');
+	const switcherSheet=document.createElement('style');switcherSheet.textContent=switcherTheme.css;document.head.append(switcherSheet);
+	const tabStack=new GtkStack({visible:true});for(const name of ['General','Appearance','Applications','Log'])tabStack.addTitled(new GtkLabel({visible:true,label:name}),name,name);
+	const tabSwitcher=new GtkStackSwitcher({stack:tabStack,visible:true});applyThemeScope(tabSwitcher.element,'switcher-probe');root.append(tabSwitcher.element);tabSwitcher.element.style.width='max-content';
+	assert(tabSwitcher.element.classList.contains('stack-switcher')&&tabSwitcher.element.classList.contains('linked')&&tabSwitcher.element.getBoundingClientRect().width===485,'GtkStackSwitcher uses upstream style class and theme linked button padding');
+	tabSwitcher.destroy();tabStack.destroy();switcherSheet.remove();
+
 	const revealer=new GtkRevealer({visible:true,'transition-type':'none'});box.add(revealer);
 	const revealed=new GtkLabel({label:'revealed',visible:true});revealer.add(revealed);
 	assert(getComputedStyle(revealed.element).display==='none','revealer hides child');
@@ -1059,6 +1171,20 @@ try {
 	const formattedScale=new GtkScale({visible:true,value:5});box.add(formattedScale);
 	formattedScale.connect('format-value',(_,v)=>v+' seconds');formattedScale.setValue(7);
 	assert(formattedScale.element.querySelector('.g-value').textContent==='7 seconds','scale format-value');
+	const scaleTheme=await new ThemeEngine({readText:async()=> 'scale {min-height:10px;min-width:10px;padding:12px;} scale trough {border:1px solid #cdc7c2;} scale highlight {margin:-1px;border:1px solid #185fb4;} scale slider {min-height:18px;min-width:18px;margin:-9px;border:1px solid #b8b0a8;}',resolveUrl:async p=>p}).compile('/scale.css','scale-probe');
+	const scaleSheet=document.createElement('style');scaleSheet.textContent=scaleTheme.css;document.head.append(scaleSheet);
+	const scaleProbe=new GtkScale({visible:true,min:0,max:1,step:.01,value:.9,'value-pos':'right'});
+	applyThemeScope(scaleProbe.element,'scale-probe');scaleProbe.connect('format-value',(_,v)=>Math.round(v*100)+'%');scaleProbe.element.style.width='315px';root.append(scaleProbe.element);scaleProbe.refreshValue();
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const scaleRect=scaleProbe.element.getBoundingClientRect(),trackRect=scaleProbe.trough.getBoundingClientRect(),scaleValueRect=scaleProbe.element.querySelector('.g-value').getBoundingClientRect();
+	assert(scaleRect.width===339&&scaleRect.height===34&&trackRect.height===4&&trackRect.y-scaleRect.y===15,'GtkScale side value and CSS gadget requisition do not include UA range intrinsic height');
+	assert(scaleValueRect.right===scaleRect.right&&trackRect.right<=scaleValueRect.left,'GtkScale right value allocation reserves the measured value width');
+	assert(scaleProbe.input.getBoundingClientRect().height>=scaleProbe.slider.getBoundingClientRect().height,'GtkScale native input covers visible slider hit area');
+	scaleProbe.input.value='.25';scaleProbe.input.dispatchEvent(new Event('input',{bubbles:true}));
+	assert(scaleProbe.getValue()===.25&&scaleProbe.element.querySelector('.g-value').textContent==='25%','GtkScale keeps native input bridge and value format');
+	scaleProbe.setValuePos('top');assert(scaleProbe.element.querySelector('.g-value').classList.contains('top')&&scaleProbe.getPreferredHeight().natural>34,'GtkScale top value adds range border requisition');
+	scaleProbe.destroy();scaleSheet.remove();
+
 	const constrained=new GtkBox({orientation:'vertical',visible:true});constrained.element.style.height='100px';document.body.append(constrained.element);
  const constrainedHeader=new GtkLabel({label:'Header',visible:true,'height-request':20});
  const constrainedFooter=new GtkLabel({label:'Footer',visible:true,'height-request':20});

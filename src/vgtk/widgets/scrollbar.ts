@@ -13,6 +13,13 @@ export function scrollbarAllocation(lower:number,upper:number,page:number,value:
 	return {size,position};
 }
 const px=(v:number)=>Math.max(0,v)+'px';
+// gtk_range_compute_slider_position returns a margin-box allocation.
+// GTK CSS gadget negative margins deliberately extend the transparent
+// border box beyond it; they do not extend the painted padding box or
+// the adjustment travel. Keep signed cross-axis centering (floor).
+export function scrollbarGadgetCrossAllocation(length:number,minimum:number):{size:number;position:number}{
+	return {size:minimum,position:Math.floor((length-minimum)/2)};
+}
 function metric(node:HTMLElement,axis:'width'|'height'){
 	const style=getComputedStyle(node),[a,b]=axis==='width'?['left','right']:['top','bottom'];
 	const read=(name:string)=>parseFloat(style.getPropertyValue(name))||0;
@@ -107,9 +114,12 @@ export class GtkScrollbar extends GtkWidget {
 		const availCross=Math.max(0,(vertical?this.trough.clientWidth:this.trough.clientHeight)-padding(vertical?'left':'top')-padding(vertical?'right':'bottom'));
 		const a=this.adjustment,allocation=scrollbarAllocation(a.getProperty('lower'),a.getProperty('upper'),a.getProperty('page-size'),a.getValue(),length,main.minimum);
 		this.travel=length-allocation.size;
-		this.slider.style[axis]=px(allocation.size-main.edge);this.slider.style[cross]=px(Math.min(availCross,other.minimum)-other.edge);
+		const crossAllocation=scrollbarGadgetCrossAllocation(availCross,other.minimum);
+		// CSS sizes describe the content box; CSS margins then translate the
+		// absolute margin-box position to the actual border box.
+		this.slider.style[axis]=px(allocation.size-main.edge);this.slider.style[cross]=px(crossAllocation.size-other.edge);
 		this.slider.style[vertical?'top':'left']=px(padding(vertical?'top':'left')+allocation.position);
-		this.slider.style[vertical?'left':'top']=px(padding(vertical?'left':'top')+Math.floor((availCross-other.minimum)/2));
+		this.slider.style[vertical?'left':'top']=(padding(vertical?'left':'top')+crossAllocation.position)+'px';
 		this.thumbPaint.schedule();
 	}
 	override getPreferredWidth(){this.layout();return super.getPreferredWidth();}
