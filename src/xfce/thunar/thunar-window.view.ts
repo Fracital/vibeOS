@@ -23,13 +23,14 @@ import type { HistoryMenuEntry } from './thunar-history';
 import { showHistoryMenu } from './thunar-history.view';
 import { ThunarDetailsView } from './thunar-details-view.view';
 import { ThunarPathEntryView } from './thunar-path-entry.view';
+import { ThunarLocationButtonsView } from './thunar-location-buttons.view';
 import type { PathEntryResult } from './thunar-path-entry';
 import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
 	File:[['New Tab'],['New Window'],['Create Folder...','request-create-folder'],['Create Document: Empty File','request-create-file'],['Open'],['Properties...'],['Close Window','close']],
 	Edit:[['Undo'],['Redo'],['Cut','cut-files'],['Copy','copy-files'],['Paste','paste-files'],['Paste as Link','paste-link'],['Select All','select-all'],['Unselect All','select-none'],['Select by Pattern...','request-select-pattern'],['Invert Selection','invert-selection'],['Preferences...']],
-	View:[['Show Hidden Files','toggle-show-hidden'],['Show Menubar','toggle-menubar'],['Show Statusbar','toggle-statusbar'],['Reload','reload'],['Icon View','view-as-icons'],['Detailed List','view-as-detailed-list'],['Compact List','view-as-compact-list'],['Zoom In','zoom-in'],['Zoom Out','zoom-out'],['Normal Size','zoom-reset']],
+	View:[['Show Hidden Files','toggle-show-hidden'],['Show Menubar','toggle-menubar'],['Show Statusbar','toggle-statusbar'],['Pathbar Style','location-style-buttons'],['Toolbar Style','location-style-entry'],['Reload','reload'],['Icon View','view-as-icons'],['Detailed List','view-as-detailed-list'],['Compact List','view-as-compact-list'],['Zoom In','zoom-in'],['Zoom Out','zoom-out'],['Normal Size','zoom-reset']],
 	Go:[['Back','back'],['Forward','forward'],['Open Parent','up'],['Home','home'],['File System','open-root'],['Open Location...','location']],
 	Bookmarks:[['Add Bookmark']],
 	Help:[['Contents'],['About']],
@@ -68,6 +69,18 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	context.root.append(root.element);
 	const pathEntry=new ThunarPathEntryView((type,payload)=>context.send(type,payload));
 	const location=pathEntry.entry;
+	const locationBar=new GtkBox({orientation:'horizontal',visible:true,hexpand:true});
+	const locationButtons=new ThunarLocationButtonsView((type,payload)=>context.send(type,payload),requestEntry);
+	let temporaryEntry=false,locationChild:GtkWidget=location;
+	locationBar.packStart(location,true,true);
+	function installLocation():void{
+		const child=!temporaryEntry&&settings?.locationStyle==='ThunarLocationButtons'?locationButtons.root:location;
+		if(child!==locationChild){locationBar.remove(locationChild);locationChild=child;locationBar.packStart(child,true,true)}
+		child.show();toolbar.setVisible(temporaryEntry||settings?.locationStyle!=='void');
+	}
+	function requestEntry():void{temporaryEntry=settings?.locationStyle!=='ThunarLocationEntry';installLocation();pathEntry.acceptFocus()}
+	function endTemporaryEntry():void{if(temporaryEntry){temporaryEntry=false;installLocation()}}
+	location.connect('focus-out-event',()=>endTemporaryEntry());
 	const toolButtons=new Map<string,{button:GtkButton;image:GtkImage}>();
 	let settings:WindowSettings|undefined,state:StandardViewState|undefined,shortcutRows:Shortcut[]=[];
 	let store=new GtkListStore(),applying=false,disposed=false,popup:GtkMenu|undefined,toolbarSpec='';
@@ -79,7 +92,9 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const run=(action:string)=>{
 		if(!actionSensitive(action))return;
 		if(action==='close')context.requestClose();
-		else if(action==='location'){pathEntry.acceptFocus()}
+		else if(action==='location'){requestEntry()}
+		else if(action==='location-style-buttons')context.send('location-style','ThunarLocationButtons');
+		else if(action==='location-style-entry')context.send('location-style','ThunarLocationEntry');
 		else if(action==='view-as-icons')context.send('view-type','ThunarIconView');
 		else if(action==='view-as-detailed-list')context.send('view-type','ThunarDetailsView');
 		else if(action==='view-as-compact-list')context.send('view-type','ThunarCompactView');
@@ -88,7 +103,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	function openMenu(parent:GtkWidget,entries:MenuAction[]):void{
 		popup?.popdown();const menu=new GtkMenu();popup=menu;
 		for(const [label,action] of entries){
-			const checked=action==='toggle-show-hidden'?settings?.showHidden:action==='toggle-menubar'?settings?.menubar:action==='toggle-statusbar'?settings?.statusbar:undefined;
+			const checked=action==='toggle-show-hidden'?settings?.showHidden:action==='toggle-menubar'?settings?.menubar:action==='toggle-statusbar'?settings?.statusbar:action==='location-style-buttons'?settings?.locationStyle==='ThunarLocationButtons':action==='location-style-entry'?settings?.locationStyle==='ThunarLocationEntry':undefined;
 			const item=checked===undefined?new GtkMenuItem({label,sensitive:!!action&&actionSensitive(action)}):new GtkCheckMenuItem({label,active:checked});
 			if(action)item.connect('activate',()=>run(action));
 			menu.append(item);
@@ -120,7 +135,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				for(const child of toolbar.getChildren())toolbar.remove(child);
 				for(const item of next.toolbar.split(',')){
 					const [id,on]=item.split(':');if(on!=='1')continue;
-					if(id==='location-bar')toolbar.packStart(location,true,true);
+					if(id==='location-bar')toolbar.packStart(locationBar,true,true);
 					else if(id in actions)toolbar.packStart(makeTool(id));
 				}
 				if(!next.menubar&&!toolbar.getChildren().includes(makeTool('menu')))toolbar.packStart(makeTool('menu'));
@@ -131,7 +146,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				else if(id==='forward')button.setSensitive(state?.canForward??false);
 				else if(id==='open-parent')button.setSensitive(state?.directory!=='file:///');
 			}
-			pathEntry.setDirectoryIcon(next.locationIcon);
+			pathEntry.setDirectoryIcon(next.locationIcon);locationButtons.setIcons(next.icons);locationButtons.applyRows(next.locationButtons);installLocation();
 		}finally{applying=false}
 	}
 	function applyShortcuts(rows:Shortcut[]):void{
@@ -205,7 +220,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 					historyPointer=undefined;break;
 				}
 				case 'path-entry-result':pathEntry.applyResult(message.payload as unknown as PathEntryResult&{id:number;append:boolean;tab:boolean});break;
-				case 'location-reset':path=String(message.payload??'');pathEntry.setDirectory(path);break;
+				case 'location-reset':path=String(message.payload??'');pathEntry.setDirectory(path);endTemporaryEntry();break;
 				case 'focus-current-view':
 					if(state?.viewType==='ThunarIconView')icons.iconView.grabFocus();
 					else if(state?.viewType==='ThunarCompactView')compact.iconView.grabFocus();
@@ -231,6 +246,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':status.setText(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;closeDialog?.();popup?.destroy();pathEntry.dispose();details.dispose();icons.dispose();compact.dispose();store.dispose();root.destroy()},
+		dispose(){disposed=true;closeDialog?.();popup?.destroy();pathEntry.dispose();locationButtons.dispose();details.dispose();icons.dispose();compact.dispose();store.dispose();root.destroy()},
 	};
 }

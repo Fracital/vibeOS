@@ -10,13 +10,15 @@ import { nextNewFileNameRaw } from './thunar-util';
 import { ThunarClipboardManager, type FileClipboard } from './thunar-clipboard-manager';
 import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
 import { activateLocation } from './thunar-location-entry';
+import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-location-buttons';
 import type { ConflictResponse } from './thunar-transfer-job';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 export interface WindowSettings {
 	menubar:boolean;statusbar:boolean;showHidden:boolean;separator:number;
-	toolbar:string;smallIcons:boolean;icons:Record<string,string>;locationIcon:string;
+	toolbar:string;smallIcons:boolean;icons:Record<string,string>;locationIcon:string;locationStyle:string;locationButtons:LocationButtonRow[];
 }
 const toolbarIcons:Record<string,string>={
+	'path-left':'pan-start','path-right':'pan-end','path-edit':'document-edit',
 	back:'go-previous',forward:'go-next','open-parent':'go-up','open-home':'go-home',
 	search:'system-search',reload:'view-refresh','new-tab':'tab-new','new-window':'window-new',
 	'zoom-out':'zoom-out','zoom-in':'zoom-in','zoom-reset':'zoom-original',
@@ -32,6 +34,16 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 		const symbolic=prefs.getProperty<boolean>('misc-symbolic-icons-in-toolbar');
 		return (await services.icons.lookup(symbolic?'dialog-error-symbolic':'dialog-error',16,scale()).catch(()=>undefined))?.url??'';
 	});
+	const desktop=(await metadata.getSpecialDirs()).get('DESKTOP')??null;
+	const pathButtons=new ThunarLocationButtonsModel(files,home,async file=>{
+		const name=file.path==='/'?'drive-harddisk':file.isHome(home)?'user-home':desktop!==null&&file.isDesktop(desktop)?'user-desktop':null;
+		if(name&&prefs.getProperty<boolean>('misc-symbolic-icons-in-toolbar')){
+			const icon=await services.icons.lookup(name+'-symbolic',16,scale(),{symbolic:true}).catch(()=>undefined);
+			if(icon)return icon.url;
+		}
+		return await metadata.icon(file,16,scale()).catch(()=>undefined)??'';
+	},desktop);
+	let visiblePathButtons:ReadonlySet<string>|undefined;
 	let pathGeneration=0;
 	let generation=0,disposed=false;
 	const sharedClipboard=(services as typeof services & {fileClipboard?:FileClipboard}).fileClipboard;
@@ -89,11 +101,13 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 			icons[action]=result?.url??'';
 		}));
 		const directory=view.getCurrentDirectory(),locationIcon=directory?await metadata.icon(directory,16,scale()).catch(()=>undefined):undefined;
+		const locationStyle=prefs.getProperty<string>('last-location-bar');
+		const locationButtons=locationStyle==='ThunarLocationButtons'?await pathButtons.setCurrentDirectory(directory,visiblePathButtons):[];
 		if(disposed||id!==generation)return;
-		const state:WindowSettings={menubar:prefs.getProperty('last-menubar-visible'),statusbar:prefs.getProperty('last-statusbar-visible'),showHidden:prefs.getProperty('last-show-hidden'),separator:prefs.getProperty('last-separator-position'),toolbar:prefs.getProperty('last-toolbar-items'),smallIcons,icons,locationIcon:locationIcon??''};
+		const state:WindowSettings={menubar:prefs.getProperty('last-menubar-visible'),statusbar:prefs.getProperty('last-statusbar-visible'),showHidden:prefs.getProperty('last-show-hidden'),separator:prefs.getProperty('last-separator-position'),toolbar:prefs.getProperty('last-toolbar-items'),smallIcons,icons,locationIcon:locationIcon??'',locationStyle,locationButtons};
 		context.send('window-settings',state as unknown as CloneValue);
 	};
-	const prefSignals=['last-menubar-visible','last-statusbar-visible','last-show-hidden','last-separator-position','last-toolbar-items','misc-small-toolbar-icons','misc-symbolic-icons-in-toolbar'].map(name=>prefs.connect('notify::'+name,()=>void publish()));
+	const prefSignals=['last-menubar-visible','last-statusbar-visible','last-show-hidden','last-separator-position','last-toolbar-items','last-location-bar','misc-small-toolbar-icons','misc-symbolic-icons-in-toolbar'].map(name=>prefs.connect('notify::'+name,()=>void publish()));
 	view.connect('notify::current-directory',()=>void publish());
 	const stopIcons=services.icons.subscribe(()=>{void publish();void shortcuts.reload()});
 	const stopScale=services.display.subscribe(()=>{void publish();void shortcuts.reload()});
@@ -118,6 +132,13 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 					case 'zoom-in':await view.zoom(1);return;
 					case 'zoom-out':await view.zoom(-1);return;
 					case 'zoom-reset':await view.zoom(0);return;
+					case 'path-buttons-visible':
+						if(Array.isArray(message.payload)&&message.payload.every(x=>typeof x==='string'))visiblePathButtons=new Set(message.payload as string[]);return;
+					case 'location-style':{
+						const style=message.payload;
+						if(style==='ThunarLocationButtons'||style==='ThunarLocationEntry')await prefs.set('last-location-bar',style===prefs.getProperty('last-location-bar')?'void':style);
+						return;
+					}
 					case 'path-entry-changed':{
 						const data=message.payload as {id?:number;text?:string;append?:boolean;tab?:boolean}|undefined;
 						if(typeof data?.id!=='number'||typeof data.text!=='string')return;
