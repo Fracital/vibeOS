@@ -56,6 +56,9 @@ export class GtkButtonBox extends GtkBox {
 	}
 	private arrange():void{
 		if(!this.secondary)return;
+		// GtkButtonBox allocates its independently measured primary and
+		// secondary groups, even when its GtkBox homogeneous flag is set.
+		this.element.style.display='flex';
 		const layout=this.getProperty<string>('layout-style'),vertical=this.getProperty('orientation')==='vertical';
 		const primary=this.children.filter(c=>!this.secondary.has(c)),secondary=this.children.filter(c=>this.secondary.has(c));
 		const ordered=layout==='end'||layout==='center'?[...secondary,...primary]:[...primary,...secondary];

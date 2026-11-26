@@ -9,7 +9,12 @@ export class GtkStack extends GtkContainer {
 	}
 	private update(): void {
 		const visible = this.getProperty<string>('visible-child-name');
+		// gtk_stack_size_allocate gives the visible child the complete
+		// allocation. Keep inactive pages unmapped in the live view; the
+		// requisition clone includes their visible contents.
+		Object.assign(this.element.style,{display:'grid',gridTemplateColumns:'minmax(0,1fr)',gridTemplateRows:'minmax(0,1fr)'});
 		for (const [name, child] of this.names) {
+			child.element.style.gridArea = '1 / 1';
 			child.element.toggleAttribute('data-vgtk-inactive', name !== visible);
 		}
 	}

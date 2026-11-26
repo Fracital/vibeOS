@@ -3,6 +3,7 @@
 import { GObject } from '../object';
 import type { Allocation } from '../display';
 import type { RequestedSize } from '../sizeRequest';
+import { prepareRequisitionClone, measureHomogeneousBoxes } from './requisition';
 
 export type WidgetProperties = Record<string, unknown>;
 export type Orientation = 'horizontal' | 'vertical';
@@ -124,9 +125,11 @@ export class GtkWidget extends GObject {
 		for (const child of clone.querySelectorAll('[id]')) child.removeAttribute('id');
 		clone.hidden = false;
 		clone.removeAttribute('data-vgtk-inactive');
+		prepareRequisitionClone(clone,axis);
 		Object.assign(clone.style, { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', inset: 'auto', left: '-100000px', top: '0', flex: 'none' });
 		root.append(clone);
 		try {
+			measureHomogeneousBoxes(clone,axis);
 			clone.style[axis] = 'min-content';
 			const minimum = Math.ceil(clone.getBoundingClientRect()[axis]);
 			clone.style[axis] = 'max-content';
