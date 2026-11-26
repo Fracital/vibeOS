@@ -98,9 +98,9 @@ export const xfwmPlace = (
 	return clamp(best.x, best.y);
 };
 
-// Default-off until the frozen-reference parity gate passes.
+// Match the frozen desktop by default; upstream placement is diagnostic.
 export const frozenPlacementEnabled = (): boolean =>
-	typeof location !== 'undefined' && new URLSearchParams(location.search).get('xfwm-frozen-placement') === '1';
+	typeof location === 'undefined' || new URLSearchParams(location.search).get('xfwm-upstream-placement') !== '1';
 
 // Frozen desktop aefc3ef placement policy (src/dom/xfwmBehavior.ts).
 // It deliberately inverts XFWM 4.20 placement.c:849-935: small frames
