@@ -1002,6 +1002,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			}
 			case 'list':
 				return (await layout.readdir(path, DESKTOP_USER)).sort();
+			case 'lstat':
 			case 'stat': {
 				const st = (await layout.lstat(path, DESKTOP_USER)) as GuestStat;
 				const type = st.mode & S_IFMT;
