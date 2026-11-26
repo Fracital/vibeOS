@@ -9,7 +9,8 @@ const oracle=String.raw`
 import os,pty,subprocess,fcntl,termios,struct,select,time,tempfile,pathlib,sys,json
 with tempfile.TemporaryDirectory(prefix='vibeos-top-interactive-') as h:
  m,s=pty.openpty()
- fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack('HHHH',40,100,0,0))
+ rows,cols=map(int,sys.argv[3:5])
+ fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack('HHHH',rows,cols,0,0))
  env=dict(os.environ,HOME=h,XDG_CONFIG_HOME=h,TERM='xterm-256color',LC_ALL='C')
  mode=sys.argv[1]
  original=termios.tcgetattr(m)
@@ -110,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix='vibeos-top-interactive-') as h:
   if p.poll() is None:p.kill();p.wait()
   os.close(m)
 `;
-function run(mode,arg=''){const r=spawnSync('python3',['-c',oracle,mode,arg],{timeout:18000});assert.ifError(r.error);assert.equal(r.status,0,r.stderr.toString());return r.stdout;}
+function run(mode,arg='',rows=40,cols=100){const r=spawnSync('python3',['-c',oracle,mode,arg,String(rows),String(cols)],{timeout:18000});assert.ifError(r.error);assert.equal(r.status,0,r.stderr.toString());return r.stdout;}
 test('Z color edits and rollback match native W bytes',async()=>{
  for(const keys of [['S','2','M','5','H','7','T','4','\r'],['T','7','q'],['S','6','a','T','2','q']]){
   const s=make(),queue=keys.map(k=>k==='\r'?'ENTER':k);
@@ -189,14 +190,14 @@ test('inspection pipe is guest-only and preserves binary/control/search spans',a
 
 test('help and Z screen output matches native terminal escape bytes',async()=>{
  const {TopTerminal}=await import('./terminal-host.ts');
- for(const [mode,key] of [['help-screen','h'],['color-screen','Z']]){
+ for(const [rows,columns] of [[40,100],[39,99],[24,80]])for(const [mode,key] of [['help-screen','h'],['color-screen','Z']]){
   const state=make();state.rc.delay_time=10;
   const output=[];
-  const terminal=new TopTerminal({size:async()=>({rows:40,columns:100}),write:async b=>{output.push(Buffer.from(b));return b.length;}},'xterm-256color',()=>1);
+  const terminal=new TopTerminal({size:async()=>({rows,columns}),write:async b=>{output.push(Buffer.from(b));return b.length;}},'xterm-256color',()=>1);
   terminal.configureWindow(state.rc.win[0]);
   const keys=key==='Z'?['S','2','q']:['q'];
   await do_key(state,{colorCount:256,readKey:async()=>keys.shift()??null,showText:(t,m)=>terminal.showText(t,m),configureWindow:q=>terminal.configureWindow(q)},key);
-  const actual=Buffer.concat(output),reference=run(mode).toString().replace(/\r\n/g,'\n');
-  assert.equal(actual.toString(),reference,mode);
+  const actual=Buffer.concat(output),reference=run(mode,'',rows,columns).toString().replace(/\r\n/g,'\n');
+  assert.equal(actual.toString(),reference,mode+' '+columns+'x'+rows);
  }
 });
