@@ -138,7 +138,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	minEnabled.setProperty('margin-start', 12); appearance.attach(minEnabled, 0, 2);
 	const min = spin('/min-width', 'min_width', 1, 1000, 150);
 	const minBox = box('horizontal', 6); minBox.packEnd(min, false, false); appearance.attach(minBox, 1, 2);
-	const opacity = bind('/initial-opacity', new gtk.GtkScale({ ...visible, name: 'opacity_slider', min: 0, max: 1, step: 0.01, value: 0.9, digits: 2 }), 'value');
+	const opacity = bind('/initial-opacity', new gtk.GtkScale({ ...visible, name: 'opacity_slider', min: 0, max: 1, step: 0.01, value: 0.9, digits: 2, 'value-pos': 'right' }), 'value');
 	opacity.connect('format-value', (_, value) => Math.trunc(Number(value) * 100) + '%'); opacity.refreshValue();
 	attach(appearance, 3, 'Opacity', opacity);
 	const expires = check('/expire-timeout-enabled', 'Disappear after'); expires.setProperty('margin-start', 12);
@@ -180,6 +180,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	const sizeEnabled = check('/log-max-size-enabled', 'Log size limit');
 	const limit = spin('/log-max-size', 'log_max_size', 1, 100000, 1000);
 	limit.setProperty('halign', 'end');
+	limit.setProperty('width-chars', 5);
 	log.attach(sizeEnabled, 0, 2); log.attach(limit, 1, 2);
 	const viewer = box('vertical', 0, { name: 'log_viewer_box', hexpand: true, vexpand: true });
 	viewer.element.style.minHeight = '0';
