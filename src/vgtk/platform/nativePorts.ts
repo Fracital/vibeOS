@@ -161,6 +161,8 @@ export interface NativePortAdapter {
 	services: PlatformServices;
 	/** The actual desktop session launch environment, supplied by the page. */
 	desktopEnvironment?:Readonly<Record<string,string>>;
+	/** Actual page WM/desktop capability, not host DISPLAY or process guesses. */
+	cliDisplayAvailable?:boolean;
 	connectDBus(): Promise<DBusPeer>;
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
@@ -322,7 +324,7 @@ export class NativePortRuntime {
 		const env=Object.freeze({...io.env});
 		const scope=this.adapter.scopeProcessServices?.(io.pid,this.services,env);
 		const services={...(scope?.services??this.services),env};
-		if(!port.view){
+		if(!port.view||!this.adapter.cliDisplayAvailable){
 			try{return validateCliResult(await port.cli.run(io,services));}finally{scope?.dispose();}
 		}
 		// A view is one-shot for this invocation. Register before opening so

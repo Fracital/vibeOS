@@ -32,7 +32,7 @@ rpc.handle('prepare',async(value:string)=>{
 	if(registry)throw Error('Native shell already prepared');
 	search=value;registry=await loadRegistry(search);return registry.metadata(search);
 });
-rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={})=>{
+rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false)=>{
 	if(!registry||runtime||disposed)throw Error('Invalid native shell initialization');
 	const wm=createWmClient(rpc,snapshot);cleanups.push(()=>wm.dispose());
 	const base=globalThis.location.href;
@@ -148,7 +148,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 		},
 	};
 	runtime=new NativePortRuntime(registry,search,{
-		services,desktopEnvironment,connectDBus,readDBusBody:readBody,
+		services,desktopEnvironment,cliDisplayAvailable,connectDBus,readDBusBody:readBody,
 		registerProcess:async(id,argv)=>{const pid=await rpc.call<number>('process.register',[id,argv]);processInstances.set(pid,id);return pid;},
 		scopeProcessServices(pid,shared,processEnv){
 			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
@@ -199,7 +199,7 @@ rpc.handle('cli.start',(init:NativeCliInit,port:MessagePort)=>{
 	if(invocations.has(init.pid))throw Error('Duplicate native CLI invocation');
 	const cancel=startCliWire(init,port,io=>active.runCli(io),()=>{
 		invocations.delete(init.pid);rpc.emit('cli.finished',[init.pid]);
-	});
+	},error=>{console.error(error);rpc.emit('cli.error',[init.pid,error instanceof Error?error.message:String(error)]);});
 	invocations.set(init.pid,cancel);
 });
 rpc.on('process.exited',(id,pid,code,signal)=>requireRuntime().processExited(id,pid,code,signal));

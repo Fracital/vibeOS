@@ -10,6 +10,7 @@ function fixture(ports, search,env) {
 	const xfconf = { channel() { throw Error('unexpected bus xfconf'); } };
 	const adapter = {
 		services: { xfconf,env },
+		cliDisplayAvailable:true,
 		async openView(id, options) { events.push(['open', id, options]); },
 		async closeView(id) { events.push(['close', id]); },
 		send(id, message) { events.push(['send', id, message]); },
@@ -445,4 +446,19 @@ test('CLI GUI cleanup after return, failure, abort during mount and runtime disp
 		await assert.rejects(host.open({},()=>{},()=>{}),/stopped/);
 		await runtime.dispose();
 	}
+});
+
+
+test('CLI without a real page display receives undefined view and preserves its result',async()=>{
+	const {runtime,adapter}=fixture([descriptor('taskmanager',()=>assert.fail('GUI registration'),{
+		startup:'on-demand',view:()=>{},cli:{names:['taskmanager'],async run(io,services,view){
+			assert.equal(view,undefined);assert.equal(io.pid,44);assert.equal(services.env.LANG,'C');
+			return {code:1};
+		}}
+	})],'?native-taskmanager=1');
+	adapter.cliDisplayAvailable=false;
+	adapter.openView=()=>assert.fail('no display');adapter.closeView=()=>assert.fail('no display');
+	adapter.registerProcess=()=>assert.fail('no second process');
+	assert.deepEqual(await runtime.runCli(cliIo(44)),{code:1});
+	await runtime.dispose();
 });
