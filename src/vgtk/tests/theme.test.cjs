@@ -21,6 +21,7 @@ test('cycle is explicit and unsupported GTK functions are recorded',async()=>{
 	const engine=new ThemeEngine({readText:async()=> '@import "gtk.css";',resolveUrl:async p=>p},'/themes');
 	await assert.rejects(engine.load('Arc'),/cycle/);
 	assert.equal(translateSelector('button:not(.flat):checked > label'),'.g-button:not(.flat).checked > .g-label');
+	assert.equal(translateSelector('paned.horizontal > separator:dir(ltr)'),'.g-paned.horizontal > .g-separator:dir(ltr)');
 });
 
 test('missing theme resource is reported and omitted rather than faked',async()=>{

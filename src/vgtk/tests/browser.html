@@ -14,7 +14,7 @@ window.addEventListener('unhandledrejection', event => {
 </script>
 <script type="module">
 import {
-	measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
+	ThemeEngine, measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
 	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
@@ -188,6 +188,24 @@ try {
 	box.add(paned);
 	paned.setProperty('position', 70);
 	assert(paned.getChildren()[0].element.style.flexBasis === '70px', 'paned position');
+	const paneTheme=await new ThemeEngine({readText:async()=>'paned > separator {min-width:1px;min-height:1px;} paned.vertical > separator {padding:0 0 8px 0;margin:0 0 -8px 0;} paned.horizontal > separator:dir(ltr) {padding:0 8px 0 0;margin:0 -8px 0 0;} paned.horizontal > separator.wide,paned.vertical > separator.wide {min-width:5px;min-height:5px;padding:0;margin:0;}',resolveUrl:async path=>path}).compile('/pane.css');
+	const paneSheet=document.createElement('style');paneSheet.textContent=paneTheme.css;document.head.append(paneSheet);
+	const paneRoot=document.createElement('div');paneRoot.className='vgtk-theme';root.append(paneRoot);
+	const themedPane=new GtkPaned({orientation:'vertical',position:30,visible:true});themedPane.element.style.width='100px';themedPane.element.style.height='100px';paneRoot.append(themedPane.element);
+	const paneFirst=new GtkLabel({label:'a',visible:true}),paneSecond=new GtkLabel({label:'b',visible:true});
+	themedPane.pack1(paneFirst);themedPane.pack2(paneSecond);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	const paneHandle=themedPane.element.querySelector('[role=separator]');
+	assert(paneHandle.getBoundingClientRect().height===9&&paneSecond.element.getBoundingClientRect().top-paneFirst.element.getBoundingClientRect().bottom===1,'vertical paned theme margin allocation preserves hit area');
+	themedPane.setProperty('position',120);
+	assert(paneFirst.element.style.flexBasis==='99px','paned clamp uses actual handle requisition');
+	themedPane.setProperty('position',30);themedPane.setProperty('orientation','horizontal');
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(paneHandle.getBoundingClientRect().width===9&&paneSecond.element.getBoundingClientRect().left-paneFirst.element.getBoundingClientRect().right===1,'horizontal paned theme margin allocation');
+	themedPane.setProperty('wide-handle',true);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(paneHandle.getBoundingClientRect().width===5&&paneSecond.element.getBoundingClientRect().left-paneFirst.element.getBoundingClientRect().right===5,'wide paned uses theme requisition');
+	themedPane.destroy();paneRoot.remove();paneSheet.remove();
 	const scroll = new GtkScrolledWindow({visible:true, 'vscrollbar-policy':'always'});
 	box.add(scroll);
 	assert(scroll.element.style.overflowY === 'scroll', 'scroll policy');

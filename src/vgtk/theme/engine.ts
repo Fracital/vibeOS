@@ -66,6 +66,8 @@ export function translateSelector(selector:string):string {
 		// Browser :disabled only matches form controls, not their CSS nodes.
 		.replace(/:(?:insensitive|disabled)\b/g,':is(:disabled,[aria-disabled="true"],[aria-disabled="true"] *)')
 		.replace(/:backdrop\b/g,'.backdrop')
+		// Direction arguments are state keywords, not GTK CSS node names.
+		.replace(/:dir\(\.g-(ltr|rtl)\)/g,':dir($1)')
 		.replace(/:drop\(active\)/g,'.drop-active');
 }
 

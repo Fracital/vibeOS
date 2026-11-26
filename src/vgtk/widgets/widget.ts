@@ -18,7 +18,7 @@ const styledDocuments = new WeakSet<Document>();
 function installStructureStyles(document: Document): void {
 	if (styledDocuments.has(document)) return;
 	const sheet = document.createElement('style');
-	sheet.textContent = '[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }';
+	sheet.textContent = '[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; } :where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }';
 	document.head.append(sheet);
 	styledDocuments.add(document);
 }

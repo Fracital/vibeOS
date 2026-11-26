@@ -10,12 +10,17 @@ export class GtkPaned extends GtkContainer {
 	private readonly observer: ResizeObserver;
 	private dragging?: { pointer: number; coordinate: number; position: number };
 	constructor(properties: WidgetProperties = {}) {
-		super({ orientation: 'horizontal', position: -1, ...properties }, 'paned');
+		super({ orientation: 'horizontal', position: -1, 'wide-handle': false, ...properties }, 'paned');
 		this.element.style.display = 'flex';
 		this.element.style.minWidth = '0';
 		this.element.style.minHeight = '0';
 		this.handle = document.createElement('div');
 		this.handle.className = 'g-separator';
+		// The CSS gadget's margin allocation is separate from its border
+		// (input) allocation. Keep the latter above the adjacent child.
+		this.handle.style.boxSizing = 'content-box';
+		this.handle.style.position = 'relative';
+		this.handle.style.zIndex = '1';
 		this.handle.tabIndex = 0;
 		this.handle.setAttribute('role', 'separator');
 		this.element.append(this.handle);
@@ -39,12 +44,19 @@ export class GtkPaned extends GtkContainer {
 		}, this.handle);
 		this.observer = new ResizeObserver(() => this.layout());
 		this.observer.observe(this.element);
+		this.observer.observe(this.handle);
 		this.layout();
 	}
 	private vertical(): boolean { return this.getProperty('orientation') === 'vertical'; }
 	private coordinate(event: PointerEvent): number { return this.vertical() ? event.clientY : event.clientX; }
+	private handleRequisition():number {
+		if(this.handle.hidden)return 0;
+		const style=getComputedStyle(this.handle),rect=this.handle.getBoundingClientRect(),vertical=this.vertical();
+		const margins=vertical?[style.marginTop,style.marginBottom]:[style.marginLeft,style.marginRight];
+		return Math.max(0,Math.round((vertical?rect.height:rect.width)+margins.reduce((sum,value)=>sum+(parseFloat(value)||0),0)));
+	}
 	private clamp(position: number): number {
-		const available = (this.vertical() ? this.element.clientHeight : this.element.clientWidth) - 6;
+		const available = (this.vertical() ? this.element.clientHeight : this.element.clientWidth) - this.handleRequisition();
 		return Math.max(0, Math.min(Math.max(0, available), Math.round(position)));
 	}
 	private position(): number {
@@ -55,7 +67,13 @@ export class GtkPaned extends GtkContainer {
 	private layout(): void {
 		const vertical = this.vertical();
 		this.element.style.flexDirection = vertical ? 'column' : 'row';
-		this.handle.style.flex = '0 0 6px';
+		this.element.classList.toggle('vertical',vertical);
+		this.element.classList.toggle('horizontal',!vertical);
+		this.handle.classList.toggle('wide',Boolean(this.getProperty('wide-handle')));
+		// gtk_css_gadget_get_preferred_size includes the theme's min-size,
+		// padding, border and signed margins; the narrow Adwaita handle's
+		// eight-pixel padding is exactly cancelled by its negative margin.
+		this.handle.style.flex = '0 0 auto';
 		this.handle.style.cursor = vertical ? 'row-resize' : 'col-resize';
 		this.handle.style.touchAction = 'none';
 		this.handle.hidden = !(this.first && this.second);
@@ -77,7 +95,7 @@ export class GtkPaned extends GtkContainer {
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (name === 'orientation' || name === 'position') this.layout();
+		if (name === 'orientation' || name === 'position' || name === 'wide-handle') this.layout();
 	}
 	pack1(child: GtkWidget, _resize = false, _shrink = true): void {
 		if (this.first) throw Error('GtkPaned first child already set');
