@@ -66,3 +66,25 @@ test('shell resolver uses a per-invocation command map and leaves flags-off sour
  assert.deepEqual((await resolve(ctx,'other')).handler,{stock:true});
  assert.throws(()=>patchUserlandShellResolver('changed',new Set(['factor'])),/ABI changed/);
 });
+test('new resolver uses real caller PATH and defers to an existing resolution',async()=>{
+ const {extendPublishedUserlandResolver,patchUserlandShellResolver}=await import('./publication.ts');
+ const source='globalThis.__vibeHostCommand=(name,ctx,pathOverride)=>globalThis.lookup(name,ctx,pathOverride);async function resolveCommand(ctx,commandName,pathOverride){return {stock:true}}';
+ const ctx={state:{cwd:'/home/user',env:new Map([['PATH','/tmp:/bin']])}},calls=[];
+ const resolve=new Function('globalThis',patchUserlandShellResolver(source,new Set(['factor']))+';return resolveCommand;')({lookup(name,c,p){calls.push([name,c,p]);return {path:'/usr/bin/factor'};}});
+ assert.equal((await resolve(ctx,'/usr/bin/factor','/usr/bin')).path,'/usr/bin/factor');
+ assert.deepEqual(calls,[['/usr/bin/factor',ctx,'/usr/bin']]);
+ assert.equal((await resolve(ctx,'factor')).path,'/usr/bin/factor');
+ assert.deepEqual(calls.at(-1),['factor',ctx,'/tmp:/bin']);
+ assert.deepEqual(await resolve(ctx,'/tmp/factor'),{stock:true});
+ const table={'vibe.commands.resolve':(m,send)=>send(m.name==='other'?{value:{path:'/bin/other'}}:{value:null})};
+ const manager={hasBinary:path=>['/usr/bin/factor','/bin/factor','/bin/other'].includes(path)};
+ const vfs={async stat(path,caller){assert.deepEqual(caller,{pid:42});if(path==='/tmp/factor')return {isFile:true,mode:0o755};throw Object.assign(Error('missing'),{code:'ENOENT'});}};
+ const {posix}=await import('node:path');
+ extendPublishedUserlandResolver(table,new Set(['factor']),manager,vfs,posix.normalize,42);
+ const call=(name,PATH)=>new Promise(resolve=>table['vibe.commands.resolve']({name,cwd:'/home/user',env:{PATH}},resolve));
+ assert.deepEqual(await call('factor','/usr/bin:/bin'),{value:{path:'/usr/bin/factor',command:'/usr/bin/factor',args:[]}});
+ assert.deepEqual(await call('/bin/factor','/tmp'),{value:{path:'/bin/factor',command:'/bin/factor',args:[]}});
+ assert.deepEqual(await call('factor','/tmp:/bin'),{value:null});
+ assert.deepEqual(await call('/tmp/factor','/bin'),{value:null});
+ assert.deepEqual(await call('other','/bin'),{value:{path:'/bin/other'}});
+});

@@ -6,9 +6,9 @@ import type * as LunaSshDusk from '@nightnetwork/lunassh/dusk';
 import { registerGitCommand } from './git';
 import { registerProcessTools, setProcessStateSource } from './processTools';
 import { guardProcEnvironments } from './procSecurity';
-import { createGuestFsBackend } from './guestFs';
+import { createGuestFsBackend, normalizePath } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
-import { nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
+import { extendPublishedUserlandResolver, nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
 import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
@@ -609,6 +609,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			const target = binaries.aliases.get('/bin/' + name)?.target ?? name;
 			send({ value: /^[A-Za-z0-9._+-]+$/.test(name) && (binaries.streamingHostBinaries.has(target) || userlandNames.has(name)) });
 		};
+		extendPublishedUserlandResolver(table, userlandNames, manager, vfs, normalizePath, _pid);
 	});
 	// The POSIX shell searches /bin. Host commands are registered with bare
 	// names by their adapters, so expose explicit /bin aliases as well.
