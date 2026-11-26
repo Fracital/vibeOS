@@ -85,3 +85,20 @@ test('buffer disposal detaches named, unnamed and built-in marks without deletio
 	const next=new GtkTextBuffer();next.addMark(mark,next.getStartIter());
 	assert.equal(mark.getBuffer(),next);next.dispose();
 });
+
+test('legacy GtkSourceMark getBuffer override cannot recurse or bypass mark ownership',()=>{
+	// Older GtkSourceView adapters keep a separate owner while integrating
+	// this API. The GTK segment state is authoritative, not virtual dispatch.
+	class LegacySourceMark extends GtkTextMark{
+		sourceBuffer=null;
+		getBuffer(){return this.getDeleted()?null:this.sourceBuffer;}
+	}
+	const a=new GtkTextBuffer(),b=new GtkTextBuffer(),m=new LegacySourceMark('source');
+	assert.equal(m.getBuffer(),null);
+	a.addMark(m,a.getStartIter());
+	assert.equal(m.getDeleted(),false);
+	assert.throws(()=>b.addMark(m,b.getStartIter()),/already exists/);
+	m.sourceBuffer=a;assert.equal(m.getBuffer(),a);
+	a.deleteMark(m);assert.equal(m.getBuffer(),null);
+	a.dispose();b.dispose();
+});

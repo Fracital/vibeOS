@@ -24,14 +24,15 @@ export class GtkTextTagTable extends GObject {
 // Keep ownership private to GtkTextBuffer; an externally retained mark
 // must not keep a finalized buffer alive.
 const markBuffers=new WeakMap<GtkTextMark,WeakRef<GtkTextBuffer>>();
+const markBuffer=(mark:GtkTextMark):GtkTextBuffer|null=>markBuffers.get(mark)?.deref()??null;
 export class GtkTextMark extends GObject {
-	get deleted():boolean{return this.getBuffer()===null;}
+	get deleted():boolean{return markBuffer(this)===null;}
 	offset=0;
 	constructor(readonly name:string|null=null,readonly leftGravity=false){super({visible:false});}
 	getName():string|null{return this.name;}
 	getLeftGravity():boolean{return this.leftGravity;}
 	getDeleted():boolean{return this.deleted;}
-	getBuffer():GtkTextBuffer|null{return markBuffers.get(this)?.deref()??null;}
+	getBuffer():GtkTextBuffer|null{return markBuffer(this);}
 }
 /** Pango paragraph boundaries used by GtkTextBTree: CRLF is one delimiter. */
 export interface TextParagraph {start:number;end:number;next:number}
@@ -167,7 +168,7 @@ export class GtkTextBuffer extends GObject {
 	}
 	addMark(mark:GtkTextMark,iter:GtkTextIter):void{
 		if(this.marksDisposed)throw Error('GtkTextBuffer is disposed');
-		if(mark.getBuffer()!==null||mark.name!==null&&this.named.has(mark.name))throw Error('GtkTextMark already exists');
+		if(markBuffer(mark)!==null||mark.name!==null&&this.named.has(mark.name))throw Error('GtkTextMark already exists');
 		mark.offset=this.offset(iter);markBuffers.set(mark,new WeakRef(this));this.marks.add(mark);
 		if(mark.name!==null)this.named.set(mark.name,mark);
 		this.emit('mark-set',iter.copy(),mark);
