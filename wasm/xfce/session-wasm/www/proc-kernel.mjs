@@ -66,7 +66,7 @@ const SIGKILL = 9;
 const K = {
 	READ: 1, WRITE: 2, IOCTL: 3, OPENPT: 4, OPENPTS: 5, PIPE: 6, SETSID: 7, SETPGID: 8, GETPGID: 9,
 	GETSID: 10, VFORK: 11, EXEC: 12, CLOSE: 13, VEXIT: 14, KILL: 15, SIGDISP: 16, OPENTTY: 17, FS: 18,
-	UNAME: 19
+	UNAME: 19, PICK_WINDOW: 20
 };
 const O_NOCTTY = 0o400;
 const O_NONBLOCK = 0o4000;
@@ -129,6 +129,7 @@ export class ProcKernel {
 		this.workerUrl = workerUrl;
 		this.workerFactory = workerFactory;
 		this.setCliHost(null);
+		this.activePick = null;
 		this.shellApi = shellApi;
 		this.pthreadUrl = pthreadUrl;
 		// url => Promise<WebAssembly.Module>: each wasm file is fetched and
@@ -597,6 +598,34 @@ export class ProcKernel {
 		});
 		return true;
 	}
+
+	// Only the WM consumes pointer events; the kernel owns the caller
+	// lifetime and validates the returned PID.
+	async pickWindow(pid, signal) {
+		const proc=this.procs.get(pid);
+		if(!proc || proc.exited || proc.placeholder)return -E.ESRCH;
+		if(signal?.aborted)return 0;
+		if(this.activePick)return -10; // EBUSY
+		const api=this.shellApi();
+		if(!api?.pickWindow)return -E.ENOSYS;
+		const abort=new AbortController(),pick={proc,abort};
+		this.activePick=pick;
+		const cancel=()=>abort.abort();
+		signal?.addEventListener('abort',cancel,{once:true});
+		try {
+			const target=await api.pickWindow(abort.signal);
+			if(abort.signal.aborted)return 0;
+			if(Number.isInteger(target)&&target<0)return target;
+			const p=this.procs.get(target);
+			return p&&!p.exited&&!p.placeholder?target:0;
+		} catch(error) {
+			return abort.signal.aborted?0:-E.EIO;
+		} finally {
+			signal?.removeEventListener('abort',cancel);
+			if(this.activePick===pick)this.activePick=null;
+		}
+	}
+
 
 	// ---- host processes ----
 
@@ -1190,6 +1219,15 @@ export class ProcKernel {
 			}
 			return reply(res.value, res.bytes);
 		}
+		case K.PICK_WINDOW: {
+			const abort=new AbortController();
+			const requests=proc.pickRequests ??= new Map();
+			requests.set(msg.token,abort);
+			void this.pickWindow(who.pid,abort.signal).then(value=>{
+				if(requests.delete(msg.token))reply(value);
+			});
+			return;
+		}
 		case K.UNAME: {
 			// struct utsname, field by field (vibeos-uname.c)
 			const u = this.uname;
@@ -1203,6 +1241,8 @@ export class ProcKernel {
 	}
 
 	cancel(proc, token) {
+		const pick=proc.pickRequests?.get(token);
+		if(pick) { proc.pickRequests.delete(token);pick.abort();this.reply(proc,token,-E.EINTR);return; }
 		for(const ep of this.endpoints.values()) {
 			const r = ep.readers.findIndex((x)=>x.proc === proc && x.token === token);
 			if(r >= 0) {
@@ -1606,6 +1646,9 @@ export class ProcKernel {
 		// exit code 128 + signal; report that as the signal, as a kernel would
 		if(!proc.cli && signal === 0 && proc.signaled && code === 128 + proc.signaled)signal = proc.signaled;
 		this.closeCli(proc,signal);
+		if(this.activePick?.proc===proc)this.activePick.abort.abort();
+		proc.pickRequests?.forEach(abort=>abort.abort());
+		proc.pickRequests?.clear();
 		proc.exited = true;
 		proc.status = signal ? signal & 0xff : (code & 0xff) << 8;
 		this.event('exit', { pid: proc.pid, name: proc.name, code, signal });

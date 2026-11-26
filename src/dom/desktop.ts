@@ -63,13 +63,13 @@ let xfwmEngine: XfwmEngine | null = null;
 const titlebarHeight = (): number => xfwmEngine?.frameTop() ?? 30;
 
 // Keep HTML process registration separate from window placement and focus.
-const trackHtmlWindowProcess = (spec: WindowSpec, close: () => void): (() => void) => {
+const trackHtmlWindowProcess = (spec: WindowSpec, element: HTMLElement, close: () => void): (() => void) => {
 	let live = true;
 	let release: (() => void) | undefined;
 	// vgtk service instances and native GTK frames have their own PIDs.
 	if(nativeEnabled && spec.appId && !spec.appId.startsWith('native-')) {
 		void import('./nativeSession').then(session => {
-			if(live)release = session.trackPageWindowProcess([spec.appId!],close);
+			if(live)release = session.trackPageWindowProcess([spec.appId!],close,pid=>{if(pid)element.dataset.processPid=String(pid);else delete element.dataset.processPid;});
 		}).catch(console.error);
 	}
 	return () => {live = false;release?.();};
@@ -602,7 +602,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
 			docklike?.refreshAll();
 		};
-		const releaseProcess = trackHtmlWindowProcess(spec, () => close(true));
+		const releaseProcess = trackHtmlWindowProcess(spec, element, () => close(true));
 		const minimize = () => {
 			if(closed || minimized)return;
 			minimized = true;
@@ -1508,6 +1508,21 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}];
 	});
 	window.vibeosNativeShell = {
+		async pickWindow(signal) {
+			type Pick = {kind:'gtk';surfaceId:number;windowId?:string} | {kind:'html';windowId:string} | null;
+			const wm=window.vibeosGtkWm as (typeof window.vibeosGtkWm & {pickWindow?(signal?:AbortSignal):Promise<Pick>});
+			if(!wm?.pickWindow)return -52;
+			const picked=await wm.pickWindow(signal);
+			if(!picked || signal?.aborted)return 0;
+			const matches=[...windowHandles.values()].map(win=>win.element).filter(element=>{
+				if(!element.isConnected)return false;
+				if(picked.kind==='html')return element.dataset.windowId===picked.windowId&&!element.dataset.gtkSurface;
+				return Number(element.dataset.gtkSurface)===picked.surfaceId&&(!picked.windowId||element.dataset.windowId===picked.windowId);
+			});
+			if(matches.length!==1)return 0;
+			const pid=Number(matches[0].dataset.processPid||matches[0].dataset.gtkPid||0);
+			return Number.isSafeInteger(pid)&&pid>0?pid:0;
+		},
 		version: 1,
 		state: () => {
 			const value = root.dataset.nativeShell;

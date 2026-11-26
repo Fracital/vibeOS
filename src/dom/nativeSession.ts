@@ -636,7 +636,7 @@ export const runningNativeSession = (): VibeosSessionApi | null =>
 
 // A page program is registered once per actual window lifetime, also if
 // the shared session becomes ready after the window was opened.
-export const trackPageWindowProcess = (argv: string[], close: () => void): (() => void) => {
+export const trackPageWindowProcess = (argv: string[], close: () => void, onPid?: (pid: number) => void): (() => void) => {
 	let live = true;
 	let registration: { session: VibeosSessionApi; pid: number } | null = null;
 	const remove = onNativeSessionReady(async (session) => {
@@ -650,11 +650,13 @@ export const trackPageWindowProcess = (argv: string[], close: () => void): (() =
 				return;
 			}
 			registration = { session, pid };
+			onPid?.(pid);
 		} catch (error) { if (live) console.error('Page process registration failed', error); }
 	});
 	return () => {
 		if (!live) return;
 		live = false;
+		onPid?.(0);
 		remove();
 		if (registration) void registration.session.unregisterPageProcess(registration.pid).catch(console.error);
 	};

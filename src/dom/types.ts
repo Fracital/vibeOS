@@ -58,6 +58,7 @@ export interface NativeShellWindow {
 
 export interface NativeShellApi {
 	version: 1;
+	pickWindow?(signal?: AbortSignal): Promise<number>;
 	state(): 'legacy' | 'starting' | 'native';
 	windows(): NativeShellWindow[];
 	// the listener runs once at subscription, then after any list or state change

@@ -29,7 +29,17 @@ export function createKernelWorkerRuntime(send, config) {
 	};
 	const shellListeners = new Set();
 	let windows = [];
+	const pickViaPort = (method,args,signal)=>{
+		if(signal?.aborted)return Promise.resolve(0);
+		const {port1,port2}=new MessageChannel();
+		const cancel=()=>port1.postMessage('cancel');
+		signal?.addEventListener('abort',cancel,{once:true});
+		return rpc.call(method,[...args,port2],[port2],null).finally(()=>{
+			signal?.removeEventListener('abort',cancel);port1.close();
+		});
+	};
 	const shell = {
+		pickWindow: signal=>pickViaPort('shellPick',[],signal),
 		windows: ()=>windows,
 		subscribe(notify) {
 			shellListeners.add(notify);
@@ -136,6 +146,12 @@ export function createKernelWorkerRuntime(send, config) {
 			startCli:(init,port)=>rpc.call('cliStart',[init,port],[port],null)
 		}),
 		waitForExit:pid=>kernel.waitForExit(pid),
+		async pickWindow(pid,port) {
+			const abort=new AbortController();
+			port.onmessage=()=>abort.abort();
+			try {return await kernel.pickWindow(pid,abort.signal);}
+			finally {port.close();}
+		},
 		kill: (pid,sig)=>kernel.kill(pid,sig),
 		procRead: (op,path,caller=0)=>kernel.procfs.readPage(op,path,caller),
 		addPageProcess: proc=>kernel.procfs.pageProcesses.push(proc),

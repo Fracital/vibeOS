@@ -57,6 +57,12 @@ export async function startKernelWorker(options, {
 			if(!api)notify();
 		},
 		shellUnsubscribe() { shellOff?.();shellOff=null; },
+		async shellPick(port) {
+			const abort=new AbortController();
+			port.onmessage=()=>abort.abort();
+			try {return await (shellApi()?.pickWindow?.(abort.signal) ?? -52);}
+			finally {port.close();}
+		},
 		shellAction(name,...args) {
 			if(['activate','close','setMinimized','setMaximized'].includes(name))shellApi()?.[name](...args);
 		}
@@ -135,6 +141,15 @@ export async function startKernelWorker(options, {
 			await rpc.call('setCliNames',[host?.metadata?.flatMap(p=>p.cliNames || []) || []]);
 		},
 		waitForExit:pid=>rpc.call('waitForExit',[pid],[],null),
+		pickWindow(pid,signal) {
+			if(signal?.aborted)return Promise.resolve(0);
+			const {port1,port2}=new MessageChannel();
+			const cancel=()=>port1.postMessage('cancel');
+			signal?.addEventListener('abort',cancel,{once:true});
+			return rpc.call('pickWindow',[pid,port2],[port2],null).finally(()=>{
+				signal?.removeEventListener('abort',cancel);port1.close();
+			});
+		},
 		procfs:{pageProcesses:{push:proc=>{fire('addPageProcess',[proc]);}}},
 		async registerPageProcess(spec,callbacks={}) {
 			const pid=spec.fixedPid || newPid();
