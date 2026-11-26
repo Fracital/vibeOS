@@ -54,3 +54,16 @@ test('directory listings and candidate checks coalesce across concurrent menu lo
  assert.equal(results.filter(Boolean).length,128);assert.ok([...paths.values()].every(n=>n===1));assert.ok(!paths.has('/icons/Tango/missing/apps'));assert.ok(stats<=68,`stats ${stats}`);assert.ok(reads<=5,`reads ${reads}`);
  lookup.dispose();
 });
+
+test('GThemedIcon names include the alternate symbolic form in GTK theme order',async()=>{
+ const files=new Map();
+ for(const theme of ['Tango','Adwaita','HighContrast'])files.set('/icons/'+theme+'/index.theme','[Icon Theme]\nDirectories=16x16/actions\n[16x16/actions]\nSize=16\nType=Fixed');
+ files.set('/icons/Tango/16x16/actions/regular-symbolic.symbolic.png','');
+ files.set('/icons/Adwaita/16x16/actions/regular.png','');
+ files.set('/icons/Adwaita/16x16/actions/insert-link-symbolic.symbolic.png','');
+ files.set('/icons/HighContrast/16x16/actions/insert-link.png','');
+ const icons=new GuestIconLookup({readDir:async p=>directory(files,p),readFile:async p=>{if(!files.has(p))throw Error('ENOENT');return new TextEncoder().encode(files.get(p));},stat:async p=>{if(!files.has(p))throw Error('ENOENT');return {directory:false};},openUrl:async p=>({url:p,releaseId:p}),releaseUrl:()=>{}},['/icons']);
+ assert.equal(await icons.lookup('insert-link',16),undefined);
+ const icon=await icons.lookup('insert-link',16,1,{gicon:true});assert.equal(icon.path,'/icons/Adwaita/16x16/actions/insert-link-symbolic.symbolic.png');assert.equal(icon.symbolic,true);
+ assert.equal((await icons.lookup('regular',16,1,{gicon:true})).path,'/icons/Tango/16x16/actions/regular-symbolic.symbolic.png');icons.dispose();
+});
