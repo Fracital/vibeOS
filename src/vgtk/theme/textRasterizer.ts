@@ -1,3 +1,4 @@
+import type {PangoFontWidthMetrics} from './fontMetrics';
 // Thin lifetime and memory adapter for the guest Pango/Cairo WASM bridge.
 // The platform stages the exact guest Fontconfig tree and font files before
 // constructing this service. No DOM/Canvas text measurement fallback here.
@@ -85,6 +86,16 @@ export class PangoTextLayout {
 	private ready=false;
 	constructor(private readonly module:TextRasterizerModule,private handle:number,
 		private readonly onDispose:()=>void) {}
+	fontMetrics():PangoFontWidthMetrics {
+		if(!this.handle)throw Error('Disposed Pango layout');
+		const out=this.module._malloc(8);
+		if(!out)throw Error('Pango font metrics allocation failed');
+		try {
+			if(!this.module.ccall('vgtk_text_font_metrics',n,[n,n],[this.handle,out]))throw Error('Pango font metrics unavailable');
+			const [approximateCharWidth,approximateDigitWidth]=this.module.HEAP32.subarray(out/4,out/4+2);
+			return {approximateCharWidth,approximateDigitWidth};
+		}finally{this.module._free(out);}
+	}
 	measure(text:string,options:TextLayoutOptions={}):TextLayoutMetrics {
 		if(!this.handle)throw Error('Disposed Pango layout');
 		this.ready=false;

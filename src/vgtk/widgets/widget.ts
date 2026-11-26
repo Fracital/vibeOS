@@ -18,7 +18,15 @@ const styledDocuments = new WeakSet<Document>();
 function installStructureStyles(document: Document): void {
 	if (styledDocuments.has(document)) return;
 	const sheet = document.createElement('style');
-	sheet.textContent = '[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; } :where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }';
+	// GtkTreeView allocates its bin window to at least the visible viewport,
+	// while longer models extend the scrollable content.
+	sheet.textContent = `
+		[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }
+		.g-scrolledwindow:has(> .g-treeview) { display: flex; flex-direction: column; align-items: stretch; }
+		.g-scrolledwindow > .g-treeview { flex: 1 0 auto; align-self: stretch; }
+		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
+		:where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }
+	`;
 	document.head.append(sheet);
 	styledDocuments.add(document);
 }

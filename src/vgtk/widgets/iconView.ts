@@ -2,6 +2,7 @@
 // CSS grid replaces cell area layout; selection uses stable model iterators.
 import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
 import { pangoMarkup } from './label';
+import {iconCellTextOptions,paintPangoText} from '../theme/paintText';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
 
@@ -93,6 +94,17 @@ export class GtkIconView extends GtkWidget {
 			} else label.textContent = text;
 			label.style.overflowWrap = 'anywhere';
 			item.append(label);
+			// Cell allocation is owned by the view. Drawing uses the same
+			// Pango options as its requisition, including middle ellipsis.
+			if(markupColumn<0)paintPangoText(label,iconCellTextOptions({
+				wrapWidth:this.getProperty<number>('text-wrap-width'),
+				widthChars:this.getProperty<number>('text-width-chars'),
+				ellipsize:this.getProperty<string>('text-ellipsize'),
+				wrapMode:this.getProperty<string>('text-wrap-mode'),
+				alignment:this.getProperty<string>('text-alignment'),
+				xalign:this.getProperty<number>('text-xalign'),
+				yalign:this.getProperty<number>('text-yalign'),
+			}));
 			const tooltip=this.getProperty<number>('tooltip-column');
 			if(tooltip>=0)item.title=String(model.get(iter,tooltip)??'');
 			item.onclick = event => {this.cursor=iter;this.select(iter, event.ctrlKey || event.metaKey);if(this.getProperty('single-click-activate')&&event.detail<=1)this.emit('item-activated',model.getPath(iter));};

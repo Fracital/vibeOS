@@ -1,6 +1,9 @@
 // GTK gtk/gtktreeview.c and gtk/gtktreeviewcolumn.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // DOM rows and headers replace GDK drawing; model identity persists across reordering.
 import { GObject } from '../object';
+import {paintPangoText} from '../theme/paintText';
+import {getGuestPageText} from '../theme/guestText';
+import {pangoEllipsizedMinimum} from '../theme/fontMetrics';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkCellRendererToggle } from './cellRendererToggle';
 import { pangoMarkup } from './label';
@@ -9,12 +12,16 @@ import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
 
 export class GtkTreeViewColumn extends GObject {
 	constructor(properties: Record<string, unknown> = {}) {
-		super({ title: '', textColumn: 0, visible: true, sortable: false, reorderable: false, expand: false, xalign: 0, ...properties });
+		super({ title: '', textColumn: 0, visible: true, sortable: false, reorderable: false, expand: false, xalign: 0, xpad: 2, ypad: 2, ...properties });
 	}
 }
 export class GtkTreeView extends GtkWidget {
 	private readonly table: HTMLTableElement;
 	private readonly head: HTMLTableSectionElement;
+	private readonly colgroup: HTMLTableColElement;
+	private readonly allocationObserver: ResizeObserver;
+	private requests: number[] = [];
+	private requestedColumns: GtkTreeViewColumn[] = [];
 	private readonly body: HTMLTableSectionElement;
 	private readonly columns: GtkTreeViewColumn[] = [];
 	private readonly columnSignals = new Map<GtkTreeViewColumn, number>();
@@ -37,6 +44,14 @@ export class GtkTreeView extends GtkWidget {
 		super({ 'selection-mode': 'single', 'headers-visible': true, ...properties }, 'treeview');
 		this.table = document.createElement('table');
 		this.table.style.width = '100%';
+		this.element.style.minWidth = '0';
+		this.colgroup = document.createElement('colgroup');
+		this.table.append(this.colgroup);
+		this.allocationObserver = new ResizeObserver(() => {
+			if (!this.requests.length && this.requestedColumns.length) this.measureColumns();
+			this.allocateColumns();
+		});
+		this.allocationObserver.observe(this.element);
 		this.table.style.borderCollapse = 'collapse';
 		this.head = this.table.createTHead();
 		this.body = this.table.createTBody();
@@ -115,7 +130,10 @@ export class GtkTreeView extends GtkWidget {
 		}
 		const model = this.model;
 		const columns = this.columns.filter(column => column.getProperty('visible'));
-		this.table.style.tableLayout=columns.some(column=>column.getProperty('ellipsize')==='end'||column.getProperty('single-line-mode'))?'fixed':'auto';
+		this.requestedColumns=columns;
+		this.requests=[];
+		this.colgroup.replaceChildren(...columns.map(()=>document.createElement('col')));
+		this.table.style.tableLayout='fixed';
 		this.head.hidden = !this.getProperty('headers-visible');
 		this.head.replaceChildren();
 		const header = this.head.insertRow();
@@ -123,22 +141,24 @@ export class GtkTreeView extends GtkWidget {
 			const cell = document.createElement('th');
 			const order = column.getProperty<string | undefined>('sortOrder');
 			cell.className = 'g-button';
+			// gtk_tree_view_column_get_button: CSS min-height belongs
+			// to the header content box, in addition to its padding/border.
+			const headerContents = document.createElement('div');
+			headerContents.style.display = 'flex';
+			headerContents.style.alignItems = 'center';
+			headerContents.style.justifyContent = Number(column.getProperty('xalign')) >= 0.5 ? 'flex-end' : 'flex-start';
+			headerContents.style.minHeight = 'var(--vgtk-css-min-height, 0px)';
+			cell.append(headerContents);
 			const title=document.createElement('span');title.className='g-label';title.textContent=String(column.getProperty('title')??'');
-			cell.append(title);
+			headerContents.append(title);
 			cell.style.whiteSpace='nowrap';
 			if(order==='ascending'||order==='descending'){
 				const arrow=document.createElement('span');arrow.className='g-image vgtk-sort-arrow';
 				arrow.dataset.iconName=order==='ascending'?'pan-up-symbolic':'pan-down-symbolic';
 				arrow.style.display='inline-block';arrow.style.width='16px';arrow.style.height='16px';arrow.style.verticalAlign='middle';
-				cell.append(arrow);cell.setAttribute('aria-sort',order);
+				headerContents.append(arrow);cell.setAttribute('aria-sort',order);
 			}
 			cell.style.textAlign = Number(column.getProperty('xalign')) >= 0.5 ? 'right' : 'left';
-			const width = column.getProperty<number>('width');
-			if(width>0)cell.style.width=width+'px';
-			else if(!column.getProperty('expand')&&this.table.style.tableLayout==='fixed')cell.style.width='max-content';
-			const min=column.getProperty<number>('minWidth'),max=column.getProperty<number>('maxWidth');
-			if(min>=0)cell.style.minWidth=min+'px';
-			if(max>=0)cell.style.maxWidth=max+'px';
 			if (column.getProperty('sortable')) {
 				cell.tabIndex = 0;
 				cell.onclick = () => column.emit('clicked');
@@ -155,7 +175,7 @@ export class GtkTreeView extends GtkWidget {
 		}
 		this.body.replaceChildren();
 		this.rowNodes.clear();
-		if (!model) return;
+		if (!model) { this.measureColumns();this.allocateColumns();return; }
 		let changed = false;
 		for (const iter of this.selected) if (!model.has(iter)) { this.selected.delete(iter); changed = true; }
 		for (const iter of this.expanded) if (!model.has(iter)) this.expanded.delete(iter);
@@ -171,12 +191,16 @@ export class GtkTreeView extends GtkWidget {
 				row.className = 'g-row';
 				for (const [index, column] of columns.entries()) {
 					const cell = row.insertCell();
+					// gtk_tree_view_validate_row: renderer requisition plus
+					// the separator; default GtkTreeView separators are 2px.
+					cell.style.paddingBlock = 'calc(var(--vgtk-treeview-vertical-separator, 2px) / 2)';
+					cell.style.paddingInline = 'calc(var(--vgtk-treeview-horizontal-separator, 2px) / 2)';
 					cell.style.textAlign = Number(column.getProperty('xalign')) >= 0.5 ? 'right' : 'left';
 					const background = column.getProperty<number | undefined>('backgroundColumn');
 					const foreground = column.getProperty<number | undefined>('foregroundColumn');
 					if (background !== undefined) cell.style.backgroundColor = String(model.get(iter, background) ?? '');
 					if (foreground !== undefined) cell.style.color = String(model.get(iter, foreground) ?? '');
-					if (index === 0 && depth) cell.style.paddingInlineStart = depth * 16 + 'px';
+					if (index === 0 && depth) cell.style.paddingInlineStart = 'calc(var(--vgtk-treeview-horizontal-separator, 2px) / 2 + '+depth*16+'px)';
 					if (index === 0 && model.getRows(iter).length) {
 						const expander = document.createElement('button');
 						expander.type = 'button';
@@ -232,14 +256,30 @@ export class GtkTreeView extends GtkWidget {
 						contents.append(toggle);
 					}
 					const label = document.createElement('span');
+					// GtkCellRendererText initializes both paddings to 2.
+					const padText = (node: HTMLElement) => {
+						node.style.paddingInline = Math.max(0, Number(column.getProperty('xpad'))) + 'px';
+						node.style.paddingBlock = Math.max(0, Number(column.getProperty('ypad'))) + 'px';
+					};
 					const ellipsize=column.getProperty('ellipsize');
-					const single=Boolean(column.getProperty('single-line-mode'))||ellipsize==='end';
+					const mode=ellipsize==='start'?1:ellipsize==='middle'?2:ellipsize==='end'?3:0;
+					const single=Boolean(column.getProperty('single-line-mode'))||mode!==0;
 					label.style.whiteSpace=single?'nowrap':'pre-wrap';
-					if(ellipsize==='end'){label.style.overflow='hidden';label.style.textOverflow='ellipsis';label.style.minWidth='0';contents.style.minWidth='0';cell.style.overflow='hidden';}
+					if(mode){label.dataset.ellipsizedText='';label.dataset.widthChars=String(column.getProperty<number>('widthChars')??-1);}
+					if(mode){label.style.overflow='hidden';label.style.textOverflow='ellipsis';label.style.minWidth='0';contents.style.minWidth='0';cell.style.overflow='hidden';}
 					const markup = column.getProperty<number | undefined>('markupColumn');
 					if (markup !== undefined && markup >= 0) label.append(pangoMarkup(String(model.get(iter, markup) ?? ''), document));
-					else if(Number(column.getProperty('textColumn'))>=0) label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
-					contents.append(label);
+					else if(Number(column.getProperty('textColumn'))>=0) {
+						label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
+						if(single||!label.textContent.includes('\n'))label.dataset.pangoPlainText='';
+					}
+					if ((markup !== undefined && markup >= 0) || Number(column.getProperty('textColumn')) >= 0) {
+						padText(label);
+						contents.append(label);
+						if(label.hasAttribute('data-pango-plain-text'))paintPangoText(label,{singleParagraph:true,
+							ellipsize:mode,naturalWidth:mode===0,
+							xalign:Number(column.getProperty('xalign'))||0});
+					}
 					const suffixColumn=column.getProperty<number|undefined>('suffixColumn');
 					if(suffixColumn!==undefined&&suffixColumn>=0){
 						// gtk_tree_view_column_pack_end: the non-expanding trailing
@@ -248,9 +288,14 @@ export class GtkTreeView extends GtkWidget {
 						label.style.minWidth='0';
 						const suffix=document.createElement('span');
 						suffix.className='g-cell-suffix';
+						padText(suffix);
 						suffix.style.flex='0 0 auto';
 						suffix.style.whiteSpace='pre';
 						suffix.textContent=String(model.get(iter,suffixColumn)??'');
+						if(!suffix.textContent.includes('\n')){
+							suffix.dataset.pangoPlainText='';
+							paintPangoText(suffix,{singleParagraph:true,naturalWidth:true});
+						}
 						contents.append(suffix);
 					}
 					cell.append(contents);
@@ -269,9 +314,113 @@ export class GtkTreeView extends GtkWidget {
 		};
 		visit(undefined, 0);
 		this.updateSelection();
+		this.measureColumns();this.allocateColumns();
 		if(this.cursor&&!this.rowNodes.has(this.cursor)){this.cursor=undefined;this.emit('cursor-changed');}
 		this.flushScroll();
 		if (changed) this.emit('selection-changed');
+	}
+	// _gtk_tree_view_column_request_width asks for the maximum of the
+	// header and cell-area minima. Measure the real styled DOM renderers,
+	// not the widths of columns already constrained by the viewport.
+	private measureColumns(): void {
+		if (!this.requestedColumns.length || !this.element.isConnected || !this.element.getClientRects().length) return;
+		const probe=this.table.cloneNode(true) as HTMLTableElement;
+		probe.querySelector('colgroup')?.remove();
+		Object.assign(probe.style,{position:'absolute',visibility:'hidden',pointerEvents:'none',left:'-100000px',top:'0',width:'min-content',tableLayout:'auto'});
+		// GTK ellipsized cell text has a three-character minimum; the
+		// nonexpanding suffix, icons and other renderers retain their minima.
+		const ellipsized=probe.querySelectorAll<HTMLElement>('[data-ellipsized-text][data-pango-plain-text]');
+		const markupEllipsized=probe.querySelectorAll<HTMLElement>('[data-ellipsized-text]:not([data-pango-plain-text])');
+		for(const label of markupEllipsized){label.style.flex='none';label.style.width='max-content';label.style.maxWidth='3ch';label.style.minWidth='0';}
+		const plain=probe.querySelectorAll<HTMLElement>('[data-pango-plain-text]:not([data-ellipsized-text])');
+		const textService=getGuestPageText();
+		if((ellipsized.length||plain.length)&&textService) {
+			const layout=textService.createLayout();
+			try {
+				const metrics=layout.fontMetrics(),widths=new Map<string,number>();
+				for(const label of ellipsized){
+					const value=label.textContent??'';
+					const widthChars=Number(label.dataset.widthChars??-1),key=JSON.stringify([value,widthChars]);
+					let width=widths.get(key);
+					if(width===undefined){
+						width=pangoEllipsizedMinimum(layout.measure(value,{singleParagraph:true}).logical.width,metrics,widthChars);
+						widths.set(key,width);
+					}
+					label.style.flex='none';label.style.width=width+'px';
+					label.style.maxWidth='none';label.style.minWidth='0';
+				}
+				// GtkCellRendererText without wrapping or ellipsizing requests its
+				// full Pango logical width, plus the renderer's existing padding.
+				// Preserve the DOM requisition for markup and multiline renderers.
+				const fullWidths=new Map<string,number>();
+				for(const label of plain){
+					const value=label.textContent??'';
+					let width=fullWidths.get(value);
+					if(width===undefined){
+						width=layout.measure(value,{singleParagraph:true}).logical.width;
+						fullWidths.set(value,width);
+					}
+					label.style.flex='none';label.style.width=width+'px';
+					label.style.maxWidth='none';label.style.minWidth='0';
+				}
+				this.element.dataset.vgtkTextRequisition='pango';
+			}finally{layout.dispose();}
+		}else{
+			// Old staged runtimes and isolated widgets without a guest text
+			// service retain their compatibility layout, not Pango parity.
+			for(const label of ellipsized){
+				label.style.flex='none';label.style.width='max-content';
+				label.style.maxWidth='3ch';label.style.minWidth='0';
+			}
+			this.element.dataset.vgtkTextRequisition='browser-fallback';
+		}
+		// A hidden header is excluded from GTK's request but still provides
+		// a column boundary for measuring the cell-area widths.
+		if(this.head.hidden) {
+			const head=probe.tHead;
+			if(head){
+				head.hidden=false;
+				for(const cell of head.rows[0]?.cells??[]){
+					cell.replaceChildren();
+					cell.style.padding='0';cell.style.border='0';cell.style.minWidth='0';cell.style.height='0';
+				}
+			}
+		}
+		this.element.append(probe);
+		try{
+			const cells=probe.tHead?.rows[0]?.cells;
+			if(!cells)return;
+			this.requests=this.requestedColumns.map((column,i)=>{
+				const fixed=column.getProperty<number>('width');
+				const min=column.getProperty<number>('minWidth'),max=column.getProperty<number>('maxWidth');
+				let width=fixed>0?fixed:Math.ceil(cells[i].getBoundingClientRect().width);
+				if(min>=0)width=Math.max(width,min);
+				if(max>=0)width=Math.min(width,max);
+				return Math.max(1,width);
+			});
+		}finally{probe.remove();}
+	}
+	// gtk_tree_view_size_allocate_columns: expand columns share extra
+	// allocation; the last visible column gets the remainder. Requests
+	// wider than the bin window are not shrunk by table layout.
+	private allocateColumns(): void {
+		if(this.requests.length!==this.requestedColumns.length||!this.requests.length)return;
+		const widths=[...this.requests];
+		let extra=Math.max(0,this.element.clientWidth-widths.reduce((sum,width)=>sum+width,0));
+		const expands=this.requestedColumns.flatMap((column,i)=>column.getProperty('expand')?[i]:[]);
+		if(expands.length){
+			const share=Math.floor(extra/expands.length);
+			for(const [n,i] of expands.entries()){
+				const add=n===expands.length-1?extra:share;
+				widths[i]+=add;extra-=add;
+			}
+		}else widths[widths.length-1]+=extra;
+		for(const [i,width] of widths.entries()){
+			const col=this.colgroup.children[i] as HTMLTableColElement;
+			if(col.style.width!==width+'px')col.style.width=width+'px';
+		}
+		const total=widths.reduce((sum,width)=>sum+width,0)+'px';
+		if(this.table.style.width!==total)this.table.style.width=total;
 	}
 	startEditing(path: TreePath, column: GtkTreeViewColumn): boolean {
 		const model = this.model, iter = model?.getIter(path);
@@ -393,6 +542,7 @@ export class GtkTreeView extends GtkWidget {
 	collapseAll(): void { this.expanded.clear(); this.render(); }
 	override dispose(): void {
 		this.dead = true;
+		this.allocationObserver.disconnect();
 		this.scrollObserver.disconnect();
 		this.editor?.finish(false);
 		for (const id of this.modelSignals) this.model?.disconnect(id);

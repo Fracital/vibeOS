@@ -65,7 +65,8 @@ export function translateSelector(selector:string):string {
 		// GTK propagates GTK_STATE_FLAG_INSENSITIVE to descendant CSS nodes.
 		// Browser :disabled only matches form controls, not their CSS nodes.
 		.replace(/:(?:insensitive|disabled)\b/g,':is(:disabled,[aria-disabled="true"],[aria-disabled="true"] *)')
-		.replace(/:backdrop\b/g,'.backdrop')
+		// GTK_STATE_FLAG_BACKDROP propagates throughout an inactive toplevel.
+		.replace(/:backdrop\b/g,':is(.backdrop,.backdrop *)')
 		// Direction arguments are state keywords, not GTK CSS node names.
 		.replace(/:dir\(\.g-(ltr|rtl)\)/g,':dir($1)')
 		.replace(/:drop\(active\)/g,'.drop-active');
@@ -109,7 +110,7 @@ function shade(color:Color,factor:number):Color {
 }
 function expressions(text:string, unsupported:Set<string>):string {
 	// Process innermost GTK functions first; CSS functions remain unchanged.
-	const re=/\b(alpha|shade|mix|lighter|darker)\(/g;
+	const re=/(?<![\w-])(alpha|shade|mix|lighter|darker)\(/g;
 	let match:RegExpExecArray|null;
 	while((match=re.exec(text))){
 		const start=match.index, open=re.lastIndex-1;
@@ -137,26 +138,36 @@ function expressions(text:string, unsupported:Set<string>):string {
 function themeName(name:string):boolean { return !!name && name!=='.' && name!=='..' && !/[\\/\0]/.test(name); }
 export class ThemeEngine {
 	constructor(private readonly source:ThemeSource,private readonly themesRoot:string|string[]='/usr/share/themes') {}
-	private async find(theme:string,relativePath:string):Promise<string>{
+	private async find(theme:string,relativePath:string,optional=false):Promise<string|undefined>{
 		const roots=typeof this.themesRoot==='string'?[this.themesRoot]:this.themesRoot;
-		if(!this.source.exists)return roots[0]+'/'+theme+'/'+relativePath;
-		const paths=relativePath==='gtk-3.0/gtk.css'?[24,22,20,18,16,14,0].map(minor=>'gtk-3.'+minor+'/gtk.css'):[relativePath];
+		if(!this.source.exists)return optional?undefined:roots[0]+'/'+theme+'/'+relativePath;
+		const versioned=/^gtk-3\.0\/(gtk(?:-dark)?\.css)$/.exec(relativePath);
+		const paths=versioned?[24,22,20,18,16,14,0].map(minor=>'gtk-3.'+minor+'/'+versioned[1]):[relativePath];
 		for(const root of roots)for(const path of paths){
 			const entry=root+'/'+theme+'/'+path;
 			if(await this.source.exists(entry))return entry;
 		}
-		throw Error('GTK theme file not found: '+theme+'/'+relativePath);
+		if(!optional)throw Error('GTK theme file not found: '+theme+'/'+relativePath);
 	}
-	async load(theme:string,scope='vgtk-theme'):Promise<ThemeResult>{
+	async load(theme:string,scope='vgtk-theme',preferDark=false):Promise<ThemeResult>{
 		if(!themeName(theme))throw Error('Invalid theme name');
+		// gtk_css_provider_load_named first tries the requested variant in
+		// built-in resources and then all theme directories, then the
+		// same theme without the variant. Do not globally rename the theme.
+		if(preferDark&&theme!=='Adwaita-dark'){
+			const dark='resource:///org/gtk/libgtk/theme/'+theme+'/gtk-dark.css';
+			if(await this.source.exists?.(dark))return this.compile(dark,scope);
+			const file=await this.find(theme,'gtk-3.0/gtk-dark.css',true);
+			if(file)return this.compile(file,scope);
+		}
 		const builtin=theme==='Adwaita-dark'?'Adwaita/gtk-dark.css':theme+'/gtk.css';
 		const entry='resource:///org/gtk/libgtk/theme/'+builtin;
 		if(await this.source.exists?.(entry))return this.compile(entry,scope);
-		return this.compile(await this.find(theme,'gtk-3.0/gtk.css'),scope);
+		return this.compile((await this.find(theme,'gtk-3.0/gtk.css'))!,scope);
 	}
 	async loadComponent(theme:string,relativePath:string,scope:string):Promise<string>{
 		if(!themeName(theme)||relativePath.split('/').includes('..')||relativePath.startsWith('/')||/[\\\0]/.test(relativePath))throw Error('Invalid component theme path');
-		return (await this.compile(await this.find(theme,relativePath),scope)).css;
+		return (await this.compile((await this.find(theme,relativePath))!,scope)).css;
 	}
 	async compile(entry:string,scope='vgtk-theme'):Promise<ThemeResult>{
 		if(!/^[\w-]+$/.test(scope))throw Error('Invalid theme scope');
@@ -176,6 +187,12 @@ export class ThemeEngine {
 			return result;
 		};
 		const rules=await collect(entry,[]);
+		// Keyframes are document-global even when their selectors are scoped.
+		const animations=new Map<string,string>();
+		for(const {rule} of rules){
+			const name=/^@keyframes\s+([\w-]+)$/.exec(rule.selector)?.[1];
+			if(name)animations.set(name,'vgtk-'+scope+'-'+name);
+		}
 		const substitute=(value:string,seen:string[]=[]):string=>value.replace(/url\([^)]*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@([a-zA-Z_][\w-]*)/g,(token,name)=>{
 			if(!name)return token;
 			if(seen.includes(name))throw Error('GTK color cycle: '+name);
@@ -204,6 +221,9 @@ export class ThemeEngine {
 					else if(/^-GtkDialog-(?:content-area-border|button-spacing|action-area-border)$/.test(key)&&/^\d+$/.test(value)){
 						key='--vgtk-dialog-'+key.slice(11);value+='px';
 					}
+					else if(/^-GtkTreeView-(?:horizontal|vertical)-separator$/.test(key)&&/^\d+$/.test(value)){
+						key='--vgtk-treeview-'+key.slice(13);value+='px';
+					}
 					else if(key==='-gtk-outline-radius')key='outline-radius';
 					else{unsupported.add(key);continue;}
 				}
@@ -220,7 +240,11 @@ export class ThemeEngine {
 					value=value.replace(match[0],'url('+JSON.stringify(target)+')');
 				}
 				if(!value)continue;
-				if(/-gtk-|\b(?:alpha|shade|mix|lighter|darker)\(/.test(value)){unsupported.add(key+': '+value);continue;}
+				if(/-gtk-|(?<![\w-])(?:alpha|shade|mix|lighter|darker)\(/.test(value)){unsupported.add(key+': '+value);continue;}
+				if(key==='animation'||key==='animation-name')value=value.replace(/(^|[\s,])([a-zA-Z_][\w-]*)(?=$|[\s,])/g,(_token,sep,name)=>sep+(animations.get(name)??name));
+				// HTML table cells ignore min-height. Preserve the CSS-node
+				// minimum for a tree header's in-flow content allocation.
+				if(key==='min-height')result.push('--vgtk-css-min-height:'+value);
 				result.push(key+':'+value);
 			}
 			return result.join(';');
@@ -229,9 +253,11 @@ export class ThemeEngine {
 		for(const {rule,path} of rules){
 			if(rule.body===undefined){unsupported.add(rule.selector);continue;}
 			if(rule.selector.startsWith('@keyframes')){
+				const name=/^@keyframes\s+([\w-]+)$/.exec(rule.selector)?.[1];
+				if(!name){unsupported.add(rule.selector);continue;}
 				const frames=[];
 				for(const frame of parseRules(rule.body))if(frame.body!==undefined)frames.push(frame.selector+'{'+await declarations(frame.body,path)+'}');
-				output.push(rule.selector+'{'+frames.join('')+'}');continue;
+				output.push('@keyframes '+animations.get(name)+'{'+frames.join('')+'}');continue;
 			}
 			if(rule.selector.startsWith('@')){unsupported.add(rule.selector);continue;}
 			const selectors=splitTop(rule.selector,',').map(s=>s.trim()).filter(Boolean).flatMap(s=>{
@@ -240,7 +266,17 @@ export class ThemeEngine {
 				// it after :where() is invalid CSS and drops the entire rule.
 				return [':where(.'+scope+') '+translated,':where(.'+scope+')'+translated.replace(/^\*/, '')];
 			});
-			output.push(selectors.join(',')+'{'+await declarations(rule.body,path,rule.selector)+'}');
+			const compiled=splitTop(await declarations(rule.body,path,rule.selector),';').filter(Boolean);
+			// GTK CSS outlines are parameters to gtk_render_focus, not an
+			// unconditional border paint. Keep their cascade and metrics
+			// intact, but paint only the keyboard-visible focus owner.
+			const focus=compiled.filter(d=>/^outline(?:[-:]|$)/.test(d));
+			const normal=compiled.filter(d=>!/^outline(?:[-:]|$)/.test(d));
+			if(normal.length)output.push(selectors.join(',')+'{'+normal.join(';')+'}');
+			if(focus.length){
+				const gate=':where(:focus-visible:not(.backdrop,.backdrop *))';
+				output.push(selectors.map(selector=>selector+gate).join(',')+'{'+focus.join(';')+'}');
+			}
 		}
 		const namedColors:Record<string,string>=Object.create(null);
 		for(const name of colors.keys()){

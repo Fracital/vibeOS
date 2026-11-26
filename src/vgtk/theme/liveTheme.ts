@@ -41,13 +41,28 @@ export function fontAliases(xml:string):Map<string,string[]>{
 	}
 	return aliases;
 }
+// Each process with a preference uses its own non-nested theme root
+// class on every dock, window, menu and transient. The caller owns
+// mounting/unmounting that scope; do not add the global vgtk-theme
+// class to those roots or its unrelated rules would also match.
+export interface LiveThemeScope {scope:string;preferDark?:boolean;}
 export class LiveTheme {
 	private generation=0;
 	private current?:Promise<void>;
 	private subscription?:number;
 	private disposed=false;
+	private readonly scope:string;
+	private preferDark:boolean;
 	private fontUrls=new Map<string,{url:string;releaseId:string}>();
-	constructor(private readonly channel:XfconfChannel,private readonly fs:FileSystem,private readonly fonts:FontService,private readonly engine:ThemeEngine,private readonly install:(snapshot:LiveThemeSnapshot)=>Promise<void>,private readonly setIcons:(theme:string)=>void,private readonly icons?:IconLookup,private readonly language=''){}
+	constructor(private readonly channel:XfconfChannel,private readonly fs:FileSystem,private readonly fonts:FontService,private readonly engine:ThemeEngine,private readonly install:(snapshot:LiveThemeSnapshot)=>Promise<void>,private readonly setIcons:(theme:string)=>void,private readonly icons?:IconLookup,private readonly language='',options:LiveThemeScope={scope:'vgtk-theme'}){
+		if(!/^[a-zA-Z_][\w-]*$/.test(options.scope))throw Error('Invalid live theme scope');
+		this.scope=options.scope;this.preferDark=!!options.preferDark;
+	}
+	async setPreferDark(value:boolean):Promise<void>{
+		if(this.disposed)throw Error('Disposed live GTK theme');
+		if(this.preferDark!==value){this.preferDark=value;if(this.current)this.refresh();}
+		await this.ensure();
+	}
 	async ensure():Promise<void>{
 		if(this.disposed)throw Error('Disposed live GTK theme');
 		if(!this.subscription)this.subscription=this.channel.connect('property-changed',(_c,path)=>{if(paths.includes(path))void this.refresh().catch(console.error);});
@@ -91,7 +106,7 @@ export class LiveTheme {
 			}
 			declarations.push('@font-face{font-family:'+JSON.stringify(family.name)+';src:url('+JSON.stringify(lease.url)+');font-weight:'+f.weight+';font-style:'+(/italic/i.test(f.style)?'italic':/oblique/i.test(f.style)?'oblique':'normal')+'}');
 		}
-		const result=await this.engine.load(theme);
+		const result=await this.engine.load(theme,this.scope,this.preferDark);
 		if(this.disposed||generation!==this.generation)return;
 		this.setIcons(iconName??'Tango');
 		const iconCss:string[]=[];
@@ -100,7 +115,7 @@ export class LiveTheme {
 				let icon;
 				for(const name of names){icon=await this.icons.lookup(name,16,scale);if(icon)break;}
 				if(icon?.symbolic){
-					const rule='.vgtk-theme .g-spinbutton .'+direction+' .vgtk-spin-symbol{font-size:0;background-color:currentColor;mask:url('+JSON.stringify(icon.url)+') center / 16px 16px no-repeat;}';
+					const rule='.'+this.scope+' .g-spinbutton .'+direction+' .vgtk-spin-symbol{font-size:0;background-color:currentColor;mask:url('+JSON.stringify(icon.url)+') center / 16px 16px no-repeat;}';
 					iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
 				}
 			}
@@ -109,14 +124,14 @@ export class LiveTheme {
 			for(const scale of [1,2]){
 				const icon=await this.icons.lookup(name,16,scale);
 				if(!icon)continue;
-				const selector='.vgtk-theme :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
+				const selector='.'+this.scope+' :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
 				const url='url('+JSON.stringify(icon.url)+')';
 				const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url:'background-image:'+url)+';}';
 				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
 			}
 		}
 		if(this.disposed||generation!==this.generation)return;
-		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss+'\n.vgtk-theme{--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
+		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss.replaceAll('.vgtk-theme','.'+this.scope)+'\n.'+this.scope+'{--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
 		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba)});
 	}
 	dispose():void{
