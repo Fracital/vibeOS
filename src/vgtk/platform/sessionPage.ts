@@ -8,6 +8,7 @@ import type { SessionPortHost, SessionBridge } from './sessionContract';
 import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
 import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
 import { NativeRpc, RpcTransfer } from './rpc';
+import {serveGuestPtys} from './ptyRpc';
 import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
 import {validateCliInit,type NativeCliInit} from './cliWire';
@@ -335,7 +336,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	cleanups.push(()=>{for(const close of iceListeners.values())close();});
 	const processIds=new Map<string,number>();
 	const cliPids=new Map<number,NativePortId>();
-	rpc.on('cli.finished',(pid:number)=>{if(cliPids.delete(pid))disposeView('cli:'+pid);});
+	const ptys=serveGuestPtys(rpc,()=>bridge?.pty,pid=>!dead&&([...processIds.values()].includes(pid)||cliPids.has(pid)));
+	cleanups.push(()=>{void ptys.dispose().catch(console.error);});
+	rpc.on('cli.finished',(pid:number)=>{if(cliPids.delete(pid)){void ptys.release(pid).catch(console.error);disposeView('cli:'+pid);}});
 	rpc.on('cli.error',(pid:number,message:string)=>console.error('Native CLI '+pid+': '+message));
 	cleanups.push(()=>cliPids.clear());
 	type ProcessKernel={
@@ -351,7 +354,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0])},{
 			onExit:(code,signal)=>{
 				if(registeredPid===undefined){earlyExit={code,signal};return;}
-				if(processIds.get(id)===registeredPid){processIds.delete(id);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
+				if(processIds.get(id)===registeredPid){processIds.delete(id);void ptys.release(registeredPid).catch(console.error);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
 			},
 		});
 		registeredPid=pid;
@@ -363,6 +366,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	rpc.handle('process.unregister',async(id:string,pid:number,code:number,signal:number)=>{
 		if(processIds.get(id)!==pid)return;
 		processIds.delete(id);
+		await ptys.release(pid);
 		const kernel=requireBridge().kernel as ProcessKernel;
 		if(!kernel.unregisterPageProcess)throw Error('Native process unregister unavailable');
 		await kernel.unregisterPageProcess(pid,code,signal);
@@ -439,7 +443,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			const provider=getWindowStateProvider();
 			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
-			await rpc.call('initialize',[{...value.env},snapshot,{XDG_DATA_DIRS:nativeDataDirs},Boolean(wm&&getDesktop())]);
+			await rpc.call('initialize',[{...value.env},snapshot,{XDG_DATA_DIRS:nativeDataDirs},Boolean(wm&&getDesktop()),!!value.pty]);
 		},
 		async startService(id){
 			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);

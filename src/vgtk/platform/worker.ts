@@ -2,6 +2,7 @@
 // No component or guest service is loaded on the default wasm path.
 import {startCliWire,type NativeCliInit} from './cliWire';
 import { NativeRpc } from './rpc';
+import {guestPtyClient} from './ptyRpc';
 import { loadRegistry } from './registry';
 import { NativePortRuntime, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
 import { NativeBus } from './bus';
@@ -32,7 +33,7 @@ rpc.handle('prepare',async(value:string)=>{
 	if(registry)throw Error('Native shell already prepared');
 	search=value;registry=await loadRegistry(search);return registry.metadata(search);
 });
-rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false)=>{
+rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false,ptyAvailable=false)=>{
 	if(!registry||runtime||disposed)throw Error('Invalid native shell initialization');
 	const wm=createWmClient(rpc,snapshot);cleanups.push(()=>wm.dispose());
 	const base=globalThis.location.href;
@@ -87,6 +88,8 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 	};
 	cleanups.push(()=>{for(const entry of processThemes.values())entry.theme.dispose();processThemes.clear();});
 
+	const ptys=ptyAvailable?guestPtyClient(rpc):undefined;
+	if(ptys)cleanups.push(()=>ptys.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
 		// A PID-returning guest launch requires the kernel registration seam.
@@ -163,7 +166,7 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 				},
 				async openUri(uri){await scopedSpawn(['xfce-open',uri]);},
 			};
-			return {services:{...shared,fs,env:processEnv,garcon,launcher},dispose:()=>{garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
+			return {services:{...shared,fs,env:processEnv,garcon,launcher,pty:ptys?.scoped(pid)},dispose:()=>{void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
 		},
 		unregisterProcess:async(id,pid,code,signal)=>{try{await rpc.call<void>('process.unregister',[id,pid,code,signal]);}finally{await dropTheme(id);}},
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),

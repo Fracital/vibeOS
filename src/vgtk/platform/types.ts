@@ -109,11 +109,11 @@ export interface WindowStateProvider {
 export interface GuestPtyOptions {
 	/** Executable separate from argv[0], for G_SPAWN_FILE_AND_ARGV_ZERO. */
 	executable?:string;
-	cwd?:string; env?:Record<string,string>;
+	cwd?:string; env?:Record<string,string>; callerPid?:number;
 	rows:number; columns:number; pixelWidth:number; pixelHeight:number;
 }
 export interface GuestPtyHandlers {
-	onData(bytes:Uint8Array):void;
+	onData(bytes:Uint8Array):void|Promise<void>;
 	onExit(status:number):void;
 	onEnd():void;
 	onWritable():void;
