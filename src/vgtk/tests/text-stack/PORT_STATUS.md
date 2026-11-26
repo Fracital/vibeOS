@@ -342,3 +342,31 @@ $slot build node_modules/.bin/tsc --target ES2022 --module ES2022 \\
 $slot build node "$p/harfbuzz-shape.test.mjs" "$out/hb-runtime/harfbuzz.mjs" "$out/hb-compiled" "$root"
 $slot build node "$p/harfbuzz-pango-runs.test.mjs" "$out/hb-compiled" "$root"
 ```
+
+## Stage 4a: Fontconfig and FriBidi checkpoints
+
+`fontconfig/fontSet.ts` scans the staged static TrueType family names,
+weight, slant, spacing and Unicode cmap. It reads family substitution,
+alias and synthetic-font settings from the staged config; it supports
+the family/weight/slant/coverage matching subset, not the full FcPattern
+expression language or FcLangSet matching. For the 4826 non-markup,
+non-bidi, non-tab, non-ellipsis saved runs, selection matches all saved
+font files (using the emoji-family override from Pango itemization).
+1018 other runs are excluded until itemization and layout are tested.
+
+`fribidi/bidi.ts` implements paragraph embedding levels, weak/neutral
+type resolution, bracket pairs, explicit embedding and isolates, and
+visual run ordering. The generated tables are Unicode 16.0.0 data
+from the pinned FriBidi 1.0.16 source, not saved oracle output.
+672 direct native comparisons pass (corpus paragraphs plus directed
+embedding/isolate/bracket cases, four base-direction choices).
+This is not yet the entire upstream Unicode conformance suite.
+
+```sh
+$slot build node_modules/.bin/tsc --target ES2022 --module ES2022 --moduleResolution bundler --strict --skipLibCheck --rootDir src/vgtk/theme --outDir "$out/fc-compiled" src/vgtk/theme/fontconfig/fontSet.ts
+$slot build node "$p/fontconfig.test.mjs" "$out/fc-compiled" "$root"
+mkdir -p "$out/bidi-runtime"
+$slot build emcc "$p/fribidi-oracle.c" -o "$out/bidi-runtime/fribidi.mjs" --no-entry -O0 -pthread -sPTHREAD_POOL_SIZE=1 -sALLOW_MEMORY_GROWTH=1 -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=node -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8,HEAP32,PThread -sEXPORTED_FUNCTIONS=_malloc,_free $(pkg-config --cflags --static --libs fribidi)
+$slot build node_modules/.bin/tsc --target ES2022 --module ES2022 --moduleResolution bundler --strict --skipLibCheck --rootDir src/vgtk/theme --outDir "$out/bidi-compiled" src/vgtk/theme/fribidi/bidi.ts
+$slot build node "$p/fribidi.test.mjs" "$out/bidi-compiled" "$out/bidi-runtime/fribidi.mjs"
+```
