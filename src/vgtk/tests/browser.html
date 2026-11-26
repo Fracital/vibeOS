@@ -171,6 +171,8 @@ try {
 	imageProbe.getContext('2d').fillRect(0,0,64,64);
 	const centeredImage=new GtkImage({visible:true,'pixel-size':32,src:imageProbe.toDataURL()});
 	centeredImage.setSizeRequest(48,48);root.append(centeredImage.element);
+	for(let tries=0;centeredImage.image.dataset.vgtkForceSize==='pending'&&tries<200;tries++)await new Promise(resolve=>setTimeout(resolve,10));
+	assert(centeredImage.image.dataset.vgtkForceSize==='ready','GtkImage asynchronous FORCE_SIZE ready');
 	await centeredImage.image.decode();await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	await centeredImage.image.decode();
 	assert(centeredImage.image.naturalWidth===32&&centeredImage.element.getBoundingClientRect().width===48&&centeredImage.element.getBoundingClientRect().height===48,'GtkImage density and allocation remain independent');
@@ -744,6 +746,7 @@ try {
 	const sourceReplacement=document.createElement('canvas');sourceReplacement.width=16;sourceReplacement.height=16;
 	sourceReplacement.getContext('2d').fillRect(0,0,16,16);
 	probeIcons[0].setFromFile(sourceReplacement.toDataURL());
+	for(let tries=0;probeIcons[0].image.dataset.vgtkForceSize==='pending'&&tries<200;tries++)await new Promise(resolve=>setTimeout(resolve,10));
 	await probeIcons[0].image.decode();
 	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	assert(rect(probeIcons[0]).width===16&&rect(probeIcons[0]).height===27&&probeIcons[0].image.style.objectPosition==='0px 5px','BOTH_HORIZ async GtkImage source preserves 16x27 allocation');
