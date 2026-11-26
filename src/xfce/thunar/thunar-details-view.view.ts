@@ -8,6 +8,7 @@ import { GtkListStore, type TreePath } from '../../vgtk/widgets/treeStore';
 import { GtkScrolledWindow } from '../../vgtk/widgets/scrolledWindow';
 import type { CloneValue, ProgramMessage, ViewContext, ViewProgram } from '../../vgtk/shell';
 import { columns, columnNames, type ThunarColumn } from './thunar-enum-types';
+import { detailsNameRendererProperties } from './thunar-column-model';
 import type { StandardViewState } from './thunar-standard-view';
 import type { FileRow } from './thunar-tree-view-model';
 import { syncFileRows, syncFileSelection, ThunarViewportSync } from './thunar-list-store';
@@ -68,7 +69,7 @@ export class ThunarDetailsView {
 			const widget=new GtkTreeViewColumn({
 				title:columnNames[column],sortColumnId:index,textColumn:index,xalign:right?1:0,sortable:true,reorderable:true,minWidth:50,
 				visible:isName,expand:isName,resizable:true,
-				...(isName?{iconColumn,iconSize:24,iconXpad:1,iconYpad:1,spacing:2,ellipsize:'middle',widthChars:60}:{}),
+				...(isName?detailsNameRendererProperties(iconColumn):{}),
 			});
 			widget.connect('clicked',()=>this.send('sort',column));
 			this.columnWidgets.set(column,widget);this.treeView.appendColumn(widget);

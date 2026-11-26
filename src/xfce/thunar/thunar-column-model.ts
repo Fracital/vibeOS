@@ -6,6 +6,12 @@ import { GObject } from '../../vgtk/object';
 import { columns, columnNames, type ThunarColumn } from './thunar-enum-types';
 import { propertySpecs, type ThunarPreferences } from './thunar-preferences';
 
+// thunar-details-view.c:417-430 packs the icon and expanding name
+// renderer without setting GtkTreeViewColumn::spacing (GTK default 0).
+export function detailsNameRendererProperties(iconColumn:number){
+	return {iconColumn,iconSize:24,iconXpad:1,iconYpad:1,spacing:0,ellipsize:'middle' as const,widthChars:60};
+}
+
 const special = (column: ThunarColumn): boolean => column === 'THUNAR_COLUMN_DATE_DELETED' || column === 'THUNAR_COLUMN_RECENCY' || column === 'THUNAR_COLUMN_LOCATION';
 type ColumnPreference = 'last-details-view-column-order' | 'last-details-view-column-widths' | 'last-details-view-visible-columns';
 

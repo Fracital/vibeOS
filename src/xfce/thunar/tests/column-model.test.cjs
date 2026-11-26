@@ -2,7 +2,7 @@ const {registerHooks}=require('node:module');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 registerHooks({resolve(s,c,n){try{return n(s,c)}catch(e){if(s.startsWith('.')&&!s.endsWith('.ts'))return n(s+'.ts',c);throw e}}});
-const {ThunarColumnModel}=require('../thunar-column-model.ts');
+const {ThunarColumnModel,detailsNameRendererProperties}=require('../thunar-column-model.ts');
 const {ThunarPreferences}=require('../thunar-preferences.ts');
 const {columns}=require('../thunar-enum-types.ts');
 const name='THUNAR_COLUMN_NAME', size='THUNAR_COLUMN_SIZE', deleted='THUNAR_COLUMN_DATE_DELETED';
@@ -71,4 +71,8 @@ test('width timer coalesces writes and remote widths do not emit columns-changed
 	await new Promise(resolve=>setTimeout(resolve,1050));
 	assert.deepEqual(calls,[['/last-details-view-column-widths',columns.map(c=>c===name?220:c===size?83:50).join(','),'s']]);
 	m.dispose();p.dispose();
+});
+
+test('details name column keeps GTK default zero inter-renderer spacing',()=>{
+	assert.deepEqual(detailsNameRendererProperties(columns.length),{iconColumn:columns.length,iconSize:24,iconXpad:1,iconYpad:1,spacing:0,ellipsize:'middle',widthChars:60});
 });
