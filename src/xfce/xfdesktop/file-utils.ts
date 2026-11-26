@@ -345,6 +345,19 @@ const FILE_MANAGER_PATH = '/org/xfce/FileManager';
 const TRASH = 'org.xfce.Trash';
 const FDO_FILE_MANAGER = 'org.freedesktop.FileManager1';
 const FDO_FILE_MANAGER_PATH = '/org/freedesktop/FileManager1';
+const DBUS = 'org.freedesktop.DBus';
+const DBUS_PATH = '/org/freedesktop/DBus';
+const missingOwner = (error: unknown) => error instanceof Error &&
+	[DBUS + '.Error.NameHasNoOwner', DBUS + '.Error.ServiceUnknown'].includes(error.name);
+
+type ProxyInterface = typeof FILE_MANAGER | typeof TRASH | typeof FDO_FILE_MANAGER;
+const proxyAddress = (iface: ProxyInterface): [string, string] => iface === FDO_FILE_MANAGER
+	? [FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH] : [FILE_MANAGER, FILE_MANAGER_PATH];
+
+function missingService(title: string, primary: string, trash = false): FileOperationError {
+	return new FileOperationError(title, primary,
+		'This feature requires a ' + (trash ? 'trash' : 'file manager') + ' service to be present (such as the one supplied by Thunar).');
+}
 
 export type DragAction = 'move' | 'copy' | 'link';
 
@@ -398,6 +411,58 @@ export function unsupportedBulkRename(): FileOperationError {
 }
 
 export class XfdesktopFileUtils {
+	private readonly proxies = new Set<ProxyInterface>();
+	private references = 0;
+	private generation = 0;
+	private initializing?: Promise<void>;
+
+	// The session bus is already connected by the native host. GDBus proxy
+	// construction requests service activation, but a missing service name
+	// does not by itself prevent constructing a proxy.
+	init(): Promise<void> {
+		if (this.references++) return this.initializing ?? Promise.resolve();
+		const generation = ++this.generation;
+		const create = async (iface: ProxyInterface) => {
+			const [destination, path] = proxyAddress(iface);
+			try {
+				let owner: unknown;
+				try {
+					[owner] = await this.bus.call(DBUS, DBUS_PATH, DBUS, 'GetNameOwner', 's', [destination]);
+				} catch (error) {
+					if (!missingOwner(error)) throw error;
+					try {
+						await this.bus.call(DBUS, DBUS_PATH, DBUS, 'StartServiceByName', 'su', [destination, 0]);
+						[owner] = await this.bus.call(DBUS, DBUS_PATH, DBUS, 'GetNameOwner', 's', [destination]);
+					} catch (activationError) {
+						if (!missingOwner(activationError)) throw activationError;
+					}
+				}
+				if (typeof owner === 'string') {
+					// No properties are declared by these three interfaces.
+					// GDBus ignores errors fetching initial properties.
+					await this.bus.call(owner, path, DBUS + '.Properties', 'GetAll', 's', [iface]).catch(() => []);
+				}
+				if (this.generation === generation && this.references) this.proxies.add(iface);
+			} catch { /* failed proxy construction leaves the corresponding pointer NULL */ }
+		};
+		return this.initializing = Promise.all([create(TRASH), create(FILE_MANAGER), create(FDO_FILE_MANAGER)]).then(() => {});
+	}
+
+	cleanup(): void {
+		if (this.references === 0 || --this.references !== 0) return;
+		this.generation++;
+		this.proxies.clear();
+		this.initializing = undefined;
+		// The bus itself belongs to the host, not to this client.
+	}
+
+	peekProxy(iface: ProxyInterface): boolean {
+		return this.proxies.has(iface);
+	}
+
+	private requireProxy(iface: ProxyInterface, title: string, primary: string): void {
+		if (!this.peekProxy(iface)) throw missingService(title, primary, iface === TRASH);
+	}
 	constructor(
 		private readonly bus: Bus,
 		private readonly launcher: Launcher,
@@ -439,6 +504,11 @@ export class XfdesktopFileUtils {
 	async openFolders(files: readonly string[], eventTime: number): Promise<void> {
 		const uris = fileListToUriArray(files);
 		if (!uris.length) return;
+		if (!this.peekProxy(FDO_FILE_MANAGER)) {
+			try { await this.openFoldersFallback(uris); }
+			catch (error) { throw new FileOperationError('Launch Error', 'The folder could not be opened', errorMessage(error)); }
+			return;
+		}
 		try {
 			await this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowFolders', 'ass', [uris, this.startupId(eventTime)]);
 		} catch (error) {
@@ -455,33 +525,40 @@ export class XfdesktopFileUtils {
 	}
 
 	async renameFile(file: string, eventTime: number): Promise<void> {
+		this.requireProxy(FILE_MANAGER, 'Rename Error', 'The file could not be renamed');
 		await this.callFileManager('RenameFile', 'sss', [fileUri(file), this.displayName, this.startupId(eventTime)]);
 	}
 
 	async unlinkFiles(files: readonly string[], eventTime: number): Promise<void> {
 		if (!files.length) return;
+		this.requireProxy(FILE_MANAGER, 'Delete Error', 'The selected files could not be deleted');
 		await this.callFileManager('UnlinkFiles', 'sasss', ['', fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
 	}
 
 	async trashFiles(files: readonly string[], eventTime: number): Promise<void> {
 		if (!files.length) return;
+		this.requireProxy(TRASH, 'Trash Error', 'The selected files could not be moved to the trash');
 		await this.callTrash('MoveToTrash', 'asss', [fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
 	}
 
 	async displayTrash(eventTime: number): Promise<void> {
+		this.requireProxy(TRASH, 'Trash Error', 'The trash could not be opened');
 		await this.callTrash('DisplayTrash', 'ss', [this.displayName, this.startupId(eventTime)]);
 	}
 
 	async emptyTrash(eventTime: number): Promise<void> {
+		this.requireProxy(TRASH, 'Trash Error', 'Could not empty the trash');
 		await this.callTrash('EmptyTrash', 'ss', [this.displayName, this.startupId(eventTime)]);
 	}
 
 	async launch(file: string, eventTime: number): Promise<void> {
+		this.requireProxy(FILE_MANAGER, 'Launch Error', 'The file could not be opened');
 		await this.callFileManager('LaunchFiles', 'sasss', [parentPath(file), [fileUri(file)], this.displayName, this.startupId(eventTime)]);
 	}
 
 	async execute(file: string, workingDirectory: string | null, files: readonly string[], eventTime: number, fallbackDirectory = ''): Promise<void> {
 		const uri = fileUri(file);
+		this.requireProxy(FILE_MANAGER, 'Launch Error', 'Failed to run "' + basename(uri) + '"');
 		try {
 			await this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, 'Execute', 'ssasss',
 				[workingDirectory === null ? fallbackDirectory : fileUri(workingDirectory), uri, fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
@@ -491,19 +568,22 @@ export class XfdesktopFileUtils {
 	}
 
 	async showPropertiesDialog(files: readonly string[], eventTime: number): Promise<void> {
-		if (files.length === 1) {
+		if (!files.length) return;
+		if (files.length === 1 && this.peekProxy(FILE_MANAGER)) {
 			await this.callFileManager('DisplayFileProperties', 'sss', [fileUri(files[0]), this.displayName, this.startupId(eventTime)]);
-		} else if (files.length > 1) {
+		} else if (this.peekProxy(FDO_FILE_MANAGER)) {
 			await this.finishFileOperation(this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowItemProperties', 'ass', [fileListToUriArray(files), this.startupId(eventTime)]));
-		}
+		} else throw missingService('File Properties Error', 'The file properties dialog could not be opened');
 	}
 
 	async displayAppChooserDialog(file: string, open: boolean, eventTime: number, preselectDefault = false): Promise<void> {
+		this.requireProxy(FILE_MANAGER, 'Launch Error', 'The application chooser could not be opened');
 		await this.callFileManager('DisplayApplicationChooserDialog', 'sbbss', [fileUri(file), open, preselectDefault, this.displayName, this.startupId(eventTime)]);
 	}
 
 	async transferFiles(action: DragAction, sourceFiles: readonly string[], targetFiles: readonly string[], eventTime: number): Promise<void> {
 		if (!sourceFiles.length || !targetFiles.length) return;
+		this.requireProxy(FILE_MANAGER, 'Transfer Error', 'The file transfer could not be performed');
 		const sourceUris = fileListToUriArray(sourceFiles);
 		const targetUris = fileListToUriArray(targetFiles);
 		const startupId = this.startupId(eventTime);

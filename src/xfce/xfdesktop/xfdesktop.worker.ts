@@ -144,6 +144,8 @@ export class XfdesktopWorker implements WorkerProgram {
 		const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
 		await this.channel.prefetch('/');
 		this.mime = await ContentTypeHierarchy.load(path => this.services.fs.readFile(path));
+		void this.fileUtils.init();
+		this.cleanups.push(() => this.fileUtils.cleanup());
 		this.desktopMenu.init(this.channel);
 		this.windowListMenu.init(this.channel);
 		this.cleanups.push(() => this.desktopMenu.cleanup(this.channel), () => this.windowListMenu.cleanup(this.channel));

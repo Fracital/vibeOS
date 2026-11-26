@@ -207,6 +207,7 @@ test('file manager calls match upstream XML and fall back only for open folders'
 	const opens = [];
 	const bus = { call: async (...args) => { calls.push(args); if (args[3] === 'ShowFolders') throw new Error('service unavailable'); return []; } };
 	const utils = new XfdesktopFileUtils(bus, { spawn: async argv => opens.push(argv) }, '');
+	await utils.init(); calls.length = 0;
 	await utils.openFolders(['/Desktop'], 42);
 	assert.deepEqual(calls[0], ['org.freedesktop.FileManager1', '/org/freedesktop/FileManager1', 'org.freedesktop.FileManager1', 'ShowFolders', 'ass', [['file:///Desktop'], '_TIME42']]);
 	assert.deepEqual(opens, [['xfce-open', '--launch', 'FileManager', 'file:///Desktop']]);
@@ -233,8 +234,9 @@ test('file manager calls match upstream XML and fall back only for open folders'
 test('file operation errors preserve upstream text and the disabled ThunarX branch', async () => {
 	const calls = [];
 	let failure = new Error('Permission denied');
-	const bus = { call: async (...args) => { calls.push(args); throw failure; } };
+	const bus = { call: async (...args) => { if (args[3] === 'GetNameOwner') return [':1.9']; if (args[3] === 'GetAll') return [[]]; calls.push(args); throw failure; } };
 	const utils = new XfdesktopFileUtils(bus, { spawn: async () => { throw new Error('fallback failed'); } }, '');
+	await utils.init();
 	await assert.rejects(utils.renameFile('/Desktop/a', 1), error => error instanceof FileOperationError && error.title === 'Error'
 		&& error.primary === 'The requested operation could not be completed' && error.secondary === 'Permission denied');
 	failure = new Error('D-Bus call timed out: RenameFile');
@@ -247,6 +249,51 @@ test('file operation errors preserve upstream text and the disabled ThunarX bran
 	await assert.rejects(utils.bulkRename(), error => error.title === 'Rename Error'
 		&& error.primary === 'The files could not be renamed' && error.secondary.includes('supplied by Thunar'));
 	assert.equal(calls.length, count);
+});
+
+test('file-manager proxies activate the actual bus names and retain missing-owner proxies', async () => {
+	const calls = [];
+	const bus = { call: async (...args) => {
+		calls.push(args);
+		if (args[3] === 'GetNameOwner') throw Object.assign(Error('No owner'), { name: 'org.freedesktop.DBus.Error.NameHasNoOwner' });
+		if (args[3] === 'StartServiceByName') throw Object.assign(Error('No service'), { name: 'org.freedesktop.DBus.Error.ServiceUnknown' });
+		return [];
+	} };
+	const utils = new XfdesktopFileUtils(bus, { spawn: async () => 1 }, 'Broadway');
+	await utils.init();
+	assert.deepEqual(calls.filter(call => call[3] === 'StartServiceByName').map(call => call[5]), [
+		['org.xfce.FileManager', 0], ['org.xfce.FileManager', 0], ['org.freedesktop.FileManager1', 0],
+	]);
+	assert.equal(utils.peekProxy('org.xfce.Trash'), true);
+	await utils.init();
+	await utils.renameFile('/Desktop/file', 42);
+	assert.equal(calls.at(-1)[3], 'RenameFile');
+	utils.cleanup();
+	assert.equal(utils.peekProxy('org.xfce.FileManager'), true);
+	utils.cleanup();
+	assert.equal(utils.peekProxy('org.xfce.FileManager'), false);
+	await assert.rejects(utils.renameFile('/Desktop/file', 42), e => e.title === 'Rename Error' && e.secondary.includes('requires a file manager service'));
+});
+
+test('file-manager absent proxy branches preserve operation-specific errors and fallback routing', async () => {
+	const calls = [], opens = [];
+	const bus = { call: async (...args) => {
+		calls.push(args);
+		if (args[3] === 'GetNameOwner') {
+			if (args[5][0] === 'org.xfce.FileManager') throw Error('Disconnected');
+			return [':1.21'];
+		}
+		return [];
+	} };
+	const utils = new XfdesktopFileUtils(bus, { spawn: async argv => opens.push(argv) }, 'Broadway');
+	await utils.init();
+	await assert.rejects(utils.trashFiles(['/Desktop/a'], 1), e => e.title === 'Trash Error' && e.secondary.includes('requires a trash service'));
+	await utils.showPropertiesDialog(['/Desktop/a'], 1);
+	assert.equal(calls.at(-1)[3], 'ShowItemProperties');
+	utils.cleanup();
+	await utils.openFolders(['/Desktop/a'], 1);
+	assert.deepEqual(opens, [['xfce-open', '--launch', 'FileManager', 'file:///Desktop/a']]);
+	await assert.rejects(utils.showPropertiesDialog(['/Desktop/a'], 1), e => e.title === 'File Properties Error');
 });
 
 test('file creation callbacks preserve distinct folder and template errors', async () => {
@@ -271,8 +318,9 @@ test('file creation callbacks preserve distinct folder and template errors', asy
 
 test('explicit execute cwd uses URI and its completion reports launch errors including timeouts', async () => {
 	const calls = [];
-	const bus = { call: async (...args) => { calls.push(args); throw Error('D-Bus call timed out: Execute'); } };
+	const bus = { call: async (...args) => { if (args[3] === 'GetNameOwner') return [':1.9']; if (args[3] === 'GetAll') return [[]]; calls.push(args); throw Error('D-Bus call timed out: Execute'); } };
 	const utils = new XfdesktopFileUtils(bus, { spawn: async () => 1 }, '');
+	await utils.init();
 	await assert.rejects(utils.execute('/Desktop/test file', '/Desktop', ['/tmp/input'], 7), error => error.title === 'Launch Error'
 		&& error.primary === 'Failed to run "test%20file"' && error.secondary === 'D-Bus call timed out: Execute');
 	assert.deepEqual(calls[0], ['org.xfce.FileManager', '/org/xfce/FileManager', 'org.xfce.FileManager', 'Execute', 'ssasss',
