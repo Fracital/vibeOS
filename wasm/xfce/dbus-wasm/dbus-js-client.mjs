@@ -12,13 +12,15 @@ export class DBusRemoteError extends Error {
 }
 
 export class DBusClient {
-	constructor(port, { timeout = 25000, little = true } = {}) {
+	constructor(port, { timeout = 25000, little = true, unixFds = false } = {}) {
 		if (!port) throw Error('D-Bus unavailable');
 		this.port = port;
 		this.timeout = timeout;
 		this.little = little;
 		this.stream = new ByteStream();
 		this.auth = 'auth';
+		this.unixFds = unixFds;
+		this.fdNegotiated = false;
 		this.pending = new Map();
 		this.listeners = new Set();
 		this.closeListeners = new Set();
@@ -39,10 +41,13 @@ export class DBusClient {
 					if (line === null) return;
 					if (this.auth === 'auth' && line.startsWith('OK ')) {
 						this.guid = line.slice(3);
-						this.sendText('BEGIN\r\n');
-						this.auth = 'ready';
-						clearTimeout(this.authTimer);
-						this.authResolve();
+						if (this.unixFds) {
+							this.auth = 'negotiate';
+							this.sendText('NEGOTIATE_UNIX_FD\r\n');
+						} else this.begin();
+					} else if (this.auth === 'negotiate' && (line === 'AGREE_UNIX_FD' || line.startsWith('ERROR'))) {
+						this.fdNegotiated = line === 'AGREE_UNIX_FD';
+						this.begin();
 					} else throw Error('D-Bus authentication rejected: ' + line);
 				}
 				let message;
@@ -65,6 +70,12 @@ export class DBusClient {
 			client.close(error);
 			throw error;
 		}
+	}
+	begin() {
+		this.sendText('BEGIN\r\n');
+		this.auth = 'ready';
+		clearTimeout(this.authTimer);
+		this.authResolve();
 	}
 	sendText(text) {
 		const bytes = encoder.encode(text);
@@ -109,14 +120,15 @@ export class DBusClient {
 			});
 		});
 	}
-	async call({ destination, path, interface: iface, member, signature = '', values = [], flags = 0 }) {
+	async call({ destination, path, interface: iface, member, signature = '', values = [], flags = 0, grants = [] }) {
 		await this.authenticated;
 		if (this.closed) throw Error('D-Bus connection closed');
+		if (grants.length && !this.fdNegotiated) throw Error('UNIX file descriptor passing not negotiated');
 		const serial = this.nextSerial();
 		const buffer = makeMessage({ type: TYPE.method_call, flags, serial,
-			fields: { destination, path, interface: iface, member }, signature, values, little: this.little });
+			fields: { destination, path, interface: iface, member, fds: grants.length || undefined }, signature, values, little: this.little });
 		if (flags & 1) {
-			this.port.postMessage(buffer, [buffer]);
+			this.port.postMessage(grants.length ? { bytes: buffer, grants } : buffer, [buffer]);
 			return [];
 		}
 		return new Promise((resolve, reject) => {
@@ -125,7 +137,7 @@ export class DBusClient {
 				reject(Error('D-Bus call timed out: ' + member));
 			}, this.timeout);
 			this.pending.set(serial, { resolve, reject, timer });
-			this.port.postMessage(buffer, [buffer]);
+			this.port.postMessage(grants.length ? { bytes: buffer, grants } : buffer, [buffer]);
 		});
 	}
 	busCall(member, signature = '', values = []) {
