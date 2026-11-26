@@ -31,6 +31,8 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	const imageBindings: { widget: gtk.GtkImage; icon: string }[] = [];
 	const controls = new Map<ConfigProperty, { widget: gtk.GtkWidget; property: string }>();
 	const dialog = new gtk.GtkDialog({ ...visible, title: 'Notifications', name: 'notifyd_settings_dlg' });
+	// xfce4-notifyd-config.glade: dialog-vbox1 spacing.
+	dialog.getContentArea().setProperty('spacing', 2);
 	dialog.element.classList.add('xfce-notifyd-config');
 	dialog.element.style.width = '100%';
 	dialog.element.style.height = '100%';
