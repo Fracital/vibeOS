@@ -91,3 +91,29 @@ test('registration before spawn acknowledgement uses real child wait once, witho
 	}finally{startup.dispose();manager.dispose();}
 	assert.deepEqual(calls,[123]);
 });
+
+test('child exit before registration removes failed startup and continues priority groups',async()=>{
+ const calls=[];
+ const manager=new XfsmManager({pid:1,clientRegistered:c=>startup.registered(c.properties)});
+ const startup=new XfsmStartup(manager,{env:{},processes:{list:async()=>[]},launcher:{
+  spawn:async argv=>{
+   calls.push(argv[0]);
+   if(argv[0]==='later'){
+    const c=manager.newClient({send(){},close(){}});
+    manager.registerClient(c,'host','later');
+   }
+   return calls.length+100;
+  },
+  waitForExit:pid=>pid===101?Promise.resolve(1):new Promise(()=>{}),
+ }});
+ for(const [id,priority] of [['failed',10],['later',20]]){
+  const p=new XfsmProperties(id,'host');p.setStrv('RestartCommand',[id]);p.setUchar('_GSM_Priority',priority);
+  manager.pendingProperties.push(p);
+ }
+ try{
+  await startup.restore();
+  assert.deepEqual(calls,['failed','later']);
+  assert.deepEqual(manager.startingProperties,[]);
+  assert.equal(manager.state,ManagerState.Idle);
+ }finally{startup.dispose();manager.dispose();}
+});

@@ -78,6 +78,7 @@ export class XfsmStartup {
 	private async startProperties(properties: XfsmProperties): Promise<"registered" | "spawn-failed" | "client-failed"> {
 		const command = properties.getStrv('RestartCommand');
 		if (!command?.length || !properties.canAutorun() || this.stopped) return 'spawn-failed';
+		this.reregistered(properties); // Release any prior startup child watch.
 		const queue = this.manager.startingProperties;
 		queue.push(properties);
 		let registered = false;
@@ -171,7 +172,7 @@ export class XfsmStartup {
 			}
 		} catch { finish(false); }
 		await completed;
-		if(registered)this.reregistered(properties);
+		this.reregistered(properties); // Transfer the child watch on success or timeout.
 		return registered ? 'registered' : spawned ? 'client-failed' : 'spawn-failed';
 	}
 	// Saved discard and shutdown commands are not variable-expanded; they
@@ -199,6 +200,7 @@ export class XfsmStartup {
 				if (result === 'spawn-failed') break;
 			}
 			if (!this.stopped) this.manager.restartProperties.push(properties);
+			else this.releaseProperties(properties);
 		} else {
 			const discard = properties.getStrv('DiscardCommand');
 			if (discard?.length) await this.runCommand(properties, discard).catch(() => {});
@@ -215,7 +217,7 @@ export class XfsmStartup {
 			const group: XfsmProperties[] = [];
 			while (queue[0]?.getUchar('_GSM_Priority', 50) === priority) group.push(queue.shift()!);
 			await Promise.all(group.map(async p => {
-				if (!p.canAutorun()) return;
+				if (!p.canAutorun()) { this.releaseProperties(p); return; }
 				if (await this.startProperties(p) !== 'registered') await this.failedProperties(p);
 			}));
 		}

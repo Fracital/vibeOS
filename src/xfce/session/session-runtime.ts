@@ -17,7 +17,8 @@ import { XfsmGuestShutdown, loadKioskSettings } from './xfsm-shutdown.ts';
 import { launchDesktopFilesOnLogin, launchDesktopFilesOnShutdown } from './xfsm-run-hooks.ts';
 import { KdeCompatibility } from './xfsm-compat-kde.ts';
 import { askDnsRetry, broadwayResolver, dnsCheck } from './xfsm-dns.ts';
-import { requireSessionBus } from './xfsm-main.ts';
+import { startupAgents, startAssistiveTechnologies } from './xfsm-startup-agents.ts';
+import { findProgramInPath, requireSessionBus } from './xfsm-main.ts';
 import { XfsmVerbose } from './xfsm-global.ts';
 import type { SaveRequest } from './xfsm-client.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
@@ -112,6 +113,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const previousActions = services.session;
 	const inhibitors = new XfsmInhibitor();
 	const channel = services.xfconf.channel('xfce4-session');
+	await startupAgents(channel,services,message=>ctx.send('error',message));
 	const lowLevel = new XfsmGuestShutdown(previousActions,inhibitors,await loadKioskSettings(services.fs),channel);
 	let sessionName = 'Default';
 	// The boot adapter can inject the upstream display basename. A single
@@ -307,8 +309,10 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				await new KdeCompatibility(services.launcher,message=>ctx.send('error',message)).startup(networkId,1);
 			}
 			if(manager.getCompatStartup(ManagerCompat.Gnome)){
-				ctx.send('error','Failed to run gnome-keyring-daemon: guest lifetime pipe and capture provider unavailable');
+				if(await findProgramInPath('gnome-keyring-daemon',services.env,services.fs))throw Error('GNOME keyring execution is outside the frozen guest target');
+				ctx.send('error','Failed to run gnome-keyring-daemon: Failed to execute child process \u201cgnome-keyring-daemon\u201d (No such file or directory)');
 			}
+			if(manager.getStartAt())await startAssistiveTechnologies(()=>launchDesktopFilesOnLogin(services,true),message=>ctx.send('error',message));
 			await startup.restore(() => launchDesktopFilesOnLogin(services),manager.getUseFailsafeMode());
 			if(!manager.getUseFailsafeMode())await store.restoreActiveWorkspace(sessionName,services.windows);
 		});

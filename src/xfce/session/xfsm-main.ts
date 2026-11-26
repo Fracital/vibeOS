@@ -11,14 +11,7 @@ export async function requireSessionBus(
 	exec?: (program:string,argv:string[])=>Promise<void>,
 ):Promise<boolean>{
 	if(env.DBUS_SESSION_BUS_ADDRESS!==undefined)return true;
-	let path:string|undefined;
-	for(const dir of (env.PATH??'/usr/local/bin:/usr/bin:/bin').split(':')){
-		const candidate=guestPath(env.PWD??'/',(dir||'.')+'/dbus-launch');
-		try{
-			const info=await fs.stat(candidate);
-			if(!info.directory&&info.executable===true){path=candidate;break;}
-		}catch{/* g_find_program_in_path continues */}
-	}
+	const path=await findProgramInPath('dbus-launch',env,fs);
 	if(!path){critical('dbus-launch not found, the desktop will not work properly!');return true;}
 	if(argv[0]?.startsWith('dbus-launch'))throw Error('dbus-launch recursion');
 	const next=[path,'--sh-syntax','--exit-with-session',...argv];
@@ -27,4 +20,16 @@ export async function requireSessionBus(
 		await exec('dbus-launch',next);
 	}catch(error){critical('Could not spawn '+path+': '+(error instanceof Error?error.message:String(error)));}
 	return false;
+}
+
+// g_find_program_in_path over the guest filesystem only.
+export async function findProgramInPath(name:string,env:Readonly<Record<string,string>>,fs:Pick<FileSystem,'stat'>):Promise<string|undefined>{
+	const paths=name.includes('/')?[name]:(env.PATH??'/usr/local/bin:/usr/bin:/bin').split(':').map(dir=>(dir||'.')+'/'+name);
+	for(const path of paths){
+		const candidate=guestPath(env.PWD??'/',path);
+		try{
+			const info=await fs.stat(candidate);
+			if(!info.directory&&info.executable===true)return candidate;
+		}catch{/* absent or not executable */}
+	}
 }

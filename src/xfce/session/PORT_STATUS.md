@@ -83,7 +83,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 327 translated browser paths, 36 excluded, 42 not done.
+Inventory: 405 functions, 336 translated browser paths, 46 excluded, 23 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -205,15 +205,15 @@ xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps com
 
 ### xfce4-session/xfsm-compat-gnome.c
 
-Keyring lifetime-FD/output/PID algorithm translated and unit tested in xfsm-compat-gnome.ts. Not marked DONE: frozen rootfs lacks gnome-keyring-daemon, and current guest launcher has no inherited-FD capture adapter. SM proxy functions are X11-only, not compiled in Broadway.
+Frozen rootfs lacks gnome-keyring-daemon. The manager checks the guest PATH and reports the missing executable on GNOME-compatible startup. Successful keyring launch, inherited FD setup and shutdown are reference-inactive, by coordinator decision 2026-11-26 14:24Z. SM proxy functions are X11-only, not compiled in Broadway.
 
-- [ ] `child_setup` (NOT DONE)
-- [ ] `gnome_keyring_daemon_startup` (NOT DONE)
-- [ ] `gnome_keyring_daemon_shutdown` (NOT DONE)
+- [x] `child_setup` (EXCLUDED: reference-inactive)
+- [x] `gnome_keyring_daemon_startup` (DONE)
+- [x] `gnome_keyring_daemon_shutdown` (EXCLUDED: reference-inactive)
 - [x] `xfsm_compat_gnome_smproxy_startup` (EXCLUDED: compile-time)
 - [x] `xfsm_compat_gnome_smproxy_shutdown` (EXCLUDED: compile-time)
-- [ ] `xfsm_compat_gnome_startup` (NOT DONE)
-- [ ] `xfsm_compat_gnome_shutdown` (NOT DONE)
+- [x] `xfsm_compat_gnome_startup` (DONE)
+- [x] `xfsm_compat_gnome_shutdown` (EXCLUDED: reference-inactive)
 
 ### xfce4-session/xfsm-compat-kde.c
 
@@ -346,14 +346,14 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_finalize` (DONE)
 - [x] `xfsm_manager_set_state` (DONE)
 - [x] `xfsm_manager_new` (DONE)
-- [ ] `xfsm_manager_startup` (NOT DONE)
+- [x] `xfsm_manager_startup` (DONE)
 - [x] `xfsm_manager_restore_active_workspace` (DONE)
 - [x] `xfsm_run_discard_command` (DONE)
 - [x] `xfsm_manager_handle_failed_properties` (DONE)
 - [x] `xfsm_manager_choose_session` (DONE)
 - [x] `xfsm_manager_load_session` (DONE)
 - [x] `xfsm_manager_load_failsafe` (DONE)
-- [ ] `xfsm_splash_screen_choose` (NOT DONE)
+- [x] `xfsm_splash_screen_choose` (DONE)
 - [x] `xfsm_manager_load_settings` (DONE)
 - [x] `xfsm_manager_load` (DONE)
 - [x] `xfsm_manager_set_env_var` (DONE)
@@ -537,27 +537,27 @@ xfsm-shutdown.ts, xfsm-shutdown-fallback.ts, session-runtime.ts: frozen guest fa
 
 ### xfce4-session/xfsm-startup.c
 
-xfsm-startup.ts; saved priority restart tests pass; fallback/autostart/environment and agent lifecycle incomplete.
+xfsm-startup.ts and xfsm-startup-agents.ts: saved priority restart, failure ownership transfer, PATH discovery and warning ordering, KDE/GNOME order, filtered AT autostart before session clients. The frozen native/session/rootfs.json manifest contains no ssh-agent, gpg-agent, gpgconf, gnome-keyring-daemon or at-spi provider. Agent capture, PID parsing and shutdown branches and the positive GTK_MODULES export are reference-inactive. No X11 AT_SPI_IOR path is compiled. These exclusions are oracle-scoped, not support for arbitrary installed guest agents.
 
-- [ ] `xfsm_gpg_agent_pid` (NOT DONE)
-- [ ] `xfsm_ssh_agent_pid` (NOT DONE)
-- [ ] `xfsm_startup_init_agent` (NOT DONE)
-- [ ] `xfsm_gpg_agent_shutdown` (NOT DONE)
-- [ ] `xfsm_startup_init` (NOT DONE)
-- [ ] `xfsm_startup_shutdown` (NOT DONE)
+- [x] `xfsm_gpg_agent_pid` (EXCLUDED: reference-inactive)
+- [x] `xfsm_ssh_agent_pid` (EXCLUDED: reference-inactive)
+- [x] `xfsm_startup_init_agent` (EXCLUDED: reference-inactive)
+- [x] `xfsm_gpg_agent_shutdown` (EXCLUDED: reference-inactive)
+- [x] `xfsm_startup_init` (DONE)
+- [x] `xfsm_startup_shutdown` (EXCLUDED: reference-inactive)
 - [x] `xfsm_startup_autostart` (DONE)
-- [ ] `xfsm_startup_foreign` (NOT DONE)
-- [ ] `xfsm_startup_at_set_gtk_modules` (NOT DONE)
-- [ ] `xfsm_startup_at_spi_ior_set` (NOT DONE)
-- [ ] `xfsm_startup_at` (NOT DONE)
-- [ ] `xfsm_startup_begin` (NOT DONE)
+- [x] `xfsm_startup_foreign` (DONE)
+- [x] `xfsm_startup_at_set_gtk_modules` (EXCLUDED: reference-inactive)
+- [x] `xfsm_startup_at_spi_ior_set` (EXCLUDED: compile-time)
+- [x] `xfsm_startup_at` (DONE)
+- [x] `xfsm_startup_begin` (DONE)
 - [x] `xfsm_startup_start_properties` (DONE)
 - [x] `xfsm_startup_session_continue` (DONE)
 - [x] `xfsm_startup_session_next_prio_group` (DONE)
 - [x] `xfsm_startup_data_free` (DONE)
 - [x] `xfsm_startup_child_watch` (DONE)
 - [x] `xfsm_startup_timeout` (DONE)
-- [ ] `xfsm_startup_handle_failed_startup` (NOT DONE)
+- [x] `xfsm_startup_handle_failed_startup` (DONE)
 
 ### xfce4-session-logout/main.c
 
