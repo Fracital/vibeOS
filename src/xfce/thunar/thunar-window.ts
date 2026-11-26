@@ -4,7 +4,11 @@
 // device monitor, application ownership and window placement remain pending.
 import { createStandardViewSession, isThunarViewType } from './thunar-standard-view';
 import { ThunarShortcutsModel } from './thunar-shortcuts-model';
-import { localLocation } from './thunar-file';
+import { localLocation, GioError } from './thunar-file';
+import { createFiles, childPath } from './thunar-io-jobs';
+import { nextNewFileNameRaw } from './thunar-util';
+import { ThunarClipboardManager, type FileClipboard } from './thunar-clipboard-manager';
+import type { ConflictResponse } from './thunar-transfer-job';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 export interface WindowSettings {
 	menubar:boolean;statusbar:boolean;showHidden:boolean;separator:number;
@@ -21,6 +25,47 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 	const {view,preferences:prefs,files,metadata,home,scale}=session;
 	const {services}=context;
 	let generation=0,disposed=false;
+	const sharedClipboard=(services as typeof services & {fileClipboard?:FileClipboard}).fileClipboard;
+	const clipboard=sharedClipboard?new ThunarClipboardManager(sharedClipboard,services.fs):undefined;
+	let job:AbortController|undefined;
+	let conflict:{id:number;resolve:(response:ConflictResponse)=>void}|undefined;
+	let requestId=0,createRequest:{id:number;directory:string}|undefined;
+	let actionGeneration=0;
+	const publishActions=async()=>{
+		const id=++actionGeneration;
+		const dir=view.getCurrentDirectory();
+		const writable=dir?.path!==null&&dir?.isWritable()===true;
+		const canPaste=!!clipboard&&!!services.fs.copyNoReplace&&await clipboard.getCanPaste().catch(()=>false);
+		if(disposed||id!==actionGeneration)return;
+		context.send('file-actions',{create:!!services.fs.createExclusive&&writable&&!job,copy:!!clipboard&&view.getSelectedFiles().length>0&&!job,paste:writable&&canPaste&&!job});
+	};
+	const stopClipboard=clipboard?.subscribe(()=>void publishActions());
+	view.connect('state-changed',()=>void publishActions());
+	const startJob=(directory:string,operation:(signal:AbortSignal,completed:(path:string)=>void)=>Promise<unknown>)=>{
+		if(job||disposed)return;
+		const controller=new AbortController(),created:string[]=[];
+		job=controller;void publishActions();
+		void (async()=>{
+			try{await operation(controller.signal,path=>created.push(path))}
+			catch(error){if(!disposed)context.send('error',error instanceof Error?error.message:String(error))}
+			finally{
+				if(job===controller)job=undefined;
+				if(!disposed&&created.length&&view.getCurrentDirectory()?.path===directory){
+					await view.reload();
+					if(!disposed&&view.getCurrentDirectory()?.path===directory)view.setSelectedFiles(created.map(path=>localLocation(path).uri));
+				}
+				if(!disposed)void publishActions();
+			}
+		})().catch(error=>{if(!disposed)context.send('error',String(error))});
+	};
+	const askConflict=(source:string,destination:string):Promise<ConflictResponse>=>{
+		if(disposed)return Promise.resolve('cancel');
+		return new Promise(resolve=>{
+			const id=++requestId;conflict={id,resolve};
+			context.send('copy-conflict',{id,source,destination});
+		});
+	};
+
 	const shortcuts=new ThunarShortcutsModel(services.fs,files,metadata,services.icons,prefs,services.env,scale,rows=>context.send('shortcuts',rows as unknown as CloneValue));
 	const publish=async()=>{
 		const id=++generation,smallIcons=prefs.getProperty<boolean>('misc-small-toolbar-icons');
@@ -53,7 +98,7 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 							view.setViewType(isThunarViewType(preferred)?preferred:isThunarViewType(last)?last:'ThunarIconView');
 						}
 						await view.navigate(typeof message.payload==='string'&&message.payload?message.payload:home);
-						await publish();return;
+						await publish();await publishActions();return;
 					case 'home':await view.navigate(home);return;
 					case 'view-type':
 						if(isThunarViewType(message.payload)){view.setViewType(message.payload);await prefs.set('last-view',message.payload)}
@@ -69,6 +114,45 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 						else await services.launcher.openUri(file.uri);
 						return;
 					}
+					case 'request-create-file':{
+						const dir=view.getCurrentDirectory();
+						if(job||!services.fs.createExclusive||!dir?.path||!dir.isWritable())return;
+						const directory=dir.path,id=++requestId;
+						const names=new Set(await services.fs.readDir(directory));
+						if(disposed||view.getCurrentDirectory()?.path!==directory)return;
+						const icon=await services.icons.lookup('text-x-generic',48,scale()).catch(()=>undefined);
+						if(disposed||view.getCurrentDirectory()?.path!==directory)return;
+						createRequest={id,directory};
+						context.send('create-file-dialog',{id,name:nextNewFileNameRaw(names,'New Empty File','new'),iconUrl:icon?.url??''});
+						return;
+					}
+					case 'create-file-response':{
+						const data=message.payload as {id?:number;name?:string}|undefined;
+						if(!createRequest||data?.id!==createRequest.id)return;
+						const {directory}=createRequest;createRequest=undefined;
+						if(typeof data?.name!=='string')return;
+						const path=childPath(directory,data.name);
+						startJob(directory,(signal,completed)=>createFiles(services.fs,[path],undefined,signal,completed));
+						return;
+					}
+					case 'copy-files':
+						if(clipboard&&!job)await clipboard.copyFiles(view.getSelectedFiles());
+						await publishActions();return;
+					case 'paste-files':{
+						const dir=view.getCurrentDirectory();
+						if(!clipboard||!dir?.path||!dir.isWritable()||job)return;
+						const directory=dir.path;
+						startJob(directory,(signal,completed)=>clipboard.pasteFiles(directory,{signal,ask:askConflict,onCopied:(_source,path)=>completed(path)}));
+						return;
+					}
+					case 'copy-conflict-response':{
+						const data=message.payload as {id?:number;response?:ConflictResponse}|undefined;
+						if(conflict&&data?.id===conflict.id){
+							const current=conflict;conflict=undefined;
+							current.resolve(data.response==='rename'||data.response==='skip'?data.response:'cancel');
+						}
+						return;
+					}
 					case 'toggle-show-hidden':await prefs.set('last-show-hidden',!prefs.getProperty('last-show-hidden'));return;
 					case 'toggle-menubar':await prefs.set('last-menubar-visible',!prefs.getProperty('last-menubar-visible'));return;
 					case 'toggle-statusbar':await prefs.set('last-statusbar-visible',!prefs.getProperty('last-statusbar-visible'));return;
@@ -80,6 +164,6 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;stopIcons();stopScale();shortcuts.dispose();for(const id of prefSignals)prefs.disconnect(id);session.dispose()},
+		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();for(const id of prefSignals)prefs.disconnect(id);session.dispose()},
 	};
 }

@@ -93,3 +93,31 @@ export function getStatusbarTextForSingleFile(file:ThunarFile,options:StatusbarO
 	if(options.active&16)parts.push('Last Modified: '+file.getDateString('modified',options.dateStyle,options.dateCustomStyle));
 	return joinStatus(parts);
 }
+
+// thunar_util_str_get_extension and thunar_util_next_new_file_name_raw.
+export function filenameExtension(name:string):string {
+	let dot=name.lastIndexOf('.');
+	if(dot<=0||dot===name.length-1)return '';
+	const ext=name.slice(dot+1).toLowerCase();
+	if(['gz','bz2','lzma','lrz','rpm','lzo','xz','z'].includes(ext)){
+		const prior=name.lastIndexOf('.',dot-1);
+		if(prior>0&&dot-prior-1>=2&&dot-prior-1<=5)dot=prior;
+	}else if(ext==='in'){
+		for(let count=0;count<3;count++){
+			const prior=name.lastIndexOf('.',dot-1);
+			if(prior<=0||dot-prior-1<2)break;
+			const again=name.slice(prior+1,dot).toLowerCase()==='in';
+			dot=prior;if(!again)break;
+		}
+	}
+	return name.slice(dot);
+}
+export function nextNewFileNameRaw(names:ReadonlySet<string>,name:string,mode:'new'|'copy'|'link',directory=false):string{
+	const ext=directory?'':filenameExtension(name),stem=name.slice(0,name.length-ext.length);
+	let candidate=name,count=0;
+	while(names.has(candidate)){
+		count++;
+		candidate=mode==='new'?stem+' '+count+ext:mode==='copy'?stem+' (copy '+count+')'+ext:(count===1?'link to ':'link '+count+' to ')+stem+ext;
+	}
+	return candidate;
+}
