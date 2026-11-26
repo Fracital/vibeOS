@@ -108,8 +108,7 @@ export class GtkToolButton extends GtkToolItem {
 	private toolbar?:GtkToolbar;
 	private managedIcon?:GtkImage;
 	private directIcon?:GtkWidget;
-	private directStyle?:{flex:string;alignSelf:string;objectPosition:string};
-	private directObserver?:ResizeObserver;
+	private directStyle?:{flex:string;alignSelf:string};
 	constructor(icon?:GtkWidget,label?:string);
 	constructor(properties?:WidgetProperties);
 	constructor(arg:GtkWidget|WidgetProperties={},label=''){
@@ -132,7 +131,6 @@ export class GtkToolButton extends GtkToolItem {
 	getLabel():string{return String(this.getProperty('label')??'');}
 	override reconfigure(toolbar:GtkToolbar):void{this.toolbar=toolbar;this.refresh();}
 	private unmountContents():void{
-		this.directObserver?.disconnect();this.directObserver=undefined;
 		if(this.directIcon&&this.directStyle)Object.assign(this.directIcon.element.style,this.directStyle);
 		this.directIcon=undefined;this.directStyle=undefined;
 		const child=this.button.getChild();if(child)this.button.remove(child);
@@ -157,21 +155,11 @@ export class GtkToolButton extends GtkToolItem {
 		// to GtkButton, centered in the cross axis and filling its height.
 		if(showIcon&&!showLabel&&this.icon){
 			const icon=this.icon;this.directIcon=icon;
-			const {flex,alignSelf,objectPosition}=icon.element.style;
-			this.directStyle={flex,alignSelf,objectPosition};
+			const {flex,alignSelf}=icon.element.style;
+			this.directStyle={flex,alignSelf};
 			Object.assign(this.button.element.style,{display:'flex',flexDirection:'column',alignItems:'center'});
 			Object.assign(icon.element.style,{flex:'1 1 auto',alignSelf:'center'});
 			this.button.add(icon);icon.show();
-			if(icon instanceof GtkImage){
-				const place=()=>{
-					const size=icon.getProperty<number>('pixel-size');if(size<=0)return;
-					// GtkImage draws at floor((allocation.height - image.height)*.5).
-					const offset=Math.max(0,Math.floor((icon.element.clientHeight-size)/2));
-					const pos='50% '+offset+'px';
-					if(icon.element.style.objectPosition!==pos)icon.element.style.objectPosition=pos;
-				};
-				this.directObserver=new ResizeObserver(place);this.directObserver.observe(icon.element);place();
-			}
 		}else{
 			if(showIcon&&this.icon){this.content.packStart(this.icon,false,true);this.icon.show();}
 			if(showLabel){this.content.packStart(label,false,true);label.show();}
@@ -184,7 +172,6 @@ export class GtkToolButton extends GtkToolItem {
 	}
 	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='label'||name==='is-important')this.refresh();}
 	override destroy():void{
-		this.directObserver?.disconnect();
 		const detached=[this.icon,this.labelWidget,this.defaultLabel,this.content].filter((w):w is GtkWidget=>!!w&&!w.parent);
 		for(const widget of detached)widget.destroy();super.destroy();
 	}

@@ -94,6 +94,15 @@ try {
 	const image = new GtkImage({ 'pixel-size': 24, visible: true });
 	box.add(image);
 	assert(image.image.style.width === '24px', 'image sizing');
+	const imageProbe=document.createElement('canvas');imageProbe.width=imageProbe.height=64;
+	imageProbe.getContext('2d').fillRect(0,0,64,64);
+	const centeredImage=new GtkImage({visible:true,'pixel-size':32,src:imageProbe.toDataURL()});
+	centeredImage.setSizeRequest(48,48);root.append(centeredImage.element);
+	await centeredImage.image.decode();await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	await centeredImage.image.decode();
+	assert(centeredImage.image.naturalWidth===32&&centeredImage.element.getBoundingClientRect().width===48&&centeredImage.element.getBoundingClientRect().height===48,'GtkImage density and allocation remain independent');
+	assert(centeredImage.image.style.objectFit==='scale-down'&&centeredImage.image.style.objectPosition==='8px 8px','GtkImage centers a 32px pixbuf in 48px allocation');
+	centeredImage.destroy();
 	const model = new GtkTreeStore(['string']);
 	const row = model.append(['parent']);
 	model.append(['child'], row);
@@ -591,7 +600,7 @@ try {
 	for(let i=0;i<probeButtons.length;i++){
 		const button=probeButtons[i].element.querySelector('button'),image=probeIcons[i].element,b=button.getBoundingClientRect(),r=image.getBoundingClientRect();
 		assert(image.parentElement===button&&r.width===16&&r.height===27&&r.left-b.left===10&&r.top-b.top===5,'native icons-only toolbutton image allocation');
-		assert(image.style.objectPosition==='50% 5px','GtkImage floors vertical paint offset');
+		assert(image.style.objectPosition==='0px 5px','GtkImage floors vertical paint offset');
 	}
 	assert(alignmentChild.getPreferredWidth().natural===168&&alignmentChild.getPreferredWidth().minimum===168,'native search entry requisition 150+16+2');
 	assert(rect(alignment).width===347&&rect(alignment).height===34&&rect(alignmentChild).width===239,'native GtkToolItem border and scaled search allocation');
