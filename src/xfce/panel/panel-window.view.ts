@@ -86,6 +86,29 @@ export class PanelWindowView extends GtkContainer {
 	private enterOpacity=100;
 	private leaveOpacity=100;
 	private hiddenOffset?:{x:number;y:number};
+	private resizeFrame?:number;
+	private readonly requisitionNodes = new Set<Element>();
+	private readonly requisitionObserver = new ResizeObserver(() => this.queueRelayout());
+
+	private queueRelayout():void {
+		if(this.resizeFrame!==undefined)return;
+		this.resizeFrame=requestAnimationFrame(()=>{
+			this.resizeFrame=undefined;
+			if(this.element.isConnected)this.relayout();
+		});
+	}
+	private observeRequisitions():void {
+		// Guest Pango installs natural text widths after the first allocation.
+		// Follow realized content changes rather than polling or measuring
+		// temporary request clones; GTK queues a new size negotiation here.
+		const current=new Set(this.itembar.element.querySelectorAll('[data-vgtk-pango-text],img'));
+		for(const node of this.requisitionNodes)if(!current.has(node)){
+			this.requisitionObserver.unobserve(node);this.requisitionNodes.delete(node);
+		}
+		for(const node of current)if(!this.requisitionNodes.has(node)){
+			this.requisitionNodes.add(node);this.requisitionObserver.observe(node);
+		}
+	}
 
 	constructor(
 		readonly id: string,
@@ -100,6 +123,7 @@ export class PanelWindowView extends GtkContainer {
 		this.addCssClass('background');
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed', this.refreshBorder);
 		this.add(this.itembar);
+		this.connect('queue-resize',()=>this.queueRelayout());
 		this.model.area = monitor;
 		for (let i = 0; i < 2; i++) {
 			const handle = new GtkWidget({ visible: true }, 'widget');
@@ -165,6 +189,7 @@ export class PanelWindowView extends GtkContainer {
 	relayout(): void {
 		const model = this.model;
 		this.itembar.model.mode = model.mode;
+		this.observeRequisitions();
 		this.itembar.measureChildren();
 		const width = model.getPreferredWidth(this.itembar.getPreferredWidth()).natural;
 		const height = model.getPreferredHeight(this.itembar.getPreferredHeight()).natural;
@@ -259,6 +284,8 @@ export class PanelWindowView extends GtkContainer {
 	}
 
 	override destroy(): void {
+		this.requisitionObserver.disconnect();this.requisitionNodes.clear();
+		if(this.resizeFrame!==undefined)cancelAnimationFrame(this.resizeFrame);
 		this.element.ownerDocument.removeEventListener('vgtk:theme-changed', this.refreshBorder);
 		this.autohide?.dispose();this.unmountHidden?.();this.hiddenWindow.destroy();
 		this.display.clearStrut(this.id);
