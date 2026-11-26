@@ -41,12 +41,67 @@ const safeName=(name:string)=>!!name&&!/[\/\\\0]/.test(name)&&name!=='.'&&name!=
 export class GuestIconLookup implements IconLookup{
 	private theme='Tango';
 	private readonly themes=new Map<string,Promise<Theme>>();
+	private readonly directoryEntries=new Map<string,Promise<Set<string>>>();
+	private readonly fileChecks=new Map<string,Promise<boolean>>();
+	private readonly mtimes=new Map<string,string>();
+	private lastRescan=0;
+	private rescan?:Promise<void>;
 	private readonly leases=new Map<string,IconResult>();
-	private readonly releases=new Map<string,string>();
+	private readonly releases=new Set<string>();
 	private readonly listeners=new Set<()=>void>();
 	constructor(private readonly fs:FileSystem,private readonly roots:readonly string[]){}
-	setTheme(name:string):void{if(!safeName(name))throw Error('Invalid icon theme');if(name===this.theme)return;this.theme=name;for(const listener of this.listeners)listener();}
+	setTheme(name:string):void{if(!safeName(name))throw Error('Invalid icon theme');if(name===this.theme)return;this.theme=name;this.clearIndex();for(const listener of this.listeners)listener();}
 	subscribe(callback:()=>void):()=>void{this.listeners.add(callback);return()=>this.listeners.delete(callback);}
+	// GTK loads directories once, including negative/missing paths. Share
+	// in-flight reads across concurrent menu lookups. Parent listings avoid
+	// even issuing a guest RPC for nonexistent theme subdirectories.
+	private contents(path:string):Promise<Set<string>>{
+		let pending=this.directoryEntries.get(path);
+		if(!pending){
+			pending=(async()=>{
+				const root=this.roots.find(r=>path===r||path.startsWith(r+'/'));
+				if(root&&path!==root){
+					const i=path.lastIndexOf('/');
+					if(!(await this.contents(path.slice(0,i))).has(path.slice(i+1)))return new Set<string>();
+				}
+				try{return new Set(await this.fs.readDir(path));}catch{return new Set<string>();}
+			})();
+			this.directoryEntries.set(path,pending);
+		}
+		return pending;
+	}
+	private fileExists(path:string):Promise<boolean>{
+		let pending=this.fileChecks.get(path);
+		if(!pending){
+			pending=this.fs.stat(path).then(info=>!info.directory,()=>false);
+			this.fileChecks.set(path,pending);
+		}
+		return pending;
+	}
+	private async stamp(path:string):Promise<string>{
+		try{const info=await this.fs.stat(path);return info.directory?String(info.mtime):'missing';}catch{return 'missing';}
+	}
+	private async trackDirectory(path:string):Promise<void>{
+		if(!this.mtimes.has(path))this.mtimes.set(path,await this.stamp(path));
+	}
+	private clearIndex():void{
+		this.themes.clear();this.directoryEntries.clear();this.fileChecks.clear();this.mtimes.clear();this.leases.clear();
+		// Retain existing URL leases until dispose; mapped icons may still
+		// use them. New lookups resolve against the fresh index.
+	}
+	// gtk_icon_theme_rescan_if_needed checks root/theme directory mtimes
+	// after five seconds, not individual candidate files on each lookup.
+	private async ensureCurrent():Promise<void>{
+		if(this.rescan)return this.rescan;
+		const now=Date.now();if(now-this.lastRescan<5000)return;
+		this.lastRescan=now;
+		const snapshot=[...this.mtimes];
+		this.rescan=(async()=>{
+			const stamps=await Promise.all(snapshot.map(async([path,old])=>({path,old,stamp:await this.stamp(path)})));
+			if(stamps.some(x=>x.stamp!==x.old))this.clearIndex();
+		})();
+		try{await this.rescan;}finally{this.rescan=undefined;}
+	}
 	private async load(name:string):Promise<Theme>{
 		if(!safeName(name))throw Error('Invalid icon theme');
 		let pending=this.themes.get(name);
@@ -54,11 +109,13 @@ export class GuestIconLookup implements IconLookup{
 			pending=(async()=>{
 				let first:Map<string,Map<string,string>>|undefined;
 				const directories:Directory[]=[];
+				await Promise.all(this.roots.flatMap(root=>[this.trackDirectory(root),this.trackDirectory(root+'/'+name)]));
 				// insert_theme reads the first available index, then loads each
 				// subdirectory across the search paths in reverse order. The
 				// final list reversal preserves index order and gives the
 				// first search path priority on an otherwise identical tie.
 				for(const root of this.roots){
+					if(!(await this.contents(root+'/'+name)).has('index.theme'))continue;
 					try{first=ini(new TextDecoder().decode(await this.fs.readFile(root+'/'+name+'/index.theme')));break;}catch{}
 				}
 				const header=first?.get('Icon Theme');
@@ -74,7 +131,10 @@ export class GuestIconLookup implements IconLookup{
 					const max=kind==='Fixed'?size:kind==='Scalable'?Number(sec.get('MaxSize')??size):size+threshold;
 					for(const root of [...this.roots].reverse())directories.push({path:root+'/'+name+'/'+sub,size,scale,minimum:min,maximum:max,kind});
 				}
-				return {directories,inherits:comma(first?.get('Icon Theme')?.get('Inherits'))};
+				// Preserve list order for exact tie replacement; directory reads
+				// are coalesced by contents and do not probe each icon suffix.
+				const present=await Promise.all(directories.map(async d=>({d,names:await this.contents(d.path)})));
+				return {directories:present.filter(x=>x.names.size>0).map(x=>x.d),inherits:comma(first?.get('Icon Theme')?.get('Inherits'))};
 			})();
 			this.themes.set(name,pending);
 		}
@@ -88,14 +148,17 @@ export class GuestIconLookup implements IconLookup{
 			const difference=sizeDifference(d,size,scale);
 			if(best&&!betterDirectory(d,difference,best,bestDifference,size,scale))continue;
 			for(const suffix of (name.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){
-				const path=d.path+'/'+name+'.'+suffix;
-				try{if(!(await this.fs.stat(path)).directory){best=d;bestDifference=difference;bestPath=path;break;}}catch{}
+				const filename=name+'.'+suffix;
+				if(!(await this.contents(d.path)).has(filename))continue;
+				const path=d.path+'/'+filename;
+				if(await this.fileExists(path)){best=d;bestDifference=difference;bestPath=path;break;}
 			}
 		}
 		if(bestPath)return bestPath;
 		for(const parent of index.inherits){if(!safeName(parent))continue;const path=await this.find(name,parent,size,scale,seen);if(path)return path;}
 	}
 	async lookup(name:string,size:number,scale=1,options:{theme?:string;symbolic?:boolean;color?:string}={}):Promise<IconResult|undefined>{
+		await this.ensureCurrent();
 		const theme=options.theme??this.theme,key=JSON.stringify([name,size,scale,theme,options.symbolic,options.color]);
 		if(this.leases.has(key))return this.leases.get(key);
 		let path:string|undefined;
@@ -111,7 +174,7 @@ export class GuestIconLookup implements IconLookup{
 				}
 				if(path)break;
 				for(const root of this.roots){
-					for(const ext of (candidate.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){const direct=root+'/'+candidate+'.'+ext;try{if(!(await this.fs.stat(direct)).directory){path=direct;break;}}catch{}}
+					for(const ext of (candidate.endsWith('-symbolic')?['symbolic.png','png','svg','xpm']:['png','svg','xpm'])){const filename=candidate+'.'+ext;if(!(await this.contents(root)).has(filename))continue;const direct=root+'/'+filename;if(await this.fileExists(direct)){path=direct;break;}}
 					if(path)break;
 				}
 				if(path)break;
@@ -119,7 +182,7 @@ export class GuestIconLookup implements IconLookup{
 		}
 		if(!path)return;
 		const opened=await this.fs.openUrl(path),result={path,url:opened.url,size,scale,symbolic:path.includes('-symbolic.')};
-		this.leases.set(key,result);this.releases.set(key,opened.releaseId);return result;
+		this.leases.set(key,result);this.releases.add(opened.releaseId);return result;
 	}
-	dispose():void{for(const id of this.releases.values())this.fs.releaseUrl(id);this.releases.clear();this.leases.clear();this.listeners.clear();}
+	dispose():void{for(const id of this.releases.values())this.fs.releaseUrl(id);this.releases.clear();this.clearIndex();this.listeners.clear();}
 }
