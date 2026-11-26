@@ -2,6 +2,44 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: held-17 kernel and guest Cairo graph integration
+
+Private detached 9388e75 stack: 37eb4bd and c41f9a9 (kernel lstat/picker), 7af4b65 and 98b5ebb (shared text/Cairo bridge), owned 1c7753c. The font catalog initializes and strict DOM TypeScript and all 22 units pass, including the kernel picker. No shared source fixes in the owned branch. The graph port 35e85eb requires the Cairo bridge; integrate that dependency before the taskmanager commit.
+
+The graph renderer now uses guest Cairo image surfaces, preserves the upstream path and dash state, paints the logical-scale graph source into the device-scale destination via Cairo, and transfers final opaque RGBA to the canvas with putImageData. No Canvas2D path fallback. Direct upstream C oracle: 24 cases, CPU and memory/swap, light and dark, 100x30/197x83/198x83, 1x/2x, 715700 exact RGBA pixels, 0 differences. Source process-monitor.c SHA256 4c267e33eb20a1983dc5d84d9f31ad2d874db3ad76040562073b07e25c2a4845; extracted upstream paint functions with explicit allocation and a zero sentinel for the final history read, compiled against native Cairo 1.18.4. Source, driver, hashes, logs and staging recipe retained in .parity/master-9388e75/.parity and .parity/stack-held17-cairo. Guest rasterizer mjs SHA256 5e9e65dbd5a3ff2ba89e04e8468769c931080302fd30abc8bc6b8c4352ea9b46, wasm SHA256 1a0b852785a3e52033076f5f08cbf7b640c8bada8f1e80b1d86651536aa64c2b.
+
+Original requested stack site 2ec34992f07f174a: all eight main cells attempted; strict titlebar focus fails and frame is (0,27,400,630) instead of (440,85,400,630). Unmasked diagnostic actual-client crops / full viewport counts, C1/C2/F1/F2: pinned client 35485/125128/35465/125178, viewport 599977/2393676/600047/2393619; frozen client 40763/140068/40772/140261, viewport 599998/2393676/600039/2393658. Not passing release captures. Raw evidence .parity/taskmanager-pixels-held17-cairo-base-{fixture,frozen}.
+
+Coordinator approved private integration of xfwm 3011689, 8d195f7 and 170041f, with xfwm-frame-focus=1. The types.ts cherry-pick conflict preserves the kernel identity setter and xfwm setSize options. The graph candidate 265daf8156e06228 passes strict compile and 22/22 units; pinned four main captures pass settled focus, placement, Cairo/Pango and actual proc-fixture proof. Identity gate is explicitly disabled for collection because the shared NativeViewOptions lacks desktopId/iconName; the resulting absent titlebar identity remains a release failure. Original pinned clear interaction was blocked by an obsolete CSS selector after main capture; the harness now uses the actual input parent, retains the same interaction assertions and records its CSS class.
+
+Raw initial pinned candidate client counts 35260/124541/35247/124588, full frame 35653/125986/35623/126090, viewport 64120/238632/64099/238690. No masking, resizing or viewport alignment. Pinned widget-local graph diagnostics (not release comparisons) compare each actual plot allocation to the corresponding GTK plot allocation: CPU/memory 3/8,28/54,0/0,42/80 versus Canvas2D baseline 670/721,3300/3519,670/719,3300/3511. Remaining plot pixels lie in recent-sample regions; timing is a possible cause, not proved. The shared search entry uses g-searchentry rather than entry.search, actual x179 y6 w216 h17 with zero padding; GTK natural entry is 168x34. Toolbar 42px vs GTK 45px, moving tree rows 3px up; toolbutton image 16x24 vs 16x27. Fixed-region toolbar differences 9605/38468/9605/38468, header 3347/11985/3347/11985, rows 14605/47262/14605/47262, empty region zero in all cells. Titlebar icon 393/1445/376/1502. Reported to lil xan; no taskmanager-specific style override, fake identity or coordinate adjustment. Shared legend rounded background/frame and live process history remain differences. Exact parity NOT DONE, default-off.
+
+Frozen graph candidate all four cells completed (exit 0); focus, placement, Cairo/Pango and clear-icon interaction pass. Raw unmasked client/frame/viewport differences against ref-aefc3ef:
+
+| Cell | Client | Frame | Viewport |
+|---|---:|---:|---:|
+| Chromium 1x | 40541 | 40934 | 69404 |
+| Chromium 2x | 139498 | 140943 | 253578 |
+| Firefox 1x | 40514 | 40890 | 69362 |
+| Firefox 2x | 139508 | 141010 | 253659 |
+
+Evidence .parity/taskmanager-pixels-held17-cairo-graph-{fixture,frozen}; raw-comparison.json, raw PNG diffs and graph-widget-local-diagnostics.json (fixture) retain exact counts. No identity pass; the titlebar still has image-missing.png. No exact release cells pass.
+
+The corrected pinned harness rerun also exits 0 in all four cells. Raw client 35260/124530/35247/124588, full frame 35653/125975/35623/126090, full viewport 64138/238494/64064/238713. Evidence .parity/taskmanager-pixels-held17-cairo-graph-fixture-clear. The shared CSS node remains g-searchentry and the gate proves actual initial guest icon, typed symbolic icon, and cleared hidden state; no styling workaround.
+
+Coordinator then approved private shared identity 6558280 (cherry-picked 9eb8225). Owned 593517b restores desktopId=xfce4-taskmanager.desktop and iconName=org.xfce.taskmanager on view.open. Sources: upstream 1.6.0 xfce4-taskmanager.desktop.in and process-window.ui:8 icon_name; wasm/xfce/taskmanager-wasm/build-taskmanager-wasm.sh:133 installs the desktop file and :138 the real application icon PNGs. The port test verifies these values plus actual launch argv[0] forwarded by NativePortRuntime. New candidate 835bea73a5d62fbd passes strict DOM TypeScript and 22/22 units. Requires 6558280 before applying 593517b; no bare-master build claim. Browser matrix enables the strict identity gate.
+
+Final identity-enabled candidate 835bea73a5d62fbd: both four-cell runs exit 0, all strict capture prerequisites pass (focus, exact placement, real identity, Cairo, Pango, clear icon, and pinned proc bytes). Canonical desktop ID xfce4-taskmanager, actual launch program xfce4-taskmanager, loaded 64x64 PNG at titlebar rect [12,5,20,20]. Exact titlebar zero in all eight captures. Unmasked raw RGBA counts:
+
+| Cell | Pinned client/frame | Frozen client/frame | Pinned viewport | Frozen viewport | Titlebar pinned/frozen |
+|---|---:|---:|---:|---:|---:|
+| chromium 1x | 35260 | 40541 | 63482 | 68763 | 0/0 |
+| chromium 2x | 124541 | 139479 | 236275 | 251221 | 0/0 |
+| firefox 1x | 35247 | 40514 | 63477 | 68704 | 0/0 |
+| firefox 2x | 124588 | 139508 | 236356 | 251132 | 0/0 |
+
+Exact full frozen comparison still 0/4. Evidence .parity/taskmanager-pixels-held17-cairo-identity-{fixture,frozen}, including all main PNGs, allocation, interaction, focus, Cairo proofs, raw diff PNGs and raw-comparison.json. Both raw comparison logs and build/unit/browser logs retained in .parity/stack-held17-cairo. Shared GtkSearchEntry CSS-node regression remains the major client geometry blocker; no owner-side CSS or identity workaround. The observed multiline tree markup commit 4095d7f is not that fix and is not integrated. Preserve default-off; no push.
+
 ## 2026-11-26: master 9388e75 compatibility
 
 Detached master 9388e75 plus the 29 taskmanager-owned files from Lane B 4f1b451, with owned fix 1c7753c. NativeViewOptions on master lacks desktopId and iconName; removed both rather than cast or modify shared interfaces. Filter icon wire values are plain {url,symbolic} objects (including structured-clone test). GtkToolItem border-width=2 replaces the temporary GtkAlignment padding now that 7f58038 is on master. Master also contains 316203c and 32b5d64. No shared source edits, no push, native flag remains default-off.
