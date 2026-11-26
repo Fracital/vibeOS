@@ -32,7 +32,13 @@ test('mktemp native diagnostics, names, modes, and dry-run behavior',async t=>{
  }
  for(const args of [[],['-d'],['-u'],['name.XXX'],['-d','dir.XXXX'],['-u','--suffix=.txt','name.XXXX'],['-p',root,'name.XXXX'],['-t','name.XXXX'],['--tmpdir','name.XXXX'],['-dp'+root,'dir.XXX']]){
   printed='';const n=native('mktemp',args,root,env),a=await mktemp(args,io,env);assert.equal(a.status,n.status,args.join(' '));assert.equal(a.stderr,n.stderr);
-  const np=n.stdout.trimEnd(),ap=printed.trimEnd();assert.equal(np.length,ap.length);assert.equal(np.replace(/[A-Za-z0-9]+(?=\.[a-z]+$|$)/,'R'),ap.replace(/[A-Za-z0-9]+(?=\.[a-z]+$|$)/,'R'));
+  const np=n.stdout.trimEnd(),ap=printed.trimEnd();
+  // Normalize only the exact X run, not a random lowercase run that
+  // might accidentally make the preceding literal prefix match.
+  const template=args.find(v=>/X{3,}$/.test(v))??'tmp.XXXXXXXXXX';
+  const count=template.match(/X{3,}$/)[0].length,suffix=args.includes('--suffix=.txt')?'.txt':'';
+  const shape=p=>{const end=p.length-suffix.length,start=end-count;assert.ok(p.endsWith(suffix));assert.match(p.slice(start,end),new RegExp('^[A-Za-z0-9]{'+count+'}$'));return p.slice(0,start)+'X'.repeat(count)+p.slice(end);};
+  assert.equal(np.length,ap.length);assert.equal(shape(np),shape(ap));
   if(args.includes('-u')){await assert.rejects(lstat(path(ap)),{code:'ENOENT'});await assert.rejects(lstat(path(np)),{code:'ENOENT'});}
   else {const x=await lstat(path(np)),y=await lstat(path(ap));assert.equal(x.mode,y.mode);assert.equal(x.isDirectory(),y.isDirectory());}
  }
