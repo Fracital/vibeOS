@@ -26,7 +26,7 @@ a C arithmetic oracle is evidence of full session parity.
 | Shell smoke with native-xfdesktop=1, Chromium/Firefox | Real native boot verified; original smoke assumes wasm desktop process and canvas. Native-aware gate pending. |
 | Session smoke with native-xfdesktop=1, Chromium/Firefox | Not run; original standalone harness lacks the production parent native host. |
 | GTK WM smoke with native-xfdesktop=1, Chromium/Firefox | Chromium 15/15, exit 0 (d30bd9b). Headed Firefox 15/15, exit 0 (05eaee6, private Xvfb and trusted click before content focus assertion). |
-| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/16 settled desktop/selection/root-menu/Create New Folder pairs exact (44ba01e, 2026-11-26). Other states pending. |
+| Exact RGBA, 1x/2x Chromium/Firefox desktop, icons, menus, dialogs | Failed: 0/16 settled desktop/selection/root-menu/Create New Folder pairs exact (601d1819, green base 45c7398d, 2026-11-26). Other states pending. |
 | Actual wasm reference capture | Captured frozen ref-aefc3ef, actual wasm xfdesktop process, both browsers at both scales. |
 
 Headed Firefox production WM gate: private integration commit `05eaee6`
@@ -154,6 +154,49 @@ Child capture itself is implemented in the kernel. The scoped vgtk
 Launcher/SessionBridge lack spawnCapture, as shown by the failing
 `.parity/matrix-9388e75/launcher-capture-contract.ts` TS2339 test.
 The request was relayed to the shared owner, not duplicated in the kernel.
+
+### Green shared-base capture, 2026-11-26
+
+Private commit `601d181927d799d04c75f08cd25b5521b77ebeed`, tree
+`169456f03d432b561d3f5e43ec496e601503d65f`, from `45c7398d` and
+the owner directory at `be5e8f1` (including `d31b15a`). Strict DOM
+TypeScript and production build passed. The session stage was copied from
+native-port-plan-2 read-only; its guest rootfs index/data hashes match
+the frozen reference. The comparison used the same frozen screenshots
+and disjoint region definitions as the previous settled matrix.
+
+All four browser/DPR cells settled after two identical consecutive
+desktop captures with the actual panel workarea consumed. Physical
+PNG dimensions were checked (1280x800 or 2560x1600). No excluded pixels,
+alignment or tolerance. Counts below belong to the commit/tree above.
+Full per-state attribution and identifiers: `.parity/matrix-45c7398d/regions-settled.json`.
+
+| Cell | Desktop different | Background | Icons | Labels | Panel/dock | Selection total | Root menu total | Folder dialog total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 53931 | 44952 | 5310 | 2908 | 761 | 54427 | 64927 | 167402 |
+| Chromium 2x | 139211 | 104567 | 21052 | 11745 | 1847 | 141374 | 188681 | 604488 |
+| Firefox 1x | 147682 | 135966 | 5762 | 3783 | 2171 | 148095 | 153135 | 253140 |
+| Firefox 2x | 311982 | 272461 | 22086 | 13079 | 4356 | 313917 | 348624 | 769755 |
+
+0/16 exact. Desktop background and labels unchanged in all cells.
+Icon-region deltas 0/-86/0/+162; panel/dock +80/+241/+64/+68
+(includes the unmasked clock). The icon/label layout remains displaced
+about 7 logical pixels horizontally; it is an xfdesktop-icons owner item.
+Wallpaper scaling/compositing and icon saturation: port-vgtk-2.
+Label rasterization: TS text stack. Panel/dock: port-panel.
+The Launcher/SessionBridge capture RPC is native-port-plan-2's item.
+
+The folder dialog moved from (490,330,300,140) to (0,27,300,140)
+in every cell, versus frozen (490,315,300,140). GTK's
+gtk/ui/gtkdialog.ui sets center-on-parent; upstream
+xfdesktop-file-icon-manager.c:694-697 and 1162-1166 pass the mapped
+desktop GtkWindow as the transient parent. vGTK GtkDialog inherits
+window-position:none and mountTransient passes view.window only
+(absent on desktop mounts). Relayed the default and actual mapped-parent
+geometry issue to shared vGTK/WM owners, not an app-specific offset.
+Menu remains (500,350,193,239) versus frozen (495,346,213,249).
+Folder dialog totals increased 61412/251265/56171/243473.
+No native-switch change. The private generated build/staging was removed.
 
 Window list consumes PlatformServices.windowState (8931eb7) when installed,
 including authoritative stacking index, skipPager, shaded, minimized and
