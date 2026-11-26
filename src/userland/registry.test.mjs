@@ -151,3 +151,44 @@ test('run(ctx) uses caller-scoped existing provider, not a second kernel', async
  assert.deepEqual(seen,[{f:'vibe.proc.available',path:'/proc/uptime',field:'uptime'}]);
  finish(0);
 });
+
+test('registry binds final worker IPC table after Dusk spreads base funcs and native tty attaches', async () => {
+ const {installUserlandEngineIpc} = await import('./registry.ts');
+ const registry = new CommandRegistry(), pid = 48;
+ let exit, seen;
+ const handle = {exit:new Promise(r=>exit=r)};
+ const manager = {
+  getProcessRecord: p=>p===pid?{cwd:'/',env:{}}:undefined,
+  getProcess: p=>p===pid?handle:undefined,
+  async engineFactory(p,table){seen=table;return p;}
+ };
+ registry.registerCommand('ttycheck',{async run(ctx){
+  assert.equal(ctx.pid,pid);
+  assert.equal(await ctx.kernelCall('tty.isatty',{fd:0}),true);
+  assert.deepEqual(await ctx.kernelCall('vibe.pty.ioctl',{fd:0,request:0x5413}),[24,0,80,0,0,0,0,0]);
+  assert.equal(await ctx.kernelCall('vibe.proc.available',{path:'/proc/uptime'}),true);
+  return 7;
+ }},meta);
+ installUserlandEngineIpc(registry,manager,{},{});
+ installUserlandEngineIpc(registry,manager,{},{}); // idempotent
+ // Exact nativeHost installation order: an outer wrapper populates final
+ // table, then invokes the previously captured registry engine factory.
+ const inner=manager.engineFactory.bind(manager);
+ manager.engineFactory=(p,table)=>{
+  if(p===pid){
+   table['tty.isatty']=(m,send)=>send({value:m.fd===0});
+   table['vibe.pty.ioctl']=(m,send)=>{assert.equal(m.fd,0);assert.equal(m.request,0x5413);send({value:[24,0,80,0,0,0,0,0]});};
+  }
+  return inner(p,table);
+ };
+ const base={'vibe.proc.available':(_m,send)=>send({value:true})},final={...base};
+ assert.equal(await manager.engineFactory(pid,final),pid);
+ assert.equal(seen,final);assert.equal(base['vibe.userland.start'],undefined);
+ let reply;final['vibe.userland.start']({name:'ttycheck',argv:[]},r=>reply=r);
+ assert.equal(reply.value,true);
+ await new Promise(r=>setImmediate(r));
+ final['vibe.userland.poll']({},r=>reply=r);
+ assert.deepEqual(reply.value,{kind:'exit',status:7});
+ exit(7);
+ const host={};await manager.engineFactory(0,host);assert.equal(host['vibe.userland.start'],undefined);
+});

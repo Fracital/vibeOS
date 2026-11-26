@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import type { FSBackend, ProcessManager } from '@nightnetwork/dusk';
-import { extendGuestIpc, type GuestVfs, type IpcTable } from '../dom/guestVfs';
+import type { GuestVfs, IpcTable } from '../dom/guestVfs';
 import type { FSCaller } from '../dom/guestFs';
 
 export type KernelCommand = "vibe.proc.available" | "vibe.proc.read" | "vibe.proc.getpriority" | "vibe.proc.setpriority" | "vibe.fs.statfs" | "vibe.pty.read" | "vibe.pty.ioctl" | "tty.isatty" | "tty.setRawMode" | "tty.getWinSize";
@@ -218,7 +218,22 @@ export function installCommandIpc(reg: CommandRegistry, pid: number, table: IpcT
 		catch (error) { send({error: String(error)}); }
 	};
 }
+// Dusk spreads buildFuncs(pid) into the final worker table, then the
+// foreground native bridge installs direct PTY handlers on that final
+// object. Capture that same table, not the discarded buildFuncs object.
+// Bootstrap installs this wrapper before the native foreground wrapper.
+const engineManagers = new WeakSet<ProcessManager>();
+export function installUserlandEngineIpc(reg: CommandRegistry, manager: ProcessManager, fs: FSBackend, vfs: GuestVfs): void {
+	if (engineManagers.has(manager)) return;
+	engineManagers.add(manager);
+	const internal = manager as unknown as {engineFactory(pid: number, table: IpcTable): Promise<unknown>};
+	const original = internal.engineFactory.bind(manager);
+	internal.engineFactory = (pid, table) => {
+		if (pid > 0) installCommandIpc(reg, pid, table, manager, fs, vfs);
+		return original(pid, table);
+	};
+}
 export function initializeUserland(manager: ProcessManager, fs: FSBackend, vfs: GuestVfs): void {
 	loadDefinitions();
-	extendGuestIpc(manager, (pid, table) => installCommandIpc(registry, pid, table, manager, fs, vfs));
+	installUserlandEngineIpc(registry, manager, fs, vfs);
 }
