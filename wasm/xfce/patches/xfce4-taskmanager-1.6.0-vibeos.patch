@@ -153,3 +153,32 @@ diff -ruN a/src/meson.build b/src/meson.build
    install: true,
    install_dir: get_option('prefix') / get_option('bindir'),
  )
+diff -ruN a/src/settings-dialog.c b/src/settings-dialog.c
+--- a/src/settings-dialog.c
++++ b/src/settings-dialog.c
+@@ -236,12 +236,20 @@
+ {
+ 	GtkBuilder *builder;
+ 	GtkWidget *dialog;
+-
++	GError *error = NULL;
++
++	/* GtkBuilder needs the libxfce4ui type in static wasm links too.
++	 * A reference to its get_type also prevents the linker discarding it. */
++	g_type_ensure (XFCE_TYPE_TITLED_DIALOG);
+ 	builder = gtk_builder_new ();
+-	gtk_builder_add_from_resource (GTK_BUILDER (builder),
+-		"/org/xfce/taskmanager/settings-dialog/settings-dialog.ui",
+-		NULL);
+-	g_return_if_fail (GTK_IS_BUILDER (builder));
++	if (!gtk_builder_add_from_resource (GTK_BUILDER (builder),
++		"/org/xfce/taskmanager/settings-dialog/settings-dialog.ui", &error))
++	{
++		g_warning ("Unable to load Task Manager Settings: %s", error ? error->message : "unknown error");
++		g_clear_error (&error);
++		g_object_unref (builder);
++		return;
++	}
+ 
+ 	dialog = xtm_settings_dialog_new (builder, parent_window);
+ 
