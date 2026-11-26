@@ -11,6 +11,7 @@ import { GtkLabel } from './label';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkSettings } from './misc';
 import type {GtkWindowPosition} from '../platform/nativePorts';
+import {registerWindowMoveTranslator,recordWindowMove,translateWindowMove,type GtkWindowGravity} from './windowPosition';
 import {measurePangoText} from '../theme/paintText';
 
 export class GtkWindow extends GtkBin {
@@ -18,8 +19,9 @@ export class GtkWindow extends GtkBin {
 	private positionExplicit:boolean;
 	constructor(properties: WidgetProperties = {}, node = 'window') {
 		super({ title: '', modal: false, decorated: true, resizable: true, 'default-width': -1, 'default-height': -1,
-			'keep-above': false, 'close-on-focus-out': false, 'window-position':node==='dialog'?'center-on-parent':'none', ...properties }, node);
+			'keep-above': false, 'close-on-focus-out': false, gravity:'north-west', 'window-position':node==='dialog'?'center-on-parent':'none', ...properties }, node);
 		this.positionExplicit=Object.prototype.hasOwnProperty.call(properties,'window-position');
+		registerWindowMoveTranslator(this.element,position=>{const d=this.provisionalDecoration();return translateWindowMove(position,d.shadow,d.title.natural.height,this.getProperty<GtkWindowGravity>('gravity'));});
 		this.element.tabIndex = -1;
 		this.element.setAttribute('role', 'dialog');
 		this.observer = new ResizeObserver(() => {
@@ -121,7 +123,7 @@ export class GtkWindow extends GtkBin {
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
 	close(): void { if (this.emit('delete-event') !== true) { this.hide(); this.emit('closed'); } }
-	move(x: number, y: number): void { this.emit('move-request', x, y); this.element.dispatchEvent(new CustomEvent('vgtk:move-request',{bubbles:true,detail:{x,y}})); }
+	move(x: number, y: number): void { recordWindowMove(this.element,x,y);this.emit('move-request', x, y); this.element.dispatchEvent(new CustomEvent('vgtk:move-request',{bubbles:true,detail:{x,y}})); }
 	setDefaultSize(width:number,height:number):void{
 		this.freezeNotify();this.setProperty('default-width',width);this.setProperty('default-height',height);this.thawNotify();
 	}

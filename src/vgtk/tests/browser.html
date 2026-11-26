@@ -20,6 +20,7 @@ import {
 	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
+import {takeWindowMove} from '/compiled/widgets/windowPosition';
 import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
 import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
@@ -725,6 +726,10 @@ try {
 	const csdWindow=new GtkWindow({visible:true,title:'Test',resizable:false});
 	const csdChild=new GtkWidget({visible:true,'width-request':300,'height-request':90});csdWindow.add(csdChild);csdHost.append(csdWindow.element);
 	const provisional=csdWindow.getProvisionalGeometry();
+	csdWindow.move(40,40);csdWindow.move(200,200);
+	const move=takeWindowMove(csdWindow.element);
+	assert(move.x===188&&move.y===190&&takeWindowMove(csdWindow.element)===undefined,'GtkWindow last explicit move excludes measured themed NW shadow: '+JSON.stringify(move));
+
 	assert(provisional.csd.width===24&&provisional.csd.height===61,'GtkWindow themed shadow and header requisition: '+JSON.stringify(provisional));
 	assert(provisional.windowAllocation.width===324&&provisional.windowAllocation.height===151&&provisional.contentAllocation.width===300&&provisional.contentAllocation.height===90,'GtkWindow provisional GTK allocation from child requisition');
 	csdWindow.setDefaultSize(400,200);
