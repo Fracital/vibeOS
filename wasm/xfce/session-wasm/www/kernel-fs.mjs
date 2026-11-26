@@ -766,6 +766,7 @@ export class KernelFs {
 				if(!isDir(node.mode))fail(ENOTDIR);
 				return [...node.entries.keys()].sort();
 			}
+			case 'lstat':
 			case 'stat': {
 				const a = this.attr(this.resolve(path, true));
 				delete a.g;

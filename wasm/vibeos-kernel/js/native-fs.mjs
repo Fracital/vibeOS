@@ -179,6 +179,7 @@ export const createKernelNativeFs = async ({ layout, user, log, store = '', lock
 			}
 			case 'list':
 				return (await layout.readdir(path, user)).sort();
+			case 'lstat':
 			case 'stat': {
 				const st = await layout.lstat(path, user);
 				const type = st.mode & 0o170000;
