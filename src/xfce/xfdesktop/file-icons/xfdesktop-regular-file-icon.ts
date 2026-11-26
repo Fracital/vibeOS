@@ -141,6 +141,6 @@ export async function newRegularFileIcon(
 	return {
 		id: path, path, label, iconName, url, release, hidden, directory: info.directory, kind: 'regular', info,
 		opacity: 1,
-		tooltip: (comment ? comment + '\n' : '') + 'Name: ' + label + '\nType: ' + description + '\nSize: ' + formatFileSize(info.size) + '\nLast modified: ' + formatTimeForDisplay(Math.trunc(info.mtime / 1000)),
+		tooltip: (comment ? comment + '\n' : '') + 'Name: ' + label + '\nType: ' + description + '\nSize: ' + formatFileSize(info.size) + '\nLast modified: ' + (info.mtime === null ? 'Unknown' : formatTimeForDisplay(Math.trunc(info.mtime / 1000))),
 	};
 }

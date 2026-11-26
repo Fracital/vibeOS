@@ -1231,3 +1231,39 @@ test('workspace actions use explicit group capabilities, last workspace and conf
 	await activateWindowListItem(windows,'x'); await activateWindowListItem(windows,'y'); await activateWindowListItem(windows,'missing');
 	assert.deepEqual(calls,[['workspace',1],['window','x'],['window','y']]);
 });
+
+test('regular file tooltip reports an absent modification timestamp as Unknown', async () => {
+	const icon = await newRegularFileIcon('/Desktop/file.txt', {directory:false, size:5, mtime:null, mimeType:'text/plain'}, {
+		env: {}, fs: {readFile: async () => {throw Error('no MIME database');}},
+		icons: {lookup: async name => ({url:name})},
+	}, 48, 1, false);
+	assert.match(icon.tooltip, /Last modified: Unknown$/);
+});
+
+test('special file tooltip reports an absent modification timestamp as Unknown', async () => {
+	const icon = await newSpecialFileIcon('home', '/home/user', {
+		fs: {stat: async () => ({directory:true, size:0, mtime:null})},
+		icons: {lookup: async name => ({url:name})},
+	}, 48, 1);
+	assert.match(icon.tooltip, /Last modified: Unknown$/);
+});
+
+test('migration compares missing modification timestamps explicitly, preserving equal candidates', async () => {
+	const workarea = {x:0, y:0, width:216, height:216};
+	for (const [modern, legacy, expected] of [[null,null,'modern'], [0,null,'modern'], [null,0,'legacy'], [10,10,'modern'], [10,11,'legacy'], [null,-1,'legacy']]) {
+		const files = new Map([
+			['/config/xfce4/desktop/icons.screen0-216x216.rc', [modern, 'modern']],
+			['/config/xfce4/desktop/icons.screen0-200x200.rc', [legacy, 'legacy']],
+		]);
+		const fs = {
+			stat: async path => {
+				if (!files.has(path)) throw Object.assign(Error('missing'), {code:'ENOENT'});
+				return {directory:false, mtime:files.get(path)[0]};
+			},
+			readFile: async path => new TextEncoder().encode('[' + files.get(path)[1] + ']\nrow=0\ncol=0\n'),
+		};
+		const channel = {getCached: () => [], setProperty: async () => {}};
+		const config = await tryMigrateIconPositions(fs, channel, ['/config'], 'monitor', workarea, [workarea], PositionLevel.Primary, 100);
+		assert.deepEqual([...config.iconPositions.keys()], [expected], JSON.stringify([modern, legacy]));
+	}
+});

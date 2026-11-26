@@ -159,7 +159,10 @@ export async function tryMigrateIconPositions(
 	};
 	let file = await lookup('0-' + total.width + 'x' + total.height);
 	const file418 = await lookup('0-' + (total.width - 16) + 'x' + (total.height - 16));
-	if (file418 && (!file || file418.mtime > file.mtime)) file = file418;
+	// A missing modification date is not the Unix epoch. Unknown dates
+	// compare equal only to each other and precede known dates.
+	if (file418 && (!file || (file418.mtime !== null
+		&& (file.mtime === null || file418.mtime > file.mtime)))) file = file418;
 	file ??= await lookup('0');
 	file ??= await lookup('.latest');
 	if (!file) return null;
