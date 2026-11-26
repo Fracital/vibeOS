@@ -15,8 +15,10 @@ import { createProcessTree } from './process-tree-model.ts';
 const priorityValues = [15, 5, 0, -5, -15];
 const decoder = new TextDecoder();
 
-export async function createWorker(context: WorkerContext & { pid?: number }): Promise<WorkerProgram> {
+export async function createWorker(context: WorkerContext & { pid?: number; search?: string }): Promise<WorkerProgram> {
 	const { fs, xfconf, processes, icons } = context.services;
+	// process-window.c:318-324: Broadway hides X11 Identify. Native picking is an explicit extension.
+	const identifyEnabled = new URLSearchParams(context.search ?? "").get("taskmanager-identify") === "1";
 	const backend = new TaskManagerLinux(fs);
 	// Do not claim a functioning native task manager against an adapter that
 	// exposes only the disk-backed guest filesystem. /proc is a kernel mount.
@@ -66,7 +68,7 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 			const generation = ++iconGeneration;
 			const [icon, identify, clear1, clear2] = await Promise.all([
 				icons.lookup('preferences-system-symbolic', 16, 1, { symbolic: true }),
-				icons.lookup('xc_crosshair-symbolic', 16, 1, { symbolic: true }),
+				identifyEnabled ? icons.lookup('xc_crosshair-symbolic', 16, 1, { symbolic: true }) : undefined,
 				icons.lookup('edit-clear', 16, 1),
 				icons.lookup('edit-clear', 16, 2),
 			]);
@@ -93,7 +95,7 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 			settings: { ...snapshot },
 			ownerUid,
 			info: systemInfo ? { ...systemInfo } : null,
-			sampleSequence, settingsIconUrl, identifyIconUrl, filterClearIcons,
+			sampleSequence, settingsIconUrl, identifyEnabled, identifyIconUrl, filterClearIcons,
 			rows: currentRows.map(row => ({ ...row })),
 			// Stable IDs describe hierarchy without duplicating entire process rows.
 			tree: snapshot['process-tree'] ? createProcessTree(currentRows).map(serializeNode) : null,
@@ -197,7 +199,7 @@ export async function createWorker(context: WorkerContext & { pid?: number }): P
 						}
 					}
 				} else if (message.type === 'identify-window') {
-					void identifyWindow();
+					if (identifyEnabled) void identifyWindow();
 				} else if (message.type === 'help') {
 					await context.services.launcher.openUri('https://docs.xfce.org/apps/xfce4-taskmanager/start');
 				} else if (message.type === 'refresh') {

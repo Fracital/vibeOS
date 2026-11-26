@@ -23,6 +23,7 @@ const diagnosticFocus=process.env.TASKMANAGER_FOCUS_DIAGNOSTIC==='1';
 assert.ok(!diagnosticFocus||settledFocus,'diagnostic still requires a trusted titlebar click');
 const fixtureMode=variant==='fixture';
 const frameFocus=mode==='candidate'&&process.env.TASKMANAGER_FRAME_FOCUS==='1';
+const identifyOptIn=mode==='candidate'&&(process.env.TASKMANAGER_IDENTIFY_LIVE==='1'||process.env.TASKMANAGER_IDENTIFY_ENOSYS==='1');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const fixtureBytes=fixtureMode?await readFile(resolve(process.env.TASKMANAGER_PROC_FIXTURE??'missing-fixture')):null;
 const fixture=fixtureBytes?JSON.parse(fixtureBytes.toString('utf8')):null;
@@ -42,7 +43,7 @@ const out=resolve(process.env.TASKMANAGER_PIXELS_DIR??(variant==='frozen'?'.pari
 const secondary=process.env.TASKMANAGER_SECONDARY==='1';
 const settingsTrace=process.env.TASKMANAGER_SETTINGS_TRACE==='1';
 await mkdir(out,{recursive:true});
-const provenance={captureProtocol:diagnosticFocus?'focus BODY, not gated':settledFocus?'trusted-titlebar-settled':'diagnostic',frameFocus,reference:fixtureMode?'8fc540a WASM task manager and recorded proc fixture; private shared shell':'ref-aefc3ef',variant,site,mode,fixtureSha256:fixtureBytes?hash(fixtureBytes):null,shippingManifestSha256:shippingManifest?hash(shippingManifest):null,nativeBase:mode==='compare'?null:JSON.parse(await readFile(join(site,'native/session.json'),'utf8')).base};
+const provenance={captureProtocol:diagnosticFocus?'focus BODY, not gated':settledFocus?'trusted-titlebar-settled':'diagnostic',frameFocus,identifyOptIn,reference:fixtureMode?'8fc540a WASM task manager and recorded proc fixture; private shared shell':'ref-aefc3ef',variant,site,mode,fixtureSha256:fixtureBytes?hash(fixtureBytes):null,shippingManifestSha256:shippingManifest?hash(shippingManifest):null,nativeBase:mode==='compare'?null:JSON.parse(await readFile(join(site,'native/session.json'),'utf8')).base};
 const matrix=['chromium','firefox'].flatMap(engine=>[1,2].map(dpr=>({engine,dpr})))
 	.filter(({engine,dpr})=>(!process.env.TASKMANAGER_BROWSER||engine===process.env.TASKMANAGER_BROWSER.toLowerCase())&&(!process.env.TASKMANAGER_DPR||dpr===Number(process.env.TASKMANAGER_DPR)));
 
@@ -74,7 +75,7 @@ const server=createServer(async(req,res)=>{
 	}catch(error){res.statusCode=404;res.end(String(error));}
 });
 if(mode!=='compare')await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-const origin=mode==='compare'?'':('http://127.0.0.1:'+server.address().port+'/?native-taskmanager='+(mode==='candidate'?'1&kernel=worker':variant!=='frozen'?'0&kernel=worker':'0')+'&taskmanager-diagnostics=1'+(frameFocus?'&xfwm-frame-focus=1':''));
+const origin=mode==='compare'?'':('http://127.0.0.1:'+server.address().port+'/?native-taskmanager='+(mode==='candidate'?'1&kernel=worker':variant!=='frozen'?'0&kernel=worker':'0')+'&taskmanager-diagnostics=1'+(frameFocus?'&xfwm-frame-focus=1':'')+(identifyOptIn?'&taskmanager-identify=1':''));
 async function port() {
 	const s=netServer();
 	await new Promise(resolve=>s.listen(0,'127.0.0.1',resolve));
@@ -352,6 +353,11 @@ async function collect(browser,engine,dpr){
 	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_PANGO==='1'){
 		assert.equal(settled.textRequisition,'pango','guest Pango requisition, not browser fallback');
 		assert.ok(!(page.errors??[]).some(e=>/vgtk_text_font_metrics|Cannot call unknown function/.test(JSON.stringify(e))),'guest Pango rasterizer ABI must not abort');
+	}
+	if(mode==='candidate'){
+		const toolbar=await page.eval(`(()=>{const root=document.querySelector('[data-native-port="taskmanager"]'),t=root.querySelector('.g-toolbar'),entry=t.querySelector('.g-entry.search'),identify=t.querySelector('[title="Identify an open window by clicking on it."]'),button=t.querySelector('[title="Settings"]');const rect=e=>{const r=e?.getBoundingClientRect(),b=t.getBoundingClientRect();return r?[r.x-b.x,r.y-b.y,r.width,r.height]:null};return {toolbar:rect(t),entry:rect(entry),settings:rect(button),identifyVisible:!!identify?.getClientRects().length};})()`);
+		assert.equal(toolbar.identifyVisible,identifyOptIn,'Identify only with explicit opt-in');
+		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-toolbar-proof.json'),JSON.stringify(toolbar,null,2)+'\n');
 	}
 	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_CAIRO==='1'){
 		const graphs=await page.eval(`[...document.querySelectorAll('[data-native-port="taskmanager"] .g-drawingarea')].map(c=>({rasterizer:c.dataset.xtmRasterizer,backing:[c.width,c.height],logical:[c.clientWidth,c.clientHeight]}))`);

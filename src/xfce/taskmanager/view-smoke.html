@@ -43,7 +43,10 @@ try {
 	check(root.querySelectorAll('tbody tr').length === 2, 'process rows present');
 	check(!root.querySelector('tbody .g-expander'), 'flat model has no expanders');
 	const identify = root.querySelector('[title="Identify an open window by clicking on it."]');
-	check(identify, 'Identify Window toolbar button');
+	check(identify && !identify.getClientRects().length, 'Identify Window hidden by default');
+	view.receive({type:'snapshot',payload:{...snapshot,identifyEnabled:true}});
+	await nextFrame();
+	check(identify.getClientRects().length > 0, 'Identify Window opt-in toolbar button');
 	identify.querySelector('button').click();
 	check(messages.some(m => m.type === 'identify-window'), 'Identify Window intent');
 	view.receive({type:'pick-result', payload:102});

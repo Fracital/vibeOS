@@ -25,6 +25,7 @@ interface Snapshot {
 	info: SystemInfo | null;
 	sampleSequence: number;
 	settingsIconUrl?: string;
+	identifyEnabled?: boolean;
 	identifyIconUrl?: string;
 	filterClearIcons?: ({ url: string; symbolic: boolean } | undefined)[];
 	rows: TaskRow[];
@@ -68,7 +69,7 @@ export function createView(context: ViewContext): ViewProgram {
 	};
 	const content = new GtkBox({ orientation: 'vertical', vexpand: true, hexpand: true });
 	content.addCssClass('xtm-process-window');
-	const toolbar = new GtkToolbar({ orientation: 'horizontal', 'toolbar-style': 'icons', 'icon-size': 'small-toolbar' });
+	const toolbar = new GtkToolbar({ orientation: 'horizontal', 'toolbar-style': 'both-horiz', 'icon-size': 'small-toolbar' });
 	const settingsButton = new GtkToolButton({ 'tooltip-text': 'Settings' });
 	const settingsIcon = new GtkImage({ 'icon-name': 'preferences-system-symbolic', 'pixel-size': 16 });
 	settingsButton.setIconWidget(settingsIcon);
@@ -185,6 +186,8 @@ export function createView(context: ViewContext): ViewProgram {
 	paned.pack2(main, true, true);
 	content.packStart(paned, true, true, 0);
 	content.showAll();
+	// Broadway does not expose the X11 Identify button. Only the worker's explicit opt-in may show it.
+	identifyButton.hide();
 	rootWarning.hide();
 	swapLabel.hide();
 	context.root.append(content.element);
@@ -436,6 +439,7 @@ export function createView(context: ViewContext): ViewProgram {
 			try {
 				settings = snapshot.settings;
 				if (snapshot.settingsIconUrl) settingsIcon.setFromFile(snapshot.settingsIconUrl);
+				identifyButton.setProperty('visible', snapshot.identifyEnabled === true);
 				if (snapshot.identifyIconUrl) identifyIcon.setFromFile(snapshot.identifyIconUrl);
 				if (initialFilterIcon && snapshot.filterClearIcons) {
 					const clear = snapshot.filterClearIcons[devicePixelRatio >= 2 ? 1 : 0] ?? snapshot.filterClearIcons[0];
