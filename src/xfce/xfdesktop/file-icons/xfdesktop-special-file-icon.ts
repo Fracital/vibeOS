@@ -2,7 +2,8 @@
 // Copyright (c) 2006-2007,2024 Brian Tarricone.
 // SPDX-License-Identifier: GPL-2.0-or-later
 import type { PlatformServices } from '../../../vgtk/platform/index.ts';
-import type { DesktopFileIcon } from './xfdesktop-file-icon.ts';
+import { formatFileSize, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
+import { formatTimeForDisplay } from '../file-utils.ts';
 
 export async function newSpecialFileIcon(
 	type: 'home' | 'filesystem' | 'trash', home: string, services: PlatformServices, size: number, scale: number,
@@ -20,8 +21,16 @@ export async function newSpecialFileIcon(
 	const iconName = type === 'home' ? 'user-home' : type === 'filesystem' ? 'drive-harddisk' : full ? 'user-trash-full' : 'user-trash';
 	const label = type === 'home' ? 'Home' : type === 'filesystem' ? 'File System' : 'Trash';
 	const image = await services.icons.lookup(iconName, size, scale);
+	let tooltip = type === 'trash' && !full ? 'Trash is empty' : label;
+	let info;
+	if (type !== 'trash') {
+		try {
+			info = await services.fs.stat(path);
+			tooltip = label + '\nSize: ' + formatFileSize(info.size) + '\nLast modified: ' + formatTimeForDisplay(Math.trunc(info.mtime / 1000));
+		} catch { /* no file info */ }
+	}
 	return {
 		id: path, path, kind: 'special', iconType: type, label, iconName, url: image?.url ?? '', directory: true,
-		hidden: false, opacity: 1, tooltip: type === 'trash' && !full ? 'Trash is empty' : label,
+		hidden: false, opacity: 1, tooltip, info,
 	};
 }

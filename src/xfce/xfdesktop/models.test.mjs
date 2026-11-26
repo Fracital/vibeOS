@@ -987,3 +987,22 @@ test('window monitor override clears on monitor removal or window identity repla
 	assert.equal(manager.getVisibleItems(b).length, 0);
 	model.finalize();
 });
+
+import { formatFileSize, contentTypeDescription } from './file-icons/xfdesktop-file-icon.ts';
+import { newSpecialFileIcon } from './file-icons/xfdesktop-special-file-icon.ts';
+
+test('file tooltip sizes match GLib SI rounding and MIME comments come from the guest database', async () => {
+	const cases = [[0,'0 bytes'],[1,'1 byte'],[999,'999 bytes'],[1000,'1.0\u00a0kB'],[1050,'1.1\u00a0kB'],[1150,'1.1\u00a0kB'],[1250,'1.2\u00a0kB'],[999950,'1000.0\u00a0kB'],[1000000,'1.0\u00a0MB']];
+	for (const [size, expected] of cases) assert.equal(formatFileSize(size), expected);
+	const readFile = async path => {
+		if (path !== '/usr/share/mime/text/plain.xml') throw Error('missing');
+		return new TextEncoder().encode('<mime-type><comment xml:lang="fr">Texte</comment><comment>Text &amp; notes</comment></mime-type>');
+	};
+	assert.equal(await contentTypeDescription('text/plain', readFile, ['/home/dev/.local/share','/usr/share']), 'Text & notes');
+	assert.equal(await contentTypeDescription('application/x-unheard-of', readFile, ['/usr/share']), 'application/x-unheard-of type');
+	const icon = await newSpecialFileIcon('home', '/home/dev', {
+		fs: { stat: async () => ({size: 1250, mtime: 0, directory: true}) },
+		icons: {lookup: async () => ({url:'home'})},
+	}, 48, 1);
+	assert.match(icon.tooltip, /^Home\nSize: 1\.2\u00a0kB\nLast modified: /);
+});

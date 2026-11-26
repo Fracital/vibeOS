@@ -1090,7 +1090,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 617 | `xfdesktop_load_icon_from_desktop_file` | not done |  |
 | 729 | `xfdesktop_regular_file_icon_get_gicon` | not done |  |
 | 835 | `xfdesktop_regular_file_icon_peek_label` | not done |  |
-| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done |  |
+| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done | regular icon tooltip, C-locale size and MIME descriptions implemented; XfceRc locale and MIME aliases pending |
 | 921 | `xfdesktop_regular_file_can_write_parent` | not done |  |
 | 953 | `xfdesktop_regular_file_icon_is_hidden_file` | done | file-icons/xfdesktop-regular-file-icon.ts: hidden field |
 | 958 | `xfdesktop_regular_file_icon_peek_file_info` | not done |  |
@@ -1113,7 +1113,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 174 | `xfdesktop_special_file_icon_tfi_init` | not done |  |
 | 191 | `xfdesktop_special_file_icon_get_gicon` | not done |  |
 | 264 | `xfdesktop_special_file_icon_peek_label` | not done |  |
-| 280 | `xfdesktop_special_file_icon_peek_tooltip` | not done |  |
+| 280 | `xfdesktop_special_file_icon_peek_tooltip` | not done | home and filesystem metadata implemented; trash count pending |
 | 336 | `xfdesktop_special_file_icon_trash_open` | not done |  |
 | 353 | `xfdesktop_special_file_icon_trash_empty` | not done |  |
 | 363 | `xfdesktop_special_file_icon_populate_context_menu` | not done |  |

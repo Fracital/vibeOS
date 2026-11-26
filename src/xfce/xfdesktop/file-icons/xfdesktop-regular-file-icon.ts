@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // GFileInfo and thumbnail operations through the worker platform.
 import type { FileInfo, PlatformServices } from '../../../vgtk/platform/index.ts';
-import type { DesktopFileIcon } from './xfdesktop-file-icon.ts';
+import { contentTypeDescription, formatFileSize, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
 import { formatTimeForDisplay, getDisplayName, isDesktopFile, queryKeyFile, keyFileString, keyFileLocaleString } from '../file-utils.ts';
 
 // is_desktop_file_hidden: Xfce session matching uses literal semicolon
@@ -71,9 +71,12 @@ export async function newRegularFileIcon(
 		url = icon?.url ?? '';
 	}
 	const hidden = isFileHidden(name, info, fields);
+	const dataHome = services.env.XDG_DATA_HOME || (services.env.HOME ? services.env.HOME + '/.local/share' : '');
+	const dataDirs = [dataHome, ...(services.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')].filter(Boolean);
+	const description = await contentTypeDescription(info.mimeType, path => services.fs.readFile(path), dataDirs);
 	return {
 		id: path, path, label, iconName, url, release, hidden, directory: info.directory, kind: 'regular', info,
 		opacity: 1,
-		tooltip: (comment ? comment + '\n' : '') + 'Name: ' + label + '\nType: ' + (info.mimeType ?? '') + '\nSize: ' + info.size + ' bytes\nLast modified: ' + formatTimeForDisplay(Math.trunc(info.mtime / 1000)),
+		tooltip: (comment ? comment + '\n' : '') + 'Name: ' + label + '\nType: ' + description + '\nSize: ' + formatFileSize(info.size) + '\nLast modified: ' + formatTimeForDisplay(Math.trunc(info.mtime / 1000)),
 	};
 }
