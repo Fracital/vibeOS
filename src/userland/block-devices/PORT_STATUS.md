@@ -26,3 +26,10 @@ Base: 0dea1dc. Owner: block-devices. No push. Native Linux oracle: util-linux 2.
   - No USB chooser called, no permission prompt accepted, no physical devices accessed. Actual mass-storage claim behavior not experimentally tested because no authorized test hardware. Chromium protects USB class 0x08; never bypass.
 - Strict isolated tsc passed; Node tests passed 3/3 (offset/EOF/partition bounds, read-only/mount lifecycle, detach/open race). Browser probe script retained for repeatability. Scratch profiles removed by script; 120 KiB of compiled test scratch freed.
 - Next: agree kernel provider/driver routing ABI with native-port-plan; implement the partition table probe and lsblk source translation, then remaining commands. No RGBA or Linux command parity claimed.
+
+### Partition probe
+
+- Translated read-only GPT header/entry CRC validation, backup fallback, PMBR, DOS primary and EBR logical traversal from libblkid/src/partitions/gpt.c and dos.c; separate source modules and LGPL notice/license.
+- Native sfdisk 2.41.5 creates only disposable regular 32 MiB images, no raw disks or kernel partition ioctls. Differential tests compare GPT and DOS type, disk ID, partition number, start, length, type and applicable flags/name/UUID; corrupt primary GPT recovers from backup, corrupt both reports PMBR. Node suite 5/5.
+- Not yet complete: nested DOS subtypes, full filesystem false-positive detection via libblkid superblock probes, non-DOS/GPT table types, partition table writes, exact command formatting. Defensive 16 MiB GPT entry array limit; block registry supports at most 255 partition numbers per loop. Extended container exposed as a small non-overlapping device; probe retains full size.
+- Scratch regular images and compile output removed (about 184 KiB allocated, plus sparse logical image size).
