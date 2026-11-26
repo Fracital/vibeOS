@@ -83,12 +83,15 @@ async function poll(label,fn,accept=Boolean,timeout=120000){
 	do{try{last=await fn();if(accept(last))return last;}catch(error){last=String(error);}await pause(200);}while(Date.now()<deadline);
 	throw Error('Timed out '+label+': '+JSON.stringify(last));
 }
+const engineFilter=process.argv.find(arg=>arg.startsWith('--engine='))?.slice(9);
+const dprFilter=Number(process.argv.find(arg=>arg.startsWith('--dpr='))?.slice(6)||0);
 const results=[];
 try{
  for(const [name,launch] of [['Chromium',chromium],['Firefox',firefox]]){
+  if(engineFilter&&name.toLowerCase()!==engineFilter)continue;
   const browser=await launch(await port());
   try{
-   for(const dpr of [1,2]){
+   for(const dpr of dprFilter?[dprFilter]:[1,2]){
     await browser.page.scale(dpr);
     await browser.page.goto(origin);
     if(name==='Firefox'){
@@ -108,3 +111,5 @@ try{
   }finally{await browser.close();}
  }
 }finally{server.close();await writeFile(join(out,'config-results.json'),JSON.stringify(results,null,2));}
+
+assert.equal(results.length,(engineFilter?1:2)*(dprFilter?1:2),'config fixture matrix incomplete');

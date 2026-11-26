@@ -17,6 +17,8 @@ type AppRow = KnownApplication & { iconUrl?: string | null };
 type LogRow = HistoryEntry & { iconUrl?: string | null; unreadUrl?: string | null };
 type HistorySnapshot = { entries: LogRow[]; hasUnread: boolean; loading: boolean; exhausted: boolean };
 const markup = (text: string) => label(text, { 'use-markup': true });
+// common/xfce-notify-common.c: xfce_notify_create_placeholder_label.
+const placeholderLabel = (text: string) => label(text, { 'use-markup': true, xalign: 0.5, justify: 'center', sensitive: false, 'margin-top': 24, 'margin-bottom': 24, 'margin-start': 24, 'margin-end': 24 });
 const idOf = (path: string) => path.slice(1).replace(/-/g, '_');
 
 export function createConfigView(context: ViewContext): ViewProgram {
@@ -160,6 +162,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	applications.attach(label('<b>Per-application notification settings</b>', { 'use-markup': true, 'margin-bottom': 6 }), 0, 0, 2);
 	const appScroll = new gtk.GtkScrolledWindow({ ...visible, name: 'known_applications_scrolled_window', hexpand: true, vexpand: true, 'shadow-type': 'in' });
 	const appList = new gtk.GtkListBox({ ...visible, 'selection-mode': 'none' });
+	appList.setPlaceholder(placeholderLabel('<big><b>Currently there are no known applications.</b></big>\nAs soon as an application sends a notification\nit will appear in this list.'));
 	applications.element.style.gridTemplateRows = 'auto minmax(0, 1fr)';
 	appScroll.add(appList); applications.attach(appScroll, 0, 1, 2);
 	stack.addTitled(applications, 'applications', 'Applications');
@@ -181,15 +184,20 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	viewer.element.style.minHeight = '0';
 	const logScroll = new gtk.GtkScrolledWindow({ ...visible, 'shadow-type': 'etched-in' });
 	const logList = new gtk.GtkListBox({ ...visible, 'selection-mode': 'multiple' });
+	logList.setPlaceholder(placeholderLabel('<big><b>Empty log</b></big>\nNo notifications have been logged yet.'));
 	logScroll.add(logList); viewer.packStart(logScroll, true, true);
-	const toolbar = new gtk.GtkToolbar({ ...visible }); toolbar.addCssClass('inline-toolbar');
-	const refresh = new gtk.GtkButton({ ...visible, label: 'Refresh', 'tooltip-text': 'Refresh the notification log' });
-	const clear = new gtk.GtkButton({ ...visible, label: 'Clear', sensitive: false, 'tooltip-text': 'Clear the notification log' });
-	const readAll = new gtk.GtkButton({ ...visible, label: 'Mark All Read', sensitive: false, 'tooltip-text': 'Mark all unread notifications as read' });
-	decorateButton(refresh, 'Refresh', 'view-refresh-symbolic');
-	decorateButton(clear, 'Clear', 'edit-clear-symbolic');
-	decorateButton(readAll, 'Mark All Read', 'checkbox-checked-symbolic');
-	toolbar.insert(refresh, -1); toolbar.insert(clear, -1); toolbar.insert(readAll, -1);
+	// gtk_toolbar_new() defaults to GTK_TOOLBAR_BOTH_HORIZ in GTK 3.
+	// The upstream GtkToolButtons are not important, so only their icons show.
+	const toolbar = new gtk.GtkToolbar({ ...visible, 'toolbar-style': 'both-horiz' }); toolbar.addCssClass('inline-toolbar');
+	function logToolButton(text: string, icon: string, tooltip: string, sensitive = true) {
+		const button = new gtk.GtkToolButton({ ...visible, label: text, sensitive, 'tooltip-text': tooltip });
+		button.setIconWidget(themedImage(icon, 16));
+		toolbar.insert(button, -1);
+		return button;
+	}
+	const refresh = logToolButton('Refresh', 'view-refresh-symbolic', 'Refresh the notification log');
+	const clear = logToolButton('Clear', 'edit-clear-symbolic', 'Clear the notification log', false);
+	const readAll = logToolButton('Mark All Read', 'checkbox-checked-symbolic', 'Mark all unread notifications as read', false);
 	viewer.packEnd(toolbar); log.attach(viewer, 0, 3, 3);
 	stack.addTitled(log, 'log', 'Log');
 
@@ -231,11 +239,6 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	const expanded = new Set<string>();
 	function renderApps(rows: AppRow[]) {
 		for (const child of appList.getChildren()) child.destroy();
-		if (!rows.length) {
-			appList.add(new gtk.GtkListBoxRow({ ...visible, selectable: false, activatable: false }));
-			appList.getRowAtIndex(0)?.add(label('<big><b>Currently there are no known applications.</b></big>\nAs soon as an application sends a notification\nit will appear in this list.', { 'use-markup': true, xalign: 0.5, justify: 'center', sensitive: false, 'margin-top': 24, 'margin-bottom': 24, 'margin-start': 24, 'margin-end': 24 }));
-			return;
-		}
 		for (const [index, app] of rows.entries()) {
 			const row = new gtk.GtkListBoxRow({ ...visible, selectable: false, activatable: false });
 			const expander = new gtk.GtkExpander({ ...visible, label: app.name + (app.count > 0 ? '    ' + app.count : ''), expanded: expanded.has(app.id) });
@@ -336,10 +339,12 @@ export function createConfigView(context: ViewContext): ViewProgram {
 				syncSelection(); contextMenu(event);
 			});
 		}
-		if (!history.entries.length || history.loading) {
-			const placeholder = new gtk.GtkListBoxRow({ ...visible, selectable: false, activatable: false });
-			placeholder.add(label(history.loading ? '<big><i>Loading more log entries...</i></big>' : '<big><b>Empty log</b></big>\nNo notifications have been logged yet.', { 'use-markup': true, xalign: 0.5, justify: 'center', sensitive: false, 'margin-top': 24, 'margin-bottom': 24, 'margin-start': 24, 'margin-end': 24 }));
-			logList.add(placeholder);
+		// The loading indicator is a real row (edge-reached), whereas the
+		// empty-log widget is the list's placeholder and never a selectable row.
+		if (history.loading) {
+			const loadingRow = new gtk.GtkListBoxRow({ ...visible, selectable: false, activatable: false });
+			loadingRow.add(placeholderLabel('<big><i>Loading more log entries...</i></big>'));
+			logList.add(loadingRow);
 		}
 		syncSelection(); logScroll.element.scrollTop = scrollTop;
 		clear.setSensitive(history.entries.length > 0); readAll.setSensitive(history.hasUnread);
