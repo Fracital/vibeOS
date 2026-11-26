@@ -87,7 +87,7 @@ const stateExpression = `(async()=>{
 	const frame = [...document.querySelectorAll('iframe')].find(f=>{try{return !!f.contentWindow.vibeosSession;}catch{return false;}});
 	if(!frame || document.getElementById('vo-loader') || root?.dataset.nativeShell !== 'native')return null;
 	const processes=await frame.contentWindow.vibeosSession.processes();
-	const wasm = processes.some(p=>p.name==='xfdesktop');
+	const wasm = processes.some(p=>p.name==='xfdesktop' && (p.runtime === undefined || p.runtime === 'wasm'));
 	const node = ${mode === 'wasm' ? 'canvas' : 'native'};
 	if(!node || wasm !== ${mode === 'wasm'} || !node.getBoundingClientRect().width)return null;
 	const rect = node.getBoundingClientRect();
