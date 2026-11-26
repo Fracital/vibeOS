@@ -97,6 +97,12 @@ export function scalePixbuf(src:Pixbuf,width:number,height:number,mode:PixbufInt
  if(width===src.width&&height===src.height)return {...src,data:src.data.slice()};
  return scaleReal(src,width,height,width/src.width,height/src.height,mode);
 }
+// gtkicontheme.c: GTK_ICON_LOOKUP_FORCE_SIZE ignores the directory
+// size and scales the longest actual raster dimension to desired_size*scale.
+export function forceIconSize(source:Pixbuf,size:number,scale:number):Pixbuf{
+ const factor=size*scale/Math.max(source.width,source.height);
+ return scalePixbuf(source,Math.max(1,Math.floor(.5+source.width*factor)),Math.max(1,Math.floor(.5+source.height*factor)),'bilinear');
+}
 // gdk_pixbuf_new_from_file_at_scale: PNG loader decodes, then the loader
 // scales with pixops. JPEG decoder-specific scaling is not implemented here.
 export async function decodePixbufAtSize(bytes:Uint8Array,width=-1,height=-1,preserveAspectRatio=true):Promise<Pixbuf>{

@@ -1,6 +1,7 @@
 // GdkPixbuf's io-png.c save path: 8-bit RGBA, sBIT, adaptive PNG row
 // filters, zlib IDAT, no invented density/profile/text metadata.
 import {scalePixbuf} from './pixops';
+import type {Pixbuf} from './pixbufPaint';
 export interface RootScreenshot {width:number;height:number;rgba:Uint8Array;displayName:string}
 export function validateRootScreenshot(image:RootScreenshot):void{
  if(!Number.isSafeInteger(image.width)||!Number.isSafeInteger(image.height)||image.width<1||image.height<1||
@@ -41,7 +42,12 @@ function filteredRows(rgba:Uint8Array,w:number,h:number):Uint8Array<ArrayBuffer>
 export async function encodeScaledRootPng(image:RootScreenshot,width:number,height:number):Promise<Uint8Array<ArrayBuffer>>{
  validateRootScreenshot(image);
  const scaled=scalePixbuf({width:image.width,height:image.height,data:image.rgba,hasAlpha:true},width,height,'bilinear');
- const raw=filteredRows(scaled.data,width,height);
+ return encodePixbufPng(scaled);
+}
+export async function encodePixbufPng(pixbuf:Pixbuf):Promise<Uint8Array<ArrayBuffer>>{
+ const {width,height,data}=pixbuf;
+ if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||data.length!==width*height*4)throw Error('Invalid pixbuf PNG');
+ const raw=filteredRows(data,width,height);
  const compressed=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
  const header=new Uint8Array(13),view=new DataView(header.buffer);view.setUint32(0,width);view.setUint32(4,height);header[8]=8;header[9]=6;
  const chunks=[Uint8Array.of(137,80,78,71,13,10,26,10),chunk('IHDR',header),chunk('sBIT',Uint8Array.of(8,8,8,8))];
