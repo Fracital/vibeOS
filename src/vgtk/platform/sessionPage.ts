@@ -90,12 +90,14 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		try{view.program?.dispose?.();}finally{view.unmount?.();view.window?.close();view.root.remove();}
 	}
 	// GtkWindow requests client dimensions. The desktop API sizes the frame.
-	function resizeClient(win:DesktopWindow,width?:number,height?:number):void{
+	function resizeClient(win:DesktopWindow,width?:number,height?:number,initial=false):void{
 		if(win.isMaximized()||win.element.classList.contains('vo-xfwm-fullscreen'))return;
 		const outer=win.element.getBoundingClientRect(),client=win.content.getBoundingClientRect();
 		const valid=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;
-		win.setSize(valid(width)?width+outer.width-client.width:outer.width,
-			valid(height)?height+outer.height-client.height:outer.height);
+		// The WM owner extends setSize with the optional initial placement hint.
+		const setSize:(width:number,height:number,options?:{initial:boolean})=>void=win.setSize.bind(win);
+		setSize(valid(width)?width+outer.width-client.width:outer.width,
+			valid(height)?height+outer.height-client.height:outer.height,initial?{initial:true}:undefined);
 	}
 	function bindClientRequests(win:DesktopWindow,root:HTMLElement):void{
 		root.addEventListener('vgtk:resize-request',event=>{
@@ -124,7 +126,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!child)return;
 		const size=measureNaturalClient(child,request.width??-1,request.height??-1);
 		view.initialRequisition=undefined;
-		resizeClient(win,size.width,size.height);
+		resizeClient(win,size.width,size.height,true);
 		normalGeometry(view);
 	}
 	function normalGeometry(view:View):void{
@@ -165,10 +167,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				beforeClose(){if(!live)return true;dialog.close();return false;},
 				render(window){window.content.append(frame);},
 			});
-			resizeClient(win,width,height);bindClientRequests(win,frame);
-			// Recenter after converting client to frame dimensions.
-			const area=getWmHost()?.display.monitors().find(m=>m.id===getWmHost()?.display.activeMonitor())?.workarea;
-			if(area){const r=win.element.getBoundingClientRect();win.setBounds(area.x+(area.width-r.width)/2,area.y+(area.height-r.height)/2,r.width,r.height);}
+			resizeClient(win,width,height,true);bindClientRequests(win,frame);
 			if(view.window)win.setTransientFor(view.window);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
