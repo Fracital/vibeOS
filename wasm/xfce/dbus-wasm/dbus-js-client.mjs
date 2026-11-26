@@ -21,6 +21,7 @@ export class DBusClient {
 		this.auth = 'auth';
 		this.pending = new Map();
 		this.listeners = new Set();
+		this.closeListeners = new Set();
 		this.serial = 0;
 		this.closed = false;
 		this.uniqueName = null;
@@ -48,6 +49,8 @@ export class DBusClient {
 				while ((message = this.stream.message())) this.receive(message);
 			} catch (error) { this.close(error); }
 		};
+		port.addEventListener?.('close', () => this.close(Error('D-Bus transport closed')));
+		port.addEventListener?.('messageerror', () => this.close(Error('D-Bus transport message error')));
 		port.start?.();
 		this.sendText('\0AUTH ANONYMOUS 766962654f53\r\n');
 	}
@@ -88,6 +91,13 @@ export class DBusClient {
 	onMessage(listener) {
 		this.listeners.add(listener);
 		return () => this.listeners.delete(listener);
+	}
+	// Close listeners fire once, after the pending calls are rejected.
+	// A registration made after closure is not replayed.
+	onClose(listener) {
+		if (this.closed) return () => {};
+		this.closeListeners.add(listener);
+		return () => this.closeListeners.delete(listener);
 	}
 	onSignal(listener) {
 		return this.onMessage(message => {
@@ -143,7 +153,12 @@ export class DBusClient {
 		}
 		this.pending.clear();
 		this.listeners.clear();
-		this.port.postMessage('eof');
+		const closeListeners = [...this.closeListeners];
+		this.closeListeners.clear();
+		try { this.port.postMessage('eof'); } catch { /* transport already closed */ }
 		this.port.close();
+		for (const listener of closeListeners) {
+			try { listener(error); } catch (err) { console.error(err); }
+		}
 	}
 }
