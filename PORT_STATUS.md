@@ -105,3 +105,85 @@ python3 tooling/compare-readline-prompt-rgba.py \
   /home/dev/src/vibeos/.claude/worktrees/port-procps-top-integration/.parity/top-1415/results \
   .parity/prompt-parity
 ```
+
+## 2026-11-26 09:55Z foreground REPL dispatch follow-up
+
+Production fix `3c1a4744ed406d7f0ed183162fd4b6d6858c589e` removes the
+upstream Dusk interactive-loop special case that called runNodeRepl directly
+for exactly the string "node". The preexisting generic `launchForeground`
+hook in `jobControl.runChild` was already correct; the shortcut never
+reached that hook or command resolution. No language-specific dispatch is
+added. Staging revision v5 and the actual patched executable assertion
+protect against reintroducing the shortcut. Keep the shell patch when
+composing the Node and Python staging overlays.
+
+Private held-12 build composed the owner Node/Python runtime overlays with
+the shell patch and used the previously staged native assets read-only.
+Both REPLs were tested by trusted input in real XFCE Terminal at all four
+browser/scale cells. The Node banner is "Welcome to Node.js v20.0.0.",
+Python identifies itself as 3.14.2 on emscripten. Both foreground child
+processes are parented to dsh, evaluate 1+2 as 3, exit on Ctrl+D, and the
+same dsh process executes a following echo. Neither child remains in the
+process list. All 28 candidate phases (seven per cell) complete. The
+13 focused tests, 54/54 exact Readline byte chunks, 30/30 history expansions
+and the patched shell editor smoke also pass.
+
+Frozen reference retains the old DuskJS Node REPL and no functioning
+Python REPL. These are genuine whole-window pixel differences, not an
+equal-transcript rendering comparison. No masks or normalization.
+
+| Browser / scale | Baseline | Node banner | Node value | Node returned | Python banner | Python value | Python returned |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 2733 | 6293 | 6662 | 10359 | 21288 | 21573 | 25221 |
+| Chromium 2x | 9379 | 20628 | 21854 | 33914 | 68403 | 69278 | 81310 |
+| Firefox 1x | 2733 | 6293 | 6662 | 10359 | 21288 | 21573 | 25221 |
+| Firefox 2x | 9379 | 20628 | 21854 | 30063 | 61119 | 61994 | 72167 |
+
+Desktop RGBA exact 4/4; terminal whole-window exact 0/28.
+Evidence: `.parity/repl-foreground-evidence/`, including raw RGBA
+(gzip, original hashes independently verified), process lists, transcripts,
+screenshots, failed diagnostic harness runs, and `summary.json`.
+The harness initially treated PTY identifiers as unique and applied the
+shell offset to a child transcript; those IDs are reused. Final harness
+checkpoints transcript history positions, preserves every raw byte, and
+recognizes PyREPL's ESC > sequence only for semantic result assertions.
+The headed Firefox keyboard path uses actual X11 input inside isolated Xvfb.
+The held-12 2x transcript sometimes wraps short shell lines after first-map
+winsize or foreground exit. This is consistent with port-terminal's known
+stale idle/foreground grid defect, not a proven new glyph issue. The
+port-terminal held-13 live-winsize and idle-refresh patches are the owner
+fix; integrate those instead of duplicating them. The private build was
+removed after copying evidence; net 878811118 bytes freed.
+
+## 2026-11-26 native guest-font oracle isolation
+
+The frozen native rootfs contains five DejaVu TTF files and no Inconsolata.
+The earlier native oracle exposed an actual Inconsolata WOFF2 to the host
+fontconfig; fc-match alone did not prove what VTE rendered. The revised
+oracle can extract the exact guest font/config files from rootfs.data using
+the start/end index, relocate config paths and reset host font discovery.
+It asserts every discovered font comes from that private root. With
+`VIBEOS_PROMPT_GUEST_FONTS=1`, the selected family is DejaVu Sans Mono,
+TTF SHA256
+`54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8`.
+Both native RGBA hashes are identical to the earlier captures (not merely
+similar), and all five native prompt/echo/output/cursor difference counts
+at each scale are unchanged. Thus the font availability hypothesis is
+rejected. Native client size remains 794x665 or 1588x1330. The guest
+client is 798x669 or 1596x1338. The diagnostic +/-3 logical pixel
+translation search for the first prompt, typed echo and output finds
+the minimum at zero shift for both scales. For plain output, the
+candidate-only ink / native-only ink / common ink with different intensity
+counts are 72/10/157 at 1x and 238/55/518 at 2x.
+
+The native VTE/Pango version and rendering configuration remain possible
+causes. Do not alter shell bytes, font resources, or geometry to hide this
+gap. Port-terminal's held-13 equivalent-output gate separately proves
+exact full-client and frame RGBA on all four cells with the same real
+PTY transcript; see its PORT_STATUS.md, equivalent-output-results and
+equivalent-output-f2-retry. That is not a full native Bash visual pass.
+Revised oracle data:
+`.parity/prompt-parity-guest-fonts/`. To reproduce use the private Xvfb
+command above with VIBEOS_PROMPT_GUEST_FONTS=1 and pass a separate
+destination directory to the script. No renderer or production font change
+is made here.
