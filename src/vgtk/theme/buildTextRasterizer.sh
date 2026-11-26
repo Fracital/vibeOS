@@ -18,7 +18,7 @@ emcc "$here/textRasterizer.c" -o "$out" --no-entry -O0 -pthread \
   -sPTHREAD_POOL_SIZE=4 -sALLOW_MEMORY_GROWTH=1 \
   -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 \
   --profiling-funcs -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node \
-  -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8,HEAP32,FS -sEXPORTED_FUNCTIONS=_malloc,_free \
+  -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8,HEAP32,FS,ENV,PThread -sEXPORTED_FUNCTIONS=_malloc,_free \
   $(pkg-config --cflags --static --libs pangocairo) "$@"
 binaryen="${EMSDK:?source emsdk_env.sh}/upstream/bin/wasm-opt"
 BINARYEN_CORES=4 "$binaryen" "${out%.mjs}.wasm" -O2 -g -o "${out%.mjs}.wasm"

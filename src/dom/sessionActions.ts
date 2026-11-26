@@ -5,6 +5,7 @@
 // reported as unavailable, like upstream hides actions the session refuses.
 import { iconUrl } from './types';
 import type { DesktopWindow } from './types';
+import type { SessionActions, SessionAction } from '../vgtk/platform/types';
 import './sessionActions.css';
 
 export interface SessionActionEntry {
@@ -97,6 +98,27 @@ export const sessionAction = (name: string): SessionActionEntry | undefined =>
 export interface SessionController {
 	run(name: string, askConfirmation?: boolean): void;
 	showLogoutDialog(): void;
+}
+
+// The native shell host installs this bridge only after the opted-in
+// session manager is ready. Low-level calls bypass the legacy dispatch,
+// so the worker cannot recursively open its own logout dialog.
+interface NativeSessionDispatch {
+	actions: SessionActions;
+	showLogoutDialog(): Promise<void>;
+}
+let virtualActions: SessionActions | undefined;
+let nativeDispatch: NativeSessionDispatch | undefined;
+
+export function getVirtualSessionActions(): SessionActions {
+	if (!virtualActions) throw Error('Desktop session controller is not ready');
+	return virtualActions;
+}
+
+export function installNativeSessionDispatch(dispatch: NativeSessionDispatch): () => void {
+	if (nativeDispatch) throw Error('Native session dispatch is already installed');
+	nativeDispatch = dispatch;
+	return () => { if (nativeDispatch === dispatch) nativeDispatch = undefined; };
 }
 
 interface SessionOptions {
@@ -201,25 +223,48 @@ export const createSessionController = (options: SessionOptions): SessionControl
 		layer.append(element('p', '', 'vibeOS has shut down. It is now safe to close this tab.'), power);
 		power.focus();
 	};
-	const execute = (name: string): void => {
-		switch (name) {
-			case 'logout-dialog':
-				if (endSession()) greeter();
-				return;
+	const invokeVirtual = async (action: SessionAction): Promise<void> => {
+		switch (action) {
 			case 'logout':
-				showLogoutDialog();
+				if (!endSession()) throw Error('Session logout cancelled');
+				greeter();
 				return;
-			case 'lock-screen':
+			case 'lock':
 				lockScreen();
 				return;
 			case 'restart':
-				if (endSession()) location.reload();
+				if (!endSession()) throw Error('Session restart cancelled');
+				location.reload();
 				return;
 			case 'shutdown':
-				if (endSession()) powerOff();
+				if (!endSession()) throw Error('Session shutdown cancelled');
+				powerOff();
 				return;
+			default:
+				throw Error('Session action unavailable: ' + action);
 		}
 	};
+	virtualActions = {
+		async capabilities() {
+			return { logout: true, lock: true, restart: true, shutdown: true, suspend: false, hibernate: false, 'switch-user': false };
+		},
+		invoke: invokeVirtual,
+	};
+	const reportActionFailure = (error: unknown): void => {
+		console.error('Session action failed', error);
+	};
+	const execute = (name: string): void => {
+		if (name === 'logout') {
+			showLogoutDialog();
+			return;
+		}
+		const action = name === 'logout-dialog' ? 'logout' : name === 'lock-screen' ? 'lock' : name;
+		if (action === 'logout' || action === 'lock' || action === 'restart' || action === 'shutdown') {
+			const service = nativeDispatch?.actions;
+			void (service ? service.invoke(action) : invokeVirtual(action)).catch(reportActionFailure);
+		}
+	};
+
 	// actions_plugin_action_confirmation(): a question with a 30 second
 	// timeout that runs the action unattended when it expires.
 	const confirm = (entry: SessionActionEntry): void => {
@@ -274,6 +319,10 @@ export const createSessionController = (options: SessionOptions): SessionControl
 	};
 	// The xfce4-session logout dialog that the panel's Log Out item opens.
 	const showLogoutDialog = (): void => {
+		if (nativeDispatch) {
+			void nativeDispatch.showLogoutDialog().catch(reportActionFailure);
+			return;
+		}
 		const layer = overlay('vo-session-confirm');
 		layer.setAttribute('aria-label', 'Log out ' + options.userName);
 		const box = element('div', 'vo-session-box vo-session-logout');

@@ -436,6 +436,106 @@ poll (struct pollfd *fds, nfds_t nfds, int timeout)
 
 #endif /* ALL */
 
+/* Selection messages use the client worker's page connection, independent
+ * of the display byte streams. The worker schedules received messages on
+ * GTK's main context rather than calling GDK on the runtime thread. */
+#if HAS_CLIENT
+#if BROADWAY_WASM_ROLE == BROADWAY_WASM_ROLE_CLIENT
+extern void vibeos_broadway_selection_receive (const char *kind,
+    const char *selection, guint32 owner, guint32 request, const char *target,
+    const char *type, gint format, const guchar *data, gint length, gboolean atoms);
+
+typedef struct {
+  gchar *kind, *selection, *target, *type;
+  guint32 owner, request;
+  gint format, length;
+  gboolean atoms;
+  guchar *data;
+} SelectionDelivery;
+
+static gboolean
+selection_deliver_idle (gpointer value)
+{
+  SelectionDelivery *message = value;
+  vibeos_broadway_selection_receive (message->kind, message->selection,
+    message->owner, message->request, message->target, message->type,
+    message->format, message->data, message->length, message->atoms);
+  g_free (message->kind);
+  g_free (message->selection);
+  g_free (message->target);
+  g_free (message->type);
+  g_free (message->data);
+  g_free (message);
+  return G_SOURCE_REMOVE;
+}
+
+EMSCRIPTEN_KEEPALIVE void
+broadway_wasm_selection_deliver (const char *kind, const char *selection,
+    guint32 owner, guint32 request, const char *target, const char *type,
+    gint format, const guchar *data, gint length, gboolean atoms)
+{
+  SelectionDelivery *message;
+  if (!kind || length < 0 || (length && !data))
+    return;
+  message = g_new0 (SelectionDelivery, 1);
+  message->kind = g_strdup (kind);
+  message->selection = g_strdup (selection);
+  message->target = g_strdup (target);
+  message->type = g_strdup (type);
+  message->owner = owner;
+  message->request = request;
+  message->format = format;
+  message->length = length;
+  message->atoms = atoms;
+  message->data = length ? g_memdup (data, length) : NULL;
+  g_idle_add_full (G_PRIORITY_DEFAULT, selection_deliver_idle, message, NULL);
+}
+#endif
+
+gboolean
+broadway_wasm_selection_available (void)
+{
+#if BROADWAY_WASM_ROLE == BROADWAY_WASM_ROLE_CLIENT
+  return MAIN_THREAD_EM_ASM_INT ({
+    return Module.broadwayHost && typeof Module.broadwayHost.selection === 'function';
+  });
+#else
+  return FALSE;
+#endif
+}
+
+void
+broadway_wasm_selection_send (const char *kind, const char *selection,
+    guint32 owner, guint32 request, const char *target, guint32 timestamp,
+    const char *type, int format, const void *bytes, int length, gboolean atoms)
+{
+#if BROADWAY_WASM_ROLE == BROADWAY_WASM_ROLE_CLIENT
+  MAIN_THREAD_EM_ASM ({
+    const host = Module.broadwayHost;
+    if (!host || typeof host.selection !== 'function') return;
+    const message = { type: UTF8ToString($0) };
+    if ($1) message.selection = UTF8ToString($1);
+    if ($2) message.owner = $2 >>> 0;
+    if ($3) message.request = $3 >>> 0;
+    if ($4) message.target = UTF8ToString($4);
+    if (message.type === 'selection-claim') message.timestamp = $5 >>> 0;
+    if (message.type === 'selection-reply') {
+      message.data = null;
+      if ($7 && $6) {
+        const bytes = HEAPU8.slice($8, $8 + $9);
+        message.data = ({ type: UTF8ToString($6), format: $7, bytes: bytes });
+        if ($10) {
+          message.data.atoms = new TextDecoder().decode(bytes).split('\0').slice(0, -1);
+          message.data.bytes = new Uint8Array();
+        }
+      }
+    }
+    host.selection(message);
+  }, kind, selection, owner, request, target, timestamp, type, format, bytes, length, atoms);
+#endif
+}
+#endif /* HAS_CLIENT */
+
 /* ------------------------------------------------------------------ */
 /* CLIENT: a GTK module in a worker, streams over postMessage          */
 /* ------------------------------------------------------------------ */

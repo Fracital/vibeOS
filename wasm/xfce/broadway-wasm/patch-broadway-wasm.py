@@ -14,6 +14,7 @@ import pathlib
 import sys
 
 PINS = {
+    'gdk/broadway/broadway-output.c': 'c939cf97e01e0180734abc86b4104f564e5c5dc864935036a3031dc4c1defdfb',
     'gdk/broadway/gdkbroadway-server.c': 'dedccd213fdc4d570d7eb9466ff6c0c07825a835d4ae38c89520774aebe8e13c',
     'gdk/broadway/broadwayd.c': '64f6d777ea9e03b4d4fb70d9c8ca05a481bcb7a596f7fd14740d6e0cb849be1c',
     'gdk/broadway/broadway-server.c': 'fe9801055b16d80ab06e7351761bf55e8cd33951ac874ede79c562a3e2c6da76',
@@ -775,6 +776,73 @@ def apply(text, edits, label):
     return text
 
 
+# Selection ownership and conversion are independent of the toplevel protocol.
+SELECTION_PINS = {
+    'gdk/broadway/gdkselection-broadway.c': 'faa741a407597fe8855acb0f322daab5b00d4951f7f2719601801918bfd15529',
+    'gdk/broadway/gdkproperty-broadway.c': '5cffc6d971299d866e4b393cb207734540ec49bf2721f26f97068a7303520e5f',
+    'gtk/gtkselection.c': 'd8d0e7da46c4bb8160eceee3c9b98de9b342222135789e15795ea64acdfe1fef',
+}
+
+
+def apply_selection(root, out):
+    sources = {}
+    for rel, pin in SELECTION_PINS.items():
+        data = (root / rel).read_bytes()
+        if hashlib.sha256(data).hexdigest() != pin:
+            sys.exit(f'{rel}: selection source does not match pin {pin}')
+        sources[rel] = data.decode('utf-8')
+    selection = sources['gdk/broadway/gdkselection-broadway.c']
+    start = selection.index('typedef struct _OwnerInfo OwnerInfo;')
+    end = selection.index('static gint\nmake_list', start)
+    (out / 'gdkselection-broadway.c').write_text(
+        selection[:start] + '#ifdef __EMSCRIPTEN__\n'
+        + pathlib.Path(__file__).with_name('gdkselection-local.inc.c').read_text()
+        + '#else\n' + selection[start:end] + '#endif\n\n' + selection[end:])
+
+    prop = apply(sources['gdk/broadway/gdkproperty-broadway.c'], [
+        ('#include <string.h>\n',
+         '#include <string.h>\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         'void vibeos_broadway_selection_change_property (GdkWindow *, GdkAtom, GdkAtom, gint, GdkPropMode, const guchar *, gint);\n'
+         'void vibeos_broadway_selection_delete_property (GdkWindow *, GdkAtom);\n'
+         '#endif\n'),
+        ('  g_return_if_fail (!window || GDK_WINDOW_IS_BROADWAY (window));\n}\n\nvoid\n_gdk_broadway_window_delete_property',
+         '  g_return_if_fail (!window || GDK_WINDOW_IS_BROADWAY (window));\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  if (window) vibeos_broadway_selection_change_property (window, property, type, format, mode, data, nelements);\n'
+         '#endif\n}\n\nvoid\n_gdk_broadway_window_delete_property'),
+        ('_gdk_broadway_window_delete_property (GdkWindow *window,\n\t\t\t\t      GdkAtom    property)\n{\n  g_return_if_fail (!window || GDK_WINDOW_IS_BROADWAY (window));\n}',
+         '_gdk_broadway_window_delete_property (GdkWindow *window,\n\t\t\t\t      GdkAtom    property)\n{\n'
+         '  g_return_if_fail (!window || GDK_WINDOW_IS_BROADWAY (window));\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  if (window) vibeos_broadway_selection_delete_property (window, property);\n'
+         '#endif\n}'),
+    ], 'gdkproperty-broadway.c (selection property)')
+    (out / 'gdkproperty-broadway.c').write_text(prop)
+
+    gtk = apply(sources['gtk/gtkselection.c'], [
+        ('#undef DEBUG_SELECTION\n',
+         '#undef DEBUG_SELECTION\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         'gboolean vibeos_broadway_selection_is_shared (GdkDisplay *, GdkAtom);\n'
+         '#endif\n'),
+        ('  owner_window = gdk_selection_owner_get_for_display (display, selection);\n',
+         '  owner_window = gdk_selection_owner_get_for_display (display, selection);\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '  /* Route even local CLIPBOARD conversions through the shared host. */\n'
+         '  if (vibeos_broadway_selection_is_shared (display, selection))\n'
+         '    owner_window = NULL;\n'
+         '#endif\n'),
+        ('  if (GDK_IS_BROADWAY_DISPLAY (display))\n  {\n      g_debug("gtk_selection_convert: disabled for broadway backend");',
+         '  if (GDK_IS_BROADWAY_DISPLAY (display)\n'
+         '#ifdef __EMSCRIPTEN__\n'
+         '      && !vibeos_broadway_selection_is_shared (display, selection)\n'
+         '#endif\n'
+         '      )\n  {\n      g_debug("gtk_selection_convert: disabled for broadway backend");'),
+    ], 'gtkselection.c (enable shared Broadway conversions)')
+    (out / 'gtkselection.c').write_text(gtk)
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -819,7 +887,36 @@ def main():
          '  managed = gtk_drag_is_managed (widget);'),
     ], 'gtkdnd.c (drag event lifetime)')
     (out / 'gtkdnd.c').write_text(gtk_dnd)
-    print(f'PASS patched upstream Broadway client, server, daemon and local drag into {out}')
+    apply_selection(root, out)
+    output = apply(sources['gdk/broadway/broadway-output.c'], [
+        ('void\nbroadway_output_put_buffer (',
+         '#ifdef __EMSCRIPTEN__\n'
+         '#include <emscripten/emscripten.h>\n'
+         'static gboolean vibeos_raw_buffers = FALSE;\n'
+         'EMSCRIPTEN_KEEPALIVE void broadway_wasm_raw_buffers (int enabled)\n'
+         '{ vibeos_raw_buffers = enabled != 0; }\n'
+         '#endif\n\n'
+         'void\nbroadway_output_put_buffer ('),
+        ('  write_header (output, BROADWAY_OP_PUT_BUFFER);',
+         '#ifdef __EMSCRIPTEN__\n'
+         '  write_header (output, vibeos_raw_buffers ? \'B\' : BROADWAY_OP_PUT_BUFFER);\n'
+         '#else\n'
+         '  write_header (output, BROADWAY_OP_PUT_BUFFER);\n'
+         '#endif'),
+        ('  compressor = g_zlib_compressor_new (G_ZLIB_COMPRESSOR_FORMAT_RAW, -1);',
+         '#ifdef __EMSCRIPTEN__\n'
+         '  if (vibeos_raw_buffers)\n'
+         '    {\n'
+         '      append_uint32 (output, encoded->len);\n'
+         '      g_string_append_len (output->buf, encoded->str, encoded->len);\n'
+         '      g_string_free (encoded, TRUE);\n'
+         '      return;\n'
+         '    }\n'
+         '#endif\n'
+         '  compressor = g_zlib_compressor_new (G_ZLIB_COMPRESSOR_FORMAT_RAW, -1);'),
+    ], 'broadway-output.c')
+    (out / 'broadway-output.c').write_text(output)
+    print(f'PASS patched upstream Broadway client, server, daemon, drag and selection into {out}')
 
 
 if __name__ == '__main__':

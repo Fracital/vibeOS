@@ -1,0 +1,258 @@
+# XFWM parity on 9388e75
+
+## First-map placement
+
+Default policy follows aefc3ef (decision relayed by lil xan 13:09Z after
+vida delegated placement). Diagnostic upstream alternative:
+?xfwm-upstream-placement=1. The global policy uses 8px smart scan for small frames, center/mouse for
+large frames; display-root preferred position followed by workarea fit.
+Upstream xfwm4 4.20 placement.c:638-935 uses the inverse ratio test and
+workarea coordinates. At ratio 20, a 400x630 frame on a 1280x800 screen
+with 27px top strut smart-places at (0,27) upstream, centers in workarea
+at (440,98), and frozen placement gives (440,85). This discrepancy is
+intentional for the frozen-reference gate, not a per-app adjustment.
+
+DesktopWindow.setSize optional {initial:true} re-evaluates first-map
+placement under the default frozen policy. The vgtk initial requisition
+caller already exists at this baseline. Normal resize preserves position.
+
+Held patch 52de0af0 adapted onto 9388e75. Strict TS and diff-check pass.
+Real staged GTK full desktop, Chromium and headed Firefox 1x/2x:
+- upstream alternative: Appfinder and Mousepad both (0,27), eight checks
+  passed before the selector was inverted.
+- frozen policy: Appfinder (350,174,580,452), Mousepad (320,145,640,510),
+  all eight checks pass. 2x backing 1160x844 and 1280x960.
+- generic first requisition (400x630 and 640x510 frames) 8/8 correct
+  geometry; subsequent ordinary resize leaves x/y unchanged.
+Evidence .parity/rebased-placement/{off,fixed}-{chromium,firefox}.json,
+logs and screenshots. This certifies placement, not full-screen RGBA.
+No push. The original 3011689 smoke used an opt-in selector; its
+implementation is now the default, without changing the algorithms.
+
+## Frame activation focus
+
+Frozen-reference client focus is the default (oracle decision, 13:35Z).
+Diagnostic old path: ?xfwm-upstream-frame-focus=1. Originally adapted
+a56efe3e onto 9388e75 after 3011689 in 8d195f7, then inverted the
+selector after direct reference proof. The frame activates the remembered client control,
+GTK holder, or programmatically focusable HTML client; suppresses only
+the compatibility mousedown default on decorations. Client presses
+remain natural. The existing immutable spec.resizable contract supplies
+the startResize guard; there is no mutable resizable variable on this base.
+
+All four browser/DPR cells pass: 16/16 trusted native Task Manager and
+Mousepad titlebar activation/reactivation cases, 8/8 HTML fallback and
+remembered input cases, and 4/4 each for trusted resize, maximize/restore
+and no grips on a fixed fixture. All four unflagged HTML regression cells
+pass (no manufactured tabindex, client controls, resize and fixed
+fixture). Evidence .parity/rebased-focus/{on,off}-{chromium,firefox}-*.json
+and logs. Strict TypeScript and diff-check pass. No full RGBA claim.
+
+## Thunar statusbar corners: oracle composition
+
+Read-only comparison of port-thunar-integration's
+thunar-ref-settled-aefc3ef/results/{engine}-{dpr}x-wasm-thunar.png
+(raw canvas copied with drawImage/toDataURL) against its OWN same-cell
+screen.png at the recorded (192,159,640,480) client rect yields
+84/273/80/273 mismatching RGBA pixels C1/C2/F1/F2. All differences
+are rounded bottom corners. Raw bottom-left white (255,255,255,255)
+versus actual frozen viewport blue (e.g. C1 42,101,209,255).
+The Thunar candidate was a composited screen crop, not raw backing.
+Both desktop.css and xfwmTheme.css are byte-identical in source
+aefc3ef and 9388e75; squaring corners would diverge from the frozen screen.
+
+Freshly recomputed tip32 candidate vs actual frozen viewport client crop
+14232/47301/13817/41167 (raw-oracle totals 14260/47516/13844/41268).
+In the specified bottom-corner region, actual visible-to-visible residual
+50/52/49/168, all where frozen raw differs from frozen screen. No opaque
+client-interior corner mismatch. Chromium outside-shadow/wallpaper
+samples match; remaining antialiasing involves native canvas vs
+multiple opaque DOM paint layers. Firefox wallpaper differs even well
+outside the window. No CSS change or comparison mask. Match backgrounds
+and compare like-for-like composited captures, keeping raw client
+backing evidence separately. Relayed to coordinator and vgtk/Thunar
+owners. Exact report .parity/rebased-placement/thunar-oracle-composition.json.
+
+## Matched viewport and panel endpoint captures
+
+Firefox Thunar tip32 screen dimensions were 1162x931 and 2324x1862,
+where the frozen captures were 1024x768 and 2048x1536. Chromium
+dimensions matched. The Firefox wallpaper mismatch is therefore not a
+like-for-like comparison; no desktop wallpaper change is justified.
+The smoke records viewport before and after focus, reapplies the
+requested viewport if needed, checks physical PNG dimensions and backing
+sizes, and waits for two identical full viewport RGBA buffers one second
+apart at a stable dock endpoint. No masks or pixel tolerance.
+
+Frozen native dock autohide varies between runs: hidden geometry was
+(487,869,306,49) with a separate (487,797,306,3) reveal strip; fresh
+Firefox runs also remained shown at (487,751,306,49) after pointer leave.
+A trusted pointer hover at the dock edge matched the shown endpoint
+on both sides for the eight default-placement comparisons. Frozen
+and candidate window bounds and panel backing geometry matched 8/8.
+Full viewport RGBA mismatching pixel counts, C1/C2/F1/F2:
+- Appfinder: 0/137/44/0.
+- Mousepad: 37/63430/44/0.
+All window frame/client pixels match 8/8, including Firefox 2x.
+All differences except C2 Mousepad are clock pixels; that cell also
+has 63293 differing pixels below the window, not explained by panel
+rectangle differences. This is not full viewport parity in all cells.
+Earlier F1 Appfinder 20031 dock/shadow pixels no longer differ at the
+matched endpoint. Evidence: .parity/rebased-settled-fresh/unmasked-rgba-report.json.
+The original hidden-only run was incomplete. Neither panel configuration
+nor production compositor code was modified. Actual native WASM apps
+were exercised, not the separate JS application-port candidates.
+
+## Default frame focus: frozen oracle and regression
+
+Read-only ref-aefc3ef, 1280x800 CSS viewport, real backing at DPR 1/2.
+Trusted active titlebar click and trusted reactivation from another
+real GTK window for Appfinder, Task Manager and Mousepad. All 24/24
+cases across Chromium and private headed Firefox passed. Focus owner
+was DIV.vo-gtk-holder inside the target window, active=true and
+documentFocus=true. The initial reactivation harness double-clicked
+the away titlebar and obscured the target; a delayed trusted drag
+corrected that test setup. No ref changes. Reproducible harness:
+tooling/smoke-reference-frame-focus.mjs.
+
+Default candidate: 24/24 native titlebar checks and 8/8 HTML client
+fallback/remembered input cases. Trusted natural client clicks,
+resize, maximize/restore and fixed-size grips pass in all four cells.
+The explicit upstream selector runs all three GTK apps and old HTML
+controls in all four cells. Native holders still retain focus on that
+path via the separate GTK handler; the HTML fallback tabindex is
+not manufactured. Strict TS, syntax checks and diff-check pass.
+
+Unflagged candidate vs previously settled frozen captures with the
+same 1280x800 viewport and shown dock endpoint: geometry and panel
+backings match 8/8, all eight window frame/client RGBA counts are zero.
+Unmasked full viewport counts (C1/C2/F1/F2):
+- Appfinder: 88/261/83/254.
+- Mousepad: 88/63554/83/254.
+Clock residuals only except the previously recorded 63293 C2 Mousepad
+pixels below the window, unchanged from f5ef545. No masks. Not a
+full-viewport parity claim or a JS port-specific parity certification.
+Actual staged native GTK apps and generic HTML toplevels exercised.
+Evidence .parity/default-frame-focus/reference-*.json,
+candidate/{on,off}-*.json and candidate/unmasked-rgba-report.json.
+
+## Dock-hover keyboard focus
+
+Trusted Mousepad titlebar click, then pointer move to (489,798) and
+1800ms dwell. Frozen and unmodified 79e7971 actual GTK Mousepad retain
+vo-gtk-holder inside the active frame in C1/C2/F1/F2. The same sequence
+on a generic HTML toplevel (the JS native-port host path) reproduces
+the defect in C1/F1: vo-window-content -> vo-gtk-surface, window=null,
+frame active and document focused. The visible temporary tooltip has
+no explicit grab (grab.window=null). The registry's active=0 while
+the HTML client is active used to trigger the panel keyboard handoff.
+
+Require a live explicit Broadway grab for the panel popup focus path.
+Fixed HTML tests pass C1/C2/F1/F2: focus stays vo-window-content,
+real tooltip exists, document focused, frame active. A real panel
+Applications menu still obtains keyboard focus with an explicit grab,
+and trusted Escape releases it in all four cells. Restoring HTML
+focus after an intentional panel menu closes is not changed here.
+Evidence .parity/dock-focus/{reference,baseline,baseline-html,fixed}-*.json.
+The actual JS Mousepad port must rerun its owner-side caret matrix.
+
+## WM window picker
+
+window.vibeosGtkWm.pickWindow(signal?: AbortSignal) returns the agreed
+GtkWmPick union (GTK surfaceId plus actual unique windowId, HTML
+windowId, or null). Kernel owner resolves the PID against its live
+registry. One crosshair shield covers GTK, HTML and sandboxed iframe
+clients, consumes selection input without raising the target, and
+restores the prior focus when done. Desktop/panel/no owner return null.
+Escape, abort, pre-abort and document loss cancel; concurrent requests
+reject. No guest PID inference or new dependencies.
+Trusted smoke-pick-window.mjs: all four C1/C2/F1/F2 cells, 40/40
+selection/cancellation checks, zero leaked client events (including
+sandbox iframe), restored focus and ordinary input after cleanup.
+Evidence .parity/pick-window/{chromium,firefox}-{1,2}x.json.
+Full kernel/CLI PID integration is owned by native-port-plan-2.
+
+## Initial GTK client position / centering
+
+Frozen C1/C2 Broadway trace at 1280x800: expanded Appfinder creates
+(100,100,580,422) and shows without a position request; WM places frame
+at (350,174). Collapsed creates 580x100/116, explicitly moves its
+client to (350,350/342), then maps; frame lands at (350,320/312).
+Moved Mousepad parent client at (160,115,640,480) sends Go To client
+position (336,293), size 288x124; frame lands at (336,263).
+Evidence .parity/center-hints/reference-chromium-{1,2}x-1280.json.
+
+DesktopWindow.setSize accepts {initial:true,clientPosition:{x,y}}
+in viewport client coordinates. The WM subtracts measured frame
+insets and windows-layer origin, bypasses smart placement, and
+constrains the frame. Without the position, initial placement uses
+the final frame size. Legacy frame-center hint remains supported.
+No new position enum or application-specific WM offsets.
+The vgtk owner computes CENTER / CENTER_ON_PARENT from requisition
+and mapped parent and forwards the explicit position when GTK moves.
+No move for unpositioned expanded Appfinder / Notifyd.
+
+Candidate geometry tests C1/C2/F1/F2 at 1280x800 match expanded,
+collapsed and moved-parent reference coordinates; clamp, undecorated
+window and subsequent resize checks pass. At 1024x768, all four cells
+match Notifyd owner reference client (147,99,730,600), after
+provisional client width 550. Boot candidate at 1280 then resize.
+Reference 1024 direct boot fails C1/F1 (native shell timeout even
+fresh browser); Firefox Go To dialog times out at both DPRs. Logs:
+.parity/center-hints/trace-{c,f}-1-1024.log and
+trace-f-{1,2}-1280.log. Fresh Notifyd trace unavailable; use
+port-notifyd-integration/.parity/notifyd-session-pixel/summary.json
+owner-recorded coordinates, as approved. These are geometry fixtures,
+not pixel parity of the JS ports; owner-side exact RGBA reruns needed.
+Candidate logs and records: .parity/center-hints/candidate-*.json.
+Explicit upstream-placement selector also passes all eight geometry
+cells. The unpositioned default oracle is not asserted for that
+selector; compatibility frame center uses its workarea. Evidence:
+.parity/center-hints/upstream/candidate-*.json.
+
+## Logout keyboard ownership
+
+Page WM provider tryGrabLogoutKeyboard(target) implements the mapped hidden
+probe and mapped dialog contract from 45c7398d logoutHost.ts. The owner
+lock is exclusive with window picking, keyboard Move/Resize, cycling
+and shortcut capture. Normal key delivery to the dialog remains intact;
+outside focus attempts are redirected, WM accelerators are suspended,
+and the idempotent release restores the prior connected focus target.
+This is page-local ownership, not an OS or browser-reserved key grab.
+The worker/session lifecycle is owned by port-session.
+
+Strict TS and diff-check pass. tooling/smoke-native-wm-contracts.mjs
+uses the real lite desktop and trusted Alt+F4; 15/15 checks each in
+C1/C2/F1/F2 (60/60), including contention, unmapped rejection, child
+focus, focus guard, picker rejection, hidden mounted probe and release.
+Chromium required Page.bringToFront; the initial background-page fixture
+failed focus event delivery. Firefox's BiDi expression needed an IIFE.
+Evidence .parity/native-wm-contracts/{chromium,firefox}-{1,2}x.json.
+These are WM contract tests, not logout-dialog RGBA captures.
+
+## GTK client geometry hints
+
+DesktopWindow.setGeometryHints and WindowSpec.geometryHints implement the
+d001b285 structural provider. Snap requested logical client dimensions to
+base + integral increments, then enforce minimum; subtract actual frame
+extents before constraining and add them back before placement. Workarea
+fit takes precedence if a minimum cannot fit. Initial size is constrained
+before the frozen placement decision; explicit clientPosition remains
+authoritative (fa82d4a9). Native host must compute centered explicit
+positions from the constrained client size if that size changes. Pointer
+resize preserves the opposite edge and uses the grid; keyboard resize
+uses an integral number of increments per xfwm4 moveresize.c. Maximize
+and tile keep their existing workarea sizing.
+
+Unit tests 3/3; strict TS and diff-check pass. Real WM geometry fixture
+(tooling/smoke-wm-geometry-hints.mjs, lite server, starting-native-shell
+state event to exercise display-root placement, viewport 1280x850) passes
+C1/C2/F1/F2. All four: base 73x122, min 113x141, inc 10x19, final initial
+request 821x489 -> client 813x483, frame 813x513 at (234,169), matching
+the frozen terminal recorded geometry. Trusted corner drag -> 903x540,
+left-edge drag -> 113x540 with right edge unchanged, min 113x141,
+explicit client position (100,150), trusted keyboard resize -> 823x502,
+dynamic hints and clearing pass. Provisional legacy openWindow dimensions
+are not the final client request; the host completes initial configure
+via setSize before paint. Evidence .parity/geometry-hints/{chromium,firefox}-{1,2}x.json.
+These are geometry fixtures, not a registered-terminal RGBA rerun.

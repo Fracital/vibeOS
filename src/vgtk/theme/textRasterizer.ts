@@ -1,9 +1,12 @@
+import type {PangoFontWidthMetrics} from './fontMetrics';
 // Thin lifetime and memory adapter for the guest Pango/Cairo WASM bridge.
 // The platform stages the exact guest Fontconfig tree and font files before
 // constructing this service. No DOM/Canvas text measurement fallback here.
 export interface TextRasterizerModule {
 	readonly HEAPU8: Uint8Array;
 	readonly HEAP32: Int32Array;
+	/** Present only in the private cursor oracle build. */
+	_vgtk_text_cursor?:unknown;
 	_malloc(bytes: number): number;
 	_free(address: number): void;
 	ccall(name: string, result: 'number' | null,
@@ -29,6 +32,8 @@ export interface TextLayoutOptions {
 	alignment?: number; // PangoAlignment
 }
 export interface TextRectangle { x: number; y: number; width: number; height: number }
+/** Cursor rectangles are raw Pango units (1024 units per logical pixel). */
+export interface TextCursorPositions {strong:TextRectangle;weak:TextRectangle}
 export interface TextLayoutMetrics {
 	ink: TextRectangle;
 	logical: TextRectangle;
@@ -83,11 +88,22 @@ export class PangoTextRasterizer {
 }
 export class PangoTextLayout {
 	private ready=false;
+	private emptyCursor?:TextCursorPositions;
 	constructor(private readonly module:TextRasterizerModule,private handle:number,
 		private readonly onDispose:()=>void) {}
+	fontMetrics():PangoFontWidthMetrics {
+		if(!this.handle)throw Error('Disposed Pango layout');
+		const out=this.module._malloc(8);
+		if(!out)throw Error('Pango font metrics allocation failed');
+		try {
+			if(!this.module.ccall('vgtk_text_font_metrics',n,[n,n],[this.handle,out]))throw Error('Pango font metrics unavailable');
+			const [approximateCharWidth,approximateDigitWidth]=this.module.HEAP32.subarray(out/4,out/4+2);
+			return {approximateCharWidth,approximateDigitWidth};
+		}finally{this.module._free(out);}
+	}
 	measure(text:string,options:TextLayoutOptions={}):TextLayoutMetrics {
 		if(!this.handle)throw Error('Disposed Pango layout');
-		this.ready=false;
+		this.ready=false;this.emptyCursor=undefined;
 		const out=this.module._malloc(40);
 		if(!out)throw Error('Pango metrics allocation failed');
 		try {
@@ -99,7 +115,28 @@ export class PangoTextLayout {
 			const m=this.module.HEAP32.subarray(out/4,out/4+10);
 			const rect=(i:number):TextRectangle=>({x:m[i],y:m[i+1],width:m[i+2],height:m[i+3]});
 			this.ready=true;
+			// Legacy bridge only has pixel extents. An empty unconstrained LTR
+			// paragraph has no cluster ambiguity; use its measured logical
+			// rectangle while the TS raw cursor implementation is integrated.
+			if(text===''&&!options.markup&&(options.width===undefined||options.width===-1)){
+				const logical=rect(4),r={x:logical.x*1024,y:logical.y*1024,width:0,height:logical.height*1024};
+				this.emptyCursor={strong:r,weak:{...r}};
+			}
 			return {ink:rect(0),logical:rect(4),baseline:m[8],missingGlyphs:m[9]};
+		}finally{this.module._free(out);}
+	}
+	// Shared adapter: TS Pango supplies raw strong/weak rectangles. The
+	// optional C export is restricted to the private parity oracle.
+	cursorPosition(byteIndex:number):TextCursorPositions|undefined{
+		if(!this.handle||!this.ready||!Number.isSafeInteger(byteIndex)||byteIndex<0)throw Error('Invalid Pango cursor request');
+		if(!this.module._vgtk_text_cursor)return byteIndex===0?this.emptyCursor:undefined;
+		const out=this.module._malloc(32);
+		if(!out)throw Error('Pango cursor allocation failed');
+		try{
+			if(!this.module.ccall('vgtk_text_cursor',n,[n,n,n],[this.handle,byteIndex,out]))return;
+			const m=this.module.HEAP32.subarray(out/4,out/4+8);
+			const rect=(i:number):TextRectangle=>({x:m[i],y:m[i+1],width:m[i+2],height:m[i+3]});
+			return {strong:rect(0),weak:rect(4)};
 		}finally{this.module._free(out);}
 	}
 	draw(target:TextTarget,x:number,y:number,color:TextColor):void {

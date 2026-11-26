@@ -8,6 +8,7 @@
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef struct {
   PangoLayout *layout;
@@ -74,6 +75,26 @@ vgtk_text_free(VgtkText *text)
   g_object_unref(text->layout);
   cairo_font_options_destroy(text->options);
   g_free(text);
+}
+
+/* GtkCellRendererText and GtkEntry use these metrics from the same
+ * PangoContext and font description as the layout, not an SFNT average
+ * or a browser's width of the digit zero. Values are Pango units. */
+EMSCRIPTEN_KEEPALIVE int
+vgtk_text_font_metrics(VgtkText *text, int32_t *out)
+{
+  if (!text || !out)
+    return 0;
+  PangoContext *context = pango_layout_get_context(text->layout);
+  PangoFontMetrics *metrics = pango_context_get_metrics(
+    context, pango_layout_get_font_description(text->layout),
+    pango_context_get_language(context));
+  if (!metrics)
+    return 0;
+  out[0] = pango_font_metrics_get_approximate_char_width(metrics);
+  out[1] = pango_font_metrics_get_approximate_digit_width(metrics);
+  pango_font_metrics_unref(metrics);
+  return 1;
 }
 
 /* Width and height in Pango units (-1 for unconstrained). Results are
@@ -149,3 +170,22 @@ vgtk_text_draw(VgtkText *text, unsigned char *pixels, int width, int height,
   cairo_surface_destroy(surface);
   return ok;
 }
+
+/* Private parity oracle only. The shipped text module is not extended;
+ * the TypeScript Pango port implements the same raw cursor contract. */
+#ifdef VGTK_TEXT_CURSOR_ORACLE
+EMSCRIPTEN_KEEPALIVE int
+vgtk_text_cursor(VgtkText *text, int byte_index, int32_t *out)
+{
+  if (!text || !out || byte_index < 0 ||
+      (size_t) byte_index > strlen(pango_layout_get_text(text->layout)))
+    return 0;
+  PangoRectangle strong, weak;
+  pango_layout_get_cursor_pos(text->layout, byte_index, &strong, &weak);
+  out[0] = strong.x; out[1] = strong.y;
+  out[2] = strong.width; out[3] = strong.height;
+  out[4] = weak.x; out[5] = weak.y;
+  out[6] = weak.width; out[7] = weak.height;
+  return 1;
+}
+#endif

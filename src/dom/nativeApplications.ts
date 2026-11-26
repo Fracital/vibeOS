@@ -124,7 +124,8 @@ const iconFiles = (paths: ReadonlyMap<string, RootfsFile>, name: string): Array<
 const identityFor = (argv0: string, entry: DesktopEntry | null): NativeSessionApp['identity'] => {
 	const known = Object.values(nativeSessionApps).find((app) => app.argv[0] === argv0);
 	return (
-		known?.identity ?? { appId: 'native-' + argv0, title: entry?.name ?? argv0, icon: entryIcon(entry?.icon ?? '') }
+		{ ...(known?.identity ?? { appId: 'native-' + argv0, title: entry?.name ?? argv0, icon: entryIcon(entry?.icon ?? '') }),
+			desktopId: entry?.id, program: argv0 }
 	);
 };
 
