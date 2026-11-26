@@ -157,3 +157,15 @@ stroke, operators and complete image-context/adapter remain open.
   Node and all four browser DPR cells pass 13572 cases and 7600320
   exact premultiplied pixel words.
 - Additional clip paths and image sampling remain separate gates.
+
+## Stage 1k: default image pattern sampling
+
+- Cairo GOOD/EXTEND_NONE source pattern filtering, source-bounded
+  composite extents, offset balancing and 16.16 transform correction.
+- Native nearest, bilinear and separable box convolution, narrow and
+  wide paths, including reflections and mixed scales.
+- Native ARGB32 oracle: 16 transforms x six operators, Node and all
+  four browser DPR cells, 576 cases and 894240 exact pixel words.
+- Initial scaled OVER mismatch was corrected by using Cairo's
+  source-bounded extents for the transform correction point.
+- Clip/context integration and adapter gate remain.
