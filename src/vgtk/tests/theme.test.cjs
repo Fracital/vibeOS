@@ -43,3 +43,11 @@ test('named selected colors and symbolic indicator mask are translated from them
 	assert.match(result.css,/background-image:linear-gradient\(#3584e4,#3584e4\)/);
 	assert.deepEqual(result.unsupported,[]);
 });
+
+test('logical entry focus matches only a direct text input and outline retains backdrop gate',async()=>{
+ const engine=new ThemeEngine({readText:async()=> 'entry:focus { border-color:blue; } entry:focus-visible { outline:2px solid blue; }',resolveUrl:async p=>p});
+ const result=await engine.compile('/focus.css');
+ assert.equal(translateSelector('entry:focus'),'.g-entry:is(:focus,:has(> :where(input.g-entry-text):focus))');
+ assert.equal(translateSelector('entry:focus-visible'),'.g-entry:is(:focus-visible,:has(> :where(input.g-entry-text):focus-visible))');
+ assert.match(result.css,/:where\(:is\(:focus-visible,:has\(> :where\(input\.g-entry-text\):focus-visible\)\):not\(\.backdrop,\.backdrop \*\)\)/);
+});

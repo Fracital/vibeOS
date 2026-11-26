@@ -17,7 +17,7 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 const checks = [];
@@ -278,6 +278,24 @@ try {
 	assert(changed === 1 && entry.element.querySelector('.g-menuitem').textContent === 'alpha', 'entry completion');
 	entry.element.querySelector('.g-menuitem').click();
 	assert(entry.getText() === 'alpha', 'entry completion selection');
+	// Actual browser focus on the native edit control must match GTK's
+	// outer entry node, including the renderer's outline paint gate.
+	const focusTheme=await new ThemeEngine({readText:async()=>'entry, searchentry, box {outline:2px solid rgb(53,132,228);} entry:focus, searchentry:focus {border-color:rgb(53,132,228);border-style:solid;border-width:1px;} entry:focus-visible {color:rgb(1,2,3);}',resolveUrl:async p=>p}).compile('/focus.css','focus-fixture');
+	const focusStyle=document.createElement('style');focusStyle.textContent=focusTheme.css;document.head.append(focusStyle);
+	const focusBox=new GtkBox({visible:true});focusBox.element.classList.add('focus-fixture');
+	const focusEntry=new GtkEntry({visible:true}),focusSearch=new GtkSearchEntry({visible:true}),focusButton=new GtkButton({visible:true,label:'other'});
+	focusBox.add(focusEntry);focusBox.add(focusSearch);focusBox.add(focusButton);root.append(focusBox.element);
+	focusEntry.grabFocus();
+	assert(document.activeElement===focusEntry.input&&!focusEntry.element.matches(':focus'),'entry input remains the actual keyboard focus owner');
+	assert(getComputedStyle(focusEntry.element).borderTopColor==='rgb(53, 132, 228)'&&getComputedStyle(focusEntry.element).outlineStyle==='solid'&&getComputedStyle(focusEntry.element).color==='rgb(1, 2, 3)','logical GtkEntry focus and focus-visible selectors paint wrapper');
+	assert(getComputedStyle(focusBox.element).outlineStyle==='none'&&getComputedStyle(focusSearch.element).outlineStyle==='none','focus not propagated to unrelated nodes');
+	focusBox.element.classList.add('backdrop');assert(getComputedStyle(focusEntry.element).outlineStyle==='none','logical entry outline suppressed in backdrop');focusBox.element.classList.remove('backdrop');
+	focusSearch.grabFocus();assert(document.activeElement===focusSearch.input&&getComputedStyle(focusSearch.element).outlineStyle==='solid'&&getComputedStyle(focusEntry.element).outlineStyle==='none','GtkSearchEntry focus follows its input and clears former owner');
+	focusButton.grabFocus();assert(getComputedStyle(focusSearch.element).outlineStyle==='none','entry wrapper loses focus paint on blur');
+	focusEntry.setIconFromIconName('secondary','edit-clear-symbolic');focusEntry.element.querySelector('.vgtk-entry-icon[data-icon-name]').focus();
+	assert(getComputedStyle(focusEntry.element).outlineStyle==='none','entry icon focus does not impersonate text input');
+	focusBox.destroy();focusStyle.remove();
+
 	const paned = new GtkPaned({position: 60, visible: true});
 	paned.element.style.width = '200px';
 	paned.pack1(new GtkLabel({label:'one',visible:true})); paned.pack2(new GtkLabel({label:'two',visible:true}));
