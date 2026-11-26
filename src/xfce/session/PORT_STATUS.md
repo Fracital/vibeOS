@@ -37,6 +37,14 @@ be documented and verified, not counted as implemented by assumption.
   and matching native, diff, viewport PNGs and JSON. Shared vgtk dialog
   allocation, disabled icon dim effect and text rasterization remain.
   Font semantic correction is not a pixel improvement.
+  Chromium 1x glyph diagnostic: title dark-ink bounds 183x15 reference,
+  218x19 before, 182x15 after; aligned ink XOR 1329 -> 205. Log Out
+  48x13 / 61x15 / 50x13; Cancel 38x10 / 48x12 / 39x10. Whole-window
+  missing allocation pixels 3862 -> 7102 (+3240 of +5490 exact diff);
+  additional 2250 mismatches are in the common rectangle. Font size
+  correction succeeded; allocation shifted the labels. PNGs cannot
+  uniquely identify remaining hinting/antialiasing/baseline differences.
+  Reproduce with tests/logout-glyph-rows.mjs; no browser needed.
 - [x] Read guest xfconf failsafe commands and launch in priority order with new-ID
   registration barriers for guest clients. Native replacement startup requires the
   shared launcher lifecycle seam, now present in port-vgtk 1af687d.
@@ -51,15 +59,20 @@ be documented and verified, not counted as implemented by assumption.
 - [ ] Full shell 18/18, session 12/12 and GTK WM smoke in both browsers,
   pending native CLI dispatch and exact pixel fixes. Pixel gate must also pass.
 
+- [x] D-Bus smoke imports tracked modules directly; SESSION_DBUS_SOURCE
+  points to the js-dbus-bus integration source before branch integration.
+  006264d smoke passed. Copied private fixture no longer used.
+- Commit hold lifted by vida on 2026-11-26; local subject commits only.
+
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 217 translated browser paths, 188 not done.
+Inventory: 405 functions, 250 translated browser paths, 155 not done.
 
 ### xfce4-session/ice-layer.c
 
-ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host authentication, registered PID and mode 0600 authority via guest MKNOD; real C libSM smoke. 0e Worker transport integrated, actual manager procfs PID/runtime and real logout opening verified. ice_system still needs upstream child wait semantics.
+ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host authentication, registered PID and mode 0600 authority via guest MKNOD; real C libSM smoke. 0e Worker transport integrated, actual manager procfs PID/runtime and real logout opening verified. ice_system uses guest spawn + raw POSIX wait status and GLib quoting; authority setup itself uses private guest binary entries rather than executing iceauth. Guest wait adapter is also used for synchronous replaced-discard commands.
 
-- [ ] `ice_system` (NOT DONE)
+- [x] `ice_system` (DONE)
 - [x] `ice_auth_proc` (DONE)
 - [x] `ice_error_handler` (DONE)
 - [x] `ice_process_messages` (DONE)
@@ -73,16 +86,16 @@ ice-layer.ts, session-runtime.ts; independent ICE and XSMP cookies, no host auth
 
 ### xfce4-session/main.c
 
-session-runtime.ts; registered guest PID, authority setup, duplicate-manager guard, service name ownership/release and NameLost cleanup. Peer-disconnect notification and manager process termination still need the shared runtime lifecycle. Boot ownership and main CLI lifecycle not fully connected.
+session-runtime.ts; registered guest PID, authority setup, duplicate-manager guard, service name ownership/release and NameLost cleanup. Actual bus/name acquired callbacks, display setup rollback, frozen guest DBUS_SESSION_BUS_ADDRESS and absent dbus-launch branch verified; optional exec replacement is injectable but not available in the shared browser adapter. Manager main CLI and signal/termination lifecycle remain incomplete.
 
 - [x] `setup_environment` (DONE)
-- [ ] `init_display` (NOT DONE)
+- [x] `init_display` (DONE)
 - [x] `manager_quit_cb` (DONE)
-- [ ] `bus_acquired` (NOT DONE)
-- [ ] `name_acquired` (NOT DONE)
+- [x] `bus_acquired` (DONE)
+- [x] `name_acquired` (DONE)
 - [x] `name_lost` (DONE)
 - [x] `xfsm_dbus_init` (DONE)
-- [ ] `xfsm_dbus_require_session` (NOT DONE)
+- [x] `xfsm_dbus_require_session` (DONE)
 - [ ] `main` (NOT DONE)
 
 ### xfce4-session/sm-layer.c
@@ -104,28 +117,28 @@ sm-layer.ts and ice-layer.ts; manager-specific completion remains in xfsm-manage
 
 ### xfce4-session/xfsm-chooser.c
 
-Guest key-file session list, thumbnail resolution and chooser response model in xfsm-chooser.ts. GTK view and pre-start receiver implemented against the shared modal contract; real host integration and exact chooser parity remain. Do not count the chooser as accepted.
+Guest key-file session list, thumbnail resolution and chooser response model in xfsm-chooser.ts. GTK view and pre-start receiver implemented against the shared modal contract; isolated real GTK widget tests pass 28/28 in Chromium/Firefox 1x/2x; real boot chooser and exact chooser parity remain. Empty upstream class_init maps to the JS class. Do not count the chooser as accepted.
 
 - [x] `xfsm_chooser_set_sessions` (DONE)
 - [x] `xfsm_chooser_new_session` (DONE)
 - [x] `xfsm_chooser_logout` (DONE)
 - [x] `xfsm_chooser_start_session` (DONE)
 - [x] `xfsm_chooser_get_session` (DONE)
-- [ ] `xfsm_chooser_class_init` (NOT DONE)
-- [ ] `xfsm_chooser_init` (NOT DONE)
+- [x] `xfsm_chooser_class_init` (DONE)
+- [x] `xfsm_chooser_init` (DONE)
 - [x] `xfsm_chooser_row_activated` (DONE)
-- [ ] `xfsm_chooser_realized` (NOT DONE)
+- [x] `xfsm_chooser_realized` (DONE)
 
 ### xfce4-session/xfsm-client.c
 
-xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps comm fallback, immutable application ID and desktop file lookup; old discard spawn is wired, but synchronous exit wait remains; registration and shutdown edge cases incomplete.
+xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps comm fallback, immutable application ID and desktop file lookup; old discard waits raw guest status before the next XSMP frame; explicit D-Bus export/unexport/finalize, method interface and reply-before-effect tests against tracked bus. Upstream signal_prop_change creates/unrefs a variant without emitting; deletion still signals. Empty D-Bus class_init maps to JS class. Registration and manager shutdown edge cases remain.
 
-- [ ] `xfsm_client_class_init` (NOT DONE)
+- [x] `xfsm_client_class_init` (DONE)
 - [x] `xfsm_client_init` (DONE)
-- [ ] `xfsm_client_finalize` (NOT DONE)
+- [x] `xfsm_client_finalize` (DONE)
 - [x] `get_state` (DONE)
-- [ ] `xfsm_properties_discard_command_changed` (NOT DONE)
-- [ ] `xfsm_client_signal_prop_change` (NOT DONE)
+- [x] `xfsm_properties_discard_command_changed` (DONE)
+- [x] `xfsm_client_signal_prop_change` (DONE)
 - [x] `xfsm_client_generate_id` (DONE)
 - [x] `xfsm_client_new` (DONE)
 - [x] `xfsm_client_set_initial_properties` (DONE)
@@ -140,7 +153,7 @@ xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps com
 - [x] `xfsm_client_set_dbus_save_requested` (DONE)
 - [x] `xfsm_client_get_properties` (DONE)
 - [x] `xfsm_client_steal_properties` (DONE)
-- [ ] `xfsm_client_merge_properties` (NOT DONE)
+- [x] `xfsm_client_merge_properties` (DONE)
 - [x] `xfsm_client_delete_properties` (DONE)
 - [x] `xfsm_client_get_object_path` (DONE)
 - [x] `xfsm_client_set_service_name` (DONE)
@@ -157,10 +170,10 @@ xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps com
 - [x] `xfsm_client_terminate` (DONE)
 - [x] `xfsm_client_end_session` (DONE)
 - [x] `xfsm_client_cancel_shutdown` (DONE)
-- [ ] `xfsm_client_dbus_class_init` (NOT DONE)
-- [ ] `xfsm_client_dbus_init` (NOT DONE)
-- [ ] `xfsm_client_iface_init` (NOT DONE)
-- [ ] `xfsm_client_dbus_cleanup` (NOT DONE)
+- [x] `xfsm_client_dbus_class_init` (DONE)
+- [x] `xfsm_client_dbus_init` (DONE)
+- [x] `xfsm_client_iface_init` (DONE)
+- [x] `xfsm_client_dbus_cleanup` (DONE)
 - [x] `xfsm_client_dbus_get_id` (DONE)
 - [x] `xfsm_client_dbus_get_state` (DONE)
 - [x] `builder_add_value` (DONE)
@@ -170,12 +183,12 @@ xfsm-client.ts and xfsm-dbus.ts; caller metadata from guest exe link with ps com
 - [x] `xfsm_client_dbus_set_sm_properties` (DONE)
 - [x] `xfsm_client_dbus_delete_sm_properties` (DONE)
 - [x] `xfsm_client_dbus_terminate` (DONE)
-- [ ] `xfsm_client_dbus_end_session_response` (NOT DONE)
-- [ ] `xfsm_client2_dbus_state_saved` (NOT DONE)
+- [x] `xfsm_client_dbus_end_session_response` (DONE)
+- [x] `xfsm_client2_dbus_state_saved` (DONE)
 
 ### xfce4-session/xfsm-compat-gnome.c
 
-No guest GNOME compatibility agent implementation; check compile/runtime conditions, do not silently claim completion.
+Keyring lifetime-FD/output/PID algorithm translated and unit tested in xfsm-compat-gnome.ts. Not marked DONE: frozen rootfs lacks gnome-keyring-daemon, and current guest launcher has no inherited-FD capture adapter. SM proxy functions are X11-only, not compiled in Broadway.
 
 - [ ] `child_setup` (NOT DONE)
 - [ ] `gnome_keyring_daemon_startup` (NOT DONE)
@@ -187,20 +200,20 @@ No guest GNOME compatibility agent implementation; check compile/runtime conditi
 
 ### xfce4-session/xfsm-compat-kde.c
 
-No guest KDE compatibility startup implementation; check compile/runtime conditions.
+xfsm-compat-kde.ts: GLib argv parsing, actual guest wait status, command order, multihead and idempotent startup/shutdown tests. The shipped guest lacks kdeinit4/qdbus, so successful installed-KDE behavior is not an integration result.
 
-- [ ] `run_timeout` (NOT DONE)
-- [ ] `run` (NOT DONE)
-- [ ] `xfsm_compat_kde_startup` (NOT DONE)
-- [ ] `xfsm_compat_kde_shutdown` (NOT DONE)
+- [x] `run_timeout` (DONE)
+- [x] `run` (DONE)
+- [x] `xfsm_compat_kde_startup` (DONE)
+- [x] `xfsm_compat_kde_shutdown` (DONE)
 
 ### xfce4-session/xfsm-dns.c
 
-Not implemented; browser has no host DNS/hostname check, needs guest resolver contract.
+xfsm-dns.ts: guest uname nodename and Emscripten synthetic-address getaddrinfo semantics (not host DNS); retry/continue boot-modal receiver tested with injected failure. Actual error view has not been browser-tested.
 
-- [ ] `queryhostname` (NOT DONE)
-- [ ] `check_for_dns` (NOT DONE)
-- [ ] `xfsm_dns_check` (NOT DONE)
+- [x] `queryhostname` (DONE)
+- [x] `check_for_dns` (DONE)
+- [x] `xfsm_dns_check` (DONE)
 
 ### xfce4-session/xfsm-error.c
 
@@ -212,7 +225,7 @@ D-Bus error domain, enum and reply strings translated to JS; real bus tests cove
 
 ### xfce4-session/xfsm-fadeout.c
 
-X11-only code; verify compiled Broadway behavior rather than emulate X11 fadeout.
+X11-only code. Frozen build.ninja has ENABLE_BROADWAY/ENABLE_XSMP, no ENABLE_X11 and no xfsm-fadeout.c object. Not counted as translated.
 
 - [ ] `xfsm_x11_fadeout_new_window` (NOT DONE)
 - [ ] `xfsm_fadeout_new` (NOT DONE)
@@ -220,19 +233,19 @@ X11-only code; verify compiled Broadway behavior rather than emulate X11 fadeout
 
 ### xfce4-session/xfsm-global.c
 
-Caller PID lookup and desktop autostart/run hook filtering translated; logging and environment remain. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
+Caller PID lookup, parent-PID authorization, typed GValue initialization/free integrated into property tree, and desktop autostart/run hook filtering translated. Verbose prints once via injectable stdout; boot stdout adapter still missing, so enable_verbose remains NOT DONE. Guest D-Bus currently reports UnixProcessIdUnknown; PID 0 matches upstream fallback.
 
 - [ ] `xfsm_enable_verbose` (NOT DONE)
 - [x] `xfsm_is_verbose_enabled` (DONE)
 - [x] `xfsm_verbose_real` (DONE)
-- [ ] `xfsm_g_value_new` (NOT DONE)
-- [ ] `xfsm_g_value_free` (NOT DONE)
+- [x] `xfsm_g_value_new` (DONE)
+- [x] `xfsm_g_value_free` (DONE)
 - [x] `xfsm_check_valid_exec` (DONE)
 - [x] `xfsm_launch_desktop_files_on_shutdown` (DONE)
 - [x] `xfsm_launch_desktop_files_on_login` (DONE)
 - [x] `xfsm_launch_desktop_files_on_run_hook` (DONE)
 - [x] `xfsm_dbus_get_caller_info` (DONE)
-- [ ] `xfsm_delegate_is_authorized` (NOT DONE)
+- [x] `xfsm_delegate_is_authorized` (DONE)
 
 ### xfce4-session/xfsm-inhibition.c
 
@@ -273,7 +286,7 @@ xfsm-inhibitor.ts; one store per session shared with shutdown, verified unit tes
 
 ### xfce4-session/xfsm-legacy.c
 
-X11-only legacy session paths not translated; need document compile-time exclusion in actual wasm.
+X11-only legacy session paths. Frozen build.ninja has no ENABLE_LEGACY_SESSION_MANAGEMENT or xfsm-legacy.c object. Not counted as translated.
 
 - [ ] `sm_window_new` (NOT DONE)
 - [ ] `sm_window_free` (NOT DONE)
@@ -320,12 +333,12 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_restore_active_workspace` (DONE)
 - [x] `xfsm_run_discard_command` (DONE)
 - [x] `xfsm_manager_handle_failed_properties` (DONE)
-- [ ] `xfsm_manager_choose_session` (NOT DONE)
-- [ ] `xfsm_manager_load_session` (NOT DONE)
+- [x] `xfsm_manager_choose_session` (DONE)
+- [x] `xfsm_manager_load_session` (DONE)
 - [x] `xfsm_manager_load_failsafe` (DONE)
 - [ ] `xfsm_splash_screen_choose` (NOT DONE)
-- [ ] `xfsm_manager_load_settings` (NOT DONE)
-- [ ] `xfsm_manager_load` (NOT DONE)
+- [x] `xfsm_manager_load_settings` (DONE)
+- [x] `xfsm_manager_load` (DONE)
 - [x] `xfsm_manager_set_env_var` (DONE)
 - [ ] `xfsm_manager_restart` (NOT DONE)
 - [x] `xfsm_manager_signal_startup_done` (DONE)
