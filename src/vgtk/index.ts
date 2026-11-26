@@ -47,3 +47,6 @@ export * from './widgets/colorButton';
 export * from './widgets/cellRendererToggle';
 
 export * from './widgets/buttonBox';
+
+export * from './theme/pixops';
+export type {Pixbuf} from './theme/pixbufPaint';
