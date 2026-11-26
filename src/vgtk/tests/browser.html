@@ -122,6 +122,15 @@ try {
 	const thumb=themed.slider.querySelector('canvas');assert(thumb?.width===8*devicePixelRatio&&thumb?.height===452*devicePixelRatio,'Adwaita full-page scrollbar paint uses GTK inner padding box');
 	const outer=themed.element.getBoundingClientRect(),hostRect=scrollHost.element.getBoundingClientRect(),troughRect=themed.trough.getBoundingClientRect(),sliderRect=themed.slider.getBoundingClientRect();
 	assert(outer.x-hostRect.x===798&&outer.width===15&&troughRect.x-outer.x===1&&troughRect.width===14&&sliderRect.x===outer.x&&sliderRect.width===16,'GtkScrolledWindow includes the GTK placement border: '+[outer.x-hostRect.x,outer.width,troughRect.x-outer.x,troughRect.width,sliderRect.x-outer.x,sliderRect.width]);
+	full.setProperty('upper',41);full.setValue(0);
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const topThumb=themed.slider.getBoundingClientRect(),topPaint=themed.slider.querySelector('canvas').getBoundingClientRect();
+	assert(topThumb.y===outer.y-1&&topThumb.height===270&&topPaint.y===outer.y+3&&topPaint.width===8&&topPaint.height===262,'GTK negative slider margin extends only the transparent border box at zero');
+	full.setValue(17);
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const bottomThumb=themed.slider.getBoundingClientRect(),bottomPaint=themed.slider.querySelector('canvas').getBoundingClientRect();
+	assert(bottomThumb.bottom===outer.bottom+1&&bottomPaint.bottom===outer.bottom-3&&bottomPaint.y-topPaint.y===190,'GTK slider travel is 190 logical pixels, without paint overhang');
+	full.setValue(0);full.setProperty('upper',24);
 	scrollHost.setPlacement('top-right');assert(themed.element.classList.contains('left')&&!themed.element.classList.contains('right')&&themed.element.getBoundingClientRect().x===hostRect.x,'GtkScrolledWindow placement changes side and allocation');
 	scrollHost.element.dir='rtl';scrollHost.getPreferredWidth();assert(themed.element.classList.contains('right')&&!themed.element.classList.contains('left')&&themed.element.getBoundingClientRect().right===hostRect.right,'GtkScrolledWindow placement flips in RTL');
 	scrollHost.element.dir='ltr';scrollHost.unsetPlacement();scrollHost.setProperty('vscrollbar-policy','automatic');
