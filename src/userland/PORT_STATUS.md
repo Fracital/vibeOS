@@ -343,3 +343,49 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   recording and live resize/end/cancellation remain unverified.
   scriptreplay reads actual guest files; interactive key controls,
   streaming file reads and full error/locale edges not yet complete.
+- Rank 23: nice, nohup and stdbuf registered; native parsing/diagnostics
+  and isolated child execution plans tested. nice query uses caller-scoped
+  priority IPC; changing priority and executing a command requires actual
+  exec inheritance. nohup needs inherited HUP disposition and descriptor
+  redirection; stdbuf needs real libc preload support. Unsupported paths
+  fail before claiming success.
+- Rank 24: shred, mkfifo, mknod and stty registered. Native isolated
+  temporary-file overwrite, FIFO creation and PTY termios tests pass.
+  shred guest adapter uses caller-scoped handle writes and sync; no
+  guarantee of physical erasure or atomic inode identity/removal. It
+  refuses unsupported random-source, force/chmod, stdout and removal
+  operations. mkfifo/mknod require actual special inode creation; no
+  regular-file stand-ins. stty uses actual 60-byte Linux termios and
+  caller PTY ioctl; live provider remains blocked (below).
+- Rank 25: runcon, chcon, chroot, unshare, nsenter and setpriv registered.
+  Native safe CLI diagnostics and privilege/namespace request-plan tests
+  pass; actual SELinux, root, namespace and capability transitions need
+  kernel providers. Unsupported requests fail; no fake privilege changes.
+- Aggregate regression at cd3d8e5: 1163 pass, 0 fail, 2 optional native
+  oracle skips (cal and pidof); DOM tsc and git diff --check pass.
+- Full private candidate: dfa92d51 + held-14-15-v2 patch SHA256
+  f55982b6787bbd3e18a9fa03750963481a78970d92335afdce505c7f1bdec7ee
+  + read-only appfinder snapshot + userland cd3d8e5. Full Astro build
+  and DOM tsc pass. Approved browser slots, fresh profiles, real keys,
+  native terminal, 1280x800 CSS viewport, echo parity-ready, focused
+  vo-gtk-holder, no running animations, two identical consecutive
+  terminal crops. Exact unmasked ref-aefc3ef pixel diff:
+  Chromium 1x terminal 24681/417069; viewport 498700/1024000.
+  Chromium 2x terminal 94835/1668276; viewport 1893372/4096000.
+  Firefox 1x terminal 24648/417069; viewport 475328/1024000.
+  Firefox 2x terminal 94838/1668276; viewport 1893360/4096000.
+  All eight comparisons fail; all dimensions equal, max channel delta
+  255. Terminal placement ref (234,144), candidate (0,27) CSS px.
+  Original runtime smoke all four: which nice/shred/stty/setpriv and
+  nice query pass; stty size fails with missing vibe.pty.ioctl.
+- Approved follow-up private composition of dsh-readline 576fb93,
+  including matching staged Dusk and native session host routing:
+  DOM tsc and full Astro build pass. Real native Chromium 1x: all 21
+  newly registered paths resolve; nice, sysctl -n kernel.hostname
+  (vibeos), logger --no-act exit 0. stty still lacks vibe.pty.ioctl;
+  script fails to create pseudo-terminal ENOSYS. setpriv and mkfifo
+  report provider unavailable as intended, but foreground shell $? is
+  incorrectly raw wait status (127 -> 32512, 1 -> 256). The overlay
+  smoke harness continued after assertion failures; its exit 0 is not
+  a pass. Relayed to coordinator for foreground shell/native PTY owners.
+  No owner files changed, no provider bypass. Exact parity remains open.
