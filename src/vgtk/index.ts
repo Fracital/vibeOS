@@ -50,3 +50,4 @@ export * from './widgets/buttonBox';
 
 export * from './theme/pixops';
 export type {Pixbuf} from './theme/pixbufPaint';
+export * from './widgets/windowPosition';

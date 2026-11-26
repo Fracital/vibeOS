@@ -39,7 +39,7 @@ export interface DBusPeer {
 	close(): void;
 }
 /** GtkWindowPosition hints currently supported by the native WM. */
-export type GtkWindowPosition='none'|'center';
+export type GtkWindowPosition='none'|'center'|'center-on-parent';
 export interface NativeViewOptions {
 	title?: string;
 	/** GtkWindow icon name and explicit desktop entry identity. */

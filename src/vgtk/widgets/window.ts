@@ -7,12 +7,13 @@ import { GtkButton } from './button';
 import { GtkLabel } from './label';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkSettings } from './misc';
+import type {GtkWindowPosition} from '../platform/nativePorts';
 
 export class GtkWindow extends GtkBin {
 	private readonly observer: ResizeObserver;
 	constructor(properties: WidgetProperties = {}, node = 'window') {
 		super({ title: '', modal: false, decorated: true, resizable: true, 'default-width': -1, 'default-height': -1,
-			'keep-above': false, 'close-on-focus-out': false, ...properties }, node);
+			'keep-above': false, 'close-on-focus-out': false, 'window-position':'none', ...properties }, node);
 		this.element.tabIndex = -1;
 		this.element.setAttribute('role', 'dialog');
 		this.observer = new ResizeObserver(() => {
@@ -32,10 +33,13 @@ export class GtkWindow extends GtkBin {
 		this.element.style.width = width >= 0 ? width + 'px' : '';
 		this.element.style.height = height >= 0 ? height + 'px' : '';
 		this.element.classList.toggle('csd', Boolean(this.getProperty('decorated')));
+		// An explicit widget property overrides the view's default position hint.
+		if(this.getProperty('window-position')!=='none')this.element.dataset.vgtkWindowPosition=this.getProperty<string>('window-position');
+		else delete this.element.dataset.vgtkWindowPosition;
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['title','modal','decorated','default-width','default-height'].includes(name)) this.update();
+		if (['title','modal','decorated','default-width','default-height','window-position'].includes(name)) this.update();
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
 	close(): void { if (this.emit('delete-event') !== true) { this.hide(); this.emit('closed'); } }
@@ -45,6 +49,7 @@ export class GtkWindow extends GtkBin {
 		this.emit('resize-request', width, height);
 		this.element.dispatchEvent(new CustomEvent('vgtk:resize-request',{bubbles:true,detail:{width,height}}));
 	}
+	setPosition(position:GtkWindowPosition):void{this.setProperty('window-position',position);}
 	setKeepAbove(value: boolean): void { this.setProperty('keep-above', value); }
 	setCloseOnFocusOut(value: boolean): void { this.setProperty('close-on-focus-out', value); }
 	override dispose(): void { this.observer.disconnect(); super.dispose(); }

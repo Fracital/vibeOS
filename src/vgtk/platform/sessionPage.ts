@@ -3,7 +3,7 @@
 import { getWmHost } from '../../dom/wmHost';
 import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
-import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry } from './nativePorts';
+import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
 import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
 import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
@@ -15,6 +15,7 @@ import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
 import { measureNaturalClient } from '../widgets/requisition';
+import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { DisplayHost } from '../display';
 import {applyThemeScope,defaultThemeScope} from '../theme/scope';
@@ -34,7 +35,7 @@ interface View {
 	geometry?:{width:number;height:number};
 	observer?:ResizeObserver;
 	children?:Set<()=>void>;
-	initialRequisition?:{width?:number;height?:number};
+	initialRequisition?:{width?:number;height?:number;position?:GtkWindowPosition;parent?:DesktopWindow};
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
 export async function prepareSessionPorts(search:string,base:string,getDesktop:()=>DesktopAPI|null):Promise<SessionPortHost>{
@@ -92,14 +93,14 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		try{view.program?.dispose?.();}finally{view.unmount?.();view.window?.close();view.root.remove();}
 	}
 	// GtkWindow requests client dimensions. The desktop API sizes the frame.
-	function resizeClient(win:DesktopWindow,width?:number,height?:number,initial=false):void{
+	function resizeClient(win:DesktopWindow,width?:number,height?:number,initial=false,clientPosition?:ClientPosition):void{
 		if(win.isMaximized()||win.element.classList.contains('vo-xfwm-fullscreen'))return;
 		const outer=win.element.getBoundingClientRect(),client=win.content.getBoundingClientRect();
 		const valid=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;
 		// The WM owner extends setSize with the optional initial placement hint.
-		const setSize:(width:number,height:number,options?:{initial:boolean})=>void=win.setSize.bind(win);
+		const setSize:(width:number,height:number,options?:{initial:boolean;clientPosition?:ClientPosition})=>void=win.setSize.bind(win);
 		setSize(valid(width)?width+outer.width-client.width:outer.width,
-			valid(height)?height+outer.height-client.height:outer.height,initial?{initial:true}:undefined);
+			valid(height)?height+outer.height-client.height:outer.height,initial?{initial:true,...(clientPosition?{clientPosition}:{})}:undefined);
 	}
 	function bindClientRequests(win:DesktopWindow,root:HTMLElement):void{
 		root.addEventListener('vgtk:resize-request',event=>{
@@ -121,6 +122,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	// The default client size is a request, not permission to allocate
 	// below the widget's minimum. GTK negotiates after the child tree is
 	// constructed; do it before the first rendered native frame.
+	function mapPosition(position:GtkWindowPosition|undefined,width:number,height:number,parent?:DesktopWindow):ClientPosition|undefined{
+		const display=getWmHost()?.display;if(!display)return;
+		const mapped=parent&&!parent.element.hidden&&!parent.element.classList.contains('vo-workspace-hidden')&&parent.content.getClientRects().length?parent.content.getBoundingClientRect():undefined;
+		return initialClientPosition(position,width,height,display.monitors(),display.activeMonitor(),mapped&&mapped.width>0&&mapped.height>0?mapped:undefined);
+	}
 	function initialRequisition(view:View):void{
 		const request=view.initialRequisition,win=view.window;
 		if(!request||!win)return;
@@ -128,7 +134,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!child)return;
 		const size=measureNaturalClient(child,request.width??-1,request.height??-1);
 		view.initialRequisition=undefined;
-		resizeClient(win,size.width,size.height,true);
+		const position=(child.dataset.vgtkWindowPosition as GtkWindowPosition|undefined)??request.position;
+		resizeClient(win,size.width,size.height,true,mapPosition(position,size.width,size.height,request.parent));
 		normalGeometry(view);
 	}
 	function normalGeometry(view:View):void{
@@ -166,12 +173,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			win=api.openWindow({
 				title:String(dialog.getProperty('title')),appId:'native-'+portId,
 				width:width>0?width:undefined,height:height>0?height:undefined,
-				resizable:Boolean(dialog.getProperty('resizable')),position:'center',
+				resizable:Boolean(dialog.getProperty('resizable')),
 				beforeClose(){if(!live)return true;dialog.close();return false;},
 				render(window){window.content.append(frame);},
 			});
-			resizeClient(win,width,height,true);bindClientRequests(win,frame);
 			if(view.window)win.setTransientFor(view.window);
+			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window));bindClientRequests(win,frame);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
 		}catch(error){release();throw error;}
@@ -248,21 +255,20 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(dead||views.get(id)!==view)throw Error('Native view closed during identity resolution');
 				const win=api.openWindow({
 					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
-					position:options.position==='center'?'center':undefined,
 					...identity,
 					resizable:options.resizable,
 					beforeClose(){if(view.approved)return true;requestClose(id);return false;},
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
-				view.initialRequisition={width:options.width,height:options.height};
+				view.initialRequisition={width:options.width,height:options.height,position:options.position};
 				const pid=processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
 				normalGeometry(view);
 				view.observer=new ResizeObserver(()=>normalGeometry(view));view.observer.observe(win.content);
-				if(options.transientFor){const parent=views.get(options.transientFor)?.window;if(!parent)throw Error('Unknown native transient parent');win.setTransientFor(parent);}
+				if(options.transientFor){const parent=views.get(options.transientFor)?.window;if(!parent)throw Error('Unknown native transient parent');win.setTransientFor(parent);view.initialRequisition.parent=parent;}
 				if(options.modal)win.setModal(true);
 				if(options.maximized&&!win.isMaximized())win.toggleMaximize();
 				if(options.fullscreen)throw Error('Native fullscreen request requires the WM fullscreen API');
