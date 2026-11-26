@@ -6,6 +6,7 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 const ff=process.env.VIBEOS_WM_BROWSER==='firefox',engine=ff?'firefox':'chromium';
 const url=process.env.VIBEOS_TEST_URL??'http://127.0.0.1:4613/';
 const out=process.env.VIBEOS_WM_OUT??'.parity/wm-followup';
+const candidate=process.env.WM_TRACE_CANDIDATE==='1';
 mkdirSync(out,{recursive:true});
 let browser,firefox,page;
 const wait=async(expr,label,timeout=90000)=>{const end=Date.now()+timeout;let v;while(Date.now()<end){try{v=await page.eval(expr);if(v)return v}catch(e){v=String(e)}await pause(100)}throw Error(label+': '+JSON.stringify(v))};
@@ -22,8 +23,20 @@ try{
  await wait('window.vibeosNativeShell?.state()==="native"','native shell');
  if(ff)await firefox.focusContent();else await page.send('Page.bringToFront');
  await page.eval(`(async()=>{const s=${session};await s.ready;const p='/'+'Vibeos/RenderAtScreenResolution';const q=await s.xfconfQuery(['-c','xsettings','-p',p]);await s.xfconfQuery(['-c','xsettings','-p',p,...(q.code===0?[]:['-n','-t','bool']),'-s','true'])})()`);
- await page.eval(trace);
- if(!ff){
+ if(!candidate)await page.eval(trace);
+ else await page.eval(`(()=>{window.wmTrace=[];for(const n of ['vgtk:move-request','vgtk:resize-request'])document.addEventListener(n,e=>{const t=e.target,w=t.closest('.vo-window');if(w)wmTrace.push({n,detail:e.detail,hidden:t.hidden,frame:w.getBoundingClientRect().toJSON(),t:performance.now()})},true);new MutationObserver(records=>{for(const r of records){const w=r.target;if(w instanceof HTMLElement&&w.matches('.vo-window:has([data-native-port=gtk-client])'))wmTrace.push({n:'frame-style',before:r.oldValue,after:w.getAttribute('style'),frame:w.getBoundingClientRect().toJSON(),t:performance.now()})}}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['style'],attributeOldValue:true});return true})()`);
+ if(process.env.WM_TRACE_GTK_CLIENT==='1'){
+  const runs=[];
+  for(const [x,y] of [[40,40],[200,200],[0,0]]){
+   await page.eval(`(async()=>await ${session}.spawn(['gtk-client','--theme','Arc','--font','DejaVu Sans 10','--title','WM move probe','--x',${JSON.stringify(String(x))},'--y',${JSON.stringify(String(y))}]))()`);
+   const mapped=candidate?await wait(`(()=>{const c=document.querySelector('[data-native-port=gtk-client]'),w=c?.closest('.vo-window');if(!w||!c.querySelector('.g-entry'))return null;const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}};const frame=rect(w);if(frame.width!==360||frame.height!==230)return null;return {id:w.dataset.windowId,frame,client:rect(c)}})()`,'gtk-client native frame'):await settled('WM move probe');
+   await pause(300);
+   runs.push({request:{x,y},mapped,trace:await page.eval(candidate?'window.wmTrace':`${framePage}.wmTrace`)});
+   await page.eval(`document.querySelector('[data-window-id="${mapped.id}"] .vo-window-close').click()`);await pause(500);
+   await page.eval(candidate?'window.wmTrace=[];true':`${framePage}.wmTrace=[];true`);
+  }
+  writeFileSync(out+'/gtk-client-'+(candidate?'candidate':'frozen')+'-trace.json',JSON.stringify({engine,runs},null,2)+'\n');console.log(JSON.stringify({engine,runs}));
+ }else if(!ff){
   await page.resize(1024,768);await pause(1000);
   assert.deepEqual(await page.eval('[innerWidth,innerHeight,devicePixelRatio]'),[1024,768,1]);
   await page.eval(`(async()=>await ${session}.spawn(['xfce4-notifyd-config']))()`);

@@ -339,3 +339,39 @@ Raw artifacts .parity/wm-followup/corner and corner-targeted; fixture
 artifacts .parity/wm-followup/corner-fixture. The rendering owner must
 provide one grouped client paint/clip without changing glyph AA, for
 Terminal and Mousepad alike.
+
+## Follow-up: GTK-client explicit pre-map move (coordinator request)
+
+Fresh read-only Chromium 1x reference and a8e483fe GTK-client staged
+candidate, same Arc theme/font and explicit --x/--y probes:
+
+| request | frozen Broadway move | frozen frame | native frame |
+| --- | --- | --- | --- |
+| (40,40) | (14,17) | (14,27) | (0,27) |
+| (200,200) | (174,177) | (174,147) | (0,27) |
+| (0,0) | (-26,-23) | (0,27) | (0,27) |
+
+All client sizes 360x200, frame sizes 360x230. Frozen sends create,
+explicit move/resize, show in that order. GTK gtkwindow.c
+gtk_window_move calls gtk_window_translate_csd_pos with EXCLUDE_CSD_SIZE,
+which subtracts the themed CSD shadow left/top for default NORTH_WEST
+gravity, then stores initial_x/y until configure. WM subtracts actual
+frame insets and clamps to workarea, already correct.
+
+Candidate event trace: vgtk:move-request arrives with raw x/y and
+hidden=true, the page host temporarily sets frame left/top to raw x/y,
+then initialRequisition smart placement overwrites it to (0,27).
+The (200,200) probe rules out a hardcoded 14px shift. GTK-client owner
+already calls window.move before show; the fix is shared vgtk semantics:
+retain last unmapped move request, translate via measured CSD shadow
+and gravity, prioritize it over ordinary CENTER/CENTER_ON_PARENT on
+initial configure (CENTER_ALWAYS constraint if supported), forward
+clientPosition to existing WM seam. Do not substitute a fixed Arc
+shadow or a GTK-client-specific placement. For mapped move use the
+same translated client-coordinate conversion without re-running
+initial placement. Existing provisionalDecoration measures the shadow;
+coordinate shared changes with vgtk owner.
+
+Evidence .parity/wm-followup/gtk-client-{frozen,candidate}-trace.json,
+tooling/smoke-wm-frozen-trace.mjs WM_TRACE_GTK_CLIENT=1 and
+WM_TRACE_CANDIDATE=1. This is geometry diagnosis only, not RGBA parity.
