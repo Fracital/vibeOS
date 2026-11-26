@@ -150,6 +150,59 @@ The runner accepts --engine=chromium|firefox and --dpr=1|2 for
 individual pairs. The capture is initial state only; additional
 application/history state transitions remain mandatory.
 
+## Shared GTK refresh, 2026-11-26
+
+Private candidate 5a8389e combines 3e4e358, shared port-vgtk 58cdc75
+and kernel/font c41f9a9; built site f7722941a01f2ab3. The old Firefox 2x
+candidate desktop PNG was 2560x1800, not 2048x1536; do not treat that
+old pair as a valid viewport-matched baseline. The new runner checks
+1024x768 CSS viewport, DPR and the exact 1024x768/2048x1536 PNG sizes,
+and checks the reference canvas backing allocation. Firefox uses a
+fresh browser per DPR, reasserts viewport after navigation/focus.
+Applications and Log are captured before General and Appearance.
+
+The zero-height scrollers are fixed in all four cells. GTK reference
+Applications scroller 690x443 and Log 690x305 (C1, measured from frozen
+screens). Candidate Applications 635x452 Chromium, 634x452 Firefox;
+Log 635x344 Chromium, 634x340 Firefox (same CSS dimensions at both DPRs).
+The remaining viewport background and placeholder centering differences
+are shared widget requests, not local allocation fixes.
+
+| Page | Chromium 1x | Chromium 2x | Firefox 1x | Firefox 2x |
+| --- | ---: | ---: | ---: | ---: |
+| General | 93869 | 363837 | 90537 | 353166 |
+| Appearance | 138885 | 542278 | 133909 | 524460 |
+| Applications | 280776 | 1117772 | 276468 | 1102919 |
+| Log | 298289 | 1186765 | 289966 | 1155923 |
+
+All 16 fail exact. Reference client 730x600 at (147,99); candidate
+675x600 Chromium, 674x600 Firefox, at (0,57). The new owner-only
+6428b0b descriptor forwards the Glade center/icon hint, with the
+original 550x600 default; it is not included in this baseline build.
+42/42 Node checks with the descriptor hint test.
+
+General and Appearance region diagnostics, in C1/C2/F1/F2 order:
+
+| Region | General | Appearance |
+| --- | --- | --- |
+| Label bands | 10275/32288/10513/32971 | 15235/50688/17036/56961 |
+| Combo bands | 27227/108250/27510/109393 | 27859/111374/28410/113590 |
+| Switch bands | 14277/57320/15093/60272 | 12220/48981/10183/40664 |
+| Spin bands | n/a | 14404/57218/14783/58902 |
+| Titlebar | 2682/10661/2687/10762 | same |
+| Full composited frame | 96551/374498/93224/363928 | 141567/552939/136596/535222 |
+
+The region partition is based on the frozen client coordinates and
+separates geometry-missing from overlap-different pixels. Counts
+include displacement caused by neighboring widgets; they are not
+isolated text rasterizer error counts. No tolerance/masks/resizing.
+The shared owner was sent the exact dimensions and counts: notably
+C1 switch 2x19 vs GTK 50x26, combo 311.5x19 vs GTK 339x34; native spin
+dimensions near GTK, but row allocation differs. Titlebar includes
+missing width, with the notification icon now correct. All evidence is
+in integration .parity/notifyd-58cdc75-settings/{summary,regions}.json
+plus the corresponding screenshots, client crops and diffs.
+
 ## Integrated native daemon delivery probe
 
 The candidate 769413f, with both native-notifyd=1 and
