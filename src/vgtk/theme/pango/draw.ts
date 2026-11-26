@@ -7,8 +7,8 @@ import {ftOutlineGetCBox} from '../freetype/ftoutln.js';
 import {CairoFtFont} from '../freetype/cairoFont.js';
 import type {CairoGlyphMask} from '../freetype/cairoMask.js';
 import {PangoFont,EMPTY,UNKNOWN} from './font.js';
-import type {PangoLayout} from './layout.js';
-import {attributeColor,LineDecorations,type PaintColor,type Point} from './decorations.js';
+import {hexbox,type PangoLayout} from './layout.js';
+import {attributeColor,LineDecorations,rectangle,type PaintColor,type Point} from './decorations.js';
 
 /** Bind these operations to vgtk-render's Cairo/Pixman implementations. */
 export interface PangoGlyphCompositor {
@@ -18,6 +18,7 @@ export interface PangoGlyphCompositor {
  overComponentAlpha(dest:number,src:number,mask:number):number;
  /** Cairo winding path fill on the existing premultiplied target. */
  fillPath?(target:TextTarget,paths:readonly (readonly Point[])[],color:PaintColor,antialias:number):void;
+ strokePath?(target:TextTarget,paths:readonly (readonly Point[])[],color:PaintColor,antialias:number,lineWidth:number):void;
 }
 type SizedFont={ft:CairoFtFont;metricsFt:CairoFtFont;masks:Map<number,CairoGlyphMask>;bounds:Map<number,readonly number[]>};
 const phase=(x:number)=>Math.floor(4*(x+.125))-4*Math.floor(x+.125);
@@ -55,38 +56,18 @@ export class PangoGlyphPainter {
   if(font.match.syntheticOblique){l-=.2*d;r-=.2*t;}
   b=[l,t,r,d];sized.bounds.set(id,b);return b;
  }
- draw(layout:PangoLayout,target:TextTarget,x:number,y:number,source:TextColor):void{
+ private glyphBatch(font:PangoFont,glyphs:readonly {id:number;gx:number;gy:number}[],target:TextTarget,solid:number):void{
   const {pixels,width,height,stride,scale}=target;
   const view=new DataView(pixels.buffer,pixels.byteOffset,pixels.byteLength);
-  // Reject unsupported features before touching the destination.
-  for(const line of layout.lines)for(const run of line.runs){
-   const s=run.style;
-   if((s?.background||s?.underline&&s.underline!=='none'||s?.strikethrough||s?.overline==='single')&&!this.compositor.fillPath)
-    throw Error('Pango draw decorations require the renderer path seam');
-   for(const v of [s?.foreground,s?.background,s?.underlineColor,s?.overlineColor,s?.strikethroughColor])if(v)attributeColor(v,undefined,source);
-   if(run.glyphs.some(g=>g.id&UNKNOWN))throw Error('Pango unknown-glyph box draw is not implemented');
-  }
-  for(const line of layout.lines){
-   let runX=line.logical.x;
-   const decorations=new LineDecorations(line,x,y,source,(paths,color)=>this.compositor.fillPath!(target,paths,color,0));
-   for(const run of line.runs){
-    const s=run.style;
-    const startX=runX,widthUnits=run.glyphs.reduce((a,g)=>a+g.width,0);
-    decorations.prepare(run,startX,widthUnits);
-    const solid=this.compositor.solid(...attributeColor(s?.foreground,s?.foregroundAlpha,source));
     const coverage=new Map<number,number>(),layers:{at:number;mask:number}[]=[];
     let componentAlpha=false,overlap=false;
     let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
-    for(const glyph of run.glyphs){
-     const gx=scale*(x+(runX+glyph.xOffset)/1024);
-     const gy=scale*(y+(line.baseline-(run.rise??0)+glyph.yOffset)/1024);
-     runX+=glyph.width;
-     if(glyph.id===EMPTY)continue;
-     const [l,t,r,b]=this.bounds(run.font,scale,glyph.id);
+    for(const {id,gx,gy} of glyphs){
+     const [l,t,r,b]=this.bounds(font,scale,id);
      const rx=Math.round(gx),ry=Math.round(gy),x1=rx+l,x2=rx+r,y1=ry+t,y2=ry+b;
      if(x1!==x2&&y1!==y2&&x2>left&&x1<right&&y2>top&&y1<bottom)overlap=true;
      left=Math.min(left,x1);top=Math.min(top,y1);right=Math.max(right,x2);bottom=Math.max(bottom,y2);
-     const m=this.mask(run.font,scale,glyph.id,phase(gx),phase(gy));
+     const m=this.mask(font,scale,id,phase(gx),phase(gy));
      const px=Math.floor(gx+.125)-m.originX,py=Math.floor(gy+.125)-m.originY;
      if(m.format===0&&m.componentAlpha)componentAlpha=true;
      const bytes=m.bytes;
@@ -115,6 +96,55 @@ export class PangoGlyphPainter {
      const dst=view.getUint32(at,true);
      view.setUint32(at,componentAlpha?this.compositor.overComponentAlpha(dst,solid,mask):this.compositor.over(dst,solid,mask>>>24),true);
     }
+ }
+ // pangocairo-render.c _pango_cairo_renderer_draw_unknown_glyph.
+ // Hex-box metrics are already shared with missing-glyph layout extents.
+ private unknown(layout:PangoLayout,font:PangoFont,cp:number,advance:number,x:number,y:number,target:TextTarget,color:PaintColor):void{
+  if(cp===0x20)return;
+  const h=hexbox(layout.map,font),p=h.pad;
+  const digits=cp.toString(16).toUpperCase().padStart(cp>0xffff?6:4,'0');
+  const cols=digits.length/2;
+  const width=3*p+cols*(h.digitWidth+p);
+  const lsb=Math.floor((advance-width)*.5/p)*p;
+  const fx=x+lsb+1.5*p,fy=y+h.descent-h.height+p*.5,fw=width-p,fh=h.height-p;
+  // Cairo stroke of the rectangular frame: fixed centerline, miter join,
+  // line width pad. A pre-expanded fill rounds at a different stage.
+  if(!this.compositor.strokePath)throw Error("Pango hex frame requires Cairo stroke seam");
+  this.compositor.strokePath(target,[rectangle(fx,fy,fw,fh)],color,0,p);
+  const solid=this.compositor.solid(...color),scale=target.scale;
+  for(let row=0;row<2;row++)for(let col=0;col<cols;col++){
+   const id=h.font.match.font.cmap.charIndex(digits.charCodeAt(row*cols+col));
+   const gx=x+lsb+3*p+col*(h.digitWidth+p),gy=y+h.descent-2*p-(1-row)*(h.digitHeight+p);
+   this.glyphBatch(h.font,[{id,gx:gx*scale,gy:gy*scale}],target,solid);
+  }
+ }
+ draw(layout:PangoLayout,target:TextTarget,x:number,y:number,source:TextColor):void{
+  const {scale}=target;
+  // Reject unsupported features before touching the destination.
+  for(const line of layout.lines)for(const run of line.runs){
+   const s=run.style;
+   if((s?.background||s?.underline&&s.underline!=='none'||s?.strikethrough||s?.overline==='single')&&!this.compositor.fillPath)
+    throw Error('Pango draw decorations require the renderer path seam');
+   for(const v of [s?.foreground,s?.background,s?.underlineColor,s?.overlineColor,s?.strikethroughColor])if(v)attributeColor(v,undefined,source);
+   if(run.glyphs.some(g=>g.id&UNKNOWN)&&!this.compositor.strokePath)throw Error('Pango unknown-glyph box requires the renderer path seam');
+  }
+  for(const line of layout.lines){
+   let runX=line.logical.x;
+   const decorations=new LineDecorations(line,x,y,source,(paths,color)=>this.compositor.fillPath!(target,paths,color,0));
+   for(const run of line.runs){
+    const s=run.style;
+    const startX=runX,widthUnits=run.glyphs.reduce((a,g)=>a+g.width,0);
+    decorations.prepare(run,startX,widthUnits);
+    const solid=this.compositor.solid(...attributeColor(s?.foreground,s?.foregroundAlpha,source));
+    const color=attributeColor(s?.foreground,s?.foregroundAlpha,source),glyphs:{id:number;gx:number;gy:number}[]=[];
+    for(const glyph of run.glyphs){
+     const gx=x+(runX+glyph.xOffset)/1024,gy=y+(line.baseline-(run.rise??0)+glyph.yOffset)/1024;
+     runX+=glyph.width;
+     if(glyph.id===EMPTY)continue;
+     if(glyph.id&UNKNOWN)this.unknown(layout,run.font,glyph.id&~UNKNOWN,glyph.width/1024,gx,gy,target,color);
+     else glyphs.push({id:glyph.id,gx:gx*scale,gy:gy*scale});
+    }
+    this.glyphBatch(run.font,glyphs,target,solid);
     decorations.finish(run,startX,widthUnits);
    }
    decorations.done();

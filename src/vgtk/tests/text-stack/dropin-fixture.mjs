@@ -18,6 +18,7 @@ export async function fixture(compiled,root){
  const {CairoFixedPath}=await load('compositor/cairoPathFixed.js');
  const {cairoFixedFromDouble}=await load('compositor/cairoFixed.js');
  const {fillCoverage}=await load('compositor/cairoFillCoverage.js');
+ const {strokeCoverage}=await load('compositor/cairoStrokeCoverage.js');
  const {solidSource,compositeImage}=await load('compositor/cairoImageComposite.js');
  const expected=JSON.parse(readFileSync(new URL('./expected.json',import.meta.url))),manifest=readFileSync(resolve(root,'rootfs.json'));
  assert.equal(sha(manifest),expected.provenance.rootfsManifestSha256);
@@ -38,19 +39,22 @@ export async function fixture(compiled,root){
   add:(d,s)=>combine32(PixmanOperator.ADD,d,s),
   over:(d,s,a)=>combine32(PixmanOperator.OVER,d,s,a),
   overComponentAlpha:combineOverComponentAlpha,
-  fillPath(target,paths,color,aa){
+  fillPath(target,paths,color,aa){ paintPath(target,paths,color,aa); },
+  strokePath(target,paths,color,aa,lineWidth){paintPath(target,paths,color,aa,lineWidth);}};
+ function paintPath(target,paths,color,aa,lineWidth){
    const {pixels,width,height,stride,scale}=target,path=new CairoFixedPath();
    for(const points of paths){
     if(!points.length)continue;
     const fixed=([x,y])=>({x:cairoFixedFromDouble(x*scale),y:cairoFixedFromDouble(y*scale)});
     path.moveTo(fixed(points[0]));for(const pt of points.slice(1))path.lineTo(fixed(pt));path.closePath();
    }
-   const coverage=fillCoverage(path,{x:0,y:0,width,height},0,aa);
+   const bounds={x:0,y:0,width,height};
+   const coverage=lineWidth===undefined?fillCoverage(path,bounds,0,aa):strokeCoverage(path,{width:lineWidth,cap:0,join:0,miterLimit:2},{xx:scale,xy:0,yx:0,yy:scale,x0:0,y0:0},{dashes:[],offset:0},bounds,aa);
    const words=new Uint32Array(width*height),view=new DataView(pixels.buffer,pixels.byteOffset,pixels.byteLength);
    for(let j=0;j<height;j++)for(let i=0;i<width;i++)words[j*width+i]=view.getUint32(j*stride+i*4,true);
    compositeImage(words,solidSource(color),2,coverage,false,1,width,aa===1);
    for(let j=0;j<height;j++)for(let i=0;i<width;i++)view.setUint32(j*stride+i*4,words[j*width+i],true);
-  }};
+  }
  const directories=new Map(dirs.map(([p,mode])=>[p,{mode}]));
  const symlinks=new Map(links.map(([p,target])=>[p,{mode:0o120777,target}]));
  const guestRead=async(op,path)=>{

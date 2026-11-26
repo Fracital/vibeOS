@@ -40,11 +40,35 @@ if(group==='decorations'){
   }
  }
 }
+if(group==='unknown'){
+ for(const description of ['DejaVu Sans 10','DejaVu Sans Bold 10','DejaVu Sans Mono 10','DejaVu Sans Mono Bold 10','DejaVu Serif 10']){
+  for(const value of ['\u754c\u4e16 \u{1f642} \u{10ffff}','\u0915\u093f\u0930\u0923','A\u754cB','\u{1f642} test \u{10ffff}']){
+   add(value,{markup:false},{description});
+  }
+ }
+ for(const description of ['DejaVu Sans 8','DejaVu Sans 14','DejaVu Sans Bold 18','DejaVu Sans Mono 24']){
+  for(const hintMetrics of [1,2]){
+   add('\u754c\u{1f642}',{markup:false},{description,hintMetrics});
+  }
+ }
+ add('<span background="#336699" underline="double" foreground="#cceeff">A\u754cB</span>');
+}
+
 try{
  for(const [id,input] of cases.entries()){
   const a=native.createLayout(input.font),b=ts.createLayout(input.font);
   try{
    const want=metrics(a.measureUnits(input.value,input.layout)),got=metrics(b.measureUnits(input.value,input.layout));
+   if(process.env.HEX_PROBE&&group==='unknown'&&[20,22,24,26].includes(id)){
+    console.log('CASE',id,input.font.description);
+    m.ccall('vgtk_test_hexbox',null,['number'],[a.handle]);
+    const {FcFontSet}=await import(pathToFileURL(resolve(compiled,'ts/fontconfig/fontSet.js')));
+    const {PangoFontMap}=await import(pathToFileURL(resolve(compiled,'ts/pango/font.js')));
+    const {PangoLayout,hexbox}=await import(pathToFileURL(resolve(compiled,'ts/pango/layout.js')));
+    const l=new PangoLayout(new PangoFontMap(new FcFontSet(fonts,configs)),input.font);
+    l.measureUnits(input.value,input.layout);
+    for(const r of l.lines[0].runs){const h=hexbox(l.map,r.font);console.log('TS',JSON.stringify({offset:r.start,size:r.font.pixelSize,mini:h.font.pixelSize,pad:h.pad,digitWidth:h.digitWidth,digitHeight:h.digitHeight,height:h.height,descent:h.descent}));}
+   }
    if(JSON.stringify(want)!==JSON.stringify(got))errors.push({id,geometry:true,want,got,input});
    for(const scale of [1,2])for(const backdrop of [0,1,2]){
     const t=targetFor({scale,backdrop}),u={...t,pixels:t.pixels.slice()},[red,green,blue,alpha]=t.color,c={red,green,blue,alpha};

@@ -2,6 +2,8 @@
 import {parseFontDescription,type PangoFontDescription} from '../fontDescription.js';
 import {paragraphLevels,visualOrder} from '../fribidi/bidi.js';
 import type {TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextRectangle} from '../textRasterizer.js';
+import {ttLoadGlyph} from '../freetype/ttgload.js';
+import {ftOutlineGetCBox} from '../freetype/ftoutln.js';
 import {ellipsizeRuns} from './ellipsize.js';
 import {parseMarkup,styledDescription,type MarkupStyle,type MarkupSpan} from './markup.js';
 import {PangoFontMap,PangoFont,UNKNOWN,EMPTY,zeroRect,roundUnits,ceilUnits} from './font.js';
@@ -27,14 +29,20 @@ function chars(text:string,offset:number,options:TextFontOptions):{list:Characte
 }
 type HexBox={font:PangoFont;pad:number;digitWidth:number;digitHeight:number;height:number;descent:number};
 const hexes=new WeakMap<PangoFont,HexBox>();
-function hexbox(map:PangoFontMap,f:PangoFont):HexBox{
+export function hexbox(map:PangoFontMap,f:PangoFont):HexBox{
  let h=hexes.get(f);if(h)return h;
- const px=f.pixelSize/2.2,mini=f.hinted?Math.ceil(px-1e-5):px;
+ const matrixSize=Math.round(f.pixelSize*1024)/1024,px=matrixSize/2.2,mini=f.hinted?Math.ceil(px-1e-5):px;
  const font=map.load(f.options,{...f.desc,families:['monospace'],size:Math.round(mini*1024)/1024,absolute:true});
  let w=0,ht=0;for(const c of '0123456789ABCDEF'){
-  const r=font.ink(font.match.font.cmap.charIndex(c.codePointAt(0)!));w=Math.max(w,r.width/1024);ht=Math.max(ht,r.height/1024);
+  const id=font.match.font.cmap.charIndex(c.codePointAt(0)!);
+  if(f.hinted){const r=font.ink(id);w=Math.max(w,r.width/1024);ht=Math.max(ht,r.height/1024);}
+  else{
+   const face=font.match.font.face,b=ftOutlineGetCBox(ttLoadGlyph(face,id).points),scale=font.pixelSize/face.unitsPerEm;
+   w=Math.max(w,(b.xMax-b.xMin)*scale);ht=Math.max(ht,(b.yMax-b.yMin)*scale);
+  }
  }
- const a=f.context.ascent/1024,d=f.context.descent/1024,hint=(v:number)=>f.hinted?Math.ceil(v-1e-5):v;
+ const face=f.match.font.face,scale=matrixSize/face.unitsPerEm;
+ const a=f.hinted?f.context.ascent/1024:face.ascender*scale,d=f.hinted?f.context.descent/1024:-face.descender*scale,hint=(v:number)=>f.hinted?Math.ceil(v-1e-5):v;
  let pad=hint(Math.min((a+d)/43,mini));w=hint(w);ht=hint(ht);
  const height=5*pad+2*ht,descent=hint(height<=a?2*pad:height<=a+d-2*pad?2*pad+height-a:d*height/(a+d));
  h={font,pad,digitWidth:w,digitHeight:ht,height,descent};hexes.set(f,h);return h;

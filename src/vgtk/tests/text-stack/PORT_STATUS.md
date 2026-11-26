@@ -861,3 +861,25 @@ $slot build node "$p/dropin-extended-draw.test.mjs" "$out" "$root" \
 ```
 Native module SHA-256 1a03cfd2f7e987d4cd26d48646a1bbaf1f13bafe3b0c1417a730aa6f50884d9b.
 Named colors and unknown glyph boxes remain subsequent checkpoints.
+
+### Unknown glyph hex boxes
+
+Native Cairo font matrix uses absolute Pango units rounded to 1/1024
+before mini-size calculation. Probe oracle-extended.c links unchanged
+guest archives and calls the actual private hex-box info function.
+The field dump hexbox-probe.txt compares 8/14/18/24pt (including the
+fractional sizes), including digit dimensions, pad, line width,
+box descent and height. Use native Cairo stroke coverage for the
+frame, not a pre-expanded fill, which quantizes the edges differently.
+Normal glyphs remain batched after the missing boxes. Ordinary BMP
+and supplementary missing codepoints are covered; explicit show-
+ignorables mode and invalid UTF-8 are not exposed by the current API.
+
+29/29 raw geometry, 87/87 1x and 87/87 2x BGRA (three backdrops),
+4396/4396 original layout/run, 246/246 decoration draws, strict TS.
+The renderer compositor must supply strokePath (closed paths,
+miter join, butt cap, miter limit 2, logical line width).
+Native probe module SHA-256 be923c79292ebc2a9f41c9472e528e642f980647746bcd1af4fbad3adde8586b.
+Build using unchanged 6921d4d5 bridge and build script with
+oracle-extended.c as additional C source, then run
+dropin-extended-draw.test.mjs with group unknown and HEX_PROBE=1.
