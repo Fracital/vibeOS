@@ -18,7 +18,7 @@ const entries = [
 	['version','V','Print version information and exit'],
 ] as const;
 const version = 'xfce4-session 4.21.2-dev-0a38247 (Xfce 4.21)\n\nCopyright (c) 2004-2026\n\tThe Xfce development team. All rights reserved.\n\nWritten by Benedikt Meurer <benny@xfce.org>\nand Brian Tarricone <kelnos@xfce.org>.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfce4-session>.\n';
-function help(program: string, topic: string): string {
+export function gtkOptionHelp(program: string, topic: string, options:readonly (readonly [string,string,string])[]=entries): string {
 	const line = (option: string, description: string) => '  ' + option.padEnd(25) + description + '\n';
 	let result = 'Usage:\n  ' + program.split('/').at(-1) + ' [OPTION\u2026]\n\n';
 	if (topic !== 'help-gtk') result += 'Help Options:\n' +
@@ -27,7 +27,7 @@ function help(program: string, topic: string): string {
 		line('--name=NAME','Program name as used by the window manager') +
 		(topic === 'help-gtk' ? line('--display=DISPLAY','X display to use') : '') +
 		line('--gtk-module=MODULES','Load additional GTK+ modules') + line('--g-fatal-warnings','Make all warnings fatal') + '\n';
-	if (topic !== 'help-gtk') result += 'Application Options:\n' + entries.map(([long, short, desc]) => line('-' + short + ', --' + long, desc)).join('') +
+	if (topic !== 'help-gtk') result += 'Application Options:\n' + options.map(([long, short, desc]) => line(short ? '-' + short + ', --' + long : '--' + long, desc)).join('') +
 		line('--display=DISPLAY','X display to use') + '\n';
 	return result;
 }
@@ -44,7 +44,7 @@ export async function runLogoutCommand(io: CommandIO, services: LogoutCommandSer
 		const arg = argv[i];
 		if (arg === '--') break;
 		if (['--help','-?','--help-all','--help-gtk'].includes(arg)) {
-			io.stdout(encode(help(argv[0], arg === '-?' ? 'help' : arg.slice(2))));
+			io.stdout(encode(gtkOptionHelp(argv[0], arg === '-?' ? 'help' : arg.slice(2))));
 			return 0;
 		}
 		if (arg.startsWith('--')) {
