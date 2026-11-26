@@ -181,6 +181,48 @@ real-session exact-pixel passes.
   or new default activation. Consumer application parity gates remain
   with owners. Local commits only.
 
+## Coordinator queue 15:53Z, 2026-11-26
+
+- f0986494: generic GtkContainer border, GtkBox cross-axis FILL independent
+  of pack.fill, integer centered allocation, GtkImage async source keeps
+  parent allocation. Native 360px box border 12: children x12 width336;
+  label in 26px area y4; BOTH_HORIZ icon allocation 16x27 offset 0,5.
+- 85a15dd3: GTK FORCE_SIZE on actual decoded PNG pixels, device-scale
+  resampling with fb43325d and integer compositing on known opaque solid
+  backgrounds. Actual guest hicolor org.xfce.webbrowser 48/96 sources
+  scale to 44/88; independent native GtkIconInfo and Cairo composite oracle,
+  screenshot RGBA C1/F1 0/1936, C2/F2 0/7744. Unsupported formats and
+  complex backdrops retain browser rendering. GuestIconLookup already
+  selects 48/96 for this name and 44px request. Fourth launcher actual
+  requested name/scale still needed from panel owner; no name-specific
+  or source-path override.
+- 2caa961b: Cairo coverage for uniform solid GtkEntry background/border,
+  zero-blur centered inset, actual opaque backdrop. Focused native
+  GtkSearchEntry CSS-only oracle (239x34 Adwaita), C1/F1 0/8126,
+  C2/F2 0/32504, no icons or caret included. Firefox test uses actual
+  Xdotool content click and private Xvfb/xfwm4, document.hasFocus=true.
+  No claim for arbitrary CSS shadow/gradient or full Task Manager.
+- 7cbadb9c: canonical RootScreenshot/RootWindowProvider in platform/rootWindow,
+  SessionBridge extends provider with GuestPtyService retained. Actual
+  581a63f8 BroadwayRootBacking type-compatible, 1x/2x 1280x800 and
+  2560x1600 capture both exact frozen 255-byte PNG SHA256 via consumer;
+  copy isolation and dispose checked. Integration owner should import and
+  re-export canonical RootScreenshot in dom/broadwayRootBacking.ts instead
+  of duplicating the type. No foreign owner files edited.
+- Final: 120/120 units (actual wallpaper and icons), strict platform TS,
+  265/265 isolated widget smoke each Chromium/Firefox. Private logs
+  .parity/{force-icon/browser,entry-border/browser,entry-border/firefox,
+  vgtk-final-unit,vgtk-final-browser}.log. No session rebuild/push; app
+  owner real-session recaptures remain the parity gate.
+
+## Logout dialog and subsequent shared regressions (2026-11-26, 16:43Z)
+
+- `259f6300`: restore GTK button-box CSS minimum measurement, paint the undecorated dialog border without adding to its child allocation, use natural guest Pango label sizes, and floor centered modal popup placement. Private frozen session comparison: all four bounds x467 y306, 346x187 logical; primary buttons x14/122/230 y46 102x93, Cancel x258 y151 86x34. RGBA differences: C1 14026/64702, C2 53177/258808, F1 8830/64702, F2 34318/258808. Exact geometry only, not pixel parity. Remaining paint/text/gradient/border/shadow/separator differences reported to renderer owners. C1 thumbnail exact. Evidence `.parity/logout-allocation/`. Private integration worktree removed; frozen reference unmodified.
+- `f4a787e2`: upstream GtkIconTheme sequential directory comparator and tie order, all 16 frozen panel launcher source paths exact (ID 16 selects 128px at 2x). `0ae58a3c`: cache actual directory listings, candidate existence and root/theme mtime rescan; actual frozen GuestGarcon 28 menu icons, 56 requests at both DPRs, stat calls 140882 -> 91, 171 directory reads, index reads 17 -> 3, unchanged resolved paths and 16/16 trace. This is a filesystem call-count experiment, not live panel takeover timing. Port-panel owns the live recapture.
+- `091267a3`: empty entry caret with actual Pango height and GTK timing, theme color and CSS icon margins; isolated frozen focused-entry text region C1/F1 0/4956, C2/F2 0/19824, stem x31 y8 1x17 logical #2e3436. Nonempty editing/IME remains native input. Not full taskmanager parity. Prior image-center, simple/packed markup 12/12 exact. Rounded labels, FORCE_SIZE and CSS entry border oracles rerun exact after logout allocation.
+- `1cf6954b`: explicit first-map GtkWindow resize/default sizes override descriptor per axis, then minimum clamp; smoke covers 813x483 and percentage host allocation. Terminal owner must recapture registered app.
+- `d001b285`: shared client-coordinate geometry hints (base/min/increments) validated and forwarded by NativeWindowHints and GtkWindow.setGeometryHints. Initial and mapped requests; explicit clear. WM setter/field names pending xfwm owner confirmation; no vgtk-side constraint emulation.
+- Strict CJS/ESM/platform TypeScript passed; 122/122 unit including real frozen wallpaper and icons; 278/278 isolated browser smoke in both Chromium and Firefox. Logs `.parity/caret-fixture/`. Taskmanager settings-icon run B and WM integration remain external gates. No app source edits or push.
 - Panel label and terminal scrollbar: generic GtkButton child allocation floors half-pixel placement, both panel titles y4.5 to y4 in C1/C2/F1/F2 isolated guest-Pango fixture; text RGBA still non-exact (Applications C1 430/1760, C2 1050/7040, F1 433/1760, F2 1050/7040; action C1 683/1920, C2 2006/7680, F1 638/1920, F2 2006/7680). No title-specific offsets. GtkScrollbar synchronous GTK requisition 15px with Adwaita right class, Cairo solid padding-box rounded thumb: unoccluded frozen terminal scrollbar x798 y25 w15 h447 exact C1/F1 0/6705, C2/F2 0/26820. The terminal resize grip overlaps y472 onward and is not part of the standalone scrollbar comparison. Explicit live adjustment and grip are terminal-owner integration. 122/122 units, 281/281 browser smoke on final implementation; evidence `.parity/panel-label-fixture/`.
 - GtkBox integer surplus regression: taskmanager pinned process-count status fixture natural widths 56/81, parent width 192, spacing16. GTK 39px surplus allocation 20/19, candidate fractional 19.5/19.5 before; after correction child slots 76/100, process text origin x101, C1 dark glyph bounds x102–181 match reference (previous x101–180). Generic equal-minimum/natural expanding non-filling case, no app CSS. Text region still non-exact C1 501/1649 C2 1222/6596 F1 503/1649 F2 1222/6596; full taskmanager owner recapture pending. Browser smoke 283/283 each. Evidence `.parity/status-box-fixture/`.
 
@@ -8416,3 +8458,20 @@ Total mechanically identified definitions: 7700. All not done.
 
 - GtkLabel paints the union of logical allocation and translated Pango ink extents, following gtk_label_size_allocate, without enlarging its requisition. Opaque compositing extends only within a known solid background; overflow-clipped labels retain their existing clip.
 - Terminal menubar fixture uses real guest Pango and staged Adwaita, matches frozen raw RGBA in C1/C2/F1/F2: 0/20325, 0/81300, 0/20325, 0/81300 (before 4/6/4/6, negative-bearing T). All 132 units and strict TS passed; evidence .parity/menubar-ink/. Full application capture remains terminal owner work.
+
+### GtkDialog position default and notifyd controls (2026-11-26)
+
+- GtkDialog inherits its GTK template's CENTER_ON_PARENT default. The transient mapper reads the property; the implicit default does not supersede an explicit top-level NativeViewOptions position hint. Explicit setPosition is published. Desktop mapped-parent rect still requires native session mount integration, routed to that owner.
+- Current-tip scoped staged Adwaita fixture confirms the previously repaired switch 50x26 and combo 339x34 in a 690px homogeneous grid in all four cells. The synthetic min-clamp test also verifies center is computed from measured final 734x604 rather than 550x600 fallback. This is a geometry check, not the notifyd full-window RGBA gate. 133/133 units, 304 smoke each browser, strict TS passed. Evidence .parity/dialog-notifyd/.
+
+### GtkPaned and popup surface (2026-11-26)
+
+- 96f5aa25 honors resize/shrink and the visible second child rule, allocating 387 of 388 logical pixels to the resizing first child with a one-pixel handle and an empty fixed second child. 134 units, 307 smoke each.
+- e93088d0 disposes DOM overlay gadgets when overlay scrolling is disabled or the child owns logical adjustments. Scoped GTK wildcard spacing regression passed; 309 smoke each.
+- GtkMenu uses a distinct CSD popup surface and decoration, theme-derived shadow extents and GtkImageMenuItem toggle-spacing. Pointer anchoring uses GTK's one-pixel rectangle. Four staged theme fixture cells agree on surface x495 y346 width213 height248 (frozen x495 y346 width213 height249). One-pixel height discrepancy and native Cairo shadow pixel parity remain open; this fixture measures allocation, not RGBA. 312 smoke checks each.
+
+### Integration merge and terminal process-scope spacing
+
+- 08c46ebe merges a8e483fe with local GTK work (seven conflict resolutions, preserving capture RPC imports and all GTK fixes). Strict TS, 148/148 units including guest wallpaper/icon files and RPC tests, 312/312 browser smoke each.
+- Read-only terminal trace at registered-1711/.parity/spacing-trace/chromium-1-candidate.json identifies absence of the wildcard scrollbar-spacing CSS rule. Its source 88279232 predates the translator already in 850e40f4/a8e483fe. Merged staged Adwaita process-scope fixture (.parity/terminal-scope-spacing/run.log): computed spacing 0px, column gap 0px, no overlay indicator DOM, VTE-sized child width 798 and bar width 15; exact settled scrollbar crop C1/F1 0/6705, C2/F2 0/26820. Added isolated compiler regression for wildcard zero and explicit nonzero rule. The actual terminal build must compose the updated GTK tree; no app-side hardcoding.
+- Desktop wallpaper/saturation: existing fb43325d shared pixops oracle remains green. Desktop owner backdrop CSS background-size still requires adoption of those routines, routed via coordinator.

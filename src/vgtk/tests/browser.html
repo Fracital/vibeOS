@@ -17,7 +17,7 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, measureInitialClient, GtkWindow, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
@@ -82,7 +82,8 @@ try {
 	assert(scrollbar.slider.getBoundingClientRect().width===50&&scrollbar.slider.style.left==='0px','horizontal GtkScrollbar allocates same logical page fraction');
 	scrollbar.destroy();another.setValue(75);assert(another.getValue()===75,'GtkScrollbar does not dispose supplied adjustment');
 	adjustment.dispose();another.dispose();scrollbarTheme.remove();
-	const adwaita=document.createElement('style');adwaita.textContent='.g-scrolledwindow{--vgtk-scrolledwindow-scrollbar-spacing:0px}.g-scrollbar{background:#cecece}.g-scrollbar.right{border-left:1px solid #cdc7c2}.g-scrollbar.left{border-right:1px solid #cdc7c2}.g-scrollbar .g-slider{min-width:8px;min-height:40px;margin:-1px;border:4px solid transparent;border-radius:10px;background-clip:padding-box;background-color:#7e8182}';document.head.append(adwaita);
+	const spacingTheme=await new ThemeEngine({readText:async()=>'* {-GtkScrolledWindow-scrollbar-spacing:0;}',resolveUrl:async p=>p}).compile('/scroll-spacing.css','scroll-spacing-fixture');
+	const adwaita=document.createElement('style');adwaita.textContent=spacingTheme.css+'.g-scrollbar{background:#cecece}.g-scrollbar.right{border-left:1px solid #cdc7c2}.g-scrollbar.left{border-right:1px solid #cdc7c2}.g-scrollbar .g-slider{min-width:8px;min-height:40px;margin:-1px;border:4px solid transparent;border-radius:10px;background-clip:padding-box;background-color:#7e8182}';document.head.append(adwaita);
 	const full=new GtkAdjustment({lower:0,upper:24,'page-size':24});
 	const standalone=new GtkScrollbar('vertical',full);standalone.show();root.append(standalone.element);
 	assert(standalone.getPreferredWidth().natural===14&&!standalone.element.classList.contains('right')&&!standalone.setPlacement,'standalone GtkScrollbar has no placement border or placement API');standalone.destroy();
@@ -91,9 +92,11 @@ try {
 		setHadjustment(a){this.h=a} setVadjustment(a){this.v=a}
 	}
 	const scrollHost=new GtkScrolledWindow({visible:true,'overlay-scrolling':false,'hscrollbar-policy':'never','vscrollbar-policy':'always','propagate-natural-width':true,'propagate-natural-height':true,vadjustment:full});
+	applyThemeScope(scrollHost.element,'scroll-spacing-fixture');
 	Object.assign(scrollHost.element.style,{width:'813px',height:'458px'});
 	const drawing=new LogicalChild({visible:true,'width-request':272,'height-request':40});scrollHost.add(drawing);root.append(scrollHost.element);
 	const themed=scrollHost.getVscrollbar();
+	assert(getComputedStyle(scrollHost.element).getPropertyValue('--vgtk-scrolledwindow-scrollbar-spacing').trim()==='0px'&&!scrollHost.element.querySelector('.overlay-indicator'),'scoped GTK wildcard spacing and no disabled overlay gadgets');
 	assert(drawing.getVadjustment()===full&&themed.getAdjustment()===full&&drawing.getHadjustment()===scrollHost.getHadjustment(),'GtkScrollable shares scrolled-window adjustments');
 	assert(scrollHost.getPreferredWidth().natural===287&&themed.getPreferredWidth().minimum===15,'scrolled-window requisition adds actual themed scrollbar width');
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
@@ -217,6 +220,16 @@ try {
 	assert(centeredImage.image.naturalWidth===32&&centeredImage.element.getBoundingClientRect().width===48&&centeredImage.element.getBoundingClientRect().height===48,'GtkImage density and allocation remain independent');
 	assert(centeredImage.image.style.objectFit==='none'&&centeredImage.image.style.objectPosition==='8px 8px','GtkImage centers a 32px pixbuf in 48px allocation');
 	centeredImage.destroy();
+	const urlMenu=new GtkMenu();
+	const urlItem=new GtkImageMenuItem({visible:true,label:'URL only',src:imageProbe.toDataURL(),'icon-name':undefined});
+	const emptyItem=new GtkImageMenuItem({visible:true,label:'Empty'});
+	urlMenu.append(urlItem);urlMenu.append(emptyItem);urlMenu.popupAtPointer({clientX:20,clientY:20});
+	const urlImage=urlItem.getImage();
+	for(let tries=0;urlImage.image.dataset.vgtkForceSize==='pending'&&tries<200;tries++)await new Promise(resolve=>setTimeout(resolve,10));
+	assert(urlImage.image.dataset.vgtkForceSize==='ready'&&urlImage.getProperty('icon-name')===''&&urlImage.image.dataset.iconName==='','URL-only GFileIcon menu item scales without icon-name');
+	assert(urlItem.toggleWidth()===21&&emptyItem.getImage()===undefined&&emptyItem.toggleWidth()===0,'image menu item reserves toggle only for installed image');
+	urlMenu.destroy();
+
 	const model = new GtkTreeStore(['string']);
 	const row = model.append(['parent']);
 	model.append(['child'], row);
@@ -549,6 +562,16 @@ try {
 	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 	[firstRect,secondRect,paneRect]=dimensions();
 	assert(firstRect.height===64&&secondRect.y-paneRect.y===71,'vertical paned outer allocation includes margins');
+	const autoPane=new GtkPaned({orientation:'vertical',visible:true});Object.assign(autoPane.element.style,{width:'100px',height:'388px'});
+	const autoFirst=new GtkBox({visible:true,'height-request':40}),autoSecond=new GtkBox({visible:true});
+	autoPane.pack1(autoFirst,true,true);autoPane.pack2(autoSecond,false,true);paneRoot.append(autoPane.element);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+	assert(autoFirst.element.getBoundingClientRect().height===387&&autoSecond.element.hasAttribute('data-vgtk-pane-collapsed'),'GtkPaned resize child gets 387 and empty fixed child is unmapped');
+	autoSecond.hide();await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(autoFirst.element.getBoundingClientRect().height===388&&autoPane.element.querySelector('[role=separator]').hidden,'GtkPaned invisible second child hides handle');
+	autoSecond.show();await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(autoFirst.element.getBoundingClientRect().height===387&&!autoPane.element.querySelector('[role=separator]').hidden,'GtkPaned visible second child restores handle');
+	autoPane.destroy();
 	borderPane.destroy();paneRoot.remove();paneSheet.remove();
 	const scroll = new GtkScrolledWindow({visible:true, 'vscrollbar-policy':'always'});
 	box.add(scroll);
@@ -589,6 +612,18 @@ try {
 	assert(normalLabel.left===checkLabel.left,'menu shared toggle allocation');
 	assert(sizedMenuItem.accelWidth()>=sizedCheck.accelWidth(),'menu accelerator requisition');
 	sizedMenu.destroy();menuThemeTest.remove();
+	{
+	const popupStyle=await new ThemeEngine({readText:async()=>'.csd.popup decoration {box-shadow:0 1px 2px rgba(0,0,0,0.2),0 0 0 1px rgba(0,0,0,0.13);} menu {border:1px solid black;padding:4px 0;} .csd menu {border:none;} menuitem {padding:4px 6px;} menuitem {-GtkMenuItem-toggle-spacing:5;}',resolveUrl:async p=>p}).compile('/popup.css','popup-fixture');
+	const popupSheet=document.createElement('style');popupSheet.textContent=popupStyle.css;document.head.append(popupSheet);
+	const popup=new GtkMenu({'theme-scope':'popup-fixture'});
+	const imgItem=new GtkImageMenuItem({visible:true,label:'Image','icon-name':'folder','pixel-size':16});
+	const textItem=new GtkMenuItem({visible:true,label:'Text'});popup.append(imgItem);popup.append(textItem);
+	popup.popupAtPointer({clientX:100,clientY:100});
+	const popupRect=popup.element.getBoundingClientRect(),surfaceRect=popup.element.parentElement.getBoundingClientRect();
+	assert(surfaceRect.x===95&&surfaceRect.y===96&&surfaceRect.width===popupRect.width+12&&surfaceRect.height===popupRect.height+12&&popupRect.x===101&&popupRect.y===101,'popup CSD surface shadow extent and one-pixel pointer anchor');
+	assert(imgItem.toggleWidth()===21&&imgItem.getChild().element.getBoundingClientRect().x===textItem.getChild().element.getBoundingClientRect().x,'GtkImageMenuItem toggle spacing reserves matching columns');
+	popup.destroy();assert(!document.querySelector('.vgtk-menu-surface.popup-fixture'),'popup surface removed on destroy');popupSheet.remove();
+	}
 
 	const notebook = new GtkNotebook({visible:true});
 	const page1 = new GtkLabel({label:'first',visible:true}), page2 = new GtkLabel({label:'second',visible:true});
@@ -619,6 +654,8 @@ try {
 	box.add(combo);
 	assert(combo.getActiveText() === 'Two' && combo.getProperty('active') === 1, 'combo active id');
 	const dialog = new GtkDialog({title:'Question', modal:true});
+	assert(dialog.getProperty('window-position')==='center-on-parent'&&!dialog.element.dataset.vgtkWindowPosition,'GtkDialog implicit center-on-parent preserves explicit view position hint');
+	const unpositionedDialog=new GtkDialog({'window-position':'none'});assert(unpositionedDialog.getProperty('window-position')==='none'&&!unpositionedDialog.element.dataset.vgtkWindowPosition,'GtkDialog explicit none overrides template default');unpositionedDialog.setPosition('center-on-parent');assert(unpositionedDialog.element.dataset.vgtkWindowPosition==='center-on-parent','explicit dialog position is published');unpositionedDialog.destroy();
 	root.append(dialog.element);
 	dialog.addButton('Cancel',-6);
 	const ok = dialog.addButton('OK',-5);
@@ -913,7 +950,8 @@ try {
 	assert(overlayTest.getVadjustment().getValue()===50,'overlay uses actual adjustment');
 	assert(overlayTest.element.querySelector('.g-scrollbar.vertical .g-slider')!==null,'overlay themed nodes');
 	overlayTest.setProperty('overlay-scrolling',false);
-	assert(overlayTest.element.style.scrollbarWidth===''&&overlayTest.element.querySelector('.g-scrollbar.vertical').parentElement.hidden,'overlay disabling restores standard scrolling');
+	assert(overlayTest.element.style.scrollbarWidth===''&&!overlayTest.element.querySelector('.g-scrollbar.vertical'),'overlay disabling restores standard scrolling');
+	overlayTest.setProperty('overlay-scrolling',true);assert(overlayTest.element.querySelector('.g-scrollbar.vertical .g-slider')!==null,'overlay reenable recreates indicators');
 	overlayTest.destroy();overlayTheme.remove();
 	const chooser=new GtkFileChooserDialog({visible:true,action:'select-folder'});
 	box.add(chooser);
