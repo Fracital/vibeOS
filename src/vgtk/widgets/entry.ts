@@ -3,6 +3,7 @@
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
 import {measurePangoFontWidths} from '../theme/paintText';
+import {installEntryBorderPaint} from '../theme/entryBorderPaint';
 import {pangoEntryCharPixels} from '../theme/fontMetrics';
 import type { GtkTreeStore, TreeIter } from './treeStore';
 type IconPosition = 'primary' | 'secondary';
@@ -41,6 +42,7 @@ export class GtkEntry extends GtkWidget {
 		super({ text: '', 'placeholder-text': '', editable: true, visibility: true, 'width-chars':-1, 'max-width-chars':-1, ...properties }, node);
 		this.element.style.display = 'inline-flex';
 		this.element.style.position = 'relative';
+		installEntryBorderPaint(this.element.ownerDocument);
 		this.input = document.createElement('input');
 		this.input.className = 'g-entry-text';
 		this.input.style.flex = '1 1 auto';

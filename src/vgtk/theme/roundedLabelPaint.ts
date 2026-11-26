@@ -17,21 +17,27 @@ function unitArc(start:number,end:number){
  return path.commands();
 }
 const arcs=[unitArc(Math.PI,Math.PI*1.5),unitArc(-Math.PI*.5,0),unitArc(0,Math.PI*.5),unitArc(Math.PI*.5,Math.PI)];
-export function roundedLabelPixels(width:number,height:number,scale:number,corners:readonly [Radius,Radius,Radius,Radius],color:Rgba,backdrop:Rgba):Uint8ClampedArray<ArrayBuffer>{
- const w=Math.round(width*scale),h=Math.round(height*scale);
- if(w<=0||h<=0||w*h>16777216||corners.some(r=>r.some(v=>!Number.isFinite(v)||v<0)))throw Error('Invalid rounded label geometry');
+export type Corners=readonly [Radius,Radius,Radius,Radius];
+export function appendRoundedBox(path:CairoFixedPath,x:number,y:number,width:number,height:number,scale:number,corners:Corners):void{
+ if(width<=0||height<=0||corners.some(r=>r.some(v=>!Number.isFinite(v)||v<0)))throw Error('Invalid rounded box geometry');
  const [a,b,c,d]=corners;
  const f=Math.min(1,width/(a[0]+b[0]),height/(b[1]+c[1]),width/(c[0]+d[0]),height/(d[1]+a[1]));
  const radius=corners.map(([x,y])=>[x*f,y*f]);
- const path=new CairoFixedPath(),device={...identity,xx:scale,yy:scale};
+ const device={...identity,xx:scale,yy:scale};path.newSubPath();
  for(let i=0;i<4;i++){
-  const [rx,ry]=radius[i],xc=i===0||i===3?rx:width-rx,yc=i<2?ry:height-ry;
+  const [rx,ry]=radius[i],xc=x+(i===0||i===3?rx:width-rx),yc=y+(i<2?ry:height-ry);
   if(rx<=0||ry<=0){path.lineTo(backendPoint(identity,device,xc,yc));continue;}
   const m={xx:rx,xy:0,yx:0,yy:ry,x0:xc,y0:yc};
   const transform=(p:{x:number;y:number})=>backendPoint(m,device,p.x/256,p.y/256);
   for(const cmd of arcs[i]){if(cmd.type===0||cmd.type===1)path.lineTo(transform(cmd.point));else if(cmd.type===2)path.curveTo(...cmd.points.map(transform) as [ReturnType<typeof transform>,ReturnType<typeof transform>,ReturnType<typeof transform>]);}
  }
- path.closePath();const mask=fillCoverage(path,{x:0,y:0,width:w,height:h},0,0),source=cairoSolidArgb32(...color),dest=cairoSolidArgb32(...backdrop);
+ path.closePath();
+}
+export function roundedLabelPixels(width:number,height:number,scale:number,corners:Corners,color:Rgba,backdrop:Rgba):Uint8ClampedArray<ArrayBuffer>{
+ const w=Math.round(width*scale),h=Math.round(height*scale);
+ if(w<=0||h<=0||w*h>16777216)throw Error('Invalid rounded label geometry');
+ const path=new CairoFixedPath();appendRoundedBox(path,0,0,width,height,scale,corners);
+ const mask=fillCoverage(path,{x:0,y:0,width:w,height:h},0,0),source=cairoSolidArgb32(...color),dest=cairoSolidArgb32(...backdrop);
  // Cairo image-compositor.c solid opaque lerp spans round with 0x7f,
  // unlike pixman OVER's 0x80. This is observable even on a one-pixel edge.
  const mul=(v:number,a:number)=>{const t=v*a+127;return (t+(t>>8))>>8;};
@@ -44,8 +50,8 @@ export function roundedLabelPixels(width:number,height:number,scale:number,corne
  }
  return out;
 }
-function rgba(css:string):Rgba|undefined{const m=/^rgba?\((.*)\)$/.exec(css);if(!m)return;const a=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);if((a.length!==3&&a.length!==4)||a.some(x=>!Number.isFinite(x)))return;return [a[0]/255,a[1]/255,a[2]/255,a[3]??1];}
-function backdrop(node:HTMLElement):Rgba|undefined{for(let e=node.parentElement;e;e=e.parentElement){const s=getComputedStyle(e);if(s.backgroundImage!=='none'||s.opacity!=='1'||s.filter!=='none'||s.mixBlendMode!=='normal')return;const c=rgba(s.backgroundColor);if(!c||c[3]===0)continue;if(c[3]===1)return c;return;}}
+export function cssRoundedColor(css:string):Rgba|undefined{const m=/^rgba?\((.*)\)$/.exec(css);if(!m)return;const a=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);if((a.length!==3&&a.length!==4)||a.some(x=>!Number.isFinite(x)))return;return [a[0]/255,a[1]/255,a[2]/255,a[3]??1];}
+export function roundedBackdrop(node:HTMLElement):Rgba|undefined{for(let e=node.parentElement;e;e=e.parentElement){const s=getComputedStyle(e);if(s.backgroundImage!=='none'||s.opacity!=='1'||s.filter!=='none'||s.mixBlendMode!=='normal')return;const c=cssRoundedColor(s.backgroundColor);if(!c||c[3]===0)continue;if(c[3]===1)return c;return;}}
 const installed=new WeakSet<Document>();
 // Solid rounded empty labels are GTK CSS gadgets, not browser rounded boxes.
 // Only paint where the complete opaque backdrop is known; other cases keep CSS.
@@ -55,7 +61,7 @@ export function installRoundedLabelPaint(doc:Document):void{
  const resize=new ResizeObserver(()=>schedule());const observed=new WeakSet<HTMLElement>();let pending=false;
  function paint(){pending=false;for(const node of doc.querySelectorAll<HTMLElement>('.g-label[data-vgtk-empty-label]')){
   if(!observed.has(node)){resize.observe(node);observed.add(node);}
-  const old=cache.get(node),s=getComputedStyle(node),rect=node.getBoundingClientRect(),bg=backdrop(node),color=rgba(s.backgroundColor),scale=doc.defaultView?.devicePixelRatio??1;
+  const old=cache.get(node),s=getComputedStyle(node),rect=node.getBoundingClientRect(),bg=roundedBackdrop(node),color=cssRoundedColor(s.backgroundColor),scale=doc.defaultView?.devicePixelRatio??1;
   const corner=(r:string):Radius=>{const [x,y=x]=r.split(' ');const length=(v:string,n:number)=>v.endsWith('%')?parseFloat(v)*n/100:parseFloat(v)||0;return [length(x,rect.width),length(y,rect.height)];};
   const corners=[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomRightRadius,s.borderBottomLeftRadius].map(corner) as [Radius,Radius,Radius,Radius];
   const eligible=rect.width>0&&rect.height>0&&bg&&color&&color[3]===1&&corners.some(r=>r[0]>0&&r[1]>0)&&s.backgroundImage==='none'&&s.boxShadow==='none'&&s.opacity==='1'&&s.transform==='none'&&[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].every(v=>parseFloat(v)===0);
