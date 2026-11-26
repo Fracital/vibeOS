@@ -1,6 +1,7 @@
 // Adapters to the single caller-scoped native-port-plan provider.
 import type { CommandContext } from './registry';
 import { guestPath } from './input';
+import { guestUserCount } from './login';
 import { canonicalize_file_name, errno } from './coreutils/canonicalize';
 import type { DfIO, FsUsage, MountEntry } from './coreutils/df';
 import type { FreeIO } from './procps/free';
@@ -45,7 +46,12 @@ export async function dfIO(ctx:CommandContext):Promise<DfIO>{
 }
 const memFields=['MemTotal','MemFree','MemAvailable','Cached','SReclaimable','Shmem','Buffers','SwapTotal','SwapFree'];
 export const freeIO=(ctx:CommandContext):FreeIO=>({
- meminfo:(extra=[])=>procText(ctx,'/proc/meminfo',[...memFields,...extra]),
+ async meminfo(extra=[]){
+  const fields=[...memFields,...extra],text=await procText(ctx,'/proc/meminfo',fields);
+  const present=new Set(text.split('\n').filter(line=>/^[^:]+:\s*\d+(?:\s+kB)?\s*$/.test(line)).map(line=>line.split(':')[0]));
+  if(fields.some(field=>!present.has(field)))throw errno('EIO');
+  return text;
+ },
  write:ctx.write,
  sleep:us=>new Promise<void>((resolve,reject)=>{
   if(ctx.signal.aborted){reject(Error('Process exited'));return;}
@@ -56,7 +62,7 @@ export const freeIO=(ctx:CommandContext):FreeIO=>({
 });
 export const uptimeIO=(ctx:CommandContext):UptimeIO=>({
  uptime:()=>procText(ctx,'/proc/uptime',['uptime']),
- users:async()=>{throw Object.assign(Error('login accounting unavailable'),{code:'ENOSYS'});},
+ users:()=>guestUserCount(ctx),
  async loadavg(){
   const s=await procText(ctx,'/proc/loadavg',['load1','load5','load15']);
   const a=s.trim().split(/\s+/).slice(0,3).map(Number);

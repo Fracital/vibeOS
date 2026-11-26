@@ -248,3 +248,17 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
 - New adapter tests use explicit fixtures, not live browser captures.
   Prior native comparison suites still run unchanged. Exact browser
   parity needs the separate held appfinder/kernel integration.
+- Rank 19: GNU logname.c, users.c, who.c, pinky.c, hostid.c and the
+  Linux utmpx32 branch of lib/readutmp.c. 56 native invocations plus
+  utmp/PID and guest adapter fixtures; who/users tested on a private
+  binary utmp including boot, clock, runlevel, login/dead/init/user
+  records and trailing incomplete data. Native getlogin and hostid
+  are test oracles only; no host account data ships.
+  Registered users/who/pinky/hostid: actual guest utmp file, passwd,
+  group, and /etc/hostid; no synthetic sessions. Missing live utmp
+  and missing hostid produce an explicit unavailable diagnostic.
+  logname still needs real getlogin; who -m needs actual ttyname;
+  --lookup needs guest DNS and idle times need measured PTY atime.
+  utmp byte decoding and C time formatting do not yet cover non-UTF8,
+  alternate time zones or systemd's default session backend.
+  Uptime shares the same actual utmp reader for count_users.

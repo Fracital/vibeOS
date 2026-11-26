@@ -13,7 +13,7 @@ function fixture(unavailable=new Set(),overrides={}){
  const proc={'/proc/uptime':'86465.00 0.00\n','/proc/meminfo':'MemTotal: 1024 kB\nMemFree: 128 kB\nMemAvailable: 512 kB\nCached: 64 kB\nSReclaimable: 32 kB\nShmem: 16 kB\nBuffers: 16 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n'};
  const ctx={pid:43,caller,argv:[],env:{TZ:'UTC'},cwd:'/home/user',signal:new AbortController().signal,
   write:async s=>out.push(s),error:async s=>err.push(s),
-  fs:{readFile:async(p,c)=>{assert.equal(c,caller);assert.ok(p in files,p);return files[p];}},
+  fs:{readFileBytes:async()=>{throw Object.assign(Error(),{code:'ENOENT'});},readFile:async(p,c)=>{assert.equal(c,caller);assert.ok(p in files,p);return files[p];}},
   vfs:{stat:async(p,c)=>{assert.equal(c,caller);return {dev:p.startsWith('/home/user')?5:p.startsWith('/proc')?4:3,mode:0o40755,isDirectory:true};},readlink:async()=>{throw Object.assign(Error(),{code:'EINVAL'});}},
   async kernelCall(op,a){calls.push([op,a]);if(op==='vibe.proc.available')return !unavailable.has(a.field);if(op==='vibe.proc.read')return Array.from(encoder.encode(proc[a.path]));if(op==='vibe.fs.statfs')return a.path.startsWith('/home/user')?{totalBytes:102400,freeBytes:51200,availableBytes:51200,filesystemId:'opfs',capacityScope:'origin'}:{totalBytes:null,freeBytes:null,availableBytes:null};throw Error(op);},
   ...overrides};
