@@ -11,7 +11,8 @@ import { createReadStream, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { join, resolve, extname } from 'node:path';
-import { launchBrowser, openPage, pause } from '../../../../tooling/cdp-browser.mjs';
+import { createHash } from 'node:crypto';
+import { launchBrowser, openPage, pause, decodePng } from '../../../../tooling/cdp-browser.mjs';
 import { cropPng, encodePng, compareRgba } from './exact-rgba.mjs';
 
 const kind = process.argv[2] ?? 'chromium';
@@ -20,7 +21,7 @@ assert.ok(['chromium','firefox'].includes(kind));
 assert.ok([1,2].includes(dpr));
 const port = Number(process.env.SESSION_CDP_PORT ?? 9562);
 assert.ok(port > 1024 && port !== 9357 && port !== 4321);
-const out = resolve('.parity/session-evidence');
+const out = resolve(process.env.SESSION_EVIDENCE_DIR??'.parity/session-evidence');
 await mkdir(out,{recursive:true});
 const name = kind+'-'+dpr+'x';
 const root = resolve(process.env.SESSION_WASM_ORACLE ?? '/home/dev/src/vibeos/.parity/ref-aefc3ef');
@@ -84,8 +85,8 @@ async function firefox() {
 				if(r.type==='exception')throw Error(JSON.stringify(r.exceptionDetails));
 				return r.result.type==='undefined'?undefined:JSON.parse(r.result.value);
 			},
-			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});await focusFirefoxContent(expression=>this.eval(expression));assert.equal(await this.eval('document.hasFocus()'),true);},
-			async capture(file){const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});await writeFile(file,Buffer.from(data,'base64'));},
+			async goto(url){await send('browsingContext.navigate',{context,url,wait:'interactive'});await focusFirefoxContent(expression=>this.eval(expression));assert.equal(await this.eval('document.hasFocus()'),true);await send('browsingContext.setViewport',{context,viewport:{width,height},devicePixelRatio:dpr});},
+			async capture(file){await send('browsingContext.setViewport',{context,viewport:{width,height},devicePixelRatio:dpr});const {data}=await send('browsingContext.captureScreenshot',{context,origin:'viewport'});await writeFile(file,Buffer.from(data,'base64'));},
 			async close(){try{await send('session.end');}catch{}socket.close();child.kill('SIGTERM');await pause(1000);await rm(profile,{recursive:true,force:true});},
 		};
 	}catch(e){socket?.close();child.kill('SIGTERM');await pause(500);await rm(profile,{recursive:true,force:true});throw e;}
@@ -163,6 +164,12 @@ async function capture(url,mode) {
 			if(Date.now()-since<1000)return false;
 			rect=r;return true;
 		},mode+' real logout dialog stable',60000);
+		if(mode==='native'){
+			const content=await p.eval(`(()=>{const e=document.querySelector('.xfsm-logout-dialog');return {text:e.innerText,mode:!!e.querySelector('.xfsm-logout-error-label'),buttons:[...e.querySelectorAll('button')].map(b=>({text:b.innerText,rect:[b.offsetLeft,b.offsetTop,b.offsetWidth,b.offsetHeight]}))};})()`);
+			console.log(name,'native content',JSON.stringify(content));
+			assert.equal(content.mode,false,'inactive error mode is mounted');
+			assert.ok(!content.text.includes('An error occurred'),'unexpected error label');
+		}
 		await p.capture(full);
 		// Save exact physical-pixel bounds of the rendered window. No
 		// scaling, theme normalization, masking or tolerance is used.
@@ -171,10 +178,14 @@ async function capture(url,mode) {
 			height:Math.ceil((rect.y+rect.height)*dpr)-Math.floor(rect.y*dpr)};
 		const evidence={url,reference:mode==='wasm'?root:undefined,mode,kind,dpr,rect,bounds,processes:await p.eval(call('s=>s.processes()'))};
 		await writeFile(meta,JSON.stringify(evidence,null,2)+'\n');
-		const crop=cropPng(await readFile(full),bounds);
+		const png=await readFile(full);
+		const screenshot=decodePng(png);
+		assert.deepEqual([screenshot.width,screenshot.height],[width*dpr,height*dpr],mode+' screenshot viewport');
+		assert.deepEqual(await p.eval('[innerWidth,innerHeight,devicePixelRatio]'),[width,height,dpr],mode+' actual viewport');
+		const crop=cropPng(png,bounds);
 		await writeFile(join(out,name+'-'+mode+'.png'),encodePng(crop));
 		console.log(name,mode,'window',JSON.stringify(bounds));
-		if(mode==='wasm'&&process.env.SESSION_SCREENSHOT_PROBE==='1'){
+		if(kind==='chromium'&&dpr===1&&process.env.SESSION_SCREENSHOT_PROBE==='1'){
 			assert.equal(kind,'chromium');
 			const thumbs=()=>p.eval(call(`async s=>{
 				const root='/home/user/.cache/sessions';
@@ -198,27 +209,36 @@ async function capture(url,mode) {
 				await p.send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk});
 			};
 			await press('Escape','Escape',27);
-			await eventually(async()=>!(await p.eval(topList)).some(t=>t.id===rect.id&&t.visible),'cancel hides popup');
+			const hidden=()=>mode==='wasm'?p.eval(topList).then(ts=>!ts.some(t=>t.id===rect.id&&t.visible)):p.eval("!document.querySelector('.xfsm-logout-dialog')?.getClientRects().length");
+			await eventually(hidden,'cancel hides popup');
 			const cancelled=await thumbs();
 			const reopen=await p.eval(call('s=>s.run(["xfce4-session-logout"])'));
 			assert.equal(reopen.code,0);
-			const next=await eventually(async()=>{
-				const t=visible(await p.eval(topList)).find(t=>t.temp&&t.modal&&t.focused&&t.width>200&&t.height>100);
-				return t||false;
+			let next;
+			const nextRect=await eventually(async()=>{
+				if(mode==='native')return p.eval(`(()=>{const e=[...document.querySelectorAll('.xfsm-logout-dialog button')].find(e=>e.innerText==='Log Out');if(!e||!e.getClientRects().length)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};})()`);
+				next=visible(await p.eval(topList)).find(t=>t.temp&&t.modal&&t.focused&&t.width>200&&t.height>100);
+				if(!next)return false;
+				return p.eval(call(`(s,w)=>{const c=[...document.querySelectorAll('canvas'),...w.document.querySelectorAll('canvas')].find(c=>c.surface?.id===${next.id});const b=c?.getBoundingClientRect();if(!b)return null;const f=c.ownerDocument===document?null:w.frameElement?.getBoundingClientRect();return {x:b.x+(f?.x??0),y:b.y+(f?.y??0),width:b.width,height:b.height};}`));
 			},'reopened popup');
-			const nextRect=await p.eval(call(`(s,w)=>{const c=[...document.querySelectorAll('canvas'),...w.document.querySelectorAll('canvas')].find(c=>c.surface?.id===${next.id});const b=c?.getBoundingClientRect();if(!b)return null;const f=c.ownerDocument===document?null:w.frameElement?.getBoundingClientRect();return {x:b.x+(f?.x??0),y:b.y+(f?.y??0),width:b.width,height:b.height};}`));
 			assert.ok(nextRect);
 			// Real trusted pointer click on the first homogeneous button.
-			const x=nextRect.x+nextRect.width/6,y=nextRect.y+nextRect.height/2;
+			const x=nextRect.x+nextRect.width/(mode==='native'?2:6),y=nextRect.y+nextRect.height/2;
 			await p.send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
 			await p.send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
 			await p.send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
-			await eventually(async()=>!(await p.eval(topList)).some(t=>t.id===next.id&&t.visible),'confirm hides popup');
-			await pause(1000);
-			const confirmed=await thumbs();
+			await eventually(()=>mode==='wasm'?p.eval(topList).then(ts=>!ts.some(t=>t.id===next.id&&t.visible)):hidden(),'confirm hides popup');
+			const confirmed=await eventually(async()=>{const r=await thumbs();return r.files.length?r:false;},'thumbnail written',25000);
+			assert.equal(initial.files.length,0);
+			assert.equal(cancelled.files.length,0);
+			assert.equal(confirmed.files.length,1);
+			assert.equal(confirmed.files[0].path,'/home/user/.cache/sessions/thumbs-Broadway/Default.png');
+			const hash=createHash('sha256').update(Buffer.from(confirmed.files[0].bytes)).digest('hex');
+			assert.equal(hash,'59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861');
+			console.log(name,mode,'thumbnail exact',hash);
 			const summary={initial,cancelled,confirmed,processes:await p.eval(call('s=>s.processes()'))};
-			await writeFile(join(out,'frozen-logout-thumbs.json'),JSON.stringify(summary,null,2));
-			for(const [i,file] of confirmed.files.entries())await writeFile(join(out,'frozen-logout-thumb-'+i+'.png'),Buffer.from(file.bytes));
+			await writeFile(join(out,mode+'-logout-thumbs.json'),JSON.stringify(summary,null,2));
+			for(const [i,file] of confirmed.files.entries())await writeFile(join(out,mode+'-logout-thumb-'+i+'.png'),Buffer.from(file.bytes));
 			console.log('THUMBS',JSON.stringify({initial:initial.files.map(f=>f.path),cancelled:cancelled.files.map(f=>f.path),confirmed:confirmed.files.map(f=>[f.path,f.bytes.length]),root:confirmed.root}));
 		}
 		return {full,bounds};
@@ -243,6 +263,7 @@ try{
 		assert.equal(metadata.reference,root);
 		assert.equal(metadata.kind,kind);
 		assert.equal(metadata.dpr,dpr);
+		const png=decodePng(await readFile(full));assert.deepEqual([png.width,png.height],[width*dpr,height*dpr]);
 		return {full,bounds:metadata.bounds};
 	})() : await capture(wasmUrl,'wasm');
 	if(!nativeUrl){console.log(name,'REFERENCE CAPTURED; native integration unavailable; 0 comparisons performed');}
