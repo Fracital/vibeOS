@@ -27,7 +27,7 @@ registrations at base. Existing command names do not establish GNU parity.
 | 9 | shuf | coreutils src/shuf.c | random input and byte streams |
 | 10 | chown, chgrp | coreutils src/chown.c, chown-core.c | real ownership permissions |
 | 11 | vmstat | procps src/vmstat.c | proc counters |
-| 12 | pkill, pidof | procps src/pgrep.c | process matching and real signals |
+| 12 | pkill, pidof | procps src/pgrep.c, pidof.c | process matching and real signals |
 | 13 | whereis | util-linux misc-utils/whereis.c | guest search paths |
 | 14 | more | util-linux text-utils/more.c | tty and signals |
 | 15 | hexdump | util-linux text-utils/hexdump.c | byte streams; BusyBox native applet stays BusyBox |
@@ -160,3 +160,16 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   and 2 source-derived fixtures pass. Full libprocps read/error semantics,
   signed/unsigned overflow cases, real guest samples, timestamps and tty
   window size remain unverified; no registration until providers exist.
+- Rank 12 `pgrep.c` (pkill and pgrep): CLI, process selection, ancestor
+  exclusion, credential/namespace/state/cgroup/tty filters, start-time
+  ordering, signal conversion and dispatch ported. 24 exact native CLI
+  cases plus six native matches on a private child, including signal 0,
+  and a source fixture pass. Regex compilation is a POSIX ERE provider
+  (native grep in tests), not a JS approximation. PID file lock checking,
+  real credentials, namespaces, queued signal delivery and full process
+  accounting remain provider requirements. Not registered.
+- Rank 12 `pidof.c`: procps 4.0.4 option parsing, omit list, root and exe
+  matching, scripts/workers/threads and output order ported. Source fixture
+  and four shared-subset native comparisons pass. Devbox /usr/bin/pidof
+  is SysV killall5, so a true procps 4.0.4 oracle is still needed for all
+  options and help. Real guest process and symlink providers pending.
