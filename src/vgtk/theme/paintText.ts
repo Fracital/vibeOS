@@ -128,6 +128,12 @@ export function measurePangoFontWidths(node:HTMLElement){
 	const layout=service.createLayout(resolvedFont(service,{},node),node);
 	try{return layout.fontMetrics();}finally{layout.dispose();}
 }
+// Empty GtkEntry cursor uses the guest Pango single-line logical extent.
+export function measurePangoEntryHeight(node:HTMLElement):number|undefined{
+ const service=getGuestPageText();if(!service)return;
+ const layout=service.createLayout(resolvedFont(service,{},node),node);
+ try{return layout.measure('',{singleParagraph:true,width:-1}).logical.height;}finally{layout.dispose();}
+}
 function layoutOptions(options:PangoPaintOptions):TextLayoutOptions{
 	const {description:_,font:__,widthChars:___,xalign:____,yalign:_____,naturalWidth:______,naturalHeight:________,markupText:_______,...layout}=options;
 	return layout;

@@ -26,6 +26,8 @@ function installStructureStyles(document: Document): void {
 	sheet.textContent = `
 		[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }
 		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
+		.g-entry > input[data-vgtk-empty-caret] {caret-color:transparent!important}
+		.g-entry > .vgtk-entry-caret[hidden],.g-entry:not(:has(> input:focus)) > .vgtk-entry-caret,.backdrop .g-entry > .vgtk-entry-caret {display:none!important}
 		.g-scrolledwindow:has(> .g-treeview) { display: flex; flex-direction: column; align-items: stretch; }
 		.g-scrolledwindow > .g-treeview { flex: 1 0 auto; align-self: stretch; }
 		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
