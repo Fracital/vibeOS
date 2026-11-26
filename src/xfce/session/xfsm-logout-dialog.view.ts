@@ -106,6 +106,21 @@ export function createView(context: ViewContext): ViewProgram {
 				dialog?.destroy();
 				dialog = undefined;
 				chooser.render(message.payload as unknown as ChooserViewModel);
+			} else if (message.type === 'dns-model') {
+				chooser.dispose();
+				dialog?.destroy();
+				dialog = new GtkDialog({visible:true, title:'', modal:true, resizable:false});
+				const content = new GtkBox({visible:true, orientation:'horizontal', spacing:12});
+				content.element.style.padding = '6px';
+				content.packStart(new GtkLabel({visible:true,label:String(message.payload),wrap:true,xalign:0}),true,true,0);
+				dialog.getContentArea().packStart(content,true,true,0);
+				dialog.addButton('Continue anyway',0);
+				const retry = dialog.addButton('Try again',1);
+				dialog.setDefaultResponse(1);
+				dialog.connect('response',(_dialog,id)=>context.send(id===1?'dns-retry':'dns-continue'));
+				context.root.append(dialog.element);
+				dialog.present();
+				retry.grabFocus();
 			} else if (message.type === 'model') render(message.payload as LogoutModel);
 			else if (message.type === 'busy') {
 				busy = true;

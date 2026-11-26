@@ -9,12 +9,15 @@ import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts'
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
 import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
-import { loadFailsafe } from './xfsm-failsafe.ts';
+import { loadManager } from './xfsm-manager-load.ts';
 import { chooseSession } from './xfsm-chooser-boot.ts';
 import type { SessionHostExtension } from './session-launch-seam.ts';
 import { XfsmInhibitor, inhibitedSessionActions } from './xfsm-inhibitor.ts';
 import { wasmGuestSessionActions } from './session-actions.ts';
 import { launchDesktopFilesOnLogin, launchDesktopFilesOnShutdown } from './xfsm-run-hooks.ts';
+import { KdeCompatibility } from './xfsm-compat-kde.ts';
+import { askDnsRetry, broadwayResolver, dnsCheck } from './xfsm-dns.ts';
+import { requireSessionBus } from './xfsm-main.ts';
 import { XfsmVerbose } from './xfsm-global.ts';
 import { createWorker } from './xfsm-logout-dialog.worker.ts';
 
@@ -92,6 +95,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const extension = host as NativePortHost & Partial<SessionHostExtension>;
 	if (!extension.launchSessionClient) throw Error('Native session requires the shared session client launcher');
 	const services = ctx.services;
+	if (!await requireSessionBus(services.env, ctx.argv ?? ['xfce4-session'], services.fs, message => ctx.send('error',message)))
+		throw Error('Session bus exec replacement did not return a manager');
 	if (services.env.SESSION_MANAGER) throw Error('Another session manager is already running');
 	const pid = (ctx as NativePortContext & {pid?: number}).pid;
 	const guestAuthority = (services as typeof services & {
@@ -107,7 +112,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	const inhibitors = new XfsmInhibitor();
 	const lowLevel = inhibitedSessionActions(wasmGuestSessionActions(previousActions), inhibitors);
 	const channel = services.xfconf.channel('xfce4-session');
-	let sessionName = await channel.getProperty('/general/SessionName', 'Default') || 'Default';
+	let sessionName = 'Default';
 	// The boot adapter can inject the upstream display basename. A single
 	// virtual display has a stable default rather than a physical host name.
 	const store = new XfsmSessionStore(services.fs, sessionFileName(services.env, services.env.VIBEOS_SESSION_DISPLAY_NAME || 'vibeos:0'));
@@ -258,26 +263,33 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			report: error => ctx.send('error', String(error)),
 		}, inhibitors);
 		await dbus.start();
-		let createNew = false;
-		if (await channel.getProperty('/chooser/AlwaysDisplay', false)) {
-			const sessions = await store.listSessions();
-			if (sessions.length) {
-				if (!extension.openBootModal) throw Error('Native session chooser requires the shared boot modal receiver');
-				const choice = await chooseSession({openBootModal:extension.openBootModal.bind(extension)},ctx,sessions);
-				if (choice.kind === 'logout') {
-					await lowLevel.invoke('logout');
-					throw Error('Session login cancelled');
-				}
-				sessionName = choice.name;
-				createNew = choice.kind === 'new';
-			}
+		if (!(ctx.argv??[]).includes('--disable-tcp') && await channel.getProperty('/security/EnableTcp', false)){
+			await dnsCheck(broadwayResolver, message=>{
+				if(!extension.openBootModal)throw Error('Native session DNS warning requires the boot modal receiver');
+				return askDnsRetry({openBootModal:extension.openBootModal.bind(extension)},ctx,message);
+			});
 		}
-		const saved = createNew ? [] : await store.loadSession(sessionName);
-		const failsafe = saved.length === 0;
-		if (!createNew && !failsafe) await channel.setProperty('/general/SessionName', sessionName);
-		manager.pendingProperties.push(...(failsafe ? await loadFailsafe(channel, services.env.HOSTNAME || 'vibeos', manager.hooks.pid) : saved));
-		await startup.restore(() => launchDesktopFilesOnLogin(services), failsafe);
-		if (saved.length) await store.restoreActiveWorkspace(sessionName, services.windows);
+		const loaded = await loadManager(store,channel,services.env.HOSTNAME||'vibeos',manager.hooks.pid,
+			async sessions=>{
+				if(!extension.openBootModal)throw Error('Native session chooser requires the shared boot modal receiver');
+				return chooseSession({openBootModal:extension.openBootModal.bind(extension)},ctx,sessions);
+			},message=>ctx.send('error',message));
+		if(loaded.kind==='logout'){
+			await lowLevel.invoke('logout');
+			throw Error('Session login cancelled');
+		}
+		sessionName=loaded.settings.name;
+		manager.pendingProperties.push(...loaded.properties);
+		// xfsm_startup_foreign: KDE before GNOME. The frozen guest has no
+		// keyring executable; successful startup requires inherited-FD capture.
+		if(loaded.settings.compatKde){
+			await new KdeCompatibility(services.launcher,message=>ctx.send('error',message)).startup(networkId,1);
+		}
+		if(loaded.settings.compatGnome){
+			ctx.send('error','Failed to run gnome-keyring-daemon: guest lifetime pipe and capture provider unavailable');
+		}
+		await startup.restore(() => launchDesktopFilesOnLogin(services), loaded.failsafe);
+		if(!loaded.failsafe)await store.restoreActiveWorkspace(sessionName,services.windows);
 		services.session = actions;
 		return {
 			receive: message => dialog.receive(message),

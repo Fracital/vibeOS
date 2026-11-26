@@ -46,7 +46,10 @@ export class XfsmSessionStore {
 	// group even if Count is zero, and preserve the order of equal times.
 	async listSessions(): Promise<SavedSession[]> {
 		const file = await this.openKeyFile(true);
-		if (!file) return [];
+		return file?this.sessionsFromFile(file):[];
+	}
+
+	sessionsFromFile(file:XfsmKeyFile):SavedSession[]{
 		const thumbs = this.fileName.replace(/\/xfce4-session-([^/]+)$/, '/thumbs-$1');
 		return file.getGroups().filter(group => group.startsWith('Session: ')).map(group => ({
 			name: group.slice(9),
@@ -57,7 +60,10 @@ export class XfsmSessionStore {
 
 	async loadSession(sessionName: string): Promise<XfsmProperties[]> {
 		const file = await this.openKeyFile(true);
-		if (!file) return [];
+		return file?this.propertiesFromFile(file,sessionName):[];
+	}
+
+	propertiesFromFile(file:XfsmKeyFile,sessionName:string):XfsmProperties[]{
 		const group = 'Session: ' + sessionName;
 		let count = file.getInteger(group, 'Count') ?? 0;
 		const properties: XfsmProperties[] = [];

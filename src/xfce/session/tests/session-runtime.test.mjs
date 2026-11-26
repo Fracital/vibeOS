@@ -22,7 +22,7 @@ async function setup() {
 	};
 	const services = {
 		guestAuthorityFs: pid => { assert.equal(pid, 123); return kernel; },
-		session: actions, env: { HOME: '/home/guest', USER: 'guest' },
+		session: actions, env: { HOME: '/home/guest', USER: 'guest', DBUS_SESSION_BUS_ADDRESS:'wasm:bus=session' },
 		windows: { getWorkspace: () => 0 },
 		processes: { list: async () => [] },
 		launcher: { spawn: async argv => { calls.push('spawn:' + argv.join(' ')); return 100; } },
