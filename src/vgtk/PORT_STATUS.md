@@ -8458,3 +8458,8 @@ Total mechanically identified definitions: 7700. All not done.
 
 - GtkLabel paints the union of logical allocation and translated Pango ink extents, following gtk_label_size_allocate, without enlarging its requisition. Opaque compositing extends only within a known solid background; overflow-clipped labels retain their existing clip.
 - Terminal menubar fixture uses real guest Pango and staged Adwaita, matches frozen raw RGBA in C1/C2/F1/F2: 0/20325, 0/81300, 0/20325, 0/81300 (before 4/6/4/6, negative-bearing T). All 132 units and strict TS passed; evidence .parity/menubar-ink/. Full application capture remains terminal owner work.
+
+### GtkDialog position default and notifyd controls (2026-11-26)
+
+- GtkDialog inherits its GTK template's CENTER_ON_PARENT default. The transient mapper reads the property; the implicit default does not supersede an explicit top-level NativeViewOptions position hint. Explicit setPosition is published. Desktop mapped-parent rect still requires native session mount integration, routed to that owner.
+- Current-tip scoped staged Adwaita fixture confirms the previously repaired switch 50x26 and combo 339x34 in a 690px homogeneous grid in all four cells. The synthetic min-clamp test also verifies center is computed from measured final 734x604 rather than 550x600 fallback. This is a geometry check, not the notifyd full-window RGBA gate. 133/133 units, 304 smoke each browser, strict TS passed. Evidence .parity/dialog-notifyd/.

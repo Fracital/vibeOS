@@ -619,6 +619,8 @@ try {
 	box.add(combo);
 	assert(combo.getActiveText() === 'Two' && combo.getProperty('active') === 1, 'combo active id');
 	const dialog = new GtkDialog({title:'Question', modal:true});
+	assert(dialog.getProperty('window-position')==='center-on-parent'&&!dialog.element.dataset.vgtkWindowPosition,'GtkDialog implicit center-on-parent preserves explicit view position hint');
+	const unpositionedDialog=new GtkDialog({'window-position':'none'});assert(unpositionedDialog.getProperty('window-position')==='none'&&!unpositionedDialog.element.dataset.vgtkWindowPosition,'GtkDialog explicit none overrides template default');unpositionedDialog.setPosition('center-on-parent');assert(unpositionedDialog.element.dataset.vgtkWindowPosition==='center-on-parent','explicit dialog position is published');unpositionedDialog.destroy();
 	root.append(dialog.element);
 	dialog.addButton('Cancel',-6);
 	const ok = dialog.addButton('OK',-5);
