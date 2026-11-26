@@ -18,6 +18,7 @@ export class XfsmStartup {
 	private failsafe = false;
 	private readonly awaitingGuest = new Set<XfsmProperties>();
 	private unclaimedRegistrations = 0;
+	private readonly childWaits=new Map<number,Promise<number>>();
 	private readonly resetTimers = new Map<XfsmProperties, ReturnType<typeof setTimeout>>();
 	private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 	readonly manager: XfsmManager;
@@ -37,6 +38,25 @@ export class XfsmStartup {
 		if (this.launchSessionClient) return this.launchSessionClient(argv, options);
 		return {kind:'guest', pid:await this.services.launcher.spawn(argv, options)};
 	}
+	private waitChild(pid:number):Promise<number>{
+		let wait=this.childWaits.get(pid);
+		if(wait)return wait;
+		if(!this.services.launcher.waitForExit)return Promise.reject(Error('Guest child wait is unavailable'));
+		wait=this.services.launcher.waitForExit(pid);
+		this.childWaits.set(pid,wait);
+		void wait.then(()=>this.childWaits.delete(pid),()=>this.childWaits.delete(pid));
+		return wait;
+	}
+	reregistered(properties:XfsmProperties):void{
+		properties.setDefaultChildWatch(this.services.launcher.waitForExit?pid=>this.waitChild(pid):undefined);
+	}
+	releaseProperties(properties:XfsmProperties):void{
+		this.pending.get(properties)?.(false);
+		clearTimeout(this.resetTimers.get(properties));
+		this.resetTimers.delete(properties);
+		properties.free(this.services.launcher.waitForExit?pid=>this.waitChild(pid):undefined);
+	}
+
 	registered(properties: XfsmProperties): void {
 		const registered = this.pending.get(properties);
 		if (registered) registered(true);
@@ -113,6 +133,8 @@ export class XfsmStartup {
 			spawned = true;
 			properties.pid = pid;
 			properties.ownsChild = true;
+			// A client can register before the spawn acknowledgement arrives.
+			if(done&&registered)this.reregistered(properties);
 			if (!done && this.failsafe) {
 				this.awaitingGuest.add(properties);
 				if (this.unclaimedRegistrations > 0) {
@@ -123,6 +145,11 @@ export class XfsmStartup {
 			if (!done) {
 				timer = setTimeout(() => finish(false), STARTUP_TIMEOUT);
 				this.timers.add(timer);
+				if(this.services.launcher.waitForExit){
+					void this.waitChild(pid).then(()=>{
+						if(!done){properties.pid=-1;properties.ownsChild=false;finish(false);}
+					},()=>{ /* timeout remains authoritative */ });
+				}else{
 				const watch = async () => {
 					if (poll) this.timers.delete(poll);
 					if (done) return;
@@ -140,9 +167,11 @@ export class XfsmStartup {
 				};
 				poll = setTimeout(() => { void watch(); }, 250);
 				this.timers.add(poll);
+				}
 			}
 		} catch { finish(false); }
 		await completed;
+		if(registered)this.reregistered(properties);
 		return registered ? 'registered' : spawned ? 'client-failed' : 'spawn-failed';
 	}
 	// Saved discard and shutdown commands are not variable-expanded; they
@@ -158,7 +187,7 @@ export class XfsmStartup {
 	}
 
 	async failedProperties(properties: XfsmProperties): Promise<void> {
-		if (this.stopped || !properties.areUseful()) return;
+		if (this.stopped || !properties.areUseful()) {this.releaseProperties(properties);return;}
 		clearTimeout(this.resetTimers.get(properties));
 		this.resetTimers.delete(properties);
 		const hint = properties.getUchar('RestartStyleHint', 0);
@@ -173,6 +202,7 @@ export class XfsmStartup {
 		} else {
 			const discard = properties.getStrv('DiscardCommand');
 			if (discard?.length) await this.runCommand(properties, discard).catch(() => {});
+			this.releaseProperties(properties);
 		}
 	}
 	async restore(autostart?: () => Promise<unknown>, failsafe = false): Promise<void> {

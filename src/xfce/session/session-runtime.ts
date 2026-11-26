@@ -5,7 +5,7 @@ import type { SessionActions } from '../../vgtk/platform/types';
 import { IceConnection, iceAuthority, type IceStream } from './ice-layer.ts';
 import { createIceAuthGuestServices, type GuestAuthorityFs } from './iceauth-guest.ts';
 import { SmLayer } from './sm-layer.ts';
-import { XfsmManager, ManagerState, type ShutdownType } from './xfsm-manager.ts';
+import { XfsmManager, ManagerState, ManagerCompat, type ShutdownType } from './xfsm-manager.ts';
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
 import { XfsmDbus } from './xfsm-dbus.ts';
 import { XfsmStartup } from './xfsm-startup.ts';
@@ -142,6 +142,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 	};
 	const manager = new XfsmManager({
 		pid,
+		warn:message=>ctx.send('error',message),
 		clientRegistered: client => { if (client.properties) startup.registered(client.properties); dbus?.clientRegistered(client); },
 		stateChangedManager: (state, old) => {
 			const names = ['STARTUP', 'IDLE', 'CHECKPOINT', 'SHUTDOWN', 'SHUTDOWNPHASE2'];
@@ -153,6 +154,8 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 		propertyChanged: (client, name, deleted) => dbus?.propertyChanged(client, name, deleted),
 		finalized:client=>dbus?.clientFinalized(client),
 		failedProperties: properties => { void startup.failedProperties(properties); },
+		freeProperties:properties=>startup.releaseProperties(properties),
+		reregistered:properties=>startup.reregistered(properties),
 		discardChanged: async (properties, oldCommand) => { await startup.runCommand(properties, oldCommand,true).catch(error => ctx.send('error', String(error))); },
 		storeSession: props => {
 			const name = checkpointName || sessionName;
@@ -243,6 +246,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 					path,authority,networkId,cookie,xsmpCookie,
 					unlink:()=>services.fs.unlink(authority),report:message=>ctx.send('error',message),
 				});
+				manager.setEnvVar('SESSION_MANAGER',networkId);
 			},
 			actions: lowLevel,
 			busName: services.env.XFCE4_SESSION_DBUS_BUS_NAME,
@@ -250,7 +254,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			nameAcquired: () => verbose.trace('name_acquired','main.c',199,'name_acquired\n'),
 			callerServices: services,
 			// Upstream exports manager-set variables, not the entire process environment.
-			env: () => ({ SESSION_MANAGER: networkId }),
+			env: () => Object.fromEntries(manager.sessionEnvironment),
 			logout: async (prompt, allowSave) => {
 				if (prompt && await channel.getProperty('/general/PromptOnLogout', true)) { dialogAllowSave = allowSave; await showDialog(); }
 				else await shutdown('logout', allowSave);
@@ -279,17 +283,20 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			throw Error('Session login cancelled');
 		}
 		sessionName=loaded.settings.name;
+		manager.configure(loaded.settings,loaded.failsafe);
 		manager.pendingProperties.push(...loaded.properties);
-		// xfsm_startup_foreign: KDE before GNOME. The frozen guest has no
-		// keyring executable; successful startup requires inherited-FD capture.
-		if(loaded.settings.compatKde){
-			await new KdeCompatibility(services.launcher,message=>ctx.send('error',message)).startup(networkId,1);
-		}
-		if(loaded.settings.compatGnome){
-			ctx.send('error','Failed to run gnome-keyring-daemon: guest lifetime pipe and capture provider unavailable');
-		}
-		await startup.restore(() => launchDesktopFilesOnLogin(services), loaded.failsafe);
-		if(!loaded.failsafe)await store.restoreActiveWorkspace(sessionName,services.windows);
+		await manager.restart(async()=>{
+			// xfsm_startup_foreign: KDE before GNOME. The frozen guest has no
+			// keyring executable; successful startup requires inherited-FD capture.
+			if(manager.getCompatStartup(ManagerCompat.Kde)){
+				await new KdeCompatibility(services.launcher,message=>ctx.send('error',message)).startup(networkId,1);
+			}
+			if(manager.getCompatStartup(ManagerCompat.Gnome)){
+				ctx.send('error','Failed to run gnome-keyring-daemon: guest lifetime pipe and capture provider unavailable');
+			}
+			await startup.restore(() => launchDesktopFilesOnLogin(services),manager.getUseFailsafeMode());
+			if(!manager.getUseFailsafeMode())await store.restoreActiveWorkspace(sessionName,services.windows);
+		});
 		services.session = actions;
 		return {
 			receive: message => dialog.receive(message),

@@ -73,3 +73,21 @@ test('restart-immediately spawn failure is saved without burning all restart att
 		assert.deepEqual(calls.at(-1),[['discard','$FOO'],{cwd:'/home/user',env:{FOO:'a=b',BAR:'2'}}]);
 	} finally { startup.dispose();manager.dispose(); }
 });
+
+test('registration before spawn acknowledgement uses real child wait once, without process polling',async()=>{
+	const calls=[];
+	let resolveExit;
+	const exited=new Promise(resolve=>{resolveExit=resolve;});
+	const manager=new XfsmManager({pid:1,reregistered:p=>startup.reregistered(p),clientRegistered:c=>startup.registered(c.properties),freeProperties:p=>startup.releaseProperties(p)});
+	const p=new XfsmProperties('saved','guest');p.setStrv('RestartCommand',['app']);manager.pendingProperties.push(p);
+	const startup=new XfsmStartup(manager,{env:{},processes:{list:async()=>assert.fail('real child wait should replace polling')},launcher:{
+		spawn:async()=>{const c=manager.newClient({send(){},close(){}});manager.registerClient(c,'guest','saved');return 123;},
+		waitForExit:pid=>{calls.push(pid);return exited;}
+	}});
+	try{
+		await startup.restore();
+		assert.equal(manager.state,ManagerState.Idle);assert.equal(p.ownsChild,false);assert.deepEqual(calls,[123]);
+		resolveExit(0);await exited;
+	}finally{startup.dispose();manager.dispose();}
+	assert.deepEqual(calls,[123]);
+});

@@ -32,6 +32,7 @@ export class XfsmProperties {
 	restartAttempts = 0;
 	pid = -1;
 	ownsChild = false;
+	private freed=false;
 	serviceName?: string;
 	private readonly smProperties = new Map<string, XfsmValue>();
 
@@ -153,6 +154,23 @@ export class XfsmProperties {
 			this.setUchar(prop.name, prop.vals[0][0]);
 		} else return false;
 		return true;
+	}
+
+	// xfsm_properties_set_default_child_watch: the kernel owns the actual
+	// PID handle. Observe its real wait status and stop owning startup.
+	setDefaultChildWatch(wait?:(pid:number)=>Promise<number>):void{
+		if(this.pid!==-1&&this.ownsChild){
+			const pid=this.pid;
+			this.ownsChild=false;
+			if(wait)void wait(pid).catch(()=>{});
+		}
+	}
+	free(wait?:(pid:number)=>Promise<number>):void{
+		if(this.freed)return;
+		this.freed=true;
+		this.setDefaultChildWatch(wait);
+		for(const value of this.smProperties.values())gValueFree(value);
+		this.smProperties.clear();
 	}
 
 	remove(name: string): boolean {

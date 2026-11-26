@@ -81,7 +81,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 250 translated browser paths, 155 not done.
+Inventory: 405 functions, 263 translated browser paths, 142 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -337,13 +337,13 @@ xfsm-logout-dialog.view.ts/worker.ts; real pixel parity not verified; screenshot
 
 ### xfce4-session/xfsm-manager.c
 
-xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, restart queues, real bus smoke; exact errors, state and full startup incomplete.
+xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, restart queues, real bus smoke; initialization, settings, idle restart, child ownership, exported queues and finalization covered by manager-lifecycle.test.mjs; full startup and shutdown edge cases remain.
 
-- [ ] `xfsm_manager_class_init` (NOT DONE)
-- [ ] `xfsm_manager_init` (NOT DONE)
-- [ ] `xfsm_manager_finalize` (NOT DONE)
+- [x] `xfsm_manager_class_init` (DONE)
+- [x] `xfsm_manager_init` (DONE)
+- [x] `xfsm_manager_finalize` (DONE)
 - [x] `xfsm_manager_set_state` (DONE)
-- [ ] `xfsm_manager_new` (NOT DONE)
+- [x] `xfsm_manager_new` (DONE)
 - [ ] `xfsm_manager_startup` (NOT DONE)
 - [x] `xfsm_manager_restore_active_workspace` (DONE)
 - [x] `xfsm_run_discard_command` (DONE)
@@ -355,13 +355,13 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_load_settings` (DONE)
 - [x] `xfsm_manager_load` (DONE)
 - [x] `xfsm_manager_set_env_var` (DONE)
-- [ ] `xfsm_manager_restart` (NOT DONE)
+- [x] `xfsm_manager_restart` (DONE)
 - [x] `xfsm_manager_signal_startup_done` (DONE)
 - [x] `xfsm_manager_new_client` (DONE)
 - [x] `xfsm_manager_reset_restart_attempts` (DONE)
 - [x] `xfsm_manager_get_pending_properties` (DONE)
-- [ ] `xfsm_manager_handle_old_client_reregister` (NOT DONE)
-- [ ] `xfsm_manager_register_client` (NOT DONE)
+- [x] `xfsm_manager_handle_old_client_reregister` (DONE)
+- [x] `xfsm_manager_register_client` (DONE)
 - [x] `xfsm_manager_start_interact` (DONE)
 - [x] `xfsm_manager_interact` (DONE)
 - [x] `xfsm_manager_interact_done` (DONE)
@@ -381,13 +381,13 @@ xfsm-manager.ts, xfsm-dbus.ts, session-runtime.ts, xfsm-startup.ts; saves, resta
 - [x] `xfsm_manager_start_client_save_timeout` (DONE)
 - [x] `xfsm_manager_cancel_client_save_timeout` (DONE)
 - [ ] `xfsm_manager_store_session` (NOT DONE)
-- [ ] `xfsm_manager_get_shutdown_type` (NOT DONE)
+- [x] `xfsm_manager_get_shutdown_type` (DONE)
 - [x] `xfsm_manager_get_state` (DONE)
-- [ ] `xfsm_manager_get_queue` (NOT DONE)
+- [x] `xfsm_manager_get_queue` (DONE)
 - [x] `xfsm_manager_get_use_failsafe_mode` (DONE)
 - [x] `xfsm_manager_increase_failsafe_pending_clients` (DONE)
-- [ ] `xfsm_manager_get_compat_startup` (NOT DONE)
-- [ ] `xfsm_manager_get_start_at` (NOT DONE)
+- [x] `xfsm_manager_get_compat_startup` (DONE)
+- [x] `xfsm_manager_get_start_at` (DONE)
 - [ ] `remove_clients_for_connection` (NOT DONE)
 - [ ] `on_name_owner_notify` (NOT DONE)
 - [ ] `xfsm_manager_dbus_class_init` (NOT DONE)
@@ -438,7 +438,7 @@ No PackageKit guest service; actual absence behavior and conditional code must b
 
 ### xfce4-session/xfsm-properties.c
 
-xfsm-properties.ts and xfsm-key-file.ts; direct field mappings. Child watch/free lifecycle still incomplete.
+xfsm-properties.ts and xfsm-key-file.ts; direct field mappings, typed value free and real guest child wait ownership transfer tested (with kernel wait provider). Legacy isolated launcher falls back to its process list before registration.
 
 - [x] `compose` (DONE)
 - [x] `strv_to_property` (DONE)
@@ -463,8 +463,8 @@ xfsm-properties.ts and xfsm-key-file.ts; direct field mappings. Child watch/free
 - [x] `xfsm_properties_set` (DONE)
 - [x] `xfsm_properties_set_from_smprop` (DONE)
 - [x] `xfsm_properties_remove` (DONE)
-- [ ] `xfsm_properties_set_default_child_watch` (NOT DONE)
-- [ ] `xfsm_properties_free` (NOT DONE)
+- [x] `xfsm_properties_set_default_child_watch` (DONE)
+- [x] `xfsm_properties_free` (DONE)
 
 ### xfce4-session/xfsm-shutdown-fallback.c
 
