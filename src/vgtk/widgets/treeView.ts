@@ -62,6 +62,10 @@ export class GtkTreeView extends GtkWidget {
 		this.head.classList.add('g-header');
 		this.head.style.position='sticky';
 		this.head.style.top='0';
+		// GTK header is above the bin window and takes the view background.
+		this.table.style.backgroundColor='inherit';
+		this.head.style.backgroundColor='inherit';
+		this.head.style.zIndex='1';
 		this.scrollObserver=new ResizeObserver(()=>this.flushScroll());
 		this.scrollObserver.observe(this.element);
 		this.setModel(this.getProperty<GtkTreeStore | undefined>('model'));
