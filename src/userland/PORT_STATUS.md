@@ -278,3 +278,20 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   pathname chmod after creation is not equivalent. Locale/catalog and
   byte encoding conversion require real providers. Thunar notified via
   coordinator; save must complete before its cache reload.
+- Rank 20: util-linux 2.41.5 flock.c, taskset.c, ionice.c, prlimit.c,
+  setsid.c and cpuset.c command models; six test groups pass including
+  isolated native child affinity, ioprio and soft rlimit changes, and
+  inherited open-description locking. No registration: actual OFD locks,
+  sched affinity, ioprio, resource limits and fork/session/exec semantics
+  are required. Table layout is C-locale non-tty; terminal widths and
+  complete getopt/timeout edge cases remain unverified.
+- Private lite integration: held 14-15 applied to dfa92d51, appfinder
+  read-only snapshot merged in disposable copy, DOM tsc and Astro lite
+  build pass. Four sequential real shell smoke runs (Chromium and headed
+  Firefox, 1x and 2x): 14 asserted checks each, 56/56. Checks: which df,
+  free, uptime, nproc, renice, users, pinky; factor 42; realpath;
+  nproc --ignore=999999; df -P /home/user status 0; free/uptime/renice
+  version output. Observed free, uptime -p, renice each exit 1 in lite
+  when native providers unavailable. Screenshots are smoke evidence,
+  not exact ref-aefc3ef RGBA comparisons. Native/full reference test
+  remains pending; coordinator delegated appfinder reference captures.
