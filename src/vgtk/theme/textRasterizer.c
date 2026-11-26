@@ -216,3 +216,144 @@ vgtk_text_draw(VgtkText *text, unsigned char *pixels, int width, int height,
   cairo_surface_destroy(surface);
   return ok;
 }
+
+/* Generic Cairo image drawing on the same guest Cairo/pixman as Pango.
+ * The image owns a context, with Cairo's normal initial state and path
+ * semantics. In particular fill_preserve does not close the stroked path.
+ */
+typedef struct {
+  cairo_surface_t *surface;
+  cairo_t *cr;
+} VgtkImage;
+
+EMSCRIPTEN_KEEPALIVE VgtkImage *
+vgtk_cairo_image_new(int width, int height, double scale)
+{
+  if (width <= 0 || height <= 0 || scale <= 0)
+    return NULL;
+  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                         width, height);
+  if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(surface);
+    return NULL;
+  }
+  cairo_surface_set_device_scale(surface, scale, scale);
+  cairo_t *cr = cairo_create(surface);
+  if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    return NULL;
+  }
+  VgtkImage *image = g_new0(VgtkImage, 1);
+  image->surface = surface;
+  image->cr = cr;
+  return image;
+}
+
+EMSCRIPTEN_KEEPALIVE void
+vgtk_cairo_image_free(VgtkImage *image)
+{
+  if (!image)
+    return;
+  cairo_destroy(image->cr);
+  cairo_surface_destroy(image->surface);
+  g_free(image);
+}
+
+EMSCRIPTEN_KEEPALIVE unsigned char *
+vgtk_cairo_image_pixels(VgtkImage *image)
+{
+  if (!image || cairo_status(image->cr) != CAIRO_STATUS_SUCCESS)
+    return NULL;
+  cairo_surface_flush(image->surface);
+  if (cairo_surface_status(image->surface) != CAIRO_STATUS_SUCCESS)
+    return NULL;
+  return cairo_image_surface_get_data(image->surface);
+}
+
+EMSCRIPTEN_KEEPALIVE int
+vgtk_cairo_image_stride(VgtkImage *image)
+{
+  return image ? cairo_image_surface_get_stride(image->surface) : 0;
+}
+
+/* Return success rather than allowing Cairo's sticky error state to go
+ * unnoticed. The wrappers do not translate coordinates or emulate paths.
+ */
+#define VGTK_CAIRO0(name) \
+  EMSCRIPTEN_KEEPALIVE int vgtk_cairo_##name(VgtkImage *image) { \
+    cairo_##name(image->cr); \
+    return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS; \
+  }
+#define VGTK_CAIRO1(name, type) \
+  EMSCRIPTEN_KEEPALIVE int vgtk_cairo_##name(VgtkImage *image, type a) { \
+    cairo_##name(image->cr, a); \
+    return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS; \
+  }
+#define VGTK_CAIRO2(name) \
+  EMSCRIPTEN_KEEPALIVE int vgtk_cairo_##name(VgtkImage *image, double a, double b) { \
+    cairo_##name(image->cr, a, b); \
+    return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS; \
+  }
+#define VGTK_CAIRO4(name) \
+  EMSCRIPTEN_KEEPALIVE int vgtk_cairo_##name(VgtkImage *image, double a, double b, double c, double d) { \
+    cairo_##name(image->cr, a, b, c, d); \
+    return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS; \
+  }
+
+VGTK_CAIRO0(new_path)
+VGTK_CAIRO0(close_path)
+VGTK_CAIRO0(fill)
+VGTK_CAIRO0(fill_preserve)
+VGTK_CAIRO0(stroke)
+VGTK_CAIRO0(stroke_preserve)
+VGTK_CAIRO0(paint)
+VGTK_CAIRO0(save)
+VGTK_CAIRO0(restore)
+VGTK_CAIRO0(clip)
+VGTK_CAIRO1(paint_with_alpha, double)
+VGTK_CAIRO1(set_line_width, double)
+VGTK_CAIRO1(set_miter_limit, double)
+VGTK_CAIRO1(set_line_cap, cairo_line_cap_t)
+VGTK_CAIRO1(set_line_join, cairo_line_join_t)
+VGTK_CAIRO1(set_antialias, cairo_antialias_t)
+VGTK_CAIRO1(set_operator, cairo_operator_t)
+VGTK_CAIRO1(set_fill_rule, cairo_fill_rule_t)
+VGTK_CAIRO2(move_to)
+VGTK_CAIRO2(line_to)
+VGTK_CAIRO2(translate)
+VGTK_CAIRO2(scale)
+VGTK_CAIRO4(rectangle)
+VGTK_CAIRO4(set_source_rgba)
+
+EMSCRIPTEN_KEEPALIVE int
+vgtk_cairo_curve_to(VgtkImage *image, double x1, double y1, double x2,
+                    double y2, double x3, double y3)
+{
+  cairo_curve_to(image->cr, x1, y1, x2, y2, x3, y3);
+  return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+vgtk_cairo_arc(VgtkImage *image, double x, double y, double radius,
+               double angle1, double angle2)
+{
+  cairo_arc(image->cr, x, y, radius, angle1, angle2);
+  return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+vgtk_cairo_set_dash(VgtkImage *image, const double *dashes, int count,
+                    double offset)
+{
+  cairo_set_dash(image->cr, dashes, count, offset);
+  return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS;
+}
+
+EMSCRIPTEN_KEEPALIVE int
+vgtk_cairo_set_source_surface(VgtkImage *image, VgtkImage *source,
+                              double x, double y)
+{
+  cairo_set_source_surface(image->cr, source->surface, x, y);
+  return cairo_status(image->cr) == CAIRO_STATUS_SUCCESS;
+}

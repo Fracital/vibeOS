@@ -1,6 +1,7 @@
 // Page-side guest Pango/Fontconfig service. Font bytes and configuration
 // come exclusively from the running guest filesystem, never host fonts.
 import {PangoTextRasterizer,type TextRasterizerModule,type TextFontOptions,type PangoTextLayout} from './textRasterizer';
+import {CairoRasterizer,type CairoImageSurface} from './cairoRasterizer';
 export interface TextModule extends TextRasterizerModule {
 	FS:{mkdirTree(path:string):void;writeFile(path:string,bytes:Uint8Array):void;symlink(target:string,path:string):void};
 	ENV?:Record<string,string>;
@@ -58,17 +59,22 @@ export function gtkTextFontOptions(description:string,dpi:number,language:string
 }
 export class GuestPageText {
 	private rasterizer:PangoTextRasterizer;
+	private readonly cairo:CairoRasterizer;
 	private options:TextFontOptions;
 	constructor(private readonly module:TextModule,options:TextFontOptions){
 		this.options={...options};
 		this.rasterizer=new PangoTextRasterizer(module,'/etc/fonts/fonts.conf');
+		this.cairo=new CairoRasterizer(module);
 	}
 	setOptions(options:TextFontOptions):void{this.options={...options};}
 	fontOptions():TextFontOptions{return {...this.options};}
 	createLayout(overrides:Partial<TextFontOptions>={}):PangoTextLayout{
 		return this.rasterizer.createLayout({...this.options,...overrides});
 	}
-	dispose():void{this.rasterizer.dispose();this.module.PThread?.terminateAllThreads();}
+	createCairoSurface(width:number,height:number,deviceScale=1):CairoImageSurface{
+		return this.cairo.createSurface(width,height,deviceScale);
+	}
+	dispose():void{this.cairo.dispose();this.rasterizer.dispose();this.module.PThread?.terminateAllThreads();}
 }
 export async function prepareGuestPageText(module:TextModule,fs:GuestTextRead,env:Readonly<Record<string,string>>,options:TextFontOptions):Promise<GuestPageText>{
 	try{
