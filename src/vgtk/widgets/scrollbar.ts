@@ -5,15 +5,6 @@ import {GtkWidget,type WidgetProperties,type Orientation} from './widget';
 import {GtkAdjustment} from './adjustment';
 import {ScrollbarThumbPaint} from '../theme/scrollbarPaint';
 
-// gtkscrolledwindow.c:update_scrollbar_positions. GTK uses a corner
-// for the *content* placement, so the associated scrollbar lies on
-// the opposite side. A standalone range has no placement by default.
-export type GtkCornerType='top-left'|'top-right'|'bottom-left'|'bottom-right';
-export type ScrollbarSide='left'|'right'|'top'|'bottom';
-export function scrollbarPlacementSide(orientation:Orientation,placement:GtkCornerType,rtl=false):ScrollbarSide{
-	if(orientation==='horizontal')return placement.startsWith('top-')?'bottom':'top';
-	return (placement.endsWith('-left')!==rtl)?'right':'left';
-}
 export function scrollbarAllocation(lower:number,upper:number,page:number,value:number,length:number,minimum:number):{size:number;position:number}{
 	const total=Math.max(0,upper-lower),range=Math.max(0,total-page);
 	const size=Math.min(length,Math.max(minimum,total>0?Math.floor(length*Math.max(0,page)/total):length));
@@ -40,14 +31,13 @@ export class GtkScrollbar extends GtkWidget {
 	private observer:ResizeObserver;
 	private drag?:{id:number;at:number;value:number};
 	private travel=0;
-	private placementSide?:ScrollbarSide;
 	private readonly thumbPaint:ScrollbarThumbPaint;
 	private readonly themeChanged=()=>this.layout();
 	constructor(orientation:Orientation,adjustment?:GtkAdjustment);
 	constructor(properties?:WidgetProperties);
 	constructor(arg:Orientation|WidgetProperties={},adjustment?:GtkAdjustment){
 		const props=typeof arg==='string'?{orientation:arg,adjustment}:arg;
-		super({orientation:'vertical',placement:undefined,...props},'scrollbar');
+		super({orientation:'vertical',...props},'scrollbar');
 		this.contents=document.createElement('div');this.contents.className='g-contents';
 		this.trough=document.createElement('div');this.trough.className='g-trough';
 		this.slider=document.createElement('div');this.slider.className='g-slider';
@@ -94,29 +84,11 @@ export class GtkScrollbar extends GtkWidget {
 	private bind():void{this.signals=['changed','value-changed'].map(signal=>this.adjustment.connect(signal,()=>this.layout()));}
 	private unbind():void{for(const signal of this.signals)this.adjustment.disconnect(signal);if(this.ownsAdjustment)this.adjustment.dispose();}
 	getAdjustment():GtkAdjustment{return this.adjustment;}
-	/** Logical GtkScrolledWindow content placement for adjustment-backed
-	 * clients whose content is painted independently of DOM scrolling. */
-	setPlacement(placement?:GtkCornerType):void{
-		if(placement!==undefined&&!['top-left','top-right','bottom-left','bottom-right'].includes(placement))throw Error('Invalid GtkScrolledWindow placement');
-		this.setProperty('placement',placement);
-	}
-	getPlacement():GtkCornerType|undefined{return this.getProperty('placement');}
-	private applyPlacement():void{
-		const placement=this.getPlacement();
-		const side=placement?scrollbarPlacementSide(this.vertical?'vertical':'horizontal',placement,getComputedStyle(this.element).direction==='rtl'):undefined;
-		if(this.placementSide===side)return;
-		if(this.placementSide)this.element.classList.remove(this.placementSide);
-		// A placement owner manages the four mutually exclusive GTK
-		// classes, not just the newly requested class.
-		if(side){this.element.classList.remove('left','right','top','bottom');this.element.classList.add(side);}
-		this.placementSide=side;
-	}
 	setAdjustment(adjustment:GtkAdjustment):void{if(adjustment===this.adjustment)return;this.unbind();this.adjustment=adjustment;this.ownsAdjustment=false;this.bind();super.setProperty('adjustment',adjustment);this.layout();}
 	private layout():void{
 		if(!this.slider)return;
 		const vertical=this.vertical,axis=vertical?'height':'width',cross=vertical?'width':'height';
 		this.element.classList.toggle('vertical',vertical);this.element.classList.toggle('horizontal',!vertical);
-		this.applyPlacement();
 		this.element.setAttribute('aria-orientation',vertical?'vertical':'horizontal');
 		this.element.setAttribute('aria-valuemin',String(this.adjustment.getProperty('lower')));
 		this.element.setAttribute('aria-valuemax',String(Math.max(this.adjustment.getProperty<number>('lower'),this.adjustment.getProperty<number>('upper')-this.adjustment.getProperty<number>('page-size'))));
@@ -142,6 +114,6 @@ export class GtkScrollbar extends GtkWidget {
 	}
 	override getPreferredWidth(){this.layout();return super.getPreferredWidth();}
 	override getPreferredHeight(){this.layout();return super.getPreferredHeight();}
-	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(!this.slider)return;if(name==='adjustment'&&value instanceof GtkAdjustment)this.setAdjustment(value);else if(name==='orientation'||name==='placement'||name.endsWith('-request')){this.layout();this.queueResize();}}
+	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(!this.slider)return;if(name==='adjustment'&&value instanceof GtkAdjustment)this.setAdjustment(value);else if(name==='orientation'||name.endsWith('-request'))this.layout();}
 	override dispose():void{this.thumbPaint.dispose();this.observer.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);this.unbind();super.dispose();}
 }

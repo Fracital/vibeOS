@@ -11,7 +11,7 @@ test('GtkRange allocation uses nonzero lower bound and integer page fraction',()
 });
 
 test('GtkScrolledWindow content placement sets correct scrollbar side including RTL',()=>{
- const {scrollbarPlacementSide}=require('../../../.parity/vgtk-tests/widgets/scrollbar.js');
+ const {scrollbarPlacementSide}=require('../../../.parity/vgtk-tests/widgets/scrollbarPlacement.js');
  for(const [corner,vertical,horizontal] of [
   ['top-left','right','bottom'],['top-right','left','bottom'],
   ['bottom-left','right','top'],['bottom-right','left','top'],
