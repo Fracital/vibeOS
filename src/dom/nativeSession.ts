@@ -81,8 +81,71 @@ export interface SessionExit {
 	signal: number;
 }
 
+export interface GuestTermios {
+	iflag: number;
+	oflag: number;
+	cflag: number;
+	lflag: number;
+	line: number;
+	cc: Uint8Array;
+	ispeed: number;
+	ospeed: number;
+}
+export interface GuestWinsize {
+	rows: number;
+	columns: number;
+	pixelWidth: number;
+	pixelHeight: number;
+}
+export interface GuestSpawnOptions {
+	executable?: string;
+	cwd?: string;
+	env?: Record<string, string>;
+	callerPid?: number;
+	signal?: AbortSignal;
+}
+export interface GuestPtyOptions extends GuestSpawnOptions, GuestWinsize {
+	termios?: GuestTermios;
+}
+export interface GuestPtyHandlers {
+	onData(bytes: Uint8Array): void | Promise<void>;
+	onExit(status: number): void;
+	onEnd(): void;
+	onWritable(): void;
+}
+export interface GuestPty {
+	pid: number;
+	write(bytes: Uint8Array): Promise<number>;
+	resize(rows: number, columns: number, pixelWidth: number, pixelHeight: number): Promise<void>;
+	tcgetattr(): Promise<GuestTermios>;
+	tcsetattr(value: GuestTermios, when?: 'now' | 'drain' | 'flush'): Promise<void>;
+	getWinsize(): Promise<GuestWinsize>;
+	getEraseChar(): Promise<number>;
+	setReadEnabled(enabled: boolean): Promise<void>;
+	signal(signum: number): Promise<void>;
+	wait(): Promise<number>;
+	close(): Promise<void>;
+}
+export interface GuestMergedPipe {
+	waitWritable(): Promise<boolean>;
+	pid: number;
+	read(max?: number): Promise<Uint8Array | null>;
+	write(bytes: Uint8Array): Promise<number>;
+	closeInput(): Promise<void>;
+	closeOutput(): Promise<void>;
+	wait(): Promise<number>;
+	signal(signum: number): Promise<void>;
+	close(): Promise<void>;
+}
+
+export interface GuestStream extends GuestMergedPipe {
+	readError(max?: number): Promise<Uint8Array | null>;
+}
 export interface VibeosSessionApi {
 	ready: Promise<VibeosSessionApi>;
+	pty: { spawn(argv: readonly string[], options: GuestPtyOptions, handlers: GuestPtyHandlers): Promise<GuestPty> };
+	spawnMerged(argv: readonly string[], options?: GuestSpawnOptions): Promise<GuestMergedPipe>;
+	spawnStream(argv: readonly string[], options?: GuestSpawnOptions & {fixedPid?:number;leasedDevice?:unknown}): Promise<GuestStream>;
 	// pid: the pid to give the process (the pid of its record in the vibeOS
 	// kernel); ppid: the parent it reports; nativeOnly: refuse vibeOS commands
 	spawn(
@@ -101,6 +164,9 @@ export interface VibeosSessionApi {
 		}
 	): { pid: number };
 	spawnCapture(argv: string[], options?: {cwd?: string; env?: Record<string,string>; signal?: AbortSignal}): Promise<{stdout:Uint8Array;stderr:Uint8Array;status:number}>;
+	fs(op:string,path:string,data?:unknown):Promise<unknown>;
+	procAvailable(path: string, field?: string | null, caller?: number): boolean | Promise<boolean>;
+	readProc(op: string, path: string, caller?: number): unknown;
 	programKind(argv0: string): 'native' | 'host' | null;
 	processes(): SessionProcess[];
 	registerPageProcess(spec: { argv: string[]; runtime: 'js' | 'wasm'; path?: string }, callbacks?: {
@@ -109,6 +175,7 @@ export interface VibeosSessionApi {
 	}): Promise<number>;
 	unregisterPageProcess(pid: number, code?: number, signal?: number): Promise<boolean>;
 	kill(pid: number, signal?: number | string): number;
+	killAcknowledged(pid:number,signal:number):Promise<number>;
 	onExit(cb: (exit: SessionExit) => void): () => void;
 	// runs xfconf-query ARGS to its end
 	xfconfQuery(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;

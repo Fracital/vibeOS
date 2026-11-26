@@ -1,3 +1,6 @@
+import { bindBlockLease, blockSnapshot, type BlockDevice } from './nativeBlock';
+import { cancelPythonProcess } from './pythonStream';
+import { clearProcessSignals, dispatchProcessSignal } from './processSignalDisposition';
 import { envInvocation, type GuestExec } from './guestExec';
 // One process world for vibeOS and its native session (full build only,
 // docs/UNIFIED_KERNEL.md). The native session (src/dom/nativeSession.ts,
@@ -27,9 +30,11 @@ import type { ProcessManager } from '@nightnetwork/dusk';
 import { getKernel, KERNEL_ENV, KERNEL_HOME, KERNEL_SHELL, runtimeManager, type ProcessRuntime, type VibeKernel } from './kernel';
 import { createKernelFs, createNativeFs, kernelFsWanted, NATIVE_HOME, NATIVE_TMP, type NativeFsServer, type NativeSkel } from './nativeFs';
 import { SIGNALS } from './jobControl';
+import { extendGuestIpc, type IpcTable, type IpcFunc } from './guestVfs';
 import { setForeignProcessSource, type ForeignProcess } from './processTools';
 import { nativeSessionBase, runningNativeSession, startNativeSession, type VibeosSessionApi } from './nativeSession';
 import { assetUrl } from './types';
+import { TerminalPtyPort, registerTerminalPort, terminalPort, setForegroundLauncher } from './terminalPty';
 
 // request codes of vibeos-proc.h (proc-kernel.mjs K)
 const K = { READ: 1, WRITE: 2, IOCTL: 3, FS: 18 } as const;
@@ -69,6 +74,7 @@ interface NativeInit {
 	env: Record<string, string>;
 	cwd: string;
 	fds: NativeFd[];
+	foreground?: boolean;
 }
 interface NativeProc {
 	pid: number;
@@ -113,6 +119,9 @@ interface Bridge {
 	duskPid: number;
 	pty: number;
 	master: DuskHandle['master'] | null;
+	transport?: TerminalPtyPort;
+	releaseTransport?: () => void;
+	streamSignals?: Set<(signal:number)=>void>;
 	duskEnded: boolean;
 	nativeEnded: boolean;
 }
@@ -124,6 +133,8 @@ interface NativeAppTree {
 }
 
 export interface VibeosNativeHost {
+	bindBlockLease(pid:number,device:BlockDevice):()=>Promise<void>;
+	blockSnapshot: typeof blockSnapshot;
 	attachSession(options: { log: (line: string) => void; skel: NativeSkel; home: string }): Promise<NativeFsServer>;
 	commands(): string[];
 	commandRuntimes(): Record<string, ProcessRuntime>;
@@ -136,7 +147,7 @@ export interface VibeosNativeHost {
 	allocPid(): number;
 	kernelStarted(kernel: NativeKernel): void;
 	// the vibeOS kernel's processes, for the session's /proc (kernel-proc.mjs)
-	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number; runtime: ProcessRuntime }>;
+	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number; runtime: ProcessRuntime; state?: string }>;
 	// a signal to one of those processes (kill () in the session of a pid
 	// that /proc lists, xfce4-taskmanager's End and Kill); false if none
 	signal(pid: number, signal: number): boolean;
@@ -193,7 +204,7 @@ const sinkFor = (proc: NativeProc, fd: number, entry: NativeFd | undefined): ((b
 	if (entry?.id != null) {
 		const id = entry.id;
 		return async (bytes) => {
-			if (bytes?.length) await hostCall(proc, { op: K.WRITE, a: id, b: 0, c: 0, bytes });
+			if (bytes) for(let at=0;at<bytes.length;){const r=await hostCall(proc,{op:K.WRITE,a:id,b:0,c:0,bytes:bytes.subarray(at)});if(r.value===-EINTR)continue;if(r.value<=0)throw Error('write errno '+(-r.value));at+=r.value;}
 		};
 	}
 	if (entry?.kh != null) {
@@ -244,13 +255,88 @@ const makeRaw = async (proc: NativeProc, id: number): Promise<void> => {
 	termios[17 + 5] = 0;
 	await hostCall(proc, { op: K.IOCTL, a: id, b: TCSETS, c: 0, bytes: termios });
 };
-const winsize = async (proc: NativeProc, id: number): Promise<{ cols: number; rows: number }> => {
+const winsize = async (proc: NativeProc, id: number): Promise<{ cols: number; rows: number; pixelWidth: number; pixelHeight: number }> => {
 	const reply = await hostCall(proc, { op: K.IOCTL, a: id, b: TIOCGWINSZ, c: 0 });
-	if (reply.value < 0 || !reply.bytes || reply.bytes.length < 4) return { cols: 80, rows: 24 };
+	if (reply.value < 0 || !reply.bytes || reply.bytes.length < 4) return { cols: 80, rows: 24, pixelWidth: 0, pixelHeight: 0 };
 	const view = new DataView(reply.bytes.buffer, reply.bytes.byteOffset, reply.bytes.byteLength);
 	const rows = view.getUint16(0, true);
 	const cols = view.getUint16(2, true);
-	return { cols: cols || 80, rows: rows || 24 };
+	return { cols: cols || 80, rows: rows || 24, pixelWidth: reply.bytes.length >= 8 ? view.getUint16(4,true) : 0, pixelHeight: reply.bytes.length >= 8 ? view.getUint16(6,true) : 0 };
+};
+
+// A foreground runtime must not attach Dusk's second line discipline.
+// Bind its worker IPC to the kernel-owned descriptors before engine launch.
+const directTtys = new Map<number, { proc: NativeProc; init: NativeInit }>();
+const hookedManagers = new WeakSet<ProcessManager>();
+const installDirectTty = (manager: ProcessManager): void => {
+	if(hookedManagers.has(manager))return;
+	hookedManagers.add(manager);
+	const internal=manager as unknown as {engineFactory(pid:number,funcs:IpcTable):Promise<unknown>};
+	const original=internal.engineFactory.bind(manager);
+	internal.engineFactory=(pid,funcs)=>{
+		const binding=directTtys.get(pid);
+		if(binding){
+			const {proc,init}=binding;
+			const fd=(n:number)=>init.fds.find(d=>d.fd===n);
+			const tty=(n:number)=>fd(n)?.kind===KIND_PTS?fd(n)?.id:undefined;
+			const run=(fn:(m:Record<string,unknown>)=>Promise<unknown>):IpcFunc=>(m,send)=>{
+				void fn(m).then(value=>send({value}),error=>send({error:String(error.message||error)}));
+			};
+			const ioctl=async(n:number,request:number,bytes?:Uint8Array)=>{
+				const id=tty(n);
+				if(id===undefined)throw Error('ENOTTY');
+				const r=await hostCall(proc,{op:K.IOCTL,a:id,b:request,c:0,bytes});
+				if(r.value<0)throw Error('tty errno '+(-r.value));
+				return r.bytes;
+			};
+			const read=async(wait:boolean,max=65536)=>{
+				const id=tty(0);
+				if(id===undefined)return null;
+				if(!Number.isSafeInteger(max)||max<0)throw Error('EINVAL');
+				if(max===0)return [];
+				const r=await hostCall(proc,{op:K.READ,a:id,b:Math.min(65536,max),c:wait?0:1});
+				if(r.value===-6||r.value===-EINTR)return [];
+				if(r.value<0)throw Error('read errno '+(-r.value));
+				return r.value===0?null:Array.from(r.bytes!.slice(0,r.value));
+			};
+			const write=async(n:number,bytes:Uint8Array)=>{
+				const d=fd(n);
+				if(d?.id==null)throw Error('EBADF');
+				const r=await hostCall(proc,{op:K.WRITE,a:d.id,b:0,c:0,bytes});
+				if(r.value<0)throw Error('write errno '+(-r.value));
+				return r.value;
+			};
+			funcs['proc.readStdin']=run(m=>read(m['wait']===true,Number(m['max']??65536)));
+			funcs['vibe.pty.read']=run(m=>read(m['wait']!==false,Number(m['max']??65536)));
+			funcs['vibe.pty.write']=run(m=>write(Number(m['fd']??1),Uint8Array.from(m['data'] as number[])));
+			funcs['vibe.pty.ioctl']=run(async m=>Array.from(await ioctl(Number(m['fd']??0),Number(m['request']),m['bytes']?Uint8Array.from(m['bytes'] as number[]):undefined)??[]));
+			funcs['tty.isatty']=(m,send)=>send({value:tty(Number(m['fd']))!==undefined});
+			funcs['tty.getWinSize']=run(async m=>{
+				const b=await ioctl(Number(m['fd']??0),TIOCGWINSZ);
+				const v=new DataView(b!.buffer,b!.byteOffset,b!.byteLength);
+				return [v.getUint16(2,true),v.getUint16(0,true)];
+			});
+			let saved:Uint8Array|undefined;
+			funcs['tty.setRawMode']=run(async m=>{
+				if(m['raw']){
+					if(!saved)saved=(await ioctl(0,TCGETS))!.slice();
+					const b=saved.slice(),v=new DataView(b.buffer);
+					v.setUint32(0,v.getUint32(0,true)&~(0o1|0o2|0o10|0o40|0o100|0o200|0o400|0o2000),true);
+					v.setUint32(4,v.getUint32(4,true)&~1,true);
+					v.setUint32(8,(v.getUint32(8,true)&~(0o60|0o400))|0o60,true);
+					v.setUint32(12,v.getUint32(12,true)&~(0o1|0o2|0o10|0o100|0o100000),true);
+					b[23]=1;b[22]=0;
+					await ioctl(0,TCSETS,b);
+				}else if(saved){await ioctl(0,TCSETS,saved);saved=undefined;}
+				return true;
+			});
+			// Direct writes acknowledge only after the kernel accepts bytes.
+			funcs['proc.write']=run(m=>write(Number(m['fd']??1),Uint8Array.from(m['data'] as number[]??[])));
+			for(const [key,n] of [['console.log',1],['console.error',2]] as const)
+				funcs[key]=run(m=>write(n,encoder.encode((m['args'] as unknown[]??[]).map(String).join(' ')+'\n')));
+		}
+		return original(pid,funcs);
+	};
 };
 
 const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> => {
@@ -290,9 +376,82 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 	bridges.set(proc, bridge);
 	const end = (code: number): void => {
 		bridge.duskEnded = true;
+		clearProcessSignals(manager,bridge.duskPid || proc.pid);
+		bridge.releaseTransport?.();
 		bridges.delete(proc);
 		if (!bridge.nativeEnded) nativeKernel?.hostExit(proc, code & 0xff);
 	};
+
+	if (terminal?.id != null && init.foreground) {
+		const registry=manager as unknown as {resolveAlias(command:string,args:string[]):{cmd:string};streamingHostBinaries:Map<string,unknown>};
+		if(registry.streamingHostBinaries.has(registry.resolveAlias(command,args).cmd)){
+			const signals=new Set<(signal:number)=>void>();
+			bridge.streamSignals=signals;
+			const endpoint=(fd:number)=>{
+				const entry=fdOf(fd);
+				if(entry?.id==null)throw Error('EBADF');
+				return entry.id;
+			};
+			const tty={
+				isatty:(fd:number)=>fdOf(fd)?.kind===KIND_PTS,
+				async read(max=65536,wait=true):Promise<Uint8Array|null>{
+					if(!Number.isSafeInteger(max)||max<0)throw Error('EINVAL');
+					if(max===0)return new Uint8Array();
+					const r=await hostCall(proc,{op:K.READ,a:endpoint(0),b:Math.min(65536,max),c:wait?0:1});
+					if(r.value===-6||r.value===-EINTR)return new Uint8Array();
+					if(r.value<0)throw Error('read errno '+(-r.value));
+					return r.value===0?null:r.bytes!.slice(0,r.value);
+				},
+				async write(fd:number,bytes:Uint8Array):Promise<number>{
+					const r=await hostCall(proc,{op:K.WRITE,a:endpoint(fd),b:0,c:0,bytes});
+					if(r.value<0)throw Error('write errno '+(-r.value));
+					return r.value;
+				},
+				async ioctl(fd:number,request:number,bytes?:Uint8Array):Promise<Uint8Array>{
+					if(fdOf(fd)?.kind!==KIND_PTS)throw Error('ENOTTY');
+					const r=await hostCall(proc,{op:K.IOCTL,a:endpoint(fd),b:request,c:0,bytes});
+					if(r.value<0)throw Error('ioctl errno '+(-r.value));
+					return r.bytes??new Uint8Array();
+				},
+				onSignal(listener:(signal:number)=>void){signals.add(listener);return ()=>signals.delete(listener);},
+			};
+			// A lazy input stream and direct tty.read share fd 0. Consumers
+			// choose one; no hidden read-ahead or second line discipline.
+			const stdin=new ReadableStream<Uint8Array>({async pull(controller){
+				for(;;){
+					const bytes=await tty.read();
+					if(bytes===null){controller.close();return;}
+					if(bytes.length){controller.enqueue(bytes);return;}
+				}
+			}},{highWaterMark:0});
+			const sink=(fd:number)=>async(bytes:Uint8Array)=>{
+				for(let at=0;at<bytes.length;){
+					const n=await tty.write(fd,bytes.subarray(at));
+					if(n<=0)throw Error('short tty write');
+					at+=n;
+				}
+			};
+			try{
+				const child=await spawnWithPid(kernel,proc.pid,()=>manager.spawn(command,args,{cwd,env,_parentPid:proc.ppid,_vibeForeground:{tty,stdin,stdout:sink(1),stderr:sink(2)}} as never) as unknown as Promise<DuskHandle>);
+				bridge.duskPid=child.pid;
+				if(bridge.nativeEnded)child.kill();
+				if(child.pid!==proc.pid)throw Error('foreground Dusk PID mismatch');
+				end(kernel.jobs.exitCode(child.pid,await child.exit));
+			}finally{signals.clear();}
+			return;
+		}
+		installDirectTty(manager);
+		directTtys.set(proc.pid,{proc,init});
+		try {
+			const child=await spawnWithPid(kernel,proc.pid,()=>manager.spawn(command,args,{cwd,env,_parentPid:proc.ppid} as never) as unknown as Promise<DuskHandle>);
+			bridge.duskPid=child.pid;
+			if(bridge.nativeEnded)child.kill();
+			if(child.pid!==proc.pid)throw Error('foreground Dusk PID mismatch');
+			const code=kernel.jobs.exitCode(child.pid,await child.exit);
+			end(code);
+		} finally {directTtys.delete(proc.pid);}
+		return;
+	}
 
 	if (terminal?.id != null) {
 		const id = terminal.id;
@@ -310,18 +469,35 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		// the shell's output to the terminal, in order
 		let writes: Promise<unknown> = Promise.resolve();
 		let hungUp = false;
-		master.onMasterData((bytes) => {
-			// after a hangup nothing reads the terminal any more
-			if (hungUp) return;
+		const output = (bytes: Uint8Array): Promise<void> => {
+			if (hungUp) return Promise.resolve();
 			const copy = bytes.slice();
-			writes = writes.then(() => hostCall(proc, { op: K.WRITE, a: id, b: 0, c: 0, bytes: copy })).catch(() => undefined);
-		});
+			const written = writes.then(async () => {
+				for (let at = 0; at < copy.length;) {
+					const reply = await hostCall(proc, {op:K.WRITE,a:id,b:0,c:0,bytes:copy.subarray(at)});
+					if (reply.value === -EINTR) continue;
+					if (reply.value <= 0) throw Error('terminal write errno '+(-reply.value));
+					at += reply.value;
+				}
+			});
+			writes = written.catch(() => undefined);
+			return written;
+		};
+		const transport = new TerminalPtyPort({
+			write: bytes => master.masterWrite(bytes),
+			resize: dims => master.resize(dims.columns,dims.rows),
+			output,
+			error: error => log('terminal transport: '+errorText(error)),
+		}, {columns:size.cols,rows:size.rows,pixelWidth:size.pixelWidth,pixelHeight:size.pixelHeight});
+		bridge.transport = transport;
+		bridge.releaseTransport = registerTerminalPort(child.pid,transport);
+		master.onMasterData(bytes => { void output(bytes).catch(() => undefined); });
 		// what the terminal types, to the shell
 		void (async () => {
 			for (;;) {
 				const reply = await hostCall(proc, { op: K.READ, a: id, b: 65536, c: 0 });
 				if (reply.value > 0 && reply.bytes) {
-					master.masterWrite(reply.bytes.slice(0, reply.value));
+					transport.write(reply.bytes.slice(0, reply.value));
 					continue;
 				}
 				if (reply.value === -EINTR) continue;
@@ -329,6 +505,7 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 			}
 			// the terminal went away: the shell gets SIGHUP
 			hungUp = true;
+			bridge.releaseTransport?.();
 			if (!bridge.duskEnded) {
 				try {
 					kernel.jobs.deliver(child.pid, 'SIGHUP');
@@ -388,9 +565,19 @@ const kernelHost: VibeosNativeHost['kernelHost'] = {
 		const bridge = bridges.get(proc);
 		if (!bridge || !vibe || bridge.duskEnded) return;
 		const kernel = vibe;
+		if(dispatchProcessSignal(kernel.manager,bridge.duskPid || proc.pid,signal))return;
+		if(bridge.streamSignals){for(const listener of bridge.streamSignals){try{listener(signal);}catch(error){log(errorText(error));}}}
 		if (signal === SIGWINCH && bridge.pty && bridge.master) {
 			const master = bridge.master;
-			void winsize(proc, bridge.pty).then(({ cols, rows }) => master.resize(cols, rows));
+			void winsize(proc, bridge.pty).then(({cols,rows,pixelWidth,pixelHeight}) => {
+				if (bridge.transport) bridge.transport.resize({columns:cols,rows,pixelWidth,pixelHeight});
+				else master.resize(cols,rows);
+			});
+			return;
+		}
+		if(signal===SIGWINCH&&directTtys.has(proc.pid)&&bridge.duskPid){
+			const manager=kernel.manager as unknown as {_deliverSignalWithPayload(pid:number,signal:string,payload:unknown):void};
+			void winsize(proc,bridge.pty).then(({cols,rows})=>manager._deliverSignalWithPayload(bridge.duskPid,'SIGWINCH',{cols,rows}));
 			return;
 		}
 		const name = signalName(signal);
@@ -405,6 +592,12 @@ const kernelHost: VibeosNativeHost['kernelHost'] = {
 		const bridge = bridges.get(proc);
 		if (!bridge) return;
 		bridge.nativeEnded = true;
+		bridge.releaseTransport?.();
+		bridge.streamSignals?.clear();
+		if(vibe){
+			clearProcessSignals(vibe.manager,bridge.duskPid || proc.pid);
+			if(bridge.duskPid)cancelPythonProcess(vibe.manager,bridge.duskPid);
+		}
 		if (bridge.duskEnded || !bridge.duskPid || !vibe) return;
 		try {
 			vibe.jobs.deliver(bridge.duskPid, 'SIGKILL');
@@ -416,21 +609,6 @@ const kernelHost: VibeosNativeHost['kernelHost'] = {
 
 // ---- native programs as commands of the vibeOS kernel ----
 
-// the Dusk record of a streaming host binary that is starting: Dusk creates
-// it before it calls the binary, in pid order, so the oldest unclaimed
-// record of the name is this call's
-const claimed = new Set<number>();
-const claimRecord = (kernel: VibeKernel, name: string): DuskRecord | null => {
-	const processes = (kernel.manager as unknown as { processes: Map<number, DuskRecord> }).processes;
-	let found: DuskRecord | null = null;
-	for (const record of processes.values()) {
-		if (record.execPath !== name || claimed.has(record.pid)) continue;
-		if (!found || record.pid < found.pid) found = record;
-	}
-	if (found) claimed.add(found.pid);
-	return found;
-};
-
 const nativeEnv = (env: Record<string, string>, cwd: string): Record<string, string> => {
 	const out: Record<string, string> = {};
 	for (const [key, value] of Object.entries(env))
@@ -441,109 +619,83 @@ const nativeEnv = (env: Record<string, string>, cwd: string): Record<string, str
 
 const nativeCommand =
 	(kernel: VibeKernel, name: string) =>
-	({ args, cwd, env, stdout, stderr }: { args: string[]; cwd: string; env: Record<string, string>; stdout(chunk: Uint8Array): Promise<void>; stderr(chunk: Uint8Array): Promise<void> }) => {
-		const record = claimRecord(kernel, name);
-		// read now: the answer holds only while dsh's spawn of this command runs
-		const toTerminal = record ? kernel.jobs.startsToTerminal(record.ppid) : false;
-		let session: VibeosSessionApi | null = null;
-		let nativePid = 0;
-		let killed = false;
+	({ args, cwd, env, stdin, stdout, stderr, pid, callerPid, argv0 }: {
+		args: string[]; cwd: string; env: Record<string, string>; stdin: ReadableStream<Uint8Array>;
+		stdout(chunk: Uint8Array): Promise<void>; stderr(chunk: Uint8Array): Promise<void>;
+		pid?: number; callerPid?: number; argv0?: string;
+	}) => {
+		const abort = new AbortController();
 		const exit = (async (): Promise<number> => {
-			let started: VibeosSessionApi;
+			let child: import('./nativeSession').GuestStream | import('./nativeSession').GuestPty | undefined;
+			const reader = stdin.getReader();
+			let input: Promise<void> | undefined;
 			try {
-				started = await startNativeSession();
-				session = started;
-			} catch (error) {
-				await stderr(encoder.encode(name + ': the native session could not start: ' + errorText(error) + '\n'));
-				return 127;
-			}
-			if (killed) return 128 + SIGKILL;
-			const dir = under(cwd, NATIVE_HOME) || under(cwd, NATIVE_TMP) ? cwd : NATIVE_HOME;
-			let lines = Promise.resolve();
-			const write = (fd: number, line: string): void => {
-				const bytes = encoder.encode(line + '\n');
-				lines = lines.then(() => (fd === 2 ? stderr(bytes) : stdout(bytes))).catch(() => undefined);
-			};
-			// a shell on a native terminal (xfce4-terminal) with this command's
-			// output going to that terminal: the program gets a terminal of
-			// the terminal's size, as it would on Linux, so isatty () and
-			// TIOCGWINSZ answer (fastfetch's colors and logo width). Its bytes
-			// reach the shell's output as they are written. In a pipe, a
-			// redirect or $(...) its output is captured, and isatty () is 0.
-			const shell = record && toTerminal ? [...bridges.values()].find((b) => b.duskPid === record.ppid && b.pty && !b.nativeEnded) : undefined;
-			let tty: { rows: number; cols: number; onData: (bytes: Uint8Array) => void } | undefined;
-			if (shell) {
-				const size = await winsize(shell.proc, shell.pty);
-				tty = {
-					rows: size.rows,
-					cols: size.cols,
-					onData: (bytes) => {
-						const copy = bytes.slice();
-						lines = lines.then(() => stdout(copy)).catch(() => undefined);
-					},
-				};
-			}
-			// output captured by dsh (a pipe, a redirect, $(...)): stdout and
-			// stderr are pipes, so `fastfetch | cat` prints no colors
-			const pipe =
-				record && !toTerminal
-					? (fd: number, bytes: Uint8Array): void => {
-							const copy = bytes.slice();
-							lines = lines.then(() => (fd === 2 ? stderr(copy) : stdout(copy))).catch(() => undefined);
+				const session = await startNativeSession();
+				if (abort.signal.aborted) return 128 + SIGKILL;
+				const options = { executable: name, fixedPid: pid, callerPid, cwd, env: nativeEnv(env, cwd), signal: abort.signal };
+				const shell = callerPid && kernel.jobs.startsToTerminal(callerPid)
+					? [...bridges.values()].find(b => b.duskPid === callerPid && b.pty && !b.nativeEnded) : undefined;
+				if (shell) {
+					const size = await winsize(shell.proc, shell.pty);
+					let writable: (() => void) | undefined;
+					let ended = false;
+					child = await session.pty.spawn([argv0 ?? name, ...args], {...options, rows: size.rows, columns: size.cols, pixelWidth: 0, pixelHeight: 0}, {
+						onData: stdout, onExit: () => { ended = true; writable?.(); }, onEnd: () => { ended = true; writable?.(); }, onWritable: () => writable?.()
+					});
+					const tty = child;
+					input = (async () => {
+						for (;;) {
+							const chunk = await reader.read();
+							if (chunk.done) { await tty.write(Uint8Array.of(4)); return; }
+							let at = 0;
+							while (at < chunk.value.length && !abort.signal.aborted && !ended) {
+								const n = await tty.write(chunk.value.subarray(at)).catch(e => { if (e.errno === 6) return 0; throw e; });
+								if (n > 0) at += n;
+								else await new Promise<void>(r => { writable = r; });
+							}
 						}
-					: undefined;
-			let ended: (code: number) => void = () => undefined;
-			const done = new Promise<number>((resolve) => {
-				ended = resolve;
-			});
-			try {
-				nativePid = started.spawn([name, ...args], {
-					cwd: dir,
-					env: nativeEnv(env, dir),
-					onOutput: write,
-					pid: record?.pid ?? 0,
-					ppid: record?.ppid ?? 0,
-					nativeOnly: true,
-					tty,
-					pipe,
-				}).pid;
+					})();
+				} else {
+					const pipe = await session.spawnStream([argv0 ?? name, ...args], options);
+					child = pipe;
+					input = (async () => {
+						try {
+							for (;;) {
+								const chunk = await reader.read();
+								if (chunk.done) break;
+								let at = 0;
+								while (at < chunk.value.length) {
+									const n = await pipe.write(chunk.value.subarray(at)).catch(e => { if (e.errno === 6) return 0; throw e; });
+									if (n > 0) at += n;
+									else if (!await pipe.waitWritable()) return;
+								}
+							}
+						} finally { await pipe.closeInput(); }
+					})();
+				}
+				const job = child;
+				if (pid) kernel.jobs.setForeign(pid, signal => { const n = SIGNALS[signal]; if (n) void job.signal(n); });
+				void input.catch(() => {});
+				const killJob = () => { void job.signal(SIGKILL).catch(() => {}); };
+				abort.signal.addEventListener('abort', killJob, {once:true});
+				if (abort.signal.aborted) killJob();
+				const drain = async (read: () => Promise<Uint8Array | null>, sink: (b: Uint8Array) => Promise<void>) => {
+					for (;;) { const b = await read(); if (b === null) return; await sink(b); }
+				};
+				const drains = 'readError' in job ? [drain(() => job.read(), stdout), drain(() => job.readError(), stderr)] : [];
+				const [status] = await Promise.all([job.wait(), ...drains]);
+				return status & 127 ? 128 + (status & 127) : (status >>> 8) & 255;
 			} catch (error) {
+				if (abort.signal.aborted) return 128 + SIGKILL;
 				await stderr(encoder.encode(name + ': ' + errorText(error) + '\n'));
 				return 127;
-			}
-			running.set(nativePid, ended);
-			const stop = started.onExit((info) => {
-				if (info.pid !== nativePid) return;
-				ended(info.signal ? 128 + (info.signal & 0x7f) : info.code);
-			});
-			// Ctrl+C, kill and job control signals reach the native process
-			if (record) {
-				const target = started;
-				const pid = nativePid;
-				kernel.jobs.setForeign(record.pid, (signal) => {
-					const number = SIGNALS[signal];
-					if (number) target.kill(pid, number);
-				});
-			}
-			try {
-				return await done;
 			} finally {
-				stop();
-				running.delete(nativePid);
-				if (record) {
-					kernel.jobs.setForeign(record.pid, null);
-					claimed.delete(record.pid);
-				}
-				await lines;
+				if (pid) kernel.jobs.setForeign(pid, null);
+				void reader.cancel().catch(() => {});
+				await child?.close();
 			}
 		})();
-		return {
-			exit,
-			kill: () => {
-				killed = true;
-				if (session && nativePid) session.kill(nativePid, SIGKILL);
-			},
-		};
+		return { exit, kill: () => abort.abort() };
 	};
 
 // xfce-open and exo-open (XFCE's launcher of preferred applications, what
@@ -636,6 +788,29 @@ let commandsInstalled: Promise<void> | null = null;
 export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 	commandsInstalled ??= (async () => {
 		vibe = kernel;
+		setForegroundLauncher((callerPid, command, args, options, onStart) => {
+			const port = terminalPort(callerPid), session = runningNativeSession();
+			if (!port || !session || !kernel.manager.getProcessRecord(callerPid)) return undefined;
+			const name = command.split('/').pop() || command;
+			const native = nativeCommands.has(name) && (command === name || command === '/bin/'+name || command === '/usr/bin/'+name);
+			const kind = native ? 'native' : session.programKind(command);
+			if (!kind) return undefined;
+			// Streaming host binaries receive the same foreground fd transport.
+			// Non-streaming callbacks have no live I/O contract.
+			if (kind === 'host') {
+				const manager = kernel.manager as unknown as {
+					resolveAlias(command:string,args:string[]):{cmd:string};
+					hostBinaries:Map<string,unknown>;streamingHostBinaries:Map<string,unknown>;
+				};
+				const target=manager.resolveAlias(command,[]).cmd;
+				if (manager.hostBinaries.has(target) && !manager.streamingHostBinaries.has(target)) return undefined;
+			}
+			const cwd=options.cwd ?? KERNEL_HOME;
+			return port.run(session.pty.spawn.bind(session.pty), [command,...args], {
+				executable:native?name:command, callerPid, cwd,
+				env:kind==='native'?nativeEnv(options.env??{},cwd):options.env,
+			}, job=>onStart(job.pid,job.signal.bind(job)));
+		});
 		let table: Record<string, { alias?: string }>;
 		try {
 			const response = await fetch(assetUrl(nativeSessionBase + 'programs.json'), { cache: 'no-cache' });
@@ -646,6 +821,32 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			return;
 		}
 		const manager = kernel.manager;
+		extendGuestIpc(manager,(pid,funcs)=>{
+			const reply=(send:Parameters<IpcFunc>[1],task:()=>Promise<unknown>)=>{void task().then(value=>send({value}),e=>send({error:errorText(e)}));};
+			const procPath=(m:Record<string,unknown>)=>{
+				const path=String(m['path']);
+				if(!/^\/(proc|sys)(\/|$)/.test(path)||path.split('/').includes('..'))throw Error('EINVAL: proc path');
+				return path;
+			};
+			funcs['vibe.proc.available']=(m,send)=>reply(send,async()=>{
+				const session=await startNativeSession();
+				return session.procAvailable(procPath(m),m['field']==null?null:String(m['field']),pid);
+			});
+			funcs['vibe.proc.read']=(m,send)=>reply(send,async()=>{
+				const session=await startNativeSession();
+				const op=String(m['op']??'read');
+				if(!['read','stat','list','readlink'].includes(op))throw Error('EINVAL: proc operation');
+				const result=await session.readProc(op,procPath(m),pid);
+				return ArrayBuffer.isView(result)?Array.from(result as Uint8Array):result;
+			});
+			funcs['vibe.proc.kill']=(m,send)=>reply(send,async()=>{
+				const session=await startNativeSession();
+				const target=Number(m['pid']),sig=Number(m['signal']);
+				if(!Number.isSafeInteger(target)||target<=0||!Number.isInteger(sig)||sig<0||sig>64)throw Error('EINVAL: kill');
+				return session.killAcknowledged(target,sig);
+			});
+			funcs['vibe.proc.setpriority']=(_m,send)=>send({error:'ENOSYS: setpriority'});
+		});
 		for (const name of Object.keys(table)) {
 			if (notCommands.has(name) || !/^[a-z0-9][a-z0-9._+-]*$/i.test(name)) continue;
 			manager.registerStreamingHostBinary(name, nativeCommand(kernel, name));
@@ -702,6 +903,8 @@ export const installNativeHost = (): void => {
 	if (installed) return;
 	installed = true;
 	const host: VibeosNativeHost = {
+		blockSnapshot,
+		bindBlockLease:(pid,device)=>{const release=bindBlockLease(pid,device);return async()=>{await files?.drain?.();release();};},
 		attachSession: async (options) => {
 			const kernel = await getKernel();
 			vibe = kernel;
@@ -729,10 +932,11 @@ export const installNativeHost = (): void => {
 			nativeKernel = kernel;
 		},
 		processes: () =>
-			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime, runtime: p.runtime })) : [],
+			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime, runtime: p.runtime, state:vibe!.jobs.state(p.pid) })) : [],
 		signal: (pid, signal) => {
 			if (!vibe || !vibe.processes().some((p) => p.pid === pid)) return false;
 			if (signal === 0) return true;
+			if(dispatchProcessSignal(vibe.manager,pid,signal))return true;
 			const name = signalName(signal);
 			if (!name) return false;
 			try {

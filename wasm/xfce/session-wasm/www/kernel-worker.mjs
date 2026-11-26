@@ -90,6 +90,7 @@ export function createKernelWorkerRuntime(send, config) {
 			...config.system,
 			display: ()=>rpc.sync('display'),
 			hostProcesses: config.host ? ()=>rpc.sync('hostProcesses') : null,
+			blockSnapshot:()=>rpc.sync('blockSnapshot'),
 			hostSignal: config.host ? (pid,sig)=>rpc.sync('hostSignal',[pid,sig]) : null
 		},
 		shellApi: ()=>config.shell ? shell : null
@@ -140,6 +141,12 @@ export function createKernelWorkerRuntime(send, config) {
 			startCli:(init,port)=>rpc.call('cliStart',[init,port],[port],null)
 		}),
 		waitForExit:pid=>kernel.waitForExit(pid),
+		openForeground:(...args)=>kernel.openForeground(...args),
+		pageRead:(...args)=>kernel.pageRead(...args),
+		pageWrite:(...args)=>kernel.pageWrite(...args),
+		pageIoctl:(...args)=>kernel.pageIoctl(...args),
+		pageClose:(...args)=>kernel.pageClose(...args),
+		pageWaitWritable:(...args)=>kernel.pageWaitWritable(...args),
 		async spawnCapture(spec,port) {
 			const abort=new AbortController();
 			port.onmessage=()=>abort.abort();
@@ -156,6 +163,7 @@ export function createKernelWorkerRuntime(send, config) {
 		},
 		kill: (pid,sig)=>kernel.kill(pid,sig),
 		procRead: (op,path,caller=0)=>kernel.procfs.readPage(op,path,caller),
+		procAvailable:(path,field,caller=0)=>kernel.procfs.procAvailable(path,field,caller),
 		addPageProcess: proc=>kernel.procfs.pageProcesses.push(proc),
 		registerPageProcess: spec=>kernel.registerPageProcess(spec,{onSignal:signal=>emit('page-process-signal',{pid:spec.fixedPid,signal})}),
 		unregisterPageProcess: (pid,code,signal)=>kernel.unregisterPageProcess(pid,code,signal),

@@ -39,7 +39,7 @@ const PROC_ROOT = FIXED + 1;
 const SYS_ROOT = FIXED + 2;
 
 // the entries of /proc/PID, by index (0 is the directory)
-const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd'];
+const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd', 'mounts'];
 
 // statvfs () flags (Linux's ST_RDONLY, ST_NOSUID)
 const ST_RDONLY = 1, ST_NOSUID = 2;
@@ -107,13 +107,16 @@ export class ProcFs {
 	//    commands) that have no process here;
 	//  pageProcesses: [{ pid, name, argv, runtime }] parts of the system that run on
 	//    the page itself, not as programs (the window manager)
-	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [] } = {}) {
+	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null } = {}) {
 		this.kernel = kernel;
 		this.bootTime = bootTime;
 		this.uname = uname;
 		this.display = display;
 		this.hostProcesses = hostProcesses;
 		this.pageProcesses = pageProcesses;
+		this.blockSnapshot = blockSnapshot || (()=>({sys:{},mounts:"",partitions:"major minor  #blocks  name\n\n"}));
+		this.blockNodes=new Map();
+		this.nextBlockIno=FIXED+0x100000;
 		this.handles = new Map();
 		this.nextHandle = HANDLES;
 		this.fixed = new Map();
@@ -216,6 +219,8 @@ export class ProcFs {
 		// no swap: the header and no device, as Linux prints it
 		file(PROC_ROOT, 'swaps', ()=>'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n');
 		file(PROC_ROOT, 'mounts', ()=>this.mountsText());
+		file(PROC_ROOT,'partitions',()=>this.blockSnapshot()?.partitions||'major minor  #blocks  name\n\n');
+		this.blockRoot=dir(SYS_ROOT,'block');
 		const sys = {
 			class: dir(SYS_ROOT, 'class'),
 			devices: dir(SYS_ROOT, 'devices')
@@ -298,11 +303,12 @@ export class ProcFs {
 		const shared = fs && typeof fs.mounts === 'function' ? fs.mounts() : [];
 		const lines = ['rootfs / rootfs rw 0 0'];
 		shared.forEach(([path], i)=>{
+			if(path==='/dev')return;
 			lines.push(i === 0 ? `vkfs ${path} vkfs rw,nosuid,nodev,relatime 0 0` : `tmpfs ${path} tmpfs rw,nosuid,nodev 0 0`);
 		});
 		lines.push('proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0', 'sysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0',
 			'devpts /dev/pts devpts rw,nosuid,noexec,relatime,mode=620 0 0');
-		return lines.join('\n') + '\n';
+		return lines.join('\n') + '\n' + (this.blockSnapshot()?.mounts||'');
 	}
 
 	// statvfs () of the mount whose root is INO: null to leave the answer
@@ -402,7 +408,7 @@ export class ProcFs {
 				out.set(h.pid, {
 					pid: h.pid, ppid: h.ppid || 0, pgid: h.pgid || h.pid, sid: h.pgid || h.pid,
 					name: exe.slice(exe.lastIndexOf('/') + 1) || 'host', argv: h.argv && h.argv.length ? h.argv : [exe],
-					exe, runtime: h.runtime, start: h.startTime || this.bootTime, tty: -1
+					exe, runtime: h.runtime, state:h.state, start: h.startTime || this.bootTime, tty: -1
 				});
 			}
 		}
@@ -430,7 +436,7 @@ export class ProcFs {
 		const uid = 1000;
 		switch(entry) {
 		case 'stat': {
-			const state = info.pid === caller ? 'R' : 'S';
+			const state = info.proc?.stopped || info.state==='T' ? 'T' : info.pid === caller ? 'R' : 'S';
 			// tty_nr: /dev/pts/N is major 136, minor N
 			const tty = info.tty >= 0 ? (136 << 8) | (info.tty & 0xff) | ((info.tty >> 8) << 20) : 0;
 			const ticks = Math.max(0, Math.round((info.start - this.bootTime) / 10));
@@ -454,8 +460,10 @@ export class ProcFs {
 			const m = this.memoryOf(info.proc);
 			const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
 			const mem = info.proc ? `VmSize:\t${kb(m.vsize)}\nVmRSS:\t${kb(m.rss)}\n` : '';
-			return `Name:\t${info.name.slice(0, 15)}\nState:\t${info.pid === caller ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\n${mem}Threads:\t1\n${['js','wasm'].includes(info.runtime) ? 'VibeosRuntime:\t'+info.runtime+'\n' : ''}`;
+			return `Name:\t${info.name.slice(0, 15)}\nState:\t${info.proc?.stopped || info.state==='T' ? 'T (stopped)' : info.pid === caller ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\n${mem}Threads:\t1\n${['js','wasm'].includes(info.runtime) ? 'VibeosRuntime:\t'+info.runtime+'\n' : ''}`;
 		}
+		case 'mounts':
+			return this.mountsText();
 		case 'loginuid':
 			return `${uid}`;
 		default:
@@ -481,7 +489,47 @@ export class ProcFs {
 
 	// { ino, kind: 'dir' | 'file' | 'link', text (caller) => string,
 	//   link (caller) => string, entries (caller) => [[name, ino]] }
+	refreshBlockNodes() {
+		const tree=this.blockSnapshot()?.sys||{};
+		for(const [path,ino] of [...this.blockNodes])if(!Object.hasOwn(tree,path)){this.blockNodes.delete(path);this.fixed.delete(ino);}
+		this.fixed.get(this.blockRoot).entries.clear();
+		for(const path of Object.keys(tree).filter(p=>p.startsWith('/sys/block/')).sort((a,b)=>a.split('/').length-b.split('/').length)){
+			const parentPath=path.slice(0,path.lastIndexOf('/'));
+			const parent=parentPath==='/sys/block'?this.blockRoot:this.blockNodes.get(parentPath);
+			if(parent==null||!this.fixed.get(parent)?.entries)continue;
+			let ino=this.blockNodes.get(path);
+			if(ino==null){ino=this.nextBlockIno++;this.blockNodes.set(path,ino);}
+			const name=path.slice(path.lastIndexOf('/')+1), value=tree[path];
+			this.fixed.set(ino,{ino,parent,name,kind:value===null?'dir':'file',entries:value===null?new Map():null,text:()=>String(this.blockSnapshot()?.sys?.[path]??'')});
+			this.fixed.get(parent).entries.set(name,ino);
+		}
+	}
+
+	procAvailable(path,field,caller=0) {
+		try { this.readPage('stat',path,caller); } catch { return false; }
+		if(field==null||field==='')return true;
+		if(path.startsWith('/proc/self/'))path='/proc/'+caller+path.slice('/proc/self'.length);
+		if(path==='/proc/uptime')return field==='uptime'||field==='1';
+		if(path==='/proc/meminfo'||path==='/proc/loadavg')return false;
+		if(path==='/proc/stat')return field==='btime';
+		const identity=/^\/proc\/(\d+)\/(cmdline|exe|comm|mounts)$/.exec(path);
+		if(identity)return true;
+		const match=/^\/proc\/(\d+)\/(stat|status)$/.exec(path);
+		if(match){
+			const info=this.processes().get(Number(match[1]));
+			if(!info)return false;
+			if(field==='State'||field==='state'||field==='3')return !!info.proc?.stopped||info.state==='T';
+			if(match[2]==='status')return ['Name','Tgid','Pid','PPid','Uid','Gid','VibeosRuntime'].includes(field) && (field!=='VibeosRuntime'||['js','wasm'].includes(info.runtime));
+			const names=['pid','comm','ppid','pgrp','session','starttime','1','2','4','5','6','22'];
+			if(names.includes(String(field)))return true;
+			return ['utime','14'].includes(String(field))&&!!info.proc?.cpu;
+		}
+		// Scalar identity and actual registry data, not invented counters.
+		return /^\/proc\/(?:partitions|mounts|version|swaps)$/.test(path)||path.startsWith('/sys/block/');
+	}
+
 	node(ino, caller) {
+		if(ino===this.blockRoot || ino>=FIXED+0x100000&&ino<PIDS)this.refreshBlockNodes();
 		const fixed = this.fixed.get(ino);
 		if(fixed) {
 			return {

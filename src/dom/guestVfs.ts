@@ -2,6 +2,7 @@
 // umask and synthetic /proc, /dev and /sys nodes, layered in place over
 // Dusk's mount table. This is a JavaScript emulation for browser workers.
 // There is no Linux VFS, no real uid switching and no device drivers.
+import { blockInfo, blockSnapshot, blockPath, blockRdev, openBlock, type BlockLease } from './nativeBlock';
 import type { FSBackend, ProcessManager } from '@nightnetwork/dusk';
 import {
 	fsError,
@@ -26,13 +27,25 @@ export type IpcFunc = (message: Record<string, unknown>, send: (reply: IpcReply)
 export type IpcTable = Record<string, IpcFunc>;
 export type ProcessState = 'R' | 'S' | 'T';
 
+export interface GuestStatFs {
+	type: string;
+	totalBytes: number | null;
+	freeBytes: number | null;
+	availableBytes: number | null;
+	usedBytes?: number;
+	filesystemId: string;
+	maxNameLength?: number;
+	capacityScope?: 'origin' | 'mount' | 'shared-kernel';
+}
 export interface GuestVfs {
+	statfs(path: string, caller?: FSCaller): Promise<GuestStatFs>;
 	stat(path: string, caller?: FSCaller): Promise<GuestStat>;
 	lstat(path: string, caller?: FSCaller): Promise<GuestStat>;
 	chmod(path: string, mode: number, caller?: FSCaller): Promise<void>;
 	chown(path: string, uid: number, gid: number, caller?: FSCaller, follow?: boolean): Promise<void>;
 	utimes(path: string, atimeMs: number, mtimeMs: number, caller?: FSCaller): Promise<void>;
 	symlink(target: string, path: string, caller?: FSCaller): Promise<void>;
+	renameNoReplace(from: string, to: string, caller?: FSCaller): Promise<void>;
 	readlink(path: string, caller?: FSCaller): Promise<string>;
 	realpath(path: string, caller?: FSCaller): Promise<string>;
 	access(path: string, mode: number, caller?: FSCaller): Promise<void>;
@@ -48,6 +61,7 @@ const DEFAULT_UMASK = 0o022;
 const O_ACCMODE = 3;
 const O_CREAT = 64;
 const O_EXCL = 128;
+const O_NOFOLLOW = 0o400000;
 const O_TRUNC = 512;
 const O_APPEND = 1024;
 
@@ -70,6 +84,8 @@ interface VirtualHandle {
 	path: string;
 	bytes: Uint8Array;
 	device?: string;
+	block?: BlockLease;
+	flags?: number;
 	closed: boolean;
 }
 
@@ -134,12 +150,12 @@ const sysTree = (): Record<string, string | null> => {
 		'/sys/kernel/vibeos_runtime': 'browser-worker\n',
 		'/sys/power': null,
 	};
-	return tree;
+	return {...tree,...blockSnapshot().sys};
 };
 
 export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, persistent: GuestFsBackend): GuestVfs => {
-	const base = { ...layout };
-	const meta = new Map<string, Meta>();
+	const base = { ...layout } as FSBackend & {renameNoReplace(from:string,to:string,caller?:FSCaller):Promise<void>};
+	const meta = new Map<string, Meta>([['/etc/mtab',{target:'/proc/self/mounts',mode:0o777,uid:0,gid:0}]]);
 	const umasks = new Map<number, number>();
 	const handles = new Map<number, VirtualHandle>();
 	let nextHandle = 0x40000000;
@@ -351,6 +367,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 					'\nflags\t\t:\n\n';
 			return text;
 		},
+		partitions: () => blockSnapshot().partitions,
 		filesystems: () => 'nodev\tproc\nnodev\tsysfs\nnodev\tdevtmpfs\nnodev\ttmpfs\nnodev\topfs\n',
 		loadavg: () => {
 			const pids = manager.activePids();
@@ -381,7 +398,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				'dusk-bin /bin dusk-bin ro 0 0',
 				'opfs ' + HOME + ' opfs rw 0 0',
 				'opfs ' + PROJECT + ' opfs rw 0 0',
-			].join('\n') + '\n',
+			].join('\n') + '\n' + blockSnapshot().mounts,
 		stat: () =>
 			'btime ' +
 			Math.floor(bootTime / 1000) +
@@ -466,6 +483,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		return manager.getProcessRecord(pid) ? { pid, rest: match[2] ?? '' } : null;
 	};
 	const procRead = (path: string, caller?: FSCaller): string => {
+		if(/^\/proc\/(?:self|\d+)\/mounts$/.test(path))return procTop().mounts();
 		const top = procTop()[path.slice('/proc/'.length)];
 		if (top) return top();
 		if (procSys[path]) return procSys[path]();
@@ -476,6 +494,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		throw fsError('ENOENT', 'open', path);
 	};
 	const procStat = (path: string, caller?: FSCaller): GuestStat => {
+		if(/^\/proc\/(?:self|\d+)\/mounts$/.test(path))return synthetic(path,S_IFREG,0o444);
 		if (procDirs.has(path)) return synthetic(path, S_IFDIR, 0o555);
 		if (path === '/proc/self' && callerPid(caller) > 0)
 			return synthetic(path, S_IFLNK, 0o777, String(callerPid(caller)).length);
@@ -509,6 +528,8 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	};
 	const devStat = (path: string): GuestStat => {
 		if (path === '/dev') return synthetic(path, S_IFDIR, 0o755);
+		const info=blockInfo(path);
+		if(info)return synthetic(path,0o060000,info.readOnly?0o440:0o660,0,blockRdev(info));
 		const name = deviceOf(path);
 		if (!name) throw fsError('ENOENT', 'stat', path);
 		return synthetic(
@@ -599,6 +620,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				return synthetic(path, raw.isDirectory ? S_IFDIR : S_IFREG, 0o755, raw.size);
 			}
 			default: {
+				if(path==='/etc/mtab')return synthetic(path,S_IFLNK,0o777,17);
 				let raw;
 				try {
 					raw = await base.stat(path, caller);
@@ -661,6 +683,22 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 
 	const vfs: GuestVfs = {
 		processState: () => 'S',
+		statfs: async (path, caller) => {
+			const target=resolve(path,true,caller,'statfs');
+			await statAt(target,caller,'statfs');
+			const area=areaOf(target);
+			const id=area==='persistent'?'opfs':area==='memory'?'tmpfs':area==='home'?'rootfs':area;
+			const unknown={type:id,filesystemId:id,totalBytes:null,freeBytes:null,availableBytes:null,maxNameLength:255};
+			if(area==='persistent'){
+				const estimate=await navigator.storage.estimate();
+				if(typeof estimate.quota!=='number'||typeof estimate.usage!=='number')return unknown;
+				const total=estimate.quota,free=Math.max(0,total-estimate.usage);
+				return {...unknown,totalBytes:total,freeBytes:free,availableBytes:free,usedBytes:estimate.usage,capacityScope:'origin'};
+			}
+			if(area==='proc'||area==='sys'||area==='dev')return {...unknown,totalBytes:0,freeBytes:0,availableBytes:0,usedBytes:0,capacityScope:'mount'};
+			// Dusk's ephemeral memory backend has no defined volume capacity.
+			return unknown;
+		},
 		stat: async (path, caller) => statAt(resolve(path, true, caller, 'stat'), caller, 'stat'),
 		lstat: async (path, caller) => statAt(resolveEntry(path, caller, 'lstat'), caller, 'lstat'),
 		chmod: async (path, mode, caller) => {
@@ -711,8 +749,22 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				return persistent.symlink(target, backendPath(link));
 			}
 			if (!(await existsAt(parentOf(link), caller))) throw fsError('ENOENT', 'symlink', link);
-			await base.writeFile(link, target, caller);
+			const opened = await base.openHandle(link, O_CREAT | O_EXCL | 1, caller);
+			await base.closeHandle(opened.handle, caller);
 			meta.set(link, { target, mode: 0o777, uid: GUEST_UID, gid: GUEST_GID });
+		},
+		renameNoReplace: async (from, to, caller) => {
+			const source = resolveEntry(from, caller, 'rename');
+			const destination = resolveEntry(to, caller, 'rename');
+			for (const path of [source, destination]) {
+				const area = areaOf(path);
+				if (area !== 'persistent' && area !== 'memory') readOnly(path, 'rename');
+				demandParent(path, caller, 'rename');
+			}
+			demandSticky(source, caller, 'rename');
+			if (!base.renameNoReplace) throw fsError('ENOSYS','rename',source);
+			await base.renameNoReplace(source, destination, caller);
+			if (areaOf(source) === 'memory') moveMemory(source, destination);
 		},
 		readlink: async (path, caller) => {
 			const link = resolveEntry(path, caller, 'readlink');
@@ -848,10 +900,11 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				return sysList(target);
 			case 'dev':
 				if (target !== '/dev') throw fsError(deviceOf(target) ? 'ENOTDIR' : 'ENOENT', 'scandir', target);
-				return Object.keys(devices).sort();
+				return [...Object.keys(devices),...blockSnapshot().devices.map(d=>d.name)].sort();
 			default: {
 				demand(target, 4, caller, 'scandir', true);
 				const names = await base.readdir(target, caller);
+				if(target==='/etc')return [...new Set([...names,'mtab'])].sort();
 				if (target !== '/') return names;
 				return [...new Set([...names, 'bin', 'dev', 'home', 'proc', 'project', 'sys', 'tmp'])].sort();
 			}
@@ -916,11 +969,22 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	};
 	layout.openHandle = async (path, flags, caller) => {
 		const exclusive = (flags & (O_CREAT | O_EXCL)) === (O_CREAT | O_EXCL);
-		const target = exclusive ? resolveEntry(path, caller, 'open') : resolve(path, true, caller, 'open');
+		const target = exclusive || flags & O_NOFOLLOW ? resolveEntry(path, caller, 'open') : resolve(path, true, caller, 'open');
+		if(!exclusive && flags & O_NOFOLLOW && (await statAt(target,caller,'open')).isSymlink)throw fsError('ELOOP','open',target);
 		const writing = (flags & O_ACCMODE) !== 0 || (flags & (O_CREAT | O_TRUNC | O_APPEND)) !== 0;
 		const area = areaOf(target);
+		if (exclusive && area !== 'persistent' && area !== 'memory') {
+			if (await existsAt(target,caller)) throw fsError('EEXIST','open',target);
+			readOnly(target,'open');
+		}
 		if (area === 'proc' || area === 'sys' || area === 'dev') {
 			if (target !== '/dev' && area === 'dev') {
+				if(blockPath(target)){
+					if(flags&O_TRUNC)throw fsError('EINVAL','open',target);
+					const block=openBlock(target,flags,callerPid(caller));
+					const handle=nextHandle++;handles.set(handle,{path:target,bytes:new Uint8Array(0),block,flags,closed:false});
+					return {handle,size:block.device.info.size,appendOnly:false};
+				}
 				const name = deviceOf(target);
 				if (!name) throw fsError(flags & O_CREAT ? 'EACCES' : 'ENOENT', 'open', target);
 				const handle = nextHandle++;
@@ -955,6 +1019,12 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	layout.readHandle = async (handle, length, position, caller) => {
 		const record = virtual(handle);
 		if (!record) return base.readHandle(handle, length, position, caller);
+		if(record.block){
+			if((record.flags!&3)===1)throw fsError('EBADF','read',record.path);
+			if(!Number.isSafeInteger(position)||position<0)throw fsError('EINVAL','read',record.path);
+			const bytes=position>=record.block.device.info.size?new Uint8Array(0):await record.block.device.read(position,Math.max(0,Math.min(length,record.block.device.info.size-position)));
+			return {bytes,bytesRead:bytes.length};
+		}
 		const source = record.device ? devices[record.device].read() : record.bytes;
 		const start = record.device ? 0 : Math.max(0, Math.min(position, source.length));
 		const bytes = source.slice(start, Math.min(source.length, start + length));
@@ -963,6 +1033,11 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	layout.writeHandle = async (handle, data, position, caller) => {
 		const record = virtual(handle);
 		if (!record) return base.writeHandle(handle, data, position, caller);
+		if(record.block){
+			if(!(record.flags!&3))throw fsError('EBADF','write',record.path);
+			if(position<0||position+data.length>record.block.device.info.size)throw fsError('ENOSPC','write',record.path);
+			await record.block.device.write(position,data);return {bytesWritten:data.length};
+		}
 		if (!record.device) throw fsError('EBADF', 'write', record.path);
 		if (devices[record.device].write === 'ENOSPC') throw fsError('ENOSPC', 'write', record.path);
 		return { bytesWritten: data.length };
@@ -971,12 +1046,13 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		const record = handles.get(handle);
 		if (!record) return base.closeHandle(handle, caller);
 		handles.delete(handle);
+		if(record.block)await record.block.release();
 	};
 	layout.fstatHandle = async (handle, caller) => {
 		const record = virtual(handle);
 		if (!record) return base.fstatHandle(handle, caller);
 		const current = await statAt(record.path, caller, 'fstat');
-		return { ...current, size: record.device ? 0 : record.bytes.length };
+		return { ...current, size: record.device||record.block ? 0 : record.bytes.length };
 	};
 	layout.ftruncateHandle = async (handle, length, caller) => {
 		const record = virtual(handle);
@@ -984,7 +1060,9 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		if (!record.device) throw fsError('EINVAL', 'ftruncate', record.path);
 	};
 	layout.fsyncHandle = async (handle, caller) => {
-		if (!virtual(handle)) return base.fsyncHandle(handle, caller);
+		const record=virtual(handle);
+		if (!record) return base.fsyncHandle(handle, caller);
+		if(record.block)await record.block.device.flush();
 	};
 
 	// Guest IPC: bind the caller PID to every path operation. Dusk's own
@@ -1055,6 +1133,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 						})
 					);
 				}),
+			'vibe.fs.statfs': (m,send)=>reply(send,()=>vfs.statfs(String(m['path']),caller)),
 			'vibe.umask': (m, send) =>
 				send({
 					value: vfs.umask(

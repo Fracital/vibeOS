@@ -1,3 +1,4 @@
+import { dispatchProcessSignal } from './processSignalDisposition';
 // Signal dispositions and shell job control for Dusk guest processes.
 // Workers cannot be paused or preempted by the browser, so this is an
 // emulation: a stopped process has its kernel IPC calls held until SIGCONT,
@@ -263,6 +264,7 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 			pendingWhileStopped.set(record.pid, pending);
 			return;
 		}
+		if (dispatchProcessSignal(manager,record.pid,SIGNALS[signal])) return;
 		if (isShell(record)) {
 			// Interactive shells ignore SIGTERM, like bash.
 			if (interactive.has(record.pid) && signal === 'SIGTERM') return;
@@ -820,6 +822,7 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 		const own = funcs['proc.readStdin'];
 		if (own)
 			funcs['proc.readStdin'] = (message, send) => {
+				if(message['max']===0)return send({value:[]});
 				if (!ttyOwner.has(pid)) return own(message, send);
 				const read = (): void => send({ value: ttyChunk(pid) });
 				if (!stopped.has(pid)) return read();

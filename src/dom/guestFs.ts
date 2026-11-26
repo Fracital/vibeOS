@@ -62,6 +62,7 @@ export interface GuestFsBackend extends FSBackend {
 	readlink(path: string, caller?: FSCaller): Promise<string>;
 	// Atomic O_APPEND write: read and rewrite happen under one exclusive lock.
 	appendFileBytes(path: string, data: Uint8Array): Promise<void>;
+	renameNoReplace(from: string, to: string): Promise<void>;
 	chmod(path: string, mode: number): Promise<void>;
 	chown(path: string, uid: number, gid: number): Promise<void>;
 	utimes(path: string, atimeMs: number, mtimeMs: number): Promise<void>;
@@ -80,6 +81,7 @@ export const testRootName = '.vibeos-fs-tests';
 const reserved = new Set([metaName, generationName, legacyName, '.TFS_STORE', testRootName]);
 const O_CREAT = 64;
 const O_EXCL = 128;
+const O_NOFOLLOW = 0o400000;
 const O_TRUNC = 512;
 const O_APPEND = 1024;
 const errnos: Record<string, [number, string]> = {
@@ -550,6 +552,81 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		return record;
 	};
 
+	const rename = async (from: string, to: string, noReplace: boolean) => {
+		const source = normalizePath(from);
+		const destination = normalizePath(to);
+		await exclusive(async () => {
+			const entry = await need(source, 'rename');
+			if (source === '/' || destination === '/') throw fsError('EBUSY', 'rename', source);
+			guard(source, 'rename');
+			guard(destination, 'rename');
+			if (source === destination) {
+				if (noReplace) throw fsError('EEXIST', 'rename', destination);
+				return;
+			}
+			if (entry.kind === 'directory' && within(destination, source))
+				throw fsError('EINVAL', 'rename', source);
+			const existing = await lookup(destination);
+			if (existing) {
+				if (noReplace) throw fsError('EEXIST', 'rename', destination);
+				if (entry.kind === 'directory' && existing.kind !== 'directory')
+					throw fsError('ENOTDIR', 'rename', destination);
+				if (entry.kind !== 'directory' && existing.kind === 'directory')
+					throw fsError('EISDIR', 'rename', destination);
+				if (existing.kind === 'directory' && !(await isEmpty(existing.handle)))
+					throw fsError('ENOTEMPTY', 'rename', destination);
+			}
+			const targetParent = noReplace ? await directoryAt(parentOf(destination), 'rename') : (await ensureParents(destination, 'rename')).directory;
+			// the copy below has a new lastModified; a rename keeps the file's
+			// times (GLib saves through a temporary file renamed over the old one)
+			let kept: GuestStat | null = null;
+			let placed = 0;
+			const sourceParent = await directoryAt(parentOf(source), 'rename');
+			if (entry.kind === 'file') {
+				// Replacing an existing file overwrites its contents atomically
+				// before the source name disappears.
+				const data = await (await entry.handle.getFile()).arrayBuffer();
+				kept = await statOf(source, entry);
+				if (existing?.kind === 'file' && quota !== null)
+					usedBytes -= (await existing.handle.getFile()).size;
+				await writeAtomic(targetParent, baseOf(destination), data, destination);
+				placed = (await (await targetParent.getFileHandle(baseOf(destination))).getFile()).lastModified;
+				await sourceParent.removeEntry(baseOf(source)).catch((error: unknown) => {
+					throw translate(error, 'rename', source);
+				});
+			} else {
+				if (existing) await targetParent.removeEntry(baseOf(destination), { recursive: true });
+				await copyTree(
+					entry.handle,
+					await targetParent.getDirectoryHandle(baseOf(destination), { create: true })
+				);
+				await sourceParent.removeEntry(baseOf(source), { recursive: true }).catch((error: unknown) => {
+					throw translate(error, 'rename', source);
+				});
+			}
+			dropInodes(destination);
+			if (existing) unlinkHandles(destination);
+			moveHandles(source, destination);
+			for (const [key, inode] of [...inodes]) {
+				if (!within(key, source)) continue;
+				inodes.delete(key);
+				inodes.set(destination + key.slice(source.length), { ...inode, ctimeMs: Date.now() });
+			}
+			if (kept)
+				inodes.set(destination, {
+					...inodes.get(destination),
+					atimeMs: kept.atimeMs,
+					mtimeMs: kept.mtimeMs,
+					ctimeMs: Date.now(),
+					stamp: placed,
+				});
+			touchDirectory(parentOf(source));
+			touchDirectory(parentOf(destination));
+			await publish();
+		});
+		emit({ type: 'rename', path: destination, previousPath: source });
+	};
+
 	const backend: GuestFsBackend = {
 		readFile: async (path) => {
 			const target = normalizePath(path);
@@ -680,76 +757,8 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 			const target = normalizePath(path);
 			return shared(async () => statOf(target, await need(target, 'lstat')));
 		},
-		rename: async (from, to) => {
-			const source = normalizePath(from);
-			const destination = normalizePath(to);
-			await exclusive(async () => {
-				const entry = await need(source, 'rename');
-				if (source === '/' || destination === '/') throw fsError('EBUSY', 'rename', source);
-				guard(source, 'rename');
-				guard(destination, 'rename');
-				if (source === destination) return;
-				if (entry.kind === 'directory' && within(destination, source))
-					throw fsError('EINVAL', 'rename', source);
-				const existing = await lookup(destination);
-				if (existing) {
-					if (entry.kind === 'directory' && existing.kind !== 'directory')
-						throw fsError('ENOTDIR', 'rename', destination);
-					if (entry.kind !== 'directory' && existing.kind === 'directory')
-						throw fsError('EISDIR', 'rename', destination);
-					if (existing.kind === 'directory' && !(await isEmpty(existing.handle)))
-						throw fsError('ENOTEMPTY', 'rename', destination);
-				}
-				const { directory: targetParent } = await ensureParents(destination, 'rename');
-				// the copy below has a new lastModified; a rename keeps the file's
-				// times (GLib saves through a temporary file renamed over the old one)
-				let kept: GuestStat | null = null;
-				let placed = 0;
-				const sourceParent = await directoryAt(parentOf(source), 'rename');
-				if (entry.kind === 'file') {
-					// Replacing an existing file overwrites its contents atomically
-					// before the source name disappears.
-					const data = await (await entry.handle.getFile()).arrayBuffer();
-					kept = await statOf(source, entry);
-					if (existing?.kind === 'file' && quota !== null)
-						usedBytes -= (await existing.handle.getFile()).size;
-					await writeAtomic(targetParent, baseOf(destination), data, destination);
-					placed = (await (await targetParent.getFileHandle(baseOf(destination))).getFile()).lastModified;
-					await sourceParent.removeEntry(baseOf(source)).catch((error: unknown) => {
-						throw translate(error, 'rename', source);
-					});
-				} else {
-					if (existing) await targetParent.removeEntry(baseOf(destination), { recursive: true });
-					await copyTree(
-						entry.handle,
-						await targetParent.getDirectoryHandle(baseOf(destination), { create: true })
-					);
-					await sourceParent.removeEntry(baseOf(source), { recursive: true }).catch((error: unknown) => {
-						throw translate(error, 'rename', source);
-					});
-				}
-				dropInodes(destination);
-				if (existing) unlinkHandles(destination);
-				moveHandles(source, destination);
-				for (const [key, inode] of [...inodes]) {
-					if (!within(key, source)) continue;
-					inodes.delete(key);
-					inodes.set(destination + key.slice(source.length), { ...inode, ctimeMs: Date.now() });
-				}
-				if (kept)
-					inodes.set(destination, {
-						...inodes.get(destination),
-						atimeMs: kept.atimeMs,
-						mtimeMs: kept.mtimeMs,
-						ctimeMs: Date.now(),
-						stamp: placed,
-					});
-				touchDirectory(parentOf(source));
-				touchDirectory(parentOf(destination));
-				await publish();
-			});
-			emit({ type: 'rename', path: destination, previousPath: source });
-		},
+		rename: (from,to) => rename(from,to,false),
+		renameNoReplace: (from,to) => rename(from,to,true),
 		subscribe: (listener) => {
 			listeners.add(listener);
 			return () => {
@@ -845,6 +854,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 			return exclusive(async () => {
 				const entry = await lookup(target);
 				if (entry && flags & O_EXCL && flags & O_CREAT) throw fsError('EEXIST', 'open', target);
+				if (entry && flags & O_NOFOLLOW && isLink(target, entry)) throw fsError('ELOOP', 'open', target);
 				if (!entry && !(flags & O_CREAT)) throw fsError('ENOENT', 'open', target);
 				if (entry?.kind === 'directory') throw fsError('EISDIR', 'open', target);
 				let contents: Uint8Array = new Uint8Array(0);

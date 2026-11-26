@@ -47,7 +47,7 @@
 // Everything sent to a process goes into its inbox ring (frames below),
 // because a worker that sleeps in main () never runs its own event loop.
 // The page itself can hold endpoints as pid 0 (openpt (), pipe ()).
-import { E, SIG, KIND, Pipe, Pty } from './kernel-tty.mjs';
+import { E, SIG, KIND, Pipe, Pty, IOC, POLL, encodeTermios, decodeTermios } from './kernel-tty.mjs';
 import { KernelFs, OP as FS } from './kernel-fs.mjs';
 import { ProcFs } from './kernel-proc.mjs';
 
@@ -66,7 +66,7 @@ const SIGKILL = 9;
 const K = {
 	READ: 1, WRITE: 2, IOCTL: 3, OPENPT: 4, OPENPTS: 5, PIPE: 6, SETSID: 7, SETPGID: 8, GETPGID: 9,
 	GETSID: 10, VFORK: 11, EXEC: 12, CLOSE: 13, VEXIT: 14, KILL: 15, SIGDISP: 16, OPENTTY: 17, FS: 18,
-	UNAME: 19, PICK_WINDOW: 20
+	UNAME: 19, PICK_WINDOW: 20, PROC_AVAILABLE: 21
 };
 const O_NOCTTY = 0o400;
 const O_NONBLOCK = 0o4000;
@@ -273,6 +273,9 @@ export class ProcKernel {
 		return ()=>this.listeners.delete(cb);
 	}
 
+	procAvailable(path,field,caller=0) {return this.procfs.procAvailable(path,field,caller);}
+	readProc(op,path,caller=0) {return this.procfs.readPage(op,path,caller);}
+
 	newPid() {
 		return this.allocPid ? this.allocPid() : this.nextPid++;
 	}
@@ -284,6 +287,7 @@ export class ProcKernel {
 			queue: [],
 			retry: 0,
 			exited: false,
+			stopRequested:false, stopped:false, stoppedCalls:[], stoppedReplies:[],
 			signaled: 0,
 			dbus: new Map(),
 			dbusDirect: new Set(),
@@ -347,7 +351,7 @@ export class ProcKernel {
 	// fixedPid: the pid a new process gets (a pid the host kernel gave a
 	// process of its own that this one becomes, so both kernels name it
 	// alike); hostPpid: the parent it reports, a process of the host kernel.
-	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null, onOutput = null, fixedPid = 0, hostPpid = 0 }) {
+	spawn({ path, argv, envp, cwd = null, ppid = 0, detached = false, stdoutFd = -1, stderrFd = -1, fds = [], sigign = [], pid = 0, program: programName = null, onOutput = null, fixedPid = 0, hostPpid = 0, foreground = false, jobGroup = false }) {
 		const found = this.programFor(programName, path, envp);
 		if(!found) {
 			this.event('spawn-failed', { name: programName || path, ppid });
@@ -365,18 +369,20 @@ export class ProcKernel {
 		catch(error) { this.log('kernel: FAIL CLI route '+error.message);return -E.EIO; }
 		const runtime = cli ? 'js' : program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm');
 		const parent = ppid ? this.procs.get(ppid) : this.page;
+		if(!parent || parent.exited)return -E.ESRCH;
 		let proc;
 		if(pid) {
 			// a vfork () child becomes the program
 			proc = this.procs.get(pid);
 			Object.assign(proc, { name, detached, stdoutFd, stderrFd, placeholder: false });
 		} else {
-			pid = fixedPid && !this.procs.has(fixedPid) ? fixedPid : this.newPid();
+			if(fixedPid && this.procs.has(fixedPid))return -10;
+			pid = fixedPid || this.newPid();
 			proc = this.newProc({
 				pid, ppid, name, detached, stdoutFd, stderrFd,
-				pgid: ppid ? parent.pgid : pid,
-				sid: ppid ? parent.sid : pid,
-				ctty: ppid ? parent.ctty : null,
+				pgid: ppid && !jobGroup ? parent.pgid : pid,
+				sid: ppid && !jobGroup ? parent.sid : pid,
+				ctty: ppid && !jobGroup ? parent.ctty : null,
 				onOutput,
 				hostPpid
 			});
@@ -417,6 +423,10 @@ export class ProcKernel {
 			if(!wanted.has(id))this.release(proc, id);
 		});
 		wanted.forEach((id)=>this.hold(proc, id));
+		if(foreground) {
+			const slave=this.endpoints.get(initFds.find(d=>d.fd===0)?.id);
+			if(slave?.kind===KIND.PTS)this.acquireCtty(proc,slave.obj);
+		}
 
 		const env = {};
 		(envp || []).forEach((e)=>{
@@ -446,11 +456,12 @@ export class ProcKernel {
 			cwd: cwd || env.HOME || '/',
 			// proc: the /proc and /sys mounts (kernel-proc.mjs), apart from
 			// MOUNTS so a runtime built before them keeps Emscripten's /proc
-			kfs: { mounts: this.fs.mounts(), proc: this.procfs.mounts(), gen: this.fs.genBuffer, slots: this.fs.slotBuffer ?? null },
+			kfs: { mounts: this.fs.mounts().filter(([path])=>path!=='/dev'), devices: this.fs.mounts().find(([path])=>path==='/dev') ?? null, proc: this.procfs.mounts(), gen: this.fs.genBuffer, slots: this.fs.slotBuffer ?? null },
 			rootfs: this.rootfs,
 			fds: initFds,
 			sigign: sigign.filter((s)=>s > 0),
-			pthreadUrl: this.pthreadUrl
+			pthreadUrl: this.pthreadUrl,
+			foreground
 		};
 		if(cli)return this.spawnCli(proc,init);
 		if(program.host)return this.spawnHost(proc, init, commandPath);
@@ -905,6 +916,11 @@ export class ProcKernel {
 
 	reply(proc, token, value, bytes) {
 		if(!token)return;
+		if(proc.stopRequested&&!proc.exited){
+			proc.stopped=true;
+			proc.stoppedReplies.push([token,value,bytes]);
+			return;
+		}
 		this.frame(proc, FRAME_REPLY, token, value, bytes);
 	}
 
@@ -915,6 +931,26 @@ export class ProcKernel {
 		if(proc == null || proc.exited || proc.page)return -E.ESRCH;
 		this.event('signal', { pid: proc.pid, signal: sig });
 		if(sig === 0)return 0;
+		const stopSignal=sig===19||([20,21,22].includes(sig)&&proc.disp[sig]===0);
+		if(stopSignal){
+			// Browser Workers have no preemptive suspend. Gate actual kernel
+			// calls/replies; expose T only after a syscall boundary is reached.
+			if(proc.pageManaged||proc.placeholder)return -E.ENOSYS;
+			proc.stopRequested=true;
+			if(proc.host){
+				this.frame(proc,FRAME_SIGNAL,sig,0);
+				proc.stopped=true;
+			}
+			return 0;
+		}
+		if(sig===SIG.CONT){
+			proc.stopRequested=false;proc.stopped=false;
+			const replies=proc.stoppedReplies.splice(0),calls=proc.stoppedCalls.splice(0);
+			for(const [token,value,bytes] of replies)this.reply(proc,token,value,bytes);
+			if(proc.host)this.frame(proc,FRAME_SIGNAL,sig,0);
+			for(const msg of calls)this.kcall(proc,msg);
+			if(proc.host)return 0;
+		}
 		if(proc.pageManaged) {
 			if(sig === SIGKILL || terminate.has(sig) || core.has(sig))this.reap(proc,0,sig);
 			else proc.pageCallbacks?.onSignal?.(sig);
@@ -930,6 +966,9 @@ export class ProcKernel {
 		if(disp === 2) {
 			proc.signaled = sig;
 			this.frame(proc, FRAME_SIGNAL, sig, 0);
+			if(proc.host&&(sig===SIG.INT||sig===SIG.QUIT||sig===SIG.TSTP||sig===SIG.WINCH)){
+				for(const ep of this.endpoints.values())for(const r of [...ep.readers])if(r.proc===proc)this.cancel(proc,r.token);
+			}
 			return 0;
 		}
 		if(disp === 1)return 0;
@@ -1059,6 +1098,7 @@ export class ProcKernel {
 					replies.push([w.proc, w.token, w.done > 0 ? w.done : res.value]);
 					continue;
 				}
+				if(res.value===0&&w.done<w.bytes.length)break;
 				w.done += res.value;
 				if(w.done < w.bytes.length)continue;
 				ep.writers.shift();
@@ -1074,6 +1114,23 @@ export class ProcKernel {
 		replies.forEach(([p, token, value, bytes])=>this.reply(p, token, value, bytes));
 		// the page reads its endpoints as soon as there is data
 		obj.endpoints().forEach((ep)=>{
+			const pending=ep.pageRead;
+			if(pending && ep.holders.has(0)) {
+				const r=obj.read(ep,pending.max,true);
+				if(r.value!==-E.EAGAIN) {
+					ep.pageRead=null;
+					if(r.value>0) {
+						pending.resolve(r.bytes);
+						queueMicrotask(()=>this.changed(obj));
+					} else if(r.value===0||r.value===-E.EIO)pending.resolve(null);
+					else pending.reject(Object.assign(Error('read errno '+(-r.value)),{errno:-r.value}));
+				}
+			}
+			if(ep.pageWritable && (obj.mask(ep)&(POLL.OUT|POLL.HUP|POLL.ERR))) {
+				const resolve=ep.pageWritable;
+				ep.pageWritable=null;
+				resolve(!!(obj.mask(ep)&POLL.OUT));
+			}
 			const cb = this.pageEndpoints.get(ep.id);
 			if(cb && cb.onData && ep.holders.has(0)) {
 				let drained=false;
@@ -1141,6 +1198,70 @@ export class ProcKernel {
 		if(pty.fg && pty.fg !== pty.session)this.killpg(pty.fg, SIG.HUP);
 	}
 
+	// Page-owned foreground jobs use the same endpoints as native dup2.
+	// No callback drain here: the consumer pulls one bounded chunk at a time.
+	openForeground(spec, options, merged=false) {
+		const held=[],fds=[];
+		let input,output,stderr,pty;
+		try {
+			if(merged) {
+				const stdin=this.openPipe(),out=this.openPipe();
+				input=stdin.w;output=out.r;
+				held.push(stdin.r,stdin.w,out.r,out.w);
+				fds.push({fd:0,id:stdin.r,flags:0},{fd:1,id:out.w,flags:1});
+				if(merged==='split'){
+					const err=this.openPipe();
+					stderr=err.r;held.push(err.r,err.w);
+					fds.push({fd:2,id:err.w,flags:1});
+				}else fds.push({fd:2,id:out.w,flags:1});
+			} else {
+				pty=this.openpt();
+				input=output=pty.m.id;
+				held.push(input);
+				const slave=this.openSlave(this.page,pty,2|O_NOCTTY);
+				if(slave<0)throw Object.assign(Error('open slave'),{errno:-slave});
+				held.push(slave);
+				if(options.termios)pty.setTermios(decodeTermios(encodeTermios(options.termios)));
+				const dims=[options.rows,options.columns,options.pixelWidth,options.pixelHeight];
+				if(dims.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('invalid tty dimensions');
+				pty.winsize={rows:dims[0],cols:dims[1],xpixel:dims[2],ypixel:dims[3]};
+				for(const fd of [0,1,2])fds.push({fd,id:slave,flags:2});
+			}
+			const owner=spec.callerPid||0;
+			const ppid=this.procs.has(owner)&&!this.procs.get(owner).exited?owner:0;
+			const pid=this.spawn({...spec,ppid,hostPpid:ppid?0:owner,jobGroup:true,foreground:!merged,fds});
+			if(pid<0)throw Object.assign(Error('spawn errno '+(-pid)),{errno:-pid});
+			for(const id of held)if(id!==input&&id!==output&&id!==stderr)this.pageClose(id);
+			return {pid,input,output,stderr};
+		} catch(error) {
+			for(const id of held)this.pageClose(id);
+			throw error;
+		}
+	}
+
+	// Single pending pull per reader. A wait is awakened by a real kernel
+	// change, including EOF, rather than a page polling timer.
+	pageRead(id,max=65536) {
+		const ep=this.endpoints.get(id);
+		if(!ep?.holders.has(0))return Promise.resolve(null);
+		if(!Number.isSafeInteger(max)||max<0)return Promise.reject(Object.assign(Error('EINVAL'),{errno:E.EINVAL}));
+		if(max===0)return Promise.resolve(new Uint8Array());
+		max=Math.min(65536,max);
+		if(ep.pageRead)throw Error('concurrent page read');
+		const r=ep.obj.read(ep,max,true);
+		if(r.value>0){this.changed(ep.obj);return Promise.resolve(r.bytes);}
+		if(r.value===0||r.value===-E.EIO)return Promise.resolve(null);
+		if(r.value!==-E.EAGAIN)return Promise.reject(Object.assign(Error('read errno '+(-r.value)),{errno:-r.value}));
+		return new Promise((resolve,reject)=>{ep.pageRead={max,resolve,reject};});
+	}
+	pageWaitWritable(id) {
+		const ep=this.endpoints.get(id);
+		if(!ep?.holders.has(0))return Promise.resolve(false);
+		if(ep.obj.mask(ep)&POLL.OUT)return Promise.resolve(true);
+		if(ep.pageWritable)throw Error('concurrent writable wait');
+		return new Promise(resolve=>{ep.pageWritable=resolve;});
+	}
+
 	// the page as a terminal emulator: a pty whose master the page holds.
 	// onData (bytes), onEnd () when the slave side is gone
 	openpt({ onData, onEnd, onState } = {}) {
@@ -1173,7 +1294,7 @@ export class ProcKernel {
 
 	pageIoctl(id, req, arg = 0, bytes = null) {
 		const ep = this.endpoints.get(id);
-		if(ep == null)return { value: -E.EBADF };
+		if(ep == null || !ep.holders.has(0))return { value: -E.EBADF };
 		const res = ep.obj.ioctl(ep, this.page, req, arg, bytes);
 		this.changed(ep.obj);
 		return res;
@@ -1181,6 +1302,10 @@ export class ProcKernel {
 
 	pageClose(id) {
 		this.pageEndpoints.delete(id);
+		const ep=this.endpoints.get(id);
+		ep?.pageRead?.resolve(null);
+		ep?.pageWritable?.(false);
+		if(ep){ep.pageRead=null;ep.pageWritable=null;}
 		this.release(this.page, id);
 	}
 
@@ -1195,6 +1320,12 @@ export class ProcKernel {
 	}
 
 	kcall(proc, msg) {
+		if(proc.exited)return;
+		if(proc.stopRequested && msg.op!=='cancel'){
+			proc.stopped=true;
+			proc.stoppedCalls.push(msg);
+			return;
+		}
 		if(msg.op === 'cancel') {
 			this.cancel(proc, msg.token);
 			return;
@@ -1209,6 +1340,8 @@ export class ProcKernel {
 		case K.READ: {
 			const ep = endpoint();
 			if(ep == null)return reply(-E.EBADF);
+			if(!Number.isSafeInteger(msg.b)||msg.b<0)return reply(-E.EINVAL);
+			if(msg.b===0)return reply(0,new Uint8Array());
 			const res = ep.obj.read(ep, msg.b, !!msg.c);
 			if(res == null) {
 				ep.readers.push({ proc, token: msg.token, max: msg.b });
@@ -1378,6 +1511,13 @@ export class ProcKernel {
 				if(requests.delete(msg.token))reply(value);
 			});
 			return;
+		}
+		case K.PROC_AVAILABLE: {
+			try {
+				const [path,field]=new TextDecoder().decode(msg.bytes).split('\0');
+				if(!path.startsWith('/proc/')&&!path.startsWith('/sys/'))return reply(-E.EINVAL);
+				return reply(this.procfs.procAvailable(path,field||null,who.pid)?1:0);
+			}catch{return reply(-E.EINVAL);}
 		}
 		case K.UNAME: {
 			// struct utsname, field by field (vibeos-uname.c)
@@ -1801,6 +1941,7 @@ export class ProcKernel {
 		proc.pickRequests?.forEach(abort=>abort.abort());
 		proc.pickRequests?.clear();
 		proc.exited = true;
+		proc.stoppedCalls.length=0;proc.stoppedReplies.length=0;
 		proc.status = signal ? signal & 0xff : (code & 0xff) << 8;
 		this.event('exit', { pid: proc.pid, name: proc.name, code, signal });
 		if(proc.pageManaged) {
@@ -1879,4 +2020,83 @@ export class ProcKernel {
 		(this.exitWaiters.get(proc.pid) || []).forEach((resolve)=>resolve(proc.status));
 		this.exitWaiters.delete(proc.pid);
 	}
+}
+
+// The only output in flight is one pull, acknowledged by awaiting onData.
+// pause can retain at most that one chunk; the kernel queue stays bounded.
+export async function foregroundPty(kernel,spec,options,handlers) {
+	const {pid,input,output}=await kernel.openForeground(spec,options,false);
+	let closed=false,enabled=true,resume=null,waitingWritable=false;
+	const wait=()=>kernel.waitForExit(pid);
+	const ioctl=async(req,bytes=null)=>{
+		const r=await kernel.pageIoctl(input,req,0,bytes);
+		if(r.value<0)throw Object.assign(Error('ioctl errno '+(-r.value)),{errno:-r.value});
+		return r.bytes;
+	};
+	const checked=async value=>{
+		const n=await value;
+		if(n<0)throw Object.assign(Error('tty errno '+(-n)),{errno:-n});
+		return n;
+	};
+	const tcgetattr=async()=>decodeTermios(await ioctl(IOC.TCGETS));
+	const close=async()=>{
+		if(closed)return;
+		closed=true;resume?.();await kernel.pageClose(input);
+	};
+	const job={
+		pid,wait,close,tcgetattr,
+		async tcsetattr(t,when='now') {
+			await ioctl(when==='flush'?IOC.TCSETSF:when==='drain'?IOC.TCSETSW:IOC.TCSETS,encodeTermios(t));
+		},
+		async getWinsize() {
+			const b=await ioctl(IOC.TIOCGWINSZ),v=new DataView(b.buffer,b.byteOffset,b.byteLength);
+			return {rows:v.getUint16(0,true),columns:v.getUint16(2,true),pixelWidth:v.getUint16(4,true),pixelHeight:v.getUint16(6,true)};
+		},
+		async resize(rows,columns,pixelWidth,pixelHeight) {
+			const dims=[rows,columns,pixelWidth,pixelHeight];
+			if(dims.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('invalid tty dimensions');
+			await ioctl(IOC.TIOCSWINSZ,new Uint8Array(Uint16Array.from(dims).buffer));
+		},
+		async getEraseChar(){return (await tcgetattr()).cc[2];},
+		async setReadEnabled(value){enabled=!!value;if(enabled)resume?.();},
+		async signal(sig){await checked(kernel.killAcknowledged?kernel.killAcknowledged(-pid,sig):kernel.kill(-pid,sig));},
+		async write(bytes) {
+			const n=await kernel.pageWrite(input,bytes);
+			if((n===-E.EAGAIN||n>=0&&n<bytes.length)&&!waitingWritable){
+				waitingWritable=true;
+				void Promise.resolve(kernel.pageWaitWritable(input)).then(ready=>{waitingWritable=false;if(ready&&!closed)handlers.onWritable?.();});
+			}
+			return checked(n);
+		}
+	};
+	void wait().then(status=>handlers.onExit?.(status));
+	void (async()=>{
+		try {
+			for(;;) {
+				if(!enabled&&!closed)await new Promise(resolve=>{resume=resolve;});
+				if(closed)break;
+				const bytes=await kernel.pageRead(output);
+				if(bytes===null)break;
+				if(!enabled&&!closed)await new Promise(resolve=>{resume=resolve;});
+				if(closed)break;
+				await handlers.onData?.(bytes);
+			}
+		} finally {await close();handlers.onEnd?.();}
+	})().catch(error=>kernel.log?.('kernel: foreground output '+error.message));
+	return job;
+}
+
+export async function mergedPipe(kernel,spec,signal,split=false) {
+	if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+	const {pid,input,output,stderr}=await kernel.openForeground(spec,{},split?'split':true);
+	const checked=async result=>{const n=await result;if(n<0)throw Object.assign(Error('pipe errno '+(-n)),{errno:-n});return n;};
+	const sendSignal=sig=>checked(kernel.killAcknowledged?kernel.killAcknowledged(-pid,sig):kernel.kill(-pid,sig));
+	const closeInput=()=>kernel.pageClose(input),closeOutput=()=>kernel.pageClose(output);
+	const close=async()=>{await closeInput();await closeOutput();if(stderr!==undefined)await kernel.pageClose(stderr);};
+	const abort=()=>{void sendSignal(9).catch(()=>undefined).finally(close);};
+	signal?.addEventListener('abort',abort,{once:true});
+	if(signal?.aborted)abort();
+	const wait=()=>kernel.waitForExit(pid);
+	void wait().finally(()=>signal?.removeEventListener('abort',abort));
+	return {pid,waitWritable:()=>Promise.resolve(kernel.pageWaitWritable(input)),read:max=>kernel.pageRead(output,max),...(split?{readError:max=>kernel.pageRead(stderr,max)}:{}),write:bytes=>checked(kernel.pageWrite(input,bytes)),closeInput,closeOutput,close,wait,signal:sendSignal};
 }

@@ -104,7 +104,7 @@ check_disk
 # vibeos-proc.c); exit is added by relink.py and proc_link
 # write and writev wake the threads waiting in poll () (vibeos-proc-write.c);
 # emscripten_futex_wait measures the CPU time of the process (vibeos-cpu.c)
-wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait)
+wraps=(_exit _Exit quick_exit setpriority fsync fdatasync fallocate posix_fallocate ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait)
 kfd_js="$kernel/proc/vibeos-kfd.js"
 passwd_sources=(getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent getgrent_a getgrouplist)
 passwd_objs=()

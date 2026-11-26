@@ -37,9 +37,9 @@
 // ?bus=page runs the WASM bus on this page instead of in its own Worker
 // (the fallback when that Worker cannot start).
 import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.mjs';
-import { ProcKernel, rootProgramResolver, mergeNativeAppTree } from './proc-kernel.mjs';
+import { ProcKernel, rootProgramResolver, mergeNativeAppTree, foregroundPty, mergedPipe } from './proc-kernel.mjs';
 import { startKernelWorker } from './kernel-page.mjs';
-import { KernelFs } from './kernel-fs.mjs';
+import { KernelFs, rootImagePage } from './kernel-fs.mjs';
 
 const { record } = window.vibeosBroadway;
 const query = new URLSearchParams(location.search);
@@ -177,6 +177,10 @@ async function loadRootfs() {
 	if(data.byteLength !== index.size)throw new Error(`rootfs.data has ${data.byteLength} bytes, the index ${index.size}`);
 	const buffer = new SharedArrayBuffer(data.byteLength);
 	new Uint8Array(buffer).set(new Uint8Array(data));
+	// mtab follows the caller's live procfs, including mounted images.
+	index.files=index.files.filter(([path])=>path!=='/etc/mtab');
+	index.links=index.links.filter(([path])=>path!=='/etc/mtab');
+	index.links.push(['/etc/mtab','/proc/self/mounts']);
 	const byPath = new Map(index.files.map((f)=>[f[0], f]));
 	return { buffer, index, byPath };
 }
@@ -331,6 +335,36 @@ async function spawnCapture(argv,{cwd=home,env={},signal}={}) {
 	if(programs[found.name]?.display && !noSettingsSync.has(found.name) && all.GTK_MODULES==null)all.GTK_MODULES=settingsSyncModule;
 	return kernel.spawnCapture({path:found.path,program:found.name,argv:found.prefix?[...found.prefix,...argv.slice(1).map(String)]:argv.map(String),envp:envList(all),cwd},signal);
 }
+
+function foregroundSpec(argv,{executable,cwd=home,env={},callerPid=0,fixedPid=0}={}) {
+	if(!kernel || !Array.isArray(argv)||!argv.length)throw Error('invalid argv or session');
+	const all={...sessionEnv,...env};
+	const found=executable&&programs[executable]?{path:'/usr/bin/'+executable,name:executable}:findProgram(String(executable??argv[0]),all,cwd);
+	if(!found)throw Object.assign(Error('no program '+(executable??argv[0])),{errno:44,code:'ENOENT'});
+	return {path:found.path,program:found.name,argv:found.prefix?[...found.prefix,...argv.slice(1).map(String)]:argv.map(String),envp:envList(all),cwd,callerPid,fixedPid};
+}
+const pty={spawn:(argv,options,handlers)=>foregroundPty(kernel,foregroundSpec(argv,options),options,handlers)};
+const spawnMerged=(argv,options={})=>mergedPipe(kernel,foregroundSpec(argv,options),options.signal);
+async function spawnStream(argv,options={}) {
+	const spec=foregroundSpec(argv,options);
+	if(programs[spec.program]?.host)throw Object.assign(Error('native program required'),{code:'ENOEXEC',errno:45});
+	let release;
+	if(options.leasedDevice){
+		if(!nativeHost?.bindBlockLease)throw Object.assign(Error('block lease provider unavailable'),{code:'ENOSYS',errno:52});
+		spec.fixedPid ||= kernel.newPid();
+		release=await nativeHost.bindBlockLease(spec.fixedPid,options.leasedDevice);
+	}
+	try {
+		const child=await mergedPipe(kernel,spec,options.signal,true);
+		if(release){
+			const wait=child.wait;
+			const ended=wait().then(async status=>{await release();return status;});
+			child.wait=()=>ended;
+		}
+		return child;
+	}catch(error){await release?.();throw error;}
+}
+
 
 const O_WRONLY = 1, O_RDWR = 2, O_NOCTTY = 0o400, OPOST = 0o1;
 
@@ -566,6 +600,7 @@ function systemFacts() {
 	return {
 		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
+		blockSnapshot:()=>nativeHost?.blockSnapshot?.(),
 		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,
 		hostSignal: nativeHost && typeof nativeHost.signal === 'function' ? (pid, sig)=>nativeHost.signal(pid, sig) : null
 	};
@@ -607,6 +642,15 @@ async function main() {
 		files = new KernelFs({ log, db: dbName, home });
 		await files.start({ skel: skel() });
 	}
+	// A page caller sees the same packed root image as a native process.
+	// Keep the host server's identity/lifetime unchanged; the facade is local.
+	const backing=files;
+	const page=rootImagePage(rootfs,backing.page.bind(backing),home);
+	files=new Proxy(backing,{get(target,key){
+		if(key==='page')return page;
+		const value=Reflect.get(target,key,target);
+		return typeof value==='function'?value.bind(target):value;
+	}});
 	// the home directory is written to IndexedDB 150 ms after a change;
 	// leaving the page writes what is still pending
 	window.addEventListener('pagehide', ()=>{
@@ -732,6 +776,12 @@ const api = {
 	ready,
 	spawn,
 	spawnCapture,
+	pty,
+	spawnMerged,
+	spawnStream,
+	procAvailable:(path,field,caller=0)=>kernel.procAvailable(path,field,caller),
+	readProc:(op,path,caller=0)=>kernel.readProc(op,path,caller),
+	killAcknowledged:(pid,sig)=>Promise.resolve(kernel.killAcknowledged?kernel.killAcknowledged(pid,sig):kernel.kill(pid,sig)),
 	run,
 	processes,
 	registerPageProcess: (spec,callbacks)=>Promise.resolve(kernel.registerPageProcess(spec,callbacks)),

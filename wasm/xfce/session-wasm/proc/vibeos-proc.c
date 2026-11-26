@@ -653,6 +653,26 @@ vibeos_k_call (int op, pid_t as, int a, int b, int c, const void *in, int in_len
 	return reply_wait (slot, interruptible, out, out_cap, out_len);
 }
 
+int
+vibeos_proc_available(const char *path, const char *field)
+{
+	size_t a,b;
+	char buf[4096];
+	if(!path)return -EINVAL;
+	if(!field)field="";
+	a=strlen(path)+1;b=strlen(field)+1;
+	if(a>sizeof buf||b>sizeof buf-a)return -EINVAL;
+	memcpy(buf,path,a);memcpy(buf+a,field,b);
+	return vibeos_k_call(VIBEOS_K_PROC_AVAILABLE,0,0,0,0,buf,(int)(a+b),NULL,0,NULL,0);
+}
+
+int __wrap_setpriority(int which,id_t who,int priority)
+{
+	(void)which;(void)who;(void)priority;
+	errno=ENOSYS;
+	return -1;
+}
+
 void
 vibeos_k_post (int op, pid_t as, int a, int b, int c)
 {

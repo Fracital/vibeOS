@@ -31,11 +31,24 @@ export const startKernelFs = async ({ module, wasm = null, state = null, persist
 	opfs.postMessage({ port: channel.port2, persistTrap, lateNotify }, [channel.port2]);
 	const waiting = new Map();
 	let next = 1;
+	let failure = null;
+	let rejectReady;
+	const fail = (error) => {
+		if (failure) return;
+		failure = error instanceof Error ? error : new Error(String(error));
+		rejectReady?.(failure);
+		for (const task of waiting.values()) task.reject(failure);
+		waiting.clear();
+		// A dead C worker may have held the OPFS Web Lock. End both.
+		kfs.terminate();
+		opfs.terminate();
+	};
 	const ready = new Promise((resolve, reject) => {
+		rejectReady = reject;
 		kfs.onmessage = ({ data }) => {
 			if ('ready' in data) {
 				if (data.ready) resolve();
-				else reject(new Error(data.error));
+				else fail(new Error(data.error));
 				return;
 			}
 			const task = waiting.get(data.id);
@@ -45,18 +58,25 @@ export const startKernelFs = async ({ module, wasm = null, state = null, persist
 			else task.resolve(data.result);
 		};
 	});
+	for (const worker of [kfs, opfs]) {
+		worker.onerror = (event) => {
+			event.preventDefault?.();
+			fail(new Error(worker === kfs ? 'C fs worker: ' + event.message : 'OPFS worker: ' + event.message));
+		};
+		worker.onmessageerror = () => fail(new Error('C fs worker message could not be decoded'));
+	}
 	kfs.postMessage({ init: { port: channel.port1, module, wasm, state, persistTrap, lateNotify } }, [channel.port1]);
 	await ready;
 	return {
 		call: (name, ...args) =>
 			new Promise((resolve, reject) => {
+				if (failure) return reject(failure);
 				const id = next++;
-				waiting.set(id, { resolve, reject });
-				kfs.postMessage({ id, call: name, args });
+				waiting.set(id, { resolve, reject, name });
+				try { kfs.postMessage({ id, call: name, args }); }
+				catch (error) { waiting.delete(id); reject(error); }
 			}),
-		terminate: () => {
-			kfs.terminate();
-			opfs.terminate();
-		},
+		pending: () => [...waiting].map(([id, task]) => ({ id, call: task.name })),
+		terminate: () => fail(new Error('C fs server terminated')),
 	};
 };

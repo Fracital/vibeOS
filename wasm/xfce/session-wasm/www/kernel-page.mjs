@@ -41,6 +41,7 @@ export async function startKernelWorker(options, {
 		fsUsed: ()=>fs.used,
 		display: ()=>system.display?.() ?? null,
 		hostProcesses: ()=>system.hostProcesses?.() ?? [],
+		blockSnapshot:()=>system.blockSnapshot?.() ?? null,
 		hostSignal: (pid,sig)=>system.hostSignal?.(pid,sig) ?? false,
 		dbusOpen(bus) {
 			const direct=dbusRouter?.connectDirect?.(bus);
@@ -141,6 +142,12 @@ export async function startKernelWorker(options, {
 			await rpc.call('setCliNames',[host?.metadata?.flatMap(p=>p.cliNames || []) || []]);
 		},
 		waitForExit:pid=>rpc.call('waitForExit',[pid],[],null),
+		openForeground:(...args)=>rpc.call('openForeground',args,[],null),
+		pageRead:(...args)=>rpc.call('pageRead',args,[],null),
+		pageWrite:(...args)=>rpc.call('pageWrite',args),
+		pageIoctl:(...args)=>rpc.call('pageIoctl',args,[],null),
+		pageClose:(...args)=>rpc.call('pageClose',args),
+		pageWaitWritable:(...args)=>rpc.call('pageWaitWritable',args,[],null),
 		async spawnCapture(spec,signal) {
 			if(signal?.aborted)throw new DOMException('Capture aborted','AbortError');
 			const {port1,port2}=new MessageChannel();
@@ -172,6 +179,7 @@ export async function startKernelWorker(options, {
 		subscribe(cb) { listeners.add(cb);return ()=>listeners.delete(cb); },
 		listenNativeIce: ice.listenNativeIce,
 		readProc: (op,path,caller=0)=>rpc.call('procRead',[op,path,caller]),
+		procAvailable:(path,field,caller=0)=>rpc.call('procAvailable',[path,field,caller]),
 		killAcknowledged: (pid,sig)=>rpc.call('kill',[pid,sig]),
 		spawnPage(spec,{tty=null,pipe=null,onOutput=null}={}) {
 			if(closed)throw new Error('kernel Worker is closed');

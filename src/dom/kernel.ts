@@ -301,7 +301,7 @@ const shellPatches: Array<[string, string]> = [
 		// as a shell script instead (python is on its browser-excluded list,
 		// which trusts only its generated stub), a parse error.
 		'async function resolveCommand(ctx,commandName,pathOverride){',
-		'async function resolveCommand(ctx,commandName,pathOverride){if((commandName.includes("/")||!ctx.commands.has(commandName))&&globalThis.__vibeHostCommand){let c=globalThis.__vibeHostCommand(commandName,ctx,pathOverride);if(c)return{cmd:c,path:c.path}}if(/^python3?$/.test(commandName)&&ctx.commands.has(commandName))return{cmd:ctx.commands.get(commandName),path:"/bin/"+commandName};',
+		'async function resolveCommand(ctx,commandName,pathOverride){if((commandName.includes("/")||["node","python","python3"].includes(commandName)||!ctx.commands.has(commandName))&&globalThis.__vibeHostCommand){let c=globalThis.__vibeHostCommand(commandName,ctx,pathOverride);if(c)return{cmd:c,path:c.path}}if(/^python3?$/.test(commandName)&&ctx.commands.has(commandName))return{cmd:ctx.commands.get(commandName),path:"/bin/"+commandName};',
 	],
 	[
 		// The in-process node command reads process.cwd(); keep it on the shell cwd.
@@ -598,7 +598,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 				const script = await nodeScript(fs, manager, path, [], cwd, env);
 				if (script) return send({value: {path, command: script.command, args: script.args}});
 				const target = binaries.aliases.get(path)?.target ?? path;
-				if (binaries.streamingHostBinaries.has(target)) return send({value: {path, command: path, args: []}});
+				if (binaries.streamingHostBinaries.has(target) || ['/bin/node','/bin/python','/bin/python3'].includes(path)) return send({value: {path, command: path, args: []}});
 				send({value: null});
 			})().catch(error => send({error: String(error.message || error)}));
 		};

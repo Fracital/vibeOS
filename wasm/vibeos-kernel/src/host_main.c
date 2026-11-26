@@ -117,7 +117,14 @@ int main(int argc, char **argv) {
 	// directories, rename, unlink
 	CHECK(vibe_fs_rmdir("/home/user/docs") == -VIBE_ENOTEMPTY, "rmdir non-empty");
 	CHECK(vibe_fs_unlink("/home/user/docs") == -VIBE_EISDIR, "unlink dir");
-	CHECK(vibe_fs_rename("/home/user/docs/note", "/home/user/docs/kept") == 0, "rename");
+	CHECK(put("/home/user/docs/target", "kept", 0644)==4,"existing target");
+	CHECK(vibe_fs_rename_noreplace("/home/user/docs/note","/home/user/docs/target")==-VIBE_EEXIST,"exclusive persistent rename");
+	CHECK(get("/home/user/docs/target",buf,sizeof buf)==4 && strcmp(buf,"kept")==0,"destination preserved");
+	CHECK(vibe_fs_unlink("/home/user/docs/target")==0,"remove target");
+	CHECK(vibe_fs_rename_noreplace("/home/user/docs/note","/home/user/docs/kept")==0,"exclusive persistent move");
+	CHECK(vibe_fs_rename_noreplace("/home/user/docs/kept","/home/user/docs/kept")==-VIBE_EEXIST,"same destination");
+	CHECK(vibe_fs_mkdir("/home/user/docs",0755)==-VIBE_EEXIST,"exclusive directory");
+	CHECK(vibe_fs_symlink("missing","/home/user/link")==-VIBE_EEXIST,"exclusive symlink");
 	CHECK(vibe_fs_stat("/home/user/docs/note", &st) == -VIBE_ENOENT, "old name gone");
 	CHECK(vibe_fs_rename("/home/user/docs/kept", "/tmp/kept") == -VIBE_EXDEV, "EXDEV");
 	CHECK(put("/home/user/gone", "x", 0644) == 1 && vibe_fs_unlink("/home/user/gone") == 0, "unlink");
