@@ -3,7 +3,7 @@ import type { PlatformServices } from './index';
 import type { XfconfTransport } from './xfconfCache';
 import { XfconfClient } from './xfconfChannel';
 import type { Variant, Unsubscribe } from './types';
-import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult} from './cli';
+import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult,type NativeCliViewHost} from './cli';
 
 export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'] as const;
 export type NativePortId = typeof nativePortIds[number];
@@ -165,7 +165,7 @@ export interface NativePortAdapter {
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment?(env: NativeSessionEnvironment): Promise<Unsubscribe>;
-	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<string | undefined>;
+	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId, cliPid?:number): Promise<string | undefined>;
 	setPreferDark?(instanceId:string,value:boolean):Promise<void>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
@@ -173,6 +173,11 @@ export interface NativePortAdapter {
 	scopeProcessServices?(pid:number,services:PlatformServices,env:Readonly<Record<string,string>>):{services:PlatformServices;dispose():void};
 	unregisterProcess?(instanceId:string,pid:number,code:number,signal:number):Promise<void>;
 	spawnGuest?(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):Promise<number>;
+}
+interface CliView {
+	receive(message:ProgramMessage):Promise<void>;
+	userClose():Promise<void>;
+	shutdown():Promise<void>;
 }
 interface ActivePort {
 	port: NativePortDescriptor;
@@ -187,6 +192,7 @@ interface ActivePort {
 export class NativePortRuntime {
 	private readonly selected = new Map<NativePortId, NativePortDescriptor>();
 	private readonly handles = new Map<string, ActivePort>();
+	private readonly cliViews = new Map<string,CliView>();
 	private readonly queues = new Map<string, Promise<unknown>>();
 	private nextInstance = 1;
 	private readonly delegatedBoot=new Set<NativePortId>();
@@ -311,9 +317,76 @@ export class NativePortRuntime {
 		const name=basename(io.argv[0]??''),id=this.registry.program(name),port=id&&this.selected.get(id);
 		if(!port||!port.cli||this.registry.route(this.search,io.argv)!=='cli')throw Error('No enabled native CLI descriptor: '+name);
 		if(!Number.isSafeInteger(io.pid)||io.pid<=0)throw Error('Native CLI requires an allocated kernel PID');
+		const instanceId='cli:'+io.pid;
+		if(this.cliViews.has(instanceId))throw Error('Duplicate native CLI view: '+instanceId);
 		const env=Object.freeze({...io.env});
 		const scope=this.adapter.scopeProcessServices?.(io.pid,this.services,env);
-		try{return validateCliResult(await port.cli.run(io,{...(scope?.services??this.services),env}));}finally{scope?.dispose();}
+		const services={...(scope?.services??this.services),env};
+		if(!port.view){
+			try{return validateCliResult(await port.cli.run(io,services));}finally{scope?.dispose();}
+		}
+		// A view is one-shot for this invocation. Register before opening so
+		// even a synchronous first message can reach the command.
+		let opening:Promise<unknown>|undefined,closing:Promise<void>|undefined;
+		let receive:((message:ProgramMessage)=>void|Promise<void>)|undefined;
+		let onClose:(()=>void|Promise<void>)|undefined;
+		let stopped=false,userClosing=false;
+		let messages=Promise.resolve();
+		let interrupt!:(reason:unknown)=>void;
+		const close=():Promise<void>=>{
+			if(closing)return closing;
+			stopped=true;receive=undefined;onClose=undefined;
+			closing=(async()=>{
+				if(opening){try{await opening;}catch{/* adapter may have partially opened */}await this.adapter.closeView(instanceId);}
+			})();
+			return closing;
+		};
+		const entry:CliView={
+			receive:message=>{
+				const next=messages.catch(()=>{}).then(async()=>{if(!stopped&&!userClosing)await receive?.(message);});
+				messages=next;return next;
+			},
+			async userClose(){
+				if(stopped||userClosing)return;
+				userClosing=true;
+				try{await onClose?.();}finally{await close();}
+			},
+			shutdown(){interrupt(Error('Native port runtime is disposed'));return close();},
+		};
+		const view:NativeCliViewHost={
+			open:async(options,handler,closed)=>{
+				if(stopped||this.disposed||io.signal.aborted)throw Error('Native CLI view is stopped');
+				if(opening)throw Error('Native CLI view already opened');
+				receive=handler;onClose=closed;
+				opening=Promise.resolve().then(()=>this.adapter.openView(instanceId,options,port.id,io.pid));
+				await opening;
+				if(io.signal.aborted||this.disposed)throw Error('Native CLI view is stopped');
+			},
+			send:(type,payload)=>{if(opening&&!stopped&&!this.disposed&&!io.signal.aborted)this.adapter.send(instanceId,structuredClone({type,payload}));},
+			close,
+		};
+		this.cliViews.set(instanceId,entry);
+		let abort!:()=>void;
+		const aborted=new Promise<never>((_,reject)=>{
+			interrupt=reject;
+			abort=()=>interrupt(io.signal.reason??Error('Native CLI aborted'));
+			if(io.signal.aborted)abort();
+			else io.signal.addEventListener('abort',abort,{once:true});
+		});
+		try{
+			const command=Promise.resolve().then(()=>{
+				if(this.disposed)throw Error('Native port runtime is disposed');
+				if(io.signal.aborted)throw io.signal.reason??Error('Native CLI aborted');
+				return port.cli!.run(io,services,view);
+			});
+			return validateCliResult(await Promise.race([command,aborted]));
+		}finally{
+			io.signal.removeEventListener('abort',abort);
+			try{await close();}finally{
+				if(this.cliViews.get(instanceId)===entry)this.cliViews.delete(instanceId);
+				scope?.dispose();
+			}
+		}
 	}
 	async launchInstance(argv:readonly string[],environment?:Readonly<Record<string,string>>):Promise<{instanceId:string;pid?:number}|undefined>{
 		const id=this.registry.program(argv[0]??''),port=id&&this.selected.get(id);
@@ -373,6 +446,8 @@ export class NativePortRuntime {
 		return {close};
 	}
 	receive(id: string, message: ProgramMessage): Promise<void> {
+		const cli=this.cliViews.get(id);
+		if(cli)return cli.receive(message);
 		const modal=this.bootModals.get(id);
 		if(modal)return Promise.resolve().then(()=>modal.receiver.receive(message));
 		return this.serial(id, async () => { await this.handles.get(id)?.handle.receive?.(message); });
@@ -391,6 +466,7 @@ export class NativePortRuntime {
 		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{entry.releaseServices?.();this.emitExit(id);} } }
 	}
 	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<void> {
+		const cli=this.cliViews.get(id);if(cli){await cli.userClose();return;}
 		const modal=this.bootModals.get(id);if(modal){await modal.cancel();return;}
 		await this.serial(id, async () => {
 			const entry = this.handles.get(id);
@@ -408,6 +484,7 @@ export class NativePortRuntime {
 		if (this.disposed) return;
 		this.disposed = true;
 		await Promise.allSettled([...this.bootModals.values()].map(modal=>modal.cancel()));
+		await Promise.allSettled([...this.cliViews.values()].map(view=>view.shutdown()));
 		await Promise.allSettled([...this.queues.values()]);
 		const errors: unknown[] = [];
 		for (const id of [...this.handles.keys()].reverse()) {

@@ -181,16 +181,16 @@ rpc.handle('initialize',async(env:Record<string,string>,snapshot:WmSnapshot,desk
 			await rpc.call('session.environment',[environment]);
 			return ()=>{void rpc.call('session.removeEnvironment').catch(console.error);};
 		},
-		async openView(id,options,portId){
+		async openView(id,options,portId,cliPid){
 			await liveTheme.ensure(); // global fallback and shared icon theme
 			if(options?.preferDark!==undefined)processPreferences.set(id,options.preferDark);
 			const entry=processTheme(id,options?.preferDark);
 			if(options?.preferDark!==undefined)await entry.theme.setPreferDark(options.preferDark);
 			else await entry.theme.ensure();
-			return rpc.call<string|undefined>('view.open',[id,options,portId,entry.scope]);
+			return rpc.call<string|undefined>('view.open',[id,options,portId,entry.scope,cliPid]);
 		},
 		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();await processTheme(id,value).theme.setPreferDark(value);},
-		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{await dropTheme(id);}},
+		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{if(id.startsWith('cli:'))processPreferences.delete(id);await dropTheme(id);}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});
 });

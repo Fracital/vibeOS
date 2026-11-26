@@ -228,8 +228,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		themeStyles.get(scope)?.remove();themeStyles.delete(scope);
 	});
 	cleanups.push(()=>{for(const style of themeStyles.values())style.remove();themeStyles.clear();});
-	rpc.handle('view.open',async(id:string,options:NativeViewOptions={},portId:NativePortId,themeScope=defaultThemeScope)=>{
+	rpc.handle('view.open',async(id:string,options:NativeViewOptions={},portId:NativePortId,themeScope=defaultThemeScope,cliPid?:number)=>{
 		if(dead)throw Error('Native shell is closed');
+		if(cliPid!==undefined){
+			if(id!=='cli:'+cliPid||cliPids.get(cliPid)!==portId)throw Error('Unknown native CLI view PID');
+		}else if(id.startsWith('cli:'))throw Error('Native CLI view requires a kernel PID');
 		const existing=views.get(id);
 		if(existing){existing.window?.focus();return existing.window?.element.dataset.windowId;}
 		const descriptor=descriptors.get(portId),factory=descriptor?.view;
@@ -249,7 +252,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				});
 				view.window=win;
 				view.initialRequisition={width:options.width,height:options.height};
-				const pid=processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
+				const pid=cliPid??processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
@@ -327,8 +330,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	cleanups.push(()=>{for(const close of iceListeners.values())close();});
 	const processIds=new Map<string,number>();
-	const cliPids=new Set<number>();
-	rpc.on('cli.finished',(pid:number)=>cliPids.delete(pid));
+	const cliPids=new Map<number,NativePortId>();
+	rpc.on('cli.finished',(pid:number)=>{if(cliPids.delete(pid))disposeView('cli:'+pid);});
 	cleanups.push(()=>cliPids.clear());
 	type ProcessKernel={
 		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string},handlers:{onExit:(code:number,signal:number)=>void}):Promise<number>;
@@ -449,7 +452,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		async startCli(init,port){
 			validateCliInit(init);
 			if(dead||registry.route(search,init.argv)!=='cli'||cliPids.has(init.pid)){port.close();throw Error('Invalid native CLI dispatch');}
-			cliPids.add(init.pid);
+			const portId=registry.program(init.argv[0]);
+			if(!portId){port.close();throw Error('Unknown native CLI program');}
+			cliPids.set(init.pid,portId);
 			try{await rpc.call('cli.start',[init,port],[port]);}
 			catch(error){cliPids.delete(init.pid);port.close();throw error;}
 		},

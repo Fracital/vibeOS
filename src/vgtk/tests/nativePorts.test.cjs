@@ -21,7 +21,7 @@ function fixture(ports, search,env) {
 test('default off, all switch, per-port override, missing build and collisions', () => {
 	assert.deepEqual(enabledNativePorts(''), []);
 	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel']);
-	assert.equal(enabledNativePorts('?native-all=1&native-panel=0').length, 18);
+	assert.deepEqual(enabledNativePorts('?native-all=1&native-panel=0'),enabledNativePorts('?native-all=1').filter(id=>id!=='panel'));
 	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['settings','xfwm4-settings']);
 	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
 	assert.equal(registry.program('xfce4-panel'), 'panel');
@@ -369,4 +369,80 @@ test('native process dark preference forwarded by instance identity',async()=>{
 	assert.deepEqual(seen,[['theme',first.instanceId,true],['view',first.instanceId,true],['theme',second.instanceId,true],['view',second.instanceId,true],['theme',first.instanceId,false]]);
 	await runtime.dispose();
 	await assert.rejects(hosts[0].setPreferDark(true),/Native port is stopped/);
+});
+
+const cliIo=(pid,signal=new AbortController().signal)=>({pid,argv:['taskmanager'],cwd:'/tmp',env:{LANG:'C'},signal,stdout:async()=>{},stderr:async()=>{}});
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+
+test('CLI GUI uses the allocated PID, independent instances, actual IO and one close callback',async()=>{
+	const open=new Map(),callbacks=[],scopes=[],sent=[];
+	const {runtime,adapter}=fixture([descriptor('taskmanager',()=>assert.fail('GUI registration'),{
+		startup:'on-demand',view:()=>{},cli:{names:['taskmanager'],async run(io,services,view){
+			assert.equal(services.pid,io.pid);
+			const done=deferred();open.set(io.pid,{done,view});
+			await view.open({title:'CLI '+io.pid},m=>{callbacks.push([io.pid,m.type]);view.send('reply',m.payload);},()=>{callbacks.push([io.pid,'closed']);done.resolve();});
+			await done.promise;
+			await io.stdout(Uint8Array.of(io.pid));return {code:0};
+		}}
+	})],'?native-taskmanager=1');
+	adapter.registerProcess=adapter.unregisterProcess=()=>assert.fail('second process');
+	adapter.scopeProcessServices=(pid,shared)=>({services:{...shared,pid},dispose(){scopes.push(pid);}});
+	const mounted=new Map(),ready=deferred();
+	adapter.openView=async(id,options,port,pid)=>{assert.equal(id,'cli:'+pid);assert.equal(port,'taskmanager');mounted.set(id,pid);if(mounted.size===2)ready.resolve();};
+	adapter.closeView=async id=>{assert.ok(mounted.delete(id));};
+	adapter.send=(id,message)=>sent.push([id,message]);
+	const output=[];
+	const one=runtime.runCli({...cliIo(41),stdout:async b=>output.push(...b)});
+	const two=runtime.runCli({...cliIo(42),stdout:async b=>output.push(...b)});
+	await ready.promise;
+	await assert.rejects(runtime.runCli(cliIo(41)),/Duplicate/);
+	assert.deepEqual(runtime.instances('taskmanager'),[]);
+	await runtime.receive('cli:42',{type:'click',payload:2});
+	await runtime.receive('cli:41',{type:'key',payload:1});
+	await Promise.all([runtime.viewClosed('cli:42'),runtime.viewClosed('cli:42')]);
+	assert.deepEqual(await two,{code:0});
+	await runtime.receive('cli:42',{type:'stale'});
+	open.get(42).view.send('stale');
+	assert.equal(mounted.size,1);
+	await runtime.viewClosed('cli:41');
+	assert.deepEqual(await one,{code:0});
+	assert.deepEqual(callbacks,[[42,'click'],[41,'key'],[42,'closed'],[41,'closed']]);
+	assert.deepEqual(sent,[['cli:42',{type:'reply',payload:2}],['cli:41',{type:'reply',payload:1}]]);
+	assert.deepEqual(output,[42,41]);assert.deepEqual(scopes,[42,41]);
+	assert.equal(mounted.size,0);await runtime.dispose();
+});
+
+test('CLI GUI cleanup after return, failure, abort during mount and runtime disposal',async()=>{
+	for(const mode of ['return','error','open-error','abort','dispose']){
+		const entered=deferred(),releaseOpen=deferred(),controller=new AbortController();
+		let closes=0,disposed=0,notified=0,sends=0;
+		let host;
+		const {runtime,adapter}=fixture([descriptor('taskmanager',()=>assert.fail('GUI registration'),{
+			startup:'on-demand',view:()=>{},cli:{names:['taskmanager'],async run(_io,_services,view){
+				host=view;
+				await view.open({},()=>assert.fail('stale receive'),()=>{notified++;});
+				if(mode==='return'){await view.close();return {code:3};}
+				if(mode==='error')throw Error('command error');
+				await new Promise(()=>{});return {code:0};
+			}}
+		})],'?native-taskmanager=1');
+		adapter.scopeProcessServices=(_pid,services)=>({services,dispose(){disposed++;}});
+		adapter.openView=async()=>{entered.resolve();if(mode==='open-error')throw Error('mount error');if(mode==='abort')await releaseOpen.promise;};
+		adapter.closeView=async()=>{closes++;};
+		adapter.send=()=>{sends++;};
+		const running=runtime.runCli(cliIo(43,controller.signal));
+		const observed=running.then(value=>({value}),error=>({error}));
+		await entered.promise;
+		if(mode==='abort'){controller.abort(Error('kernel reaped'));releaseOpen.resolve();}
+		if(mode==='dispose')await runtime.dispose();
+		const result=await observed;
+		if(mode==='return')assert.deepEqual(result.value,{code:3});
+		else assert.match(String(result.error),/command error|mount error|kernel reaped|runtime is disposed/);
+		assert.equal(closes,1,mode);assert.equal(disposed,1,mode);
+		assert.equal(notified,0,mode);
+		await runtime.receive('cli:43',{type:'stale'});await runtime.viewClosed('cli:43');
+		host.send('stale');assert.equal(sends,0,mode);
+		await assert.rejects(host.open({},()=>{},()=>{}),/stopped/);
+		await runtime.dispose();
+	}
 });
