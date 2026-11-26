@@ -883,3 +883,21 @@ Native probe module SHA-256 be923c79292ebc2a9f41c9472e528e642f980647746bcd1af4fb
 Build using unchanged 6921d4d5 bridge and build script with
 oracle-extended.c as additional C source, then run
 dropin-extended-draw.test.mjs with group unknown and HEX_PROBE=1.
+
+### Named color and alpha attributes
+
+Pango's pinned rgb.txt-derived named table and exact 16-bit replication
+for 3/6/9/12-digit RGB and 4/8/16-digit RGBA hex forms. Preserve
+foreground/background alpha as independent nested attributes, including
+the renderer's native zero-as-unset behavior. Explicit alpha is parsed
+after the color regardless of attribute ordering; native percentage
+values truncate to uint16, and invalid names/alpha are rejected.
+Foreground alpha's native markup aliases are alpha and fgalpha,
+not foreground_alpha; background_alpha and bgalpha are supported.
+Decoration colors use the same parser without alpha hex forms.
+
+39/39 valid raw geometry, 7/7 rejected invalid markup, 117/117 BGRA at
+each scale over three backdrops. 246/246 decoration, 174/174 unknown
+glyph draws, strict TS and markup unit tests pass. Reproduce with
+dropin-extended-draw.test.mjs group colors and the extended native
+oracle. Native table from Pango 1.56.4; upstream notice in COPYING-colors.

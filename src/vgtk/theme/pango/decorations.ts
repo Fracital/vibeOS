@@ -1,16 +1,16 @@
 // Pango 1.56.4 pango-renderer.c: per-line decoration state and
 // pangocairo-render.c: error underline polygon. Cairo path coverage is
 // supplied by the renderer owner, not reimplemented here.
+import {parseColor} from './colors.js';
 import type {TextColor,TextRectangle} from '../textRasterizer.js';
 import type {PangoLine,PangoRun} from './layout.js';
 export type PaintColor=readonly [number,number,number,number];
 export type Point=readonly [number,number];
 export type FillPath=(paths:readonly (readonly Point[])[],color:PaintColor)=>void;
 export function attributeColor(value:string|undefined,alpha:number|undefined,source:TextColor):PaintColor{
- const h=value&&/^#([\da-f]+)$/i.exec(value)?.[1];
- if(value&&(!h||![3,6,9,12].includes(h.length)))throw Error('Unsupported Pango draw color '+value);
- const n=h?h.length/3:0,max=16**n-1;
- const rgb=h?[0,1,2].map(i=>parseInt(h.slice(i*n,(i+1)*n),16)/max):[source.red,source.green,source.blue];
+ const c=value?parseColor(value,false):undefined;
+ if(value&&!c)throw Error('Unsupported Pango draw color '+value);
+ const rgb=c?[1,5,9].map(i=>parseInt(c.rgb.slice(i,i+4),16)/65535):[source.red,source.green,source.blue];
  return [rgb[0],rgb[1],rgb[2],alpha?alpha/65535:value?1:source.alpha];
 }
 export function rectangle(x:number,y:number,w:number,h:number):Point[]{

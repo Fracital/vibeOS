@@ -15,6 +15,7 @@ const encoder=new TextEncoder();
 for(const {file,bytes} of [...fonts,...configs.map(c=>({...c,bytes:encoder.encode(c.xml)}))]){
  m.FS.mkdirTree(dirname(file));m.FS.writeFile(file,bytes);
 }
+let rejected=0;
 const native=new PangoTextRasterizer(m,configPath),ts=makeRasterizer(),cases=[],errors=[],counts={1:{total:0,exact:0},2:{total:0,exact:0}};
 const add=(value,layout={},font={})=>cases.push({value,layout:{markup:true,...layout},font:{...defaults,...font}});
 if(group==='decorations'){
@@ -54,11 +55,31 @@ if(group==='unknown'){
  add('<span background="#336699" underline="double" foreground="#cceeff">A\u754cB</span>');
 }
 
+if(group==='colors'){
+ for(const c of ['red','Light Sky Blue','DARKSLATEGRAY','gray42','rebeccapurple','aqua','green','maroon','purple','navy','#abc','#abc8','#123456','#12345678','#123456789','#123456789abcdef0','#f000','#ff000000']){
+  add('<span foreground="'+c+'">AV office</span>');
+ }
+ for(const alpha of ['1','32768','65535','1%','10%','33%','50%','99%','100%']){
+  add('<span alpha="'+alpha+'">AV office</span>');
+  add('<span foreground="orange" alpha="'+alpha+'">AV office</span>');
+ }
+ add('<span alpha="50%" foreground="#aabbcc80">one <span foreground="red">two</span> <span foreground="#112233ff">three</span></span>');
+ add('<span foreground="#ff000080" alpha="100%">a</span> <span alpha="20%" foreground="#ff000080">b</span>');
+ for(const attrs of ['foreground="not-a-color"','foreground="#12"','underline_color="#1234"','alpha="0"','alpha="101%"','alpha="1.5%"','foreground_alpha="50%"'])add('<span '+attrs+'>invalid</span>');
+ add('<span foreground="DarkSlateGray" underline="double" underline_color="gold" background="#ffcc3380">a <span background_alpha="33%" fgalpha="50%">bold</span></span>');
+}
+
 try{
  for(const [id,input] of cases.entries()){
   const a=native.createLayout(input.font),b=ts.createLayout(input.font);
   try{
-   const want=metrics(a.measureUnits(input.value,input.layout)),got=metrics(b.measureUnits(input.value,input.layout));
+   let want,got,ae,be;
+   try{want=metrics(a.measureUnits(input.value,input.layout));}catch(e){ae=e;}
+   try{got=metrics(b.measureUnits(input.value,input.layout));}catch(e){be=e;}
+   if(ae||be){
+    if(ae&&be&&group==='colors'){rejected++;console.log('Both rejected',id,input.value);continue;}
+    errors.push({id,input,nativeError:String(ae),tsError:String(be)});continue;
+   }
    if(process.env.HEX_PROBE&&group==='unknown'&&[20,22,24,26].includes(id)){
     console.log('CASE',id,input.font.description);
     m.ccall('vgtk_test_hexbox',null,['number'],[a.handle]);
@@ -89,7 +110,7 @@ try{
   }finally{a.dispose();b.dispose();}
  }
 }finally{native.dispose();ts.dispose();m.PThread?.terminateAllThreads();}
-console.log({group,cases:cases.length,counts,errors:errors.length});
+console.log({group,cases:cases.length,counts,rejected,errors:errors.length});
 for(const error of errors.slice(0,25))console.log(JSON.stringify(error));
 if(process.env.DRAW_ERRORS)writeFileSync(process.env.DRAW_ERRORS,JSON.stringify(errors));
 assert(cases.length>0);assert.equal(errors.length,0);

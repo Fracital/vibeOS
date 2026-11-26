@@ -1,5 +1,6 @@
 // Pango 1.56.4 pango-markup.c: XML text and scoped UTF-8 byte attributes.
 // No DOM parsing or external entities. Unsupported attributes fail explicitly.
+import {parseColor} from './colors.js';
 import {parseFontDescription,type PangoFontDescription} from '../fontDescription.js';
 export type MarkupStyle={
  font?:PangoFontDescription;family?:string;weight?:number;style?:PangoFontDescription['style'];
@@ -27,6 +28,15 @@ function boolean(s:string):boolean{if(s==='true')return true;if(s==='false')retu
 const levels:Record<string,number>={'xx-small':-3,'x-small':-2,small:-1,medium:0,large:1,'x-large':2,'xx-large':3,smaller:-1,larger:1};
 function apply(tag:string,attrs:Record<string,string>,parent:MarkupStyle):MarkupStyle{
  const s={...parent};
+ const color=(v:string,alpha:boolean)=>parseColor(v,alpha)??fail('invalid color '+v);
+ const parseAlpha=(v:string)=>{
+  const m=/^([+]?\d+)(%)?$/.exec(v);
+  if(!m)return fail('invalid alpha '+v);
+  const n=Number(m[1]),max=m[2]?100:65535;
+  if(n<1||n>max)return fail('invalid alpha '+v);
+  return m[2]?Math.trunc(n*65535/100):n;
+ };
+ let foregroundAlpha:string|undefined,backgroundAlpha:string|undefined;
  const scale=(n:number)=>{s.scale=(s.scale??1)*n;};
  const size=(v:string)=>{
   if(v in levels){scale(Math.pow(1.2,levels[v]));return;}
@@ -53,17 +63,19 @@ function apply(tag:string,attrs:Record<string,string>,parent:MarkupStyle):Markup
   case 'rise':s.rise=integer(v);break;
   case 'underline':if(!['none','single','double','low','error','single-line','double-line','error-line'].includes(v))fail('invalid underline');s.underline=v;break;
   case 'overline':if(v!=='none'&&v!=='single')fail('invalid overline');s.overline=v;break;
-  case 'overline_color':s.overlineColor=v;break;
+  case 'overline_color':s.overlineColor=color(v,false).rgb;break;
   case 'strikethrough':s.strikethrough=boolean(v);break;
-  case 'foreground':case 'fgcolor':case 'color':s.foreground=v;break;
-  case 'background':case 'bgcolor':s.background=v;break;
-  case 'alpha':case 'foreground_alpha':s.foregroundAlpha=v.endsWith('%')?Math.round(parseFloat(v)*65535/100):integer(v);break;
-  case 'background_alpha':s.backgroundAlpha=v.endsWith('%')?Math.round(parseFloat(v)*65535/100):integer(v);break;
-  case 'underline_color':s.underlineColor=v;break;case 'strikethrough_color':s.strikethroughColor=v;break;
+  case 'foreground':case 'fgcolor':case 'color':{const c=color(v,true);s.foreground=c.rgb;if(c.alpha!==65535)s.foregroundAlpha=c.alpha;break;}
+  case 'background':case 'bgcolor':{const c=color(v,true);s.background=c.rgb;if(c.alpha!==65535)s.backgroundAlpha=c.alpha;break;}
+  case 'alpha':case 'fgalpha':foregroundAlpha=v;break;
+  case 'background_alpha':case 'bgalpha':backgroundAlpha=v;break;
+  case 'underline_color':s.underlineColor=color(v,false).rgb;break;case 'strikethrough_color':s.strikethroughColor=color(v,false).rgb;break;
   case 'lang':s.language=v;break;
   default:fail('unsupported attribute '+raw);
   }
  }
+ if(foregroundAlpha!==undefined)s.foregroundAlpha=parseAlpha(foregroundAlpha);
+ if(backgroundAlpha!==undefined)s.backgroundAlpha=parseAlpha(backgroundAlpha);
  return s;
 }
 export function parseMarkup(input:string):ParsedMarkup{
