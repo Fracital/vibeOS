@@ -1715,3 +1715,42 @@ test('regular and special file icons retain authoritative guest filesystem metad
 	assert.equal((await newRegularFileIcon('/Desktop/file',stat,services,48,1,false)).filesystemInfo,undefined);
 	assert.equal((await newSpecialFileIcon('filesystem','/home/user',services,48,1)).filesystemInfo,undefined);
 });
+
+import { loadDesktopFileIcon } from './file-icons/xfdesktop-regular-file-icon.ts';
+
+test('desktop custom icon resolution follows file, theme, suffix and pixmaps precedence', async () => {
+	const calls = [], releases = [];
+	const files = new Map([['/absolute.png',{kind:'regular',directory:false}],['/data/pixmaps/custom.png',{kind:'regular',directory:false}]]);
+	const theme = new Map();
+	const services = {fs:{
+		stat:async path=>{calls.push(['stat',path]);if(!files.has(path)) throw Error('missing');return files.get(path);},
+		openUrl:async path=>({url:'file:'+path,releaseId:path}),
+		releaseUrl:id=>releases.push(id),
+	},icons:{lookup:async name=>{calls.push(['theme',name]);return theme.get(name);}}};
+	const absolute = await loadDesktopFileIcon('/absolute.png',services,48,1,['/data']);
+	assert.equal(absolute.url,'file:/absolute.png');
+	absolute.release();
+	assert.deepEqual(calls,[['stat','/absolute.png']]);
+	assert.deepEqual(releases,['/absolute.png']);
+	calls.length=0;
+	theme.set('custom.png',{url:'exact',path:'/theme/custom.png.png'});
+	assert.equal((await loadDesktopFileIcon('custom.png',services,48,1,['/data'])).url,'exact');
+	assert.deepEqual(calls,[['theme','custom.png']]);
+	theme.delete('custom.png');
+	theme.set('custom',{url:'stripped',path:'/theme/custom.svg'});
+	assert.equal((await loadDesktopFileIcon('custom.png',services,48,1,['/data'])).url,'stripped');
+	theme.set('custom',{url:'stripped',path:'/usr/share/pixmaps/custom.svg'});
+	const pixmaps = await loadDesktopFileIcon('custom.png',services,48,1,['/data']);
+	assert.equal(pixmaps.url,'file:/data/pixmaps/custom.png');
+	pixmaps.release();
+	assert.deepEqual(releases,['/absolute.png','/data/pixmaps/custom.png']);
+});
+
+test('desktop comment metadata does not suppress thumbnails on non-desktop files', async () => {
+	const contents = new TextEncoder().encode('[Desktop Entry]\nComment=Comment\n');
+	const services = {env:{},fs:{readFile:async path=>{if(path.endsWith('.desktop'))return contents;throw Error('missing');}},
+		icons:{lookup:async name=>({url:name})},thumbnails:{lookup:async()=>({url:'thumbnail',releaseId:'t'}),release:()=>{}}};
+	const icon = await newRegularFileIcon('/Desktop/picture.desktop',{directory:false,size:1,mtime:null,mimeType:'image/png'},services,48,1,true);
+	assert.equal(icon.url,'thumbnail');
+	assert.match(icon.tooltip,/^Comment\nName: picture.desktop\n/);
+});

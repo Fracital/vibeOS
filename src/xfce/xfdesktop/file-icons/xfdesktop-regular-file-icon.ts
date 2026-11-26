@@ -27,6 +27,42 @@ export function isFileHidden(name: string, info: FileInfo, fields?: Map<string, 
 		|| ((info.mimeType === 'application/x-desktop' || name.endsWith('.desktop')) && isDesktopFileHidden(fields));
 }
 
+interface IconImage {
+	url: string;
+	release?: () => void;
+}
+
+// xfdesktop_load_icon_from_desktop_file: file, exact theme name,
+// stripped theme name, and finally the original name under pixmaps.
+async function openRegularIconFile(path: string, services: PlatformServices): Promise<IconImage | undefined> {
+	try {
+		const info = await services.fs.stat(path);
+		if (info.kind !== undefined ? info.kind !== 'regular' : info.directory) return undefined;
+		const opened = await services.fs.openUrl(path);
+		return {url:opened.url, release:() => services.fs.releaseUrl(opened.releaseId)};
+	} catch { return undefined; }
+}
+
+export async function loadDesktopFileIcon(
+	name: string, services: PlatformServices, size: number, scale: number, dataDirs: readonly string[],
+): Promise<IconImage | undefined> {
+	if (name.startsWith('/')) {
+		const file = await openRegularIconFile(name, services);
+		if (file) return file;
+	}
+	const exact = await services.icons.lookup(name, size, scale);
+	if (exact) return {url:exact.url};
+	const stripped = name.replace(/\.(png|svg|xpm)$/, '');
+	const themed = await services.icons.lookup(stripped, size, scale);
+	if (!themed || themed.path?.includes('pixmaps')) {
+		for (const dir of dataDirs) {
+			const file = await openRegularIconFile(dir + '/pixmaps/' + name.replace(/^\/+/, ''), services);
+			if (file) return file;
+		}
+	}
+	return themed ? {url:themed.url} : undefined;
+}
+
 export async function newRegularFileIcon(
 	path: string, info: FileInfo, services: PlatformServices, size: number, scale: number, showThumbnails: boolean,
 	hierarchy?: ContentTypeHierarchy,
@@ -42,6 +78,7 @@ export async function newRegularFileIcon(
 	let iconName = info.directory ? 'folder' : mimeType?.replace('/', '-') ?? 'text-x-generic';
 	let comment = '';
 	let fields: Map<string, string> | undefined;
+	let customName: string | undefined;
 	let url = '';
 	let release: (() => void) | undefined;
 	if (mimeType === 'application/x-desktop' || name.endsWith('.desktop')) {
@@ -49,16 +86,21 @@ export async function newRegularFileIcon(
 			const contents = await services.fs.readFile(path);
 			fields = readDesktopRc(contents, locale, services.env.LANGUAGE);
 			comment = fields.get('Comment') || '';
-			if (desktop) iconName = keyFileString(parseKeyFile(contents).get('Desktop Entry'), 'Icon') || iconName;
-			if (iconName.startsWith('/') && !(await services.fs.stat(iconName)).directory) {
-				const file = await services.fs.openUrl(iconName);
-				url = file.url;
-				release = () => services.fs.releaseUrl(file.releaseId);
-			}
+			if (desktop) customName = keyFileString(parseKeyFile(contents).get('Desktop Entry'), 'Icon');
 		} catch {
 			// Keep the file icon when the entry or custom icon cannot be loaded.
 		}
-	} else if (showThumbnails && !info.directory) {
+	}
+	if (desktop && customName) {
+		try {
+			const custom = await loadDesktopFileIcon(customName, services, size, scale, dataDirs);
+			if (custom) {
+				iconName = customName;
+				url = custom.url;
+				release = custom.release;
+			}
+		} catch { /* Use GFileInfo's default icon on lookup failure. */ }
+	} else if (!desktop && showThumbnails && !info.directory) {
 		try {
 			if (mimeType === 'image/svg+xml') {
 				const file = await services.fs.openUrl(path);
@@ -77,7 +119,6 @@ export async function newRegularFileIcon(
 	}
 	if (!url) {
 		let icon = await services.icons.lookup(iconName, size, scale);
-		if (!icon && desktop) icon = await services.icons.lookup(iconName.replace(/\.(png|svg|xpm)$/, ''), size, scale);
 		if (!icon) icon = await services.icons.lookup(info.directory ? 'folder' : (mimeType?.split('/')[0] ?? 'text') + '-x-generic', size, scale);
 		if (!icon) icon = await services.icons.lookup('document', size, scale);
 		url = icon?.url ?? '';
