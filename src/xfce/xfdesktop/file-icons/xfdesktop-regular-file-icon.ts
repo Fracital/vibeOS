@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // GFileInfo and thumbnail operations through the worker platform.
 import type { FileInfo, PlatformServices } from '../../../vgtk/platform/index.ts';
-import { contentTypeDescription, formatFileSize, iconMimeDataDirs, loadIconMimeHierarchy, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
+import { contentTypeDescription, formatFileSize, iconMimeDataDirs, loadIconMimeHierarchy, queryIconFilesystemInfo, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
 import { formatTimeForDisplay, getDisplayName, isDesktopFile, parseKeyFile, keyFileString, type ContentTypeHierarchy } from '../file-utils.ts';
 
 import { readXfceRc } from './xfce-rc.ts';
@@ -84,8 +84,9 @@ export async function newRegularFileIcon(
 	}
 	const hidden = isFileHidden(name, {...info, mimeType}, fields);
 	const description = await contentTypeDescription(mimeType, read, dataDirs, mimeHierarchy);
+	const filesystemInfo = await queryIconFilesystemInfo(services.fs, path);
 	return {
-		id: path, path, label, iconName, url, release, hidden, directory: info.directory, kind: 'regular', info,
+		id: path, path, label, iconName, url, release, hidden, directory: info.directory, kind: 'regular', info, filesystemInfo,
 		opacity: 1,
 		tooltip: (comment ? comment + '\n' : '') + 'Name: ' + label + '\nType: ' + description + '\nSize: ' + formatFileSize(info.size) + '\nLast modified: ' + (info.mtime === null ? 'Unknown' : formatTimeForDisplay(Math.trunc(info.mtime / 1000))),
 	};

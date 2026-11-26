@@ -1696,3 +1696,22 @@ test('icon MIME aliases follow guest XDG precedence and canonical desktop metada
 	assert.match(icon.tooltip,/Type: Desktop configuration file\n/);
 	assert.equal(icon.info,info);
 });
+
+test('regular and special file icons retain authoritative guest filesystem metadata', async () => {
+	const stat = {directory:false,size:1,mtime:null,mimeType:'text/plain'};
+	const fsInfo = {type:'guest',filesystemId:'mnt:1',totalBytes:null,freeBytes:null,availableBytes:null,capacityScope:'shared-kernel'};
+	const paths = [];
+	const services = {env:{},fs:{
+		readFile:async()=>{throw Error('missing');},
+		stat:async()=>stat,
+		statfs:async path=>{paths.push(path); return fsInfo;},
+	},icons:{lookup:async name=>({url:name})}};
+	const regular = await newRegularFileIcon('/Desktop/file',stat,services,48,1,false);
+	const home = await newSpecialFileIcon('home','/home/user',services,48,1);
+	assert.equal(regular.filesystemInfo,fsInfo);
+	assert.equal(home.filesystemInfo,fsInfo);
+	assert.deepEqual(paths,['/Desktop/file','/home/user']);
+	services.fs.statfs = async()=>{throw Error('unavailable');};
+	assert.equal((await newRegularFileIcon('/Desktop/file',stat,services,48,1,false)).filesystemInfo,undefined);
+	assert.equal((await newSpecialFileIcon('filesystem','/home/user',services,48,1)).filesystemInfo,undefined);
+});

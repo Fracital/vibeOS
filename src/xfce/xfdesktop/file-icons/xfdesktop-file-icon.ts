@@ -1,8 +1,29 @@
 // xfdesktop src/xfdesktop-file-icon.c, 37729c47.
 // Copyright (c) 2006-2007,2024 Brian Tarricone.
 // SPDX-License-Identifier: GPL-2.0-or-later
-import type { FileInfo } from '../../../vgtk/platform/index.ts';
+import type { FileInfo, FileSystem } from '../../../vgtk/platform/index.ts';
 import { ContentTypeHierarchy } from '../file-utils.ts';
+// The shared platform's GuestStatFs result, retained verbatim. This
+// structural subset also permits builds against the pre-statfs platform.
+export interface IconFilesystemInfo {
+	type: string;
+	filesystemId: string;
+	totalBytes: number | null;
+	freeBytes: number | null;
+	availableBytes: number | null;
+	usedBytes?: number;
+	maxNameLength?: number;
+	capacityScope?: 'origin' | 'mount' | 'shared-kernel';
+}
+
+export async function queryIconFilesystemInfo(
+	fs: FileSystem, path: string,
+): Promise<IconFilesystemInfo | undefined> {
+	const source = fs as FileSystem & {statfs?(path: string): Promise<IconFilesystemInfo>};
+	try { return await source.statfs?.(path); }
+	catch { return undefined; }
+}
+
 export interface DesktopFileIcon {
 	id: string;
 	path: string;
@@ -14,6 +35,7 @@ export interface DesktopFileIcon {
 	kind: 'regular' | 'special';
 	iconType?: 'home' | 'filesystem' | 'trash';
 	info?: FileInfo;
+	filesystemInfo?: IconFilesystemInfo;
 	opacity: number;
 	tooltip: string;
 	release?: () => void;

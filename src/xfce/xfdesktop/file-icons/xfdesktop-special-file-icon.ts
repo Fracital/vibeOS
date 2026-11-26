@@ -2,7 +2,7 @@
 // Copyright (c) 2006-2007,2024 Brian Tarricone.
 // SPDX-License-Identifier: GPL-2.0-or-later
 import type { PlatformServices } from '../../../vgtk/platform/index.ts';
-import { formatFileSize, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
+import { formatFileSize, queryIconFilesystemInfo, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
 import { formatTimeForDisplay } from '../file-utils.ts';
 
 export async function newSpecialFileIcon(
@@ -23,14 +23,16 @@ export async function newSpecialFileIcon(
 	const image = await services.icons.lookup(iconName, size, scale);
 	let tooltip = type === 'trash' && !full ? 'Trash is empty' : label;
 	let info;
+	let filesystemInfo;
 	if (type !== 'trash') {
 		try {
 			info = await services.fs.stat(path);
+			filesystemInfo = await queryIconFilesystemInfo(services.fs, path);
 			tooltip = label + '\nSize: ' + formatFileSize(info.size) + '\nLast modified: ' + (info.mtime === null ? 'Unknown' : formatTimeForDisplay(Math.trunc(info.mtime / 1000)));
 		} catch { /* no file info */ }
 	}
 	return {
 		id: path, path, kind: 'special', iconType: type, label, iconName, url: image?.url ?? '', directory: true,
-		hidden: false, opacity: 1, tooltip, info,
+		hidden: false, opacity: 1, tooltip, info, filesystemInfo,
 	};
 }
