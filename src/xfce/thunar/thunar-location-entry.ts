@@ -3,6 +3,7 @@
 // Local mounted file handling; mount/device and recent-file writes need
 // the upstream guest services, not synthetic URIs.
 import { GioError, ThunarFileCache, type ThunarFile } from './thunar-file';
+import { pokeFile, type BrowserMountOperations } from './thunar-browser';
 import type { ThunarPathEntry } from './thunar-path-entry';
 import type { ThunarStandardView } from './thunar-standard-view';
 
@@ -17,8 +18,8 @@ export async function openOrSelect(file:ThunarFile,files:ThunarFileCache,view:Pi
 		view.setSelectedFiles([file.uri]);
 	}
 }
-export async function activateLocation(text:string,pathEntry:ThunarPathEntry,files:ThunarFileCache,view:Pick<ThunarStandardView,'getCurrentDirectory'|'setCurrentDirectory'|'setSelectedFiles'>):Promise<void>{
+export async function activateLocation(text:string,pathEntry:ThunarPathEntry,files:ThunarFileCache,view:Pick<ThunarStandardView,'getCurrentDirectory'|'setCurrentDirectory'|'setSelectedFiles'>,mounts?:BrowserMountOperations):Promise<void>{
 	const parsed=await pathEntry.parse(text,view.getCurrentDirectory()?.path??null);
 	const file=await files.get(parsed.file);
-	await openOrSelect(file,files,view);
+	await openOrSelect((await pokeFile(files,file,mounts)).target,files,view);
 }
