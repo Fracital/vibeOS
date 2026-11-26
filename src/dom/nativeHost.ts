@@ -355,7 +355,7 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 	const kernel = vibe ?? (await getKernel());
 	const manager = kernel.manager;
 	const name = (proc.hostPath ?? proc.name).split('/').pop() || proc.name;
-	let command = '/bin/' + name;
+	let command = proc.hostPath && manager.hasBinary(proc.hostPath) ? proc.hostPath : '/bin/' + name;
 	let args = init.argv.slice(1);
 	let cwd = init.cwd || KERNEL_HOME;
 	try {
@@ -826,21 +826,18 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			if (!port || !session || !kernel.manager.getProcessRecord(callerPid)) return undefined;
 			const name = command.split('/').pop() || command;
 			const native = nativeCommands.has(name) && (command === name || command === '/bin/'+name || command === '/usr/bin/'+name);
-			const kind = native ? 'native' : session.programKind(command);
+			const manager = kernel.manager as unknown as {
+				hasBinary(command:string):boolean; resolveAlias(command:string,args:string[]):{cmd:string};
+				hostBinaries:Map<string,unknown>; streamingHostBinaries:Map<string,unknown>;
+			};
+			const target = manager.resolveAlias(command,args).cmd;
+			const registered = manager.hasBinary(command);
+			const kind = native ? 'native' : registered ? 'host' : session.programKind(command);
 			if (!kind) return undefined;
-			// Streaming host binaries receive the same foreground fd transport.
-			// Non-streaming callbacks have no live I/O contract.
-			if (kind === 'host') {
-				const manager = kernel.manager as unknown as {
-					resolveAlias(command:string,args:string[]):{cmd:string};
-					hostBinaries:Map<string,unknown>;streamingHostBinaries:Map<string,unknown>;
-				};
-				const target=manager.resolveAlias(command,[]).cmd;
-				if (manager.hostBinaries.has(target) && !manager.streamingHostBinaries.has(target)) return undefined;
-			}
+			if (kind === 'host' && manager.hostBinaries.has(target) && !manager.streamingHostBinaries.has(target)) return undefined;
 			const cwd=options.cwd ?? KERNEL_HOME;
 			return port.run(session.pty.spawn.bind(session.pty), [command,...args], {
-				executable:native?name:command, callerPid, cwd,
+				executable:native?name:kind==='host'&&registered?'vibeos-host':command, callerPid, cwd,
 				env:kind==='native'?nativeEnv(options.env??{},cwd):options.env,
 			}, job=>onStart(job.pid,job.signal.bind(job)));
 		});
@@ -924,7 +921,7 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 const hostCommandNames = (kernel: VibeKernel): string[] => {
 	const names = new Set<string>();
 	for (const entry of kernel.manager.listBinaries()) {
-		const name = entry.startsWith('/bin/') ? entry.slice(5) : entry.includes('/') ? '' : entry;
+		const name = entry.startsWith('/usr/bin/') ? entry.slice(9) : entry.startsWith('/bin/') ? entry.slice(5) : entry.includes('/') ? '' : entry;
 		if (name && !nativeCommands.has(name) && /^[A-Za-z0-9._+-]+$/.test(name)) names.add(name);
 	}
 	return [...names].sort();

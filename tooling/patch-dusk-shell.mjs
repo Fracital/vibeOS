@@ -3,8 +3,19 @@
 // Dusk's job delivery remains owned by vibeOS installJobControl.
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
+import { DISPLAY } from './readline/display.mjs';
+import { ISEARCH } from './readline/isearch.mjs';
+import { TEXT } from './readline/text.mjs';
+import { UNDO } from './readline/undo.mjs';
+import { KILL } from './readline/kill.mjs';
+import { HISTORY_TOKENIZE, HISTORY_EXPAND } from './readline/histexpand.mjs';
+import { VI_MODE } from './readline/vi_mode.mjs';
+import { KEYMAPS } from './readline/keymaps.mjs';
+import { BASH_HISTORY } from './readline/bash-history.mjs';
+import { BIND } from './readline/bind.mjs';
+import { BASH_BIND } from './readline/bash-bind.mjs';
 
-export const SHELL_PATCH_REVISION = 'dusk-line-editing-v1';
+export const SHELL_PATCH_REVISION = 'dusk-line-editing-readline-v5';
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const once = (text, anchor, replacement, name) => {
 	if (text.split(anchor).length !== 2)
@@ -26,87 +37,59 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
       this.escape = "";
       this.decoder = new TextDecoder();
       this.search = null;
+      this.numericArg = null;
+      this.quoted = null;
+      this.charSearch = null;
+      this.paste = null;
+      this.mark = 0;
     }
-    const echo = (text) => onEcho(new TextEncoder().encode(text));
-    const back = (n) => (n > 0 ? "\x1b[" + n + "D" : "");
-    const forward = (n) => (n > 0 ? "\x1b[" + n + "C" : "");
+    if (this.completing) {
+      this.completionQueue.push(input);
+      return;
+    }
+    const echo = (text) => onEcho(new TextEncoder().encode(this.readline?.variables?.["bell-style"] === "none" ? text.replaceAll("\x07","") : text));
+    const disablePaste = () => { if (this.readline?.variables?.["enable-bracketed-paste"] === "on") echo("\x1b[?2004l"); };
+    const back = (n) => "\b".repeat(Math.max(0,n));
+    const forward = (n) => "\x1b[C".repeat(Math.max(0,n));
     const width = (ch) => {
       const c = ch.codePointAt(0);
+      if (c < 32 || c === 127) return 2;
       if ((c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f)) return 0;
       if ((c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf && c !== 0x303f) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1f64f) || (c >= 0x1f900 && c <= 0x1f9ff) || (c >= 0x20000 && c <= 0x3fffd)) return 2;
       return 1;
     };
-    const cols = (list) => list.reduce((sum, ch) => sum + width(ch), 0);
+    const cellWidth = (ch,column) => ch === "\t" ? 8-column%8 : width(ch);
+    const promptCols = Array.from((this.prompt || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g,"")).reduce((sum,ch)=>sum+width(ch),0);
+    const cols = (list,start=promptCols) => list.reduce((column,ch)=>column+cellWidth(ch,column),start)-start;
     const chars = () => Array.from(this.buffer);
-    const insert = (ch) => {
-      const cs = chars();
-      const tail = cs.slice(this.cursor);
-      const tailText = tail.join("");
-      this.buffer = cs.slice(0, this.cursor).join("") + ch + tailText;
-      this.cursor += 1;
-      echo(ch + tailText + back(cols(tail)));
+    const columnAt = point => promptCols + cols(chars().slice(0,point));
+    const remainingCols = (point=this.cursor) => cols(chars().slice(point),columnAt(point));
+    const visible = (text,start=promptCols) => {
+      let column=start,result="";
+      for(const ch of text){
+        const n=cellWidth(ch,column);
+        result+=ch==="\t"?" ".repeat(n):/[\x00-\x1f\x7f]/.test(ch)?"^"+String.fromCharCode(ch.charCodeAt(0)^64):ch;
+        column+=n;
+      }
+      return result;
     };
-    const deleteBefore = () => {
-      if (this.cursor === 0) return;
-      const cs = chars();
-      const removed = width(cs[this.cursor - 1]);
-      const tail = cs.slice(this.cursor);
-      const tailText = tail.join("");
-      this.buffer = cs.slice(0, this.cursor - 1).join("") + tailText;
-      this.cursor -= 1;
-      echo(back(removed) + tailText + " ".repeat(removed) + back(cols(tail) + removed));
+    const insertText = (text) => {
+      const cs = chars(), start=this.cursor, length=Array.from(text).length;
+      this.buffer=cs.slice(0,start).join("")+text+cs.slice(start).join("");
+      if(this.mark>start)this.mark+=length;
+      this.cursor+=length;
+      if(this.highlightPaste)this.displayRegion=[start,this.cursor];
     };
-    const deleteAt = () => {
-      const cs = chars();
-      if (this.cursor >= cs.length) return;
-      const removed = width(cs[this.cursor]);
-      const tail = cs.slice(this.cursor + 1);
-      const tailText = tail.join("");
-      this.buffer = cs.slice(0, this.cursor).join("") + tailText;
-      echo(tailText + " ".repeat(removed) + back(cols(tail) + removed));
+    const moveTo = position => {
+      this.cursor=Math.max(0,Math.min(chars().length,position));
     };
-    const moveTo = (position) => {
-      const cs = chars();
-      const target = Math.max(0, Math.min(cs.length, position));
-      const span = cols(cs.slice(Math.min(target, this.cursor), Math.max(target, this.cursor)));
-      echo(target > this.cursor ? forward(span) : back(span));
-      this.cursor = target;
+    const replaceLine = text => {
+      this.buffer=text;
+      this.cursor=Array.from(text).length;
     };
-    const wordStart = (cs, from) => {
-      let i = from;
-      while (i > 0 && cs[i - 1] === " ") i--;
-      while (i > 0 && cs[i - 1] !== " ") i--;
-      return i;
-    };
-    const wordLeft = () => {
-      moveTo(wordStart(chars(), this.cursor));
-    };
-    const wordRight = () => {
-      const cs = chars();
-      let i = this.cursor;
-      while (i < cs.length && cs[i] !== " ") i++;
-      while (i < cs.length && cs[i] === " ") i++;
-      moveTo(i);
-    };
-    const deleteWordBack = () => {
-      const cs = chars();
-      const i = wordStart(cs, this.cursor);
-      if (i === this.cursor) return;
-      const removed = cols(cs.slice(i, this.cursor));
-      const tail = cs.slice(this.cursor);
-      const tailText = tail.join("");
-      this.buffer = cs.slice(0, i).join("") + tailText;
-      this.cursor = i;
-      echo(back(removed) + tailText + " ".repeat(removed) + back(cols(tail) + removed));
-    };
-    const replaceLine = (text) => {
-      const cs = chars();
-      const shown = cols(cs);
-      echo(forward(cols(cs.slice(this.cursor))) + back(shown) + " ".repeat(shown) + back(shown) + text);
-      this.buffer = text;
-      this.cursor = Array.from(text).length;
-    };
+` + DISPLAY + String.raw`
     const recall = (older) => {
+      const oldIndex = this.histIndex;
       if (older) {
         if (this.histIndex === null) {
           if (this.history.length === 0) return;
@@ -126,164 +109,205 @@ export const LINE_EDITING = String.raw`  processInput(input, raw, onEcho, onLine
           replaceLine(this.history[this.histIndex]);
         }
       }
+      if (oldIndex !== this.histIndex) this.undo = [];
     };
-    // Ctrl+R: search backwards through the same history used by Up.
-    const searchBack = (repeat = false) => {
-      const s = this.search;
-      const start = repeat ? s.index - 1 : this.history.length - 1;
-      for (let i = start; i >= 0; i--) {
-        if (this.history[i].includes(s.query)) {
-          s.index = i;
-          replaceLine(this.history[i]);
-          return;
+` + UNDO + TEXT + HISTORY_TOKENIZE + HISTORY_EXPAND + KILL + ISEARCH + String.raw`
+    const renderMatches = (matches) => {
+      const names = matches.map(m => m.value.replace(/[\x00-\x1f\x7f]/g, ch => "^" + String.fromCharCode(ch.charCodeAt(0) ^ 64)));
+      const maxWidth = Math.max(...names.map(s => cols(Array.from(s)))) + 2;
+      const columns = Math.max(1, Math.floor((this.completionCols?.() || 80) / maxWidth));
+      const rows = Math.ceil(names.length / columns);
+      let output = "\r\n";
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < columns; c++) {
+          const name = names[c * rows + r];
+          if (name === undefined) break;
+          output += name;
+          if (names[(c + 1) * rows + r] !== undefined) output += " ".repeat(maxWidth - cols(Array.from(name)));
         }
+        output += "\r\n";
       }
-      echo("\x07");
+      echo(output + this.prompt + visible(this.buffer) + back(remainingCols()));
+      resetDisplay();
     };
+    const quoteWord = (word, quote, done) => {
+      if (quote === "'") return "'" + word.replaceAll("'", "'\\''") + (done ? "'" : "");
+      if (quote === '"') return '"' + word.replace(/[\\\"$\x60]/g, "\\$&") + (done ? '"' : "");
+      return word.replace(/[\s\\'"\x60$!#&;|()<>*?\[\]{}]/g, "\\$&");
+    };
+    const complete = () => {
+      if (!this.completion) { echo("\x07"); return; }
+      const before = this.buffer, cursor = this.cursor, prefix = chars().slice(0, cursor).join("");
+      const repeat = this.completionTab === prefix;
+      this.completing = true;
+      this.completionQueue = [];
+      Promise.resolve().then(() => this.completion(prefix)).then(result => {
+        if (!this.editing || this.buffer !== before || this.cursor !== cursor) return;
+        const matches = result.matches;
+        if (!matches.length) { echo("\x07"); this.completionTab = null; return; }
+        let common = matches[0].value;
+        for (const m of matches) while (!m.value.startsWith(common)) common = Array.from(common).slice(0,-1).join("");
+        const unique = matches.length === 1;
+        if (unique || common !== result.word) {
+          const done = unique && !matches[0].directory;
+          const part = Array.from(prefix).slice(0,result.start).join("") + quoteWord(common,result.quote,done) + (done ? " " : "");
+          const tail = chars().slice(cursor).join("");
+          rl_add_undo();
+          replaceLine(part + tail);
+          moveTo(Array.from(part).length);
+          rl_redisplay();
+          this.completionTab = unique ? null : part;
+        } else if (repeat) {
+          if (matches.length > 100) {
+            this.completionConfirm = matches;
+            echo("\r\nDisplay all " + matches.length + " possibilities? (y or n)");
+          } else renderMatches(matches);
+        } else { this.completionTab = prefix; echo("\x07"); }
+      }).catch(() => echo("\x07")).finally(() => {
+        const queued = this.completionQueue;
+        this.completing = false;
+        this.completionQueue = [];
+        for (const chunk of queued) this.processInput(chunk, raw, onEcho, onLine, onSignal);
+      });
+    };
+    const submit = () => {
+      const line = this.buffer;
+      disablePaste();
+      moveTo(chars().length);
+      rl_redisplay();
+      this.buffer = "";
+      this.cursor = 0;
+      this.histIndex = null;
+      if (line !== "" && this.history.at(-1) !== line) {
+        this.history.push(line);
+        if (this.history.length > this.historySize) this.history.shift();
+      }
+      this.search = null;
+      this.editing = false;
+      echo("\r\n");
+      onLine(new TextEncoder().encode(line + "\n"));
+    };
+` + VI_MODE + KEYMAPS + String.raw`
     const bytes = input instanceof Uint8Array ? input : Uint8Array.from(input);
     const str = this.decoder.decode(bytes, { stream: true });
     for (const c of str) {
       const code = c.codePointAt(0);
+      if (this.completing) { this.completionQueue.push(new TextEncoder().encode(c)); continue; }
+      if (this.completionConfirm) {
+        const matches = this.completionConfirm;
+        if (c === "y" || c === "Y") { this.completionConfirm = null; renderMatches(matches); }
+        else if (c === "n" || c === "N" || code === 3) {
+          this.completionConfirm = null;
+          echo("\r\n" + this.prompt + visible(this.buffer) + back(remainingCols()));
+          resetDisplay();
+        } else echo("\x07");
+        continue;
+      }
+      if (code !== 9) this.completionTab = null;
       // After Enter, pass any typeahead in the same chunk to cooked stdin.
       if (!this.editing) {
         this.processCookedInput(new TextEncoder().encode(c), false, onEcho, onLine, onSignal);
         continue;
       }
-      if (this.search) {
-        if (code === 18) { searchBack(true); continue; }
-        if (code === 127 || code === 8) {
-          this.search.query = Array.from(this.search.query).slice(0, -1).join("");
-          searchBack();
-          continue;
+      if (this.paste !== null) {
+        this.paste += c;
+        if (this.paste.endsWith("\x1b[201~")) {
+          const paste = this.paste.slice(0,-6).replace(/\r\n?/g,"\n");
+          this.paste = null;
+          this.highlightPaste = true;
+          try { rl_insert(paste, 1, "edit"); } finally { this.highlightPaste = false; }
+          rl_redisplay(this.prompt,this.displayRegion);
+          this.pasteHighlighted = true;
+          this.lastCommand = "paste";
         }
-        if (code >= 32) { this.search.query += c; searchBack(); continue; }
-        this.search = null;
+        continue;
       }
-      if (this.escape === "\x1b") {
-        this.escape = c === "[" || c === "O" ? "\x1b" + c : "";
+      if (this.pasteHighlighted) { this.pasteHighlighted=false; this.displayRegion=null; }
+      if (this.quoted !== null) {
+        rl_insert(c, this.quoted, "edit");
+        this.quoted = null;
+        this.lastCommand = "quoted-insert";
+        rl_redisplay();
+        continue;
+      }
+      if (this.charSearch !== null) {
+        rl_char_search(c, this.charSearch);
+        this.charSearch = null;
+        rl_redisplay();
+        continue;
+      }
+      const searchEscape = this.search && code === 27;
+      if (this.search && _rl_isearch_dispatch(c, code)) continue;
+      if (this.searchEscapeTimer !== undefined) {
+        clearTimeout(this.searchEscapeTimer);
+        this.searchEscapeTimer = undefined;
+      }
+      if (this.extraPrefix || customPrefix(this.escape + c)) {
+        const seq = (this.extraPrefix || this.escape) + c;
+        this.escape = "";
+        clearTimeout(this.extraPrefixTimer);
+        this.extraPrefix = "";
+        if (customPrefix(seq)) {
+          this.extraPrefix = seq;
+          const timeout = Number(this.readline?.variables?.["keyseq-timeout"] ?? 500);
+          if (timeout > 0) this.extraPrefixTimer = setTimeout(() => {
+            if (this.extraPrefix !== seq) return;
+            this.extraPrefix = "";
+            if (Object.hasOwn(keymap,seq)) rl_dispatch(seq);
+            else if (Array.from(seq).length === 1) rl_dispatch(seq);
+            else echo("\x07");
+          }, timeout);
+        } else if (Object.hasOwn(keymap,seq)) rl_dispatch(seq);
+        else {
+          for (const k of seq) rl_dispatch(k);
+        }
+        continue;
+      }
+      if (viEnabled && this.escape === "\x1b" && c !== "[" && c !== "O") {
+        this.escape = "";
+        if (!this.viCommandMode) rl_vi_movement_mode();
+        if (c !== "\x1b") rl_dispatch(c);
+        continue;
+      }
+      if (this.escape === "\x18") {
+        this.escape = "";
+        rl_dispatch("\x18" + c);
+        continue;
+      }
+      if (this.escape === "\x1b" || this.escape === "\x1b\x1b") {
+        if (c === "[" || c === "O" || (c === "\x1b" && this.escape === "\x1b")) {
+          this.escape += c;
+        } else {
+          const key = this.escape + c;
+          this.escape = "";
+          rl_dispatch(key);
+        }
         continue;
       }
       if (this.escape !== "") {
         this.escape += c;
         if (this.escape.length > 32) { this.escape = ""; continue; }
         if (code >= 0x40 && code <= 0x7e) {
-          const seq = this.escape;
+          const key = this.escape;
           this.escape = "";
-          if (seq === "\x1b[D" || seq === "\x1bOD") moveTo(this.cursor - 1);
-          else if (seq === "\x1b[C" || seq === "\x1bOC") moveTo(this.cursor + 1);
-          else if (seq === "\x1b[A" || seq === "\x1bOA") recall(true);
-          else if (seq === "\x1b[B" || seq === "\x1bOB") recall(false);
-          else if (seq === "\x1b[H" || seq === "\x1bOH" || seq === "\x1b[1~" || seq === "\x1b[7~") moveTo(0);
-          else if (seq === "\x1b[F" || seq === "\x1bOF" || seq === "\x1b[4~" || seq === "\x1b[8~") moveTo(chars().length);
-          else if (seq === "\x1b[3~") deleteAt();
-          else if (seq === "\x1b[1;5D") wordLeft();
-          else if (seq === "\x1b[1;5C") wordRight();
-          else if (seq === "\x1b[3;5~") deleteWordBack();
+          rl_dispatch(key);
         }
         continue;
       }
-      if (code === 27) {
-        this.escape = "\x1b";
+      if (code === 27 || code === 24) {
+        this.escape = c;
+        // A standalone ESC terminates isearch. Readline waits briefly
+        // for an arrow or Meta sequence before consuming its prefix.
+        if (searchEscape || viEnabled && code === 27) this.searchEscapeTimer = setTimeout(() => {
+          if (this.escape === "\x1b") { this.escape = ""; if (viEnabled && !this.viCommandMode) { rl_vi_movement_mode(); rl_redisplay(); } }
+          this.searchEscapeTimer = undefined;
+        }, 100);
         continue;
       }
-      if (code === 3) {
-        moveTo(chars().length);
-        this.buffer = "";
-        this.cursor = 0;
-        this.histIndex = null;
-        this.search = null;
-        this.escape = "";
-        // No foreground job owns these bytes at the prompt. Submit an empty
-        // line so the real shell redraws its own prompt and remains alive.
-        this.editing = false;
-        echo("^C\r\n");
-        onSignal("SIGINT");
-        onLine(new Uint8Array([10]));
-        continue;
-      }
-      if (code === 4) {
-        // Empty prompt is EOF; a nonempty buffer deletes at the cursor.
-        if (this.buffer.length) deleteAt();
-        else {
-          this.editing = false;
-          onLine(new Uint8Array(0));
-        }
-        continue;
-      }
-      if (code === 28) {
-        onSignal("SIGQUIT");
-        continue;
-      }
-      if (code === 26) {
-        onSignal("SIGTSTP");
-        continue;
-      }
-      if (code === 127 || code === 8) {
-        deleteBefore();
-        continue;
-      }
-      if (code === 23) {
-        deleteWordBack();
-        continue;
-      }
-      if (code === 1) {
-        moveTo(0);
-        continue;
-      }
-      if (code === 5) {
-        moveTo(chars().length);
-        continue;
-      }
-      // Ctrl+U and Ctrl+K erase the visible prefix/suffix respectively.
-      if (code === 21) {
-        const cs = chars();
-        const removed = cols(cs.slice(0, this.cursor));
-        const tail = cs.slice(this.cursor);
-        this.buffer = tail.join("");
-        this.cursor = 0;
-        echo(back(removed) + this.buffer + " ".repeat(removed) + back(cols(tail) + removed));
-        continue;
-      }
-      if (code === 11) {
-        const cs = chars();
-        const removed = cols(cs.slice(this.cursor));
-        this.buffer = cs.slice(0, this.cursor).join("");
-        echo(" ".repeat(removed) + back(removed));
-        continue;
-      }
-      if (code === 12) {
-        echo("\x1b[2J\x1b[H" + this.prompt + this.buffer + back(cols(chars().slice(this.cursor))));
-        continue;
-      }
-      if (code === 18) {
-        this.search = {query: "", index: this.history.length};
-        searchBack();
-        continue;
-      }
-      if (code === 13 || code === 10) {
-        const line = this.buffer;
-        moveTo(chars().length);
-        this.buffer = "";
-        this.cursor = 0;
-        this.histIndex = null;
-        if (line !== "" && this.history.at(-1) !== line) {
-          this.history.push(line);
-          if (this.history.length > this.historySize) this.history.shift();
-        }
-        this.search = null;
-        this.editing = false;
-        echo("\r\n");
-        onLine(new TextEncoder().encode(line + "\n"));
-        continue;
-      }
-      if (code >= 32) insert(c);
+      rl_dispatch(c);
     }
     // Escape prefixes may be split across PTY writes.
   }`
-
-// The interpreter's history file is shared with other dsh processes.
-// The worker uses the existing guest FS, not browser or host storage.
-const HISTORY = String.raw`let historyFs=getFs2(),historyEnv=()=>({...(proc.env||{}),...(globalThis.__dshPromptEnv||{})}),historyPath=()=>historyEnv().HISTFILE||((historyEnv().HOME||"/home/user")+"/.dsh_history"),historySize=()=>{let n=Number(historyEnv().HISTSIZE||1000);return Number.isFinite(n)&&n>0?Math.min(Math.floor(n),100000):1000},historyLines=()=>{try{let s=historyFs.readFile(historyPath());return (typeof s==="string"?s:new TextDecoder().decode(s)).split("\n").filter(Boolean).slice(-historySize())}catch{return[]}},historySave=line=>{if(!line.trim())return;let a=historyLines();if(a.at(-1)===line)return;a.push(line);try{historyFs.writeFile(historyPath(),a.slice(-historySize()).join("\n")+"\n")}catch{}},historyBuiltin=script=>{if(!/^history(?:\s|$)/.test(script))return null;let arg=script.slice(7).trim();if(arg==="-c"){try{historyFs.writeFile(historyPath(),"");return 0}catch(e){stderr.write("history: "+String(e)+"\n");return 1}}if(arg&&!/^\d+$/.test(arg)){stderr.write("history: invalid argument: "+arg+"\n");return 2}let a=historyLines(),start=arg?Math.max(0,a.length-Number(arg)):0;for(let i=start;i<a.length;i++)stdout.write(String(i+1).padStart(5)+"  "+a[i]+"\n");return 0},prompt=()=>{let e=historyEnv(),h=e.HOME||"",c=dshCwdState||proc.cwd()||e.PWD||"/",d=h&&(c===h||c.startsWith(h+"/"))?"~"+c.slice(h.length):c,u=(e.USER||"user")+"@"+(e.HOSTNAME||"vibeos"),color=(e.TERM||"").includes("color"),p="\u2b22 "+(color?"\x1b[1;32m"+u+"\x1b[0m":u)+":"+(color?"\x1b[1;34m"+d+"\x1b[0m":d)+"$ ";try{ipc.send({f:"vibe.tty.prompt",prompt:p,history:historyLines(),size:historySize()})}catch{}stdout.write(p)};`;
 
 // A worker enters line editing only at its interactive prompt. The same
 // line discipline still handles foreground programs, with editing disabled.
@@ -302,10 +326,28 @@ const patchShellBinary = (source) => {
 	let shell = vm.runInNewContext(literal, Object.create(null), { timeout: 1000 });
 	if (typeof shell !== 'string') throw Error('Dusk shell patch: not a string');
 	shell = once(shell, 'stdout.write("dsh$ ");', 'prompt();', 'prompt');
+	// Dusk's interactive loop intercepts a bare node line before runOnce,
+	// bypassing the PATH resolver and job-control IPC completely. Delete
+	// that legacy shortcut: all executable invocations use the same shell
+	// dispatcher, including aliases, functions and registered foregrounds.
+	shell = once(shell, 'if(script==="node"){try{await runNodeRepl(stdout,stderr,readLine)}catch(e){stderr.write("node: "+String(e)+`\n`)}continue}', '', 'legacy in-shell REPL shortcut');
 	shell = once(shell, '},exitCode=0;for(;;){prompt();',
-		'},exitCode=0;' + HISTORY + 'for(;;){prompt();', 'interactive loop');
+		'},exitCode=0;' + HISTORY_TOKENIZE + HISTORY_EXPAND + BIND + BASH_HISTORY + BASH_BIND + 'for(;;){prompt();', 'interactive loop');
 	shell = once(shell, 'if(script.length!==0){if(script==="exit"||script==="quit")',
-		'if(script.length!==0){historySave(script);let hs=historyBuiltin(script);if(hs!==null){exitCode=hs;continue;}if(script==="exit"||script==="quit")',
+		String.raw`let editRequest=null;try{editRequest=ipc.send({f:"vibe.tty.takeEdit"}).value??null}catch{}
+        if(editRequest!==null){let result=await editAndExecute(editRequest);exitCode=result.status;if(result.line===undefined)continue;script=result.line;}
+        if(script.length!==0){
+          if(historyEnabled){let expanded;try{expanded=history_expand(script,historyLines(),historyExpansionState)}catch(e){stderr.write("bash: "+e.message+"\n");exitCode=1;continue;}
+            if(expanded.changed){script=expanded.line;stdout.write(script+"\n");}
+            if(expanded.printOnly){historySave(script);continue;}}
+          if(/^(?:set [+-]H|set [+-]o histexpand)$/.test(script)){historySave(script);historyEnabled=script.includes("-");exitCode=0;continue;}
+          let fcr=await fc_builtin(script);if(fcr!==null){exitCode=fcr.status;if(fcr.line===undefined){historySave(script);continue;}script=fcr.line;}
+          const hargs=historyArgs(script),nosave=hargs?.[0]==="history"&&["-s","-p"].includes(hargs[1]);
+          if(!nosave)historySave(script);
+          let hs=historyBuiltin(script);if(hs!==null){exitCode=hs;continue;}
+          let bs=bindBuiltin(script);if(bs!==null){exitCode=bs;continue;}
+          if(/^set -o (vi|emacs)$/.test(script)){rl_set_variable(readlineConfig,"editing-mode",script.slice(7));exitCode=0;continue;}
+          if(script==="exit"||script==="quit")`,
 		'interactive dispatch');
 	// runOnce already tracks PWD. Retain the last shell environment for the
 	// next prompt, so USER/HOSTNAME and the history variables are not static.
@@ -319,19 +361,65 @@ export const patchDuskShell = (source) => {
 	let patched = once(source, anchor,
 		LINE_EDITING + '\n' + '  processCookedInput(input, raw, onEcho, onLine, onSignal) {',
 		'line discipline');
+	patched = once(patched, '      masterDataCb == null ? void 0 : masterDataCb(transformed);\n    },',
+		String.raw`      masterDataCb == null ? void 0 : masterDataCb(transformed);
+      // Ctrl+O places the next history line after the new shell prompt.
+      if (discipline.operateNext && discipline.editing && !rawMode) {
+        discipline.promptTail = ((discipline.promptTail || "") + new TextDecoder().decode(transformed)).slice(-discipline.prompt.length);
+        if (discipline.promptTail === discipline.prompt) {
+          const next = discipline.operateNext;
+          discipline.operateNext = null;
+          discipline.promptTail = "";
+          discipline.buffer = next.line;
+          discipline.cursor = Array.from(next.line).length;
+          const index = discipline.history[next.index] === next.line ? next.index : discipline.history.lastIndexOf(next.line);
+          discipline.histIndex = index < 0 ? null : index;
+          masterDataCb?.(new TextEncoder().encode(next.line.replace(/[\x00-\x1f\x7f]/g, ch => "^" + String.fromCharCode(ch.charCodeAt(0) ^ 64))));
+        }
+      }
+    },`, 'operate-and-get-next output');
 	patched = once(patched, '    setRawMode(raw) {\n      rawMode = raw;\n    },',
 		`    setRawMode(raw) {
       rawMode = raw;
     },
-    setPrompt(prompt, history, size) {
+    takeEditRequest() {
+      const request = discipline.editRequest ?? null;
+      discipline.editRequest = null;
+      return request;
+    },
+    setPrompt(prompt, history, size, complete, readline) {
       discipline.prompt = prompt;
-      discipline.history = history.slice(-size);
+      discipline.readline = readline;
+      discipline.viCommandMode = false;
+      discipline.viOperator = null;
+      discipline.viCount = "";
+      discipline.viReplaceCount = 0;
+      discipline.promptTail = "";
+      discipline.completion = complete;
+      discipline.completionCols = () => cols;
+      discipline.completionTab = null;
+      discipline.completionConfirm = null;
+      discipline.history = size > 0 ? history.slice(-size) : [];
       discipline.historySize = size;
       discipline.histIndex = null;
       discipline.draft = "";
       discipline.cursor = Array.from(discipline.buffer).length;
       discipline.escape = "";
+      discipline.extraPrefix = "";
+      clearTimeout(discipline.extraPrefixTimer);
+      clearTimeout(discipline.searchEscapeTimer);
+      discipline.searchEscapeTimer = undefined;
       discipline.search = null;
+      discipline.undo = [];
+      discipline.lastCommand = null;
+      discipline.numericArg = null;
+      discipline.quoted = null;
+      discipline.charSearch = null;
+      discipline.paste = null;
+      discipline.pasteHighlighted = false;
+      discipline.displayState = null;
+      discipline.displayRegion = null;
+      discipline.mark = 0;
       discipline.decoder ||= new TextDecoder();
       discipline.editing = true;
     },`, 'PTY prompt mode');
