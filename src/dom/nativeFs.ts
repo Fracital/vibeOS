@@ -623,8 +623,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 					if ((mode & S_IFMT) === S_IFDIR) {
 						await raw.mkdir(path, { mode: mode & 0o7777 } as never, DESKTOP_USER);
 					} else if ((mode & S_IFMT) === S_IFREG || (mode & S_IFMT) === 0) {
-						await writeOut(path, new Uint8Array(0));
-						if (perms !== 0o644) await vfs.chmod(path, perms, DESKTOP_USER);
+						await createExclusive(path, new Uint8Array(0), perms);
 					} else {
 						fail('EPERM');
 					}
@@ -980,6 +979,27 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		void flush();
 	});
 
+	// O_CREAT|O_EXCL is decided by the actual backing filesystem, not
+	// by a prior stat. The descriptor remains open while copying bytes.
+	const createExclusive = async (path: string, bytes: Uint8Array, mode: number): Promise<number> => {
+		const parent = await layout.stat(parentOf(path), DESKTOP_USER);
+		if (!parent.isDirectory) fail('ENOTDIR');
+		const opened = await layout.openHandle(path, 1 | 64 | 128, DESKTOP_USER);
+		try {
+			let at = 0;
+			while (at < bytes.length) {
+				const result = await layout.writeHandle(opened.handle, bytes.subarray(at), at, DESKTOP_USER);
+				if (result.bytesWritten <= 0) fail('EIO');
+				at += result.bytesWritten;
+			}
+			await layout.fsyncHandle(opened.handle, DESKTOP_USER);
+			if (mode !== 0o644) await vfs.chmod(path, mode, DESKTOP_USER);
+		} finally {
+			await layout.closeHandle(opened.handle, DESKTOP_USER);
+		}
+		return 0;
+	};
+
 	// the session page's own file access: the operations of kernel-fs.mjs's
 	// page (), on the vibeOS layout
 	const page: NativeFsServer['page'] = async (op, path, data) => {
@@ -988,6 +1008,25 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				return layout.readFileBytes(path, DESKTOP_USER);
 			case 'text':
 				return layout.readFile(path, DESKTOP_USER);
+			case 'create':
+			case 'copy': {
+				try {
+					const options = (data ?? {}) as { exclusive?: boolean; overwrite?: boolean; destination?: string; mode?: number; bytes?: Uint8Array };
+					if (op === 'create' && options.exclusive !== true || op === 'copy' && options.overwrite !== false) fail('EINVAL');
+					const dest = op === 'copy' ? options.destination : path;
+					if (typeof dest !== 'string' || !dest.startsWith('/') || dest.includes('\0') || !path.startsWith('/') || path.includes('\0')) throw new Errno('EINVAL');
+					const source = op === 'copy' ? await layout.stat(path, DESKTOP_USER) : null;
+					if (source?.isDirectory) fail('EISDIR');
+					const bytes = source ? await layout.readFileBytes(path, DESKTOP_USER) : options.bytes ?? new Uint8Array();
+					if (!(bytes instanceof Uint8Array)) fail('EINVAL');
+					const mode = options.mode ?? (source && 'mode' in source ? Number(source.mode) & 0o777 : 0o644);
+					if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777) fail('EINVAL');
+					return await createExclusive(dest, bytes, mode);
+				} catch (error) {
+					const code = codeOf(error) ?? 'EIO';
+					throw Object.assign(Error(code + ': ' + path), { code, errno: errnos[code] ?? errnos.EIO });
+				}
+			}
 			case 'write':
 			case 'append': {
 				const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array((data as ArrayLike<number>) ?? []);

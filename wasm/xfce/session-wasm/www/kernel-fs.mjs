@@ -155,7 +155,7 @@ export class KernelFs {
 	}
 
 	checkName(name) {
-		if(typeof name !== 'string' || name === '' || name === '.' || name === '..' || name.includes('/'))fail(EINVAL);
+		if(typeof name !== 'string' || name === '' || name === '.' || name === '..' || name.includes('/') || name.includes('\0'))fail(EINVAL);
 		if(new TextEncoder().encode(name).length > nameMax)fail(ENAMETOOLONG);
 	}
 
@@ -740,6 +740,31 @@ export class KernelFs {
 				const bytes = node.data.slice(0, node.size);
 				return op === 'text' ? new TextDecoder().decode(bytes) : bytes;
 			}
+			case 'create':
+			case 'copy': {
+				const options=data || {};
+				if(typeof path!=='string'||!path.startsWith('/')||path.includes('\0'))fail(EINVAL);
+				if(op==='create' && options.exclusive!==true || op==='copy' && options.overwrite!==false)fail(EINVAL);
+				const source=op==='copy'?this.resolve(path):null;
+				if(source && !isFile(source.mode))fail(isDir(source.mode)?EISDIR:EINVAL);
+				const dest=source?options.destination:path;
+				if(typeof dest!=='string'||!dest.startsWith('/')||dest.includes('\0'))fail(EINVAL);
+				const [dir,name]=this.resolveParent(dest);
+				if(!isDir(dir.mode))fail(ENOTDIR);
+				if(!this.mountOf(dir) || dir===this.root)fail(EPERM);
+				this.checkName(name);
+				if(dir.entries.has(name))fail(EEXIST);
+				const bytes=source?this.read(source,0,source.size):options.bytes===undefined?new Uint8Array():options.bytes;
+				if(!(bytes instanceof Uint8Array))fail(EINVAL);
+				const mode=options.mode??(source?source.mode&0o777:0o644);
+				if(!Number.isInteger(mode)||mode<0||mode>0o7777)fail(EINVAL);
+				if(bytes.length>fileMax)fail(EFBIG);
+				if(this.used+bytes.length>this.quota)fail(ENOSPC);
+				const node=this.make(dir.ino,name,S_IFREG|mode,this.user[0],this.user[1],dir.persist);
+				this.write(node,0,bytes);
+				this.link(dir,name,node);
+				return 0;
+			}
 			case 'write':
 			case 'append': {
 				const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data || []);
@@ -802,6 +827,7 @@ export class KernelFs {
 			if(err instanceof FsError) {
 				const e = new Error(`${op} ${path}: errno ${err.errno}`);
 				e.errno = err.errno;
+				e.code = ({20:'EEXIST',44:'ENOENT',31:'EISDIR',54:'ENOTDIR',28:'EINVAL',51:'ENOSPC',22:'EFBIG',63:'EPERM',32:'ELOOP',37:'ENAMETOOLONG',75:'EXDEV',8:'EBADF',55:'ENOTEMPTY'})[err.errno];
 				throw e;
 			}
 			throw err;
