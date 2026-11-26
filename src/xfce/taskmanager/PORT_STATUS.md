@@ -2,6 +2,27 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: shared vgtk 58cdc75 + XFWM 79e7971 matrix
+
+Toolbar height first: **45px in C1/C2/F1/F2**, previously 42px. GtkSearchEntry now uses entry.search and is 226x34 at (169,6). Graph y45, scrolled/tree header y146 and process rows y171 are restored. Shared ce94bc16 fixes the 3px downstream shift. Strict DOM TypeScript and 22/22 taskmanager units pass.
+
+Reused detached private tree on 9388e75: 37eb4bd/c41f9a9, raw Pango 7af4b65 and Cairo 98b5ebb, XFWM through 79e7971 (default placement and frame focus, no opt-in query), shared vgtk through 58cdc75, owned 8710e02. Private commit 4e13269d409772ad763bccc4bc01cdaae2afb9b6, tree 3a4ef996aeccd8b81b4004404fb206ecf88e9071, site 3788f819837f88ea. Resolved d642a24 guestText.ts conflict only by preserving both scoped font options and the previous Cairo surface API/disposal; prior WM types conflict resolution remains. No shared changes on the owned branch. Pinned native rasterizer pair from held17/98b5ebb reused with verified SHA256.
+
+Initial pinned C2 failed the two-identical-consecutive-frame settle gate despite active=true, documentFocus=true, owner Task Manager, zero animations. Coordinator-approved retry on the exact same site, no changed gates, passed. Three original accepted fixture cells and C2 retry linked in .parity/taskmanager-pixels-58cdc75-fixture-accepted; original failure retained separately. Frozen all four pass. Accepted strict capture prerequisites 8/8 (identity, placement, focus, Cairo, Pango, clear icon, viewport dimensions, fixture proc bytes when applicable). Raw unmasked differing RGBA pixels, no rescaling, no coordinate alignment or masks:
+
+| Cell | Private commit / tree | Pinned client/frame | Frozen client/frame | Pinned viewport | Frozen viewport |
+|---|---|---:|---:|---:|---:|
+| C1 | 4e13269 / 3a4ef99 | 1738 | 21994 | 29933 | 50223 |
+| C2 | 4e13269 / 3a4ef99 | 6259 | 69749 | 117988 | 181503 |
+| F1 | 4e13269 / 3a4ef99 | 1702 | 22044 | 29898 | 50276 |
+| F2 | 4e13269 / 3a4ef99 | 7112 | 70814 | 118765 | 182576 |
+
+Pinned client region counts on the same commit/tree, order C1/C2/F1/F2: toolbar 1477/5541/1465/5204, search 1160/4245/1148/3908, toolbuttons 317/1296/317/1296, CPU plot 3/46/0/42, memory plot 8/78/0/80, status 0/0/0/1222, header 1/1/1/1, rows/empty/titlebar zero in every cell, legend 249/593/236/563. Real process data remain a named live-versus-pinned difference; do not mask them or substitute pinned fixture as release oracle. Frozen 0/4 exact, pinned 0/4 exact.
+
+Widget-level repro sent to port-vgtk-2 via lilxan-ask. Host GTK 3.24.49 isolated upstream process-window.ui toolbar 400x45, min/nat 253x45; buttons (4,4,37,38) and (41,4,37,38), image alloc (14,9,16,27) and (51,9,16,27); inner toolitem/alignment (80,6,315,34), search min/nat168x34 alloc (169,6,226,34). Candidate agrees, but reference entry visible border (156,6,239,34). Thus no justified taskmanager alignment tweak. Frozen manifest GTK 3.24.53 f90db0289333c52b86b08060d6c5ee49742adb28; recovered GResource byte-identical directly from frozen xfce4-taskmanager.wasm at offset 9688592, length 1685884, SHA256 de361e578853cdc08518ee54243af96ed3cc224658d2f3c7381f1e7c4acd6cc0. Frozen Adwaita CSS SHA256 311834c1118157502b3b31259dbb71a97d5fe4cc2ba273ae81c2c6caa0d1c892, entry min-height32 padding8 border1 radius5, left/right image margins6, focus inset1. No special entry.search rule except emoji picker. Frozen settings.ini Tango, DejaVu Sans 9; actual app Sans 10.
+
+Legend independent native GTK gtk_widget_draw 16x17 device-scaled at 1x and 2x gives zero diffs against all 12 reference dot crops. Client bounding boxes (13,577,16,17), (134,577,16,17), (265,577,16,17). Candidate C1 dots 70/74/74, C2 182/182/185, F1 70/72/72, F2 175/176/176. Source upstream process-window.c:389-418 GtkLabel(NULL), size request16x16, CSS border-radius50% and #aed581/#fff176/#e57373; gtk_label_draw -> gtk_css_gadget_draw -> gtk_css_style_render_background -> _gtk_rounded_box_path -> cairo_fill. Shared CSS rounded background rasterization remains the blocker. Native C probes, comparison driver and compact evidence committed in parity-widgets; all raw crops, PNG diffs, direct native oracle, extracted CSS, provenance and logs retained in .parity/stack-58cdc75/widget. No shared correction newer than 58cdc75 available at completion per coordinator. Default-off, no push. Exact parity NOT DONE.
+
 ## 2026-11-26: held-17 kernel and guest Cairo graph integration
 
 Private detached 9388e75 stack: 37eb4bd and c41f9a9 (kernel lstat/picker), 7af4b65 and 98b5ebb (shared text/Cairo bridge), owned 1c7753c. The font catalog initializes and strict DOM TypeScript and all 22 units pass, including the kernel picker. No shared source fixes in the owned branch. The graph port 35e85eb requires the Cairo bridge; integrate that dependency before the taskmanager commit.

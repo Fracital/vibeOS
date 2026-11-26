@@ -1,0 +1,7 @@
+{
+  "wasm": "xfce4-taskmanager.wasm",
+  "sha256": "c2500e3ca67c8a56269984460154eb012d53ab1d2b734ebd056d708e87591b54",
+  "offset": 9688592,
+  "length": 1685884,
+  "resourceSha256": "de361e578853cdc08518ee54243af96ed3cc224658d2f3c7381f1e7c4acd6cc0"
+}

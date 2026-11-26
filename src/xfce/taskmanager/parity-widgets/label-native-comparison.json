@@ -1,0 +1,194 @@
+[
+  {
+    "d": 1,
+    "engine": "chromium",
+    "name": "start",
+    "kind": "reference",
+    "different": 0,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "chromium",
+    "name": "start",
+    "kind": "candidate",
+    "different": 70,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "firefox",
+    "name": "start",
+    "kind": "reference",
+    "different": 0,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "firefox",
+    "name": "start",
+    "kind": "candidate",
+    "different": 70,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "chromium",
+    "name": "change",
+    "kind": "reference",
+    "different": 0,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "chromium",
+    "name": "change",
+    "kind": "candidate",
+    "different": 74,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "firefox",
+    "name": "change",
+    "kind": "reference",
+    "different": 0,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "firefox",
+    "name": "change",
+    "kind": "candidate",
+    "different": 72,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "chromium",
+    "name": "stop",
+    "kind": "reference",
+    "different": 0,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "chromium",
+    "name": "stop",
+    "kind": "candidate",
+    "different": 74,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "firefox",
+    "name": "stop",
+    "kind": "reference",
+    "different": 0,
+    "total": 272
+  },
+  {
+    "d": 1,
+    "engine": "firefox",
+    "name": "stop",
+    "kind": "candidate",
+    "different": 72,
+    "total": 272
+  },
+  {
+    "d": 2,
+    "engine": "chromium",
+    "name": "start",
+    "kind": "reference",
+    "different": 0,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "chromium",
+    "name": "start",
+    "kind": "candidate",
+    "different": 182,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "firefox",
+    "name": "start",
+    "kind": "reference",
+    "different": 0,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "firefox",
+    "name": "start",
+    "kind": "candidate",
+    "different": 175,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "chromium",
+    "name": "change",
+    "kind": "reference",
+    "different": 0,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "chromium",
+    "name": "change",
+    "kind": "candidate",
+    "different": 182,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "firefox",
+    "name": "change",
+    "kind": "reference",
+    "different": 0,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "firefox",
+    "name": "change",
+    "kind": "candidate",
+    "different": 176,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "chromium",
+    "name": "stop",
+    "kind": "reference",
+    "different": 0,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "chromium",
+    "name": "stop",
+    "kind": "candidate",
+    "different": 185,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "firefox",
+    "name": "stop",
+    "kind": "reference",
+    "different": 0,
+    "total": 1088
+  },
+  {
+    "d": 2,
+    "engine": "firefox",
+    "name": "stop",
+    "kind": "candidate",
+    "different": 176,
+    "total": 1088
+  }
+]
