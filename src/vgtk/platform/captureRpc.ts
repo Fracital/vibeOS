@@ -19,7 +19,9 @@ export function serveGuestCapture(rpc:NativeRpc,provider:()=>Capture|undefined,l
    active.set(port,{pid,abort});
    port.onmessage=event=>{if(event.data==='abort')abort.abort();};
    port.onmessageerror=()=>abort.abort();
-   const result=await capture(argv,{cwd:options.cwd,env:options.env,signal:abort.signal});
+   let result:SpawnCaptureResult;
+   try{result=await capture(argv,{cwd:options.cwd,env:options.env,signal:abort.signal});}
+   catch(error){if(abort.signal.aborted)throw aborted();throw error;}
    if(abort.signal.aborted||dead||(pid!==0&&!live(pid)))throw aborted();
    return result;
   }finally{active.delete(port);port.close();}
