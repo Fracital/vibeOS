@@ -213,28 +213,12 @@ function getController(): Promise<StompControllerInstance> {
 // site that sends no CORS headers: the emulator's copy.sh disks and states. It goes to the
 // transport, not the service worker (the page is not one of its clients), so the proxy's
 // same-origin rules and cache do not apply, and the origin's status (206 for a Range), headers
-// and streamed body come back as they are. The transport worker drops an AbortSignal, so
-// `signal` cancels the body instead.
-export async function stompFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: BodyInit | null; signal?: AbortSignal } = {}): Promise<Response> {
-	const controller = await getController();
-	const answer = await controller.transport.request(new URL(url), (init.method ?? 'GET').toUpperCase(), init.body ?? null, Object.entries(init.headers ?? {}), undefined);
-	let body = [101, 103, 204, 205, 304].includes(answer.status) ? null : answer.body;
-	const signal = init.signal;
-	if (body && signal) {
-		const reader = body.getReader();
-		const stop = () => void reader.cancel(signal.reason).catch(() => {});
-		if (signal.aborted) stop();
-		else signal.addEventListener('abort', stop, { once: true });
-		body = new ReadableStream<Uint8Array>({
-			pull: async (sink) => {
-				const part = await reader.read();
-				if (part.done) sink.close();
-				else sink.enqueue(part.value);
-			},
-			cancel: (reason) => reader.cancel(reason),
-		});
-	}
-	return new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers });
+// and streamed body come back as they are. stompFetch.ts applies `signal` as fetch () does,
+// since the transport worker drops it; tooling/test-stomp-fetch.mjs holds its cases.
+import { transportFetch } from './stompFetch';
+import type { StompFetchInit } from './stompFetch';
+export function stompFetch(url: string, init: StompFetchInit = {}): Promise<Response> {
+	return transportFetch(async () => (await getController()).transport, url, init);
 }
 
 // External webview windows share the same Stomp controller and transport as vibeBrowser.
