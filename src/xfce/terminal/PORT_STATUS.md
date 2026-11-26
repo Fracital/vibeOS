@@ -568,3 +568,99 @@ which independently validates focus/geometry/transcript/hash metadata
 and recomputes every RGBA difference with no mask. Private integration
 tree removed after preserving evidence. No production terminal
 registration or font workaround, no push.
+
+### 2026-11-26 14:56Z registered application gate (blocked)
+
+Owner source now has a default-off `port.ts` descriptor for terminal,
+replacing `xfce4-terminal` only when selected. `application.ts` reads
+actual Xfconf and legacy terminalrc preferences, guest passwd and
+executable identity, and the translated CLI options. The worker uses
+`PlatformServices.pty` and never substitutes a process or transcript:
+opens the child after real grid allocation, passes actual input and
+resize requests, forwards output, and closes the view after both child
+exit and PTY EOF. The single-tab GTK view uses the existing VTE
+Terminal, WidgetGrid, VteDrawingArea, keyboard/mouse, palette and scoped
+raw guest Pango service. No diagnostic canvas swap in this path.
+
+Focused strict TS compilation of the descriptor dependency graph and
+52 tests pass (49 prior regressions and 3 new lifecycle/configuration
+unit tests). Test double is confined to application.test.mjs. The
+unit build uses .parity/full-port-unit/tsconfig.json extending
+../../tsconfig.dom.json, compilerOptions {noEmit:false,outDir:'./js',
+rootDir:'../../src',rewriteRelativeImportExtensions:true}, include
+../../src/xfce/terminal/port.ts; execute the emitted application tests
+with node --test. Results: .parity/full-port-unit/test-focused.log.
+
+Shared dependencies are not all present in the requested stack.
+`GuestPtyService` is declared but worker/sessionPage/sessionContract
+have no actual PTY RPC service at provider 597cbfdd (also absent at
+044a486). The worker refuses to launch if missing. Lil xan assigned
+native-port-plan-2 the seam, so no private substitute, no candidate
+build/browser run without it. Clipboard ownership, live WM title
+RPC, GTK scrollbar adjustment and full menu actions remain incomplete;
+requests are in .handoff/vgtk-api-requests.md. Single-tab only;
+unsupported toolbar, dropdown, multitab and preferences paths are not
+claimed complete. Menubar uses the approved existing GTK Box/menuitem
+pattern. Initial VTE natural requisition, font/prompt rendering and
+real window resize still require browser comparison.
+
+Private source composition (approval mcp-20261126T151324-920301):
+archive 7526fa5 on 9388e75, cumulative provider diff 9388e75..044a486
+(includes c41f9a9 and prerequisites), cumulative xfwm diff
+9388e75..43b3b24 (includes 79e7971), retaining both setAppId identity
+and setSize initial placement in the one conflicted DesktopWindow type.
+Applied raw Pango 7af4b65 and approved vgtk 6558280, 8cbf031, d642a24
+individual deltas, plus owner source and harness. Full input hashes:
+    9388e75b8ddefa189daaf88f2863f2e65b136885 Merge commit '32b5d64' into claude/integration-native
+    c41f9a91e5d453818c2005ca30814071de621b42 Integrate native process and filesystem ABI with opt-in window identity and foreground routing
+    044a4865ea8a05af313f15e43648ee0c63ad8b6e Refresh native terminal winsize from the real outer PTY
+    79e7971dd210729f3a1f3d72c44b5ebcbf621cd6 Default to frozen-reference frame activation focus
+    43b3b24b2123f1716a481aed299f1c6b01f2bc63 Keep client focus during passive GTK dock hover
+    ce38a490444d8f36a3d03752dfede0d8a3e1a112 Record rebased terminal grid and exact client comparisons
+    7af4b658b2a4ca117da701b66075fcd995b43343 Restore raw Pango layout and context metrics on master
+    7526fa581f337857e3230f898a12eb7563eaaf5b Verify terminal parity with matched raw and composited captures
+    65582801d34eeba08716ff2bb6a12e5f719c7d53 Forward native GTK window identity to the desktop resolver
+    8cbf031acc91ef0c3ceeace1d2b631127e868402 Isolate GTK settings file preferences from Xfconf per native view
+    d642a24a88094658f6b7641d96938408fadcc1c0 Resolve Pango font options from the owning GTK theme scope
+
+Private indexed source tree before this status entry:
+1d92978fec0fa4c07a35727151db0311d8400b4e. Retained in
+.parity/full-port-stack, 106 MB after removing locally duplicated git
+objects that are present in shared read-only alternates. No candidate
+build yet, conditional build/browser allocation awaits shared RPC.
+
+Frozen normal-launcher reference: actual trusted clicks Applications >
+Terminal Emulator, real dsh$ prompt, typing, builtin rejection,
+BusyBox rejection, plain ls /, pointer resize, exit. All four cells
+complete the supported lifecycle, release the PTY and child/terminal
+processes; exact color gate is unavailable. The real frozen dsh says
+`ls: unrecognized option '--color=always'` and
+`bash: /bin/busybox: No such file or directory`. Its native command
+registry excludes busybox. No artificial ANSI output, no frozen changes.
+
+| Cell | Initial client | Initial PTY | Resized client | Resized PTY | Exit |
+| --- | --- | --- | --- | --- | --- | --- |
+| C1 | 813x483 | 79x24 | 903x540 | 88x27 | 0 PTYs |
+| C2 | 813x483 | 79x24 | 903x540 | 88x27 | 0 PTYs |
+| F1 | 813x483 | 79x24 | 883x521 | 86x26 | 0 PTYs |
+| F2 | 813x483 | 79x24 | 903x540 | 88x27 | 0 PTYs |
+
+Initial frame 813x513 at (234,169) in all four. Resized F1 was
+captured at its actual smaller settled allocation; no normalization.
+Reference-only evidence: .parity/full-port-reference/final-captures,
+final-captures.sha256 and original/failed runs in captures and
+retry-captures. Capture script stores lossless gzip RGBA with SHA256
+of decoded bytes. Browser slots released. No synthetic candidate.
+
+`tooling/smoke-terminal-registered.mjs` launches using trusted panel
+clicks, asserts selected registered view (candidate) vs WASM (ref),
+records all six interactive states, and checks real PTY/process exit.
+`node tooling/compare-terminal-matched.mjs --registered CANDIDATE_DIR
+REFERENCE_DIR` checks per-state focus, DPR, geometry, actual PTY
+transcripts/winsize and whole composited frame/client RGBA. Raw layers
+are only comparable with equal scope (whole Broadway client vs VTE
+only is not a match). No mask or resampling. Existing diagnostic mode
+still passes all four cells; new registered comparison verifies frozen
+capture hashes but returns exact=false for all four because candidate
+is missing and color is unavailable. Native terminal is not a default-on
+candidate. No push.
