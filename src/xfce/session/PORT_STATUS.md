@@ -691,3 +691,49 @@ Evidence: .parity/session-evidence/root-matrix-2026-11-26/
 contains all viewport and window PNGs, exact diffs, process/rect JSON,
 raw thumbnail files, both build logs, manifest input hashes and the
 private composition patch. Private build removed after the run.
+
+### 2026-11-26 16:14Z allocation diagnostic
+
+The private protected candidate was rebuilt from the saved composition;
+all seven staged input hashes matched, protected build passed, and the
+real Chromium 1x comparison repeated 22285 differing pixels. The DOM
+tree was captured from the actual session dialog after stable allocation.
+The earlier host GTK 3.24 allocation trace is a separate corroborating
+oracle, not a frozen WASM widget tree.
+
+| Child | Host GTK x/y/w/h | Actual candidate x/y/w/h |
+| --- | --- | --- |
+| Dialog | 0/0/346/187 | 0/0/348/180 |
+| Main box (including 12px border/padding) | 2/2/342/149 | 3/3/342/147 |
+| Title | 14/14/318/19 | 15/15/318/17 |
+| Separator | 14/39/318/1 | 15/38/318/1 |
+| Primary row | 14/46/318/93 | 15/45/318/93 |
+| Log Out | 14/46/102/93 | 15/45/102/93 |
+| Restart | 122/46/102/93 | 123/45/102/93 |
+| Shut Down | 230/46/102/93 | 231/45/102/93 |
+| Action area | 2/151/342/34 | 3/150/342/27 |
+| Cancel | 258/151/86/34 | 257/150/88/27 |
+
+The candidate adds its 1px CSS dialog border on both sides to the
+2px content area padding (horizontal +2). Title line allocation is
+17 rather than 19 (-2 vertical), which cancels the extra 2 vertical
+border pixels. The action area is 7px short because
+GtkButtonBox.requisition in src/vgtk/widgets/buttonBox.ts writes
+inline min-height:27px with border-box sizing. The action button's
+4px vertical padding and 1px borders are otherwise correct, but the
+GTK CSS content minimum of 24px plus those insets is 34px.
+Candidate min-width is 88px versus the host GTK allocation of 86px.
+The primary buttons and both row spacings (6px primary, 4px action)
+are correct. Shared vgtk and text metric owners have the findings.
+
+The private frozen reference reproduced 346x187 on all diagnostic
+attempts. The instrumented module instantiated successfully and the
+final retry inserted a valid read-only probe at GTK map/allocation
+boundaries, but no frozen widget tree was emitted. The hook returned
+only an instance/memory acknowledgement. No additional retry was
+authorized. Thus the detailed reference-side table above uses the
+prior host GTK trace, not the frozen binary. The candidate tree, hook
+acknowledgement, diagnostic scripts and both screenshots are under
+.parity/session-evidence/root-matrix-2026-11-26/allocation-diagnostic/.
+Both private copies were deleted: 1288699904 bytes of allocated tree
+size (1251746551 apparent bytes); no change to the original reference.
