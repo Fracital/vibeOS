@@ -56,6 +56,8 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	readonly history:ThunarHistory;
 	readonly model:ThunarTreeViewModel;
 	readonly columnModel:ThunarColumnModel;
+	private readonly releaseColumnModel:()=>void;
+	private readonly columnSignal:number;
 	private readonly services:StandardViewServices;
 	private currentDirectory:ThunarFile|null=null;
 	private folder?:{folder:ThunarFolder;release:()=>void};
@@ -80,7 +82,8 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 			errorNotFound:file=>services.error(new GioError('NOT_FOUND','Failed to open directory "'+file.displayName+'"')),
 		});
 		this.model=new ThunarTreeViewModel(services.preferences);
-		this.columnModel=new ThunarColumnModel(services.preferences);
+		const columnLease=ThunarColumnModel.acquire(services.preferences,services.error);
+		this.columnModel=columnLease.model;this.releaseColumnModel=columnLease.release;
 		this.history.connect('change-directory',(_sender,file:NavigatorFile)=>{
 			const task=this.setCurrentDirectory(file,true);this.navigation=task;
 			void task.catch(services.error).finally(()=>{if(this.navigation===task)this.navigation=undefined});
@@ -88,7 +91,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.history.connect('history-changed',()=>this.publish());
 		this.model.connect('rows-changed',()=>{this.reconcileSelection();this.publish()});
 		this.model.connect('notify::loading',()=>this.setLoading(this.model.getLoading()));
-		this.columnModel.connect('columns-changed',()=>this.publish());
+		this.columnSignal=this.columnModel.connect('columns-changed',()=>this.publish());
 		for(const name of ['last-details-view-zoom-level','last-icon-view-zoom-level','last-compact-view-zoom-level','misc-folder-item-count','last-show-hidden']){
 			this.prefSignals.push(services.preferences.connect('notify::'+name,()=>this.requestMetadata()));
 		}
@@ -286,7 +289,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.viewDisposed=true;this.metadataGeneration++;this.directoryGeneration++;
 		this.disconnectDirectory();
 		for(const id of this.prefSignals)this.services.preferences.disconnect(id);
-		this.model.dispose();this.columnModel.dispose();this.history.dispose();super.dispose();
+		this.model.dispose();this.columnModel.disconnect(this.columnSignal);this.releaseColumnModel();this.history.dispose();super.dispose();
 	}
 }
 

@@ -1,11 +1,13 @@
 // Thunar 4.21.7 c5787ce8, thunar/thunar-column-model.c.
 // GPL-2.0-or-later; see THUNAR.LICENSE.
-// Partial: load order, widths, visibility and getters; persist order/widths/
-// visibility using same xfconf properties. GTK tree-model API and 1s width
-// saving timer in the upstream editor are pending.
+// Column order, visibility and deferred width persistence from upstream.
+// GObject lifetime is represented by explicit shared leases.
 import { GObject } from '../../vgtk/object';
-import { columns, type ThunarColumn } from './thunar-enum-types';
-import type { ThunarPreferences } from './thunar-preferences';
+import { columns, columnNames, type ThunarColumn } from './thunar-enum-types';
+import { propertySpecs, type ThunarPreferences } from './thunar-preferences';
+
+const special = (column: ThunarColumn): boolean => column === 'THUNAR_COLUMN_DATE_DELETED' || column === 'THUNAR_COLUMN_RECENCY' || column === 'THUNAR_COLUMN_LOCATION';
+type ColumnPreference = 'last-details-view-column-order' | 'last-details-view-column-widths' | 'last-details-view-visible-columns';
 
 export class ThunarColumnModel extends GObject {
 	private order: ThunarColumn[] = [...columns];
@@ -13,13 +15,38 @@ export class ThunarColumnModel extends GObject {
 	private visible = new Set<ThunarColumn>();
 	private readonly preferences: ThunarPreferences;
 	private readonly handlers: number[];
-	constructor(preferences: ThunarPreferences) {
+	private readonly blocked = new Set<ColumnPreference>();
+	private widthTimer?: ReturnType<typeof setTimeout>;
+	private writeQueue: Promise<void> = Promise.resolve();
+	private closed = false;
+	private readonly onError: (error: unknown) => void;
+	private static readonly defaults = new WeakMap<ThunarPreferences, {model: ThunarColumnModel; refs: number}>();
+	static acquire(preferences: ThunarPreferences, error: (error: unknown) => void): {model: ThunarColumnModel; release: () => void} {
+		let entry = this.defaults.get(preferences);
+		if (!entry) {
+			entry = {model: new ThunarColumnModel(preferences, error), refs: 0};
+			this.defaults.set(preferences, entry);
+		}
+		entry.refs++;
+		const held = entry;
+		let released = false;
+		return {model: held.model, release: () => {
+			if (released) return;
+			released = true;
+			if (--held.refs === 0) {
+				this.defaults.delete(preferences);
+				held.model.dispose();
+			}
+		}};
+	}
+	constructor(preferences: ThunarPreferences, onError: (error: unknown) => void = error => { console.error(error); }) {
 		super();
 		this.preferences = preferences;
+		this.onError = onError;
 		this.handlers = [
-			preferences.connect('notify::last-details-view-column-order', () => { this.loadColumnOrder(); this.emit('columns-changed'); }),
-			preferences.connect('notify::last-details-view-column-widths', () => { this.loadColumnWidths(); this.emit('columns-changed'); }),
-			preferences.connect('notify::last-details-view-visible-columns', () => { this.loadVisibleColumns(); this.emit('columns-changed'); }),
+			preferences.connect('notify::last-details-view-column-order', () => { if (!this.blocked.has('last-details-view-column-order')) { this.loadColumnOrder(); this.emit('columns-changed'); } }),
+			preferences.connect('notify::last-details-view-column-widths', () => { if (!this.blocked.has('last-details-view-column-widths')) this.loadColumnWidths(); }),
+			preferences.connect('notify::last-details-view-visible-columns', () => { if (!this.blocked.has('last-details-view-visible-columns')) { this.loadVisibleColumns(); this.emit('columns-changed'); } }),
 		];
 		this.loadColumnOrder();
 		this.loadColumnWidths();
@@ -38,10 +65,32 @@ export class ThunarColumnModel extends GObject {
 	}
 	async saveColumnOrder(order: readonly ThunarColumn[]): Promise<void> {
 		if (order.length !== columns.length || new Set(order).size !== columns.length || order.some(column => !columns.includes(column))) throw Error('Invalid column order');
-		await this.preferences.set('last-details-view-column-order',order.join(','));
+		this.order = [...order];
+		const saved = this.savePreference('last-details-view-column-order', order.join(','));
+		this.emit('columns-changed');
+		await saved;
+	}
+	// thunar_column_model_move: remove at source and insert at destination.
+	async move(source: number, destination: number): Promise<void> {
+		if (!Number.isInteger(source) || !Number.isInteger(destination) || source < 0 || destination < 0 || source >= columns.length || destination >= columns.length) return;
+		const order = [...this.order];
+		order.splice(destination, 0, order.splice(source, 1)[0]);
+		await this.saveColumnOrder(order);
+	}
+	private savePreference(name: ColumnPreference, value: string): Promise<void> {
+		// Serialize asynchronous xfconf writes and ignore our own notify handler,
+		// as the upstream g_signal_handlers_block_by_func does.
+		const task = this.writeQueue.then(async () => {
+			this.blocked.add(name);
+			try { await this.preferences.set(name, value); }
+			finally { this.blocked.delete(name); }
+		});
+		this.writeQueue = task.catch(() => {});
+		return task;
 	}
 	private loadColumnWidths(): void {
-		const configured = this.preferences.getProperty<string>('last-details-view-column-widths').split(',');
+		const value = this.preferences.getProperty<string>('last-details-view-column-widths');
+		const configured = value === '' ? [] : value.split(',');
 		this.widths = new Map(columns.map(column => [column,column === 'THUNAR_COLUMN_NAME' ? 200 : 50]));
 		for (let n = 0; n < columns.length && n < configured.length; n++) {
 			const width = parseInt(configured[n],10) || 0;
@@ -49,7 +98,7 @@ export class ThunarColumnModel extends GObject {
 		}
 	}
 	async saveColumnWidths(): Promise<void> {
-		await this.preferences.set('last-details-view-column-widths',columns.map(c=>this.getColumnWidth(c)).join(','));
+		await this.savePreference('last-details-view-column-widths',columns.map(c=>this.getColumnWidth(c)).join(','));
 	}
 	private loadVisibleColumns(): void {
 		const configured = this.preferences.getProperty<string>('last-details-view-visible-columns').split(',');
@@ -57,20 +106,41 @@ export class ThunarColumnModel extends GObject {
 		this.visible.add('THUNAR_COLUMN_NAME');
 	}
 	async setColumnVisible(column: ThunarColumn, visible: boolean): Promise<void> {
-		if (column === 'THUNAR_COLUMN_NAME') return;
-		const next = new Set(this.visible);
-		if (visible) next.add(column);
-		else next.delete(column);
-		await this.preferences.set('last-details-view-visible-columns',columns.filter(c=>next.has(c)).join(','));
+		if (!columns.includes(column) || column === 'THUNAR_COLUMN_NAME') return;
+		if (this.visible.has(column) === visible && !special(column)) return;
+		if (visible) this.visible.add(column);
+		else this.visible.delete(column);
+		this.emit('columns-changed');
+		if (!special(column)) await this.savePreference('last-details-view-visible-columns', columns.filter(c=>this.visible.has(c) && !special(c)).join(','));
 	}
 	getColumnOrder(): readonly ThunarColumn[] { return [...this.order]; }
+	getColumnName(column: ThunarColumn): string | null { return columnNames[column] ?? null; }
 	getColumnVisible(column: ThunarColumn): boolean { return this.visible.has(column); }
-	getColumnWidth(column: ThunarColumn): number { return this.widths.get(column) ?? 50; }
+	getColumnWidth(column: ThunarColumn): number { return this.widths.get(column) ?? -1; }
 	setColumnWidth(column: ThunarColumn, width: number): void {
-		if (width < 0 || !Number.isInteger(width)) return;
+		if (this.closed || !columns.includes(column) || width < 0 || !Number.isInteger(width) || this.widths.get(column) === width) return;
 		this.widths.set(column,width);
+		if (this.widthTimer !== undefined) clearTimeout(this.widthTimer);
+		this.widthTimer = setTimeout(() => {
+			this.widthTimer = undefined;
+			void this.saveColumnWidths().catch(this.onError);
+		}, 1000);
+	}
+	async reset(): Promise<void> {
+		// The upstream reset deliberately does not reset column widths.
+		await this.writeQueue;
+		await this.preferences.set('last-details-view-column-order', propertySpecs['last-details-view-column-order'].default);
+		await this.preferences.set('last-details-view-visible-columns', propertySpecs['last-details-view-visible-columns'].default);
+		this.emit('columns-changed');
 	}
 	override dispose(): void {
+		if (this.closed) return;
+		this.closed = true;
+		if (this.widthTimer !== undefined) {
+			clearTimeout(this.widthTimer);
+			this.widthTimer = undefined;
+			void this.saveColumnWidths().catch(this.onError);
+		}
 		for (const handler of this.handlers) this.preferences.disconnect(handler);
 		super.dispose();
 	}
