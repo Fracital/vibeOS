@@ -65,13 +65,13 @@ test('live window worker routes tagged scroll/pattern/navigation to the correct 
 	};
 	const displaySubscribers=new Set(),iconSubscribers=new Set();
 	const subscribe=(set,fn)=>{set.add(fn);return()=>set.delete(fn)};
-	const messages=[];
+	const messages=[],iconLookups=[];
 	const services={
 		env:{HOME:'/home/xfce'},
 		fs:{async stat(path){if(!children[path]&&!entries.has(path))throw Object.assign(Error('missing'),{code:'ENOENT'});return {directory:!!children[path],size:42,mtime:1}},async readDir(path){if(!children[path])throw Error('not directory');return children[path]},async readFile(){throw Error('missing')},watch(){return()=>{}}},
 		xfconf:{channel:()=>channel},
 		display:{monitors:()=>[{id:'m',scale:2}],activeMonitor:()=>'m',subscribe:fn=>subscribe(displaySubscribers,fn)},
-		icons:{lookup:async()=>undefined,subscribe:fn=>subscribe(iconSubscribers,fn)},
+		icons:{lookup:async(name,size,scale,options)=>{iconLookups.push({name,size,scale,options});if(name==='go-previous'||name==='go-previous-symbolic')return {path:'/icons/back.png',url:'blob:back',size,scale,symbolic:true,surface:{scale,factor:1.5}};return undefined},subscribe:fn=>subscribe(iconSubscribers,fn)},
 		launcher:{openUri:async()=>{}}
 	};
 	let worker;
@@ -84,6 +84,8 @@ test('live window worker routes tagged scroll/pattern/navigation to the correct 
 		const route=(id,type,payload)=>receive('tab-event',{id,type,payload});
 		await receive('window-init','/home/xfce');
 		const a=lastTabs().activeId;assert.equal(lastTabs().pages.length,1);assert.equal(lastTabs().showTabs,false);
+		const toolbar=messages.filter(m=>m.type==='window-settings').at(-1)?.payload;assert.equal(toolbar.icons.back,'blob:back');assert.deepEqual(toolbar.toolbarIconSurfaces.back,{scale:2,factor:1.5});assert.equal(toolbar.toolbarIconSymbolic.back,true);
+		assert.ok(iconLookups.some(r=>r.name.startsWith('go-previous')&&r.options?.natural===true));assert.ok(iconLookups.some(r=>r.name==='window-close-symbolic'&&!r.options?.natural));
 		assert.equal(listeners.size,1);
 		await route(a,'select-by-pattern',{pattern:'file2'});assert.deepEqual(state(a).selected,['file:///home/xfce/file2']);
 		assert.equal(state(a).cursorRequest.uri,'file:///home/xfce/file2');

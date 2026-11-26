@@ -223,7 +223,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	function makeTool(id:string):GtkToolButton{
 		const old=toolButtons.get(id);if(old)return old.button;
 		const [label,action]=actions[id]??[id];
-		const image=new GtkImage({visible:true,'pixel-size':24});
+		const image=new GtkImage({visible:true,'icon-size':24});
 		const button=new GtkToolButton({visible:true,label,'tooltip-text':label,sensitive:!!action||id==='menu'});button.setIconWidget(image);
 		button.connect('clicked',()=>{if(action)run(action);else if(id==='menu')openMenu(button,Object.values(menus).flat())});
 		if(id==='back'||id==='forward'){
@@ -261,7 +261,10 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				if(!next.menubar&&!toolbar.getChildren().includes(makeTool('menu')))toolbar.insert(makeTool('menu'),-1);
 			}
 			for(const [id,{button,image}] of toolButtons){
-				image.setProperty('src',next.icons[id]??'');image.setProperty('pixel-size',next.smallIcons?16:24);
+				image.setProperty('icon-size',next.smallIcons?16:24);
+				image.setProperty('icon-surface',next.toolbarIconSurfaces[id]);
+				image.setProperty('symbolic',next.toolbarIconSymbolic[id]);
+				image.setProperty('src',next.icons[id]??'');
 				if(id==='back')button.setSensitive(state?.canBack??false);
 				else if(id==='forward')button.setSensitive(state?.canForward??false);
 				else if(id==='open-parent')button.setSensitive(state?.directory!=='file:///');

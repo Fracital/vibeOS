@@ -17,10 +17,11 @@ import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-loc
 import type { ConflictResponse } from './thunar-transfer-job';
 import { ThunarWindowTabs, tabTitle, type TabTitle, type TabBehavior } from './thunar-window-tabs';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
+import type { IconSurfaceSpec } from '../../vgtk/platform/types';
 export interface WindowTabsState {pages:{id:number;title:TabTitle}[];activeId:number|null;showTabs:boolean}
 export interface WindowSettings {
 	menubar:boolean;statusbar:boolean;showHidden:boolean;separator:number;
-	toolbar:string;smallIcons:boolean;shortcutIconSize:number;icons:Record<string,string>;locationIcon:string;locationStyle:string;locationButtons:LocationButtonRow[];
+	toolbar:string;smallIcons:boolean;shortcutIconSize:number;icons:Record<string,string>;toolbarIconSurfaces:Record<string,IconSurfaceSpec>;toolbarIconSymbolic:Record<string,boolean>;locationIcon:string;locationStyle:string;locationButtons:LocationButtonRow[];
 }
 const toolbarIcons:Record<string,string>={
 	'close-tab':'window-close-symbolic','path-left':'pan-start','path-right':'pan-end','path-edit':'document-edit',
@@ -152,17 +153,22 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 	const publish=async()=>{
 		const id=++generation,smallIcons=prefs.getProperty<boolean>('misc-small-toolbar-icons');
 		const symbolic=prefs.getProperty<boolean>('misc-symbolic-icons-in-toolbar');
-		const icons:Record<string,string>={};
+		const icons:Record<string,string>={},toolbarIconSurfaces:Record<string,IconSurfaceSpec>={},toolbarIconSymbolic:Record<string,boolean>={};
 		await Promise.all(Object.entries(toolbarIcons).map(async([action,name])=>{
-			const result=await services.icons.lookup(action==='close-tab'?name:symbolic?name+'-symbolic':name,action==='close-tab'?16:smallIcons?16:24,scale(),{symbolic:action==='close-tab'||symbolic}).catch(()=>undefined)
-				??await services.icons.lookup(name,action==='close-tab'?16:smallIcons?16:24,scale()).catch(()=>undefined);
+			// thunar_window_create_toolbar_item_from_action uses GTK_ICON_SIZE_LARGE_TOOLBAR,
+			// not a forced pixel size. Tab and pathbar gadgets retain their own requests.
+			const natural=action!=='close-tab'&&!action.startsWith('path-');
+			const size=action==='close-tab'?16:smallIcons?16:24;
+			const result=await services.icons.lookup(action==='close-tab'?name:symbolic?name+'-symbolic':name,size,scale(),{symbolic:action==='close-tab'||symbolic,...(natural?{natural:true}:{})}).catch(()=>undefined)
+				??await services.icons.lookup(name,size,scale(),natural?{natural:true}:undefined).catch(()=>undefined);
 			icons[action]=result?.url??'';
+			if(natural&&result){if(result.surface)toolbarIconSurfaces[action]=result.surface;toolbarIconSymbolic[action]=result.symbolic}
 		}));
 		const directory=view?.getCurrentDirectory()??null,locationIcon=directory?await metadata.icon(directory,16,scale()).catch(()=>undefined):undefined;
 		const locationStyle=prefs.getProperty<string>('last-location-bar');
 		const locationButtons=locationStyle==='ThunarLocationButtons'?await pathButtons.setCurrentDirectory(directory,visiblePathButtons):[];
 		if(disposed||id!==generation)return;
-		const state:WindowSettings={menubar:prefs.getProperty('last-menubar-visible'),statusbar:prefs.getProperty('last-statusbar-visible'),showHidden:prefs.getProperty('last-show-hidden'),separator:prefs.getProperty('last-separator-position'),toolbar:prefs.getProperty('last-toolbar-items'),smallIcons,shortcutIconSize:Number(prefs.getProperty<string>('shortcuts-icon-size').split('_').pop())||24,icons,locationIcon:locationIcon??'',locationStyle,locationButtons};
+		const state:WindowSettings={menubar:prefs.getProperty('last-menubar-visible'),statusbar:prefs.getProperty('last-statusbar-visible'),showHidden:prefs.getProperty('last-show-hidden'),separator:prefs.getProperty('last-separator-position'),toolbar:prefs.getProperty('last-toolbar-items'),smallIcons,shortcutIconSize:Number(prefs.getProperty<string>('shortcuts-icon-size').split('_').pop())||24,icons,toolbarIconSurfaces,toolbarIconSymbolic,locationIcon:locationIcon??'',locationStyle,locationButtons};
 		context.send('window-settings',state as unknown as CloneValue);
 	};
 	const prefSignals=['last-menubar-visible','last-statusbar-visible','last-show-hidden','last-separator-position','last-toolbar-items','last-location-bar','misc-small-toolbar-icons','misc-symbolic-icons-in-toolbar','shortcuts-icon-size'].map(name=>prefs.connect('notify::'+name,()=>void publish()));
