@@ -940,7 +940,16 @@ test('legacy icon migration picks newer 4.18 filename and translates only its mo
 	assert.deepEqual(migrated, ['right', 'left']);
 });
 
-import { newRegularFileIcon, isFileHidden } from './file-icons/xfdesktop-regular-file-icon.ts';
+import { newRegularFileIcon, isFileHidden, readDesktopRc } from './file-icons/xfdesktop-regular-file-icon.ts';
+
+test('XfceRc desktop fields tolerate invalid lines and use literal locale and escape rules', () => {
+	const bytes = new TextEncoder().encode('[Desktop Entry]\ninvalid line\nHidden = YES  \nComment=base\nComment[fr]=a\\s\\ b\\n\nComment[fr_CA]=region\nComment[de]=German\n');
+	assert.equal(readDesktopRc(bytes, 'C').get('Hidden'), 'YES');
+	assert.equal(readDesktopRc(bytes, 'fr_CA.UTF-8').get('Comment'), 'region');
+	assert.equal(readDesktopRc(bytes, 'fr_FR.UTF-8').get('Comment'), 'a\\s b\n');
+	assert.equal(readDesktopRc(bytes, 'fr_FR.UTF-8', 'de:fr').get('Comment'), 'German');
+	assert.equal(readDesktopRc(bytes, 'fr_FR.UTF-8', 'C:fr').get('Comment'), 'base');
+});
 
 test('desktop visibility follows Xfce session restrictions and backup rules without dimming icons', async () => {
 	const info = { directory: false, size: 5, mtime: 0, mimeType: 'application/x-desktop' };

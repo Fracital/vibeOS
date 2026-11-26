@@ -1090,7 +1090,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 617 | `xfdesktop_load_icon_from_desktop_file` | not done |  |
 | 729 | `xfdesktop_regular_file_icon_get_gicon` | not done |  |
 | 835 | `xfdesktop_regular_file_icon_peek_label` | not done |  |
-| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done | regular icon tooltip, C-locale size and MIME descriptions implemented; XfceRc locale and MIME aliases pending |
+| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done | regular icon tooltip, C-locale size, MIME descriptions and XfceRc locale lookup implemented; MIME aliases pending |
 | 921 | `xfdesktop_regular_file_can_write_parent` | not done |  |
 | 953 | `xfdesktop_regular_file_icon_is_hidden_file` | done | file-icons/xfdesktop-regular-file-icon.ts: hidden field |
 | 958 | `xfdesktop_regular_file_icon_peek_file_info` | not done |  |
@@ -1098,7 +1098,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 972 | `xfdesktop_regular_file_icon_peek_file` | not done |  |
 | 979 | `xfdesktop_regular_file_icon_update_file_info` | not done |  |
 | 1032 | `cb_folder_contents_changed` | not done |  |
-| 1085 | `is_desktop_file_hidden` | not done | file-icons/xfdesktop-regular-file-icon.ts: isDesktopFileHidden (GKeyFile-backed, XfceRc parsing differences pending) |
+| 1085 | `is_desktop_file_hidden` | not done | file-icons/xfdesktop-regular-file-icon.ts: isDesktopFileHidden, readDesktopRc (XfceRc simple parser and locale matching; byte edge cases pending) |
 | 1117 | `is_file_hidden` | not done | file-icons/xfdesktop-regular-file-icon.ts: isFileHidden (backup suffix, guest GFileInfo backup field pending) |
 | 1141 | `xfdesktop_regular_file_icon_new` | not done |  |
 
