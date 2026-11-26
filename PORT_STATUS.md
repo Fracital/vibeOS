@@ -209,3 +209,23 @@ Explicit upstream-placement selector also passes all eight geometry
 cells. The unpositioned default oracle is not asserted for that
 selector; compatibility frame center uses its workarea. Evidence:
 .parity/center-hints/upstream/candidate-*.json.
+
+## Logout keyboard ownership
+
+Page WM provider tryGrabLogoutKeyboard(target) implements the mapped hidden
+probe and mapped dialog contract from 45c7398d logoutHost.ts. The owner
+lock is exclusive with window picking, keyboard Move/Resize, cycling
+and shortcut capture. Normal key delivery to the dialog remains intact;
+outside focus attempts are redirected, WM accelerators are suspended,
+and the idempotent release restores the prior connected focus target.
+This is page-local ownership, not an OS or browser-reserved key grab.
+The worker/session lifecycle is owned by port-session.
+
+Strict TS and diff-check pass. tooling/smoke-native-wm-contracts.mjs
+uses the real lite desktop and trusted Alt+F4; 15/15 checks each in
+C1/C2/F1/F2 (60/60), including contention, unmapped rejection, child
+focus, focus guard, picker rejection, hidden mounted probe and release.
+Chromium required Page.bringToFront; the initial background-page fixture
+failed focus event delivery. Firefox's BiDi expression needed an IIFE.
+Evidence .parity/native-wm-contracts/{chromium,firefox}-{1,2}x.json.
+These are WM contract tests, not logout-dialog RGBA captures.

@@ -23,6 +23,7 @@ import {createPanelDialogs} from './panelDialogs';
 import {createWorkspaces, deleteWorkspace, getWorkspaces, insertWorkspace, moveInLayout, switchWorkspace} from './workspaces';
 import {createSessionController} from './sessionActions';
 import {installWmHost} from './wmHost';
+import {keyboardGrabOwner} from './xfwmKeyboardGrab';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
 import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
@@ -2198,6 +2199,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// and the other Super chords must not also open the menu
 	let superAlone = false;
 	const desktopKeyDown = (event: KeyboardEvent): void => {
+		const owner = keyboardGrabOwner();
+		if(owner && owner !== 'cycle'){superAlone = false;return;}
 		cycle.press(event);
 		if(!event.repeat)superAlone = event.key === 'Meta' && !event.ctrlKey && !event.altKey && !event.shiftKey;
 		if(event.defaultPrevented || windowsLayer.closest('[inert]'))return;
@@ -2281,6 +2284,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// <Alt>F1); Super is vibeOS's binding, as it is for the legacy menu.
 	const desktopKeyUp = (event: KeyboardEvent): void => {
 		cycle.release(event);
+		const owner = keyboardGrabOwner();
+		if(owner && owner !== 'cycle'){superAlone = false;return;}
 		if(cycle.keyup(event)){event.preventDefault();event.stopPropagation();return;}
 		if(event.key !== 'Meta' || !superAlone)return;
 		superAlone = false;
@@ -2328,7 +2333,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(!panelMenus.contains(target))panelMenus.dismiss();
 	});
 	document.addEventListener('keydown', (event) => {
-		if(event.key === 'Escape') {
+		if(!keyboardGrabOwner() && event.key === 'Escape') {
 			setMenu(false);
 			desktopMenus.dismiss();
 		}
