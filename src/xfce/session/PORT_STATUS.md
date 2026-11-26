@@ -83,7 +83,7 @@ be documented and verified, not counted as implemented by assumption.
 
 ## Function inventory (upstream source order within each file)
 
-Inventory: 405 functions, 336 translated browser paths, 46 excluded, 23 not done.
+Inventory: 405 functions, 343 translated browser paths, 46 excluded, 16 not done.
 
 ### xfce4-session/ice-layer.c
 
@@ -575,7 +575,7 @@ iceauth.ts; 1.0.11 Node wasm and native C differential; per-process production w
 
 ### iceauth/process.c
 
-iceauth.ts; duplicate linked-list memory corruption intentionally not reproduced, signal handlers translated, error edge paths remain; guest pipe binary reference passed.
+iceauth.ts; duplicate linked-list memory corruption intentionally not reproduced; deterministic multi-file head linkage verified against C (six input records produce a,c,e,f), signal and finalization paths translated, 1024-byte temp-name limit and -n recovery diagnostics tested; guest pipe binary reference passed. Guest atomic manager authority writes remain separate. C hard links are absent in the guest and the rename fallback is used.
 
 - [x] `binaryEqual` (DONE)
 - [x] `prefix` (DONE)
@@ -591,24 +591,24 @@ iceauth.ts; duplicate linked-list memory corruption intentionally not reproduced
 - [x] `die` (DONE)
 - [x] `catchsig` (DONE)
 - [x] `register_signals` (DONE)
-- [ ] `auth_initialize` (NOT DONE)
-- [ ] `write_auth_file` (NOT DONE)
-- [ ] `auth_finalize` (NOT DONE)
+- [x] `auth_initialize` (DONE)
+- [x] `write_auth_file` (DONE)
+- [x] `auth_finalize` (DONE)
 - [x] `process_command` (DONE)
 - [x] `fprintfhex` (DONE)
 - [x] `dump_entry` (DONE)
 - [x] `extract_entry` (DONE)
 - [x] `match_auth` (DONE)
-- [ ] `merge_entries` (NOT DONE)
+- [x] `merge_entries` (DONE)
 - [x] `search_and_do` (DONE)
 - [x] `remove_entry` (DONE)
 - [x] `print_help` (DONE)
 - [x] `do_help` (DONE)
 - [x] `do_questionmark` (DONE)
 - [x] `do_list` (DONE)
-- [ ] `do_merge` (NOT DONE)
+- [x] `do_merge` (DONE)
 - [x] `do_extract` (DONE)
-- [ ] `do_add` (NOT DONE)
+- [x] `do_add` (DONE)
 - [x] `do_remove` (DONE)
 - [x] `do_info` (DONE)
 - [x] `do_exit` (DONE)
@@ -625,7 +625,7 @@ iceauth-file.ts, iceauth-lock.ts, iceauth-guest.ts; actual KernelFs exclusive MK
 - [x] `IceReadAuthFileEntry` (DONE)
 - [x] `IceFreeAuthFileEntry` (DONE)
 - [x] `IceWriteAuthFileEntry` (DONE)
-- [ ] `IceGetAuthFileEntry` (NOT DONE)
+- [x] `IceGetAuthFileEntry` (DONE)
 - [x] `read_short` (DONE)
 - [x] `read_string` (DONE)
 - [x] `read_counted_string` (DONE)

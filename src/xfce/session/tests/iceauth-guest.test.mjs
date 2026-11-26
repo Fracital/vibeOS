@@ -26,3 +26,20 @@ test('iceauth uses real guest MKNOD locks and writes private authority inodes', 
 	assert.equal(kernel.page('stat','/tmp/exported').mode & 0o777,0o600);
 	assert.deepEqual(kernel.page('read',path),kernel.page('read','/tmp/exported'));
 });
+
+test('guest iceauth keeps the -n recovery file when final installation fails',async()=>{
+ const kernel=new KernelFs({home:'/home/user'});await kernel.start();
+ const original=kernel.page.bind(kernel);
+ const server={request:kernel.request.bind(kernel),page:(op,path,data)=>{
+  if(op==='rename'&&path==='/tmp/auth-n')throw Error('EACCES');
+  return original(op,path,data);
+ }};
+ const services=createIceAuthGuestServices(server,123);
+ const errors=[];
+ const status=await runIceAuth({argv:['iceauth','-f','/tmp/auth','add','ICE','""','net','cookie','ff'],cwd:'/',env:{},stdin:async()=>new Uint8Array(),isatty:()=>false,stdout:()=>{},stderr:b=>errors.push(b)},services);
+ assert.equal(status,0);
+ assert.match(Buffer.concat(errors).toString(),/unable to link authority file \/tmp\/auth, use \/tmp\/auth-n/);
+ assert.equal(kernel.page('exists','/tmp/auth-n'),true);
+ assert.equal(kernel.page('stat','/tmp/auth-n').mode&0o777,0o600);
+ assert.equal(kernel.page('exists','/tmp/auth-l'),false);
+});

@@ -3,7 +3,7 @@
 import type { CommandIO } from './cli.ts';
 import { decode, encode, guestPath } from './cli.ts';
 import type { FileSystem } from '../../vgtk/platform/types';
-import { readAuthEntries, writeAuthEntries, binaryEqual, type IceAuthFileEntry } from './iceauth-file.ts';
+import { readAuthEntries, writeAuthEntries, binaryEqual, iceAuthFileName, type IceAuthFileEntry } from './iceauth-file.ts';
 
 export interface IceAuthLock {
 	// Real virtual FS IceLockAuthFile semantics: exclusive -c/-l files,
@@ -14,6 +14,13 @@ export interface IceAuthLock {
 export interface IceAuthServices {
 	fs: Pick<FileSystem, 'readFile' | 'stat' | 'writeFile' | 'writeFileAtomic'>;
 	locks: IceAuthLock;
+	// CLI finalization preserves -n on replacement failure, unlike the
+	// manager's private authority atomic-write API.
+	replaceAuthority?(path:string,bytes:Uint8Array):Promise<void>;
+}
+export class AuthorityWriteError extends Error{
+	readonly stage:'open'|'write'|'replace';
+	constructor(stage:'open'|'write'|'replace',cause:unknown){super(String(cause),{cause});this.stage=stage;}
 }
 const table = [
 	['add',2,'add       add an entry\n          add protoname protodata netid authname authdata'],
@@ -100,14 +107,7 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 		}
 	}
 	verbose ??= io.isatty(1);
-	if (filename === undefined) {
-		// IceAuthFileName() prefers the environment override, then
-		// XDG_RUNTIME_DIR (without a dot), then HOME.
-		const runtime = io.env.XDG_RUNTIME_DIR;
-		const directory = runtime || io.env.HOME;
-		filename = io.env.ICEAUTHORITY ?? (directory ? (directory.length === 1 ? '' : directory) +
-			'/' + (runtime !== undefined ? 'ICEauthority' : '.ICEauthority') : undefined);
-	}
+	filename ??= iceAuthFileName(io.env);
 	if (filename === undefined) { err(program + ':  unable to generate an authority file name\n'); return 1; }
 	const path = guestPath(io.cwd, filename);
 	let unlock: (() => void | Promise<void>) | undefined;
@@ -263,12 +263,18 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 				case 'merge': {
 					if (args.length < 2) return bad();
 					const incoming: IceAuthFileEntry[] = [];
+					let lastHead=-1;
 					for (const name of args.slice(1)) {
 						const bytes = await open(name);
 						if (!bytes) continue;
 						const parsed = readAuthEntries(bytes);
 						if (!parsed.length) err(prefix() + 'unable to read any entries from file "' + (name==='-'?'(stdin)':name) + '"\n');
-						else incoming.push(...parsed);
+						else {
+							// Upstream do_merge passes the head, not the tail, to add_to_list.
+							if(lastHead>=0)incoming.splice(lastHead+1);
+							lastHead=incoming.length;
+							incoming.push(...parsed);
+						}
 					}
 					if (incoming.length) {
 						const {nnew,nrepl} = merge(incoming);
@@ -333,8 +339,19 @@ export async function runIceAuth(io: CommandIO, services: IceAuthServices): Prom
 			else if (!allowed) err(program + ':  ' + filename + ' not writable, changes ignored\n');
 			else {
 				if (verbose) out((ignoreLocks?'Ignoring locks and writing':'Writing') + ' authority file ' + filename + '\n');
-				try { await fs.writeFileAtomic(path,writeAuthEntries(entries)); }
-				catch { err(program + ':  unable to write authority file ' + filename + '-n\n'); }
+				if(encode(filename).length+3>1024)err(program+':  unable to write authority file filename too long\n');
+				else try {
+					const bytes=writeAuthEntries(entries);
+					if(services.replaceAuthority)await services.replaceAuthority(path,bytes);
+					else await fs.writeFileAtomic(path,bytes);
+				}catch(error){
+					const stage=error instanceof AuthorityWriteError?error.stage:'write';
+					if(stage==='replace')err(program+':  unable to link authority file '+filename+', use '+filename+'-n\n');
+					else {
+						if(stage==='open')err(program+':  unable to open tmp file "'+filename+'-n"\n');
+						err(program+':  unable to write authority file '+filename+'-n\n');
+					}
+				}
 			}
 		}
 		return io.caughtSignal?.() !== undefined || (dying && !io.signal?.aborted) ? 0 : status || io.signal?.aborted ? 1 : 0;

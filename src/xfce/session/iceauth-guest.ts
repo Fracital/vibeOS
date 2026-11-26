@@ -2,7 +2,7 @@
 // VKFILES protocol as wasm programs; MKNOD creates exclusively in the
 // kernel, not a separate JavaScript lock table. Works with the async
 // kernel Worker proxy and the pre-0e in-process filesystem.
-import type { IceAuthServices } from './iceauth.ts';
+import { AuthorityWriteError, type IceAuthServices } from './iceauth.ts';
 import { createIceAuthLocks } from './iceauth-lock.ts';
 import { encode } from './cli.ts';
 interface Attr {
@@ -53,6 +53,19 @@ export function createIceAuthGuestServices(server: GuestAuthorityFs, pid: number
 		await server.page('write',path,bytes);
 	};
 	return {
+		async replaceAuthority(path,bytes){
+			// The guest has no hard links: libICE falls back to rename.
+			const temporary=path+'-n';
+			try{await unlink(temporary);}catch{}
+			try{await create(temporary,{exclusive:true,mode:0o600});}
+			catch(error){throw new AuthorityWriteError('open',error);}
+			try{await server.page('write',temporary,bytes);}
+			catch(error){throw new AuthorityWriteError('write',error);}
+			// Preserve the upstream recovery file when installing it fails.
+			try{await unlink(path);}catch{}
+			try{await server.page('rename',temporary,path);}
+			catch(error){throw new AuthorityWriteError('replace',error);}
+		},
 		locks: createIceAuthLocks({
 			async stat(path) {
 				const value = await stat(path);

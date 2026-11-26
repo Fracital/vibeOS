@@ -199,3 +199,42 @@ test('malformed ICE connection logs I/O error and removes stream watches', async
 		assert.equal(errors.length,1);
 	} finally {connection.close();manager.dispose();}
 });
+
+test('IceGetAuthFileEntry selects first complete matching record and handles missing files',async()=>{
+ const {getAuthFileEntry}=await import('../iceauth-file.ts');
+ const first={protocolName:'ICE',protocolData:Uint8Array.of(0),networkId:'net',authName:'cookie',authData:Uint8Array.of(1)};
+ const second={...first,authData:Uint8Array.of(2)};
+ const f=memory();
+ f.files.set('/tmp/auth',writeAuthEntries([first,second]));
+ assert.deepEqual(await getAuthFileEntry(f.fs,{ICEAUTHORITY:'auth'},'/tmp','ICE','net','cookie'),first);
+ assert.equal(await getAuthFileEntry(f.fs,{ICEAUTHORITY:'auth'},'/tmp','XSMP','net','cookie'),undefined);
+ assert.equal(await getAuthFileEntry(f.fs,{ICEAUTHORITY:'absent'},'/tmp','ICE','net','cookie'),undefined);
+});
+test('merge preserves the upstream multi-file head linkage (not an invented all-records merge)',async()=>{
+ const f=memory();
+ const row=id=>({protocolName:'ICE',protocolData:new Uint8Array(),networkId:id,authName:'cookie',authData:Uint8Array.of(1)});
+ f.files.set('/one',writeAuthEntries([row('a'),row('b')]));
+ f.files.set('/two',writeAuthEntries([row('c'),row('d')]));
+ f.files.set('/three',writeAuthEntries([row('e'),row('f')]));
+ const result=await invoke(f,['-v','-f','/out','merge','/one','/two','/three']);
+ assert.equal(result.status,0);
+ assert.deepEqual(readAuthEntries(f.files.get('/out')).map(e=>e.networkId),['a','c','e','f']);
+ assert.match(result.stdout.toString(),/4 entries read in:  4 new, 0 replacements/);
+});
+test('authority finalization distinguishes temporary-open and install failures',async()=>{
+ const {AuthorityWriteError}=await import('../iceauth.ts');
+ const f=memory();
+ const args=['-f','/auth','add','ICE','""','net','cookie','abcd'];
+ f.replaceAuthority=async()=>{throw new AuthorityWriteError('open',Error('EACCES'))};
+ let r=await invoke(f,args);
+ assert.equal(r.status,0);
+ assert.match(r.stderr.toString(),/unable to open tmp file "\/auth-n"\niceauth:  unable to write authority file \/auth-n/);
+ f.replaceAuthority=async()=>{throw new AuthorityWriteError('replace',Error('EACCES'))};
+ r=await invoke(f,args);
+ assert.equal(r.status,0);
+ assert.match(r.stderr.toString(),/unable to link authority file \/auth, use \/auth-n/);
+ assert.equal(f.events.at(-1)[0],'unlock');
+ const long='/'+ 'x'.repeat(1022);
+ r=await invoke(f,['-i','-f',long,...args.slice(2)]);
+ assert.match(r.stderr.toString(),/unable to write authority file filename too long/);
+});
