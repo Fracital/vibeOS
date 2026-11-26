@@ -2,7 +2,7 @@
 // View-side mounting and widget creation. Only implemented internal plugins
 // are accepted. No default switch or wasm suppression until all ten exist.
 import type { ProgramMessage, ViewContext, ViewProgram, MonitorInfo, MenuAnchor } from '../../vgtk/index.ts';
-import { GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog, GtkLabel, GtkSeparator, GtkComboBoxText } from '../../vgtk/index.ts';
+import { GtkBox, GtkWidget, GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog, GtkLabel, GtkSeparator, GtkComboBoxText } from '../../vgtk/index.ts';
 import { PanelPreferencesView, AddItemsView } from './panel-preferences-dialog.view.ts';
 import { PluginPropertiesView, pluginTitles } from './plugin-properties.view.ts';
 import type { ConfiguredPanel, ConfiguredPlugin } from './panel-application.ts';
@@ -37,6 +37,15 @@ function anchors(snap: SnapPosition, horizontal: boolean): [MenuAnchor, MenuAnch
 	}
 	if ([SnapPosition.E, SnapPosition.EC, SnapPosition.NE, SnapPosition.SE].includes(snap)) return ['north-west', 'north-east'];
 	return ['north-east', 'north-west'];
+}
+
+// showdesktop/directorymenu size_changed applies the square request to
+// XfcePanelPlugin (a container), not the nested relief-none button.
+function squarePlugin(button:GtkWidget,size:number):GtkBox {
+	const plugin=new GtkBox({visible:true,orientation:'horizontal'});
+	plugin.setSizeRequest(size,size);
+	plugin.packStart(button,true,true);
+	return plugin;
 }
 
 export function createView(context: ViewContext): ViewProgram {
@@ -209,7 +218,7 @@ export function createView(context: ViewContext): ViewProgram {
 					const widget = new ShowDesktopView(Math.trunc(metrics.getSize() / metrics.nrows), metrics.getIconSize(), data.icon, send);
 					widget.update(data.active, data.tooltip);
 					showingDesktop.set(plugin.id, widget);
-					view.itembar.insert(plugin.id, widget, ChildOption.Small);
+					view.itembar.insert(plugin.id, squarePlugin(widget,Math.trunc(metrics.getSize()/metrics.nrows)), ChildOption.Small);
 				} else if (data.name === 'applicationsmenu') {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
 					const small = plugin.properties.small === true;
@@ -246,7 +255,7 @@ export function createView(context: ViewContext): ViewProgram {
 				} else if(data.name==='directorymenu'){
 					const [a,b]=anchors(model.snapPosition,model.horizontal);
 					const widget=new DirectoryMenuView(data.state,Math.trunc(metrics.getSize()/metrics.nrows),metrics.getIconSize(),a,b,send);
-					view.itembar.insert(plugin.id,widget,ChildOption.Small);directories.set(plugin.id,widget);remotePopups.set(plugin.id,widget);
+					view.itembar.insert(plugin.id,squarePlugin(widget,Math.trunc(metrics.getSize()/metrics.nrows)),ChildOption.Small);directories.set(plugin.id,widget);remotePopups.set(plugin.id,widget);
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;

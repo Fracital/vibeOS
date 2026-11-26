@@ -10,8 +10,6 @@ export class ShowDesktopView extends GtkToggleButton {
 	constructor(size: number, iconSize: number, url: string, send: (event: string, value?: boolean) => void) {
 		super({ visible: true, relief: 'none', name: 'showdesktop-button' });
 		this.addCssClass('flat');
-		this.addCssClass('panel-square-button');
-		this.setSizeRequest(size, size);
 		this.element.setAttribute('aria-label', 'Show Desktop');
 		this.icon = new GtkImage({ visible: true, 'icon-name': 'org.xfce.panel.showdesktop', 'pixel-size': iconSize, src: url });
 		this.add(this.icon);

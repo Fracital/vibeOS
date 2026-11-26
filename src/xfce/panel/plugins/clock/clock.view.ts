@@ -5,7 +5,7 @@ import { AnalogView, SegmentedClockView, graphicSize } from './clock-graphic.vie
 import { ClockMode, type ClockState } from './clock.ts';
 
 export class ClockView extends GtkToggleButton {
-	private readonly box = new GtkBox({ visible: true, orientation: 'vertical', homogeneous: true });
+	private readonly box = new GtkBox({ visible: true, orientation: 'vertical', homogeneous: true, valign: 'center' });
 	private labels: GtkLabel[] = [];
 	private graphic?: AnalogView|SegmentedClockView;
 	private graphicMode?:ClockMode;
@@ -29,25 +29,20 @@ export class ClockView extends GtkToggleButton {
 		if (this.labels.length !== state.labels.length) {
 			for (const label of this.labels) label.destroy();
 			this.labels = state.labels.map(() => {
-				const label = new GtkLabel({ visible: true, angle: this.angle, xalign: 0.5, yalign: 0.5 });
+				const label = new GtkLabel({ visible: true, angle: this.angle, xalign: 0.5, yalign: 0.5, justify: 'center' });
 				this.box.packStart(label, false, false);
 				return label;
 			});
 		}
 		state.labels.forEach((item, index) => {
 			const label = this.labels[index];
+			// clock-digital.c installs the Pango font description before
+			// laying out the text. Direct CSS writes do not reach the
+			// GtkLabel rasterizer's Pango description or its requisition.
+			label.setProperty('font-description',item.font??'');
 			if (item.text !== null) {
 				if (item.markup) label.setMarkup(item.text);
 				else label.setText(item.text);
-			}
-			if (item.font) {
-				const match = /^(.*?)(?:\s+(Regular|Bold|Italic|Bold Italic))?\s+(\d+(?:\.\d+)?)$/.exec(item.font);
-				if (match) {
-					label.element.style.fontFamily = match[1];
-					label.element.style.fontSize = match[3] + 'pt';
-					label.element.style.fontWeight = match[2]?.includes('Bold') ? 'bold' : 'normal';
-					label.element.style.fontStyle = match[2]?.includes('Italic') ? 'italic' : 'normal';
-				}
 			}
 		});
 		this.setProperty('tooltip-text', state.tooltip ?? '');

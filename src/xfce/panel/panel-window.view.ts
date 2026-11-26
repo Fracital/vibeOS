@@ -19,9 +19,6 @@ function installPanelBaseCss(document: Document): void {
 	background: transparent;
 	padding: 0;
 }
-.xfce4-panel.background[data-vgtk-theme-scope] .g-button.panel-square-button {
-	box-sizing: border-box;
-}
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dashed { border: 1px dashed #ff0000; }
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dotted { border: 1px dotted #ff0000; }
 `;
