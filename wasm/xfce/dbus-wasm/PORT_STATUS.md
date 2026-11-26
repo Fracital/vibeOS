@@ -88,9 +88,24 @@ the service table and native port metadata.
   it still substitutes a GUID in the semantic comparison only.
 - Native activation policy and Worker ownership tests pass. Actual native
   service integration needs the corresponding production ports.
-- Full raw traffic across independent real sessions does not match.
-  The first raw difference is independently generated SASL GUIDs.
+- smoke-dbus-order.mjs runs two independent GLib WASM/JS session pairs
+  in separate Node processes, with three mixed-endian peers per session.
+  The observer subscribes before the other peers' Hello; queue replacement,
+  restore, broadcasts, unicast, pipelined method return/error, disconnect
+  and removal of matches are checked at causal barriers. All 178 received
+  frames and 42,758 bidirectional bytes (including SASL) match without
+  rewriting; the reference GUID is a constructor input. Use
+  DBUS_ORDER_EVIDENCE=<private directory> to retain every raw stream.
+- The optional --native run exercises the installed freedesktop dbus-daemon
+  1.16.2 on a private Unix socket. Behavioral assertions pass but the raw
+  first Hello reply differs: its header field order and length are not
+  GLib's. This deliberately reports a failed exact comparison; it is not
+  the production GLib GDBusDaemon oracle.
+- Full raw traffic across independently booted desktops still does not
+  match: independent GUIDs and unrelated concurrent traffic are not
+  controlled inputs. Causal per-peer stream ordering is the testable
+  invariant, not the host's global order of arrivals on unrelated ports.
   Exact pixel and full-session smoke gates remain separate from the
-  deterministic Node test. Do not declare them passed from this table.
+  controlled-input wire tests.
 - Uncommon standard-interface errors, malformed wire frames, and the
   upstream SELinux double-completion fault need further review.
