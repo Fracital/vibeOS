@@ -390,3 +390,75 @@ intentional prompt and an extra echo. No masks or rescaling. Exact full
 RGBA remains unmet. Evidence in private .parity/top-1415-v2, including
 build-pinned.log, manifests, pinned-results, initial results and raw RGBA
 losslessly compressed. No provider commit or push.
+
+## Rebase 9388e75 and matched native top oracle (2026-11-26 13:09Z)
+
+Recomposed the private integration on detached 9388e75, using the native
+provider's rebased c41f9a9 (including 37eb4bd) instead of replaying the old
+kernel stack, plus terminal owner d1168f0. Reapplied the prior immutable
+app-tree and dsh/foreground changes to the private integration. Preserved
+the provider's opt-in nativeHost launcher and window identity; enabled
+native-kernel=1 for the live smoke. Terminal's d1168f0 geometry functions
+were exercised directly and compared with installed libgdk. The ported
+terminal application is not registered as a production JS window; live
+captures use the real native WASM VTE terminal. No production default
+changed. Full protected build passes (4427/4427 asset hashes, 160 native
+runtime files, 35 program/alias entries verified, seven immutable
+addresses, version 2e509716ff0b05ab). 90/90 combined top/provider tests.
+
+The pre-map CSD trace is consistent: requested 802x682, base 54x91,
+increments 8x17, constrained 798x669, allocation 99x39. Installed
+libgdk independently yields 798x669. Both actual native devbox oracle
+scales use the frozen guest fontconfig and font bytes, the same xfconf
+palette, font description Inconsolata 10.5 resolving to DejaVu Sans Mono
+(sha256 54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8),
+and actual 99x39 PTY. Native client exactly 798x669 / 1596x1338.
+Native top is /usr/bin/top 4.0.4, LC_ALL=C, TERM=xterm-256color, -d 3,
+fresh config, real h and Z keys, no synthetic screen. Each capture has
+focus and two identical frames. All four protected browser cells have
+the corresponding 99x39 grid, queried xfconf settings, immutable top
+script, real h/Z/q, trusted focus and two byte-identical window frames.
+
+Named differences (exact unmasked RGBA; zero required):
+
+FROZEN_REF_TOP_ABSENT: ref-aefc3ef has no registered top, so the upstream
+native procps oracle defines the top-specific pixels. No top screen
+is invented in the frozen reference. FROZEN_REF_DSH_BASELINE: compare
+terminal baseline against the earlier settled unchanged frozen captures.
+C1/C2/F1/F2 window differences 2938/10136/2938/10136, same text bounding
+boxes as held-14-15 v2, zero frame differences. Frozen desktop canvas
+hashes exact in all four. Candidate viewport vs prior frozen viewport
+31122/121716/3045/10557; includes unmasked live regions. The frozen shell
+prompt and echo differ from dsh's current output.
+
+TOP_VTE_ORACLE_RENDERER: exact full terminal-client pixel differences
+against the same-grid/same-palette native top oracle:
+
+    cell      help     color    total      bottom11 (both states)
+    C1        19739    17151    533862     83
+    C2        77110    63304    2135448    271
+    F1        19736    17148    533862     80
+    F2        77111    63305    2135448    272
+
+Blank rows agree. Remaining differences are in rendered text rows.
+C1 live byte probe reads the actual kernel transcripts, from first
+cursor/clear sequence through clear-to-end-of-screen, before exiting
+each state. All 4736 help bytes and all 3207 initial color bytes equal
+native /usr/bin/top output, on BOTH outer and child PTY, including CRLF.
+No normalization. Independent upstream PTY byte tests at 100x40, 99x39,
+80x24 also pass. Thus no top-specific help/Z output change is justified
+by these pixel residuals. Renderer ownership: port-terminal/vgtk-render.
+Native devbox renderer versions differ from guest: VTE 0.80.1 vs 0.76.6,
+Pango 1.56.3 vs 1.56.4, Cairo 1.18.4 vs 1.18.7, xfce4-terminal 1.1.4 vs
+1.2.0. This is a recorded potential contributing factor, not an excuse
+to pass nonexact pixels. TOP_WM_CLIENT_CORNER: bottom 11 logical px counts
+above match prior shared WM corner overlap pattern; relay to xfwm-parity.
+No app-specific geometry or pixel workaround.
+
+Evidence: private .parity/top-9388/geometry.log, oracle/native-oracle.json,
+browser/native-results.json, comparison.json, live-bytes/byte-comparison.json,
+tests.log, build-retry.log, manifests/, rebased-stack.patch, lossless
+RGBA gzip and original screenshots. Reclaimed 975769600 allocated bytes;
+11456512 retained (before cleanup log). No push; private build removed.
+Exact RGBA gate remains failed; no remaining top-owned h/Z byte or
+geometry discrepancy identified.
