@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // GFileInfo and thumbnail operations through the worker platform.
 import type { FileInfo, PlatformServices } from '../../../vgtk/platform/index.ts';
-import { contentTypeDescription, formatFileSize, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
-import { formatTimeForDisplay, getDisplayName, isDesktopFile, parseKeyFile, keyFileString } from '../file-utils.ts';
+import { contentTypeDescription, formatFileSize, iconMimeDataDirs, loadIconMimeHierarchy, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
+import { formatTimeForDisplay, getDisplayName, isDesktopFile, parseKeyFile, keyFileString, type ContentTypeHierarchy } from '../file-utils.ts';
 
 import { readXfceRc } from './xfce-rc.ts';
 
@@ -29,17 +29,22 @@ export function isFileHidden(name: string, info: FileInfo, fields?: Map<string, 
 
 export async function newRegularFileIcon(
 	path: string, info: FileInfo, services: PlatformServices, size: number, scale: number, showThumbnails: boolean,
+	hierarchy?: ContentTypeHierarchy,
 ): Promise<DesktopFileIcon> {
 	const name = path.slice(path.lastIndexOf('/') + 1);
-	const desktop = isDesktopFile({ name, mimeType: info.mimeType });
+	const read = (file: string) => services.fs.readFile(file);
+	const dataDirs = iconMimeDataDirs(services.env);
+	const mimeHierarchy = hierarchy ?? await loadIconMimeHierarchy(read, dataDirs);
+	const mimeType = info.mimeType === undefined ? undefined : mimeHierarchy.canonical(info.mimeType);
+	const desktop = isDesktopFile({ name, mimeType });
 	const locale = services.env.LC_ALL || services.env.LC_MESSAGES || services.env.LANG || 'C';
-	const label = await getDisplayName(path, { name, mimeType: info.mimeType }, file => services.fs.readFile(file), locale, services.env.LANGUAGE);
-	let iconName = info.directory ? 'folder' : info.mimeType?.replace('/', '-') ?? 'text-x-generic';
+	const label = await getDisplayName(path, { name, mimeType }, read, locale, services.env.LANGUAGE);
+	let iconName = info.directory ? 'folder' : mimeType?.replace('/', '-') ?? 'text-x-generic';
 	let comment = '';
 	let fields: Map<string, string> | undefined;
 	let url = '';
 	let release: (() => void) | undefined;
-	if (desktop || name.endsWith('.desktop')) {
+	if (mimeType === 'application/x-desktop' || name.endsWith('.desktop')) {
 		try {
 			const contents = await services.fs.readFile(path);
 			fields = readDesktopRc(contents, locale, services.env.LANGUAGE);
@@ -55,7 +60,7 @@ export async function newRegularFileIcon(
 		}
 	} else if (showThumbnails && !info.directory) {
 		try {
-			if (info.mimeType === 'image/svg+xml') {
+			if (mimeType === 'image/svg+xml') {
 				const file = await services.fs.openUrl(path);
 				url = file.url;
 				release = () => services.fs.releaseUrl(file.releaseId);
@@ -73,14 +78,12 @@ export async function newRegularFileIcon(
 	if (!url) {
 		let icon = await services.icons.lookup(iconName, size, scale);
 		if (!icon && desktop) icon = await services.icons.lookup(iconName.replace(/\.(png|svg|xpm)$/, ''), size, scale);
-		if (!icon) icon = await services.icons.lookup(info.directory ? 'folder' : (info.mimeType?.split('/')[0] ?? 'text') + '-x-generic', size, scale);
+		if (!icon) icon = await services.icons.lookup(info.directory ? 'folder' : (mimeType?.split('/')[0] ?? 'text') + '-x-generic', size, scale);
 		if (!icon) icon = await services.icons.lookup('document', size, scale);
 		url = icon?.url ?? '';
 	}
-	const hidden = isFileHidden(name, info, fields);
-	const dataHome = services.env.XDG_DATA_HOME || (services.env.HOME ? services.env.HOME + '/.local/share' : '');
-	const dataDirs = [dataHome, ...(services.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')].filter(Boolean);
-	const description = await contentTypeDescription(info.mimeType, path => services.fs.readFile(path), dataDirs);
+	const hidden = isFileHidden(name, {...info, mimeType}, fields);
+	const description = await contentTypeDescription(mimeType, read, dataDirs, mimeHierarchy);
 	return {
 		id: path, path, label, iconName, url, release, hidden, directory: info.directory, kind: 'regular', info,
 		opacity: 1,

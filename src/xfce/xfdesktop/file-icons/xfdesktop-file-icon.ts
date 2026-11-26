@@ -2,6 +2,7 @@
 // Copyright (c) 2006-2007,2024 Brian Tarricone.
 // SPDX-License-Identifier: GPL-2.0-or-later
 import type { FileInfo } from '../../../vgtk/platform/index.ts';
+import { ContentTypeHierarchy } from '../file-utils.ts';
 export interface DesktopFileIcon {
 	id: string;
 	path: string;
@@ -35,11 +36,29 @@ export function formatFileSize(size: number): string {
 	return decimal + '\u00a0' + units[unit];
 }
 
+// Share the guest's XDG MIME database between icons in one model reload.
+// Higher-priority data directories override aliases from lower ones.
+export function iconMimeDataDirs(env: Record<string, string | undefined>): string[] {
+	const home = env.XDG_DATA_HOME || (env.HOME ? env.HOME + '/.local/share' : '');
+	return [home, ...(env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')].filter(Boolean);
+}
+
+export async function loadIconMimeHierarchy(
+	readFile: (path: string) => Promise<Uint8Array>, dataDirs: readonly string[],
+): Promise<ContentTypeHierarchy> {
+	const files = await Promise.all(dataDirs.map(async dir => {
+		try { return new TextDecoder().decode(await readFile(dir + '/mime/aliases')); }
+		catch { return ''; }
+	}));
+	return new ContentTypeHierarchy(files.reverse().join('\n'));
+}
+
 // C-locale description from the guest shared-mime-info database.
 export async function contentTypeDescription(
 	type: string | undefined, readFile: (path: string) => Promise<Uint8Array>, dataDirs: string[],
+	hierarchy?: ContentTypeHierarchy,
 ): Promise<string> {
-	const mime = type || 'application/octet-stream';
+	const mime = (hierarchy ?? await loadIconMimeHierarchy(readFile, dataDirs)).canonical(type || 'application/octet-stream');
 	if (/^[a-zA-Z0-9.+_-]+\/[a-zA-Z0-9.+_-]+$/.test(mime)) {
 		for (const dir of dataDirs) {
 			try {

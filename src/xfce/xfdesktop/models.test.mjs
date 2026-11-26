@@ -1674,3 +1674,25 @@ test('position YAML preserves the upstream guint-to-gint unplaced sentinel', () 
 	assert.deepEqual(restored.lookup('/unplaced'),{monitor,row:-1,col:-1});
 	assert.throws(() => loadIconPositions(yaml.replace('row: 4294967295','row: 2147483647')));
 });
+
+test('icon MIME aliases follow guest XDG precedence and canonical desktop metadata', async () => {
+	const encoder = new TextEncoder();
+	const files = new Map([
+		['/home/user/.local/share/mime/aliases','application/x-shortcut application/x-desktop\ntext/x-example text/plain\n'],
+		['/usr/share/mime/aliases','application/x-shortcut application/octet-stream\n'],
+		['/usr/share/mime/application/x-desktop.xml','<mime-type><comment>Desktop configuration file</comment></mime-type>'],
+		['/usr/share/mime/text/plain.xml','<mime-type><comment>Plain text</comment></mime-type>'],
+		['/Desktop/shortcut','[Desktop Entry]\nName=Shortcut\nIcon=custom\nHidden=true\n'],
+	]);
+	const read = async path => {if(!files.has(path)) throw Error('missing'); return encoder.encode(files.get(path));};
+	const dirs = ['/home/user/.local/share','/usr/share'];
+	assert.equal(await contentTypeDescription('text/x-example',read,dirs),'Plain text');
+	const info = {directory:false,size:1,mtime:null,mimeType:'application/x-shortcut'};
+	const services = {env:{HOME:'/home/user',XDG_DATA_DIRS:'/usr/share'},fs:{readFile:read},icons:{lookup:async name=>({url:name})}};
+	const icon = await newRegularFileIcon('/Desktop/shortcut',info,services,48,1,false);
+	assert.equal(icon.label,'Shortcut');
+	assert.equal(icon.iconName,'custom');
+	assert.equal(icon.hidden,true);
+	assert.match(icon.tooltip,/Type: Desktop configuration file\n/);
+	assert.equal(icon.info,info);
+});

@@ -3,7 +3,7 @@
 // Model enumeration, incremental filesystem notifications through platform watch,
 // and thumbnail lease lifetimes. Volume support is not built for this port.
 import type { PlatformServices } from '../../../vgtk/platform/index.ts';
-import type { DesktopFileIcon } from './xfdesktop-file-icon.ts';
+import { iconMimeDataDirs, loadIconMimeHierarchy, type DesktopFileIcon } from './xfdesktop-file-icon.ts';
 import { newRegularFileIcon } from './xfdesktop-regular-file-icon.ts';
 import { newSpecialFileIcon } from './xfdesktop-special-file-icon.ts';
 import { compareIconLabels } from '../icon-view.ts';
@@ -66,13 +66,14 @@ export class XfdesktopFileIconModel {
 				next.set(icon.id, icon);
 			}
 			const names = await this.services.fs.readDir(this.folder);
+			const mimeHierarchy = await loadIconMimeHierarchy(path => this.services.fs.readFile(path), iconMimeDataDirs(this.services.env));
 			for (const name of names) {
 				if (!name || name === '.' || name === '..' || name.includes('/')) continue;
 				const path = this.folder.replace(/\/$/, '') + '/' + name;
 				if (next.has(path)) continue;
 				try {
 					const info = await this.services.fs.stat(path);
-					const icon = await newRegularFileIcon(path, info, this.services, this.size, this.scale, this.showThumbnails);
+					const icon = await newRegularFileIcon(path, info, this.services, this.size, this.scale, this.showThumbnails, mimeHierarchy);
 					next.set(path, icon);
 				} catch (error) {
 					// A file that vanished during enumeration is not a row.
