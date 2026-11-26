@@ -13,7 +13,7 @@ import { GtkBox, GtkToolbar, GtkButton, GtkSearchEntry, GtkPaned, GtkFrame, GtkD
 import { XtmSettingsDialog } from './settings-dialog.ts';
 import { defaults, type Settings, type SettingKey } from './settings.ts';
 import { type SystemInfo, type TaskRow, type TaskSignal, legendColorStarting, legendColorChanging, legendColorTerminating } from './task-manager.ts';
-import { columns, readColumnsPositions, saveColumnsPositions, displayCommand } from './process-tree-view.ts';
+import { columns, readColumnsPositions, saveColumnsPositions, runtimeSuffix } from './process-tree-view.ts';
 import { XtmProcessMonitor, widgetIsDarkMode } from './process-monitor.ts';
 import { statusbarColors, statusbarLabels } from './process-statusbar.ts';
 
@@ -41,9 +41,10 @@ function darkMode(element: HTMLElement): boolean {
 
 const backgroundColumn = columns.length;
 const foregroundColumn = columns.length + 1;
+const suffixColumn = columns.length + 2;
 
 function rowValues(row: TaskRow): unknown[] {
-	return [...columns.map((column, i) => i === 0 ? displayCommand(row) : String(row[column.text])), row.background, row.foreground];
+	return [...columns.map(column => String(row[column.text])), row.background, row.foreground, runtimeSuffix(row.runtime)];
 }
 
 export function createView(context: ViewContext): ViewProgram {
@@ -116,7 +117,7 @@ export function createView(context: ViewContext): ViewProgram {
 
 	const main = new GtkBox({ orientation: 'vertical', spacing: 6, vexpand: true });
 	const scroll = new GtkScrolledWindow({ vexpand: true, hexpand: true });
-	const store = new GtkTreeStore(Array(columns.length + 2).fill('string'));
+	const store = new GtkTreeStore(Array(columns.length + 3).fill('string'));
 	const tree = new GtkTreeView({ model: store, 'selection-mode': 'single', 'headers-visible': true, vexpand: true, hexpand: true });
 	const viewColumns: GtkTreeViewColumn[] = columns.map((column, i) => {
 		const widget = new GtkTreeViewColumn({
@@ -124,6 +125,8 @@ export function createView(context: ViewContext): ViewProgram {
 			expand: i === 0, reorderable: true, visible: !column.property || settings[column.property],
 			xalign: [0, 3, 8].includes(i) ? 0 : 1,
 			foregroundColumn, backgroundColumn,
+			'single-line-mode': true,
+			...(i === 0 ? { suffixColumn, ellipsize: 'end' } : {}),
 		});
 		widget.connect('clicked', () => { if (!updating) context.send('sort', i); });
 		tree.appendColumn(widget);
