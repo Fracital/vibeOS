@@ -152,3 +152,11 @@ Full-screen commands use guestSource with the common foreground PTY ABI.
 Appfinder must pass the staged manifest to userlandCommandFiles; native
 exec dispatch remains native-port-plan's responsibility. Four registry
 unit tests pass. No live PTY or browser parity claimed by this branch.
+
+- Rank 11 `vmstat.c`: usage, normal/wide headers, initial and delta rates,
+  periodic rows, disk/partition/slab output, disk/event summaries, forks
+  and CLI dispatch ported. 18 exact native CLI comparisons, 9 live native
+  heading/stable-field comparisons (dynamic counters sampled independently),
+  and 2 source-derived fixtures pass. Full libprocps read/error semantics,
+  signed/unsigned overflow cases, real guest samples, timestamps and tty
+  window size remain unverified; no registration until providers exist.
