@@ -72,7 +72,10 @@ export async function resolveNativeWindowIdentity(
 		desktopId: match.desktopId || undefined,
 		icon: nativeProgramIcon(request.program),
 	};
-	const name = request.iconName ?? match.entry?.icon;
+	// A hidden launcher (including the GTK demo's NoDisplay desktop file)
+	// identifies the application but is not a selected launcher's icon.
+	// Retain the registered native icon for direct invocations in that case.
+	const name = request.iconName ?? (result.icon && match.entry?.noDisplay && !request.desktopId ? undefined : match.entry?.icon);
 	if (!session || !name || /[\u0000-\u001f\u007f]/.test(name)) return result;
 	// Absolute guest paths and theme icon names are handled by GTK. A URL
 	// is an explicit application icon and must be supplied through setIcon.

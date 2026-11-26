@@ -33,3 +33,12 @@ test('explicit requested icon overrides registered icon; missing theme image ret
 	const result=await resolveNativeWindowIdentity({program:'gtk-client',iconName:'gtk-demo'},session);
 	assert.equal(result.icon,nativeGtkIcon);assert.deepEqual(calls,[['Tango','gtk-demo']]);
 });
+
+test('direct GTK demo keeps its registered icon despite its NoDisplay desktop entry',async()=>{
+	entries.set('vibeos-gtk-client.desktop',{id:'vibeos-gtk-client.desktop',type:'Application',hidden:false,noDisplay:true,argv:['gtk-client'],icon:'gtk3-demo'});
+	try {
+		const session={xfconfQuery:async()=>{throw Error('must not request a hidden launcher icon');}};
+		const result=await resolveNativeWindowIdentity({program:'gtk-client'},session);
+		assert.equal(result.desktopId,'vibeos-gtk-client');assert.equal(result.icon,nativeGtkIcon);
+	} finally { entries.clear(); }
+});
