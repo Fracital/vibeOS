@@ -5,6 +5,7 @@ import { dispatchProcessSignal } from './processSignalDisposition';
 // default fatal signals end the worker and report 128+n, and the terminal's
 // ^C, ^Z and ^\ are routed to the shell's foreground job.
 import type { ProcessManager, FSBackend } from '@nightnetwork/dusk';
+import { launchForeground } from './terminalPty';
 import { completeShell, type CompletionEnvironment, type CompletionResult } from './shellCompletion';
 import type { GuestVfs } from './guestVfs';
 import { extendGuestIpc, type IpcFunc, type IpcReply, type IpcTable, type ProcessState } from './guestVfs';
@@ -83,6 +84,8 @@ interface Job {
 	command: string;
 	state: 'Running' | 'Stopped' | 'Done';
 	status?: number;
+	// Native foreground owns its termios and process group.
+	signalForeground?: (signum: number) => Promise<void>;
 	// started with & (vibe.jobs.spawn)
 	background?: boolean;
 	stdout: Uint8Array[];
@@ -218,6 +221,10 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 	};
 	const routeTerminal = (shell: Record_, signal: string): void => {
 		const job = foreground.get(shell.pid);
+		if (job?.signalForeground) {
+			void job.signalForeground(SIGNALS[signal]).catch(() => {});
+			return;
+		}
 		if (signal === 'SIGTSTP') {
 			if (!job) return;
 			const child = internals.processes.get(job.pid);
@@ -397,6 +404,37 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 		};
 		const args = ((message['args'] as unknown[] | undefined) ?? []).map(String);
 		const command = String(message['command']);
+		// Only an uncaptured foreground invocation with terminal stdin may
+		// reserve the native PTY. Pipes, substitutions, redirects and
+		// background jobs retain the existing Dusk process path.
+		if (onStart && options['vibeForeground'] === true && options['vibeTty'] === true && interactive.has(callerPid)) {
+			let job: Job | undefined;
+			try {
+				const result = launchForeground(callerPid, command, args, {
+					cwd: typeof options['cwd'] === 'string' ? options['cwd'] : undefined,
+					env: options['env'] as Record<string, string> | undefined,
+				}, (pid, signal) => {
+					job = {id: 0, shell: callerPid, pid, command: [command, ...args].join(' '),
+						state: 'Running', stdout: [], stderr: [], signalForeground: signal};
+					foreground.set(callerPid, job);
+					onStart(job);
+				});
+				if (result !== undefined) {
+					const status = await result;
+					if (job) {
+						job.status = status;
+						job.state = 'Done';
+						if (foreground.get(callerPid) === job) foreground.delete(callerPid);
+					}
+					send({value: {stdout: [], stderr: [], status}});
+					return;
+				}
+			} catch (error) {
+				if (job && foreground.get(callerPid) === job) foreground.delete(callerPid);
+				send({error: errorText(error)});
+				return;
+			}
+		}
 		let child: Awaited<ReturnType<ProcessManager['spawn']>>;
 		// a host binary starts inside spawn () and asks then
 		// (startsToTerminal); only vibe.child.start passes onStart
@@ -769,8 +807,13 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 		},
 		'vibe.child.kill': (m, send) => {
 			const entry = started.get(Number(m['token']));
-			const child = entry?.shell === shell && entry.job ? internals.processes.get(entry.job.pid) : undefined;
+			const job = entry?.shell === shell ? entry.job : undefined;
+			const child = job ? internals.processes.get(job.pid) : undefined;
 			const name = String(m['signal'] ?? 'SIGTERM');
+			if (job?.signalForeground && name in SIGNALS) {
+				void job.signalForeground(SIGNALS[name]).then(() => send({value: true}), error => send({error: errorText(error)}));
+				return;
+			}
 			if (child && name in SIGNALS)
 				for (const record of [...descendants(child.pid).reverse(), child]) deliverOne(record, name);
 			send({ value: !!child });

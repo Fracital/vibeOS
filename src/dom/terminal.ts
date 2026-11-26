@@ -9,6 +9,7 @@ import type { DesktopAPI, DesktopWindow } from './types';
 import { iconUrl } from './types';
 import { getKernel, KERNEL_SHELL, KERNEL_WORKSPACE } from './kernel';
 import type { KernelProcess } from './kernel';
+import { TerminalPtyPort, registerTerminalPort } from './terminalPty';
 import { clipboardPage } from './clipboardPage';
 import './terminal.css';
 
@@ -121,6 +122,8 @@ const launchSession = async (kind: TerminalKind, args: string[] = [], cwd = KERN
 		pty: kind === 'shell' ? { cols: 80, rows: 24 } : undefined,
 	});
 	const master = process.master;
+	let transport: TerminalPtyPort | undefined;
+	let releaseTransport: (() => void) | undefined;
 	if (kind === 'shell' && !master) {
 		process.kill();
 		throw Error('No pseudo-terminal was allocated');
@@ -149,7 +152,7 @@ const launchSession = async (kind: TerminalKind, args: string[] = [], cwd = KERN
 		write: (value) => {
 			if (session.exited) return;
 			if (master) {
-				master.masterWrite(serialEncoder.encode(value));
+				transport?.write(serialEncoder.encode(value));
 				return;
 			}
 			if (kind === 'ssh') {
@@ -211,7 +214,7 @@ const launchSession = async (kind: TerminalKind, args: string[] = [], cwd = KERN
 			}
 		},
 		resize: (cols, rows) => {
-			if (!session.exited) master?.resize(cols, rows);
+			if (!session.exited) transport?.resize({columns: cols, rows, pixelWidth: 0, pixelHeight: 0});
 		},
 	};
 	const record = (text: string): void => {
@@ -220,6 +223,13 @@ const launchSession = async (kind: TerminalKind, args: string[] = [], cwd = KERN
 	};
 	if (master) {
 		const decoder = new TextDecoder();
+		transport = new TerminalPtyPort({
+			write: bytes => master.masterWrite(bytes),
+			resize: size => master.resize(size.columns, size.rows),
+			output: bytes => record(decoder.decode(bytes, {stream: true})),
+			error: error => record('\r\n[Terminal transport error: ' + String(error) + ']\r\n'),
+		}, {columns: 80, rows: 24, pixelWidth: 0, pixelHeight: 0});
+		releaseTransport = registerTerminalPort(process.pid, transport);
 		master.onMasterData((bytes) => record(decoder.decode(bytes, { stream: true })));
 	} else {
 		const pump = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
@@ -241,10 +251,12 @@ const launchSession = async (kind: TerminalKind, args: string[] = [], cwd = KERN
 	void process.exit
 		.then((code) => {
 			session.exited = true;
+			releaseTransport?.();
 			record('\r\n[Process exited with code ' + code + ']\r\n');
 		})
 		.catch((error) => {
 			session.exited = true;
+			releaseTransport?.();
 			record('\r\n[Process error: ' + String(error) + ']\r\n');
 		});
 	return session;

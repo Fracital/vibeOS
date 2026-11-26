@@ -85,3 +85,17 @@ export const envInvocation = async (
 	const tail = args.slice(i + 1);
 	return await nodeScript(fs, registry, command, tail, cwd, env) ?? { command, args: tail, env };
 };
+
+// Shell adapters implement the generated Dusk wrappers in-process. All
+// other registered executables and supported scripts retain PATH priority.
+export const resolveShellExecutable = async (
+	fs: FSBackend, registry: BinaryRegistry & {isShellWrapper(path: string): boolean},
+	name: string, cwd: string, env: Record<string, string>
+): Promise<{path: string; command: string; args: string[]} | null> => {
+	const path = await executablePath(fs, registry, name, cwd, env);
+	if (!path) return null;
+	const script = await nodeScript(fs, registry, path, [], cwd, env);
+	if (script) return {path, command: script.command, args: script.args};
+	if (registry.hasBinary(path) && !registry.isShellWrapper(path)) return {path, command: path, args: []};
+	return null;
+};

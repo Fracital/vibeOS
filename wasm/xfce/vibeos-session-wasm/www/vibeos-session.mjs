@@ -237,7 +237,7 @@ function publishHostCommands(names) {
 		paths.forEach((path)=>{
 			const entry = rootfs.byPath.get(path);
 			if(entry && resolveProgram(path) === hostProgram)return;
-			if(entry == null && path.startsWith('/usr/bin/') && name !== 'env')return;
+			// Registered host commands are discoverable through both standard PATH directories.
 			// Replacing a BusyBox symlink must remove its link entry too.
 			const link=rootfs.index.links.findIndex(([p])=>p===path);
 			if(link>=0)rootfs.index.links.splice(link,1);
@@ -339,7 +339,7 @@ async function spawnCapture(argv,{cwd=home,env={},signal}={}) {
 function foregroundSpec(argv,{executable,cwd=home,env={},callerPid=0,fixedPid=0}={}) {
 	if(!kernel || !Array.isArray(argv)||!argv.length)throw Error('invalid argv or session');
 	const all={...sessionEnv,...env};
-	const found=executable&&programs[executable]?{path:'/usr/bin/'+executable,name:executable}:findProgram(String(executable??argv[0]),all,cwd);
+	const found=executable&&programs[executable]?{path:executable===hostProgram?String(argv[0]):'/usr/bin/'+executable,name:executable}:findProgram(String(executable??argv[0]),all,cwd);
 	if(!found)throw Object.assign(Error('no program '+(executable??argv[0])),{errno:44,code:'ENOENT'});
 	return {path:found.path,program:found.name,argv:found.prefix?[...found.prefix,...argv.slice(1).map(String)]:argv.map(String),envp:envList(all),cwd,callerPid,fixedPid};
 }
