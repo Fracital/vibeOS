@@ -45,6 +45,21 @@ be documented and verified, not counted as implemented by assumption.
   correction succeeded; allocation shifted the labels. PNGs cannot
   uniquely identify remaining hinting/antialiasing/baseline differences.
   Reproduce with tests/logout-glyph-rows.mjs; no browser needed.
+  Allocation trace (2026-11-26): private GTK 3.24 Xvfb reproduces
+  346x187 exactly with frozen guest Sans 10/Adwaita. Title req 185x19,
+  primary row ordinary homogeneous GtkBox, gap 6, natural children
+  82/80/102, row 3*102+12=318; main border12 and outer content border2
+  give 346. Historical integrated browser isolated probe reproduces
+  318.8125x179 (320x180 crop): children 84.21875/80/104.59375,
+  flex row sums 280.8125 rather than max*3+12, outer adds 38.
+  Shared port-vgtk 58cdc75 fixes homogeneous grid (row 325.78125,
+  dialog 355.78125x180, requested 357x180, both DPR). Its row starts
+  x15/y45 vs oracle x14/y46. Width excess now 7.78125 from browser
+  text requisition (Shut Down 72.59375 vs Pango 70), and 2 from
+  CSS border plus content border double-counting. Shared widget
+  owner notified for dialog border and action area, TS Pango owner
+  for text. No local width/font hardcode. Probe is diagnostic, not
+  full integrated parity. Private JSON and logs preserved.
 - [x] Read guest xfconf failsafe commands and launch in priority order with new-ID
   registration barriers for guest clients. Native replacement startup requires the
   shared launcher lifecycle seam, now present in port-vgtk 1af687d.
