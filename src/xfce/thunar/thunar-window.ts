@@ -8,6 +8,8 @@ import { localLocation, GioError } from './thunar-file';
 import { createFiles, childPath } from './thunar-io-jobs';
 import { nextNewFileNameRaw } from './thunar-util';
 import { ThunarClipboardManager, type FileClipboard } from './thunar-clipboard-manager';
+import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
+import { activateLocation } from './thunar-location-entry';
 import type { ConflictResponse } from './thunar-transfer-job';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 export interface WindowSettings {
@@ -24,6 +26,12 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 	const session=await createStandardViewSession(context);
 	const {view,preferences:prefs,files,metadata,home,scale}=session;
 	const {services}=context;
+	const pathEntry=new ThunarPathEntry(services.fs,files,services.env,async file=>{
+		if(file)return await metadata.icon(file,16,scale()).catch(()=>undefined)??'';
+		const symbolic=prefs.getProperty<boolean>('misc-symbolic-icons-in-toolbar');
+		return (await services.icons.lookup(symbolic?'dialog-error-symbolic':'dialog-error',16,scale()).catch(()=>undefined))?.url??'';
+	});
+	let pathGeneration=0;
 	let generation=0,disposed=false;
 	const sharedClipboard=(services as typeof services & {fileClipboard?:FileClipboard}).fileClipboard;
 	const clipboard=sharedClipboard?new ThunarClipboardManager(sharedClipboard,services.fs):undefined;
@@ -106,13 +114,23 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 					case 'zoom-in':await view.zoom(1);return;
 					case 'zoom-out':await view.zoom(-1);return;
 					case 'zoom-reset':await view.zoom(0);return;
+					case 'path-entry-changed':{
+						const data=message.payload as {id?:number;text?:string;append?:boolean;tab?:boolean}|undefined;
+						if(typeof data?.id!=='number'||typeof data.text!=='string')return;
+						const generation=++pathGeneration,directory=view.getCurrentDirectory()?.path??null;
+						void pathEntry.changed(data.text,directory).then(result=>{
+							if(!disposed&&generation===pathGeneration&&directory===(view.getCurrentDirectory()?.path??null))
+								context.send('path-entry-result',{...result,id:data.id!,append:!!data.append,tab:!!data.tab} as unknown as CloneValue);
+						}).catch(()=>{});
+						return;
+					}
 					case 'location-activate':{
 						if(typeof message.payload!=='string')return;
-						const text=message.payload.startsWith('~/')?home+message.payload.slice(1):message.payload==='~'?home:message.payload;
-						const file=await files.getForUri(text,view.getCurrentDirectory()?.path??home);
-						if(file.isDirectory())await view.setCurrentDirectory(file);
-						else await services.launcher.openUri(file.uri);
-						return;
+						pathGeneration++;
+						await activateLocation(message.payload,pathEntry,files,view);
+						const directory=view.getCurrentDirectory();
+						context.send('location-reset',pathEntryText(directory));
+						context.send('focus-current-view');return;
 					}
 					case 'request-create-file':{
 						const dir=view.getCurrentDirectory();

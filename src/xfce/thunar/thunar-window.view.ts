@@ -7,7 +7,6 @@ import { ThunarIconView } from './thunar-icon-view.view';
 import { ThunarCompactView } from './thunar-compact-view.view';
 import { GtkBox } from '../../vgtk/widgets/box';
 import { GtkButton } from '../../vgtk/widgets/button';
-import { GtkEntry } from '../../vgtk/widgets/entry';
 import { GtkImage } from '../../vgtk/widgets/image';
 import { GtkLabel } from '../../vgtk/widgets/label';
 import { GtkMenu, GtkMenuItem, GtkCheckMenuItem } from '../../vgtk/widgets/menu';
@@ -23,6 +22,8 @@ import type { Shortcut } from './thunar-shortcuts-model';
 import type { HistoryMenuEntry } from './thunar-history';
 import { showHistoryMenu } from './thunar-history.view';
 import { ThunarDetailsView } from './thunar-details-view.view';
+import { ThunarPathEntryView } from './thunar-path-entry.view';
+import type { PathEntryResult } from './thunar-path-entry';
 import { showCreateFileDialog, showCopyConflictDialog } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
@@ -65,10 +66,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	content.packStart(viewPage,true,true);content.packEnd(status,false,true);pane.pack2(content,true,false);
 	root.packStart(menubar);root.packStart(toolbar);root.packStart(pane,true,true);
 	context.root.append(root.element);
-	const location=new GtkEntry({visible:true,hexpand:true});
-	const locationIcon=new GtkImage({visible:true,'pixel-size':16});
-	const entryBox=new GtkBox({orientation:'horizontal',visible:true,hexpand:true,spacing:2});entryBox.element.classList.add('g-entry');
-	entryBox.packStart(locationIcon);entryBox.packStart(location,true,true);
+	const pathEntry=new ThunarPathEntryView((type,payload)=>context.send(type,payload));
+	const location=pathEntry.entry;
 	const toolButtons=new Map<string,{button:GtkButton;image:GtkImage}>();
 	let settings:WindowSettings|undefined,state:StandardViewState|undefined,shortcutRows:Shortcut[]=[];
 	let store=new GtkListStore(),applying=false,disposed=false,popup:GtkMenu|undefined,toolbarSpec='';
@@ -80,7 +79,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const run=(action:string)=>{
 		if(!actionSensitive(action))return;
 		if(action==='close')context.requestClose();
-		else if(action==='location'){location.grabFocus();location.input.select()}
+		else if(action==='location'){pathEntry.acceptFocus()}
 		else if(action==='view-as-icons')context.send('view-type','ThunarIconView');
 		else if(action==='view-as-detailed-list')context.send('view-type','ThunarDetailsView');
 		else if(action==='view-as-compact-list')context.send('view-type','ThunarCompactView');
@@ -121,7 +120,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				for(const child of toolbar.getChildren())toolbar.remove(child);
 				for(const item of next.toolbar.split(',')){
 					const [id,on]=item.split(':');if(on!=='1')continue;
-					if(id==='location-bar')toolbar.packStart(entryBox,true,true);
+					if(id==='location-bar')toolbar.packStart(location,true,true);
 					else if(id in actions)toolbar.packStart(makeTool(id));
 				}
 				if(!next.menubar&&!toolbar.getChildren().includes(makeTool('menu')))toolbar.packStart(makeTool('menu'));
@@ -132,7 +131,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				else if(id==='forward')button.setSensitive(state?.canForward??false);
 				else if(id==='open-parent')button.setSensitive(state?.directory!=='file:///');
 			}
-			locationIcon.setProperty('src',next.locationIcon);
+			pathEntry.setDirectoryIcon(next.locationIcon);
 		}finally{applying=false}
 	}
 	function applyShortcuts(rows:Shortcut[]):void{
@@ -158,7 +157,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		if(directoryChanged){
 			path=next.fullParsedPath;
 			if(next.directory?.startsWith('file:')&&path&&!path.endsWith('/'))path+='/';
-			location.setText(path);applyShortcuts(shortcutRows);
+			pathEntry.setDirectory(path);applyShortcuts(shortcutRows);
 		}
 		toolButtons.get('back')?.button.setSensitive(next.canBack);
 		toolButtons.get('forward')?.button.setSensitive(next.canForward);
@@ -166,8 +165,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	}
 	tree.connect('row-activated',(_sender,indices:number[])=>{if(!applying){const row=shortcutRows[indices[0]];if(row?.uri)context.send('open',row.uri)}});
 	pane.connect('notify::position',()=>{if(!applying)context.send('paned-position',pane.getProperty<number>('position'))});
-	location.connect('activate',()=>context.send('location-activate',location.getText()));
-	location.connect('key-press-event',(_sender,event:KeyboardEvent)=>{if(event.key==='Escape'){location.setText(path);return true}});
 	root.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
 		let action:string|undefined;
 		if(event.altKey&&event.key==='Left'||event.altKey&&event.key==='ArrowLeft')action='back';
@@ -202,6 +199,13 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 					const parent=toolButtons.get(data.type)?.button;if(parent){popup?.popdown();popup=showHistoryMenu(data.entries,parent,id=>context.send('history-activate',{type:data.type,id}),historyPointer)}
 					historyPointer=undefined;break;
 				}
+				case 'path-entry-result':pathEntry.applyResult(message.payload as unknown as PathEntryResult&{id:number;append:boolean;tab:boolean});break;
+				case 'location-reset':path=String(message.payload??'');pathEntry.setDirectory(path);break;
+				case 'focus-current-view':
+					if(state?.viewType==='ThunarIconView')icons.iconView.grabFocus();
+					else if(state?.viewType==='ThunarCompactView')compact.iconView.grabFocus();
+					else details.treeView.grabFocus();
+					break;
 				case 'file-actions':fileActions=message.payload as unknown as typeof fileActions;break;
 				case 'create-file-dialog':{
 					const data=message.payload as unknown as {id:number;name:string;iconUrl:string};
@@ -214,6 +218,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':status.setText(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;closeDialog?.();popup?.destroy();details.dispose();icons.dispose();compact.dispose();store.dispose();root.destroy()},
+		dispose(){disposed=true;closeDialog?.();popup?.destroy();pathEntry.dispose();details.dispose();icons.dispose();compact.dispose();store.dispose();root.destroy()},
 	};
 }
