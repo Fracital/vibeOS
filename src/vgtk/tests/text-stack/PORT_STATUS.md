@@ -678,3 +678,47 @@ and another output directory. All use the same private stage, approved
 browser slot and private Xvfb. The per-scene reports retain actual
 opened menu text and visible Appfinder rows, and the full compressed
 traces retain observed constraints.
+
+### Offline live glyph draw gate (2026-11-26)
+
+The stage 2-4 offline draw check uses all 926 observed live tuples, each
+at scales 1 and 2. The test-only glyph traversal uses the renderer
+owner's existing Cairo color quantizer and Pixman combine32 functions
+from claude/vgtk-render at 3ab5540c. No production compositing seam is
+duplicated or changed. The fixed BGRA target includes stride padding.
+
+First pass: 921/926 exact at each scale. All ten differences involved
+the Latin caret glyph (four Terminal font variants and one Appfinder
+regular expression). Native FreeType classifies it as AF_NONBASE.
+Porting the pinned afranges.c Latin non-base ranges to a per-face
+glyph set and skipping blue-zone alignment, as in af_latin_hints_apply,
+resolved all ten differences without a glyph-specific adjustment.
+
+Final: 926/926 exact at 1x, 926/926 at 2x, 1852/1852 hashes.
+Direct native LIGHT Latin non-base outline/advance comparison:
+3525/3525 across the five frozen faces and five sizes (512, 853,
+1024, 1707, 2048 in 26.6 units). Earlier mask/advance (44852),
+Latin LIGHT (2730), CJK one-stem LIGHT (105), Pango layout/run (4396),
+font-width (4398), and live/legacy UI geometry (926/3224) tests pass.
+
+Reproduction using the private compiled Pango tree and renderer owner
+sources exported read-only:
+
+```sh
+mkdir -p "$out/render-oracle-src"
+for f in cairoColor pixmanCombine32; do
+  git -C ../vgtk-render show 3ab5540c:src/vgtk/theme/cairo/$f.ts > "$out/render-oracle-src/$f.ts"
+done
+$slot build node_modules/.bin/tsc --target ES2022 --module ES2022 --strict \
+  --skipLibCheck --outDir "$out/render-oracle-compiled" "$out/render-oracle-src/"*.ts
+$slot build node "$p/ui-glyph-draw.test.mjs" "$out/pango-compiled" \
+  "$out/render-oracle-compiled" "$root" "$p/ui-live-inputs.json" "$p/ui-live-expected.json"
+$slot build node "$p/freetype-light-nonbase.test.mjs" "$out/ft-runtime/freetype.mjs" \
+  "$out/pango-compiled" "$root"
+```
+
+This is an offline exact draw gate against native hashes, not browser
+whole-scene RGBA parity or a production integration switch. The observed
+corpus uses grayscale masks and bold/size/foreground-alpha markup;
+arbitrary decorations, missing glyphs and component-alpha compositing
+are outside this test's scope.

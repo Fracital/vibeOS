@@ -213,8 +213,27 @@ function alignPoints(h:AfHints,segs:Segment[],edges:Edge[]){
  }
  afAlignWeak(h);
 }
+// FreeType 2.13.3 afranges.c: af_latn_nonbase_uniranges.
+// afglobal.c marks mapped non-base glyphs; aflatin.c skips blue zones
+// for them, but still performs normal stem and edge alignment.
+const latinNonbaseRanges:readonly (readonly [number,number])[]=[
+ [0x005e,0x0060],[0x007e,0x007e],[0x00a8,0x00a9],[0x00ae,0x00b0],
+ [0x00b4,0x00b4],[0x00b8,0x00b8],[0x00bc,0x00be],[0x02b9,0x02df],
+ [0x02e5,0x02ff],[0x0300,0x036f],[0x1ab0,0x1abe],[0x1dc0,0x1dff],
+ [0x2017,0x2017],[0x203e,0x203e],[0xa788,0xa788],[0xa7f8,0xa7fa],
+];
+const latinNonbaseCache=new WeakMap<SfntFace,Set<number>>();
+export function afLatinNonbaseGlyph(face:SfntFace,glyph:number):boolean {
+ let ids=latinNonbaseCache.get(face);
+ if(!ids){
+  ids=new Set();const cmap=new TrueTypeCmap(face);
+  for(const [cp,id] of cmap.entries())if(latinNonbaseRanges.some(([a,b])=>a<=cp&&cp<=b))ids.add(id);
+  latinNonbaseCache.set(face,ids);
+ }
+ return ids.has(glyph);
+}
 export function afLoadLightGlyph(face:SfntFace,glyph:number,m:AfLatinMetrics):FtOutline{
  const o=ttLoadGlyph(face,glyph),h=afReload(o,m.xScale,m.yScale,face.unitsPerEm),segs=afLatinSegments(h);
- afLatinLink(h,segs,m.widths);const edges=computeEdges(h,segs,m);blueEdges(h,edges,m);hintEdges(edges);alignPoints(h,segs,edges);
+ afLatinLink(h,segs,m.widths);const edges=computeEdges(h,segs,m);if(!afLatinNonbaseGlyph(face,glyph))blueEdges(h,edges,m);hintEdges(edges);alignPoints(h,segs,edges);
  return {...o,points:h.points.map((p,i)=>({...o.points[i],x:p.x,y:p.y})),advance:pixRound(ftMulFix(o.advance,m.xScale)),flags:0};
 }
