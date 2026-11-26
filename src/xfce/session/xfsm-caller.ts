@@ -56,3 +56,10 @@ export async function saveCallerDesktop(client: XfsmClient, appId: string, servi
 		if (entry) props.setString('_GSM_DesktopFile', entry.path);
 	} catch { /* no desktop file for this application */ }
 }
+
+// xfsm_delegate_is_authorized: only the guest parent process may delegate.
+export async function delegateIsAuthorized(peer: Pick<DBusPeer,'busCall'>, sender: string | undefined, parentPid: number): Promise<boolean> {
+	if (!sender) return false;
+	const pid = await dbusGetCallerInfo(peer, sender);
+	return pid > 0 && pid === parentPid;
+}

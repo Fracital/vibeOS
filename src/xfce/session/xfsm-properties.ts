@@ -1,7 +1,8 @@
 // xfce4-session/xfsm-properties.c, f6e8535b, GPL-2.0-or-later.
 // Copyright (c) 2003-2004 Benedikt Meurer <benny@xfce.org>.
-// Omitted: GValue allocation/free, GLib child watches (kernel adapter).
+// GLib child watches are supplied by the kernel adapter.
 // ICE serialization belongs to the transport, not this property model.
+import {gValueNew,gValueFree,type XfsmValue,type XfsmValueType} from './xfsm-global.ts';
 export type PropertyValue = string | string[] | number;
 export interface SmProp { name: string; type: string; vals: Uint8Array[] }
 export interface KeyFile {
@@ -32,7 +33,7 @@ export class XfsmProperties {
 	pid = -1;
 	ownsChild = false;
 	serviceName?: string;
-	private readonly smProperties = new Map<string, PropertyValue>();
+	private readonly smProperties = new Map<string, XfsmValue>();
 
 	readonly clientId: string;
 	readonly hostname: string;
@@ -44,10 +45,10 @@ export class XfsmProperties {
 	extract(): SmProp[] {
 		const props: SmProp[] = [];
 		for (const name of [...this.smProperties.keys()].sort()) {
-			const value = this.smProperties.get(name)!;
+			const value = this.smProperties.get(name)!.value;
 			if (Array.isArray(value)) props.push({ name, type: 'LISTofARRAY8', vals: value.map(encodeString) });
 			else if (typeof value === 'string') props.push({ name, type: 'ARRAY8', vals: [encodeString(value)] });
-			else props.push({ name, type: 'CARD8', vals: [Uint8Array.of(value)] });
+			else if(typeof value==='number') props.push({ name, type: 'CARD8', vals: [Uint8Array.of(value)] });
 		}
 		return props;
 	}
@@ -118,13 +119,19 @@ export class XfsmProperties {
 	}
 
 	get(name: string): PropertyValue | undefined {
-		const value = this.smProperties.get(name);
-		return Array.isArray(value) ? [...value] : value;
+		const value = this.smProperties.get(name)?.value;
+		return Array.isArray(value) ? [...value] : value ?? undefined;
 	}
 
-	setString(name: string, value: string): void { this.smProperties.set(name, value); }
-	setStrv(name: string, value: string[]): void { this.smProperties.set(name, [...value]); }
-	setUchar(name: string, value: number): void { this.smProperties.set(name, value & 255); }
+	private setValue(name:string,type:XfsmValueType,value:PropertyValue):void{
+		let box=this.smProperties.get(name);
+		if(!box){box=gValueNew(type);this.smProperties.set(name,box);}
+		else if(box.type!==type)gValueFree(box);
+		box.set(type,value);
+	}
+	setString(name: string, value: string): void { this.setValue(name,'string',value); }
+	setStrv(name: string, value: string[]): void { this.setValue(name,'strv',value); }
+	setUchar(name: string, value: number): void { this.setValue(name,'uchar',value & 255); }
 
 	set(name: string, value: PropertyValue): boolean {
 		if (typeof value === 'string') this.setString(name, value);
@@ -148,5 +155,8 @@ export class XfsmProperties {
 		return true;
 	}
 
-	remove(name: string): boolean { return this.smProperties.delete(name); }
+	remove(name: string): boolean {
+		gValueFree(this.smProperties.get(name));
+		return this.smProperties.delete(name);
+	}
 }

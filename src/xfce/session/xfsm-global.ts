@@ -11,13 +11,19 @@ export class XfsmVerbose {
 	private readonly path: string | undefined;
 	private readonly fs: Pick<FileSystem, 'stat' | 'rename' | 'writeFile' | 'readFile'>;
 	private readonly warning: (message: string) => void;
+	private readonly stdout?: (message: string) => void;
 	constructor(fs: Pick<FileSystem, 'stat' | 'rename' | 'writeFile' | 'readFile'>,
-		home: string | undefined, warning: (message: string) => void) {
+		home: string | undefined, warning: (message: string) => void, stdout?: (message: string) => void) {
 		this.fs = fs;
 		this.warning = warning;
+		this.stdout = stdout;
 		this.path = home ? home.replace(/\/$/, '') + '/.xfce4-session.verbose-log' : undefined;
 	}
-	enable(): void { this.enabled = true; }
+	enable(): void {
+		if(this.enabled)return;
+		this.enabled=true;
+		this.stdout?.('xfce4-session: Session Manager running in verbose mode.\n');
+	}
 	isEnabled(): boolean { return this.enabled; }
 	trace(func: string, file: string, line: number, message: string): void {
 		if (!this.enabled || !this.path) return;
@@ -41,3 +47,19 @@ export class XfsmVerbose {
 	}
 	flush(): Promise<void> { return this.pending; }
 }
+
+// xfsm_g_value_new/free: the three GValue types accepted by session
+// properties. A boxed vector owns a copy; unset releases the reference.
+export type XfsmValueType = 'string' | 'strv' | 'uchar';
+export class XfsmValue {
+	type: XfsmValueType | undefined;
+	value: string | string[] | number | null;
+	constructor(type:XfsmValueType){this.type=type;this.value=type==='uchar'?0:null;}
+	set(type:XfsmValueType,value:string|string[]|number):void{
+		this.type=type;
+		this.value=Array.isArray(value)?[...value]:value;
+	}
+	free():void{this.type=undefined;this.value=null;}
+}
+export function gValueNew(type:XfsmValueType):XfsmValue{return new XfsmValue(type);}
+export function gValueFree(value:XfsmValue|null|undefined):void{value?.free();}
