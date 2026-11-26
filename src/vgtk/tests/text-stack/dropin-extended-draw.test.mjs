@@ -1,0 +1,71 @@
+// Offline byte-for-byte comparison with the pinned native Pango/Cairo
+// module, including existing destination pixels and padded strides.
+import assert from 'node:assert/strict';
+import {readFileSync,writeFileSync} from 'node:fs';
+import {resolve,dirname} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {fixture,configPath,metrics,sha} from './dropin-fixture.mjs';
+import {defaults,targetFor} from './corpus.mjs';
+const [compiled,root,oraclePath,group='decorations']=process.argv.slice(2);
+const {makeRasterizer,PangoTextRasterizer,fonts,configs}=await fixture(compiled,root);
+const m=await (await import(pathToFileURL(resolve(oraclePath)).href)).default();
+console.log('oracle SHA-256',sha(readFileSync(oraclePath.replace(/\.mjs$/,'.wasm'))));
+Object.assign(m.ENV,{HOME:'/home/user',LANG:'en_US.UTF-8',XDG_DATA_DIRS:'/usr/local/share:/usr/share',XDG_CACHE_HOME:'/tmp/vgtk-extended-draw'});
+const encoder=new TextEncoder();
+for(const {file,bytes} of [...fonts,...configs.map(c=>({...c,bytes:encoder.encode(c.xml)}))]){
+ m.FS.mkdirTree(dirname(file));m.FS.writeFile(file,bytes);
+}
+const native=new PangoTextRasterizer(m,configPath),ts=makeRasterizer(),cases=[],errors=[],counts={1:{total:0,exact:0},2:{total:0,exact:0}};
+const add=(value,layout={},font={})=>cases.push({value,layout:{markup:true,...layout},font:{...defaults,...font}});
+if(group==='decorations'){
+ for(const kind of ['single','double','low','error','single-line','double-line','error-line']){
+  add('<span underline="'+kind+'">a gyp fj</span>');
+  add('<span underline="'+kind+'" underline_color="#bf0033">a <b>bold</b> <big>large</big> <span rise="2048">rise</span></span> normal');
+ }
+ for(const kind of ['strikethrough="true"','overline="single"','background="#4356ef"','background="#aa0033" background_alpha="40%"']){
+  add('<span '+kind+'>agyp <b>bold</b> <big>large</big> <span rise="2048">rise</span></span> normal');
+  add('<span '+kind+'>white space   </span>');
+ }
+ add('<span overline="single" overline_color="#003300" strikethrough="true" strikethrough_color="#00bb33" underline="double" underline_color="#3333aa" background="#ffaa77">Test <b>all</b> styles</span>');
+ add('<u>one <span underline_color="#ff0000">two</span> three <span alpha="60%">four</span></u>');
+ add('<s>one <span strikethrough_color="#ff0000">two</span> three <span alpha="60%">four</span></s>');
+ add('<span overline="single">one <span overline_color="#ff0000">two</span> three <span alpha="60%">four</span></span>');
+ add('<span background="#f03377">left <big>large</big> \u05e9\u05dc\u05d5\u05dd <small>small</small> text</span>',{width:105});
+ add('<span underline="single" strikethrough="true" overline="single">wrap word lines with longish words</span>',{width:80});
+ add('<span underline="error">short</span>',{width:22,ellipsize:3});
+ for(const description of ['DejaVu Sans 8','DejaVu Serif 14','DejaVu Sans Mono 10']){
+  for(const hintMetrics of [1,2]){
+   add('<span underline="double-line" strikethrough="true" overline="single" background="#334455">A <i>jyp</i> <big>big</big> <small>small</small></span>',{}, {description,hintMetrics});
+   add('<span underline="error" underline_color="#ff3366">A <i>jyp</i> <big>big</big></span>',{}, {description,hintMetrics});
+  }
+ }
+}
+try{
+ for(const [id,input] of cases.entries()){
+  const a=native.createLayout(input.font),b=ts.createLayout(input.font);
+  try{
+   const want=metrics(a.measureUnits(input.value,input.layout)),got=metrics(b.measureUnits(input.value,input.layout));
+   if(JSON.stringify(want)!==JSON.stringify(got))errors.push({id,geometry:true,want,got,input});
+   for(const scale of [1,2])for(const backdrop of [0,1,2]){
+    const t=targetFor({scale,backdrop}),u={...t,pixels:t.pixels.slice()},[red,green,blue,alpha]=t.color,c={red,green,blue,alpha};
+    a.draw(t,t.x,t.y,c);b.draw(u,u.x,u.y,c);counts[scale].total++;
+    if(Buffer.compare(t.pixels,u.pixels)===0)counts[scale].exact++;
+    else{
+     let diff=0,first=null,box=[t.width,t.height,0,0];
+     for(let y=0;y<t.height;y++)for(let x=0;x<t.width;x++){
+      const at=y*t.stride+x*4;
+      if(t.pixels.subarray(at,at+4).some((v,i)=>v!==u.pixels[at+i])){
+       if(!first)first={x,y,native:[...t.pixels.subarray(at,at+4)],ts:[...u.pixels.subarray(at,at+4)]};
+       diff++;box=[Math.min(box[0],x),Math.min(box[1],y),Math.max(box[2],x),Math.max(box[3],y)];
+      }
+     }
+     errors.push({id,scale,backdrop,diff,box,first,input});
+    }
+   }
+  }finally{a.dispose();b.dispose();}
+ }
+}finally{native.dispose();ts.dispose();m.PThread?.terminateAllThreads();}
+console.log({group,cases:cases.length,counts,errors:errors.length});
+for(const error of errors.slice(0,25))console.log(JSON.stringify(error));
+if(process.env.DRAW_ERRORS)writeFileSync(process.env.DRAW_ERRORS,JSON.stringify(errors));
+assert(cases.length>0);assert.equal(errors.length,0);

@@ -26,7 +26,7 @@ export class PangoFont {
   this.hinted=options.hintMetrics!==1;
   const face=match.font.face,os2=face.table('OS/2');
   const typo=!!(os2.u16(62)&128);
-  const scaled=(x:number)=>Math.floor(x*this.pixelSize*SCALE/face.unitsPerEm+0.5);
+  const scaled=(x:number)=>Math.floor(x*Math.round(this.pixelSize*SCALE)/face.unitsPerEm+0.5);
   const a=scaled(typo?face.typoAscender:face.ascender),d=-scaled(typo?face.typoDescender:face.descender);
   const gap=scaled(typo?face.typoLineGap:face.lineGap);
   const asc=this.hinted?ceilUnits(a):a,des=this.hinted?ceilUnits(d):d;
@@ -35,6 +35,13 @@ export class PangoFont {
   this.shaper=new OpenTypeShaper(face);
   this.ft=new CairoFtFont(face,{pixelSize:this.pixelSize,antialias:options.antialias,hintStyle:options.hintStyle,hintMetrics:options.hintMetrics,subpixelOrder:options.subpixelOrder,syntheticOblique:match.syntheticOblique});
   this.metricsFt=match.syntheticOblique?new CairoFtFont(face,{...this.ft.options,syntheticOblique:false}):this.ft;
+ }
+ decorationMetrics(){
+  const face=this.match.font.face,post=face.table('post'),os2=face.table('OS/2'),scale=Math.round(this.pixelSize*1024)/face.unitsPerEm;
+  const hint=this.hinted?ceilUnits:(v:number)=>v;
+  const metric=(v:number,fallback:number)=>hint(Math.round(v*scale)||fallback);
+  return {underlineThickness:metric(post.i16(10),1024),underlinePosition:metric(post.i16(8),-1024),
+   strikeThickness:metric(os2.i16(26),1024),strikePosition:metric(os2.i16(28),Math.trunc(this.context.ascent/2))};
  }
  ink(glyph:number):TextRectangle{
   if(glyph===EMPTY)return zeroRect();

@@ -831,3 +831,33 @@ $slot build node "$p/dropin-cursor.test.mjs" "$out" "$root" \
   ../port-vgtk/.parity/textview-caret/text/native-text-rasterizer.mjs \
   "$p/ui-live-inputs.json"
 ```
+
+### Pango renderer decoration and background attributes (2026-11-26)
+
+Ported per-line underline, double/low/error and continuous line variants,
+strikethrough weighted by glyph count, overline, background rectangles,
+per-part color/alpha change flushes and native error-underline path from
+pango-renderer.c and pangocairo-render.c. PangoGlyphCompositor now accepts
+optional fillPath(target, paths, rgba, antialias), in logical coordinates
+with winding fill and implicit closure. The renderer owner binds it to
+the existing Cairo fixed-path/fillCoverage/compositeImage primitives;
+the offline fixture demonstrates that binding including padded stride.
+No independent path rasterizer. Cairo path AA is DEFAULT, not the font
+AA option, matching native. Also corrected native image compositor
+glyph overlap selection: rounded phase-zero device extents determine
+overlap, masked runs clip to that union, unmasked runs composite glyphs
+individually. Context extents use rounded integer HB scale before metric
+rounding. This resolves fractional-origin residuals uncovered by the
+new corpus. No app-specific positioning adjustments.
+
+Strict TS and 41/41 directed raw layouts, 123/123 native BGRA draws at
+each of 1x and 2x (246/246 across opaque, translucent, transparent
+backdrops; both integer and fractional origins), all 1852 prior live
+BGRA draws, 4396/4396 original layout/run and 4398/4398 width metrics
+pass. Reproduction with previous build-dropin-test.sh command, then:
+```sh
+$slot build node "$p/dropin-extended-draw.test.mjs" "$out" "$root" \
+  .parity/ui-live-stage/dist/native/session/native-text-rasterizer.mjs decorations
+```
+Native module SHA-256 1a03cfd2f7e987d4cd26d48646a1bbaf1f13bafe3b0c1417a730aa6f50884d9b.
+Named colors and unknown glyph boxes remain subsequent checkpoints.

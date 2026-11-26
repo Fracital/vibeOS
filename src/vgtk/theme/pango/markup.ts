@@ -3,9 +3,9 @@
 import {parseFontDescription,type PangoFontDescription} from '../fontDescription.js';
 export type MarkupStyle={
  font?:PangoFontDescription;family?:string;weight?:number;style?:PangoFontDescription['style'];
- size?:number;absolute?:boolean;scale?:number;rise?:number;underline?:string;
+ size?:number;absolute?:boolean;scale?:number;rise?:number;underline?:string;overline?:string;
  strikethrough?:boolean;foreground?:string;background?:string;foregroundAlpha?:number;backgroundAlpha?:number;
- underlineColor?:string;strikethroughColor?:string;language?:string;letterSpacing?:number;
+ underlineColor?:string;overlineColor?:string;strikethroughColor?:string;language?:string;letterSpacing?:number;
 };
 export interface MarkupSpan {start:number;end:number;style:MarkupStyle}
 export interface ParsedMarkup {text:string;attributes:MarkupSpan[]}
@@ -52,6 +52,8 @@ function apply(tag:string,attrs:Record<string,string>,parent:MarkupStyle):Markup
   case 'font_size':case 'size':size(v);break;
   case 'rise':s.rise=integer(v);break;
   case 'underline':if(!['none','single','double','low','error','single-line','double-line','error-line'].includes(v))fail('invalid underline');s.underline=v;break;
+  case 'overline':if(v!=='none'&&v!=='single')fail('invalid overline');s.overline=v;break;
+  case 'overline_color':s.overlineColor=v;break;
   case 'strikethrough':s.strikethrough=boolean(v);break;
   case 'foreground':case 'fgcolor':case 'color':s.foreground=v;break;
   case 'background':case 'bgcolor':s.background=v;break;

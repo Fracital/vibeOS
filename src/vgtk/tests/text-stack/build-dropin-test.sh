@@ -10,8 +10,8 @@ for f in fontMetrics guestText scope; do
  git show 6921d4d5:src/vgtk/theme/"$f.ts" > "$out/wrapper-src/$f.ts"
 done
 printf '%s  %s\n' 99b6934b1a1a87bab2473ec5357a897def18f1379ffa7c0bdbbeac4216f2f555 "$out/wrapper-src/textRasterizer.ts" | sha256sum -c -
-for f in cairoColor pixmanCombine32; do
- git -C "$renderer" show 3ab5540c:src/vgtk/theme/cairo/"$f.ts" > "$out/compositor-src/$f.ts"
+for path in $(git -C "$renderer" ls-tree -r --name-only 3ab5540c src/vgtk/theme/cairo | grep '\.ts$'); do
+ git -C "$renderer" show "3ab5540c:$path" > "$out/compositor-src/${path##*/}"
 done
 tsc=node_modules/.bin/tsc
 flags=(--target ES2022 --module ES2022 --moduleResolution bundler --strict --skipLibCheck)
@@ -21,3 +21,5 @@ flags=(--target ES2022 --module ES2022 --moduleResolution bundler --strict --ski
 # guestText.js specifiers for direct Node ESM execution.
 sed -i -e "s|'./textRasterizer'|'./textRasterizer.js'|" -e "s|'./scope'|'./scope.js'|" "$out/wrapper/guestText.js"
 "$tsc" "${flags[@]}" --rootDir "$out/compositor-src" --outDir "$out/compositor" "$out/compositor-src/"*.ts
+# Native renderer TS uses bundler-relative imports; resolve emitted Node ESM.
+sed -i -E "s@(from '\./[[:alnum:]_]+)'@\1.js'@g" "$out/compositor/"*.js

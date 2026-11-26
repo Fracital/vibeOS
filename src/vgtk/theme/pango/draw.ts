@@ -2,10 +2,13 @@
 // Cairo glyph cache phase and mask composition are delegated at the Pixman
 // boundary. This module owns no browser surface or Cairo path renderer.
 import type {TextColor,TextTarget} from '../textRasterizer.js';
+import {ttLoadGlyph} from '../freetype/ttgload.js';
+import {ftOutlineGetCBox} from '../freetype/ftoutln.js';
 import {CairoFtFont} from '../freetype/cairoFont.js';
 import type {CairoGlyphMask} from '../freetype/cairoMask.js';
 import {PangoFont,EMPTY,UNKNOWN} from './font.js';
 import type {PangoLayout} from './layout.js';
+import {attributeColor,LineDecorations,type PaintColor,type Point} from './decorations.js';
 
 /** Bind these operations to vgtk-render's Cairo/Pixman implementations. */
 export interface PangoGlyphCompositor {
@@ -13,33 +16,44 @@ export interface PangoGlyphCompositor {
  add(dest:number,src:number):number;
  over(dest:number,src:number,maskAlpha:number):number;
  overComponentAlpha(dest:number,src:number,mask:number):number;
+ /** Cairo winding path fill on the existing premultiplied target. */
+ fillPath?(target:TextTarget,paths:readonly (readonly Point[])[],color:PaintColor,antialias:number):void;
 }
-type SizedFont={ft:CairoFtFont;masks:Map<number,CairoGlyphMask>};
+type SizedFont={ft:CairoFtFont;metricsFt:CairoFtFont;masks:Map<number,CairoGlyphMask>;bounds:Map<number,readonly number[]>};
 const phase=(x:number)=>Math.floor(4*(x+.125))-4*Math.floor(x+.125);
-function color(value:string):[number,number,number]{
- // Pango hexadecimal colors use equal precision per channel.
- const h=/^#([\da-f]+)$/i.exec(value)?.[1];
- if(h&&[3,6,9,12].includes(h.length)){
-  const n=h.length/3,max=16**n-1;
-  return [0,1,2].map(i=>parseInt(h.slice(i*n,(i+1)*n),16)/max) as [number,number,number];
- }
- throw Error('Unsupported Pango draw color '+value);
-}
 export class PangoGlyphPainter {
  private readonly fonts=new WeakMap<PangoFont,Map<number,SizedFont>>();
  constructor(private readonly compositor:PangoGlyphCompositor){}
- private mask(font:PangoFont,scale:number,id:number,x:number,y:number):CairoGlyphMask{
+ private sized(font:PangoFont,scale:number):SizedFont{
   let sizes=this.fonts.get(font);
   if(!sizes){sizes=new Map();this.fonts.set(font,sizes);}
   let sized=sizes.get(scale);
   if(!sized){
-   sized={ft:new CairoFtFont(font.match.font.face,{...font.ft.options,pixelSize:font.pixelSize*scale}),masks:new Map()};
+   const ft=new CairoFtFont(font.match.font.face,{...font.ft.options,pixelSize:font.pixelSize*scale});
+   sized={ft,metricsFt:font.match.syntheticOblique?new CairoFtFont(font.match.font.face,{...ft.options,syntheticOblique:false}):ft,masks:new Map(),bounds:new Map()};
    sizes.set(scale,sized);
   }
+  return sized;
+ }
+ private mask(font:PangoFont,scale:number,id:number,x:number,y:number):CairoGlyphMask{
+  const sized=this.sized(font,scale);
   const key=id*16+x*4+y;
   let mask=sized.masks.get(key);
   if(!mask){mask=sized.ft.mask(id,x,y);sized.masks.set(key,mask);}
   return mask;
+ }
+ // cairo-scaled-font.c: glyph-device extents are computed using the
+ // phase-zero metric bbox, and rounded glyph positions for image surfaces.
+ private bounds(font:PangoFont,scale:number,id:number):readonly number[]{
+  const sized=this.sized(font,scale);let b=sized.bounds.get(id);if(b)return b;
+  const f=font.match.font.face,raw=font.options.hintMetrics===1;
+  const outline=raw?ttLoadGlyph(f,id):sized.metricsFt.outline(id);
+  const {xMin,xMax,yMin,yMax}=ftOutlineGetCBox(outline.points);
+  const factor=raw?font.pixelSize*scale/f.unitsPerEm:1/64;
+  let l=xMin*factor,r=xMax*factor,t=-yMax*factor,d=-yMin*factor;
+  if(!raw){l=Math.floor(l);r=Math.ceil(r);t=Math.floor(t);d=Math.ceil(d);}
+  if(font.match.syntheticOblique){l-=.2*d;r-=.2*t;}
+  b=[l,t,r,d];sized.bounds.set(id,b);return b;
  }
  draw(layout:PangoLayout,target:TextTarget,x:number,y:number,source:TextColor):void{
   const {pixels,width,height,stride,scale}=target;
@@ -47,27 +61,31 @@ export class PangoGlyphPainter {
   // Reject unsupported features before touching the destination.
   for(const line of layout.lines)for(const run of line.runs){
    const s=run.style;
-   if(s?.background||s?.underline&&s.underline!=='none'||s?.strikethrough)
+   if((s?.background||s?.underline&&s.underline!=='none'||s?.strikethrough||s?.overline==='single')&&!this.compositor.fillPath)
     throw Error('Pango draw decorations require the renderer path seam');
-   if(s?.foreground)color(s.foreground);
+   for(const v of [s?.foreground,s?.background,s?.underlineColor,s?.overlineColor,s?.strikethroughColor])if(v)attributeColor(v,undefined,source);
    if(run.glyphs.some(g=>g.id&UNKNOWN))throw Error('Pango unknown-glyph box draw is not implemented');
   }
   for(const line of layout.lines){
    let runX=line.logical.x;
+   const decorations=new LineDecorations(line,x,y,source,(paths,color)=>this.compositor.fillPath!(target,paths,color,0));
    for(const run of line.runs){
     const s=run.style;
-    const [r,g,b]=s?.foreground?color(s.foreground):[source.red,source.green,source.blue];
-    // pangocairo-render.c set_color: a nonzero attribute replaces alpha,
-    // rather than multiplying the existing Cairo source opacity.
-    const alpha=s?.foregroundAlpha?s.foregroundAlpha/65535:s?.foreground?1:source.alpha;
-    const solid=this.compositor.solid(r,g,b,alpha);
-    const coverage=new Map<number,number>();
-    let componentAlpha=false;
+    const startX=runX,widthUnits=run.glyphs.reduce((a,g)=>a+g.width,0);
+    decorations.prepare(run,startX,widthUnits);
+    const solid=this.compositor.solid(...attributeColor(s?.foreground,s?.foregroundAlpha,source));
+    const coverage=new Map<number,number>(),layers:{at:number;mask:number}[]=[];
+    let componentAlpha=false,overlap=false;
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
     for(const glyph of run.glyphs){
      const gx=scale*(x+(runX+glyph.xOffset)/1024);
      const gy=scale*(y+(line.baseline-(run.rise??0)+glyph.yOffset)/1024);
      runX+=glyph.width;
      if(glyph.id===EMPTY)continue;
+     const [l,t,r,b]=this.bounds(run.font,scale,glyph.id);
+     const rx=Math.round(gx),ry=Math.round(gy),x1=rx+l,x2=rx+r,y1=ry+t,y2=ry+b;
+     if(x1!==x2&&y1!==y2&&x2>left&&x1<right&&y2>top&&y1<bottom)overlap=true;
+     left=Math.min(left,x1);top=Math.min(top,y1);right=Math.max(right,x2);bottom=Math.max(bottom,y2);
      const m=this.mask(run.font,scale,glyph.id,phase(gx),phase(gy));
      const px=Math.floor(gx+.125)-m.originX,py=Math.floor(gy+.125)-m.originY;
      if(m.format===0&&m.componentAlpha)componentAlpha=true;
@@ -85,16 +103,21 @@ export class PangoGlyphPainter {
        }
        if(!mask)continue;
        const at=(py+j)*stride+(px+i)*4;
+       layers.push({at,mask});
        coverage.set(at,this.compositor.add(coverage.get(at)??0,mask));
       }
     }
     // Nonoverlapping glyphs and the native ADD mask path agree; in the
     // overlapping case coverage is accumulated before applying OVER.
-    for(const [at,mask] of coverage){
+    for(const {at,mask} of overlap?Array.from(coverage,([at,mask])=>({at,mask})):layers){
+     const yy=Math.floor(at/stride),xx=(at-yy*stride)/4;
+     if(overlap&&(xx<Math.floor(left)||xx>=Math.ceil(right)||yy<Math.floor(top)||yy>=Math.ceil(bottom)))continue;
      const dst=view.getUint32(at,true);
      view.setUint32(at,componentAlpha?this.compositor.overComponentAlpha(dst,solid,mask):this.compositor.over(dst,solid,mask>>>24),true);
     }
+    decorations.finish(run,startX,widthUnits);
    }
+   decorations.done();
   }
  }
 }

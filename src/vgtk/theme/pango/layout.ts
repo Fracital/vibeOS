@@ -8,7 +8,7 @@ import {PangoFontMap,PangoFont,UNKNOWN,EMPTY,zeroRect,roundUnits,ceilUnits} from
 const encoder=new TextEncoder();
 type Character={cp:number;text:string;start:number;end:number;script:string;level:number;emoji:boolean;style?:MarkupStyle};
 export type PangoGlyph={id:number;cluster:number;width:number;xOffset:number;yOffset:number};
-export type PangoRun={start:number;length:number;level:number;flags:number;font:PangoFont;glyphs:PangoGlyph[];style?:MarkupStyle;rise?:number;logical?:TextRectangle};
+export type PangoRun={start:number;length:number;level:number;flags:number;font:PangoFont;glyphs:PangoGlyph[];style?:MarkupStyle;rise?:number;logical?:TextRectangle;glyphInk?:TextRectangle};
 export type PangoLine={start:number;length:number;baseline:number;direction:number;ink:TextRectangle;logical:TextRectangle;runs:PangoRun[]};
 const script=(s:string):string=>{
  for(const [name,re] of [['Latn',/\p{Script=Latin}/u],['Hebr',/\p{Script=Hebrew}/u],['Arab',/\p{Script=Arabic}/u],['Deva',/\p{Script=Devanagari}/u],['Hani',/\p{Script=Han}/u],['Grek',/\p{Script=Greek}/u],['Cyrl',/\p{Script=Cyrillic}/u]] as const)if(re.test(s))return name;
@@ -163,13 +163,13 @@ export class PangoLayout {
     if(ext.ink.width&&ext.ink.height)runInk=union(runInk,{...ext.ink,x:x-startX+g.xOffset+ext.ink.x,y:g.yOffset+ext.ink.y});
     runLogical=union(runLogical,{...ext.logical,x:0,width:0});x+=g.width;
    }
-   const style=r.style,underline=style?.underline??'none';
-   if(underline!=='none'||style?.strikethrough){
-    const face=r.font.match.font.face,post=face.table('post'),os2=face.table('OS/2'),scale=r.font.scale/face.unitsPerEm;
-    const hint=r.font.hinted?ceilUnits:(v:number)=>v;
-    const thickness=hint(Math.round(post.i16(10)*scale)||1024),position=hint(Math.round(post.i16(8)*scale)||-1024);
+   r.glyphInk={...(runInk??zeroRect())};
+   const style=r.style,underline=style?.underline??'none',overline=style?.overline==='single';
+   if(underline!=='none'||style?.strikethrough||overline){
+    const dm=r.font.decorationMetrics(),thickness=dm.underlineThickness,position=dm.underlinePosition;
     const ri=runInk??zeroRect(),left=Math.min(0,ri.x);ri.width=Math.max(x-startX,ri.x+ri.width)-left;ri.x=left;
-    if(style?.strikethrough&&!ri.height){ri.y=-hint(Math.round(os2.i16(28)*scale));ri.height=hint(Math.round(os2.i16(26)*scale)||1024);}
+    if(style?.strikethrough&&!ri.height){ri.y=-dm.strikePosition;ri.height=dm.strikeThickness;}
+    if(overline){ri.y-=thickness;ri.height+=thickness;}
     if(underline==='low')ri.height+=2*thickness;
     else if(underline!=='none')ri.height=Math.max(ri.height,(underline.startsWith('single')?1:3)*thickness-position-ri.y);
     runInk=ri;
