@@ -21,7 +21,7 @@ for(const {input} of e.records){
  if(input.layout.markup||!input.value||/[\t\n\r]/.test(input.value))continue;
  if(/^[\x20-\x7e\u0300-\u036f\u00e9]+$/u.test(input.value))cases.set(input.value,{script:'Latn',rtl:false,language:'en'});
 }
-for(const value of ['A\u0323\u0301','x\u0308','f\u0301','ffi','AVATAR','\u05e9\u05dc\u05d5\u05dd','\u0645\u0631\u062d\u0628\u0627','\u0644\u0627','\u0644\u064e\u0627','\u0915\u093f\u0930\u0923','\u754c\u4e16 \u{1f642} \u{10ffff}','\u2500\u2502\u2514\u2588\u2591 \u2192 \u00b1 \u03a9']){
+for(const value of ['a\u0301\u0323b','a\u0323\u0301b','A\u0323\u0301','x\u0308','f\u0301','ffi','AVATAR','\u05e9\u05dc\u05d5\u05dd','\u0645\u0631\u062d\u0628\u0627','\u0644\u0627','\u0644\u064e\u0627','\u0915\u093f\u0930\u0923','\u754c\u4e16 \u{1f642} \u{10ffff}','\u2500\u2502\u2514\u2588\u2591 \u2192 \u00b1 \u03a9']){
  const script=/[\u0590-\u05ff]/u.test(value)?'Hebr':/[\u0600-\u06ff]/u.test(value)?'Arab':/[\u0900-\u097f]/u.test(value)?'Deva':/[\u4e00-\u9fff]/u.test(value)?'Hani':'Latn';
  cases.set(value,{script,rtl:script==='Hebr'||script==='Arab',language:script==='Hebr'?'he':script==='Arab'?'ar':'en'});
 }
@@ -41,5 +41,5 @@ try{
    }
   }finally{call('close',['number'],[f]);}
  }
- console.log('HarfBuzz cases',count,'differences',fail);assert.equal(count,3040);assert.equal(fail,0);
+ console.log('HarfBuzz cases',count,'differences',fail);assert.equal(count,3080);assert.equal(fail,0);
 }finally{m._free(out);closeSync(fd);m.PThread.terminateAllThreads();}

@@ -74,8 +74,15 @@ function quantize(widths:number[],threshold:number):number[]{
  return widths.filter((x,i)=>i===0||x!==0);
 }
 interface Blue {ref:number;shoot:number;asc:number;desc:number;flags:number;refFit:number;shootFit:number}
-export interface AfLatinMetrics {xScale:number;yScale:number;widths:number[];blues:Blue[]}
-const zones:[string,number][]=[['THEZOCQS',2],['HEZLOCUS',0],['fijkdbh',2],['uvxzoesc',18],['nrxzoesc',0],['pqgjy',0]];
+export type AfLatinScript='latn'|'hebr'|'arab';
+export interface AfLatinMetrics {xScale:number;yScale:number;widths:number[];blues:Blue[];script?:AfLatinScript}
+// afblue.dat / afscript.h: script-specific zone strings and standard stems.
+const zones:Record<AfLatinScript,[string,number][]>={
+ latn:[['THEZOCQS',2],['HEZLOCUS',0],['fijkdbh',2],['uvxzoesc',18],['nrxzoesc',0],['pqgjy',0]],
+ hebr:[['בדהחךכםס',2],['בטכםסצ',0],['קךןףץ',0]],
+ arab:[['اإلكطظ',2],['تثطظك',0],['ـ',8]],
+};
+const standard:Record<AfLatinScript,string>={latn:'oO0',hebr:'ם',arab:'لحـ'};
 function blueZone(face:SfntFace,cmap:TrueTypeCmap,chars:string,flags:number):Blue|undefined{
  const top=!!(flags&2),flat:number[]=[],round:number[]=[];let asc=0,desc=0;
  for(const ch of chars){const id=cmap.charIndex(ch.charCodeAt(0));if(!id)continue;const o=ttLoadGlyph(face,id),p=o.points;if(p.length<=2)continue;
@@ -89,6 +96,7 @@ function blueZone(face:SfntFace,cmap:TrueTypeCmap,chars:string,flags:number):Blu
   do{prev=prev>contourFirst?prev-1:contourLast;const d=Math.abs(p[prev].y-y);if(d>5&&Math.abs(p[prev].x-x)<=20*d)break;sf=prev;if(p[prev].tag===1){of=prev;if(ol<0)ol=prev;}}while(prev!==best);
   do{next=next<contourLast?next+1:contourFirst;const d=Math.abs(p[next].y-y);if(d>5&&Math.abs(p[next].x-x)<=20*d)break;sl=next;if(p[next].tag===1){ol=next;if(of<0)of=next;}}while(next!==best);
   const isRound=!(of>=0&&ol>=0&&Math.abs(p[ol].x-p[of].x)>div(face.unitsPerEm,14))&&(p[sf].tag!==1||p[sl].tag!==1);
+  if(isRound&&(flags&8))continue;
   (isRound?round:flat).push(y);
  }
  if(!flat.length&&!round.length)return;
@@ -96,20 +104,20 @@ function blueZone(face:SfntFace,cmap:TrueTypeCmap,chars:string,flags:number):Blu
  if(ref!==shoot&&top!==(shoot>ref))ref=shoot=div(ref+shoot,2);
  return {ref,shoot,asc,desc,flags,refFit:0,shootFit:0};
 }
-export function afLatinMetrics(face:SfntFace,size26:number):AfLatinMetrics {
- const cmap=new TrueTypeCmap(face),o=ttLoadGlyph(face,cmap.charIndex(111)),h=afReload(o,65536,65536,face.unitsPerEm),segs=afLatinSegments(h);
+export function afLatinMetrics(face:SfntFace,size26:number,script:AfLatinScript='latn'):AfLatinMetrics {
+ const cmap=new TrueTypeCmap(face),id=[...standard[script]].map(c=>cmap.charIndex(c.codePointAt(0)!)).find(Boolean)??0,o=ttLoadGlyph(face,id),h=afReload(o,65536,65536,face.unitsPerEm),segs=afLatinSegments(h);
  afLatinLink(h,segs,[]);const widths=quantize(segs.flatMap((s,i)=>s.link?.link===s&&segs.indexOf(s.link)>i?[Math.abs(s.pos-s.link.pos)]:[]),div(face.unitsPerEm,100));
- const blues=zones.map(([chars,flags])=>blueZone(face,cmap,chars,flags)).filter((b):b is Blue=>!!b);
+ const blues=zones[script].map(([chars,flags])=>blueZone(face,cmap,chars,flags)).filter((b):b is Blue=>!!b);
  const sorted=[...blues].sort((a,b)=>(a.flags&2?a.ref:a.shoot)-(b.flags&2?b.ref:b.shoot));
  for(let i=0;i+1<sorted.length;i++){const a=sorted[i],b=sorted[i+1],k=a.flags&2?'shoot':'ref',v=b.flags&2?b.shoot:b.ref;if(a[k]>v)a[k]=v;}
  const xScale=ttNominalScale(face,size26);let yScale=xScale;const blue=blues.find(b=>b.flags&16);
  if(blue){const scaled=ftMulFix(blue.shoot,yScale),fit=(scaled+40)&-64;if(scaled!==fit&&scaled){const ns=div(yScale*fit+div(scaled,2),scaled),max=Math.max(face.unitsPerEm,...blues.flatMap(b=>[b.asc,-b.desc])),d=ftMulFix(max,ns-yScale);if(d>-128&&d<128)yScale=ns;}}
  for(const b of blues){b.refFit=ftMulFix(b.ref,yScale);b.shootFit=ftMulFix(b.shoot,yScale);const d=ftMulFix(b.ref-b.shoot,yScale);if(Math.abs(d)<=48){const a=Math.abs(d),delta=(d<0?-1:1)*(a<32?0:a<48?32:64);b.refFit=(b.refFit+32)&-64;b.shootFit=b.refFit-delta;b.flags|=1;}}
- return {xScale,yScale,widths,blues};
+ return {xScale,yScale,widths,blues,script};
 }
 
 // af_latin_hints_compute_edges / af_latin_hint_edges, vertical LIGHT mode.
-interface Edge {fpos:number;opos:number;pos:number;flags:number;dir:number;segments:Segment[];link?:Edge;serif?:Edge;blue?:number}
+interface Edge {fpos:number;opos:number;pos:number;flags:number;dir:number;segments:Segment[];link?:Edge;serif?:Edge;blue?:number;neutral?:boolean}
 const ROUND=1,SERIF=2,DONE=4;
 function computeEdges(h:AfHints,segs:Segment[],m:AfLatinMetrics):Edge[]{
  const edges:Edge[]=[],scale=h.scale,threshold=ftDivFix(Math.min(ftMulFix(div(m.widths[0]??div(50*h.upem,2048),5),scale),16),scale);
@@ -142,12 +150,12 @@ function blueEdges(h:AfHints,edges:Edge[],m:AfLatinMetrics){
   let best=Math.min(ftMulFix(div(h.upem,40),h.scale),32);
   for(const b of m.blues){
    if(!(b.flags&1))continue;
-   const top=!!(b.flags&2);if(top===(e.dir===h.major))continue;
+   const top=!!(b.flags&2),neutral=!!(b.flags&8);if(!neutral&&top===(e.dir===h.major))continue;
    let dist=ftMulFix(Math.abs(e.fpos-b.ref),h.scale);
-   if(dist<best){best=dist;e.blue=b.refFit;}
-   if((e.flags&ROUND)&&dist!==0&&top!==(e.fpos<b.ref)){
+   if(dist<best){best=dist;e.blue=b.refFit;e.neutral=neutral;}
+   if(!neutral&&(e.flags&ROUND)&&dist!==0&&top!==(e.fpos<b.ref)){
     dist=ftMulFix(Math.abs(e.fpos-b.shoot),h.scale);
-    if(dist<best){best=dist;e.blue=b.shootFit;}
+    if(dist<best){best=dist;e.blue=b.shootFit;e.neutral=neutral;}
    }
   }
  }
@@ -161,6 +169,7 @@ function hintEdges(edges:Edge[]){
  for(const e of edges){
   if(e.flags&DONE)continue;
   let a=e,b=e.link;
+  if(a.blue!==undefined&&b?.blue!==undefined){if(b.neutral){b.blue=undefined;b.neutral=false;}else if(a.neutral){a.blue=undefined;a.neutral=false;}}
   if(a.blue===undefined&&b?.blue!==undefined){a=b;b=e;}
   if(a.blue===undefined)continue;
   a.pos=a.blue;a.flags|=DONE;
@@ -232,8 +241,28 @@ export function afLatinNonbaseGlyph(face:SfntFace,glyph:number):boolean {
  }
  return ids.has(glyph);
 }
+// afglobal.c / afranges.c: mapped script and non-base classification.
+const scriptRanges:Record<'hebr'|'arab',readonly (readonly [number,number])[]>={
+ hebr:[[0x590,0x5ff],[0xfb1d,0xfb4f]],
+ arab:[[0x600,0x6ff],[0x750,0x7ff],[0x8a0,0x8ff],[0xfb50,0xfdff],[0xfe70,0xfeff],[0x1ee00,0x1eeff]],
+};
+const nonbaseRanges:Record<'hebr'|'arab',readonly (readonly [number,number])[]>={
+ hebr:[[0x591,0x5bf],[0x5c1,0x5c2],[0x5c4,0x5c5],[0x5c7,0x5c7],[0xfb1e,0xfb1e]],
+ arab:[[0x600,0x605],[0x610,0x61a],[0x64b,0x65f],[0x670,0x670],[0x6d6,0x6dc],[0x6df,0x6e4],[0x6e7,0x6e8],[0x6ea,0x6ed],[0x8d3,0x8ff],[0xfbb2,0xfbc1],[0xfe70,0xfe70],[0xfe72,0xfe72],[0xfe74,0xfe74],[0xfe76,0xfe76],[0xfe78,0xfe78],[0xfe7a,0xfe7a],[0xfe7c,0xfe7c],[0xfe7e,0xfe7e]],
+};
+const scripts=new WeakMap<SfntFace,Map<number,{script:'hebr'|'arab';nonbase:boolean}>>();
+function scriptMap(face:SfntFace){
+ let m=scripts.get(face);if(m)return m;
+ m=new Map();for(const [cp,id] of new TrueTypeCmap(face).entries()){
+  for(const script of ['hebr','arab'] as const)if(scriptRanges[script].some(([a,b])=>cp>=a&&cp<=b)){
+   m.set(id,{script,nonbase:nonbaseRanges[script].some(([a,b])=>cp>=a&&cp<=b)});break;
+  }
+ }
+ scripts.set(face,m);return m;
+}
+export function afLatinScript(face:SfntFace,glyph:number):AfLatinScript{return scriptMap(face).get(glyph)?.script??'latn';}
 export function afLoadLightGlyph(face:SfntFace,glyph:number,m:AfLatinMetrics):FtOutline{
  const o=ttLoadGlyph(face,glyph),h=afReload(o,m.xScale,m.yScale,face.unitsPerEm),segs=afLatinSegments(h);
- afLatinLink(h,segs,m.widths);const edges=computeEdges(h,segs,m);if(!afLatinNonbaseGlyph(face,glyph))blueEdges(h,edges,m);hintEdges(edges);alignPoints(h,segs,edges);
+ afLatinLink(h,segs,m.widths);const edges=computeEdges(h,segs,m);if(!(m.script&&m.script!=='latn'?scriptMap(face).get(glyph)?.nonbase:afLatinNonbaseGlyph(face,glyph)))blueEdges(h,edges,m);hintEdges(edges);alignPoints(h,segs,edges);
  return {...o,points:h.points.map((p,i)=>({...o.points[i],x:p.x,y:p.y})),advance:pixRound(ftMulFix(o.advance,m.xScale)),flags:0};
 }

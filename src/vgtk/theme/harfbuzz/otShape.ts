@@ -3,6 +3,7 @@
 import {SfntFace,SfntReader} from '../freetype/ttload.js';
 import {TrueTypeCmap} from '../freetype/ttcmap.js';
 import {ttFaceGetMetrics} from '../freetype/ttmtx.js';
+import {modifiedCombiningClass} from './combiningClass.js';
 import {joiningType} from './arabicJoining.js';
 import {coverage,glyphClass,OtLayout,type OtLookup} from './otLayout.js';
 export interface HbGlyph {id:number;cluster:number;xAdvance:number;yAdvance:number;xOffset:number;yOffset:number}
@@ -128,10 +129,34 @@ export class OpenTypeShaper{
  shape(text:string,o:HbShapeOptions):HbGlyph[]{
   const b:BufferGlyph[]=[];let offset=0;const scale=o.scale/this.face.unitsPerEm;
   for(const c of text){const cp=c.codePointAt(0)!;b.push({id:0,cp,cluster:offset,xAdvance:0,yAdvance:0,xOffset:0,yOffset:0});offset+=encoder.encode(c).length;}
-  // Canonical composition before glyph mapping, preserving UTF-8 clusters.
-  for(let i=1;i<b.length;i++)if(mark(b[i].cp)){
-   const a=b[i-1],c=b[i],s=(String.fromCodePoint(a.cp,c.cp)).normalize('NFC');
-   if([...s].length===1&&this.cmap.charIndex(s.codePointAt(0)!)){a.cp=s.codePointAt(0)!;b.splice(i--,1);}
+  // hb-ot-shape-normalize: stable mark reordering and composition.
+  // Merge displaced byte clusters just like MONOTONE_CHARACTERS.
+  const merge=(start:number,end:number)=>{
+   const cl=Math.min(...b.slice(start,end).map(g=>g.cluster));
+   if(cl!==b[end-1].cluster)while(end<b.length&&b[end-1].cluster===b[end].cluster)end++;
+   if(cl!==b[start].cluster)while(start>0&&b[start-1].cluster===b[start].cluster)start--;
+   for(let j=start;j<end;j++)b[j].cluster=cl;
+  };
+  for(let start=0;start<b.length;){
+   if(!modifiedCombiningClass(b[start].cp)){start++;continue;}
+   let end=start+1;while(end<b.length&&modifiedCombiningClass(b[end].cp))end++;
+   if(end-start<=32)for(let i=start+1;i<end;i++){
+    const cc=modifiedCombiningClass(b[i].cp);let j=i;
+    while(j>start&&modifiedCombiningClass(b[j-1].cp)>cc)j--;
+    if(j!==i){merge(j,i+1);b.splice(j,0,b.splice(i,1)[0]);}
+   }
+   start=end;
+  }
+  let starter=0;
+  for(let i=1;i<b.length;i++){
+   const c=b[i],cc=modifiedCombiningClass(c.cp);
+   if(mark(c.cp)&&(starter===i-1||modifiedCombiningClass(b[i-1].cp)<cc)){
+    const a=b[starter],s=String.fromCodePoint(a.cp,c.cp).normalize('NFC');
+    if([...s].length===1&&this.cmap.charIndex(s.codePointAt(0)!)){
+     merge(starter,i+1);a.cp=s.codePointAt(0)!;b.splice(i--,1);continue;
+    }
+   }
+   if(!cc)starter=i;
   }
   for(const g of b)g.id=this.cmap.charIndex(g.cp);
   const script=o.script.toLowerCase().padEnd(4,' '),tag=langTag(o.language);

@@ -3,7 +3,7 @@
 import type {SfntFace} from './ttload.js';
 import {ttLoadGlyph,ttLoadHintedGlyph,ttNominalScale,type FtOutline} from './ttgload.js';
 import {TTInterpreter} from './ttinterp.js';
-import {afLatinMetrics,afLoadLightGlyph,type AfLatinMetrics} from './aflatin.js';
+import {afLatinMetrics,afLoadLightGlyph,afLatinScript,type AfLatinScript,type AfLatinMetrics} from './aflatin.js';
 import {ftMulFix} from './ftcalc.js';
 import {afCjkSimpleLight} from './afcjkSimple.js';
 import {cairoSmoothMask,type CairoGlyphMask} from './cairoMask.js';
@@ -21,6 +21,7 @@ export class CairoFtFont {
  private readonly scale:number;
  private readonly vm?:TTInterpreter;
  private readonly light?:AfLatinMetrics;
+ private readonly otherLight=new Map<AfLatinScript,AfLatinMetrics>();
  constructor(readonly face:SfntFace,readonly options:CairoFtOptions){
   this.size26=Math.round(options.pixelSize*64);
   this.scale=ttNominalScale(face,this.size26);
@@ -33,7 +34,9 @@ export class CairoFtFont {
   }
  }
  outline(glyph:number):FtOutline{
-  const o=this.light?(afCjkSimpleLight(this.face,glyph,this.size26)??afLoadLightGlyph(this.face,glyph,this.light)):this.vm?ttLoadHintedGlyph(this.face,glyph,this.vm):ttLoadGlyph(this.face,glyph,this.scale);
+  let light=this.light;
+  if(light){const script=afLatinScript(this.face,glyph);if(script!=='latn'){light=this.otherLight.get(script);if(!light){light=afLatinMetrics(this.face,this.size26,script);this.otherLight.set(script,light);}}}
+  const o=light?(afCjkSimpleLight(this.face,glyph,this.size26)??afLoadLightGlyph(this.face,glyph,light)):this.vm?ttLoadHintedGlyph(this.face,glyph,this.vm):ttLoadGlyph(this.face,glyph,this.scale);
   if(this.options.syntheticOblique)for(const p of o.points)p.x+=ftMulFix(p.y,13107);
   return o;
  }

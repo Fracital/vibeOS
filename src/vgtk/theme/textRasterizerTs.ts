@@ -6,7 +6,7 @@ import {FcFontSet,type FontSource,type ConfigSource} from './fontconfig/fontSet.
 import {PangoFontMap} from './pango/font.js';
 import {PangoLayout,pixelMetrics} from './pango/layout.js';
 import {PangoGlyphPainter,type PangoGlyphCompositor} from './pango/draw.js';
-import {cursorPositions} from './pango/cursor.js';
+import {cursorPositions,moveCursorVisually} from './pango/cursor.js';
 import {TsTextFontTree} from './pango/fontTree.js';
 
 export interface TsTextFontSources {
@@ -21,7 +21,7 @@ export interface TsTextModuleOptions {
 }
 type Entry={layout:PangoLayout;ready:boolean};
 type Block={address:number;size:number};
-const bridgeEntries=new Set(['vgtk_text_font_map','vgtk_text_font_map_free','vgtk_text_new','vgtk_text_free','vgtk_text_font_metrics','vgtk_text_context_metrics','vgtk_text_layout','vgtk_text_layout_units','vgtk_text_cursor','vgtk_text_draw']);
+const bridgeEntries=new Set(['vgtk_text_font_map','vgtk_text_font_map_free','vgtk_text_new','vgtk_text_free','vgtk_text_font_metrics','vgtk_text_context_metrics','vgtk_text_layout','vgtk_text_layout_units','vgtk_text_cursor','vgtk_text_move_cursor','vgtk_text_draw']);
 const limit=0x7ffffff8;
 const align=(bytes:number)=>Math.ceil(bytes/8)*8;
 const n=(v:number|string)=>Number(v);
@@ -49,6 +49,7 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
  private readonly painter:PangoGlyphPainter;
  /** Advertise the raw TS cursor implementation to the shared wrapper. */
  readonly _vgtk_text_cursor=true;
+ readonly _vgtk_text_move_cursor=true;
  constructor(private readonly options:TsTextModuleOptions){
   this.painter=new PangoGlyphPainter(options.compositor);
  }
@@ -149,6 +150,11 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
     if(!entry.ready||!this.valid(n(args[2]),32))return 0;
     const cursor=cursorPositions(entry.layout,n(args[1]));
     return cursor?this.write(n(args[2]),[...rect(cursor.strong),...rect(cursor.weak)]):0;
+   }
+   case 'vgtk_text_move_cursor':{
+    if(!entry.ready||!this.valid(n(args[5]),8))return 0;
+    const moved=moveCursorVisually(entry.layout,!!n(args[1]),n(args[2]),n(args[3]),n(args[4]));
+    return moved?this.write(n(args[5]),[moved.index,moved.trailing]):0;
    }
    case 'vgtk_text_draw':{
     if(!entry.ready)return 0;

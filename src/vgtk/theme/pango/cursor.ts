@@ -100,3 +100,54 @@ export function cursorPositions(layout:PangoLayout,index:number):PangoCursorPosi
  const r=(x:number):TextRectangle=>({x:line.logical.x+x,y,width:0,height});
  return {strong:r(first?x1:x2),weak:r(first?x2:x1)};
 }
+
+export interface VisualCursor {index:number;trailing:number}
+// pango_layout_line_get_cursors and pango_layout_move_cursor_visually.
+// Preserve UTF-8 byte index plus character trailing count at soft wraps.
+export function moveCursorVisually(layout:PangoLayout,strong:boolean,index:number,trailing:number,direction:number):VisualCursor|undefined{
+ const {chars,length}=characters(layout.text),lines=layout.lines;
+ const boundaries=[...chars.map(c=>c.byte),length];
+ const startChar=boundaries.indexOf(index);
+ if(startChar<0||!Number.isSafeInteger(trailing)||trailing<0||startChar+trailing>=boundaries.length||!lines.length)return;
+ const lineAt=(p:number)=>lines.map(l=>l.start<=p).lastIndexOf(true);
+ let lineIndex=lineAt(index);
+ if(lineIndex<0)return;
+ let line=lines[lineIndex];
+ index=Math.min(boundaries[startChar+trailing],line.start+line.length);
+ const sign=direction>=0?1:-1;
+ function cursors(l:PangoLine){
+  const end=l.start+l.length,ownsEnd=lines[lineAt(end)]===l;
+  return [...chars.filter(c=>c.boundary).map(c=>c.byte),length]
+   .filter(p=>p>=l.start&&(p<end||ownsEnd&&p===end))
+   .map(p=>({pos:p,x:cursorPositions(layout,p)![strong?'strong':'weak'].x}))
+   .sort((a,b)=>a.x-b.x);
+ }
+ let entries=cursors(line);
+ const pos=cursorPositions(layout,index)?.[strong?'strong':'weak'];if(!pos)return;
+ let vis=-1;
+ for(let j=0;j<entries.length;j++)if(entries[j].x===pos.x){vis=j;if(sign<0)break;}
+ if(vis===-1&&index===line.start+line.length)vis=line.direction===0?entries.length:0;
+ const offStart=index===line.start&&(line.direction===0?sign<0:sign>0);
+ const offEnd=index===line.start+line.length&&(line.direction===0?sign>0:sign<0);
+ if(offStart||offEnd){
+  lineIndex+=offStart?-1:1;
+  if(lineIndex<0)return {index:-1,trailing:0};
+  if(lineIndex>=lines.length)return {index:0x7fffffff,trailing:0};
+  line=lines[lineIndex];
+  const paragraphBoundary=offStart?line.start+line.length!==index:line.start!==index;
+  entries=cursors(line);
+  if(offStart&&sign<0)vis=entries.length+Number(paragraphBoundary);
+  else if(offEnd&&sign>0)vis=-Number(paragraphBoundary);
+ }
+ vis+=sign;
+ // GArray.len is guint; the native comparison of a negative vis_pos
+ // with len-1 converts it to unsigned and selects the line end.
+ let next=vis>=0&&vis<entries.length?entries[vis].pos:line.start+line.length;
+ let tail=0;
+ if(next===line.start+line.length&&line.length>0){
+  let i=boundaries.indexOf(next);
+  if(i<1)return;
+  do{next=boundaries[--i];tail++;}while(next>line.start&&!chars[i]?.boundary);
+ }
+ return {index:next,trailing:tail};
+}

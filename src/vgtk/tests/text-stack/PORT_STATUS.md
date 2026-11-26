@@ -901,3 +901,45 @@ each scale over three backdrops. 246/246 decoration, 174/174 unknown
 glyph draws, strict TS and markup unit tests pass. Reproduce with
 dropin-extended-draw.test.mjs group colors and the extended native
 oracle. Native table from Pango 1.56.4; upstream notice in COPYING-colors.
+
+### Strong/weak cursor geometry and visual movement
+
+Ported Pango visual cursor traversal with byte-index/trailing-count output,
+strong/weak ordering, directional line crossing, paragraph versus soft-wrap
+boundaries, and native off-layout sentinels. The raw TS entry is
+vgtk_text_move_cursor(handle, strong, index, trailing, direction, out);
+the two int32 results preserve Pango's byte index and character trailing count.
+The shared wrapper is unchanged. The existing cursor position API is preserved.
+Native oracle uses the extended C bridge with VGTK_TEXT_CURSOR_ORACLE, module
+SHA-256 627487c8372a77beaf8241576cdd9b70c4b3a8867aa6b0dcd1c7e293f69075e0.
+
+Expanded directed and captured-text corpus: 184 layouts, 1190/1190 strong/weak
+position pairs, 15056/15056 visual movements (both directions and cursor
+strengths, trailing counts 0-3), 184/184 BGRA targets at each of 1x and 2x.
+This gate exposed Hebrew/Arabic LIGHT autofit and Latin multi-mark ordering:
+select script-specific stem and blue-zone metrics from mapped glyphs,
+including nonbase handling and neutral Arabic zones; reorder combining
+marks using pinned UnicodeData and HB modified classes before composing,
+merging displaced byte clusters. Independent native checks: 42/42 directed
+LIGHT outlines and metric records, 3080/3080 HarfBuzz cases.
+Regression: 4396/4396 layout/run, 4398/4398 width metrics, 2730/2730
+original LIGHT outline/metric cases (525 excluded by original style gate),
+44852/44852 mask/advance records, 926/926 captured BGRA targets per scale,
+raw heap/lifetime/validation contract and strict TS compile.
+
+The cursor implementation is scoped to the pinned corpus and guest faces,
+not a claim of full UAX29 or arbitrary font GDEF ligature-caret support.
+The script autofitter likewise covers the directed guest glyphs; general
+Hebrew LONG blue search and full HarfBuzz normalization/tailoring for
+unrepresented scripts have not been qualified. No shared runtime or owner
+tree changes, no browser rerun; these are offline native-oracle gates.
+
+Reproduce after build-dropin-test.sh:
+```sh
+$slot build node "$p/dropin-cursor.test.mjs" "$out" "$root" \
+  .parity/text-stack/extended-native/native-text-rasterizer.mjs "$p/ui-live-inputs.json"
+$slot build node "$p/freetype-bidi-light.test.mjs" \
+  .parity/text-stack/ft-runtime/freetype.mjs "$out" "$root"
+$slot build node "$p/harfbuzz-shape.test.mjs" \
+  .parity/text-stack/hb-runtime/harfbuzz.mjs "$out/ts" "$root"
+```
