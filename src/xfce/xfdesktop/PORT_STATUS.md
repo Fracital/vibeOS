@@ -668,7 +668,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 108 | `xfdesktop_file_utils_is_desktop_file` | done | file-utils.ts: isDesktopFile |
 | 122 | `xfdesktop_file_utils_file_is_executable` | done | guest MIME alias and subclass graph; 1876 GLib comparisons on frozen guest data, zero mismatches |
 | 153 | `xfdesktop_file_utils_format_time_for_display` | done | file-utils.ts: formatTimeForDisplay (C.UTF-8 guest) |
-| 204 | `xfdesktop_file_utils_query_key_file` | not done | queryKeyFile read-only name/icon/comment lookup; full GLib parser and comment retention pending |
+| 204 | `xfdesktop_file_utils_query_key_file` | not done | queryKeyFile preserves comments, translations and source bytes; 129 frozen guest desktop files matched GLib on parse and Name/Icon/Comment lookup; general malformed data and in-flight cancellation remain unverified |
 | 242 | `xfdesktop_file_utils_get_display_name` | not done | getDisplayName MIME + localized Name lookup; real GIO display name and UTF-8 edge cases pending |
 | 302 | `xfdesktop_file_utils_next_new_file_name` | done | file-utils.ts: nextNewFileName |
 | 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | done | file-utils.ts: fileIconListToFileList |

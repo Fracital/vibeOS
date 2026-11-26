@@ -108,12 +108,30 @@ export function formatTimeForDisplay(fileTime: number, now = new Date()): string
 
 // Read-only GKeyFile data used by the desktop icon. Keep the raw values
 // because GLib validates and unescapes individual values at lookup time.
-export type KeyFile = Map<string, Map<string, string>>;
+export class KeyFile extends Map<string, Map<string, string>> {
+	readonly source: Uint8Array;
+	private readonly comments = new Map<string, string>();
+	constructor(source: Uint8Array) {
+		super();
+		this.source = source.slice();
+	}
+	setComment(group: string | null, key: string | null, lines: readonly string[]): void {
+		const id = JSON.stringify([group, key]);
+		if (lines.length) this.comments.set(id, lines.join('\n'));
+		else this.comments.delete(id);
+	}
+	getComment(group: string | null, key: string | null = null): string | undefined {
+		return this.comments.get(JSON.stringify([group, key]));
+	}
+}
 
 export function parseKeyFile(contents: Uint8Array): KeyFile {
 	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-	const groups: KeyFile = new Map();
+	const groups = new KeyFile(contents);
+	const commentDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	let current: Map<string, string> | undefined;
+	let currentName: string | undefined;
+	let pendingComments: string[] = [];
 	for (let start = 0; start < contents.length;) {
 		const newline = contents.indexOf(10, start);
 		const end = newline < 0 ? contents.length : newline;
@@ -122,30 +140,44 @@ export function parseKeyFile(contents: Uint8Array): KeyFile {
 		const nul = bytes.indexOf(0);
 		if (nul >= 0) bytes = bytes.subarray(0, nul);
 		if (bytes.at(-1) === 13) bytes = bytes.subarray(0, -1);
+		const rawLine = commentDecoder.decode(bytes);
 		let offset = 0;
 		while ([9, 11, 12, 13, 32].includes(bytes[offset])) offset++;
 		bytes = bytes.subarray(offset);
-		if (!bytes.length || bytes[0] === 35) continue;
+		if (!bytes.length || bytes[0] === 35) {
+			pendingComments.push(rawLine.startsWith('#') ? rawLine.slice(1) : rawLine);
+			continue;
+		}
 		const equalByte = bytes.indexOf(61);
 		const line = decoder.decode(equalByte >= 0 ? bytes.subarray(0, equalByte + 1) : bytes);
 		if (!line || line.startsWith('#')) continue;
 		const group = /^\[([^\[\]\u0000-\u001f]+)\][ \t]*$/.exec(line);
 		if (group) {
-			current = groups.get(group[1]) ?? new Map();
-			groups.set(group[1], current);
+			if (!groups.size) groups.setComment(null, null, pendingComments);
+			currentName = group[1];
+			groups.setComment(currentName, null, pendingComments);
+			pendingComments = [];
+			current = groups.get(currentName) ?? new Map();
+			groups.set(currentName, current);
 			continue;
 		}
 		const equals = line.indexOf('=');
 		const key = equals < 0 ? '' : line.slice(0, equals).replace(/[ \t]+$/, '');
 		if (!current || !key || !/^[^\[\]\u0000-\u001f]+(?:\[[^\[\]\u0000-\u001f]+\])?$/.test(key)) throw Error('Invalid key file line: ' + line);
+		groups.setComment(currentName!, key, pendingComments);
+		pendingComments = [];
 		try { current.set(key, decoder.decode(bytes.subarray(equalByte + 1)).replace(/^[ \t\v\f\r]+/, '')); }
 		catch { current.delete(key); }
 	}
+	if (!groups.size) groups.setComment(null, null, pendingComments);
 	return groups;
 }
 
-export async function queryKeyFile(path: string, readFile: (path: string) => Promise<Uint8Array>): Promise<KeyFile> {
-	return parseKeyFile(await readFile(path));
+export async function queryKeyFile(path: string, readFile: (path: string) => Promise<Uint8Array>, signal?: AbortSignal): Promise<KeyFile> {
+	signal?.throwIfAborted();
+	const contents = await readFile(path);
+	signal?.throwIfAborted();
+	return parseKeyFile(contents);
 }
 
 export function keyFileString(group: Map<string, string> | undefined, key: string): string | undefined {
@@ -161,12 +193,22 @@ export function keyFileString(group: Map<string, string> | undefined, key: strin
 	return result;
 }
 
+// g_get_locale_variants orders modifier, territory and codeset masks
+// descending (modifier=4, territory=2, codeset=1).
 export function keyFileLocaleString(group: Map<string, string> | undefined, key: string, locale: string): string | undefined {
-	const normalized = locale.replace(/\.[^@]+/, '');
-	const [base, modifier] = normalized.split('@');
-	const language = base.split('_')[0];
-	const candidates = normalized === 'C' || normalized === 'POSIX' ? [] : [normalized, ...(modifier ? [language + '@' + modifier] : []), base, language];
-	for (const candidate of new Set(candidates)) {
+	const variants = new Set<string>();
+	for (const preferred of locale.split(':')) {
+		const parts = /^([^_.@]+)(_[^.@]+)?(\.[^@]+)?(@.+)?$/.exec(preferred);
+		if (!parts) continue;
+		const [, language, territory = '', codeset = '', modifier = ''] = parts;
+		const mask = (modifier ? 4 : 0) | (territory ? 2 : 0) | (codeset ? 1 : 0);
+		for (let i = mask; i >= 0; i--) {
+			if (i & ~mask) continue;
+			const candidate = language + (i & 2 ? territory : '') + (i & 1 ? codeset : '') + (i & 4 ? modifier : '');
+			if (candidate !== 'C') variants.add(candidate);
+		}
+	}
+	for (const candidate of variants) {
 		const value = keyFileString(group, key + '[' + candidate + ']');
 		if (value !== undefined) return value;
 	}

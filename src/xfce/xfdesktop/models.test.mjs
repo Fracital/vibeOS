@@ -776,7 +776,7 @@ test('authoritative window state overrides stale window list and sorts by actual
 	assert.deepEqual(buildWindowListMenu(list, windowListSettings((_, fallback) => fallback), provider).map(i=>i.label), ['One','B','=A=']);
 });
 
-import { formatTimeForDisplay, parseKeyFile, keyFileString, keyFileLocaleString, getDisplayName } from './file-utils.ts';
+import { formatTimeForDisplay, parseKeyFile, queryKeyFile, keyFileString, keyFileLocaleString, getDisplayName } from './file-utils.ts';
 
 test('file time uses upstream local calendar day branches in C locale', () => {
 	const seconds = (year, month, day) => new Date(year, month, day, 12, 34, 56).getTime() / 1000;
@@ -807,6 +807,25 @@ test('desktop name lookup follows GLib key file errors, locale fallbacks and lit
 	assert.equal(await getDisplayName('/a.desktop', info, async()=>bytes, 'fr_CA'), 'Français');
 	assert.equal(await getDisplayName('/a.desktop', info, async()=>encoder.encode('Name=x'), 'C'), 'a');
 	assert.equal(await getDisplayName('/a.desktop', {...info,mimeType:'text/plain'}, async()=>bytes, 'fr'), 'a');
+});
+
+test('key file retains comments, translations and original bytes; cancellation aborts lookup', async () => {
+	const bytes = new TextEncoder().encode('# top\n\n# second\n[A]\n# first\nName=a\n\n# next\nOther=x\n# group\n[B]\n  # spaces\nName=b\n# tail\n');
+	const file = await queryKeyFile('/data', async () => bytes);
+	assert.deepEqual(file.source, bytes);
+	assert.equal(file.getComment(null), ' top\n\n second');
+	assert.equal(file.getComment('A'), ' top\n\n second');
+	assert.equal(file.getComment('A', 'Name'), ' first');
+	assert.equal(file.getComment('A', 'Other'), '\n next');
+	assert.equal(file.getComment('B'), ' group');
+	assert.equal(file.getComment('B', 'Name'), '  # spaces');
+	const values = new Map([['Name','base'],['Name[fr_CA.UTF-8]','encoding'],['Name[fr_CA]','territory'],['Name[C]','ignored'],['Name[POSIX]','posix']]);
+	assert.equal(keyFileLocaleString(values,'Name','fr_CA.UTF-8'),'encoding');
+	assert.equal(keyFileLocaleString(values,'Name','C.UTF-8'),'base');
+	assert.equal(keyFileLocaleString(values,'Name','POSIX'),'posix');
+	const abort = new AbortController();
+	abort.abort();
+	await assert.rejects(queryKeyFile('/data', async () => { throw Error('must not read'); }, abort.signal), {name:'AbortError'});
 });
 
 test('URI list extraction and local file parse names follow GLib/GIO vectors', () => {
