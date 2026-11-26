@@ -1,6 +1,7 @@
 import type {RegisterCommand,CommandContext} from '../registry';
 import {guestPath} from '../input';
 import {runningNativeSession} from '../../dom/nativeSession';
+import {shellExitStatus} from '../../dom/waitStatus';
 import {main,type ScriptSession,type ScriptTerminal,type ScriptLog} from './script';
 type Pty = {write(b:Uint8Array):Promise<number>;resize(rows:number,cols:number,w:number,h:number):Promise<void>;signal(n:number):Promise<void>;wait():Promise<number>;close():Promise<void>};
 type PtyProvider={spawn(argv:readonly string[],options:{cwd:string;env:Record<string,string>;callerPid:number;signal:AbortSignal;rows:number;columns:number;pixelWidth:number;pixelHeight:number;termios?:{iflag:number;oflag:number;cflag:number;lflag:number;line:number;cc:Uint8Array;ispeed:number;ospeed:number}},handlers:{onData(b:Uint8Array):Promise<void>;onExit(n:number):void;onEnd():void;onWritable():void}):Promise<Pty>};
@@ -38,7 +39,7 @@ async function session(ctx:CommandContext):Promise<ScriptSession>{
      while(pos<b.length&&!stopped&&!ended){const g=generation,n=await child!.write(b.subarray(pos));if(!Number.isInteger(n)||n<0||n>b.length-pos)throw Error('EIO');pos+=n;if(pos<b.length&&g===generation)await new Promise<void>(r=>wake=r);}
     }
    })().catch(e=>{if(!stopped&&!ended){failure=e;cancel();}});
-   const status=await child.wait();stopped=true;ready();await end;await pending;await input;if(failure)throw failure;return status;
+   const status=await child.wait();stopped=true;ready();await end;await pending;await input;if(failure)throw failure;return shellExitStatus(status);
   }finally{release();signal.removeEventListener('abort',cancel);await child?.close();await ctx.kernelCall('tty.setRawMode',{raw:false}).catch(()=>{});}
  }};
 }
