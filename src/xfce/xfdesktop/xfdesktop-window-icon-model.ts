@@ -78,6 +78,10 @@ export class XfdesktopWindowIconModel {
 		}
 	}
 
+	getItem(id: string): WindowModelItem | undefined {
+		return this.items.get(id);
+	}
+
 	getWindow(id: string): WindowInfo | undefined {
 		return this.items.get(id)?.window;
 	}

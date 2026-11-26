@@ -959,3 +959,31 @@ test('window icon single selection rejects select-all, rubberband and unplaced i
 	assert.equal(selection.unselectItem('a'), true);
 	assert.equal(selection.selected.size, 0);
 });
+
+test('window monitor override clears on monitor removal or window identity replacement', () => {
+	let handler;
+	const win = { id: 'w', title: 'Window', minimized: true, workspace: 0, x: 20, y: 0, width: 100, height: 100 };
+	const windows = { list: () => [win], getWorkspace: () => 0, subscribe: cb => { handler = cb; return () => {}; } };
+	const model = new XfdesktopWindowIconModel(windows, () => {});
+	model.constructed();
+	const manager = new XfdesktopWindowIconManager(model, windows);
+	const a = { id: 'a', x: 0, y: 0, width: 500, height: 500 };
+	const b = { id: 'b', x: 500, y: 0, width: 500, height: 500 };
+	manager.moveIcon('w', b, 1, 2, a.id);
+	assert.equal(manager.getVisibleItems(a).length, 0);
+	assert.equal(manager.getVisibleItems(b).length, 1);
+	manager.moveIcon('w', b, 3, 4, b.id);
+	assert.equal(manager.getVisibleItems(b)[0].row, 3);
+	manager.moveIcon('w', a, 0, 0, b.id);
+	assert.equal(manager.getVisibleItems(a).length, 1);
+	assert.equal(manager.getVisibleItems(b).length, 0);
+	manager.moveIcon('w', b, 0, 0, a.id);
+	manager.clearMonitorOverride(b.id);
+	assert.equal(manager.getVisibleItems(a).length, 1);
+	manager.moveIcon('w', b, 0, 0, a.id);
+	handler({ type: 'removed', id: 'w' });
+	handler({ type: 'added', window: win });
+	assert.equal(manager.getVisibleItems(a).length, 1);
+	assert.equal(manager.getVisibleItems(b).length, 0);
+	model.finalize();
+});

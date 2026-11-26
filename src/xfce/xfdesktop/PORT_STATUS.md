@@ -1205,10 +1205,10 @@ No switch may suppress the wasm program before the real gates pass.
 | 447 | `window_for_filter_path` | not done |  |
 | 463 | `icon_view_icon_selection_changed` | not done |  |
 | 481 | `icon_view_icon_activated` | not done |  |
-| 498 | `window_clear_monitor_override` | not done |  |
-| 504 | `icon_view_icon_moved` | not done |  |
+| 498 | `window_clear_monitor_override` | not done | xfdesktop-window-icon-manager.ts: clearMonitorOverride, monitor removal wiring pending |
+| 504 | `icon_view_icon_moved` | not done | xfdesktop-window-icon-manager.ts: moveIcon, source monitor wiring pending |
 | 544 | `icon_view_drag_data_get` | not done |  |
-| 567 | `filter_visible_func` | not done |  |
+| 567 | `filter_visible_func` | not done | xfdesktop-window-icon-manager.ts: filterVisibleFunc, authoritative Xfw monitor membership pending |
 | 595 | `find_workspace_group_for_monitor` | not done |  |
 | 610 | `create_icon_view` | not done |  |
 | 667 | `refilter_model` | not done |  |
