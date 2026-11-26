@@ -75,6 +75,8 @@ const run=async(i)=>{
  shots.baseline=await capture('baseline');
  await enter('source tty-oracle.sh');
  await wait(`(${transcript}||[]).some(t=>t.output.includes('tty-oracle-end\\r\\n'))`,label+' oracle end',45000);
+ // Capture only after source has returned to the interactive prompt.
+ await wait(`(${transcript}||[]).some(t=>{let i=t.output.indexOf('tty-oracle-end\\r\\n');return i>=0&&t.output.slice(i).endsWith('$ ')})`,label+' returned prompt',15000);
  const raw=await get();report.transcript=raw;
  const t=raw.find(t=>t.output.includes('tty-oracle-start\r\n')&&t.output.includes('tty-oracle-end\r\n'));
  assert.ok(t,'oracle markers in one terminal transcript');
