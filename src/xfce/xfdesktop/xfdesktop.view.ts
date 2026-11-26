@@ -67,6 +67,7 @@ class XfdesktopMonitorView {
 	private frame?: DesktopFrame;
 	private backdrop?: DesktopBackdrop;
 	private backdropGeometry = '';
+	private backdropRender?: AbortController;
 	private mouseX = 0;
 	private mouseY = 0;
 	private keyboardFocus = false;
@@ -194,9 +195,15 @@ class XfdesktopMonitorView {
 		const { monitor } = this.frame;
 		const geometry = monitor.width + ':' + monitor.height + ':' + monitor.scale;
 		if (this.backdropGeometry === geometry) return;
-		renderBackdrop(this.element, this.backdrop.frame, monitor.width, monitor.height, monitor.scale);
+		this.backdropRender?.abort();
+		const controller = new AbortController();
+		this.backdropRender = controller;
+		const backdrop = this.backdrop;
 		this.backdropGeometry = geometry;
-		this.owner.send('backdrop-ack', { monitorId: this.backdrop.monitorId, token: this.backdrop.token, revision: this.backdrop.frame.revision });
+		void renderBackdrop(this.element, backdrop.frame, monitor.width, monitor.height, monitor.scale, controller.signal).then(() => {
+			if (!controller.signal.aborted && this.backdrop === backdrop)
+				this.owner.send('backdrop-ack', { monitorId: backdrop.monitorId, token: backdrop.token, revision: backdrop.frame.revision });
+		});
 	}
 
 	private cellFromTarget(target: EventTarget | null, point?: { clientX: number; clientY: number }): Cell | undefined {
@@ -446,6 +453,7 @@ class XfdesktopMonitorView {
 
 	dispose(): void {
 		this.abort.abort();
+		this.backdropRender?.abort();
 		this.selection.cancelKeyboardNavigation();
 		this.cancelBand();
 		this.clearDropSlot();

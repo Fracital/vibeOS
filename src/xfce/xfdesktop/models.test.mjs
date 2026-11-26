@@ -4,7 +4,7 @@ import { checkFilename } from './filename-input.ts';
 import assert from 'node:assert/strict';
 import { ImageStyle, CyclePeriod, ColorStyle } from './backdrop/types.ts';
 import { XfdesktopBackdropCycler } from './backdrop/xfdesktop-backdrop-cycler.ts';
-import { createGradient, loaderClosed, loaderSizePrepared } from './backdrop/xfdesktop-backdrop-renderer.ts';
+import { createGradient, loaderClosed, loaderSizePrepared, rasterizeOpaqueBackdrop } from './backdrop/xfdesktop-backdrop-renderer.ts';
 import { buildPropertyPrefix, createBackdrop } from './backdrop/xfdesktop-backdrop-manager.ts';
 import { buildGridParams, gridGeometryForMetrics, Gravity, XfdesktopIconView } from './icon-view.ts';
 import { XfdesktopFileIconModelFilter } from './file-icons/xfdesktop-file-icon-model-filter.ts';
@@ -385,6 +385,30 @@ test('explicit execute cwd uses URI and its completion reports launch errors inc
 import { BackdropRuntime } from './backdrop/runtime.ts';
 import { renderBackdrop } from './backdrop/view.ts';
 
+test('opaque wallpaper placement crops, tiles and scales through shared pixops', () => {
+	const source = { width: 3, height: 1, hasAlpha: false, data: Uint8Array.of(10,20,30,255,40,50,60,255,70,80,90,255) };
+	assert.deepEqual([...rasterizeOpaqueBackdrop(source, ImageStyle.Centered, 1, 1)], [40,50,60,255]);
+	assert.deepEqual([...rasterizeOpaqueBackdrop(source, ImageStyle.Tiled, 4, 1)], [...source.data,10,20,30,255]);
+	const centered = rasterizeOpaqueBackdrop(source, ImageStyle.Centered, 5, 1);
+	assert.deepEqual([...centered], [0,0,0,0,...source.data,0,0,0,0]);
+	assert.deepEqual([...rasterizeOpaqueBackdrop(source, ImageStyle.Stretched, 3, 2)], [...source.data,...source.data]);
+	assert.equal(rasterizeOpaqueBackdrop({...source,hasAlpha:true,data:Uint8Array.of(10,20,30,100,40,50,60,255,70,80,90,255)},ImageStyle.Zoomed,1,1),null);
+});
+
+test('real guest opaque wallpaper crop matches GdkPixbuf at both backing sizes', {skip: !process.env.XFDESKTOP_WALLPAPER_ORACLE}, async () => {
+	const {readFile} = await import('node:fs/promises');
+	const {createHash} = await import('node:crypto');
+	const {decodePixbufPng} = await import('../../vgtk/theme/pixbufPaint.js');
+	const bytes = await readFile(process.env.XFDESKTOP_WALLPAPER_ORACLE);
+	assert.equal(createHash('sha256').update(bytes).digest('hex'),'297ff1bc5ccc5fd028bdb5933e2e30e0250e606ba6e1ad66c6a62e00cfa1f4cd');
+	const source = await decodePixbufPng(bytes,{allowProfile:true,maxPixels:64*1024*1024});
+	const expected = ['c0537ccf6e1d0b685926119a61f18fb3085882a60a1f7c0d4845c7f445cb47dc','288a11dbd5e1dcaf9c71daeb5ad92c11463c7b45d5ddfdeb6f95219d000ec40e'];
+	for (const scale of [1,2]) {
+		const pixels = rasterizeOpaqueBackdrop(source,ImageStyle.Zoomed,1280*scale,800*scale);
+		assert.equal(createHash('sha256').update(pixels).digest('hex'),expected[scale-1]);
+	}
+});
+
 test('backdrop runtime watches wallpaper and releases replaced URL after view acknowledgement', async () => {
 	const prefix = '/backdrop/screen0/monitorBroadway-0/workspace0';
 	const properties = new Map([[prefix + '/last-image', '/wall/a.png'], [prefix + '/image-style', ImageStyle.Zoomed]]);
@@ -411,8 +435,8 @@ test('backdrop runtime watches wallpaper and releases replaced URL after view ac
 	assert.deepEqual(released, []);
 	runtime.acknowledge(frames[1].revision);
 	assert.deepEqual(released, ['1']);
-	const element = { style: {} };
-	renderBackdrop(element, frames[1]);
+	const element = { style: {}, dataset: {} };
+	await renderBackdrop(element, frames[1], 1280, 800, 1);
 	assert.equal(element.style.backgroundSize, 'cover, 100% 100%');
 	assert.match(element.style.backgroundImage, /blob:/);
 	await channel.setProperty(prefix + '/image-style', ImageStyle.None);

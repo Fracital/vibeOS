@@ -4,9 +4,11 @@
 // Copyright (C) 2003 Benedikt Meurer <benedikt.meurer@unix-ag.uni-siegen.de>
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Partial port: loader_closed_cb placement and loader_size_prepared_cb sizing.
-// Deferred: image decoding and cancellation.
-// Browser CSS performs the final image composition instead of GdkPixbuf.
+// Shared pixops supplies exact PNG scaling; opaque raster placement is translated below.
+// Translucent source composition and non-PNG decode remain named differences.
 import { ColorStyle, ImageStyle, type Rgba } from './types.ts';
+import { scalePixbuf } from '../../../vgtk/theme/pixops.ts';
+import type { Pixbuf } from '../../../vgtk/theme/pixbufPaint.ts';
 
 export interface ImagePlacement {
 	x: number;
@@ -100,6 +102,37 @@ export function loaderSizePrepared(
 		default:
 			return [width, height];
 	}
+}
+
+// loader_size_prepared_cb -> PNG loader pixops -> loader_closed_cb.
+// The opaque source case has no blending rounding: GdkPixbuf copies the
+// source RGB channels. Uncovered pixels stay transparent for the separate
+// backdrop color/gradient underlay. Never rescale a cropped result in CSS.
+export function rasterizeOpaqueBackdrop(source: Pixbuf, style: ImageStyle, width: number, height: number): Uint8ClampedArray<ArrayBuffer> | null {
+	if (style === ImageStyle.None || width < 1 || height < 1) return null;
+	if (source.hasAlpha !== false) {
+		for (let i = 3; i < source.data.length; i += 4) if (source.data[i] !== 255) return null;
+	}
+	const [w, h] = loaderSizePrepared(style, source.width, source.height, width, height);
+	const scaled = w === source.width && h === source.height ? source
+		: scalePixbuf(source, Math.max(1, w), Math.max(1, h), 'bilinear');
+	const p = loaderClosed(style, scaled.width, scaled.height, width, height);
+	if (!p) return null;
+	const out = new Uint8ClampedArray(width * height * 4);
+	const cover = style === ImageStyle.Zoomed || style === ImageStyle.SpanningScreens || style === ImageStyle.Stretched;
+	const x0 = p.repeat || cover ? 0 : Math.max(0, p.x);
+	const y0 = p.repeat || cover ? 0 : Math.max(0, p.y);
+	const x1 = p.repeat || cover ? width : Math.min(width, p.x + p.width);
+	const y1 = p.repeat || cover ? height : Math.min(height, p.y + p.height);
+	for (let y = y0; y < y1; y++) {
+		const sy = p.repeat ? y % scaled.height : Math.max(0, Math.min(scaled.height - 1, y - p.y));
+		for (let x = x0; x < x1; x++) {
+			const sx = p.repeat ? x % scaled.width : Math.max(0, Math.min(scaled.width - 1, x - p.x));
+			const a = (sy * scaled.width + sx) * 4, b = (y * width + x) * 4;
+			out[b] = scaled.data[a]; out[b + 1] = scaled.data[a + 1]; out[b + 2] = scaled.data[a + 2]; out[b + 3] = 255;
+		}
+	}
+	return out;
 }
 
 // fast_pow, decode_gamma and encode_gamma from the upstream renderer. Use an

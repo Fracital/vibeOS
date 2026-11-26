@@ -22,7 +22,7 @@ function variantValue(value: unknown): unknown {
 }
 
 export async function registerApplication(bus: Bus, app: XfdesktopWorker): Promise<() => Promise<void>> {
-	const exports: Unsubscribe[] = [];
+	const registrations: Unsubscribe[] = [];
 	let owns = false;
 	const activate = async (name: string, parameters: unknown[]): Promise<void> => {
 		if (!actionArgs.has(name)) throw Error('Unknown xfdesktop action: ' + name);
@@ -41,7 +41,7 @@ export async function registerApplication(bus: Bus, app: XfdesktopWorker): Promi
 		interfaceName: string,
 		handlers: Record<string, BusHandler>,
 		methods: Record<string, { inSignature: string; outSignature: string }>,
-	) => exports.push(bus.exportObject(APPLICATION_PATH, interfaceName, handlers, { methods }));
+	) => registrations.push(bus.exportObject(APPLICATION_PATH, interfaceName, handlers, { methods }));
 	try {
 		exportInterface('org.gtk.Actions', {
 			List: () => [actions.map(([name]) => name)],
@@ -92,11 +92,11 @@ export async function registerApplication(bus: Bus, app: XfdesktopWorker): Promi
 		await bus.requestName(APPLICATION_ID);
 		owns = true;
 	} catch (error) {
-		for (const unregister of exports.reverse()) unregister();
+		for (const unregister of registrations.reverse()) unregister();
 		throw error;
 	}
 	return async () => {
-		for (const unregister of exports.reverse()) unregister();
+		for (const unregister of registrations.reverse()) unregister();
 		if (owns) {
 			owns = false;
 			await bus.releaseName(APPLICATION_ID);
