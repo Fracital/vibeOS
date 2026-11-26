@@ -12,9 +12,9 @@ export interface Bus {
 	releaseName(name: string): Promise<void>;
 }
 export interface FileInfo {
-	size: number; mtime: number; directory: boolean;
+	size: number; mtime: number|null; directory: boolean;
 	mimeType?: string; executable?: boolean; hidden?: boolean; readonly?: boolean; uid?: number; gid?: number;
-	mode?:number; atime?:number; ctime?:number; inode?:number; nlink?:number; symlink?:boolean; symlinkTarget?:string;
+	mode?:number; atime?:number|null; ctime?:number|null; inode?:number; nlink?:number; filesystemId?:string; symlink?:boolean; symlinkTarget?:string;
 	kind?:'unknown'|'regular'|'directory'|'symbolic-link'|'special'|'shortcut'|'mountable';
 }
 export interface FileUrl { url: string; releaseId: string }
@@ -22,19 +22,34 @@ export interface ThumbnailService {
 	lookup(path: string, size: number, scale?: number): Promise<FileUrl | undefined>;
 	release(releaseId: string): void;
 }
+export interface GuestStatFs {
+	type:string; filesystemId:string;
+	totalBytes:number|null; freeBytes:number|null; availableBytes:number|null;
+	usedBytes?:number; maxNameLength?:number; capacityScope?:'origin'|'mount'|'shared-kernel';
+}
+export interface ExclusiveCreateOptions {exclusive:true;mode?:number;bytes?:Uint8Array}
+export interface CopyOptions {overwrite:false;mode?:number;noFollowSource?:boolean}
+export interface RenameOptions {overwrite:false}
 export interface FileSystem {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;
 	stat(path: string): Promise<FileInfo>;
 	lstat?(path:string):Promise<FileInfo>;
+	statfs?(path:string):Promise<GuestStatFs>;
+	create?(path:string,options:ExclusiveCreateOptions):Promise<void>;
+	createExclusive?(path:string,bytes?:Uint8Array,mode?:number):Promise<void>;
+	mkdirExclusive?(path:string,mode?:number):Promise<void>;
+	symlinkExclusive?(target:string,path:string):Promise<void>;
+	copyNoReplace?(from:string,to:string,mode?:number,noFollowSource?:boolean):Promise<void>;
+	renameNoReplace?(from:string,to:string):Promise<void>;
 	readlink?(path:string):Promise<string>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
 	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
 	sync?(path: string): Promise<void>;
 	mkdir(path: string, recursive?: boolean): Promise<void>;
-	rename(from: string, to: string): Promise<void>;
+	rename(from: string, to: string,options?:RenameOptions): Promise<void>;
 	unlink(path: string): Promise<void>;
-	copy(from: string, to: string): Promise<void>;
+	copy(from: string, to: string,options?:CopyOptions): Promise<void>;
 	openUrl(path: string): Promise<FileUrl>;
 	releaseUrl(releaseId: string): void;
 	watch(path: string, callback: () => void): Unsubscribe;

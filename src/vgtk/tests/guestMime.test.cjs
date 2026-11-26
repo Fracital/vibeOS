@@ -13,8 +13,9 @@ test('guest globs use weight, literal, specificity and case-sensitive flags',()=
 });
 test('stat follows guest symbolic link, lstat and readlink retain actual attributes',async()=>{
 	const attrs={'/home/u/a.txt':{mode:0o120777,size:1,mtime:7,ctime:8,ino:1,target:'b'},'/home/u/b':{mode:0o100644,size:8,mtime:9,ctime:10,ino:2}};
-	const fs=new GuestFileSystem(async(op,path)=>{
-		if(op==='stat')return attrs[path];
+	const fs=new GuestFileSystem(async(op,path,data)=>{
+		if(op==='lstat')return attrs[path];
+		if(op==='stat'&&data?.follow===true)return attrs['/home/u/b'];
 		if(op==='read')return new TextEncoder().encode(path.endsWith('globs2')?'50:text/plain:*.txt':'');
 		throw Error(op);
 	});
