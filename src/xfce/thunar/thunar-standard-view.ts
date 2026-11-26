@@ -68,6 +68,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	private filesToSelect:string[]|null=null;
 	private metadataGeneration=0;
 	private directoryGeneration=0;
+	private navigationIntent=0;
 	private navigation?:Promise<void>;
 	private publishQueued=false;
 	private viewDisposed=false;
@@ -130,14 +131,21 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		}
 	}
 	async setCurrentDirectory(file:NavigatorFile|null,_grabFocus=true):Promise<void> {
-		if(this.viewDisposed||file===this.currentDirectory)return;
-		const generation=++this.directoryGeneration;
-		const directory=file===null?null:file instanceof ThunarFile?file:await this.services.files.getForUri(file.uri);
-		if(this.viewDisposed||generation!==this.directoryGeneration||this.currentDirectory===directory)return;
+		const intent=++this.navigationIntent;
+		if(this.viewDisposed)return;
+		let directory:ThunarFile|null;
+		try{directory=file===null?null:file instanceof ThunarFile?file:await this.services.files.getForUri(file.uri)}
+		catch(error){if(intent===this.navigationIntent&&!this.viewDisposed)throw error;return}
+		await this.applyCurrentDirectory(directory,intent);
+	}
+	private async applyCurrentDirectory(directory:ThunarFile|null,intent:number):Promise<void>{
+		if(this.viewDisposed||intent!==this.navigationIntent||this.currentDirectory===directory)return;
 		if(directory&&!directory.isDirectory())throw new GioError('NOT_DIRECTORY','Not a directory');
+		const generation=++this.directoryGeneration;
 		this.metadataGeneration++;
+		this.filesToSelect=null;
 		this.disconnectDirectory();
-		this.selectedFiles=[];this.filesToSelect=null;
+		this.selectedFiles=[];
 		this.currentDirectory=directory;this.freeBytes=undefined;this.refreshFreeSpace();
 		if(!directory){this.setLoading(false);this.notify('current-directory');this.publish();return}
 		this.dirSignals=[
@@ -159,7 +167,8 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.requestMetadata();this.publish();
 	}
 	private async restoreSelectionFromHistory(directory:ThunarFile,generation:number):Promise<void> {
-		for(const file of [await this.history.peekForward(),await this.history.peekBack()]){
+		for(const peek of [()=>this.history.peekForward(),()=>this.history.peekBack()]){
+			const file=await peek();
 			if(this.viewDisposed||generation!==this.directoryGeneration)return;
 			if(file instanceof ThunarFile&&directory.isParent(file)){this.setSelectedFiles([file.uri]);return}
 		}
@@ -185,20 +194,35 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	}
 	setSelectedFiles(uris:readonly string[]):void {
 		if(this.loading){this.filesToSelect=[...new Set(uris)];return}
+		this.setSelectionFromView(uris);
+	}
+	// The widget actions affect currently available rows, not a later folder load.
+	setSelectionFromView(uris:readonly string[]):void{
+		this.filesToSelect=null;
 		const requested=new Set(uris);
 		const next=this.model.getFiles().filter(file=>requested.has(file.uri)).map(file=>file.uri);
 		if(next.length===this.selectedFiles.length&&next.every((uri,i)=>uri===this.selectedFiles[i]))return;
 		this.selectedFiles=next;this.notify('selected-files');this.publish();
 	}
+	selectAllFiles():void{this.setSelectionFromView(this.model.getFiles().map(file=>file.uri))}
+	unselectAllFiles():void{this.setSelectionFromView([])}
+	invertSelection():void{
+		const selected=new Set(this.selectedFiles);
+		this.setSelectionFromView(this.model.getFiles().filter(file=>!selected.has(file.uri)).map(file=>file.uri));
+	}
 	private reconcileSelection():void {
 		// Do not replace a pending selection requested while a folder is loading.
-		const visible=new Set(this.model.getFiles().map(file=>file.uri));
-		const next=this.selectedFiles.filter(uri=>visible.has(uri));
-		if(next.length!==this.selectedFiles.length){this.selectedFiles=next;this.notify('selected-files')}
+		const selected=new Set(this.selectedFiles);
+		const next=this.model.getFiles().filter(file=>selected.has(file.uri)).map(file=>file.uri);
+		if(next.length!==this.selectedFiles.length||next.some((uri,i)=>uri!==this.selectedFiles[i])){this.selectedFiles=next;this.notify('selected-files')}
 	}
 	async navigate(uri:string):Promise<void> {
-		const file=await this.services.files.getForUri(uri,this.currentDirectory?.path??this.services.home);
-		await this.setCurrentDirectory(file);
+		const intent=++this.navigationIntent;
+		if(this.viewDisposed)return;
+		let file:ThunarFile;
+		try{file=await this.services.files.getForUri(uri,this.currentDirectory?.path??this.services.home)}
+		catch(error){if(intent===this.navigationIntent&&!this.viewDisposed)throw error;return}
+		await this.applyCurrentDirectory(file,intent);
 	}
 	async back():Promise<void>{await this.history.actionBack();await this.navigation;this.publish()}
 	async forward():Promise<void>{await this.history.actionForward();await this.navigation;this.publish()}
@@ -329,7 +353,10 @@ export async function createStandardViewSession(context:WorkerContext){
 					case 'up':await view.up();break;
 					case 'reload':await view.reload();break;
 					case 'activate':if(typeof payload==='string')await view.activate(payload);break;
-					case 'selection':if(Array.isArray(payload)&&payload.every(x=>typeof x==='string'))view.setSelectedFiles(payload as string[]);break;
+					case 'selection':if(Array.isArray(payload)&&payload.every(x=>typeof x==='string'))view.setSelectionFromView(payload as string[]);break;
+					case 'select-all':view.selectAllFiles();break;
+					case 'select-none':view.unselectAllFiles();break;
+					case 'invert-selection':view.invertSelection();break;
 					case 'sort':if(typeof payload==='string'&&columns.includes(payload as ThunarColumn))await view.sort(payload as ThunarColumn);break;
 					case 'column-order':if(Array.isArray(payload)&&payload.every(x=>typeof x==='string'))await view.columnModel.saveColumnOrder(payload as ThunarColumn[]);break;
 					case 'show-hidden':if(typeof payload==='boolean')await preferences.set('last-show-hidden',payload);break;

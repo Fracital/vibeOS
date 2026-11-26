@@ -8,10 +8,10 @@ const {ThunarPreferences}=require('../thunar-preferences.ts');
 const {ThunarStandardView}=require('../thunar-standard-view.ts');
 const {ThunarFileMetadata}=require('../thunar-file-metadata.ts');
 const tick=()=>new Promise(r=>setImmediate(r));
-function fixture(){
+function fixture(beforeStat=async()=>{}){
 	const children={'/home/xfce':['Folder','file10','file2','.hidden'],'/home/xfce/Folder':['inner'],'/home':['xfce'],'/':['home']};
 	const filesSet=new Set(Object.entries(children).flatMap(([dir,names])=>names.map(name=>dir.replace(/\/$/,'')+'/'+name)));
-	const fs={async readDir(path){if(!children[path])throw Error('not directory');return [...children[path]]},async stat(path){if(!children[path]&&!filesSet.has(path))throw Object.assign(Error('missing'),{code:'ENOENT'});return {directory:!!children[path],size:42,mtime:1}}};
+	const fs={async readDir(path){if(!children[path])throw Error('not directory');return [...children[path]]},async stat(path){await beforeStat(path);if(!children[path]&&!filesSet.has(path))throw Object.assign(Error('missing'),{code:'ENOENT'});return {directory:!!children[path],size:42,mtime:1}}};
 	const files=new ThunarFileCache(fs),folders=new ThunarFolderCache(fs,files),preferences=new ThunarPreferences(null,{trash:false,metadata:false});
 	const errors=[],launched=[];
 	const view=new ThunarStandardView({files,folders,preferences,metadata:{async describe(){return {description:'folder',iconUrl:'guest-icon'}},async icon(){return 'guest-icon'}},home:'/home/xfce',scale:()=>2,launch:async uri=>{launched.push(uri)},error:e=>errors.push(e)});
@@ -133,4 +133,30 @@ test('icon view upstream wrap widths and compact layout parameters',()=>{
 	assert.deepEqual(iconViewLayout('THUNAR_ZOOM_LEVEL_25_PERCENT',false,5,6),{orientation:'vertical',width:52,margin:3,layout:'rows',wrapWidth:48,maxChars:0,iconPadding:1});
 	assert.deepEqual(compactViewLayout(100),{orientation:'horizontal',width:-1,margin:3,layout:'columns',wrapWidth:-1,maxChars:100,iconPadding:2});
 	assert.equal(compactViewLayout(-1).maxChars,0);
+});
+
+test('latest directory intent wins when earlier stat resolves late',async()=>{
+	let unblock;
+	const gate=new Promise(resolve=>{unblock=resolve});
+	const f=fixture(path=>path==='/home/xfce/Folder'?gate:Promise.resolve()),v=f.view;
+	try{
+		const slow=v.navigate('/home/xfce/Folder');
+		await tick();
+		await v.navigate('/home');await tick();
+		unblock();await slow;await tick();
+		assert.equal(v.getCurrentDirectory().path,'/home');
+		assert.deepEqual(v.snapshot().rows.map(row=>row.uri),['file:///home/xfce']);
+	}finally{unblock();f.dispose()}
+});
+test('selection actions apply to visible rows and replace selection',async()=>{
+	const f=fixture(),v=f.view;
+	try{
+		await v.navigate('/home/xfce');await tick();
+		v.selectAllFiles();
+		assert.deepEqual(v.getSelectedFiles(),v.snapshot().rows.map(row=>row.uri));
+		v.invertSelection();assert.deepEqual(v.getSelectedFiles(),[]);
+		v.setSelectionFromView(['file:///home/xfce/file2','file:///home/xfce/.hidden']);
+		v.invertSelection();assert.deepEqual(v.getSelectedFiles(),['file:///home/xfce/Folder','file:///home/xfce/file10']);
+		v.unselectAllFiles();assert.deepEqual(v.getSelectedFiles(),[]);
+	}finally{f.dispose()}
 });
