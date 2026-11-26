@@ -108,11 +108,15 @@ compile "$out/src/gdkbroadway-server.c" gdkbroadway-server.o "${gdk[@]}"
 compile "$out/src/gdkwindow-broadway.c" gdkwindow-broadway.o "${gdk[@]}"
 compile "$out/src/gdkeventsource.c" gdkeventsource.o "${gdk[@]}"
 compile "$out/src/gdkdnd-broadway.c" gdkdnd-broadway.o "${gdk[@]}"
+compile "$out/src/gdkselection-broadway.c" gdkselection-broadway.o "${gdk[@]}"
+compile "$out/src/gdkproperty-broadway.c" gdkproperty-broadway.o "${gdk[@]}"
+compile "$out/src/gtkselection.c" gtkselection.o -DGTK_COMPILATION '-DG_LOG_DOMAIN="Gtk"' \
+	-DG_ENABLE_DEBUG -I"$gtk_build/gtk/libgtk-3.a.p"
 compile "$out/src/gtkdnd.c" gtkdnd.o -DGTK_COMPILATION '-DG_LOG_DOMAIN="Gtk"' \
 	-DG_ENABLE_DEBUG -I"$gtk_build/gtk/libgtk-3.a.p"
 compile "$out/src/broadway-server.c" broadway-server.o "${gdk[@]}"
 compile "$out/src/broadwayd.c" broadwayd.o "${gdk[@]}"
-compile "$gtk_src/gdk/broadway/broadway-output.c" broadway-output.o "${gdk[@]}"
+compile "$out/src/broadway-output.c" broadway-output.o "${gdk[@]}"
 compile "$gtk_src/gdk/broadway/broadway-buffer.c" broadway-buffer.o "${gdk[@]}"
 compile "$here/broadway-wasm-host.c" host-all.o -DBROADWAY_WASM_ROLE=0
 compile "$here/broadway-wasm-host.c" host-client.o -DBROADWAY_WASM_ROLE=1
@@ -142,7 +146,7 @@ passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
 
 obj="$out/obj"
 daemon_objs=("$obj/broadway-server.o" "$obj/broadwayd.o" "$obj/broadway-output.o" "$obj/broadway-buffer.o")
-gdk_objs=("$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkeventsource.o" "$obj/gdkdnd-broadway.o" "$obj/gtkdnd.o")
+gdk_objs=("$obj/gdkbroadway-server.o" "$obj/gdkwindow-broadway.o" "$obj/gdkeventsource.o" "$obj/gdkdnd-broadway.o" "$obj/gtkdnd.o" "$obj/gdkselection-broadway.o" "$obj/gdkproperty-broadway.o" "$obj/gtkselection.o")
 
 # Installable archives. The GDK members are full patched copies of upstream
 # gdkbroadway-server.c, gdkwindow-broadway.c, gdkeventsource.c and

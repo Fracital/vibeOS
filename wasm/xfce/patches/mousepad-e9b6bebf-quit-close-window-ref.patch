@@ -1,0 +1,48 @@
+vibeOS: fix a use after free in upstream Mousepad 0.7.0 (commit e9b6bebf),
+applied by wasm/xfce/mousepad-wasm/build-mousepad-wasm.sh after the export.
+
+mousepad_application_action_quit () (mousepad/mousepad-application.c)
+looks up each window's "file.close-window" action, activates it, and then
+reads the action's state to learn whether the window closed. The action
+lives in the window's action group, which gtk_application_window_dispose ()
+releases (GTK 3.24.53, gtk/gtkapplicationwindow.c:813). When the
+activation closes the window's last document,
+mousepad_window_notebook_removed () destroys the window, and the state is
+read from a freed GSimpleAction.
+
+Every SIGHUP, SIGINT or SIGTERM takes this path: the GLib signal sources of
+mousepad/mousepad-history.c (mousepad_history_session_external_signal ())
+activate app.quit (in vibeOS, kill from the terminal sends SIGTERM by
+default). Mousepad on wasm32 then traps in the G_IS_ACTION () check of g_action_get_state () (gio/gaction.c:216)
+with "RuntimeError: index out of bounds", and its process Worker fails
+instead of exiting.
+
+The fix holds a reference to the action across the activation and the
+state read.
+
+--- a/mousepad/mousepad-application.c
++++ b/mousepad/mousepad-application.c
+@@ -1656,6 +1656,7 @@
+ {
+   GList *windows, *window;
+   GAction *close;
++  gboolean closed;
+ 
+   /* block session handler */
+   mousepad_history_session_set_quitting (TRUE);
+@@ -1664,9 +1665,13 @@
+   windows = g_list_copy (gtk_application_get_windows (data));
+   for (window = windows; window != NULL; window = window->next)
+     {
+-      close = g_action_map_lookup_action (G_ACTION_MAP (window->data), "file.close-window");
++      /* closing the last document destroys the window, and with it the
++       * action map that owns "close": hold a reference to read its result */
++      close = g_object_ref (g_action_map_lookup_action (G_ACTION_MAP (window->data), "file.close-window"));
+       g_action_activate (close, NULL);
+-      if (!mousepad_action_get_state_int32_boolean (close))
++      closed = mousepad_action_get_state_int32_boolean (close);
++      g_object_unref (close);
++      if (!closed)
+         {
+           /* unblock session handler and save session */
+           mousepad_history_session_set_quitting (FALSE);

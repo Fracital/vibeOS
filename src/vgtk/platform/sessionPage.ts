@@ -1,13 +1,16 @@
 // Page endpoint of the native shell. Only this endpoint constructs widgets
 // and uses the real desktop window manager. Worker models remain off-page.
 import { getWmHost } from '../../dom/wmHost';
-import {nativeDataDirs} from '../../dom/appRegistry';
+import {dispatchSessionAction} from '../../dom/nativeLaunchRouting';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
 import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
 import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
 import { NativeRpc, RpcTransfer } from './rpc';
+import {serveGuestPtys} from './ptyRpc';
+import {serveGuestCapture} from './captureRpc';
+import {serveWindowPicking} from './windowPickRpc';
 import { loadRegistry } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
 import {validateCliInit,type NativeCliInit} from './cliWire';
@@ -19,7 +22,8 @@ import {floorCenteredPopup} from './popupPlacement';
 import { measureNaturalClient,measureInitialClient } from '../widgets/requisition';
 import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
-import type { DisplayHost } from '../display';
+import type { Allocation, DisplayHost } from '../display';
+import {desktopParentAllocation} from './transientPlacement';
 import {applyThemeScope,defaultThemeScope} from '../theme/scope';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
@@ -42,6 +46,7 @@ interface View {
 	geometry?:{width:number;height:number};
 	observer?:ResizeObserver;
 	children?:Set<()=>void>;
+	desktopParents?:Map<string,HTMLElement>;
 	initialRequisition?:{width?:number;height?:number;position?:GtkWindowPosition;parent?:DesktopWindow};
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
@@ -65,14 +70,18 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const mount=(kind:'dock'|'desktop',id:string,element:HTMLElement,monitor:string)=>{
 			applyThemeScope(element,view.themeScope);
 			const unmount=kind==='dock'?display.mountDock(id,element,monitor):display.mountDesktop(id,element,monitor);
-			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return unmount;
+			// A desktop controller has no DesktopWindow; its mounted holder
+			// is full-monitor geometry while the controller root is hidden.
+			if(kind==='desktop'&&element.parentElement)(view.desktopParents??=new Map()).set(monitor,element.parentElement);
+			const remove=()=>{if(kind==='desktop'&&view.desktopParents?.get(monitor)===element.parentElement)view.desktopParents.delete(monitor);unmount();};
+			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return remove;
 			const children=view.children??=new Set();
 			const entry={element,portId,frame:0,dispose(){
 				if(!shellMounts.delete(entry))return;
 				cancelAnimationFrame(entry.frame);
 				delete element.dataset.vgtkShellPainted;
 				children.delete(entry.dispose);
-				unmount();
+				remove();
 			}};
 			shellMounts.add(entry);children.add(entry.dispose);
 			// Only a mounted, laid-out surface after successful service startup
@@ -142,10 +151,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	// The default client size is a request, not permission to allocate
 	// below the widget's minimum. GTK negotiates after the child tree is
 	// constructed; do it before the first rendered native frame.
-	function mapPosition(position:GtkWindowPosition|undefined,width:number,height:number,parent?:DesktopWindow):ClientPosition|undefined{
+	function mapPosition(position:GtkWindowPosition|undefined,width:number,height:number,parent?:DesktopWindow,desktopParent?:Allocation):ClientPosition|undefined{
 		const display=getWmHost()?.display;if(!display)return;
 		const mapped=parent&&!parent.element.hidden&&!parent.element.classList.contains('vo-workspace-hidden')&&parent.content.getClientRects().length?parent.content.getBoundingClientRect():undefined;
-		return initialClientPosition(position,width,height,display.monitors(),display.activeMonitor(),mapped&&mapped.width>0&&mapped.height>0?mapped:undefined);
+		return initialClientPosition(position,width,height,display.monitors(),display.activeMonitor(),mapped&&mapped.width>0&&mapped.height>0?mapped:desktopParent);
 	}
 	function initialRequisition(view:View):void{
 		const request=view.initialRequisition,win=view.window;
@@ -201,7 +210,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				render(window){window.content.append(frame);},
 			});
 			if(view.window)win.setTransientFor(view.window);
-			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window));bindClientRequests(win,frame);
+			const display=getWmHost()?.display;
+			const active=display?.activeMonitor();
+			const desktopParent=!view.window&&display?desktopParentAllocation(
+				view.root,view.desktopParents,display.monitors(),active,
+			):undefined;
+			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window,desktopParent));bindClientRequests(win,frame);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
 		}catch(error){release();throw error;}
@@ -259,8 +273,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		themeStyles.get(scope)?.remove();themeStyles.delete(scope);
 	});
 	cleanups.push(()=>{for(const style of themeStyles.values())style.remove();themeStyles.clear();});
-	rpc.handle('view.open',async(id:string,options:NativeViewOpenOptions={},portId:NativePortId,themeScope=defaultThemeScope)=>{
+	rpc.handle('view.open',async(id:string,options:NativeViewOpenOptions={},portId:NativePortId,themeScope=defaultThemeScope,cliPid?:number)=>{
 		if(dead)throw Error('Native shell is closed');
+		if(cliPid!==undefined){
+			if(id!=='cli:'+cliPid||cliPids.get(cliPid)!==portId)throw Error('Unknown native CLI view PID');
+		}else if(id.startsWith('cli:'))throw Error('Native CLI view requires a kernel PID');
 		const existing=views.get(id);
 		if(existing){existing.window?.focus();return existing.window?.element.dataset.windowId;}
 		const descriptor=descriptors.get(portId),factory=descriptor?.view;
@@ -272,10 +289,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		try{
 			if(!options.kind||options.kind==='window'){
 				const api=getDesktop();if(!api)throw Error('Native toplevel requires the desktop API');
-				// Use the WM's canonical desktop entry and GTK icon resolver.
-				const shell=window.vibeosNativeShell as (typeof window.vibeosNativeShell & {resolveWindowIdentity?(request:{program:string;desktopId?:string;iconName?:string}):Promise<{program:string;desktopId?:string;icon?:string}>});
-				const identity=options.program?await shell?.resolveWindowIdentity?.({program:options.program,desktopId:options.desktopId,iconName:options.iconName}):undefined;
-				if(dead||views.get(id)!==view)throw Error('Native view closed during identity resolution');
+				// Resolve the actual executable supplied by the kernel/controller.
+				const identity=options.program?await window.vibeosNativeShell?.resolveWindowIdentity?.({program:options.program,desktopId:options.desktopId,iconName:options.iconName}):undefined;
+				if(dead||views.get(id)!==view||(cliPid!==undefined&&cliPids.get(cliPid)!==portId))throw Error('Native view closed during identity resolution');
 				const win=api.openWindow({
 					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
 					...identity,
@@ -286,7 +302,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				});
 				view.window=win;
 				view.initialRequisition={width:options.width,height:options.height,position:options.position};
-				const pid=processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
+				const pid=cliPid??processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
@@ -372,13 +388,27 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	});
 	cleanups.push(()=>{for(const close of iceListeners.values())close();});
 	const processIds=new Map<string,number>();
-	const cliPids=new Set<number>();
-	rpc.on('cli.finished',(pid:number)=>cliPids.delete(pid));
+	const cliPids=new Map<number,NativePortId>();
+	const picking=serveWindowPicking(rpc,()=>{
+		const kernel=bridge?.kernel as ProcessKernel|undefined;
+		return kernel?.pickWindow?.bind(kernel);
+	},pid=>!dead&&descriptors.has('taskmanager')&&new URLSearchParams(search).get('taskmanager-identify')==='1'&&processIds.get('taskmanager')===pid);
+	cleanups.push(()=>picking.dispose());
+	const livePid=(pid:number)=>!dead&&([...processIds.values()].includes(pid)||cliPids.has(pid));
+	const ptys=serveGuestPtys(rpc,()=>bridge?.pty,livePid);
+	const captures=serveGuestCapture(rpc,()=>bridge?.spawnCapture.bind(bridge),livePid);
+	cleanups.push(()=>captures.dispose());
+	cleanups.push(()=>{void ptys.dispose().catch(console.error);});
+	rpc.on('cli.finished',(pid:number)=>{if(cliPids.delete(pid)){captures.release(pid);void ptys.release(pid).catch(console.error);disposeView('cli:'+pid);}});
+	rpc.on('cli.error',(pid:number,message:string)=>console.error('Native CLI '+pid+': '+message));
 	cleanups.push(()=>cliPids.clear());
 	type ProcessKernel={
 		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string},handlers:{onExit:(code:number,signal:number)=>void}):Promise<number>;
 		unregisterPageProcess?(pid:number,code:number,signal:number):Promise<boolean>;
 		killAcknowledged?(pid:number,signal:number):Promise<number>;
+		pickWindow?(pid:number,signal?:AbortSignal):Promise<number>;
+		writePageProcess?(pid:number,fd:number,bytes:Uint8Array):Promise<number>|number;
+		setPageProcessSignalDisposition?(pid:number,signal:number,disposition:string):Promise<number>|number;
 	};
 	rpc.handle('process.register',async(id:string,argv:string[])=>{
 		if(processIds.has(id))throw Error('Duplicate native process instance: '+id);
@@ -388,7 +418,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0])},{
 			onExit:(code,signal)=>{
 				if(registeredPid===undefined){earlyExit={code,signal};return;}
-				if(processIds.get(id)===registeredPid){logoutGrabs.release(id);processIds.delete(id);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
+				if(processIds.get(id)===registeredPid){logoutGrabs.release(id);processIds.delete(id);picking.release(registeredPid);captures.release(registeredPid);void ptys.release(registeredPid).catch(console.error);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
 			},
 		});
 		registeredPid=pid;
@@ -397,9 +427,38 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		processIds.set(id,pid);
 		return pid;
 	});
+	const sessionBootKernel=(id:string,pid:number)=>{
+		if(dead||id!=='session'||!descriptors.has('session')||processIds.get(id)!==pid)throw Object.assign(Error('Unknown session boot process'),{errno:71});
+		return requireBridge().kernel as ProcessKernel;
+	};
+	rpc.handle('process.boot.write',async(id:string,pid:number,fd:number,bytes:Uint8Array)=>{
+		const kernel=sessionBootKernel(id,pid);
+		if(!kernel.writePageProcess)throw Error('Session boot stdio unavailable');
+		if((fd!==1&&fd!==2)||!(bytes instanceof Uint8Array))throw Error('Invalid session boot output');
+		const n=await kernel.writePageProcess(pid,fd,bytes);
+		if(n!==bytes.length)throw Object.assign(Error('Session boot write failed'),{errno:n<0?-n:29});
+	});
+	rpc.handle('process.boot.sigaction',async(id:string,pid:number,signal:number,disposition:string)=>{
+		const kernel=sessionBootKernel(id,pid);
+		if(!kernel.setPageProcessSignalDisposition)throw Error('Session boot signal disposition unavailable');
+		const n=await kernel.setPageProcessSignalDisposition(pid,signal,disposition);
+		if(n!==0)throw Object.assign(Error('Session boot sigaction failed'),{errno:-n});
+	});
+	rpc.handle('process.boot.exit',async(id:string,pid:number,code:number)=>{
+		const kernel=sessionBootKernel(id,pid);
+		if(!Number.isInteger(code)||code<0||code>255||!kernel.unregisterPageProcess)throw Error('Invalid session boot exit');
+		// Leave registration intact until onExit: the runtime receives
+		// the real kernel exit event and releases its handle exactly once.
+		if(!await kernel.unregisterPageProcess(pid,code,0))throw Error('Session boot already exited');
+	});
+
 	rpc.handle('process.unregister',async(id:string,pid:number,code:number,signal:number)=>{
 		if(processIds.get(id)!==pid)return;
-		logoutGrabs.release(id);processIds.delete(id);
+		logoutGrabs.release(id);
+		processIds.delete(id);
+		picking.release(pid);
+		captures.release(pid);
+		await ptys.release(pid);
 		const kernel=requireBridge().kernel as ProcessKernel;
 		if(!kernel.unregisterPageProcess)throw Error('Native process unregister unavailable');
 		await kernel.unregisterPageProcess(pid,code,signal);
@@ -489,15 +548,16 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			const provider=getWindowStateProvider();
 			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
-			await rpc.call('initialize',[{...value.env},snapshot,{XDG_DATA_DIRS:nativeDataDirs}]);
+			await rpc.call('initialize',[{...value.env},snapshot,{},Boolean(wm&&getDesktop()),!!value.pty]);
 		},
 		async startService(id){
 			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);
 			if(id==='session'&&started&&!detachActions){
 				if(!actionsModule)throw Error('Native session page action adapter is missing');
-				detachActions=actionsModule.attachSessionActions(async argv=>{
-					if(!await rpc.call<boolean>('launch',[[...argv]]))throw Error('Native session action dispatch failed');
-				});
+				detachActions=actionsModule.attachSessionActions(argv=>dispatchSessionAction(
+					argv,args=>registry.route(search,args),args=>requireBridge().spawn(args),
+					args=>rpc.call<boolean>('launch',[args]),
+				));
 			}
 			return started;
 		},
@@ -507,7 +567,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		async startCli(init,port){
 			validateCliInit(init);
 			if(dead||registry.route(search,init.argv)!=='cli'||cliPids.has(init.pid)){port.close();throw Error('Invalid native CLI dispatch');}
-			cliPids.add(init.pid);
+			const portId=registry.program(init.argv[0]);
+			if(!portId){port.close();throw Error('Unknown native CLI program');}
+			cliPids.set(init.pid,portId);
 			try{await rpc.call('cli.start',[init,port],[port]);}
 			catch(error){cliPids.delete(init.pid);port.close();throw error;}
 		},

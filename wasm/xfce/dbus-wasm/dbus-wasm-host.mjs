@@ -65,7 +65,7 @@ async function compileOnce(wasmUrl) {
 // persist: { mount: '/home/xfce/.config', nodeDir: '/abs/host/dir' } in Node
 // (NODEFS) or { mount, idb: true } in a browser (IDBFS, synced to IndexedDB).
 export function startProcess(factory, options) {
-	const { router, name, wasmUrl, args = [], env = {}, persist = null, onLine = null } = options;
+	const { router, name, wasmUrl, args = [], env = {}, persist = null, onLine = null, fdTransport = null } = options;
 	const bridges = new Map();
 	const lines = [];
 	const listeners = new Set();
@@ -117,7 +117,7 @@ export function startProcess(factory, options) {
 
 	const dbusWasm = {
 		connect(bus, id, inFd) {
-			const port = router.connect(bus);
+			const port = router.connect(bus, bus === 'system' ? { guestIdentity: fdTransport?.identity } : undefined);
 			if (!port) return -1;
 			attach(id, port, inFd);
 			return 0;
@@ -147,6 +147,23 @@ export function startProcess(factory, options) {
 			};
 			router.registerBus(bus, busAccept);
 		},
+	};
+
+	// Only a trusted host that supplies a retained-FD exporter exposes this
+	// capability to GDBus. The exporter must synchronously retain all
+	// descriptions before the GUnixFDList is released.
+	if (fdTransport) dbusWasm.outputWithFds = (id, bytes, fds) => {
+		const bridge = bridges.get(id);
+		if (!bridge || bridge.outDone) return -1;
+		try {
+			const grants = fdTransport.exportFds(mod, id, fds);
+			if (!Array.isArray(grants) || grants.length !== fds.length) return -1;
+			bridge.port.postMessage({ bytes: bytes.buffer, grants }, [bytes.buffer]);
+			return 0;
+		} catch (error) {
+			emit('stderr', 'FD export: ' + error.message);
+			return -1;
+		}
 	};
 
 	const syncPersist = () =>
@@ -269,7 +286,7 @@ export function startProcess(factory, options) {
 // With pthreadUrl (the URL of session-wasm's pthread-port.js), this thread
 // makes the bus module's pthread Workers: a Worker that the bus Worker
 // makes itself can block forever in Firefox under load.
-export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null }) {
+export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args = [], env = {}, onLine = null, pthreadUrl = null, implementation = 'wasm', services = [], onActivate = null, dropOnNativeOwner = [] }) {
 	const worker = new Worker(workerUrl, { type: 'module', name });
 	const threads = new Map();
 	const lines = [];
@@ -290,6 +307,16 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		for (const listener of listeners) listener(entry);
 	};
 	worker.onmessage = ({ data: m }) => {
+		if (m.type === 'activate') {
+			Promise.resolve().then(() => {
+				if (!onActivate) throw Error('No D-Bus activation launcher');
+				return onActivate(m.argv, m.name);
+			}).then(code => {
+				worker.postMessage({ type: 'activation-exit', name: m.name, id: m.id, reason: 'Service ' + m.name + ' exited with status ' + code });
+			}, error => {
+				worker.postMessage({ type: 'activation-exit', name: m.name, id: m.id, reason: String(error) });
+			});
+		}
 		if (m.type === 'pthread-worker') {
 			const thread = new Worker(pthreadUrl, { name: 'em-pthread' });
 			thread.onerror = (event) => {
@@ -317,18 +344,19 @@ export function startBusWorker({ bus, moduleUrl, wasmUrl, workerUrl, name, args 
 		readyReject(new Error(text));
 		exitResolve(-1);
 	};
-	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl });
-	const open = (busName) => {
+	worker.postMessage({ type: 'start', bus, moduleUrl, wasmUrl, name, args, env, pthreadUrl, implementation, services: [...services], dropOnNativeOwner: [...dropOnNativeOwner] });
+	const open = (busName, nativePort = false) => {
 		const key = nextKey++;
 		const channel = new MessageChannel();
-		worker.postMessage({ type: 'connect', bus: busName, key, port: channel.port2 }, [channel.port2]);
+		worker.postMessage({ type: 'connect', bus: busName, key, port: channel.port2, nativePort }, [channel.port2]);
 		return { key, port: channel.port1 };
 	};
 	const router = {
 		whenBus: (busName) => (busName === bus ? ready : new Promise(() => {})),
-		connect: (busName) => (busName === bus ? open(busName).port : null),
+		connect: (busName, options) => (busName === bus ? open(busName, options?.nativePort === true).port : null),
 		connectDirect: (busName) => (busName === bus ? open(busName) : null),
 		disconnect: (key) => worker.postMessage({ type: 'disconnect', key }),
+		setServices: services => worker.postMessage({ type: 'activation-services', services: [...services] }),
 	};
 	return {
 		name,

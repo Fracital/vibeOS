@@ -47,7 +47,7 @@ cross="$demo/tooling/emscripten.cross"
 panel_checkout="$demo/upstream/xfce4-panel"
 panel_commit='e801d6e2c99fb599a882041fe1f10dc2a52097c8'
 panel_patch="$repo/wasm/xfce/patches/xfce4-panel-e801d6e2-broadway.patch"
-panel_patch_sha='7db01166bed871af29e35fdb439314021b013b2a6de206fc1cc891c3937eebe4'
+panel_patch_sha='e9439aca5eeb41275849575b64bf47490c903e03f43ea3fc1bb5bee3f93cb7dd'
 # on top of it: plugins built outside the panel (Whisker Menu linked into
 # xfce4-panel, external plugins in wrapper-2.0 with a Broadway plug)
 plugins_patch="$repo/wasm/xfce/patches/xfce4-panel-e801d6e2-external-plugins.patch"

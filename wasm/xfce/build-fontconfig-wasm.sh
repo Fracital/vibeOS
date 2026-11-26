@@ -75,6 +75,10 @@ meson install -C "$work/freetype-build" --no-rebuild > "$work/freetype-install.l
 test -s "$prefix/lib/libfreetype.a"
 echo 'PASS Emscripten wasm32 FreeType 2.13.3'
 
+# Multiple GTK Workers share the same home. FcMakeDirectory must not fall
+# back to the legacy cache when another process just made the XDG cache.
+patch -d "$work/fontconfig/fontconfig-2.17.1" -p1 < "$root/fontconfig-2.17.1-mkdir-race.patch"
+
 # Fontconfig compiles its configuration, template, cache and XML paths in
 # (FC_CONFIG_PATH, FC_TEMPLATEDIR, FC_CACHEDIR) and writes them into
 # fonts.conf. Configured for /usr, /etc and /var, the defaults are the paths
