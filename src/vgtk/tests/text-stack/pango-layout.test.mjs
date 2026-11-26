@@ -14,7 +14,8 @@ const {PangoLayout}=await load('pango/layout.js');
 const fm=new PangoFontMap(new FcFontSet(fonts,configs));let count=0,bad=0,runBad=0;const failures={};
 const rect=r=>[r.x,r.y,r.width,r.height];
 for(const r of expected.records){
- const o=r.input.layout;if(!r.raw||o.markup||o.ellipsize)continue;
+ const o=r.input.layout;if(o.ellipsize)continue;
+ if(!r.raw){assert.throws(()=>new PangoLayout(fm,r.input.font).measureUnits(r.input.value,o));continue;}
  const l=new PangoLayout(fm,r.input.font);const m=l.measureUnits(r.input.value,o);
  const actual=[...rect(m.ink),...rect(m.logical),m.baseline,m.missingGlyphs];
  if(JSON.stringify(actual)!==JSON.stringify(r.raw)){if(bad++<30)console.log('metric',r.input.id,r.input.value,r.input.font,actual,r.raw);let key=r.input.group;failures[key]=(failures[key]??0)+1;}

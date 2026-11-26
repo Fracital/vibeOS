@@ -402,3 +402,20 @@ handling, paragraph-height checks and base-direction alignment now pass
 the complete non-markup, non-ellipsis subset: 4064/4064 raw layouts and
 glyph run geometry. The line-break classifier covers the corpus paths,
 not the full UAX #14 conformance suite.
+
+### Stage 4d: Pango markup checkpoint
+
+Pure TS parser (pango/markup.ts) produces decoded text and effective
+attribute lists indexed by UTF-8 bytes, preserving nested scope, font,
+foreground/background and decorations for the renderer. Run style/rise
+are retained on PangoRun. Fixed synthetic-oblique ink by transforming
+the unskewed font-space bbox and hinted underline metric rounding.
+All 4072 non-ellipsis raw layouts and run geometry pass, including
+8 valid markup cases at both DPRs. Both invalid markup cases reject.
+Dedicated parser tests cover nested multibyte text and malformed input.
+This is the exercised Pango markup subset; unported attributes fail
+explicitly. Actual decoration/color drawing is renderer-owned.
+
+```sh
+$slot build node "$p/pango-markup.test.mjs" "$out/pango-compiled"
+```

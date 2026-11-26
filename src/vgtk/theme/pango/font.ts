@@ -18,6 +18,7 @@ export class PangoFont {
  readonly logical:TextRectangle;readonly context:FontContextMetrics;
  readonly shaper:OpenTypeShaper;
  readonly ft:CairoFtFont;
+ private readonly metricsFt:CairoFtFont;
  private readonly inkCache=new Map<number,TextRectangle>();
  constructor(readonly match:FcMatch,readonly desc:PangoFontDescription,readonly options:TextFontOptions){
   this.pixelSize=desc.absolute?desc.size:desc.size*options.dpi/72;
@@ -33,12 +34,13 @@ export class PangoFont {
   this.logical={x:0,y:-asc,width:0,height:asc+des};
   this.shaper=new OpenTypeShaper(face);
   this.ft=new CairoFtFont(face,{pixelSize:this.pixelSize,antialias:options.antialias,hintStyle:options.hintStyle,hintMetrics:options.hintMetrics,subpixelOrder:options.subpixelOrder,syntheticOblique:match.syntheticOblique});
+  this.metricsFt=match.syntheticOblique?new CairoFtFont(face,{...this.ft.options,syntheticOblique:false}):this.ft;
  }
  ink(glyph:number):TextRectangle{
   if(glyph===EMPTY)return zeroRect();
   let out=this.inkCache.get(glyph);if(out)return out;
   const face=this.match.font.face;
-  const points=this.hinted?this.ft.outline(glyph).points:ttLoadGlyph(face,glyph).points;
+  const points=this.hinted?this.metricsFt.outline(glyph).points:ttLoadGlyph(face,glyph).points;
   if(!points.length)out=zeroRect();
   else {
    const minX=Math.min(...points.map(p=>p.x)),maxX=Math.max(...points.map(p=>p.x));
@@ -50,6 +52,10 @@ export class PangoFont {
     const f=this.pixelSize*SCALE/face.unitsPerEm;
     out={x:Math.round(minX*f),y:Math.round(-maxY*f),width:Math.round((maxX-minX)*f),height:Math.round((maxY-minY)*f)};
    }
+  }
+  if(this.match.syntheticOblique&&out.width&&out.height){
+   const x=Math.round(out.x-0.2*(out.y+out.height)),width=Math.round(out.width+0.2*out.height);
+   out={...out,x,width};
   }
   this.inkCache.set(glyph,out);return out;
  }
