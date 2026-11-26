@@ -827,3 +827,70 @@ PNG, losslessly compressed RGBA, native oracle bytes and logs).
 No main checkout or shared runtime mutations, no push. Private build
 removed; 297542668 bytes freed including compression, 11998604
 bytes retained. Final verification 22:56:14Z, within authorized GO.
+
+## 2026-11-26 23:19Z interactive shell option persistence
+
+Owner fix 5246bc35 on 5114972a (no np2 changes copied). Pinned Dusk
+Bash.exec constructs execState.options as a copy of this.state.options
+for each invocation. handleSet modifies only the invocation copy, so
+the sourced/same-line pipefail behavior is correct while the next
+Readline command sees the default. The exact two-prompt oracle fails
+on the unmodified parent: expected notty, actual tty.
+Pre-fix unit output saved under .parity/shell-options/pre-fix-unit.log.
+
+runOnce now opts in to committing the owning interpreter's options
+in Bash.exec's finally block, including failure paths. Nested execs
+do not commit options. Derived SHELLOPTS is rebuilt from the flags,
+rather than read back as state. Pipeline stages and command
+substitutions save and restore options with the existing environment
+scope; ordinary non-POSIX command substitution clears errexit.
+A real ErrexitError marks the result as a shell exit, using the
+existing runInteractive exit mechanism, rather than treating every
+nonzero status as fatal. Interactive noexec remains ignored (both
+set and shopt) so persistence cannot permanently disable the shell.
+The quoted-default expansion special case now checks unset values
+without triggering nounset before applying the default, matching the
+existing general expansion path.
+
+Native oracle: tooling/readline/capture-options-oracle.py creates a
+private PTY with Bash 5.2.37 --noprofile --norc --noediting -i and a
+sentinel prompt; each fixture line is a separate input, followed by
+a separate echo $? probe, or actual wait status for the final
+unhandled errexit. Raw PTY output retained in native-oracle.json.
+tooling/test-dsh-options.mjs executes the exact staged and runtime
+patched Dusk runOnce (in-memory guest filesystem and mocked terminal
+descriptor base). 49/49 Bash output/status/exit cases exact, including
+next prompt status, enabling/disabling the four requested options,
+scope isolation, nounset default expansion, noclobber override,
+and noexec safety. Unit oracle intentionally excludes line-editing
+echo; existing Readline oracle covers PTY chunks. Strict DOM TS PASS,
+18/18 focused foreground/registry/kernel tests, 54/54 Readline chunks,
+30/30 history, actual patched PTY and cwd smoke PASS.
+This is not a claim of exhaustive Bash option/expansion parity;
+the upstream interpreter has no inherit_errexit option.
+
+Live gate uses a private archive of 5114972a plus the owner patch,
+read-only 02d36131 staged native assets and approved kfs artifact.
+No merge of 08c657fc or d29be2f3: those arrive in the next true
+master merge, as directed. Actual WASM XFCE terminal and physical
+browser keys, scratch cwd /home/user/option-probe. Candidate runs
+all four option probes and checks actual dsh exit event; frozen
+runs exactly the first two prompt commands for unmasked baseline,
+set, result RGBA comparison. Reference retains stale pipefail
+and wrong tty result. See matrix below.
+
+| Cell | Options | Pipefail result | Pipeline status | Desktop RGBA | Baseline | Set | Result |
+| --- | --- | --- | ---: | --- | ---: | ---: | ---: |
+| C1 | 4/4 | notty | 1 | exact | 5657 | 7727 | 11066 |
+| C2 | 4/4 | notty | 1 | exact | 20464 | 27567 | 38464 |
+| F1 | 4/4 | notty | 1 | exact | 5653 | 7723 | 11062 |
+| F2 | 4/4 | notty | 1 | exact | 20463 | 27566 | 34710 |
+
+All 16/16 live option gates pass; unhandled errexit terminates dsh
+with actual exit event code 1 in every cell. All 24 raw capture
+hashes and 12 unmasked differing pixel counts independently
+recomputed. Exact whole-terminal RGBA is NOT achieved: the frozen
+reference has its old prompt and wrong tty output. No normalization.
+Evidence .parity/shell-options/ (raw PTY JSON, native-oracle.json,
+comparison.json, PNGs, losslessly compressed RGBA, unit/build logs).
+Private build removed; 322795404 bytes freed, 7834045 evidence bytes retained.
