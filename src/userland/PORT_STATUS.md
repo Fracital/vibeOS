@@ -215,3 +215,14 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   appfinder tree integration and approved kernel snapshot. Current JS
   filesystem handles are whole-file snapshots, not a Linux fd; seek on
   nonregular files remains unsupported. No claim of full live parity.
+- Rank 18 `mktemp.c`, `lib/tempname.c`, `link.c`, `unlink.c`, `sync.c` and
+  GNU standard option dispatch: 21 native link/unlink cases with inode and
+  symlink identity checks, 14 mktemp exact error/help cases and 10 native
+  name/mode/dry-run comparisons (random names compared structurally), 10
+  native sync cases. Collision retry and output-failure cleanup fixtures
+  pass. Global and mount sync dispatch are fixture-only; no system-wide
+  host sync performed. High-quality random64 provider required, no clock
+  entropy fallback. Not registered: require actual atomic exclusive create
+  with mode, mkdir with mode, lstat, unlink, hard link, fcntl flag changes,
+  fdatasync/fsync/syncfs/global sync and output flush failure semantics.
+  Requests sent to coordinator. No pathname-check-then-create shortcut.
