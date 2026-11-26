@@ -2,6 +2,43 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-26: entry border, integrated image allocation, picker and caret
+
+Run A isolated shared 2caa961b atop the prior provider stack, with no production shared-file changes. Private ffcde5b0dd21cad1024de2c4c5d183d99bf6f3e5 / 5772c372989f5b702f060a2734f18b97a4cec46c, site 85f2b27c27a7dac5. Coordinator-approved retention of prior unrelated browser test fixture on cherry-pick. Strict TS, 23/23 owner units, 1/1 entry border oracle. Eight strict capture prerequisites pass; all raw RGBA counts below, no masks, no alignment/rescaling.
+
+| Cell | A pinned client/frame | A pinned viewport | A frozen client/frame | A frozen viewport |
+|---|---:|---:|---:|---:|
+| C1 | 336 | 28531 | 20592 | 48819 |
+| C2 | 1375 | 113015 | 64862 | 176606 |
+| F1 | 418 | 28610 | 20760 | 48984 |
+| F2 | 2713 | 114356 | 66413 | 178188 |
+
+A pinned search 32/68/140/257, frozen search 32/128/140/257, settings 255/1075/255/1075. Entry border exact; remaining caret and Firefox icon compositing differences. C1 reference caret x31, y8..24 #2e3436 vs candidate x25 black, C2 reference caret x62..63 y16..49 and candidate absent. All 12 legend-dot crops exact. Evidence .parity/taskmanager-pixels-2caa961b-A-{fixture,frozen}, .parity/stack-2caa961b-A/widget.
+
+Initial B image commits required newer shared GtkContainer and registry dependencies. With coordinator approval, aborted partial B and composed B/C from native-integration-base b755887c, owner snapshot, Pango/Cairo 7af4b65/98b5ebb, WM placement/focus 3011689/8d195f7/170041f/79e7971, 85a15dd3 and 2caa961b. Includes integrated f0986494 allocation fix and 28d1ae34 process-owned picker bridge, generic a0d74e46 opt-in registry. Approved conflict resolution preserves prior guestText scoped options + Cairo API, dom/types identity + setSize options, incoming WM status docs, canonical pixbufPng implementation. Owner d05bdaae declares optInKeys and tests forwarding only for enabled port, plus fixture validation before serving. No shared source edits committed to owner branch. 24/24 owner units, shared entry/image/picker 5 pass/1 host icon skipped; production/protected build checks pass. B/C runtime 8ba2b70ba1bf9869c8d5f87e273102c069108e9f / bb748ce17e0f134b735a485c6171655bb80bd0d9, site 19e8bcab27b6c639. Test-only followup 0ef644c0 and dd24df0c do not change built runtime.
+
+NP2 stage was freed; coordinator approved staging from retained NP2 www, exact source audit, owner Cairo rasterizer pair and NP2 C-kernel pair, 163 staged files. SHA256 provenance and build logs .parity/master-9388e75/.parity/stack-2caa961b-BC. Initial protected fixture boot timed out because obfuscation removed injection marker. Production-style CDP boot diagnostic succeeded. Explicit unprotected fixture input public/native/session/kernel-proc.mjs (SHA256 a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329) differs from protected served kernel bytes; only fixture mode serves the validated overlay, logs source and overlay SHA256. Frozen mode serves unchanged protected bytes. Initial failure kept, not a parity cell.
+
+| Cell | B/C pinned client/frame | B/C pinned viewport | B/C frozen client/frame | B/C frozen viewport |
+|---|---:|---:|---:|---:|
+| C1 | 1076 | 29318 | 21317 | 49550 |
+| C2 | 3755 | 115489 | 67363 | 179111 |
+| F1 | 1175 | 29418 | 21511 | 49748 |
+| F2 (diagnostic; settle fail) | 3516 | 115317 | 67444 | 179241 |
+
+B/C strict gates 6/8; both F2 fail identical-consecutive-frame settle despite active/documentFocus/entry focus/zero animations. Approved unchanged pinned F2 retry also fails; no further retry. Pinned search 32/128/140/257, frozen 17/128/140/257; settings 143/768/143/768, status 852/2709/858/2141 pinned (F2 diagnostic). Settings image allocation restored 16x27. Pinned status text same as A; observed process-count dark glyph bounds x102..181 A/ref vs x101..180 B/C. Shared GtkBox integer alignment/pack.fill changes present; cause not yet proven. No owner-specific CSS correction. Rows/empty/titlebar exact on accepted pinned cells. B/C raw evidence .parity/taskmanager-pixels-2caa961b-BC-{fixture-v2,frozen,fixture-F2-retry,identify}; compare logs .parity/stack-2caa961b-BC-{pinned,frozen}-comparison.log. Separate C1 opt-in live picker passes, real terminal vo-window-3 PID23 selected as xfce4-terminal (WASM) PID23, Escape cancellation true. No opt-in visual parity claim; default remains off.
+
+Run D adds only shared caret 091267a3 to B/C (private bcc6deac1f23504919d97f6739d4403aa7dcf512 / c688dbeb691fec19ce4f2a2c3f94c0d89a0e262e; protected site e3af89cf03bb7371). Strict TS and protected build checks pass. All eight cells attempted, 6/8 strict gates. Unmasked RGBA differences:
+
+| Cell | D pinned client/frame | D pinned viewport | D frozen client/frame | D frozen viewport |
+|---|---:|---:|---:|---:|
+| C1 | 1044 | 29272 | 21300 | 49486 |
+| C2 | 3604 | 115362 | 67136 | 178754 |
+| F1 | 1158 | 29396 | 21494 | 49730 |
+| F2 (diagnostic; settle fail) | 3400 | 115151 | 67412 | 179206 |
+
+D search 0/0/123/189 in both pinned and frozen (F2 diagnostic only). Chromium search exact at both scales. Firefox remaining icon compositing; caret correction did not resolve F2 full-frame settling. Both F2 active/document focus/entry owner correct, zero animations; no accepted main images and no gate weakening. Pinned settings 143/768/143/768, status 852/2709/858/2141, legend 37/44/22/36; titlebar and pinned process rows exact in accepted cells. C1 settings glyph diff bbox x17..32 y14..29, 35 opaque pixels expected #2e3436 instead #000000, indicating remaining symbolic color/composite problem, not allocation. Status diff bbox x9..181 y131..140. Relayed shared findings to lil xan; no app-local CSS override. Evidence .parity/taskmanager-pixels-091267a3-D-{fixture,frozen}, raw-comparison.json and raw diff PNGs, logs .parity/stack-091267a3-D-{pinned,frozen}-comparison.log. Live process data not masked. Exact full frozen parity 0/4. Native taskmanager and Identify default off. No push.
+
 ## 2026-11-26: Broadway toolbar + exact rounded legend dots
 
 Owner commit 6c4585e0: process-window.c:318-324 hides Identify without an X11 display. Broadway is not X11. Toolbar now uses BOTH_HORIZ and Identify is hidden by default. Native-only extension `?native-taskmanager=1&taskmanager-identify=1` opts in to the process-owned kernel picker; the worker receives the explicit flag through NativePortContext.search and guards the intent as well as the view. Default remains off. Worker tests verify both flag states, no picker invocation and no Identify icon lookup without the flag. The opt-in interaction is a named difference, never a parity cell.
