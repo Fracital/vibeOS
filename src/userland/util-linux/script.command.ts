@@ -14,8 +14,8 @@ async function session(ctx:CommandContext):Promise<ScriptSession>{
  const provider=api.pty;
  return {async run(argv,echo,event,signal){
   const size=await terminalSize(ctx),b=bytes(await ctx.kernelCall('vibe.pty.ioctl',{fd:0,request:0x5401})),v=new DataView(b.buffer);
-  if(b.length<36)throw Error('EIO');
-  const termios={iflag:v.getUint32(0,true),oflag:v.getUint32(4,true),cflag:v.getUint32(8,true),lflag:v.getUint32(12,true),line:b[16],cc:b.slice(17,36),ispeed:b.length>=44?v.getUint32(36,true):0,ospeed:b.length>=44?v.getUint32(40,true):0};
+  if(b.length!==60)throw Error('EIO');
+  const termios={iflag:v.getUint32(0,true),oflag:v.getUint32(4,true),cflag:v.getUint32(8,true),lflag:v.getUint32(12,true),line:b[16],cc:b.slice(17,49),ispeed:v.getUint32(52,true),ospeed:v.getUint32(56,true)};
   if(echo==='never')termios.lflag&=~0o10;else if(echo==='always')termios.lflag|=0o10;
   let child:Pty|undefined,ended=false,stopped=false,generation=0,wake:(()=>void)|undefined,resolveEnd!:()=>void;
   let pending=Promise.resolve(),failure:unknown;
