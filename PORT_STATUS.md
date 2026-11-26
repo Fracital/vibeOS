@@ -135,3 +135,23 @@ full-viewport parity claim or a JS port-specific parity certification.
 Actual staged native GTK apps and generic HTML toplevels exercised.
 Evidence .parity/default-frame-focus/reference-*.json,
 candidate/{on,off}-*.json and candidate/unmasked-rgba-report.json.
+
+## Dock-hover keyboard focus
+
+Trusted Mousepad titlebar click, then pointer move to (489,798) and
+1800ms dwell. Frozen and unmodified 79e7971 actual GTK Mousepad retain
+vo-gtk-holder inside the active frame in C1/C2/F1/F2. The same sequence
+on a generic HTML toplevel (the JS native-port host path) reproduces
+the defect in C1/F1: vo-window-content -> vo-gtk-surface, window=null,
+frame active and document focused. The visible temporary tooltip has
+no explicit grab (grab.window=null). The registry's active=0 while
+the HTML client is active used to trigger the panel keyboard handoff.
+
+Require a live explicit Broadway grab for the panel popup focus path.
+Fixed HTML tests pass C1/C2/F1/F2: focus stays vo-window-content,
+real tooltip exists, document focused, frame active. A real panel
+Applications menu still obtains keyboard focus with an explicit grab,
+and trusted Escape releases it in all four cells. Restoring HTML
+focus after an intentional panel menu closes is not changed here.
+Evidence .parity/dock-focus/{reference,baseline,baseline-html,fixed}-*.json.
+The actual JS Mousepad port must rerun its owner-side caret matrix.
