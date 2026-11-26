@@ -37,3 +37,9 @@ export function screenshooterImageFormatMatchExtension(format: ImageFormat, file
 	}
 	return false;
 }
+
+// lib/screenshooter-dialogs.c: cb_combo_file_extension_changed.
+export function cbComboFileExtensionChanged(filename:string,extension:string):string {
+	const dot=filename.lastIndexOf('.');
+	return (dot<0?filename:filename.slice(0,dot))+'.'+extension;
+}

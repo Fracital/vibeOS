@@ -5,7 +5,7 @@ import { getWmHost } from '../../dom/wmHost';
 import { clipboardStore,staticSelection } from '../../dom/clipboardStore';
 import { clipboardPage } from '../../dom/clipboardPage';
 import { screenshotDocument,cropScreenshot,screenshotPng } from '../../dom/screenshotSnapshot';
-import { screenshooterCaptureScreenshot } from './screenshooter-capture';
+import { screenshooterCaptureScreenshot,activeCaptureRectangle } from './screenshooter-capture';
 import { getRectangleScreenshotComposited,type Rectangle } from './screenshooter-region';
 import { screenshooterRegionDialogNew,screenshooterActionsDialogNew,screenshooterPreferenceDialogRun,Response,type Application,type CustomAction } from './screenshooter-dialogs';
 import type { ScreenshotData,Region } from './screenshooter-global';
@@ -58,6 +58,8 @@ export function createView(context:ViewContext):ViewProgram{
 			dialog.connect('response',async(_sender,response:number)=>{
 				if(response===Response.Preferences){
 					actions=await screenshooterPreferenceDialogRun(actions,mount,icons);
+					// Persist on preferences response, not when the parent eventually closes.
+					context.send('preferences-saved',actions as unknown as CloneValue);
 					return;
 				}
 				finish(response);
@@ -102,13 +104,11 @@ export function createView(context:ViewContext):ViewProgram{
 			fullscreen:mouse=>screen({x:0,y:0,width:Math.floor(bounds.width),height:Math.floor(bounds.height)},mouse),
 			window:async(mouse,border)=>{
 				const active=wm.windows.list().find(w=>w.active);
-				if(!active)return null;
-				const element=Array.from(root.querySelectorAll<HTMLElement>('[data-window-id]')).find(el=>el.dataset.windowId===active.id);
-				if(!element)return null;
-				const target=border?element:element.querySelector<HTMLElement>('.vo-window-content')??element;
-				const r=target.getBoundingClientRect();
-				const x=Math.max(0,r.x-bounds.x),y=Math.max(0,r.y-bounds.y);
-				return screen({x,y,width:Math.min(bounds.width-x,r.right-bounds.x-x),height:Math.min(bounds.height-y,r.bottom-bounds.y-y)},mouse);
+				const element=active?Array.from(root.querySelectorAll<HTMLElement>('[data-window-id]')).find(el=>el.dataset.windowId===active.id):undefined;
+				const target=element?(border?element:element.querySelector<HTMLElement>('.vo-window-content')??element):null;
+				const r=activeCaptureRectangle(bounds,target?.getBoundingClientRect()??null);
+				if(!r.width||!r.height)return null;
+				return screen(r,mouse);
 			},
 			region:screen,
 			sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))

@@ -62,15 +62,22 @@ export async function captureRectangleScreenshot<T>(r:Rectangle,width:number,hei
 	await sleep(delay===0?200:delay*1000);
 	return capture(clipped,showMouse);
 }
+// cb_size_window_draw: the popup background is fully transparent (CAIRO_OPERATOR_SOURCE).
+export function cbSizeWindowDraw(size:HTMLElement):void{size.style.background='transparent';}
+// create_size_window: undecorated 100x50 popup, with the upstream label margins.
+export function createSizeWindow(doc:Document):HTMLDivElement{
+	const size=doc.createElement('div');
+	Object.assign(size.style,{position:'absolute',width:'100px',height:'50px',padding:'6px',fontFamily:'monospace',color:'#fff',textShadow:'1px 1px 0 black',pointerEvents:'none',zIndex:'2147483647',boxSizing:'border-box'});
+	cbSizeWindowDraw(size);return size;
+}
 export interface RegionGrabHost {grabKeyboard():()=>void;grabPointer?():()=>void}
 export function getRectangleScreenshotComposited(root:HTMLElement,host:RegionGrabHost,signal?:AbortSignal):Promise<Rectangle|null>{
 	const doc=root.ownerDocument,view=doc.defaultView!;
 	const rb=rubberBandData(),bounds=root.getBoundingClientRect();
-	const canvas=doc.createElement('canvas'),size=doc.createElement('div');
+	const canvas=doc.createElement('canvas'),size=createSizeWindow(doc);
 	const scale=view.devicePixelRatio||1;
 	canvas.width=Math.round(bounds.width*scale);canvas.height=Math.round(bounds.height*scale);
 	Object.assign(canvas.style,{position:'absolute',inset:'0',width:'100%',height:'100%',zIndex:'2147483647',cursor:'crosshair',touchAction:'none'});
-	Object.assign(size.style,{position:'absolute',width:'100px',height:'50px',padding:'6px',fontFamily:'monospace',color:'#fff',textShadow:'1px 1px 0 black',pointerEvents:'none',zIndex:'2147483647',boxSizing:'border-box'});
 	canvas.tabIndex=-1;
 	const ctx=canvas.getContext('2d')!;ctx.scale(scale,scale);
 	return new Promise((resolve,reject)=>{

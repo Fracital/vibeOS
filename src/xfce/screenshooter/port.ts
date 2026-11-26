@@ -45,6 +45,7 @@ export const port:NativePortDescriptor={
 		const help=async()=>{await services.launcher.openUri('https://docs.xfce.org/apps/screenshooter/start');};
 		const error=(title:string,detail:unknown)=>request<void>('error',title,String(detail));
 		let apps:DesktopEntry[]=[];
+		let preferencesWrite=Promise.resolve();
 		async function applications(){
 			apps=[];
 			for(const entry of await services.garcon.listApplications()){
@@ -58,8 +59,7 @@ export const port:NativePortDescriptor={
 			try{
 				const path=pathOf(destination);
 				const format=screenshooterGetImageFormats(formats).find(f=>f.supported&&screenshooterImageFormatMatchExtension(f,path));
-				if(!format)throw Error('Unsupported image format');
-				const bytes=await request<Uint8Array>('encode',png,format.type);
+				const bytes=await request<Uint8Array>('encode',png,format?.type??'png');
 				await fs.writeFile(path,bytes);return path;
 			}catch(e){await error('The screenshot could not be saved.',e);return null;}
 		};
@@ -76,7 +76,7 @@ export const port:NativePortDescriptor={
 					}
 					const result=await request<{response:number;data:ReturnType<typeof data>;actions:typeof custom}>('region-dialog',data(sd) as unknown as CloneValue,custom as unknown as CloneValue,icons);
 					Object.assign(sd,result.data);
-					await screenshooterCustomActionSave(result.actions,channel);
+					await preferencesWrite;
 					if(result.response===-11){await help();continue;}
 					if(result.response===-5)await screenshooterTakeScreenshot(sd,false,actions);
 					else sd.finalizeCallback(false);
@@ -123,7 +123,14 @@ export const port:NativePortDescriptor={
 			}).catch(e=>{if(!dead)console.error('Screenshooter:',e);}).finally(()=>{if(!dead)context.send('finished');});
 		},0);
 		return {
-			receive(message){if(message.type!=='result')return;const result=message.payload as unknown as {id:number;error?:string;value:any};
+			receive(message){
+				if(message.type==='preferences-saved'){
+					const list=message.payload as unknown as import('./screenshooter-custom-actions').CustomAction[];
+					preferencesWrite=preferencesWrite.then(()=>screenshooterCustomActionSave(list,channel));
+					void preferencesWrite.catch(e=>{if(!dead)console.error('Screenshooter preferences:',e);});
+					return;
+				}
+				if(message.type!=='result')return;const result=message.payload as unknown as {id:number;error?:string;value:any};
 				const callback=pending.get(result.id);if(!callback)return;pending.delete(result.id);if(result.error)callback.reject(Error(result.error));else callback.resolve(result.value);},
 			dispose(){dead=true;for(const callback of pending.values())callback.reject(Error('Screenshooter closed'));pending.clear();}
 		};

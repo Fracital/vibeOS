@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {screenshooterParseEnvp,shellQuote,shellParseArgv,expandVariables,screenshooterCustomActionLoad,screenshooterCustomActionSave,screenshooterCustomActionExecute} from '../screenshooter-custom-actions.ts';
 import {rubberBandData,cbKeyPressed,cbKeyReleased,cbButtonPressed,cbButtonReleased,cbMotionNotify,clipRectangle,sizeWindowGetOffset,captureRectangleScreenshot} from '../screenshooter-region.ts';
 import {screenshooterGetFilenameForUri,screenshooterReadRcFile,screenshooterWriteRcFile} from '../screenshooter-utils.ts';
-import {screenshooterGetImageFormats,screenshooterImageFormatMatchExtension} from '../screenshooter-format.ts';
+import {screenshooterGetImageFormats,screenshooterImageFormatMatchExtension,cbComboFileExtensionChanged} from '../screenshooter-format.ts';
 import {main} from '../main.ts';
+import {screenshooterCaptureScreenshot,activeCaptureRectangle} from '../screenshooter-capture.ts';
+import {Region} from '../screenshooter-global.ts';
 
 test('GLib shell quoting preserves arguments, never interprets operators',()=>{
 	const name="/home/user/A B's.png";
@@ -80,4 +82,27 @@ test('main CLI override does not persist CLI region/action and direct-file direc
 	assert.match(lines.pop(),/Conflicting options/);
 	assert.equal(await main(['-w','-c','-s','/tmp/file.png'],services),0);
 	assert.equal(saved[0].region,'1');assert.equal(saved[0].action,'1');assert.equal(saved[0].screenshot_dir,'file:///Pictures');
+});
+
+test('extension replacement follows upstream last-dot rule',()=>{
+	assert.equal(cbComboFileExtensionChanged('Screenshot.png','jpg'),'Screenshot.jpg');
+	assert.equal(cbComboFileExtensionChanged('Screenshot','bmp'),'Screenshot.bmp');
+	assert.equal(cbComboFileExtensionChanged('a.b.png','webp'),'a.b.webp');
+});
+test('capture dispatcher passes real region flags and cancels without capturing',async()=>{
+	const calls=[],bytes=new Uint8Array([1,2,3]);
+	const host={width:100,height:80,selectRegion:async()=>null,fullscreen:async m=>{calls.push(['full',m]);return bytes;},window:async(m,b)=>{calls.push(['window',m,b]);return bytes;},region:async(r,m)=>{calls.push(['region',r,m]);return bytes;},sleep:async ms=>calls.push(['sleep',ms])};
+	assert.equal(await screenshooterCaptureScreenshot(Region.Fullscreen,0,false,true,host),bytes);
+	assert.equal(await screenshooterCaptureScreenshot(Region.ActiveWindow,0,true,false,host),bytes);
+	assert.equal(await screenshooterCaptureScreenshot(Region.Select,2,false,true,host),null);
+	host.selectRegion=async()=>({x:90,y:70,width:20,height:30});
+	assert.equal(await screenshooterCaptureScreenshot(Region.Select,2,false,true,host),bytes);
+	assert.deepEqual(calls,[['full',false],['window',true,false],['sleep',2000],['region',{x:90,y:70,width:10,height:10},false]]);
+});
+
+test('active-window capture falls back to root and clips offscreen edges',()=>{
+	const root={x:0,y:0,width:100,height:80};
+	assert.deepEqual(activeCaptureRectangle(root,null),root);
+	assert.deepEqual(activeCaptureRectangle(root,{x:-10,y:60,width:30,height:40}),{x:0,y:60,width:20,height:20});
+	assert.deepEqual(activeCaptureRectangle(root,{x:120,y:0,width:10,height:10}),{x:120,y:0,width:0,height:10});
 });

@@ -7,15 +7,15 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 
 ## src/main.c
 
-- [ ] `cb_finalize` (line 124)
+- [x] translated `cb_finalize` (line 124)
 - [ ] `main` (line 137)
 
 ## lib/screenshooter-actions.c
 
-- [ ] `cb_help_response` (line 30)
-- [ ] `action_idle` (line 42)
-- [ ] `take_screenshot_idle` (line 191)
-- [ ] `screenshooter_take_screenshot` (line 215)
+- [x] translated `cb_help_response` (line 30)
+- [x] translated `action_idle` (line 42)
+- [x] translated `take_screenshot_idle` (line 191)
+- [x] translated `screenshooter_take_screenshot` (line 215)
 
 ## lib/screenshooter-capture-wayland.c
 
@@ -36,59 +36,59 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 
 - [x] excluded backend/glue `find_wm_xid` (line 129)
 - [x] excluded backend/glue `free_pixmap_data` (line 158)
-- [x] excluded backend/glue `get_cursor_pixbuf` (line 164)
-- [x] excluded backend/glue `capture_cursor` (line 263)
-- [x] excluded backend/glue `get_window_screenshot` (line 331)
-- [x] excluded backend/glue `cb_key_pressed` (line 537)
-- [x] excluded backend/glue `cb_key_released` (line 561)
-- [x] excluded backend/glue `cb_draw` (line 579)
-- [x] excluded backend/glue `cb_button_pressed` (line 644)
-- [x] excluded backend/glue `cb_button_released` (line 666)
-- [x] excluded backend/glue `cb_size_window_draw` (line 689)
-- [x] excluded backend/glue `size_window_get_offset` (line 702)
-- [x] excluded backend/glue `create_size_window` (line 738)
-- [x] excluded backend/glue `cb_motion_notify` (line 781)
-- [x] excluded backend/glue `capture_rectangle_screenshot` (line 916)
-- [x] excluded backend/glue `try_grab` (line 957)
-- [x] excluded backend/glue `get_rectangle_screenshot_composited` (line 980)
+- [ ] replacement incomplete `get_cursor_pixbuf` (line 164)
+- [ ] replacement incomplete `capture_cursor` (line 263)
+- [ ] replacement incomplete `get_window_screenshot` (line 331)
+- [x] translated to page overlay `cb_key_pressed` (line 537)
+- [x] translated to page overlay `cb_key_released` (line 561)
+- [x] translated to page overlay `cb_draw` (line 579)
+- [x] translated to page overlay `cb_button_pressed` (line 644)
+- [x] translated to page overlay `cb_button_released` (line 666)
+- [x] translated page replacement `cb_size_window_draw` (line 689)
+- [x] translated to page overlay `size_window_get_offset` (line 702)
+- [x] translated page replacement `create_size_window` (line 738)
+- [x] translated to page overlay `cb_motion_notify` (line 781)
+- [x] translated to page overlay `capture_rectangle_screenshot` (line 916)
+- [ ] replacement incomplete `try_grab` (line 957)
+- [x] translated page replacement (live host grab/pointer pending) `get_rectangle_screenshot_composited` (line 980)
 - [x] excluded backend/glue `region_filter_func` (line 1088)
-- [x] excluded backend/glue `get_rectangle_screenshot` (line 1324)
-- [x] excluded backend/glue `screenshooter_capture_screenshot_x11` (line 1463)
+- [ ] replacement incomplete `get_rectangle_screenshot` (line 1324)
+- [x] translated page replacement (live host grab/pointer pending) `screenshooter_capture_screenshot_x11` (line 1463)
 
 ## lib/screenshooter-capture.c
 
-- [ ] `screenshooter_capture_screenshot` (line 33)
+- [x] translated (shared widget/host parity pending where applicable) `screenshooter_capture_screenshot` (line 33)
 
 ## lib/screenshooter-custom-actions.c
 
-- [ ] `screenshooter_parse_envp` (line 26)
-- [ ] `screenshooter_custom_action_save` (line 68)
-- [ ] `screenshooter_custom_action_load` (line 133)
-- [ ] `screenshooter_custom_action_execute` (line 193)
+- [x] translated `screenshooter_parse_envp` (line 26)
+- [x] translated `screenshooter_custom_action_save` (line 68)
+- [x] translated `screenshooter_custom_action_load` (line 133)
+- [x] translated `screenshooter_custom_action_execute` (line 193)
 
 ## lib/screenshooter-dialogs.c
 
-- [ ] `cb_fullscreen_screen_toggled` (line 124)
-- [ ] `cb_active_window_toggled` (line 133)
-- [ ] `cb_rectangle_toggled` (line 142)
-- [ ] `cb_radiobutton_activate` (line 151)
-- [ ] `cb_show_border_toggled` (line 159)
-- [ ] `cb_show_mouse_toggled` (line 170)
-- [ ] `cb_save_toggled` (line 181)
-- [ ] `cb_show_in_folder_toggled` (line 190)
-- [ ] `cb_toggle_set_sensi` (line 198)
-- [ ] `cb_toggle_set_insensi` (line 207)
-- [ ] `cb_open_toggled` (line 215)
-- [ ] `cb_custom_action_toggled` (line 223)
-- [ ] `cb_clipboard_toggled` (line 231)
-- [ ] `cb_delay_spinner_changed` (line 240)
-- [ ] `cb_combo_active_item_changed` (line 248)
-- [ ] `cb_custom_action_combo_active_item_changed` (line 266)
-- [ ] `add_item` (line 292)
-- [ ] `populate_liststore` (line 335)
-- [ ] `set_default_item` (line 356)
-- [ ] `custom_action_load_last_used` (line 415)
-- [ ] `screenshot_get_thumbnail` (line 476)
+- [x] translated `cb_fullscreen_screen_toggled` (line 124)
+- [x] translated `cb_active_window_toggled` (line 133)
+- [x] translated `cb_rectangle_toggled` (line 142)
+- [x] translated `cb_radiobutton_activate` (line 151)
+- [x] translated `cb_show_border_toggled` (line 159)
+- [x] translated `cb_show_mouse_toggled` (line 170)
+- [x] translated `cb_save_toggled` (line 181)
+- [x] translated `cb_show_in_folder_toggled` (line 190)
+- [x] translated `cb_toggle_set_sensi` (line 198)
+- [x] translated `cb_toggle_set_insensi` (line 207)
+- [x] translated `cb_open_toggled` (line 215)
+- [x] translated `cb_custom_action_toggled` (line 223)
+- [x] translated `cb_clipboard_toggled` (line 231)
+- [x] translated `cb_delay_spinner_changed` (line 240)
+- [x] translated `cb_combo_active_item_changed` (line 248)
+- [x] translated `cb_custom_action_combo_active_item_changed` (line 266)
+- [x] translated (shared widget/host parity pending where applicable) `add_item` (line 292)
+- [x] translated (shared widget/host parity pending where applicable) `populate_liststore` (line 335)
+- [x] translated (shared widget/host parity pending where applicable) `set_default_item` (line 356)
+- [x] translated `custom_action_load_last_used` (line 415)
+- [x] translated (shared widget/host parity pending where applicable) `screenshot_get_thumbnail` (line 476)
 - [ ] `cb_progress_upload` (line 494)
 - [ ] `cb_finished_upload` (line 514)
 - [ ] `cb_transfer_dialog_response` (line 540)
@@ -97,19 +97,19 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 - [ ] `preview_drag_begin` (line 675)
 - [ ] `preview_drag_data_get` (line 682)
 - [ ] `preview_drag_end` (line 690)
-- [ ] `cb_combo_file_extension_changed` (line 698)
-- [ ] `cb_dialog_response` (line 722)
-- [ ] `cb_custom_action_tree_selection` (line 748)
-- [ ] `cb_custom_action_values_changed` (line 782)
-- [ ] `cb_custom_action_add` (line 805)
-- [ ] `cb_custom_action_delete` (line 822)
-- [ ] `screenshooter_region_dialog_show` (line 844)
-- [ ] `screenshooter_region_dialog_new` (line 858)
-- [ ] `screenshooter_actions_dialog_new` (line 1115)
+- [x] translated (shared widget/host parity pending where applicable) `cb_combo_file_extension_changed` (line 698)
+- [x] translated `cb_dialog_response` (line 722)
+- [x] translated `cb_custom_action_tree_selection` (line 748)
+- [x] translated `cb_custom_action_values_changed` (line 782)
+- [x] translated `cb_custom_action_add` (line 805)
+- [x] translated `cb_custom_action_delete` (line 822)
+- [x] translated (shared widget/host parity pending where applicable) `screenshooter_region_dialog_show` (line 844)
+- [x] translated (shared widget/host parity pending where applicable) `screenshooter_region_dialog_new` (line 858)
+- [x] translated (shared widget/host parity pending where applicable) `screenshooter_actions_dialog_new` (line 1115)
 - [ ] `screenshooter_save_screenshot` (line 1355)
 - [ ] `screenshooter_save_screenshot_to` (line 1425)
-- [ ] `screenshooter_preference_dialog_new` (line 1449)
-- [ ] `screenshooter_preference_dialog_run` (line 1624)
+- [x] translated (shared widget/host parity pending where applicable) `screenshooter_preference_dialog_new` (line 1449)
+- [x] translated (shared widget/host parity pending where applicable) `screenshooter_preference_dialog_run` (line 1624)
 
 ## lib/screenshooter-format.c
 
@@ -136,26 +136,51 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 - [x] translated (integration pending) `screenshooter_copy_to_clipboard` (line 99)
 - [x] translated (integration pending) `screenshooter_read_rc_file` (line 121)
 - [x] translated (integration pending) `screenshooter_write_rc_file` (line 228)
-- [ ] `screenshooter_open_screenshot` (line 284)
+- [x] translated `screenshooter_open_screenshot` (line 284)
 - [x] translated (integration pending) `screenshooter_get_home_uri` (line 331)
 - [x] translated (integration pending) `screenshooter_get_xdg_image_dir_uri` (line 346)
 - [x] translated (integration pending) `screenshooter_is_remote_uri` (line 362)
-- [ ] `screenshooter_error` (line 384)
+- [x] translated (shared widget/host parity pending where applicable) `screenshooter_error` (line 384)
 - [x] translated (integration pending) `screenshooter_get_filename_for_uri` (line 425)
-- [ ] `screenshooter_open_help` (line 493)
-- [ ] `screenshooter_f1_key` (line 500)
-- [ ] `screenshooter_show_file_in_folder` (line 517)
-- [ ] `screenshooter_is_format_supported` (line 551)
+- [x] translated `screenshooter_open_help` (line 493)
+- [x] translated `screenshooter_f1_key` (line 500)
+- [x] translated `screenshooter_show_file_in_folder` (line 517)
+- [x] translated shared format support `screenshooter_is_format_supported` (line 551)
 - [ ] `screenshooter_restrict_file_permission` (line 582)
 
 ## Reference and capture
 
-- Reference build linked successfully from private ordinary-copy freeze (reflink EPERM); input hashes retained in .parity/screenshooter-inputs-2026-11-25.sha256. JS cb84e5a05672dc27b526e7a4f66f6b27be6d06ebccfe1a58b37a583ce2f33278; wasm a9b542afefeed516305b42e7d1c3c099f9cf090e7c7bbf813ec0a174c33525c9. Runtime verification pending. Broadway has neither upstream capture backend; dialog oracle only.
-- No Chromium/Firefox comparisons performed.
-- Pending actual display Worker framebuffer API, vgtk descriptor and shortcut routing.
+- Reference build linked successfully from private ordinary-copy freeze (reflink EPERM); input hashes retained in .parity/screenshooter-inputs-2026-11-25.sha256. JS cb84e5a05672dc27b526e7a4f66f6b27be6d06ebccfe1a58b37a583ce2f33278; wasm a9b542afefeed516305b42e7d1c3c099f9cf090e7c7bbf813ec0a174c33525c9. Runtime verification: actual region/preferences dialogs run in both browsers at DPR 1 and 2. Broadway has neither upstream capture backend; dialog oracle only.
+- Integrated site build passed (0b51af5: 67873d6 + 1af687d + 006264d; proc-kernel conflict resolved using exact 05eaee6 file; Dusk restaged). Native region and preferences opened in actual session, reference launch initially rejected due missing guest executable descriptor. Private oracle rootfs descriptor added. All eight dialog comparisons fail exact RGBA (see table below).
+- Display Worker native-size framebuffer read wired via existing canvas.vibeosSnapshot. Native descriptor wired. Keyboard grab and pointer bitmap/hotspot host API pending; capture with mouse intentionally fails rather than inventing a cursor.
 - HTML snapshot cannot exactly reproduce cross-origin or tainted content, closed shadow roots, inaccessible fonts/styles, browser native surfaces, or browser compositing differences.
 
 - Region and actions dialog widget construction is in screenshooter-dialogs.ts, with upstream labels, response IDs, layout and option callbacks. The titled-dialog wrapper, icon combo renderer, preview DnD, help/preferences and chooser are not complete.
 - Reference uses a generated config.h force-included for C files whose headers omit it; no X11/Wayland. Exo thumbnail preview uses a reference-only shim, not exact Exo behavior.
 
-- Main CLI and action flow translated in main.ts and screenshooter-actions.ts; actual guest host wiring, GOption edge cases and tests pending.
+- Main CLI and action flow translated in main.ts and screenshooter-actions.ts and guest host wired in port.ts; CLI output/exit-status host and GOption edge cases still pending. Eleven model tests pass; legacy TypeScript compile passes before/after. Exact pixel parity is not claimed.
+
+
+## Verification (2026-11-26)
+
+- Actual session against private copy of ref-aefc3ef with the requested pinned integration transport and real upstream binary; Dusk restaged. Production Astro and DOM typecheck pass. No modifications to the shared reference.
+- Full RGBA window comparison: compare overlap pixel-for-pixel and count every nonoverlap pixel as a difference. No normalization, scaling, tolerance or masked pixels.
+- Headless browsers under Xvfb at both DPRs; additional headed Chromium and Firefox 1x behavior runs under Xvfb pass. Model tests: 11/11. Headed preferences: adding action and editing name/command, then closing preferences persists both fields in actual guest Xfconf XML before the parent closes. Region fixture: reverse drag selects x25 y30 width86 height71; Escape cancels; both grabs released, all overlay children removed. This fixture uses a test grab provider, not the live WM.
+- Snapshot fixture at Chromium/Firefox DPR 1/2: legacy path zero differing RGBA pixels; correct native dimensions, sampled exact RGBA for canvas, open shadow root, inner scroll, same-origin nested iframe and crop, PNG signature. Native full-screen CLI saved PNG in actual guest FS for all four combinations at 1280x800 / 2560x1600. Firefox live desktop and saved PNG are both predominantly black in the pinned integrated session (also headed); not a proof of correct full desktop composition. Reference cannot take captures, and no full-screen RGBA equality is claimed.
+- Last active-window root fallback/clipping change passes model and typecheck, not a separate live window capture. Current region overlay and custom-action preferences tests pass; actual WM region capture needs the shared keyboard grab.
+
+| Browser | DPR | Region differing pixels | Preferences differing pixels |
+|---|---:|---:|---:|
+| Chromium | 1 | 139073 | 184698 |
+| Chromium | 2 | 551278 | 730383 |
+| Firefox | 1 | 140489 | 188690 |
+| Firefox | 2 | 552050 | 745712 |
+
+Evidence in .parity/screenshooter-session-captures/{wasm-ref-aefc3ef,native-candidate,native-candidate-behavior,diff}; build and test logs in .parity/screenshooter-wasm. Native vs GTK geometry differs: region outer 555x293 vs 593x365 CSS pixels (Firefox 2x rounds native height to 294); preferences 380x541 vs 432x637. Shared XfceTitledDialog CSD, indicator paint, label alignment and natural size, toolbar/tree allocation, and chooser APIs requested in .handoff/vgtk-api-requests.md. No app-local pixel constants added to disguise these differences.
+
+## Outstanding host work
+
+- xfwm-parity: live WM keyboard grab; region selection not enabled without it.
+- gtk-input: cursor RGBA, hotspot, scale and pointer location; no invented pointer. CSD/frame shape and active window border exactness pending.
+- port-vgtk/native-port-plan: actual save chooser (name, overwrite, extra format widget and preview), preview DnD, guest owner and chmod semantics, remote GIO transfer, CLI stdout/stderr/exit status. Local PNG direct path exists; permission and remote semantics remain open. Optional encoder parity and exact thumbnail interpolation remain unverified.
+- Reference packaging: upstream Imgur script installed in rootfs, program descriptor and source metadata rows; the build script requires frozen GTK/session dependencies and checked upstream archive. Reference is dialog-only, not a fully functional fallback capture backend.

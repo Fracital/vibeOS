@@ -4,7 +4,7 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 work="$repo/.parity/screenshooter-wasm"
-frozen="$repo/.parity/screenshooter-inputs-2026-11-25"
+frozen="${VIBEOS_SCREENSHOOTER_INPUTS:-$repo/.parity/screenshooter-inputs-2026-11-25}"
 src="$work/src/xfce4-screenshooter-1.11.1"
 demo=/home/dev/src/xfce-demo
 cd "$work"

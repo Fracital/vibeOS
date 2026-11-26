@@ -1,0 +1,61 @@
+<!doctype html><meta charset="utf-8"><title>Screenshooter snapshot fixtures</title>
+<style>html,body{margin:0;background:#fff;overflow:hidden}iframe{border:0;display:block}</style>
+<script type="module">
+import {screenshotDocument,cropScreenshot,screenshotPng} from './snapshot.mjs';
+import {getRectangleScreenshotComposited} from './region.mjs';
+function frame(html,width,height){
+  return new Promise(resolve=>{const f=document.createElement('iframe');f.width=width;f.height=height;f.onload=()=>resolve(f);f.srcdoc=html;document.body.append(f);});
+}
+const assert=(value,message)=>{if(!value)throw Error(message)};
+const pixel=(canvas,x,y)=>Array.from(canvas.getContext('2d').getImageData(x,y,1,1).data);
+const eq=(actual,expected,label)=>assert(JSON.stringify(actual)===JSON.stringify(expected),label+': '+JSON.stringify(actual)+' != '+JSON.stringify(expected));
+const styles='<style>html,body{margin:0;overflow:hidden;background:white}*{box-sizing:border-box}</style>';
+// The fixture owns its grab provider; this tests overlay event handling, not the WM.
+window.startRegionTest=()=>{
+ const root=document.createElement('div');Object.assign(root.style,{position:'fixed',left:'0',top:'0',width:'320px',height:'240px',background:'#219653'});
+ document.body.append(root);
+ let grabbed=0,released=0;
+ const host={grabKeyboard(){grabbed++;return ()=>released++;},grabPointer(){grabbed++;return ()=>released++;}};
+ window.regionTestResult=null;
+ getRectangleScreenshotComposited(root,host).then(rect=>{window.regionTestResult=JSON.stringify({rect,grabbed,released,children:root.children.length});root.remove();});
+ return true;
+};
+window.runSnapshotTests=async(scale)=>{
+ const legacyDoc=styles+'<div style="width:80px;height:40px;background:#8246c7"></div><canvas width="24" height="24"></canvas>';
+ const before=await frame(legacyDoc+'<script src="before.js"><\/script>',160,100);
+ const after=await frame(legacyDoc+'<script src="after.js"><\/script>',160,100);
+ for(const f of [before,after]){
+   const ctx=f.contentDocument.querySelector('canvas').getContext('2d');ctx.fillStyle='#e60021';ctx.fillRect(0,0,24,24);
+ }
+ const c1=document.createElement('canvas'),c2=document.createElement('canvas');
+ await before.contentWindow.snapshotGather(before.contentDocument);await after.contentWindow.snapshotGather(after.contentDocument);
+ await before.contentWindow.pageSnapshot(before.contentDocument,c1);await after.contentWindow.pageSnapshot(after.contentDocument,c2);
+ eq([c1.width,c1.height],[c2.width,c2.height],'legacy dimensions');
+ const a=c1.getContext('2d').getImageData(0,0,c1.width,c1.height).data,b=c2.getContext('2d').getImageData(0,0,c2.width,c2.height).data;
+ let legacyDiff=0;for(let i=0;i<a.length;i+=4)if(a[i]!==b[i]||a[i+1]!==b[i+1]||a[i+2]!==b[i+2]||a[i+3]!==b[i+3])legacyDiff++;
+ assert(legacyDiff===0,'legacy snapshot changed '+legacyDiff+' pixels');
+ before.remove();after.remove();
+ const f=await frame(styles+
+ '<canvas id="paint" width="80" height="60" style="position:absolute;left:0;top:0;width:80px;height:60px"></canvas>'+
+ '<div id="shadow" style="position:absolute;left:80px;top:0;width:80px;height:60px"></div>'+
+ '<div id="scroll" style="position:absolute;left:0;top:60px;width:80px;height:60px;overflow:hidden"><div style="height:60px;background:#fa0000"></div><div style="height:60px;background:#00fa00"></div></div>'+
+ '<iframe id="nested" style="position:absolute;left:80px;top:60px;border:0;width:80px;height:60px"></iframe>',160,120);
+ const doc=f.contentDocument;
+ const canvas=doc.getElementById('paint'),ctx=canvas.getContext('2d');ctx.fillStyle='#005adc';ctx.fillRect(0,0,80,60);
+ const shadow=doc.getElementById('shadow').attachShadow({mode:'open'});shadow.innerHTML='<style>div{width:80px;height:60px;background:#ff9900}</style><div></div>';
+ doc.getElementById('scroll').scrollTop=60;
+ const nested=doc.getElementById('nested');await new Promise(resolve=>{nested.onload=resolve;nested.srcdoc=styles+'<div style="width:80px;height:60px;background:#a529c9"></div>';});
+ const result=await screenshotDocument(doc,scale),paint=result.canvas;
+ eq([paint.width,paint.height],[160*scale,120*scale],'native resolution');
+ eq(pixel(paint,40*scale,30*scale),[0,90,220,255],'canvas pixels');
+ eq(pixel(paint,120*scale,30*scale),[255,153,0,255],'shadow pixels');
+ eq(pixel(paint,40*scale,90*scale),[0,250,0,255],'inner scroll pixels');
+ eq(pixel(paint,120*scale,90*scale),[165,41,201,255],'nested iframe pixels');
+ const crop=cropScreenshot(paint,{x:80,y:60,width:80,height:60},scale);
+ eq([crop.width,crop.height],[80*scale,60*scale],'crop size');
+ eq(pixel(crop,0,0),[165,41,201,255],'crop pixels');
+ const png=await screenshotPng(crop);eq(Array.from(png.slice(0,8)),[137,80,78,71,13,10,26,10],'PNG signature');
+ f.remove();
+ return JSON.stringify({legacyDiff,scale,limitations:result.limitations,passed:true});
+};
+</script>
