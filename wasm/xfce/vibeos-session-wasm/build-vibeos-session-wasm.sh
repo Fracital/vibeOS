@@ -821,7 +821,7 @@ stage4() {
 	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm} "$www/"
 	# the bus runs in its own Worker (dbus-wasm-bus-worker.mjs); both files
 	# come from the source, the bus module from build-dbus-wasm.sh
-	cp "$repo"/wasm/xfce/dbus-wasm/{dbus-wasm-host.mjs,dbus-wasm-bus-worker.mjs,dbus-wire.mjs,gdbus-daemon.mjs,dbus-activation.mjs,dbus-js-client.mjs,dbus-helpers.mjs} "$www/"
+	cp "$repo"/wasm/xfce/dbus-wasm/{dbus-wasm-host.mjs,dbus-wasm-bus-worker.mjs,dbus-wire.mjs,gdbus-daemon.mjs,dbus-activation.mjs,dbus-js-client.mjs,dbus-helpers.mjs,dbus-system.mjs,dbus-fd-grants.mjs,udisks2-service.mjs} "$www/"
 	cp "$here"/www/{index.html,vibeos-session.mjs} "$www/"
 	rm -f -- "$www"/*.data.part
 	for f in "$www"/*.js "$www"/*.mjs; do
