@@ -306,3 +306,39 @@ sentinels remain the responsibility of layout and the renderer.
 ```sh
 $slot build node "$p/freetype-cairo-font.test.mjs" "$out/ft-compiled" "$root"
 ```
+
+## Stage 3: HarfBuzz OpenType shaping
+
+The static-font OpenType shaper in harfbuzz/otShape.ts implements
+script/langsys feature selection, coverage and class tables, GSUB
+single, ligature and chained contextual substitutions, GDEF lookup
+filtering, GPOS single/pair/mark attachments, UTF-8 byte clusters,
+canonical composition, and Arabic joining feature stages. The joining
+data comes from the pinned HarfBuzz 10.4.0 Unicode 16 generated table.
+It does not use browser shaping or WASM at runtime.
+
+Direct guest HarfBuzz 10.4.0: 3040/3040 cases exact, with glyph IDs,
+clusters, advances and both offsets compared. Five fonts, four scales,
+Latin and Arabic (including lam-alef and marks), Hebrew, Greek and
+missing-codepoint input. The Devanagari samples lack a matching Indic
+font, so no full Indic shaping claim. Stage-0 Pango run comparison:
+4736/4736 runs, 41348 glyphs exact using oracle item boundaries;
+1108 runs are excluded due to markup, ellipsis, tabs/newlines or
+unknown/empty glyph handling, which belongs to stage 4. Arbitrary
+OpenType lookups, variation fonts, normalization beyond exercised
+paths, language mapping outside the pinned scripts and unsupported
+complex shapers are not validated.
+
+```sh
+mkdir -p "$out/hb-runtime"
+$slot build emcc "$p/harfbuzz-oracle.c" -o "$out/hb-runtime/harfbuzz.mjs" \\
+  --no-entry -O0 -pthread -sPTHREAD_POOL_SIZE=1 -sALLOW_MEMORY_GROWTH=1 \\
+  -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=node \\
+  -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8,HEAP32,PThread \\
+  -sEXPORTED_FUNCTIONS=_malloc,_free $(pkg-config --cflags --static --libs harfbuzz)
+$slot build node_modules/.bin/tsc --target ES2022 --module ES2022 \\
+  --moduleResolution bundler --strict --skipLibCheck --outDir "$out/hb-compiled" \\
+  --rootDir src/vgtk/theme src/vgtk/theme/harfbuzz/*.ts
+$slot build node "$p/harfbuzz-shape.test.mjs" "$out/hb-runtime/harfbuzz.mjs" "$out/hb-compiled" "$root"
+$slot build node "$p/harfbuzz-pango-runs.test.mjs" "$out/hb-compiled" "$root"
+```
