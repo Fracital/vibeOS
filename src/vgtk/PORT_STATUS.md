@@ -110,6 +110,77 @@ real-session exact-pixel passes.
   appfinder initialRequisition issue is held by coordinator. No new default
   activation, no upstream function marked complete.
 
+## 2026-11-26 second coordinator queue (14:53Z onward)
+
+- fb43325d: GdkPixbuf 2.42.12 fixed-point pixops scaling (nearest, tiles,
+  bilinear, hyper), PNG decode-at-size, saturation/pixelate. 88 synthetic
+  oracle cases exact, including RGB/RGBA and alpha handling. Native
+  xfce-verticals.png scale and decode-at-size exact at 1422x800
+  (0/1137600) and 2844x1600 (0/4550400). No general JPEG or other
+  GdkPixbuf loaders. C oracle and SHA256 fixtures in tests/pixops*.
+- 5ea25e4c: first-map final client requisition and GTK initial positioning
+  sent through WM setSize(...,{initial:true,clientPosition}); center uses
+  monitor geometry, center-on-parent uses mapped parent's client rectangle,
+  absent GTK move omits the position. 25/25 runtime/position tests; actual
+  WM integration remains its owner's gate.
+- 47aa31e6: dialog content border, switch, combo, spin, list placeholder
+  and viewport allocation. Widget fixture 234/234 checks each browser:
+  switch 50x26, combo/spin 34px high, dialog theme 2px inset. Generic
+  structural/CSS allocation, not full GTK input or rendering (including
+  switch icons and combo popup).
+- f1c9008a: rounded empty opaque label CSS background with GTK unit-arc
+  path, Cairo fixed coverage, opaque span rounding. Dependencies from
+  vgtk-render (original commits 6909e0c3 ffda96f8 ff7b4a2e 5d545d7c
+  e7c5b733 a00cb023; local unchanged cherry-picks 00b2014c dd1a820c
+  6471f37f 9187ea04 5457a591 b56722fc). Three native GTK colors, 1x/2x,
+  exact screenshots C1/C2/F1/F2: each 0/272, 0/1088, 0/272, 0/1088.
+  Native oracle hash regression tracked; .parity/rounded-label-fixture.*
+  private browser comparison. No exact claim for translucent or nonempty
+  rounded label CSS.
+- 35fe7a2f: GTK BOTH_HORIZ toolbar style applies both image-button and
+  text-button classes, icon-only contents still horizontal GtkBox. GTK
+  3.24.49 release versus cached 3.24.53 source: gtkentry.c, gtktoolitem.c,
+  gtkalignment.c, gtktoolbar.c, gtkcssgadget.c, gtkcssnode.c byte-identical.
+  Actual frozen C1 diagnostic calls GtkWidget APIs after allocation:
+  toolbar style=3, icon-size=1; one visible toolbutton at x4 width43,
+  icon x17 16x27, alignment x49 width346, search x156 width239,
+  search min/nat168, chars/maxchars=-1, Sans 10. Host probe forced ICONS
+  and showed Identify. Broadway reference hides Identify via upstream
+  process-window.c:318-324, !GDK_IS_X11_DISPLAY. Taskmanager owner must
+  apply BOTH_HORIZ and upstream Identify visibility, not hardcode 239.
+  400px widget toolbar reproduces 43/346/239 and 16x27 icon; 237/237
+  smoke each. Private trace scripts/logs in .parity/entry-trace, source
+  diff .parity/gtk-version-diff. Original whole reference manifest
+  checked unchanged after diagnostic, temporary copy removed.
+- 39061d90: scale actual straight RGBA input, PNG sBIT and adaptive rows.
+  Frozen transparent 256x160, 255 bytes, SHA256
+  59046badb8fbef6808ca1dc9160d776f30e8dc9917571f69e4656752f1c4b861
+  exactly in Node, Chromium, Firefox. Nonzero RGBA roundtrip also tested;
+  arbitrary nonzero encoding byte equivalence to libpng not certified.
+- 766178bf: live session-only root capture/grab/encoder via worker/page.
+  Optional SessionBridge.captureRootWindow() must supply actual GDK root
+  backing intersected with screen, not browser composition or fake zeros.
+  Optional WmHost.tryGrabLogoutKeyboard(mappedElement) returns release
+  or undefined; hidden mapped 1px opacity0 probe; view target real mapped
+  popup. Exclusive token, ownership, idempotent release and dispose,
+  no GTK event suppression. Forward decorated/keepAbove hints to WM.
+  Provider work and actual logout/accessibility gate external.
+- a940deda (terminal addendum): NativePortHost.setTitle routes to existing
+  authoritative DesktopWindow.setTitle. ViewContext.clipboard uses the
+  real shared clipboardPage/clipboardStore modules (origin/master
+  8c25dba9 prerequisite), separate PRIMARY, per-view owner cleanup, no
+  separate store; absent broker means unavailable. Actual origin/master
+  broker cross-view CLIPBOARD/PRIMARY replacement/dispose fixture passed.
+- b1082023: GtkScrollbar explicit GtkAdjustment, vertical/horizontal
+  themed gadgets, integer range allocation, keyboard and pointer actions,
+  adjustment replacement/disposal. No fake DOM scrollback. Full GtkRange
+  (e.g. steppers, repeat/animation, horizontal RTL) not ported.
+- Final cumulative checks 117/117 unit (incl wallpaper), strict platform
+  TypeScript, 258/258 Chromium and 258/258 Firefox smoke. Raw logs
+  .parity/terminal-consumer-{units,browser}.log. No real-session rebuild
+  or new default activation. Consumer application parity gates remain
+  with owners. Local commits only.
+
 ## Verified results and blockers
 
 - Frozen real wasm reference: /home/dev/src/vibeos/.parity/ref-aefc3ef,
