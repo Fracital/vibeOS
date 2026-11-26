@@ -553,7 +553,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// the control that last had keyboard focus in this window, like a GTK window's focus widget.
 		let lastFocused: HTMLElement | null = null;
 		let pointerActivation = false;
-		const frameFocusEnabled = new URLSearchParams(location.search).get('xfwm-frame-focus') === '1';
+		// Frozen reference client focus is the default; retain the old path for diagnostics.
+		const frameFocusEnabled = new URLSearchParams(location.search).get('xfwm-upstream-frame-focus') !== '1';
 		const isFrameTarget = (target: EventTarget | null): boolean =>
 			target instanceof Element && target.closest('.vo-titlebar, .vo-resize, .vo-xfwm-part, .vo-xfwm-side, .vo-window-controls') !== null;
 		const focus = (raise = true, frameActivation = false) => {
@@ -591,7 +592,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				return;
 			}
 			for(const node of windowsLayer.querySelectorAll('.vo-window'))node.classList.toggle('vo-active', node === element);
-			// Keep the shipped focus path unless the parity flag is enabled.
+			// Keep the old focus path only when explicitly requested.
 			const current = document.activeElement;
 			const inside = current instanceof Node && element.contains(current);
 			if(!frameFocusEnabled){
