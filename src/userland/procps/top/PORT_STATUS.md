@@ -364,3 +364,29 @@ top.c: Fieldstab and classic RC defaults copied mechanically. Current and legacy
 | 7269 | frame_hlp | ported; not independently exhaustive |
 | 7380 | frame_make | partial |
 | 7425 | main | partial |
+
+## Held-14-15 v2 protected distribution (2026-11-26 07:07Z)
+
+Verified f55982b6787bbd3e18a9fa03750963481a78970d92335afdce505c7f1bdec7ee,
+nine-file delta +84/-30 applied cleanly to private integration. C filesystem,
+normal npm run build, protection, versioning, leak gate, 4427/4427 asset
+hashes, 158 native files and seven immutable addresses pass. 90/90 tests
+(top plus provider priority and worker). Reused provider relinked native
+artifacts read-only; pinned runtime JS and 34-entry stage4 program table
+after finding a newer held-16 helper in the donor stage. Corrected protected
+session version 3d863374a2bb24e4, all program JS/WASM pairs and aliases
+verified. Initial version 6933146d7827987c superseded.
+
+Initial protected run completed all four live h/Z/r/q and exact desktop
+canvas hashes; window differences 2938/10136/2938/10136, viewport
+31000/121507/2938/10136 (C1/C2/F1/F2). Corrected protected build repeated
+C1/C2/F1 with same window differences and zero frame differences; viewport
+31000/10136/2938. Final F2 candidate captured baseline, h and Z, correct
+99x39 grid; fresh reference recapture timed out at the allocated limit.
+Direct comparison with first run's settled unchanged frozen F2 reference:
+10136 window pixels, 10300 viewport pixels. Not a fresh paired capture.
+Frozen reference lacks top; baseline shell output differs, including
+intentional prompt and an extra echo. No masks or rescaling. Exact full
+RGBA remains unmet. Evidence in private .parity/top-1415-v2, including
+build-pinned.log, manifests, pinned-results, initial results and raw RGBA
+losslessly compressed. No provider commit or push.
