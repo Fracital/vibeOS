@@ -29,3 +29,17 @@ export function pangoPixelMetrics(metrics:SfntVerticalMetrics,size:number,dpi=96
 	const ascent=Math.ceil(metrics.ascender*scale),descent=Math.ceil(-metrics.descender*scale);
 	return {ascent,descent,height:ascent+descent,px};
 }
+
+// PangoFontMetrics values use PANGO_SCALE=1024. GTK cellrenderertext's
+// ellipsized minimum is the shorter of logical text width and three
+// rounded approximate characters, with xpad added by its renderer.
+export interface PangoFontWidthMetrics {
+	approximateCharWidth:number;
+	approximateDigitWidth:number;
+}
+export function pangoEllipsizedMinimum(textWidth:number,metrics:PangoFontWidthMetrics,widthChars=-1):number {
+	return Math.min(Math.ceil(textWidth),Math.floor((metrics.approximateCharWidth+512)/1024)*Math.max(widthChars,3));
+}
+export function pangoEntryCharPixels(metrics:PangoFontWidthMetrics):number {
+	return Math.ceil(Math.max(metrics.approximateCharWidth,metrics.approximateDigitWidth)/1024);
+}

@@ -2,6 +2,7 @@ import type { PlatformServices } from './platform';
 import type { DisplayHost } from './display';
 import type { DesktopKeyboardGrab } from './widgets/inputGrab';
 import type { GtkDialog } from './widgets/window';
+import type {ViewClipboard} from './platform/textClipboard';
 
 export type CloneValue = null | undefined | string | boolean | number | bigint | ArrayBuffer | ArrayBufferView |
 	Date | CloneValue[] | { [key: string]: CloneValue } | Map<CloneValue, CloneValue> | Set<CloneValue>;
@@ -18,8 +19,11 @@ interface Context {
 export interface WorkerContext extends Context { services: PlatformServices }
 export interface ViewContext extends Context {
 	root: HTMLElement;
+	/** Scope of the owning GTK process, for explicitly detached surfaces. */
+	themeScope?:string;
 	display?: DisplayHost;
 	keyboardGrab?: DesktopKeyboardGrab;
+	clipboard?: ViewClipboard;
 	// Real WM child frame. A persistent parent remains mounted on child close.
 	mountTransient?(dialog: GtkDialog): () => void;
 	requestClose(): void;

@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {ProcKernel,mergeNativeAppTree,rootProgramResolver} from '../www/proc-kernel.mjs';
+const enc=new TextEncoder();
+test('native app snapshot preserves symlinks and interpreter argv, native programs win',()=>{
+	const descriptor=enc.encode('#!vibeos-wasm vibeos-host\n');
+	const buffer=new SharedArrayBuffer(descriptor.length);
+	new Uint8Array(buffer).set(descriptor);
+	const root={buffer,index:{size:buffer.byteLength,dirs:[['/usr',0o40755],['/usr/bin',0o40755]],files:[['/usr/bin/env',0o100755,0,buffer.byteLength],['/usr/bin/thunar',0o100755,0,buffer.byteLength]],links:[]}};
+	const script=runInNewContext('new Uint8Array('+JSON.stringify(Array.from(enc.encode('#!/usr/bin/env node\nprocess.exit(0);')))+')');
+	assert.equal(script instanceof Uint8Array,false);
+	const merged=mergeNativeAppTree(root,{dirs:[['/opt/vibeBrowser',0o40755],['/opt/vibeBrowser/bin',0o40755]],files:[{path:'/opt/vibeBrowser/bin/vibeBrowser',mode:0o100755,bytes:script}],links:[['/usr/bin/vibeBrowser','/opt/vibeBrowser/bin/vibeBrowser'],['/usr/bin/vibebrowser','/opt/vibeBrowser/bin/vibeBrowser'],['/usr/bin/thunar','/opt/vibeBrowser/bin/vibeBrowser']]});
+	const resolve=rootProgramResolver(merged);
+	assert.deepEqual(resolve('/usr/bin/vibebrowser'),{program:'vibeos-host',path:'/usr/bin/vibebrowser',prefix:['/usr/bin/env','node','/usr/bin/vibebrowser']});
+	assert.equal(resolve('/usr/bin/thunar').prefix,undefined);
+	assert.equal(merged.byPath.get('/opt/vibeBrowser/bin/vibeBrowser')[1],0o100555);
+	assert.deepEqual(new Uint8Array(merged.buffer,descriptor.length).slice(),new Uint8Array(script));
+	let invocation;
+	const k=new ProcKernel({programs:{'vibeos-host':{host:true}},rootfs:merged,resolve,log:()=>{},host:{spawn(proc,init){invocation={proc,init};},reaped(){}}});
+	const pid=k.spawn({path:'vibebrowser',argv:['vibebrowser','https://example.com'],envp:['PATH=/usr/bin:/bin'],cwd:'/tmp'});
+	assert.equal(invocation.proc.pid,pid);
+	assert.deepEqual(invocation.init.argv,['/usr/bin/env','node','/usr/bin/vibebrowser','https://example.com']);
+	assert.equal(invocation.init.cwd,'/tmp');
+	k.hostExit(invocation.proc,0);
+	assert.throws(()=>mergeNativeAppTree(root,{files:[{path:'/etc/passwd',mode:0o100644,bytes:script}]}),/Invalid app file/);
+});

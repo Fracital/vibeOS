@@ -95,13 +95,16 @@ export class GtkListBoxRow extends GtkBin{
 }
 export class GtkListBox extends GtkContainer{
 	private selected=new Set<GtkListBoxRow>();
+	private placeholder?:GtkWidget;
+	private rowSignals=new Map<GtkWidget,number>();
 	private filter?:(row:GtkListBoxRow)=>boolean;
-	constructor(properties:WidgetProperties={}){super({'selection-mode':'single','activate-on-single-click':true,...properties},'list');this.element.setAttribute('role','listbox');}
+	constructor(properties:WidgetProperties={}){super({'selection-mode':'single','activate-on-single-click':true,...properties},'list');this.element.setAttribute('role','listbox');Object.assign(this.element.style,{display:'flex',flexDirection:'column'});}
 	override add(child:GtkWidget):void{this.insert(child,-1);}
 	insert(child:GtkWidget,index:number):void{
 		const row=child instanceof GtkListBoxRow?child:new GtkListBoxRow({visible:true});
 		if(row!==child)row.add(child);
 		super.add(row);
+		this.rowSignals.set(row,row.connect('notify::visible',()=>this.updatePlaceholder()));
 		if(index>=0&&index<this.children.length-1){this.children.pop();this.children.splice(index,0,row);this.element.insertBefore(row.element,this.element.children[index]);}
 		row.element.addEventListener('click',event=>{if(row.getProperty('selectable')){if(this.getProperty('selection-mode')==='multiple'&&(event.ctrlKey||event.metaKey)&&row.isSelected())this.unselectRow(row);else this.selectRow(row);}if(row.getProperty('activatable')&&this.getProperty('activate-on-single-click'))this.emit('row-activated',row);});
 		row.element.addEventListener('dblclick',()=>{if(row.getProperty('activatable')&&!this.getProperty('activate-on-single-click'))this.emit('row-activated',row);});
@@ -126,8 +129,13 @@ export class GtkListBox extends GtkContainer{
 		if(old.length!==this.selected.size||old.some(r=>!this.selected.has(r))){this.emit('row-selected',row??null);this.emit('selected-rows-changed');}
 	}
 	setFilterFunc(filter?:(row:GtkListBoxRow)=>boolean):void{this.filter=filter;this.invalidateFilter();}
-	invalidateFilter():void{for(const row of this.children as GtkListBoxRow[])row.element.toggleAttribute('data-vgtk-inactive',this.filter?!this.filter(row):false);}
-	override remove(child:GtkWidget):void{if(child instanceof GtkListBoxRow)this.unselectRow(child);super.remove(child);}
+	invalidateFilter():void{for(const row of this.children as GtkListBoxRow[])row.element.toggleAttribute('data-vgtk-inactive',this.filter?!this.filter(row):false);this.updatePlaceholder();}
+	setPlaceholder(widget?:GtkWidget|null):void{if(widget===this.placeholder)return;if(widget?.parent)throw Error('Widget already has a parent');if(this.placeholder){this.placeholder.parent=undefined;this.placeholder.element.remove();}this.placeholder=widget??undefined;if(widget){widget.parent=this;widget.element.style.flex='1 0 auto';widget.element.style.alignSelf='stretch';this.element.append(widget.element);}this.updatePlaceholder();}
+	getPlaceholder():GtkWidget|undefined{return this.placeholder;}
+	private updatePlaceholder():void{this.placeholder?.element.toggleAttribute('data-vgtk-inactive',this.children.some(row=>row.getProperty('visible')&&!row.element.hasAttribute('data-vgtk-inactive')));this.queueResize();}
+	override showAll():void{super.showAll();this.placeholder?.showAll();this.updatePlaceholder();}
+	override destroy():void{this.placeholder?.destroy();super.destroy();}
+	override remove(child:GtkWidget):void{if(child===this.placeholder){this.setPlaceholder(undefined);return;}if(child instanceof GtkListBoxRow)this.unselectRow(child);const signal=this.rowSignals.get(child);if(signal!==undefined)child.disconnect(signal);this.rowSignals.delete(child);super.remove(child);this.updatePlaceholder();}
 	protected override propertyChanged(name:string,value:unknown):void{super.propertyChanged(name,value);if(name==='selection-mode'&&value!=='multiple'&&this.selected){if(value==='none')this.unselectAll();else this.selectRow(this.getSelectedRow());}}
 }
 export class GtkExpander extends GtkBin{

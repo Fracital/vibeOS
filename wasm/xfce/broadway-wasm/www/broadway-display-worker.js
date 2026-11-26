@@ -213,7 +213,7 @@ function drainManagers() {
 
 function paint(id) {
 	const surface = self.surfaces[id];
-	if(surface?.imageData)surface.canvas.getContext('2d').putImageData(surface.imageData, 0, 0);
+	if(surface?.imageData)(surface.context || (surface.context = surface.canvas.getContext('2d'))).putImageData(surface.imageData, 0, 0);
 }
 
 function resize(id, width, height) {
@@ -414,6 +414,7 @@ function receive(msg) {
 			msg.canvas.width = surface.canvas.width;
 			msg.canvas.height = surface.canvas.height;
 			surface.canvas = msg.canvas;
+			surface.context = null;
 			paint(msg.id);
 			surface.bufferNeedsFullPaint = true;
 		}

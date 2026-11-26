@@ -156,8 +156,8 @@ const launchSession = async (kind: TerminalKind, args: string[] = [], cwd = KERN
 				writeInput(value);
 				return;
 			}
-			// Dusk's Node REPL accepts a pipe while xterm supplies terminal
-			// line editing. Echo belongs to the terminal, not the Node worker.
+			// Only the Node REPL pipe needs page editing. Shell PTYs above
+			// send every byte to the shared Dusk line discipline.
 			const submit = (): void => {
 				const line = editLine;
 				record('\r\n');

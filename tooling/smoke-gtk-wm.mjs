@@ -43,7 +43,9 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const width = 1280;
 const height = 800;
 const titlebar = 30;
-const dpr = Number(process.env.VIBEOS_WM_DPR || 1);
+const dpr = Number(process.env.VIBEOS_WM_DPR ?? '1');
+const oldFullscreen = process.env.VIBEOS_WM_OLD_FULLSCREEN === '1';
+const seedOldFullscreen = `() => { if (location.origin === ${JSON.stringify(new URL(origin).origin)}) localStorage.setItem('vibeos.fullscreenMode', 'true'); }`;
 
 class Session {
 	constructor(socket) {
@@ -637,21 +639,54 @@ const testCommandShortcuts = async () => {
 
 const testCycleFullscreen = async () => {
 	const fullscreen = 'document.fullscreenElement === document.documentElement';
-	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), null);
-	await tab.until(fullscreen, 'default fullscreen on first trusted click', 10000);
-	pass('fullscreen entered on the first trusted desktop interaction');
+	const key = 'vibeos.fullscreenMode.optIn';
+	const stored = () => tab.eval(`localStorage.getItem(${JSON.stringify(key)})`);
+	assert.equal(await stored(), null);
+	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), oldFullscreen ? 'true' : null);
+	await pause(500);
+	assert.equal(await tab.eval(fullscreen),false,'the first trusted click must not enter fullscreen');
+	assert.equal(await tab.eval('devicePixelRatio'),dpr);
+	pass('fullscreen remains off after the first trusted click' + (oldFullscreen ? ' even with old default-on preference' : ' in a fresh profile'));
+
+	// The first Escape from Firefox DOM fullscreen is reserved for the
+	// browser. The native menu must receive it in the default windowed mode.
+	await tab.click(50,13);
+	const menu = list => list.some(t=>t.temp && t.visible && t.x<60 && t.height>100);
+	await until('native Applications Menu open',nativeToplevels,menu,15000);
+	assert.equal(await tab.eval('document.hasFocus()'),true);
+	await tab.eval(`(()=>{window.wmEscapeTrace=[];for(const type of ['keydown','keyup'])document.addEventListener(type,e=>{if(e.key==='Escape')wmEscapeTrace.push({type:e.type,trusted:e.isTrusted,fullscreen:!!document.fullscreenElement})},true)})()`);
+	await tab.key('Escape');
+	await until('native Applications Menu closes on one Escape',nativeToplevels,list=>!menu(list),10000);
+	assert.deepEqual(await tab.eval('wmEscapeTrace'),[
+		{type:'keydown',trusted:true,fullscreen:false},
+		{type:'keyup',trusted:true,fullscreen:false},
+	]);
+	pass('native panel menu receives a single trusted Escape in windowed mode');
+
+	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
+	const settings = 'document.querySelector(".vo-window[data-app-id=settings]")';
+	await tab.until('!!'+settings, 'settings');
+	const checkbox = `[...${settings}.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode')).querySelector('input')`;
+	assert.equal(await tab.eval(checkbox+'.checked'),false);
+	const toggle = async () => {
+		const point = await tab.eval(`(()=>{const e=${checkbox};e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+		await tab.click(point.x,point.y);
+	};
+	await toggle();
+	await tab.until(`localStorage.getItem(${JSON.stringify(key)}) === 'true'`,'explicit opt-in');
+	await tab.click(60,100);
+	await tab.until(fullscreen, 'fullscreen after explicit opt-in', 10000);
+	pass('explicitly enabled fullscreen enters on a trusted desktop interaction');
 	await tab.eval('document.exitFullscreen()');
 	await tab.until('!document.fullscreenElement', 'exit fullscreen');
 	await tab.click(60, 100);
 	await tab.until(fullscreen, 'fullscreen reentry', 10000);
-	pass('fullscreen reentered on next trusted desktop click');
-	assert.equal(await tab.eval("window.vibeosApps.open('settings')"), true);
-	const settings = 'document.querySelector(".vo-window[data-app-id=settings]")';
-	await tab.until('!!'+settings, 'settings');
-	await tab.eval(`[...${settings}.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode')).querySelector('input').click()`);
+	pass('opted-in fullscreen reentered on next trusted desktop click');
+	await toggle();
 	await tab.until('!document.fullscreenElement', 'fullscreen mode disabled in settings');
-	assert.equal(await tab.eval("localStorage.getItem('vibeos.fullscreenMode')"), 'false');
+	assert.equal(await stored(), 'false');
 	await tab.click(60,100);
+	await pause(500);
 	assert.equal(await tab.eval(fullscreen),false);
 	await tab.eval(`${settings}.querySelector('.vo-window-close').click()`);
 	pass('fullscreen setting persists and disabling it stops reentry');
@@ -980,6 +1015,7 @@ try {
 		});
 		await firefox.send('browsingContext.setViewport', {context:firefox.context,viewport:{width,height},devicePixelRatio:dpr});
 		await firefox.send('browsingContext.activate', {context:firefox.context});
+		if(oldFullscreen)await firefox.send('script.addPreloadScript',{functionDeclaration:seedOldFullscreen});
 		await firefox.send('browsingContext.navigate', {context:firefox.context,url:origin,wait:'complete'});
 	}else{
 		await startChromium();
@@ -993,17 +1029,12 @@ try {
 		await tab.send('Page.bringToFront');
 		await tab.send('Runtime.enable');
 		await tab.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: dpr, mobile: false});
+		if(oldFullscreen)await tab.send('Page.addScriptToEvaluateOnNewDocument',{source:'('+seedOldFullscreen+')()'});
 		await tab.send('Page.navigate', {url: origin});
 	}
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.booted === "true"', 'desktop boot');
 	await tab.until('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")', 'native shell takeover and boot screen removal', 180000);
 	await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
-	if(process.env.VIBEOS_CYCLE_ONLY !== '1'){
-		// The module has already loaded its preference; apply through the settings UI.
-		await tab.eval("window.vibeosApps.open('settings')");
-		await tab.until('!!document.querySelector(".vo-window[data-app-id=settings]")','fullscreen preference settings');
-		await tab.eval(`(()=>{const w=document.querySelector('.vo-window[data-app-id=settings]');const toggle=[...w.querySelectorAll('label')].find(e=>e.textContent.includes('Fullscreen desktop mode'))?.querySelector('input');if(toggle?.checked)toggle.click();w.querySelector('.vo-window-close').click();})()`);
-	}
 	if(firefox)await firefox.focusContent();
 	else await tab.click(width-30,height/2);
 	assert.equal(await tab.eval('document.hasFocus()'), true, 'browser content has real keyboard focus');

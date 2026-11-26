@@ -6,6 +6,7 @@ import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PATCH_REVISION, WORLD_CHUNK, patchDuskPath } from './patch-dusk-path.mjs';
 import { BACKEND_PATCH_REVISION, patchDuskBackend } from './patch-dusk-backend.mjs';
+import { SHELL_PATCH_REVISION, patchDuskShell } from './patch-dusk-shell.mjs';
 import { LOADER_PATCH_REVISION, NATIVE_LOADER, patchDuskLoader } from './patch-dusk-loader.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -22,6 +23,7 @@ const upstreamWorld = readFileSync(join(lib, 'chunks', WORLD_CHUNK), 'utf8');
 const worldPatch = patchDuskPath(upstreamWorld, WORLD_CHUNK);
 const upstreamMain = readFileSync(join(lib, 'duskjs.js'), 'utf8');
 const backendPatch = patchDuskBackend(upstreamMain);
+const shellPatch = patchDuskShell(backendPatch.patched);
 const loaderPatch = patchDuskLoader(readFileSync(join(lib, 'assets', NATIVE_LOADER), 'utf8'));
 // python3 runs Pyodide in a worker of vibeOS's own (src/dom/pythonStream.ts),
 // loaded the way Dusk loads it, from the chunks Dusk's bundle imports; their
@@ -42,6 +44,9 @@ const release = [
 	BACKEND_PATCH_REVISION,
 	backendPatch.upstreamSha256,
 	backendPatch.patchedSha256,
+	SHELL_PATCH_REVISION,
+	shellPatch.upstreamSha256,
+	shellPatch.patchedSha256,
 	LOADER_PATCH_REVISION,
 	loaderPatch.patchedSha256,
 	createHash('sha256').update(pyodideLoader).digest('hex').slice(0, 16),
@@ -60,7 +65,7 @@ if (
 		.digest('hex') === worldPatch.patchedSha256 &&
 	createHash('sha256')
 		.update(readFileSync(join(target, 'duskjs.js')))
-		.digest('hex') === backendPatch.patchedSha256 &&
+		.digest('hex') === shellPatch.patchedSha256 &&
 	createHash('sha256')
 		.update(readFileSync(join(target, 'assets', NATIVE_LOADER)))
 		.digest('hex') === loaderPatch.patchedSha256
@@ -74,7 +79,7 @@ cpSync(lib, target, {
 	filter: (file) => !file.endsWith('.map') && relative(lib, file).split('/')[0] !== 'types',
 });
 writeFileSync(join(target, 'chunks', WORLD_CHUNK), worldPatch.patched);
-writeFileSync(join(target, 'duskjs.js'), backendPatch.patched);
+writeFileSync(join(target, 'duskjs.js'), shellPatch.patched);
 writeFileSync(join(target, 'assets', NATIVE_LOADER), loaderPatch.patched);
 writeFileSync(join(target, 'loader.js'), "import * as dusk from './duskjs.js';\nwindow.vibeDusk = dusk;\n");
 writeFileSync(join(target, 'pyodide.js'), pyodideLoader);

@@ -132,7 +132,8 @@
 +function cmdPutBuffer(id, w, h, compressed, raw)
  {
      var surface = surfaces[id];
-     var context = surface.canvas.getContext("2d");
+-    var context = surface.canvas.getContext("2d");
++    var context = surface.context || (surface.context = surface.canvas.getContext("2d"));
 
 -    var inflate = new Zlib.RawInflate(compressed);
 -    var data = inflate.decompress();

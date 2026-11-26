@@ -252,7 +252,7 @@ const path = {
 	mkdir: (p, mode) => ({ value: withStr([p], (s) => M._vibe_fs_mkdir(s, mode)) }),
 	rmdir: (p) => ({ value: withStr([p], (s) => M._vibe_fs_rmdir(s)) }),
 	unlink: (p) => ({ value: withStr([p], (s) => M._vibe_fs_unlink(s)) }),
-	rename: (from, to) => ({ value: withStr([from, to], (a, b) => M._vibe_fs_rename(a, b)) }),
+	rename: (from, to, noReplace=false) => ({ value: withStr([from, to], (a, b) => noReplace?M._vibe_fs_rename_noreplace(a,b):M._vibe_fs_rename(a, b)) }),
 	symlink: (target, p) => ({ value: withStr([target, p], (a, b) => M._vibe_fs_symlink(a, b)) }),
 	chmod: (p, mode) => ({ value: withStr([p], (s) => M._vibe_fs_chmod(s, mode)) }),
 	readlink: (p) =>
@@ -312,8 +312,8 @@ const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFLNK = 0o120000;
 const parentOf = (p) => p.slice(0, p.lastIndexOf('/')) || '/';
-const readAll = (p) => {
-	const fd = must(path.open(p, O_RDONLY, 0).value, 'read ' + p);
+const readAll = (p, noFollow=false) => {
+	const fd = must(path.open(p, O_RDONLY | (noFollow?0o400000:0), 0).value, 'read ' + p);
 	try {
 		const parts = [];
 		let total = 0;
@@ -367,13 +367,18 @@ const page = (op, p, data) => {
 			if (op === 'create' && options.exclusive !== true || op === 'copy' && options.overwrite !== false) throw new Errno(-28, op);
 			const dest = op === 'copy' ? options.destination : p;
 			if (typeof dest !== 'string' || !dest.startsWith('/') || dest.includes('\0')) throw new Errno(-28, op);
-			const source = op === 'copy' ? path.stat(p) : null;
+			const source = op === 'copy' ? (options.noFollowSource?path.lstat(p):path.stat(p)) : null;
 			if (source) must(source.value, 'stat ' + p);
 			if (source && (source.attr.mode & S_IFMT) === S_IFDIR) throw new Errno(-31, p);
-			const bytes = source ? readAll(p) : options.bytes ?? new Uint8Array();
+			if(source&&(source.attr.mode&S_IFMT)===S_IFLNK)throw new Errno(-32,p);
+			if(source&&(source.attr.mode&S_IFMT)!==0o100000)throw new Errno(-28,p);
+			const bytes = source ? readAll(p,options.noFollowSource===true) : options.bytes ?? new Uint8Array();
 			const mode = options.mode ?? (source ? source.attr.mode & 0o777 : 0o644);
 			if (!(bytes instanceof Uint8Array) || !Number.isInteger(mode) || mode < 0 || mode > 0o7777) throw new Errno(-28, op);
-			writeAll(dest, bytes, O_WRONLY | O_CREAT | O_EXCL, mode);
+			// Reserve with writable owner permissions, then preserve the requested
+			// mode exactly rather than applying the process umask to a copy.
+			writeAll(dest, bytes, O_WRONLY | O_CREAT | O_EXCL, 0o600);
+			must(path.chmod(dest, mode).value, 'chmod ' + dest);
 			return 0;
 		}
 		case 'write':
@@ -388,15 +393,18 @@ const page = (op, p, data) => {
 			must(r.value, 'list ' + p);
 			return r.names.filter((name) => name !== '.' && name !== '..').sort();
 		}
+		case 'lstat':
 		case 'stat': {
-			const r = path.lstat(p);
+			const r=withStr([p],s=>withAttr(a=>M._vibe_fs_stat_mount(s,op==='stat'&&data?.follow===true?1:0,a)));
 			must(r.value, 'stat ' + p);
 			const type = r.attr.mode & S_IFMT;
-			return { ...r.attr, g: undefined, type: type === S_IFDIR ? 'dir' : type === S_IFLNK ? 'link' : 'file' };
+			const mount=r.value;
+			return { ...r.attr, inode:r.attr.ino, filesystemId:mount===1?'opfs':mount===2?'tmpfs':'rootfs', g: undefined, type: type === S_IFDIR ? 'dir' : type === S_IFLNK ? 'link' : 'file' };
 		}
 		case 'exists':
 			return path.stat(p).value === 0 || path.lstat(p).value === 0;
 		case 'mkdir':
+			if(data?.exclusive===true){must(path.mkdir(p,data.mode??0o755).value,'mkdir '+p);return 0;}
 			mkdirs(p);
 			return path.stat(p).attr.ino;
 		case 'unlink':
@@ -406,8 +414,11 @@ const page = (op, p, data) => {
 			must((r.attr.mode & S_IFMT) === S_IFDIR ? path.rmdir(p).value : path.unlink(p).value, op + ' ' + p);
 			return 0;
 		}
+		case 'symlink':
+			if(data?.exclusive!==true||typeof data.target!=='string'||!data.target||data.target.includes('\0'))throw Object.assign(Error('invalid symlink target'),{errno:28,code:'EINVAL'});
+			must(path.symlink(String(data.target),p).value,'symlink '+p);return 0;
 		case 'rename':
-			must(path.rename(p, String(data)).value, 'rename ' + p);
+			must(path.rename(p, typeof data==='string'?data:String(data.destination),typeof data==='object'&&data.overwrite===false).value, 'rename ' + p);
 			return 0;
 		default:
 			throw new Error('unknown fs operation ' + op);

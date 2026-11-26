@@ -1,6 +1,7 @@
 // GTK gtkscrolledwindow.c overlay indicator lifetime and range allocation.
 // The actual GTK CSS slider/trough nodes supply their own size and paint.
 // Browser scrolling supplies the adjustment, not a second scroll model.
+import {scrollbarPlacementSide} from './scrollbarPlacement';
 const delay=2000,duration=1000;
 export class OverlayScrollbar {
 	readonly outer:HTMLDivElement;
@@ -18,7 +19,7 @@ export class OverlayScrollbar {
 		this.outer=doc.createElement('div');
 		this.outer.style.cssText='position:absolute;z-index:2;opacity:0;pointer-events:none;transition:opacity '+duration+'ms cubic-bezier(0.215,0.61,0.355,1)';
 		this.bar=doc.createElement('div');
-		this.bar.className='g-scrollbar overlay-indicator '+(vertical?'vertical right':'horizontal bottom');
+		this.bar.className='g-scrollbar overlay-indicator '+(vertical?'vertical':'horizontal')+' '+scrollbarPlacementSide(vertical?'vertical':'horizontal','top-left');
 		const contents=doc.createElement('div');
 		contents.className='g-contents';
 		const trough=doc.createElement('div');
@@ -85,11 +86,25 @@ export class OverlayScrollbar {
 		if(next!==was)this.hover(next);
 	}
 	leave():void{if(!this.dragging)this.hover(false);}
+	// GTK measures CSS gadgets by their margin box, not the CSS minimum
+	// alone. Keep margin and border/padding separate for DOM allocation.
+	private metrics(node:HTMLElement,axis:'width'|'height'):{minimum:number;margin:number;edge:number;leadingPadding:number}{
+		const style=getComputedStyle(node);
+		const px=(property:string)=>parseFloat(style.getPropertyValue(property))||0;
+		const [start,end]=axis==='width'?['left','right']:['top','bottom'];
+		const margin=px('margin-'+start)+px('margin-'+end);
+		const padding=px('padding-'+start)+px('padding-'+end);
+		const border=px('border-'+start+'-width')+px('border-'+end+'-width');
+		return {minimum:Math.max(0,px('min-'+axis))+margin+padding+border,margin,edge:margin+padding+border,leadingPadding:px('padding-'+start)};
+	}
 	private crossSize():number{
-		const style=getComputedStyle(this.slider);
-		const size=(property:string)=>parseFloat(style.getPropertyValue(property))||0;
-		const sides=this.vertical?['left','right']:['top','bottom'];
-		return Math.ceil(size(this.vertical?'min-width':'min-height')+sides.reduce((n,side)=>n+size('border-'+side+'-width')+size('margin-'+side)+size('padding-'+side),0));
+		const axis=this.vertical?'width':'height';
+		let minimum=this.metrics(this.slider,axis).minimum;
+		for(let node=this.slider.parentElement;node&&node!==this.outer;node=node.parentElement){
+			const m=this.metrics(node,axis);
+			minimum=Math.max(m.minimum,minimum+m.edge);
+		}
+		return Math.ceil(minimum);
 	}
 	sync(enabled:boolean):void{
 		const viewport=this.viewport;
@@ -101,23 +116,38 @@ export class OverlayScrollbar {
 		this.outer.style.display=this.active?'':'none';
 		if(!this.active){clearTimeout(this.fade);this.outer.style.opacity='0';this.last=-1;return;}
 		const cross=Math.max(1,this.crossSize());
-		const style=getComputedStyle(this.slider);
 		const axis=this.vertical?'height':'width';
-		const start=parseFloat(style.getPropertyValue(this.vertical?'margin-top':'margin-left'))||0;
-		const end=parseFloat(style.getPropertyValue(this.vertical?'margin-bottom':'margin-right'))||0;
-		const length=Math.max(0,page-start-end);
-		const min=parseFloat(style.getPropertyValue('min-'+axis))||0;
-		const thumb=Math.min(length,Math.max(min,Math.round(length*page/total)));
-		this.travel=Math.max(0,length-thumb);
-		const value=this.value();
-		const pos=Math.round(this.travel*value/this.range);
+		const perpendicular=this.vertical?'width':'height';
 		const px=(n:number)=>n+'px';
 		Object.assign(this.outer.style,this.vertical?{
 			left:px(viewport.scrollLeft+viewport.clientWidth-cross),top:px(viewport.scrollTop),width:px(cross),height:px(page),
 		}:{
 			left:px(viewport.scrollLeft),top:px(viewport.scrollTop+viewport.clientHeight-cross),width:px(page),height:px(cross),
 		});
-		Object.assign(this.slider.style,this.vertical?{left:'0',top:px(pos),width:'100%',height:px(thumb)}:{left:px(pos),top:'0',width:px(thumb),height:'100%'});
+		const trough=this.slider.parentElement!;
+		let length=page,availableCross=cross;
+		for(const node of [this.bar,trough.parentElement!,trough]){
+			const main=this.metrics(node,axis),other=this.metrics(node,perpendicular);
+			node.style[axis]=px(Math.max(0,length-main.margin));
+			node.style[perpendicular]=px(Math.max(0,availableCross-other.margin));
+			length=Math.max(0,length-main.edge);
+			availableCross=Math.max(0,availableCross-other.edge);
+		}
+		const main=this.metrics(this.slider,axis),other=this.metrics(this.slider,perpendicular);
+		// gtk_range_compute_slider_position truncates the page fraction and
+		// adjustment offset to integers, then clamps to the trough allocation.
+		const thumb=Math.min(length,Math.max(main.minimum,Math.floor(length*page/total)));
+		this.travel=Math.max(0,length-thumb);
+		const value=this.value();
+		const pos=Math.max(0,Math.min(this.travel,Math.trunc(this.travel*value/this.range)));
+		const along=this.metrics(trough,axis).leadingPadding+pos;
+		const across=this.metrics(trough,perpendicular).leadingPadding+Math.floor((availableCross-other.minimum)/2);
+		// Use content-box sizing, so the CSS minimum continues to refer to
+		// content; subtract all margin/border/padding from the GTK allocation.
+		this.slider.style.boxSizing='content-box';
+		this.slider.style[axis]=px(Math.max(0,thumb-main.edge));
+		this.slider.style[perpendicular]=px(Math.max(0,other.minimum-other.edge));
+		Object.assign(this.slider.style,this.vertical?{left:px(across),top:px(along)}:{left:px(along),top:px(across)});
 		if(value!==this.last){if(this.last!==-1)this.reveal();this.last=value;}
 	}
 	dispose():void{clearTimeout(this.fade);this.abort.abort();this.outer.remove();}

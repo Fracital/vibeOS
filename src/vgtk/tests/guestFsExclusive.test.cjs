@@ -23,8 +23,16 @@ test('exclusive operations use one guest RPC each, forward bytes and errno',asyn
 	await assert.rejects(fs.createExclusive('/tmp/a'),e=>e===exists);
 	assert.deepEqual(calls,[
 		['create','/tmp/a',{exclusive:true,bytes,mode:0o600}],
-		['copy','/tmp/a',{destination:'/tmp/b',overwrite:false,mode:0o640}],
+		['copy','/tmp/a',{destination:'/tmp/b',overwrite:false,mode:0o640,noFollowSource:undefined}],
 		['create','/tmp/a',{exclusive:true,bytes:undefined,mode:undefined}],
 	]);
+	fs.dispose();
+});
+
+test('canonical copyNoReplace forwards explicit no-follow source in one RPC',async()=>{
+	const calls=[];
+	const fs=new GuestFileSystem(async(...args)=>{calls.push(args);return 0});
+	await fs.copyNoReplace('/tmp/source','/tmp/destination',0o600,true);
+	assert.deepEqual(calls,[['copy','/tmp/source',{destination:'/tmp/destination',overwrite:false,mode:0o600,noFollowSource:true}]]);
 	fs.dispose();
 });

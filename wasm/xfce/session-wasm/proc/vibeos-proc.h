@@ -30,6 +30,7 @@
 #define VIBEOS_PROC_H
 
 #include <setjmp.h>
+#include <stddef.h>
 #include <sys/types.h>
 
 #ifdef __cplusplus
@@ -74,6 +75,11 @@ enum {
 	VIBEOS_K_SIGDISP = 16,	/* a = signal, b = 0 default, 1 ignore, 2 catch */
 	VIBEOS_K_OPENTTY = 17,	/* c = open flags: this process's controlling terminal */
 	VIBEOS_K_FS = 18,	/* a = file system operation, payload = its arguments (vibeos-kfd.js) */
+	VIBEOS_K_SETPRIORITY = 22, /* a=which,b=who,c=nice */
+	VIBEOS_K_GETPRIORITY = 23, /* reply nice+20 */
+	VIBEOS_K_WAITED = 24, /* a=child PID consumed by wait4 */
+	VIBEOS_K_PROC_AVAILABLE = 21, /* path NUL field NUL, reply 0 or 1 */
+	VIBEOS_K_PICK_WINDOW = 20, /* positive PID, zero cancel, negative WASI errno */
 	VIBEOS_K_UNAME = 19,	/* reply payload: the fields of struct utsname, each ending in NUL */
 };
 
@@ -84,6 +90,15 @@ enum {
  * the request completed first. Returns the reply value (>= 0) or -errno. */
 int vibeos_k_call (int op, pid_t as, int a, int b, int c, const void *in, int in_len,
                    void *out, int out_cap, int *out_len, int interruptible);
+
+/* The desktop consumes the next picking click; this worker may block. */
+static inline int vibeos_pick_window (void)
+{
+	return vibeos_k_call (VIBEOS_K_PICK_WINDOW, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 1);
+}
+
+/* Returns 1 if measured, 0 if unavailable, or a negative WASI errno. */
+int vibeos_proc_available(const char *path, const char *field);
 
 /* Sends a request that has no reply (ordered with every other request). */
 void vibeos_k_post (int op, pid_t as, int a, int b, int c);

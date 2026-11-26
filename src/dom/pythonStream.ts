@@ -12,6 +12,7 @@
 import type { ProcessManager } from '@nightnetwork/dusk';
 import type { IpcFunc, IpcReply, IpcTable } from './guestVfs';
 import { assetUrl } from './types';
+import { registerProcessSignal } from './processSignalDisposition';
 
 interface Result {
 	stdout: number[];
@@ -20,6 +21,8 @@ interface Result {
 }
 interface Run {
 	pid: number;
+	releaseSignal?: () => void;
+	tty?: IpcTable;
 	stdout: Uint8Array[];
 	stderr: Uint8Array[];
 	killed: boolean;
@@ -28,9 +31,10 @@ interface Run {
 }
 type ToWorker =
 	| { type: 'init'; loader: string; interrupt?: Int32Array }
-	| { type: 'run'; id: number; code: string; argv: string[]; stdin: string; scriptPath?: string }
+	| { type: 'run'; id: number; code: string; argv: string[]; stdin: string; scriptPath?: string; tty?: boolean[] }
 	| { type: 'call'; id: number; op: 'version' | 'writeFile' | 'readFile'; path?: string; data?: unknown };
 type FromWorker =
+	| { type: 'tty'; id:number; fd:number; op:'read'|'write'|'ioctl'; request?:number; size:number; shared:SharedArrayBuffer }
 	| { type: 'ready' }
 	| { type: 'failed'; error: string }
 	| { type: 'out'; id: number; fd: 1 | 2; bytes: Uint8Array }
@@ -51,8 +55,9 @@ const workerMain = (): void => {
 			writeFile(path: string, data: unknown): void;
 			readFile(path: string, options: { encoding: 'utf8' }): string | Uint8Array;
 		};
-		setStdout(options: { write(buffer: Uint8Array): number }): void;
-		setStderr(options: { write(buffer: Uint8Array): number }): void;
+		setStdin(options: { read(buffer: Uint8Array): number; isatty?:boolean }): void;
+		setStdout(options: { write(buffer: Uint8Array): number; isatty?:boolean }): void;
+		setStderr(options: { write(buffer: Uint8Array): number; isatty?:boolean }): void;
 		setInterruptBuffer(buffer: Int32Array): void;
 		pyimport(name: string): { last_exc?: { code: unknown } & PyProxy; stdout: { flush(): void }; stderr: { flush(): void } };
 		runPython(code: string): unknown;
@@ -96,19 +101,39 @@ const workerMain = (): void => {
 		(code as PyProxy).destroy?.();
 		return [1, text + '\n'];
 	};
+	// Pyodide's libc performs synchronous read/write. Only the interpreter
+	// worker waits; its owning page forwards requests to the real kernel fd.
+	const ttyCall=(fd:number,op:'read'|'write'|'ioctl',buffer:Uint8Array,request?:number):number=>{
+		const size=Math.min(buffer.length,65536);
+		if(op==='read'&&size===0)return 0;
+		const shared=new SharedArrayBuffer(8+size);
+		const header=new Int32Array(shared,0,2),data=new Uint8Array(shared,8);
+		if(op!=='read')data.set(buffer.subarray(0,size));
+		scope.postMessage({type:'tty',id:current,fd,op,request,size,shared});
+		while(Atomics.load(header,0)===0)Atomics.wait(header,0,0);
+		const n=Atomics.load(header,1);
+		if(n<0)throw Error('tty errno '+(-n));
+		if(op!=='write')buffer.set(data.subarray(0,n));
+		return n;
+	};
 	const run = async (python: Py, m: Extract<ToWorker, { type: 'run' }>): Promise<void> => {
 		current = m.id;
-		if (interrupt) Atomics.store(interrupt, 0, 0);
 		let exitCode = 0;
 		let stderr = '';
 		try {
-			// the same setup as Dusk's python.exec
+			const tty=m.tty;
+			python.setStdin({read:tty?.[0]?buffer=>ttyCall(0,'read',buffer):()=>0,isatty:!!tty?.[0]});
+			python.setStdout(tty?.[1]?{write:buffer=>ttyCall(1,'write',buffer),isatty:true}:out(1));
+			python.setStderr(tty?.[2]?{write:buffer=>ttyCall(2,'write',buffer),isatty:true}:out(2));
+			// Use the interpreter's real descriptor stream for a tty; retain
+			// the old StringIO only for captured, noninteractive input.
 			python.runPython(
-				`\nimport sys, io\nsys.argv = ${JSON.stringify(m.argv)}\nsys.stdin = io.StringIO(${JSON.stringify(m.stdin)})\n${m.scriptPath ? `__file__ = ${JSON.stringify(m.scriptPath)}` : ''}\n`
+				`\nimport sys, io\nsys.argv = ${JSON.stringify(m.argv)}\nsys.stdin = ${m.tty?.[0]?'sys.__stdin__':'io.StringIO('+JSON.stringify(m.stdin)+')'}\n${m.scriptPath ? `__file__ = ${JSON.stringify(m.scriptPath)}` : ''}\n`
 			);
 			await python.runPythonAsync(m.code);
 		} catch (error) {
 			if ((error as { type?: unknown }).type === 'SystemExit') [exitCode, stderr] = exitStatus(python);
+			else if ((error as {type?:unknown}).type === 'KeyboardInterrupt') (exitCode=130), (stderr=message(error)+'\n');
 			else (exitCode = 1), (stderr = message(error) + '\n');
 		}
 		try {
@@ -125,7 +150,7 @@ const workerMain = (): void => {
 	const call = (python: Py, m: Extract<ToWorker, { type: 'call' }>): void => {
 		try {
 			let value: unknown;
-			if (m.op === 'version') value = { version: python.version };
+			if (m.op === 'version') value = { version: String(python.runPython("__import__('platform').python_version()")) };
 			else if (m.op === 'writeFile') {
 				const path = String(m.path);
 				const parent = path.substring(0, path.lastIndexOf('/'));
@@ -188,9 +213,13 @@ const concat = (parts: Uint8Array[]): Uint8Array => {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const cancellations=new WeakMap<ProcessManager,(pid:number)=>void>();
+export const cancelPythonProcess=(manager:ProcessManager,pid:number):void=>cancellations.get(manager)?.(pid);
+
 export const installPythonStreaming = (manager: ProcessManager): void => {
 	const runs = new Map<number, Run>();
 	const calls = new Map<number, (reply: IpcReply) => void>();
+	const executing=new Set<Run>();
 	let nextId = 0;
 	let active: { id: number; run: Run } | undefined;
 	// The worker runs one thing at a time and its stdout goes to the run that is
@@ -218,6 +247,27 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 			let ready = false;
 			w.onmessage = (event: MessageEvent<FromWorker>) => {
 				const m = event.data;
+				if(m.type==='tty'){
+					const header=new Int32Array(m.shared,0,2),data=new Uint8Array(m.shared,8);
+					const finish=(n:number)=>{Atomics.store(header,1,n);Atomics.store(header,0,1);Atomics.notify(header,0);};
+					const run=active?.id===m.id?active.run:undefined;
+					const table=run?.tty;
+					if(!table||run?.killed||m.size!==data.length||m.size>65536||m.fd<0||m.fd>2){finish(-8);return;}
+					if(m.op==='read'&&m.size===0){finish(0);return;}
+					const call=m.op==='read'?table['vibe.pty.read']:m.op==='write'?table['vibe.pty.write']:table['vibe.pty.ioctl'];
+					if(!call){finish(-52);return;}
+					const args=m.op==='read'?{wait:true,max:m.size}:m.op==='write'?{fd:m.fd,data:Array.from(data)}:{fd:m.fd,request:m.request,bytes:Array.from(data)};
+					try {
+						call(args,reply=>{
+							if(reply.error){finish(-29);return;}
+							if(m.op==='write'){const n=Number(reply.value);finish(Number.isInteger(n)&&n>=0&&n<=m.size?n:-29);return;}
+							const bytes=reply.value==null?[]:reply.value;
+							if(!Array.isArray(bytes)||bytes.length>data.length){finish(-29);return;}
+							data.set(bytes);finish(bytes.length);
+						});
+					}catch{finish(-29);}
+					return;
+				}
 				if (m.type === 'ready') return URL.revokeObjectURL(url), (ready = true), resolve(w);
 				if (m.type === 'failed') return URL.revokeObjectURL(url), w.terminate(), reject(Error(m.error));
 				if (m.type === 'reply') {
@@ -247,6 +297,8 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 		}));
 	const settle = (run: Run, exitCode: number): void => {
 		if (run.result) return;
+		executing.delete(run);
+		run.releaseSignal?.();
 		run.result = {
 			stdout: Array.from(concat(run.stdout.splice(0))),
 			stderr: Array.from(concat(run.stderr.splice(0))),
@@ -259,11 +311,24 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 	const execute = (run: Run, message: Record<string, unknown>): Promise<void> =>
 		new Promise<void>((done) => {
 			run.finish = done;
+			executing.add(run);
 			start().then(
-				(w) => {
+				async (w) => {
 					if (run.killed) return settle(run, 130);
+					let tty:boolean[]|undefined;
+					if(run.tty){
+						if(typeof SharedArrayBuffer!=='function'||!globalThis.crossOriginIsolated){
+							run.stderr.push(encoder.encode('python3: tty requires shared memory\n'));return settle(run,1);
+						}
+						tty=await Promise.all([0,1,2].map(fd=>new Promise<boolean>(resolve=>run.tty!['tty.isatty']({fd},r=>resolve(r.value===true)))));
+					}
+					if(run.killed)return settle(run,130);
 					const id = ++nextId;
 					active = { id, run };
+					if(interrupt){
+						Atomics.store(interrupt,0,0);
+						run.releaseSignal=registerProcessSignal(manager,run.pid,2,()=>{Atomics.store(interrupt,0,2);});
+					}
 					const scriptPath = message['scriptPath'];
 					w.postMessage({
 						type: 'run',
@@ -271,6 +336,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 						code: String(message['code'] ?? ''),
 						argv: (message['argv'] as string[] | undefined) ?? ['python3'],
 						stdin: String(message['stdin'] ?? ''),
+						...(tty?{tty}:{}),
 						...(typeof scriptPath === 'string' ? { scriptPath } : {}),
 					} satisfies ToWorker);
 				},
@@ -278,7 +344,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 					run.stderr.push(encoder.encode('python3: ' + (error instanceof Error ? error.message : String(error)) + '\n'));
 					settle(run, 1);
 				}
-			);
+			).catch(error=>{run.stderr.push(encoder.encode(String(error)+'\n'));settle(run,1);});
 		});
 	const kill = (run: Run): void => {
 		if (run.killed || run.result) return;
@@ -298,6 +364,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 			settle(run, 130);
 		}, KILL_GRACE_MS);
 	};
+	cancellations.set(manager,pid=>{for(const run of executing)if(run.pid===pid)kill(run);for(const run of runs.values())if(run.pid===pid)kill(run);});
 	const callWorker = (op: 'version' | 'writeFile' | 'readFile', message: Record<string, unknown>, send: (reply: IpcReply) => void): void => {
 		void inTurn(async () => {
 			let w: Worker;
@@ -324,7 +391,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 	};
 	const addPythonCalls = (pid: number, table: IpcTable): void => {
 		table['python.exec'] = (message, send) => {
-			const run: Run = { pid, stdout: [], stderr: [], killed: false };
+			const run: Run = { pid, ...(table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
 			void inTurn(() => execute(run, message)).then(() => {
 				const result = run.result!;
 				send({ value: { stdout: decoder.decode(new Uint8Array(result.stdout)), stderr: decoder.decode(new Uint8Array(result.stderr)), exitCode: result.exitCode } });
@@ -333,7 +400,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 		for (const op of ['version', 'writeFile', 'readFile'] as const) table['python.' + op] = ((message, send) => callWorker(op, message, send)) satisfies IpcFunc;
 		table['vibe.py.start'] = (message, send) => {
 			const token = ++nextId;
-			const run: Run = { pid, stdout: [], stderr: [], killed: false };
+			const run: Run = { pid, ...(table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
 			runs.set(token, run);
 			void inTurn(() => execute(run, message));
 			send({ value: token });

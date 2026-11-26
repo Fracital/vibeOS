@@ -1,3 +1,4 @@
+import {bidiTab} from '../../../tooling/bidi-tab.mjs';
 // Chromium smoke for the vibeOS session runtime (docs/VIBEOS_SESSION.md).
 // Serves .parity/vibeos-session-wasm/www with cross-origin isolation (COOP
 // same-origin, COEP credentialless), launches its own headless Playwright
@@ -30,9 +31,10 @@ import WebSocket from 'ws';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '../../..');
+const firefox = process.env.VIBEOS_BROWSER === 'firefox';
 const out = join(repo, '.parity/vibeos-session-wasm');
 const www = join(out, 'www');
-const shots = join(out, 'screenshots');
+const shots = join(out, firefox ? 'screenshots-firefox' : 'screenshots');
 const chrome = process.env.VIBEOS_CHROME ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
 const cdpPort = Number(process.env.VIBEOS_SESSION_CDP_PORT ?? 9440);
 const width = 1400;
@@ -222,6 +224,17 @@ const procNamed = (list, name) => list.filter(p => p.name === name);
 async function launch() {
 	const server = await serve();
 	const url = `http://127.0.0.1:${server.address().port}/`;
+	if(firefox){
+		try {
+			const errors=[], workers=new Map();
+			const tab=await bidiTab({port:cdpPort,width,height,errors,shots,workers});
+			const cdp=Object.create(CDP.prototype);
+			cdp.errors=errors; cdp.workers=workers;
+			cdp.send=tab.send; cdp.eval=tab.eval; cdp.key=tab.key; cdp.shot=tab.shot;
+			cdp.collectWorkers=tab.collectWorkers;
+			return {cdp,url,close:async()=>{try{await tab.stop()}finally{server.close()}}};
+		} catch(error){server.close(); throw error;}
+	}
 	const profile = `/tmp/vbsess-${process.pid}`;
 	const browser = spawn(chrome, [
 		'--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${profile}`,
@@ -302,9 +315,10 @@ async function focusWindow(cdp, re, label) {
 		await cdp.click(win.x + Math.floor(win.width / 2), win.y + Math.floor(win.height / 2));
 		const now = await cdp.toplevels();
 		const w = now.find(t => t.id === win.id);
-		if(w && w.focused)return w;
+		if(w && w.focused && (!firefox || await cdp.eval('document.hasFocus()')))return w;
 		await pause(500);
 	}
+	if(firefox)assert.equal(await cdp.eval('document.hasFocus()'),true,'real content focus before terminal keys');
 	return cdp.until(list => list.find(t => t.id === win.id && t.focused), `focus on ${label}`, T(10000));
 }
 
@@ -565,6 +579,7 @@ async function scenario(cdp, url) {
 	step('9. no uncaught errors');
 	const log = `${firstLog}\n${await cdp.log()}`;
 	const fails = log.split('\n').filter(l => /FAIL|uncaught|Uncaught/.test(l));
+	if(firefox)await cdp.collectWorkers();
 	assert.deepEqual(cdp.errors, [], `uncaught exceptions: ${cdp.errors.join('\n')}`);
 	assert.deepEqual(fails, [], `FAIL lines in the log:\n${fails.join('\n')}`);
 	pass(`no uncaught exception (page and workers) and no FAIL line in ${log.split('\n').length} log lines of both page loads`);

@@ -23,6 +23,7 @@
 // first), so dsh, the HTML terminal and the file manager read what Mousepad
 // wrote the moment it wrote it. A write from the vibeOS side to a path a
 // native process holds open makes the next native read load it again.
+import { blockInfo, blockRangeIoctl, openBlock, onBlockChange, type BlockLease } from './nativeBlock';
 import type { FSBackend } from '@nightnetwork/dusk';
 import type { VibeKernel } from './kernel';
 import { DESKTOP_USER } from './guestVfs';
@@ -51,6 +52,9 @@ const OP = {
 	HSTAT: 16,
 	HSETATTR: 17,
 	ADOPT: 18,
+	IOCTL: 20,
+	FSYNC: 21,
+	FALLOCATE: 22,
 } as const;
 
 // WASI errno values, as the processes' libc (Emscripten's musl) numbers them
@@ -73,11 +77,15 @@ const errnos: Readonly<Record<string, number>> = {
 	ENOSYS: 52,
 	ENOTDIR: 54,
 	ENOTEMPTY: 55,
+	ENOTTY: 59,
+	ENOTSUP: 58,
+	EOPNOTSUPP: 58,
 	EPERM: 63,
 	EROFS: 69,
 	EXDEV: 75,
 };
 const O_ACCMODE = 3;
+const O_TRUNC = 0o1000;
 const O_RDONLY = 0;
 const O_WRONLY = 1;
 const O_APPEND = 0o2000;
@@ -103,6 +111,8 @@ export interface NativeFsAttr {
 	mtime: number;
 	ctime: number;
 	target?: string;
+	rdev?: number;
+	v?: number;
 	g?: number;
 	// the inode's slot counter, and (lookups, new entries) the directory's
 	gn?: number;
@@ -121,6 +131,7 @@ export interface NativeFsServer {
 	request(pid: number, op: number, a: number, b: number, payload: Uint8Array | null): Promise<NativeFsReply>;
 	hold(h: number, pid: number): boolean;
 	releaseAll(pid: number): void;
+	drain?(): Promise<void>;
 	// the session page's own access (window.vibeosSession.fs)
 	page(op: string, path: string, data?: unknown): Promise<unknown>;
 	flush(): Promise<void>;
@@ -150,6 +161,8 @@ interface Handle {
 	flags: number;
 	pos: number;
 	holders: Set<number>;
+	block?: BlockLease;
+	blockAttr?: NativeFsAttr;
 }
 
 class Errno extends Error {
@@ -177,7 +190,7 @@ const codeOf = (error: unknown): string | null => {
 	return match ? match[1] : null;
 };
 
-export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void): NativeFsServer => {
+export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, deviceOnly=false): NativeFsServer => {
 	const layout = kernel.fs as Required<FSBackend> & Record<string, unknown>;
 	const vfs = kernel.vfs;
 	// the layout as guestVfs left it; the wrappers below sit in front of it
@@ -206,7 +219,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 	// inode numbers: one per path while the path exists
 	const inos = new Map<string, number>();
 	const paths = new Map<number, string>();
-	let nextIno = 16;
+	let nextIno = deviceOnly ? 0x30000000 : 16;
 	const inoOf = (path: string): number => {
 		let ino = inos.get(path);
 		if (ino === undefined) {
@@ -253,8 +266,10 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			if (dir === '/') return;
 		}
 	};
-	const homeIno = inoOf(NATIVE_HOME);
-	const tmpIno = inoOf(NATIVE_TMP);
+	const homeIno = deviceOnly ? 0 : inoOf(NATIVE_HOME);
+	const tmpIno = deviceOnly ? 0 : inoOf(NATIVE_TMP);
+	const devIno=inoOf('/dev');
+	onBlockChange(()=>{dropInos('/dev');inos.set('/dev',devIno);paths.set(devIno,'/dev');bump();});
 	const mountOf = (path: string): string | null =>
 		under(path, NATIVE_HOME) ? NATIVE_HOME : under(path, NATIVE_TMP) ? NATIVE_TMP : null;
 
@@ -262,13 +277,13 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 	const files = new Map<string, OpenFile>();
 	const orphans = new Map<number, OpenFile>();
 	const handles = new Map<number, Handle>();
-	let nextHandle = 1;
+	let nextHandle = deviceOnly ? 0x30000000 : 1;
 	// paths this server is writing: their change events are its own
 	const writing = new Map<string, number>();
 
 	const pathOf = (ino: number): string => {
 		const path = paths.get(ino);
-		if (path === undefined) fail('ENOENT');
+		if (path === undefined || (deviceOnly && !under(path, '/dev'))) fail('ENOENT');
 		return path!;
 	};
 	const lstat = (path: string): Promise<GuestStat> => raw.lstat(path, DESKTOP_USER) as Promise<GuestStat>;
@@ -282,6 +297,8 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			nlink: st.nlink,
 			uid: st.uid,
 			gid: st.gid,
+			rdev:st.rdev,
+			v:under(path,'/dev')?1:undefined,
 			size: (st.mode & S_IFMT) === S_IFDIR ? 4096 : st.size,
 			atime: st.atimeMs,
 			mtime: st.mtimeMs,
@@ -489,11 +506,12 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 
 	// ---- handles ----
 
-	const closeHandle = (h: number, pid: number): void => {
+	const closeHandle = async (h: number, pid: number): Promise<void> => {
 		const handle = handles.get(h);
 		if (!handle || !handle.holders.delete(pid) || handle.holders.size > 0) return;
 		handles.delete(h);
 		if (handle.file) release(handle.file);
+		if(handle.block)await handle.block.release();
 	};
 	const handleOf = (h: number, pid: number): Handle => {
 		const handle = handles.get(h);
@@ -586,6 +604,10 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		data: Uint8Array | null
 	): Promise<NativeFsReply> => {
 		const num = (key: string): number => Number(args[key]);
+		if ([OP.MKNOD,OP.SYMLINK,OP.UNLINK,OP.RMDIR,OP.RENAME].includes(op as never)) {
+			for(const key of ['dir','odir','ndir'])if(args[key]!=null&&under(pathOf(num(key)),'/dev'))fail('EACCES');
+		}
+		if(op===OP.SETATTR&&under(pathOf(num('ino')),'/dev'))fail('EACCES');
 		switch (op) {
 			case OP.LOOKUP: {
 				const dir = pathOf(num('dir'));
@@ -733,6 +755,13 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				}
 				const path = pathOf(num('ino'));
 				const st = await lstat(path);
+				if((st.mode&S_IFMT)===0o060000){
+					if(flags&O_TRUNC)fail('EINVAL');
+					const attr=await attrAt(path);
+					const block=openBlock(path,flags,pid);
+					handles.set(h,{h,file:null,dir:null,flags,pos:0,holders:new Set([pid]),block,blockAttr:attr});
+					return {value:h};
+				}
 				if ((st.mode & S_IFMT) === S_IFDIR) {
 					if ((flags & O_ACCMODE) !== O_RDONLY) fail('EISDIR');
 					handles.set(h, { h, file: null, dir: path, flags, pos: 0, holders: new Set([pid]) });
@@ -773,11 +802,19 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				return { value: h };
 			}
 			case OP.CLOSE:
-				closeHandle(a, pid);
+				await closeHandle(a, pid);
 				return { value: 0 };
 			case OP.READ: {
 				const handle = handleOf(a, pid);
 				if ((handle.flags & O_ACCMODE) === O_WRONLY) fail('EBADF');
+				if(handle.block){
+					const implicit=args['pos']==null||num('pos')<0;
+					const start=implicit?handle.pos:num('pos');
+					if(!Number.isSafeInteger(start)||start<0)fail('EINVAL');
+					const bytes=start>=handle.block.device.info.size?new Uint8Array(0):await handle.block.device.read(start,Math.min(Math.max(0,b),handle.block.device.info.size-start));
+					if(implicit)handle.pos=start+bytes.length;
+					return pos64(bytes.length,start,bytes);
+				}
 				const file = await readyFile(handle);
 				const implicit = args['pos'] == null || num('pos') < 0;
 				const start = implicit ? handle.pos : num('pos');
@@ -789,6 +826,15 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			case OP.WRITE: {
 				const handle = handleOf(a, pid);
 				if ((handle.flags & O_ACCMODE) === O_RDONLY) fail('EBADF');
+				if(handle.block){
+					const implicit=args['pos']==null||num('pos')<0;
+					const start=implicit?handle.pos:num('pos'), bytes=data??new Uint8Array(0);
+					if(!Number.isSafeInteger(start)||start<0)fail('EINVAL');
+					if(start+bytes.length>handle.block.device.info.size)fail('ENOSPC');
+					await handle.block.device.write(start,bytes);
+					if(implicit)handle.pos=start+bytes.length;
+					return pos64(bytes.length,start);
+				}
 				const file = await readyFile(handle);
 				const bytes = data ?? new Uint8Array(0);
 				const implicit = args['pos'] == null || num('pos') < 0;
@@ -809,7 +855,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				const whence = num('whence');
 				let base = 0;
 				if (whence === 1) base = handle.pos;
-				else if (whence === 2) base = handle.file ? (await readyFile(handle)).size : 0;
+				else if (whence === 2) base = handle.block ? handle.block.device.info.size : handle.file ? (await readyFile(handle)).size : 0;
 				else if (whence !== 0) fail('EINVAL');
 				const pos = base + num('offset');
 				if (!(pos >= 0)) fail('EINVAL');
@@ -818,6 +864,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			}
 			case OP.HSTAT: {
 				const handle = handleOf(a, pid);
+				if(handle.block)return json(handle.blockAttr);
 				if (handle.dir) return json(await attrAt(handle.dir));
 				const file = await readyFile(handle);
 				if (file.unlinked) return json(orphanAttr(file));
@@ -825,6 +872,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			}
 			case OP.HSETATTR: {
 				const handle = handleOf(a, pid);
+				if(handle.block)fail('EINVAL');
 				if (args['size'] != null && (handle.flags & O_ACCMODE) === O_RDONLY) fail('EINVAL');
 				if (handle.dir) {
 					await setAttrs(handle.dir, null, args as Record<string, number | null>);
@@ -835,8 +883,43 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 				if (file.unlinked) return json(orphanAttr(file));
 				return json(await attrOf(file.path, await lstat(file.path), file));
 			}
+			case OP.IOCTL: {
+				const h=handleOf(a,pid);
+				if(!h.block)fail('ENOTTY');
+				return {value:0,bytes:await blockRangeIoctl(h.block!.device,b>>>0,h.flags,data)};
+			}
+			case OP.FALLOCATE: {
+				const h=handleOf(a,pid);
+				if(h.block || h.dir || num('mode') !== 0)fail('EOPNOTSUPP');
+				if((h.flags&O_ACCMODE)===O_RDONLY)fail('EBADF');
+				const offset=num('offset'),length=num('length'),end=offset+length;
+				if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||!Number.isSafeInteger(end)||offset<0||length<=0)fail('EINVAL');
+				const file=await readyFile(h);
+				await flushFile(file);
+				if(end>file.size){
+					const size=file.size,mtime=file.mtime;
+					try{
+						truncate(file,end);
+						file.data.fill(0,size,end);
+						await flushFile(file);
+					}catch(error){
+						file.size=size;file.mtime=mtime;file.dirty=false;
+						if(file.timer){clearTimeout(file.timer);file.timer=0;}
+						touch(file.ino);
+						throw error;
+					}
+				}
+				return {value:0};
+			}
+			case OP.FSYNC: {
+				const h=handleOf(a,pid);
+				if(h.block)await h.block.device.flush();
+				else if(h.file)await flushFile(h.file);
+				return {value:0};
+			}
 			case OP.ADOPT: {
 				const handle = handleOf(a, pid);
+				if(handle.block)return json({attr:handle.blockAttr,path:handle.block.device.info.path,flags:handle.flags,pos:handle.pos,root:'/dev'});
 				const path = handle.dir ?? handle.file!.path;
 				const attr = handle.file?.unlinked ? orphanAttr(handle.file) : handle.file ? await attrOf(path, await lstat(path), handle.file) : await attrAt(path);
 				return json({ attr, path, flags: handle.flags, pos: handle.pos, root: mountOf(path) ?? NATIVE_HOME });
@@ -861,7 +944,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 	let changing = 0;
 	let reading = 0;
 	let readsDone: (() => void) | null = null;
-	const CHANGES = new Set<number>([OP.SETATTR, OP.MKNOD, OP.SYMLINK, OP.UNLINK, OP.RMDIR, OP.RENAME, OP.WRITE, OP.HSETATTR, OP.CLOSE]);
+	const CHANGES = new Set<number>([OP.SETATTR, OP.MKNOD, OP.SYMLINK, OP.UNLINK, OP.RMDIR, OP.RENAME, OP.WRITE, OP.HSETATTR, OP.CLOSE, OP.FSYNC, OP.FALLOCATE, OP.IOCTL]);
 	const inMemory = (h: number, pid: number): boolean => {
 		const handle = handles.get(h);
 		if (!handle || !handle.holders.has(pid)) return false;
@@ -937,6 +1020,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		if (typeof method !== 'function') return;
 		layout[name] = flushing((method as (...values: unknown[]) => Promise<unknown>).bind(layout), ...indexes);
 	};
+	if(!deviceOnly){
 	wrap('readFile', 0);
 	wrap('readFileBytes', 0);
 	wrap('writeFile', 0);
@@ -971,6 +1055,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		if (file && file.loaded && !file.dirty) file.stale = true;
 	});
 
+	}
 	const flush = async (): Promise<void> => {
 		await queue.catch(() => undefined);
 		for (const file of [...files.values()]) await flushFile(file).catch(() => undefined);
@@ -1011,14 +1096,30 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			case 'create':
 			case 'copy': {
 				try {
-					const options = (data ?? {}) as { exclusive?: boolean; overwrite?: boolean; destination?: string; mode?: number; bytes?: Uint8Array };
+					const options = (data ?? {}) as { exclusive?: boolean; overwrite?: boolean; destination?: string; mode?: number; bytes?: Uint8Array; noFollowSource?: boolean };
 					if (op === 'create' && options.exclusive !== true || op === 'copy' && options.overwrite !== false) fail('EINVAL');
 					const dest = op === 'copy' ? options.destination : path;
 					if (typeof dest !== 'string' || !dest.startsWith('/') || dest.includes('\0') || !path.startsWith('/') || path.includes('\0')) throw new Errno('EINVAL');
-					const source = op === 'copy' ? await layout.stat(path, DESKTOP_USER) : null;
-					if (source?.isDirectory) fail('EISDIR');
-					const bytes = source ? await layout.readFileBytes(path, DESKTOP_USER) : options.bytes ?? new Uint8Array();
-					if (!(bytes instanceof Uint8Array)) fail('EINVAL');
+					let source:GuestStat|null=null;
+					let bytes=options.bytes??new Uint8Array();
+					if(op==='copy'){
+						const opened=await layout.openHandle(path,options.noFollowSource?0o400000:0,DESKTOP_USER);
+						try{
+							source=await layout.fstatHandle(opened.handle,DESKTOP_USER) as GuestStat;
+							if((source.mode&S_IFMT)!==S_IFREG)fail((source.mode&S_IFMT)===S_IFDIR?'EISDIR':'EINVAL');
+							const chunks:Uint8Array[]=[];
+							let size=0;
+							for(;;){
+								const r=await layout.readHandle(opened.handle,65536,size,DESKTOP_USER);
+								if(!r.bytesRead)break;
+								chunks.push(r.bytes.subarray(0,r.bytesRead));size+=r.bytesRead;
+								if(size>fileMax)fail('EFBIG');
+							}
+							bytes=new Uint8Array(size);
+							let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.length;}
+						}finally{await layout.closeHandle(opened.handle,DESKTOP_USER);}
+					}
+					if (!(ArrayBuffer.isView(bytes) && Object.prototype.toString.call(bytes)==='[object Uint8Array]')) fail('EINVAL');
 					const mode = options.mode ?? (source && 'mode' in source ? Number(source.mode) & 0o777 : 0o644);
 					if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777) fail('EINVAL');
 					return await createExclusive(dest, bytes, mode);
@@ -1041,23 +1142,67 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 			}
 			case 'list':
 				return (await layout.readdir(path, DESKTOP_USER)).sort();
+			case 'statfs':
+				return vfs.statfs(path,DESKTOP_USER);
+			case 'lstat':
 			case 'stat': {
+				const follow=op==='stat'&&(data as {follow?:boolean}|undefined)?.follow===true;
+				if(follow)path=await vfs.realpath(path,DESKTOP_USER);
 				const st = (await layout.lstat(path, DESKTOP_USER)) as GuestStat;
 				const type = st.mode & S_IFMT;
-				return { ...(await attrOf(path, st)), g: undefined, gn: undefined, type: type === S_IFDIR ? 'dir' : type === S_IFLNK ? 'link' : 'file' };
+				const attr=await attrOf(path,st);
+				const filesystemId=mountOf(path)===NATIVE_HOME?'opfs':mountOf(path)===NATIVE_TMP?'tmpfs':under(path,'/dev')?'dev':under(path,'/proc')?'proc':under(path,'/sys')?'sys':'rootfs';
+				return { ...attr, inode:attr.ino, filesystemId, g: undefined, gn: undefined, type: type === S_IFDIR ? 'dir' : type === S_IFLNK ? 'link' : 'file' };
 			}
 			case 'exists':
 				return layout.exists(path, DESKTOP_USER);
-			case 'mkdir':
-				await layout.mkdir(path, { recursive: true }, DESKTOP_USER);
-				return inoOf(path);
+			case 'mkdir': {
+				const options = data as {exclusive?:boolean;mode?:number}|undefined;
+				if (!options?.exclusive) {
+					await layout.mkdir(path, { recursive: true }, DESKTOP_USER);
+					return inoOf(path);
+				}
+				try {
+					const mode=options.mode??0o755;
+					if(!Number.isInteger(mode)||mode<0||mode>0o7777)fail('EINVAL');
+					await layout.mkdir(path, {recursive:false,mode} as never, DESKTOP_USER);
+					return 0;
+				} catch(error) {
+					const code=codeOf(error)??'EIO';
+					throw Object.assign(Error(code+': '+path),{code,errno:errnos[code]??errnos.EIO});
+				}
+			}
+			case 'symlink': {
+				try {
+					const options=data as {target?:string;exclusive?:boolean}|undefined;
+					if(options?.exclusive!==true||typeof options.target!=='string'||!options.target||options.target.includes('\0'))throw new Errno('EINVAL');
+					await vfs.symlink(options.target,path,DESKTOP_USER);
+					return 0;
+				} catch(error) {
+					const code=codeOf(error)??'EIO';
+					throw Object.assign(Error(code+': '+path),{code,errno:errnos[code]??errnos.EIO});
+				}
+			}
 			case 'unlink':
 			case 'rmdir':
 				await layout.rm(path, undefined, DESKTOP_USER);
 				return 0;
-			case 'rename':
-				await layout.rename(path, String(data), DESKTOP_USER);
-				return 0;
+			case 'rename': {
+				if(typeof data==='string') {
+					await layout.rename(path,data,DESKTOP_USER);
+					return 0;
+				}
+				try {
+					const options=data as {destination?:string;overwrite?:boolean}|undefined;
+					if(options?.overwrite!==false||typeof options.destination!=='string'||!options.destination.startsWith('/')||options.destination.includes('\0'))throw new Errno('EINVAL');
+					for(const file of dirtyUnder(path))await flushFile(file);
+					await vfs.renameNoReplace(path,options.destination,DESKTOP_USER);
+					return 0;
+				} catch(error) {
+					const code=codeOf(error)??'EIO';
+					throw Object.assign(Error(code+': '+path),{code,errno:errnos[code]??errnos.EIO});
+				}
+			}
 			default:
 				throw new Error('unknown fs operation ' + op);
 		}
@@ -1098,9 +1243,10 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 	return {
 		genBuffer,
 		slotBuffer,
-		mounts: () => [
+		mounts: () => deviceOnly ? [['/dev',devIno]] : [
 			[NATIVE_HOME, homeIno],
 			[NATIVE_TMP, tmpIno],
+			['/dev',devIno],
 		],
 		request,
 		hold: (h, pid) => {
@@ -1111,10 +1257,11 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void):
 		},
 		// in order behind the requests the process sent before it ended
 		releaseAll: (pid) => {
-			queue = queue.then(() => {
-				for (const handle of [...handles.values()]) if (handle.holders.has(pid)) closeHandle(handle.h, pid);
+			queue = queue.then(async () => {
+				for (const handle of [...handles.values()]) if (handle.holders.has(pid)) await closeHandle(handle.h, pid);
 			});
 		},
+		drain:async()=>{await queue;},
 		page,
 		flush,
 		applySkel,
@@ -1145,7 +1292,29 @@ export const kernelFsWanted = (): boolean => {
 export const createKernelFs = async (kernel: VibeKernel, log: (line: string) => void): Promise<NativeFsServer> => {
 	try {
 		const { createKernelNativeFs } = await import('../../wasm/vibeos-kernel/js/native-fs.mjs');
-		return await createKernelNativeFs({ layout: kernel.fs, user: DESKTOP_USER, log });
+		const c = await createKernelNativeFs({ layout: kernel.fs, user: DESKTOP_USER, log });
+		const devices=createNativeFs(kernel,log,true);
+		const own=(n:number)=>n>=0x30000000&&n<0x40000000;
+		const request: NativeFsServer['request']=(pid,op,a,b,payload)=>{
+			if(own(a))return devices.request(pid,op,a,b,payload);
+			if(payload&&payload.byteLength>=4){
+				const n=new DataView(payload.buffer,payload.byteOffset,4).getUint32(0,true);
+				if(n){
+					const args=JSON.parse(decoder.decode(payload.subarray(4,4+n))) as Record<string,number>;
+					const inodes=['ino','dir','odir','ndir'].filter(k=>Number.isInteger(args[k])).map(k=>args[k]);
+					if(inodes.some(own)){
+						if(inodes.some(i=>!own(i)))return Promise.resolve({value:-errnos.EXDEV});
+						return devices.request(pid,op,a,b,payload);
+					}
+				}
+			}
+			return c.request(pid,op,a,b,payload);
+		};
+		return {...c,mounts:()=>[...c.mounts(),...devices.mounts()],request,
+			hold:(h,pid)=>own(h)?devices.hold(h,pid):c.hold(h,pid),
+			releaseAll:pid=>{c.releaseAll(pid);devices.releaseAll(pid);},
+			drain:async()=>{await devices.drain?.();},
+		};
 	} catch (error) {
 		const why = error instanceof Error ? error.message : String(error);
 		log('native-fs: FAIL the C kernel filesystem did not start, the JS one serves: ' + why);

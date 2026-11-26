@@ -30,7 +30,7 @@
 'use strict';
 
 self.onmessage = (e)=>{
-	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort, kernelPort } = e.data;
+	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort, kernelPort, systemBusFds } = e.data;
 	self.onmessage = null;
 	// The kernel's request/reply stream is independent of the display and
 	// page clipboard. Old launchers omit the port and use the page relay.
@@ -160,22 +160,50 @@ self.onmessage = (e)=>{
 	};
 	const dbusWasm = {
 		connect(bus, id, fd) {
-			dbusConns.set(id, { id, fd, mode: null, port: null, queue: [], inDone: false });
+			dbusConns.set(id, { id, fd, bus, mode: null, port: null, queue: [], inDone: false });
 			kernelPost({ type: 'dbus-connect', bus, id, fd });
 			return 0;
 		},
 		output(id, bytes) {
 			const conn = dbusConns.get(id);
-			if(conn == null)return;
+			if(conn == null||conn.outDone)return;
 			if(conn.mode == null)conn.queue.push(bytes);
 			else dbusSend(conn, bytes);
 		},
 		eof(id) {
 			const conn = dbusConns.get(id);
-			if(conn == null)return;
+			if(conn == null||conn.outDone)return;
+			if(conn.bus==='system')conn.outDone=true;
 			if(conn.mode == null)conn.queue.push('eof');
 			else dbusSend(conn, 'eof');
 		}
+	};
+
+	// GDBus calls this synchronously on the process runtime thread, with
+	// the actual local GUnixFDList still open. The existing VKFILES bridge
+	// owns the offset/cache and maps descriptors to guest open descriptions.
+	if(systemBusFds)dbusWasm.outputWithFds=(id,bytes,fds)=>{
+		const conn=dbusConns.get(id);
+		if(conn?.bus!=='system'||conn.mode!=='relay'||conn.inDone||conn.outDone||!mod?.vibeosFiles?.unlocal||
+			!Array.isArray(fds)||!fds.length||fds.length>16)return -1;
+		try{
+			const handles=fds.map(fd=>{
+				if(!Number.isSafeInteger(fd)||fd<0)throw Error('Invalid local FD');
+				const stream=mod.FS.streams[fd];
+				if(!stream||!Number.isSafeInteger(stream.kh)||stream.kh<=0||(stream.node.mode&0o170000)!==0o100000)
+					throw Error('FD is not a shared regular guest file');
+				return stream.kh;
+			});
+			for(const handle of new Set(handles))mod.vibeosFiles.unlocal(handle);
+			const ack=new SharedArrayBuffer(4),state=new Int32Array(ack);
+			kernelPost({type:'dbus-output-with-fds',id,bytes,handles,ack},[bytes.buffer]);
+			Atomics.wait(state,0,0,25000);
+			// If the kernel is committing the already-retained frame, allow
+			// the synchronous post to finish. Otherwise cancel a late mint.
+			if(Atomics.compareExchange(state,0,0,-2)===0)return -1;
+			if(Atomics.load(state,0)===1)Atomics.wait(state,0,1,25000);
+			return Atomics.load(state,0)===2?0:-1;
+		}catch(error){return -1;}
 	};
 
 	// broadway-wasm-host.c in the CLIENT role (GTK programs only)

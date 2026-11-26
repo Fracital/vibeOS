@@ -28,7 +28,7 @@
 // values, Linux mode bits and open flags.
 
 const ENOENT = 44, EEXIST = 20, ENOTDIR = 54, EISDIR = 31, ENOTEMPTY = 55, EINVAL = 28, EBADF = 8,
-	EXDEV = 75, ENAMETOOLONG = 37, EFBIG = 22, ENOSPC = 51, EPERM = 63, ELOOP = 32;
+	EIO = 29, EOPNOTSUPP = 58, EXDEV = 75, ENAMETOOLONG = 37, EFBIG = 22, ENOSPC = 51, EPERM = 63, ELOOP = 32, EROFS = 69;
 const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
 const O_ACCMODE = 3, O_RDONLY = 0, O_WRONLY = 1, O_APPEND = 0o2000;
 const nameMax = 255;
@@ -40,13 +40,14 @@ export const OP = {
 	RENAME: 9, READDIR: 10, OPEN: 11, CLOSE: 12, READ: 13, WRITE: 14, SEEK: 15, HSTAT: 16,
 	HSETATTR: 17, ADOPT: 18,
 	// answered by kernel-proc.mjs for every tree (the browser's storage)
-	STATFS: 19
+	STATFS: 19, IOCTL: 20, FSYNC: 21, FALLOCATE: 22
 };
 
 class FsError extends Error {
 	constructor(errno) {
 		super(`errno ${errno}`);
 		this.errno = errno;
+		this.code = ({44:"ENOENT",20:"EEXIST",54:"ENOTDIR",31:"EISDIR",55:"ENOTEMPTY",28:"EINVAL",8:"EBADF",29:"EIO",58:"EOPNOTSUPP",75:"EXDEV",37:"ENAMETOOLONG",22:"EFBIG",51:"ENOSPC",63:"EPERM",32:"ELOOP",69:"EROFS"})[errno];
 	}
 }
 
@@ -433,7 +434,7 @@ export class KernelFs {
 	// IndexedDB transaction has committed
 	async flush() {
 		if(!this.persistent)return;
-		if(this.flushing)await this.flushing;
+		while(this.flushing)await this.flushing;
 		if(this.dirty.size === 0 && this.removed.size === 0)return;
 		const dirty = [...this.dirty];
 		const removed = [...this.removed];
@@ -679,6 +680,33 @@ export class KernelFs {
 			this.setAttrs(node, args);
 			return json(this.attr(node));
 		}
+		case OP.FSYNC: {
+			const [, node] = this.handleOf(a, pid);
+			// /tmp is memory-only. For the persistent home, acknowledge only
+			// after all writes already accepted by the kernel have committed.
+			if(!node.persist || !this.persistent)return { value: 0 };
+			return this.flush().then(()=>({ value: 0 }), (err)=>{
+				this.log(`kernel-fs: FAIL fsync: ${err && err.message ? err.message : err}`);
+				return { value: -EIO };
+			});
+		}
+		case OP.FALLOCATE: {
+			const [handle, node] = this.handleOf(a, pid);
+			if(!isFile(node.mode) || args.mode !== 0)fail(EOPNOTSUPP);
+			if((handle.flags & O_ACCMODE) === O_RDONLY)fail(EBADF);
+			const {offset,length} = args;
+			const end = offset + length;
+			if(!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || !Number.isSafeInteger(end) || offset < 0 || length <= 0)fail(EINVAL);
+			// Reserve the extension against the standalone kernel's real
+			// quota, without moving the open description's offset or
+			// overwriting already allocated bytes. resize zero-fills growth.
+			if(end > node.size) {
+				this.resize(node,end);
+				node.mtime = node.ctime = this.now();
+				this.changed(node);
+			}
+			return { value: 0 };
+		}
 		case OP.ADOPT: {
 			const [handle, node] = this.handleOf(a, pid);
 			return json({ attr: this.attr(node), path: this.pathOf(node), flags: handle.flags, pos: handle.pos, root: this.mountOf(node) });
@@ -689,7 +717,7 @@ export class KernelFs {
 		return { value: -EINVAL };
 	}
 
-	rename({ odir, oname, ndir, nname }) {
+	rename({ odir, oname, ndir, nname, noReplace=false }) {
 		const from = this.dir(odir);
 		const to = this.dir(ndir);
 		this.checkName(nname);
@@ -705,6 +733,7 @@ export class KernelFs {
 			}
 		}
 		const existing = to.entries.get(nname);
+		if(noReplace && existing != null)fail(EEXIST);
 		if(existing === ino)return;
 		if(existing != null) {
 			const victim = this.get(existing);
@@ -745,7 +774,8 @@ export class KernelFs {
 				const options=data || {};
 				if(typeof path!=='string'||!path.startsWith('/')||path.includes('\0'))fail(EINVAL);
 				if(op==='create' && options.exclusive!==true || op==='copy' && options.overwrite!==false)fail(EINVAL);
-				const source=op==='copy'?this.resolve(path):null;
+				const source=op==='copy'?this.resolve(path,options.noFollowSource===true):null;
+				if(source&&options.noFollowSource&&isLink(source.mode))fail(ELOOP);
 				if(source && !isFile(source.mode))fail(isDir(source.mode)?EISDIR:EINVAL);
 				const dest=source?options.destination:path;
 				if(typeof dest!=='string'||!dest.startsWith('/')||dest.includes('\0'))fail(EINVAL);
@@ -755,7 +785,7 @@ export class KernelFs {
 				this.checkName(name);
 				if(dir.entries.has(name))fail(EEXIST);
 				const bytes=source?this.read(source,0,source.size):options.bytes===undefined?new Uint8Array():options.bytes;
-				if(!(bytes instanceof Uint8Array))fail(EINVAL);
+				if(!(ArrayBuffer.isView(bytes) && Object.prototype.toString.call(bytes)==='[object Uint8Array]'))fail(EINVAL);
 				const mode=options.mode??(source?source.mode&0o777:0o644);
 				if(!Number.isInteger(mode)||mode<0||mode>0o7777)fail(EINVAL);
 				if(bytes.length>fileMax)fail(EFBIG);
@@ -791,8 +821,17 @@ export class KernelFs {
 				if(!isDir(node.mode))fail(ENOTDIR);
 				return [...node.entries.keys()].sort();
 			}
+			case 'statfs': {
+				const node=this.resolve(path);
+				const mount=this.mountOf(node),filesystemId=mount===this.home.ino?'idb-home':'tmpfs';
+				// This implementation enforces one shared in-memory quota.
+				return {type:filesystemId,filesystemId,totalBytes:this.quota,freeBytes:this.quota-this.used,availableBytes:this.quota-this.used,usedBytes:this.used,maxNameLength:255,capacityScope:'shared-kernel'};
+			}
+			case 'lstat':
 			case 'stat': {
-				const a = this.attr(this.resolve(path, true));
+				const node=this.resolve(path,op==='lstat'||data?.follow!==true);
+				const a = this.attr(node);
+				a.inode=a.ino;a.filesystemId=this.mountOf(node)===this.home.ino?'idb-home':'tmpfs';
 				delete a.g;
 				delete a.gn;
 				a.type = isDir(a.mode) ? 'dir' : isLink(a.mode) ? 'link' : 'file';
@@ -807,7 +846,17 @@ export class KernelFs {
 					throw err;
 				}
 			case 'mkdir':
-				return this.mkdirs(path).ino;
+			case 'symlink': {
+				if(op==='mkdir'&&!data?.exclusive)return this.mkdirs(path).ino;
+				if(data?.exclusive!==true)fail(EINVAL);
+				const [dir,name]=this.resolveParent(path);
+				if(!isDir(dir.mode))fail(ENOTDIR);
+				const mode=data.mode??0o755;
+				if(!Number.isInteger(mode)||mode<0||mode>0o7777)fail(EINVAL);
+				if(op==='symlink'&&(typeof data.target!=='string'||!data.target||data.target.includes('\0')))fail(EINVAL);
+				this.run(0,op==='mkdir'?OP.MKNOD:OP.SYMLINK,0,0,{dir:dir.ino,name,mode:S_IFDIR|mode,target:data.target},null);
+				return 0;
+			}
 			case 'unlink':
 			case 'rmdir': {
 				const [dir, name] = this.resolveParent(path);
@@ -816,8 +865,10 @@ export class KernelFs {
 			}
 			case 'rename': {
 				const [odir, oname] = this.resolveParent(path);
-				const [ndir, nname] = this.resolveParent(String(data));
-				this.rename({ odir: odir.ino, oname, ndir: ndir.ino, nname });
+				const destination=typeof data==='string'?data:data?.destination;
+				if(typeof destination!=='string'||!destination.startsWith('/')||destination.includes('\0')||(typeof data!=='string'&&data?.overwrite!==false))fail(EINVAL);
+				const [ndir, nname] = this.resolveParent(destination);
+				this.rename({ odir: odir.ino, oname, ndir: ndir.ino, nname,noReplace:typeof data!=='string' });
 				return 0;
 			}
 			default:
@@ -838,4 +889,91 @@ export class KernelFs {
 	mounts() {
 		return [[this.homePath, this.home.ino], [this.tmpPath, this.tmp.ino]];
 	}
+}
+
+// Page access to the same immutable root image and mutable mounts as native
+// processes. The destination is reserved by the actual writable backend.
+export function rootImagePage(rootfs, backing, home='/home/user') {
+	const dirs=new Map(rootfs.index.dirs),links=new Map(rootfs.index.links);
+	const entries=rootfs.byPath??new Map(rootfs.index.files.map(entry=>[entry[0],entry]));
+	const ino=new Map([...new Set(['/',...dirs.keys(),...entries.keys(),...links.keys()])].map((path,i)=>[path,i+1]));
+	const under=(p,b)=>p===b||p.startsWith(b+'/');
+	const mutable=p=>under(p,home)||under(p,'/tmp');
+	const dynamic=p=>['/proc','/sys','/dev'].some(m=>under(p,m));
+	const clean=p=>{
+		if(typeof p!=='string'||!p.startsWith('/')||p.includes('\0'))fail(EINVAL);
+		const parts=[];
+		for(const part of p.split('/')){if(part==='..')parts.pop();else if(part&&part!=='.')parts.push(part);}
+		return '/'+parts.join('/');
+	};
+	const resolve=(p,follow=true)=>{
+		for(let hops=0;hops<=40;hops++){
+			const parts=p.split('/').filter(Boolean);
+			let changed=false;
+			for(let i=0;i<parts.length;i++){
+				const name='/'+parts.slice(0,i+1).join('/');
+				if(mutable(name))return p;
+				const link=links.get(name);
+				if(link===undefined||(!follow&&i===parts.length-1))continue;
+				const base=link.startsWith('/')?link:name.slice(0,name.lastIndexOf('/'))+'/'+link;
+				p=clean(base+'/'+parts.slice(i+1).join('/'));changed=true;break;
+			}
+			if(!changed)return p;
+		}
+		fail(ELOOP);
+	};
+	const stat=p=>{
+		const file=entries.get(p),target=links.get(p),dir=p==='/'||dirs.has(p);
+		if(!file&&target===undefined&&!dir)return null;
+		const mode=file?.[1]??(target!==undefined?0o120777:dirs.get(p)??0o40555);
+		return {ino:ino.get(p),inode:ino.get(p),filesystemId:'rootfs',mode,uid:0,gid:0,
+			nlink:dir?2+[...dirs.keys()].filter(n=>n!==p&&n.slice(0,n.lastIndexOf('/'))===(p==='/'?'':p)).length:1,
+			size:file?file[3]-file[2]:target!==undefined?new TextEncoder().encode(target).length:0,
+			atime:null,mtime:null,ctime:null,type:dir?'dir':target!==undefined?'link':'file',target};
+	};
+	const bytes=p=>{
+		const f=entries.get(p);
+		if(!f)fail(stat(p)?.type==='dir'?EISDIR:ENOENT);
+		return new Uint8Array(rootfs.buffer,f[2],f[3]-f[2]).slice();
+	};
+	return async(op,requested,data)=>{
+		const initial=clean(requested);
+		const p=resolve(initial,!(['lstat','rename','unlink','rmdir','create','mkdir','symlink'].includes(op)||op==='stat'&&data?.follow!==true||op==='copy'&&data?.noFollowSource===true));
+		if(op==='copy'){
+			if(data?.overwrite!==false)fail(EINVAL);
+			const dest=clean(data.destination);
+			if(!mutable(dest))fail(EROFS);
+			if(mutable(p))return backing('copy',p,{...data,destination:dest});
+			const source=stat(p);
+			if(!source)return backing('copy',p,{...data,destination:dest});
+			if(source.type==='link')fail(ELOOP);
+			if(source.type!=='file')fail(EISDIR);
+			return backing('create',dest,{exclusive:true,mode:data.mode??(source.mode&0o777),bytes:bytes(p)});
+		}
+		if(dynamic(p))return backing(op,p,data);
+		if(mutable(p)){
+			if(op==='rename'){const dest=typeof data==='string'?data:data?.destination;if(dest&&!mutable(clean(dest)))fail(EXDEV);}
+			return backing(op,p,data);
+		}
+		const info=stat(p);
+		if(!info)return backing(op,p,data);
+		switch(op){
+		case 'stat':case 'lstat':return info;
+		case 'exists':return true;
+		case 'read':return bytes(p);
+		case 'text':return new TextDecoder().decode(bytes(p));
+		case 'list':{
+			if(info.type!=='dir')fail(ENOTDIR);
+			const prefix=p==='/'?'/':p+'/';
+			return [...new Set([...ino.keys()].filter(n=>n!==p&&n.startsWith(prefix)).map(n=>n.slice(prefix.length).split('/')[0]))].sort();
+		}
+		case 'statfs':return {type:'rootfs',filesystemId:'rootfs',totalBytes:rootfs.buffer.byteLength,usedBytes:rootfs.buffer.byteLength,freeBytes:0,availableBytes:0,capacityScope:'mount'};
+		case 'rename':{
+			const destination=typeof data==='string'?data:data?.destination;
+			if(destination&&mutable(clean(destination)))fail(EXDEV);
+			fail(EROFS);
+		}
+		default:fail(EROFS);
+		}
+	};
 }
