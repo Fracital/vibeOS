@@ -1,8 +1,8 @@
 // xfdesktop src/windowlist.c, 37729c47; libxfce4windowing 4.20.7,
 // libxfce4windowingui/xfw-window-list-menu.c, populate_window_list_menu.
 // SPDX-License-Identifier: GPL-2.0-or-later
-import type { WindowList, WindowInfo, WorkspaceInfo } from '../../vgtk/platform/types.ts';
-import type { XfconfChannel } from '../../vgtk/platform/index.ts';
+import type { WindowList, WindowInfo, WorkspaceInfo, WorkspaceGroupInfo, WorkspaceGroups } from '../../vgtk/platform/types.ts';
+import type { PlatformServices, XfconfChannel } from '../../vgtk/platform/index.ts';
 import { stackedWindows, type WindowStateProvider } from './window-state.ts';
 import type { MenuItem } from './messages.ts';
 
@@ -69,22 +69,7 @@ type WindowMetadata = WindowInfo & { skipPager?: boolean; shaded?: boolean };
 // Optional Xfw group capability seam. The Broadway reference has a dummy
 // manager with no create/remove capability. Never infer capability from a
 // workspace count or mutate the guest's xfconf behind the WM's back.
-export interface WorkspaceGroupInfo {
-	id: string;
-	workspaceIds: readonly number[];
-	activeWorkspace: number | null;
-	canCreate: boolean;
-	removableWorkspaceIds: readonly number[];
-}
-
-export interface WorkspaceGroupProvider {
-	listGroups(): readonly WorkspaceGroupInfo[];
-	createWorkspace(groupId: string): Promise<void>;
-	removeWorkspace(groupId: string, workspaceId: number): Promise<void>;
-	subscribe(callback: () => void): () => void;
-}
-
-export function workspaceGroupProvider(services: { windows: WindowList } & { workspaceGroups?: WorkspaceGroupProvider }): WorkspaceGroupProvider | undefined {
+export function workspaceGroupProvider(services: PlatformServices): WorkspaceGroups | undefined {
 	return services.workspaceGroups;
 }
 
@@ -103,7 +88,7 @@ export function workspaceRemovalPrompt(workspace: WorkspaceInfo, active?: Worksp
 	};
 }
 
-export function workspaceActionTarget(groups: WorkspaceGroupProvider | undefined, action: string): { group: WorkspaceGroupInfo; workspaceId?: number } | undefined {
+export function workspaceActionTarget(groups: WorkspaceGroups | undefined, action: string): { group: WorkspaceGroupInfo; workspaceId?: number } | undefined {
 	if (!groups) return undefined;
 	const parts = action.split(':');
 	if (parts.length !== 2 && parts.length !== 3) return undefined;
@@ -130,7 +115,7 @@ export function buildWindowListMenu(
 	service: Pick<WindowList, 'list' | 'listWorkspaces' | 'getWorkspace'>,
 	settings: Settings,
 	provider?: WindowStateProvider,
-	groups?: WorkspaceGroupProvider,
+	groups?: WorkspaceGroups,
 	icons?: { add?: string; remove?: string },
 ): MenuItem[] {
 	if (!settings.show) return [];
