@@ -42,9 +42,8 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		return widget;
 	}
 	function decorateButton(button: gtk.GtkButton, text: string, icon: string, size = 16) {
-		const content = box('horizontal', 6);
-		content.packStart(themedImage(icon, size)); content.packStart(label(text));
-		button.add(content); button.addCssClass('text-button');
+		button.setLabel(text);
+		button.setImage(themedImage(icon, size));
 	}
 	const help = dialog.addButton('Help', -11);
 	const close = dialog.addButton('Close', -7);
