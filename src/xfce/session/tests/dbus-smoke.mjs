@@ -1,16 +1,26 @@
-// Run with private .parity/session-dbus populated from the JS bus branch.
+// Use tracked D-Bus modules, never a copied fixture. SESSION_DBUS_SOURCE
+// may point at the D-Bus integration worktree before its branch is merged.
 import assert from 'node:assert/strict';
 import { runLogoutCommand } from '../xfce4-session-logout.ts';
 import { XfsmDbus, service } from '../xfsm-dbus.ts';
 import { XfsmManager, ManagerState } from '../xfsm-manager.ts';
-import { DBusClient } from '../../../../.parity/session-dbus/dbus-js-client.mjs';
-import { GDBusDaemon } from '../../../../.parity/session-dbus/gdbus-daemon.mjs';
-import { DBusWasmRouter } from '../../../../.parity/session-dbus/dbus-wasm-host.mjs';
-import { readBody } from '../../../../.parity/session-dbus/dbus-wire.mjs';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+const source = process.env.SESSION_DBUS_SOURCE
+	? pathToFileURL(resolve(process.env.SESSION_DBUS_SOURCE) + '/')
+	: new URL('../../../../wasm/xfce/dbus-wasm/', import.meta.url);
+const { DBusClient } = await import(new URL('dbus-js-client.mjs', source));
+const { GDBusDaemon } = await import(new URL('gdbus-daemon.mjs', source));
+const { DBusWasmRouter } = await import(new URL('dbus-wasm-host.mjs', source));
+const { readBody } = await import(new URL('dbus-wire.mjs', source));
 const router = new DBusWasmRouter();
 const bus = new GDBusDaemon();
 router.registerBus('session', socket => bus.accept(socket));
 const owner = await DBusClient.connect(router);
+const wireOrder=[];
+const originalReply=owner.reply.bind(owner),originalSignal=owner.signal.bind(owner);
+owner.reply=(message,...args)=>{wireOrder.push(['reply',message.fields.get(3)?.value]);return originalReply(message,...args);};
+owner.signal=options=>{wireOrder.push(['signal',options.member]);return originalSignal(options);};
 const peer = await DBusClient.connect(router);
 let daemon;
 let quit;
@@ -56,6 +66,9 @@ try {
 	assert.equal(status,0);
 	assert.deepEqual(await logoutCalled,[false,false]);
 
+	const [,unexpected]=await call('RegisterClient2','s',['unexpected-state']);
+	await call('StateSaved','b',[true],unexpected,'org.xfce.Session.Client2');
+	await assert.rejects(call('GetID','',[],unexpected,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownObject'});
 	const [id, client, resumed] = await call('RegisterClient2', 's', ['saved-client']);
 	assert.equal(id, 'saved-client');
 	assert.equal(resumed, false);
@@ -79,9 +92,13 @@ try {
 	manager.saveYourselfGlobal({saveType:2,shutdown:true,interactStyle:2,fast:false}, 'logout', true);
 	await assert.rejects(call('Checkpoint','s',['busy']),{name:'org.xfce.SessionManager.Error.Failed',message:'Session manager must be in idle state when requesting a checkpoint'});
 	await assert.rejects(call('Terminate','',[],client,'org.xfce.Session.Client'),{name:'org.xfce.SessionManager.Error.Failed',message:'Unable to terminate client, error was: Can only terminate clients when in the idle state'});
+	wireOrder.length=0;
 	await call('EndSessionResponse', 'bs', [true, ''], client, 'org.xfce.Session.Client');
+	assert.ok(wireOrder.findIndex(x=>x[0]==='reply'&&x[1]==='EndSessionResponse') < wireOrder.findIndex(x=>x[0]==='signal'&&x[1]==='RequestSaveState'));
+	wireOrder.length=0;
 	await call('StateSaved', 'b', [true], client, 'org.xfce.Session.Client2');
 	assert.equal(manager.state, ManagerState.ShutdownPhase2);
+	assert.ok(wireOrder.findIndex(x=>x[0]==='reply'&&x[1]==='StateSaved') < wireOrder.findIndex(x=>x[0]==='signal'&&x[1]==='EndSession'));
 	await call('EndSessionResponse', 'bs', [true, ''], client, 'org.xfce.Session.Client');
 	assert.equal(quit, 'logout');
 	assert.ok(signals.includes('QueryEndSession'));

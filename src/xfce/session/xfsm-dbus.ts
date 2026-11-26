@@ -16,7 +16,9 @@ const managerPath = '/org/xfce/SessionManager';
 const managerInterface = 'org.xfce.Session.Manager';
 const clientInterface = 'org.xfce.Session.Client';
 const client2Interface = 'org.xfce.Session.Client2';
-type Method = [input: string, output: string, fn: (args: unknown[], sender: string) => unknown[] | Promise<unknown[]>];
+type AfterReply = {values:unknown[];afterReply():void};
+type MethodResult = unknown[] | AfterReply;
+type Method = [input: string, output: string, fn: (args: unknown[], sender: string) => MethodResult | Promise<MethodResult>];
 type Methods = Record<string, Method>;
 export interface SessionBusOptions {
 	actions: SessionActions;
@@ -163,9 +165,6 @@ export class XfsmDbus {
 		};
 	}
 	private clientMethods(client: XfsmClient): Methods {
-		const own = (sender: string) => {
-			if (this.owners.get(client) !== sender) throw Error('Not the registered D-Bus client');
-		};
 		const requireProperties = () => client.properties ?? throwError(XfsmErrorCode.BadValue, "The client doesn't have any properties set yet");
 		const properties = (names: string[]) => {
 			const props = requireProperties();
@@ -195,21 +194,21 @@ export class XfsmDbus {
 					throwError(XfsmErrorCode.BadState, 'Unable to terminate client, error was: Can only terminate clients when in the idle state');
 				return [];
 			}],
-			EndSessionResponse: ['bs', '', ([ok], sender) => {
-				own(sender);
-				if (this.manager.state === ManagerState.Shutdown) this.manager.saveYourselfDone(client, Boolean(ok));
-				else if (this.manager.state === ManagerState.ShutdownPhase2) this.manager.closeConnection(client, true);
-				else throwError(XfsmErrorCode.BadState, 'This method should be sent in response to a QueryEndSession or EndSession signal only');
-				return [];
+			EndSessionResponse: ['bs', '', ([ok]) => {
+				// Complete the D-Bus call before the manager advances or releases
+				// its name. The upstream interface does not check sender identity.
+				if (this.manager.state === ManagerState.Shutdown)
+					return {values:[],afterReply:()=>this.manager.saveYourselfDone(client,Boolean(ok))};
+				if (this.manager.state === ManagerState.ShutdownPhase2)
+					return {values:[],afterReply:()=>this.manager.closeConnection(client,true)};
+				throwError(XfsmErrorCode.BadState, 'This method should be sent in response to a QueryEndSession or EndSession signal only');
 			}],
 		};
 	}
 	private client2Methods(client: XfsmClient): Methods {
-		return { StateSaved: ['b', '', ([success], sender) => {
-			if (this.owners.get(client) !== sender || client.state !== ClientState.Saving) throw Error('Unexpected StateSaved');
-			this.manager.saveYourselfDone(client, Boolean(success));
-			return [];
-		}] };
+		return { StateSaved: ['b', '', ([success]) => ({
+			values:[],afterReply:()=>this.manager.saveYourselfDone(client,Boolean(success)),
+		})] };
 	}
 	private async dispatch(message: DBusMessage): Promise<void> {
 		if (message.type !== 1) return;
@@ -235,7 +234,12 @@ export class XfsmDbus {
 			const method = interfaces.find(([name, methods]) => (!iface || iface === name) && Object.hasOwn(methods, member))?.[1][member];
 			if (!method) return respond('s', ['Unknown method'], 'org.freedesktop.DBus.Error.UnknownMethod');
 			if ((field(8) ?? '') !== method[0]) return respond('s', ['Invalid signature'], 'org.freedesktop.DBus.Error.InvalidArgs');
-			respond(method[1], await method[2](this.readBody(message), sender));
+			const result=await method[2](this.readBody(message),sender);
+			if(Array.isArray(result))respond(method[1],result);
+			else{
+				respond(method[1],result.values);
+				try{result.afterReply();}catch(error){this.options.report(error);}
+			}
 		} catch (error) { respond('s', [error instanceof Error ? error.message : String(error)], error instanceof XfsmError ? error.name : xfsmErrorNames[XfsmErrorCode.BadState]); }
 	}
 	async start(): Promise<void> {
