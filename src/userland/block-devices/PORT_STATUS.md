@@ -77,3 +77,19 @@ Base: 0dea1dc. Owner: block-devices. No push. Native Linux oracle: util-linux 2.
 - Live command smoke in Chromium and Firefox: all seven /usr/bin --version paths, guest image creation, losetup attach, lsblk JSON, Dusk fd write + fsync + backing readback ABCD, proc/sys device metadata and detach pass. Native busybox dd is not configured. Native head -c 4 /dev/loop0 fails ENOENT in both engines, wait status 256. NativeBlock unit tests 2/2 pass. Source/artifact mismatch: held16 vibeos-kfd.js setup has devices parameter, forwards proc.kfs.devices and intercepts loop lookup; staged busybox.js SHA256 5bbd59376c5067ef20c23b9521f755741cba8979038f238eb648917bf5dd269d still has four-argument setup and omits devices. Native app relink required, outside approved resource scope. Relayed to lil xan. No mounted filesystem routing consumer exists in held16; fail closed pending kernel and filesystem owners.
 - Final RGBA on candidate 677d35d, ref-aefc3ef, viewport 1280x800 CSS, no masks: Chromium 1x 155433/1024000 (24 terminal, 155409 outside); Chromium 2x 695627/4096000 (81 terminal, 695546 outside); Firefox 1x 155529/1024000 (22 terminal, 155507 outside); Firefox 2x 599188/4096000 (81 terminal, 599107 outside). Geometry [0,47,413,247] identical. Chromium strict focus + settle passed both; Firefox document.hasFocus false both despite matching active window and consecutive identical app crops, diagnostic only. None exact. Artifacts in ignored .parity/block-integration-20261126, harness tooling/block-browser-parity.mjs. Shared native/UI composition is not a block-only delta, so these counts do not attribute all mismatches to this lane.
 - Remaining: native generated glue relink and live native block access; mounted filesystem path routing and real driver integration; full util-linux source/option parity (including interactive fdisk and nonstandard/extended table writes); exact RGBA. No claim of completion.
+
+### Interactive fdisk checkpoint
+
+The registered fdisk single-device path now streams the upstream menu prompt
+and handles print, delete, add primary partition, known type change, empty
+standard GPT/DOS label creation, explicit write and quit. Edits are staged
+in memory; quit/EOF discard them. Write checks the original device identity
+and table under the exclusive maintenance lease. Unknown/unported commands
+abort rather than interpreting subsequent input as a write command.
+The delete-and-quit transcript matches native fdisk exactly on the test
+fixture; additional tests verify chunked input, no writes on EOF/unsupported
+commands, and real GPT partition creation/deletion. This is not full fdisk
+interactive/option parity (expert commands, readline, full help and menu
+formatting, extended partitions, conversion, signature wiping and complete
+allocation behavior are not ported). This checkpoint has not been rebuilt
+or browser-smoked; the recorded comparison candidate is still 677d35d.

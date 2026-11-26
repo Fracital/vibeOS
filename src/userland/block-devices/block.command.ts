@@ -3,6 +3,7 @@ import { openGuestImageBacking } from './guestImageBacking';
 import { runLsblk } from './misc-utils/lsblk';
 import { runBlkid } from './misc-utils/blkid';
 import { runFdisk } from './disk-utils/fdisk';
+import { process_fdisk_menu } from './disk-utils/fdisk-menu';
 import { runSfdisk } from './disk-utils/sfdisk';
 import { runLosetup } from './sys-utils/losetup';
 import { runMount, type MountRouting } from './sys-utils/mount';
@@ -25,7 +26,10 @@ export function registerCommands(register:Register):void {
 	},{upstream:'util-linux 2.41.5 '+source});
 	add('lsblk','misc-utils/lsblk.c',ctx=>runLsblk(registry,ctx.argv));
 	add('blkid','misc-utils/blkid.c',ctx=>runBlkid(registry,ctx.argv));
-	add('fdisk','disk-utils/fdisk.c',ctx=>runFdisk(registry,ctx.argv));
+	register('fdisk',{async run(ctx){
+		if(ctx.argv.length===1&&!ctx.argv[0].startsWith('-'))return process_fdisk_menu(registry,absolute(ctx.cwd,ctx.argv[0]),ctx);
+		const result=await runFdisk(registry,ctx.argv);await ctx.write(result.stdout);await ctx.error(result.stderr);return result.status;
+	}},{upstream:'util-linux 2.41.5 disk-utils/fdisk.c and fdisk-menu.c'});
 	add('sfdisk','disk-utils/sfdisk.c',ctx=>runSfdisk(registry,ctx.argv,()=>readStdin(ctx)));
 	add('losetup','sys-utils/losetup.c',ctx=>runLosetup(registry,ctx.argv,async(file,ro)=>{
 		const path=await ctx.vfs.realpath(absolute(ctx.cwd,file),ctx.caller);

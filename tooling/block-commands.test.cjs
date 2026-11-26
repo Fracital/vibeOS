@@ -109,3 +109,31 @@ test('losetup list columns use actual registry geometry and flags',async()=>{
  assert.equal((await runLosetup(registry,['-j','/image.img','-o','0'],open)).stdout,'');
  assert.equal((await runLosetup(registry,['-J','--raw'],open)).status,1);
 });
+test('fdisk interactive deletion and explicit write, quit and EOF preserve disk',async()=>{
+ const {process_fdisk_menu}=require(path.join(path.dirname(process.env.BLOCK_FDISK_TEST_MODULE),'fdisk-menu.js'));
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'vibeos-fdisk-menu-'));
+ try{
+  const file=path.join(root,'disk.img'),fd=await fs.open(file,'w');await fd.truncate(size);await fd.close();
+  execFileSync('/usr/sbin/sfdisk',['--no-reread','--no-tell-kernel',file],{input:gpt});
+  const bytes=new Uint8Array(await fs.readFile(file)),before=bytes.slice(),registry=new BlockRegistry();
+  registry.attachLoop(backing(bytes));
+  async function run(input){
+   const chunks=Buffer.from(input);let offset=0,stdout='',stderr='';
+   const status=await process_fdisk_menu(registry,'/dev/loop0',{
+    read:async()=>chunks.subarray(offset,offset+=Math.min(3,chunks.length-offset)),
+    write:async(s)=>{stdout+=s;},error:async(s)=>{stderr+=s;}
+   });
+   return {status,stdout,stderr};
+  }
+  const quit=await run('d\nq\n');
+  assert.deepEqual(quit,{status:0,stdout:execFileSync('/usr/sbin/fdisk',['-Lnever','-wnever','-Wnever',file],{input:'d\nq\n',encoding:'utf8',env:{...process.env,LC_ALL:'C'}}),stderr:''});
+  assert.deepEqual(bytes,before);
+  assert.equal((await run('d\n')).status,0);assert.deepEqual(bytes,before);
+  assert.equal((await run('x\nw\n')).status,1);assert.deepEqual(bytes,before);
+  assert.equal((await run('n\n\n\n+1M\nw\n')).status,0);
+  assert.equal(registry.get('/dev/loop0p2').info.size,1024*1024);
+  assert.equal(registry.get('/dev/loop0p2').info.offset,6144*512);
+  assert.equal((await run('d\n2\nw\n')).status,0);
+  assert.throws(()=>registry.get('/dev/loop0p2'));
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
