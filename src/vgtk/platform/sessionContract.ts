@@ -1,5 +1,6 @@
 import type {NativeCliInit} from './cliWire';
 import type {NativePortMetadata, NativePortId} from './nativePorts';
+import type {RootScreenshot} from '../../dom/broadwayRootBacking';
 import type {GuestPtyService,FileInfo} from './types';
 // Actual session bridge (created by vibeos-session.mjs after its kernel exists).
 export interface SessionBridge {
@@ -9,6 +10,7 @@ export interface SessionBridge {
 	kernel:unknown;
 	home:string;
 	pty?:GuestPtyService;
+	captureRootWindow?():RootScreenshot|undefined|Promise<RootScreenshot|undefined>;
 	connectDBus():Promise<MessagePort>;
 	spawn(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):{pid:number};
 	kill(pid:number,signal:number):number;

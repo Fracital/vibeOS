@@ -12,6 +12,7 @@ import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 // starts here too.
 import type { DesktopAPI } from './types';
 import type { SessionPortFactory } from '../vgtk/platform/sessionContract';
+import { BroadwayRootBacking } from './broadwayRootBacking';
 // the bridge to the vibeOS kernel (src/dom/nativeHost.ts), loaded with the
 // first session; a static import would keep both modules in builds whose
 // menus never start a session
@@ -619,7 +620,26 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 			if (enabledNativePorts(sessionQuery.toString()).length) {
 				const { prepareSessionPorts } = await import('../vgtk/platform/sessionPage');
 				(iframe as HTMLIFrameElement & { vibeosNativePortFactory?: SessionPortFactory }).vibeosNativePortFactory =
-					(search, base) => prepareSessionPorts(search, base, () => nativeDesktop);
+					async (search, base) => {
+						const ports=await prepareSessionPorts(search,base,()=>nativeDesktop);
+						if(!ports.metadata.some(port=>port.id==='session'))return ports;
+						const root=new BroadwayRootBacking();
+						return {
+							...ports,
+							initialize(value){
+								return ports.initialize({...value,captureRootWindow(){
+									// The WM reports the actual logical Broadway root size,
+									// not the iframe's 1x1 embedding rectangle.
+									if(session.dead||!iframe.isConnected)return;
+									const screen=window.vibeosGtkWm?.sessions().find(value=>value.appId==='native-session')?.root;
+									const scale=xfconf.getProperty('xsettings','/Vibeos/RenderAtScreenResolution')
+										? Math.min(2,Math.max(1,Math.round(window.devicePixelRatio||1))) : 1;
+									return root.capture(screen?{...screen,scale}:undefined);
+								}});
+							},
+							async dispose(){try{await ports.dispose();}finally{root.dispose();}},
+						};
+					};
 			}
 		}
 		iframe.src = `${nativeSessionBase}${sessionEntry}?${sessionQuery}`;
