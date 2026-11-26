@@ -262,3 +262,8 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   utmp byte decoding and C time formatting do not yet cover non-UTF8,
   alternate time zones or systemd's default session backend.
   Uptime shares the same actual utmp reader for count_users.
+
+- Rank 23 reprioritized: renice.c wired to held 14-15 caller-scoped
+  getpriority/setpriority, including actual guest passwd name lookup.
+  Native diagnostic, private child priority and ABI permission tests pass.
+  Live guest dispatch not yet exercised.
