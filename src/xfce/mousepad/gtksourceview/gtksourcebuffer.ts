@@ -55,7 +55,6 @@ export class GtkSourceBuffer extends GtkTextBuffer {
 		this.setDefaultHandler('redo',()=>this.undoManager?.redo());
 	}
 	override dispose():void {
-		for(const mark of this.allSourceMarks.getMarksInRange(...this.getBounds()))mark.setSourceBuffer(null);
 		this.emit('source-buffer-disposing');
 		this.sourceMarks.clear();
 		this.disconnectUndoManager();
@@ -223,7 +222,7 @@ export class GtkSourceBuffer extends GtkTextBuffer {
 		this.updateBracketMatchStyle();
 	}
 	private addSourceMark(mark:GtkSourceMark):void{
-		mark.setSourceBuffer(this);this.allSourceMarks.add(mark);
+		this.allSourceMarks.add(mark);
 		const category=mark.getCategory();
 		let seq=this.sourceMarks.get(category);
 		if(!seq){seq=new GtkSourceMarksSequence(this);this.sourceMarks.set(category,seq);}
@@ -233,7 +232,7 @@ export class GtkSourceBuffer extends GtkTextBuffer {
 		if(!(mark instanceof GtkSourceMark))return;
 		const category=mark.getCategory(),seq=this.sourceMarks.get(category);
 		if(seq?.isEmpty()){seq.dispose();this.sourceMarks.delete(category);}
-		mark.setSourceBuffer(null);this.emit('source-mark-updated',mark);
+		this.emit('source-mark-updated',mark);
 	}
 	createSourceMark(name:string|null,category:string,where:GtkTextIter):GtkSourceMark{
 		const mark=new GtkSourceMark(name,category);this.addMark(mark,where);return mark;

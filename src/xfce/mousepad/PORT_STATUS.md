@@ -136,3 +136,11 @@ uninitialized action as originally hypothesized.
   invalidates iterators explicitly (upstream misses timestamp update).
   WeakRef plus deleted insert-mark check bridges weak notification;
   exact API request appended. Region-based search scan not yet wired.
+
+### Shared mark ownership (2026-11-26)
+
+Merged 32b5d64, including e6007f8 and mandatory 2362c29. Removed
+GtkSourceMark owner field/override, use inherited weak getBuffer. Region
+disposal checks inherited mark ownership. Cross-buffer attach, disposal,
+reattach regression passes; strict isolated build and 301/301 Node tests
+under mcp-20261126T122713-d2f6f6.

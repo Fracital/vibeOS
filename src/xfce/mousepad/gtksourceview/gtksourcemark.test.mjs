@@ -45,3 +45,14 @@ test('mark gravity, sorted movement, inclusive range and detach',()=>fixture(b=>
 	assert.equal(b.hasSourceMarks(),false);assert.equal(a.getBuffer(),null);assert.equal(c.getBuffer(),null);
 	b.addMark(a,b.getEndIter());assert.equal(a.getBuffer(),b);assert.equal(b.getMark('a'),a);
 }));
+test('shared mark ownership survives subclass and detaches on buffer disposal',()=>{
+	const b=new GtkSourceBuffer({text:'abc'}),other=new GtkSourceBuffer();
+	const mark=b.createSourceMark('retained','cat',b.getStartIter());
+	assert.equal(mark.getBuffer(),b);
+	assert.throws(()=>other.addMark(mark,other.getStartIter()),/already exists/);
+	b.dispose();
+	assert.equal(mark.getBuffer(),null);assert.equal(mark.getDeleted(),true);
+	assert.equal(mark.next(),null);assert.equal(mark.prev(),null);
+	other.addMark(mark,other.getStartIter());assert.equal(mark.getBuffer(),other);
+	other.dispose();assert.equal(mark.getBuffer(),null);
+});

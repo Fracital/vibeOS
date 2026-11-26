@@ -30,7 +30,7 @@ export class GtkSourceRegion extends GObject{
 	}
 	getBuffer():GtkTextBuffer|null{
 		const b=this.bufferRef.deref();
-		return this.regionDisposed||!b||b.getInsert().getDeleted()?null:b;
+		return this.regionDisposed||!b||b.getInsert().getBuffer()!==b?null:b;
 	}
 	private clearZeroLengthSubregions():void{
 		const b=this.getBuffer()!;
