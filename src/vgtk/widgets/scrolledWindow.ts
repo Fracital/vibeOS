@@ -50,7 +50,7 @@ export class GtkScrolledWindow extends GtkBin {
 	private childGridArea='';
 	private previousDisplay='';
 	private layoutBusy=false;
-	private readonly themeChanged=()=>{if(this.logical){this.requisition();this.queueResize();}};
+	private readonly themeChanged=()=>{this.requisition();this.queueResize();};
 	private readonly observer: ResizeObserver;
 	private syncing = false;
 	private indicators:OverlayScrollbar[]=[];
@@ -68,6 +68,7 @@ export class GtkScrolledWindow extends GtkBin {
 		this.element.style.minWidth = Math.max(0,this.getProperty<number>('width-request'))+'px';
 		this.observer = new ResizeObserver(() => { this.requisition(); this.sync(); });
 		this.observer.observe(this.element);
+		this.connect('queue-resize',()=>this.requisition());
 		this.bindAdjustment(0);this.bindAdjustment(1);
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
 		this.listen('scroll', () => this.sync());
@@ -191,8 +192,8 @@ export class GtkScrolledWindow extends GtkBin {
 		this.element.style.minWidth=w.minimum+'px';this.element.style.minHeight=h.minimum+'px';
 		}finally{this.layoutBusy=false;}
 	}
-	override getPreferredWidth():RequestedSize{if(this.logical)this.requisition();return super.getPreferredWidth();}
-	override getPreferredHeight():RequestedSize{if(this.logical)this.requisition();return super.getPreferredHeight();}
+	override getPreferredWidth():RequestedSize{this.requisition();return super.getPreferredWidth();}
+	override getPreferredHeight():RequestedSize{this.requisition();return super.getPreferredHeight();}
 	private sync(): void {
 		if(this.logical)return;
 		this.syncing = true;

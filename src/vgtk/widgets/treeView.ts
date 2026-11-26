@@ -5,6 +5,7 @@ import { GObject } from '../object';
 import {allocateCellArea,type CellAreaRequest} from './cellAreaAllocation';
 import {measurePangoText,paintPangoText,clearPangoText} from '../theme/paintText';
 import { GtkWidget, type WidgetProperties } from './widget';
+import type {RequestedSize} from '../sizeRequest';
 import { GtkCellRendererToggle } from './cellRendererToggle';
 import { pangoMarkup } from './label';
 import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
@@ -45,6 +46,7 @@ export class GtkTreeView extends GtkWidget {
 	private readonly colgroup: HTMLTableColElement;
 	private readonly allocationObserver: ResizeObserver;
 	private requests: number[] = [];
+	private readonly themeChanged=()=>{this.measureColumns();this.allocateColumns();};
 	private packedRequests=new Map<GtkTreeViewColumn,Map<number,{minimum:number;natural:number}>>();
 	private requestedColumns: GtkTreeViewColumn[] = [];
 	private readonly body: HTMLTableSectionElement;
@@ -82,6 +84,7 @@ export class GtkTreeView extends GtkWidget {
 		this.table.style.borderSpacing='0';
 		this.head = this.table.createTHead();
 		this.allocationObserver.observe(this.head);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
 		this.body = this.table.createTBody();
 		this.element.append(this.table);
 		this.element.tabIndex = 0;
@@ -158,7 +161,7 @@ export class GtkTreeView extends GtkWidget {
 	private schedule(): void {
 		if (this.queued || this.dead) return;
 		this.queued = true;
-		queueMicrotask(() => { this.queued = false; if (!this.dead) this.render(); });
+		queueMicrotask(() => { if(!this.queued)return;this.queued = false; if (!this.dead) this.render(); });
 	}
 	private render(): void {
 		if (this.editor) {
@@ -169,6 +172,7 @@ export class GtkTreeView extends GtkWidget {
 		const columns = this.columns.filter(column => column.getProperty('visible'));
 		this.requestedColumns=columns;
 		this.requests=[];this.packedRequests.clear();
+		if(!columns.length)this.publishWidthRequest();
 		this.colgroup.replaceChildren(...columns.map(()=>document.createElement('col')));
 		this.table.style.tableLayout='fixed';
 		this.head.hidden = !this.getProperty('headers-visible');
@@ -565,9 +569,24 @@ export class GtkTreeView extends GtkWidget {
 				let width=fixed>0?fixed:Math.ceil(cells[i].getBoundingClientRect().width);
 				if(min>=0)width=Math.max(width,min);
 				if(max>=0)width=Math.min(width,max);
-				return Math.max(1,width);
+				return Math.max(0,width);
 			});
 		}finally{probe.remove();}
+		this.publishWidthRequest();
+	}
+	// gtk_tree_view_get_preferred_width: both sizes are the sum of visible
+	// column requests, never the widths assigned by size_allocate_columns.
+	private publishWidthRequest():void{
+		const width=String(this.requests.reduce((sum,value)=>sum+value,0));
+		if(this.element.dataset.vgtkTreeWidthRequest!==width){
+			this.element.dataset.vgtkTreeWidthRequest=width;
+			this.queueResize();
+		}
+	}
+	override getPreferredWidth():RequestedSize{
+		if(this.queued&&!this.editor){this.queued=false;this.render();}
+		if(!this.requests.length&&this.requestedColumns.length)this.measureColumns();
+		return super.getPreferredWidth();
 	}
 	// gtk_tree_view_size_allocate_columns: expand columns share extra
 	// allocation; the last visible column gets the remainder. Requests
@@ -775,6 +794,7 @@ export class GtkTreeView extends GtkWidget {
 	override dispose(): void {
 		this.dead = true;
 		for(const label of this.table.querySelectorAll<HTMLElement>('[data-vgtk-pango-text]'))clearPangoText(label);
+		this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);
 		this.allocationObserver.disconnect();
 		this.scrollObserver.disconnect();
 		this.editor?.finish(false);
