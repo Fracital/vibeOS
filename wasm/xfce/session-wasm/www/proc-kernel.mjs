@@ -77,6 +77,91 @@ const core = new Set([3, 4, 5, 6, 7, 8, 11, 24, 25, 31]);
 
 const int32s = (...v)=>new Uint8Array(new Int32Array(v).buffer);
 
+// The page and Worker must resolve exactly the same packed root image.
+// Links are stored as [path,target], as rootfs.py and proc-worker agree.
+export function rootProgramResolver(rootfs) {
+	const files=new Map(rootfs.index.files.map(entry=>[entry[0],entry]));
+	const links=new Map(rootfs.index.links || []);
+	const normalize=path=>{
+		const parts=[];
+		for(const part of path.split('/')) {
+			if(part==='..')parts.pop();
+			else if(part && part!=='.')parts.push(part);
+		}
+		return '/'+parts.join('/');
+	};
+	const entryFor=path=>{
+		path=normalize(path);
+		for(let hops=0;hops<40;hops++){
+			const parts=path.split('/').filter(Boolean);
+			let changed=false;
+			for(let i=0;i<parts.length;i++){
+				const prefix='/'+parts.slice(0,i+1).join('/');
+				const link=links.get(prefix);
+				if(link===undefined)continue;
+				const base=link.startsWith('/')?link:prefix.slice(0,prefix.lastIndexOf('/'))+'/'+link;
+				path=normalize(base+'/'+parts.slice(i+1).join('/'));changed=true;break;
+			}
+			if(!changed)return files.get(path);
+		}
+		return null;
+	};
+	const header=path=>{
+		const f=entryFor(path);
+		if(!f || !(f[1]&0o111))return '';
+		return new TextDecoder().decode(new Uint8Array(rootfs.buffer,f[2],Math.min(f[3]-f[2],512)).slice()).split('\n')[0].trimEnd();
+	};
+	return path=>{
+		const head=header(path);
+		const descriptor=/^#![ \t]*vibeos-wasm[ \t]+(\S+)$/.exec(head);
+		if(descriptor)return {program:descriptor[1],path};
+		const script=/^#![ \t]*(\/[^ \t]+)(?:[ \t]+(.+))?$/.exec(head);
+		if(!script)return null;
+		const interpreter=/^#![ \t]*vibeos-wasm[ \t]+(\S+)$/.exec(header(script[1]));
+		if(!interpreter)return null;
+		return {program:interpreter[1],path,prefix:[script[1],...(script[2]?[script[2]]:[]),path]};
+	};
+}
+
+// The native app tree is packed once, never fetched from each GTK Worker.
+// Preserve real native descriptors on collisions; exclude arbitrary paths.
+export function mergeNativeAppTree(root,tree) {
+	const allowed=path=>typeof path==='string' && !path.includes('\0') &&
+		!path.split('/').some(part=>part==='.'||part==='..') &&
+		(path==='/opt'||path.startsWith('/opt/')||/^\/usr\/bin\/[^/]+$/.test(path)&&path!=='/usr/bin/env');
+	const dirs=new Map(root.index.dirs),files=new Map(root.index.files.map(f=>[f[0],f])),links=new Map(root.index.links || []);
+	const appDirs=tree?.dirs || [],appFiles=tree?.files || [],appLinks=tree?.links || [];
+	dirs.set('/opt',0o40555);
+	for(const [path,mode] of appDirs) {
+		if(path==='/usr'||path==='/usr/bin')continue;
+		if(!allowed(path)||!Number.isInteger(mode)||(mode&0o170000)!==0o40000)throw Error('Invalid app directory '+path);
+		if(!dirs.has(path)&&!files.has(path)&&!links.has(path))dirs.set(path,mode&~0o222);
+	}
+	const pending=[];
+	const occupied=path=>dirs.has(path)||files.has(path)||links.has(path);
+	let size=root.buffer.byteLength;
+	for(const entry of appFiles) {
+		const {path,mode,bytes}=entry;
+		if(!allowed(path)||!Number.isInteger(mode)||(mode&0o170000)!==0o100000||!(bytes instanceof Uint8Array))throw Error('Invalid app file '+path);
+		if(occupied(path))continue;
+		if(!dirs.has(path.slice(0,path.lastIndexOf('/'))))throw Error('App file parent absent '+path);
+		files.set(path,[path,mode&~0o222,size,size+bytes.length]);
+		pending.push([size,bytes]);size+=bytes.length;
+	}
+	for(const [path,target] of appLinks) {
+		if(!allowed(path)||typeof target!=='string'||!target.startsWith('/opt/')||!files.has(target))throw Error('Invalid app link '+path);
+		if(!occupied(path))links.set(path,target);
+	}
+	const buffer=size===root.buffer.byteLength?root.buffer:new SharedArrayBuffer(size);
+	if(buffer!==root.buffer) {
+		const view=new Uint8Array(buffer);
+		view.set(new Uint8Array(root.buffer));
+		for(const [offset,bytes] of pending)view.set(bytes,offset);
+	}
+	const index={...root.index,size,dirs:[...dirs].sort(([a],[b])=>a.localeCompare(b)),files:[...files.values()],links:[...links]};
+	return {buffer,index,byPath:files};
+}
+
 export class ProcKernel {
 	// programs: { name: { script, factory, display, entry } }, log (line) => void;
 	// entry: the program's name in a module that holds several programs
@@ -219,8 +304,9 @@ export class ProcKernel {
 	programFor(programName, path, envp) {
 		if(programName && this.programs[programName])return { program: programName, path };
 		const fromFile = (file) => {
-			const name = this.resolve ? this.resolve(file) : null;
-			return name && this.programs[name] ? { program: name, path: file } : null;
+			const resolved = this.resolve ? this.resolve(file) : null;
+			const name = typeof resolved==='string'?resolved:resolved?.program;
+			return name && this.programs[name] ? { program: name, path: file, prefix:resolved?.prefix } : null;
 		};
 		if(path.includes('/')) {
 			const file = fromFile(path);
@@ -272,7 +358,8 @@ export class ProcKernel {
 		const program = this.programs[programKey];
 		// a host program is named by its command, not by the descriptor
 		const name = program.host ? commandPath.slice(commandPath.lastIndexOf('/') + 1) || programKey : programKey;
-		const args = argv && argv.length ? argv.map(String) : [name];
+		const originalArgs = argv && argv.length ? argv.map(String) : [name];
+		const args = found.prefix ? [...found.prefix,...originalArgs.slice(1)] : originalArgs;
 		let cli = false;
 		try { cli = this.cliNames.has(args[0].split('/').pop()) && this.cliHost.route(args) === 'cli'; }
 		catch(error) { this.log('kernel: FAIL CLI route '+error.message);return -E.EIO; }

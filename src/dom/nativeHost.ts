@@ -1,3 +1,4 @@
+import { envInvocation, type GuestExec } from './guestExec';
 // One process world for vibeOS and its native session (full build only,
 // docs/UNIFIED_KERNEL.md). The native session (src/dom/nativeSession.ts,
 // wasm/xfce/vibeos-session-wasm) runs upstream XFCE programs as wasm
@@ -116,10 +117,17 @@ interface Bridge {
 	nativeEnded: boolean;
 }
 
+interface NativeAppTree {
+	dirs: Array<[string,number]>;
+	files: Array<{path:string;mode:number;bytes:Uint8Array}>;
+	links: Array<[string,string]>;
+}
+
 export interface VibeosNativeHost {
 	attachSession(options: { log: (line: string) => void; skel: NativeSkel; home: string }): Promise<NativeFsServer>;
 	commands(): string[];
 	commandRuntimes(): Record<string, ProcessRuntime>;
+	appTree(): Promise<NativeAppTree | undefined>;
 	kernelHost: {
 		spawn(proc: NativeProc, init: NativeInit): void;
 		signal(proc: NativeProc, signal: number): void;
@@ -249,22 +257,33 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 	const kernel = vibe ?? (await getKernel());
 	const manager = kernel.manager;
 	const name = (proc.hostPath ?? proc.name).split('/').pop() || proc.name;
-	const command = '/bin/' + name;
-	const args = init.argv.slice(1);
+	let command = '/bin/' + name;
+	let args = init.argv.slice(1);
 	let cwd = init.cwd || KERNEL_HOME;
 	try {
 		if (!(await kernel.fs.stat(cwd)).isDirectory) cwd = KERNEL_HOME;
 	} catch {
 		cwd = KERNEL_HOME;
 	}
-	const env: Record<string, string> = {
+	let env: Record<string, string> = {
 		...KERNEL_ENV,
 		...init.env,
-		PATH: KERNEL_ENV.PATH,
 		HOME: KERNEL_HOME,
 		SHELL: KERNEL_SHELL,
 		PWD: cwd,
 	};
+	// execve of a script supplies the interpreter as argv[0] and the
+	// original file path in hostPath. Resolve env before reserving the
+	// Dusk PID, so the node runtime uses the same kernel process record.
+	if (init.argv[0] === '/usr/bin/env' || name === 'env') {
+		const result = await envInvocation(kernel.fs,manager,args,cwd,env);
+		if ('command' in result) {
+			const resolved: GuestExec=result;
+			command=resolved.command;args=resolved.args;env=resolved.env;
+		} else command='/usr/bin/env';
+	} else if (init.argv[0] === '/bin/node' && name !== 'node') {
+		command='/bin/node';
+	}
 	const fdOf = (fd: number): NativeFd | undefined => init.fds.find((entry) => entry.fd === fd);
 	const terminal = [0, 1, 2].map(fdOf).find((entry) => entry?.kind === KIND_PTS && entry.id != null);
 	const bridge: Bridge = { proc, duskPid: 0, pty: terminal?.id ?? 0, master: null, duskEnded: false, nativeEnded: false };
@@ -694,6 +713,10 @@ export const installNativeHost = (): void => {
 			return files;
 		},
 		commands: () => (vibe ? hostCommandNames(vibe) : []),
+		appTree: async () => {
+			const vfs=vibe?.vfs as (VibeKernel['vfs'] & {nativeAppTree?():Promise<NativeAppTree>})|undefined;
+			return await vfs?.nativeAppTree?.();
+		},
 		commandRuntimes: () => vibe ? Object.fromEntries(hostCommandNames(vibe).map(name => [
 			name, runtimeManager(vibe!.manager).runtimeForBinary('/bin/' + name)
 		])) : {},

@@ -1,6 +1,6 @@
 // The process kernel lives here; the page services only the host-owned
 // filesystem, Dusk process bridge, display and Worker construction.
-import { ProcKernel } from './proc-kernel.mjs';
+import { ProcKernel, rootProgramResolver } from './proc-kernel.mjs';
 import { createKernelRpc } from './kernel-host-rpc.mjs';
 import { createKernelWorkerBroker } from './kernel-worker-broker.mjs';
 import { createKernelIceService } from './kernel-ice-rpc.mjs';
@@ -55,13 +55,7 @@ export function createKernelWorkerRuntime(send, config) {
 		setMinimized: (id,value)=>fire('shellAction',['setMinimized',id,value]),
 		setMaximized: (id,value)=>fire('shellAction',['setMaximized',id,value])
 	};
-	const byPath = new Map(config.rootfs.index.files.map(f=>[f[0], f]));
-	const resolve = path=>{
-		const f = byPath.get(path);
-		if(!f)return null;
-		const head = new TextDecoder().decode(new Uint8Array(config.rootfs.buffer, f[2], Math.min(f[3]-f[2],256)).slice()).split('\n')[0];
-		return /^#!\s*vibeos-wasm\s+(\S+)/.exec(head)?.[1] ?? null;
-	};
+	const resolve = rootProgramResolver(config.rootfs);
 	class WorkerKernel extends ProcKernel {
 		onMessage(proc,msg) {
 			super.onMessage(proc,msg);

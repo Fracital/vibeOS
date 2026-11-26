@@ -11,6 +11,7 @@ import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
 import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
+import { DEFAULT_EXEC_PATH, envInvocation, executablePath, nodeScript } from './guestExec';
 // build variant constants (astro.config.mjs, src/dom/variant.ts)
 declare const __VIBEOS_NATIVE__: boolean | undefined;
 declare const __VIBEOS_EMBED__: boolean | undefined;
@@ -30,7 +31,7 @@ export const KERNEL_ENV: Record<string, string> = {
 	PWD: KERNEL_WORKSPACE,
 	USER: 'user',
 	HOSTNAME: 'vibeos',
-	PATH: '/bin',
+	PATH: DEFAULT_EXEC_PATH,
 	TERM: 'xterm-256color',
 	SHELL: KERNEL_SHELL,
 	HISTFILE: KERNEL_HOME + '/.dsh_history',
@@ -225,7 +226,7 @@ P.realpath=async function(p){return vibeIpc("vibe.fs.realpath",{path:resolvePath
 P.readdirWithFileTypes=async function(p){return vibeIpc("vibe.fs.readdirTypes",{path:p})};P.ensureParent=function(){}})();
 globalThis.__vibeLs={line(s){let m=s.rawMode??s.mode??(s.isDirectory?16877:33188),t=s.isSymbolicLink?"l":(m&61440)===16384?"d":(m&61440)===8192?"c":"-",r="",b="rwxrwxrwx";for(let i=0;i<9;i++)r+=m&256>>i?b[i]:"-";m&512&&(r=r.slice(0,8)+(m&1?"t":"T"));let o=u=>u===0?"root":u===1000||u===void 0?"user":String(u);return t+r+" "+(s.nlink??1)+" "+o(s.uid)+" "+o(s.gid)},async arrow(ctx,s,p){if(!s.isSymbolicLink)return"";try{return" -> "+await ctx.fs.readlink(p)}catch{return""}}};
 globalThis.__vibeSignal=()=>{let ctl=new AbortController,signal=ctl.signal,last=0,fresh=!0,timer=null,listeners=0,check=()=>{let now=Date.now();if(signal.aborted||now-last<20)return;last=now;let q=[];try{q=vibeIpc("vibe.signal.poll")||[]}catch{}for(let s of q){if(fresh&&(s==="SIGINT"||s==="SIGQUIT"))continue;globalThis.__vibeInterrupted=s;ctl.abort();break}},loop=()=>vibeTrusted(()=>{timer=null;check();!signal.aborted&&listeners>0&&(timer=_setTimeout(loop,50))});check();fresh=!1;return{get aborted(){return check(),signal.aborted},get reason(){return signal.reason},addEventListener(t,f,o){signal.addEventListener(t,f,o);listeners++;timer===null&&typeof _setTimeout=="function"&&vibeTrusted(()=>{timer=_setTimeout(loop,50)})},removeEventListener(t,f,o){signal.removeEventListener(t,f,o);listeners=Math.max(0,listeners-1);listeners===0&&timer!==null&&(vibeTrusted(()=>_clearTimeout(timer)),timer=null)},throwIfAborted(){check(),signal.throwIfAborted()},poll(){return last=0,check(),signal.aborted},dispose(){timer!==null&&vibeTrusted(()=>_clearTimeout(timer));timer=null}}};
-globalThis.__vibeHostCommand=name=>{try{if(!vibeIpc("vibe.commands.host",{name}))return null}catch{return null}return{name,trusted:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));ctx.vibeTerminal&&(options.vibeTty=!0);if(ctx.vibeOut)return await globalThis.__vibeOut.child("/bin/"+name,argv,options,ctx);let r=vibeIpc("process.spawnSync",{command:"/bin/"+name,args:argv,options});r.status>128&&ctx.signal?.poll?.();return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
+globalThis.__vibeHostCommand=(name,ctx,pathOverride)=>{let target;try{let env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);if(pathOverride!==void 0)env.PATH=pathOverride;target=vibeIpc("vibe.commands.resolve",{name,cwd:ctx.state.cwd,env});if(!target)return null}catch{return null}return{name,path:target.path,trusted:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));ctx.vibeTerminal&&(options.vibeTty=!0);if(ctx.vibeOut)return await globalThis.__vibeOut.child(target.command,[...target.args,...argv],options,ctx);let r=vibeIpc("process.spawnSync",{command:target.command,args:[...target.args,...argv],options});r.status>128&&ctx.signal?.poll?.();return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
 globalThis.__vibeBackground=(ctx,node)=>{let text=typeof node.sourceText=="string"?node.sourceText.replace(/\s*&\s*$/,""):typeof serializeStatement=="function"?serializeStatement({...node,background:!1}):"",env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);try{let r=vibeIpc("vibe.jobs.spawn",{script:text,cwd:ctx.state.cwd,env});ctx.state.lastBackgroundPid=r.pid;ctx.state.lastExitCode=0;ctx.state.env.set("?","0");return{stdout:"",stderr:r.interactive?"["+r.id+"] "+r.pid+"\n":"",exitCode:0}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeWait=args=>{try{let r=vibeIpc("vibe.jobs.wait",{specs:args.filter(a=>!/^-/.test(a))});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:"dsh: wait: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeAfterExec=(r,sig,bash)=>{sig&&sig.dispose&&sig.dispose();let s=globalThis.__vibeInterrupted;if(!s)return bash&&bash.state&&(bash.state.lastExitCode=r.exitCode),r;globalThis.__vibeInterrupted=void 0;let n={SIGHUP:1,SIGINT:2,SIGQUIT:3,SIGUSR1:10,SIGUSR2:12,SIGPIPE:13,SIGALRM:14,SIGTERM:15}[s]||15;if(s!=="SIGINT"&&s!=="SIGQUIT"){let p=globalThis.process;r.stdout&&p?.stdout.write(r.stdout);r.stderr&&p?.stderr.write(r.stderr);p?.exit?.(128+n)}bash&&bash.state&&(bash.state.lastExitCode=128+n);return{...r,exitCode:128+n}};
@@ -300,7 +301,7 @@ const shellPatches: Array<[string, string]> = [
 		// as a shell script instead (python is on its browser-excluded list,
 		// which trusts only its generated stub), a parse error.
 		'async function resolveCommand(ctx,commandName,pathOverride){',
-		'async function resolveCommand(ctx,commandName,pathOverride){if(!commandName.includes("/")&&!ctx.commands.has(commandName)&&globalThis.__vibeHostCommand){let c=globalThis.__vibeHostCommand(commandName);c&&ctx.commands.set(commandName,c)}if(/^python3?$/.test(commandName)&&ctx.commands.has(commandName))return{cmd:ctx.commands.get(commandName),path:"/bin/"+commandName};',
+		'async function resolveCommand(ctx,commandName,pathOverride){if((commandName.includes("/")||!ctx.commands.has(commandName))&&globalThis.__vibeHostCommand){let c=globalThis.__vibeHostCommand(commandName,ctx,pathOverride);if(c)return{cmd:c,path:c.path}}if(/^python3?$/.test(commandName)&&ctx.commands.has(commandName))return{cmd:ctx.commands.get(commandName),path:"/bin/"+commandName};',
 	],
 	[
 		// The in-process node command reads process.cwd(); keep it on the shell cwd.
@@ -587,12 +588,66 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		aliases: Map<string, { target: string }>;
 	};
 	extendGuestIpc(manager, (_pid, table) => {
+		table['vibe.commands.resolve'] = (message, send) => {
+			void (async () => {
+				const name = String(message['name']);
+				const cwd = String(message['cwd'] || KERNEL_HOME);
+				const env = (message['env'] ?? {}) as Record<string, string>;
+				const path = await executablePath(fs, manager, name, cwd, env);
+				if (!path) return send({value: null});
+				const script = await nodeScript(fs, manager, path, [], cwd, env);
+				if (script) return send({value: {path, command: script.command, args: script.args}});
+				const target = binaries.aliases.get(path)?.target ?? path;
+				if (binaries.streamingHostBinaries.has(target)) return send({value: {path, command: path, args: []}});
+				send({value: null});
+			})().catch(error => send({error: String(error.message || error)}));
+		};
 		table['vibe.commands.host'] = (message, send) => {
 			const name = String(message['name']);
 			const target = binaries.aliases.get('/bin/' + name)?.target ?? name;
 			send({ value: /^[A-Za-z0-9._+-]+$/.test(name) && binaries.streamingHostBinaries.has(target) });
 		};
 	});
+	// env is a real host executable. It searches guest PATH, preserves
+	// argv and environment, and forwards byte streams and child status.
+	manager.registerStreamingHostBinary('/usr/bin/env', context => {
+		let child: DuskProcessHandle | undefined, killed = false;
+		const exit = (async () => {
+			try {
+				const result = await envInvocation(fs, manager, context.args, context.cwd, context.env);
+				if (!('command' in result)) {
+					await context.stdout(new TextEncoder().encode(Object.entries(result.env).map(([key,value])=>key+'='+value+'\n').join('')));
+					return 0;
+				}
+				if (killed) return 137;
+				child = await manager.spawn(result.command,result.args,{cwd:context.cwd,env:result.env});
+				if (killed) child.kill();
+				void context.stdin.pipeTo(new WritableStream({
+					write: bytes => child!.stdin.write(bytes),
+					close: () => child!.stdin.close(),
+				})).catch(()=>undefined);
+				const [status] = await Promise.all([
+					child.exit,
+					child.stdout.pipeTo(new WritableStream({write:context.stdout})),
+					child.stderr.pipeTo(new WritableStream({write:context.stderr})),
+				]);
+				return status;
+			} catch(error) {
+				await context.stderr(new TextEncoder().encode('env: '+String((error as Error).message)+'\n'));
+				const code = (error as {code?: string}).code;
+				return code === 'ENOENT' ? 127 : code === 'EACCES' ? 126 : 125;
+			}
+		})();
+		return {exit,kill(){killed=true;child?.kill();}};
+	});
+	manager.registerAlias('/bin/env','/usr/bin/env');
+	manager.registerAlias('env','/usr/bin/env');
+	// If the app tree owns /usr/bin, its immutable overlay supplies this
+	// link instead; otherwise create the actual guest link at bootstrap.
+	if (!await fs.exists('/usr/bin/env')) {
+		await fs.mkdir('/usr/bin',{recursive:true});
+		await vfs.symlink('/bin/env','/usr/bin/env');
+	}
 	// The POSIX shell searches /bin. Host commands are registered with bare
 	// names by their adapters, so expose explicit /bin aliases as well.
 	manager.registerAlias('/bin/git', 'git');
@@ -918,8 +973,15 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		};
 		if (options.signal?.aborted) throw new DOMException('The operation was aborted', 'AbortError');
 		const isSsh = command === 'ssh' || command === '/bin/ssh';
-		const target = curl ? KERNEL_SHELL : isSsh ? 'ssh' : command;
-		const raw = await manager.spawn(target, isSsh ? normalizeSshArgs(safeArgs) : safeArgs, merged);
+		let target = curl ? KERNEL_SHELL : isSsh ? 'ssh' : command;
+		let actualArgs = isSsh ? normalizeSshArgs(safeArgs) : safeArgs;
+		if(!curl&&!isSsh&&!manager.hasBinary(target)) {
+			const path=await executablePath(fs,manager,target,merged.cwd!,merged.env!);
+			const resolved=path && await nodeScript(fs,manager,path,actualArgs,merged.cwd!,merged.env!);
+			if(resolved){target=resolved.command;actualArgs=resolved.args;}
+			else if(path)target=path;
+		}
+		const raw = await manager.spawn(target, actualArgs, merged);
 		// Job control owns ^C/^Z routing for terminal shells, and a process
 		// ended by a signal reports 128+n like a POSIX wait status.
 		if (options.pty && ['/bin/dsh', '/bin/sh', 'dsh', 'sh'].includes(target)) jobs.markInteractive(raw.pid);

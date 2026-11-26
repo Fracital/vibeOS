@@ -357,7 +357,7 @@ stage2() {
 	rm -rf -- "$root"
 	python3 -I "$here/rootfs.py" union "$root" "${trees[@]}" --skip "${union_skip[@]}" > "$logs/rootfs.log" 2>&1 || fail "rootfs union (see $logs/rootfs.log)"
 	[[ -s "$fc_etc/fonts.conf" ]] || fail "missing $fc_etc/fonts.conf (run build-gtk3-broadway.sh)"
-	mkdir -p "$root/etc/fonts"
+	mkdir -p "$root/etc/fonts" "$root/opt"
 	cp -rL -- "$fc_etc/." "$root/etc/fonts/"
 	# one descriptor per program, and the aliases (xfrun4 is
 	# xfce4-appfinder started under that name, as upstream's symlink;
