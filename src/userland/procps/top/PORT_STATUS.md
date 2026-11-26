@@ -11,7 +11,7 @@ No command registered yet. Do not merge as a runnable top.
 
 ## Verification
 
-65 passing Node tests (CLI bytes and exit status, helper tests, field descriptors, current toprc file bytes after native W, c/W, S/W, and fractional delay). Strict standalone tsc passed. No batch frame, interactive screen, browser or RGBA parity claimed.
+67 passing Node tests (CLI bytes and exit status, helper tests, field descriptors, current toprc file bytes after native W, c/W, S/W, and fractional delay). Strict standalone tsc passed. Default task header and row bytes match native top at widths 40, 80, 132 and 512 for a sleeping Linux child in an isolated test oracle. Session procfs adapter requires explicit field availability. No full batch frame, interactive screen, browser or RGBA parity claimed.
 
 ## Dependencies requested through lil xan
 
@@ -37,11 +37,11 @@ top.c: Fieldstab and classic RC defaults copied mechanically. Current k-format r
 | 632 | sig_endpgm | not ported |
 | 663 | sig_paused | not ported |
 | 674 | sig_resize | not ported |
-| 717 | utf8_cols | not ported |
-| 734 | utf8_delta | not ported |
-| 753 | utf8_embody | not ported |
-| 768 | utf8_justify | not ported |
-| 788 | utf8_proper_col | not ported |
+| 717 | utf8_cols | ported; not independently exhaustive |
+| 734 | utf8_delta | ported; not independently exhaustive |
+| 753 | utf8_embody | ported; not independently exhaustive |
+| 768 | utf8_justify | ported; not independently exhaustive |
+| 788 | utf8_proper_col | ported; not independently exhaustive |
 | 873 | capsmk | not ported |
 | 899 | show_msg | not ported |
 | 926 | show_pmt | not ported |
@@ -65,18 +65,18 @@ top.c: Fieldstab and classic RC defaults copied mechanically. Current k-format r
 | 1629 | make_chr | ported; not independently exhaustive |
 | 1651 | make_num | ported; not independently exhaustive |
 | 1668 | make_str | ported; not independently exhaustive |
-| 1684 | make_str_utf8 | not ported |
+| 1684 | make_str_utf8 | ported; not independently exhaustive |
 | 1717 | scale_mem | ported; not independently exhaustive |
 | 1744 | scale_num | ported; not independently exhaustive |
 | 1779 | scale_pcnt | ported; not independently exhaustive |
 | 1911 | scale_tics | ported; not independently exhaustive |
 | 2168 | adj_geometry | not ported |
-| 2282 | build_headers | not ported |
-| 2375 | calibrate_fields | not ported |
+| 2282 | build_headers | partial |
+| 2375 | calibrate_fields | partial |
 | 2479 | display_fields | not ported |
 | 2568 | fields_utility | not ported |
-| 2589 | widths_resize | not ported |
-| 2724 | zap_fieldstab | not ported |
+| 2589 | widths_resize | ported; not independently exhaustive |
+| 2724 | zap_fieldstab | partial |
 | 2775 | cpus_refresh | not ported |
 | 2806 | memory_refresh | not ported |
 | 2865 | tasks_refresh | not ported |
@@ -142,7 +142,7 @@ top.c: Fieldstab and classic RC defaults copied mechanically. Current k-format r
 | 6681 | do_memory | not ported |
 | 6771 | do_key | not ported |
 | 6835 | summary_show | not ported |
-| 7125 | task_show | not ported |
+| 7125 | task_show | partial |
 | 7183 | window_hlp | not ported |
 | 7244 | window_show | not ported |
 | 7269 | frame_hlp | not ported |

@@ -159,3 +159,69 @@ with tempfile.TemporaryDirectory(prefix='vibeos-top-oracle-') as h:
 		assert.deepEqual(Buffer.from(write_rcfile(read, 'top')), ref.stdout);
 	}
 });
+
+test('proc stat parser handles closing parentheses in comm and rejects missing fields', async () => {
+	const {parse_stat, parse_loadavg, ProcUnavailable, parse_cpu_stat} = await import('./procfs.ts');
+	const s = parse_stat('123 (a b) c) S 1 2 3 0 0 4194304 0 0 0 0 0 0', '/proc/123/stat');
+	assert.equal(s.pid,123n);
+	assert.equal(s.comm,'a b) c');
+	assert.equal(s.field(4),1n);
+	assert.throws(() => s.field(39), ProcUnavailable);
+	assert.deepEqual(parse_loadavg('1.23 4.56 7.89 1/10 123\n'), {avg:[1.23,4.56,7.89],running:1n,total:10n,lastPid:123n});
+	assert.throws(() => parse_cpu_stat('cpu 1 2 3'), ProcUnavailable);
+});
+
+test('default columns and row bytes match real top for a sleeping child', async () => {
+	const {Fieldstab,default_rc,zap_fieldstab,calibrate_fields,task_show} = await import('./top.ts');
+	const {read_task,parse_meminfo,ProcUnavailable} = await import('./procfs.ts');
+	const fs = await import('node:fs/promises');
+	const {spawn} = await import('node:child_process');
+	const {once} = await import('node:events');
+	const home = mkdtempSync(join(tmpdir(), 'vibeos-top-test-'));
+	const child = spawn('/usr/bin/sleep',['30'],{stdio:'ignore'});
+	try {
+		await once(child,'spawn');
+		const reader = {
+			read: path => fs.readFile(path),
+			list: path => fs.readdir(path),
+			readlink: path => fs.readlink(path),
+			available: () => true, // real Linux fixture only, never session fallback
+			hertz: BigInt(spawnSync('getconf',['CLK_TCK']).stdout.toString().trim()),
+			pageBytes: BigInt(spawnSync('getconf',['PAGESIZE']).stdout.toString().trim()),
+			userName: async uid => {
+				const row = (await fs.readFile('/etc/passwd','utf8')).split('\n').map(line => line.split(':')).find(row=>row[2]===String(uid));
+				return row?.[0] ?? String(uid);
+			},
+			groupName: async gid => String(gid),
+			ttyName: async () => '?',
+			processorNode: async () => {throw new Error('not requested');},
+		};
+		const pidLength=String(Number(await fs.readFile('/proc/sys/kernel/pid_max','utf8'))).length;
+		const mem_TOT=parse_meminfo(await fs.readFile('/proc/meminfo','utf8')).get('MemTotal');
+		const uptime=Number((await fs.readFile('/proc/uptime','utf8')).split(' ')[0]);
+		for(const width of [40,80,132,512]) {
+			const rc=default_rc(), table=Fieldstab.map(f=>({...f}));
+			const q={rc:rc.win[0],winnum:1,begpflg:0,endpflg:0,pflgsall:[],procflgs:[],varcolsz:0,columnhdr:'',usrseltyp:''};
+			const Cpu_pmax=zap_fieldstab(table,false,pidLength,1,1,rc,false);
+			const items=calibrate_fields(table,[q],width,false);
+			const before=await read_task(reader,child.pid,null,items,null,uptime);
+			const ref=spawnSync('/usr/bin/top',['-b','-n1','-w'+width,'-p'+child.pid],{env:{...process.env,HOME:home,XDG_CONFIG_HOME:home,LC_ALL:'C',TERM:'xterm'},timeout:3000});
+			assert.ifError(ref.error);
+			assert.equal(ref.status,0,ref.stderr.toString());
+			const after=await read_task(reader,child.pid,null,items,before,uptime);
+			const row=task_show(q,table,after,{hertz:reader.hertz,Cpu_pmax,Frame_etscale:1,mem_TOT,Restrict_some:false,zero_suppress:false,tics_scaled:0,autox:new Set(),wcwidth:()=>1},false,0,()=>String(after.PIDS_CMD),()=>true);
+			// Native PUFF removes trailing ASCII spaces in batch output.
+			const batch = text => text.replace(/ +$/,'');
+			const bytes=ref.stdout.toString().split('\n');
+			const start=bytes.findIndex(line=>line.trimStart().startsWith('PID USER'));
+			assert.ok(start>=0);
+			assert.equal(batch(q.columnhdr),bytes[start]);
+			assert.equal(batch(row),bytes[start+1]);
+		}
+		await assert.rejects(read_task({...reader,available:()=>false},child.pid,null,['PIDS_TICS_ALL'],null,uptime),ProcUnavailable);
+	} finally {
+		child.kill();
+		await once(child,'exit');
+		rmSync(home,{recursive:true,force:true});
+	}
+});
