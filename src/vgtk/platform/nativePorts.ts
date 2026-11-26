@@ -40,6 +40,9 @@ export interface DBusPeer {
 }
 export interface NativeViewOptions {
 	title?: string;
+	/** GtkWindow icon name and explicit desktop entry identity. */
+	iconName?: string;
+	desktopId?: string;
 	/** Per-process GTK preference, applied to all of its detached surfaces. */
 	preferDark?:boolean;
 	width?: number;
@@ -51,6 +54,8 @@ export interface NativeViewOptions {
 	transientFor?: string;
 	kind?: 'window' | 'dock' | 'desktop' | 'popup';
 }
+/** Runtime supplies the registered process's argv[0], not the view caller. */
+export interface NativeViewOpenOptions extends NativeViewOptions { program?: string }
 export interface NativeCloseGeometry { width: number; height: number; maximized: boolean; fullscreen: boolean }
 export interface NativeIceConnection { id: number; pid: number; hostname: string; port: MessagePort }
 export interface NativeSessionEnvironment { SESSION_MANAGER: string; ICEAUTHORITY: string }
@@ -165,7 +170,7 @@ export interface NativePortAdapter {
 	readDBusBody(message: DBusMessage): unknown[];
 	listenNativeIce?(path: string, accept: (connection: NativeIceConnection) => void): Promise<Unsubscribe>;
 	installSessionEnvironment?(env: NativeSessionEnvironment): Promise<Unsubscribe>;
-	openView(instanceId: string, options?: NativeViewOptions, portId?: NativePortId): Promise<string | undefined>;
+	openView(instanceId: string, options?: NativeViewOpenOptions, portId?: NativePortId): Promise<string | undefined>;
 	setPreferDark?(instanceId:string,value:boolean):Promise<void>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
@@ -244,7 +249,7 @@ export class NativePortRuntime {
 			},
 			openView: options => {
 				if (!live || this.disposed) return Promise.reject(Error('Native port is stopped: ' + port.id));
-				return this.adapter.openView(instanceId, options, port.id);
+				return this.adapter.openView(instanceId, {...options,program:argv[0]}, port.id);
 			},
 			closeView: () => this.adapter.closeView(instanceId),
 		};

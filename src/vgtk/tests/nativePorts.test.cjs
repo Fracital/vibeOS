@@ -85,6 +85,16 @@ test('on-demand launch, repeat argv, view close stops handle and suppresses stal
 	assert.equal(stopped, 2);
 });
 
+test('native views forward explicit GTK identity with actual executable', async () => {
+	const { runtime, events } = fixture([descriptor('taskmanager',async host=>{
+		await host.openView({iconName:'org.xfce.taskmanager',desktopId:'xfce4-taskmanager'});
+		return {dispose(){}};
+	},{startup:'on-demand',replaces:['xfce4-taskmanager']})], '?native-taskmanager=1');
+	await runtime.launch(['/usr/bin/xfce4-taskmanager']);
+	assert.deepEqual(events.find(e=>e[0]==='open'),['open','taskmanager',{iconName:'org.xfce.taskmanager',desktopId:'xfce4-taskmanager',program:'/usr/bin/xfce4-taskmanager'}]);
+	await runtime.dispose();
+});
+
 test('failed boot rolls back previously started components and never reports readiness', async () => {
 	let stopped = 0;
 	const { runtime } = fixture([
