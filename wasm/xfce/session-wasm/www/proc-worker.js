@@ -136,7 +136,7 @@ function populatePackedRoot(FS, rootfs, linkError) {
 }
 
 self.onmessage = (e)=>{
-	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort, kernelPort, systemBusFds } = e.data;
+	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort, kernelPort, systemBusFds, counters } = e.data;
 	self.onmessage = null;
 	// The kernel's request/reply stream is independent of the display and
 	// page clipboard. Old launchers omit the port and use the page relay.
@@ -157,6 +157,7 @@ self.onmessage = (e)=>{
 	const displayPost = (msg, transfer)=>displayPort ? displayPort.postMessage(msg, transfer || []) : post(msg, transfer);
 
 	const vibeosProc = {
+		...(counters?{counters:true}:{}),
 		pid,
 		ppid,
 		pgid,
@@ -167,8 +168,8 @@ self.onmessage = (e)=>{
 		// vibeos-kfd.js once the runtime is up
 		kfs: kfs || null,
 		cwd: null,
-		inbox(ptr, cap, memory, heapMax, cpuPtr) {
-			kernelPost({ type: 'inbox', ptr, cap, memory, heapMax, cpuPtr });
+		inbox(ptr, cap, memory, heapMax, cpuPtr, livePtr, liveCount) {
+			kernelPost({ type: 'inbox', ptr, cap, memory, heapMax, cpuPtr, ...(counters&&livePtr?{livePtr,liveCount}:{}) });
 		},
 		spawn(req) {
 			kernelPost({ type: 'spawn', ...req });
@@ -448,7 +449,26 @@ self.onmessage = (e)=>{
 	const wasmUrl = new URL(script.replace(/\.js$/, '.wasm'), self.location.href).href;
 	let wasmWaiter = null;
 	const instantiateWasm = (imports, receive)=>{
-		const own = ()=>WebAssembly.instantiateStreaming(fetch(wasmUrl), imports).then((r)=>receive(r.instance, r.module));
+		// Pinned Emscripten 7.0.1 receiveInstance reads instance.exports,
+		// then binds the direct main to __main_argc_argv. Linker --wrap=main
+		// does not intercept a JS call to that export. Leave proxy-main
+		// alone (its pthread entry is already measured) and preserve the
+		// exact unmodified exports object for default-off and old factories.
+		const received=(instance,module)=>{
+			const e=instance.exports;
+			if(counters&&typeof e.vibeos_cpu_live_main_enter==='function'&&
+				typeof e.vibeos_cpu_live_main_leave==='function'&&
+				typeof e.__main_argc_argv==='function'&&typeof e._emscripten_proxy_main!=='function'){
+				const main=e.__main_argc_argv;
+				return receive({exports:{...e,__main_argc_argv:(...args)=>{
+					const owner=e.vibeos_cpu_live_main_enter();
+					try{return main(...args);}
+					finally{e.vibeos_cpu_live_main_leave(owner);}
+				}}},module);
+			}
+			return receive(instance,module);
+		};
+		const own = ()=>WebAssembly.instantiateStreaming(fetch(wasmUrl), imports).then((r)=>received(r.instance, r.module));
 		wasmWaiter = (msg)=>{
 			wasmWaiter = null;
 			if(msg.module == null) {
@@ -456,7 +476,7 @@ self.onmessage = (e)=>{
 				own();
 				return;
 			}
-			WebAssembly.instantiate(msg.module, imports).then((instance)=>receive(instance, msg.module), (err)=>{
+			WebAssembly.instantiate(msg.module, imports).then((instance)=>received(instance, msg.module), (err)=>{
 				kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: FAIL instantiate ${wasmUrl}: ${err && err.message ? err.message : err}` });
 				finish(1);
 			});

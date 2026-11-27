@@ -43,6 +43,8 @@ export async function startKernelWorker(options, {
 		display: ()=>system.display?.() ?? null,
 		hostProcesses: ()=>system.hostProcesses?.() ?? [],
 		blockSnapshot:()=>system.blockSnapshot?.() ?? null,
+		browserMemory:()=>system.browserMemory?.() ?? null,
+		networkSnapshot:()=>system.networkSnapshot?.() ?? null,
 		hostSignal: (pid,sig)=>system.hostSignal?.(pid,sig) ?? false,
 		hostSetNice: (pid,nice)=>system.hostSetNice?.(pid,nice)??false,
 		dbusOpen(bus) {
@@ -280,7 +282,7 @@ export async function startKernelWorker(options, {
 	worker.postMessage({type:'init',config:{
 		programs,rootfs,workerUrl,pthreadUrl,host:!!host,shell:true,systemBusFds:!!fdBroker,
 		fs:{genBuffer:fs.genBuffer,slotBuffer:fs.slotBuffer,mounts:fs.mounts(),quota:fs.quota},
-		system:{bootTime:system.bootTime,uname:system.uname}
+		system:{bootTime:system.bootTime,uname:system.uname,kernelCounters:system.kernelCounters===true}
 	}});
 	return ready;
 }

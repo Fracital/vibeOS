@@ -636,13 +636,19 @@ export class NiceScheduler {
 		this.pending=false;
 	}
 	run(pid,nice,action) {
-		if(!this.pending && nice===0 && !this.queues.size)return action();
+		if(!this.pending && nice===0 && !this.queues.size)return this.execute(pid,action);
 		let queue=this.queues.get(pid);
 		if(!queue){queue={finish:this.clock,items:[]};this.queues.set(pid,queue);}
 		const finish=Math.max(queue.finish,this.clock)+Math.pow(1.25,nice);
 		queue.finish=finish;
 		queue.items.push({finish,action});
 		if(!this.pending){this.pending=true;this.schedule(()=>this.drain());}
+	}
+	execute(pid,action) {
+		const before=this.activePid;
+		this.activePid=pid;
+		try{return action();}
+		finally{this.activePid=before;}
 	}
 	drain() {
 		let best=null,finish=Infinity;
@@ -654,7 +660,7 @@ export class NiceScheduler {
 		const q=this.queues.get(best),item=q.items.shift();
 		this.clock=finish;
 		if(!q.items.length)this.queues.delete(best);
-		try{item.action();}
+		try{this.execute(best,item.action);}
 		finally{
 			if(this.queues.size)this.schedule(()=>this.drain());
 			else this.pending=false;

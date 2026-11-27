@@ -247,6 +247,7 @@ export class ProcKernel {
 		this.programs = programs;
 		this.log = log;
 		this.rootfs = rootfs;
+		this.kernelCounters=system.kernelCounters===true;
 		this.resolve = resolve;
 		if(fs == null) {
 			fs = new KernelFs({ log });
@@ -364,7 +365,10 @@ export class ProcKernel {
 	}
 
 	newPid() {
-		return this.allocPid ? this.allocPid() : this.nextPid++;
+		const pid=this.allocPid ? this.allocPid() : this.nextPid++;
+		this.lastPid=pid;
+		this.spawnCount=(this.spawnCount??0)+1;
+		return pid;
 	}
 
 	newProc(fields) {
@@ -467,6 +471,7 @@ export class ProcKernel {
 		} else {
 			if(fixedPid && this.procs.has(fixedPid))return -10;
 			pid = fixedPid || this.newPid();
+			if(fixedPid){this.lastPid=pid;this.spawnCount=(this.spawnCount??0)+1;}
 			proc = this.newProc({
 				pid, ppid, name, detached, stdoutFd, stderrFd,
 				pgid: ppid && !jobGroup ? parent.pgid : pid,
@@ -543,6 +548,7 @@ export class ProcKernel {
 			}
 		};
 		const init = {
+			...(this.kernelCounters?{counters:true}:{}),
 			script: program.script,
 			factory: program.factory,
 			pid,
@@ -594,6 +600,7 @@ export class ProcKernel {
 			throw new Error('invalid page process');
 		const pid = fixedPid || this.newPid();
 		if(this.procs.has(pid))throw new Error('page process PID already used');
+		if(fixedPid){this.lastPid=pid;this.spawnCount=(this.spawnCount??0)+1;}
 		const name = String(argv[0]).split('/').pop();
 		const proc = this.newProc({pid, ppid:0, pgid:pid, sid:pid, name, argv:argv.map(String),
 			path:path || null, program:path || argv[0], desktopId, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks, stdoutFd:-1, stderrFd:-1, pageLines:new Map()});
@@ -1712,6 +1719,7 @@ export class ProcKernel {
 	execSelf(proc, image) {
 		const old = proc.worker;
 		proc.cpuOffset=this.procfs.cpuOf(proc);
+		this.procfs.guestCpu?.exec(proc);
 		proc.cpu=null;proc.heapMax=0;
 		this.closeCli(proc);
 		this.closeSystemDbusAll(proc);
@@ -1771,6 +1779,7 @@ export class ProcKernel {
 			proc.heapMax = typeof msg.heapMax === 'number' ? msg.heapMax : 0;
 			// the microseconds its threads ran (vibeos-cpu.c; /proc/PID/stat)
 			proc.cpu = typeof msg.cpuPtr === 'number' && msg.cpuPtr % 8 === 0 && msg.cpuPtr > 0 ? new BigUint64Array(msg.memory.buffer, msg.cpuPtr, 1) : null;
+			proc.cpuLive=this.kernelCounters&&msg.livePtr?{memory:msg.memory,ptr:msg.livePtr,count:msg.liveCount}:null;
 			proc.inbox = {
 				memory: msg.memory,
 				cap: msg.cap,
@@ -2184,7 +2193,8 @@ export class ProcKernel {
 		if(this.activePick?.proc===proc)this.activePick.abort.abort();
 		proc.pickRequests?.forEach(abort=>abort.abort());
 		proc.pickRequests?.clear();
-		proc.finalUserMicros=proc.host ? proc.hostFinal?.userMicros : proc.cpu ? this.procfs.cpuOf(proc) : undefined;
+		const liveFinal=this.procfs.guestCpu?.retire(proc);
+		proc.finalUserMicros=proc.host ? proc.hostFinal?.userMicros : this.kernelCounters ? liveFinal : proc.cpu ? this.procfs.cpuOf(proc) : undefined;
 		if(proc.host){
 			proc.systemMicros+=(proc.hostFinal?.systemMicros??0);
 			proc.childUserMicros+=(proc.hostFinal?.childUserMicros??0);

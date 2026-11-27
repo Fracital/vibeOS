@@ -97,6 +97,8 @@ export function createKernelWorkerRuntime(send, config) {
 			display: ()=>rpc.sync('display'),
 			hostProcesses: config.host ? ()=>rpc.sync('hostProcesses') : null,
 			blockSnapshot:()=>rpc.sync('blockSnapshot'),
+			browserMemory:config.system.kernelCounters?()=>rpc.sync('browserMemory'):null,
+			networkSnapshot:config.system.kernelCounters?()=>rpc.sync('networkSnapshot'):null,
 			hostSignal: config.host ? (pid,sig)=>rpc.sync('hostSignal',[pid,sig]) : null,
 			hostSetNice:config.host?(pid,nice)=>rpc.sync('hostSetNice',[pid,nice]):null
 		},
@@ -191,7 +193,7 @@ export function createKernelWorkerRuntime(send, config) {
 				for(const notify of shellListeners)notify();
 			} else broker.receive(msg);
 		},
-		close() { for(const proc of kernel.procs.values())if(proc.cli&&!proc.exited)kernel.reap(proc,0,9);ice.close();broker.close();rpc.close(); }
+		close() { kernel.procfs.close();for(const proc of kernel.procs.values())if(proc.cli&&!proc.exited)kernel.reap(proc,0,9);ice.close();broker.close();rpc.close(); }
 	};
 }
 

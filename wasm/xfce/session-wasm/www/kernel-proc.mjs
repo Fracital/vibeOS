@@ -18,6 +18,10 @@
 // that is not there now may be there on the next lookup). Both trees are
 // read only.
 
+import {GuestCpuAccounting} from './kernel-counters.mjs';
+import {GuestLoadAverage} from './kernel-loadavg.mjs';
+import {measuredMemoryFields} from './kernel-browser-memory.mjs';
+
 const ENOENT = 44, EINVAL = 28, ENOSYS = 52, EBADF = 8, EROFS = 69, ENOTDIR = 54, EISDIR = 31;
 const S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
 const O_ACCMODE = 3, O_RDONLY = 0;
@@ -107,7 +111,7 @@ export class ProcFs {
 	//    commands) that have no process here;
 	//  pageProcesses: [{ pid, name, argv, runtime }] parts of the system that run on
 	//    the page itself, not as programs (the window manager)
-	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null } = {}) {
+	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null, kernelCounters = false, browserMemory = null, networkSnapshot = null } = {}) {
 		this.kernel = kernel;
 		this.bootTime = bootTime;
 		this.uptimeStart = Math.max(0,Date.now()-bootTime);
@@ -135,9 +139,31 @@ export class ProcFs {
 		this.cpuSeen = new Map();
 		this.cpuEnded = 0;
 		this.cpuObserved = false;
+		this.guestCpu=kernelCounters?new GuestCpuAccounting(kernel):null;
+		this.browserMemory=kernelCounters?browserMemory:null;
+		this.networkSnapshot=kernelCounters?networkSnapshot:null;
+		this.guestLoad=kernelCounters?new GuestLoadAverage():null;
+		if(this.guestLoad){
+			this.loadTimer=setInterval(()=>this.sampleLoad(),5000);
+			this.loadTimer.unref?.();
+		}
 		this.mountIds = new Map();
 		this.nextMountId = 1;
 		this.build();
+	}
+
+	close(){if(this.loadTimer!=null)clearInterval(this.loadTimer);this.loadTimer=null;}
+	sampleLoad(now=performance.now()){
+		if(!this.guestLoad)return false;
+		const snapshot=this.guestCpu.snapshot();
+		const available=this.guestLoad.sample(now,snapshot);
+		if(available)this.loadRunning=snapshot.running;
+		return available;
+	}
+	loadAvailable(){return !!this.guestLoad?.available&&this.guestCpu.snapshot().available;}
+	loadavgText(){
+		const snapshot=this.guestCpu.snapshot();
+		return this.guestLoad.text(snapshot.available?snapshot.running:this.loadRunning,this.processes().size,this.kernel.lastPid??0);
 	}
 
 	// the microseconds the threads of PROC (a process of this kernel) ran:
@@ -200,6 +226,22 @@ export class ProcFs {
 		return [['/proc', PROC_ROOT], ['/sys', SYS_ROOT]];
 	}
 
+	// The virtual Wisp relay interface counts measured DATA payloads and
+	// frames, not physical NIC/IP packets. Unknown means absent.
+	networkFields(){
+		try{
+			const n=this.networkSnapshot?.();
+			if(n&&['up','down'].includes(n.operstate)&&['rxBytes','txBytes','rxPackets','txPackets'].every(k=>Number.isSafeInteger(n[k])&&n[k]>=0))return n;
+		}catch{}
+		return null;
+	}
+	networkText(){
+		const n=this.networkFields();if(!n)fail(ENOENT);
+		return 'Inter-|   Receive                                                |  Transmit\n'+
+			' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n'+
+			' wisp0: '+[n.rxBytes,n.rxPackets,0,0,0,0,0,0,n.txBytes,n.txPackets,0,0,0,0,0,0].join(' ')+'\n';
+	}
+
 	// ---- the fixed tree ----
 
 	build() {
@@ -219,6 +261,7 @@ export class ProcFs {
 		file(PROC_ROOT, 'meminfo', ()=>this.meminfoText());
 		file(PROC_ROOT, 'cpuinfo', ()=>this.cpuinfoText());
 		file(PROC_ROOT, 'stat', ()=>this.statText());
+		if(this.guestLoad)add(next++,PROC_ROOT,'loadavg','file',{text:()=>this.loadavgText(),visible:()=>this.loadAvailable()});
 		file(PROC_ROOT, 'version', ()=>{
 			const u = this.uname;
 			return `${u.sysname} version ${u.release} (${u.machine}) ${u.version}\n`;
@@ -233,6 +276,17 @@ export class ProcFs {
 			class: dir(SYS_ROOT, 'class'),
 			devices: dir(SYS_ROOT, 'devices')
 		};
+		if(this.networkSnapshot){
+			const visible=()=>!!this.networkFields();
+			const net=add(next++,PROC_ROOT,'net','dir',{visible});
+			add(next++,net,'dev','file',{visible,text:()=>this.networkText()});
+			const cls=add(next++,sys.class,'net','dir',{visible});
+			const relay=add(next++,cls,'wisp0','dir',{visible});
+			add(next++,relay,'operstate','file',{visible,text:()=>this.networkFields().operstate+'\n'});
+			const stats=add(next++,relay,'statistics','dir',{visible});
+			for(const [name,key] of [['rx_bytes','rxBytes'],['tx_bytes','txBytes'],['rx_packets','rxPackets'],['tx_packets','txPackets']])
+				add(next++,stats,name,'file',{visible,text:()=>this.networkFields()[key]+'\n'});
+		}
 		// the display vibeOS draws on, as a DRM connector
 		const drm = dir(sys.class, 'drm');
 		// the GPU: the browser's WebGL renderer as a device of the Open
@@ -284,7 +338,18 @@ export class ProcFs {
 			limit:records.length&&records.every(m=>m.limit!==null)?records.reduce((a,m)=>a+m.limit,0):null};
 	}
 
+	memoryFields(){
+		let browser=null;
+		try{browser=this.browserMemory?.();}catch{}
+		return measuredMemoryFields(this.wasmHeapTotals(),browser);
+	}
+
 	meminfoText() {
+		if(this.guestCpu){
+			const fields=this.memoryFields();
+			// Linux parser compatibility only; there is no measured cache.
+			return [...Object.entries(fields),['Buffers',0],['Cached',0]].map(([k,v])=>`${k}: ${Math.round(v/1024)} kB`).join('\n')+'\n';
+		}
 		const nav = globalThis.navigator;
 		const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
 		// what the session's processes hold: each one's wasm memory, and the
@@ -424,6 +489,25 @@ export class ProcFs {
 	// and count as idle. A browser does not say which core ran a Worker,
 	// so each cpuN line is an equal share of the total.
 	statText() {
+		if(this.guestCpu){
+			const a=this.guestCpu.snapshot();
+			const cores=Math.max(1,globalThis.navigator?.hardwareConcurrency||1);
+			const ticks=us=>Math.floor(us/10000);
+			const user=a.available?ticks(a.user):0;
+			const system=ticks(a.system);
+			// Virtual capacity of the reported logical CPUs, not physical
+			// CPU idle. Overcommit can exceed that capacity, so clamp at 0.
+			const capacity=Math.floor((this.uptimeStart+performance.now()-this.uptimeClock)*cores/10);
+			const idle=a.available?Math.max(0,capacity-user-system):0;
+			// No browser core affinity, nice split, IRQ, steal or I/O wait.
+			// Keep the Linux aggregate slots; omit the invented cpuN split.
+			return `cpu  ${user} 0 ${system} ${idle} 0 0 0 0 0 0
+btime ${Math.floor(this.bootTime/1000)}
+processes ${this.kernel.spawnCount??0}
+procs_running ${a.running}
+procs_blocked 0
+`;
+		}
 		const nav = globalThis.navigator;
 		const cores = Math.max(1, nav && nav.hardwareConcurrency || 1);
 		const up = Math.max(0, Date.now() - this.bootTime) / 10;
@@ -518,7 +602,7 @@ export class ProcFs {
 		const p=info.proc,h=info.hostRecord;
 		const m=this.memoryOf(p);
 		const wasmMemory=p?.inbox && m.vsize>0;
-		const user=p?.cpu ? this.cpuOf(p) : h?.userMicros;
+		const user=this.guestCpu&&!p?.host ? this.guestCpu.sample(p)?.busy??h?.userMicros : p?.cpu ? this.cpuOf(p) : h?.userMicros;
 		const system=p && !p.pageManaged ? (p.systemMicros??0)+(h?.systemMicros??0) : h?.systemMicros;
 		return {
 			utime:user, stime:system,
@@ -531,11 +615,19 @@ export class ProcFs {
 		};
 	}
 
+	stateOf(info,caller){
+		if(info.proc?.stopped||info.state==='T')return 'T';
+		if(this.guestCpu){
+			const row=this.guestCpu.sample(info.proc);
+			if(row)return row.runnable||this.kernel.scheduler?.queues.has(info.pid)||this.kernel.scheduler?.activePid===info.pid?'R':'S';
+		}
+		return info.pid===caller?'R':'S';
+	}
 	pidEntryText(info, entry, caller) {
 		const uid = 1000;
 		switch(entry) {
 		case 'stat': {
-			const state = info.proc?.stopped || info.state==='T' ? 'T' : info.pid === caller ? 'R' : 'S';
+			const state = this.stateOf(info,caller);
 			// tty_nr: /dev/pts/N is major 136, minor N
 			const tty = info.tty >= 0 ? (136 << 8) | (info.tty & 0xff) | ((info.tty >> 8) << 20) : 0;
 			const a=this.accountingOf(info);
@@ -559,7 +651,7 @@ export class ProcFs {
 			const m = this.accountingOf(info);
 			const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
 			const mem = m.vsize!=null ? `VmSize:\t${kb(m.vsize)}\nVmRSS:\t${kb(m.rss)}\n` : '';
-			return `Name:\t${info.name.slice(0, 15)}\nState:\t${info.proc?.stopped || info.state==='T' ? 'T (stopped)' : info.pid === caller ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\n${mem}${m.num_threads!=null?'Threads:\t'+m.num_threads+'\n':''}${['js','wasm'].includes(info.runtime) ? 'VibeosRuntime:\t'+info.runtime+'\n' : ''}`;
+			return `Name:\t${info.name.slice(0, 15)}\nState:\t${({T:'T (stopped)',R:'R (running)',S:'S (sleeping)'})[this.stateOf(info,caller)]}\nTgid:\t${info.pid}\nPid:\t${info.pid}\nPPid:\t${info.ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\n${mem}${m.num_threads!=null?'Threads:\t'+m.num_threads+'\n':''}${['js','wasm'].includes(info.runtime) ? 'VibeosRuntime:\t'+info.runtime+'\n' : ''}`;
 		}
 		case 'mounts':
 			return this.mountsText();
@@ -615,11 +707,23 @@ export class ProcFs {
 		try { this.readPage('stat',path,caller); } catch { return false; }
 		if(field==null||field==='')return true;
 		if(path.startsWith('/proc/self/'))path='/proc/'+caller+path.slice('/proc/self'.length);
+		if(path==='/proc/net/dev')return ['interfaces','wisp0:rx_bytes','wisp0:tx_bytes','wisp0:rx_packets','wisp0:tx_packets'].includes(field);
+		if(path==='/sys/class/net')return field==='interfaces';
+		if(path==='/sys/class/net/wisp0/operstate')return field==='operstate';
+		if(path.startsWith('/sys/class/net/wisp0/statistics/'))return field===path.split('/').pop();
 		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
+		if(path==='/proc/meminfo'&&this.guestCpu){const fields=this.memoryFields();return field==='guest_wasm_memory'?Object.hasOwn(fields,'MemTotal'):Object.hasOwn(fields,field);}
 		if(path==='/proc/meminfo')return field==='VibeosWasmHeapAllocated'||(field==='VibeosWasmHeapLimit'&&this.wasmHeapTotals().limit!==null)||field==='SwapTotal'||field==='SwapFree';
-		if(path==='/proc/loadavg')return false;
-		if(path==='/proc/stat')return field==='btime'||(field==='vibeos_wasm_busy_ticks'&&this.cpuObserved);
+		if(path==='/proc/loadavg')return this.loadAvailable()&&['load1','load5','load15','loadavg','running','total','lastPid'].includes(field);
+		if(path==='/proc/stat'){
+			if(this.guestCpu){
+				const a=this.guestCpu.snapshot();
+				return ['btime','processes','system','kernel_counters'].includes(field)||
+					(a.available&&['user','idle','procs_running','vibeos_wasm_busy_ticks'].includes(field));
+			}
+			return field==='btime'||(field==='vibeos_wasm_busy_ticks'&&this.cpuObserved);
+		}
 		if(path==='/proc/filesystems')return field==='types';
 		if(/^\/proc\/\d+\/mountinfo$/.test(path)){
 			if(field==='mounts')return true;
@@ -634,11 +738,12 @@ export class ProcFs {
 		if(match){
 			const info=this.processes().get(Number(match[1]));
 			if(!info)return false;
-			if(field==='State'||field==='state'||field==='3')return !!info.proc?.stopped||info.state==='T';
+			if(field==='State'||field==='state'||field==='3')return !!info.proc?.stopped||info.state==='T'||!!this.guestCpu?.sample(info.proc);
 			const a=this.accountingOf(info);
 			if(match[2]==='statm')return (field==='wasm_heap_pages'||field==='wasm_heap_limit_pages')&&a.rss!=null&&a.vsize!=null;
 			if(match[2]==='stat'){
 				if(field==='physical_rss')return false;
+				if(field==='guest_wasm_rss')return !!this.guestCpu&&a.rss!=null;
 				// Aliases identify the existing byte/page quantities in
 				// stat. RSS is in WASM pages, vsize in bytes.
 				if(field==='wasm_heap_pages')return a.rss!=null;
@@ -662,12 +767,13 @@ export class ProcFs {
 		if(ino===this.blockRoot || ino>=FIXED+0x100000&&ino<PIDS)this.refreshBlockNodes();
 		const fixed = this.fixed.get(ino);
 		if(fixed) {
+			if(fixed.visible&&!fixed.visible())fail(ENOENT);
 			return {
 				ino, kind: fixed.kind, mtime: this.mountTime,
 				text: fixed.text,
 				link: fixed.link ? ()=>fixed.link(caller) : null,
 				entries: fixed.kind === 'dir' ? ()=>{
-					const list = [...fixed.entries];
+					const list = [...fixed.entries].filter(([,ino])=>{const child=this.fixed.get(ino);return !child?.visible||child.visible();});
 					if(fixed.pids)for(const pid of [...this.processes().keys()].sort((a, b)=>a - b))list.push([String(pid), PIDS + pid * 16]);
 					return list;
 				} : null

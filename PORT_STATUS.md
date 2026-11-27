@@ -1682,3 +1682,182 @@ all four cells fetch neither zone helper nor archive, localtime absent.
 Eight browser runs pass. Screenshots and PTY verified. Evidence
 .parity/clock-zone/opt-in; reverted default readings in
 .parity/clock-zone/reverted. No push or deployment.
+
+## Browser counters track: focused in-flight busy-loop ABI probe (2026-11-27)
+
+Independent branch claude/kernel-browser-counters, based on shipped
+composition 5 e07946c9 (native 6049f8178584eeb7). This commit adds only
+test sources and the reproducible focused probe recipe. It does not
+enable kernel-counters, change /proc, or relink a production factory.
+
+The existing vibeos-cpu.c adds a pthread's elapsed runnable interval
+only at its next emscripten_futex_wait call; a tight loop can run for
+seconds without updating the counter or /proc/PID/stat field 14.
+A Worker busy in WASM cannot answer messages, and the actual blocking
+WASM memory.atomic.wait32 instruction is not a JavaScript Atomics.wait
+call that a page can instrument. The focused probe uses a shared
+seqlock-protected slot with completed microseconds and in-flight start
+timestamp, a pthread entry/cleanup trampoline, and futex wait boundaries.
+The original C counter remains in the test for a simultaneous control.
+The cross-realm monotonic epoch is performance.timeOrigin+performance.now.
+This measures elapsed runnable intervals, not actual physical CPU time.
+
+Build: tests/build-kernel-busy-probe.sh, using pinned Emscripten 7.0.1
+and retained composition-3 runtime objects; only the probe links. Probe
+wasm SHA256 1f5658ae3635b3bb59ab12fe9b5b5349f950f296c56f7e51579ba5090ec8a57e;
+JS e21b71061c3f22370aaaf26f5971fec770917f96d01afd15e9058c4d631b1c28.
+Serve the probe at /abi-probe/ in a private clone of the exact composition
+5 protected dist; run tests/kernel-busy-probe.mjs in each browser/scale.
+The test spawns the real guest WASM through its page-owned process kernel.
+During a seven-second uninterrupted pthread loop, sample the shared slots
+and real /proc/PID/stat every 200ms; then observe a seven-second blocking
+wait and another two-second loop. The browser sees the in-flight interval
+without any cooperation from the busy loop.
+
+| Cell | Busy / idle samples | In-flight busy us delta | Legacy us delta | Settled idle us delta | utime ticks delta |
+|---|---:|---:|---:|---:|---:|
+| C1 | 35 / 35 | 6812585 | 0 | 0 | 0 |
+| C2 | 35 / 35 | 6810295 | 0 | 0 | 0 |
+| F1 | 35 / 35 | 6881360 | 0 | 0 | 0 |
+| F2 | 35 / 35 | 6857540 | 0 | 0 | 0 |
+
+Every busy sample had a runnable slot; every settled idle sample had
+none. All four probes exited zero. RSS field 24 was 256 WASM pages (64 KiB
+each); Chromium reported 27 logical CPUs, Firefox 32. No core affinity
+or physical CPU measurement is inferred. Private stage protected/immutable
+checks pass; default-off frozen desktop RGBA C1/C2/F1/F2 0/0/0/0.
+All eight serial browser invocations pass. This is a no-product-change
+control, not a gate of a completed provider.
+
+The focused test's eight lifetime slots are deliberately not a production
+allocator. Before general use, qualify non-proxy main runtime execution
+(BusyBox), cancellation/exit and slot reuse, and preserve the legacy
+counter when the flag is off. Full in-flight instrumentation must link
+into the guest runtime factories. The exact 22 unique factories in the
+shipped programs.json are: btop, busybox, fastfetch, gtk-apps, gtk-client,
+gtk-shell, iceauth, mousepad, notify-send, thunar, vibeos-window-icon,
+wrapper-2.0, xfce4-about, xfce4-popup-applicationsmenu,
+xfce4-popup-whiskermenu, xfce4-session, xfce4-taskmanager, xfce4-terminal,
+xfconf-query, xfconfd, xfdesktop-settings, xfwm4. btop is coordinated with
+its owner; no infrastructure factory relink is implied. Broad relink
+requires separate resource authorization.
+
+Evidence .parity/browser-counters/{build.log,protected.log,gates.log,
+probe-summary.json,chromium-1.json,chromium-2.json,firefox-1.json,
+firefox-2.json,probe-*.log,default-*.log,base-manifests.sha256}.
+Summary SHA256 00958f73438f7b81e7a4003b32ea261f36d913d371d45cc67368ea56f272b63e.
+Original protected manifests unchanged. No push or deployment.
+
+### Guest runnable CPU ABI v1 and procfs provider (2026-11-27)
+
+Source-only provider following the focused 78c60f7f experiment. The future
+21-factory session link recipe adds vibeos-cpu-live.o and
+--wrap=pthread_create; btop requires its owner's matching link recipe.
+Neither production relink has been run. Only the two test probes linked.
+The first direct-main test failed because --wrap=main does not intercept
+the Emscripten exported __main_argc_argv. Fixed by bracketing that export
+in the opt-in receiveInstance path; proxy-main uses the pthread trampoline.
+The failed evidence is retained under lifecycle/failed-wrap-main.
+
+128 reusable seqlocked shared slots report completed and ongoing runnable
+elapsed intervals; futex waits pause them, cleanup releases claims, and
+slot exhaustion fails closed. This is guest runnable elapsed time, not
+physical CPU time. It includes possible host descheduling and omits
+unobserved browser event callbacks. Legacy counter/exports remain on the
+default path. /proc/stat opt-in user and idle require complete native
+coverage, system is measured kernel request service elapsed time, and
+idle is virtual logical-CPU capacity minus observed busy time. No cpuN
+rows or invented affinity/nice/IRQ/iowait/steal split; availability false
+for unmeasured fields. PID utime/stime USER_HZ=100; field 24 is 64 KiB
+WASM pages, opt-in guest_wasm_rss availability, physical_rss false.
+Old factories without the ABI fail closed, including retired processes.
+
+Four isolated real process-kernel lifecycle cells passed both direct-main
+and proxy-main, cancellation, 140 thread creations/reuse, zero settled
+idle delta and no live slot ghosts. Busy microseconds direct/proxy and
+utime ticks direct/proxy:
+
+| Cell | Busy us | Utime ticks |
+|---|---:|---:|
+| C1 | 6883400 / 6874060 | 688 / 688 |
+| C2 | 6883415 / 6879859 | 688 / 688 |
+| F1 | 6776659 / 6787160 | 678 / 679 |
+| F2 | 6774300 / 6845320 | 678 / 684 |
+
+Private protected stage 660f62f0ea053171, production WASM byte hashes
+unchanged, default-off RGBA 0/0/0/0 against ref-aefc3ef; all eight
+browser invocations passed. Focused unit suites and exact selector tests
+passed. Evidence .parity/browser-counters/lifecycle/{gates-rerun.log,
+probe-*.log,default-*.log,chromium-*.json,firefox-*.json,units.log,
+immutable-manifest.json,native-manifest.json,stage-build-rerun.log}.
+Full production factory relink and final integrated btop collector gate
+remain separately held. No push or deployment.
+
+### Measured guest load averages (2026-11-27)
+
+Source-only opt-in provider: Linux fixed-point calc_load and decimal
+formatting, measured runnable samples every five seconds, running/total
+and last PID from the guest scheduler. No observed sample or incomplete
+CPU coverage means no available load fields. Missed intervals and absent
+coverage reset the estimator rather than inventing history. C oracle
+matched 2009 input windows at all three time constants; unit tests passed.
+
+Isolated real instrumented process-kernel probe C1/C2/F1/F2: busy load1
+0.08/0.08/0.08/0.08, idle decay 0.07/0.07/0.07/0.07, settled idle
+CPU delta zero in each cell. Initial assertion missed the later idle
+sample; early timer jitter could also skip a five-second sample. Retained
+failed-idle-window and failed-timer evidence; corrected test window and
+100ms timer tolerance. Rerun private protected stage 3ebb31334fc619d3:
+all eight browser invocations passed, frozen default-off RGBA 0/0/0/0,
+production WASM bytes unchanged. Evidence .parity/browser-counters/loadavg.
+Full production btop load availability remains held on factory relinks.
+
+### Scoped guest memory provider (2026-11-27)
+
+Opt-in MemTotal is the sum of configured maxima of observed live WASM
+memories, deduplicated by memory, not host RAM or guaranteed growth.
+MemFree/MemAvailable are that capacity less observed allocation, absent
+if a maximum is missing. Cached/Buffers remain compatibility zero but
+unavailable; no physical RAM availability. Browser origin-wide and JS
+heap measurements have separate Vibeos fields, never added to WASM totals.
+Chromium's measureUserAgentSpecificMemory API was present but produced no
+sample within the 40-second observation window in three invocations;
+that field remained unavailable. Firefox lacked both browser heap APIs.
+
+Three focused tests passed. Real page kernel C1/C2/F1/F2 and worker
+kernel C1/F1 passed with exact capacity arithmetic and availability.
+Allocated/limit KiB page: 1048576/14680064, 1048576/14680064,
+1048576/14680064, 1114112/16777216; worker C1/F1 both
+1048576/14680064. Chromium JS heap used KiB: 91893,118738,99180.
+Private protected stage f6422b0bab11ee22; default-off RGBA 0/0/0/0,
+all ten browser invocations passed, production WASM bytes unchanged.
+Initial invocation aborted before headed Firefox because it inherited
+shared DISPLAY; full rerun used private Xvfb. Evidence retained under
+.parity/browser-counters/memory. No factory relink, push or deployment.
+
+### Scoped guest Wisp network provider (2026-11-27)
+
+Opt-in virtual wisp0 counts DATA payload bytes and frames from guest
+Nova and LunaSSH transport constructors, not physical NIC/IP counters.
+TX is accepted by an open WebSocket, not proof of peer receipt. RX is
+received DATA. Other browser sockets, tab resources, emulator traffic,
+control frames and custom transports are excluded. operstate reflects
+whether a measured socket is open. No address, no invented errors or
+other availability. Directory absent without the opt-in installed
+provider. Four measured proc/net/dev availability keys are wisp0:rx_bytes,
+wisp0:rx_packets, wisp0:tx_bytes, wisp0:tx_packets. Corresponding sysfs
+statistics and operstate are provided.
+
+Two focused tests passed. C1/C2/F1/F2 page and C1/F1 worker each ran
+guest dsh curl against a private local Wisp v1 relay: pong, 61 RX bytes,
+92 TX bytes, one frame each, exact relay/procfs agreement; unrelated
+socket increments zero. Git Nova and LunaSSH use the same collector
+boundary; separate real Git and SSH transfers were not exercised.
+Protected stage b82dbb7132e1e064 passed all ten browser invocations,
+default-off RGBA 0/0/0/0, production WASM bytes unchanged. First
+separate vendor-path attempt failed existing leak gate; switched to
+optional constructor injection at original guest-only paths without
+altering protection rules. Two initial browser harnesses returned
+before async transfer completion; corrected to dsh builtin and
+observed-counter wait. Retained failures and final evidence at
+.parity/browser-counters/network. No factory relink, push or deployment.

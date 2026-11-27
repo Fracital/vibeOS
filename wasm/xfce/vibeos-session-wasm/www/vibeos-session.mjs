@@ -40,6 +40,7 @@ import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.m
 import { ProcKernel, rootProgramResolver, mergeNativeAppTree, foregroundPty, mergedPipe } from './proc-kernel.mjs';
 import { startKernelWorker } from './kernel-page.mjs';
 import { KernelFs, rootImagePage } from './kernel-fs.mjs';
+import { BrowserMemorySampler } from './kernel-browser-memory.mjs';
 
 const { record } = window.vibeosBroadway;
 const query = new URLSearchParams(location.search);
@@ -605,8 +606,14 @@ function systemFacts() {
 	} catch (err) {
 		// a vibeOS page of another origin
 	}
+	const counters=query.get('kernel-counters')==='1';
+	const memory=counters?new BrowserMemorySampler(top.performance):null;
+	if(memory)window.addEventListener('pagehide',event=>{if(!event.persisted)memory.close();});
 	return {
 		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
+		kernelCounters: counters,
+		browserMemory: memory?()=>memory.snapshot():null,
+		networkSnapshot: counters?()=>nativeHost?.networkSnapshot?.()??null:null,
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
 		blockSnapshot:()=>nativeHost?.blockSnapshot?.(),
 		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,
@@ -716,7 +723,10 @@ async function main() {
 		});
 		window.addEventListener('pagehide', event=>{if(!event.persisted)kernel.close();});
 		log('vibeos-session: the process kernel runs in its own Worker');
-	} else kernel = new ProcKernel(kernelOptions);
+	} else {
+		kernel = new ProcKernel(kernelOptions);
+		window.addEventListener('pagehide',event=>{if(!event.persisted)kernel.procfs.close();});
+	}
 	// a failed early compile is forgotten, as in compiled (): the process compiles again
 	for(const [url, module] of earlyModules) {
 		kernel.modules.set(url, module);

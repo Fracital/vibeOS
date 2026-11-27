@@ -27,3 +27,11 @@ test('button paint is explicit opt-in and leaves other selectors unchanged',()=>
   assert.equal(query.toString(),expected);
  }
 });
+
+test('kernel counters require the exact opt-in value',()=>{
+ for(const [page,expected] of [['','wm=1'],['?kernel-counters=0','wm=1'],['?kernel-counters=true','wm=1'],['?kernel-counters=1','wm=1&kernel-counters=1']]){
+  const query=new URLSearchParams('wm=1');
+  forward(new URLSearchParams(page),query);
+  assert.equal(query.toString(),expected);
+ }
+});
