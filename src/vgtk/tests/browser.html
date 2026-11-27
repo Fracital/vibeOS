@@ -222,7 +222,15 @@ try {
 	assert(getComputedStyle(b.element).display === 'grid' && getComputedStyle(a.element).display === 'none', 'stack preserves layout display');
 	const child = new GtkLabel({ visible: true, label: 'grid' });
 	b.attach(child, 1, 2, 2, 1);
-	assert(child.element.style.gridColumn === '2 / span 2' && child.element.style.gridRow === '3 / span 1', 'grid attachment');
+	assert(child.element.style.gridColumn === '1 / span 2' && child.element.style.gridRow === '1 / span 1' && b.getAttachment(child).left===1 && b.getAttachment(child).top===2, 'grid attachment omits empty leading tracks but preserves GTK coordinates');
+	const laterGridChild=new GtkWidget({visible:true,'width-request':10,'height-request':10});
+	b.setProperty('row-spacing',6);b.element.style.alignContent='start';b.attach(laterGridChild,1,4);
+	assert(laterGridChild.element.style.gridRow==='2 / span 1','GtkGrid omits empty intermediate row');
+	const middleGridChild=new GtkWidget({visible:true,'height-request':10});b.attach(middleGridChild,1,3);
+	assert(laterGridChild.element.style.gridRow==='3 / span 1','GtkGrid visible child restores track');
+	middleGridChild.hide();assert(laterGridChild.element.style.gridRow==='2 / span 1','GtkGrid hide removes track and its gap');
+	middleGridChild.show();assert(laterGridChild.element.style.gridRow==='3 / span 1','GtkGrid show restores original attachment');
+	b.remove(middleGridChild);assert(laterGridChild.element.style.gridRow==='2 / span 1','GtkGrid remove compacts tracks');middleGridChild.destroy();laterGridChild.destroy();
 	const order = [];
 	const toggle = new GtkToggleButton({ visible: true, label: 'toggle' });
 	box.add(toggle);
