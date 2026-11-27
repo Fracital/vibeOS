@@ -73,3 +73,9 @@ test('mountinfo shares live registry and exposes only backed mount capacity',()=
  assert.equal(fs.procAvailable(path,'statvfs:/tmp:blocks',101),true);
  delete kernel.fs.quota;assert.equal(fs.procAvailable(path,'statvfs:/tmp:blocks',101),false);
 });
+test('network interfaces and traffic stay unavailable without an actual guest network provider',()=>{
+ const {fs,read}=fixture();
+ for(const [path,field] of [['/sys/class/net',null],['/sys/class/net','interfaces'],['/sys/class/net/lo/address','address'],['/sys/class/net/eth0/statistics/rx_bytes',null],['/sys/class/net/eth0/statistics/tx_bytes',null],['/proc/net/dev','eth0:rx_bytes'],['/proc/net/dev','eth0:tx_bytes']]){
+  assert.equal(fs.procAvailable(path,field),false);assert.throws(()=>read(path),{errno:44});
+ }
+});

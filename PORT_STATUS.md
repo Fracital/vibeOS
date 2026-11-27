@@ -1062,3 +1062,11 @@ only where the existing kernel statfs provider returns a value.
 Root Emscripten defaults and attached block images lacking a statfs
 provider are not measured; disk I/O remains unavailable. Units check
 escape, parent, dynamic unmount, missing quota and caller scope.
+
+### btop provider group 6: network
+Frozen native /sys/class/net and /proc/net/dev are absent, as are
+getifaddrs-backed guest interfaces. Browser networking and relay
+traffic are not Linux host NIC counters; no invented interface,
+address, rx_bytes or tx_bytes. Keep path and field availability false
+until a real guest interface/counter provider exists. Negative unit
+covers both interface and per-counter queries, including loopback.
