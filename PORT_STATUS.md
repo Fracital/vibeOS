@@ -1217,3 +1217,22 @@ Default-off RGBA 0/0/0/0, shell 36/36, terminal lifecycle 4/4; 24 states
 geometry exact and 72 layer comparisons zero vs composition 2, strict frozen
 terminal residuals unchanged. All 16 browser invocations passed. Evidence
 and private factories .parity/gtk-monitor-relinks. No push/deploy.
+
+## Native clock difference from upstream (2026-11-27)
+
+Named frozen-reference difference: the default visible native XFCE panel
+uses UTC, while guest WASM libc uses the browser's local zone. Upstream
+XFCE and btop use the same system zone. Preserve both frozen behaviors;
+do not normalize either on the default URL. Frozen C1 on browser
+America/New_York at 2026-11-27T03:59:59Z showed panel 03:59 and BusyBox
+date 2026-11-26 22:59:59 -0500 UTC-0500, /etc/localtime ENOENT.
+Original sessionEnv (vibeos-session.mjs:62-84) has no TZ; the packed
+root contains no zoneinfo or localtime. Native XFCE clock-time.c:197-206
+uses GLib local time; gtimezone.c:643-669,2031-2043 falls back to UTC.
+Emscripten musl __tz.c:138-145 delegates to libtime.js:103-124,159-203,
+which reads JavaScript Date in the process realm. btop uses localtime_r
+(btop_tools.cpp:520-524). The hidden legacy HTML clock is browser-local,
+not the visible native panel. UTC normalization 3c684384 is reverted
+per owner ruling: it incorrectly changed an existing frozen guest
+behavior. Retain the before/after evidence in .parity/clock-zone.
+An upstream-consistent system zone must be explicit opt-in only.
