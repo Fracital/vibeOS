@@ -91,7 +91,7 @@ try{
  console.log('PASS q, wait, EOF, restore, PID removal');
  // A small viewport must not strand the foreground. Test the same
  // upstream warning state as the dock gate, independent of Dusk routing.
- for(const action of ['q','SIGINT','resize']){
+ for(const action of ['q','SIGINT','resize','undersize-resize-SIGINT']){
    const small=await page.eval(`(async()=>{
     const S=window.vibeosSession,dec=new TextDecoder();
     const P=window.btopProbe={text:'',exit:null,ended:false};
@@ -107,6 +107,13 @@ try{
      await poll(async()=> (await text()).slice(offset),v=>v.includes('Pid:')&&/\x1b\[\d+;100f/.test(v),10000);
      console.log('PASS undersize resize into real UI',await page.eval('window.btopProbe.job.getWinsize()'));
      await input('q');
+   }else if(action==='undersize-resize-SIGINT'){
+     const offset=(await text()).length;
+     // Real VTE maximize can briefly report intermediate widths while it
+     // settles. Never let an undersize SIGWINCH handler starve SIGINT.
+     await page.eval('(async()=>{const j=window.btopProbe.job;for(const cols of [78,77,78])await j.resize(27,cols,cols*10,540);})()');
+     await poll(async()=>strip((await text()).slice(offset)),v=>v.includes('Width = 78 Height = 27'),10000);
+     await input('\x03');
    }else await input(action==='q'?'q':'\x03');
    const status=await page.eval('Promise.race([window.btopProbe.job.wait(),new Promise(r=>setTimeout(()=>r("TIMEOUT"),6000))])');
    await pause(100);
