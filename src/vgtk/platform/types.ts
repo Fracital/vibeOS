@@ -74,9 +74,12 @@ export interface Garcon {
 	listApplications(): Promise<DesktopEntry[]>;
 	subscribe(callback: () => void): Unsubscribe;
 }
-export interface IconResult { path: string; url: string; size: number; scale: number; symbolic: boolean }
+// GTK icon-theme raster surface plan. Factor is the device-pixel
+// multiplier for a themed raster; unthemed icons only shrink to the limit.
+export interface IconSurfaceSpec { scale:number; factor?:number; limit?:number }
+export interface IconResult { path: string; url: string; size: number; scale: number; symbolic: boolean; surface?:IconSurfaceSpec }
 export interface IconLookup {
-	lookup(name: string, size: number, scale?: number, options?: { theme?: string; symbolic?: boolean; color?: string; gicon?: boolean }): Promise<IconResult | undefined>;
+	lookup(name: string, size: number, scale?: number, options?: { theme?: string; symbolic?: boolean; color?: string; gicon?: boolean; natural?:boolean }): Promise<IconResult | undefined>;
 	setTheme(name: string): void;
 	subscribe(callback: () => void): Unsubscribe;
 }

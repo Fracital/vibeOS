@@ -8,6 +8,7 @@ export * from './widgets/box';
 export * from './widgets/grid';
 export * from './widgets/stack';
 export * from './widgets/label';
+export * from './widgets/accelLabel';
 export * from './widgets/image';
 export * from './widgets/button';
 export * from './widgets/toggleButton';
