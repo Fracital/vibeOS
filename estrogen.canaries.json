@@ -60,6 +60,7 @@
 		{ "value": "@mercuryworkshop", "reason": "proxy transport npm scope" },
 		{ "value": "libcurl", "reason": "transport name" },
 		{ "value": "wisp", "reason": "relay protocol name" },
+		{ "value": "\u0000/sys/class/net/wisp0\u0000", "reason": "exact NUL-terminated guest interface path in btop WASM; longer match keeps every other wisp occurrence watched" },
 		{ "value": "Wisp", "reason": "relay protocol name" },
 		{ "value": "set_websocket", "reason": "libcurl.js relay API" },
 		{ "value": "vibeos-isolation-sw", "reason": "vibeOS service worker wrapper around Stomp (src/dom/browser.ts), in served file names and notices" },
@@ -86,6 +87,7 @@
 		{ "files": ["dusk/ssh/index.mjs", "dusk/ssh/dusk.mjs"], "values": ["Wisp"], "context": "\\w*Wisp\\w*=\\$[\\w$]+_e\\[\\d+\\]|import \\{[^}]*\\bSSHWispClient as [\\w$]+[^}]*\\} from \"\\./index\\.mjs\"|\\$[\\w$]+_ex\\d+ as \\w*Wisp\\w+", "reason": "export names of LunaSSH's ES modules (SSHWispClient, WispTransport) and the import of one by its Dusk command module, which src/dom/kernel.ts imports from dusk/ssh/ at run time because a host page's bundler cannot resolve its Node-only socket transport (docs/EMBED.md): an ES module's export and import names stay plain" },
 		{ "files": ["scripts/v86/fs.json", "scripts/v86/images/*"], "values": ["libcurl", "epoxy", "wisp"], "reason": "file names inside the v86 Linux guest images (libcurl.so, libepoxy, GNAT g-wispch), not the proxy" },
 		{ "files": ["native/**"], "values": ["stomp"], "context": "foot\\W+ankle\\W+feet\\W+kick\\W+stomp|gtkcustompaper", "reason": "GTK inside the native runtimes (full build only): the emoji keyword list (foot, ankle, kick, stomp) and the source file name gtkcustompaperunixdialog.c, not the proxy" },
+		{ "files": ["native/session/btop.wasm", "native/v/*/btop.wasm"], "values": ["\u0000/sys/class/net/wisp0\u0000"], "context": "\u0000/sys/class/net/wisp0\u0000", "reason": "guest virtual interface name only; no relay transport or credential exposure (coordinator approval 2026-11-27)" },
 		{ "files": ["native/**"], "values": ["epoxy", "Epoxy"], "reason": "libepoxy, the OpenGL dispatch library compiled into the native GTK runtimes (full build only), not the proxy transport" }
 	]
 }
