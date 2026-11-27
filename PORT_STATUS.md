@@ -1948,3 +1948,49 @@ Evidence under .parity/titlebar-xfwm:
   250532ee6bbf366602f38ba32e6634af200ec95b233854ca30ecd178eaa81de2
 Per-cell result.json, logs, unmasked PNGs, harness and source/build
 hashes retained. Local commit only, no push/deploy.
+
+### Composition 6 memory ceiling fast-follow (2026-11-27)
+
+Base deployed 2fbb1ecb, native 1daffa4f5eee570d. The live counter
+report already contains MemTotal 18874368 KiB, MemAvailable/MemFree
+17498112 KiB, and allocated 1376256 KiB. The wrong btop display
+(1.31 GiB total, 1.31 GiB used, zero free/available) came from upstream
+btop_collect.cpp get_totalMem (1935-1946) reading the first colon line
+as the total, and collect (1983-2003) breaking at SwapFree before
+reading the later available/free fields. The provider now emits
+MemTotal, MemFree, MemAvailable, Buffers, Cached, SwapTotal, SwapFree
+in that order before separate Vibeos diagnostics when a ceiling exists.
+
+Preferred total remains the sum of deduplicated observed live WASM
+configured maxima, with the corresponding allocated bytes subtracted.
+This is virtual capacity, not physical RAM or memory pressure. If that
+ceiling is unavailable, use reported JS heap limit and JS heap usage
+within the same scope, then the browser's coarse deviceMemory estimate
+against measured origin usage when available (otherwise observed WASM
+allocation only). No overlapping origin/JS/WASM addition, no synthetic
+ceiling. Clamp available nonnegative. Without a ceiling omit MemTotal,
+MemFree and MemAvailable, and report them unavailable; cache remains
+unavailable. Fallback and absent-ceiling paths covered by focused units,
+not by forcing unavailable maxima in the actual browsers.
+
+Private protected stage 5fcd40e574f790b3; raw runtime input changes
+exactly kernel-proc.mjs, kernel-browser-memory.mjs, vibeos-session.mjs.
+All production WASM factories match comp6. Seven focused provider and
+network tests, eight btop frame tests, all pass. New maintained memory
+box checker rejects the retained comp6 bad display and accepts all eight
+fresh bracketed frames, rather than accepting merely numeric text.
+Four actual dock-to-btop tests at 1280x800 C1/C2/F1/F2 show Total 18.0
+GiB, Used 1.31 GiB, Available/Free 16.6 GiB (btop truncation), Cached
+N/A. Exact underlying allocation 1.3125 GiB, available 16.6875 GiB;
+7.29% of the configured ceiling. All four lifecycle tests exit zero.
+
+Network requires no fix: each cell made 24 real guest dsh curl requests
+via the private Wisp relay, exactly 1464 RX / 2208 TX DATA bytes and
+24/24 frames matching the independent relay counters. btop observed
+RX/TX rates 180/272, 181/273, 90/136, 59/89 B/s respectively and
+returned to zero after transfer. No network source change.
+
+Default-off frozen desktop RGBA C1/C2/F1/F2 = 0/0/0/0, all eight
+browser invocations passed. Evidence at .parity/browser-counters/ceiling-fix
+including reports, screenshot captures, private gate and logs. No
+factory relink, default-on, push or deployment.

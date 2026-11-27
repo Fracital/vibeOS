@@ -348,7 +348,14 @@ export class ProcFs {
 		if(this.guestCpu){
 			const fields=this.memoryFields();
 			// Linux parser compatibility only; there is no measured cache.
-			return [...Object.entries(fields),['Buffers',0],['Cached',0]].map(([k,v])=>`${k}: ${Math.round(v/1024)} kB`).join('\n')+'\n';
+			const order=['MemTotal','MemFree','MemAvailable'];
+			const totals=order.filter(k=>Object.hasOwn(fields,k)).map(k=>[k,fields[k]]);
+			const diagnostic=Object.entries(fields).filter(([k])=>!order.includes(k)&&k!=='SwapTotal'&&k!=='SwapFree');
+			// With no ceiling, keep the measured allocation visible, not
+			// a fake MemTotal. Availability remains false for the totals.
+			const rows=totals.length?[...totals,['Buffers',0],['Cached',0],['SwapTotal',0],['SwapFree',0],...diagnostic]:
+				[...diagnostic,['Buffers',0],['Cached',0],['SwapTotal',0],['SwapFree',0]];
+			return rows.map(([k,v])=>`${k}: ${Math.round(v/1024)} kB`).join('\n')+'\n';
 		}
 		const nav = globalThis.navigator;
 		const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
@@ -713,7 +720,7 @@ procs_blocked 0
 		if(path.startsWith('/sys/class/net/wisp0/statistics/'))return field===path.split('/').pop();
 		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
-		if(path==='/proc/meminfo'&&this.guestCpu){const fields=this.memoryFields();return field==='guest_wasm_memory'?Object.hasOwn(fields,'MemTotal'):Object.hasOwn(fields,field);}
+		if(path==='/proc/meminfo'&&this.guestCpu){const fields=this.memoryFields();return field==='guest_wasm_memory'?Object.hasOwn(fields,'VibeosWasmHeapLimit'):Object.hasOwn(fields,field);}
 		if(path==='/proc/meminfo')return field==='VibeosWasmHeapAllocated'||(field==='VibeosWasmHeapLimit'&&this.wasmHeapTotals().limit!==null)||field==='SwapTotal'||field==='SwapFree';
 		if(path==='/proc/loadavg')return this.loadAvailable()&&['load1','load5','load15','loadavg','running','total','lastPid'].includes(field);
 		if(path==='/proc/stat'){
