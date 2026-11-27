@@ -239,6 +239,11 @@ export const easyClickHeld = (event: MouseEvent | KeyboardEvent): boolean => {
 // desktop.css reads. Without use_compositing xfwm4 draws no shadow and no
 // opacity, so neither does this.
 export const installXfwmEffects = (root: HTMLElement): (() => void) => {
+	// The frozen browser reference is authoritative; the native compositor
+	// remains available for upstream diagnostics.
+	const upstream = typeof location !== 'undefined' &&
+		new URLSearchParams(location.search).get('xfwm-upstream-compositor') === '1';
+	root.dataset.xfwmUpstreamCompositor = String(upstream);
 	let theme: LoadedXfwmTheme | null = null;
 	let themeGeneration = 0;
 	const shadowOption = (key: 'shadow_opacity' | 'shadow_delta_x' | 'shadow_delta_y' | 'shadow_delta_width' | 'shadow_delta_height'): number => {
@@ -246,7 +251,7 @@ export const installXfwmEffects = (root: HTMLElement): (() => void) => {
 		return Number.isFinite(value) ? value : xfwmOption(`/general/${key}`);
 	};
 	const percent = (path: Option): number => Math.max(0, Math.min(100, xfwmOption(path) as number)) / 100;
-	const shadows = installCompositorShadows(root, () => ({
+	const shadows = upstream ? installCompositorShadows(root, () => ({
 		enabled: xfwmOption('/general/use_compositing'),
 		frame: xfwmOption('/general/show_frame_shadow'),
 		popup: xfwmOption('/general/show_popup_shadow'),
@@ -259,7 +264,7 @@ export const installXfwmEffects = (root: HTMLElement): (() => void) => {
 			width: -shadowOption('shadow_delta_width'),
 			height: -shadowOption('shadow_delta_height'),
 		},
-	}));
+	})) : null;
 	const apply = (): void => {
 		const compositing = xfwmOption('/general/use_compositing');
 		root.dataset.xfwmCompositing = String(compositing);
@@ -269,10 +274,16 @@ export const installXfwmEffects = (root: HTMLElement): (() => void) => {
 		root.dataset.xfwmUnredirect = String(compositing && xfwmOption('/general/unredirect_overlays'));
 		root.style.setProperty('--xfwm-frame-opacity', String(compositing ? percent('/general/frame_opacity') : 1));
 		root.style.setProperty('--xfwm-inactive-opacity', String(compositing ? percent('/general/inactive_opacity') : 1));
-		root.style.setProperty('--xfwm-move-opacity', String(compositing && !xfwmOption('/general/box_move') ? percent('/general/move_opacity') : 1));
-		root.style.setProperty('--xfwm-resize-opacity', String(compositing && !xfwmOption('/general/box_resize') ? percent('/general/resize_opacity') : 1));
+		root.style.setProperty('--xfwm-move-opacity', String(compositing && (!upstream || !xfwmOption('/general/box_move')) ? percent('/general/move_opacity') : 1));
+		root.style.setProperty('--xfwm-resize-opacity', String(compositing && (!upstream || !xfwmOption('/general/box_resize')) ? percent('/general/resize_opacity') : 1));
 		root.style.setProperty('--xfwm-popup-opacity', String(compositing ? percent('/general/popup_opacity') : 1));
-		shadows.refresh();
+		if (!upstream) {
+			root.style.setProperty('--xfwm-shadow-x', xfwmOption('/general/shadow_delta_x') + 'px');
+			root.style.setProperty('--xfwm-shadow-y', xfwmOption('/general/shadow_delta_y') + 'px');
+			root.style.setProperty('--xfwm-shadow-spread', Math.round((xfwmOption('/general/shadow_delta_width') + xfwmOption('/general/shadow_delta_height')) / 4) + 'px');
+			root.style.setProperty('--xfwm-shadow-alpha', String(percent('/general/shadow_opacity')));
+		}
+		shadows?.refresh();
 	};
 	// settings.c:424-431 negates all four deltas after reading the theme.
 	const selectTheme = async (): Promise<void> => {
@@ -280,18 +291,18 @@ export const installXfwmEffects = (root: HTMLElement): (() => void) => {
 		const next = await loadXfwmTheme(xfwmOption('/general/theme'));
 		if (generation !== themeGeneration) return;
 		theme = next;
-		shadows.refresh();
+		shadows?.refresh();
 	};
 	apply();
-	void selectTheme();
+	if (upstream) void selectTheme();
 	const off = xfconf.subscribe(change => {
 		apply();
-		if (change.path === '/general/theme') void selectTheme();
+		if (upstream && change.path === '/general/theme') void selectTheme();
 	}, { channel: 'xfwm4' });
 	return () => {
 		themeGeneration++;
 		off();
-		shadows.dispose();
+		shadows?.dispose();
 	};
 };
 

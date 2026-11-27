@@ -267,6 +267,7 @@ export class ThemeEngine {
 					}
 					else if(key==='-GtkMenuItem-toggle-spacing'&&/^\d+$/.test(value)){key='--vgtk-menuitem-toggle-spacing';value+='px';}
 					else if(key==='-GtkScrolledWindow-scrollbar-spacing'&&/^\d+$/.test(value)){key='--vgtk-scrolledwindow-scrollbar-spacing';value+='px';}
+					else if(key==='-GtkButton-image-spacing'&&/^\d+$/.test(value)){key='--vgtk-button-image-spacing';value+='px';}
 					else if(key==='-GtkToolButton-icon-spacing'&&/^\d+$/.test(value)){key='--vgtk-toolbutton-icon-spacing';value+='px';}
 					else if(key==='-GtkToolbar-button-relief'&&['none','normal','half'].includes(value)){key='--vgtk-toolbar-button-relief';}
 					else if(key==='-GtkWidget-cursor-aspect-ratio')key='--vgtk-cursor-aspect-ratio';
@@ -329,8 +330,10 @@ export class ThemeEngine {
 
 			const margins=toolItemMargins(normal);
 			if(margins.length){
-				const marginSelectors=selectors.filter(selector=>!selector.includes('::')).map(selector=>selector+':where([data-vgtk-toolitem-child])');
-				if(marginSelectors.length)output.push(marginSelectors.join(',')+'{'+margins.join(';')+'}');
+				for(const attribute of ['data-vgtk-toolitem-child','data-vgtk-gadget-child']){
+					const marginSelectors=selectors.filter(selector=>!selector.includes('::')).map(selector=>selector+':where(['+attribute+'])');
+					if(marginSelectors.length)output.push(marginSelectors.join(',')+'{'+margins.join(';')+'}');
+				}
 			}
 			if(focus.length){
 				const gate=':where('+logicalFocusVisible+':not(.backdrop,.backdrop *))';

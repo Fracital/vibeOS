@@ -8,7 +8,7 @@
 // fail closed.
 import { createHash } from 'node:crypto';
 
-export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v5-foreground-transport';
+export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v6-stock-command-dispatch';
 const expectedSha256 = '20da7079d741ed990b736e0bc4fa5451b6e2af5aeced596a1788008d548020be';
 const original =
 	'  const persistent = ((options == null ? void 0 : options.fs) ?? "tfs") === "memory" ? createMemoryBackend() : await createTfsBackend();';
@@ -68,6 +68,13 @@ export const patchDuskBackend = (source) => {
 	replace('    rename: async (from, to) => {\n      vfs.rename(from, to);', '    renameNoReplace: async (from, to) => {\n      if (vfs.exists(to)) throw errWithCode("EEXIST: " + to, "EEXIST");\n      if (!vfs.stat(dirname(norm(to))).isDirectory) throw errWithCode("ENOTDIR: " + to, "ENOTDIR");\n      vfs.rename(from, to);\n      emit({ type: "rename", path: to, previousPath: from });\n    },\n    rename: async (from, to) => {\n      vfs.rename(from, to);');
 	replace('    mkdir: async (path, opts) => {\n      vfs.mkdir(path, opts);', '    mkdir: async (path, opts) => {\n      if (!opts?.recursive) {\n        if (vfs.exists(path)) throw errWithCode("EEXIST: " + path, "EEXIST");\n        if (!vfs.stat(dirname(norm(path))).isDirectory) throw errWithCode("ENOTDIR: " + path, "ENOTDIR");\n      }\n      vfs.mkdir(path, opts);');
 	replace('    async rename(from, to, caller) {\n      const f = norm(from);', '    async renameNoReplace(from, to, caller) {\n      const f = norm(from), t = norm(to);\n      const fm = pickMount(f), tm = pickMount(t);\n      if ((fm?.prefix ?? "") !== (tm?.prefix ?? "")) throw exdev(from, to);\n      if (fm) {\n        if (!fm.backend.renameNoReplace) throw errWithCode("ENOSYS: renameNoReplace", "ENOSYS");\n        return withPersistentEventMount(fm, () => fm.backend.renameNoReplace(pathForMount(f, fm), pathForMount(t, fm), caller));\n      }\n      return ephemeral.renameNoReplace(f, t, caller);\n    },\n    async rename(from, to, caller) {\n      const f = norm(from);');
+	// All unmodified Dusk stock binaries (including its handwritten legacy
+	// rm/ls/cat/etc. stubs) are shell-adapter placeholders. In particular the
+	// old rm stub passes relative names straight to __fs, bypassing cwd.
+	// Compare the registered source, not the command name: an actual JS or
+	// host replacement at that same PATH entry must still win.
+	replace('  hasBinary(name) {', '  isShellWrapper(name) { const target = this.resolveAlias(name, []).cmd; return Object.prototype.hasOwnProperty.call(BUILTIN_BINARIES,target) && this.binaries.get(target) === BUILTIN_BINARIES[target] && !this.streamingHostBinaries.has(target) && !this.hostBinaries.has(target); }\n  hasBinary(name) {');
+	replace('    if (!JSH_COMMAND_SET.has(cmd)) return { cmd, args };', '    if (!JSH_COMMAND_SET.has(cmd) || !this.isShellWrapper(cmd)) return { cmd, args };');
 	replace('  async spawn(cmd, args = [], options = {}) {\n    var _a, _b;', '  async spawn(cmd, args = [], options = {}) {\n    var _a, _b;\n    const invokedArgv0 = options.argv0 ?? cmd;');
 	replace('streamingHostBinary({\n        args,', 'streamingHostBinary({\n        pid, callerPid: parentPid2, argv0: invokedArgv0,\n        args,');
 

@@ -1,0 +1,660 @@
+{
+  "bash": "GNU bash, version 5.2.37(1)-release (x86_64-pc-linux-gnu)",
+  "history": [
+    "echo alpha",
+    "echo beta alpha",
+    "echo gamma",
+    "echo 'two words'"
+  ],
+  "term": "xterm-256color",
+  "cols": 80,
+  "rows": 24,
+  "cases": [
+    {
+      "name": "reverse-search",
+      "chunks": [
+        "\u0012alpha",
+        "\u001b"
+      ],
+      "screen": [
+        "\r(reverse-i-search)`': \b\b\ba': echo gamm\u001b[7ma\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\b\bl': echo beta \u001b[7mal\u001b[27mpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bp': echo beta \u001b[7malp\u001b[27mha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bh': echo beta \u001b[7malph\u001b[27ma\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\ba': echo beta \u001b[7malpha\u001b[27m\b\b\b\b\b",
+        "\r\u001b[24PP> echo beta alpha\b\b\b\b\b"
+      ],
+      "point": 10,
+      "line": "echo beta alpha"
+    },
+    {
+      "name": "reverse-search-draft",
+      "chunks": [
+        "draft\u0012a",
+        "\u001b"
+      ],
+      "screen": [
+        "draft\r(reverse-i-search)`': draft\b\b\b\b\b\b\b\ba': dr\u001b[7ma\u001b[27mft\b\b\b",
+        "\rP> draft\u001b[K\b\b\b"
+      ],
+      "point": 2,
+      "line": "draft"
+    },
+    {
+      "name": "reverse-repeat",
+      "chunks": [
+        "\u0012alpha\u0012",
+        "\u001b"
+      ],
+      "screen": [
+        "\r(reverse-i-search)`': \b\b\ba': echo gamm\u001b[7ma\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\b\bl': echo beta \u001b[7mal\u001b[27mpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bp': echo beta \u001b[7malp\u001b[27mha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bh': echo beta \u001b[7malph\u001b[27ma\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\ba': echo beta \u001b[7malpha\u001b[27m\b\b\b\b\b\b\b\b\b\b\u001b[5P\u001b[7malpha\u001b[27m\b\b\b\b\b",
+        "\r\u001b[24PP> echo alpha\b\b\b\b\b"
+      ],
+      "point": 5,
+      "line": "echo alpha"
+    },
+    {
+      "name": "reverse-failure",
+      "chunks": [
+        "\u0012alpha\u0012\u0012",
+        "\u001b"
+      ],
+      "screen": [
+        "\r(reverse-i-search)`': \b\b\ba': echo gamm\u001b[7ma\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\b\bl': echo beta \u001b[7mal\u001b[27mpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bp': echo beta \u001b[7malp\u001b[27mha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bh': echo beta \u001b[7malph\u001b[27ma\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\ba': echo beta \u001b[7malpha\u001b[27m\b\b\b\b\b\b\b\b\b\b\u001b[5P\u001b[7malpha\u001b[27m\b\b\b\b\b\u0007\r\u001b[Cfailed reverse-i-search)`alpha': echo alpha\b\b\b\b\b",
+        "\rP> echo alpha\u001b[K\r\u001b[C\u001b[C\u001b[C"
+      ],
+      "point": 0,
+      "line": "echo alpha"
+    },
+    {
+      "name": "fail-switch",
+      "chunks": [
+        "draft",
+        "\u0012alpha",
+        "\u0012",
+        "\u0012",
+        "\u0013",
+        "\u001b"
+      ],
+      "screen": [
+        "draft",
+        "\r(reverse-i-search)`': draft\b\b\b\b\b\b\b\ba': dr\u001b[7ma\u001b[27mft\b\b\b\b\b\b\b\bl': echo beta \u001b[7mal\u001b[27mpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bp': echo beta \u001b[7malp\u001b[27mha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bh': echo beta \u001b[7malph\u001b[27ma\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\ba': echo beta \u001b[7malpha\u001b[27m\b\b\b\b\b",
+        "\b\b\b\b\b\u001b[5P\u001b[7malpha\u001b[27m\b\b\b\b\b",
+        "\u0007\r\u001b[Cfailed reverse-i-search)`alpha': echo alpha\b\b\b\b\b",
+        "\r\u001b[C\u001b[15Pi-search)`alpha': echo \u001b[7malpha\u001b[27m\b\b\b\b\b",
+        "\r\u001b[16PP> echo alpha\b\b\b\b\b"
+      ],
+      "point": 5,
+      "line": "echo alpha"
+    },
+    {
+      "name": "forward-search",
+      "chunks": [
+        "\u0012alpha\u0012\u0013",
+        "\u001b"
+      ],
+      "screen": [
+        "\r(reverse-i-search)`': \b\b\ba': echo gamm\u001b[7ma\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\b\bl': echo beta \u001b[7mal\u001b[27mpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bp': echo beta \u001b[7malp\u001b[27mha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bh': echo beta \u001b[7malph\u001b[27ma\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\ba': echo beta \u001b[7malpha\u001b[27m\b\b\b\b\b\b\b\b\b\b\u001b[5P\u001b[7malpha\u001b[27m\b\b\b\b\b\r\u001b[C\u001b[8P\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C",
+        "\r\u001b[16PP> echo alpha\b\b\b\b\b"
+      ],
+      "point": 5,
+      "line": "echo alpha"
+    },
+    {
+      "name": "search-abort",
+      "chunks": [
+        "draft\u0002\u0012alpha\u0007"
+      ],
+      "screen": [
+        "draft\b\r(reverse-i-search)`': draft\b\b\b\b\b\b\b\ba': dr\u001b[7ma\u001b[27mft\b\b\b\b\b\b\b\bl': echo beta \u001b[7mal\u001b[27mpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bp': echo beta \u001b[7malp\u001b[27mha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bh': echo beta \u001b[7malph\u001b[27ma\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\ba': echo beta \u001b[7malpha\u001b[27m\b\b\b\b\b\rP> draft\u001b[K\b"
+      ],
+      "point": 4,
+      "line": "draft"
+    },
+    {
+      "name": "search-backspace",
+      "chunks": [
+        "\u0012betaz\u007f",
+        "\u001b"
+      ],
+      "screen": [
+        "\r(reverse-i-search)`': \b\b\bb': echo \u001b[7mb\u001b[27meta alpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[1@e': echo \u001b[7mbe\u001b[27m\b\b\b\b\b\b\b\b\b\b\u001b[1@t': echo \u001b[7mbet\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\u001b[1@a': echo \u001b[7mbeta\u001b[27m\b\b\b\b\u0007\r\u001b[C\u001b[8@failed reverse-i-search)`betaz': echo beta\b\b\b\b\u0007\b\b\b\b\b\b\b\b\b\u001b[1P\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C",
+        "\r\u001b[30PP>\u001b[C"
+      ],
+      "point": 0,
+      "line": "echo beta alpha"
+    },
+    {
+      "name": "search-arrow",
+      "chunks": [
+        "\u0012beta\u001b[D!"
+      ],
+      "screen": [
+        "\r(reverse-i-search)`': \b\b\bb': echo \u001b[7mb\u001b[27meta alpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[1@e': echo \u001b[7mbe\u001b[27m\b\b\b\b\b\b\b\b\b\b\u001b[1@t': echo \u001b[7mbet\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\u001b[1@a': echo \u001b[7mbeta\u001b[27m\b\b\b\b\r\u001b[23PP> echo beta\b\b\b\b\b\u001b[1@!"
+      ],
+      "point": 5,
+      "line": "echo! beta alpha"
+    },
+    {
+      "name": "search-same-line",
+      "chunks": [
+        "alpha beta alpha\u0012alpha\u0012",
+        "\u001b"
+      ],
+      "screen": [
+        "alpha beta alpha\r(reverse-i-search)`': alpha beta alpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\ba': alpha beta alph\u001b[7ma\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bl': alpha beta \u001b[7mal\u001b[27mpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bp': alpha beta \u001b[7malp\u001b[27mha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bh': alpha beta \u001b[7malph\u001b[27ma\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\ba': alpha beta \u001b[7malpha\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[7malpha\u001b[27m beta alpha\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b",
+        "\r\u001b[24PP> alpha\r\u001b[C\u001b[C\u001b[C"
+      ],
+      "point": 0,
+      "line": "alpha beta alpha"
+    },
+    {
+      "name": "begin-end",
+      "chunks": [
+        "echo abc\u0001X\u0005Y"
+      ],
+      "screen": [
+        "echo abc\r\u001b[C\u001b[C\u001b[C\u001b[1@X\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[CY"
+      ],
+      "point": 10,
+      "line": "Xecho abcY"
+    },
+    {
+      "name": "backward-forward-char",
+      "chunks": [
+        "abcdef\u0002\u0002\u0006X"
+      ],
+      "screen": [
+        "abcdef\b\b\u001b[CXf\b"
+      ],
+      "point": 6,
+      "line": "abcdeXf"
+    },
+    {
+      "name": "backward-forward-word",
+      "chunks": [
+        "aa/bb.cc dd\u001bb\u001bb\u001bfX"
+      ],
+      "screen": [
+        "aa/bb.cc dd\b\b\b\b\b\u001b[C\u001b[CX dd\b\b\b"
+      ],
+      "point": 9,
+      "line": "aa/bb.ccX dd"
+    },
+    {
+      "name": "ctrl-left-right",
+      "chunks": [
+        "aa/bb.cc dd\u001b[1;5D\u001b[1;5D\u001b[1;5CX"
+      ],
+      "screen": [
+        "aa/bb.cc dd\b\b\b\b\b\u001b[C\u001b[CX dd\b\b\b"
+      ],
+      "point": 9,
+      "line": "aa/bb.ccX dd"
+    },
+    {
+      "name": "kill-line",
+      "chunks": [
+        "abc def\u0001\u001bf\u000b\u0019"
+      ],
+      "screen": [
+        "abc def\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[K def"
+      ],
+      "point": 7,
+      "line": "abc def"
+    },
+    {
+      "name": "unix-line-discard",
+      "chunks": [
+        "abc def\u001bb\u0015\u0019"
+      ],
+      "screen": [
+        "abc def\b\b\b\b\b\b\b\u001b[4Pdef\b\b\babc def\b\b\b"
+      ],
+      "point": 4,
+      "line": "abc def"
+    },
+    {
+      "name": "unix-word-rubout",
+      "chunks": [
+        "abc a/b\u0017\u0019"
+      ],
+      "screen": [
+        "abc a/b\b\b\b\u001b[Ka/b"
+      ],
+      "point": 7,
+      "line": "abc a/b"
+    },
+    {
+      "name": "kill-word",
+      "chunks": [
+        "abc a/b\u0001\u001bf\u001bd"
+      ],
+      "screen": [
+        "abc a/b\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[2P/b\b\b"
+      ],
+      "point": 3,
+      "line": "abc/b"
+    },
+    {
+      "name": "backward-kill-word",
+      "chunks": [
+        "abc a/b\u001b\u007f"
+      ],
+      "screen": [
+        "abc a/b\b\u001b[K"
+      ],
+      "point": 6,
+      "line": "abc a/"
+    },
+    {
+      "name": "backward-kill-line",
+      "chunks": [
+        "abc def\u0018\u007f\u0019"
+      ],
+      "screen": [
+        "abc def\r\u001b[C\u001b[C\u001b[C\u001b[Kabc def"
+      ],
+      "point": 7,
+      "line": "abc def"
+    },
+    {
+      "name": "kill-ring-yank-pop",
+      "chunks": [
+        "one",
+        "\u0015",
+        "two",
+        "\u0015",
+        "\u0019",
+        "\u001by"
+      ],
+      "screen": [
+        "one",
+        "\b\b\b\u001b[K",
+        "two",
+        "\b\b\b\u001b[K",
+        "two",
+        "\b\b\bone"
+      ],
+      "point": 3,
+      "line": "one"
+    },
+    {
+      "name": "coalesced-kills",
+      "chunks": [
+        "one two three\u0017\u0017\u0019"
+      ],
+      "screen": [
+        "one two three\b\b\b\b\b\u001b[K\b\b\b\b\u001b[Ktwo three"
+      ],
+      "point": 13,
+      "line": "one two three"
+    },
+    {
+      "name": "transpose-chars",
+      "chunks": [
+        "abdc\u0014"
+      ],
+      "screen": [
+        "abdc\b\bcd"
+      ],
+      "point": 4,
+      "line": "abcd"
+    },
+    {
+      "name": "transpose-chars-middle",
+      "chunks": [
+        "abcd\u0001\u0006\u0014"
+      ],
+      "screen": [
+        "abcd\b\b\b\b\u001b[C\bbacd\b\b"
+      ],
+      "point": 2,
+      "line": "bacd"
+    },
+    {
+      "name": "transpose-words",
+      "chunks": [
+        "abc/def,ghi\u001bt"
+      ],
+      "screen": [
+        "abc/def,ghi\b\b\b\b\b\b\bghi,def"
+      ],
+      "point": 11,
+      "line": "abc/ghi,def"
+    },
+    {
+      "name": "upcase-word",
+      "chunks": [
+        "a bc de\u0001\u001bu"
+      ],
+      "screen": [
+        "a bc de\r\u001b[C\u001b[C\u001b[CA"
+      ],
+      "point": 1,
+      "line": "A bc de"
+    },
+    {
+      "name": "downcase-word",
+      "chunks": [
+        "A BC DE\u0001\u001b2\u001bl"
+      ],
+      "screen": [
+        "A BC DE\r\u001b[C\u001b[C\u001b[C\r\u001b[6@(arg: 1)\u001b[C\b\b\b2\u001b[C\u001b[C\r\u001b[6PP>\u001b[Ca bc"
+      ],
+      "point": 4,
+      "line": "a bc DE"
+    },
+    {
+      "name": "capitalize-word",
+      "chunks": [
+        "foo-BAR bAZ\u0001\u001b3\u001bc"
+      ],
+      "screen": [
+        "foo-BAR bAZ\r\u001b[C\u001b[C\u001b[C\r\u001b[6@(arg: 1)\u001b[C\b\b\b3\u001b[C\u001b[C\r\u001b[6PP>\u001b[CFoo-Bar Baz"
+      ],
+      "point": 11,
+      "line": "Foo-Bar Baz"
+    },
+    {
+      "name": "last-argument",
+      "chunks": [
+        "echo \u001b."
+      ],
+      "screen": [
+        "echo 'two words'"
+      ],
+      "point": 16,
+      "line": "echo 'two words'"
+    },
+    {
+      "name": "last-argument-repeat",
+      "chunks": [
+        "echo \u001b.\u001b_"
+      ],
+      "screen": [
+        "echo 'two words'\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[6Pgamma"
+      ],
+      "point": 10,
+      "line": "echo gamma"
+    },
+    {
+      "name": "nth-argument",
+      "chunks": [
+        "echo \u001b0\u001b."
+      ],
+      "screen": [
+        "echo \r\u001b[6@(arg: 1)\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C0\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[6PP>\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[Cecho"
+      ],
+      "point": 9,
+      "line": "echo echo"
+    },
+    {
+      "name": "undo",
+      "chunks": [
+        "abc\u0001X\u001f"
+      ],
+      "screen": [
+        "abc\b\b\bXabc\b\b\b\b\u001b[1Pabc\b\b\b"
+      ],
+      "point": 0,
+      "line": "abc"
+    },
+    {
+      "name": "undo-group",
+      "chunks": [
+        "abc\u001f"
+      ],
+      "screen": [
+        "abc\b\b\b\u001b[K"
+      ],
+      "point": 0,
+      "line": ""
+    },
+    {
+      "name": "undo-ctrl-x",
+      "chunks": [
+        "abc\u0001X\u0018\u0015"
+      ],
+      "screen": [
+        "abc\b\b\bXabc\b\b\b\b\u001b[1Pabc\b\b\b"
+      ],
+      "point": 0,
+      "line": "abc"
+    },
+    {
+      "name": "revert-line",
+      "chunks": [
+        "\u0010\u0001X\u001br"
+      ],
+      "screen": [
+        "echo 'two words'\r\u001b[C\u001b[C\u001b[C\u001b[1@X\b\u001b[1P"
+      ],
+      "point": 0,
+      "line": "echo 'two words'"
+    },
+    {
+      "name": "clear-screen",
+      "chunks": [
+        "abc\u0002\f"
+      ],
+      "screen": [
+        "abc\b\u001b[H\u001b[2JP> abc\b"
+      ],
+      "point": 2,
+      "line": "abc"
+    },
+    {
+      "name": "clear-display",
+      "chunks": [
+        "abc\u0002\u001b\f"
+      ],
+      "screen": [
+        "abc\b\u001b[H\u001b[2J\u001b[3JP> abc\b"
+      ],
+      "point": 2,
+      "line": "abc"
+    },
+    {
+      "name": "delete-char",
+      "chunks": [
+        "abc\u0001\u0004"
+      ],
+      "screen": [
+        "abc\b\b\b\u001b[1Pbc\b\b"
+      ],
+      "point": 0,
+      "line": "bc"
+    },
+    {
+      "name": "quoted-insert-tab",
+      "chunks": [
+        "abc\u0016\t"
+      ],
+      "screen": [
+        "abc  "
+      ],
+      "point": 4,
+      "line": "abc\t"
+    },
+    {
+      "name": "quoted-insert-control",
+      "chunks": [
+        "abc\u0016\u0001"
+      ],
+      "screen": [
+        "abc^A"
+      ],
+      "point": 4,
+      "line": "abc\u0001"
+    },
+    {
+      "name": "quoted-insert-ctrl-q",
+      "chunks": [
+        "abc\u0011\t"
+      ],
+      "screen": [
+        "abc  "
+      ],
+      "point": 4,
+      "line": "abc\t"
+    },
+    {
+      "name": "beginning-history",
+      "chunks": [
+        "draft\u001b<"
+      ],
+      "screen": [
+        "draft\r\u001b[C\u001b[C\u001b[Cecho alpha"
+      ],
+      "point": 10,
+      "line": "echo alpha"
+    },
+    {
+      "name": "end-history",
+      "chunks": [
+        "draft\u001b<\u001b>"
+      ],
+      "screen": [
+        "draft\r\u001b[C\u001b[C\u001b[Cecho alpha\r\u001b[C\u001b[C\u001b[C\u001b[5Pdraft"
+      ],
+      "point": 5,
+      "line": "draft"
+    },
+    {
+      "name": "previous-next-history",
+      "chunks": [
+        "draft\u0010\u0010\u000e"
+      ],
+      "screen": [
+        "draft\r\u001b[C\u001b[C\u001b[Cecho 'two words'\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[6Pgamma\b\b\b\b\b'two words'"
+      ],
+      "point": 16,
+      "line": "echo 'two words'"
+    },
+    {
+      "name": "digit-argument",
+      "chunks": [
+        "abc\u001b3\u0002X"
+      ],
+      "screen": [
+        "abc\r\u001b[6@(arg: 1)\u001b[C\u001b[C\u001b[C\u001b[C\b\b\b\b\b\b3\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[6PP>\u001b[C\u001b[C\u001b[C\u001b[C\b\b\bXabc\b\b\b"
+      ],
+      "point": 1,
+      "line": "Xabc"
+    },
+    {
+      "name": "digit-argument-multi",
+      "chunks": [
+        "abcdefghijklmnop\u001b1\u001b2\u0002X"
+      ],
+      "screen": [
+        "abcdefghijklmnop\r\u001b[6@(arg: 1)\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[6PP>\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[6@(arg: 1)\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[1@2\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[7PP>\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[CXefghijklmnop\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+      ],
+      "point": 5,
+      "line": "abcdXefghijklmnop"
+    },
+    {
+      "name": "negative-argument",
+      "chunks": [
+        "abcdef",
+        "\u0001",
+        "\u001b-",
+        "\u001b2",
+        "\u0002",
+        "X"
+      ],
+      "screen": [
+        "abcdef",
+        "\r\u001b[C\u001b[C\u001b[C",
+        "\r\u001b[6@(arg: 1)\u001b[C\b\b\b\u001b[1@-\u001b[C\u001b[C\u001b[C",
+        "\r\u001b[7PP>\u001b[C\r\u001b[7@(arg: -1)\u001b[C\b\b\u001b[1@2\u001b[C\u001b[C",
+        "\r\u001b[8PP>\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C",
+        "X"
+      ],
+      "point": 7,
+      "line": "abcdefX"
+    },
+    {
+      "name": "numeric-insert",
+      "chunks": [
+        "\u001b4a"
+      ],
+      "screen": [
+        "\r\u001b[6@(arg: 1)\u001b[C\b\b\b4\u001b[C\u001b[C\r\u001b[6PP>\u001b[Caaaa"
+      ],
+      "point": 4,
+      "line": "aaaa"
+    },
+    {
+      "name": "mark-exchange",
+      "chunks": [
+        "abc\u0001\u0006\u0000\u0005\u0018\u0018X"
+      ],
+      "screen": [
+        "abc\b\b\b\u001b[C\u001b[C\u001b[C\b\b\u001b[7mbc\u001b[27m\b\bXbc\b\b"
+      ],
+      "point": 2,
+      "line": "aXbc"
+    },
+    {
+      "name": "character-search",
+      "chunks": [
+        "abc def abc\u0001\u001ddX"
+      ],
+      "screen": [
+        "abc def abc\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[1@X"
+      ],
+      "point": 5,
+      "line": "abc Xdef abc"
+    },
+    {
+      "name": "character-search-backward",
+      "chunks": [
+        "abc def abc\u001b\u001ddX"
+      ],
+      "screen": [
+        "abc def abc\b\b\b\b\b\b\b\u001b[1@X"
+      ],
+      "point": 5,
+      "line": "abc Xdef abc"
+    },
+    {
+      "name": "delete-horizontal-space",
+      "chunks": [
+        "abc   def\u0001\u001bf\u001b\\"
+      ],
+      "screen": [
+        "abc   def\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[3Pdef\b\b\b"
+      ],
+      "point": 3,
+      "line": "abcdef"
+    },
+    {
+      "name": "bracketed-paste",
+      "chunks": [
+        "prefix \u001b[200~one\ttwo\u001b[201~"
+      ],
+      "screen": [
+        "prefix \u001b[7mone   two\u001b[27m"
+      ],
+      "point": 14,
+      "line": "prefix one\ttwo"
+    },
+    {
+      "name": "macro",
+      "chunks": [
+        "\u0018(",
+        "a",
+        "b",
+        "\u0018)",
+        "\u0018e"
+      ],
+      "screen": [
+        "",
+        "a",
+        "b",
+        "",
+        "ab"
+      ],
+      "point": 4,
+      "line": "abab"
+    }
+  ]
+}

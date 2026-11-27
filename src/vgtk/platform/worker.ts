@@ -35,7 +35,7 @@ rpc.handle('prepare',async(value:string)=>{
 	if(registry)throw Error('Native shell already prepared');
 	search=value;registry=await loadRegistry(search);return registry.metadata(search);
 });
-rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false,ptyAvailable=false)=>{
+rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false,ptyAvailable=false,panelDataDirs?:string)=>{
 	// Every desktop service (including shared Garcon and icon/font lookup)
 	// sees the same launcher environment as the native GUI process.
 	// runCli still uses the actual invocation environment via its scope.
@@ -170,7 +170,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		},
 	};
 	runtime=new NativePortRuntime(registry,search,{
-		services,desktopEnvironment,cliDisplayAvailable,connectDBus,readDBusBody:readBody,
+		services,desktopEnvironment,panelDataDirs,cliDisplayAvailable,connectDBus,readDBusBody:readBody,
 		registerProcess:async(id,argv)=>{const pid=await rpc.call<number>('process.register',[id,argv]);processInstances.set(pid,id);return pid;},
 		bootProcess:(id,pid)=>({
 			pid,

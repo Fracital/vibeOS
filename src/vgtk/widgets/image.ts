@@ -5,6 +5,7 @@ import type { WidgetProperties } from './widget';
 import {decodePixbufPng,paintScaledGtkImage,clearPixbuf} from '../theme/pixbufPaint';
 import {forceIconSize} from '../theme/pixops';
 import {encodePixbufPng} from '../theme/pixbufPng';
+import {imageSource,isSymbolicImage} from './imageSource';
 export class GtkImage extends GtkWidget {
 	readonly image: HTMLImageElement;
 	private source='';
@@ -17,7 +18,7 @@ export class GtkImage extends GtkWidget {
 	private sourceSize?:{width:number;height:number};
 	private readonly allocationObserver:ResizeObserver;
 	constructor(properties: WidgetProperties = {}) {
-		super({ 'icon-name': '', 'pixel-size': -1, 'force-size':true, src: '', ...properties }, 'image', 'img');
+		super({ 'pixel-size': -1, 'force-size':true, ...properties, 'icon-name':typeof properties['icon-name']==='string'?properties['icon-name']:'', src:typeof properties.src==='string'?properties.src:'' }, 'image', 'img');
 		this.image = this.element as HTMLImageElement;
 		this.image.alt = '';
 		this.image.draggable = false;
@@ -52,10 +53,8 @@ export class GtkImage extends GtkWidget {
 		delete this.image.dataset.vgtkForceSize;
 	}
 	private symbolicSource():boolean{
-		// Preserve the worker's explicit metadata when available. The
-		// existing GtkImage icon-name also survives setFromFile(blob:...).
-		try{const flag=new URL(this.source,this.element.ownerDocument.baseURI).searchParams.get('symbolic');if(flag!==null)return flag==='true'||flag==='1';}catch{}
-		return this.getProperty<string>('icon-name').endsWith('-symbolic');
+		const explicit=this.getProperty<boolean|undefined>('symbolic');if(explicit!==undefined)return explicit;
+		return isSymbolicImage(imageSource(this.getProperty('icon-name'),this.source),this.element.ownerDocument.baseURI);
 	}
 	private forceSize():void{
 		const logical=this.getProperty<number>('pixel-size');
@@ -119,7 +118,8 @@ export class GtkImage extends GtkWidget {
 	}
 	private update(): void {
 		const size = this.getProperty<number>('pixel-size');
-		const source = this.getProperty<string>('src');
+		const storage=imageSource(this.getProperty('icon-name'),this.getProperty('src'));
+		const source=storage.kind==='empty'?'':storage.url;
 		if(source!==this.source){
 			this.resetScaled();this.source=source;this.sourceSize=undefined;this.image.removeAttribute('srcset');
 			if(source)this.image.src=source;else this.image.removeAttribute('src');
@@ -137,11 +137,12 @@ export class GtkImage extends GtkWidget {
 			if(this.scaleKey){const wasScaled=!!this.scaledUrl;this.resetScaled();if(wasScaled){this.sourceSize=undefined;this.image.removeAttribute('srcset');this.image.src=this.source;}}
 		}
 		this.updateDensity();this.place();this.forceSize();
-		this.image.dataset.iconName = this.getProperty<string>('icon-name');
+		this.image.dataset.iconName=storage.kind==='icon-name'?storage.name:'';
+		this.image.toggleAttribute('data-vgtk-symbolic-source',this.symbolicSource());
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (['icon-name', 'pixel-size', 'src','force-size'].includes(name)) this.update();
+		if (['icon-name', 'pixel-size', 'src','force-size','symbolic'].includes(name)) this.update();
 	}
 	setFromIconName(name: string, size?: number): void {
 		this.freezeNotify();
