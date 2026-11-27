@@ -806,6 +806,14 @@ try {
 	const edgeBody=popup.element.getBoundingClientRect(),edgeSurface=popup.element.parentElement.getBoundingClientRect();
 	assert(edgeBody.x===1&&edgeSurface.x===-5,'popup near left edge clamps visible content rather than decoration');
 
+	popup.popdown();popup.setProperty('client-shadow',false);popup.popupAtPointer({clientX:100,clientY:100});
+	const solid=popup.element.getBoundingClientRect(),solidSurface=popup.element.parentElement.getBoundingClientRect();
+	assert(!popup.element.parentElement.classList.contains('csd')&&solid.x===solidSurface.x&&solid.y===solidSurface.y&&solid.width===solidSurface.width&&solid.height===solidSurface.height,'noncomposited GtkMenu has no client shadow extents');
+	assert(solid.width===popupRect.width&&solid.height===popupRect.height,'GtkMenu CSS frame does not affect requisition');
+	const frame=popup.element.querySelector('[data-vgtk-menu-frame]');
+	assert(frame&&getComputedStyle(frame).borderTopWidth==='1px'&&getComputedStyle(frame).borderTopColor==='rgb(0, 0, 0)'&&getComputedStyle(popup.element).borderTopWidth==='0px','noncomposited menu draws theme frame without allocating it');
+	popup.popdown();popup.setProperty('client-shadow',true);popup.popupAtPointer({clientX:100,clientY:100});
+	assert(popup.element.parentElement.classList.contains('csd')&&!popup.element.querySelector('[data-vgtk-menu-frame]'),'popup remap restores client shadow context');
 	popup.destroy();assert(!document.querySelector('.vgtk-menu-surface.popup-fixture'),'popup surface removed on destroy');popupSheet.remove();
 	}
 
