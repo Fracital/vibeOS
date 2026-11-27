@@ -1040,3 +1040,14 @@ All standard aggregate and per-core measurement keys remain false:
 browser CPU affinity, physical idle, interrupt and scheduler counters
 are unavailable. btop does not calculate a physical percentage from
 these compatibility slots. Unit covers no observation, exec and exit.
+
+### btop provider group 4: memory and swap
+The frozen compatibility MemTotal/free/available estimates and zero
+cache/buffer slots remain; they are not physical RAM measurements.
+Append measured VibeosWasmHeapAllocated and, when all live WASM
+memory maxima are known, VibeosWasmHeapLimit, in KiB. Shared memory
+is counted once. Guest swap has no implementation/device, so the
+existing zero SwapTotal/SwapFree fields are available as guest-only
+policy, not host swap. Unit exercises growth, exit, shared memory,
+unknown maxima and false physical-memory fields. btop retains its
+N/A physical memory pane, and absent-swap handling.

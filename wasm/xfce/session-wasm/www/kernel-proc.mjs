@@ -261,6 +261,24 @@ export class ProcFs {
 		return `${up.toFixed(2)} 0.00\n`;
 	}
 
+	// Measured WASM linear memory, not resident host RAM. Deduplicate
+	// memories shared by threads; a missing maximum is not a zero limit.
+	wasmHeapTotals() {
+		const memories=new Map();
+		for(const proc of this.kernel.procs.values()) {
+			if(proc.exited||proc.placeholder||!proc.inbox?.memory)continue;
+			try {
+				const mem=proc.inbox.memory, allocated=mem.buffer.byteLength;
+				const limit=Number.isFinite(proc.heapMax)&&proc.heapMax>=allocated?proc.heapMax:null;
+				const prev=memories.get(mem);
+				memories.set(mem,{allocated,limit:prev?.limit??limit});
+			} catch {}
+		}
+		const records=[...memories.values()];
+		return {allocated:records.reduce((a,m)=>a+m.allocated,0),
+			limit:records.length&&records.every(m=>m.limit!==null)?records.reduce((a,m)=>a+m.limit,0):null};
+	}
+
 	meminfoText() {
 		const nav = globalThis.navigator;
 		const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
@@ -294,6 +312,9 @@ export class ProcFs {
 			lines.push(`MemTotal:       ${kb(total)}`, `MemFree:        ${kb(free)}`, `MemAvailable:   ${kb(free)}`);
 		}
 		lines.push('Buffers:        0 kB', 'Cached:         0 kB', 'SwapTotal:      0 kB', 'SwapFree:       0 kB');
+		const measured=this.wasmHeapTotals();
+		lines.push('VibeosWasmHeapAllocated: '+kb(measured.allocated));
+		if(measured.limit!==null)lines.push('VibeosWasmHeapLimit: '+kb(measured.limit));
 		return lines.join('\n') + '\n';
 	}
 
@@ -539,7 +560,8 @@ export class ProcFs {
 		if(path.startsWith('/proc/self/'))path='/proc/'+caller+path.slice('/proc/self'.length);
 		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
-		if(path==='/proc/meminfo'||path==='/proc/loadavg')return false;
+		if(path==='/proc/meminfo')return field==='VibeosWasmHeapAllocated'||(field==='VibeosWasmHeapLimit'&&this.wasmHeapTotals().limit!==null)||field==='SwapTotal'||field==='SwapFree';
+		if(path==='/proc/loadavg')return false;
 		if(path==='/proc/stat')return field==='btime'||(field==='vibeos_wasm_busy_ticks'&&this.cpuObserved);
 		const identity=/^\/proc\/(\d+)\/(cmdline|exe|comm|mounts)$/.exec(path);
 		if(identity)return true;

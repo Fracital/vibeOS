@@ -34,3 +34,18 @@ test('aggregate compatibility ticks preserve measured WASM elapsed intervals acr
  for(const f of ['user','nice','system','idle','iowait','irq','softirq','steal','guest','guest_nice','cpu0','cpu0:user'])assert.equal(fs.procAvailable('/proc/stat',f),false);
  assert.equal(fs.procAvailable('/proc/stat','btime'),true);
 });
+test('WASM memory scope has real KiB allocations, deduplicates shared memory, and never claims physical RAM',()=>{
+ const {kernel,fs,read}=fixture();
+ assert.match(read('/proc/meminfo'),/VibeosWasmHeapAllocated: 0 kB/);
+ assert.equal(fs.procAvailable('/proc/meminfo','VibeosWasmHeapLimit'),false);
+ const memory=new WebAssembly.Memory({initial:1,maximum:4,shared:true});
+ kernel.procs.set(1,{pid:1,inbox:{memory},heapMax:262144});
+ kernel.procs.set(2,{pid:2,inbox:{memory},heapMax:262144});
+ assert.match(read('/proc/meminfo'),/VibeosWasmHeapAllocated: 64 kB\nVibeosWasmHeapLimit: 256 kB/);
+ memory.grow(1);assert.match(read('/proc/meminfo'),/VibeosWasmHeapAllocated: 128 kB/);
+ assert.equal(fs.procAvailable('/proc/meminfo','VibeosWasmHeapLimit'),true);
+ for(const f of ['MemTotal','MemFree','MemAvailable','Cached','Buffers','SReclaimable','Shmem'])assert.equal(fs.procAvailable('/proc/meminfo',f),false);
+ for(const f of ['SwapTotal','SwapFree'])assert.equal(fs.procAvailable('/proc/meminfo',f),true);
+ assert.match(read('/proc/swaps'),/^Filename[^\n]*\n$/);
+ kernel.procs.clear();assert.match(read('/proc/meminfo'),/VibeosWasmHeapAllocated: 0 kB/);
+});
