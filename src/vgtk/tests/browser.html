@@ -17,10 +17,11 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, measureInitialClient, GtkWindow, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkAccelLabel, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkAccelLabel, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkBin, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 import {takeWindowMove} from '/compiled/widgets/windowPosition';
+import {IntegerAlignment} from '/compiled/widgets/integerAlignment';
 import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
 import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
@@ -35,6 +36,22 @@ const assert = (condition, name) => {
 };
 const root = document.getElementById('root');
 try {
+	{
+	const parent=document.createElement('div'),flow=document.createElement('div'),positioned=document.createElement('div');
+	Object.assign(parent.style,{position:'relative',display:'flex',justifyContent:'center',alignItems:'center',width:'26px',height:'26px'});
+	Object.assign(flow.style,{width:'17px',height:'17px'});
+	Object.assign(positioned.style,{position:'absolute',top:'4.5px',left:'4.5px',width:'17px',height:'17px'});
+	root.append(parent);parent.append(flow,positioned);const alignment=new IntegerAlignment(parent);
+	alignment.set(flow,true,true);alignment.set(positioned,true,true);alignment.update();
+	const origin=parent.getBoundingClientRect();
+	assert(flow.getBoundingClientRect().top-origin.top===4&&flow.getBoundingClientRect().left-origin.left===4&&getComputedStyle(flow).translate==='none','ordinary flow alignment snaps both axes without a transform');
+	assert(positioned.style.position==='absolute'&&positioned.style.top==='4.5px'&&getComputedStyle(positioned).translate!=='none'&&positioned.getBoundingClientRect().top-origin.top===4,'constrained absolute child retains legacy correction');
+	alignment.update();assert(flow.getBoundingClientRect().top-origin.top===4&&positioned.getBoundingClientRect().top-origin.top===4,'repeated alignment does not accumulate corrections');
+	alignment.remove(positioned);assert(positioned.style.translate===''&&positioned.style.top==='4.5px','fallback removal restores caller positioning');
+	parent.style.height='25px';alignment.update();assert(flow.getBoundingClientRect().top-origin.top===4&&getComputedStyle(flow).translate==='none','integer allocation recomputes after resizing');
+	alignment.dispose();assert(!flow.hasAttribute('data-vgtk-integer-align')&&flow.style.getPropertyValue('--vgtk-integer-align-x')===''&&getComputedStyle(flow).position==='static','disposal clears only alignment-owned offsets');parent.remove();
+	}
+
 	{
 	const client=document.createElement('div');Object.assign(client.style,{width:'80px',height:'60px',backgroundColor:'rgb(10,20,30)',position:'relative'});root.append(client);
 	const producer=createClientPaintProducer(client);let changed=0;const off=producer.subscribe(()=>changed++);
@@ -155,6 +172,7 @@ try {
 	const origin=host.getBoundingClientRect(),r1=entry.element.getBoundingClientRect(),r2=button.element.getBoundingClientRect(),p=panel.element.getBoundingClientRect(),l=label.element.getBoundingClientRect();
 	assert(r1.left-origin.left===12&&r1.top-origin.top===12&&r1.width===336&&r2.left-origin.left===12&&r2.width===336,'GtkContainer 12px border and pack false false cross FILL: '+[r1.left-origin.left,r1.top-origin.top,r1.width,r2.left-origin.left,r2.width]);
 	assert(l.top-p.top===4&&l.height===17,'GtkBox centered cross-axis allocation floors 4.5 to 4: '+[l.top-p.top,l.height]);
+	assert(getComputedStyle(label.element).translate==='none'&&getComputedStyle(label.element).position==='relative','integer centered child uses layout rather than compositor translation');
 	const centeredButton=new GtkButton({visible:true,label:'Title'});Object.assign(centeredButton.element.style,{position:'absolute',top:'0',height:'24px',padding:'0',border:'1px solid transparent',font:'13px/17px sans-serif'});host.append(centeredButton.element);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 	assert(centeredButton.element.firstElementChild.getBoundingClientRect().top-centeredButton.element.getBoundingClientRect().top===4,'GtkButton centers odd label in integer allocation');centeredButton.destroy();
 	const customButton=new GtkToggleButton({visible:true,relief:'none'});Object.assign(customButton.element.style,{position:'absolute',top:'0',width:'102px',height:'26px',padding:'1px',border:'1px solid transparent',boxSizing:'border-box',font:'13px/17px sans-serif'});host.append(customButton.element);
@@ -172,6 +190,7 @@ try {
 	assert(first.element.getBoundingClientRect().width===56&&second.element.getBoundingClientRect().width===81&&second.element.getBoundingClientRect().left-expanding.element.getBoundingClientRect().left===102,'GtkBox recomputes nonfill integer allocation after resize');expanding.destroy();
 	label.setProperty('valign','fill');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 	assert(label.element.getBoundingClientRect().height===26&&label.element.firstElementChild.getBoundingClientRect().top-label.element.getBoundingClientRect().top===4,'GtkLabel content centers with integer floor inside FILL allocation');
+	assert(getComputedStyle(label.element.firstElementChild).translate==='none'&&getComputedStyle(label.element.firstElementChild).position==='relative'&&!label.element.hasAttribute('data-vgtk-integer-align'),'integer correction follows resized content and clears the former child');
 	borderBox.setBorderWidth(6);assert(entry.element.getBoundingClientRect().width===348,'GtkContainer dynamic border width');
 	const grid=new GtkGrid({visible:true,'border-width':12});host.append(grid.element);const item=new GtkLabel({visible:true,label:'grid'});grid.attach(item,0,0);assert(item.element.getBoundingClientRect().left-grid.element.getBoundingClientRect().left===12,'GtkGrid container border applies to children');
 	grid.destroy();borderBox.destroy();host.remove();
@@ -261,6 +280,10 @@ try {
 	entry.setIconFromIconName('primary','edit-find-symbolic');entry.setIconFromUrl('secondary',png.toDataURL());root.append(entry.element);
 	for(let i=0;i<100&&entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length!==2;i++)await new Promise(r=>setTimeout(r,20));
 	assert(entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length===2,'entry named mask and URL image use opaque GDK paint');
+	entry.element.style.height='35px';entry.element.style.boxSizing='border-box';entry.element.style.alignItems='center';
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+	const entryRect=entry.element.getBoundingClientRect(),iconRect=entry.element.querySelector('.vgtk-entry-icon.left').getBoundingClientRect();
+	assert(Number.isInteger(iconRect.y-entryRect.y),'GtkEntry icon centers on an integer allocation at odd height');
 	entry.setIconFromUrl('secondary','');assert(!entry.element.querySelector('.vgtk-entry-icon.right canvas'),'cleared entry URL removes old raster');
 	entry.destroy();theme.remove();
 	}
@@ -488,7 +511,13 @@ try {
 	pixbufHost.style.backgroundImage='linear-gradient(white,black)';imageRow.style.backgroundColor='';
 	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	assert(!treePixmap.hasAttribute('data-vgtk-pixbuf-painted')&&!treeOverlay.isConnected,'tree pixbuf restores browser image on non-solid background');
-	pixbufTree.destroy();pixbufModel.dispose();pixbufHost.remove();
+	pixbufTree.destroy();pixbufHost.style.backgroundImage='none';
+	const plainTree=new GtkTreeView({visible:true,model:pixbufModel,'headers-visible':false});
+	plainTree.appendColumn(new GtkTreeViewColumn({textColumn:0,iconColumn:1,iconSize:2,iconXpad:1,iconYpad:1}));pixbufHost.append(plainTree.element);
+	for(let i=0;i<60&&!plainTree.element.querySelector('[data-vgtk-cell-pixbuf-overlay]');i++)await new Promise(resolve=>requestAnimationFrame(resolve));
+	assert(plainTree.element.querySelector('img')?.dataset.vgtkPixbufPainted==='opaque','ordinary tree pixbuf uses same native-size composition as packed renderer');
+	assert(plainTree.element.querySelector('[data-vgtk-cell-ink]')?.style.clipPath.startsWith('inset('),'ordinary text renderer clips ink to cell allocation');
+	plainTree.destroy();pixbufModel.dispose();pixbufHost.remove();
 	const icons = new GtkIconView({ model: list, 'markup-column': 0, visible: true });
 	box.add(icons);
 	await Promise.resolve();
@@ -1089,7 +1118,15 @@ try {
 	exactToolbar.element.classList.add('inline-toolbar');await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	assert(rect(exactToolbar).height===41&&getComputedStyle(exactBox.element).marginRight==='5px','theme state removes CSS margin but preserves widget margin');
 	exactItem.remove(exactBox);root.append(exactBox.element);assert(!exactBox.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(exactBox.element).marginRight==='5px','detached child restores ordinary widget margins');
-	exactBox.destroy();exactToolbar.destroy();
+	exactBox.destroy();
+	exactToolbar.element.classList.remove('inline-toolbar');
+	const plainBin=new GtkBin({visible:true,'margin-start':5,'margin-end':5});
+	const plainEntry=new GtkEntry({visible:true});plainBin.add(plainEntry);exactItem.add(plainBin);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(rect(plainBin).width===rect(exactItem).width-10&&rect(plainBin).height===35,'plain GtkBin gets full native toolitem height and widget margins');
+	assert(rect(plainEntry).width===rect(plainBin).width&&rect(plainEntry).height===35,'plain GtkBin fills child allocation');
+	assert(!plainBin.element.hasAttribute('data-vgtk-toolitem-child'),'plain bin has no CSS gadget margin');
+	exactToolbar.destroy();
 	const alignmentToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons'});alignmentToolbar.element.classList.add('toolbar-fixture');alignmentToolbar.element.style.width='425px';root.append(alignmentToolbar.element);
 	const probeIcons=[0,1].map(()=>new GtkImage({visible:true,'pixel-size':16,src:compositeModel.get(compositeModel.getRows()[0],2)}));
 	const probeButtons=probeIcons.map(icon=>new GtkToolButton(icon,'Probe'));

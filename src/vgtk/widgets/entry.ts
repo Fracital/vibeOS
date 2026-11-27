@@ -5,6 +5,7 @@ import { GtkWidget, type WidgetProperties } from './widget';
 import {measurePangoFontWidths} from '../theme/paintText';
 import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
 import {installEntryBorderPaint} from '../theme/entryBorderPaint';
+import {IntegerAlignment} from './integerAlignment';
 import {EmptyEntryCaret} from './entryCaret';
 import {pangoEntryCharPixels} from '../theme/fontMetrics';
 import type { GtkTreeStore, TreeIter } from './treeStore';
@@ -42,6 +43,7 @@ export class GtkEntry extends GtkWidget {
 	private completion?: GtkEntryCompletion;
 	private readonly caret:EmptyEntryCaret;
 	private readonly requestObserver:ResizeObserver;
+	private readonly iconAlignment:IntegerAlignment;
 	private readonly requestThemeChanged=()=>this.refreshTextRequest();
 	constructor(properties: WidgetProperties = {}, node = 'entry') {
 		super({ text: '', 'placeholder-text': '', editable: true, visibility: true, 'width-chars':-1, 'max-width-chars':-1, ...properties }, node);
@@ -61,6 +63,10 @@ export class GtkEntry extends GtkWidget {
 		this.popup.hidden = true;
 		Object.assign(this.popup.style, { position: 'absolute', top: '100%', left: '0', right: '0', zIndex: '1' });
 		this.element.append(this.icons.primary, this.input, this.icons.secondary, this.popup);
+		// gtk_entry_allocate: icon_alloc.y uses integer division of the
+		// remaining text allocation, not a fractional flex center.
+		this.iconAlignment=new IntegerAlignment(this.element);
+		for(const icon of Object.values(this.icons))this.iconAlignment.set(icon,false,true);
 		this.caret=new EmptyEntryCaret(this.element,this.input);
 		this.requestObserver=new ResizeObserver(()=>this.refreshTextRequest());
 		for(const node of [this.element,...Object.values(this.icons)])this.requestObserver.observe(node);
@@ -200,7 +206,7 @@ export class GtkEntry extends GtkWidget {
 		}
 		this.popup.hidden = !matches.length;
 	}
-	override dispose(): void { this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
+	override dispose(): void { this.iconAlignment.dispose();this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
 }
 export class GtkSearchEntry extends GtkEntry {
 	private timer?: ReturnType<typeof setTimeout>;
