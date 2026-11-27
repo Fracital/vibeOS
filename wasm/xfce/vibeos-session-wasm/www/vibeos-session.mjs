@@ -167,20 +167,26 @@ async function fetchRootfsData() {
 // the root file system: rootfs.json indexes rootfs.data, which every
 // process maps read-only (proc-worker.js)
 async function loadRootfs() {
-	const [index, data] = await Promise.all([
+	const zones=query.get('guest-local-time')==='1' ? await import('./guest-timezone.mjs') : null;
+	const [index, data, timezone] = await Promise.all([
 		fetch('rootfs.json').then((r)=>{
 			if(!r.ok)throw new Error(`rootfs.json: HTTP ${r.status}`);
 			return r.json();
 		}),
-		fetchRootfsData()
+		fetchRootfsData(),
+		zones ? zones.loadGuestTimeZone() : null
 	]);
 	if(data.byteLength !== index.size)throw new Error(`rootfs.data has ${data.byteLength} bytes, the index ${index.size}`);
-	const buffer = new SharedArrayBuffer(data.byteLength);
-	new Uint8Array(buffer).set(new Uint8Array(data));
 	// mtab follows the caller's live procfs, including mounted images.
 	index.files=index.files.filter(([path])=>path!=='/etc/mtab');
 	index.links=index.links.filter(([path])=>path!=='/etc/mtab');
 	index.links.push(['/etc/mtab','/proc/self/mounts']);
+	if(timezone) {
+		sessionEnv.TZ=timezone.name;
+		return zones.packGuestTimeZone(index,data,timezone);
+	}
+	const buffer = new SharedArrayBuffer(data.byteLength);
+	new Uint8Array(buffer).set(new Uint8Array(data));
 	const byPath = new Map(index.files.map((f)=>[f[0], f]));
 	return { buffer, index, byPath };
 }
@@ -635,7 +641,7 @@ async function main() {
 	if(nativeHost) {
 		// the vibeOS kernel's file system; a home directory that has no
 		// XDG directories yet gets those of /etc/skel
-		files = await nativeHost.attachSession({ log, skel: skel(), home });
+		files = await nativeHost.attachSession({ log, skel: skel(), home, timezone: root.timezone });
 		programs[hostProgram] = { host: true, runtimes: nativeHost.commandRuntimes?.() || {} };
 		publishHostCommands(nativeHost.commands());
 		rootfs=mergeNativeAppTree(rootfs,await nativeHost.appTree?.());

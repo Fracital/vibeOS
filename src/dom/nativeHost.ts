@@ -148,7 +148,7 @@ export interface VibeosNativeHost {
 	bindBlockLease(pid:number,device:BlockDevice):()=>Promise<void>;
 	blockSnapshot: typeof blockSnapshot;
 	systemBusContext():ReturnType<typeof sessionSystemBusContext>;
-	attachSession(options: { log: (line: string) => void; skel: NativeSkel; home: string }): Promise<NativeFsServer>;
+	attachSession(options: { log: (line: string) => void; skel: NativeSkel; home: string; timezone?: { name: string; bytes: Uint8Array } }): Promise<NativeFsServer>;
 	commands(): string[];
 	commandRuntimes(): Record<string, ProcessRuntime>;
 	appTree(): Promise<NativeAppTree | undefined>;
@@ -987,6 +987,17 @@ export const installNativeHost = (): void => {
 			if(nativeKernelFeaturesWanted())await installProductionBlockRegistry();
 			const kernel = await getKernel();
 			vibe = kernel;
+			// The opt-in native session selected the browser's IANA zone and
+			// supplied the exact TZif bytes from its pinned database.
+			if (options.timezone) {
+				const { name, bytes } = options.timezone;
+				if (name !== Intl.DateTimeFormat().resolvedOptions().timeZone)
+					throw Error('Native session time zone differs from browser');
+				await kernel.fs.writeFileBytes('/etc/localtime', bytes);
+				await kernel.vfs.chown('/etc/localtime', 0, 0);
+				await kernel.vfs.chmod('/etc/localtime', 0o444);
+				KERNEL_ENV.TZ = name;
+			}
 			await installNativeCommands(kernel);
 			log = options.log;
 			if (options.home !== NATIVE_HOME) throw Error('the session home ' + options.home + ' is not ' + NATIVE_HOME);
