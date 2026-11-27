@@ -17,7 +17,7 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, measureInitialClient, GtkWindow, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkAccelLabel, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkAccelLabel, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkBin, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 import {takeWindowMove} from '/compiled/widgets/windowPosition';
@@ -280,6 +280,10 @@ try {
 	entry.setIconFromIconName('primary','edit-find-symbolic');entry.setIconFromUrl('secondary',png.toDataURL());root.append(entry.element);
 	for(let i=0;i<100&&entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length!==2;i++)await new Promise(r=>setTimeout(r,20));
 	assert(entry.element.querySelectorAll('[data-vgtk-entry-icon-painted]').length===2,'entry named mask and URL image use opaque GDK paint');
+	entry.element.style.height='35px';entry.element.style.boxSizing='border-box';entry.element.style.alignItems='center';
+	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+	const entryRect=entry.element.getBoundingClientRect(),iconRect=entry.element.querySelector('.vgtk-entry-icon.left').getBoundingClientRect();
+	assert(Number.isInteger(iconRect.y-entryRect.y),'GtkEntry icon centers on an integer allocation at odd height');
 	entry.setIconFromUrl('secondary','');assert(!entry.element.querySelector('.vgtk-entry-icon.right canvas'),'cleared entry URL removes old raster');
 	entry.destroy();theme.remove();
 	}
@@ -507,7 +511,13 @@ try {
 	pixbufHost.style.backgroundImage='linear-gradient(white,black)';imageRow.style.backgroundColor='';
 	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	assert(!treePixmap.hasAttribute('data-vgtk-pixbuf-painted')&&!treeOverlay.isConnected,'tree pixbuf restores browser image on non-solid background');
-	pixbufTree.destroy();pixbufModel.dispose();pixbufHost.remove();
+	pixbufTree.destroy();pixbufHost.style.backgroundImage='none';
+	const plainTree=new GtkTreeView({visible:true,model:pixbufModel,'headers-visible':false});
+	plainTree.appendColumn(new GtkTreeViewColumn({textColumn:0,iconColumn:1,iconSize:2,iconXpad:1,iconYpad:1}));pixbufHost.append(plainTree.element);
+	for(let i=0;i<60&&!plainTree.element.querySelector('[data-vgtk-cell-pixbuf-overlay]');i++)await new Promise(resolve=>requestAnimationFrame(resolve));
+	assert(plainTree.element.querySelector('img')?.dataset.vgtkPixbufPainted==='opaque','ordinary tree pixbuf uses same native-size composition as packed renderer');
+	assert(plainTree.element.querySelector('[data-vgtk-cell-ink]')?.style.clipPath.startsWith('inset('),'ordinary text renderer clips ink to cell allocation');
+	plainTree.destroy();pixbufModel.dispose();pixbufHost.remove();
 	const icons = new GtkIconView({ model: list, 'markup-column': 0, visible: true });
 	box.add(icons);
 	await Promise.resolve();
@@ -1108,7 +1118,15 @@ try {
 	exactToolbar.element.classList.add('inline-toolbar');await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	assert(rect(exactToolbar).height===41&&getComputedStyle(exactBox.element).marginRight==='5px','theme state removes CSS margin but preserves widget margin');
 	exactItem.remove(exactBox);root.append(exactBox.element);assert(!exactBox.element.hasAttribute('data-vgtk-toolitem-child')&&getComputedStyle(exactBox.element).marginRight==='5px','detached child restores ordinary widget margins');
-	exactBox.destroy();exactToolbar.destroy();
+	exactBox.destroy();
+	exactToolbar.element.classList.remove('inline-toolbar');
+	const plainBin=new GtkBin({visible:true,'margin-start':5,'margin-end':5});
+	const plainEntry=new GtkEntry({visible:true});plainBin.add(plainEntry);exactItem.add(plainBin);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(rect(plainBin).width===rect(exactItem).width-10&&rect(plainBin).height===35,'plain GtkBin gets full native toolitem height and widget margins');
+	assert(rect(plainEntry).width===rect(plainBin).width&&rect(plainEntry).height===35,'plain GtkBin fills child allocation');
+	assert(!plainBin.element.hasAttribute('data-vgtk-toolitem-child'),'plain bin has no CSS gadget margin');
+	exactToolbar.destroy();
 	const alignmentToolbar=new GtkToolbar({visible:true,'toolbar-style':'icons'});alignmentToolbar.element.classList.add('toolbar-fixture');alignmentToolbar.element.style.width='425px';root.append(alignmentToolbar.element);
 	const probeIcons=[0,1].map(()=>new GtkImage({visible:true,'pixel-size':16,src:compositeModel.get(compositeModel.getRows()[0],2)}));
 	const probeButtons=probeIcons.map(icon=>new GtkToolButton(icon,'Probe'));

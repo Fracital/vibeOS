@@ -65,6 +65,17 @@ export class GtkContainer extends GtkWidget {
 }
 
 export class GtkBin extends GtkContainer {
+	private readonly plainBin:boolean;
+	constructor(properties:WidgetProperties={},node='container',tag='div'){
+		super(properties,node,tag);
+		this.plainBin=node==='container';
+		// GtkBin's plain allocation has no CSS gadget. Its only child
+		// receives the bin's inner allocation, honoring widget margins.
+		if(this.plainBin)this.element.style.display='grid';
+	}
+	override setToolItemChildMargin(enabled:boolean):void{
+		super.setToolItemChildMargin(enabled&&!this.plainBin);
+	}
 	override add(child: GtkWidget): void {
 		if (this.children.length) throw new Error('GtkBin already has a child');
 		super.add(child);
