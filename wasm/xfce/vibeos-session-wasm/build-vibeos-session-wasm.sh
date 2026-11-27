@@ -290,6 +290,7 @@ programs=(
 	"xfconf-query createXfconfQuery 0 own -"
 	"busybox create_busybox 0 own -"
 	"fastfetch createFastfetch 0 own -"
+	"btop createBtop 0 own -"
 	"xfwm4 createXfwm4 0 own -"
 	"vibeos-window-icon createWindowIcon 0 own -"
 )
@@ -340,6 +341,7 @@ trees=(
 	"$parity/xfdesktop-wasm/rootfs"
 	"$parity/xfce-session-wasm/rootfs"
 	"$parity/fastfetch-wasm/rootfs"
+	"$parity/btop-wasm/rootfs"
 	"$parity/taskmanager-wasm/rootfs"
 )
 # what the shell programs' trees have that the session does not take: their
@@ -352,6 +354,7 @@ union_skip=(/home/xfce/Desktop /etc/passwd /etc/group /etc/fonts)
 fc_etc="$gtk3/fontconfig-chain/prefix/etc/fonts"
 stage2() {
 	local root="$work/rootfs" t entry name f
+	"$here/../btop-wasm/build-btop-wasm.sh" --rootfs-only
 	for t in "${trees[@]}"; do
 		[[ -d "$t" ]] || fail "missing root file system $t"
 	done
@@ -779,6 +782,10 @@ stage3() {
 			;;
 		busybox) link_busybox ;;
 		fastfetch) link_fastfetch ;;
+		btop)
+			BTOP_RUNTIME_OBJECTS="$obj" BTOP_OUTPUT_DIR="$www" "$here/../btop-wasm/build-btop-wasm.sh"
+			validate "$www/btop.wasm"
+			;;
 		xfwm4) link_xfwm4 ;;
 			vibeos-window-icon) link_window_icon ;;
 		*) link_saved "$name" "$factory" "$link" "$dir" ;;
