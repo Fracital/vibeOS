@@ -2,6 +2,12 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-27: owner initial clear icon snapshot guard
+
+Coordinator GO mcp-20261127T023925-3849f3. Fast default-rate same-data trace before fix transient secondary-icon changes 103 device pixels [743,90,768,118] on pairs5->6 and6->7, in addition to required graph updates. Owner view called setIconFromUrl on each process snapshot even when URL/symbolic identical, clearing the shared pixbuf canvas and briefly exposing fallback. Guard only identical selected URL+symbolic, still applies a new theme source, DPR variant, fallback or representation; normal typed/cleared icon state unchanged. Unit tests 38/38, strict TS and protected build pass (private 3025d2be / 7cc5f74af781bf06). No shared widget, timer or gate change.
+
+Fresh pinned first-refresh F2 reference/native both pass original 15s full-frame gate in 598/861ms. Client/frame34, viewport111258: header1/corners33, rows/graphs/status/toolbar/search/icons/titlebar/empty0. Real typed and clear interaction pass. Same default-rate fast fixture F2 trace after guard: 19 frames, 18 consecutive pairs, intervals 581–949ms, regions {'caret': 5, 'memory-graph': 18, 'cpu-graph': 18}. Zero primary/secondary icon changes across the trace. Default-rate gate still fails due expected upstream graph repaint; no claimed default-rate fix. Owner transient icon issue corrected, remaining capture cadence and shared header/corner/legend paint open. Raw captures .parity/taskmanager-pixels-clear-guard-{pinned,default}-F2; parity-widgets/initial-clear-guard-proof.json. No full frozen parity claim.
+
 ## 2026-11-27: default-rate F2 causal repaint trace (OPEN)
 
 Same private 8e88a8fa / protected 0bd0516f486a29d3, clean profiles, no refresh/blink override. Both upstream settings.c:96 and owner settings.ts default 750ms. Reference and native F2 recorded under (a) identical labelled 8fc540a /proc data, (b) unmodified ref-aefc3ef/live candidate. Original 15s consecutive-frame gate; fixture full frame, historical live gate excludes process rows from settling only (all raw trace pixels retained). Results:

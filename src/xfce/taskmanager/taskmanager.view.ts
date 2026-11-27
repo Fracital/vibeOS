@@ -17,7 +17,7 @@ import { type SystemInfo, type TaskRow, type TaskSignal, legendColorStarting, le
 import { columns, readColumnsPositions, saveColumnsPositions, processKeyAction, runtimeSuffix, findProcessPath } from './process-tree-view.ts';
 import { XtmProcessMonitor, widgetIsDarkMode } from './process-monitor.ts';
 import { statusbarColors, statusbarLabels } from './process-statusbar.ts';
-import { toolbarIconUrl, type ToolbarIconUrls } from './toolbar-icons.ts';
+import { toolbarIconUrl, applyInitialClearIcon, type InitialClearIcon, type ToolbarIconUrls } from './toolbar-icons.ts';
 
 import { ScrollStick } from './scroll-stick.ts';
 import { TreeProjection, type WireNode } from './tree-projection.ts';
@@ -30,7 +30,7 @@ interface Snapshot {
 	settingsIconUrls?: ToolbarIconUrls;
 	identifyEnabled?: boolean;
 	identifyIconUrls?: ToolbarIconUrls;
-	filterClearIcons?: ({ url: string; symbolic: boolean } | undefined)[];
+	filterClearIcons?: (InitialClearIcon | undefined)[];
 	rows: TaskRow[];
 	tree: WireNode[] | null;
 }
@@ -232,6 +232,7 @@ export function createView(context: ViewContext): ViewProgram {
 	// GtkSearchEntry changed handler replaces the initial Glade edit-clear
 	// icon with edit-clear-symbolic while typing, and removes it on clear.
 	let initialFilterIcon = true;
+	let appliedInitialClearIcon:InitialClearIcon|undefined;
 	filter.connect('changed', () => {
 		initialFilterIcon = false;
 		const hasText = Boolean(filter.getText());
@@ -441,9 +442,9 @@ export function createView(context: ViewContext): ViewProgram {
 				identifyButton.setProperty('visible', snapshot.identifyEnabled === true);
 				const identifyUrl = toolbarIconUrl(snapshot.identifyIconUrls, devicePixelRatio);
 				if (identifyUrl) identifyIcon.setFromFile(identifyUrl);
-				if (initialFilterIcon && snapshot.filterClearIcons) {
-					const clear = snapshot.filterClearIcons[devicePixelRatio >= 2 ? 1 : 0] ?? snapshot.filterClearIcons[0];
-					if (clear) filter.setIconFromUrl('secondary', clear.url, clear.symbolic);
+				if (initialFilterIcon) {
+					appliedInitialClearIcon=applyInitialClearIcon(appliedInitialClearIcon,snapshot.filterClearIcons,devicePixelRatio,
+						(url,symbolic)=>filter.setIconFromUrl('secondary',url,symbolic));
 				}
 				updateColumns();
 				updateRows(snapshot);
