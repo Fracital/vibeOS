@@ -6,6 +6,7 @@ import {parseFontDescription} from './fontDescription';
 import {pangoEllipsizedMinimum} from './fontMetrics';
 import {parseGtkLinearImage,splitCssList} from './gtkLinearImage';
 import {gtkButtonSolidRegion} from './gtkButtonDomPaint';
+import {popupSolidBackground} from './pixbufPaint';
 import {publishClientRaster,needsClientRaster} from './clientPaintProducer';
 import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextCursorPositions} from './textRasterizer';
 
@@ -166,6 +167,9 @@ function solidBackdrop(node:HTMLElement,region:PaintRegion,expanded:boolean):Tex
    const color=constantLinearBackdrop(style.backgroundImage);
    return color&&style.opacity==='1'&&(imageInterior(style,current.getBoundingClientRect(),region)||
     gtkButtonSolidRegion(current,region,[color.red,color.green,color.blue,color.alpha]))?color:undefined;
+  }
+		if(current.hasAttribute('data-vgtk-popup-solid')){
+   const bg=popupSolidBackground(current,region);return bg?cssColor(bg):undefined;
   }
 		const color=cssColor(style.backgroundColor);
 		if(!color||color.alpha===0)continue;
