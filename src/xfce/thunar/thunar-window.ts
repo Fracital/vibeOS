@@ -36,7 +36,16 @@ export function viewTypeForDirectory(directory:Pick<ThunarFile,'getMetadataSetti
 	const saved=directorySpecific?directory?.getMetadataSetting('thunar-view-type'):null;
 	return isThunarViewType(saved)?saved:isThunarViewType(lastView)?lastView:'ThunarIconView';
 }
-export async function createThunarWindowWorker(context:WorkerContext):Promise<WorkerProgram>{
+// thunar_window_update_title: choose the GFile parse name or display name,
+// and add the application suffix only for the two corresponding enum modes.
+export function windowTitle(state:Pick<StandardViewState,'directory'|'displayName'|'fullParsedPath'>,style:string):string{
+	if(!state.directory)return 'Thunar';
+	const full=style==='THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITH_THUNAR_SUFFIX'||style==='THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITHOUT_THUNAR_SUFFIX';
+	const without=style==='THUNAR_WINDOW_TITLE_STYLE_FOLDER_NAME_WITHOUT_THUNAR_SUFFIX'||style==='THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITHOUT_THUNAR_SUFFIX';
+	const name=full?state.fullParsedPath:state.displayName;
+	return without?name:`${name} - Thunar`;
+}
+export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>):Promise<WorkerProgram>{
 	const resources=await createStandardViewResources(context);
 	const {preferences:prefs,files,metadata,home,scale}=resources;
 	type TabSession={session:StandardViewSession;snapshot:()=>StandardViewState;getCurrentDirectory:StandardViewSession['view']['getCurrentDirectory'];dispose:()=>void};
@@ -56,7 +65,21 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 		const payload:WindowTabsState={pages:tabs.getPages().map(page=>({id:page.id,title:tabTitle(page.view.snapshot(),full)})),activeId:activeId(),showTabs:tabs.showTabs(prefs.getProperty('misc-always-show-tabs'))};
 		context.send('tabs',payload as unknown as CloneValue);
 	};
-	const sendState=(id:number,state:StandardViewState)=>context.send('tab-state',{id,state} as unknown as CloneValue);
+	let sentTitle:string|undefined;
+	const updateTitle=(state:StandardViewState)=>{
+		if(!setTitle||!state.directory)return;
+		const title=windowTitle(state,prefs.getProperty<string>('misc-window-title-style'));
+		if(title===sentTitle)return;
+		sentTitle=title;
+		void (async()=>{try{await setTitle(title)}catch(error){
+			if(sentTitle===title)sentTitle=undefined;
+			if(!disposed)context.send('error',error instanceof Error?error.message:String(error));
+		}})();
+	};
+	const sendState=(id:number,state:StandardViewState)=>{
+		context.send('tab-state',{id,state} as unknown as CloneValue);
+		if(id===activeId())updateTitle(state);
+	};
 	const addTab=async(uri:string,behavior:TabBehavior)=>{
 		const previous=tabs.getActiveView()?.session.view;
 		let id:number|undefined;
@@ -174,6 +197,7 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 	};
 	const prefSignals=['last-menubar-visible','last-statusbar-visible','last-show-hidden','last-separator-position','last-toolbar-items','last-location-bar','misc-small-toolbar-icons','misc-symbolic-icons-in-toolbar','shortcuts-icon-size'].map(name=>prefs.connect('notify::'+name,()=>void publish()));
 	const tabPrefSignals=['misc-always-show-tabs','misc-full-path-in-tab-title'].map(name=>prefs.connect('notify::'+name,publishTabs));
+	tabPrefSignals.push(prefs.connect('notify::misc-window-title-style',()=>{const active=tabs.getActiveView();if(active)updateTitle(active.snapshot())}));
 	const stopIcons=services.icons.subscribe(()=>{void publish();void shortcuts.reload()});
 	const stopScale=services.display.subscribe(()=>{void publish();void shortcuts.reload()});
 	let started=false;

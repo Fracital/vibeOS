@@ -7,7 +7,7 @@ export const port:NativePortDescriptor={
 	id:'thunar',replaces:['thunar'],busNames:[],startup:'on-demand',instancePolicy:'per-launch',
 	view:createThunarWindowView,
 	async start(host,context){
-		const worker=await createThunarWindowWorker(context);
+		const worker=await createThunarWindowWorker(context,host.setTitle?title=>host.setTitle!(title):undefined);
 		const initial=context.argv.slice(1).find(arg=>!arg.startsWith('-'));
 		try{await host.openView({title:'Thunar',width:640,height:480})}
 		catch(error){worker.dispose?.();throw error}
