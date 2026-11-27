@@ -338,6 +338,13 @@
 	overflow: hidden;
 }
 
+/* A replacement titlebar lives inside the client. Keep that strip visible
+   when rolled up; the existing content clip hides everything below it. */
+#vibeos-root .vo-window.vo-shaded[data-xfwm-replacement-titlebar] > .vo-window-content {
+	display: block;
+	overflow: hidden;
+}
+
 .vo-titlebar {
 	height: 30px;
 	min-height: 30px;

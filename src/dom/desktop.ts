@@ -584,6 +584,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		};
 		const stopApplicationRefresh = extendedIdentity ? onApplicationsChanged(refreshApplication) : () => {};
 		const dragCleanups: Array<() => void> = [];
+		let replacementTitlebar: HTMLElement | null = null;
+		const titlebarTarget = (target: EventTarget | null): boolean =>
+			target instanceof Element && !target.closest('button, a, input, select, textarea, [role="tab"], [data-no-window-drag]');
 		const restoreVisibility = () => {
 			if(!minimized)return;
 			minimized = false;
@@ -599,7 +602,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// Frozen reference client focus is the default; retain the old path for diagnostics.
 		const frameFocusEnabled = new URLSearchParams(location.search).get('xfwm-upstream-frame-focus') !== '1';
 		const isFrameTarget = (target: EventTarget | null): boolean =>
-			target instanceof Element && target.closest('.vo-titlebar, .vo-resize, .vo-xfwm-part, .vo-xfwm-side, .vo-window-controls') !== null;
+			target instanceof Element && (target.closest('.vo-titlebar, .vo-resize, .vo-xfwm-part, .vo-xfwm-side, .vo-window-controls') !== null ||
+				(!!replacementTitlebar?.contains(target) && titlebarTarget(target)));
 		const focus = (raise = true, frameActivation = false) => {
 			if(!element.isConnected)return;
 			if(showingDesktop)exitShowingDesktop();
@@ -737,8 +741,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				element.style.height = `${shadedHeight}px`;
 			}else{
 				shadedHeight = element.offsetHeight;
+				const shadeHeight = replacementTitlebar ? replacementTitlebar.offsetHeight : titlebar.offsetHeight + (maximized ? 0 : xfwmEngine?.frameBottom() ?? 0);
 				element.classList.add('vo-shaded');
-				element.style.height = `${titlebar.offsetHeight + (maximized ? 0 : xfwmEngine?.frameBottom() ?? 0)}px`;
+				element.style.height = `${shadeHeight}px`;
 			}
 			shadeButton.title = element.classList.contains('vo-shaded') ? 'Unshade window' : 'Shade window';
 			shadeButton.setAttribute('aria-label', shadeButton.title);
@@ -807,7 +812,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			windowsLayer.append(box);
 			return box;
 		};
-		const startMove = (event: PointerEvent, handle: HTMLElement, point: PointerPoint = pagePoint): void => {
+		const startMove = (event: PointerEvent, handle: HTMLElement, point: PointerPoint = pagePoint, firstMotion?: PointerEvent): void => {
 			if(closed || element.classList.contains('vo-xfwm-fullscreen'))return;
 			if(maximized && !xfwmOption('/general/restore_on_move'))return;
 			const {x: startX, y: startY} = point(event);
@@ -868,6 +873,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			handle.addEventListener('pointermove', onMove);
 			handle.addEventListener('pointerup', stop);
 			handle.addEventListener('pointercancel', stop);
+			if(firstMotion)onMove(firstMotion);
 		};
 		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
 			if(closed || spec.resizable === false || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
@@ -922,8 +928,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const bindDrag = (handle: HTMLElement): (() => void) => {
 			const move = (event: PointerEvent) => {
 				if(event.button !== 0 || closed)return;
-				const target = event.target;
-				if(target instanceof Element && target.closest('button, a, input, select, [role="tab"], [data-no-window-drag]'))return;
+				if(!titlebarTarget(event.target))return;
 				startMove(event, handle);
 			};
 			handle.addEventListener('pointerdown', move);
@@ -940,6 +945,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			toggleMaximize,
 			isMaximized: () => maximized,
 			bindDrag,
+			bindTitlebar: handle => bindTitlebar(handle),
 			close,
 			setTitle(value) {
 				title.textContent = value;
@@ -1056,7 +1062,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		};
 		windowMenu = createWindowContextMenu({
 			window: element,
-			titlebar,
+			titlebar: () => replacementTitlebar ?? titlebar,
 			focus, minimize, close, toggleMaximize, toggleShade, toggleStick,
 			// events.c clientWithdrawAll (): every other window of the workspace, keeping this
 			// window's transients, which follow it
@@ -1227,51 +1233,142 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			// the window menu's Move and Resize (windowMoveResize.ts) and its keyboard popup
 			moveResize, openMenu: () => windowMenu?.popupFromKeyboard(),
 		});
-		// the title bar double click (double_click_time, double_click_distance)
-		// does double_click_action, before a second press can start a move
-		let lastTitlePress = {time: -Infinity, x: 0, y: 0};
-		titlebar.addEventListener('pointerdown', (event) => {
-			if(event.button !== 0)return;
-			const target = event.target;
-			if(target instanceof Element && target.closest('button, a, input, select, [role="tab"], [data-no-window-drag]'))return;
-			const near = Math.hypot(event.clientX - lastTitlePress.x, event.clientY - lastTitlePress.y) <= xfwmOption('/general/double_click_distance');
-			if(event.timeStamp - lastTitlePress.time <= xfwmOption('/general/double_click_time') && near){
-				lastTitlePress = {time: -Infinity, x: 0, y: 0};
-				event.stopImmediatePropagation();
-				if(frameFocusEnabled)focus(true, true);
-				else{
-					pointerActivation = true;
-					try { focus(); } finally { pointerActivation = false; }
-				}
-				switch(xfwmOption('/general/double_click_action')){
-					case 'maximize': toggleMaximize(); break;
-					case 'shade': toggleShade(); break;
-					case 'hide': minimize(); break;
-					case 'fill': fill('both'); break;
-					case 'above': toggleAbove(); break;
-					case 'none': break;
-				}
-				return;
-			}
-			lastTitlePress = {time: event.timeStamp, x: event.clientX, y: event.clientY};
-		});
-		bindDrag(titlebar);
-		// mousewheel_rollup: up on the title bar shades, down unshades;
-		// horiz_scroll_opacity: a sideways scroll changes the window's opacity
+		// events.c button1Action/titleButton: one frame input binding, including
+		// replacement titlebars. Pointer capture retargets clicks to the handle,
+		// so classify presses rather than relying on a descendant dblclick.
 		let userOpacity = 1;
-		titlebar.addEventListener('wheel', (event) => {
-			if(easyClickHeld(event))return;
-			if(event.deltaX !== 0 && Math.abs(event.deltaX) > Math.abs(event.deltaY)){
-				if(!xfwmOption('/general/horiz_scroll_opacity') || !xfwmOption('/general/use_compositing'))return;
-				event.preventDefault();
-				userOpacity = Math.max(0.1, Math.min(1, userOpacity + (event.deltaX > 0 ? 0.05 : -0.05)));
-				element.style.setProperty('--xfwm-user-opacity', String(userOpacity));
-				return;
+		const bindTitlebar = (handle: HTMLElement): (() => void) => {
+			if(handle !== titlebar){
+				replacementTitlebar = handle;
+				element.dataset.xfwmReplacementTitlebar = 'true';
 			}
-			if(event.deltaY === 0 || !xfwmOption('/general/mousewheel_rollup'))return;
-			event.preventDefault();
-			shade(event.deltaY < 0);
-		}, {passive: false});
+			let lastTitlePress = {time: -Infinity, x: 0, y: 0};
+			let leftPointer: number | null = null;
+			let rightPress: PointerEvent | null = null;
+			let rightDragging = false;
+			const resetClick = () => { lastTitlePress = {time: -Infinity, x: 0, y: 0}; };
+			const far = (event: PointerEvent, x: number, y: number) =>
+				Math.hypot(event.clientX - x, event.clientY - y) > xfwmOption('/general/double_click_distance');
+			const down = (event: PointerEvent): void => {
+				if(closed || easyClickHeld(event) || !titlebarTarget(event.target)){
+					resetClick();
+					return;
+				}
+				if(event.button === 1){
+					resetClick();
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					lowerWindow();
+					return;
+				}
+				if(event.button === 2){
+					resetClick();
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					rightPress = event;
+					rightDragging = false;
+					handle.setPointerCapture(event.pointerId);
+					return;
+				}
+				if(event.button !== 0)return;
+				const near = !far(event, lastTitlePress.x, lastTitlePress.y);
+				if(event.timeStamp - lastTitlePress.time <= xfwmOption('/general/double_click_time') && near){
+					resetClick();
+					leftPointer = null;
+					event.stopImmediatePropagation();
+					if(frameFocusEnabled)focus(true, true);
+					else{
+						pointerActivation = true;
+						try { focus(); } finally { pointerActivation = false; }
+					}
+					switch(xfwmOption('/general/double_click_action')){
+						case 'maximize': toggleMaximize(); break;
+						case 'shade': toggleShade(); break;
+						case 'hide': minimize(); break;
+						case 'fill': fill('both'); break;
+						case 'above': toggleAbove(); break;
+						case 'none': break;
+					}
+					return;
+				}
+				lastTitlePress = {time: event.timeStamp, x: event.clientX, y: event.clientY};
+				leftPointer = event.pointerId;
+			};
+			const motion = (event: PointerEvent): void => {
+				if(leftPointer === event.pointerId && far(event, lastTitlePress.x, lastTitlePress.y))resetClick();
+				if(rightPress?.pointerId === event.pointerId && !rightDragging && far(event, rightPress.clientX, rightPress.clientY)){
+					rightDragging = true;
+					startMove(rightPress, handle, pagePoint, event);
+				}
+			};
+			const up = (event: PointerEvent): void => {
+				if(leftPointer === event.pointerId)leftPointer = null;
+				if(rightPress?.pointerId !== event.pointerId)return;
+				const click = !rightDragging;
+				rightPress = null;
+				rightDragging = false;
+				if(click){
+					focus(xfwmOption('/general/raise_on_click'), frameFocusEnabled);
+					windowMenu?.popupFromPointer(event.clientX, event.clientY);
+				}
+			};
+			const cancel = (event: PointerEvent): void => {
+				if(leftPointer === event.pointerId){ leftPointer = null; resetClick(); }
+				if(rightPress?.pointerId === event.pointerId){ rightPress = null; rightDragging = false; }
+			};
+			const context = (event: MouseEvent): void => {
+				if(!titlebarTarget(event.target))return;
+				event.preventDefault();
+				event.stopPropagation();
+				// Native right clicks are classified on release (or become a drag).
+				// The theme menu icon dispatches a synthetic contextmenu below itself.
+				if(!event.isTrusted || event.button === 0)windowMenu?.popupFromPointer(event.clientX, event.clientY);
+			};
+			const aux = (event: MouseEvent): void => {
+				if(titlebarTarget(event.target))event.preventDefault();
+			};
+			const wheel = (event: WheelEvent): void => {
+				if(easyClickHeld(event) || !titlebarTarget(event.target))return;
+				if(event.deltaX !== 0 && Math.abs(event.deltaX) > Math.abs(event.deltaY)){
+					if(!xfwmOption('/general/horiz_scroll_opacity') || !xfwmOption('/general/use_compositing'))return;
+					event.preventDefault();
+					userOpacity = Math.max(0.1, Math.min(1, userOpacity + (event.deltaX > 0 ? 0.05 : -0.05)));
+					element.style.setProperty('--xfwm-user-opacity', String(userOpacity));
+					return;
+				}
+				if(event.deltaY === 0 || !xfwmOption('/general/mousewheel_rollup'))return;
+				event.preventDefault();
+				shade(event.deltaY < 0);
+			};
+			handle.addEventListener('pointerdown', down);
+			const stopDrag = bindDrag(handle);
+			handle.addEventListener('pointermove', motion);
+			handle.addEventListener('pointerup', up);
+			handle.addEventListener('pointercancel', cancel);
+			handle.addEventListener('lostpointercapture', cancel);
+			handle.addEventListener('contextmenu', context);
+			handle.addEventListener('auxclick', aux);
+			handle.addEventListener('wheel', wheel, {passive: false});
+			const cleanup = () => {
+				stopDrag();
+				handle.removeEventListener('pointerdown', down);
+				handle.removeEventListener('pointermove', motion);
+				handle.removeEventListener('pointerup', up);
+				handle.removeEventListener('pointercancel', cancel);
+				handle.removeEventListener('lostpointercapture', cancel);
+				handle.removeEventListener('contextmenu', context);
+				handle.removeEventListener('auxclick', aux);
+				handle.removeEventListener('wheel', wheel);
+				if(replacementTitlebar === handle){
+					if(!closed && element.classList.contains('vo-shaded'))toggleShade();
+					replacementTitlebar = null;
+					delete element.dataset.xfwmReplacementTitlebar;
+				}
+			};
+			dragCleanups.push(cleanup);
+			return cleanup;
+		};
+		bindTitlebar(titlebar);
 
 		if(spec.resizable !== false)for(const edge of ['left', 'right', 'bottom', 'bottom-left', 'bottom-right'] as const) {
 			const handle = create('div', `vo-resize vo-resize-${edge}`);

@@ -418,11 +418,9 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			add.title = 'New tab (Ctrl+T)';
 			add.setAttribute('aria-label', 'New tab');
 			// Reuse the exact window-manager controls, rather than create browser buttons.
+			win.controls.dataset.noWindowDrag = 'true';
 			tabStrip.append(tabList, add, win.controls);
-			const stopDrag = win.bindDrag(tabStrip);
-			tabList.addEventListener('dblclick', (event) => {
-				if(!(event.target instanceof Element) || !event.target.closest('.chrome-tab'))win.toggleMaximize();
-			});
+			const stopDrag = win.bindTitlebar(tabStrip);
 
 			const toolbar = document.createElement('form');
 			toolbar.className = 'vibe-browser-toolbar';

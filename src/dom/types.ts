@@ -21,6 +21,8 @@ export interface DesktopWindow {
 	toggleMaximize(): void;
 	isMaximized(): boolean;
 	bindDrag(handle: HTMLElement): () => void;
+	// A replacement frame strip uses the same xfwm actions as the titlebar.
+	bindTitlebar(handle: HTMLElement): () => void;
 	close(): void;
 	// outer bounds in the windows layer's coordinates, kept inside the
 	// workarea; ignored while maximized
