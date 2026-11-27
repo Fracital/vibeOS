@@ -6,6 +6,36 @@ a real session, and each upstream function translated in order. No
 function below is certified complete yet. A behavioral subset, unit
 test, or isolated widget fixture is not upstream function completion.
 
+## Renderer comp7 residual audit (2026-11-27)
+
+### Item 6: xfdesktop folder panel attribution
+
+Recounted the live 2644524c protected dist (manifest SHA256
+2d362c366ae4f35ae98d2d351ab9e14f28bae232430c85d0310ddfb86ada5891)
+against the immutable ref-aefc3ef settled folder captures, at 1280x800.
+C1/C2/F1/F2 raw RGBA pixel differences:
+
+- Top panel: 418/1432/5285/20557; dock: 0/0/0/0.
+- Taskbar x150..750: 0/0/4074/15915. Desktop taskbar: 0/0/0/0.
+- Left panel: 252/902/1049/4140; right panel: 166/530/162/502.
+- Candidate taskbar changes on folder open: 4154/16605/4154/16605;
+  frozen: 4154/16605/3873/15827. Thus Firefox captures do not have the
+  same taskbar state as the frozen capture, even though the desktop
+  taskbar is exact in every cell. Both panels are WASM xfce4-panel
+  compositor dock surfaces, not vGTK renderer nodes.
+- Comp4 C2 top panel was 21292, of which 16605 were taskbar pixels;
+  comp4 candidate folder and desktop top panel were identical (0 changed
+  pixels) while frozen changed 20731. Comp6 release C2 was 1621 and the
+  fresh live-dist C2 is 1432 with 20731 changed pixels and exact taskbar.
+  This isolates the historical regression to missing taskbar transition,
+  not the folder dialog raster. Right-side panel counts vary with clock.
+
+Route panel/taskbar state, left-panel and clock differences to panel owner;
+no renderer source change warranted. Evidence (private):
+`.parity/comp6-regate/xfdesktop-recount.json`, `recount.py`, and
+`xfdesktop/native-settled-candidate-dialogs/`. Counts include all RGBA
+channels, no tolerance or alignment. Not a whole-desktop parity claim.
+
 ## Implemented behavioral slices
 
 - Shared GObject signals/properties, containers and widget controls
