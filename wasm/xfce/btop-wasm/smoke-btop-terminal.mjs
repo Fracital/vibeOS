@@ -10,12 +10,17 @@ import {startFirefox} from '../../../tooling/xfwm-firefox-bidi.mjs';
 const root=resolve(process.env.BTOP_SITE||'dist'),out=resolve(process.env.BTOP_TEST_OUTPUT||'.parity/btop-terminal');
 const ff=process.env.ENGINE==='firefox',scale=Number(process.env.DPR||1),port=Number(process.env.DEBUG_PORT||9650),http=Number(process.env.HTTP_PORT||4660);
 const reference=process.env.BTOP_REFERENCE==='1',flags=process.env.BTOP_TEST_FLAGS||'';
-// Keep the requested default-UI release gate strict; an explicit constrained
-// viewport control tests the upstream undersize warning and recovery instead.
-const undersize=process.env.BTOP_EXPECT_UNDERSIZE==='1';
-const expectedGrid=process.env.BTOP_EXPECT_GRID||(undersize?'77x24':'80x24');
+// Release profiles preserve the frozen dock geometry and upstream btop minimum.
+// The former strict initial-UI gate is diagnostic-only, explicitly opt-in.
 const width=Number(process.env.BTOP_VIEWPORT_WIDTH||800),height=Number(process.env.BTOP_VIEWPORT_HEIGHT||600);
 assert.ok(Number.isInteger(width)&&width>=800&&Number.isInteger(height)&&height>=600);
+const strictInitialUI=process.env.BTOP_STRICT_INITIAL_UI==='1';
+const undersize=!strictInitialUI;
+const smallProfile=width===800&&height===600;
+const roomyProfile=width===1280&&height===800;
+const expectedGrid=process.env.BTOP_EXPECT_GRID||(strictInitialUI?'80x24':roomyProfile?'79x24':smallProfile?'77x24':null);
+assert.ok(reference||expectedGrid,'use an accepted viewport or specify BTOP_EXPECT_GRID for a diagnostic');
+const requireMaximizedUI=roomyProfile||strictInitialUI;
 assert.ok(port>=9650&&port<=9666&&http>=4660&&http<=4662,'reserved test range');
 assert.ok(process.env.DISPLAY&&!/^:10(?:\.|$)/.test(process.env.DISPLAY),'private Xvfb required');
 if(ff)assert.equal(process.env.VIBEOS_FIREFOX_HEADED,'1');
@@ -31,7 +36,7 @@ const server=createServer((req,res)=>{
 });
 server.listen(http,'127.0.0.1');await once(server,'listening');
 let browser,fx,tab;
-const report={engine:ff?'firefox':'chromium',scale,width,height,flags,reference,undersize,expectedGrid,steps:{},failures:[]};
+const report={engine:ff?'firefox':'chromium',scale,width,height,flags,reference,undersize,strictInitialUI,expectedGrid,requireMaximizedUI,steps:{},failures:[]};
 const fail=(name,detail)=>{report.failures.push({name,detail});console.error('FAIL',name,detail);};
 const save=()=>writeFileSync(out+'/report.json',JSON.stringify(report,null,2));
 const wait=async(fn,label,ms=15000)=>{let last;for(const end=Date.now()+ms;Date.now()<end;){try{last=await fn();if(last)return last;}catch(e){last=String(e);}await pause(100);}throw Error(label+': '+JSON.stringify(last));};
@@ -137,6 +142,7 @@ try{
   const resized=await check('foreground winsize tracks real window',async()=>{const s=await snapshot();return proc(s)&&sameGrid(inner(s)?.winsize,outer(s)?.winsize)&&!sameGrid(inner(s)?.winsize,beforeSize)&&s;},8000);
   if(resized){
    const g=outer(resized).winsize;
+   if(requireMaximizedUI&&(g.cols<80||g.rows<24))fail('maximize must reach full btop UI',JSON.stringify(g));
    await check('fresh btop redraw after maximize',async()=>{const s=await snapshot();const d=delta(s,beforeOutput);return g.cols>=80&&g.rows>=24?d.includes('Pid:')&&new RegExp('\\x1b\\[\\d+;'+g.cols+'f').test(d):d.includes('Terminal size too small:')&&plain(d).includes('Width = '+g.cols+' Height = '+g.rows);},8000);
   }
   const maxState=await record('maximized');
