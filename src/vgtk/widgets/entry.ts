@@ -2,7 +2,7 @@
 // Native text editing and selection replace the GDK input method.
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
-import {measurePangoFontWidths} from '../theme/paintText';
+import {measurePangoFontWidths,UnfocusedEntryTextPaint} from '../theme/paintText';
 import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
 import {installEntryBorderPaint} from '../theme/entryBorderPaint';
 import {IntegerAlignment} from './integerAlignment';
@@ -42,6 +42,7 @@ export class GtkEntry extends GtkWidget {
 	private readonly popup: HTMLElement;
 	private completion?: GtkEntryCompletion;
 	private readonly caret:EmptyEntryCaret;
+	private readonly textPaint:UnfocusedEntryTextPaint;
 	private readonly requestObserver:ResizeObserver;
 	private readonly iconAlignment:IntegerAlignment;
 	private readonly requestThemeChanged=()=>this.refreshTextRequest();
@@ -68,6 +69,7 @@ export class GtkEntry extends GtkWidget {
 		this.iconAlignment=new IntegerAlignment(this.element);
 		for(const icon of Object.values(this.icons))this.iconAlignment.set(icon,false,true);
 		this.caret=new EmptyEntryCaret(this.element,this.input);
+		this.textPaint=new UnfocusedEntryTextPaint(this.element,this.input);
 		this.requestObserver=new ResizeObserver(()=>this.refreshTextRequest());
 		for(const node of [this.element,...Object.values(this.icons)])this.requestObserver.observe(node);
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.requestThemeChanged);
@@ -117,6 +119,7 @@ export class GtkEntry extends GtkWidget {
 		this.input.disabled = !this.getProperty('sensitive');
 		for(const position of ['primary','secondary'] as const)this.updateIconState(position);
 		this.caret.reset();this.refreshTextRequest();
+		this.textPaint.refresh();
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
@@ -206,7 +209,7 @@ export class GtkEntry extends GtkWidget {
 		}
 		this.popup.hidden = !matches.length;
 	}
-	override dispose(): void { this.iconAlignment.dispose();this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
+	override dispose(): void { this.iconAlignment.dispose();this.textPaint.dispose();this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
 }
 export class GtkSearchEntry extends GtkEntry {
 	private timer?: ReturnType<typeof setTimeout>;

@@ -6,6 +6,7 @@ import {parseFontDescription} from './fontDescription';
 import {pangoEllipsizedMinimum} from './fontMetrics';
 import {parseGtkLinearImage,splitCssList} from './gtkLinearImage';
 import {gtkButtonSolidRegion} from './gtkButtonDomPaint';
+import {popupSolidBackground} from './pixbufPaint';
 import {publishClientRaster,needsClientRaster} from './clientPaintProducer';
 import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextCursorPositions} from './textRasterizer';
 
@@ -140,14 +141,14 @@ export function constantLinearBackdrop(image:string):TextColor|undefined{
  if(alpha!==1||!rest.every(s=>s.color.every((v,i)=>v===first.color[i])))return;
  return {red,green,blue,alpha};
 }
-function imageInterior(style:CSSStyleDeclaration,rect:DOMRect,region:PaintRegion):boolean{
- if(style.boxShadow!=='none'||!['border-box','padding-box'].includes(style.backgroundClip)||
+function imageInterior(style:CSSStyleDeclaration,rect:DOMRect,region:PaintRegion,inset=0):boolean{
+ if(style.boxShadow!=='none'&&!inset||!['border-box','padding-box'].includes(style.backgroundClip)||
  !['border-box','padding-box'].includes(style.backgroundOrigin)||!['auto','auto auto'].includes(style.backgroundSize)||
  !['0% 0%','0px 0px'].includes(style.backgroundPosition))return false;
  const px=(s:string)=>/^\d+(?:\.\d+)?px$/.test(s)?parseFloat(s):NaN;
  const [t,r,b,l]=[style.borderTopWidth,style.borderRightWidth,style.borderBottomWidth,style.borderLeftWidth].map(px);
  if(![t,r,b,l].every(Number.isFinite))return false;
- const inner={left:rect.left+l,top:rect.top+t,right:rect.right-r,bottom:rect.bottom-b};
+ const inner={left:rect.left+l+inset,top:rect.top+t+inset,right:rect.right-r-inset,bottom:rect.bottom-b-inset};
  if(region.left<inner.left||region.top<inner.top||region.right>inner.right||region.bottom>inner.bottom)return false;
  const corners=[style.borderTopLeftRadius,style.borderTopRightRadius,style.borderBottomRightRadius,style.borderBottomLeftRadius];
  for(let i=0;i<4;i++){
@@ -169,6 +170,9 @@ function solidBackdrop(node:HTMLElement,region:PaintRegion,expanded:boolean):Tex
    const color=constantLinearBackdrop(style.backgroundImage);
    return color&&style.opacity==='1'&&(imageInterior(style,current.getBoundingClientRect(),region)||
     gtkButtonSolidRegion(current,region,[color.red,color.green,color.blue,color.alpha]))?color:undefined;
+  }
+		if(current.hasAttribute('data-vgtk-popup-solid')){
+   const bg=popupSolidBackground(current,region);return bg?cssColor(bg):undefined;
   }
 		const color=cssColor(style.backgroundColor);
 		if(!color||color.alpha===0)continue;
@@ -212,6 +216,85 @@ export function measurePangoEntryHeight(node:HTMLElement):number|undefined{
  const service=getGuestPageText();if(!service)return;
  const layout=service.createLayout(resolvedFont(service,{},node),node);
  try{return layout.measure('',{singleParagraph:true,width:-1}).logical.height;}finally{layout.dispose();}
+}
+// gtkentry.c:get_layout_position. The line logical y is relative to
+// its baseline; all arithmetic before the final division is in Pango units.
+export function entryLayoutY(height:number,ascent:number,descent:number,lineY:number,lineHeight:number):number{
+ const area=height*1024;
+ let y=Math.trunc((area-ascent-descent)/2)+ascent+lineY;
+ if(lineHeight>area)y=Math.trunc((area-lineHeight)/2);
+ else if(y<0)y=0;
+ else if(y+lineHeight>area)y=area-lineHeight;
+ return Math.trunc(y/1024);
+}
+
+// gtk_entry_draw_text: the noninteractive, fully visible LTR layout can
+// be painted into the input's actual content allocation. Keep the input
+// itself for editing, accessibility, selection, scrolling and IME. Those
+// paths remain browser-rendered until their GTK state is ported.
+const entryTextStyles=new WeakSet<Document>();
+export class UnfocusedEntryTextPaint {
+ private readonly abort=new AbortController();
+ private readonly resize:ResizeObserver;
+ private readonly mutations:MutationObserver;
+ private canvas?:HTMLCanvasElement;
+ private key?:string;
+ private pending=0;
+ constructor(private readonly root:HTMLElement,private readonly input:HTMLInputElement){
+  const doc=root.ownerDocument,signal=this.abort.signal;
+  if(!entryTextStyles.has(doc)){
+   entryTextStyles.add(doc);const style=doc.createElement('style');
+   style.textContent='input[data-vgtk-entry-text-painted]:not(:focus){-webkit-text-fill-color:transparent!important}';doc.head.append(style);
+  }
+  this.resize=new ResizeObserver(()=>this.refresh());this.resize.observe(root);this.resize.observe(input);
+  this.mutations=new MutationObserver(()=>this.refresh());
+  this.mutations.observe(root,{attributes:true,attributeFilter:['class','style','hidden','aria-disabled','data-vgtk-inactive','data-vgtk-entry-painted']});
+  this.mutations.observe(input,{attributes:true,attributeFilter:['class','style','disabled','type','dir','readonly']});
+  for(const name of ['focus','pointerdown','compositionstart'])input.addEventListener(name,()=>this.clear(),{signal});
+  for(const name of ['blur','input','select','scroll','compositionend'])input.addEventListener(name,()=>this.refresh(),{signal});
+  for(const event of ['vgtk:theme-changed','focusin','focusout'])doc.addEventListener(event,()=>this.refresh(),{signal});
+  doc.defaultView?.addEventListener('resize',()=>this.refresh(),{signal});
+  this.refresh();
+ }
+ refresh():void{
+  if(this.pending||this.abort.signal.aborted)return;
+  this.pending=this.root.ownerDocument.defaultView?.requestAnimationFrame(()=>{this.pending=0;try{this.paint();}catch{this.clear();}})??0;
+ }
+ private clear():void{
+  this.input.removeAttribute('data-vgtk-entry-text-painted');this.canvas?.remove();this.canvas=undefined;this.key=undefined;
+ }
+ private paint():void{
+  const {root,input}=this,doc=root.ownerDocument,service=getGuestPageText();
+  if(!service||!input.isConnected||!input.getClientRects().length||doc.activeElement===input||input.type!=='text'||!input.value||input.disabled||input.selectionStart!==input.selectionEnd||input.scrollLeft!==0){this.clear();return;}
+  const s=getComputedStyle(input),rs=getComputedStyle(root),r=input.getBoundingClientRect(),rr=root.getBoundingClientRect(),scale=doc.defaultView?.devicePixelRatio??1;
+  const width=r.width,height=r.height,x=r.left-rr.left-parseFloat(rs.borderLeftWidth),y=r.top-rr.top-parseFloat(rs.borderTopWidth);
+  const color=cssColor(s.color),background=cssColor(rs.backgroundColor);
+  const box={left:r.left,top:r.top,right:r.right,bottom:r.bottom};
+  const simple=(v:CSSStyleDeclaration)=>v.opacity==='1'&&v.transform==='none'&&v.filter==='none'&&v.mixBlendMode==='normal'&&v.backgroundImage==='none';
+  // Admit the zero-offset, zero-blur inset ring painted by the entry
+  // border renderer only when the complete text surface misses the ring.
+  const ring=/^rgba?\([^)]*\) 0px 0px 0px (\d+(?:\.\d+)?)px inset$/.exec(rs.boxShadow);
+  const inset=ring&&root.hasAttribute('data-vgtk-entry-painted')?Number(ring[1]):0;
+  if(!color||!background||background.alpha!==1||cssColor(s.backgroundColor)?.alpha!==0||s.boxShadow!=='none'||s.outlineStyle!=='none'||input.parentElement!==root||!simple(s)||!simple(rs)||s.direction!=='ltr'||!['start','left'].includes(s.textAlign)||parseFloat(s.textIndent)!==0||s.textShadow!=='none'||s.visibility!=='visible'||rs.position==='static'||!imageInterior(rs,rr,box,inset)||![width,height,x,y,r.left*scale,r.top*scale,width*scale,height*scale].every(Number.isInteger)||width<=0||height<=0||[s.paddingTop,s.paddingRight,s.paddingBottom,s.paddingLeft,s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].some(v=>parseFloat(v)!==0)){
+   this.clear();return;
+  }
+  const font=resolvedFont(service,{},input),key=JSON.stringify([input.value,service.fontOptions(input),font,width,height,x,y,scale,color,background]);
+  if(this.key===key&&this.canvas?.parentElement===root)return;
+  const layout=service.createLayout(font,input);
+  try{
+   const metrics=layout.measureUnits(input.value,{singleParagraph:true,width:-1});
+   // Do not replace a scrolled/clipped entry with a different hit target.
+   if(metrics.logical.width>width*1024||metrics.missingGlyphs){this.clear();return;}
+   const {ascent,descent}=layout.contextMetrics();
+   const top=entryLayoutY(height,ascent,descent,metrics.logical.y-metrics.baseline,metrics.logical.height);
+   const image=rasterizePangoText(layout,{width,height,scale,x:0,y:top,color,backdrop:background});
+   const canvas=this.canvas??doc.createElement('canvas');canvas.setAttribute('aria-hidden','true');canvas.dataset.vgtkEntryTextRaster='';
+   Object.assign(canvas.style,{position:'absolute',pointerEvents:'none',display:'block',margin:'0',padding:'0',border:'0',maxWidth:'none',maxHeight:'none',left:x+'px',top:y+'px',width:width+'px',height:height+'px',zIndex:'1'});
+   canvas.width=image.width;canvas.height=image.height;canvas.getContext('2d',{alpha:true})!.putImageData(image,0,0);
+   if(canvas.parentElement!==root)root.append(canvas);this.canvas=canvas;this.key=key;input.setAttribute('data-vgtk-entry-text-painted','');
+  }finally{layout.dispose();}
+ }
+ dispose():void{this.abort.abort();this.resize.disconnect();this.mutations.disconnect();if(this.pending)this.root.ownerDocument.defaultView?.cancelAnimationFrame(this.pending);this.pending=0;this.clear();}
 }
 // TextView uses the actual text CSS node, not the outer widget's Sans
 // default. Its monospace family may differ even at the same point size.

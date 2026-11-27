@@ -9,6 +9,7 @@ import { GtkWidget, type WidgetProperties } from './widget';
 import {measureDecorationShadow} from './windowRequisition';
 import {refreshPangoNaturalSize} from '../theme/paintText';
 import {paintPixbuf} from '../theme/pixbufPaint';
+import {clearGtkPopupPaint,paintGtkPopup} from '../theme/gtkPopupPaint';
 
 export type MenuAnchor = 'north-west' | 'north-east' | 'south-west' | 'south-east' | 'north' | 'south' | 'west' | 'east' | 'center';
 function anchor(rect: DOMRect, name: MenuAnchor): [number, number] {
@@ -88,6 +89,7 @@ export class GtkMenu extends GtkContainer {
 			applyThemeScope(this.surface,scope);
 			this.surface.style.display='flex';
 			if(!this.surface.isConnected)document.body.append(this.surface);
+			clearGtkPopupPaint(this.surface);
 			const e=measureDecorationShadow(this.decoration!,true);
 			Object.assign(this.surface.style,{padding:[e.top,e.right,e.bottom,e.left].map(v=>v+'px').join(' ')});
 			Object.assign(this.decoration!.style,{top:e.top+'px',right:e.right+'px',bottom:e.bottom+'px',left:e.left+'px'});
@@ -115,6 +117,7 @@ export class GtkMenu extends GtkContainer {
 			if (!this.containsPopup(event.target as Node)) this.popdown();
 		}, { capture: true, signal: this.popupListeners.signal });
 		this.selectItem();
+		if(this.surface&&this.decoration)paintGtkPopup(this.surface,this.decoration,this.element);
 	}
 	// gtk_menu_get_preferred_width: all visible items share the maximum
 	// indicator and accelerator requisitions, with a matching trailing
@@ -158,7 +161,7 @@ export class GtkMenu extends GtkContainer {
 		this.selected?.element.removeAttribute('data-vgtk-menu-selected');this.selected=undefined;
 		this.popupListeners?.abort(); this.popupListeners = undefined;
 		this.hide();
-		if(this.surface)this.surface.style.display='none';
+		if(this.surface){clearGtkPopupPaint(this.surface);this.surface.style.display='none';}
 		this.emit('deactivate');
 		if (this.focusedBefore?.isConnected) this.focusedBefore.focus({preventScroll: true});
 	}

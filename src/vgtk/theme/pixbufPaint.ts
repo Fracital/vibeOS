@@ -98,7 +98,21 @@ function rgb(value:string):{color:RGB;alpha:number}|undefined{
 function simple(style:CSSStyleDeclaration):boolean{
 	return style.backgroundImage==='none'&&style.filter==='none'&&style.mixBlendMode==='normal'&&style.opacity==='1'&&style.transform==='none';
 }
-function solidBackdrop(element:HTMLElement):RGB|undefined{
+// A CSD menu's background has been replaced by a renderer-owned opaque
+// center and translucent corners. Never infer a solid color at the edge.
+export function popupSolidBackground(node:HTMLElement,region:{left:number;top:number;right:number;bottom:number}):string|undefined{
+ const color=node.getAttribute('data-vgtk-popup-solid');if(!color)return;
+ const r=node.getBoundingClientRect(),s=getComputedStyle(node);
+ if(region.left<r.left||region.top<r.top||region.right>r.right||region.bottom>r.bottom)return;
+ const corners=[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomRightRadius,s.borderBottomLeftRadius];
+ for(let i=0;i<4;i++){
+  const [x,y=x]=corners[i].split(' ').map(v=>v.endsWith('px')?parseFloat(v):NaN);
+  if(!Number.isFinite(x)||!Number.isFinite(y))return;
+  if((i===0||i===3?region.left<r.left+x:region.right>r.right-x)&&(i<2?region.top<r.top+y:region.bottom>r.bottom-y))return;
+ }
+ return color;
+}
+function solidBackdrop(element:HTMLElement,region:DOMRect):RGB|undefined{
 	let color:RGB|undefined;
 	for(let node:HTMLElement|null=element;node;node=node.parentElement){
 		const style=getComputedStyle(node);
@@ -106,7 +120,8 @@ function solidBackdrop(element:HTMLElement):RGB|undefined{
 		if(style.opacity!=='1'||style.filter!=='none'||style.mixBlendMode!=='normal'||style.transform!=='none')return;
 		if(color)continue;
 		if(style.backgroundImage!=='none')return;
-		const value=rgb(style.backgroundColor);
+		const bg=node.hasAttribute('data-vgtk-popup-solid')?popupSolidBackground(node,region):style.backgroundColor;
+		const value=bg&&rgb(bg);
 		if(!value)return;if(value.alpha===1)color=value.color;else if(value.alpha!==0)return;
 	}
 	return color;
@@ -163,7 +178,7 @@ class PixbufPainter{
 		if(e.url!==source){restore(node,e);e.url=source;e.source=undefined;e.loading=false;e.failed=false;}
 		if(!e.source&&!e.loading&&!e.failed){e.loading=true;void this.fetch(source,e.kind==='cell-pixbuf').then(p=>{if(e.url===source){e.source=p;e.loading=false;this.schedule();}},()=>{if(e.url===source){e.failed=true;e.loading=false;}});}
 		const p=e.source,rect=node.getBoundingClientRect(),scale=this.doc.defaultView?.devicePixelRatio??1;
-		const bg=node.parentElement&&solidBackdrop(node.parentElement);
+		const bg=node.parentElement&&solidBackdrop(node.parentElement,rect);
 		const color=symbolic?rgb(style.color):undefined;
 		if(entry){this.paintEntryIcon(node,e,p,bg??undefined,rect,scale,style,symbolic);return;}
 		if(e.kind==='gtk-image'||e.kind==='cell-pixbuf'){
